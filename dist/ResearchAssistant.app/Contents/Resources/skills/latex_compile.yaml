@@ -1,0 +1,116 @@
+name: latex_compile
+version: "1.3.0"
+description: |
+  Compile a LaTeX (.tex) file to PDF using latexmk / xelatex / pdflatex.
+  Auto-detects available compiler on the system.
+
+  v1.1.0: static dependency scan (\input / \include) and main-file auto-detection.
+  v1.2.0: compile a whole project directory (auto main file, latexmk -cd) and
+  scaffold new chapter files wired into the main file.
+  v1.3.0: local bibliography audit — parse the .aux \citation / \bibdata
+  records and diff them against the entries in the .bib files.
+
+  Use when:
+    - User has written a .tex paper and wants to build it
+    - User wants to verify LaTeX syntax compiles
+    - User has a multi-file paper and does not know which .tex is the main file
+    - User wants to add a new chapter to a multi-file paper
+  Do NOT use for:
+    - PDF → text (use pdf_parser instead)
+    - Markdown → PDF (use markdown_render skill, not yet implemented)
+
+input_schema:
+  type: object
+  properties:
+    source:
+      type: string
+      description: "Path to .tex file (single-file mode)"
+    action:
+      type: string
+      enum: [compile, audit]
+      default: compile
+      description: "audit = parse .aux/.bib only, never invoke the compiler"
+    aux_file:
+      type: string
+      description: "audit only; defaults to <source>.aux"
+    bib_files:
+      type: array
+      items: { type: string }
+      description: "audit only; defaults to what \\bibdata in the .aux points at"
+    engine:
+      type: string
+      enum: [auto, latexmk, xelatex, pdflatex]
+      default: auto
+    output_dir:
+      type: string
+      default: "."
+      description: "Output directory; ignored in project mode (PDFs go to <project_dir>/build)"
+    timeout:
+      type: integer
+      default: 120
+      minimum: 10
+      maximum: 600
+    clean:
+      type: boolean
+      default: false
+      description: "Clean aux files before compiling (latexmk only)"
+    project_dir:
+      type: string
+      description: "Project root; main file is auto-detected and the PDF is written to <project_dir>/build"
+    scaffold:
+      type: string
+      description: "Chapter name to create before compiling, e.g. 'method'. Writes chapters/<name>.tex and \\input-s it into the main file"
+    scaffold_title:
+      type: string
+      description: "\\section title for the scaffolded chapter; defaults to the chapter name"
+  anyOf:
+    - required: [source]
+    - required: [project_dir]
+
+output_schema:
+  type: object
+  properties:
+    engine: { type: string }
+    source: { type: string }
+    project_dir: { type: string }
+    output_dir: { type: string }
+    main_file: { type: string }
+    pdf_path: { type: string }
+    pdf_exists: { type: boolean }
+    returncode: { type: integer }
+    success: { type: boolean }
+    stdout_tail: { type: string }
+    stderr_tail: { type: string }
+    candidates:
+      type: array
+      items: { type: string }
+      description: "All \\documentclass files that nothing else \\input-s — more than one means the user should pick"
+    tex_file_count: { type: integer }
+    deps:
+      type: array
+      items: { type: string }
+      description: "Absolute paths in the dependency closure of the main file, main file first"
+    cited_keys: { type: array, items: { type: string } }
+    missing_keys: { type: array, items: { type: string } }
+    unused_keys: { type: array, items: { type: string } }
+    entry_count: { type: integer }
+    bib_files: { type: array, items: { type: string } }
+    scaffold:
+      type: object
+      properties:
+        chapter_file: { type: string }
+        main_file: { type: string }
+        include_line: { type: string }
+        attached: { type: boolean }
+
+failure_handling:
+  retry_count: 1
+  fallback: "If no main file is found, return the candidate list so the caller can pass source explicitly"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 10000-120000
+  external: "Requires latexmk or xelatex + pdflatex installed on system"
+
+dependencies: []
+external_commands: [latexmk, xelatex, pdflatex]

@@ -1,0 +1,49 @@
+name: twitter_monitor
+version: "1.1.0"
+description: |
+  Monitor X/Twitter accounts or keywords via twscrape (cookie-based) or Nitter.
+  Returns tweets with engagement stats and filtering/scoring.
+
+  Use when:
+    - User follows specific researchers / accounts
+    - User wants recent tweets about a keyword
+  Do NOT use for:
+    - Historical bulk data (no archive in MVP)
+    - Anything requiring posting / liking
+
+input_schema:
+  type: object
+  properties:
+    mode: { type: string, enum: [user, keyword], default: user }
+    target: { type: string, description: "@handle or search keyword" }
+    max_tweets: { type: integer, default: 20, minimum: 1, maximum: 100 }
+    include_replies: { type: boolean, default: false }
+    include_retweets: { type: boolean, default: false }
+    since_days: { type: integer, default: 7, minimum: 1, maximum: 90 }
+    min_score: { type: number, default: 0.0 }
+    boost_keywords: { type: array, items: { type: string }, default: ["arxiv", "release", "open source", "benchmark", "paper"] }
+    mute_keywords: { type: array, items: { type: string }, default: ["dm me", "giveaway", "follow back", "crypto", "nft"] }
+    min_text_len: { type: integer, default: 30 }
+  required: [mode, target]
+
+output_schema:
+  type: object
+  properties:
+    target: { type: string }
+    backend: { type: string }
+    tweets: { type: array }
+    raw_count: { type: integer }
+    kept_count: { type: integer }
+
+failure_handling:
+  retry_count: 1
+  fallback: "twscrape 无 cookie 时尝试 NITTER_URL；都不可用则报错"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 3000-15000
+  network: "1-2 次 GraphQL / Nitter 请求"
+
+dependencies: []
+external_packages: [twscrape, feedparser]
+risky: true

@@ -1,0 +1,79 @@
+# AppImage build configuration for appimage-builder
+# https://appimage-builder.readthedocs.io/
+
+version: 1
+
+AppImage:
+  id: org.assistant.Assistant
+  runtime:
+    id: org.freedesktop.Platform
+    version: '23.08'
+    runtime: org.freedesktop.Platform
+    sdk: org.freedesktop.Sdk
+
+  python:
+    version: '3.10'
+    pip: true
+    setuptools: true
+
+  arch: x86_64
+
+  finish-args:
+    - --share=network
+    - --share=ipc
+    - --socket=wayland
+    - --socket=x11
+    - --device=dri
+    - --filesystem=home:ro
+    - --filesystem=xdg-documents:ro
+    - --filesystem=xdg-download:ro
+    - --env=PYTHONPATH=/usr/lib/python3.10/site-packages
+    - --env=QT_QPA_PLATFORM=offscreen
+
+  app:
+    path: /usr/bin/assistant
+    exec: python3 -m app.app
+
+  appdata:
+    id: org.assistant.Assistant
+    name: Assistant
+    summary: Local AI assistant for researchers
+    description: >
+      A privacy-first, local AI assistant desktop application for researchers.
+      Features include paper search, citation management, PDF parsing,
+      and integration with local LLM models.
+    categories:
+      - Utility
+      - Science
+      - Education
+    keywords:
+      - AI
+      - assistant
+      - research
+      - papers
+      - citations
+    url: https://github.com/assistant/assistant
+    launchable:
+      id: org.assistant.Assistant
+      exec: assistant
+    provides:
+      - assistant
+    content_rating:
+      type: oars-1.1
+
+  files:
+    include:
+      - usr/bin/assistant
+      - usr/lib/python3.10
+      - usr/share
+      - usr/lib/x86_64-linux-gnu
+
+  runtime-files:
+    include:
+      - lib/x86_64-linux-gnu/libstdc++.so.6
+      - lib/x86_64-linux-gnu/libgcc_s.so.1
+      - lib/x86_64-linux-gnu/libc.so.6
+      - lib/x86_64-linux-gnu/libm.so.6
+      - lib/x86_64-linux-gnu/libpthread.so.0
+      - lib/x86_64-linux-gnu/libdl.so.2
+      - lib/x86_64-linux-gnu/librt.so.1

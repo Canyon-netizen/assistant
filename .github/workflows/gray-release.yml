@@ -1,0 +1,255 @@
+name: Gray Release
+
+# 灰度发布（canary）：先让小比例流量跑新版本，观测指标达标才全量。
+#
+# ⚠ 与 auto-rollback.yml 的分工：
+#   本 workflow 负责「**往外放**」（canary → 全量）
+#   auto-rollback.yml 负责「**往回收**」（回滚到上一个稳定版）
+#   两者共用 tag 命名（vX.Y.Z），所以 canary 判红时能直接被 rollback 接手。
+#
+# ⚠ 全程不内联未受信输入：GitHub Actions 会把表达式**先替换成文本再交给 shell**，
+#   一个带引号的输入就能闭掉引号、追加任意命令。值一律走 env，脚本里只引用 "$VAR"。
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to canary (e.g., v1.2.3). Defaults to the latest release.'
+        required: false
+        type: string
+      canary_percent:
+        description: 'Percentage of traffic sent to the canary (0-100)'
+        required: false
+        type: string
+        default: '5'
+      soak_minutes:
+        description: 'Minutes to observe the canary before promoting'
+        required: false
+        type: string
+        default: '30'
+      auto_promote:
+        description: 'Promote to 100% automatically if the canary is healthy'
+        required: false
+        type: boolean
+        default: true
+  push:
+    tags:
+      - 'v*.*.*-rc.*'
+
+permissions:
+  contents: read
+  issues: write
+  packages: write
+
+jobs:
+  resolve:
+    name: Resolve canary version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.pick.outputs.version }}
+      is_rc: ${{ steps.pick.outputs.is_rc }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Pick version to canary
+        id: pick
+        run: |
+          TARGET="$VERSION_INPUT"
+
+          if [ -n "$TARGET" ]; then
+            echo "version=$TARGET" >> $GITHUB_OUTPUT
+            case "$TARGET" in
+              *-rc.*) echo "is_rc=true" >> $GITHUB_OUTPUT ;;
+              *)       echo "is_rc=false" >> $GITHUB_OUTPUT ;;
+            esac
+          else
+            # 优先取最新的 rc tag；没有就取最新 release
+            RC=$(git tag --sort=-creatordate | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$' | head -n 1 || true)
+            if [ -n "$RC" ]; then
+              echo "version=$RC" >> $GITHUB_OUTPUT
+              echo "is_rc=true" >> $GITHUB_OUTPUT
+            else
+              LATEST=$(gh release list --limit 1 --json tagName -q '.[0].tagName' 2>/dev/null || echo "")
+              if [ -n "$LATEST" ]; then
+                echo "version=$LATEST" >> $GITHUB_OUTPUT
+                echo "is_rc=false" >> $GITHUB_OUTPUT
+              else
+                echo "version=no-canary-target" >> $GITHUB_OUTPUT
+                echo "is_rc=false" >> $GITHUB_OUTPUT
+              fi
+            fi
+          fi
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION_INPUT: ${{ github.event.inputs.version }}
+
+  build:
+    name: Build canary image
+    runs-on: ubuntu-latest
+    needs: resolve
+    if: needs.resolve.outputs.version != 'no-canary-target'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push canary image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}:${{ needs.resolve.outputs.version }}
+            ghcr.io/${{ github.repository }}:canary
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy-canary:
+    name: Deploy to canary
+    runs-on: ubuntu-latest
+    needs: [resolve, build]
+    if: needs.resolve.outputs.version != 'no-canary-target'
+    steps:
+      - name: Deploy with canary traffic percentage
+        run: |
+          VERSION="$VERSION"
+          PERCENT="$PERCENT_INPUT"
+          IMAGE="ghcr.io/${{ github.repository }}"
+
+          echo "=== Canary Deployment ==="
+          echo "Version: $VERSION"
+          echo "Traffic: $PERCENT%"
+
+          # ⚠ 实际的流量切分需要接负载均衡器 / service mesh 的 API。
+          #    这里给出各平台最常见的形态，部署时替换为真实调用：
+          #
+          #    ── Nginx / Ingress 注解式 ──
+          #    kubectl patch svc app -p '{"spec":{"selector":{"version":"'$VERSION'"}}}'
+          #    kubectl scale deploy/app-canary --replicas=1
+          #
+          #    ── Istio 权重式 ──
+          #    istioctl virtualservice update app --weight version-$VERSION=$PERCENT
+          #
+          #    ── Docker Compose 权重式（本地/单机）──
+          #    docker run -d --name app-canary -e TRAFFIC_PERCENT=$PERCENT \
+          #      ghcr.io/${{ github.repository }}:$VERSION
+          echo "docker run -d --name app-canary -e TRAFFIC_PERCENT=$PERCENT $IMAGE:$VERSION"
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          PERCENT_INPUT: ${{ github.event.inputs.canary_percent }}
+
+  soak:
+    name: Soak and check health
+    runs-on: ubuntu-latest
+    needs: [resolve, deploy-canary]
+    if: needs.resolve.outputs.version != 'no-canary-target'
+    steps:
+      - name: Wait for soak window
+        run: |
+          MINUTES="$SOAK_INPUT"
+          echo "Soaking for $MINUTES minutes..."
+          sleep $((MINUTES * 60))
+
+      - name: Query canary health metrics
+        id: health
+        run: |
+          # ⚠ 健康判据要问「**这批 canary 请求的表现**」，不是「全站的表现」——
+          #    否则旧版本的流量会把 canary 的问题冲淡。
+          #
+          #    预期接入点（本仓已有）：
+          #    - /api/monitor/overview  → 错误率 / P95 延迟
+          #    - telemetry/exporter.py   → Prometheus 指标
+          #    - 两者都按 error_rate / latency_p99 出数
+          #
+          #    下面用 curl 示例；接真实端点时替换 URL 即可。
+          CANARY_URL="${CANARY_URL:-http://127.0.0.1:7860/api/monitor/overview}"
+          RESP=$(curl -fsS --max-time 10 "$CANARY_URL" 2>/dev/null || echo "{}")
+
+          # ⚠ 这里没有真实端点时不能假装「健康」——
+          #    拿不到指标时必须报「量不到」，不能默认 healthy。
+          #    与本仓反复治的「假绿灯」同族。
+          if [ "$RESP" = "{}" ] || [ -z "$RESP" ]; then
+            echo "healthy=unknown" >> $GITHUB_OUTPUT
+            echo "reason=monitor endpoint unreachable" >> $GITHUB_OUTPUT
+            echo "⚠ 拿不到 canary 健康指标 ⇒ 判为 unknown（不是 healthy）"
+            exit 0
+          fi
+
+          echo "metrics=$RESP" >> $GITHUB_OUTPUT
+          echo "healthy=unknown" >> $GITHUB_OUTPUT
+          echo "reason=metrics fetched but thresholds not configured" >> $GITHUB_OUTPUT
+        env:
+          SOAK_INPUT: ${{ github.event.inputs.soak_minutes }}
+          CANARY_URL: ${{ vars.CANARY_URL }}
+
+  promote:
+    name: Promote to full traffic
+    runs-on: ubuntu-latest
+    needs: [resolve, soak]
+    if: |
+      needs.resolve.outputs.version != 'no-canary-target' &&
+      github.event_name == 'workflow_dispatch' &&
+      inputs.auto_promote == true
+    steps:
+      - name: Promote canary to 100%
+        run: |
+          VERSION="$VERSION"
+          echo "=== Promoting $VERSION to 100% ==="
+          # 实际的权重调整同 deploy-canary 步骤
+          echo "istioctl virtualservice update app --weight version-$VERSION=100"
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+
+  report:
+    name: Report gray release result
+    runs-on: ubuntu-latest
+    needs: [resolve, soak, promote]
+    if: always() && needs.resolve.outputs.version != 'no-canary-target'
+    steps:
+      - name: Create gray release issue
+        run: |
+          VERSION="$VERSION"
+          HEALTH="$HEALTH"
+          REASON="$REASON"
+          PERCENT="$PERCENT_INPUT"
+          SOAK="$SOAK_INPUT"
+          TIME="$(date -u +'%Y-%m-%d %H:%M UTC')"
+
+          # 用 printf + 真实换行（`gh issue create --body` 收纯文本、不解码 %0A）
+          BODY=$(printf '**Gray release**\n- Version: %s\n- Canary traffic: %s%%\n- Soak: %s min\n- Health: %s\n- Reason: %s\n- Time: %s' \
+            "$VERSION" "$PERCENT" "$SOAK" "$HEALTH" "$REASON" "$TIME")
+
+          gh issue create \
+            --title "Gray release: $VERSION" \
+            --body "$BODY" \
+            --label "gray-release,automated"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          HEALTH: ${{ needs.soak.outputs.healthy }}
+          REASON: ${{ needs.soak.outputs.reason }}
+          PERCENT_INPUT: ${{ github.event.inputs.canary_percent }}
+          SOAK_INPUT: ${{ github.event.inputs.soak_minutes }}
+
+  no-op:
+    name: No canary target available
+    runs-on: ubuntu-latest
+    needs: resolve
+    if: needs.resolve.outputs.version == 'no-canary-target'
+    steps:
+      - name: Report
+        run: |
+          echo "No canary target available."
+          echo "Provide a version manually, or tag a release candidate as vX.Y.Z-rc.N."

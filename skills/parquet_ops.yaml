@@ -1,0 +1,53 @@
+name: parquet_ops
+version: "1.0.0"
+description: |
+  Read or write Parquet files with Apache Arrow:
+    - action=read : read selected columns/rows into records (json-safe)
+    - action=write: write records (from rows or a jsonl path) into Parquet
+
+  Use when:
+    - 需要在 Python 侧处理 parquet（转 pandas、抽样看数据）
+    - 要把数据写成 parquet 供下游训练使用
+  Do NOT use for:
+    - 只跑 SQL 统计（用 duckdb_query，更快）
+    - CSV/Excel（用 csv_clean / data_export）
+
+input_schema:
+  type: object
+  properties:
+    action: { type: string, enum: [read, write], default: read }
+    path: { type: string, description: "parquet 文件路径" }
+    columns:
+      type: array
+      items: { type: string }
+      description: "只读这些列（列裁剪，省内存）"
+    max_rows: { type: integer, default: 100 }
+    source_path:
+      type: string
+      description: "action=write 时的输入 jsonl/json 文件"
+    compression: { type: string, enum: [snappy, zstd, gzip, none], default: zstd }
+  required: [path]
+
+output_schema:
+  type: object
+  properties:
+    columns: { type: array, items: { type: string } }
+    rows: { type: array, items: { type: object } }
+    row_count: { type: integer }
+    total_rows: { type: integer, description: "文件里的总行数（不受 max_rows 限制）" }
+    bytes: { type: integer }
+    schema: { type: string, description: "arrow schema 的字符串形式" }
+
+failure_handling:
+  retry_count: 0
+  fallback: "文件损坏/不是 parquet 时返回 pyarrow 原始错误"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 10-2000
+  network: "0"
+
+dependencies:
+  - pyarrow>=14.0.0
+
+tags: [data, parquet, arrow, file]

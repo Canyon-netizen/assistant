@@ -1,0 +1,159 @@
+# 用户决定：plans/ 不纳入 git（保持 gitignore），需定期手动备份
+plans/
+
+# 运行时数据（会话/记忆/配置/日志——本机私有，不入库）
+memory_store/
+
+# Python 缓存
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# LaTeX 编译残留（skills/latex_compile 测试产物）
+hello.aux
+hello.fdb_latexmk
+hello.fls
+hello.log
+hello.pdf
+*.synctex.gz
+
+# 临时 commit message 文件（git commit -F 用过的，留档不推送）
+.tmp_msgs/
+# 一次性实测脚本（子智能体调试用，删不掉就 ignore 掉免得污染 status）
+.tmp_multiturn_probe*.py
+
+# 打包专用虚拟环境（build_app.sh 强制用它，体积大不入库）
+.venv/
+
+# 运行时后端子进程日志（开发模式自动生成）
+.runtime/
+
+# 构建产物（frontend 打包产物）
+build/
+
+# PyInstaller 产物 + 生成的图标
+#
+# ⚠️ dist/ 下面**只入库 dist/ResearchAssistant.app 这一个成品**（macOS 发行用），
+#    同级的 dist/ResearchAssistant/ 是 PyInstaller 的 onedir 中间产物，
+#    内容与 .app 几乎完全重复（约 173MB），继续忽略。
+#    用 `dist/*` 而不是 `dist/`：写成 `dist/` 时 git 根本不 descend 进目录，
+#    下面的 `!` 例外规则一律失效。
+#
+#    ⚠️ 入库前必须先过闸门，否则会把一个坏壳推进仓库：
+#        python3 scripts/check_release_artifact.py
+#       它验产物的 Info.plist 是否覆盖源的全部键
+#      （NSPrincipalClass / NSAppTransportSecurity 本地放行 / LSMinimumSystemVersion /
+#        CFBundleShortVersionString），并验单文件不超 GitHub 的 100MB 硬限制。
+#       判据是实测出来的：修复前 PyInstaller 收下的是**路径字符串**而不是 dict，
+#       `isinstance(self.info_plist, dict)` 判假 ⇒ 整段 merge 静默跳过，
+#       产出一个 version=0.0.0、丢 11 个键的 .app，构建全程零报错。
+dist/*
+!dist/ResearchAssistant.app/
+#  ⚠️ .app **内部**的全量放行规则在**本文件末尾**（# ==== 入库产物放行 ==== 段）。
+#     放这里没用：gitignore 是**后写的规则赢**，而本文件后面还有 `config/`（第 40 行）
+#     `__pycache__/`（第 9 行）这类规则会顺着路径前缀命中 bundle 内部
+#     ——实测 config/ 命中 dist/…/Resources/config/gray_release.json。
+packaging/macos/icon.icns
+packaging/macos/build/
+
+# 本地配置（gray_release 等 dev-only 配置）
+config/
+
+# 后端 dev 模式自动生成的日志（uvicorn 重定向）
+server.log
+
+# ad-hoc 测试 / jsdom 调试脚本（不进库）
+.tmp/
+sse-out.txt
+
+# 被 mock 的 tempfile.mkdtemp 变成 MagicMock 后，代码 Path(mock值)
+# 会在仓库根真的建出这个目录。根因已修（tests/test_skill_auto.py 不再 mock mkdtemp），
+# 这里留一道保险，免得历史残留被误提交。
+MagicMock/
+MagicMock name=*/
+
+# 仓库根被 `tempfile.mkdtemp()` 建出来的 tmpXXXXXXXX/（里面是个 96KB 的
+# papers.db，完整 schema 含 papers_fts + retrieval_log，3 篇 3 块）。
+#
+# ⚠ 2026-10-03 实测到 3 个（tmp32mjjysg 之类），**来源未定位**：
+# 跑过的那批测试目录里只有 3 处 mkdtemp，都不落在仓库根；
+# TMPDIR 也确实指向沙箱目录。已按「未找到原因」如实记，不编来源。
+# 这条规则的作用只是**兜底**：万一将来再冒出来，别被 `git add -A` 带进库。
+# 与上面 `MagicMock/` 是同一族（mock / 沙箱 TMPDIR 异常时 tempfile 落错地方）。
+tmp*/
+
+# skills 启动时自动扫描生成的注册表（避免漂移；由 router_registry.scan() 重建）
+skills/registry.json
+
+# 探针脚本与实测生成数据（.cache/probe/*.py + 真库/PDF），实测约 3.0GB。
+# 从未入库过，git status 一直显示 `?? .cache/`。
+# ⚠️ 已知：tests/indexer/test_search_relaxed.py:433 硬依赖 `.cache/probe` 目录
+# 预先存在（tempfile.mkdtemp(dir=...) 不会自建父目录，且该用例没有 makedirs）。
+# 但 `.cache/` 本来就 100% 未跟踪，所以全新 clone 同样没有这个目录 ——
+# 那是**既有的**测试缺陷，不是 ignore 规则造成的。此处只阻止误 commit 3GB。
+.cache/
+
+# pytest 的 tmpdir 残留（--basetemp 指向仓库根时产生），可安全删除
+pytest-of-zhourui/
+
+# skills/latex_render.py:28 硬编码的运行时缓存目录（_CACHE_DIR）
+data/latex_cache/
+
+# core/config.py:25 papers_dir 指向的运行时输出目录（索引管线扫描目标 + 生成的 .bib）
+workspace/papers/
+
+# scripts/make_icon.py:83 render_pngs() 生成的中间 PNG，重跑 make_icon.py 即可再生
+packaging/macos/_icon_pngs/
+
+# 一次性实测/调试残留（各自可删）
+.tmp_commit_msg*.txt
+.tmp_revert_check*
+.pt_c*.log
+_uv*.log
+.pytest_full_run.log
+.pt_frontend.html
+.tmp_ctx_harness.js
+texput.log
+
+# 变异自测的崩溃保护快照（tests/indexer/test_*_mutant.py 与套件级覆盖率脚本生成）
+# 刻意留在源码旁边而不是 .cache/：污染检查要能对照**这份**快照，
+# 换目录会让「快照本身已被变异」这个失败模式变得难查。
+*.pre_*
+
+# ==== 入库产物放行（必须留在本文件**最后**）====
+#
+# 上面 dist/ 那段只是入口。.app 内部要全量放行，而放行规则**只能写在这里**：
+# gitignore 是**后写的规则赢**，任何排在后面的排除规则都会把 bundle 内部的
+# 路径重新盖回去（`config/` 第 40 行、`__pycache__/` 第 9 行都试过）。
+#
+# 为什么坚持不过滤 .app 内部：
+# 排除 config/gray_release.json 和 106 个 __pycache__/*.pyc 能省几个 MB，
+# 但入库的就不是构建出来的那个东西了 —— 我验过 A，用户拿到 B。
+# 产物的保真度优先于几 MB。
+#
+# `!…/**/` 那行（带斜杠，只放行**目录**）不能省：git 不会 descend 进被排除的
+# 目录，目录不先放行，后面文件级的 `!` 一律无效。
+!dist/ResearchAssistant.app/**/
+!dist/ResearchAssistant.app/**
+
+# ⚠⚠ **下面这两行必须限定在构建产物里**（2026-10-21 修）
+#
+# 原来写的是裸 `tests/` 与 `*tests/`（排在放行块之后，靠"后写的规则赢"
+# 压住 bundle 内部）—— **它连源码树一起吞了**：
+#
+#   实测 `git add -- tests/app/xxx_test.py` 直接报
+#     "The following paths are ignored by one of your .gitignore files"（exit=1）
+#   ⇒ **任何新写的测试文件都提交不上去**，仓库里 738 个测试文件是
+#     历史上已跟踪才幸免（gitignore 不影响已跟踪文件）。
+#   ⇒ 后果不是"不好看"，是**测试写了但永远进不了仓库**。
+#
+# 为什么它当初会被加进来：它紧跟在 `!dist/ResearchAssistant.app/**` 后面，
+# 本意是**别把测试目录打进 app 产物**。但实测产物里本来就带着测试
+# （SOURCE_MANIFEST.json 里 397 条 tests 条目，且 `dist/**/tests/` 下
+# 190 个测试文件是已跟踪的）⇒ 那两行**对产物毫无作用**，
+# 唯一可测量的效果就是卡死源码树的新测试文件。
+#
+# ⇒ 修法：把范围收窄到产物目录内，源码树的 tests/ 与 app/frontend/tests/
+#   恢复正常可跟踪。
+dist/ResearchAssistant.app/**/tests/
+dist/ResearchAssistant.app/**/*tests/

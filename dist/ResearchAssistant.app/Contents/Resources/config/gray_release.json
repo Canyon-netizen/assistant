@@ -1,0 +1,10 @@
+{
+  "current_stage": 1,
+  "stages": [
+    10,
+    30,
+    60,
+    100
+  ],
+  "version": "v1.0.0"
+}

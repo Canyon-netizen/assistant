@@ -1,0 +1,34 @@
+#!/bin/bash
+# Debian post-installation script for Assistant
+set -e
+
+case "$1" in
+    configure)
+        # Update desktop database for .desktop files
+        if command -v update-desktop-database >/dev/null 2>&1; then
+            update-desktop-database /usr/share/applications || true
+        fi
+
+        # Update GTK icon cache
+        if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+            gtk-update-icon-cache -f -t /usr/share/icons/hicolor || true
+        fi
+
+        # Legacy config detection and migration
+        LEGACY_CONFIG="/opt/assistant/config.yaml"
+        NEW_CONFIG="/etc/assistant/config.yaml"
+
+        if [ -f "$LEGACY_CONFIG" ] && [ ! -f "$NEW_CONFIG" ]; then
+            mkdir -p /etc/assistant
+            cp "$LEGACY_CONFIG" "$NEW_CONFIG"
+            echo "Migrated legacy config to $NEW_CONFIG"
+        fi
+        ;;
+
+    abort-upgrade)
+        echo "Aborting upgrade"
+        ;;
+esac
+
+# DEBHELPER#
+exit 0

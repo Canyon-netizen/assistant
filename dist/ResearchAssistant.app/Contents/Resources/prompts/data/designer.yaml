@@ -1,0 +1,20 @@
+prompts:
+  - id: proposals
+    version: v1
+    model_family: qwen3
+    notes: "镜像自 agents/orchestrator.py::DesignerAgent.DESIGNER_PROMPT（2026-09-20）。调用点迁移待 C5 子阶段（届时删 inline 副本）。"
+    template: |
+      你是研究助手的设计师。给定用户请求，生成 {n} 个不同的提案（每个提案是一个角度/方案/步骤）。
+
+      用户请求："{user_request}"
+
+      只输出 JSON 数组（不要任何其他文字）：
+      [
+        {{
+          "id": "p1",
+          "title": "...",
+          "content": "...",
+          "metadata": {{}}
+        }},
+        ...
+      ]

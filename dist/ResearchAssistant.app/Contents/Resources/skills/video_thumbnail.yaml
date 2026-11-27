@@ -1,0 +1,58 @@
+name: video_thumbnail
+version: "1.0.0"
+description: |
+  Generate a thumbnail image from a video at specified timestamp using ffmpeg.
+
+  Use when:
+    - User wants to create a preview image from video
+    - User needs thumbnail for video gallery
+  Do NOT use for:
+    - Extracting multiple frames (use video_frames)
+    - Getting video info (use video_metadata)
+
+input_schema:
+  type: object
+  properties:
+    video_path:
+      type: string
+      description: "Path to the video file"
+    time:
+      type: string
+      default: "00:00:01"
+      description: "Timestamp to capture (HH:MM:SS)"
+    width:
+      type: integer
+      description: "Output width in pixels"
+    height:
+      type: integer
+      description: "Output height in pixels"
+    output_path:
+      type: string
+      description: "Output path (auto-generated if not specified)"
+    format:
+      type: string
+      enum: [jpg, jpeg, png, webp]
+      default: jpg
+      description: "Output image format"
+
+output_schema:
+  type: object
+  properties:
+    output_path: { type: string }
+    video_path: { type: string }
+    time: { type: string }
+    width: { type: integer }
+    height: { type: integer }
+    format: { type: string }
+    size: { type: integer }
+
+failure_handling:
+  retry_count: 0
+  fallback: "Mock mode when ffmpeg unavailable"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 500-5000
+  network: "0"
+
+dependencies: ["ffmpeg (optional, mock if unavailable)"]

@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"01a20616-b49c-7343-ba42-db80954c2401"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"我会执行这条 PowerShell 命令，结束后告诉你输出。\n"}}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command 'Start-Sleep -Seconds 90; Write-Output done'","aggregated_output":"","exit_code":null,"status":"in_progress"}}

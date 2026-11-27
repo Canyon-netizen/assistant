@@ -1,0 +1,30 @@
+[Unit]
+Description=Assistant - Local AI-powered research assistant (User Session)
+Documentation=https://github.com/assistant/assistant
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/assistant-daemon --serve --host 127.0.0.1 --port 8765
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+
+# Read-write paths for user data
+ReadWritePaths=%h/.local/share/assistant
+ReadWritePaths=%h/.config/assistant
+ReadWritePaths=%h/.cache/assistant
+
+# Environment
+Environment="PYTHONUNBUFFERED=1"
+Environment="ASSISTANT_DATA_DIR=%h/.local/share/assistant"
+
+# Restart policy
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

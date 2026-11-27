@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<channel>
+    <title>Assistant Updates</title>
+    <link>https://updates.assistant.dev/mac/appcast.xml</link>
+    <description>Assistant for macOS updates</description>
+    <language>en</language>
+
+    <!-- 1.0.0 初始版本 -->
+    <item>
+        <title>Version 1.0.0</title>
+        <link>https://assistant.dev/download</link>
+        <description><![CDATA[
+            <p>Initial release of Assistant</p>
+            <ul>
+                <li>AI-powered research assistant</li>
+                <li>Local-first design for privacy</li>
+                <li>Support for Anthropic, OpenAI, and local models</li>
+            </ul>
+        ]]></description>
+        <pubDate>Thu, 01 Jan 2026 00:00:00 +0000</pubDate>
+        <enclosure url="https://updates.assistant.dev/mac/Assistant-1.0.0.dmg"
+                   sparkle:version="1.0.0"
+                   sparkle:shortVersionString="1.0.0"
+                   sparkle:edSignature=""
+                   length="0"
+                   type="application/octet-stream"/>
+    </item>
+
+    <!-- 模板：后续版本按此格式添加 -->
+    <!--
+    <item>
+        <title>Version X.Y.Z</title>
+        <link>https://assistant.dev/download</link>
+        <description><![CDATA[<p>Release notes...</p>]]></description>
+        <pubDate>Thu, DD Mon YYYY 00:00:00 +0000</pubDate>
+        <enclosure url="https://updates.assistant.dev/mac/Assistant-X.Y.Z.dmg"
+                   sparkle:version="X.Y.Z"
+                   sparkle:shortVersionString="X.Y.Z"
+                   sparkle:edSignature="ED_SIGNATURE_HERE"
+                   length="FILE_SIZE"
+                   type="application/octet-stream"/>
+    </item>
+    -->
+
+</channel>
+</rss>

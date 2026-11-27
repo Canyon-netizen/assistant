@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>Assistant Updates</title>
+    <link>https://releases.assistant.local/RELEASES/appcast.xml</link>
+    <description>Assistant Application Updates</description>
+    <language>en-US</language>
+
+    <!-- Initial release placeholder -->
+    <item>
+      <title>Version 1.0.0</title>
+      <sparkle:version>1.0.0</sparkle:version>
+      <pubDate>Thu, 01 Jan 2026 00:00:00 +0000</pubDate>
+      <enclosure url="https://releases.assistant.local/RELEASES/Assistant-1.0.0-full.nupkg"
+                 length="0"
+                 type="application/octet-stream"
+                 sparkle:InstallerArguments="/S" />
+      <description><![CDATA[
+        <p><strong>Initial Release</strong></p>
+        <ul>
+          <li>First release of Assistant</li>
+          <li>Local AI Research Assistant</li>
+          <li>Desktop application with FastAPI backend</li>
+        </ul>
+      ]]></description>
+    </item>
+
+    <!-- Example of delta update (uncomment for incremental updates)
+    <item>
+      <title>Version 1.0.1</title>
+      <sparkle:version>1.0.1</sparkle:version>
+      <pubDate>Thu, 15 Jan 2026 00:00:00 +0000</pubDate>
+      <enclosure url="https://releases.assistant.local/RELEASES/Assistant-1.0.1-delta.nupkg"
+                 length="0"
+                 type="application/octet-stream"
+                 sparkle:InstallerArguments="/S"
+                 sparkle:deltaFrom="1.0.0" />
+      <description><![CDATA[
+        <p><strong>Version 1.0.1 - Bug Fixes</strong></p>
+        <ul>
+          <li>Fixed issue with local server startup</li>
+          <li>Improved memory management</li>
+        </ul>
+      ]]></description>
+    </item>
+    -->
+
+    <!-- Example of full update (uncomment for full updates)
+    <item>
+      <title>Version 1.0.1</title>
+      <sparkle:version>1.0.1</sparkle:version>
+      <pubDate>Thu, 15 Jan 2026 00:00:00 +0000</pubDate>
+      <enclosure url="https://releases.assistant.local/RELEASES/Assistant-1.0.1-full.nupkg"
+                 length="0"
+                 type="application/octet-stream"
+                 sparkle:InstallerArguments="/S" />
+      <description><![CDATA[
+        <p><strong>Version 1.0.1 - Bug Fixes</strong></p>
+        <ul>
+          <li>Fixed issue with local server startup</li>
+          <li>Improved memory management</li>
+        </ul>
+      ]]></description>
+    </item>
+    -->
+
+  </channel>
+</rss>

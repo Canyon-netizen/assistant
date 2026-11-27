@@ -1,0 +1,115 @@
+{
+  "status_code": 200,
+  "body": {
+    "status": "ok",
+    "degraded": false,
+    "degraded_reason": null,
+    "library": {
+      "papers": 2,
+      "blocks": 2,
+      "vectors": null,
+      "size_bytes": 16384
+    },
+    "debts": {
+      "citations_unverified": {
+        "label": "引用未核实",
+        "state": "ok",
+        "papers": 1,
+        "of_papers": 2,
+        "what": "既没有 DOI 也没有官方链接 ⇒ 自动核验不了这篇的出处",
+        "basis": "papers.meta_json 里 doi 与 url_official 都取不到就算一篇",
+        "remedy": null
+      },
+      "body_incomplete": {
+        "label": "正文残缺",
+        "state": "ok",
+        "short_blocks": 1,
+        "empty_blocks": 0,
+        "no_section_blocks": 2,
+        "of_blocks": 2,
+        "what": "碎块与无小节名的块 —— 召回时可能被当命中端给用户",
+        "basis": "碎块 = length(text) > 0 且 < 40 且 trim 后非空的**粗口径**（含真小节标题，不是精确分类，且与空块互斥；⚠ SQLite 的 length() 遇 NUL 即停，所以公式区的整块不会被误算成短块）；空块 = trim 后为空",
+        "remedy": null
+      },
+      "vector_gap": {
+        "label": "向量缺口",
+        "state": "missing",
+        "blocks": null,
+        "papers": null,
+        "fillable_blocks": null,
+        "fillable_papers": null,
+        "unfillable_blocks": null,
+        "unfillable_papers": null,
+        "states": null,
+        "of_blocks": 2,
+        "of_papers": 2,
+        "what": "向量腿量不到 ⇒ 说不清有没有缺口（⛔ 这不是「没有缺口」）",
+        "basis": "chunks LEFT JOIN embeddings ON chunk_id，没有对应向量行的块算缺；分档按每篇的块数与有向量的块数比（ok/partial/none/empty）；⚖⚠ 缺口两档的**精判**是 `core.sections.is_reference_section`（与回填脚本 `non_semantic_chunk_ids` **同一份**）⇒ 「按策略不补」= 落在参考文献小节 ⇒ **不是欠账**",
+        "remedy": "python3 -m scripts.backfill_embeddings（默认 dry-run，加 --apply 才写库；需本地 ollama 跑着）"
+      },
+      "space": {
+        "label": "空间占用",
+        "state": "ok",
+        "total_bytes": 16384,
+        "parts": [
+          {
+            "name": "chunks",
+            "bytes": 4096
+          },
+          {
+            "name": "papers",
+            "bytes": 4096
+          }
+        ],
+        "groups": [
+          {
+            "key": "body",
+            "label": "正文块",
+            "bytes": 4096,
+            "objects": [
+              "chunks"
+            ]
+          },
+          {
+            "key": "meta",
+            "label": "元数据",
+            "bytes": 4096,
+            "objects": [
+              "papers"
+            ]
+          },
+          {
+            "key": "vectors",
+            "label": "向量",
+            "bytes": 0,
+            "objects": []
+          },
+          {
+            "key": "fts",
+            "label": "全文索引",
+            "bytes": 0,
+            "objects": []
+          },
+          {
+            "key": "other",
+            "label": "其它",
+            "bytes": 0,
+            "objects": []
+          }
+        ],
+        "footprint_bytes": 16384,
+        "live_bytes": 16384,
+        "snapshot_bytes": 0,
+        "reclaimable_bytes": 0,
+        "snapshots": [],
+        "keep_snapshots": 2,
+        "what": "这个库族在磁盘上共占 16384 B（活库 16384 B + 历史快照 0 B）",
+        "basis": "dbstat 按对象统计（sqlite_* 内部对象已剔除）；分组口径见 _SPACE_GROUPS。⚖⚠ total_bytes **只算主库文件**；footprint_bytes 才是**这个库族在磁盘上的实占**（活库 + 全部历史快照，各带自己的边车）——口径见 `core/snapshots.py`（仓里唯一一份）；reclaimable_bytes = 按保留 2 份的策略可回收的量",
+        "remedy": "python3 -m core.snapshots --keep 2（默认只报告；加 --apply 才删）"
+      }
+    },
+    "measured_at": "2026-10-23T09:03:44+08:00",
+    "cached": false,
+    "age_seconds": 0
+  }
+}

@@ -1,0 +1,20 @@
+name: experiment_report
+description: 从指定本地结果目录整理已有配置、指标、表格与笔记，保存可追溯报告与原始材料包；缺失项明确列出，科研结论由人工判断。
+category: experiment
+tags: [实验报告, 本地材料, 可追溯, 下载包]
+params:
+  result_root:
+    type: string
+    required: true
+    description: 本地实验结果目录；报告与下载包会包含本次实际读取的材料
+  title:
+    type: string
+    default: 实验材料报告
+    description: 报告标题
+steps:
+  - id: report
+    skill: report_generator
+    params:
+      action: generate
+      root: '${result_root}'
+      title: '${title}'

@@ -1,0 +1,125 @@
+% !TeX program = xelatex
+% article-basic — 通用单栏论文骨架（中英文混排，ctexart）
+% 编译：xelatex main && bibtex main && xelatex main && xelatex main
+\documentclass[UTF8, a4paper, 11pt, fontset=none]{ctexart}
+
+% ── 字体（fontset=none 需要显式指定；已验证 macOS + TeX Live 2026 可编译）──
+\usepackage{fontspec}
+\setCJKmainfont{Songti SC}
+\setCJKsansfont{Heiti SC}
+\setCJKmonofont{PingFang SC}
+\setmainfont{Times New Roman}
+\setmonofont{Menlo}
+
+\usepackage[a4paper, margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{subcaption}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true, linkcolor=blue, citecolor=blue, urlcolor=blue]{hyperref}
+
+\setlist{itemsep=2pt, topsep=3pt}
+
+% ── 定理环境 ────────────────────────────────────────────────────────────────
+\theoremstyle{definition}
+\newtheorem{definition}{定义}
+\newtheorem{example}{例}
+\theoremstyle{remark}
+\newtheorem{remark}{注}
+
+% ── 标题块 ──────────────────────────────────────────────────────────────────
+\title{ {{title}} }
+\author{ {{author}} \thanks{ {{affiliation}} \quad 联系方式：{{email}} } }
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+{{abstract}}
+\end{abstract}
+
+\noindent\textbf{关键词：}\quad {{keywords}}
+
+% ── 正文骨架 ────────────────────────────────────────────────────────────────
+\section{Introduction}
+\label{sec:intro}
+% 说明问题背景与动机：用 3~5 句话回答「为什么这个任务重要」和「现有方法卡在哪」。
+% 末尾给出贡献列表，读者不读正文也应知道本文做了什么。
+\begin{itemize}
+  \item 贡献一：提出……
+  \item 贡献二：设计……
+  \item 贡献三：在……上验证……
+\end{itemize}
+
+\section{Related Work}
+\label{sec:related}
+% 按「问题设定」而非「时间顺序」组织：先讲与本文最接近的工作，再说差异。
+% 每小节末尾用一句话点明与本文的区别，避免读者认为你只是罗列。
+%
+% 下面这段是 refs.bib 的用法示范：\cite 必须真正出现在正文里（不能只写在
+% % 注释中），否则 bibtex 会报 "I found no \citation commands" 且参考文献为空。
+% 删掉这段时请同时删掉 refs.bib 和末尾的 \bibliography 两行。
+序列建模可参考 Transformer \cite{vaswani2017attention}，预训练语言表示见
+\cite{devlin2019bert}，方法学背景建议参阅 \cite{zhou2016ml}。
+
+\section{Method}
+\label{sec:method}
+\subsection{Problem Formulation}
+% 用符号表 + 文字把问题定义清楚：输入、输出、优化目标。
+% 符号首次出现处用 $\boldsymbol{x}$ 这类写法，全文保持一致。
+
+\subsection{Overall Architecture}
+\begin{figure}[t]
+  \centering
+  % \includegraphics[width=\linewidth]{figures/overview.pdf}
+  \fbox{\parbox[c][3cm][c]{0.92\linewidth}{\centering 总览图位置：整体架构与数据流}}
+  \caption{模型整体框架。标注各模块间的张量形状与数据流方向。}
+  \label{fig:overview}
+\end{figure}
+
+\subsection{Training Objective}
+\begin{equation}
+  \mathcal{L} = \mathcal{L}_{\mathrm{task}} + \lambda \mathcal{L}_{\mathrm{reg}}
+  \label{eq:loss}
+\end{equation}
+% 逐项解释损失函数来源；符号要与 \ref{eq:loss} 对应。
+
+\section{Experiments}
+\label{sec:exp}
+\subsection{Setup}
+% 数据集：来源、规模、划分方式、预处理。
+% 基线：至少覆盖 3 个有代表性的对比方法。
+% 指标：主指标 + 效率指标（参数量 / 推理时延 / 显存）。
+\begin{table}[t]
+  \centering
+  \caption{主实验结果。加粗为最优，下划线为次优。}
+  \label{tab:main}
+  \begin{tabular}{lccc}
+    \toprule
+    Method & Metric-A $\uparrow$ & Metric-B $\uparrow$ & Params \\
+    \midrule
+    Baseline-1 & -- & -- & -- \\
+    \textbf{Ours}  & -- & -- & -- \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Main Results}
+% 对照 \ref{tab:main} 讨论：提升多少、是否显著、是否随规模稳定。
+\subsection{Ablation Study}
+% 逐个去掉模块，说明每个模块的贡献；只放有解释力的行。
+\subsection{Analysis}
+% 失败案例与局限性。审稿人一定会问，先写比被问好。
+
+\section{Conclusion}
+% 三句话：做了什么、怎么验证、下一步做什么。不要复述摘要。
+
+\bibliographystyle{gbt7714-numerical}
+\bibliography{refs}
+
+\end{document}

@@ -1,0 +1,23 @@
+Source: assistant
+Section: utils
+Priority: optional
+Maintainer: Assistant Labs <labs@assistant.local>
+Build-Depends: debhelper-compat (= 13), python3 (>= 3.10), dh-python, python3-dev (>= 3.10), python3-pip (>= 21.0), libx11-dev, libxcb1-dev, libxkbcommon-dev, libegl1-dev, libopengl-dev, libdbus-1-dev, libsecret-1-dev, pkg-config
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+Vcs-Git: https://github.com/assistant/assistant.git
+
+Package: assistant
+Architecture: amd64 arm64
+Depends: ${python3:Depends}, ${misc:Depends}, python3-tk, libx11-6, libxcb1, libxkbcommon0, libegl1, libgl1, libdbus-1-3, libsecret-1-0, libnotify4, libpulse0
+Recommends: fonts-noto-cjk, fonts-wqy-microhei, fonts-wqy-zenhei
+Suggests: ollama
+Description: Local AI assistant for researchers
+ A privacy-first, local AI assistant desktop application for researchers.
+ .
+ Features include:
+  * Paper search and citation management
+  * PDF parsing and annotation
+  * Integration with local LLM models
+  * Research workflow automation
+  * Cross-platform note-taking and memory

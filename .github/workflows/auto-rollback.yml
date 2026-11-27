@@ -1,0 +1,199 @@
+name: Auto Rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_version:
+        description: 'Target version to rollback to (e.g., v1.2.3). If empty, rolls back to previous stable release.'
+        required: false
+        type: string
+      reason:
+        description: 'Reason for rollback'
+        required: true
+        type: string
+      skip_deploy:
+        description: 'Skip deployment step (only find version)'
+        required: false
+        type: boolean
+        default: false
+  issue_comment:
+    types: [created]
+    branches: [main]
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  find-version:
+    runs-on: ubuntu-latest
+    outputs:
+      current_version: ${{ steps.current.outputs.version }}
+      rollback_version: ${{ steps.find.outputs.version }}
+      is_latest: ${{ steps.find.outputs.is_latest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Get current deployed version
+        id: current
+        run: |
+          # 获取当前 deployed 的版本（从最新 tag 或 release）
+          CURRENT_VERSION=$(gh release list --limit 1 --json tagName -q '.[0].tagName' 2>/dev/null || echo "")
+          if [ -z "$CURRENT_VERSION" ]; then
+            # 尝试从 git tag 获取
+            CURRENT_VERSION=$(git describe --tags --abbrev=0 2>/dev/null || echo "unknown")
+          fi
+          echo "version=$CURRENT_VERSION" >> $GITHUB_OUTPUT
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Find previous stable version
+        id: find
+        run: |
+          # ⚠ 不要把 untrusted input 直接内联进本脚本（那正是本文件修掉的 bug）。
+          #   GitHub Actions 会把表达式**先替换成文本再交给 shell**，
+          #   所以一个带引号的输入就能闭掉引号、追加任意命令。
+          #   正确做法：值走 env，脚本里只引用 "$TARGET"。
+          TARGET="$TARGET_INPUT"
+
+          if [ -n "$TARGET" ]; then
+            # 用户指定了目标版本
+            echo "version=$TARGET" >> $GITHUB_OUTPUT
+            echo "is_latest=false" >> $GITHUB_OUTPUT
+          else
+            # 自动查找上一个稳定版本
+            # 策略：获取所有 release，按发布时间倒序，取第二个
+            PREV_VERSION=$(gh release list --limit 2 --json tagName -q '.[1].tagName' 2>/dev/null || echo "")
+
+            if [ -z "$PREV_VERSION" ]; then
+              # 备选：从 git tag 查找（排除最新 tag）
+              PREV_VERSION=$(git tag --sort=-creatordate | head -n 2 | tail -n 1)
+            fi
+
+            if [ -n "$PREV_VERSION" ]; then
+              echo "version=$PREV_VERSION" >> $GITHUB_OUTPUT
+              echo "is_latest=false" >> $GITHUB_OUTPUT
+            else
+              echo "version=no-rollback-target" >> $GITHUB_OUTPUT
+              echo "is_latest=true" >> $GITHUB_OUTPUT
+            fi
+          fi
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_INPUT: ${{ github.event.inputs.target_version }}
+
+  comment-trigger:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'issue_comment'
+    steps:
+      - name: Check comment content
+        id: check
+        if: contains(github.event.comment.body, '/rollback')
+        run: |
+          echo "Rollback triggered by issue comment"
+          # ⚠ 这里原来直接内联了评论原文，
+          #   是**实测可利用**的：issue_comment 对任何能评论的人开放，
+          #   而 GITHUB_TOKEN 还能建 issue —— 恶意评论体可变成可执行命令。
+          #   值必须走 env，脚本里只引用 "$COMMENT_BODY"。
+          echo "Comment: $COMMENT_BODY"
+        env:
+          COMMENT_BODY: ${{ github.event.comment.body }}
+    outputs:
+      triggered: ${{ steps.check.outcome }}
+
+  rollback:
+    needs: [find-version, comment-trigger]
+    runs-on: ubuntu-latest
+    if: |
+      (github.event_name == 'workflow_dispatch' && needs.find-version.outputs.rollback_version != 'no-rollback-target') ||
+      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '/rollback'))
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.find-version.outputs.rollback_version }}
+          fetch-depth: 0
+
+      - name: Run rollback deployment
+        if: ${{ !inputs.skip_deploy && github.event_name == 'workflow_dispatch' }}
+        run: |
+          # ⚠ 同上：三个值都走 env，不内联表达式。
+          CURRENT="$CURRENT_VERSION"
+          ROLLBACK="$ROLLBACK_VERSION"
+          REASON="$REASON_INPUT"
+          IMAGE="ghcr.io/${{ github.repository }}"
+
+          echo "=== Rollback Execution ==="
+          echo "Current version: $CURRENT"
+          echo "Rolling back to: $ROLLBACK"
+          echo "Reason: $REASON"
+
+          # 这里应该包含实际的回滚逻辑
+          # 例如：
+          # 1. 拉取指定版本的 Docker 镜像
+          # 2. 重新部署到目标环境
+          # 3. 重启服务
+
+          # 示例：打印回滚命令（实际部署时替换为具体命令）
+          echo "docker pull $IMAGE:$ROLLBACK"
+          echo "docker tag $IMAGE:$ROLLBACK $IMAGE:latest"
+          echo "docker push $IMAGE:latest"
+
+          # 如果使用 Kubernetes：
+          # kubectl set image deployment/app app=$IMAGE:$ROLLBACK
+        env:
+          CURRENT_VERSION: ${{ needs.find-version.outputs.current_version }}
+          ROLLBACK_VERSION: ${{ needs.find-version.outputs.rollback_version }}
+          REASON_INPUT: ${{ github.event.inputs.reason }}
+
+      - name: Create rollback issue
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          # ⚠ 同上，reason 不内联。
+          CURRENT="$CURRENT_VERSION"
+          ROLLBACK="$ROLLBACK_VERSION"
+          REASON="$REASON_INPUT"
+          TIME="$(date -u +'%Y-%m-%d %H:%M UTC')"
+
+          # 用 printf + 真实换行。原来写的是 URL 编码的 %0A，
+          # 而 `gh issue create --body` 收的是**纯文本**、不解码 ——
+          # 建出来的 issue 正文会字面显示 "%0A"。
+          BODY=$(printf '**Rollback executed**\n- From: %s\n- To: %s\n- Reason: %s\n- Triggered by: %s\n- Time: %s' \
+            "$CURRENT" "$ROLLBACK" "$REASON" "${{ github.triggering_actor }}" "$TIME")
+
+          gh issue create \
+            --title "Rollback: $ROLLBACK <- $CURRENT" \
+            --body "$BODY" \
+            --label "rollback,automated"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CURRENT_VERSION: ${{ needs.find-version.outputs.current_version }}
+          ROLLBACK_VERSION: ${{ needs.find-version.outputs.rollback_version }}
+          REASON_INPUT: ${{ github.event.inputs.reason }}
+
+      - name: Post rollback notification
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          ROLLBACK=${{ needs.find-version.outputs.rollback_version }}
+
+          # 可选：发送通知到 Slack/Discord 等
+          # 以下为示例，实际需要配置 secrets
+          echo "通知: Rollback 完成，回滚到 $ROLLBACK"
+
+          # Slack webhook 示例（需要配置 SLACK_WEBHOOK_URL）
+          # curl -X POST -H 'Content-type: application/json' \
+          #   --data '{"text":"🔄 Rollback completed: rolled back to '"$ROLLBACK"'"}' \
+          #   ${{ secrets.SLACK_WEBHOOK_URL }}
+
+  no-op:
+    runs-on: ubuntu-latest
+    needs: [find-version]
+    if: github.event_name == 'workflow_dispatch' && needs.find-version.outputs.rollback_version == 'no-rollback-target'
+    steps:
+      - name: No rollback target available
+        run: |
+          echo "No rollback target available. Cannot determine previous stable version."
+          echo "Please specify a target version manually."

@@ -1,0 +1,21 @@
+{
+  "status": "error",
+  "reason": "论文订阅读取失败：RuntimeError: boom",
+  "how_to": "",
+  "alerts": [],
+  "subscriptions": [
+    {
+      "name": "steering",
+      "keywords": "abs:\"activation steering\"",
+      "categories": [],
+      "new_count": 1,
+      "status": "ok"
+    }
+  ],
+  "analysis_status": "not_run",
+  "date": "2026-10-20",
+  "checked_at": "2026-10-20T09:00:00+08:00",
+  "source": "arxiv",
+  "scan_id": "fixture-scan-0001",
+  "partial": false
+}

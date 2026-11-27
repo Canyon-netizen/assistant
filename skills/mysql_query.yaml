@@ -1,0 +1,59 @@
+name: mysql_query
+version: "1.0.0"
+description: |
+  Run a read-only SQL query against MySQL / MariaDB.
+  Returns columns, rows, row_count, truncated, execution_ms.
+
+  Use when:
+    - 用户提供 MySQL 连接信息（host/user/password/database）
+    - 数据在 MySQL 里（爬虫库、旧业务库）
+  Do NOT use for:
+    - SQLite 文件（用 sqlite_query）
+    - PostgreSQL（用 postgres_query）
+
+input_schema:
+  type: object
+  properties:
+    query:
+      type: string
+      description: "SQL 语句，只允许 SELECT / WITH / SHOW / DESCRIBE / EXPLAIN"
+    dsn:
+      type: string
+      description: "mysql://user:pass@host:3306/dbname；不传则读环境变量 MYSQL_DSN"
+    params:
+      type: array
+      description: "绑定参数（%s 占位）"
+      items: { type: [string, number, boolean, "null"] }
+    max_rows:
+      type: integer
+      default: 1000
+      minimum: 1
+      maximum: 10000
+    timeout_ms:
+      type: integer
+      default: 15000
+      maximum: 120000
+  required: [query]
+
+output_schema:
+  type: object
+  properties:
+    columns: { type: array, items: { type: string } }
+    rows: { type: array, items: { type: object } }
+    row_count: { type: integer }
+    truncated: { type: boolean }
+    execution_ms: { type: number }
+
+failure_handling:
+  retry_count: 1
+  fallback: "认证失败直接返回错误（不重试）；连接超时可重试 1 次"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 20-15000
+  network: "1 TCP 连接 + 1 query"
+
+dependencies:
+  - PyMySQL
+
+tags: [data, mysql, sql, query]

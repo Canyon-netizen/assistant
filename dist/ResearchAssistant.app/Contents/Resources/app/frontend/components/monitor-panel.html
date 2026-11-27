@@ -1,0 +1,182 @@
+<!-- app/frontend/components/monitor-panel.html (A-051 ~ A-060) -->
+<!-- 运行监控面板：顶栏「监控」按钮打开 -->
+<style>
+.mp-bg {
+  position: fixed; inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  z-index: 3600;
+}
+.mp-bg.open { display: flex; }
+.mp-modal {
+  width: 860px;
+  max-width: 94vw;
+  height: 640px;
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-elevated, #1a1f26);
+  border: 1px solid var(--border, #2a3038);
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+}
+.mp-header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border, #2a3038);
+  font-size: 14px; font-weight: 600;
+}
+.mp-close {
+  background: transparent; border: none; color: var(--fg-dim, #9aa0a6);
+  cursor: pointer; font-size: 15px; padding: 2px 8px; border-radius: 4px;
+}
+.mp-close:hover { background: var(--bg-input, #232830); color: var(--fg, #e8eaed); }
+
+/* ── 概览卡 ── */
+.mp-overview {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  padding: 12px 16px 0;
+}
+.mp-card {
+  background: var(--bg-input, #232830);
+  border: 1px solid var(--border, #2a3038);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+.mp-card .k { font-size: 11px; color: var(--fg-dim, #9aa0a6); margin-bottom: 3px; }
+.mp-card .v { font-size: 15px; font-weight: 600; font-family: ui-monospace, monospace; }
+.mp-card .v.warn { color: var(--warning, #ff9800); }
+.mp-card .v.error { color: var(--error, #f44336); }
+.mp-card .v.ok { color: var(--success, #4caf50); }
+
+/* ── 告警 ── */
+.mp-alerts { padding: 8px 16px 0; }
+.mp-alert {
+  font-size: 12px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  margin-bottom: 6px;
+}
+.mp-alert.warn { background: rgba(255, 152, 0, 0.12); border: 1px solid rgba(255, 152, 0, 0.4); color: var(--warning, #ff9800); }
+.mp-alert.error { background: rgba(244, 67, 54, 0.12); border: 1px solid rgba(244, 67, 54, 0.4); color: var(--error, #f44336); }
+
+/* ── 健康 ── */
+.mp-health { display: flex; gap: 12px; padding: 8px 16px 0; flex-wrap: wrap; }
+.mp-health-item { font-size: 12px; color: var(--fg-dim, #9aa0a6); }
+.mp-health-item .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; background: var(--fg-dim); }
+.mp-health-item .dot.ok { background: var(--success, #4caf50); }
+.mp-health-item .dot.bad { background: var(--error, #f44336); }
+
+/* ── Tab ── */
+.mp-tabs {
+  display: flex; gap: 2px;
+  padding: 10px 16px 0;
+  border-bottom: 1px solid var(--border, #2a3038);
+}
+.mp-tab {
+  background: transparent; border: none;
+  color: var(--fg-dim, #9aa0a6);
+  padding: 6px 14px; cursor: pointer;
+  font-size: 13px; font-family: inherit;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+.mp-tab.active { color: var(--fg, #e8eaed); border-bottom-color: var(--accent, #4a9eff); }
+.mp-body { flex: 1; overflow: hidden; display: flex; flex-direction: column; }
+
+/* ── 日志工具条 ── */
+.mp-log-tools {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 16px;
+  font-size: 12px;
+  color: var(--fg-dim, #9aa0a6);
+}
+.mp-log-tools label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+.mp-log-tools .spacer { flex: 1; }
+
+/* ── 日志流 ── */
+.mp-log {
+  flex: 1;
+  overflow-y: auto;
+  margin: 0 16px 12px;
+  background: var(--bg, #0f1419);
+  border: 1px solid var(--border, #2a3038);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-family: ui-monospace, monospace;
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+.mp-log .row { white-space: pre-wrap; word-break: break-all; }
+.mp-log .ts { color: #555; }
+.mp-log .lvl { font-weight: 600; margin: 0 6px; }
+.mp-log .lvl.DEBUG { color: #78909c; }
+.mp-log .lvl.INFO  { color: #4a9eff; }
+.mp-log .lvl.WARN  { color: #ff9800; }
+.mp-log .lvl.ERROR { color: #f44336; }
+
+/* ── 表格（错误/技能/最近请求） ── */
+.mp-table-wrap { flex: 1; overflow-y: auto; padding: 8px 16px 12px; }
+.mp-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.mp-table th {
+  text-align: left; color: var(--fg-dim, #9aa0a6); font-weight: 400;
+  padding: 6px 10px; border-bottom: 1px solid var(--border, #2a3038);
+  position: sticky; top: 0; background: var(--bg-elevated, #1a1f26);
+}
+.mp-table td { padding: 6px 10px; border-bottom: 1px solid var(--border, #2a3038); }
+.mp-table tr:hover td { background: var(--bg-input, #232830); }
+.mp-table .mono { font-family: ui-monospace, monospace; }
+.mp-table .bad { color: var(--error, #f44336); }
+.mp-empty { padding: 24px; text-align: center; color: var(--fg-dim, #9aa0a6); font-size: 12px; }
+</style>
+
+<div class="mp-bg" id="mp-bg">
+  <div class="mp-modal">
+    <div class="mp-header">
+      <span>📊 运行监控</span>
+      <button class="mp-close" onclick="mpClose()">✕</button>
+    </div>
+
+    <div class="mp-overview">
+      <div class="mp-card"><div class="k">运行时长</div><div class="v" id="mp-uptime">—</div></div>
+      <div class="mp-card"><div class="k">请求 / 错误率</div><div class="v" id="mp-req">—</div></div>
+      <div class="mp-card"><div class="k">延迟 P50 / P95</div><div class="v" id="mp-lat">—</div></div>
+      <div class="mp-card"><div class="k">LLM 调用 / 均耗时</div><div class="v" id="mp-llm">—</div></div>
+    </div>
+
+    <div class="mp-alerts" id="mp-alerts"></div>
+    <div class="mp-health" id="mp-health"></div>
+
+    <div class="mp-tabs">
+      <button class="mp-tab active" data-mp="logs" onclick="mpSwitchTab('logs')">日志</button>
+      <button class="mp-tab" data-mp="errors" onclick="mpSwitchTab('errors')">错误聚合</button>
+      <button class="mp-tab" data-mp="skills" onclick="mpSwitchTab('skills')">技能统计</button>
+      <button class="mp-tab" data-mp="requests" onclick="mpSwitchTab('requests')">最近请求</button>
+    </div>
+
+    <div class="mp-body">
+      <div id="mp-tab-logs" style="display:flex;flex-direction:column;flex:1;overflow:hidden">
+        <div class="mp-log-tools">
+          <label><input type="checkbox" class="mp-lvl" value="DEBUG">DEBUG</label>
+          <label><input type="checkbox" class="mp-lvl" value="INFO" checked>INFO</label>
+          <label><input type="checkbox" class="mp-lvl" value="WARN" checked>WARN</label>
+          <label><input type="checkbox" class="mp-lvl" value="ERROR" checked>ERROR</label>
+          <span class="spacer"></span>
+          <button class="mp-tab" onclick="mpClearLog()" style="padding:4px 10px">清屏</button>
+          <button class="mp-tab" onclick="mpExportLogs()" style="padding:4px 10px">导出日志</button>
+        </div>
+        <div class="mp-log" id="mp-log"></div>
+      </div>
+      <div id="mp-tab-errors" class="mp-table-wrap" style="display:none"></div>
+      <div id="mp-tab-skills" class="mp-table-wrap" style="display:none"></div>
+      <div id="mp-tab-requests" class="mp-table-wrap" style="display:none"></div>
+    </div>
+  </div>
+</div>
+
+<script src="/static/js/monitor-panel.js" defer></script>

@@ -1,0 +1,88 @@
+% !TeX program = xelatex
+% resume — 一页中文简历骨架（ctexart，按 section 填写经历）
+% 面向中文求职/学术简历；建议保持单页。
+% 编译：xelatex main
+\documentclass[UTF8, a4paper, 10pt, fontset=none]{ctexart}
+
+% ── 字体（fontset=none 需显式指定；已验证 macOS + TeX Live 2026 可编译）────
+\usepackage{fontspec}
+\setCJKmainfont{Songti SC}
+\setCJKsansfont{Heiti SC}
+\setCJKmonofont{PingFang SC}
+\setmainfont{Times New Roman}
+\setmonofont{Menlo}
+
+\usepackage[a4paper, top=1.6cm, bottom=1.6cm, left=2cm, right=2cm]{geometry}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage[hidelinks]{hyperref}
+
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlist[itemize]{leftmargin=1.2em, itemsep=0pt, topsep=2pt, parsep=0pt}
+\setlist[enumerate]{leftmargin=1.4em, itemsep=0pt, topsep=2pt, parsep=0pt}
+
+% 紧凑的 section 标题：一页简历里标题要省地方
+% 注：这里不用 \titlerule —— ctexart + titlesec 下它会在 \begin{document} 之前
+% 抛 "Missing \begin{document}"（实测）。改用 \rule，稳定。
+\titleformat{\section}{\large\bfseries\raggedright}{}{0pt}{}[\vspace{-3pt}\rule{\linewidth}{0.4pt}]
+\titlespacing*{\section}{0pt}{6pt}{3pt}
+
+\begin{document}
+
+% ── 标题块 ──────────────────────────────────────────────────────────────────
+\begin{center}
+  {\Huge\bfseries {{name}} \par}
+  \vspace{2pt}
+  {\small
+    {{email}} \enspace\textbar\enspace {{phone}}%
+    \enspace\textbar\enspace \href{https://github.com/{{github}}}{{{github}}}
+  }
+\end{center}
+
+\vspace{4pt}
+
+\begin{center}
+  \begin{minipage}{0.94\textwidth}
+    \textit{ {{summary}} }
+  \end{minipage}
+\end{center}
+
+% ── 正文骨架 ────────────────────────────────────────────────────────────────
+\section{教育背景}
+\begin{itemize}
+  \item \textbf{学位 · 学校名称}，专业，2019--2023 \hfill 硕士期间 GPA 3.8/4.0
+  \begin{itemize}
+    \item 核心课程：机器学习、优化、概率统计
+  \end{itemize}
+  \item \textbf{学位 · 学校名称}，专业，2015--2019
+\end{itemize}
+
+\section{研究经历}
+\begin{itemize}
+  \item \textbf{课题名称}，某某实验室，2022--至今
+  \begin{itemize}
+    \item 一句话说清你负责的部分与最终结论（含量化结果优先）
+    \item 产出：论文 / 代码 / 报告，附链接
+  \end{itemize}
+\end{itemize}
+
+\section{论文发表}
+\begin{itemize}
+  \item 作者名, 合作者. \textbf{论文标题}. 会议/期刊名, 年份.
+    \hfill \textit{一作 / 共同一作 / 合作者}
+\end{itemize}
+
+\section{竞赛与奖项}
+\begin{itemize}
+  \item 奖项名称，等级（国家级 / 省级），年份
+\end{itemize}
+
+\section{技能}
+\begin{itemize}
+  \item \textbf{编程}：Python、C++、CUDA
+  \item \textbf{框架}：PyTorch、PyWebView、FastAPI
+  \item \textbf{工具}：Git、Linux、LaTeX、SQL
+\end{itemize}
+
+\end{document}

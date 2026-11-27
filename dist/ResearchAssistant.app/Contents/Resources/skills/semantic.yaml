@@ -1,0 +1,56 @@
+name: semantic
+version: "1.0.0"
+description: |
+  Lightweight semantic routing using TF-IDF cosine similarity.
+  No external embedding service required; suitable for offline/low-latency scenarios.
+
+  Use when:
+    - User query needs skill selection without LLM overhead
+    - Fast fallback routing before LLM-based routing
+  Do NOT use for:
+    - High-accuracy multi-lingual routing (use sentence-transformers)
+    - Complex semantic understanding (use LLM routing instead)
+
+input_schema:
+  type: object
+  properties:
+    query:
+      type: string
+      description: "用户查询"
+    skills_dir:
+      type: string
+      description: "skills 目录（默认当前目录）"
+    top_k:
+      type: integer
+      default: 3
+      minimum: 1
+      maximum: 10
+      description: "返回 top-k 个最匹配的 skill"
+
+output_schema:
+  type: object
+  properties:
+    query: { type: string }
+    count: { type: integer }
+    results:
+      type: array
+      items:
+        type: object
+        properties:
+          skill: { type: string }
+          description: { type: string }
+          score: { type: number }
+    error: { type: string }
+
+failure_handling:
+  retry_count: 0
+  fallback: "返回 error 并提示安装 scikit-learn"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 5-50
+  network: "0（纯本地计算）"
+
+dependencies:
+  - scikit-learn
+  - numpy

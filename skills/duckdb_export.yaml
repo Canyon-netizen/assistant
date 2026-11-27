@@ -1,0 +1,55 @@
+name: duckdb_export
+version: "1.0.0"
+description: |
+  Export SQL results (or whole files) to Parquet / CSV / JSON using DuckDB COPY.
+  Can merge multiple heterogeneous inputs into one output via a SELECT.
+
+  Use when:
+    - 分析完要把结果落盘（parquet/csv/json）
+    - 合并多个 csv/parquet 成一个 parquet
+  Do NOT use for:
+    - 写数据库表（用 data_export 的 db 模式）
+    - 只查询不落盘（用 duckdb_query）
+
+input_schema:
+  type: object
+  properties:
+    query:
+      type: string
+      description: "SELECT 语句，用 data/data2 引用输入文件"
+    path:
+      type: string
+      description: "主输入文件"
+    out_path:
+      type: string
+      description: "输出文件路径，必须落在允许目录内"
+    extra_paths: { type: array, items: { type: string } }
+    format:
+      type: string
+      enum: [parquet, csv, json]
+      default: parquet
+    overwrite: { type: boolean, default: false }
+  required: [path, query, out_path]
+
+output_schema:
+  type: object
+  properties:
+    out_path: { type: string }
+    format: { type: string }
+    bytes: { type: integer }
+    rows_written: { type: integer }
+    execution_ms: { type: number }
+
+failure_handling:
+  retry_count: 0
+  fallback: "目标已存在且 overwrite=false 时报 FileExistsError，不自动改名"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 100-10000
+  network: "0"
+
+dependencies:
+  - duckdb>=0.10.0
+
+tags: [data, duckdb, export, parquet]

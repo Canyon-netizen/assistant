@@ -1,0 +1,50 @@
+name: hf_hub_search
+version: "1.0.0"
+description: |
+  Search HuggingFace Hub for models or datasets.
+  Returns download counts, likes, tags, library, pipeline tag.
+
+  Use when:
+    - User wants to find a pretrained model (e.g. "找一个好的中文 embedding 模型")
+    - User wants to find a dataset (e.g. "搜索 GSM8K 数据集")
+  Do NOT use for:
+    - Downloading model files (use hf_hub CLI / snapshot_download)
+    - Running inference on a model (use transformers library)
+
+input_schema:
+  type: object
+  properties:
+    query:
+      type: string
+      required: true
+      description: "搜索关键词（模型名 / 任务 / 关键字）"
+    action:
+      type: string
+      enum: [models, datasets]
+      default: models
+    limit:
+      type: integer
+      default: 20
+      minimum: 1
+      maximum: 100
+  required: [query, action]
+
+output_schema:
+  type: object
+  properties:
+    total: { type: integer }
+    query: { type: string }
+    data:
+      type: array
+      items: { type: object }
+
+failure_handling:
+  retry_count: 2
+  fallback: "本地文件 / 手动指定 model_id"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 500-2000
+  network: "1 HTTP GET, ~50KB"
+
+dependencies: []

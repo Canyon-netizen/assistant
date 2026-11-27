@@ -1,0 +1,80 @@
+name: probability_calc
+version: "1.0.0"
+description: |
+  Evaluate common probability distributions: pdf/pmf, cdf, ppf (quantiles),
+  interval probabilities, mean and variance.
+
+  Use when:
+    - User needs a critical value, e.g. "t 分布自由度 10 的 97.5% 分位点"
+    - User asks "P(X <= 3)" or "P(1 < X < 5)" for a named distribution
+    - User needs mean/variance of a distribution with given parameters
+  Do NOT use for:
+    - Fitting a distribution to data (use scipy_optimize fit)
+    - Hypothesis tests with full sample data (see statsmodels_analysis)
+    - Combinatorics and Bayes updates (see probability_calc mode=combinatorics/bayes)
+
+input_schema:
+  type: object
+  properties:
+    distribution:
+      type: string
+      enum: [normal, binomial, poisson, exponential, t, chi2, uniform, beta]
+    params:
+      type: object
+    operation:
+      type: string
+      enum: [pdf, cdf, ppf, interval, stats]
+      default: "cdf"
+    x:
+      type: number
+    q:
+      type: number
+    bounds:
+      type: array
+      items: { type: number }
+    mode:
+      type: string
+      enum: [distribution, combinatorics, bayes]
+      default: "distribution"
+    count_op:
+      type: string
+      enum: [permutation, combination, factorial, multinomial]
+    n:
+      type: integer
+    k:
+      type: integer
+    groups:
+      type: array
+      items: { type: integer }
+    priors:
+      type: object
+    likelihoods:
+      type: object
+  required: [distribution, params]
+
+output_schema:
+  type: object
+  properties:
+    value: { type: number }
+    mean: { type: number }
+    variance: { type: number }
+    std: { type: number }
+    distribution: { type: string }
+    params: { type: object }
+    posterior: { type: object }
+    normalized: { type: boolean }
+    prior_sum: { type: number }
+    evidence_probability: { type: number }
+    most_likely: { type: string }
+
+failure_handling:
+  retry_count: 0
+  fallback: "Missing/invalid parameters return the required parameter names"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 1-20
+  cpu: "negligible; closed-form special functions"
+
+dependencies: [numpy]
+external_packages: [numpy, scipy]

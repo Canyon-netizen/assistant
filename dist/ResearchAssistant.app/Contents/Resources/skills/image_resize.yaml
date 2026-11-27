@@ -1,0 +1,60 @@
+name: image_resize
+version: "1.0.0"
+description: |
+  Resize an image to specified dimensions or scale using PIL.
+  Supports aspect ratio preservation and multiple interpolation methods.
+
+  Use when:
+    - User wants to resize an image to specific dimensions
+    - User wants to scale an image by a factor
+    - User needs different interpolation quality (nearest/bilinear/bicubic/lanczos)
+  Do NOT use for:
+    - Creating thumbnails (use video_thumbnail)
+    - Converting formats (use image_format)
+
+input_schema:
+  type: object
+  properties:
+    input_path:
+      type: string
+      description: "Path to the input image file"
+    width:
+      type: integer
+      description: "Target width in pixels"
+    height:
+      type: integer
+      description: "Target height in pixels"
+    scale:
+      type: number
+      description: "Scale factor (e.g., 0.5 for half size)"
+    interpolation:
+      type: string
+      enum: [nearest, bilinear, bicubic, lanczos, box, hamming]
+      default: lanczos
+      description: "Interpolation algorithm"
+    output_path:
+      type: string
+      description: "Output path (auto-generated if not specified)"
+    maintain_aspect:
+      type: boolean
+      default: true
+      description: "Maintain aspect ratio when only one dimension specified"
+
+output_schema:
+  type: object
+  properties:
+    output_path: { type: string }
+    original_size: { type: object, properties: { width: { type: integer }, height: { type: integer } } }
+    new_size: { type: object, properties: { width: { type: integer }, height: { type: integer } } }
+    scale: { type: number }
+
+failure_handling:
+  retry_count: 0
+  fallback: "Mock mode when PIL unavailable"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 100-500
+  network: "0"
+
+dependencies: ["PIL (optional, mock if unavailable)"]

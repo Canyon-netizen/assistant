@@ -1,0 +1,60 @@
+# 每日论文摘要工作流
+#
+# ── 步骤验收（accept:）2026-10-03 ──
+# 只给**实测有牙齿**的步骤声明验收。判据全部来自真跑
+# （`.cache/probe/probe_accept_targets.py`），不是从源码推算的。
+#
+# `search` 的守卫是这里最要紧的一条：`arxiv_search.run` 返回**裸 list**，
+# 检索到 0 篇时它返回 `[]` —— 没有 error 键、没有 status 键，
+# 引擎 `_classify_result([])` 判 **ok**。也就是说「一篇没搜到」在验收
+# 出现之前**一路绿灯**，还会让下游 summarize 拿着空列表照样编一段总结。
+# 实测 0 篇 → 验收 failed，1 篇 → passed。
+name: daily_paper_digest
+description: 搜索指定主题的最新论文并生成摘要
+params:
+  topic:
+    default: "machine learning"
+    description: "检索主题"
+  max_results:
+    default: 5
+    description: "最多取几篇"
+steps:
+  - id: search
+    skill: arxiv_search
+    params:
+      query: "${topic}"
+      max_results: "${max_results}"
+    # json.dumps 出来的论文条目里有 "arxiv_id" 键；0 篇时输出是 "[]"。
+    accept:
+      output_contains: '"arxiv_id"'
+
+  - id: summarize
+    prompt: |
+      请用 3-5 句话总结以下论文列表的核心工作与研究趋势：
+      ${steps.search.result}
+    depends_on: [search]
+    on_error: skip
+    # ⚠ `output_min_chars: 200` **量不出成功与翻车**（2026-10-03 实测）：
+    #   本模板翻车产出 **214 / 227 字符** —— 两份都 **> 200**，全判 passed。
+    # 原文的依据是「实测过的翻车样本约 80 字符」，那句已被实测推翻：
+    # 真 LLM 翻车时产出的是**结构化礼貌长文**，不是一句话。
+    #
+    # ⇒ 与 paper_deep_read 同一个根因：能分开的是**上游占位符**。
+    # `search` 步搜到 0 篇时返回裸 `[]`、引擎判 ok，占位符进 prompt 后
+    # 模型照样写出 3-5 句像模像样的总结，然后被 200 判 passed。
+    # 49 次真实调用量到的精度：成功 **0/21** 含（零误杀），翻车 3/9 含。
+    # 判据见 workflows/tests/test_template_lacks_coverage.py。
+    accept:
+      output_min_chars: 200
+      output_lacks: ["«未解析:"]
+
+  - id: notify_done
+    type: bridge
+    message_type: notification
+    content: "论文摘要已完成：${steps.summarize.result}"
+    priority: normal
+    target_platforms: [slack, feishu]
+    depends_on: [summarize]
+    on_error: skip
+    # 刻意**不加**验收：投递本身没有可核验的产物，判据只能靠猜通道状态，
+    # 那是在制造一条测空气的守卫。

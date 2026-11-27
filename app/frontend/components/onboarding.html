@@ -1,0 +1,310 @@
+<!-- app/frontend/components/onboarding.html (A-016-1) -->
+<!-- 首次使用引导向导 -->
+<style>
+.onboarding-bg {
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,0.6);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  z-index: 300;
+}
+.onboarding-bg.open { display: flex; }
+
+.onboarding-modal {
+  background: var(--bg-elevated, #1a1f26);
+  border: 1px solid var(--border, #2a3038);
+  border-radius: 12px;
+  padding: 28px;
+  width: 560px;
+  max-height: 85vh;
+  overflow-y: auto;
+}
+.onboarding-modal h2 {
+  font-size: 20px;
+  margin-bottom: 24px;
+  color: var(--fg, #e8eaed);
+}
+
+/* 步骤指示器 */
+.ob-steps-indicator {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 24px;
+}
+.ob-step-dot {
+  flex: 1;
+  height: 4px;
+  background: var(--border, #2a3038);
+  border-radius: 2px;
+  transition: background 0.3s;
+}
+.ob-step-dot.active { background: var(--accent, #4a9eff); }
+.ob-step-dot.done { background: var(--success, #4caf50); }
+
+/* 步骤内容 */
+.ob-step {
+  display: none;
+}
+.ob-step.active { display: block; }
+.ob-step h3 {
+  font-size: 16px;
+  margin-bottom: 16px;
+  color: var(--fg, #e8eaed);
+}
+
+/* LLM 来源选择 */
+.llm-source-options {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+.llm-source-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  background: var(--bg, #0f1419);
+  border: 2px solid var(--border, #2a3038);
+  border-radius: 10px;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+.llm-source-option:hover {
+  border-color: var(--accent-dim, #2c5e8f);
+}
+.llm-source-option.selected {
+  border-color: var(--accent, #4a9eff);
+  background: rgba(74, 158, 255, 0.08);
+}
+.llm-source-option input { display: none; }
+.llm-source-option .source-icon { font-size: 28px; }
+.llm-source-option .source-info { flex: 1; }
+.llm-source-option .source-label {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--fg, #e8eaed);
+}
+.llm-source-option .source-desc {
+  font-size: 12px;
+  color: var(--fg-dim, #9aa0a6);
+  margin-top: 2px;
+}
+
+/* 配置表单 */
+.ob-form-row {
+  margin-bottom: 16px;
+}
+.ob-form-row label {
+  display: block;
+  font-size: 13px;
+  color: var(--fg-dim, #9aa0a6);
+  margin-bottom: 6px;
+}
+.ob-form-row input,
+.ob-form-row select {
+  width: 100%;
+  background: var(--bg-input, #232830);
+  border: 1px solid var(--border, #2a3038);
+  color: var(--fg, #e8eaed);
+  padding: 10px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-family: inherit;
+}
+.ob-form-row input:focus,
+.ob-form-row select:focus {
+  outline: none;
+  border-color: var(--accent, #4a9eff);
+}
+
+/* 完成页 */
+.ob-finish {
+  text-align: center;
+  padding: 20px 0;
+}
+.ob-finish .icon {
+  font-size: 48px;
+  margin-bottom: 16px;
+}
+.ob-finish p {
+  color: var(--fg-dim, #9aa0a6);
+  font-size: 14px;
+}
+
+/* 按钮 */
+.ob-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 24px;
+}
+.ob-actions button {
+  padding: 10px 24px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 14px;
+  transition: all 0.2s;
+}
+.ob-btn-primary {
+  background: var(--accent, #4a9eff);
+  border: none;
+  color: white;
+}
+.ob-btn-primary:hover { background: var(--accent-dim, #2c5e8f); }
+.ob-btn-secondary {
+  background: transparent;
+  border: 1px solid var(--border, #2a3038);
+  color: var(--fg-dim, #9aa0a6);
+}
+.ob-btn-secondary:hover { color: var(--fg, #e8eaed); }
+.ob-skip-link {
+  display: block;
+  text-align: center;
+  margin-top: 16px;
+  color: var(--fg-dim, #9aa0a6);
+  font-size: 13px;
+  cursor: pointer;
+  text-decoration: underline;
+  background: none;
+  border: none;
+}
+.ob-skip-link:hover { color: var(--fg, #e8eaed); }
+
+/* 模型加载状态 */
+.models-loading {
+  color: var(--fg-dim, #9aa0a6);
+  font-size: 13px;
+  padding: 8px;
+}
+</style>
+
+<div class="onboarding-bg" id="onboarding-modal">
+  <div class="onboarding-modal">
+    <h2>开始设置</h2>
+
+    <div class="ob-steps-indicator">
+      <div class="ob-step-dot active" data-ob-step="1"></div>
+      <div class="ob-step-dot" data-ob-step="2"></div>
+      <div class="ob-step-dot" data-ob-step="3"></div>
+      <div class="ob-step-dot" data-ob-step="4"></div>
+    </div>
+
+    <!-- Step 1: 选择 LLM 来源 -->
+    <div class="ob-step active" data-ob-step="1">
+      <h3>步骤 1: 选择 LLM 来源</h3>
+      <div class="llm-source-options">
+        <label class="llm-source-option selected" data-source="ollama">
+          <input type="radio" name="llm-source" value="ollama" checked>
+          <span class="source-icon">🏠</span>
+          <div class="source-info">
+            <div class="source-label">Ollama（本地）</div>
+            <div class="source-desc">在本机运行模型，隐私安全，离线可用</div>
+          </div>
+        </label>
+        <label class="llm-source-option" data-source="openai">
+          <input type="radio" name="llm-source" value="openai">
+          <span class="source-icon">☁️</span>
+          <div class="source-info">
+            <div class="source-label">OpenAI 兼容 API</div>
+            <div class="source-desc">连接兼容 API 服务，需要 API Key</div>
+          </div>
+        </label>
+      </div>
+      <div class="ob-actions">
+        <span></span>
+        <button class="ob-btn-primary" onclick="obNextStep()">下一步</button>
+      </div>
+      <button class="ob-skip-link" onclick="obSkip()">跳过设置，直接使用</button>
+    </div>
+
+    <!-- Step 2: 配置 -->
+    <div class="ob-step" data-ob-step="2">
+      <h3>步骤 2: 配置</h3>
+      <p>保存配置与模型能否运行分开确认；模型暂时不可用时仍可使用任务和本地记录。</p>
+
+      <div id="ob-ollama-config">
+        <div class="ob-form-row">
+          <label>选择模型</label>
+          <button type="button" onclick="obLoadOllamaModels()">刷新模型</button>
+          <select id="ob-ollama-model">
+            <option value="">加载中...</option>
+          </select>
+        </div>
+        <div class="ob-form-row">
+          <label>服务地址</label>
+          <input type="text" id="ob-ollama-url" value="http://localhost:11434" placeholder="http://localhost:11434">
+        </div>
+      </div>
+
+      <div id="ob-openai-config" style="display:none;">
+        <div class="ob-form-row">
+          <label>API Key</label>
+          <input type="password" id="ob-api-key" placeholder="sk-...">
+        </div>
+        <div class="ob-form-row">
+          <label>Base URL</label>
+          <input type="text" id="ob-api-url" value="https://api.openai.com/v1" placeholder="https://api.openai.com/v1">
+        </div>
+        <div class="ob-form-row">
+          <label>模型</label>
+          <input type="text" id="ob-api-model" value="gpt-4" placeholder="gpt-4">
+        </div>
+      </div>
+
+      <button type="button" onclick="obTestConnection()">测试当前填写</button>
+      <p id="ob-connection-result" role="status" aria-live="polite">尚未验证当前连接</p>
+      <div class="ob-actions">
+        <button class="ob-btn-secondary" onclick="obPrevStep()">上一步</button>
+        <button class="ob-btn-primary" onclick="obNextStep()">下一步</button>
+      </div>
+      <button class="ob-skip-link" onclick="obSkip()">跳过设置，直接使用</button>
+    </div>
+
+    <!-- Step 3: 导入论文（G-016，直达价值） -->
+    <div class="ob-step" data-ob-step="3">
+      <h3>步骤 3: 导入你的论文（推荐）</h3>
+      <p style="font-size:13px;color:var(--fg-dim,#9aa0a6);margin-bottom:14px;">
+        选一个存论文 PDF 的文件夹，建成索引后提问会<b>带出处引用</b>——这是本地第二大脑的核心体验。
+        数据只留在这台电脑上。
+      </p>
+
+      <div class="ob-form-row">
+        <label>论文文件夹路径</label>
+        <input type="text" id="ob-papers-folder" placeholder="例如 ~/Documents/papers" autocomplete="off">
+      </div>
+
+      <div id="ob-import-scan" style="display:none;font-size:13px;color:var(--fg-dim,#9aa0a6);margin-bottom:12px;"></div>
+
+      <div id="ob-index-progress" style="display:none;margin-bottom:12px;">
+        <div style="height:6px;background:var(--bg,#0f1419);border-radius:3px;overflow:hidden;margin-bottom:6px;">
+          <div id="ob-index-fill" style="height:100%;width:0%;background:var(--accent,#4a9eff);transition:width .4s;"></div>
+        </div>
+        <div id="ob-index-text" style="font-size:12px;color:var(--fg-dim,#9aa0a6);"></div>
+      </div>
+
+      <div id="ob-suggest-questions" style="display:none;margin-bottom:12px;"></div>
+
+      <div class="ob-actions">
+        <button class="ob-btn-secondary" onclick="obPrevStep()">上一步</button>
+        <button class="ob-btn-primary" id="ob-import-next" onclick="obNextStep()">下一步</button>
+      </div>
+      <button class="ob-skip-link" onclick="obNextStep()">暂时跳过（之后在聊天里随时可导入）</button>
+    </div>
+
+    <!-- Step 4: 完成 -->
+    <div class="ob-step" data-ob-step="4">
+      <div class="ob-finish">
+        <div class="icon">🎉</div>
+        <h3>配置已保存</h3>
+        <p id="ob-finish-text">点击"完成"开始使用 Research Assistant</p>
+      </div>
+      <div class="ob-actions">
+        <button class="ob-btn-secondary" onclick="obPrevStep()">上一步</button>
+        <button class="ob-btn-primary" onclick="obFinish()">完成</button>
+      </div>
+    </div>
+  </div>
+</div>

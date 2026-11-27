@@ -1,0 +1,55 @@
+name: portfolio
+version: "1.0.0"
+description: |
+  Track multi-asset holdings and compute market value, weights, P&L and risk metrics.
+
+  Use when:
+    - User wants to know the current value or weights of their holdings
+    - User asks for unrealized P&L per position or for the whole portfolio
+    - User needs risk metrics such as Sharpe ratio or max drawdown
+  Do NOT use for:
+    - Order placement or brokerage integration (read-only)
+
+input_schema:
+  type: object
+  properties:
+    holdings:
+      type: array
+      description: "[{symbol, quantity, avg_cost, currency, asset_class}]"
+    prices:
+      type: object
+      description: "Latest price per symbol"
+    fx_rates:
+      type: object
+      description: "To base currency"
+    base_currency:
+      type: string
+      default: "CNY"
+    cash:
+      type: number
+      default: 0
+
+output_schema:
+  type: object
+  properties:
+    positions:
+      type: array
+      description: "[{symbol, quantity, avg_cost, price, market_value, weight_pct, pnl, pnl_pct}]"
+    total_market_value: { type: number }
+    total_cost: { type: number }
+    total_pnl: { type: number }
+    total_pnl_pct: { type: number }
+    cash: { type: number }
+    base_currency: { type: string }
+    missing_prices: { type: array }
+
+failure_handling:
+  retry_count: 0
+  fallback: "Value positions without a price at their cost"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 5-100
+
+dependencies: []
+external_packages: []

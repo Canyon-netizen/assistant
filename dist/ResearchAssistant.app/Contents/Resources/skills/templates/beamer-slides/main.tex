@@ -1,0 +1,191 @@
+% !TeX program = xelatex
+% beamer-slides — 组会 / 会议报告 slides 骨架（ctexbeamer）
+%
+% 主题说明：index.yaml 登记为 metropolis 主题，但 metropolis 未随 TeX Live
+% 默认安装。本模板用 \IfFileExists 探测，装了就用 metropolis（更贴近登记描述），
+% 没装则回退到 beamer 内置 default 主题 —— 两者都保留 frame 标题、进度条等
+% 结构，排版差异主要是配色与页脚。要 metropolis 可执行：
+%   tlmgr install beamertheme-metropolis
+%
+% 编译：xelatex main && bibtex main && xelatex main && xelatex main
+\documentclass[aspectratio=169, 11pt, UTF8, fontset=none]{ctexbeamer}
+
+% ── 字体（fontset=none 需显式指定；已验证 macOS + TeX Live 2026 可编译）────
+\usepackage{fontspec}
+\setCJKmainfont{Songti SC}
+\setCJKsansfont{Heiti SC}
+\setCJKmonofont{PingFang SC}
+\setmainfont{Times New Roman}
+\setmonofont{Menlo}
+
+% 主题：装了就用 metropolis，没装回退 default
+\IfFileExists{beamerthemeMetropolis.sty}{%
+  \usetheme{metropolis}%
+}{%
+  \usetheme{default}%
+}
+
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb}
+\usepackage{cite}
+% 注意：ctexbeamer 内部已经加载过 hyperref，这里再带选项 \usepackage[..]{hyperref}
+% 会报 "Option clash for package hyperref"（实测）。改为不带选项加载，
+% 再用 \hypersetup 设颜色。配色按浅底主题选深色，default 主题下也看得清。
+\usepackage{hyperref}
+\hypersetup{colorlinks=true, linkcolor=blue!50!black, citecolor=blue!50!black, urlcolor=blue!50!black}
+
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{itemize item}{\color{structure.fg}\small$\blacksquare$}
+\setbeamertemplate{itemize subitem}{\color{structure.fg}\scriptsize$\square$}
+
+% 标题栏
+\title{ {{title}} }
+\author{ {{author}} }
+\institute{ {{institute}} }
+\date{ {{date}} }
+
+\begin{document}
+
+% ── 封面 ────────────────────────────────────────────────────────────────────
+\begin{frame}[plain]
+  \titlepage
+  \begin{center}
+    \small 汇报人：{{author}} \quad 单位：{{institute}}
+  \end{center}
+\end{frame}
+
+% ── 提纲 ────────────────────────────────────────────────────────────────────
+\begin{frame}{提纲}
+  \tableofcontents
+\end{frame}
+
+% ── 每张内容页：一句话结论写在标题里 ──────────────────────────────────────
+\section{研究背景与动机}
+
+\begin{frame}{研究背景}
+  % 标题直接写结论，正文给证据。避免「背景」「介绍」这类无信息量标题。
+  \begin{itemize}
+    \item 现象：……\footnote{参见 \cite{vaswani2017attention}、\cite{goodfellow2016deep}}
+    \item 现有做法：……\footnote{预训练表示见 \cite{devlin2019bert}}
+    \item 瓶颈：……
+  \end{itemize}
+  \begin{figure}
+    \centering
+    \fbox{\parbox[c][2.5cm][c]{0.85\linewidth}{\centering 示意图位置}}
+    \caption{示意图标题}
+  \end{figure}
+\end{frame}
+
+\begin{frame}{研究问题与目标}
+  \begin{block}{研究问题}
+    用一句话写清要回答的科学问题。
+  \end{block}
+  \begin{alertblock}{成功标准}
+    用可度量的指标写：什么条件下算成功。
+  \end{alertblock}
+\end{frame}
+
+\section{方法}
+
+\begin{frame}{整体框架}
+  \begin{figure}
+    \centering
+    \fbox{\parbox[c][3cm][c]{0.88\linewidth}{\centering 整体框架图位置}}
+    \caption{模型整体结构}
+  \end{figure}
+\end{frame}
+
+\begin{frame}{关键模块}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \begin{block}{模块 A}
+        作用：……
+      \end{block}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{block}{模块 B}
+        作用：……
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{目标函数}
+  \begin{equation}
+    \mathcal{L} = \mathcal{L}_{\mathrm{task}} + \lambda \mathcal{L}_{\mathrm{reg}}
+  \end{equation}
+  \begin{itemize}
+    \item 第一项：……
+    \item 第二项：……
+  \end{itemize}
+\end{frame}
+
+\section{实验}
+
+\begin{frame}{实验设置}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \begin{block}{数据集}
+        名称 / 规模 / 划分
+      \end{block}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{block}{基线}
+        至少 3 个代表性方法
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{主要结果}
+  \begin{table}
+    \centering
+    \begin{tabular}{lccc}
+      \toprule
+      方法 & 指标 A $\uparrow$ & 指标 B $\uparrow$ & 参数量 \\
+      \midrule
+      基线一 & -- & -- & -- \\
+      \textbf{本文} & -- & -- & -- \\
+      \bottomrule
+    \end{tabular}
+  \end{table}
+  \begin{itemize}
+    \item 提升：……；是否随规模稳定：……
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{消融与失败案例}
+  \begin{itemize}
+    \item 去掉模块 A：性能下降 ……
+    \item 失败案例：……（讲清楚为什么失败）
+  \end{itemize}
+\end{frame}
+
+\section{总结}
+
+\begin{frame}{结论与展望}
+  \begin{block}{结论}
+    \begin{itemize}
+      \item 三条以内，每条一行
+    \end{itemize}
+  \end{block}
+  \begin{alertblock}{下一步}
+    计划做什么、什么时候验证。
+  \end{alertblock}
+\end{frame}
+
+\begin{frame}[plain]
+  \centering
+  \Large 谢谢，欢迎提问
+  \vfill
+  \normalsize {{author}} \quad {{institute}}
+\end{frame}
+
+% ── 参考文献 ────────────────────────────────────────────────────────────────
+\begin{frame}[allowframebreaks]{参考文献}
+  \bibliographystyle{plain}
+  \bibliography{refs}
+\end{frame}
+
+\end{document}

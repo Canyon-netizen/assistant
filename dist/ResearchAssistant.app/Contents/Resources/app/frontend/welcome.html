@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>欢迎使用 Research Assistant</title>
+<style>
+:root {
+  --bg: #0f1419;
+  --bg-elevated: #1a1f26;
+  --fg: #e8eaed;
+  --fg-dim: #9aa0a6;
+  --accent: #4a9eff;
+  --accent-dim: #2c5e8f;
+  --border: #2a3038;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  height: 100%;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  background: var(--bg);
+  color: var(--fg);
+}
+body {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 100vh;
+}
+
+/* 欢迎容器 */
+.welcome-container {
+  max-width: 520px;
+  padding: 40px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.3);
+}
+
+h1 {
+  font-size: 24px;
+  margin: 0 0 8px;
+  text-align: center;
+}
+.subtitle {
+  color: var(--fg-dim);
+  font-size: 14px;
+  margin-bottom: 32px;
+  text-align: center;
+}
+
+/* 步骤指示器 */
+.step-indicator {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 32px;
+  justify-content: center;
+}
+.step-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--border);
+  transition: all 0.3s;
+}
+.step-dot.active {
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
+}
+.step-dot.done {
+  background: #4caf50;
+}
+
+/* 步骤内容 */
+.step {
+  display: none;
+  padding: 8px 0;
+}
+.step.active { display: block; }
+.step h2 {
+  font-size: 18px;
+  margin-bottom: 20px;
+  color: var(--fg);
+}
+
+/* 功能卡片 */
+.features {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+.feature {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 16px;
+  background: var(--bg);
+  border-radius: 12px;
+  border: 1px solid var(--border);
+}
+.feature .icon {
+  font-size: 32px;
+}
+.feature h3 {
+  font-size: 15px;
+  margin-bottom: 4px;
+}
+.feature p {
+  font-size: 13px;
+  color: var(--fg-dim);
+}
+
+/* Profile 选项 */
+.profile-options {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 24px;
+}
+.profile-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--bg);
+  border: 2px solid var(--border);
+  border-radius: 10px;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+.profile-option:hover {
+  border-color: var(--accent-dim);
+}
+.profile-option.selected {
+  border-color: var(--accent);
+  background: rgba(74, 158, 255, 0.1);
+}
+.profile-option input { display: none; }
+.profile-option .icon { font-size: 24px; width: 36px; text-align: center; }
+.profile-option .label { font-size: 14px; font-weight: 500; }
+.profile-option .desc { font-size: 12px; color: var(--fg-dim); }
+
+/* 完成页面 */
+.finish-step { text-align: center; }
+.finish-step .icon { font-size: 48px; margin-bottom: 16px; }
+.finish-step p { color: var(--fg-dim); font-size: 14px; margin-bottom: 24px; }
+.countdown-text {
+  font-size: 14px;
+  color: var(--fg-dim);
+  margin-top: 12px;
+}
+
+/* 按钮 */
+.actions {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 24px;
+}
+button {
+  padding: 12px 28px;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 500;
+  transition: all 0.2s;
+}
+button.primary {
+  background: var(--accent);
+  color: white;
+}
+button.primary:hover { background: var(--accent-dim); }
+button.secondary {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--fg-dim);
+}
+button.secondary:hover { background: var(--bg); color: var(--fg); }
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+.skip-link {
+  display: block;
+  text-align: center;
+  margin-top: 20px;
+  color: var(--fg-dim);
+  font-size: 13px;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.skip-link:hover { color: var(--fg); }
+</style>
+</head>
+<body>
+<div class="welcome-container">
+  <h1>欢迎使用 Research Assistant</h1>
+  <p class="subtitle">让我们一起完成初始设置</p>
+
+  <div class="step-indicator">
+    <div class="step-dot active" data-step="1"></div>
+    <div class="step-dot" data-step="2"></div>
+    <div class="step-dot" data-step="3"></div>
+  </div>
+
+  <!-- Step 1: 功能介绍 -->
+  <div class="step active" data-step="1">
+    <h2>了解主要功能</h2>
+    <div class="features">
+      <div class="feature">
+        <span class="icon">💬</span>
+        <div>
+          <h3>智能对话</h3>
+          <p>与 AI 助手进行自然语言交互</p>
+        </div>
+      </div>
+      <div class="feature">
+        <span class="icon">🔌</span>
+        <div>
+          <h3>灵活接入</h3>
+          <p>支持 Ollama 和 OpenAI API</p>
+        </div>
+      </div>
+      <div class="feature">
+        <span class="icon">🔧</span>
+        <div>
+          <h3>Skill 扩展</h3>
+          <p>通过 Skill 扩展 AI 能力</p>
+        </div>
+      </div>
+    </div>
+    <div class="actions">
+      <button class="primary" onclick="nextStep(2)">下一步</button>
+    </div>
+    <a class="skip-link" onclick="skipSetup()">跳过直接使用</a>
+  </div>
+
+  <!-- Step 2: Profile 选择 -->
+  <div class="step" data-step="2">
+    <h2>选择你的身份</h2>
+    <div class="profile-options">
+      <label class="profile-option selected" data-profile="casual">
+        <input type="radio" name="profile" value="casual" checked>
+        <span class="icon">👤</span>
+        <div>
+          <div class="label">普通用户</div>
+          <div class="desc">日常使用</div>
+        </div>
+      </label>
+      <label class="profile-option" data-profile="ml_phd">
+        <input type="radio" name="profile" value="ml_phd">
+        <span class="icon">🔬</span>
+        <div>
+          <div class="label">ML 研究员</div>
+          <div class="desc">机器学习、深度学习研究</div>
+        </div>
+      </label>
+      <label class="profile-option" data-profile="industry_ml">
+        <input type="radio" name="profile" value="industry_ml">
+        <span class="icon">🏭</span>
+        <div>
+          <div class="label">工业界 ML 工程师</div>
+          <div class="desc">模型部署、生产环境</div>
+        </div>
+      </label>
+      <label class="profile-option" data-profile="student">
+        <input type="radio" name="profile" value="student">
+        <span class="icon">📚</span>
+        <div>
+          <div class="label">学生</div>
+          <div class="desc">学习、研究用途</div>
+        </div>
+      </label>
+    </div>
+    <div class="actions">
+      <button class="secondary" onclick="nextStep(1)">上一步</button>
+      <button class="primary" onclick="nextStep(3)">下一步</button>
+    </div>
+    <a class="skip-link" onclick="skipSetup()">跳过直接使用</a>
+  </div>
+
+  <!-- Step 3: 完成 -->
+  <div class="step" data-step="3">
+    <div class="finish-step">
+      <div class="icon">🎉</div>
+      <h2>准备就绪！</h2>
+      <p>点击下方按钮开始使用</p>
+      <button class="primary" onclick="finishSetup()">开始使用</button>
+      <p class="countdown-text" id="countdown-text"></p>
+    </div>
+  </div>
+</div>
+
+<script>
+// Welcome page logic (A-012-1)
+let selectedProfile = 'casual';
+let countdown = 3;
+let countdownInterval = null;
+
+// Profile selection
+document.querySelectorAll('.profile-option').forEach(opt => {
+  opt.addEventListener('click', () => {
+    document.querySelectorAll('.profile-option').forEach(o => o.classList.remove('selected'));
+    opt.classList.add('selected');
+    const radio = opt.querySelector('input');
+    radio.checked = true;
+    selectedProfile = radio.value;
+  });
+});
+
+function nextStep(n) {
+  // Hide all steps
+  document.querySelectorAll('.step').forEach(s => s.classList.remove('active'));
+  // Show target step
+  document.querySelector(`.step[data-step="${n}"]`).classList.add('active');
+
+  // Update indicator
+  document.querySelectorAll('.step-dot').forEach((d, i) => {
+    d.classList.remove('active', 'done');
+    if (i + 1 < n) d.classList.add('done');
+    if (i + 1 === n) d.classList.add('active');
+  });
+
+  // Step 3: Start countdown
+  if (n === 3) {
+    startCountdown();
+  }
+}
+
+function startCountdown() {
+  const text = document.getElementById('countdown-text');
+  countdownInterval = setInterval(() => {
+    countdown--;
+    if (countdown > 0) {
+      text.textContent = `${countdown} 秒后自动进入...`;
+    } else {
+      clearInterval(countdownInterval);
+      finishSetup();
+    }
+  }, 1000);
+}
+
+async function finishSetup() {
+  clearInterval(countdownInterval);
+
+  // Save profile
+  try {
+    await fetch('/setup/profile', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({profile: selectedProfile})
+    });
+  } catch (e) {
+    console.error('保存 profile 失败:', e);
+  }
+
+  // Mark as onboarded
+  localStorage.setItem('onboarded', '1');
+
+  // Jump to main page
+  window.location.href = '/';
+}
+
+function skipSetup() {
+  localStorage.setItem('onboarded', '1');
+  window.location.href = '/';
+}
+
+// Esc to quit
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    fetch('/app/quit', { method: 'POST' }).finally(() => {
+      window.close();
+    });
+  }
+});
+</script>
+</body>
+</html>

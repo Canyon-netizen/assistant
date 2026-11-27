@@ -1,0 +1,669 @@
+<!-- app/frontend/components/settings.html (A-021-1) -->
+<!-- 设置面板：通用 / LLM / 快捷键 / 关于 -->
+<style>
+.settings-bg {
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,0.5);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  z-index: 250;
+}
+.settings-bg.open { display: flex; }
+
+.settings-modal {
+  background: var(--bg-elevated, #1a1f26);
+  border: 1px solid var(--border, #2a3038);
+  border-radius: 12px;
+  width: 720px;
+  max-width: 92vw;
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* Tab 栏 */
+.settings-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border, #2a3038);
+  padding: 0 20px;
+  flex-shrink: 0;
+}
+.settings-tabs .tab {
+  padding: 14px 18px;
+  border: none;
+  background: none;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  color: var(--fg-dim, #9aa0a6);
+  font-size: 14px;
+  font-family: inherit;
+  transition: all 0.2s;
+}
+.settings-tabs .tab:hover { color: var(--fg, #e8eaed); }
+.settings-tabs .tab.active {
+  border-bottom-color: var(--accent, #4a9eff);
+  color: var(--accent, #4a9eff);
+}
+
+/* 设置搜索（A-029-1） */
+.settings-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--border, #2a3038);
+  flex-shrink: 0;
+}
+.settings-search .search-icon {
+  font-size: 13px;
+  color: var(--fg-dim, #9aa0a6);
+  line-height: 1;
+}
+.settings-search input[type="text"] {
+  flex: 1;
+  background: var(--bg-input, #232830);
+  border: 1px solid var(--border, #2a3038);
+  color: var(--fg, #e8eaed);
+  padding: 8px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-family: inherit;
+}
+.settings-search input[type="text"]:focus {
+  outline: none;
+  border-color: var(--accent, #4a9eff);
+}
+.settings-search .search-clear {
+  display: none;
+  background: transparent;
+  border: none;
+  color: var(--fg-dim, #9aa0a6);
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+  padding: 4px 6px;
+  border-radius: 4px;
+}
+.settings-search .search-clear:hover { color: var(--fg, #e8eaed); }
+.settings-search.has-query .search-clear { display: block; }
+
+/* 命中高亮（.search-hit 由 settings-search.js 添加） */
+.search-hit {
+  outline: 1px solid var(--accent, #4a9eff);
+  outline-offset: 2px;
+  border-radius: 6px;
+  animation: searchHitFlash 0.9s ease-out 2;
+}
+@keyframes searchHitFlash {
+  0% { background: var(--accent-soft, rgba(74, 158, 255, 0.25)); }
+  100% { background: transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .search-hit { animation: none; }
+}
+
+/* 无匹配提示 */
+.settings-search-empty {
+  display: none;
+  text-align: center;
+  padding: 40px 20px;
+  color: var(--fg-dim, #9aa0a6);
+  font-size: 13px;
+}
+.settings-search-empty .empty-title {
+  font-size: 14px;
+  color: var(--fg, #e8eaed);
+  margin-bottom: 6px;
+}
+
+/* 搜索中：无命中的 Tab 变暗 */
+.settings-tabs .tab.search-dim { opacity: 0.45; }
+
+/* 内容区 */
+.settings-content {
+  flex: 1;
+  overflow-y: auto;
+  padding: 24px;
+}
+.tab-panel {
+  display: none;
+}
+.tab-panel.active { display: block; }
+
+/* 表单行 */
+.setting-row {
+  margin-bottom: 20px;
+}
+.setting-row > label {
+  display: block;
+  font-size: 13px;
+  color: var(--fg-dim, #9aa0a6);
+  margin-bottom: 8px;
+}
+.setting-row input[type="text"],
+.setting-row input[type="password"],
+.setting-row input[type="number"],
+.setting-row select {
+  width: 100%;
+  background: var(--bg-input, #232830);
+  border: 1px solid var(--border, #2a3038);
+  color: var(--fg, #e8eaed);
+  padding: 9px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-family: inherit;
+}
+.setting-row input:focus,
+.setting-row select:focus {
+  outline: none;
+  border-color: var(--accent, #4a9eff);
+}
+
+/* 单选组 */
+.radio-group {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.radio-group label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--fg, #e8eaed);
+  cursor: pointer;
+}
+.radio-group input[type="radio"] {
+  width: auto;
+  accent-color: var(--accent, #4a9eff);
+}
+
+/* ── LLM 提供方切换 ── */
+.provider-picker {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.provider-picker .provider-seg {
+  flex: 1 1 auto;
+  min-width: 118px;
+  padding: 9px 10px;
+  background: var(--bg-input, #232830);
+  border: 1px solid var(--border, #2a3038);
+  border-radius: var(--radius-sm, 4px);
+  color: var(--fg-dim, #9aa0a6);
+  font-size: var(--fs-sm, 12px);
+  font-family: inherit;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+.provider-picker .provider-seg:hover {
+  color: var(--fg, #e8eaed);
+  border-color: var(--accent, #4a9eff);
+}
+.provider-picker .provider-seg.active {
+  background: var(--accent, #4a9eff);
+  border-color: var(--accent, #4a9eff);
+  color: var(--on-accent, #fff);
+}
+
+/* 字段下方的说明 / 状态 */
+.field-hint {
+  margin-top: 6px;
+  font-size: var(--fs-xs, 11px);
+  line-height: 1.6;
+  color: var(--fg-dim, #9aa0a6);
+}
+.field-hint code { font-family: ui-monospace, monospace; }
+.field-hint.is-warn { color: var(--warn, var(--warning, #ff9800)); }
+.hint-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+/* 上下文窗口：预设下拉 + 自定义输入并排（两个都常驻可编辑，不做显隐切换） */
+.context-window-row select { flex: 0 0 120px; }
+.context-window-row input[type="number"] { flex: 1 1 140px; min-width: 0; }
+.link-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accent, #4a9eff);
+  font-size: var(--fs-xs, 11px);
+  font-family: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.link-btn:hover { color: var(--fg, #e8eaed); }
+
+/* 连接状态行：每个 provider 一条，文案全部来自 /api/llm/status */
+.llm-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 0 18px;
+  padding: 9px 12px;
+  background: var(--bg-input, #232830);
+  border: 1px solid var(--border, #2a3038);
+  border-left-width: 3px;
+  border-radius: var(--radius-sm, 4px);
+  font-size: var(--fs-xs, 11px);
+  line-height: 1.6;
+  color: var(--fg-dim, #9aa0a6);
+}
+.llm-status .llm-dot {
+  width: 7px;
+  height: 7px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--fg-dim, #9aa0a6);
+  flex-shrink: 0;
+}
+.llm-status .llm-suggestion { color: var(--warn, var(--warning, #ff9800)); }
+.llm-status .llm-note { color: var(--fg-dim, #9aa0a6); }
+.llm-status.ok { border-left-color: var(--success, #4caf50); }
+.llm-status.ok .llm-dot { background: var(--success, #4caf50); }
+/* warn：路径可达、只差鉴权 / 部分可用 —— 不该和 error 一样标红，
+   否则用户会以为地址填错，而实际上他只需要换一个 Key */
+.llm-status.warn { border-left-color: var(--warning, #ffb020); }
+.llm-status.warn .llm-dot { background: var(--warning, #ffb020); }
+.llm-status.error { border-left-color: var(--error, #f44336); }
+.llm-status.error .llm-dot { background: var(--error, #f44336); }
+.llm-status.warn { border-left-color: var(--warn, var(--warning, #ff9800)); }
+.llm-status.warn .llm-dot { background: var(--warn, var(--warning, #ff9800)); }
+
+/* 非当前 provider 的字段整块隐藏（!important：盖过设置搜索写的行内 display） */
+.llm-hidden { display: none !important; }
+
+/* 设置分组标题 */
+.setting-section-title {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--fg-dim, #9aa0a6);
+  margin: 24px 0 12px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border, #2a3038);
+}
+.setting-section-title:first-child { margin-top: 0; }
+
+/* 底部按钮栏 */
+.settings-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 16px 24px;
+  border-top: 1px solid var(--border, #2a3038);
+  flex-shrink: 0;
+}
+.settings-footer button {
+  padding: 9px 22px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  font-family: inherit;
+  transition: all 0.2s;
+}
+.settings-footer .btn-save {
+  background: var(--accent, #4a9eff);
+  border: none;
+  color: var(--on-accent, white);
+}
+.settings-footer .btn-save:hover { background: var(--accent-dim, #2c5e8f); }
+.settings-footer .btn-cancel {
+  background: transparent;
+  border: 1px solid var(--border, #2a3038);
+  color: var(--fg-dim, #9aa0a6);
+}
+.settings-footer .btn-cancel:hover { color: var(--fg, #e8eaed); }
+
+/* 恢复默认（A-028-1）：靠左，与右侧的取消/保存分开 */
+.settings-footer .btn-reset {
+  margin-right: auto;
+  background: transparent;
+  border: 1px solid var(--border, #2a3038);
+  color: var(--fg-dim, #9aa0a6);
+}
+.settings-footer .btn-reset:hover {
+  border-color: var(--error, #f44336);
+  color: var(--error, #f44336);
+}
+
+/* 关于页 */
+.about-info {
+  text-align: center;
+  padding: 20px 0;
+}
+.about-info .app-icon { font-size: 56px; margin-bottom: 16px; }
+.about-info h3 { font-size: 20px; margin-bottom: 8px; color: var(--fg, #e8eaed); }
+.about-info .version { color: var(--fg-dim, #9aa0a6); font-size: 13px; margin-bottom: 20px; }
+.about-info .desc { color: var(--fg-dim, #9aa0a6); font-size: 13px; line-height: 1.8; }
+
+/* 快捷键表 */
+.shortcut-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.shortcut-table th {
+  text-align: left;
+  color: var(--fg-dim, #9aa0a6);
+  font-weight: 400;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border, #2a3038);
+}
+.shortcut-table td {
+  padding: 10px 12px;
+  color: var(--fg, #e8eaed);
+  border-bottom: 1px solid var(--border, #2a3038);
+}
+.shortcut-table kbd {
+  background: var(--bg-input, #232830);
+  border: 1px solid var(--border, #2a3038);
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+}
+</style>
+
+<div class="settings-bg" id="settings-modal">
+  <div class="settings-modal">
+    <!-- Tab 栏 -->
+    <div class="settings-tabs">
+      <button class="tab active" data-tab="general">通用</button>
+      <button class="tab" data-tab="llm">LLM</button>
+      <button class="tab" data-tab="models">模型</button>
+      <button class="tab" data-tab="memory">个人记忆</button>
+      <button class="tab" data-tab="shortcuts">快捷键</button>
+      <button class="tab" data-tab="about">关于</button>
+    </div>
+
+    <!-- 设置搜索（A-029-1）：跨 Tab 过滤设置项 -->
+    <div class="settings-search" id="settings-search-bar">
+      <span class="search-icon" aria-hidden="true">🔍</span>
+      <input type="text" id="settings-search" placeholder="搜索设置..." autocomplete="off" spellcheck="false" aria-label="搜索设置">
+      <button type="button" class="search-clear" id="settings-search-clear" title="清空搜索" aria-label="清空搜索">×</button>
+    </div>
+
+    <!-- 内容区 -->
+    <div class="settings-content">
+      <div id="tab-memory" class="tab-panel"></div>
+      <div id="tab-general" class="tab-panel active">
+        <button type="button" onclick="closeSettings(); openOnboarding();">重新运行开始设置</button>
+        <div class="setting-section-title">外观</div>
+        <div class="setting-row" data-keywords="外观 深浅色 明暗 夜间模式 主题 theme dark light">
+          <label>主题</label>
+          <div class="radio-group">
+            <label><input type="radio" name="settings-theme" value="light"> 亮色</label>
+            <label><input type="radio" name="settings-theme" value="dark"> 暗色</label>
+            <label><input type="radio" name="settings-theme" value="system" checked> 跟随系统</label>
+          </div>
+        </div>
+        <div class="setting-row">
+          <label>主题色</label>
+          <select id="settings-accent">
+            <option value="blue">蓝色</option>
+            <option value="green">绿色</option>
+            <option value="purple">紫色</option>
+            <option value="orange">橙色</option>
+            <option value="red">红色</option>
+            <option value="pink">粉色</option>
+            <option value="teal">青色</option>
+            <option value="yellow">黄色</option>
+          </select>
+        </div>
+        <div class="setting-row" data-keywords="字号 缩放 文字大小 界面缩放 font size zoom">
+          <label>字体大小</label>
+          <select id="settings-font-size">
+            <option value="small">小</option>
+            <option value="medium" selected>中</option>
+            <option value="large">大</option>
+            <option value="xlarge">特大</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <label>字体</label>
+          <select id="settings-font-family">
+            <option value="system">系统默认</option>
+            <option value="monospace">等宽</option>
+            <option value="chinese">中文优化</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="tab-llm" class="tab-panel">
+        <div class="setting-section-title">LLM 提供方</div>
+        <div class="setting-row" data-keywords="provider 提供方 切换 本地 云端 ollama openai 兼容 anthropic claude 大模型">
+          <label>提供方</label>
+          <div class="provider-picker" id="settings-provider-picker" role="radiogroup" aria-label="LLM 提供方">
+            <button type="button" class="provider-seg active" data-provider="ollama" role="radio" aria-checked="true">本地 ollama</button>
+            <button type="button" class="provider-seg" data-provider="llama_cpp" role="radio" aria-checked="false">服务器 llama.cpp</button>
+            <button type="button" class="provider-seg" data-provider="openai" role="radio" aria-checked="false">OpenAI 兼容 API</button>
+            <button type="button" class="provider-seg" data-provider="anthropic" role="radio" aria-checked="false">Anthropic</button>
+          </div>
+          <div class="field-hint hint-row">
+            <span id="settings-provider-hint"></span>
+            <button type="button" class="link-btn" data-llm-action="test-current">测试当前填写</button>
+            <button type="button" class="link-btn" data-llm-action="refresh-status">重新检测连接</button>
+          </div>
+          <div id="settings-test-result" class="llm-status" hidden></div>
+        </div>
+
+        <div class="setting-section-title" data-llm-provider="ollama">本地 ollama</div>
+        <div class="setting-row" data-llm-provider="ollama" data-keywords="ollama 本地 模型 model qwen 权重">
+          <label>模型</label>
+          <input type="text" id="settings-ollama-model" placeholder="qwen3:8b" autocomplete="off" spellcheck="false">
+          <div class="field-hint">需要本机已安装并启动 ollama（<code>ollama serve</code>）。这里只填模型名，Base URL 固定走 <code>http://localhost:11434</code>，不需要 API Key。</div>
+        </div>
+        <div class="llm-status" id="settings-status-ollama" data-llm-provider="ollama">
+          <span class="llm-dot" aria-hidden="true"></span>
+          <span class="llm-status-text">等待检测 ollama 连接…</span>
+        </div>
+
+        <!-- 标题与说明由 settings.js 的 LLM_CLOUD_PRESET 按当前 provider 覆写；
+             这里的静态文本只是 JS 跑起来之前的兜底，所以不能写死成某一种协议 -->
+        <div class="setting-section-title llm-hidden" id="settings-cloud-title" data-llm-provider="llama_cpp,openai,anthropic">云端 API（OpenAI 兼容 / Anthropic 原生）</div>
+        <div class="field-hint llm-hidden" id="settings-cloud-note" data-llm-provider="llama_cpp,openai,anthropic"></div>
+        <div class="setting-row llm-hidden" data-llm-provider="llama_cpp,openai,anthropic" data-keywords="base url 接口地址 api 地址 endpoint openai anthropic">
+          <label>Base URL</label>
+          <input type="text" id="settings-llm-url" placeholder="https://api.openai.com/v1" autocomplete="off" spellcheck="false">
+          <div class="field-hint">Base URL 填到「协议前缀」这一层即可，协议路径由程序补：OpenAI 兼容会打 <code>/chat/completions</code>，Anthropic 原生会打 <code>/v1/messages</code>。填全了也不会错（程序会归一化回去）。</div>
+        </div>
+        <div class="setting-row llm-hidden" data-llm-provider="llama_cpp,openai,anthropic" data-keywords="api key 密钥 秘钥 token sk openai anthropic">
+          <label>API Key</label>
+          <input type="password" id="settings-llm-key" placeholder="sk-..." autocomplete="off" spellcheck="false">
+          <div class="field-hint hint-row">
+            <span id="settings-llm-key-state">未配置 API Key</span>
+            <button type="button" class="link-btn llm-hidden" id="settings-llm-key-clear" data-llm-provider="llama_cpp,openai,anthropic" data-llm-action="clear-key">清除已保存的 Key</button>
+          </div>
+        </div>
+        <div class="setting-row llm-hidden" data-llm-provider="llama_cpp,openai,anthropic" data-keywords="模型 model gpt claude 模型名">
+          <label>模型</label>
+          <input type="text" id="settings-llm-model" placeholder="gpt-4o" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="llm-status llm-hidden" id="settings-status-cloud" data-llm-provider="llama_cpp,openai,anthropic">
+          <span class="llm-dot" aria-hidden="true"></span>
+          <span class="llm-status-text">等待检测云端接口…</span>
+        </div>
+
+        <!-- 上下文窗口（A-038 上下文条的分母）。与 provider 无关，所以不加 data-llm-provider -->
+        <div class="setting-section-title">上下文</div>
+        <div class="setting-row" data-keywords="上下文 context window 窗口 token 上限 长度 32k 128k">
+          <label>上下文窗口</label>
+          <div class="hint-row context-window-row">
+            <select id="settings-context-preset" aria-label="上下文窗口预设">
+              <option value="">自定义</option>
+              <option value="32768">32k</option>
+              <option value="65536">64k</option>
+              <option value="131072">128k</option>
+              <option value="200000">200k</option>
+              <option value="1000000">1M</option>
+            </select>
+            <input type="number" id="settings-context-window" min="1024" max="1048576" step="1024"
+                   inputmode="numeric" placeholder="32768">
+          </div>
+          <div class="field-hint">状态栏「已用 X / Y」里的 Y 就是这个值。程序会**先向服务商接口探测**模型真实上限，探不到才用这里填的；<code>32768</code> 只是保守默认值，可能小于模型真实上限。允许 1024 ~ 1048576。</div>
+        </div>
+
+        <!-- 推理档位（标准 / 🧠 思考 / ⚡ Ultra）。与 provider 无关，三条协议都用得上。 -->
+        <div class="setting-section-title">推理</div>
+        <div class="setting-row" data-keywords="推理 档位 思考 深度思考 ultra 标准 思考模式 reasoning thinking">
+          <label>默认推理档位</label>
+          <select id="settings-reasoning" class="reasoning-select" aria-label="默认推理档位">
+            <option value="default">默认</option>
+            <option value="low">推理 低</option>
+            <option value="medium">推理 中</option>
+            <option value="high">推理 高</option>
+            <option value="xhigh">推理 超高</option>
+            <option value="max">推理 最高</option>
+          </select>
+          <div class="field-hint">
+            六档与 MiniMax 官方客户端同名。每档同时下发
+            <code>reasoning_effort</code> 与一个<b>按倍率抬高的输出上限</b>。<br>
+            ⚠ 实测 <code>reasoning_effort</code> 在 Anthropic 端点上<b>未被采纳</b>
+            （六档思考字数无差异），所以真正让档位产生区别的是输出上限 ——
+            这一点是实测生效的。<br>
+            聊天页输入框旁有同一个下拉，可临时切档而不改这里的默认值。
+          </div>
+        </div>
+        <div class="setting-row" id="settings-paper-budget-row" data-keywords="论文 思考 token 预算 llama.cpp 正文">
+          <label>论文思考块预算（token）</label>
+          <input type="number" id="settings-paper-budget" min="0" max="32767" step="1" inputmode="numeric" placeholder="留空：保持服务默认">
+          <div class="field-hint">仅服务器llama.cpp、明确打开思考的单篇方法阅读使用。按思考块计数，总输出上限仍独立限制；预算需小于本次总上限。0立即结束思考，留空保持服务默认。此处是请求值，执行情况仍需核对。</div>
+        </div>
+        <div class="setting-row" data-keywords="ultra 上限 max_tokens 输出 截断 长度 16384">
+          <label>档位阶梯基数（输出上限）</label>
+          <input type="number" id="settings-effort-base" min="1024" max="32768" step="1024"
+                 inputmode="numeric" placeholder="2048">
+          <div class="field-hint">
+            各档实际输出上限 = 这个值 × <code>0 / 2 / 4 / 6 / 10 / 16</code>（对应默认→最高），
+            封顶 32768。默认档不覆盖、直接用 LLM 设置里的「最大输出」。<br>
+            为什么封顶 32768 而不是更高：65536 token 纯生成要 655 秒（实测约 100 token/秒），
+            留一倍余量超过 11 分钟，塞不进任何合理超时 —— 那样「最高档」会变成
+            <b>必然超时</b>，等于废掉。而 16384 实测已能完整答完不截断。<br>
+            实测 MiniMax-M3 同一道长任务：<code>2048</code> → 回答被硬截断
+            （<code>stop_reason=max_tokens</code>），<code>4096</code> 仍会截断，
+            <code>16384</code> 才完整答完且正文约为 2048 下的 2.2 倍。
+            思考 token 也从这个上限里扣。
+          </div>
+        </div>
+      </div>
+
+      <!-- ── 联网搜索 ── -->
+      <div class="setting-section-title" id="web-search-title">联网搜索</div>
+      <div class="setting-row" data-keywords="联网 搜索 web search 检索 查资料">
+        <label>对话前先搜索</label>
+        <input type="checkbox" id="settings-web-search-enabled">
+        <div class="field-hint">打开后，发送消息前会先查一遍资料，把结果作为参考资料一起交给模型。
+          <b>查的是哪一片由下面的「搜索源」决定</b>；出厂默认只有 arXiv 一条腿（只覆盖论文）。
+          寒暄和「你能做什么」这类不需要查资料的问题会直接跳过，不会白等。</div>
+      </div>
+      <div class="setting-row" data-keywords="搜索源 provider 搜索引擎 searxng bing duckduckgo 博查 bocha arxiv 论文">
+        <label>搜索源</label>
+        <select id="settings-web-search-provider">
+          <option value="arxiv">arXiv 论文（推荐：免 Key、给标题摘要原文）</option>
+          <option value="auto">自动（先 arXiv，再依次试 OpenAlex / Crossref / 网页源）</option>
+          <option value="openalex">OpenAlex（免 Key；<b>收录中文期刊</b>：软件学报/自动化学报等）</option>
+          <option value="crossref">Crossref（免 Key；按 DOI，含大量中文期刊记录）</option>
+          <option value="bocha">博查 Bocha（国内可达，需申请免费 Key）</option>
+          <option value="searxng">SearXNG（需自填地址，且实例要开放 JSON 接口）</option>
+          <option value="duckduckgo">DuckDuckGo（免 Key，国内多数网络不通）</option>
+          <option value="google_cse">Google 自定义搜索（需 Key + CX，国内不通）</option>
+          <option value="bing" disabled>Bing 搜索 API —— 已于 2025-08-11 退役，无法申请</option>
+        </select>
+        <div class="field-hint"><b>选具体某一个源（如 arXiv）＝ 只有这一条腿</b>：
+          它没命中就是没命中，<b>不会自动换源再搜一遍</b>。
+          只有选『自动』时，arXiv 没命中才会顺延到后面的源。
+          <br>arXiv 免 API Key、装完即用，命中时给论文标题 + 摘要原文，
+          但它<b>只覆盖预印本、且元数据是英文的</b>。
+          <b>OpenAlex 与 Crossref 也免 Key</b>，收录了部分中文期刊
+          （实测：自动化学报 3889 篇 / 软件学报 2168 篇 / 计算机学报 224 篇）。
+          <br><b>但覆盖是部分的，不是全部</b>：上表那些是被索引收录的部分，
+          付费墙后面的中文期刊论文多数没被收进去。
+          <b>CNKI / 万方 / 维普 搜不到</b> —— 那三家没有公开检索 API，
+          要接必须各自购买授权并申请 Key。
+          <br>OpenAlex 与 Crossref 都带相关性闸门：检索式太泛时会拒收
+          （宁可显示没找到，也不把无关论文当证据注入）。</div>
+      </div>
+      <div class="setting-row" data-keywords="博查 bocha 搜索 key 密钥">
+        <label>博查 API Key</label>
+        <input type="password" id="settings-web-search-bocha-key" placeholder="留空表示未配置" autocomplete="off">
+        <div class="field-hint">在 <code>open.bochaai.com</code> 注册后领取，新用户免费 1000 次调用。填上就能用。</div>
+      </div>
+      <div class="setting-row" data-keywords="bing 必应 搜索 key 密钥">
+        <label>Bing API Key</label>
+        <input type="password" id="settings-web-search-bing-key" placeholder="留空表示未配置" autocomplete="off">
+      </div>
+      <div class="setting-row" data-keywords="google cse 自定义搜索 key cx 引擎 id">
+        <label>Google CSE Key / CX</label>
+        <input type="password" id="settings-web-search-cse-key" placeholder="Key" autocomplete="off">
+        <input type="text" id="settings-web-search-cse-cx" placeholder="CX（搜索引擎 ID）" autocomplete="off">
+      </div>
+      <div class="setting-row" data-keywords="searxng 地址 url 实例">
+        <label>SearXNG 地址</label>
+        <input type="text" id="settings-web-search-searxng-url" placeholder="https://your-searxng.example.com" autocomplete="off">
+        <div class="field-hint">很多公共实例禁用了 <code>format=json</code>，那样用不了；自建或确认支持 JSON 接口的实例才有效。</div>
+      </div>
+      <div class="llm-status" id="settings-web-search-status">
+        <span class="llm-dot" aria-hidden="true"></span>
+        <span class="llm-status-text">联网搜索状态未检测</span>
+      </div>
+
+      <div class="setting-row" data-keywords="测试 搜索 试试">
+        <label>测试搜索</label>
+        <button type="button" class="llm-btn" id="settings-web-search-test"
+                data-llm-action="test-web-search">试一下</button>
+        <input type="text" id="settings-web-search-test-q" placeholder="测试关键词" autocomplete="off">
+      </div>
+      <div id="settings-web-search-result" class="llm-status" hidden></div>
+
+      <!-- 模型管理（A-041~A-049，model-manager.html 把内容挂进来） -->
+      <div id="tab-models" class="tab-panel"></div>
+
+      <div id="tab-shortcuts" class="tab-panel">
+        <table class="shortcut-table">
+          <thead>
+            <tr><th>操作</th><th>快捷键</th></tr>
+          </thead>
+          <tbody id="shortcut-list">
+            <tr><td>发送消息</td><td><kbd>Enter</kbd></td></tr>
+            <tr><td>换行</td><td><kbd>Shift</kbd> + <kbd>Enter</kbd></td></tr>
+            <tr><td>打开设置</td><td><kbd>Cmd</kbd> + <kbd>,</kbd></td></tr>
+            <tr><td>新建对话</td><td><kbd>Cmd</kbd> + <kbd>N</kbd></td></tr>
+            <tr><td>搜索对话</td><td><kbd>Cmd</kbd> + <kbd>K</kbd></td></tr>
+            <tr><td>关闭弹窗</td><td><kbd>Esc</kbd></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div id="tab-about" class="tab-panel">
+        <div class="about-info" data-keywords="关于 版本 信息 帮助 about version license 开源">
+          <div class="app-icon">🤖</div>
+          <h3>Research Assistant</h3>
+          <p class="version" id="about-version">v1.0.0</p>
+          <p class="desc">
+            科研人的本地第二大脑<br>
+            本地优先 · 隐私安全 · 零边际成本
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <!-- 底部按钮 -->
+    <div class="settings-footer">
+      <button class="btn-reset" onclick="resetSettings()" title="把所有设置恢复为默认值">恢复默认</button>
+      <button class="btn-cancel" onclick="closeSettings()">取消</button>
+      <button class="btn-save" onclick="saveSettings()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 设置搜索逻辑（A-029-1）：脚本自初始化，重复引入会被内部标记忽略 -->
+<script src="/static/js/settings-search.js" defer></script>

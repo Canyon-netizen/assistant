@@ -1,0 +1,79 @@
+name: git_log
+version: "1.0.0"
+description: |
+  Parse git log output into structured data (commit hash, author, date, message).
+  Supports filtering by branch, author, date range, and grep.
+
+  Use when:
+    - 查看项目提交历史
+    - 按作者/日期/关键词筛选提交
+    - 获取提交详情用于分析
+
+  Do NOT use for:
+    - 执行 git 操作（用 git_diff / git_operations）
+    - 非 git 仓库
+
+input_schema:
+  type: object
+  properties:
+    repo_path:
+      type: string
+      description: "仓库路径，默认当前目录"
+    max_count:
+      type: integer
+      default: 20
+      description: "返回条数上限"
+    format:
+      type: string
+      default: "oneline"
+      enum: [oneline, short, full]
+      description: "输出格式"
+    branch:
+      type: string
+      description: "只显示指定分支"
+    since:
+      type: string
+      description: "起始日期 (如 2024-01-01)"
+    until:
+      type: string
+      description: "结束日期"
+    author:
+      type: string
+      description: "按作者过滤"
+    grep:
+      type: string
+      description: "按提交消息过滤"
+
+output_schema:
+  type: object
+  properties:
+    success:
+      type: boolean
+    commits:
+      type: array
+      items:
+        type: object
+        properties:
+          hash: { type: string }
+          short_hash: { type: string }
+          author: { type: string }
+          email: { type: string }
+          date: { type: string }
+          message: { type: string }
+          body: { type: string }
+          refs: { type: string }
+    count: { type: integer }
+    repo_path: { type: string }
+    error: { type: string }
+
+failure_handling:
+  retry_count: 0
+  fallback: "非 git 仓库或 git 未安装时返回空结果"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 10-5000
+
+dependencies: []
+
+tags: [code, git, version, log]

@@ -1,0 +1,57 @@
+name: citation_check
+version: "1.0.0"
+description: |
+  Validate citation format / URL format / number consistency in a text.
+  Wraps agents.fact_checker.FactChecker into a skill interface.
+  Pure rule-based, no LLM.
+
+  Detects:
+    - arXiv reference format (arxiv:xxxx or arxiv.org/...)
+    - DOI format (10.xxxx/...)
+    - Bracket citations [N] (N > 50 suspicious)
+    - URL format issues (trailing punctuation, missing domain)
+    - Number inconsistencies (numbers in body > 100 not declared in abstract)
+    - Author / date mismatches (vs context)
+
+  Use when:
+    - User wrote a paragraph with citations and wants to verify format
+    - Before publishing / sharing a draft
+  Do NOT use for:
+    - Verifying citation realness (need external KB)
+
+input_schema:
+  type: object
+  properties:
+    text:
+      type: string
+      required: true
+      description: "待检查文本"
+    context:
+      type: object
+      description: "可选 context: {paper_authors, paper_date, abstract_numbers}"
+    known_papers_path:
+      type: string
+      description: "可选 JSON 路径: {arxiv_id: {title, authors, date}}"
+  required: [text]
+
+output_schema:
+  type: object
+  properties:
+    valid: { type: boolean }
+    checks_run:
+      type: array
+      items: { type: string }
+    issues:
+      type: array
+    stats:
+      type: object
+
+failure_handling:
+  retry_count: 0
+  fallback: null
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 10-100
+
+dependencies: []

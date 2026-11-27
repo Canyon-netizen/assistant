@@ -1,0 +1,137 @@
+{
+ "status": "ok",
+ "match": "or",
+ "hit_summary": {
+  "q": "softmax attention equation",
+  "mode": "or",
+  "papers": 12117,
+  "refs_only": 925,
+  "zh_bridge": null,
+  "body_filter": "on"
+ },
+ "zh_bridge": null,
+ "total": 12117,
+ "count": 3,
+ "limit": 3,
+ "offset": 0,
+ "papers": [
+  {
+   "id": "pmlr:chen26dx",
+   "title": "Beyond Logits: Coherent Hallucination Mitigation via Attention Contrastive Decoding",
+   "title_zh": "",
+   "authors": [],
+   "year": 2026,
+   "abstract": "Large Vision-Language Models (LVLMs) demonstrate impressive multimodal capabilities, yet suffer from hallucination—generating factually inaccurate content. Contrastive Decoding (CD) mitigates this by contrasting amateur and expert branches at the logit level. However, our investigation reveals that such logit-level interventions fundamentally compromise generation coherence, necessitating restrictive penalty constraints unrelated to hallucination suppression. We introduce Attention Contrastive Decoding (ACD), a training-free plug-in that complements logit-level CD by relocating part of the contrastive operations to the attention mechanism. Operating at an earlier stage of the forward pass, ACD performs smooth semantic-preserving interventions through an Adaptive Subtraction Strategy (ASS), which attenuates hallucination-associated attention patterns while amplifying critical visual information. Extensive experiments demonstrate that combining ACD with existing CD methods (e.g., VCD+ACD) produces substantially more coherent outputs with further reduced hallucinations, eliminating restrictive penalties while enabling trustworthy multimodal generation.",
+   "url": "https://proceedings.mlr.press/v306/chen26dx.html",
+   "source": "official_proceedings",
+   "score": null,
+   "score_scale": "unknown",
+   "categories": [
+    "hallucination_factuality",
+    "multimodal_fusion",
+    "vision_language_model",
+    "contrastive_learning"
+   ],
+   "has_fulltext": false,
+   "readable": true,
+   "fulltext_kind": "chunks",
+   "chunk_count": 108,
+   "added_at": "2026-10-06 18:12:40",
+   "hit": {
+    "kind": "math",
+    "text": "formulation:\nyt ∼softmax [(1 + α) logitθ (yt | v, x, y<t)\n−α logitθ\nyt | v′, x′, y<t\n\n, subject to yt ∈Vhead (y<t) . (6)\n3.2. Attention Contrastive Decoding (ACD)\nExisting CD methods (Equation 6) perform contrastive sub-\ntraction in the discrete logit space, where even small pertur-\nbations can cause abrupt redistributions over the vocabulary,\ndegrading linguistic coherence and necessitating ad-hoc\npenalty terms (Equation 5). We propose Attention Con-\ntrastive Decoding (ACD), a lightweight plug-in that intro-\nduces contrastive operations into the continuous attention\nlayer, complementing logit-level CD to jointly suppress\nhallucinations. The complete framework is illustrated in\nFigure 2.\nMotivation.\nAttention weights reside in a continuous\nprobability simplex produced by the Softmax operator,\nwhere arithmetic combinations yield semantically smooth\ntransitions (Vaswani et al., 2017; Castin et al., 2023). In con-\ntrast, logit subtraction operates on unbounded pre-softmax\nscores whose exponentiation amplifies minor differences\ninto drastic probability shifts. By intervening before the\nlogit stage, ACD modulates where the model attends rather\nthan what it outputs, inherently preserving",
+    "truncated": true,
+    "section": "3.1. Preliminary",
+    "seq": 19,
+    "rank": -18.225997799785944,
+    "terms": [
+     "softmax",
+     "Attention",
+     "Equation"
+    ],
+    "n_hits": 64,
+    "context": {
+     "text": "Unlike logit-level CD (Equation 6), ACD performs con-\ntrastive subtraction directly on attention weights:\nAbase\nt\n= (1 + α) Aclean\nt\n−α Anoisy\nt\n,\n(8)\nwhere α > 0 controls the contrastive strength. This opera-\ntion amplifies attention on regions consistently highlighted\nby the clean model while suppressing those emphasized\nonly under noise. For generality, we apply ACD uniformly\nacross all decoder layers and attention heads.\nCompatibility with Existing CD.\nACD serves as a mod-\nular alternative to the logit-level subtraction and penalty\nmechanism shared by existing CD methods. Given any hal-\nlu",
+     "section": "3.1. Preliminary",
+     "seq": 20
+    }
+   }
+  },
+  {
+   "id": "pmlr:chen26az",
+   "title": "Semantic-level Backdoor Attack against Text-to-Image Diffusion Models",
+   "title_zh": "",
+   "authors": [],
+   "year": 2026,
+   "abstract": "Text-to-image (T2I) diffusion models are widely adopted for their strong generative capabilities, yet remain vulnerable to backdoor attacks. Existing attacks typically rely on fixed textual triggers and single-entity backdoor targets, making them highly susceptible to enumeration-based input defenses and attention-consistency detection. In this work, we propose Semantic-level Backdoor Attack (SemBD), which introduces representation-level triggers based on continuous semantic regions rather than discrete textual patterns. SemBD implants such semantic backdoors by distillation-based editing of the key and value projection matrices in cross-attention layers, enabling semantically equivalent but textually diverse prompts to activate the backdoor. To further enhance stealthiness, SemBD incorporates a semantic regularization to prevent unintended activation under incomplete semantics, as well as multi-entity backdoor targets that avoid highly consistent cross-attention patterns. Extensive experiments demonstrate that SemBD achieves a 100% attack success rate while maintaining strong robustness against state-of-the-art input-level defenses. Our code is available at https://github.com/DPAS-Lab/SemBD/.",
+   "url": "https://proceedings.mlr.press/v306/chen26az.html",
+   "source": "official_proceedings",
+   "score": null,
+   "score_scale": "unknown",
+   "categories": [
+    "diffusion_models",
+    "image_generation",
+    "model_compression"
+   ],
+   "has_fulltext": false,
+   "readable": true,
+   "fulltext_kind": "chunks",
+   "chunk_count": 68,
+   "added_at": "2026-10-06 18:12:40",
+   "hit": {
+    "kind": "math",
+    "text": "2 ≤Pnq\ni=1 1 = nq ⇒∥S(y′)∥F ≤√nq. Plugging this and C1 = √nq into Equation (8) yields\nA1 ≤∥S(y′)∥F ∥V (y) −V (y′)∥F ≤√nq εsem ∥Wv∥F .\n(9)\nBy the sub-multiplicativity of the Frobenius norm,\nA2 ≤\nsoftmax\nQK(y)T\n√dk\n\n−softmax\nQK(y′)T\n√dk\n\nF\n|\n{z\n}\nB1\n∥V (y)∥F\n|\n{z\n}\nB2\n.\n(10)\nUsing Assumption E.2 (3),\nB1 =\nsoftmax\nQK(y)T\n√dk\n\n−softmax\nQK(y′)T\n√dk\n\nF\n≤Lsm\n\nQK(y)T\n√dk\n−QK(y′)T\n√dk\n\nF\n.\n(11)\nNext, by the Frobenius sub-multiplicativity and using Theorem E.3 together with |Q|F ≤BQ, we obtain\n\nQK(y)T\n√dk\n−QK(y′)T\n√dk\n\nF\n=\n\nQ\nK(y) −K(y′)\nT\n√dk\n\nF\n≤\n1\n√dk\n∥Q∥F ∥K(y) −K(y′)∥F ≤\n1\n√dk\nBQ εsem ∥Wk∥F .\n(12)\nCombining Equation (11) and Equation (12) yields\nB1 ≤LsmBQ\n√dk\nεsem ∥Wk∥F .\n(13)\nBy definition of V (y), the sub-multiplicativity of the Frobenius norm, and Assumption E.2 (1),\nB2 = ∥T (y)Wv∥F ≤∥T (y)∥F ∥Wv∥F ≤BH∥Wv∥F .\n(14)\nSubstituting Equation (13) and Equation (14) into Equation (10), it follows that\nA2 ≤\nLsmBQ\n√dk\nBH\n\nεsem ∥Wk∥F ∥Wv∥F .\n(15)\nAbsorb the prefactor LsmBQ\n√dk\nBH into C2. Plugging Equation (9) and Equation (15) into Equation (6) gives\n∥A(y) −A(y′)∥F ≤εsem\n\nC1∥Wv∥F + C2∥Wk∥F ∥Wv∥F\n\n.\nThe derived bound formalizes semantic generalization in the cross-attention mechanism. Under en",
+    "truncated": true,
+    "section": "2 ≤Pnq",
+    "seq": 56,
+    "rank": -18.079698522936333,
+    "terms": [
+     "Equation",
+     "softmax",
+     "attention"
+    ],
+    "n_hits": 30,
+    "context": {
+     "text": "output, implying that the model responds consistently to semantically equivalent prompts despite surface-level differences.\n17\n\nSemantic-level Backdoor Attack against Text-to-Image Diffusion Models\nF. Semantic Proof of Convergence\nThe distillation objective consists of two components, corresponding to the key and value representations, respectively:\nL = αk Lk(W bd\nk ) + αv Lv(W bd\nv ). At iteration t, we sample indices (it, jt) for the semantic trigger substring and the\nregularization substring. The sampled losses correspond to the single-step distillation objectives and are defined as\nℓ(k)\nt\n",
+     "section": "2 ≤Pnq",
+     "seq": 57
+    }
+   }
+  },
+  {
+   "id": "cvf:He_Curvature-Aware_Captioning_Leveraging_Geodesic_Attention_for_3D_Scene_Understanding_CVPR_2026_paper",
+   "title": "Curvature-Aware Captioning: Leveraging Geodesic Attention for 3D Scene Understanding",
+   "title_zh": "",
+   "authors": [],
+   "year": 2026,
+   "abstract": "Accurate 3D scene description is fundamental to robotic navigation and augmented reality, yet current dense captioning methods face significant limitations in processing sparse point cloud data.Existing approaches that apply Euclidean embedding spaces struggle to simultaneously preserve fine-grained local geometric details and model exponentially growing global semantic hierarchies, leading to either inaccurate localization or disjointed, shallow scene descriptions.In this work, we propose a novel Curvature-Aware Captioning framework, integrating novel non-Euclidean geodesic attention mechanisms, to resolve the localization-contextualization conflict. Specifically, self-attention within Oblique space enforces dimensional homogeneity while establishing long-range dependencies. Bidirectional geodesic cross-attention within Lorentz space models hierarchical semantic relationships across scene instances, enabling simultaneous precision in object localization and coherence in scene descriptions.Theoretical analysis confirms that the curvature complementarity between the Oblique manifold and Lorentz hyperboloid resolves the Euclidean-hyperbolic conflict, ensuring feature stability via isotropic optimization while preserving inherent hierarchical relationships.Extensive experiments on ScanRefer and Nr3D benchmarks demonstrate state-of-the-art performance, with significant gains in both localization accuracy and descriptive richness.",
+   "url": "https://openaccess.thecvf.com/content/CVPR2026/html/He_Curvature-Aware_Captioning_Leveraging_Geodesic_Attention_for_3D_Scene_Understanding_CVPR_2026_paper.html",
+   "source": "official_proceedings",
+   "score": null,
+   "score_scale": "unknown",
+   "categories": [
+    "3d_scene_understanding"
+   ],
+   "has_fulltext": false,
+   "readable": true,
+   "fulltext_kind": "chunks",
+   "chunk_count": 45,
+   "added_at": "2026-10-06 18:20:35",
+   "hit": {
+    "kind": "body",
+    "text": "tention distribution [31]. The mechanism projects embed-\nded features (Q, K, V ∈R2048×256) onto the Oblique man-\nifold using equation (2).\nThis projection enables estab-\nlishing spatial-geometric relationships between queries and\nkeys through pairwise geodesic distances D ∈R2048×2048\ncomputed via equation (3), which intrinsically respect the\nmanifold curvature. To ensure numerical stability during\nthe computation of these large-scale pairwise distances, we\nemploy a clipping operation with ϵ = 10−4 to constrain\nthe inputs within the valid domain [−1 + ϵ, 1 −ϵ], pre-\nventing potential numerical instabilities. Differentiable ag-\ngregation modulates softmax-weighted feature fusion using\nthese geodesic similarity scores, boosting object recogni-\ntion accuracy by capturing intrinsic spatial structures and\ncontextual relationships in 3D point clouds, please refer to\nAlgorithm 1.\nAlgorithm 1 Geodesic Oblique Self Attention\nRequire: X ∈Rn×d, Pos ∈Rn×3\nEnsure: Geodesic attention output ˆv ∈Rn×d\n1: q, k ←ProjOBL(Emb(X, Pos)) {Via equation(2)}\n2: v ←X\n3: for i = 1 to n do\n4:\nfor j = 1 to n do\n5:\ndij ←GDSOBL(qi, kj) {Via equation(3)}\n6:\nend for\n7: end for\n8: ˆv ←MatMul⟨softmax(−D), v⟩\n9: return",
+    "truncated": true,
+    "section": "4.2. Encoder on Oblique Manifold",
+    "seq": 15,
+    "rank": -17.303341696578183,
+    "terms": [
+     "equation",
+     "softmax",
+     "Attention"
+    ],
+    "n_hits": 14,
+    "context": null
+   }
+  }
+ ]
+}

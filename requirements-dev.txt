@@ -1,0 +1,91 @@
+# 测试套件（判据）的依赖
+# =====================================
+#
+# ⚠⚠ **这个文件 2026-10-22 才存在** —— 在那之前，本仓**没有一份
+#    「跑判据要装什么」的清单** ⇒ ⇒ 装成什么样，「判据能不能跑」就
+#    由**那台机器碰巧装了什么**决定 ⇒ ⇒ §2.6 那一族「**绿是局部的**」。
+#
+# 安装方式（**两份都要**）：
+#   pip install -r requirements-app.txt -r requirements-dev.txt
+#
+# ⚠ 只装 requirements-app.txt ⇒ 判据会**因为缺包而报错**（不是「跳过」）
+# ⇒ ⇒ 那时候报告里的红是**环境造成的**，不是产品的 ⇒ 引用之前先看这一行。
+#
+# 分两层：
+# [1] **必需** —— 不装，对应判据**直接报错**（不是 skip）
+# [2] **可选** —— 不装，判据自己会跳；装了能多跑一层
+#
+# ⚠️ 版本是最低要求，实际可能更新：pip install -U -r requirements-dev.txt
+
+# ──────────────────────────────────────
+# [1] 必需
+# ──────────────────────────────────────
+
+# 测试运行器 —— ⚠⚠ **935 个文件 import 它，而它此前没在任何清单里**
+# （`requirements-app.txt` 只写了 `pytest-timeout`，没写 `pytest` 本身）
+pytest>=7.0
+# 单条用例超时上限（`pytest.ini` 的 `timeout = 120` 靠它）
+# ⚠ 原来这一条在 `requirements-app.txt` 的「可选」段里 —— 但它**只有测试用**，
+#   打包 app 用不到 ⇒ 已搬到这里（app 那份留了一行指针）。
+pytest-timeout>=2.3
+
+# Lint 闸门（ruff）—— CI 的 `Lint` 步与本地 `make lint` **都**依赖它
+#
+# ⚠⚠ **此前 ruff 没在任何清单里声明过**（实测 2026-10-22）⇒
+#   ⇒ CI 里**根本没装 ruff** ⇒ `Lint` 步必然红（`ruff: command not found`）
+#   ⇒ ⇒ 加上「CI 的 lint 步压根没列全仓目录」和「`pip install -e ".[dev]"`
+#     在没有打包元数据的仓库里必然失败」这两条
+#   ⇒ ⇒ **这个 CI 从来没有执行过任何一条测试**。
+#   ⇒ ⇒ **不装它 ⇒ 闸门根本不存在**（而不是「闸门是绿的」）。
+#
+# ⚖ **版本钉在小版本区间**（`>=0.17,<0.18`）：
+#   ruff **会改规则集**（启用/停用规则、改默认行为）⇒
+#   只写 `>=0.17` 的话，上游一升版就可能突然一片红
+#   ⇒ ⇒ 闸门一旦变得不可预期 ⇒ 就没人再看它 ⇒ ⇒ 锁小版本。
+#   （本机实测装的是 ruff 0.17.1。）
+ruff>=0.17,<0.18
+
+# 数值技能的依赖（skills/scipy_optimize.py · skills/numeric_integrate.py ·
+# skills/ode_solve.py · skills/probability_calc.py · skills/risk_var.py ·
+# skills/matrix_calc.py · skills/sympy_*.py）
+# ⚠ **产品自己会降级并说清缺什么**（实测文案：「需要 scipy + sympy + numpy：
+#   pip install scipy sympy numpy」）⇒ ⇒ app 那边把它们列在「可选」段；
+#   ⇒ 但**判据要的是成功路径** ⇒ ⇒ 这里必须装。
+# ⚖ 实测 2026-10-22：缺它们 ⇒ 真全量里 **20 条**判据红（tests/b7/*）。
+scipy>=1.10
+sympy>=1.12
+
+# 图片技能的依赖（skills/image_format.py · skills/pdf_to_image.py ·
+# skills/image_resize.py · skills/pdf_parser.py · skills/latex_render.py ·
+# app/integration/tray.py）
+# ⚖ 实测 2026-10-22：缺它 ⇒ **6 条**判据红（tests/b6/test_image_format.py，
+#   而且是**收集期**就红 —— 整个模块直接报错）。
+Pillow>=10.0.0
+
+# LaTeX → Markdown 的那条路（scripts/extract_latex_source.py 与
+# tests/app/test_latex_citations.py）
+# ⚠⚠ **必须是 `pypandoc_binary`，不是 `pypandoc`** ——
+#   `pypandoc` 只是个壳，它要找**系统里的 pandoc 可执行文件**；
+#   而本机**没有** pandoc（实测 `which pandoc` ⇒ not found）⇒ ⇒ 装了
+#   `pypandoc` 那两条判据**照样红**。
+#   `pypandoc_binary` 自带静态二进制 ⇒ ⇒ 装上就真跑。
+#   （本仓的 `scripts/extract_latex_source.py:52` 早就写对了，只是没人照着装。）
+pypandoc_binary>=1.13
+
+# ──────────────────────────────────────
+# [2] 可选（判据自己会跳；装了能多跑一层）
+# ──────────────────────────────────────
+
+# 可视化（skills/tests/test_experiment_viz.py · skills/benchmark 相关）
+matplotlib>=3.7
+# 资源监控（tests/d7_per_spec/test_D-067-1-resource-monitoring.py 等）
+psutil>=5.9
+# Parquet 读取（tests/b3/test_parquet_ops.py · test_parquet_meta.py）
+pyarrow>=14.0
+# TOML 格式化（tests/b4/test_toml_format.py）
+toml>=0.10
+# OpenTelemetry 追踪（tests/d7_per_spec/test_D-063-1-otel-tracing.py）
+opentelemetry-api>=1.20
+opentelemetry-sdk>=1.20
+# 数据契约的 JSON Schema 自检（tests/core/test_records.py::test_schemas_with_jsonschema）
+jsonschema>=4.18

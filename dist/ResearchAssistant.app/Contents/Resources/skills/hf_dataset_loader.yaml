@@ -1,0 +1,69 @@
+name: hf_dataset_loader
+version: "1.0.0"
+description: |
+  Load a HuggingFace dataset by id with split / streaming / cache_dir control,
+  returning JSON-serializable rows (default first 100).
+
+  Use when:
+    - User asks to load/open a dataset like "cais/mmlu" or "gsm8k"
+    - User wants a few real rows to inspect before training or eval
+  Do NOT use for:
+    - Discovering dataset names (use hf_hub_search)
+    - Downloading model weights (use huggingface-cli / transformers)
+
+input_schema:
+  type: object
+  properties:
+    dataset:
+      type: string
+      description: "dataset id (e.g. cais/mmlu) or local directory"
+      required: true
+    config_name:
+      type: string
+      description: "Subset/config name, e.g. 'all' for MMLU"
+    split:
+      type: string
+      default: "train"
+    streaming:
+      type: boolean
+      default: false
+      description: "Stream rows without downloading the full dataset"
+    cache_dir:
+      type: string
+      description: "Override HF_DATASETS_CACHE"
+    max_rows:
+      type: integer
+      default: 100
+      minimum: 1
+      maximum: 10000
+  required: [dataset]
+
+output_schema:
+  type: object
+  properties:
+    dataset: { type: string }
+    config_name: { type: string }
+    split: { type: string }
+    num_rows:
+      type: integer
+      nullable: true
+      description: "Total rows in split (null for streaming mode)"
+    returned: { type: integer }
+    columns: { type: array, items: { type: string } }
+    features: { type: object }
+    rows: { type: array, items: { type: object } }
+    streaming: { type: boolean }
+    error: { type: string }
+    hint: { type: string }
+
+failure_handling:
+  retry_count: 1
+  fallback: "Return error + hint (pip install or HF_ENDPOINT mirror) instead of raising"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 500-60000
+  network: "1+ HTTP to HF Hub"
+
+dependencies:
+  - "datasets>=2.16"

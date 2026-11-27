@@ -1,0 +1,104 @@
+# ============================================================
+# Docker ignore file for Research Assistant
+# ============================================================
+# 排除不需要打包进镜像的文件
+
+# Git
+.git/
+.gitignore
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+dist/
+build/
+.eggs/
+*.egg
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Tests
+# 注意:下面 `tests/` 只匹配**根级** tests/。skills/tests/、agents/tests/、
+# workflows/tests/、memory/tests/ 都在子目录里，原来全部会进镜像 ——
+# 这里改成递归匹配。
+tests/
+**/tests/
+.pytest_cache/
+.coverage
+htmlcov/
+*.cover
+# node 依赖（pptx / 预览类脚本会装在这里）
+node_modules/
+**/node_modules/
+
+# 本地运行时目录（实测可达 234MB，全是脚本产物，绝不能进镜像）
+.runtime/
+
+# Plans & documentation (not needed in production)
+plans/
+docs/
+*.md
+!README.md
+
+# Local config
+*.local
+.config/
+.env*
+.mcp_config*
+
+# Memory & runtime data
+memory_store/
+logs/
+*.log
+.tmp/
+.tmp_msgs/
+
+# CI/CD
+.github/
+.gitlab-ci.yml
+
+# Claude settings
+.claude/
+
+# Playwright MCP
+.playwright-mcp/
+
+# Benchmarks
+benchmarks/
+
+# Build artifacts
+build/
+dist/
+*.whl
+
+# macOS
+.DS_Store
+._*
+
+# Other
+LEGAL/
+CHANGELOG.md
+CONTRIBUTING.md
+DISCLAIMER.md
+ROADMAP.md
+LICENSE
+Makefile
+uninstall.sh
+*.log
+server.log
+sse-out.txt

@@ -1,0 +1,119 @@
+% !TeX program = xelatex
+% tech-report — 技术报告 / 实验记录骨架（ctexrep，单栏无页数限制）
+% 面向中文写作；适合内部记录、复现步骤、阶段性结论。
+% 编译：xelatex main
+\documentclass[UTF8, a4paper, 11pt, fontset=none]{ctexrep}
+
+% ── 字体（fontset=none 需显式指定；已验证 macOS + TeX Live 2026 可编译）────
+\usepackage{fontspec}
+\setCJKmainfont{Songti SC}
+\setCJKsansfont{Heiti SC}
+\setCJKmonofont{PingFang SC}
+\setmainfont{Times New Roman}
+\setmonofont{Menlo}
+
+\usepackage[a4paper, margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage[colorlinks=true, linkcolor=blue, citecolor=blue, urlcolor=blue]{hyperref}
+\usepackage{fancyhdr}
+
+% 页眉页脚：报告类文档需要可追溯的版本标识
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{ {{title}} }
+\fancyhead[R]{ {{date}} }
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\setlength{\headheight}{14pt}
+
+% 段落缩进：中文报告正文默认首行缩进两字符
+\setlength{\parindent}{2em}
+\linespread{1.25}
+
+\theoremstyle{definition}
+\newtheorem{definition}{定义}
+\newtheorem{example}{例}
+\theoremstyle{remark}
+\newtheorem{remark}{注}
+
+% ── 标题块 ──────────────────────────────────────────────────────────────────
+\title{ {{title}} }
+\author{ {{author}} }
+\date{ {{date}} }
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+{{summary}}
+\end{abstract}
+
+\tableofcontents
+\bigskip
+
+% ── 正文骨架 ────────────────────────────────────────────────────────────────
+\section{背景与目标}
+\label{sec:bg}
+% 为什么做这件事：问题从哪来、成功标准是什么、边界在哪。
+% 写给「半年后已经忘记细节的你自己」，所以要把决策依据一并留下。
+
+\section{相关工作}
+\label{sec:related}
+% 已尝试过的方案、参考的实现、值得复用的结论。附上链接与访问日期。
+
+\section{方法}
+\label{sec:method}
+\subsection{方案概述}
+% 整体思路，先给全局图景再进细节。
+\subsection{关键设计}
+% 每个设计决策单独一小节，标题直接写结论而不是话题
+% （例：「用 RoPE 而非可学习位置编码」优于「位置编码方案」）。
+
+\section{实验}
+\label{sec:exp}
+\subsection{环境与配置}
+% 硬件、软件版本、依赖版本、随机种子。复现所需的一切。
+\subsection{实验设置}
+% 数据集、数据划分、评测指标、基线配置。
+\begin{table}[h]
+  \centering
+  \caption{主实验结果。加粗为最优。}
+  \label{tab:main}
+  \begin{tabular}{lccc}
+    \toprule
+    方法 & 指标 A $\uparrow$ & 指标 B $\uparrow$ & 参数量 \\
+    \midrule
+    基线一 & -- & -- & -- \\
+    \textbf{本文} & -- & -- & -- \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{结果与讨论}
+% 逐条解释 \ref{tab:main}：提升幅度、是否稳定、是否符合预期机理。
+\subsection{失败案例}
+% 没跑通/结果不符预期的部分。这类记录往往比成功结果更有复用价值。
+
+\section{复现步骤}
+\label{sec:repro}
+\begin{enumerate}[label=\arabic*.]
+  \item 准备环境：\texttt{pip install -r requirements.txt}
+  \item 下载数据并放到 \texttt{data/} 下
+  \item 运行训练：\texttt{python train.py --config configs/default.yaml}
+  \item 评测：\texttt{python eval.py --checkpoint ckpt/best.pt}
+\end{enumerate}
+% 命令要能直接复制执行；注明预期耗时与关键输出位置。
+
+\section{局限与后续工作}
+% 分「当前做不到的」和「下一步打算做的」两段写。
+
+\section{结论}
+% 三句话收尾：做了什么、怎么验证、结论是否支撑最初的目标。
+
+\end{document}

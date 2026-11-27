@@ -1,0 +1,965 @@
+[
+ {
+  "id": "S001",
+  "bucket": "longtail",
+  "blocks": 1,
+  "chars": 117,
+  "name": "\"Pharos Night: Crown Pursuit\": An AI-Native Deck-Building and Tactical Arena Game Design Based on Multi-Agent Systems",
+  "label": "real",
+  "why": "论文标题本身"
+ },
+ {
+  "id": "S002",
+  "bucket": "longtail",
+  "blocks": 1,
+  "chars": 178,
+  "name": "0 and 2 are binary demands. Later layouts use 3 as a \"no cell\" # boundary mask; 6 is reserved for an inactive/blocked miniature and may # not occur in a live key’s outer pattern.",
+  "label": "junk",
+  "why": "正文句子（「Later layouts use 3 as…」）"
+ },
+ {
+  "id": "S003",
+  "bucket": "longtail",
+  "blocks": 4,
+  "chars": 177,
+  "name": "1 #2 #3 #4Figure 2: Overview of the LoongReflect framework. reliable, the active path grows forward; otherwise, the system restores a reliable prefix and performs the transition",
+  "label": "junk",
+  "why": "图注 + 正文连写，开头是 `1 #2 #3 #4` 图形标记"
+ },
+ {
+  "id": "S004",
+  "bucket": "longtail",
+  "blocks": 1,
+  "chars": 111,
+  "name": "2 PARED: Projected Alignment Reward Estimated from Demonstrations 1. Demonstrations 2. Featurize & discriminate",
+  "label": "junk",
+  "why": "页眉残留（`2 PARED:` 是跨页断词）+ 紧跟小标题清单"
+ },
+ {
+  "id": "S005",
+  "bucket": "longtail",
+  "blocks": 1,
+  "chars": 131,
+  "name": "3 alone denotes an outside-board / don’t-care direction. Every # binary demand must point to either a plain tile or a cross switch.",
+  "label": "junk",
+  "why": "正文句子"
+ },
+ {
+  "id": "S006",
+  "bucket": "longtail",
+  "blocks": 1,
+  "chars": 179,
+  "name": "A binary key’s 2 means the unique opposite state. With >2 states , all # centers collectively name the 0 states and the one unnamed palette state # is the shared 2/junction state.",
+  "label": "junk",
+  "why": "正文句子"
+ },
+ {
+  "id": "S007",
+  "bucket": "longtail",
+  "blocks": 5,
+  "chars": 104,
+  "name": "A game theory for foundation models shows new paths to rational cooperation through similarity inference",
+  "label": "real",
+  "why": "可读的论文标题句式"
+ },
+ {
+  "id": "S008",
+  "bucket": "longtail",
+  "blocks": 1,
+  "chars": 128,
+  "name": "A token inside a plus’s 3x3 corner # pocket has connector zeros on two # adjacent edges, leaving only three # visible rim cells.",
+  "label": "junk",
+  "why": "正文句子（讲 3x3 角落的走法）"
+ },
+ {
+  "id": "S009",
+  "bucket": "longtail",
+  "blocks": 1,
+  "chars": 110,
+  "name": "AI Agent Economics: Can Autonomous Economic Behavior Emerge among AI Agents under Minimal External Conditions?",
+  "label": "real",
+  "why": "论文标题（带问号的完整标题）"
+ },
+ {
+  "id": "S010",
+  "bucket": "longtail",
+  "blocks": 1,
+  "chars": 127,
+  "name": "AI Center, Department of Computer Science, FEE, Czech Technical University in Prague radajak5@fel.cvut.cz, lisyvili@fel.cvut.cz",
+  "label": "junk",
+  "why": "单位 + 邮箱地址块"
+ },
+ {
+  "id": "S011",
+  "bucket": "longtail",
+  "blocks": 1,
+  "chars": 103,
+  "name": "AOC-CBS: Anytime-Optimal Continuous-time Conflict-Based Search for Generalised Multi-Agent Path Finding",
+  "label": "real",
+  "why": "论文标题（缩写 + 副标题）"
+ },
+ {
+  "id": "S012",
+  "bucket": "longtail",
+  "blocks": 1,
+  "chars": 105,
+  "name": "ARKD: Adaptive Reinforcement Learning-Guided Bidirectional KL Divergence Distillation for Text Generation",
+  "label": "real",
+  "why": "论文标题"
+ },
+ {
+  "id": "S013",
+  "bucket": "longtail",
+  "blocks": 1,
+  "chars": 117,
+  "name": "ASCon: A Direction-Aware Reciprocal Agent–Step Contextualization Model for Failure Attribution in Multi-Agent Systems",
+  "label": "real",
+  "why": "论文标题"
+ },
+ {
+  "id": "S014",
+  "bucket": "longtail",
+  "blocks": 1,
+  "chars": 122,
+  "name": "AUXILIARY AGENT FAULT PROFILE Each conversation will be followed by an auxiliary fault profile for every agent, including:",
+  "label": "junk",
+  "why": "提示词正文（`AUXILIARY AGENT FAULT PROFILE`）"
+ },
+ {
+  "id": "S015",
+  "bucket": "longtail",
+  "blocks": 3,
+  "chars": 136,
+  "name": "Advanced, Context-Aware Safety Decision System (Round 1): Fully Refactored and Enhanced Instructions ---#### Task Overview and Objective",
+  "label": "junk",
+  "why": "提示词正文（`#### Task Over`）"
+ },
+ {
+  "id": "S016",
+  "bucket": "longtail",
+  "blocks": 50,
+  "chars": 110,
+  "name": "Advancing MLLM-based UAV Image Understanding and Reasoning: A Benchmark and a Training-Free Multi-Agent System",
+  "label": "real",
+  "why": "论文标题（而且是 50 块的常用标题）"
+ },
+ {
+  "id": "S017",
+  "bucket": "longtail",
+  "blocks": 13,
+  "chars": 148,
+  "name": "Agent Loop message sequence per turn Each tool-call turn produces the following messages in the conversation history: 1. `assistant `: Your response",
+  "label": "junk",
+  "why": "提示词正文（讲 tool-call 轮次）"
+ },
+ {
+  "id": "S018",
+  "bucket": "longtail",
+  "blocks": 3,
+  "chars": 102,
+  "name": "Agentic Designer: Progressive Multi-Agent Collaboration for Structure-Aware Interior Layout Generation",
+  "label": "real",
+  "why": "论文标题"
+ },
+ {
+  "id": "S019",
+  "bucket": "longtail",
+  "blocks": 1,
+  "chars": 137,
+  "name": "Akshay Arora, Ishan Nigam, Ashutosh Aggarwal, Shefali Bansal, Krishna Singh Sweta Kumari, Nikhil Mittal, Shariq Farhan, Siddarth Malreddy",
+  "label": "junk",
+  "why": "作者行，**没有数字上标** ⇒ 作者判据漏掉了这一类"
+ },
+ {
+  "id": "S020",
+  "bucket": "longtail",
+  "blocks": 1,
+  "chars": 104,
+  "name": "Algorithmic Asymmetry in Zero-Sum Games: Unilateral Recovery of Fast Convergence Against a Slow Opponent",
+  "label": "real",
+  "why": "论文标题"
+ },
+ {
+  "id": "S021",
+  "bucket": "words8",
+  "blocks": 1,
+  "chars": 62,
+  "name": "1. Initialize overall metrics and lists for storing actual and",
+  "label": "junk",
+  "why": "提示词的一行，结尾断在半句"
+ },
+ {
+  "id": "S022",
+  "bucket": "words8",
+  "blocks": 2,
+  "chars": 50,
+  "name": "1. Prefer a target located in the same room or the",
+  "label": "junk",
+  "why": "提示词的一行，结尾断在半句"
+ },
+ {
+  "id": "S023",
+  "bucket": "words8",
+  "blocks": 2,
+  "chars": 60,
+  "name": "10 highlights with red circles the specific scenario-density",
+  "label": "junk",
+  "why": "正文残片"
+ },
+ {
+  "id": "S024",
+  "bucket": "words8",
+  "blocks": 1,
+  "chars": 57,
+  "name": "100 million steps to learn to maintain a standing balance",
+  "label": "unsure",
+  "why": "像图注也像标题，单看这一行判不准"
+ },
+ {
+  "id": "S025",
+  "bucket": "words8",
+  "blocks": 1,
+  "chars": 62,
+  "name": "12.4 The Dyna idea: learning, acting, and planning in one loop",
+  "label": "real",
+  "why": "带页码前缀的真小节名（12.4）"
+ },
+ {
+  "id": "S026",
+  "bucket": "words8",
+  "blocks": 1,
+  "chars": 71,
+  "name": "13.13 UAV/SDN scenario: MuZero-style planning for safe net-work control",
+  "label": "real",
+  "why": "真小节名（13.13）"
+ },
+ {
+  "id": "S027",
+  "bucket": "words8",
+  "blocks": 12,
+  "chars": 59,
+  "name": "16 transitions and the same procedure for selecting actions",
+  "label": "junk",
+  "why": "正文残片"
+ },
+ {
+  "id": "S028",
+  "bucket": "words8",
+  "blocks": 2,
+  "chars": 86,
+  "name": "16.15 Failure modes and debugging checklist 16.16 Limitations and when not to use MARL",
+  "label": "junk",
+  "why": "两个小标题被连成一行（16.15 与 16.16），当一个小节名是错的"
+ },
+ {
+  "id": "S029",
+  "bucket": "words8",
+  "blocks": 2,
+  "chars": 48,
+  "name": "2 five times while the alarmclock remains on the",
+  "label": "junk",
+  "why": "正文残片"
+ },
+ {
+  "id": "S030",
+  "bucket": "words8",
+  "blocks": 2,
+  "chars": 52,
+  "name": "2. Prefer a target that is close to the yellow cross",
+  "label": "junk",
+  "why": "提示词的一行"
+ },
+ {
+  "id": "S031",
+  "bucket": "words8",
+  "blocks": 1,
+  "chars": 56,
+  "name": "2.2.1 Predict new tumor size and count based on selected",
+  "label": "real",
+  "why": "真小节名（2.2.1）"
+ },
+ {
+  "id": "S032",
+  "bucket": "words8",
+  "blocks": 1,
+  "chars": 62,
+  "name": "2.6 Long-horizon, real-time rollout and the training objective",
+  "label": "real",
+  "why": "真小节名（2.6）"
+ },
+ {
+  "id": "S033",
+  "bucket": "words8",
+  "blocks": 1,
+  "chars": 79,
+  "name": "20.10 Inference-time scaling: search, self-consistency, and veri-fier selection",
+  "label": "real",
+  "why": "真小节名（20.10）"
+ },
+ {
+  "id": "S034",
+  "bucket": "words8",
+  "blocks": 1,
+  "chars": 39,
+  "name": "22 grasp the pot lid  grasp the pot lid",
+  "label": "junk",
+  "why": "表格/正文连写"
+ },
+ {
+  "id": "S035",
+  "bucket": "words8",
+  "blocks": 2,
+  "chars": 71,
+  "name": "23.12 Sample efficiency, wall-clock efficiency, and compute ac-counting",
+  "label": "real",
+  "why": "真小节名（23.12）"
+ },
+ {
+  "id": "S036",
+  "bucket": "words8",
+  "blocks": 2,
+  "chars": 75,
+  "name": "23.5 Robust aggregate metrics: mean, median, IQM, and per-formance profiles",
+  "label": "real",
+  "why": "真小节名（23.5）"
+ },
+ {
+  "id": "S037",
+  "bucket": "words8",
+  "blocks": 1,
+  "chars": 54,
+  "name": "24 uniformly sampled frames due to limited video input",
+  "label": "junk",
+  "why": "正文残片"
+ },
+ {
+  "id": "S038",
+  "bucket": "words8",
+  "blocks": 1,
+  "chars": 54,
+  "name": "3 The aliased critic and its consequence for the actor",
+  "label": "real",
+  "why": "带页码前缀的真小节名（3 The aliased critic…）"
+ },
+ {
+  "id": "S039",
+  "bucket": "words8",
+  "blocks": 6,
+  "chars": 63,
+  "name": "3.1 A semi-algorithm to find payoffs in general recurrent games",
+  "label": "real",
+  "why": "真小节名（3.1）"
+ },
+ {
+  "id": "S040",
+  "bucket": "words8",
+  "blocks": 11,
+  "chars": 62,
+  "name": "3.1 OPSD helps instruct models but can degrade thinking models",
+  "label": "real",
+  "why": "真小节名（3.1）"
+ },
+ {
+  "id": "S041",
+  "bucket": "words8",
+  "blocks": 4,
+  "chars": 71,
+  "name": "3.2 The generated path is ultimately periodic in repeated bidding games",
+  "label": "real",
+  "why": "真小节名（3.2）"
+ },
+ {
+  "id": "S042",
+  "bucket": "words8",
+  "blocks": 8,
+  "chars": 56,
+  "name": "4 Fixed points of the expected update: a closed-form law",
+  "label": "real",
+  "why": "真小节名（4 Fixed points…）"
+ },
+ {
+  "id": "S043",
+  "bucket": "words8",
+  "blocks": 1,
+  "chars": 56,
+  "name": "4. If risk is high , project or request human approval .",
+  "label": "junk",
+  "why": "提示词的一行（`If risk is high, project or request…`）"
+ },
+ {
+  "id": "S044",
+  "bucket": "words8",
+  "blocks": 2,
+  "chars": 65,
+  "name": "4.8 Fitted value iteration and the supervised-learning view of RL",
+  "label": "real",
+  "why": "真小节名（4.8）"
+ },
+ {
+  "id": "S045",
+  "bucket": "words8",
+  "blocks": 8,
+  "chars": 63,
+  "name": "40 The term inside the second square root is further bounded as",
+  "label": "junk",
+  "why": "正文残片，页码 `40` 开头更容易误认成编号"
+ },
+ {
+  "id": "S046",
+  "bucket": "tailpage",
+  "blocks": 1,
+  "chars": 12,
+  "name": "+ Residual 1",
+  "label": "junk",
+  "why": "公式/图形残留（`+ Residual 1`）"
+ },
+ {
+  "id": "S047",
+  "bucket": "tailpage",
+  "blocks": 3,
+  "chars": 12,
+  "name": "+ Residual 2",
+  "label": "junk",
+  "why": "公式/图形残留（`+ Residual 2`）"
+ },
+ {
+  "id": "S048",
+  "bucket": "tailpage",
+  "blocks": 7,
+  "chars": 17,
+  "name": "1 Introduction 34",
+  "label": "real",
+  "why": "真小节名 + 页码"
+ },
+ {
+  "id": "S049",
+  "bucket": "tailpage",
+  "blocks": 1,
+  "chars": 43,
+  "name": "14.19 Limitations and frontiers toward 2026",
+  "label": "real",
+  "why": "真小节名 + 页码"
+ },
+ {
+  "id": "S050",
+  "bucket": "tailpage",
+  "blocks": 1,
+  "chars": 36,
+  "name": "17.15 Research frontiers toward 2026",
+  "label": "real",
+  "why": "真小节名 + 页码"
+ },
+ {
+  "id": "S051",
+  "bucket": "tailpage",
+  "blocks": 2,
+  "chars": 36,
+  "name": "18.16 Research frontiers toward 2026",
+  "label": "real",
+  "why": "真小节名 + 页码"
+ },
+ {
+  "id": "S052",
+  "bucket": "tailpage",
+  "blocks": 1,
+  "chars": 27,
+  "name": "2 Materials and Methods 125",
+  "label": "real",
+  "why": "真小节名 + 页码"
+ },
+ {
+  "id": "S053",
+  "bucket": "tailpage",
+  "blocks": 2,
+  "chars": 37,
+  "name": "2.1 The Collective Foraging Model 126",
+  "label": "real",
+  "why": "真小节名 + 页码"
+ },
+ {
+  "id": "S054",
+  "bucket": "tailpage",
+  "blocks": 6,
+  "chars": 30,
+  "name": "2.2 Agent Behavioral Model 155",
+  "label": "real",
+  "why": "真小节名 + 页码"
+ },
+ {
+  "id": "S055",
+  "bucket": "tailpage",
+  "blocks": 2,
+  "chars": 25,
+  "name": "2.3 Simulation Design 228",
+  "label": "real",
+  "why": "真小节名 + 页码"
+ },
+ {
+  "id": "S056",
+  "bucket": "tailpage",
+  "blocks": 3,
+  "chars": 49,
+  "name": "2.4 Multi-Agent Reinforcement Learning (MARL) 253",
+  "label": "real",
+  "why": "真小节名 + 页码"
+ },
+ {
+  "id": "S057",
+  "bucket": "tailpage",
+  "blocks": 2,
+  "chars": 43,
+  "name": "2.5 Robustness and Sensitivity Analyses 289",
+  "label": "real",
+  "why": "真小节名 + 页码"
+ },
+ {
+  "id": "S058",
+  "bucket": "random",
+  "blocks": 2,
+  "chars": 5,
+  "name": "\" ˘Xh",
+  "label": "junk",
+  "why": "公式残留"
+ },
+ {
+  "id": "S059",
+  "bucket": "random",
+  "blocks": 1,
+  "chars": 15,
+  "name": "\" ∣𝑥$, 𝑎%&, 𝑧&\"",
+  "label": "junk",
+  "why": "公式残留"
+ },
+ {
+  "id": "S060",
+  "bucket": "random",
+  "blocks": 2,
+  "chars": 66,
+  "name": "*Corresponding author(s). E -mail(s):  wangmu@hfut.edu.cn Abstract",
+  "label": "junk",
+  "why": "脚注（通讯作者邮箱）+ 后面粘了 Abstract"
+ },
+ {
+  "id": "S061",
+  "bucket": "random",
+  "blocks": 1,
+  "chars": 9,
+  "name": "+ Learner",
+  "label": "junk",
+  "why": "图形标签残留（`+ Learner`）"
+ },
+ {
+  "id": "S062",
+  "bucket": "random",
+  "blocks": 1,
+  "chars": 9,
+  "name": "0 (Fixed)",
+  "label": "junk",
+  "why": "参数表行（`0 (Fixed)`）"
+ },
+ {
+  "id": "S063",
+  "bucket": "random",
+  "blocks": 1,
+  "chars": 18,
+  "name": "0 and the SSL pro-",
+  "label": "junk",
+  "why": "正文残片"
+ },
+ {
+  "id": "S064",
+  "bucket": "random",
+  "blocks": 1,
+  "chars": 6,
+  "name": "0 from",
+  "label": "junk",
+  "why": "正文残片（`0 from`）"
+ },
+ {
+  "id": "S065",
+  "bucket": "random",
+  "blocks": 1,
+  "chars": 4,
+  "name": "0 is",
+  "label": "junk",
+  "why": "正文残片（`0 is`）"
+ },
+ {
+  "id": "S066",
+  "bucket": "random",
+  "blocks": 5,
+  "chars": 5,
+  "name": "0 min",
+  "label": "junk",
+  "why": "单位/表格残片（`0 min`）"
+ },
+ {
+  "id": "S067",
+  "bucket": "random",
+  "blocks": 2,
+  "chars": 7,
+  "name": "0 −mc,k",
+  "label": "junk",
+  "why": "公式残片（`0 −mc,k`）"
+ },
+ {
+  "id": "S068",
+  "bucket": "random",
+  "blocks": 4,
+  "chars": 5,
+  "name": "0 ∪CE",
+  "label": "junk",
+  "why": "公式残片（`0 ∪CE`）"
+ },
+ {
+  "id": "S069",
+  "bucket": "random",
+  "blocks": 2,
+  "chars": 11,
+  "name": "0.0 (Fixed)",
+  "label": "junk",
+  "why": "参数表行（`0.0 (Fixed)`）"
+ },
+ {
+  "id": "S070",
+  "bucket": "random",
+  "blocks": 1,
+  "chars": 12,
+  "name": "0.0068  Both",
+  "label": "junk",
+  "why": "参数表行（`0.0068 Both`）"
+ },
+ {
+  "id": "S071",
+  "bucket": "random",
+  "blocks": 1,
+  "chars": 11,
+  "name": "0.1 (Fixed)",
+  "label": "junk",
+  "why": "参数表行"
+ },
+ {
+  "id": "S072",
+  "bucket": "random",
+  "blocks": 1,
+  "chars": 13,
+  "name": "0.1 (default)",
+  "label": "junk",
+  "why": "参数表行"
+ },
+ {
+  "id": "S073",
+  "bucket": "random",
+  "blocks": 1,
+  "chars": 12,
+  "name": "0.15 (Fixed)",
+  "label": "junk",
+  "why": "参数表行"
+ },
+ {
+  "id": "S074",
+  "bucket": "random",
+  "blocks": 6,
+  "chars": 59,
+  "name": "0.38. The preceding results provide evidence regarding Sim-",
+  "label": "junk",
+  "why": "正文残片"
+ },
+ {
+  "id": "S075",
+  "bucket": "random",
+  "blocks": 2,
+  "chars": 13,
+  "name": "0.45 and SC B",
+  "label": "junk",
+  "why": "表格残片（`0.45 and SC B`）"
+ },
+ {
+  "id": "S076",
+  "bucket": "random",
+  "blocks": 1,
+  "chars": 34,
+  "name": "0.45 load balance and coordination",
+  "label": "unsure",
+  "why": "`load balance and coordination` 像标题，但 `0.45` 前缀像表格行"
+ },
+ {
+  "id": "S077",
+  "bucket": "random",
+  "blocks": 1,
+  "chars": 5,
+  "name": "0.4KB",
+  "label": "junk",
+  "why": "文件大小残片（`0.4KB`）"
+ },
+ {
+  "id": "S078",
+  "bucket": "random",
+  "blocks": 2,
+  "chars": 11,
+  "name": "0.5 (Fixed)",
+  "label": "junk",
+  "why": "参数表行"
+ },
+ {
+  "id": "S079",
+  "bucket": "random",
+  "blocks": 1,
+  "chars": 7,
+  "name": "0.5 m/s",
+  "label": "junk",
+  "why": "单位残片（`0.5 m/s`）"
+ },
+ {
+  "id": "S080",
+  "bucket": "random",
+  "blocks": 5,
+  "chars": 62,
+  "name": "0.6822. Everything else was excluded by direct comparison: the",
+  "label": "junk",
+  "why": "正文残片"
+ },
+ {
+  "id": "S081",
+  "bucket": "random",
+  "blocks": 1,
+  "chars": 20,
+  "name": "0.75 worst-group AUC",
+  "label": "junk",
+  "why": "表格行标签（`0.75 worst-group AUC`）"
+ },
+ {
+  "id": "S082",
+  "bucket": "random",
+  "blocks": 2,
+  "chars": 5,
+  "name": "0.7KB",
+  "label": "junk",
+  "why": "文件大小残片（`0.7KB`）"
+ },
+ {
+  "id": "S083",
+  "bucket": "blocked",
+  "blocks": 2,
+  "chars": 5,
+  "name": "\u00060 \u0000\u0006",
+  "label": "junk",
+  "why": "纯数字"
+ },
+ {
+  "id": "S084",
+  "bucket": "blocked",
+  "blocks": 1,
+  "chars": 5,
+  "name": "\u00060 \u0000\u0007",
+  "label": "junk",
+  "why": "纯数字"
+ },
+ {
+  "id": "S085",
+  "bucket": "blocked",
+  "blocks": 2,
+  "chars": 4,
+  "name": "\u00060 \u0006",
+  "label": "junk",
+  "why": "纯数字"
+ },
+ {
+  "id": "S086",
+  "bucket": "blocked",
+  "blocks": 2,
+  "chars": 4,
+  "name": "\u00060 0",
+  "label": "junk",
+  "why": "纯数字"
+ },
+ {
+  "id": "S087",
+  "bucket": "blocked",
+  "blocks": 1,
+  "chars": 19,
+  "name": "\u000e\u0018\u000f\u0015\u0010\u000f\u0017\u0010\u0003 \u0004\u0014\u0011\u000f\u0017\u0015\u0013\u0015\u0012",
+  "label": "junk",
+  "why": "图形/表格残片"
+ },
+ {
+  "id": "S088",
+  "bucket": "blocked",
+  "blocks": 1,
+  "chars": 20,
+  "name": "\u000f\u0019\u0010\u0016\u0011\u0010\u0018\u0011\u0003\u000e \u0004\u0015\u0012\u0010\u0018\u0016\u0014\u0016\u0013",
+  "label": "junk",
+  "why": "图形/表格残片"
+ },
+ {
+  "id": "S089",
+  "bucket": "blocked",
+  "blocks": 1,
+  "chars": 17,
+  "name": "\u0019\u0011\u0014\u0013\u0015\u0012\u0003 \u0004\u0014\u0011\u000f\u0017\u0015\u0013\u0015\u0012",
+  "label": "junk",
+  "why": "图形/表格残片"
+ },
+ {
+  "id": "S090",
+  "bucket": "blocked",
+  "blocks": 1,
+  "chars": 18,
+  "name": "\u001a\u0012\u0015\u0014\u0016\u0013\u0003\u000e \u0004\u0015\u0012\u0010\u0018\u0016\u0014\u0016\u0013",
+  "label": "junk",
+  "why": "图形/表格残片"
+ },
+ {
+  "id": "S091",
+  "bucket": "blocked",
+  "blocks": 3,
+  "chars": 1,
+  "name": "!",
+  "label": "junk",
+  "why": "标点"
+ },
+ {
+  "id": "S092",
+  "bucket": "blocked",
+  "blocks": 1,
+  "chars": 2,
+  "name": "!#",
+  "label": "junk",
+  "why": "标点"
+ },
+ {
+  "id": "S093",
+  "bucket": "blocked",
+  "blocks": 1,
+  "chars": 2,
+  "name": "$%",
+  "label": "junk",
+  "why": "标点"
+ },
+ {
+  "id": "S094",
+  "bucket": "blocked",
+  "blocks": 1,
+  "chars": 1,
+  "name": "'",
+  "label": "junk",
+  "why": "标点"
+ },
+ {
+  "id": "S095",
+  "bucket": "blocked",
+  "blocks": 1,
+  "chars": 2,
+  "name": "'(",
+  "label": "junk",
+  "why": "标点"
+ },
+ {
+  "id": "S096",
+  "bucket": "blocked",
+  "blocks": 2,
+  "chars": 3,
+  "name": "( )",
+  "label": "junk",
+  "why": "括号"
+ },
+ {
+  "id": "S097",
+  "bucket": "blocked",
+  "blocks": 1,
+  "chars": 6,
+  "name": "( )( )",
+  "label": "junk",
+  "why": "括号"
+ },
+ {
+  "id": "S098",
+  "bucket": "blocked",
+  "blocks": 1,
+  "chars": 3,
+  "name": "(1)",
+  "label": "junk",
+  "why": "编号残片（`(1)`）"
+ },
+ {
+  "id": "S099",
+  "bucket": "blocked",
+  "blocks": 1,
+  "chars": 3,
+  "name": "(2)",
+  "label": "junk",
+  "why": "编号残片（`(2)`）"
+ },
+ {
+  "id": "S100",
+  "bucket": "blocked",
+  "blocks": 7,
+  "chars": 3,
+  "name": "(3)",
+  "label": "junk",
+  "why": "编号残片（`(3)`）"
+ },
+ {
+  "id": "S101",
+  "bucket": "blocked",
+  "blocks": 3,
+  "chars": 3,
+  "name": "(a)",
+  "label": "junk",
+  "why": "编号残片（`(a)`）"
+ },
+ {
+  "id": "S102",
+  "bucket": "blocked",
+  "blocks": 3,
+  "chars": 3,
+  "name": "(b)",
+  "label": "junk",
+  "why": "编号残片（`(b)`）"
+ },
+ {
+  "id": "S103",
+  "bucket": "blocked",
+  "blocks": 3,
+  "chars": 3,
+  "name": "(c)",
+  "label": "junk",
+  "why": "编号残片（`(c)`）"
+ },
+ {
+  "id": "S104",
+  "bucket": "blocked",
+  "blocks": 2,
+  "chars": 3,
+  "name": "(d)",
+  "label": "junk",
+  "why": "编号残片（`(d)`）"
+ },
+ {
+  "id": "S105",
+  "bucket": "blocked",
+  "blocks": 29,
+  "chars": 1,
+  "name": "+",
+  "label": "junk",
+  "why": "运算符"
+ },
+ {
+  "id": "S106",
+  "bucket": "blocked",
+  "blocks": 1,
+  "chars": 1,
+  "name": "-",
+  "label": "junk",
+  "why": "运算符"
+ },
+ {
+  "id": "S107",
+  "bucket": "blocked",
+  "blocks": 3,
+  "chars": 5,
+  "name": ". . .",
+  "label": "junk",
+  "why": "省略号"
+ }
+]

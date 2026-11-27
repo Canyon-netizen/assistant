@@ -1,0 +1,229 @@
+name: Release
+
+# ── 这个文件原来是空壳 ──
+# 原文只做两件事：生成 changelog、建一个 GitHub Release。
+# **没有任何构建步骤，也没挂任何产物** —— 打完 tag 得到的 Release 是空的。
+# 仓库里 `dmg_build.sh` / `app.iss` / `build_appimage.sh` 整套分发资产看着齐全，
+# 但 `make dmg` 因为 APP_NAME 三处漂移一直是死目标（commit 37b9a7a 修），
+# 所以 macOS 的 DMG 此前一次都没构建出来过。
+#
+# 现在它真的构建了：三个 runner 各出一份安装包，attach 到同一个 Release。
+#
+# ⚠ 三个平台的**验证程度不同**，第一次跑请对照看：
+#
+#   macOS   —— **已验证**。2026-10-01 在 M4 Pro 上实跑：
+#             build_app.sh 产出 dist/ResearchAssistant.app，
+#             dmg_build.sh 能越过「找不到 app」并走到 hdiutil create。
+#   Windows —— **未验证**。Mac 上无法构建。已知两处静态可见的缺陷，
+#             本轮只修了能确认的（见下），能否一次跑通要看 CI 结果：
+#               ① build_app.ps1 的 DIST_DIR 指向 packaging/windows/dist，
+#                  而 app.iss 从 <repo>/dist/ 读 —— 两个不同目录
+#               ② APP_NAME 在 spec("Assistant") / app.iss("Research Assistant")
+#                  / OutputBaseFilename("AssistantSetup") 三处不一致
+#   Linux   —— **未验证**。AppImage 依赖下载 appimagetool，
+#             脚本自带 tar 兜底，但没在 Linux 上跑过
+#
+# 所以矩阵是 fail-fast: false，release 用 `if: always()`：
+# **某个平台构建失败不应该让已经构建好的安装包也发不出去。**
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的 tag（如 v1.0.0）"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build-${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos
+            os: macos-latest
+          - platform: windows
+            os: windows-latest
+          - platform: linux
+            os: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      # Linux 缺 Qt 系统库，pywebview[qt] 装不上；mac/win 由 pip 装 PyQt5。
+      - name: Install Linux system deps
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1 libegl1 libxkbcommon-x11-0 libdbus-1-3 \
+            libxcb-cursor0 libxcb-xinerama0 fuse3 libfuse2
+
+      - name: Install Python deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-app.txt
+
+      - name: Build (macOS)
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # build_app.sh 硬依赖 .venv/bin/python（它自己就是这么取解释器的）
+          python -m venv .venv
+          .venv/bin/pip install -q --upgrade pip
+          .venv/bin/pip install -q -r requirements-app.txt
+          bash packaging/macos/build_app.sh --clean
+          # APP_NAME 三个来源现在都读 Info.plist，这里只做一次自检：
+          # 名字漂移过一次，产物名对不上时静默产出不了东西。
+          test -d "dist/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' \
+            packaging/macos/Info.plist).app" \
+            || { echo "构建产物名与 Info.plist 不一致"; exit 1; }
+          VERSION="${GITHUB_REF_NAME#v}"
+          bash packaging/macos/dmg_build.sh || {
+            echo "::warning::DMG 构建失败（通常是 hdiutil 在 runner 上不可用）"
+            echo "::warning::退回上传裸 .app"
+            tar -czf "ResearchAssistant-${VERSION}-macos-app.tar.gz" -C dist ResearchAssistant.app
+          }
+
+      - name: Build (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          & packaging\windows\build_app.ps1
+          # app.iss 要 Inno Setup，runner 上默认没有。装得上就出 .exe，
+          # 装不上就交 pyinstaller 产出的目录 —— 至少有东西可下载。
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (Test-Path $iscc) {
+            & $iscc packaging\windows\app.iss
+          } else {
+            Write-Host "::warning::Inno Setup 不在 runner 上，跳过 .exe 打包"
+          }
+
+      - name: Build (Linux)
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -uo pipefail
+          bash packaging/linux/build_appimage.sh || {
+            echo "::warning::AppImage 构建失败，脚本应已产出 tar 兜底"
+            ls -la dist/ || true
+          }
+
+      - name: Collect artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: researchassistant-${{ matrix.platform }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            dist/*.dmg
+            dist/*.exe
+            dist/*.AppImage
+            dist/*.tar.gz
+            dist/*.zip
+
+  release:
+    name: publish-release
+    needs: build
+    # ⚠ 关键：任一平台构建失败时，**已经构建好的安装包仍然要发出去**。
+    # 没有 always() 的话，windows 挂了会连 macOS 的 DMG 一起丢掉。
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve tag
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          # 只如实写**聚合**结果。
+          # ⚠ 这里刻意不去编「逐平台成败表」：matrix 的 `needs.build.result`
+          # 是整个 job 的聚合结果，拿不到每个 leg 的单独结论 ——
+          # 早先版本按平台循环写表，结果「某平台失败」会被写成三行全挂，
+          # 那是**编造**。要逐平台结论就得把 matrix 拆成三个独立 job。
+          {
+            echo ""
+            echo "## 构建结果"
+            echo ""
+            echo "- job \`build\` 整体：**${{ needs.build.result }}**"
+            echo "- 逐平台结论见 Actions 里 build-\<platform\> 三个 leg 的日志"
+            echo ""
+            echo "| 平台 | 本机验证程度 |"
+            echo "|------|------|"
+            echo "| macOS | **已验证**（2026-10-01 在 M4 Pro 实跑到 hdiutil create） |"
+            echo "| Windows | 未验证（Mac 上无法构建） |"
+            echo "| Linux | 未验证（AppImage 依赖下载 appimagetool） |"
+          } >> BUILD_STATUS.md
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: List what we actually got
+        shell: bash
+        run: |
+          set -uo pipefail
+          echo "=== 实际拿到的文件 ==="
+          find artifacts -type f -exec ls -lh {} + 2>/dev/null || true
+          n=$(find artifacts -type f 2>/dev/null | wc -l | tr -d ' ')
+          echo "共 ${n} 个"
+          if [ "$n" = "0" ]; then
+            echo "::error::三个平台都没产出任何文件 —— 不要发布空 Release"
+            exit 1
+          fi
+          {
+            echo ""
+            echo "### 产物清单（${n} 个）"
+            echo ""
+            find artifacts -type f -exec ls -lh {} + 2>/dev/null \
+              | awk '{print "- " $9 " (" $5 ")"}'
+          } >> BUILD_STATUS.md
+
+      - name: Build changelog
+        shell: bash
+        run: |
+          set -uo pipefail
+          # ⚠ 参数是 `--version`，不是 `--tag`。
+          # 原空壳 release.yml 一直写的是 `--tag ${GITHUB_REF_NAME}`，
+          # 而 scripts/changelog.py 的接口是 `--version VERSION` ——
+          # 那一步**每次跑都会报错退出**，只是没人注意。
+          # 同样别用 `|| echo "失败"` 兜底：那样会静默产出一份占位
+          # CHANGELOG，看起来发布成功了，正文却是坏的。
+          python scripts/changelog.py --version "${{ steps.meta.outputs.tag }}"
+          test -s CHANGELOG.md || { echo "::error::CHANGELOG.md 为空"; exit 1; }
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ResearchAssistant ${{ steps.meta.outputs.version }}
+          body_path: CHANGELOG.md
+          generate_release_notes: true
+          files: artifacts/**/*
+          fail_on_unmatched_files: false

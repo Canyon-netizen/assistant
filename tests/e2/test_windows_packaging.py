@@ -1,0 +1,379 @@
+# Windows Packaging E2E Tests
+# Tests for Windows packaging scripts and configurations
+# Run: pytest packaging/windows/tests/e2/test_windows_packaging.py -v
+
+import ast
+import os
+import re
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Optional
+
+import pytest
+
+# Project root (tests/e2/test_windows_packaging.py -> project root)
+PACKAGING_WINDOWS = Path(__file__).resolve().parents[2] / "packaging" / "windows"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+class TestPyInstallerSpec:
+    """Test PyInstaller spec file."""
+
+    @pytest.fixture
+    def spec_content(self) -> str:
+        spec_path = PACKAGING_WINDOWS / "pyinstaller.spec"
+        assert spec_path.exists(), f"pyinstaller.spec not found at {spec_path}"
+        return spec_path.read_text(encoding="utf-8")
+
+    def test_pyinstaller_spec_valid(self, spec_content: str) -> None:
+        """Parse the .spec file, check required fields."""
+        # Check for required PyInstaller components
+        assert "Analysis(" in spec_content, "Missing Analysis() call"
+        assert "PYZ(" in spec_content, "Missing PYZ() call"
+        assert "EXE(" in spec_content, "Missing EXE() call"
+        assert "COLLECT(" in spec_content, "Missing COLLECT() call"
+
+        # Check for required variables
+        assert "APP_NAME" in spec_content, "Missing APP_NAME variable"
+        assert "APP_VERSION" in spec_content, "Missing APP_VERSION variable"
+
+        # Check for basic Python syntax (no f-strings in spec that would break)
+        # Try to parse as Python (should be valid Python code)
+        # Note: .spec files are Python-like but may have some variations
+        # We check for basic structural elements instead
+        assert "hidden_imports" in spec_content, "Missing hidden_imports"
+        assert "datas" in spec_content, "Missing datas"
+
+    def test_pyinstaller_spec_hidden_imports(self, spec_content: str) -> None:
+        """Check key hidden imports exist."""
+        # Check for critical hidden imports
+        required_imports = [
+            "anthropic",
+            "pydantic",
+            "httpx",
+            "app",
+            "core",
+            "skills",
+            "memory",
+            "agents",
+            # Windows-specific
+            "winreg",
+        ]
+
+        missing = []
+        for imp in required_imports:
+            # Check if import is in hidden_imports list
+            if f'"{imp}"' not in spec_content and f"'{imp}'" not in spec_content:
+                missing.append(imp)
+
+        assert not missing, f"Missing required hidden imports: {missing}"
+
+
+class TestBuildScripts:
+    """Test PowerShell build scripts."""
+
+    def test_build_script_syntax(self) -> None:
+        """Parse PowerShell build_app.ps1, no obvious syntax errors."""
+        build_ps1 = PACKAGING_WINDOWS / "build_app.ps1"
+        assert build_ps1.exists(), f"build_app.ps1 not found at {build_ps1}"
+
+        content = build_ps1.read_text(encoding="utf-8")
+
+        # Check for basic PowerShell structure
+        assert "param(" in content, "Missing param() block"
+        assert "function" in content, "Missing function definitions"
+
+        # Check for common syntax issues: unmatched brackets
+        open_braces = content.count("{")
+        close_braces = content.count("}")
+        assert open_braces == close_braces, f"Unmatched braces: {{ {open_braces} vs }} {close_braces}"
+
+        open_parens = content.count("(")
+        close_parens = content.count(")")
+        assert open_parens == close_parens, f"Unmatched parentheses: ( {open_parens} vs ) {close_parens}"
+
+    def test_firewall_script_syntax(self) -> None:
+        """Parse firewall.ps1, no obvious syntax errors."""
+        firewall_ps1 = PACKAGING_WINDOWS / "firewall.ps1"
+        assert firewall_ps1.exists(), f"firewall.ps1 not found at {firewall_ps1}"
+
+        content = firewall_ps1.read_text(encoding="utf-8")
+
+        # Check for basic PowerShell structure
+        assert "param(" in content, "Missing param() block"
+        assert "function" in content, "Missing function definitions"
+
+        # Check for required functions
+        assert "Test-Admin" in content or "function Test-Admin" in content, "Missing Test-Admin function"
+        assert "Add-FirewallRule" in content or "function Add-FirewallRule" in content, "Missing Add-FirewallRule function"
+        assert "Remove-FirewallRule" in content or "function Remove-FirewallRule" in content, "Missing Remove-FirewallRule function"
+
+        # Check for balanced braces
+        open_braces = content.count("{")
+        close_braces = content.count("}")
+        assert open_braces == close_braces, f"Unmatched braces in firewall.ps1"
+
+
+class TestInnoSetup:
+    """Test Inno Setup installer script."""
+
+    def test_iss_syntax(self) -> None:
+        """Parse .iss file, check required NSIS/Inno Setup sections."""
+        iss_path = PACKAGING_WINDOWS / "app.iss"
+        assert iss_path.exists(), f"app.iss not found at {iss_path}"
+
+        content = iss_path.read_text(encoding="utf-8")
+
+        # Check for required Inno Setup sections
+        required_sections = [
+            "[Setup]",
+            "[Languages]",
+            "[Files]",
+            "[Icons]",
+            "[Registry]",
+        ]
+
+        for section in required_sections:
+            assert section in content, f"Missing required section: {section}"
+
+        # Check for required Setup variables
+        assert "AppName" in content, "Missing AppName"
+        assert "AppVersion" in content, "Missing AppVersion"
+        assert "AppId" in content, "Missing AppId"
+
+        # Check for basic syntax (balanced brackets)
+        # Note: .iss files use {} for constants like {app}, {cm:...}
+        # We just check that brackets are present (not strictly balanced due to Inno Setup syntax)
+        assert "{" in content, "No brackets found in .iss file"
+
+
+class TestSignTool:
+    """Test signing scripts."""
+
+    def test_signtool_script_syntax(self) -> None:
+        """Parse signtool.ps1 or check for signtool usage in build script."""
+        # Check if signtool.ps1 exists
+        signtool_ps1 = PACKAGING_WINDOWS / "signtool.ps1"
+
+        if signtool_ps1.exists():
+            # If it exists, check syntax
+            content = signtool_ps1.read_text(encoding="utf-8")
+            assert "param(" in content, "Missing param() block"
+            # Check balanced braces
+            open_braces = content.count("{")
+            close_braces = content.count("}")
+            assert open_braces == close_braces, f"Unmatched braces in signtool.ps1"
+        else:
+            # Check if signtool is referenced in build script
+            build_ps1 = PACKAGING_WINDOWS / "build_app.ps1"
+            if build_ps1.exists():
+                build_content = build_ps1.read_text(encoding="utf-8")
+                # Just verify build script exists and has some content
+                assert len(build_content) > 100, "build_app.ps1 is too short or empty"
+            pytest.skip("signtool.ps1 not found - signing is optional")
+
+
+class TestRegistryAutostart:
+    """Test registry/autostart Python module."""
+
+    def test_registry_autostart_module(self) -> None:
+        """Import the Python module, check functions exist."""
+        # Look for registry/autostart module in packaging/windows or project
+        possible_paths = [
+            PACKAGING_WINDOWS / "registry_autostart.py",
+            PROJECT_ROOT / "packaging" / "windows" / "registry_autostart.py",
+            PROJECT_ROOT / "packaging" / "windows" / "scripts" / "registry_autostart.py",
+        ]
+
+        found = None
+        for path in possible_paths:
+            if path.exists():
+                found = path
+                break
+
+        if found is None:
+            # Check if there's a module in the project for this
+            # Try to find any registry-related Python file
+            project_registry = list(PROJECT_ROOT.glob("**/registry*.py"))
+            if project_registry:
+                # Check if it has Windows autostart functions
+                for reg_file in project_registry:
+                    try:
+                        content = reg_file.read_text(encoding="utf-8")
+                        # Check for autostart/registry functions
+                        if "autostart" in content.lower() or "winreg" in content:
+                            found = reg_file
+                            break
+                    except Exception:
+                        continue
+
+        if found is None:
+            pytest.skip("registry_autostart.py module not found - autostart is optional")
+
+        # Parse and check for required functions
+        content = found.read_text(encoding="utf-8")
+
+        # Try to parse as Python
+        try:
+            tree = ast.parse(content)
+            # Look for function definitions
+            functions = [node.name for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)]
+
+            # Check for expected functions (flexible naming)
+            has_register = any("register" in f.lower() for f in functions)
+            has_unregister = any("unregister" in f.lower() for f in functions)
+            has_enable = any("enable" in f.lower() for f in functions)
+            has_disable = any("disable" in f.lower() for f in functions)
+
+            assert has_register or has_enable, "Missing register/enable function for autostart"
+            assert has_unregister or has_disable, "Missing unregister/disable function for autostart"
+
+        except SyntaxError as e:
+            pytest.fail(f"Syntax error in {found}: {e}")
+
+
+class TestAppcast:
+    """Test Squirrel appcast XML."""
+
+    def test_appcast_xml_valid(self) -> None:
+        """Parse XML, check required elements."""
+        # Look for appcast.xml in RELEASES folder
+        appcast_path = PACKAGING_WINDOWS / "RELEASES" / "squirrel_appcast.xml"
+
+        if not appcast_path.exists():
+            pytest.skip("squirrel_appcast.xml not found")
+
+        # Parse XML
+        try:
+            tree = ET.parse(appcast_path)
+            root = tree.getroot()
+        except ET.ParseError as e:
+            pytest.fail(f"Invalid XML in appcast: {e}")
+
+        # Check for required elements
+        # RSS should have channel with items
+        assert root.tag == "rss", "Root element should be rss"
+        assert root.find("channel") is not None, "Missing channel element"
+
+        channel = root.find("channel")
+        items = channel.findall("item")
+        assert len(items) > 0, "No items found in appcast"
+
+        # Check first item has required elements
+        first_item = items[0]
+        assert first_item.find("title") is not None, "Item missing title"
+        assert first_item.find("pubDate") is not None, "Item missing pubDate"
+
+        # Check for sparkle namespace elements
+        # Note: Namespaced elements need namespace handling
+        # Check for enclosure (for download URL)
+        enclosure = first_item.find("enclosure")
+        assert enclosure is not None, "Item missing enclosure element"
+
+        # Check enclosure has required attributes
+        assert "url" in enclosure.attrib, "enclosure missing url attribute"
+        assert "type" in enclosure.attrib, "enclosure missing type attribute"
+
+        # Check for version (sparkle:version)
+        # Handle namespace
+        version_elem = first_item.find(".//{http://www.andymatuschak.org/xml-namespaces/sparkle}version")
+        assert version_elem is not None, "Item missing sparkle:version element"
+
+
+# Entry point for running tests
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"])
+
+
+class TestDistDirConsistency:
+    """产物目录必须三处一致，且等于 CI 收集产物的那个 `dist/`。
+
+    2026-10-02 实测踩到的缺陷：`build_app.ps1` 写的是
+    `$DIST_DIR = Join-Path $PSScriptRoot "dist"` → `packaging\\windows\\dist`，
+    而另外两处指向仓库根：
+      · `app.iss:26`  `OutputDir=..\\..\\dist`
+      · `app.iss:57`  `Source: "..\\..\\dist\\Assistant\\*.*"`
+    `release.yml` 收集产物用的也是 `path: dist/*.dmg / dist/*.exe / …`。
+    于是产物落在 `packaging\\windows\\dist` 时 **CI 根本收不到**，
+    app.iss 也会去一个不存在的目录里找构建。
+
+    这三处写在三个文件里、语法各不相同（PowerShell / Inno / YAML），
+    没有编译器能替你发现它们不一致 —— 只能静态钉住。
+    """
+
+    @pytest.fixture
+    def build_ps1(self) -> str:
+        return (PACKAGING_WINDOWS / "build_app.ps1").read_text(encoding="utf-8")
+
+    @pytest.fixture
+    def iss(self) -> str:
+        return (PACKAGING_WINDOWS / "app.iss").read_text(encoding="utf-8")
+
+    def test_build脚本不再输出到packaging_win_dist(self, build_ps1: str) -> None:
+        assert '$DIST_DIR    = Join-Path $PSScriptRoot "dist"' not in build_ps1, (
+            "build_app.ps1 又把产物写回 packaging\\windows\\dist 了 —— "
+            "CI 的 `dist/*.exe` 收不到，app.iss 也去 <repo>\\dist 找")
+        assert re.search(r'\$DIST_DIR\s*=\s*Join-Path \$PROJECT_ROOT "dist"',
+                         build_ps1), (
+            "DIST_DIR 应当由 $PROJECT_ROOT 推导（= 仓库根），"
+            "让三个平台输出到同一个 dist/")
+
+    def test_仓库根是往上一级再一级(self, build_ps1: str) -> None:
+        """$PSScriptRoot 是 packaging\\windows，仓库根要 `..\\..`。"""
+        m = re.search(r'\$PROJECT_ROOT\s*=\s*.*?Join-Path \$PSScriptRoot\s+"([^"]+)"',
+                      build_ps1)
+        assert m, "找不到 $PROJECT_ROOT 的定义"
+        rel = m.group(1).replace("\\", "/").rstrip("/")
+        assert rel == "../..", (
+            "从 packaging/windows 到仓库根应当是 `..\\..`，实际是 `%s`" % rel)
+
+    def test_iss的输出与取源都落在仓库根dist(self, iss: str) -> None:
+        out = re.search(r"^OutputDir\s*=\s*(.+)$", iss, re.M)
+        assert out, "app.iss 缺 OutputDir"
+        assert out.group(1).strip().replace("\\", "/") == "../../dist", out.group(1)
+
+        srcs = re.findall(r'^Source:\s*"([^"]+)"', iss, re.M)
+        assert srcs, "app.iss 没有 Source 行"
+        for s in srcs:
+            norm = s.replace("\\", "/")
+            assert norm.startswith("../../dist/"), (
+                "Source 指向 %s —— Inno Setup 相对 app.iss 所在目录解析，"
+                "应落到仓库根的 dist/" % s)
+
+    def test_ci收集的就是那个dist(self, iss: str) -> None:
+        """上面三处对上了，还得保证 CI 收的确实是同一个目录。"""
+        wf = (PROJECT_ROOT / ".github" / "workflows" / "release.yml").read_text(
+            encoding="utf-8")
+        # `path: |` 是 YAML 块标量 —— 列表在下一行起、每行缩进。
+        # 漏掉 `|` 会一个都匹配不到（写这条时先踩了一次）。
+        block = re.search(r"path:\s*\|[ \t]*\n((?:\s+dist/[^\n]*\n)+)", wf)
+        assert block, "release.yml 的 upload-artifact 里找不到 dist/ 列表"
+        entries = {x.strip() for x in block.group(1).strip().splitlines()}
+        assert "dist/*.exe" in entries, (
+            "CI 没收 dist/*.exe —— Windows 产物即使构建成功也不会被上传：%s"
+            % entries)
+        assert not any("packaging" in e for e in entries), entries
+
+    def test_产物目录名三处一致(self, build_ps1: str, iss: str) -> None:
+        """PyInstaller 产出的目录名 == app.iss Source 里引用的那个。
+
+        `pyinstaller.spec` 的 APP_NAME 决定目录名；`app.iss` 写死了
+        `dist\\Assistant`，`build_app.ps1` 也有一份 `$APP_NAME` 用来打印提示。
+        三份各写一个字面量，改一处忘另一处 → 装出来是空程序。
+        """
+        spec = (PACKAGING_WINDOWS / "pyinstaller.spec").read_text(encoding="utf-8")
+        spec_name = re.search(r'^APP_NAME\s*=\s*"([^"]+)"', spec, re.M)
+        assert spec_name, "pyinstaller.spec 里找不到 APP_NAME"
+        name = spec_name.group(1)
+
+        ps_name = re.search(r'^\$APP_NAME\s*=\s*"([^"]+)"', build_ps1, re.M)
+        assert ps_name, "build_app.ps1 里找不到 $APP_NAME"
+        assert ps_name.group(1) == name, (
+            "build_app.ps1 的 $APP_NAME=%r 与 pyinstaller.spec 的 %r 不一致"
+            % (ps_name.group(1), name))
+
+        for s in re.findall(r'^Source:\s*"\.\./\.\./dist/([^/\\]+)/', iss, re.M):
+            assert s == name, (
+                "app.iss 从 dist\\%s 取源，而 PyInstaller 产出的是 dist\\%s"
+                % (s, name))

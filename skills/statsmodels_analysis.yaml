@@ -1,0 +1,89 @@
+name: statsmodels_analysis
+version: "1.0.0"
+description: |
+  Ordinary Least Squares regression with inferential statistics.
+
+  Use when:
+    - User supplies columns of data and asks whether a relationship is significant
+    - User needs coefficients with standard errors / p-values / confidence intervals
+    - User asks for R², adjusted R², F-statistic or residual diagnostics
+  Do NOT use for:
+    - Time-series models (use the ARIMA part of this skill, B.124-2)
+    - Causal inference / IV / panel models (not implemented)
+    - Nonlinear curve fitting (use scipy_optimize fit)
+
+input_schema:
+  type: object
+  properties:
+    y:
+      type: array
+      items: { type: number }
+      description: "Dependent variable"
+    x:
+      type: array
+      description: "2D array (rows = observations) or dict of column name -> values"
+    columns:
+      type: array
+      items: { type: string }
+      description: "Optional names for the columns of x"
+    add_constant:
+      type: boolean
+      default: true
+    robust:
+      type: string
+      enum: [none, HC0, HC1, HC3]
+      default: "none"
+    mode:
+      type: string
+      enum: [ols, adf, arima]
+      default: "ols"
+    series:
+      type: array
+      items: { type: number }
+    order:
+      type: array
+      items: { type: integer }
+      default: [1, 0, 0]
+    auto_select:
+      type: boolean
+      default: false
+    steps:
+      type: integer
+      default: 5
+  required: [y, x]
+
+output_schema:
+  type: object
+  properties:
+    coefficients: { type: object }
+    std_errors: { type: object }
+    p_values: { type: object }
+    conf_int:
+      type: object
+    r_squared: { type: number }
+    adj_r_squared: { type: number }
+    f_statistic: { type: number }
+    f_pvalue: { type: number }
+    n_obs: { type: integer }
+    residual_summary: { type: object }
+    adf_stat: { type: number }
+    adf_pvalue: { type: number }
+    is_stationary: { type: boolean }
+    order: { type: array }
+    aic: { type: number }
+    forecast: { type: array }
+    forecast_ci: { type: object }
+    acf: { type: array }
+    pacf: { type: array }
+
+failure_handling:
+  retry_count: 0
+  fallback: "Report collinearity / rank-deficiency diagnostics instead of raising"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 20-2000
+  cpu: "1 process, O(n*k²) for the normal equations"
+
+dependencies: [numpy]
+external_packages: [numpy, pandas, statsmodels]

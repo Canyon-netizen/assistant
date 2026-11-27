@@ -1,0 +1,46 @@
+name: web_scrape
+version: "1.1.0"
+description: |
+  Fetch a web page with a headless browser (playwright/Chromium).
+  Handles JavaScript-rendered pages; returns HTML + title + status.
+  Falls back to urllib static fetch when playwright is absent.
+
+  Use when:
+    - User gives a URL and wants its content or a summary
+    - Page content is rendered by JS (SPA, 微博/知乎正文)
+  Do NOT use for:
+    - Bulk crawling (loops too slow, use sitemap_gen / requests)
+
+input_schema:
+  type: object
+  properties:
+    url: { type: string, description: "Target URL (http/https)" }
+    wait_selector: { type: string, description: "CSS selector to wait for before reading HTML" }
+    timeout_ms: { type: integer, default: 20000, minimum: 1000, maximum: 120000 }
+    wait_until: { type: string, enum: [load, domcontentloaded, networkidle], default: networkidle }
+    return_format: { type: string, enum: [html, text, markdown], default: markdown }
+    extract_main: { type: boolean, default: true, description: "true 时丢弃 nav/footer/script，只留正文" }
+  required: [url]
+
+output_schema:
+  type: object
+  properties:
+    url: { type: string }
+    final_url: { type: string }
+    status: { type: integer }
+    title: { type: string }
+    html: { type: string }
+    text: { type: string }
+    elapsed_ms: { type: integer }
+
+failure_handling:
+  retry_count: 1
+  fallback: "playwright 未安装时回退 urllib 静态抓取"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 1500-20000
+  network: "1 page load + 子资源"
+
+dependencies: []
+external_packages: [playwright, trafilatura, beautifulsoup4]

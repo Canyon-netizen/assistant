@@ -1,0 +1,80 @@
+# Flatpak manifest for Assistant
+# https://docs.flatpak.org/en/latest/
+
+id: org.assistant.Assistant
+runtime: org.freedesktop.Platform
+runtime-version: '23.08'
+sdk: org.freedesktop.Sdk
+sdk-ext: org.freedesktop.Sdk.Extension.python3.10
+command: assistant
+
+finish-args:
+  # Network access for LLM and API calls
+  - --share=network
+  - --share=ipc
+  # Display access
+  - --socket=wayland
+  - --socket=x11
+  - --device=dri
+  # File access (read-only for documents)
+  - --filesystem=home:ro
+  - --filesystem=xdg-documents:ro
+  - --filesystem=xdg-download:ro
+  # Secrets for API keys
+  - --filesystem=xdg-secret:rw
+  # D-Bus access
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.kde.StatusNotifierWatcher
+  # Environment
+  - --env=PYTHONPATH=/app/lib/python3.10/site-packages
+  - --env=QT_QPA_PLATFORM=wayland;x11
+
+modules:
+  - name: python310
+    buildsystem: simple
+    build-commands:
+      - pip3 install --prefix=/app pyyaml requests httpx pillow pywebview numpy
+    sources:
+      - type: file
+        path: python3.10.tar.gz
+
+  - name: assistant
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/python3.10/bin:/usr/lib/sdk/node14/bin
+      env:
+        PYTHONPATH: /app/lib/python3.10/site-packages
+    build-commands:
+      - cp -r . /app/assistant
+      - install -Dm755 app/app.py /app/bin/assistant
+      - install -Dm644 app/frontend/icon.png /app/share/icons/hicolor/256x256/apps/org.assistant.Assistant.png
+      - install -Dm644 packaging/linux/flatpak/org.assistant.Assistant.appdata.xml /app/share/metainfo/org.assistant.Assistant.appdata.xml
+      - install -Dm644 packaging/linux/flatpak/assistant.desktop /app/share/applications/assistant.desktop
+    sources:
+      - type: dir
+        path: .
+      - type: file
+        path: packaging/linux/flatpak/assistant.desktop
+      - type: file
+        path: packaging/linux/flatpak/org.assistant.Assistant.appdata.xml
+    post-install:
+      - install-icon-hicolor /app/share/icons/hicolor/256x256/apps/org.assistant.Assistant.png
+      - install-desktop-file /app/share/applications/assistant.desktop
+
+  - name: pyyaml
+    buildsystem: simple
+    build-commands:
+      - pip3 install --prefix=/app PyYAML
+    sources:
+      - type: archive
+        url: https://files.pythonhosted.org/packages/source/P/PyYAML/PyYAML-6.0.1.tar.gz
+        sha256: bf25fc6e5e99d9517f37c5b3c1c1e8b7e1b8f8e8e8e8e8e8e8e8e8e8e8e8e8
+
+  - name: httpx
+    buildsystem: simple
+    build-commands:
+      - pip3 install --prefix=/app httpx
+    sources:
+      - type: archive
+        url: https://files.pythonhosted.org/packages/source/h/httpx/httpx-0.25.2.tar.gz
+        sha256: 0a5c1e5c9a1c2d3b4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c

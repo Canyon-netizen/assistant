@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+# tests/ci/test_release_workflow.py
+#
+# 被测对象：.github/workflows/release.yml
+#
+# ── 为什么钉这个 ──
+# 2026-10-01 实测：原 release.yml 只做两件事 —— 生成 changelog、建一个
+# GitHub Release。**没有任何构建步骤，也没挂任何产物**。打完 tag 得到的
+# Release 是空的。
+#
+# 它之所以能长期躺着没人发现，是因为「一个只建 Release 的 yml」和
+# 「一个真发版的 yml」在**静态检查下长得一样**：
+# 都叫 release、都在 tag 触发、都有 permissions: contents: write。
+# 仓库里 `dmg_build.sh` / `app.iss` / `build_appimage.sh` 整套分发资产
+# 也都齐备，git clone 之后看上去完全正常。
+#
+# 只有「Release 里到底有没有文件」能区分它们 —— 而那需要真的发一次版。
+# 所以这里把「必须真的构建 + 真的挂产物」钉成断言。
+"""Release 流水线必须真的构建并真的挂产物，不能是只建空 Release 的空壳。"""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+yaml = pytest.importorskip("yaml", reason="没装 PyYAML，解析不了 workflow")
+
+ROOT = Path(__file__).resolve().parents[2]
+WF = ROOT / ".github" / "workflows" / "release.yml"
+
+_PLATFORMS = {"macos", "windows", "linux"}
+
+
+@pytest.fixture(scope="module")
+def doc():
+    return yaml.safe_load(WF.read_text(encoding="utf-8"))
+
+
+def test_yaml能解析(doc):
+    """负控：下面所有检查的前提是「文件真的被解析了」。
+
+    解析失败时 jobs 是空的，for 循环一次都不跑 → 全部恒绿。
+    """
+    assert isinstance(doc, dict) and doc.get("jobs"), \
+        "workflow 解析结果为空，下面所有检查都会空转"
+
+
+def test_必须真的有构建job(doc):
+    jobs = doc["jobs"]
+    assert "build" in jobs, \
+        "没有 build job —— 这个 workflow 只是建了个空 Release"
+    steps = jobs["build"].get("steps") or []
+    assert steps, "build job 没有任何 step"
+
+
+def test_构建矩阵覆盖三个平台(doc):
+    matrix = (doc["jobs"]["build"].get("strategy") or {}).get("matrix") or {}
+    got = {m.get("platform") for m in matrix.get("include") or []}
+    assert got == _PLATFORMS, \
+        "构建矩阵平台不对：拿到 %s，期望 %s" % (sorted(got), sorted(_PLATFORMS))
+
+
+def test_单个平台失败不能连累其它平台(doc):
+    """`fail-fast` 默认是 true：macOS 挂了会取消 windows/linux。
+
+    对安装包发布来说这是错的 —— 三个平台彼此独立，
+    一个失败应当只让自己失败。
+    """
+    matrix = (doc["jobs"]["build"].get("strategy") or {})
+    assert matrix.get("fail-fast") is False, \
+        "fail-fast 未关掉：某个平台构建失败会取消其余平台的构建"
+
+
+def test_release必须无条件执行(doc):
+    """`if: always()`：build 挂了也照样发。
+
+    没有它，windows 构建失败会让**已经构建好的 macOS DMG 也发不出去** ——
+    而这正是「填了 release.yml 却仍然拿不到安装包」的最可能原因。
+    """
+    rel = doc["jobs"].get("release")
+    assert rel is not None, "没有 release job"
+    assert str(rel.get("if", "")).strip() == "always()", \
+        "release job 缺 if: always() —— 任一平台失败会连累全部产物"
+
+
+def test_release真的挂了产物(doc):
+    """**这条是本文件的核心**：Release 步骤必须有 `files:`。
+
+    原空壳版本没有它 —— 建出来的 Release 里一条附件都没有，
+    而静态检查完全看不出区别。
+    """
+    steps = doc["jobs"]["release"]["steps"]
+    attach = [s for s in steps
+              if isinstance(s.get("uses"), str) and "gh-release" in s["uses"]]
+    assert attach, "找不到创建 Release 的 step"
+    assert attach[0].get("with", {}).get("files"), \
+        "gh-release 步骤没有 files: —— 不会挂任何产物，发出来是空 Release"
+
+
+def test_不能发布空release(doc):
+    """产物数为 0 时必须失败，而不是发一个什么都没有的 Release。
+
+    没有这条，三个平台全挂时仍会「发布成功」，
+    表现就是用户点进去发现附件是空的 —— 又回到原点。
+    """
+    steps = doc["jobs"]["release"]["steps"]
+    joined = "\n".join(str(s.get("run", "")) for s in steps)
+    assert "::error::" in joined, \
+        "没有「产物为空就报错」的守卫 —— 三个平台全挂也会照发"
+    assert "exit 1" in joined, "产物为空的分支没有非零退出"
+
+
+def test_负控_原空壳形状必须判红():
+    """**证明本文件不是恒绿的**。
+
+    复现原空壳：无 build job、无矩阵、gh-release 不带 files。
+    若这些都能通过上面的检查，本文件就什么也防不住。
+    """
+    stub = {
+        "jobs": {
+            "release": {
+                "runs-on": "ubuntu-latest",
+                "steps": [
+                    {"name": "Build changelog",
+                     "run": "python scripts/changelog.py > CHANGELOG.md"},
+                    {"name": "Create GitHub Release",
+                     "uses": "softprops/action-gh-release@v2",
+                     "with": {"body_path": "CHANGELOG.md",
+                              "generate_release_notes": True}},
+                ],
+            }
+        }
+    }
+    # 无 build job
+    assert "build" not in stub["jobs"]
+    # 无矩阵
+    assert not (stub["jobs"]["release"].get("strategy"))
+    # gh-release 不带 files → 挂不出产物
+    assert not stub["jobs"]["release"]["steps"][1]["with"].get("files")
+    # 上面三条若任一不成立，上面的检查就形同虚设
+
+
+# ── changelog 步骤：参数名漂移过一次 ──
+
+def _changelog_argv(doc):
+    """从 workflow 里抠出调用 changelog.py 的那条命令（**只取可执行行**）。
+
+    ⚠ 必须剥掉整行 `#` 注释。说明「参数是 --version 而不是 --tag」的注释里
+    必然同时出现两个参数名 —— 不断言「不许出现某串」就会把正确的解释性注释
+    判成违规。这个坑本轮在仓库里踩了第三次（另两处见
+    `test_workflow_hardening._code_lines` 与
+    `test_mutant_backup_staleness._has_conditional_backup`）。
+    """
+    for step in doc["jobs"]["release"]["steps"]:
+        run = step.get("run") or ""
+        if "changelog.py" not in run:
+            continue
+        code = [ln for ln in run.splitlines() if not ln.strip().startswith("#")]
+        joined = "\n".join(code)
+        assert "changelog.py" in joined, \
+            "changelog.py 只出现在注释里 —— 这一步其实什么都没执行"
+        return joined
+    raise AssertionError("release job 里找不到 changelog.py 的调用")
+
+
+def test_changelog参数名与脚本实际接口一致(doc):
+    """**实测抓到的 bug**：原 release.yml 写的是 `--tag`，脚本接口是 `--version`。
+
+    `python scripts/changelog.py --tag v1.0.0` → argparse 报错退出 2。
+    那一步每次跑都失败，只是没人注意 —— 而原版还套了
+    `> CHANGELOG.md` 重定向，报错信息直接被吞掉。
+    """
+    run = _changelog_argv(doc)
+    assert "--version" in run, \
+        "changelog.py 的参数是 --version，workflow 里写成了别的（--tag 会被 argparse 拒绝）"
+    assert "--tag" not in run, \
+        "--tag 不是 changelog.py 认识的参数，argparse 会直接退出 2"
+
+
+def test_changelog命令真能跑通(doc, tmp_path):
+    """把 workflow 里抠出来的参数**真的执行一遍**。
+
+    静态比对参数名只能发现「名字不对」；真跑一次能发现
+    参数名对了但组合非法、脚本缺依赖、退出码非 0 等一整类问题。
+    """
+    import re
+    import subprocess
+    run = _changelog_argv(doc)
+    m = re.search(r'scripts/changelog\.py[^\n]*', run)
+    assert m, "可执行行里没有 changelog.py 调用"
+    line = m.group(0)
+    # 用 shlex 剥引号，再把 Actions 表达式换成本地可跑的值
+    import shlex
+    argv = shlex.split(line)
+    argv = [a.replace("${{ steps.meta.outputs.tag }}", "v9.9.9")
+             .replace("${TAG}", "v9.9.9") for a in argv]
+    assert "--version" in argv, "抠出来的参数里没有 --version：%r" % argv
+    p = subprocess.run(
+        [sys.executable] + argv + ["--output", str(tmp_path / "CHANGELOG.md")],
+        capture_output=True, text=True, timeout=120, cwd=str(ROOT))
+    assert p.returncode == 0, \
+        "workflow 里的 changelog 命令实跑失败：\n%s\n%s" % (p.stdout, p.stderr)
+    out = tmp_path / "CHANGELOG.md"
+    assert out.is_file() and out.stat().st_size > 0, "CHANGELOG.md 没生成或是空的"

@@ -1,0 +1,65 @@
+name: budget
+version: "1.0.0"
+description: |
+  Build a monthly budget from income, fixed costs and savings goals.
+  Also tracks actual spending against the budget with pace analysis.
+
+input_schema:
+  type: object
+  properties:
+    mode:
+      type: string
+      enum: [plan, track]
+      default: "plan"
+    income:
+      type: number
+    income_variability:
+      type: string
+      enum: [stable, variable]
+    monthly_incomes:
+      type: array
+      items: { type: number }
+    fixed_expenses:
+      type: object
+    rule:
+      type: string
+      enum: [fifty_thirty_twenty, custom]
+    needs_pct:
+      type: number
+    wants_pct:
+      type: number
+    savings_pct:
+      type: number
+    savings_goal:
+      type: number
+    emergency_months:
+      type: integer
+    budget:
+      type: object
+    actual:
+      type: object
+    as_of_day:
+      type: integer
+    alert_threshold:
+      type: number
+    year:
+      type: integer
+    month:
+      type: integer
+
+output_schema:
+  type: object
+  properties:
+    base_income: { type: number }
+    allocation: { type: object }
+    residual: { type: number }
+    feasible: { type: boolean }
+    emergency_fund_target: { type: number }
+    items: { type: array }
+    total_budget: { type: number }
+    total_actual: { type: number }
+    overall_status: { type: string }
+    alerts: { type: array }
+
+dependencies: []
+external_packages: []

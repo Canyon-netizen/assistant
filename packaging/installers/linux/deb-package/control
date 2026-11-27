@@ -1,0 +1,18 @@
+# installer/packaging/linux/deb-package/control — Debian 包元数据（E-024）
+Package: research-assistant
+Version: 1.0.0
+Section: science
+Priority: optional
+Architecture: amd64
+Depends: python3 (>= 3.9), python3-pip, ollama
+Maintainer: Research Assistant Team <support@research-assistant.app>
+Description: Local-first AI research assistant
+ Research Assistant is a desktop app combining a local LLM, paper
+ library, and skills system. All data stays on your machine.
+ .
+ Features:
+  - Local Ollama LLM inference
+  - Paper library with hybrid search
+  - 15+ built-in skills
+  - Multi-language UI
+Homepage: https://research-assistant.app

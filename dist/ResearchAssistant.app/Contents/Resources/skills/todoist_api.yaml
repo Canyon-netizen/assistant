@@ -1,0 +1,67 @@
+name: todoist_api
+version: "1.0.0"
+description: |
+  Manage tasks in Todoist via REST API v2 (projects + tasks CRUD).
+  Requires a personal API token in the TODOIST_API_TOKEN environment
+  variable (Todoist -> Settings -> Integrations -> Developer -> API token).
+  If the token is missing or the network is down, returns an error with a
+  local_fallback hint pointing at the offline markdown/JSON store.
+
+  Use when:
+    - "把这几件事加到 Todoist 的 Work 项目"
+    - "看看我今天有哪些任务没做完"
+  Do NOT use for:
+    - Anything requiring OAuth app review or team admin scopes
+    - Local-only task lists with no account (use things_import)
+
+input_schema:
+  type: object
+  properties:
+    action:
+      type: string
+      enum: [list_projects, create_project, list_tasks, create_task,
+             update_task, complete_task, delete_task]
+    project_id: { type: string }
+    project_name: { type: string, description: "Resolved to id by name lookup" }
+    task_id: { type: string }
+    content: { type: string, description: "Task title (create/update)" }
+    description: { type: string }
+    due_string:
+      type: string
+      description: "Natural due date, e.g. 'tomorrow 5pm'; parsed by Todoist"
+    priority:
+      type: integer
+      minimum: 1
+      maximum: 4
+      default: 1
+    labels:
+      type: array
+      items: { type: string }
+    filter_query:
+      type: string
+      description: "Todoist filter, e.g. 'today & @work'"
+  required: [action]
+
+output_schema:
+  type: object
+  properties:
+    projects: { type: array, items: { type: object } }
+    tasks: { type: array, items: { type: object } }
+    task: { type: object }
+    task_count: { type: integer }
+    ok: { type: boolean }
+    error: { type: string, description: "Human-readable failure reason" }
+    local_fallback: { type: string }
+
+failure_handling:
+  retry_count: 2
+  fallback: "401/403 -> token 失效提示；429 -> 退避重试；网络错误 -> 提示切本地清单"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 300-2000
+  network: "1 HTTP request per action"
+
+dependencies: []
+env:
+  - TODOIST_API_TOKEN

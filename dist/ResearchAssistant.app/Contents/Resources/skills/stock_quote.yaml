@@ -1,0 +1,42 @@
+name: stock_quote
+version: "1.0.0"
+description: |
+  Fetch stock quotes and fundamental metrics (price, market cap, PE, PB,
+  dividend yield, ROE, gross margin) with an explicit data source and timestamp.
+  Also calculates technical indicators (MA, EMA, MACD, RSI, Bollinger Bands, ATR).
+
+input_schema:
+  type: object
+  properties:
+    symbol:
+      type: string
+      description: "Ticker, e.g. 'AAPL', '600519.SS', '00700.HK'"
+    market:
+      type: string
+      enum: [us, cn, hk, auto]
+      default: "auto"
+    fields:
+      type: array
+      items: { type: string }
+      default: [quote, valuation, profitability]
+    period:
+      type: string
+      enum: [ttm, annual, quarterly]
+      default: "ttm"
+
+output_schema:
+  type: object
+  properties:
+    symbol: { type: string }
+    quote:
+      type: object
+    valuation:
+      type: object
+    profitability:
+      type: object
+    source: { type: string }
+    as_of: { type: string }
+    is_stale: { type: boolean }
+
+dependencies: []
+external_packages: [yfinance]

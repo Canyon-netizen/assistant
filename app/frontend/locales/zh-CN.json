@@ -1,0 +1,54 @@
+{
+  "app": {
+    "name": "Research Assistant"
+  },
+  "header": {
+    "status": "状态",
+    "settings": "设置",
+    "clear": "清空"
+  },
+  "chat": {
+    "send": "发送",
+    "placeholder": "输入消息，Shift+Enter 换行，Enter 发送",
+    "newSession": "新对话",
+    "thinking": "思考中...",
+    "error": "出错了，请重试"
+  },
+  "search": {
+    "placeholder": "搜索对话...",
+    "noResults": "无结果"
+  },
+  "settings": {
+    "title": "设置",
+    "language": "界面语言",
+    "appearance": {
+      "highContrast": "高对比度模式",
+      "fontScale": "字体大小",
+      "reduceMotion": "减少动画"
+    },
+    "accessibility": "无障碍",
+    "shortcuts": "快捷键"
+  },
+  "status": {
+    "connected": "已连接",
+    "disconnected": "未连接",
+    "loading": "加载中"
+  },
+  "menu": {
+    "file": "文件",
+    "edit": "编辑",
+    "view": "视图",
+    "help": "帮助",
+    "newWindow": "新窗口",
+    "quit": "退出"
+  },
+  "notifications": {
+    "defaultTitle": "Assistant",
+    "taskComplete": "任务完成"
+  },
+  "tray": {
+    "show": "显示",
+    "hide": "隐藏",
+    "quit": "退出"
+  }
+}

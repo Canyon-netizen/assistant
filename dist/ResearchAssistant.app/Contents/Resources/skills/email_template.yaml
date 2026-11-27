@@ -1,0 +1,55 @@
+name: email_template
+version: "1.0.0"
+description: |
+  Draft an email from a built-in template with variable substitution.
+  Built-in templates: meeting-confirm / followup / intro / apology.
+  Pure rule-based rendering, no LLM call, no network.
+
+  Use when:
+    - User asks to write a confirmation / follow-up / intro / apology email
+    - The email fits a known skeleton and only details vary
+  Do NOT use for:
+    - Free-form intent -> prose generation (use email_draft)
+    - Rewriting an existing draft (use polish)
+
+input_schema:
+  type: object
+  properties:
+    template:
+      type: string
+      enum: [meeting-confirm, followup, intro, apology]
+    to:
+      type: string
+      description: "Recipient address; echoed back in headers, not sent"
+    variables:
+      type: object
+      additionalProperties: { type: string }
+      description: "Placeholder values, e.g. {recipient, topic, when, agenda, sender}"
+    include_missing:
+      type: boolean
+      default: true
+      description: "Keep unresolved placeholders as {name} instead of failing"
+  required: [template]
+
+output_schema:
+  type: object
+  properties:
+    template: { type: string }
+    subject: { type: string }
+    body: { type: string }
+    missing: { type: array, items: { type: string } }
+    unused_variables: { type: array, items: { type: string } }
+    to: { type: string }
+    headers: { type: object }
+    body_char_count: { type: integer }
+
+failure_handling:
+  retry_count: 0
+  fallback: "缺变量时返回 missing 列表，由 LLM 补齐后重调"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 5-20
+  network: "0"
+
+dependencies: []

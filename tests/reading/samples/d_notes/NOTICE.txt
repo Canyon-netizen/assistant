@@ -1,0 +1,6 @@
+这 3 篇来自 daily-paper-reader@a240db4 的 docs/papers/（MIT License，Copyright (c) 2026 ziwenhahaha），只作测试样例。
+- 2606.06087v1-latentskill.md：头部的 tldr 是 YAML 折行。
+- 2608.08829v1-…：头部 PyYAML 解析失败（block mapping）。
+- 2608.09128v1-…：带「## 论文详细总结（自动生成）」正文。
+
+本目录保留三篇的完整 frontmatter 和全部节标题；各节正文裁为最多两行非空内容，每行保留前 160 个字符，保留末尾结束标记。没有附带 .txt 全文；不得把裁短样例当成完整论文。

@@ -1,0 +1,186 @@
+name: paper_evidence_audit
+version: "2.0.0"
+description: |
+  论文证据审计。**不输出总分，不输出会议分数**。
+
+  v1（paper_venue_score）用六维机械计数加权求和再映射到会议量表，
+  实测对 23 篇真实 ICML 2026 全文算得 AUC=0.143 —— 比随机更差且方向相反，
+  已整条删除。两个外部权威独立反对这种聚合：
+    CCF generic-7:      do not weight these dimensions by default
+    academic-paper-reviewer: Do not aggregate dimension judgements numerically
+
+  v2 做的事：
+    1. 先按**结构证据**判论文类型（理论 / 实证 / 综述 / 方法+理论），
+       再套该类型的判据表 —— 不信 categories.task（实测有错标）
+    2. 六档 verdict：EXCEEDS / MEETS / PARTLY_MEETS / DOES_NOT_MEET /
+       NOT_ASSESSED / N_A。**N_A 与 NOT_ASSESSED 都不是 0 分**
+    3. 每条证据都带可回查的原文 span；每条检查都附原始信号
+    4. confidence 与 verdict 分开；N_A / NOT_ASSESSED 时恒为 1
+    5. 相对进展与当前成熟度**永不融合**成一张表或一个分数
+
+  与 paper_review 的分工：
+    paper_review        = 让模型按审稿表打分（模型判断，无客观锚点）
+    paper_evidence_audit = 可 grep 复核的证据审计（每条都能指回原文）
+
+  Use when:
+    - 「这篇的实验做得扎不扎实 / 有没有基线 / 统计上严不严谨」
+    - 「这篇理论论文，实验少是不是就等于弱？」
+    - 「这篇缺什么？reviewer 会揪哪几点？」
+    - 「一个自动化流程该按什么标准筛论文」
+
+  Do NOT use for:
+    - 预测这篇能拿几分 / 会不会被接收 —— v1 实测反向，v2 已删除该能力
+    - 判断研究问题是否重要、新不新（正则数不出，恒为 NOT_ASSESSED）
+    - 已有全文时想要「像人一样的 review 意见」—— 那用 paper_review
+
+input_schema:
+  type: object
+  properties:
+    text:
+      type: string
+      description: "论文正文或摘要，直接给文本"
+    path:
+      type: string
+      description: "从文件读（.txt / .md / PDF 抽取后的文本）"
+    title:
+      type: string
+      description: >
+        论文标题。参与类型判定（综述识别），强烈建议给。
+        ⚠ 不给标题时综述会被误判成 empirical，判据里钉了这条。
+    basis:
+      type: string
+      enum: ["", "fulltext", "abstract", "metadata", "unknown"]
+      description: >
+        证据档。留空则按文本长度自动判（≥12000 字符算 fulltext）。
+        ⚠ 非全文时所有 verdict 的 confidence 封顶 1-2。
+    # ⚠ `out` **刻意不在** input_schema 里：它只由 main() 的 --out 处理，
+    #   run() 不接受这个参数。写进 input_schema 会变成「声明了但实现里没有」，
+    #   被 skills/tests/test_skill_contract.py 的 _fit_input 静默丢弃那条抓住。
+    #   其余 skill（paper_review / paper_indexer）同样不声明它。
+
+output_schema:
+  type: object
+  properties:
+    success: { type: boolean }
+    evidence_basis: { type: string }
+    basis_note: { type: string }
+    paper_type:
+      type: object
+      description: "类型判定结果，含每条规则的命中/未命中与边界距离"
+      properties:
+        paper_type:
+          type: string
+          enum: [theoretical, method_theory, empirical, survey]
+        confidence:
+          type: string
+          enum: [high, marginal]
+          description: "marginal 表示某个计数距阈值仅差 1，请人工确认"
+        near_boundary: { type: array, items: { type: string } }
+        decision_rule: { type: string }
+        all_rules: { type: array, items: { type: string } }
+        signals: { type: object }
+        checks: { type: object }
+        note: { type: string }
+    criteria:
+      type: array
+      description: "逐判据结果"
+      items:
+        type: object
+        properties:
+          id: { type: string }
+          name: { type: string }
+          question: { type: string }
+          mechanically_judgeable: { type: boolean }
+          verdict:
+            type: string
+            enum: [EXCEEDS, MEETS, PARTLY_MEETS, DOES_NOT_MEET, NOT_ASSESSED, N_A]
+          verdict_zh: { type: string }
+          reason: { type: string }
+          confidence: { type: integer, minimum: 1, maximum: 5 }
+          span_count: { type: integer }
+          sections: { type: array, items: { type: string } }
+          checks:
+            type: array
+            items:
+              type: object
+              properties:
+                id: { type: string }
+                desc: { type: string }
+                core: { type: boolean }
+                answer: { type: string, enum: [yes, no, n_a] }
+                applies_to: { type: array, items: { type: string } }
+                not_applicable_reason: { type: string }
+                signals:
+                  type: array
+                  description: "原始信号；source 区分 ledger（带 span）与 inline_regex（无 span）"
+                  items:
+                    type: object
+                    properties:
+                      key: { type: string }
+                      source: { type: string, enum: [ledger, inline_regex] }
+                      found: { type: boolean }
+                      value: { type: number }
+    synthesis:
+      type: object
+      description: >
+        **无总分**。只报哪些被证实 / 哪些未决 / 哪些可修 / 哪些不适用 /
+        哪些必须人读。
+      properties:
+        positively_verified: { type: array, items: { type: string } }
+        unresolved: { type: array, items: { type: string } }
+        repairable: { type: array, items: { type: string } }
+        not_applicable: { type: array, items: { type: string } }
+        needs_human_reader: { type: array, items: { type: string } }
+    fatal_risks:
+      type: array
+      description: >
+        8 条来自 universal rubric 的调查提示，**不是自动拒稿触发器**。
+        每条带 strongest_answer_checked_in_appendix（是否已查附录找最强回答）。
+      items:
+        type: object
+        properties:
+          id: { type: string }
+          text: { type: string }
+          mechanically_checkable: { type: boolean }
+          status:
+            type: string
+            enum: [needs_human_review, not_triggered, resolved_in_appendix, flagged_for_investigation]
+          strongest_answer_checked_in_appendix: { type: boolean }
+          detail: { type: string }
+    claim_evidence_audit:
+      type: array
+      description: "每条中心主张 → 它附近的证据。strength 只有 adequate / weak"
+      items:
+        type: object
+    relative_progress_vs_absolute_readiness:
+      type: object
+      description: "两张**永不融合**的表"
+      properties:
+        relative_progress: { type: array, items: { type: object } }
+        absolute_readiness: { type: array, items: { type: object } }
+    tables_never_merged: { type: string }
+    evidence_ledger:
+      type: object
+      description: "所有命中的原始证据，每条带原文 span 与所在章节"
+    validated_against_reviews:
+      type: boolean
+      description: "恒为 false —— 拿不到 OpenReview 评审正文（403）"
+    validation_result: { type: string }
+    caveats: { type: array, items: { type: string } }
+    error: { type: string }
+
+failure_handling:
+  retry_count: 0
+  fallback: >
+    文本为空或文件不存在时返回 success=false + error，不猜。
+    判据判不了的维度返回 NOT_ASSESSED 并给原因，
+    **不用 0 分或默认分顶替**。
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: "50-400（纯正则，长文本线性；归一化多一遍扫描）"
+  network: 0
+
+dependencies: []
+
+tags: [paper, quality, evidence, audit, review, reproducibility]

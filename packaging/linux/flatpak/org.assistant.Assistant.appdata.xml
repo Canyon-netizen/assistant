@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.assistant.Assistant</id>
+  <name>Assistant</name>
+  <summary>Local AI assistant for researchers</summary>
+  <description>
+    <p>A privacy-first, local AI assistant desktop application for researchers. Features include paper search, citation management, PDF parsing, and integration with local LLM models.</p>
+  </description>
+  <categories>
+    <category>Utility</category>
+    <category>Science</category>
+    <category>Education</category>
+  </categories>
+  <launchable type="desktop-id">assistant.desktop</launchable>
+  <url type="homepage">https://github.com/assistant/assistant</url>
+  <provides>
+    <binary>assistant</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+</component>

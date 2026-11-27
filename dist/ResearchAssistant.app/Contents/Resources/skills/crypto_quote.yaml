@@ -1,0 +1,52 @@
+name: crypto_quote
+version: "1.0.0"
+description: |
+  Query cryptocurrency spot prices and historical data from CoinGecko API.
+
+  Use when:
+    - User asks for the current price of BTC/ETH/...
+    - User wants historical OHLC, volatility or drawdown analysis
+    - User needs multi-coin correlation analysis
+  Do NOT use for:
+    - Order execution or exchange account data (read-only)
+    - Trading advice — this skill only reports market data
+
+input_schema:
+  type: object
+  properties:
+    coins:
+      type: array
+      items: { type: string }
+      description: "CoinGecko ids, e.g. ['bitcoin', 'ethereum']"
+    vs_currency:
+      type: string
+      default: "usd"
+    include_market_cap:
+      type: boolean
+      default: true
+
+output_schema:
+  type: object
+  properties:
+    quotes:
+      type: array
+      description: "[{id, price, change_24h_pct, market_cap, volume_24h, last_updated}]"
+    vs_currency: { type: string }
+    source: { type: string }
+    fetched_at: { type: string }
+    unknown_ids: { type: array }
+    history:
+      type: object
+      description: "Historical data output when mode=history"
+
+failure_handling:
+  retry_count: 2
+  fallback: "Return mock data with warning"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 300-1500
+  network: "1 HTTPS GET to api.coingecko.com"
+
+dependencies: []
+external_packages: []

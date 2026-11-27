@@ -1,0 +1,61 @@
+name: translate
+version: "1.0.0"
+description: |
+  Translate an email body with LLM while protecting machine-readable spans.
+  Protected by default: {placeholder} tokens, URLs, email addresses,
+  phone/order numbers, inline `code`, and the '-- ' signature block.
+  Protected spans are masked as [[PH_n]] before the LLM call and restored after.
+
+  Use when:
+    - User asks to translate an email / reply into another language
+    - Draft produced by email_draft must be localized
+  Do NOT use for:
+    - Terminology-critical text without a glossary (use translation_glossary)
+    - Translating a whole document (use doc_summarize + LLM)
+
+input_schema:
+  type: object
+  properties:
+    text:
+      type: string
+      description: "Email body (or subject) to translate"
+    target_lang:
+      type: string
+      description: "Target language code or name, e.g. en / zh / ja / English"
+    source_lang:
+      type: string
+      default: auto
+      description: "auto lets the LLM detect; pass a code to force it"
+    preserve_signature:
+      type: boolean
+      default: true
+      description: "Keep everything after the '-- ' line byte-identical"
+    formality:
+      type: string
+      enum: [formal, neutral, casual]
+      default: neutral
+    client: { type: object, description: "Injected LLMClient (tests only)" }
+  required: [text, target_lang]
+
+output_schema:
+  type: object
+  properties:
+    text: { type: string, description: "Translated text with spans restored" }
+    target_lang: { type: string }
+    source_lang: { type: string }
+    protected_count: { type: integer }
+    protected_spans:
+      type: array
+      items: { type: string }
+    lost_tokens: { type: array, items: { type: string } }
+
+failure_handling:
+  retry_count: 1
+  fallback: "LLM 不可用返回 error；哨兵丢失时原样回填并写入 lost_tokens 警告"
+
+cost_estimate:
+  tokens_per_call: 400-1500
+  latency_ms: 1500-8000
+  network: "1 HTTP POST to LLM_BASE_URL (OpenAI-compatible)"
+
+dependencies: []

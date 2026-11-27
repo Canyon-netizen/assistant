@@ -1,0 +1,59 @@
+diff --git a/indexer/search.py b/indexer/search.py
+index be68337..2dd00d2 100644
+--- a/indexer/search.py
++++ b/indexer/search.py
+@@ -1122,6 +1122,45 @@ class PaperRetriever:
+         #   不可达的防御分支比没有更糟：它让人以为这条路径被覆盖过。
+         return kept
+ 
++    def _blend_evidence(self, fused: Dict[int, float],
++                        eps: float = 0.3) -> List[int]:
++        """RRF 为主、命中块数为辅的**温和**混合。
++
++        得分 = rrf_score × (1 + eps · log1p(该篇命中块数))
++
++        ## 为什么不是「纯计数」
++
++        纯按命中块数排（`eps → ∞`）实测 **26% → 18%**，退化。
++        退化集中在这两类查询：
++            扩散模型   3/5 → 0/5
++            预训练     3/5 → 1/5
++        形态很一致：**一篇长文档顺带把术语提了很多次**，压过了
++        「最相关的那一段就在正文里」的论文。命中次数多 ≠ 更切题。
++
++        而纯 RRF 的毛病是反过来的：论文先后由「哪一篇碰巧有最好的
++        那个块」决定，短块 + 关键词密集 = 分数高，哪篇占便宜近乎随机
++        （查「大语言模型」首位是博弈论论文）。
++
++        所以取折中：**RRF 仍是主序，命中块数只做乘性微调**，
++        只有分数接近时才会让多段命中的论文往上挪。
++
++        ⚠ 必须在**完整 fused** 上算计数。截断后的 10 条通常来自
++          10 篇不同论文（每篇 1 块），计数全为 1 ⇒ 微调恒等于 1
++          ⇒ 输出逐字不变（实测 Δ=0）。这坑连踩两次。
++        """
++        order = sorted(fused, key=lambda cid: -fused[cid])
++        if len(order) < 2 or not eps:
++            return order
++        import math
++        pmap = self._paper_ids_of(list(fused))
++        cnt: Dict[str, int] = {}
++        for cid in order:
++            key = self._base_paper_id(pmap.get(cid, ""))
++            cnt[key] = cnt.get(key, 0) + 1
++        return sorted(order, key=lambda cid: -(
++            fused[cid] * (1.0 + eps * math.log1p(
++                cnt[self._base_paper_id(pmap.get(cid, ""))]))))
++
+     def _paper_ids_of(self, chunk_ids: List[int]) -> Dict[int, str]:
+         """chunk_id → paper_id。查不到就当空串（分组时各自独立）。"""
+         if not chunk_ids:
+@@ -1187,7 +1226,7 @@ class PaperRetriever:
+         # `_cap_per_paper` 的 docstring（含三种取值的完整实测表）。
+         if max_per_paper > 0:
+             fused = self._cap_per_paper(fused, max_per_paper, top_k * 2)
+-        ranked = sorted(fused, key=lambda cid: -fused[cid])[:top_k * 2]
++        ranked = self._blend_evidence(fused)[:top_k * 2]
+         results = self._hydrate(ranked, fused)
+         srcs = []
+         # ⚠ 2026-10-01 修：判据从 `if qvec` 改成 `if vector_hits`。

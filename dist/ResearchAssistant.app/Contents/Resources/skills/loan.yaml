@@ -1,0 +1,61 @@
+name: loan
+version: "1.0.0"
+description: |
+  Loan amortization: equal installment (annuity) and equal principal schedules.
+
+  Use when:
+    - User asks "贷款 100 万、30 年、4.2% 月供多少"
+    - User wants the full amortization schedule or a specific period's breakdown
+    - User compares total interest between repayment methods or prepayment plans
+  Do NOT use for:
+    - Investment returns (see invest_calc)
+
+input_schema:
+  type: object
+  properties:
+    principal:
+      type: number
+    annual_rate:
+      type: number
+    years:
+      type: number
+      default: 30
+    months:
+      type: integer
+    method:
+      type: string
+      default: "annuity"
+    include_schedule:
+      type: boolean
+      default: true
+    prepay_amount:
+      type: number
+      default: 0
+    prepay_period:
+      type: integer
+      default: 0
+    prepay_mode:
+      type: string
+      default: "shorten_term"
+
+output_schema:
+  type: object
+  properties:
+    monthly_payment: { type: number }
+    first_payment: { type: number }
+    last_payment: { type: number }
+    total_payment: { type: number }
+    total_interest: { type: number }
+    schedule:
+      type: array
+
+failure_handling:
+  retry_count: 0
+  fallback: "Validate inputs and return a clear message for non-positive terms"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 1-20
+
+dependencies: []
+external_packages: []

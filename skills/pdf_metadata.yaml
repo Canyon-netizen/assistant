@@ -1,0 +1,49 @@
+name: pdf_metadata
+version: "1.0.0"
+description: |
+  Extract metadata from PDF file using pypdf.
+  Returns title, author, creation date, page count, etc.
+
+  Use when:
+    - User wants to extract PDF metadata
+    - User needs to get page count or outline
+  Do NOT use for:
+    - Converting PDF to images (use pdf_to_image)
+    - Extracting text from PDF (use pdf_parser)
+
+input_schema:
+  type: object
+  properties:
+    pdf_path:
+      type: string
+      description: "Path to the PDF file"
+    include_outline:
+      type: boolean
+      default: false
+      description: "Include document outline/TOC"
+
+output_schema:
+  type: object
+  properties:
+    title: { type: string }
+    author: { type: string }
+    subject: { type: string }
+    creator: { type: string }
+    producer: { type: string }
+    creation_date: { type: string }
+    modification_date: { type: string }
+    page_count: { type: integer }
+    pdf_version: { type: string }
+    file_size: { type: integer }
+    outline: { type: array }
+
+failure_handling:
+  retry_count: 0
+  fallback: "无降级：pypdf 缺失时返回顶层 error，不返回伪造元数据"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 50-200
+  network: "0"
+
+dependencies: ["pypdf (缺失时如实报 error，不伪造元数据)"]

@@ -1,0 +1,28 @@
+.source-verification {
+  margin: 10px 0 0 40px;
+  padding: 12px;
+  border: 1px solid var(--border, #444);
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.source-verification summary { cursor: pointer; font-weight: 600; }
+.source-verification > p { margin: 8px 0; }
+.source-verification button {
+  margin: 4px 8px 4px 0;
+  padding: 5px 10px;
+  border: 1px solid var(--border, #444);
+  border-radius: 5px;
+  background: var(--bg-input, #272727);
+  color: inherit;
+  cursor: pointer;
+}
+.source-verification button:disabled { opacity: .6; cursor: wait; }
+.source-verification button:focus-visible, .source-verification summary:focus-visible { outline: 2px solid var(--accent, #d98a65); }
+.source-verification-entry { margin: 10px 0; padding: 10px; background: var(--bg-input, #272727); border-radius: 5px; }
+.source-verification-entry p { margin: 6px 0; }
+.source-verification-entry a { color: var(--accent, #d98a65); text-decoration: underline; }
+.source-verification-entry blockquote { margin: 8px 0; padding-left: 10px; border-left: 2px solid var(--accent, #d98a65); white-space: pre-wrap; }
+.source-verification-entry p:last-child { font-size: 12px; opacity: .8; }
+@media (max-width: 640px) { .source-verification { margin-left: 0; } }

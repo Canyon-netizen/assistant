@@ -1,0 +1,61 @@
+name: parquet_meta
+version: "1.0.0"
+description: |
+  Read Parquet footer metadata only (no data scan): schema, row groups,
+  per-column statistics (min/max/null_count) and partition directories.
+
+  Use when:
+    - "这个 parquet 有哪些列 / 大概多少行 / 哪列有 null"
+    - 判断能否直接用某个数据集（列类型、时间范围）
+  Do NOT use for:
+    - 读取实际数据行（用 parquet_ops 或 duckdb_query）
+    - CSV（无 footer 元数据，用 csv_clean）
+
+input_schema:
+  type: object
+  properties:
+    path: { type: string, description: "parquet 文件或目录（分区数据集）" }
+    include_stats: { type: boolean, default: true }
+  required: [path]
+
+output_schema:
+  type: object
+  properties:
+    file_count: { type: integer }
+    total_rows: { type: integer }
+    total_bytes: { type: integer }
+    created_by: { type: string }
+    columns:
+      type: array
+      items:
+        type: object
+        properties:
+          name: { type: string }
+          logical_type: { type: string }
+          nullable: { type: boolean }
+          min: { type: [string, number, "null"] }
+          max: { type: [string, number, "null"] }
+          null_count: { type: integer }
+          compression: { type: string }
+    row_groups:
+      type: array
+      items:
+        type: object
+        properties:
+          index: { type: integer }
+          rows: { type: integer }
+          bytes: { type: integer }
+
+failure_handling:
+  retry_count: 0
+  fallback: "目录里没有 parquet 时抛 FileNotFoundError 并列出发现的文件类型"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 5-500
+  network: "0"
+
+dependencies:
+  - pyarrow>=14.0.0
+
+tags: [data, parquet, metadata]

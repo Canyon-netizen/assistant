@@ -1,0 +1,230 @@
+/* 科研目标、任务与运行的实际入口；阶段由用户维护，执行状态读账本。 */
+(function () {
+  'use strict';
+  const API = '/api/research-projects';
+  const STAGES = {literature:'文献调研',idea:'形成想法',idea_review:'想法评审',experiment:'实验与复现',writing:'论文写作',paper_review:'论文审稿'};
+  const RUNS = {pending:'等待执行',running:'执行中',ok:'执行完成',partial:'部分完成',failed:'执行失败',interrupted:'运行中断'};
+  const TASKS = {pending:'待办',in_progress:'进行中',completed:'用户标记完成'};
+  const SECTIONS = {overview:'研究目标',plans:'行动计划',papers:'文献架',tasks:'科研任务',artifacts:'研究成果'};
+  let activeSection='overview';
+  let host=null, projects=[], selected='', detail=null, choices=[], message='', pending=false, load=0, known=false;
+  let creating={title:'',objective:'',stage:'literature'}, submission=null;
+  let creatingDirections='',submissionDirections='';
+  const drafts=new Map();
+  const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const el=id=>document.getElementById('rp-'+id);
+  const live=()=>host && document.getElementById('research-project-workbench')===host;
+  const validId=id=>typeof id==='string'&&/^[a-f0-9]{32}$/.test(id);
+  function validProject(p) {
+    return p && validId(p.id) && typeof p.title==='string' && typeof p.objective==='string'
+      && STAGES[p.stage] && ['active','archived'].includes(p.status) && Number.isSafeInteger(p.revision) && p.revision>0;
+  }
+  async function request(url,method='GET',body) {
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
+    try {
+      const response=await fetch(url,{method,signal:controller.signal,
+        ...(body?{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})});
+      const data=await response.json();
+      if (!response.ok || data.status!=='ok') {const error=new Error(typeof data.detail==='string'?data.detail:'服务没有确认本次操作');error.status=response.status;throw error;}
+      return data;
+    } finally {clearTimeout(timer);}
+  }
+  function draft() {
+    if (!selected) return creating;
+    if (!detail) return null;
+    if (!drafts.has(selected)) drafts.set(selected,{title:detail.title,objective:detail.objective,stage:detail.stage,revision:detail.revision});
+    return drafts.get(selected);
+  }
+  function remember() {
+    const d=draft(); if (!d || !el('title')) return;
+    Object.assign(d,{title:el('title').value,objective:el('objective').value,stage:el('stage').value});
+    if(!selected&&el('directions-text'))creatingDirections=el('directions-text').value;
+  }
+  function taskCard(item) {
+    const title=item.task?.title||item.title_at_link;
+    const task=item.task;
+    let state=item.state==='available'?TASKS[task?.task_status]:item.state==='missing'?'原任务已不存在':'任务读取不可用';
+    if (!state) state='任务状态无法判读';
+    let runText=item.run_state==='not_checked'?'尚未读取运行':item.run_state==='unavailable'?(item.run_reason||'运行账本不可用'):'没有关联的运行';
+    const run=item.latest_run;
+    const validRun=item.run_state==='ok'&&run&&RUNS[run.status]&&run.task_context?.id===item.task_id&&Array.isArray(run.steps)&&/^[A-Za-z0-9_.-]{1,160}$/.test(run.run_id||'');
+    if (run) runText=validRun?`${run.name} · ${window.WorkflowClient?.runSummaryText ? window.WorkflowClient.runSummaryText(run.steps,run).summary : RUNS[run.status]} · ${run.steps.filter(s=>s.output_path).length} 个产物引用`:'运行回执与任务不一致，不能打开';
+    return `<article class="pro-item"><div class="pro-title">${esc(title)}</div><p class="pro-desc">${esc(state)}${task?.status==='overdue'?' · 已逾期':''}</p>
+      ${item.reason?`<p class="pro-desc">${esc(item.reason)}</p>`:''}<p class="pro-desc">${esc(runText)}</p>
+      <div class="pro-actions">${item.state==='available'?`<button type="button" class="pro-ack-btn" data-rp-action="prepare" data-tid="${esc(item.task_id)}">配置工作流</button><button type="button" class="pro-ack-btn" data-rp-action="runs" data-tid="${esc(item.task_id)}">查看全部运行</button>`:''}
+      ${validRun?`<button type="button" class="pro-ack-btn" data-rp-action="run" data-tid="${esc(item.task_id)}">打开最新运行与产物</button>`:''}
+      ${item.state==='available'?`<button type="button" class="pro-ack-btn" data-task-review="${esc(item.task_id)}">验收科研证据</button>`:''}
+      <button type="button" class="pro-ack-btn" data-rp-action="unlink" data-tid="${esc(item.task_id)}"${pending||detail.status==='archived'?' disabled':''}>移出项目</button></div></article>`;
+  }
+  function paint() {
+    if (!live()) return;
+    window.ProjectPlans?.remember();
+    window.ProjectPapers?.remember();
+    window.ProjectDirections?.unmount();
+    const d=draft(),disabled=pending||(!selected&&!!submission),archived=detail?.status==='archived';
+    host.innerHTML=`<div class="pro-desc">保存研究目标，安排计划，关联文献与任务。</div>
+      <div class="pro-actions"><button type="button" id="rp-new"${pending?' disabled':''}>＋ 新建项目</button><button type="button" id="rp-refresh"${pending?' disabled':''}>重新读取</button></div>
+      <div role="status" id="rp-message" class="pro-desc">${esc(message)}</div>
+      <div class="pro-actions">${projects.map(p=>`<button type="button" data-rp-action="select" data-pid="${esc(p.id)}" aria-pressed="${p.id===selected}"${pending?' disabled':''}>${esc(p.title)}${p.status==='archived'?'（已归档）':''}${p.id===selected?' · 当前':''}</button>`).join('')||(known?'<p>尚未创建科研项目。</p>':'<p>项目列表尚未确认。</p>')}</div>
+      ${detail?`<div class="rp-section-tabs" role="tablist" aria-label="课题内容">${Object.entries(SECTIONS).map(([key,label])=>`<button type="button" role="tab" id="rp-tab-${key}" aria-controls="rp-section-${key}" data-rp-section-link="${key}">${label}</button>`).join('')}</div>`:''}
+      <section id="rp-section-overview" data-rp-section="overview" role="tabpanel" aria-labelledby="rp-tab-overview">
+      ${d?`<form id="rp-form" class="pro-subscriptions"><label for="rp-title">项目名称</label><input id="rp-title" maxlength="120" value="${esc(d.title)}"${disabled?' disabled':''} style="width:100%">
+        <label for="rp-objective">研究目标</label><textarea id="rp-objective" maxlength="3000" rows="4"${disabled?' disabled':''} style="width:100%">${esc(d.objective)}</textarea>
+        ${!selected?`<details${creatingDirections?' open':''}><summary>让助手起草关注方向（可选）</summary><label for="rp-directions-text">写一段话：你在做什么、关心什么、不想看什么</label><textarea id="rp-directions-text" maxlength="3000" rows="3"${disabled?' disabled':''} style="width:100%">${esc(creatingDirections)}</textarea><p class="pro-desc">助手只起草，你确认之后才生效。</p></details>`:''}
+        <label for="rp-stage">当前研究阶段（手动维护）</label><select id="rp-stage"${disabled?' disabled':''}>${Object.entries(STAGES).map(([key,label])=>`<option value="${key}"${key===d.stage?' selected':''}>${label}</option>`).join('')}</select>
+        <div class="pro-actions"><button type="submit" id="rp-save"${pending?' disabled':''}>${selected?'保存修改':submission?'重试同一创建请求':'创建项目'}</button>
+        ${submission&&!selected?'<button type="button" id="rp-confirm">查询创建回执</button>':''}
+        ${selected?`<button type="button" id="rp-cancel"${pending?' disabled':''}>取消修改</button><button type="button" id="rp-archive"${pending?' disabled':''}>${archived?'恢复项目':'归档项目'}</button>`:''}
+        </div></form>`:selected?'<p>项目详情不可用，请重新读取；不会用空目标覆盖。</p>':''}
+      ${detail?`<div class="pro-actions"><button type="button" id="rp-chat"${pending||archived?' disabled':''}>开始课题会话</button><button type="button" id="rp-design"${pending||archived?' disabled':''}>用课题背景生成方案</button></div>
+        <p class="pro-desc">使用已保存的目标创建独立会话，每轮读取最新目标。目标会随请求发送给当前配置的模型；云端模型也会收到。任务仍需单独确认执行。</p>
+`:''}
+      ${detail?'<section id="rp-directions"></section>':''}
+      </section>
+      ${detail?`        <section id="rp-section-plans" data-rp-section="plans" role="tabpanel" aria-labelledby="rp-tab-plans"><section id="rp-plans"></section></section>
+        <section id="rp-section-papers" data-rp-section="papers" role="tabpanel" aria-labelledby="rp-tab-papers"><section id="rp-papers"></section></section>
+        <section id="rp-section-tasks" data-rp-section="tasks" role="tabpanel" aria-labelledby="rp-tab-tasks">
+        <h3>关联的科研任务 · ${detail.tasks.length} 项</h3><p class="pro-desc">可关联已有任务，也可确认行动计划创建任务；执行前仍需核对参数，产物沿运行详情读取。归档保留所有关联。</p>
+        <select id="rp-task"${pending||archived?' disabled':''}><option value="">选择已有科研任务</option>${choices.filter(t=>!detail.tasks.some(x=>x.task_id===t.id)).map(t=>`<option value="${esc(t.id)}">${esc(t.title)}</option>`).join('')}</select>
+        <button type="button" id="rp-link"${pending||archived||!choices.length?' disabled':''}>关联任务</button>
+        <div id="rp-tasks">${detail.tasks.map(taskCard).join('')||'<p>尚未关联任务。可在「任务与订阅」中创建，再回到这里关联。</p>'}</div></section><section id="rp-section-artifacts" data-rp-section="artifacts" role="tabpanel" aria-labelledby="rp-tab-artifacts"><section id="rp-artifacts"></section></section>`:''}`;
+    if (detail && window.ProjectPlans) window.ProjectPlans.mount(el('plans'),detail,read);
+    if (detail && window.ProjectDirections) window.ProjectDirections.mount(el('directions'),detail);
+    if (detail && window.ProjectPapers) window.ProjectPapers.mount(el('papers'),detail,async change=>{
+      if (selected!==change.project_id) return;
+      if (drafts.get(selected)?.revision===change.previous_revision) drafts.get(selected).revision=change.revision;
+      return read();
+    });
+    if (detail && window.ProjectArtifacts) window.ProjectArtifacts.mount(el('artifacts'),detail);
+    syncSections();
+  }
+  function syncSections() {
+    if (!live()) return;
+    host.querySelectorAll('[data-rp-section]').forEach(node=>node.classList[node.dataset.rpSection===activeSection?'remove':'add']('hidden'));
+    host.querySelectorAll('[data-rp-section-link]').forEach(node=>{
+      const active=node.dataset.rpSectionLink===activeSection;
+      node.setAttribute('aria-selected',String(active));node.setAttribute('tabindex',active?'0':'-1');
+    });
+  }
+  async function read() {
+    const token=++load; message='正在读取项目与真实任务…'; paint();
+    try {
+      const result=await request(API+'?include_archived=true');
+      if (token!==load) return;
+      if (!Array.isArray(result.projects)||result.projects.some(p=>!validProject(p))) throw new Error('项目列表无法判读');
+      projects=result.projects;known=true;
+      if (selected) {
+        const result=await request(API+'/'+selected);
+        if (token!==load) return;
+        if (!validProject(result.project)||result.project.id!==selected||!Array.isArray(result.project.tasks)||result.project.tasks.some(t=>!t||!validId(t.task_id)||typeof t.title_at_link!=='string'||!['available','missing','unavailable'].includes(t.state)||(t.state==='available'&&(!t.task||t.task.id!==t.task_id||!TASKS[t.task.task_status])))) throw new Error('项目详情与请求不一致');
+        detail=result.project;
+      } else detail=null;
+      try {
+        const result=await request('/api/proactive/task-reminders?include_completed=true');
+        if (token!==load) return;
+        if (!Array.isArray(result.tasks)||result.tasks.some(t=>!validId(t.id)||typeof t.title!=='string')) throw new Error('任务列表无法判读');
+        choices=result.tasks;message='已读取本机保存的项目和任务。';
+      } catch(error) {if(token!==load)return;choices=[];message='项目已读取，但可关联任务读取失败：'+error.message;}
+      if (token===load) paint();
+    } catch(error) {if(token===load){detail=null;choices=[];message='读取失败：'+error.message;paint();}}
+  }
+  async function mutate(operation,onSuccess) {
+    if (pending) return;
+    remember();const expected=selected||submission?.request_id;pending=true;message='正在保存，请稍候…';paint();
+    try {
+      const result=await operation();
+      if (!validProject(result.project)||result.project.id!==expected) throw new Error('服务没有确认本次项目的保存');
+      await onSuccess(result.project);if(!message.includes('读取失败'))message='保存已确认。';
+    } catch(error) {if(!selected&&[409,422].includes(error.status))submission=null;message='本次保存未确认：'+error.message+'。草稿保留；版本冲突时可重新读取并取消修改载入最新内容。';}
+    finally {pending=false;paint();}
+  }
+  async function save() {
+    remember();const d=draft();if(!d||pending)return;
+    if(selected) return mutate(()=>request(API+'/'+selected,'PATCH',{...d}),p=>{detail={...p,tasks:detail.tasks};drafts.delete(selected);return read();});
+    if(!submission){submission={...d,request_id:crypto.randomUUID().replaceAll('-','')};submissionDirections=creatingDirections;}
+    return mutate(()=>request(API,'POST',submission),created);
+  }
+  async function created(p) {
+    const text=submissionDirections;
+    selected=p.id;submission=null;submissionDirections='';creatingDirections='';creating={title:'',objective:'',stage:'literature'};detail={...p,tasks:[]};
+    if(text.trim())await window.ProjectDirections?.startDraft(p,text);
+    return read();
+  }
+  async function action(event) {
+    const tab=event.target.closest('[data-rp-section-link]');
+    if (tab && SECTIONS[tab.dataset.rpSectionLink]) {remember();activeSection=tab.dataset.rpSectionLink;syncSections();return;}
+    const target=event.target.closest('[data-rp-action]');const id=event.target.id;
+    if(pending)return;
+    if(id==='rp-save')return;
+    if(id==='rp-refresh'){remember();return read();}
+    if(id==='rp-new'){remember();activeSection='overview';selected='';detail=null;message='';return paint();}
+    if(id==='rp-cancel'){drafts.delete(selected);message='已载入最近读取的项目内容。';return paint();}
+    if(id==='rp-confirm'&&submission) return mutate(()=>request(API+'/'+submission.request_id),created);
+    if(id==='rp-archive'&&detail) return mutate(()=>request(API+'/'+selected,'PATCH',{revision:detail.revision,status:detail.status==='archived'?'active':'archived'}),p=>{detail={...p,tasks:detail.tasks};if(drafts.has(selected))drafts.get(selected).revision=p.revision;return read();});
+    if(id==='rp-chat'&&detail){
+      remember();pending=true;message='正在确认课题会话…';paint();
+      try{await window.ProjectChat.start(detail);message='课题会话已打开。';}
+      catch(error){message='课题会话未打开：'+error.message;}
+      finally{pending=false;paint();}return;
+    }
+    if(id==='rp-design'&&detail){
+      remember();
+      if(!window.Designer || typeof window.Designer.setMode!=='function'){message='方案生成模块未加载。';return paint();}
+      const literature=(window.ProjectPlans && typeof window.ProjectPlans.currentLiterature==='function')
+        ? window.ProjectPlans.currentLiterature(detail.id) : null;
+      window.Designer.setMode(true,{projectId:detail.id,projectTitle:detail.title,literature:literature});
+      message='已带课题背景进入方案生成；文献材料只用你已确认的快照。';
+      return paint();
+    }
+    if(id==='rp-link'&&detail) {
+      const tid=el('task').value;if(!validId(tid)){message='请先选择实际任务。';return paint();}
+      return mutate(()=>request(API+'/'+selected+'/tasks','PUT',{task_id:tid,revision:detail.revision}),p=>{if(drafts.has(selected))drafts.get(selected).revision=p.revision;return read();});
+    }
+    if(!target)return;
+    if(target.dataset.rpAction==='select'){remember();activeSection='overview';selected=target.dataset.pid;detail=null;message='';return read();}
+    const item=detail?.tasks.find(t=>t.task_id===target.dataset.tid);if(!item)return;
+    try {
+      if(target.dataset.rpAction==='unlink') return mutate(()=>request(API+'/'+selected+'/tasks','DELETE',{task_id:item.task_id,revision:detail.revision}),p=>{if(drafts.has(selected))drafts.get(selected).revision=p.revision;return read();});
+      if(target.dataset.rpAction==='prepare') await window.WorkflowClient.prepareTask(item.task);
+      if(target.dataset.rpAction==='run') await window.WorkflowClient.openRun(item.latest_run.run_id);
+      if(target.dataset.rpAction==='runs'){await window.ProactiveClient.switchTab('tasks');await window.ProactiveClient.taskRunsAction(item.task_id);}
+    } catch(error){message='打开失败：'+error.message;paint();}
+  }
+  async function refresh(container) {
+    if(!container)throw new Error('项目工作台挂载位置不存在');
+    remember();
+    window.ProjectPlans?.remember();
+    window.ProjectPapers?.remember();
+    window.ProjectDirections?.unmount();
+    if (host && host.parentElement !== container) host.remove();
+    container.innerHTML='<section id="research-project-workbench"></section>';
+    host=document.getElementById('research-project-workbench');
+    host.addEventListener('click',event=>action(event));
+    host.addEventListener('keydown',event=>{
+      const target=event.target.closest('[data-rp-section-link]');
+      if (!target || !['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+      const keys=Object.keys(SECTIONS),at=keys.indexOf(activeSection);
+      activeSection=keys[event.key==='Home'?0:event.key==='End'?keys.length-1:(at+(event.key==='ArrowRight'?1:keys.length-1))%keys.length];
+      event.preventDefault();syncSections();
+      Array.from(host.querySelectorAll('[data-rp-section-link]')).find(node=>node.dataset.rpSectionLink===activeSection)?.focus?.();
+    });
+    host.addEventListener('submit',event=>{event.preventDefault();return save();});
+    host.addEventListener('input',remember);host.addEventListener('change',remember);
+    paint();return read();
+  }
+  async function open(id) {
+    if (pending) throw new Error('课题正在保存，请等待确认后再切换');
+    if (id !== undefined && !validId(id)) throw new Error('课题编号无法判读');
+    remember();
+    window.ProjectDirections?.unmount();
+    activeSection='overview';selected=id||'';detail=null;message='';
+    return window.Chat.setActivity('projects');
+  }
+  window.ProjectWorkbench={refresh,open};
+  window.addEventListener?.('project-directions-confirmed',event=>{
+    const change=event.detail;if(!change||selected!==change.project_id||!detail)return;
+    detail.revision=change.revision;
+    if(drafts.get(selected)?.revision===change.previous_revision)drafts.get(selected).revision=change.revision;
+  });
+  window.addEventListener?.('task-review-saved',event=>{if(live()&&detail?.tasks.some(t=>t.task_id===event.detail?.taskId))read();});
+})();

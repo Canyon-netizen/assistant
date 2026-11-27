@@ -1,0 +1,179 @@
+{
+  "source": "daily-paper-reader@a240db4:config.yaml#subscriptions.intent_profiles",
+  "profiles": [
+    {
+      "tag": "RL",
+      "description": "强化学习相关论文检索",
+      "categories": ["cs.LG", "cs.AI", "cs.RO"],
+      "lanes": [
+        {
+          "lane_id": "RL/k1", "kind": "keyword",
+          "query_en": "reinforcement learning",
+          "requirement": "reinforcement learning theory and algorithms",
+          "d": {"keyword": "reinforcement learning", "keyword_cn": "强化学习", "query": "reinforcement learning theory and algorithms"}
+        },
+        {
+          "lane_id": "RL/i1", "kind": "intent",
+          "query_en": "reinforcement learning recent advances", "query_en_source": "translated",
+          "requirement": "强化学习研究现状与前沿进展",
+          "d": {"query": "强化学习研究现状与前沿进展", "query_cn": "强化学习研究现状与前沿进展", "source": "generated"}
+        },
+        {
+          "lane_id": "RL/i2", "kind": "intent",
+          "query_en": "reinforcement learning algorithm design and theoretical analysis",
+          "requirement": "reinforcement learning algorithm design and theoretical analysis",
+          "d": {"query": "reinforcement learning algorithm design and theoretical analysis", "query_cn": "强化学习算法设计与理论分析", "source": "generated"}
+        },
+        {
+          "lane_id": "RL/i3", "kind": "intent",
+          "query_en": "deep reinforcement learning applications in complex environments",
+          "requirement": "deep reinforcement learning applications in complex environments",
+          "d": {"query": "deep reinforcement learning applications in complex environments", "query_cn": "深度强化学习在复杂环境中的应用", "source": "generated"}
+        }
+      ]
+    },
+    {
+      "tag": "MAS",
+      "description": "多智能体系统相关研究论文检索",
+      "categories": ["cs.MA", "cs.AI", "cs.GT", "cs.LG"],
+      "lanes": [
+        {
+          "lane_id": "MAS/k1", "kind": "keyword",
+          "query_en": "multi-agent", "requirement": "multi-agent systems research papers",
+          "d": {"keyword": "multi-agent", "keyword_cn": "多智能体", "query": "multi-agent systems research papers"}
+        },
+        {
+          "lane_id": "MAS/k2", "kind": "keyword",
+          "query_en": "multi-agent systems", "requirement": "multi-agent systems papers",
+          "d": {"keyword": "multi-agent systems", "keyword_cn": "多智能体系统", "query": "multi-agent systems papers"}
+        },
+        {
+          "lane_id": "MAS/k3", "kind": "keyword",
+          "query_en": "agent coordination", "requirement": "agent coordination mechanisms",
+          "d": {"keyword": "agent coordination", "keyword_cn": "智能体协调", "query": "agent coordination mechanisms"}
+        },
+        {
+          "lane_id": "MAS/k4", "kind": "keyword",
+          "query_en": "multi-agent cooperation", "requirement": "multi-agent cooperation strategies",
+          "d": {"keyword": "multi-agent cooperation", "keyword_cn": "多智能体协作", "query": "multi-agent cooperation strategies"}
+        },
+        {
+          "lane_id": "MAS/k5", "kind": "keyword",
+          "query_en": "multi-agent reinforcement learning", "requirement": "multi-agent reinforcement learning",
+          "d": {"keyword": "multi-agent reinforcement learning", "keyword_cn": "多智能体强化学习", "query": "multi-agent reinforcement learning"}
+        },
+        {
+          "lane_id": "MAS/k6", "kind": "keyword",
+          "query_en": "multi-agent decision making", "requirement": "multi-agent decision making",
+          "d": {"keyword": "multi-agent decision making", "keyword_cn": "多智能体决策", "query": "multi-agent decision making"}
+        },
+        {
+          "lane_id": "MAS/i1", "kind": "intent",
+          "query_en": "multi agent learning methods and algorithms",
+          "requirement": "multi agent learning methods and algorithms",
+          "d": {"query": "multi agent learning methods and algorithms", "query_cn": "多智能体学习方法和算法", "source": "manual"}
+        },
+        {
+          "lane_id": "MAS/i2", "kind": "intent",
+          "query_en": "multi agent decision making and planning approaches",
+          "requirement": "multi agent decision making and planning approaches",
+          "d": {"query": "multi agent decision making and planning approaches", "query_cn": "多智能体决策与规划方法", "source": "manual"}
+        }
+      ]
+    },
+    {
+      "tag": "game ai",
+      "description": "游戏人工智能相关学术论文检索",
+      "categories": ["cs.AI", "cs.LG", "cs.GT"],
+      "lanes": [
+        {
+          "lane_id": "game ai/k1", "kind": "keyword",
+          "query_en": "game AI research papers techniques", "requirement": "game AI research papers techniques",
+          "d": {"keyword": "游戏AI", "keyword_cn": "游戏人工智能", "query": "game AI research papers techniques"}
+        },
+        {
+          "lane_id": "game ai/k2", "kind": "keyword",
+          "query_en": "intelligent game systems", "requirement": "intelligent game systems",
+          "d": {"keyword": "游戏智能", "keyword_cn": "游戏智能", "query": "intelligent game systems"}
+        },
+        {
+          "lane_id": "game ai/k3", "kind": "keyword",
+          "query_en": "procedural game content generation", "requirement": "procedural game content generation",
+          "d": {"keyword": "游戏生成", "keyword_cn": "游戏内容生成", "query": "procedural game content generation"}
+        },
+        {
+          "lane_id": "game ai/k4", "kind": "keyword",
+          "query_en": "NPC AI game characters", "requirement": "NPC AI game characters",
+          "d": {"keyword": "游戏NPC", "keyword_cn": "游戏角色AI", "query": "NPC AI game characters"}
+        },
+        {
+          "lane_id": "game ai/i1", "kind": "intent",
+          "query_en": "papers on game AI techniques and methods", "requirement": "papers on game AI techniques and methods",
+          "d": {"query": "papers on game AI techniques and methods", "query_cn": "游戏AI技术方法论文", "source": "manual"}
+        },
+        {
+          "lane_id": "game ai/i2", "kind": "intent",
+          "query_en": "game AI reinforcement learning approaches", "requirement": "game AI reinforcement learning approaches",
+          "d": {"query": "game AI reinforcement learning approaches", "query_cn": "游戏AI强化学习方法", "source": "manual"}
+        },
+        {
+          "lane_id": "game ai/i3", "kind": "intent",
+          "query_en": "intelligent game character design research", "requirement": "intelligent game character design research",
+          "d": {"query": "intelligent game character design research", "query_cn": "智能游戏角色设计研究", "source": "manual"}
+        }
+      ]
+    },
+    {
+      "tag": "self distillation",
+      "description": "自蒸馏相关论文检索",
+      "categories": ["cs.LG", "cs.CV", "cs.CL"],
+      "lanes": [
+        {
+          "lane_id": "self distillation/k1", "kind": "keyword",
+          "query_en": "self-distillation", "requirement": "self-distillation neural network",
+          "d": {"keyword": "self-distillation", "keyword_cn": "自蒸馏", "query": "self-distillation neural network"}
+        },
+        {
+          "lane_id": "self distillation/k2", "kind": "keyword",
+          "query_en": "knowledge distillation", "requirement": "knowledge distillation model compression",
+          "d": {"keyword": "knowledge distillation", "keyword_cn": "知识蒸馏", "query": "knowledge distillation model compression"}
+        },
+        {
+          "lane_id": "self distillation/k3", "kind": "keyword",
+          "query_en": "self-supervised learning", "requirement": "self-supervised representation learning",
+          "d": {"keyword": "self-supervised learning", "keyword_cn": "自监督学习", "query": "self-supervised representation learning"}
+        },
+        {
+          "lane_id": "self distillation/i1", "kind": "intent",
+          "query_en": "self distillation methods where models learn from themselves",
+          "requirement": "self distillation methods where models learn from themselves",
+          "d": {"query": "self distillation methods where models learn from themselves", "query_cn": "模型从自身学习的自蒸馏方法", "source": "manual"}
+        }
+      ]
+    },
+    {
+      "tag": "intervention",
+      "description": "大模型干预、向量生成相关论文",
+      "categories": ["cs.CL", "cs.LG", "cs.AI"],
+      "lanes": [
+        {
+          "lane_id": "intervention/k1", "kind": "keyword",
+          "query_en": "vector intervene", "requirement": "向量空间干预技术方法",
+          "d": {"keyword": "vector intervene", "keyword_cn": "向量干预", "query": "向量空间干预技术方法"}
+        },
+        {
+          "lane_id": "intervention/i1", "kind": "intent",
+          "query_en": "vector space intervention techniques for language models",
+          "requirement": "vector space intervention techniques for language models",
+          "d": {"query": "vector space intervention techniques for language models", "query_cn": "语言模型向量空间干预技术", "source": "manual"}
+        },
+        {
+          "lane_id": "intervention/i2", "kind": "intent",
+          "query_en": "vector based methods for intervening in large language model behavior",
+          "requirement": "vector based methods for intervening in large language model behavior",
+          "d": {"query": "vector based methods for intervening in large language model behavior", "query_cn": "基于向量的大语言模型行为干预方法", "source": "manual"}
+        }
+      ]
+    }
+  ]
+}

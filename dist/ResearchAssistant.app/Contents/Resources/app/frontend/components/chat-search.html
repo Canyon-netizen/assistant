@@ -1,0 +1,123 @@
+<!-- app/frontend/components/chat-search.html -->
+<!-- 会话内搜索条（A-033）：顶部搜索框 + 结果下拉 + 跳转高亮 -->
+<style>
+/* ── 搜索条 ── */
+.cm-searchbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--bg-elevated, #1a1f26);
+  border-bottom: 1px solid var(--border, #2a3038);
+  flex-shrink: 0;
+  position: relative;
+}
+.cm-searchbar .search-icon { font-size: 12px; opacity: 0.6; }
+.cm-searchbar input {
+  flex: 1;
+  background: transparent;
+  border: none;
+  color: var(--fg, #e8eaed);
+  font-size: 13px;
+  font-family: inherit;
+  padding: 4px 0;
+}
+.cm-searchbar input:focus { outline: none; }
+.cm-searchbar input::placeholder { color: var(--fg-dim, #9aa0a6); }
+.cm-searchbar .search-count {
+  font-size: 11px;
+  color: var(--fg-dim, #9aa0a6);
+  white-space: nowrap;
+}
+.cm-searchbar .search-clear {
+  background: transparent;
+  border: none;
+  color: var(--fg-dim, #9aa0a6);
+  cursor: pointer;
+  font-size: 13px;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.cm-searchbar .search-clear:hover {
+  background: var(--bg-input, #232830);
+  color: var(--fg, #e8eaed);
+}
+
+/* ── 结果下拉 ── */
+.cm-search-results {
+  display: none;
+  position: absolute;
+  top: 100%;
+  left: 12px;
+  right: 12px;
+  max-height: 280px;
+  overflow-y: auto;
+  background: var(--bg-elevated, #1a1f26);
+  border: 1px solid var(--border, #2a3038);
+  border-radius: 0 0 8px 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  z-index: 50;
+}
+.cm-search-results.show { display: block; }
+.cm-search-results .result-item {
+  padding: 8px 12px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--border, #2a3038);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.cm-search-results .result-item:last-child { border-bottom: none; }
+.cm-search-results .result-item:hover {
+  background: var(--bg-input, #232830);
+}
+.cm-search-results .result-role {
+  display: inline-block;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  margin-right: 6px;
+  background: var(--bg-input, #232830);
+  color: var(--fg-dim, #9aa0a6);
+}
+.cm-search-results .result-role.user { color: var(--accent, #4a9eff); }
+.cm-search-results .result-snippet {
+  color: var(--fg-dim, #9aa0a6);
+  word-break: break-all;
+}
+.cm-search-results .result-snippet mark {
+  background: rgba(74, 158, 255, 0.3);
+  color: var(--fg, #e8eaed);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+.cm-search-results .result-empty {
+  padding: 14px;
+  text-align: center;
+  color: var(--fg-dim, #9aa0a6);
+  font-size: 12px;
+}
+
+/* ── 跳转高亮（jumpToMessage 用） ── */
+.cm-jump-highlight {
+  animation: cmJumpPulse 1.6s ease-out;
+}
+@keyframes cmJumpPulse {
+  0% { background: rgba(74, 158, 255, 0.25); }
+  100% { background: transparent; }
+}
+</style>
+
+<div class="cm-searchbar" id="cm-searchbar">
+  <span class="search-icon">🔍</span>
+  <input
+    type="text"
+    id="cm-search-input"
+    placeholder="在对话中搜索…（Cmd/Ctrl + F）"
+    autocomplete="off"
+  >
+  <span class="search-count" id="cm-search-count"></span>
+  <button class="search-clear" id="cm-search-clear" title="清除" onclick="cmClearSearch()">✕</button>
+  <div class="cm-search-results" id="cm-search-results"></div>
+</div>
+
+<script src="/static/js/chat-search.js" defer></script>

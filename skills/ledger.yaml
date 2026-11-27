@@ -1,0 +1,66 @@
+name: ledger
+version: "1.0.0"
+description: |
+  Record and query personal transactions in a local SQLite ledger.
+
+  Use when:
+    - User says "记账：午餐 35 元" or "本月打车花了多少"
+    - User wants monthly reports, category breakdown or trends
+  Do NOT use for:
+    - Bank account access or automatic syncing (no bank APIs)
+    - Investment positions (see portfolio)
+
+input_schema:
+  type: object
+  properties:
+    action:
+      type: string
+      enum: [add, add_batch, update, delete, query, monthly_report, category_breakdown, trend]
+    entry:
+      type: object
+      description: "Single entry for add action"
+    entries:
+      type: array
+      description: "Multiple entries for add_batch"
+    entry_id:
+      type: integer
+    patch:
+      type: object
+    filters:
+      type: object
+    month:
+      type: string
+    top_n:
+      type: integer
+      default: 10
+    group_by:
+      type: string
+      default: "category"
+    months:
+      type: integer
+      default: 12
+    db_path:
+      type: string
+      default: "data/ledger.db"
+
+output_schema:
+  type: object
+  properties:
+    entry_id: { type: integer }
+    inserted: { type: integer }
+    updated: { type: integer }
+    deleted: { type: integer }
+    entries: { type: array }
+    total_amount: { type: number }
+    categories: { type: array }
+
+failure_handling:
+  retry_count: 0
+  fallback: "Reject unknown categories and return the valid category list"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 2-50
+
+dependencies: []
+external_packages: []

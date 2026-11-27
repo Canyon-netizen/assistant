@@ -1,0 +1,59 @@
+name: paper_summarizer
+version: "1.0.0"
+description: |
+  Extract structural summary from a paper (title / authors / abstract / sections / stats).
+  MVP is rule-based, NOT LLM-based. Returns:
+  - title + authors (heuristic from first 2000 chars)
+  - abstract (first paragraph after Abstract heading or with cue phrases)
+  - sections (split by heading patterns)
+  - stats: char/word count, figure/table/equation/reference counts
+
+  Use when:
+    - User asks "this paper about what" and you have the PDF / arxiv_id / raw text
+    - User wants structural overview (sections, figures count)
+  Do NOT use for:
+    - Deep understanding / natural language summary (need LLM)
+    - QA on paper content (need RAG + LLM)
+
+input_schema:
+  type: object
+  properties:
+    text:
+      type: string
+      description: "原始文本"
+    path:
+      type: string
+      description: "PDF 路径或文本文件路径（.pdf 自动走 PyMuPDF）"
+    arxiv_id:
+      type: string
+      description: "arXiv ID（如 1706.03762），无需下载 PDF，只取 abstract + metadata"
+  anyOf:
+    - required: [text]
+    - required: [path]
+    - required: [arxiv_id]
+
+output_schema:
+  type: object
+  properties:
+    title: { type: string }
+    authors: { type: string }
+    abstract: { type: string }
+    sections:
+      type: array
+      items: { type: string }
+    stats:
+      type: object
+    source: { type: string }
+    note: { type: string }
+
+failure_handling:
+  retry_count: 0
+  fallback: "传 raw text 给 LLM 自行生成摘要"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 100-2000
+  network: "arxiv_id 模式 1 HTTP GET；PDF 模式 0（本地文件）"
+
+dependencies:
+  - pymupdf (PDF 模式)

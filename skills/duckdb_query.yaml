@@ -1,0 +1,58 @@
+name: duckdb_query
+version: "1.0.0"
+description: |
+  Run SQL over local CSV / Parquet / JSON files with DuckDB, no import step.
+  Each file is exposed as a view named data (plus data2, data3... for extra files).
+  Supports window functions, CTEs, multi-file globs and JOIN across files.
+
+  Use when:
+    - 用户要分析 csv/parquet/jsonl 文件（统计、分组、join）
+    - 数据量比 pandas 舒适区大（百万行级）
+  Do NOT use for:
+    - 已有数据库连接（用 sqlite_query / postgres_query / mysql_query）
+    - 需要写回数据库（用 data_export）
+
+input_schema:
+  type: object
+  properties:
+    path:
+      type: string
+      description: "主数据文件或 glob，如 'data/*.parquet'"
+    query:
+      type: string
+      description: "SQL 语句；用 data 引用主文件，data2/data3 引用 extra_paths"
+    extra_paths:
+      type: array
+      items: { type: string }
+      description: "额外文件，依次注册为 data2、data3..."
+    max_rows:
+      type: integer
+      default: 1000
+      maximum: 10000
+  required: [path, query]
+
+output_schema:
+  type: object
+  properties:
+    columns: { type: array, items: { type: string } }
+    rows: { type: array, items: { type: object } }
+    row_count: { type: integer }
+    truncated: { type: boolean }
+    source_rows:
+      type: object
+      description: "各输入文件的行数，便于确认读到了预期数据"
+    execution_ms: { type: number }
+
+failure_handling:
+  retry_count: 0
+  fallback: "文件不存在/类型不支持时返回可读错误；SQL 报错原样返回 DuckDB 信息"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 50-5000
+  network: "0（除 URL 形式的 parquet 外）"
+
+dependencies:
+  - duckdb>=0.10.0
+
+tags: [data, duckdb, sql, olap, parquet]

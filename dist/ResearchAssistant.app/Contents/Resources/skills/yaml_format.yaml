@@ -1,0 +1,78 @@
+name: yaml_format
+version: "1.0.0"
+description: |
+  YAML formatting, validation, and conversion tool.
+  Supports format, validate, JSON conversion, and path query.
+
+  Use when:
+    - 格式化/校验 YAML
+    - YAML 与 JSON 互转
+
+  Do NOT use for:
+    - 非 YAML 数据
+
+input_schema:
+  type: object
+  properties:
+    data:
+      type: [string, object, array]
+      description: "YAML 字符串或 Python 对象"
+    file_path:
+      type: string
+      description: "YAML 文件路径"
+    action:
+      type: string
+      default: "format"
+      enum: [format, validate, json, query, convert]
+      description: "操作类型"
+    indent:
+      type: integer
+      default: 2
+      description: "缩进空格数"
+    sort_keys:
+      type: boolean
+      default: false
+      description: "是否排序键"
+    path:
+      type: string
+      description: "查询路径"
+    convert_to:
+      type: string
+      description: "转换目标 (json/python/dict)"
+
+output_schema:
+  type: object
+  properties:
+    success:
+      type: boolean
+    data:
+      type: [object, array, string, number, boolean, "null"]
+    formatted:
+      type: string
+    json:
+      type: string
+    query_result:
+      type: object
+    converted:
+      type: object
+    stats:
+      type: object
+      properties:
+        type: { type: string }
+        keys: { type: integer }
+        length: { type: integer }
+        size_bytes: { type: integer }
+    error:
+      type: string
+
+failure_handling:
+  retry_count: 0
+  fallback: "无效 YAML 返回 valid=false 和错误信息"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 1-100
+
+dependencies: [pyyaml]
+
+tags: [code, yaml, format, validate]

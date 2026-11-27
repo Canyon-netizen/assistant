@@ -1,0 +1,1183 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Research Assistant</title>
+  <link rel="stylesheet" href="/static/css/cursor.css">
+  <!-- 论文能力层(js/papers.js 独占)：斜杠命令面板 + 技能执行块 + 论文库面板。
+       放在 cursor.css 之后：它只加 .papers-* 规则 + 给 .composer-wrap 补 position，
+       不覆盖 cursor.css 任何已有选择器，顺序反了也不会打架。 -->
+  <link rel="stylesheet" href="/static/css/papers.css">
+  <!-- highlight.js 代码高亮(基础主题,会被 cursor-hljs.css 主题感知覆盖) -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
+  <!-- 主题感知 hljs 覆盖:必须放在 github-dark 之后以赢得级联 -->
+  <link rel="stylesheet" href="/static/css/cursor-hljs.css">
+  <link rel="stylesheet" href="/static/css/claim-review.css">
+  <link rel="stylesheet" href="/static/css/source-verification.css">
+  <link rel="stylesheet" href="/static/css/task-reviews.css">
+  <link rel="stylesheet" href="/static/css/project-papers.css">
+  <link rel="stylesheet" href="/static/css/research-shell.css">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@10.6.1/dist/mermaid.min.js"></script>
+
+  <style>
+    /* ── 上下文用量(A-038 / Claude Code 样式) ──
+       指示器 .cu-ctx:composer(#token-counter,可点开面板)+ 状态栏(#status-tokens)
+       共用同一份数据与渲染逻辑,均由 chat.js 的 renderContextUsage() 提供。
+       状态由外层 data-state 驱动:normal / tight / full / unknown。
+       浮层 .cu-pop:挂在 composer 指示器上,明细全部放这里(见文末一组)。 */
+    .cu-ctx, .cu-pop {
+      /* --warning 在深色下是浅黄(#dcdcaa),浅色下是深琥珀(#8b6f00)。
+         cursor.css 的 [data-theme="system"] 浅色分支没有重新定义 --warning,
+         会继承深色的浅黄、在白底上几乎看不见 —— 所以这里自己兜一层,
+         保证两种主题 + system 跟随都可读。 */
+      --cu-alert: #dcdcaa;
+      --cu-fill: var(--accent);
+    }
+    .cu-ctx {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: var(--fs-xs);
+      color: var(--fg-faint);
+      cursor: default;
+      /* 常驻 relative:否则 :hover 时才加会带 1px 抖动 */
+      position: relative;
+    }
+    :root[data-theme="light"] .cu-ctx,
+    :root[data-theme="light"] .cu-pop { --cu-alert: #8b6f00; }
+    @media (prefers-color-scheme: light) {
+      :root[data-theme="system"] .cu-ctx,
+      :root[data-theme="system"] .cu-pop { --cu-alert: #8b6f00; }
+    }
+
+    /* 细进度条:轨道 = 剩余(弱化色),填充 = 已用(强调色) */
+    .cu-ctx-bar {
+      width: 44px;
+      height: 3px;
+      flex: 0 0 auto;
+      border-radius: var(--radius-sm);
+      background: var(--border);
+      overflow: hidden;
+    }
+    .cu-ctx-fill {
+      display: block;
+      height: 100%;
+      width: 0%;
+      border-radius: var(--radius-sm);
+      background: var(--cu-fill);
+      transition: width 0.25s ease;
+    }
+    .cu-ctx-text { white-space: nowrap; }
+
+    /* ≥80%:整条转警示色 */
+    .cu-ctx[data-state="tight"] { --cu-fill: var(--cu-alert); color: var(--cu-alert); }
+    /* 满了:更重的警示(用 --error,深浅两套主题都有定义) */
+    .cu-ctx[data-state="full"] { --cu-fill: var(--error); color: var(--error); }
+    .cu-ctx[data-state="full"] .cu-ctx-text { font-weight: 600; }
+    /* 拿不到窗口大小 → 整条弱化,不假装有进度 */
+    .cu-ctx[data-state="unknown"] { color: var(--fg-faint); }
+    .cu-ctx[data-state="unknown"] .cu-ctx-bar { opacity: 0.4; }
+
+    /* hover tooltip:纯 CSS(不引入点击跳转,元素本身不可点) */
+    .cu-ctx:hover::after {
+      content: attr(data-tip);
+      position: absolute;
+      bottom: 100%;
+      left: 50%;
+      transform: translate(-50%, -4px);
+      z-index: 40;
+      width: max-content;
+      max-width: 280px;
+      white-space: normal;
+      padding: 6px 9px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      color: var(--fg);
+      font-family: var(--font-sans, inherit);
+      font-size: var(--fs-xs);
+      line-height: 1.5;
+      text-align: left;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+      pointer-events: none;
+    }
+    /* composer 那处(#token-counter)是可点的触发器,明细改由下方浮层承载,
+       所以它的 hover tooltip 要关掉 —— 否则浮层展开时鼠标正好悬停在浮层上,
+       父元素的 :hover 仍成立,会叠出一层重复的 tooltip。 */
+    .cu-ctx--trigger:hover::after { display: none; }
+    .cu-ctx:hover { z-index: 41; }
+    .cu-ctx[data-state="unknown"]:hover::after { display: none; }
+
+    /* ── 上下文用量浮层(Claude Code 弹出面板) ──
+       DOM 挂在 index.html 里(不是 JS 拼的),显隐靠 [hidden]。
+       .cu-ctx-wrap 常驻 position:relative,浮层以它为锚点向上、向右展开。 */
+    .cu-ctx-wrap { position: relative; display: inline-flex; }
+
+    /* 触发器是 <button>,先抹掉浏览器默认样式,其余沿用 .cu-ctx */
+    .cu-ctx--trigger {
+      background: none;
+      border: 0;
+      margin: 0;
+      padding: 2px 5px;
+      font-family: inherit;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+    }
+    .cu-ctx--trigger:hover { background: var(--bg-hover); }
+    .cu-ctx--trigger:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+
+    .cu-pop {
+      position: absolute;
+      bottom: calc(100% + 9px);   /* 锚在指示器上方 */
+      right: 0;                    /* 靠右边缘,与触发器右缘对齐 */
+      z-index: 200;
+      width: 280px;
+      max-width: calc(100vw - 24px);
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      background: var(--bg-elevated);
+      box-shadow: 0 8px 26px rgba(0, 0, 0, 0.32);
+      color: var(--fg);
+      font-family: var(--font-ui);
+      font-size: var(--fs-sm);
+      text-align: left;
+      cursor: default;
+      white-space: normal;
+    }
+    .cu-pop[hidden] { display: none; }
+    /* 指向触发器的小箭头 */
+    .cu-pop::after {
+      content: "";
+      position: absolute;
+      bottom: -5px;
+      right: 24px;
+      width: 9px;
+      height: 9px;
+      background: var(--bg-elevated);
+      border-right: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      transform: rotate(45deg);
+    }
+
+    .cu-pop-head { display: flex; align-items: center; gap: 6px; margin-bottom: 9px; }
+    .cu-pop-title { flex: 1; font-size: var(--fs-base); font-weight: 600; color: var(--fg); }
+    .cu-pop-pct { font-family: var(--font-mono); color: var(--fg); }
+    .cu-pop-caret { color: var(--fg-faint); font-size: 9px; line-height: 1; }
+    .cu-pop-close {
+      width: 18px;
+      height: 18px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+      border: 0;
+      border-radius: var(--radius-sm);
+      background: none;
+      color: var(--fg-faint);
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .cu-pop-close:hover { background: var(--bg-hover); color: var(--fg); }
+
+    .cu-pop-bar {
+      height: 4px;
+      border-radius: 999px;
+      background: var(--border);
+      overflow: hidden;
+    }
+    .cu-pop-fill {
+      display: block;
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: var(--cu-fill);
+      transition: width 0.25s ease;
+    }
+    .cu-pop-note {
+      margin-top: 7px;
+      font-size: var(--fs-xs);
+      line-height: 1.5;
+      color: var(--fg-dim);
+    }
+
+    /* 分组:标题弱化,下面 label / value 两列 */
+    .cu-pop-group {
+      margin-top: 10px;
+      padding-top: 9px;
+      border-top: 1px solid var(--border);
+    }
+    .cu-pop-gtitle {
+      margin-bottom: 4px;
+      font-size: var(--fs-xs);
+      color: var(--fg-faint);
+    }
+    .cu-pop-row {
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+      padding: 2px 0;
+      font-size: var(--fs-sm);
+    }
+    .cu-pop-row > span { color: var(--fg-dim); }
+    .cu-pop-row > b {
+      margin-left: auto;
+      color: var(--fg);
+      font-weight: 500;
+      font-family: var(--font-mono);
+    }
+    /* 「拿不到的数据」区:不给进度条、不给数字,只说明为什么没有 */
+    .cu-pop-na {
+      font-size: var(--fs-xs);
+      line-height: 1.55;
+      color: var(--fg-dim);
+    }
+    .cu-pop[data-state="tight"] { --cu-fill: var(--cu-alert); }
+    .cu-pop[data-state="full"] { --cu-fill: var(--error); }
+    .cu-pop[data-state="full"] .cu-pop-pct { color: var(--error); }
+  
+/* ── 联网搜索：composer 开关 + 结果块 ── */
+.composer-btn#web-search-toggle.on {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+/* 关闭态也要能认出这是个「功能开关」而不是普通按钮。
+   原来关和开长得几乎一样（只差一点底色），在一排
+   @ / ⚡设计 / ⚡Ultra 里根本扫不出来。
+   虚线边框 = 「这是个可切换的功能，当前没开」，不抢开启态的视觉重量。 */
+.composer-btn#web-search-toggle:not(.on) {
+  border: 1px dashed color-mix(in srgb, var(--fg) 32%, transparent);
+  opacity: .82;
+}
+.composer-btn#web-search-toggle:not(.on):hover {
+  opacity: 1;
+  border-color: var(--accent);
+  color: var(--accent);
+}
+/* 「亮着，但不是用户点的」—— 设置里的默认值顶上来的时候。
+   原来亮/关两态之外没有第三种表达，于是这个 ON 看起来和用户亲手点的
+   一模一样（2026-10-06 实测踩出来的：用户「我没点过，它怎么自己联网」）。
+   虚线描边 = 开着，但来源不是你这次的选择；hover 时给一行 tooltip
+   说清来源（chat.js 的 syncWebSearchToggle 负责写 title）。 */
+.composer-btn#web-search-toggle.from-settings {
+  border: 1px dashed color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
+/* 🏅 「只看 CCF A」开关。与联网开关不同，它没有「设置默认值顶上来」
+   这一说（出厂就是关），所以不需要 from-settings 那套第三态。 */
+.composer-btn#ccf-only-toggle.on {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+/* 联网没开时它不该看起来「可用」——点了也什么都不发生。
+   不用 display:none：藏起来的话，用户根本不知道有这个功能。 */
+.composer-btn#ccf-only-toggle:not(.on) { opacity: 0.62; }
+
+/* CCF A 徽章。
+   两档：实心 = 依据来自出版方/索引方登记；虚线 = 只依据 arXiv 上
+   作者自己写的 comment（多半是「已录用」，未必已见刊）。两档在
+   视觉上必须能分开，否则用户会把「已录用」当成「已发表」。 */
+.ccf-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.6;
+  white-space: nowrap;
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.ccf-badge.selfreported {
+  color: color-mix(in srgb, var(--accent) 75%, var(--fg));
+  border-style: dashed;
+  background: transparent;
+}
+/* 结果块底部那行「CCF 判定依据 / 过滤掉了多少」。
+   这行不是装饰：「10 条里只剩 2 条」不说出来，用户会以为只搜到 2 篇。 */
+.web-search-ccfnote {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--fg-dim, var(--fg-muted, #888));
+}
+/* 「这次没联网」的提示行：问题要能在还能挽回的时候被看见 */
+.web-search-skip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  padding: 6px 10px;
+  border: 1px dashed color-mix(in srgb, var(--fg) 26%, transparent);
+  border-radius: 8px;
+  font-size: var(--fs-xs);
+  opacity: .88;
+}
+/* ★ 单篇作用域条（2026-10-03）。
+   用实线 + accent 底色，和上面的虚线告警条**刻意不同**：
+   那条说的是"这次检索出了什么问题"，这条说的是"你现在处于什么模式"，
+   两者混成同一种样式会让用户在故障时反而分不清。 */
+.paper-scope-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 5px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border-radius: 8px;
+  font-size: var(--fs-xs);
+}
+.paper-scope-bar.hidden { display: none; }
+.paper-scope-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.paper-scope-clear {
+  flex: none;
+  border: 1px solid color-mix(in srgb, var(--fg) 30%, transparent);
+  background: transparent;
+  color: var(--fg);
+  border-radius: 6px;
+  padding: 2px 8px;
+  cursor: pointer;
+  font-size: var(--fs-xs);
+}
+.paper-scope-clear:hover {
+  background: color-mix(in srgb, var(--fg) 10%, transparent);
+}
+.web-search-skip-btn {
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  background: transparent;
+  color: var(--accent);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: inherit;
+  cursor: pointer;
+}
+.web-search-skip-btn:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+/* 本地库故障（库不存在 / 库空的 / 检索炸了）比「没命中」严重：
+   「没命中」是正常结果，「库不存在」是故障，用户要做的下一步完全不同 */
+.web-search-skip.local-status-broken {
+  border-color: color-mix(in srgb, var(--warning) 55%, transparent);
+  border-style: solid;
+}
+.web-search-skip-hint {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  opacity: .8;
+  word-break: break-all;
+}
+/* ── 降级时那份小节清单：可点的 chip（2026-10-06）──
+   原先它是**纯文字**「X · Y · Z —— 直接问其中一节的名字就能定位到段落」，
+   而那句话是**不可执行**的：对一条中文框式问句，用户并不知道该打哪一句，
+   得先退出对话去翻目录、把小节名抄下来、再回来。
+   文档实验 F 实测：答案「在论文里」的比率 69%，产品最多拿出 24%，
+   而这份清单是那条最近通路上**唯一**的一步 ——
+   实测 9% 的定位命中率说明「替用户猜哪一节」行不通（那是给错答案），
+   但**把选择权原样交回去**是行得通的。
+   ⇒ 刻意的取舍：点 chip **只设作用域、不自动发问**。
+     自动发问等于系统替用户编了一句他没写的话；
+     而设作用域走的是已有的 `setPaperScope`，作用域条上带
+     「✕ 取消小节」，**收窄一路能退回去**，不会变成单行道。 */
+.sec-chip {
+  display: inline-block;
+  margin: 2px 4px 2px 0;
+  padding: 1px 7px;
+  border: 1px solid color-mix(in srgb, var(--fg-dim, #8b98a5) 45%, transparent);
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  line-height: 1.7;
+  cursor: pointer;
+  word-break: break-all;
+}
+.sec-chip:hover {
+  border-color: var(--fg, #e6edf3);
+}
+/* 键盘可达：Tab 能到、Enter/Space 能触发。
+   没有它，chip 对键盘用户就是「看得见但用不了」——
+   那与不提供 chip 相比没有变好，只是换了一种形式不可用。 */
+.sec-chip:focus-visible {
+  outline: 2px solid var(--accent, #6aa9ff);
+  outline-offset: 1px;
+}
+/* ── 推理档位：composer 里的 6 档下拉 ── */
+/* 为什么用原生 <select> 而不是六个分段按钮：输入框那一行已经塞了
+   附件 / @ / 设计 / 联网，六个按钮放不下；手搓弹层要多写一套开合与
+   焦点管理，正是最容易出"点了没反应"死按钮的地方。 */
+.reasoning-select {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  max-width: 116px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: var(--fs-xs);
+  padding: 4px 20px 4px 9px;
+  cursor: pointer;
+  white-space: nowrap;
+  /* 自绘下拉箭头：原生箭头在深色主题下几乎看不见 */
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+                    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: right 10px center, right 6px center;
+  background-size: 4px 4px, 4px 4px;
+  background-repeat: no-repeat;
+}
+.reasoning-select:hover { color: var(--fg); background-color: var(--bg-input); }
+.reasoning-select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* 非 default 档给一点视觉提示，让人知道这次要多花时间/token */
+.reasoning-select[data-level]:not([data-level="default"]) {
+  color: var(--accent);
+  font-weight: 600;
+}
+.web-search-block {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-input);
+  font-size: var(--fs-xs);
+  color: var(--fg-dim);
+}
+.web-search-block.warn { border-color: var(--warning, #ffb020); }
+/* 失败原因：用户真正要看的是这一行 */
+.web-search-err {
+  margin-top: 3px;
+  color: var(--fg);
+  line-height: 1.5;
+}
+.web-search-head { font-weight: 600; }
+/* 修复指引：后端 hint 里是「哪个 Key 没配 / 哪个环境变量没设」，
+   比错误原因更能帮上忙。排在错误下面，不强调。 */
+.web-search-hint {
+  margin-top: 5px;
+  padding-left: 7px;
+  border-left: 2px solid var(--border);
+  color: var(--fg-dim);
+  line-height: 1.5;
+}
+/* ── Ultra 档：工作流自动路由块 ── */
+/* 为什么要渲染出来：自动编排如果只在后台悄悄发生，用户既不知道为什么
+   这次变慢了，也关不掉。所以判断依据必须写在气泡里。 */
+.wf-route-block {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent, #4a9eff);
+  border-radius: 10px;
+  background: var(--bg-input);
+  font-size: var(--fs-xs);
+  color: var(--fg-dim);
+}
+.wf-route-head { font-weight: 600; color: var(--fg); }
+.wf-route-why { margin-top: 4px; opacity: .85; line-height: 1.5; }
+.wf-step-list { list-style: none; margin: 8px 0 0; padding: 0; }
+.wf-step { padding: 3px 0; border-top: 1px solid var(--border); }
+.wf-step:first-child { border-top: none; }
+.wf-step-status {
+  margin-left: 6px; font-size: 11px; opacity: .7; font-weight: 400;
+}
+.wf-step--ok .wf-step-status { color: var(--accent, #4a9eff); }
+.wf-step--failed .wf-step-status { color: var(--error, #ef4444); }
+.wf-step--skipped .wf-step-status { color: var(--warning, #eab308); }
+.wf-step-err { margin-top: 2px; font-size: 11px; opacity: .8; word-break: break-all; }
+.wf-web-search-head { font-weight: 600; color: var(--fg); margin-bottom: 6px; }
+.web-search-head { font-weight: 600; color: var(--fg); margin-bottom: 6px; }
+/* 搜索结果默认折叠：arXiv 一次能回 5 篇带长摘要，铺开会把模型正文挤到屏幕外。
+   与思考块一样用原生 <details>，summary 当标题行。 */
+.web-search-block > details > summary {
+  cursor: pointer; font-weight: 600; color: var(--fg);
+  list-style: none; display: flex; align-items: center; gap: 6px;
+  border-radius: 6px; padding: 1px 3px; margin: -1px -3px;
+}
+.web-search-block > details > summary::-webkit-details-marker { display: none; }
+.web-search-block > details > summary::before {
+  content: '▸'; font-size: 10px; opacity: .7; transition: transform .15s;
+  display: inline-block;
+}
+.web-search-block > details[open] > summary::before { transform: rotate(90deg); }
+.web-search-block > details > summary:hover { background: var(--bg-hover, rgba(127,127,127,.12)); }
+.web-search-count {
+  font-weight: 400; font-size: 11px; opacity: .75; margin-left: auto;
+}
+.web-search-body { padding-top: 8px; }
+.web-search-list { margin: 0; padding-left: 18px; }
+.web-search-list li { margin-bottom: 6px; }
+.web-search-list a { color: var(--accent); text-decoration: none; }
+.web-search-list a:hover { text-decoration: underline; }
+.web-search-url { font-size: 11px; opacity: .7; word-break: break-all; }
+.web-search-tag {
+  display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 3px;
+  font-size: 10px; background: var(--accent, #4a9eff); color: #fff; opacity: .85;
+  vertical-align: middle; pointer-events: none;
+}
+.web-search-snip { margin-top: 2px; color: var(--fg-dim); }
+.web-search-err { color: var(--warning, #ffb020); word-break: break-word; }
+</style>
+</head>
+<body>
+  <div id="app">
+
+    <!-- 以科研对象组织入口，文本标签与图标一起显示。 -->
+    <aside id="activity" aria-label="主导航">
+      <div class="shell-brand"><span class="shell-brand-mark">R</span><div>科研助手<small>PERSONAL RESEARCH</small></div></div>
+      <div class="shell-nav-label">工作区</div>
+      <button class="activity-btn" id="act-home" data-activity="home" title="科研工作台" onclick="setActivity('home')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"/></svg><span>科研工作台</span></button>
+      <button class="activity-btn" id="act-projects" data-activity="projects" title="我的课题" onclick="setActivity('projects')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h7l2 2h9v11H3z M3 7V4h7l2 3"/></svg><span>我的课题</span></button>
+      <button class="activity-btn" id="act-papers" data-activity="papers" title="论文库" onclick="Papers.openPanel()"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v15 M12 5C9 3 5 3 3 4v15c3-1 6-1 9 1 3-2 6-2 9-1V4c-2-1-6-1-9 1z"/></svg><span>文献库</span></button>
+      <button class="activity-btn" id="act-proactive" data-activity="proactive" title="任务与订阅" onclick="ProactiveClient.openTab('tasks')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5h10v16H5V5h4 M9 3h6v4H9z M8 12l2 2 5-5 M8 18h8"/></svg><span>任务与订阅</span></button>
+      <button class="activity-btn" id="act-workflows" data-activity="workflows" title="研究流程" onclick="setActivity('workflows')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4z M14 14h6v6h-6z M10 7h7v7"/></svg><span>研究流程</span></button>
+      <div class="shell-nav-label">助手与工具</div>
+      <button class="activity-btn" id="act-chat" data-activity="chat" title="科研对话" onclick="setActivity('chat')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v12H9l-5 4z"/></svg><span>科研对话</span></button>
+      <button class="activity-btn" id="act-history" data-activity="history" title="对话历史" onclick="setActivity('history')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 3 8 M3 5v6h6 M12 7v5l3 2"/></svg><span>对话历史</span></button>
+      <button class="activity-btn" id="act-skills" data-activity="skills" title="技能工具" onclick="setActivity('skills')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3L4 14h7l-1 7 10-12h-7z"/></svg><span>技能工具</span></button>
+      <button class="activity-btn" id="act-files" data-activity="files" title="文件索引" onclick="setActivity('files')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h9l5 5v13H5z M14 3v6h5"/></svg><span>文件索引</span></button>
+      <span class="activity-spacer"></span>
+      <button class="activity-btn shell-utility" id="btn-monitor-side" title="运行监控" onclick="openMonitor()"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10 M10 20V4 M16 20v-7 M22 20H2"/></svg><span>运行监控</span></button>
+      <button class="activity-btn shell-utility" id="btn-theme" title="切换主题" onclick="cycleTheme()"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11z"/></svg><span>切换主题</span></button>
+      <button class="activity-btn shell-utility" id="btn-settings" title="设置" onclick="openSettings()"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8 M12 2v3 M12 19v3 M2 12h3 M19 12h3 M5 5l2 2 M17 17l2 2 M5 19l2-2 M17 7l2-2"/></svg><span>设置</span></button>
+      <div class="shell-account"><div class="activity-profile" id="activity-profile" role="button" tabindex="0" data-profile-current title="切换配置档案" onclick="typeof openProfileModal === 'function' ? openProfileModal() : (window.Chat &amp;&amp; Chat.toast('配置档案尚未就绪', 'warn'))" onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); this.click(); }">D</div><span>个人工作区<small>配置档案</small></span></div>
+    </aside>
+
+    <!-- 主区 -->
+    <main id="main">
+      <header id="tabbar">
+        <button type="button" class="shell-button" id="shell-nav-toggle" aria-controls="activity" aria-expanded="false">菜单</button>
+        <span class="shell-breadcrumb">个人工作区 <span aria-hidden="true">/</span> <strong id="shell-page-title">科研工作台</strong></span>
+        <span class="tabbar-spacer"></span>
+        <button class="shell-button shell-button--quiet" id="btn-new" title="新建对话 (⌘N)" onclick="createNewSession()">＋ 新对话</button>
+      </header>
+
+      <section id="view-home" class="view-panel hidden" data-view-panel="home" aria-label="科研工作台">
+        <div id="research-home" class="shell-content"></div>
+      </section>
+      <section id="view-projects" class="view-panel hidden" data-view-panel="projects" aria-label="我的课题">
+        <div class="shell-content">
+          <div class="shell-page-head"><div><h1>我的课题</h1><p>把研究目标、相关文献、计划与任务放在一起。</p></div></div>
+          <div id="projects-list"></div>
+        </div>
+      </section>
+
+      <!-- 视图: chat(默认) -->
+      <div id="messages" data-view-panel="chat">
+        <div class="empty-state" id="empty-state">
+          <h2>讨论一个科研问题</h2>
+          <p>检索文献、梳理思路，或结合课题讨论下一步。</p>
+          <div class="suggestion-chips">
+            <button class="suggestion-chip" onclick="useSuggestion(this.textContent)">📚 帮我找几篇 diffusion model 论文</button>
+            <button class="suggestion-chip" onclick="useSuggestion(this.textContent)">💡 解释 attention 的计算复杂度</button>
+            <button class="suggestion-chip" onclick="useSuggestion(this.textContent)">📊 把这段实验数据做统计分析</button>
+            <button class="suggestion-chip" onclick="useSuggestion(this.textContent)">⚡ /arxiv_search 强化学习综述</button>
+          </div>
+          <div class="empty-stats">
+            <div class="stat-card">
+              <div class="stat-icon">💬</div>
+              <div class="stat-value" id="stat-sessions-today">...</div>
+              <div class="stat-label">今日对话</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-icon">📅</div>
+              <div class="stat-value" id="stat-sessions-week">...</div>
+              <div class="stat-label">本周对话</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-icon">📑</div>
+              <div class="stat-value" id="stat-docs">...</div>
+              <div class="stat-label">已索引文档</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-icon">⚡</div>
+              <div class="stat-value" id="stat-skill">...</div>
+              <div class="stat-label">可调用 skill</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 视图: history -->
+      <aside id="view-history" class="view-panel hidden" data-view-panel="history">
+        <div class="panel-header">
+          <h3>📋 对话历史</h3>
+          <button class="panel-btn" onclick="createNewSession()" title="新建会话">＋ 新建</button>
+        </div>
+        <div id="history-list" class="panel-body"></div>
+      </aside>
+
+      <!-- 视图: skills -->
+      <aside id="view-skills" class="view-panel hidden" data-view-panel="skills">
+        <div class="panel-header">
+          <h3>⚡ 技能库</h3>
+          <span class="panel-hint">/命令 可在聊天中直接调用</span>
+        </div>
+        <div id="skills-list" class="panel-body"></div>
+      </aside>
+
+      <!-- 视图: files -->
+      <aside id="view-files" class="view-panel hidden" data-view-panel="files">
+        <div class="panel-header">
+          <h3>📁 文件</h3>
+          <span class="panel-hint">导入 PDF 文献后可见</span>
+        </div>
+        <div id="files-list" class="panel-body"></div>
+      </aside>
+
+      <!-- 视图: workflows (C7 工作流面板) -->
+      <aside id="view-workflows" class="view-panel hidden" data-view-panel="workflows">
+        <div class="panel-header wf-toolbar">
+          <h3>研究流程</h3>
+          <span class="panel-hint">浏览 / 执行内置 workflow 模板</span>
+          <span class="spacer"></span>
+          <input id="wf-search" class="wf-search" placeholder="🔍 搜索..." />
+          <button class="panel-btn" onclick="WorkflowClient.refresh()" title="刷新">🔄 刷新</button>
+          <button class="panel-btn" onclick="WorkflowClient.newDraft()" title="新建">＋ 新建</button>
+        </div>
+        <div id="wf-list" class="panel-body wf-list"></div>
+      </aside>
+
+      <!-- 视图: proactive (C8 主动能力面板) -->
+      <aside id="view-proactive" class="view-panel hidden" data-view-panel="proactive">
+        <div class="panel-header pro-toolbar">
+          <h3>任务与订阅</h3>
+          <span class="panel-hint">日报 / 周报 / 论文订阅 / 任务提醒</span>
+          <span class="spacer"></span>
+          <button class="panel-btn" id="pro-btn-generate"
+                  title="重新生成今日日报">＋ 生成日报</button>
+        </div>
+        <div id="proactive-list" class="panel-body pro-body"></div>
+      </aside>
+
+      <!-- 视图: papers (论文能力入口 · js/papers.js + css/papers.css)
+           走 [data-view-panel] + .hidden class（cursor.css 里是 display:none !important，
+           可靠），内容由 Papers.renderPapersPanel() 填进 #papers-list。
+           **本轮只做骨架**：后端还没有论文库 API，所以面板里只有 8 张论文 skill
+           卡片（点一下 → 填入 /skill_name），没有任何假论文数据。 -->
+      <aside id="papers-panel" class="view-panel hidden" data-view-panel="papers">
+        <div class="panel-header">
+          <h3>📚 论文库</h3>
+          <span class="panel-hint">8 个论文 skill · 点卡片填入斜杠命令</span>
+        </div>
+        <div id="papers-list" class="panel-body"></div>
+      </aside>
+
+      <!-- Designer 模式横幅(默认隐藏,切到设计模式时显示) -->
+      <div id="designer-banner" class="designer-banner hidden">
+        <span class="db-dot"></span>
+        <span class="db-label">⚡ 设计模式</span>
+        <span class="db-hint">多 LLM 投票 · CoT 推演 · 可 ⭐ 投票</span>
+        <span class="spacer"></span>
+        <button class="db-close" onclick="window.toggleDesignerMode && window.toggleDesignerMode()">✕ 退出</button>
+      </div>
+
+      <!-- Composer 输入区(聊天视图始终可见) -->
+      <div id="composer">
+        <div class="composer-wrap">
+          <div class="composer-toolbar">
+            <div class="left">
+              <button class="composer-btn" id="btn-attach" title="附件(记录文件名,不传内容)"
+                      onclick="attachFiles()">📎</button>
+              <button class="composer-btn" id="btn-mention" title="@ 引用文件 / 技能"
+                      onclick="insertMention()">@</button>
+              <button class="composer-btn composer-btn--wide" id="btn-mode-designer"
+                      title="设计模式: 多 LLM 投票 + CoT 推演 (⌘⇧D)"
+                      onclick="toggleDesignerMode()">⚡ 设计</button>
+              <button class="composer-btn composer-btn--wide" id="web-search-toggle"
+                      title="发送前先查一遍资料。只覆盖设置里选的搜索源（出厂仅 arXiv 论文）；点一下可开关">🌐 联网</button>
+              <!-- 🏅 只看 CCF A：2026-10-06 新增。
+                   刻意放在 🌐 联网**右边**：它只在联网开着时才有意义
+                   （syncCcfToggle 会在没联网时把 title 改成解释这一点）。
+                   出厂 `data-on="0"` —— 默认全显示、只打徽章，
+                   因为「识别不出 A 类」≠「不是 A 类」，默认过滤
+                   会把一大批本该给人看的条目无声丢掉。 -->
+              <button class="composer-btn composer-btn--wide" id="ccf-only-toggle"
+                      data-on="0"
+                      onclick="toggleCcfOnly()"
+                      title="只看 CCF A 类：结果里只保留能识别出 A 类会议/期刊的（未开启）">🏅 只看A</button>
+              <button class="composer-btn composer-btn--wide composer-btn--ultra" id="btn-ultra"
+                      data-on="0"
+                      title="⚡ Ultra：最深推理 + 输出上限封顶 32768 + 自动编排工作流（最慢最贵）。
+已开启时再点一次回到默认档。">⚡ Ultra</button>
+              <!-- ⚠ #reasoning-select 是**档位的状态真源**，不能删。
+                   它被藏起来（hidden + 视觉移除）只是因为档位选择搬进了
+                   右侧的配置面板：getReasoningMode() 只认它的 value，
+                   面板里的档位按钮、⚡ Ultra 按钮都是它的第二视图。
+                   删掉它等于让三处视图各写一份状态。 -->
+              <select class="reasoning-select" id="reasoning-select" hidden
+                      aria-label="推理档位" title="推理档位">
+                <option value="default">默认</option>
+                <option value="low">推理 低</option>
+                <option value="medium">推理 中</option>
+                <option value="high">推理 高</option>
+                <option value="xhigh">推理 超高</option>
+                <option value="max">推理 最高</option>
+              </select>
+            </div>
+            <span class="spacer"></span>
+            <div class="right">
+              <!-- 档位 + 模型合并成这一个 pill：它们都是「这次对话用什么配置」，
+                   原来一个在左一个在右，割裂感很强（2026-09-30 用户提出）。 -->
+              <button class="config-pill" id="config-pill"
+                      aria-haspopup="dialog" aria-expanded="false"
+                      title="模型与推理档位">
+                <span class="config-pill-model" id="config-pill-model">● 加载中</span>
+                <span class="config-pill-tier" id="config-pill-tier">默认</span>
+              </button>
+
+              <div class="config-panel" id="config-panel" role="dialog"
+                   aria-label="模型与推理档位" hidden>
+                <div class="config-sec">
+                  <div class="config-sec-title">模型</div>
+                  <div class="config-list" id="config-model-list"></div>
+                </div>
+                <div class="config-sec">
+                  <div class="config-sec-title">推理档位</div>
+                  <div class="config-list" id="config-tier-list"></div>
+                </div>
+                <div class="config-note" id="config-note"></div>
+              </div>
+            </div>
+          </div>
+          <!-- 📎 选中的文件会在这里列成可删除的附件条(后端暂无上传端点,只记文件名) -->
+          <div id="composer-attachments" hidden
+               style="display:none;padding:6px 10px 0;gap:6px;flex-wrap:wrap;"></div>
+          <input type="file" id="composer-file-input" multiple style="display:none"
+                 accept=".pdf,.md,.txt,.py,.tex,.json,.csv,.bib">
+          <!-- 斜杠命令补全面板(js/papers.js)：
+               挂在 .composer-wrap 里 → CSS position:absolute 锚在输入框正上方。
+               显隐**一律由 papers.js 走行内 style.display**：本项目有
+               "CSS display:none 被父级 grid/flex 复活、!important 也救不回"的前科，
+               所以这里不写 .hidden/[hidden] 方案；首帧的 none 由 papers.js boot() 补上。
+               事件也全在 papers.js 里绑（input / keydown / mouseover），HTML 不挂 onclick。 -->
+          <div id="papers-cmd" role="listbox" aria-label="斜杠命令补全">
+            <ul id="papers-cmd-list"></ul>
+            <div class="papers-cmd-foot">↑↓ 选择 · Enter/Tab 补全 · Esc 关闭</div>
+          </div>
+          <textarea
+            id="input"
+            placeholder="问点什么, Shift+Enter 换行..."
+            rows="1"></textarea>
+          <div class="composer-footer">
+            <div class="left">
+              <span class="composer-hint">↑ 历史 · / 技能 · # 文件</span>
+            </div>
+            <span class="spacer"></span>
+            <div class="right">
+              <!-- 上下文用量:点这行弹出浮层(Claude Code 样式)。
+                   明细(消息数 / token / 窗口来源)全部在 .cu-pop 里,
+                   触发器本身只留「已用 xx%」+ 细进度条。 -->
+              <!-- 用 <div> 而不是 <span>:里面的浮层是块级内容,span 只装短语内容 -->
+              <div class="cu-ctx-wrap">
+                <button class="cu-ctx cu-ctx--trigger" id="token-counter" type="button"
+                        data-state="unknown" data-tip="" aria-haspopup="dialog"
+                        aria-expanded="false" aria-label="上下文用量详情">
+                  <span class="cu-ctx-bar"><i class="cu-ctx-fill"></i></span>
+                  <span class="cu-ctx-text">上下文 —</span>
+                </button>
+                <div class="cu-pop" id="ctx-pop" role="dialog" aria-label="上下文用量" hidden>
+                  <div class="cu-pop-head">
+                    <span class="cu-pop-title">上下文窗口</span>
+                    <span class="cu-pop-pct" id="ctx-pop-pct">—</span>
+                    <span class="cu-pop-caret" aria-hidden="true">▼</span>
+                    <button class="cu-pop-close" id="ctx-pop-close" type="button"
+                            aria-label="关闭">✕</button>
+                  </div>
+                  <div class="cu-pop-bar"><i class="cu-pop-fill" id="ctx-pop-fill"></i></div>
+                  <div class="cu-pop-note" id="ctx-pop-note">—</div>
+
+                  <div class="cu-pop-group">
+                    <div class="cu-pop-gtitle">会话信息</div>
+                    <div class="cu-pop-row"><span>本次会话消息数</span><b id="ctx-pop-msgs">—</b></div>
+                    <div class="cu-pop-row"><span>已用 tokens</span><b id="ctx-pop-used">—</b></div>
+                    <div class="cu-pop-row"><span>剩余 tokens</span><b id="ctx-pop-left">—</b></div>
+                    <div class="cu-pop-row"><span>上下文窗口来源</span><b id="ctx-pop-src">—</b></div>
+                  </div>
+
+                  <div class="cu-pop-group">
+                    <div class="cu-pop-gtitle">套餐用量</div>
+                    <!-- 诚实性:5 小时 / 周限额是账号级配额,本地应用拿不到,
+                         这里不编数字、不画进度条,只说清楚为什么没有。 -->
+                    <div class="cu-pop-na">
+                      本应用本地运行,未接入账号级用量数据(Claude Code 面板里的
+                      5 小时 / 周限额属于账号配额),因此这里不显示任何配额数字。
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <button class="send-btn" id="btn-send" title="发送" onclick="sendMessage()">▶</button>
+            </div>
+          </div>
+          <!-- ★ 单篇作用域条（2026-10-03）
+               论文详情页点「问这一篇」后出现，告诉你接下来这几轮
+               检索只在这一篇里，并给一个明确的取消入口。
+               没有它的话用户不知道自己的提问范围被改过 ——
+               而"我问这一篇、它答了另一篇"是最难自查的一类错。
+
+               ⚠⚠ 2026-10-04 加「取消小节」：全文面板里点过某一节时
+               检索会再收窄一层，而**两个 ✕ 必须分开**。
+               合成一个的话，界面上就只有一个「取消」——
+               而它做的到底是「取消小节」还是「取消整篇」，
+               只能靠猜。猜错了就是用户以为回到整篇、实际还在某一节里，
+               继续拿到看着像整篇答案的东西。
+               ⇒ 收窄必须**一路能退回去**，否则就成了单行道。 -->
+          <div id="paper-scope-bar" class="paper-scope-bar hidden">
+            <span id="paper-scope-text" class="paper-scope-text"></span>
+            <button id="paper-scope-section-clear" type="button" class="paper-scope-clear hidden"
+                    onclick="window.Chat &amp;&amp; window.Chat.clearPaperSection()"
+                    title="取消小节限定，这一轮起只问整篇">✕ 取消小节</button>
+            <button class="paper-scope-clear" type="button"
+                    onclick="window.Chat &amp;&amp; window.Chat.clearPaperScope()"
+                    title="取消单篇限定，回到全库检索">✕ 取消</button>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- 监控面板(模态)
+         显隐由 class="open" 单一控制(css/cursor.css 的 .mp-bg / .mp-bg.open 基础
+         规则是 display:none !important)。这里不要再写内联 style.display ——
+         内联样式打不过 !important,写了也是死代码,还会让人误判「JS 没执行」。 -->
+    <div id="monitor-modal" class="mp-bg">
+      <div class="mp-modal">
+        <div class="mp-header">
+          <span>📊 运行时监控</span>
+          <div>
+            <button class="mp-btn" onclick="refreshMonitor()" title="刷新">↻</button>
+            <button class="mp-close" onclick="closeMonitor()" title="关闭">✕</button>
+          </div>
+        </div>
+        <div id="monitor-body" class="mp-body"></div>
+      </div>
+    </div>
+
+    <!-- 状态栏 -->
+    <footer id="statusbar">
+      <!-- ⚠ 这一格说的是「LLM 到底通不通」，是**探测出来的**，不是声明的。
+           所以初始文案不许是肯定结论：refreshHealth() 跑完之前显示中性的
+           「检测中…」。旁边 20 行的 #health-badge 就是这么做的
+           （「未知 ≠ 正常：…在 showHealthBadge() 跑完之前界面上就是这一态」，
+           见 css/cursor.css 里那段注释）—— 两格汇报的是同一批运行时状态，
+           不能一个先测再说、另一个先把结论写死在 HTML 里。
+           真机实测（2026-10-03）：后端起来但启动链卡住时，这一格长期显示
+           绿色的「connected」+ provider/model 都是 `-`，而 /api/llm/status
+           其实连一次都没被调到 —— 一个从没被测量过的肯定结论。
+           圆点同理：默认色是中性灰，拿到探测结果才上色。 -->
+      <span class="status-item">
+        <span class="status-dot" id="status-dot"></span>
+        <span id="status-llm">检测中…</span>
+      </span>
+      <span class="status-item" id="status-provider">provider: -</span>
+      <span class="status-item" id="status-model">model: -</span>
+      <span class="cu-ctx status-item" id="status-tokens" data-state="unknown" data-tip="">
+        <span class="cu-ctx-bar"><i class="cu-ctx-fill"></i></span>
+        <span class="cu-ctx-text">上下文 —</span>
+      </span>
+      <!-- 环境健康徽章 + 逐项明细（A-014-1 接出，2026-10-02）
+           为什么放状态栏这一格：这一条本来就是「运行时环境状态」的横向汇总位 ——
+           紧邻的 #status-llm / #status-provider / #status-model / #status-uptime
+           说的都是同一批东西，而 /api/health 查的正是 Ollama 安装 / Python / 模型 /
+           论文库。放在聊天区或设置面板里都会让「环境是否可用」离开它该在的位置。
+           更硬的一条理由：它必须是**静态节点**。assembler.js:188 在装配时就调
+           showHealthBadge()，若把它塞进 components/*.html，注入完成之前界面上仍然
+           是「算好了但什么都没有」；留在 index.html 里则首屏就在。
+           结构用 <details>：没有 open 属性就是默认收起，点 summary 才展开，不需要 JS。
+           ⚠️ #health-results 必须是 summary 的**兄弟**而不是子节点 ——
+              checkHealth() 会整块替换容器的 innerHTML，放进 summary 里会把徽章自己抹掉。 -->
+      <details class="health-panel" id="health-panel">
+        <!-- 初始文案不宣称任何环境状态：showHealthBadge() 跑完之前，
+             这里显示的就是中性灰的「检查中」，不是绿色。 -->
+        <summary class="health-badge unknown" id="health-badge" title="点击展开逐项检查结果">… 环境检查中</summary>
+        <div class="health-results" id="health-results"></div>
+      </details>
+      <span class="status-spacer"></span>
+      <span class="status-item" id="status-uptime">uptime: -</span>
+      <span class="status-item" id="status-theme">theme: dark</span>
+    </footer>
+  </div>
+
+  <!-- JS 模块 (只引用真实存在的脚本,404 引用已清理) -->
+
+  <!-- 组件装配器：把 components/*.html 挂进页面。
+       必须设白名单：components/ 是 A1~A3 那一代的 UI（chat-main 的输入框 id 是
+       cm-input），而本页已经自带一套新的内联聊天 UI（#input）。
+       整套组件是上一代设计，全量挂载会把旧界面叠到新界面上（两个输入框、id 冲突）。
+       这里只挂「设置」这一族 —— 缺了它，openSettings() 会因为找不到 #settings-modal
+       而静默返回，表现就是模型 pill / ⚙ 齿轮点了完全没反应。
+
+       profile-select 是第二块：js/profile.js 早就被引用了，它的 openProfileModal /
+       loadProfiles / showCreateProfileForm 全都依赖这个组件提供的 #profile-modal /
+       #profile-list / #new-profile-form / #new-profile-name。组件不挂 = 这几个函数
+       全是死代码，活动栏右下角的 Profile 头像点了没反应。
+       挂载前已核对：它的 4 个 id 与 index.html(55 个 id)及已挂的 3 个组件都不冲突，
+       自带的 .profile-* 样式在 cursor.css 里也没有同名规则。
+
+       仍然不挂（会打架，不要动）：
+         chat-sidebar  —— 带 id="history-list"，与本页 #history-list 冲突，
+                          挂上来后 loadHistoryPanel() 会写进侧边栏那个节点，
+                          历史面板永远是空的。
+         monitor-panel / chat-main / chat-search / settings-general / settings-llm
+                      —— 上一代界面（cm-*）或与已挂的 settings 族重复。
+
+     已挂上（2026-10-02 补）：
+         onboarding    —— **产品唯一的论文导入入口**。不挂它，用户就**没有任何
+                          界面能导入自己的 PDF**：
+                            · 📎 按钮只 push 文件名，代码自己写着
+                              「内容未上传到后端」（js/chat.js:2318），
+                              而后端也确实没有上传端点；
+                            · #view-files 面板写着「导入 PDF 文献后可见」，
+                              但 files-list 是空态、后端无文档列表端点；
+                            · 唯一能填论文文件夹路径的 UI 就在这个组件里
+                              （#ob-papers-folder），它没挂 = 那个输入框不存在。
+                          挂载前已核对：它的 16 个 id 与本页及已挂的 4 个组件
+                          **零冲突**。
+                          连带修的：assembler.js 的触发条件从 localStorage
+                          「onboarded」改成「后端返回库里 0 篇论文」——
+                          原守卫因为 file:// 与 http 两个 origin 不共享
+                          localStorage 而恒为真，只挂组件不换条件的话，
+                          弹窗会对所有存量用户每次启动都弹一遍。 -->
+  <script>
+    window.RA_MOUNT_ONLY = ['onboarding', 'settings', 'settings-shortcuts', 'model-manager', 'personal-memory', 'profile-select'];
+  </script>
+  <script src="/static/js/assembler.js" defer></script>
+
+  <script src="/static/js/util.js" defer></script>
+  <script src="/static/js/error.js" defer></script>
+  <script src="/static/js/health.js" defer></script>
+  <script src="/static/js/model-manager.js" defer></script>
+  <script src="/static/js/profile.js" defer></script>
+  <script src="/static/js/settings.js" defer></script>
+  <!-- 快捷键(A-024-1): 绑在 capture 阶段,先于下面 inline <script> 的兜底处理生效。
+       settings-shortcuts 组件的面板也依赖 window.RAShortcuts,不引它那面板只会显示"模块未加载"。 -->
+  <script src="/static/js/shortcuts.js" defer></script>
+  <script src="/static/js/source-verification.js" defer></script>
+  <script src="/static/js/claim-review.js" defer></script>
+  <script src="/static/js/generation-failure.js" defer></script>
+  <script src="/static/js/generation-provenance.js" defer></script>
+  <script src="/static/js/llm-runtime.js" defer></script>
+  <script src="/static/js/chat.js" defer></script>
+  <script src="/static/js/designer-client.js" defer></script>
+  <script src="/static/js/workflow-graph.js" defer></script>
+  <script src="/static/js/workflow-client.js" defer></script>
+  <script src="/static/js/project-chat.js" defer></script>
+  <script src="/static/js/project-plans.js" defer></script>
+  <script src="/static/js/task-reviews.js" defer></script>
+  <script src="/static/js/project-papers.js" defer></script>
+  <script src="/static/js/project-artifacts.js" defer></script>
+  <script src="/static/js/research-projects.js" defer></script>
+  <script src="/static/js/proactive-client.js" defer></script>
+  <script src="/static/js/research-shell.js" defer></script>
+  <script src="/static/js/chat-search.js" defer></script>
+  <!-- 论文能力层(js/papers.js 独占)。
+       ⚠️ 放在 chat.js **之后**：boot() 里要挂 fetch 观察器接 chat.js 那条 SSE，
+          挂在 chat.js 之前也成立（chat.js 的 fetch 是运行时才调的），但顺序放后更符合依赖。
+       ⚠️ 它**不定义任何裸全局函数**，只挂 window.Papers —— 不会覆盖 chat.js 的全局别名。 -->
+  <script src="/static/js/papers.js" defer></script>
+  <!-- onboarding.js:
+       1) 装配在 components/onboarding.html 的引导模态
+       2) 在 Step 2→3 保存配置后调 /onboarding/validate-config
+          检测 base_url / provider / model 不匹配(如 ollama+11434+MiniMax-M3)
+          命中时动态注入 #ob-config-warning 覆盖层(包含 .ob-warn-modal + CSS)
+          用户可"返回修改"或"仍然继续"
+       warning 覆盖层由 onboarding.js 内部的 _obEnsureWarningOverlay/_obEnsureWarningCSS 注入,
+       不在本文件留静态节点,避免污染 components/onboarding.html -->
+  <script src="/static/js/onboarding.js" defer></script>
+  <script src="/static/js/settings-search.js" defer></script>
+  <script src="/static/js/app.js" defer></script>
+  <script>
+    // 工具
+    function escapeHtml(s) {
+      return String(s || '').replace(/[&<>"']/g, c => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[c]));
+    }
+
+    // 主题循环: dark → light → system → dark
+    function cycleTheme() {
+      const html = document.documentElement;
+      const cur = html.getAttribute('data-theme') || 'dark';
+      const next = cur === 'dark' ? 'light' : cur === 'light' ? 'system' : 'dark';
+      html.setAttribute('data-theme', next);
+      const statusTheme = document.getElementById('status-theme');
+      if (statusTheme) statusTheme.textContent = `theme: ${next}`;
+      try { localStorage.setItem('theme', next); } catch {}
+    }
+
+    // useSuggestion: 填入 suggestion chip 文本到输入框(chat.js 不提供此函数,保留在 inline)
+    // chip 上的 emoji 只是视觉装饰,不能跟着进输入框 —— 统一剥掉前导 emoji + 空白。
+    function useSuggestion(text) {
+      const i = document.getElementById('input');
+      if (!i) { showShortcutHint('输入框未就绪,无法填入建议词'); return; }
+      const clean = String(text == null ? '' : text)
+        .replace(/^[\p{Extended_Pictographic}\p{Emoji_Presentation}\uFE0F\u200D\s]+/u, '')
+        .trim();
+      // 建议词是往聊天里用的:当前不在聊天视图时先切回去,否则填了也看不见
+      if (window.Chat && Chat.currentView !== 'chat'
+          && typeof setActivity === 'function') {
+        setActivity('chat');
+      }
+      i.value = clean;
+      i.dispatchEvent(new Event('input', { bubbles: true })); // 触发自动高度 + token 计数
+      i.focus();
+    }
+
+    // 快捷键 / 按钮的统一兜底:目标函数不在时给可见提示,不允许静默无反应
+    function showShortcutHint(text) {
+      if (typeof window.showToast === 'function') {
+        window.showToast(text, { type: 'warn', duration: 3600 });
+      } else {
+        console.warn('[shortcut]', text);
+      }
+    }
+    function callOrHint(name, hintText) {
+      if (typeof window[name] === 'function') { window[name](); return true; }
+      showShortcutHint(hintText);
+      return false;
+    }
+    // shortcuts.js 已经接手的键，这里要让位。
+    // 原因：它挂在 document 的 capture 阶段、这份挂在 bubble 阶段，而
+    // stopPropagation 只截断事件路径、不截断**本节点上的其它监听器**
+    // —— 两份都会跑。不让位的话按一次 ⌘N 会新建两个会话。
+    // 条件里带上「目标函数确实存在」：万一模块在而动作函数没了，这里还能兜底。
+    function handledByShortcutModule(name) {
+      return !!window.RAShortcuts && typeof window[name] === 'function';
+    }
+
+    // ============ 键盘快捷键 ============
+    // ⌘1-6 切视图(chat/history/skills/files/workflows/proactive)
+    // ⌘N 新建对话 · ⌘/ 聚焦输入 · ⌘B 监控 · ⌘⇧D 设计模式 · Esc 取消流式
+    // 注:js/shortcuts.js 也会绑同一批键(它挂在 capture 阶段,先于这里执行),
+    //     两边动作一致;这份保留作兜底 —— 那个脚本没加载时快捷键依然有效。
+    const RA_VIEW_KEYS = {
+      '1': 'chat', '2': 'history', '3': 'skills',
+      '4': 'files', '5': 'workflows', '6': 'proactive',
+    };
+    document.addEventListener('keydown', (e) => {
+      const mod = e.metaKey || e.ctrlKey;
+
+      // Esc: 关闭 monitor 模态 或 取消正在流式的生成
+      if (e.key === 'Escape') {
+        const modal = document.getElementById('monitor-modal');
+        if (modal && modal.classList.contains('open')) {
+          if (typeof closeMonitor === 'function') closeMonitor();
+          e.preventDefault();
+          return;
+        }
+        if (window.Chat && Chat.isStreaming && typeof stopMessage === 'function') {
+          stopMessage();
+          e.preventDefault();
+          return;
+        }
+      }
+
+      if (mod && RA_VIEW_KEYS[e.key]) {
+        e.preventDefault();
+        if (typeof setActivity === 'function') setActivity(RA_VIEW_KEYS[e.key]);
+        else showShortcutHint('视图切换未就绪(setActivity 缺失)');
+        return;
+      }
+      if (mod && (e.key === 'n' || e.key === 'N')) {
+        if (handledByShortcutModule('createNewSession')) return;
+        e.preventDefault();
+        callOrHint('createNewSession', '新建会话未就绪(createNewSession 缺失)');
+        return;
+      }
+      if (mod && (e.key === '/' || e.key === 'K' || e.key === 'k')) {
+        if (handledByShortcutModule('focusInput') || window.RAShortcuts) return;
+        e.preventDefault();
+        const i = document.getElementById('input');
+        if (i) { i.focus(); }
+        else showShortcutHint('输入框未就绪,无法聚焦');
+        return;
+      }
+      if (mod && (e.key === 'b' || e.key === 'B')) {
+        if (handledByShortcutModule('openMonitor')) return;
+        e.preventDefault();
+        callOrHint('openMonitor', '监控面板未就绪(openMonitor 缺失)');
+        return;
+      }
+      if (mod && e.shiftKey && (e.key === 'd' || e.key === 'D')) {
+        e.preventDefault();
+        callOrHint('toggleDesignerMode', '设计模式未就绪(toggleDesignerMode 缺失)');
+        return;
+      }
+    });
+
+    // 注意:setActivity / sendMessage / openMonitor / refreshMonitor / 等由 chat.js 提供为全局函数
+    // 不要在此 inline 重复定义,否则会被 chat.js 的全局 wrapper 覆盖
+
+    // 启动初始化(合并主题恢复 + 输入框行为 + 健康轮询)
+    document.addEventListener('DOMContentLoaded', () => {
+      // 恢复主题
+      try {
+        const saved = localStorage.getItem('theme');
+        if (saved) document.documentElement.setAttribute('data-theme', saved);
+      } catch {}
+      const statusTheme = document.getElementById('status-theme');
+      if (statusTheme) {
+        statusTheme.textContent = `theme: ${document.documentElement.getAttribute('data-theme')}`;
+      }
+
+      // 自动 resize 输入框 + Enter 发送
+      const input = document.getElementById('input');
+      if (input) {
+        input.addEventListener('input', () => {
+          input.style.height = 'auto';
+          input.style.height = Math.min(input.scrollHeight, 240) + 'px';
+        });
+        input.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            if (typeof sendMessage === 'function') sendMessage();
+          }
+        });
+      }
+
+      // 环境健康徽章：点开时才去拉逐项明细。
+      // 为什么必须在这里补一处调用：js/health.js 的 checkHealth('health-results')
+      // 在整个生产代码里**没有任何调用方**（只有测试在调）——
+      // 也就是说光把 #health-results 节点挂上，点开徽章看到的仍是一个空盒子，
+      // 属于同一族「算了但界面上没有」的失效。这里是懒加载：徽章本身由
+      // assembler.js:188 调 showHealthBadge() 独立刷新，与这里互不依赖；
+      // 打开状态栏徽章也不代表用户想看 4 行明细，所以不预取。
+      const healthPanel = document.getElementById('health-panel');
+      if (healthPanel) {
+        healthPanel.addEventListener('toggle', () => {
+          if (!healthPanel.open) return;
+          const box = document.getElementById('health-results');
+          if (typeof checkHealth !== 'function') {
+            // health.js 没加载就说没加载，不留空盒子让人以为「0 项检查 = 一切正常」
+            if (box) box.innerHTML =
+              '<div class="health-item error"><span class="icon">✗</span>' +
+              '<span class="name">检查失败</span>' +
+              '<span class="message">js/health.js 未加载，无法执行检查</span></div>';
+            return;
+          }
+          checkHealth('health-results');
+        });
+      }
+    });
+    // ⚠️ 这里原本还有一段健康轮询（每 15 秒调一次裸的 refreshHealth），
+    //    注释写着「作为 inline 兜底」。**已删除（2026-09-30）**：
+    //    它与 js/chat.js:1874 的 setInterval(() => Chat.refreshHealth(), 15000)
+    //    完全重复，两份并存 → 每 15 秒打两次 /health + 两次 /api/llm/status。
+    //    /api/llm/status 会真跨网请求服务商的 /models，等于每分钟 8 次真实外部 API 调用
+    //    只为画状态栏，这是用户报「老是触发限流」的根因之一。
+    //    保留 chat.js 里的那一个即可（它带 Chat. 前缀，不会 ReferenceError）。
+  </script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+.pp-search{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}.pp-search input{flex:1;min-width:150px}.pp-item,.pp-result,.pp-receipt,.pp-material-selection{background:var(--bg-elevated);border:1px solid var(--border);border-radius:var(--radius);padding:12px;margin:10px 0}.pp-result{display:flex;gap:12px;align-items:center;justify-content:space-between}.pp-result span,.pp-item strong,.pp-note{overflow-wrap:anywhere}.pp-item label{display:block;margin:10px 0}.pp-item textarea{display:block;width:100%;box-sizing:border-box;background:var(--bg-input);color:var(--fg);border:1px solid var(--border-strong);border-radius:var(--radius-sm);padding:8px}.pp-note{white-space:pre-wrap}.pp-receipt{border-color:var(--warning)}
+.pp-material{margin:12px 0;overflow-wrap:anywhere}.pp-material summary{cursor:pointer;color:var(--fg-strong)}.pp-material article{padding:10px 0;border-bottom:1px solid var(--border)}.pp-item label{overflow-wrap:anywhere}
+/* 计划含原摘要、验收要求与任务，按阅读顺序排列，避免沿用活动列表的横排。 */
+#rp-plans .pro-item{display:block;min-width:0;overflow-wrap:anywhere}#rp-plans .pro-item + .pro-item{margin-top:12px}
+
+.pp-excerpt-picker{background:var(--bg-input);border:1px solid var(--border);border-radius:var(--radius);padding:12px;margin-top:12px}.pp-excerpt-text{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;background:var(--bg-elevated);padding:12px;border-radius:var(--radius-sm);max-height:360px;overflow:auto}.pp-chosen{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:8px 0;overflow-wrap:anywhere}
+
+.pp-text-window{border-top:1px solid var(--border);padding:10px 0}.pp-text-window summary{cursor:pointer;color:var(--fg-strong);overflow-wrap:anywhere}

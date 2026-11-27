@@ -1,0 +1,268 @@
+// 运行生产文献架客户端；DOM 集合按 NodeList 语义，不提供 Array.find。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import {readFileSync} from 'node:fs';
+import {Element,walk} from './helpers/workflow-dom.mjs';
+
+const source=readFileSync(process.env.PROJECT_PAPERS_SOURCE||new URL('../js/project-papers.js',import.meta.url),'utf8');
+const workbench=readFileSync(new URL('../js/research-projects.js',import.meta.url),'utf8');
+const index=readFileSync(new URL('../index.html',import.meta.url),'utf8');
+const PID='a'.repeat(32),OTHER='b'.repeat(32),PAPER='10.1101/a/b';
+const project=id=>({id,title:'课题 '+id[0],objective:'实际目标',stage:'literature',status:'active',revision:1,tasks:[]});
+const item=(pid=PID,key=PAPER)=>({project_id:pid,paper_id:key,title_at_add:'入架原题',title:'入架原题',note:'相关性备注',reading_status:'unread',state:'active',paper_state:'available',paper_reason:''});
+const shelf=(pid=PID,items=[])=>({project_id:pid,revision:1,project_status:'active',items,total_saved:items.length,library_state:'ok',library_reason:''});
+const response=(data,status=200)=>({ok:status<300,status,json:async()=>structuredClone(data)});
+const deferred=()=>{let resolve;let reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return{promise,resolve,reject};};
+const settle=async()=>{for(let i=0;i<12;i++)await new Promise(r=>setImmediate(r));};
+const nodeList=items=>({length:items.length,item:i=>items[i]??null,forEach:f=>items.forEach(f),[Symbol.iterator]:()=>items[Symbol.iterator]()});
+// 只在本进程忠实装置中绑定所有节点；不开启产品没有的集合方法。
+const rawAll=Element.prototype.querySelectorAll;
+Element.prototype.querySelectorAll=function(selector){return nodeList(rawAll.call(this,selector));};
+Element.prototype.querySelector=function(selector){return Array.from(this.querySelectorAll(selector))[0]||null;};
+
+async function harness(initial=[item()],override=()=>null,full=false) {
+  const doc=new Element('document'),container=new Element();container.id=full?'proactive-list':'rp-papers';doc.appendChild(container);
+  doc.getElementById=id=>[doc,...walk(doc)].find(x=>x.id===id)||null;
+  const data=new Map([[PID,shelf(PID,initial)],[OTHER,shelf(OTHER,[])]]);
+  const projects=new Map([[PID,project(PID)],[OTHER,project(OTHER)]]);
+  const receipts=new Map(),calls=[],changes=[],opens=[],panels=[];
+  let sequence=0;
+  const window={ProjectPlans:{remember(){},mount(){}},Papers:{openPanel:async()=>panels.push(true),openPaper:async key=>opens.push(key)},addEventListener(){}};
+  const ctx=vm.createContext({window,document:doc,console,AbortController,setTimeout,clearTimeout,Date,
+    crypto:{randomUUID:()=>String(++sequence).padStart(32,'0')},
+    fetch:async(url,options={})=>{
+      const method=options.method||'GET',body=options.body?JSON.parse(options.body):null;calls.push({url,method,body});
+      const custom=await override(url,method,body,{data,projects,receipts});if(custom)return custom;
+      if(url.includes('/papers/search?'))return response({status:'ok',project_id:url.split('/')[3],degraded:false,db_exists:true,metadata_zh_search:'available',papers:[{id:PAPER,title:'库中标题'}],total:1,match:'exact'});
+      if(url.includes('/papers')){
+        const pid=url.split('/')[3],s=data.get(pid);
+        if(url.includes('/requests/')){const saved=receipts.get(url.split('/').at(-1));return saved?response({status:'ok',receipt:{...saved,replayed:true}}):response({detail:'暂无回执'},404);}
+        if(method==='POST'){
+          if(body.revision!==s.revision)return response({detail:'项目版本已变化'},409);
+          let row=s.items.find(x=>x.paper_id===body.paper_id),changed=true;
+          if(body.action==='add'){if(row)changed=false;else s.items.push(item(pid,body.paper_id));}
+          if(body.action==='edit')Object.assign(row,{note:body.note,reading_status:body.reading_status});
+          if(body.action==='remove')row.state='removed';
+          if(body.action==='restore')row.state='active';
+          if(changed)s.revision++;
+          const receipt={request_id:body.request_id,project_id:pid,paper_id:body.paper_id,action:body.action,project_revision:s.revision,changed,replayed:false};
+          receipts.set(body.request_id,receipt);projects.get(pid).revision=s.revision;return response({status:'ok',receipt});
+        }
+        return response({status:'ok',shelf:s});
+      }
+      if(url.endsWith('?include_archived=true'))return response({status:'ok',projects:[...projects.values()]});
+      if(url.startsWith('/api/proactive'))return response({status:'ok',tasks:[]});
+      if(url.startsWith('/api/research-projects/'))return response({status:'ok',project:projects.get(url.split('/')[3])});
+      throw Error('unexpected '+url);
+    }});
+  vm.runInContext(source,ctx);
+  if(full){vm.runInContext(workbench,ctx);await window.ProjectWorkbench.refresh(container);await settle();}
+  else {await window.ProjectPapers.mount(container,project(PID),async c=>changes.push(c));await settle();}
+  const host=()=>doc.getElementById('rp-papers');
+  const all=selector=>Array.from(host().querySelectorAll(selector));
+  const action=async(a,key)=>{
+    const button=all('[data-pp-action]').find(x=>x.dataset.ppAction===a&&(!key||x.dataset.paper===key));
+    assert.ok(button,'action '+a);await button.emit('click');await settle();
+  };
+  const edit=async(note='新备注',status='reading')=>{
+    await action('edit',PAPER);all('[data-pp-note]')[0].value=note;all('[data-pp-reading]')[0].value=status;
+    await all('[data-pp-note]')[0].emit('input');await all('[data-pp-reading]')[0].emit('change');
+  };
+  const mount=async(pid)=>{window.ProjectPapers.remember();host().remove();const next=new Element();next.id='rp-papers';doc.appendChild(next);await window.ProjectPapers.mount(next,projects.get(pid),async c=>changes.push(c));await settle();};
+  const search=async q=>{host().querySelector('#pp-query').value=q;await host().querySelector('#pp-search-form').emit('submit');await settle();};
+  return {doc,window,container,host,all,action,edit,mount,search,data,projects,calls,changes,opens,panels,receipts};
+}
+
+test('实际课题工作台挂载脚本、文献入口与生产 GET，备注提交不触发项目目标保存',async()=>{
+  assert.ok(index.includes('/static/js/project-papers.js'));
+  assert.ok(index.includes('/static/css/project-papers.css'));
+  const h=await harness([],()=>null,true);
+  const select=Array.from(h.container.querySelectorAll('[data-rp-action]')).find(x=>x.dataset.pid===PID);
+  await select.emit('click');await settle();
+  assert.ok(h.host());assert.ok(h.calls.some(x=>x.url.includes(PID+'/papers')));
+  await h.search('推理');assert.equal(h.calls.some(x=>x.method==='PATCH'),false);
+  await h.action('add',PAPER);await settle();assert.equal(h.data.get(PID).items.length,1);
+  assert.ok(h.container.textContent.includes('课题文献架'));
+});
+
+test('同课题新挂载读到新版后，旧清单迟到不能覆盖新版',async()=>{
+  const slow=deferred();let delay=false;
+  const h=await harness([item()],async url=>{
+    if(url.includes(PID+'/papers?')&&delay){delay=false;await slow.promise;return response({status:'ok',shelf:shelf(PID,[{...item(),note:'旧版本备注'}])});}
+  });
+  delay=true;const old=h.action('refresh');await settle();
+  h.data.get(PID).revision=2;h.data.get(PID).items[0].note='当前新版本备注';
+  await h.mount(PID);slow.resolve();await old;
+  assert.match(h.host().textContent,/当前新版本备注/);assert.equal(h.host().textContent.includes('旧版本备注'),false);
+});
+
+test('已确认文献变更只更新目标草稿的已知版本，未保存研究目标仍保留',async()=>{
+  const h=await harness([],()=>null,true);
+  await Array.from(h.container.querySelectorAll('[data-rp-action]')).find(x=>x.dataset.pid===PID).emit('click');await settle();
+  h.doc.getElementById('rp-objective').value='尚未提交的目标草稿';
+  await h.doc.getElementById('rp-objective').emit('input');
+  await h.search('相关论文');await h.action('add',PAPER);await settle();
+  assert.equal(h.doc.getElementById('rp-objective').value,'尚未提交的目标草稿');
+  await h.doc.getElementById('rp-form').emit('submit');await settle();
+  const patch=h.calls.find(x=>x.method==='PATCH');
+  assert.equal(patch.body.revision,2);assert.equal(patch.body.objective,'尚未提交的目标草稿');
+});
+
+test('查询尚无回执仍保留原请求，重试不因输入变动更换正文',async()=>{
+  let first=true;
+  const h=await harness([item()],(url,method)=>{
+    if(method==='POST'&&first){first=false;throw Error('响应未知');}
+  });
+  await h.edit('固定正文');await h.action('save',PAPER);await h.action('receipt');
+  assert.match(h.host().textContent,/暂无回执/);
+  assert.equal(h.all('[data-pp-note]')[0].disabled,true);
+  h.all('[data-pp-note]')[0].value='后来的输入';await h.action('retry');
+  const posts=h.calls.filter(x=>x.method==='POST');assert.deepEqual(posts[0].body,posts[1].body);
+  assert.equal(h.data.get(PID).items[0].note,'固定正文');
+});
+
+test('先前课题详情迟到不开放新课题操作或写入先前备注',async()=>{
+  const slow=deferred();let delay=false;
+  const h=await harness([item()],async url=>{
+    if(url.includes(PID+'/papers?')&&delay){delay=false;await slow.promise;return response({status:'ok',shelf:shelf(PID,[{...item(),note:'旧请求才有的备注'}])});}
+  });
+  delay=true;const old=h.action('refresh');await settle();await h.mount(OTHER);
+  slow.resolve();await old;
+  assert.equal(h.host().textContent.includes('旧请求才有的备注'),false);
+  assert.equal(h.host().textContent.includes('保存备注与状态'),false);
+  assert.equal(h.calls.some(x=>x.method==='POST'),false);
+});
+
+test('实际本机库检索保留斜杠 ID，入架、手动状态、打开与软移出恢复沿原 ID',async()=>{
+  const h=await harness([]);await h.search('固定预算');
+  assert.ok(h.calls.some(x=>x.url==='/api/research-projects/'+PID+'/papers/search?q='+encodeURIComponent('固定预算')+'&offset=0'));
+  await h.action('add',PAPER);assert.equal(h.data.get(PID).items.length,1);
+  await h.edit('仅读摘要，继续核对正文','read');await h.action('save',PAPER);
+  const post=h.calls.filter(x=>x.method==='POST').at(-1);
+  assert.equal(post.body.paper_id,PAPER);assert.equal(post.body.note,'仅读摘要，继续核对正文');assert.equal(post.body.reading_status,'read');
+  assert.match(h.host().textContent,/已阅读（手动标记）/);
+  await h.action('open',PAPER);assert.deepEqual(h.opens,[PAPER]);assert.equal(h.panels.length,1);
+  await h.action('remove',PAPER);assert.equal(h.all('[data-pp-action]').some(x=>x.dataset.ppAction==='open'),false);
+  // 检索结果仍知道移出身份，恢复保留原备注，不发送新增请求覆盖。
+  await h.search('固定预算');await h.action('restore',PAPER);
+  assert.equal(h.data.get(PID).items[0].note,'仅读摘要，继续核对正文');
+  assert.ok(h.calls.some(x=>x.body?.action==='restore'));
+});
+
+test('原响应丢失锁住原正文，回执确认清除未知状态；重复尝试同一请求',async()=>{
+  let fail=true;
+  const h=await harness([item()],(url,method,body,{data,receipts})=>{
+    if(method==='POST'&&fail){fail=false;const s=data.get(PID);s.revision++;Object.assign(s.items[0],{note:body.note,reading_status:body.reading_status});
+      receipts.set(body.request_id,{request_id:body.request_id,project_id:PID,paper_id:PAPER,action:body.action,project_revision:s.revision,changed:true,replayed:false});
+      throw Error('响应丢失');}
+  });
+  await h.edit('原请求正文');await h.action('save',PAPER);
+  assert.match(h.host().textContent,/尚未确认/);
+  assert.equal(h.all('[data-pp-note]')[0].disabled,true);
+  h.all('[data-pp-note]')[0].value='篡改未知正文';
+  await h.action('receipt');assert.equal(h.all('[data-pp-note]').length,0);
+  assert.equal(h.data.get(PID).items[0].note,'原请求正文');
+  assert.equal(h.calls.filter(x=>x.method==='POST').length,1);
+  assert.ok(h.calls.some(x=>x.url.includes('/requests/')));
+});
+
+test('未知未写入时重试正文与请求号相同，重开同课题在途结束后按钮恢复',async()=>{
+  const slow=deferred();let fail=true,delay=false;
+  const h=await harness([item()],async(url,method)=>{
+    if(method==='POST'&&fail){fail=false;throw Error('未收到响应');}
+    if(method==='POST'&&delay){delay=false;await slow.promise;}
+  });
+  await h.edit('固定原正文');await h.action('save',PAPER);delay=true;
+  const retry=h.action('retry');await settle();await h.mount(PID);slow.resolve();await retry;
+  const posts=h.calls.filter(x=>x.method==='POST');assert.equal(posts.length,2);assert.deepEqual(posts[0].body,posts[1].body);
+  assert.equal(h.all('[data-pp-action]').find(x=>x.dataset.ppAction==='edit').disabled,false);
+  assert.equal(h.data.get(PID).items[0].note,'固定原正文');
+  assert.match(h.host().textContent,/固定原正文/);
+});
+
+test('旧版本拒绝保留草稿，重读后仍用旧编辑版本，取消才载入最新备注',async()=>{
+  const h=await harness([item()]);await h.edit('尚未提交的研究备注');
+  h.data.get(PID).revision=2;h.data.get(PID).items[0].note='另一窗口的新备注';
+  await h.action('save',PAPER);assert.match(h.host().textContent,/保存未确认/);assert.equal(h.host().textContent.includes('文献已保存'),false);
+  assert.equal(h.all('[data-pp-note]')[0].value,'尚未提交的研究备注');
+  await h.action('refresh');await h.action('save',PAPER);
+  const posts=h.calls.filter(x=>x.method==='POST');assert.equal(posts.at(-1).body.revision,1);
+  await h.action('cancel',PAPER);assert.match(h.host().textContent,/另一窗口的新备注/);
+});
+
+test('迟到课题清单或检索不替换新课题，原草稿在切换后保留',async()=>{
+  const slow=deferred();let delay=false;
+  const h=await harness([item()],async(url)=>{
+    if(url.includes('/papers/search?')&&delay){delay=false;await slow.promise;return response({status:'ok',project_id:PID,papers:[{id:'old-result',title:'旧课题检索'}],total:1});}
+  });
+  await h.edit('原课题草稿');delay=true;const searching=h.search('A 范围');await settle();await h.mount(OTHER);
+  slow.resolve();await searching;assert.equal(h.host().textContent.includes('旧课题检索'),false);assert.equal(h.host().textContent.includes('原课题草稿'),false);
+  await h.mount(PID);assert.equal(h.all('[data-pp-note]')[0].value,'原课题草稿');
+  assert.equal(h.calls.some(x=>x.method==='POST'),false);
+});
+
+test('另一课题或错论文回执不宣布成功、不清空原草稿',async()=>{
+  const h=await harness([item()],(url,method,body)=>method==='POST'?response({status:'ok',receipt:{request_id:body.request_id,project_id:OTHER,paper_id:PAPER,action:'edit',project_revision:2,changed:true,replayed:false}}):null);
+  await h.edit('当前课题原稿');await h.action('save',PAPER);
+  assert.match(h.host().textContent,/回执与原课题或请求不一致/);
+  assert.equal(h.all('[data-pp-note]')[0].value,'当前课题原稿');assert.equal(h.changes.length,0);
+  assert.ok(h.all('[data-pp-action]').find(x=>x.dataset.ppAction==='retry'));
+});
+
+test('实际缺失、标题变化与不可用分别展示，归档禁写且原记录仍可查看',async()=>{
+  const rows=[{...item(),paper_state:'missing',title:null,note:'保留的缺失引用'},{...item(PID,'changed'),paper_state:'changed',title:'当前变更题目'}, {...item(PID,'unavailable'),paper_state:'unavailable',title:null}];
+  const h=await harness(rows);assert.match(h.host().textContent,/原论文已不存在/);assert.match(h.host().textContent,/标题已变化/);assert.match(h.host().textContent,/原论文库不可读/);
+  assert.equal(h.all('[data-pp-action]').filter(x=>x.dataset.ppAction==='open').length,1);
+  h.data.get(PID).project_status='archived';await h.action('refresh');
+  assert.equal(h.all('[data-pp-action]').find(x=>x.dataset.ppAction==='edit').disabled,true);
+  assert.match(h.host().textContent,/保留的缺失引用/);
+});
+
+test('首次列表或检索降级不是空文献，损坏列表禁写，用户文字安全展示',async()=>{
+  let fail=true,degrade=false;
+  const h=await harness([],url=>{
+    if(url.includes('/papers?')&&!url.includes('/papers/search?')&&fail)return response({detail:'库不可读'},503);
+    if(url.includes('/papers/search?')&&degrade)return response({status:'ok',project_id:PID,degraded:true,degraded_reason:'原库不可用',papers:[],total:0});
+  });
+  assert.match(h.host().textContent,/尚未确认/);assert.equal(h.host().textContent.includes('当前范围尚无文献'),false);
+  fail=false;h.data.get(PID).items=[{...item(),note:'<script>run()</script>',title:'<img onerror=bad()>',title_at_add:'<img onerror=bad()>'}];
+  await h.action('refresh');assert.equal(walk(h.doc).some(x=>['script','img'].includes(x.tag)),false);
+  degrade=true;await h.search('test');assert.match(h.host().textContent,/检索失败：原库不可用/);assert.equal(h.host().textContent.includes('本次标题/摘要没有命中'),false);
+  h.data.get(PID).project_id=OTHER;await h.action('refresh');assert.match(h.host().textContent,/身份不一致/);
+  assert.equal(h.all('[data-pp-action]').find(x=>x.dataset.ppAction==='edit').disabled,true);
+});
+
+test('已确认写入后的读取错误仍说明已保存，不要求用新正文重试保存',async()=>{
+  const h=await harness([item()]);await h.edit('实际已保存');
+  const container=h.host();container.remove();const next=new Element();next.id='rp-papers';h.doc.appendChild(next);
+  await h.window.ProjectPapers.mount(next,project(PID),async()=>{throw Error('刷新失败');});await settle();
+  await h.action('save',PAPER);assert.match(h.host().textContent,/文献已保存；后续读取失败/);
+  assert.equal(h.all('[data-pp-action]').some(x=>x.dataset.ppAction==='retry'),false);
+});
+
+test('标题摘要检索分页沿当前课题，中文元数据降级清楚展示',async()=>{
+  const h=await harness([],url=>{
+    if(url.includes('/papers/search?')){
+      const offset=Number(new URL(url,'http://local').searchParams.get('offset'));
+      return response({status:'ok',project_id:PID,metadata_zh_search:'unavailable',total:23,
+        papers:[{id:'page/'+offset,title:'原标题 '+offset}]});
+    }
+  });
+  await h.search('片段');
+  assert.match(h.host().textContent,/标题\/摘要原文片段匹配：23 条/);
+  assert.match(h.host().textContent,/中文元数据检索不可用/);
+  await h.action('next');
+  assert.ok(h.calls.some(x=>x.url.endsWith('/papers/search?q='+encodeURIComponent('片段')+'&offset=20')));
+  assert.match(h.host().textContent,/原标题 20/);
+  await h.action('previous');assert.match(h.host().textContent,/原标题 0/);
+});
+
+test('检索响应属于另一课题时不显示或提供入架按钮',async()=>{
+  const h=await harness([],url=>url.includes('/papers/search?')?response({status:'ok',project_id:OTHER,
+    metadata_zh_search:'available',papers:[{id:PAPER,title:'错课题检索'}],total:1}):null);
+  await h.search('片段');
+  assert.match(h.host().textContent,/检索失败：论文检索结果无法判读/);
+  assert.equal(h.host().textContent.includes('错课题检索'),false);
+  assert.equal(h.all('[data-pp-action]').some(x=>x.dataset.ppAction==='add'),false);
+});

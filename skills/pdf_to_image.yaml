@@ -1,0 +1,69 @@
+name: pdf_to_image
+version: "1.0.0"
+description: |
+  ⚠ **当前实现只产出「空白占位图」** —— 它按页数与 DPI 建出图片文件，
+  但**没有真正渲染 PDF 的画面**（渲染器要 pixmap / poppler，见账本 D45）。
+  ⇒ 返回里的 status.state = "degraded"，**别把那些图当成 PDF 的内容**。
+
+  Use when:
+    - User needs a page-count / page-range skeleton of a PDF
+    - User needs to create image placeholders with the right page count
+  Do NOT use for:
+    - Extracting PDF metadata (use pdf_metadata)
+    - Extracting text from PDF (use pdf_parser)
+    - **Reading what a page actually looks like**（那要真渲染器）
+
+input_schema:
+  type: object
+  properties:
+    pdf_path:
+      type: string
+      description: "Path to the PDF file"
+    output_dir:
+      type: string
+      default: "."
+      description: "Output directory for images"
+    dpi:
+      type: integer
+      default: 150
+      description: "Resolution in DPI"
+    start_page:
+      type: integer
+      description: "Start page number (1-indexed)"
+    end_page:
+      type: integer
+      description: "End page number (inclusive)"
+    format:
+      type: string
+      enum: [png, jpg, jpeg, webp]
+      default: png
+      description: "Output image format"
+
+output_schema:
+  type: object
+  properties:
+    pdf_path: { type: string }
+    output_dir: { type: string }
+    total_pages: { type: integer }
+    converted_pages: { type: integer }
+    page_range: { type: array, items: { type: integer } }
+    dpi: { type: integer }
+    format: { type: string }
+    output_paths: { type: array, items: { type: string } }
+    status:
+      type: object
+      description: "这一腿的状态与原因（ok / degraded / error）—— 降级与失败都必须说清"
+      properties:
+        state: { type: string }
+        reason: { type: string }
+
+failure_handling:
+  retry_count: 0
+  fallback: "缺 pypdf / Pillow 时**如实失败**（不编造 output_paths）⇒ status.state = error"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 500-5000
+  network: "0"
+
+dependencies: ["pypdf（已声明，见 requirements-app.txt）, Pillow（已声明）"]

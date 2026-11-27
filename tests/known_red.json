@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "note": "已知红登记表 —— 全仓 Python 侧「既有的红」的**唯一名单**。每条写清：为什么红、账本哪一条、属于哪一类、有什么前提。钩子在根 conftest.py::pytest_collection_modifyitems：命中的条目挂 xfail(strict=True) ⇒ 还红着就不挡 CI，变绿了（债还了）就 XPASS 判红。表里没有的红照常红。守卫在 tests/repo_hygiene/test_known_red_registry.py。⚖ 债还了**必须删行**（XPASS(strict) 会当场判红）⇒ ⇒ 这张表只会单调变短。⚖ 2026-10-23：还掉 8 条（6 条判据钉的是**巧合/过期口径**，改成钉**机制**后转绿；2 条是诊断被实测推翻）⇒ 28 → 20 条。 ⚖ 2026-10-22（第三十三轮）：又还掉 **9 条** —— `skills/` 下 3 个**不是技能**的模块（`ccf_data` / `ccf_venues` / `report_materials`）已挪到 `core/` ⇒ 那 9 条参数化用例**根本不会被收集到** ⇒ 登记失去意义（守卫 D5 当场判红）⇒ ⇒ 20 → 11 条。 ⚖ 2026-10-22（第三十三轮）：又还掉 **1 条** —— `benchmark_runner` 那条登记**过期**了（技能早就**故意**改成「配置读不出来也**返回**可读错误，不抛穿」）⇒ ⇒ 删登记、改判据（钉机制），**不改产品** ⇒ ⇒ 11 → 10 条。 ⚖ 2026-10-23（第三十四轮）：**新增 6 条** —— 产物指纹的**口径**判据（`tests/e1/test_artifact_fingerprint_scope.py`）在旧口径下是红的（指纹收了 839 个**不进产物**的文件）⇒ ⇒ 登记在册（债 **D44**），等口径收窄后转绿、删行 ⇒ ⇒ 10 → 16 条。 ⚖ 同日：口径收窄后这 6 条**转绿** ⇒ ⇒ 删行 ⇒ ⇒ 16 → 10 条。 ⚖ 同日：重建 .app 之后，产物新鲜度那 **4 条**也转绿（`test_源码指纹与产物一致` + 3 条前端逐字节）⇒ ⇒ 删行 ⇒ ⇒ 10 → 6 条。 ⚖ 同日：新增 **2 条** —— 「登记表的债号引用必须与账本对得上」（`tests/repo_hygiene/test_known_red_debt_refs.py`）⇒ ⇒ 账本缺「已知红登记表：N 条」声明行 ⇒ ⇒ 登记在册（债 **D42**）⇒ ⇒ 6 → 8 条。 ⚖ 同日：账本补上声明行 + **归位 5 条挂错债号的登记**（4 条产物 → **D44** · 1 条真库指纹 → **D40**）⇒ ⇒ D42 标已还 ⇒ ⇒ 8 → 6 条。 ⚖ 2026-10-23（第三十五轮）：**新增 2 条** —— 「债的状态必须机器可判定」（`tests/repo_hygiene/test_ledger_debt_status.py`）在旧账本上是红的（债表**没有状态列** ⇒ 52 条债一条状态都没有）⇒ ⇒ 登记在册（债 **D53**）⇒ ⇒ 6 → 8 条。 ⚖ 同日：状态列落地（三张债表各加一列 · 53 条状态填齐 · D52 从**孤儿行**归位）+ 守卫转绿 ⇒ ⇒ 删行 ⇒ ⇒ 8 → 6 条。 ⚖ 2026-10-23（第三十六轮）：**新增 5 条** —— 「桥接有没有收益」的**配方必须在仓里**（`tests/e1/test_bridge_probe_recipe.py`）在配方入库前是红的（5 条判断全红）⇒ ⇒ 登记在册（债 **D54**）⇒ ⇒ 6 → 11 条。 ⚖ 同日：配方入库 + 守卫转绿 ⇒ ⇒ 删行 ⇒ ⇒ 11 → 6 条。 ⚖ 同日：配方入库（`scripts/probe_bridge_term.py`）+ 守卫转绿 ⇒ ⇒ 删行 ⇒ ⇒ 11 → 6 条。 ⚖ 2026-10-23（第三十七轮）：**新增 8 条** —— 「回归报告必须说真话」（`tests/repo_hygiene/test_test_entry_report.py`）在报告工具入库前是红的（8 条判断全红）⇒ ⇒ 登记在册（债 **D32**，即 D32 处方③「让收集期错误也进报告」与 D25 ④「红的数本身要有守卫」**同一处**）⇒ ⇒ 6 → 14 条。 ⚖ 同日：工具入库 + 守卫转绿 ⇒ ⇒ 删行 ⇒ ⇒ 14 → 6 条。 ⚖ 2026-10-23（第三十八轮）：**新增 5 条** —— 「报告必须说得出缺哪个包」（`tests/repo_hygiene/test_test_entry_report.py`）在报告工具还没做「缺哪个包 ⇒ 产品还是环境」的分类与归因分组前是红的（5 条判断全红）⇒ ⇒ 登记在册（债 **D25**，即 D25 处方③「缺依赖的用例不许红得莫名其妙 ⇒ 报告里要能一眼看出『缺哪个包』」）⇒ ⇒ 6 → 11 条。 ⚖ 同日：工具实现分类与归因 + 守卫转绿（5 条 XPASS(strict) 已当场判红）⇒ ⇒ 删行 ⇒ ⇒ 11 → 6 条。 ⚖ 2026-10-23（第三十九轮）：**新增 1 条** —— 「回归清单必须真的是全仓的」（`tests/repo_hygiene/test_regression_covers_whole_repo.py`）在生成器还只扫 `tests/` + 4 个硬编码包根时是红的（实测漏掉 **5 个目录 / 266 条判据**，与在册的 16,606 条**零重叠**）⇒ ⇒ 登记在册（债 **D60**）⇒ ⇒ 6 → 7 条。 ⚖ 同日：生成器改成扫全仓 + 新守卫转绿 ⇒ ⇒ 删行 ⇒ ⇒ 7 → 6 条。 ⚖ 2026-10-23：新增 **7 条** —— 「视觉层观察通道」的判据（`tests/e1/test_ui_visual_channel.py` · 7 条）在探针入仓前**全是红的**⇒ ⇒ 登记在册（债 **D20** · 它的「浏览器级那一格」本来就写着「⛔ 视觉层仍然验不到」）⇒ ⇒ **6 → 13 条**。 ⚖ 2026-10-23：上面那 **7 条已删** —— 探针与「浏览器在哪」的规则入仓后（`scripts/probe_ui_visual.py` · `scripts/browser_env.py`）⇒ ⇒ 判据全绿 ⇒ ⇒ **XPASS(strict) 判红** ⇒ ⇒ 逼着删登记行⇒ ⇒ **13 → 6 条**（债 **D20** 的「浏览器级那一格」见 §6.35）。 ⚖ 2026-10-23：新增 **5 条** —— 治 **D69** 的两条判据（`tests/app/backend/test_embed_probe_singleflight.py` · `tests/app/backend/test_papers_stats_timeout_wiring.py`）在实现落地前**是红的** ⇒ ⇒ 登记在册 ⇒ ⇒ **6 → 11 条**。 ⚖ 2026-10-23：上面那 **5 条已删** —— 实现落地后判据全绿⇒ ⇒ **XPASS(strict) 判红** ⇒ ⇒ 逼着删登记行 ⇒ ⇒ **11 → 6 条**（治 **D69** 的两条判据见 `tests/app/backend/`）。",
+  "kinds": {
+    "product-defect": "产品有缺陷，判据是对的（尺子对，产品说假话或功能被弄丢）",
+    "needs-decision": "口径或归属要人拍板，改代码解决不了",
+    "env-dependent": "依赖某个前提（真库 / 入库产物）；前提不满足时判据自己 skip"
+  },
+  "entries": {
+    "tests/app/test_paper_fulltext_cleaning.py::TestStarPairing::test_真文件里不许剩任何裸星号": {
+      "reason": "真库正文里还有 1 个裸星号会参与斜体配对（抽取器没处理干净）⇒ 界面会把成对的 * 当成斜体渲染",
+      "debt": "D40",
+      "kind": "product-defect",
+      "requires": "real_library",
+      "since": "2026-10-23"
+    },
+    "tests/app/test_paper_fulltext_cleaning.py::TestLiteralStars::test_真文件里不许剩任何裸星号": {
+      "reason": "同上（另一条判据，同样的残留）",
+      "debt": "D40",
+      "kind": "product-defect",
+      "requires": "real_library",
+      "since": "2026-10-23"
+    },
+    "tests/app/test_paper_fulltext_cleaning.py::TestOtherShapesUntouched::test_缩进代码块不被并进正文": {
+      "reason": "缩进代码块被并进正文了（期望原样保留缩进）⇒ 界面会把代码当段落读",
+      "debt": "D40",
+      "kind": "product-defect",
+      "requires": null,
+      "since": "2026-10-23"
+    },
+    "tests/app/test_paper_fulltext_cleaning.py::TestOtherShapesUntouched::test_抓取残骸原样返回": {
+      "reason": "抓取残骸（Title/URL Source/Warning 那一坨）被当正文返回了，期望是空",
+      "debt": "D40",
+      "kind": "product-defect",
+      "requires": null,
+      "since": "2026-10-23"
+    },
+    "tests/e1/test_chat_citation_loop_e2e.py::test_真库指纹与基线一致": {
+      "reason": "真库在维护（重建索引等）之后 md5 指纹变了 ⇒ 与常量 a26e1193… 不符。⚖ 真因是**真库基线漂移**（D40 那一族），原先挂在 D42 名下是**挂错债号**。⛔ 本轮**不许**更新那个常量 —— 判据自带规矩「基线只在数据工作停手时更新」，而数据工作未停（打标方案待拍板）⇒ 现在更新「几分钟后又过期」，⛔ **那比不更新更坏，因为它会让红变绿**",
+      "debt": "D40",
+      "kind": "env-dependent",
+      "requires": "real_library",
+      "since": "2026-10-23"
+    },
+    "tests/e1/test_paper_scope_qa.py::test_作用域内应给满top_k段_否则少了一段": {
+      "reason": "作用域内 top_k=4 只给 3 段 —— ⚠ **不是去重**（作用域早就不按论文去重，app/backend/chat.py:2197-2198）。真因：结构选段配额 opening_budget=min(3,…) （indexer/overview_evidence.py:95）用完，第 4 个位子靠检索腿补，而本机嵌入后端不可达 ⇒ 检索腿 0 命中。⚖ **实测有嵌入后端时本条是绿的**（monkeypatch _embed_query ⇒ 4 段）⇒ ⇒ 环境依赖，不是产品缺陷",
+      "debt": "D47",
+      "kind": "env-dependent",
+      "requires": "real_library",
+      "since": "2026-10-23"
+    }
+  }
+}

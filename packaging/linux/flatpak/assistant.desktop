@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Assistant
+Comment=Local AI assistant for researchers
+Exec=assistant
+Icon=org.assistant.Assistant
+Terminal=false
+Type=Application
+Categories=Utility;Science;Education;
+Keywords=AI;assistant;research;papers;citations;
+StartupNotify=true
+StartupWMClass=assistant

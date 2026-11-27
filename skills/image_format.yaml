@@ -1,0 +1,57 @@
+name: image_format
+version: "1.0.0"
+description: |
+  Convert image from one format to another (JPEG, PNG, WebP, BMP, GIF, TIFF).
+  Handles transparency conversion for JPEG output.
+
+  Use when:
+    - User wants to convert PNG to JPEG or vice versa
+    - User needs to optimize image file size
+    - User needs WebP format for web
+  Do NOT use for:
+    - Resizing images (use image_resize)
+    - Generating thumbnails (use video_thumbnail)
+
+input_schema:
+  type: object
+  properties:
+    input_path:
+      type: string
+      description: "Path to the input image file"
+    output_format:
+      type: string
+      enum: [jpg, jpeg, png, webp, bmp, gif, tiff, ppm]
+      description: "Target format"
+    output_path:
+      type: string
+      description: "Output path (auto-generated if not specified)"
+    quality:
+      type: integer
+      default: 95
+      minimum: 1
+      maximum: 100
+      description: "Quality for lossy formats (JPEG, WebP)"
+    optimize:
+      type: boolean
+      default: true
+      description: "Enable optimization"
+
+output_schema:
+  type: object
+  properties:
+    output_path: { type: string }
+    original_path: { type: string }
+    output_format: { type: string }
+    original_mode: { type: string }
+    new_mode: { type: string }
+
+failure_handling:
+  retry_count: 0
+  fallback: "Mock mode when PIL unavailable"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 100-500
+  network: "0"
+
+dependencies: ["PIL (optional, mock if unavailable)"]

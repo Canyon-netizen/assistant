@@ -1,0 +1,88 @@
+# Snap package definition for Assistant
+# https://snapcraft.io/docs
+
+name: assistant
+version: '0.1.0'
+summary: Local AI assistant for researchers
+description: |
+  A privacy-first, local AI assistant desktop application for researchers.
+  Features include paper search, citation management, PDF parsing, and
+  integration with local LLM models.
+
+base: core22
+grade: stable
+confinement: strict
+
+architectures:
+  - amd64
+  - arm64
+
+parts:
+  assistant:
+    plugin: python
+    python-version: python3
+    source: .
+    stage-packages:
+      - python3-tk
+      - libx11-6
+      - libxcb1
+      - libxcb-xkb1
+      - libxkbcommon-x11-0
+      - libegl1
+      - libopengl0
+      - libgl1
+      - libdbus-1-3
+      - libnotify4
+      - libsecret-1-0
+    build-packages:
+      - python3-dev
+      - python3-pip
+      - python3-venv
+      - libx11-dev
+      - libxcb1-dev
+      - libxkbcommon-dev
+      - libegl1-dev
+      - libopengl-dev
+      - libdbus-1-dev
+      - libnotify-dev
+      - libsecret-1-dev
+    python-packages:
+      - pyyaml
+      - requests
+      - httpx
+      - pillow
+      - pywebview
+      - numpy
+    after:
+      - desktop-gtk3
+
+  desktop-gtk3:
+    source: https://github.com/ubuntu/snapcraft-desktop-helpers.git
+    source-type: git
+    plugin: make
+    make-parameters:
+      - DESKTOP gtk3
+
+apps:
+  assistant:
+    command: snap/launcher.sh
+    plugs:
+      - network
+      - network-bind
+      - home
+      - desktop
+      - wayland
+      - x11
+      - opengl
+      - pulseaudio
+      - removable-media
+      - documents
+    environment:
+      PYTHONPATH: $SNAP/lib/python3.10/site-packages
+      QT_QPA_PLATFORM: xcb;wayland
+      QT_PLUGIN_PATH: $SNAP/usr/lib/qt6/plugins:$SNAP/usr/lib/python3.10/dist-packages/PyQt6/Qt6/plugins
+      XDG_DATA_DIRS: $SNAP/usr/share:$XDG_DATA_DIRS
+      XDG_CONFIG_DIRS: $SNAP/etc/xdg:$XDG_CONFIG_DIRS
+      GDK_BACKEND: x11,wayland
+    aliases:
+      - assistant

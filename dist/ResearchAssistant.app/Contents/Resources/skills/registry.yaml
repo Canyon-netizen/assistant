@@ -1,0 +1,542 @@
+version: "1"
+description: "Research assistant skills registry — MVP + P1 + B2-B8"
+
+skills:
+  # === A. 科研核心 (MVP) ===
+  - name: arxiv_search
+    file: arxiv_search.yaml
+    enabled: true
+    category: research
+    tags: [search, paper, arxiv]
+
+  - name: pdf_parser
+    file: pdf_parser.yaml
+    enabled: true
+    category: research
+    tags: [document, pdf, parser]
+
+  - name: python_sandbox
+    file: python_sandbox.yaml
+    enabled: true
+    category: code
+    tags: [code, python, sandbox]
+
+  - name: latex_compile
+    file: latex_compile.yaml
+    enabled: true
+    category: research
+    tags: [document, latex, compile]
+
+  # === P1: 引用核查/复现/实验对比 ===
+  - name: semantic_scholar
+    file: semantic_scholar.yaml
+    enabled: true
+    category: research
+    tags: [search, paper, citation, metadata]
+
+  - name: paper_summarizer
+    file: paper_summarizer.yaml
+    enabled: true
+    category: research
+    tags: [paper, summary, parser]
+
+  - name: citation_check
+    file: citation_check.yaml
+    enabled: true
+    category: research
+    tags: [paper, citation, factcheck]
+
+  - name: hf_hub_search
+    file: hf_hub_search.yaml
+    enabled: true
+    category: research
+    tags: [model, dataset, hub, search]
+
+  - name: bibtex_manager
+    file: bibtex_manager.yaml
+    enabled: true
+    category: research
+    tags: [bibtex, reference, dedup, merge]
+
+  - name: experiment_compare
+    file: experiment_compare.yaml
+    enabled: true
+    category: research
+    tags: [paper, experiment, compare, table]
+
+  - name: experiment_viz
+    file: experiment_viz.yaml
+    enabled: true
+    category: research
+    tags: [experiment, plot, chart, visualization]
+
+  - name: benchmark_runner
+    file: benchmark_runner.yaml
+    enabled: true
+    category: research
+    tags: [benchmark, evaluation, experiment]
+
+  - name: hf_dataset_loader
+    file: hf_dataset_loader.yaml
+    enabled: true
+    category: research
+    tags: [dataset, huggingface, data]
+
+  - name: paper_review
+    file: paper_review.yaml
+    enabled: true
+    category: research
+    tags: [paper, review, evaluation]
+
+  - name: latex_templates
+    file: latex_templates.yaml
+    enabled: true
+    category: research
+    tags: [latex, template, paper]
+
+  - name: arxiv_daily
+    file: arxiv_daily.yaml
+    enabled: true
+    category: research
+    tags: [arxiv, subscription, daily, digest]
+
+  - name: github_search
+    file: github_search.yaml
+    enabled: true
+    category: research
+    tags: [github, search, code, repository]
+
+  - name: code_reproduce
+    file: code_reproduce.yaml
+    enabled: true
+    category: research
+    tags: [github, clone, reproduce, environment]
+
+  - name: report_generator
+    file: report_generator.yaml
+    enabled: true
+    category: research
+    tags: [report, markdown, experiment, render]
+
+  - name: semantic
+    file: semantic.yaml
+    enabled: true
+    category: research
+    tags: [routing, semantic, tfidf, similarity]
+
+  - name: citation_network
+    file: citation_network.yaml
+    enabled: true
+    category: research
+    tags: [citation, network, graph, visualization]
+
+  # === B5: 网络 skills ===
+  - name: web_search
+    file: web_search.yaml
+    enabled: true
+    category: network
+    tags: [web, search, duckduckgo, bing, google]
+
+  - name: web_scrape
+    file: web_scrape.yaml
+    enabled: true
+    category: network
+    tags: [web, scrape, html, playwright, fetch]
+
+  - name: rss_monitor
+    file: rss_monitor.yaml
+    enabled: true
+    category: network
+    tags: [rss, atom, feed, monitor, subscribe]
+
+  - name: twitter_monitor
+    file: twitter_monitor.yaml
+    enabled: true
+    category: network
+    tags: [twitter, x, monitor, social, tweet]
+    risky: true
+
+  - name: reddit_monitor
+    file: reddit_monitor.yaml
+    enabled: true
+    category: network
+    tags: [reddit, monitor, subreddit, social]
+
+  - name: hn_monitor
+    file: hn_monitor.yaml
+    enabled: true
+    category: network
+    tags: [hackernews, hn, monitor, tech]
+
+  # === B6: 多媒体 skills ===
+  - name: audio_extract
+    file: audio_extract.yaml
+    enabled: true
+    category: media
+    tags: [audio, extract, ffmpeg, video]
+
+  - name: audio_transcribe
+    file: audio_transcribe.yaml
+    enabled: true
+    category: media
+    tags: [audio, transcribe, whisper, speech]
+
+  - name: video_metadata
+    file: video_metadata.yaml
+    enabled: true
+    category: media
+    tags: [video, metadata, ffprobe]
+
+  - name: video_thumbnail
+    file: video_thumbnail.yaml
+    enabled: true
+    category: media
+    tags: [video, thumbnail, ffmpeg]
+
+  - name: pdf_to_image
+    file: pdf_to_image.yaml
+    enabled: true
+    category: media
+    tags: [pdf, image, convert, render]
+
+  - name: pdf_metadata
+    file: pdf_metadata.yaml
+    enabled: true
+    category: media
+    tags: [pdf, metadata, extract]
+
+  - name: image_format
+    file: image_format.yaml
+    enabled: true
+    category: media
+    tags: [image, format, convert, pillow]
+
+  - name: image_resize
+    file: image_resize.yaml
+    enabled: true
+    category: media
+    tags: [image, resize, thumbnail, pillow]
+
+  - name: html_to_markdown
+    file: html_to_markdown.yaml
+    enabled: true
+    category: media
+    tags: [html, markdown, convert]
+
+  - name: markdown_render
+    file: markdown_render.yaml
+    enabled: true
+    category: media
+    tags: [markdown, render, html]
+
+  - name: latex_render
+    file: latex_render.yaml
+    enabled: true
+    category: media
+    tags: [latex, render, image, math]
+
+  - name: polish
+    file: polish.yaml
+    enabled: true
+    category: media
+    tags: [polish, text, enhance]
+
+  - name: tone_adjust
+    file: tone_adjust.yaml
+    enabled: true
+    category: media
+    tags: [tone, text, style, adjust]
+
+  - name: translate
+    file: translate.yaml
+    enabled: true
+    category: media
+    tags: [translate, language, translation]
+
+  - name: translation_glossary
+    file: translation_glossary.yaml
+    enabled: true
+    category: media
+    tags: [translation, glossary, term]
+
+  # === B7: 数学 skills ===
+  - name: matrix_calc
+    file: matrix_calc.yaml
+    enabled: true
+    category: math
+    tags: [matrix, math, numpy, linear_algebra]
+
+  - name: numeric_integrate
+    file: numeric_integrate.yaml
+    enabled: true
+    category: math
+    tags: [numeric, integrate, calculus, scipy]
+
+  - name: ode_solve
+    file: ode_solve.yaml
+    enabled: true
+    category: math
+    tags: [ode, solve, differential, scipy]
+
+  - name: numpy_advanced
+    file: numpy_advanced.yaml
+    enabled: true
+    category: math
+    tags: [numpy, advanced, array, math]
+
+  - name: probability_calc
+    file: probability_calc.yaml
+    enabled: true
+    category: math
+    tags: [probability, stats, calculate]
+
+  - name: scipy_optimize
+    file: scipy_optimize.yaml
+    enabled: true
+    category: math
+    tags: [scipy, optimize, minimize, fit]
+
+  - name: sympy_calculus
+    file: sympy_calculus.yaml
+    enabled: true
+    category: math
+    tags: [sympy, calculus, derivative, integral]
+
+  - name: sympy_solve
+    file: sympy_solve.yaml
+    enabled: true
+    category: math
+    tags: [sympy, solve, equation, algebra]
+
+  - name: unit_convert
+    file: unit_convert.yaml
+    enabled: true
+    category: math
+    tags: [unit, convert, measurement]
+
+  # === B2: 办公 skills ===
+  - name: calendar_event
+    file: calendar_event.yaml
+    enabled: true
+    category: office
+    tags: [calendar, event, schedule]
+
+  - name: calendar_parse
+    file: calendar_parse.yaml
+    enabled: true
+    category: office
+    tags: [calendar, parse, ics, schedule]
+
+  - name: email_draft
+    file: email_draft.yaml
+    enabled: true
+    category: office
+    tags: [email, draft, compose]
+
+  - name: email_template
+    file: email_template.yaml
+    enabled: true
+    category: office
+    tags: [email, template, draft]
+
+  - name: todoist_api
+    file: todoist_api.yaml
+    enabled: true
+    category: office
+    tags: [todoist, task, api]
+
+  - name: things_import
+    file: things_import.yaml
+    enabled: true
+    category: office
+    tags: [things, task, import]
+
+  # === B3: 数据 skills ===
+  - name: sqlite_query
+    file: sqlite_query.yaml
+    enabled: true
+    category: data
+    tags: [sqlite, query, database]
+
+  - name: sqlite_schema
+    file: sqlite_schema.yaml
+    enabled: true
+    category: data
+    tags: [sqlite, schema, database]
+
+  - name: duckdb_query
+    file: duckdb_query.yaml
+    enabled: true
+    category: data
+    tags: [duckdb, query, database, analytics]
+
+  - name: duckdb_export
+    file: duckdb_export.yaml
+    enabled: true
+    category: data
+    tags: [duckdb, export, database, parquet]
+
+  - name: mysql_query
+    file: mysql_query.yaml
+    enabled: true
+    category: data
+    tags: [mysql, query, database]
+
+  - name: mysql_schema
+    file: mysql_schema.yaml
+    enabled: true
+    category: data
+    tags: [mysql, schema, database]
+
+  - name: postgres_query
+    file: postgres_query.yaml
+    enabled: true
+    category: data
+    tags: [postgres, postgresql, query, database]
+
+  - name: postgres_inspect
+    file: postgres_inspect.yaml
+    enabled: true
+    category: data
+    tags: [postgres, postgresql, inspect, schema]
+
+  - name: parquet_ops
+    file: parquet_ops.yaml
+    enabled: true
+    category: data
+    tags: [parquet, data, column, operations]
+
+  - name: parquet_meta
+    file: parquet_meta.yaml
+    enabled: true
+    category: data
+    tags: [parquet, metadata, schema]
+
+  - name: json_format
+    file: json_format.yaml
+    enabled: true
+    category: data
+    tags: [json, format, validate]
+
+  - name: yaml_format
+    file: yaml_format.yaml
+    enabled: true
+    category: data
+    tags: [yaml, format, validate]
+
+  - name: toml_format
+    file: toml_format.yaml
+    enabled: true
+    category: data
+    tags: [toml, format, validate]
+
+  # === B4: 编程 skills ===
+  - name: code_metrics
+    file: code_metrics.yaml
+    enabled: true
+    category: code
+    tags: [code, metrics, complexity, lint]
+
+  - name: regex_test
+    file: regex_test.yaml
+    enabled: true
+    category: code
+    tags: [regex, test, pattern]
+
+  - name: git_diff
+    file: git_diff.yaml
+    enabled: true
+    category: code
+    tags: [git, diff, version_control]
+
+  - name: git_log
+    file: git_log.yaml
+    enabled: true
+    category: code
+    tags: [git, log, version_control]
+
+  - name: test_runner
+    file: test_runner.yaml
+    enabled: true
+    category: code
+    tags: [test, runner, pytest, unittest]
+
+  - name: diff_apply
+    file: diff_apply.yaml
+    enabled: true
+    category: code
+    tags: [diff, patch, apply]
+
+  - name: lint_runner
+    file: lint_runner.yaml
+    enabled: true
+    category: code
+    tags: [lint, code, quality]
+
+  # === B8: 金融 skills ===
+  - name: stock_quote
+    file: stock_quote.yaml
+    enabled: true
+    category: finance
+    tags: [stock, quote, market, finance]
+
+  - name: crypto_quote
+    file: crypto_quote.yaml
+    enabled: true
+    category: finance
+    tags: [crypto, cryptocurrency, quote]
+
+  - name: portfolio
+    file: portfolio.yaml
+    enabled: true
+    category: finance
+    tags: [portfolio, finance, asset]
+
+  - name: risk_var
+    file: risk_var.yaml
+    enabled: true
+    category: finance
+    tags: [risk, var, finance, value_at_risk]
+
+  - name: budget
+    file: budget.yaml
+    enabled: true
+    category: finance
+    tags: [budget, finance, plan]
+
+  - name: loan
+    file: loan.yaml
+    enabled: true
+    category: finance
+    tags: [loan, finance, mortgage]
+
+  - name: compound_interest
+    file: compound_interest.yaml
+    enabled: true
+    category: finance
+    tags: [compound_interest, finance, interest]
+
+  - name: tax_cn
+    file: tax_cn.yaml
+    enabled: true
+    category: finance
+    tags: [tax, china, finance]
+
+  - name: ledger
+    file: ledger.yaml
+    enabled: true
+    category: finance
+    tags: [ledger, accounting, finance]
+
+  - name: financial_report
+    file: financial_report.yaml
+    enabled: true
+    category: finance
+    tags: [financial_report, finance, report]
+
+  # === 额外数据/分析 skills ===
+  - name: statsmodels_analysis
+    file: statsmodels_analysis.yaml
+    enabled: true
+    category: data
+    tags: [statsmodels, statistics, analysis, regression]

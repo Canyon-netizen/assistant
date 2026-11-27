@@ -1,0 +1,383 @@
+/* app/frontend/css/cursor-hljs.css — 主题感知 highlight.js 配色
+   ------------------------------------------------------------------------
+   通过 CSS 变量覆盖 github-dark 默认主题的 token 颜色,
+   让代码块颜色跟随 cursor.css 主题切换(dark / light / system)。
+
+   注意: 不引入额外 hljs 主题文件,仅用 var(--*) 重新映射 token 类。
+   ------------------------------------------------------------------------ */
+
+:root {
+  /* 深色主题 hljs 配色(默认 — 暖色调,贴 github-dark) */
+  --hljs-fg: #c9d1d9;
+  --hljs-bg: transparent;            /* 背景继承自 --bg-code */
+
+  /* 关键字 / 类型 */
+  --hljs-keyword: #ff7b72;
+  --hljs-built_in: #ffa657;
+  --hljs-type: #ffa657;
+  --hljs-class: #ffa657;
+  --hljs-title-class: #ffa657;
+  --hljs-title-function: #d2a8ff;
+  --hljs-function: #d2a8ff;
+
+  /* 字符串 / 数字 / 字面 */
+  --hljs-string: #a5d6ff;
+  --hljs-number: #79c0ff;
+  --hljs-literal: #79c0ff;
+  --hljs-symbol: #79c0ff;
+  --hljs-attr: #79c0ff;
+  --hljs-attribute: #79c0ff;
+
+  /* 注释 / 元信息 */
+  --hljs-comment: #8b949e;
+  --hljs-meta: #8b949e;
+  --hljs-meta-keyword: #8b949e;
+  --hljs-meta-string: #8b949e;
+  --hljs-doctag: #8b949e;
+
+  /* 标签 / 选择器 (HTML/CSS) */
+  --hljs-tag: #7ee787;
+  --hljs-name: #7ee787;
+  --hljs-selector-tag: #7ee787;
+  --hljs-selector-class: #7ee787;
+  --hljs-selector-id: #7ee787;
+  --hljs-selector-attr: #a5d6ff;
+
+  /* 变量 / 参数 */
+  --hljs-variable: #ffa657;
+  --hljs-params: #c9d1d9;
+  --hljs-property: #79c0ff;
+  --hljs-regexp: #f97583;
+
+  /* 标题 / 强调 */
+  --hljs-title: #d2a8ff;
+  --hljs-section: #d2a8ff;
+  --hljs-subst: #c9d1d9;
+  --hljs-strong: #c9d1d9;
+  --hljs-emphasis: #c9d1d9;
+
+  /* 特殊 */
+  --hljs-quote: #a5d6ff;
+  --hljs-template-tag: #ff7b72;
+  --hljs-template-variable: #ffa657;
+  --hljs-link: #79c0ff;
+  --hljs-bullet: #ffa657;
+  --hljs-addition: #aff5b4;
+  --hljs-deletion: #ff8182;
+
+  /* 代码块容器 / 头部 */
+  --hljs-block-bg: var(--bg-code);
+  --hljs-block-border: var(--border);
+  --hljs-block-header-bg: var(--bg-code-edit);
+  --hljs-block-lang-fg: var(--fg-dim);
+  --hljs-block-copy-bg: transparent;
+  --hljs-block-copy-fg: var(--fg-dim);
+  --hljs-block-copy-hover-bg: var(--bg-active);
+  --hljs-block-copy-hover-fg: var(--fg-strong);
+  --hljs-block-copy-success-bg: var(--success);
+  --hljs-block-copy-success-fg: #0a0a0a;
+
+  /* toast */
+  --hljs-toast-bg: var(--bg-elevated);
+  --hljs-toast-fg: var(--fg-strong);
+  --hljs-toast-border: var(--accent);
+}
+
+/* === 浅色主题 === */
+:root[data-theme="light"] {
+  --hljs-fg: #24292f;
+  --hljs-bg: transparent;
+
+  --hljs-keyword: #cf222e;
+  --hljs-built_in: #953800;
+  --hljs-type: #953800;
+  --hljs-class: #953800;
+  --hljs-title-class: #953800;
+  --hljs-title-function: #8250df;
+  --hljs-function: #8250df;
+
+  --hljs-string: #0a3069;
+  --hljs-number: #0550ae;
+  --hljs-literal: #0550ae;
+  --hljs-symbol: #0550ae;
+  --hljs-attr: #0550ae;
+  --hljs-attribute: #0550ae;
+
+  --hljs-comment: #6e7781;
+  --hljs-meta: #6e7781;
+  --hljs-meta-keyword: #6e7781;
+  --hljs-meta-string: #6e7781;
+  --hljs-doctag: #6e7781;
+
+  --hljs-tag: #116329;
+  --hljs-name: #116329;
+  --hljs-selector-tag: #116329;
+  --hljs-selector-class: #116329;
+  --hljs-selector-id: #116329;
+  --hljs-selector-attr: #0a3069;
+
+  --hljs-variable: #953800;
+  --hljs-params: #24292f;
+  --hljs-property: #0550ae;
+  --hljs-regexp: #cf222e;
+
+  --hljs-title: #8250df;
+  --hljs-section: #8250df;
+  --hljs-subst: #24292f;
+  --hljs-strong: #24292f;
+  --hljs-emphasis: #24292f;
+
+  --hljs-quote: #0a3069;
+  --hljs-template-tag: #cf222e;
+  --hljs-template-variable: #953800;
+  --hljs-link: #0550ae;
+  --hljs-bullet: #953800;
+  --hljs-addition: #116329;
+  --hljs-deletion: #82071e;
+
+  --hljs-block-copy-success-bg: var(--success);
+  --hljs-block-copy-success-fg: #ffffff;
+}
+
+/* 系统主题跟随 */
+@media (prefers-color-scheme: light) {
+  :root[data-theme="system"] {
+    --hljs-fg: #24292f;
+    --hljs-bg: transparent;
+
+    --hljs-keyword: #cf222e;
+    --hljs-built_in: #953800;
+    --hljs-type: #953800;
+    --hljs-class: #953800;
+    --hljs-title-class: #953800;
+    --hljs-title-function: #8250df;
+    --hljs-function: #8250df;
+
+    --hljs-string: #0a3069;
+    --hljs-number: #0550ae;
+    --hljs-literal: #0550ae;
+    --hljs-symbol: #0550ae;
+    --hljs-attr: #0550ae;
+    --hljs-attribute: #0550ae;
+
+    --hljs-comment: #6e7781;
+    --hljs-meta: #6e7781;
+    --hljs-meta-keyword: #6e7781;
+    --hljs-meta-string: #6e7781;
+    --hljs-doctag: #6e7781;
+
+    --hljs-tag: #116329;
+    --hljs-name: #116329;
+    --hljs-selector-tag: #116329;
+    --hljs-selector-class: #116329;
+    --hljs-selector-id: #116329;
+    --hljs-selector-attr: #0a3069;
+
+    --hljs-variable: #953800;
+    --hljs-params: #24292f;
+    --hljs-property: #0550ae;
+    --hljs-regexp: #cf222e;
+
+    --hljs-title: #8250df;
+    --hljs-section: #8250df;
+    --hljs-subst: #24292f;
+    --hljs-strong: #24292f;
+    --hljs-emphasis: #24292f;
+
+    --hljs-quote: #0a3069;
+    --hljs-template-tag: #cf222e;
+    --hljs-template-variable: #953800;
+    --hljs-link: #0550ae;
+    --hljs-bullet: #953800;
+    --hljs-addition: #116329;
+    --hljs-deletion: #82071e;
+
+    --hljs-block-copy-success-bg: var(--success);
+    --hljs-block-copy-success-fg: #ffffff;
+  }
+}
+
+/* ============== highlight.js token 覆盖(主题感知) ============== */
+
+.hljs,
+pre code.hljs,
+code.hljs {
+  color: var(--hljs-fg);
+  background: var(--hljs-bg);
+}
+
+/* 关键字 / 类型 / 内建 */
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-section,
+.hljs-link,
+.hljs-doctag,
+.hljs-strong,
+.hljs-tag {
+  color: var(--hljs-keyword);
+  font-weight: 600;
+}
+
+.hljs-built_in,
+.hljs-type,
+.hljs-class,
+.hljs-title.class_,
+.hljs-title.class,
+.hljs-title,
+.hljs-name {
+  color: var(--hljs-type);
+}
+
+.hljs-builtin-name,
+.hljs-built_in { color: var(--hljs-built_in); }
+
+.hljs-title.function_,
+.hljs-title.function,
+.hljs-function .hljs-title {
+  color: var(--hljs-function);
+}
+
+/* 字符串 / 数字 / 模板 */
+.hljs-string,
+.hljs-attr,
+.hljs-symbol,
+.hljs-bullet,
+.hljs-addition,
+.hljs-quote,
+.hljs-meta-string {
+  color: var(--hljs-string);
+}
+
+.hljs-number,
+.hljs-attribute,
+.hljs-variable,
+.hljs-template-variable {
+  color: var(--hljs-number);
+}
+
+/* 注释 / 元信息 */
+.hljs-comment,
+.hljs-meta,
+.hljs-meta-keyword,
+.hljs-deletion {
+  color: var(--hljs-comment);
+  font-style: italic;
+}
+
+/* 函数 / 标题 / 段 */
+.hljs-params,
+.hljs-subst,
+.hljs-formula {
+  color: var(--hljs-params);
+}
+
+.hljs-property,
+.hljs-regexp {
+  color: var(--hljs-property);
+}
+
+.hljs-emphasis { color: var(--hljs-emphasis); font-style: italic; }
+
+.hljs-selector-class,
+.hljs-selector-id,
+.hljs-selector-attr {
+  color: var(--hljs-selector-class);
+}
+
+/* ============== 代码块容器(包住 pre/code) ============== */
+
+.message-content .code-block {
+  background: var(--hljs-block-bg);
+  border: 1px solid var(--hljs-block-border);
+  border-radius: var(--radius);
+  margin: 10px 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+}
+
+.message-content .code-block-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px 4px 12px;
+  background: var(--hljs-block-header-bg);
+  border-bottom: 1px solid var(--hljs-block-border);
+  font-size: var(--fs-xs);
+  color: var(--hljs-block-lang-fg);
+  user-select: none;
+}
+
+.message-content .code-lang {
+  font-family: var(--font-mono);
+  letter-spacing: 0.04em;
+  text-transform: lowercase;
+  color: var(--hljs-block-lang-fg);
+}
+
+.message-content .code-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  font-size: var(--fs-xs);
+  background: var(--hljs-block-copy-bg);
+  color: var(--hljs-block-copy-fg);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.message-content .code-copy:hover {
+  background: var(--hljs-block-copy-hover-bg);
+  color: var(--hljs-block-copy-hover-fg);
+  border-color: var(--hljs-block-copy-hover-fg);
+}
+
+.message-content .code-copy.copied {
+  background: var(--hljs-block-copy-success-bg);
+  color: var(--hljs-block-copy-success-fg);
+  border-color: var(--hljs-block-copy-success-bg);
+}
+
+.message-content .code-block pre {
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+
+.message-content .code-block pre code.hljs {
+  padding: 12px 14px;
+  display: block;
+  overflow-x: auto;
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+}
+
+/* ============== 复制成功 toast ============== */
+
+.code-copy-toast {
+  position: fixed;
+  bottom: 60px;
+  left: 50%;
+  transform: translateX(-50%) translateY(8px);
+  padding: 6px 14px;
+  background: var(--hljs-toast-bg);
+  color: var(--hljs-toast-fg);
+  border: 1px solid var(--hljs-toast-border);
+  border-radius: var(--radius);
+  font-size: var(--fs-xs);
+  font-family: var(--font-ui);
+  z-index: 9999;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s, transform 0.18s;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
+}
+
+.code-copy-toast.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}

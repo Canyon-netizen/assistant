@@ -1,0 +1,54 @@
+name: semantic_scholar
+version: "1.0.0"
+description: |
+  Search papers / lookup paper by ID / fetch citations and references via Semantic Scholar Graph API.
+  Returns citation counts, references, and metadata that arXiv API does not provide.
+
+  Use when:
+    - User asks for citation count or "X 论文被谁引用了"
+    - User wants to find paper by exact title / DOI
+    - User wants references / bibliography of a known paper
+  Do NOT use for:
+    - Real-time paper discovery (arXiv is fresher)
+    - Full-text search (use pdf_parser)
+
+input_schema:
+  type: object
+  properties:
+    action:
+      type: string
+      enum: [search, get, citations, references]
+      default: search
+      description: "操作类型"
+    query:
+      type: string
+      description: "搜索关键词（action=search 用）"
+    paper_id:
+      type: string
+      description: "论文 ID（其他 action 用），支持 arXiv:xxxx 或 DOI:xxxx 或纯 ID"
+    limit:
+      type: integer
+      default: 10
+      minimum: 1
+      maximum: 1000
+    year:
+      type: string
+      description: "年份过滤（YYYY 或 YYYY-YYYY），仅 search"
+  anyOf:
+    - required: [action, query]
+    - required: [action, paper_id]
+
+output_schema:
+  type: object
+  description: "返回结构随 action 不同"
+
+failure_handling:
+  retry_count: 2
+  fallback: "arXiv API（已知 arxiv_id 时）；None（无 ID 时）"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 800-3000
+  network: "1-2 HTTP GET, ~10-50KB"
+
+dependencies: []

@@ -1,0 +1,38 @@
+#!/bin/bash
+# Debian pre-removal script for Assistant
+set -e
+
+case "$1" in
+    remove|upgrade)
+        # Stop the systemd service if running
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl --user stop assistant.service 2>/dev/null || true
+            systemctl --user disable assistant.service 2>/dev/null || true
+        fi
+
+        # Remove system user if it exists and this is a removal (not upgrade)
+        if [ "$1" = "remove" ]; then
+            if id "assistant" >/dev/null 2>&1; then
+                userdel assistant 2>/dev/null || true
+            fi
+            if getent group assistant >/dev/null 2>&1; then
+                groupdel assistant 2>/dev/null || true
+            fi
+        fi
+        ;;
+
+    failed-upgrade)
+        echo "Failed upgrade"
+        ;;
+
+    abort-install)
+        echo "Aborting installation"
+        ;;
+
+    abort-upgrade)
+        echo "Aborting upgrade"
+        ;;
+esac
+
+# DEBHELPER#
+exit 0

@@ -1,0 +1,24 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Assistant
+Name[zh_CN]=助手
+GenericName=AI Assistant
+GenericName[zh_CN]=AI 助手
+Comment=Local AI assistant for researchers
+Comment[zh_CN]=本地 AI 科研助手
+Exec=assistant %u
+Icon=assistant
+Terminal=false
+Categories=Utility;Office;Development;TextTools;
+Keywords=AI;Assistant;LLM;Chat;Research;Papers;
+StartupNotify=true
+StartupWMClass=Assistant
+SingleMainWindow=true
+DBusActivatable=false
+MimeType=application/x-assistant-conversation;x-scheme-handler/assistant
+
+[Desktop Action NewChat]
+Name=New Chat
+Name[zh_CN]=新建对话
+Exec=assistant --new-chat

@@ -1,0 +1,71 @@
+name: regex_test
+version: "1.0.0"
+description: |
+  Regular expression testing tool with match, replace, and split functionality.
+  Displays capture groups, named groups, match positions, and validation.
+
+  Use when:
+    - 测试正则表达式匹配
+    - 验证正则语法
+    - 批量替换文本
+
+  Do NOT use for:
+    - 简单字符串操作
+
+input_schema:
+  type: object
+  properties:
+    pattern:
+      type: string
+      description: "正则表达式"
+    test_string:
+      type: string
+      description: "测试文本"
+    flags:
+      type: string
+      description: "标志 (ignorecase,multiline,dotall,verbose)"
+    replace:
+      type: string
+      description: "替换字符串"
+    split:
+      type: boolean
+      default: false
+      description: "是否分割文本"
+
+output_schema:
+  type: object
+  properties:
+    valid:
+      type: boolean
+    pattern:
+      type: string
+    test_string:
+      type: string
+    matches:
+      type: array
+      items:
+        type: object
+        properties:
+          full_match: { type: string }
+          start: { type: integer }
+          end: { type: integer }
+          groups: { type: array }
+          group_dict: { type: object }
+    match_count:
+      type: integer
+    replaced:
+      type: string
+    error:
+      type: string
+
+failure_handling:
+  retry_count: 0
+  fallback: "无效正则返回 valid=false 和错误信息"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 1-100
+
+dependencies: []
+
+tags: [code, regex, test, string]

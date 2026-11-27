@@ -1,0 +1,40 @@
+name: hn_monitor
+version: "1.0.0"
+description: |
+  Monitor Hacker News via the Algolia Search API (single request, no N+1).
+  Supports front page, keyword search, and comment trees.
+
+  Use when:
+    - User wants tech news / discussion roundup
+    - User asks "HN 上怎么讨论 XXX 的"
+  Do NOT use for:
+    - Non-tech news (use rss_monitor / web_search)
+
+input_schema:
+  type: object
+  properties:
+    mode: { type: string, enum: [front_page, search, comments], default: front_page }
+    query: { type: string, description: "mode=search 时必填" }
+    story_id: { type: integer, description: "mode=comments 时的 story id" }
+    min_points: { type: integer, default: 0 }
+    max_items: { type: integer, default: 20, minimum: 1, maximum: 100 }
+    since_days: { type: integer, default: 7, minimum: 1, maximum: 365 }
+  required: [mode]
+
+output_schema:
+  type: object
+  properties:
+    mode: { type: string }
+    items: { type: array }
+
+failure_handling:
+  retry_count: 2
+  fallback: "Algolia 不可用时返回空列表 + error 字段"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 400-1500
+  network: "1 HTTP GET, ~50-300KB"
+
+dependencies: []
+external_packages: []

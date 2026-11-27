@@ -1,0 +1,49 @@
+[Unit]
+Description=Assistant - Local AI-powered research assistant
+Documentation=https://github.com/assistant/assistant
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/assistant --serve --host 127.0.0.1 --port 8765
+User=assistant
+Group=assistant
+
+# State directories
+StateDirectory=assistant
+ConfigurationDirectory=assistant
+RuntimeDirectory=assistant
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+
+# System call filtering
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+# Restart policy
+Restart=on-failure
+RestartSec=3
+
+# Resource limits
+MemoryMax=2G
+CPUQuota=200%
+
+# Environment
+Environment="PYTHONUNBUFFERED=1"
+Environment="ASSISTANT_DATA_DIR=/var/lib/assistant"
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=assistant
+
+[Install]
+WantedBy=multi-user.target

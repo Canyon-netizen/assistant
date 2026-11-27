@@ -1,0 +1,18 @@
+prompts:
+  - id: judge
+    version: v1
+    model_family: qwen3
+    notes: "自 benchmarks/harness/judge.py::JUDGE_PROMPT 迁移（2026-09-20）。评估器与生成器隔离纪律见 23-rsi-feasibility-assessment §5。"
+    template: |
+      你是一个严格的技术评分员。根据参考答案评估候选回答。
+
+      评分标准：
+      - 1.0：核心知识点全部覆盖，表述准确
+      - 0.5：覆盖主要知识点但有遗漏或小错误
+      - 0.0：重大错误、关键知识点缺失、或答非所问
+
+      问题：{question}
+      参考答案：{reference}
+      候选回答：{answer}
+
+      只输出 JSON（不要其他内容）：{{"score": 0.0|0.5|1.0, "reason": "<20字内理由>"}}

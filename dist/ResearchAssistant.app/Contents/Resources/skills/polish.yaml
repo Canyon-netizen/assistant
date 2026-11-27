@@ -1,0 +1,63 @@
+name: polish
+version: "1.0.0"
+description: |
+  Rule-based polishing for email drafts. Detects four issue classes:
+  verbose phrases, passive voice, over-long sentences, repeated words.
+  Returns issues with character spans and a suggested replacement, plus an
+  optional `apply` mode that rewrites the text. No LLM, no network.
+
+  Use when:
+    - User asks to "润色 / 精炼 / 改通顺" an email body
+    - You just drafted with email_draft and want a lint pass
+  Do NOT use for:
+    - Tone shifting between formal/casual (use tone_adjust)
+    - Translation (use translate)
+
+input_schema:
+  type: object
+  properties:
+    text:
+      type: string
+      description: "Email body or subject to polish"
+    apply:
+      type: boolean
+      default: false
+      description: "If true, also return the rewritten text with safe fixes applied"
+    checks:
+      type: array
+      items: { type: string, enum: [verbose, passive, long_sentence, repeated_word] }
+      default: [verbose, passive, long_sentence, repeated_word]
+    max_sentence_words:
+      type: integer
+      default: 35
+      minimum: 10
+      maximum: 80
+  required: [text]
+
+output_schema:
+  type: object
+  properties:
+    issue_count: { type: integer }
+    score: { type: integer, description: "0-100 readability score, starts at 100" }
+    issues:
+      type: array
+      items:
+        type: object
+        properties:
+          type: { type: string }
+          span: { type: array, items: { type: integer } }
+          found: { type: string }
+          suggest: { type: string }
+    polished: { type: string }
+    char_count: { type: integer }
+
+failure_handling:
+  retry_count: 0
+  fallback: "空文本直接返回 issue_count=0；规则漏检的语义问题交 LLM 润色"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 10-50
+  network: "0"
+
+dependencies: []

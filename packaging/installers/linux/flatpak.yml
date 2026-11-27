@@ -1,0 +1,29 @@
+# installer/packaging/linux/flatpak.yml — Flatpak manifest（E-022）
+id: app.research-assistant.ResearchAssistant
+runtime: org.freedesktop.Platform
+runtime-version: '23.08'
+sdk: org.freedesktop.Sdk
+sdk-version: '23.08'
+command: research-assistant
+modules:
+  - name: python
+    buildsystem: simple
+    build-commands:
+      - cp -R * /app/
+    sources:
+      - type: archive
+        url: https://research-assistant.app/releases/1.0.0/source.tar.gz
+        sha256: SHA256_PLACEHOLDER
+  - name: research-assistant
+    buildsystem: simple
+    build-commands:
+      - pip install --prefix=/app .
+    sources:
+      - type: git
+        url: https://github.com/.../assistant.git
+        tag: v1.0.0
+finish-args:
+  - --socket=x11
+  - --socket=wayland
+  - --filesystem=home
+  - --share=network

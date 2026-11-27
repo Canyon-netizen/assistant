@@ -1,0 +1,144 @@
+# Research Assistant 桌面 app 依赖
+# =====================================
+#
+# 三层依赖：
+# [1] 核心 — 必须装，否则 app 跑不起来
+# [2] 桌面 UI — 必须装，否则只能浏览器 fallback
+# [3] 可选 — 不装 app 也能跑（功能降级）
+#
+# 安装方式：
+#   pip install -r requirements-app.txt          # 全部（包含可选）
+#
+# ⚠ 只装核心 + 桌面（跳过可选）的话：把下面第 [3] 段**注释掉**再装。
+#   （曾经有一份 requirements-app-min.txt 供这个用途，但**本仓没有那个文件**
+#    ⇒ 那条命令是断的。2026-10-22 实测发现后改回这一段说明。）
+#
+# ⚠️ 版本是最低要求，实际可能更新：
+#   pip install -U -r requirements-app.txt
+
+# ──────────────────────────────────────
+# [1] 核心（FastAPI 后端 + Skills 框架）
+# ──────────────────────────────────────
+fastapi>=0.100.0
+uvicorn[standard]>=0.23.0
+pydantic>=2.0.0
+mcp>=2.3,<3         # MCP 服务（mcp_server/）
+
+# 向量腿的矩阵路径（indexer/search.py::_cosine_scores）
+#
+# ⚠⚠ 这一条**曾经没写**，于是「按本文档装」的源码路径上**没有 numpy**
+#    ⇒ 向量腿**静默**退回逐条 Python 余弦（每条约 98 µs）。
+#    真库实测（96 万向量 × 1024 维）：
+#        有 numpy   约 2.5 ~ 7 秒/查询
+#        缺 numpy **约 94 秒/查询**
+#    而**界面上一个字都看不到** —— 面板只报「库里有没有向量」，
+#    不报「这条腿正在慢 38 倍地跑」。
+#
+#    ⚠ 更阴的是：**打包产物里本来就有 numpy**（PyInstaller 静态扫到
+#    `import numpy` 就打进去了，2.4.6）⇒ **打包版快、源码版慢**，
+#    同一份代码两种行为，而两边自检都是绿的。
+#    ⇒ 声明它不是「新增依赖」，是**补上本来就存在的那个依赖**。
+numpy>=2.0
+
+# 已有代码里直接 import
+pyyaml>=6.0.3
+
+# ModelScope SDK —— 模型市场的「下载」能力依赖它。
+# 不装的话搜索仍可用（走公开 HTTP API），但下载会失败。
+modelscope>=1.30
+requests>=2.34.2
+
+# Skills 实际用
+pymupdf>=1.23.0      # pdf_parser skill
+httpx>=0.28.1        # Skills 网络请求
+
+# Memory / DPR Bridge
+python-dateutil>=2.9.0.post0
+
+# ──────────────────────────────────────
+# [2] 桌面 UI（PyWebView）
+# ──────────────────────────────────────
+pywebview[qt]>=4.4.0
+
+# Qt 后端依赖（Mac M-series 通常自带，其他平台可能需要）
+# Mac: brew install pyqt5 (or pip install PyQt5)
+# Linux: sudo apt install python3-pyqt5
+# Windows: pip install PyQt5
+
+PyQt5>=5.15.0; sys_platform == "win32" or sys_platform == "linux"
+
+# ──────────────────────────────────────
+# [3] 可选（功能降级）
+# ──────────────────────────────────────
+
+# 图标生成（build_icons.py 用）
+# ⚠⚠ **这一条不只是给图标用的**（原注释这么写 ⇒ **低估了它**）：
+#   实测 2026-10-22，`PIL` 还被这些**生产代码**用着：
+#     skills/image_format.py · skills/pdf_to_image.py · skills/image_resize.py ·
+#     skills/pdf_parser.py · skills/latex_render.py · app/integration/tray.py
+#   ⇒ ⇒ 缺它 ⇒ **图片/图像那几条技能整条不能用**（不只是图标）。
+pillow>=10.0.0
+cairosvg>=2.9.1
+png2icons>=1.0.0; sys_platform == "win32"
+
+# PDF 解析（2026-10-23 补声明）
+#
+# ⚠⚠ **此前 `pypdf` 根本没被声明**，而**两个生产技能**都在 import 它：
+#   skills/pdf_metadata.py · skills/pdf_to_image.py（另有 scripts/gen_ccf_venues.py）
+#   ⇒ ⇒ 缺它 ⇒ 那两条技能**在干净环境里直接走失败分支**
+#   ⇒ ⇒ 而 `pdf_metadata` 当年是**装得上才正常**（本机碰巧装了 pypdf）
+#   ⇒ ⇒ 属于「**依赖真相源漏了一条**」，不是产品决策 ⇒ 该补。
+#
+# ⚖ 为什么它一直是「碰巧能用」：`pdf_metadata` 的降级分支**如实报错**（不编造）
+#   ⇒ 所以缺包时它是「明确失败」而不是「假成功」⇒ ⇒ 症状被掩盖了很久
+#   ⇒ 直到本轮查 `pdf_to_image` 的假成功时才发现**同一条依赖漏了两处**。
+pypdf>=4.0.0
+
+# 数值技能的依赖（skills/scipy_optimize.py · skills/numeric_integrate.py ·
+# skills/ode_solve.py · skills/probability_calc.py · skills/risk_var.py ·
+# skills/matrix_calc.py · skills/sympy_solve.py · skills/sympy_calculus.py）
+#
+# ⚠⚠ **这一族曾经没写** ⇒ ⇒ 「按本文档装」的机器上，这些技能**一个都用不了**。
+#   而它们**降级得很体面**（实测文案：「需要 scipy + sympy + numpy：
+#   pip install scipy sympy numpy」）⇒ ⇒ 用户看到的是一句提示，
+#   **不是**「这个功能缺依赖」。
+# ⚖ 实测 2026-10-22：判据要的是**成功路径** ⇒ ⇒ 缺它们 ⇒ 真全量里 **20 条**判据红
+#   （`tests/b7/*`）⇒ ⇒ 所以它们在 `requirements-dev.txt` 里是**必需**。
+# ⚠ 装不装由你：装 ⇒ 数值技能可用；不装 ⇒ 它们会**自己说清缺什么**。
+scipy>=1.10
+sympy>=1.12
+
+# PyInstaller 打包
+pyinstaller>=6.0.0
+
+# 桌面增强（**懒加载** ⇒ 缺了 app 照常跑，只是少了这几个功能）
+#   · 托盘图标      app/integration/tray.py
+#   · 系统通知      app/integration/notifications.py
+#   · 剪贴板        app/integration/clipboard.py
+#   · 全局快捷键    app/shortcuts/chord.py
+# ⚠⚠ **这四条此前也一次都没声明过** ⇒ ⇒ 装成什么样，「托盘能不能用」
+#   就由机器碰巧装了什么决定（2026-10-22 实测补上）。
+pystray>=0.19
+plyer>=2.1
+pyperclip>=1.8
+pynput>=1.7
+
+# ⚠ 测试超时上限（`pytest-timeout`）**搬去了 `requirements-dev.txt`** ——
+#   它**只有测试用**（打包 app 用不到）⇒ ⇒ 「跑判据要装什么」那份清单里更该有它。
+#   2026-10-22 实测：在此之前本仓**没有那份清单** ⇒ 判据能不能跑由机器碰巧装了什么决定。
+
+# Windows Service（bridge/windows_service.py）
+pywin32>=306; sys_platform == "win32"
+
+# 飞书 SDK（bridge/feishu_bridge.py）
+# lark-oapi>=1.2.0   # 注释掉：MVP 用裸 WebSocket，不强依赖
+
+# ──────────────────────────────────────
+# 注释掉的（曾经用过但当前不需要）
+# ──────────────────────────────────────
+# cryptography         # feishu JWT 用，但当前是裸 WS
+# python-jose[cryptography]  # 同上
+# tomli                # 配置文件（当前用 JSON）
+# python-dotenv        # .env（当前直接 os.environ）
+# wandb                # 训练监控（M3+ 才用）
+# matplotlib           # 可视化（benchmark 时用）

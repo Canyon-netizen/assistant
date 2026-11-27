@@ -1,0 +1,104 @@
+# 全仓 pytest 回归清单 —— **由 scripts/gen_test_dirs.py 生成，别手改**
+#
+# 守卫：tests/repo_hygiene/test_test_dirs_are_registered.py
+# 新增回归对象而忘了重跑 `python3 -m scripts.gen_test_dirs` ⇒ 守卫判红。
+#
+# ⚠ 清单里装的是**回归条目**：既有目录，也有 `tests/` 根目录下的测试文件。
+#   （第二十七轮实测：根目录下那 13 个文件、约 1300 条判据
+#     此前**从未**被 `make test-all` 或 CI 执行过。）
+#
+# 共 77 个目录 + 13 个文件 = 90 个条目。
+#
+# ── 目录 ──
+agents/bridge/tests
+agents/designer/tests
+agents/tests
+app/backend/tests
+app/tests
+benchmarks/perf
+memory/tests
+skills/tests
+tests/a10
+tests/a7
+tests/a8
+tests/a9
+tests/agents
+tests/app
+tests/b2
+tests/b3
+tests/b4
+tests/b6
+tests/b7
+tests/b8
+tests/b_phase
+tests/benchmarks
+tests/c1
+tests/ci
+tests/components
+tests/core
+tests/d1
+tests/d1_per_spec
+tests/d2
+tests/d2_per_spec
+tests/d3
+tests/d4
+tests/d5
+tests/d5_per_spec
+tests/d6
+tests/d6_per_spec
+tests/d7
+tests/d7_per_spec
+tests/d8
+tests/db
+tests/e1
+tests/e2
+tests/e2e_journeys
+tests/e3
+tests/e4
+tests/e5
+tests/e6
+tests/e_phase
+tests/executors
+tests/f1
+tests/f2
+tests/f3
+tests/f4
+tests/f_phase
+tests/g1
+tests/g1_g7
+tests/g2
+tests/g3
+tests/g4
+tests/g5
+tests/g6
+tests/g7
+tests/g8
+tests/g9
+tests/gui_a7_a10
+tests/indexer
+tests/intelligence
+tests/mcp_server
+tests/monitoring
+tests/reading
+tests/recommend
+tests/repo_hygiene
+tests/router
+tests/scripts
+tests/skills
+tests/workflows
+workflows/tests
+
+# ── tests/ 根目录下的测试文件 ──
+tests/test_context_budget.py
+tests/test_core_framework.py
+tests/test_degradation_resources.py
+tests/test_dpr_source.py
+tests/test_prompt_registry.py
+tests/test_search.py
+tests/test_skill_auto.py
+tests/test_skill_cli.py
+tests/test_skill_metadata.py
+tests/test_skill_monitor.py
+tests/test_skill_serialization.py
+tests/test_telemetry_pool.py
+tests/test_workflows_sandbox.py

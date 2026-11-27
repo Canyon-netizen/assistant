@@ -1,0 +1,41 @@
+name: reddit_monitor
+version: "1.0.0"
+description: |
+  Read Reddit posts via the public JSON endpoints (no OAuth).
+  Supports subreddit listings and keyword search.
+
+  Use when:
+    - User follows a technical subreddit (r/MachineLearning, r/LocalLLaMA)
+    - User wants community discussion about a keyword
+  Do NOT use for:
+    - Posting / commenting (read-only skill)
+    - Bulk historical dumps (endpoint capped at ~1000 items)
+
+input_schema:
+  type: object
+  properties:
+    mode: { type: string, enum: [subreddit, search], default: subreddit }
+    target: { type: string, description: "Subreddit name or search keyword" }
+    sort: { type: string, enum: [hot, new, top, rising], default: hot }
+    time_filter: { type: string, enum: [hour, day, week, month, year, all], default: week }
+    max_posts: { type: integer, default: 20, minimum: 1, maximum: 100 }
+    min_score: { type: integer, default: 0 }
+  required: [target]
+
+output_schema:
+  type: object
+  properties:
+    target: { type: string }
+    posts: { type: array }
+
+failure_handling:
+  retry_count: 2
+  fallback: "429 时限速重试；仍失败则返回空列表 + error 字段"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 600-2500
+  network: "1 HTTP GET, ~100-500KB"
+
+dependencies: []
+external_packages: []

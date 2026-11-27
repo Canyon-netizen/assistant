@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- installer/packaging/mac/sparkle.xml — Sparkle 更新 feed（E-009） -->
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>Research Assistant Updates</title>
+    <link>https://research-assistant.app/appcast.xml</link>
+    <description>Most recent updates to Research Assistant</description>
+    <language>en</language>
+    <item>
+      <title>Version 1.0.0</title>
+      <pubDate>Mon, 21 Sep 2026 10:00:00 +0000</pubDate>
+      <sparkle:version>1.0.0</sparkle:version>
+      <sparkle:shortVersionString>1.0.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+      <enclosure
+        url="https://research-assistant.app/download/Research Assistant-1.0.0.dmg"
+        length="0"
+        type="application/x-apple-diskimage"
+        sparkle:edSignature="SIGNATURE_PLACEHOLDER" />
+    </item>
+  </channel>
+</rss>

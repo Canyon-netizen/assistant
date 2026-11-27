@@ -1,0 +1,84 @@
+name: git_diff
+version: "1.0.0"
+description: |
+  Generate git diff output and analyze change statistics (additions, deletions, file count).
+  Supports comparing branches, commits, tags, or staged/unstaged changes.
+
+  Use when:
+    - 查看代码变更
+    - 比较分支/提交差异
+    - 获取变更统计
+
+  Do NOT use for:
+    - 非 git 仓库
+    - 执行 git 操作（用 git_operations）
+
+input_schema:
+  type: object
+  properties:
+    repo_path:
+      type: string
+      description: "仓库路径，默认当前目录"
+    source:
+      type: string
+      default: "HEAD"
+      description: "源提交/分支"
+    target:
+      type: string
+      description: "目标提交/分支"
+    staged:
+      type: boolean
+      default: false
+      description: "只显示暂存区差异"
+    cached:
+      type: boolean
+      default: false
+      description: "同 staged"
+    stat_only:
+      type: boolean
+      default: false
+      description: "只显示统计信息"
+    ignore_whitespace:
+      type: boolean
+      default: false
+      description: "忽略空白差异"
+    file_filter:
+      type: string
+      description: "只显示匹配的文件"
+
+output_schema:
+  type: object
+  properties:
+    success:
+      type: boolean
+    diff:
+      type: string
+    stats:
+      type: object
+      properties:
+        files_changed: { type: integer }
+        insertions: { type: integer }
+        deletions: { type: integer }
+        files:
+          type: array
+          items:
+            type: object
+            properties:
+              path: { type: string }
+              status: { type: string }
+              additions: { type: integer }
+              deletions: { type: integer }
+    repo_path: { type: string }
+    error: { type: string }
+
+failure_handling:
+  retry_count: 0
+  fallback: "非 git 仓库或 git 未安装时返回空结果"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 10-5000
+
+dependencies: []
+
+tags: [code, git, version, diff]

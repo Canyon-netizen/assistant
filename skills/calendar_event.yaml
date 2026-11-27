@@ -1,0 +1,72 @@
+name: calendar_event
+version: "1.1.0"
+description: |
+  Local calendar event store with CRUD, conflict detection and
+  natural-language time parsing.
+  Actions: add / list / update / delete / conflicts / export_ics.
+  Times accept ISO 8601 or natural language ("tomorrow 3pm", "下周三上午10点").
+  Store: ~/.research-assistant/calendar.json (override with CALENDAR_STORE).
+
+  Use when:
+    - "下周三上午十点跟 Ann 对齐，加进日历"
+    - "这周五下午有冲突吗"
+  Do NOT use for:
+    - Remote calendar sync / CalDAV (out of Phase B scope)
+    - Pure ICS file parsing (use calendar_parse)
+
+input_schema:
+  type: object
+  properties:
+    action:
+      type: string
+      enum: [add, list, update, delete, conflicts, export_ics]
+    title: { type: string, description: "Event title (add/update)" }
+    start:
+      type: string
+      description: "ISO 8601 or natural language, e.g. 'tomorrow 10am' / '下周三 10:00'"
+    end: { type: string, description: "Optional; defaults to start + duration_minutes" }
+    event_id: { type: string, description: "Target id for update/delete" }
+    location: { type: string }
+    description: { type: string }
+    date_from: { type: string, description: "list lower bound, default today" }
+    date_to: { type: string, description: "list upper bound, default +7d" }
+    duration_minutes:
+      type: integer
+      default: 60
+      description: "Used when end is omitted"
+  required: [action]
+
+output_schema:
+  type: object
+  properties:
+    event: { type: object }
+    events:
+      type: array
+      items: { type: object }
+    event_count: { type: integer }
+    conflicts:
+      type: array
+      items:
+        type: object
+        properties:
+          event_id: { type: string }
+          title: { type: string }
+          start: { type: string }
+          end: { type: string }
+          overlap_minutes: { type: integer }
+    parsed_start: { type: string, format: date-time }
+    parsed_end: { type: string, format: date-time }
+    store_path: { type: string }
+
+failure_handling:
+  retry_count: 0
+  fallback: "时间无法解析时返回 error + supported_examples；存储损坏时备份为 .bak 后重建"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 5-30
+  network: "0"
+
+dependencies:
+  - python-dateutil
+external_packages: [python-dateutil]

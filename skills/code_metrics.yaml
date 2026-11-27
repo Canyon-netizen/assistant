@@ -1,0 +1,82 @@
+name: code_metrics
+version: "1.0.0"
+description: |
+  Code metrics analyzer: lines of code, complexity, dependencies.
+  Supports Python, JavaScript/TypeScript.
+
+  Use when:
+    - 分析代码规模
+    - 评估代码复杂度
+    - 统计项目规模
+
+  Do NOT use for:
+    - 实时分析（IDE 插件更合适）
+
+input_schema:
+  type: object
+  properties:
+    target:
+      type: string
+      default: "."
+      description: "目标目录或文件"
+    recursive:
+      type: boolean
+      default: true
+      description: "是否递归"
+    extensions:
+      type: array
+      items:
+        type: string
+      description: "文件扩展名"
+    exclude:
+      type: array
+      items:
+        type: string
+      description: "排除目录"
+
+output_schema:
+  type: object
+  properties:
+    success:
+      type: boolean
+    target:
+      type: string
+    files:
+      type: array
+      items:
+        type: object
+        properties:
+          path: { type: string }
+          lines: { type: integer }
+          code_lines: { type: integer }
+          comment_lines: { type: integer }
+          blank_lines: { type: integer }
+          functions: { type: integer }
+          classes: { type: integer }
+          complexity: { type: integer }
+    summary:
+      type: object
+      properties:
+        file_count: { type: integer }
+        total_lines: { type: integer }
+        code_lines: { type: integer }
+        comment_lines: { type: integer }
+        blank_lines: { type: integer }
+        functions: { type: integer }
+        classes: { type: integer }
+        avg_complexity: { type: number }
+        total_complexity: { type: integer }
+    error:
+      type: string
+
+failure_handling:
+  retry_count: 0
+  fallback: "无法分析时返回错误信息"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 100-10000
+
+dependencies: []
+
+tags: [code, metrics, complexity, analysis]

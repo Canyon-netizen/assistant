@@ -1,0 +1,18 @@
+{
+  "status_code": 200,
+  "body": {
+    "status": "ok",
+    "degraded": true,
+    "degraded_reason": "论文库文件不存在（还没导入？）",
+    "debts": null,
+    "library": {
+      "papers": 0,
+      "blocks": null,
+      "vectors": null,
+      "size_bytes": 0
+    },
+    "measured_at": "2026-10-23T09:03:44+08:00",
+    "cached": false,
+    "age_seconds": 0
+  }
+}

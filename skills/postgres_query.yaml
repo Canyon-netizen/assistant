@@ -1,0 +1,60 @@
+name: postgres_query
+version: "1.0.0"
+description: |
+  Run a read-only SQL query against a PostgreSQL database.
+  Same result shape as sqlite_query: columns, rows, row_count, truncated.
+
+  Use when:
+    - User has a PG DSN / connection info and wants to query it
+    - Data lives in PostgreSQL (not local files)
+  Do NOT use for:
+    - Local SQLite files (use sqlite_query)
+    - MySQL (use mysql_query)
+
+input_schema:
+  type: object
+  properties:
+    query:
+      type: string
+      description: "SQL 语句，只允许 SELECT / WITH / EXPLAIN / SHOW"
+    dsn:
+      type: string
+      description: "postgresql://user:pass@host:5432/dbname；不传则读环境变量 PG_DSN"
+    params:
+      type: array
+      description: "绑定参数（%s 占位）"
+      items: { type: [string, number, boolean, "null"] }
+    max_rows:
+      type: integer
+      default: 1000
+      minimum: 1
+      maximum: 10000
+    statement_timeout_ms:
+      type: integer
+      default: 15000
+      maximum: 120000
+  required: [query]
+
+output_schema:
+  type: object
+  properties:
+    columns: { type: array, items: { type: string } }
+    rows: { type: array, items: { type: object } }
+    row_count: { type: integer }
+    truncated: { type: boolean }
+    execution_ms: { type: number }
+    server_version: { type: string }
+
+failure_handling:
+  retry_count: 1
+  fallback: "连接失败时返回可读错误（缺 PG_DSN / 认证失败 / 超时），不重试认证类错误"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 20-15000
+  network: "1 TCP 连接 + 1 query"
+
+dependencies:
+  - psycopg2-binary
+
+tags: [data, postgres, sql, query]

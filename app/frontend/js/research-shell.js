@@ -1,0 +1,296 @@
+/* 首页只读取科研对象；导航沿用 Chat 分发，点击不隐式生成或执行。 */
+(function () {
+  'use strict';
+  const STAGES = {literature:'文献调研',idea:'形成想法',idea_review:'想法评审',experiment:'实验与复现',writing:'论文写作',paper_review:'论文审稿'};
+  const TASKS = {pending:'待办',in_progress:'进行中',completed:'用户标记完成'};
+  const RUNS = {pending:'等待执行',running:'执行中',ok:'执行完成',partial:'部分完成',failed:'执行失败',interrupted:'运行中断'};
+  const PAGES = {home:'今天',projects:'课题与关注方向',papers:'论文库与笔记',proactive:'代办与面板',workflows:'研究执行',chat:'科研对话',history:'对话历史',skills:'技能工具',files:'文件索引',discovery:'每日发现',reading:'阅读',ideas:'构思',reports:'汇报',tasks:'代办与面板'};
+  const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const id = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
+  let serial = 0, state = {}, observationTimer;
+  const el = name => document.getElementById(name);
+  const button = (action, label, extra='') => `<button type="button" class="shell-button" data-home-action="${action}" ${extra}>${label}</button>`;
+  const hint = text => `<p class="shell-empty">${esc(text)}</p>`;
+  function content(key, render, empty) {
+    const item=state[key];
+    if (!item || item.loading) return hint('正在读取…');
+    if (item.error) return `<p class="shell-read-error" role="status">读取未完成：${esc(item.error)}。可重新读取。</p>`;
+    return item.rows.length ? render(item.rows) : hint(empty);
+  }
+  function count(key) {
+    const item=state[key];
+    return !item || item.loading || item.error ? '—' : String(item.total ?? item.rows.length);
+  }
+  function date(value) {
+    const d=new Date(typeof value === 'number' ? value*1000 : value);
+    return Number.isNaN(d.getTime()) ? '时间未知' : d.toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
+  }
+  // 读取同一模型的生成观测；目录通、配置完整、库内向量都不能作生成证据。
+  function modelData(data) {
+    const r=data?.runtime;
+    if(!r || typeof data.provider!=='string' || typeof data.model!=='string' ||
+      r.provider!==data.provider || r.model!==data.model || r.base_url!==data.base_url ||
+      typeof r.configured!=='boolean' || data.configured!==r.configured ||
+      ![true,false,null].includes(r.reachable) || data.reachable!==r.reachable ||
+      data.available!==(r.reachable===true) || typeof r.reason!=='string' ||
+      !['unknown','unconfigured','ok','error'].includes(r.status) ||
+      !['none','directory','generation','generation_cancelled','generation_limited'].includes(r.evidence))
+      throw new Error('模型观测无法判读');
+    if(['ok','error'].includes(r.status) && (r.evidence!=='generation' || !r.configured ||
+      !data.model || !data.provider || r.reachable!==(r.status==='ok')))
+      throw new Error('缺少当前模型的生成证据');
+    if(r.evidence==='generation' && (!['ok','error'].includes(r.status) || !Number.isFinite(r.age_seconds) || r.age_seconds<0 ||
+      !Number.isFinite(r.ttl_seconds) || r.ttl_seconds<=0 || r.ttl_seconds>3600 ||
+      !Number.isFinite(r.checked_at) || r.checked_at<=0))
+      throw new Error('生成观测时间无法判读');
+    if((r.status==='unknown' && r.reachable!==null) ||
+      (r.status==='unconfigured' && (r.configured || r.reachable!==false)))
+      throw new Error('模型状态相互矛盾');
+    return {data, expired:r.evidence==='generation' && r.age_seconds>=r.ttl_seconds};
+  }
+  function libraryData(data) {
+    const legs=data?.index_legs;
+    if(typeof data.db_exists!=='boolean' || typeof data.degraded!=='boolean' ||
+      !['papers','chunks','embedded'].every(k=>Number.isSafeInteger(data[k]) && data[k]>=0) || !legs ||
+      !['body','meta'].every(k=>legs[k] && ['ok','missing','stale','unknown'].includes(legs[k].state) && Number.isSafeInteger(legs[k].rows) && legs[k].rows>=0) ||
+      !legs.vector || !['ok','none','missing','mismatch','unknown'].includes(legs.vector.state) ||
+      !Number.isSafeInteger(legs.vector.rows) || legs.vector.rows<0 ||
+      typeof legs.vector.configured!=='string' || !Array.isArray(legs.vector.models) ||
+      legs.vector.models.some(m=>typeof m!=='string'))throw new Error('论文索引状态无法判读');
+    if((!data.db_exists && (data.papers || data.chunks || data.embedded)) ||
+      (legs.meta.state==='ok' && legs.meta.rows!==data.papers) ||
+      (legs.body.state==='ok' && legs.body.rows!==data.chunks))throw new Error('关键词索引状态相互矛盾');
+    if(legs.vector.state==='ok' && (!legs.vector.configured || legs.vector.rows===0 ||
+      !legs.vector.models.includes(legs.vector.configured) || legs.vector.rows>data.embedded))
+      throw new Error('向量库存状态相互矛盾');
+    return {data};
+  }
+  function capability(title, status, detail, action, label, tone='unknown') {
+    return `<article class="shell-capability"><div><h3>${esc(title)}</h3><span class="shell-cap-state" data-state="${tone}">${esc(status)}</span></div><p>${esc(detail)}</p>${button(action,label)}</article>`;
+  }
+  function capabilities() {
+    const m=state.model, lib=state.library;
+    let model=capability('回答生成','正在读取','读取当前配置与已有生成观测。','model-settings','查看模型设置');
+    if(m?.error)model=capability('回答生成','状态未读到',m.error,'model-settings','查看模型设置','warning');
+    else if(m?.data) {
+      const r=m.data.runtime, name=[m.data.provider,m.data.model].filter(Boolean).join(' · ');
+      const fresh=r.evidence==='generation' && !m.expired;
+      const status=fresh?(r.status==='ok'?'最近生成成功':'最近生成失败'):r.status==='unconfigured'?'尚未配置':'尚未验证生成';
+      const detail=m.expired?'上次生成观测已过期；可重新读取状态。':r.reason;
+      model=capability('回答生成',status,`${name?name+'。':''}${detail}${fresh?'；这不代表论文理解已通过评测。':''}`,'model-settings','查看模型设置',fresh?(r.status==='ok'?'observed':'warning'):'unknown');
+    }
+    let keyword=capability('关键词检索','正在读取','读取本机论文库的索引状态。','papers','打开文献库');
+    let semantic=capability('语义检索','正在读取','读取当前嵌入模型对应的向量库存。','papers','去文献库验证');
+    if(lib?.error) {
+      keyword=capability('关键词检索','状态未读到',lib.error,'papers','打开文献库','warning');
+      semantic=capability('语义检索','状态未读到','本次未读到索引状态。','papers','打开文献库','warning');
+    } else if(lib?.data) {
+      const d=lib.data, v=d.index_legs.vector;
+      if(d.degraded) {
+        keyword=capability('关键词检索','论文库未读到',d.degraded_reason||'统计读取已降级；不能据此判断库为空。','papers','查看论文库','warning');
+        semantic=capability('语义检索','状态未知','论文库未读到，无法判定向量库存。','papers','查看论文库');
+      } else if(!d.db_exists || d.papers===0) {
+        keyword=capability('关键词检索','尚无论文','先在文献库导入本地论文。','papers','导入论文');
+        semantic=capability('语义检索','尚无论文','导入并建立向量后，可验证近义和跨语言检索。','papers','导入论文');
+      } else {
+        const meta=d.index_legs.meta.state, body=d.index_legs.body.state;
+        const good=meta==='ok' && body==='ok';
+        keyword=capability('关键词检索',good?'索引数量一致':'索引需检查',`${d.papers.toLocaleString('zh-CN')} 篇论文。${good?'标题/摘要与正文索引数量一致；本次没有执行查询。':'部分索引缺失、数量不一致或未知；查询结果可能不完整。'}`,'papers','检索本地论文',good?'observed':'warning');
+        const detail=v.state==='ok'?`${v.configured} · ${v.rows.toLocaleString('zh-CN')} 条向量。库存匹配当前模型；输入主题并选择语义相关性，查询后查看本次状态。`:
+          v.state==='mismatch'?`库内模型 ${v.models.join('、')} 与当前 ${v.configured||'未配置模型'} 不匹配。`:
+          ['none','missing'].includes(v.state)?'当前模型没有可用向量库存；仍可尝试关键词查询。':'当前向量库存无法判读。';
+        semantic=capability('语义检索',v.state==='ok'?'实际检索尚待验证':v.state==='mismatch'?'嵌入模型不匹配':['none','missing'].includes(v.state)?'尚无匹配向量':'状态未知',detail,'papers','去文献库验证',v.state==='mismatch'?'warning':'unknown');
+      }
+    }
+    return `<div class="shell-capabilities-head"><h2>当前能力</h2><span>只读状态 · 不触发生成</span></div><div class="shell-capabilities-grid">${model}${keyword}${semantic}</div>`;
+  }
+  function paintCapabilities() {
+    const host=el('shell-capabilities');if(host)host.innerHTML=capabilities();
+  }
+  // 每栏单独校验；其中一栏坏掉时，不抹掉另外两栏已返回的内容。
+  function todayData(data) {
+    return {sections:Object.fromEntries(['must_read','waiting','in_progress'].map(key=>{
+      const section=data[key];
+      return [key,section && ['ok','unavailable','not_configured'].includes(section.status) && Array.isArray(section.items)
+        && section.items.every(item=>item && typeof item==='object' && !Array.isArray(item))
+        ? section : {status:'unavailable',items:[],reason:'这一栏的数据无法判读'}];
+    }))};
+  }
+  function todaySection(key,title,render,empty) {
+    const today=state.today, section=today?.sections?.[key];
+    const size=key==='must_read'?'':` <span>${section && section.status!=='unavailable'?section.items.length:'—'}</span>`;
+    let body=hint('正在读取…');
+    if(today?.error || section?.status==='unavailable') {
+      body=`<div class="shell-today-message" role="status">${hint('没读到：'+(today.error||section.reason||'原因未提供'))}${button('refresh','重试')}</div>`;
+    } else if(section) {
+      const note=key==='waiting' && section.status==='not_configured'?'还没有配置路由器，这里暂时只显示任务提醒':section.reason;
+      body=(note?`<p class="shell-today-note">${esc(note)}</p>`:'')
+        +(key==='must_read' && section.data_date?`<p class="shell-today-note">数据日期 ${esc(section.data_date)}</p>`:'')
+        +(section.items.length?render(section.items):hint(section.reason||empty));
+    }
+    return `<section class="shell-card shell-today-section" data-today-section="${key}"><div class="shell-card-head"><h2>${title}${size}</h2>${key==='must_read'?button('discovery','去看全部'):''}</div>${body}</section>`;
+  }
+  function sinceDate(value) {
+    if(typeof value==='string' && /^\d{4}-\d{2}-\d{2}/.test(value))return value.slice(0,10);
+    const d=new Date(typeof value==='number'?value*1000:value);
+    return Number.isNaN(d.getTime())?'日期未知':d.toLocaleDateString('zh-CN');
+  }
+  function paintToday() {
+    const host=el('shell-today');if(!host)return;
+    // 其他首页请求完成时保留反馈条，避免重复挂载和打断正在操作的菜单。
+    if(host.todayState===state.today && host.projectState===state.projects)return;
+    host.todayState=state.today;host.projectState=state.projects;
+    host.innerHTML=todaySection('must_read','今日必读',items=>`<div class="shell-today-papers">${items.slice(0,5).map(p=>`<div>${window.PaperCard.html({...p,analysis:p.analysis||{why:p.why}},{compact:true,feedback:true})}${p.id?button('paper','在库里打开',`data-paper-id="${esc(p.id)}"`):''}</div>`).join('')}</div>`,'今天没有要先看的论文')
+      +`<div class="shell-home-grid">${todaySection('waiting','在等你决定',items=>items.map(item=>`<button type="button" class="shell-status-card" data-home-action="tasks"><strong>${esc(item.title)}</strong><span>来自：${esc(item.from)}</span><span>要你做什么：${esc(item.ask)}</span>${item.since?`<span>从 ${esc(sinceDate(item.since))} 起</span>`:''}</button>`).join(''),'当前没有待决定事项')}
+      ${todaySection('in_progress','进行中',items=>items.map(item=>`<article class="shell-status-card"><strong>${esc(item.title)}</strong><p>在哪：${esc(item.where)}</p><p>状态：${esc(item.state)}</p></article>`).join(''),'当前没有进行中的事项')}</div>`;
+    const projects=(state.projects?.rows||[]).map(({id,title})=>({id,title}));
+    host.querySelectorAll('.pf-host').forEach(node=>window.PaperFeedback.mount(node,{paperId:node.dataset.pfPaper,projects}));
+  }
+  function paint() {
+    const host=el('research-home');if(!host)return;
+    if(!el('shell-home-saved'))host.innerHTML=`<div class="shell-page-head"><div><div class="shell-eyebrow">个人研究空间</div><h1>今天</h1><p>从研究目标出发，整理文献、安排任务、查看产物。</p></div><div class="shell-head-actions">${button('new-project','＋ 新课题')}${button('chat','打开对话')}${button('refresh','重新读取')}</div></div><div id="shell-today"></div><div id="shell-home-saved"></div>`;
+    paintToday();
+    el('shell-home-saved').innerHTML=`
+      <section id="shell-capabilities" class="shell-capabilities" aria-label="当前能力">${capabilities()}</section>
+      <div class="shell-journey" aria-label="科研入口">
+        <button class="shell-entry" data-home-action="papers"><span class="shell-step">01</span><strong>整理文献</strong><span>检索论文，选出课题的相关研究</span><b>打开文献库 <span aria-hidden="true">↗</span></b></button>
+        <button class="shell-entry" data-home-action="design"><span class="shell-step">02</span><strong>形成方案</strong><span>描述问题与约束，生成候选思路</span><b>进入方案生成 <span aria-hidden="true">↗</span></b></button>
+        <button class="shell-entry" data-home-action="workflows"><span class="shell-step">03</span><strong>运行与复核</strong><span>选择研究流程，查看运行与证据</span><b>浏览研究流程 <span aria-hidden="true">↗</span></b></button>
+      </div>
+      <div class="shell-home-grid">
+        <section class="shell-card"><div class="shell-card-head"><h2>继续课题 <span>${count('projects')}</span></h2>${button('projects','全部课题 →')}</div>
+          ${content('projects',rows=>rows.slice(0,3).map(p=>`<button class="shell-project-row" data-home-action="project" data-project-id="${esc(p.id)}"><div><strong>${esc(p.title)}</strong><p>${esc(p.objective)}</p></div><span class="shell-pill">${esc(STAGES[p.stage])}</span><span class="shell-row-arrow" aria-hidden="true">→</span></button>`).join(''),'还没有课题。新建一个课题，记录你想解决的问题。')}
+          <div class="shell-card-foot">研究阶段由你维护。</div></section>
+        <section class="shell-card"><div class="shell-card-head"><h2>待推进任务 <span>${count('tasks')}</span></h2>${button('tasks','查看任务 →')}</div>
+          ${content('tasks',rows=>rows.slice(0,3).map(t=>`<button class="shell-task-row" data-home-action="tasks"><span class="shell-task-dot${t.status==='overdue'?' is-overdue':''}"></span><div><strong>${esc(t.title)}</strong><p>${esc(TASKS[t.task_status])} · ${t.status==='overdue'?'已逾期 · ':''}${esc(date(t.due_at))}</p></div></button>`).join(''),'当前没有待推进的任务。可从课题计划创建，或手动添加。')}
+          <div class="shell-card-foot">任务和提醒在本机保存。</div></section>
+      </div>
+      <section class="shell-card"><div class="shell-card-head"><div><h2>最近研究产物</h2><p>文件、运行与人工验收分别核对。</p></div></div>${content('artifacts',rows=>window.ProjectArtifacts.cards(rows,true),'尚无已登记的终态产物。')}</section>
+      <section class="shell-card shell-runs"><div class="shell-card-head"><div><h2>最近执行记录</h2><p>查看执行记录与产物，再核对科研证据。</p></div>${button('runs','全部运行 →')}</div>
+        ${content('runs',rows=>rows.map(r=>`<button class="shell-run-row" data-home-action="run" data-run-id="${esc(r.run_id)}"><strong>${esc(r.name)}</strong><span class="shell-pill${['failed','interrupted','partial'].includes(r.status)?' shell-pill--warn':''}">${esc(RUNS[r.status])}</span><span>${r.steps.filter(s=>s.output_path).length} 个产物引用</span><time>${esc(date(r.started_at))}</time><span aria-hidden="true">→</span></button>`).join(''),'尚无保存的运行记录。选择研究流程后，可在这里找回产物。')}
+      </section><p class="shell-home-note">首页读取保存的数据与已有状态；生成方案和执行流程都由你发起。</p>`;
+  }
+  async function request(url, envelope=true) {
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
+    try {
+      const response=await fetch(url,{signal:controller.signal});const data=await response.json();
+      if(!response.ok || !data || typeof data!=='object' || (envelope && data.status!=='ok'))throw new Error(typeof data?.detail==='string'?data.detail:'服务没有返回可判读的数据');
+      return data;
+    } finally {clearTimeout(timer);}
+  }
+  async function refresh() {
+    const token=++serial;
+    clearTimeout(observationTimer);
+    state={today:{loading:true},projects:{loading:true},tasks:{loading:true},runs:{loading:true},artifacts:{loading:true},model:{loading:true},library:{loading:true}};paint();
+    const sources=[
+      ['today','/api/home/today',todayData,false],
+      ['model','/api/chat/status',modelData,false],
+      ['library','/api/papers/stats',libraryData],
+      ['projects','/api/research-projects',data=>{
+        if(!Array.isArray(data.projects)||data.projects.some(p=>!p||!id(p.id)||typeof p.title!=='string'||typeof p.objective!=='string'||!STAGES[p.stage]||!['active','archived'].includes(p.status)))throw new Error('课题列表无法判读');
+        return {rows:data.projects.filter(p=>p.status==='active')};}],
+      ['tasks','/api/proactive/task-reminders',data=>{
+        if(!Array.isArray(data.tasks)||data.tasks.some(t=>!t||!id(t.id)||typeof t.title!=='string'||!TASKS[t.task_status]||!Number.isFinite(t.due_at)))throw new Error('任务列表无法判读');
+        return {rows:data.tasks.filter(t=>t.task_status!=='completed')};}],
+      ['artifacts','/api/research-artifacts?limit=4',data=>({rows:window.ProjectArtifacts.validate(data).items})],
+      ['runs','/api/workflows/runs?limit=4&offset=0',data=>{
+        if(!Array.isArray(data.runs)||data.runs.some(r=>!r||typeof r.name!=='string'||!/^[A-Za-z0-9_.-]{1,160}$/.test(r.run_id||'')||!RUNS[r.status]||!Array.isArray(r.steps)||r.steps.some(s=>!s||typeof s!=='object')))throw new Error('运行列表无法判读');
+        return {rows:data.runs};}],
+    ];
+    await Promise.all(sources.map(async([key,url,validate,envelope])=>{
+      try {
+        const data=validate(await request(url,envelope));
+        if(token===serial) {
+          state[key]=data;
+          if(key==='model' && data.data.runtime.evidence==='generation' && !data.expired) {
+            const r=data.data.runtime;
+            observationTimer=setTimeout(()=>{if(token===serial){state.model.expired=true;paintCapabilities();}},(r.ttl_seconds-r.age_seconds)*1000);
+          }
+        }
+      }
+      catch(error){if(token===serial)state[key]={error:error.name==='AbortError'?'等待超过 8 秒':error.message};}
+      if(token===serial)paint();
+    }));
+  }
+  async function action(event) {
+    if(event.target.closest('[data-artifact-run]'))return window.ProjectArtifacts.action(event);
+    const target=event.target.closest('[data-home-action]');if(!target)return;
+    try {
+      switch(target.dataset.homeAction) {
+        case 'refresh':return refresh();
+        case 'new-project':return await window.ProjectWorkbench.open();
+        case 'project':return await window.ProjectWorkbench.open(target.dataset.projectId);
+        case 'projects':return window.Chat.setActivity('projects');
+        case 'model-settings':window.openSettings();document.querySelector('.settings-tabs [data-tab="llm"]')?.click();return;
+        case 'papers':return window.Papers.openPanel();
+        case 'paper':
+          window.Chat.setActivity('papers');
+          try {
+            const paper=await window.Papers.openPaper(target.dataset.paperId.replace(/^arxiv:/i,''));
+            if(!paper)window.Chat.toast('这篇还没入库','warn');
+          } catch(error){window.Chat.toast('这篇还没入库：'+error.message,'warn');}
+          return;
+        case 'discovery':return open('discovery');
+        case 'tasks':return open('tasks');
+        case 'design':return open('ideas');
+        case 'runs':window.Chat.setActivity('workflows');return await window.WorkflowClient.switchView('history');
+        case 'run':return await window.WorkflowClient.openRun(target.dataset.runId);
+        case 'workflows':window.Chat.setActivity('workflows');return await window.WorkflowClient.switchView('templates');
+        case 'chat':return window.Chat.setActivity('chat');
+      }
+    } catch(error){window.Chat?.toast('打开未完成：'+error.message,'warn');}
+  }
+  function location(name) {
+    if(document.body)document.body.dataset.activeView=name;
+    const title=el('shell-page-title');if(title)title.textContent=PAGES[name]||'科研助手';
+    document.querySelectorAll('[data-activity]').forEach(btn=>{
+      btn.classList[btn.dataset.activity===name?'add':'remove']('active');
+      if(btn.dataset.activity===name)btn.setAttribute('aria-current','page');else btn.removeAttribute('aria-current');
+    });
+    document.body?.classList.remove('shell-nav-open');
+    el('shell-nav-toggle')?.setAttribute('aria-expanded','false');
+    const reading=el('shell-reading-note');if(reading)reading.classList[name==='reading'?'remove':'add']('hidden');
+    const ideas=el('shell-ideas-note');if(ideas)ideas.classList[name==='ideas'?'remove':'add']('hidden');
+    const papersTitle=el('shell-papers-title');if(papersTitle)papersTitle.textContent=name==='reading'?'阅读':'论文库与笔记';
+    const proactiveTitle=el('shell-proactive-title');if(proactiveTitle)proactiveTitle.textContent=PAGES[name]||'代办与面板';
+  }
+  function open(name) {
+    try {
+      if(name==='reading')window.Papers.openPanel();
+      else if(name==='ideas')window.Designer.setMode(true);
+      else window.ProactiveClient.openTab({discovery:'papers',reports:'daily',tasks:'tasks'}[name]);
+      location(name);
+    } catch(error){window.Chat?.toast('打开未完成：'+error.message,'warn');}
+  }
+  function advancedOptions() {
+    const toolbar=document.querySelector('.composer-toolbar .left');if(!toolbar)return;
+    const options=document.createElement('details');options.className='shell-options';
+    const summary=document.createElement('summary');summary.textContent='更多选项';options.appendChild(summary);
+    const panel=document.createElement('div');panel.className='shell-options-body';options.appendChild(panel);
+    for(const name of ['ccf-only-toggle','btn-ultra']){const control=el(name);if(control)panel.appendChild(control);}
+    if(!panel.children.length)return;
+    toolbar.appendChild(options);
+    const sync=()=>{summary.textContent=Array.from(panel.children).some(b=>b.dataset.on==='1')?'更多选项 · 已启用':'更多选项';};
+    if(typeof MutationObserver==='function')new MutationObserver(sync).observe(panel,{subtree:true,attributes:true,attributeFilter:['data-on']});
+    sync();
+    for(const [name,label] of [['btn-mode-designer','方案生成'],['web-search-toggle','联网查资料'],['btn-attach','附件']]){const control=el(name);if(control)control.textContent=label;}
+    document.addEventListener('click',event=>{if(!options.contains(event.target))options.open=false;});
+    options.addEventListener('keydown',event=>{if(event.key==='Escape'){options.open=false;summary.focus();}});
+  }
+  window.ResearchShell={refresh,open,location};
+  window.addEventListener('activity-changed',event=>location(event.detail.name));
+  document.addEventListener('DOMContentLoaded',()=>{
+    el('research-home')?.addEventListener('click',action);
+    el('shell-nav-toggle')?.addEventListener('click',()=>{
+      const open=document.body.classList.toggle('shell-nav-open');el('shell-nav-toggle').setAttribute('aria-expanded',String(open));
+    });
+    advancedOptions();
+    // 配置模块会写入全名；头像只显示首字，完整名称继续在其 title 内。
+    const avatar=el('activity-profile');
+    if(avatar && typeof MutationObserver==='function') {
+      const syncAvatar=()=>{if(avatar.textContent.length>1)avatar.textContent=avatar.textContent.slice(0,1).toUpperCase();};
+      new MutationObserver(syncAvatar).observe(avatar,{childList:true,characterData:true,subtree:true});syncAvatar();
+    }
+    window.Chat.setActivity('home');
+  });
+})();

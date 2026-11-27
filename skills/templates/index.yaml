@@ -1,0 +1,61 @@
+# LaTeX 模板索引
+# 模板根目录相对于本文件
+templates_dir: .
+
+templates:
+  - name: article-basic
+    kind: paper
+    path: article-basic
+    entry: main.tex
+    engine: xelatex
+    description: "通用单栏论文（中英文混排，ctexart）"
+    variables: [title, author, affiliation, email, abstract, keywords]
+    files: [main.tex, refs.bib]
+
+  - name: ieee-conference
+    kind: paper
+    path: ieee-conference
+    entry: main.tex
+    engine: pdflatex
+    description: "IEEE 会议双栏（IEEEtran conference class）"
+    variables: [title, author, affiliation, email, abstract, keywords]
+    files: [main.tex, refs.bib]
+
+  - name: neurips
+    kind: paper
+    path: neurips
+    entry: main.tex
+    engine: pdflatex
+    description: "NeurIPS 投稿（neurips_2026.sty）"
+    variables: [title, author, affiliation, abstract]
+    files: [main.tex]
+
+  - name: tech-report
+    kind: report
+    path: tech-report
+    entry: main.tex
+    engine: xelatex
+    description: "技术报告 / 实验记录，单栏无页数限制"
+    variables: [title, author, date, summary]
+    files: [main.tex]
+
+  - name: resume
+    kind: resume
+    path: resume
+    entry: main.tex
+    engine: xelatex
+    description: "一页简历（中文，按 section 填写经历）"
+    variables: [name, email, phone, github, summary]
+    files: [main.tex]
+
+  - name: beamer-slides
+    kind: slides
+    path: beamer-slides
+    entry: main.tex
+    engine: xelatex
+    description: "组会 / 会议 slides（beamer metropolis 主题）"
+    variables: [title, author, institute, date]
+    files: [main.tex, refs.bib]
+
+# 骨架文件里的占位符写法：{{var}} / 渲染见 B-014-2
+placeholder_syntax: "{{var}}"

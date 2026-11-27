@@ -1,0 +1,114 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # ⚠⚠ **"3.9" 已删**（2026-10-22）—— 它**不可能通过**，留着就是白烧 CI。
+        #   原因：`anext()` 是 **Python 3.10+ 才有的内建函数**，而本仓多处用它：
+        #     tests/core/test_async_stream.py
+        #     tests/app/test_chat_responsiveness.py
+        #     tests/app/test_chat_workflow_lifecycle.py
+        #   ⇒ 3.9 档上这些判据直接 NameError ⇒ ⇒ **矩阵下限应当是 3.10**。
+        #   （本机 venv 是 Python 3.11.15。）
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install deps
+        # ⚠⚠ 2026-10-22 修：原来是 `pip install -e ".[dev]"` ⇒
+        #   **本仓根目录没有任何打包元数据**（pyproject.toml / setup.py /
+        #   setup.cfg **都不存在**）⇒ ⇒ 那一行**必然失败** ⇒
+        #   ⇒ ⇒ **这个 CI 从来没有执行过任何一条测试**
+        #     （两个 job 的 Install 步都死在这一行上）。
+        # ⇒ 现在按仓库既有的两份清单装 —— 它们才是依赖的**单一真相源**：
+        #   requirements-app.txt（app 运行期） + requirements-dev.txt（判据 + 闸门）。
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-app.txt -r requirements-dev.txt
+      - name: Lint
+        # ⚠ 跑的是**全仓**（`ruff check .`），规则集读仓库根的 `ruff.toml`。
+        #   原来这里只列了 7 个目录（app/ agents/ core/ skills/ workflows/
+        #   memory/ tests/ telemetry/）⇒ **漏掉了** indexer/ db/ scripts/
+        #   workflow_editor/ plugin_sdk/ sdk/ packaging/ prompts/ sandbox/
+        #   training/ benchmarks/ … ⇒ ⇒ 漏检的地方等于没有闸门。
+        #   （`ruff.toml` 里另外钉了 target-version=py310 与排除清单。）
+        # ⚠ ruff 装在 requirements-dev.txt 里 —— 此前**任何清单都没声明它**
+        #   ⇒ CI 里根本没装 ⇒ 这一步必红 ⇒ ⇒ 上面那句 pip install 已经装上。
+        run: ruff check .
+      - name: Test
+        # ⚠️ 必须走 `make test`（按目录分进程），不能 `pytest tests/ skills/tests/ ...`
+        # 一把梭。原因见 Makefile 顶部注释：`tests/test_skill_auto.py` 的 mock_all()
+        # 泄漏了 json.load / yaml.safe_load（m.stop() 之后仍是 MagicMock），
+        # 跨目录单进程跑会让后面 skills/tests 的用例集体报错。
+        # 实测一把梭 = 151 failed / 869 errors，而同一批用例分进程跑全绿。
+        # 那 151 个"失败"全是污染，不是真缺陷。
+        run: make test
+
+      # 回归报告 —— 「红的数」的**可复核版本**。
+      #
+      # ⚠ 为什么这一步存在：`make test` 已经在 `.runtime/last_test_all.log`
+      #   留了整份日志 ⇒ 这一步把它汇成机器可读的数：
+      #   · **收集期错误也计入红**（pytest 把它归成 error 而不是 failed
+      #     ⇒ 只数 failed 的报数偏少 ⇒ 「那个目录一条没跑」就看不见了）
+      #   · 「**一条判据都没跑**」的条目单独列出来
+      #   · 看不懂 / 不是全量 ⇒ **退出码 2** ⇒ 响亮失败，不许报「全绿」
+      #
+      # ⚠ `if: always()` —— 判据红的时候这一步**也要跑**
+      #   ⇒ ⇒ 否则「红的数」恰恰在最需要它的那一次（红的时候）**不出现**。
+      # ⚠ 只在 3.11 那一档跑：报告是对**同一份**日志的汇总，与 Python 版本无关
+      #   ⇒ ⇒ 三档各跑一遍是白烧 CI。
+      # ⚠ 没有日志 ⇒ 这一步**根本没跑** ⇒ 「红的数」这一层没有证据 ⇒ 判红。
+      - name: Regression report (红的数)
+        if: always() && matrix.python-version == '3.11'
+        run: |
+          if [ -f .runtime/last_test_all.log ]; then
+            python -m scripts.test_entry_report --log .runtime/last_test_all.log
+          else
+            echo "⚠ 没有回归日志 ⇒ 这一步**根本没跑** ⇒ 「红的数」这一层没有证据"
+            exit 1
+          fi
+
+      # 前端（node）测试 —— 2026-10-01 补上。
+      # 这批文件是 app/frontend/tests/*.test.mjs，pytest 收不了，而在此之前
+      # **CI 里一次都没跑过它们**（Makefile 和 workflows 都没提过 frontend），
+      # 也就是说 17 个文件全是「写好了却从没人跑」。现在每个 PR 都会跑一次。
+      # 只在 3.11 这一档跑：纯 JS，与 Python 版本无关，四个版本各跑一遍是白烧 CI。
+      - name: Frontend tests (node)
+        if: matrix.python-version == '3.11'
+        run: make test-frontend
+
+  # ── 评测门禁 ──
+  # judge 不可信时判 INCONCLUSIVE（退出码 2），**绝不当通过**。
+  # 这一步跑的是门禁自身的自检（用构造数据验证三种判定都能正确产出），
+  # 不跑真实评测 —— 真实评测需要 LLM，CI 里没有。
+  eval-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install deps
+        # ⚠⚠ 同上：原来是 `pip install -e ".[dev]"` ⇒ 本仓**没有打包元数据**
+        #   ⇒ 那一行必红 ⇒ ⇒ 这个 job 也从来没跑起来过。
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-app.txt -r requirements-dev.txt
+      - name: Gate self-test
+        run: python -m pytest tests/benchmarks/ -q
+      - name: Gate smoke (三种判定都能正确产出)
+        run: python scripts/gate_smoke.py

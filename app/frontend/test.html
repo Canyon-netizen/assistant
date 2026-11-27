@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>LLM 直接测试</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+      background: #1e1e1e;
+      color: #d4d4d4;
+      max-width: 800px;
+      margin: 40px auto;
+      padding: 24px;
+    }
+    h1 { color: #fff; font-size: 20px; }
+    .status { padding: 8px 12px; border-radius: 4px; margin: 12px 0; font-size: 13px; }
+    .ok { background: rgba(78, 201, 176, 0.15); color: #4ec9b0; }
+    .err { background: rgba(244, 71, 71, 0.15); color: #f48771; }
+    .pending { background: rgba(252, 211, 77, 0.15); color: #dcdcaa; }
+    textarea { width: 100%; min-height: 80px; padding: 10px; background: #2b2b2b; border: 1px solid #3c3c3c; color: #fff; border-radius: 6px; font-family: inherit; font-size: 14px; box-sizing: border-box; }
+    button { padding: 10px 20px; background: #007acc; color: #fff; border: none; border-radius: 6px; cursor: pointer; font-size: 14px; margin-top: 12px; }
+    button:hover { background: #1f8ad2; }
+    button:disabled { background: #555; cursor: not-allowed; }
+    .reply { margin-top: 20px; padding: 16px; background: #252526; border: 1px solid #3c3c3c; border-radius: 8px; white-space: pre-wrap; line-height: 1.6; }
+    .info { color: #858585; font-size: 12px; }
+    button.diag { background: #4ec9b0; margin-left: 8px; }
+  </style>
+</head>
+<body>
+  <h1>🔬 LLM 真实调用测试</h1>
+  <p class="info">这个页面是隔离测试,绕过 chat.js,直接调后端。如果这个能用,问题就在前端 chat.js。如果不能用,问题在 LLM 配置。</p>
+
+  <div id="status" class="status pending">⏳ 等待测试</div>
+
+  <h3>1. 创建 session</h3>
+  <button id="btn-create">创建新 session</button>
+  <div id="session-result" class="info"></div>
+
+  <h3>2. 发消息</h3>
+  <textarea id="message" placeholder="输入消息...">用一句话介绍量子计算</textarea>
+  <button id="btn-send">发送 → 调 LLM</button>
+  <div id="reply" class="reply" style="display:none"></div>
+
+  <h3>3. 诊断</h3>
+  <button id="btn-diag" class="diag">打印所有 JS 模块加载状态</button>
+  <pre id="diag-out" class="info"></pre>
+
+  <h3>4. Thinking 折叠 demo(点我看效果)</h3>
+  <p class="info">下面是一个模拟的 AI 回复,带 <code>&lt;thinking&gt;...&lt;/thinking&gt;</code> 块。点 <strong>"🧠 思考过程"</strong> 折叠标题展开/收起。</p>
+  <div id="thinking-demo" class="reply"></div>
+  <button id="btn-thinking" class="diag">演示 thinking 折叠</button>
+
+  <h3>5. 主题切换(深色 ↔ 浅色 ↔ 跟随系统)</h3>
+  <p class="info">点下面的按钮在 <code>dark → light → system → dark</code> 之间循环。状态栏右下角会显示当前主题。</p>
+  <button id="btn-theme" style="background: #4ec9b0">🌓 切换主题</button>
+  <div id="theme-status" class="reply" style="font-family: ui-monospace, monospace; font-size: 12px; color: #858585"></div>
+
+  <script>
+    // thinking 折叠 demo
+    const SAMPLE = `<thinking>
+让我分析一下这个用户的问题。
+用户问了"用一句话介绍量子计算"。
+我需要:
+1. 定义量子计算
+2. 提到关键概念(量子比特、叠加、纠缠)
+3. 突出与经典计算的区别
+4. 保持一句话长度
+5. 保持通俗易懂
+我应该用"叠加和纠缠"这两个关键词。
+好,开始组织答案。
+</thinking>
+
+量子计算是一种利用量子比特的**叠加**与**纠缠**特性进行信息处理的新型计算范式,在特定问题上具有超越经典计算机的潜力。`;
+
+    function md(text) {
+      if (!text) return '';
+      let h = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      h = h.replace(/&lt;thinking&gt;([\s\S]*?)&lt;\/thinking&gt;/g, (m, content) => {
+        const firstLine = content.trim().split('\n')[0].slice(0, 100);
+        return '<details class="thinking-block"><summary>🧠 思考过程 <span class="thinking-preview">' + firstLine + '…</span></summary><pre class="thinking-content">' + content + '</pre></details>';
+      });
+      h = h.replace(/```(\w*)\n([\s\S]*?)```/g, (m, lang, code) => '<pre><code>' + code + '</code></pre>');
+      h = h.replace(/`([^`]+)`/g, '<code>$1</code>');
+      h = h.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      h = h.split(/\n\n+/).map(p => p.startsWith('<') ? p : '<p>' + p.replace(/\n/g, '<br>') + '</p>').join('\n');
+      return h;
+    }
+
+    document.getElementById('btn-thinking').onclick = () => {
+      document.getElementById('thinking-demo').style.display = 'block';
+      document.getElementById('thinking-demo').innerHTML = md(SAMPLE);
+    };
+
+    // 主题切换
+    const themeOrder = ['dark', 'light', 'system'];
+    document.getElementById('btn-theme').onclick = () => {
+      const html = document.documentElement;
+      const cur = html.getAttribute('data-theme') || 'dark';
+      const idx = themeOrder.indexOf(cur);
+      const next = themeOrder[(idx + 1) % themeOrder.length];
+      html.setAttribute('data-theme', next);
+      document.getElementById('theme-status').textContent =
+        'data-theme="' + next + '"\n' +
+        'current bg = ' + getComputedStyle(document.body).backgroundColor + '\n' +
+        'current fg = ' + getComputedStyle(document.body).color;
+    };
+    // 初始显示
+    document.getElementById('theme-status').textContent =
+      'data-theme="' + (document.documentElement.getAttribute('data-theme') || 'dark') + '"\n' +
+      '点按钮切换';
+  </script>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    const setStatus = (text, cls) => {
+      const el = $('status');
+      el.textContent = text;
+      el.className = 'status ' + cls;
+    };
+
+    let currentSession = null;
+
+    $('btn-create').onclick = async () => {
+      setStatus('⏳ 创建中...', 'pending');
+      try {
+        const r = await fetch('/api/chat/sessions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: 'isolation test' }),
+        });
+        const d = await r.json();
+        currentSession = d;
+        $('session-result').textContent = 'session: ' + JSON.stringify(d);
+        setStatus('✓ Session 创建成功 (id=' + d.id + ')', 'ok');
+      } catch (e) {
+        setStatus('✗ Session 创建失败: ' + e.message, 'err');
+      }
+    };
+
+    $('btn-send').onclick = async () => {
+      const text = $('message').value.trim();
+      if (!text) return;
+      if (!currentSession) {
+        alert('先创建 session');
+        return;
+      }
+      setStatus('⏳ 调用 LLM 中...', 'pending');
+      $('btn-send').disabled = true;
+      try {
+        const r = await fetch(`/api/chat/sessions/${currentSession.id}/messages`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message: text, stream: false }),
+        });
+        const d = await r.json();
+        $('reply').style.display = 'block';
+        const last = (d.session && d.session.messages && d.session.messages.slice(-1)[0]) || {};
+        $('reply').textContent = `[${last.role || '?'}] ${last.content || JSON.stringify(d, null, 2)}`;
+        setStatus('✓ LLM 调用成功!', 'ok');
+      } catch (e) {
+        setStatus('✗ LLM 调用失败: ' + e.message, 'err');
+      } finally {
+        $('btn-send').disabled = false;
+      }
+    };
+
+    $('btn-diag').onclick = async () => {
+      const lines = [];
+      lines.push('--- 模块加载状态 ---');
+      ['util', 'error', 'health', 'model-manager', 'monitor', 'profile',
+       'settings', 'settings-llm', 'chat', 'chat-search', 'chat-sidebar',
+       'i18n', 'markdown-renderer', 'onboarding', 'settings-search',
+       'skills', 'app'].forEach(name => {
+        lines.push(`  ${name.padEnd(20)}: ${typeof window[name] !== 'undefined' ? 'OK' : 'MISSING'}`);
+      });
+      lines.push('');
+      lines.push('--- 全局函数 ---');
+      ['sendMessage', 'loadSessions', 'loadSession', 'refreshHealth',
+       'createNewSession', 'Chat'].forEach(name => {
+        lines.push(`  window.${name.padEnd(20)}: ${typeof window[name]}`);
+      });
+      lines.push('');
+      lines.push('--- 直接 fetch /health ---');
+      try {
+        const r = await fetch('/health');
+        const d = await r.json();
+        lines.push('  status: ' + d.status);
+        lines.push('  modules: ' + d.modules.join(','));
+      } catch (e) {
+        lines.push('  ERROR: ' + e.message);
+      }
+      $('diag-out').textContent = lines.join('\n');
+    };
+  </script>
+</body>
+</html>

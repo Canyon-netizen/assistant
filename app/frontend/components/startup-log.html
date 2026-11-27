@@ -1,0 +1,239 @@
+<!-- app/frontend/components/startup-log.html (A-019-1) -->
+<!-- 启动日志可折叠面板，支持查看和复制 -->
+<style>
+.startup-log-toggle {
+  position: fixed;
+  bottom: 16px;
+  right: 16px;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--accent, #4a9eff);
+  border: none;
+  color: white;
+  font-size: 16px;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+  z-index: 99;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.startup-log-toggle:hover {
+  background: var(--accent-dim, #2c5e8f);
+}
+.startup-log-toggle .badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  background: #f44336;
+  color: white;
+  font-size: 10px;
+  padding: 2px 5px;
+  border-radius: 10px;
+  display: none;
+}
+.startup-log-toggle .badge.show { display: block; }
+
+.startup-log-panel {
+  position: fixed;
+  bottom: 60px;
+  right: 16px;
+  width: 420px;
+  max-height: 320px;
+  background: var(--bg-elevated, #1a1f26);
+  border: 1px solid var(--border, #2a3038);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.3);
+  z-index: 100;
+  font-family: ui-monospace, 'SF Mono', monospace;
+  font-size: 11px;
+  display: none;
+  overflow: hidden;
+}
+.startup-log-panel.open { display: block; }
+
+.startup-log-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  background: var(--bg, #0f1419);
+  border-bottom: 1px solid var(--border, #2a3038);
+  cursor: pointer;
+}
+.startup-log-header:hover {
+  background: rgba(74, 158, 255, 0.1);
+}
+.startup-log-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--fg, #e8eaed);
+}
+.startup-log-actions {
+  display: flex;
+  gap: 6px;
+}
+.startup-log-actions button {
+  background: none;
+  border: 1px solid var(--border, #2a3038);
+  color: var(--fg-dim, #9aa0a6);
+  padding: 2px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 10px;
+  font-family: inherit;
+}
+.startup-log-actions button:hover {
+  background: var(--accent, #4a9eff);
+  color: white;
+  border-color: var(--accent, #4a9eff);
+}
+
+.startup-log-body {
+  max-height: 250px;
+  overflow-y: auto;
+  padding: 8px 12px;
+}
+.log-entry {
+  display: flex;
+  gap: 8px;
+  padding: 3px 0;
+  border-bottom: 1px solid rgba(42, 48, 56, 0.5);
+  line-height: 1.4;
+}
+.log-entry:last-child { border-bottom: none; }
+.log-time {
+  color: var(--fg-dim, #9aa0a6);
+  white-space: nowrap;
+  min-width: 55px;
+}
+.log-stage {
+  color: var(--accent, #4a9eff);
+  white-space: nowrap;
+  min-width: 60px;
+}
+.log-status { font-weight: 600; white-space: nowrap; }
+.log-status.start { color: #9aa0a6; }
+.log-status.progress { color: #ff9800; }
+.log-status.success { color: #4caf50; }
+.log-status.error { color: #f44336; }
+.log-status.warn { color: #ff9800; }
+.log-message {
+  color: var(--fg, #e8eaed);
+  flex: 1;
+  word-break: break-word;
+}
+.log-empty {
+  color: var(--fg-dim, #9aa0a6);
+  text-align: center;
+  padding: 20px;
+}
+</style>
+
+<!-- 浮动切换按钮 -->
+<button class="startup-log-toggle" id="log-toggle" onclick="toggleStartupLog()" title="启动日志">
+  📋
+  <span class="badge" id="log-badge"></span>
+</button>
+
+<!-- 日志面板 -->
+<div class="startup-log-panel" id="startup-log-panel">
+  <div class="startup-log-header" onclick="toggleStartupLog()">
+    <div class="startup-log-title">
+      <span>📋</span>
+      <span>启动日志</span>
+    </div>
+    <div class="startup-log-actions" onclick="event.stopPropagation()">
+      <button onclick="copyStartupLogs()">复制</button>
+      <button onclick="refreshStartupLogs()">刷新</button>
+      <button onclick="toggleStartupLog()">✕</button>
+    </div>
+  </div>
+  <div class="startup-log-body" id="log-body">
+    <div class="log-empty">点击"刷新"加载日志</div>
+  </div>
+</div>
+
+<script>
+// 启动日志逻辑 (A-019-1)
+let startupLogVisible = false;
+
+function toggleStartupLog() {
+  startupLogVisible = !startupLogVisible;
+  const panel = document.getElementById('startup-log-panel');
+  if (panel) panel.classList.toggle('open', startupLogVisible);
+  if (startupLogVisible) loadStartupLogs();
+}
+
+async function loadStartupLogs() {
+  const body = document.getElementById('log-body');
+  if (!body) return;
+
+  try {
+    const resp = await fetch('/api/startup/logs');
+    const data = await resp.json();
+    const logs = data.logs || [];
+
+    if (logs.length === 0) {
+      body.innerHTML = '<div class="log-empty">暂无日志</div>';
+      return;
+    }
+
+    const stageNames = {
+      logger: '日志', splash: '启动页', backend: '后端',
+      ollama: 'LLM', frontend: '前端', main_window: '主窗口', profile: '配置',
+    };
+
+    body.innerHTML = logs.map(log => `
+      <div class="log-entry">
+        <span class="log-time">${(log.elapsed_ms || 0).toFixed(0)}ms</span>
+        <span class="log-stage">${stageNames[log.stage] || log.stage}</span>
+        <span class="log-status ${log.status}">${log.status}</span>
+        <span class="log-message">${escapeHtml(log.message || '')}</span>
+      </div>
+    `).join('');
+
+    // 更新错误计数 badge
+    const summary = data.summary || {};
+    const badge = document.getElementById('log-badge');
+    if (badge) {
+      const total = (summary.error_count || 0) + (summary.warn_count || 0);
+      badge.textContent = total || '';
+      badge.classList.toggle('show', total > 0);
+    }
+  } catch (e) {
+    body.innerHTML = `<div class="log-empty">加载失败: ${escapeHtml(e.message)}</div>`;
+  }
+}
+
+async function refreshStartupLogs() {
+  await loadStartupLogs();
+}
+
+async function copyStartupLogs() {
+  try {
+    const resp = await fetch('/api/startup/logs/text');
+    const data = await resp.json();
+    const text = data.text || '';
+    if (!text) { alert('日志为空'); return; }
+    await navigator.clipboard.writeText(text);
+    alert('日志已复制到剪贴板');
+  } catch (e) {
+    // 降级：选中文本
+    const body = document.getElementById('log-body');
+    if (body) {
+      const range = document.createRange();
+      range.selectNodeContents(body);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.execCommand('copy');
+      sel.removeAllRanges();
+      alert('日志已复制');
+    }
+  }
+}
+
+</script>

@@ -1,0 +1,86 @@
+name: github_search
+version: "1.1.0"
+description: |
+  Find code repositories on GitHub, typically from a paper title.
+  Wraps the Search API, turns rate-limit responses into an actionable
+  message, and ranks candidates by stars/log-scaled, official owner,
+  recency (exp decay) and README keyword hits.
+
+  Use when:
+    - User asks "这篇论文的代码在哪 / 有没有官方实现"
+    - User wants candidate repos before cloning (see code_reproduce)
+  Do NOT use for:
+    - Reading a repo's files (clone it, then use code_reproduce)
+    - Searching inside a single repo (use the code search endpoint later)
+
+input_schema:
+  type: object
+  properties:
+    query:
+      type: string
+      description: "直接给定搜索词（与 paper_title 二选一）"
+    paper_title:
+      type: string
+      description: "论文标题，内部会去标点后当关键词搜"
+    limit:
+      type: integer
+      default: 10
+      minimum: 1
+      maximum: 30
+      description: "返回数量"
+    sort:
+      type: string
+      enum: [stars, forks, updated, best_match]
+      default: stars
+      description: "排序方式"
+    language:
+      type: string
+      description: "语言过滤，如 python"
+    extra_qualifiers:
+      type: string
+      description: "附加 GitHub 查询限定，如 'in:readme'"
+  anyOf:
+    - required: [query]
+    - required: [paper_title]
+
+output_schema:
+  type: object
+  properties:
+    total:
+      type: integer
+      description: "搜索结果总数"
+    query:
+      type: string
+      description: "实际使用的搜索词"
+    data:
+      type: array
+      items:
+        type: object
+        properties:
+          full_name: { type: string }
+          owner: { type: string }
+          description: { type: string }
+          html_url: { type: string }
+          stars: { type: integer }
+          forks: { type: integer }
+          language: { type: string }
+          topics: { type: array, items: { type: string } }
+          pushed_at: { type: string }
+          archived: { type: boolean }
+    error:
+      type: string
+
+failure_handling:
+  retry_count: 1
+  fallback: "限流时返回 error + reset 时间，由调用方决定等待"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 500-3000
+  network: "1 HTTP GET（未认证 10 req/min，带 token 30 req/min）"
+  rate_limit: "search API 单独配额，与 REST 主配额不同"
+
+env:
+  GITHUB_TOKEN: "可选；设置后限额从 10 提到 30 req/min"
+
+dependencies: []

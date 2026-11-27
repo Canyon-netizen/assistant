@@ -1,0 +1,19 @@
+{
+  "win_rate": 0.8,
+  "mean_score": 0.75,
+  "n": 20,
+  "verdict": "pass",
+  "meta": {
+    "source": "benchmarks/results/bare-MiniMax-M3.current-corpus.jsonl",
+    "corpus": {
+      "db": "/Users/zhourui/code/assistant/memory_store/papers.db",
+      "papers": 18142,
+      "chunks": 47867,
+      "searchable_papers": 799,
+      "meta_indexed": null,
+      "ids_sha256": "af65c5e285d9abaf",
+      "status": "ok",
+      "coverage": 4.4
+    }
+  }
+}

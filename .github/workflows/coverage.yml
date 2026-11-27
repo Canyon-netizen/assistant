@@ -1,0 +1,26 @@
+name: Coverage
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: pip install -e ".[dev]"
+      - name: Run pytest with coverage
+        run: |
+          python -m pytest tests/ skills/tests/ memory/tests/ agents/tests/ \
+            --cov=app --cov=agents --cov=core --cov=skills --cov=memory --cov=workflows \
+            --cov-report=xml --cov-report=term --cov-fail-under=60
+      - name: Upload to Codecov
+        uses: codecov/codecov-action@v7
+        with:
+          file: coverage.xml

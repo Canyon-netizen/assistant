@@ -1,0 +1,318 @@
+"""十个工具的业务函数；依赖显式传入，不依赖 MCP 服务实例。"""
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from operator import itemgetter
+from typing import Any
+
+from mcp.server.mcpserver.exceptions import ToolError
+
+from core.records import MemoryItem, Paper, paper_from_row
+from core import directions
+from core.paper_ids import parse_arxiv_id
+from indexer.search import TOP_K_MAX
+from mcp_server import state as state_store
+
+
+def directions_get(project_id: str | None = None) -> dict[str, Any]:
+    """沿用 active_rows 的只读、坏记录处理与方向正文校验。"""
+    if project_id is not None:
+        from app.backend.research_projects import identifier
+        try:
+            identifier(project_id)
+        except ValueError as exc:
+            raise ToolError(f"{exc}：请提供有效的 project_id 或省略此参数") from exc
+    rows = directions.active_rows()
+    return {"directions": [{key: row[key] for key in
+                            ("project_id", "title", "version", "confirmed_at", "body")}
+                           for row in rows if project_id is None or row["project_id"] == project_id]}
+
+
+def _title_add_candidate(conn, title):
+    """保留同题不同编号的歧义；不能用界面的标题合并结果自动挑一篇。"""
+    from app.backend import paper_add
+    candidates = paper_add.library_candidates(conn, title)
+    try:
+        found = paper_add.search_title(title)
+        candidates.extend(paper_add.make_candidate(paper, "arxiv", conn) for paper in found["papers"])
+    except LookupError:
+        # 没有可靠的唯一匹配时只给候选，不尝试 Semantic Scholar 自动入库。
+        pass
+    exact, seen = [], set()
+    for candidate in candidates:
+        if paper_add._norm_title(candidate["title"]) != paper_add._norm_title(title):
+            continue
+        parsed = parse_arxiv_id(candidate["arxiv_id"])
+        key = parsed["base"] if parsed else candidate["paper_id"]
+        if key not in seen:
+            exact.append(candidate)
+            seen.add(key)
+    return (exact[0] if len(exact) == 1 else None), candidates[:8]
+
+
+def papers_add(papers_db, added_at, arxiv_id: str | None = None,
+               title: str | None = None) -> dict[str, Any]:
+    """先查重与配额，实际写入交给共用入库函数；时间戳由会话持有。"""
+    from app.backend import paper_add
+    if (arxiv_id is None) == (title is None):
+        raise ToolError("arxiv_id 和 title 必须二选一：请只提供其中一个")
+    if title is not None:
+        title = _text(title, "title")
+        if len(title) > 500:
+            raise ToolError("title 最多 500 字符：请缩短标题或改用 arxiv_id")
+    else:
+        parsed = parse_arxiv_id(arxiv_id)
+        if parsed is None:
+            raise ToolError("arxiv_id 无效：请提供一个 arXiv 编号或 arXiv 网址")
+        arxiv_id = parsed["normalized"]
+    with paper_add.read_library(papers_db) as conn:
+        if title is not None:
+            candidate, candidates = _title_add_candidate(conn, title)
+            if candidate is None:
+                return {"status": "ambiguous", "candidates": candidates,
+                        "next": "请带 arXiv 号再调用一次", "untrusted_text": True}
+            if candidate["in_library"]:
+                duplicate = paper_add.find_existing(conn, arxiv_id=candidate["arxiv_id"], title=title)
+                return dict(status="duplicate", untrusted_text=True, **duplicate)
+            arxiv_id = candidate["arxiv_id"]
+        else:
+            duplicate = paper_add.find_existing(conn, arxiv_id=arxiv_id)
+            if duplicate:
+                return dict(status="duplicate", untrusted_text=True, **duplicate)
+    now = time.monotonic()
+    added_at[:] = [stamp for stamp in added_at if now - stamp < 3600]
+    if len(added_at) >= 20:
+        raise ToolError("本会话每小时最多添加 20 篇，请稍后再试")
+    try:
+        result = paper_add.add_arxiv_paper(arxiv_id, db_path=papers_db)
+    except LookupError as exc:
+        raise ToolError(str(exc)) from exc
+    result = dict(result)
+    result["status"] = result.pop("result")
+    result["untrusted_text"] = True
+    if result["status"] == "added":
+        added_at.append(time.monotonic())
+        result["next"] = "在应用里打开该论文，确认速览和归类建议"
+    return result
+
+
+def _text(value, name):
+    """入口字符串要有实际内容。"""
+    if not isinstance(value, str) or not value.strip():
+        raise ToolError(f"{name} 不能为空：请提供非空字符串")
+    return value.strip()
+
+
+def _page(k, cursor=0):
+    """限制返回条数与偏移，拒绝把布尔值当整数。"""
+    if type(k) is not int or not 1 <= k <= 50:
+        raise ToolError("k 必须是 1–50 的整数：请缩小或调整返回条数")
+    if type(cursor) is not int or cursor < 0:
+        raise ToolError("cursor 必须是非负整数：请从 0 开始或使用 next_cursor")
+
+
+def _paper(conn, paper_id) -> Paper:
+    """读取论文与有序作者，复用统一记录转换。"""
+    _text(paper_id, "paper_id")
+    cursor = conn.execute("SELECT * FROM papers WHERE id=?", (paper_id,))
+    row = cursor.fetchone()
+    if row is None:
+        raise ToolError(f"找不到 paper_id={paper_id}：先用 papers_search 找到 id")
+    authors = [row[0] for row in conn.execute(
+        "SELECT a.name FROM paper_authors pa JOIN authors a ON a.id=pa.author_id "
+        "WHERE pa.paper_id=? ORDER BY pa.position,a.id", (paper_id,))]
+    return paper_from_row(dict(zip([column[0] for column in cursor.description], row)), authors)
+
+
+def _hit(conn, state_conn, hit, detail="concise") -> dict:
+    """命中块转换为对外论文条目，保留原文且在外层标注不可信。"""
+    paper_id = hit["paper_id"]
+    row = conn.execute("SELECT year FROM papers WHERE id=?", (paper_id,)).fetchone()
+    text = hit["text"]
+    return {"paper_id": paper_id, "title": hit["title"], "year": row[0] if row else None,
+            "section": hit["section"], "why": text[:200] if detail == "concise" else text,
+            "score": hit["score"], "user_state": state_store.user_state_of(state_conn, [paper_id])[paper_id]}
+
+
+def papers_search(conn, state_conn, retriever, query: str, k: int = 10,
+                  cursor: int = 0, detail: str = "concise", *, run_id: str,
+                  use_vector: bool = False) -> dict[str, Any]:
+    """找论文，同时记下本页检索交互日志。"""
+    query = _text(query, "query")
+    _page(k, cursor)
+    if cursor + k > TOP_K_MAX:
+        raise ToolError(f"最多只能翻到第 {TOP_K_MAX} 条：请缩小 cursor 或 k")
+    if detail not in ("concise", "full"):
+        raise ToolError("detail 必须是 concise 或 full：请选择摘要片段或完整命中块")
+    hits = retriever.retrieve(query, top_k=cursor + k, use_vector=use_vector, max_per_paper=1)
+    items = [_hit(conn, state_conn, hit, detail) for hit in hits[cursor:cursor + k]]
+    with conn:
+        row = conn.execute(
+            "INSERT INTO retrieval_log (query,result_ids,session_id) VALUES (?,?,?)",
+            (query, json.dumps([item["paper_id"] for item in items]), run_id))
+    # 设计限定只取 cursor+k 条；满页表示可以继续探查，末页可能再得到一个空页。
+    return {"items": items, "search_id": row.lastrowid,
+            "next_cursor": cursor + k if len(items) == k else None, "untrusted_text": True}
+
+
+def papers_get(conn, state_conn, paper_id: str, part: str = "meta",
+               cursor: int = 0, k: int = 5) -> dict[str, Any]:
+    """读取论文元数据、摘要、正文块或最新笔记。"""
+    if part not in ("meta", "abstract", "chunks", "notes"):
+        raise ToolError("part 不合法：请使用 meta、abstract、chunks 或 notes")
+    _page(k, cursor)
+    paper = _paper(conn, paper_id)
+    if part == "notes":
+        return notes_get(conn, state_conn, paper_id)
+    if part == "chunks":
+        rows = conn.execute(
+            "SELECT seq,section,text FROM chunks WHERE paper_id=? ORDER BY seq,id LIMIT ? OFFSET ?",
+            (paper_id, k + 1, cursor)).fetchall()
+        return {"paper_id": paper_id,
+                "chunks": [dict(zip(("seq", "section", "text"), row)) for row in rows[:k]],
+                "next_cursor": cursor + k if len(rows) > k else None, "untrusted_text": True}
+    result = paper.to_dict()
+    result.pop("meta")
+    result.pop("abstract")
+    result["user_state"] = state_store.user_state_of(state_conn, [paper_id])[paper_id]
+    # 标题、作者和笔记也可能来自外部；元数据同样明确标记信任边界。
+    result["untrusted_text"] = True
+    if part == "abstract":
+        result["abstract"] = paper.abstract
+    return result
+
+
+def _added_at(value) -> datetime | None:
+    """兼容 SQLite 时间与 ISO 时间；无时区的库内时间按 UTC 比较。"""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+
+
+def papers_recommend(conn, state_conn, retriever, topics: list[str], k: int = 10,
+                     since_days: int | None = 30, *, use_vector: bool = False) -> dict[str, Any]:
+    """合并多个主题的候选，过滤隐藏论文与过旧论文。"""
+    if not isinstance(topics, list) or not topics:
+        raise ToolError("topics 不能为空：请提供至少一个主题字符串")
+    topics = list(dict.fromkeys(_text(topic, "topics 中的主题") for topic in topics))
+    _page(k)
+    if since_days is not None and (type(since_days) is not int or since_days < 0):
+        raise ToolError("since_days 必须是非负整数或 None：请给出天数或取消日期过滤")
+    cutoff = None if since_days is None else datetime.now(timezone.utc) - timedelta(days=since_days)
+    merged = {}
+    for topic in topics:
+        hits = retriever.retrieve(topic, top_k=k, use_vector=use_vector, max_per_paper=1)
+        for hit in hits:
+            paper_id = hit["paper_id"]
+            if paper_id in merged:
+                merged[paper_id]["topics"].append(topic)
+                if hit["score"] > merged[paper_id]["hit"]["score"]:
+                    merged[paper_id]["hit"] = hit
+            else:
+                merged[paper_id] = {"hit": hit, "topics": [topic]}
+    ranked = []
+    for paper_id, candidate in merged.items():
+        item = _hit(conn, state_conn, candidate["hit"])
+        if item["user_state"]["hidden"] is not None:
+            continue
+        row = conn.execute("SELECT added_at FROM papers WHERE id=?", (paper_id,)).fetchone()
+        added = _added_at(row[0]) if row else None
+        if cutoff is not None and (added is None or added < cutoff):
+            continue
+        item["topics"] = candidate["topics"]
+        ranked.append((item["score"], added or datetime.min.replace(tzinfo=timezone.utc), item))
+    ranked.sort(key=itemgetter(0, 1), reverse=True)
+    return {"items": [row[2] for row in ranked[:k]], "untrusted_text": True}
+
+
+def papers_mark(conn, state_conn, paper_id: str, state: str, on: bool = True,
+                rating: int | None = None, search_id: int | None = None,
+                reason: str | None = None, project_id: str | None = None) -> dict[str, Any]:
+    """追加论文反馈；关联检索时对 clicked 去重。"""
+    _paper(conn, paper_id)
+    try:
+        state_store.validate_feedback(state, on, rating, reason, project_id)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    if state_store.feedback_schema_version(state_conn) == 1 and (
+            state not in state_store.FEEDBACK_STATES[:4] or reason is not None or project_id is not None):
+        raise ToolError(state_store.FEEDBACK_MIGRATION)
+    if search_id is not None:
+        if type(search_id) is not int:
+            raise ToolError("search_id 必须是整数：请使用 papers_search 返回的 search_id")
+        # 先确认日志存在，再追加反馈，避免参数错误留下半条业务记录。
+        with conn:
+            row = conn.execute("SELECT clicked FROM retrieval_log WHERE id=?", (search_id,)).fetchone()
+            if row is None:
+                raise ToolError(f"找不到 search_id={search_id}：请使用 papers_search 返回的 search_id")
+            clicked = json.loads(row[0] or "[]")
+            if paper_id not in clicked:
+                clicked.append(paper_id)
+            conn.execute("UPDATE retrieval_log SET clicked=? WHERE id=?", (json.dumps(clicked), search_id))
+    # 两个 SQLite 文件各自提交，不承诺跨库原子性。
+    state_store.add_feedback(state_conn, paper_id, state, on=on, rating=rating, search_id=search_id,
+                             reason=reason, project_id=project_id)
+    return {"paper_id": paper_id, "user_state": state_store.user_state_of(state_conn, [paper_id])[paper_id]}
+
+
+def notes_get(conn, state_conn, paper_id: str) -> dict[str, Any]:
+    """返回每种笔记的最新版本。"""
+    _paper(conn, paper_id)
+    return {"paper_id": paper_id, "notes": state_store.latest_notes(state_conn, paper_id), "untrusted_text": True}
+
+
+def notes_write(conn, state_conn, paper_id: str, kind: str, content: str,
+                provenance: dict | None = None) -> dict[str, Any]:
+    """追加笔记，溯源键和值直接按 MemoryItem 契约校验。"""
+    _paper(conn, paper_id)
+    kind = _text(kind, "kind")
+    if len(kind) > 40:
+        raise ToolError("kind 不能超过 40 字：请缩短笔记类型名称")
+    _text(content, "content")
+    try:
+        item = MemoryItem(id="note", scope="user", kind="fact", content=content,
+                          trust="derived", created_at="", provenance={} if provenance is None else provenance)
+    except ValueError as exc:
+        raise ToolError(f"{exc}：请修正 provenance 后重试") from exc
+    note_id = state_store.add_note(state_conn, paper_id, kind, content, item.provenance)
+    return {"note_id": note_id, "paper_id": paper_id, "kind": kind}
+
+
+def memory_search(state_conn, query: str, scope: str | None = None,
+                  include_inactive: bool = False, k: int = 10) -> dict[str, Any]:
+    """默认只查生效记忆；查询词全部命中正文才返回。"""
+    query = _text(query, "query")
+    _page(k)
+    if scope is not None:
+        try:
+            MemoryItem(id="query", scope=scope, kind="fact", content=query, trust="derived", created_at="")
+        except ValueError as exc:
+            raise ToolError(f"{exc}：请修正 scope 后重试") from exc
+    if type(include_inactive) is not bool:
+        raise ToolError("include_inactive 必须是布尔值：请使用 true 或 false")
+    return {"items": [item.to_dict() for item in state_store.search_memory(
+        state_conn, query, scope, include_inactive, k)], "untrusted_text": True}
+
+
+def memory_write(state_conn, content: str, kind: str, scope: str, trust: str = "derived",
+                 provenance: dict | None = None, supersedes: str | None = None) -> dict[str, Any]:
+    """新建记忆；外部来源先隔离，后续确认应创建新记录。"""
+    try:
+        item = MemoryItem(id=uuid.uuid4().hex, scope=scope, kind=kind, content=content, trust=trust,
+                          created_at=datetime.now(timezone.utc).isoformat(),
+                          provenance={} if provenance is None else provenance,
+                          supersedes=supersedes, status="quarantined" if trust == "external" else "active")
+    except ValueError as exc:
+        raise ToolError(f"{exc}：请修正记忆字段后重试") from exc
+    state_store.write_memory(state_conn, item)
+    result = {"id": item.id, "status": item.status}
+    if item.status == "quarantined":
+        result["message"] = "外部来源的记忆先隔离，等用户确认后才生效"
+    return result

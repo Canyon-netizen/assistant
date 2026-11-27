@@ -1,0 +1,67 @@
+name: calendar_parse
+version: "1.0.0"
+description: |
+  Parse and generate iCalendar (.ics) content.
+  Supported VEVENT properties: UID, SUMMARY, DTSTART, DTEND, LOCATION,
+  DESCRIPTION, RRULE. Handles line unfolding, TEXT escaping and TZID params.
+  RRULE support is basic: FREQ / INTERVAL / COUNT / UNTIL are parsed and kept;
+  occurrence expansion with BYxxx parts comes later.
+
+  Use when:
+    - User drops an .ics file and asks what is inside
+    - User wants a meeting exported to a calendar app
+  Do NOT use for:
+    - Remote CalDAV sync (not in Phase B scope)
+    - Conflict checking across local events (use calendar_event)
+
+input_schema:
+  type: object
+  properties:
+    action:
+      type: string
+      enum: [parse_ics, build_ics]
+    content:
+      type: string
+      description: "Raw ICS text (parse_ics)"
+    path:
+      type: string
+      description: "ICS file path, alternative to content (parse_ics)"
+    events:
+      type: array
+      items: { type: object }
+      description: "Event dicts to serialize (build_ics)"
+    calendar_name:
+      type: string
+      default: "Research Assistant"
+  required: [action]
+
+output_schema:
+  type: object
+  properties:
+    calendar_name: { type: string }
+    events:
+      type: array
+      items:
+        type: object
+        properties:
+          uid: { type: string }
+          summary: { type: string }
+          dtstart: { type: string, format: date-time }
+          dtend: { type: string, format: date-time }
+          location: { type: string }
+          description: { type: string }
+          rrule: { type: object }
+          tzid: { type: string }
+    event_count: { type: integer }
+    ics: { type: string, description: "Generated ICS text (build_ics)" }
+
+failure_handling:
+  retry_count: 0
+  fallback: "解析失败返回 error + 出错行号；不支持的属性静默跳过，记入 skipped_properties"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 5-30
+  network: "0"
+
+dependencies: []

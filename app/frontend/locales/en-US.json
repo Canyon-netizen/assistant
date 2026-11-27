@@ -1,0 +1,54 @@
+{
+  "app": {
+    "name": "Research Assistant"
+  },
+  "header": {
+    "status": "Status",
+    "settings": "Settings",
+    "clear": "Clear"
+  },
+  "chat": {
+    "send": "Send",
+    "placeholder": "Type a message, Shift+Enter for newline, Enter to send",
+    "newSession": "New Chat",
+    "thinking": "Thinking...",
+    "error": "Something went wrong, please retry"
+  },
+  "search": {
+    "placeholder": "Search conversations...",
+    "noResults": "No results"
+  },
+  "settings": {
+    "title": "Settings",
+    "language": "Language",
+    "appearance": {
+      "highContrast": "High Contrast Mode",
+      "fontScale": "Font Size",
+      "reduceMotion": "Reduce Motion"
+    },
+    "accessibility": "Accessibility",
+    "shortcuts": "Shortcuts"
+  },
+  "status": {
+    "connected": "Connected",
+    "disconnected": "Disconnected",
+    "loading": "Loading"
+  },
+  "menu": {
+    "file": "File",
+    "edit": "Edit",
+    "view": "View",
+    "help": "Help",
+    "newWindow": "New Window",
+    "quit": "Quit"
+  },
+  "notifications": {
+    "defaultTitle": "Assistant",
+    "taskComplete": "Task complete"
+  },
+  "tray": {
+    "show": "Show",
+    "hide": "Hide",
+    "quit": "Quit"
+  }
+}

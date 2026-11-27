@@ -1,0 +1,67 @@
+name: postgres_inspect
+version: "1.0.0"
+description: |
+  Inspect a PostgreSQL database without touching data:
+    - action=explain : EXPLAIN (ANALYZE=false) FORMAT JSON for a query
+    - action=tables  : list tables with columns, types and total size
+
+  Use when:
+    - "这条 SQL 为什么慢" / 需要看执行计划
+    - 需要知道库里有哪些表、字段、大小
+  Do NOT use for:
+    - 取实际数据（用 postgres_query）
+    - SQLite/MySQL（用 sqlite_schema / mysql_query）
+
+input_schema:
+  type: object
+  properties:
+    action:
+      type: string
+      enum: [explain, tables]
+      default: tables
+    query:
+      type: string
+      description: "action=explain 时必填"
+    schema:
+      type: string
+      default: public
+    dsn:
+      type: string
+      description: "不传则读 PG_DSN"
+  required: [action]
+
+output_schema:
+  type: object
+  properties:
+    plan:
+      type: object
+      properties:
+        node_type: { type: string }
+        total_cost: { type: number }
+        plan_rows: { type: integer }
+        seq_scans: { type: array, items: { type: string }, description: "全表扫描的表名，需要重点提醒" }
+        raw: { type: array, items: { type: object } }
+    tables:
+      type: array
+      items:
+        type: object
+        properties:
+          name: { type: string }
+          size_pretty: { type: string }
+          columns:
+            type: array
+            items: { type: object }
+
+failure_handling:
+  retry_count: 0
+  fallback: "explain 失败时（语法错误）直接返回 PG 原始报错信息"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 10-3000
+  network: "1 TCP 连接 + 1-2 query"
+
+dependencies:
+  - psycopg2-binary
+
+tags: [data, postgres, explain, schema]

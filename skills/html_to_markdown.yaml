@@ -1,0 +1,51 @@
+name: html_to_markdown
+version: "1.0.0"
+description: |
+  Convert HTML to Markdown using markdownify library or simple regex fallback.
+
+  Use when:
+    - User wants to convert HTML content to Markdown
+    - User needs to extract text from HTML
+  Do NOT use for:
+    - Rendering Markdown (use markdown_render)
+
+input_schema:
+  type: object
+  properties:
+    html_text:
+      type: string
+      description: "HTML content to convert"
+    escape_asterisks:
+      type: boolean
+      default: true
+      description: "Escape asterisks in output"
+    escape_backticks:
+      type: boolean
+      default: true
+      description: "Escape backticks in output"
+    heading_style:
+      type: string
+      enum: [atx, setext]
+      default: atx
+      description: "Heading style (atx uses #, setext uses underline)"
+    code_language:
+      type: string
+      description: "Default code block language"
+
+output_schema:
+  type: object
+  properties:
+    markdown: { type: string }
+    engine: { type: string }
+    heading_style: { type: string }
+
+failure_handling:
+  retry_count: 0
+  fallback: "Simple regex-based conversion"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 5-50
+  network: "0"
+
+dependencies: ["markdownify (optional, regex fallback)"]

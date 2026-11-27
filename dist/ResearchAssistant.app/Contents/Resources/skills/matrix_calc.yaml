@@ -1,0 +1,63 @@
+name: matrix_calc
+version: "1.0.0"
+description: |
+  Deterministic matrix calculations on small dense matrices.
+
+  Use when:
+    - User gives a matrix and asks for det / inverse / rank / trace / adjugate
+    - User needs to know whether a matrix is invertible or singular
+    - User wants matrix addition, scalar multiplication or transpose
+  Do NOT use for:
+    - Large arrays or batch elementwise ops (use numpy_advanced)
+    - Decompositions and Ax=b solving (see matrix_calc decompose)
+    - Symbolic matrices (use sympy_solve)
+
+input_schema:
+  type: object
+  properties:
+    operation:
+      type: string
+      enum: [add, subtract, matmul, multiply, scalar_mul, transpose, det, inverse, adjugate, trace, rank, lu, qr, svd, eig, solve]
+    a:
+      type: array
+    b:
+      type: array
+    scalar:
+      type: number
+    rhs:
+      type: array
+    decimals:
+      type: integer
+      default: 8
+    rank_tolerance:
+      type: number
+      default: 1.0e-10
+  required: [operation, a]
+
+output_schema:
+  type: object
+  properties:
+    result: { type: array }
+    scalar: { type: number }
+    shape: { type: array }
+    is_square: { type: boolean }
+    is_invertible: { type: boolean }
+    condition_number: { type: number }
+    solution: { type: array }
+    solvability: { type: string }
+    rank_a: { type: integer }
+    rank_augmented: { type: integer }
+    residual_norm: { type: number }
+    factors: { type: object }
+
+failure_handling:
+  retry_count: 0
+  fallback: "For singular input, return det=0 plus is_invertible=false instead of raising"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 5-100
+  cpu: "O(n^3) for inverse/det"
+
+dependencies: []
+external_packages: [numpy]

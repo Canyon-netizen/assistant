@@ -1,0 +1,16 @@
+{"rules": [
+  {"id": "server_task_end", "source": "server_log", "match": {}, "action": "accept",
+   "ticket": {"kind": "small", "flow": "log_summary",
+              "title": "服务器任务结束：{name}={exit_code}（{node}）",
+              "scope": "读日志 {path}，写三句话摘要；批准后把摘要追加进那个任务的 STATUS.md 草稿（副本，不改原文件）",
+              "sandbox_max": "workspace-write"}},
+  {"id": "task_dir_done", "source": "task_status", "match": {"status_done": true}, "action": "ignore"},
+  {"id": "task_dir_seen", "source": "task_status", "match": {"change": "first_seen"}, "action": "accept",
+   "ticket": {"kind": "task", "flow": null, "title": "跟踪任务 {task_name}",
+              "scope": "跟踪任务目录 {task_dir} 的进度，只读", "sandbox_max": "read-only"}},
+  {"id": "task_dir_changed", "source": "task_status", "match": {}, "action": "ignore"},
+  {"id": "manual_new_task", "source": "manual", "match": {"new_task": true}, "action": "accept",
+   "ticket": {"kind": "task", "flow": null, "title": "{title}", "scope": "{text}", "sandbox_max": "read-only"}},
+  {"id": "manual_request", "source": "manual", "match": {}, "action": "accept",
+   "ticket": {"kind": "small", "flow": null, "title": "手工事件：{text_short}", "scope": "{text}", "sandbox_max": "read-only"}}
+]}

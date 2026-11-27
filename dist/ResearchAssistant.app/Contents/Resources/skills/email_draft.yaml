@@ -1,0 +1,73 @@
+name: email_draft
+version: "1.1.0"
+description: |
+  Draft an email either from a built-in template (rule-based) or from a
+  bullet-point list of intents (LLM). Two mutually exclusive modes:
+  - template mode: pass `template` + `variables`, no LLM, no network
+  - llm mode: pass `points` (+ optional tone/language), needs LLM_BASE_URL
+
+  Use when:
+    - User hands over loose bullet points / a "tell them that ..." request
+    - User wants several subject-line candidates to pick from
+  Do NOT use for:
+    - Sending mail (this skill only drafts)
+    - Formal tone rewriting of an existing body (use polish)
+
+input_schema:
+  type: object
+  properties:
+    template:
+      type: string
+      enum: [meeting-confirm, followup, intro, apology]
+    variables:
+      type: object
+      additionalProperties: { type: string }
+    points:
+      type: array
+      items: { type: string }
+      description: "Bullet intents, LLM mode. Mutually exclusive with template"
+    tone:
+      type: string
+      enum: [formal, neutral, casual]
+      default: neutral
+    language:
+      type: string
+      default: en
+      description: "Output language, e.g. en / zh / ja"
+    recipient_name: { type: string }
+    sender_name: { type: string }
+    # ⚠ 2026-10-02 补声明：`to` 早就在 EmailDraftInput 里、run() 也一直读它，
+    # 但 input_schema 从来没写过它。YAML 是 LLM 规划参数时唯一看得见的契约
+    # （router 只把 input_schema 的字段告诉模型），所以漏掉 = 这个能力
+    # 对模型不可见 —— 不是用不了，是没人会想到去用它。
+    # 与「声明了但没兑现」正好相反的方向，病根相同：schema 和实现各改各的。
+    to:
+      type: string
+      description: "Recipient address; when present it is written into the To header"
+  anyOf:
+    - required: [template]
+    - required: [points]
+
+output_schema:
+  type: object
+  properties:
+    mode: { type: string, enum: [template, llm] }
+    subject: { type: string }
+    subject_alternatives:
+      type: array
+      items: { type: string }
+    body: { type: string }
+    body_char_count: { type: integer }
+    tone: { type: string }
+    language: { type: string }
+
+failure_handling:
+  retry_count: 1
+  fallback: "LLM 不可用 / 输出非 JSON 时返回 error，由上层改走 template 模式"
+
+cost_estimate:
+  tokens_per_call: 600-1200
+  latency_ms: 1500-8000
+  network: "1 HTTP POST to LLM_BASE_URL (OpenAI-compatible)"
+
+dependencies: []

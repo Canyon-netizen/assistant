@@ -1,0 +1,21 @@
+{
+  "status": "degraded",
+  "reason": "全部论文订阅已暂停，本次没有检索。",
+  "how_to": "在上方新增或恢复论文订阅，也可在对话里调用 `/arxiv_daily add`。保存不立即扫描。",
+  "alerts": [],
+  "subscriptions": [
+    {
+      "name": "steering",
+      "keywords": "abs:\"activation steering\"",
+      "categories": [],
+      "new_count": 1,
+      "status": "ok"
+    }
+  ],
+  "analysis_status": "not_run",
+  "date": "2026-10-20",
+  "checked_at": "2026-10-20T09:00:00+08:00",
+  "source": "arxiv",
+  "scan_id": "fixture-scan-0001",
+  "partial": false
+}

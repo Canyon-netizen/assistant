@@ -1,0 +1,63 @@
+name: mysql_schema
+version: "1.0.0"
+description: |
+  List tables and column definitions of a MySQL/MariaDB database
+  via information_schema: columns, types, nullability, keys, row counts.
+
+  Use when:
+    - "这个 MySQL 库里有哪些表 / 字段是什么"
+    - 写 SQL 前需要确认表名、列名、类型
+  Do NOT use for:
+    - 取数据行（用 mysql_query）
+    - SQLite / PostgreSQL（用 sqlite_schema / postgres_inspect）
+
+input_schema:
+  type: object
+  properties:
+    dsn:
+      type: string
+      description: "mysql://user:pass@host:3306/dbname；不传则读 MYSQL_DSN"
+    table:
+      type: string
+      description: "只看这一张表；不传列出全部（最多 200 张）"
+    include_row_count: { type: boolean, default: false }
+  required: []
+
+output_schema:
+  type: object
+  properties:
+    database: { type: string }
+    table_count: { type: integer }
+    tables:
+      type: array
+      items:
+        type: object
+        properties:
+          name: { type: string }
+          engine: { type: string }
+          row_count: { type: integer }
+          data_mb: { type: number }
+          columns:
+            type: array
+            items:
+              type: object
+              properties:
+                name: { type: string }
+                type: { type: string }
+                nullable: { type: boolean }
+                key: { type: string, description: "PRI | UNI | MUL | ''" }
+                default: { type: [string, "null"] }
+
+failure_handling:
+  retry_count: 0
+  fallback: "information_schema 无权限时返回可读错误，引导用 mysql_query 跑 SHOW TABLES"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 10-2000
+  network: "1 TCP 连接 + 2 query"
+
+dependencies:
+  - PyMySQL
+
+tags: [data, mysql, schema]

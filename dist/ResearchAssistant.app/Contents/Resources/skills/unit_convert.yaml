@@ -1,0 +1,55 @@
+name: unit_convert
+version: "1.0.0"
+description: |
+  Convert a numeric value between common units (length, mass, time, area,
+  volume, speed, energy, power, pressure, data size, temperature).
+
+  Use when:
+    - User asks "100 km/h 是多少 m/s" or "5 miles in km"
+    - User needs a unit-converted value with a stated precision
+    - User wants to know whether two units are compatible
+
+input_schema:
+  type: object
+  properties:
+    value:
+      type: number
+    from_unit:
+      type: string
+    to_unit:
+      type: string
+    precision:
+      type: integer
+      default: 6
+    expression:
+      type: string
+    target_expression:
+      type: string
+    allow_approx:
+      type: boolean
+      default: true
+  required: [value, from_unit, to_unit]
+
+output_schema:
+  type: object
+  properties:
+    value: { type: number }
+    unit: { type: string }
+    category: { type: string }
+    formula: { type: string }
+    dimensionless: { type: boolean }
+    dimension: { type: string }
+    backend: { type: string }
+    dimension_match: { type: boolean }
+
+failure_handling:
+  retry_count: 0
+  fallback: "List the supported units of the detected category"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 1-5
+  cpu: "negligible, pure arithmetic"
+
+dependencies: []
+external_packages: []

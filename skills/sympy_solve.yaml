@@ -1,0 +1,49 @@
+name: sympy_solve
+version: "1.0.0"
+description: |
+  Solve equations / systems of equations symbolically with SymPy.
+
+  Use when:
+    - User gives an explicit equation, e.g. "x**2 - 4 = 0"
+    - User gives a linear/nonlinear system, e.g. "2*x + y = 5, x - y = 1"
+    - User needs an exact (symbolic) answer instead of a numeric root
+  Do NOT use for:
+    - Pure numeric root finding on non-symbolic functions (use scipy_optimize)
+    - Optimization problems (use scipy_optimize)
+
+input_schema:
+  type: object
+  properties:
+    equation:
+      type: string
+      description: "Equation or comma-separated system, e.g. 'x**2 - 4 = 0'"
+    variables:
+      type: array
+      items: { type: string }
+      default: ["x"]
+      description: "Unknown symbols, e.g. ['x', 'y']"
+    numeric:
+      type: boolean
+      default: false
+      description: "Return float approximations instead of exact forms"
+  required: [equation]
+
+output_schema:
+  type: object
+  properties:
+    solutions: { type: array }
+    latex: { type: array }
+    count: { type: integer }
+    is_solved: { type: boolean }
+
+failure_handling:
+  retry_count: 0
+  fallback: "Return parse error message and echo the offending expression"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 50-2000
+  cpu: "1 process, symbolic manipulation"
+
+dependencies: []
+external_packages: [sympy]

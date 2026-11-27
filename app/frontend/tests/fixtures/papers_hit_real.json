@@ -1,0 +1,138 @@
+{
+ "status": "ok",
+ "match": "exact",
+ "hit_summary": {
+  "q": "reinforcement learning",
+  "mode": "exact",
+  "papers": 4890,
+  "refs_only": 2124,
+  "zh_bridge": null,
+  "body_filter": "on"
+ },
+ "zh_bridge": null,
+ "total": 4890,
+ "count": 3,
+ "limit": 3,
+ "offset": 0,
+ "papers": [
+  {
+   "id": "2609.38225v1",
+   "title": "SynIL: Leveraging Synergy for Offline Imitation Learning from Imperfect Demonstration Datasets",
+   "title_zh": "",
+   "authors": [
+    "Yuto Tanaka",
+    "Kyo Kutsuzawa",
+    "Martina Doku",
+    "Dai Owaki",
+    "Mitsuhiro Hayashibe"
+   ],
+   "year": 2026,
+   "abstract": "Imitation learning enables robots to acquire complex skills directly from massive demonstration datasets, but its performance degrades severely when datasets are contaminated with suboptimal or noisy demonstrations. While prior quality-assessment methods attempt to filter or reweight data, they typically rely on manual pre-selection of expert reference data or task-specific heuristics, limiting scalability. To address this challenge, we introduce SynIL (Synergy-based Imitation Learning), a novel framework for automated, label-free demonstration quality assessment in offline reinforcement learning. Grounded in neuroscientific evidence that motor synergy, a low-dimensional coordinated structure in movement, correlates directly with motor proficiency, SynIL algorithmically quantifies synergy manifestation to generate dense, transition-level reward signals via self-supervised reward regression. Comprehensive evaluations on D4RL locomotion benchmarks and multi-human Robomimic manipulation datasets demonstrate that synergy-derived rewards correlate strongly with ground-truth rewards. Furthermore, SynIL substantially outperforms Behavior Cloning (BC) and achieves performance comparable to, and in sparse-reward human teleoperation scenarios, superior to, offline reinforcement learning trained on true environment rewards.",
+   "url": "https://arxiv.org/abs/2609.38225v1",
+   "source": "arxiv",
+   "score": null,
+   "score_scale": "unknown",
+   "categories": [
+    "offline_rl",
+    "rl_algorithms",
+    "reinforcement_learning",
+    "self_training",
+    "benchmark_eval",
+    "method"
+   ],
+   "has_fulltext": false,
+   "readable": true,
+   "fulltext_kind": "chunks",
+   "chunk_count": 40,
+   "added_at": "2026-10-07 11:35:25",
+   "hit": {
+    "kind": "body",
+    "text": "2.2. Offline Reinforcement Learning\nStandard reinforcement learning (online reinforcement learning) learns by interacting with the environment.\nHowever, online reinforcement learning can be inefficient because it requires collecting data again to change the policy,\nand there is a risk of interacting with robots or vehicles online. Therefore, while reinforcement learning research is\nconducted in simulation environments that consider safety and efficiency, there are still few applications in the real\nworld.\nOffline reinforcement learning is a method that learns only from a pre-collected static dataset without interacting\nwith the environment. Unlike online reinforcement learning, offline reinforcement learning does not interact with the\nreal world, making it effective in settings where data collection is high-cost or dangerous, and online interaction is\nimpractical (such as in robotics (Singh, Kumar and Singh, 2022) and autonomous driving (Fang, Zhang, Gao and\nZhao, 2022)). In principle, any off-policy algorithm (an online reinforcement learning algorithm that predicts policies\nusing past experiences) can be applied in offline reinforcement learning. However, in many offline settings",
+    "truncated": true,
+    "section": "2.2. Offline Reinforcement Learning",
+    "seq": 9,
+    "rank": -6.34011182881768,
+    "terms": [
+     "Reinforcement Learning"
+    ],
+    "n_hits": 16,
+    "context": null
+   }
+  },
+  {
+   "id": "2608.07180v1",
+   "title": "Momba: Network Modernization Improves Multi-Objective Reinforcement Learning",
+   "title_zh": "Momba：网络现代化改进多目标强化学习",
+   "authors": [
+    "Adam Štafa",
+    "Santeri Heiskanen",
+    "Petr Novotný",
+    "Joni Pajarinen"
+   ],
+   "year": 2026,
+   "abstract": "多目标强化学习（MORL）领域长期聚焦算法层面的创新，而网络架构设计相对被忽视，现有方法普遍使用简单的条件前馈网络表示最优策略与价值函数。本文将单目标深度强化学习中三项成熟技术——观测与特征归一化、权重归一化以及分布式回报建模——系统集成至熵正则化MORL算法中，在标准连续控制基准上显著提升了所得策略集的覆盖度与整体质量。实验表明，该方案在不改动核心算法的前提下即可带来实质性性能增益，为MORL研究开辟了网络架构优化的新方向。",
+   "url": "https://arxiv.org/pdf/2608.07180v1",
+   "source": "arxiv",
+   "score": 9.0,
+   "score_scale": "ten",
+   "categories": [
+    "rl_algorithms",
+    "reinforcement_learning"
+   ],
+   "has_fulltext": true,
+   "readable": true,
+   "fulltext_kind": "txt",
+   "chunk_count": 55,
+   "added_at": "2026-09-30 05:59:15",
+   "hit": {
+    "kind": "body",
+    "text": "## Adam Štafa, Santeri Heiskanen, Petr Novotný, Joni Pajarinen \n\nKeywords: Reinforcement Learning, Multi-objective Reinforcement Learning, Distributional Reinforcement Learning, Neural Architectures",
+    "truncated": false,
+    "section": "Adam Štafa, Santeri Heiskanen, Petr Novotný, Joni Pajarinen",
+    "seq": 3,
+    "rank": -6.334251502792596,
+    "terms": [
+     "Reinforcement Learning"
+    ],
+    "n_hits": 11,
+    "context": null
+   }
+  },
+  {
+   "id": "arxiv:2607.07769",
+   "title": "Principled Analysis of Deep Reinforcement Learning Evaluation and Design Paradigms",
+   "title_zh": "",
+   "authors": [],
+   "year": 2026,
+   "abstract": "Starting from the utilization of deep neural networks to approximate the state-action value function that led to winning one of the most challenging games, to algorithmic advancements that allowed solving problems without even explicitly stating the rules of the challenge at hand, reinforcement learning research has been the center of remarkable scientific progress for the past decade. In this paper, we focus on the key ingredients of this research progress and we analyze the canonical evaluation and design paradigms in reinforcement learning. We introduce the theoretical foundations of scaling laws in reinforcement learning and show that the asymptotic performance of reinforcement learning algorithms does not have a monotone relationship between performance rankings and data-regimes. We conduct large-scale experiments and our results demonstrate that a line of reinforcement learning research under the canonical design and evaluation paradigms resulted in incorrect conclusions. Our analysis and results provide a core analysis on scaling, capacity and complexity of deep reinforcement learning.",
+   "url": "https://arxiv.org/abs/2607.07769",
+   "source": "arxiv",
+   "score": null,
+   "score_scale": "unknown",
+   "categories": [
+    "llm_evaluation",
+    "rl_algorithms",
+    "reinforcement_learning",
+    "benchmark_eval"
+   ],
+   "has_fulltext": false,
+   "readable": true,
+   "fulltext_kind": "chunks",
+   "chunk_count": 1,
+   "added_at": "2026-10-06 17:24:50",
+   "hit": {
+    "kind": "body",
+    "text": "Principled Analysis of Deep Reinforcement Learning Evaluation and Design Paradigms\n\nStarting from the utilization of deep neural networks to approximate the state-action value function that led to winning one of the most challenging games, to algorithmic advancements that allowed solving problems without even explicitly stating the rules of the challenge at hand, reinforcement learning research has been the center of remarkable scientific progress for the past decade. In this paper, we focus on the key ingredients of this research progress and we analyze the canonical evaluation and design paradigms in reinforcement learning. We introduce the theoretical foundations of scaling laws in reinforcement learning and show that the asymptotic performance of reinforcement learning algorithms does not have a monotone relationship between performance rankings and data-regimes. We conduct large-scale experiments and our results demonstrate that a line of reinforcement learning research under the canonical design and evaluation paradigms resulted in incorrect conclusions. Our analysis and results provide a core analysis on scaling, capacity and complexity of deep reinforcement learning.",
+    "truncated": false,
+    "section": "",
+    "seq": 0,
+    "rank": -6.220701606673683,
+    "terms": [
+     "Reinforcement Learning"
+    ],
+    "n_hits": 1,
+    "context": null
+   }
+  }
+ ]
+}

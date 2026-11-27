@@ -1,0 +1,112 @@
+name: paper_review
+version: "1.3.0"
+description: |
+  Structured peer review schema, validation, markdown rendering, and
+  LLM-assisted generation.
+
+  action=schema: validate a review JSON against the schema.
+  action=generate: call the LLM (or injected FakeLLM) and produce a markdown
+                  review file; retry once with validator errors in prompt.
+
+  Schema aligns with standard conference review forms:
+    soundness / contribution / presentation: 1-4
+    overall: 1-10, confidence: 1-5
+    recommendation: accept | weak_accept | borderline | weak_reject | reject
+
+  Use when:
+    - User asks for a review / critique of a paper draft
+    - User wants a pre-submission self-check before sending to reviewers
+    - Validating LLM-generated reviews against the schema
+  Do NOT use for:
+    - Fact-checking citations (use citation_check)
+    - Writing the rebuttal (free-form, use the chat directly)
+
+input_schema:
+  type: object
+  properties:
+    action:
+      type: string
+      enum: [schema, generate]
+      # ⚠ 2026-10-02 修：原来是 `default: generate`，代码里是
+      #   `def run(action: str = "schema", ...)`（paper_review.py:282）。
+      #   读 schema 的人会照着省略 action 并给 text，期待拿到生成好的 review，
+      #   实际拿到 {"error": "schema 动作需要 review_json 参数"} ——
+      #   没有异常，只有返回值里的一句 error。
+      #
+      #   为什么改 YAML 而不是改代码：schema 是**安全的一侧**（纯本地校验，
+      #   不依赖 LLM）。改成 generate 等于「默认去调一个可能根本没装的模型」，
+      #   出错方向从「参数不匹配」变成「没有 LLM」，更糟。
+      default: schema
+      description: "schema=只校验 review_json（默认，不调 LLM）; generate=调 LLM 生成（需 text 或 path）"
+    text:
+      type: string
+      description: "Paper text or abstract (used for generate)"
+    path:
+      type: string
+      description: "PDF or text file path (.pdf goes through pdf_parser)"
+    review_json:
+      type: string
+      description: "Pre-generated review JSON; schema 模式必填"
+    max_chars:
+      type: integer
+      default: 12000
+      minimum: 500
+      description: "Generate 模式下喂给 LLM 的正文截断长度"
+    output:
+      type: string
+      description: "Generate 模式下可选的 markdown review 落盘路径"
+    document:
+      type: object
+      description: "pdf_parser 解析结果；优先使用已分离参考文献的 body_text，并保留页码与解析警告"
+    text_kind:
+      type: string
+      enum: [provided_text, abstract]
+      default: provided_text
+      description: "PDF 不可用时所提供文本的类型，摘要不能代替正文审稿"
+    source_label:
+      type: string
+      description: "论文 ID 或来源名称，用于阅读范围记录"
+  required: [action]
+
+output_schema:
+  type: object
+  properties:
+    valid:
+      type: boolean
+      description: "schema 模式：是否通过校验；generate 模式：最终 LLM 输出是否通过"
+    errors:
+      type: array
+      items: { type: string }
+    review:
+      type: object
+      description: "Validated review object (when valid=true)"
+    markdown:
+      type: string
+      description: "Generate 模式：渲染后的 markdown"
+    attempts:
+      type: integer
+      description: "Generate 模式：LLM 调用次数（含一次重试）"
+    truncated:
+      type: boolean
+      description: "Generate 模式：正文是否被 max_chars 截断"
+    text_length:
+      type: integer
+    reading_scope:
+      type: object
+      description: "实际选取的原文哈希、字符区间、比例、PDF 页码与未读范围；不由模型自报"
+    warning:
+      type: string
+      description: "局部阅读、摘要降级或 PDF 解析警告"
+    message: { type: string }
+    note: { type: string }
+
+failure_handling:
+  retry_count: 1
+  fallback: "首次校验失败 → 把 errors 拼回 prompt 重试一次；仍失败返回 valid=false + raw"
+
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 5-50 (schema) / 5000-60000 (generate)
+  network: "0 (schema) / 1-2 chat completions (generate)"
+
+dependencies: [pydantic>=2.0]

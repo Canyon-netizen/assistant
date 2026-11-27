@@ -1,0 +1,328 @@
+"""SDK v2 进程内客户端、HTTP token 和每次调用的运行台账。"""
+import json
+import sqlite3
+from contextlib import closing
+from unittest.mock import Mock
+
+import anyio
+import pytest
+from mcp import Client
+from mcp.server.mcpserver.exceptions import ToolError
+from starlette.testclient import TestClient
+
+from db import connect
+from mcp_server import server, state, tools
+from mcp_server.server import Service, TokenGate, build_app, build_server, serve
+
+
+READ_ONLY = {"papers_search", "papers_get", "papers_recommend", "notes_get", "memory_search", "directions_get"}
+WRITES = {"papers_mark", "notes_write", "memory_write", "papers_add"}
+
+
+def _events(service):
+    """用独立连接观察已提交事件。"""
+    with closing(state.open_state(service.state_db)) as conn:
+        return conn.execute("SELECT name,status,actor,run_id,event_id,ts,latency_ms,error FROM run_events ORDER BY rowid").fetchall()
+
+
+async def _list_tools(service):
+    async with Client(build_server(service)) as client:
+        return await client.list_tools()
+
+
+def test_eight_tools_annotations_and_schema(service):
+    result = anyio.run(_list_tools, service)
+    assert len(result.tools) == 10
+    assert {tool.name for tool in result.tools} == READ_ONLY | WRITES
+    for tool in result.tools:
+        assert tool.annotations.read_only_hint is (tool.name in READ_ONLY)
+        assert tool.annotations.open_world_hint is (tool.name == "papers_add")
+        if tool.name in WRITES:
+            assert tool.annotations.destructive_hint is False
+        assert tool.output_schema["type"] == "object"
+    assert _events(service) == []
+
+
+async def _exercise_all_tools(service, paper_id):
+    """每一次 SDK 调用后立即核对台账增量，防止漏记和重复记账。"""
+    async with Client(build_server(service)) as client:
+        cases = [
+            ("papers_search", {"query": "gamma", "k": 2}),
+            ("papers_get", {"paper_id": paper_id, "part": "abstract"}),
+            ("papers_recommend", {"topics": ["gamma"]}),
+            ("papers_mark", {"paper_id": paper_id, "state": "saved"}),
+            ("notes_write", {"paper_id": paper_id, "kind": "summary", "content": "摘要笔记"}),
+            ("notes_get", {"paper_id": paper_id}),
+            ("memory_write", {"content": "gamma memory", "kind": "fact", "scope": "user"}),
+            ("memory_search", {"query": "gamma"}),
+        ]
+        results = {}
+        for index, (name, arguments) in enumerate(cases, 1):
+            response = await client.call_tool(name, arguments)
+            assert response.is_error is False
+            assert isinstance(response.structured_content, dict)
+            results[name] = response.structured_content
+            events = _events(service)
+            assert len(events) == index
+            assert events[-1][:3] == (name, "ok", f"mcp:{name}")
+            assert events[-1][5] and events[-1][6] >= 0 and events[-1][7] is None
+        assert len({event[3] for event in _events(service)}) == 8
+        assert len({event[4] for event in _events(service)}) == 8
+        assert set(results["papers_search"]) == {"items", "search_id", "next_cursor", "untrusted_text"}
+        assert results["papers_get"]["paper_id"] == paper_id
+        assert results["papers_get"]["abstract"].startswith("gamma")
+        assert results["papers_mark"]["user_state"]["saved"]
+        assert results["notes_get"]["notes"][0]["content"] == "摘要笔记"
+        assert results["memory_search"]["items"][0]["id"] == results["memory_write"]["id"]
+        with closing(connect(service.papers_db, ensure_schema=False)) as conn:
+            run_id = conn.execute("SELECT session_id FROM retrieval_log WHERE id=?",
+                                  (results["papers_search"]["search_id"],)).fetchone()[0]
+        assert run_id == _events(service)[0][3]
+        resource = await client.read_resource(f"paper://{paper_id}")
+        assert json.loads(resource.contents[0].text)["abstract"].startswith("gamma")
+        assert len(_events(service)) == 9
+        assert _events(service)[-1][:2] == ("papers_get", "ok")
+
+
+def test_call_tool_resource_and_ledger(service, library):
+    anyio.run(_exercise_all_tools, service, library["ids"][0])
+
+
+async def _read_prefixed_resource(service, paper_id):
+    async with Client(build_server(service)) as client:
+        resource = await client.read_resource(f"paper://{paper_id}")
+        assert json.loads(resource.contents[0].text)["paper_id"] == paper_id
+
+
+def test_resource_accepts_colon_in_paper_id(service):
+    paper_id = "arxiv:2610.01463v1"
+    with closing(connect(service.papers_db, ensure_schema=False)) as conn:
+        conn.execute("INSERT INTO papers (id,title,abstract) VALUES (?,?,?)", (paper_id, "标题", "外部摘要"))
+        conn.commit()
+    anyio.run(_read_prefixed_resource, service, paper_id)
+    assert _events(service)[-1][:2] == ("papers_get", "ok")
+
+
+async def _exercise_errors(service, paper_id):
+    async with Client(build_server(service)) as client:
+        cases = [
+            ("papers_search", {"query": " "}),
+            ("papers_get", {"paper_id": "missing"}),
+            ("papers_recommend", {"topics": []}),
+            ("papers_mark", {"paper_id": paper_id, "state": "bad"}),
+            ("notes_get", {"paper_id": "missing"}),
+            ("notes_write", {"paper_id": paper_id, "kind": " ", "content": "笔记"}),
+            ("memory_search", {"query": " "}),
+            ("memory_write", {"content": " ", "kind": "fact", "scope": "user"}),
+        ]
+        for index, (name, arguments) in enumerate(cases, 1):
+            response = await client.call_tool(name, arguments)
+            assert response.is_error is True
+            assert response.content[0].text
+            events = _events(service)
+            assert len(events) == index
+            assert events[-1][:3] == (name, "task_error", f"mcp:{name}")
+            assert events[-1][7]
+
+
+def test_sdk_errors_are_recorded(service, library):
+    anyio.run(_exercise_errors, service, library["ids"][0])
+
+
+def _raise_value(**arguments):
+    raise ValueError("错误字段")
+
+
+def _raise_operational(**arguments):
+    raise sqlite3.OperationalError("database is locked")
+
+
+def _raise_unexpected(**arguments):
+    raise RuntimeError("意外异常")
+
+
+@pytest.mark.parametrize("operation,status,message", [
+    (_raise_value, "task_error", "错误字段"),
+    (_raise_operational, "infra_error", "基础设施错误"),
+    (_raise_unexpected, "task_error", "意外异常"),
+])
+def test_service_classifies_errors(service, library, monkeypatch, operation, status, message):
+    monkeypatch.setattr(tools, "papers_get", operation)
+    with pytest.raises(ToolError, match=message):
+        service.papers_get(library["ids"][0])
+    events = _events(service)
+    assert len(events) == 1 and events[0][1] == status and events[0][7]
+
+
+def test_locked_database_is_retryable_infra_error(service, library, monkeypatch):
+    monkeypatch.setattr(tools, "papers_get", _raise_operational)
+    with pytest.raises(ToolError, match="可以重试"):
+        service.papers_get(library["ids"][0])
+    events = _events(service)
+    assert len(events) == 1
+    assert events[0][:2] == ("papers_get", "infra_error")
+    assert events[0][7] == "database is locked"
+
+
+def _ledger_failure(conn, event):
+    raise sqlite3.OperationalError("台账不可写")
+
+
+def test_ledger_failure_keeps_success_and_error(service, library, monkeypatch, capsys):
+    monkeypatch.setattr(state, "write_event", _ledger_failure)
+    assert service.papers_get(library["ids"][0])["paper_id"] == library["ids"][0]
+    assert "运行台账写入失败" in capsys.readouterr().err
+    with pytest.raises(ToolError, match="找不到 paper_id"):
+        service.papers_get("missing")
+    assert "运行台账写入失败" in capsys.readouterr().err
+
+
+def test_missing_papers_tables_are_task_error(tmp_path):
+    papers_db = tmp_path / "empty.db"
+    papers_db.touch()
+    service = Service(papers_db, tmp_path / "state.db")
+    with pytest.raises(ToolError, match="数据库结构不对"):
+        service.papers_get("missing")
+    assert _events(service)[0][:2] == ("papers_get", "task_error")
+    with closing(connect(service.papers_db, ensure_schema=False)) as conn:
+        assert conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() == []
+
+
+def test_calls_do_not_recreate_state_tables(service, library):
+    with closing(state.open_state(service.state_db)) as conn:
+        conn.execute("DROP TABLE paper_feedback")
+        conn.commit()
+    with pytest.raises(ToolError, match="数据库结构不对"):
+        service.papers_get(library["ids"][0])
+    with closing(state.open_state(service.state_db)) as conn:
+        assert conn.execute("SELECT name FROM sqlite_master WHERE name='paper_feedback'").fetchall() == []
+    assert _events(service)[0][:2] == ("papers_get", "task_error")
+
+
+def test_memory_tools_do_not_open_papers_database(service, monkeypatch):
+    papers_spy = Mock(side_effect=AssertionError("记忆工具不应打开论文库"))
+    monkeypatch.setattr(server, "connect", papers_spy)
+    result = service.memory_write("gamma memory", "fact", "user")
+    assert service.memory_search("gamma")["items"][0]["id"] == result["id"]
+    papers_spy.assert_not_called()
+    assert [event[:2] for event in _events(service)] == [("memory_write", "ok"), ("memory_search", "ok")]
+
+
+def test_state_tables_never_added_to_papers(service, library):
+    service.papers_get(library["ids"][0])
+    with closing(connect(service.papers_db, ensure_schema=False)) as conn:
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert not tables & {"paper_feedback", "paper_notes", "memory_items", "run_events"}
+
+
+def test_each_call_closes_connections(service, library, monkeypatch):
+    papers_connections, state_connections = [], []
+    papers_factory, state_factory = server.connect, state.open_state
+    papers_spy = Mock(wraps=papers_factory)
+    state_spy = Mock(wraps=state_factory)
+    # 利用 Mock 的 side_effect 可迭代值保存真实连接，不增加服务测试专用入口。
+    for _ in range(2):
+        papers_connections.append(papers_factory(service.papers_db, ensure_schema=False))
+        state_connections.extend([state_factory(service.state_db), state_factory(service.state_db)])
+    papers_spy.side_effect = papers_connections
+    state_spy.side_effect = state_connections
+    monkeypatch.setattr(server, "connect", papers_spy)
+    monkeypatch.setattr(state, "open_state", state_spy)
+    try:
+        for _ in range(2):
+            service.papers_get(library["ids"][0])
+        assert papers_spy.call_count == 2 and state_spy.call_count == 4
+        for conn in papers_connections + state_connections:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+                conn.execute("SELECT 1")
+    finally:
+        for conn in papers_connections + state_connections:
+            conn.close()
+
+
+def test_token_gate_with_http_app(service):
+    app = build_app(service, "secret", "127.0.0.1", ["127.0.0.1:*", "localhost:*"])
+    with TestClient(app, base_url="http://localhost") as client:
+        for headers in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": "secret"}):
+            response = client.get("/mcp", headers=headers)
+            assert response.status_code == 401
+            assert response.json() == {"error": "缺少或错误的 token"}
+        response = client.post("/mcp", json={"jsonrpc": "2.0", "method": "ping", "id": 1}, headers={
+            "Authorization": "Bearer secret", "Accept": "application/json, text/event-stream"})
+        assert response.status_code != 401
+        protected = client.post("/mcp", json={}, headers={"Authorization": "Bearer secret", "Host": "evil.invalid"})
+        assert protected.status_code == 421
+
+
+class ASGIRecorder:
+    """最小 ASGI 假应用，只观察非 HTTP 消息是否原样传递。"""
+
+    def __init__(self):
+        self.scopes = []
+
+    async def __call__(self, scope, receive, send):
+        self.scopes.append(scope)
+
+
+async def _non_http_gate():
+    app = ASGIRecorder()
+    await TokenGate(app, "secret")({"type": "lifespan"}, None, None)
+    assert app.scopes == [{"type": "lifespan"}]
+
+
+def test_token_gate_forwards_lifespan():
+    anyio.run(_non_http_gate)
+    with pytest.raises(ValueError, match="token"):
+        TokenGate(ASGIRecorder(), " ")
+
+
+def test_serve_requires_token(monkeypatch, capsys):
+    monkeypatch.delenv("RA_MCP_TOKEN", raising=False)
+    with pytest.raises(SystemExit) as exc:
+        serve([])
+    assert exc.value.code == 2
+    assert "拒绝启动" in capsys.readouterr().err
+    monkeypatch.setenv("OTHER_TOKEN", " ")
+    with pytest.raises(SystemExit):
+        serve(["--token-env", "OTHER_TOKEN"])
+    assert "OTHER_TOKEN" in capsys.readouterr().err
+
+
+def test_serve_passes_cli_configuration(library, monkeypatch):
+    import uvicorn
+
+    monkeypatch.setenv("OTHER_TOKEN", "secret")
+    run = Mock()
+    monkeypatch.setattr(uvicorn, "run", run)
+    serve(["--token-env", "OTHER_TOKEN", "--papers-db", str(library["papers_db"]),
+           "--state-db", str(library["state_db"]), "--host", "127.0.0.1", "--port", "9876",
+           "--allowed-host", "127.0.0.1:*", "--allowed-host", "localhost:*"])
+    assert run.call_count == 1
+    assert isinstance(run.call_args.args[0], TokenGate)
+    assert run.call_args.kwargs == {"host": "127.0.0.1", "port": 9876}
+
+
+def test_service_rejects_shared_db_path(tmp_path):
+    (tmp_path / "same.db").touch()
+    with pytest.raises(ValueError, match="状态库必须独立"):
+        Service(tmp_path / "same.db", tmp_path / "same.db")
+
+
+def test_service_rejects_missing_papers_database(tmp_path):
+    papers_db = tmp_path / "missing.db"
+    state_db = tmp_path / "state.db"
+    with pytest.raises(ValueError) as exc:
+        Service(papers_db, state_db)
+    assert str(exc.value) == f"论文库不存在：{papers_db.resolve()}；请用 --papers-db 指向 A 的 papers.db"
+    assert not papers_db.exists() and not state_db.exists()
+
+
+def test_serve_rejects_missing_papers_database(tmp_path, monkeypatch, capsys):
+    papers_db = tmp_path / "missing.db"
+    state_db = tmp_path / "state.db"
+    monkeypatch.setenv("RA_MCP_TOKEN", "secret")
+    with pytest.raises(SystemExit) as exc:
+        serve(["--papers-db", str(papers_db), "--state-db", str(state_db)])
+    assert exc.value.code == 2
+    assert f"论文库不存在：{papers_db.resolve()}；请用 --papers-db 指向 A 的 papers.db" in capsys.readouterr().err
+    assert not papers_db.exists() and not state_db.exists()

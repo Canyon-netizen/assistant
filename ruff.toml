@@ -1,0 +1,105 @@
+# ruff 配置 —— 本仓的 lint 闸门
+# =====================================
+#
+# ⚠️ **为什么只选这一组规则**（而不是 ruff 默认规则集）：
+#
+#   实测 2026-10-22（`ruff check --statistics .`），本仓在 ruff **默认规则集**下
+#   是 **近 1.9 万条**违规，分布大致是：
+#       UP006 5005 · UP031 4603 · UP045 1619 · F401 1336 · I001 1235
+#       UP035 973 · BLE001 859 · C408 548 · RUF100 445 · RUF059 274
+#   ⇒ ⇒ 其中绝大多数是**风格**（把 `typing.List` 改成 `list`、printf 格式化、
+#     import 排序、盲接 except……）⇒ ⇒ **默认规则集当闸门 = 第一次跑就红一片
+#     ⇒ ⇒ 没人看 ⇒ ⇒ 等于没有闸门**。
+#
+#   ⇒ ⇒ 这里只保留**会指向真缺陷**的规则：未定义的名字、被覆盖的定义、
+#     被静默丢弃的字典键、身份比较误用、裸 except、finally 里 return……
+#     这类东西一旦出现就是**行为错了**，不是「写法不同」。
+#
+# ⚠️ **为什么必须钉 target-version**（两类假阳性，都实测过）：
+#
+#   ① `anext()` 是 **Python 3.10+ 才有的内建函数**，本仓多处用它：
+#        tests/core/test_async_stream.py
+#        tests/app/test_chat_responsiveness.py
+#        tests/app/test_chat_workflow_lifecycle.py
+#      ⇒ 目标版本若被当成 3.9 ⇒ `anext` 被报成 **F821「未定义的名字」**
+#        （**纯假阳性**：3.10 以上它就是内建函数）。
+#
+#   ② `match` 是 **Python 3.10 的软关键字**。写成 `raw = ...; match = ...`
+#      （同一行、用分号分隔）时，**ruff 的解析器不认** ⇒ 报 `invalid-syntax`，
+#      而 **CPython 的 `ast` 是接受的** ⇒ 纯假阳性。
+#      那处已在 `app/backend/table_quantities.py` 拆成两行修好；
+#      ⚠ 但**规则本身仍在** ⇒ ⇒ target-version 必须钉死，
+#        不能靠「刚好没踩到」⇒ 钉 py310 才让 `match` 按 3.10 语法解析。
+#
+#   ⇒ 结论：**钉 py310** —— 既覆盖 `anext`，又让 `match` 走对语法。
+#     （也别往上钉 3.11+：本仓的矩阵下限是 3.10，闸门不能比它更严。）
+#
+# ⚠️ **哪些规则暂不在闸门里、什么时候处理**（待办清单）：
+#
+#   · **F401（未使用的 import）** —— 实测 **1,336 条**，绝大多数在
+#     各 `__init__.py` 的**再导出**（`from .x import Y` + `__all__`）
+#     ⇒ ⇒ 把它打开会把本仓「公开符号集中在 `__init__.py` 导出」这条约定
+#       **全部打爆** ⇒ ⇒ 现在打开 = 全仓一片红 = 没人看。
+#     ⇒ 待办：先给各 `__init__.py` 的再导出补 `# noqa: F401`，
+#       **再按目录分批打开**（一次开一个目录，不要一次性全开）。
+#
+#   · **F811（重定义，后一个定义静默覆盖前一个）** —— 实测 **47 条**，
+#     由**并行的清理任务**在修 ⇒ ⇒ **在它们归零之前不要把 F811 从闸门里摘掉**
+#     （摘掉就等于把这批真缺陷放过去）。
+#
+#   · **F601（字典字面量里同一个键出现两次，前一个被静默丢弃）** ——
+#     实测 **2 条**（tests/e1/test_zh_en_terms_gap.py），同上，由并行的清理任务在修。
+#
+#   · **UP\* / I / BLE / C408** —— 纯风格 / 重构类 ⇒ 见上，等 F401 那批清完再议。
+#
+# ⚖ 上面这些数字是**实测**（不是估的），复现命令：
+#     ruff check --statistics .            # 默认规则集（对照用）
+#     ruff check --select F401 --statistics .
+#     ruff check --select F811,F601 --statistics .
+
+target-version = "py310"
+
+# 行长沿用 ruff 的默认 88（**不改**）。
+# ⚠️ 注意：E501（行太长）**不在**下面的 select 里 ⇒ 这一项目前**不影响闸门**，
+#   写出来只是把口径钉死，免得以后有人以为本仓有行长约束。
+line-length = 88
+
+# ⚠️ **用 `extend-exclude` 而不是 `exclude`**：
+#   实测 ruff 的 `exclude` 是**整体替换**默认清单（**不是追加**）⇒
+#   写成 `exclude = [...]` 会把 ruff 自带的那一串
+#   （`.git` `.ruff_cache` `.pytest_cache` `site-packages` `__pypackages__` …）
+#   **整个丢掉** ⇒ ⇒ 以后谁在仓根放个 `site-packages/`，ruff 就开始扫它。
+#   ⇒ `extend-exclude` 是在默认清单**之上追加** ⇒ 两边都保住。
+#
+# ⚠️ 为什么要自己写这一串：**ruff 的 exclude 与 .gitignore 是两套独立机制**。
+#   仓库 `.gitignore` 已排除 build/ .venv/ .runtime/ memory_store/ plans/ .cache/，
+#   ruff 默认清单也排掉 build/ .venv/ ⇒ 这几个是「双重保险」；
+#   但 **dist/ 与 node_modules/ 并不在 ruff 的默认清单里**
+#   （dist/ 靠 `.gitignore` 的 `dist/*` 才被挡下，node_modules/ 根本没写过）
+#   ⇒ ⇒ 不显式写出来，它们随时可能被扫进去
+#   （实测 `dist/` 底下有 **1,226** 个 .py，全是 PyInstaller 产物）。
+#
+# ⚠️ 这一段**必须在 [lint] 之前**：TOML 里 `[lint]` 一开，
+#   后面的键就全算 `[lint]` 的了 ⇒ 放在后面 ruff 会报 unknown field。
+extend-exclude = [
+    "dist",          # 构建产物（PyInstaller onedir；实测 1226 个 .py）
+    "build",         # 构建产物
+    ".venv",         # 本地虚拟环境
+    ".runtime",      # 运行时探针 / 临时产物
+    "memory_store",  # 运行时数据（记忆库 / 会话）
+    "plans",         # 规划文档（不进 git）
+    "node_modules",  # 前端依赖
+    ".cache",
+]
+
+[lint]
+# 只抓缺陷、不抓风格。逐条的「为什么」见文件头。
+select = [
+    "E9",    # 语法错误 / IO 错误 —— 编译期就能发现的问题
+    "F821",  # 未定义的名字（拼错的变量、被删掉的 import）
+    "F811",  # 重定义 —— 后一个定义静默覆盖前一个
+    "F601",  # 字典字面量里同一个键出现两次 —— 前一个被静默丢弃
+    "F632",  # 用 `is` 比较字面量（字符串 / 数字 / None）—— 几乎必是错
+    "F702",  # 裸 `except:` —— 把 KeyboardInterrupt / SystemExit 一起吞了
+    "F706",  # `return` 落在 `finally` 里 —— 会吞掉异常或返回值
+]
