@@ -98,7 +98,7 @@
     if(s.preview)html+=materialHTML(s.preview,project.id,'预览材料')+'<p>确认后保存固定快照。聊天发送和模型起草会把材料交给当前模型，云端模型也会收到；检索范围仍按聊天设置。后续材料变化请重新选择。</p>'
       +'<div class="pro-actions"><button type="button" data-pp-action="material-chat"'+(blocked?' disabled':'')+'>用这份材料开始课题会话</button><button type="button" data-pp-action="material-plan"'+(blocked?' disabled':'')+'>把这份材料用于下一份计划</button></div>';
     html+='</div>';
-    html+='<div class="pp-items">';
+    html+='<section id="pp-matrix"></section><div class="pp-items">';
     if(s.shelf)html+=s.shelf.items.filter(item=>s.removed||item.state==='active').map(item=>{
       const key=item.paper_id,d=s.drafts.get(key),value=d||item,removed=item.state==='removed';
       const open=['available','changed'].includes(item.paper_state);
@@ -117,7 +117,11 @@
       return card+'</article>';
     }).join('')||(s.ready?'<p class="pro-desc">当前范围尚无文献。可从上方本机库检索后加入。</p>':'');
     else html+='<p class="pro-desc">文献清单尚未确认。</p>';
+    const previousMatrix = host.querySelector('#pp-matrix');
     host.innerHTML=html+'</div>';
+    const matrixHost = host.querySelector('#pp-matrix');
+    if (previousMatrix) matrixHost.replaceWith(previousMatrix);
+    window.PaperMatrix?.mount(previousMatrix || matrixHost, project.id, s.shelf?.items || [], s.ready);
   }
   function pickerHTML(s,blocked){
     const p=s.picker;

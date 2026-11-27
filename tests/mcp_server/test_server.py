@@ -16,7 +16,7 @@ from mcp_server.server import Service, TokenGate, build_app, build_server, serve
 
 
 READ_ONLY = {"papers_search", "papers_get", "papers_recommend", "notes_get", "memory_search", "directions_get"}
-WRITES = {"papers_mark", "notes_write", "memory_write", "papers_add"}
+WRITES = {"papers_mark", "notes_write", "memory_write", "papers_add", "papers_compare_matrix"}
 
 
 def _events(service):
@@ -30,17 +30,38 @@ async def _list_tools(service):
         return await client.list_tools()
 
 
-def test_eight_tools_annotations_and_schema(service):
+def test_tools_annotations_and_schema(service):
     result = anyio.run(_list_tools, service)
-    assert len(result.tools) == 10
+    assert len(result.tools) == 11
     assert {tool.name for tool in result.tools} == READ_ONLY | WRITES
     for tool in result.tools:
         assert tool.annotations.read_only_hint is (tool.name in READ_ONLY)
-        assert tool.annotations.open_world_hint is (tool.name == "papers_add")
+        assert tool.annotations.open_world_hint is (tool.name in {"papers_add", "papers_compare_matrix"})
         if tool.name in WRITES:
             assert tool.annotations.destructive_hint is False
         assert tool.output_schema["type"] == "object"
     assert _events(service) == []
+
+
+def test_compare_matrix_preview_through_sdk(service, library):
+    """工具可导出离线矩阵，并在同一个状态库留下可读取的快照。"""
+    from reading.matrix import get_matrix
+
+    async def call():
+        async with Client(build_server(service)) as client:
+            return await client.call_tool("papers_compare_matrix", {
+                "paper_ids": library["ids"][:2], "use_llm": False, "export_format": "csv",
+            })
+
+    response = anyio.run(call)
+    assert response.is_error is False
+    result = response.structured_content
+    assert result["content"].startswith("paper_id,title,year,reading_depth,")
+    with closing(state.open_state(service.state_db)) as conn:
+        saved = get_matrix(conn, result["matrix_id"])
+    assert saved["paper_ids"] == library["ids"][:2]
+    assert saved["mode"] == "extractive_preview"
+    assert _events(service)[0][:2] == ("papers_compare_matrix", "ok")
 
 
 async def _exercise_all_tools(service, paper_id):

@@ -6,6 +6,7 @@ import {readFileSync} from 'node:fs';
 import {Element,walk} from './helpers/workflow-dom.mjs';
 
 const source=readFileSync(process.env.PROJECT_PAPERS_SOURCE||new URL('../js/project-papers.js',import.meta.url),'utf8');
+const matrixSource=readFileSync(new URL('../js/paper-matrix.js',import.meta.url),'utf8');
 const workbench=readFileSync(new URL('../js/research-projects.js',import.meta.url),'utf8');
 const index=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const PID='a'.repeat(32),OTHER='b'.repeat(32),PAPER='10.1101/a/b';
@@ -21,15 +22,16 @@ const rawAll=Element.prototype.querySelectorAll;
 Element.prototype.querySelectorAll=function(selector){return nodeList(rawAll.call(this,selector));};
 Element.prototype.querySelector=function(selector){return Array.from(this.querySelectorAll(selector))[0]||null;};
 
-async function harness(initial=[item()],override=()=>null,full=false) {
+async function harness(initial=[item()],override=()=>null,full=false,withMatrix=false) {
   const doc=new Element('document'),container=new Element();container.id=full?'proactive-list':'rp-papers';doc.appendChild(container);
   doc.getElementById=id=>[doc,...walk(doc)].find(x=>x.id===id)||null;
   const data=new Map([[PID,shelf(PID,initial)],[OTHER,shelf(OTHER,[])]]);
   const projects=new Map([[PID,project(PID)],[OTHER,project(OTHER)]]);
-  const receipts=new Map(),calls=[],changes=[],opens=[],panels=[];
+  const receipts=new Map(),calls=[],changes=[],opens=[],panels=[],clipboard=[];
   let sequence=0;
   const window={ProjectPlans:{remember(){},mount(){}},Papers:{openPanel:async()=>panels.push(true),openPaper:async key=>opens.push(key)},addEventListener(){}};
   const ctx=vm.createContext({window,document:doc,console,AbortController,setTimeout,clearTimeout,Date,
+    navigator:{clipboard:{writeText:async text=>clipboard.push(text)}},
     crypto:{randomUUID:()=>String(++sequence).padStart(32,'0')},
     fetch:async(url,options={})=>{
       const method=options.method||'GET',body=options.body?JSON.parse(options.body):null;calls.push({url,method,body});
@@ -56,6 +58,20 @@ async function harness(initial=[item()],override=()=>null,full=false) {
       if(url.startsWith('/api/research-projects/'))return response({status:'ok',project:projects.get(url.split('/')[3])});
       throw Error('unexpected '+url);
     }});
+  if (withMatrix) {
+    doc.createElement = tag => new Element(tag);
+    Element.prototype.append = function (...nodes) {
+      for (const node of nodes) this.appendChild(node);
+    };
+    Element.prototype.replaceChildren = function (...nodes) {
+      this.textContent = '';
+      this.append(...nodes);
+    };
+    Object.defineProperty(Element.prototype, 'firstElementChild', {
+      get() { return this.children[0] || null; }, configurable: true,
+    });
+    vm.runInContext(matrixSource, ctx);
+  }
   vm.runInContext(source,ctx);
   if(full){vm.runInContext(workbench,ctx);await window.ProjectWorkbench.refresh(container);await settle();}
   else {await window.ProjectPapers.mount(container,project(PID),async c=>changes.push(c));await settle();}
@@ -71,8 +87,74 @@ async function harness(initial=[item()],override=()=>null,full=false) {
   };
   const mount=async(pid)=>{window.ProjectPapers.remember();host().remove();const next=new Element();next.id='rp-papers';doc.appendChild(next);await window.ProjectPapers.mount(next,projects.get(pid),async c=>changes.push(c));await settle();};
   const search=async q=>{host().querySelector('#pp-query').value=q;await host().querySelector('#pp-search-form').emit('submit');await settle();};
-  return {doc,window,container,host,all,action,edit,mount,search,data,projects,calls,changes,opens,panels,receipts};
+  return {doc,window,container,host,all,action,edit,mount,search,data,projects,calls,changes,opens,panels,receipts,clipboard};
 }
+
+test('文献架将前十篇在架论文送入矩阵，显示证据与历史，导出时保留纯文本', async () => {
+  const injected = '<img src=x onerror=alert(1)>';
+  const papers = Array.from({length: 11}, (_, index) => item(PID, 'paper-' + index));
+  const dimensions = ['method', 'results'];
+  const found = {
+    status: 'found', evidence_verified: true, section: 'Method', chunk_ids: [42],
+    summary: injected, quote: 'The encoder has two layers.',
+  };
+  const absent = {
+    status: 'not_mentioned', evidence_verified: true, section: '', chunk_ids: [],
+    summary: '原文未提及', quote: '',
+  };
+  const matrix = {
+    matrix_id: 'm'.repeat(32), project_id: PID, title: injected,
+    dimensions, dimension_labels: {method: '方法架构', results: '结果'},
+    papers: [{
+      paper_id: 'paper-0', title: injected, reading_depth: 'body',
+      coverage: {sampled_chunks: 1, total_chunks: 1, truncated: false},
+      cells: {method: found, results: absent}, source_chunks: {42: {text: found.quote}},
+    }],
+    paper_ids: papers.map(paper => paper.paper_id).slice(0, 10),
+    stats: {verified_cells: 1, unverified_cells: 0, not_mentioned_cells: 1},
+    mode: 'llm', markdown: '# 矩阵 Markdown', created_at: '2026-11-28T00:00:00Z',
+    synthesis: [], synthesis_note: '',
+  };
+  const endpoint = '/api/papers/compare-matrix';
+  let saved = false;
+  const h = await harness([...papers, {...item(PID, 'removed'), state: 'removed'}], (url, method) => {
+    if (url.startsWith(endpoint + '?')) return response({items: saved ? [matrix] : []});
+    if (url === endpoint && method === 'POST') {
+      saved = true;
+      return response(matrix);
+    }
+    if (url === endpoint + '/' + matrix.matrix_id) return response(matrix);
+    if (url.endsWith('/export?format=latex')) return {ok: true, text: async () => 'LaTeX 输出'};
+    return null;
+  }, false, true);
+  assert.ok(index.includes('<script src="/static/js/paper-matrix.js" defer></script>'));
+  const panel = h.host().querySelector('#pp-matrix');
+  const action = text => Array.from(panel.querySelectorAll('button')).find(node => node.textContent === text);
+  assert.equal(action('生成对比矩阵').disabled, true);
+  await action('全选前 10 篇').emit('click');
+  await action('生成对比矩阵').emit('click');
+  await settle();
+  const post = h.calls.find(call => call.url === endpoint && call.method === 'POST');
+  assert.deepEqual(post.body, {paper_ids: matrix.paper_ids, project_id: PID, use_llm: true});
+  assert.ok(panel.textContent.includes(injected));
+  assert.equal(panel.querySelectorAll('img').length, 0);
+  const badge = panel.querySelector('.pm-verified');
+  assert.match(badge.textContent, /摘录已核验 · §Method · #42/);
+  assert.match(badge.parentElement.textContent, /查看原文块 #42.*The encoder has two layers/);
+  assert.match(panel.querySelector('.pm-absent').textContent, /未提及/);
+  await action('复制 Markdown').emit('click');
+  await action('复制 LaTeX').emit('click');
+  assert.deepEqual(h.clipboard, [matrix.markdown, 'LaTeX 输出']);
+  assert.match(panel.querySelector('a').href, /\/export\?format=csv$/);
+  const history = panel.querySelector('select');
+  history.value = matrix.matrix_id;
+  await history.emit('change');
+  await settle();
+  assert.ok(h.calls.some(call => call.url === endpoint + '/' + matrix.matrix_id));
+  await h.action('refresh');
+  assert.equal(h.host().querySelector('#pp-matrix'), panel);
+  assert.ok(panel.querySelector('.pm-verified'));
+});
 
 test('实际课题工作台挂载脚本、文献入口与生产 GET，备注提交不触发项目目标保存',async()=>{
   assert.ok(index.includes('/static/js/project-papers.js'));

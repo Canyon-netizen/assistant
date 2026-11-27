@@ -206,6 +206,8 @@ def _register_module_routes(app) -> List[str]:
     _try("paper_feedback", paper_feedback_mod.register_paper_feedback_routes, app)
     from app.backend import paper_notes_api as paper_notes_mod
     _try("paper_notes", paper_notes_mod.register_paper_notes_routes, app)
+    from app.backend import paper_matrix_api as paper_matrix_mod
+    _try("paper_matrix", paper_matrix_mod.register_paper_matrix_routes, app)
 
     from app.backend import research_projects as research_projects_mod
     _try("research_projects", research_projects_mod.register_research_project_routes, app)

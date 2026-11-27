@@ -1,12 +1,13 @@
-"""十个工具的业务函数；依赖显式传入，不依赖 MCP 服务实例。"""
+"""工具的业务函数；依赖显式传入，不依赖 MCP 服务实例。"""
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from operator import itemgetter
-from typing import Any
+from typing import Any, Literal
 
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -15,6 +16,7 @@ from core import directions
 from core.paper_ids import parse_arxiv_id
 from indexer.search import TOP_K_MAX
 from mcp_server import state as state_store
+from reading import matrix
 
 
 def directions_get(project_id: str | None = None) -> dict[str, Any]:
@@ -183,6 +185,31 @@ def papers_get(conn, state_conn, paper_id: str, part: str = "meta",
     if part == "abstract":
         result["abstract"] = paper.abstract
     return result
+
+
+def papers_compare_matrix(
+    conn: sqlite3.Connection, state_conn: sqlite3.Connection, paper_ids: list[str],
+    dimensions: list[str] | None = None, title: str = "", use_llm: bool = True,
+    export_format: Literal["json", "md", "latex", "csv"] = "json",
+) -> dict[str, Any]:
+    """比较 2 至 10 篇库内论文，保存带单元格证据的矩阵。"""
+    if export_format not in ("json", "md", "latex", "csv"):
+        raise ToolError("export_format 须为 json、md、latex 或 csv")
+    state_path = state_conn.execute("PRAGMA database_list").fetchone()[2]
+    if use_llm is True and not state_path:
+        raise ToolError("模型对比须使用文件型状态库，以保存调用记录")
+    try:
+        result = matrix.build_matrix(
+            conn, paper_ids, dimensions, title, use_llm, state_path=state_path or None,
+        )
+    except LookupError as exc:
+        raise ToolError(str(exc)) from exc
+    output = (dict(result) if export_format == "json" else {
+        "matrix_id": result["matrix_id"], "format": export_format,
+        "content": matrix.EXPORTERS[export_format](result),
+    })
+    matrix.save_matrix(state_conn, result)
+    return dict(output, untrusted_text=True)
 
 
 def _added_at(value) -> datetime | None:

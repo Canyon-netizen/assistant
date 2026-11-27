@@ -21,7 +21,8 @@ async def read_panel(service):
         tools = await client.list_tools()
         assert {tool.name for tool in tools.tools} == {
             "papers_search", "papers_get", "papers_recommend", "papers_mark",
-            "notes_get", "notes_write", "memory_search", "memory_write", "directions_get", "papers_add"}
+            "notes_get", "notes_write", "memory_search", "memory_write", "directions_get",
+            "papers_add", "papers_compare_matrix"}
         resource = await client.read_resource("panel://pending")
         return json.loads(resource.contents[0].text)
 

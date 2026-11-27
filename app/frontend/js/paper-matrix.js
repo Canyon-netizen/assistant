@@ -1,0 +1,367 @@
+/* 从课题文献架生成、查看和导出单元格带原文证据的矩阵。 */
+(function () {
+  'use strict';
+
+  const API = '/api/papers/compare-matrix';
+  const MAX_PAPERS = 10;
+  const DEPTH = {
+    body: '正文选段',
+    abstract_only: '仅摘要',
+    metadata_only: '仅元数据',
+  };
+  const projects = new Map();
+
+  function element(tag, text = '', className = '') {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  }
+
+  function button(text, action) {
+    const node = element('button', text);
+    node.type = 'button';
+    node.addEventListener('click', action);
+    return node;
+  }
+
+  function endpoint(id) {
+    return API + '/' + encodeURIComponent(id);
+  }
+
+  async function request(url, body) {
+    const options = body ? {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body),
+    } : {};
+    const response = await fetch(url, options);
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(typeof error.detail === 'string' ? error.detail : '请求失败（' + response.status + '）');
+    }
+    return response;
+  }
+
+  function updateStatus(view, message) {
+    view.message = message;
+    view.nodes.status.textContent = message;
+  }
+
+  function badgeLabel(cell) {
+    if (cell.status === 'not_mentioned') return ['未提及', 'absent'];
+    if (cell.status === 'preview_unavailable') return ['未定位章节', 'absent'];
+    if (cell.status === 'preview') return ['原文预览', 'absent'];
+    return cell.evidence_verified ? ['✓ 摘录已核验', 'verified'] : ['⚠ 待人工核对', 'pending'];
+  }
+
+  function renderCell(paper, cell) {
+    const td = element('td');
+    td.append(element('p', cell.summary));
+    const [label, style] = badgeLabel(cell);
+    const ids = cell.chunk_ids;
+    const section = cell.section || (ids.length ? '未标注章节' : '');
+    const locator = [section ? '§' + section : '', ...ids.map(id => '#' + id)].filter(Boolean);
+    const caption = [label, ...locator].join(' · ');
+    if (!cell.verification_note && !cell.quote && !ids.length) {
+      td.append(element('span', caption, 'pm-badge pm-' + style));
+      return td;
+    }
+    const details = element('details', '', 'pm-evidence');
+    details.append(element('summary', caption, 'pm-badge pm-' + style));
+    if (cell.verification_note) details.append(element('p', cell.verification_note));
+    if (cell.quote) {
+      const quoteLabel = cell.evidence_verified ? '原文摘录' : '模型提交的摘录';
+      details.append(element('strong', quoteLabel), element('blockquote', cell.quote));
+    }
+    if (cell.chunk_excerpt) {
+      details.append(element('strong', '块原文开头'), element('blockquote', cell.chunk_excerpt));
+    }
+    for (const id of ids) {
+      const source = paper.source_chunks?.[id];
+      if (!source) continue;
+      const original = element('details', '', 'pm-source');
+      original.append(element('summary', '查看原文块 #' + id));
+      original.append(element('blockquote', source.text));
+      details.append(original);
+    }
+    if (section === 'Abstract' && !ids.length && cell.evidence_verified && paper.abstract) {
+      const original = element('details', '', 'pm-source');
+      original.append(element('summary', '查看摘要原文'), element('blockquote', paper.abstract));
+      details.append(original);
+    }
+    td.append(details);
+    return td;
+  }
+
+  function renderTable(matrix) {
+    const scroll = element('div', '', 'pm-table-scroll');
+    scroll.tabIndex = 0;
+    scroll.setAttribute('role', 'region');
+    scroll.setAttribute('aria-label', '论文对比表格');
+    const table = element('table', '', 'pm-table');
+    const head = element('thead');
+    const header = element('tr');
+    const dimension = element('th', '对比维度');
+    dimension.scope = 'col';
+    header.append(dimension);
+    for (const paper of matrix.papers) {
+      const th = element('th', paper.title);
+      th.scope = 'col';
+      th.append(element('span', paper.paper_id, 'pm-meta'));
+      let scope = DEPTH[paper.reading_depth] || paper.reading_depth;
+      if (paper.reading_depth === 'body') {
+        scope += ' · ' + paper.coverage.sampled_chunks + '/' + paper.coverage.total_chunks + ' 个块';
+      }
+      if (paper.coverage.truncated) scope += ' · 输入有删节';
+      th.append(element('span', scope, 'pm-meta'));
+      header.append(th);
+    }
+    head.append(header);
+    const body = element('tbody');
+    for (const key of matrix.dimensions) {
+      const row = element('tr');
+      const label = matrix.dimension_labels[key] || key;
+      const th = element('th', label);
+      th.scope = 'row';
+      row.append(th);
+      for (const paper of matrix.papers) row.append(renderCell(paper, paper.cells[key]));
+      body.append(row);
+    }
+    table.append(head, body);
+    scroll.append(table);
+    return scroll;
+  }
+
+  async function copyText(text) {
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return;
+      } catch (_) {
+        // 桌面 WebView 可能限制 Clipboard API，继续使用选区复制。
+      }
+    }
+    const previous = document.activeElement;
+    const textArea = element('textarea', '', 'pm-copy-buffer');
+    textArea.value = text;
+    textArea.readOnly = true;
+    document.body.append(textArea);
+    try {
+      textArea.select();
+      if (!document.execCommand('copy')) throw new Error('剪贴板不可用');
+    } finally {
+      textArea.remove();
+      previous?.focus();
+    }
+  }
+
+  async function copy(view, matrix, format) {
+    try {
+      const content = format === 'md' ? matrix.markdown :
+        await (await request(endpoint(matrix.matrix_id) + '/export?format=latex')).text();
+      await copyText(content);
+      updateStatus(view, format === 'md' ? '已复制 Markdown。' : '已复制 LaTeX。');
+    } catch (error) {
+      updateStatus(view, '复制失败：' + error.message);
+    }
+  }
+
+  function renderMatrix(view) {
+    const result = view.nodes.result;
+    result.replaceChildren();
+    const matrix = view.matrix;
+    if (!matrix) return;
+    const actions = element('div', '', 'pro-actions');
+    const csv = element('a', '下载 CSV');
+    csv.href = endpoint(matrix.matrix_id) + '/export?format=csv';
+    csv.download = 'paper-matrix-' + matrix.matrix_id + '.csv';
+    actions.append(button('复制 Markdown', () => copy(view, matrix, 'md')),
+      button('复制 LaTeX', () => copy(view, matrix, 'latex')), csv);
+    if (matrix.title !== '论文对比矩阵') result.append(element('h4', matrix.title));
+    result.append(actions);
+    if (matrix.mode === 'extractive_preview') {
+      result.append(element('p', '章节原文预览，未调用模型。', 'pro-desc'));
+    } else {
+      const stats = matrix.stats;
+      result.append(element('p', '摘录已核验 ' + stats.verified_cells + ' 格 · 待人工核对 ' +
+        stats.unverified_cells + ' 格 · 未提及 ' + stats.not_mentioned_cells + ' 格', 'pro-desc'));
+      result.append(element('p', '摘录核验对照本机索引文本或摘要。未提及的范围以本次输入为准。', 'pro-desc'));
+    }
+    result.append(renderTable(matrix));
+    if (matrix.synthesis.length || matrix.synthesis_note) {
+      result.append(element('h4', '跨篇横向洞察'));
+      const list = element('ul');
+      for (const point of matrix.synthesis) list.append(element('li', point));
+      if (matrix.synthesis.length) result.append(list);
+      if (matrix.synthesis_note) result.append(element('p', matrix.synthesis_note, 'pro-desc'));
+    }
+  }
+
+  function renderHistory(view) {
+    const select = view.nodes.history;
+    const placeholder = view.historyLoading ? '正在读取历史记录…' :
+      (view.history.length ? '选择一份历史矩阵' : '暂无历史记录');
+    select.replaceChildren(element('option', placeholder));
+    select.firstElementChild.value = '';
+    for (const item of view.history) {
+      const date = new Date(item.created_at).toLocaleString();
+      const option = element('option', item.title + ' · ' + date + ' · ' + item.paper_ids.length + ' 篇');
+      option.value = item.matrix_id;
+      select.append(option);
+    }
+    select.disabled = view.busy || !view.history.length;
+    select.value = view.matrix?.matrix_id || '';
+  }
+
+  async function loadHistory(view) {
+    const version = ++view.historyVersion;
+    view.historyLoading = true;
+    renderHistory(view);
+    try {
+      const response = await request(API + '?project_id=' + encodeURIComponent(view.id));
+      const data = await response.json();
+      if (version !== view.historyVersion) return;
+      if (!Array.isArray(data.items)) throw new Error('历史记录无法判读');
+      view.history = data.items;
+      view.nodes.historyNote.textContent = '';
+    } catch (error) {
+      if (version === view.historyVersion) {
+        view.nodes.historyNote.textContent = '历史记录读取失败：' + error.message;
+      }
+    } finally {
+      if (version === view.historyVersion) {
+        view.historyLoading = false;
+        renderHistory(view);
+      }
+    }
+  }
+
+  function renderSelection(view) {
+    const {count, generate, selectAll, preview, choices} = view.nodes;
+    const checked = view.selected.size;
+    const disabled = !view.ready || view.busy;
+    count.textContent = '已选 ' + checked + ' 篇（可选 2–10 篇）';
+    generate.disabled = disabled || checked < 2;
+    selectAll.disabled = disabled || !view.papers.length;
+    preview.disabled = disabled;
+    for (const input of choices.querySelectorAll('input')) {
+      input.disabled = disabled || (checked === MAX_PAPERS && !input.checked);
+    }
+  }
+
+  function renderChoices(view) {
+    const choices = view.nodes.choices;
+    choices.replaceChildren();
+    if (!view.papers.length) choices.append(element('p', '课题文献架暂无在架论文。'));
+    for (const paper of view.papers) {
+      const label = element('label', '', 'pm-choice');
+      const input = element('input');
+      input.type = 'checkbox';
+      input.checked = view.selected.has(paper.paper_id);
+      input.addEventListener('change', () => {
+        if (input.checked) view.selected.add(paper.paper_id);
+        else view.selected.delete(paper.paper_id);
+        renderSelection(view);
+      });
+      const title = paper.title || paper.title_at_add;
+      const unavailable = {missing: ' · 论文已不在本机库', unavailable: ' · 论文库不可读'};
+      label.append(input, element('span', title + (unavailable[paper.paper_state] || '')));
+      choices.append(label);
+    }
+    renderSelection(view);
+  }
+
+  async function show(view, matrixId = '') {
+    if (view.busy || (!matrixId && (!view.ready || view.selected.size < 2))) return;
+    view.busy = true;
+    renderSelection(view);
+    renderHistory(view);
+    updateStatus(view, matrixId ? '正在读取历史矩阵…' : '正在生成对比矩阵…');
+    try {
+      const response = matrixId ? await request(endpoint(matrixId)) : await request(API, {
+        paper_ids: view.papers.filter(paper => view.selected.has(paper.paper_id)).map(paper => paper.paper_id),
+        project_id: view.id,
+        use_llm: !view.preview,
+      });
+      const matrix = await response.json();
+      if (matrix.project_id !== view.id || (matrixId && matrix.matrix_id !== matrixId)) {
+        throw new Error('响应与当前课题或矩阵不一致');
+      }
+      view.matrix = matrix;
+      renderMatrix(view);
+      updateStatus(view, matrixId ? '已打开历史矩阵。' : '对比矩阵已生成并保存。');
+      if (!matrixId) {
+        view.history.unshift(matrix);
+        view.nodes.historyNote.textContent = '';
+        void loadHistory(view);
+      }
+    } catch (error) {
+      updateStatus(view, (matrixId ? '历史矩阵读取失败：' : '矩阵生成失败：') + error.message);
+    } finally {
+      view.busy = false;
+      renderSelection(view);
+      renderHistory(view);
+    }
+  }
+
+  function attach(view, root) {
+    const selection = element('details', '', 'pm-selection');
+    const count = element('summary');
+    const choices = element('div', '', 'pm-choices');
+    const selectAll = button('全选前 10 篇', () => {
+      view.selected = new Set(view.papers.slice(0, MAX_PAPERS).map(paper => paper.paper_id));
+      renderChoices(view);
+    });
+    selection.append(count, selectAll, choices);
+    const actions = element('div', '', 'pro-actions pm-actions');
+    const generate = button('生成对比矩阵', () => show(view));
+    const preview = element('input');
+    preview.type = 'checkbox';
+    preview.checked = view.preview;
+    preview.addEventListener('change', () => { view.preview = preview.checked; });
+    const previewLabel = element('label', '', 'pm-choice');
+    previewLabel.append(preview, element('span', '仅预览原文'));
+    const history = element('select');
+    history.addEventListener('change', () => { if (history.value) void show(view, history.value); });
+    const historyLabel = element('label', '', 'pm-history');
+    historyLabel.append(element('span', '历史对比记录'), history);
+    actions.append(generate, previewLabel, historyLabel);
+    const status = element('p', view.message, 'pro-desc');
+    status.setAttribute('role', 'status');
+    const historyNote = element('p', '', 'pro-desc');
+    historyNote.setAttribute('role', 'status');
+    const result = element('div', '', 'pm-result');
+    view.nodes = {choices, count, selectAll, generate, preview, history, historyNote, status, result};
+    root.className = 'pm-host';
+    root.replaceChildren(element('h4', '论文对比矩阵'), selection, actions, status, historyNote, result);
+    renderHistory(view);
+    renderMatrix(view);
+  }
+
+  function mount(root, projectId, papers, ready) {
+    if (!root) return;
+    if (!projects.has(projectId)) {
+      projects.set(projectId, {
+        id: projectId, root: null, selected: new Set(), matrix: null, preview: false,
+        history: [], historyVersion: 0, historyLoading: false, busy: false, message: '',
+      });
+    }
+    const view = projects.get(projectId);
+    view.papers = papers.filter(paper => paper.state === 'active');
+    view.ready = ready;
+    if (ready) {
+      const current = new Set(view.papers.map(paper => paper.paper_id));
+      view.selected = new Set([...view.selected].filter(id => current.has(id)));
+    }
+    if (view.root !== root || root.dataset.matrixProject !== projectId) {
+      view.root = root;
+      root.dataset.matrixProject = projectId;
+      attach(view, root);
+      void loadHistory(view);
+    }
+    renderChoices(view);
+  }
+
+  window.PaperMatrix = {mount};
+})();
