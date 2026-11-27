@@ -218,9 +218,10 @@ def _literal_quote(quote: str, source: str) -> str | None:
     if match:
         return match.group()
 
+    # 数学定界符内的空白可随定界符去掉，保留裸 \times 外侧的词间空白。
+    query = re.sub(r"(?:\$\s*)?\\times(?![A-Za-z])(?:\s*\$)?", "×", " ".join(words))
     # 只在英文字母之间匹配 PDF 断词。捕获需要去掉的原文字符，
     # 返回实际命中的段落，保留其中的数字、措辞和原有标点。
-    query = " ".join(words)
     parts = [left]
     typography = {"'": "['‘’]", "‘": "['‘’]", "’": "['‘’]",
                   '"': '["“”]', "“": '["“”]', "”": '["“”]'}
@@ -234,7 +235,7 @@ def _literal_quote(quote: str, source: str) -> str | None:
         elif char in "-–—" and not after.isdigit():
             parts.append(r"[-–—]")
         elif (char in "x×" and query[:index].rstrip()[-1:].isdigit()
-              and query[index + 1:].lstrip()[:1].isdigit()):
+              and (after.isdigit() or re.fullmatch(r"\W", after))):
             parts.append("[x×]")
         else:
             if re.fullmatch(r"[A-Za-z]{2}", before + char):
@@ -253,10 +254,10 @@ def _literal_quote(quote: str, source: str) -> str | None:
     return " ".join("".join(pieces).split())
 
 
-def _matrix_quote(quote: str, source: str) -> str | None:
+def _matrix_quote(quote: str, source: str, *, max_chars: int = _QUOTE_CHARS) -> str | None:
     original = _literal_quote(quote, source)
     if original is not None:
-        return original
+        return original[:max_chars]
     parts = re.split(r"\.{3,}|…+", quote)
     if len(parts) == 1:
         return None
@@ -269,7 +270,7 @@ def _matrix_quote(quote: str, source: str) -> str | None:
         if original is None:
             return None
         originals.append(original)
-    return " ... ".join(originals)[:_QUOTE_CHARS]
+    return " ... ".join(originals)[:max_chars]
 
 
 def verify_cell_evidence(cell: dict, chunk_map: dict[int, dict], abstract: str | None) -> dict:
@@ -298,7 +299,7 @@ def verify_cell_evidence(cell: dict, chunk_map: dict[int, dict], abstract: str |
             text, section, source_ids = chunk.get("sampled_text", chunk["text"]), chunk["section"], [cid]
         original = _matrix_quote(quote, text)
         if original is not None:
-            return dict(checked, section=section, quote=original[:_QUOTE_CHARS],
+            return dict(checked, section=section, quote=original,
                         chunk_ids=source_ids, evidence_verified=True)
     if ids:
         chunk = chunk_map[ids[0]]

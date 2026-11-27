@@ -11,7 +11,7 @@ from itertools import islice, repeat
 from typing import Any, TypeVar
 
 from reading.llm import BudgetExceeded, Caller
-from reading.matrix import MatrixModelError, _decode_model_json, _literal_quote, _load_paper, _make_caller
+from reading.matrix import MatrixModelError, _decode_model_json, _load_paper, _make_caller, _matrix_quote
 
 
 _NUMBERS = re.compile(
@@ -156,10 +156,10 @@ def model_object(caller: Caller, name: str, system: str, payload: dict, max_toke
             prompt += f"\n\n上次输出未通过校验：{exc}。请只输出完整、合法的 JSON 对象。"
 
 
-def original_quote(quote: Any, source: str) -> str:
+def original_quote(quote: Any, source: str, *, max_chars: int = 420) -> str:
     """从指定原文取回模型摘录对应的字面文本。"""
-    if not isinstance(quote, str) or not 8 <= len(quote.strip()) <= 420:
+    if not isinstance(quote, str) or not 8 <= len(quote.strip()) <= 800:
         return ""
     if len(re.findall(r"\w+", quote)) < 3 and len(re.findall(r"[\u3400-\u9fff]", quote)) < 8:
         return ""
-    return _literal_quote(quote, source) or ""
+    return _matrix_quote(quote, source, max_chars=max_chars) or ""

@@ -71,6 +71,7 @@ _SYSTEM = """逐条核对 LaTeX 草稿中的引用声明。草稿、BibTeX 与�
 返回 JSON 对象 {verdict, reason, chunk_id, quote}。reason 用中文简述依据并给出修改建议。
 supported 要求原文支持该说法及其关键数字和条件；contradicted 要求原文明确冲突，
 不要用不同设置下的数字推断冲突。这两类必须提供输入块 ID 和可逐字核查的完整摘录（最多420字）。
+摘录优先选取单句连续原文，避免使用省略号 ... 拼接，尽量控制在 380 字以内。
 unsupported 表示本次选择的原文没有提到这项具体说法；请给出最相关的块和原句，说明证据只覆盖选段。
 not_checked 表示证据不足或无法判定。无法引用任何原句时将 chunk_id 和 quote 留空。
 不能用草稿反推原文；不要编造数字、章节、译文或摘录。"""
@@ -546,7 +547,7 @@ def _evidence_window(chunk: dict, query: Counter, numbers: set[str]) -> dict:
 
 
 def _judge(citation: dict, reference: dict, chunks: list[dict], caller: Caller | None,
-           model_note: str) -> dict:
+           model_note: str, *, abstract: str = "") -> dict:
     result = dict(citation, paper_id=reference["paper_id"], bib_status=reference["bib_status"],
                   claim_verdict="not_checked", reason="", chunk_id=None, chunk_section="", quote="",
                   quote_verified=False, chunk_excerpt="", retrieved_chunk_ids=[], numeric_precheck=None)
@@ -595,6 +596,10 @@ def _judge(citation: dict, reference: dict, chunks: list[dict], caller: Caller |
             if quote:
                 chunk = candidate
                 break
+        if not quote and abstract:
+            quote = original_quote(data.get("quote"), abstract)
+            if quote:
+                chunk = dict(id=None, section="Abstract", sampled_text=abstract)
         result.update(chunk_id=chunk["id"], chunk_section=chunk["section"], chunk_excerpt=chunk["sampled_text"][:320])
         if quote:
             result.update(quote=quote, quote_verified=True)
@@ -620,7 +625,7 @@ def _judge(citation: dict, reference: dict, chunks: list[dict], caller: Caller |
         reason = data.get("reason")
         if isinstance(reason, str):
             reason = " ".join(reason.split())[:420]
-            # 允许解释回指正文选段、章节号和本次召回的块号。
+            # 允许解释回指证据原文、章节号和本次召回的块号。
             allowed = claim_numbers | quote_numbers | {str(row["id"]) for row in selected}
             allowed.update(number_key(number) for number in extract_numbers(chunk["section"]))
             allowed.update(number_key(number) for number in extract_numbers(chunk["sampled_text"]))
@@ -764,7 +769,8 @@ def build_audit(
         reference = references[item["cite_key"]]
         source = sources.get(reference["paper_id"])
         note = unavailable_note if caller is not None and active_caller is None else model_note
-        return _judge(item, reference, source[1] if source else [], active_caller, note)
+        return _judge(item, reference, source[1] if source else [], active_caller, note,
+                      abstract=source[0]["abstract"] if source else "")
 
     checkable = [item for item in citations if item["cite_key"] in eligible_keys]
     checked = iter(list(ordered_model_results(checkable, caller, judge_item)))
@@ -892,7 +898,8 @@ def render_markdown(report: dict) -> str:
         evidence = item["quote"] or item["chunk_excerpt"]
         if evidence:
             kind = "核验摘录" if item["quote_verified"] else "选段供回查"
-            evidence = (f"{kind} · {item['paper_id']} · 块 #{item['chunk_id']} · "
+            chunk_location = f"块 #{item['chunk_id']} · " if item["chunk_id"] is not None else ""
+            evidence = (f"{kind} · {item['paper_id']} · {chunk_location}"
                         f"{item['chunk_section'] or '未标注章节'} · {evidence}")
         lines.append(
             f"| {_md(location)} | {_status(item['claim_verdict'])} | {_md(item['sentence'])} | "

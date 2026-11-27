@@ -207,6 +207,42 @@ def test_fabricated_or_insufficient_evidence_is_not_checked(
     assert 11 not in item["retrieved_chunk_ids"]
 
 
+@pytest.mark.parametrize(("location", "verified", "section"), [
+    ("abstract", True, "Abstract"),
+    ("body", True, "Results"),
+    ("other_paper", False, "Results"),
+    ("abstract_only", False, ""),
+])
+def test_quote_falls_back_to_its_papers_abstract_when_body_is_available(
+    library: tuple, tmp_path: Path, location: str, verified: bool, section: str,
+) -> None:
+    papers, state = library
+    quote = "The encoder delivered 5.04× inference throughput over the baseline."
+    with papers:
+        paper_id = "another" if location == "other_paper" else PID
+        papers.execute("UPDATE papers SET abstract=? WHERE id=?", (quote, paper_id))
+        if location == "body":
+            papers.execute("UPDATE chunks SET text=? WHERE id=7", (QUOTE + " " + quote,))
+        if location == "abstract_only":
+            papers.execute("DELETE FROM chunks WHERE paper_id=?", (PID,))
+    caller, fake = _model(tmp_path, [dict(
+        verdict="supported", chunk_id=7, quote=quote.replace("×", r"$\times$"),
+    )])
+    tex = r"The encoder delivered 5.04$\times$ inference throughput \cite{real}."
+    report = audit.build_audit(papers, state, tex, BIB, caller=caller)
+    item = report["citations"][0]
+    assert item["claim_verdict"] == ("supported" if verified else "not_checked")
+    assert item["quote_verified"] is verified
+    assert item["quote"] == (quote if verified else "")
+    assert item["chunk_section"] == section
+    assert item["chunk_id"] == (7 if section == "Results" else None)
+    if location == "abstract":
+        assert item["chunk_excerpt"] == quote
+        assert f"{PID} · Abstract · {quote}" in audit.render_markdown(report)
+    if location == "abstract_only":
+        assert not fake.requests and not item["retrieved_chunk_ids"]
+
+
 @pytest.mark.parametrize(("verdict", "chunk_id", "claim", "reason_suffix"), [
     ("supported", "811", r"Fast-JEPA reaches 96.50\% at 10.88 ms", ""),
     ("contradicted", "#811", r"Fast-JEPA reaches 72.40\% at 45.20 ms", ""),

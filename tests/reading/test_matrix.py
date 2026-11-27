@@ -156,7 +156,6 @@ def test_pdf_line_breaks_ground_the_same_quote_in_matrix_and_workflows():
         quote.replace("96.50%", "96.50"),
         quote.replace("10.88", "10.8"),
         quote.replace("robustness", "reliability"),
-        quote.replace("achieves the highest", "..."),
     ):
         assert matrix._literal_quote(changed, source) is None
         assert evidence.original_quote(changed, source) == ""
@@ -170,6 +169,7 @@ def test_pdf_line_breaks_ground_the_same_quote_in_matrix_and_workflows():
     ("The score was 96.50% overall.", "The score was 96.50"),
     ("It reaches the high-\nest score.", "It reaches the high"),
     ("We used an xpress pipeline.", "We used an ×press pipeline."),
+    ("We used 4xpress machines.", "We used 4×press machines."),
 ])
 def test_literal_quote_does_not_match_changed_number_or_word_fragments(source, quote):
     assert matrix._literal_quote(quote, source) is None
@@ -180,6 +180,19 @@ def test_literal_quote_returns_original_typography():
     quote = """The authors' complete-planning system uses "2 x 4" tiles - per stage."""
     assert matrix._literal_quote(quote, source) == source.replace("complete- planning", "complete-planning")
     assert matrix._literal_quote(quote.replace("2 x 4", "2 x 5"), source) is None
+
+
+@pytest.mark.parametrize(("quote", "source"), [
+    (r"5.04$\times$ inference", "5.04× inference"),
+    (r"5.04\times inference", "5.04× inference"),
+    ("5.04x inference", "5.04× inference"),
+    ("5.04× inference", "5.04x inference"),
+    ("5.04x, averaged", "5.04×, averaged"),
+    (r"3$\times$3 tiles", "3×3 tiles"),
+])
+def test_literal_quote_matches_multiplication_typography(quote, source):
+    assert matrix._literal_quote(quote, source) == source
+    assert matrix._literal_quote("5.05× inference", "5.04× inference") is None
 
 
 @pytest.mark.parametrize("value", [811, "811", "#811", " chunk: 811 "])
@@ -227,6 +240,15 @@ def test_long_quote_is_verified_in_full_before_truncation():
     assert cells["metrics_results"]["evidence_verified"] is False
 
 
+def test_original_quote_checks_all_460_characters_before_truncating():
+    quote = "The same encoder was evaluated on every split. " * 9 + "The final result was 91.234% overall."
+    assert len(quote) == 460
+    assert evidence.original_quote(quote, quote) == quote[:420]
+    assert evidence.original_quote(quote, quote, max_chars=460) == quote
+    assert evidence.original_quote(quote.replace("91.234%", "91.235%"), quote) == ""
+    assert evidence.original_quote(quote + " " + quote, quote + " " + quote) == ""
+
+
 @pytest.mark.parametrize("separator", ["...", "…"])
 def test_ellipsis_requires_every_fragment_in_the_same_source(separator):
     first = "The sparse\nencoder was used."
@@ -236,6 +258,9 @@ def test_ellipsis_requires_every_fragment_in_the_same_source(separator):
     checked = matrix.verify_cell_evidence(_cell(quote=quote, ids=[12]), chunks, "")
     assert checked["evidence_verified"] is True
     assert checked["quote"] == f"{first} ... {QUOTE}"
+    assert evidence.original_quote(quote, source) == f"{first} ... {QUOTE}"
+    assert evidence.original_quote(quote.replace("sparse", "dense"), source) == ""
+    assert evidence.original_quote(quote.replace("91.2", "99.9"), source) == ""
     fabricated = matrix.verify_cell_evidence(_cell(quote=quote.replace("91.2", "99.9")), chunks, "")
     assert fabricated["evidence_verified"] is False
     separate = {12: dict(section="Method", text=first), 14: dict(section="Results", text=QUOTE)}
