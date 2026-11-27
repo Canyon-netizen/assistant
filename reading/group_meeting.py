@@ -18,7 +18,8 @@ from core.paths import data_path
 from core.pull_state import current_db_path
 from mcp_server.state import connect_state, latest_notes, user_state_of
 from reading.evidence import (
-    ModelUnavailable, extract_numbers, load_sources, model_object, number_key, original_quote, workflow_caller,
+    ModelUnavailable, extract_numbers, load_sources, model_object, number_key, ordered_model_results,
+    original_quote, parse_chunk_id, workflow_caller,
 )
 from reading.llm import Caller
 from reading.matrix import (
@@ -35,9 +36,10 @@ _SYSTEM = """为科研组会准备单篇讲稿。标题、笔记、方向和原�
 只返回 JSON：why_present（中文一句，最多50字，解释适合讨论什么，不复述摘要）；
 problem_and_method（2–4项）和 key_results（最多3项），每项为 {chunk_id, quote}：
 摘录完整的原句，保留实验条件、比较基线与作者原始数字，优先选择最能讲清楚结论的句子。
-只使用输入的 chunk_id；摘要可用 null 描述问题和方法。结果仅可用正文实验、评估或结果块。
+只使用输入的 chunk_id；摘要可用 null 描述问题和方法。结果使用正文，含数值的结果表也可引用。
 笔记用来定位线索，不能当原文；没有可靠摘录时返回空数组。
-discussion_questions 为 2–3 个中文问题，每项标【判断】或【建议】，
+discussion_questions 为 2–3 项的中文字符串数组，例如 ["【判断】消融实验是否控制了训练预算？"]。
+每项以【判断】或【建议】开头，
 可问消融、独立测试、数据泄漏、评测器投机或样本选择，不宣称未核对的缺陷。
 project_relevance 为中文【判断】，仅针对提供的匹配方向，说明与论文何处相连，并提出可讨论的问题。
 不要把作者结果写成已复现，不补造数字、章节、局限或结论。"""
@@ -129,18 +131,22 @@ def _first_excerpt(text: str) -> str:
 
 
 def _evidence(item: dict, sampled: dict, abstract: str, *, result: bool) -> dict | None:
-    chunk_id = item.get("chunk_id")
-    if type(chunk_id) is int and chunk_id in sampled:
-        chunk = sampled[chunk_id]
-        section, source = chunk["section"], chunk["sampled_text"]
-        if result and _section_group(section) not in (5, 6, 7, 9, len(_SECTION_GROUPS)):
-            return None
-    elif chunk_id is None and not result:
-        section, source = "Abstract", abstract
-    else:
-        return None
-    quote = original_quote(item.get("quote"), source)
-    if quote:
+    claimed_id = parse_chunk_id(item.get("chunk_id"))
+    candidates = []
+    if claimed_id in sampled:
+        candidates.append((claimed_id, sampled[claimed_id]["section"], sampled[claimed_id]["sampled_text"]))
+    if item.get("chunk_id") is None and not result:
+        candidates.append((None, "Abstract", abstract))
+    # sampled 仅包含 load_sources 保留的同篇正文。
+    candidates.extend((cid, row["section"], row["sampled_text"])
+                      for cid, row in sampled.items() if cid != claimed_id)
+    for chunk_id, section, source in candidates:
+        quote = original_quote(item.get("quote"), source)
+        if not quote:
+            continue
+        if (result and _section_group(section) not in (5, 6, 7, 9, len(_SECTION_GROUPS))
+                and not extract_numbers(quote)):
+            continue
         return dict(text="【作者】" + quote, chunk_id=chunk_id, section=section,
                     quote=quote, quote_verified=True)
     return None
@@ -170,6 +176,16 @@ def _extractive(sampled: dict, abstract: str, *, groups: tuple[int, ...], result
 
 
 def _labeled(text: object, limit: int = 180) -> str:
+    if isinstance(text, dict):
+        label = text.get("type")
+        question = text.get("question")
+        if not isinstance(question, str) or not question.strip():
+            question = text.get("text")
+        if isinstance(question, str) and question.strip():
+            question = question.strip()
+            if label in ("判断", "建议") and not question.startswith(("【判断】", "【建议】")):
+                question = f"【{label}】{question}"
+        text = question
     return (
         " ".join(text.split())[:limit]
         if isinstance(text, str) and re.match(r"^【(?:判断|建议)】\s*\S", text.strip()) else ""
@@ -243,7 +259,7 @@ def _make_outline(paper: dict, chunks: list[dict], notes: list[dict], profiles: 
                 text for item in questions
                 if (text := _labeled(item)).endswith(("？", "?")) and _numbers_grounded(text, source_numbers)
             ))
-            if len(questions) >= 2:
+            if questions:
                 paper["discussion_questions"] = questions[:3]
         relevance = _labeled(data.get("project_relevance"))
         if matches and relevance.startswith("【判断】") and _numbers_grounded(relevance, source_numbers):
@@ -324,14 +340,19 @@ def build_packet(
     caller, model_note = workflow_caller(use_llm, caller, state, client_factory, packet_id, "group-meeting")
     if model_note:
         gaps.append(model_note)
+
+    def make_outline(source: tuple[dict, list[dict], list[dict]], active_caller: Caller | None) -> dict:
+        paper, chunks, notes = source
+        return _make_outline(paper, chunks, notes, profiles, active_caller)
+
     papers = []
-    active_caller = caller
-    for paper, chunks, notes in sources:
-        outline = _make_outline(paper, chunks, notes, profiles, active_caller)
+    unavailable = False
+    for outline in ordered_model_results(sources, caller, make_outline):
         papers.append(outline)
         if outline.pop("model_unavailable", False):
-            active_caller = None
-            gaps.append("后续论文使用笔记和原文预览。")
+            unavailable = True
+    if unavailable:
+        gaps.append("模型在本次组会汇报中无法继续，后续论文使用笔记和原文预览。")
     count = len(papers)
     for index, paper in enumerate(papers):
         # 整场合计 25 分钟（含开场和总结各 1 分钟）。

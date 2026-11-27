@@ -4,12 +4,14 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from typing import Any
+from itertools import islice, repeat
+from typing import Any, TypeVar
 
-from reading.llm import BudgetExceeded, Caller, clean_output
-from reading.matrix import MatrixModelError, _load_paper, _literal_quote, _make_caller
+from reading.llm import BudgetExceeded, Caller
+from reading.matrix import MatrixModelError, _decode_model_json, _literal_quote, _load_paper, _make_caller
 
 
 _NUMBERS = re.compile(
@@ -19,10 +21,29 @@ _NUMBERS = re.compile(
 )
 _ABSTRACT = re.compile(r"^(?:(?:\d+[.\d]*\s+)?(?:abstract|摘要))\s*[:.]?$", re.I)
 _REFERENCES = re.compile(r"^(?:\d+[.\d]*\s+)?(?:references|bibliography|参考文献)\b", re.I)
+_Job = TypeVar("_Job")
 
 
 class ModelUnavailable(MatrixModelError):
     """基础设施重试已用尽，或本次工作流的调用预算已耗尽。"""
+
+
+def parse_chunk_id(value: Any) -> int | None:
+    """解析模型返回的整数块号和带可选编号前缀的数字字符串。"""
+    if type(value) is bool:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        prefix = "#" if text.startswith("#") else "chunk:"
+        text = text.removeprefix(prefix).strip()
+        if text.isdigit():
+            try:
+                return int(text)
+            except ValueError:
+                pass
+    return None
 
 
 def extract_numbers(text: str) -> list[str]:
@@ -90,22 +111,49 @@ def workflow_caller(
     return caller, ""
 
 
+def ordered_model_results(
+    jobs: list[_Job], caller: Caller | None, build: Callable[[_Job, Caller | None], dict],
+) -> Iterator[dict]:
+    """分批并发并按输入顺序返回，遇到模型不可用时后续批次走降级。"""
+    workers = min(4, len(jobs))
+    pool = ThreadPoolExecutor(max_workers=workers) if caller is not None and workers > 1 else nullcontext()
+    with pool as executor:
+        pending = iter(jobs)
+        for job in pending:
+            if executor is not None and caller is not None:
+                batch = [job, *islice(pending, workers - 1)]
+                results = list(executor.map(build, batch, repeat(caller)))
+            else:
+                results = [build(job, caller)]
+            for result in results:
+                if result.get("model_unavailable"):
+                    caller = None
+                yield result
+
+
 def model_object(caller: Caller, name: str, system: str, payload: dict, max_tokens: int) -> dict:
     """调用共享模型并只接受完整的 JSON 对象。"""
-    try:
-        result = caller.call(name, system, json.dumps(payload, ensure_ascii=False),
-                             max_tokens=max_tokens, temperature=0)
-    except BudgetExceeded as exc:
-        raise ModelUnavailable("模型调用已超过本次预算") from exc
-    except Exception as exc:
-        error_type = ModelUnavailable if getattr(exc, "infra_error", False) else MatrixModelError
-        raise error_type(f"模型调用失败（{type(exc).__name__}）") from exc
-    if not isinstance(result, dict) or result.get("truncated") or not isinstance(result.get("text"), str):
-        raise ValueError("模型未返回完整文本")
-    value = json.loads(clean_output(result["text"]))
-    if not isinstance(value, dict):
-        raise ValueError("模型须返回 JSON 对象")
-    return value
+    prompt = json.dumps(payload, ensure_ascii=False)
+    for attempt in range(2):
+        try:
+            result = caller.call(name, system, prompt, max_tokens=max_tokens,
+                                 temperature=0.2 if attempt else 0)
+        except BudgetExceeded as exc:
+            raise ModelUnavailable("模型调用已超过本次预算") from exc
+        except Exception as exc:
+            error_type = ModelUnavailable if getattr(exc, "infra_error", False) else MatrixModelError
+            raise error_type(f"模型调用失败（{type(exc).__name__}）") from exc
+        try:
+            if not isinstance(result, dict) or result.get("truncated") or not isinstance(result.get("text"), str):
+                raise ValueError("模型未返回完整文本")
+            value = _decode_model_json(result["text"], "{")
+            if not isinstance(value, dict):
+                raise ValueError("模型须返回 JSON 对象")
+            return value
+        except ValueError as exc:
+            if attempt:
+                raise
+            prompt += f"\n\n上次输出未通过校验：{exc}。请只输出完整、合法的 JSON 对象。"
 
 
 def original_quote(quote: Any, source: str) -> str:

@@ -4,12 +4,13 @@ import io
 import json
 import sqlite3
 from contextlib import closing
+from threading import Barrier, Event
 
 import pytest
 
 from db import connect
 from mcp_server.state import connect_state
-from reading import matrix
+from reading import evidence, matrix
 from reading.llm import BudgetExceeded
 from tests.reading.fakes import FakeCaller
 
@@ -52,6 +53,21 @@ def _cell(summary="对比结论", *, quote="", ids=None, status="found"):
 
 def _response(method, metrics):
     return json.dumps(dict(zip(DIMENSIONS, (method, metrics))), ensure_ascii=False)
+
+
+def _request_paper_id(user):
+    return json.JSONDecoder().raw_decode(user)[0]["paper_id"]
+
+
+class _MatrixCaller:
+    """并发请求按论文匹配各自的脚本。"""
+
+    def __init__(self, scripts):
+        self.callers = {key: FakeCaller(results) for key, results in scripts.items()}
+
+    def call(self, name, system, user, **kwargs):
+        key = _request_paper_id(user) if name == "matrix-extract" else name
+        return self.callers[key].call(name, system, user, **kwargs)
 
 
 def _preview(library, **kwargs):
@@ -111,7 +127,7 @@ def test_verify_cells_uses_only_quoted_source_and_its_real_section():
     beyond_sample = {14: dict(chunks[14], sampled_text="The benchmark")}
     checked = matrix.verify_cell_evidence(_cell(quote=QUOTE, ids=[14]), beyond_sample, None)
     assert checked["evidence_verified"] is False and checked["chunk_excerpt"] == QUOTE
-    hallucinated = matrix.verify_cell_evidence(_cell(quote=QUOTE, ids=[999]), chunks, "")
+    hallucinated = matrix.verify_cell_evidence(_cell(quote="Fabricated evidence.", ids=[999]), chunks, "")
     assert hallucinated["chunk_ids"] == [] and hallucinated["evidence_verified"] is False
     abstract = matrix.verify_cell_evidence(_cell(quote=QUOTE, ids=[12]), chunks, QUOTE)
     assert abstract["section"] == "Abstract" and abstract["chunk_ids"] == []
@@ -123,19 +139,141 @@ def test_verify_cells_uses_only_quoted_source_and_its_real_section():
     assert not missing["chunk_ids"] and not missing["quote"]
 
 
+def test_pdf_line_breaks_ground_the_same_quote_in_matrix_and_workflows():
+    source = (
+        "Fast-JEPA achieves the high-\nest complete-\nplanning score of 96.50% at 10.88 ms, "
+        "improv- ing Rela-\ntive ro-\nbustness across configura-\ntions."
+    )
+    quote = (
+        "Fast-JEPA achieves the highest complete-planning score of 96.50% at 10.88 ms, "
+        "improving Relative robustness across configurations."
+    )
+    assert matrix._literal_quote(quote, source) == quote
+    assert evidence.original_quote(quote, source) == quote
+    assert matrix._literal_quote(quote, source + "\n" + quote) == quote
+    for changed in (
+        quote.replace("96.50%", "96.51%"),
+        quote.replace("96.50%", "96.50"),
+        quote.replace("10.88", "10.8"),
+        quote.replace("robustness", "reliability"),
+        quote.replace("achieves the highest", "..."),
+    ):
+        assert matrix._literal_quote(changed, source) is None
+        assert evidence.original_quote(changed, source) == ""
+
+
+@pytest.mark.parametrize(("source", "quote"), [
+    ("The score was 96.50% overall.", "6.50% overall."),
+    ("The score was .50% overall.", "50% overall."),
+    ("The score was -96.50% overall.", "96.50% overall."),
+    ("The score was 96.50% overall.", "The score was 96"),
+    ("The score was 96.50% overall.", "The score was 96.50"),
+    ("It reaches the high-\nest score.", "It reaches the high"),
+    ("We used an xpress pipeline.", "We used an ×press pipeline."),
+])
+def test_literal_quote_does_not_match_changed_number_or_word_fragments(source, quote):
+    assert matrix._literal_quote(quote, source) is None
+
+
+def test_literal_quote_returns_original_typography():
+    source = "The authors’ complete- planning system uses “2 × 4” tiles — per stage."
+    quote = """The authors' complete-planning system uses "2 x 4" tiles - per stage."""
+    assert matrix._literal_quote(quote, source) == source.replace("complete- planning", "complete-planning")
+    assert matrix._literal_quote(quote.replace("2 x 4", "2 x 5"), source) is None
+
+
+@pytest.mark.parametrize("value", [811, "811", "#811", " chunk: 811 "])
+def test_chunk_id_is_parsed_and_given_priority_in_matrix(value):
+    assert evidence.parse_chunk_id(value) == 811
+    cell = _cell(quote=QUOTE, ids=[value])
+    parsed = matrix._parse_cells({"method": dict(cell)}, ["method"])
+    assert parsed["method"]["chunk_ids"] == [811]
+    chunks = {810: dict(section="Introduction", text=QUOTE), 811: dict(section="Results", text=QUOTE)}
+    checked = matrix.verify_cell_evidence(cell, chunks, None)
+    assert checked["chunk_ids"] == [811] and checked["section"] == "Results"
+
+
+@pytest.mark.parametrize("value", [True, False, None, 811.0, "811.0", "#", "chunk:#811", "²"])
+def test_invalid_chunk_id_is_rejected(value):
+    assert evidence.parse_chunk_id(value) is None
+    cell = _cell(quote=QUOTE, ids=[value])
+    with pytest.raises(ValueError, match="chunk_ids"):
+        matrix._parse_cells({"method": cell}, ["method"])
+    checked = matrix.verify_cell_evidence(cell, {1: dict(section="Results", text="Unrelated text.")}, None)
+    assert checked["chunk_ids"] == []
+
+
+def test_malformed_json_is_retried_with_last_error():
+    """漏写左花括号后，提前闭合的前缀不能当作完整输出。"""
+    broken = '{"metrics_results": "准确率 91.2%", "status": "found"},\n"method": {}}'
+    corrected = _response(_cell(status="not_mentioned"), _cell("准确率 91.2%", quote=QUOTE))
+    fake = FakeCaller([broken, f"下面是结果。\n{corrected}\n抽取完成。"])
+    cells = matrix._extract(fake, {"paper_id": FIRST, "title": "测试"}, DIMENSIONS, QUOTE, {}, QUOTE)
+    first, second = fake.requests
+    assert first[3]["temperature"] == 0 and second[3]["temperature"] == 0.2
+    assert second[2].startswith(first[2]) and "Extra data: line 1" in second[2]
+    assert "summary/status/chunk_ids/section/quote" in second[2]
+    assert cells["metrics_results"]["evidence_verified"] is True
+
+
+def test_long_quote_is_verified_in_full_before_truncation():
+    quote = "We evaluate the sparse encoder on " + "several controlled benchmarks, " * 7 + "using fixed seeds."
+    assert len(quote) > matrix._QUOTE_CHARS
+    fake = FakeCaller([_response(_cell(quote=quote), _cell(quote=quote.replace("fixed", "random")))])
+    cells = matrix._extract(fake, {"paper_id": FIRST, "title": "测试"}, DIMENSIONS, quote, {}, quote)
+    assert len(fake.requests) == 1
+    assert cells["method"]["evidence_verified"] is True
+    assert cells["method"]["quote"] == quote[:matrix._QUOTE_CHARS]
+    assert cells["metrics_results"]["evidence_verified"] is False
+
+
+@pytest.mark.parametrize("separator", ["...", "…"])
+def test_ellipsis_requires_every_fragment_in_the_same_source(separator):
+    first = "The sparse\nencoder was used."
+    source = f"{first} Two baselines were evaluated. {QUOTE}"
+    chunks = {12: dict(section="Results", text=source)}
+    quote = f"The sparse encoder was used. {separator} {QUOTE}"
+    checked = matrix.verify_cell_evidence(_cell(quote=quote, ids=[12]), chunks, "")
+    assert checked["evidence_verified"] is True
+    assert checked["quote"] == f"{first} ... {QUOTE}"
+    fabricated = matrix.verify_cell_evidence(_cell(quote=quote.replace("91.2", "99.9")), chunks, "")
+    assert fabricated["evidence_verified"] is False
+    separate = {12: dict(section="Method", text=first), 14: dict(section="Results", text=QUOTE)}
+    assert not matrix.verify_cell_evidence(_cell(quote=quote, ids=[12, 14]), separate, "")["evidence_verified"]
+
+
+def test_wrong_chunk_id_is_corrected_in_source_order():
+    chunks = {12: dict(seq=1, section="Method", text="The architecture uses a sparse encoder."),
+              14: dict(seq=3, section="Discussion", text=QUOTE),
+              15: dict(seq=2, section="Results", text=QUOTE)}
+    checked = matrix.verify_cell_evidence(_cell(quote=QUOTE, ids=[12]), chunks, "")
+    assert checked["evidence_verified"] is True
+    assert checked["chunk_ids"] == [15] and checked["section"] == "Results"
+    declared = matrix.verify_cell_evidence(_cell(quote=QUOTE, ids=[14]), chunks, QUOTE)
+    assert declared["chunk_ids"] == [14] and declared["section"] == "Discussion"
+
+
 def test_model_json_retries_and_synthesis(library):
     """重试截断和结构错误，并用跨篇摘录完成带类别的洞察。"""
     first = _response(_cell(quote="The architecture uses a sparse encoder.", ids=[12]),
                       _cell("准确率 91.2%", quote=QUOTE, ids=[14, 991]))
     second = _response(_cell(status="not_mentioned"), _cell("85%", quote="The baseline was 85%."))
     points = ["【作者】两篇报告的数值不同。", "【判断】当前材料中的条件可比性待核对。", "【建议】补齐同预算实验。"]
-    fake = FakeCaller([{"text": first, "truncated": True}, "[]",
-                       f"<think>内部内容</think>\n```json\n{first}\n```",
-                       second, json.dumps(points)])
+    fake = _MatrixCaller({
+        FIRST: [{"text": first, "truncated": True}, "[]", f"<think>内部内容</think>\n```json\n{first}\n```"],
+        SECOND: [second],
+        "matrix-synthesis": ['["未完成的数组"', f"横向洞察如下\n{json.dumps(points)}\n比较完成。"],
+    })
     with closing(matrix.open_papers_db(library)) as conn:
         result = matrix.build_matrix(conn, [FIRST, SECOND], DIMENSIONS, caller=fake)
-    assert [request[0] for request in fake.requests] == ["matrix-extract"] * 4 + ["matrix-synthesis"]
-    assert "[chunk:14 | §4.1 Results]" in fake.requests[0][2]
+    requests = fake.callers[FIRST].requests
+    assert [request[3]["temperature"] for request in requests] == [0, 0.2, 0.2]
+    assert "[chunk:14 | §4.1 Results]" in requests[0][2]
+    assert "模型输出被截断" in requests[1][2]
+    assert "JSON 键须与维度完全一致" in requests[2][2]
+    requests = fake.callers["matrix-synthesis"].requests
+    assert [request[3]["temperature"] for request in requests] == [0, 0.2]
+    assert "Expecting ',' delimiter" in requests[1][2]
     first, second = result["papers"]
     assert first["authors"] == ["First", "Second"] and first["venue"] == "ExampleConf"
     assert first["url"] == "https://example.org/p" and first["coverage"]["truncated"] is True
@@ -149,6 +287,30 @@ def test_model_json_retries_and_synthesis(library):
     assert result["synthesis"] == points and result["synthesis_status"] == "ok"
 
 
+def test_parallel_extract_preserves_input_order(library):
+    paper_ids = [FIRST, METADATA, SECOND]
+    active = Barrier(len(paper_ids), timeout=5)
+    completed = []
+    finished = {paper_id: Event() for paper_id in paper_ids}
+    previous = dict(zip(paper_ids[:-1], paper_ids[1:]))
+    response = _response(_cell(status="not_mentioned"), _cell(status="not_mentioned"))
+
+    class OutOfOrderCaller:
+        def call(self, name, system, user, **kwargs):
+            paper_id = _request_paper_id(user)
+            active.wait()
+            if paper_id in previous:
+                assert finished[previous[paper_id]].wait(timeout=5)
+            completed.append(paper_id)
+            finished[paper_id].set()
+            return {"text": response}
+
+    with closing(matrix.open_papers_db(library)) as conn:
+        result = matrix.build_matrix(conn, paper_ids, DIMENSIONS, caller=OutOfOrderCaller(), synthesis=False)
+    assert completed == paper_ids[::-1]
+    assert result["paper_ids"] == [paper["paper_id"] for paper in result["papers"]] == paper_ids
+
+
 @pytest.mark.parametrize(("results", "message", "calls"), [
     (["{}", "[]", "malformed"], "连续三次", 3),
     ([BudgetExceeded("budget")], "超过预算", 1),
@@ -156,11 +318,38 @@ def test_model_json_retries_and_synthesis(library):
 ])
 def test_model_failure_does_not_create_a_matrix(library, results, message, calls):
     """三次格式尝试或明确的调用错误均导致抽取失败。"""
-    fake = FakeCaller(results)
+    valid = _response(_cell(status="not_mentioned"), _cell(status="not_mentioned"))
+    fake = _MatrixCaller({FIRST: results, SECOND: [valid]})
     with closing(matrix.open_papers_db(library)) as conn:
-        with pytest.raises(matrix.MatrixModelError, match=message):
+        with pytest.raises(matrix.MatrixModelError, match=rf"{FIRST}.*{message}"):
             matrix.build_matrix(conn, [FIRST, SECOND], DIMENSIONS, caller=fake)
-    assert len(fake.requests) == calls
+    assert len(fake.callers[FIRST].requests) == calls
+
+
+def test_shared_model_object_retries_invalid_output():
+    fake = FakeCaller(['{"result": true}\n}', '核对结果如下。\n{"result": true}\n核对完成。'])
+    assert evidence.model_object(fake, "evidence-test", "核对原文", {}, 1200) == {"result": True}
+    first, second = fake.requests
+    assert first[3]["temperature"] == 0 and second[3]["temperature"] == 0.2
+    assert "Extra data" in second[2]
+
+
+@pytest.mark.parametrize("response", ["[{}]", "以下是结果。\n[{}"])
+def test_shared_model_object_rejects_non_objects(response):
+    fake = FakeCaller(["{} }", response])
+    with pytest.raises(ValueError):
+        evidence.model_object(fake, "evidence-test", "核对原文", {}, 1200)
+    assert len(fake.requests) == 2
+
+
+def test_shared_model_object_keeps_unavailable_type():
+    infra = ConnectionError("provider offline")
+    infra.infra_error = True
+    for error in (BudgetExceeded("budget"), infra):
+        fake = FakeCaller([error])
+        with pytest.raises(evidence.ModelUnavailable):
+            evidence.model_object(fake, "evidence-test", "核对原文", {}, 1200)
+        assert len(fake.requests) == 1
 
 
 def test_preview_custom_dimensions_and_honest_depth(library):

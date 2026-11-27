@@ -6,18 +6,21 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
+from threading import Barrier, Event
 
 import pytest
 
 from db import connect
 from mcp_server.state import connect_state
 from reading import latex_citation_audit as audit
-from reading.llm import Caller
+from reading.llm import BudgetExceeded, Caller
 from tests.reading.fakes import StreamClient
 
 
 PID = "2611.26516v2"
 QUOTE = "On GraphBench, the encoder reached 91.5% accuracy on the held-out test split."
+OTHER_QUOTE = "This other paper used a different task and scored 76.2%."
+APPENDIX_QUOTE = "The auxiliary material describes three auxiliary configurations."
 TEX = r"""
 \documentclass{article}
 \begin{document}
@@ -73,8 +76,9 @@ def library(tmp_path: Path) -> Iterator[tuple[sqlite3.Connection, sqlite3.Connec
                   for i in range(1, 7)),
                 (7, PID, 7, "Results", "General overview. " * 250 + QUOTE),
                 (8, "benchmark", 0, "", "Benchmark abstract."),
-                (9, "another", 0, "Results", QUOTE),
+                (9, "another", 0, "Results", OTHER_QUOTE),
                 (10, PID, 8, "References", "Wall-clock latency measured 99.1% for unrelated work."),
+                (11, PID, 10, "Appendix", APPENDIX_QUOTE),
             ])
         yield papers, state
 
@@ -131,11 +135,30 @@ The final \citeauthor{last} described another setting.
 def test_end_to_end_six_cases_and_history(library: tuple, tmp_path: Path) -> None:
     """检查三种声明判定、元数据偏差、查无此文、缺失条目与历史。"""
     papers, state = library
-    caller, fake = _model(tmp_path, [
-        dict(verdict="supported", reason="原文给出 91.5% 的准确率。", chunk_id=7, quote=QUOTE),
-        dict(verdict="contradicted", reason="请将 99.1% 核对为原文的 91.5%。", chunk_id=7, quote=QUOTE),
-        dict(verdict="unsupported", reason="未检出延迟。", chunk_id=None, quote=""),
-    ])
+    responses = {
+        (r"91.5\%",): dict(verdict="supported", reason="原文给出 91.5% 的准确率。", chunk_id=7, quote=QUOTE),
+        (r"99.1\%",): dict(verdict="contradicted", reason="请将 99.1% 核对为原文的 91.5%。", chunk_id=7, quote=QUOTE),
+        (): dict(verdict="unsupported", reason="未检出延迟。", chunk_id=None, quote=""),
+    }
+    started = Barrier(3)
+    last_completed = Event()
+    requests = {}
+
+    class ClaimsClient:
+        model = "fake-model"
+
+        def chat_full(self, system, user, **kwargs):
+            payload = json.loads(user)
+            numbers = tuple(payload["numbers"])
+            requests[numbers] = payload
+            started.wait(timeout=5)
+            if numbers:
+                assert last_completed.wait(timeout=5)
+            else:
+                last_completed.set()
+            return {"text": json.dumps(responses[numbers])}
+
+    caller = Caller(ClaimsClient(), tmp_path / "assistant_state.db", "draft-test", budget_tokens=80_000)
     report = audit.build_audit(papers, state, TEX, BIB, caller=caller)
     assert [item["bib_status"] for item in report["references"]] == [
         "verified", "suspicious", "not_found", "missing_bib_entry",
@@ -154,7 +177,7 @@ def test_end_to_end_six_cases_and_history(library: tuple, tmp_path: Path) -> Non
     assert evidence["section"] == "Evaluation"
     assert len(evidence["retrieved_chunk_ids"]) == 5 and evidence["retrieved_chunk_ids"][0] == 7
     assert 10 not in evidence["retrieved_chunk_ids"]
-    assert QUOTE in fake.requests[0][1]
+    assert QUOTE in requests[(r"91.5\%",)]["chunks"][0]["text"]
     assert audit.save_audit(state, report) == report["audit_id"]
     assert audit.get_audit(state, report["audit_id"]) == report
     assert audit.list_audits(state)[0]["summary"]["citations"] == 6
@@ -164,7 +187,9 @@ def test_end_to_end_six_cases_and_history(library: tuple, tmp_path: Path) -> Non
 
 @pytest.mark.parametrize(("chunk_id", "quote", "verified"), [
     (7, "On GraphBench the encoder reached 99.1% accuracy.", False),
-    (9, QUOTE, False),
+    (9, OTHER_QUOTE, False),
+    (11, APPENDIX_QUOTE, False),
+    (9, QUOTE, True),
     (7, QUOTE, True),
 ])
 def test_fabricated_or_insufficient_evidence_is_not_checked(
@@ -179,6 +204,65 @@ def test_fabricated_or_insufficient_evidence_is_not_checked(
     assert item["quote_verified"] is verified
     assert item["quote"] == (QUOTE if verified else "")
     assert item["chunk_excerpt"] and "99.1%" not in item["chunk_excerpt"]
+    assert 11 not in item["retrieved_chunk_ids"]
+
+
+@pytest.mark.parametrize(("verdict", "chunk_id", "claim", "reason_suffix"), [
+    ("supported", "811", r"Fast-JEPA reaches 96.50\% at 10.88 ms", ""),
+    ("contradicted", "#811", r"Fast-JEPA reaches 72.40\% at 45.20 ms", ""),
+    ("unsupported", "7", "Fast-JEPA reports a different task", ""),
+    ("unsupported", None, "Fast-JEPA reports a different task", ""),
+    ("unsupported", "7", "Fast-JEPA reports a different task", "共做了 777 次额外试验。"),
+])
+def test_pdf_quote_and_reason_are_grounded_in_the_retrieved_chunk(
+    library: tuple, tmp_path: Path, verdict: str, chunk_id: str | None, claim: str, reason_suffix: str,
+) -> None:
+    papers, state = library
+    section = "5.1. Main Results on Four Tasks"
+    raw = "It reaches the high-\nest complete-\nplanning score of 96.50% at 10.88 ms, improv- ing success."
+    quote = "It reaches the highest complete-planning score of 96.50% at 10.88 ms, improving success."
+    with papers:
+        papers.execute(
+            "INSERT INTO chunks(id,paper_id,seq,section,text) VALUES (?,?,?,?,?)",
+            (811, PID, 9, section, raw + " Table 3 aggregates 2048 trials."),
+        )
+    reason = "原文在 Section 5.1 的块 #811 报告这项结果，Table 3 汇总了 2048 次试验。"
+    caller, _ = _model(tmp_path, [dict(verdict=verdict, chunk_id=chunk_id, quote=quote, reason=reason + reason_suffix)])
+    item = audit.build_audit(papers, state, claim + r" \cite{real}.", BIB, caller=caller)["citations"][0]
+    assert item["claim_verdict"] == verdict
+    assert item["chunk_id"] == 811 and item["chunk_section"] == section
+    assert item["quote_verified"] and item["quote"] == quote
+    if reason_suffix:
+        assert item["reason"].startswith("本次召回的选段未提及该说法")
+    else:
+        assert item["reason"] == reason
+
+
+@pytest.mark.parametrize("error", [BudgetExceeded("budget"), ConnectionError("offline")])
+def test_audit_stops_new_batches_after_model_becomes_unavailable(library: tuple, error: Exception) -> None:
+    papers, state = library
+    started = Barrier(4)
+    requests = []
+    if isinstance(error, ConnectionError):
+        error.infra_error = True
+
+    class FailingCaller:
+        def call(self, name, system, user, **kwargs):
+            number, = json.loads(user)["numbers"]
+            requests.append(number)
+            started.wait(timeout=5)
+            if number == "31":
+                raise error
+            return {"text": json.dumps(dict(verdict="unsupported", chunk_id=None, quote=""))}
+
+    tex = "\n".join(rf"Trial {number} \cite{{real}}." for number in range(31, 37))
+    report = audit.build_audit(papers, state, tex, BIB, caller=FailingCaller())
+    assert sorted(requests) == ["31", "32", "33", "34"]
+    assert [item["claim_verdict"] for item in report["citations"]] == [
+        "not_checked", "unsupported", "unsupported", "unsupported", "not_checked", "not_checked",
+    ]
+    assert "后续引用仅做确定性预检" in report["verification_scope"]["model_note"]
+    assert all("确定性预检" in item["reason"] for item in report["citations"][-2:])
 
 
 def test_numeric_precheck_and_title_thresholds(library: tuple) -> None:

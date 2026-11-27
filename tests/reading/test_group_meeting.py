@@ -6,6 +6,7 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
+from threading import Barrier, Event
 
 import pytest
 
@@ -13,7 +14,7 @@ from db import connect
 from mcp_server.state import add_feedback, add_note, connect_state
 from reading import group_meeting as meeting
 from reading.llm import Caller
-from tests.reading.fakes import StreamClient
+from tests.reading.fakes import FakeCaller, StreamClient
 
 
 BODY = "2611.26516v2"
@@ -108,9 +109,13 @@ def test_model_accepts_only_real_same_paper_quotes(library: tuple, tmp_path: Pat
     papers, state, directions = library
     data = dict(
         why_present="可以讨论图基准上的对照设计。",
-        problem_and_method=[dict(chunk_id=1, quote=METHOD), dict(chunk_id=3, quote=METHOD)],
+        problem_and_method=[
+            dict(chunk_id=1, quote=METHOD),
+            dict(chunk_id=3, quote=METHOD),
+            dict(chunk_id=3, quote="The survey compares graph learning methods."),
+        ],
         key_results=[dict(chunk_id=2, quote=RESULT.replace("91.5", "99.9")),
-                     dict(chunk_id=2, quote=RESULT, section="错误章节")],
+                     dict(chunk_id="#2", quote=RESULT, section="错误章节")],
         discussion_questions=["【判断】对照是否使用相同的训练预算？", "【建议】是否补一次独立测试？"],
         project_relevance="【判断】图基准可帮助讨论方向中的对照设计。",
     )
@@ -124,10 +129,77 @@ def test_model_accepts_only_real_same_paper_quotes(library: tuple, tmp_path: Pat
         dict(text="【作者】" + RESULT, chunk_id=2, section="Results", quote=RESULT, quote_verified=True),
     ]
     assert "2 条未通过" in first["model_note"]
+    assert sum(item["quote"] == METHOD for item in first["problem_and_method"]) == 1
     assert "99.9" not in meeting.render_markdown(packet)
     assert first["discussion_questions"] == data["discussion_questions"]
     assert first["project_relevance"] == data["project_relevance"]
     assert "图学习" in fake.requests[0][1]
+
+
+@pytest.mark.parametrize("chunk_id", ["807", "#1", None])
+def test_model_keeps_questions_and_numeric_results_from_method(library: tuple, chunk_id) -> None:
+    papers, state, directions = library
+    raw = "Table 1: Fast-JEPA reaches the high-\nest score of 96.50% at 10.88 ms."
+    result = raw.replace("high-\nest", "highest")
+    abstract = "The abstract reports 72.40% for another setup."
+    references = "The referenced method reports 97% accuracy."
+    with papers:
+        papers.executemany("INSERT INTO chunks(id,paper_id,seq,section,text) VALUES (?,?,?,?,?)", [
+            (807, BODY, 2, "3. Method", raw),
+            (808, BODY, 3, "Abstract", abstract),
+            (809, BODY, 4, "References", references),
+        ])
+    data = dict(
+        problem_and_method=[],
+        key_results=[dict(chunk_id=chunk_id, quote=result), dict(chunk_id=808, quote=abstract),
+                     dict(chunk_id=809, quote=references)],
+        discussion_questions=[
+            dict(question="【判断】结果表的延迟是否含预处理？", type="判断"),
+            dict(text="消融实验应补跑哪项控制变量？", type="建议"),
+        ],
+    )
+    packet = meeting.build_packet(
+        papers, state, [BODY], directions_path=directions, caller=FakeCaller([json.dumps(data)]),
+    )
+    first = packet["papers"][0]
+    assert first["mode"] == "llm"
+    assert first["key_results"] == [
+        dict(text="【作者】" + result, chunk_id=807, section="3. Method", quote=result, quote_verified=True),
+    ]
+    assert first["discussion_questions"] == [
+        "【判断】结果表的延迟是否含预处理？",
+        "【建议】消融实验应补跑哪项控制变量？",
+    ]
+
+
+def test_packet_keeps_paper_order_when_model_requests_overlap(library: tuple) -> None:
+    papers, state, directions = library
+    both_started = Barrier(2)
+    second_completed = Event()
+
+    class OutlineCaller:
+        def call(self, name, system, user, **kwargs):
+            payload = json.loads(user)
+            both_started.wait(timeout=5)
+            if payload["title"] == "Graph Encoder":
+                assert second_completed.wait(timeout=5)
+                quote = METHOD
+                chunk_id = 1
+            else:
+                quote = payload["abstract"]
+                chunk_id = None
+                second_completed.set()
+            return {"text": json.dumps(dict(
+                problem_and_method=[dict(chunk_id=chunk_id, quote=quote)], key_results=[],
+                discussion_questions=[dict(question="【判断】消融实验是否控制了训练预算？", type="判断")],
+            ))}
+
+    packet = meeting.build_packet(papers, state, [BODY, ABSTRACT], directions_path=directions, caller=OutlineCaller())
+    assert packet["paper_ids"] == [BODY, ABSTRACT]
+    assert packet["mode"] == "llm"
+    assert [paper["problem_and_method"][0]["chunk_id"] for paper in packet["papers"]] == [1, None]
+    assert all(paper["discussion_questions"] == ["【判断】消融实验是否控制了训练预算？"]
+               for paper in packet["papers"])
 
 
 def test_model_failure_and_metadata_only(library: tuple, tmp_path: Path) -> None:

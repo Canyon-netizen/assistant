@@ -24,7 +24,8 @@ from core.paths import data_path
 from core.pull_state import current_db_path
 from mcp_server.state import connect_state
 from reading.evidence import (
-    ModelUnavailable, extract_numbers, load_sources, model_object, number_key, original_quote, workflow_caller,
+    ModelUnavailable, extract_numbers, load_sources, model_object, number_key, ordered_model_results,
+    original_quote, parse_chunk_id, workflow_caller,
 )
 from reading.llm import Caller
 from reading.matrix import MatrixModelError, _md, _paper_id, _section_group, open_papers_db
@@ -584,14 +585,20 @@ def _judge(citation: dict, reference: dict, chunks: list[dict], caller: Caller |
         verdict = data.get("verdict")
         if verdict not in ("supported", "contradicted", "unsupported", "not_checked"):
             raise ValueError("未知判定")
-        cid = data.get("chunk_id")
-        chunk = next((row for row in selected if type(cid) is int and row["id"] == cid), None)
-        quote = original_quote(data.get("quote"), chunk["sampled_text"]) if chunk else ""
-        if chunk:
-            result.update(chunk_id=chunk["id"], chunk_section=chunk["section"], chunk_excerpt=chunk["sampled_text"][:320])
+        raw_id = data.get("chunk_id")
+        cid = parse_chunk_id(raw_id)
+        candidates = sorted(selected, key=lambda row: row["id"] != cid)
+        chunk = candidates[0]
+        quote = ""
+        for candidate in candidates:
+            quote = original_quote(data.get("quote"), candidate["sampled_text"])
+            if quote:
+                chunk = candidate
+                break
+        result.update(chunk_id=chunk["id"], chunk_section=chunk["section"], chunk_excerpt=chunk["sampled_text"][:320])
         if quote:
             result.update(quote=quote, quote_verified=True)
-        if not quote and (verdict in ("supported", "contradicted") or data.get("quote") or cid is not None):
+        if not quote and (verdict in ("supported", "contradicted") or data.get("quote") or raw_id is not None):
             result["reason"] = "模型摘录未通过原文核验，请检查附带的真实选段。"
             return result
         claim_numbers = {number_key(value) for value in citation["extracted_numbers"]}
@@ -613,13 +620,14 @@ def _judge(citation: dict, reference: dict, chunks: list[dict], caller: Caller |
         reason = data.get("reason")
         if isinstance(reason, str):
             reason = " ".join(reason.split())[:420]
-            # 模型解释中的数值也需要能回到草稿或原文。
-            if not {number_key(number) for number in extract_numbers(reason)} <= claim_numbers | quote_numbers:
+            # 允许解释回指正文选段、章节号和本次召回的块号。
+            allowed = claim_numbers | quote_numbers | {str(row["id"]) for row in selected}
+            allowed.update(number_key(number) for number in extract_numbers(chunk["section"]))
+            allowed.update(number_key(number) for number in extract_numbers(chunk["sampled_text"]))
+            if not {number_key(number) for number in extract_numbers(reason)} <= allowed:
                 reason = ""
         else:
             reason = ""
-        if verdict == "unsupported":
-            reason = suggestions[verdict]
         result.update(claim_verdict=verdict, reason=reason or suggestions[verdict])
     except (MatrixModelError, ValueError) as exc:
         result["reason"] = f"声明核查降级（{exc}），请人工检查附带选段。"
@@ -743,22 +751,30 @@ def build_audit(
                                  "在提供的 BibTeX 中补上该键，或修正正文引用键。"],
             )
     audit_id = uuid4().hex
-    can_check = any(ref["claim_eligible"] and sources[ref["paper_id"]][1] for ref in references.values())
+    eligible_keys = {key for key, ref in references.items()
+                     if ref["claim_eligible"] and sources[ref["paper_id"]][1]}
     model_note = ""
-    if can_check:
+    if eligible_keys:
         caller, model_note = workflow_caller(use_llm, caller, state, client_factory, audit_id, "latex-audit")
     else:
         caller = None
-    occurrences = []
-    active_caller = caller
-    for item in citations:
+    unavailable_note = "模型在本次核查中无法继续，后续引用仅做确定性预检"
+
+    def judge_item(item: dict, active_caller: Caller | None) -> dict:
         reference = references[item["cite_key"]]
         source = sources.get(reference["paper_id"])
-        result = _judge(item, reference, source[1] if source else [], active_caller, model_note)
-        occurrences.append(result)
+        note = unavailable_note if caller is not None and active_caller is None else model_note
+        return _judge(item, reference, source[1] if source else [], active_caller, note)
+
+    checkable = [item for item in citations if item["cite_key"] in eligible_keys]
+    checked = iter(list(ordered_model_results(checkable, caller, judge_item)))
+    occurrences = [
+        next(checked) if item["cite_key"] in eligible_keys else judge_item(item, None)
+        for item in citations
+    ]
+    for result in occurrences:
         if result.pop("model_unavailable", False):
-            active_caller = None
-            model_note = "模型在本次核查中无法继续，后续引用仅做确定性预检"
+            model_note = unavailable_note
     uncited = [key for key in entries if key not in references]
     bib_counts = Counter(ref["bib_status"] for ref in references.values())
     claim_counts = Counter(item["claim_verdict"] for item in occurrences)
