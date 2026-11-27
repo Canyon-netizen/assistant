@@ -209,6 +209,11 @@ def _register_module_routes(app) -> List[str]:
     from app.backend import paper_matrix_api as paper_matrix_mod
     _try("paper_matrix", paper_matrix_mod.register_paper_matrix_routes, app)
 
+    from app.backend import group_meeting_api as group_meeting_mod
+    _try("group_meeting", group_meeting_mod.register_group_meeting_routes, app)
+    from app.backend import latex_audit_api as latex_audit_mod
+    _try("latex_audit", latex_audit_mod.register_latex_audit_routes, app)
+
     from app.backend import research_projects as research_projects_mod
     _try("research_projects", research_projects_mod.register_research_project_routes, app)
     from app.backend import home_today as home_today_mod

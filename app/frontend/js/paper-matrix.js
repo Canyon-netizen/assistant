@@ -363,5 +363,5 @@
     renderChoices(view);
   }
 
-  window.PaperMatrix = {mount};
+  window.PaperMatrix = {mount, copyText};
 })();

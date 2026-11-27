@@ -142,6 +142,23 @@ class Service:
         return self._call("papers_compare_matrix", paper_ids=paper_ids, dimensions=dimensions,
                           title=title, use_llm=use_llm, export_format=export_format)
 
+    def group_meeting_packet(
+        self, paper_ids: list[str] | None = None, project_id: str | None = None,
+        title: str = "", limit: int = 5, use_llm: bool = True,
+        export_format: Literal["json", "md", "slides"] = "json",
+    ) -> dict[str, Any]:
+        """生成 25 分钟组会汇报包。省略论文列表时使用当前组会候选，最多 8 篇。"""
+        return self._call("group_meeting_packet", paper_ids=paper_ids, project_id=project_id,
+                          title=title, limit=limit, use_llm=use_llm, export_format=export_format)
+
+    def latex_citation_audit(
+        self, tex_content: str, bib_content: str = "", title: str = "", use_llm: bool = True,
+        export_format: Literal["json", "md"] = "json",
+    ) -> dict[str, Any]:
+        """核查粘贴的 LaTeX 和 BibTeX。关闭模型时只做元数据和数字存在性预检。"""
+        return self._call("latex_citation_audit", tex_content=tex_content, bib_content=bib_content,
+                          title=title, use_llm=use_llm, export_format=export_format)
+
     def papers_mark(self, paper_id: str, state: str, on: bool = True,
                     rating: int | None = None, search_id: int | None = None,
                     reason: str | None = None, project_id: str | None = None) -> dict[str, Any]:
@@ -200,10 +217,13 @@ def build_server(service: Service) -> MCPServer:
     for name in ("papers_search", "papers_get", "papers_recommend", "notes_get", "memory_search", "directions_get"):
         server.tool(name=name, annotations=ToolAnnotations(
             read_only_hint=True, open_world_hint=False))(getattr(service, name))
-    for name in ("papers_mark", "notes_write", "memory_write", "papers_add", "papers_compare_matrix"):
+    for name in (
+        "papers_mark", "notes_write", "memory_write", "papers_add", "papers_compare_matrix",
+        "group_meeting_packet", "latex_citation_audit",
+    ):
         server.tool(name=name, annotations=ToolAnnotations(
             read_only_hint=False, destructive_hint=False,
-            open_world_hint=name in ("papers_add", "papers_compare_matrix")))(getattr(service, name))
+            open_world_hint=name in ("papers_add", "papers_compare_matrix", "group_meeting_packet", "latex_citation_audit")))(getattr(service, name))
     server.resource("paper://{paper_id}")(service.paper_resource)
     server.resource("panel://pending")(service.panel_resource)
     return server

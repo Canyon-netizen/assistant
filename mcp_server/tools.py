@@ -16,7 +16,7 @@ from core import directions
 from core.paper_ids import parse_arxiv_id
 from indexer.search import TOP_K_MAX
 from mcp_server import state as state_store
-from reading import matrix
+from reading import group_meeting, latex_citation_audit as audit, matrix
 
 
 def directions_get(project_id: str | None = None) -> dict[str, Any]:
@@ -209,6 +209,47 @@ def papers_compare_matrix(
         "content": matrix.EXPORTERS[export_format](result),
     })
     matrix.save_matrix(state_conn, result)
+    return dict(output, untrusted_text=True)
+
+
+
+def group_meeting_packet(
+    conn: sqlite3.Connection, state_conn: sqlite3.Connection,
+    paper_ids: list[str] | None = None, project_id: str | None = None,
+    title: str = "", limit: int = 5, use_llm: bool = True,
+    export_format: Literal["json", "md", "slides"] = "json",
+) -> dict[str, Any]:
+    """从论文列表或当前组会候选生成并保存汇报包。"""
+    if export_format not in ("json", "md", "slides"):
+        raise ValueError("export_format 须为 json、md 或 slides")
+    if project_id is not None:
+        from app.backend.research_projects import identifier
+        identifier(project_id)
+    packet = group_meeting.build_packet(
+        conn, state_conn, paper_ids, project_id=project_id, title=title, limit=limit, use_llm=use_llm,
+    )
+    if export_format == "json":
+        output = packet
+    else:
+        render = group_meeting.render_slides_outline if export_format == "slides" else group_meeting.render_markdown
+        output = dict(packet_id=packet["packet_id"], format=export_format, content=render(packet))
+    group_meeting.save_packet(state_conn, packet)
+    return dict(output, untrusted_text=True)
+
+
+def latex_citation_audit(
+    conn: sqlite3.Connection, state_conn: sqlite3.Connection, tex_content: str,
+    bib_content: str = "", title: str = "", use_llm: bool = True,
+    export_format: Literal["json", "md"] = "json",
+) -> dict[str, Any]:
+    """核查传入的草稿文本和 BibTeX，并保存带原文证据的报告。"""
+    if export_format not in ("json", "md"):
+        raise ValueError("export_format 须为 json 或 md")
+    report = audit.build_audit(conn, state_conn, tex_content, bib_content, title=title, use_llm=use_llm)
+    output = report if export_format == "json" else dict(
+        audit_id=report["audit_id"], format="md", content=audit.render_markdown(report),
+    )
+    audit.save_audit(state_conn, report)
     return dict(output, untrusted_text=True)
 
 

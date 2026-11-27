@@ -1,4 +1,4 @@
-"""MCP 面板复用只读收集器、保持八个工具并写运行台账。"""
+"""MCP 面板复用只读收集器，并通过运行台账记录访问。"""
 import json
 import sqlite3
 from contextlib import closing
@@ -22,7 +22,7 @@ async def read_panel(service):
         assert {tool.name for tool in tools.tools} == {
             "papers_search", "papers_get", "papers_recommend", "papers_mark",
             "notes_get", "notes_write", "memory_search", "memory_write", "directions_get",
-            "papers_add", "papers_compare_matrix"}
+            "papers_add", "papers_compare_matrix", "group_meeting_packet", "latex_citation_audit"}
         resource = await client.read_resource("panel://pending")
         return json.loads(resource.contents[0].text)
 

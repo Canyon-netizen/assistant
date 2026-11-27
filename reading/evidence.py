@@ -1,0 +1,117 @@
+"""组会和引用核查共用的本机正文与模型调用约束。"""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from collections.abc import Callable
+from contextlib import nullcontext
+from typing import Any
+
+from reading.llm import BudgetExceeded, Caller, clean_output
+from reading.matrix import MatrixModelError, _load_paper, _literal_quote, _make_caller
+
+
+_NUMBERS = re.compile(
+    r"(?<![A-Za-z0-9_.])[-+−]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)"
+    r"(?:[eE][-+]?\d+)?(?:\s*(?:\\?%|％|percent\b))?(?!\d)",
+    re.I,
+)
+_ABSTRACT = re.compile(r"^(?:(?:\d+[.\d]*\s+)?(?:abstract|摘要))\s*[:.]?$", re.I)
+_REFERENCES = re.compile(r"^(?:\d+[.\d]*\s+)?(?:references|bibliography|参考文献)\b", re.I)
+
+
+class ModelUnavailable(MatrixModelError):
+    """基础设施重试已用尽，或本次工作流的调用预算已耗尽。"""
+
+
+def extract_numbers(text: str) -> list[str]:
+    """提取带小数、千位分隔和百分号的原样数值。"""
+    return [match.group().strip() for match in _NUMBERS.finditer(text)]
+
+
+def number_key(number: str) -> str:
+    """规整数值书写，保留百分比单位。"""
+    value = re.sub(r"\s+|\\|,", "", number).casefold().replace("−", "-").replace("％", "%")
+    value = value.replace("percent", "%").lstrip("+")
+    value = re.sub(r"^(-?)\.", r"\g<1>0.", value)
+    return re.sub(r"(\.\d*?[1-9])0+(?=%?$|e)|\.0+(?=%?$|e)", r"\1", value)
+
+
+def load_sources(conn: sqlite3.Connection, paper_id: str) -> tuple[dict, list[dict], dict]:
+    """加载论文与可作为正文证据的块，排除摘要索引与参考文献。"""
+    with nullcontext() if conn.in_transaction else conn:
+        if not conn.in_transaction:
+            conn.execute("BEGIN")
+        paper, chunks = _load_paper(conn, paper_id)
+        raw = conn.execute("SELECT meta_json FROM papers WHERE id=?", (paper_id,)).fetchone()[0]
+    try:
+        meta = json.loads(raw or "{}")
+    except (ValueError, TypeError):
+        meta = {}
+    if not isinstance(meta, dict):
+        meta = {}
+    abstract = paper["abstract"] or "\n\n".join(
+        chunk["text"].strip() for chunk in chunks
+        if chunk["text"].strip() and _ABSTRACT.fullmatch(chunk["section"].strip("# "))
+    )
+    paper["abstract"] = abstract
+    abstract_blob = " ".join(f'{paper["title"]} {abstract}'.split()).casefold()
+    body = [
+        chunk for chunk in chunks
+        if meta.get("chunk_basis") != "api"
+        and chunk["text"].strip()
+        and not _ABSTRACT.fullmatch(chunk["section"].strip("# "))
+        and not _REFERENCES.match(chunk["section"].lstrip("# "))
+        and " ".join(chunk["text"].split()).casefold() not in abstract_blob
+    ]
+    paper["reading_depth"] = "body" if body else "abstract_only" if abstract else "metadata_only"
+    return paper, body, meta
+
+
+def workflow_caller(
+    enabled: bool, caller: Caller | None, state: sqlite3.Connection,
+    client_factory: Callable[[], Any] | None, run_id: str, actor: str,
+) -> tuple[Caller | None, str]:
+    """复用本机模型配置和记账器，配置不可用时返回降级原因。"""
+    if not enabled:
+        return None, "已关闭模型"
+    if caller is not None:
+        return caller, ""
+    state_path = state.execute("PRAGMA database_list").fetchone()[2]
+    if not state_path:
+        return None, "模型调用需要文件型状态库"
+    try:
+        caller = _make_caller(state_path, client_factory)
+    except (MatrixModelError, OSError, RuntimeError, ValueError) as exc:
+        return None, str(exc)
+    caller.actor = actor
+    caller.run_id = run_id
+    return caller, ""
+
+
+def model_object(caller: Caller, name: str, system: str, payload: dict, max_tokens: int) -> dict:
+    """调用共享模型并只接受完整的 JSON 对象。"""
+    try:
+        result = caller.call(name, system, json.dumps(payload, ensure_ascii=False),
+                             max_tokens=max_tokens, temperature=0)
+    except BudgetExceeded as exc:
+        raise ModelUnavailable("模型调用已超过本次预算") from exc
+    except Exception as exc:
+        error_type = ModelUnavailable if getattr(exc, "infra_error", False) else MatrixModelError
+        raise error_type(f"模型调用失败（{type(exc).__name__}）") from exc
+    if not isinstance(result, dict) or result.get("truncated") or not isinstance(result.get("text"), str):
+        raise ValueError("模型未返回完整文本")
+    value = json.loads(clean_output(result["text"]))
+    if not isinstance(value, dict):
+        raise ValueError("模型须返回 JSON 对象")
+    return value
+
+
+def original_quote(quote: Any, source: str) -> str:
+    """从指定原文取回模型摘录对应的字面文本。"""
+    if not isinstance(quote, str) or not 8 <= len(quote.strip()) <= 420:
+        return ""
+    if len(re.findall(r"\w+", quote)) < 3 and len(re.findall(r"[\u3400-\u9fff]", quote)) < 8:
+        return ""
+    return _literal_quote(quote, source) or ""

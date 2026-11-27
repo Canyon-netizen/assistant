@@ -7,6 +7,8 @@ import {Element,walk} from './helpers/workflow-dom.mjs';
 
 const source=readFileSync(process.env.PROJECT_PAPERS_SOURCE||new URL('../js/project-papers.js',import.meta.url),'utf8');
 const matrixSource=readFileSync(new URL('../js/paper-matrix.js',import.meta.url),'utf8');
+const meetingSource=readFileSync(new URL('../js/group-meeting.js',import.meta.url),'utf8');
+const auditSource=readFileSync(new URL('../js/latex-audit.js',import.meta.url),'utf8');
 const workbench=readFileSync(new URL('../js/research-projects.js',import.meta.url),'utf8');
 const index=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const PID='a'.repeat(32),OTHER='b'.repeat(32),PAPER='10.1101/a/b';
@@ -31,7 +33,7 @@ async function harness(initial=[item()],override=()=>null,full=false,withMatrix=
   let sequence=0;
   const window={ProjectPlans:{remember(){},mount(){}},Papers:{openPanel:async()=>panels.push(true),openPaper:async key=>opens.push(key)},addEventListener(){}};
   const ctx=vm.createContext({window,document:doc,console,AbortController,setTimeout,clearTimeout,Date,
-    navigator:{clipboard:{writeText:async text=>clipboard.push(text)}},
+    URL, navigator:{clipboard:{writeText:async text=>clipboard.push(text)}},
     crypto:{randomUUID:()=>String(++sequence).padStart(32,'0')},
     fetch:async(url,options={})=>{
       const method=options.method||'GET',body=options.body?JSON.parse(options.body):null;calls.push({url,method,body});
@@ -60,6 +62,14 @@ async function harness(initial=[item()],override=()=>null,full=false,withMatrix=
     }});
   if (withMatrix) {
     doc.createElement = tag => new Element(tag);
+    doc.createTextNode = text => {
+      const node = new Element('#text');
+      node.textContent = text;
+      return node;
+    };
+    Object.defineProperty(Element.prototype, 'options', {
+      get() { return this.children; }, configurable: true,
+    });
     Element.prototype.append = function (...nodes) {
       for (const node of nodes) this.appendChild(node);
     };
@@ -71,6 +81,8 @@ async function harness(initial=[item()],override=()=>null,full=false,withMatrix=
       get() { return this.children[0] || null; }, configurable: true,
     });
     vm.runInContext(matrixSource, ctx);
+    vm.runInContext(meetingSource, ctx);
+    vm.runInContext(auditSource, ctx);
   }
   vm.runInContext(source,ctx);
   if(full){vm.runInContext(workbench,ctx);await window.ProjectWorkbench.refresh(container);await settle();}
@@ -154,6 +166,102 @@ test('文献架将前十篇在架论文送入矩阵，显示证据与历史，�
   await h.action('refresh');
   assert.equal(h.host().querySelector('#pp-matrix'), panel);
   assert.ok(panel.querySelector('.pm-verified'));
+});
+
+test('组会按钮使用文献架勾选或组会标记，显示证据并复制两个导出', async () => {
+  const attack = '<img src=x onerror=alert(1)>';
+  const packet = {
+    packet_id: 'c'.repeat(32), project_id: PID, title: '组会讲稿',
+    time_plan: {total_minutes: 25},
+    verification_scope: {paper_count: 1, window: '本机快照', sources: ['论文库'], gaps: []},
+    papers: [{
+      title: attack, paper_id: PAPER, reading_depth: 'body', coverage: {truncated: false},
+      why_present: '讨论图编码器的实验设计', packet_time_plan: {背景: 4, 方法: 7, 实验: 7, 讨论: 5},
+      time_plan: {背景: 4, 方法: 7, 实验: 8, 讨论: 6},
+      problem_and_method: [],
+      key_results: [{text: '【作者】Accuracy was 91.5%.', section: 'Results', chunk_id: 18}],
+      discussion_questions: ['【建议】是否补独立测试？'],
+      project_relevance: '未配置课题方向', url: 'https://example.org/paper', notes: [],
+    }],
+    markdown: '# 讲稿', slides: '# 大纲',
+  };
+  const endpoint = '/api/group-meeting/packet';
+  const h = await harness([item()], url => {
+    if (url === endpoint) return response(packet);
+    if (url.includes('/compare-matrix?')) return response({items: []});
+    return null;
+  }, false, true);
+  assert.ok(index.includes('/static/js/group-meeting.js'));
+  const entry = h.all('[data-pp-select]')[0];
+  entry.checked = true;
+  await entry.emit('change');
+  const panel = h.host().querySelector('#pp-meeting');
+  const action = text => Array.from(panel.querySelectorAll('button')).find(node => node.textContent === text);
+  await action('生成组会汇报包').emit('click');
+  assert.deepEqual(h.calls.filter(call => call.url === endpoint)[0].body,
+    {project_id: PID, use_llm: true, paper_ids: [PAPER]});
+  assert.match(panel.textContent, /25 分钟.*91.5%.*块 #18.*【建议】/);
+  assert.ok(panel.textContent.includes(attack));
+  assert.equal(panel.querySelectorAll('img').length, 0);
+  await action('复制 Markdown 讲稿').emit('click');
+  await action('复制幻灯片大纲').emit('click');
+  assert.deepEqual(h.clipboard, [packet.markdown, packet.slides]);
+  const selector = panel.querySelector('select');
+  selector.value = 'feedback';
+  await selector.emit('change');
+  await action('生成组会汇报包').emit('click');
+  assert.deepEqual(h.calls.filter(call => call.url === endpoint)[1].body,
+    {project_id: PID, use_llm: true, limit: 8});
+});
+
+test('草稿核查工作台支持粘贴与本地路径，显示冲突证据并复制报告', async () => {
+  const markup = '<img src=x onerror=alert(1)>';
+  const report = {
+    title: '引用报告', markdown: '# 核查报告',
+    summary: {citations: 1, cited_keys: 1, bib_entries: 1,
+      bib_status_counts: {verified: 1}, claim_verdict_counts: {contradicted: 1}},
+    verification_scope: {chunks_per_citation: 5, inputs: {gaps: []}},
+    references: [{cite_key: 'key', bib_status: 'verified', metadata_issues: [], bib: {title: markup}}],
+    citations: [{cite_key: 'key', line: 14, section: '稿件章节', chunk_section: 'Results',
+      claim_verdict: 'contradicted', bib_status: 'verified', sentence: markup, reason: '按原文修正百分比。',
+      paper_id: PAPER, chunk_id: 4, quote: 'Accuracy was 91.5%.', quote_verified: true}],
+    uncited_bib_keys: [],
+  };
+  const endpoint = '/api/latex/citation-audit';
+  const h = await harness([], url => {
+    if (url === endpoint) return response(report);
+    if (url.includes('/compare-matrix?')) return response({items: []});
+    return null;
+  }, false, true);
+  assert.ok(index.includes('/static/js/latex-audit.js') && index.includes('id="latex-audit-workbench"'));
+  const host = new Element();
+  h.doc.appendChild(host);
+  h.window.LatexAudit.mount(host);
+  const form = host.querySelector('form');
+  const fields = Array.from(form.querySelectorAll('textarea'));
+  const paths = Array.from(form.querySelectorAll('input'));
+  fields[0].value = 'draft content';
+  fields[1].value = 'bib content';
+  paths[2].checked = false;
+  await form.emit('submit');
+  assert.deepEqual(h.calls.filter(call => call.url === endpoint)[0].body, {
+    tex_content: 'draft content', bib_content: 'bib content', use_llm: false,
+  });
+  assert.equal(host.querySelector('.pm-critical').textContent, '冲突');
+  assert.match(host.textContent, /稿件章节.*按原文修正百分比.*Results · 块 #4.*91.5%/);
+  assert.ok(host.textContent.includes(markup));
+  assert.equal(host.querySelectorAll('img').length, 0);
+  const copy = Array.from(host.querySelectorAll('button')).find(node => node.textContent === '复制 Markdown 审计报告');
+  await copy.emit('click');
+  assert.deepEqual(h.clipboard, [report.markdown]);
+  fields[0].value = '';
+  fields[1].value = '';
+  paths[0].value = '/tmp/draft.tex';
+  paths[1].value = '/tmp/references.bib';
+  await form.emit('submit');
+  assert.deepEqual(h.calls.filter(call => call.url === endpoint)[1].body, {
+    tex_path: '/tmp/draft.tex', bib_path: '/tmp/references.bib', use_llm: false,
+  });
 });
 
 test('实际课题工作台挂载脚本、文献入口与生产 GET，备注提交不触发项目目标保存',async()=>{

@@ -16,7 +16,8 @@ from mcp_server.server import Service, TokenGate, build_app, build_server, serve
 
 
 READ_ONLY = {"papers_search", "papers_get", "papers_recommend", "notes_get", "memory_search", "directions_get"}
-WRITES = {"papers_mark", "notes_write", "memory_write", "papers_add", "papers_compare_matrix"}
+OPEN_WORLD = {"papers_add", "papers_compare_matrix", "group_meeting_packet", "latex_citation_audit"}
+WRITES = {"papers_mark", "notes_write", "memory_write"} | OPEN_WORLD
 
 
 def _events(service):
@@ -32,11 +33,11 @@ async def _list_tools(service):
 
 def test_tools_annotations_and_schema(service):
     result = anyio.run(_list_tools, service)
-    assert len(result.tools) == 11
+    assert len(result.tools) == 13
     assert {tool.name for tool in result.tools} == READ_ONLY | WRITES
     for tool in result.tools:
         assert tool.annotations.read_only_hint is (tool.name in READ_ONLY)
-        assert tool.annotations.open_world_hint is (tool.name in {"papers_add", "papers_compare_matrix"})
+        assert tool.annotations.open_world_hint is (tool.name in OPEN_WORLD)
         if tool.name in WRITES:
             assert tool.annotations.destructive_hint is False
         assert tool.output_schema["type"] == "object"
@@ -62,6 +63,38 @@ def test_compare_matrix_preview_through_sdk(service, library):
     assert saved["paper_ids"] == library["ids"][:2]
     assert saved["mode"] == "extractive_preview"
     assert _events(service)[0][:2] == ("papers_compare_matrix", "ok")
+
+
+def test_meeting_and_latex_audit_through_sdk(service, library):
+    """核对两个工具可独立落盘并导出，且始终标注外部文本。"""
+    from reading.group_meeting import get_packet
+    from reading.latex_citation_audit import get_audit
+
+    async def call():
+        async with Client(build_server(service)) as client:
+            packet = await client.call_tool("group_meeting_packet", {
+                "paper_ids": library["ids"][:1], "use_llm": False, "export_format": "slides",
+            })
+            audit = await client.call_tool("latex_citation_audit", {
+                "tex_content": r"An unsupported citation \cite{missing}.",
+                "use_llm": False, "export_format": "md",
+            })
+            return packet, audit
+
+    packet, audit = anyio.run(call)
+    assert packet.is_error is False and audit.is_error is False
+    assert packet.structured_content["untrusted_text"] is True
+    assert audit.structured_content["untrusted_text"] is True
+    assert "讨论与启发" in packet.structured_content["content"]
+    assert "缺 Bib 条目" in audit.structured_content["content"]
+    with closing(state.open_state(service.state_db)) as conn:
+        saved_packet = get_packet(conn, packet.structured_content["packet_id"])
+        saved_audit = get_audit(conn, audit.structured_content["audit_id"])
+    assert saved_packet["paper_ids"] == library["ids"][:1]
+    assert saved_audit["references"][0]["bib_status"] == "missing_bib_entry"
+    assert [row[:2] for row in _events(service)] == [
+        ("group_meeting_packet", "ok"), ("latex_citation_audit", "ok"),
+    ]
 
 
 async def _exercise_all_tools(service, paper_id):

@@ -9,6 +9,17 @@ _BARE = re.compile(r"(?:arxiv:\s*)?" + _ID, re.IGNORECASE)
 _URL = re.compile(r"https?://arxiv\.org/(?:abs/|pdf/)" + _ID + r"(?:\.pdf)?", re.IGNORECASE)
 
 
+def normalize_paper_id(value: str) -> str:
+    """校验通用论文 ID，并返回反馈账本使用的无 arxiv 前缀形式。"""
+    if (not isinstance(value, str) or not 1 <= len(value) <= 300 or value != value.strip()
+            or any(ord(char) < 32 or ord(char) == 127 for char in value)):
+        raise ValueError('paper_id 须为 1 至 300 字符的论文 ID')
+    key = value.removeprefix('arxiv:')
+    if not key:
+        raise ValueError('paper_id 去掉 arxiv: 后不能为空')
+    return key
+
+
 def parse_arxiv_id(text) -> dict | None:
     if not isinstance(text, str):
         return None

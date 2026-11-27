@@ -149,3 +149,20 @@
   .pd-host dd + dt { margin-top:8px; }
   .pd-host button { min-height:36px; }
 }
+
+/* 组会讲稿与草稿核查共用的报告呈现。 */
+.p0-meeting { margin:16px 0; }
+.p0-meeting label { display:flex; align-items:center; gap:6px; }
+.p0-audit > summary { cursor:pointer; font-weight:600; }
+.p0-audit-form { display:grid; gap:10px; margin-top:14px; }
+.p0-audit-form fieldset { min-width:0; padding:10px; border:1px solid var(--border); }
+.p0-audit-form fieldset label { display:grid; gap:4px; margin:6px 0; }
+.p0-audit-form :is(textarea, input[type="text"]) { width:100%; min-width:0; box-sizing:border-box; }
+.p0-audit-form textarea { resize:vertical; font-family:monospace; }
+.p0-audit-form button { justify-self:start; }
+.p0-report-card { padding:12px; margin-top:10px; border:1px solid var(--border); border-radius:8px; overflow-wrap:anywhere; }
+.p0-report-card :is(h4, h5, p, ul, details) { margin:6px 0; }
+.p0-report-card .pm-badge { display:inline-block; margin-right:8px; }
+.p0-report-card blockquote { white-space:pre-wrap; margin:6px 0; padding-left:10px; border-left:2px solid var(--border); }
+.p0-report-card summary { cursor:pointer; }
+.pm-critical { color:var(--error, var(--warning)); font-weight:600; }

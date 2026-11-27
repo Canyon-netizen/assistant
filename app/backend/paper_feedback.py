@@ -6,19 +6,10 @@ from contextlib import closing
 
 from fastapi import HTTPException
 
+from core.paper_ids import normalize_paper_id
 from core.paths import data_path
 from mcp_server.state import add_feedback, connect_state, user_state_of, validate_feedback
 from app.backend.research_projects import ProjectStore
-
-
-def normalize_paper_id(value):
-    if (not isinstance(value, str) or not 1 <= len(value) <= 300 or value != value.strip()
-            or any(ord(char) < 32 or ord(char) == 127 for char in value)):
-        raise ValueError('paper_id 须为 1 至 300 字符的论文 ID')
-    key = value.removeprefix('arxiv:')
-    if not key:
-        raise ValueError('paper_id 去掉 arxiv: 后不能为空')
-    return key
 
 
 def get_paper_feedback(ids: str):

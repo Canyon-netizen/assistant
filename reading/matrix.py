@@ -16,8 +16,7 @@ from pathlib import Path
 from typing import Any, Callable
 from uuid import uuid4
 
-from app.backend.paper_feedback import normalize_paper_id
-from core.paper_ids import parse_arxiv_id
+from core.paper_ids import normalize_paper_id, parse_arxiv_id
 from core.paths import data_path
 from core.pull_state import current_db_path
 from db import connect
