@@ -93,6 +93,7 @@ INFO_PLIST_DATA = _load_info_plist(INFO_PLIST)
 PROJECT_PACKAGES = [
     "app", "core", "skills", "agents", "memory", "workflows",
     "db", "indexer", "telemetry", "training", "sandbox", "plugin_sdk", "prompts",
+    "reading", "mcp_server", "recommend", "router", "executors", "workflow_editor",
 ]
 
 hidden_imports = []
@@ -166,10 +167,30 @@ hidden_imports += [
     "yaml",
     "sqlite3",
     "fitz",              # PyMuPDF（pdf_parser / indexer 在函数体内 import）
+    "pymupdf",
     "psutil",            # 资源监控（degradation / health 在函数体内 import）
     "websockets",        # app/backend/ws.py
     "uvicorn.logging",
     "importlib.metadata",
+    # 论文对比 / 组会 PPT / 引用核查 / 以文拓文 / Idea 验证
+    "pptx",
+    "lxml",
+    "lxml.etree",
+    "lxml._elementpath",
+    "defusedxml",
+    "defusedxml.minidom",
+    "defusedxml.ElementTree",
+    "PIL",
+    "PIL.Image",
+    "PIL.ImageOps",
+    "PIL.ImageDraw",
+    "PIL.ImageFont",
+    "pypdf",
+    "numpy",
+    "requests",
+    "dateutil",
+    "dateutil.parser",
+    "python_multipart",
 ]
 
 
@@ -268,6 +289,14 @@ for rel, dest in DATA_FILES:
 datas += collect_data_files("certifi")
 datas += collect_data_files("pydantic")
 datas += collect_data_files("webview")
+if importlib.util.find_spec("pptx") is not None:
+    hidden_imports += collect_submodules("pptx")
+    datas += collect_data_files("pptx")
+if importlib.util.find_spec("mcp") is not None:
+    hidden_imports += collect_submodules(
+        "mcp", filter=lambda name: name != "mcp.cli" and not name.startswith("mcp.cli.")
+    )
+    datas += collect_data_files("mcp")
 
 # ModelScope SDK：模型市场的「下载」能力依赖它 —— 只有 HTTP 模式时搜索能用、
 # 下载会直接失败。这包全是运行期动态 import（hub/api 走内部插件机制），
@@ -295,7 +324,6 @@ excludes = [
     "IPython", "notebook", "jupyter",
     "pytest", "_pytest", "nose",
     "matplotlib",       # 只在可选 skill 里用，打包后缺失即降级
-    "PIL",              # 只在 build_icons.py 用
     "setuptools", "pip", "wheel",
     "xmlrpc", "pydoc_data",
 ]

@@ -22,7 +22,9 @@ if [ -z "${APP_NAME}" ]; then
     APP_NAME="ResearchAssistant"   # PlistBuddy 不可用时的兜底
 fi
 
-VERSION="${VERSION:-1.0.0}"
+PLIST_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \
+    "${PROJECT_ROOT}/packaging/macos/Info.plist" 2>/dev/null || true)"
+VERSION="${VERSION:-${PLIST_VERSION:-1.0.0}}"
 APP_PATH="${PROJECT_ROOT}/dist/${APP_NAME}.app"
 DMG_PATH="${PROJECT_ROOT}/dist/${APP_NAME}-${VERSION}.dmg"
 VOL_NAME="${APP_NAME} ${VERSION}"
@@ -54,19 +56,29 @@ echo "==> Copying application..."
 cp -R "${APP_PATH}" "${STAGE_DIR}/"
 ln -s /Applications "${STAGE_DIR}/Applications"
 
-# 2. 生成可读写 DMG（留出 20MB 余量做布局）
-echo "==> Creating DMG..."
+# 2. 生成可读写 DMG（按实际体积动态留出 80MB 余量，最低 200MB）
+STAGE_MB="$(du -sm "${STAGE_DIR}" | awk '{print $1}')"
+DMG_SIZE_MB=$((STAGE_MB + 80))
+if [ "${DMG_SIZE_MB}" -lt 200 ]; then
+    DMG_SIZE_MB=200
+fi
+RW_DMG="${PROJECT_ROOT}/build/${APP_NAME}-rw.dmg"
+rm -f "${RW_DMG}"
+echo "==> Creating DMG (${DMG_SIZE_MB}m for ${STAGE_MB}MB app)..."
 hdiutil create -srcfolder "${STAGE_DIR}" \
   -volname "${VOL_NAME}" \
   -fs HFS+ \
   -format UDRW \
-  -size 200m \
-  "${PROJECT_ROOT}/build/${APP_NAME}-rw.dmg"
+  -size "${DMG_SIZE_MB}m" \
+  "${RW_DMG}"
 
 # 3. 挂载并设置窗口布局
 MOUNT_DIR="/Volumes/${VOL_NAME}"
+if [ -d "${MOUNT_DIR}" ]; then
+    hdiutil detach "${MOUNT_DIR}" 2>/dev/null || true
+fi
 echo "==> Mounting and setting layout..."
-hdiutil attach "${PROJECT_ROOT}/build/${APP_NAME}-rw.dmg" -mountpoint "${MOUNT_DIR}" -nobrowse
+hdiutil attach "${RW_DMG}" -mountpoint "${MOUNT_DIR}" -nobrowse
 
 # 设置背景图（如果存在）
 if [ -f "${PROJECT_ROOT}/packaging/macos/dmg_background.png" ]; then
@@ -112,9 +124,9 @@ hdiutil convert "${PROJECT_ROOT}/build/${APP_NAME}-rw.dmg" \
   -o "${DMG_PATH}"
 rm -f "${PROJECT_ROOT}/build/${APP_NAME}-rw.dmg"
 
-# 5. 对 DMG 本身签名（公证前必须完成）
+# 5. 对 DMG 本身签名（无开发者证书时用 ad-hoc 签名）
 echo "==> Signing DMG..."
-codesign --force --sign "-" --timestamp "${DMG_PATH}" 2>/dev/null || true
+codesign --force --sign "-" "${DMG_PATH}" 2>/dev/null || true
 
 # 验证
 echo "==> Verifying DMG..."
