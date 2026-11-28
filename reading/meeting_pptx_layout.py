@@ -39,6 +39,7 @@ DATE = re.compile(r"(?<!\d)(\d{4})(\s*[-/.年]\s*)(\d{1,2})(\s*[-/.月]\s*)(\d{1
 XML_INVALID = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 LAYOUT_LIMITS = {"agenda": 6, "figure_bullets": 4, "table_takeaway": 0,
                  "clean_bullets": 4, "two_column": 3}
+_TAG_NAME, _SOURCE_NAME = "组会论文标签", "组会来源"
 
 
 def local_file(value: str | Path, suffixes: set[str], max_size: int) -> Path:
@@ -414,8 +415,10 @@ def _body_geometry(prs):
     return left, height * .18, width - 2 * left, height * (5.30 / 7.50)
 
 
-def _textbox(slide, x, y, w, h, texts, **style):
+def _textbox(slide, x, y, w, h, texts, *, name=None, **style):
     shape = slide.shapes.add_textbox(*(round(value * EMU) for value in (x, y, w, h)))
+    if name is not None:
+        shape.name = name
     return _format(shape.text_frame, texts, width=shape.width, height=shape.height, **style)
 
 
@@ -436,7 +439,7 @@ def _write_title(slide, spec, left, top, width) -> list[str]:
                        size=28, floor=24, color=BLUE, bold=True)
     if label:
         overflow += _textbox(slide, left + width - label_width, y + .11, label_width, .28,
-                             [label], size=12, floor=12, color=GRAY, wrap=False)
+                             [label], name=_TAG_NAME, size=12, floor=12, color=GRAY, wrap=False)
     return overflow
 
 
@@ -453,12 +456,23 @@ def _figure(slide, spec, x, y, w, h) -> list[str]:
                     size=11, color=GRAY, centered=True, wrap=False)
 
 
+def _same_heading(first: str, second: str) -> bool:
+    def without_punctuation(text):
+        return "".join(char for char in text if not char.isspace() and not unicodedata.category(char).startswith("P"))
+
+    return without_punctuation(first) == without_punctuation(second)
+
+
 def _table(slide, spec, x, y, w, h) -> list[str]:
-    overflow = _textbox(slide, x, y + .13, w, .63, [spec["takeaway"]], size=20, color=BLUE, bold=True)
+    overflow = []
+    offset = .26
+    if spec["takeaway"].strip() and not _same_heading(spec["takeaway"], spec["title"]):
+        overflow = _textbox(slide, x, y + .13, w, .63, [spec["takeaway"]], size=20, color=BLUE, bold=True)
+        offset = .94
     rows = [spec["table"]["headers"], *spec["table"]["rows"]]
     cols = len(rows[0])
-    table = slide.shapes.add_table(len(rows), cols, round(x * EMU), round((y + .94) * EMU),
-                                   round(w * EMU), round(min(h - 1.05, .54 * len(rows)) * EMU)).table
+    table = slide.shapes.add_table(len(rows), cols, round(x * EMU), round((y + offset) * EMU),
+                                   round(w * EMU), round(min(h - offset - .11, .54 * len(rows)) * EMU)).table
     for ri, row in enumerate(rows):
         for ci, value in enumerate(row):
             cell = table.cell(ri, ci)
@@ -505,7 +519,7 @@ def _render_body(slide, spec, x, y, w, h) -> list[str]:
                         ["•  " + item for item in bullets], size=18, space=12, lead=True)
     if spec.get("source"):
         overflow += _textbox(slide, x, y + h - .30, w, .26, [spec["source"]],
-                             size=11, color=GRAY, wrap=False)
+                             name=_SOURCE_NAME, size=11, color=GRAY, wrap=False)
     return overflow
 
 
@@ -627,13 +641,20 @@ def _visible(shapes, *, transform=(0., 0., 1., 1.)):
 
 
 def audit(prs) -> dict:
-    overlaps, bounds, dense, placeholders = [], [], [], []
+    overlaps, bounds, dense, placeholders, empty_slides = [], [], [], [], []
     width, height = _inch(prs.slide_width), _inch(prs.slide_height)
+    body_top = _body_geometry(prs)[1]
     tolerance = .02
     for page, slide in enumerate(prs.slides, 1):
         visible, body, overflow = [], [], []
+        shapes = list(_visible(slide.shapes))
         title = _title(slide)
-        for shape, box in _visible(slide.shapes):
+        if title is None:
+            title = next((shape for shape, (_, y, _, _) in shapes if y < body_top and shape.has_text_frame
+                          and shape.text.strip() and _kind(shape) is None and shape.name != _TAG_NAME), None)
+        body_characters = 0
+        has_media = False
+        for shape, box in shapes:
             x, y, w, h = box
             if _kind(shape) == PP_PLACEHOLDER.SLIDE_NUMBER:
                 continue
@@ -657,8 +678,12 @@ def audit(prs) -> dict:
                 overflow.append(shape.name)
             if title is None or title.shape_id != shape.shape_id:
                 body.append(text)
+                if w > 0 and h > 0 and shape.name not in {_TAG_NAME, _SOURCE_NAME}:
+                    body_characters += sum(not char.isspace() for char in text)
             empty = not text.strip() and not shape.has_table
-            image = shape.shape_type == MSO_SHAPE_TYPE.PICTURE
+            image = shape._element.tag == qn("p:pic")
+            if w > 0 and h > 0 and (image or shape.has_table):
+                has_media = True
             if empty and shape.is_placeholder and not image:
                 continue
             if (empty and shape.shape_type == MSO_SHAPE_TYPE.TEXT_BOX
@@ -689,5 +714,8 @@ def audit(prs) -> dict:
             visible.append((shape.name, box, cover_mark, bool(text.strip())))
         if overflow or _density(" ".join(body)) > 1.0:
             dense.append(dict(slide=page, overflow_shapes=overflow, body_characters=len(" ".join(body).strip())))
-    return dict(passed=not any((overlaps, bounds, dense, placeholders)), slide_count=len(prs.slides),
-                overlaps=overlaps, out_of_bounds=bounds, dense_slides=dense, leftover_placeholders=placeholders)
+        if page > 1 and not has_media and body_characters < 4:
+            empty_slides.append(dict(slide=page, body_characters=body_characters))
+    return dict(passed=not any((overlaps, bounds, dense, placeholders, empty_slides)), slide_count=len(prs.slides),
+                overlaps=overlaps, out_of_bounds=bounds, dense_slides=dense, leftover_placeholders=placeholders,
+                empty_slides=empty_slides)

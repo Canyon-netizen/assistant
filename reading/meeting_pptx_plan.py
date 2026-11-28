@@ -5,7 +5,7 @@ import re
 from copy import deepcopy
 
 from reading.evidence import extract_numbers, number_key
-from reading.meeting_pptx_layout import LAYOUT_LIMITS, PLACEHOLDER, _density, glyph_width, safe_text
+from reading.meeting_pptx_layout import LAYOUT_LIMITS, PLACEHOLDER, _density, _same_heading, glyph_width, safe_text
 
 
 MAX_SLIDES = 80
@@ -19,6 +19,14 @@ _CN_COUNTS = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六":
 
 def _text(value) -> str:
     return safe_text(value).strip() if isinstance(value, str) else ""
+
+
+def _bullet_text(item) -> str:
+    if not isinstance(item, dict):
+        return _text(item)
+    head = next(filter(None, (_text(item.get(key)) for key in ("lead", "label", "heading", "title"))), "")
+    body = next(filter(None, (_text(item.get(key)) for key in ("text", "content", "body", "detail", "summary"))), "")
+    return "：".join(filter(None, (head, body)))
 
 
 def compact(value: str, units: int, words: int) -> str:
@@ -76,8 +84,8 @@ class _Budget:
         return result or ("" if optional else "—")
 
     def bullets(self, value, count, units, words) -> list[str]:
-        values = value if isinstance(value, list) else []
-        self.details.extend(item for item in map(_text, values[count:]) if item)
+        values = list(filter(None, map(_bullet_text, value)))
+        self.details.extend(values[count:])
         return [text for item in values[:count] if (text := self.line(item, units, words, optional=True))]
 
 
@@ -124,11 +132,12 @@ def normalize_slide(raw: dict, *, figure: dict | None = None, note: str = "") ->
     if raw.get("tag"):
         slide["tag"] = budget.line(raw["tag"], 12, 5, optional=True)
     if layout == "table_takeaway":
-        slide["takeaway"] = budget.line(raw.get("takeaway") or raw["title"], 50, 16)
+        takeaway = _text(raw.get("takeaway")) or raw["title"]
+        slide["takeaway"] = title if _same_heading(takeaway, raw["title"]) else budget.line(takeaway, 50, 16)
         slide["table"] = _table_record(raw.get("table"), budget)
         if slide["table"] is None:
             raise ValueError("表格页须提供表头和至少一行数据")
-        budget.details.extend(filter(None, map(_text, _bullet_values(raw))))
+        budget.details.extend(filter(None, map(_bullet_text, _bullet_values(raw))))
     elif layout == "two_column":
         column_budget = budget.remaining / 2
         for side, label in (("left", "启发"), ("right", "待验证")):
@@ -139,10 +148,12 @@ def normalize_slide(raw: dict, *, figure: dict | None = None, note: str = "") ->
             column.remaining = column_budget
             slide[side] = dict(
                 heading=column.line(data.get("heading") or data.get("title") or label, 21, 8),
-                bullets=column.bullets(data.get("bullets"), 3, 32, 13),
+                bullets=column.bullets(_bullet_values(data), 3, 32, 13),
             )
+            if not slide[side]["bullets"]:
+                raise ValueError("双栏页缺少有效要点")
             budget.details.extend(column.details)
-        budget.details.extend(filter(None, map(_text, _bullet_values(raw))))
+        budget.details.extend(filter(None, map(_bullet_text, _bullet_values(raw))))
     else:
         if layout == "figure_bullets":
             slide["figure_path"] = figure["path"]
@@ -151,7 +162,9 @@ def normalize_slide(raw: dict, *, figure: dict | None = None, note: str = "") ->
         count, length, words = {
             "agenda": (6, 35, 12), "clean_bullets": (4, 42, 16), "figure_bullets": (4, 32, 14),
         }[layout]
-        slide["bullets"] = budget.bullets(raw.get("bullets"), count, length, words)
+        slide["bullets"] = budget.bullets(_bullet_values(raw), count, length, words)
+        if not slide["bullets"]:
+            raise ValueError("内容页缺少有效正文要点")
         if layout == "clean_bullets" and raw.get("source"):
             slide["source"] = budget.line(raw["source"], 42, 12, optional=True)
     if layout != "figure_bullets" and raw.get("caption"):
@@ -174,8 +187,8 @@ def _extract_text(rows: list[dict]) -> list[str]:
 
 def evidence_notes(paper: dict) -> str:
     lines = [paper["title"], "论文 ID · " + paper["paper_id"], paper["url"]]
-    for heading, key in (("问题与方法", "problem_and_method"), ("关键结果", "key_results")):
-        if items := paper[key]:
+    for heading, key in (("主实验原文", "result_excerpts"), ("问题与方法", "problem_and_method"), ("关键结果", "key_results")):
+        if items := paper.get(key):
             lines.append(heading)
             for item in items:
                 if item["quote_verified"]:
@@ -236,8 +249,8 @@ def offline_plan(packet: dict, cover: dict, figures: dict, *, tables: bool = Fal
 
 
 def _bullet_values(spec):
-    values = spec.get("bullets")
-    return values if isinstance(values, list) else []
+    return next((values for key in ("bullets", "points", "items")
+                 if isinstance(values := spec.get(key), list) and values), [])
 
 
 def _slide_number(match, slides: list[dict]) -> int:
@@ -387,6 +400,7 @@ def check_model_slides(proposed: dict, *, allowed_ids: set[str], evidence: dict 
     slides = proposed.get("slides")
     if not isinstance(slides, list) or len(slides) > MAX_SLIDES:
         raise ValueError("模型返回的内容页数量无效")
+    combined = set().union(*(evidence.get(paper_id, ()) for paper_id in allowed_ids)) if evidence is not None else set()
     for slide in slides:
         if not isinstance(slide, dict):
             raise ValueError("模型返回的内容页无效")
@@ -395,13 +409,16 @@ def check_model_slides(proposed: dict, *, allowed_ids: set[str], evidence: dict 
             raise ValueError("模型返回了未绑定的论文 ID")
         if evidence is None:
             continue
-        if paper_id is None and slide.get("layout") != "agenda":
+        if paper_id is None and slide.get("layout") not in ("agenda", "clean_bullets", "two_column", "table_takeaway"):
             raise ValueError("模型生成的论文内容页须绑定有效论文 ID")
-        if paper_id is None:
-            continue
         # 对论文展示的新实验数字做存在性复核。书目年份和论文编号也来自输入。
-        allowed = evidence[paper_id]
-        display = [slide.get(key) for key in ("title", "bullets", "caption", "table", "takeaway", "left", "right")]
+        allowed = combined if paper_id is None else evidence.get(paper_id, ())
+        display = [list(map(_bullet_text, _bullet_values(slide))),
+                   *(slide.get(key) for key in ("title", "caption", "table", "takeaway"))]
+        for side in ("left", "right"):
+            if isinstance(column := slide.get(side), dict):
+                display.extend((column.get("heading") or column.get("title"),
+                                list(map(_bullet_text, _bullet_values(column)))))
         for text in _display_text(display):
             screen = _BLOCK.sub("", _MATH.sub("", text))
             if any(number_key(token) not in allowed for token in extract_numbers(screen)):
@@ -424,7 +441,8 @@ def _display_text(value):
 
 
 def model_numbers(paper: dict) -> set[str]:
-    quotes = [*_extract_text(paper["problem_and_method"]), *_extract_text(paper["key_results"])]
+    quotes = [quote for key in ("problem_and_method", "key_results", "result_excerpts")
+              for quote in _extract_text(paper.get(key, []))]
     source = " ".join([paper["paper_id"], paper["title"], str(paper.get("year") or ""), paper["abstract"], *quotes])
     return {number_key(value) for value in extract_numbers(source)}
 

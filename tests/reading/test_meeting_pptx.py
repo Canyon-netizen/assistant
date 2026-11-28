@@ -20,6 +20,7 @@ from pptx.util import Inches, Pt
 from db import connect
 from mcp_server.state import add_feedback, connect_state
 from reading import meeting_pptx as pptx
+from reading.meeting_pptx_plan import check_model_slides, normalize_slide
 from tests.reading.test_group_meeting import BODY, METHOD, RESULT
 
 
@@ -198,6 +199,119 @@ def test_model_offline_unknown_id_and_no_image(library, template):
     clean = Planner(dict(cover={}, slides=[dict(layout="figure_bullets", title="无图", paper_id=BODY,
                                               figure_path="/tmp/untrusted.png", bullets=["对照方法"])]))
     assert _generate(library, template, caller=clean)["slides_summary"][1]["layout"] == "clean_bullets"
+
+
+@pytest.mark.parametrize("field", ["bullets", "points", "items"])
+def test_model_bullets_accept_objects_and_alternative_fields(library, template, field):
+    slide = dict(layout="clean_bullets", title="图编码框架", paper_id=BODY, bullets=[])
+    slide[field] = [
+        {"lead": "动机", "text": "减少重复计算"},
+        {"label": "替代方案", "detail": "复用已有编码"},
+        {"heading": "评估协议"},
+        {"summary": "检查泛化能力"},
+    ]
+    deck = _generate(library, template, caller=Planner(dict(cover={}, slides=[slide])))
+    assert deck["mode"] == "llm"
+    assert deck["qa_report"]["passed"]
+    assert deck["deck_plan"]["slides"][0]["bullets"] == [
+        "动机：减少重复计算", "替代方案：复用已有编码", "评估协议", "检查泛化能力",
+    ]
+    assert "动机：减少重复计算" in _content(Presentation(deck["output_path"]).slides[1])
+
+
+@pytest.mark.parametrize("layout", ["agenda", "clean_bullets", "figure_bullets"])
+def test_normalize_rejects_empty_content(layout):
+    figure = {"path": "figure.png"} if layout == "figure_bullets" else None
+    with pytest.raises(ValueError, match="内容页缺少有效正文要点"):
+        normalize_slide(dict(layout=layout, title="实验方法", bullets=[None, {}, "  "]), figure=figure)
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_normalize_rejects_empty_column(side):
+    slide = dict(layout="two_column", title="总结", left=dict(bullets=["对照实验"]), right=dict(bullets=["复现实验"]))
+    slide[side]["bullets"] = []
+    with pytest.raises(ValueError, match="双栏页缺少有效要点"):
+        normalize_slide(slide)
+
+
+def test_qa_detects_title_only_and_nearly_empty_content(template, tmp_path):
+    prs = Presentation(template)
+    blank = prs.slides[1]
+    blank.shapes.title.text = "模型的实验结果"
+    blank.placeholders[1].text = " \n "
+    short = prs.slides.add_slide(prs.slide_layouts[6])
+    short.shapes.add_textbox(Inches(.65), Inches(.4), Inches(10), Inches(.7)).text = "模型的实验讨论"
+    short.shapes.add_textbox(Inches(.65), Inches(2), Inches(10), Inches(.7)).text = "待 \n 核 实"
+    path = tmp_path / "empty.pptx"
+    prs.save(path)
+    report = pptx.audit_pptx_layout(path)
+    assert not report["passed"]
+    assert report["empty_slides"] == [dict(slide=2, body_characters=0), dict(slide=3, body_characters=3)]
+
+
+def test_cross_paper_numeric_claims_use_only_selected_evidence():
+    slide = dict(layout="two_column", title="跨篇总结", paper_id=None,
+                 left=dict(heading="仿真", points=[{"lead": "准确率", "text": "达到 91.5%"}]),
+                 right=dict(heading="实机", items=["成功率达到 87.0%"]))
+    evidence = {BODY: {"91.5%"}, "second": {"87%"}, "unselected": {"99.9%"}}
+    assert check_model_slides(dict(slides=[slide]), allowed_ids={BODY, "second"}, evidence=evidence) == [slide]
+    with pytest.raises(ValueError, match="未出现的实验数字"):
+        check_model_slides(dict(slides=[dict(slide, paper_id=BODY)]), allowed_ids={BODY, "second"}, evidence=evidence)
+    slide["right"]["items"].append("虚构成功率 99.9%")
+    with pytest.raises(ValueError, match="未出现的实验数字"):
+        check_model_slides(dict(slides=[slide]), allowed_ids={BODY, "second"}, evidence=evidence)
+
+
+def test_revision_accepts_explicit_null_paper_id_and_keeps_evidence(library, template):
+    original = _generate(library, template, use_llm=False)
+    slide = dict(layout="two_column", title="总结与验证", paper_id=None, source_slide=3,
+                 left=dict(heading="结果", bullets=["准确率达到 91.5%"]),
+                 right=dict(heading="讨论", bullets=["对照数据分布是否一致"]))
+    proposal = dict(cover={}, slides=[*original["deck_plan"]["slides"], slide])
+    revised = pptx.revise_meeting_pptx(library[1], deck_id=original["deck_id"],
+                                      instructions="末尾添加双栏总结", caller=Planner(proposal))
+    assert revised["mode"] == "llm"
+    assert revised["qa_report"]["passed"]
+    assert revised["deck_plan"]["slides"][-1]["paper_id"] is None
+    assert revised["deck_plan"]["evidence_numbers"] == original["deck_plan"]["evidence_numbers"]
+    slide["left"]["bullets"] = ["虚构准确率 99.9%"]
+    with pytest.raises(ValueError, match="未出现的实验数字"):
+        pptx.revise_meeting_pptx(library[1], deck_id=revised["deck_id"],
+                                 instructions="更新双栏总结", caller=Planner(proposal))
+
+
+@pytest.mark.parametrize("takeaway", ["模型：实验结果", " 模型: 实验结果。 "])
+def test_table_does_not_repeat_title(library, template, takeaway):
+    slide = dict(layout="table_takeaway", title="模型：实验结果", paper_id=BODY, takeaway=takeaway,
+                 table=dict(headers=["方法", "准确率"], rows=[["稀疏编码", "91.5%"]]))
+    proposal = dict(cover={}, slides=[slide, dict(slide, takeaway="稀疏编码在基准测试达到 91.5%")])
+    deck = _generate(library, template, caller=Planner(proposal))
+    assert deck["mode"] == "llm"
+    assert deck["qa_report"]["passed"]
+    prs = Presentation(deck["output_path"])
+    assert prs.slides[1].shapes.title.text == slide["title"]
+    assert not any(shape.has_text_frame and not shape.is_placeholder for shape in prs.slides[1].shapes)
+    assert proposal["slides"][1]["takeaway"] in _content(prs.slides[2])
+    duplicate, distinct = [next(shape for shape in s.shapes if shape.has_table) for s in list(prs.slides)[1:]]
+    assert duplicate.top < distinct.top
+
+
+def test_numeric_result_excerpt_reaches_model_and_evidence(library, template):
+    quote = "Sparse Encoder reaches 96.50% at 10.88 ms, compared with 95.58% at 26.19 ms for the baseline."
+    with library[0]:
+        library[0].execute("UPDATE chunks SET text = ? WHERE id = 812", (RESULT + " " + quote,))
+    slide = dict(layout="table_takeaway", title="完整实验对照", paper_id=BODY,
+                 takeaway="稀疏编码在 10.88 ms 达到 96.50%",
+                 table=dict(headers=["模型", "成功率", "延迟"],
+                            rows=[["稀疏编码", "96.50%", "10.88 ms"], ["基线", "95.58%", "26.19 ms"]]))
+    caller = Planner(dict(cover={}, slides=[slide]))
+    deck = _generate(library, template, caller=caller)
+    assert deck["mode"] == "llm", deck["deck_plan"].get("model_note")
+    paper = caller.calls[0][1]["papers"][0]
+    assert quote not in paper["key_results"][0]["quote"]
+    assert any(quote in item["quote"] and item["chunk_id"] == 812 for item in paper["result_excerpts"])
+    assert {"96.5%", "10.88", "95.58%", "26.19"} <= set(deck["deck_plan"]["evidence_numbers"][BODY])
+    assert quote in deck["deck_plan"]["slides"][0]["speaker_notes"]
 
 
 def test_multiround_revision_and_model(library, template):
