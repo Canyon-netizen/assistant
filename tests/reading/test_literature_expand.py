@@ -1,6 +1,7 @@
 """共享检索的线下 HTTP、身份融合、引文关系及入库验证。"""
 import sqlite3
 from contextlib import closing
+from threading import Barrier
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
@@ -123,6 +124,55 @@ def test_old_library_survives_two_external_failures_and_scores_title():
     assert result["papers"][0]["paper_id"] == "p"
     assert result["papers"][0]["relevance_score"] > 50
     assert len(result["source_warnings"]) == 2
+
+
+def test_online_branches_overlap_bound_keyword_queries_and_merge_in_source_order():
+    first_requests = Barrier(4, timeout=3)
+    openalex_queries, arxiv_queries = [], []
+    queries = ["latent planning", "terminal prediction", "robotic control", "unused fourth query"]
+    work = {"openalex_id": "W1", "referenced_works": ["W2"], "related_works": ["W3"]}
+    candidate = discovery_work("W3", "Latent Planning", arxiv_id="2501.00001")
+
+    def get(url):
+        params = parse_qs(urlsplit(url).query)
+        if query := params.get("search"):
+            openalex_queries.extend(query)
+            if query == queries[:1]:
+                first_requests.wait()
+            if query == queries[2:3]:
+                raise TimeoutError("关键词搜索超时")
+        elif params["filter"] != ["ids.openalex:W3"]:
+            first_requests.wait()
+            if params["filter"] == ["ids.openalex:W2"]:
+                raise TimeoutError("引文搜索超时")
+        return {"results": [candidate]}
+
+    def arxiv_search(query, **options):
+        arxiv_queries.append(query)
+        if query == queries[0]:
+            first_requests.wait()
+        return [discovery_arxiv("2501.00001", "Latent Planning")]
+
+    warnings = ["先前的来源提示"]
+    result = expand.expand_and_rank(None, work=work, queries=queries, http_get=get,
+                                    arxiv_runner=arxiv_search, source_warnings=warnings)
+    assert openalex_queries == arxiv_queries == queries[:3]
+    paper, = result["papers"]
+    assert paper["sources"] == ["openalex:cited_by", "openalex:related", "openalex", "arxiv"]
+    assert result["source_warnings"] is warnings
+    assert warnings[:3] == ["先前的来源提示", "openalex:reference：引文搜索超时", "openalex：关键词搜索超时"]
+
+
+def test_lexical_coverage_counts_unique_terms_across_queries_and_body():
+    paper = dict(title="Fast-JEPA", abstract="Evaluated on PushT and Reacher.",
+                 body_excerpts=[{"text": "Tests on Cube and TwoRoom compare against INTACT."}],
+                 relation="keyword", relations=[])
+    queries = ["pusht reacher", "pusht cube tworoom intact", "intact reacher"]
+    ranked = expand._score(paper, queries)
+    assert ranked["matched_terms"] == ["cube", "intact", "pusht", "reacher", "tworoom"]
+    assert ranked["lexical_score"] > expand._score(paper, queries[:1])["lexical_score"]
+    assert ranked["lexical_score"] == expand._score(paper, queries * 2)["lexical_score"]
+    assert any("正文摘录术语重合" in reason for reason in ranked["relevance_reasons"])
 
 
 def test_distinct_arxiv_ids_keep_same_title_separate():

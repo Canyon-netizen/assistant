@@ -7,7 +7,9 @@ import re
 import sqlite3
 import unicodedata
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from functools import partial
 from urllib.error import HTTPError
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
@@ -200,26 +202,29 @@ def _attempt(warnings, source, operation, default):
     return default
 
 
-def _expand_work(work, max_refs, max_cited_by, max_related, http_get, warnings):
-    branches = (
-        ("reference", max_refs, lambda n: _related_ids(work.get("referenced_works"), n, http_get)),
-        ("cited_by", max_cited_by, lambda n: _citing_works(work, n, http_get)),
-        ("related", max_related, lambda n: _related_ids(work.get("related_works"), n, http_get)),
+def _relation_searches(work, max_refs, max_cited_by, max_related, http_get):
+    return (
+        ("reference", max_refs, partial(_related_ids, work.get("referenced_works"), http_get=http_get)),
+        ("cited_by", max_cited_by, partial(_citing_works, work, http_get=http_get)),
+        ("related", max_related, partial(_related_ids, work.get("related_works"), http_get=http_get)),
     )
-    result = []
-    for relation, count, search in branches:
-        if count > 0:
-            papers = _attempt(warnings, "openalex:" + relation, lambda: search(min(100, count)), [])
-            result.extend(dict(paper, relation=relation) for paper in papers)
-    return result
+
+
+def _relation_candidates(relation, count, search):
+    warnings = []
+    source = "openalex:" + relation
+    papers = _attempt(warnings, source, partial(search, min(100, count)), []) if count > 0 else []
+    return [dict(paper, relation=relation) for paper in papers], warnings
 
 
 def openalex_expand_work(work, *, max_refs=8, max_cited_by=8, max_related=8, http_get=None) -> list[dict]:
     """独立查询三类引文关系，部分失败时返回已取得的论文。"""
-    warnings = []
-    result = _expand_work(work, max_refs, max_cited_by, max_related, http_get, warnings)
-    for warning in warnings:
-        logger.warning("%s", warning)
+    result = []
+    for branch in _relation_searches(work, max_refs, max_cited_by, max_related, http_get):
+        papers, warnings = _relation_candidates(*branch)
+        result.extend(papers)
+        for warning in warnings:
+            logger.warning("%s", warning)
     return result
 
 
@@ -468,8 +473,9 @@ def _same_paper(left, right):
 def _score(paper, queries):
     title = " ".join(filter(None, (paper.get("title"), paper.get("title_zh"))))
     abstract = " ".join(filter(None, (paper.get("abstract"), paper.get("abstract_zh"))))
-    title_terms, abstract_terms = set(terms(title)), set(terms(abstract))
-    best_points, best_words = 0, []
+    body = " ".join(chunk["text"] for chunk in paper.get("body_excerpts", [])[:3])
+    title_terms, abstract_terms, body_terms = (set(terms(text)) for text in (title, abstract, body))
+    best_points, matched_terms, matched_metadata = 0, set(), set()
     for query in queries:
         query_terms = set(terms(query))
         query_terms.update(re.findall(r"[\u3400-\u9fff]+", query))
@@ -477,25 +483,45 @@ def _score(paper, queries):
             continue
         in_title = {term for term in query_terms if term in title_terms or (not term.isascii() and term in title)}
         in_abstract = {term for term in query_terms if term in abstract_terms or (not term.isascii() and term in abstract)}
-        points = round((56 * len(in_title) + 36 * len(in_abstract - in_title)) / len(query_terms))
-        if (points, len(in_title | in_abstract)) > (best_points, len(best_words)):
-            best_points, best_words = points, sorted(in_title | in_abstract)
+        in_body = {term for term in query_terms if term in body_terms or (not term.isascii() and term in body)}
+        metadata = in_title | in_abstract
+        points = round((56 * len(in_title) + 36 * len(in_abstract - in_title)
+                        + 24 * len(in_body - metadata)) / len(query_terms))
+        best_points = max(best_points, points)
+        matched_terms.update(metadata | in_body)
+        matched_metadata.update(metadata)
+    # 泛匹配可能命中某条很短的查询。多项独立术语重合时，提高覆盖分。
+    coverage = min(len(matched_terms), 8)
+    lexical = best_points + 8 * coverage + 28 * (coverage >= 4)
     reasons = [_RELATION_REASONS[relation] for relation in paper["relations"] if relation in _RELATION_REASONS]
-    if best_words:
-        reasons.append("标题/摘要方法词重合：" + "、".join(best_words[:8]))
+    if matched_metadata:
+        reasons.append("标题/摘要方法词重合：" + "、".join(sorted(matched_metadata)[:8]))
+    if body_only := matched_terms - matched_metadata:
+        reasons.append("正文摘录术语重合：" + "、".join(sorted(body_only)[:8]))
     year = paper.get("year")
     recent = str(year).isdigit() and date.today().year - 1 <= int(year) <= date.today().year
     if recent:
         reasons.append("近两年新工作")
     relation = _RELATION_POINTS.get(paper["relation"], 0)
     # 词面证据可单独用于撞车层；不会把年份或引文当作同一机制的证明。
-    return dict(paper, relevance_score=min(100, best_points + relation + 6 * bool(recent)),
+    return dict(paper, relevance_score=min(100, lexical + relation + 6 * bool(recent)),
                 relevance_reasons=reasons or ["关键词检索候选，需核对摘要"],
-                lexical_score=best_points, matched_terms=best_words)
+                lexical_score=lexical, matched_terms=sorted(matched_terms))
+
+
+def _keyword_candidates(source, search, queries):
+    result, warnings = [], []
+    for query in queries[:3]:
+        papers = _attempt(warnings, source, partial(search, query), None)
+        if papers is None:
+            break
+        result.extend(dict(paper, sources=[source]) for paper in papers)
+    return result, warnings
 
 
 def expand_and_rank(conn, *, seed=None, work=None, queries=(), local_queries=(), max_related=12,
-                    online_search=True, http_get=None, arxiv_runner=None, source_warnings=None) -> dict:
+                    online_search=True, http_get=None, arxiv_runner=None, source_warnings=None,
+                    enrich_local=None) -> dict:
     """共享检索入口。各源失败单独记账，返回有限数量、可解释的排序。"""
     if type(max_related) is not int or not 1 <= max_related <= 50:
         raise ValueError("论文数量须为 1 至 50 的整数")
@@ -503,20 +529,25 @@ def expand_and_rank(conn, *, seed=None, work=None, queries=(), local_queries=(),
     queries = list(dict.fromkeys(query.strip() for query in queries if _text(query)))
     local_queries = list(dict.fromkeys([*queries, *(query.strip() for query in local_queries if _text(query))]))
     raw = []
-    if online_search and work:
-        expanded = _expand_work(work, min(8, max_related), min(8, max_related), min(8, max_related), http_get, warnings)
-        raw.extend(dict(paper, sources=["openalex:" + paper["relation"]]) for paper in expanded)
     limit = max(8, min(20, max_related))
-    if online_search:
-        for name, search in (
-            ("openalex", lambda query: openalex_search(query, limit=limit, http_get=http_get)),
-            ("arxiv", lambda query: arxiv_search_papers(query, max_results=limit, runner=arxiv_runner)),
-        ):
-            for query in queries:
-                papers = _attempt(warnings, name, lambda: search(query), None)
-                if papers is None:
-                    break
-                raw.extend(dict(paper, sources=[name]) for paper in papers)
+    if online_search and (work or queries):
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            searches = [
+                pool.submit(_keyword_candidates, name, search, queries)
+                for name, search in (
+                    ("openalex", partial(openalex_search, limit=limit, http_get=http_get)),
+                    ("arxiv", partial(arxiv_search_papers, max_results=limit, runner=arxiv_runner)),
+                ) if queries
+            ]
+            count = min(8, max_related)
+            relations = [pool.submit(_relation_candidates, *branch)
+                         for branch in _relation_searches(work, count, count, count, http_get)] if work else []
+            # 按固定的来源优先顺序汇合，避免完成顺序影响合并取值或警告。
+            for future in [*relations, *searches]:
+                papers, source_notes = future.result()
+                raw.extend(dict(paper, sources=["openalex:" + paper["relation"]])
+                           if "relation" in paper else paper for paper in papers)
+                warnings.extend(note for note in source_notes if note not in warnings)
     library = _attempt(warnings, "library", lambda: Library(conn), None)
     if library is not None and library.columns:
         for query in local_queries:
@@ -528,8 +559,13 @@ def expand_and_rank(conn, *, seed=None, work=None, queries=(), local_queries=(),
         if warning not in warnings:
             warnings.append(warning)
 
-    merged = merge_papers([paper for paper in raw if _text(paper.get("title"))])
-    ranked = [_score(paper, local_queries) for paper in merged if not seed or not _same_paper(seed, paper)]
+    merged = [paper for paper in merge_papers([paper for paper in raw if _text(paper.get("title"))])
+              if not seed or not _same_paper(seed, paper)]
+    if enrich_local is not None:
+        local = [paper for paper in merged if paper["in_library"]]
+        if local:
+            _attempt(warnings, "library:body", partial(enrich_local, conn, local), None)
+    ranked = [_score(paper, local_queries) for paper in merged]
     ranked.sort(key=lambda paper: (-paper["relevance_score"], -paper["lexical_score"],
                                    -(_year_of(str(paper.get("year") or "")) or 0), title_key(paper["title"])))
     return {"papers": ranked[:max_related], "source_warnings": warnings}

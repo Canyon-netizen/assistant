@@ -79,17 +79,27 @@ def direction_body(direction, *, note=""):
     if not isinstance(direction, dict):
         raise ValueError("方向须为对象")
     cats, lanes = direction.get("categories", []), direction.get("lanes")
-    if not isinstance(cats, list) or any(value not in ARXIV_CATEGORY_WHITELIST for value in cats):
-        raise ValueError("方向分类不在 arXiv 白名单内")
-    if not isinstance(lanes, list) or not 1 <= len(lanes) <= 4:
+    if not isinstance(cats, list):
+        raise ValueError("方向分类须为列表")
+    if not isinstance(lanes, list):
         raise ValueError("方向须包含 1 至 4 条检索式")
     normalized = []
     for lane in lanes:
-        if not isinstance(lane, dict):
-            raise ValueError("检索式须为对象")
-        normalized.append(dict(lane, query_en=english_query(lane.get("query_en")),
-                               requirement=clean_text(lane.get("requirement", ""), 500)))
-    return validate_body({"directions": [dict(direction, lanes=normalized)], "note": note})
+        if isinstance(lane, str):
+            lane = {"query_en": lane}
+        if not isinstance(lane, dict) or lane.get("kind", "keyword") != "keyword":
+            continue
+        try:
+            normalized.append(dict(query_en=english_query(lane.get("query_en") or lane.get("query")),
+                                   requirement=clean_text(lane.get("requirement", ""), 500)))
+        except ValueError:
+            continue
+        if len(normalized) == 4:
+            break
+    if not normalized:
+        raise ValueError("方向须包含至少一条合法英文检索式")
+    cats = list(dict.fromkeys(value for value in cats if value in ARXIV_CATEGORY_WHITELIST))[:10]
+    return validate_body({"directions": [dict(direction, categories=cats, lanes=normalized)], "note": note})
 
 
 def make_direction(tag, description, queries, *, requirement, arxiv_categories=()):
@@ -110,15 +120,23 @@ def resolve_citations(values, evidence, *, required=True):
     return [citation(evidence[key]) for key in dict.fromkeys(values)]
 
 
+def evidence_text(paper):
+    return "\n".join([paper.get("title") or "", paper.get("abstract") or "",
+                      *(chunk["text"] for chunk in paper.get("body_excerpts", [])[:3])])
+
+
 def grounded_text(value, limit, papers):
-    """事实叙述只允许使用所引证据已出现的数值。"""
+    """复核事实数字，兼容个位编号与省略百分号的写法。"""
     value = clean_text(value, limit, required=True)
     plain = re.sub(r"\b[SP]\d+\b", "", value)
-    known = extract_numbers(" ".join(" ".join([
-        paper.get("title") or "", (paper.get("abstract") or "")[:1800], str(paper.get("year") or ""),
-        *(chunk["text"] for chunk in paper.get("body_excerpts", [])[:2]),
-    ]) for paper in papers))
-    if {number_key(number) for number in extract_numbers(plain)} - {number_key(number) for number in known}:
+    years = [str(paper.get("year") or "") for paper in papers]
+    known = {number_key(token) for token in extract_numbers("\n".join([*map(evidence_text, papers), *years]))}
+    known |= {token[:-1] for token in known if token.endswith("%")}
+    years = sorted(int(year) for year in years if re.fullmatch(r"(?:19|20)\d{2}", year))
+    if years:
+        plain = re.sub(r"(?<![\d.])(?:19|20)\d{2}(?=\s*年)",
+                       lambda match: "" if years[0] <= int(match[0]) <= years[-1] else match[0], plain)
+    if any(not re.fullmatch(r"[0-9]", token) and number_key(token) not in known for token in extract_numbers(plain)):
         raise ValueError("事实叙述使用了引文中无法核对的数值")
     return value
 
@@ -298,7 +316,7 @@ def enrich_body(conn, papers):
             paper["body_excerpts"] = excerpts
 
 
-def evidence_payload(papers):
+def evidence_payload(papers, *, body_limit=2):
     return [{**citation(paper), "abstract": (paper.get("abstract") or "")[:1800], "year": paper.get("year"),
-             "relation": paper.get("relation"), "body_excerpts": paper.get("body_excerpts", [])[:2]}
+             "relation": paper.get("relation"), "body_excerpts": paper.get("body_excerpts", [])[:body_limit]}
             for paper in papers]

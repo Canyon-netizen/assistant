@@ -121,7 +121,7 @@ def _model_result(caller, seed, papers, queries):
     result = model_object(caller, "seed_paper_expand", _SYSTEM, {
         "seed": shared.evidence_payload([seed])[0], "papers": shared.evidence_payload(papers),
         "method_queries": queries, "arxiv_category_whitelist": shared.ARXIV_CATEGORY_WHITELIST,
-    }, 3700)
+    }, 2800)
     landscape = shared.resolve_citations(result.get("landscape_refs"), evidence)
     gaps = result.get("research_gaps")
     directions = result.get("candidate_directions")
@@ -152,8 +152,7 @@ def _model_result(caller, seed, papers, queries):
         if not isinstance(datasets, list) or len(datasets) > 8:
             raise ValueError("数据集建议须为列表")
         datasets = [shared.clean_text(name, 100, required=True) for name in datasets]
-        if any(name.casefold() not in available_text for name in datasets):
-            raise ValueError("数据集名称缺少原文依据")
+        datasets = [name for name in datasets if name.casefold() in available_text]
         direction.update(title=shared.grounded_text(item.get("title"), 120, supports),
                          description=shared.grounded_text(item.get("description"), 300, supports),
                          why_now=shared.grounded_text(item.get("why_now"), 600, supports),

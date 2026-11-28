@@ -13,6 +13,7 @@ from app.backend.project_papers import PaperShelfStore
 from core.directions import active_profiles, validate_body
 from db import connect
 from mcp_server.state import connect_state
+from reading import discovery
 from reading import seed_to_project as seed
 from tests.paper_add_fakes import atom
 from tests.reading.fakes import FakeCaller, discovery_arxiv, discovery_work, insert_discovery_paper
@@ -117,13 +118,47 @@ def test_model_grounds_baselines_dataset_and_body_in_snapshot(seed_db):
     assert report["candidate_directions"][0]["key_baselines"][0]["paper_id"] == "2501.00002"
     assert report["research_gaps"][0]["evidence"][0]["title"] == "Adaptive Retrieval Benchmark"
     assert json.loads(caller.requests[0][2])["papers"][0]["body_excerpts"]
+    assert caller.requests[0][3]["max_tokens"] == 2800
+
+
+def test_model_normalizes_string_lanes_and_filters_unknown_categories_and_datasets(seed_db):
+    conn, state = seed_db
+    output = model_output()
+    output["candidate_directions"][0].update(
+        categories=["cs.IR", "cs.Fake"], lanes=["graph retrieval benchmark", "adaptive graph retrieval"],
+        suggested_datasets=["MissingBench", "GraphBench"],
+    )
+    output["candidate_directions"][1].update(lanes=[
+        None, "非法检索", dict(query="budgeted graph routing", requirement="固定预算"),
+        "graph ablation", "retrieval robustness", "sparse routing", "extra query",
+    ])
+    report = expand(conn, state, paper_id="2501.00001", use_llm=True, caller=FakeCaller([json.dumps(output)]))
+    assert report["mode"] == "llm", report["degradation_note"]
+    first, second = report["candidate_directions"]
+    assert first["categories"] == ["cs.IR"]
+    assert first["suggested_datasets"] == ["GraphBench"]
+    assert [(lane["query_en"], lane["requirement"]) for lane in first["lanes"]] == [
+        ("graph retrieval benchmark", ""), ("adaptive graph retrieval", ""),
+    ]
+    assert [lane["query_en"] for lane in second["lanes"]] == [
+        "budgeted graph routing", "graph ablation", "retrieval robustness", "sparse routing",
+    ]
+    assert second["lanes"][0]["requirement"] == "固定预算"
+
+
+@pytest.mark.parametrize("claim", ["指标为 1%", "指标为 3.0", "样本数为 10", "指标为 96.6", "发表于 2027 年"])
+def test_grounded_text_accepts_structure_and_percent_shorthand_but_checks_experimental_values(claim):
+    papers = [{"year": 2022, "abstract": "Success rate of 96.50%."}, {"year": 2025}]
+    text = "第 1 步核对 2023 年的对照，原文成功率为 96.5。"
+    assert discovery.grounded_text(text, 100, papers) == text
+    with pytest.raises(ValueError, match="无法核对"):
+        discovery.grounded_text(claim, 100, papers)
 
 
 @pytest.mark.parametrize("mutate", [
     lambda out: out.update(landscape_refs=["invented"]),
     lambda out: out.update(landscape_summary="指标提升 75%。"),
-    lambda out: out["candidate_directions"][0].update(categories=["xx.fake"]),
-    lambda out: out["candidate_directions"][0].update(suggested_datasets=["FakeBench"]),
+    lambda out: out["candidate_directions"][0].update(lanes=["中文", None]),
 ])
 def test_model_invalid_evidence_or_directions_degrade(seed_db, mutate):
     conn, state = seed_db
