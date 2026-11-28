@@ -165,14 +165,20 @@ async def listed_tools(service):
         return await client.list_tools()
 
 
-def test_thirteen_tools_with_new_annotations(add_session):
+def test_fifteen_tools_with_new_annotations(add_session):
     service, _, _ = add_session
     result = anyio.run(listed_tools, service)
     registered = {tool.name: tool for tool in result.tools}
-    assert len(registered) == 13
+    assert len(registered) == 15
     assert registered["directions_get"].annotations.read_only_hint is True
     for name in ("papers_add", "papers_compare_matrix", "group_meeting_packet", "latex_citation_audit"):
         annotations = registered[name].annotations
         assert annotations.read_only_hint is False
         assert annotations.destructive_hint is False
         assert annotations.open_world_hint is True
+
+    for name in ("meeting_pptx_generate", "meeting_pptx_revise"):
+        annotations = registered[name].annotations
+        assert annotations.read_only_hint is False
+        assert annotations.destructive_hint is False
+        assert annotations.open_world_hint is False

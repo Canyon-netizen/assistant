@@ -49,7 +49,9 @@ modelscope>=1.30
 requests>=2.34.2
 
 # Skills 实际用
-pymupdf>=1.23.0      # pdf_parser skill
+pymupdf>=1.23.0      # pdf_parser skill、组会 PPT 图片
+python-pptx>=1.0.2   # 组会 PPT 模板和修订（依赖 Pillow 与 lxml）
+defusedxml>=0.7.1    # 在解析用户 PPTX 前校验 OOXML
 httpx>=0.28.1        # Skills 网络请求
 
 # Memory / DPR Bridge

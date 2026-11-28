@@ -156,6 +156,129 @@
     }
   }
 
+  const pptxEndpoint = '/api/group-meeting/pptx';
+
+  function field(label, tag, placeholder) {
+    const wrapper = node('label', '', 'pro-desc');
+    const input = node(tag);
+    input.setAttribute('aria-label', label);
+    input.placeholder = placeholder;
+    wrapper.append(node('span', label + ' '), input);
+    return {wrapper, input};
+  }
+
+  function renderDeck(pptx) {
+    const deck = pptx.deck;
+    if (!deck) return;
+    const qa = deck.qa_report;
+    const issues = [
+      ['重叠', qa.overlaps], ['越界', qa.out_of_bounds],
+      ['密度', qa.dense_slides], ['占位文案', qa.leftover_placeholders],
+    ].filter(([, entries]) => entries.length).map(([name, entries]) =>
+      name + '（第 ' + [...new Set(entries.map(entry => entry.slide))].join('、') + ' 页）');
+    const download = node('a', '下载 .pptx');
+    download.href = pptxEndpoint + '/' + encodeURIComponent(deck.deck_id) + '/download';
+    download.setAttribute('download', '');
+    pptx.output.replaceChildren(
+      node('h4', deck.title),
+      node('p', '第 ' + deck.revision + ' 版 · ' + deck.slide_count + ' 页 · 排版质检' +
+        (qa.passed ? '通过' : '告警 · ' + issues.join('、')), 'pro-desc'),
+      list(deck.slides_summary.map(slide => '第 ' + slide.page + ' 页 · ' + slide.title)),
+      download,
+      button('复制本机路径', async () => {
+        try {
+          await window.PaperMatrix.copyText(deck.output_path);
+          pptx.status.textContent = '本机路径已复制。';
+        } catch (error) {
+          pptx.status.textContent = '复制失败 · ' + error.message;
+        }
+      }),
+      node('p', '本机文件 · ' + deck.output_path, 'pro-desc'),
+    );
+    for (const note of [deck.deck_plan.model_note, deck.deck_plan.instruction_note].filter(Boolean)) {
+      pptx.output.append(node('p', note, 'pro-desc'));
+    }
+    pptx.revision.hidden = false;
+  }
+
+  async function submitDeck(view, revise) {
+    const pptx = view.pptx;
+    if (pptx.busy) return;
+    const body = {use_llm: view.model.checked};
+    let endpoint = pptxEndpoint + '/generate';
+    if (revise) {
+      if (!pptx.deck) return;
+      body.instructions = pptx.changes.value.trim();
+      if (!body.instructions) {
+        pptx.status.textContent = '请先输入修改要求。';
+        return;
+      }
+      endpoint = pptxEndpoint + '/' + encodeURIComponent(pptx.deck.deck_id) + '/revise';
+    } else {
+      body.template_path = pptx.template.value.trim();
+      if (!body.template_path) {
+        pptx.status.textContent = '请填写本机 .pptx 模板路径。';
+        return;
+      }
+      body.project_id = view.projectId;
+      body.presenter = pptx.presenter.value.trim();
+      body.instructions = pptx.instructions.value.trim();
+      if (view.source.value === 'selected') {
+        if (!view.selected.length || view.selected.length > 8) {
+          pptx.status.textContent = '请选择 1–8 篇论文，或改用全部组会候选。';
+          return;
+        }
+        body.paper_ids = view.selected;
+      } else {
+        body.limit = 8;
+      }
+    }
+    pptx.busy = pptx.generate.disabled = pptx.revise.disabled = true;
+    pptx.status.textContent = revise ? '正在修改这版 PPT…' : '正在生成 PPT…';
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(typeof result.detail === 'string' ? result.detail : '请求失败（' + response.status + '）');
+      }
+      const deck = result.deck;
+      if (!deck?.deck_id || deck.project_id !== view.projectId || !deck.qa_report ||
+          (revise && deck.parent_deck_id !== pptx.deck.deck_id)) {
+        throw new Error('服务未返回当前课题的 PPT 版本');
+      }
+      pptx.deck = deck;
+      if (revise) pptx.changes.value = '';
+      renderDeck(pptx);
+      pptx.status.textContent = revise ? '修改后的版本已保存。' : 'PPT 已保存。';
+    } catch (error) {
+      pptx.status.textContent = (revise ? '修改失败 · ' : '生成失败 · ') + error.message;
+    } finally {
+      pptx.busy = pptx.generate.disabled = pptx.revise.disabled = false;
+    }
+  }
+
+  function createDeckPanel(view) {
+    const root = node('details', '', 'p0-report-card p0-pptx');
+    const template = field('本机 PPTX 模板路径', 'input', '/Users/…/template.pptx');
+    const presenter = field('汇报人姓名', 'input', '姓名');
+    const instructions = field('PPT 定制要求', 'textarea', '每篇拆 2 页，核心数字用表格');
+    const changes = field('按要求修改这版 PPT', 'textarea', '精简每页要点，不超过 3 条');
+    const generate = button('按模板生成 PPT', () => submitDeck(view, false));
+    const revise = button('生成修改版', () => submitDeck(view, true));
+    const status = node('p', '', 'pro-desc');
+    status.setAttribute('role', 'status');
+    const output = node('div');
+    const revision = node('div');
+    revision.hidden = true;
+    revision.append(changes.wrapper, revise);
+    root.append(node('summary', '套用 PPT 模板生成 / 修改'),
+      template.wrapper, presenter.wrapper, instructions.wrapper, generate, status, output, revision);
+    return {root, template: template.input, presenter: presenter.input, instructions: instructions.input,
+      changes: changes.input, generate, revise, status, output, revision, busy: false};
+  }
+
   function mount(root, projectId, selected) {
     if (!root) return;
     if (!views.has(projectId)) views.set(projectId, {projectId, message: '', busy: false});
@@ -187,7 +310,8 @@
       const toolbar = node('div', '', 'pro-actions');
       toolbar.append(view.source, modelLabel, view.submit);
       root.classList.add('p0-meeting');
-      root.replaceChildren(toolbar, view.status, view.output);
+      view.pptx ??= createDeckPanel(view);
+      root.replaceChildren(toolbar, view.status, view.pptx.root, view.output);
       renderResult(view);
     }
     view.source.options[0].textContent = '当前勾选（' + selected.length + ' 篇）';

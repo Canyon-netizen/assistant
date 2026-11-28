@@ -17,7 +17,7 @@ from mcp_server.server import Service, TokenGate, build_app, build_server, serve
 
 READ_ONLY = {"papers_search", "papers_get", "papers_recommend", "notes_get", "memory_search", "directions_get"}
 OPEN_WORLD = {"papers_add", "papers_compare_matrix", "group_meeting_packet", "latex_citation_audit"}
-WRITES = {"papers_mark", "notes_write", "memory_write"} | OPEN_WORLD
+WRITES = {"papers_mark", "notes_write", "memory_write", "meeting_pptx_generate", "meeting_pptx_revise"} | OPEN_WORLD
 
 
 def _events(service):
@@ -33,7 +33,7 @@ async def _list_tools(service):
 
 def test_tools_annotations_and_schema(service):
     result = anyio.run(_list_tools, service)
-    assert len(result.tools) == 13
+    assert len(result.tools) == 15
     assert {tool.name for tool in result.tools} == READ_ONLY | WRITES
     for tool in result.tools:
         assert tool.annotations.read_only_hint is (tool.name in READ_ONLY)
@@ -94,6 +94,36 @@ def test_meeting_and_latex_audit_through_sdk(service, library):
     assert saved_audit["references"][0]["bib_status"] == "missing_bib_entry"
     assert [row[:2] for row in _events(service)] == [
         ("group_meeting_packet", "ok"), ("latex_citation_audit", "ok"),
+    ]
+
+
+def test_meeting_pptx_generate_and_revise_through_sdk(service, library, tmp_path):
+    from pptx import Presentation
+    from tests.reading.test_meeting_pptx import mock_template
+
+    template = mock_template(tmp_path / "mcp-template.pptx")
+    first, second = tmp_path / "mcp-first.pptx", tmp_path / "mcp-second.pptx"
+
+    async def call():
+        async with Client(build_server(service)) as client:
+            generated = await client.call_tool("meeting_pptx_generate", {
+                "template_path": str(template), "paper_ids": library["ids"][:1],
+                "use_llm": False, "output_path": str(first),
+            })
+            assert not generated.is_error, generated.content
+            revised = await client.call_tool("meeting_pptx_revise", {
+                "deck_id": generated.structured_content["deck_id"], "instructions": "删掉第 2 页",
+                "use_llm": False, "output_path": str(second),
+            })
+            assert not revised.is_error, revised.content
+            return generated.structured_content, revised.structured_content
+
+    original, revised = anyio.run(call)
+    assert original["untrusted_text"] and revised["untrusted_text"]
+    assert revised["parent_deck_id"] == original["deck_id"]
+    assert len(Presentation(first).slides) == len(Presentation(second).slides) + 1
+    assert [row[:2] for row in _events(service)] == [
+        ("meeting_pptx_generate", "ok"), ("meeting_pptx_revise", "ok"),
     ]
 
 

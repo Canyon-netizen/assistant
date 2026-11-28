@@ -16,7 +16,7 @@ from core import directions
 from core.paper_ids import parse_arxiv_id
 from indexer.search import TOP_K_MAX
 from mcp_server import state as state_store
-from reading import group_meeting, latex_citation_audit as audit, matrix
+from reading import group_meeting, latex_citation_audit as audit, matrix, meeting_pptx
 
 
 def directions_get(project_id: str | None = None) -> dict[str, Any]:
@@ -235,6 +235,16 @@ def group_meeting_packet(
         output = dict(packet_id=packet["packet_id"], format=export_format, content=render(packet))
     group_meeting.save_packet(state_conn, packet)
     return dict(output, untrusted_text=True)
+
+
+def meeting_pptx_generate(conn: sqlite3.Connection, state_conn: sqlite3.Connection, **options) -> dict:
+    """从本机组会论文生成新文件并保存可修订的计划。"""
+    return dict(meeting_pptx.generate_meeting_pptx(conn, state_conn, **options), untrusted_text=True)
+
+
+def meeting_pptx_revise(state_conn: sqlite3.Connection, **options) -> dict:
+    """从已保存版本或指定本机 PPTX 生成新文件。"""
+    return dict(meeting_pptx.revise_meeting_pptx(state_conn, **options), untrusted_text=True)
 
 
 def latex_citation_audit(

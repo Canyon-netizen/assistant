@@ -214,6 +214,65 @@ test('组会按钮使用文献架勾选或组会标记，显示证据并复制�
     {project_id: PID, use_llm: true, limit: 8});
 });
 
+test('组会 PPT 发送模板与论文，显示质检，并用最新版本连续修订', async () => {
+  const endpoint = '/api/group-meeting/pptx';
+  const ids = ['d'.repeat(32), 'e'.repeat(32), 'f'.repeat(32)];
+  const fakeTitle = '<img src=x onerror=alert(1)>';
+  const qa = (passed) => ({
+    passed, overlaps: passed ? [] : [{slide: 2}, {slide: 2}], dense_slides: passed ? [] : [{slide: 3}],
+    out_of_bounds: [], leftover_placeholders: [],
+  });
+  const deck = (step, passed = true) => ({
+    deck_id: ids[step], parent_deck_id: step ? ids[step - 1] : null, project_id: PID,
+    title: fakeTitle, revision: step + 1, slide_count: 3, output_path: '/tmp/' + ids[step] + '.pptx',
+    slides_summary: [{page: 1, title: '封面'}, {page: 2, title: '提纲'}, {page: 3, title: '方法'}],
+    deck_plan: {}, qa_report: qa(passed),
+  });
+  const h = await harness([item()], (url, _method, body) => {
+    if (url === endpoint + '/generate') return response({deck: deck(0, false)});
+    if (url === endpoint + '/' + ids[0] + '/revise') return response({deck: deck(1)});
+    if (url === endpoint + '/' + ids[1] + '/revise') {
+      return body.instructions === '重试成功' ? response({deck: deck(2)}) : response({detail: '本机模型不可用'}, 422);
+    }
+    if (url.includes('/compare-matrix?')) return response({items: []});
+    return null;
+  }, false, true);
+  const selected = h.all('[data-pp-select]')[0];
+  selected.checked = true;
+  await selected.emit('change');
+  const panel = h.host().querySelector('#pp-meeting');
+  const input = label => Array.from(walk(panel)).find(el => el['aria-label'] === label);
+  const action = text => Array.from(panel.querySelectorAll('button')).find(el => el.textContent === text);
+  input('本机 PPTX 模板路径').value = '/tmp/实验室.pptx';
+  input('汇报人姓名').value = '方同学';
+  input('PPT 定制要求').value = '用精简学术风';
+  Array.from(panel.querySelectorAll('input')).find(el => el.type === 'checkbox').checked = false;
+  await action('按模板生成 PPT').emit('click');
+  assert.deepEqual(h.calls.find(call => call.url === endpoint + '/generate').body, {
+    template_path: '/tmp/实验室.pptx', project_id: PID, presenter: '方同学',
+    instructions: '用精简学术风', paper_ids: [PAPER], use_llm: false,
+  });
+  assert.match(panel.textContent, /3 页 · 排版质检告警 · 重叠（第 2 页）、密度（第 3 页）/);
+  assert.match(panel.textContent, /第 3 页 · 方法/);
+  assert.ok(panel.textContent.includes(fakeTitle));
+  assert.equal(panel.querySelectorAll('img').length, 0);
+  assert.equal(panel.querySelector('a').href, endpoint + '/' + ids[0] + '/download');
+  const changes = input('按要求修改这版 PPT');
+  changes.value = '删掉第 2 页';
+  await action('生成修改版').emit('click');
+  assert.deepEqual(h.calls.find(call => call.url === endpoint + '/' + ids[0] + '/revise').body,
+    {instructions: '删掉第 2 页', use_llm: false});
+  assert.match(panel.textContent, /第 2 版 · 3 页 · 排版质检通过/);
+  changes.value = '试改标题';
+  await action('生成修改版').emit('click');
+  assert.match(panel.textContent, /修改失败 · 本机模型不可用/);
+  assert.equal(panel.querySelector('a').href, endpoint + '/' + ids[1] + '/download');
+  assert.equal(changes.value, '试改标题');
+  changes.value = '重试成功';
+  await action('生成修改版').emit('click');
+  assert.equal(panel.querySelector('a').href, endpoint + '/' + ids[2] + '/download');
+});
+
 test('草稿核查工作台支持粘贴与本地路径，显示冲突证据并复制报告', async () => {
   const markup = '<img src=x onerror=alert(1)>';
   const report = {
@@ -224,7 +283,9 @@ test('草稿核查工作台支持粘贴与本地路径，显示冲突证据并�
     references: [{cite_key: 'key', bib_status: 'verified', metadata_issues: [], bib: {title: markup}}],
     citations: [{cite_key: 'key', line: 14, section: '稿件章节', chunk_section: 'Results',
       claim_verdict: 'contradicted', bib_status: 'verified', sentence: markup, reason: '按原文修正百分比。',
-      paper_id: PAPER, chunk_id: 4, quote: 'Accuracy was 91.5%.', quote_verified: true}],
+      paper_id: PAPER, chunk_id: 4, quote: 'Accuracy was 91.5%.', quote_verified: true},
+      {cite_key: 'key', claim_verdict: 'unverified', bib_status: 'verified', sentence: '摘要段',
+        paper_id: PAPER, chunk_id: null, quote: 'Abstract only.'}],
     uncited_bib_keys: [],
   };
   const endpoint = '/api/latex/citation-audit';
@@ -248,6 +309,8 @@ test('草稿核查工作台支持粘贴与本地路径，显示冲突证据并�
     tex_content: 'draft content', bib_content: 'bib content', use_llm: false,
   });
   assert.equal(host.querySelector('.pm-critical').textContent, '冲突');
+  assert.match(host.textContent, /块 #4/);
+  assert.doesNotMatch(host.textContent, /块 #null/);
   assert.match(host.textContent, /稿件章节.*按原文修正百分比.*Results · 块 #4.*91.5%/);
   assert.ok(host.textContent.includes(markup));
   assert.equal(host.querySelectorAll('img').length, 0);

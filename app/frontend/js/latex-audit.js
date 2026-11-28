@@ -53,7 +53,7 @@
     if (item.quote || item.chunk_excerpt) {
       const evidence = node('details');
       evidence.open = ['contradicted', 'unsupported'].includes(item.claim_verdict);
-      const locator = [item.paper_id, item.chunk_section, '块 #' + item.chunk_id].filter(Boolean).join(' · ');
+      const locator = [item.paper_id, item.chunk_section, item.chunk_id == null ? '' : '块 #' + item.chunk_id].filter(Boolean).join(' · ');
       const label = item.quote_verified ? '已核对摘录' : '原文选段 · 待人工回查';
       evidence.append(node('summary', label + ' · ' + locator),
         node('blockquote', item.quote || item.chunk_excerpt));

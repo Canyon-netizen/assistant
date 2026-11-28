@@ -73,7 +73,7 @@ class Service:
             with ExitStack() as stack:
                 state_conn = stack.enter_context(closing(state.open_state(self.state_db)))
                 arguments["state_conn"] = state_conn
-                if name not in ("memory_search", "memory_write"):
+                if name not in ("memory_search", "memory_write", "meeting_pptx_revise"):
                     arguments["conn"] = stack.enter_context(closing(connect(self.papers_db, ensure_schema=False)))
                 if name in ("papers_search", "papers_recommend"):
                     arguments.update(retriever=self.retriever, use_vector=self.use_vector)
@@ -151,6 +151,26 @@ class Service:
         return self._call("group_meeting_packet", paper_ids=paper_ids, project_id=project_id,
                           title=title, limit=limit, use_llm=use_llm, export_format=export_format)
 
+    def meeting_pptx_generate(
+        self, template_path: str, paper_ids: list[str] | None = None, project_id: str | None = None,
+        title: str = "", presenter: str = "", date_str: str = "", instructions: str = "",
+        figure_map: dict[str, str | list[str]] | list[str] | None = None,
+        output_path: str | None = None, limit: int = 5, use_llm: bool = True,
+    ) -> dict[str, Any]:
+        """在本机模板上生成组会 PPTX。省略论文列表时使用组会候选；输出路径须未被占用。"""
+        return self._call("meeting_pptx_generate", template_path=template_path, paper_ids=paper_ids,
+                          project_id=project_id, title=title, presenter=presenter, date_str=date_str,
+                          instructions=instructions, figure_map=figure_map, output_path=output_path,
+                          limit=limit, use_llm=use_llm)
+
+    def meeting_pptx_revise(
+        self, instructions: str, deck_id: str | None = None, pptx_path: str | None = None,
+        output_path: str | None = None, use_llm: bool = True,
+    ) -> dict[str, Any]:
+        """按要求修改已保存的 deck_id 或本机 pptx_path（二选一），写到新的 PPTX 文件。"""
+        return self._call("meeting_pptx_revise", deck_id=deck_id, pptx_path=pptx_path,
+                          instructions=instructions, output_path=output_path, use_llm=use_llm)
+
     def latex_citation_audit(
         self, tex_content: str, bib_content: str = "", title: str = "", use_llm: bool = True,
         export_format: Literal["json", "md"] = "json",
@@ -219,7 +239,7 @@ def build_server(service: Service) -> MCPServer:
             read_only_hint=True, open_world_hint=False))(getattr(service, name))
     for name in (
         "papers_mark", "notes_write", "memory_write", "papers_add", "papers_compare_matrix",
-        "group_meeting_packet", "latex_citation_audit",
+        "group_meeting_packet", "latex_citation_audit", "meeting_pptx_generate", "meeting_pptx_revise",
     ):
         server.tool(name=name, annotations=ToolAnnotations(
             read_only_hint=False, destructive_hint=False,
