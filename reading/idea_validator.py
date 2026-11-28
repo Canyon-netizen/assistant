@@ -248,8 +248,9 @@ def _model_audit(caller, idea, structure, closest, compute, target, constraints,
             raise
         summary = ""
 
+    fallback = _fallback(idea, structure, closest, compute, constraints, "", online_search, warnings)
     plan = raw.get("kill_test") or raw.get("mvp") or raw.get("minimal_experiment")
-    fallback_kill = _fallback(idea, structure, closest, compute, constraints, "", online_search, warnings)["kill_test"]
+    fallback_kill = fallback["kill_test"]
     if isinstance(plan, dict):
         steps = plan.get("minimal_steps") or plan.get("steps")
         if isinstance(steps, list) and 2 <= len(steps) <= 6:
@@ -267,7 +268,10 @@ def _model_audit(caller, idea, structure, closest, compute, target, constraints,
     variants = raw.get("pivot_variants", [])
     if not isinstance(variants, list):
         raise ValueError("改进变体须为列表")
-    direction = shared.direction_body(raw.get("suggested_direction"))["directions"][0]
+    try:
+        direction = shared.direction_body(raw.get("suggested_direction"))["directions"][0]
+    except ValueError:
+        direction = fallback["suggested_direction"]
 
     variant_fields = ("title", "description", "benefit")
     checked_variants = []
