@@ -11,13 +11,43 @@
 from __future__ import annotations
 
 import os
+import random
 import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
+
+_PROVIDER_SEMAPHORES: Dict[str, threading.Semaphore] = {
+    # mcode exec 启动/收尾会写本地共享 SQLite 会话库，高并发同时拉起易触发 database is locked
+    "minimax_code": threading.Semaphore(2),
+}
+_MINIMAX_LAUNCH_LOCK = threading.Lock()
+_MINIMAX_LAST_LAUNCH = 0.0
+_TRANSIENT_LOCK_MARKERS: Tuple[str, ...] = (
+    "database is locked",
+    "sqlite_busy",
+    "retry after the connection recovers",
+)
+
+
+def _is_transient_cli_lock(stdout_s: str, stderr_s: str) -> bool:
+    combined = f"{stderr_s}\n{stdout_s}".lower()
+    return any(marker in combined for marker in _TRANSIENT_LOCK_MARKERS)
+
+
+def _stagger_minimax_launch(min_gap_s: float = 0.8) -> None:
+    global _MINIMAX_LAST_LAUNCH
+    with _MINIMAX_LAUNCH_LOCK:
+        now = time.monotonic()
+        wait_s = min_gap_s - (now - _MINIMAX_LAST_LAUNCH)
+        if wait_s > 0:
+            time.sleep(wait_s)
+        _MINIMAX_LAST_LAUNCH = time.monotonic()
 
 CLI_AGENT_SPECS: Dict[str, Dict[str, str]] = {
     "claude_code": {
@@ -362,27 +392,43 @@ class CLIAgentClient:
                 )
                 use_last_file = True
 
-            rc, stdout_s, stderr_s, cancelled = _run_subprocess(
-                cmd,
-                prompt=prompt,
-                cwd=tmp_dir,
-                timeout=timeout,
-                stream_control=stream_control,
-            )
-            if cancelled:
-                return {
-                    "text": "",
-                    "thinking": "",
-                    "reported_model": self.model,
-                    "truncated": False,
-                    "stop_reason": "cancelled",
-                }
-
+            sem = _PROVIDER_SEMAPHORES.get(self.provider)
+            max_attempts = 4 if self.provider == "minimax_code" else 1
+            rc, stdout_s, stderr_s, cancelled = 0, "", "", False
             raw_output = ""
-            if use_last_file and os.path.isfile(last_msg_path):
-                raw_output = Path(last_msg_path).read_text(encoding="utf-8", errors="replace").strip()
-            if not raw_output:
-                raw_output = stdout_s
+            for attempt in range(max_attempts):
+                if os.path.isfile(last_msg_path):
+                    try:
+                        os.remove(last_msg_path)
+                    except OSError:
+                        pass
+                with (sem if sem is not None else nullcontext()):
+                    if self.provider == "minimax_code":
+                        _stagger_minimax_launch()
+                    rc, stdout_s, stderr_s, cancelled = _run_subprocess(
+                        cmd,
+                        prompt=prompt,
+                        cwd=tmp_dir,
+                        timeout=timeout,
+                        stream_control=stream_control,
+                    )
+                if cancelled:
+                    return {
+                        "text": "",
+                        "thinking": "",
+                        "reported_model": self.model,
+                        "truncated": False,
+                        "stop_reason": "cancelled",
+                    }
+                raw_output = ""
+                if use_last_file and os.path.isfile(last_msg_path):
+                    raw_output = Path(last_msg_path).read_text(encoding="utf-8", errors="replace").strip()
+                if not raw_output:
+                    raw_output = stdout_s
+                if rc != 0 and not raw_output and attempt + 1 < max_attempts and _is_transient_cli_lock(stdout_s, stderr_s):
+                    time.sleep(1.2 * (attempt + 1) + random.uniform(0.2, 0.8))
+                    continue
+                break
 
             if rc != 0 and not raw_output:
                 tail = (stderr_s or stdout_s)[-300:].strip()
