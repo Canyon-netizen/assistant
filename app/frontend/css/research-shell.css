@@ -29,7 +29,7 @@
 .shell-button { display:inline-flex; align-items:center; justify-content:center; min-height:32px; padding:6px 12px; border:1px solid var(--border); border-radius:7px; background:var(--bg-elevated); font-size:12px; line-height:1.4; color:var(--fg-dim); white-space:nowrap; }
 .shell-button:hover { color:var(--accent); border-color:var(--border-strong); background:var(--bg-input); }
 .shell-head-actions .shell-button:first-child { color:var(--on-accent); background:var(--accent); border-color:var(--accent); }
-.shell-head-actions .shell-button:first-child:hover { background:var(--accent-hover); }
+.shell-head-actions .shell-button:first-child:hover { background:var(--accent-hover); border-color:var(--accent-hover); color:var(--on-accent); }
 .shell-button--quiet { background:transparent; }
 button:focus-visible, summary:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
 .shell-capabilities { margin-bottom:22px; }
@@ -96,7 +96,8 @@ button:focus-visible, summary:focus-visible { outline:2px solid var(--accent); o
 #research-project-workbench input,#research-project-workbench textarea,#research-project-workbench select { border:1px solid var(--border); border-radius:7px; background:var(--bg-input); color:var(--fg); padding:9px 12px; font:13px var(--font-ui); }
 #research-project-workbench textarea { resize:vertical; line-height:1.7; }
 #research-project-workbench input:focus,#research-project-workbench textarea:focus { outline:1px solid var(--accent); }
-#rp-save { background:var(--accent)!important; color:var(--on-accent); }
+#research-project-workbench .pro-actions #rp-save { background:var(--accent); border-color:var(--accent); color:var(--on-accent); font-weight:600; }
+#research-project-workbench .pro-actions #rp-save:hover:not(:disabled) { background:var(--accent-hover); border-color:var(--accent-hover); color:var(--on-accent); }
 #statusbar { font-family:var(--font-ui); padding:0 18px; gap:14px; }
 #status-provider,#status-model,#status-uptime,#status-theme { display:none; }
 /* 状态详情仍可通过侧栏监控访问，健康探测状态保留。 */
