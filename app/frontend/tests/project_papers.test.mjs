@@ -519,3 +519,92 @@ test('检索响应属于另一课题时不显示或提供入架按钮',async()=>
   assert.equal(h.host().textContent.includes('错课题检索'),false);
   assert.equal(h.all('[data-pp-action]').some(x=>x.dataset.ppAction==='add'),false);
 });
+
+const discoverySource=readFileSync(new URL('../js/research-discovery.js',import.meta.url),'utf8');
+
+function discoveryHarness(respond) {
+  const doc=new Element('document'),host=new Element();
+  host.id='research-discovery-workbench';
+  doc.appendChild(host);
+  doc.getElementById=id=>[doc,...walk(doc)].find(node=>node.id===id)||null;
+  doc.createElement=tag=>new Element(tag);
+  const calls=[],copies=[],refreshes=[],opened=[];
+  const window={
+    ProjectWorkbench:{refreshList:async()=>refreshes.push(true),open:async id=>opened.push(id)},
+  };
+  vm.runInContext(discoverySource, vm.createContext({
+    document:doc, window, URL, navigator:{clipboard:{writeText:async text=>copies.push(text)}},
+    fetch:async(url,options)=>{
+      calls.push([url, JSON.parse(options.body)]);
+      return respond(url);
+    },
+  }));
+  const byId=id=>doc.getElementById('discovery-'+id);
+  const actions=()=>walk(host).filter(node=>node.dataset.discoveryAction);
+  return {host,window,calls,copies,refreshes,opened,byId,actions};
+}
+
+test('课题工作台拓文显示外部及本机证据，所选方向和论文一键建课题', async () => {
+  assert.match(index, /id="research-discovery-workbench"/);
+  assert.match(index, /<script src="\/static\/js\/research-discovery.js" defer><\/script>/);
+  const unsafe='<img src=x onerror=alert(1)>';
+  const item={title:unsafe, evidence_id:'P1', url:'javascript:alert(1)', relation:'cited_by',
+    relevance_score:86,relevance_reasons:['直接引用种子论文'],in_library:true};
+  const direction={title:'高效图检索',description:'等预算控制',why_now:'有可复跑基线',entry_hypothesis:'收益来自路由',
+    key_baselines:[item],lanes:[{query_en:'sparse graph retrieval',requirement:'有消融'}]};
+  const h=discoveryHarness(url=>response(url.endsWith('/seed-expand') ? {
+    expansion_id:PID,title:'种子论文',landscape_summary:'图检索脉络',landscape_evidence:[item],
+    related_papers:[item,{...item,evidence_id:'P2',title:'外部候选',url:'https://arxiv.org/abs/2501.00001'}],
+    research_gaps:[{gap:'机制增益未核对',rationale:'做对照',evidence:[item]}],
+    candidate_directions:[direction,{...direction,title:'第二个切口'}],markdown:'# 拓文',
+  } : {project:{title:'已保存课题',id:PID},direction_status:'active',added_papers:['p1'],skipped_papers:[]}));
+  h.byId('seed-kind').value='paper_id';
+  h.byId('seed-input').value=PAPER;
+  await h.byId('seed-form').emit('submit');
+  assert.deepEqual(h.calls[0],['/api/discovery/seed-expand',{paper_id:PAPER,auto_ingest:false,fetch_fulltext:false,use_llm:true}]);
+  assert.match(h.host.textContent,/86\/100.*本机库/);
+  assert.ok(h.host.textContent.includes(unsafe));
+  assert.equal(walk(h.host).filter(node=>node.tag==='img'||node.href?.startsWith('javascript:')).length,0);
+  const picks=walk(h.byId('seed-result')).filter(node=>node['aria-label']?.includes('加入课题'));
+  picks[1].checked=false;
+  h.byId('seed-activate').checked=true;
+  await h.actions().filter(node=>node.dataset.discoveryAction==='build')[1].emit('click');
+  assert.deepEqual(h.calls[1],[`/api/discovery/seed-expansions/${PID}/build-project`,{
+    direction_index:1,paper_ids:['P1'],auto_ingest_missing:false,activate_direction:true,
+  }]);
+  assert.match(h.host.textContent,/已保存课题.*方向已激活/);
+  assert.equal(h.refreshes.length,1);
+  await walk(h.host).find(node=>node.textContent==='打开课题').emit('click');
+  assert.deepEqual(h.opened,[PID]);
+});
+
+test('Idea 红队入口显示证据、Kill-Test、调整方案及 Markdown，绿灯才能建课题', async () => {
+  let verdict='pivot';
+  const h=discoveryHarness(url=>response(url.endsWith('/idea-validate') ? {
+    validation_id:PID,verdict,verdict_summary:'先核对路由',queries:['sparse graph routing'],
+    closest_prior_art:[{title:'Graph routing',source_url:'https://example.org/route',overlap_level:'high',
+      overlap_basis:'标题/摘要',what_already_done:'稀疏路由',delta_from_idea:'固定预算'}],
+    hidden_assumptions:[{assumption:'步骤可复跑',red_team_challenge:'能访问数据吗',evidence_clue:'查许可证'}],
+    feasibility_audit:Object.fromEntries(['novelty','technical_soundness','data_and_baselines','compute_and_engineering']
+      .map(key=>[key,{score:1,score_type:'证据就绪度',reason:'写明审计依据'}])),
+    kill_test:{duration_estimate:'一天',minimal_steps:['只切换机制'],kill_criterion:'算力超限'},
+    pivot_variants:verdict==='pivot'?[{title:'换为等预算对照',description:'保留数据',benefit:'易复跑'}]:[],
+    markdown:'# 红队报告',
+  } : {project:{title:'新课题',id:PID},direction_status:'draft',added_papers:['p1'],skipped_papers:[]}));
+  h.byId('idea-input').value='验证图检索';
+  h.byId('idea-compute').value='单卡 4090';
+  h.byId('idea-online').checked=false;
+  await h.byId('idea-form').emit('submit');
+  assert.deepEqual(h.calls[0],['/api/discovery/idea-validate',{
+    idea:'验证图检索',compute_budget:'单卡 4090',target_venue:'',constraints:'',online_search:false,use_llm:true,
+  }]);
+  assert.match(h.host.textContent,/黄灯.*Graph routing.*能访问数据吗.*Kill-Test.*算力超限.*换为等预算对照/);
+  assert.equal(h.actions().find(node=>node.dataset.discoveryAction==='build'),undefined);
+  await h.actions().find(node=>node.dataset.discoveryAction==='copy').emit('click');
+  assert.deepEqual(h.copies,['# 红队报告']);
+  verdict='go';
+  await h.byId('idea-form').emit('submit');
+  await h.actions().find(node=>node.dataset.discoveryAction==='build').emit('click');
+  assert.deepEqual(h.calls.at(-1),[`/api/discovery/idea-validations/${PID}/build-project`,{auto_ingest_missing:true}]);
+  assert.match(h.host.textContent,/新课题.*方向已保存为草稿/);
+});

@@ -214,6 +214,9 @@ def _register_module_routes(app) -> List[str]:
     from app.backend import latex_audit_api as latex_audit_mod
     _try("latex_audit", latex_audit_mod.register_latex_audit_routes, app)
 
+    from app.backend import research_discovery_api as discovery_mod
+    _try("research_discovery", discovery_mod.register_research_discovery_routes, app)
+
     from app.backend import meeting_pptx_api as meeting_pptx_mod
     _try("meeting_pptx", meeting_pptx_mod.register_meeting_pptx_routes, app)
 

@@ -10,13 +10,8 @@ from app.backend.generation_attempts import public_failure
 from app.backend.llm_runtime import LLMTarget, record_client_result
 from app.backend.research_plans import decode, digest, encode
 from app.backend.research_projects import ProjectConflict, ProjectStorageError, identifier
-from core.directions import validate_body
+from core.directions import ARXIV_CATEGORY_WHITELIST, validate_body
 
-ARXIV_CATEGORY_WHITELIST = (
-    'cs.AI', 'cs.CL', 'cs.CV', 'cs.LG', 'cs.MA', 'cs.RO', 'cs.IR', 'cs.NE',
-    'cs.CR', 'cs.DC', 'cs.HC', 'cs.GT', 'cs.SE', 'stat.ML', 'eess.AS', 'eess.IV',
-    'math.OC', 'q-bio.NC',
-)
 DRAFT_SYSTEM = (
     '你为一个科研课题起草“关注方向”，供每日论文检索使用，草稿须由用户确认才生效。只输出 JSON。'
     '输出结构为 {"directions":[{"tag":"…","description":"…","categories":[],'

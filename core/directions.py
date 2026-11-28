@@ -12,6 +12,12 @@ from core.paths import data_path
 
 logger = logging.getLogger(__name__)
 
+ARXIV_CATEGORY_WHITELIST = (
+    'cs.AI', 'cs.CL', 'cs.CV', 'cs.LG', 'cs.MA', 'cs.RO', 'cs.IR', 'cs.NE',
+    'cs.CR', 'cs.DC', 'cs.HC', 'cs.GT', 'cs.SE', 'stat.ML', 'eess.AS', 'eess.IV',
+    'math.OC', 'q-bio.NC',
+)
+
 
 def _text(value, label, minimum, maximum):
     if not isinstance(value, str) or not minimum <= len(value.strip()) <= maximum:

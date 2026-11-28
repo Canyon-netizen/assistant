@@ -5,6 +5,7 @@ import hashlib
 import json
 import sqlite3
 import time
+from contextlib import nullcontext
 
 from app.backend.research_projects import ProjectStore, ProjectConflict, ProjectStorageError, identifier
 from app.backend import direction_drafting
@@ -79,7 +80,7 @@ class DirectionStore:
             direction_drafting.recover(self, conn, pid)
             return dict(self._read(conn, pid, version), revision=project['revision'])
 
-    def create_draft(self, pid, body, *, source, request_id, note=None):
+    def create_draft(self, pid, body, *, source, request_id, note=None, connection=None):
         identifier(pid); identifier(request_id)
         if source not in ('user', 'ai', 'migrated'):
             raise ValueError('方向 source 须为 user、ai 或 migrated')
@@ -89,8 +90,10 @@ class DirectionStore:
             body = dict(body, note=note)
         body = validate_body(body)
         digest = hashlib.sha256(_encode(dict(body=body, source=source)).encode()).hexdigest()
-        with self.projects.connection() as conn:
-            self._prepare(conn); conn.execute('BEGIN IMMEDIATE')
+        with self.projects.connection() if connection is None else nullcontext(connection) as conn:
+            if connection is None:
+                self._prepare(conn)
+                conn.execute('BEGIN IMMEDIATE')
             project = self.projects.read(conn, pid)
             for row in conn.execute('SELECT * FROM project_directions WHERE project_id=?', (pid,)):
                 previous = _row(row)
@@ -121,10 +124,12 @@ class DirectionStore:
             conn.execute('UPDATE project_directions SET body=? WHERE project_id=? AND version=?', (_encode(body), pid, version))
             return dict(self._read(conn, pid, version), revision=project['revision'])
 
-    def confirm(self, pid, version, revision):
+    def confirm(self, pid, version, revision, *, connection=None):
         identifier(pid); _version(version)
-        with self.projects.connection() as conn:
-            self._prepare(conn); conn.execute('BEGIN IMMEDIATE')
+        with self.projects.connection() if connection is None else nullcontext(connection) as conn:
+            if connection is None:
+                self._prepare(conn)
+                conn.execute('BEGIN IMMEDIATE')
             project = self.projects.read(conn, pid)
             self.projects.check_version(project, revision)
             current = self._read(conn, pid, version)

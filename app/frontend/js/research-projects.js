@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const API = '/api/research-projects';
-  const STAGES = {literature:'文献调研',idea:'形成想法',idea_review:'想法评审',experiment:'实验与复现',writing:'论文写作',paper_review:'论文审稿'};
+  const STAGES = {literature:'文献调研',idea:'形成想法',idea_review:'想法评审',experiment:'实验与复现',writing:'论文写作',paper_review:'论文审稿',framing:'课题构思'};
   const RUNS = {pending:'等待执行',running:'执行中',ok:'执行完成',partial:'部分完成',failed:'执行失败',interrupted:'运行中断'};
   const TASKS = {pending:'待办',in_progress:'进行中',completed:'用户标记完成'};
   const SECTIONS = {overview:'研究目标',plans:'行动计划',papers:'文献架',tasks:'科研任务',artifacts:'研究成果'};
@@ -220,7 +220,7 @@
     activeSection='overview';selected=id||'';detail=null;message='';
     return window.Chat.setActivity('projects');
   }
-  window.ProjectWorkbench={refresh,open};
+  window.ProjectWorkbench={refresh,open,refreshList:()=>{if(live()){remember();return read();}}};
   window.addEventListener?.('project-directions-confirmed',event=>{
     const change=event.detail;if(!change||selected!==change.project_id||!detail)return;
     detail.revision=change.revision;

@@ -10,7 +10,7 @@ from tests.paper_add_fakes import atom, paper
 def test_fetch_by_id_success():
     getter = Mock(return_value=atom([paper()]))
     result = arxiv_lookup.fetch_by_id("2610.26994v2", http_get=getter)
-    getter.assert_called_once_with("http://export.arxiv.org/api/query?id_list=2610.26994v2")
+    getter.assert_called_once_with("https://export.arxiv.org/api/query?id_list=2610.26994v2")
     assert result["arxiv_id"] == "2610.26994v2"
     assert result["title"] == "A Research Paper"
     assert result["abstract"] and result["authors"] and result["published"]

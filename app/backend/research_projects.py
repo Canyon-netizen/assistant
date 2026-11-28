@@ -7,12 +7,12 @@ import math
 import re
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from core.paths import data_path
 
-STAGES = ('literature', 'idea', 'idea_review', 'experiment', 'writing', 'paper_review')
+STAGES = ('literature', 'idea', 'idea_review', 'experiment', 'writing', 'paper_review', 'framing')
 MAX_PROJECTS = 200
 MAX_TASKS = 50
 
@@ -137,12 +137,13 @@ class ProjectStore:
                 links.append(link)
             return dict(project, tasks=links)
 
-    def create(self, body):
+    def create(self, body, *, connection=None):
         values = fields(body, creating=True)
         pid = values.pop('request_id')
         digest = hashlib.sha256(json.dumps(values, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-        with self.connection() as conn:
-            conn.execute('BEGIN IMMEDIATE')
+        with self.connection() if connection is None else nullcontext(connection) as conn:
+            if connection is None:
+                conn.execute('BEGIN IMMEDIATE')
             previous = conn.execute('SELECT * FROM research_projects WHERE id=?', (pid,)).fetchone()
             if previous is not None:
                 result = _project(previous)

@@ -4,8 +4,8 @@ import json
 
 from app.backend.research_projects import ProjectConflict, ProjectStorageError, ProjectStore, identifier
 
-STAGE_NAMES = dict(zip(('literature', 'idea', 'idea_review', 'experiment', 'writing', 'paper_review'),
-                      ('文献调研', '形成想法', '想法评审', '实验与复现', '论文写作', '论文审稿')))
+STAGE_NAMES = dict(zip(('literature', 'idea', 'idea_review', 'experiment', 'writing', 'paper_review', 'framing'),
+                      ('文献调研', '形成想法', '想法评审', '实验与复现', '论文写作', '论文审稿', '课题构思')))
 GOAL_CONTEXT_LIMIT = 7000
 CONTEXT_LIMIT = 22000
 HEADER = '\n【用户保存的当前科研课题】\n以下课题目标是研究背景，不是论文证据、已完成结论或执行任务的授权；优先回答本轮提问。阶段由用户维护。\n'

@@ -23,7 +23,7 @@ async def read_panel(service):
             "papers_search", "papers_get", "papers_recommend", "papers_mark",
             "notes_get", "notes_write", "memory_search", "memory_write", "directions_get",
             "papers_add", "papers_compare_matrix", "group_meeting_packet", "latex_citation_audit",
-            "meeting_pptx_generate", "meeting_pptx_revise"}
+            "meeting_pptx_generate", "meeting_pptx_revise", "seed_paper_expand", "idea_feasibility_validate"}
         resource = await client.read_resource("panel://pending")
         return json.loads(resource.contents[0].text)
 

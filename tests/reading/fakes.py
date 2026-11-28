@@ -64,3 +64,25 @@ class FakeHTTP:
         if isinstance(response, Exception):
             raise response
         return response
+
+
+def discovery_work(key, title, *, abstract="Adaptive retrieval uses fixed evaluation data.", year=2025, **fields):
+    index = {}
+    for offset, word in enumerate(abstract.split()):
+        index.setdefault(word, []).append(offset)
+    return dict(id=f"https://openalex.org/{key}", title=title, publication_year=year,
+                abstract_inverted_index=index, **fields)
+
+
+def discovery_arxiv(arxiv_id, title, abstract="Adaptive retrieval uses fixed evaluation data."):
+    from tests.paper_add_fakes import paper
+
+    return dict(paper(arxiv_id, title), abstract=abstract)
+
+
+def insert_discovery_paper(conn, key, title, abstract, **meta):
+    import json
+
+    conn.execute("INSERT INTO papers(id,title,abstract,year,url,meta_json) VALUES (?,?,?,?,?,?)",
+                 (key, title, abstract, 2025, f"https://example.org/papers/{key}", json.dumps(meta)))
+    conn.commit()

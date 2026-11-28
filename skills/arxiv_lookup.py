@@ -14,7 +14,7 @@ def fetch_by_id(arxiv_id, *, http_get=None) -> dict | None:
     if parsed is None:
         raise ValueError("请提供一个有效的 arXiv 编号")
     getter = arxiv_search._fetch_with_retry if http_get is None else http_get
-    url = "http://export.arxiv.org/api/query?" + urlencode({"id_list": parsed["normalized"]})
+    url = arxiv_search.ARXIV_API + "?" + urlencode({"id_list": parsed["normalized"]})
     try:
         raw = getter(url)
     except Exception as exc:

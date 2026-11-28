@@ -172,3 +172,13 @@
 .p0-pptx :is(input, textarea) { width:100%; min-width:0; box-sizing:border-box; }
 .p0-pptx textarea { min-height:4em; resize:vertical; }
 .p0-pptx a + button { margin-inline-start:10px; }
+
+.pm-discovery > summary { cursor:pointer; font-weight:600; }
+.pm-discovery-form { display:grid; gap:8px; margin:14px 0; }
+.pm-discovery-form :is(input[type="text"], select, textarea) {
+  width:100%; min-width:0; padding:8px; border:1px solid var(--border); border-radius:6px;
+  background:var(--bg-input); color:var(--fg); font:inherit; box-sizing:border-box;
+}
+.pm-discovery-form textarea { resize:vertical; }
+.pm-discovery-form button { justify-self:start; }
+.pm-discovery .pc-card { margin:10px 0; }

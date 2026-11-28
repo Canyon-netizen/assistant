@@ -146,7 +146,7 @@ def _download_fulltext(conn, paper, paper_id, path, embed):
         return "unavailable"
 
 
-def add_arxiv_paper(arxiv_id, *, db_path=None) -> dict:
+def add_arxiv_paper(arxiv_id, *, db_path=None, fetch_fulltext=True, http_get=None) -> dict:
     """路由与 MCP 共用一次性写连接；显式路径用于 MCP 的 --papers-db。"""
     parsed = parse_arxiv_id(arxiv_id)
     if parsed is None:
@@ -156,7 +156,8 @@ def add_arxiv_paper(arxiv_id, *, db_path=None) -> dict:
         duplicate = find_existing(conn, arxiv_id=parsed["normalized"])
         if duplicate:
             return dict(status="ok", result="duplicate", **duplicate)
-        paper = fetch_by_id(parsed["normalized"])
+        paper = (fetch_by_id(parsed["normalized"]) if http_get is None
+                 else fetch_by_id(parsed["normalized"], http_get=http_get))
         if paper is None:
             raise LookupError("arXiv 上没有这个编号")
         embed, _, _ = arxiv_pull_api._embed_decision(None)
@@ -170,7 +171,7 @@ def add_arxiv_paper(arxiv_id, *, db_path=None) -> dict:
         if not report.get("ids"):
             raise sqlite3.DatabaseError("入库没有返回论文主键")
         paper_id = report["ids"][0]
-        fulltext = _download_fulltext(conn, paper, paper_id, path, embed)
+        fulltext = _download_fulltext(conn, paper, paper_id, path, embed) if fetch_fulltext else "skipped"
         try:
             tags = arxiv_pull_api._auto_tag_after_ingest(conn, [paper_id]).get("state")
             if tags not in ("ok", "error", "unavailable"):

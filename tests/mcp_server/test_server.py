@@ -16,7 +16,7 @@ from mcp_server.server import Service, TokenGate, build_app, build_server, serve
 
 
 READ_ONLY = {"papers_search", "papers_get", "papers_recommend", "notes_get", "memory_search", "directions_get"}
-OPEN_WORLD = {"papers_add", "papers_compare_matrix", "group_meeting_packet", "latex_citation_audit"}
+OPEN_WORLD = {"papers_add", "papers_compare_matrix", "group_meeting_packet", "latex_citation_audit", "seed_paper_expand", "idea_feasibility_validate"}
 WRITES = {"papers_mark", "notes_write", "memory_write", "meeting_pptx_generate", "meeting_pptx_revise"} | OPEN_WORLD
 
 
@@ -33,7 +33,7 @@ async def _list_tools(service):
 
 def test_tools_annotations_and_schema(service):
     result = anyio.run(_list_tools, service)
-    assert len(result.tools) == 15
+    assert len(result.tools) == 17
     assert {tool.name for tool in result.tools} == READ_ONLY | WRITES
     for tool in result.tools:
         assert tool.annotations.read_only_hint is (tool.name in READ_ONLY)
@@ -410,3 +410,31 @@ def test_serve_rejects_missing_papers_database(tmp_path, monkeypatch, capsys):
     assert exc.value.code == 2
     assert f"论文库不存在：{papers_db.resolve()}；请用 --papers-db 指向 A 的 papers.db" in capsys.readouterr().err
     assert not papers_db.exists() and not state_db.exists()
+
+
+def test_discovery_tools_write_snapshots_and_keep_ledger(service, library, monkeypatch):
+    from reading import idea_validator, literature_expand, seed_to_project
+
+    monkeypatch.setattr(literature_expand, "_http_get", lambda _: {"results": []})
+    monkeypatch.setattr(literature_expand.arxiv_search, "run", lambda *args, **kwargs: [])
+
+    async def call():
+        async with Client(build_server(service)) as client:
+            seed = await client.call_tool("seed_paper_expand", {
+                "paper_id": library["ids"][0], "use_llm": False,
+            })
+            idea = await client.call_tool("idea_feasibility_validate", {
+                "idea": "Efficient transformer reasoning", "use_llm": False, "online_search": False,
+            })
+            return seed, idea
+
+    seed, idea = anyio.run(call)
+    assert not seed.is_error and not idea.is_error, (seed.content, idea.content)
+    expansion, validation = seed.structured_content, idea.structured_content
+    assert expansion["untrusted_text"] and validation["untrusted_text"]
+    with closing(state.open_state(service.state_db)) as conn:
+        assert seed_to_project.HISTORY.get(conn, expansion["expansion_id"])["mode"] == "deterministic"
+        assert idea_validator.HISTORY.get(conn, validation["validation_id"])["verdict"] == "pivot"
+    assert [event[:2] for event in _events(service)] == [
+        ("seed_paper_expand", "ok"), ("idea_feasibility_validate", "ok"),
+    ]

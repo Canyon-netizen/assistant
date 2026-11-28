@@ -179,6 +179,23 @@ class Service:
         return self._call("latex_citation_audit", tex_content=tex_content, bib_content=bib_content,
                           title=title, use_llm=use_llm, export_format=export_format)
 
+    def seed_paper_expand(
+        self, paper_id: str | None = None, arxiv_id: str | None = None, title: str | None = None,
+        max_related: int = 12, auto_ingest: bool = False, fetch_fulltext: bool = False, use_llm: bool = True,
+    ) -> dict[str, Any]:
+        """以一篇论文拓文并保存方向快照。给出三个种子标识之一；可选择入库。"""
+        return self._call("seed_paper_expand", paper_id=paper_id, arxiv_id=arxiv_id, title=title,
+                          max_related=max_related, auto_ingest=auto_ingest, fetch_fulltext=fetch_fulltext, use_llm=use_llm)
+
+    def idea_feasibility_validate(
+        self, idea: str, target_venue: str = "", compute_budget: str = "", constraints: str = "",
+        max_prior_art: int = 12, online_search: bool = True, use_llm: bool = True,
+    ) -> dict[str, Any]:
+        """保存 Idea 的先行研究、红队审计和最小证伪实验；可关闭联网。"""
+        return self._call("idea_feasibility_validate", idea=idea, target_venue=target_venue,
+                          compute_budget=compute_budget, constraints=constraints, max_prior_art=max_prior_art,
+                          online_search=online_search, use_llm=use_llm)
+
     def papers_mark(self, paper_id: str, state: str, on: bool = True,
                     rating: int | None = None, search_id: int | None = None,
                     reason: str | None = None, project_id: str | None = None) -> dict[str, Any]:
@@ -237,13 +254,16 @@ def build_server(service: Service) -> MCPServer:
     for name in ("papers_search", "papers_get", "papers_recommend", "notes_get", "memory_search", "directions_get"):
         server.tool(name=name, annotations=ToolAnnotations(
             read_only_hint=True, open_world_hint=False))(getattr(service, name))
+    open_world = {"papers_add", "papers_compare_matrix", "group_meeting_packet", "latex_citation_audit",
+                  "seed_paper_expand", "idea_feasibility_validate"}
     for name in (
         "papers_mark", "notes_write", "memory_write", "papers_add", "papers_compare_matrix",
         "group_meeting_packet", "latex_citation_audit", "meeting_pptx_generate", "meeting_pptx_revise",
+        "seed_paper_expand", "idea_feasibility_validate",
     ):
         server.tool(name=name, annotations=ToolAnnotations(
             read_only_hint=False, destructive_hint=False,
-            open_world_hint=name in ("papers_add", "papers_compare_matrix", "group_meeting_packet", "latex_citation_audit")))(getattr(service, name))
+            open_world_hint=name in open_world))(getattr(service, name))
     server.resource("paper://{paper_id}")(service.paper_resource)
     server.resource("panel://pending")(service.panel_resource)
     return server

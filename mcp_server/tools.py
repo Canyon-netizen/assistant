@@ -263,6 +263,18 @@ def latex_citation_audit(
     return dict(output, untrusted_text=True)
 
 
+def seed_paper_expand(conn, state_conn, **options) -> dict[str, Any]:
+    from reading.seed_to_project import analyze_seed_paper
+
+    return dict(analyze_seed_paper(conn, state_conn, **options), untrusted_text=True)
+
+
+def idea_feasibility_validate(conn, state_conn, **options) -> dict[str, Any]:
+    from reading.idea_validator import validate_idea
+
+    return dict(validate_idea(conn, state_conn, **options), untrusted_text=True)
+
+
 def _added_at(value) -> datetime | None:
     """兼容 SQLite 时间与 ISO 时间；无时区的库内时间按 UTC 比较。"""
     if not value:

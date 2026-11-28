@@ -7,7 +7,7 @@ import re
 import sqlite3
 from typing import Optional
 import time
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 
 from app.backend.paper_tasks import fingerprint
 from app.backend.paper_feedback import normalize_paper_id
@@ -23,21 +23,24 @@ READING = ('unread', 'reading', 'read')
 ACTIONS = ('add', 'edit', 'remove', 'restore')
 
 
+def record_feedback(conn, key, pid, state):
+    version = feedback_schema_version(conn)
+    if version == 1 and state == 'project':
+        return 'skipped_old_schema'
+    key = normalize_paper_id(key)
+    current = user_state_of(conn, [key])[key]
+    if state != 'project' or pid not in current.get('projects', []):
+        extra = {'project_id': pid, 'source': 'app'} if version == 2 else {}
+        add_feedback(conn, key, state, actor='app', **extra)
+    return 'ok'
+
+
 def _feedback(key, pid, state):
     """先写可重放的反馈，再写文献架；两库不承诺跨文件原子性。"""
     try:
-        with closing(connect_state(data_path('assistant_state.db'))) as conn:
+        with closing(connect_state(data_path('assistant_state.db'))) as conn, conn:
             conn.execute('BEGIN IMMEDIATE')
-            version = feedback_schema_version(conn)
-            if version == 1 and state == 'project':
-                return 'skipped_old_schema'
-            key = normalize_paper_id(key)
-            current = user_state_of(conn, [key])[key]
-            if state != 'project' or pid not in current.get('projects', []):
-                extra = {'project_id': pid, 'source': 'app'} if version == 2 else {}
-                add_feedback(conn, key, state, actor='app', **extra)
-            conn.commit()
-        return 'ok'
+            return record_feedback(conn, key, pid, state)
     except (sqlite3.Error, OSError, ValueError, RuntimeError) as exc:
         raise ProjectStorageError('论文反馈写入失败：' + str(exc)) from exc
 
@@ -227,12 +230,15 @@ class PaperShelfStore:
                 'items': chosen, 'total_saved': len(rows),
                 'library_state': 'unavailable' if identities is None else 'ok', 'library_reason': reason}
 
-    def change(self, pid, body):
+    def change(self, pid, body, *, connection=None, identity_lookup=None, feedback_writer=None):
         identifier(pid); values = _body(body)
         digest = fingerprint({'project_id': pid, **values})
         rid, key, action = values['request_id'], values['paper_id'], values['action']
-        with self.connection() as conn:
-            conn.execute('BEGIN IMMEDIATE')
+        identity_lookup = _identities if identity_lookup is None else identity_lookup
+        feedback_writer = _feedback if feedback_writer is None else feedback_writer
+        with self.connection() if connection is None else nullcontext(connection) as conn:
+            if connection is None:
+                conn.execute('BEGIN IMMEDIATE')
             previous = self._receipt(conn, rid, pid, digest)
             if previous is not None:
                 return previous
@@ -253,12 +259,12 @@ class PaperShelfStore:
                 else:
                     if conn.execute('SELECT count(*) FROM project_papers WHERE project_id=?', (pid,)).fetchone()[0] >= MAX_PAPERS:
                         raise ValueError(f'每课题最多保存 {MAX_PAPERS} 篇文献（含移出）')
-                    title = _identities([key]).get(key)
+                    title = identity_lookup([key]).get(key)
                     if title is None:
                         raise KeyError('论文不在当前本机库中；没有创建替代论文')
                     if not title.strip() or len(title) > 1000:
                         raise ProjectStorageError('原论文标题为空或超过入架容量')
-                    feedback = _feedback(key, pid, 'project')
+                    feedback = feedback_writer(key, pid, 'project')
                     conn.execute('INSERT INTO project_papers VALUES (?,?,?,?,?,?,?,?)',
                                  (pid, key, title, '', 'unread', 'active', now, now))
                     changed = True
@@ -270,7 +276,7 @@ class PaperShelfStore:
                         raise ProjectConflict('请先恢复文献，再编辑备注')
                     changed = row['note'] != values['note'] or row['reading_status'] != values['reading_status']
                     if values['reading_status'] == 'read' and row['reading_status'] != 'read':
-                        _feedback(key, pid, 'read')
+                        feedback_writer(key, pid, 'read')
                     if changed:
                         conn.execute('UPDATE project_papers SET note=?,reading_status=?,updated_at=? WHERE project_id=? AND paper_id=?',
                                      (values['note'], values['reading_status'], now, pid, key))
