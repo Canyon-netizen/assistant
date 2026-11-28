@@ -241,6 +241,23 @@
   text-decoration: underline;
 }
 .link-btn:hover { color: var(--fg, #e8eaed); }
+.link-btn[data-llm-action="test-current"] {
+  padding: 3px 10px;
+  border: 1px solid var(--accent, #4a9eff);
+  border-radius: 5px;
+  background: var(--accent-soft, rgba(74, 158, 255, 0.12));
+  font-weight: 500;
+  text-decoration: none;
+}
+.link-btn[data-llm-action="test-current"]:hover:not(:disabled) {
+  background: var(--accent, #4a9eff);
+  color: var(--on-accent, #ffffff);
+}
+#settings-test-result {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
 
 /* 连接状态行：每个 provider 一条，文案全部来自 /api/llm/status */
 .llm-status {

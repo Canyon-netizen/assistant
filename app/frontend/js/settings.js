@@ -853,7 +853,8 @@ function llmMissingFields(provider) {
 /** 写一条状态行（文案全部来自后端，前端不加工结论） */
 function setLLMStatus(el, state, text, suggestion, note) {
   if (!el) return;
-  el.className = 'llm-status ' + state;
+  const wasHidden = el.classList.contains('llm-hidden');
+  el.className = 'llm-status ' + state + (wasHidden ? ' llm-hidden' : '');
   el.dataset.state = state;
 
   const box = el.querySelector('.llm-status-text');
@@ -965,14 +966,22 @@ async function testCurrentLLMConfig() {
     const d = await resp.json();
     if (!resp.ok) throw new Error('模型测试请求失败');
     const cp = d.chat_path;
-    const directory = d.status === 'ok' ? `模型目录可达；${d.models || 0} 个模型` : `模型目录未确认：${d.message || '查询失败'}`;
+    const directory = isCli
+      ? (d.status === 'ok' ? (d.message || `${d.label || provider} 已安装`) : (d.message || '未检测到本地 CLI Agent'))
+      : (d.status === 'ok' ? `模型目录可达；${d.models || 0} 个模型` : `模型目录未确认：${d.message || '查询失败'}`);
     if (cp && cp.status === 'ok') {
-      showTestResult('ok', '✅ 当前模型返回短测试回复', `${directory}。科研回答的正确性尚未验证。`, cp.url);
+      showTestResult(
+        'ok',
+        isCli ? `✅ ${d.label || provider} 连通可用（已收到测试回复）` : '✅ 当前模型返回短测试回复',
+        `${directory}。${isCli ? '无需配置 API Key，点底部「保存」即可启用。' : '科研回答的正确性尚未验证。'}`,
+        cp.url,
+      );
     } else if (cp && cp.status === 'skip') {
       showTestResult('warn', `⚠ ${cp.message}；生成未测试`, directory, d.probed_url);
     } else {
       showTestResult('error', `❌ ${cp ? cp.message : d.message || '生成未测试'}`, directory, (cp && cp.url) || d.probed_url);
     }
+    refreshLLMStatus(true);
   } catch (e) {
     showTestResult('error', `❌ 探测请求本身失败：${e && e.message}`, '后端没响应，检查 app 是否在运行', '');
   } finally {
@@ -1016,9 +1025,12 @@ async function refreshLLMStatus(force) {
   _llmStatusReadError = '';
   renderLLMStatus();
   try {
-    const resp = await fetch('/api/llm/status');
+    const resp = await fetch(force ? '/api/llm/status?refresh=1' : '/api/llm/status');
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     _llmStatusCache = await resp.json();
+    if (typeof window.applyLLMStatus === 'function') {
+      try { window.applyLLMStatus(_llmStatusCache); } catch (_) {}
+    }
   } catch (e) {
     _llmStatusCache = null;
     _llmStatusReadError = '状态读取失败，当前生成能力未知';

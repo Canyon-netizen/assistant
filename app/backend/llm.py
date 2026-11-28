@@ -650,7 +650,7 @@ def register_llm_routes(app, state_getter=None):
             return {}
 
     @app.get("/api/llm/status")
-    async def llm_status():
+    async def llm_status(refresh: bool = False):
         """检查 LLM 连接状态（读**已保存**的配置）。
 
         这个端点被前端 15 秒级轮询，而它会真的跨网请求服务商的 /models。
@@ -658,7 +658,7 @@ def register_llm_routes(app, state_getter=None):
         都缓存 —— 否则画一个状态栏就等于每分钟 8 次真实外部调用。
         响应里带 cached / age_seconds / checked_at，如实说明这份结论有多旧。
 
-        要实时结果请用 /api/llm/test（那条路径永远不读缓存）。
+        传 ``?refresh=1`` 可强制跳过缓存重探；要测生成请用 /api/llm/test。
         """
         settings = state_getter() or {}
         target = LLMTarget.from_settings(settings)
@@ -666,7 +666,7 @@ def register_llm_routes(app, state_getter=None):
             llm_base_url=settings.get("llm_base_url", ""),
             llm_api_key=settings.get("llm_api_key", ""),
             llm_model=target.model,
-            use_cache=True,
+            use_cache=not refresh,
             # 目录探测协议与聊天的配置来源一致。
             provider=target.provider,
         )
