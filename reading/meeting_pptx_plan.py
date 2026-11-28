@@ -411,8 +411,8 @@ def check_model_slides(proposed: dict, *, allowed_ids: set[str], evidence: dict 
             continue
         if paper_id is None and slide.get("layout") not in ("agenda", "clean_bullets", "two_column", "table_takeaway"):
             raise ValueError("模型生成的论文内容页须绑定有效论文 ID")
-        # 对论文展示的新实验数字做存在性复核。书目年份和论文编号也来自输入。
-        allowed = combined if paper_id is None else evidence.get(paper_id, ())
+        # 对论文展示的新实验数字做存在性复核（保留个位序数词如 1–9，仍严格拦截百分比、小数与 >=10 的数值）。
+        allowed = (combined if paper_id is None else set(evidence.get(paper_id, ()))) | {str(i) for i in range(10)}
         display = [list(map(_bullet_text, _bullet_values(slide))),
                    *(slide.get(key) for key in ("title", "caption", "table", "takeaway"))]
         for side in ("left", "right"):
@@ -421,8 +421,9 @@ def check_model_slides(proposed: dict, *, allowed_ids: set[str], evidence: dict 
                                 list(map(_bullet_text, _bullet_values(column)))))
         for text in _display_text(display):
             screen = _BLOCK.sub("", _MATH.sub("", text))
-            if any(number_key(token) not in allowed for token in extract_numbers(screen)):
-                raise ValueError("模型返回了组会证据中未出现的实验数字")
+            bad = [token for token in extract_numbers(screen) if number_key(token) not in allowed]
+            if bad:
+                raise ValueError(f"模型返回了组会证据中未出现的实验数字（{', '.join(bad[:5])}）")
     return slides
 
 
