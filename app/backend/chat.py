@@ -5395,6 +5395,9 @@ async def probe_provider_context_window(llm: Any) -> Optional[int]:
     """
     try:
         provider = (getattr(llm, "provider", "") or "ollama").lower()
+        from core.cli_agents import is_cli_agent_provider
+        if is_cli_agent_provider(provider):
+            return None
         model = (getattr(llm, "ollama_model", "") if provider == "ollama"
                  else getattr(llm, "llm_model", "")) or ""
         model = str(model).strip()

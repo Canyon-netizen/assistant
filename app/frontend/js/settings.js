@@ -98,6 +98,8 @@ async function loadSettingsToUI() {
     if (llmKeyEl) llmKeyEl.value = '';
     const llmModelEl = document.getElementById('settings-llm-model');
     if (llmModelEl) llmModelEl.value = s.llm_model || '';
+    const cliModelEl = document.getElementById('settings-cli-model');
+    if (cliModelEl) cliModelEl.value = LLM_CLI_PROVIDERS.indexOf(_llmProvider) >= 0 ? (s.llm_model || '') : '';
 
     // 上下文窗口（A-038 上下文条的分母）：预设下拉与自定义输入框同步
     setContextWindowValue(s.context_window);
@@ -261,7 +263,9 @@ async function saveSettings() {
   const ollamaModel = document.getElementById('settings-ollama-model')?.value || '';
   const llmUrl = document.getElementById('settings-llm-url')?.value || '';
   const llmKey = (document.getElementById('settings-llm-key')?.value || '').trim();
-  const llmModel = document.getElementById('settings-llm-model')?.value || '';
+  const llmModel = LLM_CLI_PROVIDERS.indexOf(_llmProvider) >= 0
+    ? (document.getElementById('settings-cli-model')?.value || '').trim()
+    : (document.getElementById('settings-llm-model')?.value || '');
 
   // 上下文窗口：留空/非法就别存 —— 存一个错的分母会让状态栏的百分比彻底失真
   const contextWindow = getContextWindowValue();
@@ -657,13 +661,31 @@ if (document.readyState === 'loading') {
 //
 // 连通性不自己猜，一律读后端 /api/llm/status 的真实探测结果。
 
-const LLM_PROVIDERS = ['ollama', 'llama_cpp', 'openai', 'anthropic'];
+const LLM_CLI_PROVIDERS = ['claude_code', 'minimax_code', 'codex_cli'];
+const LLM_PROVIDERS = ['claude_code', 'minimax_code', 'codex_cli', 'ollama', 'llama_cpp', 'openai', 'anthropic'];
 const LLM_CLOUD_PROVIDERS = ['llama_cpp', 'openai', 'anthropic'];
 const LLM_PROVIDER_LABEL = {
+  claude_code: 'Claude Code（本机 Agent）',
+  minimax_code: 'MiniMax Code（本机 Agent）',
+  codex_cli: 'Codex CLI（本机 Agent）',
   ollama: '本地 ollama',
   llama_cpp: '服务器 llama.cpp',
   openai: 'OpenAI 兼容 API',
   anthropic: 'Anthropic',
+};
+const LLM_CLI_PRESET = {
+  claude_code: {
+    title: 'Claude Code（本机 CLI Agent）',
+    note: '调用本机已登录的 claude -p，无需填写 Base URL 或 API Key，直接驱动对话、论文对比、组会 PPT 与课题验证。',
+  },
+  minimax_code: {
+    title: 'MiniMax Code（本机 CLI Agent）',
+    note: '调用本机已登录的 mcode exec，无需填写 Base URL 或 API Key，直接驱动对话、论文对比、组会 PPT 与课题验证。',
+  },
+  codex_cli: {
+    title: 'Codex CLI（本机 CLI Agent）',
+    note: '调用本机已登录的 codex exec，无需填写 Base URL 或 API Key，直接驱动对话、论文对比、组会 PPT 与课题验证。',
+  },
 };
 // 云端两组字段（Base URL / API Key / 模型）共用同一份配置，只换标题与示例
 const LLM_CLOUD_PRESET = {
@@ -726,6 +748,15 @@ function syncLLMProviderUI() {
     const scope = llmProviderScope(el);
     el.classList.toggle('llm-hidden', scope.length > 0 && scope.indexOf(provider) < 0);
   });
+
+  // CLI Agent 组的标题 / 说明随 provider 变
+  if (LLM_CLI_PROVIDERS.indexOf(provider) >= 0) {
+    const preset = LLM_CLI_PRESET[provider];
+    const titleEl = document.getElementById('settings-cli-title');
+    if (titleEl && preset) titleEl.textContent = preset.title;
+    const noteEl = document.getElementById('settings-cli-note');
+    if (noteEl && preset) noteEl.textContent = preset.note;
+  }
 
   // 云端组的标题 / 示例随 provider 变
   if (LLM_CLOUD_PROVIDERS.indexOf(provider) >= 0) {
@@ -795,6 +826,10 @@ function llmMissingFields(provider) {
   const val = (id) => (document.getElementById(id)?.value || '').trim();
   const missing = [];
 
+  if (LLM_CLI_PROVIDERS.indexOf(provider) >= 0) {
+    return missing;
+  }
+
   if (provider === 'ollama') {
     if (!val('settings-ollama-model')) {
       missing.push('请填写「模型」：本机 ollama 已下载的模型名，例如 qwen3:8b');
@@ -852,7 +887,11 @@ function llmActiveNote() {
 
 function renderLLMStatus() {
   const d = _llmStatusCache;
-  for (const [id, local] of [['settings-status-ollama', true], ['settings-status-cloud', false]]) {
+  for (const [id, kind] of [
+    ['settings-status-cli', 'cli'],
+    ['settings-status-ollama', 'ollama'],
+    ['settings-status-cloud', 'cloud'],
+  ]) {
     const node = document.getElementById(id);
     if (!node) continue;
     if (!d) {
@@ -860,13 +899,18 @@ function renderLLMStatus() {
       continue;
     }
     const v = window.LLMRuntimeView.view(d);
-    if (local !== (v.provider === 'ollama')) {
+    const activeKind = LLM_CLI_PROVIDERS.indexOf(v.provider) >= 0
+      ? 'cli'
+      : (v.provider === 'ollama' ? 'ollama' : 'cloud');
+    if (kind !== activeKind) {
       setLLMStatus(node, 'pending', '此通道未用于已保存配置，未探测');
       continue;
     }
-    const directory = d[local ? 'ollama' : 'openai'] || {};
-    const mark = v.state === 'ok' ? 'ok' : v.state === 'error' ? 'error' : 'warn';
-    setLLMStatus(node, mark, `已保存配置：${v.label}`, `模型目录：${directory.message || '尚未确认'}`, v.title);
+    const directory = kind === 'cli'
+      ? (d.cli || d.openai || {})
+      : (d[kind === 'ollama' ? 'ollama' : 'openai'] || {});
+    const mark = v.state === 'ok' ? 'ok' : v.state === 'error' ? 'error' : (directory.status === 'ok' && kind === 'cli' ? 'ok' : 'warn');
+    setLLMStatus(node, mark, `已保存配置：${v.label}`, `${kind === 'cli' ? '本机 Agent' : '模型目录'}：${directory.message || '尚未确认'}`, v.title);
   }
 }
 
@@ -875,19 +919,24 @@ async function testCurrentLLMConfig() {
   const box = document.getElementById('settings-test-result');
   const btn = document.querySelector('[data-llm-action="test-current"]');
   const provider = _llmProvider;
+  const isCli = LLM_CLI_PROVIDERS.indexOf(provider) >= 0;
   const isOllama = provider === 'ollama';
-  const baseUrl = (document.getElementById('settings-llm-url')?.value || '').trim()
-    || (isOllama ? 'http://localhost:11434' : '');
-  const modelEl = isOllama
-    ? document.getElementById('settings-ollama-model')
-    : document.getElementById('settings-llm-model');
+  const baseUrl = isCli
+    ? `cli://${provider}`
+    : ((document.getElementById('settings-llm-url')?.value || '').trim()
+      || (isOllama ? 'http://localhost:11434' : ''));
+  const modelEl = isCli
+    ? document.getElementById('settings-cli-model')
+    : (isOllama
+      ? document.getElementById('settings-ollama-model')
+      : document.getElementById('settings-llm-model'));
   const model = (modelEl?.value || '').trim();
 
   // Key 框留空 = 沿用已保存的（后端存着，浏览器拿不到明文）。
   // 所以这种情况**不能**拿空 Key 去测，否则一定 401，看起来像"配错了"。
   const typedKey = (document.getElementById('settings-llm-key')?.value || '').trim();
-  const keyToTest = typedKey || (isOllama || (provider==='llama_cpp'&&!_llmKeyConfigured) ? '' : '__SAVED__');
-  if (provider !== 'llama_cpp' && !isOllama && !typedKey && !_llmKeyConfigured) {
+  const keyToTest = typedKey || (isCli || isOllama || (provider==='llama_cpp'&&!_llmKeyConfigured) ? '' : '__SAVED__');
+  if (!isCli && provider !== 'llama_cpp' && !isOllama && !typedKey && !_llmKeyConfigured) {
     if (box) {
       box.hidden = false;
       box.className = 'llm-status warn';

@@ -125,6 +125,9 @@ def _register_module_routes(app) -> List[str]:
     _try("profile", profile_mod.register_profile_routes, app)
     # A-015：LLM 连接检测
     _try("llm", llm_mod.register_llm_routes, app, _settings_as_flat_dict)
+    # 本地 CLI Agent（Claude Code / MiniMax Code / Codex CLI）管理与派发
+    from app.backend import cli_agents_api as cli_agents_mod
+    _try("cli_agents", cli_agents_mod.register_cli_agent_routes, app)
     # A-019：启动日志
     _try("logging", logging_mod.register_startup_routes, app)
     # A-020：自动更新检查

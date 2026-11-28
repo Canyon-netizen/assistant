@@ -128,8 +128,10 @@ def _install_llm_client_hook() -> None:
             llm = getattr(cfg_mod.config, "llm", None)
             if llm is None:
                 return {}
+            from core.cli_agents import is_cli_agent_provider
+
             provider = (getattr(llm, "provider", "") or "").lower()
-            if provider == "anthropic":
+            if provider == "anthropic" or is_cli_agent_provider(provider):
                 return {}      # 见 docstring：协议不同，不能喂给 LLMClient
             base = str(getattr(llm, "llm_base_url", "") or "").strip()
             key = str(getattr(llm, "llm_api_key", "") or "").strip()

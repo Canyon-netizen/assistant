@@ -443,6 +443,9 @@
         <div class="setting-row" data-keywords="provider 提供方 切换 本地 云端 ollama openai 兼容 anthropic claude 大模型">
           <label>提供方</label>
           <div class="provider-picker" id="settings-provider-picker" role="radiogroup" aria-label="LLM 提供方">
+            <button type="button" class="provider-seg" data-provider="claude_code" role="radio" aria-checked="false">Claude Code</button>
+            <button type="button" class="provider-seg" data-provider="minimax_code" role="radio" aria-checked="false">MiniMax Code</button>
+            <button type="button" class="provider-seg" data-provider="codex_cli" role="radio" aria-checked="false">Codex CLI</button>
             <button type="button" class="provider-seg active" data-provider="ollama" role="radio" aria-checked="true">本地 ollama</button>
             <button type="button" class="provider-seg" data-provider="llama_cpp" role="radio" aria-checked="false">服务器 llama.cpp</button>
             <button type="button" class="provider-seg" data-provider="openai" role="radio" aria-checked="false">OpenAI 兼容 API</button>
@@ -454,6 +457,18 @@
             <button type="button" class="link-btn" data-llm-action="refresh-status">重新检测连接</button>
           </div>
           <div id="settings-test-result" class="llm-status" hidden></div>
+        </div>
+
+        <div class="setting-section-title llm-hidden" id="settings-cli-title" data-llm-provider="claude_code,minimax_code,codex_cli">本地 CLI Agent（免 API Key）</div>
+        <div class="field-hint llm-hidden" id="settings-cli-note" data-llm-provider="claude_code,minimax_code,codex_cli">直接调用本机已登录的 CLI Agent 执行对话、论文对比、组会 PPT 与课题验证，无需配置 Base URL 或 API Key。</div>
+        <div class="setting-row llm-hidden" data-llm-provider="claude_code,minimax_code,codex_cli" data-keywords="cli agent claude minimax codex 模型覆写 model">
+          <label>模型覆写（可选）</label>
+          <input type="text" id="settings-cli-model" placeholder="留空使用该 CLI 默认模型" autocomplete="off" spellcheck="false">
+          <div class="field-hint">通常留空即可，直接沿用本机 CLI 已登录的默认模型。</div>
+        </div>
+        <div class="llm-status llm-hidden" id="settings-status-cli" data-llm-provider="claude_code,minimax_code,codex_cli">
+          <span class="llm-dot" aria-hidden="true"></span>
+          <span class="llm-status-text">等待检测本地 CLI Agent…</span>
         </div>
 
         <div class="setting-section-title" data-llm-provider="ollama">本地 ollama</div>

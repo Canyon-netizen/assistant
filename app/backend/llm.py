@@ -414,7 +414,13 @@ class LLMStatus:
     async def test_connection(provider: str, base_url: str, api_key: str,
                               model: str = "") -> Dict[str, Any]:
         """手动查询当前填写的模型目录；不尝试聊天不会使用的替代路径。"""
+        from core.cli_agents import is_cli_agent_provider, probe_agent
+
         target = _target_for_status(base_url, api_key, model, provider or 'ollama')
+        if is_cli_agent_provider(target.provider):
+            result = await asyncio.to_thread(probe_agent, target.provider)
+            result.update(provider=target.provider, probed_url=result.get('binary', ''))
+            return result
         base = target.base_url
         if target.provider == 'ollama':
             root = base.removesuffix('/v1')
@@ -433,9 +439,39 @@ class LLMStatus:
     async def probe_chat_path(provider: str, base_url: str, api_key: str,
                               model: str) -> Dict[str, Any]:
         """仅用户点击测试时发一个短请求。HTTP 200 还须有协议内的有效正文。"""
+        from core.cli_agents import is_cli_agent_provider
+
         target = _target_for_status(base_url, api_key, model, provider or 'ollama')
         if target.reason:
             return {'status': 'skip', 'message': target.reason, 'url': ''}
+        if is_cli_agent_provider(target.provider):
+            from app.backend.llm_runtime import record_client_result
+
+            client, err = target.build_client()
+            if client is None:
+                return {'status': 'error', 'protocol': 'cli', 'url': target.base_url, 'message': err or '无法构造 CLI Agent'}
+
+            def _cli_ping():
+                out = client.chat_full('', 'Reply with ONLY OK', max_tokens=32)
+                return bool(str(out.get('text') or '').strip())
+
+            try:
+                valid = await asyncio.to_thread(_cli_ping)
+                record_client_result(client, valid, 'empty_reply')
+                return {
+                    'status': 'ok' if valid else 'error',
+                    'protocol': 'cli',
+                    'url': client.binary,
+                    'message': f'收到 {client.model} 测试回复，本机 CLI Agent 可用' if valid else '本地 CLI Agent 返回空内容',
+                }
+            except Exception as exc:
+                record_client_result(client, False)
+                return {
+                    'status': 'error',
+                    'protocol': 'cli',
+                    'url': client.binary,
+                    'message': f'本地 CLI Agent 测试失败：{exc}'[:220],
+                }
         protocol = 'anthropic' if target.provider == 'anthropic' else 'openai'
         url = target.base_url + ('/v1/messages' if protocol == 'anthropic' else '/chat/completions')
         payload = {'model': target.model, 'max_tokens': 1,
@@ -555,8 +591,13 @@ class LLMStatus:
     async def _probe_all(llm_base_url: str, llm_api_key: str,
                          ollama_base_url: str, provider: str = "") -> Dict[str, Any]:
         """自动只读目录，不自动生成；只探当前配置通道。"""
+        from core.cli_agents import is_cli_agent_provider, probe_agent
+
         skipped = {'status':'not_selected','message':'未选择该通道，未探测','suggestion':None}
         provider = (provider or '').strip().lower()
+        if is_cli_agent_provider(provider):
+            info = await asyncio.to_thread(probe_agent, provider)
+            return {'ollama': skipped, 'openai': info, 'cli': info}
         if provider == 'ollama':
             base = normalize_base_url('ollama',llm_base_url).removesuffix('/v1')
             return {'ollama':await LLMStatus.check_ollama(base),'openai':skipped}
@@ -654,7 +695,9 @@ def register_llm_routes(app, state_getter=None):
         # 浏览器的 password 框拿不到已存的明文（这是对的，本来就不该回显），
         # 所以让后端去读已保存的那份。不能用空串去测 —— 那样必然 401，
         # 用户会以为是自己 Key 配错了。
-        if api_key == "__SAVED__":
+        from core.cli_agents import is_cli_agent_provider
+
+        if api_key == "__SAVED__" and not is_cli_agent_provider(provider):
             saved = state_getter() or {}
             if (provider != saved.get("provider")
                     or base_url.rstrip("/") != str(saved.get("llm_base_url") or "").strip().rstrip("/")):

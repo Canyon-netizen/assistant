@@ -44,6 +44,13 @@ class LLMTarget:
             value = settings.get(key) if isinstance(settings, dict) else getattr(settings, key, '')
             return value.strip() if isinstance(value, str) else ''
         provider = get('provider').lower() or 'ollama'
+        from core.cli_agents import CLI_AGENT_SPECS, find_agent_binary, is_cli_agent_provider
+        if is_cli_agent_provider(provider):
+            spec = CLI_AGENT_SPECS[provider]
+            binary = find_agent_binary(provider)
+            model = get('llm_model') or spec['default_model']
+            reason = '' if binary else f"未在本机找到 {spec['label']}（{spec['binary']}），请先安装并登录"
+            return cls(provider, model, f"cli://{provider}", 'cli', reason)
         model = get('ollama_model') if provider == 'ollama' else get('llm_model')
         base = normalize_base_url(provider, get('llm_base_url'))
         key = 'ollama' if provider == 'ollama' else get('llm_api_key')
@@ -82,6 +89,14 @@ class LLMTarget:
 
     def build_client(self, max_tokens=4096):
         if self.reason: return None, self.reason
+        from core.cli_agents import CLI_AGENT_SPECS, CLIAgentClient, is_cli_agent_provider
+        if is_cli_agent_provider(self.provider):
+            default_model = CLI_AGENT_SPECS[self.provider]['default_model']
+            custom_model = '' if self.model == default_model else self.model
+            client = CLIAgentClient(provider=self.provider, model=custom_model)
+            client._runtime_status_key = self.identity
+            client._runtime_provider = self.provider
+            return client, ''
         from skills.router import LLMClient, AnthropicClient
         if self.provider == 'anthropic':
             try: max_tokens = int(max_tokens or 4096)
