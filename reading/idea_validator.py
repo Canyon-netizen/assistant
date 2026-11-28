@@ -196,12 +196,14 @@ def _model_audit(caller, idea, structure, closest, compute, target, constraints,
         if quote:
             verified.add(key)
 
+    user_context = "\n".join(filter(None, (idea, compute, target, constraints)))
+
     def findings(items, required_fields, *, factual=()):
         if not isinstance(items, dict):
             raise ValueError("红队核查项须为对象")
         refs = shared.resolve_citations(items.get("evidence_ids"), evidence, required=False)
-        papers = [evidence[ref["evidence_id"]] for ref in refs]
-        result = {key: (shared.grounded_text(items.get(key), 650, papers) if key in factual
+        papers = [evidence[ref["evidence_id"]] for ref in refs] or list(closest)
+        result = {key: (shared.grounded_text(items.get(key), 650, papers, extra_text=user_context) if key in factual
                         else shared.clean_text(items.get(key), 650, required=True)) for key in required_fields}
         return dict(result, evidence=refs)
 
@@ -239,21 +241,28 @@ def _model_audit(caller, idea, structure, closest, compute, target, constraints,
         reason = f"证据覆盖不足，暂缓{light}，建议先做最小验证。"
         verdict = "pivot"
     try:
-        summary = shared.grounded_text(raw.get("verdict_summary"), 650, [evidence[key] for key in keys])
+        summary = shared.grounded_text(raw.get("verdict_summary"), 650, [evidence[key] for key in keys] or list(closest),
+                                       extra_text=user_context)
     except ValueError:
         if not reason:
             raise
         summary = ""
 
-    plan = raw.get("kill_test")
-    if not isinstance(plan, dict):
-        raise ValueError("缺少证伪方案")
-    steps = plan.get("minimal_steps")
-    if not isinstance(steps, list) or not 2 <= len(steps) <= 6:
-        raise ValueError("实验须含 2 至 6 个最小步骤")
-    kill_test = {key: shared.clean_text(plan.get(key), 650, required=True) for key in _KILL_FIELDS if key != "minimal_steps"}
-    kill_test["minimal_steps"] = [shared.clean_text(step, 450, required=True) for step in steps]
-    kill_test["duration_estimate"] = "1–2 天。首个小批次测耗时，按实测缩小数据切片以守住时间上限。"
+    plan = raw.get("kill_test") or raw.get("mvp") or raw.get("minimal_experiment")
+    fallback_kill = _fallback(idea, structure, closest, compute, constraints, "", online_search, warnings)["kill_test"]
+    if isinstance(plan, dict):
+        steps = plan.get("minimal_steps") or plan.get("steps")
+        if isinstance(steps, list) and 2 <= len(steps) <= 6:
+            try:
+                kill_test = {key: shared.clean_text(plan.get(key), 650, required=True) for key in _KILL_FIELDS if key != "minimal_steps"}
+                kill_test["minimal_steps"] = [shared.clean_text(step, 450, required=True) for step in steps]
+                kill_test["duration_estimate"] = "1–2 天。首个小批次测耗时，按实测缩小数据切片以守住时间上限。"
+            except ValueError:
+                kill_test = fallback_kill
+        else:
+            kill_test = fallback_kill
+    else:
+        kill_test = fallback_kill
 
     variants = raw.get("pivot_variants", [])
     if not isinstance(variants, list):

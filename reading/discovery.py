@@ -125,12 +125,12 @@ def evidence_text(paper):
                       *(chunk["text"] for chunk in paper.get("body_excerpts", [])[:3])])
 
 
-def grounded_text(value, limit, papers):
-    """复核事实数字，兼容个位编号与省略百分号的写法。"""
+def grounded_text(value, limit, papers, *, extra_text=""):
+    """复核事实数字，兼容个位编号、省略百分号以及用户输入自身提供的数值（如 4090、24GB）。"""
     value = clean_text(value, limit, required=True)
     plain = re.sub(r"\b[SP]\d+\b", "", value)
     years = [str(paper.get("year") or "") for paper in papers]
-    known = {number_key(token) for token in extract_numbers("\n".join([*map(evidence_text, papers), *years]))}
+    known = {number_key(token) for token in extract_numbers("\n".join([*map(evidence_text, papers), *years, extra_text]))}
     known |= {token[:-1] for token in known if token.endswith("%")}
     years = sorted(int(year) for year in years if re.fullmatch(r"(?:19|20)\d{2}", year))
     if years:
