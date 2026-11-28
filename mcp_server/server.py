@@ -156,12 +156,13 @@ class Service:
         title: str = "", presenter: str = "", date_str: str = "", instructions: str = "",
         figure_map: dict[str, str | list[str]] | list[str] | None = None,
         output_path: str | None = None, limit: int = 5, use_llm: bool = True,
+        progress: str | dict[str, Any] | None = None, progress_path: str | None = None,
     ) -> dict[str, Any]:
-        """在本机模板上生成组会 PPTX。省略论文列表时使用组会候选；输出路径须未被占用。"""
+        """生成组会 PPTX。实验进展可用 progress 文本或对象，或传本机 .md/.txt/.json 路径。"""
         return self._call("meeting_pptx_generate", template_path=template_path, paper_ids=paper_ids,
                           project_id=project_id, title=title, presenter=presenter, date_str=date_str,
                           instructions=instructions, figure_map=figure_map, output_path=output_path,
-                          limit=limit, use_llm=use_llm)
+                          limit=limit, use_llm=use_llm, progress=progress, progress_path=progress_path)
 
     def meeting_pptx_revise(
         self, instructions: str, deck_id: str | None = None, pptx_path: str | None = None,

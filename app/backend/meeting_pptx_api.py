@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Response
 from fastapi.responses import FileResponse
@@ -34,6 +35,8 @@ class GenerateRequest(InspectRequest):
     presenter: StrictStr = ""
     date_str: StrictStr = ""
     instructions: StrictStr = ""
+    progress: StrictStr | dict[str, Any] | None = None
+    progress_path: StrictStr | None = None
     figure_map: dict[str, StrictStr | list[StrictStr]] | list[StrictStr] | None = None
     output_path: StrictStr | None = None
     limit: StrictInt = Field(5, ge=1, le=8)

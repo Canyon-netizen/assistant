@@ -179,11 +179,24 @@
     const download = node('a', '下载 .pptx');
     download.href = pptxEndpoint + '/' + encodeURIComponent(deck.deck_id) + '/download';
     download.setAttribute('download', '');
+    const outline = node('div');
+    const sectionLabels = {agenda: '汇报提纲', papers: '一、论文阅读', progress: '二、进展汇报'};
+    let previous;
+    let pages;
+    for (const slide of deck.slides_summary) {
+      if (!pages || slide.section !== previous) {
+        previous = slide.section;
+        if (sectionLabels[previous]) outline.append(node('h5', sectionLabels[previous]));
+        pages = node('ul');
+        outline.append(pages);
+      }
+      pages.append(node('li', '第 ' + slide.page + ' 页 · ' + slide.title));
+    }
     pptx.output.replaceChildren(
       node('h4', deck.title),
       node('p', '第 ' + deck.revision + ' 版 · ' + deck.slide_count + ' 页 · 排版质检' +
         (qa.passed ? '通过' : '告警 · ' + issues.join('、')), 'pro-desc'),
-      list(deck.slides_summary.map(slide => '第 ' + slide.page + ' 页 · ' + slide.title)),
+      outline,
       download,
       button('复制本机路径', async () => {
         try {
@@ -223,6 +236,14 @@
       body.project_id = view.projectId;
       body.presenter = pptx.presenter.value.trim();
       body.instructions = pptx.instructions.value.trim();
+      const progress = pptx.progress.value.trim();
+      const progressPath = pptx.progressPath.value.trim();
+      if (progress && progressPath) {
+        pptx.status.textContent = '实验进展内容与本机文件路径请选择一种。';
+        return;
+      }
+      if (progress) body.progress = progress;
+      if (progressPath) body.progress_path = progressPath;
       if (view.source.value === 'selected') {
         if (!view.selected.length || view.selected.length > 8) {
           pptx.status.textContent = '请选择 1–8 篇论文，或改用全部组会候选。';
@@ -264,7 +285,10 @@
     const template = field('本机 PPTX 模板路径', 'input', '/Users/…/template.pptx');
     const presenter = field('汇报人姓名', 'input', '姓名');
     const instructions = field('PPT 定制要求', 'textarea', '每篇拆 2 页，核心数字用表格');
-    const changes = field('按要求修改这版 PPT', 'textarea', '精简每页要点，不超过 3 条');
+    const progress = field('二、实验进展内容（选填，动机/框架/实验结果/TODO）', 'textarea',
+      '动机：…\n框架：…\n实验结果：…\nTODO：…');
+    const progressPath = field('或本地进展文件路径（.md/.txt，可用 .json）', 'input', '/Users/…/progress.md');
+    const changes = field('按要求修改这版 PPT', 'textarea', '2.3 实验结果改为：填入本次实测结果');
     const generate = button('按模板生成 PPT', () => submitDeck(view, false));
     const revise = button('生成修改版', () => submitDeck(view, true));
     const status = node('p', '', 'pro-desc');
@@ -274,8 +298,10 @@
     revision.hidden = true;
     revision.append(changes.wrapper, revise);
     root.append(node('summary', '套用 PPT 模板生成 / 修改'),
-      template.wrapper, presenter.wrapper, instructions.wrapper, generate, status, output, revision);
+      template.wrapper, presenter.wrapper, instructions.wrapper, progress.wrapper, progressPath.wrapper,
+      generate, status, output, revision);
     return {root, template: template.input, presenter: presenter.input, instructions: instructions.input,
+      progress: progress.input, progressPath: progressPath.input,
       changes: changes.input, generate, revise, status, output, revision, busy: false};
   }
 

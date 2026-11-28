@@ -237,9 +237,14 @@ def group_meeting_packet(
     return dict(output, untrusted_text=True)
 
 
-def meeting_pptx_generate(conn: sqlite3.Connection, state_conn: sqlite3.Connection, **options) -> dict:
+def meeting_pptx_generate(
+    conn: sqlite3.Connection, state_conn: sqlite3.Connection, *,
+    progress: str | dict[str, Any] | None = None, progress_path: str | None = None, **options,
+) -> dict:
     """从本机组会论文生成新文件并保存可修订的计划。"""
-    return dict(meeting_pptx.generate_meeting_pptx(conn, state_conn, **options), untrusted_text=True)
+    return dict(meeting_pptx.generate_meeting_pptx(
+        conn, state_conn, progress=progress, progress_path=progress_path, **options,
+    ), untrusted_text=True)
 
 
 def meeting_pptx_revise(state_conn: sqlite3.Connection, **options) -> dict:

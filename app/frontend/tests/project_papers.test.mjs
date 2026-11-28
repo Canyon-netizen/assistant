@@ -224,8 +224,9 @@ test('组会 PPT 发送模板与论文，显示质检，并用最新版本连续
   });
   const deck = (step, passed = true) => ({
     deck_id: ids[step], parent_deck_id: step ? ids[step - 1] : null, project_id: PID,
-    title: fakeTitle, revision: step + 1, slide_count: 3, output_path: '/tmp/' + ids[step] + '.pptx',
-    slides_summary: [{page: 1, title: '封面'}, {page: 2, title: '提纲'}, {page: 3, title: '方法'}],
+    title: fakeTitle, revision: step + 1, slide_count: 4, output_path: '/tmp/' + ids[step] + '.pptx',
+    slides_summary: [{page: 1, title: '封面', section: null}, {page: 2, title: '提纲', section: 'agenda'},
+      {page: 3, title: '方法', section: 'papers'}, {page: 4, title: '2.3 实验结果', section: 'progress'}],
     deck_plan: {}, qa_report: qa(passed),
   });
   const h = await harness([item()], (url, _method, body) => {
@@ -246,23 +247,40 @@ test('组会 PPT 发送模板与论文，显示质检，并用最新版本连续
   input('本机 PPTX 模板路径').value = '/tmp/实验室.pptx';
   input('汇报人姓名').value = '方同学';
   input('PPT 定制要求').value = '用精简学术风';
+  const progress = input('二、实验进展内容（选填，动机/框架/实验结果/TODO）');
+  const progressPath = input('或本地进展文件路径（.md/.txt，可用 .json）');
+  progress.value = '实验结果：延迟 14.25 ms';
+  progressPath.value = '/tmp/progress.md';
   Array.from(panel.querySelectorAll('input')).find(el => el.type === 'checkbox').checked = false;
+  await action('按模板生成 PPT').emit('click');
+  assert.match(panel.textContent, /实验进展内容与本机文件路径请选择一种/);
+  assert.equal(h.calls.filter(call => call.url === endpoint + '/generate').length, 0);
+  progressPath.value = '';
   await action('按模板生成 PPT').emit('click');
   assert.deepEqual(h.calls.find(call => call.url === endpoint + '/generate').body, {
     template_path: '/tmp/实验室.pptx', project_id: PID, presenter: '方同学',
-    instructions: '用精简学术风', paper_ids: [PAPER], use_llm: false,
+    instructions: '用精简学术风', progress: '实验结果：延迟 14.25 ms', paper_ids: [PAPER], use_llm: false,
   });
-  assert.match(panel.textContent, /3 页 · 排版质检告警 · 重叠（第 2 页）、密度（第 3 页）/);
+  progress.value = '';
+  progressPath.value = '/tmp/progress.md';
+  await action('按模板生成 PPT').emit('click');
+  const fileRequest = h.calls.filter(call => call.url === endpoint + '/generate').at(-1).body;
+  assert.equal(fileRequest.progress_path, '/tmp/progress.md');
+  assert.equal(fileRequest.progress, undefined);
+  assert.match(panel.textContent, /4 页 · 排版质检告警 · 重叠（第 2 页）、密度（第 3 页）/);
   assert.match(panel.textContent, /第 3 页 · 方法/);
+  assert.deepEqual(Array.from(panel.querySelectorAll('h5'), element => element.textContent),
+    ['汇报提纲', '一、论文阅读', '二、进展汇报']);
+  assert.match(panel.textContent, /第 4 页 · 2.3 实验结果/);
   assert.ok(panel.textContent.includes(fakeTitle));
   assert.equal(panel.querySelectorAll('img').length, 0);
   assert.equal(panel.querySelector('a').href, endpoint + '/' + ids[0] + '/download');
   const changes = input('按要求修改这版 PPT');
-  changes.value = '删掉第 2 页';
+  changes.value = '2.3 实验结果改为：延迟 13.2 ms';
   await action('生成修改版').emit('click');
   assert.deepEqual(h.calls.find(call => call.url === endpoint + '/' + ids[0] + '/revise').body,
-    {instructions: '删掉第 2 页', use_llm: false});
-  assert.match(panel.textContent, /第 2 版 · 3 页 · 排版质检通过/);
+    {instructions: '2.3 实验结果改为：延迟 13.2 ms', use_llm: false});
+  assert.match(panel.textContent, /第 2 版 · 4 页 · 排版质检通过/);
   changes.value = '试改标题';
   await action('生成修改版').emit('click');
   assert.match(panel.textContent, /修改失败 · 本机模型不可用/);

@@ -40,6 +40,57 @@ XML_INVALID = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]
 LAYOUT_LIMITS = {"agenda": 6, "figure_bullets": 4, "table_takeaway": 0,
                  "clean_bullets": 4, "two_column": 3}
 _TAG_NAME, _SOURCE_NAME = "组会论文标签", "组会来源"
+_SECTION_NAME = "组会章节："
+SECTIONS = {"agenda", "papers", "progress"}
+AGENDA_TITLE = re.compile(r"^(?:(?:组会|汇报|报告)?(?:提纲|目录)|agenda|outline)$", re.I)
+PAPER_TITLE = re.compile(r"论文阅读|论文分析|文献")
+PROGRESS_PART = re.compile(r"进展汇报|(?:实验|研究|课题|项目)进展")
+PROGRESS_SUBSECTION = re.compile(r"动机\s*[/／]\s*问题|框架\s*[/／]\s*流程|实验结果|\bTODO\b", re.I)
+SECTION_NUMBER = re.compile(r"^\s*(\d+(?:[.．]\d+)*)(?![.．]\d|\d|[%％])(?=$|[\s.．、：:]|[^\x00-\x7f])")
+
+
+def section_number(title: str) -> str:
+    match = SECTION_NUMBER.match(title)
+    return match[1].replace("．", ".") if match else ""
+
+
+def progress_index(title: str, sections: list[str]) -> int | None:
+    exact = next((index for index, heading in enumerate(sections) if title.casefold() == heading.casefold()), None)
+    if exact is not None:
+        return exact
+    number = section_number(title)
+    for index, heading in enumerate(sections):
+        suffix = title[len(heading):]
+        if (number and number == section_number(heading) or title.casefold().startswith(heading.casefold())
+                and re.match(r"[\s：:（(①-⑳]", suffix)):
+            return index
+    return None
+
+
+def outline_from_titles(titles: list[str], *, agenda_text: str = "") -> dict:
+    agenda = next((title for title in titles if AGENDA_TITLE.fullmatch(title)), None)
+    paper_index = next((i for i, title in enumerate(titles) if PAPER_TITLE.search(title)), None)
+    paper = titles[paper_index] if paper_index is not None else None
+    progress = []
+    if paper_index is not None:
+        after = [title for title in titles[paper_index + 1:] if title and title != agenda]
+        paper_number = section_number(paper).split(".")[0]
+        agenda_progress = PROGRESS_PART.search(agenda_text)
+        numbered_progress = paper_number == "1" and (
+            agenda_progress or any(section_number(title).startswith("2.") and PROGRESS_SUBSECTION.search(title)
+                                   for title in after)
+        )
+        subsection_count = sum(bool(PROGRESS_SUBSECTION.search(title)) for title in after)
+        for i, title in enumerate(after):
+            number = section_number(title).split(".")[0]
+            if (number == "2" and numbered_progress
+                    or PROGRESS_PART.search(title)
+                    or PROGRESS_SUBSECTION.search(title) and (agenda_progress or subsection_count >= 2)):
+                for heading in after[i:]:
+                    if heading not in progress:
+                        progress.append(heading)
+                break
+    return dict(agenda_title=agenda, paper_section_title=paper, progress_sections=progress)
 
 
 def local_file(value: str | Path, suffixes: set[str], max_size: int) -> Path:
@@ -150,11 +201,12 @@ def template_summary(prs) -> dict:
         ]
         summaries.append(dict(index=index, name=layout.name, master=layout.slide_master.name,
                               placeholders=placeholders))
+    titles = [slide_title(slide) for slide in prs.slides]
     return dict(
         width_inches=_inch(prs.slide_width), height_inches=_inch(prs.slide_height),
         layouts=summaries, cover_layout=summaries[layouts.index(cover)],
         content_layout=summaries[layouts.index(content)], slide_count=len(prs.slides),
-        slide_titles=[slide_title(slide) for slide in prs.slides],
+        slide_titles=titles, template_outline=template_outline(prs, titles),
     )
 
 
@@ -165,6 +217,48 @@ def slide_title(slide) -> str:
                       and _kind(sh) not in {PP_PLACEHOLDER.DATE, PP_PLACEHOLDER.FOOTER,
                                             PP_PLACEHOLDER.SLIDE_NUMBER}), None)
     return shape.text.strip() if shape is not None else ""
+
+
+def template_outline(prs, titles: list[str] | None = None) -> dict:
+    if titles is None:
+        titles = [slide_title(slide) for slide in prs.slides]
+    agenda_text = "\n".join(shape.text for slide, title in zip(prs.slides, titles)
+                            if AGENDA_TITLE.fullmatch(title) for shape in slide.shapes if shape.has_text_frame)
+    outline = outline_from_titles(titles[1:], agenda_text=agenda_text)
+    progress = []
+    for slide, title in zip(prs.slides, titles):
+        if slide.name == _SECTION_NAME + "progress" and progress_index(title, progress) is None:
+            progress.append(title)
+    if progress:
+        outline["progress_sections"] = progress
+        if not outline["paper_section_title"]:
+            outline["paper_section_title"] = next(
+                (title for slide, title in zip(prs.slides, titles) if slide.name == _SECTION_NAME + "papers"), None,
+            )
+    return outline
+
+
+def slide_section(spec: dict, outline: dict | None = None) -> str:
+    section = spec.get("section")
+    if isinstance(section, str) and section in SECTIONS:
+        return section
+    outline = outline or {}
+    title = spec.get("title")
+    title = title.strip() if isinstance(title, str) else ""
+    if spec.get("layout") == "agenda" or title == outline.get("agenda_title") or AGENDA_TITLE.fullmatch(title):
+        return "agenda"
+    if not spec.get("paper_id") and progress_heading(title, outline):
+        return "progress"
+    return "papers"
+
+
+def progress_heading(title: str, outline: dict) -> bool:
+    headings = outline.get("progress_sections", [])
+    if progress_index(title, headings) is not None:
+        return True
+    part = section_number(title).split(".")[0]
+    paper_part = section_number(outline.get("paper_section_title") or "").split(".")[0] or "1"
+    return bool(part and part != paper_part and any(section_number(item).split(".")[0] == part for item in headings))
 
 
 def safe_text(value: str) -> str:
@@ -498,7 +592,7 @@ def _render_body(slide, spec, x, y, w, h) -> list[str]:
             + _textbox(slide, x + w * .60, y + .52, w * .40, h - .65,
                        ["•  " + item for item in bullets], size=18, space=14, lead=True)
         )
-    if layout == "two_column":
+    if layout == "two_column" or (layout == "agenda" and "left" in spec):
         divider = slide.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, round((x + w / 2) * EMU), round((y + .28) * EMU),
                                              round((x + w / 2) * EMU), round((y + h - .34) * EMU))
         divider.line.color.rgb = RGBColor.from_string("E1E5EA")
@@ -509,7 +603,8 @@ def _render_body(slide, spec, x, y, w, h) -> list[str]:
             overflow += _textbox(slide, dx, y + .25, w * .47, .40, [column["heading"]],
                                  size=19, bold=True, color=BLUE)
             overflow += _textbox(slide, dx, y + .88, w * .47, h - 1,
-                                 ["•  " + item for item in column["bullets"]], size=18, space=12, lead=True)
+                                 ["•  " + item for item in column["bullets"]], size=18,
+                                 space=8 if layout == "agenda" else 12, lead=layout != "agenda")
         return overflow
     if layout == "agenda":
         return _textbox(slide, x, y + .32, w, h - .38,
@@ -563,6 +658,7 @@ def render(prs, plan: dict) -> dict:
     x, y, w, h = _body_geometry(prs)
     for spec in plan["slides"]:
         slide = prs.slides.add_slide(layout)
+        slide.name = _SECTION_NAME + spec["section"]
         title = _title(slide)
         for shape in list(slide.placeholders):
             if title is None or shape.shape_id != title.shape_id:
@@ -579,7 +675,7 @@ def render(prs, plan: dict) -> dict:
             spec["speaker_notes"] = notes
         if notes:
             write_notes(slide, notes)
-    return audit(prs)
+    return audit(prs, outline=plan.get("template_outline"))
 
 
 def _font_size(paragraph, defaults: float) -> float:
@@ -640,12 +736,20 @@ def _visible(shapes, *, transform=(0., 0., 1., 1.)):
         yield shape, (left + (width - rw) / 2, top + (height - rh) / 2, rw, rh)
 
 
-def audit(prs) -> dict:
+def audit(prs, *, outline: dict | None = None) -> dict:
     overlaps, bounds, dense, placeholders, empty_slides = [], [], [], [], []
+    summary = []
+    if outline is None:
+        outline = template_outline(prs)
+    progress = outline.get("progress_sections", [])
     width, height = _inch(prs.slide_width), _inch(prs.slide_height)
     body_top = _body_geometry(prs)[1]
     tolerance = .02
     for page, slide in enumerate(prs.slides, 1):
+        heading = slide_title(slide)
+        recorded = slide.name.removeprefix(_SECTION_NAME) if slide.name.startswith(_SECTION_NAME) else None
+        section = slide_section(dict(title=heading, section=recorded), outline) if page > 1 else None
+        summary.append(dict(page=page, title=heading, section=section))
         visible, body, overflow = [], [], []
         shapes = list(_visible(slide.shapes))
         title = _title(slide)
@@ -666,6 +770,16 @@ def audit(prs) -> dict:
                          if not cell.is_spanned]
                 text = "\n".join(cell.text for cell, _, _ in cells)
             for found in PLACEHOLDER.finditer(text):
+                if found.group().upper() == "TODO":
+                    is_progress_title = (section == "progress" and title is not None
+                                         and shape.shape_id == title.shape_id
+                                         and progress_index(heading, progress) is not None)
+                    line = text[text.rfind("\n", 0, found.start()) + 1:].split("\n", 1)[0].strip("• \t")
+                    is_agenda_entry = section == "agenda" and any(
+                        item.startswith(line) and progress_index(item, [line]) is not None for item in progress
+                    )
+                    if is_progress_title or is_agenda_entry:
+                        continue
                 placeholders.append(dict(slide=page, shape=shape.name, text=found.group().strip()))
             if shape.has_text_frame and text.strip() and _text_overflow(
                 shape.text_frame, shape.width, shape.height, 24 if _kind(shape) in TITLE_TYPES else 18,
@@ -718,4 +832,4 @@ def audit(prs) -> dict:
             empty_slides.append(dict(slide=page, body_characters=body_characters))
     return dict(passed=not any((overlaps, bounds, dense, placeholders, empty_slides)), slide_count=len(prs.slides),
                 overlaps=overlaps, out_of_bounds=bounds, dense_slides=dense, leftover_placeholders=placeholders,
-                empty_slides=empty_slides)
+                empty_slides=empty_slides, slides_summary=summary)

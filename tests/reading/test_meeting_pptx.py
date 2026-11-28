@@ -17,11 +17,18 @@ from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE, PP_PLACEHOLDER
 from pptx.util import Inches, Pt
 
+from app.backend.research_plans import PlanStore
+from app.backend.research_projects import ProjectStore
 from db import connect
 from mcp_server.state import add_feedback, connect_state
 from reading import meeting_pptx as pptx
 from reading.meeting_pptx_plan import check_model_slides, normalize_slide
 from tests.reading.test_group_meeting import BODY, METHOD, RESULT
+
+
+ZJU_TEMPLATE = Path(__file__).resolve().parents[3] / "data" / "templates" / "zju_meeting_template.pptx"
+ZJU_PROGRESS = ["2.1 动机/问题", "2.2 框架/流程", "2.3 实验结果", "2.4 TODO"]
+ZJU_OUTLINE = dict(agenda_title="汇报提纲", paper_section_title="1. 论文阅读", progress_sections=ZJU_PROGRESS)
 
 
 def mock_template(path: Path) -> Path:
@@ -50,9 +57,26 @@ def mock_template(path: Path) -> Path:
     return path
 
 
+def mock_progress_template(path: Path) -> Path:
+    prs = Presentation(mock_template(path))
+    prs.slides[1].shapes.title.text = "汇报提纲"
+    for title in ["1. 论文阅读", *ZJU_PROGRESS]:
+        slide = prs.slides.add_slide(prs.slide_layouts[1])
+        slide.shapes.title.text = title
+        slide.placeholders[1].text = "写清楚当前任务"
+    prs.save(path)
+    return path
+
+
 @pytest.fixture
 def template(tmp_path):
     return mock_template(tmp_path / "template.pptx")
+
+
+@pytest.fixture
+def zju_template(tmp_path):
+    # CI 可独立运行，本机验收优先使用真实模板。
+    return ZJU_TEMPLATE if ZJU_TEMPLATE.is_file() else mock_progress_template(tmp_path / "zju.pptx")
 
 
 @pytest.fixture
@@ -81,6 +105,145 @@ def _content(slide):
 
 def _digest(path):
     return sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _assert_zju_order(deck):
+    summary = deck["slides_summary"]
+    assert summary[0]["section"] is None and summary[0]["layout"] == "cover"
+    assert summary[1]["title"] == "汇报提纲" and summary[1]["section"] == "agenda"
+    assert summary[2:-4] and all(slide["section"] == "papers" and slide["title"].startswith("1.")
+                                 for slide in summary[2:-4])
+    assert [slide["title"] for slide in summary[-4:]] == ZJU_PROGRESS
+    assert all(slide["section"] == "progress" and slide["paper_id"] is None for slide in summary[-4:])
+    assert deck["qa_report"]["passed"], deck["qa_report"]
+    assert [slide["section"] for slide in deck["qa_report"]["slides_summary"]] == [s["section"] for s in summary]
+
+
+@pytest.mark.parametrize("progress", [
+    None,
+    "## 2.1 动机/问题\n- 降低边缘推理延迟\n## 框架\n- 加入缓存\n"
+    "## 实验结果\n| 方法 | 成功率 |\n| --- | --- |\n| 缓存 | 86.42% |\n## TODO\n- 扩大评测样本",
+    {"motivation": "降低边缘推理延迟", "framework": ["加入缓存"], "results": "成功率 86.42%",
+     "todo": "扩大评测样本"},
+])
+def test_zju_template_order_with_text_dict_or_no_progress(library, zju_template, progress):
+    assert pptx.inspect_template(zju_template)["template_outline"] == ZJU_OUTLINE
+    deck = _generate(library, zju_template, progress=progress, presenter="赵同学", use_llm=False)
+    _assert_zju_order(deck)
+    assert deck["deck_plan"]["template_outline"] == ZJU_OUTLINE
+    out = Presentation(deck["output_path"])
+    original = Presentation(zju_template)
+    assert _content(out.slides[0]).startswith("进展汇报")
+    assert [shape.image.blob for shape in original.slides[0].shapes if shape.shape_type == MSO_SHAPE_TYPE.PICTURE] == [
+        shape.image.blob for shape in out.slides[0].shapes if shape.shape_type == MSO_SHAPE_TYPE.PICTURE]
+    agenda = _content(out.slides[1])
+    for item in ["一、论文阅读", "Graph Encoder", "二、进展汇报", *ZJU_PROGRESS]:
+        assert item in agenda
+    assert pptx.audit_pptx_layout(deck["output_path"]) == deck["qa_report"]
+    if progress is None:
+        assert all("待补充" in _content(slide) for slide in list(out.slides)[-4:])
+    else:
+        for slide, text in zip(list(out.slides)[-4:], ("降低边缘推理延迟", "加入缓存", "86.42%", "扩大评测样本")):
+            content = _content(slide) + " ".join(cell.text for shape in slide.shapes if shape.has_table
+                                                for cell in shape.table.iter_cells())
+            assert text in content
+        assert sum(shape.has_table for shape in out.slides[len(out.slides) - 2].shapes) == isinstance(progress, str)
+
+
+def test_model_progress_order_coverage_and_numbers(library, zju_template):
+    agenda = dict(layout="agenda", title="汇报提纲", bullets=["议程"])
+    paper = dict(layout="clean_bullets", paper_id=BODY, title="1.1 图编码器", bullets=["比较编码方法"])
+    progress = [dict(layout="clean_bullets", title=title, bullets=["对照下轮设置"]) for title in ZJU_PROGRESS]
+    progress[2]["bullets"] = ["成功率 86.42，对照为 91.5%，延迟 34.8 ms", "第 2 轮"]
+    kwargs = dict(allowed_ids={BODY}, evidence={BODY: {"91.5%"}}, template_outline=ZJU_OUTLINE,
+                  progress_context={"sections": {"results": "成功率 86.42%"}, "project": {"objective": "延迟 34.8 ms"}})
+    assert check_model_slides(dict(slides=[agenda, paper, *progress]), **kwargs)
+    split = dict(progress[2], title="2.3 实验结果②")
+    assert check_model_slides(dict(slides=[agenda, paper, *progress[:3], split, progress[3]]), **kwargs)
+    for slides in ([agenda, progress[0], paper, *progress[1:]],
+                   [agenda, paper, *progress[:2], progress[3], progress[2]],
+                   [agenda, paper, *progress[:2], progress[3]],
+                   [agenda, paper, *progress, split]):
+        with pytest.raises(ValueError, match="论文分析|模板顺序"):
+            check_model_slides(dict(slides=slides), **kwargs)
+    for invented in ("准确率 99.99%", "延迟 7 ms"):
+        invalid = dict(progress[2], bullets=[invented])
+        with pytest.raises(ValueError, match="未出现的实验数字"):
+            check_model_slides(dict(slides=[agenda, paper, *progress[:2], invalid, progress[3]]), **kwargs)
+
+    progress[2]["bullets"] = ["成功率 86.42%"]
+    answer = dict(cover={}, slides=[agenda, paper, *progress])
+    deck = _generate(library, zju_template, progress={"results": "成功率 86.42%"}, caller=Planner(answer))
+    assert deck["mode"] == "llm"
+    _assert_zju_order(deck)
+    answer["slides"] = [agenda, paper, *progress[:2], progress[3], progress[2]]
+    fallback = _generate(library, zju_template, progress={"results": "成功率 86.42%"}, caller=Planner(answer))
+    assert fallback["mode"] == "deterministic" and "模板顺序" in fallback["deck_plan"]["model_note"]
+    _assert_zju_order(fallback)
+
+
+def test_revise_progress_and_persist_evidence(library, zju_template):
+    state = library[1]
+    deck = _generate(library, zju_template, use_llm=False)
+    revised = pptx.revise_meeting_pptx(state, deck_id=deck["deck_id"], use_llm=False,
+                                      instructions="2.3 实验结果改为：成功率 84.27%；2.4 TODO 改为：复测缓存基线")
+    _assert_zju_order(revised)
+    assert revised["deck_plan"]["template_outline"] == ZJU_OUTLINE
+    assert revised["deck_plan"]["slides"][-2]["bullets"] == ["成功率 84.27%"]
+    assert revised["deck_plan"]["slides"][-1]["bullets"] == ["复测缓存基线"]
+    answer = dict(cover={}, slides=[*revised["deck_plan"]["slides"]])
+    answer["slides"][-2] = dict(answer["slides"][-2], bullets=["成功率达到 84.27"])
+    follow_up = pptx.revise_meeting_pptx(state, deck_id=revised["deck_id"], instructions="请精简本次结果的措辞",
+                                        caller=Planner(answer))
+    assert follow_up["mode"] == "llm"
+    assert follow_up["deck_plan"]["progress_context"] == revised["deck_plan"]["progress_context"]
+    _assert_zju_order(follow_up)
+    moved = pptx.revise_meeting_pptx(state, deck_id=follow_up["deck_id"], use_llm=False,
+                                    instructions="将 2.4 TODO 移到 2.3 实验结果之前")
+    assert moved["deck_plan"]["template_outline"] == ZJU_OUTLINE
+    assert [s["title"] for s in moved["slides_summary"][-2:]] == ["2.4 TODO", "2.3 实验结果"]
+    persisted = pptx.revise_meeting_pptx(state, deck_id=moved["deck_id"], use_llm=False,
+                                         instructions="2.4 TODO 补充：补做消融")
+    assert [s["title"] for s in persisted["slides_summary"][-2:]] == ["2.4 TODO", "2.3 实验结果"]
+    assert persisted["deck_plan"]["slides"][-2]["bullets"] == ["复测缓存基线", "补做消融"]
+
+
+def test_project_goal_and_action_plan_fill_only_supported_progress(library, zju_template):
+    project_id = "7" * 32
+    ProjectStore().create(dict(request_id=project_id, title="边缘推理", objective="研究低算力设备上的实时推理"))
+    PlanStore().create(project_id, dict(
+        request_id="8" * 32, project_revision=1, mode="manual",
+        content=dict(rationale="对照边缘缓存配置", steps=[
+            dict(title="复测端到端延迟", instructions="对齐采样批次", output="原始延迟记录",
+                 acceptance="留存完整日志", workflow="manual"),
+        ]),
+    ))
+    deck = _generate(library, zju_template, project_id=project_id, use_llm=False)
+    _assert_zju_order(deck)
+    progress = deck["deck_plan"]["slides"][-4:]
+    assert progress[0]["bullets"] == ["研究低算力设备上的实时推理"]
+    assert progress[-1]["bullets"] == ["复测端到端延迟"]
+    assert all(slide["bullets"][0].startswith("待补充") for slide in progress[1:3])
+
+
+def test_ordinary_template_opts_in_with_progress_file(library, template, tmp_path):
+    assert pptx.inspect_template(template)["template_outline"]["progress_sections"] == []
+    plain = _generate(library, template, use_llm=False)
+    assert all(slide["section"] != "progress" for slide in plain["slides_summary"])
+    path = tmp_path / "progress.json"
+    path.write_text('{"results":{"headers":["方法","成功率"],"rows":[["缓存","86.42%"]]}}', encoding="utf-8")
+    deck = _generate(library, template, progress_path=path, use_llm=False)
+    _assert_zju_order(deck)
+    assert deck["deck_plan"]["slides"][-2]["table"]["rows"] == [["缓存", "86.42%"]]
+    with pytest.raises(ValueError, match="二选一"):
+        _generate(library, template, progress="进展", progress_path=path, use_llm=False)
+    with path.open("wb") as handle:
+        handle.truncate(4 * 1024**2 + 1)
+    with pytest.raises(ValueError, match="4 MiB"):
+        _generate(library, template, progress_path=path, use_llm=False)
+    path.write_bytes(b"\xff")
+    with pytest.raises(ValueError, match="UTF-8"):
+        _generate(library, template, progress_path=path, use_llm=False)
 
 
 class Planner:
@@ -443,6 +606,12 @@ def test_cli_commands(library, template, tmp_path):
                  "--instructions", "删除第 2 页")
     assert second["presenter"] == "同学" and second["slide_count"] == 3
     assert cli("audit", second["output_path"]) == second["qa_report"]
+    progress = tmp_path / "progress.txt"
+    progress.write_text("实验结果：延迟 23.7 ms", encoding="utf-8")
+    for flag, value in (("--progress-file", progress), ("--progress", "实验结果：延迟 23.7 ms")):
+        deck = cli("generate", template, "--papers-db", tmp_path / "papers.db", "--no-llm", flag, value)
+        _assert_zju_order(deck)
+        assert deck["deck_plan"]["slides"][-2]["bullets"] == ["延迟 23.7 ms"]
 
 
 def test_linked_template_example_does_not_duplicate_opc_parts(library, template):

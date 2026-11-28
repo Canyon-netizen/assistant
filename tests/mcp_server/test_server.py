@@ -109,10 +109,11 @@ def test_meeting_pptx_generate_and_revise_through_sdk(service, library, tmp_path
             generated = await client.call_tool("meeting_pptx_generate", {
                 "template_path": str(template), "paper_ids": library["ids"][:1],
                 "use_llm": False, "output_path": str(first),
+                "progress": {"results": "实测延迟 23.7 ms"},
             })
             assert not generated.is_error, generated.content
             revised = await client.call_tool("meeting_pptx_revise", {
-                "deck_id": generated.structured_content["deck_id"], "instructions": "删掉第 2 页",
+                "deck_id": generated.structured_content["deck_id"], "instructions": "2.3 实验结果改为：实测延迟 22.4 ms",
                 "use_llm": False, "output_path": str(second),
             })
             assert not revised.is_error, revised.content
@@ -121,7 +122,9 @@ def test_meeting_pptx_generate_and_revise_through_sdk(service, library, tmp_path
     original, revised = anyio.run(call)
     assert original["untrusted_text"] and revised["untrusted_text"]
     assert revised["parent_deck_id"] == original["deck_id"]
-    assert len(Presentation(first).slides) == len(Presentation(second).slides) + 1
+    assert len(Presentation(first).slides) == len(Presentation(second).slides)
+    assert original["deck_plan"]["slides"][-2]["bullets"] == ["实测延迟 23.7 ms"]
+    assert revised["deck_plan"]["slides"][-2]["bullets"] == ["实测延迟 22.4 ms"]
     assert [row[:2] for row in _events(service)] == [
         ("meeting_pptx_generate", "ok"), ("meeting_pptx_revise", "ok"),
     ]

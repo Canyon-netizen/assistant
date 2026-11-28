@@ -5,7 +5,10 @@ import re
 from copy import deepcopy
 
 from reading.evidence import extract_numbers, number_key
-from reading.meeting_pptx_layout import LAYOUT_LIMITS, PLACEHOLDER, _density, _same_heading, glyph_width, safe_text
+from reading.meeting_pptx_layout import (
+    LAYOUT_LIMITS, PLACEHOLDER, SECTIONS, _density, _same_heading, glyph_width, progress_heading, progress_index, safe_text,
+    section_number, slide_section,
+)
 
 
 MAX_SLIDES = 80
@@ -15,6 +18,22 @@ _EVIDENCE_LABEL = re.compile(r"^【(?:作者|判断|建议)】\s*")
 _WORDS = re.compile(r"[A-Za-z0-9]+(?:[.'’-][A-Za-z0-9]+)*")
 _PAGE = r"(?:第\s*(?P<zh>\d+|[一二两三四五六七八九十]+)\s*页|(?:slide|page)\s+(?P<en>\d+))"
 _CN_COUNTS = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+DEFAULT_PROGRESS = ["2.1 动机/问题", "2.2 框架/流程", "2.3 实验结果", "2.4 TODO"]
+_PROGRESS_FIELDS = ("motivation", "framework", "results", "todo")
+_PROGRESS_LABELS = (
+    r"motivation|(?:研究)?动机(?:\s*[/／]\s*问题)?|(?:研究)?问题|背景|(?:研究)?目标",
+    r"framework|(?:方法|技术)?框架(?:\s*[/／]\s*流程)?|(?:实验)?流程|技术路线|方法|实现",
+    r"results?|(?:实验|评测)?结果|(?:实验)?数据|实验",
+    r"todo|待办(?:事项)?|下一步(?:计划)?|后续计划",
+)
+_PROGRESS_HINTS = (
+    "待补充：本次研究动机与拟解决的问题",
+    "待补充：本次方法框架图与关键改动",
+    "待补充：本次实验对照数据与结论",
+    "待补充：下一步行动与验证计划",
+)
+_MARKDOWN_BULLET = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)、]\s+)")
+_NUMBER_PREFIX = re.compile(r"^\s*\d+(?:[.．]\d+)*[.．、]?\s*")
 
 
 def _text(value) -> str:
@@ -117,7 +136,7 @@ def _table_record(value, budget: _Budget) -> dict | None:
     return dict(headers=headings, rows=data, highlight_row=highlight if type(highlight) is int and 0 <= highlight < len(data) else None)
 
 
-def normalize_slide(raw: dict, *, figure: dict | None = None, note: str = "") -> dict:
+def normalize_slide(raw: dict, *, figure: dict | None = None, note: str = "", outline: dict | None = None) -> dict:
     layout = raw.get("layout")
     if not isinstance(layout, str) or layout not in LAYOUT_LIMITS:
         raise ValueError("幻灯片布局须使用支持的五种版式")
@@ -125,13 +144,28 @@ def normalize_slide(raw: dict, *, figure: dict | None = None, note: str = "") ->
         raise ValueError("每张内容页须有标题")
     if layout == "figure_bullets" and not figure:
         layout = "clean_bullets"
+    section = slide_section(raw, outline)
+    progress = (outline or {}).get("progress_sections", [])
     heading = _Budget()
     title = heading.line(raw["title"], 37, 17, optional=True) or "组会讨论"
+    if section == "progress" and (index := progress_index(raw["title"], progress)) is not None:
+        prefix = progress[index]
+        suffix = PLACEHOLDER.sub("", raw["title"][len(prefix):]) if raw["title"].startswith(prefix) else ""
+        title = prefix + compact(suffix, max(3, 37 - int(sum(map(glyph_width, prefix)))), 12)
+        if suffix.startswith(" ") and title != prefix:
+            title = prefix + " " + title[len(prefix):]
+        heading.details.clear()
+    if section == "agenda" and progress:
+        title = outline.get("agenda_title") or "汇报提纲"
     budget = _Budget()
-    slide = dict(layout=layout, title=title, paper_id=raw.get("paper_id"))
+    slide = dict(layout=layout, title=title, paper_id=raw.get("paper_id"), section=section)
     if raw.get("tag"):
         slide["tag"] = budget.line(raw["tag"], 12, 5, optional=True)
-    if layout == "table_takeaway":
+    if layout == "agenda" and progress and isinstance(raw.get("left"), dict) and isinstance(raw.get("right"), dict):
+        for side in ("left", "right"):
+            data = raw[side]
+            slide[side] = dict(heading=data["heading"], bullets=data["bullets"].copy())
+    elif layout == "table_takeaway":
         takeaway = _text(raw.get("takeaway")) or raw["title"]
         slide["takeaway"] = title if _same_heading(takeaway, raw["title"]) else budget.line(takeaway, 50, 16)
         slide["table"] = _table_record(raw.get("table"), budget)
@@ -182,6 +216,142 @@ def normalize_slide(raw: dict, *, figure: dict | None = None, note: str = "") ->
     return slide
 
 
+def _progress_kind(title: str) -> int | None:
+    label = _NUMBER_PREFIX.sub("", title).strip().rstrip("：:")
+    return next((index for index, pattern in enumerate(_PROGRESS_LABELS)
+                 if re.fullmatch(pattern, label, re.I)), None)
+
+
+def progress_kind(title: str) -> int | None:
+    kind = _progress_kind(title)
+    if kind is not None:
+        return kind
+    number = section_number(title)
+    return int(number[-1]) - 1 if re.fullmatch(r"2\.[1-4]", number) else None
+
+
+def _progress_target(label: str, headings: list[str]) -> int | None:
+    for index, heading in enumerate(headings):
+        if label.casefold() == heading.casefold() or label == section_number(heading):
+            return index
+    kind = _progress_kind(label)
+    return next((i for i, title in enumerate(headings) if kind is not None and kind == progress_kind(title)), None)
+
+
+def _progress_lines(text: str) -> list[str]:
+    return [line for raw in text.splitlines() if (line := _MARKDOWN_BULLET.sub("", raw).strip())]
+
+
+def _progress_paragraphs(text: str):
+    for line in _progress_lines(text):
+        if "|" in line:
+            yield line
+        else:
+            yield from filter(None, map(str.strip, re.split(r"(?<=[。！？])\s*|[；;]", line)))
+
+
+def parse_progress(value: str | dict | None, headings: list[str]) -> dict:
+    """按模板标题或四类常用字段整理纯文本，保留用户原始数据。"""
+    if not headings:
+        return {}
+    sections: dict = {}
+    if isinstance(value, dict):
+        for label, content in value.items():
+            if not isinstance(label, str):
+                raise ValueError("实验进展字段名须为字符串")
+            index = _progress_target(label, headings)
+            if index is None:
+                raise ValueError(f"无法识别实验进展字段：{label}")
+            if isinstance(content, str):
+                content = _progress_lines(content)
+            elif isinstance(content, dict):
+                table = content.get("table", content)
+                if not _table_record(table, _Budget()):
+                    raise ValueError(f"实验进展表格须提供表头和数据：{label}")
+                text = content.get("takeaway", "")
+                if not isinstance(text, str):
+                    raise ValueError("实验进展表格结论须为字符串")
+                sections[headings[index]] = dict(lines=_progress_lines(text), table=table)
+                continue
+            if content is None:
+                continue
+            if not isinstance(content, list) or not all(isinstance(line, str) for line in content):
+                raise ValueError(f"实验进展字段须为文本、文本列表或表格：{label}")
+            if lines := [line.strip() for line in content if line.strip()]:
+                sections[headings[index]] = dict(lines=lines)
+        return sections
+    if not value:
+        return sections
+    current = None
+    for raw in _progress_paragraphs(value):
+        if re.fullmatch(r"(?:#+\s*)?(?:[二2][、.]\s*)?(?:实验进展|进展汇报)(?:\s*#+)?", raw):
+            continue
+        label, sep, body = re.split(r"([：:])", raw.lstrip("# ").rstrip("#* "), maxsplit=1) if re.search(r"[：:]", raw) else (
+            raw.lstrip("# ").rstrip("#* "), "", ""
+        )
+        index = _progress_target(label.strip("* "), headings)
+        if index is not None:
+            current = index
+            if not sep or not body.strip():
+                continue
+            raw = body.strip()
+        if current is None:
+            if re.search(r"待办|下一步|下周|计划|\b(?:todo|next)\b", raw, re.I):
+                kind = 3
+            elif re.search(r"旨在|目标|动机|希望|拟解决|要解决", raw):
+                kind = 0
+            elif re.search(r"结果|对照|准确率|延迟|\b(?:result|latency|accuracy)\b", raw, re.I):
+                kind = 2
+            elif re.search(r"框架|流程|采用|实现|方法|\b(?:framework|pipeline|implemented)\b", raw, re.I):
+                kind = 1
+            else:
+                kind = 2 if extract_numbers(raw) else 0
+            index = _progress_target(_PROGRESS_FIELDS[kind], headings)
+        else:
+            index = current
+        sections.setdefault(headings[index if index is not None else 0], dict(lines=[]))["lines"].append(raw)
+    return sections
+
+
+def _markdown_table(lines: list[str]) -> tuple[dict | None, list[str]]:
+    def row(line):
+        return [cell.strip() for cell in line.strip("|").split("|")]
+
+    for start in range(len(lines) - 2):
+        divider = row(lines[start + 1])
+        if "|" not in lines[start] or len(divider) != len(row(lines[start])) or not all(
+                re.fullmatch(r":?-{3,}:?", cell) for cell in divider):
+            continue
+        end = start + 2
+        while end < len(lines) and "|" in lines[end] and len(row(lines[end])) == len(divider):
+            end += 1
+        if end > start + 2:
+            return dict(headers=row(lines[start]), rows=[row(line) for line in lines[start + 2:end]]), lines[:start] + lines[end:]
+    return None, lines
+
+
+def progress_slide(title: str, data: dict) -> dict:
+    lines = data.get("lines", [])
+    table, lines = (data["table"], lines) if "table" in data else _markdown_table(lines)
+    kind = progress_kind(title)
+    spec = dict(layout="clean_bullets", title=title, section="progress", paper_id=None,
+                bullets=lines or [_PROGRESS_HINTS[kind] if kind is not None else "待补充：本小节进展记录"])
+    if table is not None:
+        spec.update(layout="table_takeaway", takeaway=lines[0] if lines else title, table=table)
+    return spec
+
+
+def progress_agenda(outline: dict, paper_titles: list[str]) -> dict:
+    short = [compact(re.split(r"[:：]", title, maxsplit=1)[0], 16, 5) if title else "论文"
+             for title in paper_titles]
+    return dict(
+        layout="agenda", section="agenda", title=outline.get("agenda_title") or "汇报提纲",
+        left=dict(heading="一、论文阅读", bullets=short or ["待补充：本次论文清单"]),
+        right=dict(heading="二、进展汇报", bullets=outline["progress_sections"].copy()),
+        speaker_notes="\n".join(paper_titles),
+    )
+
+
 def _extract_text(rows: list[dict]) -> list[str]:
     return [row["quote"] for row in rows if row["quote_verified"]]
 
@@ -205,7 +375,8 @@ def evidence_notes(paper: dict) -> str:
     return "\n".join(filter(None, lines))
 
 
-def offline_plan(packet: dict, cover: dict, figures: dict, *, tables: bool = False) -> dict:
+def offline_plan(packet: dict, cover: dict, figures: dict, *, tables: bool = False,
+                 outline: dict | None = None, progress_context: dict | None = None) -> dict:
     papers = packet["papers"]
     agenda = [paper["title"] for paper in papers]
     if len(agenda) > 6:
@@ -246,7 +417,18 @@ def offline_plan(packet: dict, cover: dict, figures: dict, *, tables: bool = Fal
                            rows=[[item["section"], item["quote"]] for item in paper["key_results"]]),
             )
         slides.append(result_slide)
-    return dict(cover=cover, slides=slides)
+    if outline and outline["progress_sections"]:
+        slides[0] = progress_agenda(outline, [paper["title"] for paper in papers])
+        for number, slide in enumerate(slides[1:], 1):
+            short = compact(re.split(r"[:：]", slide.pop("tag"), maxsplit=1)[0], 12, 4)
+            slide["title"] = f"{paper_prefix(outline)}.{number} {short}：{slide['title']}"
+        sections = (progress_context or {}).get("sections", {})
+        slides.extend(progress_slide(title, sections.get(title, {})) for title in outline["progress_sections"])
+    return dict(cover=cover, slides=slides, template_outline=outline or {}, progress_context=progress_context or {})
+
+
+def paper_prefix(outline: dict) -> str:
+    return section_number(outline.get("paper_section_title") or "").split(".")[0] or "1"
 
 
 def _bullet_values(spec):
@@ -269,7 +451,7 @@ def _slide_number(match, slides: list[dict]) -> int:
 
 
 def _editable_lists(spec):
-    if spec.get("layout") == "two_column":
+    if spec.get("layout") in ("two_column", "agenda") and "left" in spec:
         return [spec[side]["bullets"] for side in ("left", "right")]
     return [_bullet_values(spec)]
 
@@ -285,7 +467,9 @@ def _bullet_cap(spec: dict, cap: int) -> None:
 def _split(spec: dict) -> list[dict]:
     items = _bullet_values(spec)
     if spec["layout"] == "two_column":
-        return [dict(spec, layout="clean_bullets", title=spec[side]["heading"], bullets=spec[side]["bullets"])
+        return [dict(spec, layout="clean_bullets",
+                     title=(spec["title"] + " · " if spec.get("section") == "progress" else "") + spec[side]["heading"],
+                     bullets=spec[side]["bullets"])
                 for side in ("left", "right")]
     if spec["layout"] == "table_takeaway":
         table = dict(spec["table"])
@@ -338,7 +522,19 @@ def apply_instructions(plan: dict, instructions: str) -> tuple[dict, bool]:
     """离线处理明确的页码、封面字段、要点上限和常见排版要求。"""
     updated = deepcopy(plan)
     slides = updated["slides"]
+    outline = updated.get("template_outline", {})
+    headings = outline.get("progress_sections", [])
     applied = False
+    edits, instructions = progress_edits(instructions, headings)
+    sections = merge_progress_edits(updated.get("progress_context", {}).get("sections", {}), edits)
+    for title in edits:
+        index = next((i for i, spec in enumerate(slides) if slide_section(spec, outline) == "progress"
+                      and progress_index(spec["title"], [title]) is not None), None)
+        if index is not None:
+            slides[index] = progress_slide(slides[index]["title"], sections[title])
+            applied = True
+    if edits:
+        updated.setdefault("progress_context", {})["sections"] = sections
     for command in re.split(r"[\n；;。]+|[，,]\s*(?=(?:再|把|将|删|标题|姓名|日期|汇报人|精简|给))", instructions):
         page = re.search(_PAGE, command, re.I)
         if page and re.search(r"删(?:除|掉|去)?|移除|\b(?:delete|remove)\b", command, re.I):
@@ -383,10 +579,14 @@ def apply_instructions(plan: dict, instructions: str) -> tuple[dict, bool]:
             if not 1 <= cap <= 6:
                 raise ValueError("要点上限须为 1 至 6 条")
             for spec in [slides[_slide_number(page, slides)]] if page else slides:
+                if headings and slide_section(spec, outline) == "agenda":
+                    continue
                 _bullet_cap(spec, cap)
             applied = True
         if takeaway_request:
             for spec in [slides[_slide_number(page, slides)]] if page else slides:
+                if headings and slide_section(spec, outline) != "papers":
+                    continue
                 choices = [spec.get("takeaway"), spec.get("conclusion_title"),
                            *(item for group in _editable_lists(spec) for item in group)]
                 if result := next((item for item in choices if _text(item)), ""):
@@ -397,35 +597,157 @@ def apply_instructions(plan: dict, instructions: str) -> tuple[dict, bool]:
     return updated, applied
 
 
-def check_model_slides(proposed: dict, *, allowed_ids: set[str], evidence: dict | None = None) -> list[dict]:
+def _progress_labels(headings: list[str]) -> str:
+    labels = {label for title in headings for label in (title, section_number(title)) if label}
+    return "|".join(map(re.escape, sorted(labels, key=len, reverse=True)))
+
+
+def progress_edits(instructions: str, headings: list[str]) -> tuple[dict, str]:
+    """提取用户明确给出的修订正文，页码和排版指令不进入数字证据。"""
+    if not headings:
+        return {}, instructions
+    target = _progress_labels(headings)
+    pattern = re.compile(
+        rf"(?m)(?:^|(?<=[；;]))[^\S\n]*(?:#{{1,6}}[^\S\n]*|(?:请)?"
+        r"(?P<prefix>把|将|给|在|修改|更新|补充)?[^\S\n]*)"
+        rf"(?P<label>{target})(?![.．\d])\s*(?:"
+        r"(?:页\s*)?(?:的?(?:内容|正文|实验结果|待办)\s*)?"
+        r"(?P<operation>改为|改成|更新为|修改为|替换为|补充|增加|新增|加入|加一条)"
+        r"[^\S\n]*[:：]?|[:：])[^\S\n]*(?P<body>[^\n；;]+)",
+        re.I,
+    )
+    edits = {}
+    for match in pattern.finditer(instructions):
+        if (index := _progress_target(match["label"], headings)) is not None:
+            appending = match["prefix"] == "补充" or match["operation"] in ("补充", "增加", "新增", "加入", "加一条")
+            lines = _progress_lines(match["body"])
+            if lines:
+                edits[headings[index]] = dict(lines=lines, append=appending)
+    rest = pattern.sub("", instructions).strip(" \t\r\n；;")
+    if re.match(r"^\s*#{1,6}\s+", rest):
+        first = rest.splitlines()[0].lstrip("# ").strip()
+        if _progress_target(first, headings) is not None:
+            return edits | parse_progress(rest, headings), ""
+    return edits, rest
+
+
+def merge_progress_edits(sections: dict, edits: dict) -> dict:
+    result = sections.copy()
+    for title, edit in edits.items():
+        item = {key: value for key, value in edit.items() if key != "append"}
+        if edit.get("append"):
+            prior = result.get(title, {})
+            item = dict(prior, lines=[*prior.get("lines", []), *item["lines"]])
+        result[title] = item
+    return result
+
+
+def move_progress_section(instructions: str, headings: list[str]) -> tuple[list[str], str]:
+    """只在用户明确指定小节和位置时调整实验进展内部的顺序。"""
+    if not headings:
+        return headings, instructions
+    target = _progress_labels(headings)
+    match = re.search(
+        rf"(?:把|将)?\s*({target})\s*(?:移动?|放|调|排)(?:到|至|在)\s*({target})\s*(之前|之后|前面|后面|前|后)",
+        instructions, re.I,
+    )
+    if not match or (source := _progress_target(match[1], headings)) is None or (
+        destination := _progress_target(match[2], headings)) is None or source == destination:
+        return headings, instructions
+    order = headings.copy()
+    section = order.pop(source)
+    order.insert(order.index(headings[destination]) + int(match[3].endswith(("后", "后面"))), section)
+    return order, (instructions[:match.start()] + instructions[match.end():]).strip(" \t\r\n；;。")
+
+
+def check_model_slides(proposed: dict, *, allowed_ids: set[str], evidence: dict | None = None,
+                       template_outline: dict | None = None, progress_context: dict | None = None) -> list[dict]:
     slides = proposed.get("slides")
     if not isinstance(slides, list) or len(slides) > MAX_SLIDES:
         raise ValueError("模型返回的内容页数量无效")
     combined = set().union(*(evidence.get(paper_id, ()) for paper_id in allowed_ids)) if evidence is not None else set()
-    for slide in slides:
+    progress = (template_outline or {}).get("progress_sections", [])
+    progress_numbers = {number_key(token) for text in _display_text(progress_context or {})
+                        for token in extract_numbers(text)}
+    seen_papers = False
+    last_progress = -1
+    for index, slide in enumerate(slides):
         if not isinstance(slide, dict):
             raise ValueError("模型返回的内容页无效")
         paper_id = slide.get("paper_id")
         if paper_id is not None and (not isinstance(paper_id, str) or paper_id not in allowed_ids):
             raise ValueError("模型返回了未绑定的论文 ID")
-        if evidence is None:
+        if "section" in slide and (not isinstance(slide["section"], str) or slide["section"] not in SECTIONS):
+            raise ValueError("模型返回了无效的章节")
+        section = slide_section(slide, template_outline)
+        title = _text(slide.get("title"))
+        progress_page = progress_index(title, progress)
+        if template_outline is not None and not progress and section == "progress":
+            raise ValueError("当前模板与输入未要求实验进展")
+        if progress:
+            if section == "agenda":
+                if index != 0 or slide.get("layout") != "agenda" or paper_id is not None:
+                    raise ValueError("汇报提纲须为首张内容页")
+            elif index == 0:
+                raise ValueError("汇报提纲须为首张内容页")
+            elif section == "papers":
+                if last_progress >= 0 or progress_heading(title, template_outline) or slide.get("layout") == "agenda":
+                    raise ValueError("所有论文分析页须排在实验进展之前")
+                seen_papers = True
+            else:
+                if not seen_papers or paper_id is not None:
+                    raise ValueError("实验进展须排在论文分析之后且不绑定论文 ID")
+                if progress_page not in (last_progress, last_progress + 1):
+                    raise ValueError("实验进展须覆盖模板小节并保持模板顺序")
+                if slide.get("layout") == "agenda":
+                    raise ValueError("实验进展页不能使用提纲版式")
+                last_progress = progress_page
+        if evidence is None and (section != "progress" or progress_context is None):
             continue
         if paper_id is None and slide.get("layout") not in ("agenda", "clean_bullets", "two_column", "table_takeaway"):
             raise ValueError("模型生成的论文内容页须绑定有效论文 ID")
         # 对论文展示的新实验数字做存在性复核（保留个位序数词 0–9，并允许表格内省略已出现在原文百分数里的 % 符号）。
-        raw_allowed = combined if paper_id is None else set(evidence.get(paper_id, ()))
-        allowed = raw_allowed | {val[:-1] for val in raw_allowed if val.endswith("%")} | {str(i) for i in range(10)}
-        display = [list(map(_bullet_text, _bullet_values(slide))),
-                   *(slide.get(key) for key in ("title", "caption", "table", "takeaway"))]
-        for side in ("left", "right"):
-            if isinstance(column := slide.get(side), dict):
+        raw_allowed = combined if paper_id is None else set((evidence or {}).get(paper_id, ()))
+        if section == "progress":
+            raw_allowed = raw_allowed | progress_numbers
+        allowed = raw_allowed | {val[:-1] for val in raw_allowed if val.endswith("%")}
+        if section != "progress":
+            allowed |= set("0123456789")
+        if progress:
+            if section == "agenda":
+                # 两栏提纲由程序按已选论文和模板生成。
+                continue
+            if section == "progress" and progress_page is not None:
+                original = progress[progress_page]
+                title = title[len(original):] if title.startswith(original) else _NUMBER_PREFIX.sub("", title)
+            elif section_number(title).split(".")[0] == paper_prefix(template_outline):
+                title = _NUMBER_PREFIX.sub("", title)
+        takeaway = slide.get("takeaway")
+        if isinstance(takeaway, str) and _same_heading(takeaway, _text(slide.get("title"))):
+            takeaway = None
+        display = [list(map(_bullet_text, _bullet_values(slide))), title, takeaway,
+                   *(slide.get(key) for key in ("caption", "table", "source", "tag"))]
+        columns = slide.get("columns")
+        for i, side in enumerate(("left", "right")):
+            column = slide.get(side) or slide.get(side + "_column") or (
+                columns[i] if isinstance(columns, list) and len(columns) > i else None)
+            if isinstance(column, dict):
                 display.extend((column.get("heading") or column.get("title"),
                                 list(map(_bullet_text, _bullet_values(column)))))
+        if section == "progress":
+            display.append(slide.get("speaker_notes"))
         for text in _display_text(display):
-            screen = _BLOCK.sub("", _MATH.sub("", text))
+            screen = _BLOCK.sub("", text if section == "progress" else _MATH.sub("", text))
+            if section == "progress":
+                for heading in progress:
+                    screen = re.sub(rf"(?m)^\s*{re.escape(heading)}(?=\s|$)", "", screen)
+                screen = re.sub(r"第\s*[0-9](?![\d.%％])(?=\s*(?:[个项条组步页轮次阶段类名位、，：:]|$))", "", screen)
+                screen = re.sub(r"(?m)^\s*[0-9][.)、]\s+", "", screen)
             bad = [token for token in extract_numbers(screen) if number_key(token) not in allowed]
             if bad:
                 raise ValueError(f"模型返回了组会证据中未出现的实验数字（{', '.join(bad[:5])}）")
+    if progress and (not seen_papers or last_progress != len(progress) - 1):
+        raise ValueError("实验进展须覆盖模板小节并保持模板顺序")
     return slides
 
 
@@ -452,12 +774,26 @@ def model_numbers(paper: dict) -> set[str]:
 
 def normalize_plan(raw: dict, *, figures: dict, source_figures: dict | None = None, evidence: dict | None = None) -> dict:
     content = []
+    outline = raw.get("template_outline", {})
+    if raw.get("progress_order"):
+        outline = dict(outline, progress_sections=raw["progress_order"])
+    progress = outline.get("progress_sections", [])
+    paper_number = 0
     for slide in raw["slides"]:
+        if progress and slide_section(slide, outline) == "papers":
+            paper_number += 1
+            title = _text(slide.get("title"))
+            if section_number(title).split(".")[0] != paper_prefix(outline):
+                slide = dict(slide, title=f"{paper_prefix(outline)}.{paper_number} {title}")
         paper_id = slide.get("paper_id")
         page, path = slide.get("source_slide"), slide.get("figure_path")
         prior = (source_figures or {}).get(page) if type(page) is int else None
         explicit = (source_figures or {}).get(path) if isinstance(path, str) else None
         figure = explicit or prior or figures.get(paper_id)
         note = (evidence or {}).get(paper_id, "")
-        content.append(normalize_slide(slide, figure=figure, note=note))
-    return dict(cover=raw["cover"], slides=content)
+        content.append(normalize_slide(slide, figure=figure, note=note, outline=outline))
+    normalized = dict(cover=raw["cover"], slides=content, template_outline=raw.get("template_outline", {}),
+                      progress_context=raw.get("progress_context", {}))
+    if raw.get("progress_order"):
+        normalized["progress_order"] = raw["progress_order"]
+    return normalized
