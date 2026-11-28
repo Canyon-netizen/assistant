@@ -411,8 +411,9 @@ def check_model_slides(proposed: dict, *, allowed_ids: set[str], evidence: dict 
             continue
         if paper_id is None and slide.get("layout") not in ("agenda", "clean_bullets", "two_column", "table_takeaway"):
             raise ValueError("模型生成的论文内容页须绑定有效论文 ID")
-        # 对论文展示的新实验数字做存在性复核（保留个位序数词如 1–9，仍严格拦截百分比、小数与 >=10 的数值）。
-        allowed = (combined if paper_id is None else set(evidence.get(paper_id, ()))) | {str(i) for i in range(10)}
+        # 对论文展示的新实验数字做存在性复核（保留个位序数词 0–9，并允许表格内省略已出现在原文百分数里的 % 符号）。
+        raw_allowed = combined if paper_id is None else set(evidence.get(paper_id, ()))
+        allowed = raw_allowed | {val[:-1] for val in raw_allowed if val.endswith("%")} | {str(i) for i in range(10)}
         display = [list(map(_bullet_text, _bullet_values(slide))),
                    *(slide.get(key) for key in ("title", "caption", "table", "takeaway"))]
         for side in ("left", "right"):
