@@ -341,6 +341,10 @@ a = Analysis(
     runtime_hooks=[],
     excludes=excludes,
     noarchive=False,
+    # python-pptx 在 pptx/oxml/__init__.py 和 pptx/shapes/shapetree.py 中通过
+    # os.path.join(thisdir, "..", "templates", ...) 按真实磁盘目录加载 notes.xml 等模板；
+    # 若 pptx 被压进 PYZ，macOS 下不存在 pptx/oxml/ 实体目录会导致 ../templates 解析报 ENOENT。
+    module_collection_mode={"pptx": "py"},
 )
 
 pyz = PYZ(a.pure)
