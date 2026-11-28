@@ -596,10 +596,11 @@
       const response = await fetch(url, {...options, signal:controller.signal});
       if (!response.ok) throw new Error(await _httpErrorText(response));
       const result = await response.json();
+      const validKeywords = k => typeof k === 'string' || (Array.isArray(k) && k.every(item => typeof item === 'string'));
       if (result.status !== 'ok' || !/^[0-9a-f]{64}$/.test(result.revision || '')
           || !Array.isArray(result.subscriptions) || typeof result.notice !== 'string'
           || !Number.isInteger(result.active_count) || result.active_count < 0
-          || result.subscriptions.some(s => !s || typeof s.name !== 'string' || typeof s.keywords !== 'string'
+          || result.subscriptions.some(s => !s || typeof s.name !== 'string' || !validKeywords(s.keywords)
             || typeof s.enabled !== 'boolean' || !Number.isInteger(s.max_results) || s.max_results < 1 || s.max_results > 50
             || !Array.isArray(s.categories) || s.categories.some(c => typeof c !== 'string'))
           || result.active_count !== result.subscriptions.filter(s => s.enabled).length) throw new Error('订阅响应无法判读');
@@ -631,7 +632,7 @@
       _subscriptionDraft = null;
       host.innerHTML = `<h4>关注方向现在由课题管理</h4>
         ${(Array.isArray(data.direction_projects)?data.direction_projects:[]).map(p=>`<div class="pro-subscription-row"><strong>${escapeHtml(p.title)}</strong> · 版本 ${escapeHtml(p.version)} <button type="button" data-pro-direction-project="${escapeHtml(p.project_id)}">去课题里改</button></div>`).join('')}
-        <h4>当前生效的订阅</h4>${data.subscriptions.filter(s=>s.enabled).map(s=>`<div class="pro-subscription-row"><strong>${escapeHtml(s.name)}</strong><div class="pro-meta">检索词：${escapeHtml(s.keywords)} · 分类：${escapeHtml(s.categories.join(' / ') || '未限定')}</div></div>`).join('') || '<div class="pro-meta">当前没有生效的订阅。</div>'}
+        <h4>当前生效的订阅</h4>${data.subscriptions.filter(s=>s.enabled).map(s=>`<div class="pro-subscription-row"><strong>${escapeHtml(s.name)}</strong><div class="pro-meta">检索词：${escapeHtml(Array.isArray(s.keywords) ? s.keywords.join('；') : s.keywords)} · 分类：${escapeHtml(s.categories.join(' / ') || '未限定')}</div></div>`).join('') || '<div class="pro-meta">当前没有生效的订阅。</div>'}
         <button type="button" data-pro-sub-action="refresh">重读配置</button>`;
       _renderPaperScan();
       return;
