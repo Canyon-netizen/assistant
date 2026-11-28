@@ -140,8 +140,9 @@ def normalize_slide(raw: dict, *, figure: dict | None = None, note: str = "") ->
         budget.details.extend(filter(None, map(_bullet_text, _bullet_values(raw))))
     elif layout == "two_column":
         column_budget = budget.remaining / 2
-        for side, label in (("left", "启发"), ("right", "待验证")):
-            data = raw.get(side)
+        cols = raw.get("columns") if isinstance(raw.get("columns"), list) and len(raw.get("columns")) >= 2 else None
+        for idx, (side, label) in enumerate((("left", "启发"), ("right", "待验证"))):
+            data = raw.get(side) or raw.get(side + "_column") or (cols[idx] if cols else None)
             if not isinstance(data, dict):
                 raise ValueError("双栏页须提供 left 和 right")
             column = _Budget()
