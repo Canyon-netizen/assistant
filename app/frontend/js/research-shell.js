@@ -53,14 +53,14 @@
     if(typeof data.db_exists!=='boolean' || typeof data.degraded!=='boolean' ||
       !['papers','chunks','embedded'].every(k=>Number.isSafeInteger(data[k]) && data[k]>=0) || !legs ||
       !['body','meta'].every(k=>legs[k] && ['ok','missing','stale','unknown'].includes(legs[k].state) && Number.isSafeInteger(legs[k].rows) && legs[k].rows>=0) ||
-      !legs.vector || !['ok','none','missing','mismatch','unknown'].includes(legs.vector.state) ||
+      !legs.vector || !['ok','partial','none','missing','mismatch','unknown'].includes(legs.vector.state) ||
       !Number.isSafeInteger(legs.vector.rows) || legs.vector.rows<0 ||
       typeof legs.vector.configured!=='string' || !Array.isArray(legs.vector.models) ||
       legs.vector.models.some(m=>typeof m!=='string'))throw new Error('论文索引状态无法判读');
     if((!data.db_exists && (data.papers || data.chunks || data.embedded)) ||
       (legs.meta.state==='ok' && legs.meta.rows!==data.papers) ||
       (legs.body.state==='ok' && legs.body.rows!==data.chunks))throw new Error('关键词索引状态相互矛盾');
-    if(legs.vector.state==='ok' && (!legs.vector.configured || legs.vector.rows===0 ||
+    if((legs.vector.state==='ok' || legs.vector.state==='partial') && (!legs.vector.configured || legs.vector.rows===0 ||
       !legs.vector.models.includes(legs.vector.configured) || legs.vector.rows>data.embedded))
       throw new Error('向量库存状态相互矛盾');
     return {data};
@@ -96,10 +96,17 @@
         const meta=d.index_legs.meta.state, body=d.index_legs.body.state;
         const good=meta==='ok' && body==='ok';
         keyword=capability('关键词检索',good?'索引数量一致':'索引需检查',`${d.papers.toLocaleString('zh-CN')} 篇论文。${good?'标题/摘要与正文索引数量一致；本次没有执行查询。':'部分索引缺失、数量不一致或未知；查询结果可能不完整。'}`,'papers','检索本地论文',good?'observed':'warning');
-        const detail=v.state==='ok'?`${v.configured} · ${v.rows.toLocaleString('zh-CN')} 条向量。库存匹配当前模型；输入主题并选择语义相关性，查询后查看本次状态。`:
+        const pct=Number.isFinite(v.covered_pct)?`（覆盖 ${v.covered_pct}%）`:'';
+        const backendNote=v.backend_detail?` ${v.backend_detail}。`:'';
+        const detail=v.state==='ok'?`${v.configured} · ${v.rows.toLocaleString('zh-CN')} 条向量。${backendNote}库存匹配当前模型；输入主题并选择语义相关性，查询后查看本次状态。`:
+          v.state==='partial'?`${v.configured} · ${v.rows.toLocaleString('zh-CN')} 条向量${pct}。${backendNote}可用于语义和跨语言检索（参考文献段按策略跳过）。`:
           v.state==='mismatch'?`库内模型 ${v.models.join('、')} 与当前 ${v.configured||'未配置模型'} 不匹配。`:
           ['none','missing'].includes(v.state)?'当前模型没有可用向量库存；仍可尝试关键词查询。':'当前向量库存无法判读。';
-        semantic=capability('语义检索',v.state==='ok'?'实际检索尚待验证':v.state==='mismatch'?'嵌入模型不匹配':['none','missing'].includes(v.state)?'尚无匹配向量':'状态未知',detail,'papers','去文献库验证',v.state==='mismatch'?'warning':'unknown');
+        const semStatus=v.state==='ok'?(v.backend_state==='ok'?'向量已就绪':'实际检索尚待验证'):
+          v.state==='partial'?(v.backend_state==='ok'?`向量已就绪${pct}`:`部分覆盖${pct}`):
+          v.state==='mismatch'?'嵌入模型不匹配':['none','missing'].includes(v.state)?'尚无匹配向量':'状态未知';
+        const semTone=(v.state==='ok'||v.state==='partial')&&v.backend_state==='ok'?'observed':v.state==='mismatch'?'warning':'unknown';
+        semantic=capability('语义检索',semStatus,detail,'papers','去文献库验证',semTone);
       }
     }
     return `<div class="shell-capabilities-head"><h2>当前能力</h2><span>只读状态 · 不触发生成</span></div><div class="shell-capabilities-grid">${model}${keyword}${semantic}</div>`;
