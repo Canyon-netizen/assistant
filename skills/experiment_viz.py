@@ -1,6 +1,6 @@
 r"""experiment_viz skill — 从 CSV/JSON 生成图表 / LaTeX 表格。
 
-依赖 matplotlib（pip install matplotlib）用于图表。使用 Agg 后端，无显示器也能跑。
+图表优先使用 matplotlib 的 Agg 后端，不可用时回退到 Pillow。
 
 v1.1.0: 添加 LaTeX 表格导出（booktabs + pgfplots）
 """
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -84,13 +85,13 @@ def render_chart(
     output: str = "chart.png",
     dpi: int = 150,
 ) -> Dict[str, Any]:
-    """Agg 后端出图（无显示器也能跑），返回输出信息。"""
+    """优先使用 Agg 出图，返回输出信息。"""
     try:
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
     except Exception as e:
-        return {"error": f"matplotlib 不可用: {e}. 请运行: pip install matplotlib"}
+        return _render_chart_pil(series, kind, title, xlabel, ylabel, output, dpi, e)
 
     fig, ax = plt.subplots(figsize=(6.4, 4.0), dpi=dpi)
     for s in series:
@@ -114,6 +115,179 @@ def render_chart(
         "kind": kind,
         "series_count": len(series),
         "points": sum(len(s["x"]) for s in series),
+    }
+
+
+def _render_chart_pil(
+    series: List[Dict[str, Any]], kind: str, title: str, xlabel: str, ylabel: str,
+    output: str, dpi: int, matplotlib_error: Exception,
+) -> Dict[str, Any]:
+    """为缺少 matplotlib 的环境绘制柱状图或折线图。"""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except Exception as e:
+        return {"error": f"matplotlib 不可用: {matplotlib_error}，Pillow 不可用: {e}"}
+
+    path = Path(output)
+    extension = path.suffix.lower() or ".png"
+    image_format = Image.registered_extensions().get(extension)
+    if image_format not in Image.SAVE:
+        return {"error": f"Pillow 不支持输出格式 {extension}，请使用 PNG 等受支持的格式"}
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    def load_font(size):
+        for name in (
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            "NotoSansCJK-Regular.ttc",
+            "DejaVuSans.ttf",
+        ):
+            try:
+                return ImageFont.truetype(name, size)
+            except (OSError, ImportError):
+                continue
+        try:
+            return ImageFont.load_default(size=size)
+        except (TypeError, OSError, ImportError):  # 兼容旧版 Pillow 或缺少 FreeType
+            return ImageFont.load_default()
+
+    def fit_text(label, font, max_width):
+        label = " ".join(str(label).split())
+        try:
+            box = font.getbbox(label)
+        except UnicodeEncodeError:
+            label = label.encode("latin-1", errors="replace").decode("latin-1")
+            box = font.getbbox(label)
+        if box[2] - box[0] <= max_width:
+            return label, box
+        # 以像素宽度截断，兼容全角字符和比例字体。
+        low, high = 0, len(label)
+        while low < high:
+            middle = (low + high + 1) // 2
+            bounds = font.getbbox(label[:middle] + "...")
+            if bounds[2] - bounds[0] <= max_width:
+                low = middle
+            else:
+                high = middle - 1
+        label = label[:low] + "..." if low else ""
+        return label, font.getbbox(label)
+
+    palette = ("#0072B2", "#E69F00", "#009E73", "#CC79A7", "#D55E00", "#56B4E9")
+    ink, grid = "#263241", "#E4E8ED"
+    width, height = 1280, 760
+    left, top, right, bottom = 146, 104, 1232, 616
+    legend_columns = min(4, len(series))
+    if len(series) > 1:
+        height += 30 * ((len(series) - 1) // legend_columns)
+    image = Image.new("RGB", (width, height), "white")
+    draw = ImageDraw.Draw(image)
+    title_font, axis_font, tick_font = load_font(34), load_font(22), load_font(17)
+
+    def write(label, x, y, font, max_width, align=0.5):
+        label, (x0, y0, x1, _) = fit_text(label, font, max_width)
+        draw.text((x - align * (x1 - x0) - x0, y - y0), label, font=font, fill=ink)
+
+    is_bar = kind == "bar"
+    numeric_x = not is_bar and all(
+        isinstance(x, (int, float)) and math.isfinite(x) for s in series for x in s["x"]
+    )
+    if numeric_x:
+        values_x = sorted({x for s in series for x in s["x"]})
+    else:
+        values_x = list(dict.fromkeys(str(x) for s in series for x in s["x"]))
+    slot = (right - left) / max(1, len(values_x))
+    x_positions = {x: left + (i + 0.5) * slot for i, x in enumerate(values_x)}
+    if numeric_x and len(values_x) > 1:
+        x_scale = max(abs(values_x[0]), abs(values_x[-1]))
+        x_low, x_high = values_x[0] / x_scale, values_x[-1] / x_scale
+        if x_low < x_high:
+            # 数值横轴保留实际间距，并给边上的点留出空间。
+            x_positions = {
+                x: left + 40 + (right - left - 80) * (x / x_scale - x_low) / (x_high - x_low)
+                for x in values_x
+            }
+
+    values_y = [y for s in series for y in s["y"] if math.isfinite(y)]
+    if is_bar:
+        values_y.append(0)
+    # 先缩放再计算跨度，避免一正一负的大数相减溢出。
+    y_scale = max((abs(y) for y in values_y), default=0) or 1
+    y_low = min(values_y, default=0) / y_scale
+    y_high = max(values_y, default=1) / y_scale
+    if y_low == y_high:
+        y_low -= 0.5
+        y_high += 0.5
+
+    def y_position(value):
+        fraction = (value / y_scale - y_low) / (y_high - y_low)
+        return bottom - 34 - (bottom - top - 68) * fraction
+
+    write(title or path.stem, width / 2, 34, title_font, width - 64)
+    write(xlabel, (left + right) / 2, bottom + 54, axis_font, right - left)
+    if ylabel:
+        label, (x0, y0, x1, y1) = fit_text(ylabel, axis_font, bottom - top)
+        label_image = Image.new("RGB", (max(1, x1 - x0), max(1, y1 - y0)), "white")
+        ImageDraw.Draw(label_image).text((-x0, -y0), label, font=axis_font, fill=ink)
+        rotated = label_image.transpose(Image.Transpose.ROTATE_90)
+        image.paste(rotated, (24, (top + bottom - rotated.height) // 2))
+
+    for i in range(6):
+        fraction = i / 5
+        value = ((1 - fraction) * y_low + fraction * y_high) * y_scale
+        py = bottom - 34 - (bottom - top - 68) * fraction
+        draw.line((left, py, right, py), fill=grid)
+        write(f"{value:.4g}", left - 12, py - 8, tick_font, 94, align=1)
+    draw.line([(left, top), (left, bottom), (right, bottom)], fill=ink, width=2)
+
+    # 按实际像素间距挑选刻度，密集分类和不均匀的数值轴都不会重叠。
+    last_tick = left - 122
+    for value in values_x:
+        px = x_positions[value]
+        if px - last_tick >= 122:
+            draw.line((px, bottom, px, bottom + 5), fill=ink, width=2)
+            write(value, px, bottom + 13, tick_font, 110)
+            last_tick = px
+
+    if is_bar:
+        baseline = y_position(0)
+        draw.line((left, baseline, right, baseline), fill=grid)
+        bar_width = min(160, slot * 0.8) / max(1, len(series))
+    for index, item in enumerate(series):
+        color = palette[index % len(palette)]
+        previous = None
+        for x, y in zip(item["x"], item["y"]):
+            if not math.isfinite(y):
+                previous = None
+                continue
+            px = x_positions[x if numeric_x else str(x)]
+            py = y_position(y)
+            if is_bar:
+                px += (index - (len(series) - 1) / 2) * bar_width
+                half = max(0, bar_width - 3) / 2
+                draw.rectangle((px - half, min(py, baseline), px + half, max(py, baseline)), fill=color)
+                value = f"{y:.4g}"
+                if tick_font.getlength(value) <= bar_width:
+                    write(value, px, py - 22 if y >= 0 else py + 5, tick_font, bar_width)
+            else:
+                if previous is not None:
+                    draw.line((previous, (px, py)), fill=color, width=4)
+                draw.ellipse((px - 4, py - 4, px + 4, py + 4), fill=color)
+                previous = (px, py)
+
+        if len(series) > 1:
+            legend_width = (right - left) / legend_columns
+            row, column = divmod(index, legend_columns)
+            lx, ly = left + column * legend_width, 716 + row * 30
+            draw.rectangle((lx, ly, lx + 14, ly + 14), fill=color)
+            write(item["label"], lx + 24, ly, tick_font, legend_width - 38, align=0)
+
+    image.save(path, format=image_format, dpi=(dpi, dpi))
+    return {
+        "output": str(path.resolve()),
+        "format": extension.lstrip("."),
+        "kind": kind,
+        "series_count": len(series),
+        "points": sum(len(s["x"]) for s in series),
+        "renderer": "pillow",
     }
 
 
@@ -277,8 +451,8 @@ def run(
         series,
         kind=kind,
         title=title,
-        xlabel=xlabel,
-        ylabel=ylabel,
+        xlabel=xlabel or x,
+        ylabel=ylabel or y,
         output=output,
         dpi=dpi,
     )
