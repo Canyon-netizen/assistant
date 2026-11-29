@@ -10,6 +10,7 @@
   let host=null, projects=[], selected='', detail=null, choices=[], message='', pending=false, load=0, known=false;
   let creating={title:'',objective:'',stage:'literature'}, submission=null;
   let creatingDirections='',submissionDirections='';
+  let objectiveAiPending=false, objectiveSuggestion=null;
   const drafts=new Map();
   const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const el=id=>document.getElementById('rp-'+id);
@@ -19,8 +20,8 @@
     return p && validId(p.id) && typeof p.title==='string' && typeof p.objective==='string'
       && STAGES[p.stage] && ['active','archived'].includes(p.status) && Number.isSafeInteger(p.revision) && p.revision>0;
   }
-  async function request(url,method='GET',body) {
-    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
+  async function request(url,method='GET',body,timeout=8000) {
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);
     try {
       const response=await fetch(url,{method,signal:controller.signal,
         ...(body?{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})});
@@ -39,6 +40,74 @@
     const d=draft(); if (!d || !el('title')) return;
     Object.assign(d,{title:el('title').value,objective:el('objective').value,stage:el('stage').value});
     if(!selected&&el('directions-text'))creatingDirections=el('directions-text').value;
+  }
+  const objectiveKey=()=>selected||'__new__';
+  const objectiveLocked=()=>pending||detail?.status==='archived'||(!selected&&!!submission);
+  function syncObjectiveAI() {
+    if(!live()||!el('objective-ai'))return;
+    const button=el('objective-ai'), preview=el('objective-preview');
+    const locked=objectiveLocked(), suggestion=objectiveSuggestion;
+    button.disabled=locked||objectiveAiPending;
+    button.textContent=objectiveAiPending?'正在生成草稿…':'✨ AI 辅助完善研究目标';
+    preview.hidden=suggestion?.key!==objectiveKey();
+    preview.innerHTML=preview.hidden?'':`
+      <div class="rp-ai-preview-head"><strong>AI 完善草稿（未保存，采纳前不会覆盖当前内容）</strong>
+        <span>${esc([suggestion.provider,suggestion.model].filter(Boolean).join(' · '))}</span></div>
+      ${suggestion.highlights.length?`<ul class="rp-ai-highlights">${suggestion.highlights.map(item=>`<li>${esc(item)}</li>`).join('')}</ul>`:''}
+      <div class="rp-ai-objective">${esc(suggestion.objective)}</div>
+      <div class="pro-actions"><button type="button" id="rp-objective-apply"${locked?' disabled':''}>采纳写入研究目标</button>
+        <button type="button" id="rp-objective-discard">放弃草稿</button></div>`;
+  }
+  function objectiveMessage(text) {
+    message=text;
+    if(live()&&el('message'))el('message').textContent=message;
+  }
+  async function generateObjective() {
+    if(objectiveLocked()||objectiveAiPending)return;
+    remember();
+    const d=draft();
+    if(!d)return;
+    const title=d.title.trim(), draft_text=d.objective.trim()||title;
+    if(!draft_text){
+      objectiveMessage('请先输入项目名称或几句初步想法，再使用 AI 辅助完善。');
+      return;
+    }
+    const key=objectiveKey(), isNew=!selected;
+    objectiveAiPending=true;
+    objectiveMessage('正在生成研究目标草稿…');
+    syncObjectiveAI();
+    try {
+      const {objective,highlights,provider,model}=await request(API+'/objective-draft','POST',
+        {draft_text,title,stage:d.stage,project_id:selected||null},150000);
+      if(typeof objective!=='string'||!objective.trim()||!Array.isArray(highlights)
+        ||highlights.some(item=>typeof item!=='string')||typeof provider!=='string'||typeof model!=='string'){
+        throw new Error('服务返回的草稿无法判读');
+      }
+      if(isNew&&d!==creating)return;
+      objectiveSuggestion={key,objective,highlights,provider,model};
+      if(key===objectiveKey()&&!pending)objectiveMessage('研究目标草稿已生成，可预览后采纳。');
+    } catch(error) {
+      if(key===objectiveKey()&&!pending&&(!isNew||d===creating)){
+        const reason=error.name==='AbortError'?'等待模型生成超时，请稍后重试。':error.message;
+        objectiveMessage('研究目标草稿生成失败：'+reason);
+      }
+    } finally {
+      objectiveAiPending=false;
+      syncObjectiveAI();
+    }
+  }
+  function resolveObjective(apply) {
+    if(objectiveSuggestion?.key!==objectiveKey()||(apply&&objectiveLocked()))return;
+    remember();
+    if(apply){
+      const d=draft(), input=el('objective');
+      if(!d||!input)return;
+      d.objective=input.value=objectiveSuggestion.objective;
+      objectiveMessage('已写入研究目标输入框，可继续微调后点击保存。');
+      input.focus?.();
+    }
+    objectiveSuggestion=null;
+    syncObjectiveAI();
   }
   function taskCard(item) {
     const title=item.task?.title||item.title_at_link;
@@ -69,7 +138,9 @@
       ${detail?`<div class="rp-section-tabs" role="tablist" aria-label="课题内容">${Object.entries(SECTIONS).map(([key,label])=>`<button type="button" role="tab" id="rp-tab-${key}" aria-controls="rp-section-${key}" data-rp-section-link="${key}">${label}</button>`).join('')}</div>`:''}
       <section id="rp-section-overview" data-rp-section="overview" role="tabpanel" aria-labelledby="rp-tab-overview">
       ${d?`<form id="rp-form" class="pro-subscriptions"><label for="rp-title">项目名称</label><input id="rp-title" maxlength="120" value="${esc(d.title)}"${disabled?' disabled':''} style="width:100%">
-        <label for="rp-objective">研究目标</label><textarea id="rp-objective" maxlength="3000" rows="4"${disabled?' disabled':''} style="width:100%">${esc(d.objective)}</textarea>
+        <div class="rp-label-row"><label for="rp-objective">研究目标</label><button type="button" id="rp-objective-ai" class="rp-ai-btn">✨ AI 辅助完善研究目标</button></div>
+        <textarea id="rp-objective" maxlength="3000" rows="4"${disabled?' disabled':''} style="width:100%">${esc(d.objective)}</textarea>
+        <div id="rp-objective-preview" class="rp-ai-preview" hidden></div>
         ${!selected?`<details${creatingDirections?' open':''}><summary>让助手起草关注方向（可选）</summary><label for="rp-directions-text">写一段话：你在做什么、关心什么、不想看什么</label><textarea id="rp-directions-text" maxlength="3000" rows="3"${disabled?' disabled':''} style="width:100%">${esc(creatingDirections)}</textarea><p class="pro-desc">助手只起草，你确认之后才生效。</p></details>`:''}
         <label for="rp-stage">当前研究阶段（手动维护）</label><select id="rp-stage"${disabled?' disabled':''}>${Object.entries(STAGES).map(([key,label])=>`<option value="${key}"${key===d.stage?' selected':''}>${label}</option>`).join('')}</select>
         <div class="pro-actions"><button type="submit" id="rp-save"${pending?' disabled':''}>${selected?'保存修改':submission?'重试同一创建请求':'创建项目'}</button>
@@ -97,6 +168,7 @@
     });
     if (detail && window.ProjectArtifacts) window.ProjectArtifacts.mount(el('artifacts'),detail);
     syncSections();
+    syncObjectiveAI();
   }
   function syncSections() {
     if (!live()) return;
@@ -146,6 +218,7 @@
   }
   async function created(p) {
     const text=submissionDirections;
+    if(objectiveSuggestion?.key==='__new__')objectiveSuggestion=null;
     selected=p.id;submission=null;submissionDirections='';creatingDirections='';creating={title:'',objective:'',stage:'literature'};detail={...p,tasks:[]};
     if(text.trim())await window.ProjectDirections?.startDraft(p,text);
     return read();
@@ -156,6 +229,8 @@
     const target=event.target.closest('[data-rp-action]');const id=event.target.id;
     if(pending)return;
     if(id==='rp-save')return;
+    if(id==='rp-objective-ai')return generateObjective();
+    if(id==='rp-objective-apply'||id==='rp-objective-discard')return resolveObjective(id==='rp-objective-apply');
     if(id==='rp-refresh'){remember();return read();}
     if(id==='rp-new'){remember();activeSection='overview';selected='';detail=null;message='';return paint();}
     if(id==='rp-cancel'){drafts.delete(selected);message='已载入最近读取的项目内容。';return paint();}

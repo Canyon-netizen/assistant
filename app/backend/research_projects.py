@@ -222,6 +222,7 @@ def project_detail(pid):
 
 def register_research_project_routes(app):
     from fastapi import HTTPException
+    from app.backend.objective_drafting import draft_objective
     from app.backend.paper_tasks import TaskSourceError
 
     def call(operation):
@@ -243,6 +244,10 @@ def register_research_project_routes(app):
     @app.post('/api/research-projects', status_code=201)
     def create_project(body: dict):
         return call(lambda: {'project': ProjectStore().create(body)})
+
+    @app.post('/api/research-projects/objective-draft')
+    def generate_objective_draft(body: dict):
+        return call(lambda: draft_objective(body))
 
     @app.get('/api/research-projects/{project_id}')
     def read_project(project_id: str):

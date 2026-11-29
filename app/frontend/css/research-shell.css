@@ -98,6 +98,20 @@ button:focus-visible, summary:focus-visible { outline:2px solid var(--accent); o
 #research-project-workbench input:focus,#research-project-workbench textarea:focus { outline:1px solid var(--accent); }
 #research-project-workbench .pro-actions #rp-save { background:var(--accent); border-color:var(--accent); color:var(--on-accent); font-weight:600; }
 #research-project-workbench .pro-actions #rp-save:hover:not(:disabled) { background:var(--accent-hover); border-color:var(--accent-hover); color:var(--on-accent); }
+#research-project-workbench .rp-label-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin:16px 0 8px; }
+#research-project-workbench .rp-label-row label { margin:0; }
+#research-project-workbench .rp-ai-btn { border:1px solid var(--border); border-radius:7px; padding:6px 10px; background:var(--accent-soft); color:var(--fg); font-size:12px; }
+#research-project-workbench .rp-ai-btn:hover:not(:disabled) { border-color:var(--accent); }
+#research-project-workbench .rp-ai-btn:disabled { opacity:.6; cursor:default; }
+#research-project-workbench .rp-ai-preview { margin-top:10px; padding:14px; border:1px solid var(--border); border-inline-start:3px solid var(--accent); border-radius:8px; background:var(--bg-elevated); color:var(--fg); overflow-wrap:anywhere; }
+#research-project-workbench .rp-ai-preview-head { display:flex; flex-wrap:wrap; justify-content:space-between; gap:6px 12px; }
+#research-project-workbench .rp-ai-preview-head span { color:var(--fg-dim); font-size:12px; }
+#research-project-workbench .rp-ai-highlights { display:flex; flex-wrap:wrap; gap:6px; list-style:none; padding:0; margin:10px 0 0; }
+#research-project-workbench .rp-ai-highlights li { padding:3px 7px; border-radius:5px; background:var(--accent-soft); font-size:12px; }
+#research-project-workbench .rp-ai-objective { margin-top:10px; white-space:pre-wrap; line-height:1.7; }
+#research-project-workbench .rp-ai-preview .pro-actions { margin-bottom:0; }
+#research-project-workbench .pro-actions #rp-objective-apply { background:var(--accent); border-color:var(--accent); color:var(--on-accent); font-weight:600; }
+#research-project-workbench .pro-actions #rp-objective-apply:hover:not(:disabled) { background:var(--accent-hover); border-color:var(--accent-hover); color:var(--on-accent); }
 #statusbar { font-family:var(--font-ui); padding:0 18px; gap:14px; }
 #status-provider,#status-model,#status-uptime,#status-theme { display:none; }
 /* 状态详情仍可通过侧栏监控访问，健康探测状态保留。 */

@@ -162,4 +162,5 @@ def test_unavailable_task_source_and_missing_ids_do_not_bind(setup, monkeypatch)
 
 def test_full_server_registers_actual_project_routes(setup):
     from app.backend.server import create_app
-    assert '/api/research-projects' in {route.path for route in create_app().routes}
+    paths = {getattr(route, 'path', None) for route in create_app().routes}
+    assert {'/api/research-projects', '/api/research-projects/objective-draft'} <= paths
