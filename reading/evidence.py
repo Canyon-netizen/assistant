@@ -131,10 +131,12 @@ def ordered_model_results(
                 yield result
 
 
-def model_object(caller: Caller, name: str, system: str, payload: dict, max_tokens: int) -> dict:
+def model_object(caller: Caller, name: str, system: str, payload: dict, max_tokens: int,
+                 *, retry_invalid_json: bool = True) -> dict:
     """调用共享模型并只接受完整的 JSON 对象。"""
     prompt = json.dumps(payload, ensure_ascii=False)
-    for attempt in range(2):
+    attempts = 2 if retry_invalid_json else 1
+    for attempt in range(attempts):
         try:
             result = caller.call(name, system, prompt, max_tokens=max_tokens,
                                  temperature=0.2 if attempt else 0)
@@ -151,7 +153,7 @@ def model_object(caller: Caller, name: str, system: str, payload: dict, max_toke
                 raise ValueError("模型须返回 JSON 对象")
             return value
         except ValueError as exc:
-            if attempt:
+            if attempt == attempts - 1:
                 raise
             prompt += f"\n\n上次输出未通过校验：{exc}。请只输出完整、合法的 JSON 对象。"
 

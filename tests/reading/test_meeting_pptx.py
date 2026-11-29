@@ -22,7 +22,7 @@ from app.backend.research_projects import ProjectStore
 from db import connect
 from mcp_server.state import add_feedback, connect_state
 from reading import meeting_pptx as pptx
-from reading.meeting_pptx_plan import check_model_slides, normalize_slide
+from reading.meeting_pptx_plan import check_model_slides, model_numbers, normalize_slide
 from tests.reading.test_group_meeting import BODY, METHOD, RESULT
 
 
@@ -260,6 +260,16 @@ class Planner:
         return {"text": json.dumps(self.answer, ensure_ascii=False)}
 
 
+class ScriptedPlanner(Planner):
+    def __init__(self, *answers):
+        super().__init__()
+        self.answers = iter(answers)
+
+    def call(self, name, system, prompt, **kwargs):
+        self.answer = next(self.answers)
+        return super().call(name, system, prompt, **kwargs)
+
+
 def test_template_and_offline_output_preserve_master_cover_and_number(library, template):
     original_sha = _digest(template)
     info = pptx.inspect_template(template)
@@ -348,9 +358,11 @@ def test_five_model_layouts_budget_and_notes(library, template, tmp_path):
 
 
 def test_model_offline_unknown_id_and_no_image(library, template):
-    offline = _generate(library, template, caller=Planner())
+    unavailable = Planner()
+    offline = _generate(library, template, caller=unavailable)
     assert offline["mode"] == "deterministic"
     assert "离线" in offline["deck_plan"]["model_note"]
+    assert len(unavailable.calls) == 1
     bad = Planner(dict(cover={}, slides=[dict(layout="clean_bullets", title="外来", paper_id="other")]))
     rejected = _generate(library, template, caller=bad)
     assert rejected["mode"] == "deterministic"
@@ -362,6 +374,47 @@ def test_model_offline_unknown_id_and_no_image(library, template):
     clean = Planner(dict(cover={}, slides=[dict(layout="figure_bullets", title="无图", paper_id=BODY,
                                               figure_path="/tmp/untrusted.png", bullets=["对照方法"])]))
     assert _generate(library, template, caller=clean)["slides_summary"][1]["layout"] == "clean_bullets"
+
+
+@pytest.mark.parametrize("revise", [False, True])
+def test_model_retries_with_feedback_for_unverified_number(library, template, revise):
+    first = dict(layout="clean_bullets", title="评估结果", paper_id=BODY, bullets=["数据集包含 277,812 个样本"])
+    corrected = "图编码达到 91.5% 准确率"
+    caller = ScriptedPlanner(dict(cover={}, slides=[first]),
+                             dict(cover={}, slides=[dict(first, bullets=[corrected])]))
+    if revise:
+        original = _generate(library, template, use_llm=False)
+        deck = pptx.revise_meeting_pptx(library[1], deck_id=original["deck_id"],
+                                       instructions="改写评估结果", caller=caller)
+    else:
+        deck = _generate(library, template, caller=caller)
+
+    assert len(caller.calls) == 2
+    (first_name, first_payload), (next_name, next_payload) = caller.calls
+    assert next_name == first_name
+    assert "validation_feedback" not in first_payload
+    assert "未出现的实验数字（277,812）" in next_payload.pop("validation_feedback")
+    assert next_payload == first_payload
+    assert deck["mode"] == "llm", deck["deck_plan"].get("model_note")
+    assert "model_note" not in deck["deck_plan"]
+    assert corrected in _content(Presentation(deck["output_path"]).slides[1])
+
+
+@pytest.mark.parametrize("first_response", ["number", "invalid_json"])
+def test_model_falls_back_after_two_validation_failures(library, template, first_response):
+    slide = dict(layout="clean_bullets", title="评估结果", paper_id=BODY)
+    first = (dict(cover={}, slides=[dict(slide, bullets=["准确率为 99.9%"])])
+             if first_response == "number" else "无效 JSON")
+    caller = ScriptedPlanner(first, dict(cover={}, slides=[dict(slide, bullets=["准确率为 98.8%"])]))
+    deck = _generate(library, template, caller=caller)
+
+    assert len(caller.calls) == 2
+    assert "上次输出未通过校验" in caller.calls[1][1]["validation_feedback"]
+    assert deck["mode"] == "deterministic"
+    note = deck["deck_plan"]["model_note"]
+    assert "未出现的实验数字（98.8%）" in note
+    assert "99.9%" not in note
+    assert all("98.8%" not in _content(slide) for slide in Presentation(deck["output_path"]).slides)
 
 
 @pytest.mark.parametrize("field", ["bullets", "points", "items"])
@@ -438,9 +491,13 @@ def test_revision_accepts_explicit_null_paper_id_and_keeps_evidence(library, tem
     assert revised["deck_plan"]["slides"][-1]["paper_id"] is None
     assert revised["deck_plan"]["evidence_numbers"] == original["deck_plan"]["evidence_numbers"]
     slide["left"]["bullets"] = ["虚构准确率 99.9%"]
-    with pytest.raises(ValueError, match="未出现的实验数字"):
-        pptx.revise_meeting_pptx(library[1], deck_id=revised["deck_id"],
-                                 instructions="更新双栏总结", caller=Planner(proposal))
+    caller = Planner(proposal)
+    fallback = pptx.revise_meeting_pptx(library[1], deck_id=revised["deck_id"],
+                                        instructions="更新双栏总结", caller=caller)
+    assert len(caller.calls) == 2
+    assert fallback["mode"] == "deterministic"
+    assert "未出现的实验数字（99.9%）" in fallback["deck_plan"]["model_note"]
+    assert fallback["deck_plan"]["slides"][-1]["left"]["bullets"] == ["准确率达到 91.5%"]
 
 
 @pytest.mark.parametrize("takeaway", ["模型：实验结果", " 模型: 实验结果。 "])
@@ -475,6 +532,20 @@ def test_numeric_result_excerpt_reaches_model_and_evidence(library, template):
     assert any(quote in item["quote"] and item["chunk_id"] == 812 for item in paper["result_excerpts"])
     assert {"96.5%", "10.88", "95.58%", "26.19"} <= set(deck["deck_plan"]["evidence_numbers"][BODY])
     assert quote in deck["deck_plan"]["slides"][0]["speaker_notes"]
+
+
+def test_model_papers_keeps_numbers_beyond_first_1200_abstract_chars(library):
+    abstract = "Background. " * 110 + "We evaluated 277,812 samples. " + "Methods. " * 130 + "Total: 399,214."
+    paper = dict(paper_id=BODY, title="Graph Encoder", year=2026, venue="GraphConf",
+                 reading_depth="abstract", problem_and_method=[], key_results=[],
+                 discussion_questions=[], project_relevance=[], notes=[], abstract=abstract)
+    record, = pptx._model_papers(library[0], [paper])
+
+    assert record["abstract"] == abstract[:2400]
+    assert "277,812" not in abstract[:1200]
+    numbers = model_numbers(record)
+    assert "277812" in numbers
+    assert "399214" not in numbers
 
 
 def test_multiround_revision_and_model(library, template):
