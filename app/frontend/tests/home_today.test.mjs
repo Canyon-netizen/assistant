@@ -8,8 +8,12 @@ const scripts=['paper-card','paper-feedback','project-artifacts','research-shell
 const PID='a'.repeat(32);
 const project={id:PID,title:'课题甲',objective:'研究目标',stage:'literature',status:'active'};
 const paper={id:'arxiv:1706.03762v1',title:'真实必读',url:'https://arxiv.org/abs/1706.03762v1',score:0.987654,published:'2026-11-20',reading_depth:'body',why:'与课题相关'};
+const blog={url:'https://example.test/posts/world-model?a=1&b=2',source_name:'Hazy Research <Stanford>',title:'World Models <img src=x>',
+  published:'2026-11-25',summary:'研究'.repeat(100),in_library:false,paper_id:null,matched_project_id:PID,match_reason:'命中课题「课题甲」· world model'};
 const section=items=>({status:'ok',reason:'',items});
 const payload=()=>({must_read:{...section([paper]),data_date:'2026-11-21',reason:'未按反馈过滤'},waiting:section([{title:'确认方案',from:'路由器',ask:'决定继续吗',since:'2026-11-19T12:34:56Z'}]),in_progress:section([{title:'正在检索',where:'研究流程',state:'运行中',executor:'不应显示',cost:'不应显示'}])});
+const blogIngestUrl='/api/proactive/blog-ingest';
+const homeAction=(node,action)=>node.querySelectorAll('[data-home-action]').find(n=>n.dataset.homeAction===action);
 const response=(data,status=200)=>({ok:status<400,status,json:async()=>structuredClone(data)});
 const settle=()=>new Promise(r=>setImmediate(r));
 function harness(handler=()=>null) {
@@ -28,7 +32,7 @@ function harness(handler=()=>null) {
     if(url.includes('research-artifacts'))return response({status:'ok',items:[],next_cursor:null,project:null,scope:'registered_terminal_artifacts_current_files',notice:''});
     return response({detail:'本测试不提供能力观测'},503);
   };
-  const ctx=vm.createContext({window,document:doc,fetch,AbortController,console,setTimeout:(fn,ms)=>{const id={};timers.set(id,{fn,ms});return id;},clearTimeout:id=>timers.delete(id)});
+  const ctx=vm.createContext({window,document:doc,fetch,AbortController,URL,console,setTimeout:(fn,ms)=>{const id={};timers.set(id,{fn,ms});return id;},clearTimeout:id=>timers.delete(id)});
   scripts.forEach(src=>vm.runInContext(src,ctx));
   const mount=window.PaperFeedback.mount;
   window.PaperFeedback.mount=(node,options)=>{mounts.push({node,options});return mount(node,options);};
@@ -100,4 +104,112 @@ test('旧的今天响应不能覆盖新刷新；接口超时沿用现有八秒�
   const timeout=harness((url,options)=>url==='/api/home/today'?new Promise((_,reject)=>options.signal.addEventListener('abort',()=>reject(Object.assign(Error('timeout'),{name:'AbortError'})))):null);
   const reading=timeout.window.ResearchShell.refresh();await settle();[...timeout.timers.values()].find(t=>t.ms===8000).fn();await reading;
   for(const key of ['must_read','waiting','in_progress'])assert.match(timeout.column(key).textContent,/没读到：等待超过 8 秒.*重试/s);
+});
+
+test('精选博客排在必读后，最多四张，显示出处和匹配依据并拒绝不安全外链',async()=>{
+  const data={...payload(),blog_picks:section([
+    blog,{...blog,url:'http://example.test/saved',title:'已收藏博客',in_library:true,paper_id:'blog:saved'},
+    {...blog,url:'javascript:alert(1)',title:'脚本地址'}, {...blog,url:'data:text/html,test',title:'数据地址'},
+    {...blog,url:'https://example.test/fifth',title:'第五篇博客'}
+  ])};
+  const h=harness(url=>url==='/api/home/today'?response(data):null);await h.start();
+  assert.deepEqual(h.host.querySelectorAll('[data-today-section]').map(n=>n.dataset.todaySection),['must_read','blog_picks','waiting','in_progress']);
+  const column=h.column('blog_picks');
+  assert.match(column.querySelector('h2').textContent,/📰 今日精选博客 5/);
+  const browse=homeAction(column,'discovery');assert.equal(browse.textContent,'全部博客 →');
+  await browse.emit('click');assert.deepEqual(h.actions.at(-1),['tab','papers']);
+  const cards=column.querySelectorAll('.shell-blog-card');assert.equal(cards.length,4);
+  const [fresh,saved,...unsafe]=cards;
+  const link=fresh.querySelector('a');
+  assert.equal(link.href,blog.url);assert.equal(link.target,'_blank');assert.equal(link.rel,'noopener noreferrer');
+  assert.equal(link.textContent,blog.title);assert.equal(column.querySelector('img'),null);
+  assert.equal(fresh.querySelector('.shell-blog-source').textContent,blog.source_name);
+  assert.equal(fresh.querySelector('time').textContent,blog.published);
+  assert.equal(fresh.querySelector('.shell-blog-match').textContent,blog.match_reason);
+  assert.equal(fresh.querySelector('.shell-blog-summary').textContent,'研究'.repeat(80)+'…');
+  assert.equal(homeAction(fresh,'blog-ingest').textContent,'＋ 抓取全文并建向量');
+  assert.match(saved.textContent,/✅ 已在论文库/);assert.equal(homeAction(saved,'blog-ingest'),undefined);
+  assert.equal(homeAction(saved,'paper').dataset.paperId,'blog:saved');
+  for(const card of unsafe){assert.equal(card.querySelector('a'),null);assert.equal(homeAction(card,'blog-ingest'),undefined);}
+  assert.ok(cards.every(card=>card.querySelector('.shell-blog-status').role==='status' && card.querySelector('.shell-blog-status').textContent===''));
+});
+
+test('一键入库发送匹配课题，刷新期间保留等待状态，完成后可从论文库打开',async()=>{
+  let resolve;const pending=new Promise(r=>resolve=r);
+  const h=harness(url=>url===blogIngestUrl?pending:url==='/api/home/today'?response({...payload(),blog_picks:section([blog])}):null);
+  await h.start();
+  const control=homeAction(h.column('blog_picks'),'blog-ingest');
+  const click=control.emit('click');await settle();
+  assert.ok(control.disabled);assert.equal(control.textContent,'正在抓取并建向量…');
+  const post=h.calls.find(c=>c.url===blogIngestUrl);
+  assert.equal(post.options.method,'POST');assert.equal(post.options.headers['Content-Type'],'application/json');
+  assert.deepEqual(JSON.parse(post.options.body),{url:blog.url,source_name:blog.source_name,embed:true,project_id:PID});
+  assert.ok([...h.timers.values()].some(t=>t.ms===90000));
+  await h.window.ResearchShell.refresh();
+  const column=h.column('blog_picks'), paperFeedback=h.column('must_read').querySelector('.pf-host');
+  const reloadedControl=homeAction(column,'blog-ingest');assert.ok(reloadedControl.disabled);
+  await reloadedControl.emit('click');
+  assert.equal(h.calls.filter(c=>c.url===blogIngestUrl).length,1);
+  resolve(response({status:'ok',result:'added',paper_id:'blog:new',total_chunks:5,embedded_chunks:3,shelf:{status:'ok',project_id:PID,changed:true}}));
+  await click;
+  assert.match(column.textContent,/✅ 已在论文库/);assert.equal(homeAction(column,'blog-ingest'),undefined);
+  assert.match(column.querySelector('.shell-blog-status').textContent,/5 块正文 \/ 3 条向量.*已加入课题文献架/);
+  assert.equal(h.column('must_read').querySelector('.pf-host'),paperFeedback);
+  assert.ok(![...h.timers.values()].some(t=>t.ms===90000));
+  const open=homeAction(column,'paper');assert.equal(open.textContent,'在库里打开');await open.emit('click');
+  assert.deepEqual(h.actions.slice(-2),[['view','papers'],['paper','blog:new']]);
+  await h.window.ResearchShell.refresh();
+  assert.equal(homeAction(h.column('blog_picks'),'paper').dataset.paperId,'blog:new');
+});
+
+test('博客入库失败显示纯文本错误并恢复按钮，可重试已在库的文章',async()=>{
+  let attempt=0;
+  const h=harness(url=>{
+    if(url==='/api/home/today')return response({...payload(),blog_picks:section([{...blog,matched_project_id:null,source_name:''}])});
+    if(url===blogIngestUrl)return ++attempt===1?response({detail:'抓取失败 <img src=x>'},503):response({status:'ok',result:'duplicate',paper_id:'blog:duplicate'});
+  });
+  await h.start();
+  const column=h.column('blog_picks'), control=homeAction(column,'blog-ingest');
+  await control.emit('click');
+  assert.equal(control.disabled,false);assert.equal(control.textContent,'＋ 抓取全文并建向量');
+  assert.equal(column.querySelector('.shell-blog-status').textContent,'入库失败：抓取失败 <img src=x>');
+  assert.equal(column.querySelector('img'),null);assert.equal(h.toasts.length,0);
+  assert.deepEqual(JSON.parse(h.calls.find(c=>c.url===blogIngestUrl).options.body),{url:blog.url,embed:true});
+  await control.emit('click');
+  assert.match(column.textContent,/✅ 已在论文库/);assert.equal(homeAction(column,'paper').dataset.paperId,'blog:duplicate');
+});
+
+test('博客入库等待 90 秒后可重试',async()=>{
+  const h=harness((url,options)=>url==='/api/home/today'?response({...payload(),blog_picks:section([blog])})
+    :url===blogIngestUrl?new Promise((_,reject)=>options.signal.addEventListener('abort',()=>reject(Error('aborted')))):null);
+  await h.start();
+  const column=h.column('blog_picks'), control=homeAction(column,'blog-ingest');
+  const click=control.emit('click');await settle();
+  [...h.timers.values()].find(t=>t.ms===90000).fn();await click;
+  assert.equal(control.disabled,false);
+  assert.equal(column.querySelector('.shell-blog-status').textContent,'入库失败：等待超过 90 秒');
+});
+
+test('精选博客不可读时独立降级，其他三栏保留',async()=>{
+  for(const [blogPicks,reason] of [
+    [{status:'unavailable',reason:'博客源未就绪',items:[]},'博客源未就绪'],
+    [section([null]),'这一栏的数据无法判读'],
+    [{status:'unexpected',items:[blog]},'这一栏的数据无法判读'],
+    [{status:'ok',items:null},'这一栏的数据无法判读']
+  ]) {
+    const h=harness(url=>url==='/api/home/today'?response({...payload(),blog_picks:blogPicks}):null);await h.start();
+    assert.match(h.column('blog_picks').textContent,new RegExp(`没读到：${reason}.*重试`,'s'));
+    for(const [key,title] of [['must_read','真实必读'],['waiting','确认方案'],['in_progress','正在检索']])assert.match(h.column(key).textContent,new RegExp(title));
+  }
+});
+
+test('旧接口省略精选博客时，加载期间和完成后只显示原三栏',async()=>{
+  let resolve;const pending=new Promise(r=>resolve=r);
+  const h=harness(url=>url==='/api/home/today'?pending:null);
+  const start=h.start();await settle();
+  assert.equal(h.column('blog_picks'),undefined);
+  resolve(response(payload()));await start;
+  const today=h.doc.getElementById('shell-today');
+  assert.deepEqual(today.querySelectorAll('[data-today-section]').map(n=>n.dataset.todaySection),['must_read','waiting','in_progress']);
+  assert.doesNotMatch(today.textContent,/今日精选博客|没读到|无法判读/);
 });

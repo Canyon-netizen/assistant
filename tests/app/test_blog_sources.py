@@ -1,17 +1,22 @@
 """博客解析、入库和 API 回归。网络与 Ollama 均由测试替身提供。"""
+import asyncio
 import gzip
+import json
 import re
 import sqlite3
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from datetime import date, timedelta
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, get_ident
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.backend import blog_api, library
+from app.backend import blog_api, library, proactive_scheduler
 from core import blog_sources as blogs, embed_limits
 
 
@@ -19,6 +24,7 @@ ROOT = "/api/proactive"
 SOURCES = ROOT + "/blog-sources"
 SCANS = ROOT + "/blog-scans"
 INGEST = ROOT + "/blog-ingest"
+RECOMMENDATIONS = ROOT + "/blog-recommendations"
 ARTICLE_URL = "https://example.org/blog/2026-11-25-research"
 RSS = f"""<?xml version="1.0"?>
 <rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel>
@@ -333,6 +339,174 @@ def test_scan_and_ingest_routes(client, monkeypatch, tmp_path):
     assert client.delete(f'{SOURCES}/{good["id"]}').status_code == 200
     assert client.get(SOURCES).json()["posts"] == []
     assert library.get_paper(result["paper_id"])["has_fulltext"] is True
+
+
+def _save_posts(*posts):
+    with blog_api._state() as conn, conn:
+        conn.executemany(
+            "INSERT INTO blog_posts (url,source_id,source_name,title,published,summary,fetched_at) "
+            "VALUES (:url,'fixture','Lab Notes',:title,:published,:summary,:fetched_at)", posts)
+
+
+def _post(name, title, age=0, summary="", fetched_at=1):
+    return dict(url=f"https://example.org/{name}", title=title, summary=summary,
+                published=(date.today() - timedelta(days=age)).isoformat(), fetched_at=fetched_at)
+
+
+def test_recommendations_rank_active_directions_and_project_matches(tmp_path):
+    from app.backend.project_directions import DirectionStore
+    from app.backend.research_projects import ProjectStore
+
+    projects = ProjectStore()
+    project = projects.create(dict(request_id="1" * 32, title="Robotics", objective="humanoid actuators"))
+    archived = projects.create(dict(request_id="2" * 32, title="Astrophysics", objective="Galaxy surveys"))
+    direction = dict(tag="视觉定位", description="三维重建",
+                     lanes=[dict(query="loop closure", query_en="SLAM mapping", note="photometric")])
+    with projects.connection() as conn:
+        DirectionStore._prepare(conn)
+        drafts = [(project["id"], 1, "active", {"directions": [direction]}),
+                  (project["id"], 2, "draft", {"directions": [dict(direction, tag="Astrobiology")]}),
+                  (archived["id"], 1, "active", {"directions": [dict(direction, tag="Geochemistry")]})]
+        conn.executemany("INSERT INTO project_directions (project_id,version,status,body,source,created_at) "
+                         "VALUES (?,?,?,?,'user',0)",
+                         [(pid, version, status, json.dumps(body)) for pid, version, status, body in drafts])
+        conn.execute("UPDATE research_projects SET status='archived' WHERE id=?", (archived["id"],))
+
+    english = _post("mapping", "SLAM Mapping with Loop Closure", 100, "Photometric optimization")
+    chinese = _post("vision", "三维重建系统更新", 55)
+    project_post = _post("robotics", "Robotics: humanoid actuators", 3)
+    fallbacks = [_post("new", "Astrobiology and Geochemistry", fetched_at=2),
+                 _post("recent", "New Astrophysics Results"),
+                 _post("older", "Project Update", 1, "A SLAM update")]
+    note_post = _post("note", "Photometric refinement", 45)
+    _save_posts(english, chinese, project_post, *fallbacks, note_post)
+    with closing(sqlite3.connect(tmp_path / "papers.db")) as conn, conn:
+        conn.execute("CREATE TABLE papers (id TEXT PRIMARY KEY,url TEXT)")
+        conn.execute("INSERT INTO papers VALUES ('paper-1',?)", (english["url"],))
+
+    before = {path: path.read_bytes() for path in tmp_path.glob("*.db")}
+    result = blog_api.recommend_blog_posts(limit=100)
+    assert result["status"] == "ok" and result["reason"] == ""
+    items = result["items"]
+    expected = [english, chinese, note_post, project_post, *fallbacks]
+    assert [item["url"] for item in items] == [post["url"] for post in expected]
+    assert items[0] == dict(url=english["url"], source_id="fixture", source_name="Lab Notes",
+                            title=english["title"], published=english["published"], summary=english["summary"],
+                            in_library=True, paper_id="paper-1", score=13.75, matched_project="Robotics",
+                            matched_project_id=project["id"], matched_direction="视觉定位",
+                            match_reason="命中课题「Robotics」方向「视觉定位」· closure, loop, mapping")
+    assert items[1]["matched_direction"] == items[2]["matched_direction"] == "视觉定位"
+    assert items[3]["matched_project_id"] == project["id"] and items[3]["matched_direction"] == ""
+    assert items[3]["match_reason"].startswith("命中课题「Robotics」· ")
+    for item in items[4:]:
+        assert item["matched_project"] == item["matched_project_id"] == item["matched_direction"] == ""
+        assert item["match_reason"] == "最新科研博客动态"
+        assert item["in_library"] is False and item["paper_id"] is None
+    assert blog_api.recommend_blog_posts(limit=0)["items"] == items[:1]
+    assert {path: path.read_bytes() for path in tmp_path.glob("*.db")} == before
+
+
+@pytest.mark.parametrize("state", ["missing", "no_table", "empty"])
+def test_recommendations_never_initialize_databases(tmp_path, state):
+    if state == "no_table":
+        with closing(sqlite3.connect(tmp_path / "assistant_state.db")) as conn:
+            conn.execute("CREATE TABLE unrelated (id INTEGER)")
+    elif state == "empty":
+        _save_posts()
+    before = {path: path.read_bytes() for path in tmp_path.glob("*.db")}
+    assert blog_api.recommend_blog_posts(read_only=True) == dict(status="ok", items=[], reason="尚未扫描科研博客")
+    assert {path: path.read_bytes() for path in tmp_path.glob("*.db")} == before
+
+
+@pytest.mark.parametrize("has_projects_db", [False, True])
+def test_recommendation_route_validates_limit_and_falls_back_to_recency(client, tmp_path, has_projects_db):
+    from app.backend.research_projects import ProjectStore
+
+    assert client.get(RECOMMENDATIONS).json()["items"] == []
+    assert list(tmp_path.glob("*.db")) == []
+    if has_projects_db:
+        ProjectStore().create(dict(request_id="3" * 32, title="Robotics", objective="Actuators"))
+    _save_posts(_post("old", "Robotics", 10), *[
+        _post(f"recent-{i}", "Library updates", fetched_at=i) for i in range(22)])
+    result = client.get(RECOMMENDATIONS, params={"limit": 1})
+    assert result.status_code == 200
+    assert [post["url"] for post in result.json()["items"]] == ["https://example.org/recent-21"]
+    assert result.json()["items"][0]["match_reason"] == "最新科研博客动态"
+    assert len(client.get(RECOMMENDATIONS).json()["items"]) == 6
+    assert len(blog_api.recommend_blog_posts(limit=21)["items"]) == 20
+    for invalid in (0, 21, "bad"):
+        assert client.get(RECOMMENDATIONS, params={"limit": invalid}).status_code == 422
+    assert (tmp_path / "research_projects.db").exists() is has_projects_db
+    assert not (tmp_path / "papers.db").exists()
+
+
+def test_scan_blogs_if_stale_only_fetches_when_due(monkeypatch, tmp_path):
+    calls = []
+
+    def fetch(source, *, limit):
+        calls.append((source["id"], limit))
+        return []
+
+    monkeypatch.setattr(blog_api, "fetch_blog_entries", fetch)
+    no_sources = dict(status="skipped", reason="no_enabled_sources")
+    assert blog_api.scan_blogs_if_stale() == no_sources
+    assert not list(tmp_path.glob("*.db"))
+    with blog_api._state() as conn, conn:
+        conn.execute("UPDATE blog_sources SET enabled=0")
+        source_id = conn.execute("SELECT id FROM blog_sources LIMIT 1").fetchone()[0]
+    assert blog_api.scan_blogs_if_stale() == no_sources
+    with blog_api._state() as conn, conn:
+        conn.execute("UPDATE blog_sources SET enabled=1,last_scanned_at=? WHERE id=?", (time.time(), source_id))
+    assert blog_api.scan_blogs_if_stale() == dict(status="skipped", reason="recent")
+    assert calls == []
+    with blog_api._state() as conn, conn:
+        conn.execute("UPDATE blog_sources SET last_scanned_at=? WHERE id=?", (time.time() - 7200, source_id))
+    report = blog_api.scan_blogs_if_stale(min_interval_hours=1, limit_per_source=3)
+    assert report["status"] == "ok" and report["scanned"] == report["succeeded"] == 1
+    assert calls == [(source_id, 3)]
+    assert blog_api.scan_blogs_if_stale()["reason"] == "recent"
+
+
+def test_daily_blog_check_throttles_after_failure_and_runs_in_thread(monkeypatch, caplog):
+    now = 100.0
+    calls = []
+
+    def scan(*, min_interval_hours):
+        calls.append((min_interval_hours, get_ident()))
+        if len(calls) == 1:
+            raise RuntimeError("fixture failure")
+
+    monkeypatch.setattr(blog_api, "scan_blogs_if_stale", scan)
+    monkeypatch.setattr(proactive_scheduler, "_last_daily_blog_scan_ts", None)
+    monkeypatch.setattr(proactive_scheduler, "time", SimpleNamespace(monotonic=lambda: now))
+
+    async def checks():
+        nonlocal now
+        await proactive_scheduler._maybe_run_daily_blogs()
+        now += 12 * 3600 - 1
+        await proactive_scheduler._maybe_run_daily_blogs()
+        assert len(calls) == 1
+        now += 1
+        await proactive_scheduler._maybe_run_daily_blogs()
+
+    asyncio.run(checks())
+    assert len(calls) == 2
+    assert all(interval == 12.0 and thread != get_ident() for interval, thread in calls)
+    assert "定时博客扫描失败: RuntimeError: fixture failure" in caplog.text
+
+
+def test_daily_blog_check_handles_timeout(monkeypatch, caplog):
+    deadlines = []
+
+    async def expire(work, *, timeout):
+        deadlines.append(timeout)
+        await asyncio.wait_for(work, timeout=0)
+
+    monkeypatch.setattr(proactive_scheduler, "_last_daily_blog_scan_ts", None)
+    monkeypatch.setattr(proactive_scheduler, "asyncio", SimpleNamespace(wait_for=expire, to_thread=asyncio.to_thread))
+    asyncio.run(proactive_scheduler._maybe_run_daily_blogs())
+    assert deadlines == [45.0]
+    assert "定时博客扫描失败: TimeoutError" in caplog.text
 
 
 @pytest.mark.parametrize("redirect", [False, True])

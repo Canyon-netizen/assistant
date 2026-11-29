@@ -8,12 +8,13 @@ import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, closing, contextmanager
+from datetime import date
 from pathlib import Path
 from threading import Lock
 from typing import Literal
 from uuid import uuid4
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Query
 from pydantic import BaseModel, Field
 
 from core.blog_sources import (
@@ -22,6 +23,7 @@ from core.blog_sources import (
     fetch_blog_entries,
     ingest_blog_article,
 )
+from core.paths import data_path
 from core.pull_state import current_db_path
 from mcp_server.state import connect_state
 
@@ -44,6 +46,16 @@ _SCHEMA = (
     "CREATE INDEX IF NOT EXISTS idx_blog_posts_recent ON blog_posts(published DESC, fetched_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_blog_posts_source ON blog_posts(source_id)",
 )
+_POSTS_QUERY = ("SELECT url,source_id,source_name,title,published,summary,fetched_at "
+                "FROM blog_posts ORDER BY published DESC,fetched_at DESC,url LIMIT 120")
+_TOKEN_RUNS = re.compile(r"(?<![a-z0-9])[a-z][a-z0-9]{2,}|[\u3400-\u4dbf\u4e00-\u9fff]+")
+_STOPWORDS = frozenset("""
+    about all also and any are been being but can could did does doing each for from had
+    has have how into its may more most new not now one only other our out over research
+    results should some than that the their them then there these they this those through
+    under use using very was were what when where which who will with would you your
+    以及 一个 一种 如何 我们 他们 可以 进行 通过 基于 关于 用于 相关 研究 方法 结果
+""".split())
 
 Kind = Literal["auto", "rss", "html"]
 
@@ -139,6 +151,128 @@ def _library_ids(urls: list[str]) -> dict[str, str]:
         rows = conn.execute(
             f"SELECT url,id FROM papers WHERE url IN ({placeholders}) ORDER BY id DESC", urls)
         return dict(rows)
+
+
+@contextmanager
+def _read_state_table(table: str):
+    path = data_path("assistant_state.db")
+    if not path.is_file():
+        yield None
+        return
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                              (table,)).fetchone()
+        yield conn if exists else None
+
+
+def _terms(*texts: str) -> set[str]:
+    terms = set()
+    for value in texts:
+        if not isinstance(value, str):
+            continue
+        for run in _TOKEN_RUNS.findall(value.lower()):
+            if run.isascii():
+                terms.add(run)
+            else:
+                terms.update(run[i:i + 2] for i in range(len(run) - 1))
+    return terms - _STOPWORDS
+
+
+def _active_blog_topics() -> list[tuple[str, str, str, set[str]]]:
+    path = data_path("research_projects.db")
+    try:
+        if not path.is_file():
+            return []
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            rows = conn.execute("""SELECT p.id, p.title, p.objective, d.body
+                FROM research_projects p LEFT JOIN project_directions d
+                    ON d.project_id=p.id AND d.status='active'
+                WHERE p.status='active' ORDER BY p.id""").fetchall()
+    except (OSError, sqlite3.Error):
+        return []
+
+    topics = []
+    for project_id, title, objective, body in rows:
+        topics.append((project_id, title, "", _terms(title, objective)))
+        try:
+            parsed = json.loads(body) if body is not None else {}
+        except (ValueError, TypeError):
+            continue
+        directions = parsed.get("directions") if isinstance(parsed, dict) else None
+        if not isinstance(directions, list):
+            continue
+        for direction in directions:
+            if not isinstance(direction, dict) or not isinstance(direction.get("tag"), str):
+                continue
+            tag = direction["tag"]
+            lanes = direction.get("lanes")
+            lane_text = [lane.get(key, "") for lane in lanes if isinstance(lane, dict)
+                         for key in ("query", "query_en", "note")] if isinstance(lanes, list) else []
+            topics.append((project_id, title, tag,
+                           _terms(tag, direction.get("description", ""), *lane_text)))
+    return topics
+
+
+def _blog_match(post: dict, topics: list[tuple[str, str, str, set[str]]]) -> tuple[float, dict]:
+    title, summary, source = (_terms(post[field]) for field in ("title", "summary", "source_name"))
+    best = (0.0, False)
+    match = dict(matched_project="", matched_project_id="", matched_direction="",
+                 match_reason="最新科研博客动态")
+    for project_id, project_title, tag, terms in topics:
+        title_hits, summary_hits, source_hits = title & terms, summary & terms, source & terms
+        content_hits = title_hits | summary_hits
+        hits = content_hits | source_hits
+        if not content_hits or (len(hits) < 2 and not any(len(term) >= 5 for term in title_hits)):
+            continue
+        score = 3 * len(title_hits) + 1.5 * len(summary_hits) + 0.25 * len(source_hits)
+        if (score, bool(tag)) <= best:
+            continue
+        best = (score, bool(tag))
+        top_hits = sorted(hits, key=lambda term: (term not in title_hits, term not in summary_hits, term))
+        reason = f"命中课题「{project_title}」"
+        if tag:
+            reason += f"方向「{tag}」"
+        match = dict(matched_project=project_title, matched_project_id=project_id,
+                     matched_direction=tag, match_reason=f"{reason}· {', '.join(top_hits[:3])}")
+    return best[0], match
+
+
+def _recency_bonus(published: str, today: date) -> float:
+    try:
+        age = (today - date.fromisoformat(published[:10])).days
+    except ValueError:
+        return 0.0
+    return 0.75 if age <= 30 else 0.5 if age <= 90 else 0.25
+
+
+def recommend_blog_posts(limit: int = 6, *, read_only: bool = True) -> dict:
+    limit = max(1, min(limit, 20))
+    state = _read_state_table("blog_posts") if read_only else _state()
+    with state as conn:
+        posts = [dict(row) for row in conn.execute(_POSTS_QUERY)] if conn is not None else []
+    if not posts:
+        return dict(status="ok", items=[], reason="尚未扫描科研博客")
+
+    topics = _active_blog_topics()
+    today = date.today()
+    ranked = []
+    for post in posts:
+        score, match = _blog_match(post, topics)
+        score += _recency_bonus(post["published"], today)
+        key = (bool(match["matched_direction"]), score, post["published"], post.pop("fetched_at"))
+        ranked.append((key, dict(post, score=round(score, 2), **match)))
+    ranked.sort(key=lambda entry: entry[0], reverse=True)
+    items = [post for _, post in ranked[:limit]]
+    library_ids = _library_ids([post["url"] for post in items])
+    for post in items:
+        paper_id = library_ids.get(post["url"])
+        post.update(in_library=paper_id is not None, paper_id=str(paper_id) if paper_id is not None else None)
+    return dict(status="ok", reason="", items=items)
+
+
+def _blog_recommendations(limit: int = Query(default=6, ge=1, le=20)) -> dict:
+    return recommend_blog_posts(limit=limit, read_only=True)
 
 
 def _snapshot(conn) -> dict:
@@ -283,6 +417,19 @@ def scan_blogs(body: ScanRequest | None = None):
                 failed=len(results) - succeeded, new_posts=new_posts, results=results, **snapshot)
 
 
+def scan_blogs_if_stale(min_interval_hours: float = 12.0, limit_per_source: int = 8) -> dict:
+    with _read_state_table("blog_sources") as conn:
+        if conn is None:
+            return dict(status="skipped", reason="no_enabled_sources")
+        scans = conn.execute("SELECT last_scanned_at FROM blog_sources WHERE enabled=1").fetchall()
+    if not scans:
+        return dict(status="skipped", reason="no_enabled_sources")
+    cutoff = time.time() - min_interval_hours * 3600
+    if all(scanned_at is not None and scanned_at >= cutoff for (scanned_at,) in scans):
+        return dict(status="skipped", reason="recent")
+    return scan_blogs(ScanRequest(limit_per_source=limit_per_source))
+
+
 def _add_to_shelf(project_id: str, paper_id: str) -> dict:
     from app.backend.project_papers import PaperShelfStore
     from app.backend.research_projects import identifier
@@ -317,6 +464,7 @@ def ingest_blog(body: IngestRequest):
 def register_blog_routes(app):
     routes = (
         ("GET", "/blog-sources", list_blog_sources),
+        ("GET", "/blog-recommendations", _blog_recommendations),
         ("POST", "/blog-sources", create_blog_source),
         ("PUT", "/blog-sources/{source_id}", update_blog_source),
         ("DELETE", "/blog-sources/{source_id}", delete_blog_source),

@@ -1,4 +1,4 @@
-"""首页「今天」只读聚合；三栏独立降级，不启动或修复任何作业。"""
+"""首页「今天」只读聚合，各栏独立降级。"""
 from __future__ import annotations
 
 import sqlite3
@@ -111,12 +111,18 @@ def _in_progress():
     return {"status": "ok", "reason": "", "items": items}
 
 
+def _blog_picks():
+    from app.backend.blog_api import recommend_blog_posts
+
+    return recommend_blog_posts(limit=4, read_only=True)
+
+
 def get_home_today():
     must_read = _column(_must_read)
     must_read.setdefault("data_date", None)
     return {"status": "ok", "generated_at": datetime.now(timezone.utc).isoformat(),
             "must_read": must_read, "waiting": _column(_waiting),
-            "in_progress": _column(_in_progress)}
+            "in_progress": _column(_in_progress), "blog_picks": _column(_blog_picks)}
 
 
 def register_home_routes(app):

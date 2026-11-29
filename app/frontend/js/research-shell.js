@@ -1,4 +1,4 @@
-/* 首页只读取科研对象；导航沿用 Chat 分发，点击不隐式生成或执行。 */
+/* 首页读取科研对象；博客全文抓取与向量化由用户发起。 */
 (function () {
   'use strict';
   const STAGES = {literature:'文献调研',idea:'形成想法',idea_review:'想法评审',experiment:'实验与复现',writing:'论文写作',paper_review:'论文审稿',framing:'课题构思'};
@@ -7,6 +7,9 @@
   const PAGES = {home:'今天',projects:'课题与关注方向',papers:'论文库与笔记',proactive:'代办与面板',workflows:'研究执行',chat:'科研对话',history:'对话历史',skills:'技能工具',files:'文件索引',discovery:'每日发现',reading:'阅读',ideas:'构思',reports:'汇报',tasks:'代办与面板'};
   const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const id = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
+  const BLOG_INGEST_LABEL = '＋ 抓取全文并建向量';
+  const BLOG_INGEST_PENDING = '正在抓取并建向量…';
+  const blogIngests = new Map();
   let serial = 0, state = {}, observationTimer;
   const el = name => document.getElementById(name);
   const button = (action, label, extra='') => `<button type="button" class="shell-button" data-home-action="${action}" ${extra}>${label}</button>`;
@@ -114,9 +117,11 @@
   function paintCapabilities() {
     const host=el('shell-capabilities');if(host)host.innerHTML=capabilities();
   }
-  // 每栏单独校验；其中一栏坏掉时，不抹掉另外两栏已返回的内容。
+  // 每栏单独校验，兼容尚未返回博客栏的聚合接口。
   function todayData(data) {
-    return {sections:Object.fromEntries(['must_read','waiting','in_progress'].map(key=>{
+    const keys=['must_read','waiting','in_progress'];
+    if(Object.prototype.hasOwnProperty.call(data,'blog_picks'))keys.push('blog_picks');
+    return {sections:Object.fromEntries(keys.map(key=>{
       const section=data[key];
       return [key,section && ['ok','unavailable','not_configured'].includes(section.status) && Array.isArray(section.items)
         && section.items.every(item=>item && typeof item==='object' && !Array.isArray(item))
@@ -125,17 +130,53 @@
   }
   function todaySection(key,title,render,empty) {
     const today=state.today, section=today?.sections?.[key];
+    const reason=key==='blog_picks' && typeof section?.reason!=='string'?'':section?.reason;
     const size=key==='must_read'?'':` <span>${section && section.status!=='unavailable'?section.items.length:'—'}</span>`;
     let body=hint('正在读取…');
     if(today?.error || section?.status==='unavailable') {
-      body=`<div class="shell-today-message" role="status">${hint('没读到：'+(today.error||section.reason||'原因未提供'))}${button('refresh','重试')}</div>`;
+      body=`<div class="shell-today-message" role="status">${hint('没读到：'+(today.error||reason||'原因未提供'))}${button('refresh','重试')}</div>`;
     } else if(section) {
-      const note=key==='waiting' && section.status==='not_configured'?'还没有配置路由器，这里暂时只显示任务提醒':section.reason;
+      const note=key==='waiting' && section.status==='not_configured'?'还没有配置路由器，这里暂时只显示任务提醒':reason;
       body=(note?`<p class="shell-today-note">${esc(note)}</p>`:'')
         +(key==='must_read' && section.data_date?`<p class="shell-today-note">数据日期 ${esc(section.data_date)}</p>`:'')
-        +(section.items.length?render(section.items):hint(section.reason||empty));
+        +(section.items.length?render(section.items):hint(reason||empty));
     }
-    return `<section class="shell-card shell-today-section" data-today-section="${key}"><div class="shell-card-head"><h2>${title}${size}</h2>${key==='must_read'?button('discovery','去看全部'):''}</div>${body}</section>`;
+    const browse=key==='must_read'?'去看全部':key==='blog_picks'?'全部博客 →':'';
+    return `<section class="shell-card shell-today-section" data-today-section="${key}"><div class="shell-card-head"><h2>${title}${size}</h2>${browse?button('discovery',browse):''}</div>${body}</section>`;
+  }
+  function blogHttpUrl(value) {
+    if(typeof value!=='string')return '';
+    try {
+      const url=new URL(value);
+      return ['http:','https:'].includes(url.protocol)?url.href:'';
+    } catch {return '';}
+  }
+  function blogLibraryActions(paperId) {
+    return '<span class="shell-pill">✅ 已在论文库</span>'
+      +(paperId?button('paper','在库里打开',`data-paper-id="${esc(paperId)}"`):'');
+  }
+  function blogCards(items) {
+    return `<div class="shell-today-blogs">${items.slice(0,4).map(item=>{
+      const field=key=>typeof item[key]==='string'?item[key]:'';
+      const url=blogHttpUrl(item.url), ingest=blogIngests.get(url);
+      const title=esc(field('title')||'未命名博客');
+      const link=url?`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${title}</a>`:title;
+      const chars=Array.from(field('summary').replace(/\s+/g,' ').trim());
+      const summary=chars.length>160?chars.slice(0,160).join('').trimEnd()+'…':chars.join('');
+      const source=field('source_name'), published=field('published'), match=field('match_reason');
+      let actions='';
+      if(item.in_library===true || ingest?.paperId)actions=blogLibraryActions(ingest?.paperId||field('paper_id'));
+      else if(url)actions=button('blog-ingest',ingest?.pending?BLOG_INGEST_PENDING:BLOG_INGEST_LABEL,
+        `data-blog-url="${esc(url)}" data-blog-source="${esc(source)}" data-project-id="${esc(field('matched_project_id'))}"${ingest?.pending?' disabled':''}`);
+      return `<article class="shell-blog-card" data-blog-url="${esc(url)}">
+        <div class="shell-blog-meta">${source?`<span class="shell-blog-source">${esc(source)}</span>`:''}${published?`<time>${esc(published)}</time>`:''}</div>
+        <h3 class="shell-blog-title">${link}</h3>
+        ${match?`<span class="shell-blog-match">${esc(match)}</span>`:''}
+        ${summary?`<p class="shell-blog-summary">${esc(summary)}</p>`:''}
+        <div class="shell-blog-actions">${actions}</div>
+        <p class="shell-blog-status" role="status">${esc(ingest?.message)}</p>
+      </article>`;
+    }).join('')}</div>`;
   }
   function sinceDate(value) {
     if(typeof value==='string' && /^\d{4}-\d{2}-\d{2}/.test(value))return value.slice(0,10);
@@ -148,6 +189,7 @@
     if(host.todayState===state.today && host.projectState===state.projects)return;
     host.todayState=state.today;host.projectState=state.projects;
     host.innerHTML=todaySection('must_read','今日必读',items=>`<div class="shell-today-papers">${items.slice(0,5).map(p=>`<div>${window.PaperCard.html({...p,analysis:p.analysis||{why:p.why}},{compact:true,feedback:true})}${p.id?button('paper','在库里打开',`data-paper-id="${esc(p.id)}"`):''}</div>`).join('')}</div>`,'今天没有要先看的论文')
+      +(state.today?.sections?.blog_picks?todaySection('blog_picks','📰 今日精选博客',blogCards,'今天没有精选博客'):'')
       +`<div class="shell-home-grid">${todaySection('waiting','在等你决定',items=>items.map(item=>`<button type="button" class="shell-status-card" data-home-action="tasks"><strong>${esc(item.title)}</strong><span>来自：${esc(item.from)}</span><span>要你做什么：${esc(item.ask)}</span>${item.since?`<span>从 ${esc(sinceDate(item.since))} 起</span>`:''}</button>`).join(''),'当前没有待决定事项')}
       ${todaySection('in_progress','进行中',items=>items.map(item=>`<article class="shell-status-card"><strong>${esc(item.title)}</strong><p>在哪：${esc(item.where)}</p><p>状态：${esc(item.state)}</p></article>`).join(''),'当前没有进行中的事项')}</div>`;
     const projects=(state.projects?.rows||[]).map(({id,title})=>({id,title}));
@@ -219,6 +261,47 @@
       if(token===serial)paint();
     }));
   }
+  function showBlogIngest(url, ingest) {
+    blogIngests.set(url,ingest);
+    // 刷新期间卡片可能已重建，按地址更新当前卡片的操作区和状态行。
+    el('shell-today')?.querySelectorAll('.shell-blog-card').forEach(card=>{
+      if(card.dataset.blogUrl!==url)return;
+      const actions=card.querySelector('.shell-blog-actions');
+      const control=actions.querySelector('button');
+      if(ingest.paperId)actions.innerHTML=blogLibraryActions(ingest.paperId);
+      else if(control?.dataset.homeAction==='blog-ingest') {
+        control.disabled=ingest.pending===true;
+        control.textContent=ingest.pending?BLOG_INGEST_PENDING:BLOG_INGEST_LABEL;
+      }
+      card.querySelector('.shell-blog-status').textContent=ingest.message;
+    });
+  }
+  async function ingestBlog(target) {
+    const {blogUrl,blogSource,projectId}=target.dataset;
+    const url=blogHttpUrl(blogUrl), previous=blogIngests.get(url);
+    if(!url || previous?.pending || previous?.paperId)return;
+    showBlogIngest(url,{pending:true,message:BLOG_INGEST_PENDING});
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),90000);
+    try {
+      const response=await fetch('/api/proactive/blog-ingest',{
+        method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,
+        body:JSON.stringify({url,embed:true,...(blogSource?{source_name:blogSource}:{}),...(projectId?{project_id:projectId}:{})})
+      });
+      const data=await response.json();
+      if(!response.ok || data?.status!=='ok' || typeof data.paper_id!=='string' || !data.paper_id.trim()) {
+        const reason=[data?.detail,data?.error,data?.message].find(value=>typeof value==='string' && value);
+        throw new Error(reason||'无法确认入库结果');
+      }
+      const counts=Number.isInteger(data.total_chunks) && Number.isInteger(data.embedded_chunks)
+        ? `${data.total_chunks} 块正文 / ${data.embedded_chunks} 条向量`:'';
+      const shelf=data.shelf?.status==='ok'?(data.shelf.changed?'已加入课题文献架':'已在课题文献架中'):'';
+      const message=[data.result==='duplicate'?'该文章已在论文库中':'已入库',counts,shelf].filter(Boolean).join(' · ');
+      showBlogIngest(url,{paperId:data.paper_id,message});
+    } catch(error) {
+      const reason=controller.signal.aborted?'等待超过 90 秒':error?.message||String(error);
+      showBlogIngest(url,{message:'入库失败：'+reason});
+    } finally {clearTimeout(timer);}
+  }
   async function action(event) {
     if(event.target.closest('[data-artifact-run]'))return window.ProjectArtifacts.action(event);
     const target=event.target.closest('[data-home-action]');if(!target)return;
@@ -230,6 +313,7 @@
         case 'projects':return window.Chat.setActivity('projects');
         case 'model-settings':window.openSettings();document.querySelector('.settings-tabs [data-tab="llm"]')?.click();return;
         case 'papers':return window.Papers.openPanel();
+        case 'blog-ingest':return await ingestBlog(target);
         case 'paper':
           window.Chat.setActivity('papers');
           try {

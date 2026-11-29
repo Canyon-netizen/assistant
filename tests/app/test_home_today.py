@@ -1,4 +1,4 @@
-"""首页三栏在临时数据根中读取真实账本，异常只影响所属栏或来源。"""
+"""首页各栏在临时数据根中读取真实账本，异常只影响所属栏或来源。"""
 import json
 import time
 from contextlib import closing
@@ -41,12 +41,12 @@ def _paper(key, **changes):
             'sub': '方向', 'tier': 'deep', 'analysis': {'why': '依据', 'relevance': '高度相关'}, **changes}
 
 
-@pytest.mark.parametrize('column', ['must_read', 'waiting', 'in_progress'])
+@pytest.mark.parametrize('column', ['must_read', 'waiting', 'in_progress', 'blog_picks'])
 def test_columns_fail_independently(setup, monkeypatch, column):
     client, _ = setup
     monkeypatch.setattr(home, '_' + column, Mock(side_effect=RuntimeError('该栏坏了')))
     result = _get(client)
-    for name in ('must_read', 'waiting', 'in_progress'):
+    for name in ('must_read', 'waiting', 'in_progress', 'blog_picks'):
         assert result[name]['status'] == ('unavailable' if name == column else 'ok')
     assert result[column]['reason'] == 'RuntimeError: 该栏坏了'
     assert result[column]['items'] == []
@@ -124,7 +124,19 @@ def test_never_scanned_is_explicit_and_creates_no_databases(setup):
                                    'items': [], 'data_date': None}
     assert result['waiting']['sources'] == {'router': 'ok', 'tasks': 'ok'}
     assert result['in_progress']['items'] == []
+    assert result['blog_picks'] == {'status': 'ok', 'reason': '尚未扫描科研博客', 'items': []}
     assert sorted(p.relative_to(root) for p in root.rglob('*')) == before
+
+
+def test_blog_picks_passes_read_only_limit(setup, monkeypatch):
+    from app.backend import blog_api
+
+    client, _ = setup
+    recommendations = {'status': 'ok', 'reason': '', 'items': [{'title': '博客文章'}]}
+    recommend = Mock(return_value=recommendations)
+    monkeypatch.setattr(blog_api, 'recommend_blog_posts', recommend)
+    assert _get(client)['blog_picks'] == recommendations
+    recommend.assert_called_once_with(limit=4, read_only=True)
 
 
 def test_router_missing_is_not_configured_and_keeps_task_reminders(setup, monkeypatch):

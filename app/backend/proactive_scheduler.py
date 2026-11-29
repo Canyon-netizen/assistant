@@ -4,8 +4,9 @@
 - IdleDetector: 用户是否长时间无活动
 - TaskReminder: 是否有到期任务
 - PaperAlert: 订阅者是否有新论文匹配
+- Blog: 已启用的博客源是否需要刷新
 
-触发后通过 MultiBridgeHub.broadcast() 推送通知。
+提醒通过 MultiBridgeHub.broadcast() 推送，博客扫描刷新已订阅内容。
 """
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ logger = logging.getLogger(__name__)
 # 环境变量控制
 _SCHEDULER_ENABLED = os.environ.get("C8_SCHEDULER_ENABLED", "1") != "0"
 _CHECK_INTERVAL = 60  # 秒
+_BLOG_SCAN_INTERVAL_SECONDS = 12 * 3600
 
 
 # ────────────────────────── C8 模块单例（懒加载） ──────────────────────────
@@ -58,6 +60,8 @@ _announced_ids: set = set()
 # 进程内的每日扫描去重。跨进程的幂等由 daily_papers 落盘的 date 负责；
 # 这一道是为了**不每 60 秒去读一次盘**，不是为了替代它。
 _last_daily_scan_date: Optional[str] = None
+_last_daily_blog_scan_ts: Optional[float] = None
+
 
 async def _maybe_run_daily_papers() -> None:
     """每天只受理一次后台任务；循环不等待扫描的网络或模型。"""
@@ -73,6 +77,22 @@ async def _maybe_run_daily_papers() -> None:
             request_id=uuid.uuid4().hex, force=False, analyze=True, source="automatic"), timeout=10.0)
     except Exception as e:
         logger.warning("每日论文扫描受理失败: %s: %s", type(e).__name__, e)
+
+
+async def _maybe_run_daily_blogs() -> None:
+    """每 12 小时检查一次，在线程内刷新过期博客源。"""
+    global _last_daily_blog_scan_ts
+    now = time.monotonic()
+    if (_last_daily_blog_scan_ts is not None
+            and now - _last_daily_blog_scan_ts < _BLOG_SCAN_INTERVAL_SECONDS):
+        return
+    _last_daily_blog_scan_ts = now
+    try:
+        from app.backend.blog_api import scan_blogs_if_stale
+
+        await asyncio.wait_for(asyncio.to_thread(scan_blogs_if_stale, min_interval_hours=12.0), timeout=45.0)
+    except Exception as exc:
+        logger.warning("定时博客扫描失败: %s: %s", type(exc).__name__, exc)
 
 
 def _get_idle_detector() -> "IdleDetector":
@@ -271,6 +291,7 @@ async def run_c8_scheduler():
             #      而它遍历的 `_simulated_papers` 注释写着「测试用」、
             #      生产代码零调用点 ⇒ 恒空 ⇒ PaperAlert 永远不会触发）。
             await _maybe_run_daily_papers()
+            await _maybe_run_daily_blogs()
 
             # 1. 检查 IdleDetector
             if idle_detector.is_idle():
@@ -363,7 +384,7 @@ def reset_c8_singletons():
     """重置所有单例（测试用）。"""
     global _idle_detector, _task_reminder, _paper_alert, _bridge_hub
     global _simulated_papers, _scanned_papers, _announced_ids
-    global _last_daily_scan_date
+    global _last_daily_scan_date, _last_daily_blog_scan_ts
     _idle_detector = None
     _task_reminder = None
     _paper_alert = None
@@ -374,6 +395,7 @@ def reset_c8_singletons():
     _scanned_papers = []
     _announced_ids = set()
     _last_daily_scan_date = None
+    _last_daily_blog_scan_ts = None
 
 
 def get_idle_detector() -> "IdleDetector":
