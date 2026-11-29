@@ -688,8 +688,8 @@
   }
 
   function notify(text) {
-    const toast = window.Chat?.toast || window.toast;
-    if (typeof toast === 'function') toast(text, 'warn');
+    const fn = window.Chat?.toast || window.showToast || window.toast;
+    if (fn) fn(text, 'warn');
     else node('.rw-status').textContent = text;
   }
 

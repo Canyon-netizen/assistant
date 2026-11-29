@@ -266,8 +266,9 @@ test('主页面在聊天脚本之前加载观测口径', () => {
 function settingsBoot(response) {
   const nodes = {};
   function node() { return {value:'',dataset:{},className:'',hidden:false,textContent:'',children:[],
+    classList:{contains(c){return String(this.className||'').split(/\s+/).includes(c);},add(){},remove(){},toggle(){}},
     appendChild(child){this.children.push(child);},querySelector(){return this.box;}}; }
-  for (const id of ['settings-status-ollama','settings-status-cloud','settings-test-result','settings-llm-url',
+  for (const id of ['settings-status-cli','settings-status-ollama','settings-status-cloud','settings-test-result','settings-llm-url',
     'settings-llm-key','settings-llm-model','settings-ollama-model']) {
     nodes[id]=node(); nodes[id].box=node();
   }

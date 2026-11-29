@@ -162,7 +162,7 @@ test('settings.js 不下发打码值', () => {
 
 
 test('服务器llama.cpp配置可加载保存，空认证不被当缺必填项',()=>{
- const a=SETTINGS_JS.indexOf('const LLM_PROVIDERS'),b=SETTINGS_JS.indexOf('/** 写一条状态行',a);
+ const a=SETTINGS_JS.indexOf('const LLM_CLI_PROVIDERS'),b=SETTINGS_JS.indexOf('/** 写一条状态行',a);
  const fields={'settings-llm-url':{value:'http://fixture:8888'},'settings-llm-model':{value:'qwen-server'},'settings-llm-key':{value:''}};
  const ctx=vm.createContext({document:{getElementById:id=>fields[id]||null}});vm.runInContext(SETTINGS_JS.slice(a,b),ctx);
  assert.equal(vm.runInContext("normalizeLLMProvider('llama_cpp')",ctx),'llama_cpp');

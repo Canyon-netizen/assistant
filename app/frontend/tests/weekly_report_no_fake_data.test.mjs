@@ -266,7 +266,7 @@ test('降级时显示「周报不可用」而不是一整屏编造数字', async
 
 test('降级提示透出后端给的真实原因（degraded_reason）', async () => {
   const { html } = await renderWeekly(jsonResp(DEGRADED));
-  assert.match(html, /No module named agents\.c8_phase/,
+  assert.match(html, /No module named agents\.proactive/,
     `降级原因没有透出后端给的内容: ${html}`);
   assert.match(html, /status=degraded/,
     `降级提示没有带上后端返回的 status: ${html}`);

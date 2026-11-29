@@ -36,7 +36,7 @@ for(const item of [{ok:true,applied:1,expect:1},{ok:false,applied:1,expect:0},{o
    getContextWindowValue:()=>32768,getReasoningSegValue:()=>"auto",_llmProvider:'ollama',llmMissingFields:()=>[],_llmKeyCleared:false,
    fetch:async()=>({ok:item.ok,status:500,json:async()=>({applied:item.applied})}),
    applyTheme(){},applyAccent(){},applyFontSettings(){},closeSettings(){closed++;},refreshLLMStatus(){},
-   alert(){alerts++;},showToast(){},LLM_PROVIDER_LABEL:{ollama:'Ollama'}});
+   alert(){alerts++;},showToast(){},LLM_CLI_PROVIDERS:['claude_code','minimax_code','codex_cli'],LLM_PROVIDER_LABEL:{ollama:'Ollama'}});
   vm.runInContext(saveSource,c);await c.saveSettings();
   assert.equal(rendered,item.expect);assert.equal(closed,item.expect);assert.equal(alerts,item.expect?0:1);
  });
