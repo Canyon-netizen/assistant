@@ -2142,6 +2142,7 @@ const Chat = (() => {
         ? '你本次开启了搜索：发送前先查一遍资料（只覆盖下面「搜索源」里选的那个源）'
         : '搜索已被【设置里的默认】打开，不是你这次点的。点一下可关掉，'
           + '或到设置里改「搜索源」（出厂只有 arXiv 一条腿，只覆盖论文）');
+    box.title += '。课题会话中的中文追问若缺少具体检索词，会自动参考生效关注方向。';
   }
 
   /**
@@ -2990,16 +2991,20 @@ const Chat = (() => {
     // 「10 条里只剩 2 条」如果不说，用户会以为只搜到 2 篇
     const dropped = Number(payload.ccf_filtered_out || 0);
     const filterLine = ccfFilterLine(payload);
+    const blogOnly = payload.provider === 'blog_cache';
+    const heading = blogOnly ? '本地科研博客' : '🌐 联网搜索';
     // 默认**折叠**：arXiv 一次能回 5 篇带长摘要，铺开会把模型正文挤出屏幕。
     // 用户点标题行才展开 —— 与思考块同一个交互心智。
     box.innerHTML =
       `<details class="web-search-details">` +
-      `<summary>🌐 联网搜索 · ${escapeHtml(payload.query || '')}` +
-      `${payload.provider ? ` · 来源 ${escapeHtml(payload.provider)}` : ''}` +
+      `<summary>${heading} · ${escapeHtml(payload.query || '')}` +
+      `${payload.provider && !blogOnly ? ` · 来源 ${escapeHtml(payload.provider)}` : ''}` +
       `${ms ? ` · ${ms}ms` : ''}` +
       `<span class="web-search-count">${list.length} 条` +
       `${dropped ? `（另有 ${dropped} 条未识别出 CCF A 类）` : ''}</span></summary>` +
-      `<div class="web-search-body"><ol class="web-search-list">${items}</ol>` +
+      `<div class="web-search-body">` +
+      (payload.query_note ? `<small>${escapeHtml(payload.query_note)}</small>` : '') +
+      `<ol class="web-search-list">${items}</ol>` +
       (filterLine ? `<div class="web-search-ccfnote">${escapeHtml(filterLine)}</div>` : '') +
       `</div>` +
       `</details>`;
@@ -5115,6 +5120,9 @@ const Chat = (() => {
             // 「这一步会等」必须提前说，而不是等 8 秒后报失败。
             // 显示完就由下面第一块 delta 覆盖掉（那时候光标就够了）。
             streamStage = '正在联网检索…（这一步可能要等几秒）';
+            if (msg.query_note) {
+              streamStage = `正在联网检索（${msg.query_note}）：${msg.query || ''}`;
+            }
             if (contentEl) {
               contentEl.innerHTML =
                 '<span class="stream-stage">' + escapeHtml(streamStage) + '</span>'

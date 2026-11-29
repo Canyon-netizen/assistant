@@ -9,6 +9,7 @@ const source = client('blog-tracker');
 const SOURCES = '/api/proactive/blog-sources';
 const SCANS = '/api/proactive/blog-scans';
 const INGEST = '/api/proactive/blog-ingest';
+const PROJECTS = '/api/research-projects';
 const URL_A = 'https://example.org/blog/new?x=1&y=2';
 const URL_B = 'https://example.org/blog/old';
 const ai = {id: 'ai/lab', name: 'AI 实验室', url: 'https://example.org/blog', category: 'ai_research', kind: 'rss', enabled: true, is_preset: true};
@@ -202,6 +203,52 @@ test('文章单条入库失败可重试，成功徽章不会被较早发出的�
   assert.equal(h.button('ingest'), undefined);
 });
 
+test('活跃课题供两种入库方式选择，状态和文章卡片显示文献架回执', async () => {
+  const project = {id: 'active', title: '推理 & 视觉', status: 'active'};
+  const archived = {id: 'archived', title: '已结束课题', status: 'archived'};
+  const manualUrl = 'https://example.org/manual';
+  const h = await harness(({path, body}) => {
+    if (path === PROJECTS) return response({status: 'ok', projects: [project, archived], stages: []});
+    if (path === INGEST) {
+      const changed = body.url !== manualUrl;
+      return response({
+        status: 'ok', result: changed ? 'added' : 'duplicate', paper_id: 'saved',
+        shelf: {status: 'ok', project_id: project.id, action: 'add', changed}
+      });
+    }
+  });
+  await settle();
+  const select = h.el('blog-project-select');
+  assert.equal(select.value, '');
+  assert.deepEqual(select.querySelectorAll('option').map(o => [o.value, o.textContent]), [
+    ['', '仅入论文库（不加入课题）'], [project.id, project.title]
+  ]);
+  select.value = project.id;
+  h.el('blog-ingest-url').value = manualUrl;
+  await h.el('blog-ingest-form').emit('submit');
+  assert.deepEqual(h.calls.at(-1).body, {url: manualUrl, embed: true, project_id: project.id});
+  assert.match(h.el('blog-ingest-status').textContent, /该文章已在论文库中 · 已在课题文献架中《推理 & 视觉》/);
+  await h.button('ingest').emit('click');
+  assert.deepEqual(h.calls.at(-1).body, {url: URL_A, embed: true, source_name: ai.name, project_id: project.id});
+  assert.match(h.el('blog-posts').querySelector('article').textContent, /已在论文库.*已加入课题文献架《推理 & 视觉》/s);
+});
+
+for (const projectResponse of [undefined, response({detail: '课题服务不可用'}, 503)]) {
+  test(`课题列表${projectResponse ? '返回错误' : '缺少接口'}时仍能读取博客并仅入论文库`, async () => {
+    const h = await harness(({path}) => {
+      if (path === PROJECTS) return projectResponse;
+      if (path === INGEST) return response({status: 'ok', result: 'added', paper_id: 'saved'});
+    });
+    await settle();
+    assert.match(h.el('blog-sources').textContent, /AI 实验室/);
+    assert.match(h.el('blog-posts').textContent, /推理 & 实验/);
+    assert.equal(h.el('blog-status').textContent, '');
+    assert.deepEqual(h.el('blog-project-select').querySelectorAll('option').map(o => o.value), ['']);
+    await h.button('ingest').emit('click');
+    assert.deepEqual(h.calls.at(-1).body, {url: URL_A, embed: true, source_name: ai.name});
+  });
+}
+
 test('危险来源和文章 URL 不产生外链或入库动作，动态文本保持原样', async () => {
   const bad = 'javascript:alert(1)';
   const payload = '<img src=x onerror=alert(1)> "实验"';
@@ -217,7 +264,7 @@ test('危险来源和文章 URL 不产生外链或入库动作，动态文本保
   h.el('blog-ingest-url').value = bad;
   await h.el('blog-ingest-btn').emit('click');
   assert.match(h.el('blog-ingest-status').textContent, /请输入有效/);
-  assert.equal(h.calls.length, 1);
+  assert.deepEqual(h.calls.map(call => call.path), [SOURCES, PROJECTS]);
 });
 
 test('加载失败给出可重试提示，手动入库入口仍然可用', async () => {

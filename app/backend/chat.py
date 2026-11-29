@@ -3122,6 +3122,142 @@ ARXIV_CONTEXT_TEMPLATE = (
     "引用时请标注标题与 arXiv 链接。\n\n{blocks}"
 )
 
+_WEB_EN_STOPWORDS = frozenset(
+    "the and for with from that this these those are was were has have had been being "
+    "not but nor all any some such using use how what when where why which who does "
+    "did can could would should will may might you your our into than then them they "
+    "its out about over under via please help find show recent latest best new good "
+    "papers paper research studies study methods method works work progress survey "
+    "review reviews direction topic arxiv search tell give list get looking want more"
+    .split()
+)
+_WEB_ZH_FILLER = re.compile(
+    r"请你|请问|帮我|梳理|一下|这个方向|该方向|当前课题|本课题|目前|"
+    r"最近|最新|最好|做的|方法|论文|进展|综述|研究|课题|方向|领域|相关|关于|"
+    r"哪些|有什么|这个|那个|这些|那些"
+)
+_WEB_ASCII_WORD = re.compile(r"[a-z0-9]{3,}")
+_WEB_CJK_WORD = re.compile(r"[\u3400-\u9fff]+")
+
+
+def _web_english_terms(text: str) -> set[str]:
+    return {
+        word for word in _WEB_ASCII_WORD.findall(text.lower())
+        if not word.isdigit() and word not in _WEB_EN_STOPWORDS
+    }
+
+
+def _web_search_terms(text: str) -> set[str]:
+    terms = _web_english_terms(text)
+    for word in _WEB_CJK_WORD.findall(_WEB_ZH_FILLER.sub(" ", text)):
+        terms.update(word[i:i + 2] for i in range(len(word) - 1))
+    return terms
+
+
+def _build_effective_web_query(message: str, project_id: str = "",
+                               project_title: str = "") -> Tuple[str, str]:
+    """用生效方向补足课题追问中省略的检索对象。"""
+    query = message.strip()
+    if (not project_id or not _WEB_CJK_WORD.search(query) or _web_english_terms(query)
+            or re.search(r"(?<![0-9])[0-9]{4}\.[0-9]{4,5}(?![0-9])", query)):
+        return query, ""
+
+    try:
+        from skills.arxiv_search import _rewrite_zh_to_en
+        translated, _ = _rewrite_zh_to_en(query)
+        if _web_english_terms(translated):
+            return query, ""
+    except Exception:
+        logger.debug("中文术语改写暂不可用", exc_info=True)
+
+    directions = []
+    try:
+        from app.backend.project_directions import DirectionStore
+        active = DirectionStore().list(project_id).get("active") or {}
+        directions = (active.get("body") or {}).get("directions", [])
+    except Exception:
+        logger.debug("读取课题生效方向失败", exc_info=True)
+
+    terms = _web_search_terms(query)
+
+    def overlap(direction):
+        tag = _web_search_terms(direction.get("tag", ""))
+        notes = _web_search_terms(direction.get("description", "")) | _web_search_terms(
+            direction.get("note", ""))
+        return 2 * len(terms & tag) + len(terms & notes)
+
+    # 每轮选一条完整的主检索式。拼接不同主题会让 arXiv 把它们当作同一查询。
+    for direction in sorted(directions, key=overlap, reverse=True):
+        for lane in direction.get("lanes", []):
+            candidate = " ".join((lane.get("query_en") or lane.get("query") or "").split())
+            if candidate and len(candidate) <= 140 and _web_english_terms(candidate):
+                return candidate, f"已结合当前课题「{project_title or project_id}」的生效关注方向改写检索式"
+
+    title = " ".join(project_title.split())
+    if title != query and _web_search_terms(title):
+        return title, f"已使用当前课题名称「{title}」作为检索式"
+    return query, ""
+
+
+def _read_cached_blog_posts(limit: int) -> List[Dict[str, Any]]:
+    from core import blog_sources
+
+    list_posts = getattr(blog_sources, "list_posts", None)
+    if list_posts is not None:
+        return list_posts(limit=limit)
+
+    # 当前博客订阅缓存由 blog_api 写入状态库。只读打开，避免聊天初始化博客表。
+    import sqlite3
+    from contextlib import closing
+    from core.paths import data_path
+
+    path = data_path("assistant_state.db").resolve()
+    if not path.is_file():
+        return []
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as conn:
+        conn.row_factory = sqlite3.Row
+        return [dict(row) for row in conn.execute(
+            "SELECT title,url,summary,source_name,published,fetched_at FROM blog_posts "
+            "ORDER BY published DESC,fetched_at DESC,url LIMIT ?", (limit,))]
+
+
+def _search_local_blog_posts(query: str, max_results: int = 2) -> List[Dict[str, str]]:
+    """按标题、摘要和博客名称匹配最近缓存的条目。"""
+    terms = _web_search_terms(query)
+    if not terms or max_results <= 0:
+        return []
+    try:
+        posts = _read_cached_blog_posts(limit=120)
+    except Exception:
+        logger.debug("读取科研博客缓存失败", exc_info=True)
+        return []
+
+    matches = []
+    for post in posts:
+        url = post.get("url", "")
+        if not url:
+            continue
+        title = post.get("title") or url
+        summary = post.get("summary") or ""
+        source_name = post.get("source_name") or "未知来源"
+        title_hits = terms & _web_search_terms(title)
+        summary_hits = terms & _web_search_terms(summary)
+        source_hits = terms & _web_search_terms(source_name)
+        article_hits = title_hits | summary_hits
+        if len(article_hits) < 2 and not any(
+            len(word) >= 5 and word not in {"model", "models", "system", "systems"}
+            for word in title_hits
+        ):
+            continue
+        score = 4 * len(title_hits) + 2 * len(summary_hits) + len(source_hits)
+        recency = (post.get("published") or "", post.get("fetched_at") or 0)
+        matches.append((score, recency, {
+            "title": title, "url": url, "snippet": summary[:WEB_SNIPPET_CHARS],
+            "source": f"科研博客 · {source_name}", "ccf": None,
+        }))
+    matches.sort(key=lambda match: (match[0], match[1]), reverse=True)
+    return [result for _, _, result in matches[:max_results]]
+
 
 def _web_search_config() -> Dict[str, str]:
     """从应用配置读出联网搜索的凭据，映射成 skills.web_search 认识的环境变量。
@@ -3391,15 +3527,34 @@ def build_web_context_text(results: List[Dict[str, str]]) -> str:
     """
     if not results:
         return ""
+    blog_prefix = "科研博客 · "
+    has_blog = any((r.get("source") or "").startswith(blog_prefix) for r in results)
     blocks = []
     for i, r in enumerate(results, 1):
+        provenance = ""
+        if has_blog:
+            source = r.get("source") or ""
+            if source == "arXiv":
+                source = "arXiv 论文摘要"
+            elif source.startswith(blog_prefix):
+                source = f"已跟踪的{source}（本地缓存）"
+            else:
+                source = source or "网页片段"
+            provenance = f"资料类型：{source}\n"
         blocks.append(
             f"[W{i}] {r.get('title', '')}\n"
+            f"{provenance}"
             f"来源：{r.get('url', '')}\n"
             f"{r.get('snippet', '')}"
         )
     joined = "\n\n".join(blocks)
-    if results and all(r.get("source") == "arXiv" for r in results):
+    if has_blog:
+        return (
+            "以下资料逐条标注类型。arXiv 论文摘要可引用作者报告的结果，"
+            "结论仍以论文全文为准。已跟踪的科研博客请作为独立的博客来源引用。"
+            "引用时请准确标注每条资料的标题与 URL。\n\n" + joined
+        )
+    if all(r.get("source") == "arXiv" for r in results):
         return ARXIV_CONTEXT_TEMPLATE.format(n=len(results), blocks=joined)
     return WEB_CONTEXT_TEMPLATE.format(blocks=joined)
 
@@ -4913,7 +5068,7 @@ async def stream_chat_response(
                         "fallback": f"路由判断异常：{type(e).__name__}"})
 
     # 2.5) 联网搜索（可选）。放在 LLM 调用**之前**，让模型拿到结果再作答；
-    #     失败只发一条 warning 事件，不阻断流式回答。
+    #     联网失败仍报告原因，有匹配的本地博客时继续提供资料。
     #
     #     门槛看的是 workflow_ran（真跑过）而不是 workflow_routed
     #     （判准选了模板）。挂起时**一步都没跑**，此时仍然照常联网 ——
@@ -4925,7 +5080,6 @@ async def stream_chat_response(
     #   实测代价 7870ms 捞回 5 条无关论文，或 8005ms 超时 0 条。
     #   判不准一律放行（见 judge_web_search_need 的代价不对称说明）。
     need_search, need_reason = judge_web_search_need(message)
-    web_payload: Optional[Dict[str, Any]] = None
 
     # 「这次没联网」的原因逐条累积，顺序固定（开关 → 工具 → 预判）。
     # 改成累积而不是 elif 链，是因为预判是**叠加**在原有三道之上的：
@@ -4945,6 +5099,9 @@ async def stream_chat_response(
     if not _blocked and not need_search:
         _blocked.append(need_reason or "本轮无需检索")
 
+    from app.backend.project_chat import project_context
+    project_text, project_status = await asyncio.to_thread(project_context, user_session)
+
     if not _blocked:
         # ⚠ 2026-10-03 加：**先说「要联网了」再进那个阻塞步骤**。
         #   实测（真 LLM + 真库 837 篇）：`start` 到第一条 delta 之间有 10.9 秒，
@@ -4952,14 +5109,28 @@ async def stream_chat_response(
         #   查下来大头不是 LLM（首条增量实测 0.89s），是这一步：arxiv 源对长
         #   中文查询会撞满超时（实测 8.01s 后返回 error）。
         #   静默的等待和卡死在界面上长得一模一样，而这一句就把它区分开了。
-        yield _sse({"type": "web_search_started", "query": message})
-        web_payload = await asyncio.to_thread(search_web, message,
-                                              provider="", ccf_only=ccf_only)
+        effective_query, query_note = message, ""
+        if project_status.get("state") == "used":
+            effective_query, query_note = await asyncio.to_thread(
+                _build_effective_web_query, message,
+                project_status.get("project_id", ""), project_status.get("title", ""))
+        query_details = {"query_note": query_note} if query_note else {}
+        yield _sse({
+            "type": "web_search_started", "query": effective_query,
+            **({"original_query": message, **query_details} if query_note else {}),
+        })
+        web_payload, blog_hits = await asyncio.gather(
+            asyncio.to_thread(search_web, effective_query, provider="", ccf_only=ccf_only),
+            asyncio.to_thread(_search_local_blog_posts, effective_query, max_results=2),
+        )
         if web_payload.get("status") == "ok":
-            yield _sse({"type": "web_search", **web_payload})
-            web_text = build_web_context_text(web_payload.get("results") or [])
-            if web_text:
-                context_text = (context_text + "\n\n" + web_text).strip()
+            results = list(web_payload.get("results") or [])
+            seen_urls = {result["url"] for result in results}
+            for post in blog_hits:
+                if post["url"] not in seen_urls:
+                    results.append(post)
+                    seen_urls.add(post["url"])
+            yield _sse({"type": "web_search", **web_payload, "results": results, **query_details})
         else:
             # hint 里是**可操作的修复指引**（「bocha 需要在设置里填 API Key」
             # 「searxng 需要设 SEARXNG_URL」），丢掉它等于只说「失败了」而不说怎么修。
@@ -4967,10 +5138,20 @@ async def stream_chat_response(
             # 两条失败路径待遇不一致。
             yield _sse({
                 "type": "web_search_warning",
-                "query": web_payload.get("query", message),
+                "query": effective_query,
                 "error": web_payload.get("error", "联网搜索失败"),
                 "hint": web_payload.get("hint", ""),
+                **query_details,
             })
+            results = blog_hits
+            if results:
+                yield _sse({
+                    "type": "web_search", "status": "ok", "provider": "blog_cache",
+                    "query": effective_query, "results": results, "query_note": query_note,
+                })
+        web_text = build_web_context_text(results)
+        if web_text:
+            context_text = (context_text + "\n\n" + web_text).strip()
     else:
         # 「这次没联网」必须**说出来**。
         #
@@ -5010,8 +5191,6 @@ async def stream_chat_response(
     # 同一快照传给流式与兼容回退；不把个人背景冒充文献来源。
     from app.backend.personal_memory import personal_context
     memory_text, memory_status = await asyncio.to_thread(personal_context)
-    from app.backend.project_chat import project_context
-    project_text, project_status = await asyncio.to_thread(project_context, user_session)
     context_text = project_text + memory_text + context_text
     generation_request['research_project_id'] = project_status.get('project_id', '')
     yield _sse({'type': 'research_project', **project_status})

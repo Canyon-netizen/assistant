@@ -4,6 +4,8 @@
 
   const views = new Map();
   const depthLabels = {body: '正文选段', abstract_only: '仅摘要', metadata_only: '仅元数据'};
+  const packetsEndpoint = '/api/group-meeting/packets';
+  const pptxEndpoint = '/api/group-meeting/pptx';
 
   function node(tag, text = '', className = '') {
     const element = document.createElement(tag);
@@ -17,6 +19,127 @@
     element.type = 'button';
     element.addEventListener('click', handler);
     return element;
+  }
+
+  async function api(path, init) {
+    const response = await fetch(path, init);
+    const result = await response.json();
+    if (!response.ok) {
+      throw new Error(typeof result?.detail === 'string' ? result.detail : '请求失败（' + response.status + '）');
+    }
+    return result;
+  }
+
+  function historyOption(text, value = '') {
+    const option = node('option', text);
+    option.value = value;
+    return option;
+  }
+
+  function activeHistoryId(view, kind) {
+    return (kind === 'pptx' ? view.pptx.deck?.deck_id : view.packet?.packet_id) || '';
+  }
+
+  function updateHistorySelect(view, kind) {
+    const history = view.history[kind];
+    history.select.value = history.detail?.id || activeHistoryId(view, kind);
+    if (!history.select.value) history.select.value = '';
+    history.select.disabled = (kind === 'pptx' ? view.pptx.busy : view.busy) ||
+      history.select.options.length < 2;
+  }
+
+  function startHistoryWrite(view, kind) {
+    const history = view.history[kind];
+    // 已开始生成或修改时，较晚返回的历史详情不能覆盖当前版本。
+    history.detail = null;
+    history.status.textContent = '';
+    updateHistorySelect(view, kind);
+  }
+
+  async function refreshHistory(view, kind) {
+    const history = view.history[kind];
+    const request = history.listRequest = Symbol();
+    const query = '?project_id=' + encodeURIComponent(view.projectId) + '&limit=20';
+    try {
+      const {items} = await api(history.endpoint + query);
+      if (history.listRequest !== request) return;
+      const entries = items.map(item => {
+        const date = new Date(item.created_at);
+        const time = Number.isNaN(+date) ? '' : date.toLocaleString('zh-CN');
+        const details = kind === 'pptx'
+          ? ['v' + item.revision, item.title, item.slide_count + ' 页', time]
+          : [time, item.paper_ids.length + ' 篇', item.title];
+        return historyOption(details.filter(Boolean).join(' · '), item[history.idKey]);
+      });
+      history.select.replaceChildren(historyOption(entries.length ? '选择' + history.label : '暂无' + history.label),
+        ...entries);
+    } catch (_) {
+      if (history.listRequest !== request) return;
+      history.select.replaceChildren(historyOption(history.label + '暂不可用'));
+    }
+    updateHistorySelect(view, kind);
+  }
+
+  async function loadHistoryItem(view, kind) {
+    const history = view.history[kind];
+    const id = history.select.value;
+    if (!id) {
+      history.detail = null;
+      history.status.textContent = '';
+      updateHistorySelect(view, kind);
+      return;
+    }
+    const detail = history.detail = {id};
+    history.status.textContent = '正在读取…';
+    try {
+      const item = await api(history.endpoint + '/' + encodeURIComponent(id));
+      if (history.detail !== detail) return;
+      if (item?.[history.idKey] !== id || item.project_id !== view.projectId) {
+        throw new Error('服务未返回当前课题的记录');
+      }
+      if (kind === 'pptx') {
+        const pptx = view.pptx;
+        if (pptx.deck?.deck_id !== id) pptx.changes.value = '';
+        pptx.deck = item;
+        renderDeck(pptx);
+        pptx.root.open = true;
+        pptx.status.textContent = '';
+      } else {
+        view.packet = item;
+        renderResult(view);
+        setStatus(view, '');
+      }
+      history.status.textContent = '已载入。';
+    } catch (error) {
+      if (history.detail !== detail) return;
+      history.status.textContent = '读取失败 · ' + error.message;
+    }
+    history.detail = null;
+    updateHistorySelect(view, kind);
+  }
+
+  function createHistoryBar(view) {
+    const bar = node('div', '', 'gm-history-bar');
+    view.history = {};
+    for (const [kind, label, endpoint, idKey] of [
+      ['packets', '历史汇报包', packetsEndpoint, 'packet_id'],
+      ['pptx', '历史组会 PPT', pptxEndpoint, 'deck_id'],
+    ]) {
+      const select = node('select');
+      select.dataset.gmHistory = kind;
+      select.append(historyOption('正在读取' + label + '…'));
+      select.disabled = true;
+      select.addEventListener('change', () => loadHistoryItem(view, kind));
+      const wrapper = node('label');
+      wrapper.append(node('span', label), select);
+      const status = node('p', '', 'gm-history-status');
+      status.setAttribute('role', 'status');
+      const row = node('div', '', 'gm-history-row');
+      row.append(wrapper, status);
+      bar.append(row);
+      view.history[kind] = {select, status, label, endpoint, idKey};
+    }
+    return bar;
   }
 
   function list(items) {
@@ -131,32 +254,29 @@
     }
     view.busy = true;
     view.submit.disabled = true;
+    startHistoryWrite(view, 'packets');
     setStatus(view, '正在生成组会汇报包…');
     try {
-      const response = await fetch('/api/group-meeting/packet', {
+      const result = await api('/api/group-meeting/packet', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(body),
       });
-      const result = await response.json();
-      if (!response.ok) {
-        throw new Error(typeof result.detail === 'string' ? result.detail : '请求失败（' + response.status + '）');
-      }
       if (!result.packet_id || result.project_id !== view.projectId || !Array.isArray(result.papers)) {
         throw new Error('服务未返回当前课题的组会汇报包');
       }
       view.packet = result;
       renderResult(view);
       setStatus(view, '汇报包已保存。');
+      void refreshHistory(view, 'packets');
     } catch (error) {
       setStatus(view, '生成失败 · ' + error.message);
     } finally {
       view.busy = false;
       view.submit.disabled = false;
+      updateHistorySelect(view, 'packets');
     }
   }
-
-  const pptxEndpoint = '/api/group-meeting/pptx';
 
   function field(label, tag, placeholder) {
     const wrapper = node('label', '', 'pro-desc');
@@ -255,15 +375,12 @@
       }
     }
     pptx.busy = pptx.generate.disabled = pptx.revise.disabled = true;
+    startHistoryWrite(view, 'pptx');
     pptx.status.textContent = revise ? '正在修改这版 PPT…' : '正在生成 PPT…';
     try {
-      const response = await fetch(endpoint, {
+      const result = await api(endpoint, {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
       });
-      const result = await response.json();
-      if (!response.ok) {
-        throw new Error(typeof result.detail === 'string' ? result.detail : '请求失败（' + response.status + '）');
-      }
       const deck = result.deck;
       if (!deck?.deck_id || deck.project_id !== view.projectId || !deck.qa_report ||
           (revise && deck.parent_deck_id !== pptx.deck.deck_id)) {
@@ -273,10 +390,12 @@
       if (revise) pptx.changes.value = '';
       renderDeck(pptx);
       pptx.status.textContent = revise ? '修改后的版本已保存。' : 'PPT 已保存。';
+      void refreshHistory(view, 'pptx');
     } catch (error) {
       pptx.status.textContent = (revise ? '修改失败 · ' : '生成失败 · ') + error.message;
     } finally {
       pptx.busy = pptx.generate.disabled = pptx.revise.disabled = false;
+      updateHistorySelect(view, 'pptx');
     }
   }
 
@@ -337,8 +456,11 @@
       toolbar.append(view.source, modelLabel, view.submit);
       root.classList.add('p0-meeting');
       view.pptx ??= createDeckPanel(view);
-      root.replaceChildren(toolbar, view.status, view.pptx.root, view.output);
+      view.historyBar ??= createHistoryBar(view);
+      root.replaceChildren(toolbar, view.historyBar, view.status, view.pptx.root, view.output);
       renderResult(view);
+      void refreshHistory(view, 'packets');
+      void refreshHistory(view, 'pptx');
     }
     view.source.options[0].textContent = '当前勾选（' + selected.length + ' 篇）';
     if (!view.sourceChanged) view.source.value = selected.length ? 'selected' : 'feedback';

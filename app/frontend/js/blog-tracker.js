@@ -4,6 +4,8 @@
 
   const API = '/api/proactive/';
   const SOURCES = 'blog-sources';
+  const PROJECTS = '/api/research-projects';
+  const libraryOnly = '仅入论文库（不加入课题）';
   const PREVIEW = 15;
   const categories = {ai_research: 'AI 科研', world_model_3d: '世界模型与 3D', custom: '自定义'};
   const modes = {auto: '自动', rss: 'RSS', html: 'HTML'};
@@ -52,7 +54,7 @@
         init.headers = {'Content-Type': 'application/json'};
         init.body = JSON.stringify(body);
       }
-      const response = await fetch(API + path, init);
+      const response = await fetch(path.startsWith('/') ? path : API + path, init);
       const data = await response.json().catch(() => null);
       if (!response.ok || data?.status !== 'ok') {
         const detail = data?.detail || data?.error || data?.message;
@@ -76,6 +78,23 @@
     const pending = new Set();
     const ingested = new Map();
     const ingestErrors = new Map();
+    const projectTitles = new Map();
+    const projectSelect = el('blog-project-select');
+
+    async function loadProjects() {
+      try {
+        const {projects} = await request(PROJECTS);
+        if (!Array.isArray(projects)) return;
+        for (const project of projects) {
+          if (project?.id && project.title && project.status !== 'archived') {
+            projectTitles.set(project.id, project.title);
+          }
+        }
+        projectSelect.innerHTML = options([['', libraryOnly], ...projectTitles], projectSelect.value);
+      } catch (_) {
+        // 课题列表不可用时仍可正常读取和入库博客。
+      }
+    }
 
     function renderSources() {
       el('blog-scan-all').disabled = !!sourceBusy || !loaded || !sources.some(source => source.enabled);
@@ -128,7 +147,7 @@
       el('blog-posts').innerHTML = visible.map(post => {
         const url = httpUrl(post.url);
         const result = ingested.get(url);
-        const vectors = result ? vectorSummary(result) : '';
+        const ingestSummary = result ? [vectorSummary(result), shelfSummary(result)].filter(Boolean).join(' · ') : '';
         const error = ingestErrors.get(url);
         const summary = String(post.summary || '').replace(/\s+/g, ' ').trim();
         const meta = [post.source_name, displayDate(post.published) || '发布日期未记录'];
@@ -141,7 +160,7 @@
           </div>
           <div class="blog-tracker-post-action">
             ${post.in_library || result
-              ? `<span class="blog-tracker-badge">✅ 已在论文库</span>${vectors ? `<p class="blog-tracker-meta">${esc(vectors)}</p>` : ''}`
+              ? `<span class="blog-tracker-badge">✅ 已在论文库</span>${ingestSummary ? `<p class="blog-tracker-meta">${esc(ingestSummary)}</p>` : ''}`
               : url ? `<button type="button" data-blog-action="ingest" data-url="${esc(url)}"${pending.has(url) ? ' disabled' : ''}>${pending.has(url) ? '正在抓取并建向量…' : '＋ 抓取全文并建向量'}</button>` : ''}
           </div>
         </article>`;
@@ -249,6 +268,15 @@
       return [counts, vectorNotes[data.embed_status]].filter(Boolean).join(' · ');
     }
 
+    function shelfSummary(data) {
+      const shelf = data.shelf;
+      if (shelf?.status === 'unavailable') return '未能加入课题文献架';
+      if (shelf?.status !== 'ok') return '';
+      const title = projectTitles.get(shelf.project_id) || shelf.project_id;
+      const message = shelf.changed ? '已加入课题文献架' : '已在课题文献架中';
+      return title ? message + '《' + title + '》' : message;
+    }
+
     async function ingest(value, post) {
       const status = el('blog-ingest-status');
       const url = httpUrl(value);
@@ -270,15 +298,17 @@
         const sourceName = post?.source_name || posts.find(item => httpUrl(item.url) === url)?.source_name;
         const body = {url, embed: true};
         if (sourceName) body.source_name = sourceName;
+        if (projectSelect.value) body.project_id = projectSelect.value;
         const data = await request('blog-ingest', 'POST', body, 90000);
         if (!['added', 'duplicate'].includes(data.result) || !data.paper_id) throw new Error('无法确认入库结果');
         ingested.set(url, data);
         const canonical = httpUrl(data.url);
         if (canonical) ingested.set(canonical, data);
         if (!post) {
-          status.textContent = data.result === 'duplicate'
-            ? '该文章已在论文库中'
-            : [`已入库《${data.title || '未命名文章'}》`, vectorSummary(data)].filter(Boolean).join(' · ');
+          const summary = data.result === 'duplicate'
+            ? ['该文章已在论文库中']
+            : [`已入库《${data.title || '未命名文章'}》`, vectorSummary(data)];
+          status.textContent = [...summary, shelfSummary(data)].filter(Boolean).join(' · ');
         }
       } catch (error) {
         const message = '入库失败：' + error.message;
@@ -351,7 +381,9 @@
     });
 
     render();
-    return load();
+    const loading = load();
+    void loadProjects();
+    return loading;
   }
 
   let tracker;
@@ -374,6 +406,9 @@
       <form id="blog-ingest-form" class="blog-tracker-ingest">
         <input id="blog-ingest-url" type="url" aria-label="单篇科研博客链接" placeholder="粘贴单篇科研博客链接（如 https://hazyresearch.stanford.edu/blog/2026-11-25-platos-key）">
         <button type="button" id="blog-ingest-btn">抓取全文并建向量</button>
+        <label class="blog-tracker-project-row">入库同步加入课题文献架
+          <select id="blog-project-select">${options([['', libraryOnly]], '')}</select>
+        </label>
         <p id="blog-ingest-status" class="blog-tracker-status" role="status"></p>
       </form>
       <p id="blog-status" class="blog-tracker-status" role="status"></p>

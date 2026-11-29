@@ -1747,16 +1747,16 @@
 
 
 /* ── 命中块（2026-10-19）：搜到了哪一段 ──────────────────────────
-   ⚠ 配色只用本文件已经用过的变量（--border / --fg-dim / --fg-faint /
+   ⚠ 配色只用本文件已经用过的变量（--bg-input / --fg / --fg-dim /
    ⚠ --accent / --warning 的兜底值），别引入新变量 ——
    ⚠ 本文件顶部记着「三套主题都显式给值」的坑。 */
 .papers-hit {
   margin: 6px 0 2px;
   padding: 6px 8px;
-  border-left: 2px solid var(--border);
+  border-left: 3px solid var(--accent);
   border-radius: 0 4px 4px 0;
-  background: var(--fg-faint);
-  opacity: .96;
+  background: var(--bg-input);
+  color: var(--fg);
 }
 .papers-hit-head {
   display: flex;
