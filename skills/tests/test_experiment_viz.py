@@ -89,19 +89,16 @@ class TestRenderChart:
         assert result["format"] == "pdf"
         assert result["kind"] == "bar"
 
-    def test_no_matplotlib_returns_error(self, tmp_path):
-        """即使 matplotlib 不可用，也应返回 error 而不是抛异常"""
+    def test_no_matplotlib_returns_error(self, tmp_path, monkeypatch):
+        """当 matplotlib 与 Pillow 均不可用时，应返回 error 而不是抛异常"""
+        import sys
         series = [{"label": "test", "x": [1], "y": [1.0]}]
         out = tmp_path / "chart.png"
-        # 临时移除 matplotlib
-        import sys
-        saved = sys.modules.pop("matplotlib", None)
-        saved_plt = sys.modules.pop("matplotlib.pyplot", None)
-        try:
-            result = render_chart(series, output=str(out))
-            assert "error" in result
-        finally:
-            if saved:
-                sys.modules["matplotlib"] = saved
-            if saved_plt:
-                sys.modules["matplotlib.pyplot"] = saved_plt
+        monkeypatch.setitem(sys.modules, "matplotlib", None)
+        monkeypatch.setitem(sys.modules, "matplotlib.pyplot", None)
+        monkeypatch.setitem(sys.modules, "PIL", None)
+        monkeypatch.setitem(sys.modules, "PIL.Image", None)
+        monkeypatch.setitem(sys.modules, "PIL.ImageDraw", None)
+        monkeypatch.setitem(sys.modules, "PIL.ImageFont", None)
+        result = render_chart(series, output=str(out))
+        assert "error" in result
