@@ -171,7 +171,7 @@
     `).join('');
     list.innerHTML = `
       <div class="pro-tabs">${tabsHtml}</div>
-      ${_activeTab === 'papers' ? '<div id="pro-paper-subscriptions" class="pro-subscriptions">⏳ 正在读取当前订阅配置…</div><div id="pro-paper-scan" class="pro-subscriptions">正在读取扫描任务…</div><div id="pro-paper-history" class="pro-subscriptions">正在读取扫描历史…</div>' : ''}
+      ${_activeTab === 'papers' ? '<div id="pro-paper-subscriptions" class="pro-subscriptions">⏳ 正在读取当前订阅配置…</div><div id="pro-paper-scan" class="pro-subscriptions">正在读取扫描任务…</div><div id="pro-paper-history" class="pro-subscriptions">正在读取扫描历史…</div><div id="pro-blog-tracker" class="pro-subscriptions"></div>' : ''}
       <div class="pro-items" id="proactive-items">
         <div class="panel-loading">⏳ 加载中...</div>
       </div>
@@ -490,7 +490,10 @@
     const wrap = _itemsHtml();
     const selected = _selectedPaperScan, load = ++_paperLoad;
     const projects = _loadFeedbackProjects();
-    if (!options.onlyResults) { loadSubscriptions(); loadPaperScan(); loadPaperHistory(); }
+    if (!options.onlyResults) {
+      loadSubscriptions(); loadPaperScan(); loadPaperHistory();
+      window.BlogTracker?.mount?.(el('pro-blog-tracker'));
+    }
     try {
       const resp = await fetch(selected ? API.scans + '/' + selected + '/papers' : API.papers);
       if (resp.ok === false) throw new Error(await _httpErrorText(resp));

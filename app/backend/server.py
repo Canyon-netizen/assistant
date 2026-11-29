@@ -285,6 +285,12 @@ def _register_module_routes(app) -> List[str]:
 
     _try("paper_duplicates", _register_paper_duplicate_routes)
 
+    def _register_blog_routes():
+        from app.backend.blog_api import register_blog_routes
+        register_blog_routes(app)
+
+    _try("blog", _register_blog_routes)
+
     # 论文库（列表 / 检索 / 详情 / 全文 / 删除）。
     #
     # 2026-09-30 接入。此前 App **完全没有论文库 API**（112 个路由里一个都没有），
