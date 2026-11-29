@@ -71,10 +71,15 @@ _HEADINGS = {"h1": "# ", "h2": "## ", "h3": "### ", "h4": "#### "}
 _BLOCK = set("address article blockquote div dl dt dd figure figcaption h1 h2 h3 h4 h5 h6 li main ol p pre section table tr ul".split())
 
 
-def _require_public_ip(host: str) -> None:
+_TUN_FAKE_IP_NET = ipaddress.ip_network("198.18.0.0/15")
+
+
+def _require_public_ip(host: str, *, allow_tun_fake_ip: bool = False) -> None:
     ip = ipaddress.ip_address(host)
     if ip.version == 6 and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
+    if allow_tun_fake_ip and ip.version == 4 and ip in _TUN_FAKE_IP_NET:
+        return
     if (not ip.is_global or ip.is_private or ip.is_loopback or ip.is_link_local
             or ip.is_reserved or ip.is_multicast):
         raise ValueError("博客 URL 不允许访问非公网地址")
@@ -122,9 +127,14 @@ def canonical_blog_url(url: str) -> str:
 
 
 def _connect_public(host: str, port: int, deadline: float) -> socket.socket:
+    try:
+        ipaddress.ip_address(host)
+        is_literal_ip = True
+    except ValueError:
+        is_literal_ip = False
     addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     for _, _, _, _, address in addresses:
-        _require_public_ip(address[0])
+        _require_public_ip(address[0], allow_tun_fake_ip=not is_literal_ip)
     last_error = OSError("没有可用的公网地址")
     for family, socktype, proto, _, address in addresses:
         sock = socket.socket(family, socktype, proto)
