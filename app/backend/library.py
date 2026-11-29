@@ -576,27 +576,26 @@ def _body_grade_counts(conn, n_papers: int) -> Optional[Dict[str, int]]:
 
 
 def _vector_counts(conn, paper_ids: Sequence[str]) -> Optional[Dict[str, Dict[str, int]]]:
-    """一批论文各自「几块 / 其中几块有向量」（一次 GROUP BY，不是每篇一次查询）。
+    """按当页的论文和小节聚合向量覆盖，再按 D31 的判据区分缺口。
 
-    ## ⚠⚠ 这条查询**必须按 `paper_id` 限定**（本轮实测）
+    ## 这条查询必须按 `paper_id` 限定
 
-    `embeddings` 表上**没有 `chunk_id` 索引**（只有 `idx_embeddings_model`）
-    ⇒ 一个「chunks 全表 × embeddings 全表」的连接要扫 100 万 × 96 万行。
+    生产库的 `embeddings.chunk_id` 是主键，可按块查向量。按页限定后，
+    只需从 `idx_chunks_paper` 取当页的块，无需遍历全库。
 
     ⚖ 实测（真库 6.10 GB / 1,091,452 块 / 962,199 向量）：
 
     | 查询 | 代价 |
     |---|---:|
-    | **按当页 20 篇限定**（本函数） | **0.1–0.2 ms** |
+    | **按当页 20 篇限定**（原版按篇聚合） | **0.1–0.2 ms** |
     | 全库向量缺口（`/api/papers/debts` 那条） | 256.8 ms |
     | 全库 `embeddings` 按 model 取 chunk_id | 246.5 ms |
 
-    ⇒ `/api/papers` 是**面板每次刷新都打**的 ⇒ 这里必须是 0.1 ms 那一档；
-    ⛔ 把全库那条挪进来 ⇒ 每次刷新多花 250 ms。
+    `/api/papers` 在面板每次刷新时调用，因此这里按当页聚合。
 
     ## 返回值的三种含义（⛔ 别混）
 
-    · `None`  ⇒ **量不到**（`chunks` / `embeddings` 表读不了）⇒ 界面写「量不到」，
+    · `None`  ⇒ **量不到**（查询失败）⇒ 界面写「量不到」，
       ⛔ **不是 0**（一条向量都没有 vs 测不到，是两件事）。
     · `{}`   ⇒ 量到了，但这些论文**没有块**。
     · dict  ⇒ 每个有块的论文一条记录。
@@ -606,24 +605,34 @@ def _vector_counts(conn, paper_ids: Sequence[str]) -> Optional[Dict[str, Dict[st
         return {}
     try:
         rows = conn.execute(
-            "SELECT c.paper_id, COUNT(*) AS n_chunks, "
+            "SELECT c.paper_id, c.section, COUNT(*) AS n_chunks, "
             "COUNT(e.chunk_id) AS n_vec "
             "FROM chunks c LEFT JOIN embeddings e ON e.chunk_id = c.id "
-            "WHERE c.paper_id IN (%s) GROUP BY c.paper_id"
+            "WHERE c.paper_id IN (%s) GROUP BY c.paper_id, c.section"
             % ",".join("?" * len(ids)), ids).fetchall()
     except sqlite3.DatabaseError:
         # ⚠ 表缺 / 查询失败 ⇒ **量不到**（None），⛔ 不是 0、也不是空 dict
         #   （空 dict 会被读成「量到了，这批论文没有块」⇒ 那是编了一个结论）。
         return None
     out: Dict[str, Dict[str, int]] = {}
-    for r in rows:
-        n_chunks = int(r[1] or 0)
-        n_vec = int(r[2] or 0)
-        out[str(r[0])] = {"chunks": n_chunks, "vectors": n_vec}
+    for paper_id, section, n_chunks, n_vec in rows:
+        counts = out.setdefault(str(paper_id), {
+            "chunks": 0, "vectors": 0,
+            "fillable_missing": 0, "unfillable_missing": 0,
+            "semantic_chunks": 0, "semantic_vectors": 0,
+        })
+        counts["chunks"] += n_chunks
+        counts["vectors"] += n_vec
+        if is_reference_section(section):
+            counts["unfillable_missing"] += n_chunks - n_vec
+        else:
+            counts["fillable_missing"] += n_chunks - n_vec
+            counts["semantic_chunks"] += n_chunks
+            counts["semantic_vectors"] += n_vec
     return out
 
 
-#: 「向量状态」的取值（**唯一一份**：卡片徽章与欠账面板共用同一判定）。
+#: 列表接口与欠账面板共用的向量状态。
 #:
 #: ⚖⚠ **为什么要有这一份**（2026-10-22 实测）：卡片徽章早就按五态显示
 #:   （`ok` / `partial` / `none` / `empty` / `missing`），而欠账面板只给一个
@@ -645,8 +654,7 @@ def _vector_state_of(n_chunks: int, n_vec: int) -> str:
     | `none` | 一条向量都没有（但它有块） |
     | `empty` | 这篇**没有正文块** ⇒ 无从谈向量（⛔ 不是「缺向量」） |
 
-    ⚖ 卡片徽章（`_vector_payload`）与欠账面板（`debts()`）都调它
-    ⇒ 两个地方**不可能**分家（D9 的教训：一个决定不许有两张脸）。
+    列表接口（`_vector_payload`）与欠账面板（`debts()`）共用这份总块数口径。
     """
     n_chunks = int(n_chunks or 0)
     n_vec = int(n_vec or 0)
@@ -674,17 +682,22 @@ def _vector_payload(vec: Optional[Dict[str, Dict[str, int]]],
     | `empty` | 这篇**没有正文块** ⇒ 无从谈向量（⛔ 不是「缺向量」） |
     | `missing` | **量不到**（表读不了）⇒ 数字给 `None` |
 
-    ⚖⚠ **档位判定在 `_vector_state_of`**（唯一一份）⇒ 欠账面板分档时
-    调的是同一个函数 ⇒ 徽章与欠账**必然一致**。
+    ⚖ `state` 用 `_vector_state_of` 按总块数判定，与欠账面板对账。
+    `semantic_ok` 表示正文的向量覆盖是否完整，供卡片决定是否告警。
     """
     if vec is None:
         return {"state": "missing", "chunks": None, "vectors": None,
-                "missing": None,
+                "missing": None, "fillable_missing": None, "unfillable_missing": None,
+                "semantic_ok": False,
                 "what": "向量状态量不到（库里的 chunks / embeddings 表读不了）"}
     info = vec.get(str(paper_id)) or {}
     n_chunks = int(info.get("chunks") or 0)
     n_vec = int(info.get("vectors") or 0)
     n_missing = max(0, n_chunks - n_vec)
+    fillable_missing = info.get("fillable_missing", 0)
+    unfillable_missing = info.get("unfillable_missing", 0)
+    semantic_chunks = info.get("semantic_chunks", 0)
+    semantic_ok = semantic_chunks > 0 and fillable_missing == 0
     state = _vector_state_of(n_chunks, n_vec)
     if state == "empty":
         what = "这篇没有正文块，无从谈向量"
@@ -692,12 +705,21 @@ def _vector_payload(vec: Optional[Dict[str, Dict[str, int]]],
         what = "这篇的 %d 块都有向量，概念级检索能覆盖它" % n_chunks
     elif state == "none":
         what = "这篇的 %d 块一条向量都没有，概念级检索完全召不回它" % n_chunks
+    elif semantic_ok and unfillable_missing > 0:
+        what = ("这篇的正文块（%d 块）已全部生成向量，概念级检索可完整覆盖；"
+                "另有 %d 块参考文献段按策略跳过，不影响检索"
+                % (semantic_chunks, unfillable_missing))
+    elif fillable_missing > 0 and unfillable_missing > 0:
+        what = ("这篇正文缺 %d 块向量，概念级检索召不回这些正文块。"
+                "另有 %d 块参考文献段按策略跳过"
+                % (fillable_missing, unfillable_missing))
     else:
         what = ("这篇 %d 块里有 %d 块没有向量，"
                 "这 %d 块概念级检索召不回（聊天那条路）"
                 % (n_chunks, n_missing, n_missing))
     return {"state": state, "chunks": n_chunks, "vectors": n_vec,
-            "missing": n_missing, "what": what}
+            "missing": n_missing, "what": what, "fillable_missing": fillable_missing,
+            "unfillable_missing": unfillable_missing, "semantic_ok": semantic_ok}
 
 
 def _categories_of(meta: Dict[str, Any]) -> List[str]:
@@ -2827,11 +2849,7 @@ def list_papers(q: Optional[str] = None, year: Optional[str] = None,
             zh_unbridged = False
         authors = _author_map(conn, [r["id"] for r in rows], tables)
         nchunks = _chunk_counts(conn, [r["id"] for r in rows])
-        # ⚖⚖ 每篇的**向量状态**（卡片上「还缺向量」那一档，界面四件事第 ① 件）。
-        #   ⚖ 真库实测：129,253 块没有向量，分布在 **10,593 / 18,959 篇**里
-        #   （55.9% 的论文）⇒ **过半的论文**有一块以上的正文召不回。
-        #   ⚖ 代价：按当页限定的聚合 **0.1–0.2 ms**（见 `_vector_counts` 的实测表）
-        #   ⇒ 放得进「面板每次刷新都打」的这个端点。
+        # 每篇的向量状态和正文覆盖只聚合当页论文。
         vecs = _vector_counts(conn, [r["id"] for r in rows])
         out = []
         # ⚠ 名次明细挂在**每张卡片**上（`research` 键）：
@@ -4009,7 +4027,7 @@ def _debts_payload(conn: sqlite3.Connection, tables: Set[str], cols: Set[str],
     #   原来两条 SQL（缺块数 / 缺篇数）**各扫一遍** `chunks LEFT JOIN embeddings`
     #   ⇒ 现在一趟 `GROUP BY paper_id` 顺带得出**每篇的档位**
     #   ⇒ 代价**不增**（一趟换两趟），而欠账面板能分得出三档。
-    # ⚖ 档位用 `_vector_state_of`（**与卡片徽章同一份判定**）⇒ 两处不可能分家。
+    # ⚖ 档位用 `_vector_state_of`，与列表接口的 `vector.state` 对账。
     # ⚖⚠ **口径逐位保持**（老字段不许变）：
     #   · 缺块数 = Σ(n_chunks − n_vec) ≡ 旧口径「没有向量行的块数」
     #   · 缺篇数 = 「至少缺一块」的篇数 = `partial` + `none` ≡ 旧口径
@@ -4206,7 +4224,7 @@ def _debts_payload(conn: sqlite3.Connection, tables: Set[str], cols: Set[str],
                 # ⚖⚠ **分档篇数**（2026-10-22 加）：一个总数说不了「后果」——
                 #   「329 篇一条向量都没有」（完全召不回）与「10,267 篇缺一部分」
                 #   （只召不回一部分）**处理方式完全不同** ⇒ 必须分开报。
-                #   ⚖ 档位判定与卡片徽章**同一份**（`_vector_state_of`）⇒ 不可能分家。
+                #   ⚖ 档位判定与列表接口的 `vector.state` 共用 `_vector_state_of`。
                 #   ⚖ 量不到时是 **None**（⛔ 不是全 0 —— 「没有向量腿」≠「有缺口」）。
                 "states": state_counts,
                 "of_blocks": n_chunks,

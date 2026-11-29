@@ -33,8 +33,10 @@
 """
 import json
 import sqlite3
+import subprocess
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -264,3 +266,73 @@ def test_每篇向量状态的代价不随篇数线性涨(db, monkeypatch):
     assert many < max(one * 3, 0.5), (
         "单次代价 %0.4f s，批量 20 次平均 %0.4f s ⇒ 代价随篇数涨了"
         % (one, many))
+
+
+@pytest.mark.parametrize("method_has_vector, reference_sections", [
+    (True, ("References", "8. REFERENCES")),
+    (False, ("References",)),
+])
+def test_正文缺口与按策略跳过的参考文献分开报(
+        db, monkeypatch, method_has_vector, reference_sections):
+    sections = [("Introduction", True), ("Method", method_has_vector)]
+    sections.extend((section, False) for section in reference_sections)
+    with closing(sqlite3.connect(db)) as conn, conn:
+        for seq, (section, has_vector) in enumerate(sections):
+            cur = conn.execute(
+                "INSERT INTO chunks (paper_id, seq, text, section, tokens) "
+                "VALUES ('p4', ?, ?, ?, 10)", (seq, "示例内容", section))
+            if has_vector:
+                conn.execute("INSERT INTO embeddings VALUES (?,?,?,?)",
+                             (cur.lastrowid, 4, b"\x00" * 16, "bge-m3"))
+
+    v = _by_id(_list(monkeypatch, db))["p4"]["vector"]
+    assert v["state"] == "partial", v
+    assert v["chunks"] == len(sections), v
+    assert v["vectors"] == (2 if method_has_vector else 1), v
+    assert v.get("fillable_missing") == (0 if method_has_vector else 1), v
+    assert v.get("unfillable_missing") == len(reference_sections), v
+    assert v["missing"] == v["fillable_missing"] + v["unfillable_missing"], v
+    assert v.get("semantic_ok") is method_has_vector, v
+    if method_has_vector:
+        assert v["missing"] == v["unfillable_missing"], v
+        assert "正文块（2 块）已全部生成向量" in v["what"], v
+        assert "2 块参考文献段按策略跳过" in v["what"], v
+    else:
+        assert "正文缺 1 块" in v["what"], v
+        assert "1 块参考文献段按策略跳过" in v["what"], v
+
+
+def test_缺embeddings表时语义覆盖量不到(db_no_embeddings, monkeypatch):
+    for paper in _by_id(_list(monkeypatch, db_no_embeddings)).values():
+        v = paper["vector"]
+        assert v["state"] == "missing", v
+        assert v.get("semantic_ok") is False, v
+        assert v["fillable_missing"] is None, v
+        assert v["unfillable_missing"] is None, v
+
+
+def test_向量徽章按正文覆盖决定是否告警():
+    from tests.nodeenv import find_node
+
+    node = find_node()
+    assert node, "找不到 Node，无法验证向量徽章"
+    script = """
+import assert from 'node:assert/strict';
+import { loadPapersExports } from './app/frontend/tests/_load_papers.mjs';
+
+const { vectorBadgeText, vectorBadgeHtml } = loadPapersExports();
+const cases = [
+  [{ state: 'partial', semantic_ok: true, what: '正文已齐，参考文献按策略跳过' }, false],
+  [{ state: 'partial', semantic_ok: false, what: '正文仍缺向量' }, true],
+  [{ state: 'partial', what: '部分块缺向量' }, true],
+];
+for (const [v, warn] of cases) {
+  assert.equal(vectorBadgeText(v), warn ? '⚠️ 部分缺向量' : '有向量');
+  const html = vectorBadgeHtml({ vector: v });
+  assert.equal(html.includes('papers-badge-warn'), warn);
+  assert.ok(html.includes(`title="${v.what}"`), html);
+}
+"""
+    result = subprocess.run([node, "--input-type=module", "-e", script], cwd=ROOT,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr

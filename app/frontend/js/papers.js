@@ -5022,13 +5022,13 @@ if (m.state === 'busy') {
   //    显示一个「有向量」就是**编了一个结论**（字段缺失 ≠ 有向量）。
   // 2. ⛔ **「量不到」不许渲染成「有向量」，也不许渲染成 0** ——
   //    后端给 `state:"missing"` 就写「量不到」。
-  // 3. ⚖ **状态与口径都是后端给的**（`state` / `what`）⇒ 前端不自己数块、
+  // 3. ⚖ **状态与口径都是后端给的**（`state` / `semantic_ok` / `what`）⇒ 前端不自己数块、
   //    不自己算百分比。
   function vectorBadgeText(v) {
     if (!v || typeof v !== 'object') return '';
     var st = String(v.state || '');
     if (st === 'ok') return '有向量';
-    if (st === 'partial') return '⚠️ 部分缺向量';
+    if (st === 'partial') return v.semantic_ok === true ? '有向量' : '⚠️ 部分缺向量';
     if (st === 'none') return '⚠️ 缺向量';
     if (st === 'empty') return '无正文块';
     if (st === 'missing') return '⚠️ 向量量不到';
@@ -5042,7 +5042,7 @@ if (m.state === 'busy') {
     var st = String(v.state || '');
     // ⚠ 「量不到」也走警示档：它是**系统的问题**（用户看不到这篇的真状态），
     //   而不是一个安静的事实 ⇒ 必须能一眼看见。
-    var warn = (st === 'partial' || st === 'none' || st === 'missing');
+    var warn = ((st === 'partial' && v.semantic_ok !== true) || st === 'none' || st === 'missing');
     var tip = String(v.what || '');
     return '<span class="papers-badge' + (warn ? ' papers-badge-warn' : '') +
       '" title="' + esc(tip) + '">' + esc(text) + '</span>';
