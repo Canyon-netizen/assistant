@@ -1532,7 +1532,7 @@ const Chat = (() => {
     if (!hasQuotes && !hasSources && !hasMarker && (!audit || (audit.status === 'not_checked' && audit.checked === 0))) return;
     const box = document.createElement('details');
     box.className = 'citation-audit';
-    box.style.cssText = 'margin:8px 0 0 40px;font-size:12px;color:var(--fg-dim);';
+    box.style.cssText = 'margin:8px 0 0;font-size:12px;color:var(--fg-dim);';
     const heading = document.createElement('summary');
     const valid = audit && [1, 2].includes(audit.version) && Number.isInteger(audit.checked) && Number.isInteger(audit.resolved)
       && Number.isInteger(audit.unresolved) && audit.checked >= 0 && audit.resolved >= 0 && audit.unresolved >= 0

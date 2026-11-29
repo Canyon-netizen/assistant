@@ -1050,7 +1050,7 @@
 .papers-count-loading { color: var(--fg-faint); font-size: 11px; }
 /* 标题/摘要那条检索腿缺失时的补救命令：必须一眼能看见并能照抄 */
 .papers-index-leg-fix {
-  display: inline-flex; align-items: center; gap: 6px; margin-left: 6px;
+  display: inline; margin-left: 6px; line-height: 1.6;
 }
 .papers-index-leg-fix code {
   font-size: 11px; padding: 1px 5px; border: 1px solid var(--border);
