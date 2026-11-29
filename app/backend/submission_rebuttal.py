@@ -1,7 +1,9 @@
 """科研项目的投稿自查、审稿回复和补实验任务。"""
 from __future__ import annotations
 
+import inspect
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -11,6 +13,8 @@ import uuid
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Literal
+
+logger = logging.getLogger(__name__)
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -259,7 +263,17 @@ def _model_json(prompt, payload, schema):
         return None, "模型未配置或暂不可用，已使用本地规则。"
     full_chat = getattr(client, "chat_full", None)
     if callable(full_chat):
-        result = full_chat(prompt, _json(payload), temperature=0.2)
+        kwargs = {"temperature": 0.2}
+        try:
+            params = inspect.signature(full_chat).parameters
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            if has_var_kw or "thinking" in params:
+                kwargs["thinking"] = False
+            if has_var_kw or "max_tokens" in params:
+                kwargs["max_tokens"] = 4096
+        except (TypeError, ValueError):
+            pass
+        result = full_chat(prompt, _json(payload), **kwargs)
         if result.get("error") or result.get("truncated"):
             raise RuntimeError("模型生成未完成")
         raw = result["text"]
@@ -289,6 +303,14 @@ def _submission_markdown(title, venue, report):
     return "\n".join(lines) + "\n"
 
 
+def _hydrate_submission(record):
+    report = record.get("report") or {}
+    record["checklist"] = report.get("checklist") or []
+    record["llm_review"] = report.get("venue_review")
+    record["degradation_note"] = report.get("degradation_note") or ""
+    return record
+
+
 def _create_submission(project_id, body):
     manuscript = body.manuscript_text.strip()
     if not manuscript and body.manuscript_path.strip():
@@ -306,15 +328,18 @@ def _create_submission(project_id, body):
                                 "experiment_notes": body.experiment_notes,
                                 "local_checklist": report["checklist"]}, VenueReview,
             )
-        except Exception:
+        except Exception as exc:
+            logger.warning("submission check llm fallback: %s", exc)
             degradation_note = "模型调用失败或评审格式无效，已使用本地规则。"
     report.update(venue_review=review.model_dump() if review else None, degradation_note=degradation_note)
     mode = "llm" if review else "deterministic"
     summary = " · ".join(f"{label} {sum(entry['status'] == key for entry in report['checklist'])}"
                          for key, label in (("pass", "通过"), ("warn", "提醒"), ("fail", "待修")))
-    check = dict(id=uuid.uuid4().hex, project_id=project_id, title=title, venue=venue, mode=mode,
-                 score_summary=summary, report=report, markdown=_submission_markdown(title, venue, report),
-                 created_at=time.time())
+    check = _hydrate_submission(dict(
+        id=uuid.uuid4().hex, project_id=project_id, title=title, venue=venue, mode=mode,
+        score_summary=summary, report=report, markdown=_submission_markdown(title, venue, report),
+        created_at=time.time(),
+    ))
     with _state() as conn:
         conn.execute(
             "INSERT INTO project_submission_checks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -326,6 +351,7 @@ def _create_submission(project_id, body):
 
 _REVIEWER_LINE = re.compile(
     r"^(?:\*{1,2})?(?:reviewer\s*#?\s*|r\s*#?\s*)(\d+)\b"
+    r"(?:\s*[\(（][^()（）]{0,120}[\)）])?"
     r"\s*\**\s*(?:[:：.、\-–—]\s*)?\**\s*(.*)$", re.I,
 )
 _POINT_LINE = re.compile(
@@ -398,13 +424,23 @@ def _fallback_items(body):
     return items
 
 
-# 数值只接受作者材料中的字面量。审稿人、章节、表图编号作为定位线索。
+# 数值只接受作者材料中的字面量，并允许引用审稿意见/会刊中的非百分比设置参数与定位编号。
+_RANGE_HYPHEN = re.compile(r"(?<=\d)\s*[-–—~]\s*(?=\d)")
 _NUMBERS = re.compile(r"(?<![\w.])[+-]?\d+(?:[.,]\d+)*(?:\s*[%％])?")
-_LOCATORS = re.compile(r"\b(?:reviewer|sec(?:tion)?\.?|fig(?:ure)?\.?|table)\s+#?\d+(?:\.\d+)*", re.I)
+_LOCATORS = re.compile(
+    r"\b(?:reviewer|sec(?:tion)?\.?|fig(?:ure)?\.?|table|appendix|eq(?:uation)?\.?|step|stage)\s*#?\d+(?:\.\d+)*"
+    r"|第\s*\d+(?:\.\d+)*\s*[章节条点步轮版页段]"
+    r"|(?:表|图|附录|公式|意见|问题|审稿人|阶段|步骤)\s*#?\d+(?:\.\d+)*"
+    r"|(?:^|(?<=\s))[\(（]?\d+[\)）\.、](?=\s|$)"
+    r"|\b(?:19|20)\d{2}\b"
+    r"|\b\d+(?:[dD]|px|p|fps|Hz|GB|MB|KB|ms)\b",
+    re.I | re.M,
+)
 
 
 def _numbers(text):
-    return {token.replace(" ", "").replace("％", "%") for token in _NUMBERS.findall(text)}
+    normalized = _RANGE_HYPHEN.sub(" ", text or "")
+    return {token.replace(" ", "").replace("％", "%") for token in _NUMBERS.findall(normalized)}
 
 
 def _model_items(body, venue):
@@ -415,7 +451,9 @@ def _model_items(body, venue):
     )
     if model is None:
         return None
-    evidence_numbers = _numbers(body.manuscript_summary + "\n" + body.new_evidence)
+    evidence_numbers = _numbers(body.manuscript_summary + "\n" + body.new_evidence + "\n" + venue)
+    reviewer_non_pct = {token for token in _numbers(body.reviewer_comments) if "%" not in token}
+    allowed_numbers = evidence_numbers | reviewer_non_pct
     items = []
     for entry in model.items:
         draft = {key: value.strip() if isinstance(value, str) else value
@@ -423,8 +461,9 @@ def _model_items(body, venue):
         if not all(draft[key] for key in ("reviewer", "concern", "response_draft")):
             raise ValueError("审稿回复缺少有效内容")
         claims = draft["response_draft"] + "\n" + draft["evidence_note"]
-        if _numbers(_LOCATORS.sub("", claims)) - evidence_numbers:
-            raise ValueError("回复包含作者材料中未提供的数值")
+        unexpected = _numbers(_LOCATORS.sub(" ", claims)) - allowed_numbers
+        if unexpected:
+            raise ValueError(f"回复包含作者材料中未提供的数值: {sorted(unexpected)}")
         if draft["needs_experiment"] and not body.new_evidence.strip():
             if MISSING_EVIDENCE not in draft["response_draft"]:
                 draft["response_draft"] += "\n\n" + MISSING_EVIDENCE
@@ -468,8 +507,8 @@ def _create_rebuttal(project_id, body):
     if body.use_llm:
         try:
             items = _model_items(body, venue)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("rebuttal llm fallback: %s", exc)
     mode = "llm" if items else "deterministic"
     if not items:
         items = _fallback_items(body)
@@ -502,7 +541,10 @@ def _list(project_id, table, key):
     with _state() as conn:
         rows = conn.execute(f"SELECT * FROM {table} WHERE project_id=? ORDER BY created_at DESC, rowid DESC",
                             (project_id,))
-        return [_decode(row, key) for row in rows]
+        records = [_decode(row, key) for row in rows]
+        if key == "report":
+            return [_hydrate_submission(record) for record in records]
+        return records
 
 
 @contextmanager

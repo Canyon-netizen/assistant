@@ -270,3 +270,64 @@ def test_retry_recovers_after_project_link_failure(client, monkeypatch):
     assert response.status_code == 200, response.text
     assert response.json()["task"]["id"] == tasks[0]["id"]
     assert len(TaskStore().list()) == 1
+
+
+def test_submission_exposes_top_level_fields_for_frontend_contract(client, monkeypatch):
+    review = {
+        "overall_readiness": "minor_revision", "strengths": ["复现链路完整"], "weaknesses": ["缺分辨率消融"],
+        "must_fix": ["补 1080p 对照"], "nice_to_have": ["补图表说明"], "venue_notes": "注意匿名化",
+    }
+
+    class Model:
+        def chat_full(self, system, user, temperature, thinking=None, max_tokens=None):
+            assert thinking is False
+            assert max_tokens == 4096
+            return {"text": json.dumps(review, ensure_ascii=False)}
+
+    monkeypatch.setattr(chat, "build_llm_client", lambda: (Model(), ""))
+    created = client.post(SUBMISSIONS, json={"manuscript_text": MANUSCRIPT, "use_llm": True}).json()["check"]
+    assert created["checklist"] == created["report"]["checklist"]
+    assert created["llm_review"] == review
+    assert created["degradation_note"] == ""
+    listed = client.get(SUBMISSIONS).json()["items"]
+    assert listed == [created]
+
+
+def test_rebuttal_header_rating_and_reviewer_quoted_specs(client, monkeypatch):
+    comments = """Reviewer 1 (Score: 5 / Borderline Reject):
+W1. Compare 704px vs 1080p resolution across 2-3 new baselines.
+Reviewer 2 (评分 6):
+Q1: Explain Section 3.2 design."""
+    det = create_rebuttal(client, reviewer_comments=comments, use_llm=False)
+    assert [(i["reviewer"], i["concern"]) for i in det["items"]] == [
+        ("R1", "Compare 704px vs 1080p resolution across 2-3 new baselines."),
+        ("R2", "Explain Section 3.2 design."),
+    ]
+
+    drafts = [
+        dict(reviewer="R1", severity="major", category="experiment",
+             concern="Compare 704px vs 1080p resolution across 2-3 new baselines.",
+             needs_experiment=True, suggested_experiment="Run 1080p on 2-3 baselines",
+             response_draft="感谢 R1。我们将在第 4 节表 2 中补充 704px 与 1080p 的 2 到 3 个基线消融，并在 NeurIPS 2026 相机就绪版更新。[待补实验结果]",
+             evidence_note="1) 当前摘要已有 72.0% 结果；2) 1080p 补测待完成。"),
+        dict(reviewer="R2", severity="question", category="clarification",
+             concern="Explain Section 3.2 design.", needs_experiment=False, suggested_experiment="",
+             response_draft="感谢 R2。我们在第 3.2 节中详细说明了该 3D 场景协议。",
+             evidence_note="见第 3.2 节与图 1。"),
+    ]
+
+    class Model:
+        def chat_full(self, system, user, temperature, thinking=None, max_tokens=None):
+            assert thinking is False
+            assert max_tokens == 4096
+            return {"text": json.dumps({"items": drafts}, ensure_ascii=False)}
+
+    monkeypatch.setattr(chat, "build_llm_client", lambda: (Model(), ""))
+    res = create_rebuttal(
+        client, use_llm=True, venue="NeurIPS 2026",
+        reviewer_comments=comments, manuscript_summary="当前 VLM 准确率为 72.0%。",
+    )
+    assert res["mode"] == "llm"
+    assert len(res["items"]) == 2
+    assert "704px" in res["items"][0]["response_draft"]
+    assert res["items"][1]["status"] == "drafted"

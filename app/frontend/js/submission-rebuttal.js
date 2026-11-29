@@ -37,6 +37,9 @@
     }
   };
   const CHECK_LABELS = {pass: '✅ 通过', warn: '⚠️ 需关注', fail: '❌ 阻断'};
+  const READINESS_LABELS = {
+    ready: '✅ 可直接投稿', minor_revision: '⚠️ 建议小修后投稿', major_revision: '🔧 建议大修后投稿'
+  };
   const ITEM_STATUSES = {todo: '待处理', running_exp: '补实验中', drafted: '已拟回复', done: '已定稿'};
   const CATEGORIES = {
     experiment: '需补实验', clarification: '澄清说明', related_work: '相关工作',
@@ -51,6 +54,17 @@
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   })[c]);
   const string = value => typeof value === 'string' ? value : '';
+  const formatTime = value => {
+    if (typeof value === 'string') return value;
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+      const d = new Date(value * 1000);
+      if (!Number.isNaN(d.getTime())) {
+        const pad = n => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      }
+    }
+    return '';
+  };
   const validId = value => Boolean(string(value).trim());
   const endpoint = (state, key) => '/api/research-projects/' + encodeURIComponent(state.id) + '/' + PANELS[key].endpoint;
   const isMounted = state => active?.state === state && active.container.isConnected !== false;
@@ -143,7 +157,7 @@
     const records = panel.records || [];
     const controls = records.length ? `<label class="sr-history-select"><span>历史记录</span><select data-sr-select="">
       ${records.map(record => `<option value="${esc(record.id)}"${record.id === panel.selected ? ' selected' : ''}>${
-        [string(record.title) || '未命名记录', string(record.venue), string(record.created_at)].filter(Boolean).map(esc).join(' · ')
+        [string(record.title) || '未命名记录', string(record.venue), formatTime(record.created_at)].filter(Boolean).map(esc).join(' · ')
       }</option>`).join('')}</select></label>` : '';
     return `${error}<div class="sr-toolbar">${controls}
       <button type="button" data-sr-action="reload"${panel.loading || panel.busy ? ' disabled' : ''}>${panel.loading ? '正在读取…' : panel.readError ? '重试读取' : '重新读取历史'}</button>
@@ -160,7 +174,8 @@
       ['strengths', '亮点'], ['weaknesses', '薄弱点'], ['must_fix', '必须修改'],
       ['nice_to_have', '建议改进'], ['venue_notes', '会议适配建议']
     ];
-    const summary = string(review.overall_readiness);
+    const rawSummary = string(review.overall_readiness);
+    const summary = Object.hasOwn(READINESS_LABELS, rawSummary) ? READINESS_LABELS[rawSummary] : rawSummary;
     const details = groups.map(([key, label]) => {
       const values = (Array.isArray(review[key]) ? review[key] : [review[key]]).map(string).filter(Boolean);
       return values.length ? `<section><h5>${label}</h5><ul>${values.map(value => `<li>${esc(value)}</li>`).join('')}</ul></section>` : '';
