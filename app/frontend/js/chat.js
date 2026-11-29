@@ -4082,17 +4082,8 @@ const Chat = (() => {
   async function loadFilesPanel() {
     const list = el('files-list');
     if (!list) return;
-    // 这是一个空态面板（后端目前没有文档列表端点），但必须是"看得见的空态"：
-    // 明确说清现状 + 给一条真实存在的下一步，而不是指向不存在的菜单。
-    list.innerHTML = `
-      <div class="files-empty">
-        <div class="files-icon">📁</div>
-        <h3>还没有已索引的文件</h3>
-        <p>后端暂未提供文档列表接口，这里先显示空态。</p>
-        <p class="hint">下一步：在聊天里输入「导入 PDF 文献」走首次引导的索引流程；导入完成后点侧栏的 📚 论文库，在顶部的检索框里搜正文片段。</p>
-        <p class="hint">⏎ 按 ⌘1 回到聊天</p>
-      </div>
-    `;
+    if (window.FilesIndex && window.FilesIndex.refresh) return window.FilesIndex.refresh(list);
+    list.innerHTML = '<p class="panel-empty" role="status">文件索引面板未能加载，请重新打开应用。</p>';
   }
 
   // ============ 监控面板(模态) ============

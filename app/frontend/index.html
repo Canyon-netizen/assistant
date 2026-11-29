@@ -21,6 +21,8 @@
   <link rel="stylesheet" href="/static/css/research-shell.css">
   <link rel="stylesheet" href="/static/css/reading-workbench.css">
   <link rel="stylesheet" href="/static/css/ideation-workbench.css">
+  <link rel="stylesheet" href="/static/css/files-index.css">
+  <link rel="stylesheet" href="/static/css/submission-rebuttal.css">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
@@ -547,7 +549,7 @@
       <button class="activity-btn shell-product" id="act-discovery" data-activity="discovery" title="每日发现" onclick="ResearchShell.open('discovery')"><span>每日发现<small>今天有哪些新论文值得看</small></span></button>
       <button class="activity-btn shell-product" id="act-reading" data-activity="reading" title="阅读" onclick="ResearchShell.open('reading')"><span>阅读<small>这篇讲了什么、靠不靠谱</small></span></button>
       <button class="activity-btn shell-product" id="act-papers" data-activity="papers" title="论文库与笔记" onclick="Papers.openPanel()"><span>论文库与笔记<small>我读过、存了什么</small></span></button>
-      <button class="activity-btn shell-nav-child" id="act-files" data-activity="files" title="文件索引" onclick="setActivity('files')"><span>文件索引</span></button>
+      <button class="activity-btn shell-product" id="act-files" data-activity="files" title="文件索引" onclick="setActivity('files')"><span>文件索引<small>本地已索引全文与向量</small></span></button>
       <button class="activity-btn shell-product" id="act-ideas" data-activity="ideas" title="构思" onclick="ResearchShell.open('ideas')"><span>构思<small>下一步可以做什么</small></span></button>
       <button class="activity-btn shell-product" id="act-workflows" data-activity="workflows" title="研究执行" onclick="setActivity('workflows')"><span>研究执行<small>把想法做成实验和论文</small></span></button>
       <button class="activity-btn shell-product" id="act-reports" data-activity="reports" title="汇报" onclick="ResearchShell.open('reports')"><span>汇报<small>组会讲什么、这周做了什么</small></span></button>
@@ -656,7 +658,7 @@
       <aside id="view-files" class="view-panel hidden" data-view-panel="files">
         <div class="panel-header">
           <h3>📁 文件</h3>
-          <span class="panel-hint">导入 PDF 文献后可见</span>
+          <span class="panel-hint">浏览、筛选本地已索引的论文与博客全文及向量状态</span>
         </div>
         <div id="files-list" class="panel-body"></div>
       </aside>
@@ -962,8 +964,6 @@
                             · 📎 按钮只 push 文件名，代码自己写着
                               「内容未上传到后端」（js/chat.js:2318），
                               而后端也确实没有上传端点；
-                            · #view-files 面板写着「导入 PDF 文献后可见」，
-                              但 files-list 是空态、后端无文档列表端点；
                             · 唯一能填论文文件夹路径的 UI 就在这个组件里
                               （#ob-papers-folder），它没挂 = 那个输入框不存在。
                           挂载前已核对：它的 16 个 id 与本页及已挂的 4 个组件
@@ -1009,11 +1009,13 @@
   <script src="/static/js/research-discovery.js" defer></script>
   <script src="/static/js/project-artifacts.js" defer></script>
   <script src="/static/js/project-directions.js" defer></script>
+  <script src="/static/js/submission-rebuttal.js" defer></script>
   <script src="/static/js/research-projects.js" defer></script>
   <script src="/static/js/blog-tracker.js" defer></script>
   <script src="/static/js/proactive-client.js" defer></script>
   <script src="/static/js/reading-workbench.js" defer></script>
   <script src="/static/js/ideation-workbench.js" defer></script>
+  <script src="/static/js/files-index.js" defer></script>
   <script src="/static/js/research-shell.js" defer></script>
   <script src="/static/js/chat-search.js" defer></script>
   <!-- 论文能力层(js/papers.js 独占)。

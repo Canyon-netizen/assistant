@@ -474,7 +474,6 @@ body[data-active-view]:not([data-active-view="chat"]) #designer-banner { display
 .shell-product { height:auto; min-height:49px; padding:8px 10px; text-align:left; }
 .shell-product>span { min-width:0; }
 .shell-product small { display:block; margin-top:4px; font-size:10px; font-weight:400; line-height:1.5; color:var(--fg-dim); white-space:nowrap; }
-.shell-nav-child { padding-left:26px; font-size:12px; color:var(--fg-dim); }
 #tabbar .shell-top-action { width:auto; height:32px; min-height:32px; margin-right:6px; font-size:12px; }
 .shell-view-note { margin:0; padding:12px 28px; line-height:1.7; color:var(--fg-dim); background:var(--bg-input); }
 .shell-today-section { margin-bottom:18px; }

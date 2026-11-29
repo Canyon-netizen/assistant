@@ -2,10 +2,10 @@
 (function () {
   'use strict';
   const API = '/api/research-projects';
-  const STAGES = {literature:'文献调研',idea:'形成想法',idea_review:'想法评审',experiment:'实验与复现',writing:'论文写作',paper_review:'论文审稿',framing:'课题构思'};
+  const STAGES = {literature:'文献调研',idea:'形成想法',idea_review:'想法评审',experiment:'实验与复现',writing:'论文写作',paper_review:'论文审稿',rebuttal:'审稿回复 (Rebuttal)',framing:'课题构思'};
   const RUNS = {pending:'等待执行',running:'执行中',ok:'执行完成',partial:'部分完成',failed:'执行失败',interrupted:'运行中断'};
   const TASKS = {pending:'待办',in_progress:'进行中',completed:'用户标记完成'};
-  const SECTIONS = {overview:'研究目标',plans:'行动计划',papers:'文献架',tasks:'科研任务',artifacts:'研究成果'};
+  const SECTIONS = {overview:'研究目标',plans:'行动计划',papers:'文献架',tasks:'科研任务',artifacts:'研究成果',submission:'投稿与 Rebuttal'};
   let activeSection='overview';
   let host=null, projects=[], selected='', detail=null, choices=[], message='', pending=false, load=0, known=false;
   let creating={title:'',objective:'',stage:'literature'}, submission=null;
@@ -158,7 +158,8 @@
         <h3>关联的科研任务 · ${detail.tasks.length} 项</h3><p class="pro-desc">可关联已有任务，也可确认行动计划创建任务；执行前仍需核对参数，产物沿运行详情读取。归档保留所有关联。</p>
         <select id="rp-task"${pending||archived?' disabled':''}><option value="">选择已有科研任务</option>${choices.filter(t=>!detail.tasks.some(x=>x.task_id===t.id)).map(t=>`<option value="${esc(t.id)}">${esc(t.title)}</option>`).join('')}</select>
         <button type="button" id="rp-link"${pending||archived||!choices.length?' disabled':''}>关联任务</button>
-        <div id="rp-tasks">${detail.tasks.map(taskCard).join('')||'<p>尚未关联任务。可在「任务与订阅」中创建，再回到这里关联。</p>'}</div></section><section id="rp-section-artifacts" data-rp-section="artifacts" role="tabpanel" aria-labelledby="rp-tab-artifacts"><section id="rp-artifacts"></section></section>`:''}`;
+        <div id="rp-tasks">${detail.tasks.map(taskCard).join('')||'<p>尚未关联任务。可在「任务与订阅」中创建，再回到这里关联。</p>'}</div></section><section id="rp-section-artifacts" data-rp-section="artifacts" role="tabpanel" aria-labelledby="rp-tab-artifacts"><section id="rp-artifacts"></section></section>
+        <section id="rp-section-submission" data-rp-section="submission" role="tabpanel" aria-labelledby="rp-tab-submission"><section id="rp-submission"></section></section>`:''}`;
     if (detail && window.ProjectPlans) window.ProjectPlans.mount(el('plans'),detail,read);
     if (detail && window.ProjectDirections) window.ProjectDirections.mount(el('directions'),detail);
     if (detail && window.ProjectPapers) window.ProjectPapers.mount(el('papers'),detail,async change=>{
@@ -167,6 +168,7 @@
       return read();
     });
     if (detail && window.ProjectArtifacts) window.ProjectArtifacts.mount(el('artifacts'),detail);
+    if (detail && window.ProjectSubmissionRebuttal) window.ProjectSubmissionRebuttal.mount(el('submission'), detail, read);
     syncSections();
     syncObjectiveAI();
   }
@@ -283,7 +285,7 @@
       event.preventDefault();syncSections();
       Array.from(host.querySelectorAll('[data-rp-section-link]')).find(node=>node.dataset.rpSectionLink===activeSection)?.focus?.();
     });
-    host.addEventListener('submit',event=>{event.preventDefault();return save();});
+    host.addEventListener('submit',event=>{if(event.target.id==='rp-form'){event.preventDefault();return save();}});
     host.addEventListener('input',remember);host.addEventListener('change',remember);
     paint();return read();
   }

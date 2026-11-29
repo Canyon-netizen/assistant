@@ -12,6 +12,7 @@ const products=[
   ['discovery','每日发现','今天有哪些新论文值得看'],
   ['reading','阅读','这篇讲了什么、靠不靠谱'],
   ['papers','论文库与笔记','我读过、存了什么'],
+  ['files','文件索引','本地已索引全文与向量'],
   ['ideas','构思','下一步可以做什么'],
   ['workflows','研究执行','把想法做成实验和论文'],
   ['reports','汇报','组会讲什么、这周做了什么'],
@@ -21,7 +22,7 @@ const button=id=>html.match(new RegExp('<button\\b[^>]*id="'+id+'"[^>]*>[\\s\\S]
 function harness() {
   const all=[...parsed.panels.map(p=>MiniDom.mkEl({id:p.id,cls:p.cls,attrs:{'data-view-panel':p.name}})),
     ...parsed.buttons.map(b=>MiniDom.mkEl({id:b.id,cls:b.cls,dataset:{activity:b.activity},attrs:{onclick:b.onclick,'data-activity':b.activity}}))];
-  for(const id of ['shell-page-title','shell-nav-toggle','shell-papers-title','shell-proactive-title','composer','papers-list','input','proactive-list','reading-workbench','ideation-workbench'])all.push(MiniDom.mkEl({id}));
+  for(const id of ['shell-page-title','shell-nav-toggle','shell-papers-title','shell-proactive-title','composer','papers-list','files-list','input','proactive-list','reading-workbench','ideation-workbench'])all.push(MiniDom.mkEl({id}));
   const {document,byId}=MiniDom.makeDocument(all),listeners={},ready=[];
   document.addEventListener=(type,fn)=>{if(type==='DOMContentLoaded')ready.push(fn);};
   const win={document,console,AbortController,
@@ -37,14 +38,14 @@ function harness() {
   return {win,document,byId,ready,click(id){const code=parsed.buttons.find(b=>b.id===id)?.onclick;assert.ok(code,id);vm.runInContext(code,ctx);},
     visible(){return parsed.panels.filter(p=>!MiniDom.hasClass(byId[p.id],'hidden')).map(p=>p.name);}};
 }
-test('今天加八块的顺序、问题文案逐字一致；旧 ID 除指定删除项外保留',()=>{
+test('今天和产品入口的顺序、双行文案和对齐一致；既有 ID 保留',()=>{
   const side=html.slice(html.indexOf('<aside id="activity"'),html.indexOf('</aside>'));
   assert.match(side,/<div class="shell-nav-label">产品<\/div>/);
   const ids=[...side.matchAll(/<button[^>]*id="(act-[^"]+)"/g)].map(m=>m[1]);
   assert.deepEqual(ids,['act-home','act-projects','act-discovery','act-reading','act-papers','act-files','act-ideas','act-workflows','act-reports','act-tasks','act-skills']);
   for(const [name,title,question] of products){const markup=button('act-'+name);assert.ok(markup);assert.ok(markup.includes('title="'+title+'"'));assert.ok(markup.includes('<small>'+question+'</small>'));}
   assert.match(button('act-home'),/<span>今天<\/span>/);
-  assert.match(button('act-files'),/shell-nav-child/);
+  for(const [name] of products) assert.match(button('act-'+name),/class="activity-btn shell-product"/);
   for(const name of ['home','projects','papers','files','workflows','chat','history','skills'])assert.equal(parsed.buttons.filter(b=>b.id==='act-'+name).length,1,name);
   assert.equal(button('act-proactive'),undefined);assert.ok(parsed.panels.some(p=>p.name==='proactive'));
 });
@@ -55,6 +56,17 @@ test('科研对话和历史在顶栏新对话旁，底部工具顺序保持',()=
   const tools=html.slice(html.indexOf('<span class="activity-spacer"'),html.indexOf('</aside>'));
   const order=['btn-monitor-side','act-skills','btn-theme','btn-settings','activity-profile'].map(id=>tools.indexOf('id="'+id+'"'));
   assert.ok(order.every((index,i)=>index>=0&&(i===0||index>order[i-1])));
+});
+test('进入文件索引时把列表节点交给 FilesIndex，脚本缺失时显示提示',()=>{
+  const h=harness();
+  h.click('act-files');
+  assert.match(h.byId['files-list'].innerHTML,/文件索引面板未能加载/);
+  const calls=[];
+  h.win.FilesIndex={refresh:container=>calls.push(container)};
+  h.click('act-files');
+  assert.deepEqual(calls,[h.byId['files-list']]);
+  assert.match(html,/<link rel="stylesheet" href="\/static\/css\/ideation-workbench\.css">\s*<link rel="stylesheet" href="\/static\/css\/files-index\.css">/);
+  assert.match(html,/<script src="\/static\/js\/files-index\.js" defer><\/script>\s*<script src="\/static\/js\/research-shell\.js" defer><\/script>/);
 });
 for(const [entry,panel,title,tab] of [
   ['home','home','今天'],['projects','projects','课题与关注方向'],['discovery','proactive','每日发现','papers'],

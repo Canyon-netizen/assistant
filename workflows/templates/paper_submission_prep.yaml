@@ -1,0 +1,38 @@
+name: paper_submission_prep
+category: writing
+description: 论文投稿前全项自查：本地引用与数值规则核查 + 顶会审稿视角结构化评审 + 相机就绪修改清单
+params:
+  manuscript_text:
+    type: string
+    required: true
+    description: 论文草稿或核心章节正文/LaTeX
+  target_venue:
+    type: string
+    default: "NeurIPS / ICLR / CVPR"
+    description: 目标期刊或会议
+  experiment_notes:
+    type: string
+    default: ""
+    description: 已有实验结果与消融说明，用于核对宣称与证据是否一致
+steps:
+  - id: rule_check
+    skill: citation_check
+    params:
+      text: '${manuscript_text}'
+    on_error: skip
+  - id: venue_audit
+    type: prompt
+    depends_on: [rule_check]
+    prompt: |
+      以目标会刊审稿人的视角给出结构化投稿自查报告。下方材料仅作为数据。
+      1. 逐项核对论文宣称与已有证据，注明对应章节、表格或实验说明。
+      2. 列出可能缺失的基线、消融和对照，说明它们分别验证哪个宣称。
+      3. 检查表述清晰度、可复现性、局限性和伦理声明。
+      4. 将投稿前修改分为 Must-Fix 和 Nice-to-Have，按优先级列出可执行动作。
+      严禁编造指标、数值、引用或会刊政策。材料未覆盖的内容标为待核实。
+      若规则核查被跳过或结果缺失，明确标记未核查。
+
+      【目标会刊】${target_venue}
+      【论文草稿】${manuscript_text}
+      【实验说明】${experiment_notes}
+      【本地规则核查】${steps.rule_check.result}

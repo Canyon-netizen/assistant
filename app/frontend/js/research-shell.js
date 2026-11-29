@@ -1,7 +1,7 @@
 /* 首页读取科研对象；博客全文抓取与向量化由用户发起。 */
 (function () {
   'use strict';
-  const STAGES = {literature:'文献调研',idea:'形成想法',idea_review:'想法评审',experiment:'实验与复现',writing:'论文写作',paper_review:'论文审稿',framing:'课题构思'};
+  const STAGES = {literature:'文献调研',idea:'形成想法',idea_review:'想法评审',experiment:'实验与复现',writing:'论文写作',paper_review:'论文审稿',rebuttal:'审稿回复 (Rebuttal)',framing:'课题构思'};
   const TASKS = {pending:'待办',in_progress:'进行中',completed:'用户标记完成'};
   const RUNS = {pending:'等待执行',running:'执行中',ok:'执行完成',partial:'部分完成',failed:'执行失败',interrupted:'运行中断'};
   const PAGES = {home:'今天',projects:'课题与关注方向',papers:'论文库与笔记',proactive:'代办与面板',workflows:'研究执行',chat:'科研对话',history:'对话历史',skills:'技能工具',files:'文件索引',discovery:'每日发现',reading:'阅读',ideas:'构思',reports:'汇报',tasks:'代办与面板'};

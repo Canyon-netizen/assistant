@@ -12,7 +12,7 @@ from pathlib import Path
 
 from core.paths import data_path
 
-STAGES = ('literature', 'idea', 'idea_review', 'experiment', 'writing', 'paper_review', 'framing')
+STAGES = ('literature', 'idea', 'idea_review', 'experiment', 'writing', 'paper_review', 'rebuttal', 'framing')
 MAX_PROJECTS = 200
 MAX_TASKS = 50
 

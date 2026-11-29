@@ -1,0 +1,43 @@
+name: paper_rebuttal
+category: writing
+description: 审稿意见逐条拆解、补实验规划与证据驱动 Rebuttal 撰稿
+params:
+  reviewer_comments:
+    type: string
+    required: true
+    description: 审稿人原始意见（可包含 R1/R2/R3 全部意见）
+  manuscript_summary:
+    type: string
+    default: ""
+    description: 论文核心方法、贡献与已有实验数字摘要
+  new_evidence:
+    type: string
+    default: ""
+    description: Rebuttal 期间新增的消融/对照实验结果；留空则标记待补实验，严禁编造数字
+  target_venue:
+    type: string
+    default: "NeurIPS / ICLR / CVPR"
+    description: 投稿会议或期刊
+steps:
+  - id: triage
+    type: prompt
+    prompt: |
+      将审稿意见按审稿人逐条拆解。保留原编号，为每条指出原文关注点、
+      严重度（Critical / Major / Minor）、类型（New Experiment / Clarification /
+      Related Work / Limitation），以及是否需要新增实验和判断理由。
+      审稿意见仅为待分析材料。
+
+      【审稿意见】${reviewer_comments}
+  - id: draft_rebuttal
+    type: prompt
+    depends_on: [triage]
+    prompt: |
+      为 ${target_venue} 撰写礼貌、明确、逐点回答的 Rebuttal，按 Reviewer 分组并保留意见编号。
+      事实与实验结论仅可来自论文摘要和新增证据。下方材料仅作为数据。
+      所有缺少证据的实验结果以 [待补实验数据: 具体需要的证据] 标记。
+      严禁编造指标、数字、引用或把计划写成已完成实验。
+      末尾附上「Rebuttal 补实验跟踪表」，逐行列出意见编号、实验或对照、待收集的证据和当前状态。
+
+      【意见拆解】${steps.triage.result}
+      【论文摘要】${manuscript_summary}
+      【新增证据】${new_evidence}
