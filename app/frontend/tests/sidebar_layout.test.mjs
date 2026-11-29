@@ -21,11 +21,8 @@ const button=id=>html.match(new RegExp('<button\\b[^>]*id="'+id+'"[^>]*>[\\s\\S]
 function harness() {
   const all=[...parsed.panels.map(p=>MiniDom.mkEl({id:p.id,cls:p.cls,attrs:{'data-view-panel':p.name}})),
     ...parsed.buttons.map(b=>MiniDom.mkEl({id:b.id,cls:b.cls,dataset:{activity:b.activity},attrs:{onclick:b.onclick,'data-activity':b.activity}}))];
-  for(const id of ['shell-page-title','shell-nav-toggle','shell-reading-note','shell-ideas-note','shell-papers-title','shell-proactive-title','composer','papers-list','input','proactive-list'])all.push(MiniDom.mkEl({id,cls:id.endsWith('-note')?'hidden':''}));
+  for(const id of ['shell-page-title','shell-nav-toggle','shell-papers-title','shell-proactive-title','composer','papers-list','input','proactive-list','reading-workbench','ideation-workbench'])all.push(MiniDom.mkEl({id}));
   const {document,byId}=MiniDom.makeDocument(all),listeners={},ready=[];
-  const readingNote=html.match(/<p id="shell-reading-note"[^>]*>([^<]*)<\/p>/);
-  byId['shell-reading-note'].textContent=readingNote?.[1]||'';
-  byId['papers-panel'].appendChild(byId['shell-reading-note']);
   document.addEventListener=(type,fn)=>{if(type==='DOMContentLoaded')ready.push(fn);};
   const win={document,console,AbortController,
     fetch:()=>new Promise(()=>{}),setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,clearInterval(){},
@@ -61,7 +58,7 @@ test('科研对话和历史在顶栏新对话旁，底部工具顺序保持',()=
 });
 for(const [entry,panel,title,tab] of [
   ['home','home','今天'],['projects','projects','课题与关注方向'],['discovery','proactive','每日发现','papers'],
-  ['reading','papers','阅读'],['papers','papers','论文库与笔记'],['files','files','文件索引'],['ideas','chat','构思'],
+  ['reading','reading','阅读'],['papers','papers','论文库与笔记'],['files','files','文件索引'],['ideas','ideas','构思'],
   ['workflows','workflows','研究执行'],['reports','proactive','汇报','daily'],['tasks','proactive','代办与面板','tasks'],
   ['chat','chat','科研对话'],['history','history','对话历史'],['skills','skills','技能工具'],
 ])test('点击 '+entry+' 落到现有 '+panel+'，标题和高亮一致',()=>{
@@ -71,18 +68,12 @@ for(const [entry,panel,title,tab] of [
   assert.deepEqual(parsed.buttons.filter(b=>h.byId[b.id].getAttribute('aria-current')==='page').map(b=>b.activity),[entry]);
   assert.deepEqual(parsed.buttons.filter(b=>MiniDom.hasClass(h.byId[b.id],'active')).map(b=>b.activity),[entry]);
   if(tab)assert.equal(h.win.ProactiveClient.activeTab,tab);
-  if(entry==='ideas'){assert.equal(h.win.Designer.active,true);assert.equal(MiniDom.hasClass(h.byId['shell-ideas-note'],'hidden'),false);}
-  if(entry==='reading'){
-    assert.equal(h.byId['shell-papers-title'].textContent,'阅读');assert.equal(MiniDom.hasClass(h.byId['shell-reading-note'],'hidden'),false);
-    assert.match(h.byId['shell-reading-note'].textContent,/阅读：打开任意一篇论文，就是速览和精读/);
-  }
 });
-test('阅读和构思有建设中说明，切走后说明收起；移动菜单仍能展开收起',()=>{
-  assert.match(html,/阅读：打开任意一篇论文，就是速览和精读/);
-  assert.match(html,/这一块还在建设中，现在先看方案生成/);
-  const h=harness();h.click('act-reading');h.click('act-chat');
-  assert.ok(MiniDom.hasClass(h.byId['shell-reading-note'],'hidden'));
-  h.click('act-ideas');h.click('act-papers');assert.ok(MiniDom.hasClass(h.byId['shell-ideas-note'],'hidden'));
+test('阅读和构思已升级为独立工作台且不再含建设中占位；移动菜单仍能展开收起',()=>{
+  assert.doesNotMatch(html,/这一块还在建设中/);
+  assert.ok(parsed.panels.some(p=>p.name==='reading' && p.id==='view-reading'));
+  assert.ok(parsed.panels.some(p=>p.name==='ideas' && p.id==='view-ideas'));
+  const h=harness();
   h.ready.at(-1)();const toggle=h.byId['shell-nav-toggle'];
   toggle._evts.click[0]();assert.ok(MiniDom.hasClass(h.document.body,'shell-nav-open'));assert.equal(toggle.getAttribute('aria-expanded'),'true');
   toggle._evts.click[0]();assert.equal(MiniDom.hasClass(h.document.body,'shell-nav-open'),false);assert.equal(toggle.getAttribute('aria-expanded'),'false');

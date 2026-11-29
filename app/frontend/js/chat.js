@@ -3763,6 +3763,8 @@ const Chat = (() => {
   const VIEW_LOADERS = {
     home: () => window.ResearchShell && window.ResearchShell.refresh(),
     projects: () => window.ProjectWorkbench && window.ProjectWorkbench.refresh(el('projects-list')),
+    reading: () => window.ReadingWorkbench && window.ReadingWorkbench.refresh(el('reading-workbench')),
+    ideas: () => window.IdeationWorkbench && window.IdeationWorkbench.refresh(el('ideation-workbench')),
     history: loadHistoryPanel,
     skills: loadSkillsPanel,
     files: loadFilesPanel,

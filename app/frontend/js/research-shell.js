@@ -323,7 +323,7 @@
           return;
         case 'discovery':return open('discovery');
         case 'tasks':return open('tasks');
-        case 'design':return open('ideas');
+        case 'design':return window.Designer.setMode(true);
         case 'runs':window.Chat.setActivity('workflows');return await window.WorkflowClient.switchView('history');
         case 'run':return await window.WorkflowClient.openRun(target.dataset.runId);
         case 'workflows':window.Chat.setActivity('workflows');return await window.WorkflowClient.switchView('templates');
@@ -340,15 +340,13 @@
     });
     document.body?.classList.remove('shell-nav-open');
     el('shell-nav-toggle')?.setAttribute('aria-expanded','false');
-    const reading=el('shell-reading-note');if(reading)reading.classList[name==='reading'?'remove':'add']('hidden');
-    const ideas=el('shell-ideas-note');if(ideas)ideas.classList[name==='ideas'?'remove':'add']('hidden');
-    const papersTitle=el('shell-papers-title');if(papersTitle)papersTitle.textContent=name==='reading'?'阅读':'论文库与笔记';
+    const papersTitle=el('shell-papers-title');if(papersTitle)papersTitle.textContent='论文库与笔记';
     const proactiveTitle=el('shell-proactive-title');if(proactiveTitle)proactiveTitle.textContent=PAGES[name]||'代办与面板';
   }
   function open(name) {
     try {
-      if(name==='reading')window.Papers.openPanel();
-      else if(name==='ideas')window.Designer.setMode(true);
+      if(name==='reading')window.Chat.setActivity('reading');
+      else if(name==='ideas')window.Chat.setActivity('ideas');
       else window.ProactiveClient.openTab({discovery:'papers',reports:'daily',tasks:'tasks'}[name]);
       location(name);
     } catch(error){window.Chat?.toast('打开未完成：'+error.message,'warn');}

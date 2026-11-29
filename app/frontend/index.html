@@ -19,6 +19,8 @@
   <link rel="stylesheet" href="/static/css/project-papers.css">
   <link rel="stylesheet" href="/static/css/paper-ui.css">
   <link rel="stylesheet" href="/static/css/research-shell.css">
+  <link rel="stylesheet" href="/static/css/reading-workbench.css">
+  <link rel="stylesheet" href="/static/css/ideation-workbench.css">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
@@ -583,6 +585,18 @@
           <div id="projects-list"></div>
         </div>
       </section>
+      <section id="view-reading" class="view-panel hidden" data-view-panel="reading" aria-label="阅读">
+        <div class="shell-content">
+          <div class="shell-page-head"><div><h1>阅读</h1><p>聚焦精读：课题阅读队列、结构化速览与精读笔记、分节全文与个人摘录。</p></div></div>
+          <div id="reading-workbench"></div>
+        </div>
+      </section>
+      <section id="view-ideas" class="view-panel hidden" data-view-panel="ideas" aria-label="构思">
+        <div class="shell-content">
+          <div class="shell-page-head"><div><h1>构思</h1><p>从课题文献空白出发：Idea 三层红队审计、以文拓文找方向与多视角方案推演。</p></div></div>
+          <div id="ideation-workbench"></div>
+        </div>
+      </section>
 
       <!-- 视图: chat(默认) -->
       <div id="messages" data-view-panel="chat">
@@ -682,7 +696,6 @@
           <h3 id="shell-papers-title">论文库与笔记</h3>
           <span class="panel-hint">搜索 / 筛选 / 看全文</span>
         </div>
-        <p id="shell-reading-note" class="shell-view-note hidden" role="status">阅读：打开任意一篇论文，就是速览和精读。这一块还在建设中，现在先看论文库。</p>
         <div id="papers-list" class="panel-body"></div>
       </aside>
 
@@ -697,7 +710,6 @@
 
       <!-- Composer 输入区(聊天视图始终可见) -->
       <div id="composer">
-        <p id="shell-ideas-note" class="panel-hint shell-view-note hidden" role="status">这一块还在建设中，现在先看方案生成。</p>
         <div class="composer-wrap">
           <div class="composer-toolbar">
             <div class="left">
@@ -1000,6 +1012,8 @@
   <script src="/static/js/research-projects.js" defer></script>
   <script src="/static/js/blog-tracker.js" defer></script>
   <script src="/static/js/proactive-client.js" defer></script>
+  <script src="/static/js/reading-workbench.js" defer></script>
+  <script src="/static/js/ideation-workbench.js" defer></script>
   <script src="/static/js/research-shell.js" defer></script>
   <script src="/static/js/chat-search.js" defer></script>
   <!-- 论文能力层(js/papers.js 独占)。
