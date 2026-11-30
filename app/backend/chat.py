@@ -43,7 +43,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import (Any, AsyncGenerator, Dict, Iterable, Iterator, List, Optional,
+from typing import (TYPE_CHECKING, Any, AsyncGenerator, Dict, Iterable, Iterator, List, Optional,
                     Sequence, Tuple, Union)
 
 from fastapi.responses import StreamingResponse
@@ -54,6 +54,9 @@ from app.backend.generation_attempts import (FAILED_TEXT, GenerationError, Strea
                                               public_failure, prompt_messages, resolve_retry, INCOMPLETE, failure_state, TRUNCATED_NOTICE)
 import logging
 logger = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    from core.budget_governor import BudgetPolicy
 
 APP_ROOT = Path(__file__).resolve().parents[2]
 
@@ -3605,6 +3608,55 @@ def build_llm_client() -> Tuple[Optional[Any], str]:
         return None, f"模型客户端无法构造（{type(exc).__name__}）"
 
 
+_BUILD_BASE_CLIENT = object()
+
+
+def build_governed_llm_client(
+    *, role: str | None = None, budget_policy: BudgetPolicy | None = None,
+    handoff_context: dict | None = None, _base_client=_BUILD_BASE_CLIENT, _on_event=None,
+) -> Tuple[Optional[Any], str]:
+    """按显式选项或已保存策略，为一次生成任务装配预算和接力。"""
+    from dataclasses import replace
+    from app.backend.budget_relay_api import get_runtime_relay_router
+    from core.budget_governor import BudgetPolicy, StorageCorruptError
+    from core.runtime_relay_client import RelayBudgetLLMClient
+
+    client, reason = build_llm_client() if _base_client is _BUILD_BASE_CLIENT else (_base_client, "")
+    if getattr(client, "degraded", False) is True:
+        return client, reason
+    if isinstance(client, RelayBudgetLLMClient):
+        return client, ""
+
+    model = getattr(client, "model", "")
+    if client is not None and (not isinstance(model, str) or not model.strip()):
+        return client, ""
+    governor, router = get_runtime_relay_router()
+    try:
+        saved = governor.load_budget_policy()
+    except StorageCorruptError:
+        saved = BudgetPolicy()
+    effective_policy = budget_policy or (saved if role is None else replace(saved, role=role))
+    effective_role = "sut" if effective_policy.role == "sut" else role or effective_policy.role
+    provider = getattr(client, "_runtime_provider", "") or getattr(client, "provider", "")
+    if not isinstance(provider, str) or not provider.strip():
+        from app.backend import config as cfg_mod
+        from app.backend.llm_runtime import LLMTarget
+        target = LLMTarget.from_settings(cfg_mod.config.llm)
+        provider = target.provider
+        if client is None:
+            model = target.model
+    provider = provider.strip().lower()
+    has_backup = any(candidate["provider"] != provider for candidate in router.provider_chain)
+    if client is None and (effective_role == "sut" or not has_backup):
+        return None, reason
+    if budget_policy is None and role is None and effective_policy.mode == "standard" and effective_role != "sut" and not has_backup:
+        return client, ""
+    return RelayBudgetLLMClient(
+        client, provider, model, router, governor, budget_policy=effective_policy,
+        role=effective_role, handoff_context=handoff_context, on_event=_on_event,
+    ), ""
+
+
 def llm_status() -> Dict[str, Any]:
     """只读当前目标的目录缓存与真实生成观测，未知不等于生成失败。"""
     from app.backend import config as cfg_mod
@@ -3641,6 +3693,9 @@ def _record_llm_call(client: Any, t0: float, ok: bool, error: str = "", *,
                      reply_parts=(), thinking_parts=(), project_id: str = "",
                      reported_model: str = "") -> None:
     """把一次 LLM 调用记进监控（A-053）。监控坏了不影响对话。"""
+    budget = getattr(client, "last_budget_decision", None)
+    if isinstance(budget, dict) and budget.get("stage") == "HARD_STOP":
+        return
     code = error if error in {'empty_reply','stream_failed','cancelled','rate_limited','auth_failed',
                              'not_found','provider_error','timeout','connection_failed','output_limit'} else 'generation_failed'
     try:
@@ -3656,7 +3711,7 @@ def _record_llm_call(client: Any, t0: float, ok: bool, error: str = "", *,
     except Exception as _exc:
         logger.debug("Ignored error in app/backend/chat.py:3459: %s", _exc)
     try:
-        if os.environ.get("RA_DISABLE_USAGE_ANALYTICS") == "1":
+        if getattr(client, "records_usage", False) is True or os.environ.get("RA_DISABLE_USAGE_ANALYTICS") == "1":
             return
         from core.usage_analytics import estimate_tokens
 
@@ -3988,6 +4043,20 @@ def _record_paper_budget(provenance,attempt,args,total):
         provenance.request_controls(attempt,args['reasoning_budget_tokens'],total)
 
 
+def _chat_relay_context(project_id: str) -> dict:
+    return {"caller_agent": "project_chat" if project_id else "chat",
+            "task_type": "chat", "project_id": project_id}
+
+
+def _observe_chat_relay(client, provenance, attempt, target):
+    if provenance is not None and getattr(client, "records_usage", False) is True:
+        active = client.active_provider, client.active_model
+        if active != target:
+            provenance.finish(attempt, "failed")
+            return provenance.start(client), active
+    return attempt, target
+
+
 def iter_reply_deltas(
     messages: list,
     temperature: Optional[float] = None,
@@ -4027,7 +4096,7 @@ def iter_reply_deltas(
     与协议测试钉着，抽它要同时改这两条已验证的路径；而流式这条是新增的。
     重复的代价（改档位公式时记得改两处）远小于动已验证路径的代价。
     """
-    client, reason = build_llm_client()
+    client, reason = build_governed_llm_client(handoff_context=_chat_relay_context(project_id))
     if client is None:
         raise ModelGenerationFailed(GenerationError(reason or "未配置可用模型", "unconfigured"))
     if not getattr(client, "iter_chat_full", None):
@@ -4075,6 +4144,7 @@ def iter_reply_deltas(
         stream_args["track_usage"] = False
     budget_args=_paper_budget_args(client,paper_reasoning_budget_tokens,use_thinking,req_max_tokens)
     attempt = provenance.start(client) if provenance is not None else None
+    target = getattr(client, "primary_provider", None), getattr(client, "primary_model", None)
     _record_paper_budget(provenance,attempt,budget_args,req_max_tokens)
     t_called = time.time()
     system_text = system_prompt or DEFAULT_SYSTEM_PROMPT
@@ -4085,6 +4155,7 @@ def iter_reply_deltas(
                 system_text, user_text,
                 temperature=temperature, thinking=use_thinking,
                 reasoning_effort=effort, max_tokens=req_max_tokens, **stream_args, **budget_args):
+            attempt, target = _observe_chat_relay(client, provenance, attempt, target)
             if provenance is not None:provenance.observe(attempt, (evt or {}).get("reported_model"))
             if (evt or {}).get("reported_model"):
                 usage_context["reported_model"] = evt["reported_model"]
@@ -4154,6 +4225,11 @@ def _friendly_llm_failure(e: BaseException, mode: str = "") -> str:
       输出上限 / 超时 / 限流**不追加** —— 那些的根因不是「服务没起」，
       追加「检查服务是否在运行」会把用户引去换错方向。
     """
+    from core.runtime_relay_client import BudgetHardStopError, SutFailClosedError
+    if isinstance(e, BudgetHardStopError):
+        return GenerationError(str(e), "budget_hard_stop")
+    if isinstance(e, SutFailClosedError):
+        return GenerationError(str(e), "sut_fail_closed")
     failure = public_failure(e)
     if mode == "ultra" and failure.summary["code"] == "timeout":
         return GenerationError("Ultra 档输出上限较大，本次没在时限内答完。可调低输出上限，或改用思考档手动重试。", "timeout")
@@ -4185,7 +4261,7 @@ def generate_reply_full(
       - "off"/"think"/"ultra" → 本次临时切档（聊天页三档控件）
       - True / False    → 旧调用点的布尔契约，等价于 "think" / "off"
     """
-    client, reason = build_llm_client()
+    client, reason = build_governed_llm_client(handoff_context=_chat_relay_context(project_id))
     if client is None:
         return FAILED_TEXT, GenerationError(reason or "未配置可用模型", "unconfigured"), ""
 
@@ -4246,6 +4322,7 @@ def generate_reply_full(
     try:budget_args=_paper_budget_args(client,paper_reasoning_budget_tokens,use_thinking,req_max_tokens)
     except ModelGenerationFailed as exc:return FAILED_TEXT,exc.failure,''
     attempt = provenance.start(client) if provenance is not None else None
+    target = getattr(client, "primary_provider", None), getattr(client, "primary_model", None)
     _record_paper_budget(provenance,attempt,budget_args,req_max_tokens)
     system_text = system_prompt or DEFAULT_SYSTEM_PROMPT
     usage_context = dict(prompt_parts=(system_text, user_text), project_id=project_id)
@@ -4258,6 +4335,7 @@ def generate_reply_full(
                 temperature=temperature, thinking=use_thinking,
                 reasoning_effort=effort, max_tokens=req_max_tokens, **budget_args, **usage_args,
             )
+            attempt, target = _observe_chat_relay(client, provenance, attempt, target)
             if provenance is not None:provenance.observe(attempt, res.get("reported_model"))
             reply = res.get("text") or ""
             thinking_text = res.get("thinking") or ""
@@ -4577,7 +4655,7 @@ def _workflow_router_llm() -> Any:
                 return self._inner.chat(system=system, user=user,
                                         temperature=kw["temperature"])
 
-        inner = _llm()
+        inner, _ = build_governed_llm_client(_base_client=_llm(), handoff_context=_chat_relay_context(""))
         return _CheapRouterLLM(inner) if inner else None
     except Exception:
         return None
@@ -4587,16 +4665,16 @@ def _run_workflow_by_name(name: str, params: Dict[str, Any], *, on_step=None) ->
     """按名字跑一个内置工作流。异常交给调用方处理（不内部吞）。"""
     from pathlib import Path as _Path
 
-    from app.backend.workflows_api import _DegradableLLM, _hub, _llm, _registry
+    from app.backend.workflows_api import _hub, _registry, _run_with_workflow_llm, _workflow_llm
     from workflows.engine import run_workflow as _run
 
     tpl = (_Path(__file__).resolve().parents[2]
            / "workflows" / "templates" / f"{name}.yaml")
     if not tpl.exists():
         raise FileNotFoundError(f"模板 {name}.yaml 不存在")
-    return _run(str(tpl), params or {},
+    return _run_with_workflow_llm(_run, str(tpl), params or {},
                 registry=_registry(),
-                llm=_llm() or _DegradableLLM("未配置可用的 LLM"),
+                llm=_workflow_llm(handoff_context={"goal": f"完成工作流 {name}"}),
                 hub=_hub(),
                 # 聊天链路里没有真人点确认，默认拒绝（不替用户做危险决定）
                 on_human_step=lambda *a, **k: False, on_step=on_step)

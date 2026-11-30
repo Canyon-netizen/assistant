@@ -8,7 +8,7 @@ import threading
 import time
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from fractions import Fraction
 from pathlib import Path
@@ -33,11 +33,14 @@ class StorageCorruptError(Exception):
 
 
 def _timestamp(value: str) -> float:
-    if not isinstance(value, str) or not any(sep in value for sep in ("T", "t", " ")):
-        raise ValueError("需要 ISO-8601 日期和时间")
-    value.encode("utf-8")
-    parsed = datetime.fromisoformat(value)
-    return (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)).timestamp()
+    try:
+        if not isinstance(value, str) or not any(sep in value for sep in ("T", "t", " ")):
+            raise ValueError
+        value.encode("utf-8")
+        parsed = datetime.fromisoformat(value)
+        return (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)).timestamp()
+    except (ValueError, OverflowError, OSError):
+        raise ValueError("deadline_iso / reset_at_iso 须为有效的 ISO-8601 日期时间") from None
 
 
 def _nonnegative_int(value: int, name: str) -> None:
@@ -352,10 +355,51 @@ class BudgetGovernor:
                 yield
 
     def _write_snapshot(self, chain: list[dict[str, str]], quotas: list[ProviderQuota]) -> None:
-        atomic_json_write(self.relay_path, {
-            "provider_chain": chain,
-            "provider_quotas": [asdict(quota) for quota in quotas],
-        })
+        stored = self._read(self.relay_path) or {}
+        stored.update(provider_chain=chain, provider_quotas=[asdict(quota) for quota in quotas])
+        atomic_json_write(self.relay_path, stored)
+
+    def load_budget_policy(self) -> BudgetPolicy:
+        stored = self._read(self.relay_path) or {}
+        if "active_budget_policy" not in stored:
+            return BudgetPolicy()
+        try:
+            return BudgetPolicy(**stored["active_budget_policy"])
+        except (ValueError, TypeError, OverflowError, OSError) as exc:
+            raise StorageCorruptError(f"{self.relay_path.name} 中的 active_budget_policy 格式无效") from exc
+
+    def save_budget_policy(self, policy: BudgetPolicy) -> BudgetPolicy:
+        with self._write_lock():
+            stored = self._read(self.relay_path)
+            if stored is None:
+                # 首次保存预算时也迁移旧额度池，避免提交空快照覆盖旧数据。
+                chain, quotas = self.load_relay_settings()
+                stored = {"provider_chain": chain, "provider_quotas": [asdict(quota) for quota in quotas]}
+            stored["active_budget_policy"] = asdict(policy)
+            atomic_json_write(self.relay_path, stored)
+        return policy
+
+    def record_provider_usage(
+        self, provider: str, tokens: int, *, now_ts: float | None = None,
+    ) -> ProviderQuota | None:
+        if type(tokens) is not int or tokens <= 0:
+            return None
+        if not self.relay_path.exists() and not self.quota_path.exists():
+            return None
+        provider = provider.strip().lower()
+        with self._write_lock():
+            chain, quotas = self.load_relay_settings()
+            now = time.time() if now_ts is None else now_ts
+            for index, quota in enumerate(quotas):
+                if quota.provider == provider and not quota.reset_due(now):
+                    increment = min(tokens, quota.remaining_tokens)
+                    if not increment:
+                        return quota
+                    updated = replace(quota, used_tokens=quota.used_tokens + increment)
+                    quotas[index] = updated
+                    self._write_snapshot(chain, quotas)
+                    return updated
+        return None
 
     def load_quota_pool(self) -> list[ProviderQuota]:
         return self.load_relay_settings()[1]

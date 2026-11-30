@@ -5,15 +5,22 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import sys
 import time
 import sqlite3
 import uuid
+from contextvars import ContextVar
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from core.runtime_relay_client import RelayBudgetLLMClient
+
 logger = logging.getLogger(__name__)
+_WORKFLOW_LLM: ContextVar[RelayBudgetLLMClient | None] = ContextVar("workflow_llm", default=None)
 
 
 def _templates_dir() -> Path:
@@ -85,6 +92,27 @@ def _llm():
         return None
 
 
+def _workflow_llm(*, role=None, budget_policy=None, handoff_context=None, on_event=None):
+    from app.backend.chat import build_governed_llm_client
+
+    client = _llm()
+    if getattr(client, "degraded", False) is True:
+        return client
+    governed, _ = build_governed_llm_client(
+        role=role, budget_policy=budget_policy, handoff_context=handoff_context,
+        _base_client=client, _on_event=on_event,
+    )
+    return governed if governed is not None else _DegradableLLM("未配置可用的 LLM（provider/base_url/api_key）")
+
+
+def _run_with_workflow_llm(runner, *args, llm, **kwargs):
+    token = _WORKFLOW_LLM.set(llm if isinstance(llm, RelayBudgetLLMClient) else None)
+    try:
+        return runner(*args, llm=llm, **kwargs)
+    finally:
+        _WORKFLOW_LLM.reset(token)
+
+
 def _install_llm_client_hook() -> None:
     """把设置界面里配的 LLM 注入给 skills（模块级，启动时一次）。
 
@@ -116,8 +144,10 @@ def _install_llm_client_hook() -> None:
         # 每次现取：用户随时可能在设置里换模型/换 provider，
         # 缓存下来的 client 会拿着旧配置继续用（同 arxiv 改写钩子的理由）。
         try:
-            from app.backend.chat import build_llm_client
-            client, _reason = build_llm_client()
+            if (active := _WORKFLOW_LLM.get()) is not None:
+                return active
+            from app.backend.chat import build_governed_llm_client
+            client, _reason = build_governed_llm_client()
             return client
         except Exception:
             return None
@@ -158,10 +188,12 @@ def _install_arxiv_rewrite_hook() -> None:
 
     def _rewrite(query: str) -> str:
         try:
-            from app.backend.chat import build_llm_client
+            from app.backend.chat import build_governed_llm_client
         except Exception:
             return ""
-        client, _reason = build_llm_client()
+        client = _WORKFLOW_LLM.get()
+        if client is None:
+            client, _reason = build_governed_llm_client()
         if client is None or not hasattr(client, "chat"):
             return ""
         prompt = (
@@ -291,6 +323,12 @@ def _on_human_step(step_id: str, payload: Dict[str, Any]) -> bool:
 _RUN_PROGRESS: Dict[str, Dict[str, Any]] = {}
 _RUN_ORDER: List[str] = []
 _RUN_MAX = 50
+_BUDGET_TELEMETRY_KEYS = ("budget_state", "relay_events", "active_provider", "active_model")
+
+
+def _publish_budget(run_id: str, snapshot: dict) -> None:
+    if (progress := _RUN_PROGRESS.get(run_id)) is not None:
+        progress.update({key: snapshot[key] for key in _BUDGET_TELEMETRY_KEYS})
 
 
 def _publish_progress(run_id: str, run) -> None:
@@ -318,7 +356,7 @@ def _publish_progress(run_id: str, run) -> None:
             snap["run_id"] = run_id
         if run_id not in _RUN_PROGRESS:
             _RUN_ORDER.append(run_id)
-        for key in ('task_context', 'task_request_hash', 'report_literature'):
+        for key in ('task_context', 'task_request_hash', 'report_literature', *_BUDGET_TELEMETRY_KEYS):
             if key in _RUN_PROGRESS.get(run_id, {}):
                 snap[key] = _RUN_PROGRESS[run_id][key]
         _RUN_PROGRESS[run_id] = snap
@@ -469,8 +507,18 @@ def register_workflow_routes(app) -> None:
         body = body or {}
         params = body.get("params")
         from fastapi import HTTPException
+        from app.backend.budget_relay_api import parse_budget_policy
         from workflows.history import RunHistory, RunRecord, RunConflict, validate_run_id
         from workflows.control import register_run, release_run
+        role = body.get("role")
+        if "role" in body and role not in ("orchestrator", "sut"):
+            raise HTTPException(422, "role 须为 orchestrator 或 sut")
+        budget_policy = None
+        if "budget_policy" in body:
+            try:
+                budget_policy = parse_budget_policy(body["budget_policy"])
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
         capture_values = body.get("capture_values", False)
         if not isinstance(capture_values, bool):
             raise HTTPException(422, "capture_values 须为布尔值")
@@ -487,7 +535,12 @@ def register_workflow_routes(app) -> None:
         from app.backend import task_workflows
         from app.backend.paper_tasks import TaskSourceError
         try:
-            task_digest = task_workflows.request_hash(name, body)
+            task_digest = task_workflows.request_hash(
+                name, {key: value for key, value in body.items() if key not in ("budget_policy", "role")},
+            )
+            if task_digest and (budget_policy is not None or role is not None):
+                options = {"role": role, "budget_policy": asdict(budget_policy) if budget_policy else None}
+                task_digest = hashlib.sha256((task_digest + json.dumps(options, sort_keys=True)).encode()).hexdigest()
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         if task_digest:
@@ -564,7 +617,11 @@ def register_workflow_routes(app) -> None:
 
         # 参数有效才组装依赖；各依赖缺哪个就退化成哪个。
         registry = _registry()
-        llm = _llm() or _DegradableLLM("未配置可用的 LLM（provider/base_url/api_key）")
+        llm = _workflow_llm(
+            role=role, budget_policy=budget_policy,
+            handoff_context={"goal": f"完成工作流 {name}", "exact_next_action": "继续执行当前工作流步骤"},
+            on_event=lambda snapshot: _publish_budget(run_id, snapshot),
+        )
         hub = _hub()
         human_cb = (lambda *a, **k: True) if auto_approve else _on_human_step
 
@@ -603,6 +660,8 @@ def register_workflow_routes(app) -> None:
             _RUN_PROGRESS[run_id] = {"run_id": run_id, "name": name,
                 "status": "pending", "started_at": "", "steps": [], "elapsed_ms": 0,
                 "history_status": recorder.status}
+            if isinstance(llm, RelayBudgetLLMClient):
+                _publish_budget(run_id, llm.snapshot())
             if task_context:
                 _RUN_PROGRESS[run_id].update(task_context=task_context, task_request_hash=task_digest)
                 if body.get('report_literature'):
@@ -632,7 +691,7 @@ def register_workflow_routes(app) -> None:
                 async def _后台():
                     try:
                         run = await asyncio.to_thread(
-                            runner, str(tpl_path), params,
+                            _run_with_workflow_llm, runner, str(tpl_path), params,
                             registry=registry, llm=llm, hub=hub,
                             on_human_step=human_cb,
                             on_step=lambda r: _publish_progress(run_id, r),
@@ -659,7 +718,7 @@ def register_workflow_routes(app) -> None:
                         "poll": f"/api/workflows/runs/{run_id}"}
 
             run = await asyncio.to_thread(
-                runner, str(tpl_path), params,
+                _run_with_workflow_llm, runner, str(tpl_path), params,
                 registry=registry, llm=llm, hub=hub, on_human_step=human_cb,
                 # ⚠⚠⚠ 2026-10-07：把每步的进行中状态发布出去。
                 #   没有它，前端在等这个**阻塞**响应时什么都看不到
