@@ -189,6 +189,68 @@
     }
   }
 
+  function renderBridge(view, matrix) {
+    const bridge = element('div', '', 'pm-ai-bridge');
+    const actions = element('div', '', 'pro-actions');
+    actions.append(button('🛡️ 送空白去红队审计', () => {
+      if (!window.IdeationWorkbench?.draftFromMatrix) {
+        updateStatus(view, '构思工作台暂未就绪，请稍后重试。');
+        return;
+      }
+      window.ResearchShell?.open?.('ideation');
+      if (window.IdeationWorkbench.draftFromMatrix(view.id, matrix) === false) {
+        updateStatus(view, '构思工作台暂未就绪，请稍后重试。');
+      }
+    }), button('📋 打开课题行动计划', async () => {
+      try {
+        if (window.ProjectWorkbench?.openSection) {
+          await window.ProjectWorkbench.openSection(view.id, 'plans');
+        } else {
+          const tab = document.getElementById('rp-tab-plans') || document.querySelector('[data-rp-section-link="plans"]');
+          if (!tab) throw new Error('行动计划页签暂未就绪。');
+          tab.click();
+        }
+      } catch (error) {
+        updateStatus(view, '未能打开行动计划。' + error.message);
+      }
+    }), button('💬 带此矩阵追问 AI', async () => {
+      const points = matrix.synthesis.slice(0, 3).map((point, index) => `${index + 1}. ${point}`);
+      const prompt = [`我想基于「${matrix.title}」继续讨论。`,
+        ...(points.length ? ['跨篇横向洞察', ...points] : ['当前矩阵为原文对照，待提炼跨篇洞察。']),
+        '请指出最值得追问的研究空白、需要补查的证据，以及一个可验证的下一步。'].join('\n');
+      try {
+        let project;
+        if (window.ProjectChat?.start) {
+          const data = await (await request('/api/research-projects/' + encodeURIComponent(view.id))).json();
+          if (data.project?.id !== view.id) throw new Error('无法确认课题身份。');
+          project = data.project;
+        }
+        if (project?.status === 'active') {
+          await window.ProjectChat.start(project, null, prompt);
+        } else {
+          if (window.Chat?.isStreaming) throw new Error('请先停止当前生成，再新建普通会话。');
+          const sessionId = await window.Chat?.createNewSession?.();
+          if (!sessionId || window.Chat.currentSessionId !== sessionId || window.Chat.isStreaming) {
+            throw new Error('未能确认已打开新普通会话，请重试。');
+          }
+        }
+        const input = document.getElementById('user-input') || document.getElementById('input');
+        if (input && input.value !== prompt) {
+          input.value = prompt;
+          if (typeof Event === 'function') input.dispatchEvent?.(new Event('input', {bubbles: true}));
+          input.focus?.();
+        }
+        const message = input ? '已带入矩阵追问，可在科研对话中编辑后发送。' : '科研对话的输入框暂未就绪。';
+        updateStatus(view, message);
+        window.Chat?.toast?.(message);
+      } catch (error) {
+        updateStatus(view, '未能打开科研对话。' + error.message);
+      }
+    }));
+    bridge.append(element('strong', '✨ AI 后续协作'), actions);
+    return bridge;
+  }
+
   function renderMatrix(view) {
     const result = view.nodes.result;
     result.replaceChildren();
@@ -218,6 +280,7 @@
       if (matrix.synthesis.length) result.append(list);
       if (matrix.synthesis_note) result.append(element('p', matrix.synthesis_note, 'pro-desc'));
     }
+    result.append(renderBridge(view, matrix));
   }
 
   function renderHistory(view) {
@@ -228,7 +291,9 @@
     select.firstElementChild.value = '';
     for (const item of view.history) {
       const date = new Date(item.created_at).toLocaleString();
-      const option = element('option', item.title + ' · ' + date + ' · ' + item.paper_ids.length + ' 篇');
+      const tags = [item.has_synthesis ? `深度分析(${item.synthesis_count}条洞察)` : '',
+        item.mode === 'extractive_preview' ? '仅预览' : ''].filter(Boolean);
+      const option = element('option', [item.title, date, item.paper_ids.length + ' 篇', ...tags].join(' · '));
       option.value = item.matrix_id;
       select.append(option);
     }
@@ -308,7 +373,7 @@
     renderMatrix(view);
     updateStatus(view, matrixId ? '已打开历史矩阵。' : '对比矩阵已生成并保存。');
     if (!matrixId) {
-      view.history.unshift(matrix);
+      view.history.unshift({...matrix, has_synthesis: matrix.synthesis.length > 0, synthesis_count: matrix.synthesis.length});
       view.nodes.historyNote.textContent = '';
       void loadHistory(view);
     }

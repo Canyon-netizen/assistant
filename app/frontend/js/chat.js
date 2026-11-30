@@ -4716,9 +4716,10 @@ const Chat = (() => {
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
-      currentSessionId = data.session?.id || data.id || null;
-      if (currentSessionId) {
-        await loadSession(currentSessionId);   // loadSession 里会清空输入历史
+      const sessionId = data.session?.id || data.id || null;
+      currentSessionId = sessionId;
+      if (sessionId) {
+        if (!await loadSession(sessionId)) return;   // loadSession 里会清空输入历史
       } else {
         // 后端没回 id 也要有可见效果:回到空态,而不是"点了像没点"
         _resetInputHistory(true);
@@ -4734,6 +4735,7 @@ const Chat = (() => {
       }
       loadSessions();
       toast('✓ 已新建会话', 'success');
+      return sessionId;
     } catch (e) {
       // 不用 alert():WKWebView 里原生对话框经常根本不弹,等于静默失败
       console.error('[createNewSession]', e);

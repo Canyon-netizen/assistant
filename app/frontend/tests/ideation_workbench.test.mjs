@@ -12,6 +12,8 @@ const discovery = '/api/discovery';
 const ideas = discovery + '/idea-validations';
 const seeds = discovery + '/seed-expansions';
 const ideaSubmit = discovery + '/idea-validate';
+const ideaJobs = ideaSubmit + '/jobs';
+const activeJobs = ideaJobs + '?active_only=true';
 const seedSubmit = discovery + '/seed-expand';
 const date = '2026-11-25T10:15:00+00:00';
 const project = {id: 'p/1 & 条件', title: '序列建模 <img>', objective: '对比长期预测；'.repeat(45), status: 'active', revision: 1};
@@ -63,24 +65,28 @@ const deferred = () => {
 };
 const pathFor = (path, id) => path + '/' + encodeURIComponent(id);
 
-function harness(custom = () => null) {
+function harness(custom = () => null, timers = {setTimeout, clearTimeout}) {
   const doc = new Element('document');
   doc.innerHTML = '<div id="view-ideas"><div id="ideation-workbench"></div></div>';
   doc.getElementById = id => doc.querySelector('#' + id);
   const host = doc.getElementById('ideation-workbench');
   const calls = [], missing = [], designer = [], navigation = [], opened = [], sessions = [], copies = [];
+  const listeners = new Map();
   const window = {
     Designer: {setMode: (...args) => designer.push(args)},
     Chat: {setActivity: name => navigation.push(name)},
     ProjectWorkbench: {open: id => opened.push(id)},
     ProjectChat: {start: project => sessions.push(project.id)},
     PaperMatrix: {copyText: content => copies.push(content)},
+    addEventListener: (type, handler) => listeners.set(type, handler),
+    removeEventListener: type => listeners.delete(type),
   };
   const fetch = async (url, options = {}) => {
     const call = {url, method: options.method || 'GET', body: options.body && JSON.parse(options.body)};
     calls.push(call);
-    const override = await custom(call);
+    const override = await custom(call, options.signal);
     if (override) return override;
+    if (url === ideaJobs || url === activeJobs) return response({detail: 'Not Found'}, 404);
     if (url === projectsPath) return response(projectList);
     if (url === matrixPath + '?project_id=' + encodeURIComponent(project.id)) {
       return response({items: [latestMatrix, {matrix_id: 'matrix-1', created_at: '2026-11-01'}]});
@@ -95,7 +101,7 @@ function harness(custom = () => null) {
     missing.push(url);
     throw new Error('未提供响应 ' + url);
   };
-  vm.runInNewContext(source, {window, document: doc, fetch, URL});
+  vm.runInNewContext(source, {window, document: doc, fetch, URL, AbortController, ...timers});
   const api = window.IdeationWorkbench;
   const el = name => doc.getElementById('iw-' + name);
   const start = api.refresh();
@@ -108,7 +114,7 @@ function harness(custom = () => null) {
     form.removeAttribute = key => { delete form[key]; };
   }
   const buttons = (root, action) => root.querySelectorAll('[data-iw-action]').filter(node => node.dataset.iwAction === action);
-  return {api, start, missing, el, host, doc, calls, designer, navigation, opened, sessions, copies, buttons};
+  return {api, start, missing, el, host, doc, window, listeners, calls, designer, navigation, opened, sessions, copies, buttons};
 }
 
 test('读取活跃课题与最新矩阵，矩阵空白起草 Idea，且重复挂载保留草稿', async () => {
@@ -198,7 +204,7 @@ test('提交 Idea 使用真实请求字段，保存后刷新历史并可将 go �
   });
   await h.start;
   const form = h.el('idea-form');
-  const submit = form.querySelector('button');
+  const submit = h.el('idea-submit');
   assert.equal(h.el('idea-online').checked, true);
   assert.equal(h.el('idea-llm').checked, true);
   for (const [name, text] of Object.entries({input: ' 新实验假设 ', venue: ' NeurIPS 2027 ', compute: ' 8xA100 ', constraints: ' 无额外标注 '})) {
@@ -372,7 +378,7 @@ test('矩阵、审计历史、报告与提交的错误独立显示，其余入�
   h.el('idea-input').value = '可以尝试提交';
   await h.el('idea-form').emit('submit');
   assert.match(h.el('idea-status').textContent, /分析失败。模型不可用/);
-  assert.equal(h.el('idea-form').querySelector('button').disabled, false);
+  assert.equal(h.el('idea-submit').disabled, false);
   await h.el('tab-designer').emit('click');
   await h.buttons(h.el('panel-designer'), 'designer')[0].emit('click');
   assert.equal(h.designer[0][0], true);
@@ -440,6 +446,340 @@ test('提交完成时刷新历史，保留提交后手动切换的审计明细',
   assert.doesNotMatch(h.el('idea-result').textContent, /可投入小规模实验/);
   assert.match(h.el('idea-history').textContent, /新实验/);
   assert.equal(h.buttons(h.el('idea-history'), 'history')[2]['aria-current'], 'true');
+});
+
+test('构思优先跳过较新的预览矩阵，一键草案使用研究目标和深度矩阵首条空白', async () => {
+  const preview = {matrix_id: 'preview', title: '仅预览', mode: 'extractive_preview', has_synthesis: false};
+  const h = harness(({url}) => {
+    if (url === matrixPath + '?project_id=' + encodeURIComponent(project.id)) {
+      return response({items: [preview, {...latestMatrix, has_synthesis: true, synthesis_count: 1}]});
+    }
+    if (url === ideaSubmit) return response(newIdea);
+    return null;
+  });
+  await h.start;
+  assert.match(h.el('matrix').textContent, /已优先载入最近一份深度对比矩阵（跳过较新的纯预览矩阵）/);
+  assert.ok(h.el('matrix').textContent.includes(point));
+  assert.ok(h.calls.every(call => call.url !== pathFor(matrixPath, preview.matrix_id)));
+  await h.buttons(h.el('idea-form'), 'autofill-idea')[0].emit('click');
+  assert.ok(h.el('idea-input').value.includes(project.objective));
+  assert.ok(h.el('idea-input').value.includes(point));
+  assert.match(h.el('idea-draft-status').textContent, /可编辑后提交/);
+  await h.el('idea-form').emit('submit');
+  assert.equal(h.calls.find(call => call.url === ideaJobs).body.project_id, project.id);
+});
+
+test('矩阵桥接跨课题预填多条洞察，并在提交时保留来源课题', async () => {
+  const h = harness(({url}) => url === ideaSubmit ? response(newIdea) : null);
+  await h.start;
+  await h.el('tab-seed').emit('click');
+  const matrix = {project_id: other.id, title: '另一课题的矩阵', synthesis: ['待验证空白', '需要补齐的证据']};
+  assert.equal(h.api.draftFromMatrix(other.id, matrix), true);
+  assert.equal(h.el('project-select').value, other.id);
+  assert.deepEqual(h.navigation, ['ideas']);
+  assert.equal(h.el('panel-redteam').hidden, false);
+  assert.match(h.el('idea-input').value, /另一课题的矩阵.*待验证空白.*需要补齐的证据/s);
+  await h.el('idea-form').emit('submit');
+  assert.equal(h.calls.find(call => call.url === ideaJobs).body.project_id, other.id);
+});
+
+test('归档矩阵在活跃课题加载前后均保留洞察并以不绑定模式提交', async () => {
+  for (const alreadyLoaded of [true, false]) {
+    const projects = deferred();
+    const h = harness(({url}) => {
+      if (url === projectsPath) return projects.promise;
+      if (url === ideaSubmit) return response(newIdea);
+      return null;
+    });
+    if (alreadyLoaded) {
+      projects.resolve(response(projectList));
+      await h.start;
+      assert.equal(h.el('project-select').value, project.id);
+    }
+    const matrix = {project_id: 'old', title: '归档矩阵', synthesis: ['留存洞察']};
+    assert.equal(h.api.draftFromMatrix('old', matrix), true);
+    if (!alreadyLoaded) {
+      assert.match(h.el('idea-draft-status').textContent, /正在核对来源课题/);
+      projects.resolve(response(projectList));
+      await h.start;
+    }
+    assert.equal(h.el('project-select').value, '');
+    assert.equal(h.el('idea-draft-status').textContent, '来源课题已归档，当前草案将以非绑定课题模式起草');
+    assert.match(h.el('idea-input').value, /归档矩阵.*留存洞察/s);
+    assert.ok(h.calls.every(call => call.url !== matrixPath + '?project_id=old'));
+    await h.el('idea-form').emit('submit');
+    assert.equal(Object.hasOwn(h.calls.find(call => call.url === ideaJobs).body, 'project_id'), false);
+  }
+});
+
+function jobClock() {
+  const pending = new Map();
+  return {
+    timers: {
+      setTimeout(callback, delay) {
+        const id = Symbol();
+        pending.set(id, {callback, delay});
+        return id;
+      },
+      clearTimeout(id) { pending.delete(id); },
+    },
+    count: delay => [...pending.values()].filter(timer => timer.delay === delay).length,
+    fire(delay) {
+      const matches = [...pending].filter(([, timer]) => timer.delay === delay);
+      assert.equal(matches.length, 1);
+      const [[id, {callback}]] = matches;
+      pending.delete(id);
+      return callback();
+    },
+  };
+}
+
+const ideaJob = {job_id: 'job-1', status: 'running', project_id: null, stage: 'queued',
+  stage_label: '已排队，准备启动红队审计…', progress: 5, elapsed_s: 0};
+const jobPath = pathFor(ideaJobs, ideaJob.job_id);
+const stage = (name, progress, elapsed_s) => response({...ideaJob, stage: name, stage_label: '正在审计…', progress, elapsed_s});
+
+for (const timeout of [true, false]) {
+  test(`任务创建${timeout ? '超时' : '连接中断'}后先查询活动任务，确认后台已启动则继续轮询`, async () => {
+    const clock = jobClock();
+    const recovery = deferred();
+    let postSignal, activeReads = 0;
+    const h = harness(({url}, signal) => {
+      if (url === activeJobs) return ++activeReads === 1 ? response({items: []}) : recovery.promise;
+      if (url === ideaJobs) {
+        postSignal = signal;
+        if (!timeout) throw new TypeError('网络连接中断');
+        return new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('已中止'))));
+      }
+      if (url === jobPath) return stage('red_team', 75, 22);
+      return null;
+    }, clock.timers);
+    await h.start;
+    h.el('idea-input').value = '创建回执可能丢失';
+    const submitted = h.el('idea-form').emit('submit');
+    if (timeout) {
+      assert.equal(clock.count(15000), 1);
+      clock.fire(15000);
+      assert.equal(postSignal.aborted, true);
+    }
+    await tick();
+    assert.equal(activeReads, 2);
+    assert.equal(h.el('idea-submit').disabled, true);
+    await h.el('idea-form').emit('submit');
+    recovery.resolve(response({items: [
+      {...ideaJob, job_id: 'unrelated', project_id: other.id},
+      {...ideaJob, stage: 'search', progress: 45},
+    ]}));
+    await submitted;
+    assert.equal(h.calls.filter(call => call.url === ideaJobs).length, 1);
+    assert.ok(h.calls.every(call => call.url !== ideaSubmit));
+    assert.equal(h.el('idea-submit').disabled, true);
+    assert.equal(h.el('idea-progress').hidden, false);
+    assert.equal(h.el('idea-progress-bar').value, 45);
+    await clock.fire(1500);
+    assert.equal(h.el('idea-progress-bar').value, 75);
+    h.api.unmount(h.host);
+    assert.equal(clock.count(1500) + clock.count(15000), 0);
+  });
+}
+
+test('创建失败且活动列表无同课题任务时显示原错误并解锁', async () => {
+  let activeReads = 0;
+  const h = harness(({url}) => {
+    if (url === activeJobs) return response({items: ++activeReads === 1 ? [] : [ideaJob]});
+    if (url === ideaJobs) throw new TypeError('网络连接中断');
+    return null;
+  });
+  await h.start;
+  await h.el('project-select').emit('change');
+  h.el('idea-input').value = '已绑定的课题实验';
+  await h.el('idea-form').emit('submit');
+  assert.equal(activeReads, 2);
+  assert.equal(h.el('idea-submit').disabled, false);
+  assert.equal(h.el('idea-progress').hidden, true);
+  assert.match(h.el('idea-status').textContent, /网络连接中断/);
+});
+
+test('异步红队显示三步与百分比及耗时，取消时清理轮询', async () => {
+  const clock = jobClock();
+  const stages = [stage('decompose', 15, 2), stage('search', 45, 16.8), stage('red_team', 75, 45), stage('saving', 95, 70)];
+  const h = harness(({url}) => {
+    if (url === ideaJobs) return response(ideaJob, 202);
+    if (url === jobPath) return stages.shift();
+    if (url === jobPath + '/cancel') return response({...ideaJob, status: 'cancelled'});
+    return null;
+  }, clock.timers);
+  await h.start;
+  h.el('idea-input').value = '异步验证实验';
+  await h.el('idea-form').emit('submit');
+  const progress = h.el('idea-progress');
+  assert.equal(progress.hidden, false);
+  assert.equal(progress.querySelectorAll('li').length, 3);
+  assert.equal(h.el('idea-progress-bar').value, 5);
+  assert.equal(h.el('idea-submit').disabled, true);
+  await clock.fire(1500);
+  assert.equal(h.el('idea-step-0')['aria-current'], 'step');
+  await clock.fire(1500);
+  assert.match(h.el('idea-step-0').textContent, /^✓/);
+  assert.equal(h.el('idea-step-1')['aria-current'], 'step');
+  assert.match(h.el('idea-progress-label').textContent, /45%.*已用时 16 秒/);
+  await clock.fire(1500);
+  assert.equal(h.el('idea-step-2')['aria-current'], 'step');
+  await clock.fire(1500);
+  assert.ok(progress.querySelectorAll('li').every(step => step.dataset.state === 'done'));
+  assert.equal(h.el('idea-progress-bar').value, 95);
+  await h.el('idea-cancel').emit('click');
+  assert.ok(h.calls.some(call => call.url === jobPath + '/cancel' && call.method === 'POST'));
+  assert.ok(h.calls.every(call => call.url !== ideaSubmit));
+  assert.match(h.el('idea-status').textContent, /已取消红队验证/);
+  assert.equal(progress.hidden, true);
+  assert.equal(h.el('idea-submit').disabled, false);
+  assert.equal(clock.count(1500) + clock.count(15000), 0);
+});
+
+test('挂载恢复活动任务，切走中止轮询，回到构思后显示完成报告', async () => {
+  const clock = jobClock();
+  let pollingSignal;
+  let polls = 0;
+  const h = harness(({url}, signal) => {
+    if (url === activeJobs) return response({items: [ideaJob]});
+    if (url !== jobPath) return null;
+    if (++polls === 1) {
+      pollingSignal = signal;
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('已中止'))));
+    }
+    return response({...ideaJob, status: 'done', validation_id: newIdea.validation_id, report: newIdea});
+  }, clock.timers);
+  await h.start;
+  assert.equal(h.el('idea-progress').hidden, false);
+  assert.equal(h.calls.filter(call => call.url === activeJobs).length, 1);
+  const poll = clock.fire(1500);
+  assert.equal(clock.count(15000), 1);
+  h.listeners.get('activity-changed')({detail: {name: 'chat'}});
+  assert.equal(pollingSignal.aborted, true);
+  assert.equal(clock.count(1500) + clock.count(15000), 0);
+  await poll;
+  h.listeners.get('activity-changed')({detail: {name: 'ideas'}});
+  await clock.fire(1500);
+  assert.equal(h.el('idea-progress').hidden, true);
+  assert.match(h.el('idea-result').textContent, /可投入小规模实验/);
+  assert.match(h.el('idea-status').textContent, /分析完成，报告已保存/);
+  h.api.unmount(h.host);
+  assert.equal(clock.count(1500) + clock.count(15000), 0);
+  assert.equal(h.listeners.has('activity-changed'), false);
+});
+
+test('进度请求 15 秒超时，连续五次失败后停轮询，可重试并在销毁时清理定时器', async () => {
+  const clock = jobClock();
+  let polls = 0;
+  const h = harness(({url}, signal) => {
+    if (url === activeJobs) return response({items: [ideaJob]});
+    if (url !== jobPath) return null;
+    const count = ++polls;
+    if (count === 1) return new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('已中止'))));
+    if (count <= 5) throw new Error('离线');
+    return stage('search', 45, 30);
+  }, clock.timers);
+  await h.start;
+  const pending = clock.fire(1500);
+  clock.fire(15000);
+  await pending;
+  assert.match(h.el('idea-status').textContent, /请求超时/);
+  for (let i = 0; i < 4; i++) await clock.fire(1500);
+  assert.match(h.el('idea-status').textContent, /已暂停轮询/);
+  assert.equal(clock.count(1500), 0);
+  assert.equal(h.el('idea-retry').hidden, false);
+  await h.el('idea-retry').emit('click');
+  assert.equal(h.el('idea-progress-bar').value, 45);
+  assert.equal(h.el('idea-retry').hidden, true);
+  assert.equal(clock.count(1500), 1);
+  h.api.unmount(h.host);
+  assert.equal(clock.count(1500), 0);
+});
+
+test('红队任务业务 404、422 和 429 直接报错，通用 404 和 405 才回退同步', async () => {
+  for (const [code, detail, fallback] of [
+    [404, '科研项目不存在', false], [422, '项目信息无效', false], [429, '红队审计已满', false],
+    [404, 'Not Found', true], [404, null, true], [405, 'Method Not Allowed', true],
+  ]) {
+    const h = harness(({url}) => {
+      if (url === ideaJobs) return response({detail}, code);
+      if (url === ideaSubmit) return response(newIdea);
+      return null;
+    });
+    await h.start;
+    h.el('idea-input').value = '检查异步接口';
+    await h.el('idea-form').emit('submit');
+    assert.equal(h.calls.some(call => call.url === ideaSubmit), fallback);
+    assert.equal(h.calls.filter(call => call.url === activeJobs).length, 1);
+    assert.ok(h.el('idea-status').textContent.includes(fallback ? '分析完成' : detail));
+  }
+});
+
+test('带红队报告讨论时预填判定、假设与 Kill-Test，按报告绑定进入课题或普通对话', async () => {
+  const report = {...savedIdea, project_id: project.id};
+  const h = harness(({url}) => url === pathFor(ideas, savedIdea.validation_id) ? response(report) : null);
+  await h.start;
+  h.doc.insertAdjacentHTML('beforeend', '<textarea id="input"></textarea>');
+  const input = h.doc.getElementById('input');
+  input.value = '之前的草稿';
+  const calls = [];
+  h.window.ProjectChat.start = (...args) => calls.push(args);
+  await h.buttons(h.el('idea-result'), 'discuss-report')[0].emit('click');
+  assert.equal(calls[0][0].id, project.id);
+  assert.equal(calls[0][1], null);
+  assert.match(calls[0][2], /先跑小规模对照.*动作可识别.*Kill-Test.*提升低于 1%/s);
+  assert.equal(input.value, calls[0][2]);
+  const pending = deferred();
+  const chat = h.window.Chat;
+  chat.currentSessionId = '其他课题会话';
+  chat.createNewSession = async () => {
+    await pending.promise;
+    chat.currentSessionId = '新普通会话';
+    return chat.currentSessionId;
+  };
+  await h.buttons(h.el('idea-history'), 'history')[1].emit('click');
+  const opened = h.buttons(h.el('idea-result'), 'discuss-report')[0].emit('click');
+  assert.equal(input.value, calls[0][2]);
+  assert.equal(chat.currentSessionId, '其他课题会话');
+  pending.resolve();
+  await opened;
+  assert.equal(chat.currentSessionId, '新普通会话');
+  assert.equal(calls.length, 1);
+  assert.match(input.value, /较早的审计.*建议止损.*Kill-Test/s);
+});
+
+test('归档报告在流式输出中或普通会话创建失败时保留原输入', async () => {
+  const report = {...savedIdea, project_id: 'old'};
+  const h = harness(({url}) => url === pathFor(ideas, savedIdea.validation_id) ? response(report) : null);
+  await h.start;
+  h.doc.insertAdjacentHTML('beforeend', '<textarea id="input">原课题草稿</textarea>');
+  const input = h.doc.getElementById('input');
+  const host = h.el('idea-result');
+  const discuss = h.buttons(host, 'discuss-report')[0];
+  const status = host.querySelector('[data-iw-report-status]');
+  let projects = 0, created = 0;
+  h.window.ProjectChat.start = () => { projects++; };
+  const chat = h.window.Chat;
+  chat.currentSessionId = '原课题';
+  chat.isStreaming = true;
+  chat.createNewSession = async () => { created++; };
+  await discuss.emit('click');
+  assert.match(status.textContent, /请先停止当前生成/);
+  assert.equal(created, 0);
+  assert.equal(input.value, '原课题草稿');
+  chat.isStreaming = false;
+  await discuss.emit('click');
+  assert.match(status.textContent, /未能确认已打开新普通会话/);
+  assert.equal(created, 1);
+  assert.equal(input.value, '原课题草稿');
+  chat.createNewSession = async () => {
+    chat.currentSessionId = '普通会话';
+    return chat.currentSessionId;
+  };
+  await discuss.emit('click');
+  assert.equal(projects, 0);
+  assert.match(input.value, /先跑小规模对照.*Kill-Test/s);
 });
 
 test('CSS 规则括号平衡，三个文件均使用 LF', () => {

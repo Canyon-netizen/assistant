@@ -26,6 +26,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import vm from 'node:vm';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CHAT = join(HERE, '..', 'js', 'chat.js');
@@ -113,6 +114,26 @@ test('★ 新建会话的后端-失败分支也必须清作用域', () => {
   const elseBranch = body.slice(body.indexOf('} else {'));
   assert.ok(elseBranch.includes('clearPaperScope('),
     'createNewSession 的 else 分支没清作用域（后端没回 id 时）');
+});
+
+test('新建会话只在成功加载后返回可用于预填的会话 ID', async () => {
+  const body = fnBody(code, 'async function createNewSession(');
+  for (const [created, loaded, expected] of [
+    [true, true, 'new-session'], [true, false, undefined], [false, false, undefined],
+  ]) {
+    const loads = [];
+    const result = await vm.runInNewContext(body + '\ncreateNewSession()', {
+      currentSessionId: 'previous-project',
+      fetch: async () => ({ok: created, status: created ? 200 : 503,
+        json: async () => ({session: {id: 'new-session'}})}),
+      loadSession: async id => { loads.push(id); return loaded; },
+      loadSessions() {},
+      toast() {},
+      console: {error() {}},
+    });
+    assert.deepEqual(loads, created ? ['new-session'] : []);
+    assert.equal(result, expected);
+  }
 });
 
 test('★ 重建要用 sources 里的 paper_id', () => {

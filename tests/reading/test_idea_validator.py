@@ -3,6 +3,7 @@ import json
 import subprocess
 import sys
 from contextlib import closing
+from threading import Barrier, Event
 
 import pytest
 
@@ -31,6 +32,89 @@ def idea_db(tmp_path, monkeypatch):
 
 def unexpected(*args, **kwargs):
     raise AssertionError("离线模式不得触发 HTTP")
+
+
+@pytest.mark.parametrize("stage", ["decompose", "search", "red_team", "saving"])
+def test_cancelling_each_progress_stage_leaves_no_report(idea_db, stage):
+    conn, state = idea_db
+    cancel = Event()
+    updates = []
+
+    def on_progress(update):
+        updates.append(update)
+        if update["stage"] == stage:
+            cancel.set()
+            raise ZeroDivisionError("进度回调故障")
+
+    with pytest.raises(idea.IdeaCancelledError):
+        idea.validate_idea(conn, state, idea=IDEA, online_search=False, use_llm=False,
+                           on_progress=on_progress, cancel_event=cancel)
+    assert updates[-1]["stage"] == stage
+    assert idea.HISTORY.list(state) == []
+
+
+def test_progress_callback_failures_do_not_interrupt_audit(idea_db):
+    conn, state = idea_db
+    stages = []
+
+    def broken_progress(update):
+        stages.append(update["stage"])
+        raise RuntimeError("进度通知不可用")
+
+    report = idea.validate_idea(conn, state, idea=IDEA, online_search=False, use_llm=False,
+                                on_progress=broken_progress)
+    assert stages == ["decompose", "search", "red_team", "saving"]
+    assert idea.HISTORY.get(state, report["validation_id"]) == report
+
+
+@pytest.mark.parametrize("use_defaults", [False, True])
+def test_cancellation_stops_both_sources_from_fetching_more_queries(idea_db, monkeypatch, use_defaults):
+    conn, state = idea_db
+    cancel = Event()
+    entered = Barrier(2, action=cancel.set)
+    http_requests, arxiv_requests, stages = [], [], []
+
+    def http_get(url):
+        http_requests.append(url)
+        if len(http_requests) == 1:
+            entered.wait(5)
+        return {"results": []}
+
+    def arxiv_runner(query, **options):
+        arxiv_requests.append((query, options))
+        if len(arxiv_requests) == 1:
+            entered.wait(5)
+        return []
+
+    if use_defaults:
+        monkeypatch.setattr(idea.literature, "_http_get", http_get)
+        monkeypatch.setattr(idea.literature.arxiv_search, "run", arxiv_runner)
+    sources = {} if use_defaults else dict(http_get=http_get, arxiv_runner=arxiv_runner)
+    with pytest.raises(idea.IdeaCancelledError):
+        idea.validate_idea(conn, state, idea=IDEA, use_llm=False, cancel_event=cancel,
+                           on_progress=lambda update: stages.append(update["stage"]), **sources)
+    assert len(http_requests) == len(arxiv_requests) == 1
+    if use_defaults:
+        assert arxiv_requests[0][1] == dict(max_results=12, sort_by="submittedDate", timeout=8, retries=0,
+                                            auto_zh=False, auto_zh_llm=False)
+    assert stages == ["decompose", "search"]
+    assert idea.HISTORY.list(state) == []
+
+
+def test_cancel_after_markdown_render_leaves_no_report(idea_db, monkeypatch):
+    conn, state = idea_db
+    cancel = Event()
+    render = idea.render_markdown
+
+    def cancel_after_render(report):
+        markdown = render(report)
+        cancel.set()
+        return markdown
+
+    monkeypatch.setattr(idea, "render_markdown", cancel_after_render)
+    with pytest.raises(idea.IdeaCancelledError):
+        idea.validate_idea(conn, state, idea=IDEA, online_search=False, use_llm=False, cancel_event=cancel)
+    assert idea.HISTORY.list(state) == []
 
 
 def test_offline_red_team_preserves_real_hits_and_never_asserts_verdict(idea_db):

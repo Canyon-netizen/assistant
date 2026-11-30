@@ -3,7 +3,13 @@
   'use strict';
 
   const DISCOVERY = '/api/discovery';
+  const IDEA_JOBS = DISCOVERY + '/idea-validate/jobs';
   const MATRIX = '/api/papers/compare-matrix';
+  const POLL_MS = 1500;
+  const JOB_TIMEOUT_MS = 15000;
+  const MAX_POLL_FAILURES = 5;
+  const jobSteps = ['① 拆解与检索式', '② 检索先验文献', '③ 三层红队审查'];
+  const stageStep = {queued: 0, decompose: 0, search: 1, red_team: 2, saving: 3};
   const views = new WeakMap();
   const verdicts = new Map([
     ['go', '🟢 可以立项'], ['pivot', '🟡 先验证或调整'], ['stop', '🔴 建议止损'],
@@ -34,15 +40,17 @@
   const choice = (id, label, selected = false) =>
     `<label class="iw-choice"><input id="iw-${id}" type="checkbox"${selected ? ' checked' : ''}> ${esc(label)}</label>`;
 
-  async function request(path, body) {
-    const response = await fetch(path, body === undefined ? {} : {
+  async function request(path, body, signal) {
+    const options = body === undefined ? {} : {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
-    });
+    };
+    if (signal) options.signal = signal;
+    const response = await fetch(path, options);
     const data = await response.json().catch(() => null);
     if (!response.ok) {
       const detail = Array.isArray(data?.detail) ? data.detail.map(item => item?.msg).join('；') : data?.detail;
       throw Object.assign(new Error(typeof detail === 'string' && detail ? detail : `请求失败（HTTP ${response.status}）`),
-        {status: response.status});
+        {status: response.status, detail: data?.detail});
     }
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('响应内容无法判读。');
     return data;
@@ -102,14 +110,23 @@
       tab.tabIndex = active ? 0 : -1;
       view.field('panel-' + tab.dataset.iwTab).hidden = !active;
     }
+    if (view.activeTab === selected) return;
+    view.activeTab = selected;
+    if (selected === 'redteam') {
+      if (view.job) scheduleJobPoll(view);
+      else void resumeJob(view);
+    }
+    else pauseJobWatch(view);
   }
 
   function draftIdea(view, draft) {
     const input = view.field('idea-input');
+    view.matrixDraft = null;
+    view.field('idea-draft-status').textContent = '';
     showTab(view, 'redteam');
     input.value = draft.slice(0, ideaLimit);
-    input.focus();
-    input.setSelectionRange(input.value.length, input.value.length);
+    input.focus?.();
+    input.setSelectionRange?.(input.value.length, input.value.length);
   }
 
   function gapDraft(gap, context) {
@@ -183,6 +200,7 @@
     const version = ++view.matrixVersion;
     const project = selectedProject(view);
     const host = view.field('matrix');
+    view.matrix = null;
     if (!project) {
       host.textContent = '';
       return;
@@ -193,7 +211,8 @@
       // 服务端的历史按时间从新到旧返回。
       const list = await request(MATRIX + '?project_id=' + encodeURIComponent(project.id));
       if (version !== view.matrixVersion) return;
-      const latest = requireRows(list, 'items')[0];
+      const items = requireRows(list, 'items');
+      const latest = items.find(item => item.has_synthesis === true) || items[0];
       if (!latest) {
         host.innerHTML = note('该课题还没有对比矩阵。可在文献架选取论文，生成矩阵后回到这里起草想法。') + library;
         matrixLibraryAction(view, host, project.id);
@@ -202,7 +221,9 @@
       const matrix = await request(detailPath(MATRIX, latest.matrix_id));
       if (version !== view.matrixVersion) return;
       const synthesis = requireRows(matrix, 'synthesis');
+      view.matrix = matrix;
       host.innerHTML = `<h3>${esc(matrix.title || latest.title)}</h3>
+        ${latest !== items[0] ? note('已优先载入最近一份深度对比矩阵（跳过较新的纯预览矩阵）') : ''}
         ${synthesis.length ? `<h4>综合判断与研究空白</h4><ul class="iw-insights">${synthesis.map(point =>
           `<li><p>${esc(point)}</p>${button('基于此空白起草 Idea →', 'matrix-draft')}</li>`).join('')}</ul>`
           : note(matrix.synthesis_status === 'disabled' ? '该矩阵未启用综合判断。' : '该矩阵暂无综合判断。') + library}
@@ -217,6 +238,22 @@
     }
   }
 
+  function autofillIdea(view) {
+    const project = selectedProject(view);
+    const status = view.field('idea-draft-status');
+    if (!project) {
+      status.textContent = '请先选择一个活跃课题。';
+      return;
+    }
+    const gap = rows(view.matrix?.synthesis)[0];
+    view.ideaProjectId = project.id;
+    draftIdea(view, [
+      `课题「${project.title}」的研究目标：${project.objective?.trim() || '待补充研究目标'}`,
+      gapDraft(gap || '待补充一条有文献依据的研究空白。', view.matrix?.title || project.title),
+    ].join('\n\n'));
+    status.textContent = gap ? '已带入课题目标与第一条研究空白，可编辑后提交验证。' : '已带入课题目标，请补充研究空白后提交验证。';
+  }
+
   async function loadProjects(view) {
     const version = ++view.projectsVersion;
     const status = view.field('project-status');
@@ -226,7 +263,10 @@
       if (version !== view.projectsVersion) return;
       if (data.status !== 'ok') throw new Error('课题响应未确认。');
       view.projects = requireRows(data, 'projects').filter(project => project.status === 'active');
-      if (view.projectId == null || (view.projectId && !selectedProject(view))) {
+      view.projectsLoaded = true;
+      if (view.matrixDraft) {
+        applyMatrixDraftProject(view);
+      } else if (view.projectId == null || (view.projectId && !selectedProject(view))) {
         view.projectId = view.projects[0]?.id ?? null;
       }
       const select = view.field('project-select');
@@ -242,8 +282,50 @@
   }
 
   function actions(report, builds = '') {
-    return `<div class="iw-actions">${report.markdown ? button('复制 Markdown 报告', 'copy') : ''}${builds}</div>
+    return `<div class="iw-actions">${report.markdown ? button('复制 Markdown 报告', 'copy') : ''}
+      ${report.validation_id ? button('💬 带本报告与 AI 深度讨论', 'discuss-report') : ''}${builds}</div>
       <div class="iw-note" data-iw-report-status="" role="status"></div>`;
+  }
+
+  async function discussReport(view, host, report, control) {
+    if (control.disabled) return;
+    const status = host.querySelector('[data-iw-report-status]');
+    const project = view.projects.find(item => item.id === report.project_id);
+    const assumptions = rows(report.hidden_assumptions).slice(0, 3).map(item =>
+      [item.assumption, item.red_team_challenge].filter(Boolean).join(' — '));
+    const killTest = Object.entries(killFields).filter(([key]) => report.kill_test?.[key])
+      .map(([key, label]) => `- ${label}：${report.kill_test[key]}`);
+    const steps = rows(report.kill_test?.minimal_steps);
+    const prompt = [`请协助复核 Idea「${report.title || report.idea || '未命名'}」的红队报告。`,
+      `红队判定：${verdicts.get(report.verdict) || '未提供'}。${report.verdict_summary || ''}`,
+      '核心假设', ...(assumptions.length ? assumptions.map(text => '- ' + text) : ['- 待明确']),
+      'Kill-Test', ...killTest, ...steps.map((step, index) => `${index + 1}. ${step}`),
+      '请优先挑出最脆弱的假设，给出一个成本最低的证伪对照，并指出需要补齐的证据。'].join('\n');
+    const start = project && window.ProjectChat?.start;
+    control.disabled = true;
+    try {
+      if (start) await window.ProjectChat.start(project, null, prompt);
+      else {
+        if (window.Chat?.isStreaming) throw new Error('请先停止当前生成，再新建普通会话。');
+        const sessionId = await window.Chat?.createNewSession?.();
+        if (!sessionId || window.Chat.currentSessionId !== sessionId || window.Chat.isStreaming) {
+          throw new Error('未能确认已打开新普通会话，请重试。');
+        }
+      }
+      const input = document.getElementById('user-input') || document.getElementById('input');
+      if (input && input.value !== prompt) {
+        input.value = prompt;
+        if (typeof Event === 'function') input.dispatchEvent?.(new Event('input', {bubbles: true}));
+        input.focus?.();
+      }
+      const message = input ? '已带入红队报告，可在科研对话中编辑后发送。' : '科研对话的输入框暂未就绪。';
+      status.textContent = message;
+      window.Chat?.toast?.(message);
+    } catch (error) {
+      status.textContent = '未能打开科研对话。' + error.message;
+    } finally {
+      control.disabled = false;
+    }
   }
 
   function bindCopy(host, markdown) {
@@ -339,6 +421,7 @@
       draftIdea(view, [pivot.title, pivot.description].filter(Boolean).join('\n\n'));
     });
     bindCopy(host, report.markdown);
+    bindButtons(host, 'discuss-report', (_, control) => discussReport(view, host, report, control));
     if (report.verdict === 'go') {
       bindBuild(view, host, detailPath(panel.path, report.validation_id) + '/build-project',
         () => ({auto_ingest_missing: checked(view, 'idea-ingest-missing')}));
@@ -451,44 +534,243 @@
     }
   }
 
+  function setFormBusy(panel, busy) {
+    panel.submit.disabled = busy;
+    if (busy) panel.form.setAttribute('aria-busy', 'true');
+    else panel.form.removeAttribute('aria-busy');
+  }
+
+  function renderJob(view) {
+    const job = view.job;
+    view.field('idea-progress').hidden = !job;
+    if (!job) return;
+    const current = stageStep[job.stage] ?? 0;
+    jobSteps.forEach((label, index) => {
+      const step = view.field('idea-step-' + index);
+      step.dataset.state = index < current ? 'done' : index === current ? 'current' : 'pending';
+      step.setAttribute('aria-current', index === current ? 'step' : 'false');
+      step.textContent = index < current ? '✓ ' + label.slice(2) : label;
+    });
+    view.field('idea-progress-bar').value = job.progress;
+    view.field('idea-progress-label').textContent = `${job.stage_label} ${job.progress}% · 已用时 ${Math.floor(job.elapsed_s)} 秒`;
+    view.field('idea-cancel').disabled = view.cancelling;
+    view.field('idea-retry').hidden = view.pollFailures < MAX_POLL_FAILURES;
+  }
+
+  function canWatchJob(view) {
+    return !view.disposed && view.visible && view.activeTab === 'redteam' && view.container.isConnected !== false;
+  }
+
+  function pauseJobWatch(view) {
+    clearTimeout(view.pollTimer);
+    const request = view.jobRequest;
+    view.jobRequest = null;
+    if (request) {
+      clearTimeout(request.timer);
+      request.controller.abort();
+    }
+  }
+
+  function startJobRequest() {
+    const controller = new AbortController();
+    return {controller, timer: setTimeout(() => controller.abort(), JOB_TIMEOUT_MS)};
+  }
+
+  async function requestJob(path, body, {controller, timer} = startJobRequest()) {
+    try {
+      const result = await request(path, body, controller.signal);
+      if (controller.signal.aborted) throw new Error('请求超时，请重试。');
+      return result;
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error('请求超时，请重试。');
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function watchJobRequest(view, path, body) {
+    const pending = startJobRequest();
+    view.jobRequest = pending;
+    try {
+      const result = await requestJob(path, body, pending);
+      return view.jobRequest === pending ? result : null;
+    } catch (error) {
+      if (view.jobRequest !== pending) return null;
+      throw error;
+    } finally {
+      if (view.jobRequest === pending) view.jobRequest = null;
+    }
+  }
+
+  function scheduleJobPoll(view) {
+    clearTimeout(view.pollTimer);
+    if (view.job && canWatchJob(view) && !view.cancelling && view.pollFailures < MAX_POLL_FAILURES) {
+      view.pollTimer = setTimeout(() => pollJob(view), POLL_MS);
+    }
+  }
+
+  function finishWatchingJob(view) {
+    pauseJobWatch(view);
+    view.job = null;
+    view.pollFailures = 0;
+    renderJob(view);
+    setFormBusy(view.idea, false);
+  }
+
+  function completeReport(view, panel, report, expectedId) {
+    try {
+      showReport(view, panel, report, expectedId);
+      panel.status.textContent = '分析完成，报告已保存。';
+    } catch (error) {
+      panel.status.textContent = '报告未能打开，请从历史记录重试。' + error.message;
+    }
+    return loadHistory(view, panel);
+  }
+
+  function acceptJob(view, job, id = job?.job_id) {
+    if (!id || job?.job_id !== id) throw new Error('红队任务回执无法判读。');
+    const panel = view.idea;
+    if (job.status === 'running') {
+      view.job = job;
+      view.pollFailures = 0;
+      setFormBusy(panel, true);
+      panel.status.textContent = '';
+      renderJob(view);
+      scheduleJobPoll(view);
+      return;
+    }
+    if (!['done', 'cancelled', 'failed'].includes(job.status)) throw new Error('红队任务状态无法判读。');
+    finishWatchingJob(view);
+    if (job.status === 'done') {
+      if (view.jobReportVersion != null && view.jobReportVersion !== panel.reportVersion) {
+        return loadHistory(view, panel);
+      }
+      ++panel.reportVersion;
+      return completeReport(view, panel, job.report, job.validation_id);
+    }
+    panel.status.textContent = job.status === 'cancelled' ? '已取消红队验证。' : '分析失败。' + (job.error || '红队审计执行失败。');
+  }
+
+  async function pollJob(view) {
+    const id = view.job?.job_id;
+    if (!id || !canWatchJob(view) || view.cancelling || view.jobRequest) return;
+    try {
+      const job = await watchJobRequest(view, detailPath(IDEA_JOBS, id));
+      if (job && canWatchJob(view) && !view.cancelling && view.job?.job_id === id) await acceptJob(view, job, id);
+    } catch (error) {
+      const status = view.idea.status;
+      if (error.status === 404) {
+        finishWatchingJob(view);
+        status.textContent = '红队任务已不可用，可从历史记录查看报告或重新提交。';
+        return;
+      }
+      view.pollFailures += 1;
+      status.textContent = '红队进度读取失败。' + error.message +
+        (view.pollFailures >= MAX_POLL_FAILURES ? ' 已暂停轮询，可重试读取进度。' : '');
+      renderJob(view);
+      scheduleJobPoll(view);
+    }
+  }
+
+  async function cancelJob(view) {
+    const id = view.job?.job_id;
+    if (!id || view.cancelling) return;
+    pauseJobWatch(view);
+    view.cancelling = true;
+    renderJob(view);
+    try {
+      const job = await watchJobRequest(view, detailPath(IDEA_JOBS, id) + '/cancel', {});
+      if (job && !view.disposed && view.job?.job_id === id) await acceptJob(view, job, id);
+    } catch (error) {
+      view.idea.status.textContent = '未能确认取消红队验证。' + error.message;
+    } finally {
+      view.cancelling = false;
+      if (!view.disposed) {
+        renderJob(view);
+        scheduleJobPoll(view);
+      }
+    }
+  }
+
+  async function resumeJob(view) {
+    if (!canWatchJob(view) || view.idea.submit.disabled || view.jobRequest) return;
+    try {
+      const data = await watchJobRequest(view, IDEA_JOBS + '?active_only=true');
+      const job = rows(data?.items).find(item => item.status === 'running');
+      if (job && canWatchJob(view) && !view.idea.submit.disabled) {
+        view.jobReportVersion = null;
+        acceptJob(view, job);
+      }
+    } catch {
+      // 旧版服务或暂时离线时，仍可正常进入工作台。
+    }
+  }
+
+  function unsupportedJobs(error) {
+    const detail = typeof error.detail === 'string' ? error.detail.trim() : error.detail;
+    return error.status === 405 || (error.status === 404 && (detail == null || detail === '' || detail === 'Not Found'));
+  }
+
+  async function createIdeaJob(view, body) {
+    try {
+      return await requestJob(IDEA_JOBS, body);
+    } catch (error) {
+      if (unsupportedJobs(error)) return null;
+      if (error.status == null && !view.disposed) {
+        try {
+          const data = await requestJob(IDEA_JOBS + '?active_only=true');
+          const job = rows(data.items).find(item => item?.status === 'running' && item.job_id &&
+            (item.project_id ?? null) === (body.project_id ?? null));
+          if (job) return job;
+        } catch {
+          // 接管查询失败时保留原创建请求的错误。
+        }
+      }
+      throw error;
+    }
+  }
+
   function bindForm(view, panel) {
-    const submit = panel.form.querySelector('button');
     panel.form.addEventListener('submit', async event => {
       event.preventDefault();
-      if (submit.disabled) return;
+      if (panel.submit.disabled) return;
       const body = panel.payload(view);
       if (!body) {
         panel.status.textContent = '请填写必填项。';
         return;
       }
       const version = ++panel.reportVersion;
-      submit.disabled = true;
-      panel.form.setAttribute('aria-busy', 'true');
+      setFormBusy(panel, true);
       panel.status.textContent = '正在检索并分析，请稍候…';
       try {
-        const report = await request(DISCOVERY + panel.submitPath, body);
-        if (version === panel.reportVersion) {
-          try {
-            showReport(view, panel, report);
-            panel.status.textContent = '分析完成，报告已保存。';
-          } catch (error) {
-            panel.status.textContent = '报告未能打开，请从历史记录重试。' + error.message;
+        if (panel === view.idea) {
+          pauseJobWatch(view);
+          const job = await createIdeaJob(view, body);
+          if (view.disposed) return;
+          if (job) {
+            view.jobReportVersion = version;
+            await acceptJob(view, job);
+            return;
           }
         }
+        const report = await request(DISCOVERY + panel.submitPath, body);
+        if (view.disposed) return;
+        if (version === panel.reportVersion) return completeReport(view, panel, report);
         return loadHistory(view, panel);
       } catch (error) {
         if (version === panel.reportVersion) panel.status.textContent = '分析失败。' + error.message;
       } finally {
-        submit.disabled = false;
-        panel.form.removeAttribute('aria-busy');
+        if (panel !== view.idea || !view.job) setFormBusy(panel, false);
       }
     });
   }
 
   function panel(view, name, options) {
     const get = suffix => view.field(name + '-' + suffix);
+    const form = get('form');
     return {
-      ...options, form: get('form'), status: get('status'), result: get('result'),
+      ...options, form, submit: get('submit') || form.querySelector('button'), status: get('status'), result: get('result'),
       history: get('history'), historyStatus: get('history-status'), historyVersion: 0,
       items: [], reportVersion: 0, reportId: '',
     };
@@ -545,9 +827,13 @@
       <section id="iw-panel-redteam" role="tabpanel" aria-labelledby="iw-tab-redteam">
         <div class="iw-split">
           <form id="iw-idea-form" class="iw-card iw-form">
-            <label class="iw-field" for="iw-idea-input">想法描述
+            <div class="iw-draft">
+              <div class="iw-draft-label"><label for="iw-idea-input">想法描述</label>
+                ${button('✨ 从当前课题与矩阵一键生成 Idea 草案', 'autofill-idea')}
+              </div>
               <textarea id="iw-idea-input" rows="6" maxlength="${ideaLimit}" required placeholder="写下研究假设、拟议方法和可验证的预期结果"></textarea>
-            </label>
+              <p id="iw-idea-draft-status" class="iw-note" role="status"></p>
+            </div>
             <div class="iw-form-pair">
               <label class="iw-field" for="iw-idea-venue">目标会议
                 <input id="iw-idea-venue" type="text" maxlength="200" placeholder="如 CVPR 2027 / NeurIPS 2027">
@@ -563,11 +849,22 @@
               ${choice('idea-online', '向 OpenAlex 与 arXiv 检索先行工作', true)}
               ${choice('idea-llm', '使用已配置模型深度审计', true)}
             </div>
-            <button type="submit" class="iw-primary">开始三层红队验证</button>
+            <button type="submit" id="iw-idea-submit" class="iw-primary">开始三层红队验证</button>
             <p id="iw-idea-status" class="iw-note" role="status"></p>
           </form>
           ${historySidebar('idea', '历史红队审计记录')}
         </div>
+        <section id="iw-idea-progress" class="iw-card iw-stepper" aria-label="红队审计进度" hidden>
+          <ol role="list">${jobSteps.map((label, index) => `<li id="iw-idea-step-${index}">${esc(label)}</li>`).join('')}</ol>
+          <progress id="iw-idea-progress-bar" max="100" value="5" aria-label="红队审计完成度"></progress>
+          <div class="iw-progress-footer">
+            <p id="iw-idea-progress-label" class="iw-note" role="status"></p>
+            <div class="iw-actions">
+              <button type="button" id="iw-idea-retry" hidden>重试读取进度</button>
+              <button type="button" id="iw-idea-cancel">取消验证</button>
+            </div>
+          </div>
+        </section>
         <div id="iw-idea-result" class="iw-result"></div>
       </section>
 
@@ -607,8 +904,8 @@
       </section>`;
     const field = id => container.querySelector('#iw-' + id);
     const view = {
-      field, tabs: [...container.querySelectorAll('[data-iw-tab]')], projects: [],
-      projectId: null, projectsVersion: 0, matrixVersion: 0,
+      container, field, tabs: [...container.querySelectorAll('[data-iw-tab]')], projects: [],
+      projectId: null, projectsVersion: 0, matrixVersion: 0, visible: true, pollFailures: 0,
     };
     view.idea = panel(view, 'idea', {
       idKey: 'validation_id', countKey: 'prior_art_count', countLabel: '先行工作',
@@ -633,7 +930,18 @@
     });
     bindForm(view, view.idea);
     bindForm(view, view.seed);
+    bindButtons(view.idea.form, 'autofill-idea', () => autofillIdea(view));
+    field('idea-cancel').addEventListener('click', () => cancelJob(view));
+    field('idea-retry').addEventListener('click', () => {
+      view.pollFailures = 0;
+      renderJob(view);
+      return pollJob(view);
+    });
     field('project-select').addEventListener('change', () => {
+      if (view.matrixDraft) {
+        view.matrixDraft = null;
+        field('idea-draft-status').textContent = '';
+      }
       view.projectId = field('project-select').value;
       view.ideaProjectId = view.projectId;
       renderProject(view);
@@ -649,8 +957,81 @@
         field('designer-status').textContent = error.message;
       }
     });
+    view.changeActivity = event => {
+      const visible = ['ideas', 'ideation'].includes(event.detail?.name);
+      if (visible === view.visible) return;
+      view.visible = visible;
+      if (!visible) pauseJobWatch(view);
+      else if (view.job) scheduleJobPoll(view);
+      else void resumeJob(view);
+    };
+    view.pagehide = () => pauseJobWatch(view);
+    window.addEventListener?.('activity-changed', view.changeActivity);
+    window.addEventListener?.('pagehide', view.pagehide);
+    if (typeof MutationObserver === 'function' && document.documentElement) {
+      view.observer = new MutationObserver(() => {
+        if (!container.isConnected) unmount(container);
+      });
+      view.observer.observe(document.documentElement, {childList: true, subtree: true});
+    }
     showTab(view, 'redteam');
     renderProject(view);
+  }
+
+  function unmount(container = document.getElementById('ideation-workbench')) {
+    const view = views.get(container);
+    if (!view) return;
+    view.disposed = true;
+    pauseJobWatch(view);
+    view.observer?.disconnect();
+    window.removeEventListener?.('activity-changed', view.changeActivity);
+    window.removeEventListener?.('pagehide', view.pagehide);
+    ++view.projectsVersion;
+    ++view.matrixVersion;
+    for (const panel of [view.idea, view.seed]) {
+      ++panel.historyVersion;
+      ++panel.reportVersion;
+    }
+    views.delete(container);
+  }
+
+  function applyMatrixDraftProject(view) {
+    const {projectId, hasInsights} = view.matrixDraft;
+    const active = view.projects.some(project => project.id === projectId);
+    view.projectId = view.ideaProjectId = active ? projectId : '';
+    const status = view.field('idea-draft-status');
+    if (!active) {
+      status.textContent = view.projectsLoaded
+        ? '来源课题已归档，当前草案将以非绑定课题模式起草' : '已带入矩阵，正在核对来源课题…';
+      return;
+    }
+    status.textContent = hasInsights
+      ? '已带入矩阵洞察并关联课题，可编辑后提交红队验证。' : '已关联矩阵与课题，请补充研究空白后提交验证。';
+  }
+
+  function draftFromMatrix(projectId, matrix) {
+    const container = document.getElementById('ideation-workbench');
+    if (!container || !projectId || !matrix || (matrix.project_id && matrix.project_id !== projectId)) return false;
+    mount(container);
+    const view = views.get(container);
+    const page = document.getElementById('view-ideas');
+    if (page?.classList.contains?.('hidden') || !['ideas', 'ideation'].includes(document.body?.dataset.activeView)) {
+      window.Chat?.setActivity?.('ideas');
+    }
+    const insights = rows(matrix.synthesis);
+    const context = matrix.title || '论文对比矩阵';
+    const gaps = insights.length ? insights.map(point => '- ' + point).join('\n') : '待从原文对照中提炼一条研究空白。';
+    draftIdea(view, gapDraft('\n' + gaps, context));
+    const previous = view.projectId;
+    view.matrixDraft = {projectId, hasInsights: insights.length > 0};
+    applyMatrixDraftProject(view);
+    view.field('project-select').value = view.projectId;
+    if (previous !== view.projectId) {
+      renderProject(view);
+      void loadMatrix(view);
+    }
+    if (!view.projectsVersion) void loadProjects(view);
+    return true;
   }
 
   async function refresh(container = document.getElementById('ideation-workbench')) {
@@ -660,5 +1041,5 @@
     await Promise.all([loadProjects(view), loadHistory(view, view.idea), loadHistory(view, view.seed)]);
   }
 
-  window.IdeationWorkbench = {mount, refresh};
+  window.IdeationWorkbench = {mount, unmount, refresh, draftFromMatrix};
 })();
