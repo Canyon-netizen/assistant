@@ -583,6 +583,7 @@ class LLMClient:
             "reported_model": body.get("model"),
             "truncated": choice.get("finish_reason") == "length",
             "stop_reason": choice.get("finish_reason") or "",
+            **({"usage": body["usage"]} if isinstance(body.get("usage"), dict) else {}),
         }
 
     # ── 真流式 ──────────────────────────────────────────────────
@@ -943,7 +944,10 @@ class AnthropicClient:
         #   硬生生截断了**，但正文看起来是完整的一段，用户会以为模型答完了。
         #   实测默认 max_tokens=2048 时长任务必被截断（5452 字砍到一半）。
         r["truncated"] = r["stop_reason"] == "max_tokens"
-        r["output_tokens"] = (body.get("usage") or {}).get("output_tokens")
+        usage = body.get("usage")
+        r["output_tokens"] = usage.get("output_tokens") if isinstance(usage, dict) else None
+        if isinstance(usage, dict):
+            r["usage"] = usage
         r["max_tokens"] = mt
         return r
 

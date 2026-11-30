@@ -4,12 +4,13 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import asdict
+from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, field_validator
 
 from core.budget_governor import (
     BudgetGovernor, BudgetPolicy, ProviderQuota, Role, StorageCorruptError, normalize_provider_chain,
@@ -18,6 +19,31 @@ from core.model_relay import ModelRelayRouter
 
 _PREFIX = "/api/runtime"
 _Tokens = Annotated[int, Field(strict=True, ge=0)]
+_RUNTIME_LOCK = threading.Lock()
+_RUNTIMES: dict[Path, tuple[BudgetGovernor, ModelRelayRouter]] = {}
+
+
+def _sync_chain(router: ModelRelayRouter, chain: list[dict[str, str]]) -> None:
+    if router.provider_chain != chain:
+        router.replace_chain(chain)
+
+
+def get_runtime_relay_router() -> tuple[BudgetGovernor, ModelRelayRouter]:
+    """同一数据目录的 API 和模型调用共享熔断与审计。"""
+    governor = BudgetGovernor()
+    key = governor.relay_path.absolute()
+    with _RUNTIME_LOCK:
+        runtime = _RUNTIMES.get(key)
+        if runtime is None:
+            runtime = _RUNTIMES[key] = (governor, ModelRelayRouter([], governor=governor))
+        governor, router = runtime
+        try:
+            chain, _ = governor.load_relay_settings()
+        except StorageCorruptError:
+            pass  # 显式读取策略的接口仍会报告存储错误。
+        else:
+            _sync_chain(router, chain)
+        return runtime
 
 
 class _BudgetRelayRoute(APIRoute):
@@ -69,6 +95,16 @@ def _require_raw_reals(value: Any, *keys: str) -> None:
         for key in keys:
             if value.get(key) is not None and type(value[key]) not in (int, float):
                 raise ValueError(f"{key} 须为数值")
+
+
+def parse_budget_policy(value: Any) -> BudgetPolicy:
+    """在 Pydantic 类型转换前用预算契约校验原始 JSON 值。"""
+    if not isinstance(value, dict):
+        raise ValueError("预算策略须为 JSON 对象")
+    try:
+        return BudgetPolicy(**value)
+    except (TypeError, OverflowError, OSError) as exc:
+        raise ValueError("预算策略字段无效") from exc
 
 
 class BudgetEvaluateRequest(_Request):
@@ -128,8 +164,7 @@ class _SimulatedFault(RuntimeError):
 
 def register_budget_relay_routes(app: FastAPI) -> None:
     """注册路由并提供同一应用实例内的实时熔断状态。"""
-    governor = BudgetGovernor()
-    lock = threading.Lock()
+    governor, router = get_runtime_relay_router()
     routes = APIRouter(route_class=_BudgetRelayRoute)
 
     def load_settings() -> tuple[list[dict[str, str]], list[ProviderQuota]]:
@@ -138,11 +173,7 @@ def register_budget_relay_routes(app: FastAPI) -> None:
         except StorageCorruptError as exc:
             raise HTTPException(503, "无法读取本地接力策略或额度池") from exc
 
-    try:
-        initial_chain, _ = governor.load_relay_settings()
-    except StorageCorruptError:
-        initial_chain = []  # 读取失败通过接口报告，应用仍可启动。
-    router = ModelRelayRouter(initial_chain, governor=governor)
+    app.state.budget_governor = governor
     app.state.budget_relay_router = router
 
     def policy_view(chain: list[dict[str, str]], quotas: list[ProviderQuota], now: float) -> dict:
@@ -154,9 +185,9 @@ def register_budget_relay_routes(app: FastAPI) -> None:
 
     @routes.get(f"{_PREFIX}/relay-policy")
     def get_relay_policy() -> dict:
-        with lock:
+        with _RUNTIME_LOCK:
             chain, quotas = load_settings()
-            router.replace_chain(chain)
+            _sync_chain(router, chain)
             return policy_view(chain, quotas, time.time())
 
     @routes.put(f"{_PREFIX}/relay-policy")
@@ -165,13 +196,29 @@ def register_budget_relay_routes(app: FastAPI) -> None:
         quotas = body.provider_quotas
         if len({quota.provider for quota in quotas}) != len(quotas):
             raise HTTPException(422, "provider_quotas 中存在重复提供方")
-        with lock:
+        with _RUNTIME_LOCK:
             try:
                 governor.save_relay_settings(chain, quotas)
-            except OSError as exc:
+            except (OSError, StorageCorruptError, UnicodeError) as exc:
                 raise HTTPException(503, "无法保存本地接力策略或额度池") from exc
-            router.replace_chain(chain)
+            _sync_chain(router, chain)
             return policy_view(chain, quotas, time.time())
+
+    @routes.get(f"{_PREFIX}/budget/policy")
+    def get_budget_policy() -> dict:
+        try:
+            policy = governor.load_budget_policy()
+        except StorageCorruptError as exc:
+            raise HTTPException(503, "无法读取本地预算策略") from exc
+        return {"status": "ok", "active_budget_policy": asdict(policy)}
+
+    @routes.put(f"{_PREFIX}/budget/policy")
+    def put_budget_policy(body: Annotated[BudgetPolicy, BeforeValidator(parse_budget_policy)]) -> dict:
+        try:
+            saved = governor.save_budget_policy(body)
+        except (OSError, StorageCorruptError, UnicodeError) as exc:
+            raise HTTPException(503, "无法保存本地预算策略") from exc
+        return {"status": "ok", "active_budget_policy": asdict(saved)}
 
     @routes.get(f"{_PREFIX}/budget/status")
     def get_budget_status() -> dict:
@@ -189,7 +236,8 @@ def register_budget_relay_routes(app: FastAPI) -> None:
             else:
                 state = "available" if quota["remaining_tokens"] else "exhausted"
             health[provider] = {"quota_state": state, "circuit_open": cooling}
-        return dict(policy, health=health)
+        return dict(policy, health=health, active_budget_policy=get_budget_policy()["active_budget_policy"],
+                    relay_audit=router.audit_log[-25:])
 
     @routes.post(f"{_PREFIX}/budget/evaluate")
     def evaluate_budget(body: BudgetEvaluateRequest) -> dict:
@@ -205,7 +253,7 @@ def register_budget_relay_routes(app: FastAPI) -> None:
     @routes.post(f"{_PREFIX}/relay/simulate")
     def simulate_relay(body: RelaySimulateRequest) -> dict:
         if body.provider_chain is None:
-            with lock:
+            with _RUNTIME_LOCK:
                 chain, _ = load_settings()
         else:
             chain = _request_chain(body.provider_chain)
