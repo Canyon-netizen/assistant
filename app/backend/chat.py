@@ -96,6 +96,11 @@ _SKILL_FIELD_LABELS = {    "title": "标题", "arxiv_id": "arXiv ID", "authors":
     "sections": "章节", "section_count": "章节数", "duplicates": "重复项",
     "top_cited": "高被引", "year_histogram": "年份分布", "nodes": "节点",
     "edges": "边", "total": "合计", "count": "数量", "message": "说明",
+    "status": "状态", "audit_status": "审计状态", "version": "版本号", "spec_hash": "冻结哈希",
+    "readiness_score": "交接就绪分", "red_count": "高撞车数", "yellow_count": "部分重叠数",
+    "summary_markdown": "摘要", "frozen_spec_markdown": "冻结规格书",
+    "manual_markdown": "盲评手册", "matrix_markdown": "防撞车矩阵",
+    "handoff_markdown": "交接文档", "findings": "审计发现",
 }
 
 # 表格单元格超过这个长度就不再用表格，改成一条一块的列表。
@@ -733,6 +738,20 @@ def build_skill_context(name: str, args: str, result: Any) -> str:
     )
 
 
+_ACADEMIC_SKILL_PRIORITY = (
+    "metric_freeze", "human_eval_kit", "scoop_audit", "workspace_handoff",
+    "sympy_solve", "statsmodels_analysis", "paper_evidence_audit",
+    "experiment_compare", "experiment_viz", "citation_check",
+    "arxiv_search", "semantic_scholar", "bibtex_manager",
+    "paper_review", "paper_summarizer", "pdf_parser", "local_literature",
+)
+_NON_ACADEMIC_SKILLS = frozenset({
+    "crypto_quote", "stock_quote", "loan", "tax_cn", "portfolio", "budget",
+    "compound_interest", "ledger", "risk_var", "todoist_api", "things_import",
+    "calendar_event", "email_draft",
+})
+
+
 def build_skill_catalog_prompt(limit: int = 24) -> str:
     """列出可用的科研类技能，让模型知道「还能干什么」。
 
@@ -745,9 +764,15 @@ def build_skill_catalog_prompt(limit: int = 24) -> str:
     if reg is None:
         return ""
     try:
-        names = [n for n in reg.list_skills() if "." not in n]
-        research = [n for n in names if reg.category_for(n) == "research"]
-        picked = (research or names)[:limit]
+        categories = {
+            name: reg.category_for(name) for name in reg.list_skills()
+            if "." not in name and name not in _NON_ACADEMIC_SKILLS
+        }
+        eligible = {name: category for name, category in categories.items()
+                    if category not in {"finance", "office"}}
+        preferred = [name for name in _ACADEMIC_SKILL_PRIORITY if name in eligible]
+        research = [name for name, category in eligible.items() if category == "research"]
+        picked = list(dict.fromkeys([*preferred, *(research or eligible)]))[:limit]
         if not picked:
             return ""
         return ("你可以调用以下科研技能（用户输入 `/技能名 参数` 即可执行，"

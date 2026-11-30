@@ -1,0 +1,55 @@
+name: workspace_handoff_pack
+description: 跨工作区工程化交接包生成与完备性体检：自动汇总当前课题文献架、最新矩阵、红队报告与已批计划，做完备性门禁体检并生成可直接交接给代码仓库/算力服务器的 HANDOFF.md。
+category: research
+tags: [个人范式, 工作区交接, HANDOFF, 算力分离]
+params:
+  project_id: {type: string, default: "", description: 本机课题 ID}
+  project_title: {type: string, default: "", description: 课题标题}
+  objective: {type: string, default: "", description: 课题研究目标}
+  frozen_specs: {type: array, default: [], description: 仅填写已批准计划或已确认规格产物的引用}
+  target_workspace: {type: string, default: "", description: 目标代码工作区}
+  compute_target: {type: string, default: local, description: 本地或远程算力目标}
+  split_boundary: {type: string, default: "", description: 本地与远程执行边界}
+  notes: {type: string, default: "", description: 文献引用和待核实的补充备注}
+steps:
+  - id: handoff_audit
+    skill: workspace_handoff
+    on_error: skip
+    params:
+      project_id: '${project_id}'
+      project_title: '${project_title}'
+      objective: '${objective}'
+      frozen_specs: '${frozen_specs}'
+      target_workspace: '${target_workspace}'
+      compute_target: '${compute_target}'
+      split_boundary: '${split_boundary}'
+      notes: '${notes}'
+  - id: polish_handoff
+    type: prompt
+    on_error: skip
+    depends_on: [handoff_audit]
+    accept:
+      output_lacks: ['«未解析:']
+    prompt: |
+      仅按下列结构化字段编写 HANDOFF.md。逐条保留清单、阻塞项和警告，列出课题目标、
+      工作区与算力边界，以及已批准的计划编号、明确确认的规格引用和已有材料编号。
+      材料编号仅说明材料存在，计划引用仅说明计划已批准，不证明预期产物已经完成或规格已冻结。
+      首次启动提示只能复述已批计划编号所对应的白名单动作及其验收条件。
+      任何动作均不得越过体检阻塞项。没有已批计划或白名单动作时，停在人工确认。
+      禁止编造 shell 命令、路径、指标、运行记录或新动作。禁止把草稿、自由备注或未核实内容
+      升格为冻结决定。体检缺失、失败或未解析时，只列已知阻塞、警告和待补材料，标明尚未就绪。
+
+      【状态】${steps.handoff_audit.result.status}
+      【体检清单】${steps.handoff_audit.result.checklist}
+      【阻塞项】${steps.handoff_audit.result.blockers}
+      【警告】${steps.handoff_audit.result.warnings}
+      【课题标题】${steps.handoff_audit.result.handoff_manifest.project_title}
+      【课题目标】${steps.handoff_audit.result.handoff_manifest.objective}
+      【目标工作区】${steps.handoff_audit.result.handoff_manifest.target_workspace}
+      【算力目标】${steps.handoff_audit.result.handoff_manifest.compute_target}
+      【本地与远程边界】${steps.handoff_audit.result.handoff_manifest.split_boundary}
+      【已确认的计划或规格引用】${steps.handoff_audit.result.handoff_manifest.frozen_specs}
+      【已批准计划编号】${steps.handoff_audit.result.handoff_manifest.approved_plan_ids}
+      【动作白名单】${steps.handoff_audit.result.handoff_manifest.next_steps}
+      【材料编号】文献 ${steps.handoff_audit.result.handoff_manifest.shelf_paper_ids}，
+      矩阵 ${steps.handoff_audit.result.handoff_manifest.matrix_ids}，验证 ${steps.handoff_audit.result.handoff_manifest.validation_ids}

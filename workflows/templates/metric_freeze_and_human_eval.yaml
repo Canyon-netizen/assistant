@@ -1,0 +1,60 @@
+name: metric_freeze_and_human_eval
+description: 指标反质疑精简冻结 + 极简人工盲评包一键生成：用第一性原理拷问单一代理指标陷阱，确定性冻结带哈希的指标规格书，并自动生成 A/B 平衡且含注意力质检题的人工盲评手册与任务包。
+category: research
+tags: [个人范式, 指标冻结, 反质疑, 人工盲评, IRR质检]
+params:
+  title: {type: string, required: true, description: 项目或实验标题}
+  proposed_metrics: {type: string, required: true, description: 本次要冻结的主指标，请先核对后填写}
+  challenge_question: {type: string, default: "直接用单一像素/表面一致性指标来评价是否足够？", description: 要检验的指标假设}
+  methods: {type: array, default: [Ours, Baseline], description: 待盲评方法的 JSON 数组，第一项为参照方法}
+  items: {type: string, default: "", description: 可选的样本或样本 ID 的 JSON 数组，留空按样本数生成}
+  n_items: {type: integer, default: 20, description: 盲评任务样本数}
+  seeds: {type: integer, default: 3, description: 随机种子数量}
+  project_id: {type: string, default: "", description: 本机课题 ID}
+steps:
+  - id: metric_challenge
+    type: prompt
+    on_error: skip
+    prompt: |
+      从第一性原理检查「${title}」的候选指标。对照评价目标，给出指标可能失效的具体反例，
+      例如视角变化、语义漂移或退化输出。分别列出至多四个建议主指标、诊断指标和应明确拒绝的指标，
+      说明每项针对的失败模式、测量方向与适用边界。将建议写为下次修订候选，不宣称已进入冻结规格书。
+
+      【候选指标】${proposed_metrics}
+      【反质疑】${challenge_question}
+  - id: freeze_contract
+    skill: metric_freeze
+    on_error: skip
+    depends_on: [metric_challenge]
+    params:
+      title: '${title}'
+      primary_metrics: '${proposed_metrics}'
+      seeds: '${seeds}'
+      notes: '${challenge_question}'
+  - id: human_eval_pack
+    skill: human_eval_kit
+    on_error: skip
+    params:
+      mode: generate
+      title: '${title}'
+      methods: '${methods}'
+      items: '${items}'
+      n_items: '${n_items}'
+      attention_checks: 2
+  - id: summary_brief
+    type: prompt
+    on_error: skip
+    depends_on: [freeze_contract, human_eval_pack]
+    accept:
+      output_lacks: ['«未解析:']
+    prompt: |
+      为「${title}」整理两段材料：
+      1. 标注员简报，说明盲评操作、评分尺度与质检要求，保留盲态，不公开方法映射或注意力题答案。
+      2. 论文 Experimental Setup 段落，依据冻结规格与任务包描述主指标、种子、A/B 平衡和 IRR 方案。
+      指标反质疑建议只列为后续修订项，保留冻结值和哈希。
+      对缺失或未解析的工具结果逐项标为未生成，禁止编造数值、评分、IRR 或实验结果。
+
+      【冻结指标规格】${steps.freeze_contract.result}
+      【盲评手册】${steps.human_eval_pack.result.manual_markdown}
+      【盲评任务包摘要】${steps.human_eval_pack.result.summary_markdown}
+      【指标反质疑】${steps.metric_challenge.result}

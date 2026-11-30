@@ -327,8 +327,9 @@ def _is_blank(value: Any) -> bool:
 # 全仓库 status 的取值只有 5 种（grep 核对过），4 种都是失败态，
 # 所以「不在成功白名单里就是信号」这条规则足够安全。
 _STATUS_OK = frozenset({
-    "ok", "success", "succeeded", "done", "completed", "passed", "found", "verified",
+    "ok", "success", "succeeded", "done", "completed", "pass", "passed", "found", "verified",
 })
+_SKILL_MARKDOWN_FIELDS = ("markdown", "frozen_spec_markdown", "manual_markdown", "matrix_markdown", "handoff_markdown")
 
 
 def _render_signal(val: Any, limit: int = 3) -> str:
@@ -1148,6 +1149,8 @@ def validate_workflow_definition(spec: Dict[str, Any]) -> Dict[str, Any]:
             timeout = s["approval_timeout_seconds"]
             if t != "human" or type(timeout) is not int or not 1 <= timeout <= 86400:
                 raise ValueError("approval_timeout_seconds 仅限 human 节点的 1 至 86400 整数秒")
+        if "approval_requirements" in s:
+            _validate_approval_requirements(t, s["approval_requirements"], s.get("params", {}))
         if t not in _IMPLEMENTED_STEP_TYPES:
             raise ValueError(
                 "step %s 的 type=%r **本引擎尚未实现**（当前只支持 %s）。"
@@ -1399,6 +1402,37 @@ def _resolve(value: Any, ctx: Dict[str, Any],
     return value
 
 
+def _validate_approval_requirements(kind, requirements, params):
+    from workflows.values import MAX_TEXT_CHARS
+
+    if (kind != "human" or not isinstance(requirements, dict)
+            or set(requirements) - {"summary_max_chars", "allowed_values"}):
+        raise ValueError("approval_requirements 仅限 human 节点的 summary_max_chars 和 allowed_values")
+    limit = requirements.get("summary_max_chars")
+    if (type(limit) is not int or not 1 <= limit <= MAX_TEXT_CHARS
+            or not isinstance(params, dict) or "decision_summary" not in params):
+        raise ValueError("人工确认须提供 decision_summary 和有效的 summary_max_chars")
+    allowed = requirements.get("allowed_values", {})
+    if not isinstance(allowed, dict) or any(
+        key not in params or not isinstance(values, list) or not values for key, values in allowed.items()
+    ):
+        raise ValueError("allowed_values 须引用人工确认参数并为其提供非空许可值列表")
+
+
+def _approval_block_reason(requirements, resolved, preview, truncated):
+    params = resolved["params"]
+    for key, allowed in requirements.get("allowed_values", {}).items():
+        if params[key] not in allowed:
+            return f"{key} 未通过审批前置检查，请核对结果并修订后重跑"
+    limit = requirements["summary_max_chars"]
+    summary = params["decision_summary"]
+    if truncated or not isinstance(summary, str) or not summary.strip() or len(summary) > limit:
+        return f"决定简报须完整且不超过 {limit} 字符，请修订后重跑"
+    if preview["state"] != "recorded":
+        return "审批预览未完整展示，请修订后重跑"
+    return ""
+
+
 # ────────── Bridge 日志处理器 ──────────
 
 import logging as _logging
@@ -1482,6 +1516,7 @@ def _execute_workflow(path: str, params: Dict[str, Any] | None = None,
     ctx["steps"] = {}
     had_skipped = False
     had_partial = False
+    truncated_prompts: Set[str] = set()
     # 让整条 run 停下来的那个步骤 id。失败后**不再执行**任何步骤，
     # 但循环要继续走完 —— 只为了给剩下的步骤标一个说得清的终态。
     halted_by: Optional[str] = None
@@ -1617,6 +1652,7 @@ def _execute_workflow(path: str, params: Dict[str, Any] | None = None,
                 #   warning 走追加，不覆盖上面「${...} 未解析」那条。
                 notice = ""
                 if trunc.get("truncated"):
+                    truncated_prompts.add(sr.id)
                     _append_warning(sr, _truncation_warning(trunc))
                     notice = _truncation_notice(trunc)
                 # 「模型一个字都没吐」也要说出来 —— 空串 / 纯空白 / None
@@ -1660,15 +1696,27 @@ def _execute_workflow(path: str, params: Dict[str, Any] | None = None,
                         _append_warning(sr, _save_failure_warning(save_err))
             elif step_type == "human":
                 interactive = run_control is not None and getattr(run_control, "interactive_human", False)
+                requirements = step_spec.get("approval_requirements")
+                if (interactive or requirements) and _unresolved:
+                    sr.human_decision = {"state": "unavailable", "reason": "人工确认输入含未解析变量"}
+                    raise _HumanDecisionError("人工确认输入含未解析变量，不能放行后续节点")
+                if interactive or requirements:
+                    preview = ValueRecorder(defaults, spec).snapshot(sresolved)
+                if requirements:
+                    reason = _approval_block_reason(requirements, sresolved, preview,
+                                                    truncated_prompts.intersection(step_spec.get("depends_on", [])))
+                    if reason:
+                        if not interactive:
+                            sr.human_decision = {"state": "unavailable", "reason": reason}
+                            raise _HumanDecisionError(reason)
+                        preview["blocked_reason"] = reason
+                        if "value" in preview:
+                            preview["value"] = {"approval_blocked": reason, **preview["value"]}
                 if interactive:
-                    if _unresolved:
-                        sr.human_decision = {"state": "unavailable", "reason": "人工确认输入含未解析变量"}
-                        raise _HumanDecisionError("人工确认输入含未解析变量，不能放行后续节点")
                     def waiting(metadata):
                         sr.human_decision = metadata
                         if on_step is not None:
                             on_step(run)
-                    preview = ValueRecorder(defaults, spec).snapshot(sresolved)
                     try:
                         sr.human_decision = run_control.wait_for_approval(sr.id, preview,
                             step_spec.get("approval_timeout_seconds", 1800), waiting)
@@ -1842,11 +1890,20 @@ def _execute_workflow(path: str, params: Dict[str, Any] | None = None,
                 # 技能可以显式返回 markdown 交付物（如 paper_review）；
                 # 与 prompt/agent 产物保存到同一边界，历史读取无需重跑模型。
                 # 不把任意字典或原始模型输出强转成报告。
-                artifact_text = sr.result.get("markdown") if isinstance(sr.result, dict) else None
-                if (step_type == "skill" and out_dir is not None
-                        and isinstance(artifact_text, str) and artifact_text.strip()):
+                artifact_text = ""
+                artifact_params = defaults
+                if step_type == "skill" and out_dir is not None and isinstance(sr.result, dict):
+                    for field in _SKILL_MARKDOWN_FIELDS:
+                        content = sr.result.get(field)
+                        if isinstance(content, str) and content.strip():
+                            artifact_text = content
+                            if field == "manual_markdown" and sresolved["skill"] == "human_eval_kit":
+                                # 标注员手册的文件头也须保盲；输入可含真实方法名和私有样本引用。
+                                artifact_params = {}
+                            break
+                if artifact_text:
                     path, save_err = _save_step_output(
-                        run.name, step_spec["id"], artifact_text, defaults, out_dir)
+                        run.name, step_spec["id"], artifact_text, artifact_params, out_dir)
                     if path:
                         sr.output_path = path
                         if 'report_delivery' in sr.result:
@@ -1936,7 +1993,7 @@ def _execute_workflow(path: str, params: Dict[str, Any] | None = None,
                     sr.values["output"] = values.snapshot(sr.result) if sr.result is not None else {"state": "not_returned", "reason": "节点没有返回结果"}
 
         ctx["steps"][sr.id] = {"status": sr.status, "result": sr.result,
-                               "error": sr.error}
+                               "error": sr.error, "output_path": sr.output_path}
 
         # ⚠⚠⚠ 2026-10-07 新增 `on_step` 回调：**每跑完一步就报一次进行中状态**。
         #
