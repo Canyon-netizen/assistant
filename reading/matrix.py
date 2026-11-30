@@ -611,18 +611,40 @@ def save_matrix(conn: sqlite3.Connection, matrix: dict) -> str:
     return matrix["matrix_id"]
 
 
+def _decode_snapshot(raw: str | bytes) -> dict:
+    snapshot = json.loads(raw)
+    if not isinstance(snapshot, dict):
+        raise ValueError("矩阵快照须为对象")
+    # Python 接受 JSON 中转义的孤立代理字符，HTTP 响应无法将它们编码为 UTF-8。
+    json.dumps(snapshot, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    return snapshot
+
+
+def _synthesis_points(matrix: dict) -> list[str]:
+    points = matrix.get("synthesis")
+    return [point for point in points if isinstance(point, str) and point.strip()] if isinstance(points, list) else []
+
+
+def _matrix_mode(mode, model, points) -> str:
+    if mode in ("llm", "extractive_preview"):
+        return mode
+    return "llm" if model or points else "extractive_preview"
+
+
 def get_matrix(conn: sqlite3.Connection, matrix_id: str) -> dict:
     """按 ID 读取已保存矩阵；不存在时抛出 LookupError。"""
     ensure_matrix_table(conn)
     row = conn.execute(
-        "SELECT matrix_json FROM paper_matrices WHERE matrix_id=?", (matrix_id,)
+        "SELECT CAST(matrix_json AS BLOB) FROM paper_matrices WHERE matrix_id=?", (matrix_id,)
     ).fetchone()
     if row is None:
         raise LookupError(f"对比矩阵不存在：{matrix_id}")
     try:
-        return json.loads(row[0])
-    except ValueError as exc:
+        snapshot = _decode_snapshot(row[0])
+    except (ValueError, TypeError) as exc:
         raise sqlite3.DatabaseError("矩阵记录中的 JSON 损坏") from exc
+    points = _synthesis_points(snapshot)
+    return dict(snapshot, mode=_matrix_mode(snapshot.get("mode"), snapshot.get("model"), points), synthesis=points)
 
 
 def list_matrices(conn: sqlite3.Connection, project_id: str | None = None,
@@ -633,15 +655,27 @@ def list_matrices(conn: sqlite3.Connection, project_id: str | None = None,
     ensure_matrix_table(conn)
     where, args = (" WHERE project_id=?", (project_id,)) if project_id is not None else ("", ())
     rows = conn.execute(
-        "SELECT matrix_id,project_id,title,paper_ids_json,dimensions_json,model,created_at "
+        "SELECT matrix_id,project_id,title,paper_ids_json,dimensions_json,model,created_at, "
+        "CAST(matrix_json AS BLOB) "
         f"FROM paper_matrices{where} ORDER BY created_at DESC,rowid DESC LIMIT ?", (*args, limit),
     )
-    try:
-        return [dict(matrix_id=mid, project_id=pid, title=title, paper_ids=json.loads(ids),
-                     dimensions=json.loads(dimensions), model=model, created_at=created_at)
-                for mid, pid, title, ids, dimensions, model, created_at in rows]
-    except ValueError as exc:
-        raise sqlite3.DatabaseError("矩阵历史中的 JSON 损坏") from exc
+    summaries = []
+    for mid, pid, title, ids, dimensions, model, created_at, raw in rows:
+        try:
+            paper_ids, keys = json.loads(ids), json.loads(dimensions)
+        except ValueError as exc:
+            raise sqlite3.DatabaseError("矩阵历史中的 JSON 损坏") from exc
+        try:
+            snapshot = _decode_snapshot(raw)
+        except (ValueError, TypeError):
+            mode, points = "", []
+        else:
+            points = _synthesis_points(snapshot)
+            mode = _matrix_mode(snapshot.get("mode"), model, points)
+        summaries.append(dict(matrix_id=mid, project_id=pid, title=title, paper_ids=paper_ids,
+                              dimensions=keys, model=model, created_at=created_at, mode=mode,
+                              has_synthesis=bool(points), synthesis_count=len(points)))
+    return summaries
 
 
 def _locator(cell: dict, section_text: Callable[[str], str] = str) -> str:
@@ -706,17 +740,19 @@ def render_markdown(matrix: dict) -> str:
     """导出 GFM 对比表、横向洞察和逐篇摘录附录。"""
     rows = _table_rows(matrix, _md_cell)
     lines = [f'# {_md(matrix["title"])}', ""]
-    if matrix["mode"] == "extractive_preview":
+    points = _synthesis_points(matrix)
+    synthesis_note = matrix.get("synthesis_note")
+    if _matrix_mode(matrix.get("mode"), matrix.get("model"), points) == "extractive_preview":
         lines.extend(["章节原文预览（未调用模型）", ""])
     lines.extend(["| " + " | ".join(map(_md, rows[0])) + " |",
                   "| " + " | ".join("---" for _ in rows[0]) + " |"])
     lines.extend("| " + " | ".join([_md(row[0]), _md(row[1]), *row[2:]]) + " |"
                  for row in rows[1:])
-    if matrix["synthesis"] or matrix["synthesis_note"]:
+    if points or synthesis_note:
         lines.extend(["", "## 跨篇横向洞察", ""])
-        lines.extend(f"- {_md(point)}" for point in matrix["synthesis"])
-        if matrix["synthesis_note"]:
-            lines.append(_md(matrix["synthesis_note"]))
+        lines.extend(f"- {_md(point)}" for point in points)
+        if synthesis_note:
+            lines.append(_md(synthesis_note))
     lines.extend(["", "## 逐篇原文溯源", "", "核验范围为本次提供的本机索引正文选段和摘要。"])
     for paper in matrix["papers"]:
         lines.extend(["", f'### {_md(paper["title"])} · {_md(paper["paper_id"])}', "",

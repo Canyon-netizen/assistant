@@ -447,6 +447,61 @@ def test_preview_custom_dimensions_and_honest_depth(library):
         _preview(library, dimensions=["method", " method "])
 
 
+def test_history_preserves_summary_and_distinguishes_matrix_depth(library):
+    with sqlite3.connect(":memory:") as state:
+        preview = _preview(library, project_id="alpha")
+        deep = dict(preview, matrix_id="deep", mode="llm", synthesis=["比较实验设置", "待验证的机制"], model="test-model")
+        without_insights = dict(deep, matrix_id="without_insights", synthesis=[])
+        legacy = dict(deep, matrix_id="legacy")
+        legacy.pop("mode")
+        broken = dict(preview, matrix_id="broken")
+        null_insight = dict(deep, matrix_id="null_insight", synthesis=[None])
+        mixed = dict(deep, matrix_id="mixed", synthesis=[None, "  ", "比较实验设置", 123, "待验证的机制"])
+        surrogate = dict(deep, matrix_id="surrogate")
+        invalid_utf8 = dict(deep, matrix_id="invalid_utf8")
+        for result in (deep, without_insights, legacy, broken, null_insight, mixed, surrogate, invalid_utf8, preview):
+            matrix.save_matrix(state, result)
+        state.execute("UPDATE paper_matrices SET matrix_json='{' WHERE matrix_id='broken'")
+        state.execute("UPDATE paper_matrices SET matrix_json=? WHERE matrix_id='surrogate'",
+                      (json.dumps(dict(surrogate, mode="\ud800")),))
+        state.execute("UPDATE paper_matrices SET matrix_json=CAST(X'FF' AS TEXT) WHERE matrix_id='invalid_utf8'")
+        summaries = matrix.list_matrices(state, "alpha")
+        assert [(row["matrix_id"], row["mode"], row["has_synthesis"], row["synthesis_count"]) for row in summaries] == [
+            (preview["matrix_id"], "extractive_preview", False, 0),
+            ("invalid_utf8", "", False, 0),
+            ("surrogate", "", False, 0),
+            ("mixed", "llm", True, 2),
+            ("null_insight", "llm", False, 0),
+            ("broken", "", False, 0),
+            ("legacy", "llm", True, 2),
+            ("without_insights", "llm", False, 0),
+            ("deep", "llm", True, 2),
+        ]
+        assert {key: summaries[-1][key] for key in (
+            "matrix_id", "project_id", "title", "paper_ids", "dimensions", "model", "created_at",
+        )} == {key: deep[key] for key in (
+            "matrix_id", "project_id", "title", "paper_ids", "dimensions", "model", "created_at",
+        )}
+        assert matrix.get_matrix(state, "mixed")["synthesis"] == deep["synthesis"]
+        assert matrix.get_matrix(state, "legacy")["mode"] == "llm"
+        for matrix_id in ("broken", "surrogate", "invalid_utf8"):
+            with pytest.raises(sqlite3.DatabaseError, match="JSON 损坏"):
+                matrix.get_matrix(state, matrix_id)
+
+
+def test_legacy_matrix_defaults_on_load_and_direct_markdown_render(library):
+    legacy = _preview(library)
+    for key in ("mode", "synthesis", "synthesis_note"):
+        legacy.pop(key)
+    expected = matrix.render_markdown(legacy)
+    assert "章节原文预览" in expected and "跨篇横向洞察" not in expected
+    with closing(sqlite3.connect(":memory:")) as state:
+        matrix.save_matrix(state, legacy)
+        restored = matrix.get_matrix(state, legacy["matrix_id"])
+        assert restored["mode"] == "extractive_preview" and restored["synthesis"] == []
+        assert matrix.render_markdown(restored) == expected
+
+
 def test_state_storage_exports_and_cli(library, tmp_path):
     """使用另一个连接读取持久化快照，核对三类导出和 CLI 参数。"""
     state_path = tmp_path / "assistant_state.db"

@@ -187,6 +187,128 @@ const matrixPanel = h => h.host().querySelector('#pp-matrix');
 const matrixButton = (h, text) =>
   Array.from(matrixPanel(h).querySelectorAll('button')).find(node => node.textContent === text);
 
+test('矩阵历史显示深度与预览标签，协作条可带矩阵去红队、计划与课题对话', async () => {
+  const matrix = {...savedMatrix, synthesis: ['洞察甲', '洞察乙', '洞察丙', '洞察丁']};
+  const preview = {...matrix, matrix_id: 'preview', mode: 'extractive_preview', title: '最新预览'};
+  const h = await harness(jobPapers, url => {
+    if (url.startsWith(matrixJobs + '?')) return response({items: []});
+    if (url.startsWith(matrixAPI + '?')) return response({items: [
+      {...preview, has_synthesis: false, synthesis_count: 0},
+      {...matrix, has_synthesis: true, synthesis_count: 4},
+    ]});
+    if (url === matrixAPI + '/' + matrix.matrix_id) return response(matrix);
+    return null;
+  }, false, true);
+  const history = matrixPanel(h).querySelector('select');
+  assert.match(history.options[1].textContent, /· 仅预览$/);
+  assert.match(history.options[2].textContent, /· 深度分析\(4条洞察\)$/);
+  history.value = matrix.matrix_id;
+  await history.emit('change');
+  await settle();
+  assert.match(matrixPanel(h).querySelector('.pm-ai-bridge').textContent, /AI 后续协作/);
+  const draft = matrixButton(h, '🛡️ 送空白去红队审计');
+  await draft.emit('click');
+  assert.match(matrixPanel(h).textContent, /构思工作台暂未就绪/);
+  const opened = [], drafts = [], plans = [], chat = [];
+  h.window.ResearchShell = {open: name => opened.push(name)};
+  h.window.IdeationWorkbench = {draftFromMatrix: (...args) => drafts.push(args)};
+  h.window.ProjectWorkbench = {openSection: (...args) => plans.push(args)};
+  h.window.ProjectChat = {start: (...args) => chat.push(args)};
+  await draft.emit('click');
+  await matrixButton(h, '📋 打开课题行动计划').emit('click');
+  await matrixButton(h, '💬 带此矩阵追问 AI').emit('click');
+  assert.deepEqual(opened, ['ideation']);
+  assert.deepEqual(drafts, [[PID, matrix]]);
+  assert.deepEqual(plans, [[PID, 'plans']]);
+  assert.equal(chat[0][0].id, PID);
+  assert.equal(chat[0][1], null);
+  assert.match(chat[0][2], /已保存的实验矩阵.*1\. 洞察甲.*2\. 洞察乙.*3\. 洞察丙/s);
+  assert.doesNotMatch(chat[0][2], /洞察丁/);
+});
+
+test('矩阵协作兼容旧版计划页签，等待普通会话创建后才写入追问', async () => {
+  const h = await harness(jobPapers, url => {
+    if (url.startsWith(matrixJobs + '?')) return response({items: []});
+    if (url.startsWith(matrixAPI + '?')) return response({items: [savedMatrix]});
+    if (url === matrixAPI + '/' + savedMatrix.matrix_id) return response(savedMatrix);
+    return null;
+  }, false, true);
+  const history = matrixPanel(h).querySelector('select');
+  history.value = savedMatrix.matrix_id;
+  await history.emit('change');
+  await settle();
+  const tab = h.doc.createElement('button');
+  tab.id = 'rp-tab-plans';
+  let clicks = 0;
+  tab.click = () => { clicks++; };
+  const input = h.doc.createElement('textarea');
+  input.id = 'user-input';
+  h.doc.append(tab, input);
+  input.value = '原课题草稿';
+  const messages = [];
+  const pending = deferred();
+  const chat = h.window.Chat = {
+    currentSessionId: '原课题',
+    toast: message => messages.push(message),
+    async createNewSession() {
+      await pending.promise;
+      chat.currentSessionId = '新普通会话';
+      return chat.currentSessionId;
+    },
+  };
+  await matrixButton(h, '📋 打开课题行动计划').emit('click');
+  const opened = matrixButton(h, '💬 带此矩阵追问 AI').emit('click');
+  assert.equal(clicks, 1);
+  assert.equal(input.value, '原课题草稿');
+  assert.equal(chat.currentSessionId, '原课题');
+  pending.resolve();
+  await opened;
+  assert.equal(chat.currentSessionId, '新普通会话');
+  assert.match(input.value, /已保存的实验矩阵.*请核对比较条件/s);
+  assert.match(messages[0], /已带入矩阵追问/);
+});
+
+test('归档矩阵追问使用普通会话，流式输出或创建失败时保留原输入', async () => {
+  const h = await harness(jobPapers, url => {
+    if (url.startsWith(matrixJobs + '?')) return response({items: []});
+    if (url.startsWith(matrixAPI + '?')) return response({items: [savedMatrix]});
+    if (url === matrixAPI + '/' + savedMatrix.matrix_id) return response(savedMatrix);
+    return null;
+  }, false, true);
+  h.projects.get(PID).status = 'archived';
+  const history = matrixPanel(h).querySelector('select');
+  history.value = savedMatrix.matrix_id;
+  await history.emit('change');
+  await settle();
+  const input = h.doc.createElement('textarea');
+  input.id = 'user-input';
+  input.value = '原课题草稿';
+  h.doc.append(input);
+  let projectStarts = 0, ordinaryStarts = 0;
+  h.window.ProjectChat = {start: () => { projectStarts++; }};
+  const chat = h.window.Chat = {
+    isStreaming: true, currentSessionId: '原课题',
+    async createNewSession() { ordinaryStarts++; },
+  };
+  const discuss = matrixButton(h, '💬 带此矩阵追问 AI');
+  await discuss.emit('click');
+  assert.match(matrixPanel(h).textContent, /请先停止当前生成/);
+  assert.equal(ordinaryStarts, 0);
+  assert.equal(input.value, '原课题草稿');
+  chat.isStreaming = false;
+  await discuss.emit('click');
+  assert.match(matrixPanel(h).textContent, /未能确认已打开新普通会话/);
+  assert.equal(ordinaryStarts, 1);
+  assert.equal(input.value, '原课题草稿');
+  chat.createNewSession = async () => {
+    chat.currentSessionId = '新普通会话';
+    return chat.currentSessionId;
+  };
+  await discuss.emit('click');
+  assert.equal(projectStarts, 0);
+  assert.match(input.value, /已保存的实验矩阵.*请核对比较条件/s);
+});
+
 function matrixClock() {
   const pending = new Map();
   function fire(delay) {

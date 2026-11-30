@@ -5,7 +5,10 @@ import argparse
 import json
 import re
 import sqlite3
+import threading
+from functools import partial
 from math import floor, isfinite
+from typing import Callable
 from uuid import uuid4
 
 from reading import discovery as shared
@@ -14,6 +17,20 @@ from reading.evidence import model_object, original_quote
 from reading.matrix import MatrixModelError
 
 HISTORY = shared.Snapshots("idea_validations", "validation_id", ("title", "verdict", "mode", "prior_art_count"))
+
+
+class IdeaCancelledError(RuntimeError):
+    """红队审计已取消。"""
+
+
+def _emit_progress(on_progress: Callable[[dict], None] | None, payload: dict) -> None:
+    if on_progress is not None:
+        try:
+            on_progress(payload)
+        except Exception:
+            # 进度通知失败时，继续审计并执行后续取消检查。
+            pass
+
 
 _AUDIT_FIELDS = {
     "novelty": "新颖性", "technical_soundness": "技术可靠性",
@@ -173,7 +190,8 @@ def _fallback(idea, structure, closest, compute, constraints, note, online_searc
     )
 
 
-def _model_audit(caller, idea, structure, closest, compute, target, constraints, online_search, warnings):
+def _model_audit(caller, idea, structure, closest, compute, target, constraints, online_search, warnings,
+                 *, check_cancelled):
     prompt_evidence = shared.evidence_payload(closest, body_limit=3)
     for paper, excerpt in zip(closest, prompt_evidence):
         if "project_shelf" in paper.get("sources", ()):
@@ -185,9 +203,11 @@ def _model_audit(caller, idea, structure, closest, compute, target, constraints,
     }
     first_assessment = None
     for attempt in range(2):
+        check_cancelled()
         raw = None
         try:
             raw = model_object(caller, "idea_feasibility_validate", _RED_TEAM, payload, 2600, retry_invalid_json=False)
+            check_cancelled()
             assessment = _audit_assessment(raw, idea, structure, closest, compute, target, constraints,
                                            online_search, warnings, previous=first_assessment)
         except MatrixModelError as exc:
@@ -407,8 +427,28 @@ def _project_priors(conn, project_id, warnings):
 
 def validate_idea(conn, state, *, idea, target_venue="", compute_budget="", constraints="", max_prior_art=12,
                   online_search=True, use_llm=True, caller=None, client_factory=None, http_get=None,
-                  arxiv_runner=None, project_id: str | None = None) -> dict:
-    """保存检索证据、审计边界及证伪方案。"""
+                  arxiv_runner=None, project_id: str | None = None,
+                  on_progress: Callable[[dict], None] | None = None, cancel_event: threading.Event | None = None,
+                  _save_report=None) -> dict:
+    """保存检索证据、审计边界及证伪方案。
+
+    后台任务可用内部保存回调，在同一临界区提交快照并发布完成状态。
+    """
+    def check_cancelled():
+        if cancel_event is not None and cancel_event.is_set():
+            raise IdeaCancelledError("红队审计已取消")
+
+    def progress(stage, label, percent, **extra):
+        check_cancelled()
+        _emit_progress(on_progress, dict(stage=stage, stage_label=label, progress=percent, **extra))
+        check_cancelled()
+
+    def cancellable(request):
+        def send(*args, **kwargs):
+            check_cancelled()
+            return request(*args, **kwargs)
+        return send
+
     idea = shared.clean_text(idea, 8000, required=True)
     target_venue = shared.clean_text(target_venue, 200)
     compute_budget = shared.clean_text(compute_budget, 400)
@@ -416,7 +456,9 @@ def validate_idea(conn, state, *, idea, target_venue="", compute_budget="", cons
     if type(max_prior_art) is not int or not 1 <= max_prior_art <= 50:
         raise ValueError("max_prior_art 须为 1 至 50 的整数")
     warnings = []
+    progress("decompose", "① 正在拆解核心问题与生成检索式…", 15)
     shelf = _project_priors(conn, project_id, warnings) if project_id is not None else []
+    check_cancelled()
     validation_id, notes = uuid4().hex, []
     caller, reason = shared.discovery_caller(use_llm, caller, state, client_factory, validation_id, "reading:idea_validate")
     if reason:
@@ -430,6 +472,7 @@ def validate_idea(conn, state, *, idea, target_venue="", compute_budget="", cons
             if isinstance(exc, MatrixModelError):
                 caller = None
 
+    progress("search", "② 正在检索课题文献架与先验论文…", 45)
     if not structure["queries"]:
         warnings.append("查询：未能抽取可靠的英文术语，本轮仅按原文检索本机库。")
     elif re.search(r"[\u3400-\u9fff]", idea) and notes:
@@ -437,10 +480,16 @@ def validate_idea(conn, state, *, idea, target_venue="", compute_budget="", cons
     original_terms = " ".join(list(dict.fromkeys(literature.terms(idea)))[:8])
     fragments = [part.strip()[:180] for part in re.split(r"[，。；！？;!?\n]", idea) if part.strip()][:3]
     local_queries = [original_terms, *fragments]
+    if cancel_event is not None and online_search:
+        http_get = cancellable(http_get or literature._http_get)
+        if arxiv_runner is None:
+            arxiv_runner = partial(literature.arxiv_search.run, timeout=8, retries=0, auto_zh=False, auto_zh_llm=False)
+        arxiv_runner = cancellable(arxiv_runner)
     result = literature.expand_and_rank(conn, queries=structure["queries"], local_queries=local_queries,
                                         max_related=max_prior_art, online_search=online_search,
                                         http_get=http_get, arxiv_runner=arxiv_runner, source_warnings=warnings,
                                         enrich_local=shared.enrich_body)
+    check_cancelled()
     ranked = result["papers"]
     if shelf:
         try:
@@ -460,6 +509,7 @@ def validate_idea(conn, state, *, idea, target_venue="", compute_budget="", cons
             if not paper["matched_terms"] and not any(literature._same_paper(paper, candidate) for candidate in ranked):
                 ranked.append(paper)
     papers = [dict(paper, evidence_id=f"P{index}") for index, paper in enumerate(ranked[:max_prior_art], 1)]
+    progress("red_team", "③ 正在执行三层红队审查与 Kill-Test 设计…", 75, prior_art_count=len(papers))
     plausible = [paper for paper in papers if paper["matched_terms"]]
     closest = _closest(plausible[:6])
     mode = "deterministic"
@@ -467,7 +517,7 @@ def validate_idea(conn, state, *, idea, target_venue="", compute_budget="", cons
     if caller is not None:
         try:
             assessment = _model_audit(caller, idea, structure, closest, compute_budget, target_venue,
-                                      constraints, online_search, warnings)
+                                      constraints, online_search, warnings, check_cancelled=check_cancelled)
             mode = "llm"
             if assessment["degradation_note"]:
                 notes.append(assessment["degradation_note"])
@@ -476,13 +526,15 @@ def validate_idea(conn, state, *, idea, target_venue="", compute_budget="", cons
     if assessment is None:
         assessment = _fallback(idea, structure, closest, compute_budget, constraints,
                                "；".join(notes), online_search, warnings)
+    progress("saving", "④ 正在核验引文与保存红队报告…", 95)
     report = dict(assessment, validation_id=validation_id, title=" ".join(idea.split())[:120], idea=idea,
                   project_id=project_id,
                   target_venue=target_venue, compute_budget=compute_budget, constraints=constraints,
                   structure=structure, queries=structure["queries"], prior_art=papers, prior_art_count=len(papers),
                   online_search=online_search, source_warnings=warnings, mode=mode, degradation_note="；".join(notes))
     report["markdown"] = render_markdown(report)
-    return HISTORY.save(state, report)
+    check_cancelled()
+    return (_save_report or HISTORY.save)(state, report)
 
 
 def promote_idea_to_project(conn, state, *, validation_id, project_title="", objective="",

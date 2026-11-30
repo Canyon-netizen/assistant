@@ -116,6 +116,30 @@ def test_build_list_get_and_export(setup, monkeypatch):
     assert len(fake.requests) == 3 and all(kwargs["thinking"] is False for _, _, kwargs in fake.requests)
 
 
+def test_matrix_history_survives_corrupt_snapshot_and_opens_legacy_preview(setup):
+    client, root = setup
+    body = {"project_id": PROJECT, "paper_ids": IDS, "use_llm": False}
+    legacy, broken = [client.post(API, json=body).json() for _ in range(2)]
+    for key in ("markdown", "mode", "synthesis", "synthesis_note"):
+        legacy.pop(key)
+    with closing(open_state(root / "assistant_state.db")) as conn, conn:
+        conn.executemany("UPDATE paper_matrices SET matrix_json=? WHERE matrix_id=?", [
+            (json.dumps(legacy), legacy["matrix_id"]),
+            (json.dumps(dict(broken, mode="\ud800")), broken["matrix_id"]),
+        ])
+    history = client.get(API, params={"project_id": PROJECT})
+    assert history.status_code == 200, history.text
+    items = {item["matrix_id"]: item for item in history.json()["items"]}
+    assert items[broken["matrix_id"]]["mode"] == ""
+    assert items[legacy["matrix_id"]]["mode"] == "extractive_preview"
+    path = API + "/" + legacy["matrix_id"]
+    detail = client.get(path)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["mode"] == "extractive_preview" and detail.json()["synthesis"] == []
+    assert "章节原文预览" in detail.json()["markdown"]
+    assert client.get(path + "/export", params={"format": "md"}).text == detail.json()["markdown"]
+
+
 def test_project_autoselect_reads_first_ten_active_in_shelf_order(setup):
     """只有 project_id 时复用真实文献架，验证移出过滤和前十顺序。"""
     client, root = setup

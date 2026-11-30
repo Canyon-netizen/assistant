@@ -6,3 +6,16 @@
 .pp-excerpt-picker{background:var(--bg-input);border:1px solid var(--border);border-radius:var(--radius);padding:12px;margin-top:12px}.pp-excerpt-text{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;background:var(--bg-elevated);padding:12px;border-radius:var(--radius-sm);max-height:360px;overflow:auto}.pp-chosen{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:8px 0;overflow-wrap:anywhere}
 
 .pp-text-window{border-top:1px solid var(--border);padding:10px 0}.pp-text-window summary{cursor:pointer;color:var(--fg-strong);overflow-wrap:anywhere}
+
+.pm-ai-bridge {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem 0.9rem;
+  margin-block-start: 0.9rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+}
+.pm-ai-bridge .pro-actions { margin: 0; }

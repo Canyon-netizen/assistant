@@ -1,5 +1,7 @@
 """同源接口使用真实快照和项目库，外部检索固定走离线替身。"""
 from contextlib import closing
+from threading import Event
+from time import monotonic, sleep
 
 import pytest
 from fastapi import FastAPI
@@ -11,6 +13,10 @@ from app.backend.research_projects import ProjectStore
 from db import connect
 from reading import literature_expand
 from tests.reading.fakes import insert_discovery_paper
+
+IDEA_JOBS = "/api/discovery/idea-validate/jobs"
+IDEA_HISTORY = "/api/discovery/idea-validations"
+IDEA_BODY = {"idea": "Adaptive graph retrieval", "online_search": False, "use_llm": False}
 
 
 @pytest.fixture
@@ -93,11 +99,148 @@ def test_idea_http_prioritizes_active_project_shelf_and_validates_project(client
     assert client.post(path, json=dict(payload, project_id="b" * 32)).status_code == 404
 
 
+def _wait_job(client, path, *, status):
+    deadline = monotonic() + 5
+    while True:
+        data = client.get(path).json()
+        if data["status"] == status or monotonic() >= deadline:
+            assert data["status"] == status, data
+            return data
+        sleep(0.01)
+
+
+def test_idea_job_publishes_four_stages_and_persists_full_report(client, monkeypatch):
+    stages = {"decompose": 15, "search": 45, "red_team": 75, "saving": 95}
+    entered = {stage: Event() for stage in stages}
+    release = {stage: Event() for stage in stages}
+    original = api.idea_validator.validate_idea
+
+    def gated(*args, on_progress, **kwargs):
+        def progress(update):
+            stage = update["stage"]
+            on_progress(update)
+            entered[stage].set()
+            assert release[stage].wait(5)
+
+        return original(*args, on_progress=progress, **kwargs)
+
+    project_id = "a" * 32
+    ProjectStore().create({"request_id": project_id, "title": "课题", "objective": "检索审计"})
+    monkeypatch.setattr(api.idea_validator, "validate_idea", gated)
+    try:
+        created = client.post(IDEA_JOBS, json=dict(IDEA_BODY, project_id=project_id))
+        assert created.status_code == 202 and created.headers["cache-control"] == "no-store", created.text
+        queued = created.json()
+        assert (queued["status"], queued["project_id"], queued["stage"], queued["progress"], queued["elapsed_s"]) == (
+            "running", project_id, "queued", 5, 0.0,
+        )
+        path = f'{IDEA_JOBS}/{queued["job_id"]}'
+        assert queued["created_at"] and queued["stage_label"]
+        for stage, percent in stages.items():
+            assert entered[stage].wait(5), stage
+            response = client.get(path)
+            assert response.headers["cache-control"] == "no-store"
+            job = response.json()
+            assert (job["status"], job["stage"], job["progress"]) == ("running", stage, percent)
+            if stage == "red_team":
+                assert job["prior_art_count"] == 2
+            release[stage].set()
+        done = _wait_job(client, path, status="done")
+        assert done["progress"] == 100
+        history = client.get(f'{IDEA_HISTORY}/{done["validation_id"]}')
+        assert history.status_code == 200 and history.json() == done["report"]
+        assert done["report"]["project_id"] == project_id
+        assert done["report"]["kill_test"]["goal"]
+        listing = client.get(IDEA_JOBS, params={"project_id": project_id})
+        assert listing.headers["cache-control"] == "no-store"
+        summary, = listing.json()["items"]
+        assert summary["validation_id"] == done["validation_id"] and "report" not in summary
+        assert client.get(IDEA_JOBS, params={"active_only": True}).json() == {"items": []}
+        assert client.get(IDEA_JOBS, params={"project_id": "b" * 32}).json() == {"items": []}
+        assert client.post(path + "/cancel").json()["status"] == "done"
+    finally:
+        for event in release.values():
+            event.set()
+
+
+def test_idea_jobs_cancel_without_saving_and_keep_capacity_until_worker_exits(client, monkeypatch):
+    release = Event()
+    original = api.idea_validator.render_markdown
+
+    def gated(report):
+        assert release.wait(5)
+        return original(report)
+
+    monkeypatch.setattr(api.idea_validator, "render_markdown", gated)
+    try:
+        first, second = [client.post(IDEA_JOBS, json=IDEA_BODY) for _ in range(2)]
+        assert first.status_code == second.status_code == 202
+        paths = [f'{IDEA_JOBS}/{response.json()["job_id"]}' for response in (first, second)]
+        deadline = monotonic() + 5
+        while {client.get(path).json()["stage"] for path in paths} != {"saving"}:
+            assert monotonic() < deadline
+            sleep(0.01)
+        busy = client.post(IDEA_JOBS, json=IDEA_BODY)
+        assert busy.status_code == 429 and busy.headers["cache-control"] == "no-store"
+        cancelled = client.post(paths[0] + "/cancel")
+        assert cancelled.headers["cache-control"] == "no-store"
+        assert cancelled.json()["status"] == "cancelled"
+        assert client.get(paths[0]).json() == cancelled.json()
+        assert len(client.get(IDEA_JOBS, params={"active_only": True}).json()["items"]) == 1
+        assert client.post(IDEA_JOBS, json=IDEA_BODY).status_code == 429
+    finally:
+        release.set()
+    done = _wait_job(client, paths[1], status="done")
+    assert [item["validation_id"] for item in client.get(IDEA_HISTORY).json()["items"]] == [done["validation_id"]]
+    assert client.get(paths[0]).json()["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("fields,status", [
+    ({"project_id": "invalid"}, 422), ({"project_id": "b" * 32}, 404),
+    ({"idea": "  "}, 422), ({"idea": "x" * 8001}, 422), ({"max_prior_art": 51}, 422),
+])
+def test_invalid_idea_job_is_rejected_before_creating_task(client, fields, status):
+    response = client.post(IDEA_JOBS, json=dict(IDEA_BODY, **fields))
+    assert response.status_code == status and response.headers["cache-control"] == "no-store"
+    assert client.get(IDEA_JOBS).json() == {"items": []}
+
+
+def test_idea_job_failure_exposes_error_without_saving_report(client, monkeypatch):
+    def unavailable(*args, **kwargs):
+        raise OSError("模拟论文库故障")
+
+    monkeypatch.setattr(literature_expand, "expand_and_rank", unavailable)
+    created = client.post(IDEA_JOBS, json=IDEA_BODY)
+    assert created.status_code == 202
+    failed = _wait_job(client, f'{IDEA_JOBS}/{created.json()["job_id"]}', status="failed")
+    assert failed["error"] == "模拟论文库故障"
+    assert "report" not in failed
+    assert client.get(IDEA_HISTORY).json() == {"items": []}
+
+
+def test_idea_job_history_evicts_oldest_receipt_but_preserves_saved_report(client):
+    oldest = None
+    for _ in range(51):
+        created = client.post(IDEA_JOBS, json=IDEA_BODY)
+        assert created.status_code == 202
+        done = _wait_job(client, f'{IDEA_JOBS}/{created.json()["job_id"]}', status="done")
+        if oldest is None:
+            oldest = done
+    summaries = client.get(IDEA_JOBS).json()["items"]
+    assert len(summaries) == 50 and summaries[0]["job_id"] == done["job_id"]
+    assert client.get(f'{IDEA_JOBS}/{oldest["job_id"]}').status_code == 404
+    assert client.get(f'{IDEA_HISTORY}/{oldest["validation_id"]}').json() == oldest["report"]
+
+
 @pytest.mark.parametrize("method,path,body", [
     ("GET", "/seed-expansions", None),
     ("GET", "/idea-validations/" + "1" * 32, None),
     ("POST", "/seed-expand", {"paper_id": "2501.00001", "use_llm": False}),
     ("POST", "/idea-validate", {"idea": "Adaptive graph retrieval"}),
+    ("POST", "/idea-validate/jobs", IDEA_BODY),
+    ("GET", "/idea-validate/jobs", None),
+    ("GET", "/idea-validate/jobs/unknown", None),
+    ("POST", "/idea-validate/jobs/unknown/cancel", None),
     ("POST", "/seed-expansions/" + "1" * 32 + "/build-project", {}),
     ("POST", "/idea-validations/" + "1" * 32 + "/build-project", {}),
 ])
@@ -105,6 +248,8 @@ def test_cross_origin_is_rejected(client, method, path, body):
     response = client.request(method, "/api/discovery" + path, json=body,
                               headers={"Origin": "https://untrusted.example", "Sec-Fetch-Site": "cross-site"})
     assert response.status_code == 403
+    if "/jobs" in path:
+        assert response.headers["cache-control"] == "no-store"
 
 
 def test_validation_and_server_registration(client):
@@ -116,4 +261,7 @@ def test_validation_and_server_registration(client):
 
     routes = create_app().openapi()["paths"]
     assert "/api/discovery/seed-expand" in routes
+    assert set(routes[IDEA_JOBS]) == {"get", "post"}
+    assert "get" in routes[IDEA_JOBS + "/{job_id}"]
+    assert "post" in routes[IDEA_JOBS + "/{job_id}/cancel"]
     assert "/api/discovery/idea-validations/{validation_id}/build-project" in routes
