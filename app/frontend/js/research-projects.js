@@ -107,7 +107,9 @@
           ${preset.icon} ${esc(preset.short_label)}
           ${preset.has_human_gate?'<span class="rp-playbook-badge" role="img" aria-label="含人工拍板" title="含人工拍板">🛑</span>':''}
           ${preset.recommended?'<span class="rp-playbook-badge">推荐</span>':''}
-        </button>`).join('')}</div>
+        </button>`).join('')}
+        ${window.AgentHub?.openStudio?'<button type="button" class="shell-button shell-button--quiet" data-rp-action="agent-hub">🤖 多 Agent 协同</button>':''}
+      </div>
       ${entry.degraded?'<small class="rp-playbook-note">已使用课题的本地预填信息</small>':''}`;
   }
   async function launchPlaybook(workflow) {
@@ -438,6 +440,9 @@
     const tab=event.target.closest('[data-rp-section-link]');
     if (tab && SECTIONS[tab.dataset.rpSectionLink]) {remember();activeSection=tab.dataset.rpSectionLink;syncSections();return;}
     const target=event.target.closest('[data-rp-action]');const id=event.target.id;
+    if(target?.dataset.rpAction==='agent-hub' && detail && !readInProgress) {
+      return window.AgentHub?.openStudio?.({projectId:detail.id,projectTitle:detail.title});
+    }
     if(target?.dataset.rpAction==='playbook') {
       try {return await launchPlaybook(target.dataset.workflow);}
       catch(error){window.ResearchShell?.toast?.('工作流未打开：'+error.message,'error');return;}
