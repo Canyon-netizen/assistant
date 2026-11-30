@@ -6,6 +6,9 @@
   const PENDING_KEY = 'ra_appearance_v1_pending';
   const ENDPOINT = '/api/ui/appearance';
   const MODES = { light: '☀️ 白天', dark: '🌙 黑夜', system: '🖥️ 跟随系统' };
+  const BUTTON_STYLES = {
+    soft_tactile: '柔和微立体', airy_tint: '浅底轻盈', outline_clean: '极简线框', solid_bold: '经典实色',
+  };
   const PRESET_GROUPS = { classic: '经典与色系', software: '主流软件默认风格' };
   const PRESETS = {
     monochrome: { label: '经典黑白', group: 'classic', light: ['#ffffff', '#f7f7f7', '#111111'], dark: ['#000000', '#121212', '#ffffff'] },
@@ -29,6 +32,7 @@
   const DEFAULTS = {
     theme_mode: 'light',
     color_style: 'monochrome',
+    button_style: 'soft_tactile',
     custom_colors: { accent: '#111111', bg: '#ffffff', surface: '#f7f7f7', text: '#111111' },
   };
   const NIGHT_COLORS = { accent: '#ffffff', bg: '#000000', surface: '#121212', text: '#f5f5f5' };
@@ -174,6 +178,7 @@
     const patch = {};
     if (Object.hasOwn(MODES, next?.theme_mode)) patch.theme_mode = next.theme_mode;
     if (Object.hasOwn(PRESETS, next?.color_style)) patch.color_style = next.color_style;
+    if (Object.hasOwn(BUTTON_STYLES, next?.button_style)) patch.button_style = next.button_style;
     for (const key of Object.keys(COLOR_FIELDS)) {
       const color = normalizeHex(next?.custom_colors?.[key]);
       if (color) (patch.custom_colors ??= {})[key] = color;
@@ -253,6 +258,7 @@
     const mode = effectiveMode(state.theme_mode);
     root.dataset.theme = state.theme_mode;
     root.dataset.colorStyle = state.color_style;
+    root.setAttribute('data-button-style', state.button_style);
     root.removeAttribute('data-accent');
     const tokens = state.color_style === 'custom' ? deriveCustomTokens(state.custom_colors, mode) : {};
     for (const token of customTokens) {
@@ -355,6 +361,9 @@
     studio.querySelectorAll('[data-mode]').forEach(button => {
       button.setAttribute('aria-pressed', String(button.dataset.mode === state.theme_mode));
     });
+    studio.querySelectorAll('[data-button-style]').forEach(button => {
+      button.setAttribute('aria-pressed', String(button.dataset.buttonStyle === state.button_style));
+    });
     studio.querySelectorAll('[data-preset]').forEach(button => {
       const id = button.dataset.preset;
       const swatches = id === 'custom' ? [state.custom_colors.bg, state.custom_colors.surface, state.custom_colors.accent]
@@ -409,6 +418,12 @@
       <div class="appearance-modes" role="group" aria-label="主题模式">
         ${Object.entries(MODES).map(([id, label]) => `<button type="button" data-mode="${id}">${label}</button>`).join('')}
       </div>
+      <section class="appearance-button-styles" aria-labelledby="appearance-button-title">
+        <h3 id="appearance-button-title">按钮风格</h3>
+        <div class="appearance-button-options">
+          ${Object.entries(BUTTON_STYLES).map(([id, label]) => `<button type="button" data-button-style="${id}">${label}</button>`).join('')}
+        </div>
+      </section>
       ${Object.entries(PRESET_GROUPS).map(([group, title]) => `
         <section class="appearance-preset-group" aria-labelledby="appearance-${group}-title">
           <h3 id="appearance-${group}-title">${title}</h3>
@@ -437,6 +452,7 @@
       if (button.hasAttribute('data-close')) closeStudio();
       if (button.hasAttribute('data-reset')) reset();
       if (button.dataset.mode) applyAppearance({ theme_mode: button.dataset.mode });
+      if (button.dataset.buttonStyle) applyAppearance({ button_style: button.dataset.buttonStyle });
       if (button.dataset.preset) {
         const color_style = button.dataset.preset;
         applyAppearance({ color_style, ...(color_style === 'custom' && { custom_colors: editingColors() }) });
@@ -488,7 +504,7 @@
   }
 
   window.Appearance = {
-    PRESETS, normalizeHex, relativeLuminance, pickContrastColor, deriveCustomTokens,
+    PRESETS, BUTTON_STYLES, normalizeHex, relativeLuminance, pickContrastColor, deriveCustomTokens,
     applyAppearance, toggleDayNight, openStudio, getState, applyAccent, reset,
   };
   window.cycleTheme = toggleDayNight;
