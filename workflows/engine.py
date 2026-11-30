@@ -667,24 +667,6 @@ def _save_step_output(run_name: str, step_id: str, content: str,
 # 改 router 会牵动 115 个 skill 的调用契约。
 
 
-def _accepts_kw(fn: Any, *kwargs: str) -> Optional[bool]:
-    """探测 fn 能否按关键字收下这些参数。None = 签名探不出来。
-
-    用它区分「签名不匹配」和「函数内部真抛 TypeError」：
-    盲 `except TypeError` 会把 provider 客户端内部的 bug 当成签名问题吞掉，
-    步骤照样记 ok —— 那就等于把一个假绿灯换成了另一个假绿灯。
-    """
-    try:
-        sig = inspect.signature(fn)
-    except (TypeError, ValueError):
-        return None
-    try:
-        sig.bind(**{k: "" for k in kwargs})
-    except TypeError:
-        return False
-    return True
-
-
 def _chat_only(llm: Any, system: str, user: str) -> Any:
     """老路径：llm.chat(system=..., user=...)，不吃关键字就退到位置参数。"""
     try:
@@ -711,7 +693,10 @@ def _unpack_chat_full(raw: Any) -> Tuple[Any, Dict[str, Any]]:
     }
 
 
-def _llm_prompt(llm: Any, system: str, user: str) -> Tuple[Any, Dict[str, Any]]:
+def _llm_prompt(
+    llm: Any, system: str, user: str, *,
+    reasoning_effort: Optional[str] = None, thinking: Optional[bool] = None,
+) -> Tuple[Any, Dict[str, Any]]:
     """跑一次 prompt 步骤的 LLM 调用，返回 (产出, 截断元信息)。
 
     优先走 chat_full()（能拿到 truncated）。拿不到就走原来的 chat() 路径，
@@ -721,20 +706,32 @@ def _llm_prompt(llm: Any, system: str, user: str) -> Tuple[Any, Dict[str, Any]]:
     fn = getattr(llm, "chat_full", None)
     if not callable(fn):
         return _chat_only(llm, system, user), {}
-    supports = _accepts_kw(fn, "system", "user")
-    if supports is False:
-        # 有 chat_full 但不接 system/user → 还是老路径。
-        return _chat_only(llm, system, user), {}
-    if supports is None:
+    options = {key: value for key, value in (
+        ("reasoning_effort", reasoning_effort), ("thinking", thinking),
+    ) if value is not None}
+    try:
+        signature = inspect.signature(fn)
+    except (TypeError, ValueError):
         # 签名探不出来（C 扩展 / 装饰器抹掉了 __signature__）：只能盲试一次。
         try:
-            raw = fn(system=system, user=user)
+            raw = fn(system=system, user=user, **options)
         except TypeError:
             return _chat_only(llm, system, user), {}
     else:
-        # 签名确认支持 → 这里抛的 TypeError 是 chat_full **内部**的真错误，
-        # 绝不能当成"签名不匹配"吞掉，让它照常冒到步骤的 except 里。
-        raw = fn(system=system, user=user)
+        if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in signature.parameters.values()):
+            options = {
+                key: value for key, value in options.items()
+                if key in signature.parameters and signature.parameters[key].kind in (
+                    inspect.Parameter.KEYWORD_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                )
+            }
+        kwargs = dict(system=system, user=user, **options)
+        try:
+            signature.bind(**kwargs)
+        except TypeError:
+            return _chat_only(llm, system, user), {}
+        # 签名确认支持后，chat_full 内部的 TypeError 应由工作流按失败处理。
+        raw = fn(**kwargs)
     return _unpack_chat_full(raw)
 
 
@@ -1643,7 +1640,10 @@ def _execute_workflow(path: str, params: Dict[str, Any] | None = None,
                         "没有可用的 LLM，这一步没能生成任何内容%s"
                         % ("（%s）" % reason if reason else ""))
                 prompt = sresolved.get("prompt", "")
-                sr.result, trunc = _llm_prompt(generation_client(sr, llm), "你是工作流执行器。", prompt)
+                sr.result, trunc = _llm_prompt(
+                    generation_client(sr, llm), "你是工作流执行器。", prompt,
+                    reasoning_effort=sresolved.get("reasoning_effort"), thinking=sresolved.get("thinking"),
+                )
                 # ⚠ max_tokens 是硬上限，撞上它产出就是**残篇**，可正文看起来
                 #   是一整段。2026-10-01 实测 6 个模板里 3 个的 prompt 步骤
                 #   被砍在半个词上，run 仍报 ok、.md 已落盘、模型还在回复里

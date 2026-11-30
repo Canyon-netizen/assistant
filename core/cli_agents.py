@@ -13,19 +13,21 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import shutil
 import signal
 import subprocess
 import tempfile
 import threading
 import time
-from contextlib import nullcontext, suppress
+from contextlib import closing, suppress
 from pathlib import Path
+from queue import Empty, Queue
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 _PROVIDER_SEMAPHORES: Dict[str, threading.Semaphore] = {
     # mcode exec 启动/收尾会写本地共享 SQLite 会话库，高并发同时拉起易触发 database is locked
-    "minimax_code": threading.Semaphore(2),
+    "minimax_code": threading.Semaphore(4),
 }
 _MINIMAX_LAUNCH_LOCK = threading.Lock()
 _MINIMAX_LAST_LAUNCH = 0.0
@@ -41,7 +43,7 @@ def _is_transient_cli_lock(stdout_s: str, stderr_s: str) -> bool:
     return any(marker in combined for marker in _TRANSIENT_LOCK_MARKERS)
 
 
-def _stagger_minimax_launch(min_gap_s: float = 0.8) -> None:
+def _stagger_minimax_launch(min_gap_s: float = 0.25) -> None:
     global _MINIMAX_LAST_LAUNCH
     with _MINIMAX_LAUNCH_LOCK:
         now = time.monotonic()
@@ -154,6 +156,38 @@ def find_agent_binary(provider: str) -> Optional[str]:
     return None
 
 
+def _minimax_model_names() -> List[str]:
+    """仅提取模型列表的标识符，配置中的其余字段不交给 YAML 解析器。"""
+    sections = {"model_order": [], "whitelist": []}
+    section = None
+    section_indent = 0
+    model_id = re.compile(r"""["']?(?:minimax/)?(MiniMax-[A-Za-z0-9][A-Za-z0-9._-]*)["']?""", re.I)
+    try:
+        with (Path.home() / ".minimax" / "config.yaml").open(encoding="utf-8", errors="replace") as config:
+            for line in config:
+                raw = line.lstrip()
+                if not raw.strip() or raw.startswith("#"):
+                    continue
+                indent = len(line) - len(raw)
+                header = re.match(r"(model_order|whitelist)\s*:", raw)
+                if header:
+                    section, section_indent = header[1], indent
+                    inline = raw[header.end():].partition("#")[0].strip()
+                    if inline.startswith("[") and inline.endswith("]"):
+                        for item in inline[1:-1].split(","):
+                            if match := model_id.fullmatch(item.strip()):
+                                sections[section].append("minimax/" + match[1])
+                    continue
+                if section is not None and raw.startswith("- ") and indent >= section_indent:
+                    if match := model_id.fullmatch(raw[2:].partition("#")[0].strip()):
+                        sections[section].append("minimax/" + match[1])
+                else:
+                    section = None
+    except OSError:
+        return []
+    return list(dict.fromkeys(sections["model_order"] + sections["whitelist"]))
+
+
 def probe_agent(provider: str, *, timeout: float = 5.0) -> Dict[str, Any]:
     """只读探测本地 CLI Agent 是否已安装并读取版本号（不发起模型生成）。"""
     key = str(provider or "").strip().lower()
@@ -193,6 +227,7 @@ def probe_agent(provider: str, *, timeout: float = 5.0) -> Dict[str, Any]:
         version = lines[0][:80] if lines else ""
     except Exception:
         version = ""
+    model_names = (_minimax_model_names() if key == "minimax_code" else []) or [spec["default_model"]]
     return {
         "provider": key,
         "label": spec["label"],
@@ -201,8 +236,8 @@ def probe_agent(provider: str, *, timeout: float = 5.0) -> Dict[str, Any]:
         "status": "ok",
         "version": version,
         "default_model": spec["default_model"],
-        "models": 1,
-        "model_names": [spec["default_model"]],
+        "models": len(model_names),
+        "model_names": model_names,
         "message": f"{spec['label']} 已就绪" + (f"（{version}）" if version else ""),
         "suggestion": None,
     }
@@ -241,6 +276,43 @@ def _split_thinking_safe(raw: str) -> Tuple[str, str]:
         return (raw or "").strip(), ""
 
 
+def _json_object(line: Any) -> Optional[Dict[str, Any]]:
+    try:
+        value = json.loads(line)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _exact_cli_usage(provider: str, usage: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(usage, dict):
+        return None
+    input_tokens = usage.get("input_tokens", usage.get("prompt_tokens", usage.get("inputTokens")))
+    output_tokens = usage.get("output_tokens", usage.get("completion_tokens", usage.get("outputTokens")))
+    thinking_tokens = usage.get("reasoning_tokens", usage.get(
+        "reasoning_output_tokens", usage.get("thinking_tokens", usage.get("thoughtTokens") or 0),
+    ))
+    if not all(type(count) is int and count >= 0 for count in (input_tokens, output_tokens, thinking_tokens)):
+        return None
+    total_tokens = usage.get("total_tokens", usage.get("totalTokens"))
+    if type(total_tokens) is not int or total_tokens < 0:
+        total_tokens = input_tokens + output_tokens + thinking_tokens
+    result = {
+        "input_tokens": input_tokens, "output_tokens": output_tokens,
+        "thinking_tokens": thinking_tokens, "total_tokens": total_tokens,
+        "source": "exact_cli_json", "available": True, "estimated": False,
+    }
+    if provider == "minimax_code":
+        result.update(prompt_tokens=input_tokens, completion_tokens=output_tokens)
+        cache_tokens = usage.get("cacheReadTokens", usage.get("cachedReadTokens", usage.get("cache_read_tokens")))
+        if type(cache_tokens) is int and cache_tokens >= 0:
+            result["cache_read_tokens"] = cache_tokens
+            result["prompt_tokens_details"] = {"cached_tokens": cache_tokens}
+        if thinking_tokens:
+            result["completion_tokens_details"] = {"reasoning_tokens": thinking_tokens}
+    return result
+
+
 def extract_cli_usage(
     provider: str, stdout_text: str, prompt_text: str, output_text: str, thinking_text: str = "",
 ) -> Dict[str, Any]:
@@ -248,28 +320,13 @@ def extract_cli_usage(
     for line in reversed(stdout_text.splitlines()):
         if not line.lstrip().startswith("{"):
             continue
-        try:
-            event = json.loads(line)
-        except (ValueError, TypeError, RecursionError):
-            continue
-        if not isinstance(event, dict):
-            continue
-        usage = event.get("usage")
-        if not isinstance(usage, dict):
+        event = _json_object(line)
+        if event is None:
             continue
         if event.get("type") not in _USAGE_EVENT_TYPES and not _USAGE_RESULT_FIELDS.intersection(event):
             continue
-        input_tokens = usage.get("input_tokens", usage.get("prompt_tokens"))
-        output_tokens = usage.get("output_tokens", usage.get("completion_tokens"))
-        thinking_tokens = usage.get(
-            "reasoning_tokens", usage.get("reasoning_output_tokens", usage.get("thinking_tokens", 0))
-        )
-        if all(type(count) is int and count >= 0 for count in (input_tokens, output_tokens, thinking_tokens)):
-            return {
-                "input_tokens": input_tokens, "output_tokens": output_tokens,
-                "thinking_tokens": thinking_tokens, "total_tokens": input_tokens + output_tokens + thinking_tokens,
-                "source": "exact_cli_json", "available": True, "estimated": False,
-            }
+        if usage := _exact_cli_usage(provider, event.get("usage")):
+            return usage
 
     from core.usage_analytics import estimate_tokens
 
@@ -398,6 +455,228 @@ def _run_subprocess(
     return proc.returncode if proc.returncode is not None else -1, stdout_s, stderr_s, cancelled
 
 
+_ORIG_RUN_SUBPROCESS = _run_subprocess
+_MINIMAX_EFFORT_LEVELS = ("default", "low", "medium", "high", "xhigh", "max")
+
+
+def _minimax_acp_enabled() -> bool:
+    return (
+        os.environ.get("RA_MINIMAX_TRANSPORT", "auto").strip().lower() in ("auto", "acp")
+        and os.environ.get("RA_MINIMAX_ACP_DISABLE") != "1"
+        and _run_subprocess is _ORIG_RUN_SUBPROCESS
+    )
+
+
+def _is_cancelled(cancel_event=None, stream_control=None) -> bool:
+    return bool(
+        (cancel_event is not None and cancel_event.is_set())
+        or (stream_control is not None and getattr(stream_control, "is_cancelled", lambda: False)())
+    )
+
+
+def _stream_subprocess(cmd, *, prompt, cwd, timeout, stream_control=None, cancel_event=None, provider=""):
+    """逐行交付 stdout；stdin 和 stderr 由独立线程处理，主线程检查取消。"""
+    if _is_cancelled(cancel_event, stream_control):
+        return -1, "", True
+    deadline = time.monotonic() + timeout
+    lines = Queue()
+    stderr_tail = bytearray()
+    threads = {}
+    finished = False
+    proc = subprocess.Popen(
+        cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        cwd=cwd, env=build_agent_env(provider), start_new_session=(os.name != "nt"),
+    )
+
+    def read_lines():
+        try:
+            for line in proc.stdout:
+                lines.put(line)
+        except OSError:
+            pass
+        finally:
+            lines.put(None)
+
+    def read_stderr():
+        with suppress(OSError):
+            while block := proc.stderr.read(4096):
+                stderr_tail.extend(block)
+                del stderr_tail[:-4096]
+
+    def send_prompt():
+        with proc.stdin, suppress(OSError):
+            proc.stdin.write(prompt.encode("utf-8"))
+
+    try:
+        if _is_cancelled(cancel_event, stream_control):
+            return -1, "", True
+        for stream, target in ((proc.stdout, read_lines), (proc.stderr, read_stderr), (proc.stdin, send_prompt)):
+            thread = threading.Thread(target=target, daemon=True)
+            thread.start()
+            threads[stream] = thread
+        eof = False
+        while True:
+            if _is_cancelled(cancel_event, stream_control):
+                return -1, "", True
+            if eof and proc.poll() is not None:
+                finished = True
+                threads[proc.stderr].join(timeout=0.25)
+                return proc.returncode, stderr_tail.decode("utf-8", errors="replace"), False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"本地 CLI Agent 执行超时（>{timeout}s）")
+            try:
+                line = lines.get(timeout=min(0.05, remaining))
+            except Empty:
+                continue
+            if line is None:
+                eof = True
+            else:
+                yield line.decode("utf-8", errors="replace")
+    finally:
+        if not finished:
+            with suppress(OSError):
+                _kill_process_group(proc)
+            with suppress(OSError, subprocess.TimeoutExpired):
+                proc.wait(timeout=1)
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            thread = threads.get(stream)
+            if thread is not None:
+                thread.join(timeout=0.25)
+            if thread is None or not thread.is_alive():
+                with suppress(OSError):
+                    stream.close()
+
+
+def _minimax_model_name(model):
+    if isinstance(model, dict) and isinstance(model.get("modelId"), str) and model["modelId"]:
+        return f"{model['providerId']}/{model['modelId']}" if model.get("providerId") else model["modelId"]
+    return None
+
+
+class _MinimaxExecEvents:
+    """从 NDJSON 转换流事件，并用完成回执补上缺失的片段。"""
+
+    def __init__(self):
+        self.receipt = {}
+        self.item_parts = {}
+        self.has_text = False
+        self.recognized = False
+        self.final_text = ""
+        self.locked = False
+
+    def feed(self, line):
+        self.locked |= _is_transient_cli_lock(line, "")
+        event = _json_object(line)
+        if not event:
+            return None
+        event_type = event.get("type")
+        if not isinstance(event_type, str) or not event_type.startswith(("item.", "turn.", "exec.", "session.")):
+            return None
+        self.recognized = True
+        if event_type == "turn.completed":
+            self.receipt["usage"] = event.get("usage")
+            self.receipt["reported_model"] = _minimax_model_name(event.get("model"))
+        elif event_type == "exec.completed":
+            result = event.get("result")
+            if isinstance(result, dict) and isinstance(result.get("output"), str):
+                self.final_text = result["output"]
+        elif event_type in ("item.started", "item.updated", "item.completed"):
+            item = event.get("item")
+            if not isinstance(item, dict) or item.get("type") not in ("reasoning", "agent_message"):
+                return None
+            key = "thinking" if item["type"] == "reasoning" else "text"
+            item_id = item.get("id")
+            parts = self.item_parts.setdefault((key, item_id if isinstance(item_id, str) else ""), [])
+            if event_type == "item.completed":
+                full_text = item.get("content")
+                emitted = "".join(parts)
+                delta = full_text[len(emitted):] if isinstance(full_text, str) and full_text.startswith(emitted) else ""
+            else:
+                delta = item.get("contentDelta")
+            if isinstance(delta, str) and delta:
+                parts.append(delta)
+                self.has_text |= key == "text"
+                return {"text": "", "thinking": "", "done": False, key: delta}
+        return None
+
+
+def _iter_minimax_exec(binary, prompt, *, model, effort, timeout, stream_control, cancel_event):
+    cmd = [
+        binary, "exec", "--input", "-", "--mode", "lightweight", "--permission", "off",
+        "--max-steps", "1", "--output-format", "stream-json", "--timeout", f"{timeout}s",
+    ]
+    if model:
+        cmd += ["--model", model if "/" in model else f"minimax/{model}"]
+    if effort is not None:
+        cmd += ["--effort", effort]
+
+    sem = _PROVIDER_SEMAPHORES["minimax_code"]
+    for attempt in range(4):
+        parsed = _MinimaxExecEvents()
+        emitted = False
+        with tempfile.TemporaryDirectory(prefix="ra_minimax_code_") as cwd:
+            slot_deadline = time.monotonic() + timeout
+            while not _is_cancelled(cancel_event, stream_control):
+                if sem.acquire(timeout=0.05):
+                    break
+                if time.monotonic() >= slot_deadline:
+                    raise TimeoutError("等待 MiniMax Code 执行进程超时")
+            else:
+                return {"stopReason": "cancelled"}
+            try:
+                _stagger_minimax_launch()
+                args = dict(prompt=prompt, cwd=cwd, timeout=timeout, stream_control=stream_control,
+                            provider="minimax_code")
+                if cancel_event is not None:
+                    args["cancel_event"] = cancel_event
+                if _is_cancelled(cancel_event, stream_control):
+                    return {"stopReason": "cancelled"}
+                if _run_subprocess is not _ORIG_RUN_SUBPROCESS:
+                    rc, stdout, stderr, cancelled = _run_subprocess(cmd, **args)
+                    if not cancelled:
+                        for line in stdout.splitlines():
+                            if delta := parsed.feed(line):
+                                emitted = True
+                                yield delta
+                        if not parsed.recognized and not (rc and (parsed.locked or _is_transient_cli_lock("", stderr))):
+                            text, thinking = _split_thinking_safe(stdout)
+                            if text or thinking:
+                                emitted = True
+                                parsed.has_text = bool(text)
+                                yield {"text": text, "thinking": thinking, "done": False}
+                            parsed.receipt["normalized_usage"] = extract_cli_usage(
+                                "minimax_code", stdout, prompt, text, thinking,
+                            )
+                else:
+                    with closing(_stream_subprocess(cmd, **args)) as lines:
+                        while True:
+                            try:
+                                line = next(lines)
+                            except StopIteration as done:
+                                rc, stderr, cancelled = done.value
+                                break
+                            if delta := parsed.feed(line):
+                                emitted = True
+                                yield delta
+            finally:
+                sem.release()
+
+        if cancelled or _is_cancelled(cancel_event, stream_control):
+            return {**parsed.receipt, "stopReason": "cancelled"}
+        if rc and not emitted and (parsed.locked or _is_transient_cli_lock("", stderr)) and attempt < 3:
+            retry_at = time.monotonic() + 1.2 * (attempt + 1) + random.uniform(0.2, 0.8)
+            while not _is_cancelled(cancel_event, stream_control) and time.monotonic() < retry_at:
+                time.sleep(0.05)
+            continue
+        if rc:
+            raise RuntimeError(f"MiniMax Code 调用失败（退出码 {rc}）")
+        if parsed.final_text and not parsed.has_text:
+            text, thinking = _split_thinking_safe(parsed.final_text)
+            yield {"text": text, "thinking": thinking if not emitted else "", "done": False}
+        return parsed.receipt
+
+
 class CLIAgentClient:
     """与 LLMClient / AnthropicClient 契约一致的本地 CLI Agent 推理客户端。"""
 
@@ -459,26 +738,6 @@ class CLIAgentClient:
                     cmd += ["--model", self.custom_model]
                 prompt = usr_text
                 use_last_file = False
-            elif self.provider == "minimax_code":
-                cmd = [
-                    self.binary,
-                    "exec",
-                    "--input", "-",
-                    "--mode", "lightweight",
-                    "--permission", "off",
-                    "--output-format", "text",
-                    "--timeout", f"{timeout}s",
-                    "-o", last_msg_path,
-                ]
-                if self.custom_model:
-                    cmd += ["--model", self.custom_model]
-                # mcode exec --mode lightweight 会忽略 --system-prompt，统一将系统约束拼入 stdin
-                prompt = (
-                    f"[System Instructions]\n{sys_text}\n\n[User Request]\n{usr_text}"
-                    if sys_text
-                    else usr_text
-                )
-                use_last_file = True
             else:  # codex_cli
                 cmd = [
                     self.binary,
@@ -499,45 +758,23 @@ class CLIAgentClient:
                 )
                 use_last_file = True
 
-            sem = _PROVIDER_SEMAPHORES.get(self.provider)
             usage_prompt = f"{sys_text}\n{prompt}" if sys_text and self.provider == "claude_code" else prompt
-            max_attempts = 4 if self.provider == "minimax_code" else 1
-            rc, stdout_s, stderr_s, cancelled = 0, "", "", False
+            try:
+                rc, stdout_s, stderr_s, cancelled = _run_subprocess(
+                    cmd, prompt=prompt, cwd=tmp_dir, timeout=timeout,
+                    stream_control=stream_control, provider=self.provider, **cancel_args,
+                )
+            except Exception:
+                if track_usage:
+                    usage = extract_cli_usage(self.provider, "", usage_prompt, "")
+                    _record_cli_usage(self.provider, self.model, "chat", "chat", usage, started, "error")
+                raise
             raw_output = ""
-            for attempt in range(max_attempts):
-                if os.path.isfile(last_msg_path):
-                    try:
-                        os.remove(last_msg_path)
-                    except OSError:
-                        pass
-                with (sem if sem is not None else nullcontext()):
-                    if self.provider == "minimax_code":
-                        _stagger_minimax_launch()
-                    try:
-                        rc, stdout_s, stderr_s, cancelled = _run_subprocess(
-                            cmd, prompt=prompt, cwd=tmp_dir, timeout=timeout,
-                            stream_control=stream_control, provider=self.provider, **cancel_args,
-                        )
-                    except Exception:
-                        if track_usage:
-                            usage = extract_cli_usage(self.provider, "", usage_prompt, "")
-                            _record_cli_usage(self.provider, self.model, "chat", "chat", usage, started, "error")
-                        raise
-                if cancelled:
-                    break
-                raw_output = ""
+            if not cancelled:
                 if use_last_file and os.path.isfile(last_msg_path):
                     raw_output = Path(last_msg_path).read_text(encoding="utf-8", errors="replace").strip()
                 if not raw_output:
                     raw_output = stdout_s
-                if rc != 0 and not raw_output and attempt + 1 < max_attempts and _is_transient_cli_lock(stdout_s, stderr_s):
-                    delay = 1.2 * (attempt + 1) + random.uniform(0.2, 0.8)
-                    if cancel_event is None:
-                        time.sleep(delay)
-                    else:
-                        cancel_event.wait(delay)
-                    continue
-                break
 
             text, thinking = _split_thinking_safe(raw_output if not cancelled else "")
             usage = extract_cli_usage(self.provider, stdout_s, usage_prompt, text, thinking)
@@ -557,6 +794,83 @@ class CLIAgentClient:
                 "usage": usage,
             }
 
+    def _minimax_transport(
+        self, prompt, *, thinking, effort, timeout, stream_control, cancel_event,
+    ):
+        if _is_cancelled(cancel_event, stream_control):
+            return {"stopReason": "cancelled"}
+        if _minimax_acp_enabled():
+            from core.minimax_acp import get_minimax_acp_pool
+
+            emitted = False
+            try:
+                with closing(get_minimax_acp_pool().iter_prompt(
+                    self.binary, prompt, timeout=timeout, model=self.custom_model, thinking=thinking,
+                    effort=effort, stream_control=stream_control, cancel_event=cancel_event,
+                )) as events:
+                    while True:
+                        try:
+                            chunk = next(events)
+                        except StopIteration as done:
+                            return done.value
+                        emitted = True
+                        yield chunk
+            except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
+                if _is_cancelled(cancel_event, stream_control):
+                    return {"stopReason": "cancelled"}
+                # 已交付的片段属于本次生成，不能和重试生成的新回复拼接。
+                if emitted:
+                    raise
+        return (yield from _iter_minimax_exec(
+            self.binary, prompt, model=self.custom_model, effort=effort, timeout=timeout,
+            stream_control=stream_control, cancel_event=cancel_event,
+        ))
+
+    def _iter_minimax(
+        self, system, user, *, thinking, reasoning_effort, max_tokens, track_usage,
+        stream_control=None, cancel_event=None,
+    ):
+        system = str(system or "").strip()
+        user = str(user or "").strip()
+        prompt = f"[System Instructions]\n{system}\n\n[User Request]\n{user}" if system else user
+        effort = str(reasoning_effort or "").strip().lower()
+        if thinking is False and effort in ("", "default"):
+            effort = "low"
+        effort = effort if effort in _MINIMAX_EFFORT_LEVELS else None
+        started = time.monotonic()
+        text, thought = [], []
+        receipt = {}
+        status = "error"
+        try:
+            with closing(self._minimax_transport(
+                prompt, thinking=thinking, effort=effort, timeout=self._effective_timeout(max_tokens),
+                stream_control=stream_control, cancel_event=cancel_event,
+            )) as events:
+                while True:
+                    try:
+                        chunk = next(events)
+                    except StopIteration as done:
+                        receipt = done.value
+                        break
+                    text.append(chunk["text"])
+                    thought.append(chunk["thinking"])
+                    yield chunk
+            stop_reason = receipt.get("stopReason") or "end_turn"
+            status = "cancelled" if stop_reason == "cancelled" else "ok" if any(text) else "error"
+        finally:
+            usage = receipt.get("normalized_usage") or _exact_cli_usage(self.provider, receipt.get("usage"))
+            if usage is None:
+                usage = extract_cli_usage(self.provider, "", prompt, "".join(text), "".join(thought))
+            model = receipt.get("reported_model") or self.model
+            if track_usage:
+                _record_cli_usage(self.provider, model, "chat", "chat", usage, started, status)
+        yield {
+            "text": "", "thinking": "", "done": True,
+            "truncated": stop_reason == "max_tokens", "stop_reason": stop_reason,
+            "reported_model": model, "usage": usage,
+            "output_tokens": usage["output_tokens"] if usage["available"] else None,
+        }
+
     def chat(self, system: str, user: str, temperature: float = 0.0) -> str:
         return self.chat_full(system, user, temperature=temperature)["text"]
 
@@ -572,10 +886,25 @@ class CLIAgentClient:
         reasoning_budget_tokens: Optional[int] = None,
         *,
         track_usage: bool = True,
+        cancel_event: Optional[threading.Event] = None,
     ) -> Dict[str, Any]:
-        del temperature, thinking, reasoning_effort, service_tier, reasoning_budget_tokens
+        del temperature, service_tier, reasoning_budget_tokens
+        if self.provider == "minimax_code":
+            text, thought = [], []
+            for event in self._iter_minimax(
+                system, user, thinking=thinking, reasoning_effort=reasoning_effort,
+                max_tokens=max_tokens, track_usage=track_usage, cancel_event=cancel_event,
+            ):
+                if event["done"]:
+                    result = {key: value for key, value in event.items() if key != "done"}
+                    if event["stop_reason"] != "cancelled":
+                        result.update(text="".join(text).strip(), thinking="".join(thought).strip())
+                    return result
+                text.append(event["text"])
+                thought.append(event["thinking"])
         usage_args = {} if track_usage else {"track_usage": False}
-        return self._invoke(system, user, max_tokens=max_tokens, **usage_args)
+        cancel_args = {} if cancel_event is None else {"cancel_event": cancel_event}
+        return self._invoke(system, user, max_tokens=max_tokens, **usage_args, **cancel_args)
 
     def iter_chat_full(
         self,
@@ -590,10 +919,21 @@ class CLIAgentClient:
         reasoning_budget_tokens: Optional[int] = None,
         *,
         track_usage: bool = True,
+        cancel_event: Optional[threading.Event] = None,
     ) -> Iterator[Dict[str, Any]]:
-        del temperature, thinking, reasoning_effort, service_tier, reasoning_budget_tokens
+        del temperature, service_tier, reasoning_budget_tokens
+        if self.provider == "minimax_code":
+            yield from self._iter_minimax(
+                system, user, thinking=thinking, reasoning_effort=reasoning_effort,
+                max_tokens=max_tokens, track_usage=track_usage, stream_control=stream_control,
+                cancel_event=cancel_event,
+            )
+            return
         usage_args = {} if track_usage else {"track_usage": False}
-        result = self._invoke(system, user, max_tokens=max_tokens, stream_control=stream_control, **usage_args)
+        cancel_args = {} if cancel_event is None else {"cancel_event": cancel_event}
+        result = self._invoke(
+            system, user, max_tokens=max_tokens, stream_control=stream_control, **usage_args, **cancel_args,
+        )
         if result.get("stop_reason") == "cancelled":
             yield {
                 "text": "",

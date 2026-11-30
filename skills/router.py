@@ -1165,7 +1165,13 @@ class SkillRouter:
         # 2) LLM 可用 → 尝试 LLM
         try:
             system = self._build_prompt(user_query)
-            raw = self.llm.chat(system=system, user=user_query)
+            chat_full = getattr(self.llm, "chat_full", None)
+            if callable(chat_full):
+                raw = chat_full(
+                    system=system, user=user_query, thinking=False, reasoning_effort="low", max_tokens=512,
+                )["text"]
+            else:
+                raw = self.llm.chat(system=system, user=user_query)
             plan = _extract_json(raw)
         except json.JSONDecodeError as e:
             # LLM 输出不是 JSON → fallback
@@ -1238,7 +1244,7 @@ def main():
         base_url=args.base_url,
         api_key=args.api_key,
         model=args.model,
-    ) if (args.base_url or args.api_key or args.model) else LLMClient()
+    ) if (args.base_url or args.api_key or args.model) else get_default_client()
 
     router = SkillRouter(llm_client=llm)
     if args.plan_only:

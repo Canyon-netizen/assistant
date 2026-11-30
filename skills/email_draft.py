@@ -103,9 +103,9 @@ def _draft_from_points(
         return {"error": "points 为空，至少给 1 条要点"}
     if client is None:
         try:
-            from skills.router import LLMClient
+            from skills.router import get_default_client
 
-            client = LLMClient()
+            client = get_default_client()
         except Exception as e:
             return {"error": f"LLM 不可用: {e}", "fallback": "改用 template 模式"}
     user = json.dumps(
@@ -120,7 +120,13 @@ def _draft_from_points(
         indent=2,
     )
     try:
-        raw = client.chat(LLM_SYSTEM_PROMPT, user, temperature=0.3)
+        chat_full = getattr(client, "chat_full", None)
+        if callable(chat_full):
+            raw = chat_full(
+                LLM_SYSTEM_PROMPT, user, temperature=0.3, thinking=False, reasoning_effort="low",
+            )["text"]
+        else:
+            raw = client.chat(LLM_SYSTEM_PROMPT, user, temperature=0.3)
     except Exception as e:
         return {"error": f"LLM 调用失败: {e}", "fallback": "改用 template 模式"}
     start, end = raw.find("{"), raw.rfind("}")
