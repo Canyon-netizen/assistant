@@ -1,15 +1,10 @@
 name: web_search
-version: "1.1.0"
+version: "1.3.0"
 description: |
-  Search the public web via DuckDuckGo (zero-config) or configurable providers
-  (Google CSE, Bing, SearXNG). Returns title/url/snippet for each hit.
-
-  Use when:
-    - User says "查一下 / 搜一下 XXX"
-    - Need up-to-date facts plus source links
-  Do NOT use for:
-    - Academic papers (use arxiv_search / semantic_scholar)
-    - Scraping a known URL (use web_scrape)
+  检索论文与公开网页，返回标题、链接、摘要和来源。academic_fusion 并行检索
+  arXiv、OpenAlex 和 MiniMax Code，并按论文标识或网址去重。minimax_web 使用
+  已安装且登录的 MiniMax Code 自带的 web_search，无需另配 API Key。
+  需要读取已知链接时可使用 web_scrape。
 
 input_schema:
   type: object
@@ -18,9 +13,12 @@ input_schema:
     max_results: { type: integer, default: 10, minimum: 1, maximum: 30 }
     provider:
       type: string
-      enum: [auto, duckduckgo, google_cse, bing, searxng]
+      enum: [auto, arxiv, openalex, crossref, minimax_web, academic_fusion, bocha, duckduckgo, searxng, google_cse, bing]
       default: auto
-      description: "auto = 按 WEB_SEARCH_PROVIDERS 顺序降级"
+      description: >-
+        auto 对论文优先尝试 arXiv、OpenAlex、Crossref，对明确的网页查询优先尝试 MiniMax Code，
+        可用 WEB_SEARCH_PROVIDERS 覆盖顺序。academic_fusion 并行融合论文和网页，
+        minimax_web 只使用 MiniMax Code 的工具结果。
     # region 已于 2026-10-02 移除：它声明了却从没被任何 provider 兑现，
     # 而 5/6 个源的地区编码互不相同，映射错了极难发现。
     # 要它之前先说清要按哪个源偏置。
@@ -29,11 +27,10 @@ input_schema:
     deadline_ms:
       type: integer
       default: 12000
-      minimum: 1000
+      minimum: 1
       description: >-
-        整轮搜索的时间预算（毫秒）。每个 provider 内部自带 20s socket 超时，
-        auto 模式要连试 5-6 个源，没有预算的话一轮全失败实测要 41 秒 ——
-        放在对话链路里就是界面卡死。
+        整轮搜索的时间预算（毫秒）。academic_fusion 从同一个剩余预算并行分配给各来源，
+        超时后返回预算内已完成的结果。旧来源沿用 1000ms 的最低预算。
     safesearch:
       type: string
       enum: [on, moderate, off]
@@ -83,14 +80,14 @@ output_schema:
       description: "逐条失败明细 ['bing: 未配置 BING_SEARCH_KEY', ...]。逐源列出来，好让 UI 说清「每个源分别为什么失败」"
     ccf_filtered_out:
       type: integer
-      description: "当前分支不执行 CCF 分类，固定为 0；不表示结果已全部通过分类"
+      description: "ccf_only 开启时，因未识别出 CCF A 类而丢弃的结果数"
     ccf_note:
       type: string
-      description: "CCF 选项未支持或输入非法时的明确原因；未执行分类不能当作已确认等级"
+      description: "CCF 分类的依据或限制"
 
 failure_handling:
   retry_count: 2
-  fallback: "DDG 被限流时降级至 Bing/Google CSE/SearXNG"
+  fallback: "auto 顺延到下一个来源，academic_fusion 保留成功来源的结果"
 
 env:
   GOOGLE_CSE_KEY: "Google Custom Search API key (optional)"

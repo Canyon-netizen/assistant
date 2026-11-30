@@ -1,0 +1,42 @@
+name: academic_web_research
+version: "1.0.0"
+description: |
+  从论文索引和公开网页并行查找研究证据，生成带原始链接的中文简报。
+  在聊天中使用 /academic_web_research <研究主题>，或在工作流中使用同名 skill。
+  MiniMax 网页检索使用已安装且登录的 MiniMax Code，无需另配 API Key。
+  搜索或模型部分不可用时，返回已取得的证据和降级原因。
+
+input_schema:
+  type: object
+  required: [query]
+  properties:
+    query: {type: string, description: "研究主题或关键词"}
+    max_results: {type: integer, default: 8, minimum: 1, maximum: 30}
+    ccf_only: {type: boolean, default: false, description: "仅保留可识别为 CCF A 类的结果"}
+    synthesize: {type: boolean, default: true, description: "允许模型扩展检索式并综合证据"}
+    deadline_ms: {type: integer, default: 18000, minimum: 1, description: "整轮研究预算（毫秒）"}
+
+output_schema:
+  type: object
+  properties:
+    query: {type: string}
+    queries_used: {type: array, items: {type: string}}
+    total: {type: integer}
+    academic_count: {type: integer}
+    web_count: {type: integer}
+    provider_used: {type: string}
+    ccf_note: {type: string}
+    summary_markdown: {type: string}
+    results:
+      type: array
+      items:
+        type: object
+        properties:
+          citation_id: {type: string}
+          category: {type: string, enum: [academic_papers, web_sources]}
+          title: {type: string}
+          url: {type: string}
+          snippet: {type: string}
+          source: {type: string}
+    errors: {type: array, items: {type: string}}
+    error: {type: string, description: "无可用证据时的错误详情"}
