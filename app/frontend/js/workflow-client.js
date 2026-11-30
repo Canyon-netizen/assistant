@@ -91,11 +91,8 @@
     };
   }
 
-  function isUnverifiedStep(step) {
-    return step.status === 'unverified' || (step.status === 'ok' && step.accept === 'unverified');
-  }
-
   function runSummaryText(steps, result) {
+    const isUnverifiedStep = (step) => step.status === 'unverified' || (step.status === 'ok' && step.accept === 'unverified');
     const list = steps || [];
     const res = result || {};
     const finalStatus = res.status || 'unknown';
@@ -211,7 +208,7 @@
     const status = st.status || 'unknown';
     const warned = !!st.warning;
     const accFailed = st.accept === 'failed';
-    const unverified = isUnverifiedStep(st);
+    const unverified = status === 'unverified' || (status === 'ok' && st.accept === 'unverified');
     // ⚠⚠ 2026-10-04 补：**未声明验收**也必须与「验收通过」长得不一样。
     //
     //   引擎的纪律是「模板没写 accept = 没验过」，`runSummaryText` 早就把它
