@@ -234,6 +234,7 @@
         ${button('copilot-ideation','🛡️ 去构思红队验证')}
         ${button('copilot-project',canCreate?'＋ 创建首个研究课题':'📂 进入当前课题工作台',project||canCreate?'':'disabled')}
         ${canLaunchPlaybook?button('copilot-playbook','🧭 启动当前阶段推荐工作流'):''}
+        ${window.AgentHub?.openAnalytics?button('copilot-analytics','📊 用量与模型偏好'):''}
       </div>
     </section>`;
   }
@@ -315,13 +316,19 @@
           state[key]=data;
           if(key==='model' && data.data.runtime.evidence==='generation' && !data.expired) {
             const r=data.data.runtime;
-            observationTimer=setTimeout(()=>{if(token===serial){state.model.expired=true;paintCapabilities();}},(r.ttl_seconds-r.age_seconds)*1000);
+            observationTimer=setTimeout(()=>{
+              if(token!==serial)return;
+              state.model.expired=true;
+              paintCapabilities();
+              window.AgentHub?.refreshTopbar?.(state);
+            },(r.ttl_seconds-r.age_seconds)*1000);
           }
         }
       }
       catch(error){if(token===serial)state[key]={error:error.name==='AbortError'?'等待超过 8 秒':error.message};}
       if(token===serial)paint();
     }));
+    if(token===serial)window.AgentHub?.refreshTopbar?.(state);
   }
   function showBlogIngest(url, ingest) {
     blogIngests.set(url,ingest);
@@ -380,6 +387,7 @@
         }
         case 'copilot-ideation':return open('ideation');
         case 'copilot-project':return await window.ProjectWorkbench.open(state.projects?.rows?.[0]?.id);
+        case 'copilot-analytics':return window.AgentHub?.openAnalytics?.();
         case 'copilot-playbook': {
           const project=state.projects?.rows?.[0];
           if(!project)return;
