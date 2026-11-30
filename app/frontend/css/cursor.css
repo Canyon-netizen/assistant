@@ -1347,6 +1347,28 @@ input, textarea {
 }
 /* 长表单与历史记录保留内容高度，由列表滚动，不压缩卡片后裁掉文字。 */
 .wf-list > * { flex-shrink: 0; }
+#wf-template-content:not([hidden]) { display: flex; flex-direction: column; gap: 10px; }
+.wf-view-switcher {
+  display: flex; flex-wrap: wrap; align-self: flex-start; gap: 4px;
+  padding: 4px; border: 1px solid var(--border); border-radius: var(--btn-radius);
+  background: var(--bg-elevated);
+}
+.wf-view-switcher button, #wf-canvas-template-select {
+  padding: 6px 10px; border: 1px solid var(--btn-border); border-radius: var(--btn-radius);
+  color: var(--btn-fg); background: var(--btn-bg); font: inherit; cursor: pointer;
+}
+.wf-view-switcher button:hover, #wf-canvas-template-select:hover {
+  background: var(--btn-hover-bg); border-color: var(--btn-hover-border);
+}
+.wf-view-switcher button.active {
+  color: var(--fg-strong); background: var(--bg-input);
+  border-color: var(--btn-hover-border); box-shadow: var(--btn-shadow);
+}
+#wf-canvas-template-select:disabled { opacity: .5; cursor: wait; }
+.wf-workspace-canvas .wf-list { flex: 0 0 auto; overflow: visible; padding-bottom: 8px; }
+.wf-workspace-canvas .wf-toolbar :is(.panel-hint, #wf-search, [data-wf-author], [data-wf-new-canvas], [title="新建"]) {
+  display: none;
+}
 
 .wf-definition-btn, .wf-editor-actions button {
   padding: 6px 10px; border: 1px solid var(--border); border-radius: 5px;
@@ -1378,6 +1400,22 @@ input, textarea {
 .wf-editor-opening-canvas :is(#wf-definition-yaml, #wf-definition-yaml-label, #wf-definition-source-hint, #wf-definition-visual) { display: none; }
 .wf-editor-visual { padding: 12px; }
 .wf-editor-visual .wf-editor-box { width: 100%; max-height: calc(100vh - 24px); box-sizing: border-box; }
+.wf-editor-inline {
+  position: static; z-index: auto; flex: 1 0 auto; align-items: stretch;
+  min-width: 0; padding: 0 20px 16px; background: transparent;
+}
+.wf-editor-inline .wf-editor-box {
+  width: 100%; max-height: none; padding: 12px 0 0; border: 0; overflow: visible;
+  box-sizing: border-box;
+}
+.wf-canvas-switcher {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--btn-radius);
+  color: var(--fg-strong); background: var(--bg-elevated);
+}
+.wf-canvas-switcher label { font-weight: 600; }
+#wf-canvas-template-select { flex: 1 1 220px; min-width: 0; max-width: 100%; }
+.wf-editor-inline .wf-graph-viewport { min-height: clamp(360px, 58vh, 660px); }
 #wf-definition-canvas { min-width: 0; }
 .wf-graph-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .wf-graph-tools button, .wf-graph-inspector button {
@@ -1496,7 +1534,7 @@ input, textarea {
   .wf-graph-grid { grid-template-columns: minmax(0, 1fr); }
   .wf-graph-inspector { max-height: none; }
   .wf-graph-viewport { min-height: 360px; height: 52vh; }
-  .wf-editor-visual .wf-editor-box { padding: 12px; }
+  .wf-editor-visual:not(.wf-editor-inline) .wf-editor-box { padding: 12px; }
 }
 
 .wf-card {
