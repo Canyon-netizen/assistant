@@ -14,6 +14,8 @@
   const API = {
     list: '/api/workflows',
     history: '/api/workflows/runs',
+    generate: '/api/workflows/ai-generate',
+    distill: '/api/workflows/ai-distill',
     detail: (n) => `/api/workflows/${encodeURIComponent(n)}`,
     run: (n) => `/api/workflows/${encodeURIComponent(n)}/run`,
     // 确认一份挂起的工作流计划（低置信度时自动路由会先挂起不执行）
@@ -267,6 +269,11 @@
   const _literatureDrafts = new Map(); // 当前任务的报告附件选择；关联改变时清空
   const _valueDrafts = new Map(); // 节点值记录须在运行前显式勾选
   const _runnerNodes = new Map(); // 保留轮询与预览正在使用的真实节点
+  const _flowchartRuns = new WeakMap();
+  let _recentRuns = [];
+  let recentRunsSeq = 0;
+  let _authorPanel = null;
+  let aiReqSeq = 0;
   let _searchTerm = '';
   let _view = 'templates';
   let _historyOffset = 0;
@@ -283,6 +290,84 @@
   }
 
   function el(id) { return document.getElementById(id); }
+
+  const FLOW_NODE_TYPE = {skill:'🧪 插件', prompt:'✨ AI 推理', human:'🛑 人工拍板', agent:'🤖 代理', bridge:'📤 投递'};
+  const FLOW_STATE = {
+    pending:'待执行', running:'执行中', waiting:'等待拍板', ok:'完成',
+    warn:'有待核实项', failed:'失败', skipped:'已跳过',
+  };
+
+  function renderFlowchartStripHtml(steps, runSteps = null) {
+    const source = Array.isArray(steps) ? steps.filter(step => step && step.id != null) : [];
+    if (!source.length) return '';
+    const byId = new Map(source.map(step => [step.id, step]));
+    const states = new Map((runSteps || []).map(step => [step.id, step]));
+    const depths = new Map(), visiting = new Set();
+    function depth(step) {
+      if (depths.has(step.id)) return depths.get(step.id);
+      if (visiting.has(step.id)) return -1;
+      visiting.add(step.id);
+      const level = Math.max(-1, ...(step.depends_on || []).filter(id => byId.has(id)).map(id => depth(byId.get(id)))) + 1;
+      visiting.delete(step.id);
+      depths.set(step.id, level);
+      return level;
+    }
+    const layers = [];
+    for (const step of source) (layers[depth(step)] ??= []).push(step);
+
+    function node(step) {
+      const live = states.get(step.id);
+      const kind = step.type || (step.skill ? 'skill' : step.prompt ? 'prompt' : step.human_decision ? 'human' : '');
+      const type = Object.hasOwn(FLOW_NODE_TYPE, kind) ? FLOW_NODE_TYPE[kind] : '';
+      let state = live?.human_decision?.state === 'waiting' ? 'waiting' : live?.status;
+      if (state === 'ok' && (live.warning || live.accept === 'failed')) state = 'warn';
+      if (!Object.hasOwn(FLOW_STATE, state)) state = 'pending';
+      const elapsed = state !== 'pending' && Number.isFinite(live?.elapsed_ms) && live.elapsed_ms >= 0
+        ? ` · ${(live.elapsed_ms / 1000).toFixed(1)} 秒` : '';
+      const label = step.label || step.title || step.id;
+      const deps = step.depends_on || [];
+      return `<article class="wf-flowchart-node${runSteps ? ' is-' + state : ''}" data-step="${escapeHtml(step.id)}">
+        ${type ? `<span class="wf-flowchart-type">${type}</span>` : ''}
+        <strong title="${escapeHtml(step.id)}">${escapeHtml(label)}</strong>
+        ${step.skill && step.skill !== label ? `<small>${escapeHtml(step.skill)}</small>` : ''}
+        ${deps.length ? `<small class="wf-flowchart-deps">← ${deps.map(escapeHtml).join(' · ')}</small>` : ''}
+        ${runSteps ? `<small class="wf-flowchart-state">${FLOW_STATE[state]}${elapsed}</small>` : ''}
+      </article>`;
+    }
+    return `<div class="wf-flowchart-strip" role="region" aria-label="工作流流程图" tabindex="0">${layers.map(layer =>
+      `<div class="wf-flowchart-layer">${layer.map(node).join('')}</div>`
+    ).join('<span class="wf-flowchart-arrow" aria-hidden="true">→</span>')}</div>`;
+  }
+
+  function updateFlowchart(log, run = null, templateSteps = null) {
+    if (!log) return;
+    const previous = _flowchartRuns.get(log);
+    const steps = templateSteps || previous?.steps || [];
+    const snapshot = run || (templateSteps ? null : previous?.run);
+    _flowchartRuns.set(log, {steps, run: snapshot});
+    const parent = log.closest?.('.wf-detail') || log.closest?.('#wf-history-detail');
+    const host = parent?.querySelector('.wf-flowchart-host');
+    if (!host) return;
+    const runSteps = snapshot ? (snapshot.steps || []).map(step => {
+      if (snapshot.approval?.state !== 'waiting' || step.id !== snapshot.approval.step_id) return step;
+      const requested = snapshot.approval.requested_at;
+      return {...step, status:'waiting', elapsed_ms:Number.isFinite(requested) ? Math.max(0, Date.now() - requested * 1000) : step.elapsed_ms};
+    }) : [];
+    const ids = new Set(steps.map(step => step.id));
+    const displayed = [...steps, ...runSteps.filter(step => !ids.has(step.id))];
+    const html = renderFlowchartStripHtml(displayed, runSteps);
+    if (host.flowchartHtml === html) return;
+    const previousStrip = host.querySelector('.wf-flowchart-strip');
+    const scrollLeft = previousStrip?.scrollLeft ?? 0;
+    const focused = previousStrip && document.activeElement === previousStrip;
+    host.innerHTML = html;
+    host.flowchartHtml = html;
+    const strip = host.querySelector('.wf-flowchart-strip');
+    if (strip) {
+      if (focused) strip.focus({preventScroll:true});
+      strip.scrollLeft = scrollLeft;
+    }
+  }
 
   const HUMAN_GATE_PLAYBOOKS = ['scoop_and_abc_design', 'preregister_experiment_gate'];
   const PERSONAL_PLAYBOOKS = [...HUMAN_GATE_PLAYBOOKS, 'metric_freeze_and_human_eval', 'workspace_handoff_pack'];
@@ -439,6 +524,11 @@
     return refresh();
   }
 
+  function recentRunChoices(runs) {
+    return runs.filter(run => ['ok','partial','failed','interrupted'].includes(run.status))
+      .map(({run_id, name, status, started_at}) => ({run_id, name, status, started_at}));
+  }
+
   async function loadHistory() {
     const request = ++_historyRequest;
     const list = el('wf-list');
@@ -448,10 +538,12 @@
     const url = API.history + '?limit=50&offset=' + _historyOffset
       + (_historyName ? '&name=' + encodeURIComponent(_historyName) : '')
       + (_historyStatus ? '&status=' + encodeURIComponent(_historyStatus) : '');
+    const recentRequest = !_historyName && !_historyStatus && _historyOffset === 0 ? ++recentRunsSeq : null;
     try {
       const data = await _requestJson(url);
       if (data.status !== 'ok' || !Array.isArray(data.runs)) throw new Error(data.error || '运行历史响应无法判读');
       if (_view !== 'history' || request !== _historyRequest) return;
+      if (recentRequest === recentRunsSeq) _recentRuns = recentRunChoices(data.runs);
       const names = (data.names || []).map(name => `<option value="${escapeHtml(name)}"${name === _historyName ? ' selected' : ''}>${escapeHtml(name)}</option>`).join('');
       const states = Object.entries(RUN_LABEL).map(([key, label]) => `<option value="${key}"${key === _historyStatus ? ' selected' : ''}>${label}</option>`).join('');
       const cards = data.runs.map(run => `<div class="wf-history-item">
@@ -489,7 +581,7 @@
       const run = await _requestJson(API.status(runId));
       if (request !== _detailRequest) return;
       if (!RUN_LABEL[run.status] || !Array.isArray(run.steps)) throw new Error(run.reason || '运行记录无法判读');
-      detail.innerHTML = `<div class="pro-meta">${escapeHtml(run.name || '')} · ${escapeHtml(RUN_LABEL[run.status])}</div>`;
+      detail.innerHTML = `<div class="pro-meta">${escapeHtml(run.name || '')} · ${escapeHtml(RUN_LABEL[run.status])}</div><div class="wf-flowchart-host"></div>`;
       detail.insertAdjacentHTML('beforeend', _taskContextHtml(run.task_context, true));
       if (run.task_context?.id && /^[a-f0-9]{32}$/.test(run.task_context.id)) detail.insertAdjacentHTML('beforeend', `<button type="button" data-task-review="${escapeHtml(run.task_context.id)}" data-review-run="${escapeHtml(runId)}">验收本次运行的科研证据</button>`);
       detail.insertAdjacentHTML('beforeend', stopControlsHtml(runId, run));
@@ -498,6 +590,7 @@
       detail.appendChild(text); detail.appendChild(log);
       updateApprovalControls(runId, run);
       if (['running', 'pending'].includes(run.status)) {
+        updateFlowchart(log, run);
         _appendLog(log, '这次运行尚未结束；重新打开此记录可读取最新状态。');
         run.steps.forEach(step => { const block = stepLineBlock(step); _appendLog(log, block.text, block.cls); _appendValueRecord(log, step, Boolean(run.task_context)); });
       } else _renderResult(run, null, text, log);
@@ -586,7 +679,11 @@
       if (literature) literature.checked = _literatureDrafts.get(name) === true;
       const savedRunner = _runnerNodes.get(name);
       const placeholder = el(`wf-runner-${name}`);
-      if (savedRunner && placeholder && savedRunner !== placeholder) placeholder.replaceWith(savedRunner);
+      if (savedRunner && placeholder && savedRunner !== placeholder) {
+        placeholder.replaceWith(savedRunner);
+        const log = savedRunner.querySelector('.wf-log');
+        if (log && _flowchartRuns.has(log)) updateFlowchart(log);
+      }
       const execute = card.querySelector('.wf-execute-btn');
       if (execute) {
         execute.disabled = _runningRequests.has(name);
@@ -719,6 +816,7 @@
 
   function requestErrorText(data, status) {
     const detail = data?.detail;
+    if (Array.isArray(detail)) return detail.map(item => item.msg).filter(Boolean).join('；') || 'HTTP ' + status;
     if (detail && typeof detail === 'object' && detail.errors) {
       return Object.entries(detail.errors).map(([key, why]) => `${key}：${why}`).join('；');
     }
@@ -733,14 +831,6 @@
           <span class="wf-param-desc">${escapeHtml(p.description || '')}</span>
         </label>
         ${parameterControlHtml(p, playbook && PLAYBOOK_MULTILINE_PARAMS.has(p.name))}
-      </div>
-    `).join('');
-    const steps = (w.steps || []).map((s, i) => `
-      <div class="wf-step" data-step="${escapeHtml(s.id || 's' + i)}">
-        <span class="wf-step-dot"></span>
-        <span class="wf-step-id">${escapeHtml(s.id || 'step ' + (i + 1))}</span>
-        <span class="wf-step-type">${escapeHtml(s.type || 'skill')}</span>
-        <span class="wf-step-deps">${(s.depends_on || []).map(d => '↳ ' + escapeHtml(d)).join(' ')}</span>
       </div>
     `).join('');
 
@@ -761,7 +851,7 @@
         </div>
         <div class="wf-section wf-steps">
           <div class="wf-section-title">🪜 步骤流程</div>
-          ${steps}
+          <div class="wf-flowchart-host">${renderFlowchartStripHtml(w.steps)}</div>
         </div>
         <div class="wf-section">
           <label class="wf-capture-label"><input type="checkbox" class="wf-capture-values" />将节点输入与结果存入本机运行历史</label>
@@ -904,6 +994,7 @@
     const text = card.querySelector('.wf-progress-text');
     if (runner) runner.hidden = false;
     if (log) log.innerHTML = '';
+    updateFlowchart(log, null, _templates.find(t => t.name === name)?.steps || []);
     _setProgress(bar, text, 0, '⏳ 提交请求...');
 
     // 收集参数
@@ -1028,6 +1119,14 @@
   }
 
   function _renderResult(result, bar, text, log) {
+    updateFlowchart(log, result);
+    if (result.run_id && _recentRuns.length) {
+      const recent = recentRunChoices([result]);
+      if (recent.length) {
+        recentRunsSeq++;
+        _recentRuns = [...recent, ..._recentRuns.filter(run => run.run_id !== result.run_id)].slice(0, 50);
+      }
+    }
     const steps = result.steps || [];
     steps.forEach(s => {
       const blk = stepLineBlock(s);
@@ -1248,6 +1347,7 @@
         _appendLog(log, `❓ ${(j && j.reason) || '查不到这条运行'}`, 'err');
         return;
       }
+      if (j && Array.isArray(j.steps)) updateFlowchart(log, j);
       const 步行 = ((j && j.steps) || []).map(s =>
         `${_步骤图标[s.status] || '·'} ${s.id}：${s.status}`
         + (s.elapsed_ms ? ` · ${_fmtElapsed(s.elapsed_ms)}` : '')
@@ -1365,6 +1465,161 @@ steps:
       output_contains: '"value": 0.25'
 `;
 
+  function mountAuthorToolbar() {
+    const toolbar = el('view-workflows')?.querySelector('.wf-toolbar');
+    if (toolbar && !toolbar.querySelector('[data-wf-author]')) {
+      toolbar.insertAdjacentHTML('beforeend', `<button class="panel-btn" type="button" data-wf-author="generate">✨ AI 生成工作流</button>
+        <button class="panel-btn" type="button" data-wf-author="distill">🧪 从任务提炼可复用工作流</button>`);
+      toolbar.querySelectorAll('[data-wf-author]').forEach(button => {
+        button.addEventListener('click', () => openAuthorPanel(button.dataset.wfAuthor, button));
+      });
+    }
+    if (!document.head || el('wf-author-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'wf-author-styles';
+    style.textContent = `
+      .wf-toolbar { flex-wrap: wrap; }
+      .wf-toolbar [data-wf-author] { color:var(--fg-strong, var(--text));
+        background:var(--bg-elevated, var(--bg)); border:1px solid var(--border); }
+      .wf-toolbar [data-wf-author]:hover { background:var(--bg-hover, var(--bg-sidebar)); }
+      .wf-flowchart-strip { display:flex; align-items:center; gap:9px; overflow-x:auto; padding:4px 2px 9px; }
+      .wf-flowchart-layer { display:grid; gap:7px; flex:0 0 auto; }
+      .wf-flowchart-node { display:grid; gap:3px; min-width:120px; max-width:205px; padding:8px 10px;
+        border:1px solid var(--border); border-radius:7px; color:var(--fg-strong, var(--text));
+        background:var(--bg-elevated, var(--bg)); font-size:13px; overflow-wrap:anywhere; }
+      .wf-flowchart-node strong { font-size:inherit; }
+      .wf-flowchart-type, .wf-flowchart-node small, .wf-flowchart-arrow { color:var(--fg-muted, var(--text-muted)); font-size:11px; }
+      .wf-flowchart-arrow { font-size:18px; flex:none; }
+      .wf-flowchart-node .wf-flowchart-state { font-weight:600; }
+      .wf-flowchart-node.is-pending, .wf-flowchart-node.is-skipped { border-style:dashed; }
+      .wf-flowchart-node.is-running { border-color:var(--accent); }
+      .wf-flowchart-node.is-waiting, .wf-flowchart-node.is-warn { border-color:var(--warning, #b58900); }
+      .wf-flowchart-node.is-ok { border-color:var(--success, #4e8f63); }
+      .wf-flowchart-node.is-failed { border-color:var(--error, #c94747); }
+      .wf-flowchart-node.is-running .wf-flowchart-state { color:var(--accent); }
+      .wf-flowchart-node.is-waiting .wf-flowchart-state, .wf-flowchart-node.is-warn .wf-flowchart-state { color:var(--warning, #b58900); }
+      .wf-flowchart-node.is-ok .wf-flowchart-state { color:var(--success, #4e8f63); }
+      .wf-flowchart-node.is-failed .wf-flowchart-state { color:var(--error, #c94747); }
+      .wf-author .wf-editor-box { width:min(540px, 100%); }
+      .wf-author textarea { display:block; margin-top:5px; min-height:106px; resize:vertical; }
+      .wf-author input[type=checkbox], .wf-graph-insert input[type=checkbox] { width:auto; }
+      .wf-author select, .wf-graph-inspector select { max-width:100%; padding:5px; color:inherit;
+        background:var(--bg-elevated, var(--bg)); border:1px solid var(--border); border-radius:5px; }
+      .wf-author select { display:block; margin-top:5px; width:100%; }
+      .wf-graph-inspector select { margin-bottom:5px; }
+      .wf-graph-insert { display:flex; gap:4px 8px; flex-wrap:wrap; align-items:center; }
+      .wf-graph-insert label { width:auto; }
+    `;
+    document.head.appendChild(style);
+  }
+
+  async function openAuthorPanel(action, trigger) {
+    if (_authorPanel) return;
+    const distill = action === 'distill';
+    const title = distill ? '从任务提炼可复用工作流' : 'AI 生成工作流';
+    const panel = document.createElement('section');
+    panel.className = 'wf-editor wf-author';
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-modal', 'true');
+    panel.setAttribute('aria-label', title);
+    panel.innerHTML = `<form class="wf-editor-box">
+      <h3>${title}</h3>
+      ${distill ? '<label>已结束的运行 <select id="wf-author-run"><option value="">使用下方任务记录</option></select></label>' : ''}
+      <label>${distill ? '任务、会话或阶段记录' : '工作流目标'}
+        <textarea id="wf-author-text" maxlength="${distill ? 16000 : 8000}" placeholder="${distill ? '记录实际步骤、关键决策和验收条件' : '例如，检索先行研究，整理对照证据，再由我确认研究路线'}"></textarea>
+      </label>
+      <label><input type="checkbox" id="wf-author-gate" checked /> 包含人工拍板闸门</label>
+      <p class="wf-editor-hint" id="wf-author-history-note"></p>
+      <p role="status" id="wf-author-status"></p>
+      <div class="wf-editor-actions">
+        <button type="submit" id="wf-author-submit">${distill ? '提炼并打开画布' : '生成并打开画布'}</button>
+        <button type="button" id="wf-author-close">关闭</button>
+      </div>
+    </form>`;
+    document.body.appendChild(panel);
+    _authorPanel = panel;
+    const field = el('wf-author-text'), status = el('wf-author-status');
+    const submit = el('wf-author-submit'), runSelect = el('wf-author-run');
+    const gate = el('wf-author-gate');
+    const staleMessage = '表单已修改，请重新提交。';
+    const close = (restoreFocus = true) => {
+      if (_authorPanel !== panel) return;
+      aiReqSeq++;
+      _authorPanel = null;
+      panel.remove();
+      if (restoreFocus) trigger?.focus?.();
+    };
+    el('wf-author-close').addEventListener('click', () => close());
+    panel.addEventListener('keydown', ev => { if (ev.key === 'Escape') close(); });
+    const invalidateSubmission = () => {
+      if (_authorPanel !== panel || !submit.disabled) return;
+      aiReqSeq++;
+      status.textContent = staleMessage;
+    };
+    field.addEventListener('input', invalidateSubmission);
+    gate.addEventListener('change', invalidateSubmission);
+    runSelect?.addEventListener('change', invalidateSubmission);
+    panel.querySelector('form').addEventListener('submit', async ev => {
+      ev.preventDefault();
+      if (submit.disabled || _authorPanel !== panel) return;
+      const snapshot = {text:field.value, runId:runSelect?.value, gate:gate.checked};
+      const input = snapshot.text.trim(), runId = snapshot.runId;
+      if (!input && !runId) {
+        status.textContent = distill ? '请填写任务记录或选择一次已结束的运行。' : '请填写工作流目标。';
+        field.focus?.();
+        return;
+      }
+      const body = distill ? {source_type:runId ? 'run' : 'task_summary', trace_text:input, include_human_gate:snapshot.gate}
+        : {goal:input, include_human_gate:snapshot.gate};
+      if (runId) body.run_id = runId;
+      const request = ++aiReqSeq;
+      const isCurrent = () => {
+        if (_authorPanel !== panel || request !== aiReqSeq) return false;
+        if (field.value === snapshot.text && runSelect?.value === snapshot.runId && gate.checked === snapshot.gate) return true;
+        status.textContent = staleMessage;
+        return false;
+      };
+      submit.disabled = true;
+      status.textContent = distill ? '正在提炼并校验工作流…' : '正在生成并校验工作流…';
+      try {
+        const data = await _requestJson(distill ? API.distill : API.generate, {method:'POST',
+          headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+        if (!isCurrent()) return;
+        if (data.status !== 'ok' || typeof data.yaml !== 'string' || typeof data.name !== 'string')
+          throw new Error('工作流草稿响应无法判读');
+        if (_editor?.canvasLoading || _editor?.graph?.busy || el('wf-definition-save')?.disabled)
+          throw new Error('工作流编辑窗口正在处理，请稍后重试');
+        close(false);
+        await openGeneratedDraft(data.yaml, data.name, data.note);
+      } catch (error) {
+        if (isCurrent()) status.textContent = '未取得工作流草稿：' + error.message;
+      } finally {
+        if (_authorPanel === panel) submit.disabled = false;
+      }
+    });
+    field.focus?.();
+    if (runSelect) {
+      const historyNote = el('wf-author-history-note');
+      try {
+        if (!_recentRuns.length) {
+          const request = ++recentRunsSeq;
+          historyNote.textContent = '正在读取近期运行…';
+          const data = await _requestJson(API.history + '?limit=50&offset=0');
+          if (_authorPanel !== panel) return;
+          if (data.status !== 'ok' || !Array.isArray(data.runs)) throw new Error('运行历史不可用');
+          if (request === recentRunsSeq) _recentRuns = recentRunChoices(data.runs);
+        }
+        if (_authorPanel !== panel) return;
+        runSelect.insertAdjacentHTML('beforeend', _recentRuns.map(run =>
+          `<option value="${escapeHtml(run.run_id)}">${escapeHtml(run.name)} · ${RUN_LABEL[run.status]} · ${escapeHtml(run.started_at || '')}</option>`
+        ).join(''));
+        historyNote.textContent = _recentRuns.length ? '' : '近期没有已结束的运行，可填写任务记录。';
+      } catch {
+        if (_authorPanel === panel) historyNote.textContent = '运行历史暂不可用，可填写任务记录。';
+      }
+    }
+  }
+
   function newDraft() {
     if (_editor) { _editor.panel.hidden = false; return; }
     const panel = document.createElement('section');
@@ -1385,14 +1640,25 @@ steps:
       <button type="button" id="wf-definition-save">保存定义</button>
       <button type="button" id="wf-definition-close">关闭编辑</button></div></div>`;
     document.body.appendChild(panel);
-    _editor = {panel, name: null, revision: null, graph: null, canvasSource: null, canvasLoading: false};
+    _editor = {panel, name: null, revision: null, graph: null, canvasSource: null, canvasLoading: false,
+      dirty: false, editSeq: 0};
     el('wf-definition-name').value = 'custom_workflow';
     el('wf-definition-yaml').value = NEW_DEFINITION;
+    el('wf-definition-name').addEventListener('input', markEditorDirty);
+    el('wf-definition-yaml').addEventListener('input', markEditorDirty);
+    el('wf-definition-canvas').addEventListener('input', ev => {
+      if (ev.target === _editor.graph?.inspector.querySelector('textarea')) markEditorDirty();
+    });
     el('wf-definition-close').addEventListener('click', () => { panel.hidden = true; });
     el('wf-definition-validate').addEventListener('click', () => editDefinition('validate'));
     el('wf-definition-save').addEventListener('click', () => editDefinition('save'));
     el('wf-definition-visual').addEventListener('click', showCanvas);
     el('wf-definition-source').addEventListener('click', async () => { if (await applyCanvas()) _canvasMode(false); });
+  }
+
+  function markEditorDirty() {
+    _editor.dirty = true;
+    _editor.editSeq++;
   }
 
   function _canvasMode(visible) {
@@ -1416,10 +1682,28 @@ steps:
       if (source !== el('wf-definition-yaml').value) throw new Error('读取期间原文已修改，请重新打开画布');
       _editor.graph?.destroy(); _editor.canvasSource = source;
       _canvasMode(true);
-      _editor.graph = new window.WorkflowGraph.Editor(el('wf-definition-canvas'), data.spec);
+      _editor.graph = new window.WorkflowGraph.Editor(el('wf-definition-canvas'), data.spec, markEditorDirty);
       el('wf-definition-status').textContent = '画布编辑尚未保存或执行。修改的节点片段会整理格式，其他片段保持原文。';
+      return true;
     } catch(error) { _canvasMode(false); el('wf-definition-status').textContent = '画布未打开：' + error.message; }
     finally { _editor.canvasLoading = false; }
+    return false;
+  }
+
+  async function openGeneratedDraft(yaml, name, note = '') {
+    if (_editor?.canvasLoading || _editor?.graph?.busy || el('wf-definition-save')?.disabled) return false;
+    if (_editor?.dirty === true && typeof window.confirm === 'function'
+        && !window.confirm('当前编辑器有未保存的修改，是否用新生成的工作流覆盖？')) return false;
+    newDraft();
+    _editor.graph?.destroy();
+    Object.assign(_editor, {name:null, revision:null, graph:null, canvasSource:null, dirty:false});
+    _canvasMode(false);
+    el('wf-definition-name').value = name;
+    el('wf-definition-yaml').value = yaml;
+    el('wf-definition-status').textContent = '正在打开工作流画布…';
+    const opened = await showCanvas();
+    if (opened && note) el('wf-definition-status').textContent = note + ' 草稿尚未保存或执行。';
+    return opened;
   }
 
   async function applyCanvas() {
@@ -1435,6 +1719,7 @@ steps:
       if (source !== _editor.canvasSource) throw new Error('YAML 原文已变化，请返回原文重新打开画布');
       const data = await _requestJson('/api/workflows/definitions/canvas', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({yaml:source,spec})});
       if (graph !== _editor.graph || graph.model.version !== version || el('wf-definition-yaml').value !== source || graph.inspector.querySelector('textarea')?.value !== propertySource) throw new Error('转换期间定义已修改，请重新应用画布');
+      if (data.yaml !== source) markEditorDirty();
       el('wf-definition-yaml').value = data.yaml; _editor.canvasSource = data.yaml;
       graph.message('画布修改已同步到 YAML，尚未保存或执行。');
       return true;
@@ -1459,6 +1744,7 @@ steps:
       _editor.graph?.destroy(); _editor.graph = null; _canvasMode(false);
       el('wf-definition-name').value = target;
       el('wf-definition-yaml').value = cloned ? definition.yaml.replace(/^name:.*$/m, 'name: ' + target) : definition.yaml;
+      _editor.dirty = false;
       status.textContent = cloned ? '已复制原定义。可修改 name 后另存个人工作流。' : '已读取保存版本。修改后可校验并保存。';
     } catch (error) { status.textContent = '读取失败：' + error.message; }
     finally { fields.forEach(field => { field.disabled = false; }); }
@@ -1474,11 +1760,13 @@ steps:
       if (_editor.canvasLoading) throw new Error('画布正在读取，请稍后再试');
       if (!await applyCanvas()) return;
       const source = el('wf-definition-yaml').value;
+      const editSeq = _editor.editSeq;
       const data = await _requestJson(action === 'save' ? '/api/workflows/definitions/' + encodeURIComponent(name) : '/api/workflows/definitions/validate',
         {method: action === 'save' ? 'PUT' : 'POST', headers: {'Content-Type': 'application/json'},
          body: JSON.stringify({yaml: source, revision: name === _editor.name ? _editor.revision : null})});
       if (action === 'save') {
         _editor.name = data.definition.name; _editor.revision = data.definition.revision;
+        if (editSeq === _editor.editSeq) _editor.dirty = false;
         status.textContent = '已保存个人工作流，尚未执行。关闭编辑后可配置并运行。';
         _editor.graph?.message('个人工作流已保存，尚未执行。关闭编辑后可配置并运行。');
         _activeName = data.definition.name; _searchTerm = data.definition.name; _view = 'templates';
@@ -1491,6 +1779,7 @@ steps:
 
   // ============ 启动绑定 ============
   document.addEventListener('DOMContentLoaded', () => {
+    mountAuthorToolbar();
     // 搜索框:实时过滤
     const search = el('wf-search');
     if (search) {
@@ -1560,6 +1849,8 @@ steps:
     openRun,
     viewLegacy,
     newDraft,
+    openGeneratedDraft,
+    renderFlowchartStripHtml,
     openDefinition,
     editDefinition,
     showCanvas,
