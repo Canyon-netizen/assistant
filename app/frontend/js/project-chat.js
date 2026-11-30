@@ -3,6 +3,19 @@
   'use strict';
   const attempts = new Map();
   let busy = false;
+  const STAGE_PROMPTS = {
+    literature:'请基于当前课题目标，列出最该补查的文献空白、可用检索词和筛选标准。',
+    idea:'请基于当前课题目标，比较可行的研究假说，选出最值得先验证的一条。',
+    idea_review:'请基于当前课题目标与文献空白，红队质疑核心假说并提出 2 天 Kill-Test。',
+    experiment:'请基于当前课题目标与最新文献对比，梳理最关键的消融实验与防作弊验证清单。',
+    writing:'请基于当前课题目标，梳理论文主张与证据的对应关系，指出最该补齐的图表或证据。',
+    paper_review:'请以审稿人视角审视当前课题，按影响排序列出最可能被质疑的证据与主张。',
+    rebuttal:'请基于当前课题目标，帮我整理审稿意见的回应优先级和需要补充的证据。',
+    framing:'请基于当前课题目标，收敛研究主张，明确可验证的核心问题、范围与非目标。'
+  };
+  function promptForStage(stage) {
+    return Object.hasOwn(STAGE_PROMPTS,stage) ? STAGE_PROMPTS[stage] : '请基于当前课题目标，帮我梳理下一步和需要补齐的证据。';
+  }
   function scopeBar() {
     let bar=document.getElementById('project-chat-scope');
     if(!bar){
@@ -45,7 +58,7 @@
     node.dataset.state=payload.state;node.textContent=labels[payload.state];
     if(payload.state==='used'&&payload.literature?.state==='snapshot')node.textContent+=' · 文献材料 '+payload.literature.paper_count+' 篇'+(payload.literature.excerpt_count?' · 原文选段 '+payload.literature.excerpt_count+' 个':'')+'（固定材料快照'+(payload.literature.abstract_truncated?'，含截断摘要':'')+'）';
   }
-  async function start(project,material=null) {
+  async function start(project,material=null,starterPrompt='') {
     if(busy||window.Chat.isStreaming)throw Error('请先完成当前会话操作或停止生成。');
     if(!project||!/^[a-f0-9]{32}$/.test(project.id)||project.status!=='active')throw Error('请先读取并恢复实际课题。');
     const literature=material?window.ProjectPapers.proof(material,project.id):null;
@@ -68,8 +81,22 @@
       if(window.Chat.isStreaming)throw Error('课题会话已保存；当前生成结束后可重试打开。');
       const loaded=await window.Chat.loadSession(saved.id);
       if(loaded===false)throw Error('课题会话已保存，但读取未确认；可重试打开。');
-      attempts.delete(key);await window.Chat.loadSessions();
+      attempts.delete(key);
+      if(!window.Chat.isStreaming && typeof starterPrompt==='string' && starterPrompt.trim()){
+        window.ResearchShell?.open?.('chat');
+        const input=document.getElementById('user-input') || document.querySelector('#chat-input, textarea.composer-input')
+          || document.getElementById('input');
+        if(input && !String(input.value || '').trim()){
+          input.value=starterPrompt;
+          input.dispatchEvent(new Event('input',{bubbles:true}));
+          input.focus();
+          window.ResearchShell?.toast?.('已打开课题会话并预填提问，可修改后回车发送','success');
+        } else if(input) {
+          window.ResearchShell?.toast?.('输入框已有未发送草稿，已保留原内容');
+        }
+      }
+      await window.Chat.loadSessions();
     } finally {clearTimeout(timer);busy=false;}
   }
-  window.ProjectChat={start,showScope,mountStatus};
+  window.ProjectChat={start,promptForStage,showScope,mountStatus};
 })();

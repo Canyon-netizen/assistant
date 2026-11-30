@@ -19,7 +19,7 @@
   const validId=id=>typeof id==='string'&&/^[a-f0-9]{32}$/.test(id);
   function validProject(p) {
     return p && validId(p.id) && typeof p.title==='string' && typeof p.objective==='string'
-      && STAGES[p.stage] && ['active','archived'].includes(p.status) && Number.isSafeInteger(p.revision) && p.revision>0;
+      && Object.hasOwn(STAGES,p.stage) && ['active','archived'].includes(p.status) && Number.isSafeInteger(p.revision) && p.revision>0;
   }
   async function request(url,method='GET',body,timeout=8000) {
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);
@@ -51,6 +51,8 @@
     if(!fork?.open)return '';
     const locked=pending||fork.request?' disabled':'';
     return `<form id="rp-fork-form" class="pro-subscriptions" aria-label="分拆新课题">
+      <button id="rp-fork-ai" class="rp-ai-btn" type="button"${locked}>✨ AI 智能建议分拆方案</button>
+      <p id="rp-fork-ai-note" class="rp-fork-ai-note" role="status" hidden></p>
       <label for="rp-fork-title">新课题标题</label>
       <input id="rp-fork-title" required maxlength="120" value="${esc(fork.title)}" style="width:100%"${locked}>
       <label for="rp-fork-objective">新课题研究目标</label>
@@ -61,9 +63,53 @@
         <button id="rp-fork-cancel" type="button"${pending?' disabled':''}>取消</button></div>
     </form>`;
   }
+  function syncForkAI(fork) {
+    const button=el('fork-ai'), note=el('fork-ai-note');
+    if(!button||!note||!fork?.open)return;
+    button.disabled=pending||!!fork.request||!!fork.suggesting;
+    button.textContent=fork.suggesting?'AI 正在分析课题与文献…':'✨ AI 智能建议分拆方案';
+    el('fork-submit').disabled=pending||!!fork.suggesting;
+    note.textContent=fork.suggestNote||'';
+    note.hidden=!note.textContent;
+  }
+  async function suggestFork() {
+    const sourceId=selected, sourceRevision=detail?.revision, fork=forkDrafts.get(sourceId);
+    if(pending||detail?.status!=='active'||!fork?.open||fork.suggesting||fork.request)return;
+    remember();
+    const {title,objective}=fork;
+    const isCurrent=()=>live()&&sourceId===selected&&fork===forkDrafts.get(sourceId)&&detail?.status==='active';
+    const isCurrentRevision=()=>isCurrent()&&detail?.revision===sourceRevision;
+    fork.suggesting=true;fork.suggestNote='';
+    syncForkAI(fork);
+    try {
+      const {suggestion,mode}=await request(API+'/'+sourceId+'/fork-suggest','POST',{},35000);
+      if(!isCurrentRevision())return;
+      if(!['llm','heuristic'].includes(mode)||
+         !['title','objective','rationale'].every(key=>typeof suggestion?.[key]==='string'&&suggestion[key].trim())){
+        throw new Error('服务返回的分拆建议无法判读');
+      }
+      remember();
+      const edited=fork.title!==title||fork.objective!==objective;
+      if(fork.title===title)fork.title=suggestion.title;
+      if(fork.objective===objective)fork.objective=suggestion.objective;
+      fork.suggestNote=(mode==='llm'?'由 AI 生成 · ':'规则草案 · ')+suggestion.rationale
+        +(edited?' 已保留你在等待期间修改的内容。':'');
+      if(el('fork-title')){
+        el('fork-title').value=fork.title;
+        el('fork-objective').value=fork.objective;
+      }
+    } catch(error) {
+      if(!isCurrentRevision())return;
+      const reason=error.name==='AbortError'?'等待超过 35 秒':error.message;
+      fork.suggestNote='分拆建议读取失败：'+reason;
+    } finally {
+      fork.suggesting=false;
+      if(isCurrent())syncForkAI(fork);
+    }
+  }
   async function submitFork() {
     const source=selected,fork=forkDrafts.get(source);
-    if(pending||detail?.status!=='active'||!fork?.open)return;
+    if(pending||detail?.status!=='active'||!fork?.open||fork.suggesting)return;
     remember();
     if(!fork.title.trim()||!fork.objective.trim()){
       objectiveMessage('请填写新课题标题和研究目标。');
@@ -192,6 +238,14 @@
       <div class="pro-actions">${projects.map(p=>`<button type="button" data-rp-action="select" data-pid="${esc(p.id)}" aria-pressed="${p.id===selected}"${pending?' disabled':''}>${esc(p.title)}${p.status==='archived'?'（已归档）':''}${p.id===selected?' · 当前':''}</button>`).join('')||(known?'<p>尚未创建科研项目。</p>':'<p>项目列表尚未确认。</p>')}</div>
       ${detail?`<div class="rp-section-tabs" role="tablist" aria-label="课题内容">${Object.entries(SECTIONS).map(([key,label])=>`<button type="button" role="tab" id="rp-tab-${key}" aria-controls="rp-section-${key}" data-rp-section-link="${key}">${label}</button>`).join('')}</div>`:''}
       <section id="rp-section-overview" data-rp-section="overview" role="tabpanel" aria-labelledby="rp-tab-overview">
+      ${detail?.status==='active'?`<div class="rp-ai-copilot-bar" role="group" aria-label="AI 课题参谋">
+        <strong>✨ AI 课题参谋</strong>
+        <div class="shell-ai-actions">
+          <button type="button" class="shell-button" id="rp-copilot-chat"${disabled?' disabled':''}>💬 带本课题上下文问 AI</button>
+          <button type="button" class="shell-button" id="rp-copilot-ideation"${disabled?' disabled':''}>🛡️ 去构思台做红队审计</button>
+          <button type="button" class="shell-button" id="rp-copilot-plans"${disabled?' disabled':''}>📋 结合矩阵起草行动计划</button>
+        </div>
+      </div>`:''}
       ${d?`<form id="rp-form" class="pro-subscriptions"><label for="rp-title">项目名称</label><input id="rp-title" maxlength="120" value="${esc(d.title)}"${disabled?' disabled':''} style="width:100%">
         <div class="rp-label-row"><label for="rp-objective">研究目标</label><button type="button" id="rp-objective-ai" class="rp-ai-btn">✨ AI 辅助完善研究目标</button></div>
         <textarea id="rp-objective" maxlength="3000" rows="4"${disabled?' disabled':''} style="width:100%">${esc(d.objective)}</textarea>
@@ -228,6 +282,7 @@
     if (detail && window.ProjectSubmissionRebuttal) window.ProjectSubmissionRebuttal.mount(el('submission'), detail, read);
     syncSections();
     syncObjectiveAI();
+    syncForkAI(fork);
   }
   function syncSections() {
     if (!live()) return;
@@ -290,6 +345,7 @@
     if(id==='rp-save')return;
     if(id==='rp-objective-ai')return generateObjective();
     if(id==='rp-objective-apply'||id==='rp-objective-discard')return resolveObjective(id==='rp-objective-apply');
+    if(id==='rp-fork-ai')return suggestFork();
     if(id==='rp-fork-btn'&&detail?.status==='active'){
       remember();
       const suffix=' · 分拆课题';
@@ -310,9 +366,17 @@
     if(id==='rp-cancel'){drafts.delete(selected);message='已载入最近读取的项目内容。';return paint();}
     if(id==='rp-confirm'&&submission) return mutate(()=>request(API+'/'+submission.request_id),created);
     if(id==='rp-archive'&&detail) return mutate(()=>request(API+'/'+selected,'PATCH',{revision:detail.revision,status:detail.status==='archived'?'active':'archived'}),p=>{detail={...p,tasks:detail.tasks};if(drafts.has(selected))drafts.get(selected).revision=p.revision;return read();});
-    if(id==='rp-chat'&&detail){
+    if(id==='rp-copilot-ideation')return window.ResearchShell?.open?.('ideation');
+    if(id==='rp-copilot-plans'){
+      remember();activeSection='plans';syncSections();el('tab-plans')?.focus?.();return;
+    }
+    if((id==='rp-chat'||id==='rp-copilot-chat')&&detail){
       remember();pending=true;message='正在确认课题会话…';paint();
-      try{await window.ProjectChat.start(detail);message='课题会话已打开。';}
+      try{
+        if(id==='rp-copilot-chat')await window.ProjectChat.start(detail,null,window.ProjectChat.promptForStage(detail.stage));
+        else await window.ProjectChat.start(detail);
+        message='课题会话已打开。';
+      }
       catch(error){message='课题会话未打开：'+error.message;}
       finally{pending=false;paint();}return;
     }
@@ -364,15 +428,18 @@
     host.addEventListener('input',remember);host.addEventListener('change',remember);
     paint();return read();
   }
-  async function open(id) {
+  async function openSection(id, sectionKey) {
     if (pending) throw new Error('课题正在保存，请等待确认后再切换');
     if (id !== undefined && !validId(id)) throw new Error('课题编号无法判读');
+    if (!Object.hasOwn(SECTIONS,sectionKey) || (id === undefined && sectionKey!=='overview')) throw new Error('课题子页无法判读');
     remember();
     window.ProjectDirections?.unmount();
-    activeSection='overview';selected=id||'';detail=null;message='';
+    ++load;
+    activeSection=sectionKey;selected=id||'';detail=null;message='';
     return window.Chat.setActivity('projects');
   }
-  window.ProjectWorkbench={refresh,open,refreshList:()=>{if(live()){remember();return read();}}};
+  const open=id=>openSection(id,'overview');
+  window.ProjectWorkbench={refresh,open,openSection,refreshList:()=>{if(live()){remember();return read();}}};
   window.addEventListener?.('project-directions-confirmed',event=>{
     const change=event.detail;if(!change||selected!==change.project_id||!detail)return;
     detail.revision=change.revision;

@@ -70,6 +70,31 @@ test('内部视图切换同步页标题、导航语义与移动菜单',()=>{
   assert.equal(h.doc.querySelectorAll('[data-activity]').find(n=>n.dataset.activity==='chat')['aria-current'],'page');
 });
 
+test('全局提示采用纯文本与礼貌播报，新提示重置 3.2 秒的淡出计时',()=>{
+  const h=harness(), {toast,open}=h.window.ResearchShell;
+  open('chat');
+  assert.deepEqual(h.actions,[['view','chat']]);
+  assert.equal(h.doc.body.dataset.activeView,'chat');
+  toast('已载入 <img src=x>');
+  const node=h.doc.getElementById('shell-toast');
+  assert.equal(node.role,'status');
+  assert.equal(node['aria-live'],'polite');
+  assert.equal(node.dataset.tone,'info');
+  assert.equal(node.textContent,'已载入 <img src=x>');
+  assert.equal(node.querySelector('img'),null);
+  assert.match(node.className,/is-visible/);
+  const [original]=h.timers.keys();
+  toast('生成成功','success');assert.equal(node.dataset.tone,'success');
+  toast('读取失败','error');assert.equal(node.dataset.tone,'error');
+  assert.equal(node.textContent,'读取失败');
+  assert.equal(h.timers.has(original),false);
+  assert.equal(h.doc.querySelectorAll('.shell-toast').length,1);
+  const [timer]=h.timers.values();
+  assert.equal(h.timers.size,1);assert.equal(timer.delay,3200);
+  timer.fn();
+  assert.doesNotMatch(node.className,/is-visible/);
+});
+
 const cap=(h,key)=>h.host.querySelectorAll('.shell-capability').find(n=>n.textContent.includes(key));
 function altered(modelOverride,libraryOverride) {
   return harness(async url=>response(url==='/api/chat/status'?modelOverride||fixtures(url):url==='/api/papers/stats'?libraryOverride||fixtures(url):fixtures(url)));
