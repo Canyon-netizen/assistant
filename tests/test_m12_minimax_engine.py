@@ -240,7 +240,11 @@ def test_blocking_chat_forwards_effort_to_acp_and_exec(monkeypatch, pool, thinki
     monkeypatch.setattr(cli, "_run_subprocess", fake_run)
     out = client.chat_full("s", "u", **kwargs)
     assert (out["text"], out["thinking"]) == ("conclusion", "plan")
-    assert commands[0][commands[0].index("--effort") + 1] == expected
+    assert "--effort" not in commands[0]
+    flash_client = cli.CLIAgentClient("minimax_code", model="minimax/MiniMax-M3.1-Flash")
+    out_flash = flash_client.chat_full("s", "u", **kwargs)
+    assert (out_flash["text"], out_flash["thinking"]) == ("conclusion", "plan")
+    assert commands[1][commands[1].index("--effort") + 1] == expected
     assert processes[0].sessions == 1
 
 
