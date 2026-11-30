@@ -1,33 +1,58 @@
 """科研 IM 命令入口。平台连接器负责收发消息，网关负责鉴权、执行与构建回复。"""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import html
 import json
+import logging
 import re
 import sqlite3
+import sys
 import threading
 import time
 from collections import OrderedDict, deque
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from importlib import import_module
+from importlib.util import find_spec
+from inspect import isawaitable
 from ipaddress import ip_address
+from urllib.parse import quote, urlencode
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+import httpx
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from agents.bridge.channels import BridgeMessage, MessageType
 from core.file_io import atomic_json_write
 from core.paths import APP_NAME, data_root
 
 _API = "/api/im-bots"
+_P3_API = "/api/im-bot"
 _MAX_BODY_BYTES = 65536
+_NO_STORE = {"Cache-Control": "no-store"}
 _MAX_TEXT = 8000
 _MAX_DECISION_RECEIPTS = 512
 _DECISION_BUCKET_SECONDS = 60
 _STALE_CARD = "该审批卡片已过期或缺少闸门编号，请刷新最新卡片"
 _SURROGATES = re.compile(r"[\ud800-\udfff]")
 _MASK = "***"
+_SECRET_FIELDS = {"verification_token", "bot_token", "webhook_secret", "app_secret", "bridge_token"}
+_CONNECTOR_FIELDS = {
+    "telegram": {"bot_username": "", "bot_token": "", "webhook_secret": ""},
+    "feishu": {"app_id": "", "app_secret": ""},
+    "wecom": {"bridge_token": ""},
+    "webhook": {"bridge_token": ""},
+}
+_WEBHOOK_SECRETS = {"telegram": "webhook_secret", "wecom": "bridge_token", "webhook": "bridge_token"}
 _DEFAULTS = {
     "enabled": False,
     "verification_token": "",
@@ -46,6 +71,7 @@ _CHANNELS = {
 }
 _HELP = (
     "/status 状态和待审批节点\n"
+    "/ask 总结当前研究进度\n"
     "/approve <run_id> 同意 · /reject <run_id> [原因] 拒绝\n"
     "/metrics <指标草案> 指标审计 · /scoop <研究构想> 碰撞审计\n"
     "/arxiv <编号或链接> 添加论文 · /help 命令指南"
@@ -218,6 +244,13 @@ def _settings_patch(current: dict, patch: dict, *, keep_mask: bool) -> dict:
             raise ValueError("频道配置包含无效字段")
         settings = dict(previous)
         for key, value in changes.items():
+            if key in _SECRET_FIELDS:
+                if value is None and keep_mask:  # 显式清除使用 null。
+                    value = ""
+                elif value in ("", _MASK) and keep_mask:
+                    continue
+                elif value == _MASK:
+                    raise ValueError("配置文件含掩码令牌")
             if type(previous[key]) is bool:
                 valid = type(value) is bool
             elif key == "allowed_senders":
@@ -231,10 +264,6 @@ def _settings_patch(current: dict, patch: dict, *, keep_mask: bool) -> dict:
                 valid = isinstance(value, str) and (value == "" or bool(_id(value)))
             if not valid:
                 raise ValueError(f"频道配置字段 {key} 的类型或长度无效")
-            if key == "verification_token" and value == _MASK:
-                if keep_mask:
-                    continue
-                raise ValueError("配置文件含掩码令牌")
             settings[key] = value
         result[channel] = settings
     return result
@@ -392,8 +421,8 @@ class IMBotGateway:
         self._decisions = OrderedDict()
 
     def _load(self):
-        defaults = {channel: dict(_DEFAULTS, allowed_senders=[]) for channel in _CHANNELS}
-        defaults["telegram"]["bot_username"] = ""
+        defaults = {channel: dict(_DEFAULTS, allowed_senders=[], **_CONNECTOR_FIELDS[channel])
+                    for channel in _CHANNELS}
         try:
             disk = self.config_path.read_text(encoding="utf-8")
         except FileNotFoundError:
@@ -407,22 +436,30 @@ class IMBotGateway:
             raise HTTPException(503, "IM Bot 配置不可读取") from exc
 
     @staticmethod
-    def _public_config(settings):
-        channels = {name: dict(values, verification_token=_MASK if values["verification_token"] else "")
-                    for name, values in settings.items()}
+    def _public_config(settings, *, legacy=False):
+        channels = {
+            name: {key: (_MASK if value else "") if key in _SECRET_FIELDS else value
+                   for key, value in values.items()
+                   if not legacy or value or key in _DEFAULTS or key == "bot_username"}
+            for name, values in settings.items()
+        }
         readiness = {}
         for name, values in settings.items():
-            missing = [field for field in ("enabled", "verification_token", "allowed_senders") if not values[field]]
+            secret = _WEBHOOK_SECRETS.get(name, "verification_token")
+            required = {"enabled": values["enabled"],
+                        "verification_token" if legacy else secret: values[secret] or values["verification_token"],
+                        "allowed_senders": values["allowed_senders"]}
+            missing = [key for key, value in required.items() if not value]
             readiness[name] = {"ready": not missing, "missing": missing}
         return {"channels": channels, "readiness": readiness,
                 "capabilities": {name: dict(values) for name, values in _CHANNELS.items()},
                 "safety": {"personal_wechat": {"supported": False, "guidance": "为保护账号，禁止个人微信逆向 Hook。"},
                            "require_allowlist": True}}
 
-    def get_config(self):
-        return self._public_config(self._read_config())
+    def get_config(self, *, legacy=False):
+        return self._public_config(self._read_config(), legacy=legacy)
 
-    def update_config(self, payload):
+    def update_config(self, payload, *, legacy=False):
         with self._config_lock:
             current = self._read_config()
             try:
@@ -437,7 +474,7 @@ class IMBotGateway:
                 atomic_json_write(self.config_path, settings)
             except OSError as exc:
                 raise HTTPException(503, "IM Bot 配置保存失败") from exc
-        return self._public_config(settings)
+        return self._public_config(settings, legacy=legacy)
 
     def _record(self, channel, direction, status, *, simulated=False, interaction_id=None):
         # 只保留操作结果元数据，消息、发送者输入及平台凭证不会进入审计缓冲。
@@ -487,6 +524,8 @@ class IMBotGateway:
             title, body = "科研 Bot 命令", _HELP
         elif command == "/status":
             title, body = "科研状态", _status(project_id)
+        elif command == "/ask":
+            title, body = "本机科研进度", _status(project_id)
         elif command in ("/approve", "/reject"):
             title = "工作流人工确认"
             status, body = self._decide(command, argument, event, simulate)
@@ -532,24 +571,37 @@ class IMBotGateway:
         return result
 
     def webhook(self, channel, payload, bridge_token, telegram_secret):
+        return self._handle_inbound(channel, payload, bridge_token, telegram_secret)
+
+    def handle_polled_update(self, channel, payload):
+        """仅供已由平台认证的本机连接器调用，仍执行频道和白名单检查。"""
+        if channel not in ("telegram", "feishu"):
+            raise HTTPException(404, "未知本机 IM Bot 频道")
+        return self._handle_inbound(channel, payload, None, None, polled=True)
+
+    def _handle_inbound(self, channel, payload, bridge_token, telegram_secret, *, polled=False):
         if channel not in _CHANNELS:
             raise HTTPException(404, "未知 IM Bot 频道")
         settings = self._read_config()[channel]
-        expected = settings["verification_token"]
-        handshake = channel == "feishu" and payload.get("type") == "url_verification"
+        secret = _WEBHOOK_SECRETS.get(channel)
+        expected = settings.get(secret) or settings["verification_token"]
+        handshake = not polled and channel == "feishu" and payload.get("type") == "url_verification"
         if not handshake and not settings["enabled"]:
             self._record(channel, "inbound", "disabled")
             raise HTTPException(403, "频道未启用")
-        received = _verification_token(channel, payload)
-        if channel == "telegram" and telegram_secret is not None:
-            received = telegram_secret
-        elif not handshake and bridge_token is not None:
-            received = bridge_token
-        if (expected and not _token_matches(expected, received)) or (not expected and not handshake):
-            self._record(channel, "inbound", "invalid_token")
-            raise HTTPException(403, "频道令牌无效或未配置")
+        if not polled:
+            received = _verification_token(channel, payload)
+            if channel == "telegram" and telegram_secret is not None:
+                received = telegram_secret
+            elif not handshake and bridge_token is not None:
+                received = bridge_token
+            if (expected and not _token_matches(expected, received)) or (not expected and not handshake):
+                self._record(channel, "inbound", "invalid_token")
+                raise HTTPException(403, "频道令牌无效或未配置")
         try:
             event = parse_inbound_event(channel, payload)
+            if isinstance(event, dict) and not handshake:
+                raise ValueError("本机连接器只接收指令事件")
         except (ValueError, RecursionError) as exc:
             self._record(channel, "inbound", "invalid_payload")
             raise HTTPException(422, "IM Bot 事件格式无效") from exc
@@ -597,6 +649,438 @@ def _local(request: Request):
         raise HTTPException(403, "此 IM Bot 接口仅供本机同源页面使用")
 
 
+class _LocalIMRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def handle(request):
+            try:
+                response = await handler(request)
+            except StarletteHTTPException as exc:
+                exc.headers = {**(exc.headers or {}), **_NO_STORE}
+                raise
+            except RequestValidationError as exc:
+                response = await request_validation_exception_handler(request, exc)
+            except Exception as exc:
+                # 内部异常可能携带请求或凭证，日志和响应只使用安全信息。
+                logging.getLogger(__name__).error("IM Bot 本机接口执行失败 (%s)", type(exc).__name__)
+                response = JSONResponse({"detail": "IM Bot 本机接口执行失败"}, status_code=500)
+            response.headers.update(_NO_STORE)
+            return response
+
+        return handle
+
+
+_CONNECTOR_MODES = {"telegram": "long_polling", "feishu": "websocket", "wecom": "webhook_bridge"}
+_CONNECTOR_KEYS = {"telegram": ("bot_token",), "feishu": ("app_id", "app_secret")}
+_CONNECTOR_NAMES = {"telegram": "Telegram", "feishu": "飞书"}
+_FEISHU_SDK_GUIDANCE = (
+    "本机未安装 lark-oapi，可运行 pip install lark-oapi 启用免公网 IP 飞书长连接，"
+    "或使用 /api/im-bot/webhook/feishu 桥接模式"
+)
+_BACKOFF = (2, 5, 15, 30)
+_FEISHU_LOOP_LOCK = threading.Lock()
+_FEISHU_DISCOVERY_TIMEOUT = 2
+
+
+async def _connector_http(url, *, method, payload, timeout, headers=None):
+    # 直接使用 transport，避免 AsyncClient 的请求日志记录含令牌的 Telegram URL。
+    request = httpx.Request(method, url, json=payload, headers=headers,
+                            extensions={"timeout": httpx.Timeout(timeout).as_dict()})
+    platform = "Telegram" if request.url.host == "api.telegram.org" else "Feishu"
+    try:
+        async with httpx.AsyncHTTPTransport() as transport:
+            response = await transport.handle_async_request(request)
+            try:
+                if not response.is_success:
+                    raise RuntimeError(f"{platform} API returned HTTP {response.status_code}")
+                await response.aread()
+                return response.json()
+            finally:
+                await response.aclose()
+    except (httpx.HTTPError, ValueError):
+        pass
+    # 在 except 外抛出，避免新异常保留可能含完整 URL 的底层异常。
+    raise RuntimeError(f"{platform} API request failed")
+
+
+@dataclass(repr=False)
+class _ConnectorRun:
+    state: str = "stopped"
+    started_at: float | None = None
+    last_poll_at: float | None = None
+    messages_handled: int = 0
+    last_error: str | None = None
+    stop: threading.Event = field(default_factory=threading.Event)
+    thread: threading.Thread | None = None
+    credentials: tuple[str, ...] = ()
+    next_offset: int = 0
+
+
+class _FeishuEvents:
+    def __init__(self, handler):
+        self._handler = handler
+
+    def _do_without_validation(self, body):
+        # SDK 已验证 WebSocket 会话，保留原始事件结构供网关解析文本及卡片回调。
+        return self._handler(json.loads(body))
+
+
+class IMConnectorManager:
+    """每个频道最多运行一个线程，停止中的线程退出后才可重启。
+
+    http_fn 接收 URL、method、payload、timeout 及可选 headers，返回 JSON 对象或其 awaitable。
+    """
+
+    def __init__(self, gateway: IMBotGateway, *, http_fn=_connector_http):
+        self.gateway = gateway
+        self._http_fn = http_fn
+        self._lock = threading.RLock()
+        self._runs = {channel: _ConnectorRun() for channel in _CONNECTOR_MODES}
+        self._runs["wecom"].state = "webhook_only"
+        self._closing = False
+
+    def _snapshot(self, channel, run):
+        active = run.thread is not None
+        status = {"state": run.state, "mode": _CONNECTOR_MODES[channel], "active": active,
+                  "connecting": active and run.last_poll_at is None and run.last_error is None and not run.stop.is_set(),
+                  "stopping": active and run.stop.is_set(), "started_at": run.started_at,
+                  "last_poll_at": run.last_poll_at, "messages_handled": run.messages_handled,
+                  "last_error": run.last_error}
+        if channel == "wecom":
+            status["guidance"] = "请使用支持微信互通的企业微信官方桥接 /api/im-bot/webhook/wecom。"
+        return status
+
+    def status(self):
+        with self._lock:
+            return {channel: self._snapshot(channel, run) for channel, run in self._runs.items()}
+
+    def _require_channel(self, channel):
+        if channel not in self._runs:
+            raise HTTPException(404, "未知 IM Bot 频道")
+
+    def start(self, channel):
+        with self._lock:
+            self._require_channel(channel)
+            previous = self._runs[channel]
+            if channel == "wecom" or previous.thread is not None:
+                return self._snapshot(channel, previous)
+            if self._closing:
+                raise HTTPException(503, "IM Bot 正在关闭")
+            settings = self.gateway._read_config()[channel]
+            name = _CONNECTOR_NAMES[channel]
+            keys = _CONNECTOR_KEYS[channel]
+            credentials = tuple(settings[key] for key in keys)
+            if not settings["enabled"] or not all(credentials):
+                raise HTTPException(400, f"请启用{name}频道并保存 {'、'.join(keys)} 后再启动长连接")
+            if channel == "feishu" and "lark_oapi" not in sys.modules and find_spec("lark_oapi") is None:
+                self._runs[channel] = run = _ConnectorRun(state="sdk_missing", last_error=_FEISHU_SDK_GUIDANCE)
+                return self._snapshot(channel, run)
+            run = _ConnectorRun(credentials=credentials)
+            if channel == "telegram" and previous.credentials == credentials:
+                run.next_offset = previous.next_offset
+            self._runs[channel] = run
+            run.started_at = time.time()
+            if channel == "telegram":
+                run.state = "running"
+            run.thread = threading.Thread(target=self._worker, args=(channel, run), daemon=True,
+                                          name=f"im-bot-{channel}")
+            try:
+                run.thread.start()
+            except RuntimeError:
+                run.thread = None
+                run.state = "error"
+                run.last_error = "本机连接器线程启动失败"
+            return self._snapshot(channel, run)
+
+    def stop(self, channel):
+        with self._lock:
+            self._require_channel(channel)
+            run = self._runs[channel]
+            thread = run.thread
+            if thread is not None:
+                run.stop.set()
+            elif channel != "wecom":
+                run.state, run.last_error = "stopped", None
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=1)
+        with self._lock:
+            return self._snapshot(channel, self._runs[channel])
+
+    def config_changed(self):
+        with self._lock:
+            settings = self.gateway._read_config()
+            for channel, keys in _CONNECTOR_KEYS.items():
+                run = self._runs[channel]
+                values = settings[channel]
+                if run.thread and (not values["enabled"] or tuple(values[key] for key in keys) != run.credentials):
+                    run.stop.set()
+
+    def shutdown(self):
+        with self._lock:
+            self._closing = True
+            threads = [run.thread for run in self._runs.values() if run.thread is not None]
+            for run in self._runs.values():
+                if run.thread is not None:
+                    run.stop.set()
+        deadline = time.monotonic() + 2
+        for thread in threads:
+            if thread is not threading.current_thread():
+                thread.join(max(0, deadline - time.monotonic()))
+
+    def reopen(self):
+        with self._lock:
+            self._closing = False
+
+    def _worker(self, channel, run):
+        try:
+            if channel == "feishu":
+                try:
+                    sdk = import_module("lark_oapi")
+                except ModuleNotFoundError as exc:
+                    if exc.name != "lark_oapi":
+                        raise
+                    with self._lock:
+                        run.state, run.last_error = "sdk_missing", _FEISHU_SDK_GUIDANCE
+                        run.started_at = None
+                    return
+                loop = asyncio.new_event_loop()
+                try:
+                    loop.run_until_complete(self._until_stopped(run, self._feishu_loop(run, sdk)))
+                finally:
+                    try:
+                        loop.run_until_complete(loop.shutdown_asyncgens())
+                    finally:
+                        # 发现任务已取消。原生 DNS 查询可能还在系统执行器中，关闭循环时无需等待它返回。
+                        loop.close()
+            else:
+                asyncio.run(self._until_stopped(run, self._telegram_loop(run)))
+        except Exception:
+            # SDK 和 HTTP 异常可能含完整 URL、凭证或消息。界面和日志只用固定文案。
+            with self._lock:
+                run.state, run.last_error = "error", f"{_CONNECTOR_NAMES[channel]} 连接器启动或运行失败"
+        finally:
+            with self._lock:
+                if run.stop.is_set():
+                    run.state, run.last_error = "stopped", None
+                run.thread = None
+
+    @staticmethod
+    async def _until_stopped(run, operation):
+        task = asyncio.create_task(operation)
+        while not task.done() and not run.stop.is_set():
+            await asyncio.wait((task,), timeout=0.05)
+        if run.stop.is_set() and task.cancel():
+            await asyncio.gather(task, return_exceptions=True)
+        else:
+            await task
+
+    async def _request(self, url, *, method="POST", payload=None, timeout=8, headers=None):
+        args = {"method": method, "payload": payload, "timeout": timeout}
+        if headers is not None:
+            args["headers"] = headers
+        result = self._http_fn(url, **args)
+        return await result if isawaitable(result) else result
+
+    def _poll_ok(self, run):
+        with self._lock:
+            run.state, run.last_error = "running", None
+            run.last_poll_at = time.time()
+
+    def _poll_error(self, run, message):
+        with self._lock:
+            run.state, run.last_error = "error", message
+
+    def _handle_update(self, channel, run, update):
+        if run.stop.is_set():
+            return None
+        try:
+            result = self.gateway.handle_polled_update(channel, update)
+        except HTTPException as exc:
+            if exc.status_code in (403, 422):  # 已由网关记录禁用、白名单拒绝或格式无效。
+                return {}
+            raise
+        if result.get("status") != "ignored":
+            with self._lock:
+                run.messages_handled += 1
+        return result
+
+    async def _telegram_api(self, endpoint, method, *, query=None, payload=None):
+        url = f"{endpoint}/{method}"
+        if query is not None:
+            url += "?" + urlencode(query)
+        result = await self._request(url, method="GET" if query is not None else "POST",
+                                     payload=payload, timeout=25 if query is not None else 8)
+        if _obj(result).get("ok") is not True:
+            raise ValueError("Telegram API 未确认请求")
+        return result.get("result")
+
+    async def _telegram_loop(self, run):
+        endpoint = "https://api.telegram.org/bot" + quote(run.credentials[0], safe=":")
+        failures = 0
+        while not run.stop.is_set():
+            try:
+                updates = await self._telegram_api(endpoint, "getUpdates", query={
+                    "timeout": 20, "offset": run.next_offset,
+                    "allowed_updates": json.dumps(["message", "callback_query"]),
+                })
+                if not isinstance(updates, list):
+                    raise ValueError("Telegram 更新格式无效")
+                self._poll_ok(run)
+                failures = 0
+                for update in updates:
+                    if run.stop.is_set():
+                        break
+                    update_id = _obj(update).get("update_id")
+                    if type(update_id) is not int or update_id < run.next_offset:
+                        continue
+                    reply = self._handle_update("telegram", run, update)
+                    if reply is None:
+                        break
+                    # 指令可能已写入本机工作流，发送失败也不得重放该指令。
+                    run.next_offset = update_id + 1
+                    await self._telegram_reply(endpoint, reply, run)
+                await asyncio.sleep(0)
+            except Exception:
+                self._poll_error(run, "Telegram 长轮询失败，将自动重试。请检查网络、Bot Token 和 Webhook 设置")
+                await asyncio.sleep(_BACKOFF[min(failures, len(_BACKOFF) - 1)])
+                failures += 1
+
+    async def _telegram_reply(self, endpoint, reply, run):
+        ack = reply.get("acknowledgement")
+        requests = []
+        if ack:
+            requests.append(("answerCallbackQuery", {"callback_query_id": ack["callback_query_id"]}))
+        method = reply.get("method")
+        if method == "sendMessage":
+            requests.append((method, {"chat_id": reply["chat_id"], "text": reply["text"]}))
+        elif method == "editMessageText":
+            requests.append((method, {"inline_message_id": reply["inline_message_id"], "text": reply["text"]}))
+        failed = False
+        for method, payload in requests:
+            if run.stop.is_set():
+                return
+            try:
+                await self._telegram_api(endpoint, method, payload=payload)
+            except Exception:
+                failed = True
+        if failed:
+            with self._lock:
+                run.last_error = "Telegram 回复发送失败"
+            self.gateway._record("telegram", "delivery", "failed")
+
+    async def _feishu_loop(self, run, sdk):
+        # 官方 Client 的 start() 使用模块级事件循环且没有 stop()。
+        # 在专属线程内驱动同一 Client 的连接、接收和心跳，关闭时归还 SDK 循环。
+        if not _FEISHU_LOOP_LOCK.acquire(blocking=False):
+            self._poll_error(run, "已有飞书 SDK 长连接在运行")
+            return
+        try:
+            ws_module = import_module("lark_oapi.ws.client")
+            previous = ws_module.loop
+            ws_module.loop = asyncio.get_running_loop()
+            try:
+                failures = 0
+                while not run.stop.is_set():
+                    await self._feishu_session(run, sdk, ws_module)
+                    self._poll_error(run, "飞书长连接不可用，将自动重试。请检查网络和应用长连接配置")
+                    await asyncio.sleep(_BACKOFF[min(failures, len(_BACKOFF) - 1)])
+                    failures += 1
+            finally:
+                ws_module.loop = previous
+        finally:
+            _FEISHU_LOOP_LOCK.release()
+
+    async def _feishu_session(self, run, sdk, ws_module):
+        def on_event(payload):
+            if run.stop.is_set():
+                return None
+            self._poll_ok(run)
+            reply = self._handle_update("feishu", run, payload)
+            if not reply:
+                return None
+            if reply.get("delivery"):
+                asyncio.create_task(self._feishu_reply(run, reply["delivery"]))
+            elif _obj(_obj(payload).get("header")).get("event_type") == "card.action.trigger" and reply.get("card"):
+                return {"card": reply["card"]}
+            return None
+
+        client = sdk.ws.Client(*run.credentials, event_handler=_FeishuEvents(on_event),
+                               auto_reconnect=False, log_level=sdk.LogLevel.CRITICAL)
+        receive = asyncio.Event()
+        original_receive = client._receive_message_loop
+
+        async def receive_until_closed():
+            try:
+                await original_receive()
+            except Exception:
+                pass  # 外层循环统一提示可重试的断连，SDK 异常可能含凭证。
+            finally:
+                receive.set()
+
+        client._receive_message_loop = receive_until_closed
+        original_tasks = asyncio.all_tasks()
+        try:
+            # SDK 在 _connect() 内同步发现端点。先用可取消的 HTTP 完成发现，再交回 SDK 握手。
+            app_id, app_secret = run.credentials
+            endpoint = await asyncio.wait_for(self._request(
+                "https://open.feishu.cn/callback/ws/endpoint",
+                payload={"AppID": app_id, "AppSecret": app_secret},
+                headers={"locale": "zh"},
+                timeout=_FEISHU_DISCOVERY_TIMEOUT,
+            ), timeout=_FEISHU_DISCOVERY_TIMEOUT)
+            data = _obj(_obj(endpoint).get("data"))
+            url = _str(data.get("URL"))
+            if _obj(endpoint).get("code") != 0 or not url.startswith("wss://"):
+                raise ValueError("飞书未返回有效的长连接端点")
+            if isinstance(data.get("ClientConfig"), dict):
+                client._configure(ws_module.ClientConfig(data["ClientConfig"]))
+            if run.stop.is_set():
+                return
+            client._get_conn_url = lambda: url
+            await client._connect()
+            self._poll_ok(run)
+            asyncio.create_task(client._ping_loop())
+            await receive.wait()
+        except Exception:
+            pass  # 交由外层循环按退避策略重试。
+        finally:
+            tasks = asyncio.all_tasks() - original_tasks
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                _, pending = await asyncio.wait(tasks, timeout=0.05)
+                for task in pending:
+                    task.cancel()  # SDK 心跳的 finally 可再次进入 sleep。
+                await asyncio.gather(*tasks, return_exceptions=True)
+            try:
+                await asyncio.wait_for(client._disconnect(), timeout=1)
+            except Exception:
+                pass
+
+    async def _feishu_reply(self, run, delivery):
+        try:
+            app_id, app_secret = run.credentials
+            api = "https://open.feishu.cn/open-apis"
+            auth = _obj(await self._request(f"{api}/auth/v3/tenant_access_token/internal",
+                                            payload={"app_id": app_id, "app_secret": app_secret}))
+            token = _str(auth.get("tenant_access_token"))
+            if run.stop.is_set():
+                return
+            if auth.get("code") != 0 or not token:
+                raise ValueError("飞书 API 未签发访问令牌")
+            payload = {key: value for key, value in delivery.items() if key != "receive_id_type"}
+            query = urlencode({"receive_id_type": delivery["receive_id_type"]})
+            result = _obj(await self._request(f"{api}/im/v1/messages?{query}", payload=payload,
+                                              headers={"Authorization": f"Bearer {token}"}))
+            if result.get("code") != 0:
+                raise ValueError("飞书 API 未确认发送")
+        except Exception:
+            with self._lock:
+                run.last_error = "飞书回复发送失败，请检查机器人发送消息权限"
+            self.gateway._record("feishu", "delivery", "failed")
+
+
 async def _json_body(request: Request):
     # 手动解析有大小上限的 JSON，错误响应不回显请求体或凭证。
     buffer = bytearray()
@@ -617,25 +1101,46 @@ async def _json_body(request: Request):
 
 def register_im_bot_routes(app: FastAPI) -> None:
     gateway = IMBotGateway()
-    local = [Depends(_local)]
+    connectors = IMConnectorManager(gateway)
+    local = APIRouter(dependencies=[Depends(_local)], route_class=_LocalIMRoute)
+    lifespan = app.router.lifespan_context
 
-    @app.get(_API + "/config", dependencies=local)
-    def get_config(response: Response):
-        response.headers["Cache-Control"] = "no-store"
-        return gateway.get_config()
+    @asynccontextmanager
+    async def connector_lifespan(application):
+        async with lifespan(application) as state:
+            connectors.reopen()
+            try:
+                yield state
+            finally:
+                await run_in_threadpool(connectors.shutdown)
 
-    @app.put(_API + "/config", dependencies=local)
-    async def put_config(request: Request, response: Response):
-        response.headers["Cache-Control"] = "no-store"
-        return await run_in_threadpool(gateway.update_config, await _json_body(request))
+    app.router.lifespan_context = connector_lifespan
 
+    @local.get(_P3_API + "/config")
+    @local.get(_API + "/config")
+    def get_config(request: Request):
+        return gateway.get_config(legacy=request.url.path.startswith(_API + "/"))
+
+    @local.put(_P3_API + "/config")
+    @local.put(_API + "/config")
+    async def put_config(request: Request):
+        body = await _json_body(request)
+        return await run_in_threadpool(save_config, body, request.url.path.startswith(_API + "/"))
+
+    def save_config(body, legacy):
+        result = gateway.update_config(body, legacy=legacy)
+        connectors.config_changed()
+        return result
+
+    @app.post(_P3_API + "/webhook/{channel}")
     @app.post(_API + "/webhook/{channel}")
     async def webhook(channel: str, request: Request):
         return await run_in_threadpool(gateway.webhook, channel, await _json_body(request),
                                        request.headers.get("x-im-bot-token"),
                                        request.headers.get("x-telegram-bot-api-secret-token"))
 
-    @app.post(_API + "/test-command", dependencies=local)
+    @local.post(_P3_API + "/test-command")
+    @local.post(_API + "/test-command")
     async def test_command(request: Request):
         body = await _json_body(request)
         channel = body.get("channel")
@@ -644,7 +1149,25 @@ def register_im_bot_routes(app: FastAPI) -> None:
         return await run_in_threadpool(gateway.dispatch_command, body.get("sender_id"), body.get("text"),
                                        channel=channel, project_id=body.get("project_id", ""), simulate=True)
 
-    @app.get(_API + "/events", dependencies=local)
-    def events(response: Response):
-        response.headers["Cache-Control"] = "no-store"
+    @local.get(_P3_API + "/events")
+    @local.get(_API + "/events")
+    def events():
         return {"events": gateway.events()}
+
+    @local.get(_P3_API + "/connectors/status")
+    def connector_status():
+        return {"status": "ok", "connectors": connectors.status()}
+
+    def control(action, channel):
+        status = action(channel)
+        return {"status": "ok", "channel": channel, "connector": status}
+
+    @local.post(_P3_API + "/connectors/{channel}/start")
+    def start_connector(channel: str):
+        return control(connectors.start, channel)
+
+    @local.post(_P3_API + "/connectors/{channel}/stop")
+    def stop_connector(channel: str):
+        return control(connectors.stop, channel)
+
+    app.include_router(local)
