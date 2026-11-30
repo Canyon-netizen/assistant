@@ -93,6 +93,7 @@ def json_file(path):
 
 @pytest.mark.parametrize(("rc", "status", "stdout", "stderr", "expected"), [
     (1, "", "", "HTTP 402 Payment Required", "quota_exhausted"),
+    (4, "failed", "", "已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。 (2056). Retry after the connection recovers.", "quota_exhausted"),
     (402, "", "", "", "quota_exhausted"),
     (1, "insufficient_quota", "", "", "quota_exhausted"),
     (1, "", "quota_exceeded / credit_exhausted", "", "quota_exhausted"),
