@@ -77,9 +77,9 @@ def run(input_data: TranslateInput) -> TranslateOutput:
         return TranslateOutput(result=None, metadata={"error": "text 为空"})
     if input_data.client is None:
         try:
-            from skills.router import LLMClient
+            from skills.router import get_default_client
 
-            client = LLMClient()
+            client = get_default_client()
         except Exception as e:
             return TranslateOutput(result=None, metadata={"error": f"LLM 不可用: {e}"})
     else:
@@ -91,7 +91,13 @@ def run(input_data: TranslateInput) -> TranslateOutput:
         f"formality: {input_data.formality}\n\n---\n{masked}"
     )
     try:
-        translated = client.chat(SYSTEM_PROMPT, user, temperature=0.2)
+        chat_full = getattr(client, "chat_full", None)
+        if callable(chat_full):
+            translated = chat_full(
+                SYSTEM_PROMPT, user, temperature=0.2, thinking=False, reasoning_effort="low",
+            )["text"]
+        else:
+            translated = client.chat(SYSTEM_PROMPT, user, temperature=0.2)
     except Exception as e:
         return TranslateOutput(result=None, metadata={"error": f"LLM 调用失败: {e}"})
     restored, lost = _restore(translated, spans)

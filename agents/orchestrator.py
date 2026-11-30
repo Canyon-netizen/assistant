@@ -24,7 +24,7 @@ MVP 不强制每步都跑 LLM —— 如果某个 agent 未注册或 LLM 不可�
 Usage:
     from agents import Orchestrator, DesignerAgent, FeedbackAgent
 
-    orch = Orchestrator(llm_client=LLMClient())
+    orch = Orchestrator()
     orch.register(DesignerAgent(orch.llm))
     orch.register(FeedbackAgent(orch.llm))
 
@@ -127,7 +127,7 @@ def _extract_json_array(text: str) -> Optional[list]:
                     start = -1
     return None
 
-from skills.router import LLMClient  # noqa: E402
+from skills.router import LLMClient, get_default_client  # noqa: E402
 from agents.gate import Gate, GatePolicy, GateResult  # noqa: E402
 from agents.fact_checker import FactChecker, FactCheckResult  # noqa: E402
 from agents.bridge import MultiBridgeHub, BridgeMessage, MessageType  # noqa: E402
@@ -548,7 +548,7 @@ class Orchestrator:
         citation_graph: Optional[CitationGraph] = None,
         hallucination_detector: Optional[HallucinationDetector] = None,
     ):
-        self.llm = llm_client or LLMClient()
+        self.llm = get_default_client() if llm_client is None else llm_client
         self.gate = Gate(policy=gate_policy or GatePolicy())
         self.fact_checker = fact_checker or FactChecker()
         self._agents: Dict[str, Agent] = {}
@@ -725,7 +725,7 @@ def main():
         base_url=args.base_url,
         api_key=args.api_key,
         model=args.model,
-    ) if (args.base_url or args.api_key or args.model) else LLMClient()
+    ) if (args.base_url or args.api_key or args.model) else get_default_client()
 
     policy = GatePolicy(
         promote_threshold=args.promote,
