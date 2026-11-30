@@ -1,9 +1,29 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Research Assistant</title>
+  <script>
+    // 在样式加载前恢复主题和缓存的自定义色。
+    try {
+      const saved = JSON.parse(localStorage.getItem('ra_appearance_v1'));
+      const theme = saved?.theme_mode || localStorage.getItem('theme');
+      if (['light', 'dark', 'system'].includes(theme)) document.documentElement.dataset.theme = theme;
+      if (['monochrome', 'editorial_paper', 'slate_indigo', 'emerald_lab', 'rose_crimson', 'custom'].includes(saved?.color_style)) {
+        document.documentElement.dataset.colorStyle = saved.color_style;
+      }
+      if (saved?.color_style === 'custom') {
+        for (const [key, token] of Object.entries({ bg: '--bg', surface: '--bg-sidebar', text: '--fg', accent: '--accent' })) {
+          const color = saved.custom_colors?.[key];
+          if (typeof color === 'string' && color.length === 7 && /^#[0-9a-fA-F]{6}$/.test(color)) {
+            document.documentElement.style.setProperty(token, color.toLowerCase());
+          }
+        }
+      }
+    } catch {}
+  </script>
+  <link rel="stylesheet" href="/static/theme.css">
   <link rel="stylesheet" href="/static/css/cursor.css">
   <!-- 论文能力层(js/papers.js 独占)：斜杠命令面板 + 技能执行块 + 论文库面板。
        放在 cursor.css 之后：它只加 .papers-* 规则 + 给 .composer-wrap 补 position，
@@ -35,11 +55,7 @@
        状态由外层 data-state 驱动:normal / tight / full / unknown。
        浮层 .cu-pop:挂在 composer 指示器上,明细全部放这里(见文末一组)。 */
     .cu-ctx, .cu-pop {
-      /* --warning 在深色下是浅黄(#dcdcaa),浅色下是深琥珀(#8b6f00)。
-         cursor.css 的 [data-theme="system"] 浅色分支没有重新定义 --warning,
-         会继承深色的浅黄、在白底上几乎看不见 —— 所以这里自己兜一层,
-         保证两种主题 + system 跟随都可读。 */
-      --cu-alert: #dcdcaa;
+      --cu-alert: var(--warning);
       --cu-fill: var(--accent);
     }
     .cu-ctx {
@@ -51,12 +67,6 @@
       cursor: default;
       /* 常驻 relative:否则 :hover 时才加会带 1px 抖动 */
       position: relative;
-    }
-    :root[data-theme="light"] .cu-ctx,
-    :root[data-theme="light"] .cu-pop { --cu-alert: #8b6f00; }
-    @media (prefers-color-scheme: light) {
-      :root[data-theme="system"] .cu-ctx,
-      :root[data-theme="system"] .cu-pop { --cu-alert: #8b6f00; }
     }
 
     /* 细进度条:轨道 = 剩余(弱化色),填充 = 已用(强调色) */
@@ -525,12 +535,12 @@
 .web-search-body { padding-top: 8px; }
 .web-search-list { margin: 0; padding-left: 18px; }
 .web-search-list li { margin-bottom: 6px; }
-.web-search-list a { color: var(--accent); text-decoration: none; }
+.web-search-list a { color: var(--accent-ink); text-decoration: none; }
 .web-search-list a:hover { text-decoration: underline; }
 .web-search-url { font-size: 11px; opacity: .7; word-break: break-all; }
 .web-search-tag {
   display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 3px;
-  font-size: 10px; background: var(--accent, #4a9eff); color: #fff; opacity: .85;
+  font-size: 10px; background: var(--bg-active); color: var(--fg-strong);
   vertical-align: middle; pointer-events: none;
 }
 .web-search-snip { margin-top: 2px; color: var(--fg-dim); }
@@ -931,7 +941,7 @@
       </details>
       <span class="status-spacer"></span>
       <span class="status-item" id="status-uptime">uptime: -</span>
-      <span class="status-item" id="status-theme">theme: dark</span>
+      <span class="status-item" id="status-theme">theme: light</span>
     </footer>
   </div>
 
@@ -1017,6 +1027,8 @@
   <script src="/static/js/ideation-workbench.js" defer></script>
   <script src="/static/js/files-index.js" defer></script>
   <script src="/static/js/research-shell.js" defer></script>
+  <script src="/static/js/appearance.js" defer></script>
+  <script src="/static/js/agent-hub.js" defer></script>
   <script src="/static/js/chat-search.js" defer></script>
   <!-- 论文能力层(js/papers.js 独占)。
        ⚠️ 放在 chat.js **之后**：boot() 里要挂 fetch 观察器接 chat.js 那条 SSE，
@@ -1043,11 +1055,13 @@
       }[c]));
     }
 
-    // 主题循环: dark → light → system → dark
+    // 快捷切换在白天与黑夜间往返。
     function cycleTheme() {
+      if (window.Appearance?.toggleDayNight) return window.Appearance.toggleDayNight();
       const html = document.documentElement;
-      const cur = html.getAttribute('data-theme') || 'dark';
-      const next = cur === 'dark' ? 'light' : cur === 'light' ? 'system' : 'dark';
+      const cur = html.getAttribute('data-theme');
+      const dark = cur === 'dark' || (cur === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+      const next = dark ? 'light' : 'dark';
       html.setAttribute('data-theme', next);
       const statusTheme = document.getElementById('status-theme');
       if (statusTheme) statusTheme.textContent = `theme: ${next}`;
@@ -1157,16 +1171,11 @@
     // 注意:setActivity / sendMessage / openMonitor / refreshMonitor / 等由 chat.js 提供为全局函数
     // 不要在此 inline 重复定义,否则会被 chat.js 的全局 wrapper 覆盖
 
-    // 启动初始化(合并主题恢复 + 输入框行为 + 健康轮询)
+    // 启动初始化(状态栏 + 输入框行为 + 健康轮询)
     document.addEventListener('DOMContentLoaded', () => {
-      // 恢复主题
-      try {
-        const saved = localStorage.getItem('theme');
-        if (saved) document.documentElement.setAttribute('data-theme', saved);
-      } catch {}
-      const statusTheme = document.getElementById('status-theme');
-      if (statusTheme) {
-        statusTheme.textContent = `theme: ${document.documentElement.getAttribute('data-theme')}`;
+      if (!window.Appearance) {
+        const statusTheme = document.getElementById('status-theme');
+        if (statusTheme) statusTheme.textContent = `theme: ${document.documentElement.dataset.theme}`;
       }
 
       // 自动 resize 输入框 + Enter 发送

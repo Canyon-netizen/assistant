@@ -67,7 +67,7 @@ async function loadSettingsToUI() {
     const s = data.settings || {};
 
     // 主题
-    const theme = s.theme || 'system';
+    const theme = window.Appearance?.getState().theme_mode || s.theme || 'system';
     document.querySelectorAll('input[name="settings-theme"]').forEach(r => {
       r.checked = r.value === theme;
     });
@@ -75,7 +75,22 @@ async function loadSettingsToUI() {
     // 主题色
     const accent = s.accent_color || 'blue';
     const accentEl = document.getElementById('settings-accent');
-    if (accentEl) accentEl.value = accent;
+    if (accentEl) {
+      accentEl.value = accent;
+      if (window.Appearance && !document.getElementById('settings-appearance')) {
+        const trigger = document.createElement('button');
+        trigger.type = 'button';
+        trigger.id = 'settings-appearance';
+        trigger.className = 'shell-button';
+        trigger.textContent = '配色风格';
+        trigger.setAttribute('aria-haspopup', 'dialog');
+        trigger.setAttribute('aria-controls', 'appearance-studio');
+        trigger.setAttribute('aria-expanded', 'false');
+        trigger.addEventListener('click', () => window.Appearance.openStudio(trigger));
+        accentEl.hidden = true;
+        accentEl.after(trigger);
+      }
+    }
 
     // 字体
     const fontSizeEl = document.getElementById('settings-font-size');
@@ -382,8 +397,10 @@ async function saveSettings() {
     }
 
     // 立即应用主题到页面
-    applyTheme(theme);
-    applyAccent(accent);
+    if (!window.Appearance) {
+      applyTheme(theme);
+      applyAccent(accent);
+    }
     applyFontSettings(fontSize, fontFamily);
 
     closeSettings();
@@ -432,9 +449,9 @@ async function resetSettings() {
       return;
     }
 
-    // 本地外观缓存也要清，否则刷新后仍是旧主题
+    if (window.Appearance) await window.Appearance.reset();
     try {
-      localStorage.removeItem('theme');
+      if (!window.Appearance) localStorage.removeItem('theme');
       localStorage.removeItem('accent');
       localStorage.removeItem('fontSize');
       localStorage.removeItem('fontFamily');
@@ -452,7 +469,9 @@ async function resetSettings() {
 /**
  * 应用主题（对接 A-001-1）
  */
-function applyTheme(theme) {  const html = document.documentElement;
+function applyTheme(theme) {
+  if (window.Appearance) return window.Appearance.applyAppearance({ theme_mode: theme });
+  const html = document.documentElement;
   if (theme === 'system') {
     html.removeAttribute('data-theme');
   } else {
@@ -464,7 +483,8 @@ function applyTheme(theme) {  const html = document.documentElement;
 /**
  * 应用主题色（对接 A-001-2）
  */
-function applyAccent(color) {
+function applyAccent(color, options) {
+  if (window.Appearance) return window.Appearance.applyAccent(color, options);
   document.documentElement.setAttribute('data-accent', color);
   localStorage.setItem('accent', color);
 }
@@ -635,12 +655,17 @@ function initRealtimeSettings() {
 
     // 主题单选
     if (el.name === 'settings-theme' && el.checked) {
-      updateSetting('general', 'theme', el.value);
+      if (window.Appearance) applyTheme(el.value);
+      else updateSetting('general', 'theme', el.value);
       return;
     }
 
     // 下拉类
     const key = el.id ? SELECT_MAP[el.id] : null;
+    if (key === 'accent_color' && window.Appearance) {
+      applyAccent(el.value, { explicit: true });
+      return;
+    }
     if (key) updateSetting('general', key, el.value);
   });
 }
