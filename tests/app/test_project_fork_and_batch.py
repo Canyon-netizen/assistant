@@ -62,8 +62,10 @@ def test_saved_evidence_is_read_only_bounded_and_injected_in_model_draft(workspa
     db = root / 'assistant_state.db'
     with closing(sqlite3.connect(db)) as conn:
         save_matrix(conn, matrix('1', PID, '2026-11-15', '旧洞察'))
-        save_matrix(conn, matrix('2', PID, '2026-11-20'))
+        save_matrix(conn, dict(matrix('2', PID, '2026-11-20'), mode='llm'))
         save_matrix(conn, matrix('3', OTHER, '2026-11-30', '另一课题的矩阵'))
+        save_matrix(conn, dict(matrix('7', PID, '2026-11-23'), mode='extractive_preview', synthesis=[]))
+        save_matrix(conn, dict(matrix('8', PID, '2026-11-24'), mode='extractive_preview', synthesis=['预览不应优先']))
         HISTORY.save(conn, validation('4', TITLE + '！'))
         HISTORY.save(conn, validation('5', '题名不同但明确关联', project_id=PID))
         HISTORY.save(conn, validation('6', TITLE, project_id=OTHER))
@@ -101,6 +103,27 @@ def test_saved_evidence_is_read_only_bounded_and_injected_in_model_draft(workspa
     assert '完整报告不进入提示词' not in json.dumps(calls, ensure_ascii=False)
     assert client.post(PROJECT + '/plans', json=body).json()['plan']['origin']['intelligence_sources'] == sources
     assert len(calls) == 1 and db.read_bytes() == before
+
+
+@pytest.mark.parametrize('synthesis_only', [False, True])
+def test_matrix_evidence_window_stops_at_ten_in_history_order(workspace, synthesis_only):
+    _, root = workspace
+    db = root / 'assistant_state.db'
+    with closing(sqlite3.connect(db)) as conn:
+        save_matrix(conn, dict(matrix('0', PID, '2026-11-01'), mode='llm'))
+        for index in range(2, 10):
+            save_matrix(conn, dict(matrix(str(index), PID, '2026-11-20'), synthesis=[]))
+        save_matrix(conn, dict(matrix('1', PID, '2026-11-20'), mode='extractive_preview', synthesis=[]))
+        save_matrix(conn, matrix('a', PID, '2026-11-20'))
+        conn.execute('UPDATE paper_matrices SET matrix_json=? WHERE matrix_id=?', ('bad', 'a' * 32))
+        conn.commit()
+    with research_plans._read_only(db) as conn:
+        evidence = research_plans._matrix_evidence(conn, PID, synthesis_only=synthesis_only)
+    if synthesis_only:
+        assert evidence is None
+    else:
+        assert evidence['matrix_id'] == '1' * 32
+        assert evidence['synthesis'] == []
 
 
 def test_only_explicit_links_supply_idea_evidence_and_escaped_text_is_bounded(workspace):
@@ -274,6 +297,88 @@ def prepare_source(client):
     return confirmed.json()['direction']['body']
 
 
+def test_fork_suggest_rejects_archived_source_before_generating(workspace, monkeypatch):
+    client, _ = workspace
+    assert batch(client, '1', 1, [dict(paper_id=PAPER, note='归档前保存的文献备注')]).status_code == 200
+    archived = client.patch(PROJECT, json=dict(revision=2, status='archived'))
+    assert archived.status_code == 200, archived.text
+
+    calls = []
+
+    def model_target(settings):
+        calls.append('model')
+        return LLMTarget('ollama', '', '', '', '未配置模型')
+
+    def heuristic(context):
+        calls.append('heuristic')
+        return {}
+
+    monkeypatch.setattr(LLMTarget, 'from_settings', model_target)
+    monkeypatch.setattr(research_projects, '_heuristic_fork', heuristic)
+    response = client.post(PROJECT + '/fork-suggest', json={})
+    assert response.status_code == 409, response.text
+    assert response.json() == {'detail': '已归档课题不能分拆，请先恢复课题'}
+    assert calls == []
+
+
+def test_fork_suggest_reads_active_context_filters_recommendations_and_writes_nothing(workspace, monkeypatch):
+    client, root = workspace
+    active = prepare_source(client)
+    tag = active['directions'][0]['tag']
+    state_db = root / 'assistant_state.db'
+    with closing(sqlite3.connect(state_db)) as conn:
+        save_matrix(conn, dict(matrix('1', PID, '2026-11-20'), mode='llm'))
+        save_matrix(conn, dict(matrix('2', PID, '2026-11-21'), mode='extractive_preview', synthesis=[]))
+        save_matrix(conn, matrix('3', OTHER, '2026-11-22', '其他课题的空白'))
+    paths = [root / 'research_projects.db', state_db]
+    before = [path.read_bytes() for path in paths]
+    suggestion = dict(title='推理预算独立评估', objective='在固定预算下比较推理成本并记录适用条件。' * 8,
+                      rationale='分拆同预算对照，整体系统实验留在源课题。',
+                      recommended_paper_ids=[PAPER, REMOVED, 'foreign', PAPER, {}],
+                      recommended_direction_tags=[tag, 'not-active', tag])
+    calls = []
+
+    class Model:
+        def chat_full(self, system, payload, **kwargs):
+            calls.append((self.timeout, kwargs, json.loads(payload)))
+            return {'text': json.dumps(suggestion)}
+
+    target = LLMTarget('openai', 'mock', 'https://example.test/v1', 'fake')
+    def build_client(self, max_tokens):
+        assert max_tokens == 1200
+        return (None, self.reason) if self.reason else (Model(), '')
+    monkeypatch.setattr(LLMTarget, 'from_settings', lambda settings: target)
+    monkeypatch.setattr(LLMTarget, 'build_client', build_client)
+    response = client.post(PROJECT + '/fork-suggest', json={'hint': '独立验证同预算对照'})
+    assert response.status_code == 200, response.text
+    assert response.json() == dict(status='ok', mode='llm', provider='openai', model='mock',
+                                   suggestion=dict(suggestion, stage='idea_review',
+                                                   recommended_paper_ids=[PAPER], recommended_direction_tags=[tag]))
+    [(timeout, kwargs, context)] = calls
+    assert timeout == 30 and kwargs == dict(temperature=0.3, thinking=False, max_tokens=1200)
+    assert context['hint'] == '独立验证同预算对照'
+    assert context['project']['title'] == TITLE and context['project']['stage'] == 'experiment'
+    assert context['project']['objective'] == '对照固定预算下的准确率与耗时'
+    assert {row['paper_id']: (row['title'], row['note']) for row in context['papers']} == {
+        PAPER: ('论文 ' + PAPER, '只复制这篇的备注'), SECOND: ('论文 ' + SECOND, '保留在源课题')}
+    assert context['direction_tags'] == [tag, 'other']
+    assert context['matrix']['matrix_id'] == '1' * 32
+    assert '缺少同预算对照' in context['matrix']['synthesis']
+    assert [path.read_bytes() for path in paths] == before
+
+    monkeypatch.setattr(LLMTarget, 'from_settings',
+                        lambda settings: LLMTarget('ollama', '', '', '', '未选择本地模型'))
+    response = client.post(PROJECT + '/fork-suggest', json={})
+    assert response.status_code == 200, response.text
+    fallback = response.json()
+    assert fallback['mode'] == 'heuristic' and fallback['fallback_reason'] == '未选择本地模型'
+    assert fallback['provider'] == 'ollama' and fallback['model'] == ''
+    assert '缺少同预算对照' in fallback['suggestion']['objective']
+    assert set(fallback['suggestion']['recommended_paper_ids']) == {PAPER, SECOND}
+    assert fallback['suggestion']['recommended_direction_tags'] == [tag]
+    assert len(calls) == 1 and [path.read_bytes() for path in paths] == before
+
+
 def test_fork_copies_selected_active_papers_and_directions_without_touching_source(workspace):
     client, root = workspace
     active = prepare_source(client)
@@ -364,4 +469,5 @@ def test_new_routes_are_wired_into_full_application(workspace):
 
     paths = {getattr(route, 'path', None) for route in create_app().routes}
     assert {'/api/research-projects/{project_id}/fork',
+            '/api/research-projects/{project_id}/fork-suggest',
             '/api/research-projects/{project_id}/papers/batch'} <= paths

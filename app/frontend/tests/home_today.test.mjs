@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {Element,walk} from './helpers/workflow-dom.mjs';
-const scripts=['paper-card','paper-feedback','project-artifacts','research-shell'].map(name=>readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'));
+const scripts=['paper-card','paper-feedback','project-artifacts','project-chat','research-shell'].map(name=>readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'));
 const PID='a'.repeat(32);
 const project={id:PID,title:'课题甲',objective:'研究目标',stage:'literature',status:'active'};
 const paper={id:'arxiv:1706.03762v1',title:'真实必读',url:'https://arxiv.org/abs/1706.03762v1',score:0.987654,published:'2026-11-20',reading_depth:'body',why:'与课题相关'};
@@ -34,6 +34,7 @@ function harness(handler=()=>null) {
   };
   const ctx=vm.createContext({window,document:doc,fetch,AbortController,URL,console,setTimeout:(fn,ms)=>{const id={};timers.set(id,{fn,ms});return id;},clearTimeout:id=>timers.delete(id)});
   scripts.forEach(src=>vm.runInContext(src,ctx));
+  window.ProjectChat.start=(subject,material,prompt)=>actions.push(['copilot-chat',subject.id,material,prompt]);
   const mount=window.PaperFeedback.mount;
   window.PaperFeedback.mount=(node,options)=>{mounts.push({node,options});return mount(node,options);};
   const host=doc.getElementById('research-home');
@@ -45,7 +46,7 @@ function harness(handler=()=>null) {
 test('三栏置顶，最多五篇真卡片与反馈；数据日期不冒充今天，原首页内容保留',async()=>{
   const data=payload();data.must_read.items=Array.from({length:7},(_,i)=>({...paper,id:paper.id+i}));
   const h=harness(url=>url==='/api/home/today'?response(data):null);await h.start();
-  assert.deepEqual(h.host.querySelectorAll('[data-today-section]').map(n=>n.dataset.todaySection),['must_read','waiting','in_progress']);
+  assert.deepEqual(h.doc.getElementById('shell-today-sections').querySelectorAll('[data-today-section]').map(n=>n.dataset.todaySection),['must_read','waiting','in_progress']);
   assert.equal(h.host.querySelectorAll('.pc-card').length,5);
   assert.equal(h.host.querySelectorAll('.pc-compact').length,5);
   const picks=h.column('must_read');assert.match(picks.textContent,/数据日期 2026-11-21/);assert.match(picks.textContent,/未按反馈过滤/);assert.match(picks.textContent,/依据：与课题相关/);
@@ -59,6 +60,40 @@ test('三栏置顶，最多五篇真卡片与反馈；数据日期不冒充今�
   const hosts=h.host.querySelectorAll('.pf-host');assert.ok(hosts.every(node=>h.mounts.some(m=>m.node===node)));
   assert.ok(hosts.every(node=>JSON.stringify(h.mounts.findLast(m=>m.node===node).options.projects)===JSON.stringify([{id:PID,title:'课题甲'}])));
   assert.ok(h.calls.every(c=>!c.options.method || c.options.method==='GET'));
+});
+test('AI 参谋置顶，读取现有阶段和计数，通过三个动作进入原有界面',async()=>{
+  const h=harness(url=>url==='/api/research-projects'?response({status:'ok',projects:[
+    {...project,id:'b'.repeat(32),title:'已归档课题',status:'archived'},
+    {...project,title:'实验课题 <img src=x>',stage:'experiment'}, {...project,id:'c'.repeat(32),title:'次要课题'}
+  ]}):null);
+  await h.start();
+  const card=h.column('ai_copilot');
+  assert.equal(h.host.querySelectorAll('[data-today-section]')[0],card);
+  assert.match(card.textContent,/AI 今日科研参谋.*实验课题 <img src=x>.*实验与复现.*1 项在等决定、1 项进行中.*消融实验/s);
+  assert.equal(card.querySelector('img'),null);
+  assert.equal(card.querySelectorAll('button').length,3);
+  const reads=h.calls.length;
+  await h.click('copilot-chat');await h.click('copilot-ideation');await h.click('copilot-project');
+  assert.deepEqual(h.actions.slice(-3),[
+    ['copilot-chat',PID,null,h.window.ProjectChat.promptForStage('experiment')],['view','ideas'],['project',PID]
+  ]);
+  assert.match(h.actions.at(-3).at(-1),/防作弊验证清单/);
+  assert.equal(h.calls.length,reads);
+});
+
+test('没有活跃课题时可创建课题，进行中栏读取失败时可使用已读任务',async()=>{
+  const noProjects=harness(url=>url==='/api/research-projects'?response({status:'ok',projects:[]}):null);
+  await noProjects.start();
+  const card=noProjects.column('ai_copilot');
+  assert.match(card.textContent,/创建首个研究课题/);
+  assert.equal(homeAction(card,'copilot-chat').disabled,true);
+  await noProjects.click('copilot-project');
+  assert.deepEqual(noProjects.actions.at(-1),['project',undefined]);
+  const data=payload();data.in_progress={status:'unavailable',items:[]};
+  const h=harness(url=>url==='/api/home/today'?response(data):url.includes('task-reminders')?
+    response({status:'ok',tasks:[{id:'d'.repeat(32),title:'任务',task_status:'in_progress',due_at:1700000000}]}):null);
+  await h.start();
+  assert.match(h.column('ai_copilot').textContent,/1 项在等决定、已读任务中 1 项进行中/);
 });
 for(const key of ['must_read','waiting','in_progress'])for(const status of ['unavailable','not_configured'])test(key+' '+status+' 不影响另两栏',async()=>{
   const data=payload();data[key]={status,reason:'来源未就绪 <img src=x>',items:[]};
@@ -113,7 +148,7 @@ test('精选博客排在必读后，最多四张，显示出处和匹配依据�
     {...blog,url:'https://example.test/fifth',title:'第五篇博客'}
   ])};
   const h=harness(url=>url==='/api/home/today'?response(data):null);await h.start();
-  assert.deepEqual(h.host.querySelectorAll('[data-today-section]').map(n=>n.dataset.todaySection),['must_read','blog_picks','waiting','in_progress']);
+  assert.deepEqual(h.doc.getElementById('shell-today-sections').querySelectorAll('[data-today-section]').map(n=>n.dataset.todaySection),['must_read','blog_picks','waiting','in_progress']);
   const column=h.column('blog_picks');
   assert.match(column.querySelector('h2').textContent,/📰 今日精选博客 5/);
   const browse=homeAction(column,'discovery');assert.equal(browse.textContent,'全部博客 →');
@@ -210,6 +245,6 @@ test('旧接口省略精选博客时，加载期间和完成后只显示原三�
   assert.equal(h.column('blog_picks'),undefined);
   resolve(response(payload()));await start;
   const today=h.doc.getElementById('shell-today');
-  assert.deepEqual(today.querySelectorAll('[data-today-section]').map(n=>n.dataset.todaySection),['must_read','waiting','in_progress']);
+  assert.deepEqual(h.doc.getElementById('shell-today-sections').querySelectorAll('[data-today-section]').map(n=>n.dataset.todaySection),['must_read','waiting','in_progress']);
   assert.doesNotMatch(today.textContent,/今日精选博客|没读到|无法判读/);
 });

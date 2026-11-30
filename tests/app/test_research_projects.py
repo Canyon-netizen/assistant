@@ -1,6 +1,7 @@
 """项目到真实任务与运行；用实际存储/产物证明接线，不以样例卡片作验收。"""
 import json
 import sqlite3
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -9,6 +10,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.backend import research_projects as projects
+from app.backend.llm_runtime import LLMTarget
 from app.backend.tasks import TaskStore, register_task_routes
 from workflows import run_workflow
 from workflows.history import RunHistory
@@ -152,6 +154,100 @@ def test_fork_can_request_active_directions_when_source_has_none(setup):
         request_id='b'*32, title='分拆课题', objective='核对方向', copy_active_directions=True))
     assert response.status_code == 201, response.text
     assert response.json()['copied_directions'] == 0
+
+
+def test_fork_suggest_accepts_no_body_and_rejects_invalid_input_before_model(setup, monkeypatch):
+    client, root = setup
+    url = API + '/' + PID + '/fork-suggest'
+    assert create(client).status_code == 201
+    calls = []
+
+    def target(settings):
+        calls.append(settings)
+        return LLMTarget('ollama', '', '', '', '未配置模型')
+
+    monkeypatch.setattr(LLMTarget, 'from_settings', target)
+    for body in ([], {'unknown': True}, {'hint': 42}, {'hint': 'a' * 501}):
+        assert client.post(url, json=body).status_code == 422
+    assert client.post(API + '/' + 'b' * 32 + '/fork-suggest').status_code == 404
+    assert not calls
+
+    before = (root / 'research_projects.db').read_bytes()
+    response = client.post(url)
+    assert response.status_code == 200
+    result = response.json()
+    assert result['status'] == 'ok' and result['mode'] == 'heuristic'
+    assert result['fallback_reason'] == '未配置模型'
+    suggestion = result['suggestion']
+    assert suggestion['stage'] == 'idea_review'
+    assert 100 <= len(suggestion['objective']) <= 1200
+    assert '范围边界' in suggestion['objective']
+    assert suggestion['recommended_paper_ids'] == suggestion['recommended_direction_tags'] == []
+    assert len(calls) == 1 and (root / 'research_projects.db').read_bytes() == before
+    assert not (root / 'assistant_state.db').exists()
+
+
+def test_fork_suggest_falls_back_without_model_observation_when_slots_are_full(setup, monkeypatch):
+    client, _ = setup
+    assert create(client).status_code == 201
+    calls, observations = [], []
+
+    class Model:
+        def chat_full(self, *args, **kwargs):
+            calls.append((args, kwargs))
+            return {'text': ''}
+
+    monkeypatch.setattr(LLMTarget, 'from_settings',
+                        lambda settings: LLMTarget('openai', 'mock', 'https://example.test/v1', 'fake'))
+    monkeypatch.setattr(LLMTarget, 'build_client', lambda *_args, **_kwargs: (Model(), ''))
+    monkeypatch.setattr('app.backend.llm_runtime.record_client_result',
+                        lambda *args: observations.append(args))
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(projects, '_FORK_MODEL_SLOTS', slots)
+    with slots:
+        response = client.post(API + '/' + PID + '/fork-suggest', json={'hint': '独立评估延迟'})
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result['mode'] == 'heuristic'
+    assert result['fallback_reason'] == '当前模型并发繁忙，已切换规则草案'
+    assert '独立评估延迟' in result['suggestion']['objective']
+    assert calls == observations == []
+
+
+def test_fork_suggest_falls_back_for_invalid_json_and_a_blocking_model(setup, monkeypatch):
+    client, _ = setup
+    assert create(client).status_code == 201
+    url = API + '/' + PID + '/fork-suggest'
+    started, unblock, finished = threading.Event(), threading.Event(), threading.Event()
+
+    class InvalidModel:
+        def chat_full(self, *_args, **_kwargs):
+            return {'text': '{"title":"新课题","objective":"过短"}'}
+
+    class SlowModel:
+        def chat_full(self, *_args, **_kwargs):
+            started.set()
+            unblock.wait(2)
+            finished.set()
+            return {'text': '迟到内容'}
+
+    target = LLMTarget('openai', 'mock', 'https://example.test/v1', 'fake')
+    monkeypatch.setattr(LLMTarget, 'from_settings', lambda settings: target)
+    monkeypatch.setattr(LLMTarget, 'build_client', lambda *_args, **_kwargs: (InvalidModel(), ''))
+    invalid = client.post(url, json={'hint': '独立评估延迟'})
+    assert invalid.status_code == 200 and invalid.json()['mode'] == 'heuristic'
+    assert '未通过校验' in invalid.json()['fallback_reason']
+    assert '独立评估延迟' in invalid.json()['suggestion']['objective']
+
+    monkeypatch.setattr(LLMTarget, 'build_client', lambda *_args, **_kwargs: (SlowModel(), ''))
+    monkeypatch.setattr(projects, '_FORK_TIMEOUT', .05)
+    try:
+        slow = client.post(url, json={})
+        assert started.is_set() and not finished.is_set()
+        assert slow.status_code == 200 and slow.json()['mode'] == 'heuristic'
+        assert '超过 30 秒' in slow.json()['fallback_reason']
+    finally:
+        unblock.set()
 
 
 @pytest.mark.parametrize('bad',[True,0,1.5,'1',None])

@@ -5,15 +5,42 @@
   const TASKS = {pending:'待办',in_progress:'进行中',completed:'用户标记完成'};
   const RUNS = {pending:'等待执行',running:'执行中',ok:'执行完成',partial:'部分完成',failed:'执行失败',interrupted:'运行中断'};
   const PAGES = {home:'今天',projects:'课题与关注方向',papers:'论文库与笔记',proactive:'代办与面板',workflows:'研究执行',chat:'科研对话',history:'对话历史',skills:'技能工具',files:'文件索引',discovery:'每日发现',reading:'阅读',ideas:'构思',reports:'汇报',tasks:'代办与面板'};
+  const STAGE_NEXT = {
+    literature:'先圈定一处需要补查的文献空白',
+    idea:'先挑出一条可以证伪的核心假说',
+    idea_review:'先用红队质疑梳理一个两天内可完成的验证',
+    experiment:'先排出消融实验和同预算对照的优先级',
+    writing:'先补齐关键主张与图表之间的证据链',
+    paper_review:'先从审稿视角检查最薄弱的一条证据',
+    rebuttal:'先整理最影响结论的审稿意见和补证据顺序',
+    framing:'先写清一个可验证的问题和研究边界'
+  };
   const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const id = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
   const BLOG_INGEST_LABEL = '＋ 抓取全文并建向量';
   const BLOG_INGEST_PENDING = '正在抓取并建向量…';
   const blogIngests = new Map();
-  let serial = 0, state = {}, observationTimer;
+  let serial = 0, state = {}, observationTimer, toastTimer;
   const el = name => document.getElementById(name);
   const button = (action, label, extra='') => `<button type="button" class="shell-button" data-home-action="${action}" ${extra}>${label}</button>`;
   const hint = text => `<p class="shell-empty">${esc(text)}</p>`;
+  function toast(message, tone='info') {
+    if(!document.body)return;
+    let node=el('shell-toast');
+    if(!node){
+      node=document.createElement('div');
+      node.id='shell-toast';
+      node.className='shell-toast';
+      node.setAttribute('role','status');
+      node.setAttribute('aria-live','polite');
+      document.body.appendChild(node);
+    }
+    clearTimeout(toastTimer);
+    node.dataset.tone=['info','success','error'].includes(tone)?tone:'info';
+    node.textContent=message;
+    node.classList.add('is-visible');
+    toastTimer=setTimeout(()=>node.classList.remove('is-visible'),3200);
+  }
   function content(key, render, empty) {
     const item=state[key];
     if (!item || item.loading) return hint('正在读取…');
@@ -183,17 +210,48 @@
     const d=new Date(typeof value==='number'?value*1000:value);
     return Number.isNaN(d.getTime())?'日期未知':d.toLocaleDateString('zh-CN');
   }
+  function todayCopilot() {
+    const project=state.projects?.rows?.[0];
+    const sections=state.today?.sections;
+    const waiting=sections?.waiting;
+    const progress=sections?.in_progress;
+    const activeTasks=state.tasks?.rows?.filter(task=>task.task_status==='in_progress').length;
+    const waitingText=waiting&&waiting.status!=='unavailable'?`${waiting.items.length} 项在等决定`:'待决定数量暂未读到';
+    const progressText=progress?.status==='ok'?`${progress.items.length} 项进行中`:
+      activeTasks!==undefined?`已读任务中 ${activeTasks} 项进行中`:'进行中数量暂未读到';
+    const canCreate=!project&&Array.isArray(state.projects?.rows);
+    let text='正在读取活跃课题。';
+    if(project)text=`「${project.title}」处于${STAGES[project.stage]}阶段。今日概况为 ${waitingText}、${progressText}。建议${STAGE_NEXT[project.stage]}。`;
+    else if(canCreate)text='可以从一个想解决的问题开始，先创建研究课题。';
+    else if(state.projects?.error)text='活跃课题暂未读到，可重新读取后继续。';
+    return `<section class="shell-card shell-ai-copilot" data-today-section="ai_copilot">
+      <h2>✨ AI 今日科研参谋</h2><p>${esc(text)}</p>
+      <div class="shell-ai-actions">
+        ${button('copilot-chat','💬 让 AI 梳理当前课题下一步',project?'':'disabled')}
+        ${button('copilot-ideation','🛡️ 去构思红队验证')}
+        ${button('copilot-project',canCreate?'＋ 创建首个研究课题':'📂 进入当前课题工作台',project||canCreate?'':'disabled')}
+      </div>
+    </section>`;
+  }
   function paintToday() {
     const host=el('shell-today');if(!host)return;
+    if(!el('shell-today-copilot'))host.innerHTML='<div id="shell-today-copilot"></div><div id="shell-today-sections"></div>';
+    const copilot=el('shell-today-copilot');
+    if(host.todayState!==state.today || host.projectState!==state.projects ||
+      (state.today?.sections?.in_progress?.status!=='ok' && copilot.taskState!==state.tasks)){
+      copilot.innerHTML=todayCopilot();
+      copilot.taskState=state.tasks;
+    }
     // 其他首页请求完成时保留反馈条，避免重复挂载和打断正在操作的菜单。
     if(host.todayState===state.today && host.projectState===state.projects)return;
     host.todayState=state.today;host.projectState=state.projects;
-    host.innerHTML=todaySection('must_read','今日必读',items=>`<div class="shell-today-papers">${items.slice(0,5).map(p=>`<div>${window.PaperCard.html({...p,analysis:p.analysis||{why:p.why}},{compact:true,feedback:true})}${p.id?button('paper','在库里打开',`data-paper-id="${esc(p.id)}"`):''}</div>`).join('')}</div>`,'今天没有要先看的论文')
+    const columns=el('shell-today-sections');
+    columns.innerHTML=todaySection('must_read','今日必读',items=>`<div class="shell-today-papers">${items.slice(0,5).map(p=>`<div>${window.PaperCard.html({...p,analysis:p.analysis||{why:p.why}},{compact:true,feedback:true})}${p.id?button('paper','在库里打开',`data-paper-id="${esc(p.id)}"`):''}</div>`).join('')}</div>`,'今天没有要先看的论文')
       +(state.today?.sections?.blog_picks?todaySection('blog_picks','📰 今日精选博客',blogCards,'今天没有精选博客'):'')
       +`<div class="shell-home-grid">${todaySection('waiting','在等你决定',items=>items.map(item=>`<button type="button" class="shell-status-card" data-home-action="tasks"><strong>${esc(item.title)}</strong><span>来自：${esc(item.from)}</span><span>要你做什么：${esc(item.ask)}</span>${item.since?`<span>从 ${esc(sinceDate(item.since))} 起</span>`:''}</button>`).join(''),'当前没有待决定事项')}
       ${todaySection('in_progress','进行中',items=>items.map(item=>`<article class="shell-status-card"><strong>${esc(item.title)}</strong><p>在哪：${esc(item.where)}</p><p>状态：${esc(item.state)}</p></article>`).join(''),'当前没有进行中的事项')}</div>`;
     const projects=(state.projects?.rows||[]).map(({id,title})=>({id,title}));
-    host.querySelectorAll('.pf-host').forEach(node=>window.PaperFeedback.mount(node,{paperId:node.dataset.pfPaper,projects}));
+    columns.querySelectorAll('.pf-host').forEach(node=>window.PaperFeedback.mount(node,{paperId:node.dataset.pfPaper,projects}));
   }
   function paint() {
     const host=el('research-home');if(!host)return;
@@ -236,7 +294,7 @@
       ['model','/api/chat/status',modelData,false],
       ['library','/api/papers/stats',libraryData],
       ['projects','/api/research-projects',data=>{
-        if(!Array.isArray(data.projects)||data.projects.some(p=>!p||!id(p.id)||typeof p.title!=='string'||typeof p.objective!=='string'||!STAGES[p.stage]||!['active','archived'].includes(p.status)))throw new Error('课题列表无法判读');
+        if(!Array.isArray(data.projects)||data.projects.some(p=>!p||!id(p.id)||typeof p.title!=='string'||typeof p.objective!=='string'||!Object.hasOwn(STAGES,p.stage)||!['active','archived'].includes(p.status)))throw new Error('课题列表无法判读');
         return {rows:data.projects.filter(p=>p.status==='active')};}],
       ['tasks','/api/proactive/task-reminders',data=>{
         if(!Array.isArray(data.tasks)||data.tasks.some(t=>!t||!id(t.id)||typeof t.title!=='string'||!TASKS[t.task_status]||!Number.isFinite(t.due_at)))throw new Error('任务列表无法判读');
@@ -310,6 +368,14 @@
         case 'refresh':return refresh();
         case 'new-project':return await window.ProjectWorkbench.open();
         case 'project':return await window.ProjectWorkbench.open(target.dataset.projectId);
+        case 'copilot-chat': {
+          const project=state.projects?.rows?.[0];
+          if(!project)return;
+          try {return await window.ProjectChat.start(project,null,window.ProjectChat.promptForStage(project.stage));}
+          catch(error){return toast('课题会话未打开：'+error.message,'error');}
+        }
+        case 'copilot-ideation':return open('ideation');
+        case 'copilot-project':return await window.ProjectWorkbench.open(state.projects?.rows?.[0]?.id);
         case 'projects':return window.Chat.setActivity('projects');
         case 'model-settings':window.openSettings();document.querySelector('.settings-tabs [data-tab="llm"]')?.click();return;
         case 'papers':return window.Papers.openPanel();
@@ -344,9 +410,9 @@
     const proactiveTitle=el('shell-proactive-title');if(proactiveTitle)proactiveTitle.textContent=PAGES[name]||'代办与面板';
   }
   function open(name) {
+    if(name==='ideation')name='ideas';
     try {
-      if(name==='reading')window.Chat.setActivity('reading');
-      else if(name==='ideas')window.Chat.setActivity('ideas');
+      if(['reading','ideas','chat'].includes(name))window.Chat.setActivity(name);
       else window.ProactiveClient.openTab({discovery:'papers',reports:'daily',tasks:'tasks'}[name]);
       location(name);
     } catch(error){window.Chat?.toast('打开未完成：'+error.message,'warn');}
@@ -366,7 +432,7 @@
     document.addEventListener('click',event=>{if(!options.contains(event.target))options.open=false;});
     options.addEventListener('keydown',event=>{if(event.key==='Escape'){options.open=false;summary.focus();}});
   }
-  window.ResearchShell={refresh,open,location};
+  window.ResearchShell={refresh,open,location,toast};
   window.addEventListener('activity-changed',event=>location(event.detail.name));
   document.addEventListener('DOMContentLoaded',()=>{
     el('research-home')?.addEventListener('click',action);

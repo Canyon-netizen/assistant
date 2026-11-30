@@ -9,6 +9,7 @@ import sqlite3
 import threading
 import time
 from contextlib import closing
+from itertools import islice
 from pathlib import Path
 
 from app.backend.research_projects import (ProjectStore, ProjectConflict, ProjectStorageError,
@@ -72,25 +73,41 @@ def _evidence_text(value, limit):
     return value[:end]
 
 
-def _compare_evidence(conn, pid):
-    row = conn.execute('''SELECT matrix_id,title,paper_ids_json,matrix_json FROM paper_matrices
-                          WHERE project_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1''', (pid,)).fetchone()
-    if row is None or not row['matrix_id'] or _evidence_text(row['matrix_id'], 100) != row['matrix_id']:
-        return None
-    matrix = decode(row['matrix_json'])
+def _matrix_payload(row, matrix):
     ids = decode(row['paper_ids_json'])
-    if not isinstance(ids, list):
-        raise ValueError('矩阵论文 ID 须为列表')
+    points = matrix.get('synthesis', [])
+    if not isinstance(ids, list) or not isinstance(points, list):
+        raise ValueError('矩阵论文 ID 与横向洞察须为列表')
     paper_ids = []
     for key in ids:
         if (isinstance(key, str) and key and key == key.encode('utf-8', 'replace').decode()
                 and len(encode([*paper_ids, key])) <= 540):
             paper_ids.append(key)
-    points = [_evidence_text(point, 180) for point in matrix.get('synthesis', [])[:5]]
+    points = list(islice(filter(None, (_evidence_text(point, 180) for point in points)), 5))
     verified = matrix.get('stats', {}).get('verified_cells')
     stats = {'verified_cells': verified} if type(verified) is int and 0 <= verified <= 2**53 - 1 else {}
     return dict(matrix_id=row['matrix_id'], title=_evidence_text(row['title'], 120),
-                paper_ids=paper_ids, synthesis=list(filter(None, points)), stats=stats)
+                paper_ids=paper_ids, synthesis=points, stats=stats)
+
+
+def _matrix_evidence(conn, pid, *, synthesis_only=False):
+    # 按历史列表顺序检查最近十条矩阵，分拆只采用深度洞察。
+    rows = conn.execute('''SELECT matrix_id, title, paper_ids_json, matrix_json FROM paper_matrices
+                           WHERE project_id=? ORDER BY created_at DESC, rowid DESC LIMIT 10''', (pid,))
+    latest = None
+    for row in rows:
+        if not row['matrix_id'] or _evidence_text(row['matrix_id'], 100) != row['matrix_id']:
+            continue
+        try:
+            matrix = decode(row['matrix_json'])
+            evidence = _matrix_payload(row, matrix)
+        except (AttributeError, TypeError, ValueError, RecursionError):
+            continue
+        if evidence['synthesis'] and matrix.get('mode') != 'extractive_preview':
+            return evidence
+        if latest is None:
+            latest = evidence
+    return None if synthesis_only else latest
 
 
 def _idea_evidence(conn, pid):
@@ -128,7 +145,7 @@ def _workspace_intelligence(pid, state_path=None) -> tuple[dict, list[dict]]:
     try:
         with _read_only(path) as conn:
             try:
-                matrix = _compare_evidence(conn, pid)
+                matrix = _matrix_evidence(conn, pid)
                 if matrix is not None:
                     payload['compare_matrix'] = matrix
                     sources.append(dict(kind='compare_matrix', id=matrix['matrix_id'], title=matrix['title'],

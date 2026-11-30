@@ -24,7 +24,7 @@ function harness(handler) {
   doc.createElement=tag=>new Element(tag);
   const calls=[],toasts=[],shown=[],ids=[SID,'d'.repeat(32),'e'.repeat(32)];
   const window={};
-  const ctx=vm.createContext({window,document:doc,console,TextDecoder,AbortController,Date,performance,setTimeout,clearTimeout,
+  const ctx=vm.createContext({window,document:doc,console,TextDecoder,AbortController,Event,Date,performance,setTimeout,clearTimeout,
     crypto:{randomUUID:()=>ids.shift()},el:id=>doc.getElementById(id),toast:(...a)=>toasts.push(a),
     fetch:async(url,opts={})=>{calls.push({url,body:opts.body&&JSON.parse(opts.body)});return handler(url,opts);},
     renderMessages:msgs=>shown.push(structuredClone(msgs)),setActivity(){},_resetInputHistory(){},restoreScopeFromMessages(){},
@@ -48,6 +48,75 @@ function harness(handler) {
   return {ctx,window,doc,calls,toasts,shown,input,messages,bar:()=>doc.getElementById('project-chat-scope')};
 }
 const normal=(url,opts)=>opts.method==='POST'?response({status:'ok',session:session(JSON.parse(opts.body).request_id)}):response({status:'ok',session:session(url.split('/').at(-1))});
+
+test('建议提问进入实际聊天输入框，派发输入事件并聚焦，创建请求与普通课题会话相同',async()=>{
+  const h=harness(normal), events=[];
+  h.input.value=' \n ';
+  const prompt=h.window.ProjectChat.promptForStage('experiment');
+  assert.match(prompt,/消融实验与防作弊验证/);
+  assert.match(index,/<textarea\s+id="input"/);
+  h.input.dispatchEvent=event=>{
+    assert.equal(event.type,'input');
+    assert.equal(event.bubbles,true);
+    assert.equal(h.input.value,prompt);
+    events.push('input');
+  };
+  h.input.focus=()=>events.push('focus');
+  h.window.ResearchShell={open:page=>events.push(page),toast:(...args)=>events.push(args)};
+  await h.window.ProjectChat.start(project(),null,prompt);
+  assert.deepEqual(events,['chat','input','focus',['已打开课题会话并预填提问，可修改后回车发送','success']]);
+  assert.deepEqual(h.calls[0].body,{project_id:PID,request_id:SID});
+  assert.equal(h.calls.length,2);
+  assert.equal(h.ctx.state().currentSessionId,SID);
+});
+
+test('读取会话期间输入的未发送草稿保持原样并收到轻量提示',async()=>{
+  const reading=deferred(), reply=deferred(), events=[];
+  const h=harness((url,opts)=>{
+    if(opts.method==='POST')return normal(url,opts);
+    reading.resolve();return reply.promise;
+  });
+  h.input.value='';
+  h.input.dispatchEvent=()=>events.push('input');
+  h.input.focus=()=>events.push('focus');
+  h.window.ResearchShell={open:page=>events.push(page),toast:(...args)=>events.push(args)};
+  const opening=h.window.ProjectChat.start(project(),null,'请梳理下一步');
+  await reading.promise;
+  h.input.value=' 等待期间输入的草稿 ';
+  reply.resolve(response({status:'ok',session:session()}));
+  await opening;
+  assert.equal(h.input.value,' 等待期间输入的草稿 ');
+  assert.deepEqual(events,['chat',['输入框已有未发送草稿，已保留原内容']]);
+  assert.equal(h.ctx.state().currentSessionId,SID);
+});
+
+test('读取会话期间开始流式生成时跳过预填',async()=>{
+  const reading=deferred(), reply=deferred(), events=[];
+  const h=harness((url,opts)=>{
+    if(opts.method==='POST')return normal(url,opts);
+    reading.resolve();return reply.promise;
+  });
+  h.input.value='';
+  h.input.dispatchEvent=()=>events.push('input');
+  h.input.focus=()=>events.push('focus');
+  h.window.ResearchShell={toast:(...args)=>events.push(args)};
+  const opening=h.window.ProjectChat.start(project(),null,'请梳理下一步');
+  await reading.promise;
+  h.ctx.streaming(true);
+  reply.resolve(response({status:'ok',session:session()}));
+  await opening;
+  assert.equal(h.input.value,'');
+  assert.deepEqual(events,[]);
+});
+
+test('读取会话失败时保留输入，也不打开参谋入口或提示预填成功',async()=>{
+  const h=harness((url,opts)=>opts.method==='POST'?normal(url,opts):response({status:'error'},503));
+  const events=[];
+  h.window.ResearchShell={open:()=>events.push('open'),toast:()=>events.push('toast')};
+  await assert.rejects(h.window.ProjectChat.start(project(),null,'请梳理下一步'),/读取未确认/);
+  assert.equal(h.input.value,'保留草稿');
+  assert.deepEqual(events,[]);
+});
 
 test('点击实际项目工作台入口，只绑定已保存课题并打开真实新会话',async()=>{
   assert.ok(index.includes('/static/js/project-chat.js'),'实际首页须加载课题会话组件');
