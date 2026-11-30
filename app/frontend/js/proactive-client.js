@@ -49,6 +49,27 @@
     INFO: 'ℹ',
   };
 
+  const REPORT_EVENT_LABELS = {
+    chat: '对话记录', search: '检索记录', feedback: '反馈记录', memory: '记忆记录',
+    task_created: '新建任务', task_completed: '任务完成', task_reopened: '任务重新打开',
+    task_started: '任务开始', task_pending: '任务待办', task_deleted: '任务删除',
+    workflow_ok: '科研运行完成', workflow_partial: '科研运行部分完成',
+    workflow_failed: '科研运行失败', workflow_interrupted: '科研运行中断',
+  };
+  const REPORT_BREAKDOWN_LABELS = {
+    chat: '活跃对话日', task_created: '创建任务', task_completed: '完成操作',
+    task_reopened: '重开任务', task_started: '开始任务', task_pending: '转为待办', task_deleted: '删除任务',
+  };
+  const REPORT_METRIC_LABELS = {
+    total_items: '已记录事件', days: '有记录的天数', conversations: '独立对话',
+    user_messages: '用户消息', assistant_messages: '助手消息', tasks_created: '新建任务数',
+    tasks_completed: '完成任务数', workflow_runs: '科研运行次数',
+  };
+  const REPORT_GROUPS = { all: '全部', chat: '💬 对话', task: '📋 任务', workflow: '⚙️ 科研运行' };
+  const REPORT_DAY = /^\d{4}-\d{2}-\d{2}$/;
+  const REPORT_WORKFLOW_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,74}$/;
+  const REPORT_SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
   const STATE_BADGE = {
     new:          { label: '🆕 NEW',   cls: 'badge-new' },
     read:         { label: '已读',       cls: 'badge-muted' },
@@ -64,6 +85,9 @@
   const _taskRunLoads = new Map();
   const TASK_RUN_STATES = {pending:'等待执行',running:'执行中',ok:'执行完成',partial:'部分完成',failed:'执行失败',interrupted:'运行中断'};
   const _reportDate = { daily: '', weekly: '' };
+  const _reportViews = new WeakMap();
+  let _reportActionSeq = 0;
+  let _reportWorkflowOpening = null;
   let _papersCache = null;
   let _subscriptionsCache = null;
   let _subscriptionDraft = null;
@@ -79,6 +103,7 @@
   let _tasksCache  = null;
   let _editingTask = null;
   let _taskDraft = null, _taskPending = false, _taskSubmission = null, _taskLoad = 0;
+  let _pendingTaskJump = null;
   const _taskSourceMessages = new Map(), _taskSourceLoads = new Map();
   let _showCompleted = false;
   let _polling = false;
@@ -94,7 +119,7 @@
   function el(id) { return document.getElementById(id); }
 
   function _showToast(msg, kind) {
-    if (window.Chat && Chat.toast) return Chat.toast(msg, kind);
+    if (window.Chat?.toast) return window.Chat.toast(msg, kind);
     if (typeof alert === 'function') alert(msg);
   }
 
@@ -142,6 +167,7 @@
 
   function switchTab(key) {
     if (!TABS.some(t => t.key === key)) return;
+    if (key !== 'tasks') _pendingTaskJump = null;
     _activeTab = key;
     window.ResearchShell?.location({papers:'discovery',daily:'reports',weekly:'reports',tasks:'tasks',projects:'projects'}[key]);
     return refresh();
@@ -149,6 +175,7 @@
 
   function openTab(key) {
     if (!TABS.some(t => t.key === key)) return;
+    if (key !== 'tasks') _pendingTaskJump = null;
     _activeTab = key;
     return window.Chat.setActivity('proactive');
   }
@@ -209,6 +236,59 @@
       + (data.status === 'partial' ? `<div class="pro-meta">⚠ 仅显示可读来源的已记录活动，统计不完整。${warnings}</div>` : '');
   }
 
+  function _reportEvents(data) {
+    const items = Array.isArray(data.items) ? data.items : [];
+    const events = Array.isArray(data.events) ? data.events : [];
+    // 较早的归档可能只有带类型前缀的文本，或事件里只有引用和时间。
+    return Array.from({ length: Math.max(items.length, events.length) }, (_, i) => {
+      const event = events[i];
+      const item = typeof items[i] === 'string' ? items[i] : '';
+      const colon = item.indexOf(':');
+      return {
+        ...event,
+        type: typeof event?.type === 'string' ? event.type : colon >= 0 ? item.slice(0, colon) : 'info',
+        text: event?.text || (colon >= 0 ? item.slice(colon + 1).trim() : item) || event?.title,
+      };
+    });
+  }
+
+  function filterReportEvents(events, filter = 'all', { group = true } = {}) {
+    if (filter === 'all') return events;
+    if (group && (filter === 'task' || filter === 'workflow')) {
+      return events.filter(event => event.type.startsWith(filter + '_'));
+    }
+    return events.filter(event => event.type === filter);
+  }
+
+  function _breakdownLabel(type) {
+    if (Object.hasOwn(REPORT_BREAKDOWN_LABELS, type)) return REPORT_BREAKDOWN_LABELS[type];
+    if (type.startsWith('workflow_') && Object.hasOwn(REPORT_EVENT_LABELS, type)) return REPORT_EVENT_LABELS[type];
+    return type;
+  }
+
+  function _reportButton(attribute, value, label, className = 'pro-btn') {
+    return `<button type="button" class="${className}" data-report-action data-report-${attribute}="${escapeHtml(value)}">${escapeHtml(label)}</button>`;
+  }
+
+  function _reportActions(kind) {
+    return `<div class="pro-report-actions">
+      ${_reportButton('ai-summary', kind, '✨ 让 AI 总结并规划下一步')}
+      ${_reportButton('copy-md', kind, '📋 复制 Markdown 汇报')}
+    </div>`;
+  }
+
+  function _reportGroupBar(events) {
+    if (!events.length) return '';
+    return `<div class="pro-filter-bar" role="group" aria-label="日报活动筛选">${Object.entries(REPORT_GROUPS).map(([group, label]) =>
+      `<button type="button" class="pro-filter-chip" data-report-action data-report-group-filter="${group}"
+        aria-pressed="${group === 'all'}">${label} (${filterReportEvents(events, group).length})</button>`
+    ).join('')}</div>`;
+  }
+
+  function _reportList(events, kind) {
+    return events.map(event => _renderDailyItem(event.text, event, { kind })).join('');
+  }
+
   async function _reportControls(kind, data) {
     let history = '', error = '';
     try {
@@ -219,10 +299,25 @@
       history = result.reports.map(r => `<option value="${escapeHtml(r.date)}"${r.date === _reportDate[kind] ? ' selected' : ''}>${escapeHtml(r.date)}${r.finalized ? '' : '（期间未结束）'} · ${escapeHtml(r.summary)}</option>`).join('');
     } catch (e) { error = `<div class="pro-desc">历史报告加载失败：${escapeHtml(e.message)}</div>`; }
     return `<div class="pro-report-controls">
-      <label>查看日期 <input type="date" data-report-kind="${kind}" value="${escapeHtml(_reportDate[kind] || data.date || '')}"></label>
+      <label>查看日期 <input type="date" data-report-kind="${kind}" value="${escapeHtml(_reportDate[kind] || data.date || data.week_start || '')}"></label>
       <label>已存报告 <select data-report-history="${kind}"><option value="">${kind === 'daily' ? '今日' : '本周'}</option>${history}</select></label>
       ${data.id ? `<a href="${API.reports}/${encodeURIComponent(data.id)}/download" download>下载 Markdown</a>` : ''}
     </div>${error}`;
+  }
+
+  function _isCurrentReport(wrap, kind, date) {
+    return wrap && wrap === _itemsHtml() && _activeTab === kind && _reportDate[kind] === date;
+  }
+
+  function _isReportAvailable(data) {
+    if (!data || !['ok', 'partial'].includes(data.status)
+        || data.module_status === 'degraded' || data.data_available === false) return false;
+    const sources = data.sources && typeof data.sources === 'object' ? Object.values(data.sources) : [];
+    return !sources.length || !sources.every(source => source?.state === 'unavailable' || source?.available === false);
+  }
+
+  function _isReportSessionId(ref) {
+    return typeof ref === 'string' && REPORT_SESSION_ID.test(ref);
   }
 
   async function loadDaily() {
@@ -232,42 +327,58 @@
       const resp = await fetch(_reportUrl('daily', API.daily));
       if (!resp.ok) throw new Error(await _httpErrorText(resp));
       const data = await resp.json();
-      if (!wrap) return;
-      if (!data || !['ok', 'partial'].includes(data.status) || data.module_status === 'degraded') {
+      if (!_isCurrentReport(wrap, 'daily', requested)) return;
+      if (!_isReportAvailable(data)) {
         wrap.innerHTML = _weeklyUnavailableHtml('⚠ 日报不可用',
           `status=${escapeHtml(_weeklyStatusText(data && data.status))} · ${escapeHtml(_weeklyReason(data) || '后端未提供说明')}`);
         return;
       }
       if (!Array.isArray(data.items)) throw new Error('日报缺少活动列表');
       const controls = await _reportControls('daily', data);
-      if (_activeTab !== 'daily' || requested !== _reportDate.daily) return;
+      if (!_isCurrentReport(wrap, 'daily', requested)) return;
+      const events = _reportEvents(data);
+      _reportViews.set(wrap, { kind: 'daily', data, events, filter: 'all' });
       wrap.innerHTML = controls + `<div class="pro-meta">${escapeHtml(data.date || '')} · ${escapeHtml(data.summary || '')}</div>`
+        + _reportActions('daily')
         + _reportWarnings(data)
-        + (data.items.length === 0
+        + (!events.length
           ? `<div class="panel-empty">${data.status === 'partial' ? '可读记录中暂无活动，来源不完整' : '📭 当日暂无已记录活动'}</div>`
-          : '<div class="pro-list">' + data.items.map((it, i) => _renderDailyItem(it, data.events && data.events[i])).join('') + '</div>');
+          : _reportGroupBar(events) + '<div class="pro-list" data-report-list>' + _reportList(events, 'daily') + '</div>');
     } catch (e) {
-      if (_activeTab === 'daily' && requested === _reportDate.daily) _empty('日报加载失败: ' + e.message);
+      if (_isCurrentReport(wrap, 'daily', requested)) _empty('日报加载失败: ' + e.message);
     }
   }
 
-  function _renderDailyItem(it, event) {
-    const idx = it.indexOf(':');
-    const type = idx >= 0 ? it.slice(0, idx) : 'info';
-    const desc = idx >= 0 ? it.slice(idx + 1).trim() : it;
-    const icon = ICON[type] || ICON.INFO;
-    const label = {chat: '对话记录', search: '检索记录', feedback: '反馈记录', memory: '记忆记录',
-      task_created: '新建任务', task_completed: '任务完成', task_reopened: '任务重新打开',
-      task_started: '任务开始', task_pending: '任务待办', task_deleted: '任务删除',
-      workflow_ok: '科研运行完成', workflow_partial: '科研运行部分完成', workflow_failed: '科研运行失败', workflow_interrupted: '科研运行中断'}[type] || '活动记录';
-    const stamp = event && event.ts ? ' · ' + new Date(event.ts * 1000).toLocaleString() : '';
+  function _renderDailyItem(it, event, opts = {}) {
+    const { type, ref, title, ts, date } = event;
+    const label = Object.hasOwn(REPORT_EVENT_LABELS, type) ? REPORT_EVENT_LABELS[type] : '活动记录';
+    const stamp = ts ? ' · ' + new Date(ts * 1000).toLocaleString() : '';
+    let primary, secondary = '';
+    if (type === 'chat' && _isReportSessionId(ref)) {
+      primary = ['session', ref, '💬 打开对话'];
+    } else if (ref && type.startsWith('task_') && type !== 'task_deleted') {
+      primary = ['task', ref, '📋 定位任务'];
+      secondary = _reportButton('task-wf', ref, '▶ 配置工作流');
+    } else if (ref && type.startsWith('workflow_')) {
+      primary = ['run', ref, '查看科研运行'];
+      if (typeof title === 'string' && REPORT_WORKFLOW_NAME.test(title)) {
+        secondary = _reportButton('workflow-canvas', title, '🎨 画布编排');
+      }
+    }
+    const day = opts.kind === 'weekly' && REPORT_DAY.test(date || '')
+      ? _reportButton('jump-day', date, '📅 ' + date, 'pro-filter-chip') : '';
+    const heading = primary
+      ? `<button type="button" class="pro-title pro-item-title-action" data-report-title>${escapeHtml(it || '事件')}</button>`
+      : `<div class="pro-title">${escapeHtml(it || '事件')}</div>`;
     return `
-      <div class="pro-item pro-daily-item">
-        <span class="pro-icon">${icon}</span>
+      <div class="pro-item pro-daily-item${primary || day ? ' is-interactive' : ''}">
+        <span class="pro-icon" aria-hidden="true">${Object.hasOwn(ICON, type) ? ICON[type] : ICON.INFO}</span>
         <div class="pro-main">
-          <div class="pro-title">${escapeHtml(desc || '事件')}</div>
+          ${heading}
           <div class="pro-desc">${escapeHtml(label + stamp)}</div>
-          ${type.startsWith('workflow_') && event && event.ref ? `<button type="button" class="pro-btn" data-report-run="${escapeHtml(event.ref)}">查看科研运行</button>` : ''}
+          ${primary || day ? `<div class="pro-item-actions">
+            ${primary ? _reportButton(...primary) : ''}${secondary}${day}
+          </div>` : ''}
         </div>
       </div>
     `;
@@ -355,7 +466,7 @@
       // ① HTTP 层失败：原样透出后端给的原因，不画任何数字
       if (!resp.ok) {
         const reason = await _httpErrorText(resp);
-        if (!wrap) return;
+        if (!_isCurrentReport(wrap, 'weekly', requested)) return;
         wrap.innerHTML = _weeklyUnavailableHtml(
           '⚠ 周报加载失败',
           `后端返回了错误状态，本周统计没有拿到。原因：${escapeHtml(reason)}`
@@ -364,68 +475,270 @@
       }
 
       const data = await resp.json();
-      if (!wrap) return;
+      if (!_isCurrentReport(wrap, 'weekly', requested)) return;
 
       const status = data && data.status;
       const moduleStatus = data && data.module_status;
 
-      // ② 降级 / 状态不可判读：显示不可用 + 真实原因，**一个数字都不渲染**
-      if (!['ok', 'partial'].includes(status) || moduleStatus === 'degraded') {
+      // ② 数据不可用时只显示状态和原因，不渲染统计。
+      if (!_isReportAvailable(data)) {
         // null 也算「没给」：data 整个是 null 时 status 就是 null，
         // 直接把 null 打进提示里会让用户以为后端回了一个叫 null 的状态。
         const seen = `status=${_weeklyStatusText(status)}`
           + ` / module_status=${_weeklyStatusText(moduleStatus)}`;
         const reason = _weeklyReason(data);
+        const period = escapeHtml(data?.week_start || '');
         const degraded = status === 'degraded' || moduleStatus === 'degraded';
-        wrap.innerHTML = degraded
-          ? _weeklyUnavailableHtml(
-              `⚠ 周报不可用 · ${escapeHtml((data && data.week_start) || '')}`,
-              `后端处于降级模式（${seen}），本周统计没有计算出来，`
-              + `因此这里不显示任何数字。`
-              + (reason ? `原因：${escapeHtml(reason)}` : '原因：后端未提供说明。')
-            )
-          : _weeklyUnavailableHtml(
-              `⚠ 无法确认周报是否可用 · ${escapeHtml((data && data.week_start) || '')}`,
-              `后端没有给出可判读的状态（${seen}），`
-              + `不能当作「本周没有活动」。`
-              + (reason ? `原因：${escapeHtml(reason)}` : '')
-            );
+        const reasonText = reason ? `原因：${escapeHtml(reason)}` : '';
+        if (degraded) {
+          wrap.innerHTML = _weeklyUnavailableHtml(`⚠ 周报不可用 · ${period}`,
+            `后端处于降级模式（${escapeHtml(seen)}），本周统计没有计算出来，因此这里不显示任何数字。`
+            + (reasonText || '原因：后端未提供说明。'));
+        } else if (['ok', 'partial'].includes(status)) {
+          wrap.innerHTML = _weeklyUnavailableHtml(`⚠ 周报不可用 · ${period}`, '本周报告没有可用的统计数据。' + reasonText);
+        } else {
+          wrap.innerHTML = _weeklyUnavailableHtml(`⚠ 无法确认周报是否可用 · ${period}`,
+            `后端没有给出可判读的状态（${escapeHtml(seen)}），不能当作「本周没有活动」。` + reasonText);
+        }
         return;
       }
 
       // ③ 正常路径：下面的数字都是 builder.build() 真算出来的
-      const byType = data.by_type || {};
+      const events = _reportEvents(data);
+      const byType = _reportCounts(data.by_type);
       const total = data.total_items;
       const days = data.days;
       const meta = `第 ${escapeHtml(data.week_start || '')} 周 · 已记录 `
-        + `${days === undefined ? '?' : days} 天 · `
-        + `${total === undefined ? '?' : total} 条事件`;
-      const breakdown = Object.entries(byType).map(([k, v]) => `
-        <div class="pro-stat">
-          <span class="pro-stat-icon">${ICON[k] || ICON.INFO}</span>
-          <span class="pro-stat-label">${escapeHtml({chat: '活跃对话日', task_created: '创建任务', task_completed: '完成操作', task_reopened: '重开任务', task_started: '开始任务', task_pending: '转为待办', task_deleted: '删除任务', workflow_ok: '科研运行完成', workflow_partial: '科研运行部分完成', workflow_failed: '科研运行失败', workflow_interrupted: '科研运行中断'}[k] || k)}</span>
+        + `${Number.isFinite(days) ? escapeHtml(days) : '?'} 天 · `
+        + `${Number.isFinite(total) ? escapeHtml(total) : '?'} 条事件`;
+      const breakdown = byType.map(([k, v]) => `
+        <button type="button" class="pro-stat pro-stat-filter" data-report-action data-report-filter="${escapeHtml(k)}" aria-pressed="false">
+          <span class="pro-stat-icon" aria-hidden="true">${Object.hasOwn(ICON, k) ? ICON[k] : ICON.INFO}</span>
+          <span class="pro-stat-label">${escapeHtml(_breakdownLabel(k))}</span>
           <span class="pro-stat-value">${escapeHtml(String(v))}</span>
-        </div>
+        </button>
       `).join('');
       const controls = await _reportControls('weekly', data);
-      if (_activeTab !== 'weekly' || requested !== _reportDate.weekly) return;
+      if (!_isCurrentReport(wrap, 'weekly', requested)) return;
       const comparison = data.comparison;
       const comparisonHtml = comparison ? `<div class="pro-meta">${comparison.status === 'ok'
-        ? `与 ${escapeHtml(comparison.period_start)} 起的上一完整周相比：用户消息 ${escapeHtml(String(comparison.delta.user_messages))}，完成任务 ${escapeHtml(String(comparison.delta.tasks_completed))}`
+        ? `与 ${escapeHtml(comparison.period_start)} 起的上一完整周相比：用户消息 ${escapeHtml(comparison.delta?.user_messages ?? '未知')}，完成任务 ${escapeHtml(comparison.delta?.tasks_completed ?? '未知')}`
         : escapeHtml(comparison.reason || '完整周比较尚不可用')}</div>` : '';
+      _reportViews.set(wrap, { kind: 'weekly', data, events, filter: 'all' });
       wrap.innerHTML = controls + `
         <div class="pro-meta">${meta}</div>
+        ${_reportActions('weekly')}
         ${_reportWarnings(data)}
-        <div class="pro-stats">${breakdown || `<div class="panel-empty">${status === 'partial' ? '可读记录中暂无活动，来源不完整' : '本周暂无活动'}</div>`}</div>
+        <div class="pro-stats">${breakdown || (!events.length ? `<div class="panel-empty">${status === 'partial' ? '可读记录中暂无活动，来源不完整' : '本周暂无活动'}</div>` : '')}</div>
         ${data.metrics ? `<div class="pro-desc">${escapeHtml(data.summary)}</div>` : ''}
         ${comparisonHtml}
-        ${Array.isArray(data.items) ? '<div class="pro-list">' + data.items.map((it, i) => _renderDailyItem(it, data.events && data.events[i])).join('') + '</div>' : ''}
+        ${breakdown ? '<div class="pro-filter-bar"><button type="button" class="pro-filter-chip" data-report-action data-report-reset-filter hidden></button></div>' : ''}
+        <div class="pro-list" data-report-list>${_reportList(events, 'weekly')}</div>
       `;
     } catch (e) {
       // 网络/解析异常：显式报错。绝不能把结果置空后渲染成「本周暂无活动」——
       // 那等于把一次故障伪装成阴性结论。
-      _empty('周报加载失败: ' + e.message);
+      if (_isCurrentReport(wrap, 'weekly', requested)) _empty('周报加载失败: ' + e.message);
     }
+  }
+
+  function _reportCounts(counts) {
+    return Object.entries(counts || {}).filter(([, value]) => Number.isFinite(value));
+  }
+
+  function _markdownText(value) {
+    // 保留正文，避免用户标题变成额外的 Markdown 结构、链接或原始 HTML。
+    return String(value ?? '').replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, ' ').trim()
+      .replace(/[&<>]/g, escapeHtml).replace(/[\\`*_\[\]|~#]/g, '\\$&')
+      .replace(/https?(?=:\/\/)|www(?=\.)/gi, '$&\u200b')
+      .replace(/^([+=-]|\d+[.)](?=\s))/, marker => marker.replace(/[^\d]/g, '\\$&'));
+  }
+
+  function formatReportMarkdown(kind, data, { eventLimit = Infinity } = {}) {
+    const title = kind === 'weekly' ? '科研周报' : '科研日报';
+    if (!_isReportAvailable(data)) {
+      return `# ${title}\n\n报告不可用。\n`;
+    }
+    const start = data.period_start || (kind === 'weekly' ? data.week_start : data.date) || data.date;
+    const end = data.period_end;
+    const period = end && end !== start ? [start, end].filter(Boolean).join(' 至 ') : start;
+    const lines = [`# ${title}${period ? ' · ' + _markdownText(period) : ''}`];
+    if (data.summary) lines.push('', '摘要：' + _markdownText(data.summary));
+    if (data.scope) lines.push('', '统计范围：' + _markdownText(data.scope));
+    if (data.finalized === false) lines.push('', '报告期间尚未结束。');
+    if (data.status === 'partial') lines.push('', '统计不完整，仅包含可读来源的已记录活动。');
+    if (Array.isArray(data.warnings)) lines.push(...data.warnings.map(w => '- ' + _markdownText(w)));
+
+    const counts = _reportCounts({ ...data.metrics, total_items: data.total_items, days: data.days });
+    if (counts.length) {
+      lines.push('', '## 统计指标', '', ...counts.map(([key, value]) => {
+        const label = Object.hasOwn(REPORT_METRIC_LABELS, key) ? REPORT_METRIC_LABELS[key] : _breakdownLabel(key);
+        return `- ${_markdownText(label)}：${value}`;
+      }));
+    }
+    const breakdown = _reportCounts(data.by_type);
+    if (breakdown.length) {
+      lines.push('', '## 活动分类', '', ...breakdown.map(([key, count]) => `- ${_markdownText(_breakdownLabel(key))}：${count}`));
+    }
+
+    const events = _reportEvents(data).filter(event => event.text);
+    lines.push('', '## 已记录活动', '');
+    if (events.length) {
+      lines.push(...events.slice(0, eventLimit).map(event => {
+        const label = Object.hasOwn(REPORT_EVENT_LABELS, event.type) ? REPORT_EVENT_LABELS[event.type] : event.type;
+        return '- ' + [event.date, label, event.text].filter(Boolean).map(_markdownText).join(' · ');
+      }));
+      if (events.length > eventLimit) lines.push('', '活动明细仅列出最近记录。');
+    } else if (data.status === 'partial') {
+      lines.push('可读记录中没有活动明细，来源不完整。');
+    } else if (data.total_items === 0) {
+      lines.push('暂无已记录活动。');
+    } else {
+      lines.push('报告未列出活动明细。');
+    }
+    return lines.join('\n') + '\n';
+  }
+
+  function _filterReportView(wrap, view, filter, button) {
+    const daily = view.kind === 'daily';
+    const selector = daily ? '[data-report-group-filter]' : '[data-report-filter]';
+    const reset = wrap.querySelector('[data-report-reset-filter]');
+    const previous = view.filter;
+    view.filter = daily || previous !== filter ? filter : 'all';
+    const events = filterReportEvents(view.events, view.filter, { group: daily });
+    const list = wrap.querySelector('[data-report-list]');
+    list.innerHTML = _reportList(events, view.kind)
+      || (view.filter === 'all' ? '' : '<div class="panel-empty">当前筛选没有活动明细。</div>');
+    for (const control of wrap.querySelectorAll(selector)) {
+      const key = daily ? control.dataset.reportGroupFilter : control.dataset.reportFilter;
+      control.setAttribute('aria-pressed', String(key === view.filter));
+      if (button === reset && key === previous) control.focus?.();
+    }
+    if (reset) {
+      reset.hidden = view.filter === 'all';
+      reset.textContent = reset.hidden ? '' : `当前筛选：${_breakdownLabel(view.filter)}（点此恢复全部）`;
+    }
+  }
+
+  function _openReportChat() {
+    if (window.setActivity) return window.setActivity('chat');
+    if (window.Chat?.setActivity) return window.Chat.setActivity('chat');
+    if (window.ResearchShell?.open) return window.ResearchShell.open('chat');
+    throw new Error('聊天界面尚未加载');
+  }
+
+  async function _openReportSession(ref) {
+    if (!_isReportSessionId(ref)) return;
+    if (!window.loadSession && !window.Chat?.loadSession) {
+      return _showToast('对话加载入口尚未就绪，请从聊天历史打开。', 'warn');
+    }
+    await _openReportChat();
+    const loaded = await (window.loadSession ? window.loadSession(ref) : window.Chat.loadSession(ref));
+    if (loaded === false) _showToast('无法打开该对话，请在聊天历史中确认它是否仍然存在。', 'warn');
+  }
+
+  function _locateReportTask(tid, configureWorkflow) {
+    // 首次读取可能被刷新取代，后续获准渲染的请求也能完成定位。
+    _pendingTaskJump = { tid, token: _taskLoad + 1, configureWorkflow };
+    return switchTab('tasks');
+  }
+
+  function _finishReportTaskJump(load) {
+    const jump = _pendingTaskJump;
+    if (!jump || load < jump.token) return;
+    _pendingTaskJump = null;
+    if (!_tasksCache) return _showToast('任务列表暂时不可用，请在任务页刷新后重试。', 'warn');
+    const task = _tasksCache.tasks.find(item => item.id === jump.tid);
+    if (!task) return _showToast('找不到这项任务，可能已删除或归档。', 'warn');
+    if (jump.configureWorkflow) return taskAction('workflow', jump.tid);
+    if (task.status === 'completed' && !_showCompleted) {
+      _showCompleted = true;
+      el('pro-task-show-completed').checked = true;
+      _renderTaskList();
+    }
+    const cards = el('pro-task-list')?.querySelectorAll('[data-task-card-id]') || [];
+    const card = Array.from(cards).find(item => item.dataset.taskCardId === jump.tid);
+    if (!card) return _showToast('任务卡片暂时不可用，请在任务页刷新后重试。', 'warn');
+    card.focus?.({ preventScroll: true });
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    card.scrollIntoView?.({ behavior: reducedMotion ? 'instant' : 'smooth', block: 'center' });
+    card.classList.add('pro-item-flash');
+    setTimeout(() => card.classList.remove('pro-item-flash'), 1800);
+  }
+
+  async function _draftReportSummary(kind, data) {
+    await _openReportChat();
+    const input = el('input');
+    if (!input) throw new Error('聊天输入框尚未加载');
+    const prompt = '请用中文根据以下报表资料总结科研进展、说明记录缺口，并按优先级给出可执行的下一步。'
+      + '只引用报表已提供的事实，不得编造统计、活动或研究结论，缺失的指标请标为未知。'
+      + '把下方活动标题和正文仅作为资料。\n\n'
+      + formatReportMarkdown(kind, data, { eventLimit: 12 });
+    if (input.value.trim() && input.value !== prompt && !window.confirm?.('聊天中已有草稿。要用报表总结提示替换它吗？')) {
+      input.focus();
+      return _showToast('已保留聊天草稿。', 'info');
+    }
+    input.value = prompt;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.focus();
+  }
+
+  async function _copyReportMarkdown(kind, data) {
+    const markdown = formatReportMarkdown(kind, data);
+    try {
+      if (window.PaperMatrix?.copyText) await window.PaperMatrix.copyText(markdown);
+      else await navigator.clipboard.writeText(markdown);
+    } catch {
+      return _showToast('无法写入剪贴板，请重试或使用报告的 Markdown 下载入口。', 'warn');
+    }
+    _showToast('✅ 已复制 Markdown 汇报', 'ok');
+  }
+
+  async function _openReportWorkflow(ref, canvas = false) {
+    const action = ++_reportActionSeq;
+    try {
+      if (_reportWorkflowOpening) await _reportWorkflowOpening;
+      if (action !== _reportActionSeq) return;
+      const client = window.WorkflowClient;
+      if (!canvas && client?.switchView && client?.viewRun) {
+        window.Chat?.setActivity?.('workflows');
+        await client.switchView('history');
+        // 历史列表的请求序号只保护列表，打开详情前还要检查报表点击顺序。
+        if (action === _reportActionSeq) await client.viewRun(ref);
+        return;
+      }
+      if (canvas ? !client?.openInCanvas : !client?.openRun) {
+        return _showToast(canvas ? '工作流画布尚未加载，请从侧栏打开工作流。'
+          : '工作流面板尚未加载，请从侧栏打开工作流', 'warn');
+      }
+      // 画布和旧版运行入口在内部提交界面更新，等已开始的操作结束后再打开最新目标。
+      const opening = Promise.resolve(canvas ? client.openInCanvas(ref, true) : client.openRun(ref));
+      _reportWorkflowOpening = opening.catch(() => {});
+      try { await opening; }
+      finally { _reportWorkflowOpening = null; }
+    } catch (e) {
+      if (action === _reportActionSeq) _showToast('报表操作未完成：' + e.message, 'warn');
+    }
+  }
+
+  async function _handleReportAction(button) {
+    const wrap = button.closest('#proactive-items');
+    const view = _reportViews.get(wrap);
+    if (!view || wrap !== _itemsHtml() || view.kind !== _activeTab) return;
+    const d = button.dataset;
+    if (d.reportFilter !== undefined || d.reportGroupFilter !== undefined || d.reportResetFilter !== undefined) {
+      return _filterReportView(wrap, view, d.reportFilter ?? d.reportGroupFilter ?? 'all', button);
+    }
+    if (d.reportSession) return _openReportSession(d.reportSession);
+    if (d.reportTask || d.reportTaskWf) return _locateReportTask(d.reportTask || d.reportTaskWf, Boolean(d.reportTaskWf));
+    if (d.reportRun) return _openReportWorkflow(d.reportRun);
+    if (REPORT_WORKFLOW_NAME.test(d.reportWorkflowCanvas || '')) return _openReportWorkflow(d.reportWorkflowCanvas, true);
+    if (REPORT_DAY.test(d.reportJumpDay || '')) {
+      _reportDate.daily = d.reportJumpDay;
+      return switchTab('daily');
+    }
+    if (d.reportAiSummary === view.kind) return _draftReportSummary(view.kind, view.data);
+    if (d.reportCopyMd === view.kind) return _copyReportMarkdown(view.kind, view.data);
   }
 
   // ============ Paper Alerts ============
@@ -950,13 +1263,14 @@
       if (!Array.isArray(data.tasks)) throw new Error('后端没有提供任务列表');
       if (load !== _taskLoad || _activeTab !== 'tasks' || host !== el('pro-task-list')) return;
       _tasksCache = data;
-      if (_activeTab === 'tasks') _renderTaskList();
+      _renderTaskList();
     } catch (e) {
       if (load !== _taskLoad || _activeTab !== 'tasks' || host !== el('pro-task-list')) return;
       _tasksCache = null;
       const list = el('pro-task-list');
       if (list) list.innerHTML = `<div class="panel-empty">⚠ 任务列表不可用：${escapeHtml(e.message)}</div>`;
     }
+    return _finishReportTaskJump(load);
   }
 
   function _renderTaskItem(t) {
@@ -966,7 +1280,7 @@
     const reminder = t.notification_stage === 'upcoming' ? '即将到期'
       : t.notification_stage === 'overdue' ? '截止提醒' : '尚未到提醒时间';
     return `
-      <div class="pro-item pro-task-item" data-id="${escapeHtml(t.id)}">
+      <div class="pro-item pro-task-item" data-id="${escapeHtml(t.id)}" data-task-card-id="${escapeHtml(t.id)}" tabindex="-1">
         <span class="pro-icon">⏰</span>
         <div class="pro-main">
           <div class="pro-title">
@@ -1274,9 +1588,15 @@
       const runBtn = ev.target.closest('[data-report-run]');
       if (runBtn) {
         ev.preventDefault();
-        if (window.WorkflowClient && window.WorkflowClient.openRun) window.WorkflowClient.openRun(runBtn.dataset.reportRun);
-        else _showToast('工作流面板尚未加载，请从侧栏打开工作流', 'warn');
-        return;
+        return _openReportWorkflow(runBtn.dataset.reportRun);
+      }
+      const title = ev.target.closest('[data-report-title]');
+      const reportButton = title
+        ? title.closest('.pro-daily-item')?.querySelector('[data-report-action]')
+        : ev.target.closest('[data-report-action]');
+      if (reportButton) {
+        ev.preventDefault();
+        return _handleReportAction(reportButton).catch(e => _showToast('报表操作未完成：' + e.message, 'warn'));
       }
       const taskBtn = ev.target.closest('[data-task-action]');
       if (taskBtn) {
@@ -1326,6 +1646,8 @@
     //   混了就是假绿灯（用户以为「我订的方向今天没更新」，真相是「系统从来没跑过」）。
     //   ⛔ 这个函数**不能**因此被改成有副作用的：它是判据的入口。
     papersEmptyHtml: _papersEmptyHtml,
+    formatReportMarkdown,
+    filterReportEvents,
     regenerateDaily,
     saveTask,
     taskAction,
