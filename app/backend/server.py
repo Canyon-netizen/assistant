@@ -231,6 +231,19 @@ def _register_module_routes(app) -> List[str]:
         playbook_presets.register_playbook_preset_routes(app)
 
     _try("playbook_presets", _register_playbook_preset_routes)
+
+    def _register_agent_hub_routes():
+        from app.backend import agent_hub
+        agent_hub.register_agent_hub_routes(app)
+
+    _try("agent_hub", _register_agent_hub_routes)
+
+    def _register_appearance_routes():
+        from app.backend import appearance_api
+        appearance_api.register_appearance_routes(app)
+
+    _try("appearance", _register_appearance_routes)
+
     from app.backend import submission_rebuttal as submission_rebuttal_mod
     _try("submission_rebuttal", submission_rebuttal_mod.register_submission_rebuttal_routes, app)
     from app.backend import home_today as home_today_mod

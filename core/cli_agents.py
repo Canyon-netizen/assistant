@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import random
 import shutil
@@ -18,7 +19,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
@@ -77,6 +78,13 @@ _AGENT_ENV_OVERRIDES = {
     "minimax_code": "RA_MCODE_BIN",
     "codex_cli": "RA_CODEX_BIN",
 }
+_PROVIDER_CREDENTIALS = {
+    "claude_code": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"),
+    "minimax_code": ("MINIMAX_API_KEY",),
+    "codex_cli": ("OPENAI_API_KEY", "CODEX_API_KEY"),
+}
+_USAGE_EVENT_TYPES = ("result", "turn.completed", "response.completed", "message_stop")
+_USAGE_RESULT_FIELDS = {"total_cost_usd", "is_error", "subtype", "session_id"}
 
 
 def is_cli_agent_provider(provider: Any) -> bool:
@@ -104,9 +112,17 @@ def extra_search_paths() -> List[str]:
     return [str(p) for p in candidates if p.is_dir()]
 
 
-def build_agent_env() -> Dict[str, str]:
-    """构造子进程环境，确保 Homebrew/Node 路径在 PATH 中。"""
+def build_agent_env(provider: str = "") -> Dict[str, str]:
+    """补全 Homebrew/Node 路径，并按提供方隔离凭证。"""
     env = dict(os.environ)
+    env.pop("CLAUDECODE", None)
+    if provider:
+        env.pop("GEMINI_API_KEY", None)
+        env.pop("GOOGLE_API_KEY", None)
+        for owner, names in _PROVIDER_CREDENTIALS.items():
+            if owner != provider:
+                for name in names:
+                    env.pop(name, None)
     current = env.get("PATH", "")
     parts = [p for p in current.split(os.pathsep) if p]
     seen = set(parts)
@@ -171,7 +187,7 @@ def probe_agent(provider: str, *, timeout: float = 5.0) -> Dict[str, Any]:
             [binary, "--version"],
             stderr=subprocess.STDOUT,
             timeout=timeout,
-            env=build_agent_env(),
+            env=build_agent_env(key),
         )
         lines = [ln.strip() for ln in out.decode("utf-8", errors="replace").splitlines() if ln.strip()]
         version = lines[0][:80] if lines else ""
@@ -196,23 +212,24 @@ def detect_local_agents() -> List[Dict[str, Any]]:
     return [probe_agent(provider) for provider in CLI_AGENT_PROVIDERS]
 
 
-def _kill_process_group(proc: subprocess.Popen) -> None:
-    if proc.poll() is not None:
-        return
-    if os.name == "nt":
-        proc.terminate()
-        return
+def _kill_process_group(proc: subprocess.Popen, *, grace_period: float = 0.25) -> None:
+    """先给进程退出机会，再清理仍留在同一进程组的后代。"""
     try:
-        os.killpg(proc.pid, signal.SIGTERM)
+        if grace_period > 0:
+            if os.name == "nt":
+                proc.terminate()
+            else:
+                os.killpg(proc.pid, signal.SIGTERM)
+            with suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=grace_period)
     except ProcessLookupError:
-        return
-    try:
-        proc.wait(timeout=3)
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        pass
+    finally:
+        with suppress(ProcessLookupError):
+            if os.name == "nt":
+                proc.kill()
+            else:
+                os.killpg(proc.pid, signal.SIGKILL)
 
 
 def _split_thinking_safe(raw: str) -> Tuple[str, str]:
@@ -224,6 +241,64 @@ def _split_thinking_safe(raw: str) -> Tuple[str, str]:
         return (raw or "").strip(), ""
 
 
+def extract_cli_usage(
+    provider: str, stdout_text: str, prompt_text: str, output_text: str, thinking_text: str = "",
+) -> Dict[str, Any]:
+    """优先读取最终的 CLI 用量回执，纯文本输出按字符估算。"""
+    for line in reversed(stdout_text.splitlines()):
+        if not line.lstrip().startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except (ValueError, TypeError, RecursionError):
+            continue
+        if not isinstance(event, dict):
+            continue
+        usage = event.get("usage")
+        if not isinstance(usage, dict):
+            continue
+        if event.get("type") not in _USAGE_EVENT_TYPES and not _USAGE_RESULT_FIELDS.intersection(event):
+            continue
+        input_tokens = usage.get("input_tokens", usage.get("prompt_tokens"))
+        output_tokens = usage.get("output_tokens", usage.get("completion_tokens"))
+        thinking_tokens = usage.get(
+            "reasoning_tokens", usage.get("reasoning_output_tokens", usage.get("thinking_tokens", 0))
+        )
+        if all(type(count) is int and count >= 0 for count in (input_tokens, output_tokens, thinking_tokens)):
+            return {
+                "input_tokens": input_tokens, "output_tokens": output_tokens,
+                "thinking_tokens": thinking_tokens, "total_tokens": input_tokens + output_tokens + thinking_tokens,
+                "source": "exact_cli_json", "available": True, "estimated": False,
+            }
+
+    from core.usage_analytics import estimate_tokens
+
+    input_tokens = estimate_tokens(prompt_text)
+    output_tokens = estimate_tokens(output_text)
+    thinking_tokens = estimate_tokens(thinking_text)
+    return {
+        "input_tokens": input_tokens, "output_tokens": output_tokens,
+        "thinking_tokens": thinking_tokens, "total_tokens": input_tokens + output_tokens + thinking_tokens,
+        "source": "estimated", "available": False, "estimated": True,
+    }
+
+
+def _record_cli_usage(provider, model, caller, task_type, usage, started, status) -> None:
+    try:
+        if os.environ.get("RA_DISABLE_USAGE_ANALYTICS") == "1":
+            return
+        from core.usage_analytics import record_usage
+
+        record_usage(
+            caller_agent=caller, software_runtime=provider, model_name=model, task_type=task_type,
+            input_tokens=usage["input_tokens"], output_tokens=usage["output_tokens"],
+            thinking_tokens=usage["thinking_tokens"], usage_source=usage["source"],
+            latency_ms=(time.monotonic() - started) * 1000, status=status,
+        )
+    except Exception:
+        pass
+
+
 def _run_subprocess(
     cmd: List[str],
     *,
@@ -231,9 +306,35 @@ def _run_subprocess(
     cwd: Optional[str] = None,
     timeout: int = 240,
     stream_control: Any = None,
+    cancel_event: Optional[threading.Event] = None,
+    provider: str = "",
 ) -> Tuple[int, str, str, bool]:
     """启动并等待 CLI 子进程，支持 stream_control 取消和超时终止整组进程。"""
-    import threading
+    if cancel_event is not None and cancel_event.is_set():
+        return -1, "", "", True
+
+    prompt_bytes = prompt.encode("utf-8")
+    out_chunks: List[bytes] = []
+    err_chunks: List[bytes] = []
+    pipe_threads = {}
+    cancelled = completed = False
+
+    def _drain(stream, sink: List[bytes]) -> None:
+        try:
+            sink.append(stream.read())
+        finally:
+            with suppress(OSError):
+                stream.close()
+
+    def _send_prompt(stream) -> None:
+        try:
+            stream.write(prompt_bytes)
+            stream.flush()
+        except BrokenPipeError:
+            pass
+        finally:
+            with suppress(OSError):
+                stream.close()
 
     proc = subprocess.Popen(
         cmd,
@@ -241,58 +342,60 @@ def _run_subprocess(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         cwd=cwd,
-        env=build_agent_env(),
+        env=build_agent_env(provider),
         start_new_session=(os.name != "nt"),
     )
-    out_chunks: List[bytes] = []
-    err_chunks: List[bytes] = []
-
-    def _drain(stream, sink: List[bytes]) -> None:
-        if stream is None:
-            return
-        try:
-            sink.append(stream.read())
-        finally:
-            try:
-                stream.close()
-            except OSError:
-                pass
-
-    t_out = threading.Thread(target=_drain, args=(proc.stdout, out_chunks), daemon=True)
-    t_err = threading.Thread(target=_drain, args=(proc.stderr, err_chunks), daemon=True)
-    t_out.start()
-    t_err.start()
-
-    assert proc.stdin is not None
     try:
-        proc.stdin.write(prompt.encode("utf-8"))
-        proc.stdin.flush()
-    except BrokenPipeError:
-        pass
+        cancelled = cancel_event is not None and cancel_event.is_set()
+        if not cancelled:
+            deadline = time.monotonic() + max(5, int(timeout))
+            # stdin 也可能阻塞，交给独立线程以便继续检查超时和取消。
+            for stream, target, args in (
+                (proc.stdout, _drain, (proc.stdout, out_chunks)),
+                (proc.stderr, _drain, (proc.stderr, err_chunks)),
+                (proc.stdin, _send_prompt, (proc.stdin,)),
+            ):
+                thread = threading.Thread(target=target, args=args, daemon=True)
+                thread.start()
+                pipe_threads[stream] = thread
+
+            while True:
+                cancelled = (
+                    (cancel_event is not None and cancel_event.is_set())
+                    or (stream_control is not None and getattr(stream_control, "is_cancelled", lambda: False)())
+                )
+                if cancelled:
+                    break
+                if proc.poll() is not None:
+                    completed = True
+                    break
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"本地 CLI Agent 执行超时（>{timeout}s）")
+                if cancel_event is None:
+                    time.sleep(0.12)
+                else:
+                    cancel_event.wait(0.12)
     finally:
         try:
-            proc.stdin.close()
-        except OSError:
-            pass
+            if not completed:
+                try:
+                    _kill_process_group(proc)
+                finally:
+                    with suppress(subprocess.TimeoutExpired):
+                        proc.wait(timeout=2)
+        finally:
+            join_deadline = time.monotonic() + 2
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                thread = pipe_threads.get(stream)
+                if thread is not None:
+                    thread.join(timeout=max(0, join_deadline - time.monotonic()))
+                elif stream is not None:
+                    with suppress(OSError):
+                        stream.close()
 
-    deadline = time.monotonic() + max(5, int(timeout))
-    cancelled = False
-    while proc.poll() is None:
-        if stream_control is not None and getattr(stream_control, "is_cancelled", lambda: False)():
-            cancelled = True
-            _kill_process_group(proc)
-            break
-        if time.monotonic() > deadline:
-            _kill_process_group(proc)
-            raise TimeoutError(f"本地 CLI Agent 执行超时（>{timeout}s）")
-        time.sleep(0.12)
-
-    proc.wait()
-    t_out.join(timeout=2)
-    t_err.join(timeout=2)
     stdout_s = b"".join(out_chunks).decode("utf-8", errors="replace").strip()
     stderr_s = b"".join(err_chunks).decode("utf-8", errors="replace").strip()
-    return proc.returncode or 0, stdout_s, stderr_s, cancelled
+    return proc.returncode if proc.returncode is not None else -1, stdout_s, stderr_s, cancelled
 
 
 class CLIAgentClient:
@@ -331,10 +434,14 @@ class CLIAgentClient:
         *,
         max_tokens: Optional[int] = None,
         stream_control: Any = None,
+        cancel_event: Optional[threading.Event] = None,
+        track_usage: bool = True,
     ) -> Dict[str, Any]:
         sys_text = str(system or "").strip()
         usr_text = str(user or "").strip()
         timeout = self._effective_timeout(max_tokens)
+        started = time.monotonic()
+        cancel_args = {} if cancel_event is None else {"cancel_event": cancel_event}
 
         with tempfile.TemporaryDirectory(prefix=f"ra_{self.provider}_") as tmp_dir:
             last_msg_path = os.path.join(tmp_dir, "last_message.txt")
@@ -393,6 +500,7 @@ class CLIAgentClient:
                 use_last_file = True
 
             sem = _PROVIDER_SEMAPHORES.get(self.provider)
+            usage_prompt = f"{sys_text}\n{prompt}" if sys_text and self.provider == "claude_code" else prompt
             max_attempts = 4 if self.provider == "minimax_code" else 1
             rc, stdout_s, stderr_s, cancelled = 0, "", "", False
             raw_output = ""
@@ -405,42 +513,48 @@ class CLIAgentClient:
                 with (sem if sem is not None else nullcontext()):
                     if self.provider == "minimax_code":
                         _stagger_minimax_launch()
-                    rc, stdout_s, stderr_s, cancelled = _run_subprocess(
-                        cmd,
-                        prompt=prompt,
-                        cwd=tmp_dir,
-                        timeout=timeout,
-                        stream_control=stream_control,
-                    )
+                    try:
+                        rc, stdout_s, stderr_s, cancelled = _run_subprocess(
+                            cmd, prompt=prompt, cwd=tmp_dir, timeout=timeout,
+                            stream_control=stream_control, provider=self.provider, **cancel_args,
+                        )
+                    except Exception:
+                        if track_usage:
+                            usage = extract_cli_usage(self.provider, "", usage_prompt, "")
+                            _record_cli_usage(self.provider, self.model, "chat", "chat", usage, started, "error")
+                        raise
                 if cancelled:
-                    return {
-                        "text": "",
-                        "thinking": "",
-                        "reported_model": self.model,
-                        "truncated": False,
-                        "stop_reason": "cancelled",
-                    }
+                    break
                 raw_output = ""
                 if use_last_file and os.path.isfile(last_msg_path):
                     raw_output = Path(last_msg_path).read_text(encoding="utf-8", errors="replace").strip()
                 if not raw_output:
                     raw_output = stdout_s
                 if rc != 0 and not raw_output and attempt + 1 < max_attempts and _is_transient_cli_lock(stdout_s, stderr_s):
-                    time.sleep(1.2 * (attempt + 1) + random.uniform(0.2, 0.8))
+                    delay = 1.2 * (attempt + 1) + random.uniform(0.2, 0.8)
+                    if cancel_event is None:
+                        time.sleep(delay)
+                    else:
+                        cancel_event.wait(delay)
                     continue
                 break
 
-            if rc != 0 and not raw_output:
+            text, thinking = _split_thinking_safe(raw_output if not cancelled else "")
+            usage = extract_cli_usage(self.provider, stdout_s, usage_prompt, text, thinking)
+            if track_usage:
+                status = "cancelled" if cancelled else "ok" if rc == 0 and text else "error"
+                _record_cli_usage(self.provider, self.model, "chat", "chat", usage, started, status)
+            if rc != 0 and not raw_output and not cancelled:
                 tail = (stderr_s or stdout_s)[-300:].strip()
                 raise RuntimeError(f"{self._spec['label']} 调用失败（退出码 {rc}）：{tail or '无错误输出'}")
 
-            text, thinking = _split_thinking_safe(raw_output)
             return {
                 "text": text,
                 "thinking": thinking,
                 "reported_model": self.model,
                 "truncated": False,
-                "stop_reason": "end_turn",
+                "stop_reason": "cancelled" if cancelled else "end_turn",
+                "usage": usage,
             }
 
     def chat(self, system: str, user: str, temperature: float = 0.0) -> str:
@@ -456,9 +570,12 @@ class CLIAgentClient:
         max_tokens: Optional[int] = None,
         service_tier: Optional[str] = None,
         reasoning_budget_tokens: Optional[int] = None,
+        *,
+        track_usage: bool = True,
     ) -> Dict[str, Any]:
         del temperature, thinking, reasoning_effort, service_tier, reasoning_budget_tokens
-        return self._invoke(system, user, max_tokens=max_tokens)
+        usage_args = {} if track_usage else {"track_usage": False}
+        return self._invoke(system, user, max_tokens=max_tokens, **usage_args)
 
     def iter_chat_full(
         self,
@@ -471,9 +588,12 @@ class CLIAgentClient:
         service_tier: Optional[str] = None,
         stream_control: Any = None,
         reasoning_budget_tokens: Optional[int] = None,
+        *,
+        track_usage: bool = True,
     ) -> Iterator[Dict[str, Any]]:
         del temperature, thinking, reasoning_effort, service_tier, reasoning_budget_tokens
-        result = self._invoke(system, user, max_tokens=max_tokens, stream_control=stream_control)
+        usage_args = {} if track_usage else {"track_usage": False}
+        result = self._invoke(system, user, max_tokens=max_tokens, stream_control=stream_control, **usage_args)
         if result.get("stop_reason") == "cancelled":
             yield {
                 "text": "",
@@ -481,7 +601,7 @@ class CLIAgentClient:
                 "done": True,
                 "truncated": False,
                 "stop_reason": "cancelled",
-                "usage": {"available": False},
+                "usage": result.get("usage", {"available": False}),
             }
             return
         if result["thinking"] or result["text"]:
@@ -497,7 +617,7 @@ class CLIAgentClient:
             "truncated": False,
             "stop_reason": "end_turn",
             "reported_model": result.get("reported_model"),
-            "usage": {"available": False},
+            "usage": result.get("usage", {"available": False}),
         }
 
 
@@ -509,6 +629,8 @@ def run_agent_task(
     allow_write: bool = False,
     timeout: int = 300,
     model: str = "",
+    cancel_event: Optional[threading.Event] = None,
+    track_usage: bool = True,
 ) -> Dict[str, Any]:
     """将真实工作区任务（代码/脚本/文件分析）直接派发给本机 CLI Agent 执行。"""
     key = str(provider or "").strip().lower()
@@ -530,6 +652,8 @@ def run_agent_task(
     cleaned_model = str(model or "").strip()
     if cleaned_model == spec["default_model"]:
         cleaned_model = ""
+    model_name = cleaned_model or spec["default_model"]
+    cancel_args = {} if cancel_event is None else {"cancel_event": cancel_event}
 
     with tempfile.TemporaryDirectory(prefix=f"ra_task_{key}_") as tmp_dir:
         last_msg_path = os.path.join(tmp_dir, "last_message.txt")
@@ -577,12 +701,15 @@ def run_agent_task(
             cmd.append("-")
             use_last_file = True
 
-        rc, stdout_s, stderr_s, _ = _run_subprocess(
-            cmd,
-            prompt=task_text,
-            cwd=str(cwd_path),
-            timeout=timeout,
-        )
+        try:
+            rc, stdout_s, stderr_s, cancelled = _run_subprocess(
+                cmd, prompt=task_text, cwd=str(cwd_path), timeout=timeout, provider=key, **cancel_args,
+            )
+        except Exception:
+            if track_usage:
+                usage = extract_cli_usage(key, "", task_text, "")
+                _record_cli_usage(key, model_name, f"agent_hub:{key}", "cli_task", usage, started, "error")
+            raise
         output = ""
         if use_last_file and os.path.isfile(last_msg_path):
             output = Path(last_msg_path).read_text(encoding="utf-8", errors="replace").strip()
@@ -591,11 +718,16 @@ def run_agent_task(
 
     elapsed_s = round(time.monotonic() - started, 2)
     text, thinking = _split_thinking_safe(output)
+    usage = extract_cli_usage(key, stdout_s, task_text, text, thinking)
+    ok = not cancelled and rc == 0 and bool(text)
+    if track_usage:
+        status = "cancelled" if cancelled else "ok" if ok else "error"
+        _record_cli_usage(key, model_name, f"agent_hub:{key}", "cli_task", usage, started, status)
     return {
         "provider": key,
         "label": spec["label"],
         "binary": binary,
-        "ok": rc == 0 and bool(text),
+        "ok": ok,
         "returncode": rc,
         "elapsed_s": elapsed_s,
         "workdir": str(cwd_path),
@@ -603,4 +735,6 @@ def run_agent_task(
         "output": text,
         "thinking": thinking,
         "stderr": stderr_s[-500:] if stderr_s else "",
+        "cancelled": cancelled,
+        "usage": usage,
     }

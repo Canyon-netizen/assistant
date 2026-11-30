@@ -32,6 +32,7 @@ A-036（编辑重生成）、A-038（上下文管理）都要改这里，
 """
 from __future__ import annotations
 
+from core.cli_agents import CLIAgentClient
 from core.generation_provenance import GenerationTrace
 
 import asyncio
@@ -3624,7 +3625,21 @@ def llm_status() -> Dict[str, Any]:
 # ────────────────────────── 生成回复 ──────────────────────────
 
 
-def _record_llm_call(client: Any, t0: float, ok: bool, error: str = "") -> None:
+def _record_usage_event(provider, model, prompt_tokens, completion_tokens, thinking_tokens,
+                        latency_ms, status, project_id, caller_agent, usage_source="exact_api") -> None:
+    try:
+        from core.usage_analytics import record_usage
+        record_usage(caller_agent, provider, model, project_id=project_id, task_type="chat",
+                     input_tokens=prompt_tokens, output_tokens=completion_tokens, thinking_tokens=thinking_tokens,
+                     latency_ms=latency_ms, status=status, usage_source=usage_source)
+    except Exception:
+        pass
+
+
+def _record_llm_call(client: Any, t0: float, ok: bool, error: str = "", *,
+                     usage: Optional[Dict[str, Any]] = None, prompt_parts=(),
+                     reply_parts=(), thinking_parts=(), project_id: str = "",
+                     reported_model: str = "") -> None:
     """把一次 LLM 调用记进监控（A-053）。监控坏了不影响对话。"""
     code = error if error in {'empty_reply','stream_failed','cancelled','rate_limited','auth_failed',
                              'not_found','provider_error','timeout','connection_failed','output_limit'} else 'generation_failed'
@@ -3640,6 +3655,40 @@ def _record_llm_call(client: Any, t0: float, ok: bool, error: str = "") -> None:
             getattr(client, "model", "") or "", elapsed_ms, ok, error=code if not ok else "")
     except Exception as _exc:
         logger.debug("Ignored error in app/backend/chat.py:3459: %s", _exc)
+    try:
+        if os.environ.get("RA_DISABLE_USAGE_ANALYTICS") == "1":
+            return
+        from core.usage_analytics import estimate_tokens
+
+        usage = usage or {}
+        source = usage.get("source", "exact_api")
+        input_tokens = usage.get("input_tokens", usage.get("prompt_tokens"))
+        output_tokens = usage.get("output_tokens", usage.get("completion_tokens"))
+        thinking_tokens = usage.get("thinking_tokens", usage.get("reasoning_tokens", 0))
+        counts_valid = all(type(count) is int and count >= 0 for count in (input_tokens, output_tokens, thinking_tokens))
+        if not counts_valid or (usage.get("available") is False and source != "estimated"):
+            source = "estimated"
+            input_tokens = estimate_tokens("\n".join(prompt_parts))
+            output_tokens = estimate_tokens("".join(reply_parts))
+            thinking_tokens = estimate_tokens("".join(thinking_parts))
+        elif source == "exact_api" and "completion_tokens" in usage:
+            details = usage.get("completion_tokens_details") or {}
+            reasoning = details.get("reasoning_tokens")
+            if type(reasoning) is int and 0 <= reasoning <= output_tokens:
+                output_tokens -= reasoning
+                thinking_tokens = reasoning
+        provider = getattr(client, "_runtime_provider", "") or getattr(client, "provider", "")
+        if not provider:
+            from app.backend import config as cfg_mod
+            provider = getattr(cfg_mod.config.llm, "provider", "") or ""
+        _record_usage_event(
+            provider, reported_model or getattr(client, "model", "") or "",
+            input_tokens, output_tokens, thinking_tokens, (time.time() - t0) * 1000,
+            "ok" if ok else "cancelled" if error == "cancelled" else "error",
+            project_id, "project_chat" if project_id else "chat", source,
+        )
+    except Exception:
+        pass
 
 
 def generate_reply(
@@ -3949,6 +3998,7 @@ def iter_reply_deltas(
     stream_control=None,
     provenance=None,
     paper_reasoning_budget_tokens: Optional[int] = None,
+    project_id: str = "",
 ) -> Iterator[Dict[str, str]]:
     """真流式：模型吐一段 yield 一段，**不等整段生成完**。
 
@@ -4021,21 +4071,33 @@ def iter_reply_deltas(
     stream_args = {}
     if stream_control is not None and getattr(client, "supports_stream_control", False):
         stream_args["stream_control"] = stream_control
+    if isinstance(client, CLIAgentClient):
+        stream_args["track_usage"] = False
     budget_args=_paper_budget_args(client,paper_reasoning_budget_tokens,use_thinking,req_max_tokens)
     attempt = provenance.start(client) if provenance is not None else None
     _record_paper_budget(provenance,attempt,budget_args,req_max_tokens)
     t_called = time.time()
+    system_text = system_prompt or DEFAULT_SYSTEM_PROMPT
+    usage_context = dict(prompt_parts=(system_text, user_text), reply_parts=[], thinking_parts=[], project_id=project_id)
     has_text, has_thoughts, completed, saw_done, truncated = False, False, False, False, False
     try:
         for evt in client.iter_chat_full(
-                system_prompt or DEFAULT_SYSTEM_PROMPT, user_text,
+                system_text, user_text,
                 temperature=temperature, thinking=use_thinking,
                 reasoning_effort=effort, max_tokens=req_max_tokens, **stream_args, **budget_args):
             if provenance is not None:provenance.observe(attempt, (evt or {}).get("reported_model"))
+            if (evt or {}).get("reported_model"):
+                usage_context["reported_model"] = evt["reported_model"]
             piece = (evt or {}).get("text") or ""
             think = (evt or {}).get("thinking") or ""
             has_text |= bool(piece.strip())
             has_thoughts |= bool(think.strip())
+            if piece:
+                usage_context["reply_parts"].append(piece)
+            if think:
+                usage_context["thinking_parts"].append(think)
+            if (evt or {}).get("usage"):
+                usage_context["usage"] = evt["usage"]
             if piece or think:
                 yield {"text": piece, "thinking": think}
             if (evt or {}).get("done"):
@@ -4058,21 +4120,22 @@ def iter_reply_deltas(
         if not completed and (has_text or has_thoughts or saw_done):
             raise ModelGenerationFailed(GenerationError("模型流未正常结束，内容未完成；请检查服务后手动重试。", "stream_failed"))
         if provenance is not None:provenance.finish(attempt, "complete" if completed and has_text else "failed")
-        _record_llm_call(client, t_called, ok=completed and has_text, error="empty_reply" if not has_text else "stream_failed")
+        _record_llm_call(client, t_called, ok=completed and has_text,
+                         error="empty_reply" if not has_text else "stream_failed", **usage_context)
     except StreamStopped:
         if provenance is not None:provenance.finish(attempt, "stopped")
-        _record_llm_call(client, t_called, ok=False, error="cancelled")
+        _record_llm_call(client, t_called, ok=False, error="cancelled", **usage_context)
         raise
     except GeneratorExit:
         if provenance is not None:provenance.finish(attempt, "stopped")
         # 满队列时停止，生产者正暂停在 yield 而非 socket read。
         # 迭代器关闭仍是取消，不能保留上一轮成功观测。
         if stream_control is not None and stream_control.stopped.is_set():
-            _record_llm_call(client, t_called, ok=False, error="cancelled")
+            _record_llm_call(client, t_called, ok=False, error="cancelled", **usage_context)
         raise
     except Exception as exc:
         if provenance is not None:provenance.finish(attempt, "truncated" if public_failure(exc).summary["code"] == "output_limit" else "failed")
-        _record_llm_call(client, t_called, ok=False, error=public_failure(exc).summary["code"])
+        _record_llm_call(client, t_called, ok=False, error=public_failure(exc).summary["code"], **usage_context)
         raise
 
 
@@ -4110,6 +4173,7 @@ def generate_reply_full(
     thinking: Optional[Union[bool, str]] = None,
     provenance=None,
     paper_reasoning_budget_tokens: Optional[int] = None,
+    project_id: str = "",
 ) -> Tuple[str, Optional[str], str]:
     """同 generate_reply，但多返回思考内容：`(reply_text, error, thinking)`。
 
@@ -4183,26 +4247,31 @@ def generate_reply_full(
     except ModelGenerationFailed as exc:return FAILED_TEXT,exc.failure,''
     attempt = provenance.start(client) if provenance is not None else None
     _record_paper_budget(provenance,attempt,budget_args,req_max_tokens)
+    system_text = system_prompt or DEFAULT_SYSTEM_PROMPT
+    usage_context = dict(prompt_parts=(system_text, user_text), project_id=project_id)
     try:
         t_called = time.time()
         if hasattr(client, "chat_full"):
+            usage_args = {"track_usage": False} if isinstance(client, CLIAgentClient) else {}
             res = client.chat_full(
-                system_prompt or DEFAULT_SYSTEM_PROMPT, user_text,
+                system_text, user_text,
                 temperature=temperature, thinking=use_thinking,
-                reasoning_effort=effort, max_tokens=req_max_tokens, **budget_args,
+                reasoning_effort=effort, max_tokens=req_max_tokens, **budget_args, **usage_args,
             )
             if provenance is not None:provenance.observe(attempt, res.get("reported_model"))
             reply = res.get("text") or ""
             thinking_text = res.get("thinking") or ""
             truncated = bool(res.get("truncated"))
+            usage_context.update(usage=res.get("usage") or res, reported_model=res.get("reported_model") or "")
         else:
             reply = client.chat(
-                system_prompt or DEFAULT_SYSTEM_PROMPT, user_text,
+                system_text, user_text,
                 temperature=temperature)
         reply = (reply or "").strip()
+        usage_context.update(reply_parts=(reply,), thinking_parts=(thinking_text,))
         if provenance is not None:provenance.finish(attempt, "truncated" if reply and truncated else "complete" if reply else "failed")
         _record_llm_call(client, t_called, ok=bool(reply) and not truncated,
-                         error="output_limit" if reply and truncated else "empty_reply")
+                         error="output_limit" if reply and truncated else "empty_reply", **usage_context)
         if not reply:
             return FAILED_TEXT, public_failure("empty_reply"), (thinking_text or "").strip()
         # 截断必须让用户看见：stop_reason=max_tokens 时正文是**硬砍**的，
@@ -4213,7 +4282,7 @@ def generate_reply_full(
     except Exception as e:
         if provenance is not None:provenance.finish(attempt, "failed")
         _record_llm_call(client, t_called, ok=False,
-                         error=public_failure(e).summary["code"])
+                         error=public_failure(e).summary["code"], **usage_context)
         # ⚠ 2026-10-03：这段映射原先内联在这里，而流式路径与 skill 路径
         #   各自把 `type(e).__name__` 直接交给用户 ⇒ 同一个故障在两条路上
         #   说法不同。已抽成 `_friendly_llm_failure`（见那里的说明）。
@@ -4263,6 +4332,7 @@ def send_message(
     reply, error, thinking = generate_reply_full(
         session.get("messages") or [], temperature=temperature,
         context_text=context_text, thinking=reasoning, provenance=provenance,
+        project_id=project_status.get("project_id", ""),
         **_paper_reply_options(message, sources, _query_reading_scope(rstat)))
 
     request = {"message": message, "temperature": temperature, "thinking": reasoning,
@@ -4366,6 +4436,7 @@ def edit_and_regenerate(
     reply, error, thinking = generate_reply_full(
         session.get("messages") or [], temperature=temperature,
         context_text=context_text, thinking=reasoning, provenance=provenance,
+        project_id=project_status.get("project_id", ""),
         **_paper_reply_options(new_text, sources, _query_reading_scope(rstat)))
 
     request = {"message": new_text, "temperature": temperature, "thinking": reasoning,
@@ -5258,6 +5329,7 @@ async def stream_chat_response(
         async with aclosing(stream_in_thread(lambda control: iter_reply_deltas(
                 msgs, temperature=temperature, context_text=context_text,
                 system_prompt=system_prompt, thinking=thinking, stream_control=control, provenance=provenance,
+                project_id=project_status.get("project_id", ""),
                 paper_reasoning_budget_tokens=reading_options.get("paper_reasoning_budget_tokens")))) as stream:
             async for evt in stream:
                 snapshot = provenance.snapshot()
@@ -5305,6 +5377,7 @@ async def stream_chat_response(
             reply, error, thinking_out = await asyncio.to_thread(generate_reply_full,
                 msgs, temperature=temperature, context_text=context_text,
                 system_prompt=system_prompt, thinking=thinking, provenance=provenance,
+                project_id=project_status.get("project_id", ""),
                 paper_reasoning_budget_tokens=reading_options.get("paper_reasoning_budget_tokens"))
 
             yield _sse({"type": "generation_provenance", "generation_provenance": provenance.snapshot()})
