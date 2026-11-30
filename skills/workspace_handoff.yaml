@@ -1,0 +1,38 @@
+name: workspace_handoff
+version: "1.0.0"
+description: |
+  审计科研课题从本机规划到执行代码工作区或 GPU 环境的交接准备度。
+  汇总已保存依据与显式交接信息，输出 HANDOFF.md 正文及清单。
+input_schema:
+  type: object
+  properties:
+    project_id: { type: string, description: "本机科研课题 ID" }
+    project_title: { type: string, description: "课题标题" }
+    objective: { type: string, description: "研究目标" }
+    target_workspace: { type: string, description: "执行工作区路径" }
+    compute_target: { type: string, description: "执行算力环境，默认 local" }
+    frozen_specs: { type: [array, string], description: "冻结规格路径或标题" }
+    split_boundary: { type: string, description: "不同论文或阶段的范围红线" }
+    next_steps: { type: [array, string], description: "下一步操作及验收要求" }
+    notes: { type: string, description: "论文引用与补充信息" }
+  required: []
+output_schema:
+  type: object
+  properties:
+    status: { type: string }
+    hint: { type: string, description: "未通过时的首要交接问题" }
+    readiness_score: { type: integer }
+    blockers: { type: array }
+    warnings: { type: array }
+    checklist: { type: object }
+    project_snapshot: { type: object }
+    handoff_manifest: { type: object }
+    handoff_markdown: { type: string }
+    summary_markdown: { type: string }
+failure_handling:
+  retry_count: 0
+  fallback: null
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 10-500
+dependencies: []

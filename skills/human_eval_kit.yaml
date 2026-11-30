@@ -1,0 +1,60 @@
+name: human_eval_kit
+version: "1.0.0"
+description: |
+  生成一分钟盲评任务、操作手册和私有解盲键，或审计回收的评分。
+  审计输出原始及质控后的一致性与描述性票数，并按独立题目计算胜率、Wilson 区间与精确符号检验。
+input_schema:
+  type: object
+  properties:
+    mode: { type: string, enum: [generate, audit], description: "任务生成或评分审计" }
+    title: { type: string, description: "盲评标题" }
+    methods: { type: [array, string], description: "方法名列表，第一项为参照方法" }
+    items: { type: [array, string], description: "案例及主持人私有素材引用" }
+    n_items: { type: integer, description: "未提供案例时的题数" }
+    criteria: { type: [array, object, string], description: "评审标准和评分锚点" }
+    seed: { type: integer, description: "固定随机种子" }
+    pack_nonce: { type: string, description: "主持人保管的注意力题重放值，默认自动生成" }
+    private_seed: { type: [integer, string], description: "pack_nonce 的别名" }
+    attention_checks: { type: integer, description: "随机插入的注意力题数" }
+    scale: { type: string, enum: [pairwise, likert5], description: "二选一偏好或 5 点量表" }
+    ratings: { type: [array, string], description: "audit 模式评分，接受 JSON 或 JSONL" }
+    min_seconds: { type: number, description: "每题最短观察时间" }
+    min_attention_pass_rate: { type: number, description: "最低注意力题通过率" }
+    unblind_key: { type: [object, array, string], description: "私有任务映射与注意力题答案" }
+  required: []
+output_schema:
+  type: object
+  properties:
+    status: { type: string }
+    mode: { type: string }
+    seed: { type: integer }
+    scale: { type: string }
+    n_tasks: { type: integer }
+    n_attention: { type: integer }
+    balance_counts: { type: object }
+    unblind_key_hash: { type: string }
+    unblind_key: { type: object }
+    tasks: { type: array }
+    blind_tasks_jsonl: { type: string }
+    manual_markdown: { type: string }
+    raw_count: { type: integer }
+    valid_count: { type: integer }
+    rater_count: { type: integer }
+    flagged_raters: { type: array }
+    rater_qc: { type: object }
+    irr: { type: object }
+    raw_win_rates: { type: object }
+    vote_win_rates: { type: object, description: "原始及质控后的描述性票数和胜率" }
+    qc_win_rates: { type: object }
+    item_level_win_rates: { type: object, description: "质控后按独立题目计算的胜率和推断统计" }
+    binomial_p_value: { type: [number, "null"] }
+    binomial_method: { type: string, enum: [exact] }
+    findings: { type: array }
+    summary_markdown: { type: string }
+failure_handling:
+  retry_count: 0
+  fallback: null
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 5-50
+dependencies: []
