@@ -67,6 +67,35 @@ DEFAULT_SYSTEM_PROMPT = (
     "涉及代码时用 Markdown 代码块。"
 )
 
+
+def _resolve_chat_system_prompt(
+    system_prompt: Optional[str], messages: list, context_text: str = "",
+) -> Tuple[str, str]:
+    """按最近一条用户消息及已检索的证据选择科研提示词。"""
+    if system_prompt:
+        return system_prompt, "custom"
+    try:
+        from core.academic_prompts import build_academic_system_prompt, infer_academic_task_type
+
+        latest_user_text = next(
+            (message.get("content") or "" for message in reversed(messages)
+             if message.get("role", "user") == "user"),
+            "",
+        )
+        has_web_results = any(marker in context_text for marker in ("[W1]", "联网搜索", "arXiv 论文摘要"))
+        has_local_papers = any(marker in context_text for marker in ("论文库", "[P1]", "参考资料"))
+        task_type = infer_academic_task_type(
+            latest_user_text, has_web_results=has_web_results, has_local_papers=has_local_papers,
+        )
+        prompt = build_academic_system_prompt(
+            task_type, has_web_results=has_web_results, has_local_papers=has_local_papers, concise=True,
+        )
+        return prompt, task_type
+    except Exception:
+        logger.debug("科研提示词解析失败，使用默认提示词", exc_info=True)
+        return DEFAULT_SYSTEM_PROMPT, "general_academic"
+
+
 # ────────────────────── 斜杠命令：把 skill 接到对话上 ──────────────────────
 #
 # 背景（2026-09-30）：前端有一堆 suggestion chip 显示「⚡ /arxiv_search 强化学习综述」，
@@ -3341,7 +3370,7 @@ _WS_SOURCE_FIX = {
 
 # 免 Key、开箱即用的源。⚠ 这份清单决定指引里「还差什么」——
 #   把已经能用的源列进「还差」是在派用户去做他已经做完的活。
-_WS_KEYLESS_SOURCES = {"arxiv", "openalex", "crossref", "duckduckgo"}
+_WS_KEYLESS_SOURCES = {"arxiv", "openalex", "crossref", "duckduckgo", "minimax_web", "academic_fusion"}
 
 
 def _web_search_actionable_hint(provider: str) -> str:
@@ -4057,6 +4086,16 @@ def _observe_chat_relay(client, provenance, attempt, target):
     return attempt, target
 
 
+def _chat_reasoning_params(client, mode: str, task_type: str) -> Tuple[bool, Optional[str]]:
+    if mode == "default" and task_type == "fast_rewrite" and (
+        (isinstance(client, CLIAgentClient) and client.provider == "minimax_code")
+        or getattr(client, "active_provider", "") == "minimax_code"
+    ):
+        return False, "low"
+    use_thinking, effort, _ = EFFORT_PARAMS[mode]
+    return use_thinking, effort
+
+
 def iter_reply_deltas(
     messages: list,
     temperature: Optional[float] = None,
@@ -4068,6 +4107,8 @@ def iter_reply_deltas(
     provenance=None,
     paper_reasoning_budget_tokens: Optional[int] = None,
     project_id: str = "",
+    *,
+    skill_catalog_prompt: str = "",
 ) -> Iterator[Dict[str, str]]:
     """真流式：模型吐一段 yield 一段，**不等整段生成完**。
 
@@ -4126,7 +4167,12 @@ def iter_reply_deltas(
         except Exception:
             thinking = "default"
     mode = resolve_reasoning(thinking)
-    use_thinking, effort, _mult = EFFORT_PARAMS[mode]
+    system_text, task_type = system_prompt, "custom"
+    if not system_text:
+        system_text, task_type = _resolve_chat_system_prompt(None, messages, context_text)
+        if skill_catalog_prompt:
+            system_text += "\n\n" + skill_catalog_prompt
+    use_thinking, effort = _chat_reasoning_params(client, mode, task_type)
     req_max_tokens = _request_max_tokens(mode, cfg_mod.config.llm)
     if req_max_tokens and hasattr(client, "timeout"):
         tof = getattr(type(client), "_timeout_for", None)
@@ -4147,7 +4193,6 @@ def iter_reply_deltas(
     target = getattr(client, "primary_provider", None), getattr(client, "primary_model", None)
     _record_paper_budget(provenance,attempt,budget_args,req_max_tokens)
     t_called = time.time()
-    system_text = system_prompt or DEFAULT_SYSTEM_PROMPT
     usage_context = dict(prompt_parts=(system_text, user_text), reply_parts=[], thinking_parts=[], project_id=project_id)
     has_text, has_thoughts, completed, saw_done, truncated = False, False, False, False, False
     try:
@@ -4250,6 +4295,8 @@ def generate_reply_full(
     provenance=None,
     paper_reasoning_budget_tokens: Optional[int] = None,
     project_id: str = "",
+    *,
+    skill_catalog_prompt: str = "",
 ) -> Tuple[str, Optional[str], str]:
     """同 generate_reply，但多返回思考内容：`(reply_text, error, thinking)`。
 
@@ -4300,7 +4347,12 @@ def generate_reply_full(
                 logger.debug("Ignored error in app/backend/chat.py:3977: %s", _exc)
     mode = resolve_reasoning(thinking)
 
-    use_thinking, effort, mult = EFFORT_PARAMS[mode]
+    system_text, task_type = system_prompt, "custom"
+    if not system_text:
+        system_text, task_type = _resolve_chat_system_prompt(None, messages, context_text)
+        if skill_catalog_prompt:
+            system_text += "\n\n" + skill_catalog_prompt
+    use_thinking, effort = _chat_reasoning_params(client, mode, task_type)
     # 每档的输出上限 = effort_base_max_tokens × 该档倍率（default 档不覆盖）。
     # 基数用独立的 effort_base_max_tokens，不动 max_tokens —— 后者是
     # Anthropic 协议的必填参数，也是 default 档实际用的值。
@@ -4324,7 +4376,6 @@ def generate_reply_full(
     attempt = provenance.start(client) if provenance is not None else None
     target = getattr(client, "primary_provider", None), getattr(client, "primary_model", None)
     _record_paper_budget(provenance,attempt,budget_args,req_max_tokens)
-    system_text = system_prompt or DEFAULT_SYSTEM_PROMPT
     usage_context = dict(prompt_parts=(system_text, user_text), project_id=project_id)
     try:
         t_called = time.time()
@@ -5352,13 +5403,11 @@ async def stream_chat_response(
 
     # 能力目录：让模型知道有哪些斜杠命令可用，从而在用户用自然语言表达需求时
     # 主动引导。纯文本通道没有 tools，模型自己调不了 skill，只能靠这句提示。
-    if system_prompt is None:
-        catalog = build_skill_catalog_prompt()
-        if catalog:
-            system_prompt = DEFAULT_SYSTEM_PROMPT + "\n\n" + catalog
+    catalog = build_skill_catalog_prompt() if system_prompt is None else ""
+    paper_system_prompt = DEFAULT_SYSTEM_PROMPT + "\n\n" + catalog if catalog else system_prompt
 
     # 同一个明确单篇政策传给真流式和未开始输出时的兼容回退。
-    reading_options = _paper_reply_options(message, sources, bool(scoped_paper) or query_scoped, system_prompt)
+    reading_options = _paper_reply_options(message, sources, bool(scoped_paper) or query_scoped, paper_system_prompt)
     if reading_options:
         system_prompt = reading_options["system_prompt"]
 
@@ -5408,6 +5457,7 @@ async def stream_chat_response(
                 msgs, temperature=temperature, context_text=context_text,
                 system_prompt=system_prompt, thinking=thinking, stream_control=control, provenance=provenance,
                 project_id=project_status.get("project_id", ""),
+                skill_catalog_prompt=catalog,
                 paper_reasoning_budget_tokens=reading_options.get("paper_reasoning_budget_tokens")))) as stream:
             async for evt in stream:
                 snapshot = provenance.snapshot()
@@ -5456,6 +5506,7 @@ async def stream_chat_response(
                 msgs, temperature=temperature, context_text=context_text,
                 system_prompt=system_prompt, thinking=thinking, provenance=provenance,
                 project_id=project_status.get("project_id", ""),
+                skill_catalog_prompt=catalog,
                 paper_reasoning_budget_tokens=reading_options.get("paper_reasoning_budget_tokens"))
 
             yield _sse({"type": "generation_provenance", "generation_provenance": provenance.snapshot()})

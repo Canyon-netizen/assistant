@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import logging
 import sys
@@ -194,7 +195,7 @@ def _install_arxiv_rewrite_hook() -> None:
         client = _WORKFLOW_LLM.get()
         if client is None:
             client, _reason = build_governed_llm_client()
-        if client is None or not hasattr(client, "chat"):
+        if client is None:
             return ""
         prompt = (
             "把下面这句中文的学术检索请求改写成 arXiv 能命中的英文检索式。\n"
@@ -204,19 +205,33 @@ def _install_arxiv_rewrite_hook() -> None:
             "3. 不要加原句没有的限制条件\n\n"
             f"原句：{query}"
         )
-        try:
-            raw = client.chat(
-                system="You translate Chinese research queries into arXiv search syntax. "
-                       "Reply with the English query only.",
-                user=prompt,
-                temperature=0.0,
-            )
-        except TypeError:
-            # 替身/桩只有 chat(user) 签名
+        system = ("You translate Chinese research queries into arXiv search syntax. "
+                  "Reply with the English query only.")
+        chat_full = getattr(client, "chat_full", None)
+        if callable(chat_full):
+            kwargs = dict(system=system, user=prompt, temperature=0.0, thinking=False,
+                          reasoning_effort="low", max_tokens=256)
             try:
-                raw = client.chat(prompt)
-            except Exception:
-                return ""
+                signature = inspect.signature(chat_full)
+                if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in signature.parameters.values()):
+                    kwargs = {name: value for name, value in kwargs.items()
+                              if name in signature.parameters
+                              and signature.parameters[name].kind != inspect.Parameter.POSITIONAL_ONLY}
+                signature.bind(**kwargs)
+            except (TypeError, ValueError):
+                chat_full = None
+        try:
+            if callable(chat_full):
+                raw = chat_full(**kwargs)["text"]
+            else:
+                # 兼容只接收一条提示词的旧客户端。
+                chat = getattr(client, "chat", None)
+                if not callable(chat):
+                    return ""
+                try:
+                    raw = chat(system=system, user=prompt, temperature=0.0)
+                except TypeError:
+                    raw = chat(prompt)
         except Exception:
             return ""
         out = str(raw or "").strip().strip("`").strip()
