@@ -265,8 +265,10 @@ class McodeRunner:
         cmd = [
             self.binary, "exec", "--input", "-", "--model", model,
             "--mode", "lightweight", "--permission", "off", "--max-steps", "1",
-            "--effort", effort, "--output-format", "json", "--timeout", f"{timeout}s",
         ]
+        if effort and (not model or "m3.1" in model.lower()):
+            cmd += ["--effort", effort]
+        cmd += ["--output-format", "json", "--timeout", f"{timeout}s"]
         started = time.monotonic()
         launched = False
         try:

@@ -704,7 +704,7 @@ def _iter_minimax_exec(binary, prompt, *, model, effort, timeout, stream_control
     ]
     if model:
         cmd += ["--model", model if "/" in model else f"minimax/{model}"]
-    if effort is not None:
+    if effort is not None and (not model or "m3.1" in model.lower()):
         cmd += ["--effort", effort]
 
     sem = _PROVIDER_SEMAPHORES["minimax_code"]
