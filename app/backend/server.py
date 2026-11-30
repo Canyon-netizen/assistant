@@ -264,6 +264,18 @@ def _register_module_routes(app) -> List[str]:
 
     _try("im_bot", _register_im_bot_routes)
 
+    def _register_gpu_cluster_routes():
+        from app.backend import gpu_cluster_api
+        gpu_cluster_api.register_gpu_cluster_routes(app)
+
+    _try("gpu_cluster", _register_gpu_cluster_routes)
+
+    def _register_paper_studio_routes():
+        from app.backend import paper_studio_api
+        paper_studio_api.register_paper_studio_routes(app)
+
+    _try("paper_studio", _register_paper_studio_routes)
+
     from app.backend import submission_rebuttal as submission_rebuttal_mod
     _try("submission_rebuttal", submission_rebuttal_mod.register_submission_rebuttal_routes, app)
     from app.backend import home_today as home_today_mod
