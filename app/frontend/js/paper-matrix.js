@@ -3,6 +3,10 @@
   'use strict';
 
   const API = '/api/papers/compare-matrix';
+  const JOBS = API + '/jobs';
+  const POLL_MS = 1500;
+  const JOB_REQUEST_TIMEOUT_MS = 15000;
+  const MAX_POLL_FAILURES = 5;
   const MAX_PAPERS = 10;
   const DEPTH = {
     body: '正文选段',
@@ -10,6 +14,7 @@
     metadata_only: '仅元数据',
   };
   const projects = new Map();
+  let activeView = null;
 
   function element(tag, text = '', className = '') {
     const node = document.createElement(tag);
@@ -29,18 +34,35 @@
     return API + '/' + encodeURIComponent(id);
   }
 
-  async function request(url, body) {
+  async function request(url, body, signal) {
     const options = body ? {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(body),
     } : {};
+    if (signal) options.signal = signal;
     const response = await fetch(url, options);
     if (!response.ok) {
       const error = await response.json().catch(() => ({}));
-      throw new Error(typeof error.detail === 'string' ? error.detail : '请求失败（' + response.status + '）');
+      const failure = new Error(typeof error?.detail === 'string' && error.detail.trim()
+        ? error.detail : '请求失败（' + response.status + '）');
+      failure.status = response.status;
+      failure.detail = error?.detail;
+      throw failure;
     }
     return response;
+  }
+
+  async function requestJob(url, body, controller = new AbortController()) {
+    const timer = setTimeout(() => controller.abort(), JOB_REQUEST_TIMEOUT_MS);
+    try {
+      return await (await request(url, body, controller.signal)).json();
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error('矩阵任务请求超时');
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   function updateStatus(view, message) {
@@ -272,36 +294,194 @@
     renderSelection(view);
   }
 
-  async function show(view, matrixId = '') {
-    if (view.busy || (!matrixId && (!view.ready || view.selected.size < 2))) return;
-    view.busy = true;
+  function setBusy(view, busy) {
+    view.busy = busy;
     renderSelection(view);
     renderHistory(view);
+  }
+
+  function showMatrix(view, matrix, matrixId = '') {
+    if (matrix?.project_id !== view.id || (matrixId && matrix.matrix_id !== matrixId)) {
+      throw new Error('响应与当前课题或矩阵不一致');
+    }
+    view.matrix = matrix;
+    renderMatrix(view);
+    updateStatus(view, matrixId ? '已打开历史矩阵。' : '对比矩阵已生成并保存。');
+    if (!matrixId) {
+      view.history.unshift(matrix);
+      view.nodes.historyNote.textContent = '';
+      void loadHistory(view);
+    }
+  }
+
+  function renderProgress(view) {
+    const {progress, bar, progressLabel, cancel, retry} = view.nodes;
+    const job = view.job;
+    retry.hidden = !view.retryJob;
+    progress.hidden = !job;
+    if (!job) return;
+    bar.max = job.total;
+    bar.value = job.completed;
+    const title = job.current_title ? ' · ' + job.current_title : '';
+    const phase = job.phase === 'synthesizing' ? '正在生成跨篇横向洞察…' :
+      job.phase === 'extracting' ? '正在抽取 ' + job.completed + '/' + job.total + ' 篇' + title :
+        '正在准备 ' + job.total + ' 篇论文…';
+    progressLabel.textContent = phase + '（已用时 ' + Math.floor(job.elapsed_s) + 's）';
+    cancel.disabled = view.cancelling;
+  }
+
+  function pauseWatching(view) {
+    clearTimeout(view.pollTimer);
+    const request = view.watchRequest;
+    view.watchRequest = null;
+    request?.abort();
+  }
+
+  function stopWatching(view) {
+    pauseWatching(view);
+    view.job = null;
+    view.retryJob = null;
+    view.cancelling = false;
+    view.pollFailures = 0;
+    renderProgress(view);
+    setBusy(view, false);
+  }
+
+  function schedulePoll(view, id) {
+    clearTimeout(view.pollTimer);
+    if (view === activeView && view.root.isConnected !== false && !view.cancelling) {
+      view.pollTimer = setTimeout(() => pollJob(view, id), POLL_MS);
+    }
+  }
+
+  function acceptJob(view, job, id = job?.job_id) {
+    if (!id || job?.job_id !== id || job.project_id !== view.id) {
+      throw new Error('矩阵任务与当前课题或请求不一致');
+    }
+    if (job.status === 'running') {
+      view.job = job;
+      view.retryJob = null;
+      view.pollFailures = 0;
+      setBusy(view, true);
+      updateStatus(view, '');
+      renderProgress(view);
+      schedulePoll(view, id);
+      return;
+    }
+    if (job.status === 'done') {
+      if (!job.matrix_id || job.matrix?.matrix_id !== job.matrix_id) throw new Error('矩阵任务结果无法判读');
+      showMatrix(view, job.matrix);
+    } else if (job.status === 'cancelled') updateStatus(view, '已取消矩阵生成。');
+    else if (job.status === 'failed') updateStatus(view, '矩阵生成失败：' + job.error);
+    else throw new Error('矩阵任务状态无法判读');
+    stopWatching(view);
+  }
+
+  function jobEndpoint(id) {
+    return JOBS + '/' + encodeURIComponent(id);
+  }
+
+  async function pollJob(view, id) {
+    if (view !== activeView || view.root.isConnected === false || view.watchRequest ||
+        (view.job?.job_id ?? view.retryJob) !== id) return;
+    const controller = new AbortController();
+    view.watchRequest = controller;
+    try {
+      const job = await requestJob(jobEndpoint(id), undefined, controller);
+      if (view.watchRequest === controller) acceptJob(view, job, id);
+    } catch (error) {
+      if (view.watchRequest !== controller) return;
+      const failed = ++view.pollFailures >= MAX_POLL_FAILURES;
+      if (error.status === 404) stopWatching(view);
+      else if (failed) {
+        stopWatching(view);
+        view.retryJob = id;
+        renderProgress(view);
+      } else schedulePoll(view, id);
+      updateStatus(view, '矩阵进度读取失败：' + error.message +
+        (view.retryJob && failed ? '。已暂停轮询，可手动重试或刷新课题。' : ''));
+    } finally {
+      if (view.watchRequest === controller) view.watchRequest = null;
+    }
+  }
+
+  async function cancelJob(view) {
+    const id = view.job?.job_id;
+    if (!id || view.cancelling) return;
+    view.cancelling = true;
+    pauseWatching(view);
+    renderProgress(view);
+    try {
+      const job = await requestJob(jobEndpoint(id) + '/cancel', {});
+      if (view.job?.job_id === id) acceptJob(view, job, id);
+    } catch (error) {
+      if (view.job?.job_id === id) updateStatus(view, '取消矩阵生成失败：' + error.message);
+    } finally {
+      if (view.job?.job_id === id) {
+        view.cancelling = false;
+        renderProgress(view);
+        schedulePoll(view, id);
+      }
+    }
+  }
+
+  function unsupportedJobs(error) {
+    const detail = typeof error.detail === 'string' ? error.detail.trim().toLowerCase() : error.detail;
+    return error.status === 405 || (error.status === 404 && (detail == null || detail === '' || detail === 'not found'));
+  }
+
+  async function resumeJob(view) {
+    if (view !== activeView || view.busy || view.watchRequest) return;
+    const controller = new AbortController();
+    view.watchRequest = controller;
+    try {
+      const data = await requestJob(JOBS + '?project_id=' + encodeURIComponent(view.id) + '&active_only=true',
+        undefined, controller);
+      if (view.watchRequest !== controller) return;
+      // 旧版的通用论文路由也可能接住此地址。
+      view.jobsSupported = Array.isArray(data?.items);
+      const active = view.jobsSupported && data.items.find(job => job.project_id === view.id && job.status === 'running');
+      if (active) acceptJob(view, active);
+    } catch (error) {
+      if (view.watchRequest === controller && unsupportedJobs(error)) view.jobsSupported = false;
+    } finally {
+      if (view.watchRequest === controller) view.watchRequest = null;
+    }
+  }
+
+  async function show(view, matrixId = '') {
+    if (view.busy || (!matrixId && (!view.ready || view.selected.size < 2))) return;
+    pauseWatching(view);
+    view.retryJob = null;
+    view.pollFailures = 0;
+    renderProgress(view);
+    setBusy(view, true);
     updateStatus(view, matrixId ? '正在读取历史矩阵…' : '正在生成对比矩阵…');
     try {
-      const response = matrixId ? await request(endpoint(matrixId)) : await request(API, {
+      if (matrixId) {
+        showMatrix(view, await (await request(endpoint(matrixId))).json(), matrixId);
+        return;
+      }
+      const body = {
         paper_ids: view.papers.filter(paper => view.selected.has(paper.paper_id)).map(paper => paper.paper_id),
         project_id: view.id,
         use_llm: !view.preview,
-      });
-      const matrix = await response.json();
-      if (matrix.project_id !== view.id || (matrixId && matrix.matrix_id !== matrixId)) {
-        throw new Error('响应与当前课题或矩阵不一致');
+      };
+      if (body.use_llm && view.jobsSupported !== false) {
+        try {
+          const response = await request(JOBS, body);
+          acceptJob(view, await response.json());
+          return;
+        } catch (error) {
+          if (!unsupportedJobs(error)) throw error;
+          view.jobsSupported = false;
+        }
       }
-      view.matrix = matrix;
-      renderMatrix(view);
-      updateStatus(view, matrixId ? '已打开历史矩阵。' : '对比矩阵已生成并保存。');
-      if (!matrixId) {
-        view.history.unshift(matrix);
-        view.nodes.historyNote.textContent = '';
-        void loadHistory(view);
-      }
+      showMatrix(view, await (await request(API, body)).json());
     } catch (error) {
       updateStatus(view, (matrixId ? '历史矩阵读取失败：' : '矩阵生成失败：') + error.message);
     } finally {
-      view.busy = false;
-      renderSelection(view);
-      renderHistory(view);
+      if (!view.job) setBusy(view, false);
     }
   }
 
@@ -329,12 +509,28 @@
     actions.append(generate, previewLabel, historyLabel);
     const status = element('p', view.message, 'pro-desc');
     status.setAttribute('role', 'status');
+    const progress = element('div', '', 'pm-progress');
+    const bar = element('progress');
+    bar.setAttribute('aria-label', '论文抽取进度');
+    const progressLabel = element('p', '', 'pro-desc');
+    progressLabel.setAttribute('role', 'status');
+    const cancel = button('取消生成', () => cancelJob(view));
+    progress.append(bar, progressLabel, cancel);
+    const retry = button('重试读取进度', () => {
+      if (view.retryJob && !view.watchRequest) {
+        clearTimeout(view.pollTimer);
+        view.pollFailures = 0;
+        return pollJob(view, view.retryJob);
+      }
+    });
     const historyNote = element('p', '', 'pro-desc');
     historyNote.setAttribute('role', 'status');
     const result = element('div', '', 'pm-result');
-    view.nodes = {choices, count, selectAll, generate, preview, history, historyNote, status, result};
+    view.nodes = {choices, count, selectAll, generate, preview, history,
+      historyNote, status, progress, bar, progressLabel, cancel, retry, result};
     root.className = 'pm-host';
-    root.replaceChildren(element('h4', '论文对比矩阵'), selection, actions, status, historyNote, result);
+    root.replaceChildren(element('h4', '论文对比矩阵'), selection, actions, status, retry, progress, historyNote, result);
+    renderProgress(view);
     renderHistory(view);
     renderMatrix(view);
   }
@@ -345,20 +541,32 @@
       projects.set(projectId, {
         id: projectId, root: null, selected: new Set(), matrix: null, preview: false,
         history: [], historyVersion: 0, historyLoading: false, busy: false, message: '',
+        job: null, retryJob: null, cancelling: false, pollFailures: 0, watchRequest: null,
       });
     }
     const view = projects.get(projectId);
+    const switched = activeView !== view;
+    if (switched && activeView) pauseWatching(activeView);
+    activeView = view;
     view.papers = papers.filter(paper => paper.state === 'active');
     view.ready = ready;
     if (ready) {
       const current = new Set(view.papers.map(paper => paper.paper_id));
       view.selected = new Set([...view.selected].filter(id => current.has(id)));
     }
-    if (view.root !== root || root.dataset.matrixProject !== projectId) {
+    const remounted = view.root !== root || root.dataset.matrixProject !== projectId;
+    if (remounted) {
+      pauseWatching(view);
       view.root = root;
       root.dataset.matrixProject = projectId;
       attach(view, root);
       void loadHistory(view);
+    }
+    if (switched || remounted) {
+      const jobId = view.job?.job_id ?? view.retryJob;
+      view.pollFailures = 0;
+      if (jobId) schedulePoll(view, jobId);
+      else void resumeJob(view);
     }
     renderChoices(view);
   }

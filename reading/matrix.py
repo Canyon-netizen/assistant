@@ -14,6 +14,7 @@ from contextlib import closing, nullcontext
 from datetime import datetime, timezone
 from itertools import zip_longest
 from pathlib import Path
+from threading import Event, Lock
 from typing import Any, Callable
 from uuid import uuid4
 
@@ -85,6 +86,15 @@ class MatrixModelError(RuntimeError):
     """模型不可用、超过预算或未能生成有效的逐篇结果。"""
 
 
+class MatrixCancelledError(RuntimeError):
+    """已取消本次矩阵生成。"""
+
+
+def _check_cancelled(cancel_event: Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise MatrixCancelledError("已取消对比矩阵生成")
+
+
 def _paper_id(conn: sqlite3.Connection, requested: str) -> str:
     bare = normalize_paper_id(requested)
     for candidate in dict.fromkeys((requested, bare, f"arxiv:{bare}")):
@@ -146,21 +156,27 @@ def _section_group(section: str) -> int:
     return len(_SECTION_GROUPS)
 
 
+_PAPER_SQL = "SELECT id,title,abstract,year,venue,url FROM papers WHERE id=?"
+_AUTHORS_SQL = (
+    "SELECT a.name FROM paper_authors AS pa JOIN authors AS a ON pa.author_id=a.id "
+    "WHERE pa.paper_id=? ORDER BY pa.position,a.id"
+)
+_CHUNKS_SQL = "SELECT id,seq,section,text FROM chunks WHERE paper_id=? ORDER BY seq,id"
+
+
+def validate_paper_sources(conn: sqlite3.Connection) -> None:
+    """检查生成所需的表和列，推迟读取正文至后台任务。"""
+    for query in (_PAPER_SQL, _AUTHORS_SQL, _CHUNKS_SQL):
+        conn.execute(query + " LIMIT 0", (None,))
+
+
 def _load_paper(conn: sqlite3.Connection, paper_id: str) -> tuple[dict, list[dict]]:
     fields = ("paper_id", "title", "abstract", "year", "venue", "url")
-    row = conn.execute(
-        "SELECT id,title,abstract,year,venue,url FROM papers WHERE id=?", (paper_id,)
-    ).fetchone()
+    row = conn.execute(_PAPER_SQL, (paper_id,)).fetchone()
     paper = dict(zip(fields, row))
-    paper["authors"] = [name for (name,) in conn.execute(
-        "SELECT a.name FROM paper_authors AS pa JOIN authors AS a ON pa.author_id=a.id "
-        "WHERE pa.paper_id=? ORDER BY pa.position,a.id", (paper_id,)
-    )]
+    paper["authors"] = [name for (name,) in conn.execute(_AUTHORS_SQL, (paper_id,))]
     chunks = [dict(id=cid, seq=seq, section=section or "", text=body)
-              for cid, seq, section, body in conn.execute(
-                  "SELECT id,seq,section,text FROM chunks WHERE paper_id=? ORDER BY seq,id",
-                  (paper_id,),
-              )]
+              for cid, seq, section, body in conn.execute(_CHUNKS_SQL, (paper_id,))]
     paper["abstract"] = (paper["abstract"] or "").strip()
     paper["reading_depth"] = (
         "body" if chunks else "abstract_only" if paper["abstract"] else "metadata_only"
@@ -360,7 +376,7 @@ def _model_output(caller: Caller, name: str, system: str, payload: str, max_toke
 
 
 def _extract(caller: Caller, paper: dict, dimensions: list[str], context: str,
-             sampled: dict[int, dict], abstract: str) -> dict:
+             sampled: dict[int, dict], abstract: str, cancel_event: Event | None = None) -> dict:
     labels = {key: DEFAULT_DIMENSIONS.get(key, key) for key in dimensions}
     user = (
         json.dumps(dict(paper_id=paper["paper_id"], title=paper["title"], dimensions=labels),
@@ -369,6 +385,7 @@ def _extract(caller: Caller, paper: dict, dimensions: list[str], context: str,
     )
     reason = ""
     for attempt in range(3):
+        _check_cancelled(cancel_event)
         prompt = user
         if attempt:
             prompt += (f"\n\n上次输出未通过校验：{reason}。请只输出合法 JSON 对象，"
@@ -410,7 +427,7 @@ def _preview(dimensions: list[str], sampled: dict[int, dict], abstract: str) -> 
     return cells
 
 
-def _synthesize(caller: Caller, papers: list[dict]) -> tuple[list[str], str, str]:
+def _synthesize(caller: Caller, papers: list[dict], cancel_event: Event | None = None) -> tuple[list[str], str, str]:
     rows = [{
         "paper_id": paper["paper_id"],
         "cells": {key: {"summary": cell["summary"][:120], "quote": cell["quote"][:90]}
@@ -424,6 +441,7 @@ def _synthesize(caller: Caller, papers: list[dict]) -> tuple[list[str], str, str
     user = json.dumps(rows, ensure_ascii=False)
     reason = ""
     for attempt in range(2):
+        _check_cancelled(cancel_event)
         prompt = user
         if attempt:
             prompt += f"\n\n上次输出未通过校验：{reason}。请只输出含 3–5 条带类别洞察的合法 JSON 字符串数组。"
@@ -470,6 +488,7 @@ def build_matrix(
     title: str = "", use_llm: bool = True, *, caller: Caller | None = None,
     state_path: str | Path | None = None, client_factory: Callable[[], Any] | None = None,
     project_id: str | None = None, synthesis: bool = True,
+    on_progress: Callable[[dict], None] | None = None, cancel_event: Event | None = None,
 ) -> dict:
     """读取一致的论文快照，逐篇抽取并核对证据，返回完整可保存矩阵。"""
     keys = _dimensions(dimensions)
@@ -477,18 +496,39 @@ def build_matrix(
         raise ValueError("title 须为字符串")
     if type(use_llm) is not bool:
         raise ValueError("use_llm 须为布尔值")
+
+    _check_cancelled(cancel_event)
     nested = conn.in_transaction
     with nullcontext() if nested else conn:
         if not nested:
             conn.execute("BEGIN")
         resolved = resolve_paper_ids(conn, paper_ids)
-        sources = [_load_paper(conn, paper_id) for paper_id in resolved]
+        sources = []
+        for paper_id in resolved:
+            _check_cancelled(cancel_event)
+            sources.append(_load_paper(conn, paper_id))
+    _check_cancelled(cancel_event)
     if use_llm and caller is None:
         caller = _make_caller(state_path, client_factory)
     mode = "llm" if use_llm else "extractive_preview"
+    progress_lock = Lock()
+    completed = 0
+
+    def progress(phase, paper=None, *, finished=False):
+        if on_progress is None:
+            return
+        nonlocal completed
+        with progress_lock:
+            completed += int(finished)
+            on_progress(dict(phase=phase, completed=completed, total=len(sources),
+                             current_paper_id=paper["paper_id"] if paper else "",
+                             current_title=paper["title"] if paper else ""))
 
     def build_paper(source: tuple[dict, list[dict]]) -> dict:
+        _check_cancelled(cancel_event)
         paper, chunks = source
+        progress("extracting", paper)
+        _check_cancelled(cancel_event)
         context, sampled, abstract = _sample_context(paper["abstract"], chunks)
         paper["coverage"] = {
             "sampled_chunks": len(sampled), "total_chunks": len(chunks),
@@ -499,7 +539,7 @@ def build_matrix(
             ),
         }
         paper["cells"] = (
-            _extract(caller, paper, keys, context, sampled, abstract)
+            _extract(caller, paper, keys, context, sampled, abstract, cancel_event)
             if use_llm else _preview(keys, sampled, abstract)
         )
         cited = {cid for cell in paper["cells"].values() for cid in cell["chunk_ids"]}
@@ -507,6 +547,8 @@ def build_matrix(
             str(cid): {"section": row["section"], "text": row["text"]}
             for cid, row in sampled.items() if cid in cited
         }
+        _check_cancelled(cancel_event)
+        progress("extracting", paper, finished=True)
         return paper
 
     # SQLite 快照已经读入内存，工作线程只处理各自的论文数据。
@@ -516,8 +558,12 @@ def build_matrix(
     else:
         papers = [build_paper(source) for source in sources]
     points, synthesis_status, synthesis_note = [], "disabled", ""
+    _check_cancelled(cancel_event)
     if use_llm and synthesis:
-        points, synthesis_status, synthesis_note = _synthesize(caller, papers)
+        progress("synthesizing")
+        _check_cancelled(cancel_event)
+        points, synthesis_status, synthesis_note = _synthesize(caller, papers, cancel_event)
+        _check_cancelled(cancel_event)
     cells = [cell for paper in papers for cell in paper["cells"].values()]
     stats = {
         "papers": len(papers), "dimensions": len(keys), "cells": len(cells),

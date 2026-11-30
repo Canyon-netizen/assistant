@@ -229,6 +229,22 @@ test('提交 Idea 使用真实请求字段，保存后刷新历史并可将 go �
   assert.match(result.textContent, /已建立课题.*已挂架 1 篇/s);
 });
 
+test('Idea 审计携带显式选中的课题，切回不绑定后省略课题号', async () => {
+  const h = harness(({url}) => url === ideaSubmit ? response(newIdea) : null);
+  await h.start;
+  const select = h.el('project-select');
+  select.value = other.id;
+  await select.emit('change');
+  h.el('idea-input').value = '验证课题文献架的机制';
+  await h.el('idea-form').emit('submit');
+  select.value = '';
+  await select.emit('change');
+  await h.el('idea-form').emit('submit');
+  const [bound, unbound] = h.calls.filter(call => call.url === ideaSubmit);
+  assert.equal(bound.body.project_id, other.id);
+  assert.equal(Object.hasOwn(unbound.body, 'project_id'), false);
+});
+
 test('读取拓文历史、打开报告、转送研究空白并按勾选论文建课题', async () => {
   const buildPath = pathFor(seeds, savedSeed.expansion_id) + '/build-project';
   const h = harness(({url}) => url === buildPath

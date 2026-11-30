@@ -336,6 +336,61 @@ def test_parallel_extract_preserves_input_order(library):
     assert result["paper_ids"] == [paper["paper_id"] for paper in result["papers"]] == paper_ids
 
 
+def test_matrix_progress_cancellation_between_extractions_and_before_synthesis(library, monkeypatch):
+    cancelled = Event()
+    events = []
+
+    def report(update):
+        events.append(update)
+        if update["completed"] == 1:
+            cancelled.set()
+
+    with closing(matrix.open_papers_db(library)) as conn:
+        with pytest.raises(matrix.MatrixCancelledError):
+            matrix.build_matrix(conn, [FIRST, SECOND], use_llm=False, on_progress=report, cancel_event=cancelled)
+    assert [(row["phase"], row["completed"], row["total"]) for row in events] == [
+        ("extracting", 0, 2), ("extracting", 1, 2),
+    ]
+    assert all(row["current_paper_id"] == FIRST and row["current_title"] for row in events)
+
+    response = _response(_cell(status="not_mentioned"), _cell(status="not_mentioned"))
+    fake = _MatrixCaller({FIRST: [response], SECOND: [response]})
+    cancelled.clear()
+    events.clear()
+
+    def report_synthesis(update):
+        events.append(update)
+        if update["phase"] == "synthesizing":
+            cancelled.set()
+
+    def unexpected_synthesis(*args):
+        pytest.fail("收到取消后不得启动横向综合")
+
+    monkeypatch.setattr(matrix, "_synthesize", unexpected_synthesis)
+    with closing(matrix.open_papers_db(library)) as conn:
+        with pytest.raises(matrix.MatrixCancelledError):
+            matrix.build_matrix(conn, [FIRST, SECOND], DIMENSIONS, caller=fake,
+                                on_progress=report_synthesis, cancel_event=cancelled)
+    assert len(events) == 5
+    assert [event["completed"] for event in events] == sorted(event["completed"] for event in events)
+    assert events[-1] == dict(phase="synthesizing", completed=2, total=2, current_paper_id="", current_title="")
+
+
+def test_cancelled_matrix_extraction_does_not_retry_invalid_model_output():
+    cancelled = Event()
+
+    class Caller(FakeCaller):
+        def call(self, *args, **kwargs):
+            response = super().call(*args, **kwargs)
+            cancelled.set()
+            return response
+
+    caller = Caller(["{}"])
+    with pytest.raises(matrix.MatrixCancelledError):
+        matrix._extract(caller, {"paper_id": FIRST, "title": "测试"}, DIMENSIONS, QUOTE, {}, QUOTE, cancelled)
+    assert len(caller.requests) == 1
+
+
 @pytest.mark.parametrize(("results", "message", "calls"), [
     (["{}", "[]", "malformed"], "连续三次", 3),
     ([BudgetExceeded("budget")], "超过预算", 1),

@@ -155,6 +155,37 @@ def test_grounded_text_accepts_structure_and_percent_shorthand_but_checks_experi
         discovery.grounded_text(claim, 100, papers)
 
 
+@pytest.mark.parametrize("text", ["（2026）", "( 2026 )", "2026 年", "in 2026", "since 2026",
+                                  "from 2026", "circa 2026", "2026-11", "2026/11/30"])
+def test_metadata_year_requires_an_explicit_year_form(text):
+    papers = [{"year": 2025}, {"year": 2027}]
+    assert discovery.grounded_text(text, 100, papers) == text
+
+
+@pytest.mark.parametrize("claim", ["2026", "2026 tokens", "2026 微秒", "2026 ms", "in 2026 tokens",
+                                   "from 2026ms", "in 2026 秒"])
+def test_metadata_year_cannot_ground_a_bare_number_or_measurement(claim):
+    papers = [{"year": 2025, "abstract": "The next study starts in 2026."}, {"year": 2027}]
+    with pytest.raises(ValueError, match="无法核对"):
+        discovery.grounded_text(claim, 100, papers)
+
+
+def test_explicit_year_in_evidence_and_same_digits_in_a_real_measurement_are_supported():
+    papers = [{"abstract": "In 2026 we measured 2026 tokens for the full prompt."}]
+    text = "2026 年的论文记录了 2026 tokens。"
+    assert discovery.grounded_text(text, 100, papers) == text
+
+
+@pytest.mark.parametrize("unit", ["dB", "ms", "us", "μs", "s", "Hz", "GB", "MB", "KB", "TB",
+                                  "tokens", "m", "cm", "mm", "km", "px", "微秒", "毫秒", "秒"])
+def test_percent_shorthand_cannot_ground_incompatible_units(unit):
+    papers = [{"abstract": "Accuracy reached 42.5%."}]
+    for space in ("", " "):
+        with pytest.raises(ValueError, match="无法核对"):
+            discovery.grounded_text(f"结果为 42.5{space}{unit}时停止。", 100, papers)
+    assert discovery.grounded_text("准确率为 42.50 success rate.", 100, papers)
+
+
 @pytest.mark.parametrize("mutate", [
     lambda out: out.update(landscape_refs=["invented"]),
     lambda out: out.update(landscape_summary="指标提升 75%。"),

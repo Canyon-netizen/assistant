@@ -4,11 +4,11 @@ from __future__ import annotations
 from contextlib import closing, contextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Response
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator
 
 from app.backend.latex_audit_api import _local_browser
 from app.backend.paper_matrix_api import _errors
-from app.backend.research_projects import ProjectConflict
+from app.backend.research_projects import ProjectConflict, identifier
 from core.paths import data_path
 from core.pull_state import current_db_path
 from mcp_server.state import connect_state
@@ -35,12 +35,18 @@ class SeedRequest(DiscoveryRequest):
 
 class IdeaRequest(DiscoveryRequest):
     idea: StrictStr
+    project_id: StrictStr | None = None
     target_venue: StrictStr = ""
     compute_budget: StrictStr = ""
     constraints: StrictStr = ""
     max_prior_art: StrictInt = Field(12, ge=1, le=50)
     online_search: StrictBool = True
     use_llm: StrictBool = True
+
+    @field_validator("project_id")
+    @classmethod
+    def validate_project_id(cls, value):
+        return identifier(value) if value is not None else None
 
 
 class BuildRequest(DiscoveryRequest):
