@@ -740,6 +740,12 @@ _EXPECTED_ACCEPT = {
     "method_contrast": {"papers_a", "papers_b", "contrast"},
     "paper_deep_read": {"breakdown"},
     "paper_ingest": set(),
+    "paper_rebuttal": {"draft_rebuttal"},
+    "paper_submission_prep": {"venue_audit"},
+    "metric_freeze_and_human_eval": {"summary_brief"},
+    "preregister_experiment_gate": {"redline_and_plan", "run_checklist"},
+    "scoop_and_abc_design": {"abc_proposals", "spec_skeleton"},
+    "workspace_handoff_pack": {"polish_handoff"},
     # ⚠ 2026-10-04：`repro_bench` 从 `{"viz","report"}` 变成多一个 `find_repo`。
     #   加的是 `output_contains: '"full_name"'`。
     #   实测（.cache/probe/probe_find_repo_zero.py，走真 _classify_result）：

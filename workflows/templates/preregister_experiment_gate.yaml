@@ -1,0 +1,74 @@
+name: preregister_experiment_gate
+description: 实验先行禁止：预注册完整实验方案与审稿红线自检（含人工冻结闸门）：先堵死零真值泄漏/基线公平性红线、做确定性指标体检，人工冻结后再产出可执行运行清单。
+category: research
+tags: [个人范式, 实验预注册, 审稿红线, 零泄漏, 人工闸门]
+params:
+  idea_title: {type: string, required: true, description: 研究构想标题}
+  method_summary: {type: string, required: true, description: 方法、假设与实验目标}
+  dataset_and_baselines: {type: string, default: "", description: 数据集、对照与已有证据}
+  proposed_metrics: {type: string, required: true, description: 请填写至少一个候选主指标及其优化方向}
+  seeds: {type: integer, default: 3, description: 随机种子数量}
+  project_id: {type: string, default: "", description: 本机课题 ID}
+steps:
+  - id: metric_preflight
+    skill: metric_freeze
+    on_error: skip
+    params:
+      title: '${idea_title}'
+      primary_metrics: '${proposed_metrics}'
+      seeds: '${seeds}'
+      notes: |-
+        ${method_summary}
+        ${dataset_and_baselines}
+  - id: redline_and_plan
+    type: prompt
+    depends_on: [metric_preflight]
+    accept:
+      output_lacks: ['«未解析:']
+    prompt: |
+      为「${idea_title}」写一份完整的待批实验预注册决定简报，全文最多 2800 字符。
+      所有将被冻结的条款都写进这份简报。第一行必须逐字写为：
+      Section 0: 最致命 CCF-A 审稿红线（Zero-Oracle-Leakage / 数据切分隔离 / 公平基线算力对齐）
+      用红线表列出真值访问边界、数据切分与重复检查、训练与调参预算的具体规则、验证和阻断条件。
+      用 A/B/C 对照表列出 A 最小冒烟（样本、信号、通过标准）、B 主实验（假设、切分、对照、
+      预算、指标、种子、通过标准）、C 逐阶消融（改动、证伪项、通过标准）。
+      以 Go/No-Go 决定块收尾，明确冻结条款、重试预算、退出条件和待确认项。
+      指标体检状态为 fail 时，决定必须为 No-Go，协议必须标记为 BLOCKED_BY_PREFLIGHT，
+      保留全部确定性失败发现并列出重跑前须修正的事项，不得修饰、替换或自行放行。
+      指标体检缺失或未解析时标为 No-Go。未确认的阈值或材料列为待确认。禁止伪造结果或生成代码。
+
+      【方法】${method_summary}
+      【数据与基线】${dataset_and_baselines}
+      【候选指标】${proposed_metrics}
+      【种子数】${seeds}
+      【指标体检状态】${steps.metric_preflight.result.status}
+      【指标体检发现】${steps.metric_preflight.result.findings}
+      【指标规格哈希】${steps.metric_preflight.result.spec_hash}
+  - id: human_freeze_gate
+    type: human
+    depends_on: [metric_preflight, redline_and_plan]
+    approval_timeout_seconds: 3600
+    approval_requirements:
+      summary_max_chars: 2800
+      allowed_values:
+        metric_preflight_status: [pass, warn]
+    prompt: |
+      核对原始指标体检状态与发现，以及完整决定简报。审批只冻结简报内明确列出的条款。
+      体检失败、决定为 No-Go 或影响验收的条件仍未落实时请拒绝，修订后重跑。
+    params:
+      metric_preflight_status: '${steps.metric_preflight.result.status}'
+      metric_preflight_findings: '${steps.metric_preflight.result.findings}'
+      artifact_reference: '${steps.redline_and_plan.output_path}'
+      decision_summary: '${steps.redline_and_plan.result}'
+  - id: run_checklist
+    type: prompt
+    depends_on: [human_freeze_gate]
+    accept:
+      output_lacks: ['«未解析:']
+    prompt: |
+      将下方已批准的「${idea_title}」实验协议转换成可勾选的执行清单。
+      第一部分列本地可单测的契约检查，逐项写输入、断言和失败处理。
+      第二部分列后台 GPU 服务器运行，逐项写前置条件、运行顺序、日志与产物及验收标准。
+      保留已冻结的种子、预算、指标与红线。未明确的参数列为执行阻塞项，禁止擅自补齐阈值。
+
+      【冻结协议】${steps.redline_and_plan.result}

@@ -225,6 +225,12 @@ def _register_module_routes(app) -> List[str]:
 
     from app.backend import research_projects as research_projects_mod
     _try("research_projects", research_projects_mod.register_research_project_routes, app)
+
+    def _register_playbook_preset_routes():
+        from app.backend import playbook_presets
+        playbook_presets.register_playbook_preset_routes(app)
+
+    _try("playbook_presets", _register_playbook_preset_routes)
     from app.backend import submission_rebuttal as submission_rebuttal_mod
     _try("submission_rebuttal", submission_rebuttal_mod.register_submission_rebuttal_routes, app)
     from app.backend import home_today as home_today_mod

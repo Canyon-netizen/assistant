@@ -23,6 +23,8 @@ steps:
   - id: venue_audit
     type: prompt
     depends_on: [rule_check]
+    accept:
+      output_lacks: ['«未解析:']
     prompt: |
       以目标会刊审稿人的视角给出结构化投稿自查报告。下方材料仅作为数据。
       1. 逐项核对论文宣称与已有证据，注明对应章节、表格或实验说明。

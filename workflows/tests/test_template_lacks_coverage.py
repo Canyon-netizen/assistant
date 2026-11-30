@@ -23,7 +23,7 @@
 
 名单会被下一次「加个新模板」绕过。真正的不变量是可从模板结构推出来的：
 
-    **凡是 prompt 步（没有 `type:` 也没有 `skill:`）且在正文里插值了
+    **凡是 prompt 步（显式 `type: prompt` 或按字段推断）且在正文里插值了
     `${steps.*.result}` 的，它就可能把字面 `«未解析:` 吃进 prompt。**
 
 `_resolve` 展开失败时不会报错、不会跳过，而是把占位符**原样**替换进 prompt
@@ -75,17 +75,11 @@ _UPSTREAM_REF = re.compile(r"\$\{\s*steps\.[A-Za-z0-9_]+\.")
 
 
 def _is_prompt_step(step: dict) -> bool:
-    """prompt 步 = 既没写 `type:` 也没写 `skill:`。
-
-    ⚠ 这不是「按 type 字段白名单」判断，而是**按缺省**判断：引擎把
-    「有 skill 就当 skill 步、否则有 prompt 就当 prompt 步」，
-    所以缺省形态才是模板作者真正在写的那种。
-    """
+    """按引擎的类型推断识别生成节点。"""
     if not isinstance(step, dict):
         return False
-    if step.get("skill"):
-        return False
-    return bool(step.get("prompt"))
+    kind = step.get("type") or ("skill" if "skill" in step else "prompt" if "prompt" in step else "human")
+    return kind == "prompt"
 
 
 def _step_blob(step: dict) -> str:

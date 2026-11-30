@@ -84,6 +84,8 @@ class RunControl:
             if time.monotonic() >= self._approval_deadline:
                 self._resolve_approval("expired")
                 raise ApprovalConflict("人工确认已过期，不能继续执行")
+            if approved and pending["preview"].get("blocked_reason"):
+                raise ApprovalConflict(pending["preview"]["blocked_reason"])
             if approved and (pending["preview"].get("state") not in ("recorded", "partial") or "value" not in pending["preview"]):
                 raise ApprovalConflict("人工确认输入预览不可用，不能同意执行")
             self._resolve_approval("approved" if approved else "rejected")
