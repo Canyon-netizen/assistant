@@ -244,6 +244,24 @@ def _register_module_routes(app) -> List[str]:
 
     _try("appearance", _register_appearance_routes)
 
+    def _register_workflow_ai_author_routes():
+        from app.backend import workflow_ai_author
+        workflow_ai_author.register_workflow_ai_author_routes(app)
+
+    _try("workflow_ai_author", _register_workflow_ai_author_routes)
+
+    def _register_budget_relay_routes():
+        from app.backend import budget_relay_api
+        budget_relay_api.register_budget_relay_routes(app)
+
+    _try("budget_relay", _register_budget_relay_routes)
+
+    def _register_im_bot_routes():
+        from app.backend import im_bot_gateway
+        im_bot_gateway.register_im_bot_routes(app)
+
+    _try("im_bot", _register_im_bot_routes)
+
     from app.backend import submission_rebuttal as submission_rebuttal_mod
     _try("submission_rebuttal", submission_rebuttal_mod.register_submission_rebuttal_routes, app)
     from app.backend import home_today as home_today_mod
