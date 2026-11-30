@@ -252,6 +252,9 @@ def parse_mcode_result(rc: int, stdout: str, stderr: str, elapsed_ms: float) -> 
                       retryable=kind == "timeout" or bool(TRANSIENT_ERROR.search(diagnostic)))
 
 
+_REAL_POPEN = subprocess.Popen
+
+
 class McodeRunner:
     def __init__(self, binary: str, call_timeout_s: int = 180, stop: Event = STOP_EVENT):
         self.binary = os.path.abspath(binary) if os.path.dirname(binary) else binary
@@ -308,7 +311,7 @@ class McodeRunner:
         return result
 
     def _collect(self, proc, prompt: str, started: float, timeout: int) -> CallResult:
-        if isinstance(proc, subprocess.Popen):
+        if isinstance(proc, _REAL_POPEN):
             return self._collect_real_popen(proc, prompt, started, timeout)
         reason = "error"
         try:
