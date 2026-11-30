@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import { Element } from './helpers/workflow-dom.mjs';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const source = read('js/appearance.js');
@@ -12,6 +13,14 @@ const DEFAULT_PRESET = { theme_mode: 'light', color_style: 'monochrome' };
 const REMOTE_CUSTOM = {
   theme_mode: 'light', color_style: 'custom',
   custom_colors: { accent: '#abcdef', bg: '#101010', surface: '#161616', text: '#f4f4f4' },
+};
+const CLASSIC_PRESETS = {
+  monochrome: '经典黑白', editorial_paper: '暖纸学者', slate_indigo: '极客靛蓝',
+  emerald_lab: '松绿实验', rose_crimson: '朱砂学术', custom: '自由配色',
+};
+const SOFTWARE_PRESETS = {
+  claude_default: 'Claude 默认', cursor_default: 'Cursor 默认', chatgpt_default: 'ChatGPT 默认',
+  vscode_default: 'VS Code 默认', notion_default: 'Notion 默认', linear_default: 'Linear 默认',
 };
 const respond = appearance => ({ ok: true, json: async () => ({ status: 'ok', appearance }) });
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -69,23 +78,110 @@ function harness({ storage = new Map(), request = async () => ({ ok: false }), s
     timers.clear();
     await Promise.all(callbacks.map(callback => callback()));
   }
-  return { appearance: window.Appearance, window, root, tokens, calls, storage, flush, status, button, icon, media };
+  return { appearance: window.Appearance, window, document, root, tokens, calls, storage, flush, status, button, icon, media };
 }
 
-test('默认白天黑白，提供六套带预览的配色', () => {
+test('默认白天黑白，经典与软件配色均提供白天和黑夜预览', () => {
   const { appearance, root, calls } = harness();
   assert.equal(appearance.getState().theme_mode, 'light');
   assert.equal(appearance.getState().color_style, 'monochrome');
   assert.deepEqual(root.dataset, { theme: 'light', colorStyle: 'monochrome' });
-  assert.deepEqual(Object.keys(appearance.PRESETS), [
-    'monochrome', 'editorial_paper', 'slate_indigo', 'emerald_lab', 'rose_crimson', 'custom',
-  ]);
-  for (const preset of Object.values(appearance.PRESETS)) {
-    assert.match(preset.label, /[\p{Script=Han}]/u);
-    for (const mode of ['light', 'dark']) assert.ok(preset[mode].every(hex => /^#[a-f0-9]{6}$/.test(hex)));
+  assert.deepEqual(Object.keys(appearance.PRESETS), Object.keys({ ...CLASSIC_PRESETS, ...SOFTWARE_PRESETS }));
+  for (const [group, labels] of [['classic', CLASSIC_PRESETS], ['software', SOFTWARE_PRESETS]]) {
+    for (const [id, label] of Object.entries(labels)) {
+      const preset = appearance.PRESETS[id];
+      assert.equal(preset.group, group);
+      assert.equal(preset.label, label);
+      for (const mode of ['light', 'dark']) {
+        assert.equal(preset[mode].length, 3);
+        assert.ok(preset[mode].every(hex => /^#[a-f0-9]{6}$/.test(hex)));
+      }
+    }
   }
   assert.equal(calls[0].url, API);
   assert.equal(calls[0].method, 'GET');
+});
+
+test('外观面板按组显示软件配色，点击后即时应用并保存，每套都能切换昼夜', async () => {
+  const h = harness({ request: ({ method }) => method === 'GET' ? respond(REMOTE_CUSTOM) : { ok: true } });
+  const panel = new Element('section');
+  const body = new Element('body');
+  body.append = node => body.appendChild(node);
+  h.document.body = body;
+  h.document.createElement = tag => {
+    assert.equal(tag, 'section');
+    return panel;
+  };
+  const query = panel.querySelector.bind(panel);
+  let focused;
+  // 复用仓库的 HTML 解析和事件冒泡装置，补充面板打开时的焦点记录。
+  panel.querySelector = selector => {
+    if (selector !== '[data-mode][aria-pressed="true"]') return query(selector);
+    const selected = panel.querySelectorAll('[data-mode]').find(button => button['aria-pressed'] === 'true');
+    selected.focus = () => { focused = selected; };
+    return selected;
+  };
+  await settle();
+  h.appearance.openStudio();
+  assert.equal(body.querySelector('#appearance-studio'), panel);
+  assert.equal(panel.hidden, false);
+  const sections = panel.querySelectorAll('.appearance-preset-group');
+  assert.equal(sections.length, 2);
+  const [classic, software] = sections;
+  for (const [section, title, labels] of [
+    [classic, '经典与色系', CLASSIC_PRESETS], [software, '主流软件默认风格', SOFTWARE_PRESETS],
+  ]) {
+    const heading = section.querySelector('h3');
+    assert.equal(heading.id, section['aria-labelledby']);
+    assert.equal(heading.textContent, title);
+    assert.deepEqual(section.querySelectorAll('[data-preset]').map(button => [
+      button.dataset.preset, button.querySelectorAll('span').at(-1).textContent,
+    ]), Object.entries(labels));
+  }
+  const [day, night, system] = panel.querySelectorAll('[data-mode]');
+  assert.equal(focused, day);
+  assert.deepEqual([day.textContent, night.textContent], ['☀️ 白天', '🌙 黑夜']);
+  for (const button of panel.querySelectorAll('button')) {
+    button.hasAttribute = name => Object.hasOwn(button.dataset, name.slice('data-'.length));
+  }
+  const custom = classic.querySelectorAll('[data-preset]').find(button => button.dataset.preset === 'custom');
+  for (const button of software.querySelectorAll('[data-preset]')) {
+    const id = button.dataset.preset;
+    await custom.emit('click');
+    assert.equal(h.tokens.get('--accent'), REMOTE_CUSTOM.custom_colors.accent);
+    await button.emit('click');
+    assert.deepEqual(h.root.dataset, { theme: 'light', colorStyle: id });
+    assert.equal(h.tokens.size, 0);
+    assert.equal(panel.querySelector('.appearance-colors').hidden, true);
+    assert.deepEqual(panel.querySelectorAll('[data-preset]').filter(preset => preset['aria-pressed'] === 'true'), [button]);
+    const assertSwatches = mode => assert.deepEqual(
+      button.querySelectorAll('.appearance-swatch').map(swatch => swatch.style.backgroundColor),
+      [...h.appearance.PRESETS[id][mode]],
+    );
+    async function checkMode(mode) {
+      const theme = mode.dataset.mode;
+      assert.equal(mode['aria-pressed'], 'true');
+      assert.deepEqual(h.root.dataset, { theme, colorStyle: id });
+      assertSwatches(theme);
+      const saved = JSON.parse(h.storage.get(KEY));
+      assert.deepEqual(saved, { ...REMOTE_CUSTOM, theme_mode: theme, color_style: id });
+      await h.flush();
+      assert.deepEqual(h.calls.at(-1), { url: API, method: 'PUT', body: saved });
+    }
+    await checkMode(day);
+    await night.emit('click');
+    await checkMode(night);
+    await day.emit('click');
+    await checkMode(day);
+    await system.emit('click');
+    assert.deepEqual(h.root.dataset, { theme: 'system', colorStyle: id });
+    assertSwatches('light');
+    h.media.matches = true;
+    h.media.change();
+    assertSwatches('dark');
+    h.media.matches = false;
+    await day.emit('click');
+  }
 });
 
 test('侧栏与快捷键都在白天和黑夜之间切换，系统选项保留', () => {
@@ -335,6 +431,46 @@ test('白天和黑夜的次要文字在画布及工作台表面均达到 4.5:1',
       for (const surface of ['--bg', '--bg-sidebar', '--bg-elevated', '--bg-input', '--bg-hover', '--bg-active']) {
         assert.ok(contrast(tokens['--fg-faint'], tokens[surface]) >= 4.5, `${tokens['--fg-faint']} / ${surface}`);
       }
+    }
+  }
+});
+
+test('每套软件配色的昼夜令牌均完整，文字、链接、焦点环和填色按钮达到 4.5:1', () => {
+  const { PRESETS, relativeLuminance } = harness().appearance;
+  const css = read('theme.css');
+  const declarations = block => Object.fromEntries(
+    [...block.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map(([, token, value]) => [token, value.trim()]),
+  );
+  const [, sharedSelectors, sharedBlock] = css.match(/:root:is\(([^)]+)\)\s*\{([^}]+)\}/);
+  const backgrounds = [
+    '--bg', '--bg-sidebar', '--bg-elevated', '--bg-input', '--bg-hover', '--bg-active',
+    '--bg-code', '--bg-code-edit', '--bg-message', '--accent-soft', '--user-bubble',
+  ];
+  const readable = ['--fg', '--fg-strong', '--fg-dim', '--fg-faint', '--accent', '--accent-ink', '--accent-dim', '--focus-ring'];
+  for (const id of Object.keys(SOFTWARE_PRESETS)) {
+    assert.ok(sharedSelectors.includes(`[data-color-style="${id}"]`), id);
+    const block = css.match(new RegExp(`:root\\[data-color-style="${id}"\\]\\s*\\{([^}]+)\\}`))?.[1];
+    assert.ok(block, id);
+    const tokens = { ...declarations(sharedBlock), ...declarations(block) };
+    for (const [index, mode] of ['light', 'dark'].entries()) {
+      function color(token) {
+        const value = tokens[token];
+        const alias = /^var\((--[\w-]+)\)$/.exec(value);
+        if (alias) return color(alias[1]);
+        const palette = /^light-dark\((#[0-9a-f]{6}),\s*(#[0-9a-f]{6})\)$/.exec(value);
+        assert.ok(palette, `${id} ${mode} ${token}: ${value}`);
+        return palette[index + 1];
+      }
+      function check(ink, surface) {
+        const ratio = contrastRatio(relativeLuminance, color(ink), color(surface));
+        assert.ok(ratio >= 4.5, `${id} ${mode} ${ink} / ${surface}: ${ratio.toFixed(3)}:1`);
+      }
+      for (const surface of backgrounds) {
+        for (const ink of readable) check(ink, surface);
+      }
+      for (const fill of ['--accent', '--accent-hover']) check('--on-accent', fill);
+      for (const border of ['--border', '--border-strong']) color(border);
+      assert.deepEqual([...PRESETS[id][mode]], ['--bg', '--bg-sidebar', '--accent'].map(color));
     }
   }
 });

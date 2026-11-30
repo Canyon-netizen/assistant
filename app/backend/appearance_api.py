@@ -28,7 +28,9 @@ class _Appearance(BaseModel):
 
     theme_mode: Literal["light", "dark", "system"] = "light"
     color_style: Literal[
-        "monochrome", "editorial_paper", "slate_indigo", "emerald_lab", "rose_crimson", "custom"
+        "monochrome", "editorial_paper", "slate_indigo", "emerald_lab", "rose_crimson", "custom",
+        "claude_default", "cursor_default", "chatgpt_default", "vscode_default", "notion_default",
+        "linear_default",
     ] = "monochrome"
     custom_colors: dict[Literal["accent", "bg", "surface", "text"], str] = Field(default_factory=dict)
 

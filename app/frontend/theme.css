@@ -129,7 +129,13 @@
   --text-secondary: var(--fg-dim);
 }
 
-:root:is([data-color-style="editorial_paper"], [data-color-style="slate_indigo"], [data-color-style="emerald_lab"], [data-color-style="rose_crimson"]) {
+:root:is(
+  [data-color-style="editorial_paper"], [data-color-style="slate_indigo"],
+  [data-color-style="emerald_lab"], [data-color-style="rose_crimson"],
+  [data-color-style="claude_default"], [data-color-style="cursor_default"],
+  [data-color-style="chatgpt_default"], [data-color-style="vscode_default"],
+  [data-color-style="notion_default"], [data-color-style="linear_default"]
+) {
   --accent-hover: light-dark(
     color-mix(in srgb, var(--accent) 88%, #000),
     color-mix(in srgb, var(--accent) 90%, #fff)
@@ -173,6 +179,165 @@
 :root[data-color-style="rose_crimson"] {
   --accent: light-dark(#be123c, #fb7185);
   --accent-ink: light-dark(#a50f33, #fb7185);
+}
+
+/* 软件预设沿用根元素的 color-scheme，并为白天按钮与链接校准主色。 */
+:root[data-color-style="claude_default"] {
+  --bg: light-dark(#faf9f5, #1a1916);
+  --bg-sidebar: light-dark(#f3f1ea, #141311);
+  --bg-elevated: light-dark(#ffffff, #23211d);
+  --bg-input: light-dark(#f2efe7, #2b2924);
+  --bg-hover: light-dark(#f0ebe2, #302c27);
+  --bg-active: light-dark(#ebe4d8, #342e28);
+  --bg-code: var(--bg-input);
+  --bg-code-edit: var(--bg-elevated);
+  --bg-message: var(--bg);
+  --border: light-dark(#e4ded1, #3c372f);
+  --border-strong: light-dark(#c7bca9, #5c5347);
+  --fg: light-dark(#26231f, #eceae4);
+  --fg-strong: light-dark(#141210, #ffffff);
+  --fg-dim: light-dark(#5e5950, #aca79d);
+  --fg-faint: light-dark(#676258, #9c978d);
+  --accent: light-dark(#a64a2e, #e07b5a);
+  --accent-hover: light-dark(#934025, #ea9274);
+  --accent-soft: light-dark(#f5e6df, #36251e);
+  --accent-ink: light-dark(#a24628, #f09c80);
+  --on-accent: light-dark(#ffffff, #141311);
+  --focus-ring: var(--accent-ink);
+  --user-bubble: var(--bg-input);
+}
+
+:root[data-color-style="cursor_default"] {
+  --bg: light-dark(#fafafa, #181818);
+  --bg-sidebar: light-dark(#f2f2f3, #141414);
+  --bg-elevated: light-dark(#ffffff, #202024);
+  --bg-input: light-dark(#efefef, #27272c);
+  --bg-hover: light-dark(#ececf0, #2c2d33);
+  --bg-active: light-dark(#e9ebf1, #2f3038);
+  --bg-code: var(--bg-input);
+  --bg-code-edit: var(--bg-elevated);
+  --bg-message: var(--bg);
+  --border: light-dark(#e0e1e5, #36363d);
+  --border-strong: light-dark(#c5c8d0, #51535f);
+  --fg: light-dark(#1f2328, #e4e4e7);
+  --fg-strong: light-dark(#0d1117, #ffffff);
+  --fg-dim: light-dark(#57606a, #a1a1aa);
+  --fg-faint: light-dark(#626b75, #9898a2);
+  --accent: light-dark(#245ee4, #60a5fa);
+  --accent-hover: light-dark(#1d4ed8, #93c5fd);
+  --accent-soft: light-dark(#e8f0fe, #1e2a3b);
+  --accent-ink: light-dark(#1d4ed8, #93c5fd);
+  --on-accent: light-dark(#ffffff, #0f172a);
+  --focus-ring: var(--accent-ink);
+  --user-bubble: var(--bg-input);
+}
+
+:root[data-color-style="chatgpt_default"] {
+  --bg: light-dark(#ffffff, #212121);
+  --bg-sidebar: light-dark(#f9f9f9, #171717);
+  --bg-elevated: light-dark(#ffffff, #2a2a2a);
+  --bg-input: light-dark(#f4f4f4, #2f2f2f);
+  --bg-hover: light-dark(#efefef, #333333);
+  --bg-active: light-dark(#e9e9e9, #353535);
+  --bg-code: var(--bg-input);
+  --bg-code-edit: var(--bg-elevated);
+  --bg-message: var(--bg);
+  --border: light-dark(#e4e4e4, #3c3c3c);
+  --border-strong: light-dark(#c6c6c6, #575757);
+  --fg: light-dark(#0d0d0d, #ececec);
+  --fg-strong: light-dark(#000000, #ffffff);
+  --fg-dim: light-dark(#5d5d5d, #b4b4b4);
+  --fg-faint: light-dark(#666666, #9e9e9e);
+  --accent: light-dark(#0b765b, #19c37d);
+  --accent-hover: light-dark(#0a7257, #34d399);
+  --accent-soft: light-dark(#e6f5f0, #183429);
+  --accent-ink: light-dark(#0a7257, #34d399);
+  --on-accent: light-dark(#ffffff, #0b1c15);
+  --focus-ring: var(--accent-ink);
+  --user-bubble: var(--bg-input);
+}
+
+:root[data-color-style="vscode_default"] {
+  --bg: light-dark(#ffffff, #1f1f1f);
+  --bg-sidebar: light-dark(#f3f3f3, #181818);
+  --bg-elevated: light-dark(#ffffff, #252526);
+  --bg-input: light-dark(#f0f0f0, #2d2d30);
+  --bg-hover: light-dark(#ebebeb, #2f2f33);
+  --bg-active: light-dark(#e7e7e7, #303034);
+  --bg-code: var(--bg-input);
+  --bg-code-edit: var(--bg-elevated);
+  --bg-message: var(--bg);
+  --border: light-dark(#e1e1e1, #3a3a3e);
+  --border-strong: light-dark(#c5c5c5, #56565d);
+  --fg: light-dark(#1f1f1f, #d4d4d4);
+  --fg-strong: light-dark(#000000, #ffffff);
+  --fg-dim: light-dark(#5c5c5c, #a0a0a0);
+  --fg-faint: light-dark(#666666, #989898);
+  --accent: light-dark(#0066b8, #4daafc);
+  --accent-hover: light-dark(#005299, #7cc2ff);
+  --accent-soft: light-dark(#e5f1fb, #1b2c3d);
+  --accent-ink: light-dark(#005a9e, #7cc2ff);
+  --on-accent: light-dark(#ffffff, #0c1926);
+  --focus-ring: var(--accent-ink);
+  --user-bubble: var(--bg-input);
+}
+
+:root[data-color-style="notion_default"] {
+  --bg: light-dark(#ffffff, #191919);
+  --bg-sidebar: light-dark(#f7f6f3, #202020);
+  --bg-elevated: light-dark(#ffffff, #252525);
+  --bg-input: light-dark(#f1f0ec, #2c2c2c);
+  --bg-hover: light-dark(#efede8, #2e2e2e);
+  --bg-active: light-dark(#ebe9e3, #303030);
+  --bg-code: var(--bg-input);
+  --bg-code-edit: var(--bg-elevated);
+  --bg-message: var(--bg);
+  --border: light-dark(#e7e5e0, #383838);
+  --border-strong: light-dark(#c8c5bf, #555555);
+  --fg: light-dark(#37352f, #dfdfdf);
+  --fg-strong: light-dark(#1f1e1a, #ffffff);
+  --fg-dim: light-dark(#646159, #9f9f9f);
+  --fg-faint: light-dark(#6b6860, #989898);
+  --accent: light-dark(#1b68bb, #5ba4e5);
+  --accent-hover: light-dark(#175da8, #7bb8ee);
+  --accent-soft: light-dark(#e8f2fc, #1d2c38);
+  --accent-ink: light-dark(#1a66b3, #7bb8ee);
+  --on-accent: light-dark(#ffffff, #0e1821);
+  --focus-ring: var(--accent-ink);
+  --user-bubble: var(--bg-input);
+}
+
+:root[data-color-style="linear_default"] {
+  --bg: light-dark(#fcfcfd, #0e0f12);
+  --bg-sidebar: light-dark(#f4f5f8, #131418);
+  --bg-elevated: light-dark(#ffffff, #1a1c22);
+  --bg-input: light-dark(#eef0f5, #22252d);
+  --bg-hover: light-dark(#eaecf2, #272a34);
+  --bg-active: light-dark(#e7eaf3, #2b2f3b);
+  --bg-code: var(--bg-input);
+  --bg-code-edit: var(--bg-elevated);
+  --bg-message: var(--bg);
+  --border: light-dark(#e2e4ec, #313543);
+  --border-strong: light-dark(#c4c9d8, #4a5063);
+  --fg: light-dark(#1b1e26, #eceef4);
+  --fg-strong: light-dark(#0f1117, #ffffff);
+  --fg-dim: light-dark(#5c6270, #9ea4b3);
+  --fg-faint: light-dark(#636978, #949aa8);
+  --accent: light-dark(#525ec9, #8b95f6);
+  --accent-hover: light-dark(#424db5, #a5adfa);
+  --accent-soft: light-dark(#eceefa, #22253a);
+  --accent-ink: light-dark(#424db5, #a5adfa);
+  --on-accent: light-dark(#ffffff, #101222);
+  --focus-ring: var(--accent-ink);
+  --user-bubble: var(--bg-input);
+}
+
+.appearance-preset-group + .appearance-preset-group { margin-top: 12px; }
+.appearance-preset-group h3 {
+  margin: 0 0 6px;
+  color: var(--fg-dim);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 /* ── 主题色预设（覆盖 --accent）(A-001-2) ── */

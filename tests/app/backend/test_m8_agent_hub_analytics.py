@@ -607,6 +607,22 @@ def test_appearance_defaults_presets_and_corrupt_storage(client, local_data):
         assert path.read_text() == corrupt
 
 
+@pytest.mark.parametrize("style", [
+    "claude_default", "cursor_default", "chatgpt_default", "vscode_default", "notion_default", "linear_default",
+])
+def test_appearance_persists_software_presets(client, local_data, style):
+    for mode in ("light", "dark"):
+        saved = {**appearance_api.DEFAULT_APPEARANCE, "theme_mode": mode, "color_style": style}
+        response = client.put(APPEARANCE, json={"theme_mode": mode, "color_style": style})
+        assert response.status_code == 200
+        assert response.json() == {"status": "ok", "appearance": saved}
+        assert json.loads((local_data / "ui_appearance.json").read_text()) == saved
+        with _client() as reopened:
+            response = reopened.get(APPEARANCE)
+            assert response.status_code == 200
+            assert response.json() == {"status": "ok", "appearance": saved}
+
+
 @pytest.mark.parametrize("body", [
     {"theme_mode": "sepia"},
     {"color_style": "unknown"},
