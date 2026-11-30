@@ -68,6 +68,8 @@ CATEGORY_MAP: Dict[str, str] = {
     "latex_compile": "research", "latex_templates": "research", "arxiv_daily": "research",
     "github_search": "research", "code_reproduce": "research", "report_generator": "research",
     "citation_network": "research",
+    "metric_freeze": "research", "human_eval_kit": "research",
+    "scoop_audit": "research", "workspace_handoff": "research",
 }
 
 # 默认分类

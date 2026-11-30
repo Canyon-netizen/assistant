@@ -540,3 +540,28 @@ skills:
     enabled: true
     category: data
     tags: [statsmodels, statistics, analysis, regression]
+
+  # === M7: 个人科研范式习惯插件 ===
+  - name: metric_freeze
+    file: metric_freeze.yaml
+    enabled: true
+    category: research
+    tags: [metrics, evaluation, experiment]
+
+  - name: human_eval_kit
+    file: human_eval_kit.yaml
+    enabled: true
+    category: research
+    tags: [evaluation, human, statistics]
+
+  - name: scoop_audit
+    file: scoop_audit.yaml
+    enabled: true
+    category: research
+    tags: [literature, novelty, audit]
+
+  - name: workspace_handoff
+    file: workspace_handoff.yaml
+    enabled: true
+    category: research
+    tags: [project, planning, handoff]

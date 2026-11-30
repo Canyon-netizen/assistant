@@ -1,0 +1,42 @@
+name: scoop_audit
+version: "1.0.0"
+description: |
+  审计研究构想与显式竞品、课题文献架和本机论文库的术语重叠。
+  输出碰撞等级、时效风险和需要逐篇验证的差异化问题。
+input_schema:
+  type: object
+  properties:
+    idea_title: { type: string, description: "研究构想标题" }
+    our_idea: { type: string, description: "待审计的研究构想，可用 idea 或 text" }
+    idea: { type: string, description: "研究构想别名" }
+    text: { type: string, description: "研究构想文本别名" }
+    competitors: { type: [array, object, string], description: "显式竞品论文或分行笔记" }
+    extra_papers: { type: [array, object, string], description: "上游论文检索结果或 JSON" }
+    project_id: { type: string, description: "本机课题 ID" }
+    search_local: { type: boolean, description: "是否检索已有的本机论文数据库" }
+    current_year: { type: integer, description: "时效审计基准年" }
+    max_competitors: { type: integer, description: "审计矩阵论文数上限" }
+  required: []
+output_schema:
+  type: object
+  properties:
+    status: { type: string }
+    hint: { type: string, description: "未通过时的首要审计发现" }
+    idea_title: { type: string }
+    total_analyzed: { type: integer }
+    red_count: { type: integer }
+    yellow_count: { type: integer }
+    green_count: { type: integer }
+    stale_warning: { type: boolean }
+    matrix_rows: { type: array }
+    differentiation_questions: { type: array }
+    findings: { type: array }
+    matrix_markdown: { type: string }
+    summary_markdown: { type: string }
+failure_handling:
+  retry_count: 0
+  fallback: null
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 10-500
+dependencies: []

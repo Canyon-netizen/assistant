@@ -1,0 +1,39 @@
+name: metric_freeze
+version: "1.0.0"
+description: |
+  在运行实验前冻结精简评估契约，核查主指标方向、像素代理、种子数和数据泄漏。
+  输出可重放的哈希、审计发现与中英双语 Markdown。
+input_schema:
+  type: object
+  properties:
+    title: { type: string, description: "契约标题" }
+    version: { type: string, description: "契约版本" }
+    primary_metrics: { type: [array, object, string], description: "主指标，接受 JSON 或换行与分号分隔文本" }
+    diagnostic_metrics: { type: [array, object, string], description: "诊断指标" }
+    rejected_metrics: { type: [array, object, string], description: "质疑或剔除的指标及理由" }
+    seeds: { type: integer, description: "实验随机种子数" }
+    significance_test: { type: string, description: "统计比较方案或置信区间" }
+    notes: { type: string, description: "补充备注和数据使用约束" }
+    text: { type: [array, object, string], description: "完整指标草案或主指标文本" }
+    metrics: { type: [array, object, string], description: "主指标或指标草案别名" }
+    freeze_timestamp: { type: string, description: "调用方记录的冻结时间，建议用 ISO 8601" }
+  required: []
+output_schema:
+  type: object
+  properties:
+    status: { type: string }
+    hint: { type: string, description: "未通过时的首要审计发现" }
+    version: { type: string }
+    spec_hash: { type: string }
+    summary: { type: string }
+    findings: { type: array }
+    normalized_spec: { type: object }
+    frozen_spec_markdown: { type: string }
+    summary_markdown: { type: string }
+failure_handling:
+  retry_count: 0
+  fallback: null
+cost_estimate:
+  tokens_per_call: 0
+  latency_ms: 1-20
+dependencies: []
