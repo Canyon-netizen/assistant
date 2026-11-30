@@ -388,7 +388,7 @@
   // ============ 入口:加载列表 ============
   async function refresh() {
     const list = el('wf-list');
-    if (!list) return;
+    if (!list) return false;
     _capturePanelState();
     if (_view === 'history') return loadHistory();
     const seq = ++listRequestSeq;
@@ -396,13 +396,16 @@
     try {
       const resp = await fetch(API.list);
       const data = await resp.json();
-      if (seq !== listRequestSeq) return;
+      if (seq !== listRequestSeq) return false;
+      if (resp.ok === false) throw new Error(requestErrorText(data, resp.status));
       _templates = (data && data.templates) || [];
       _definitionStatus = data.definition_status || null;
-      if (_view === 'templates') _renderList();
+      if (_view !== 'templates') return false;
+      _renderList();
+      return true;
     } catch (e) {
-      if (seq !== listRequestSeq) return;
-      if (_view === 'templates') list.innerHTML = _viewButtons() + `<div class="panel-empty">⚠ 加载失败: ${escapeHtml(e.message)}</div>`;
+      if (seq === listRequestSeq && _view === 'templates') list.innerHTML = _viewButtons() + `<div class="panel-empty">⚠ 加载失败: ${escapeHtml(e.message)}</div>`;
+      return false;
     }
   }
 
@@ -716,7 +719,7 @@
         // 正文的预览、下载、参数和执行按钮不应折叠整张卡片。
         if (!ev.target.closest('.wf-card-head')) return;
         if (ev.target.closest('.wf-run-btn')) return; // 不和按钮冲突
-        if (ev.target.closest('[data-wf-definition]')) return;
+        if (ev.target.closest('[data-wf-definition]') || ev.target.closest('[data-wf-open-canvas]')) return;
         const name = card.dataset.name;
         _activeName = _activeName === name ? null : name;
         _renderList();
@@ -766,6 +769,7 @@
           </div>
           <button type="button" class="wf-run-btn" data-name="${escapeHtml(w.name)}" title="配置参数">⚙ 配置参数</button>
           <button type="button" class="wf-definition-btn" data-wf-definition="${escapeHtml(w.name)}" data-copy="${w.source === 'custom' ? '0' : '1'}">${w.source === 'custom' ? '编辑定义' : '复制并编辑'}</button>
+          <button type="button" class="panel-btn wf-open-canvas" data-wf-open-canvas="${escapeHtml(w.name)}" data-copy="${(w.editable ?? (w.source === 'custom')) ? '0' : '1'}">🎨 画布编排</button>
         </div>
         ${expanded ? _detailHtml(w) : ''}
       </div>
@@ -1465,6 +1469,28 @@ steps:
       output_contains: '"value": 0.25'
 `;
 
+  const ACADEMIC_STARTER = name => `name: ${name}
+description: 检索相关论文并整理研究证据
+params:
+  topic:
+    type: string
+    default: retrieval augmented generation
+steps:
+  - id: search
+    label: 检索论文
+    skill: arxiv_search
+    params:
+      query: "\${topic}"
+      max_results: 5
+  - id: summarize
+    label: 整理研究证据
+    type: prompt
+    depends_on: [search]
+    prompt: |
+      请整理以下检索结果的研究问题、方法和主要证据。
+      \${steps.search.result}
+`;
+
   function mountAuthorToolbar() {
     const toolbar = el('view-workflows')?.querySelector('.wf-toolbar');
     if (toolbar && !toolbar.querySelector('[data-wf-author]')) {
@@ -1473,6 +1499,10 @@ steps:
       toolbar.querySelectorAll('[data-wf-author]').forEach(button => {
         button.addEventListener('click', () => openAuthorPanel(button.dataset.wfAuthor, button));
       });
+    }
+    if (toolbar && !toolbar.querySelector('[data-wf-new-canvas]')) {
+      toolbar.insertAdjacentHTML('beforeend', '<button class="panel-btn wf-canvas-primary" type="button" data-wf-new-canvas>🎨 打开交互画布</button>');
+      toolbar.querySelector('[data-wf-new-canvas]').addEventListener('click', openNewInCanvas);
     }
     if (!document.head || el('wf-author-styles')) return;
     const style = document.createElement('style');
@@ -1502,13 +1532,10 @@ steps:
       .wf-flowchart-node.is-failed .wf-flowchart-state { color:var(--error, #c94747); }
       .wf-author .wf-editor-box { width:min(540px, 100%); }
       .wf-author textarea { display:block; margin-top:5px; min-height:106px; resize:vertical; }
-      .wf-author input[type=checkbox], .wf-graph-insert input[type=checkbox] { width:auto; }
-      .wf-author select, .wf-graph-inspector select { max-width:100%; padding:5px; color:inherit;
+      .wf-author input[type=checkbox] { width:auto; }
+      .wf-author select { max-width:100%; padding:5px; color:inherit;
         background:var(--bg-elevated, var(--bg)); border:1px solid var(--border); border-radius:5px; }
       .wf-author select { display:block; margin-top:5px; width:100%; }
-      .wf-graph-inspector select { margin-bottom:5px; }
-      .wf-graph-insert { display:flex; gap:4px 8px; flex-wrap:wrap; align-items:center; }
-      .wf-graph-insert label { width:auto; }
     `;
     document.head.appendChild(style);
   }
@@ -1623,10 +1650,12 @@ steps:
   function newDraft() {
     if (_editor) { _editor.panel.hidden = false; return; }
     const panel = document.createElement('section');
-    panel.className = 'wf-editor'; panel.setAttribute('role', 'dialog');
+    panel.id = 'wf-definition-panel'; panel.className = 'wf-editor'; panel.setAttribute('role', 'dialog');
     panel.setAttribute('aria-modal', 'true'); panel.setAttribute('aria-label', '编辑工作流定义');
     panel.innerHTML = `<div class="wf-editor-box">
-      <h3>编辑工作流定义</h3>
+      <header class="wf-definition-header"><h3 id="wf-definition-title">编辑工作流定义</h3>
+        <button type="button" class="panel-btn wf-canvas-primary" id="wf-definition-save-run" hidden>▶ 保存并去运行</button>
+      </header>
       <p>保存为本机个人工作流，可从运行面板配置并执行。保存和校验不会执行节点。</p>
       <label for="wf-definition-name">保存名称（与 YAML name 一致）</label>
       <input id="wf-definition-name" type="text" spellcheck="false" />
@@ -1634,46 +1663,70 @@ steps:
       <section id="wf-definition-canvas" hidden aria-label="可视化编辑区"></section>
       <label id="wf-definition-yaml-label" for="wf-definition-yaml">YAML 定义</label>
       <textarea id="wf-definition-yaml" spellcheck="false" aria-label="YAML 定义"></textarea>
-      <p class="wf-editor-hint">步骤用 steps；技能用 skill；参数用 \${参数名}，上游结果用 \${steps.节点ID.result}。可在已有科研模板上点“复制并编辑”。</p>
+      <p id="wf-definition-source-hint" class="wf-editor-hint">步骤用 steps；技能用 skill；参数用 \${参数名}，上游结果用 \${steps.节点ID.result}。可在已有科研模板上点“复制并编辑”。</p>
       <div id="wf-definition-status" role="status">修改后先校验，再保存。校验定义不代表运行或科研验收通过。</div>
       <div class="wf-editor-actions"><button type="button" id="wf-definition-validate">校验定义</button>
       <button type="button" id="wf-definition-save">保存定义</button>
       <button type="button" id="wf-definition-close">关闭编辑</button></div></div>`;
     document.body.appendChild(panel);
     _editor = {panel, name: null, revision: null, graph: null, canvasSource: null, canvasLoading: false,
-      dirty: false, editSeq: 0};
-    el('wf-definition-name').value = 'custom_workflow';
-    el('wf-definition-yaml').value = NEW_DEFINITION;
-    el('wf-definition-name').addEventListener('input', markEditorDirty);
-    el('wf-definition-yaml').addEventListener('input', markEditorDirty);
+      canvasDirty: false, editSeq: 0};
+    setEditorSource('custom_workflow', NEW_DEFINITION);
+    el('wf-definition-name').addEventListener('input', () => { _editor.editSeq++; });
+    el('wf-definition-yaml').addEventListener('input', () => { _editor.editSeq++; });
     el('wf-definition-canvas').addEventListener('input', ev => {
-      if (ev.target === _editor.graph?.inspector.querySelector('textarea')) markEditorDirty();
+      if (ev.target === _editor.graph?.inspector.querySelector('textarea')) _editor.editSeq++;
     });
     el('wf-definition-close').addEventListener('click', () => { panel.hidden = true; });
     el('wf-definition-validate').addEventListener('click', () => editDefinition('validate'));
     el('wf-definition-save').addEventListener('click', () => editDefinition('save'));
+    el('wf-definition-save-run').addEventListener('click', saveAndOpenRunPanel);
     el('wf-definition-visual').addEventListener('click', showCanvas);
     el('wf-definition-source').addEventListener('click', async () => { if (await applyCanvas()) _canvasMode(false); });
   }
 
-  function markEditorDirty() {
-    _editor.dirty = true;
+  function setEditorSource(name, yaml) {
+    const nameField = el('wf-definition-name'), yamlField = el('wf-definition-yaml');
+    nameField.value = name; yamlField.value = yaml;
+    _editor.baselineName = nameField.value; _editor.baselineYaml = yamlField.value;
+    _editor.canvasDirty = false;
+  }
+
+  function markCanvasDirty() {
+    _editor.canvasDirty = true;
     _editor.editSeq++;
+  }
+
+  function _hasUnsavedEditorChanges() {
+    return Boolean(_editor && (_editor.canvasDirty || _editor.graph?.hasDrafts()
+      || el('wf-definition-name').value !== _editor.baselineName
+      || el('wf-definition-yaml').value !== _editor.baselineYaml));
+  }
+
+  function setCanvasBusy(graph, busy) {
+    if (!graph) return;
+    graph.busy = busy;
+    graph.host.inert = busy;
+    graph.setInspectorDisabled(busy);
   }
 
   function _canvasMode(visible) {
     el('wf-definition-canvas').hidden = !visible;
     el('wf-definition-yaml').hidden = visible;
     el('wf-definition-yaml-label').hidden = visible;
+    el('wf-definition-source-hint').hidden = visible;
     el('wf-definition-visual').hidden = visible;
     el('wf-definition-source').hidden = !visible;
+    el('wf-definition-save-run').hidden = !visible;
+    el('wf-definition-title').textContent = visible ? '工作流编排画布' : '编辑工作流定义';
     if (visible) _editor.panel.classList.add('wf-editor-visual');
     else _editor.panel.classList.remove('wf-editor-visual');
   }
 
-  async function showCanvas() {
+  async function showCanvas(direct = false) {
     if (_editor.canvasLoading || el('wf-definition-save').disabled) return;
     _editor.canvasLoading = true;
+    if (direct === true) _editor.panel.classList.add('wf-editor-opening-canvas');
     const source = el('wf-definition-yaml').value;
     try {
       if (!window.WorkflowGraph) await import('/static/js/workflow-graph.js');
@@ -1682,35 +1735,54 @@ steps:
       if (source !== el('wf-definition-yaml').value) throw new Error('读取期间原文已修改，请重新打开画布');
       _editor.graph?.destroy(); _editor.canvasSource = source;
       _canvasMode(true);
-      _editor.graph = new window.WorkflowGraph.Editor(el('wf-definition-canvas'), data.spec, markEditorDirty);
+      _editor.graph = new window.WorkflowGraph.Editor(el('wf-definition-canvas'), data.spec, markCanvasDirty);
       el('wf-definition-status').textContent = '画布编辑尚未保存或执行。修改的节点片段会整理格式，其他片段保持原文。';
       return true;
     } catch(error) { _canvasMode(false); el('wf-definition-status').textContent = '画布未打开：' + error.message; }
-    finally { _editor.canvasLoading = false; }
+    finally {
+      _editor.canvasLoading = false;
+      if (direct === true) _editor.panel.classList.remove('wf-editor-opening-canvas');
+    }
     return false;
   }
 
   async function openGeneratedDraft(yaml, name, note = '') {
     if (_editor?.canvasLoading || _editor?.graph?.busy || el('wf-definition-save')?.disabled) return false;
-    if (_editor?.dirty === true && typeof window.confirm === 'function'
+    if (_hasUnsavedEditorChanges() && typeof window.confirm === 'function'
         && !window.confirm('当前编辑器有未保存的修改，是否用新生成的工作流覆盖？')) return false;
     newDraft();
     _editor.graph?.destroy();
-    Object.assign(_editor, {name:null, revision:null, graph:null, canvasSource:null, dirty:false});
+    Object.assign(_editor, {name:null, revision:null, graph:null, canvasSource:null});
     _canvasMode(false);
-    el('wf-definition-name').value = name;
-    el('wf-definition-yaml').value = yaml;
+    setEditorSource(name, yaml);
     el('wf-definition-status').textContent = '正在打开工作流画布…';
-    const opened = await showCanvas();
+    const opened = await showCanvas(true);
     if (opened && note) el('wf-definition-status').textContent = note + ' 草稿尚未保存或执行。';
     return opened;
+  }
+
+  function openNewInCanvas() {
+    const names = new Set(_templates.map(template => template.name));
+    let name = 'research_workflow';
+    for (let n=2; names.has(name); n++) name = 'research_workflow_' + n;
+    return openGeneratedDraft(ACADEMIC_STARTER(name), name);
+  }
+
+  function openInCanvas(name, copy = false) {
+    return openDefinition(name, copy, true);
   }
 
   async function applyCanvas() {
     const graph = _editor.graph;
     if (!graph || el('wf-definition-canvas').hidden) return true;
     if (graph.busy) return false;
-    graph.busy = true;
+    setCanvasBusy(graph, true);
+    try { return await syncCanvas(graph); }
+    finally { setCanvasBusy(graph, false); }
+  }
+
+  async function syncCanvas(graph) {
+    if (!graph || el('wf-definition-canvas').hidden) return true;
     try {
       graph.flushDrafts();
       const spec = graph.model.export(); spec.name = el('wf-definition-name').value.trim();
@@ -1718,21 +1790,26 @@ steps:
       const propertySource = graph.inspector.querySelector('textarea')?.value;
       if (source !== _editor.canvasSource) throw new Error('YAML 原文已变化，请返回原文重新打开画布');
       const data = await _requestJson('/api/workflows/definitions/canvas', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({yaml:source,spec})});
-      if (graph !== _editor.graph || graph.model.version !== version || el('wf-definition-yaml').value !== source || graph.inspector.querySelector('textarea')?.value !== propertySource) throw new Error('转换期间定义已修改，请重新应用画布');
-      if (data.yaml !== source) markEditorDirty();
+      if (graph !== _editor.graph || graph.model.version !== version || el('wf-definition-yaml').value !== source
+          || el('wf-definition-name').value.trim() !== spec.name || graph.inspector.querySelector('textarea')?.value !== propertySource)
+        throw new Error('转换期间定义已修改，请重新应用画布');
       el('wf-definition-yaml').value = data.yaml; _editor.canvasSource = data.yaml;
       graph.message('画布修改已同步到 YAML，尚未保存或执行。');
       return true;
     } catch(error) { el('wf-definition-status').textContent = '画布未应用：' + error.message; return false; }
-    finally { graph.busy = false; const field = graph.inspector.querySelector('textarea'); if(field) field.disabled = false; }
   }
 
-  async function openDefinition(name, copy = false) {
+  async function openDefinition(name, copy = false, inCanvas = false) {
+    if (_editor?.canvasLoading || el('wf-definition-save')?.disabled || _editor?.graph?.busy) return false;
+    if (_hasUnsavedEditorChanges() && typeof window.confirm === 'function'
+        && !window.confirm('当前编辑器有未保存的修改，是否打开另一个工作流？')) return false;
     newDraft();
-    if (_editor.canvasLoading || el('wf-definition-save').disabled || _editor.graph?.busy) return;
     const status = el('wf-definition-status');
-    const fields = ['save', 'validate', 'visual', 'source', 'name', 'yaml'].map(id => el('wf-definition-' + id));
+    const fields = ['save', 'save-run', 'validate', 'visual', 'source', 'name', 'yaml'].map(id => el('wf-definition-' + id));
+    const graph = _editor.graph;
     fields.forEach(field => { field.disabled = true; });
+    setCanvasBusy(graph, true);
+    if (inCanvas) _editor.panel.classList.add('wf-editor-opening-canvas');
     status.textContent = '正在读取保存定义…';
     try {
       const data = await _requestJson('/api/workflows/definitions/' + encodeURIComponent(name));
@@ -1741,24 +1818,29 @@ steps:
       const target = cloned ? name + '_copy' : name;
       _editor.name = cloned ? null : name;
       _editor.revision = cloned ? null : definition.revision;
-      _editor.graph?.destroy(); _editor.graph = null; _canvasMode(false);
-      el('wf-definition-name').value = target;
-      el('wf-definition-yaml').value = cloned ? definition.yaml.replace(/^name:.*$/m, 'name: ' + target) : definition.yaml;
-      _editor.dirty = false;
+      graph?.destroy(); _editor.graph = null; _canvasMode(false);
+      setEditorSource(target, cloned ? definition.yaml.replace(/^name:.*$/m, 'name: ' + target) : definition.yaml);
       status.textContent = cloned ? '已复制原定义。可修改 name 后另存个人工作流。' : '已读取保存版本。修改后可校验并保存。';
-    } catch (error) { status.textContent = '读取失败：' + error.message; }
-    finally { fields.forEach(field => { field.disabled = false; }); }
+    } catch (error) { status.textContent = '读取失败：' + error.message; return false; }
+    finally {
+      fields.forEach(field => { field.disabled = false; });
+      setCanvasBusy(graph, false);
+      if (inCanvas) _editor.panel.classList.remove('wf-editor-opening-canvas');
+    }
+    return inCanvas ? showCanvas(true) : true;
   }
 
-  async function editDefinition(action) {
-    const save = el('wf-definition-save'), check = el('wf-definition-validate');
-    if (save.disabled || check.disabled) return;
-    const name = el('wf-definition-name').value.trim();
+  async function editDefinition(action, openCard = false) {
+    const graph = _editor.graph;
+    if (el('wf-definition-save').disabled || el('wf-definition-validate').disabled || graph?.busy) return;
+    const enteredName = el('wf-definition-name').value, name = enteredName.trim();
     const status = el('wf-definition-status');
-    save.disabled = check.disabled = true;
+    const fields = ['save', 'save-run', 'validate', 'visual', 'source', 'name', 'yaml', 'close'].map(id => el('wf-definition-' + id));
+    fields.forEach(field => { field.disabled = true; });
+    setCanvasBusy(graph, true);
     try {
       if (_editor.canvasLoading) throw new Error('画布正在读取，请稍后再试');
-      if (!await applyCanvas()) return;
+      if (!await syncCanvas(graph)) return;
       const source = el('wf-definition-yaml').value;
       const editSeq = _editor.editSeq;
       const data = await _requestJson(action === 'save' ? '/api/workflows/definitions/' + encodeURIComponent(name) : '/api/workflows/definitions/validate',
@@ -1766,15 +1848,36 @@ steps:
          body: JSON.stringify({yaml: source, revision: name === _editor.name ? _editor.revision : null})});
       if (action === 'save') {
         _editor.name = data.definition.name; _editor.revision = data.definition.revision;
-        if (editSeq === _editor.editSeq) _editor.dirty = false;
+        _editor.baselineName = enteredName; _editor.baselineYaml = source;
+        if (editSeq === _editor.editSeq) _editor.canvasDirty = false;
         status.textContent = '已保存个人工作流，尚未执行。关闭编辑后可配置并运行。';
-        _editor.graph?.message('个人工作流已保存，尚未执行。关闭编辑后可配置并运行。');
+        graph?.message('个人工作流已保存，尚未执行。关闭编辑后可配置并运行。');
         _activeName = data.definition.name; _searchTerm = data.definition.name; _view = 'templates';
         if (el('wf-search')) el('wf-search').value = _searchTerm;
-        await refresh();
+        const refreshed = await refresh();
+        if (openCard) {
+          const card = refreshed && [...(el('wf-list')?.querySelectorAll('.wf-card') || [])]
+            .find(node => node.dataset.name === data.definition.name && node.className.split(/\s+/).includes('expanded'));
+          if (!card) {
+            status.textContent = '工作流已保存，但刷新列表失败，可重试打开卡片';
+            graph?.message(status.textContent);
+          } else if (!_hasUnsavedEditorChanges()) {
+            _editor.panel.hidden = true;
+            card.scrollIntoView({block:'start'});
+            (card.querySelector('.wf-execute-btn') || card.querySelector('.wf-run-btn'))?.focus?.({preventScroll:true});
+          }
+        }
+        return data.definition.name;
       } else status.textContent = data.message;
     } catch (error) { status.textContent = '未' + (action === 'save' ? '保存' : '通过校验') + '：' + error.message; }
-    finally { save.disabled = check.disabled = false; }
+    finally {
+      setCanvasBusy(graph, false);
+      fields.forEach(field => { field.disabled = false; });
+    }
+  }
+
+  function saveAndOpenRunPanel() {
+    return editDefinition('save', true);
   }
 
   // ============ 启动绑定 ============
@@ -1820,6 +1923,8 @@ steps:
       if (page) { _historyOffset = Number(page.dataset.wfPage); loadHistory(); return; }
       const definition = ev.target.closest('[data-wf-definition]');
       if (definition) { openDefinition(definition.dataset.wfDefinition, definition.dataset.copy === '1'); return; }
+      const canvas = ev.target.closest('[data-wf-open-canvas]');
+      if (canvas) return openInCanvas(canvas.dataset.wfOpenCanvas, canvas.dataset.copy === '1');
       const btn = ev.target.closest('.wf-execute-btn');
       if (!btn) return;
       _run(btn.dataset.name);
@@ -1849,6 +1954,8 @@ steps:
     openRun,
     viewLegacy,
     newDraft,
+    openNewInCanvas,
+    openInCanvas,
     openGeneratedDraft,
     renderFlowchartStripHtml,
     openDefinition,
