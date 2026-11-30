@@ -3755,6 +3755,108 @@ const Chat = (() => {
     }, 1500);
   }
 
+  const ACADEMIC_PLUGIN_FALLBACK = [
+    {title: '个人科研范式', plugins: [
+      ['指标冻结', '/metric_freeze title=鲁棒性对照 primary_metrics=准确率 seeds=3'],
+      ['人工盲评包', '/human_eval_kit mode=generate title=对照盲评 methods=["Ours","Baseline"] n_items=20'],
+      ['防撞车审计', '/scoop_audit idea_title=跨域检索 our_idea=稀疏与稠密检索结合'],
+      ['工作区交接', '/workspace_handoff project_title=跨域检索 target_workspace=./repo compute_target=local'],
+    ]},
+    {title: '计算与文献', plugins: [
+      ['符号求解', '/sympy_solve equation=x**2-4'],
+      ['统计回归', '/statsmodels_analysis y=[1,3,2,5,4] x=[[1],[2],[3],[4],[5]]'],
+      ['arXiv 检索', '/arxiv_search retrieval augmented generation'],
+      ['引用核查', '/citation_check https://arxiv.org/abs/1706.03762'],
+    ]},
+  ].map(group => ({...group, plugins: group.plugins.map(([label, example_cmd]) => ({label, example_cmd}))}));
+
+  function applyAcademicPluginCommand(currentValue, exampleCmd) {
+    const draft = String(currentValue ?? '');
+    const example = String(exampleCmd ?? '').trim();
+    const command = example.match(/^\/[\w][\w.-]*(?=\s|$)/)?.[0];
+    if (!command) return draft;
+    if (/[\r\n]/.test(draft) || draft.trimStart().startsWith('/')) return draft;
+    if (!draft.trim()) return example;
+    return command + ' ' + draft;
+  }
+
+  function mountAcademicPlugins() {
+    const input = el('chat-input') || el('input');
+    const composer = input?.closest?.('.composer-wrap') || input?.closest?.('.chat-input-wrap')
+      || input?.closest?.('.input-area');
+    if (!composer || !input.before || el('chat-academic-plugins')) return;
+
+    const bar = document.createElement('details');
+    bar.id = 'chat-academic-plugins';
+    bar.className = 'chat-academic-plugins';
+    const toggle = document.createElement('summary');
+    toggle.className = 'chat-plugin-toggle';
+    toggle.textContent = '🧪 学术插件';
+    const chips = document.createElement('div');
+    chips.className = 'chat-plugin-chips';
+    const note = document.createElement('p');
+    note.className = 'chat-plugin-note';
+    note.setAttribute('role', 'status');
+    bar.append(toggle, chips, note);
+    input.before(bar);
+
+    function insertCommand(example) {
+      const draft = input.value;
+      const command = applyAcademicPluginCommand(draft, example);
+      input.focus();
+      if (command === draft) {
+        const message = draft.trimStart().startsWith('/')
+          ? '已保留当前命令，可清空输入框后选用其他插件。'
+          : '已保留多行草稿。插件命令支持单行输入。';
+        if (window.ResearchShell?.toast) window.ResearchShell.toast(message);
+        else toast(message);
+        return;
+      }
+      input.value = command;
+      input.setSelectionRange?.(command.length, command.length);
+      input.dispatchEvent(new Event('input', {bubbles: true}));
+    }
+
+    let catalogInFlight = false;
+    let catalogLoaded = false;
+    bar.addEventListener('toggle', async () => {
+      if (!bar.open || catalogInFlight || catalogLoaded) return;
+      catalogInFlight = true;
+      note.textContent = '正在读取插件目录…';
+      try {
+        const {ok, data} = await fetchWithTimeout('/api/academic-plugins/catalog', {}, 5000);
+        const groups = ok && data?.status === 'ok' && Array.isArray(data.groups)
+          ? data.groups.flatMap(group => {
+            const plugins = Array.isArray(group?.plugins) ? group.plugins.filter(plugin =>
+              typeof plugin?.label === 'string' && typeof plugin.example_cmd === 'string') : [];
+            return plugins.length ? [{...group, plugins}] : [];
+          }) : [];
+        chips.textContent = '';
+        note.textContent = groups.length ? '' : '目录暂不可用 · 显示内置命令示例';
+        for (const group of groups.length ? groups : ACADEMIC_PLUGIN_FALLBACK) {
+          const row = document.createElement('div');
+          row.className = 'chat-plugin-group';
+          row.setAttribute('role', 'group');
+          row.setAttribute('aria-label', group.title || group.label || '学术插件');
+          for (const plugin of group.plugins) {
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = 'chat-plugin-chip';
+            chip.textContent = plugin.label;
+            chip.disabled = plugin.available === false;
+            chip.title = chip.disabled ? '当前不可用' : plugin.description || plugin.example_cmd;
+            chip.addEventListener('click', () => insertCommand(plugin.example_cmd));
+            row.appendChild(chip);
+          }
+          chips.appendChild(row);
+        }
+        catalogLoaded = groups.length > 0;
+      } finally {
+        catalogInFlight = false;
+      }
+    });
+  }
+
   // 视图切换(chat / history / skills / files / workflows / proactive)
   //
   // 这里是活动栏唯一的分发点：6 个按钮 → 6 个 [data-view-panel] → 各自的数据加载。
@@ -3809,7 +3911,7 @@ const Chat = (() => {
       try {
         const r = loader();
         if (r && typeof r.catch === 'function') {
-          r.catch(e => console.warn(`[activity] ${name} 面板加载失败:`, e));
+          return r.catch(e => console.warn(`[activity] ${name} 面板加载失败:`, e));
         }
       } catch (e) {
         console.warn(`[activity] ${name} 面板加载异常:`, e);
@@ -5501,6 +5603,7 @@ const Chat = (() => {
     renderAssistantMessage, renderThinking, thinkingBlockHtml,
     // composer 附件 / 引用
     attachFiles, removeAttachment, insertMention,
+    mountAcademicPlugins, applyAcademicPluginCommand,
     // view
     setActivity, openMonitor, closeMonitor, refreshMonitor,
     loadHistoryPanel, loadSkillsPanel, loadFilesPanel,
@@ -5820,6 +5923,7 @@ window.jumpToMessage = jumpToMessage;
 
 // 启动
 document.addEventListener('DOMContentLoaded', () => {
+  Chat.mountAcademicPlugins();
   Chat.loadSessions();
   Chat.refreshHealth();
   Chat.loadEmptyStats();

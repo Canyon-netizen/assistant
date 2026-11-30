@@ -1,7 +1,7 @@
 /* 首页读取科研对象；博客全文抓取与向量化由用户发起。 */
 (function () {
   'use strict';
-  const STAGES = {literature:'文献调研',idea:'形成想法',idea_review:'想法评审',experiment:'实验与复现',writing:'论文写作',paper_review:'论文审稿',rebuttal:'审稿回复 (Rebuttal)',framing:'课题构思'};
+  const STAGES = {literature:'文献调研',idea:'形成想法',idea_review:'想法评审',design:'实验设计',experiment:'实验与复现',writing:'论文写作',submission:'论文投稿',paper_review:'论文审稿',rebuttal:'审稿回复 (Rebuttal)',framing:'课题构思'};
   const TASKS = {pending:'待办',in_progress:'进行中',completed:'用户标记完成'};
   const RUNS = {pending:'等待执行',running:'执行中',ok:'执行完成',partial:'部分完成',failed:'执行失败',interrupted:'运行中断'};
   const PAGES = {home:'今天',projects:'课题与关注方向',papers:'论文库与笔记',proactive:'代办与面板',workflows:'研究执行',chat:'科研对话',history:'对话历史',skills:'技能工具',files:'文件索引',discovery:'每日发现',reading:'阅读',ideas:'构思',reports:'汇报',tasks:'代办与面板'};
@@ -9,8 +9,10 @@
     literature:'先圈定一处需要补查的文献空白',
     idea:'先挑出一条可以证伪的核心假说',
     idea_review:'先用红队质疑梳理一个两天内可完成的验证',
+    design:'先写清实验假设、主指标和对照条件',
     experiment:'先排出消融实验和同预算对照的优先级',
     writing:'先补齐关键主张与图表之间的证据链',
+    submission:'先核对投稿材料和可复现实验记录',
     paper_review:'先从审稿视角检查最薄弱的一条证据',
     rebuttal:'先整理最影响结论的审稿意见和补证据顺序',
     framing:'先写清一个可验证的问题和研究边界'
@@ -212,6 +214,7 @@
   }
   function todayCopilot() {
     const project=state.projects?.rows?.[0];
+    const canLaunchPlaybook=project && window.ProjectWorkbench?.fetchPlaybookPresets;
     const sections=state.today?.sections;
     const waiting=sections?.waiting;
     const progress=sections?.in_progress;
@@ -230,6 +233,7 @@
         ${button('copilot-chat','💬 让 AI 梳理当前课题下一步',project?'':'disabled')}
         ${button('copilot-ideation','🛡️ 去构思红队验证')}
         ${button('copilot-project',canCreate?'＋ 创建首个研究课题':'📂 进入当前课题工作台',project||canCreate?'':'disabled')}
+        ${canLaunchPlaybook?button('copilot-playbook','🧭 启动当前阶段推荐工作流'):''}
       </div>
     </section>`;
   }
@@ -376,6 +380,19 @@
         }
         case 'copilot-ideation':return open('ideation');
         case 'copilot-project':return await window.ProjectWorkbench.open(state.projects?.rows?.[0]?.id);
+        case 'copilot-playbook': {
+          const project=state.projects?.rows?.[0];
+          if(!project)return;
+          const view=document.body?.dataset.activeView;
+          const {presets}=await window.ProjectWorkbench.fetchPlaybookPresets(project);
+          if(project!==state.projects?.rows?.[0] || document.body?.dataset.activeView!==view)return;
+          const preset=presets.find(p=>p.recommended);
+          if(!preset)return;
+          const opened=await window.WorkflowClient.openWithParams(preset.workflow,preset.params,
+            {projectId:project.id,projectTitle:project.title,presetTitle:preset.title});
+          if(opened!==false && preset.usesLocalParams)toast('已打开工作流 · 使用课题的本地预填信息');
+          return;
+        }
         case 'projects':return window.Chat.setActivity('projects');
         case 'model-settings':window.openSettings();document.querySelector('.settings-tabs [data-tab="llm"]')?.click();return;
         case 'papers':return window.Papers.openPanel();

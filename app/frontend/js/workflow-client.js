@@ -254,11 +254,14 @@
 
   let _templates = [];          // 缓存
   let _definitionStatus = null;
+  let listRequestSeq = 0;
   let _editor = null;
   let _activeName = null;       // 当前展开的 workflow
   const _runningRequests = new Set();
   let _taskContext = null;
   let _taskDraftNotice = '';
+  let _prefillContext = null;
+  let _prefillRequest = 0;
   const _taskRunBodies = new Map(); // 未确认时保留原号与内容，重试由账本确认，不重开运行。
   const _drafts = new Map();     // 仅当前页面会话，不写本地存储
   const _literatureDrafts = new Map(); // 当前任务的报告附件选择；关联改变时清空
@@ -281,20 +284,39 @@
 
   function el(id) { return document.getElementById(id); }
 
+  const HUMAN_GATE_PLAYBOOKS = ['scoop_and_abc_design', 'preregister_experiment_gate'];
+  const PERSONAL_PLAYBOOKS = [...HUMAN_GATE_PLAYBOOKS, 'metric_freeze_and_human_eval', 'workspace_handoff_pack'];
+  const PLAYBOOK_MULTILINE_PARAMS = new Set([
+    'our_idea', 'competitors_notes', 'method_summary', 'dataset_and_baselines',
+    'proposed_metrics', 'challenge_question', 'split_boundary', 'notes',
+  ]);
+
+  function hasHumanGate(tpl) {
+    return (tpl?.steps || []).some(s => s?.type === 'human')
+      || Boolean(tpl?.has_human_gate) || HUMAN_GATE_PLAYBOOKS.includes(tpl?.name);
+  }
+
+  function isPersonalPlaybook(tpl) {
+    return (tpl?.tags || []).includes('个人范式') || PERSONAL_PLAYBOOKS.includes(tpl?.name);
+  }
+
   // ============ 入口:加载列表 ============
   async function refresh() {
     const list = el('wf-list');
     if (!list) return;
     _capturePanelState();
     if (_view === 'history') return loadHistory();
+    const seq = ++listRequestSeq;
     list.innerHTML = _viewButtons() + '<div class="panel-loading">⏳ 加载工作流...</div>';
     try {
       const resp = await fetch(API.list);
       const data = await resp.json();
+      if (seq !== listRequestSeq) return;
       _templates = (data && data.templates) || [];
       _definitionStatus = data.definition_status || null;
       if (_view === 'templates') _renderList();
     } catch (e) {
+      if (seq !== listRequestSeq) return;
       if (_view === 'templates') list.innerHTML = _viewButtons() + `<div class="panel-empty">⚠ 加载失败: ${escapeHtml(e.message)}</div>`;
     }
   }
@@ -326,6 +348,8 @@
     if (!task || !/^[a-f0-9]{32}$/.test(task.id || '') || typeof task.title !== 'string'
         || task.source_status === 'unavailable' || task.plan_status === 'unavailable') throw new Error('科研任务或来源记录无法判读');
     if (_runningRequests.size || _taskRunBodies.size) throw new Error('已有运行在途或请求未确认，请先查看或重试原运行。');
+    ++_prefillRequest;
+    _prefillContext = null;
     _capturePanelState();
     if (_taskContext?.id !== task.id) _literatureDrafts.clear();
     _taskContext = {id:task.id,title:task.title,source:task.source || null};
@@ -345,6 +369,57 @@
     if (el('wf-search')) el('wf-search').value = '';
     if (window.Chat?.setActivity) window.Chat.setActivity('workflows');
     await refresh();
+  }
+
+  function prefillNotice(message) {
+    if (window.ResearchShell?.toast) window.ResearchShell.toast(message);
+    else el('wf-list')?.insertAdjacentHTML?.('beforeend', `<div class="panel-empty" role="status">${escapeHtml(message)}</div>`);
+    return false;
+  }
+
+  async function openWithParams(templateName, prefillParams = {}, meta = {}) {
+    const busy = '已有工作流运行在途或请求未确认，请先查看原运行。';
+    if (_runningRequests.size || _taskRunBodies.size) return prefillNotice(busy);
+    const request = ++_prefillRequest;
+    _view = 'templates';
+    _searchTerm = '';
+    if (el('wf-search')) el('wf-search').value = '';
+    const loading = window.Chat?.setActivity?.('workflows');
+    if (typeof loading?.then === 'function') await loading;
+    else await refresh();
+    const activeView = document.body?.dataset.activeView;
+    if (request !== _prefillRequest || _view !== 'templates' || (activeView && activeView !== 'workflows')) return false;
+    if (_runningRequests.size || _taskRunBodies.size) return prefillNotice(busy);
+
+    const missing = '暂时找不到这个工作流模板，可重新读取工作流后再试。';
+    const findCard = () => Array.from(el('wf-list')?.querySelectorAll('.wf-card') || [])
+      .find(card => card.dataset.name === templateName);
+    if (!findCard()) return prefillNotice(missing);
+    const template = _templates.find(tpl => tpl.name === templateName);
+
+    _taskContext = null;
+    _taskDraftNotice = '';
+    _literatureDrafts.clear();
+    _activeName = templateName;
+    _prefillContext = {name: templateName, meta, params: prefillParams};
+    ++listRequestSeq;
+    _renderList();
+    const card = findCard();
+    if (!card) return prefillNotice(missing);
+    const projectScoped = Boolean(meta.projectId);
+    const defaults = new Map((template?.params || []).map(param => [param.name, param.default]));
+    const consent = card.querySelector('.wf-capture-values');
+    if (projectScoped && consent) consent.checked = false;
+    card.querySelectorAll('.wf-param-input').forEach(input => {
+      const key = input.dataset.pname;
+      const supplied = Object.hasOwn(prefillParams, key);
+      if (!supplied && !projectScoped) return;
+      const value = supplied ? prefillParams[key] : defaults.get(key);
+      input.value = value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value);
+      input.dispatchEvent(new Event('input', {bubbles: true}));
+    });
+    card.scrollIntoView?.({behavior: 'smooth', block: 'start'});
+    return true;
   }
 
   function clearTask() {
@@ -472,16 +547,22 @@
     return map[name] || '🔁';
   }
 
+  function _draftKey(card) {
+    const {name, projectId} = card.dataset;
+    return projectId ? `${name}::${projectId}` : name;
+  }
+
   function _capturePanelState() {
     const list = el('wf-list');
     if (!list) return;
     list.querySelectorAll('.wf-card').forEach(card => {
       const name = card.dataset.name;
+      const key = _draftKey(card);
       const inputs = Array.from(card.querySelectorAll('.wf-param-input'));
-      if (inputs.length) _drafts.set(name, new Map(inputs.map(input => [input.dataset.pname,
+      if (inputs.length) _drafts.set(key, new Map(inputs.map(input => [input.dataset.pname,
         { type: input.dataset.ptype || 'string', value: input.value }])));
       const values = card.querySelector('.wf-capture-values');
-      if (values) _valueDrafts.set(name, !!values.checked);
+      if (values) _valueDrafts.set(key, !!values.checked);
       const literature = card.querySelector('.wf-report-literature');
       if (literature) _literatureDrafts.set(name, !!literature.checked);
       const runner = el(`wf-runner-${name}`);
@@ -492,14 +573,15 @@
   function _restorePanelState(list) {
     list.querySelectorAll('.wf-card').forEach(card => {
       const name = card.dataset.name;
-      const draft = _drafts.get(name);
+      const key = _draftKey(card);
+      const draft = _drafts.get(key);
       card.querySelectorAll('.wf-param-input').forEach(input => {
         const saved = draft && draft.get(input.dataset.pname);
         // 声明类型改变时使用新控件默认值，不把旧草稿套到另一种类型。
         if (saved && saved.type === (input.dataset.ptype || 'string')) input.value = saved.value;
       });
       const values = card.querySelector('.wf-capture-values');
-      if (values) values.checked = _valueDrafts.get(name) === true;
+      if (values) values.checked = _valueDrafts.get(key) === true;
       const literature = card.querySelector('.wf-report-literature');
       if (literature) literature.checked = _literatureDrafts.get(name) === true;
       const savedRunner = _runnerNodes.get(name);
@@ -525,7 +607,11 @@
     }
     const warning = _definitionStatus && _definitionStatus.state !== 'ok'
       ? `<div class="wf-definition-warning">⚠ 部分个人工作流不可用：${escapeHtml((_definitionStatus.errors || []).map(e => (e.name || '') + ' ' + e.reason).join('；'))}</div>` : '';
-    list.innerHTML = _viewButtons() + _taskContextHtml(_taskContext) + warning + items.map(w => _cardHtml(w)).join('');
+    const playbooks = items.filter(isPersonalPlaybook);
+    const playbookSection = playbooks.length
+      ? '<h3 class="wf-playbook-section-title">🧭 我的科研范式工作流</h3>' + playbooks.map(_cardHtml).join('') : '';
+    list.innerHTML = _viewButtons() + _taskContextHtml(_taskContext) + warning + playbookSection
+      + items.filter(w => !isPersonalPlaybook(w)).map(_cardHtml).join('');
     _restorePanelState(list);
     // 绑定卡片点击展开
     list.querySelectorAll('.wf-card').forEach(card => {
@@ -560,13 +646,14 @@
 
   function _cardHtml(w) {
     const expanded = (_activeName === w.name);
+    const projectId = _prefillContext?.name === w.name ? _prefillContext.meta.projectId : null;
     const tags = (w.tags || []).slice(0, 3).map(t =>
       `<span class="wf-tag">${escapeHtml(t)}</span>`).join('');
     const nodeCount = w.node_count || (w.steps || []).length || 0;
     const cat = w.category && w.category !== 'general'
       ? `<span class="wf-cat">${escapeHtml(w.category)}</span>` : '';
     return `
-      <div class="wf-card${expanded ? ' expanded' : ''}" data-name="${escapeHtml(w.name)}">
+      <div class="wf-card${expanded ? ' expanded' : ''}" data-name="${escapeHtml(w.name)}"${projectId ? ` data-project-id="${escapeHtml(projectId)}"` : ''}>
         <div class="wf-card-head">
           <span class="wf-icon">${_iconFor(w.name)}</span>
           <div class="wf-meta">
@@ -576,6 +663,7 @@
               ${cat}
               <span class="wf-tag wf-tag-muted">${w.source === 'custom' ? '个人' : '内置'}</span>
               <span class="wf-tag wf-tag-muted">⚙ ${nodeCount} 节点</span>
+              ${hasHumanGate(w) ? '<span class="wf-gate-badge">🛑 含人工拍板</span>' : ''}
               ${tags}
             </div>
           </div>
@@ -587,7 +675,7 @@
     `;
   }
 
-  function parameterControlHtml(p) {
+  function parameterControlHtml(p, multiline = false) {
     const type = p.type || 'string';
     const attrs = `class="wf-param-input" data-pname="${escapeHtml(p.name)}" data-ptype="${escapeHtml(type)}" aria-label="${escapeHtml(p.name)}"`;
     if (type === 'boolean') {
@@ -596,6 +684,9 @@
     if (type === 'array' || type === 'object' || type === 'list') {
       const value = p.default == null ? (type === 'object' ? '{}' : '[]') : JSON.stringify(p.default);
       return `<textarea ${attrs} rows="3" spellcheck="false" placeholder="${type === 'object' ? 'JSON 对象' : 'JSON 数组，例如 [&quot;/path/paper.pdf&quot;]'}">${escapeHtml(value)}</textarea>`;
+    }
+    if (type === 'string' && multiline) {
+      return `<textarea ${attrs} rows="3" placeholder="${escapeHtml(p.description || p.name)}">${escapeHtml(p.default ?? '')}</textarea>`;
     }
     const numeric = type === 'integer' || type === 'number';
     return `<input ${attrs} type="${numeric ? 'number' : 'text'}"${numeric ? ` step="${type === 'integer' ? '1' : 'any'}"` : ''}
@@ -635,12 +726,13 @@
   }
 
   function _detailHtml(w) {
+    const playbook = isPersonalPlaybook(w);
     const params = (w.params || []).map(p => `
       <div class="wf-param">
         <label>${escapeHtml(p.name)}
           <span class="wf-param-desc">${escapeHtml(p.description || '')}</span>
         </label>
-        ${parameterControlHtml(p)}
+        ${parameterControlHtml(p, playbook && PLAYBOOK_MULTILINE_PARAMS.has(p.name))}
       </div>
     `).join('');
     const steps = (w.steps || []).map((s, i) => `
@@ -652,8 +744,17 @@
       </div>
     `).join('');
 
+    const prefill = _prefillContext?.name === w.name && !_prefillContext.dismissed ? _prefillContext : null;
+    const hasPrefill = prefill && (w.params || []).some(p => Object.hasOwn(prefill.params, p.name));
+    const context = prefill?.meta.projectTitle ? `课题「${prefill.meta.projectTitle}」` : prefill?.meta.presetTitle || '所选科研范式';
+    const banner = prefill ? `<div class="wf-prefill-banner">
+      <span role="status">${escapeHtml(hasPrefill ? `已从${context}自动预填上下文 · 可按需微调后直接运行` : `已打开${context}的工作流 · 请核对并填写参数`)}</span>
+      <button type="button" data-wf-prefill-dismiss aria-label="关闭预填提示">×</button>
+    </div>` : '';
+
     return `
       <div class="wf-detail" id="wf-detail">
+        ${banner}
         <div class="wf-section wf-params">
           <div class="wf-section-title">📝 参数</div>
           ${params || '<div class="wf-empty-hint">无参数</div>'}
@@ -1410,6 +1511,12 @@ steps:
     // 委托:点 .wf-execute-btn 也跑
     document.addEventListener('click', (ev) => {
       if (ev.target.closest('[data-wf-task-clear]')) { clearTask(); return; }
+      const dismissPrefill = ev.target.closest('[data-wf-prefill-dismiss]');
+      if (dismissPrefill) {
+        if (_prefillContext) _prefillContext.dismissed = true;
+        dismissPrefill.closest('.wf-prefill-banner')?.remove();
+        return;
+      }
       const stop = ev.target.closest('[data-wf-stop]');
       if (stop) { stopRun(stop); return; }
       const latest = ev.target.closest('[data-wf-refresh]');
@@ -1440,6 +1547,9 @@ steps:
   // ============ 对外 API ============
   window.WorkflowClient = {
     prepareTask,
+    hasHumanGate,
+    isPersonalPlaybook,
+    openWithParams,
     clearTask,
     mountApproval,
     decideRun,
