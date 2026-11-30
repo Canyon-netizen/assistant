@@ -23,7 +23,7 @@ import time
 from contextlib import closing, suppress
 from pathlib import Path
 from queue import Empty, Queue
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 _PROVIDER_SEMAPHORES: Dict[str, threading.Semaphore] = {
     # mcode exec 启动/收尾会写本地共享 SQLite 会话库，高并发同时拉起易触发 database is locked
@@ -356,6 +356,94 @@ def _record_cli_usage(provider, model, caller, task_type, usage, started, status
         pass
 
 
+def _drain_live_task(proc, prompt: bytes, timeout: int, cancel_event, stream_control, on_chunk):
+    """用同一个循环轮询三个非阻塞管道，关闭时无需等后代进程释放描述符。"""
+    streams = {"stdout": proc.stdout, "stderr": proc.stderr}
+    outputs = {channel: bytearray() for channel in streams}
+    pending = {channel: bytearray() for channel in streams}
+    offset = 0
+    cancelled = completed = False
+
+    def emit(channel: str, data: bytes) -> None:
+        with suppress(Exception):
+            on_chunk(channel, data.decode("utf-8", errors="replace"))
+
+    try:
+        for stream in (proc.stdin, *streams.values()):
+            os.set_blocking(stream.fileno(), False)
+        deadline = time.monotonic() + max(5, int(timeout))
+        while True:
+            cancelled = _is_cancelled(cancel_event, stream_control)
+            if cancelled:
+                break
+            if not streams and proc.poll() is not None:
+                completed = True
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"本地 CLI Agent 执行超时（>{timeout}s）")
+
+            progressed = False
+            if not proc.stdin.closed:
+                try:
+                    if offset < len(prompt):
+                        written = os.write(proc.stdin.fileno(), prompt[offset:offset + 16384])
+                        offset += written
+                        progressed = written > 0
+                    if offset == len(prompt):
+                        proc.stdin.close()
+                except BlockingIOError:
+                    pass
+                except BrokenPipeError:
+                    proc.stdin.close()
+
+            for channel, stream in list(streams.items()):
+                try:
+                    block = os.read(stream.fileno(), 65536)
+                except BlockingIOError:
+                    continue
+                except BrokenPipeError:
+                    block = b""
+                progressed = True
+                if not block:
+                    stream.close()
+                    del streams[channel]
+                    continue
+                outputs[channel].extend(block)
+                buffered = pending[channel]
+                last_break = block.rfind(b"\n")
+                end = len(buffered) + last_break
+                buffered.extend(block)
+                # 保留完整行，避免 UTF-8 字符或待脱敏凭证被管道读取边界拆开。
+                if last_break >= 0:
+                    for line in buffered[:end].split(b"\n"):
+                        emit(channel, line + b"\n")
+                    del buffered[:end + 1]
+
+            if not progressed:
+                pause = min(0.05, remaining)
+                if cancel_event is None:
+                    time.sleep(pause)
+                else:
+                    cancel_event.wait(pause)
+    finally:
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            with suppress(OSError):
+                stream.close()
+        if not completed:
+            with suppress(PermissionError):
+                _kill_process_group(proc)
+            with suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=2)
+        for channel, data in pending.items():
+            if data:
+                emit(channel, data)
+
+    stdout = outputs["stdout"].decode("utf-8", errors="replace").strip()
+    stderr = outputs["stderr"].decode("utf-8", errors="replace").strip()
+    return proc.returncode if proc.returncode is not None else -1, stdout, stderr, cancelled
+
+
 def _run_subprocess(
     cmd: List[str],
     *,
@@ -365,6 +453,7 @@ def _run_subprocess(
     stream_control: Any = None,
     cancel_event: Optional[threading.Event] = None,
     provider: str = "",
+    on_chunk: Callable[[str, str], None] | None = None,
 ) -> Tuple[int, str, str, bool]:
     """启动并等待 CLI 子进程，支持 stream_control 取消和超时终止整组进程。"""
     if cancel_event is not None and cancel_event.is_set():
@@ -379,6 +468,8 @@ def _run_subprocess(
     def _drain(stream, sink: List[bytes]) -> None:
         try:
             sink.append(stream.read())
+        except OSError:
+            pass
         finally:
             with suppress(OSError):
                 stream.close()
@@ -402,6 +493,8 @@ def _run_subprocess(
         env=build_agent_env(provider),
         start_new_session=(os.name != "nt"),
     )
+    if on_chunk is not None:
+        return _drain_live_task(proc, prompt_bytes, timeout, cancel_event, stream_control, on_chunk)
     try:
         cancelled = cancel_event is not None and cancel_event.is_set()
         if not cancelled:
@@ -436,7 +529,10 @@ def _run_subprocess(
         try:
             if not completed:
                 try:
-                    _kill_process_group(proc)
+                    # 某些系统沙箱拒绝向已退出的组长所留下的后代发信号。
+                    # 仍保留原本的超时或取消结果。
+                    with suppress(PermissionError):
+                        _kill_process_group(proc)
                 finally:
                     with suppress(subprocess.TimeoutExpired):
                         proc.wait(timeout=2)
@@ -971,6 +1067,7 @@ def run_agent_task(
     model: str = "",
     cancel_event: Optional[threading.Event] = None,
     track_usage: bool = True,
+    on_chunk: Callable[[str, str], None] | None = None,
 ) -> Dict[str, Any]:
     """将真实工作区任务（代码/脚本/文件分析）直接派发给本机 CLI Agent 执行。"""
     key = str(provider or "").strip().lower()
@@ -994,6 +1091,7 @@ def run_agent_task(
         cleaned_model = ""
     model_name = cleaned_model or spec["default_model"]
     cancel_args = {} if cancel_event is None else {"cancel_event": cancel_event}
+    chunk_args = {} if on_chunk is None else {"on_chunk": on_chunk}
 
     with tempfile.TemporaryDirectory(prefix=f"ra_task_{key}_") as tmp_dir:
         last_msg_path = os.path.join(tmp_dir, "last_message.txt")
@@ -1043,7 +1141,7 @@ def run_agent_task(
 
         try:
             rc, stdout_s, stderr_s, cancelled = _run_subprocess(
-                cmd, prompt=task_text, cwd=str(cwd_path), timeout=timeout, provider=key, **cancel_args,
+                cmd, prompt=task_text, cwd=str(cwd_path), timeout=timeout, provider=key, **cancel_args, **chunk_args,
             )
         except Exception:
             if track_usage:
@@ -1059,6 +1157,10 @@ def run_agent_task(
     elapsed_s = round(time.monotonic() - started, 2)
     text, thinking = _split_thinking_safe(output)
     usage = extract_cli_usage(key, stdout_s, task_text, text, thinking)
+    # 接力模块依赖 CLI 类型，在执行阶段导入以避免循环导入。
+    from core.runtime_relay_client import redact_relay_secrets
+
+    stderr_tail = redact_relay_secrets(stderr_s)[-500:]
     ok = not cancelled and rc == 0 and bool(text)
     if track_usage:
         status = "cancelled" if cancelled else "ok" if ok else "error"
@@ -1074,7 +1176,7 @@ def run_agent_task(
         "allow_write": bool(allow_write),
         "output": text,
         "thinking": thinking,
-        "stderr": stderr_s[-500:] if stderr_s else "",
+        "stderr": stderr_tail,
         "cancelled": cancelled,
         "usage": usage,
     }
