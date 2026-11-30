@@ -278,6 +278,14 @@
       return spec;
     }
   }
+  function graphBounds(positions) {
+    const left = Math.min(...positions.map(p => p.x));
+    const top = Math.min(...positions.map(p => p.y));
+    const width = Math.max(...positions.map(p => p.x + nodeWidth)) - left;
+    const height = Math.max(...positions.map(p => p.y + nodeHeight)) - top;
+    return {left, top, width, height};
+  }
+
   class Viewport {
     constructor(viewport,world,onChange=()=>{}) { Object.assign(this,{viewport,world,onChange,scale:1,tx:0,ty:0}); }
     screenToWorld(x,y) { const r=this.viewport.getBoundingClientRect();return {x:(x-r.left-(this.viewport.clientLeft||0)-this.tx)/this.scale,y:(y-r.top-(this.viewport.clientTop||0)-this.ty)/this.scale}; }
@@ -288,17 +296,49 @@
       const px=x-r.left-(this.viewport.clientLeft||0),py=y-r.top-(this.viewport.clientTop||0);
       this.tx=px-(px-this.tx)*next/this.scale;this.ty=py-(py-this.ty)*next/this.scale;this.scale=next;this.apply();
     }
+    resetIfHidden(r) {
+      if (!Number.isFinite(r.width) || !Number.isFinite(r.height) || r.width < 80 || r.height < 80) {
+        this.scale = 0.85;
+        this.tx = 28;
+        this.ty = 36;
+        this.apply();
+        return true;
+      }
+      return false;
+    }
     fit(positions) {
-      if(!positions.length)return;
-      const r=this.viewport.getBoundingClientRect(),left=Math.min(...positions.map(p=>p.x)),top=Math.min(...positions.map(p=>p.y));
-      const width=Math.max(...positions.map(p=>p.x+nodeWidth))-left,height=Math.max(...positions.map(p=>p.y+nodeHeight))-top;
-      this.scale=Math.max(.25,Math.min(1,(r.width-60)/width,(r.height-60)/height));
-      this.tx=(r.width-width*this.scale)/2-left*this.scale;this.ty=(r.height-height*this.scale)/2-top*this.scale;this.apply();
+      if (!positions.length) return;
+      const r = this.viewport.getBoundingClientRect();
+      if (this.resetIfHidden(r)) return;
+      const {left, top, width, height} = graphBounds(positions);
+      this.scale = Math.max(0.25, Math.min(1, (r.width - 60) / width, (r.height - 60) / height));
+      this.tx = (r.width - width * this.scale) / 2 - left * this.scale;
+      this.ty = (r.height - height * this.scale) / 2 - top * this.scale;
+      this.apply();
+    }
+    focusInitial(positions) {
+      if (!positions.length) return;
+      const r = this.viewport.getBoundingClientRect();
+      if (this.resetIfHidden(r)) return;
+      const {left, top, width, height} = graphBounds(positions);
+      const verticalScale = (r.height - 60) / height;
+      const naturalScale = Math.min(1, (r.width - 60) / width, verticalScale);
+      if (naturalScale >= 0.72) {
+        this.scale = naturalScale;
+        this.tx = (r.width - width * this.scale) / 2 - left * this.scale;
+        this.ty = Math.max(24, (r.height - height * this.scale) * 0.36) - top * this.scale;
+      } else {
+        this.scale = Math.min(0.84, Math.max(0.75, verticalScale));
+        this.tx = 28 - left * this.scale;
+        this.ty = Math.max(24, (r.height - height * this.scale) * 0.34) - top * this.scale;
+      }
+      this.apply();
     }
   }
   class Editor {
     constructor(host,spec,onChange=()=>{}) {
-      this.host=host;this.model=new Model(spec);this.onChange=onChange;this.selected=null;this.pending=null;this.drafts=new Map();this.busy=false;this.listeners=[];
+      this.host=host;this.model=new Model(spec);this.onChange=onChange;this.pending=null;this.drafts=new Map();this.busy=false;this.listeners=[];
+      this.selected = this.model.spec.steps[0]?.id ?? null;
       this.lockedControls=new WeakSet();this.paramEdits=new WeakMap();
       this.useAcademicDefaults=!this.model.spec.steps.every(step=>step.skill==='unit_convert');
       this.arrow='wf-arrow-'+Math.random().toString(36).slice(2);
@@ -312,7 +352,9 @@
       this.vp=host.querySelector('.wf-graph-viewport');this.world=host.querySelector('.wf-graph-world');this.nodes=host.querySelector('.wf-graph-nodes');this.svg=host.querySelector('.wf-graph-edges');this.inspector=host.querySelector('.wf-graph-inspector');
       this.edgeControls=host.querySelector('.wf-graph-edge-controls');
       this.view=new Viewport(this.vp,this.world,s=>{host.querySelector('.wf-graph-scale').textContent=Math.round(s*100)+'%';});
-      this.bind();this.render();this.view.fit([...this.model.positions.values()]);
+      this.bind();
+      this.render();
+      this.view.focusInitial([...this.model.positions.values()]);
     }
     message(text) { this.host.querySelector('.wf-graph-message').textContent=text; }
     setInspectorDisabled(disabled) {

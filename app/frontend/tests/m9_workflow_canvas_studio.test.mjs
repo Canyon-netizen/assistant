@@ -17,6 +17,11 @@ const specs = {
     {id:'a', skill:'arxiv_search', params:{query:'${topic}'}},
   ],
 };
+const chain = {
+  steps: ['a', 'b', 'c', 'd', 'e'].map((id, index, ids) => ({
+    id, type: 'prompt', prompt: '整理证据', depends_on: index ? [ids[index - 1]] : [],
+  })),
+};
 
 function harness(fetch = async url => { throw new Error('意外请求 ' + url); }) {
   const document = new Element('document');
@@ -31,9 +36,17 @@ function harness(fetch = async url => { throw new Error('意外请求 ' + url); 
   return {document, window, loadClient: () => vm.runInContext(clientSource, context)};
 }
 
-function canvas(spec = specs) {
+function canvas(spec = specs, viewportSize) {
   const {document, window} = harness();
   const host = document.body.appendChild(new Element('section'));
+  if (viewportSize) {
+    const querySelector = host.querySelector.bind(host);
+    host.querySelector = selector => {
+      const node = querySelector(selector);
+      if (selector === '.wf-graph-viewport') node.rect = {left: 0, top: 0, ...viewportSize};
+      return node;
+    };
+  }
   const editor = new window.WorkflowGraph.Editor(host, spec);
   const node = id => host.querySelectorAll('.wf-graph-node').find(card => card.dataset.nodeId === id);
   const {inspector} = editor;
@@ -47,6 +60,53 @@ async function change(field, value, event = 'change') {
   field.value = value;
   await field.emit(event);
 }
+
+test('窄画布以可读缩放显示首个节点和可编辑属性', async () => {
+  const {editor, model, node, field, inspector} = canvas(chain, {width: 420, height: 520});
+  const {scale, tx, ty} = editor.view;
+  const first = model.positions.get('a');
+  assert.ok(scale >= 0.72);
+  assert.equal(tx + first.x * scale, 28);
+  const top = ty + first.y * scale;
+  assert.ok(top >= 24 && top + 124 * scale <= 520);
+  assert.ok(tx + (first.x + 224) * scale <= 420);
+  assert.equal(editor.selected, 'a');
+  assert.match(node('a').className, /\bselected\b/);
+  assert.equal(field('id').value, 'a');
+  assert.ok(inspector.querySelector('[data-wf-add-upstream]'));
+  assert.ok(inspector.querySelector('[data-wf-add-downstream]'));
+  assert.equal(inspector.querySelector('[data-wf-disconnect-down]').dataset.wfDisconnectDown, 'b');
+  await change(field('prompt'), '核对证据', 'input');
+  assert.equal(model.step('a').prompt, '核对证据');
+});
+
+test('隐藏、过小或无法测量的视口在打开与适应画布时使用安全变换', async () => {
+  for (const [width, height] of [[0, 0], [79, 520], [420, 79], [NaN, 520], [420, Infinity]]) {
+    const {editor, host} = canvas(chain, {width, height});
+    const assertFallback = () => {
+      const {scale, tx, ty} = editor.view;
+      assert.deepEqual({scale, tx, ty}, {scale: 0.85, tx: 28, ty: 36});
+      assert.equal(editor.world.style.transform, 'translate(28px, 36px) scale(0.85)');
+      assert.equal(host.querySelector('.wf-graph-scale').textContent, '85%');
+    };
+    assertFallback();
+    editor.view.pan(20, 30);
+    await host.querySelectorAll('[data-wf-zoom]').find(button => button.dataset.wfZoom === 'fit').emit('click');
+    assertFallback();
+  }
+});
+
+test('适应画布将窄视口中的五步链完整居中', async () => {
+  const {editor, host, model} = canvas(chain, {width: 420, height: 520});
+  const initialScale = editor.view.scale;
+  await host.querySelectorAll('[data-wf-zoom]').find(button => button.dataset.wfZoom === 'fit').emit('click');
+  const {scale, tx, ty} = editor.view;
+  assert.ok(scale < initialScale);
+  const first = model.positions.get('a'), last = model.positions.get('e');
+  assert.ok(Math.abs(tx + first.x * scale - 30) < 1e-9);
+  assert.ok(Math.abs(tx + (last.x + 224) * scale - 390) < 1e-9);
+  assert.ok(Math.abs(ty + (first.y + 62) * scale - 260) < 1e-9);
+});
 
 test('自动排布按精确拓扑深度分层，居中对齐菱形 DAG 并适应视口', async () => {
   const {model, editor, host} = canvas();
