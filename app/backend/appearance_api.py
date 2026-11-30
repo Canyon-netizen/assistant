@@ -14,6 +14,7 @@ from core.file_io import atomic_json_write
 DEFAULT_APPEARANCE = {
     "theme_mode": "light",
     "color_style": "monochrome",
+    "button_style": "soft_tactile",
     "custom_colors": {
         "accent": "#111111",
         "bg": "#ffffff",
@@ -32,6 +33,7 @@ class _Appearance(BaseModel):
         "claude_default", "cursor_default", "chatgpt_default", "vscode_default", "notion_default",
         "linear_default",
     ] = "monochrome"
+    button_style: Literal["soft_tactile", "airy_tint", "outline_clean", "solid_bold"] = "soft_tactile"
     custom_colors: dict[Literal["accent", "bg", "surface", "text"], str] = Field(default_factory=dict)
 
     @field_validator("custom_colors")

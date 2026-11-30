@@ -196,8 +196,10 @@ input, textarea {
 .activity-profile {
   width: 28px; height: 28px;
   border-radius: 50%;
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
+  border: var(--btn-primary-border-width) solid var(--btn-primary-border);
+  box-shadow: var(--btn-primary-shadow);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -725,12 +727,8 @@ input, textarea {
   align-items: center;
   justify-content: center;
   border-radius: 999px;
-  background: var(--accent);
-  color: var(--on-accent);
   font-size: 13px;
 }
-.send-btn:hover:not(:disabled) { background: var(--accent-hover); }
-.send-btn:disabled { background: var(--fg-disabled); cursor: not-allowed; }
 .stop-btn {
   width: 28px; height: 28px;
   display: inline-flex;
@@ -1144,13 +1142,8 @@ input, textarea {
 .panel-btn {
   padding: 4px 12px;
   font-size: var(--fs-sm);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-  border-radius: var(--radius);
   font-weight: 500;
-  transition: all 0.15s;
 }
-.panel-btn:hover { background: var(--accent); color: var(--on-accent); }
 
 .panel-body {
   flex: 1;
@@ -1293,14 +1286,9 @@ input, textarea {
 .skill-use {
   padding: 4px 12px;
   font-size: var(--fs-xs);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-  border-radius: var(--radius-sm);
   font-weight: 500;
   flex-shrink: 0;
-  transition: all 0.12s;
 }
-.skill-use:hover { background: var(--accent); color: var(--on-accent); }
 
 /* ============== Files Drawer ============== */
 
@@ -1492,18 +1480,8 @@ input, textarea {
   flex-shrink: 0;
   padding: 5px 12px;
   font-size: var(--fs-xs);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.12s;
-}
-.wf-run-btn:hover {
-  background: var(--accent);
-  color: var(--on-accent);
-  border-color: var(--accent);
 }
 
 /* expanded 区域 */
@@ -1608,15 +1586,9 @@ textarea.wf-param-input { min-height: 72px; resize: vertical; }
 .wf-execute-btn {
   padding: 7px 18px;
   font-size: var(--fs-sm);
-  background: var(--accent);
-  color: var(--on-accent);
-  border: none;
-  border-radius: var(--radius-sm);
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.12s;
 }
-.wf-execute-btn:hover { opacity: 0.88; transform: translateY(-1px); }
 
 .wf-runner { margin-top: 10px; }
 .wf-progress {
@@ -2050,20 +2022,7 @@ textarea.wf-param-input { min-height: 72px; resize: vertical; }
 .pro-ack-btn {
   font-size: var(--fs-xs);
   padding: 4px 12px;
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-  border-radius: var(--radius);
-  border: none;
   cursor: pointer;
-  transition: all 0.15s;
-}
-.pro-ack-btn:hover:not(:disabled) {
-  background: var(--accent);
-  color: var(--on-accent);
-}
-.pro-ack-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
 }
 
 .pro-task-form {
@@ -2672,15 +2631,7 @@ textarea.wf-param-input { min-height: 72px; resize: vertical; }
   padding: 5px 12px;
   font: inherit;
   font-size: var(--fs-xs);
-  color: var(--bg);
-  background: var(--success);
-  border: none;
-  border-radius: 5px;
   cursor: pointer;
-}
-.wf-confirm-btn:disabled {
-  opacity: 0.55;
-  cursor: default;
 }
 
 /* ============== 性能行（tok/s · 首字延迟）2026-10-06 ==============
@@ -2720,12 +2671,8 @@ textarea.wf-param-input { min-height: 72px; resize: vertical; }
 #research-project-workbench > .pro-desc { line-height: 1.6; margin: 0; }
 #research-project-workbench .pro-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
 #research-project-workbench button {
-  padding: 6px 10px; margin: 0; border: 1px solid var(--border); border-radius: var(--radius);
-  background: var(--bg-elev); color: var(--fg-strong); font: inherit; cursor: pointer;
+  padding: 6px 10px; margin: 0; font: inherit;
 }
-#research-project-workbench button:hover:not(:disabled),
-#research-project-workbench button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent-ink); }
-#research-project-workbench button:disabled { opacity: .5; cursor: default; }
 #research-project-workbench :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 #research-project-workbench #rp-message:empty { display: none; }
 #research-project-workbench #rp-form { display: grid; gap: 8px; margin: 0; background: var(--bg-elev); }

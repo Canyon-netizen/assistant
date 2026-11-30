@@ -95,7 +95,7 @@
     const style = document.createElement('style');
     style.id = 'agent-hub-styles';
     style.textContent = `
-      #shell-runtime-pill, .ah-button {
+      #shell-runtime-pill {
         box-sizing:border-box; border:1px solid var(--border); border-radius:7px;
         background:var(--bg); color:var(--fg); font:inherit; cursor:pointer;
       }
@@ -109,16 +109,12 @@
       .ah-dot { flex:none; width:7px; height:7px; border-radius:50%; background:var(--fg-dim); }
       #shell-runtime-pill[data-health="healthy"] .ah-dot { background:var(--success); }
       #shell-runtime-pill[data-health="degraded"] .ah-dot { background:var(--warning); }
-      .ah-button:hover, #shell-runtime-pill:hover { border-color:var(--accent); }
+      #shell-runtime-pill:hover { border-color:var(--accent); }
       .ah-button:focus-visible, .ah-field :is(input, textarea, select):focus-visible,
       .ah-job select:focus-visible, #shell-runtime-pill:focus-visible, .ah-job summary:focus-visible {
         outline:2px solid var(--accent); outline-offset:2px;
       }
-      .ah-button { padding:7px 10px; min-height:34px; line-height:1.25; }
-      .ah-button:disabled { opacity:.55; cursor:default; }
-      .ah-primary, .ah-button[aria-pressed="true"] {
-        background:var(--accent); color:var(--on-accent); border-color:var(--accent);
-      }
+      .ah-button { padding:7px 10px; min-height:34px; font:inherit; line-height:1.25; }
       .ah-danger, .ah-error { color:var(--error); }
       .ah-muted, .ah-meta { color:var(--fg-dim); }
       .ah-popover, .ah-dialog {

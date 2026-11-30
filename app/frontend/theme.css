@@ -340,6 +340,123 @@
   font-weight: 600;
 }
 
+/* 按钮沿根元素的 color-scheme 切换昼夜，配色预设只提供主色。 */
+:root {
+  --btn-bg: light-dark(#ffffff, #1e2025);
+  --btn-fg: light-dark(#22242a, #eceef2);
+  --btn-border: light-dark(#d8dce2, #333740);
+  --btn-shadow: 0 1px 2px light-dark(rgba(15, 23, 42, 0.055), rgba(0, 0, 0, 0.45)),
+    inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.9), transparent);
+  --btn-hover-bg: light-dark(#f7f8fa, #282b32);
+  --btn-hover-border: light-dark(#bfc5cf, #4a505d);
+  --btn-hover-shadow: 0 2px 5px light-dark(rgba(15, 23, 42, 0.08), rgba(0, 0, 0, 0.5));
+  --btn-primary-bg: var(--accent);
+  --btn-primary-fg: var(--on-accent);
+  --btn-primary-border: var(--btn-primary-bg);
+  --btn-primary-hover-bg: var(--accent-hover);
+  --btn-primary-hover-border: var(--btn-primary-hover-bg);
+  --btn-primary-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 1px 3px rgba(15, 23, 42, 0.14);
+  --btn-primary-border-width: 1px;
+  --btn-disabled-bg: light-dark(#f6f7f9, #181a1f);
+  --btn-disabled-fg: light-dark(#9aa0ab, #818794);
+  --btn-disabled-border: light-dark(#e6e8ec, #2b2e35);
+  --btn-radius: 9px;
+  --btn-transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease, transform 0.1s ease;
+}
+
+:root:where([data-color-style="monochrome"], :not([data-color-style])) {
+  --btn-primary-bg: light-dark(#383c45, #e6e8ed);
+  --btn-primary-fg: light-dark(#ffffff, #121418);
+  --btn-primary-hover-bg: light-dark(#484d58, #f2f4f8);
+}
+
+:root[data-button-style="airy_tint"] {
+  --btn-shadow: none;
+  --btn-hover-shadow: none;
+  --btn-primary-bg: var(--accent-soft);
+  --btn-primary-fg: var(--accent-ink);
+  --btn-primary-border: color-mix(in srgb, var(--accent-ink) 24%, var(--border));
+  --btn-primary-hover-bg: color-mix(in srgb, var(--accent-soft) 70%, var(--bg-elevated));
+  --btn-primary-hover-border: var(--border-strong);
+  --btn-primary-shadow: none;
+  --btn-primary-radius: 999px;
+}
+
+:root[data-button-style="outline_clean"] {
+  --btn-bg: var(--bg-elevated);
+  --btn-fg: var(--fg);
+  --btn-border: var(--border-strong);
+  --btn-shadow: none;
+  --btn-hover-bg: var(--bg-hover);
+  --btn-hover-shadow: none;
+  --btn-primary-bg: var(--bg-elevated);
+  --btn-primary-fg: var(--accent-ink);
+  --btn-primary-border: var(--accent-ink);
+  --btn-primary-hover-bg: var(--accent-soft);
+  --btn-primary-hover-border: var(--btn-primary-border);
+  --btn-primary-shadow: none;
+  --btn-primary-border-width: 1.25px;
+}
+
+:root[data-button-style="solid_bold"] {
+  --btn-border: var(--btn-hover-border);
+  --btn-primary-bg: var(--accent);
+  --btn-primary-fg: var(--on-accent);
+  --btn-primary-hover-bg: var(--accent-hover);
+  --btn-primary-shadow: none;
+}
+
+/* 主操作共用色对，组件保留各自的尺寸与布局。 */
+:root :where(
+  #btn-new, .shell-head-actions .shell-button:first-child, .send-btn, .papers-btn-primary,
+  .cm-edit-save, .wf-execute-btn, .wf-confirm-btn, #rp-save, #rp-objective-apply, #blog-scan-all, #blog-ingest-btn,
+  .ah-primary, .ah-button[aria-pressed="true"]
+) {
+  --button-bg: var(--btn-primary-bg);
+  --button-fg: var(--btn-primary-fg);
+  --button-border: var(--btn-primary-border);
+  --button-border-width: var(--btn-primary-border-width);
+  --button-radius: var(--btn-primary-radius, var(--btn-radius));
+  --button-shadow: var(--btn-primary-shadow);
+  --button-hover-bg: var(--btn-primary-hover-bg);
+  --button-hover-border: var(--btn-primary-hover-border);
+  --button-hover-shadow: var(--btn-primary-shadow);
+}
+
+:root :where(
+  .shell-button, .papers-btn, .pro-ack-btn, .send-btn, .cm-edit-save, .cm-edit-cancel,
+  .panel-btn, .skill-use, .wf-run-btn, .wf-execute-btn, .wf-confirm-btn, #research-project-workbench button,
+  .blog-tracker button, .ah-button, .appearance-button-options button
+) {
+  background: var(--button-bg, var(--btn-bg));
+  color: var(--button-fg, var(--btn-fg));
+  border: var(--button-border-width, 1px) solid var(--button-border, var(--btn-border));
+  border-radius: var(--button-radius, var(--btn-radius));
+  box-shadow: var(--button-shadow, var(--btn-shadow));
+  transition: var(--btn-transition);
+
+  &:hover:not(:disabled) {
+    background: var(--button-hover-bg, var(--btn-hover-bg));
+    border-color: var(--button-hover-border, var(--btn-hover-border));
+    box-shadow: var(--button-hover-shadow, var(--btn-hover-shadow));
+  }
+
+  &:disabled {
+    background: var(--btn-disabled-bg);
+    color: var(--btn-disabled-fg);
+    border-color: var(--btn-disabled-border);
+    box-shadow: none;
+    cursor: not-allowed;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    &:active:not(:disabled) { transform: translateY(0.5px); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    & { transition: none; }
+  }
+}
+
 /* ── 主题色预设（覆盖 --accent）(A-001-2) ── */
 :root:not([data-color-style])[data-accent] { --accent-ink: var(--fg-strong); }
 :root:not([data-color-style])[data-accent="blue"]   { --accent: #4a9eff; --accent-dim: #2c5e8f; }
@@ -547,29 +664,11 @@
 }
 .cm-edit-save,
 .cm-edit-cancel {
-  border: none;
-  border-radius: 6px;
   cursor: pointer;
   font-size: 12px;
   font-family: inherit;
   padding: 5px 12px;
 }
-.cm-edit-save {
-  background: var(--accent);
-  color: var(--on-accent);
-  border-color: var(--accent);
-}
-.cm-edit-save:hover {
-  background: var(--accent-hover);
-  color: var(--on-accent);
-  border-color: var(--accent-hover);
-}
-.cm-edit-cancel {
-  background: var(--bg-input);
-  color: var(--fg-dim);
-  border: 1px solid var(--border);
-}
-.cm-edit-cancel:hover { color: var(--fg); }
 
 /* ── 收藏面板（A-035） ── */
 .cm-fav-overlay {

@@ -590,8 +590,14 @@ def test_appearance_defaults_presets_and_corrupt_storage(client, local_data):
     defaults = client.get(APPEARANCE).json()["appearance"]
     assert defaults == appearance_api.DEFAULT_APPEARANCE
     assert defaults["theme_mode"] == "light" and defaults["color_style"] == "monochrome"
+    assert defaults["button_style"] == "soft_tactile"
     assert defaults["custom_colors"]["bg"] == "#ffffff"
     assert not path.exists()
+    legacy = {"theme_mode": "dark", "color_style": "editorial_paper"}
+    local_data.mkdir()
+    path.write_text(json.dumps(legacy))
+    assert client.get(APPEARANCE).json()["appearance"] == {**defaults, **legacy}
+    assert json.loads(path.read_text()) == legacy
     for style in ("editorial_paper", "custom"):
         response = client.put(APPEARANCE, json={
             "theme_mode": "dark", "color_style": style, "custom_colors": {"accent": "#Aabc09"},
@@ -600,6 +606,7 @@ def test_appearance_defaults_presets_and_corrupt_storage(client, local_data):
         saved = response.json()["appearance"]
         assert saved == client.get(APPEARANCE).json()["appearance"] == json.loads(path.read_text())
         assert saved["theme_mode"] == "dark" and saved["color_style"] == style
+        assert saved["button_style"] == "soft_tactile"
         assert saved["custom_colors"] == {**defaults["custom_colors"], "accent": "#Aabc09"}
     for corrupt in ("{invalid", "[" * 2000 + "0" + "]" * 2000):
         path.write_text(corrupt)
@@ -623,9 +630,22 @@ def test_appearance_persists_software_presets(client, local_data, style):
             assert response.json() == {"status": "ok", "appearance": saved}
 
 
+@pytest.mark.parametrize("style", ["soft_tactile", "airy_tint", "outline_clean", "solid_bold"])
+def test_appearance_persists_button_styles(client, local_data, style):
+    payload = {"theme_mode": "dark", "color_style": "slate_indigo", "button_style": style}
+    saved = {**appearance_api.DEFAULT_APPEARANCE, **payload}
+    response = client.put(APPEARANCE, json=payload)
+    assert response.status_code == 200
+    assert response.json()["appearance"] == saved
+    assert json.loads((local_data / "ui_appearance.json").read_text()) == saved
+    with _client() as reopened:
+        assert reopened.get(APPEARANCE).json()["appearance"] == saved
+
+
 @pytest.mark.parametrize("body", [
     {"theme_mode": "sepia"},
     {"color_style": "unknown"},
+    {"button_style": "unknown"},
     {"custom_colors": {"accent": "red; background:url(x)"}},
     {"custom_colors": {"text": "#ffffff\n"}},
     {"custom_colors": {"border": "#123456"}},

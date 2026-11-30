@@ -9,9 +9,10 @@ const source = read('js/appearance.js');
 const KEY = 'ra_appearance_v1';
 const PENDING_KEY = 'ra_appearance_v1_pending';
 const API = '/api/ui/appearance';
-const DEFAULT_PRESET = { theme_mode: 'light', color_style: 'monochrome' };
+const DEFAULT_BUTTON_STYLE = 'soft_tactile';
+const DEFAULT_PRESET = { theme_mode: 'light', color_style: 'monochrome', button_style: DEFAULT_BUTTON_STYLE };
 const REMOTE_CUSTOM = {
-  theme_mode: 'light', color_style: 'custom',
+  ...DEFAULT_PRESET, color_style: 'custom',
   custom_colors: { accent: '#abcdef', bg: '#101010', surface: '#161616', text: '#f4f4f4' },
 };
 const CLASSIC_PRESETS = {
@@ -22,6 +23,9 @@ const SOFTWARE_PRESETS = {
   claude_default: 'Claude 默认', cursor_default: 'Cursor 默认', chatgpt_default: 'ChatGPT 默认',
   vscode_default: 'VS Code 默认', notion_default: 'Notion 默认', linear_default: 'Linear 默认',
 };
+const BUTTON_STYLES = {
+  soft_tactile: '柔和微立体', airy_tint: '浅底轻盈', outline_clean: '极简线框', solid_bold: '经典实色',
+};
 const respond = appearance => ({ ok: true, json: async () => ({ status: 'ok', appearance }) });
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
@@ -30,12 +34,53 @@ function contrastRatio(relativeLuminance, left, right) {
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 }
 
+function declarations(block) {
+  return Object.fromEntries(
+    [...block.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map(([, token, value]) => [token, value.trim()]),
+  );
+}
+
+function resolveColor(value, tokens, mode) {
+  const variable = /^var\((--[\w-]+)\)$/.exec(value);
+  if (variable) return resolveColor(tokens[variable[1]], tokens, mode);
+  if (/^#[0-9a-f]{6}$/.test(value)) return value;
+  if (/^#[0-9a-f]{3}$/.test(value)) return '#' + [...value.slice(1)].map(digit => digit.repeat(2)).join('');
+  const call = /^(light-dark|color-mix)\(([\s\S]+)\)$/.exec(value);
+  assert.ok(call, `不支持的颜色值 ${value}`);
+  // 只在最外层逗号拆分，保留 light-dark 内部的 color-mix。
+  const args = [];
+  let depth = 0;
+  let start = 0;
+  for (const [i, char] of [...call[2]].entries()) {
+    if (char === '(') depth++;
+    if (char === ')') depth--;
+    if (char === ',' && depth === 0) {
+      args.push(call[2].slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  args.push(call[2].slice(start).trim());
+  if (call[1] === 'light-dark') return resolveColor(args[mode === 'light' ? 0 : 1], tokens, mode);
+  const [space, weighted, end] = args;
+  assert.equal(space, 'in srgb');
+  const [, first, weight] = /^(.+) ([\d.]+)%$/.exec(weighted);
+  const channels = color => resolveColor(color, tokens, mode).slice(1).match(/../g).map(hex => parseInt(hex, 16));
+  const toward = channels(end);
+  return '#' + channels(first).map((channel, i) =>
+    Math.round(channel * weight / 100 + toward[i] * (1 - weight / 100)).toString(16).padStart(2, '0'),
+  ).join('');
+}
+
 function harness({ storage = new Map(), request = async () => ({ ok: false }), systemDark = false } = {}) {
   const calls = [];
   const timers = new Map();
   const tokens = new Map();
   const root = {
     dataset: {},
+    setAttribute(name, value) {
+      assert.equal(name, 'data-button-style');
+      this.dataset.buttonStyle = value;
+    },
     removeAttribute() {},
     style: { setProperty: tokens.set.bind(tokens), removeProperty: tokens.delete.bind(tokens) },
   };
@@ -85,7 +130,9 @@ test('默认白天黑白，经典与软件配色均提供白天和黑夜预览',
   const { appearance, root, calls } = harness();
   assert.equal(appearance.getState().theme_mode, 'light');
   assert.equal(appearance.getState().color_style, 'monochrome');
-  assert.deepEqual(root.dataset, { theme: 'light', colorStyle: 'monochrome' });
+  assert.equal(appearance.getState().button_style, DEFAULT_BUTTON_STYLE);
+  assert.deepEqual({ ...appearance.BUTTON_STYLES }, BUTTON_STYLES);
+  assert.deepEqual(root.dataset, { theme: 'light', colorStyle: 'monochrome', buttonStyle: DEFAULT_BUTTON_STYLE });
   assert.deepEqual(Object.keys(appearance.PRESETS), Object.keys({ ...CLASSIC_PRESETS, ...SOFTWARE_PRESETS }));
   for (const [group, labels] of [['classic', CLASSIC_PRESETS], ['software', SOFTWARE_PRESETS]]) {
     for (const [id, label] of Object.entries(labels)) {
@@ -150,7 +197,7 @@ test('外观面板按组显示软件配色，点击后即时应用并保存，�
     await custom.emit('click');
     assert.equal(h.tokens.get('--accent'), REMOTE_CUSTOM.custom_colors.accent);
     await button.emit('click');
-    assert.deepEqual(h.root.dataset, { theme: 'light', colorStyle: id });
+    assert.deepEqual(h.root.dataset, { theme: 'light', colorStyle: id, buttonStyle: DEFAULT_BUTTON_STYLE });
     assert.equal(h.tokens.size, 0);
     assert.equal(panel.querySelector('.appearance-colors').hidden, true);
     assert.deepEqual(panel.querySelectorAll('[data-preset]').filter(preset => preset['aria-pressed'] === 'true'), [button]);
@@ -161,7 +208,7 @@ test('外观面板按组显示软件配色，点击后即时应用并保存，�
     async function checkMode(mode) {
       const theme = mode.dataset.mode;
       assert.equal(mode['aria-pressed'], 'true');
-      assert.deepEqual(h.root.dataset, { theme, colorStyle: id });
+      assert.deepEqual(h.root.dataset, { theme, colorStyle: id, buttonStyle: DEFAULT_BUTTON_STYLE });
       assertSwatches(theme);
       const saved = JSON.parse(h.storage.get(KEY));
       assert.deepEqual(saved, { ...REMOTE_CUSTOM, theme_mode: theme, color_style: id });
@@ -174,7 +221,7 @@ test('外观面板按组显示软件配色，点击后即时应用并保存，�
     await day.emit('click');
     await checkMode(day);
     await system.emit('click');
-    assert.deepEqual(h.root.dataset, { theme: 'system', colorStyle: id });
+    assert.deepEqual(h.root.dataset, { theme: 'system', colorStyle: id, buttonStyle: DEFAULT_BUTTON_STYLE });
     assertSwatches('light');
     h.media.matches = true;
     h.media.change();
@@ -182,6 +229,30 @@ test('外观面板按组显示软件配色，点击后即时应用并保存，�
     h.media.matches = false;
     await day.emit('click');
   }
+  const styleSection = panel.querySelector('.appearance-button-styles');
+  assert.equal(styleSection.querySelector('h3').textContent, '按钮风格');
+  assert.equal(panel.children.indexOf(styleSection), panel.children.indexOf(classic) - 1);
+  assert.equal(panel.children.indexOf(styleSection), panel.children.indexOf(panel.querySelector('.appearance-modes')) + 1);
+  const styleButtons = styleSection.querySelectorAll('[data-button-style]');
+  assert.deepEqual(styleButtons.map(button => [button.dataset.buttonStyle, button.textContent]), Object.entries(BUTTON_STYLES));
+  for (const button of styleButtons) {
+    await button.emit('click');
+    const id = button.dataset.buttonStyle;
+    assert.equal(h.root.dataset.buttonStyle, id);
+    assert.deepEqual(styleButtons.filter(option => option['aria-pressed'] === 'true'), [button]);
+    const saved = JSON.parse(h.storage.get(KEY));
+    assert.equal(saved.button_style, id);
+    await h.flush();
+    assert.deepEqual(h.calls.at(-1), { url: API, method: 'PUT', body: saved });
+  }
+  await night.emit('click');
+  assert.equal(h.root.dataset.buttonStyle, 'solid_bold');
+  await panel.querySelector('[data-reset]').emit('click');
+  await settle();
+  assert.deepEqual(h.root.dataset, { theme: 'light', colorStyle: 'monochrome', buttonStyle: DEFAULT_BUTTON_STYLE });
+  assert.deepEqual(styleButtons.filter(option => option['aria-pressed'] === 'true'), [styleButtons[0]]);
+  assert.equal(JSON.parse(h.storage.get(KEY)).button_style, DEFAULT_BUTTON_STYLE);
+  assert.equal(h.calls.at(-1).body.button_style, DEFAULT_BUTTON_STYLE);
 });
 
 test('侧栏与快捷键都在白天和黑夜之间切换，系统选项保留', () => {
@@ -268,7 +339,7 @@ test('应用并恢复自定义变量，合并连续编辑并通过 PUT 持久化
     theme_mode: 'dark', color_style: 'custom',
     custom_colors: { accent: '#FDE047', bg: '#050505', surface: '#121212', text: '#f5f5f5' },
   });
-  assert.deepEqual(root.dataset, { theme: 'dark', colorStyle: 'custom' });
+  assert.deepEqual(root.dataset, { theme: 'dark', colorStyle: 'custom', buttonStyle: DEFAULT_BUTTON_STYLE });
   assert.equal(tokens.get('--accent'), '#fde047');
   assert.equal(tokens.get('--on-accent'), '#111111');
   assert.equal(tokens.get('--bg-elevated'), '#121212');
@@ -285,7 +356,7 @@ test('应用并恢复自定义变量，合并连续编辑并通过 PUT 持久化
   await flush();
   assert.equal(calls.at(-1).body.color_style, 'monochrome');
   await appearance.reset();
-  assert.deepEqual(root.dataset, { theme: 'light', colorStyle: 'monochrome' });
+  assert.deepEqual(root.dataset, { theme: 'light', colorStyle: 'monochrome', buttonStyle: DEFAULT_BUTTON_STYLE });
   assert.equal(calls.at(-1).body.custom_colors.accent, '#111111');
 });
 
@@ -297,15 +368,15 @@ test('启动时先渲染缓存，切换主题后等待 GET 合并远端自定义
     storage: new Map([[KEY, JSON.stringify(stored)]]),
     request: ({ method }) => method === 'GET' ? startup : { ok: true },
   });
-  assert.deepEqual(root.dataset, { theme: 'dark', colorStyle: 'slate_indigo' });
+  assert.deepEqual(root.dataset, { theme: 'dark', colorStyle: 'slate_indigo', buttonStyle: DEFAULT_BUTTON_STYLE });
   appearance.toggleDayNight();
-  assert.deepEqual(root.dataset, { theme: 'light', colorStyle: 'slate_indigo' });
+  assert.deepEqual(root.dataset, { theme: 'light', colorStyle: 'slate_indigo', buttonStyle: DEFAULT_BUTTON_STYLE });
   await flush();
   assert.deepEqual(calls.map(call => call.method), ['GET']);
 
   finishGet(respond({ ...REMOTE_CUSTOM, theme_mode: 'dark' }));
   await settle();
-  assert.deepEqual(root.dataset, { theme: 'light', colorStyle: 'custom' });
+  assert.deepEqual(root.dataset, { theme: 'light', colorStyle: 'custom', buttonStyle: DEFAULT_BUTTON_STYLE });
   assert.equal(tokens.get('--accent'), REMOTE_CUSTOM.custom_colors.accent);
   assert.deepEqual(JSON.parse(storage.get(KEY)), REMOTE_CUSTOM);
   await flush();
@@ -333,22 +404,25 @@ test('启动读取失败后保留局部编辑，下次读取成功再和远端�
 });
 
 test('GET 加载远端状态，离线编辑保留在本机并于下次启动同步', async () => {
-  const remote = { theme_mode: 'dark', color_style: 'rose_crimson' };
+  const remote = { theme_mode: 'dark', color_style: 'rose_crimson', button_style: 'outline_clean' };
   const { appearance, root, storage, flush } = harness({
     request: async ({ method }) => method === 'GET' ? respond(remote) : { ok: false },
   });
   await settle();
-  assert.deepEqual(root.dataset, { theme: 'dark', colorStyle: 'rose_crimson' });
-  appearance.applyAppearance({ theme_mode: 'light', color_style: 'editorial_paper' });
+  assert.deepEqual(root.dataset, { theme: 'dark', colorStyle: 'rose_crimson', buttonStyle: 'outline_clean' });
+  appearance.applyAppearance({ theme_mode: 'light', color_style: 'editorial_paper', button_style: 'airy_tint' });
+  appearance.applyAppearance({ button_style: 'unknown' });
   await flush();
   const restarted = harness({
     storage,
     request: async ({ method }) => method === 'GET' ? respond(remote) : { ok: true },
   });
+  assert.equal(restarted.root.dataset.buttonStyle, 'airy_tint');
   await settle();
-  assert.deepEqual(restarted.root.dataset, { theme: 'light', colorStyle: 'editorial_paper' });
+  assert.deepEqual(restarted.root.dataset, { theme: 'light', colorStyle: 'editorial_paper', buttonStyle: 'airy_tint' });
   await restarted.flush();
   assert.equal(restarted.calls.at(-1).body.color_style, 'editorial_paper');
+  assert.equal(restarted.calls.at(-1).body.button_style, 'airy_tint');
 });
 
 test('新写入等待前一条请求完成，后端最终收到最新配色', async () => {
@@ -438,9 +512,6 @@ test('白天和黑夜的次要文字在画布及工作台表面均达到 4.5:1',
 test('每套软件配色的昼夜令牌均完整，文字、链接、焦点环和填色按钮达到 4.5:1', () => {
   const { PRESETS, relativeLuminance } = harness().appearance;
   const css = read('theme.css');
-  const declarations = block => Object.fromEntries(
-    [...block.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map(([, token, value]) => [token, value.trim()]),
-  );
   const [, sharedSelectors, sharedBlock] = css.match(/:root:is\(([^)]+)\)\s*\{([^}]+)\}/);
   const backgrounds = [
     '--bg', '--bg-sidebar', '--bg-elevated', '--bg-input', '--bg-hover', '--bg-active',
@@ -452,15 +523,8 @@ test('每套软件配色的昼夜令牌均完整，文字、链接、焦点环�
     const block = css.match(new RegExp(`:root\\[data-color-style="${id}"\\]\\s*\\{([^}]+)\\}`))?.[1];
     assert.ok(block, id);
     const tokens = { ...declarations(sharedBlock), ...declarations(block) };
-    for (const [index, mode] of ['light', 'dark'].entries()) {
-      function color(token) {
-        const value = tokens[token];
-        const alias = /^var\((--[\w-]+)\)$/.exec(value);
-        if (alias) return color(alias[1]);
-        const palette = /^light-dark\((#[0-9a-f]{6}),\s*(#[0-9a-f]{6})\)$/.exec(value);
-        assert.ok(palette, `${id} ${mode} ${token}: ${value}`);
-        return palette[index + 1];
-      }
+    for (const mode of ['light', 'dark']) {
+      const color = token => resolveColor(tokens[token], tokens, mode);
       function check(ink, surface) {
         const ratio = contrastRatio(relativeLuminance, color(ink), color(surface));
         assert.ok(ratio >= 4.5, `${id} ${mode} ${ink} / ${surface}: ${ratio.toFixed(3)}:1`);
@@ -475,12 +539,51 @@ test('每套软件配色的昼夜令牌均完整，文字、链接、焦点环�
   }
 });
 
-test('消息编辑保存按钮常态和悬停配对填色及文字色，核查和搜索共用可读令牌', () => {
+test('四种按钮风格在每套昼夜配色下的常态与悬停文字均达到 4.5:1', () => {
+  const { PRESETS, relativeLuminance, deriveCustomTokens } = harness().appearance;
+  const css = read('theme.css');
+  const block = selector => declarations(css.split(`${selector} {`)[1].split('}')[0]);
+  const roots = Object.assign({}, ...[...css.matchAll(/^:root \{([^}]+)\}/gm)].map(([, body]) => declarations(body)));
+  const [, , presetDefaults] = css.match(/:root:is\(([^)]+)\)\s*\{([^}]+)\}/);
+  const softMonochrome = declarations(css.match(/^:root:where\(\[data-color-style="monochrome"\].*\{([^}]+)\}/m)[1]);
+  for (const mode of ['light', 'dark']) {
+    const theme = block(`[data-theme="${mode}"]`);
+    for (const preset of Object.keys(PRESETS)) {
+      const palette = preset === 'monochrome' ? softMonochrome : preset === 'custom'
+        ? deriveCustomTokens({ accent: '#757575', bg: '#777777', surface: '#777777', text: '#777777' }, mode)
+        : { ...declarations(presetDefaults), ...block(`:root[data-color-style="${preset}"]`) };
+      for (const style of Object.keys(BUTTON_STYLES)) {
+        const styleTokens = style === DEFAULT_BUTTON_STYLE ? {} : block(`:root[data-button-style="${style}"]`);
+        const tokens = { ...theme, ...roots, ...palette, ...styleTokens };
+        const color = token => resolveColor(tokens[token], tokens, mode);
+        for (const [ink, surface] of [
+          ['--btn-fg', '--btn-bg'], ['--btn-fg', '--btn-hover-bg'],
+          ['--btn-primary-fg', '--btn-primary-bg'], ['--btn-primary-fg', '--btn-primary-hover-bg'],
+        ]) {
+          const ratio = contrastRatio(relativeLuminance, color(ink), color(surface));
+          assert.ok(ratio >= 4.5, `${mode} / ${preset} / ${style} / ${ink} / ${surface}: ${ratio.toFixed(3)}:1`);
+        }
+        if (preset === 'monochrome' && style === DEFAULT_BUTTON_STYLE) {
+          assert.equal(color('--btn-bg'), mode === 'light' ? '#ffffff' : '#1e2025');
+          assert.equal(color('--btn-primary-bg'), mode === 'light' ? '#383c45' : '#e6e8ed');
+          assert.ok(contrastRatio(relativeLuminance, color('--btn-primary-fg'), color('--btn-primary-bg')) >= 10);
+        }
+      }
+    }
+  }
+});
+
+test('新对话、发送、论文库及消息编辑保存共用主按钮令牌，核查和搜索共用可读令牌', () => {
   const theme = read('theme.css');
   const shell = read('css/research-shell.css');
   const cursor = read('css/cursor.css');
-  assert.match(theme, /\.cm-edit-save\s*\{[^}]*background:\s*var\(--accent\);[^}]*color:\s*var\(--on-accent\);[^}]*border-color:\s*var\(--accent\);/);
-  assert.match(theme, /\.cm-edit-save:hover\s*\{[^}]*background:\s*var\(--accent-hover\);[^}]*color:\s*var\(--on-accent\);/);
+  const [, primary] = theme.match(/^:root :where\(([^{}]+)\) \{\s*--button-bg: var\(--btn-primary-bg\);/m);
+  for (const selector of ['#btn-new', '.send-btn', '.papers-btn-primary', '.cm-edit-save']) {
+    assert.ok(primary.includes(selector), selector);
+  }
+  assert.match(theme, /--button-fg: var\(--btn-primary-fg\);/);
+  assert.match(theme, /--button-hover-bg: var\(--btn-primary-hover-bg\);/);
+  assert.match(theme, /&:disabled\s*\{[^}]*background: var\(--btn-disabled-bg\);[^}]*color: var\(--btn-disabled-fg\);/);
   assert.doesNotMatch(shell, /\.cm-edit-actions button(?::hover)?\s*\{[^}]*background:/);
   assert.match(cursor, /\.message-content a\.md-link\s*\{[^}]*color:\s*var\(--accent-ink\);/);
   assert.match(cursor, /\.message-content a\.md-link:hover\s*\{[^}]*color:\s*var\(--accent-ink\);/);
