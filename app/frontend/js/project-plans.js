@@ -56,9 +56,17 @@
       <div class="pro-actions">${item.state==='available'?`<button type="button" data-plan-action="prepare" data-tid="${esc(item.task_id)}">核对材料并配置工作流</button><button type="button" data-task-review="${esc(item.task_id)}">验收科研证据</button>`:''}
       ${good?`<button type="button" data-plan-action="run" data-run="${esc(run.run_id)}">打开实际运行与产物</button>`:''}</div></article>`;
   }
+  function intelligenceBadges(origin){
+    const sources=origin?.intelligence_sources;
+    if(!Array.isArray(sources))return '';
+    return sources.map(source=>{
+      const label=source?.kind==='compare_matrix'?'对比矩阵':source?.kind==='idea_validation'?'红队验证':'';
+      return label?` <small class="pro-desc" title="${esc(source.id)}">已参考：${label}${source.title?`「${esc(source.title)}」`:''}</small>`:'';
+    }).join('');
+  }
   function paint(){
     if(!live())return;const s=state(),archived=project.status==='archived',disabled=archived||s.busy;
-    host.innerHTML=`<h3>课题行动计划</h3><p class="pro-desc">模型可起草，你也可离线手工编写。核对每步产物与验收要求后确认创建任务；计划不会自动执行或声明科研完成。目标会发给当前模型，云端模型也会收到。</p>
+    host.innerHTML=`<h3>课题行动计划</h3><p class="pro-desc">模型可起草，你也可离线手工编写。核对每步产物与验收要求后确认创建任务；计划不会自动执行或声明科研完成。目标及课题已有的对比矩阵和红队验证摘要会发给当前模型，云端模型也会收到。</p>
       <p>当前已保存目标 · 版本 ${project.revision}：${esc(project.objective)}</p>
       ${s.nextMaterial?`${window.ProjectPapers.materialHTML(s.nextMaterial,project.id,'下一份计划所选材料')}<p>下一份计划使用上述固定摘要/备注/所选原文快照；模型起草会发送给当前模型，云端模型也会收到。</p><button type="button" data-plan-action="clear-material"${disabled||s.create?' disabled':''}>下一份计划不带文献材料</button>`:''}
       <div class="pro-actions"><button type="button" data-plan-action="model"${disabled||s.create?' disabled':''}>模型起草计划</button><button type="button" data-plan-action="manual"${disabled||s.create?' disabled':''}>手工编写计划</button><button type="button" data-plan-action="refresh"${s.busy?' disabled':''}>重新读取计划</button></div>
@@ -73,7 +81,7 @@
         return `<article class="pro-item"><h4>${STATES[p.state]} · 计划版本 ${p.revision}</h4>
           <p>课题目标版本 ${p.project.revision}：${esc(p.project.objective)}</p>
           ${p.project.literature?window.ProjectPapers.materialHTML(p.project.literature,project.id):''}
-          ${p.origin?.mode==='model'?`<p>起草模型：${esc(p.origin.provider)} / ${esc(p.origin.model)}${p.origin.edited?' · 经用户编辑':''}</p>`:'<p>手工编写</p>'}
+          ${p.origin?.mode==='model'?`<p>起草模型：${esc(p.origin.provider)} / ${esc(p.origin.model)}${p.origin.edited?' · 经用户编辑':''}${intelligenceBadges(p.origin)}</p>`:'<p>手工编写</p>'}
           ${p.reason?`<p>${esc(p.reason)}</p>`:''}${p.stale&&p.state!=='approved'?'<p>课题已变化。请核对最新目标，重新保存这份计划后再确认建项。</p>':''}
           ${p.state==='generating'?`<button type="button" data-plan-action="stop" data-plan="${p.id}"${s.busy?' disabled':''}>停止接收模型计划</button><p>已发出的模型请求可能仍在收尾。</p>`:''}
           ${editable?`${editor(p.id,d,!!disabled||!!approval)}<div class="pro-actions"><button type="button" data-plan-action="save" data-plan="${p.id}"${disabled||approval?' disabled':''}>核对当前目标并保存计划</button><button type="button" data-plan-action="reload-draft" data-plan="${p.id}"${s.busy||approval?' disabled':''}>放弃本地修改，载入已保存计划</button></div>

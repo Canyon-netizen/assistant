@@ -4,7 +4,9 @@ import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,6 +18,7 @@ from app.backend import research_plans as plans, research_projects as projects, 
 from app.backend.tasks import TaskStore
 from app.backend.llm_runtime import LLMTarget
 from app.backend.paper_tasks import TaskSourceError
+from reading.idea_validator import HISTORY
 from workflows.history import RunHistory
 from workflows import run_workflow
 from skills.registry import SkillRegistry
@@ -216,26 +219,51 @@ def test_restart_dead_thread_recovery_does_not_claim_generated(setup):
 
 
 def test_actual_openai_protocol_only_one_target_snapshot_and_fixed_retry(setup,monkeypatch):
-    _,root=setup;requests=[]
+    _, root = setup
+    requests=[]
+    raw=json.dumps({'choices':[{'message':{'content':json.dumps(draft())},'finish_reason':'stop'}]}).encode()
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*a):pass
         def do_POST(self):
+            assert self.path == '/v1/chat/completions'
             requests.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
-            raw=json.dumps({'choices':[{'message':{'content':json.dumps(draft())},'finish_reason':'stop'}]}).encode()
             self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
-    service=ThreadingHTTPServer(('127.0.0.1',0),Handler);server_thread=threading.Thread(target=service.serve_forever,daemon=True);server_thread.start()
     from app.backend.config import config
-    monkeypatch.setattr(config,'llm',SimpleNamespace(provider='openai',llm_model='local-plan-probe',llm_base_url=f'http://127.0.0.1:{service.server_port}/v1',llm_api_key='local-test-secret'))
-    try:
-        projects.ProjectStore().create(dict(request_id=OTHER,title='绝不混入',objective='另一课题秘密'))
+    with ExitStack() as cleanup:
+        try:
+            service=cleanup.enter_context(ThreadingHTTPServer(('127.0.0.1',0),Handler))
+        except PermissionError:
+            # 受限环境仍经过真实客户端的 HTTP 请求构造和响应解码。
+            port=8080
+            def exchange(request, *, timeout):
+                assert request.get_method() == 'POST' and request.selector == '/v1/chat/completions'
+                assert request.get_header('Authorization') == 'Bearer local-test-secret'
+                requests.append(json.loads(request.data))
+                return BytesIO(raw)
+            monkeypatch.setattr('urllib.request.urlopen',exchange)
+        else:
+            port=service.server_port
+            server_thread=threading.Thread(target=service.serve_forever,daemon=True)
+            server_thread.start()
+            cleanup.callback(server_thread.join,2)
+            cleanup.callback(service.shutdown)
+        monkeypatch.setattr(config,'llm',SimpleNamespace(provider='openai',llm_model='local-plan-probe',llm_base_url=f'http://127.0.0.1:{port}/v1',llm_api_key='local-test-secret'))
+        title = projects.ProjectStore().get(PID)['title']
+        projects.ProjectStore().create(dict(request_id=OTHER, title=title, objective='另一课题秘密'))
+        with closing(sqlite3.connect(root / 'assistant_state.db')) as conn:
+            report = dict(title=title, verdict='pivot', mode='llm', prior_art_count=0,
+                          kill_test=dict(goal='不能进入提示词的验证目标'))
+            HISTORY.save(conn, dict(report, validation_id='d' * 32))
+            HISTORY.save(conn, dict(report, validation_id='e' * 32, project_id=OTHER))
         store=plans.PlanStore();body=dict(request_id=RID,project_revision=1,mode='model')
         store.create(PID,body);p=wait_plan(store);plans._workers[store._key(PID)][1].join(2)
         assert p['state']=='draft' and p['body']==draft() and p['origin']['model']=='local-plan-probe'
         assert store.create(PID,body)['id']==RID and len(requests)==1
         sent=requests[0];assert sent['model']=='local-plan-probe' and sent['max_tokens']==4096 and sent['thinking']['type']=='disabled'
         text=json.dumps(sent,ensure_ascii=False);assert '固定预算比较准确率' in text and '另一课题秘密' not in text
+        assert 'workspace_evidence' not in text and 'intelligence_sources' not in p['origin']
+        assert '不能进入提示词的验证目标' not in text
         assert 'local-test-secret' not in json.dumps(p) and not TaskStore().list()
-    finally:service.shutdown();service.server_close();server_thread.join(2)
 
 
 def test_actual_skill_artifact_history_preserves_plan_acceptance_and_failure(setup):
@@ -260,5 +288,5 @@ def test_actual_skill_artifact_history_preserves_plan_acceptance_and_failure(set
 
 def test_create_app_registers_real_plan_routes(setup):
     from app.backend.server import create_app
-    paths={r.path for r in create_app().routes}
+    paths={getattr(r,'path',None) for r in create_app().routes}
     assert '/api/research-projects/{project_id}/plans/{plan_id}/approve' in paths

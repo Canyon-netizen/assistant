@@ -135,6 +135,25 @@ def test_input_rejection_cannot_create_records(setup,bad):
     assert client.post(API,json=body).status_code==422 and client.get(API).json()['projects']==[]
 
 
+@pytest.mark.parametrize('bad', [1, 'true', None])
+def test_fork_rejects_non_boolean_copy_active_directions(setup, bad):
+    client, _ = setup
+    assert create(client).status_code == 201
+    response = client.post(API+'/'+PID+'/fork', json=dict(
+        request_id='b'*32, title='分拆课题', objective='核对方向', copy_active_directions=bad))
+    assert response.status_code == 422 and 'copy_active_directions' in response.json()['detail']
+    assert [project['id'] for project in client.get(API).json()['projects']] == [PID]
+
+
+def test_fork_can_request_active_directions_when_source_has_none(setup):
+    client, _ = setup
+    assert create(client).status_code == 201
+    response = client.post(API+'/'+PID+'/fork', json=dict(
+        request_id='b'*32, title='分拆课题', objective='核对方向', copy_active_directions=True))
+    assert response.status_code == 201, response.text
+    assert response.json()['copied_directions'] == 0
+
+
 @pytest.mark.parametrize('bad',[True,0,1.5,'1',None])
 def test_strict_revision_rejects_wrong_types_without_change(setup,bad):
     client,_=setup;create(client)

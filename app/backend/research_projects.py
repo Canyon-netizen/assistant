@@ -78,6 +78,39 @@ def _project(row):
     return data
 
 
+def _request_digest(values):
+    return hashlib.sha256(json.dumps(values, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def _fork_fields(body, paper_id, max_papers):
+    if not isinstance(body, dict):
+        raise ValueError('分拆请求须为对象')
+    extra = {'paper_ids', 'copy_all_papers', 'direction_tags', 'copy_active_directions'}
+    values = fields({k: v for k, v in body.items() if k not in extra}, creating=True)
+    if 'stage' not in body:
+        values.pop('stage')
+    if 'paper_ids' in body:
+        papers = body['paper_ids']
+        if not isinstance(papers, list) or len(papers) > max_papers:
+            raise ValueError(f'paper_ids 须为至多 {max_papers} 项的列表')
+        values['paper_ids'] = list(dict.fromkeys(paper_id(key) for key in papers))
+    copy_all = body.get('copy_all_papers', False)
+    if type(copy_all) is not bool:
+        raise ValueError('copy_all_papers 须为布尔值')
+    values['copy_all_papers'] = copy_all
+    copy_active = body.get('copy_active_directions', False)
+    if type(copy_active) is not bool:
+        raise ValueError('copy_active_directions 须为布尔值')
+    tags = body.get('direction_tags', [])
+    if (not isinstance(tags, list) or len(tags) > 8
+            or any(not isinstance(tag, str) or not 1 <= len(tag.strip()) <= 40 or '/' in tag for tag in tags)):
+        raise ValueError('direction_tags 须为至多 8 个合法方向标签')
+    # None 表示复制全部生效方向，空列表表示不复制（沿用已有回执摘要）。
+    values['direction_tags'] = None if copy_active and 'direction_tags' not in body else list(
+        dict.fromkeys(tag.strip() for tag in tags))
+    return values
+
+
 class ProjectStore:
     def __init__(self, path=None):
         self.path = Path(path) if path is not None else data_path('research_projects.db')
@@ -140,7 +173,7 @@ class ProjectStore:
     def create(self, body, *, connection=None):
         values = fields(body, creating=True)
         pid = values.pop('request_id')
-        digest = hashlib.sha256(json.dumps(values, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        digest = _request_digest(values)
         with self.connection() if connection is None else nullcontext(connection) as conn:
             if connection is None:
                 conn.execute('BEGIN IMMEDIATE')
@@ -150,12 +183,80 @@ class ProjectStore:
                 if previous['request_hash'] != digest:
                     raise ProjectConflict('创建请求号已绑定另一份内容；本次未另建项目')
                 return dict(result, replayed=True)
-            if conn.execute('SELECT count(*) FROM research_projects').fetchone()[0] >= MAX_PROJECTS:
-                raise ValueError(f'最多保存 {MAX_PROJECTS} 个项目（含归档）')
-            now = time.time()
-            conn.execute('INSERT INTO research_projects VALUES (?,?,?,?,?,?,?,?,?)',
-                         (pid, values['title'], values['objective'], values['stage'], 'active', 1, now, now, digest))
-            return dict(self.read(conn, pid), replayed=False)
+            return dict(self._insert(conn, pid, values, digest), replayed=False)
+
+    def _insert(self, conn, pid, values, digest):
+        if conn.execute('SELECT count(*) FROM research_projects').fetchone()[0] >= MAX_PROJECTS:
+            raise ValueError(f'最多保存 {MAX_PROJECTS} 个项目（含归档）')
+        now = time.time()
+        conn.execute('INSERT INTO research_projects VALUES (?,?,?,?,?,?,?,?,?)',
+                     (pid, values['title'], values['objective'], values['stage'], 'active', 1, now, now, digest))
+        return self.read(conn, pid)
+
+    def fork_project(self, source_pid, body):
+        from app.backend.project_directions import DirectionStore
+        from app.backend.project_papers import MAX_PAPERS, PaperShelfStore, paper_id
+
+        identifier(source_pid)
+        values = _fork_fields(body, paper_id, MAX_PAPERS)
+        pid = values.pop('request_id')
+        digest = _request_digest({'source_project_id': source_pid, **values})
+        shelf = PaperShelfStore(self.path)
+        with shelf.connection() as conn:
+            DirectionStore._prepare(conn)
+            conn.execute('''CREATE TABLE IF NOT EXISTS project_fork_receipts (
+                project_id TEXT PRIMARY KEY, payload TEXT NOT NULL, payload_hash TEXT NOT NULL)''')
+            conn.execute('BEGIN IMMEDIATE')
+            previous = conn.execute('SELECT request_hash FROM research_projects WHERE id=?', (pid,)).fetchone()
+            if previous is not None:
+                if previous['request_hash'] != digest:
+                    raise ProjectConflict('请求号已绑定另一份课题请求；本次未另建项目')
+                receipt = conn.execute('SELECT payload,payload_hash FROM project_fork_receipts WHERE project_id=?',
+                                       (pid,)).fetchone()
+                try:
+                    result = json.loads(receipt['payload'])
+                    if _request_digest(result) != receipt['payload_hash']:
+                        raise ValueError('分拆回执摘要不符')
+                except (TypeError, ValueError) as exc:
+                    raise ProjectStorageError('课题分拆回执损坏') from exc
+                return dict(result, replayed=True)
+
+            source = self.read(conn, source_pid)
+            values.setdefault('stage', source['stage'])
+            project = self._insert(conn, pid, values, digest)
+            selected = set(values.get('paper_ids', []))
+            copy_all = values['copy_all_papers'] and 'paper_ids' not in values
+            papers = [row for row in shelf._rows(conn, source_pid)
+                      if row['state'] == 'active' and (copy_all or row['paper_id'] in selected)] if copy_all or selected else []
+            conn.executemany('INSERT INTO project_papers VALUES (?,?,?,?,?,?,?,?)',
+                             ((pid, row['paper_id'], row['title_at_add'], row['note'], row['reading_status'],
+                               'active', row['created_at'], project['created_at']) for row in papers))
+            copied_directions = self._fork_directions(conn, source_pid, project, values['direction_tags'])
+            result = dict(project=dict(project, tasks=[]), source_project_id=source_pid,
+                          copied_papers=len(papers), copied_directions=copied_directions)
+            conn.execute('INSERT INTO project_fork_receipts VALUES (?,?,?)',
+                         (pid, json.dumps(result, ensure_ascii=False), _request_digest(result)))
+            return dict(result, replayed=False)
+
+    @staticmethod
+    def _fork_directions(conn, source_pid, project, tags):
+        from app.backend.project_directions import _encode, _row
+
+        if tags == []:
+            return 0
+        row = conn.execute("SELECT * FROM project_directions WHERE project_id=? AND status='active'",
+                           (source_pid,)).fetchone()
+        if row is None:
+            return 0
+        active = _row(row)
+        selected = [item for item in active['body']['directions'] if tags is None or item['tag'] in tags]
+        if selected:
+            now = project['created_at']
+            origin = dict(source_project_id=source_pid, source_direction_version=active['version'])
+            conn.execute('INSERT INTO project_directions VALUES (?,?,?,?,?,?,?,?,?)',
+                         (project['id'], 1, 'active', _encode(dict(active['body'], directions=selected)),
+                          active['source'], _encode(origin), '', now, now))
+        return len(selected)
 
     def update(self, pid, body):
         identifier(pid); values = fields(body)
@@ -222,6 +323,7 @@ def project_detail(pid):
 
 def register_research_project_routes(app):
     from fastapi import HTTPException
+    from fastapi.responses import JSONResponse
     from app.backend.objective_drafting import draft_objective
     from app.backend.paper_tasks import TaskSourceError
 
@@ -248,6 +350,11 @@ def register_research_project_routes(app):
     @app.post('/api/research-projects/objective-draft')
     def generate_objective_draft(body: dict):
         return call(lambda: draft_objective(body))
+
+    @app.post('/api/research-projects/{project_id}/fork', status_code=201, responses={200: {'description': '已保存的分拆回执'}})
+    def fork_project(project_id: str, body: dict):
+        result = call(lambda: ProjectStore().fork_project(project_id, body))
+        return JSONResponse(result, status_code=200 if result['replayed'] else 201)
 
     @app.get('/api/research-projects/{project_id}')
     def read_project(project_id: str):

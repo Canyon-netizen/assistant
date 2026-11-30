@@ -12,6 +12,7 @@
   let creatingDirections='',submissionDirections='';
   let objectiveAiPending=false, objectiveSuggestion=null;
   const drafts=new Map();
+  const forkDrafts=new Map();
   const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const el=id=>document.getElementById('rp-'+id);
   const live=()=>host && document.getElementById('research-project-workbench')===host;
@@ -40,6 +41,59 @@
     const d=draft(); if (!d || !el('title')) return;
     Object.assign(d,{title:el('title').value,objective:el('objective').value,stage:el('stage').value});
     if(!selected&&el('directions-text'))creatingDirections=el('directions-text').value;
+    const fork=forkDrafts.get(selected);
+    if(fork?.open&&!fork.request&&el('fork-title')){
+      Object.assign(fork,{title:el('fork-title').value,objective:el('fork-objective').value,
+        copyPapers:el('fork-papers').checked,copyDirections:el('fork-directions').checked});
+    }
+  }
+  function forkPanel(fork) {
+    if(!fork?.open)return '';
+    const locked=pending||fork.request?' disabled':'';
+    return `<form id="rp-fork-form" class="pro-subscriptions" aria-label="分拆新课题">
+      <label for="rp-fork-title">新课题标题</label>
+      <input id="rp-fork-title" required maxlength="120" value="${esc(fork.title)}" style="width:100%"${locked}>
+      <label for="rp-fork-objective">新课题研究目标</label>
+      <textarea id="rp-fork-objective" required maxlength="3000" rows="3" style="width:100%"${locked}>${esc(fork.objective)}</textarea>
+      <label><input id="rp-fork-papers" type="checkbox"${fork.copyPapers?' checked':''}${locked}>复制当前课题在架文献及备注</label>
+      <label><input id="rp-fork-directions" type="checkbox"${fork.copyDirections?' checked':''}${locked}>复制当前生效关注方向</label>
+      <div class="pro-actions"><button id="rp-fork-submit" type="submit"${pending?' disabled':''}>${fork.request&&!pending?'重试同一分拆请求':'确认分拆'}</button>
+        <button id="rp-fork-cancel" type="button"${pending?' disabled':''}>取消</button></div>
+    </form>`;
+  }
+  async function submitFork() {
+    const source=selected,fork=forkDrafts.get(source);
+    if(pending||detail?.status!=='active'||!fork?.open)return;
+    remember();
+    if(!fork.title.trim()||!fork.objective.trim()){
+      objectiveMessage('请填写新课题标题和研究目标。');
+      return;
+    }
+    pending=true;message='正在分拆课题…';paint();
+    try {
+      if(!fork.request){
+        fork.request={request_id:crypto.randomUUID().replaceAll('-',''),title:fork.title.trim(),
+          objective:fork.objective.trim(),copy_all_papers:fork.copyPapers,copy_active_directions:fork.copyDirections};
+      }
+      const result=await request(API+'/'+source+'/fork','POST',fork.request);
+      const p=result.project;
+      if(!validProject(p)||p.id!==fork.request.request_id||result.source_project_id!==source
+        ||[result.copied_papers,result.copied_directions].some(n=>!Number.isSafeInteger(n)||n<0)){
+        throw new Error('服务没有确认这次分拆的课题及复制数量');
+      }
+      forkDrafts.delete(source);
+      selected=p.id;activeSection='overview';detail={...p,tasks:[]};
+      await read();
+      detail??={...p,tasks:[]};
+      if(!projects.some(item=>item.id===p.id))projects=[p,...projects];
+      const reloadError=message.includes('读取失败')?'。'+message:'';
+      message=`已分拆新课题，复制 ${result.copied_papers} 篇文献与 ${result.copied_directions} 条方向`+reloadError;
+    } catch(error) {
+      if([409,422].includes(error.status))fork.request=null;
+      message='本次分拆未确认：'+error.message;
+    } finally {
+      pending=false;paint();
+    }
   }
   const objectiveKey=()=>selected||'__new__';
   const objectiveLocked=()=>pending||detail?.status==='archived'||(!selected&&!!submission);
@@ -131,6 +185,7 @@
     window.ProjectPapers?.remember();
     window.ProjectDirections?.unmount();
     const d=draft(),disabled=pending||(!selected&&!!submission),archived=detail?.status==='archived';
+    const fork=forkDrafts.get(selected);
     host.innerHTML=`<div class="pro-desc">保存研究目标，安排计划，关联文献与任务。</div>
       <div class="pro-actions"><button type="button" id="rp-new"${pending?' disabled':''}>＋ 新建项目</button><button type="button" id="rp-refresh"${pending?' disabled':''}>重新读取</button></div>
       <div role="status" id="rp-message" class="pro-desc">${esc(message)}</div>
@@ -146,7 +201,9 @@
         <div class="pro-actions"><button type="submit" id="rp-save"${pending?' disabled':''}>${selected?'保存修改':submission?'重试同一创建请求':'创建项目'}</button>
         ${submission&&!selected?'<button type="button" id="rp-confirm">查询创建回执</button>':''}
         ${selected?`<button type="button" id="rp-cancel"${pending?' disabled':''}>取消修改</button><button type="button" id="rp-archive"${pending?' disabled':''}>${archived?'恢复项目':'归档项目'}</button>`:''}
+        ${detail?.status==='active'?`<button type="button" class="pro-ack-btn" id="rp-fork-btn" aria-controls="rp-fork-form" aria-expanded="${!!fork?.open}"${pending?' disabled':''}>分拆新课题</button>`:''}
         </div></form>`:selected?'<p>项目详情不可用，请重新读取；不会用空目标覆盖。</p>':''}
+      ${detail?.status==='active'?forkPanel(fork):''}
       ${detail?`<div class="pro-actions"><button type="button" id="rp-chat"${pending||archived?' disabled':''}>开始课题会话</button><button type="button" id="rp-design"${pending||archived?' disabled':''}>用课题背景生成方案</button></div>
         <p class="pro-desc">使用已保存的目标创建独立会话，每轮读取最新目标。目标会随请求发送给当前配置的模型；云端模型也会收到。任务仍需单独确认执行。</p>
 `:''}
@@ -233,6 +290,21 @@
     if(id==='rp-save')return;
     if(id==='rp-objective-ai')return generateObjective();
     if(id==='rp-objective-apply'||id==='rp-objective-discard')return resolveObjective(id==='rp-objective-apply');
+    if(id==='rp-fork-btn'&&detail?.status==='active'){
+      remember();
+      const suffix=' · 分拆课题';
+      const fork=forkDrafts.get(selected)||{title:Array.from(detail.title).slice(0,120-suffix.length).join('')+suffix,
+        objective:'',copyPapers:true,copyDirections:true};
+      fork.open=true;forkDrafts.set(selected,fork);
+      paint();el('fork-title')?.focus?.();return;
+    }
+    if(id==='rp-fork-cancel'){
+      remember();
+      const fork=forkDrafts.get(selected);
+      if(fork?.request)fork.open=false;
+      else forkDrafts.delete(selected);
+      paint();el('fork-btn')?.focus?.();return;
+    }
     if(id==='rp-refresh'){remember();return read();}
     if(id==='rp-new'){remember();activeSection='overview';selected='';detail=null;message='';return paint();}
     if(id==='rp-cancel'){drafts.delete(selected);message='已载入最近读取的项目内容。';return paint();}
@@ -285,7 +357,10 @@
       event.preventDefault();syncSections();
       Array.from(host.querySelectorAll('[data-rp-section-link]')).find(node=>node.dataset.rpSectionLink===activeSection)?.focus?.();
     });
-    host.addEventListener('submit',event=>{if(event.target.id==='rp-form'){event.preventDefault();return save();}});
+    host.addEventListener('submit',event=>{
+      if(event.target.id==='rp-form'){event.preventDefault();return save();}
+      if(event.target.id==='rp-fork-form'){event.preventDefault();return submitFork();}
+    });
     host.addEventListener('input',remember);host.addEventListener('change',remember);
     paint();return read();
   }
