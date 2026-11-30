@@ -4734,7 +4734,9 @@ const Chat = (() => {
     if(window.ProjectChat)window.ProjectChat.showScope(null,'loading');
     currentSessionId = id;
     _resetInputHistory(true);   // 换会话 → 输入历史跟着换（范围限定为本会话）
-    setActivity('chat'); // 切回聊天视图
+    // 新建会话可以保留停靠的工作区，历史入口仍切到聊天视图。
+    const keepWorkspace = arguments[1] === true;
+    if (!keepWorkspace) setActivity('chat');
     try {
       const resp = await fetch(`/api/chat/sessions/${id}`,{signal:controller.signal});
       const data = await resp.json();
@@ -4819,13 +4821,14 @@ const Chat = (() => {
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
       const sessionId = data.session?.id || data.id || null;
+      const keepWorkspace = !!globalThis.window?.CopilotDrawer?.isOpen?.();
       currentSessionId = sessionId;
       if (sessionId) {
-        if (!await loadSession(sessionId)) return;   // loadSession 里会清空输入历史
+        if (!await loadSession(sessionId, keepWorkspace)) return;   // loadSession 里会清空输入历史
       } else {
         // 后端没回 id 也要有可见效果:回到空态,而不是"点了像没点"
         _resetInputHistory(true);
-        setActivity('chat');
+        if (!keepWorkspace) setActivity('chat');
         renderMessages([]);
         // ⚠ 这一支**绕过了 loadSession**，所以作用域不会被
         //   `restoreScopeFromMessages` 清掉 —— 新会话里却还挂着
@@ -5046,8 +5049,7 @@ const Chat = (() => {
     const attachLine = retryRequest ? '' : attachmentContext();
     const text = attachLine ? `${attachLine}\n${raw}` : raw;
 
-    // 如果在非 chat 视图,先切回去
-    if (currentView !== 'chat') setActivity('chat');
+    if (currentView !== 'chat' && !globalThis.window?.CopilotDrawer?.isOpen?.()) setActivity('chat');
 
     if (!retryRequest) {
       appendMessage({ role: 'user', content: text, ts: new Date() });
