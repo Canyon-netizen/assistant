@@ -600,19 +600,21 @@
       <div class="setting-row" data-keywords="搜索源 provider 搜索引擎 searxng bing duckduckgo 博查 bocha arxiv 论文">
         <label>搜索源</label>
         <select id="settings-web-search-provider">
-          <option value="arxiv">arXiv 论文（推荐：免 Key、给标题摘要原文）</option>
-          <option value="auto">自动（先 arXiv，再依次试 OpenAlex / Crossref / 网页源）</option>
+          <option value="arxiv">arXiv 论文（免 Key、给标题摘要原文）</option>
+          <option value="academic_fusion">学术融合检索（推荐：并行 arXiv + OpenAlex + MiniMax 联网，免 Key）</option>
+          <option value="auto">自动（论文优先 arXiv / OpenAlex / Crossref，网页优先 MiniMax）</option>
           <option value="openalex">OpenAlex（免 Key；<b>收录中文期刊</b>：软件学报/自动化学报等）</option>
           <option value="crossref">Crossref（免 Key；按 DOI，含大量中文期刊记录）</option>
+          <option value="minimax_web">MiniMax Code 联网搜索（免 Key，国内直达全网与学术）</option>
           <option value="bocha">博查 Bocha（国内可达，需申请免费 Key）</option>
           <option value="searxng">SearXNG（需自填地址，且实例要开放 JSON 接口）</option>
           <option value="duckduckgo">DuckDuckGo（免 Key，国内多数网络不通）</option>
           <option value="google_cse">Google 自定义搜索（需 Key + CX，国内不通）</option>
           <option value="bing" disabled>Bing 搜索 API —— 已于 2025-08-11 退役，无法申请</option>
         </select>
-        <div class="field-hint"><b>选具体某一个源（如 arXiv）＝ 只有这一条腿</b>：
-          它没命中就是没命中，<b>不会自动换源再搜一遍</b>。
-          只有选『自动』时，arXiv 没命中才会顺延到后面的源。
+        <div class="field-hint"><b>学术融合检索</b>会并行查询 arXiv、OpenAlex 和 MiniMax Code，
+          合并去重，并保留预算内已返回的结果。MiniMax 联网需要本机安装并登录 <code>mcode</code>。
+          选择「自动」会按查询词尝试论文索引或网页源。选择 arXiv 等单独来源时，仅查询该来源。
           <br>arXiv 免 API Key、装完即用，命中时给论文标题 + 摘要原文，
           但它<b>只覆盖预印本、且元数据是英文的</b>。
           <b>OpenAlex 与 Crossref 也免 Key</b>，收录了部分中文期刊

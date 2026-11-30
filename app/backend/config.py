@@ -102,7 +102,9 @@ if HAS_PYDANTIC:
         web_search_enabled: bool = False   # 对话前是否先联网搜
         # 默认走 arXiv：唯一一个免 Key 且本机可达的源，装完就能用，不用先去注册。
         # 想搜网页再改成 auto / bocha（auto 也会先试 arXiv）。
-        web_search_provider: str = "arxiv"  # arxiv / auto / bocha / duckduckgo / searxng / google_cse
+        # auto / arxiv / openalex / crossref / academic_fusion / minimax_web /
+        # bocha / duckduckgo / searxng / google_cse / bing
+        web_search_provider: str = "arxiv"
         web_search_bocha_key: str = ""     # BOCHA_API_KEY（博查，国内可达）
         web_search_bing_key: str = ""      # BING_SEARCH_KEY（Bing 搜索 API 已于 2025-08-11 退役）
         web_search_cse_key: str = ""       # GOOGLE_CSE_KEY
@@ -195,7 +197,9 @@ else:
         web_search_enabled: bool = False   # 对话前是否先联网搜
         # 默认走 arXiv：唯一一个免 Key 且本机可达的源，装完就能用，不用先去注册。
         # 想搜网页再改成 auto / bocha（auto 也会先试 arXiv）。
-        web_search_provider: str = "arxiv"  # arxiv / auto / bocha / duckduckgo / searxng / google_cse
+        # auto / arxiv / openalex / crossref / academic_fusion / minimax_web /
+        # bocha / duckduckgo / searxng / google_cse / bing
+        web_search_provider: str = "arxiv"
         web_search_bocha_key: str = ""     # BOCHA_API_KEY（博查，国内可达）
         web_search_bing_key: str = ""      # BING_SEARCH_KEY（Bing 搜索 API 已于 2025-08-11 退役）
         web_search_cse_key: str = ""       # GOOGLE_CSE_KEY

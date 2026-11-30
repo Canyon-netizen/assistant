@@ -1089,7 +1089,8 @@ async function refreshLLMStatus(force) {
  * ⚠ 键名必须和 `settings.html` 里 `<option value=…>` **逐字一致**：
  *   这里写错一个字母，状态行就会对着一个不存在的输入框判「已配置」，
  *   于是**主动报错配置状态** —— 比不写还坏。真实取值是
- *   arxiv / auto / bocha / searxng / duckduckgo / google_cse / bing
+ *   arxiv / auto / openalex / crossref / academic_fusion / minimax_web /
+ *   bocha / searxng / duckduckgo / google_cse / bing
  *   （`bing` 自 2025-08-11 退役、option 已 disabled，但输入框还在）。
  */
 // 联网搜索 Key 的「后端存没存」—— 见 loadSettingsToUI 里的说明。
@@ -1113,7 +1114,8 @@ function renderWebSearchConfigNote() {
   }
   const prov = document.getElementById('settings-web-search-provider');
   const name = (prov && prov.value) || 'auto';
-  const label = { auto: '自动挑选', arxiv: 'arXiv', bocha: '博查',
+  const label = { auto: '自动挑选', arxiv: 'arXiv', openalex: 'OpenAlex', crossref: 'Crossref',
+    academic_fusion: '学术融合检索', minimax_web: 'MiniMax Code 联网搜索', bocha: '博查',
     bing: 'Bing（已退役）', google_cse: 'Google 自定义搜索',
     searxng: 'SearXNG', duckduckgo: 'DuckDuckGo' }[name] || name;
 
@@ -1139,6 +1141,8 @@ function renderWebSearchConfigNote() {
   } else if (name === 'searxng') {
     const u = document.getElementById('settings-web-search-searxng-url');
     notes.push(u && u.value.trim() ? 'SearXNG 地址已填' : 'SearXNG 需要地址（还没填）');
+  } else if (name === 'academic_fusion' || name === 'minimax_web') {
+    notes.push(`${label} 免 API Key，MiniMax 网页检索使用本机已登录的 mcode`);
   } else {
     notes.push(`${label} 不需要 Key`);
   }
@@ -1150,6 +1154,7 @@ function renderWebSearchConfigNote() {
 async function testWebSearchConfig() {
   const btn = document.getElementById('settings-web-search-test');
   const qEl = document.getElementById('settings-web-search-test-q');
+  const provider = document.getElementById('settings-web-search-provider')?.value || 'auto';
   const statusEl = document.getElementById('settings-web-search-status');
   const box = document.getElementById('settings-web-search-result');
   // 关键词留空就用一个「几乎一定能搜到」的词：实测要的是连通性，
@@ -1163,7 +1168,7 @@ async function testWebSearchConfig() {
     const resp = await fetch('/api/search', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query: q, max_results: 3 }),
+      body: JSON.stringify({ query: q, max_results: 3, provider }),
     });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const d = await resp.json().catch(() => null);
