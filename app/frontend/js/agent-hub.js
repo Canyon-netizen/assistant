@@ -275,6 +275,7 @@
       <div class="ah-list">
         <button type="button" class="ah-button" data-ah-open="studio">🤖 打开多 Agent 协同台</button>
         <button type="button" class="ah-button" data-ah-open="analytics">📊 查看 Token 用量与偏好</button>
+        <button type="button" class="ah-button" data-ah-open="budget-relay" aria-haspopup="dialog">⚡ 预算与自动接力</button>
         <button type="button" class="ah-button" data-ah-open="appearance">🎨 黑白主题与配色风格</button>
       </div>`;
     if (focus?.ahOpen || focus?.ahActivate) {
@@ -382,6 +383,7 @@
       closePopover(true);
       if (action === 'studio') return openStudio();
       if (action === 'analytics') return openAnalytics();
+      if (action === 'budget-relay') return window.BudgetRelayUI?.openStudio();
       if (action === 'appearance') return window.Appearance?.openStudio?.();
     }
     const provider = event.target.closest('[data-ah-activate]')?.dataset.ahActivate;
