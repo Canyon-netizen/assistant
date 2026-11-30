@@ -274,6 +274,7 @@
       </section>
       <div class="ah-list">
         <button type="button" class="ah-button" data-ah-open="studio">🤖 打开多 Agent 协同台</button>
+        <button type="button" class="ah-button" data-ah-open="code-workbench" aria-haspopup="dialog">🖥️ 代码与实验工作台</button>
         <button type="button" class="ah-button" data-ah-open="analytics">📊 查看 Token 用量与偏好</button>
         <button type="button" class="ah-button" data-ah-open="budget-relay" aria-haspopup="dialog">⚡ 预算与自动接力</button>
         <button type="button" class="ah-button" data-ah-open="appearance">🎨 黑白主题与配色风格</button>
@@ -382,6 +383,7 @@
     if (action) {
       closePopover(true);
       if (action === 'studio') return openStudio();
+      if (action === 'code-workbench') return window.CodeWorkbench?.open({trigger: el('shell-runtime-pill')});
       if (action === 'analytics') return openAnalytics();
       if (action === 'budget-relay') return window.BudgetRelayUI?.openStudio();
       if (action === 'appearance') return window.Appearance?.openStudio?.();
@@ -547,7 +549,8 @@
           <p class="ah-meta" id="ah-job-list-status" role="status">正在读取任务…</p>
           <div class="ah-list" id="ah-jobs"></div>
         </section>
-      </div>`, '<button type="button" class="ah-button" id="ah-open-usage">📊 用量与偏好</button>');
+      </div>`, '<button type="button" class="ah-button" id="ah-open-usage">📊 用量与偏好</button>' +
+      '<button type="button" class="ah-button" id="ah-open-code-workbench" aria-haspopup="dialog">🖥️ 代码与实验工作台</button>');
     const {node, signal, isOpen} = view;
     const find = selector => node.querySelector(selector);
     const form = find('#ah-dispatch');
@@ -570,6 +573,10 @@
     });
     find('#ah-open-usage').addEventListener('click', () => {
       if (isOpen()) return openAnalytics(context);
+    });
+    const workbenchEntry = find('#ah-open-code-workbench');
+    workbenchEntry.addEventListener('click', () => {
+      if (isOpen()) return window.CodeWorkbench?.open({...context, defaultWorkdir: workdir.value, trigger: workbenchEntry});
     });
 
     function paintAgents() {
