@@ -5,14 +5,21 @@
   const STORAGE_KEY = 'ra_appearance_v1';
   const PENDING_KEY = 'ra_appearance_v1_pending';
   const ENDPOINT = '/api/ui/appearance';
-  const MODES = { light: '☀️ 白天纯白', dark: '🌙 黑夜纯黑', system: '🖥️ 跟随系统' };
+  const MODES = { light: '☀️ 白天', dark: '🌙 黑夜', system: '🖥️ 跟随系统' };
+  const PRESET_GROUPS = { classic: '经典与色系', software: '主流软件默认风格' };
   const PRESETS = {
-    monochrome: { label: '经典黑白', light: ['#ffffff', '#f7f7f7', '#111111'], dark: ['#000000', '#121212', '#ffffff'] },
-    editorial_paper: { label: '暖纸学者', light: ['#faf9f5', '#fffdf8', '#2c2520'], dark: ['#11100e', '#211e19', '#e8dfd5'] },
-    slate_indigo: { label: '极客靛蓝', light: ['#ffffff', '#f7f7f7', '#3b5bdb'], dark: ['#000000', '#121212', '#748ffc'] },
-    emerald_lab: { label: '松绿实验', light: ['#ffffff', '#f7f7f7', '#0f766e'], dark: ['#000000', '#121212', '#34d399'] },
-    rose_crimson: { label: '朱砂学术', light: ['#ffffff', '#f7f7f7', '#be123c'], dark: ['#000000', '#121212', '#fb7185'] },
-    custom: { label: '自由配色', light: ['#ffffff', '#f7f7f7', '#111111'], dark: ['#000000', '#121212', '#ffffff'] },
+    monochrome: { label: '经典黑白', group: 'classic', light: ['#ffffff', '#f7f7f7', '#111111'], dark: ['#000000', '#121212', '#ffffff'] },
+    editorial_paper: { label: '暖纸学者', group: 'classic', light: ['#faf9f5', '#fffdf8', '#2c2520'], dark: ['#11100e', '#211e19', '#e8dfd5'] },
+    slate_indigo: { label: '极客靛蓝', group: 'classic', light: ['#ffffff', '#f7f7f7', '#3b5bdb'], dark: ['#000000', '#121212', '#748ffc'] },
+    emerald_lab: { label: '松绿实验', group: 'classic', light: ['#ffffff', '#f7f7f7', '#0f766e'], dark: ['#000000', '#121212', '#34d399'] },
+    rose_crimson: { label: '朱砂学术', group: 'classic', light: ['#ffffff', '#f7f7f7', '#be123c'], dark: ['#000000', '#121212', '#fb7185'] },
+    custom: { label: '自由配色', group: 'classic', light: ['#ffffff', '#f7f7f7', '#111111'], dark: ['#000000', '#121212', '#ffffff'] },
+    claude_default: { label: 'Claude 默认', group: 'software', light: ['#faf9f5', '#f3f1ea', '#a64a2e'], dark: ['#1a1916', '#141311', '#e07b5a'] },
+    cursor_default: { label: 'Cursor 默认', group: 'software', light: ['#fafafa', '#f2f2f3', '#245ee4'], dark: ['#181818', '#141414', '#60a5fa'] },
+    chatgpt_default: { label: 'ChatGPT 默认', group: 'software', light: ['#ffffff', '#f9f9f9', '#0b765b'], dark: ['#212121', '#171717', '#19c37d'] },
+    vscode_default: { label: 'VS Code 默认', group: 'software', light: ['#ffffff', '#f3f3f3', '#0066b8'], dark: ['#1f1f1f', '#181818', '#4daafc'] },
+    notion_default: { label: 'Notion 默认', group: 'software', light: ['#ffffff', '#f7f6f3', '#1b68bb'], dark: ['#191919', '#202020', '#5ba4e5'] },
+    linear_default: { label: 'Linear 默认', group: 'software', light: ['#fcfcfd', '#f4f5f8', '#525ec9'], dark: ['#0e0f12', '#131418', '#8b95f6'] },
   };
   const COLOR_FIELDS = { accent: '主色调', bg: '画布背景', surface: '表面底色', text: '文字色' };
   const LEGACY_ACCENTS = {
@@ -402,15 +409,19 @@
       <div class="appearance-modes" role="group" aria-label="主题模式">
         ${Object.entries(MODES).map(([id, label]) => `<button type="button" data-mode="${id}">${label}</button>`).join('')}
       </div>
-      <div class="appearance-presets" role="group" aria-label="配色预设">
-        ${Object.entries(PRESETS).map(([id, { label }]) => `
-          <button type="button" data-preset="${id}">
-            <span class="appearance-swatches" aria-hidden="true">
-              <i class="appearance-swatch"></i><i class="appearance-swatch"></i><i class="appearance-swatch"></i>
-            </span>
-            <span>${label}</span>
-          </button>`).join('')}
-      </div>
+      ${Object.entries(PRESET_GROUPS).map(([group, title]) => `
+        <section class="appearance-preset-group" aria-labelledby="appearance-${group}-title">
+          <h3 id="appearance-${group}-title">${title}</h3>
+          <div class="appearance-presets">
+            ${Object.entries(PRESETS).filter(([, preset]) => preset.group === group).map(([id, { label }]) => `
+              <button type="button" data-preset="${id}">
+                <span class="appearance-swatches" aria-hidden="true">
+                  <i class="appearance-swatch"></i><i class="appearance-swatch"></i><i class="appearance-swatch"></i>
+                </span>
+                <span>${label}</span>
+              </button>`).join('')}
+          </div>
+        </section>`).join('')}
       <div class="appearance-colors" role="group" aria-label="自定义颜色">
         ${Object.entries(COLOR_FIELDS).map(([name, label]) => `
           <label>${label}<input type="color" name="${name}"></label>`).join('')}
