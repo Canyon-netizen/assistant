@@ -121,6 +121,23 @@
   color:var(--accent-ink); background:var(--accent-soft); font-size:12px; font-weight:600;
 }
 .wf-gate-badge { color:var(--warning); }
+.wf-canvas-primary {
+  --button-bg:var(--btn-primary-bg);
+  --button-fg:var(--btn-primary-fg);
+  --button-border:var(--btn-primary-border);
+  --button-border-width:var(--btn-primary-border-width);
+  --button-radius:var(--btn-primary-radius, var(--btn-radius));
+  --button-shadow:var(--btn-primary-shadow);
+  --button-hover-bg:var(--btn-primary-hover-bg);
+  --button-hover-border:var(--btn-primary-hover-border);
+  --button-hover-shadow:var(--btn-primary-shadow);
+  font-weight:600;
+}
+.wf-card-head:has(.wf-open-canvas) { flex-wrap:wrap; }
+.wf-card-head .wf-open-canvas { flex:none; white-space:nowrap; }
+@media (max-width: 600px) {
+  .wf-card-head:has(.wf-open-canvas) .wf-meta { flex-basis:calc(100% - 60px); }
+}
 .wf-prefill-banner {
   display:flex; align-items:center; justify-content:space-between; gap:10px; margin:0 0 12px;
   padding:8px 12px; border-radius:7px; background:var(--accent-soft);

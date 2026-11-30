@@ -1364,6 +1364,7 @@ input, textarea {
   background: var(--bg); display: flex; flex-direction: column; gap: 10px;
 }
 .wf-editor-box h3, .wf-editor-box p { margin: 0; }
+.wf-definition-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .wf-editor-box input, .wf-editor-box textarea {
   border: 1px solid var(--border); border-radius: 5px; padding: 8px;
   background: var(--bg-elevated); color: var(--text); width: 100%; box-sizing: border-box;
@@ -1374,25 +1375,110 @@ input, textarea {
 .wf-editor-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .wf-editor-actions button:disabled { opacity: .5; cursor: wait; }
 .wf-editor [hidden] { display: none !important; }
-.wf-editor-visual .wf-editor-box { width: min(1180px, 100%); max-height: calc(100vh - 24px); }
+.wf-editor-opening-canvas :is(#wf-definition-yaml, #wf-definition-yaml-label, #wf-definition-source-hint, #wf-definition-visual) { display: none; }
+.wf-editor-visual { padding: 12px; }
+.wf-editor-visual .wf-editor-box { width: 100%; max-height: calc(100vh - 24px); box-sizing: border-box; }
+#wf-definition-canvas { min-width: 0; }
 .wf-graph-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
-.wf-graph-tools button, .wf-graph-inspector button { color: var(--text); background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 5px; padding: 5px 8px; cursor: pointer; }
-.wf-graph-grid { display: grid; grid-template-columns: minmax(280px, 1fr) 280px; gap: 12px; margin-top: 10px; }
-.wf-graph-viewport { position: relative; height: min(370px, 30vh); overflow: hidden; touch-action: none; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 6px; background-image: radial-gradient(var(--border) 1px, transparent 1px); background-size: 20px 20px; cursor: grab; }
+.wf-graph-tools button, .wf-graph-inspector button {
+  color: var(--btn-fg); background: var(--btn-bg); border: 1px solid var(--btn-border);
+  border-radius: var(--btn-radius); box-shadow: var(--btn-shadow); padding: 5px 8px; cursor: pointer;
+}
+.wf-graph-tools button:hover, .wf-graph-inspector button:hover { background: var(--btn-hover-bg); border-color: var(--btn-hover-border); }
+.wf-graph-scale { min-width: 4ch; text-align: center; color: var(--fg-dim); font-size: 12px; }
+.wf-graph-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; margin-top: 10px; }
+.wf-graph-viewport {
+  position: relative; min-height: 520px; height: 62vh; overflow: hidden; touch-action: none;
+  background-color: var(--bg-input); border: 1px solid var(--border); border-radius: 14px;
+  background-image: radial-gradient(var(--border-strong) 1px, transparent 1px);
+  background-size: 20px 20px; cursor: grab;
+}
 .wf-graph-world { position: absolute; transform-origin: 0 0; }
-.wf-graph-edges, .wf-graph-nodes { position: absolute; top: 0; left: 0; overflow: visible; }
+.wf-graph-edges, .wf-graph-nodes, .wf-graph-edge-controls { position: absolute; top: 0; left: 0; overflow: visible; }
 .wf-graph-edges { width: 1px; height: 1px; pointer-events: none; color: var(--accent-ink); }
-.wf-graph-edges .dependency, .wf-graph-edges .preview { fill: none; stroke: var(--accent); stroke-width: 2; }
-.wf-graph-edges .preview { stroke-dasharray: 5 4; opacity: .6; }
-.wf-graph-node { position: absolute; width: 220px; height: 96px; box-sizing: border-box; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); user-select: none; }
-.wf-graph-node.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.wf-graph-node-head { display: block; width: 100%; text-align: left; background: var(--bg-elevated); color: var(--text); border: none; border-radius: 8px 8px 0 0; padding: 10px; cursor: move; font: inherit; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
-.wf-graph-node-body { padding: 10px; color: var(--text-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wf-graph-port { position: absolute; top: 49px; width: 24px; height: 24px; border: 1px solid var(--accent); border-radius: 50%; color: var(--accent-ink); background: var(--bg); cursor: crosshair; padding: 0; }
-.wf-graph-port.in { left: -13px; }.wf-graph-port.out { right: -13px; }
-.wf-graph-inspector { display: flex; align-content: start; flex-wrap: wrap; gap: 8px; max-height: min(370px, 30vh); overflow: auto; padding: 10px; background: var(--bg-elevated); border-radius: 6px; }
-.wf-graph-inspector strong, .wf-graph-inspector label, .wf-graph-inspector div { width: 100%; }
-.wf-graph-inspector textarea { min-height: 210px; resize: vertical; font: 12px var(--font-mono); margin-top: 8px; }
+.wf-graph-edges path.dependency, .wf-graph-edges path.preview { fill: none; stroke: var(--accent-ink); stroke-width: 2; }
+.wf-graph-edges path.preview { stroke-dasharray: 6 4; opacity: .75; }
+@media (prefers-reduced-motion: no-preference) {
+  .wf-graph-edges path.preview { animation: wf-wire-dash .6s linear infinite; }
+  @keyframes wf-wire-dash { to { stroke-dashoffset: -10; } }
+}
+.wf-graph-edge-controls { pointer-events: none; }
+.wf-graph-edge-remove {
+  position: absolute; transform: translate(-50%, -50%); width: 20px; height: 20px; padding: 0;
+  display: grid; place-items: center; pointer-events: auto; cursor: pointer;
+  border: 1px solid var(--border-strong); border-radius: 50%; background: var(--bg-elevated);
+  color: var(--fg-dim); font: 15px/1 var(--font-ui);
+}
+.wf-graph-edge-remove:is(:hover, :focus-visible) { border-color: var(--error); color: var(--error); }
+.wf-graph-node {
+  --wf-kind: var(--accent-ink);
+  position: absolute; width: 224px; height: 124px; box-sizing: border-box;
+  display: flex; flex-direction: column; gap: 3px; padding: 9px 13px;
+  border: 1.5px solid var(--border); border-radius: 12px; background: var(--bg-elevated);
+  box-shadow: var(--btn-shadow); cursor: grab; user-select: none;
+}
+.wf-graph-node.kind-skill { --wf-kind: var(--success); }
+.wf-graph-node.kind-human { --wf-kind: var(--warning); }
+.wf-graph-node.kind-agent { --wf-kind: var(--fg-dim); }
+.wf-graph-node::before {
+  content: ''; position: absolute; inset: 10px auto 10px 0; width: 3px; pointer-events: none;
+  border-radius: 3px; background: var(--wf-kind); opacity: .6;
+}
+.wf-graph-node.selected { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.wf-graph-badge {
+  align-self: flex-start; padding: 1px 6px; border-radius: 5px; color: var(--fg-strong);
+  background: color-mix(in srgb, var(--wf-kind) 14%, var(--bg-input)); font: 11px/16px var(--font-ui);
+}
+.wf-graph-node-head {
+  display: block; width: 100%; text-align: left; background: transparent; color: var(--fg-strong);
+  border: 0; padding: 0; cursor: inherit; font: 600 14px/19px var(--font-ui);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.wf-graph-node-body {
+  color: var(--fg-dim); font-size: 12px; line-height: 16px; overflow: hidden; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+}
+.wf-graph-node-flow { margin-top: auto; font-size: 11px; line-height: 16px; color: var(--fg-dim); font-variant-numeric: tabular-nums; }
+.wf-graph-port {
+  position: absolute; top: 50%; width: 14px; height: 14px; box-sizing: border-box; padding: 0;
+  border: 2px solid var(--accent-ink); border-radius: 50%;
+  background: var(--bg-elevated); cursor: crosshair;
+}
+.wf-graph-port.in { left: -1.5px; translate: -50% -50%; }
+.wf-graph-port.out { right: -1.5px; translate: 50% -50%; }
+.wf-graph-port::after { content: ''; position: absolute; inset: -6px; border-radius: 50%; }
+.wf-graph-port:is(:hover, :focus-visible, .is-source, .is-target) { box-shadow: 0 0 0 4px var(--accent-soft); }
+.wf-graph-port:is(.is-target, .is-source, :hover) { background: var(--accent); scale: 1.15; }
+.wf-graph-inspector {
+  display: flex; flex-direction: column; gap: 10px; min-width: 0; max-height: max(520px, 62vh);
+  overflow: auto; box-sizing: border-box; padding: 14px;
+  border: 1px solid var(--border); border-radius: 14px; background: var(--bg-elevated);
+}
+.wf-graph-properties, .wf-graph-flow, .wf-graph-param-list { display: grid; gap: 8px; min-width: 0; }
+.wf-graph-inspector label { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; font-size: 12px; color: var(--fg-dim); }
+.wf-graph-inspector :is(input:not([type="checkbox"]), select, textarea) {
+  width: 100%; min-width: 0; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--border);
+  border-radius: 6px; background: var(--bg-input); color: var(--fg-strong); font: inherit;
+}
+.wf-graph-inspector textarea { display: block; resize: vertical; line-height: 1.5; }
+.wf-graph-advanced-json { order: 99; border-top: 1px solid var(--border); padding-top: 8px; }
+.wf-graph-advanced-json summary { cursor: pointer; font-size: 12px; color: var(--fg-dim); }
+.wf-graph-advanced-json textarea { min-height: 180px; margin-top: 8px; font: 12px/1.5 var(--font-mono); }
+.wf-graph-flow { padding-top: 10px; border-top: 1px solid var(--border); }
+.wf-graph-chips, .wf-graph-inspector-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.wf-graph-chips:empty { display: none; }
+.wf-graph-chips button {
+  max-width: 100%; border-radius: 999px; overflow-wrap: anywhere;
+  color: var(--accent-ink); background: var(--accent-soft); font-size: 11px;
+}
+.wf-graph-properties .wf-graph-chips { margin-top: 5px; }
+.wf-graph-param, .wf-graph-param-add { display: grid; gap: 6px; align-items: end; }
+.wf-graph-param { grid-template-columns: minmax(0, 1fr) minmax(0, .8fr) auto; }
+.wf-graph-param-add { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.wf-graph-param-add button { justify-self: start; grid-column: 1 / -1; }
+.wf-graph-insert { display: flex; gap: 6px 10px; flex-wrap: wrap; align-items: end; }
+.wf-graph-insert label:has(input[type="checkbox"]) { display: flex; align-items: center; align-self: center; }
+.wf-graph-insert input[type="checkbox"] { width: auto; }
 .wf-graph-message { font-size: 12px; margin-top: 8px !important; color: var(--text-muted); }
 .wf-node-values { margin: 6px 0 12px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; }
 .wf-node-values summary { cursor: pointer; color: var(--text); }
@@ -1406,7 +1492,12 @@ input, textarea {
 .wf-capture-label { display: flex; align-items: center; gap: 8px; }
 .wf-capture-label input { width: auto; }
 .wf-editor-visual .wf-editor-actions:last-child { position: sticky; bottom: 0; padding: 8px 0; background: var(--bg); }
-@media (max-width: 760px) { .wf-graph-grid { grid-template-columns: 1fr; }.wf-graph-inspector { max-height: 230px; } }
+@media (max-width: 820px) {
+  .wf-graph-grid { grid-template-columns: minmax(0, 1fr); }
+  .wf-graph-inspector { max-height: none; }
+  .wf-graph-viewport { min-height: 360px; height: 52vh; }
+  .wf-editor-visual .wf-editor-box { padding: 12px; }
+}
 
 .wf-card {
   border: 1px solid var(--border);
