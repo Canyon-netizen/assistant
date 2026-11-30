@@ -85,7 +85,7 @@ def test_免_Key_清单与实际注册表不漂移():
     for p in keyless_in_table:
         assert p in ws.PROVIDERS, f"{p} 在免 Key 清单里却没注册"
     # 反向：免 Key 的源应当都在清单里
-    declared_keyless = {"arxiv", "openalex", "crossref", "duckduckgo"}
+    declared_keyless = {"arxiv", "openalex", "crossref", "minimax_web", "academic_fusion", "duckduckgo"}
     assert keyless_in_table == declared_keyless, (
         f"免 Key 清单漂移了：{keyless_in_table} —— "
         f"新增免 Key 源时要同时改这里，否则指引会说「还差」一个能用的源")
