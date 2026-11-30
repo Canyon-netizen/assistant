@@ -23,7 +23,7 @@ from contextlib import closing, contextmanager, suppress
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timedelta
 from pathlib import Path
-from threading import Event, Lock
+from threading import Event, Lock, Thread
 from urllib.parse import quote, urlsplit
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -308,6 +308,8 @@ class McodeRunner:
         return result
 
     def _collect(self, proc, prompt: str, started: float, timeout: int) -> CallResult:
+        if isinstance(proc, subprocess.Popen):
+            return self._collect_real_popen(proc, prompt, started, timeout)
         reason = "error"
         try:
             payload = prompt
@@ -332,6 +334,82 @@ class McodeRunner:
                 for pipe in (proc.stdin, proc.stdout, proc.stderr):
                     if pipe is not None:
                         pipe.close()
+        return CallResult(reason, duration_ms=(time.monotonic() - started) * 1000,
+                          evidence=reason, retryable=reason == "timeout")
+
+    def _collect_real_popen(self, proc: subprocess.Popen, prompt: str, started: float, timeout: int) -> CallResult:
+        """Pump stdin/stdout/stderr on dedicated threads so >16KB prompts never deadlock on short poll timeouts."""
+        out_chunks: list[str] = []
+        err_chunks: list[str] = []
+        completed = False
+        reason = "error"
+
+        def _send(stream) -> None:
+            try:
+                if stream is not None:
+                    stream.write(prompt)
+                    stream.flush()
+            except (BrokenPipeError, OSError, ValueError):
+                pass
+            finally:
+                with suppress(OSError, ValueError):
+                    if stream is not None:
+                        stream.close()
+
+        def _drain(stream, sink: list[str]) -> None:
+            try:
+                if stream is not None:
+                    sink.append(stream.read())
+            except (OSError, ValueError):
+                pass
+            finally:
+                with suppress(OSError, ValueError):
+                    if stream is not None:
+                        stream.close()
+
+        threads = [
+            Thread(target=_send, args=(proc.stdin,), daemon=True),
+            Thread(target=_drain, args=(proc.stdout, out_chunks), daemon=True),
+            Thread(target=_drain, args=(proc.stderr, err_chunks), daemon=True),
+        ]
+        for t in threads:
+            t.start()
+
+        try:
+            deadline = started + timeout
+            while True:
+                if self.stop.is_set():
+                    reason = "cancelled"
+                    break
+                if proc.poll() is not None:
+                    completed = True
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    reason = "timeout"
+                    break
+                self.stop.wait(min(0.15, remaining))
+        finally:
+            if not completed:
+                with suppress(OSError):
+                    _kill_process_group(proc)
+                with suppress(OSError, subprocess.TimeoutExpired):
+                    proc.wait(timeout=2)
+            join_deadline = time.monotonic() + 2.0
+            for t in threads:
+                t.join(timeout=max(0.0, join_deadline - time.monotonic()))
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                with suppress(OSError, ValueError):
+                    if pipe is not None:
+                        pipe.close()
+
+        if completed:
+            return parse_mcode_result(
+                proc.returncode if proc.returncode is not None else -1,
+                "".join(out_chunks),
+                "".join(err_chunks),
+                (time.monotonic() - started) * 1000,
+            )
         return CallResult(reason, duration_ms=(time.monotonic() - started) * 1000,
                           evidence=reason, retryable=reason == "timeout")
 
