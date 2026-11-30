@@ -275,7 +275,10 @@
   let _authorPanel = null;
   let aiReqSeq = 0;
   let _searchTerm = '';
-  let _view = 'templates';
+  let _view = null;
+  let navToken = 0;
+  let canvasStartup = null;
+  let canvasStartupFailed = false;
   let _historyOffset = 0;
   let _historyName = '';
   let _historyStatus = '';
@@ -386,32 +389,119 @@
   }
 
   // ============ 入口:加载列表 ============
-  async function refresh() {
+  async function refresh(retryCanvas = false) {
     const list = el('wf-list');
     if (!list) return false;
+    if (!_view) {
+      setView(el('view-workflows') && window.WorkflowGraph?.Editor ? 'canvas' : 'templates');
+      retryCanvas = true;
+    }
     _capturePanelState();
     if (_view === 'history') return loadHistory();
+    if (canvasStartup) return canvasStartup.promise;
+    const canvasReady = _editor?.hasLoadedDraft && !el('wf-definition-canvas').hidden;
+    if (_view !== 'canvas' || canvasReady || editorBusy() || (_editor?.hasSourceDraft && !retryCanvas))
+      return loadTemplateList(list);
+
+    const startup = {
+      token: ++navToken,
+      controller: typeof AbortController === 'function' ? new AbortController() : null,
+    };
+    canvasStartup = startup;
+    startup.promise = (async () => {
+      try {
+        const loaded = await loadTemplateList(list, startup);
+        startup.templatesLoaded = loaded;
+        if (startup.token === navToken) await ensureCanvas(loaded ? _templates : [], startup);
+        return loaded;
+      } finally {
+        if (canvasStartup === startup) canvasStartup = null;
+      }
+    })();
+    return startup.promise;
+  }
+
+  async function loadTemplateList(list, startup = null) {
     const seq = ++listRequestSeq;
-    list.innerHTML = _viewButtons() + '<div class="panel-loading">⏳ 加载工作流...</div>';
+    const isCurrent = () => seq === listRequestSeq && _view !== 'history'
+      && (!startup || startup.token === navToken);
+    list.innerHTML = _viewButtons() + _templateContent('<div class="panel-loading">⏳ 加载工作流...</div>');
     try {
-      const resp = await fetch(API.list);
-      const data = await resp.json();
-      if (seq !== listRequestSeq) return false;
-      if (resp.ok === false) throw new Error(requestErrorText(data, resp.status));
-      _templates = (data && data.templates) || [];
+      const data = startup ? await requestEditorJson(API.list, undefined, startup) : await _requestJson(API.list);
+      if (!isCurrent()) return false;
+      if (!Array.isArray(data?.templates)) throw new Error('工作流列表响应无法判读');
+      _templates = data.templates;
       _definitionStatus = data.definition_status || null;
-      if (_view !== 'templates') return false;
       _renderList();
       return true;
     } catch (e) {
-      if (seq === listRequestSeq && _view === 'templates') list.innerHTML = _viewButtons() + `<div class="panel-empty">⚠ 加载失败: ${escapeHtml(e.message)}</div>`;
+      if (isCurrent()) list.innerHTML = _viewButtons()
+        + _templateContent(`<div class="panel-empty">⚠ 加载失败: ${escapeHtml(e.message)}</div>`);
       return false;
     }
   }
 
+  const VIEW_LABELS = {canvas:'🎨 交互画布', templates:'📋 模板与运行', history:'📜 运行历史'};
+
   function _viewButtons() {
-    return `<div class="wf-history-tabs"><button type="button" class="${_view === 'templates' ? 'active' : ''}" data-wf-view="templates">内置与个人工作流</button>
-      <button type="button" class="${_view === 'history' ? 'active' : ''}" data-wf-view="history">科研运行历史</button></div>`;
+    return `<nav class="wf-view-switcher" aria-label="研究流程视图">${Object.entries(VIEW_LABELS).map(([view, label]) =>
+      `<button type="button" class="${view === _view ? 'active' : ''}" aria-pressed="${view === _view}" data-wf-view="${view}">${label}</button>`
+    ).join('')}</nav><div id="wf-canvas-retry" class="wf-definition-warning" role="status"${_view === 'templates' && canvasStartupFailed ? '' : ' hidden'}>交互画布暂不可用。可点击“交互画布”重试，或从模板配置并运行工作流。</div>`;
+  }
+
+  function _templateContent(html) {
+    return `<div id="wf-template-content"${_view === 'canvas' && _editor ? ' hidden' : ''}>${html}</div>`;
+  }
+
+  function setView(view) {
+    if (view !== 'canvas') cancelCanvasStartup();
+    else canvasStartupFailed = false;
+    const previous = _view;
+    _view = view;
+    const workspace = el('view-workflows'), panel = _editor?.panel;
+    if (view === 'canvas') workspace?.classList.add('wf-workspace-canvas');
+    else workspace?.classList.remove('wf-workspace-canvas');
+    if (panel && view === 'canvas') {
+      placeEditor();
+      panel.hidden = false;
+      if (previous !== 'canvas' && !el('wf-definition-canvas').hidden) _editor.graph?.redraw();
+    } else if (panel && (previous === 'canvas' || panel.parentNode === workspace)) panel.hidden = true;
+    const content = el('wf-template-content');
+    if (content) content.hidden = view === 'canvas' && Boolean(panel);
+    const retry = el('wf-canvas-retry');
+    if (retry) retry.hidden = view !== 'templates' || !canvasStartupFailed;
+    el('wf-list')?.querySelectorAll('[data-wf-view]').forEach(button => {
+      const active = button.dataset.wfView === view;
+      if (active) button.classList.add('active');
+      else button.classList.remove('active');
+      button.setAttribute('aria-pressed', String(active));
+    });
+  }
+
+  function cancelCanvasStartup() {
+    if (!canvasStartup) return;
+    const startup = canvasStartup;
+    ++navToken;
+    canvasStartup = null;
+    startup.controller?.abort();
+    startup.release?.();
+  }
+
+  async function ensureCanvas(templates, startup) {
+    if (editorBusy()) return;
+    if (_editor?.hasSourceDraft || _hasUnsavedEditorChanges()) {
+      if (await showCanvas(startup)) return;
+    } else {
+      const preferred = templates.find(t => t.name === 'preregister_experiment_gate')
+        || templates.find(t => t.name === 'scoop_and_abc_design')
+        || templates.find(isPersonalPlaybook) || templates[0];
+      if (preferred && await openDefinition(preferred.name, false, true, startup)) return;
+      if (startup.token !== navToken || await openNewInCanvas(startup)) return;
+    }
+    if (startup.token === navToken) {
+      canvasStartupFailed = true;
+      setView('templates');
+    }
   }
 
   function _taskContextHtml(context, archived = false) {
@@ -453,7 +543,7 @@
       _activeName = task.plan_context.step.workflow;
       _taskDraftNotice = '已选择计划建议的工作流。请自行核对实际材料和参数；计划说明不会自动填入代码或文件路径。';
     }
-    _view = 'templates'; _searchTerm = '';
+    setView('templates'); _searchTerm = '';
     if (el('wf-search')) el('wf-search').value = '';
     if (window.Chat?.setActivity) window.Chat.setActivity('workflows');
     await refresh();
@@ -469,7 +559,7 @@
     const busy = '已有工作流运行在途或请求未确认，请先查看原运行。';
     if (_runningRequests.size || _taskRunBodies.size) return prefillNotice(busy);
     const request = ++_prefillRequest;
-    _view = 'templates';
+    setView('templates');
     _searchTerm = '';
     if (el('wf-search')) el('wf-search').value = '';
     const loading = window.Chat?.setActivity?.('workflows');
@@ -518,13 +608,41 @@
   async function _requestJson(url, options) {
     const response = await fetch(url, options);
     const data = await response.json();
-    if (!response.ok) throw new Error(requestErrorText(data, response.status));
+    if (response.ok === false) throw new Error(requestErrorText(data, response.status));
     return data;
   }
 
+  const EDITOR_REQUEST_TIMEOUT = 12000;
+
+  async function requestEditorJson(url, options, startup) {
+    if (typeof AbortController !== 'function') return _requestJson(url, options);
+    const controller = new AbortController();
+    const navigation = startup?.controller?.signal;
+    const cancelMessage = '画布读取已取消';
+    if (navigation?.aborted) throw new Error(cancelMessage);
+    let rejectRequest;
+    const interrupted = new Promise((_, reject) => { rejectRequest = reject; });
+    const interrupt = message => {
+      rejectRequest(new Error(message));
+      controller.abort();
+    };
+    const cancel = () => interrupt(cancelMessage);
+    navigation?.addEventListener('abort', cancel);
+    // 请求与响应体共用同一个时限，超时只中断这一步，仍可尝试起始画布。
+    const timer = setTimeout(() => interrupt('读取工作流超时，请重试'), EDITOR_REQUEST_TIMEOUT);
+    try {
+      return await Promise.race([_requestJson(url, {...options, signal:controller.signal}), interrupted]);
+    } finally {
+      clearTimeout(timer);
+      navigation?.removeEventListener('abort', cancel);
+    }
+  }
+
   async function switchView(view) {
-    _view = view === 'history' ? 'history' : 'templates';
-    return refresh();
+    const templatesReady = view === 'templates' && canvasStartup?.templatesLoaded;
+    setView(Object.hasOwn(VIEW_LABELS, view) ? view : 'templates');
+    if (templatesReady) return true;
+    return refresh(view === 'canvas');
   }
 
   function recentRunChoices(runs) {
@@ -537,7 +655,7 @@
     const list = el('wf-list');
     if (!list) return;
     _capturePanelState();
-    list.innerHTML = _viewButtons() + '<div class="panel-loading">正在读取科研运行历史…</div>';
+    list.innerHTML = _viewButtons() + _templateContent('<div class="panel-loading">正在读取科研运行历史…</div>');
     const url = API.history + '?limit=50&offset=' + _historyOffset
       + (_historyName ? '&name=' + encodeURIComponent(_historyName) : '')
       + (_historyStatus ? '&status=' + encodeURIComponent(_historyStatus) : '');
@@ -559,7 +677,7 @@
         <button type="button" data-wf-legacy="${escapeHtml(file.path)}">查看早期产物</button>
         <a href="/api/workflows/output/download?path=${encodeURIComponent(file.path)}" download>下载</a>
       </div>`).join('');
-      list.innerHTML = _viewButtons() + `<div class="pro-meta">共保存 ${data.total} 次运行 · 历史从 ${escapeHtml(data.tracking_since ? new Date(data.tracking_since * 1000).toLocaleString() : '后端未提供起点')} 开始</div>
+      list.innerHTML = _viewButtons() + _templateContent(`<div class="pro-meta">共保存 ${data.total} 次运行 · 历史从 ${escapeHtml(data.tracking_since ? new Date(data.tracking_since * 1000).toLocaleString() : '后端未提供起点')} 开始</div>
         <div class="wf-history-filters"><label>工作流 <select id="wf-history-name"><option value="">全部</option>${names}</select></label>
         <label>状态 <select id="wf-history-status"><option value="">全部</option>${states}</select></label></div>
         ${cards || '<div class="panel-empty">没有已保存的运行记录</div>'}
@@ -569,14 +687,21 @@
         <div class="pro-meta">早期产物没有执行记录，不能据此判断运行成功或通过验收。</div>
         ${legacy || (data.legacy_status && data.legacy_status.state !== 'ok' ? '' : '<div class="pro-desc">没有未登记的早期产物</div>')}
         ${data.legacy_truncated ? '<div class="pro-desc">仅列出最近 100 个早期产物</div>' : ''}
-        ${data.legacy_status && data.legacy_status.state !== 'ok' ? `<div class="panel-empty">早期产物读取失败：${escapeHtml(data.legacy_status.reason)}</div>` : ''}`;
+        ${data.legacy_status && data.legacy_status.state !== 'ok' ? `<div class="panel-empty">早期产物读取失败：${escapeHtml(data.legacy_status.reason)}</div>` : ''}`);
     } catch (e) {
-      if (_view === 'history' && request === _historyRequest) list.innerHTML = _viewButtons() + `<div class="panel-empty">运行历史读取失败：${escapeHtml(e.message)}</div>`;
+      if (_view === 'history' && request === _historyRequest) list.innerHTML = _viewButtons() + _templateContent(`<div class="panel-empty">运行历史读取失败：${escapeHtml(e.message)}</div>`);
     }
   }
 
-  async function viewRun(runId) {
+  async function viewRun(runId, activate = false) {
     const request = ++_detailRequest;
+    if (activate) {
+      setView('history');
+      const loading = window.Chat?.setActivity?.('workflows');
+      if (typeof loading?.then === 'function') await loading;
+      else await refresh();
+    } else if (_view !== 'history' || !el('wf-history-detail')) await switchView('history');
+    if (_view !== 'history' || request !== _detailRequest) return;
     const detail = el('wf-history-detail');
     if (!detail) return;
     detail.innerHTML = '<div class="panel-loading">正在读取运行记录…</div>';
@@ -600,11 +725,8 @@
     } catch (e) { if (request === _detailRequest) detail.innerHTML = `<div class="panel-empty">运行记录读取失败：${escapeHtml(e.message)}</div>`; }
   }
 
-  async function openRun(runId) {
-    _view = 'history';
-    if (window.Chat && window.Chat.setActivity) window.Chat.setActivity('workflows');
-    await refresh();
-    await viewRun(runId);
+  function openRun(runId) {
+    return viewRun(runId, true);
   }
 
   async function viewLegacy(path) {
@@ -702,7 +824,8 @@
     _capturePanelState();
     const items = _filtered();
     if (!items.length) {
-      list.innerHTML = _viewButtons() + _taskContextHtml(_taskContext) + '<div class="panel-empty">🔍 没有匹配的工作流</div>';
+      list.innerHTML = _viewButtons() + _templateContent(_taskContextHtml(_taskContext) + '<div class="panel-empty">🔍 没有匹配的工作流</div>');
+      updateCanvasSwitcher();
       return;
     }
     const warning = _definitionStatus && _definitionStatus.state !== 'ok'
@@ -710,8 +833,9 @@
     const playbooks = items.filter(isPersonalPlaybook);
     const playbookSection = playbooks.length
       ? '<h3 class="wf-playbook-section-title">🧭 我的科研范式工作流</h3>' + playbooks.map(_cardHtml).join('') : '';
-    list.innerHTML = _viewButtons() + _taskContextHtml(_taskContext) + warning + playbookSection
-      + items.filter(w => !isPersonalPlaybook(w)).map(_cardHtml).join('');
+    list.innerHTML = _viewButtons() + _templateContent(_taskContextHtml(_taskContext) + warning + playbookSection
+      + items.filter(w => !isPersonalPlaybook(w)).map(_cardHtml).join(''));
+    updateCanvasSwitcher();
     _restorePanelState(list);
     // 绑定卡片点击展开
     list.querySelectorAll('.wf-card').forEach(card => {
@@ -1502,7 +1626,7 @@ steps:
     }
     if (toolbar && !toolbar.querySelector('[data-wf-new-canvas]')) {
       toolbar.insertAdjacentHTML('beforeend', '<button class="panel-btn wf-canvas-primary" type="button" data-wf-new-canvas>🎨 打开交互画布</button>');
-      toolbar.querySelector('[data-wf-new-canvas]').addEventListener('click', openNewInCanvas);
+      toolbar.querySelector('[data-wf-new-canvas]').addEventListener('click', () => openNewInCanvas());
     }
     if (!document.head || el('wf-author-styles')) return;
     const style = document.createElement('style');
@@ -1614,8 +1738,8 @@ steps:
         if (!isCurrent()) return;
         if (data.status !== 'ok' || typeof data.yaml !== 'string' || typeof data.name !== 'string')
           throw new Error('工作流草稿响应无法判读');
-        if (_editor?.canvasLoading || _editor?.graph?.busy || el('wf-definition-save')?.disabled)
-          throw new Error('工作流编辑窗口正在处理，请稍后重试');
+        cancelCanvasStartup();
+        if (editorBusy()) throw new Error('工作流编辑窗口正在处理，请稍后重试');
         close(false);
         await openGeneratedDraft(data.yaml, data.name, data.note);
       } catch (error) {
@@ -1648,11 +1772,17 @@ steps:
   }
 
   function newDraft() {
-    if (_editor) { _editor.panel.hidden = false; return; }
+    if (_editor) { placeEditor(); _editor.panel.hidden = false; return; }
     const panel = document.createElement('section');
     panel.id = 'wf-definition-panel'; panel.className = 'wf-editor'; panel.setAttribute('role', 'dialog');
     panel.setAttribute('aria-modal', 'true'); panel.setAttribute('aria-label', '编辑工作流定义');
     panel.innerHTML = `<div class="wf-editor-box">
+      <div id="wf-canvas-switcher" class="wf-canvas-switcher" hidden>
+        <label for="wf-canvas-template-select">当前编排工作流</label>
+        <select id="wf-canvas-template-select"></select>
+        <button class="panel-btn" type="button" data-wf-author="generate">✨ AI 生成工作流</button>
+        <button class="panel-btn" type="button" data-wf-author="distill">🧪 从任务提炼工作流</button>
+      </div>
       <header class="wf-definition-header"><h3 id="wf-definition-title">编辑工作流定义</h3>
         <button type="button" class="panel-btn wf-canvas-primary" id="wf-definition-save-run" hidden>▶ 保存并去运行</button>
       </header>
@@ -1669,20 +1799,63 @@ steps:
       <button type="button" id="wf-definition-save">保存定义</button>
       <button type="button" id="wf-definition-close">关闭编辑</button></div></div>`;
     document.body.appendChild(panel);
-    _editor = {panel, name: null, revision: null, graph: null, canvasSource: null, canvasLoading: false,
-      canvasDirty: false, editSeq: 0};
+    _editor = {panel, name: null, templateName: null, revision: null, graph: null, canvasSource: null, canvasLoading: false,
+      canvasDirty: false, hasLoadedDraft: false, hasSourceDraft: false, editSeq: 0};
+    placeEditor();
+    if (_view === 'canvas') setView('canvas');
+    updateCanvasSwitcher();
     setEditorSource('custom_workflow', NEW_DEFINITION);
     el('wf-definition-name').addEventListener('input', () => { _editor.editSeq++; });
     el('wf-definition-yaml').addEventListener('input', () => { _editor.editSeq++; });
     el('wf-definition-canvas').addEventListener('input', ev => {
       if (ev.target === _editor.graph?.inspector.querySelector('textarea')) _editor.editSeq++;
     });
-    el('wf-definition-close').addEventListener('click', () => { panel.hidden = true; });
+    el('wf-definition-close').addEventListener('click', () => {
+      panel.hidden = true;
+      if (_view === 'canvas') return switchView('templates');
+    });
+    el('wf-canvas-template-select').addEventListener('change', async ev => {
+      const select = ev.target, name = select.value;
+      if (name) await openInCanvas(name);
+      else await openNewInCanvas();
+      updateCanvasSwitcher();
+    });
+    el('wf-canvas-switcher').querySelectorAll('[data-wf-author]').forEach(button => {
+      button.addEventListener('click', () => openAuthorPanel(button.dataset.wfAuthor, button));
+    });
     el('wf-definition-validate').addEventListener('click', () => editDefinition('validate'));
     el('wf-definition-save').addEventListener('click', () => editDefinition('save'));
     el('wf-definition-save-run').addEventListener('click', saveAndOpenRunPanel);
-    el('wf-definition-visual').addEventListener('click', showCanvas);
+    el('wf-definition-visual').addEventListener('click', () => showCanvas());
     el('wf-definition-source').addEventListener('click', async () => { if (await applyCanvas()) _canvasMode(false); });
+  }
+
+  function placeEditor() {
+    const workspace = _view === 'canvas' && el('view-workflows');
+    const panel = _editor.panel, host = workspace || document.body;
+    if (panel.parentNode !== host) host.appendChild(panel);
+    if (workspace) panel.classList.add('wf-editor-inline');
+    else panel.classList.remove('wf-editor-inline');
+    panel.setAttribute('role', workspace ? 'region' : 'dialog');
+    panel.setAttribute('aria-modal', String(!workspace));
+  }
+
+  function updateCanvasSwitcher() {
+    const select = el('wf-canvas-template-select');
+    if (!select) return;
+    const name = _editor.templateName;
+    const selected = _templates.some(template => template.name === name) ? name : ':draft';
+    const groups = [
+      ['🧭 个人科研范式', isPersonalPlaybook],
+      ['👤 我的自定义工作流', t => !isPersonalPlaybook(t) && (t.editable ?? (t.source === 'custom'))],
+      ['📚 其他内置模板', t => !isPersonalPlaybook(t) && !(t.editable ?? (t.source === 'custom'))],
+    ];
+    select.innerHTML = '<option value=":draft" disabled>当前工作流草稿</option><option value="">＋ 新建空白科研画布</option>'
+      + groups.map(([label, include]) => {
+        const options = _templates.filter(include).map(t => `<option value="${escapeHtml(t.name)}">${escapeHtml(t.name)}</option>`).join('');
+        return options ? `<optgroup label="${label}">${options}</optgroup>` : '';
+      }).join('');
+    select.value = selected;
   }
 
   function setEditorSource(name, yaml) {
@@ -1710,6 +1883,32 @@ steps:
     graph.setInspectorDisabled(busy);
   }
 
+  function editorBusy() {
+    return _editor?.canvasLoading || _editor?.graph?.busy || el('wf-definition-save')?.disabled;
+  }
+
+  function releaseOnStartupCancel(startup, cleanup) {
+    if (!startup) return cleanup;
+    const release = () => {
+      if (startup.release !== release) return;
+      startup.release = null;
+      cleanup();
+    };
+    startup.release = release;
+    return release;
+  }
+
+  function beginCanvasOpen(startup) {
+    const {panel} = _editor;
+    const switcher = el('wf-canvas-switcher');
+    panel.classList.add('wf-editor-opening-canvas');
+    if (startup) switcher.hidden = false;
+    return () => {
+      panel.classList.remove('wf-editor-opening-canvas');
+      switcher.hidden = el('wf-definition-canvas').hidden;
+    };
+  }
+
   function _canvasMode(visible) {
     el('wf-definition-canvas').hidden = !visible;
     el('wf-definition-yaml').hidden = visible;
@@ -1718,54 +1917,77 @@ steps:
     el('wf-definition-visual').hidden = visible;
     el('wf-definition-source').hidden = !visible;
     el('wf-definition-save-run').hidden = !visible;
+    el('wf-canvas-switcher').hidden = !visible;
     el('wf-definition-title').textContent = visible ? '工作流编排画布' : '编辑工作流定义';
     if (visible) _editor.panel.classList.add('wf-editor-visual');
     else _editor.panel.classList.remove('wf-editor-visual');
   }
 
-  async function showCanvas(direct = false) {
-    if (_editor.canvasLoading || el('wf-definition-save').disabled) return;
+  async function readCanvas(source, startup) {
+    if (!window.WorkflowGraph) await import('/static/js/workflow-graph.js');
+    const data = await requestEditorJson('/api/workflows/definitions/canvas',
+      {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({yaml:source})}, startup);
+    if (data.editable === false) throw new Error(data.reason || '此定义请使用 YAML 编辑');
+    if (!Array.isArray(data.spec?.steps)) throw new Error('画布响应无法判读');
+    return data.spec;
+  }
+
+  function mountCanvas(spec, source) {
+    const previous = _editor.graph;
+    const wasVisible = !el('wf-definition-canvas').hidden;
+    _canvasMode(true);
+    try {
+      _editor.graph = new window.WorkflowGraph.Editor(el('wf-definition-canvas'), spec, markCanvasDirty);
+    } catch (error) {
+      _canvasMode(wasVisible);
+      throw error;
+    }
+    previous?.destroy();
+    _editor.canvasSource = source;
+    _editor.hasLoadedDraft = true;
+    _editor.hasSourceDraft = true;
+    el('wf-definition-status').textContent = '画布编辑尚未保存或执行。修改的节点片段会整理格式，其他片段保持原文。';
+  }
+
+  async function showCanvas(startup = null) {
+    if (!startup) cancelCanvasStartup();
+    if (!_editor || editorBusy()) return false;
     _editor.canvasLoading = true;
-    if (direct === true) _editor.panel.classList.add('wf-editor-opening-canvas');
+    const finishOpening = startup && beginCanvasOpen(startup);
+    const release = releaseOnStartupCancel(startup, () => {
+      _editor.canvasLoading = false;
+      finishOpening?.();
+    });
+    const isCurrent = () => !startup || startup.token === navToken;
     const source = el('wf-definition-yaml').value;
     try {
-      if (!window.WorkflowGraph) await import('/static/js/workflow-graph.js');
-      const data = await _requestJson('/api/workflows/definitions/canvas', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({yaml:source})});
-      if (data.editable === false) throw new Error(data.reason || '此定义请使用 YAML 编辑');
+      const spec = await readCanvas(source, startup);
+      if (!isCurrent()) return false;
       if (source !== el('wf-definition-yaml').value) throw new Error('读取期间原文已修改，请重新打开画布');
-      _editor.graph?.destroy(); _editor.canvasSource = source;
-      _canvasMode(true);
-      _editor.graph = new window.WorkflowGraph.Editor(el('wf-definition-canvas'), data.spec, markCanvasDirty);
-      el('wf-definition-status').textContent = '画布编辑尚未保存或执行。修改的节点片段会整理格式，其他片段保持原文。';
+      mountCanvas(spec, source);
       return true;
-    } catch(error) { _canvasMode(false); el('wf-definition-status').textContent = '画布未打开：' + error.message; }
-    finally {
-      _editor.canvasLoading = false;
-      if (direct === true) _editor.panel.classList.remove('wf-editor-opening-canvas');
+    } catch (error) {
+      if (isCurrent()) {
+        _canvasMode(false);
+        el('wf-definition-status').textContent = '画布未打开：' + error.message;
+      }
+      return false;
+    } finally {
+      release();
     }
-    return false;
   }
 
-  async function openGeneratedDraft(yaml, name, note = '') {
-    if (_editor?.canvasLoading || _editor?.graph?.busy || el('wf-definition-save')?.disabled) return false;
-    if (_hasUnsavedEditorChanges() && typeof window.confirm === 'function'
-        && !window.confirm('当前编辑器有未保存的修改，是否用新生成的工作流覆盖？')) return false;
-    newDraft();
-    _editor.graph?.destroy();
-    Object.assign(_editor, {name:null, revision:null, graph:null, canvasSource:null});
-    _canvasMode(false);
-    setEditorSource(name, yaml);
-    el('wf-definition-status').textContent = '正在打开工作流画布…';
-    const opened = await showCanvas(true);
-    if (opened && note) el('wf-definition-status').textContent = note + ' 草稿尚未保存或执行。';
-    return opened;
+  function openGeneratedDraft(yaml, name, note = '') {
+    return openEditorDefinition(() => ({target:name, yaml, note}), {
+      inCanvas:true, keepYamlOnFailure:true, confirmation:'当前编辑器有未保存的修改，是否用新生成的工作流覆盖？',
+    });
   }
 
-  function openNewInCanvas() {
+  function openNewInCanvas(startup = null) {
     const names = new Set(_templates.map(template => template.name));
     let name = 'research_workflow';
     for (let n=2; names.has(name); n++) name = 'research_workflow_' + n;
-    return openGeneratedDraft(ACADEMIC_STARTER(name), name);
+    return openEditorDefinition(() => ({target:name, yaml:ACADEMIC_STARTER(name)}), {inCanvas:true, startup});
   }
 
   function openInCanvas(name, copy = false) {
@@ -1799,35 +2021,78 @@ steps:
     } catch(error) { el('wf-definition-status').textContent = '画布未应用：' + error.message; return false; }
   }
 
-  async function openDefinition(name, copy = false, inCanvas = false) {
-    if (_editor?.canvasLoading || el('wf-definition-save')?.disabled || _editor?.graph?.busy) return false;
+  function openDefinition(name, copy = false, inCanvas = false, startup = null) {
+    return openEditorDefinition(async () => {
+      const {definition} = await requestEditorJson('/api/workflows/definitions/' + encodeURIComponent(name), undefined, startup);
+      if (typeof definition?.yaml !== 'string' || !definition.yaml.trim())
+        throw new Error('工作流定义响应无法判读');
+      const cloned = copy || !definition.editable;
+      const target = cloned ? name + '_copy' : name;
+      return {
+        target, templateName:name, name:cloned ? null : name, revision:cloned ? null : definition.revision,
+        yaml:cloned ? definition.yaml.replace(/^name:.*$/m, 'name: ' + target) : definition.yaml,
+        note:cloned ? '已复制原定义。可修改 name 后另存个人工作流。' : '已读取保存版本。修改后可校验并保存。',
+      };
+    }, {inCanvas, startup});
+  }
+
+  async function openEditorDefinition(load, {
+    inCanvas, startup, keepYamlOnFailure, confirmation = '当前编辑器有未保存的修改，是否打开另一个工作流？',
+  }) {
+    if (!startup) cancelCanvasStartup();
+    if (editorBusy()) return false;
     if (_hasUnsavedEditorChanges() && typeof window.confirm === 'function'
-        && !window.confirm('当前编辑器有未保存的修改，是否打开另一个工作流？')) return false;
+        && !window.confirm(confirmation)) return false;
+    if (inCanvas) setView('canvas');
     newDraft();
     const status = el('wf-definition-status');
-    const fields = ['save', 'save-run', 'validate', 'visual', 'source', 'name', 'yaml'].map(id => el('wf-definition-' + id));
+    const fields = ['save', 'save-run', 'validate', 'visual', 'source', 'name', 'yaml', 'close'].map(id => el('wf-definition-' + id));
+    if (!startup) fields.push(el('wf-canvas-template-select'));
     const graph = _editor.graph;
     fields.forEach(field => { field.disabled = true; });
     setCanvasBusy(graph, true);
-    if (inCanvas) _editor.panel.classList.add('wf-editor-opening-canvas');
-    status.textContent = '正在读取保存定义…';
-    try {
-      const data = await _requestJson('/api/workflows/definitions/' + encodeURIComponent(name));
-      const definition = data.definition;
-      const cloned = copy || !definition.editable;
-      const target = cloned ? name + '_copy' : name;
-      _editor.name = cloned ? null : name;
-      _editor.revision = cloned ? null : definition.revision;
-      graph?.destroy(); _editor.graph = null; _canvasMode(false);
-      setEditorSource(target, cloned ? definition.yaml.replace(/^name:.*$/m, 'name: ' + target) : definition.yaml);
-      status.textContent = cloned ? '已复制原定义。可修改 name 后另存个人工作流。' : '已读取保存版本。修改后可校验并保存。';
-    } catch (error) { status.textContent = '读取失败：' + error.message; return false; }
-    finally {
+    const finishOpening = inCanvas ? beginCanvasOpen(startup) : null;
+    const release = releaseOnStartupCancel(startup, () => {
       fields.forEach(field => { field.disabled = false; });
       setCanvasBusy(graph, false);
-      if (inCanvas) _editor.panel.classList.remove('wf-editor-opening-canvas');
+      finishOpening?.();
+    });
+    const isCurrent = () => (!startup || startup.token === navToken)
+      && (!inCanvas || keepYamlOnFailure || _view === 'canvas');
+    status.textContent = inCanvas ? '正在打开工作流画布…' : '正在读取保存定义…';
+    try {
+      const {target, yaml, name = null, templateName = null, revision = null, note} = await load();
+      if (!isCurrent()) return false;
+      let fallbackStatus;
+      if (inCanvas) {
+        try {
+          const spec = await readCanvas(yaml, startup);
+          if (!isCurrent()) return false;
+          mountCanvas(spec, yaml);
+        } catch (error) {
+          if (!keepYamlOnFailure) throw error;
+          if (!isCurrent()) return false;
+          fallbackStatus = '画布转换失败，已保留生成的 YAML 源码以便检查与保存';
+        }
+      }
+      if (!inCanvas || fallbackStatus) {
+        graph?.destroy();
+        Object.assign(_editor, {graph:null, canvasSource:null, hasLoadedDraft:false});
+        _canvasMode(false);
+        status.textContent = fallbackStatus || note;
+      } else if (note && !templateName) {
+        status.textContent = note + ' 草稿尚未保存或执行。';
+      }
+      setEditorSource(target, yaml);
+      Object.assign(_editor, {name, revision, templateName, hasSourceDraft:true});
+      updateCanvasSwitcher();
+      return true;
+    } catch (error) {
+      if (isCurrent()) status.textContent = (inCanvas ? '画布未打开：' : '读取失败：') + error.message;
+      return false;
+    } finally {
+      release();
     }
-    return inCanvas ? showCanvas(true) : true;
   }
 
   async function editDefinition(action, openCard = false) {
@@ -1848,11 +2113,15 @@ steps:
          body: JSON.stringify({yaml: source, revision: name === _editor.name ? _editor.revision : null})});
       if (action === 'save') {
         _editor.name = data.definition.name; _editor.revision = data.definition.revision;
+        _editor.hasSourceDraft = true;
         _editor.baselineName = enteredName; _editor.baselineYaml = source;
         if (editSeq === _editor.editSeq) _editor.canvasDirty = false;
         status.textContent = '已保存个人工作流，尚未执行。关闭编辑后可配置并运行。';
         graph?.message('个人工作流已保存，尚未执行。关闭编辑后可配置并运行。');
-        _activeName = data.definition.name; _searchTerm = data.definition.name; _view = 'templates';
+        _editor.templateName = data.definition.name;
+        _activeName = data.definition.name;
+        if (openCard || _view !== 'canvas') _searchTerm = data.definition.name;
+        if (!_view) setView('templates');
         if (el('wf-search')) el('wf-search').value = _searchTerm;
         const refreshed = await refresh();
         if (openCard) {
@@ -1863,6 +2132,7 @@ steps:
             graph?.message(status.textContent);
           } else if (!_hasUnsavedEditorChanges()) {
             _editor.panel.hidden = true;
+            setView('templates');
             card.scrollIntoView({block:'start'});
             (card.querySelector('.wf-execute-btn') || card.querySelector('.wf-run-btn'))?.focus?.({preventScroll:true});
           }
@@ -1881,6 +2151,9 @@ steps:
   }
 
   // ============ 启动绑定 ============
+  window.addEventListener?.('activity-changed', event => {
+    if (event.detail.name !== 'workflows') setView(null);
+  });
   document.addEventListener('DOMContentLoaded', () => {
     mountAuthorToolbar();
     // 搜索框:实时过滤
@@ -1888,7 +2161,7 @@ steps:
     if (search) {
       search.addEventListener('input', () => {
         _searchTerm = search.value || '';
-        _renderList();
+        if (_view === 'templates') _renderList();
       });
     }
     // 视图切换由 chat.js 的 setActivity 统一分发（它会调 WorkflowClient.refresh()）。
@@ -1896,7 +2169,7 @@ steps:
     // 都会并发发两个 /api/workflows，已删除。
     // 命令式入口:window.runWorkflow(name)
     window.runWorkflow = function (name) {
-      _view = 'templates';
+      setView('templates');
       _activeName = name;
       refresh().then(() => _run(name));
     };
@@ -1914,9 +2187,9 @@ steps:
       const latest = ev.target.closest('[data-wf-refresh]');
       if (latest) { openRun(latest.dataset.wfRefresh); return; }
       const view = ev.target.closest('[data-wf-view]');
-      if (view) { switchView(view.dataset.wfView); return; }
+      if (view) return switchView(view.dataset.wfView);
       const history = ev.target.closest('[data-wf-history]');
-      if (history) { viewRun(history.dataset.wfHistory); return; }
+      if (history) return viewRun(history.dataset.wfHistory);
       const legacy = ev.target.closest('[data-wf-legacy]');
       if (legacy) { viewLegacy(legacy.dataset.wfLegacy); return; }
       const page = ev.target.closest('[data-wf-page]');
