@@ -27,6 +27,7 @@
     status: (rid) => `/api/workflows/runs/${encodeURIComponent(rid)}`,
     stop: (rid) => `/api/workflows/runs/${encodeURIComponent(rid)}/stop`,
     approval: (rid) => `/api/workflows/runs/${encodeURIComponent(rid)}/approval`,
+    output: (path) => '/api/workflows/output?path=' + encodeURIComponent(path),
   };
 
   // =================================================================
@@ -90,6 +91,10 @@
     };
   }
 
+  function isUnverifiedStep(step) {
+    return step.status === 'unverified' || (step.status === 'ok' && step.accept === 'unverified');
+  }
+
   function runSummaryText(steps, result) {
     const list = steps || [];
     const res = result || {};
@@ -101,8 +106,9 @@
     const skipCount = list.filter((s) => s.status === 'skipped').length;
     const accFailed = list.filter((s) => s.accept === 'failed');
     const accFailCount = accFailed.length;
+    const unverified = list.filter(isUnverifiedStep);
     // 「跑完**且**达标」—— 不许把没达标的算成成功
-    const verifiedCount = okCount - accFailCount;
+    const verifiedCount = okCount - accFailCount - unverified.filter(s => s.status === 'ok').length;
     // 没声明验收 ≠ 验过通过。汇总里报一次，步骤行不刷屏。
     //
     // ⚠ 2026-10-03 修：原来写的是 `s.accept === 'not_declared'`。
@@ -121,7 +127,7 @@
         || (s.accept == null && s.status === 'ok')).length;
     // 验收失败的步骤，其 warning 里已经含「验收未通过…」，不再重复计进 warn
     const warnCount = list.filter(
-      (s) => s.warning && s.accept !== 'failed').length;
+      (s) => (s.warning || s.status === 'warn') && s.accept !== 'failed' && !isUnverifiedStep(s)).length;
 
     const isOk = finalStatus === 'ok';
     const isPartial = finalStatus === 'partial';
@@ -131,6 +137,7 @@
     const failNote = failCount ? ` / ${failCount} 步失败` : '';
     const accNote = accFailCount ? ` / ${accFailCount} 步未通过验收` : '';
     const accNoneNote = accNoneCount ? ` / ${accNoneCount} 步未声明验收` : '';
+    const unverifiedNote = unverified.length ? ` / ${unverified.length} 步验收待核实` : '';
     const warnNote = warnCount ? ` / ${warnCount} 步有警告` : '';
     const skipNote = skipCount ? ` / ${skipCount} 步跳过` : '';
 
@@ -147,7 +154,7 @@
       //   ⚠ 注意 accNote（未通过验收）和 accNoneNote（没声明验收）是两回事，
       //     后端把它们分成两个计数器就是为了不让「没验过」混进「验过没过」。
       summary = `✅ 完成 · ${verifiedCount} 步` + accNote + warnNote +
-                accNoneNote + ` · ${elapsed} ms`;
+                accNoneNote + unverifiedNote + ` · ${elapsed} ms`;
       logMsg = `🎉 工作流完成 · 耗时 ${elapsed} ms` +
         (accFailCount
           ? `（⚠ ${accFailCount} 步未通过验收：${accFailed.map((s) => s.id).join('、')}）`
@@ -157,7 +164,7 @@
             : (warnCount ? `（其中 ${warnCount} 步有警告，详见日志）` : '')));
     } else if (isPartial) {
       summary = `⚠️ 部分完成 · ${verifiedCount} 步成功` + failNote + accNote +
-                warnNote + skipNote + accNoneNote;
+                warnNote + skipNote + accNoneNote + unverifiedNote;
       logMsg = `⚠️ 工作流部分完成：有些步骤没跑成或没达标，但已完成的步骤结果仍然有效` +
                 ` · 耗时 ${elapsed} ms` +
                 (accFailCount
@@ -169,7 +176,7 @@
         ? '已停止后续步骤；停止前完成的步骤和产物已保留。'
         : (res.error || '应用退出时运行没有结束，本次没有自动重跑');
     } else {
-      summary = `❌ 失败 · ${failCount} 步出错` + accNote;
+      summary = `❌ 失败 · ${failCount} 步出错` + accNote + unverifiedNote;
       logMsg = `⛔ 工作流失败 · 详见日志`;
     }
     return {
@@ -204,6 +211,7 @@
     const status = st.status || 'unknown';
     const warned = !!st.warning;
     const accFailed = st.accept === 'failed';
+    const unverified = isUnverifiedStep(st);
     // ⚠⚠ 2026-10-04 补：**未声明验收**也必须与「验收通过」长得不一样。
     //
     //   引擎的纪律是「模板没写 accept = 没验过」，`runSummaryText` 早就把它
@@ -240,14 +248,15 @@
     //   也要报验收是同一条原则）：一旦那份 warning 丢了或被覆盖，
     //   界面立刻退回绿色，而那正是本项目治了好几轮的假绿灯。
     const cls = status === 'failed' ? 'err'
-              : (warned || accFailed || accNone || status === 'skipped') ? 'warn'
+              : (warned || accFailed || accNone || unverified || status === 'warn' || status === 'skipped') ? 'warn'
               : status === 'ok' ? 'ok' : '';
     const attached = st.task_literature;
     const literature = attached ? (attached.state === 'saved' && st.bundle_path
       ? ` · 批准时文献材料已入包：${attached.papers} 篇、${attached.excerpts} 个索引文本选段（背景附件）`
       : ' · 文献材料已准备，材料包保存未确认') : '';
-    const text = `${_statusIcon(status)} [${status.toUpperCase()}` +
-      `${accFailed ? '·未通过验收' : (accNone ? '·未声明验收' : (st.accept === 'passed' ? '·验收通过' : ''))}] ${st.id}` +
+    const verification = accFailed ? '·未通过验收' : unverified ? '·验收待核实'
+      : accNone ? '·未声明验收' : st.accept === 'passed' ? '·验收通过' : '';
+    const text = `${unverified || status === 'warn' ? '⚠️' : _statusIcon(status)} [${status.toUpperCase()}${verification}] ${st.id}` +
       (st.error ? ` — ${st.error}` : '') +
       (warned ? ` ⚠ ${st.warning}` : '') +
       (st.accept_detail ? `（验收：${st.accept_detail}）` : '') + literature;
@@ -279,6 +288,13 @@
   let navToken = 0;
   let canvasStartup = null;
   let canvasStartupFailed = false;
+  let canvasRunToken = 0;
+  let canvasRun = null;
+  const activeRunIds = new Map();
+  const submittedCanvasRunIds = new Map();
+  const canvasApprovalRequests = new Map();
+  const canvasApprovalReceipts = new Map();
+  let canvasApprovalSequence = 0;
   let _historyOffset = 0;
   let _historyName = '';
   let _historyStatus = '';
@@ -453,8 +469,11 @@
     return `<div id="wf-template-content"${_view === 'canvas' && _editor ? ' hidden' : ''}>${html}</div>`;
   }
 
-  function setView(view) {
-    if (view !== 'canvas') cancelCanvasStartup();
+  function setView(view, resume = true) {
+    if (view !== 'canvas') {
+      cancelCanvasStartup();
+      if (_view === 'canvas' || (view !== _view && (canvasRun || _editor?.canvasPreparation))) resetCanvasRun();
+    }
     else canvasStartupFailed = false;
     const previous = _view;
     _view = view;
@@ -464,7 +483,13 @@
     if (panel && view === 'canvas') {
       placeEditor();
       panel.hidden = false;
-      if (previous !== 'canvas' && !el('wf-definition-canvas').hidden) _editor.graph?.redraw();
+      if (previous !== 'canvas' && !el('wf-definition-canvas').hidden) {
+        _editor.graph?.redraw();
+        if (resume) {
+          configureCanvasRun();
+          resumeCanvasRun();
+        }
+      }
     } else if (panel && (previous === 'canvas' || panel.parentNode === workspace)) panel.hidden = true;
     const content = el('wf-template-content');
     if (content) content.hidden = view === 'canvas' && Boolean(panel);
@@ -707,9 +732,17 @@
     detail.innerHTML = '<div class="panel-loading">正在读取运行记录…</div>';
     try {
       const run = await _requestJson(API.status(runId));
-      if (request !== _detailRequest) return;
+      if (_view !== 'history' || request !== _detailRequest) return;
       if (!RUN_LABEL[run.status] || !Array.isArray(run.steps)) throw new Error(run.reason || '运行记录无法判读');
+      rememberActiveRun(run.name, runId, run);
       detail.innerHTML = `<div class="pro-meta">${escapeHtml(run.name || '')} · ${escapeHtml(RUN_LABEL[run.status])}</div><div class="wf-flowchart-host"></div>`;
+      if (run.name) {
+        const canvasButton = document.createElement('button');
+        canvasButton.type = 'button'; canvasButton.className = 'panel-btn';
+        canvasButton.textContent = '🎨 画布编排';
+        canvasButton.addEventListener('click', () => openDefinition(run.name, false, true, null, runId));
+        detail.appendChild(canvasButton);
+      }
       detail.insertAdjacentHTML('beforeend', _taskContextHtml(run.task_context, true));
       if (run.task_context?.id && /^[a-f0-9]{32}$/.test(run.task_context.id)) detail.insertAdjacentHTML('beforeend', `<button type="button" data-task-review="${escapeHtml(run.task_context.id)}" data-review-run="${escapeHtml(runId)}">验收本次运行的科研证据</button>`);
       detail.insertAdjacentHTML('beforeend', stopControlsHtml(runId, run));
@@ -900,14 +933,14 @@
     `;
   }
 
-  function parameterControlHtml(p, multiline = false) {
+  function parameterControlHtml(p, multiline = false, blankCollections = false) {
     const type = p.type || 'string';
     const attrs = `class="wf-param-input" data-pname="${escapeHtml(p.name)}" data-ptype="${escapeHtml(type)}" aria-label="${escapeHtml(p.name)}"`;
     if (type === 'boolean') {
       return `<select ${attrs}>${p.default == null ? '<option value="" selected>请选择</option>' : ''}<option value="true"${p.default === true ? ' selected' : ''}>true</option><option value="false"${p.default === false ? ' selected' : ''}>false</option></select>`;
     }
     if (type === 'array' || type === 'object' || type === 'list') {
-      const value = p.default == null ? (type === 'object' ? '{}' : '[]') : JSON.stringify(p.default);
+      const value = p.default == null ? (blankCollections ? '' : type === 'object' ? '{}' : '[]') : JSON.stringify(p.default);
       return `<textarea ${attrs} rows="3" spellcheck="false" placeholder="${type === 'object' ? 'JSON 对象' : 'JSON 数组，例如 [&quot;/path/paper.pdf&quot;]'}">${escapeHtml(value)}</textarea>`;
     }
     if (type === 'string' && multiline) {
@@ -1001,6 +1034,12 @@
   }
 
   // ============ 运行 ============
+  async function readStepOutput(path, signal) {
+    const data = await _requestJson(API.output(path), {signal});
+    if (data.status !== 'ok' || typeof data.content !== 'string') throw new Error(data.error || '产物响应无法判读');
+    return data.content;
+  }
+
   function stopControlsHtml(runId, run) {
     if (!run || !['pending', 'running'].includes(run.status)) return '';
     const requested = run.stop_requested === true;
@@ -1055,15 +1094,20 @@
     buttons.forEach(b => { b.disabled = true; }); note.textContent = '正在提交当前节点的决定…';
     const {runId,stepId,requestId,approved} = button.dataset;
     try {
-      const data = await _requestJson(API.approval(runId), {method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({step_id:stepId,request_id:requestId,approved:approved==='true'})});
-      if (data.status !== 'decision_received' || data.run_id !== runId || data.decision?.request_id !== requestId
-          || data.decision?.step_id !== stepId || data.decision?.state !== (approved==='true' ? 'approved':'rejected')) throw new Error('确认回执与当前请求不一致');
+      await requestApproval(runId, stepId, requestId, approved==='true');
       note.textContent = '决定已接收；等待后续实际运行状态。可点“查看最新状态”读取结果。';
     } catch (e) {
       buttons.forEach(b => { b.disabled = b.dataset.allowed !== 'true'; });
       note.textContent = '决定未确认：' + e.message + '；请查看最新状态，不要据此判断后续已执行。';
     }
+  }
+
+  async function requestApproval(runId, stepId, requestId, approved, signal) {
+    const data = await _requestJson(API.approval(runId), {method:'POST',headers:{'Content-Type':'application/json'},signal,
+      body:JSON.stringify({step_id:stepId,request_id:requestId,approved})});
+    if (data.status !== 'decision_received' || data.run_id !== runId || data.decision?.request_id !== requestId
+        || data.decision?.step_id !== stepId || data.decision?.state !== (approved ? 'approved':'rejected'))
+      throw new Error('确认回执与当前请求不一致');
   }
 
   async function stopRun(button) {
@@ -1072,14 +1116,19 @@
     button.disabled = true;
     if (note) note.textContent = '正在发送停止请求…';
     try {
-      const data = await _requestJson(API.stop(runId), { method: 'POST' });
-      if (!['stop_requested', 'already_finished'].includes(data.status)) throw new Error('停止回执无法判读');
+      const data = await requestStop(runId);
       button.textContent = data.status === 'stop_requested' ? '等待当前步骤返回' : '运行已结束';
       if (note) note.textContent = data.message;
     } catch (e) {
       button.disabled = false;
       if (note) note.textContent = `停止请求未确认：${e.message}；请查看最新状态。`;
     }
+  }
+
+  async function requestStop(runId, signal) {
+    const data = await _requestJson(API.stop(runId), {method:'POST',signal});
+    if (!['stop_requested', 'already_finished'].includes(data.status)) throw new Error('停止回执无法判读');
+    return data;
   }
 
   function updateStopControls(runId, run) {
@@ -1213,6 +1262,8 @@
     //   结果整段轮询（实测可达 10~600s）是一条**静止的满条** ——
     //   「还在跑」被画成「100%」。**换了张脸的同一个假进度。**
     if (data && data.status === 'accepted' && data.run_id) {
+      rememberActiveRun(name, data.run_id, {status:'pending'},true);
+      if (_view === 'canvas' && savedCanvasName() === name) resumeCanvasRun();
       if (runner) {
         const previous = runner.querySelector('.wf-stop-controls');
         if (previous) previous.remove();
@@ -1273,9 +1324,7 @@
           if (pre.dataset.loaded) { pre.classList.toggle('hidden'); return; }
           btn.disabled = true;
           try {
-            const data = await _requestJson('/api/workflows/output?path=' + encodeURIComponent(s.output_path));
-            if (data.status !== 'ok' || typeof data.content !== 'string') throw new Error(data.error || '产物响应无法判读');
-            pre.textContent = data.content || '（产出是空文件）';
+            pre.textContent = await readStepOutput(s.output_path) || '（产出是空文件）';
             pre.dataset.loaded = '1';
           } catch (e) { pre.textContent = '读不出来：' + e.message; }
           finally { btn.disabled = false; pre.classList.remove('hidden'); }
@@ -1467,6 +1516,7 @@
         continue;
       }
       if (j) { updateStopControls(runId, j); updateApprovalControls(runId, j); }
+      if (j) rememberActiveRun(name, runId, j);
       if (j && j.status === 'unknown') {
         _stopIndeterminate();
         if (text) {
@@ -1784,12 +1834,42 @@ steps:
         <button class="panel-btn" type="button" data-wf-author="distill">🧪 从任务提炼工作流</button>
       </div>
       <header class="wf-definition-header"><h3 id="wf-definition-title">编辑工作流定义</h3>
-        <button type="button" class="panel-btn wf-canvas-primary" id="wf-definition-save-run" hidden>▶ 保存并去运行</button>
+        <div class="wf-canvas-header-actions">
+          <button type="button" class="panel-btn wf-canvas-primary" id="wf-definition-save-run" hidden>▶ 保存并去运行</button>
+          <button type="button" class="panel-btn wf-canvas-primary" id="wf-definition-run-now" hidden>▶ 原地运行</button>
+        </div>
       </header>
-      <p>保存为本机个人工作流，可从运行面板配置并执行。保存和校验不会执行节点。</p>
+      <p id="wf-definition-source-description">保存为本机个人工作流，可从运行面板配置并执行。保存和校验不会执行节点。</p>
       <label for="wf-definition-name">保存名称（与 YAML name 一致）</label>
       <input id="wf-definition-name" type="text" spellcheck="false" />
       <div class="wf-editor-actions"><button type="button" id="wf-definition-visual">画布编辑</button><button type="button" id="wf-definition-source" hidden>返回 YAML</button></div>
+      <details id="wf-canvas-run-bar" hidden>
+        <summary>运行参数与拍板设置</summary>
+        <div id="wf-canvas-run-params"></div>
+        <div class="wf-canvas-run-options">
+          <label><input type="checkbox" id="wf-canvas-interactive-human"> 交互式人工拍板</label>
+          <button type="button" class="panel-btn" id="wf-canvas-run-confirm">确认并运行</button>
+        </div>
+      </details>
+      <div id="wf-canvas-run-status" class="wf-canvas-run-status" hidden>
+        <div class="wf-canvas-run-meta">
+          <strong id="wf-canvas-run-summary" role="status"></strong>
+          <span id="wf-canvas-run-elapsed"></span>
+          <span id="wf-canvas-run-telemetry" class="wf-canvas-telemetry" hidden></span>
+        </div>
+        <div class="wf-canvas-run-options">
+          <button type="button" class="panel-btn" id="wf-canvas-run-stop" hidden>⏹ 停止运行</button>
+          <button type="button" class="panel-btn" id="wf-canvas-run-clear">清除运行态</button>
+        </div>
+        <div id="wf-canvas-run-note" role="status" hidden></div>
+        <div id="wf-canvas-approval-fallback" class="wf-node-values" hidden>
+          <pre id="wf-canvas-approval-evidence" class="wf-graph-live-evidence"></pre>
+          <div class="wf-graph-run-actions">
+            <button type="button" data-wf-canvas-decision="approve">✅ 批准并继续</button>
+            <button type="button" data-wf-canvas-decision="reject">✋ 拒绝并中止</button>
+          </div>
+        </div>
+      </div>
       <section id="wf-definition-canvas" hidden aria-label="可视化编辑区"></section>
       <label id="wf-definition-yaml-label" for="wf-definition-yaml">YAML 定义</label>
       <textarea id="wf-definition-yaml" spellcheck="false" aria-label="YAML 定义"></textarea>
@@ -1813,6 +1893,7 @@ steps:
     el('wf-definition-close').addEventListener('click', () => {
       panel.hidden = true;
       if (_view === 'canvas') return switchView('templates');
+      resetCanvasRun();
     });
     el('wf-canvas-template-select').addEventListener('change', async ev => {
       const select = ev.target, name = select.value;
@@ -1826,6 +1907,17 @@ steps:
     el('wf-definition-validate').addEventListener('click', () => editDefinition('validate'));
     el('wf-definition-save').addEventListener('click', () => editDefinition('save'));
     el('wf-definition-save-run').addEventListener('click', saveAndOpenRunPanel);
+    el('wf-definition-run-now').addEventListener('click', () => runInCanvas(false));
+    el('wf-canvas-run-confirm').addEventListener('click', () => runInCanvas(true));
+    el('wf-canvas-interactive-human').addEventListener('change', () => { _editor.canvasHumanEdited = true; });
+    el('wf-canvas-run-stop').addEventListener('click', () => stopCanvasRun(canvasRun));
+    el('wf-canvas-run-clear').addEventListener('click', resetCanvasRun);
+    el('wf-canvas-approval-fallback').addEventListener('click', event => {
+      const choice = event.target.closest('[data-wf-canvas-decision]');
+      const gate = canvasRun && window.WorkflowGraph.pendingApproval(canvasRun.snapshot);
+      if (choice && !choice.disabled && gate && !el('wf-canvas-approval-fallback').hidden)
+        return decideCanvasApproval(canvasRun,gate,choice.dataset.wfCanvasDecision === 'approve');
+    });
     el('wf-definition-visual').addEventListener('click', () => showCanvas());
     el('wf-definition-source').addEventListener('click', async () => { if (await applyCanvas()) _canvasMode(false); });
   }
@@ -1868,6 +1960,8 @@ steps:
   function markCanvasDirty() {
     _editor.canvasDirty = true;
     _editor.editSeq++;
+    configureCanvasRun();
+    if (currentCanvasRun(canvasRun)) paintCanvasApprovalFallback(canvasRun,canvasApprovalState(canvasRun));
   }
 
   function _hasUnsavedEditorChanges() {
@@ -1913,14 +2007,20 @@ steps:
     el('wf-definition-canvas').hidden = !visible;
     el('wf-definition-yaml').hidden = visible;
     el('wf-definition-yaml-label').hidden = visible;
+    el('wf-definition-source-description').hidden = visible;
     el('wf-definition-source-hint').hidden = visible;
     el('wf-definition-visual').hidden = visible;
     el('wf-definition-source').hidden = !visible;
     el('wf-definition-save-run').hidden = !visible;
+    el('wf-definition-run-now').hidden = !visible;
     el('wf-canvas-switcher').hidden = !visible;
     el('wf-definition-title').textContent = visible ? '工作流编排画布' : '编辑工作流定义';
     if (visible) _editor.panel.classList.add('wf-editor-visual');
-    else _editor.panel.classList.remove('wf-editor-visual');
+    else {
+      _editor.panel.classList.remove('wf-editor-visual');
+      el('wf-canvas-run-bar').hidden = true;
+      resetCanvasRun();
+    }
   }
 
   async function readCanvas(source, startup) {
@@ -1934,6 +2034,8 @@ steps:
 
   function mountCanvas(spec, source) {
     const previous = _editor.graph;
+    resetCanvasRun();
+    _editor.canvasParamKey = null;
     const wasVisible = !el('wf-definition-canvas').hidden;
     _canvasMode(true);
     try {
@@ -1965,6 +2067,8 @@ steps:
       if (!isCurrent()) return false;
       if (source !== el('wf-definition-yaml').value) throw new Error('读取期间原文已修改，请重新打开画布');
       mountCanvas(spec, source);
+      configureCanvasRun();
+      resumeCanvasRun();
       return true;
     } catch (error) {
       if (isCurrent()) {
@@ -1974,6 +2078,7 @@ steps:
       return false;
     } finally {
       release();
+      updateCanvasRunButtons();
     }
   }
 
@@ -2012,8 +2117,9 @@ steps:
       const propertySource = graph.inspector.querySelector('textarea')?.value;
       if (source !== _editor.canvasSource) throw new Error('YAML 原文已变化，请返回原文重新打开画布');
       const data = await _requestJson('/api/workflows/definitions/canvas', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({yaml:source,spec})});
+      if (typeof data.yaml !== 'string' || !data.yaml.trim()) throw new Error('画布转换未返回可保存的 YAML');
       if (graph !== _editor.graph || graph.model.version !== version || el('wf-definition-yaml').value !== source
-          || el('wf-definition-name').value.trim() !== spec.name || graph.inspector.querySelector('textarea')?.value !== propertySource)
+          || el('wf-definition-name').value.trim() !== spec.name || graph.inspector.querySelector('textarea')?.value !== propertySource || graph.hasDrafts())
         throw new Error('转换期间定义已修改，请重新应用画布');
       el('wf-definition-yaml').value = data.yaml; _editor.canvasSource = data.yaml;
       graph.message('画布修改已同步到 YAML，尚未保存或执行。');
@@ -2021,7 +2127,7 @@ steps:
     } catch(error) { el('wf-definition-status').textContent = '画布未应用：' + error.message; return false; }
   }
 
-  function openDefinition(name, copy = false, inCanvas = false, startup = null) {
+  function openDefinition(name, copy = false, inCanvas = false, startup = null, runId = null) {
     return openEditorDefinition(async () => {
       const {definition} = await requestEditorJson('/api/workflows/definitions/' + encodeURIComponent(name), undefined, startup);
       if (typeof definition?.yaml !== 'string' || !definition.yaml.trim())
@@ -2030,23 +2136,25 @@ steps:
       const target = cloned ? name + '_copy' : name;
       return {
         target, templateName:name, name:cloned ? null : name, revision:cloned ? null : definition.revision,
+        runOriginal:!definition.editable, publishedName:definition.name === name ? name : null,
         yaml:cloned ? definition.yaml.replace(/^name:.*$/m, 'name: ' + target) : definition.yaml,
         note:cloned ? '已复制原定义。可修改 name 后另存个人工作流。' : '已读取保存版本。修改后可校验并保存。',
       };
-    }, {inCanvas, startup});
+    }, {inCanvas, startup, runId});
   }
 
   async function openEditorDefinition(load, {
-    inCanvas, startup, keepYamlOnFailure, confirmation = '当前编辑器有未保存的修改，是否打开另一个工作流？',
+    inCanvas, startup, runId, keepYamlOnFailure, confirmation = '当前编辑器有未保存的修改，是否打开另一个工作流？',
   }) {
     if (!startup) cancelCanvasStartup();
     if (editorBusy()) return false;
     if (_hasUnsavedEditorChanges() && typeof window.confirm === 'function'
         && !window.confirm(confirmation)) return false;
-    if (inCanvas) setView('canvas');
+    if (inCanvas) setView('canvas', false);
     newDraft();
+    resetCanvasRun();
     const status = el('wf-definition-status');
-    const fields = ['save', 'save-run', 'validate', 'visual', 'source', 'name', 'yaml', 'close'].map(id => el('wf-definition-' + id));
+    const fields = ['save', 'save-run', 'run-now', 'validate', 'visual', 'source', 'name', 'yaml', 'close'].map(id => el('wf-definition-' + id));
     if (!startup) fields.push(el('wf-canvas-template-select'));
     const graph = _editor.graph;
     fields.forEach(field => { field.disabled = true; });
@@ -2060,8 +2168,9 @@ steps:
     const isCurrent = () => (!startup || startup.token === navToken)
       && (!inCanvas || keepYamlOnFailure || _view === 'canvas');
     status.textContent = inCanvas ? '正在打开工作流画布…' : '正在读取保存定义…';
+    let opened = false;
     try {
-      const {target, yaml, name = null, templateName = null, revision = null, note} = await load();
+      const {target, yaml, name = null, templateName = null, revision = null, runOriginal = false, publishedName = null, note} = await load();
       if (!isCurrent()) return false;
       let fallbackStatus;
       if (inCanvas) {
@@ -2084,23 +2193,27 @@ steps:
         status.textContent = note + ' 草稿尚未保存或执行。';
       }
       setEditorSource(target, yaml);
-      Object.assign(_editor, {name, revision, templateName, hasSourceDraft:true});
+      Object.assign(_editor, {name, revision, templateName, canvasTemplate:templateName, runOriginal, publishedName, hasSourceDraft:true});
       updateCanvasSwitcher();
+      if (!el('wf-definition-canvas').hidden) configureCanvasRun();
+      opened = true;
       return true;
     } catch (error) {
       if (isCurrent()) status.textContent = (inCanvas ? '画布未打开：' : '读取失败：') + error.message;
       return false;
     } finally {
       release();
+      if (inCanvas && isCurrent()) resumeCanvasRun(opened ? runId : null);
+      updateCanvasRunButtons();
     }
   }
 
-  async function editDefinition(action, openCard = false) {
+  async function editDefinition(action, openCard = false, inPlace = false) {
     const graph = _editor.graph;
     if (el('wf-definition-save').disabled || el('wf-definition-validate').disabled || graph?.busy) return;
     const enteredName = el('wf-definition-name').value, name = enteredName.trim();
     const status = el('wf-definition-status');
-    const fields = ['save', 'save-run', 'validate', 'visual', 'source', 'name', 'yaml', 'close'].map(id => el('wf-definition-' + id));
+    const fields = ['save', 'save-run', 'run-now', 'validate', 'visual', 'source', 'name', 'yaml', 'close'].map(id => el('wf-definition-' + id));
     fields.forEach(field => { field.disabled = true; });
     setCanvasBusy(graph, true);
     try {
@@ -2112,10 +2225,19 @@ steps:
         {method: action === 'save' ? 'PUT' : 'POST', headers: {'Content-Type': 'application/json'},
          body: JSON.stringify({yaml: source, revision: name === _editor.name ? _editor.revision : null})});
       if (action === 'save') {
+        if (inPlace && (data.definition?.name !== name || !data.definition.revision)) throw new Error('保存回执与当前定义不一致');
         _editor.name = data.definition.name; _editor.revision = data.definition.revision;
+        _editor.publishedName = data.definition.name;
         _editor.hasSourceDraft = true;
         _editor.baselineName = enteredName; _editor.baselineYaml = source;
         if (editSeq === _editor.editSeq) _editor.canvasDirty = false;
+        if (inPlace) {
+          status.textContent = '定义已保存并校验。';
+          graph?.message(status.textContent);
+          _editor.templateName = data.definition.name;
+          updateCanvasSwitcher();
+          return data.definition.name;
+        }
         status.textContent = '已保存个人工作流，尚未执行。关闭编辑后可配置并运行。';
         graph?.message('个人工作流已保存，尚未执行。关闭编辑后可配置并运行。');
         _editor.templateName = data.definition.name;
@@ -2143,11 +2265,447 @@ steps:
     finally {
       setCanvasBusy(graph, false);
       fields.forEach(field => { field.disabled = false; });
+      updateCanvasRunButtons();
     }
   }
 
   function saveAndOpenRunPanel() {
     return editDefinition('save', true);
+  }
+
+  function savedCanvasName() {
+    // 未修改的内置画布仍对应原模板；修改后由保存回执提供个人工作流名称。
+    return _editor?.name || (_editor?.runOriginal && _editor.templateName) || null;
+  }
+
+  function canvasParameterMetadata() {
+    const template = _editor.canvasTemplate ?? _editor.templateName;
+    const declared = _editor.graph.model.spec.params ?? _templates.find(t => t.name === template)?.params ?? [];
+    const entries = Array.isArray(declared) ? declared : Object.entries(declared).map(([name, value]) => ({
+      ...(value && typeof value === 'object' && !Array.isArray(value) ? value : {default:value}), name,
+    }));
+    const prefill = _prefillContext?.name === template && !_prefillContext.dismissed ? _prefillContext.params : {};
+    const aliases = new Map([['list','array'],['int','integer'],['float','number'],['bool','boolean'],['str','string']]);
+    return entries.map(param => {
+      const value = param.default;
+      const inferred = Array.isArray(value) ? 'array' : value == null ? 'string' : typeof value;
+      const type = aliases.get(param.type) || param.type || (Number.isInteger(value) ? 'integer' : inferred);
+      let initial = Object.hasOwn(prefill,param.name) ? prefill[param.name] : value;
+      if (type === 'boolean' && typeof initial === 'string') {
+        const literal = initial.trim().toLowerCase();
+        if (['true','1','yes','是'].includes(literal)) initial = true;
+        if (['false','0','no','否'].includes(literal)) initial = false;
+      }
+      if (['array','object'].includes(type) && typeof initial === 'string') {
+        try { initial = JSON.parse(initial); } catch { /* 参数输入保留原值供修改。 */ }
+      }
+      return {...param,type,default:initial};
+    });
+  }
+
+  function configureCanvasRun() {
+    const graph = _editor?.graph, bar = el('wf-canvas-run-bar');
+    if (!graph || !bar || graph.host.hidden) return;
+    const params = _editor.canvasParams = canvasParameterMetadata();
+    const hasGate = graph.model.spec.steps.some(step => step.type === 'human' ||
+      (!step.type && !Object.hasOwn(step,'skill') && !Object.hasOwn(step,'prompt')));
+    const key = JSON.stringify(params);
+    if (_editor.canvasParamKey !== key) {
+      _editor.canvasParamKey = key;
+      _editor.canvasHumanEdited = false;
+      bar.open = false;
+      el('wf-canvas-run-params').innerHTML = params.map(p => `<label>${escapeHtml(p.name)}${p.required === true ? ' <small>必填</small>' : ''}
+        ${parameterControlHtml(p,PLAYBOOK_MULTILINE_PARAMS.has(p.name),true)}</label>`).join('');
+    }
+    if (!_editor.canvasHumanEdited) el('wf-canvas-interactive-human').checked = hasGate;
+    bar.hidden = !params.length && !hasGate;
+  }
+
+  function collectCanvasParameters() {
+    const fields = [...el('wf-canvas-run-params').querySelectorAll('.wf-param-input')];
+    const declarations = new Map((_editor.canvasParams || []).map(p => [p.name,p]));
+    const params = collectParameters(fields.filter(field => {
+      const decl = declarations.get(field.dataset.pname);
+      if (field.value.trim()) return true;
+      if (decl.required === true) throw new Error(decl.name + '：请填写必填参数');
+      return decl.default != null && decl.type === 'string';
+    }));
+    for (const {name,required} of declarations.values()) {
+      const value = params[name];
+      if (required === true && value && typeof value === 'object' && !Object.keys(value).length)
+        throw new Error(name + '：请填写必填参数');
+    }
+    return params;
+  }
+
+  function canvasRunIsActive(run) {
+    return ['pending','running','waiting'].includes(run?.status);
+  }
+
+  function rememberActiveRun(name, runId, run, prefer = false) {
+    if (!name || !runId || (run.name && run.name !== name)) return;
+    const latest = activeRunIds.get(name);
+    if (canvasRunIsActive(run) && (prefer || !latest)) activeRunIds.set(name,runId);
+    else if (!canvasRunIsActive(run) && latest === runId && run.status !== 'unavailable') activeRunIds.delete(name);
+  }
+
+  function updateCanvasRunButtons() {
+    const button = el('wf-definition-run-now');
+    if (!button) return;
+    const busy = Boolean(editorBusy() || _editor.canvasPreparation || canvasRun?.submitting || canvasRun?.recovering
+      || (canvasRunIsActive(canvasRun?.snapshot) && !canvasRun.finished));
+    button.disabled = busy;
+    el('wf-canvas-run-confirm').disabled = busy;
+  }
+
+  function cancelCanvasPoll(session) {
+    if (!session) return;
+    clearTimeout(session.timer);
+    session.timer = null;
+    const poll = session.poll;
+    session.poll = null;
+    poll?.controller?.abort();
+  }
+
+  function resetCanvasRun() {
+    ++canvasRunToken;
+    const session = canvasRun;
+    canvasRun = null;
+    if (_editor) _editor.canvasPreparation = null;
+    cancelCanvasPoll(session);
+    session?.controller?.abort();
+    _editor?.graph?.setRunState(null);
+    const status = el('wf-canvas-run-status');
+    if (status) {
+      status.hidden = true;
+      el('wf-canvas-approval-fallback').hidden = true;
+      updateCanvasRunButtons();
+    }
+  }
+
+  function canvasAbortController() {
+    return typeof AbortController === 'function' ? new AbortController() : null;
+  }
+
+  function beginCanvasRun(name) {
+    resetCanvasRun();
+    canvasRun = {name, graph:_editor.graph, token:canvasRunToken, controller:canvasAbortController(), watchStart:Date.now()};
+    return canvasRun;
+  }
+
+  function currentCanvasRun(session) {
+    return Boolean(session && session === canvasRun && session.token === canvasRunToken &&
+      _editor?.graph === session.graph && !session.graph.host.hidden && !_editor.panel.hidden);
+  }
+
+  function resumeCanvasRun(runId = null) {
+    const name = savedCanvasName();
+    if (!name || !_editor.graph || _editor.graph.host.hidden || _editor.panel.hidden || _editor.canvasPreparation) return;
+    if (canvasRun) return;
+    const known = runId || submittedCanvasRunIds.get(name) || activeRunIds.get(name);
+    if (known) {
+      const session = beginCanvasRecovery(name,known);
+      void pollCanvasRun(session);
+    } else if (_editor.publishedName === name) {
+      const session = beginCanvasRecovery(name);
+      void discoverCanvasRun(session);
+    }
+  }
+
+  function beginCanvasRecovery(name, runId) {
+    const session = beginCanvasRun(name);
+    Object.assign(session,{recovering:true,runId});
+    paintCanvasRun(session);
+    return session;
+  }
+
+  async function discoverCanvasRun(session) {
+    const name = encodeURIComponent(session.name);
+    const results = await Promise.allSettled(['running','pending'].map(status =>
+      _requestJson(API.history + '?limit=1&name=' + name + '&status=' + status, {signal:session.controller?.signal})));
+    if (!currentCanvasRun(session)) return;
+    const candidates = results.flatMap(result => result.status === 'fulfilled' && Array.isArray(result.value.runs) ? result.value.runs : [])
+      .filter(run => run.name === session.name && run.run_id && canvasRunIsActive(run))
+      .sort((a,b) => (b.started_ts || 0) - (a.started_ts || 0));
+    session.runId = submittedCanvasRunIds.get(session.name) || activeRunIds.get(session.name) || candidates[0]?.run_id;
+    if (session.runId) void pollCanvasRun(session);
+    else resetCanvasRun();
+  }
+
+  function canvasApprovalKey(runId, requestId) {
+    return `${runId}:${requestId}`;
+  }
+
+  function canvasApprovalState(session) {
+    const gate = window.WorkflowGraph.pendingApproval(session.snapshot);
+    const request = gate && canvasApprovalRequests.get(canvasApprovalKey(session.runId,gate.request_id));
+    const receipt = canvasApprovalReceipts.get(session.runId);
+    const received = gate && receipt?.requestId === gate.request_id;
+    return {
+      gate, evidence:gate ? window.WorkflowGraph.approvalEvidence(gate) : null,
+      locked:Boolean(session.finished || session.stopPending || session.stopReceived || request || received),
+      note:request?.note || (received ? receipt : session.approvalNote),
+    };
+  }
+
+  function paintCanvasApprovalFallback(session, approval) {
+    const {gate,evidence,locked} = approval;
+    const fallback = el('wf-canvas-approval-fallback');
+    fallback.hidden = !gate || session.graph.model.spec.steps.some(step => step.id === gate.step_id);
+    if (!fallback.hidden) {
+      setCanvasText('wf-canvas-approval-evidence',evidence.text);
+      const [approve,reject] = fallback.querySelectorAll('[data-wf-canvas-decision]');
+      approve.disabled = locked || !evidence.readable;
+      reject.disabled = locked;
+    }
+  }
+
+  function canvasTelemetry(run) {
+    const chips = [];
+    const budget = run?.budget_state;
+    const state = typeof budget === 'string' ? budget : budget?.stage || budget?.state || budget?.mode || budget?.status;
+    const tokens = budget?.spent_tokens ?? budget?.tokens_used ?? budget?.used_tokens ?? budget?.total_tokens ?? budget?.tokens;
+    if ((typeof state === 'string' && state) || Number.isFinite(tokens)) {
+      const used = Number.isFinite(tokens) ? (tokens >= 1000 ? +(tokens / 1000).toFixed(1) + 'k' : tokens) + ' tok' : '';
+      chips.push('预算 ' + [typeof state === 'string' ? state : '',used].filter(Boolean).join(' · '));
+    }
+    const relay = Array.isArray(run?.relay_events) && run.relay_events.at(-1);
+    const target = relay?.to || relay?.to_provider || relay?.target || relay?.provider;
+    if (typeof target === 'string' && target) chips.push('已接力 → ' + target);
+    return chips.join(' / ');
+  }
+
+  function paintCanvasRun(session) {
+    if (!currentCanvasRun(session)) return;
+    const run = session.snapshot;
+    const active = canvasRunIsActive(run) && !session.finished;
+    const approval = canvasApprovalState(session);
+    const {gate,evidence,locked,note} = approval;
+    const summary = run && !canvasRunIsActive(run) ? runSummaryText(run.steps,run).summary
+      : gate ? '等待人工拍板 · ' + gate.step_id
+      : RUN_LABEL[run?.status] || (session.recovering ? '正在确认运行状态…' : '正在提交运行请求…');
+    const elapsed = run?.elapsed_ms;
+    const telemetry = canvasTelemetry(run);
+    el('wf-canvas-run-status').hidden = false;
+    setCanvasText('wf-canvas-run-summary',session.message || summary);
+    setCanvasText('wf-canvas-run-elapsed',Number.isFinite(elapsed) ? '耗时 ' + (elapsed < 1000 ? elapsed + ' ms' : _fmtElapsed(elapsed)) : '');
+    setCanvasText('wf-canvas-run-telemetry',telemetry);
+    const evidenceWarning = evidence && !evidence.readable ? evidence.text : '';
+    setCanvasText('wf-canvas-run-note',[session.stopNote,note?.text,evidenceWarning,session.pollNote,run?.error || run?.reason].filter(Boolean).join(' · '));
+    const stop = el('wf-canvas-run-stop');
+    stop.hidden = !active;
+    stop.disabled = Boolean(run?.stop_requested || session.stopPending || session.stopReceived);
+    stop.textContent = stop.disabled ? '等待当前步骤返回' : '⏹ 停止运行';
+    el('wf-canvas-run-clear').disabled = Boolean(session.submitting || session.recovering);
+    paintCanvasApprovalFallback(session,approval);
+    session.graph.setRunState(run, {approvalLocked:locked,allowApproval:evidence?.readable,approvalNote:note,
+      decideApproval:(approval,approved) => decideCanvasApproval(session,approval,approved),
+      readOutput:readStepOutput});
+    updateCanvasRunButtons();
+  }
+
+  function setCanvasText(id, value) {
+    const field = el(id);
+    if (field.textContent !== value) field.textContent = value;
+    field.hidden = !value;
+  }
+
+  function observeCanvasApproval(session, run) {
+    const requestId = window.WorkflowGraph.pendingApproval(run)?.request_id;
+    for (const [key,request] of canvasApprovalRequests) {
+      if (request.runId === session.runId && request.requestId !== requestId) canvasApprovalRequests.delete(key);
+    }
+    const receipt = canvasApprovalReceipts.get(session.runId);
+    if (receipt && receipt.requestId !== requestId) {
+      session.approvalNote = receipt;
+      canvasApprovalReceipts.delete(session.runId);
+    }
+  }
+
+  function forgetSubmittedCanvasRun(name, runId) {
+    if (submittedCanvasRunIds.get(name) === runId) submittedCanvasRunIds.delete(name);
+  }
+
+  async function pollCanvasRun(session) {
+    if (!currentCanvasRun(session) || session.finished) return;
+    // 停止或拍板回执会立即发起新查询，旧查询即使迟到也不能覆盖它。
+    cancelCanvasPoll(session);
+    if (Date.now() - session.watchStart > _POLL_MAX_MS) {
+      session.finished = true;
+      session.recovering = false;
+      session.message = '仍未收到终态，后端可能仍在运行';
+      paintCanvasRun(session);
+      return;
+    }
+    const poll = {controller:canvasAbortController()};
+    session.poll = poll;
+    const isCurrent = () => currentCanvasRun(session) && session.poll === poll;
+    try {
+      const run = await _requestJson(API.status(session.runId), {method:'GET',signal:poll.controller?.signal});
+      if (!isCurrent()) return;
+      if ((run.run_id && run.run_id !== session.runId) || (run.name && run.name !== session.name)) {
+        session.finished = true;
+        session.recovering = false;
+        session.message = '运行记录与当前工作流不匹配';
+      } else if (run.status === 'unknown') {
+        session.finished = true;
+        session.recovering = false;
+        session.pollNote = session.launchError || '';
+        session.message = '查不到这条运行：' + (run.reason || '未知原因');
+        forgetSubmittedCanvasRun(session.name,session.runId);
+        rememberActiveRun(session.name,session.runId,run);
+      } else {
+        if (!Array.isArray(run.steps) || !['waiting',...Object.keys(RUN_LABEL)].includes(run.status))
+          throw new Error(run.reason || '运行状态响应无法判读');
+        session.pollNote = '';
+        session.recovering = false;
+        session.snapshot = {...run,run_id:session.runId};
+        session.finished = !canvasRunIsActive(run);
+        forgetSubmittedCanvasRun(session.name,session.runId);
+        observeCanvasApproval(session,run);
+        rememberActiveRun(session.name,session.runId,run);
+      }
+    } catch (error) {
+      if (!isCurrent()) return;
+      session.pollNote = '暂时无法读取运行状态：' + error.message + '（继续查询）';
+    }
+    if (!isCurrent()) return;
+    session.poll = null;
+    paintCanvasRun(session);
+    if (!session.finished && currentCanvasRun(session)) session.timer = setTimeout(() => { void pollCanvasRun(session); },_POLL_MS);
+  }
+
+  async function decideCanvasApproval(session, approval, approved) {
+    if (!currentCanvasRun(session)) return;
+    const {gate,evidence,locked} = canvasApprovalState(session);
+    if (locked || !gate || gate.request_id !== approval.request_id || gate.step_id !== approval.step_id ||
+        (approved && !evidence.readable)) return;
+    const {runId} = session, stepId = gate.step_id, requestId = gate.request_id;
+    const key = canvasApprovalKey(runId,requestId);
+    const sequence = ++canvasApprovalSequence;
+    const request = {runId,requestId,note:{stepId,text:'正在提交当前节点的决定…'}};
+    canvasApprovalRequests.set(key,request);
+    paintCanvasRun(session);
+    let note;
+    try {
+      // 决定绑定运行与请求，而非画布导航；离开画布后仍等待此 POST 回执。
+      await requestApproval(runId,stepId,requestId,approved);
+      note = {stepId,requestId,sequence,text:approved ? '批准已接收，等待后续运行状态。' : '拒绝已接收，等待运行结束。'};
+      if (canvasApprovalRequests.get(key) === request) canvasApprovalReceipts.set(runId,note);
+    } catch (error) {
+      note = {stepId,requestId,sequence,text:'决定未确认：' + error.message};
+    } finally {
+      if (canvasApprovalRequests.get(key) === request) canvasApprovalRequests.delete(key);
+      const viewing = canvasRun;
+      if (currentCanvasRun(viewing) && viewing.runId === runId) {
+        const currentGate = window.WorkflowGraph.pendingApproval(viewing.snapshot);
+        if ((!currentGate || currentGate.request_id === requestId) && sequence >= (viewing.approvalNote?.sequence || 0)) {
+          viewing.approvalNote = note;
+          paintCanvasRun(viewing);
+          void pollCanvasRun(viewing);
+        }
+      }
+    }
+  }
+
+  async function stopCanvasRun(session) {
+    if (!currentCanvasRun(session) || session.finished || !canvasRunIsActive(session.snapshot)
+        || session.snapshot.stop_requested || session.stopPending || session.stopReceived) return;
+    session.stopPending = true;
+    session.stopNote = '正在发送停止请求…';
+    paintCanvasRun(session);
+    try {
+      const data = await requestStop(session.runId,session.controller?.signal);
+      if (!currentCanvasRun(session)) return;
+      session.stopReceived = true;
+      session.stopNote = data.message || (data.status === 'already_finished' ? '运行已结束。' : '停止请求已接收。');
+    } catch (error) {
+      if (!currentCanvasRun(session)) return;
+      session.stopNote = '停止请求未确认：' + error.message;
+    } finally {
+      if (currentCanvasRun(session)) {
+        session.stopPending = false;
+        paintCanvasRun(session);
+        void pollCanvasRun(session);
+      }
+    }
+  }
+
+  async function runInCanvas(confirmed) {
+    const graph = _editor?.graph;
+    if (!graph || graph.host.hidden || _editor.panel.hidden || el('wf-definition-run-now').disabled) return;
+    const details = el('wf-canvas-run-bar'), status = el('wf-definition-status');
+    const preparation = {};
+    const dirty = _hasUnsavedEditorChanges();
+    let name = savedCanvasName();
+    _editor.canvasPreparation = preparation;
+    updateCanvasRunButtons();
+    try {
+      if (dirty || !name) {
+        name = await editDefinition('save',false,true);
+        if (!name || _editor.canvasPreparation !== preparation || graph !== _editor.graph || _editor.panel.hidden ||
+            graph.host.hidden || _hasUnsavedEditorChanges()) return;
+      }
+      configureCanvasRun();
+      if (!confirmed && _editor.canvasParams.some(param => param.required === true)) {
+        details.open = true;
+        details.querySelector('.wf-param-input')?.focus?.();
+        return;
+      }
+      let params;
+      try { params = collectCanvasParameters(); }
+      catch (error) {
+        details.open = true;
+        status.textContent = '请修正参数：' + error.message;
+        return;
+      }
+      const body = {params,async:true,interactive_human:el('wf-canvas-interactive-human').checked,run_id:_newRunId(name)};
+      const submitted = submittedCanvasRunIds.get(name);
+      if (submitted) {
+        void pollCanvasRun(beginCanvasRecovery(name,submitted));
+        return;
+      }
+      const session = beginCanvasRun(name);
+      session.submitting = true;
+      submittedCanvasRunIds.set(name,body.run_id);
+      status.textContent = '';
+      paintCanvasRun(session);
+      let response, data;
+      try {
+        response = await fetch(API.run(name), {method:'POST',headers:{'Content-Type':'application/json'},
+          signal:session.controller?.signal,body:JSON.stringify(body)});
+        data = await response.json();
+      } catch (error) {
+        if (!currentCanvasRun(session)) return;
+        session.submitting = false;
+        session.recovering = true;
+        session.runId = body.run_id;
+        session.launchError = '启动回执未收到：' + error.message;
+        session.pollNote = session.launchError;
+        paintCanvasRun(session);
+        void pollCanvasRun(session);
+        return;
+      }
+      if (!currentCanvasRun(session)) return;
+      const envelope = runErrorEnvelope(data);
+      session.submitting = false;
+      forgetSubmittedCanvasRun(name,body.run_id);
+      if (response.ok === false || envelope || data?.status !== 'accepted' || !data.run_id || (data.name && data.name !== name)) {
+        session.finished = true;
+        session.message = '启动未确认：' + (response.ok === false ? requestErrorText(data,response.status) : envelope?.text || '运行回执无法判读');
+      } else {
+        session.runId = data.run_id;
+        session.snapshot = {run_id:data.run_id,status:'pending',steps:[]};
+        rememberActiveRun(name,data.run_id,session.snapshot,true);
+      }
+      paintCanvasRun(session);
+      if (session.runId) void pollCanvasRun(session);
+    } finally {
+      if (_editor.canvasPreparation === preparation) {
+        _editor.canvasPreparation = null;
+        updateCanvasRunButtons();
+      }
+    }
   }
 
   // ============ 启动绑定 ============

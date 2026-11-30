@@ -4,7 +4,41 @@
   const clone = x => JSON.parse(JSON.stringify(x));
   const object = x => x && typeof x === 'object' && !Array.isArray(x);
   const types = ['skill', 'prompt', 'human', 'agent'];
+  const deferredVisualFields = new Set(['id','approval_timeout_seconds']);
+  const visualFieldKey = field => field.dataset.wfParamKey===undefined ? field.dataset.wfVfield : 'param:'+field.dataset.wfParamKey;
+  const visualFields = '[data-wf-vfield],[data-wf-param-key]';
   const badges = {skill:'🧪 技能', prompt:'✨ 模型', human:'🛑 人工拍板', agent:'🤖 代理', bridge:'📤 投递'};
+  const runBadges = {
+    pending:'⏳ 等待', running:'⚡ 运行中', ok:'✅ 完成', warn:'⚠️ 需核对',
+    failed:'❌ 失败', skipped:'⏭ 跳过', waiting:'🛑 等待拍板',
+  };
+  const completedStates = new Set(['ok', 'warn']);
+  const approvalButtons = `<div class="wf-graph-run-actions" hidden>
+    <button type="button" data-wf-canvas-decision="approve">✅ 批准并继续</button>
+    <button type="button" data-wf-canvas-decision="reject">✋ 拒绝并中止</button>
+  </div>`;
+  function pendingApproval(run) {
+    const gate=run?.approval;
+    return ['pending','running','waiting'].includes(run?.status) && !run.stop_requested
+      && gate?.step_id && gate.request_id && [undefined,null,'pending','waiting'].includes(gate.state) ? gate : null;
+  }
+  function approvalEvidence(gate) {
+    const preview=gate?.preview;
+    if (preview==null) return {readable:false,text:'⚠️ 缺少拍板证据，无法批准。'};
+    const readable=Boolean(object(preview) && !preview.blocked && !preview.blocked_reason && !preview.error
+      && !preview.unavailable && preview.available!==false
+      && ['recorded','partial'].includes(preview.state) && Object.hasOwn(preview,'value') && preview.value!==undefined);
+    if (!readable) {
+      const reason=preview?.blocked_reason || preview?.error || preview?.reason;
+      return {readable,text:'⚠️ 拍板证据不可用，无法批准。'+(typeof reason==='string' ? ' '+reason : '')};
+    }
+    const reasons=Array.isArray(preview.reasons) ? preview.reasons : [];
+    const text=[preview.state==='partial' ? '部分预览' : '',...reasons,JSON.stringify(preview.value,null,2)].filter(Boolean).join('\n');
+    return {readable,text};
+  }
+  function formatStepElapsed(ms) {
+    return ms<1000 ? ms+' ms' : (ms/1000).toFixed(1)+' 秒';
+  }
   const nodeWidth = 224, nodeHeight = 124;
   const academicSkills = {
     scoop_audit: ['竞品防撞车', {idea_title:'研究构想', our_idea:'请填写核心机制与约束'}],
@@ -339,6 +373,9 @@
     constructor(host,spec,onChange=()=>{}) {
       this.host=host;this.model=new Model(spec);this.onChange=onChange;this.pending=null;this.drafts=new Map();this.busy=false;this.listeners=[];
       this.selected = this.model.spec.steps[0]?.id ?? null;
+      this.invalidFields=new Map();
+      this.runSteps=new Map();
+      this.edgePaths=[];
       this.lockedControls=new WeakSet();this.paramEdits=new WeakMap();
       this.useAcademicDefaults=!this.model.spec.steps.every(step=>step.skill==='unit_convert');
       this.arrow='wf-arrow-'+Math.random().toString(36).slice(2);
@@ -357,6 +394,136 @@
       this.view.focusInitial([...this.model.positions.values()]);
     }
     message(text) { this.host.querySelector('.wf-graph-message').textContent=text; }
+    setRunState(snapshot, handlers={}) {
+      if (!snapshot || snapshot.run_id!==this.runSnapshot?.run_id) {
+        this.clearOutputPreview();
+        this.selectedApproval=null;
+      }
+      this.runSnapshot=snapshot;
+      this.runHandlers=handlers;
+      this.runSteps=new Map((snapshot?.steps || []).map(step=>[step.id,step]));
+      this.approval=pendingApproval(snapshot);
+      this.renderNodeStates();
+      this.renderEdgeStates();
+      const approval=this.approval;
+      if (approval && this.selectedApproval!==approval.request_id && this.nodeElements.has(approval.step_id)
+          && !this.gesture && !this.busy && !this.inspector.contains?.(document.activeElement)
+          && !this.hasDrafts() && !this.hasPendingParam()) {
+        this.selectedApproval=approval.request_id;
+        this.selectNode(approval.step_id);
+        this.inspector.scrollTop=0;
+        this.revealNode(approval.step_id);
+      }
+      this.renderRunInspector();
+    }
+    revealNode(id) {
+      const {x,y}=this.model.positions.get(id), {scale,tx,ty}=this.view;
+      const {width,height}=this.vp.getBoundingClientRect();
+      if (width<80 || height<80) return;
+      const left=x*scale+tx, top=y*scale+ty;
+      if (left<8 || top<8 || left+nodeWidth*scale>width-8 || top+nodeHeight*scale>height-8) {
+        this.view.pan((width-nodeWidth*scale)/2-left,(height-nodeHeight*scale)/2-top);
+      }
+    }
+    stepState(id) {
+      if (!this.runSnapshot) return '';
+      if (this.approval?.step_id===id) return 'waiting';
+      const step=this.runSteps.get(id);
+      const status=step?.status;
+      if (status==='unverified' || (status==='ok' && window.WorkflowClient?.stepLineBlock(step).cls==='warn')) return 'warn';
+      return Object.hasOwn(runBadges,status) ? status : 'pending';
+    }
+    updateApprovalButtons(host,id) {
+      const {approvalLocked,allowApproval}=this.runHandlers || {};
+      const visible=this.approval?.step_id===id;
+      host.hidden=!visible;
+      if (!visible) return;
+      const [approve,reject]=host.querySelectorAll('[data-wf-canvas-decision]');
+      approve.disabled=Boolean(this.busy || approvalLocked || !allowApproval);
+      reject.disabled=Boolean(this.busy || approvalLocked);
+    }
+    renderNodeStates() {
+      for (const [id,node] of this.nodeElements) {
+        const state=this.stepState(id), previous=node.dataset.runState;
+        if (previous!==state) {
+          if (previous) node.classList.remove('run-'+previous);
+          if (state) node.classList.add('run-'+state);
+          node.dataset.runState=state;
+        }
+        const badge=node.querySelector('.wf-graph-run-badge');
+        const elapsed=this.runSteps.get(id)?.elapsed_ms;
+        const label=state==='ok' && Number.isFinite(elapsed) ? '✅ '+formatStepElapsed(elapsed) : runBadges[state] || '';
+        badge.hidden=!state;
+        if (badge.textContent!==label) badge.textContent=label;
+        this.updateApprovalButtons(node.querySelector('.wf-graph-run-actions'),id);
+      }
+    }
+    renderEdgeStates() {
+      for (const {from,to,path} of this.edgePaths) {
+        const target=this.stepState(to), advanced=completedStates.has(this.stepState(from));
+        const status=advanced && ['running','waiting'].includes(target) ? ' edge-active'
+          : advanced && (completedStates.has(target) || target==='failed') ? ' edge-done' : '';
+        if (path.getAttribute?.('class')!== 'dependency'+status) path.setAttribute('class','dependency'+status);
+      }
+    }
+    renderRunInspector() {
+      const live=this.inspector.querySelector('.wf-graph-live');
+      const run=this.runSnapshot, id=this.selected;
+      if (!live) return;
+      live.hidden=!run;
+      if (!run) return;
+      const step=this.runSteps.get(id);
+      const {approvalNote}=this.runHandlers;
+      const gate=this.approval?.step_id===id ? this.approval : null;
+      const state=this.stepState(id);
+      const line=step && window.WorkflowClient?.stepLineBlock(step);
+      const duration=Number.isFinite(step?.elapsed_ms) && (step.elapsed_ms>0 || !['pending','running','waiting'].includes(state))
+        ? formatStepElapsed(step.elapsed_ms) : '';
+      const setText=(selector,value)=>{
+        const field=live.querySelector(selector);
+        if (field.textContent!==value) field.textContent=value;
+        field.hidden=!value;
+      };
+      setText('.wf-graph-live-status', runBadges[state]+(duration ? ' · '+duration : ''));
+      setText('.wf-graph-live-reason', line?.text || '');
+      const decision=step?.human_decision;
+      setText('.wf-graph-live-decision', approvalNote?.stepId===id ? approvalNote.text
+        : decision && window.WorkflowClient ? window.WorkflowClient.humanDecisionText(step) : '');
+      setText('.wf-graph-live-evidence',gate ? approvalEvidence(gate).text : '');
+      this.updateApprovalButtons(live.querySelector('.wf-graph-run-actions'),id);
+      const path=step?.output_path;
+      if (this.outputPreview && (this.outputPreview.id!==id || this.outputPreview.path!==path)) this.clearOutputPreview();
+      const button=live.querySelector('[data-wf-canvas-output]');
+      button.hidden=!path || !this.runHandlers.readOutput;
+      button.disabled=Boolean(this.busy || this.outputPreview?.loading);
+      setText('.wf-graph-live-output',this.outputPreview?.text || '');
+    }
+    clearOutputPreview() {
+      this.outputPreview?.controller?.abort();
+      this.outputPreview=null;
+    }
+    async previewOutput() {
+      const id=this.selected, path=this.runSteps.get(id)?.output_path;
+      if (!path || !this.runHandlers.readOutput || this.outputPreview?.loading) return;
+      if (this.outputPreview?.loaded) {
+        this.clearOutputPreview();
+        this.renderRunInspector();
+        return;
+      }
+      const controller=typeof AbortController==='function' ? new AbortController() : null;
+      const preview={id,path,controller,loading:true,text:'正在读取本步产出…'};
+      this.outputPreview=preview;
+      this.renderRunInspector();
+      try {
+        preview.text=(await this.runHandlers.readOutput(path,controller?.signal)) || '（产出是空文件）';
+        preview.loaded=true;
+      } catch (error) {
+        preview.text='读不出来：'+error.message;
+      } finally {
+        preview.loading=false;
+        if (this.outputPreview===preview) this.renderRunInspector();
+      }
+    }
     setInspectorDisabled(disabled) {
       for (const field of this.inspector.querySelectorAll('input,select,textarea,button')) {
         if (disabled && !field.disabled) {
@@ -364,10 +531,47 @@
           field.disabled=true;
         } else if (!disabled && this.lockedControls.delete(field)) field.disabled=false;
       }
+      if (!disabled && this.runSnapshot) {
+        this.renderNodeStates();
+        this.renderRunInspector();
+      }
     }
     hasDrafts() {
       const field=this.inspector.querySelector('textarea');
-      return (field && field.value!==this.inspectorBaseline) || [...this.drafts.keys()].some(id=>id!==this.selected);
+      return Boolean(this.invalidFields.size || this.pendingVisualField() ||
+        (field && field.value!==this.inspectorBaseline) || [...this.drafts.keys()].some(id=>id!==this.selected));
+    }
+    pendingVisualField() {
+      if (!this.selected) return;
+      const step=this.model.step(this.selected);
+      return [...this.inspector.querySelectorAll('[data-wf-vfield]')].some(field=>this.hasPendingVisualValue(field,step));
+    }
+    hasPendingVisualValue(field,step) {
+      const key=field.dataset.wfVfield;
+      if (key==='id') return field.value.trim()!==step.id;
+      if (key==='approval_timeout_seconds') return field.validity?.badInput || field.value!==String(step[key] ?? '');
+      return false;
+    }
+    hasPendingParam() {
+      return this.inspector.querySelector('[data-wf-param-name]')?.value ||
+        this.inspector.querySelector('[data-wf-param-value]')?.value;
+    }
+    markVisualField(field, error) {
+      const id=this.selected, key=visualFieldKey(field);
+      if (error) {
+        if (!this.invalidFields.has(id)) this.invalidFields.set(id,new Map());
+        this.invalidFields.get(id).set(key,{value:field.value,message:error.message});
+        const current=[...this.inspector.querySelectorAll(visualFields)].find(input=>visualFieldKey(input)===key);
+        if (current && current!==field) {
+          current.value=field.value;
+          current.setAttribute('aria-invalid','true');
+        }
+      } else {
+        const fields=this.invalidFields.get(id);
+        fields?.delete(key);
+        if (!fields?.size) this.invalidFields.delete(id);
+      }
+      field.setAttribute('aria-invalid',String(Boolean(error)));
     }
     capture() {
       const field=this.inspector.querySelector('textarea');
@@ -393,6 +597,11 @@
     }
     flushDrafts() {
       this.capture();
+      for (const [id,fields] of this.invalidFields) {
+        const {message}=fields.values().next().value;
+        throw new Error(`节点 ${id} 有待修正的属性：${message}`);
+      }
+      if (this.pendingVisualField()) throw new Error(`请先确认节点 ${this.selected} 的属性编辑`);
       if (!this.drafts.size) return;
       const staging=new Model(this.model.spec), drafts=new Map(this.drafts);
       staging.positions=new Map(this.model.positions);
@@ -430,6 +639,16 @@
       const old=this.selected, before=this.model.step(old);
       const changed=JSON.stringify(before)!==JSON.stringify(candidate);
       if (changed) this.selected=this.model.update(old,candidate);
+      const invalid=this.invalidFields.get(old);
+      if (invalid) {
+        if (kind(candidate)!=='human') invalid.delete('approval_timeout_seconds');
+        for (const key of invalid.keys()) {
+          if (key.startsWith('param:') && (kind(candidate)!=='skill' || !Object.hasOwn(candidate.params || {},key.slice(6))))
+            invalid.delete(key);
+        }
+        this.invalidFields.delete(old);
+        if (invalid.size) this.invalidFields.set(this.selected,invalid);
+      }
       this.drafts.delete(old);
       this.syncRenameDrafts(old,this.selected);
       if (this.pending===old) this.pending=this.selected;
@@ -513,6 +732,7 @@
     }
     renderInspector() {
       if (!this.selected) {
+        this.clearOutputPreview();
         this.inspector.innerHTML='<strong>节点属性</strong><p class="wf-editor-hint">选择画布上的卡片，编辑节点内容和数据流向。</p>';
         return;
       }
@@ -530,6 +750,16 @@
           <label>显示名称<input data-wf-vfield="label" value="${escape(step.label)}" placeholder="${escape(step.title || step.id)}"></label>
           <label>节点类型<select data-wf-vfield="type">${typeOptions(kind(step))}</select></label>
           ${this.renderContent(step)}
+        </section>
+        <section class="wf-graph-live" hidden>
+          <strong>📡 本步执行实况</strong>
+          <div class="wf-graph-live-status"></div>
+          <div class="wf-graph-live-reason"></div>
+          <pre class="wf-graph-live-evidence" hidden></pre>
+          ${approvalButtons}
+          <div class="wf-graph-live-decision" hidden></div>
+          <button type="button" data-wf-canvas-output hidden>📄 查看本步产出</button>
+          <pre class="wf-graph-live-output" role="status" hidden></pre>
         </section>
         <section class="wf-graph-flow">
           <strong>⬅️ 上游输入</strong>
@@ -553,6 +783,15 @@
       field.value=this.drafts.get(this.selected)??this.inspectorBaseline;
       const content=this.inspector.querySelectorAll('textarea')[1];
       if (content) content.value=content.dataset.wfVfield==='task' ? step.task ?? '' : step.prompt ?? step.content ?? '';
+      const invalid=this.invalidFields.get(this.selected);
+      for (const input of this.inspector.querySelectorAll(visualFields)) {
+        const draft=invalid?.get(visualFieldKey(input));
+        if (draft) {
+          input.value=draft.value;
+          input.setAttribute('aria-invalid','true');
+        }
+      }
+      this.renderRunInspector();
       if (this.busy) this.setInspectorDisabled(true);
     }
     editVisual(edit, refreshInspector = true) {
@@ -596,8 +835,13 @@
           step[key]=key==='id' ? value.trim() : value;
         }
       },key==='type');
-      if (key==='id') current.value=this.selected;
-      else if (current!==field && key!=='type') current.value=value;
+      if (deferredVisualFields.has(key)) {
+        const actual=[...this.inspector.querySelectorAll('[data-wf-vfield]')].find(input=>input.dataset.wfVfield===key);
+        if (actual) {
+          this.markVisualField(actual);
+          actual.value=String(this.model.step(this.selected)[key] ?? '');
+        }
+      } else if (current!==field && key!=='type') current.value=value;
     }
     insertVariable(binding) {
       this.applyInspector();
@@ -624,9 +868,17 @@
         // 连续输入可能暂时无法解析，按本次编辑前的类型解释最终文本。
         const previous=this.paramEdits.get(field);
         if (committed) this.paramEdits.delete(field);
-        step.params={...step.params,[key]:binding ? value : paramValue(value,previous)};
+        let parsed;
+        try { parsed=binding ? value : paramValue(value,previous); }
+        catch (error) {
+          field.value=value;
+          this.markVisualField(field,error);
+          throw error;
+        }
+        step.params={...step.params,[key]:parsed};
       },false);
       if (field.value!==value) field.value=value;
+      if (this.invalidFields.get(this.selected)?.has(visualFieldKey(field))) this.markVisualField(field);
       if (binding) source.value='';
     }
     addParam() {
@@ -664,10 +916,11 @@
       this.nodes.innerHTML=this.model.spec.steps.map(step=>{
         const id=escape(step.id), title=escape(step.label || step.title || step.id), type=kind(step);
         return `<article class="wf-graph-node kind-${type}${step.id===this.selected?' selected':''}" data-node-id="${id}">
-          <span class="wf-graph-badge">${badges[type]}</span>
+          <div class="wf-graph-badges"><span class="wf-graph-badge">${badges[type]}</span><span class="wf-graph-run-badge" hidden></span></div>
           <button type="button" class="wf-graph-node-head" title="${title}" aria-label="选择节点 ${id}" aria-pressed="${step.id===this.selected}">${title}</button>
           <div class="wf-graph-node-body">${escape(this.nodePreview(step))}</div>
           <div class="wf-graph-node-flow">入 ${step.depends_on?.length || 0} · 出 ${outgoing.get(step.id) || 0}</div>
+          ${approvalButtons}
           <button type="button" class="wf-graph-port in" data-port="in" title="输入端口 ${id}" aria-label="输入端口 ${id}"></button>
           <button type="button" class="wf-graph-port out" data-port="out" title="输出端口 ${id}" aria-label="输出端口 ${id}"></button>
         </article>`;
@@ -675,6 +928,7 @@
       this.nodeElements=new Map([...this.nodes.querySelectorAll('.wf-graph-node')].map(node=>[node.dataset.nodeId,node]));
       for (const id of this.nodeElements.keys()) this.positionNode(id);
       this.highlightPorts();
+      if (this.runSnapshot) this.renderNodeStates();
     }
     render() { this.renderNodes();this.renderInspector();this.redraw(); }
     positionNode(id) {
@@ -691,6 +945,7 @@
         node.querySelector('.wf-graph-node-head').setAttribute('aria-pressed',String(id===nodeId));
       }
       this.renderInspector();
+      if (this.runSnapshot) this.inspector.scrollTop=0;
     }
     anchor(id,port) {
       const button=this.nodeElements.get(id).querySelector('.'+port),r=button.getBoundingClientRect();
@@ -699,10 +954,11 @@
     path(start,end,preview=false) {
       const path=document.createElementNS('http://www.w3.org/2000/svg','path'),dx=Math.max(40,Math.abs(end.x-start.x)/2);
       path.setAttribute('d',`M ${start.x} ${start.y} C ${start.x+dx} ${start.y}, ${end.x-dx} ${end.y}, ${end.x} ${end.y}`);path.setAttribute('class',preview?'preview':'dependency');path.setAttribute('marker-end','url(#'+this.arrow+')');this.svg.appendChild(path);
-      return dx;
+      return {path,dx};
     }
     redraw() {
       this.svg.innerHTML=`<defs><marker id="${this.arrow}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor" /></marker></defs>`;
+      this.edgePaths=[];
       const anchors=new Map();
       const anchor=(id,port)=>{
         const key=id+':'+port;
@@ -713,7 +969,8 @@
       const collides=({x,y})=>placed.some(p=>Math.hypot(p.x-x,p.y-y)<24);
       for (const {from,to} of this.model.edges()) {
         const start=anchor(from,'out'), end=anchor(to,'in');
-        const dx=this.path(start,end);
+        const {path,dx}=this.path(start,end);
+        this.edgePaths.push({from,to,path});
         const point=t=>{
           const weight=t*t*(3-2*t);
           return {x:start.x+(end.x-start.x)*weight+3*dx*t*(1-t)*(1-2*t),y:start.y+(end.y-start.y)*weight};
@@ -733,6 +990,7 @@
         handles.push(`<button type="button" class="wf-graph-edge-remove" data-wf-edge-remove="${escape(from+'->'+to)}" title="${escape(title)}" aria-label="${escape(title)}" style="left:${position.x}px;top:${position.y}px">×</button>`);
       }
       this.edgeControls.innerHTML=handles.join('');
+      this.renderEdgeStates();
     }
     previewWire(end) {
       this.svg.querySelector('.preview')?.remove();
@@ -857,7 +1115,10 @@
       }
     }
     listen(target,type,fn,options) { target.addEventListener(type,fn,options);this.listeners.push([target,type,fn]); }
-    destroy() { this.listeners.forEach(([target,type,fn])=>target.removeEventListener(type,fn));this.listeners=[]; }
+    destroy() {
+      this.clearOutputPreview();
+      this.listeners.forEach(([target,type,fn])=>target.removeEventListener(type,fn));this.listeners=[];
+    }
     bind() {
       this.listen(this.host,'focusin',async e=>{
         const picker=e.target.closest('[data-wf-skill-picker]');
@@ -873,6 +1134,8 @@
         try {
           if (wfParamKey!==undefined) this.changeParam(field,false);
           else if (['label','prompt','task','agent'].includes(wfVfield)) this.changeVisualField(field);
+          else if (deferredVisualFields.has(wfVfield) && this.invalidFields.get(this.selected)?.has(wfVfield)
+              && !this.hasPendingVisualValue(field,this.model.step(this.selected))) this.markVisualField(field);
         }
         catch (error) { this.message('未修改：'+error.message); }
       });
@@ -893,11 +1156,11 @@
           }
         } catch(error) {
           const step=this.model.step(this.selected);
-          if (field.closest('select')) {
+          if (deferredVisualFields.has(wfVfield)) {
+            this.markVisualField(field,error);
+          } else if (field.closest('select')) {
             field.value=wfVfield==='type' ? kind(step) : field.closest('[data-wf-skill-picker]') ? step.skill || '' : '';
-          } else if (wfVfield==='id' || wfVfield==='approval_timeout_seconds') {
-            field.value=step[wfVfield] ?? '';
-          } else if (wfParamKey!==undefined) {
+          } else if (wfParamKey!==undefined && !this.invalidFields.get(this.selected)?.has(visualFieldKey(field))) {
             field.value=paramText(step.params?.[wfParamKey]) ?? '';
           }
           this.message('未修改：'+error.message);
@@ -912,7 +1175,13 @@
           const upstream=closest('[data-wf-disconnect]'), downstream=closest('[data-wf-disconnect-down]');
           const edge=closest('[data-wf-edge-remove]'), variable=closest('[data-wf-insert-var]');
           const paramRemove=closest('[data-wf-param-remove]');
-          if (add) {
+          const decision=closest('[data-wf-canvas-decision]');
+          if (decision) {
+            const approval=this.approval;
+            if (!decision.disabled && approval?.step_id===(node?.dataset.nodeId || this.selected))
+              return this.runHandlers.decideApproval?.(approval,decision.dataset.wfCanvasDecision==='approve');
+          } else if (closest('[data-wf-canvas-output]')) return this.previewOutput();
+          else if (add) {
             this.capture();
             const last=this.model.positions.get(this.model.spec.steps.at(-1).id);
             this.selected=this.model.add(add.dataset.wfAdd,last.x+300,last.y,this.useAcademicDefaults);
@@ -947,6 +1216,7 @@
             if (mode==='remove') {
               this.model.remove(this.selected);
               this.drafts.delete(this.selected);
+              this.invalidFields.delete(this.selected);
               if (this.pending===this.selected) this.setPending(null);
               this.selected=null;
             } else this.model.reorder(this.selected,mode==='up'?-1:1);
@@ -968,5 +1238,5 @@
       this.listen(this.vp,'lostpointercapture',e=>this.pointerEnd(e,true));
     }
   }
-  window.WorkflowGraph={Model,Viewport,Editor,checkGraph};
+  window.WorkflowGraph={Model,Viewport,Editor,checkGraph,pendingApproval,approvalEvidence};
 })();
