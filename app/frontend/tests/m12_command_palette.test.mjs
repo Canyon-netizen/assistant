@@ -98,6 +98,9 @@ function harness({html = topbar, userAgent = mac, readyState = 'loading', answer
     CopilotDrawer: {toggle: record('copilot')},
     AgentHub: {openStudio: record('agent-studio'), openAnalytics: record('analytics')},
     BudgetRelayUI: {openStudio: record('budget-relay')},
+    CodeWorkbench: {open: record('code-workbench')},
+    GpuClusterPanel: {open: record('gpu-cluster')},
+    PaperStudio: {open: record('paper-studio')},
     Appearance: {openStudio: record('appearance'), applyAppearance: record('apply-appearance')},
     cycleTheme: record('theme'),
     ...apis,
@@ -357,7 +360,7 @@ test('默认命令保留清单顺序，匹配中英文、拼音、连续关键�
   const ids = query => Array.from(palette.filterCommands(query), command => command.id);
   assert.deepEqual(ids('  '), Array.from(palette.COMMANDS, command => command.id));
   assert.equal(ids('')[0], 'home');
-  assert.equal(ids('').length, 23);
+  assert.equal(ids('').length, 26);
   assert.equal(ids('系统设置')[0], 'settings');
   assert.equal(ids('读工台')[0], 'reading');
   assert.equal(ids('待办')[0], 'tasks');
@@ -366,6 +369,9 @@ test('默认命令保留清单顺序，匹配中英文、拼音、连续关键�
   assert.equal(ids('she zhi')[0], 'settings');
   assert.equal(ids('keti')[0], 'projects');
   assert.equal(ids('token relay')[0], 'budget-relay');
+  assert.equal(ids('dm')[0], 'code-workbench');
+  assert.equal(ids('xk')[0], 'gpu-cluster');
+  assert.equal(ids('lw')[0], 'paper-studio');
   assert.deepEqual(ids('zzzxqq'), []);
 });
 
@@ -409,6 +415,7 @@ test('所有内置命令使用应用的导航、工作室与配色 API', async (
     ['research', 'reports'], ['research', 'tasks'], ['activity', 'chat'], ['activity', 'history'],
     ['activity', 'skills'], ['monitor'], ['settings'], ['new-session'], ['copilot'], ['agent-studio'],
     ['analytics'], ['budget-relay'], ['appearance'], ['theme'], ['apply-appearance', {color_style: 'cursor_default'}],
+    ['code-workbench'], ['gpu-cluster'], ['paper-studio'],
   ];
   for (const [index] of h.palette.COMMANDS.entries()) {
     h.palette.open();
@@ -523,6 +530,7 @@ test('新查询即刻取消旧请求，忽略无视 signal 的迟到响应和关
     },
   });
   h.palette.open();
+  const defaultTitles = h.titles();
   await h.type('第一次');
   await h.advance(160);
   const firstCalls = h.calls.slice();
@@ -546,7 +554,7 @@ test('新查询即刻取消旧请求，忽略无视 signal 的迟到响应和关
   h.palette.open();
   afterClose.resolve(response({papers: [{id: 'late', title: '关闭前的论文'}]}));
   await settle();
-  assert.equal(h.rows().length, 23);
+  assert.deepEqual(h.titles(), defaultTitles);
   assert.equal(h.status(), '');
   assert.equal(h.active().querySelector('.ra-cmdk-title').textContent, '今天');
   await h.type('尚未发出');
