@@ -59,7 +59,8 @@ TRACKS = {
 FAILURE_PATTERNS = {
     "quota_exhausted": r"\b402\b|insufficient_quota|quota_exceeded|credit_exhausted|usage_limit|limit_reached"
                         r"|balance[^\n]{0,100}?insufficient|out of credits|quota[^\n]{0,120}?reset"
-                        r"|\b5[- ]hour\b|额度不足|配额|余额不足|用量已达上限|次数已用完|上限已达",
+                        r"|\b5[- ]hour\b|\(2056\)|token\s*plan[^\n]{0,30}上限|用量上限|购买积分"
+                        r"|额度不足|配额|余额不足|用量已达上限|次数已用完|上限已达",
     "rate_limited": r"\b(?:429|529)\b|rate_limit|too many requests|requests per|concurrency|限流|请求过于频繁",
     "transient_lock": r"database is locked|sqlite_busy|retry after the connection recovers",
     "timeout": r"\b(?:timeout|timed[ -]out|time limit exceeded)\b|超时",

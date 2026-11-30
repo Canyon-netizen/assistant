@@ -38,8 +38,20 @@ _TRANSIENT_LOCK_MARKERS: Tuple[str, ...] = (
 )
 
 
+_QUOTA_NON_LOCK_MARKERS: Tuple[str, ...] = (
+    "用量上限",
+    "(2056)",
+    "购买积分",
+    "insufficient_quota",
+    "quota_exceeded",
+    "usage_limit",
+)
+
+
 def _is_transient_cli_lock(stdout_s: str, stderr_s: str) -> bool:
     combined = f"{stderr_s}\n{stdout_s}".lower()
+    if any(marker in combined for marker in _QUOTA_NON_LOCK_MARKERS):
+        return False
     return any(marker in combined for marker in _TRANSIENT_LOCK_MARKERS)
 
 

@@ -19,7 +19,7 @@ from core.budget_governor import (
 
 _QUOTA = re.compile(
     r"insufficient.quota|quota.?exceeded|credit.?exhausted|usage.?limit|"
-    r"balance.*insufficient|额度不足|配额.*用尽", re.IGNORECASE,
+    r"balance.*insufficient|token.?plan.*上限|用量上限|\(2056\)|购买积分|额度不足|配额.*用尽", re.IGNORECASE,
 )
 _RATE = re.compile(r"rate.?limit|too many requests|限流", re.IGNORECASE)
 _CONTEXT = re.compile(r"context.?length|maximum context|too many tokens|上下文超长", re.IGNORECASE)
