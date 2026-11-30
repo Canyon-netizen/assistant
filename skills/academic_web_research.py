@@ -31,7 +31,14 @@ def _ask_model(system: str, data: dict, max_tokens: int) -> dict:
         if response.get("truncated"):
             raise ValueError("模型输出被截断")
         response = response.get("text")
-    result = json.loads(response)
+    text = str(response or "").strip()
+    text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s*```\s*$", "", text).strip()
+    if not text.startswith("{"):
+        start, end = text.find("{"), text.rfind("}")
+        if start != -1 and end > start:
+            text = text[start:end + 1]
+    result = json.loads(text)
     if not isinstance(result, dict):
         raise ValueError("模型未返回 JSON 对象")
     return result
