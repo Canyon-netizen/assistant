@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 import sqlite3
@@ -21,6 +22,7 @@ MAX_PAPERS = 200
 MAX_RECEIPTS = 2000
 READING = ('unread', 'reading', 'read')
 ACTIONS = ('add', 'edit', 'remove', 'restore')
+logger = logging.getLogger(__name__)
 
 
 def record_feedback(conn, key, pid, state):
@@ -36,7 +38,7 @@ def record_feedback(conn, key, pid, state):
 
 
 def _feedback(key, pid, state):
-    """先写可重放的反馈，再写文献架；两库不承诺跨文件原子性。"""
+    """在状态库独立事务中写入一条反馈。"""
     try:
         with closing(connect_state(data_path('assistant_state.db'))) as conn, conn:
             conn.execute('BEGIN IMMEDIATE')
@@ -61,11 +63,32 @@ def _body(value):
         raise ValueError('文献变更字段不完整或含不支持字段')
     identifier(value['request_id']); revision(value['revision']); paper_id(value['paper_id'])
     if action == 'edit':
-        if not isinstance(value['note'], str) or len(value['note']) > 2000:
-            raise ValueError('相关性备注须为最多 2000 字符的文本')
-        if value['reading_status'] not in READING:
-            raise ValueError('阅读状态须为 unread、reading 或 read')
+        _paper_fields(value)
     return dict(value)
+
+
+def _paper_fields(value):
+    if 'note' in value and (not isinstance(value['note'], str) or len(value['note']) > 2000):
+        raise ValueError('相关性备注须为最多 2000 字符的文本')
+    if 'reading_status' in value and value['reading_status'] not in READING:
+        raise ValueError('阅读状态须为 unread、reading 或 read')
+
+
+def _batch_items(body):
+    if not isinstance(body, dict) or set(body) != {'request_id', 'revision', 'items'}:
+        raise ValueError('批量文献请求须包含 request_id、revision 和 items')
+    items = body['items']
+    if not isinstance(items, list) or not 1 <= len(items) <= 30:
+        raise ValueError('每次须提交 1 至 30 条文献')
+    unique = {}
+    for item in items:
+        if not isinstance(item, dict) or 'paper_id' not in item or set(item) - {'paper_id', 'note', 'reading_status'}:
+            raise ValueError('批量文献条目须提供 paper_id，可附带备注和阅读状态')
+        key = paper_id(item['paper_id'])
+        _paper_fields(item)
+        # 保留首次出现的位置，后续条目只覆盖显式提供的字段。
+        unique.setdefault(key, {}).update(item)
+    return unique
 
 
 def _row(row):
@@ -180,15 +203,24 @@ class PaperShelfStore:
             if row['project_id'] != pid:
                 raise ProjectConflict('请求号已绑定另一课题')
             payload = json.loads(row['payload'])
-            if (not isinstance(payload, dict)
-                    or set(payload) - {'feedback'} != {'request_id', 'project_id', 'paper_id', 'action', 'project_revision', 'changed'}
-                    or ('feedback' in payload and payload['feedback'] not in ('ok', 'skipped_old_schema'))
-                    or payload['request_id'] != rid or payload['project_id'] != pid
-                    or payload['action'] not in ACTIONS or type(payload['changed']) is not bool
+            if (not isinstance(payload, dict) or payload['request_id'] != rid or payload['project_id'] != pid
                     or fingerprint(payload) != row['payload_hash']
                     or not isinstance(row['request_hash'], str) or not re.fullmatch(r'[a-f0-9]{64}', row['request_hash'])):
                 raise ValueError('回执内容无法判读')
-            paper_id(payload['paper_id']); revision(payload['project_revision'])
+            if payload['action'] == 'batch':
+                if (set(payload) != {'request_id', 'project_id', 'action', 'shelf', 'applied', 'added', 'updated'}
+                        or payload['shelf']['project_id'] != pid
+                        or any(type(payload[k]) is not int or not 0 <= payload[k] <= 30
+                               for k in ('applied', 'added', 'updated'))
+                        or not 1 <= payload['applied'] or payload['added'] + payload['updated'] > payload['applied']):
+                    raise ValueError('批量回执内容无法判读')
+                revision(payload['shelf']['revision'])
+            else:
+                if (set(payload) - {'feedback'} != {'request_id', 'project_id', 'paper_id', 'action', 'project_revision', 'changed'}
+                        or payload['action'] not in ACTIONS or type(payload['changed']) is not bool
+                        or ('feedback' in payload and payload['feedback'] not in ('ok', 'skipped_old_schema'))):
+                    raise ValueError('文献回执内容无法判读')
+                paper_id(payload['paper_id']); revision(payload['project_revision'])
             if digest is not None and row['request_hash'] != digest:
                 raise ProjectConflict('请求号已绑定另一份正文；本次没有覆盖文献')
             return dict(payload, replayed=True)
@@ -210,12 +242,20 @@ class PaperShelfStore:
         identifier(pid)
         with self.connection() as conn:
             project = self.projects.read(conn, pid)
-            rows = [_row(row) for row in conn.execute(
-                'SELECT * FROM project_papers WHERE project_id=? ORDER BY created_at DESC,paper_id', (pid,))]
+            rows = self._rows(conn, pid)
+        return self._view(project, rows, include_removed, _identities)
+
+    @staticmethod
+    def _rows(conn, pid):
+        return [_row(row) for row in conn.execute(
+            'SELECT * FROM project_papers WHERE project_id=? ORDER BY created_at DESC,paper_id', (pid,))]
+
+    @staticmethod
+    def _view(project, rows, include_removed, identity_lookup):
         chosen = [row for row in rows if include_removed or row['state'] == 'active']
         reason = ''
         try:
-            identities = _identities([row['paper_id'] for row in chosen]) if chosen else {}
+            identities = identity_lookup([row['paper_id'] for row in chosen]) if chosen else {}
         except Exception as exc:
             identities = None; reason = str(exc)
         for item in chosen:
@@ -226,7 +266,7 @@ class PaperShelfStore:
                 reason if state == 'unavailable' else
                 '原论文已不在当前本机库中，入架记录仍保留。' if state == 'missing' else
                 '当前标题与入架时不同；请核对论文身份。' if state == 'changed' else ''))
-        return {'project_id': pid, 'revision': project['revision'], 'project_status': project['status'],
+        return {'project_id': project['id'], 'revision': project['revision'], 'project_status': project['status'],
                 'items': chosen, 'total_saved': len(rows),
                 'library_state': 'unavailable' if identities is None else 'ok', 'library_reason': reason}
 
@@ -295,6 +335,67 @@ class PaperShelfStore:
                          (rid, pid, digest, fingerprint(result), json.dumps(result, ensure_ascii=False)))
             return dict(result, replayed=False)
 
+    def batch_change(self, pid, body, *, identity_lookup=None, feedback_writer=None):
+        identifier(pid)
+        items = _batch_items(body)
+        rid, expected = identifier(body['request_id']), revision(body['revision'])
+        digest = fingerprint({'project_id': pid, **body})
+        lookup = _identities if identity_lookup is None else identity_lookup
+        writer = _feedback if feedback_writer is None else feedback_writer
+        with self.connection() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            previous = self._receipt(conn, rid, pid, digest)
+            if previous is not None:
+                return {k: previous[k] for k in ('shelf', 'applied', 'added', 'updated', 'replayed')}
+            project = self.projects.read(conn, pid)
+            self.projects.check_version(project, expected)
+            if project['status'] != 'active':
+                raise ProjectConflict('课题已归档，请先恢复再修改文献架')
+            if conn.execute('SELECT count(*) FROM project_paper_receipts WHERE project_id=?', (pid,)).fetchone()[0] >= MAX_RECEIPTS:
+                raise ValueError(f'每课题最多保存 {MAX_RECEIPTS} 个文献变更回执')
+            rows = {row['paper_id']: row for row in self._rows(conn, pid)}
+            new = [key for key in items if key not in rows]
+            if len(rows) + len(new) > MAX_PAPERS:
+                raise ValueError(f'每课题最多保存 {MAX_PAPERS} 篇文献（含移出）')
+            if any(rows[key]['state'] == 'removed' for key in items if key in rows):
+                raise ProjectConflict('请先恢复已移出的文献，再批量编辑')
+            titles = lookup(new) if new else {}
+            if any(key not in titles for key in new):
+                raise KeyError('至少一篇论文不在当前本机库中；本批文献未保存')
+            if any(not isinstance(titles[key], str) or not titles[key].strip() or len(titles[key]) > 1000 for key in new):
+                raise ProjectStorageError('原论文标题为空或超过入架容量')
+            now, updated = time.time(), 0
+            feedback = []
+            for key, item in items.items():
+                row = rows.get(key)
+                old_note, old_status = (row['note'], row['reading_status']) if row else ('', 'unread')
+                note = item.get('note', old_note)
+                status = item.get('reading_status', old_status)
+                if row is None:
+                    conn.execute('INSERT INTO project_papers VALUES (?,?,?,?,?,?,?,?)',
+                                 (pid, key, titles[key], note, status, 'active', now, now))
+                    feedback.append((key, 'project'))
+                elif (note, status) != (old_note, old_status):
+                    conn.execute('UPDATE project_papers SET note=?,reading_status=?,updated_at=? WHERE project_id=? AND paper_id=?',
+                                 (note, status, now, pid, key))
+                    updated += 1
+                if status == 'read' and old_status != 'read':
+                    feedback.append((key, 'read'))
+            conn.execute('UPDATE research_projects SET revision=revision+1,updated_at=? WHERE id=?', (now, pid))
+            project = self.projects.read(conn, pid)
+            result = dict(shelf=self._view(project, self._rows(conn, pid), False, lookup),
+                          applied=len(items), added=len(new), updated=updated)
+            receipt = dict(result, request_id=rid, project_id=pid, action='batch')
+            conn.execute('INSERT INTO project_paper_receipts VALUES (?,?,?,?,?)',
+                         (rid, pid, digest, fingerprint(receipt), json.dumps(receipt, ensure_ascii=False)))
+        # 课题库与回执已提交。单条反馈失败时继续写其余反馈。
+        for key, state in feedback:
+            try:
+                writer(key, pid, state)
+            except Exception as exc:
+                logger.warning('课题 %s 的论文 %s 写入 %s 反馈失败：%s', pid, key, state, exc)
+        return dict(result, replayed=False)
+
 
 def register_project_paper_routes(app):
     from fastapi import HTTPException
@@ -318,6 +419,10 @@ def register_project_paper_routes(app):
     @app.post('/api/research-projects/{project_id}/papers/changes')
     def change_shelf(project_id: str, body: dict):
         return call(lambda: {'receipt': PaperShelfStore().change(project_id, body)})
+
+    @app.post('/api/research-projects/{project_id}/papers/batch')
+    def batch_shelf(project_id: str, body: dict):
+        return call(lambda: PaperShelfStore().batch_change(project_id, body))
 
     @app.get('/api/research-projects/{project_id}/papers/search')
     def search_shelf(project_id: str, q: str = '', offset: int = 0):

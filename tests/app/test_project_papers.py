@@ -2,6 +2,7 @@
 import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 
 import pytest
 from fastapi import FastAPI
@@ -196,7 +197,7 @@ def test_missing_paper_storage_data_root_isolation_and_full_server_route(setup,m
     monkeypatch.setenv('ASSISTANT_DATA_DIR',str(root/'other'))
     assert client.get(API).status_code==404
     from app.backend.server import create_app
-    assert '/api/research-projects/{project_id}/papers/changes' in {r.path for r in create_app().routes}
+    assert '/api/research-projects/{project_id}/papers/changes' in {getattr(r,'path',None) for r in create_app().routes}
 
 
 def test_search_finds_metadata_only_title_abstract_and_chinese_without_chunks(setup):
@@ -350,6 +351,38 @@ def test_feedback_failure_prevents_shelf_write(setup):
     assert response.status_code == 503
     assert read(client)['items'] == [] and read(client)['revision'] == 1
     assert client.get(API + '/requests/' + 'c' * 32).status_code == 404
+
+
+def test_batch_feedback_runs_after_shelf_and_receipt_commit(setup):
+    _, root = setup
+    store = shelf.PaperShelfStore()
+    rid = 'c' * 32
+    body = dict(request_id=rid, revision=1, items=[dict(paper_id=PAPER, reading_status='read')])
+    observed = []
+
+    def feedback_writer(key, pid, state):
+        with closing(sqlite3.connect(root / 'research_projects.db', timeout=0)) as conn, conn:
+            conn.execute('BEGIN IMMEDIATE')
+            saved = conn.execute('SELECT reading_status FROM project_papers WHERE project_id=? AND paper_id=?',
+                                 (pid, key)).fetchone()
+            receipt = conn.execute('SELECT project_id FROM project_paper_receipts WHERE request_id=?', (rid,)).fetchone()
+            observed.append((key, pid, state, saved, receipt))
+
+    with store.connection() as conn:
+        conn.execute("""CREATE TRIGGER reject_receipt BEFORE INSERT ON project_paper_receipts
+                        BEGIN SELECT RAISE(ABORT,'receipt failed'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match='receipt failed'):
+        store.batch_change(PID, body, feedback_writer=feedback_writer)
+    assert observed == [] and store.list(PID)['items'] == []
+    with store.connection() as conn:
+        conn.execute('DROP TRIGGER reject_receipt')
+
+    saved = store.batch_change(PID, body, feedback_writer=feedback_writer)
+    assert saved['shelf']['revision'] == 2
+    assert store.batch_change(PID, body, feedback_writer=feedback_writer) == dict(saved, replayed=True)
+    assert observed == [
+        (PAPER, PID, 'project', ('read',), (PID,)),
+        (PAPER, PID, 'read', ('read',), (PID,))]
 
 
 def test_shelf_failure_leaves_replayable_project_feedback_once(setup):
