@@ -8,11 +8,19 @@
   const SECTIONS = {overview:'研究目标',plans:'行动计划',papers:'文献架',tasks:'科研任务',artifacts:'研究成果',submission:'投稿与 Rebuttal'};
   let activeSection='overview';
   let host=null, projects=[], selected='', detail=null, choices=[], message='', pending=false, load=0, known=false;
+  let readInProgress=false;
   let creating={title:'',objective:'',stage:'literature'}, submission=null;
   let creatingDirections='',submissionDirections='';
   let objectiveAiPending=false, objectiveSuggestion=null;
   const drafts=new Map();
   const forkDrafts=new Map();
+  const playbookCache=new Map();
+  const PLAYBOOKS=[
+    {workflow:'scoop_and_abc_design',short_label:'防撞车 + A/B/C',icon:'🛡️',has_human_gate:true},
+    {workflow:'preregister_experiment_gate',short_label:'实验预注册冻结',icon:'📋',has_human_gate:true},
+    {workflow:'metric_freeze_and_human_eval',short_label:'指标冻结与盲评包',icon:'📏'},
+    {workflow:'workspace_handoff_pack',short_label:'生成交接包',icon:'📦'},
+  ];
   const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const el=id=>document.getElementById('rp-'+id);
   const live=()=>host && document.getElementById('research-project-workbench')===host;
@@ -30,6 +38,91 @@
       if (!response.ok || data.status!=='ok') {const error=new Error(typeof data.detail==='string'?data.detail:'服务没有确认本次操作');error.status=response.status;throw error;}
       return data;
     } finally {clearTimeout(timer);}
+  }
+  function recommendedPlaybook(stage) {
+    if (['experiment','design','plan'].includes(stage)) return PLAYBOOKS[1];
+    if (['evaluation','analysis'].includes(stage)) return PLAYBOOKS[2];
+    if (['writing','submission','rebuttal','handoff'].includes(stage)) return PLAYBOOKS[3];
+    return PLAYBOOKS[0];
+  }
+  function localPlaybookPresets(project) {
+    const {title,stage,objective,id}=project;
+    const recommended=recommendedPlaybook(stage).workflow;
+    const context=`当前阶段：${STAGES[stage]||stage}\n研究目标：${objective}`;
+    const params={
+      scoop_and_abc_design:{idea_title:title,our_idea:objective,search_query:title},
+      preregister_experiment_gate:{idea_title:title,method_summary:objective},
+      metric_freeze_and_human_eval:{title,challenge_question:`直接用单一代理指标来评价是否足够？\n${context}`},
+      workspace_handoff_pack:{project_title:title,notes:context},
+    };
+    return PLAYBOOKS.map(preset=>({...preset,title:preset.short_label,recommended:preset.workflow===recommended,
+      usesLocalParams:true,params:{project_id:id,...params[preset.workflow]}}));
+  }
+  async function fetchPlaybookPresets(project) {
+    const fallback=localPlaybookPresets(project);
+    try {
+      const data=await request(`${API}/${encodeURIComponent(project.id)}/playbook-presets`);
+      if (data.project_id!==project.id || !Array.isArray(data.presets)) return {presets:fallback,degraded:true};
+      const remote=new Map(data.presets.filter(p=>p?.params && typeof p.params==='object' && !Array.isArray(p.params))
+        .map(p=>[p.workflow,p]));
+      const recommended=[data.recommended_workflow,...data.presets.filter(p=>p?.recommended).map(p=>p.workflow)]
+        .find(name=>fallback.some(p=>p.workflow===name) && remote.has(name)) || recommendedPlaybook(project.stage).workflow;
+      const presets=fallback.map(preset=>{
+        const saved=remote.get(preset.workflow);
+        return {...preset,title:saved?.title||preset.title,description:saved?.description,
+          has_human_gate:preset.has_human_gate||saved?.has_human_gate,recommended:preset.workflow===recommended,
+          usesLocalParams:!saved,params:saved?.params||preset.params};
+      });
+      return {presets,degraded:presets.some(p=>p.usesLocalParams)};
+    } catch {
+      return {presets:fallback,degraded:true};
+    }
+  }
+  function playbookEntry(project) {
+    const cached=playbookCache.get(project.id);
+    if (cached?.revision===project.revision) return cached;
+    const entry={revision:project.revision,presets:localPlaybookPresets(project)};
+    playbookCache.set(project.id,entry);
+    entry.ready=fetchPlaybookPresets(project).then(result=>{
+      Object.assign(entry,result);
+      if (playbookCache.get(project.id)!==entry) return;
+      if (result.degraded) playbookCache.delete(project.id);
+      if (live() && selected===project.id && detail?.revision===entry.revision) paintPlaybooks(entry);
+    });
+    return entry;
+  }
+  function paintPlaybooks(entry) {
+    const panel=el('playbooks');
+    if (!panel || !detail || readInProgress) return;
+    const revision=String(detail.revision);
+    if (!entry) {
+      if (activeSection!=='overview' || panel.dataset.playbookRevision===revision) return;
+      entry=playbookEntry(detail);
+    }
+    panel.dataset.playbookRevision=revision;
+    panel.innerHTML=`<strong>🧭 我的科研范式工作流</strong>
+      <div class="shell-ai-actions">${entry.presets.map(preset=>`
+        <button type="button" class="shell-button rp-playbook-btn${preset.recommended?' is-recommended':''}"
+          data-rp-action="playbook" data-workflow="${esc(preset.workflow)}" title="${esc(preset.description||preset.title)}">
+          ${preset.icon} ${esc(preset.short_label)}
+          ${preset.has_human_gate?'<span class="rp-playbook-badge" role="img" aria-label="含人工拍板" title="含人工拍板">🛑</span>':''}
+          ${preset.recommended?'<span class="rp-playbook-badge">推荐</span>':''}
+        </button>`).join('')}</div>
+      ${entry.degraded?'<small class="rp-playbook-note">已使用课题的本地预填信息</small>':''}`;
+  }
+  async function launchPlaybook(workflow) {
+    const project=detail;
+    if (!project || readInProgress) return;
+    const entry=playbookEntry(project);
+    const token=load, view=document.body?.dataset.activeView;
+    await entry.ready;
+    if (!live() || token!==load || selected!==project.id || detail?.revision!==entry.revision ||
+        activeSection!=='overview' || document.body?.dataset.activeView!==view) return;
+    const preset=entry.presets.find(p=>p.workflow===workflow);
+    if (!preset) return;
+    const opened=await window.WorkflowClient.openWithParams(preset.workflow,preset.params,
+      {projectId:project.id,projectTitle:project.title,presetTitle:preset.title});
+    if (opened!==false) window.ResearchShell?.toast?.(`已打开「${preset.title}」`,'success');
   }
   function draft() {
     if (!selected) return creating;
@@ -246,6 +339,7 @@
           <button type="button" class="shell-button" id="rp-copilot-plans"${disabled?' disabled':''}>📋 结合矩阵起草行动计划</button>
         </div>
       </div>`:''}
+      ${detail?'<div id="rp-playbooks" class="rp-playbook-bar" role="group" aria-label="我的科研范式工作流"></div>':''}
       ${d?`<form id="rp-form" class="pro-subscriptions"><label for="rp-title">项目名称</label><input id="rp-title" maxlength="120" value="${esc(d.title)}"${disabled?' disabled':''} style="width:100%">
         <div class="rp-label-row"><label for="rp-objective">研究目标</label><button type="button" id="rp-objective-ai" class="rp-ai-btn">✨ AI 辅助完善研究目标</button></div>
         <textarea id="rp-objective" maxlength="3000" rows="4"${disabled?' disabled':''} style="width:100%">${esc(d.objective)}</textarea>
@@ -291,9 +385,12 @@
       const active=node.dataset.rpSectionLink===activeSection;
       node.setAttribute('aria-selected',String(active));node.setAttribute('tabindex',active?'0':'-1');
     });
+    paintPlaybooks();
   }
   async function read() {
-    const token=++load; message='正在读取项目与真实任务…'; paint();
+    const token=++load;
+    playbookCache.delete(selected);
+    readInProgress=true;message='正在读取项目与真实任务…';paint();
     try {
       const result=await request(API+'?include_archived=true');
       if (token!==load) return;
@@ -311,8 +408,8 @@
         if (!Array.isArray(result.tasks)||result.tasks.some(t=>!validId(t.id)||typeof t.title!=='string')) throw new Error('任务列表无法判读');
         choices=result.tasks;message='已读取本机保存的项目和任务。';
       } catch(error) {if(token!==load)return;choices=[];message='项目已读取，但可关联任务读取失败：'+error.message;}
-      if (token===load) paint();
-    } catch(error) {if(token===load){detail=null;choices=[];message='读取失败：'+error.message;paint();}}
+    } catch(error) {if(token===load){detail=null;choices=[];message='读取失败：'+error.message;}}
+    finally {if(token===load){readInProgress=false;paint();}}
   }
   async function mutate(operation,onSuccess) {
     if (pending) return;
@@ -341,6 +438,10 @@
     const tab=event.target.closest('[data-rp-section-link]');
     if (tab && SECTIONS[tab.dataset.rpSectionLink]) {remember();activeSection=tab.dataset.rpSectionLink;syncSections();return;}
     const target=event.target.closest('[data-rp-action]');const id=event.target.id;
+    if(target?.dataset.rpAction==='playbook') {
+      try {return await launchPlaybook(target.dataset.workflow);}
+      catch(error){window.ResearchShell?.toast?.('工作流未打开：'+error.message,'error');return;}
+    }
     if(pending)return;
     if(id==='rp-save')return;
     if(id==='rp-objective-ai')return generateObjective();
@@ -426,7 +527,7 @@
       if(event.target.id==='rp-fork-form'){event.preventDefault();return submitFork();}
     });
     host.addEventListener('input',remember);host.addEventListener('change',remember);
-    paint();return read();
+    return read();
   }
   async function openSection(id, sectionKey) {
     if (pending) throw new Error('课题正在保存，请等待确认后再切换');
@@ -439,11 +540,12 @@
     return window.Chat.setActivity('projects');
   }
   const open=id=>openSection(id,'overview');
-  window.ProjectWorkbench={refresh,open,openSection,refreshList:()=>{if(live()){remember();return read();}}};
+  window.ProjectWorkbench={refresh,open,openSection,recommendedPlaybook,fetchPlaybookPresets,refreshList:()=>{if(live()){remember();return read();}}};
   window.addEventListener?.('project-directions-confirmed',event=>{
     const change=event.detail;if(!change||selected!==change.project_id||!detail)return;
     detail.revision=change.revision;
     if(drafts.get(selected)?.revision===change.previous_revision)drafts.get(selected).revision=change.revision;
+    paintPlaybooks();
   });
   window.addEventListener?.('task-review-saved',event=>{if(live()&&detail?.tasks.some(t=>t.task_id===event.detail?.taskId))read();});
 })();

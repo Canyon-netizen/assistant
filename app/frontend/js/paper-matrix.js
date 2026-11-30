@@ -283,6 +283,27 @@
     result.append(renderBridge(view, matrix));
   }
 
+  function matrixOptionStatus(item) {
+    if (!item) return '';
+    const tags = [item.has_synthesis ? `深度分析(${item.synthesis_count}条洞察)` : '',
+      item.mode === 'extractive_preview' ? '仅预览' : ''];
+    return tags.filter(Boolean).join(' · ');
+  }
+
+  function formatMatrixOptionLabel(item) {
+    const chars = [...String(item.title || '论文对比矩阵')];
+    const title = chars.length > 26 ? chars.slice(0, 26).join('') + '…' : chars.join('');
+    const date = new Date(item.created_at).toLocaleString();
+    return [title, date, item.paper_ids.length + ' 篇', matrixOptionStatus(item)].filter(Boolean).join(' · ');
+  }
+
+  function updateHistoryStatus(view) {
+    const selected = view.history.find(item => item.matrix_id === view.nodes.history.value);
+    const badge = view.nodes.historyBadge;
+    badge.textContent = matrixOptionStatus(selected);
+    badge.hidden = !badge.textContent;
+  }
+
   function renderHistory(view) {
     const select = view.nodes.history;
     const placeholder = view.historyLoading ? '正在读取历史记录…' :
@@ -290,15 +311,14 @@
     select.replaceChildren(element('option', placeholder));
     select.firstElementChild.value = '';
     for (const item of view.history) {
-      const date = new Date(item.created_at).toLocaleString();
-      const tags = [item.has_synthesis ? `深度分析(${item.synthesis_count}条洞察)` : '',
-        item.mode === 'extractive_preview' ? '仅预览' : ''].filter(Boolean);
-      const option = element('option', [item.title, date, item.paper_ids.length + ' 篇', ...tags].join(' · '));
+      const option = element('option', formatMatrixOptionLabel(item));
+      option.title = item.title;
       option.value = item.matrix_id;
       select.append(option);
     }
     select.disabled = view.busy || !view.history.length;
     select.value = view.matrix?.matrix_id || '';
+    updateHistoryStatus(view);
   }
 
   async function loadHistory(view) {
@@ -568,10 +588,14 @@
     const previewLabel = element('label', '', 'pm-choice');
     previewLabel.append(preview, element('span', '仅预览原文'));
     const history = element('select');
-    history.addEventListener('change', () => { if (history.value) void show(view, history.value); });
+    history.addEventListener('change', () => {
+      updateHistoryStatus(view);
+      if (history.value) void show(view, history.value);
+    });
     const historyLabel = element('label', '', 'pm-history');
     historyLabel.append(element('span', '历史对比记录'), history);
-    actions.append(generate, previewLabel, historyLabel);
+    const historyBadge = element('span', '', 'pm-badge pm-history-badge');
+    actions.append(generate, previewLabel, historyLabel, historyBadge);
     const status = element('p', view.message, 'pro-desc');
     status.setAttribute('role', 'status');
     const progress = element('div', '', 'pm-progress');
@@ -591,7 +615,7 @@
     const historyNote = element('p', '', 'pro-desc');
     historyNote.setAttribute('role', 'status');
     const result = element('div', '', 'pm-result');
-    view.nodes = {choices, count, selectAll, generate, preview, history,
+    view.nodes = {choices, count, selectAll, generate, preview, history, historyBadge,
       historyNote, status, progress, bar, progressLabel, cancel, retry, result};
     root.className = 'pm-host';
     root.replaceChildren(element('h4', '论文对比矩阵'), selection, actions, status, retry, progress, historyNote, result);
@@ -636,5 +660,5 @@
     renderChoices(view);
   }
 
-  window.PaperMatrix = {mount, copyText};
+  window.PaperMatrix = {mount, copyText, formatMatrixOptionLabel};
 })();
