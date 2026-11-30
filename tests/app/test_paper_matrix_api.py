@@ -2,7 +2,10 @@
 import csv
 import io
 import json
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from threading import Event
+from time import monotonic, sleep
 
 import pytest
 from fastapi import FastAPI
@@ -17,6 +20,7 @@ from tests.reading.fakes import StreamClient
 
 
 API = "/api/papers/compare-matrix"
+JOBS = API + "/jobs"
 PROJECT = "a" * 32
 OTHER = "b" * 32
 IDS = ["2611.26516v1", "2611.26517v1"]
@@ -191,3 +195,191 @@ def test_unavailable_model_and_databases_return_503(setup, monkeypatch):
     (broken / "assistant_state.db").mkdir()
     monkeypatch.setenv("ASSISTANT_DATA_DIR", str(broken))
     assert client.get(API).status_code == 503
+
+
+def _wait_for_job(client, path, predicate):
+    deadline = monotonic() + 5
+    while True:
+        response = client.get(path)
+        assert response.status_code == 200, response.text
+        job = response.json()
+        if predicate(job):
+            return job
+        assert monotonic() < deadline, job
+        sleep(0.01)
+
+
+def test_matrix_jobs_enforce_and_release_the_concurrent_limit(setup, monkeypatch):
+    client, _ = setup
+    release = Event()
+    build_matrix = api.matrix.build_matrix
+
+    def build(*args, **kwargs):
+        assert release.wait(5)
+        return build_matrix(*args, **kwargs)
+
+    monkeypatch.setattr(api.matrix, "build_matrix", build)
+    body = {"paper_ids": IDS, "use_llm": False}
+    try:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            responses = list(pool.map(lambda pid: client.post(JOBS, json=dict(body, project_id=pid)),
+                                      (PROJECT, OTHER, PROJECT)))
+        assert sorted(response.status_code for response in responses) == [202, 202, 429]
+        rejected, = (response for response in responses if response.status_code == 429)
+        assert "等待" in rejected.json()["detail"] and "取消" in rejected.json()["detail"]
+        admitted = {response.json()["job_id"] for response in responses if response.status_code == 202}
+        assert {job["job_id"] for job in client.get(JOBS, params={"active_only": True}).json()["items"]} == admitted
+        cancelled = next(iter(admitted))
+        assert client.post(JOBS + "/" + cancelled + "/cancel").json()["status"] == "cancelled"
+        assert client.post(JOBS, json=body).status_code == 429
+    finally:
+        release.set()
+    still_running, = admitted - {cancelled}
+    _wait_for_job(client, JOBS + "/" + still_running, lambda job: job["status"] == "done")
+    next_job = client.post(JOBS, json=body)
+    assert next_job.status_code == 202, next_job.text
+    _wait_for_job(client, JOBS + "/" + next_job.json()["job_id"], lambda job: job["status"] == "done")
+
+
+def test_matrix_job_reports_progress_and_saves_the_completed_result(setup, monkeypatch):
+    client, _ = setup
+    release_second, release_synthesis = Event(), Event()
+    monkeypatch.setattr(api, "_desktop_model", lambda: StreamClient([]))
+
+    def extract(caller, paper, keys, *args):
+        if paper["paper_id"] == IDS[1]:
+            assert release_second.wait(5)
+        return {key: dict(summary="原文未提及", status="not_mentioned", chunk_ids=[], section="",
+                          quote="", evidence_verified=True) for key in keys}
+
+    def synthesize(*args):
+        assert release_synthesis.wait(5)
+        return ["【判断】可核对实际开销。"], "ok", ""
+
+    monkeypatch.setattr(api.matrix, "_extract", extract)
+    monkeypatch.setattr(api.matrix, "_synthesize", synthesize)
+    try:
+        assert client.get(JOBS).json() == {"items": []}
+        response = client.post(JOBS, json={
+            "project_id": PROJECT, "paper_ids": ["arxiv:2611.26516", IDS[1]], "title": " 实验对比 ",
+        })
+        assert response.status_code == 202, response.text
+        receipt = response.json()
+        assert receipt == dict(job_id=receipt["job_id"], project_id=PROJECT, title="实验对比", status="running",
+                               total=2, completed=0, phase="queued", current_paper_id="", current_title="",
+                               elapsed_s=0.0, created_at=receipt["created_at"])
+        path = JOBS + "/" + receipt["job_id"]
+        progress = _wait_for_job(client, path, lambda job: job["completed"] == 1)
+        assert progress["phase"] == "extracting" and progress["current_paper_id"] in IDS
+        assert progress["current_title"] in ("Paper 1", "Paper 2") and progress["status"] == "running"
+        assert client.get(JOBS, params={"project_id": OTHER, "active_only": True}).json() == {"items": []}
+        assert client.get(JOBS, params={"project_id": PROJECT, "active_only": True}).json()["items"][0]["job_id"] == receipt["job_id"]
+        assert client.get(API).json() == {"items": []}
+        release_second.set()
+        progress = _wait_for_job(client, path, lambda job: job["phase"] == "synthesizing")
+        assert progress["completed"] == 2 and progress["current_title"] == ""
+        assert client.get(API).json() == {"items": []}
+        release_synthesis.set()
+        done = _wait_for_job(client, path, lambda job: job["status"] == "done")
+        assert done["matrix"]["paper_ids"] == IDS and "横向洞察" in done["matrix"]["markdown"]
+        assert client.get(API + "/" + done["matrix_id"]).json() == done["matrix"]
+        assert client.get(JOBS, params={"project_id": PROJECT, "active_only": True}).json() == {"items": []}
+        assert client.post(path + "/cancel").json() == done
+    finally:
+        release_second.set()
+        release_synthesis.set()
+
+
+def test_matrix_job_cancel_mid_extraction_prevents_synthesis_and_save(setup, monkeypatch):
+    client, _ = setup
+    extracting, release, ended = Event(), Event(), Event()
+    build_matrix = api.matrix.build_matrix
+    monkeypatch.setattr(api, "_desktop_model", lambda: StreamClient([]))
+
+    def build(*args, **kwargs):
+        try:
+            return build_matrix(*args, **kwargs)
+        finally:
+            ended.set()
+
+    def extract(caller, paper, keys, *args):
+        extracting.set()
+        assert release.wait(5)
+        return {key: {"chunk_ids": []} for key in keys}
+
+    def unexpected_synthesis(*args):
+        pytest.fail("取消的任务不得综合")
+
+    monkeypatch.setattr(api.matrix, "build_matrix", build)
+    monkeypatch.setattr(api.matrix, "_extract", extract)
+    monkeypatch.setattr(api.matrix, "_synthesize", unexpected_synthesis)
+    try:
+        response = client.post(JOBS, json={"paper_ids": IDS})
+        assert response.status_code == 202 and extracting.wait(5)
+        path = JOBS + "/" + response.json()["job_id"]
+        cancelled = client.post(path + "/cancel").json()
+        assert cancelled["status"] == "cancelled"
+        assert client.get(path).json() == cancelled
+    finally:
+        release.set()
+    assert ended.wait(5)
+    assert client.get(JOBS, params={"active_only": True}).json() == {"items": []}
+    assert client.get(API).json() == {"items": []}
+
+
+@pytest.mark.parametrize(("body", "status"), [
+    ({"paper_ids": [IDS[0]]}, 422),
+    ({"paper_ids": IDS, "dimensions": ["method", " method "]}, 422),
+    ({"paper_ids": IDS, "project_id": "invalid"}, 422),
+    ({"paper_ids": IDS, "project_id": "c" * 32}, 404),
+    ({"paper_ids": [IDS[0], "missing"]}, 404),
+])
+def test_matrix_job_rejects_invalid_input_before_registration(setup, body, status):
+    client, _ = setup
+    assert client.post(JOBS, json=body).status_code == status
+    assert client.get(JOBS).json() == {"items": []}
+
+
+def test_matrix_job_preflights_databases_before_registration(setup, monkeypatch):
+    client, root = setup
+    body = {"paper_ids": IDS, "use_llm": False}
+    with monkeypatch.context() as config:
+        config.setenv("PAPERS_DB", str(root / "missing.db"))
+        assert client.post(JOBS, json=body).status_code == 503
+    with monkeypatch.context() as config:
+        broken = root / "broken-state"
+        broken.mkdir()
+        (broken / "assistant_state.db").mkdir()
+        config.setenv("ASSISTANT_DATA_DIR", str(broken))
+        assert client.post(JOBS, json=body).status_code == 503
+    with closing(connect(str(root / "papers.db"), ensure_schema=False)) as conn, conn:
+        conn.execute("DROP TABLE chunks")
+    assert client.post(JOBS, json=body).status_code == 503
+    assert client.get(JOBS).json() == {"items": []}
+
+
+def test_matrix_job_reports_model_failure_without_saving(setup, monkeypatch):
+    client, _ = setup
+    monkeypatch.setattr(api, "_desktop_model", lambda: None)
+    response = client.post(JOBS, json={"paper_ids": IDS})
+    assert response.status_code == 202
+    path = JOBS + "/" + response.json()["job_id"]
+    failed = _wait_for_job(client, path, lambda job: job["status"] == "failed")
+    assert "未配置" in failed["error"]
+    assert client.post(path + "/cancel").json() == failed
+    assert client.get(JOBS + "/missing").status_code == 404
+    assert client.get(API).json() == {"items": []}
+
+
+def test_matrix_jobs_keep_fifty_recent_receipts_and_saved_history(setup):
+    client, _ = setup
+    finished = []
+    for _ in range(52):
+        response = client.post(JOBS, json={"paper_ids": IDS, "use_llm": False})
+        assert response.status_code == 202, response.text
+        path = JOBS + "/" + response.json()["job_id"]
+        finished.append(_wait_for_job(client, path, lambda job: job["status"] == "done"))
+    listed = client.get(JOBS).json()["items"]
+    assert [item["job_id"] for item in listed] == [job["job_id"] for job in reversed(finished[-50:])]
+    assert client.get(JOBS + "/" + finished[0]["job_id"]).status_code == 404
+    assert client.get(API + "/" + finished[0]["matrix_id"]).status_code == 200

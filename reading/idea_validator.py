@@ -43,6 +43,7 @@ minimal_steps（字符串数组））；实验最多两天，用最便宜的对�
 pivot_variants（非 go 时 2 个对象，含 title、description、benefit）；
 suggested_direction（tag、description、categories（白名单）、lanes（1–4 个 query_en 英文短语和 requirement））。
 检索遗漏、无法验证的语义差异、缺资源测量均注明。判定 go/stop 须引用至少一个已核对原文的编号。
+project_shelf 标记课题已收录的论文。依据所引原文判断它与 Idea 的重叠度。
 零命中不能作新颖性证据，语义相似并不等于撞车。只引用输入证据编号，不虚构论文、结果或观测数值。"""
 
 
@@ -78,16 +79,19 @@ def _model_structure(caller, idea, target_venue, constraints):
     return dict(queries=queries, **{key: shared.clean_text(raw.get(key), 500, required=True) for key in _STRUCTURE_FIELDS})
 
 
+def _abstract_summary(paper):
+    return (paper.get("abstract") or "").strip()[:480] or "当前来源仅提供题录，待阅读全文确认。"
+
+
 def _closest(papers):
     result = []
     for paper in papers:
         score = paper["lexical_score"]
-        abstract = (paper.get("abstract") or "").strip()
         matches = paper["matched_terms"]
         overlap = "high" if score >= 45 and len(matches) >= 2 else "medium" if score >= 24 else "low"
         delta = ("需逐项核对机制、数据和评价协议；词面匹配只提供排查线索。"
                  if matches else "未定位可复核的术语重合；需用全文确认差异。")
-        result.append(dict(paper, what_already_done=abstract[:480] or "当前来源仅提供题录，待阅读全文确认。",
+        result.append(dict(paper, what_already_done=_abstract_summary(paper),
                            overlap_level=overlap, delta_from_idea=delta, source_url=paper.get("url") or "",
                            evidence_quote="", overlap_basis="检索证据词面匹配"))
     return result
@@ -100,6 +104,27 @@ def _default_variants(focus):
         dict(title=f"{focus} 的资源受限边界", description="先把输入和训练规模压到可复跑的预算，记录等耗时条件下的准确度与峰值内存。",
              benefit="把贡献转成可测量的资源边界，并降低首轮复现成本。"),
     ]
+
+
+def _default_direction(queries, focus):
+    return shared.make_direction("idea-kill-test", f"核对 {focus} 的先行工作与同预算可证伪实验。",
+                                 queries or ["research feasibility and reproducibility"],
+                                 requirement="优先找能公开数据切分、基线实现和资源用量的同任务研究。")
+
+
+def _default_kill_test(focus, observed):
+    baseline = (f"核对《{observed}》是否为同任务并可复跑；否则用当前任务的最简公开基线。"
+                if observed else "同任务最简可复跑基线。")
+    return dict(
+        goal=f"测试启用 {focus} 后，是否产生足以支持进一步投入的独立收益。",
+        dataset_subset="选一份有许可且可冻结切分的小样本，加入一类专门考验核心机制的困难样本。",
+        baseline=baseline, duration_estimate="计划在 1–2 天内完成；首个小批次用于校准剩余预算。",
+        pass_criterion="开跑前锁定一个主指标和最小有意义差值；开关对照重复两次均达到差值且在资源上限内。",
+        kill_criterion="重复对照均低于预设差值，或机制的最小实现已超过资源上限，则暂停扩量。",
+        minimal_steps=["固定数据切分、随机种子、最低有效增益及资源上限。",
+                       "先跑基线，再只切换核心机制，记录主指标、内存峰值和耗时。",
+                       "在困难样本和另一随机种子上复跑，对照预设阈值。"],
+    )
 
 
 def _fallback(idea, structure, closest, compute, constraints, note, online_search, warnings):
@@ -128,10 +153,6 @@ def _fallback(idea, structure, closest, compute, constraints, note, online_searc
              for index, (key, reason, score) in enumerate(zip(
                  _AUDIT_FIELDS, notes, [int(bool(closest)), 0, 0, int(bool(compute))]
              ))}
-    direction = shared.make_direction("idea-kill-test", f"核对 {focus} 的先行工作与同预算可证伪实验。",
-                                      queries or ["research feasibility and reproducibility"],
-                                      requirement="优先找能公开数据切分、基线实现和资源用量的同任务研究。")
-    baseline = f"核对《{observed}》是否为同任务并可复跑；否则用当前任务的最简公开基线。" if observed else "同任务最简可复跑基线。"
     summary = ("证据不足，先做等预算消融并核查最接近论文的实际差别。" if observed
                else "本轮没有可核对的先行论文，建议先补齐检索术语和对照基线，再做小样本证伪。")
     if not online_search:
@@ -146,37 +167,76 @@ def _fallback(idea, structure, closest, compute, constraints, note, online_searc
         ],
         feasibility_audit=audit,
         verdict="pivot", verdict_status="inconclusive", verdict_summary=summary, verdict_evidence=best,
-        kill_test=dict(
-            goal=f"测试启用 {focus} 后，是否产生足以支持进一步投入的独立收益。",
-            dataset_subset="选一份有许可且可冻结切分的小样本，加入一类专门考验核心机制的困难样本。",
-            baseline=baseline, duration_estimate="计划在 1–2 天内完成；首个小批次用于校准剩余预算。",
-            pass_criterion="开跑前锁定一个主指标和最小有意义差值；开关对照重复两次均达到差值且在资源上限内。",
-            kill_criterion="重复对照均低于预设差值，或机制的最小实现已超过资源上限，则暂停扩量。",
-            minimal_steps=["固定数据切分、随机种子、最低有效增益及资源上限。",
-                           "先跑基线，再只切换核心机制，记录主指标、内存峰值和耗时。",
-                           "在困难样本和另一随机种子上复跑，对照预设阈值。"],
-        ),
+        kill_test=_default_kill_test(focus, observed),
         pivot_variants=_default_variants(focus),
-        suggested_direction=direction, degradation_note=note,
+        suggested_direction=_default_direction(queries, focus), degradation_note=note,
     )
 
 
 def _model_audit(caller, idea, structure, closest, compute, target, constraints, online_search, warnings):
-    evidence = {paper["evidence_id"]: paper for paper in closest}
-    raw = model_object(caller, "idea_feasibility_validate", _RED_TEAM, {
+    prompt_evidence = shared.evidence_payload(closest, body_limit=3)
+    for paper, excerpt in zip(closest, prompt_evidence):
+        if "project_shelf" in paper.get("sources", ()):
+            excerpt["project_shelf"] = True
+    payload = {
         "idea": idea, "structure": structure, "compute_budget": compute, "target_venue": target,
-        "constraints": constraints, "evidence": shared.evidence_payload(closest, body_limit=3), "online_search": online_search,
+        "constraints": constraints, "evidence": prompt_evidence, "online_search": online_search,
         "source_warnings": warnings, "arxiv_category_whitelist": shared.ARXIV_CATEGORY_WHITELIST,
-    }, 2600)
+    }
+    first_assessment = None
+    for attempt in range(2):
+        raw = None
+        try:
+            raw = model_object(caller, "idea_feasibility_validate", _RED_TEAM, payload, 2600, retry_invalid_json=False)
+            assessment = _audit_assessment(raw, idea, structure, closest, compute, target, constraints,
+                                           online_search, warnings, previous=first_assessment)
+        except MatrixModelError as exc:
+            if first_assessment is None:
+                raise
+            first_assessment["degradation_note"] += f"；纠错模型调用失败：{exc}"
+            return first_assessment
+        except ValueError as exc:
+            if attempt:
+                if first_assessment is None:
+                    raise
+                first_assessment["degradation_note"] += f"；纠错输出无法解析或校验：{exc}"
+                return first_assessment
+            issue = str(exc)
+        else:
+            issue = assessment["degradation_note"]
+            if attempt or not issue:
+                return assessment
+            first_assessment = assessment
+        payload["correction"] = {
+            "error": issue,
+            "instruction": "请重写完整的 JSON 对象。保留有效审计内容，删除无法在所引证据中核对的量化数值。",
+        }
+        if raw is not None:
+            payload["correction"]["previous_output"] = raw
+
+
+def _audit_assessment(raw, idea, structure, closest, compute, target, constraints, online_search, warnings,
+                      *, previous=None):
+    evidence = {paper["evidence_id"]: paper for paper in closest}
+    field_notes = []
+
+    def check_fact(value, limit, papers, field, fallback, *, extra_text=""):
+        text = shared.clean_text(value, limit, required=True)
+        numbers = shared.find_ungrounded_numbers(text, papers, extra_text=extra_text)
+        if not numbers:
+            return text, ""
+        warning = f"{field}使用了引文中无法核对的数值：{'、'.join(numbers)}"
+        field_notes.append(warning)
+        return fallback, warning
+
     assessed = {paper["evidence_id"]: paper.copy() for paper in closest}
     rows = raw.get("closest_prior_art")
     if not isinstance(rows, list) or len(rows) > len(closest):
         raise ValueError("先行研究核查结构无效")
     verified, seen = set(), set()
     for item in rows:
-        if not isinstance(item, dict) or item.get("evidence_id") not in evidence:
+        if not isinstance(item, dict) or not isinstance(key := item.get("evidence_id"), str) or key not in evidence:
             raise ValueError("先行研究包含未提供的证据")
-        key = item["evidence_id"]
         paper = evidence[key]
         quote = original_quote(item.get("quote"), shared.evidence_text(paper))
         overlap = item.get("overlap_level")
@@ -187,24 +247,26 @@ def _model_audit(caller, idea, structure, closest, compute, target, constraints,
             continue
         if overlap not in ("high", "medium", "low"):
             raise ValueError("先行研究匹配等级或编号无效")
+        done, warning = check_fact(item.get("what_already_done"), 600, [paper], f"{key}.what_already_done",
+                                   _abstract_summary(paper))
         assessed[key].update(
             evidence_quote=quote, overlap_level=overlap,
             overlap_basis="已定位论文原文，等级为模型初判" if quote else "未定位逐字摘录，请核对原文",
-            what_already_done=shared.grounded_text(item.get("what_already_done"), 600, [paper]),
+            what_already_done=done,
             delta_from_idea=shared.clean_text(item.get("delta_from_idea"), 600, required=True),
         )
-        if quote:
+        if warning:
+            assessed[key]["unverified_numeric_warning"] = warning
+        if quote and paper["matched_terms"]:
             verified.add(key)
 
     user_context = "\n".join(filter(None, (idea, compute, target, constraints)))
 
-    def findings(items, required_fields, *, factual=()):
+    def findings(items, required_fields):
         if not isinstance(items, dict):
             raise ValueError("红队核查项须为对象")
         refs = shared.resolve_citations(items.get("evidence_ids"), evidence, required=False)
-        papers = [evidence[ref["evidence_id"]] for ref in refs] or list(closest)
-        result = {key: (shared.grounded_text(items.get(key), 650, papers, extra_text=user_context) if key in factual
-                        else shared.clean_text(items.get(key), 650, required=True)) for key in required_fields}
+        result = {key: shared.clean_text(items.get(key), 650, required=True) for key in required_fields}
         return dict(result, evidence=refs)
 
     assumptions = raw.get("hidden_assumptions")
@@ -217,9 +279,24 @@ def _model_audit(caller, idea, structure, closest, compute, target, constraints,
     audit = {}
     for key in _AUDIT_FIELDS:
         item = audit_raw.get(key)
-        checked = findings(item, ("reason",), factual=("reason",) if key == "novelty" else ())
+        checked = findings(item, ("reason",))
+        if key == "novelty":
+            papers = [evidence[ref["evidence_id"]] for ref in checked["evidence"]] or closest
+            checked["reason"], warning = check_fact(
+                checked["reason"], 650, papers, "feasibility_audit.novelty.reason",
+                "请对照所列论文核查机制和实验协议，确认 Idea 的差异。",
+                extra_text=user_context,
+            )
+            if warning:
+                checked["unverified_numeric_warning"] = warning
         score = item.get("score")
-        if type(score) not in (int, float, str) or not isfinite(score := float(score)):
+        if type(score) not in (int, float, str):
+            raise ValueError("维度得分须为有限数值")
+        try:
+            score = float(score)
+        except (ValueError, OverflowError) as exc:
+            raise ValueError("维度得分须为有限数值") from exc
+        if not isfinite(score):
             raise ValueError("维度得分须为有限数值")
         audit[key] = dict(checked, score=floor(min(5, max(0, score)) + 0.5), score_type="红队评估")
 
@@ -234,23 +311,33 @@ def _model_audit(caller, idea, structure, closest, compute, target, constraints,
     insufficient_coverage = verdict == "go" and (
         not online_search or warnings or len(verified) < 2
         or audit["novelty"]["score"] < 3 or audit["technical_soundness"]["score"] < 3
+        or "unverified_numeric_warning" in audit["novelty"]
     )
     reason = ""
     if insufficient_evidence or insufficient_coverage:
         light = "绿灯" if verdict == "go" else "红灯"
         reason = f"证据覆盖不足，暂缓{light}，建议先做最小验证。"
         verdict = "pivot"
+    safe_summary = ""
+    if not reason:
+        safe_summary = ("请对照 " + "、".join(dict.fromkeys(keys)) + " 的原文复核机制差异和比较条件。"
+                        if refs else "先补齐可以核对的文献证据，再做最小验证。")
     try:
-        summary = shared.grounded_text(raw.get("verdict_summary"), 650, [evidence[key] for key in keys] or list(closest),
-                                       extra_text=user_context)
-    except ValueError:
+        summary, warning = check_fact(raw.get("verdict_summary"), 650, [evidence[key] for key in keys] or closest,
+                                      "verdict_summary", safe_summary, extra_text=user_context)
+        if warning:
+            verdict = "pivot"
+            reason = reason or "判定理由含无法核对的数值，建议先做最小验证。"
+    except ValueError as exc:
         if not reason:
             raise
-        summary = ""
+        field_notes.append(f"verdict_summary：{exc}")
+        summary = safe_summary
 
-    fallback = _fallback(idea, structure, closest, compute, constraints, "", online_search, warnings)
+    queries = structure["queries"]
+    focus = next(iter(queries), "待定义的核心机制")
     plan = raw.get("kill_test") or raw.get("mvp") or raw.get("minimal_experiment")
-    fallback_kill = fallback["kill_test"]
+    kill_test = None
     if isinstance(plan, dict):
         steps = plan.get("minimal_steps") or plan.get("steps")
         if isinstance(steps, list) and 2 <= len(steps) <= 6:
@@ -259,19 +346,28 @@ def _model_audit(caller, idea, structure, closest, compute, target, constraints,
                 kill_test["minimal_steps"] = [shared.clean_text(step, 450, required=True) for step in steps]
                 kill_test["duration_estimate"] = "1–2 天。首个小批次测耗时，按实测缩小数据切片以守住时间上限。"
             except ValueError:
-                kill_test = fallback_kill
+                kill_test = None
+    if kill_test is None:
+        if previous is not None:
+            field_notes.append("纠错未提供有效 kill_test，沿用首轮最小证伪实验")
+            kill_test = previous["kill_test"]
         else:
-            kill_test = fallback_kill
-    else:
-        kill_test = fallback_kill
+            kill_test = _default_kill_test(focus, closest[0]["title"] if closest else "")
 
     variants = raw.get("pivot_variants", [])
+    if verdict != "go" and "pivot_variants" not in raw and previous is not None and previous["pivot_variants"]:
+        field_notes.append("纠错缺少 pivot_variants，沿用首轮调整方案")
+        variants = previous["pivot_variants"]
     if not isinstance(variants, list):
         raise ValueError("改进变体须为列表")
     try:
         direction = shared.direction_body(raw.get("suggested_direction"))["directions"][0]
     except ValueError:
-        direction = fallback["suggested_direction"]
+        if previous is not None:
+            field_notes.append("纠错未提供有效 suggested_direction，沿用首轮检索方向")
+            direction = previous["suggested_direction"]
+        else:
+            direction = _default_direction(queries, focus)
 
     variant_fields = ("title", "description", "benefit")
     checked_variants = []
@@ -280,7 +376,6 @@ def _model_audit(caller, idea, structure, closest, compute, target, constraints,
             raise ValueError("改进变体须为对象")
         checked_variants.append({key: shared.clean_text(variant.get(key), 650, required=True) for key in variant_fields})
     if verdict != "go" and len(checked_variants) < 2:
-        focus = next(iter(structure["queries"]), "待定义的核心机制")
         for variant in _default_variants(focus):
             if variant not in checked_variants:
                 checked_variants.append(variant)
@@ -290,12 +385,29 @@ def _model_audit(caller, idea, structure, closest, compute, target, constraints,
                 verdict=verdict, verdict_status="evidence_reviewed" if verified and not reason else "inconclusive",
                 verdict_summary=reason + summary, verdict_evidence=refs, kill_test=kill_test,
                 pivot_variants=checked_variants,
-                suggested_direction=direction)
+                suggested_direction=direction, degradation_note="；".join(field_notes))
+
+
+def _project_priors(conn, project_id, warnings):
+    from app.backend.project_papers import PaperShelfStore
+
+    shelf = PaperShelfStore().list(project_id)
+    keys = [item["paper_id"] for item in shelf["items"] if item["state"] == "active"]
+    try:
+        by_id = {paper["paper_id"]: paper for paper in literature.Library(conn).get_many(keys)}
+    except sqlite3.Error as exc:
+        warnings.append(f"课题文献架：无法读取本机论文（{exc}）")
+        return []
+    if len(by_id) < len(keys):
+        warnings.append(f"课题文献架：{len(keys) - len(by_id)} 篇在架论文未能从本机库读取。")
+    return literature.merge_papers([
+        dict(by_id[key], sources=["project_shelf", *by_id[key]["sources"]]) for key in keys if key in by_id
+    ])
 
 
 def validate_idea(conn, state, *, idea, target_venue="", compute_budget="", constraints="", max_prior_art=12,
                   online_search=True, use_llm=True, caller=None, client_factory=None, http_get=None,
-                  arxiv_runner=None) -> dict:
+                  arxiv_runner=None, project_id: str | None = None) -> dict:
     """保存检索证据、审计边界及证伪方案。"""
     idea = shared.clean_text(idea, 8000, required=True)
     target_venue = shared.clean_text(target_venue, 200)
@@ -303,6 +415,8 @@ def validate_idea(conn, state, *, idea, target_venue="", compute_budget="", cons
     constraints = shared.clean_text(constraints, 2000)
     if type(max_prior_art) is not int or not 1 <= max_prior_art <= 50:
         raise ValueError("max_prior_art 须为 1 至 50 的整数")
+    warnings = []
+    shelf = _project_priors(conn, project_id, warnings) if project_id is not None else []
     validation_id, notes = uuid4().hex, []
     caller, reason = shared.discovery_caller(use_llm, caller, state, client_factory, validation_id, "reading:idea_validate")
     if reason:
@@ -316,18 +430,36 @@ def validate_idea(conn, state, *, idea, target_venue="", compute_budget="", cons
             if isinstance(exc, MatrixModelError):
                 caller = None
 
-    warnings = []
     if not structure["queries"]:
         warnings.append("查询：未能抽取可靠的英文术语，本轮仅按原文检索本机库。")
     elif re.search(r"[\u3400-\u9fff]", idea) and notes:
         warnings.append("查询：降级使用已识别的英文术语，可能遗漏长尾领域词。")
     original_terms = " ".join(list(dict.fromkeys(literature.terms(idea)))[:8])
     fragments = [part.strip()[:180] for part in re.split(r"[，。；！？;!?\n]", idea) if part.strip()][:3]
-    result = literature.expand_and_rank(conn, queries=structure["queries"], local_queries=[original_terms, *fragments],
+    local_queries = [original_terms, *fragments]
+    result = literature.expand_and_rank(conn, queries=structure["queries"], local_queries=local_queries,
                                         max_related=max_prior_art, online_search=online_search,
                                         http_get=http_get, arxiv_runner=arxiv_runner, source_warnings=warnings,
                                         enrich_local=shared.enrich_body)
-    papers = [dict(paper, evidence_id=f"P{index}") for index, paper in enumerate(result["papers"], 1)]
+    ranked = result["papers"]
+    if shelf:
+        try:
+            shared.enrich_body(conn, shelf)
+        except sqlite3.Error as exc:
+            warnings.append(f"课题文献架：无法读取正文摘录（{exc}）")
+        shelf = [literature._score(paper, [*structure["queries"], *local_queries]) for paper in shelf]
+        matched_shelf = [paper for paper in shelf if paper["matched_terms"]][:max_prior_art]
+        matched_ids = {paper["paper_id"] for paper in matched_shelf}
+        ranked = [*matched_shelf, *(paper for paper in ranked
+                                   if paper["paper_id"] not in matched_ids
+                                   and not any(literature._same_paper(paper, saved) for saved in matched_shelf))]
+        ranked.sort(key=lambda paper: not paper["matched_terms"])
+        for paper in shelf:
+            if len(ranked) >= max_prior_art:
+                break
+            if not paper["matched_terms"] and not any(literature._same_paper(paper, candidate) for candidate in ranked):
+                ranked.append(paper)
+    papers = [dict(paper, evidence_id=f"P{index}") for index, paper in enumerate(ranked[:max_prior_art], 1)]
     plausible = [paper for paper in papers if paper["matched_terms"]]
     closest = _closest(plausible[:6])
     mode = "deterministic"
@@ -337,12 +469,15 @@ def validate_idea(conn, state, *, idea, target_venue="", compute_budget="", cons
             assessment = _model_audit(caller, idea, structure, closest, compute_budget, target_venue,
                                       constraints, online_search, warnings)
             mode = "llm"
+            if assessment["degradation_note"]:
+                notes.append(assessment["degradation_note"])
         except (MatrixModelError, ValueError, TypeError) as exc:
             notes.append(f"模型红队审查降级：{exc}")
     if assessment is None:
         assessment = _fallback(idea, structure, closest, compute_budget, constraints,
                                "；".join(notes), online_search, warnings)
     report = dict(assessment, validation_id=validation_id, title=" ".join(idea.split())[:120], idea=idea,
+                  project_id=project_id,
                   target_venue=target_venue, compute_budget=compute_budget, constraints=constraints,
                   structure=structure, queries=structure["queries"], prior_art=papers, prior_art_count=len(papers),
                   online_search=online_search, source_warnings=warnings, mode=mode, degradation_note="；".join(notes))

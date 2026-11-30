@@ -162,6 +162,183 @@ def test_model_stop_without_located_evidence_becomes_inconclusive(idea_db):
     assert report["verdict_evidence"] == [] and report["kill_test"]["goal"] == "隔离核心机制"
 
 
+def test_grounded_numbers_allow_structure_and_paper_metadata_but_reject_metrics():
+    papers = [
+        {"paper_id": "2610.07269v1", "arxiv_id": "2610.07269", "year": 2025},
+        {"paper_id": "paper:archive/12345", "year": 2027, "abstract": "Observed gain was 96.50%."},
+    ]
+    text = "从2D/3D 比较L5/M1/R0/H2/T3/B4/C5/K6 与v2/v3.1。见 2610.07269v1 和 2610.07269，以及 paper:archive/12345 (2026)。2026 年复查 96.5。"
+    assert idea.shared.grounded_text(text, 200, papers) == text
+    claim = "声称 98.7%、42.5 dB、1280、2026% 和 2026 ms，重复 98.7%。"
+    assert idea.shared.find_ungrounded_numbers(claim, papers) == ["98.7%", "42.5", "1280", "2026%", "2026"]
+    with pytest.raises(ValueError, match="无法核对"):
+        idea.shared.grounded_text(claim, 200, papers)
+    assert idea.shared.find_ungrounded_numbers("试验引用 9999.12345v1", papers) == ["9999.12345"]
+
+
+def test_audit_retries_with_specific_fields_and_numbers_then_accepts_correction(idea_db):
+    conn, state = idea_db
+    attempts = 0
+
+    def mutate(assessment, evidence):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            assessment["closest_prior_art"][0]["what_already_done"] = "准确率为 98.7%。"
+            assessment["feasibility_audit"]["novelty"]["reason"] = "声称使用 1280 个样本。"
+        else:
+            assessment["feasibility_audit"]["novelty"]["reason"] = "请核对稀疏路由的同预算对照。"
+
+    caller = fake_audit(mutate=mutate)
+    report = idea.validate_idea(conn, state, idea=IDEA + "预期准确率 98.7%。", caller=caller, online_search=False)
+    assert len(caller.requests) == 3
+    feedback = json.loads(caller.requests[-1][2])["correction"]["error"]
+    assert "P1.what_already_done" in feedback and "98.7%" in feedback
+    assert "novelty.reason" in feedback and "1280" in feedback
+    assert report["mode"] == "llm" and not report["degradation_note"]
+    assert report["feasibility_audit"]["novelty"]["reason"] == "请核对稀疏路由的同预算对照。"
+
+
+def test_unverified_verdict_summary_alone_blocks_green_light_and_promotion(idea_db):
+    conn, state = idea_db
+
+    def mutate(assessment, evidence):
+        assessment["verdict_summary"] = "被引论文实测准确率为 98.7%。"
+
+    caller = fake_audit(mutate=mutate)
+    report = idea.validate_idea(conn, state, idea=IDEA, caller=caller,
+                                http_get=lambda _: {"results": []}, arxiv_runner=lambda *args, **kwargs: [])
+    assert len(caller.requests) == 3 and report["mode"] == "llm"
+    assert not report["source_warnings"] and len(report["verdict_evidence"]) == 2
+    assert report["verdict"] == "pivot" and report["verdict_status"] == "inconclusive"
+    assert "98.7" not in report["verdict_summary"] and "98.7%" in report["degradation_note"]
+    with pytest.raises(ProjectConflict, match="绿灯"):
+        idea.promote_idea_to_project(conn, state, validation_id=report["validation_id"])
+
+
+def test_audit_persistent_ungrounded_fields_keep_other_model_sections(idea_db, monkeypatch):
+    conn, state = idea_db
+
+    def unexpected_fallback(*args):
+        pytest.fail("仍有可用审计内容时不得整份降级")
+
+    monkeypatch.setattr(idea, "_fallback", unexpected_fallback)
+
+    def mutate(assessment, evidence):
+        assessment["closest_prior_art"][0]["what_already_done"] = "成功率为 98.7%。"
+        assessment["feasibility_audit"]["novelty"]["reason"] = "观测到 42.5 dB。"
+        assessment["verdict_summary"] = "实验用了 1280 个样本。"
+
+    caller = fake_audit(verdict="pivot", mutate=mutate)
+    report = idea.validate_idea(conn, state, idea=IDEA, caller=caller, online_search=False)
+    assert len(caller.requests) == 3 and report["mode"] == "llm"
+    first, second, *_ = report["closest_prior_art"]
+    assert first["what_already_done"] == first["abstract"][:480]
+    assert "98.7%" in first["unverified_numeric_warning"] and first["evidence_quote"]
+    assert second["what_already_done"] == "已有工作列出了评价协议。"
+    novelty = report["feasibility_audit"]["novelty"]
+    assert "42.5" in novelty["unverified_numeric_warning"] and "42.5" not in novelty["reason"]
+    assert "P1、P2" in report["verdict_summary"] and "1280" not in report["verdict_summary"]
+    assert "verdict_summary" in report["degradation_note"] and "1280" in report["degradation_note"]
+    assert report["hidden_assumptions"][0]["assumption"] == "核心机制可开关"
+    assert report["kill_test"]["goal"] == "隔离核心机制"
+
+
+@pytest.mark.parametrize("malformed_first", [True, False])
+def test_audit_has_one_retry_and_preserves_the_usable_assessment(idea_db, malformed_first):
+    conn, state = idea_db
+    valid = fake_audit(verdict="pivot")
+    valid_response = valid.call
+
+    class Caller:
+        audit_calls = 0
+
+        def call(self, name, system, user, **kwargs):
+            if name != "idea_feasibility_validate":
+                return valid_response(name, system, user, **kwargs)
+            self.audit_calls += 1
+            if (self.audit_calls == 1) == malformed_first:
+                return {"text": '{"closest_prior_art":'}
+            response = json.loads(valid_response(name, system, user, **kwargs)["text"])
+            if not malformed_first:
+                response["verdict_summary"] = "提前报告成功率 98.7%。"
+            else:
+                assert "Expecting value" in json.loads(user)["correction"]["error"]
+            return {"text": json.dumps(response)}
+
+    caller = Caller()
+    report = idea.validate_idea(conn, state, idea=IDEA, caller=caller, online_search=False)
+    assert caller.audit_calls == 2 and report["mode"] == "llm"
+    assert report["kill_test"]["goal"] == "隔离核心机制"
+    assert ("纠错输出无法解析" in report["degradation_note"]) == (not malformed_first)
+
+
+@pytest.mark.parametrize("retry_failure", ["model", "omitted_fields"])
+def test_audit_correction_preserves_valid_model_sections(idea_db, retry_failure):
+    conn, state = idea_db
+
+    def mutate(assessment, evidence):
+        if len(caller.requests) == 1:
+            assessment["verdict_summary"] = "提前报告准确率 98.7%。"
+        elif retry_failure == "model":
+            raise TimeoutError("模型连接超时")
+        else:
+            assessment["verdict_summary"] = "先做资源受限的机制消融。"
+            for key in ("kill_test", "suggested_direction", "pivot_variants"):
+                del assessment[key]
+
+    caller = fake_audit(verdict="pivot", mutate=mutate)
+    report = idea.validate_idea(conn, state, idea=IDEA, caller=caller, online_search=False)
+    assert report["mode"] == "llm"
+    assert report["kill_test"]["goal"] == "隔离核心机制"
+    assert report["suggested_direction"]["tag"] == "routing"
+    assert report["pivot_variants"][0]["title"] == "预算消融"
+    if retry_failure == "model":
+        assert "纠错模型调用失败" in report["degradation_note"] and "TimeoutError" in report["degradation_note"]
+        assert "98.7%" in report["degradation_note"] and "98.7%" not in report["verdict_summary"]
+    else:
+        assert report["verdict_summary"] == "先做资源受限的机制消融。"
+        assert all(key in report["degradation_note"] for key in ("kill_test", "suggested_direction", "pivot_variants"))
+
+
+def test_audit_converts_score_overflow_to_a_retryable_validation_error(idea_db):
+    conn, state = idea_db
+
+    def mutate(assessment, evidence):
+        score = 10**400 if len(caller.requests) == 1 else 4
+        assessment["feasibility_audit"]["novelty"]["score"] = score
+
+    caller = fake_audit(mutate=mutate)
+    report = idea.validate_idea(conn, state, idea=IDEA, caller=caller, online_search=False)
+    assert json.loads(caller.requests[-1][2])["correction"]["error"] == "维度得分须为有限数值"
+    assert report["mode"] == "llm" and report["feasibility_audit"]["novelty"]["score"] == 4
+
+
+def test_zero_match_shelf_cannot_supply_green_light_evidence(idea_db, monkeypatch):
+    conn, state = idea_db
+    insert_discovery_paper(conn, "unrelated", "Algebraic Geometry", "A separate study of elliptic curves.")
+    shelf = idea.literature.Library(conn).get_many(["unrelated"])
+    shelf[0]["sources"].append("project_shelf")
+    shelf = idea.literature.merge_papers(shelf)
+    monkeypatch.setattr(idea, "_project_priors", lambda *args: shelf)
+    expand = idea.literature.expand_and_rank
+    monkeypatch.setattr(idea.literature, "expand_and_rank", lambda conn, **options: expand(
+        conn, **dict(options, max_related=1),
+    ))
+
+    def cite_available(assessment, evidence):
+        assessment["verdict_evidence_ids"] = [paper["evidence_id"] for paper in evidence]
+
+    report = idea.validate_idea(conn, state, idea="Sparse routing", project_id="a" * 32, max_prior_art=2,
+                                caller=fake_audit(mutate=cite_available), http_get=lambda _: {"results": []},
+                                arxiv_runner=lambda *args, **kwargs: [])
+    assert report["mode"] == "llm"
+    assert [paper["paper_id"] for paper in report["prior_art"]][1:] == ["unrelated"]
+    matched, = report["closest_prior_art"]
+    assert matched["matched_terms"] and matched["evidence_quote"]
+    assert report["verdict"] == "pivot" and report["verdict_status"] == "inconclusive"
+
+
 def test_model_verifies_title_and_body_and_fills_empty_verdict_ids(idea_db):
     conn, state = idea_db
     body = "Sparse routing reached 96.50% on the fixed evaluation split. " * 3

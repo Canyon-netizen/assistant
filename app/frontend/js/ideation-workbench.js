@@ -207,8 +207,10 @@
           `<li><p>${esc(point)}</p>${button('基于此空白起草 Idea →', 'matrix-draft')}</li>`).join('')}</ul>`
           : note(matrix.synthesis_status === 'disabled' ? '该矩阵未启用综合判断。' : '该矩阵暂无综合判断。') + library}
         ${matrix.synthesis_note ? note(matrix.synthesis_note) : ''}`;
-      bindButtons(host, 'matrix-draft', index =>
-        draftIdea(view, gapDraft(synthesis[index], matrix.title || latest.title)));
+      bindButtons(host, 'matrix-draft', index => {
+        view.ideaProjectId = project.id;
+        draftIdea(view, gapDraft(synthesis[index], matrix.title || latest.title));
+      });
       matrixLibraryAction(view, host, project.id);
     } catch (error) {
       if (version === view.matrixVersion) host.innerHTML = note('对比矩阵读取失败。' + error.message);
@@ -499,6 +501,7 @@
       idea, target_venue: value(view, 'idea-venue'), compute_budget: value(view, 'idea-compute'),
       constraints: value(view, 'idea-constraints'), online_search: checked(view, 'idea-online'),
       use_llm: checked(view, 'idea-llm'),
+      ...(view.ideaProjectId === view.projectId && selectedProject(view) ? {project_id: view.projectId} : {}),
     };
   }
 
@@ -632,6 +635,7 @@
     bindForm(view, view.seed);
     field('project-select').addEventListener('change', () => {
       view.projectId = field('project-select').value;
+      view.ideaProjectId = view.projectId;
       renderProject(view);
       return loadMatrix(view);
     });

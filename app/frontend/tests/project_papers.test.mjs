@@ -24,7 +24,7 @@ const rawAll=Element.prototype.querySelectorAll;
 Element.prototype.querySelectorAll=function(selector){return nodeList(rawAll.call(this,selector));};
 Element.prototype.querySelector=function(selector){return Array.from(this.querySelectorAll(selector))[0]||null;};
 
-async function harness(initial=[item()],override=()=>null,full=false,withMatrix=false) {
+async function harness(initial=[item()],override=()=>null,full=false,withMatrix=false,timers={setTimeout,clearTimeout}) {
   const doc=new Element('document'),container=new Element();container.id=full?'proactive-list':'rp-papers';doc.appendChild(container);
   doc.getElementById=id=>[doc,...walk(doc)].find(x=>x.id===id)||null;
   const data=new Map([[PID,shelf(PID,initial)],[OTHER,shelf(OTHER,[])]]);
@@ -32,12 +32,12 @@ async function harness(initial=[item()],override=()=>null,full=false,withMatrix=
   const receipts=new Map(),calls=[],changes=[],opens=[],panels=[],clipboard=[];
   let sequence=0;
   const window={ProjectPlans:{remember(){},mount(){}},Papers:{openPanel:async()=>panels.push(true),openPaper:async key=>opens.push(key)},addEventListener(){}};
-  const ctx=vm.createContext({window,document:doc,console,AbortController,setTimeout,clearTimeout,Date,
+  const ctx=vm.createContext({window,document:doc,console,AbortController,...timers,Date,
     URL, navigator:{clipboard:{writeText:async text=>clipboard.push(text)}},
     crypto:{randomUUID:()=>String(++sequence).padStart(32,'0')},
     fetch:async(url,options={})=>{
       const method=options.method||'GET',body=options.body?JSON.parse(options.body):null;calls.push({url,method,body});
-      const custom=await override(url,method,body,{data,projects,receipts});if(custom)return custom;
+      const custom=await override(url,method,body,{data,projects,receipts,signal:options.signal});if(custom)return custom;
       if(url.includes('/papers/search?'))return response({status:'ok',project_id:url.split('/')[3],degraded:false,db_exists:true,metadata_zh_search:'available',papers:[{id:PAPER,title:'库中标题'}],total:1,match:'exact'});
       if(url.includes('/papers')){
         const pid=url.split('/')[3],s=data.get(pid);
@@ -167,6 +167,267 @@ test('文献架将前十篇在架论文送入矩阵，显示证据与历史，�
   assert.equal(h.host().querySelector('#pp-matrix'), panel);
   assert.ok(panel.querySelector('.pm-verified'));
 });
+
+const matrixAPI = '/api/papers/compare-matrix';
+const matrixJobs = matrixAPI + '/jobs';
+const jobReceipt = {
+  job_id: 'j'.repeat(32), project_id: PID, status: 'running', phase: 'queued',
+  completed: 0, total: 2, current_paper_id: '', current_title: '', elapsed_s: 0,
+};
+const jobPath = matrixJobs + '/' + jobReceipt.job_id;
+const jobPapers = [item(PID, 'paper-1'), item(PID, 'paper-2')];
+const savedMatrix = {
+  matrix_id: 'm'.repeat(32), project_id: PID, title: '已保存的实验矩阵',
+  paper_ids: jobPapers.map(paper => paper.paper_id), papers: [], dimensions: [], dimension_labels: {},
+  stats: {verified_cells: 0, unverified_cells: 0, not_mentioned_cells: 0},
+  mode: 'llm', markdown: '# 对比矩阵', created_at: '2026-11-28T00:00:00Z',
+  synthesis: ['【判断】请核对比较条件。'], synthesis_note: '',
+};
+const matrixPanel = h => h.host().querySelector('#pp-matrix');
+const matrixButton = (h, text) =>
+  Array.from(matrixPanel(h).querySelectorAll('button')).find(node => node.textContent === text);
+
+function matrixClock() {
+  const pending = new Map();
+  function fire(delay) {
+    const timers = [...pending].filter(([, timer]) => timer.delay === delay);
+    assert.equal(timers.length, 1, '该延时只应有一个待执行定时器');
+    const [[id, {callback}]] = timers;
+    pending.delete(id);
+    return callback();
+  }
+  return {
+    timers: {
+      setTimeout(callback, delay) {
+        const handle = Symbol();
+        pending.set(handle, {callback, delay});
+        return handle;
+      },
+      clearTimeout(handle) {
+        pending.delete(handle);
+      },
+    },
+    get size() { return [...pending.values()].filter(timer => timer.delay === 1500).length; },
+    get requests() { return [...pending.values()].filter(timer => timer.delay === 15000).length; },
+    fire,
+    async poll() {
+      await fire(1500);
+      await settle();
+    },
+  };
+}
+
+test('矩阵提交后按 1.5 秒轮询进度和综合，完成时显示结果并刷新历史', async () => {
+  const clock = matrixClock();
+  const title = '<img src=x onerror=alert(1)>';
+  const states = [
+    response({detail: '暂时离线'}, 503),
+    response({...jobReceipt, phase: 'extracting', completed: 1, current_paper_id: 'paper-2',
+      current_title: title, elapsed_s: 42.1}),
+    response({...jobReceipt, phase: 'synthesizing', completed: 2, elapsed_s: 45}),
+    response({...jobReceipt, status: 'done', matrix_id: savedMatrix.matrix_id, matrix: savedMatrix}),
+  ];
+  const h = await harness(jobPapers, (url, method) => {
+    if (url.startsWith(matrixJobs + '?')) return response({items: []});
+    if (url === matrixJobs && method === 'POST') return response(jobReceipt, 202);
+    if (url === jobPath) return states.shift();
+    if (url.startsWith(matrixAPI + '?')) return response({items: states.length ? [] : [savedMatrix]});
+    return null;
+  }, false, true, clock.timers);
+  await matrixButton(h, '全选前 10 篇').emit('click');
+  await matrixButton(h, '生成对比矩阵').emit('click');
+  assert.deepEqual(h.calls.find(call => call.url === matrixJobs).body, {
+    project_id: PID, paper_ids: savedMatrix.paper_ids, use_llm: true,
+  });
+  assert.equal(h.calls.some(call => call.url === matrixAPI && call.method === 'POST'), false);
+  assert.equal(matrixButton(h, '取消生成').disabled, false);
+  const bar = matrixPanel(h).querySelector('progress');
+  assert.equal(bar.max, 2);
+  assert.equal(bar.value, 0);
+  await clock.poll();
+  assert.match(matrixPanel(h).textContent, /矩阵进度读取失败：暂时离线/);
+  await clock.poll();
+  assert.equal(bar.value, 1);
+  assert.match(matrixPanel(h).textContent, /正在抽取 1\/2 篇.*已用时 42s/);
+  assert.ok(matrixPanel(h).textContent.includes(title));
+  assert.equal(matrixPanel(h).querySelectorAll('img').length, 0);
+  await clock.poll();
+  assert.equal(bar.value, 2);
+  assert.match(matrixPanel(h).textContent, /正在生成跨篇横向洞察/);
+  await clock.poll();
+  assert.equal(clock.size, 0);
+  assert.equal(matrixPanel(h).querySelector('.pm-progress').hidden, true);
+  assert.match(matrixPanel(h).querySelector('.pm-result').textContent, /已保存的实验矩阵.*核对比较条件/);
+  assert.equal(matrixPanel(h).querySelector('select').value, savedMatrix.matrix_id);
+  assert.equal(h.calls.filter(call => call.url.startsWith(matrixAPI + '?')).length, 2);
+});
+
+test('首次打开课题接管后台矩阵，切换课题后可继续取消', async () => {
+  const clock = matrixClock();
+  const active = {...jobReceipt, phase: 'extracting', completed: 1, elapsed_s: 24};
+  const h = await harness(jobPapers, (url, method) => {
+    if (url.startsWith(matrixJobs + '?')) return response({items: url.includes(PID) ? [active] : []});
+    if (url.startsWith(matrixAPI + '?')) return response({items: []});
+    if (url === jobPath + '/cancel' && method === 'POST') return response({...active, status: 'cancelled'});
+    return null;
+  }, false, true, clock.timers);
+  assert.ok(h.calls.some(call => call.url === matrixJobs + '?project_id=' + PID + '&active_only=true'));
+  assert.equal(matrixPanel(h).querySelector('progress').value, 1);
+  await h.mount(OTHER);
+  assert.equal(matrixPanel(h).querySelector('.pm-progress').hidden, true);
+  assert.equal(clock.size, 0);
+  await h.mount(PID);
+  assert.equal(matrixPanel(h).querySelector('.pm-progress').hidden, false);
+  assert.equal(clock.size, 1);
+  await matrixButton(h, '取消生成').emit('click');
+  assert.match(matrixPanel(h).textContent, /已取消矩阵生成/);
+  assert.equal(matrixPanel(h).querySelector('.pm-progress').hidden, true);
+  assert.equal(clock.size, 0);
+});
+
+test('切换课题中止旧进度请求，迟到回执无法重开轮询', async () => {
+  const clock = matrixClock();
+  const late = deferred();
+  let oldSignal;
+  const h = await harness(jobPapers, (url, method, body, {signal}) => {
+    if (url.startsWith(matrixJobs + '?')) return response({items: url.includes(PID) ? [jobReceipt] : []});
+    if (url.startsWith(matrixAPI + '?')) return response({items: []});
+    if (url === jobPath) {
+      oldSignal = signal;
+      return late.promise;
+    }
+    return null;
+  }, false, true, clock.timers);
+
+  const inFlight = clock.fire(1500);
+  assert.equal(clock.requests, 1);
+  await h.mount(OTHER);
+  assert.equal(oldSignal.aborted, true);
+  late.resolve(response({...jobReceipt, phase: 'extracting', completed: 1}));
+  await inFlight;
+  assert.equal(clock.size, 0);
+  assert.equal(clock.requests, 0);
+  assert.equal(matrixPanel(h).querySelector('.pm-progress').hidden, true);
+  await h.mount(PID);
+  assert.equal(clock.size, 1);
+  await h.mount(PID);
+  assert.equal(clock.size, 1);
+});
+
+function waitForAbort(signal) {
+  return new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), {once: true});
+  });
+}
+
+test('进度请求超时，连续五次失败后释放生成按钮并支持手动重试', async () => {
+  const clock = matrixClock();
+  let polls = 0;
+  const h = await harness(jobPapers, (url, method, body, {signal}) => {
+    if (url.startsWith(matrixJobs + '?')) return response({items: []});
+    if (url.startsWith(matrixAPI + '?')) return response({items: []});
+    if (url === matrixJobs && method === 'POST') return response(jobReceipt, 202);
+    if (url === jobPath) {
+      polls++;
+      if (polls === 1) return waitForAbort(signal);
+      if (polls === 5 || polls === 11) return response({...jobReceipt, phase: 'extracting', completed: 1});
+      throw new Error('网络离线');
+    }
+    return null;
+  }, false, true, clock.timers);
+  await matrixButton(h, '全选前 10 篇').emit('click');
+  await matrixButton(h, '生成对比矩阵').emit('click');
+  const inFlight = clock.fire(1500);
+  clock.fire(15000);
+  await inFlight;
+  assert.match(matrixPanel(h).textContent, /矩阵任务请求超时/);
+  for (let i = 0; i < 4; i++) await clock.poll();
+  assert.equal(matrixPanel(h).querySelector('progress').value, 1);
+  const retry = matrixButton(h, '重试读取进度');
+  assert.equal(retry.hidden, true);
+  for (let i = 0; i < 5; i++) await clock.poll();
+  assert.equal(polls, 10);
+  assert.equal(clock.size, 0);
+  assert.equal(clock.requests, 0);
+  assert.match(matrixPanel(h).textContent, /已暂停轮询，可手动重试或刷新课题/);
+  assert.equal(matrixButton(h, '生成对比矩阵').disabled, false);
+  assert.equal(retry.hidden, false);
+  await retry.emit('click');
+  assert.equal(polls, 11);
+  assert.equal(clock.size, 1);
+  assert.equal(retry.hidden, true);
+});
+
+test('取消请求超时后解锁取消按钮并恢复进度轮询', async () => {
+  const clock = matrixClock();
+  let cancels = 0;
+  const h = await harness(jobPapers, (url, method, body, {signal}) => {
+    if (url.startsWith(matrixJobs + '?')) return response({items: [jobReceipt]});
+    if (url.startsWith(matrixAPI + '?')) return response({items: []});
+    if (url === jobPath + '/cancel') {
+      if (++cancels === 1) return waitForAbort(signal);
+      return response({...jobReceipt, status: 'cancelled'});
+    }
+    return null;
+  }, false, true, clock.timers);
+  const cancel = matrixButton(h, '取消生成');
+  const inFlight = cancel.emit('click');
+  assert.equal(cancel.disabled, true);
+  assert.equal(clock.size, 0);
+  clock.fire(15000);
+  await inFlight;
+  assert.equal(cancel.disabled, false);
+  assert.equal(clock.size, 1);
+  assert.match(matrixPanel(h).textContent, /取消矩阵生成失败.*超时/);
+  await cancel.emit('click');
+  assert.equal(clock.size, 0);
+  assert.match(matrixPanel(h).textContent, /已取消矩阵生成/);
+});
+
+for (const [failure, detail] of [[404, 'Not Found'], [404, ''], [405, '接口不可用'], [null, null]]) {
+  test(failure ? `旧版矩阵任务接口返回 ${failure}（${detail || '空详情'}）时回退同步入口` : '原文预览直接使用同步矩阵入口', async () => {
+    const h = await harness(jobPapers, (url, method) => {
+      if (url.startsWith(matrixJobs + '?') || url.startsWith(matrixAPI + '?')) return response({items: []});
+      if (url === matrixJobs && method === 'POST') return response({detail}, failure);
+      if (url === matrixAPI && method === 'POST') return response(savedMatrix);
+      return null;
+    }, false, true);
+    if (!failure) {
+      const preview = matrixPanel(h).querySelector('.pm-actions').querySelector('input');
+      preview.checked = true;
+      await preview.emit('change');
+    }
+    await matrixButton(h, '全选前 10 篇').emit('click');
+    await matrixButton(h, '生成对比矩阵').emit('click');
+    const posts = h.calls.filter(call => call.method === 'POST' && call.url.startsWith(matrixAPI));
+    assert.deepEqual(posts.map(call => call.url), failure ? [matrixJobs, matrixAPI] : [matrixAPI]);
+    assert.equal(posts.at(-1).body.use_llm, Boolean(failure));
+    assert.match(matrixPanel(h).textContent, /对比矩阵已生成并保存/);
+  });
+}
+
+for (const detail of ['论文不在本机库中', '科研项目不存在']) {
+  test(`矩阵任务业务 404 保留任务入口并显示${detail}`, async () => {
+    const clock = matrixClock();
+    let attempts = 0;
+    const h = await harness(jobPapers, (url, method) => {
+      if (url.startsWith(matrixJobs + '?') || url.startsWith(matrixAPI + '?')) return response({items: []});
+      if (url === matrixJobs && method === 'POST') {
+        return ++attempts === 1 ? response({detail}, 404) : response(jobReceipt, 202);
+      }
+      return null;
+    }, false, true, clock.timers);
+    await matrixButton(h, '全选前 10 篇').emit('click');
+    const generate = matrixButton(h, '生成对比矩阵');
+    await generate.emit('click');
+    assert.match(matrixPanel(h).textContent, new RegExp(detail));
+    assert.equal(generate.disabled, false);
+    await generate.emit('click');
+    assert.deepEqual(h.calls.filter(call => call.method === 'POST').map(call => call.url), [matrixJobs, matrixJobs]);
+    assert.equal(clock.size, 1);
+    assert.equal(matrixPanel(h).querySelector('.pm-progress').hidden, false);
+  });
+}
 
 test('组会按钮使用文献架勾选或组会标记，显示证据并复制两个导出', async () => {
   const attack = '<img src=x onerror=alert(1)>';

@@ -14,13 +14,33 @@ from core.paths import data_path
 from core.pull_state import current_db_path, same_db
 from db import connect
 from mcp_server.state import connect_state
-from reading.evidence import extract_numbers, number_key, workflow_caller
+from reading.evidence import _NUMBERS, extract_numbers, number_key, workflow_caller
 from reading.matrix import has_model_environment, open_papers_db
 from reading.literature_expand import Library, _same_paper, ingest_candidates, refresh_ingested
 from skills.arxiv_search import _ZH_EN_TERMS, _rewrite_zh_to_en, negation_precedes
 
 _CJK = re.compile(r"[\u3400-\u9fff]")
 _QUERY = re.compile(r"[A-Za-z0-9][A-Za-z0-9 +.-]{0,119}")
+_STRUCTURE_IDS = re.compile(
+    r"(?<![A-Za-z0-9_])(?:[SPLMRHTBCK]\d+|[234][dD]|[vV]\d+(?:\.\d+)?)(?![A-Za-z0-9_]|\.\d)"
+)
+_METADATA_START = r"(?<![A-Za-z0-9_.+−-])(?<!\d,)"
+_UNIT_SUFFIX = (
+    r"\s*(?:(?:dB|[kMG]?Hz|[munμµ]?s|[kMGT]?B|fps|samples?|parameters?|tokens?|"
+    r"[ckm]?m|px)(?![A-Za-z])|个|次|条|倍|微秒|毫秒|秒|帧)"
+)
+_MEASUREMENT_SUFFIX = re.compile(_UNIT_SUFFIX, re.I)
+_METADATA_END = (
+    r"(?![A-Za-z0-9_]|[.,]\d|\s*(?:\\?%|％|percent\b|×)|" + _UNIT_SUFFIX + r")"
+)
+_YEAR = r"(?:19|20)\d{2}"
+_EXPLICIT_YEAR = re.compile(
+    rf"[(（]\s*{_YEAR}\s*[)）]"
+    rf"|{_METADATA_START}{_YEAR}\s*年"
+    rf"|{_METADATA_START}{_YEAR}[-/]\d{{1,2}}(?:[-/]\d{{1,2}})?(?![-/]\d){_METADATA_END}"
+    rf"|(?<![A-Za-z0-9_])(?:in|since|from|circa)\s+{_YEAR}\b(?![-/]\d){_METADATA_END}",
+    re.I,
+)
 
 
 def clean_text(value, limit, *, required=False):
@@ -125,18 +145,45 @@ def evidence_text(paper):
                       *(chunk["text"] for chunk in paper.get("body_excerpts", [])[:3])])
 
 
+def find_ungrounded_numbers(value, papers, *, extra_text="") -> list[str]:
+    """返回未在证据或用户输入中出现的数值，保留首次出现的写法。"""
+    papers = list(papers)
+    # 元数据以完整标识符或年份匹配，避免把论文号的一部分当成已知测量值。
+    ids = {str(paper[field]) for paper in papers for field in ("paper_id", "arxiv_id") if paper.get(field)}
+    plain = value
+    if ids:
+        alternatives = "|".join(map(re.escape, sorted(ids, key=lambda key: (-len(key), key))))
+        plain = re.sub(_METADATA_START + "(?:" + alternatives + ")" + _METADATA_END, " ", plain, flags=re.I)
+    plain = _STRUCTURE_IDS.sub(" ", plain)
+    sources = [*map(evidence_text, papers), extra_text]
+    stated_years = {int(re.search(_YEAR, match[0])[0])
+                    for source in sources for match in _EXPLICIT_YEAR.finditer(source)}
+    known = {number_key(token) for source in sources
+             for token in extract_numbers(_EXPLICIT_YEAR.sub(" ", source))}
+    percent_shorthand = {token[:-1] for token in known if token.endswith("%")}
+    years = sorted(int(year) for paper in papers if re.fullmatch(_YEAR, year := str(paper.get("year"))))
+
+    def exempt_year(match):
+        year = int(re.search(_YEAR, match[0])[0])
+        return " " if year in stated_years or (years and years[0] <= year <= years[-1]) else match[0]
+
+    plain = _EXPLICIT_YEAR.sub(exempt_year, plain)
+    ungrounded = []
+    for match in _NUMBERS.finditer(plain):
+        token = match[0].strip()
+        key = number_key(token)
+        if re.fullmatch(r"[0-9]", token) or key in known:
+            continue
+        if key in percent_shorthand and not _MEASUREMENT_SUFFIX.match(plain, match.end()):
+            continue
+        ungrounded.append(token)
+    return list(dict.fromkeys(ungrounded))
+
+
 def grounded_text(value, limit, papers, *, extra_text=""):
-    """复核事实数字，兼容个位编号、省略百分号以及用户输入自身提供的数值（如 4090、24GB）。"""
+    """复核事实数字，兼容结构编号及用户输入本身提供的数值。"""
     value = clean_text(value, limit, required=True)
-    plain = re.sub(r"\b[SP]\d+\b", "", value)
-    years = [str(paper.get("year") or "") for paper in papers]
-    known = {number_key(token) for token in extract_numbers("\n".join([*map(evidence_text, papers), *years, extra_text]))}
-    known |= {token[:-1] for token in known if token.endswith("%")}
-    years = sorted(int(year) for year in years if re.fullmatch(r"(?:19|20)\d{2}", year))
-    if years:
-        plain = re.sub(r"(?<![\d.])(?:19|20)\d{2}(?=\s*年)",
-                       lambda match: "" if years[0] <= int(match[0]) <= years[-1] else match[0], plain)
-    if any(not re.fullmatch(r"[0-9]", token) and number_key(token) not in known for token in extract_numbers(plain)):
+    if find_ungrounded_numbers(value, papers, extra_text=extra_text):
         raise ValueError("事实叙述使用了引文中无法核对的数值")
     return value
 
