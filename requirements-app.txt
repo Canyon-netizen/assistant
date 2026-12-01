@@ -120,7 +120,7 @@ pyinstaller>=6.0.0
 #   · 全局快捷键    app/shortcuts/chord.py
 # ⚠⚠ **这四条此前也一次都没声明过** ⇒ ⇒ 装成什么样，「托盘能不能用」
 #   就由机器碰巧装了什么决定（2026-10-22 实测补上）。
-pystray>=0.19
+pystray>=0.19.5
 plyer>=2.1
 pyperclip>=1.8
 pynput>=1.7
