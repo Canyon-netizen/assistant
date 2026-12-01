@@ -3,8 +3,11 @@
   'use strict';
 
   const API = '/api/harness';
-  const NAV_IDS = ['act-home', 'act-projects', 'act-discovery', 'act-reading', 'act-papers',
-    'act-files', 'act-ideas', 'act-workflows', 'act-reports', 'act-tasks', 'btn-monitor-side', 'act-skills'];
+  const PRODUCT_NAV_IDS = ['act-home', 'act-projects', 'act-discovery', 'act-reading', 'act-papers',
+    'act-files', 'act-ideas', 'act-workflows', 'act-reports', 'act-tasks'];
+  const UTILITY_NAV_IDS = ['btn-monitor-side', 'act-skills'];
+  const NAV_IDS = [...PRODUCT_NAV_IDS, ...UTILITY_NAV_IDS];
+  const MAX_NAV_ORDER = 100;
   const VIEWS = new Set(['home', 'chat', 'projects', 'reading', 'ideas', 'workflows']);
   const DENSITIES = ['compact', 'comfortable', 'spacious'];
   const TAB_LABELS = [
@@ -136,7 +139,7 @@
     :root[data-harness-density] #composer .composer-wrap {padding-block:calc(var(--wh-pad) / 2);}
     :root[data-harness-density] #empty-state .suggestion-chips {gap:var(--wh-gap);}
     #activity > .wh-collapsed-toggle {flex:none; order:10003; text-align:start;}
-    #activity > .activity-btn[hidden] {display:none !important;}
+    #activity .activity-btn[hidden] {display:none !important;}
     #activity .wh-nav-badge {margin-inline-start:auto; max-width:40%; overflow:hidden; text-overflow:ellipsis;}
     .wh-cockpit {
       margin-block-end:16px; min-width:0; font-size:13px; line-height:1.5;
@@ -260,13 +263,15 @@
   function captureFactorySnapshot() {
     if (factory) return;
     const nav = el('activity');
+    const dock = nav?.querySelector('.shell-utility-dock');
     const brand = document.querySelector('.shell-brand');
     const input = el('input');
     factory = {
       brand: captureLabel(brand?.querySelector('div') || brand),
       nav, empty: captureEmpty(), input, placeholder: input?.getAttribute('placeholder'),
       drawer: currentLayout().drawer,
-      navItems: NAV_IDS.map(el).filter(item => item && item.parentNode === nav).map(item => ({
+      navItems: NAV_IDS.map(el).filter(item => item &&
+        (item.parentNode === nav || (dock && item.parentNode === dock))).map(item => ({
         item, label: captureLabel(Array.from(item.children).find(child => child.tagName === 'SPAN')),
         hidden: item.getAttribute('hidden'), ariaLabel: item.getAttribute('aria-label'), title: item.getAttribute('title'),
         order: item.style.getPropertyValue('order'), orderPriority: item.style.getPropertyPriority('order'),
@@ -303,10 +308,10 @@
       const {item, label} = snapshot;
       const row = rows.get(item.id);
       if (!row) continue;
-      if (bounded(row.order, 0, 100, null) !== null) item.style.setProperty('order', row.order);
+      if (bounded(row.order, 0, MAX_NAV_ORDER, null) !== null) item.style.setProperty('order', row.order);
       setLabel(label, str(row.label) || undefined, str(row.subtitle) || undefined);
       if (str(row.label)) {
-        item.title = row.label;
+        item.setAttribute('title', row.label);
         if (snapshot.ariaLabel !== null) item.setAttribute('aria-label', row.label);
       }
       if (str(row.badge)) {
@@ -353,18 +358,25 @@
         --accent-soft:color-mix(in srgb,var(--accent) 13%,var(--bg));
         --accent-ink:color-mix(in srgb,var(--accent) 54%,var(--fg));`);
     }
-    const ordered = list(overrides).some(row => NAV_IDS.includes(row?.id) && bounded(row.order, 0, 100, null) !== null);
-    // 侧栏为 flex，给页眉、分隔条和底部控件预留位置。
-    const navCss = ordered ? `
+    const orderedIds = list(overrides).filter(row => bounded(row?.order, 0, MAX_NAV_ORDER, null) !== null).map(row => row.id);
+    // 产品区重新排序时隐藏原分组小标题，并保留工作台和底部工具各自的位置。
+    const navCss = orderedIds.some(id => PRODUCT_NAV_IDS.includes(id)) ? `
       #activity > .shell-brand {order:-10002;}
-      #activity > .shell-nav-label {order:-10001;}
+      #activity > .shell-nav-label:not(.shell-nav-label--studios) {order:-10001;}
+      #activity > .shell-nav-sublabel {display:none;}
+      #activity > .shell-nav-label--studios {order:${MAX_NAV_ORDER + 1};}
+      #activity > .shell-studio-btn {order:${MAX_NAV_ORDER + 2};}
       #activity > .activity-spacer {order:10000;}
-      #activity > :is(#btn-theme,#btn-settings) {order:10001;}
+      #activity > .shell-utility-dock {order:10001;}
       #activity > .shell-account {order:10002;}
-      ${NAV_IDS.map((id, i) => `#activity > #${id} {order:${i};}`).join('')}
+      ${PRODUCT_NAV_IDS.map((id, i) => `#activity > #${id} {order:${i};}`).join('')}
+    ` : '';
+    const dockCss = orderedIds.some(id => UTILITY_NAV_IDS.includes(id)) ? `
+      #activity .shell-utility-dock #act-skills {order:1;}
+      #activity .shell-utility-dock :is(#btn-theme,#btn-settings) {order:${MAX_NAV_ORDER + 1};}
     ` : '';
     const style = el('wh-runtime-style') || node('style', 'wh-runtime-style', document.head);
-    style.textContent = COMMON_CSS + WORKSPACE_CSS + navCss +
+    style.textContent = COMMON_CSS + WORKSPACE_CSS + navCss + dockCss +
       (tokens.length ? `:root:root {${tokens.join('')}}` : '');
   }
 
