@@ -85,6 +85,7 @@ def codes(result):
 
 @pytest.mark.parametrize("name", [
     "NVIDIA RTX PRO 6000 Blackwell Workstation Edition", "RTX PRO 6000D", "RTX PRO 5000",
+    "NVIDIA RTX 6000D", "RTX 6000D",
     "NVIDIA H100 PCIe", "NVIDIA H20", "NVIDIA H200", "NVIDIA B200", "NVIDIA A100-SXM4-80GB",
     "NVIDIA GeForce RTX 4090", "NVIDIA GeForce RTX 5090",
 ])
@@ -92,12 +93,19 @@ def test_fast_gpus(name):
     assert is_fast_gpu(name)
 
 
-@pytest.mark.parametrize("name", ["A6000", "RTX 3090", "V100", "L40", "T4", "H1000", "RTX PRO 4000"])
+@pytest.mark.parametrize("name", [
+    "A6000", "RTX 3090", "V100", "L40", "T4", "H1000", "RTX PRO 4000",
+    "NVIDIA RTX A6000", "Quadro RTX 6000", "NVIDIA RTX 6000 Ada Generation", "NVIDIA GeForce RTX 3090",
+])
 def test_slow_gpus(name):
     assert not is_fast_gpu(name)
+    assert not is_blackwell_gpu(name)
 
 
-@pytest.mark.parametrize("name", ["RTX PRO 6000", "RTX PRO 6000D", "RTX PRO 5000", "RTX 5090", "B200", "Blackwell"])
+@pytest.mark.parametrize("name", [
+    "RTX PRO 6000", "RTX PRO 6000D", "NVIDIA RTX 6000D", "RTX 6000D", "RTX PRO 5000",
+    "RTX 5090", "RTX 5090D", "B200", "Blackwell",
+])
 def test_blackwell_gpus(name):
     assert is_blackwell_gpu(name)
     assert not is_blackwell_gpu("RTX 4090")
@@ -477,6 +485,14 @@ def api(monkeypatch, tmp_path, remote_logs):
                      f"1, {uuid(1)}, A6000, 49152, 0, 49152, 0, 42\n")
             apps = (f"{uuid(0)}, 1313, python, 8128\n"
                     "__RA_GPU_PROC_OWNERS__\n__UID__=1001\n1313 1001 alice smith\n")
+        elif alias == "zju-18":
+            cards = "".join(
+                f"{index}, {uuid(index)}, NVIDIA RTX 6000D, 85651, {used}, {85651 - used}, 0, 42\n"
+                for index, used in enumerate((8128, 8128, 8128, 8128, 0))
+            )
+            apps = (f"{uuid(0)}, 41, python, 4096\n{uuid(0)}, 42, python, 4032\n"
+                    f"{uuid(1)}, 51, python, 8128\n{uuid(2)}, 61, python, 8128\n"
+                    "__RA_GPU_PROC_OWNERS__\n__UID__=1001\n41 1001 alice\n51 1002 bob\n")
         elif alias == "cpu-only":
             apps += "__RA_GPU_HOST_MEM__\n__RA_GPU_HOST_CPU__\n__CORES__=64\n__LOAD__=\n__RA_GPU_HOST_DISK__\n"
         elif alias == "legacy-no-apps":
@@ -1052,6 +1068,8 @@ def test_probe_uses_fixed_noninteractive_readonly_argv_and_structured_metrics(ap
     assert result["half_quota_limit"] == 1
     assert [gpu["uuid"] for gpu in result["free_gpus"]] == [uuid(0)]
     assert result["zero_util_alerts"][0]["pids"] == [1313]
+    assert result["zero_util_alerts"][0]["involves_own"] is False
+    assert result["zero_util_alerts"][0]["owner_unknown"] is True
     assert result["current_user"] is result["current_uid"] is None
     assert result["host_metrics"] is None
     assert result["apps"] == [{"gpu_uuid": uuid(1), "pid": 1313, "process_name": "python",
@@ -1123,6 +1141,36 @@ def test_preflight_counts_probe_owned_gpu_when_display_username_contains_spaces(
     assert response.json()["allowed"] is False
     assert codes(response.json()) == {"NODE_HALF_QUOTA_EXCEEDED": "block"}
     assert len(calls) == 1
+
+
+def test_zju_18_probe_counts_rtx_6000d_and_preserves_alert_ownership_in_overview(api):
+    client, _, _ = api
+    alias = "zju-18"
+    save_nodes(client, {"alias": alias})
+    response = client.post(f"{API}/nodes/{alias}/probe")
+    assert response.status_code == 200
+    result = response.json()
+    assert result["own_fast_gpu_uuids"] == [uuid(0).lower()]
+    assert all(gpu["is_fast"] and gpu["is_blackwell"] for gpu in result["gpus"])
+    alerts = result["zero_util_alerts"]
+    original_alerts = detect_zero_util_alerts(result["gpus"], result["apps"])
+    assert [alert["pids"] for alert in original_alerts] == [[41, 42], [51], [61], []]
+    assert alerts == [
+        {**alert, "involves_own": own, "owner_unknown": unknown}
+        for alert, (own, unknown) in zip(original_alerts, [(True, True), (False, False), (False, True), (False, True)])
+    ]
+
+    response = client.post(API + "/cluster-overview", json={"aliases": [alias]})
+    assert response.status_code == 200
+    summary = response.json()["summary"]
+    assert summary["own_fast_gpus_total"] == 1
+    assert summary["zero_util_alerts"] == [{**alert, "node_alias": alias} for alert in alerts]
+
+    body = {**preflight_body(alias), "gpus": result["gpus"], "selected_uuids": [uuid(4)]}
+    response = client.post(API + "/preflight", json=body)
+    assert response.status_code == 200
+    assert response.json()["allowed"] is True
+    assert "VLLM_USE_FLASHINFER_SAMPLER=0" in response.json()["launch_command"]
 
 
 def test_cluster_overview_returns_full_partial_and_legacy_metrics_in_one_probe_per_node(api):
