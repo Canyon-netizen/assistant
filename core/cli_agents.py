@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import random
 import re
@@ -31,6 +32,7 @@ _PROVIDER_SEMAPHORES: Dict[str, threading.Semaphore] = {
 }
 _MINIMAX_LAUNCH_LOCK = threading.Lock()
 _MINIMAX_LAST_LAUNCH = 0.0
+_LOG = logging.getLogger(__name__)
 _TRANSIENT_LOCK_MARKERS: Tuple[str, ...] = (
     "database is locked",
     "sqlite_busy",
@@ -358,6 +360,8 @@ def _record_cli_usage(provider, model, caller, task_type, usage, started, status
             return
         from core.usage_analytics import record_usage
 
+        if "cache_read_tokens" in usage:
+            _LOG.debug("%s %s cache_read_tokens=%d", provider, model, usage["cache_read_tokens"])
         record_usage(
             caller_agent=caller, software_runtime=provider, model_name=model, task_type=task_type,
             input_tokens=usage["input_tokens"], output_tokens=usage["output_tokens"],
@@ -903,7 +907,7 @@ class CLIAgentClient:
             }
 
     def _minimax_transport(
-        self, prompt, *, thinking, effort, timeout, stream_control, cancel_event,
+        self, prompt, *, thinking, effort, timeout, stream_control, cancel_event, session_key: str = "",
     ):
         if _is_cancelled(cancel_event, stream_control):
             return {"stopReason": "cancelled"}
@@ -911,10 +915,11 @@ class CLIAgentClient:
             from core.minimax_acp import get_minimax_acp_pool
 
             emitted = False
+            session_args = {"session_key": session_key} if session_key else {}
             try:
                 with closing(get_minimax_acp_pool().iter_prompt(
                     self.binary, prompt, timeout=timeout, model=self.custom_model, thinking=thinking,
-                    effort=effort, stream_control=stream_control, cancel_event=cancel_event,
+                    effort=effort, stream_control=stream_control, cancel_event=cancel_event, **session_args,
                 )) as events:
                     while True:
                         try:
@@ -936,7 +941,7 @@ class CLIAgentClient:
 
     def _iter_minimax(
         self, system, user, *, thinking, reasoning_effort, max_tokens, track_usage,
-        stream_control=None, cancel_event=None,
+        stream_control=None, cancel_event=None, session_key: str = "",
     ):
         system = str(system or "").strip()
         user = str(user or "").strip()
@@ -952,7 +957,7 @@ class CLIAgentClient:
         try:
             with closing(self._minimax_transport(
                 prompt, thinking=thinking, effort=effort, timeout=self._effective_timeout(max_tokens),
-                stream_control=stream_control, cancel_event=cancel_event,
+                stream_control=stream_control, cancel_event=cancel_event, session_key=session_key,
             )) as events:
                 while True:
                     try:
@@ -979,8 +984,9 @@ class CLIAgentClient:
             "output_tokens": usage["output_tokens"] if usage["available"] else None,
         }
 
-    def chat(self, system: str, user: str, temperature: float = 0.0) -> str:
-        return self.chat_full(system, user, temperature=temperature)["text"]
+    def chat(self, system: str, user: str, temperature: float = 0.0, *, session_key: str = "") -> str:
+        session_args = {"session_key": session_key} if session_key else {}
+        return self.chat_full(system, user, temperature=temperature, **session_args)["text"]
 
     def chat_full(
         self,
@@ -995,6 +1001,7 @@ class CLIAgentClient:
         *,
         track_usage: bool = True,
         cancel_event: Optional[threading.Event] = None,
+        session_key: str = "",
     ) -> Dict[str, Any]:
         del temperature, service_tier, reasoning_budget_tokens
         if self.provider == "minimax_code":
@@ -1002,6 +1009,7 @@ class CLIAgentClient:
             for event in self._iter_minimax(
                 system, user, thinking=thinking, reasoning_effort=reasoning_effort,
                 max_tokens=max_tokens, track_usage=track_usage, cancel_event=cancel_event,
+                session_key=session_key,
             ):
                 if event["done"]:
                     result = {key: value for key, value in event.items() if key != "done"}
@@ -1028,13 +1036,14 @@ class CLIAgentClient:
         *,
         track_usage: bool = True,
         cancel_event: Optional[threading.Event] = None,
+        session_key: str = "",
     ) -> Iterator[Dict[str, Any]]:
         del temperature, service_tier, reasoning_budget_tokens
         if self.provider == "minimax_code":
             yield from self._iter_minimax(
                 system, user, thinking=thinking, reasoning_effort=reasoning_effort,
                 max_tokens=max_tokens, track_usage=track_usage, stream_control=stream_control,
-                cancel_event=cancel_event,
+                cancel_event=cancel_event, session_key=session_key,
             )
             return
         usage_args = {} if track_usage else {"track_usage": False}
