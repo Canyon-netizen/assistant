@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Research Assistant</title>
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
   <script>
     // 在样式加载前恢复主题和缓存的自定义色。
     try {
@@ -553,7 +554,7 @@
 
     <!-- 以科研对象组织入口，文本标签与图标一起显示。 -->
     <aside id="activity" aria-label="主导航">
-      <div class="shell-brand"><span class="shell-brand-mark">R</span><div>科研助手<small>PERSONAL RESEARCH</small></div></div>
+      <div class="shell-brand"><span class="shell-brand-mark" aria-hidden="true"><svg class="shell-brand-icon" viewBox="0 0 28 28" width="28" height="28"><image href="/static/icon.svg" width="28" height="28"></image></svg></span><div>科研助手<small>PERSONAL RESEARCH</small></div></div>
       <button class="activity-btn" id="act-home" data-activity="home" title="今天" onclick="setActivity('home')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"/></svg><span>今天</span></button>
       <div class="shell-nav-label">产品</div>
       <div class="shell-nav-sublabel">文献与知识</div>

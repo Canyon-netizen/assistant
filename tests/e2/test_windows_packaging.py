@@ -9,22 +9,25 @@ import struct
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from io import BytesIO
 from pathlib import Path
 from typing import Optional
 
 import pytest
+from PIL import Image
 
 # Project root (tests/e2/test_windows_packaging.py -> project root)
 PACKAGING_WINDOWS = Path(__file__).resolve().parents[2] / "packaging" / "windows"
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+ASSETS = PROJECT_ROOT / "app" / "assets"
 
 
 @pytest.fixture
 def make_icon(tmp_path):
-    def generate(suffix):
+    def generate(suffix, source=ASSETS / "icon.svg"):
         out = tmp_path / f"icon{suffix}"
         subprocess.run(
-            [sys.executable, "scripts/make_icon.py", "app/assets/icon.svg", str(out)],
+            [sys.executable, "scripts/make_icon.py", str(source), str(out)],
             cwd=PROJECT_ROOT, check=True, capture_output=True, timeout=30,
         )
         return out.read_bytes()
@@ -32,8 +35,17 @@ def make_icon(tmp_path):
     return generate
 
 
-def test_make_icon_generates_valid_windows_ico(make_icon):
-    data = make_icon(".ico")
+def test_icon_png_master_has_transparent_canvas():
+    master = (ASSETS / "icon.png").read_bytes()
+    assert master.startswith(b"\x89PNG\r\n\x1a\n")
+    with Image.open(BytesIO(master)) as image:
+        assert (image.size, image.mode) == ((1024, 1024), "RGBA")
+        assert image.getpixel((0, 0))[3] == 0
+
+
+@pytest.mark.parametrize("checked_in", [False, True], ids=["generated", "asset"])
+def test_make_icon_generates_valid_windows_ico(make_icon, checked_in):
+    data = (ASSETS / "icon.ico").read_bytes() if checked_in else make_icon(".ico")
     sizes = (16, 32, 48, 64, 128, 256)
     assert data[:4] == b"\x00\x00\x01\x00"
     count, = struct.unpack_from("<H", data, 4)
@@ -49,12 +61,22 @@ def test_make_icon_generates_valid_windows_ico(make_icon):
         assert len(png) == length
         assert png[:16] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"
         assert struct.unpack_from(">II", png, 16) == (size, size)
+        with Image.open(BytesIO(png)) as image:
+            assert image.mode == "RGBA"
+            if size == 256:
+                alpha = image.getchannel("A")
+                assert alpha.getpixel((0, 0)) == 0
+                # 824px 的实色区域裁切后居中，每侧约留 10px。
+                assert alpha.point(lambda value: 255 if value >= 128 else 0).getbbox() == (
+                    10, 10, 246, 246
+                )
         next_offset += length
     assert next_offset == len(data)
 
 
 def test_make_icon_generates_valid_macos_icns(make_icon):
     data = make_icon(".icns")
+    assert data == make_icon(".icns", ASSETS / "icon.png")
     assert struct.unpack_from(">4sI", data) == (b"icns", len(data))
     chunks = [(b"ic11", 32), (b"ic12", 64), (b"ic07", 128), (b"ic13", 256),
               (b"ic08", 256), (b"ic14", 512), (b"ic09", 512), (b"ic10", 1024)]
@@ -65,8 +87,31 @@ def test_make_icon_generates_valid_macos_icns(make_icon):
         png = data[offset + 8:offset + length]
         assert png[:8] == b"\x89PNG\r\n\x1a\n"
         assert struct.unpack_from(">II", png, 16) == (size, size)
+        with Image.open(BytesIO(png)) as image:
+            assert image.mode == "RGBA"
+            assert image.getpixel((0, 0))[3] == 0
+            if size == 1024:
+                with Image.open(ASSETS / "icon.png") as master:
+                    assert image.tobytes() == master.tobytes()
         offset += length
     assert offset == len(data)
+
+
+@pytest.mark.parametrize("placeholder", [False, True], ids=["absent", "placeholder"])
+def test_make_icon_falls_back_to_transparent_svg(make_icon, tmp_path, placeholder):
+    svg = tmp_path / "vector.svg"
+    svg.write_bytes((ASSETS / "icon.svg").read_bytes())
+    if placeholder:
+        svg.with_suffix(".png").write_text("placeholder", encoding="utf-8")
+
+    data = make_icon(".icns", svg)
+    tag, length = struct.unpack_from(">4sI", data, 8)
+    assert tag == b"ic11"
+    with Image.open(BytesIO(data[16:8 + length])) as image:
+        assert image.mode == "RGBA"
+        assert image.getpixel((0, 0))[3] == 0
+        red, green, blue, alpha = image.getpixel((image.width // 2, image.height // 2))
+        assert alpha == 255 and red > green > blue and blue < 150
 
 
 def test_requirements_app_has_no_non_pypi_png2icons():

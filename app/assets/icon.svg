@@ -1,41 +1,24 @@
-<svg viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg">
-  <!--
-    科研助手图标
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#0E2438"/>
+  <path d="M0 112 A112 112 0 0 1 112 0 H359 C185 35 48 141 0 294 Z" fill="#163854"/>
+  <rect x="4" y="4" width="504" height="504" rx="108"
+        fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="8"/>
 
-    设计约束（每一条都是被实际渲染结果打出来的）
-    1. **只讲一件事**。上一版把放大镜 + 书本 + 星星 + "AI" 文字四样叠在一起，
-       缩到 16px 就是一坨糊掉的色块。dock 小尺寸下必须还能认出来。
-    2. **不要文字**。"AI" 在 16px 必然糊，而且不同机器字体渲染还不一致。
-       用「论文页 + 闪光」这种纯形状隐喻代替。
-    3. **只用实色，禁止渐变**。实测 PyMuPDF（build_app.sh 用的栅格化器）
-       不支持 <linearGradient> + url(#id) 引用 —— 背景和纸面会**静默渲染成黑色**，
-       肉眼在预览里才发现。这不是审美问题，是打包链路会静默产出错误图标。
-    4. 高对比：浅色主体压深底，浅色/深色 dock 上都还看得清。
-    5. 不画放大镜 —— 那是"搜索"的符号，和"科研助手"的语义打架。
-  -->
+  <circle cx="256" cy="256" r="122" fill="none" stroke="#CBD8E2" stroke-width="7"/>
+  <ellipse cx="0" cy="0" rx="150" ry="50" transform="translate(256 256) rotate(-42)"
+           fill="none" stroke="#CBD8E2" stroke-width="6"/>
 
-  <!-- 背景圆角方块（macOS 不会替 .app 图标自动裁圆角，所以自带） -->
-  <rect width="512" height="512" rx="112" fill="#1e2a5e"/>
-  <!-- 左上角提亮块，给一点纵深，但仍是实色 -->
-  <path d="M0 112 A112 112 0 0 1 112 0 L280 0 L0 280 Z" fill="#2a3a78"/>
+  <path d="M256 92 C275 224 288 237 420 256 C288 275 275 288 256 420
+           C237 288 224 275 92 256 C224 237 237 224 256 92 Z"
+        fill="#EEF4F8" stroke="#0E2438" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M256 92 C275 224 288 237 420 256 H256 Z
+           M256 420 C237 288 224 275 92 256 H256 Z"
+        fill="#CBD8E2"/>
 
-  <!-- 内描边：深色 dock 上也有边界 -->
-  <rect x="7" y="7" width="498" height="498" rx="105"
-        fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="14"/>
-
-  <!-- 论文页：实色浅纸 -->
-  <path d="M150 118 L318 118 L378 178 L378 400 Q378 414 364 414 L164 414
-           Q150 414 150 400 Z"
-        fill="#f4f7ff"/>
-  <!-- 右上折角 -->
-  <path d="M318 118 L318 160 Q318 178 336 178 L378 178 Z" fill="#9db0d8"/>
-  <!-- 文本行：末行更短，像真的段落而不是表单 -->
-  <rect x="186" y="238" width="156" height="18" rx="9" fill="#4a5a80"/>
-  <rect x="186" y="280" width="156" height="18" rx="9" fill="#4a5a80"/>
-  <rect x="186" y="322" width="156" height="18" rx="9" fill="#4a5a80"/>
-  <rect x="186" y="364" width="98"  height="18" rx="9" fill="#8593b5"/>
-
-  <!-- AI 闪光：橙色区别于整体蓝系，16px 下也能看出是个亮点 -->
-  <path d="M404 90 L419 128 L457 143 L419 158 L404 196 L389 158 L351 143 L389 128 Z"
-        fill="#ffb020"/>
+  <g transform="translate(256 256) rotate(-42)" fill="none">
+    <path d="M-150 0 A150 50 0 0 0 150 0" stroke="#0E2438" stroke-width="16"/>
+    <path d="M-150 0 A150 50 0 0 0 150 0" stroke="#EEF4F8" stroke-width="6"/>
+  </g>
+  <path d="M256 231 Q259 253 281 256 Q259 259 256 281
+           Q253 259 231 256 Q253 253 256 231 Z" fill="#FBBF24"/>
 </svg>
