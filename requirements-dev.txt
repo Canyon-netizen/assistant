@@ -77,7 +77,7 @@ pypandoc_binary>=1.13
 # ──────────────────────────────────────
 
 # 可视化（skills/tests/test_experiment_viz.py · skills/benchmark 相关）
-matplotlib>=3.7
+matplotlib>=3.11.2
 # 资源监控（tests/d7_per_spec/test_D-067-1-resource-monitoring.py 等）
 psutil>=5.9
 # Parquet 读取（tests/b3/test_parquet_ops.py · test_parquet_meta.py）
