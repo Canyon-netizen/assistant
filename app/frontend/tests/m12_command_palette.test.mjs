@@ -103,6 +103,7 @@ function harness({html = topbar, userAgent = mac, readyState = 'loading', answer
     PaperStudio: {open: record('paper-studio')},
     TokenEfficiencyPanel: {open: record('token-efficiency')},
     MultiOptionStudio: {open: record('multi-option')},
+    WorkspaceHarness: {openStudio: record('workspace-harness')},
     Appearance: {openStudio: record('appearance'), applyAppearance: record('apply-appearance')},
     cycleTheme: record('theme'),
     ...apis,
@@ -362,7 +363,7 @@ test('默认命令保留清单顺序，匹配中英文、拼音、连续关键�
   const ids = query => Array.from(palette.filterCommands(query), command => command.id);
   assert.deepEqual(ids('  '), Array.from(palette.COMMANDS, command => command.id));
   assert.equal(ids('')[0], 'home');
-  assert.equal(ids('').length, 28);
+  assert.equal(ids('').length, 29);
   assert.equal(ids('系统设置')[0], 'settings');
   assert.equal(ids('读工台')[0], 'reading');
   assert.equal(ids('待办')[0], 'tasks');
@@ -376,6 +377,7 @@ test('默认命令保留清单顺序，匹配中英文、拼音、连续关键�
   assert.equal(ids('lw')[0], 'paper-studio');
   assert.equal(ids('xl')[0], 'token-efficiency');
   assert.equal(ids('df')[0], 'multi-option');
+  assert.equal(ids('jh')[0], 'workspace-harness');
   assert.deepEqual(ids('zzzxqq'), []);
 });
 
@@ -420,6 +422,7 @@ test('所有内置命令使用应用的导航、工作室与配色 API', async (
     ['activity', 'skills'], ['monitor'], ['settings'], ['new-session'], ['copilot'], ['agent-studio'],
     ['analytics'], ['budget-relay'], ['appearance'], ['theme'], ['apply-appearance', {color_style: 'cursor_default'}],
     ['code-workbench'], ['gpu-cluster'], ['paper-studio'], ['token-efficiency'], ['multi-option'],
+    ['workspace-harness'],
   ];
   for (const [index] of h.palette.COMMANDS.entries()) {
     h.palette.open();
