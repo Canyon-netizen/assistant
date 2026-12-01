@@ -346,6 +346,8 @@
       #ra-gpu-cluster-modal .gpu-chart svg {display:block; width:100%; max-height:102px;}
       #ra-gpu-cluster-modal .gpu-gridlines {stroke:var(--border-strong); stroke-dasharray:3 3;}
       #ra-gpu-cluster-modal details summary {cursor:pointer;}
+      #ra-gpu-cluster-modal #gpu-watchdog-form {margin-top:10px;}
+      #ra-gpu-cluster-modal #gpu-watchdog-fields {min-width:0; border:0; margin:0; padding:0;}
       @media (max-width:670px) {
         #ra-gpu-cluster-modal .gpu-node-layout, #ra-gpu-cluster-modal .gpu-fields {grid-template-columns:minmax(0,1fr);}
         #ra-gpu-cluster-modal .gpu-panel {padding:12px;}
@@ -502,6 +504,32 @@
             <button id="gpu-overview-cancel" type="button" data-action="overview-cancel" disabled>取消批量探查</button>
           </div>
           <p id="gpu-overview-note" class="gpu-muted gpu-note" role="status"></p>
+          <details id="gpu-watchdog-box" class="gpu-box">
+            <summary>🔔 手机防封号守护（飞书 / IM 持续空转自动推送）</summary>
+            <form id="gpu-watchdog-form" class="gpu-stack">
+              <fieldset id="gpu-watchdog-fields" class="gpu-fields" disabled>
+                <label class="gpu-row gpu-span"><input id="gpu-watchdog-enabled" type="checkbox">启用后台巡检</label>
+                <label class="gpu-field">巡检间隔（秒）
+                  <input id="gpu-watchdog-interval" type="number" min="30" max="3600" step="1" required>
+                </label>
+                <label class="gpu-field">连续命中次数
+                  <input id="gpu-watchdog-checks" type="number" min="1" max="10" step="1" required>
+                </label>
+                <label class="gpu-field">冷却时间（分钟）
+                  <input id="gpu-watchdog-cooldown" type="number" min="1" max="1440" step="any" required>
+                </label>
+                <label class="gpu-row gpu-span"><input id="gpu-watchdog-recovery" type="checkbox">恢复时发送通知</label>
+              </fieldset>
+              <p id="gpu-watchdog-status" class="gpu-muted" aria-live="polite"></p>
+              <div class="gpu-row">
+                <button id="gpu-watchdog-refresh" type="button" data-action="watchdog-refresh">刷新守护状态</button>
+                <button id="gpu-watchdog-save" type="submit" class="gpu-primary" disabled>保存守护设置</button>
+                <button id="gpu-watchdog-check" type="button" data-action="watchdog-check" disabled>立即巡检一次</button>
+                <button type="button" data-action="watchdog-im-settings">去配置飞书机器人 →</button>
+              </div>
+              <p id="gpu-watchdog-note" class="gpu-muted gpu-note" role="status"></p>
+            </form>
+          </details>
         </section>
         <div id="gpu-overview-alerts" class="gpu-banners" role="alert" hidden></div>
         <div id="gpu-overview-output" class="gpu-stack"></div>
@@ -540,6 +568,7 @@
     let remoteLogLoaded = false;
     let launchCommand = '', copyVersion = 0;
     let overview = null, replacedFastCount = null, filledOwnPids = false, probeSequence = 0;
+    let watchdogConfig, watchdogETag, watchdogDirty = false, watchdogConflict = false, watchdogSequence = 0;
     const overviewSelected = new Set(), overviewBanned = new Set();
     const singleProbes = new Map();
     const appliedAlertSequences = new Map();
@@ -641,7 +670,11 @@
     function selectTab(next, focus = false) {
       autoTab = false;
       if (next !== 'nodes') closeSshImport();
-      if (tab === 'overview' && next !== 'overview') cancelOverview();
+      if (tab === 'overview' && next !== 'overview') {
+        cancelOverview();
+        cancelWatchdogRequests();
+        find('watchdog-box').open = false;
+      }
       tab = next;
       for (const name of tabs) {
         const button = find('tab-' + name);
@@ -1048,6 +1081,103 @@
     const overviewNodes = () => nodes.filter(node => savedNode(node.alias));
     const overviewBlocked = node => blocked(node) || overviewBanned.has(node.alias.toLowerCase());
 
+    function watchdogBusy() {
+      return ['watchdog-load', 'watchdog-check', 'watchdog-save'].some(key => requests.has(key));
+    }
+
+    function syncWatchdogControls(busy = watchdogBusy()) {
+      find('watchdog-refresh').disabled = busy;
+      for (const id of ['watchdog-fields', 'watchdog-save', 'watchdog-check']) {
+        find(id).disabled = busy || !watchdogConfig;
+      }
+      if (!watchdogETag) find('watchdog-save').disabled = true;
+    }
+
+    function cancelWatchdogRequests() {
+      watchdogSequence++;
+      for (const key of ['watchdog-load', 'watchdog-check']) cancel(key);
+      syncWatchdogControls();
+    }
+
+    function showWatchdogRuntime(runtime) {
+      const names = {feishu: '飞书', telegram: 'Telegram'};
+      const channels = (runtime.im_push_ready_channels || []).map(channel => names[channel]).filter(Boolean);
+      const lastCheck = runtime.last_check_at == null ? '' :
+        ` · 最近巡检 ${new Date(runtime.last_check_at * 1000).toLocaleString()}`;
+      const state = runtime.running ? '运行中' : '已停止';
+      const tracked = runtime.tracked_idle_count ?? 0;
+      find('watchdog-status').textContent = `守护${state} · 就绪推送渠道 ${channels.join('、') || '暂无'}`
+        + ` · 跟踪中 ${tracked} 张${lastCheck}${runtime.last_error ? ` · ${runtime.last_error}` : ''}`
+        + (runtime.telemetry_degraded ? ' · 部分 GPU 遥测或归属暂不可确认' : '');
+    }
+
+    function runWatchdog(action) {
+      if (tab !== 'overview' || !find('watchdog-box').open || watchdogBusy()) return;
+      const save = action === 'save', check = action === 'check';
+      if (((save || check) && !watchdogConfig) || (save && !watchdogETag)) return;
+      const key = save ? 'watchdog-save' : check ? 'watchdog-check' : 'watchdog-load';
+      const sequence = save ? null : ++watchdogSequence;
+      const fresh = () => save || sequence === watchdogSequence;
+      let refreshAfterConflict = false;
+      const body = save ? {
+        ...watchdogConfig,
+        enabled: checked('watchdog-enabled'),
+        interval_seconds: Number(value('watchdog-interval')),
+        consecutive_checks: Number(value('watchdog-checks')),
+        cooldown_seconds: Math.round(Number(value('watchdog-cooldown')) * 60),
+        notify_recovery: checked('watchdog-recovery'),
+      } : check ? {dry_run: false} : undefined;
+      syncWatchdogControls(true);
+      note('watchdog-note', check ? '正在巡检…' : save ? '正在保存…' : '正在读取…');
+      return request(key, check ? '/watchdog/check-now' : '/watchdog', {
+        method: save ? 'PUT' : check ? 'POST' : 'GET',
+        body,
+        headers: save ? {'If-Match': watchdogETag} : undefined,
+        success: (data, response) => {
+          if (!fresh()) return;
+          if (data.runtime) showWatchdogRuntime(data.runtime);
+          if (data.status !== 'ok') {
+            note('watchdog-note', data.detail || '巡检已取消，请按最新设置重试。', true);
+            return;
+          }
+          const refreshedConflict = Boolean(data.config && watchdogConflict);
+          if (data.config && (save || refreshedConflict || !watchdogDirty)) {
+            watchdogConfig = data.config;
+            watchdogETag = response.headers.get('ETag');
+            watchdogDirty = false;
+            watchdogConflict = false;
+            find('watchdog-enabled').checked = data.config.enabled;
+            find('watchdog-interval').value = data.config.interval_seconds;
+            find('watchdog-checks').value = data.config.consecutive_checks;
+            find('watchdog-cooldown').value = data.config.cooldown_seconds / 60;
+            find('watchdog-recovery').checked = data.config.notify_recovery;
+          }
+          if (check) {
+            const sent = (data.notifications || []).reduce((total, item) => total + (item.result?.sent ?? 0), 0);
+            const failed = (data.notifications || []).filter(item => item.result?.status === 'failed' || item.result?.failed > 0).length;
+            note('watchdog-note', `巡检完成 · 已探查 ${data.summary?.probed_nodes ?? 0} 台 · `
+              + `发现 ${data.events?.length ?? 0} 条需推送事件 · 已送达 ${sent} 条`
+              + (failed ? ` · ${failed} 条事件发送失败` : ''), failed > 0);
+          } else {
+            note('watchdog-note', refreshedConflict ? '守护配置已在其他窗口更新，已刷新最新状态，请核对后再保存。'
+              : save ? '守护设置已保存。' : '');
+          }
+        },
+        error: (message, status) => {
+          if (!fresh()) return;
+          if (save && status === 412) {
+            watchdogETag = null;
+            watchdogConflict = refreshAfterConflict = true;
+          }
+          note('watchdog-note', message, true);
+        },
+        done: () => {
+          syncWatchdogControls();
+          if (refreshAfterConflict) void runWatchdog('refresh');
+        },
+      });
+    }
+
     function syncOverview() {
       const candidates = overviewNodes();
       const available = candidates.filter(node => !overviewBlocked(node));
@@ -1436,8 +1566,9 @@
       session = null;
       stopLive();
       closeSshImport();
-      // 已提交的节点保存继续等待回执，面板相关读取可以取消。
-      for (const key of requests.keys()) if (key !== 'save') cancel(key);
+      cancelWatchdogRequests();
+      // 已提交的保存继续等待回执。
+      for (const key of requests.keys()) if (key !== 'save' && key !== 'watchdog-save') cancel(key);
       if (embedded) window.StudioHost.unmount(modal, {restoreView: !opts?.switching});
       else {
         if (modal.open && typeof modal.close === 'function') modal.close();
@@ -1499,6 +1630,13 @@
           break;
         case 'ssh-save': return saveSshImport();
         case 'overview-probe': return fetchOverview();
+        case 'watchdog-refresh': return runWatchdog('refresh');
+        case 'watchdog-check': return runWatchdog('check');
+        case 'watchdog-im-settings':
+          close();
+          window.openSettings?.();
+          document.querySelector('.settings-tabs [data-tab="im-bot"]')?.click();
+          return;
         case 'overview-cancel': return cancelOverview(true);
         case 'overview-open-node': return enterOverviewNode(index);
         case 'overview-select-all':
@@ -1569,6 +1707,15 @@
       else if (!input.checked) overviewSelected.delete(node.alias);
       clearOverview();
       syncOverview();
+    });
+    on('watchdog-box', 'toggle', () => {
+      if (find('watchdog-box').open) void runWatchdog('refresh');
+      else cancelWatchdogRequests();
+    });
+    on('watchdog-form', 'input', () => { watchdogDirty = true; });
+    on('watchdog-form', 'submit', event => {
+      event.preventDefault();
+      void runWatchdog('save');
     });
     on('probe-output', 'change', event => {
       const idx = event.target.dataset.gpuIndex;
