@@ -196,6 +196,14 @@
     <div class="ob-step active" data-ob-step="1">
       <h3>步骤 1: 选择 LLM 来源</h3>
       <div class="llm-source-options">
+        <label class="llm-source-option" data-source="cli">
+          <input type="radio" name="llm-source" value="cli">
+          <span class="source-icon">⚡</span>
+          <div class="source-info">
+            <div class="source-label">本地 CLI Agent（免 API Key，推荐）</div>
+            <div class="source-desc">直接调用本机已登录的 MiniMax Code / Claude Code / Codex CLI，免填 API Key</div>
+          </div>
+        </label>
         <label class="llm-source-option selected" data-source="ollama">
           <input type="radio" name="llm-source" value="ollama" checked>
           <span class="source-icon">🏠</span>
@@ -224,6 +232,23 @@
     <div class="ob-step" data-ob-step="2">
       <h3>步骤 2: 配置</h3>
       <p>保存配置与模型能否运行分开确认；模型暂时不可用时仍可使用任务和本地记录。</p>
+
+      <div id="ob-cli-config" style="display:none;">
+        <div class="ob-form-row">
+          <label for="ob-cli-provider">本地 CLI Agent</label>
+          <button type="button" onclick="obLoadCliAgents()">刷新检测</button>
+          <select id="ob-cli-provider" aria-describedby="ob-cli-status-hint">
+            <option value="minimax_code">MiniMax Code（mcode，推荐）</option>
+            <option value="claude_code">Claude Code（claude）</option>
+            <option value="codex_cli">Codex CLI（codex）</option>
+          </select>
+          <p id="ob-cli-status-hint" class="models-loading" role="status"></p>
+        </div>
+        <div class="ob-form-row">
+          <label for="ob-cli-model">模型覆写（可选）</label>
+          <input type="text" id="ob-cli-model" maxlength="500" placeholder="留空使用 CLI 默认模型，例如 MiniMax-M3.1">
+        </div>
+      </div>
 
       <div id="ob-ollama-config">
         <div class="ob-form-row">

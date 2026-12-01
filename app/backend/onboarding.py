@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from core.cli_agents import is_cli_agent_provider
 from core.paths import data_root
 
 APP_ROOT = Path(__file__).resolve().parents[2]
@@ -325,8 +326,10 @@ def _collect_config_issues() -> List[Dict[str, str]]:
         })
         return issues
 
-    base = (getattr(llm, "llm_base_url", "") or "").strip().lower()
     provider = (getattr(llm, "provider", "") or "").strip().lower()
+    if is_cli_agent_provider(provider):
+        return issues
+    base = (getattr(llm, "llm_base_url", "") or "").strip().lower()
     model = (
         getattr(llm, "llm_model", "") or getattr(llm, "ollama_model", "") or ""
     ).strip()

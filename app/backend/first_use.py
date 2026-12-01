@@ -7,6 +7,35 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from app.backend import config as cfg
+from core.cli_agents import is_cli_agent_provider
+
+
+SETUP_PERSONAS = {
+    "casual": {
+        "id": "casual",
+        "label": "普通用户",
+        "academic_prompt_profile": "general_academic",
+        "web_search_provider": "arxiv",
+    },
+    "ml_phd": {
+        "id": "ml_phd",
+        "label": "ML 研究员",
+        "academic_prompt_profile": "deep_paper_read",
+        "web_search_provider": "academic_fusion",
+    },
+    "industry_ml": {
+        "id": "industry_ml",
+        "label": "工业界 ML 工程师",
+        "academic_prompt_profile": "hypothesis_ideation",
+        "web_search_provider": "academic_fusion",
+    },
+    "student": {
+        "id": "student",
+        "label": "学生",
+        "academic_prompt_profile": "literature_survey",
+        "web_search_provider": "arxiv",
+    },
+}
 
 
 def model_url(value):
@@ -33,7 +62,8 @@ def setup_summary(state, db_path):
         return {"status": "unavailable", "should_open": False, "reason": "引导完成状态无法判读"}
     # 兼容旧安装：已有论文或用户手动填写过模型配置时，不再弹首启模态框。
     llm = cfg.config.llm
-    if state.get("step") == "done" or any(getattr(llm, key, "") for key in ("llm_base_url", "llm_model", "llm_api_key")):
+    if (state.get("step") == "done" or is_cli_agent_provider(getattr(llm, "provider", ""))
+            or any(getattr(llm, key, "") for key in ("llm_base_url", "llm_model", "llm_api_key"))):
         return {"status": "legacy", "should_open": False, "reason": "已有设置，可从设置重新打开引导"}
     path = Path(db_path)
     if path.exists():
@@ -49,17 +79,21 @@ def setup_summary(state, db_path):
 
 def configure(payload):
     provider = payload.get("provider")
-    if provider not in ("ollama", "openai"):
-        raise ValueError("请选择 Ollama 或 OpenAI 兼容服务")
-    base = model_url(payload.get("llm_base_url", ""))
+    cli = is_cli_agent_provider(provider)
+    if not cli and provider not in ("ollama", "openai"):
+        raise ValueError("请选择本地 CLI Agent、Ollama 或 OpenAI 兼容服务")
+    base = "" if cli else model_url(payload.get("llm_base_url", ""))
     model = payload.get("llm_model", "")
-    if not isinstance(model, str) or not model.strip() or len(model) > 500 or any(ord(c) < 32 for c in model):
+    if cli and model is None:
+        model = ""
+    if (not isinstance(model, str) or len(model) > 500 or any(ord(c) < 32 for c in model)
+            or (not cli and not model.strip())):
         raise ValueError("请选择或填写模型名称")
     model = model.strip()
-    updates = {"provider": provider, "llm_base_url": base, "llm_model": model}
-    if provider == "ollama":
-        updates["ollama_model"] = model
-    else:
+    updates = {"provider": provider.strip().lower() if cli else provider, "llm_model": model}
+    if not cli:
+        updates["llm_base_url"] = base
+    if provider == "openai":
         key = payload.get("llm_api_key")
         if key is not None:
             if not isinstance(key, str) or not key.strip() or cfg.is_masked(key):
@@ -67,9 +101,35 @@ def configure(payload):
             updates["llm_api_key"] = key.strip()
         elif not (cfg.config.llm.provider == provider and cfg.config.llm.llm_base_url.rstrip("/") == base and cfg.config.llm.llm_api_key):
             raise ValueError("新服务地址需要填写 API Key，不能沿用其他服务的密钥")
+    elif provider == "ollama":
+        updates["ollama_model"] = model
     applied = cfg.apply_flat_updates(updates)
+    if cli:
+        try:
+            from app.backend.llm import invalidate_llm_status_cache
+            from app.backend.llm_runtime import clear_observations
+        except ImportError:
+            pass  # 独立加载引导模块时，模型状态模块可能尚未可用。
+        else:
+            invalidate_llm_status_cache()
+            clear_observations()
     settings = cfg.mask_secrets({**cfg._model_dict(cfg.config.general), **cfg._model_dict(cfg.config.llm)})
     return {"status": "ok", "applied": applied, "settings": settings}
+
+
+def save_setup_profile(profile_id):
+    from app.backend.onboarding import set_state
+
+    pid = profile_id.strip() if isinstance(profile_id, str) else ""
+    if pid not in SETUP_PERSONAS:
+        raise ValueError("请选择有效的使用身份")
+    meta = SETUP_PERSONAS[pid]
+    try:
+        set_state(user_persona=pid, persona_label=meta["label"],
+                  recommended_prompt_profile=meta["academic_prompt_profile"])
+    except (OSError, ValueError) as exc:
+        raise OSError(f"引导身份未保存：{type(exc).__name__}") from exc
+    return {"status": "ok", "profile": pid, "persona": meta}
 
 
 def ollama_models(value):
@@ -108,6 +168,29 @@ def ollama_models(value):
 def register_first_use_routes(app):
     from fastapi import HTTPException
     import asyncio
+
+    @app.post("/setup/profile")
+    def set_setup_profile(body: dict):
+        try:
+            return save_setup_profile(body.get("profile"))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(503, str(exc)) from exc
+
+    @app.get("/setup/profile")
+    def get_setup_profile():
+        from app.backend.onboarding import get_state
+
+        state = get_state()
+        if state.get("state_status") == "unavailable":
+            raise HTTPException(503, state.get("reason", "引导状态不可读"))
+        saved_pid = state.get("user_persona", "")
+        if not isinstance(saved_pid, str) or (saved_pid and saved_pid not in SETUP_PERSONAS):
+            raise HTTPException(503, "已保存的引导身份无法判读")
+        pid = saved_pid or "casual"
+        return {"status": "ok", "profile": pid, "configured": bool(saved_pid),
+                "persona": SETUP_PERSONAS[pid], "available": list(SETUP_PERSONAS.values())}
 
     @app.post("/onboarding/configure")
     def save_first_use_config(body: dict):
