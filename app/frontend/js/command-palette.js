@@ -61,6 +61,7 @@
     ['actions', 'paper-studio', '打开论文精修与审稿红队工作台', 'paper studio latex overleaf redteam rebuttal writing 论文 精修 审稿 写作 lw', () => window.PaperStudio?.open?.()],
     ['actions', 'token-efficiency', '打开 Token 使用效率分析面板', 'token efficiency waste adoption cache rate 效率 浪费 采纳 xl', () => window.TokenEfficiencyPanel?.open?.()],
     ['actions', 'multi-option', '打开多方案生成与对比选择工作台', 'multi option proposal compare synthesize choice 多方案 方案 对比 选择 融合 df', () => window.MultiOptionStudio?.open?.()],
+    ['actions', 'workspace-harness', '打开领域自进化与界面重构工作室', 'workspace harness domain evolution adaptive ui self evolve redlines 领域 自进化 界面 重构 红线 jh', () => window.WorkspaceHarness?.openStudio?.()],
   ].map(([group, id, title, keywords, run, key]) => ({group, id, title, keywords, run, key}));
 
   let dialog, input, list, status, previousFocus, sections;

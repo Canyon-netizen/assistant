@@ -4419,6 +4419,17 @@ def generate_reply_full(
         return FAILED_TEXT, hint, ""
 
 
+def _append_domain_evolution_context(prompt: str, project_id: str = "") -> str:
+    """将有界领域参考接在个人记忆之后，读取失败时保留原提示。"""
+    try:
+        from core.domain_evolution import active_domain_context
+
+        domain_text, _ = active_domain_context(project_id=project_id)
+        return prompt + domain_text if domain_text else prompt
+    except Exception:
+        return prompt
+
+
 def send_message(
     session_id: str,
     message: str,
@@ -4454,6 +4465,7 @@ def send_message(
     memory_text, memory_status = personal_context()
     from app.backend.project_chat import project_context
     project_text, project_status = project_context(session)
+    memory_text = _append_domain_evolution_context(memory_text, project_status.get("project_id", ""))
     context_text = project_text + memory_text + context_text
 
     temperature, reasoning = _generation_parameters(temperature, thinking)
@@ -4558,6 +4570,7 @@ def edit_and_regenerate(
     memory_text, memory_status = personal_context()
     from app.backend.project_chat import project_context
     project_text, project_status = project_context(session)
+    memory_text = _append_domain_evolution_context(memory_text, project_status.get("project_id", ""))
     context_text = project_text + memory_text + context_text
 
     temperature, reasoning = _generation_parameters(temperature, None)
@@ -5414,6 +5427,9 @@ async def stream_chat_response(
     # 同一快照传给流式与兼容回退；不把个人背景冒充文献来源。
     from app.backend.personal_memory import personal_context
     memory_text, memory_status = await asyncio.to_thread(personal_context)
+    memory_text = await asyncio.to_thread(
+        _append_domain_evolution_context, memory_text, project_status.get("project_id", ""),
+    )
     context_text = project_text + memory_text + context_text
     generation_request['research_project_id'] = project_status.get('project_id', '')
     yield _sse({'type': 'research_project', **project_status})

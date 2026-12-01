@@ -288,6 +288,12 @@ def _register_module_routes(app) -> List[str]:
 
     _try("multi_option", _register_multi_option_routes)
 
+    def _register_domain_evolution_routes():
+        from app.backend import domain_evolution_api
+        domain_evolution_api.register_domain_evolution_routes(app)
+
+    _try("domain_evolution", _register_domain_evolution_routes)
+
     from app.backend import submission_rebuttal as submission_rebuttal_mod
     _try("submission_rebuttal", submission_rebuttal_mod.register_submission_rebuttal_routes, app)
     from app.backend import home_today as home_today_mod
