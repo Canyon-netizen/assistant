@@ -340,6 +340,7 @@ def _record_feedback(proposal: ProposalSet, options: list[OptionCandidate]) -> N
                 kind="proposal_selected", model_name=option.model_name, provider=option.provider,
                 tokens_used=option.tokens_used, option_count=len(proposal.options), selected_index=option.index,
                 proposal_id=proposal.proposal_id, option_id=option.option_id,
+                project_id=proposal.project_id, session_id=proposal.session_id, task_type=proposal.preset,
             )
         except Exception as exc:
             _LOG.debug("采纳效率记录失败（%s）", type(exc).__name__)

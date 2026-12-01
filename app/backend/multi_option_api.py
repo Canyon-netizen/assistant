@@ -61,7 +61,8 @@ def register_multi_option_routes(app: FastAPI, *, engine: Optional[MultiOptionEn
     router = APIRouter(prefix="/api/proposals", tags=["多方案工作台"], dependencies=[Depends(_local_browser)])
 
     @router.get("/presets")
-    def presets():
+    def presets(response: Response):
+        response.headers["Cache-Control"] = "no-store"
         return {"presets": PROPOSAL_PRESETS}
 
     @router.post("/generate")

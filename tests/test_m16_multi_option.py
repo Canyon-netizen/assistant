@@ -224,7 +224,7 @@ def test_select_persists_markdown_receipt_and_optional_feedback(model_client, wo
     integration.record_efficiency_feedback = lambda **event: feedback.append(event)
     monkeypatch.setitem(sys.modules, integration.__name__, integration)
 
-    row = generate(client)
+    row = generate(client, project_id="gpu-study", session_id="chat-1", preset="experiment")
     url = f"{API}/{row['proposal_id']}"
     response = client.post(url + "/select", json={"option_id": "opt_2", "note": "优先验证"})
     assert response.status_code == 200
@@ -237,7 +237,8 @@ def test_select_persists_markdown_receipt_and_optional_feedback(model_client, wo
     assert saved["selected_at"] and saved["selection_note"] == "优先验证"
     assert feedback == [{"kind": "proposal_selected", "model_name": "mock-local-served", "provider": "ollama",
                          "tokens_used": 34, "option_count": 3, "selected_index": 2,
-                         "proposal_id": row["proposal_id"], "option_id": "opt_2"}]
+                         "proposal_id": row["proposal_id"], "option_id": "opt_2",
+                         "project_id": "gpu-study", "session_id": "chat-1", "task_type": "experiment"}]
     assert client.post(url + "/select", json={"option_id": "opt_9"}).status_code == 404
     assert client.post(API + "/missing/select", json={"option_id": "opt_1"}).status_code == 404
 

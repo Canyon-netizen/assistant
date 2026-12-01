@@ -733,6 +733,9 @@
               <button class="composer-btn composer-btn--wide" id="btn-mode-designer"
                       title="设计模式: 多 LLM 投票 + CoT 推演 (⌘⇧D)"
                       onclick="toggleDesignerMode()">⚡ 设计</button>
+              <button class="composer-btn composer-btn--wide" id="btn-multi-option"
+                      title="多方案对比：生成 2–4 个差异化方案并支持采纳或融合"
+                      onclick="window.MultiOptionStudio?.open?.()">🔀 多方案</button>
               <button class="composer-btn composer-btn--wide" id="web-search-toggle"
                       title="发送前先查一遍资料。只覆盖设置里选的搜索源（出厂仅 arXiv 论文）；点一下可开关">🌐 联网</button>
               <!-- 🏅 只看 CCF A：2026-10-06 新增。
@@ -1037,6 +1040,8 @@
   <script src="/static/js/im-bot-settings.js" defer></script>
   <script src="/static/js/gpu-cluster.js" defer></script>
   <script src="/static/js/paper-studio.js" defer></script>
+  <script src="/static/js/token-efficiency.js" defer></script>
+  <script src="/static/js/multi-option.js" defer></script>
   <script src="/static/js/chat-search.js" defer></script>
   <!-- 论文能力层(js/papers.js 独占)。
        ⚠️ 放在 chat.js **之后**：boot() 里要挂 fetch 观察器接 chat.js 那条 SSE，
