@@ -59,6 +59,8 @@
     ['actions', 'code-workbench', '打开多 Agent 代码与实验工作台', 'code workbench diff terminal cli agent 代码 实验 工作台 dm', () => window.CodeWorkbench?.open?.()],
     ['actions', 'gpu-cluster', '打开实验室 GPU 算力与防封号面板', 'gpu cluster antiban ssh vram training logs 算力 显卡 防封号 xk', () => window.GpuClusterPanel?.open?.()],
     ['actions', 'paper-studio', '打开论文精修与审稿红队工作台', 'paper studio latex overleaf redteam rebuttal writing 论文 精修 审稿 写作 lw', () => window.PaperStudio?.open?.()],
+    ['actions', 'token-efficiency', '打开 Token 使用效率分析面板', 'token efficiency waste adoption cache rate 效率 浪费 采纳 xl', () => window.TokenEfficiencyPanel?.open?.()],
+    ['actions', 'multi-option', '打开多方案生成与对比选择工作台', 'multi option proposal compare synthesize choice 多方案 方案 对比 选择 融合 df', () => window.MultiOptionStudio?.open?.()],
   ].map(([group, id, title, keywords, run, key]) => ({group, id, title, keywords, run, key}));
 
   let dialog, input, list, status, previousFocus, sections;

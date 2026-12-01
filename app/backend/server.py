@@ -276,6 +276,18 @@ def _register_module_routes(app) -> List[str]:
 
     _try("paper_studio", _register_paper_studio_routes)
 
+    def _register_token_efficiency_routes():
+        from app.backend import token_efficiency_api
+        token_efficiency_api.register_token_efficiency_routes(app)
+
+    _try("token_efficiency", _register_token_efficiency_routes)
+
+    def _register_multi_option_routes():
+        from app.backend import multi_option_api
+        multi_option_api.register_multi_option_routes(app)
+
+    _try("multi_option", _register_multi_option_routes)
+
     from app.backend import submission_rebuttal as submission_rebuttal_mod
     _try("submission_rebuttal", submission_rebuttal_mod.register_submission_rebuttal_routes, app)
     from app.backend import home_today as home_today_mod
