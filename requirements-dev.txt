@@ -86,6 +86,6 @@ pyarrow>=14.0
 toml>=0.10
 # OpenTelemetry 追踪（tests/d7_per_spec/test_D-063-1-otel-tracing.py）
 opentelemetry-api>=1.20
-opentelemetry-sdk>=1.20
+opentelemetry-sdk>=1.45.2
 # 数据契约的 JSON Schema 自检（tests/core/test_records.py::test_schemas_with_jsonschema）
 jsonschema>=4.18
