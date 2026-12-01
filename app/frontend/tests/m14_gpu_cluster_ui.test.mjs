@@ -116,7 +116,7 @@ function harness(answer) {
     element.checked = checked;
     return element.emit('change');
   };
-  return {panel, trigger, document, dialog, find, action, calls, timers, clipboard, change, input, checkbox};
+  return {panel, trigger, document, dialog, find, action, calls, timers, clipboard, change, input, checkbox, window};
 }
 
 test('本地空转判断保留阈值边界，SVG 处理稀疏步数、单点和极值并转义名称', () => {
@@ -1225,4 +1225,174 @@ test('原生 dialog 有标签、支持键盘标签切换，IME Escape 不关闭�
   delayed.resolve(reply({nodes: [node('late')]}));
   await pending;
   assert.equal(dialog(), null);
+});
+
+test('手机守护随展开按需加载，可保存设置、巡检并跳转 IM 设置', async () => {
+  const config = {
+    enabled: false, interval_seconds: 60, consecutive_checks: 2, cooldown_seconds: 900,
+    notify_recovery: true, include_unknown_owner: true, aliases: ['zju-57'],
+  };
+  const runtime = {running: false, im_push_ready_channels: ['feishu', 'telegram'], tracked_idle_count: 0};
+  const initial = deferred();
+  const h = harness(call => {
+    if (call.path === '/nodes') return reply({status: 'ok', nodes: [node('zju-57')]});
+    if (call.path === '/watchdog/check-now') return reply({
+      status: 'ok', runtime: {...runtime, running: true, last_check_at: 123, tracked_idle_count: 1},
+      summary: {probed_nodes: 1}, events: [{kind: 'alert'}],
+      notifications: [{result: {status: 'ok', sent: 2}}, {result: {status: 'failed', sent: 0}}],
+    });
+    assert.equal(call.path, '/watchdog');
+    if (call.method === 'PUT') return reply({status: 'ok', config: call.body, runtime: {...runtime, running: true}});
+    return initial.promise;
+  });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  await h.panel.open(h.trigger);
+  await h.find('tab-overview').emit('click');
+  assert.deepEqual(h.calls.map(call => call.path), ['/nodes']);
+  const box = h.find('watchdog-box');
+  assert.equal(box.open, false);
+  box.open = true;
+  await box.emit('toggle');
+  assert.deepEqual(h.calls.map(call => [call.method, call.path]), [['GET', '/nodes'], ['GET', '/watchdog']]);
+  assert.equal(h.find('watchdog-save').disabled, true);
+  initial.resolve(reply({status: 'ok', config, runtime}));
+  await flush();
+  assert.match(h.find('watchdog-status').textContent, /已停止.*飞书、Telegram/);
+  assert.equal(Number(h.find('watchdog-cooldown').value), 15);
+  await h.checkbox(h.find('watchdog-enabled'));
+  await h.input('watchdog-interval', '31');
+  await h.input('watchdog-checks', '3');
+  await h.input('watchdog-cooldown', '1.5');
+  await h.checkbox(h.find('watchdog-recovery'), false);
+  await h.find('watchdog-form').emit('submit');
+  await flush();
+  const put = h.calls[2];
+  assert.equal(put.method, 'PUT');
+  assert.equal(put.path, '/watchdog');
+  assert.deepEqual(put.body, {
+    ...config, enabled: true, interval_seconds: 31, consecutive_checks: 3, cooldown_seconds: 90, notify_recovery: false,
+  });
+  assert.match(h.find('watchdog-status').textContent, /运行中/);
+  assert.match(h.find('watchdog-note').textContent, /设置已保存/);
+  await h.action('watchdog-check').emit('click');
+  assert.equal(h.calls[3].method, 'POST');
+  assert.equal(h.calls[3].path, '/watchdog/check-now');
+  assert.deepEqual(h.calls[3].body, {dry_run: false});
+  assert.match(h.find('watchdog-note').textContent, /已探查 1 台.*已送达 2 条.*1 条事件发送失败/);
+  assert.match(h.find('watchdog-status').textContent, /跟踪中 1 张/);
+  assert.equal(h.calls.length, 4);
+
+  const opened = [];
+  h.window.openSettings = () => opened.push('settings');
+  const query = h.document.querySelector.bind(h.document);
+  h.document.querySelector = selector => selector === '.settings-tabs [data-tab="im-bot"]'
+    ? {click: () => opened.push('im-bot')} : query(selector);
+  await h.action('watchdog-im-settings').emit('click');
+  assert.deepEqual(opened, ['settings', 'im-bot']);
+});
+
+const watchdogSettings = {
+  enabled: false, interval_seconds: 60, consecutive_checks: 2, cooldown_seconds: 900,
+  notify_recovery: true, include_unknown_owner: false, aliases: [],
+};
+const watchdogState = {running: false, im_push_ready_channels: ['feishu'], tracked_idle_count: 0};
+const watchdogView = (config = watchdogSettings, runtime = watchdogState) => ({status: 'ok', config, runtime});
+
+test('切换标签、折叠或关闭会取消守护读取和巡检，旧回执不覆盖重开后的状态', async () => {
+  const firstLoad = deferred(), foldedCheck = deferred(), closedCheck = deferred();
+  const reads = [firstLoad.promise, reply(watchdogView()), reply(watchdogView()), reply(watchdogView())];
+  const checks = [foldedCheck.promise, closedCheck.promise];
+  const h = harness(call => {
+    if (call.path === '/nodes') return reply({status: 'ok', nodes: [node('zju-57')]});
+    if (call.path === '/watchdog') return reads.shift();
+    if (call.path === '/watchdog/check-now') return checks.shift();
+    assert.fail(call.path);
+  });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const expand = async () => {
+    h.find('watchdog-box').open = true;
+    await h.find('watchdog-box').emit('toggle');
+    await flush();
+  };
+  const initiateCheck = () => { void h.action('watchdog-check').emit('click'); };
+  await h.panel.open(h.trigger);
+  await h.find('tab-overview').emit('click');
+  await expand();
+  const oldLoad = h.calls.at(-1);
+  assert.equal(oldLoad.path, '/watchdog');
+  await h.find('tab-nodes').emit('click');
+  assert.equal(oldLoad.signal.aborted, true);
+  await h.find('tab-overview').emit('click');
+  assert.equal(h.calls.at(-1), oldLoad);
+  await expand();
+  firstLoad.resolve(reply(watchdogView({...watchdogSettings, interval_seconds: 777})));
+  await flush();
+  assert.equal(Number(h.find('watchdog-interval').value), 60);
+
+  initiateCheck();
+  const oldCheck = h.calls.at(-1);
+  assert.equal(oldCheck.path, '/watchdog/check-now');
+  h.find('watchdog-box').open = false;
+  await h.find('watchdog-box').emit('toggle');
+  assert.equal(oldCheck.signal.aborted, true);
+  await expand();
+  foldedCheck.resolve(reply({status: 'ok', runtime: {...watchdogState, tracked_idle_count: 77}}));
+  await flush();
+  assert.match(h.find('watchdog-status').textContent, /跟踪中 0 张/);
+  initiateCheck();
+  const beforeClose = h.calls.at(-1);
+  await h.action('close').emit('click');
+  assert.equal(beforeClose.signal.aborted, true);
+  await h.panel.open(h.trigger);
+  await h.find('tab-overview').emit('click');
+  await expand();
+  closedCheck.resolve(reply({status: 'ok', runtime: {...watchdogState, tracked_idle_count: 88}}));
+  await flush();
+  assert.match(h.find('watchdog-status').textContent, /跟踪中 0 张/);
+  assert.equal(h.find('watchdog-check').disabled, false);
+});
+
+test('守护保存携带 If-Match，收到 412 后读取另一窗口已停用的配置', async () => {
+  const clientConfig = {...watchdogSettings, enabled: true};
+  const remoteConfig = {...watchdogSettings, interval_seconds: 75};
+  let version = '"first"';
+  let config = clientConfig;
+  let writes = 0;
+  const h = harness(call => {
+    if (call.path === '/nodes') return reply({status: 'ok', nodes: [node('zju-57')]});
+    assert.equal(call.path, '/watchdog');
+    if (call.method === 'GET') return reply(watchdogView(config), 200, {ETag: version});
+    assert.equal(call.method, 'PUT');
+    writes++;
+    if (call.headers['If-Match'] !== version) return reply({detail: '守护配置已在其他窗口更新。'}, 412);
+    config = call.body;
+    version = '"saved"';
+    return reply(watchdogView(config), 200, {ETag: version});
+  });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  await h.panel.open(h.trigger);
+  await h.find('tab-overview').emit('click');
+  h.find('watchdog-box').open = true;
+  await h.find('watchdog-box').emit('toggle');
+  await flush();
+  await h.input('watchdog-interval', '120');
+  config = remoteConfig;
+  version = '"disabled"';
+
+  await h.find('watchdog-form').emit('submit');
+  await flush();
+  assert.deepEqual(h.calls.slice(1).map(call => call.method), ['GET', 'PUT', 'GET']);
+  assert.equal(h.calls[2].headers['If-Match'], '"first"');
+  assert.equal(config, remoteConfig);
+  assert.equal(h.find('watchdog-enabled').checked, false);
+  assert.equal(Number(h.find('watchdog-interval').value), 75);
+  assert.match(h.find('watchdog-note').textContent, /已刷新最新状态，请核对后再保存/);
+
+  await h.input('watchdog-interval', '90');
+  await h.find('watchdog-form').emit('submit');
+  await flush();
+  assert.equal(h.calls.at(-1).headers['If-Match'], '"disabled"');
+  assert.equal(writes, 2);
+  assert.equal(config.enabled, false);
+  assert.equal(config.interval_seconds, 90);
 });

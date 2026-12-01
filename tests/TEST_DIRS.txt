@@ -7,7 +7,7 @@
 #   （第二十七轮实测：根目录下那 13 个文件、约 1300 条判据
 #     此前**从未**被 `make test-all` 或 CI 执行过。）
 #
-# 共 77 个目录 + 34 个文件 = 111 个条目。
+# 共 77 个目录 + 35 个文件 = 112 个条目。
 #
 # ── 目录 ──
 agents/bridge/tests
@@ -103,6 +103,7 @@ tests/test_m14_gpu_cluster.py
 tests/test_m14_paper_studio.py
 tests/test_m14_wiring.py
 tests/test_m15_figure_advisor.py
+tests/test_m15_gpu_watchdog.py
 tests/test_m16_multi_option.py
 tests/test_m16_token_efficiency.py
 tests/test_m16_wiring.py

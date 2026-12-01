@@ -15,12 +15,12 @@
       ['bridge_token', 'Bridge Token', true],
     ] },
   ];
-  const COMMANDS = ['/status', '/help', '/ask 总结当前研究进度', '/approve demo_run'];
+  const COMMANDS = ['/status', '/help', '/gpu', '/ask 总结当前研究进度', '/approve demo_run'];
   const STATES = new Map(Object.entries({
     stopped: '已停止', running: '运行中', error: '连接异常',
     sdk_missing: '缺少 SDK', webhook_only: 'Webhook 桥接',
   }));
-  const DIRECTIONS = new Map([['inbound', '接收'], ['outbound', '回复'], ['delivery', '发送']]);
+  const DIRECTIONS = new Map([['inbound', '接收'], ['outbound', '回复'], ['delivery', '发送'], ['push', '主动推送']]);
   const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   })[char]);
@@ -32,6 +32,8 @@
   let connectors = {};
   let pendingLoad;
   let loadSequence = 0;
+  let pendingTestPush;
+  let testPushSequence = 0;
   let liveTimer;
 
   const find = selector => root.querySelector(selector);
@@ -49,6 +51,7 @@
           <div class="im-toggles">
             <label><input type="checkbox" name="enabled"> 启用频道</label>
             <label><input type="checkbox" name="push_human_gates"> 推送人工拍板</label>
+            <label><input type="checkbox" name="push_gpu_alerts" checked> 推送 GPU 持续空转告警</label>
           </div>
           <div class="im-fields">
             <label>白名单发送者 ID
@@ -58,21 +61,29 @@
               <input type="${secret ? 'password' : 'text'}" name="${escapeHtml(key)}"
                 autocomplete="${secret ? 'new-password' : 'off'}" spellcheck="false">
             </label>`).join('')}
+            ${id === 'wecom' ? '' : `<label>推送目标会话 ID（可选，留空发给白名单）
+              <input name="alert_chat_id" maxlength="256" autocomplete="off" spellcheck="false"
+                placeholder="${id === 'feishu' ? 'ou_xxx 或 oc_xxx（留空直发白名单）' : 'Telegram chat_id'}">
+            </label>`}
           </div>
         </fieldset>
         ${id === 'wecom' ? '' : `
           <div class="im-toggles">
             <button type="button" class="shell-button" data-im-action="start" disabled>▶ 启动长连接</button>
             <button type="button" class="shell-button" data-im-action="stop" disabled>⏹ 停止连接</button>
+            <button type="button" class="shell-button" data-im-action="test-push" disabled>📤 发送测试推送</button>
           </div>
           <p class="im-meta" data-im-count></p>`}
         <p class="im-hint" data-im-hint></p>
+        ${id === 'feishu' ? `<p class="im-meta">自建应用 → 开启机器人 → 长连接订阅 <code>im.message.receive_v1</code>
+          → 开通 <code>im:message:send_as_bot</code> → 填写 App ID、App Secret 和你的 <code>ou_...</code> Open ID。</p>` : ''}
       </section>`;
   }
 
   function mount() {
     const host = document.getElementById('im-bot-settings-root');
     if (!host || host === root) return host;
+    stopWaitingForTestPush();
     cancelLoad();
     clearTimeout(liveTimer);
     root = host;
@@ -136,6 +147,10 @@
       const card = channelNode(id);
       field(card, 'enabled').checked = saved.enabled === true;
       field(card, 'push_human_gates').checked = saved.push_human_gates === true;
+      const pushGpu = field(card, 'push_gpu_alerts');
+      const target = field(card, 'alert_chat_id');
+      if (pushGpu) pushGpu.checked = saved.push_gpu_alerts !== false;
+      if (target) target.value = saved.alert_chat_id ?? '';
       field(card, 'allowed_senders').value = Array.isArray(saved.allowed_senders) ? saved.allowed_senders.join('\n') : '';
       for (const [key, , secret] of fields) {
         const input = field(card, key);
@@ -155,6 +170,10 @@
         push_human_gates: field(card, 'push_human_gates').checked,
         allowed_senders: field(card, 'allowed_senders').value.split(/\r?\n/).map(id => id.trim()).filter(Boolean),
       };
+      const pushGpu = field(card, 'push_gpu_alerts');
+      const target = field(card, 'alert_chat_id');
+      if (pushGpu) settings.push_gpu_alerts = pushGpu.checked;
+      if (target) settings.alert_chat_id = target.value.trim();
       for (const [key, , secret] of fields) {
         const value = field(card, key).value.trim();
         if (!secret || (value && value !== '***')) settings[key] = value;
@@ -219,6 +238,8 @@
     for (const { id } of CHANNELS) {
       const card = channelNode(id);
       card.querySelector('[data-im-config]').disabled = busy || !loaded;
+      const testPush = card.querySelector('[data-im-action="test-push"]');
+      if (testPush) testPush.disabled = busy || !loaded;
       if (id === 'wecom') continue;
       const state = connectors[id];
       const active = state?.active ?? state?.state === 'running';
@@ -302,7 +323,37 @@
     }, 4000);
   }
 
-  async function runAction(action, feedback, update) {
+  function stopWaitingForTestPush() {
+    if (!pendingTestPush) return;
+    const { controller, timer, observer } = pendingTestPush;
+    pendingTestPush = undefined;
+    testPushSequence++;
+    clearTimeout(timer);
+    observer?.disconnect();
+    controller.abort();
+    busy = false;
+    if (root?.isConnected) {
+      controls();
+      notice('[data-im-feedback]', '已停止等待测试推送回执（如请求已发出无法撤回，请以手机实收为准）');
+    }
+  }
+
+  function watchTestPushVisibility(host) {
+    const modal = document.getElementById('settings-modal');
+    const panel = document.getElementById('tab-im-bot');
+    if (!modal || !panel || typeof MutationObserver !== 'function') return undefined;
+    const observer = new MutationObserver(() => {
+      if (!host.isConnected || !modal.classList.contains('open') || modal.hidden
+          || modal.style?.display === 'none' || !panel.classList.contains('active') || panel.hidden
+          || panel.style?.display === 'none') stopWaitingForTestPush();
+    });
+    const options = { attributes: true, attributeFilter: ['class', 'hidden', 'style'] };
+    observer.observe(modal, { ...options, childList: true, subtree: true });
+    if (modal.parentNode) observer.observe(modal.parentNode, { childList: true });
+    return observer;
+  }
+
+  async function runAction(action, feedback, update, { timeout = 10000, testPush = false } = {}) {
     if (busy) return;
     const host = root;
     cancelLoad();
@@ -310,16 +361,23 @@
     controls();
     notice(feedback, '处理中…');
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10000);
+    const timer = setTimeout(() => controller.abort(), timeout);
+    const sequence = testPush ? ++testPushSequence : null;
+    if (testPush) pendingTestPush = { controller, timer, observer: watchTestPushVisibility(host) };
+    const current = () => root === host && (!testPush || sequence === testPushSequence);
     try {
       const result = await action(controller.signal);
-      if (root === host && host.isConnected) notice(feedback, update(result));
+      if (current() && host.isConnected) notice(feedback, update(result));
     } catch (error) {
-      if (root === host && host.isConnected) notice(feedback, error.name === 'AbortError'
+      if (current() && host.isConnected) notice(feedback, error.name === 'AbortError'
         ? '请求超时，请刷新状态后重试。' : (error.message || 'IM 机器人操作失败。'));
     } finally {
       clearTimeout(timer);
-      if (root === host) {
+      if (current()) {
+        if (testPush) {
+          pendingTestPush?.observer?.disconnect();
+          pendingTestPush = undefined;
+        }
         busy = false;
         controls();
         void load({ live: loaded });
@@ -344,6 +402,16 @@
         render({ config });
         return 'IM 配置已保存。';
       });
+    } else if (action === 'test-push') {
+      if (dirty) {
+        notice('[data-im-feedback]', '请先保存当前 IM 配置，再发送测试推送。');
+        return;
+      }
+      const channel = button.closest('[data-channel]').dataset.channel;
+      void runAction(signal => request('/push-test', { method: 'POST', body: { channel }, signal }),
+        '[data-im-feedback]', ({ status, sent, failed, detail }) => status === 'ok' && sent > 0
+          ? `测试推送已送达 ${sent} 个接收人。${failed ? `另有 ${failed} 个发送失败。${detail || ''}` : ''}`
+          : detail || '测试推送失败，请检查频道配置。', { timeout: 20000, testPush: true });
     } else if (action === 'start' || action === 'stop') {
       const channel = button.closest('[data-channel]').dataset.channel;
       void runAction(signal => request(`/connectors/${encodeURIComponent(channel)}/${action}`, {
@@ -378,7 +446,21 @@
 
   window.IMBotSettings = { load, mount, render };
   document.addEventListener('click', event => {
-    if (event.target.closest?.('.settings-tabs [data-tab="im-bot"]')) void load();
+    const target = event.target;
+    if (target.closest?.('.settings-tabs [data-tab="im-bot"]')) {
+      void load();
+    } else if (target.closest?.('.settings-tabs [data-tab]')) {
+      stopWaitingForTestPush();
+    } else if (pendingTestPush && (target === document.getElementById('settings-modal')
+        || target.closest?.('#settings-modal [onclick*="closeSettings("]'))) {
+      stopWaitingForTestPush();
+    }
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !event.isComposing && !event.defaultPrevented) stopWaitingForTestPush();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) stopWaitingForTestPush();
   });
   document.addEventListener('input', event => {
     if (event.target.id !== 'settings-search') return;
