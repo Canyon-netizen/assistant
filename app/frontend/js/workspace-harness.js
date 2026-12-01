@@ -3,6 +3,7 @@
   'use strict';
 
   const API = '/api/harness';
+  const STUDIO_ID = 'workspace-harness';
   const PRODUCT_NAV_IDS = ['act-home', 'act-projects', 'act-discovery', 'act-reading', 'act-papers',
     'act-files', 'act-ideas', 'act-workflows', 'act-reports', 'act-tasks'];
   const UTILITY_NAV_IDS = ['btn-monitor-side', 'act-skills'];
@@ -825,7 +826,7 @@
 
   function previewVersionData(version, presetId = '', rollback = false) {
     if (!validVersion(version) || mutationPending) return false;
-    const owner = studio?.embedded ? studio : null;
+    const owner = studio?.embedded && studioOpen() ? studio : null;
     preview = {
       version, owner,
       path: str(presetId) ? '/presets/' + segment(presetId) + '/apply' :
@@ -841,13 +842,14 @@
     return true;
   }
 
-  function cancelPreview() {
-    if (!preview || mutationPending) return false;
+  function cancelPreview({suspending = false} = {}) {
+    if (!preview || (mutationPending && !suspending)) return false;
     const {layout} = preview;
     preview = null;
     el('wh-preview-banner')?.remove();
     renderWorkspace();
-    restoreLayout(layout);
+    if (!suspending) restoreLayout(layout);
+    else if (currentLayout().view !== 'chat') setDrawer(layout.drawer);
     refreshStudioWorkspace();
     if (studio?.paused) showStudio(studio);
     return true;
@@ -901,7 +903,7 @@
       }
       studioStatus(studio, success);
       notify(success, 'success');
-      if (studio && !studio.paused && studio.tab === 'history') void loadTab(studio, 'history');
+      if (studioOpen() && !studio.loading.has('history') && studio.tab === 'history') void loadTab(studio, 'history');
       return data;
     } catch (error) {
       const message = `界面更新未完成。 ${error.message || '请稍后重试。'}`;
@@ -1121,13 +1123,14 @@
   }
 
   async function loadTab(owner, tab) {
+    const signal = owner.readController?.signal;
     owner.loading.add(tab);
     const host = owner.el(tab + '-results');
     host.setAttribute('aria-busy', 'true');
     if (!owner.versions.has(tab)) host.textContent = '正在读取…';
     try {
       const data = await request(tab, tab === 'presets' ? '/presets' : '/versions?limit=30',
-        undefined, () => studio === owner, owner.controller?.signal);
+        undefined, () => studio === owner && !signal?.aborted, signal);
       const rows = tab === 'presets' ? list(data.presets).filter(row => str(row?.id)) : list(data.versions).filter(validVersion);
       owner.versions.set(tab, rows);
       renderTab(owner, tab);
@@ -1137,8 +1140,10 @@
         button(tab === 'presets' ? 'reload-presets' : 'reload-history', '重试');
       if (owner.tab === tab) studioStatus(owner, '读取失败。 ' + error.message, 'error');
     } finally {
-      owner.loading.delete(tab);
-      host.setAttribute('aria-busy', 'false');
+      if (!signal?.aborted) {
+        owner.loading.delete(tab);
+        host.setAttribute('aria-busy', 'false');
+      }
     }
   }
 
@@ -1208,9 +1213,10 @@
     owner.loading.add('export');
     studioStatus(owner, '正在读取领域 Skill…');
     const token = workspaceEpoch;
+    const signal = owner.readController?.signal;
     try {
       const data = await request('export', '/export-skill', undefined,
-        () => studio === owner && token === workspaceEpoch, owner.controller?.signal);
+        () => studio === owner && token === workspaceEpoch && !signal?.aborted, signal);
       if (typeof data.content !== 'string') throw new Error('服务返回了无法读取的 Skill。');
       owner.el('export').hidden = false;
       owner.el('export-filename').textContent = str(data.filename) || 'SKILL.md';
@@ -1219,7 +1225,7 @@
     } catch (error) {
       if (error !== STALE) studioStatus(owner, '导出未完成。 ' + error.message, 'error');
     } finally {
-      owner.loading.delete('export');
+      if (!signal?.aborted) owner.loading.delete('export');
     }
   }
 
@@ -1278,7 +1284,7 @@
   }
 
   function studioOpen() {
-    return Boolean(studio && (studio.embedded ? studio.dialog.isConnected : studio.dialog.open));
+    return Boolean(studio && (studio.embedded ? window.StudioHost.isMounted(studio.dialog) : studio.dialog.open));
   }
 
   function closeStudio(opts = {}) {
@@ -1287,6 +1293,7 @@
     const {dialog, embedded, trigger, controller} = owner;
     studio = null;
     controller?.abort();
+    owner.readController?.abort();
     if (preview?.owner === owner) {
       const {layout} = preview;
       preview = null;
@@ -1345,7 +1352,8 @@
     }
   }
 
-  function openStudio() {
+  function openStudio(options = {}) {
+    if (window.StudioHost?.resume?.(STUDIO_ID, options)) return studio?.initial;
     if (studio) {
       showStudio(studio);
       return studio.initial;
@@ -1359,6 +1367,7 @@
     const owner = studio = {
       dialog, embedded, trigger: document.activeElement, tab: 'presets', paused: false, versions: new Map(),
       controller: embedded ? new AbortController() : null,
+      readController: embedded ? new AbortController() : null,
       messages: new Map(), loading: new Set(), el: id => dialog.querySelector('#wh-' + id),
     };
     if (!embedded) document.body.appendChild(dialog);
@@ -1387,7 +1396,28 @@
       owner.el(tab + '-form').addEventListener('submit', event => { event.preventDefault(); return generate(owner, tab); });
     }
     if (embedded) {
-      window.StudioHost.mount(dialog, {id: 'workspace-harness', title: '领域自进化', onClose: closeStudio});
+      window.StudioHost.mount(dialog, {
+        id: STUDIO_ID, title: '领域自进化', onClose: closeStudio,
+        onSuspend() {
+          if (preview?.owner === owner) cancelPreview({suspending: true});
+          owner.readController.abort();
+          for (const tab of ['presets', 'history']) {
+            if (!owner.loading.delete(tab)) continue;
+            owner.el(tab + '-results').setAttribute('aria-busy', 'false');
+            if (!owner.versions.has(tab)) {
+              owner.el(tab + '-results').innerHTML = button('reload-' + tab, '重新读取');
+            }
+          }
+          if (owner.loading.delete('export')) studioStatus(owner, '已暂停导出。');
+        },
+        onResume() {
+          if (!owner.readController.signal.aborted) return;
+          owner.readController = new AbortController();
+          if (['presets', 'history'].includes(owner.tab) && !owner.versions.has(owner.tab)) {
+            owner.initial = loadTab(owner, owner.tab);
+          }
+        },
+      });
     }
     owner.initial = selectTab(owner, 'presets');
     showStudio(owner);

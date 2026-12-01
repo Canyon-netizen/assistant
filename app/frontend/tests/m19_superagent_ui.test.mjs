@@ -194,7 +194,7 @@ function harness(overrides = {}) {
 test('打开自动拉取三份快照并轮询，关闭清理定时器并丢弃之前的响应', async () => {
   const h = harness();
   assert.deepEqual(Object.keys(h.panel), ['open', 'close', 'refresh', 'dispatchGoal', 'decideApproval',
-    'sendThreadFollowUp', 'runWatchdogSweep', 'getState']);
+    'sendThreadFollowUp', 'runWatchdogSweep', 'getState', 'mountTopbar', 'refreshTopbarBadge']);
   const opening = h.panel.open();
   assert.equal(h.panel.open(), opening);
   await opening;
