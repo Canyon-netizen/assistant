@@ -55,7 +55,7 @@ defusedxml>=0.7.1    # 在解析用户 PPTX 前校验 OOXML
 httpx>=0.28.1        # Skills 网络请求
 
 # Memory / DPR Bridge
-python-dateutil>=2.9.0.post0
+python-dateutil>=4.0.0
 
 # ──────────────────────────────────────
 # [2] 桌面 UI（PyWebView）
