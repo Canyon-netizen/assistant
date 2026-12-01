@@ -52,7 +52,7 @@ ruff>=0.17,<0.18
 #   pip install scipy sympy numpy」）⇒ ⇒ app 那边把它们列在「可选」段；
 #   ⇒ 但**判据要的是成功路径** ⇒ ⇒ 这里必须装。
 # ⚖ 实测 2026-10-22：缺它们 ⇒ 真全量里 **20 条**判据红（tests/b7/*）。
-scipy>=1.10
+scipy>=1.18.1
 sympy>=1.12
 
 # 图片技能的依赖（skills/image_format.py · skills/pdf_to_image.py ·
