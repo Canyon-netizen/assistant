@@ -283,10 +283,13 @@ ok('九个视图面板都在',
   '缺: ' + wantPanels.filter((n) => panelNames.indexOf(n) === -1).join(',') + '｜实到: ' + panelNames.join(','));
 ok('解析出 ≥ 9 个活动栏按钮', parsed.buttons.length >= 9, '解析到 ' + parsed.buttons.length + ' 个');
 const actNames = parsed.buttons.map((b) => b.activity);
-ok('每个视图面板都有入口，主动面板由三个产品入口覆盖',
-  panelNames.every((n) => n === 'proactive'
-    ? ['discovery','reports','tasks'].every((entry) => actNames.indexOf(entry) !== -1)
-    : actNames.indexOf(n) !== -1),
+ok('每个视图面板都有入口，专业工作台共享主画布',
+  panelNames.every((n) => {
+    if (n === 'proactive') return ['discovery','reports','tasks'].every((entry) => actNames.includes(entry));
+    if (n === 'studio') return ['gpu','paper','figure','code'].every((id) => parsed.buttons.some(
+      (btn) => btn.id === 'nav-studio-' + id && MiniDom.hasClass({className: btn.cls}, 'shell-studio-btn') && btn.onclick));
+    return actNames.includes(n);
+  }),
   '入口: ' + actNames.join(','));
 
 // ══ 段 1：真 index.html 的接线事实 ══

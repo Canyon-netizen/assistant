@@ -139,6 +139,10 @@
       .sa-header,.sa-tabs,.sa-body {padding-inline:10px;}
       .sa-metrics {grid-template-columns:repeat(2,minmax(0,1fr));}
     }
+    @container studio-canvas (max-width:600px) {
+      .sa-header,.sa-tabs,.sa-body {padding-inline:10px;}
+      .sa-metrics {grid-template-columns:repeat(2,minmax(0,1fr));}
+    }
   `;
 
   const markup = `
@@ -719,7 +723,7 @@
   }
 
   function handleClick(owner, event) {
-    if (event.target === owner.modal) {
+    if (!owner.embedded && event.target === owner.modal) {
       const rect = owner.modal.getBoundingClientRect();
       if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) close();
       return;
@@ -760,7 +764,7 @@
 
   function handleKey(owner, event) {
     if (event.isComposing) return;
-    if (event.key === 'Escape') {
+    if (!owner.embedded && event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
       return close();
@@ -775,15 +779,18 @@
     return selectTab(owner, TABS[keys.get(event.key)][0], true);
   }
 
-  function close() {
+  function close(opts = {}) {
     const owner = session;
     if (!owner) return;
     session = null;
     clearInterval(owner.timer);
     for (const channel of owner.requests.keys()) invalidate(owner, channel);
-    if (owner.modal.open && typeof owner.modal.close === 'function') owner.modal.close();
-    owner.modal.remove();
-    if (owner.trigger?.isConnected) owner.trigger.focus({preventScroll: true});
+    if (owner.embedded) window.StudioHost.unmount(owner.modal, {restoreView: !opts?.switching});
+    else {
+      if (owner.modal.open && typeof owner.modal.close === 'function') owner.modal.close();
+      owner.modal.remove();
+      if (!opts?.switching && owner.trigger?.isConnected) owner.trigger.focus({preventScroll: true});
+    }
   }
 
   function open(options = {}) {
@@ -794,13 +801,14 @@
       style.textContent = CSS;
       document.head.appendChild(style);
     }
-    const modal = document.createElement('dialog');
+    const embedded = window.StudioHost?.canEmbed?.() === true;
+    const modal = document.createElement(embedded ? 'section' : 'dialog');
     modal.id = MODAL_ID;
-    modal.setAttribute('aria-modal', 'true');
+    if (!embedded) modal.setAttribute('aria-modal', 'true');
     modal.setAttribute('aria-labelledby', 'sa-title');
     modal.innerHTML = markup;
     const owner = session = {
-      modal, trigger: options.trigger ?? (options.focus ? options : document.activeElement),
+      modal, embedded, trigger: options.trigger ?? (options.focus ? options : document.activeElement),
       context: {threadId: options.thread_id ?? options.threadId, projectId: options.project_id ?? options.projectId},
       el: id => modal.querySelector('#sa-' + id), tab: 'router', taskFilter: '', approvalFilter: 'pending',
       tasks: new Map(), approvals: new Map(), requests: new Map(), errors: new Map(), mutations: new Set(),
@@ -809,8 +817,10 @@
     };
     modal.addEventListener('click', event => handleClick(owner, event));
     modal.addEventListener('keydown', event => handleKey(owner, event));
-    modal.addEventListener('cancel', event => { event.preventDefault(); if (session === owner) close(); });
-    modal.addEventListener('close', () => { if (session === owner) close(); });
+    if (!embedded) {
+      modal.addEventListener('cancel', event => { event.preventDefault(); if (session === owner) close(); });
+      modal.addEventListener('close', () => { if (session === owner) close(); });
+    }
     owner.el('dispatch-form').addEventListener('submit', event => {
       event.preventDefault();
       return dispatchGoal();
@@ -826,9 +836,10 @@
     owner.el('approval-list').addEventListener('input', event => {
       if ('saNote' in event.target.dataset) owner.notes.set(event.target.dataset.saNote, event.target.value);
     });
-    document.body.appendChild(modal);
+    if (!embedded) document.body.appendChild(modal);
     selectTab(owner, 'router');
-    if (typeof modal.showModal === 'function') modal.showModal();
+    if (embedded) window.StudioHost.mount(modal, {id: 'superagent', title: 'SuperAgent 总控', onClose: close});
+    else if (typeof modal.showModal === 'function') modal.showModal();
     else modal.setAttribute('open', '');
     owner.el('close').focus();
     owner.initial = refreshSession(owner);

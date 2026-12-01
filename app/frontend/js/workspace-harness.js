@@ -52,12 +52,13 @@
   const pendingChecks = new Map();
   const STALE = Symbol('过期响应');
 
-  async function request(channel, path, body, current = () => true) {
+  async function request(channel, path, body, current = () => true, signal) {
     const token = ++epoch;
     requestEpochs.set(channel, token);
     const latest = () => requestEpochs.get(channel) === token && current();
     try {
       const options = {method: 'GET', credentials: 'same-origin', cache: 'no-store'};
+      if (signal) options.signal = signal;
       if (body !== undefined) Object.assign(options, {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
       });
@@ -201,6 +202,7 @@
     .wh-tabs button {background:transparent; border-color:transparent;}
     .wh-tabs [aria-selected="true"] {background:var(--bg-active); border-color:var(--border-strong); font-weight:650;}
     .wh-studio-body {padding:14px 18px 18px; overflow:auto; min-height:0;}
+    .ra-studio-embedded .wh-studio-body {flex:1;}
     .wh-studio-body :is(input:not([type=checkbox]),textarea,select) {
       max-width:100%; padding:6px 8px; border:1px solid var(--border); border-radius:6px;
       background:var(--bg-input); color:var(--fg); font:inherit; box-sizing:border-box;
@@ -428,7 +430,7 @@
   function runAction(action, prompt = '') {
     if (!ACTIONS.has(action)) return false;
     try {
-      if (action !== 'open_harness_studio' && studio?.dialog.open) closeStudio(false);
+      if (action !== 'open_harness_studio' && studioOpen() && !studio.embedded) closeStudio(false);
       const result = ACTIONS.get(action)(str(prompt));
       if (result === false) notify('此入口暂不可用。', 'error');
       return result;
@@ -613,7 +615,8 @@
   }
 
   function mountCockpit() {
-    const host = el('research-home') || el('wh-studio-preview');
+    const inStudio = studio?.embedded && preview?.owner === studio;
+    const host = inStudio ? studio.el('studio-preview') : el('research-home') || el('wh-studio-preview');
     if (host && cockpit && host.firstChild !== cockpit) host.insertBefore(cockpit, host.firstChild);
   }
 
@@ -707,7 +710,7 @@
 
   function restoreLayout(layout) {
     if (!layout) return;
-    if (currentLayout().view !== layout.view && layout.view) {
+    if (currentLayout().view !== layout.view && layout.view && !layout.view.startsWith('studio:')) {
       if (['discovery', 'reports', 'tasks'].includes(layout.view)) window.ResearchShell?.open?.(layout.view);
       else window.setActivity?.(layout.view);
     }
@@ -822,15 +825,16 @@
 
   function previewVersionData(version, presetId = '', rollback = false) {
     if (!validVersion(version) || mutationPending) return false;
+    const owner = studio?.embedded ? studio : null;
     preview = {
-      version,
+      version, owner,
       path: str(presetId) ? '/presets/' + segment(presetId) + '/apply' :
         (str(version.version_id) ? (rollback ? '/rollback' : versionPath(version)) : ''),
       body: rollback ? {version_id: version.version_id} : {},
       layout: preview?.layout || currentLayout(),
     };
     renderWorkspace();
-    if (el('research-home') && el('view-home') && currentLayout().view !== 'home') goTo('home');
+    if (!owner && el('research-home') && el('view-home') && currentLayout().view !== 'home') goTo('home');
     setDrawer(version.spec.visual?.copilot_default_open);
     updateStudioPreview();
     renderBanner();
@@ -1122,7 +1126,8 @@
     host.setAttribute('aria-busy', 'true');
     if (!owner.versions.has(tab)) host.textContent = '正在读取…';
     try {
-      const data = await request(tab, tab === 'presets' ? '/presets' : '/versions?limit=30', undefined, () => studio === owner);
+      const data = await request(tab, tab === 'presets' ? '/presets' : '/versions?limit=30',
+        undefined, () => studio === owner, owner.controller?.signal);
       const rows = tab === 'presets' ? list(data.presets).filter(row => str(row?.id)) : list(data.versions).filter(validVersion);
       owner.versions.set(tab, rows);
       renderTab(owner, tab);
@@ -1183,7 +1188,7 @@
     host.setAttribute('aria-busy', 'true');
     status(papers ? '正在从论文库提炼领域知识…' : '正在生成界面方案…');
     try {
-      const data = await request(tab, '/evolve/' + tab, body, () => studio === owner);
+      const data = await request(tab, '/evolve/' + tab, body, () => studio === owner, owner.controller?.signal);
       const versions = (papers ? [data.version] : list(data.versions)).filter(validVersion);
       if (!versions.length) throw new Error('本次没有生成可用版本。');
       owner.versions.set(tab, versions);
@@ -1204,7 +1209,8 @@
     studioStatus(owner, '正在读取领域 Skill…');
     const token = workspaceEpoch;
     try {
-      const data = await request('export', '/export-skill', undefined, () => studio === owner && token === workspaceEpoch);
+      const data = await request('export', '/export-skill', undefined,
+        () => studio === owner && token === workspaceEpoch, owner.controller?.signal);
       if (typeof data.content !== 'string') throw new Error('服务返回了无法读取的 Skill。');
       owner.el('export').hidden = false;
       owner.el('export-filename').textContent = str(data.filename) || 'SKILL.md';
@@ -1233,11 +1239,18 @@
   function updateStudioPreview() {
     if (!studio) return;
     const host = studio.el('studio-preview');
-    host.hidden = Boolean(el('research-home') || !cockpit);
+    const inStudio = studio.embedded && preview?.owner === studio;
+    host.hidden = !cockpit || (!inStudio && Boolean(el('research-home')));
     mountCockpit();
   }
 
   function showStudio(owner) {
+    if (!owner.embedded) showDialog(owner);
+    updateStudioPreview();
+    owner.el('tab-' + owner.tab).focus();
+  }
+
+  function showDialog(owner) {
     const dialog = owner.dialog;
     const modeless = Boolean(preview && !el('research-home'));
     if (dialog.open && dialog.hasAttribute('data-wh-modeless') !== modeless) {
@@ -1256,8 +1269,6 @@
         else dialog.setAttribute('open', '');
       }
     }
-    updateStudioPreview();
-    owner.el('tab-' + owner.tab).focus();
   }
 
   function hideDialog(dialog) {
@@ -1266,19 +1277,35 @@
     else dialog.removeAttribute('open');
   }
 
-  function closeStudio(restoreFocus = true) {
+  function studioOpen() {
+    return Boolean(studio && (studio.embedded ? studio.dialog.isConnected : studio.dialog.open));
+  }
+
+  function closeStudio(opts = {}) {
     if (!studio) return;
-    const {dialog, trigger} = studio;
+    const owner = studio;
+    const {dialog, embedded, trigger, controller} = owner;
     studio = null;
-    hideDialog(dialog);
-    dialog.remove();
+    controller?.abort();
+    if (preview?.owner === owner) {
+      const {layout} = preview;
+      preview = null;
+      el('wh-preview-banner')?.remove();
+      renderWorkspace();
+      if (currentLayout().view !== 'chat') setDrawer(layout.drawer);
+    }
+    if (embedded) window.StudioHost.unmount(dialog, {restoreView: !opts?.switching});
+    else {
+      hideDialog(dialog);
+      dialog.remove();
+      if (opts !== false && !opts?.switching && trigger?.isConnected) trigger.focus({preventScroll: true});
+    }
     el('wh-studio-style')?.remove();
-    if (restoreFocus && trigger?.isConnected) trigger.focus({preventScroll: true});
   }
 
   function previewFromStudio(owner, version, presetId, rollback) {
     if (!previewVersionData(version, presetId, rollback)) return;
-    if (el('research-home')) {
+    if (!owner.embedded && el('research-home')) {
       owner.paused = true;
       hideDialog(owner.dialog);
       el('wh-preview-confirm')?.focus();
@@ -1324,21 +1351,26 @@
       return studio.initial;
     }
     node('style', 'wh-studio-style', document.head).textContent = COMMON_CSS + STUDIO_CSS;
-    const dialog = node('dialog', 'workspace-harness-modal');
+    const embedded = window.StudioHost?.canEmbed?.() === true;
+    const dialog = node(embedded ? 'section' : 'dialog', 'workspace-harness-modal');
+    if (!embedded) dialog.setAttribute('aria-modal', 'true');
     dialog.setAttribute('aria-labelledby', 'wh-studio-title');
     dialog.innerHTML = STUDIO_MARKUP;
     const owner = studio = {
-      dialog, trigger: document.activeElement, tab: 'presets', paused: false, versions: new Map(),
+      dialog, embedded, trigger: document.activeElement, tab: 'presets', paused: false, versions: new Map(),
+      controller: embedded ? new AbortController() : null,
       messages: new Map(), loading: new Set(), el: id => dialog.querySelector('#wh-' + id),
     };
-    document.body.appendChild(dialog);
+    if (!embedded) document.body.appendChild(dialog);
     dialog.addEventListener('click', event => handleStudioClick(owner, event));
-    dialog.addEventListener('cancel', event => { event.preventDefault(); closeStudio(); });
-    dialog.addEventListener('close', () => {
-      if (studio === owner && !owner.paused && !dialog.open) closeStudio();
-    });
+    if (!embedded) {
+      dialog.addEventListener('cancel', event => { event.preventDefault(); closeStudio(); });
+      dialog.addEventListener('close', () => {
+        if (studio === owner && !owner.paused && !dialog.open) closeStudio();
+      });
+    }
     dialog.addEventListener('keydown', event => {
-      if (event.key === 'Escape' && !event.isComposing) {
+      if (!embedded && event.key === 'Escape' && !event.isComposing) {
         event.preventDefault();
         event.stopPropagation();
         closeStudio();
@@ -1354,6 +1386,9 @@
     for (const tab of ['papers', 'instruction']) {
       owner.el(tab + '-form').addEventListener('submit', event => { event.preventDefault(); return generate(owner, tab); });
     }
+    if (embedded) {
+      window.StudioHost.mount(dialog, {id: 'workspace-harness', title: '领域自进化', onClose: closeStudio});
+    }
     owner.initial = selectTab(owner, 'presets');
     showStudio(owner);
     if (mutationPending) setMutationPending(true);
@@ -1363,7 +1398,7 @@
   function getState() {
     return {
       active, preview: preview?.version || null, isPreviewing: Boolean(preview), isFactory: !active,
-      checklistStates: Object.fromEntries(checklistStates), studioOpen: Boolean(studio?.dialog.open),
+      checklistStates: Object.fromEntries(checklistStates), studioOpen: studioOpen(),
     };
   }
 

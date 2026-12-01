@@ -117,6 +117,15 @@
         .te-kpis {grid-template-columns:minmax(0,1fr);}
         .te-score {gap:8px; padding:9px;}
       }
+      @container studio-canvas (max-width:690px) {
+        .te-header,.te-body {padding:10px;}
+        .te-kpis {grid-template-columns:repeat(2,minmax(0,1fr));}
+        .te-kpi dd {font-size:18px;}
+      }
+      @container studio-canvas (max-width:360px) {
+        .te-kpis {grid-template-columns:minmax(0,1fr);}
+        .te-score {gap:8px; padding:9px;}
+      }
     `;
     document.head.appendChild(style);
   }
@@ -257,9 +266,10 @@
   function open(trigger = document.activeElement) {
     if (session) return session.pending;
     installStyles();
-    const modal = document.createElement('dialog');
+    const embedded = window.StudioHost?.canEmbed?.() === true;
+    const modal = document.createElement(embedded ? 'section' : 'dialog');
     modal.id = MODAL_ID;
-    modal.setAttribute('aria-modal', 'true');
+    if (!embedded) modal.setAttribute('aria-modal', 'true');
     modal.setAttribute('aria-labelledby', 'te-title');
     modal.innerHTML = `<header class="te-header">
       <h2 id="te-title">📊 Token 使用效率分析</h2>
@@ -280,13 +290,16 @@
     const view = session = {refresh: load, close: dismiss};
     let days = 30, sortKey = DEFAULT_SORT, descending = true, data, controller;
 
-    function dismiss() {
+    function dismiss(opts = {}) {
       if (session !== view) return;
       session = null;
       controller?.abort();
-      if (modal.open && typeof modal.close === 'function') modal.close();
-      modal.remove();
-      if (trigger?.isConnected) trigger.focus({preventScroll: true});
+      if (embedded) window.StudioHost.unmount(modal, {restoreView: !opts?.switching});
+      else {
+        if (modal.open && typeof modal.close === 'function') modal.close();
+        modal.remove();
+        if (!opts?.switching && trigger?.isConnected) trigger.focus({preventScroll: true});
+      }
     }
 
     function load() {
@@ -325,7 +338,7 @@
     }
 
     modal.addEventListener('click', event => {
-      if (event.target === modal) {
+      if (!embedded && event.target === modal) {
         const rect = modal.getBoundingClientRect();
         if (event.clientX < rect.left || event.clientX > rect.right ||
             event.clientY < rect.top || event.clientY > rect.bottom) dismiss();
@@ -351,20 +364,23 @@
         modal.querySelector('#te-sort-' + sortKey).focus({preventScroll: true});
       }
     });
-    modal.addEventListener('keydown', event => {
-      if (event.key !== 'Escape' || event.isComposing) return;
-      event.preventDefault();
-      event.stopPropagation();
-      dismiss();
-    });
-    modal.addEventListener('cancel', event => {
-      event.preventDefault();
-      dismiss();
-    });
-    modal.addEventListener('close', dismiss);
-    document.body.appendChild(modal);
-    if (typeof modal.showModal === 'function') modal.showModal();
-    else modal.setAttribute('open', '');
+    if (embedded) window.StudioHost.mount(modal, {id: 'token-efficiency', title: 'Token 效率分析', onClose: dismiss});
+    else {
+      modal.addEventListener('keydown', event => {
+        if (event.key !== 'Escape' || event.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        dismiss();
+      });
+      modal.addEventListener('cancel', event => {
+        event.preventDefault();
+        dismiss();
+      });
+      modal.addEventListener('close', dismiss);
+      document.body.appendChild(modal);
+      if (typeof modal.showModal === 'function') modal.showModal();
+      else modal.setAttribute('open', '');
+    }
     modal.querySelector('#te-close').focus();
     return load();
   }

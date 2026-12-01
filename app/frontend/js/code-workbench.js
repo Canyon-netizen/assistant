@@ -160,6 +160,12 @@
         #ra-code-workbench #cw-terminal {min-height:200px; max-height:44vh;}
         #ra-code-workbench #cw-diff {min-height:120px; max-height:55vh;}
       }
+      @container studio-canvas (max-width:960px) {
+        #ra-code-workbench .cw-grid {display:block; overflow:auto;}
+        #ra-code-workbench :is(.cw-sidebar,.cw-console,.cw-review) {border-inline-end:0; border-bottom:1px solid var(--border);}
+        #ra-code-workbench #cw-terminal {min-height:200px; max-height:44vh;}
+        #ra-code-workbench #cw-diff {min-height:120px; max-height:55vh;}
+      }
     `;
     document.head.appendChild(style);
   }
@@ -302,7 +308,7 @@
   }
 
   let session;
-  const isOpen = () => !!session?.dialog.open;
+  const isOpen = () => !!session && (session.embedded ? session.dialog.isConnected : Boolean(session.dialog.open));
   function close() { session?.close(); }
 
   function open(context = {}) {
@@ -310,10 +316,13 @@
     if (!document.body) return;
     close();
     ensureStyles();
-    const dialog = document.createElement('dialog');
+    const embedded = window.StudioHost?.canEmbed?.() === true;
+    const dialog = document.createElement(embedded ? 'section' : 'dialog');
     dialog.id = 'ra-code-workbench';
-    dialog.setAttribute('role', 'dialog');
-    dialog.setAttribute('aria-modal', 'true');
+    if (!embedded) {
+      dialog.setAttribute('role', 'dialog');
+      dialog.setAttribute('aria-modal', 'true');
+    }
     dialog.setAttribute('aria-labelledby', 'cw-title');
     dialog.innerHTML = markup;
     const find = name => dialog.querySelector('#cw-' + name);
@@ -329,16 +338,19 @@
     const revertRequests = {controller: new AbortController()};
     let scope, selectionToken = 0, agents, activeCount = 0, composing = false, queueSignature = '';
 
-    const view = {dialog, close() {
+    const view = {dialog, embedded, close(opts = {}) {
       if (session !== view) return;
       session = null;
       retire();
       revertRequests.controller.abort();
-      if (dialog.open) dialog.close();
-      dialog.remove();
-      if (trigger?.isConnected) trigger.focus();
+      if (embedded) window.StudioHost.unmount(dialog, {restoreView: !opts?.switching});
+      else {
+        if (dialog.open) dialog.close();
+        dialog.remove();
+        if (!opts?.switching && trigger?.isConnected) trigger.focus();
+      }
     }};
-    const current = sel => session === view && dialog.open && sel?.token === selectionToken;
+    const current = sel => session === view && isOpen() && sel?.token === selectionToken;
     const actionPending = sel => !!sel.action || reverting.has(sel.job?.job_id);
     const revertDisabled = sel => actionPending(sel) || sel.diffLoading || sel.filterLoading;
 
@@ -987,17 +999,17 @@
     dialog.addEventListener('compositionstart', () => { composing = true; });
     dialog.addEventListener('compositionend', () => { composing = false; });
     dialog.addEventListener('keydown', event => {
-      if (event.key !== 'Escape') return;
+      if (embedded || event.key !== 'Escape') return;
       event.stopPropagation();
       if (composing || event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       view.close();
     });
-    dialog.addEventListener('cancel', event => {
+    if (!embedded) dialog.addEventListener('cancel', event => {
       event.preventDefault();
       if (!composing) view.close();
     });
-    dialog.addEventListener('close', () => view.close());
+    if (!embedded) dialog.addEventListener('close', () => view.close());
 
     on('agent', 'change', () => {
       model.value = '';
@@ -1017,7 +1029,8 @@
       if (!path || path === scope.path) return;
       scope.path = path;
       const loading = loadFiltered(scope);
-      if (window.matchMedia?.('(max-width: 960px)').matches) {
+      const narrow = embedded ? dialog.getBoundingClientRect().width <= 960 : window.matchMedia?.('(max-width: 960px)').matches;
+      if (narrow) {
         find('diff').focus({preventScroll: true});
         find('review-title').scrollIntoView({block: 'start'});
       }
@@ -1044,8 +1057,12 @@
     }
     session = view;
     const initial = newScope();
-    document.body.appendChild(dialog);
-    dialog.showModal();
+    if (embedded) {
+      window.StudioHost.mount(dialog, {id: 'code', title: '代码工作台', navId: 'nav-studio-code', onClose: view.close});
+    } else {
+      document.body.appendChild(dialog);
+      dialog.showModal();
+    }
     find('close').focus();
     return Promise.all([loadAgents(initial), refreshQueue(initial)]);
   }

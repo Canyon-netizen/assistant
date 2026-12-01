@@ -131,7 +131,7 @@ test('设置标签、可搜索面板和延迟脚本按要求装配，交付文�
   assert.match(settings, /data-tab="im-bot">IM 机器人<\/button>\s*<button class="tab" data-tab="shortcuts"/);
   assert.match(settings, /class="settings-pane tab-panel" id="tab-im-bot">\s*<div id="im-bot-settings-root">/);
   assert.match(settings, /--focus-ring/);
-  assert.match(read('../index.html'), /copilot-drawer\.js" defer><\/script>\s*<script src="\/static\/js\/code-workbench\.js" defer><\/script>\s*<script src="\/static\/js\/im-bot-settings\.js" defer><\/script>/);
+  assert.match(read('../index.html'), /code-workbench\.js" defer><\/script>\s*<script src="\/static\/js\/im-bot-settings\.js" defer><\/script>/);
   for (const name of ['../components/settings.html', '../index.html', '../js/im-bot-settings.js', './m13_im_bot_settings.test.mjs']) {
     assert.ok(!readFileSync(new URL(name, import.meta.url)).includes(0x0d), name);
   }

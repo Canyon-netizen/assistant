@@ -4,7 +4,7 @@
   const STAGES = {literature:'文献调研',idea:'形成想法',idea_review:'想法评审',design:'实验设计',experiment:'实验与复现',writing:'论文写作',submission:'论文投稿',paper_review:'论文审稿',rebuttal:'审稿回复 (Rebuttal)',framing:'课题构思'};
   const TASKS = {pending:'待办',in_progress:'进行中',completed:'用户标记完成'};
   const RUNS = {pending:'等待执行',running:'执行中',ok:'执行完成',partial:'部分完成',failed:'执行失败',interrupted:'运行中断'};
-  const PAGES = {home:'今天',projects:'课题与关注方向',papers:'论文库与笔记',proactive:'代办与面板',workflows:'研究执行',chat:'科研对话',history:'对话历史',skills:'技能工具',files:'文件索引',discovery:'每日发现',reading:'阅读',ideas:'构思',reports:'汇报',tasks:'代办与面板'};
+  const PAGES = {home:'今天',projects:'课题与关注方向',papers:'论文库与笔记',proactive:'代办与面板',workflows:'研究执行',chat:'科研对话',history:'对话历史',skills:'技能工具',files:'文件索引',discovery:'每日发现',reading:'阅读',ideas:'构思',reports:'汇报',tasks:'代办与面板',studio:'专业工作台'};
   const STAGE_NEXT = {
     literature:'先圈定一处需要补查的文献空白',
     idea:'先挑出一条可以证伪的核心假说',
@@ -423,12 +423,23 @@
     } catch(error){window.Chat?.toast('打开未完成：'+error.message,'warn');}
   }
   function location(name) {
-    if(document.body)document.body.dataset.activeView=name;
-    const title=el('shell-page-title');if(title)title.textContent=PAGES[name]||'科研助手';
+    const studio=name==='studio'?window.StudioHost?.current?.():null;
+    if(document.body)document.body.dataset.activeView=studio?.id?'studio:'+studio.id:name;
+    const title=el('shell-page-title');if(title)title.textContent=studio?.title||PAGES[name]||'科研助手';
     document.querySelectorAll('[data-activity]').forEach(btn=>{
-      btn.classList[btn.dataset.activity===name?'add':'remove']('active');
-      if(btn.dataset.activity===name)btn.setAttribute('aria-current','page');else btn.removeAttribute('aria-current');
+      const selected=!studio&&btn.dataset.activity===name;
+      btn.classList[selected?'add':'remove']('active');
+      if(selected)btn.setAttribute('aria-current','page');else btn.removeAttribute('aria-current');
     });
+    document.querySelectorAll('.shell-studio-btn').forEach(btn=>{
+      btn.classList.remove('active');
+      btn.removeAttribute('aria-current');
+    });
+    if(studio?.navId){
+      const button=el(studio.navId);
+      button?.classList.add('active');
+      button?.setAttribute('aria-current','page');
+    }
     document.body?.classList.remove('shell-nav-open');
     el('shell-nav-toggle')?.setAttribute('aria-expanded','false');
     const papersTitle=el('shell-papers-title');if(papersTitle)papersTitle.textContent='论文库与笔记';

@@ -17,6 +17,8 @@
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   })[char]);
   let session = null;
+  // 切换工作台时释放请求和界面，草稿留在内存中供重新打开手稿时恢复。
+  const suspendedDrafts = new Map();
 
   function renderDiffHtml(diff) {
     if (typeof diff !== 'string' || !diff) return '';
@@ -150,6 +152,16 @@
         #ra-paper-studio-modal .ps-center {min-height:52vh;}
       }
       @media (max-width:540px) {
+        #ra-paper-studio-modal .ps-grid {display:block;}
+        #ra-paper-studio-modal #ps-tree {grid-template-columns:repeat(2,minmax(0,1fr));}
+        #ra-paper-studio-modal .ps-center {border-top:1px solid var(--border);}
+      }
+      @container studio-canvas (max-width:860px) {
+        #ra-paper-studio-modal .ps-grid {grid-template-columns:minmax(145px, 1fr) minmax(0, 3fr); overflow:auto;}
+        #ra-paper-studio-modal .ps-inspector {grid-column:1 / -1; border-top:1px solid var(--border);}
+        #ra-paper-studio-modal .ps-center {min-height:52vh;}
+      }
+      @container studio-canvas (max-width:540px) {
         #ra-paper-studio-modal .ps-grid {display:block;}
         #ra-paper-studio-modal #ps-tree {grid-template-columns:repeat(2,minmax(0,1fr));}
         #ra-paper-studio-modal .ps-center {border-top:1px solid var(--border);}
@@ -288,18 +300,22 @@
       return;
     }
     ensureStyles();
-    const trigger = document.activeElement;
-    const dialog = document.createElement('dialog');
+    const embedded = window.StudioHost?.canEmbed?.() === true;
+    const trigger = embedded ? context.trigger || document.activeElement : document.activeElement;
+    const dialog = document.createElement(embedded ? 'section' : 'dialog');
     dialog.id = 'ra-paper-studio-modal';
-    dialog.setAttribute('role', 'dialog');
-    dialog.setAttribute('aria-modal', 'true');
+    if (!embedded) {
+      dialog.setAttribute('role', 'dialog');
+      dialog.setAttribute('aria-modal', 'true');
+    }
     dialog.setAttribute('aria-labelledby', 'ps-title');
     dialog.innerHTML = markup;
-    document.body.appendChild(dialog);
+    if (!embedded) document.body.appendChild(dialog);
 
     const el = id => dialog.querySelector('#ps-' + id);
     const closeButton = el('close');
     const figureButton = el('open-figure-studio');
+    if (embedded) figureButton.removeAttribute('aria-haspopup');
     const projectPicker = el('project');
     const manuscriptPicker = el('manuscript');
     const createForm = el('create');
@@ -313,7 +329,7 @@
     const owner = {closeButton, close: dismiss};
     session = owner;
     let project = initialProject, selected = 'abstract', tab = 'audit';
-    let rows = [], manuscript = null, draft = null, audit = null, review = null;
+    let rows = [], manuscript = null, draft = null, draftRevision, audit = null, review = null;
     let busy = false, loading = false, conflicted = false, composing = false, closeAfterWrite = false;
     let disclosure = null, disclosureError = '', preview = null;
     let auditTimer;
@@ -354,21 +370,29 @@
       abort('audit');
     }
 
-    function dismiss() {
-      if (busy) {
+    function dismiss(opts = {}) {
+      if (session !== owner) return;
+      const hostClosing = embedded && (opts?.hostClosing || opts?.switching);
+      if (!hostClosing && busy) {
         closeAfterWrite = true;
         note('正在写入，完成后将关闭…');
         return;
       }
-      if (!discard()) return;
+      if (!hostClosing && !discard()) return;
+      if (hostClosing && isDirty()) {
+        suspendedDrafts.set(manuscript.id, {draft, revision: draftRevision, section: selected});
+      }
       session = null;
       clearTimeout(auditTimer);
       for (const controller of tasks.values()) controller.abort();
       tasks.clear();
       if (exportModal.open) exportModal.close();
-      dialog.close();
-      dialog.remove();
-      if (trigger?.isConnected) trigger.focus();
+      if (embedded) window.StudioHost.unmount(dialog, {restoreView: !opts?.switching});
+      else {
+        dialog.close();
+        dialog.remove();
+        if (!opts?.switching && trigger?.isConnected) trigger.focus();
+      }
     }
 
     function showTab(next, focus = false) {
@@ -600,6 +624,7 @@
 
     function showManuscript(row) {
       manuscript = row;
+      draftRevision = row?.revision;
       if (row) {
         draft = {sections: {...row.sections}, bibtex: row.bibtex};
         rows = [row, ...rows.filter(item => item.id !== row.id)];
@@ -636,6 +661,14 @@
         if (!task.current()) return;
         showManuscript(detail?.manuscript ?? null);
         note(manuscript ? '' : '此课题范围内暂无手稿。');
+        const suspended = embedded && suspendedDrafts.get(manuscript?.id);
+        if (suspended) {
+          suspendedDrafts.delete(manuscript.id);
+          ({draft, revision: draftRevision, section: selected} = suspended);
+          renderEditor();
+          if (draftRevision !== manuscript.revision) markConflict('手稿版本已更新，已恢复上次的草稿供核对');
+          else note(suspended.note || '已恢复未保存的手稿修改。');
+        }
         if (manuscript) void runAudit();
       } catch (error) {
         if (!task.current()) return;
@@ -915,11 +948,12 @@
     dialog.addEventListener('keydown', event => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       if (composing || event.isComposing || event.keyCode === 229) return;
+      if (embedded && !exportModal.open) return;
       event.preventDefault();
       if (exportModal.open) closePreview();
       else dismiss();
     });
-    dialog.addEventListener('cancel', event => {
+    if (!embedded) dialog.addEventListener('cancel', event => {
       event.preventDefault();
       if (!composing && !exportModal.open) dismiss();
     });
@@ -999,13 +1033,23 @@
     figureButton.addEventListener('click', () => {
       const section = selected;
       const targetDraft = draft;
-      const options = {trigger: figureButton, manuscriptId: manuscript?.id, section};
+      const manuscriptId = manuscript?.id;
+      const options = {trigger: figureButton, manuscriptId, section};
       if (targetDraft && section !== 'bibtex' && !busy && !loading) {
+        const revision = draftRevision;
+        const projectId = project;
         options.onInsertLatex = snippet => {
+          if (typeof snippet !== 'string' || !snippet.trim()) throw new Error('配图 LaTeX 代码块为空。');
+          if (embedded) {
+            const text = targetDraft.sections[section];
+            targetDraft.sections[section] = text ? text + '\n\n' + snippet : snippet;
+            suspendedDrafts.set(manuscriptId, {draft: targetDraft, revision, section,
+              note: '已插入配图 LaTeX 代码块，记得保存手稿'});
+            return open({projectId, manuscriptId});
+          }
           if (session !== owner || draft !== targetDraft || selected !== section || busy || loading) {
             throw new Error('当前论文章节已变更。');
           }
-          if (typeof snippet !== 'string' || !snippet.trim()) throw new Error('配图 LaTeX 代码块为空。');
           const text = value(section);
           editor.value = text ? text + '\n\n' + snippet : snippet;
           changeText(section, editor.value);
@@ -1043,7 +1087,10 @@
     showTab('audit');
     renderProjects();
     renderEditor();
-    dialog.showModal();
+    if (embedded) {
+      window.StudioHost.mount(dialog, {id: 'paper', title: '论文精修', navId: 'nav-studio-paper',
+        onClose: opts => dismiss({...opts, hostClosing: true})});
+    } else dialog.showModal();
     closeButton.focus();
     void load({refreshList: true, id: context.manuscriptId});
     void loadProjects();

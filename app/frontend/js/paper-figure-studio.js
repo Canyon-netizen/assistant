@@ -213,6 +213,27 @@ Ours,86.6`,
         #${DIALOG_ID} .pfs-layout {grid-template-columns:minmax(0,1fr)}
         #${DIALOG_ID} .pfs-pane:first-child {border-right:0; border-bottom:1px solid #dbe0e7}
       }
+      #${DIALOG_ID}.ra-studio-embedded {color:var(--fg);}
+      #${DIALOG_ID}.ra-studio-embedded .pfs-layout {flex:1; min-height:0; overflow:auto;}
+      #${DIALOG_ID}.ra-studio-embedded :is(.pfs-header, .pfs-pane:first-child, .pfs-card) {
+        background:var(--bg-elevated); border-color:var(--border);
+      }
+      #${DIALOG_ID}.ra-studio-embedded :is(button,select,textarea,input:not([type="checkbox"]),.pfs-export a) {
+        color:var(--fg); background:var(--bg-input); border-color:var(--border);
+      }
+      #${DIALOG_ID}.ra-studio-embedded :is(button,.pfs-export a):hover {background:var(--bg-hover);}
+      #${DIALOG_ID}.ra-studio-embedded .pfs-primary {
+        color:var(--on-accent); background:var(--accent); border-color:var(--accent);
+      }
+      #${DIALOG_ID}.ra-studio-embedded .pfs-primary:hover {background:var(--accent-hover);}
+      #${DIALOG_ID}.ra-studio-embedded button[aria-pressed="true"] {
+        background:var(--bg-active); border-color:var(--border-strong);
+      }
+      #${DIALOG_ID}.ra-studio-embedded .pfs-muted {color:var(--fg-dim);}
+      @container studio-canvas (max-width:680px) {
+        #${DIALOG_ID} .pfs-layout {grid-template-columns:minmax(0,1fr)}
+        #${DIALOG_ID} .pfs-pane:first-child {border-right:0; border-bottom:1px solid var(--border)}
+      }
     `;
     document.head.appendChild(style);
   }
@@ -443,27 +464,36 @@ Ours,86.6`,
     }
   }
 
-  function close() {
+  function close(opts = {}) {
     const s = active;
     if (!s) return;
     active = null;
     cancel(s);
     clearPreview(s);
-    if (s.dialog.open) s.dialog.close();
-    s.dialog.remove();
-    if (s.trigger?.isConnected) s.trigger.focus();
+    if (s.embedded) window.StudioHost.unmount(s.dialog, {restoreView: !opts?.switching});
+    else {
+      if (s.dialog.open) s.dialog.close();
+      s.dialog.remove();
+      if (!opts?.switching && s.trigger?.isConnected) s.trigger.focus();
+    }
   }
 
   function open(context = {}) {
+    const embedded = window.StudioHost?.canEmbed?.() === true;
     const trigger = context.trigger || active?.trigger || document.activeElement;
-    if (active) close();
+    if (active) {
+      const updatesContext = ['initialCsv', 'onInsertLatex', 'manuscriptId', 'section'].some(key => Object.hasOwn(context, key));
+      if (embedded && !updatesContext) return;
+      close({switching: embedded});
+    }
     ensureStyles();
-    const dialog = document.createElement('dialog');
+    const dialog = document.createElement(embedded ? 'section' : 'dialog');
     dialog.id = DIALOG_ID;
+    if (!embedded) dialog.setAttribute('aria-modal', 'true');
     dialog.setAttribute('aria-labelledby', 'pfs-heading');
     dialog.innerHTML = markup;
-    document.body.appendChild(dialog);
-    const s = {context, trigger, dialog, el: id => dialog.querySelector('#pfs-' + id)};
+    if (!embedded) document.body.appendChild(dialog);
+    const s = {context, trigger, dialog, embedded, el: id => dialog.querySelector('#pfs-' + id)};
     const preview = document.createElement('img');
     preview.id = 'pfs-preview';
     preview.alt = '出版级论文图预览';
@@ -511,21 +541,26 @@ Ours,86.6`,
     dialog.addEventListener('compositionstart', () => { s.composing = true; });
     dialog.addEventListener('compositionend', () => { s.composing = false; });
     dialog.addEventListener('keydown', event => {
-      if (event.key !== 'Escape') return;
+      if (embedded || event.key !== 'Escape') return;
       event.preventDefault();
       event.stopPropagation();
       if (!event.isComposing && !s.composing && event.keyCode !== 229) close();
     });
-    dialog.addEventListener('cancel', event => {
-      event.preventDefault();
-      if (!s.composing) close();
-    });
-    dialog.addEventListener('close', () => {
-      if (active === s && !dialog.open) close();
-    });
-    dialog.showModal();
+    if (embedded) {
+      window.StudioHost.mount(dialog, {id: 'figure', title: '论文配图', navId: 'nav-studio-figure', onClose: close});
+    } else {
+      dialog.addEventListener('cancel', event => {
+        event.preventDefault();
+        if (!s.composing) close();
+      });
+      dialog.addEventListener('close', () => {
+        if (active === s && !dialog.open) close();
+      });
+      dialog.showModal();
+    }
     s.el('close').focus();
   }
 
-  window.PaperFigureStudio = {open, close, isOpen: () => !!active?.dialog.open};
+  window.PaperFigureStudio = {open, close,
+    isOpen: () => !!active && (active.embedded ? active.dialog.isConnected : Boolean(active.dialog.open))};
 }());
