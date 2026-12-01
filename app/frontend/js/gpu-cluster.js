@@ -15,8 +15,11 @@
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   })[char]);
   const formatMetric = value => Number.isFinite(value) ? String(Number(value.toPrecision(5))) : '—';
-  const formatGiB = mib => Number.isFinite(mib) ? (mib / 1024).toFixed(1) : '—';
+  const formatGiBValue = gib => Number.isFinite(gib) ? gib.toFixed(1) : '—';
+  const formatGiB = mib => Number.isFinite(mib) ? formatGiBValue(mib / 1024) : '—';
   const formatPercent = value => Number.isFinite(value) ? `${formatMetric(value)}%` : '—';
+  const isOtherIdleAlert = alert => alert.involves_own === false && alert.owner_unknown === false;
+  const countsTowardIdleBadge = alert => alert.involves_own !== false || alert.owner_unknown === true;
   let session = null;
   let registeredNodes = null;
   let nodeListRevision = 0;
@@ -111,6 +114,14 @@
     });
   }
 
+  function renderOtherIdleAlerts(alerts, renderAlert) {
+    if (!alerts.length) return '';
+    return `<details class="gpu-banner gpu-warn">
+      <summary>他人任务空转参考（${alerts.length} 条，点击展开）</summary>
+      ${alerts.map(renderAlert).join('')}
+    </details>`;
+  }
+
   function renderSparklineSvg(series) {
     const points = (series?.points ?? []).filter(point => Number.isFinite(point?.step) && Number.isFinite(point?.value));
     if (!points.length) return '';
@@ -169,8 +180,8 @@
         ${disksUnavailable && !disks.length ? '<span class="gpu-muted">探测超时（已保留 GPU / 内存 / CPU）</span>' : ''}
         ${disks.map(disk => `<div class="${compact ? 'gpu-host-item' : 'gpu-gauges'}${disk.high_usage ? ' gpu-danger' : ''}">
           <span><code>${escapeHtml(disk.mount)}</code>${compact
-            ? ` ${formatPercent(disk.used_percent)} (剩 ${formatMetric(disk.avail_gib)} GiB)`
-            : ` · ${formatMetric(disk.used_gib)} / ${formatMetric(disk.total_gib)} GiB (剩余 ${formatMetric(disk.avail_gib)} GiB · ${formatPercent(disk.used_percent)})`}${disk.high_usage ? ' · 高占用' : ''}</span>
+            ? ` ${formatPercent(disk.used_percent)} (剩 ${formatGiBValue(disk.avail_gib)} GiB)`
+            : ` · ${formatGiBValue(disk.used_gib)} / ${formatGiBValue(disk.total_gib)} GiB (剩余 ${formatGiBValue(disk.avail_gib)} GiB · ${formatPercent(disk.used_percent)})`}${disk.high_usage ? ' · 高占用' : ''}</span>
           ${compact ? '' : renderProgress(disk.used_percent, 100, `${disk.mount} 硬盘占用`, disk.high_usage)}
         </div>`).join('')}
       </div>` : ''}
@@ -182,7 +193,7 @@
     const unknownPids = new Set(data.unknown_owner_pids);
     const ownUuids = new Set(data.own_gpu_uuids?.map(uuid => uuid.toLowerCase()));
     const freeUuids = new Set(data.free_gpus.map(gpu => gpu.uuid.toLowerCase()));
-    const alertUuids = new Set(alerts.map(alert => alert.gpu_uuid.toLowerCase()));
+    const alertsByGpu = new Map(alerts.map(alert => [alert.gpu_uuid.toLowerCase(), alert]));
     const appsByGpu = new Map();
     for (const app of data.apps ?? []) {
       const key = app.gpu_uuid.toLowerCase();
@@ -192,12 +203,13 @@
     const cards = data.gpus.map((gpu, index) => {
       const key = gpu.uuid.toLowerCase();
       const apps = appsByGpu.get(key) ?? [];
+      const alert = alertsByGpu.get(key);
       const total = gpu.memory_total_mib, used = gpu.memory_used_mib;
       const vramPercent = Number.isFinite(used) && Number.isFinite(total) && total > 0
         ? Math.min(100, Math.max(0, Math.round(100 * used / total))) : null;
       let status = '卡态未知', tone = '';
-      if (alertUuids.has(key)) {
-        status = '🚨 空转告警'; tone = 'gpu-danger';
+      if (alert) {
+        [status, tone] = isOtherIdleAlert(alert) ? ['他人任务空转', 'gpu-warn'] : ['🚨 空转告警', 'gpu-danger'];
       } else if (ownUuids.has(key) || apps.some(app => app.isOwn)) {
         status = '我的任务'; tone = 'gpu-pass';
       } else if (apps.some(app => !app.ownerUnknown)) {
@@ -475,7 +487,6 @@
     </section>
     <section id="gpu-panel-overview" class="gpu-panel" role="tabpanel" aria-labelledby="gpu-tab-overview" tabindex="0" hidden>
       <div class="gpu-stack">
-        <div id="gpu-overview-alerts" class="gpu-banners" role="alert" hidden></div>
         <section class="gpu-box gpu-stack" aria-labelledby="gpu-overview-title">
           <div class="gpu-row gpu-between">
             <h3 id="gpu-overview-title">选择已登记节点</h3>
@@ -492,6 +503,7 @@
           </div>
           <p id="gpu-overview-note" class="gpu-muted gpu-note" role="status"></p>
         </section>
+        <div id="gpu-overview-alerts" class="gpu-banners" role="alert" hidden></div>
         <div id="gpu-overview-output" class="gpu-stack"></div>
       </div>
     </section>`;
@@ -1128,10 +1140,13 @@
     function renderOverview({nodes: results, summary}) {
       const alerts = find('overview-alerts');
       alerts.hidden = !summary.zero_util_alerts.length;
+      const urgentAlerts = summary.zero_util_alerts.filter(alert => !isOtherIdleAlert(alert));
+      const otherAlerts = summary.zero_util_alerts.filter(isOtherIdleAlert);
+      const alertContent = alert => `<strong>${escapeHtml(alert.node_alias)}</strong> · ${escapeHtml(alert.message)}`;
       alerts.innerHTML = summary.zero_util_alerts.length ? `
         <h3>🚨 跨节点空转封号告警</h3>
-        ${summary.zero_util_alerts.map(alert => `<p class="gpu-banner gpu-danger gpu-overview-alert">
-          <strong>${escapeHtml(alert.node_alias)}</strong> · ${escapeHtml(alert.message)}</p>`).join('')}` : '';
+        ${urgentAlerts.map(alert => `<p class="gpu-banner gpu-danger gpu-overview-alert">${alertContent(alert)}</p>`).join('')}
+        ${renderOtherIdleAlerts(otherAlerts, alert => `<p>${alertContent(alert)}</p>`)}` : '';
       const stateLabels = {banned: '🔒 封禁隔离', unregistered: '未登记', unverified: '目标未核实', failed: '探查失败'};
       const cards = results.map((item, index) => `
         <article class="gpu-card gpu-stack">
@@ -1145,7 +1160,8 @@
               ? ` · PID ${escapeHtml(item.unknown_owner_pids.join(', '))}` : ''}</p>` : ''}
             ${newerSingleProbe(item) ? '<p class="gpu-muted">已有更新的单节点现查</p>' : ''}
             <div class="gpu-row gpu-between">
-              <p class="${item.zero_util_alerts.length ? 'gpu-danger' : 'gpu-muted'}">空转告警 ${escapeHtml(item.zero_util_alerts.length)} 条</p>
+              <p class="${item.zero_util_alerts.some(alert => !isOtherIdleAlert(alert)) ? 'gpu-danger'
+                : item.zero_util_alerts.length ? 'gpu-warn' : 'gpu-muted'}">空转告警 ${escapeHtml(item.zero_util_alerts.length)} 条</p>
               <button type="button" data-action="overview-open-node" data-index="${index}">进入此节点体检 →</button>
             </div>
             ${renderHostMetrics(item.host_metrics, true)}
@@ -1167,8 +1183,12 @@
         </div>
         <div class="gpu-stack">${cards}</div>`;
       const {missingNodes, missingOwners, stale} = overviewCoverage();
+      const hasFailures = summary.failed_nodes > 0
+        || results.some(item => item.status !== 'ok' && item.status !== 'banned');
+      const coverageNote = hasFailures ? '有节点未完成探查，统计仅涵盖成功探查的节点。'
+        : missingNodes ? '仅探查了所选节点，其余已登记节点未纳入全集群汇总。' : '';
       note('overview-note', '批量探查完成。'
-        + (missingNodes ? '有节点未完成探查，统计仅涵盖成功探查的节点。' : '')
+        + coverageNote
         + (missingOwners ? '部分进程归属未知，我的占用统计为下界。' : '')
         + (stale ? '已有更新的单节点现查，请重查总览以更新跨节点汇总。' : ''));
     }
@@ -1185,7 +1205,8 @@
         method: 'POST', body: {aliases},
         success(data) {
           overview = {...data, sequence};
-          const alerted = new Set(data.summary.zero_util_alerts.map(alert => alert.node_alias.toLowerCase()));
+          const alerted = new Set(data.summary.zero_util_alerts.filter(countsTowardIdleBadge)
+            .map(alert => alert.node_alias.toLowerCase()));
           let hasUnregistered = false;
           for (const result of data.nodes) {
             const key = result.node_alias.toLowerCase();
@@ -1236,9 +1257,13 @@
 
     function renderProbe(data, alerts = data.zero_util_alerts ?? evaluateLocalAlerts(data.gpus, data.apps)) {
       const {gpus, half_quota_limit: limit, free_gpus: free} = data;
+      const urgentAlerts = alerts.filter(alert => !isOtherIdleAlert(alert));
+      const otherAlerts = alerts.filter(isOtherIdleAlert);
+      const alertMessage = alert => `<p>${escapeHtml(alert.message)}</p>`;
       find('probe-output').innerHTML = `
-        ${alerts.length ? `<div class="gpu-banner gpu-danger" role="alert"><strong>🚨 占显存 0% 利用率封号告警</strong>
-          ${alerts.map(alert => `<p>${escapeHtml(alert.message)}</p>`).join('')}</div>` : ''}
+        ${urgentAlerts.length ? `<div class="gpu-banner gpu-danger" role="alert"><strong>🚨 占显存 0% 利用率封号告警</strong>
+          ${urgentAlerts.map(alertMessage).join('')}</div>` : ''}
+        ${renderOtherIdleAlerts(otherAlerts, alertMessage)}
         ${data.unknown_owner_pids?.length ? `<p class="gpu-warn">进程归属未知 · PID ${escapeHtml(data.unknown_owner_pids.join(', '))}</p>` : ''}
         <p class="gpu-muted">${gpus.length} 张 GPU · ${free.length} 张空闲 · 本节点占用上限 ${escapeHtml(limit)} 张</p>
         ${renderHostMetrics(data.host_metrics, false)}
@@ -1257,7 +1282,7 @@
         success(data) {
           const key = node.alias.toLowerCase();
           const alerts = data.zero_util_alerts ?? evaluateLocalAlerts(data.gpus, data.apps);
-          applyProbeAlert(key, sequence, alerts.length > 0);
+          applyProbeAlert(key, sequence, alerts.some(countsTowardIdleBadge));
           paintShellBadges();
           singleProbes.set(key, {sequence, data});
           probe = data;

@@ -25,7 +25,7 @@ ZERO_UTIL_MEMORY_MIB = 4096
 ZERO_UTIL_THRESHOLD = 10
 DEFAULT_ACCOUNT = "zhourui"
 
-_BLACKWELL = r"RTX\s+PRO\s+(?:6000D?|5000)|RTX\s+5090D?|B200|Blackwell"
+_BLACKWELL = r"RTX\s+(?:(?:PRO\s+)?6000D|PRO\s+(?:6000|5000)|5090D?)|B200|Blackwell"
 _FAST = _BLACKWELL + r"|H100|H20|H200|A100|RTX\s+4090D?"
 _BLACKWELL_RE = re.compile(rf"\b(?:{_BLACKWELL})\b", re.IGNORECASE)
 _FAST_RE = re.compile(rf"\b(?:{_FAST})\b", re.IGNORECASE)

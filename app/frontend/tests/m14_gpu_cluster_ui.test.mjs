@@ -530,6 +530,7 @@ test('现查展示主机资源与逐卡进程归属，保留 UUID 操作和严�
   const metrics = hostMetrics();
   metrics.memory = {...metrics.memory, used_mib: 92160, used_percent: 93.8, high_usage: true};
   metrics.cpu = {...metrics.cpu, cores: 8, high_load: true};
+  metrics.disks[0] = {...metrics.disks[0], used_gib: 90.2845, total_gib: 99.6, avail_gib: 9.3155};
   metrics.disks.push({mount: `/${XSS}`, used_gib: 25, total_gib: 100, avail_gib: 75, used_percent: 25});
   const {panel, find, action, calls, clipboard, checkbox, input, change} = harness(call => {
     if (call.path === '/nodes') return reply({nodes: [node('zju-46', {default_log_path: '/home/zhourui/train.log'})]});
@@ -559,7 +560,7 @@ test('现查展示主机资源与逐卡进程归属，保留 UUID 操作和严�
   assert.equal(host['aria-label'], '主机资源');
   assert.match(host.textContent, /内存.*90\.0 \/ 96\.0 GiB \(93\.8%\) · 高占用.*Swap 1\.0 \/ 4\.0 GiB/s);
   assert.match(host.textContent, /CPU 负载.*8\.2 \/ 8 核 · 高负载.*1m 8\.2 · 5m 5\.5 · 15m 4\.01/s);
-  assert.match(host.textContent, /硬盘.*90 \/ 100 GiB \(剩余 10 GiB · 90%\) · 高占用/s);
+  assert.match(host.textContent, /硬盘.*90\.3 \/ 99\.6 GiB \(剩余 9\.3 GiB · 90%\) · 高占用/s);
   assert.equal(host.querySelectorAll('code')[1].textContent, `/${XSS}`);
   assert.deepEqual(host.querySelectorAll('progress').map(bar => [bar['aria-label'], bar.value]), [
     ['内存占用', '92160'], ['/ 硬盘占用', '90'], [`/${XSS} 硬盘占用`, '25'],
@@ -623,7 +624,7 @@ test('多节点总览只探查已勾选的可用节点，显示跨节点告警�
     ]), current_user: null, host_metrics: hostMetrics({
       memory: {used_mib: 30720, total_mib: 65536, used_percent: 46.9},
       cpu: {load_1m: 40, cores: 32, high_load: true},
-      disks: [{mount: `/${XSS}`, used_percent: 97, avail_gib: 3, high_usage: true}],
+      disks: [{mount: `/${XSS}`, used_percent: 97, avail_gib: 3.0155, high_usage: true}],
     }),
       own_gpu_uuids: [otherCard.uuid.toLowerCase()], own_pids: [12]}),
   ];
@@ -681,10 +682,10 @@ test('多节点总览只探查已勾选的可用节点，显示跨节点告警�
   const [twoCardNode, oneCardNode] = output.querySelectorAll('article');
   assert.match(oneCardNode.textContent, /空闲 \/ 总卡 0 \/ 1 张\s*· 半数上限 1 张/);
   const trainHost = twoCardNode.querySelector('.gpu-host-strip');
-  assert.match(trainHost.textContent, /内存.*42\.5 \/ 96\.0 GiB \(44\.3%\).*CPU 负载.*8\.2 \/ 64 核.*硬盘.*90% \(剩 10 GiB\)/s);
+  assert.match(trainHost.textContent, /内存.*42\.5 \/ 96\.0 GiB \(44\.3%\).*CPU 负载.*8\.2 \/ 64 核.*硬盘.*90% \(剩 10\.0 GiB\)/s);
   assert.equal(trainHost.querySelector('code').textContent, '/');
   const evalHost = oneCardNode.querySelector('.gpu-host-strip');
-  assert.match(evalHost.textContent, /内存.*30\.0 \/ 64\.0 GiB \(46\.9%\).*CPU 负载.*40 \/ 32 核 · 高负载.*硬盘.*97% \(剩 3 GiB\) · 高占用/s);
+  assert.match(evalHost.textContent, /内存.*30\.0 \/ 64\.0 GiB \(46\.9%\).*CPU 负载.*40 \/ 32 核 · 高负载.*硬盘.*97% \(剩 3\.0 GiB\) · 高占用/s);
   assert.equal(evalHost.querySelector('code').textContent, `/${XSS}`);
   assert.equal(evalHost.querySelectorAll('.gpu-danger').length, 2);
   const trainCards = twoCardNode.querySelectorAll('.gpu-overview-gpu');
@@ -723,6 +724,88 @@ test('多节点总览只探查已勾选的可用节点，显示跨节点告警�
   await action('select-node', 1).emit('click');
   assert.equal(find('fast-count').value, '6');
   assert.equal(find('own-pids').value, '');
+  panel.close();
+});
+
+test('总览和单节点折叠他人空转，双徽标只随本人或归属未知的告警更新', async () => {
+  const own = {node_alias: 'train', gpu_uuid: UUID, pids: [41], message: '本人空转',
+    involves_own: true, owner_unknown: false};
+  const unknown = {node_alias: 'train', gpu_uuid: OTHER_UUID, pids: [], message: '归属未知空转',
+    involves_own: false, owner_unknown: true};
+  const other = {node_alias: 'train', gpu_uuid: THIRD_UUID, pids: [51], message: `他人空转 ${XSS}`,
+    involves_own: false, owner_unknown: false};
+  let alerts = [own, unknown, other];
+  const {panel, find, action, document} = harness(call => {
+    if (call.path === '/nodes') return reply({nodes: [node('train')]});
+    const gpus = alerts.map((alert, index) => gpu({index, uuid: alert.gpu_uuid, memory_used_mib: 7000}));
+    const result = overviewProbe('train', {...snapshot(gpus), zero_util_alerts: alerts});
+    if (call.path === '/nodes/train/probe') return reply(result);
+    assert.equal(call.path, '/cluster-overview');
+    return reply({nodes: [result], summary: {
+      probed_nodes: 1, failed_nodes: 0, banned_nodes: 0, free_gpus: 0, total_gpus: gpus.length,
+      free_fast_gpus: 0, total_fast_gpus: gpus.length, own_fast_gpus_total: Number(alerts.includes(own)),
+      cluster_fast_cap: 8, other_nodes_fast_count_by_alias: {train: 0},
+      zero_util_alerts: alerts, owner_complete: !alerts.includes(unknown), all_registered_nodes_probed: true,
+    }});
+  });
+  document.body.insertAdjacentHTML('beforeend', `
+    <button id="shell-gpu-pill"><span class="shell-gpu-badge"></span></button>
+    <button id="nav-studio-gpu"><span id="nav-gpu-badge"></span></button>`);
+  const badges = [document.getElementById('shell-gpu-pill').querySelector('.shell-gpu-badge'),
+    document.getElementById('nav-gpu-badge')];
+  const assertBadges = warning => {
+    assert.deepEqual(badges.map(badge => [badge.dataset.alert, badge.textContent]),
+      Array.from({length: 2}, () => [String(warning), warning ? '' : '1']));
+  };
+  const assertOtherDetails = output => {
+    const details = output.querySelector('details');
+    assert.ok(details.className.includes('gpu-warn'));
+    assert.equal(details.open, false);
+    assert.match(details.querySelector('summary').textContent, /他人任务空转参考（1 条，点击展开）/);
+    assert.ok(details.querySelector('p').textContent.includes(other.message));
+    assert.equal(details.querySelector('img'), null);
+  };
+  await panel.open();
+  for (const hasUrgent of [true, false]) {
+    alerts = hasUrgent ? [own, unknown, other] : [other];
+    await find('tab-overview').emit('click');
+    await action('overview-select-all').emit('click');
+    await action('overview-probe').emit('click');
+    const overviewAlerts = find('overview-alerts');
+    assert.deepEqual(overviewAlerts.parentNode.children, [
+      find('overview-title').closest('section'), overviewAlerts, find('overview-output'),
+    ]);
+    assert.equal(overviewAlerts.hidden, false);
+    assert.match(overviewAlerts.querySelector('h3').textContent, /跨节点空转封号告警/);
+    const urgentAlerts = overviewAlerts.querySelectorAll('.gpu-overview-alert');
+    const expectedUrgent = hasUrgent ? [own, unknown] : [];
+    assert.equal(urgentAlerts.length, expectedUrgent.length);
+    urgentAlerts.forEach((banner, index) => {
+      assert.equal(banner.querySelector('strong').textContent, expectedUrgent[index].node_alias);
+      assert.ok(banner.textContent.includes(expectedUrgent[index].message));
+    });
+    assertOtherDetails(overviewAlerts);
+    assertBadges(hasUrgent);
+
+    await action('overview-open-node').emit('click');
+    await action('probe').emit('click');
+    const output = find('probe-output');
+    const urgentBanners = output.children.filter(child => child.classList && child.className.includes('gpu-banner gpu-danger'));
+    assert.equal(urgentBanners.length, hasUrgent ? 1 : 0);
+    if (hasUrgent) {
+      assert.match(urgentBanners[0].textContent, /占显存 0% 利用率封号告警/);
+      assert.deepEqual(urgentBanners[0].querySelectorAll('p').map(item => item.textContent), [own.message, unknown.message]);
+    }
+    assertOtherDetails(output);
+    assert.match(output.querySelectorAll('article').at(-1).querySelector('.gpu-warn').textContent, /他人任务空转/);
+    assertBadges(hasUrgent);
+  }
+  alerts = [unknown, other];
+  await action('probe').emit('click');
+  assertBadges(true);
+  alerts = [other];
+  await action('probe').emit('click');
+  assertBadges(false);
   panel.close();
 });
 
@@ -787,7 +870,7 @@ for (const [reason, otherResult] of [
     const {panel, find, action, calls, input, checkbox} = harness(call => {
       if (call.path === '/nodes') return reply({nodes: [node('train'), node('eval')]});
       if (call.path === '/cluster-overview') return reply({status: 'ok', nodes: results, summary: {
-        probed_nodes: results.length - failed, failed_nodes: failed, banned_nodes: 0,
+        probed_nodes: results.length - failed, failed_nodes: reason === '目标未核实' ? 0 : failed, banned_nodes: 0,
         free_gpus: 1, total_gpus: 1, free_fast_gpus: 1, total_fast_gpus: 1,
         own_fast_gpus_total: 0, cluster_fast_cap: 8, own_fast_remaining: 8, own_fast_over_cap: false,
         other_nodes_fast_count_by_alias: {train: 0}, zero_util_alerts: [], owner_complete: !unknownOwner,
@@ -806,6 +889,10 @@ for (const [reason, otherResult] of [
     assert.deepEqual(calls[1].body.aliases, otherResult ? ['train', 'eval'] : ['train']);
     const output = find('overview-output');
     assert.equal(output.querySelector('img'), null);
+    const coverageNote = failed ? '有节点未完成探查，统计仅涵盖成功探查的节点。'
+      : unknownOwner ? '部分进程归属未知，我的占用统计为下界。'
+        : '仅探查了所选节点，其余已登记节点未纳入全集群汇总。';
+    assert.equal(find('overview-note').textContent, '批量探查完成。' + coverageNote);
     if (unknownOwner) assert.match(output.textContent, /进程归属未知 · PID 83/);
     if (failed) assert.match(output.textContent, /探查失败|目标未核实/);
     await action('overview-open-node').emit('click');

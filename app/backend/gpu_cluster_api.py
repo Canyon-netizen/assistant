@@ -364,10 +364,16 @@ def _parse_probe_output(alias: str, output: str, explicit_pids: set[int] | None 
     current_user, current_uid, pid_owners = parse_process_owners(owners_output)
     owners = identify_own_gpu_usage(gpus, apps, current_uid, pid_owners, explicit_pids)
     own_pids = set(owners["own_pids"])
+    unknown_pids = set(owners["unknown_owner_pids"])
     usernames = parse_process_user_map(owners_output)
     for app in apps:
         app.update(process_name=sanitize_process_name(app["process_name"]),
                    owner_user=usernames.get(app["pid"]), is_own=app["pid"] in own_pids)
+    zero_util_alerts = detect_zero_util_alerts(gpus, apps)
+    for alert in zero_util_alerts:
+        pids = alert["pids"]
+        alert.update(involves_own=any(pid in own_pids for pid in pids),
+                     owner_unknown=not pids or any(pid in unknown_pids for pid in pids))
     memory = parse_host_memory(sections.get(_MEM_MARKER, ""))
     cpu = parse_host_cpu(sections.get(_CPU_MARKER, ""))
     disk_output = sections.get(_DISK_MARKER, "")
@@ -381,7 +387,7 @@ def _parse_probe_output(alias: str, output: str, explicit_pids: set[int] | None 
     return {
         "status": "ok", "node_alias": alias, "gpus": gpus, "apps": apps,
         "host_metrics": host_metrics,
-        "zero_util_alerts": detect_zero_util_alerts(gpus, apps),
+        "zero_util_alerts": zero_util_alerts,
         "half_quota_limit": half_quota_limit(len(gpus)),
         "free_gpus": [gpu for gpu in gpus if is_free_gpu(gpu)],
         "current_user": current_user, "current_uid": current_uid,
