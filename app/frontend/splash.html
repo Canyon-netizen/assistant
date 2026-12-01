@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>正在启动...</title>
+<link rel="icon" type="image/svg+xml" href="/static/icon.svg">
 <style>
 :root {
   --bg: #0f1419;
@@ -76,6 +77,8 @@ html, body {
 </style>
 </head>
 <body>
+<img id="splash-brand-icon" src="/static/icon.svg" alt="Research Assistant" width="64" height="64"
+     style="border-radius:14px;margin-bottom:18px;box-shadow:0 8px 24px rgba(0,0,0,0.35);">
 <div class="spinner"></div>
 <div class="status">
   <span class="status-text" id="status-text">初始化中...</span>
@@ -86,6 +89,12 @@ html, body {
 <p class="skip-hint">按 Esc 可退出</p>
 
 <script>
+// 桌面端在后端启动前从本地文件加载此页。
+if (location.protocol === 'file:') {
+  document.querySelector('link[rel="icon"]').href = 'icon.svg';
+  document.getElementById('splash-brand-icon').src = 'icon.svg';
+}
+
 // Splash screen logic (A-011-1)
 const startTime = Date.now();
 
