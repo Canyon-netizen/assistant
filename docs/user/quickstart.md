@@ -1,90 +1,89 @@
 # Assistant 快速开始
 
-欢迎使用 Assistant！本指南将帮助你在 3 分钟内完成首次配置并发出第一条消息。
+用 3–5 分钟熟悉 Research Assistant。启动应用、接通模型、导入几篇论文，再问一个带出处的科研问题。首次安装依赖、下载模型或索引大量论文需要额外时间。
 
 ## 系统要求
 
-- macOS 12 (Monterey) 或更高版本
-- Apple Silicon (M 系列) 或 Intel 处理器
-- 500MB 以上可用磁盘空间
-- 首次配置需要网络（后续可离线使用本地模型）
+macOS、Windows 和 Linux 均可从源码运行。准备 Git 和 Python 3.10+，推荐 Python 3.11 或 3.12。macOS 的 Apple Silicon 用户也可以用打包好的 `ResearchAssistant.app` 或 DMG。
 
-## 第 1 步：安装（1 分钟）
+## 第 1 步 获取与启动
 
-### 方式 A：下载 DMG（推荐）
+### 方式 A 从源码运行（推荐开发者与实验室用户）
 
-1. 打开 https://assistant.dev/download ，选择 **macOS (Apple Silicon)** 或 **(Intel)**
-2. 双击下载好的 `Assistant-1.0.0.dmg`
-3. 在弹出的窗口里，把 **Assistant** 图标拖到 **Applications** 文件夹
-4. 关闭窗口，弹出磁盘映像
-
-### 方式 B：Homebrew
+在 macOS 或 Linux 终端运行以下命令。Windows 用户可直接使用文末链接中的 PowerShell 步骤。
 
 ```bash
-brew install --cask assistant
+git clone https://github.com/Canyon-netizen/assistant.git
+cd assistant
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-app.txt
 ```
 
-### 方式 C：一行命令
+安装后可以在浏览器或桌面窗口使用应用。
 
-```bash
-curl -fsSL https://get.assistant.dev | bash
-```
+- **Web 模式**运行 `python3 -m app.backend.server`，保持终端开启，然后在浏览器访问 `http://127.0.0.1:7860`。
+- **桌面模式**运行 `python3 -m app.app`，由应用启动后端并打开桌面窗口。
 
-## 第 2 步：首次打开（30 秒）
+Windows 命令和平台依赖见 [详细安装指南](./installation.md)。
 
-首次打开时 macOS 会提示"Assistant 是来自互联网的 App"：
+### 方式 B 安装 macOS 桌面包
 
-1. 在**应用程序**文件夹中**右键**点击 Assistant
-2. 选择 **打开**
-3. 在确认对话框里再次点击 **打开**
+前往发布页面查看对应版本的 Assets。有 DMG 时先打开磁盘映像，有应用归档时先解压，再把其中的 `ResearchAssistant.app` 拖入「应用程序」（Applications）。也可以使用仓库内的打包脚本生成应用。 [GitHub Releases](https://github.com/Canyon-netizen/assistant/releases)
 
-> 只需要做一次。之后可以直接双击启动。
+首次打开时，确认包来自项目发布页或你自己的构建。在 Finder 中右键点击应用，选择「打开」，再确认一次。若 Gatekeeper 仍拦截，在尝试打开后进入「系统设置 → 隐私与安全性」，点击「仍要打开」。 [Apple 的打开说明](https://support.apple.com/en-us/102445)
 
-如果你看到"无法打开，因为 Apple 无法检查其是否包含恶意软件"，
-说明系统版本较旧：打开 **系统设置 → 隐私与安全性**，在下方点击
-**仍要打开**。
+## 第 2 步 完成首次启动引导
 
-## 第 3 步：配置模型（1 分钟）
+桌面端首次打开会进入 `/welcome`。点击「下一步」，在「选择你的身份」中选择普通用户、ML 研究员、工业界 ML 工程师或学生，再点击「开始使用」进入主界面。
 
-1. 应用启动后会进入欢迎页，点击 **开始配置**
-2. 选择提供方：
-   - **Anthropic**：填入 `sk-ant-...` 开头的 API Key
-   - **OpenAI 兼容**：填入 Base URL 与 Key
-   - **本地模型（Ollama）**：先把地址填成 `http://localhost:11434`
-3. 点击 **测试连接**，看到绿色对勾即成功
-4. 选择默认模型（推荐 `claude-sonnet-4-20250514`）
+首次进入主界面会自动弹出四步「开始设置」向导。以后可以从「设置 → 通用 → 重新运行开始设置」再次打开。
 
-> 不知道从哪里拿 API Key？
-> - [Anthropic Console](https://console.anthropic.com/)
-> - [OpenAI Platform](https://platform.openai.com/)
+1. **选择模型来源。** 按以下顺序考虑已有的模型服务。
+   - **本地 CLI Agent（免 API Key，推荐）。** 在向导步骤 1 直接选择此项。进入步骤 2 后，向导会自动检测本机已安装的 MiniMax Code（`mcode`）、Claude Code（`claude`）和 Codex CLI（`codex`）。选择已登录的 Agent，留空「模型覆写（可选）」即可使用 CLI 默认模型，也可填写指定模型。点击「测试当前填写」验证连通性。以后可在「设置 → 模型」切换。
+   - **本地 Ollama。** 默认地址是 `http://localhost:11434`。模型下载后可离线推理，向导的「刷新模型」会重新读取本机模型列表。
+   - **OpenAI 兼容 API。** 填写服务商提供的 Base URL、API Key 和模型名。「设置 → 模型」也支持 Anthropic 和服务器 `llama.cpp`。服务器未启用鉴权时，`llama.cpp` 的 Key 可留空。
+2. **测试连接并保存。** 本地 CLI Agent、Ollama 和 OpenAI 兼容 API 均可在向导步骤 2 点击「测试当前填写」验证连接。确认收到测试回复后，点「下一步」保存。保存后会自动检查配置是否一致，例如云端模型误填到 Ollama 的 `localhost:11434` 时会提示核对。
+3. **导入论文 PDF 文件夹。** 填入路径，例如 `~/Documents/papers`，点击「下一步」。向导会显示后台索引进度及扫描件等未能导入的文件明细。成功索引至少两篇论文后，向导会提供 3 个示例首问。可以先用几篇带文字层的 PDF 体验，再导入整个论文目录。
+4. **进入工作台。** 点击「完成」，或直接点击向导里的示例问题，将它带入对话输入框。如果暂时没有论文，可以跳过导入，稍后再添加。
 
-## 第 4 步：发出第一条消息（30 秒）
+## 第 3 步 发出第一个带引用的科研问题
 
-在输入框里试试：
+你可以发送向导填入的问题，也可以在对话框试试下面的提问。把「论文标题」换成刚导入的真实标题，再点击发送。
 
-```
-用一句话解释什么是知识蒸馏
-```
+> 请根据我导入的《论文标题》，说明作者用哪个实验支撑主要结论。列出实验设置和关键结果，并为每个结论标出可核对的出处。证据不足时请指出缺少什么。
 
-按 `Cmd + Enter` 发送。首次响应通常 2-5 秒。
+展开回答中的来源，核对引用片段是否支持结论。按 `⌘K` 打开全局命令面板，按 `⌘L` 打开或收起右侧 AI Copilot（AI 副驾驶）。Windows 和 Linux 用 `Ctrl+K`、`Ctrl+L`。
 
-## 第 5 步：装个 Skill 试试（1 分钟）
+## 第 4 步 探索核心科研工作流
 
-1. 左侧边栏点击 **Skills**
-2. 搜索 `arxiv-search`，点击 **安装**
-3. 回到对话，输入 `/arxiv 大模型的记忆机制`，回车
+| M12–M14 能力 | 可以从哪里开始 |
+| --- | --- |
+| 带出处的文献精读与对比矩阵 | 在「阅读」核对原文和证据，或在论文库、课题文献架选择多篇论文并生成对比矩阵，比较方法、数据与局限。 |
+| 联网学术融合检索与学术提示词 | 在对话中输入 `/academic_web_research 检索增强生成的可靠性评估`。按任务选用 8 个学术 Prompt Profile 中的相应模板，组织文献综述、研究分析或写作。 |
+| 可视化 Workflow 画布 | 打开「研究执行」，拖拽工作流节点并连线，把检索、分析和汇报步骤串起来。 |
+| Paper Studio | 在命令面板搜索「论文精修与审稿红队工作台」，润色草稿、模拟审稿质疑，再导出 LaTeX。 |
+| Multi-Agent 代码与实验工作台 | 在命令面板搜索「多 Agent 代码与实验工作台」，查看实验任务、终端输出和代码差异。 |
+| 实验室 GPU 集群监控与防封预检 | 打开「实验室 GPU 算力与防封号」面板，查看已配置节点的 GPU 状态及训练日志，提交任务前检查资源和实验室使用规则。 |
+
+## 第 5 步 切换配置档案（Profile）与多人使用
+
+从左下角「个人工作区 / 配置档案」切换模型、主题等设置，例如在离线阅读和联网写作之间切换。配置档案适合一个人管理多套设置，这些档案共享本机论文库。
+
+团队成员各自在自己的机器上克隆仓库或安装桌面包，分别运行和导入论文。源码版默认将论文索引、配置和会话保存在本机的 `memory_store/`，macOS 打包版保存在 `~/Library/Application Support/ResearchAssistant/`。使用联网检索、CLI Agent 或云端 API 时，相应的查询和模型上下文可能发往外部服务。
 
 ## 常见问题
 
-| 现象 | 解决 |
-|------|------|
-| 双击没有反应 | 确认应用在 Applications 目录，且未在"已阻止"列表中 |
-| 提示 API Key 无效 | 检查是否复制了多余空格；Key 是否已过期 |
-| 菜单栏没有图标 | 设置 → 通用 → 勾选"显示菜单栏图标" |
-| 想彻底卸载 | `curl -fsSL https://get.assistant.dev/uninstall \| bash` |
+| 现象 | 解决办法 |
+| --- | --- |
+| 浏览器打不开 `127.0.0.1:7860` | 检查启动终端是否仍在运行、是否有依赖报错或端口占用。若更改过端口，按启动日志中的地址访问。 |
+| Ollama 模型列表为空 | 启动 Ollama，运行 `ollama list` 检查已下载模型，再回向导点「刷新模型」。在远程服务器上部署时，`localhost` 指运行后端的机器。 |
+| CLI Agent 显示不可用 | 在运行应用的同一个用户账号下确认 `mcode`、`claude` 或 `codex` 可执行且已登录。若终端能找到命令而桌面包找不到，先从已配置好 PATH 的终端启动源码版。 |
+| 云端模型测试失败 | 逐项核对提供方、Base URL、模型名、Key 和额度，修改后再测试一次。 |
+| 导入后没有引用 | 等待索引完成并查看失败明细。若 PDF 只有扫描图像，先做 OCR 或换成带文字层的版本，再用具体标题提问。 |
 
 ## 下一步
 
 - [详细安装指南](./installation.md)
 - [故障排除](./troubleshooting.md)
-- [用户手册](./concepts.md)
+- [核心概念](./concepts.md)
