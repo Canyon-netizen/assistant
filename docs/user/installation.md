@@ -1,232 +1,143 @@
 # Assistant 安装指南
 
-本文档详细介绍在 macOS、Windows 和 Linux 上的安装步骤。
+Research Assistant 支持在 macOS、Windows 和 Linux 上从源码运行。请准备 Git 和 Python 3.10+，推荐 Python 3.11 或 3.12。以下源码安装步骤均使用仓库内的 `requirements-app.txt`。 [项目仓库](https://github.com/Canyon-netizen/assistant)
 
 ## macOS 安装
 
-### 系统要求
+### 从源码运行（推荐）
 
-- macOS 12 (Monterey) 或更高版本
-- Apple Silicon (M 系列) 或 Intel 处理器
-- 500MB 以上可用磁盘空间
-
-### 安装方式
-
-#### 方式一：DMG 安装包（推荐）
-
-1. 从 https://assistant.dev/download 下载对应芯片版本的 DMG
-2. 双击打开 DMG
-3. 将 Assistant 图标拖入 Applications 文件夹
-4. 首次启动需要右键点击选择"打开"
-
-#### 方式二：Homebrew
+Apple Silicon 和 Intel Mac 都可用源码方式。使用与本机架构匹配的 Python，在终端创建虚拟环境并安装依赖。
 
 ```bash
-brew install --cask assistant
+git clone https://github.com/Canyon-netizen/assistant.git
+cd assistant
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-app.txt
 ```
 
-#### 方式三：命令行安装
+安装后可以在浏览器或桌面窗口使用应用。
+
+- **Web 模式**在当前终端运行 `python3 -m app.backend.server`，在浏览器打开 `http://127.0.0.1:7860`。
+- **桌面模式**运行 `python3 -m app.app`，由 PyWebView 打开应用窗口并自动启动后端。
+
+打开新的终端后，先回到仓库目录并运行 `source .venv/bin/activate`，再启动应用。
+
+### 安装 Apple Silicon 桌面包
+
+1. 在对应版本的 Assets 中查找 macOS DMG 或包含 `ResearchAssistant.app` 的归档，具体文件以该版本列出的资产为准。Intel Mac 请使用源码方式。 [GitHub Releases](https://github.com/Canyon-netizen/assistant/releases)
+2. 打开 DMG 或解压归档，再将 `ResearchAssistant.app` 拖到「应用程序」（Applications）。
+3. 确认安装包来源后，在 Finder 右键点击应用，选择「打开」。如果 Gatekeeper 仍拦截，先尝试打开一次，再到「系统设置 → 隐私与安全性」点击「仍要打开」，按系统提示确认。 [Apple 的打开说明](https://support.apple.com/en-us/102445)
+
+如果该版本没有合适的下载资产，可以先按源码步骤安装依赖，再在仓库根目录用以下脚本构建。
 
 ```bash
-curl -fsSL https://get.assistant.dev | bash
+bash packaging/macos/build_app.sh
+bash packaging/macos/dmg_build.sh
 ```
 
-### 首次启动配置
-
-1. 启动应用后点击"开始配置"
-2. 选择模型提供方并填入 API Key
-3. 点击"测试连接"
-4. 选择默认模型
-
-详细步骤见 [快速开始](./quickstart.md)。
-
----
+第一条生成 `dist/ResearchAssistant.app`，第二条在 macOS 上用 `hdiutil` 生成 DMG。若 DMG 构建未成功，可以直接把已生成的应用拖入「应用程序」。
 
 ## Windows 安装
 
-### 系统要求
+### 从源码运行（推荐）
 
-- Windows 10 1809 (17763) 或更高
-- Windows 11 均可
-- x64 或 ARM64 处理器
-- 500MB 以上可用磁盘空间
-
-### 安装方式
-
-#### 方式一：安装程序（推荐）
-
-1. 从 https://assistant.dev/download 下载 `Assistant-Setup-1.0.0.exe`
-2. 双击运行
-3. 若出现 Windows 保护提示，点击"更多信息" → "仍要运行"
-4. 按向导完成安装
-
-> 安装目录在用户目录下，**不需要管理员权限**。
-
-#### 方式二：Winget
+安装 Git 和 Python 3.10+，确认在 PowerShell 中可以运行 `git --version` 和 `python --version`。接着创建虚拟环境并安装依赖。
 
 ```powershell
-winget install AssistantLabs.Assistant
+git clone https://github.com/Canyon-netizen/assistant.git
+cd assistant
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements-app.txt
 ```
 
-#### 方式三：Chocolatey
+- **Web 模式**运行 `python -m app.backend.server`，然后在浏览器打开 `http://127.0.0.1:7860`。
+- **桌面模式**运行 `python -m app.app`。
+
+如果 PowerShell 策略阻止激活脚本，可以直接用虚拟环境的解释器安装和启动。
 
 ```powershell
-choco install assistant
+.\.venv\Scripts\python.exe -m pip install -r requirements-app.txt
+.\.venv\Scripts\python.exe -m app.backend.server
 ```
 
-#### 方式四：PowerShell 一行命令
+### Windows 安装包状态
 
-```powershell
-irm https://get.assistant.dev/win | iex
-```
-
-### 首次启动配置
-
-1. 从开始菜单搜索并启动 Assistant
-2. 欢迎页点击"开始配置"
-3. 填入 API Key 或配置本地模型
-4. 点击"测试连接"
-
----
+仓库具备 Windows 打包脚本和 `AssistantSetup.exe` 的构建配置。项目 README 标注尚未实机验证，各版本附件以 Releases 页面为准，首次安装建议优先用源码模式。 [GitHub Releases](https://github.com/Canyon-netizen/assistant/releases)
 
 ## Linux 安装
 
-### 系统要求
+### 从源码运行
 
-- 主流 Linux 发行版（Ubuntu 20.04+、Debian 11+、Fedora 38+、Arch）
-- x86_64 或 ARM64 架构
-- 500MB 以上可用磁盘空间
-
-### 安装方式选择
-
-| 场景 | 推荐方式 |
-|------|----------|
-| 任意桌面发行版 | AppImage |
-| Debian / Ubuntu | .deb |
-| Fedora / RHEL | .rpm |
-| Ubuntu + snap | snap |
-| Flatpak 生态 | flatpak |
-
-#### 方式一：AppImage（推荐）
+安装 Git、Python 3.10+ 及对应的 `venv` 支持。接着在终端创建虚拟环境并安装依赖。
 
 ```bash
-# 下载
-curl -fLO https://github.com/assistant-labs/assistant/releases/latest/download/Assistant-1.0.0-x86_64.AppImage
-chmod +x Assistant-1.0.0-x86_64.AppImage
-
-# 运行
-./Assistant-1.0.0-x86_64.AppImage
+git clone https://github.com/Canyon-netizen/assistant.git
+cd assistant
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-app.txt
 ```
 
-> 无 FUSE 环境（如 Docker、部分 WSL）使用：
-> ```bash
-> ./Assistant-1.0.0-x86_64.AppImage --appimage-extract-and-run
-> ```
+运行 `python3 -m app.backend.server`，在浏览器打开 `http://127.0.0.1:7860`。有图形会话和 Qt 运行库时，也可以用 `python3 -m app.app` 启动桌面端。若 Qt 启动时报系统库缺失，可以先使用 Web 模式。项目的 AppImage 打包需要 appimagetool，README 标注尚未实机验证。
 
-#### 方式二：Debian / Ubuntu
+### 无桌面服务器
+
+在服务器上进入仓库目录，激活虚拟环境并启动 Web 后端。
 
 ```bash
-curl -fsSL https://repo.assistant.dev/apt/gpg | sudo gpg --dearmor -o /usr/share/keyrings/assistant.gpg
-echo "deb [signed-by=/usr/share/keyrings/assistant.gpg] https://repo.assistant.dev/apt stable main" \
-  | sudo tee /etc/apt/sources.list.d/assistant.list
-sudo apt update
-sudo apt install assistant
+python3 -m app.backend.server
 ```
 
-#### 方式三：Fedora / RHEL
+后端默认监听服务器的 `127.0.0.1:7860`。在你自己的电脑上打开另一个终端，运行下面的命令，把 `user@server` 换成实际的 SSH 登录地址。
 
 ```bash
-sudo dnf config-manager --add-repo https://repo.assistant.dev/yum/assistant.repo
-sudo dnf install assistant
+ssh -L 7860:127.0.0.1:7860 user@server
 ```
 
-#### 方式四：Snap
+保持 SSH 会话开启，在自己电脑的浏览器访问 `http://127.0.0.1:7860`。导入论文时填写服务器上可读的 PDF 目录，模型配置中的 `localhost` 也指服务器。
+
+## 准备模型后端
+
+选一种方式接通模型即可。导入论文和设置向导的操作见 [快速开始](./quickstart.md)。
+
+### 1. 免 API Key 的本地 CLI Agent
+
+按各提供方的安装流程准备 MiniMax Code（`mcode`）、Claude Code（`claude`）或 Codex CLI（`codex`）。在运行 Research Assistant 的机器上，用同一系统账号在终端确认对应命令可用并完成登录。首次运行时，在「开始设置」向导步骤 1 选择「本地 CLI Agent（免 API Key，推荐）」。进入步骤 2 后，向导会自动检测本机的 CLI Agent。选择已登录的 Agent，点击「测试当前填写」验证连接，再点「下一步」保存。应用复用 CLI 登录会话，无需填写 Base URL 或 API Key。以后也可在「设置 → 模型」切换。
+
+### 2. 本地 Ollama
+
+安装并启动 Ollama。无桌面环境可以在 Ollama 尚未运行时用 `ollama serve` 启动服务。然后下载模型并确认它出现在本机列表中。 [Ollama 下载](https://ollama.com/download)
 
 ```bash
-sudo snap install assistant
-sudo snap connect assistant:home
-```
-
-#### 方式五：Flatpak
-
-```bash
-flatpak install flathub org.assistant.Assistant
-flatpak run org.assistant.Assistant
-```
-
-### 依赖说明
-
-桌面模式需要系统提供 Tk 运行库：
-
-| 发行版 | 命令 |
-|--------|------|
-| Debian/Ubuntu | `sudo apt install python3-tk libx11-6` |
-| Fedora | `sudo dnf install python3-tkinter` |
-| Arch | `sudo pacman -S tk` |
-| openSUSE | `sudo zypper install python3-tk` |
-
-运行 `assistant doctor` 可自动检查并给出修复命令。
-
-### 服务器/无桌面用法
-
-```bash
-# 启动本地服务
-assistant --serve --host 127.0.0.1 --port 8765
-
-# 作为用户级服务常驻
-systemctl --user enable --now assistant
-```
-
----
-
-## 获取 API Key
-
-### Anthropic (Claude)
-
-1. 访问 https://console.anthropic.com/
-2. 注册/登录账号
-3. 进入 API Keys 页面
-4. 创建新 API Key
-
-### OpenAI
-
-1. 访问 https://platform.openai.com/
-2. 注册/登录账号
-3. 进入 API Keys 页面
-4. 创建新 API Key
-
-### Ollama (本地模型)
-
-```bash
-# 安装 Ollama
-brew install ollama        # macOS
-curl -fsSL https://ollama.com/install.sh | sh   # Linux
-
-# 拉取模型
-ollama pull qwen2.5:7b
-
-# 确认运行
+ollama pull qwen3:8b
 ollama list
 ```
 
-在 Assistant 中配置 Ollama：
-- 地址：`http://localhost:11434`
-- 模型：`qwen2.5:7b`
+在「开始设置」中选「Ollama（本地）」，服务地址填 `http://localhost:11434`。点「刷新模型」，选择 `qwen3:8b`，再点「测试当前填写」。下载完成后，本地模型可以离线推理。 [Qwen3 8B 模型页](https://ollama.com/library/qwen3:8b)
 
----
+### 3. 云端 API
 
-## 验证安装
+在服务商账户中创建 API Key，并查明账户可用的模型名。
 
-安装完成后，运行以下命令验证：
+- **OpenAI 兼容 API**可在向导或「设置 → 模型」配置。填入服务商提供的 Base URL（OpenAI 官方为 `https://api.openai.com/v1`）、模型名和 API Key。 [OpenAI Platform](https://platform.openai.com/)
+- **Anthropic**在「设置 → 模型」配置。官方 Base URL 填 `https://api.anthropic.com`，然后填写模型名和 API Key。应用会为原生协议拼接 `/v1/messages`。 [Anthropic Console](https://console.anthropic.com/)
+
+## 验证安装与健康检查
+
+源码安装后，在仓库根目录激活虚拟环境，再运行下列命令。Windows 将 `python3` 换成 `python`。
 
 ```bash
-assistant --version
-assistant doctor
+python3 -m core status
+python3 -m core health
 ```
 
-如遇到问题，见 [故障排除](./troubleshooting.md)。
+这两条命令分别查看应用组件状态和运行健康检查。首次使用时，如果还未配置模型或初始化论文库，健康检查可能显示 `degraded`，可按输出中的组件说明继续配置。
 
----
+README 中的 `python3 -m core skills list` 在当前版本会返回「未知命令」。要查看已注册的技能，启动后端后打开「技能工具」，也可以在浏览器访问 `http://127.0.0.1:7860/api/skills/list`。
+
+桌面包用户可直接打开应用，在「设置 → 模型」检查连接状态，然后发送一条对话验证模型能返回回复。遇到问题见 [故障排除](./troubleshooting.md)。
 
 ## 下一步
 
