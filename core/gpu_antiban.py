@@ -580,12 +580,123 @@ def parse_process_owners(text: str) -> tuple[str | None, int | None, dict[int, i
             if current_uid is None:
                 current_uid = _process_number(line.removeprefix("__UID__=").strip())
             continue
-        fields = line.split()
-        if len(fields) == 2:
-            pid, uid = map(_process_number, fields)
+        fields = line.split(maxsplit=2)
+        if len(fields) >= 2:
+            pid, uid = map(_process_number, fields[:2])
             if pid and uid is not None:
                 pid_owners[pid] = uid
     return current_user, current_uid, pid_owners
+
+
+def parse_process_user_map(text: str) -> dict[int, str]:
+    """读取 ps 的展示用户名，跳过截断、缺失和格式异常的值。"""
+    users = {}
+    for line in text.splitlines():
+        fields = line.split(maxsplit=2)
+        if len(fields) != 3:
+            continue
+        pid, euid = map(_process_number, fields[:2])
+        user = fields[2].strip()
+        if pid and euid is not None and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", user):
+            users[pid] = user
+    return users
+
+
+def parse_host_memory(text: str) -> dict | None:
+    """解析 Linux meminfo，旧内核用空闲、缓冲区与缓存估算可用内存。"""
+    values = {key: int(value) for key, value in re.findall(
+        r"^[ \t]*(MemTotal|MemAvailable|MemFree|Buffers|Cached|SwapTotal|SwapFree):[ \t]+([0-9]{1,20})[ \t]+kB[ \t\r]*$",
+        text, re.MULTILINE,
+    )}
+    total = values.get("MemTotal", 0)
+    if not total:
+        return None
+    available = values.get("MemAvailable")
+    if available is None and "MemFree" in values:
+        available = values["MemFree"] + values.get("Buffers", 0) + values.get("Cached", 0)
+    used_mib = available_mib = percent = None
+    if available is not None:
+        available = min(available, total)
+        used = total - available
+        available_mib = available / 1024
+        used_mib = used / 1024
+        percent = round(100 * used / total, 1)
+
+    swap_total = values.get("SwapTotal")
+    swap_free = values.get("SwapFree")
+    swap_used_mib = None
+    if swap_total == 0:
+        swap_used_mib = 0.0
+    elif swap_total is not None and swap_free is not None:
+        swap_used_mib = max(0, swap_total - swap_free) / 1024
+    return {
+        "total_mib": total / 1024, "used_mib": used_mib, "available_mib": available_mib,
+        "used_percent": percent, "high_usage": percent is not None and percent >= 90,
+        "swap_total_mib": swap_total / 1024 if swap_total is not None else None,
+        "swap_used_mib": swap_used_mib,
+    }
+
+
+def parse_host_cpu(text: str) -> dict | None:
+    """核心数和负载分别解析，允许其中一项探查失败。"""
+    cores = load_1m = load_5m = load_15m = None
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("__CORES__="):
+            cores = _process_number(line.removeprefix("__CORES__=").strip()) or None
+            continue
+        fields = line.removeprefix("__LOAD__=").split()
+        if len(fields) >= 3:
+            loads = [_finite(value) for value in fields[:3]]
+            if any(load is not None and load >= 0 for load in loads):
+                load_1m, load_5m, load_15m = (load if load is not None and load >= 0 else None for load in loads)
+    if all(value is None for value in (cores, load_1m, load_5m, load_15m)):
+        return None
+    return {
+        "cores": cores, "load_1m": load_1m, "load_5m": load_5m, "load_15m": load_15m,
+        "high_load": cores is not None and load_1m is not None and load_1m >= cores,
+    }
+
+
+_DF_ROW = re.compile(
+    r"(?:(?P<filesystem>.+?)\s+)?(?P<total>[0-9]{1,20})\s+(?P<used>[0-9]{1,20})\s+"
+    r"(?P<available>-?[0-9]{1,20})\s+(?P<percent>[0-9]{1,20})%\s+(?P<mount>/.*)"
+)
+_PSEUDO_FILESYSTEMS = {"tmpfs", "devtmpfs", "overlay", "squashfs"}
+
+
+def parse_host_disks(text: str) -> list[dict]:
+    """解析 df -Pk 的挂载点与容量，优先展示常用目录所在的文件系统。"""
+    home = ""
+    disks: dict[tuple[str, str], dict] = {}
+    wrapped_device = ""
+    for raw in strip_ansi(text).splitlines():
+        line = raw.strip()
+        if line.startswith("__HOME__="):
+            home = line.removeprefix("__HOME__=").rstrip("/")
+            wrapped_device = ""
+            continue
+        row = _DF_ROW.fullmatch(line)
+        if row is None:
+            wrapped_device = line if len(line.split()) == 1 else ""
+            continue
+        filesystem = row["filesystem"] or wrapped_device
+        wrapped_device = ""
+        mount = "".join(char for char in row["mount"] if char.isprintable())
+        if not filesystem or (filesystem in _PSEUDO_FILESYSTEMS and mount != "/tmp"):
+            continue
+        percent = float(min(100, int(row["percent"])))
+        disks.setdefault((filesystem, mount), {
+            "mount": mount, "total_gib": int(row["total"]) / (1024 ** 2),
+            "used_gib": int(row["used"]) / (1024 ** 2), "avail_gib": max(0, int(row["available"])) / (1024 ** 2),
+            "used_percent": percent, "high_usage": percent >= 90,
+        })
+
+    mounts = {disk["mount"] for disk in disks.values()}
+    home_mount = max((mount for mount in mounts if home == mount or home.startswith(mount + "/")),
+                     key=len, default="/home")
+    priorities = {"/data": 2, "/mnt": 3, "/tmp": 4, home_mount: 1, "/home": 1, "/": 0}
+    return sorted(disks.values(), key=lambda disk: priorities.get(disk["mount"], 5))[:6]
 
 
 def identify_own_gpu_usage(
@@ -821,6 +932,12 @@ _PROGRESS = re.compile(
     re.IGNORECASE,
 )
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_PROCESS_NAME_ANSI = re.compile(
+    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"
+    r"|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)"
+    r"|(?:\x1b[PX^_]|[\x90\x98\x9e\x9f])[^\x1b\x9c]*(?:\x1b\\|\x9c)"
+    r"|\x1b[ -/]*[0-~]"
+)
 _ALERTS = {
     "Traceback": r"\bTraceback\b",
     "CUDA out of memory": r"\bCUDA\s+out\s+of\s+memory\b",
@@ -836,6 +953,13 @@ _ALERT_NAMES = tuple(_ALERTS)
 
 def strip_ansi(text: str) -> str:
     return _ANSI.sub("", text)
+
+
+def sanitize_process_name(name: str, max_len: int = 64) -> str:
+    """去掉终端转义、不可打印字符和目录，只保留可执行文件名。"""
+    printable = "".join(char for char in _PROCESS_NAME_ANSI.sub("", name) if char.isprintable())
+    filename = re.split(r"[/\\]", printable.strip().rstrip("/\\"))[-1].strip()
+    return filename[:max(0, max_len)]
 
 
 def _finite(value) -> float | None:

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -28,15 +29,39 @@ from core.gpu_antiban import (
     identify_own_gpu_usage,
     is_blackwell_gpu,
     is_fast_gpu,
+    parse_host_cpu,
+    parse_host_disks,
+    parse_host_memory,
     parse_nvidia_smi_apps,
     parse_nvidia_smi_gpus,
     parse_process_owners,
+    parse_process_user_map,
     parse_ssh_config_hosts,
     parse_training_metrics,
+    sanitize_process_name,
     summarize_cluster_overview,
 )
 
 API = "/api/gpu-cluster"
+MEMINFO = "MemTotal: 100663296 kB\nMemAvailable: 56098816 kB\nSwapTotal: 4194304 kB\nSwapFree: 3145728 kB\n"
+LOADAVG = "8.20 5.50 4.01 3/140 420\n"
+DF = ("Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+      "/dev/root 104857600 94371840 10485760 90% /\n"
+      "/dev/homes 209715200 52428800 157286400 25% /srv/users\n"
+      "tmpfs 2097152 1048576 1048576 50% /tmp\n")
+HOST_METRICS = {
+    "memory": {"total_mib": 98304, "used_mib": 43520, "available_mib": 54784, "used_percent": 44.3,
+               "swap_total_mib": 4096, "swap_used_mib": 1024, "high_usage": False},
+    "cpu": {"cores": 64, "load_1m": 8.2, "load_5m": 5.5, "load_15m": 4.01, "high_load": False},
+    "disks": [
+        {"mount": "/", "total_gib": 100.0, "used_gib": 90.0, "avail_gib": 10.0,
+         "used_percent": 90.0, "high_usage": True},
+        {"mount": "/srv/users", "total_gib": 200.0, "used_gib": 50.0, "avail_gib": 150.0,
+         "used_percent": 25.0, "high_usage": False},
+        {"mount": "/tmp", "total_gib": 2.0, "used_gib": 1.0, "avail_gib": 1.0,
+         "used_percent": 50.0, "high_usage": False},
+    ],
+}
 
 
 def uuid(index):
@@ -116,10 +141,95 @@ def test_parse_process_owners_ignores_bad_lines_and_preserves_user_spelling():
         -56 1005
         57 -1
         58 longuser+
-        61 1 extra
+        61 1 extra fields
         72
-    """) == ("LabUserWithALongName", 0, {41: 0, 52: 1005})
+    """) == ("LabUserWithALongName", 0, {41: 0, 52: 1005, 61: 1})
     assert parse_process_owners("1 1005\n") == (None, None, {1: 1005})
+    assert parse_process_owners("1 1005 truncated+\n2 0 root\n3 1006 alice smith!\n") == (
+        None, None, {1: 1005, 2: 0, 3: 1006},
+    )
+
+
+def test_parse_process_user_map_accepts_full_names_and_rejects_malformed_rows():
+    valid_long = "a" * 64
+    assert parse_process_user_map(f"""
+        __USER__=me
+        __UID__=1001
+        1 1001 lab.user-1_2\t
+        2 0 {valid_long}
+        3 1002 truncated+
+        4 1003 {valid_long}a
+        5 1004 two words
+        6 1005 <img>
+        7 1006
+        0 1007 invalid_pid
+        8 x invalid_uid
+        9 1008 用户
+    """) == {1: "lab.user-1_2", 2: valid_long}
+
+
+def test_sanitize_process_name_strips_directories_terminal_sequences_and_controls():
+    assert sanitize_process_name("/home/alice/private_project/.venv/bin/python3.11") == "python3.11"
+    assert sanitize_process_name(r"C:\private_project\bin" + "\\\x1b[31mpy\x00thon.exe\x1b[0m\\") == "python.exe"
+    assert sanitize_process_name("/bin/\x1b]0;private title\x07py\u200bthon") == "python"
+    assert sanitize_process_name("/bin/" + "a" * 65) == "a" * 64
+    assert sanitize_process_name("/bin/python", 3) == "pyt"
+    assert sanitize_process_name("/\\\x00") == ""
+
+
+def test_parse_host_memory_uses_available_or_falls_back_with_usage_warning():
+    assert parse_host_memory(MEMINFO + "MemFree: 1024 kB\n") == HOST_METRICS["memory"]
+    assert parse_host_memory("MemTotal: 1024000 kB\nMemFree: 51200 kB\nBuffers: 30720 kB\nCached: 20480 kB\n") == {
+        "total_mib": 1000, "used_mib": 900, "available_mib": 100, "used_percent": 90.0,
+        "swap_total_mib": None, "swap_used_mib": None, "high_usage": True,
+    }
+    assert parse_host_memory("MemTotal: 1024 kB\nMemAvailable: 4096 kB\n")["used_percent"] == 0.0
+    assert parse_host_memory("MemTotal: 1024 kB\nMemAvailable: 0 kB\nMemFree: 1024 kB\nSwapTotal: 0 kB\n") == {
+        "total_mib": 1, "used_mib": 1, "available_mib": 0, "used_percent": 100.0,
+        "high_usage": True, "swap_total_mib": 0.0, "swap_used_mib": 0.0,
+    }
+    assert parse_host_memory("MemTotal: 1024 kB\nBuffers: 1024 kB\nCached: 0 kB\nSwapTotal: 2048 kB\n") == {
+        "total_mib": 1, "used_mib": None, "available_mib": None, "used_percent": None,
+        "high_usage": False, "swap_total_mib": 2.0, "swap_used_mib": None,
+    }
+    assert parse_host_memory("MemTotal: 1024 kB\nSwapFree: 1024 kB\n")["swap_used_mib"] is None
+    assert parse_host_memory("MemTotal: 0 kB\nMemAvailable: 1234 kB\n") is None
+    assert parse_host_memory("MemFree: 1234 kB\n") is None
+
+
+def test_parse_host_cpu_preserves_partial_readings_and_warns_at_core_count():
+    assert parse_host_cpu(f"__CORES__=64\n__LOAD__={LOADAVG}") == HOST_METRICS["cpu"]
+    assert parse_host_cpu("__CORES__=8\n__LOAD__=8.00 2.00 3.00 4/100 12") == {
+        "cores": 8, "load_1m": 8.0, "load_5m": 2.0, "load_15m": 3.0, "high_load": True,
+    }
+    assert parse_host_cpu(LOADAVG)["cores"] is None
+    assert parse_host_cpu("__CORES__=\n__LOAD__=16.00 4.00 2.00 3/140 420") == {
+        "cores": None, "load_1m": 16.0, "load_5m": 4.0, "load_15m": 2.0, "high_load": False,
+    }
+    assert parse_host_cpu("__CORES__=16\n__LOAD__=") == {
+        "cores": 16, "load_1m": None, "load_5m": None, "load_15m": None, "high_load": False,
+    }
+    assert parse_host_cpu("__CORES__=0\n__LOAD__=nan -1 inf 3/100 12") is None
+
+
+def test_parse_host_disks_deduplicates_filters_and_prioritizes_key_mounts():
+    disks = parse_host_disks("__HOME__=/srv/users/alice\n" + """
+/dev/extra 1048576 0 1048576 0% /extra
+/dev/same 1048576 0 1048576 0% /mnt
+/dev/same 1048576 0 1048576 0% /data
+/dev/next 1048576 0 1048576 0% /next
+devtmpfs 1048576 0 1048576 0% /dev
+tmpfs 1048576 0 1048576 0% /run
+overlay 1048576 0 1048576 0% /overlay
+squashfs 1048576 1048576 0 100% /snap
+""" + DF.replace("/dev/homes ", "/dev/homes-really-long-mapper-device\n    ") + DF.splitlines()[1] + "\n")
+    assert [disk["mount"] for disk in disks] == ["/", "/srv/users", "/data", "/mnt", "/tmp", "/extra"]
+    assert disks[0] == {"mount": "/", "total_gib": 100.0, "used_gib": 90.0, "avail_gib": 10.0,
+                        "used_percent": 90.0, "high_usage": True}
+    assert disks[1]["used_gib"] == 50.0 and disks[1]["high_usage"] is False
+    assert parse_host_disks("/dev/root 1048576 1048576 -10 101% /\n")[0]["used_percent"] == 100.0
+    assert parse_host_disks("/dev/root 1048576 0 1048576 0% /<data>\x00\n")[0]["mount"] == "/<data>"
+    assert parse_host_disks("Filesystem 1024-blocks Used Available Capacity Mounted on\ninvalid") == []
 
 
 def test_identify_own_gpu_usage_combines_process_owners_and_explicit_pids():
@@ -356,12 +466,25 @@ def api(monkeypatch, tmp_path, remote_logs):
                  f"1, {uuid(1)}, A6000, 49152, 8128, 41024, 0, 42\n")
         apps = f"{uuid(1)}, 1313, python, 8128\n"
         if alias == "with-owners":
-            apps += (f"{uuid(0)}, 2020, python, 800\n{uuid(0)}, 3030, python, 1024\n"
+            apps = (f"{uuid(1)}, 1313, /home/alice/private_project/.venv/bin/python3.11, 8128\n"
+                     f"{uuid(0)}, 2020, python, 800\n{uuid(0)}, 3030, python, 1024\n"
                      "\n__RA_GPU_PROC_OWNERS__\n__USER__=long_ssh_account\n__UID__=1001\n"
-                     "1313 1001\n2020 1001\n3030 1002\nbad line\n")
+                     "1313 1001 long_ssh_account\n2020 1001 truncated+\n3030 1002 lab.user\nbad line\n"
+                     f"__RA_GPU_HOST_MEM__\n{MEMINFO}__RA_GPU_HOST_CPU__\n__CORES__=64\n__LOAD__={LOADAVG}"
+                     f"__RA_GPU_HOST_DISK__\n__HOME__=/srv/users/alice\n{DF}")
+        elif alias == "owner-with-spaces":
+            cards = (f"0, {uuid(0)}, RTX PRO 6000, 49152, 8128, 41024, 50, 51\n"
+                     f"1, {uuid(1)}, A6000, 49152, 0, 49152, 0, 42\n")
+            apps = (f"{uuid(0)}, 1313, python, 8128\n"
+                    "__RA_GPU_PROC_OWNERS__\n__UID__=1001\n1313 1001 alice smith\n")
+        elif alias == "cpu-only":
+            apps += "__RA_GPU_HOST_MEM__\n__RA_GPU_HOST_CPU__\n__CORES__=64\n__LOAD__=\n__RA_GPU_HOST_DISK__\n"
         elif alias == "legacy-no-apps":
             apps = ""
-        return subprocess.CompletedProcess(argv, 0, cards + f"\n{marker}\n" + apps, "")
+        output = cards + f"\n{marker}\n" + apps
+        if alias == "with-owners":
+            output = output.replace("\n", "\r\n")
+        return subprocess.CompletedProcess(argv, 0, output, "")
 
     def resolve(alias):
         return {
@@ -930,10 +1053,13 @@ def test_probe_uses_fixed_noninteractive_readonly_argv_and_structured_metrics(ap
     assert [gpu["uuid"] for gpu in result["free_gpus"]] == [uuid(0)]
     assert result["zero_util_alerts"][0]["pids"] == [1313]
     assert result["current_user"] is result["current_uid"] is None
+    assert result["host_metrics"] is None
+    assert result["apps"] == [{"gpu_uuid": uuid(1), "pid": 1313, "process_name": "python",
+                               "used_memory_mib": 8128, "owner_user": None, "is_own": False}]
     assert result["own_pids"] == result["own_gpu_uuids"] == result["own_fast_gpu_uuids"] == []
     assert result["unknown_owner_pids"] == [1313]
     assert result["owner_complete"] is False
-    argv, options = calls[0]
+    [(argv, options)] = calls
     assert argv[:9] == ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6",
                         "-o", "StrictHostKeyChecking=accept-new", "--", "zju-46"]
     assert len(argv) == 10
@@ -941,12 +1067,17 @@ def test_probe_uses_fixed_noninteractive_readonly_argv_and_structured_metrics(ap
     assert "--query-compute-apps=gpu_uuid,pid,process_name,used_memory" in argv[9]
     assert "__RA_GPU_PROC_OWNERS__" in argv[9]
     assert argv[9].startswith("sh -c '")
+    assert "ps -eo pid=,euid=,user:64= 2>/dev/null" in argv[9]
+    assert "ps -eo pid=,euid=,user= 2>/dev/null" in argv[9]
     assert "ps -eo pid=,euid= 2>/dev/null" in argv[9]
+    assert "nproc" not in argv[9]
+    assert 'grep -c "^processor" /proc/cpuinfo' in argv[9]
+    assert "getconf _NPROCESSORS_ONLN" in argv[9]
     assert options["shell"] is False and options["timeout"] == 12
 
 
-def test_probe_returns_gpu_processes_owned_by_current_ssh_user(api):
-    client, _, _ = api
+def test_probe_returns_host_metrics_and_gpu_process_owners_with_preflight_compatibility(api):
+    client, calls, _ = api
     save_nodes(client, {"alias": "with-owners"})
     response = client.post(API + "/nodes/with-owners/probe")
     assert response.status_code == 200
@@ -956,9 +1087,63 @@ def test_probe_returns_gpu_processes_owned_by_current_ssh_user(api):
     assert result["own_pids"] == [1313, 2020]
     assert result["own_gpu_uuids"] == [uuid(0).lower(), uuid(1).lower()]
     assert result["own_fast_gpu_uuids"] == [uuid(0).lower()]
-    assert [app["pid"] for app in result["apps"]] == [1313, 2020, 3030]
+    assert [(app["pid"], app["owner_user"], app["is_own"]) for app in result["apps"]] == [
+        (1313, "long_ssh_account", True), (2020, None, True), (3030, "lab.user", False),
+    ]
+    assert result["host_metrics"] == HOST_METRICS
+    assert result["apps"][0]["process_name"] == "python3.11"
+    assert all(path not in response.text for path in ("/home/alice", "private_project"))
     assert result["owner_complete"] is True and result["unknown_owner_pids"] == []
     assert "pid_owners" not in result
+    body = {**preflight_body("with-owners"), "gpus": result["gpus"], "my_pids": result["own_pids"]}
+    assert client.post(API + "/preflight", json={**body, "apps": result["apps"]}).status_code == 422
+    fields = ("gpu_uuid", "pid", "process_name", "used_memory_mib")
+    body["apps"] = [{field: app[field] for field in fields} for app in result["apps"]]
+    assert client.post(API + "/preflight", json=body).status_code == 200
+    assert len(calls) == 1
+
+
+def test_preflight_counts_probe_owned_gpu_when_display_username_contains_spaces(api):
+    client, calls, _ = api
+    alias = "owner-with-spaces"
+    save_nodes(client, {"alias": alias})
+    result = client.post(f"{API}/nodes/{alias}/probe").json()
+    assert result["gpus"][0]["uuid"] == uuid(0)
+    assert result["half_quota_limit"] == 1
+    assert result["own_pids"] == [1313] and result["own_gpu_uuids"] == [uuid(0).lower()]
+    assert result["owner_complete"] and not result["unknown_owner_pids"]
+    assert result["apps"][0]["owner_user"] is None and result["apps"][0]["is_own"] is True
+
+    fields = ("gpu_uuid", "pid", "process_name", "used_memory_mib")
+    body = {**preflight_body(alias), "gpus": result["gpus"], "selected_uuids": [uuid(1)],
+            "apps": [{field: app[field] for field in fields} for app in result["apps"]],
+            "my_pids": result["own_pids"]}
+    response = client.post(API + "/preflight", json=body)
+    assert response.status_code == 200
+    assert response.json()["allowed"] is False
+    assert codes(response.json()) == {"NODE_HALF_QUOTA_EXCEEDED": "block"}
+    assert len(calls) == 1
+
+
+def test_cluster_overview_returns_full_partial_and_legacy_metrics_in_one_probe_per_node(api):
+    client, calls, _ = api
+    aliases = ["with-owners", "cpu-only", "legacy-no-apps"]
+    save_nodes(client, *({"alias": alias} for alias in aliases))
+    response = client.post(API + "/cluster-overview", json={
+        "aliases": aliases, "my_pids_by_alias": {"with-owners": [3030]},
+    })
+    assert response.status_code == 200
+    full, partial, legacy = response.json()["nodes"]
+    assert [item["status"] for item in (full, partial, legacy)] == ["ok"] * 3
+    assert full["host_metrics"] == HOST_METRICS
+    assert full["apps"][0]["process_name"] == "python3.11"
+    assert all(path not in response.text for path in ("/home/alice", "private_project"))
+    assert [(app["owner_user"], app["is_own"]) for app in full["apps"]] == [
+        ("long_ssh_account", True), (None, True), ("lab.user", True),
+    ]
+    assert partial["host_metrics"] == {"memory": None, "cpu": parse_host_cpu("__CORES__=64"), "disks": []}
+    assert legacy["host_metrics"] is None
+    assert Counter(argv[8] for argv, _ in calls) == Counter(aliases)
 
 
 def test_legacy_probe_without_compute_apps_has_complete_ownership(api):
@@ -967,10 +1152,73 @@ def test_legacy_probe_without_compute_apps_has_complete_ownership(api):
     result = client.post(API + "/nodes/legacy-no-apps/probe").json()
     assert result["apps"] == result["unknown_owner_pids"] == []
     assert result["current_uid"] is None and result["owner_complete"] is True
+    assert result["host_metrics"] is None
 
 
-@pytest.mark.parametrize("shell", ["/bin/sh", "/bin/tcsh"])
-def test_probe_command_executes_via_login_shell_and_degrades_when_ps_fails(shell, tmp_path):
+@pytest.mark.parametrize("stdout_type", [str, bytes])
+def test_ssh_timeout_keeps_gpu_alerts_only_after_complete_disk_marker(monkeypatch, tmp_path, stdout_type):
+    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(tmp_path))
+    aliases = ("disk-timeout", "disk-timeout-no-host", "pre-disk-timeout")
+    calls = []
+    telemetry = (f"0, {uuid(0)}, H100, 81920, 8128, 73792, 0, 42\n"
+                 f"__RA_GPU_COMPUTE_APPS__\n{uuid(0)}, 41, python, 8128\n"
+                 "__RA_GPU_PROC_OWNERS__\n__UID__=1001\n41 1001 alice\n")
+
+    def runner(argv, **kwargs):
+        alias = argv[8]
+        calls.append(alias)
+        output = telemetry + "__RA_GPU_HOST_MEM__\n"
+        if alias != "disk-timeout-no-host":
+            output += MEMINFO
+        output += "__RA_GPU_HOST_CPU__\n"
+        if alias != "disk-timeout-no-host":
+            output += f"__CORES__=64\n__LOAD__={LOADAVG}"
+        if alias == "pre-disk-timeout":
+            output += "still collecting __RA_GPU_HOST_DISK__\n"
+        else:
+            output += "__RA_GPU_HOST_DISK__\n" + DF + "incomplete disk output"
+        output = output.replace("\n", "\r\n")
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"],
+                                        output=output.encode("utf-8") if stdout_type is bytes else output)
+
+    app = FastAPI()
+    register_gpu_cluster_routes(app, ssh_runner=runner, ssh_target_resolver=lambda alias: (alias, 22))
+    client = TestClient(app)
+    save_nodes(client, *({"alias": alias} for alias in aliases))
+
+    expected = {}
+    for alias in aliases[:2]:
+        response = client.post(f"{API}/nodes/{alias}/probe")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["status"] == "ok"
+        assert data["gpus"][0]["uuid"] == uuid(0)
+        assert data["apps"][0]["owner_user"] == "alice" and data["apps"][0]["is_own"] is True
+        assert data["own_pids"] == [41]
+        assert data["zero_util_alerts"][0]["pids"] == [41]
+        host = HOST_METRICS if alias == "disk-timeout" else {"memory": None, "cpu": None}
+        assert data["host_metrics"] == {**host, "disks": [], "disks_unavailable": True}
+        expected[alias] = data
+
+    assert client.post(f"{API}/nodes/pre-disk-timeout/probe").status_code == 504
+    response = client.post(API + "/cluster-overview", json={"aliases": list(aliases)})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["nodes"][:2] == [expected[alias] for alias in aliases[:2]]
+    assert data["nodes"][2] == {"node_alias": "pre-disk-timeout", "status": "failed",
+                                "error": "SSH 查询超时，请稍后重试。"}
+    assert data["summary"]["failed_nodes"] == 1
+    assert [alert["node_alias"] for alert in data["summary"]["zero_util_alerts"]] == list(aliases[:2])
+    assert Counter(calls) == Counter(aliases * 2)
+    assert remote_log(client, "disk-timeout").status_code == 504
+
+
+@pytest.mark.parametrize("shell, mode", [
+    (shell, mode)
+    for shell in ("/bin/sh", "/bin/tcsh", "/bin/csh", "/bin/zsh", "/bin/bash")
+    for mode in ("full", "fallback", "unavailable")
+] + [("/bin/sh", "kill-timeout"), ("/bin/sh", "plain-timeout")])
+def test_probe_command_executes_via_login_shell_and_degrades_when_host_commands_fail(shell, mode, tmp_path):
     if not Path(shell).is_file():
         pytest.skip(f"{shell} 不可用")
     scripts = {
@@ -984,23 +1232,86 @@ def test_probe_command_executes_via_login_shell_and_degrades_when_ps_fails(shell
             -u) printf '%s\\n' 1001 ;;
             *) exit 4 ;;
         esac""",
-        "ps": """[ "$*" = '-eo pid=,euid=' ] && [ -z "$PROBE_PS_FAIL" ] || exit 4
-            printf '%s\\n' ' 41 1001' ' 42 1002'""",
+        "ps": """case "$*:$PROBE_MODE" in
+            '-eo pid=,euid=,user:64=:full'|'-eo pid=,euid=,user:64=':*timeout)
+                printf '%s\\n' ' 41 1001 long_account_name_in_full' ' 42 1002 peer' ;;
+            '-eo pid=,euid=:fallback') printf '%s\\n' ' 41 1001' ' 42 1002' ;;
+            *) exit 4 ;;
+        esac""",
+        "grep": """[ "$*" = '-c ^processor /proc/cpuinfo' ] || exit 4
+            case "$PROBE_MODE" in
+                full|*timeout) printf '%s\\n' 64 ;;
+                fallback) printf '%s\\n' 0; exit 1 ;;
+                *) exit 4 ;;
+            esac""",
+        "getconf": """[ "$*:$PROBE_MODE" = '_NPROCESSORS_ONLN:fallback' ] && printf '%s\\n' 64""",
+        "cat": """[ "$PROBE_MODE" != unavailable ] || exit 4
+            case "$1" in
+                /proc/meminfo) printf '%s' "$PROBE_MEMINFO" ;;
+                /proc/loadavg) printf '%s' "$PROBE_LOADAVG" ;;
+                *) exit 4 ;;
+            esac""",
+        "timeout": """case "$PROBE_MODE:$*" in
+                'kill-timeout:-k 1 1 '*) shift 3 ;;
+                'plain-timeout:1 '*) shift ;;
+                *) exit 1 ;;
+            esac
+            exec "$PROBE_PYTHON" -c '
+import subprocess, sys
+try:
+    raise SystemExit(subprocess.call(sys.argv[1:], timeout=1))
+except subprocess.TimeoutExpired:
+    raise SystemExit(124)
+' "$@"
+""",
+        "df": """[ "$PROBE_MODE" != unavailable ] || exit 4
+            [ "$LC_ALL" = C ] || exit 4
+            if [ "$1" = -Pk ]; then
+                [ "$#" -eq 2 ] || exit 4
+                printf '%s\\n' "$2" >> "$PROBE_DF_TRACE"
+            fi
+            case "$*" in
+                '-Plk / /srv/users/alice home /tmp /data /mnt')
+                    [ "$#" -eq 6 ] || exit 4
+                    printf '%s' "$PROBE_DF"
+                    [ "$PROBE_MODE" = full ] ;;
+                '-Plk /'|'-Pk /') printf '%s\\n' "$PROBE_ROOT" ;;
+                '-Pk /srv/users/alice home') printf '%s\\n' "$PROBE_HOME_ROW" ;;
+                '-Pk /tmp') printf '%s\\n' "$PROBE_TMP_ROW" ;;
+                '-Pk /data') exec sleep 10 ;;
+                *) exit 4 ;;
+            esac""",
     }
     for name, script in scripts.items():
         path = tmp_path / name
         path.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
         path.chmod(0o700)
-    args = [shell, *(["-f"] if shell.endswith("tcsh") else []), "-c", gpu_cluster_api._PROBE_COMMAND]
-    env = {**os.environ, "PATH": f"{tmp_path}:/usr/bin:/bin"}
-    for ps_fails in ("", "1"):
-        result = subprocess.run(args, env={**env, "PROBE_PS_FAIL": ps_fails}, check=True,
-                                capture_output=True, text=True, timeout=5)
-        data = gpu_cluster_api._parse_probe_output("sandbox", result.stdout)
-        assert (data["current_user"], data["current_uid"]) == ("long_account_name_in_full", 1001)
-        assert data["own_pids"] == ([] if ps_fails else [41])
-        assert data["unknown_owner_pids"] == ([41, 42] if ps_fails else [])
-        assert data["owner_complete"] is (not ps_fails)
+    args = [shell, *(["-f"] if shell.endswith("csh") else []), "-c", gpu_cluster_api._PROBE_COMMAND]
+    trace = tmp_path / "df-trace"
+    env = {**os.environ, "PATH": f"{tmp_path}:/usr/bin:/bin", "HOME": "/srv/users/alice home",
+           "PROBE_MODE": mode, "PROBE_MEMINFO": MEMINFO, "PROBE_LOADAVG": LOADAVG,
+           "PROBE_DF": DF, "PROBE_ROOT": "\n".join(DF.splitlines()[:2]),
+           "PROBE_HOME_ROW": DF.splitlines()[2], "PROBE_TMP_ROW": DF.splitlines()[3],
+           "PROBE_PYTHON": sys.executable, "PROBE_DF_TRACE": str(trace)}
+    result = subprocess.run(args, env=env, check=True, capture_output=True, text=True, timeout=5)
+    assert result.stderr == ""
+    data = gpu_cluster_api._parse_probe_output("sandbox", result.stdout)
+    assert (data["current_user"], data["current_uid"]) == ("long_account_name_in_full", 1001)
+    assert data["gpus"][0]["uuid"] == uuid(0)
+    if mode.endswith("timeout"):
+        assert trace.read_text().splitlines() == ["/", "/srv/users/alice home", "/tmp", "/data", "/mnt"]
+    else:
+        assert not trace.exists()
+    full = mode == "full" or mode.endswith("timeout")
+    available = mode != "unavailable"
+    assert data["host_metrics"] == (HOST_METRICS if available else None)
+    assert data["zero_util_alerts"][0]["pids"] == [41, 42]
+    assert data["own_pids"] == ([41] if available else [])
+    assert data["unknown_owner_pids"] == ([] if available else [41, 42])
+    assert data["owner_complete"] is available
+    assert [(app["pid"], app["owner_user"], app["is_own"]) for app in data["apps"]] == [
+        (41, "long_account_name_in_full" if full else None, available), (42, "peer" if full else None, False),
+    ]
 
 
 def test_cluster_overview_banned_targets_and_unregistered_aliases_never_run_ssh(api):

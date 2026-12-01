@@ -9,6 +9,8 @@ const API = '/api/gpu-cluster';
 const XSS = '<img src=x onerror="alert(1)">';
 const UUID = 'GPU-00f90021-a8da-2428-6658-000000000001';
 const OTHER_UUID = 'GPU-00f90021-a8da-2428-6658-000000000002';
+const THIRD_UUID = 'GPU-00f90021-a8da-2428-6658-000000000003';
+const FOURTH_UUID = 'GPU-00f90021-a8da-2428-6658-000000000004';
 
 const node = (alias, fields = {}) => ({
   alias, label: '', banned: false, ban_reason: '', notes: '', default_log_path: '', role_hint: '', ...fields,
@@ -20,6 +22,12 @@ const gpu = (fields = {}) => ({
 });
 const snapshot = (gpus = [gpu()], apps = []) => ({
   status: 'ok', gpus, apps, half_quota_limit: 1, free_gpus: gpus.filter(card => card.memory_used_mib < 500),
+});
+const hostMetrics = (fields = {}) => ({
+  memory: {used_mib: 43520, total_mib: 98304, used_percent: 44.3, swap_used_mib: 1024, swap_total_mib: 4096},
+  cpu: {cores: 64, load_1m: 8.2, load_5m: 5.5, load_15m: 4.01},
+  disks: [{mount: '/', used_gib: 90, total_gib: 100, avail_gib: 10, used_percent: 90, high_usage: true}],
+  ...fields,
 });
 const overviewProbe = (alias, fields = {}) => ({
   ...snapshot(), node_alias: alias, current_uid: 1001, owner_complete: true, unknown_owner_pids: [],
@@ -512,13 +520,26 @@ test('发现请求恢复控件后移动焦点，截断与不确定目标有提�
   panel.close();
 });
 
-test('现查从服务端绘制卡态并复制 UUID，体检按勾选与表单生成可复制 verdict', async () => {
+test('现查展示主机资源与逐卡进程归属，保留 UUID 操作和严格体检请求', async () => {
   const launch = `export CUDA_VISIBLE_DEVICES="${UUID}"\nnohup setsid python train.py > /home/zhourui/train.log 2>&1 < /dev/null &`;
+  const apps = [
+    {gpu_uuid: OTHER_UUID, pid: 91, process_name: 'python', used_memory_mib: 7000},
+    {gpu_uuid: THIRD_UUID.toLowerCase(), pid: 92, process_name: XSS, used_memory_mib: 43008},
+    {gpu_uuid: FOURTH_UUID, pid: 93, process_name: '/home/alice/private_project/.venv/bin/python3.11', used_memory_mib: 4096},
+  ];
+  const metrics = hostMetrics();
+  metrics.memory = {...metrics.memory, used_mib: 92160, used_percent: 93.8, high_usage: true};
+  metrics.cpu = {...metrics.cpu, cores: 8, high_load: true};
+  metrics.disks.push({mount: `/${XSS}`, used_gib: 25, total_gib: 100, avail_gib: 75, used_percent: 25});
   const {panel, find, action, calls, clipboard, checkbox, input, change} = harness(call => {
     if (call.path === '/nodes') return reply({nodes: [node('zju-46', {default_log_path: '/home/zhourui/train.log'})]});
-    if (call.path.endsWith('/probe')) return reply(snapshot([
-      gpu({name: XSS}), gpu({index: 1, uuid: OTHER_UUID, memory_used_mib: 7000, utilization_gpu: 0}),
-    ], [{gpu_uuid: OTHER_UUID, pid: 91}]));
+    if (call.path.endsWith('/probe')) return reply({...snapshot([
+      gpu({name: XSS}), gpu({index: 1, uuid: OTHER_UUID, memory_used_mib: 7000}),
+      gpu({index: 2, uuid: THIRD_UUID, memory_used_mib: 43008, memory_total_mib: 98304,
+        utilization_gpu: 75, temperature_gpu: 67, is_fast: false}),
+      gpu({index: 3, uuid: FOURTH_UUID, memory_used_mib: 4096, utilization_gpu: 15}),
+    ], apps.map((app, index) => ({...app, owner_user: [null, XSS, 'me'][index], is_own: index === 2}))),
+    host_metrics: metrics, unknown_owner_pids: [91]});
     if (call.body.cluster_active_fast_gpus === 8) return reply({
       allowed: false, launch_command: XSS, violations: [{code: 'CLUSTER_FAST_CAP_EXCEEDED', severity: 'block', message: XSS}],
     });
@@ -530,11 +551,33 @@ test('现查从服务端绘制卡态并复制 UUID，体检按勾选与表单生
   await panel.open();
   await action('probe').emit('click');
   assert.equal(calls[1].path, '/nodes/zju-46/probe');
-  assert.equal(find('probe-output').querySelector('img'), null);
-  assert.match(find('probe-output').textContent, /RTX PRO 6000/);
-  assert.match(find('probe-output').textContent, /1 张空闲/);
-  assert.match(find('probe-output').textContent, /占显存 0% 利用率封号告警.*91/s);
-  assert.equal(find('probe-output').querySelector('progress').value, '400');
+  const output = find('probe-output');
+  assert.equal(output.querySelector('img'), null);
+  assert.match(output.textContent, /1 张空闲/);
+  assert.match(output.textContent, /占显存 0% 利用率封号告警.*91/s);
+  const host = output.querySelector('section');
+  assert.equal(host['aria-label'], '主机资源');
+  assert.match(host.textContent, /内存.*90\.0 \/ 96\.0 GiB \(93\.8%\) · 高占用.*Swap 1\.0 \/ 4\.0 GiB/s);
+  assert.match(host.textContent, /CPU 负载.*8\.2 \/ 8 核 · 高负载.*1m 8\.2 · 5m 5\.5 · 15m 4\.01/s);
+  assert.match(host.textContent, /硬盘.*90 \/ 100 GiB \(剩余 10 GiB · 90%\) · 高占用/s);
+  assert.equal(host.querySelectorAll('code')[1].textContent, `/${XSS}`);
+  assert.deepEqual(host.querySelectorAll('progress').map(bar => [bar['aria-label'], bar.value]), [
+    ['内存占用', '92160'], ['/ 硬盘占用', '90'], [`/${XSS} 硬盘占用`, '25'],
+  ]);
+  assert.equal(host.querySelectorAll('.gpu-progress-high').length, 2);
+  const [free, idle, peer, own] = output.querySelectorAll('article');
+  assert.match(free.textContent, /空闲.*当前无计算进程/s);
+  assert.equal(free.querySelector('progress').value, '400');
+  assert.match(idle.textContent, /🚨 空转告警.*PID 91/s);
+  assert.match(peer.textContent, /GPU 2.*Slow.*他人占用.*显存 42\.0 \/ 96\.0 GiB \(44%\).*利用率 75%.*温度 67 °C/s);
+  assert.equal(peer.querySelector('.gpu-processes').querySelector('strong').textContent, `他人(${XSS})`);
+  assert.ok(peer.querySelector('.gpu-processes').textContent.includes(XSS));
+  assert.match(peer.querySelector('.gpu-processes').textContent, /PID 92.*43008 MiB/s);
+  assert.deepEqual(peer.querySelectorAll('progress').map(bar => bar.value), ['43008', '75']);
+  assert.match(own.textContent, /我的任务/);
+  assert.equal(own.querySelector('.gpu-processes').querySelector('strong').textContent, '[我]');
+  assert.match(own.textContent, /PID 93 · python3\.11/);
+  assert.doesNotMatch(output.textContent, /\/home\/alice|private_project/);
   await action('copy-uuid').emit('click');
   assert.deepEqual(clipboard, [UUID]);
   await checkbox(find('probe-output').querySelector('[data-gpu-index]'));
@@ -547,6 +590,7 @@ test('现查从服务端绘制卡态并复制 UUID，体检按勾选与表单生
   await input('vram', '512');
   await find('preflight-form').emit('submit');
   assert.deepEqual(calls.at(-1).body.selected_uuids, [UUID]);
+  assert.deepEqual(calls.at(-1).body.apps, apps);
   assert.deepEqual(calls.at(-1).body.my_pids, [12, 34]);
   assert.equal(calls.at(-1).body.log_path, '/home/zhourui/train.log');
   assert.equal(calls.at(-1).body.requested_vram_mib, 512);
@@ -567,12 +611,20 @@ test('现查从服务端绘制卡态并复制 UUID，体检按勾选与表单生
 test('多节点总览只探查已勾选的可用节点，显示跨节点告警并用现成卡态回填体检', async () => {
   const alert = {node_alias: 'train', gpu_uuid: UUID, pids: [41, 42], message: `${UUID} · PID 41, 42 ${XSS}`};
   const slow = gpu({index: 1, uuid: OTHER_UUID, name: 'A6000', is_fast: false});
-  const apps = [41, 42].map(pid => ({gpu_uuid: UUID, pid}));
-  const otherCard = gpu({uuid: 'GPU-00f90021-a8da-2428-6658-000000000003', memory_used_mib: 7000});
+  const apps = [41, 42].map(pid => ({gpu_uuid: UUID, pid, process_name: 'train.py', used_memory_mib: 3500,
+    owner_user: 'me', is_own: true}));
+  const otherCard = gpu({uuid: THIRD_UUID, memory_used_mib: 7000, utilization_gpu: 50, temperature_gpu: 64});
   const results = [
     overviewProbe('train', {...snapshot([gpu({memory_used_mib: 7000}), slow], apps),
-      own_gpu_uuids: [UUID.toLowerCase()], own_pids: [41, 42], zero_util_alerts: [alert]}),
-    overviewProbe('eval', {...snapshot([otherCard], [{gpu_uuid: otherCard.uuid, pid: 12}]), current_user: null,
+      host_metrics: hostMetrics(), own_gpu_uuids: [UUID.toLowerCase()], own_pids: [41, 42], zero_util_alerts: [alert]}),
+    overviewProbe('eval', {...snapshot([otherCard], [
+      {gpu_uuid: THIRD_UUID, pid: 12, owner_user: 'me', is_own: true, process_name: 'C:\\private_project\\eval.py', used_memory_mib: 5000},
+      {gpu_uuid: THIRD_UUID, pid: 13, owner_user: XSS, is_own: false, process_name: 'python', used_memory_mib: 2000},
+    ]), current_user: null, host_metrics: hostMetrics({
+      memory: {used_mib: 30720, total_mib: 65536, used_percent: 46.9},
+      cpu: {load_1m: 40, cores: 32, high_load: true},
+      disks: [{mount: `/${XSS}`, used_percent: 97, avail_gib: 3, high_usage: true}],
+    }),
       own_gpu_uuids: [otherCard.uuid.toLowerCase()], own_pids: [12]}),
   ];
   const {panel, find, action, calls, checkbox, input, document} = harness(call => {
@@ -626,8 +678,27 @@ test('多节点总览只探查已勾选的可用节点，显示跨节点告警�
   assert.match(output.textContent, /集群空闲卡 \/ 总卡\s*1 \/ 3\s*Fast GPU 0 \/ 2/);
   assert.match(output.textContent, /我已占 Fast GPU\s*2 \/ 8\s*剩余 6 张/);
   assert.match(output.textContent, /半数上限 1 张.*我的占卡 1 张 · 我的 PID 41, 42.*空转告警 1 条/s);
-  const oneCardNode = output.querySelectorAll('article')[1];
+  const [twoCardNode, oneCardNode] = output.querySelectorAll('article');
   assert.match(oneCardNode.textContent, /空闲 \/ 总卡 0 \/ 1 张\s*· 半数上限 1 张/);
+  const trainHost = twoCardNode.querySelector('.gpu-host-strip');
+  assert.match(trainHost.textContent, /内存.*42\.5 \/ 96\.0 GiB \(44\.3%\).*CPU 负载.*8\.2 \/ 64 核.*硬盘.*90% \(剩 10 GiB\)/s);
+  assert.equal(trainHost.querySelector('code').textContent, '/');
+  const evalHost = oneCardNode.querySelector('.gpu-host-strip');
+  assert.match(evalHost.textContent, /内存.*30\.0 \/ 64\.0 GiB \(46\.9%\).*CPU 负载.*40 \/ 32 核 · 高负载.*硬盘.*97% \(剩 3 GiB\) · 高占用/s);
+  assert.equal(evalHost.querySelector('code').textContent, `/${XSS}`);
+  assert.equal(evalHost.querySelectorAll('.gpu-danger').length, 2);
+  const trainCards = twoCardNode.querySelectorAll('.gpu-overview-gpu');
+  assert.equal(trainCards.length, 2);
+  assert.match(trainCards[0].textContent, /GPU 0.*RTX PRO 6000.*Fast.*🚨 空转告警.*6\.8 \/ 48\.0 GiB.*利用率 0%.*42 °C/s);
+  assert.deepEqual(trainCards[0].querySelector('.gpu-processes').querySelectorAll('strong').map(el => el.textContent), ['[我]', '[我]']);
+  assert.match(trainCards[1].textContent, /GPU 1.*A6000.*Slow.*空闲.*0\.4 \/ 48\.0 GiB.*利用率 0%.*42 °C/s);
+  const evalCards = oneCardNode.querySelectorAll('.gpu-overview-gpu');
+  assert.equal(evalCards.length, 1);
+  assert.match(evalCards[0].textContent, /GPU 0.*RTX PRO 6000.*Fast.*我的任务.*6\.8 \/ 48\.0 GiB.*利用率 50%.*64 °C/s);
+  assert.deepEqual(evalCards[0].querySelectorAll('progress').map(bar => bar.value), ['7000', '50']);
+  assert.deepEqual(evalCards[0].querySelector('.gpu-processes').querySelectorAll('strong').map(el => el.textContent), ['[我]', `他人(${XSS})`]);
+  assert.match(evalCards[0].textContent, /PID 12 · eval\.py/);
+  assert.doesNotMatch(evalCards[0].textContent, /private_project/);
   assert.equal(find('overview-note').textContent, '批量探查完成。');
 
   await action('overview-open-node').emit('click');
@@ -652,6 +723,53 @@ test('多节点总览只探查已勾选的可用节点，显示跨节点告警�
   await action('select-node', 1).emit('click');
   assert.equal(find('fast-count').value, '6');
   assert.equal(find('own-pids').value, '');
+  panel.close();
+});
+
+test('磁盘超时保留卡态和告警，内存未知与实测耗尽分开显示，体检自动带上已识别 PID', async () => {
+  const gpus = [gpu({memory_used_mib: 8128}), gpu({index: 1, uuid: OTHER_UUID, memory_used_mib: 0})];
+  const apps = [{gpu_uuid: UUID, pid: 1313, owner_user: null, is_own: true, process_name: 'python', used_memory_mib: 8128}];
+  const reports = [
+    hostMetrics({memory: {total_mib: 98304, used_mib: null, used_percent: null, high_usage: false,
+      swap_total_mib: 4096, swap_used_mib: null}, disks: [], disks_unavailable: true}),
+    hostMetrics({memory: {total_mib: 98304, used_mib: 98304, used_percent: 100, high_usage: true,
+      swap_total_mib: 4096, swap_used_mib: null}, disks: [], disks_unavailable: true}),
+    {memory: null, cpu: null, disks: [], disks_unavailable: true},
+  ];
+  const {panel, find, action, calls, checkbox} = harness(call => {
+    if (call.path === '/nodes') return reply({nodes: [node('train')]});
+    if (call.path === '/nodes/train/probe') return reply({...snapshot(gpus, apps), own_pids: [1313],
+      own_gpu_uuids: [UUID.toLowerCase()], host_metrics: reports.shift()});
+    assert.equal(call.path, '/preflight');
+    return reply({allowed: false, violations: [{code: 'NODE_HALF_QUOTA_EXCEEDED', severity: 'block', message: '最多占用 1 张'}]});
+  });
+  await panel.open();
+  await action('probe').emit('click');
+  const output = find('probe-output');
+  let host = output.querySelector('section');
+  const diskNotice = /硬盘.*探测超时（已保留 GPU \/ 内存 \/ CPU）/s;
+  assert.match(host.textContent, diskNotice);
+  assert.match(host.textContent, /内存.*未知 \/ 96\.0 GiB.*CPU 负载.*8\.2 \/ 64 核/s);
+  assert.doesNotMatch(host.textContent, /100%|高占用|Swap/);
+  assert.equal(host.querySelector('progress'), null);
+  assert.equal(output.dataset.error, 'false');
+  assert.match(output.textContent, /占显存 0% 利用率封号告警.*1313/s);
+  await checkbox(output.querySelectorAll('[data-gpu-index]')[1]);
+  await find('tab-preflight').emit('click');
+  await find('preflight-form').emit('submit');
+  assert.deepEqual(calls.at(-1).body.my_pids, [1313]);
+  assert.deepEqual(calls.at(-1).body.selected_uuids, [OTHER_UUID]);
+  assert.match(find('verdict').textContent, /BLOCK.*NODE_HALF_QUOTA_EXCEEDED/s);
+
+  await find('tab-nodes').emit('click');
+  await action('probe').emit('click');
+  host = output.querySelector('section');
+  assert.match(host.textContent, /内存.*96\.0 \/ 96\.0 GiB \(100%\) · 高占用/s);
+  assert.doesNotMatch(host.textContent, /Swap/);
+  assert.equal(host.querySelector('.gpu-progress-high').value, '98304');
+  await action('probe').emit('click');
+  assert.match(output.querySelector('section').textContent, diskNotice);
+  assert.equal(output.dataset.error, 'false');
   panel.close();
 });
 
@@ -797,6 +915,7 @@ test('单节点现查在 PID 留空时自动回填并保留手动输入', async 
   await action('probe').emit('click');
   assert.equal(find('own-pids').value, '41, 42');
   assert.match(find('probe-note').textContent, /已自动填入本节点我的 PID：41, 42/);
+  assert.equal(find('probe-output').querySelector('section'), null);
   await input('own-pids', '55');
   await action('probe').emit('click');
   assert.equal(find('own-pids').value, '55');
