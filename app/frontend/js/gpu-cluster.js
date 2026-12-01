@@ -15,6 +15,8 @@
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   })[char]);
   const formatMetric = value => Number.isFinite(value) ? String(Number(value.toPrecision(5))) : '—';
+  const formatGiB = mib => Number.isFinite(mib) ? (mib / 1024).toFixed(1) : '—';
+  const formatPercent = value => Number.isFinite(value) ? `${formatMetric(value)}%` : '—';
   let session = null;
   let registeredNodes = null;
   let nodeListRevision = 0;
@@ -138,6 +140,108 @@
     </svg>`;
   }
 
+  function renderProgress(value, max, label, high = false) {
+    if (!Number.isFinite(value) || !Number.isFinite(max) || max <= 0) return '';
+    return `<progress value="${Math.min(max, Math.max(0, value))}" max="${max}" aria-label="${escapeHtml(label)}"${high ? ' class="gpu-progress-high"' : ''}></progress>`;
+  }
+
+  function renderHostMetrics(hostMetrics, compact) {
+    const {memory, cpu, disks = [], disks_unavailable: disksUnavailable} = hostMetrics ?? {};
+    if (!memory && !cpu && !disks.length && !disksUnavailable) return '';
+    const memoryKnown = memory?.used_mib != null;
+    const memoryHigh = memoryKnown && memory.high_usage;
+    const heading = label => compact ? `<strong>${label}</strong>` : `<h3>${label}</h3>`;
+    const resourceClass = (warning = false) => `${compact ? 'gpu-host-item' : 'gpu-card gpu-stack gpu-host-item'}${warning ? ' gpu-danger' : ''}`;
+    return `<section class="${compact ? 'gpu-host-strip' : 'gpu-grid'}" aria-label="主机资源">
+      ${memory ? `<div class="${resourceClass(memoryHigh)}">
+        ${heading('🧠 内存')}
+        <span>${memoryKnown ? formatGiB(memory.used_mib) : '未知'} / ${formatGiB(memory.total_mib)} GiB${memoryKnown ? ` (${formatPercent(memory.used_percent)})` : ''}${memoryHigh ? ' · 高占用' : ''}</span>
+        ${compact ? '' : renderProgress(memory.used_mib, memory.total_mib, '内存占用', memoryHigh)}
+        ${!compact && memory.swap_used_mib > 0 ? `<span class="gpu-muted">Swap ${formatGiB(memory.swap_used_mib)} / ${formatGiB(memory.swap_total_mib)} GiB</span>` : ''}
+      </div>` : ''}
+      ${cpu ? `<div class="${resourceClass(cpu.high_load)}">
+        ${heading('⚙️ CPU 负载')}
+        <span>${formatMetric(cpu.load_1m)} / ${formatMetric(cpu.cores)} 核${cpu.high_load ? ' · 高负载' : ''}</span>
+        ${compact ? '' : `<span class="gpu-muted">1m ${formatMetric(cpu.load_1m)} · 5m ${formatMetric(cpu.load_5m)} · 15m ${formatMetric(cpu.load_15m)}</span>`}
+      </div>` : ''}
+      ${disks.length || disksUnavailable ? `<div class="${resourceClass()}">
+        ${heading('💾 硬盘')}
+        ${disksUnavailable && !disks.length ? '<span class="gpu-muted">探测超时（已保留 GPU / 内存 / CPU）</span>' : ''}
+        ${disks.map(disk => `<div class="${compact ? 'gpu-host-item' : 'gpu-gauges'}${disk.high_usage ? ' gpu-danger' : ''}">
+          <span><code>${escapeHtml(disk.mount)}</code>${compact
+            ? ` ${formatPercent(disk.used_percent)} (剩 ${formatMetric(disk.avail_gib)} GiB)`
+            : ` · ${formatMetric(disk.used_gib)} / ${formatMetric(disk.total_gib)} GiB (剩余 ${formatMetric(disk.avail_gib)} GiB · ${formatPercent(disk.used_percent)})`}${disk.high_usage ? ' · 高占用' : ''}</span>
+          ${compact ? '' : renderProgress(disk.used_percent, 100, `${disk.mount} 硬盘占用`, disk.high_usage)}
+        </div>`).join('')}
+      </div>` : ''}
+    </section>`;
+  }
+
+  function renderGpuCards(data, compact, alerts = data.zero_util_alerts ?? evaluateLocalAlerts(data.gpus, data.apps)) {
+    const ownPids = new Set(data.own_pids);
+    const unknownPids = new Set(data.unknown_owner_pids);
+    const ownUuids = new Set(data.own_gpu_uuids?.map(uuid => uuid.toLowerCase()));
+    const freeUuids = new Set(data.free_gpus.map(gpu => gpu.uuid.toLowerCase()));
+    const alertUuids = new Set(alerts.map(alert => alert.gpu_uuid.toLowerCase()));
+    const appsByGpu = new Map();
+    for (const app of data.apps ?? []) {
+      const key = app.gpu_uuid.toLowerCase();
+      if (!appsByGpu.has(key)) appsByGpu.set(key, []);
+      appsByGpu.get(key).push({...app, isOwn: app.is_own ?? ownPids.has(app.pid), ownerUnknown: unknownPids.has(app.pid)});
+    }
+    const cards = data.gpus.map((gpu, index) => {
+      const key = gpu.uuid.toLowerCase();
+      const apps = appsByGpu.get(key) ?? [];
+      const total = gpu.memory_total_mib, used = gpu.memory_used_mib;
+      const vramPercent = Number.isFinite(used) && Number.isFinite(total) && total > 0
+        ? Math.min(100, Math.max(0, Math.round(100 * used / total))) : null;
+      let status = '卡态未知', tone = '';
+      if (alertUuids.has(key)) {
+        status = '🚨 空转告警'; tone = 'gpu-danger';
+      } else if (ownUuids.has(key) || apps.some(app => app.isOwn)) {
+        status = '我的任务'; tone = 'gpu-pass';
+      } else if (apps.some(app => !app.ownerUnknown)) {
+        status = '他人占用'; tone = 'gpu-warn';
+      } else if (apps.length || (Number.isFinite(used) && !freeUuids.has(key))) {
+        status = '占用归属未知'; tone = 'gpu-warn';
+      } else if (freeUuids.has(key)) {
+        status = '空闲'; tone = 'gpu-pass';
+      }
+      const identity = `<div class="gpu-row">
+        <strong>GPU ${escapeHtml(gpu.index ?? index)} · ${escapeHtml(gpu.name)}</strong>
+        <span class="gpu-pill">${gpu.is_fast ? 'Fast' : 'Slow'}</span>
+        <span class="gpu-pill ${tone}">${status}</span>
+      </div>`;
+      const gauges = `<div class="gpu-gauges">
+        <span>显存 ${formatGiB(used)} / ${formatGiB(total)} GiB (${formatPercent(vramPercent)})</span>
+        ${renderProgress(used, total, '显存占用')}
+      </div>
+      <div class="gpu-gauges">
+        <span>利用率 ${formatPercent(gpu.utilization_gpu)}</span>
+        ${renderProgress(gpu.utilization_gpu, 100, 'GPU 利用率')}
+      </div>
+      <span>温度 ${formatMetric(gpu.temperature_gpu)} °C</span>`;
+      const processes = apps.length ? `<ul class="gpu-processes" aria-label="计算进程">${apps.map(app => {
+        const username = app.owner_user ? `(${escapeHtml(app.owner_user)})` : '';
+        const owner = app.isOwn ? '[我]' : `${app.ownerUnknown ? '归属未知' : '他人'}${username}`;
+        const processName = (app.process_name ?? '').split(/[/\\]/).map(part => part.trim()).filter(Boolean).at(-1);
+        return `<li><strong>${owner}</strong> · PID ${escapeHtml(app.pid)} · ${escapeHtml(processName || '—')}
+          · ${formatMetric(app.used_memory_mib)} MiB</li>`;
+      }).join('')}</ul>` : '<p class="gpu-muted">当前无计算进程</p>';
+      if (compact) return `<li class="gpu-overview-gpu">${identity}${gauges}${processes}</li>`;
+      return `<article class="gpu-card gpu-stack">
+        ${identity}${gauges}${processes}
+        <code>${escapeHtml(gpu.uuid)}</code>
+        <div class="gpu-row gpu-between">
+          <label class="gpu-row"><input type="checkbox" data-gpu-index="${index}"${UUID.test(gpu.uuid) ? '' : ' disabled'}>选择 GPU ${escapeHtml(gpu.index ?? index)}</label>
+          <button type="button" data-action="copy-uuid" data-index="${index}">复制 UUID</button>
+        </div>
+      </article>`;
+    }).join('');
+    if (!cards) return '<p class="gpu-muted">未发现 GPU</p>';
+    return compact ? `<ul class="gpu-overview-gpus" aria-label="逐卡明细">${cards}</ul>` : `<div class="gpu-grid">${cards}</div>`;
+  }
+
   function installStyles() {
     if (document.getElementById(STYLES)) return;
     const style = document.createElement('style');
@@ -205,7 +309,18 @@
         background:color-mix(in srgb, var(--error) 9%, var(--bg-elevated));}
       #ra-gpu-cluster-modal .gpu-pill {display:inline-block; padding:1px 6px; border:1px solid var(--border-strong);
         border-radius:20px; font-size:11px; white-space:nowrap;}
-      #ra-gpu-cluster-modal .gpu-card progress {width:100%; height:7px; accent-color:var(--info);}
+      #ra-gpu-cluster-modal .gpu-card progress {width:100%; height:7px; margin:0; accent-color:var(--info);}
+      #ra-gpu-cluster-modal .gpu-card .gpu-progress-high {accent-color:var(--error);}
+      #ra-gpu-cluster-modal .gpu-host-item, #ra-gpu-cluster-modal .gpu-overview-gpu {overflow-wrap:anywhere;}
+      #ra-gpu-cluster-modal .gpu-host-strip {display:flex; flex-wrap:wrap; gap:5px 16px; font-size:12px;
+        padding:8px; border:1px solid var(--border); border-radius:6px;}
+      #ra-gpu-cluster-modal .gpu-host-strip .gpu-host-item {display:inline-flex; flex-wrap:wrap; gap:4px 8px;}
+      #ra-gpu-cluster-modal .gpu-gauges {display:grid; gap:4px; align-content:start;}
+      #ra-gpu-cluster-modal :is(.gpu-processes,.gpu-overview-gpus) {padding:0; list-style:none;}
+      #ra-gpu-cluster-modal .gpu-processes {display:grid; gap:4px; font-size:12px; overflow-wrap:anywhere;}
+      #ra-gpu-cluster-modal .gpu-overview-gpu {display:grid; align-items:center; gap:6px 12px; padding:8px 0;
+        grid-template-columns:minmax(160px,1.6fr) minmax(125px,1fr) minmax(75px,.65fr) auto minmax(145px,1.3fr);
+        border-top:1px solid var(--border); font-size:12px;}
       #ra-gpu-cluster-modal :is(code,pre) {font:12px/1.5 ui-monospace,Menlo,Consolas,monospace; overflow-wrap:anywhere;}
       #ra-gpu-cluster-modal pre {white-space:pre-wrap; overflow:auto; max-height:220px; padding:9px;
         border:1px solid var(--border); border-radius:6px; background:var(--bg-code);}
@@ -226,6 +341,14 @@
       @container studio-canvas (max-width:670px) {
         #ra-gpu-cluster-modal .gpu-node-layout, #ra-gpu-cluster-modal .gpu-fields {grid-template-columns:minmax(0,1fr);}
         #ra-gpu-cluster-modal .gpu-panel {padding:12px;}
+      }
+      @media (max-width:780px) {
+        #ra-gpu-cluster-modal .gpu-overview-gpu {grid-template-columns:repeat(2,minmax(0,1fr));}
+        #ra-gpu-cluster-modal .gpu-overview-gpu > :first-child, #ra-gpu-cluster-modal .gpu-overview-gpu > :last-child {grid-column:1/-1;}
+      }
+      @container studio-canvas (max-width:780px) {
+        #ra-gpu-cluster-modal .gpu-overview-gpu {grid-template-columns:repeat(2,minmax(0,1fr));}
+        #ra-gpu-cluster-modal .gpu-overview-gpu > :first-child, #ra-gpu-cluster-modal .gpu-overview-gpu > :last-child {grid-column:1/-1;}
       }`;
     document.head.appendChild(style);
   }
@@ -304,7 +427,7 @@
             <div class="gpu-row">
               <button id="gpu-save" type="submit" class="gpu-primary">保存节点</button>
               <button type="button" data-action="remove">移除节点</button>
-              <button id="gpu-probe" type="button" data-action="probe">📡 现查 nvidia-smi</button>
+              <button id="gpu-probe" type="button" data-action="probe">📡 现查主机与 GPU</button>
             </div>
           </form>
           <p id="gpu-probe-note" class="gpu-muted gpu-note" role="status"></p>
@@ -1021,8 +1144,12 @@
             ${ownershipUnknown(item) ? `<p class="gpu-warn">进程归属未知${item.unknown_owner_pids?.length
               ? ` · PID ${escapeHtml(item.unknown_owner_pids.join(', '))}` : ''}</p>` : ''}
             ${newerSingleProbe(item) ? '<p class="gpu-muted">已有更新的单节点现查</p>' : ''}
-            <p class="${item.zero_util_alerts.length ? 'gpu-danger' : 'gpu-muted'}">空转告警 ${escapeHtml(item.zero_util_alerts.length)} 条</p>
-            <div><button type="button" data-action="overview-open-node" data-index="${index}">进入此节点体检 →</button></div>`
+            <div class="gpu-row gpu-between">
+              <p class="${item.zero_util_alerts.length ? 'gpu-danger' : 'gpu-muted'}">空转告警 ${escapeHtml(item.zero_util_alerts.length)} 条</p>
+              <button type="button" data-action="overview-open-node" data-index="${index}">进入此节点体检 →</button>
+            </div>
+            ${renderHostMetrics(item.host_metrics, true)}
+            ${renderGpuCards(item, true)}`
             : `<p class="gpu-muted">${escapeHtml(item.error)}</p>`}
         </article>`).join('');
       find('overview-output').innerHTML = `
@@ -1038,7 +1165,7 @@
             <strong>${escapeHtml(summary.own_fast_gpus_total)} / ${escapeHtml(summary.cluster_fast_cap)}</strong>
             <p>剩余 ${escapeHtml(summary.own_fast_remaining)} 张${summary.own_fast_over_cap ? ' · 已超上限' : ''}</p></div>
         </div>
-        <div class="gpu-grid">${cards}</div>`;
+        <div class="gpu-stack">${cards}</div>`;
       const {missingNodes, missingOwners, stale} = overviewCoverage();
       note('overview-note', '批量探查完成。'
         + (missingNodes ? '有节点未完成探查，统计仅涵盖成功探查的节点。' : '')
@@ -1109,27 +1236,13 @@
 
     function renderProbe(data, alerts = data.zero_util_alerts ?? evaluateLocalAlerts(data.gpus, data.apps)) {
       const {gpus, half_quota_limit: limit, free_gpus: free} = data;
-      const cards = gpus.map((gpu, index) => {
-        const total = gpu.memory_total_mib, used = gpu.memory_used_mib;
-        const vram = Number.isFinite(used) && Number.isFinite(total) && total > 0
-          ? `<progress value="${Math.min(total, Math.max(0, used))}" max="${total}" aria-label="显存占用"></progress>` : '';
-        return `<article class="gpu-card gpu-stack">
-          <div class="gpu-row gpu-between"><h3>${escapeHtml(gpu.name)}</h3><span class="gpu-pill">${gpu.is_fast ? 'Fast' : 'Slow'}</span></div>
-          ${vram}
-          <p class="gpu-muted">${escapeHtml(used ?? '—')} / ${escapeHtml(total ?? '—')} MiB · 利用率 ${escapeHtml(gpu.utilization_gpu ?? '—')}% · ${escapeHtml(gpu.temperature_gpu ?? '—')} °C</p>
-          <code>${escapeHtml(gpu.uuid)}</code>
-          <div class="gpu-row gpu-between">
-            <label class="gpu-row"><input type="checkbox" data-gpu-index="${index}"${UUID.test(gpu.uuid) ? '' : ' disabled'}>选择 GPU ${escapeHtml(gpu.index ?? index)}</label>
-            <button type="button" data-action="copy-uuid" data-index="${index}">复制 UUID</button>
-          </div>
-        </article>`;
-      }).join('');
       find('probe-output').innerHTML = `
         ${alerts.length ? `<div class="gpu-banner gpu-danger" role="alert"><strong>🚨 占显存 0% 利用率封号告警</strong>
           ${alerts.map(alert => `<p>${escapeHtml(alert.message)}</p>`).join('')}</div>` : ''}
         ${data.unknown_owner_pids?.length ? `<p class="gpu-warn">进程归属未知 · PID ${escapeHtml(data.unknown_owner_pids.join(', '))}</p>` : ''}
         <p class="gpu-muted">${gpus.length} 张 GPU · ${free.length} 张空闲 · 本节点占用上限 ${escapeHtml(limit)} 张</p>
-        <div class="gpu-grid">${cards}</div>`;
+        ${renderHostMetrics(data.host_metrics, false)}
+        ${renderGpuCards(data, false, alerts)}`;
       find('probe-output').dataset.error = 'false';
     }
 
@@ -1138,7 +1251,7 @@
       if (!canProbe(node)) return;
       clearProbe();
       const sequence = ++probeSequence;
-      note('probe-output', '正在读取 nvidia-smi…');
+      note('probe-output', '正在探查主机资源与 GPU…');
       return request('probe', '/nodes/' + encodeURIComponent(node.alias) + '/probe', {
         method: 'POST',
         success(data) {
@@ -1193,11 +1306,14 @@
         note('verdict', 'PID 须为正整数，请用逗号分隔。', true);
         return;
       }
+      const apps = probe.apps.map(({gpu_uuid, pid, process_name, used_memory_mib}) => ({
+        gpu_uuid, pid, process_name, used_memory_mib,
+      }));
       note('verdict', '正在运行防封号体检…');
       return request('preflight', '/preflight', {
         method: 'POST',
         body: {
-          node_alias: current().alias, gpus: probe.gpus, apps: probe.apps, selected_uuids: [...selection],
+          node_alias: current().alias, gpus: probe.gpus, apps, selected_uuids: [...selection],
           task_type: value('task'), cluster_active_fast_gpus: Number(value('fast-count')), my_pids: pids,
           allow_coshare: checked('coshare'), requested_vram_mib: value('vram') === '' ? null : Number(value('vram')),
           command: value('command'), log_path: value('launch-path'), banned: blocked(current()),

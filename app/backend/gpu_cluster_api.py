@@ -30,8 +30,9 @@ from core.gpu_antiban import (
     COSHARE_MARGIN_MIB, DEFAULT_ACCOUNT, FAST_GPU_CAP, OCCUPIED_MIB, ZERO_UTIL_MEMORY_MIB,
     SSH_ALIAS, ZERO_UTIL_THRESHOLD, build_compliant_launch, detect_zero_util_alerts, evaluate_preflight,
     half_quota_limit, identify_own_gpu_usage, is_free_gpu, normalize_ssh_hostname, normalize_ssh_port,
-    parse_nvidia_smi_apps, parse_nvidia_smi_gpus, parse_process_owners, parse_training_metrics,
-    read_ssh_config, strip_ansi, summarize_cluster_overview,
+    parse_host_cpu, parse_host_disks, parse_host_memory, parse_nvidia_smi_apps, parse_nvidia_smi_gpus,
+    parse_process_owners, parse_process_user_map, parse_training_metrics,
+    read_ssh_config, sanitize_process_name, strip_ansi, summarize_cluster_overview,
 )
 from core.paths import data_root
 from core.runtime_relay_client import redact_relay_secrets
@@ -49,14 +50,33 @@ _SSH = ("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6",
         "-o", "StrictHostKeyChecking=accept-new", "--")
 _APPS_MARKER = "__RA_GPU_COMPUTE_APPS__"
 _OWNERS_MARKER = "__RA_GPU_PROC_OWNERS__"
+_MEM_MARKER = "__RA_GPU_HOST_MEM__"
+_CPU_MARKER = "__RA_GPU_HOST_CPU__"
+_DISK_MARKER = "__RA_GPU_HOST_DISK__"
+_DISK_TIMEOUT = "__DISK_TIMEOUT__=1"
+_PROBE_SECTION = re.compile(
+    rf"^({_APPS_MARKER}|{_OWNERS_MARKER}|{_MEM_MARKER}|{_CPU_MARKER}|{_DISK_MARKER})$", re.MULTILINE,
+)
 _PROBE_COMMAND = "sh -c " + shlex.quote(
     "nvidia-smi --query-gpu=index,uuid,name,memory.total,memory.used,memory.free,"
     "utilization.gpu,temperature.gpu --format=csv,noheader,nounits"
     f' && printf "\\n{_APPS_MARKER}\\n" && '
     "nvidia-smi --query-compute-apps=gpu_uuid,pid,process_name,used_memory --format=csv,noheader,nounits"
     f' && {{ printf "\\n{_OWNERS_MARKER}\\n" && '
-    'printf "__USER__=%s\\n__UID__=%s\\n" "$(id -un 2>/dev/null)" "$(id -u 2>/dev/null)" && '
-    "ps -eo pid=,euid= 2>/dev/null || true; }"
+    'printf "__USER__=%s\\n__UID__=%s\\n" "$(id -un 2>/dev/null || true)" "$(id -u 2>/dev/null || true)" && '
+    "ps -eo pid=,euid=,user:64= 2>/dev/null || ps -eo pid=,euid=,user= 2>/dev/null || "
+    "ps -eo pid=,euid= 2>/dev/null || true; "
+    f'printf "\\n{_MEM_MARKER}\\n" && cat /proc/meminfo 2>/dev/null || true; '
+    f'printf "\\n{_CPU_MARKER}\\n"; '
+    'cores=$(grep -c "^processor" /proc/cpuinfo 2>/dev/null) || '
+    'cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || cores=; '
+    'printf "__CORES__=%s\\n__LOAD__=" "$cores" && cat /proc/loadavg 2>/dev/null || true; '
+    f'printf "\\n{_DISK_MARKER}\\n__HOME__=%s\\n" "${{HOME:-/home}}" && '
+    'if timeout -k 1 1 true 2>/dev/null; then '
+    'for p in / "${HOME:-/home}" /tmp /data /mnt; do timeout -k 1 1 env LC_ALL=C df -Pk "$p" 2>/dev/null || true; done; '
+    'elif timeout 1 true 2>/dev/null; then '
+    'for p in / "${HOME:-/home}" /tmp /data /mnt; do timeout 1 env LC_ALL=C df -Pk "$p" 2>/dev/null || true; done; '
+    'else LC_ALL=C df -Plk / "${HOME:-/home}" /tmp /data /mnt 2>/dev/null || LC_ALL=C df -Plk / 2>/dev/null || true; fi; }'
 )
 _SSH_DIAGNOSTICS = (
     ("permission denied", "SSH 认证失败，请检查本机 SSH 配置与权限。"),
@@ -334,20 +354,38 @@ def _redact_log(text: str) -> str:
 
 
 def _parse_probe_output(alias: str, output: str, explicit_pids: set[int] | None = None) -> dict:
-    cards, marker, apps_output = output.partition(f"\n{_APPS_MARKER}\n")
+    cards, *parts = _PROBE_SECTION.split(output.replace("\r\n", "\n"))
+    sections = dict(zip(parts[::2], parts[1::2]))
     gpus = parse_nvidia_smi_gpus(cards)
-    if not marker or (not gpus and "no devices were found" not in cards.casefold()):
+    if _APPS_MARKER not in sections or (not gpus and "no devices were found" not in cards.casefold()):
         raise HTTPException(502, "未收到可识别的 nvidia-smi GPU 数据。")
-    apps_output, _, owners_output = apps_output.partition(f"\n{_OWNERS_MARKER}\n")
-    apps = parse_nvidia_smi_apps(apps_output)
+    apps = parse_nvidia_smi_apps(sections[_APPS_MARKER])
+    owners_output = sections.get(_OWNERS_MARKER, "")
     current_user, current_uid, pid_owners = parse_process_owners(owners_output)
+    owners = identify_own_gpu_usage(gpus, apps, current_uid, pid_owners, explicit_pids)
+    own_pids = set(owners["own_pids"])
+    usernames = parse_process_user_map(owners_output)
+    for app in apps:
+        app.update(process_name=sanitize_process_name(app["process_name"]),
+                   owner_user=usernames.get(app["pid"]), is_own=app["pid"] in own_pids)
+    memory = parse_host_memory(sections.get(_MEM_MARKER, ""))
+    cpu = parse_host_cpu(sections.get(_CPU_MARKER, ""))
+    disk_output = sections.get(_DISK_MARKER, "")
+    disks_unavailable = _DISK_TIMEOUT in disk_output.splitlines()
+    disks = [] if disks_unavailable else parse_host_disks(disk_output)
+    host_metrics = None
+    if memory or cpu or disks or disks_unavailable:
+        host_metrics = {"memory": memory, "cpu": cpu, "disks": disks}
+        if disks_unavailable:
+            host_metrics["disks_unavailable"] = True
     return {
         "status": "ok", "node_alias": alias, "gpus": gpus, "apps": apps,
+        "host_metrics": host_metrics,
         "zero_util_alerts": detect_zero_util_alerts(gpus, apps),
         "half_quota_limit": half_quota_limit(len(gpus)),
         "free_gpus": [gpu for gpu in gpus if is_free_gpu(gpu)],
         "current_user": current_user, "current_uid": current_uid,
-        **identify_own_gpu_usage(gpus, apps, current_uid, pid_owners, explicit_pids),
+        **owners,
     }
 
 
@@ -417,7 +455,8 @@ def register_gpu_cluster_routes(
 
         return check_target
 
-    def ssh(alias: str, *command: str, check_target=None, cancel_event: Event | None = None) -> str:
+    def ssh(alias: str, *command: str, check_target=None, cancel_event: Event | None = None,
+            partial_after_marker: str | None = None) -> str:
         if cancel_event is not None and cancel_event.is_set():
             raise _ProbeCancelled()
         # 共享锁把封禁检查与本次 SSH 请求放在同一个配置版本内。
@@ -434,6 +473,14 @@ def register_gpu_cluster_routes(
                 result = run([*_SSH, node.alias, *command], shell=False, capture_output=True,
                              encoding="utf-8", errors="replace", timeout=12)
             except subprocess.TimeoutExpired as exc:
+                if partial_after_marker == _DISK_MARKER:
+                    partial = exc.stdout or ""
+                    if isinstance(partial, bytes):
+                        partial = partial.decode("utf-8", errors="replace")
+                    partial = partial.replace("\r\n", "\n")
+                    marker = re.search(rf"^{_DISK_MARKER}\n", partial, re.MULTILINE)
+                    if marker:
+                        return partial[:marker.end()] + f"{_DISK_TIMEOUT}\n"
                 raise HTTPException(504, "SSH 查询超时，请稍后重试。") from exc
             except OSError as exc:
                 raise HTTPException(502, "本机无法运行 SSH。") from exc
@@ -505,7 +552,7 @@ def register_gpu_cluster_routes(
 
     @routes.post("/nodes/{alias}/probe")
     def probe(alias: _Alias) -> dict:
-        return _parse_probe_output(alias, ssh(alias, _PROBE_COMMAND))
+        return _parse_probe_output(alias, ssh(alias, _PROBE_COMMAND, partial_after_marker=_DISK_MARKER))
 
     def probe_overview(body: _ClusterOverview, cancel_event: Event) -> dict:
         unique_aliases = {}
@@ -538,7 +585,8 @@ def register_gpu_cluster_routes(
         def probe_node(alias: str) -> dict | None:
             try:
                 # 每个线程用既有 SSH 路径的共享锁复核，避免排队期间配置变化。
-                output = ssh(alias, _PROBE_COMMAND, check_target=check_target, cancel_event=cancel_event)
+                output = ssh(alias, _PROBE_COMMAND, check_target=check_target, cancel_event=cancel_event,
+                             partial_after_marker=_DISK_MARKER)
                 return _parse_probe_output(alias, output, explicit_pids.get(alias.casefold()))
             except _ProbeCancelled:
                 return None
