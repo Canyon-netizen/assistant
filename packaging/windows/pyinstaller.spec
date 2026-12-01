@@ -1,164 +1,135 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for Windows — based on packaging/macos/pyinstaller.spec."""
+"""Windows onedir 打包，资源收集与 macOS spec 保持一致。"""
 
+import importlib.util
 import os
-import sys
 
-block_cipher = None
+from PyInstaller.utils.hooks import (
+    collect_data_files,
+    collect_dynamic_libs,
+    collect_submodules,
+)
 
-# Project root (parent of packaging/)
-ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(SPEC)))
+SPEC_DIR = os.path.dirname(os.path.abspath(SPEC))
+ROOT_DIR = os.path.abspath(os.path.join(SPEC_DIR, "..", ".."))
+assert os.path.isfile(os.path.join(ROOT_DIR, "app", "app.py")), (
+    f"ROOT_DIR 算错了：{ROOT_DIR}/app/app.py 不存在"
+)
 
-# Application config
 APP_NAME = "Assistant"
 APP_VERSION = "1.0.0"
+ICON_PATH = os.path.join(SPEC_DIR, "icon.ico")
 
-# Hidden imports (PyInstaller cannot auto-detect dynamic imports)
-# Base imports from macOS spec + Windows-specific additions
+PROJECT_PACKAGES = [
+    "app", "core", "skills", "agents", "memory", "workflows",
+    "db", "indexer", "telemetry", "training", "sandbox", "plugin_sdk", "prompts",
+    "reading", "mcp_server", "recommend", "router", "executors", "workflow_editor",
+]
+
+
+def _is_runtime_module(name):
+    return not any(
+        part in {"test", "tests"} or part.startswith("test_") or part.endswith("_test")
+        for part in name.split(".")
+    )
+
+
 hidden_imports = [
-    # Anthropic SDK
-    "anthropic",
-    "anthropic._client",
-    "anthropic._errors",
-    "anthropic._utils",
-    "anthropic._models",
-    "anthropic._tokenizer",
-    "anthropic.lib",
-    "anthropic.lib.chat",
-    "anthropic.lib.chat_completions",
-    "anthropic._beta",
-    "anthropic._legacy_api",
-    "anthropic.resources",
-    "anthropic.resources.beta",
-    "anthropic.resources.messages",
-    "anthropic.resources.messages.beta",
-    "anthropic.types",
-    "anthropic.types.beta",
-    "anthropic._api_requestor",
-    # Pydantic
-    "pydantic",
-    "pydantic.main",
-    "pydantic.fields",
-    "pydantic.types",
-    "pydantic_core",
-    # HTTP
-    "httpx",
-    "httpx._client",
-    "httpx._transports",
-    "httpx._transports.default",
-    "httpcore",
-    "httpcore._sync",
-    "httpcore._synchroni",
-    "certifi",
-    "charset_normalizer",
-    "idna",
-    "urllib3",
-    "socksio",
-    # PyQt5 (Windows UI backend)
-    "PyQt5",
-    "PyQt5.QtCore",
-    "PyQt5.QtGui",
-    "PyQt5.QtWidgets",
-    "PyQt5.sip",
-    # Pillow
-    "PIL",
-    "PIL.Image",
-    "PIL.ImageTk",
-    # Standard library
-    "importlib.metadata",
-    "importlib.metadata.version",
-    "concurrent.futures",
-    "json",
-    "threading",
-    "subprocess",
-    "os.path",
-    "pkg_resources",
-    "pkg_resources.resource_string",
-    # Project modules
-    "app",
-    "app.app",
-    "app.backend",
-    "app.backend.server",
-    "app.backend.utils",
-    "core",
-    "core.app",
-    "skills",
-    "skills.registry",
-    "memory",
-    "memory.manager",
-    "agents",
-    "agents.orchestrator",
-    "workflows",
-    # Windows-specific standard library
-    "winreg",
-    "_winreg",
+    # uvicorn 在运行期按字符串加载 loop、protocol 和 lifespan。
+    "uvicorn", "uvicorn.loops", "uvicorn.loops.auto", "uvicorn.loops.asyncio",
+    "uvicorn.protocols", "uvicorn.protocols.http",
+    "uvicorn.protocols.http.auto", "uvicorn.protocols.http.h11_impl",
+    "uvicorn.protocols.http.httptools_impl", "uvicorn.protocols.websockets",
+    "uvicorn.protocols.websockets.auto", "uvicorn.protocols.websockets.websockets_impl",
+    "uvicorn.protocols.websockets.websockets_sansio_impl",
+    "uvicorn.lifespan", "uvicorn.lifespan.on", "uvicorn.lifespan.off", "uvicorn.logging",
+    "fastapi", "fastapi.routing", "fastapi.staticfiles", "fastapi.responses",
+    "fastapi.middleware.cors", "starlette", "starlette.staticfiles", "starlette.responses",
+    "starlette.routing", "starlette.middleware.cors", "starlette.websockets",
+    "anyio", "anyio._backends._asyncio", "pydantic", "pydantic.main", "pydantic.fields",
+    "pydantic_core", "pydantic_core._pydantic_core",
+    "anthropic", "httpx", "httpcore", "httpcore._sync", "httpcore._async",
+    "h11", "certifi", "idna", "yaml", "sqlite3", "fitz", "pymupdf", "psutil",
+    "websockets", "importlib.metadata", "pptx", "lxml", "lxml.etree", "lxml._elementpath",
+    "defusedxml", "defusedxml.minidom", "defusedxml.ElementTree", "PIL", "PIL.Image",
+    "PIL.ImageOps", "PIL.ImageDraw", "PIL.ImageFont", "pypdf", "numpy", "requests",
+    "dateutil", "dateutil.parser", "python_multipart",
+    # Windows 使用 WinForms 和 Edge WebView2，通过 pythonnet 加载 .NET 程序集。
+    "webview", "webview.platforms.edgechromium", "webview.platforms.winforms",
+    "webview.screens", "clr", "pythonnet", "winreg", "_winreg",
     "multiprocessing.popen_spawn_win32",
-    "encodings",
-    "encodings.idna",
-    "encodings.utf_8",
-    "encodings.ascii",
-    "encodings.latin_1",
 ]
+for pkg in PROJECT_PACKAGES:
+    hidden_imports += collect_submodules(pkg, filter=_is_runtime_module)
 
-# Data files (resource packing)
-datas = [
-    # Project code modules
-    (os.path.join(ROOT_DIR, "app"), "app"),
-    (os.path.join(ROOT_DIR, "core"), "core"),
-    (os.path.join(ROOT_DIR, "skills"), "skills"),
-    (os.path.join(ROOT_DIR, "memory"), "memory"),
-    (os.path.join(ROOT_DIR, "agents"), "agents"),
-    (os.path.join(ROOT_DIR, "workflows"), "workflows"),
-    # Config
-    (os.path.join(ROOT_DIR, "config"), "config"),
-    (os.path.join(ROOT_DIR, "prompts"), "prompts"),
+# 这些资源按真实路径访问。技能路由还需要扫描 skills 下的 .py 文件。
+DATA_DIRS = [
+    "app/frontend", "app/assets", "app/i18n", "app/backend/data", "app/shortcuts",
+    "app/windows", "app/accessibility", "app/integration", "app/onboarding",
+    "app/skills", "skills", "prompts/data", "workflows/templates", "config",
+    "agents/designer",
 ]
+_DROP_NAMES = {"__pycache__", ".git", ".pytest_cache", ".mypy_cache", ".DS_Store"}
 
-# Binary files
-binaries = []
 
-# Collect all dependencies via PyInstaller hooks
-from PyInstaller.utils.hooks import collect_all, collect_submodules
+def _add_data_tree(rel):
+    for dirpath, dirnames, filenames in os.walk(os.path.join(ROOT_DIR, rel)):
+        dirnames[:] = sorted(name for name in dirnames if name not in _DROP_NAMES)
+        dest = os.path.relpath(dirpath, ROOT_DIR)
+        for name in sorted(filenames):
+            if name in _DROP_NAMES or name.endswith((".pyc", ".pyo")):
+                continue
+            if dest == "skills" and name == "registry.json":
+                continue
+            datas.append((os.path.join(dirpath, name), dest))
 
-# Collect pydantic data
-datas += collect_all("pydantic")
-datas += collect_all("pydantic_core")
 
-# Collect httpx
-datas += collect_all("httpx")
-datas += collect_all("httpcore")
+datas = [(os.path.join(ROOT_DIR, "db", "schema.sql"), "db")]
+for rel in DATA_DIRS:
+    _add_data_tree(rel)
 
-# Collect anthropic
-datas += collect_all("anthropic")
+for pkg in ("certifi", "pydantic", "webview"):
+    datas += collect_data_files(pkg)
+binaries = collect_dynamic_libs("webview")
 
-# Collect PyQt5
-datas += collect_all("PyQt5")
+if importlib.util.find_spec("pythonnet") is not None:
+    datas += collect_data_files("pythonnet")
+    binaries += collect_dynamic_libs("pythonnet")
+if importlib.util.find_spec("pptx") is not None:
+    hidden_imports += collect_submodules("pptx")
+    datas += collect_data_files("pptx")
+if importlib.util.find_spec("mcp") is not None:
+    hidden_imports += collect_submodules(
+        "mcp", filter=lambda name: name != "mcp.cli" and not name.startswith("mcp.cli.")
+    )
+    datas += collect_data_files("mcp")
+if importlib.util.find_spec("modelscope") is not None:
+    # 模型市场需要 hub，跳过会加载训练和视觉依赖的子包。
+    hidden_imports += collect_submodules(
+        "modelscope",
+        filter=lambda name: not any(
+            part in {"trainers", "cv", "mmcv", "aigc"} for part in name.split(".")
+        ),
+    )
+    datas += collect_data_files("modelscope")
 
-# Collect PIL
-datas += collect_all("PIL")
-
-# Build Analysis — entry point is main.py at project root
 a = Analysis(
-    [os.path.join(ROOT_DIR, "main.py")],
+    [os.path.join(ROOT_DIR, "app", "app.py")],
     pathex=[ROOT_DIR],
     binaries=binaries,
     datas=datas,
     hiddenimports=hidden_imports,
-    hookspath=[],
-    hooksconfig={},
-    runtime_hooks=[],
     excludes=[
-        "tkinter",  # Not used on Windows (PyQt5 instead)
+        "torch", "tensorflow", "jax", "tkinter", "IPython", "notebook", "jupyter",
+        "pytest", "_pytest", "nose", "matplotlib", "PyQt5", "PyQt6", "PySide2",
+        "PySide6", "setuptools", "pip", "wheel",
     ],
-    win_no_prefer_redirects=False,
-    win_private_assemblies=False,
-    cipher=block_cipher,
-    noarchive=False,
+    # python-pptx 用源码目录作为相对路径基准加载模板。
+    module_collection_mode={"pptx": "py"},
 )
 
-pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
+pyz = PYZ(a.pure)
 
-# Windows: onedir, windowed (no console)
 exe = EXE(
     pyz,
     a.scripts,
@@ -168,24 +139,17 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
-    console=False,  # windowed mode — no console window
+    upx=False,
+    console=False,
     disable_windowed_traceback=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
-    icon=os.path.join(ROOT_DIR, "packaging", "windows", "icon.ico")
-    if os.path.exists(os.path.join(ROOT_DIR, "packaging", "windows", "icon.ico"))
-    else None,
+    icon=ICON_PATH if os.path.isfile(ICON_PATH) else None,
 )
 
 coll = COLLECT(
     exe,
     a.binaries,
-    a.zipfiles,
     a.datas,
     strip=False,
-    upx=True,
-    upx_exclude=[],
+    upx=False,
     name=APP_NAME,
 )

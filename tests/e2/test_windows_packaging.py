@@ -5,6 +5,8 @@
 import ast
 import os
 import re
+import struct
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -15,6 +17,101 @@ import pytest
 # Project root (tests/e2/test_windows_packaging.py -> project root)
 PACKAGING_WINDOWS = Path(__file__).resolve().parents[2] / "packaging" / "windows"
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture
+def make_icon(tmp_path):
+    def generate(suffix):
+        out = tmp_path / f"icon{suffix}"
+        subprocess.run(
+            [sys.executable, "scripts/make_icon.py", "app/assets/icon.svg", str(out)],
+            cwd=PROJECT_ROOT, check=True, capture_output=True, timeout=30,
+        )
+        return out.read_bytes()
+
+    return generate
+
+
+def test_make_icon_generates_valid_windows_ico(make_icon):
+    data = make_icon(".ico")
+    sizes = (16, 32, 48, 64, 128, 256)
+    assert data[:4] == b"\x00\x00\x01\x00"
+    count, = struct.unpack_from("<H", data, 4)
+    assert count == len(sizes)
+    next_offset = 6 + count * 16
+    for index, size in enumerate(sizes):
+        width, height, _, _, planes, depth, length, offset = struct.unpack_from(
+            "<BBBBHHII", data, 6 + index * 16
+        )
+        assert (width or 256, height or 256, planes, depth) == (size, size, 1, 32)
+        assert offset == next_offset
+        png = data[offset:offset + length]
+        assert len(png) == length
+        assert png[:16] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"
+        assert struct.unpack_from(">II", png, 16) == (size, size)
+        next_offset += length
+    assert next_offset == len(data)
+
+
+def test_make_icon_generates_valid_macos_icns(make_icon):
+    data = make_icon(".icns")
+    assert struct.unpack_from(">4sI", data) == (b"icns", len(data))
+    chunks = [(b"ic11", 32), (b"ic12", 64), (b"ic07", 128), (b"ic13", 256),
+              (b"ic08", 256), (b"ic14", 512), (b"ic09", 512), (b"ic10", 1024)]
+    offset = 8
+    for expected_tag, size in chunks:
+        tag, length = struct.unpack_from(">4sI", data, offset)
+        assert tag == expected_tag
+        png = data[offset + 8:offset + length]
+        assert png[:8] == b"\x89PNG\r\n\x1a\n"
+        assert struct.unpack_from(">II", png, 16) == (size, size)
+        offset += length
+    assert offset == len(data)
+
+
+def test_requirements_app_has_no_non_pypi_png2icons():
+    content = (PROJECT_ROOT / "requirements-app.txt").read_text(encoding="utf-8")
+    active = {line.split("#", 1)[0].strip() for line in content.splitlines()}
+    assert not any(re.match(r"png2icons\b", line, re.I) for line in active)
+    assert {line for line in active if line.lower().startswith(("pywebview", "pyqt5"))} == {
+        'pywebview>=4.4.0; sys_platform != "linux"',
+        'pywebview[qt]>=4.4.0; sys_platform == "linux"',
+        'PyQt5>=5.15.0; sys_platform == "linux"',
+    }
+
+
+def test_release_workflow_builds_and_collects_installers():
+    yaml = pytest.importorskip("yaml")
+    workflow = PROJECT_ROOT / ".github" / "workflows" / "release.yml"
+    steps = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["build"]["steps"]
+    steps_by_name = {step.get("name"): step for step in steps}
+
+    macos = steps_by_name["Build (macOS)"]["run"]
+    assert "dmg_build.sh --skip-layout" in macos
+    assert 'tar -czf "dist/ResearchAssistant-${VERSION}-macos-app.tar.gz"' in macos
+
+    windows = steps_by_name["Build (Windows)"]["run"]
+    commands = [
+        '$ErrorActionPreference = "Stop"',
+        "python scripts/make_icon.py app/assets/icon.svg packaging/windows/icon.ico",
+        r"& packaging\windows\build_app.ps1 -Clean",
+        r'Test-Path "dist\Assistant\Assistant.exe"',
+        r'Compress-Archive -Path "dist\Assistant\*" -DestinationPath '
+        r'"dist\ResearchAssistant-windows-x64-portable.zip"',
+        "choco install innosetup --yes --no-progress",
+        r"& $iscc packaging\windows\app.iss",
+        r'Test-Path "dist\AssistantSetup.exe"',
+    ]
+    positions = [windows.index(command) for command in commands]
+    assert positions == sorted(positions)
+    assert windows.count(r"\Inno Setup 6\ISCC.exe") == 2
+    assert "$LASTEXITCODE -ne 0" in windows[positions[-2]:positions[-1]]
+
+    upload = steps_by_name["Collect artifacts"]
+    assert "!cancelled()" in upload["if"]
+    assert set(upload["with"]["path"].split()) >= {
+        "dist/*.dmg", "dist/*.exe", "dist/*.AppImage", "dist/*.tar.gz", "dist/*.zip",
+    }
 
 
 class TestPyInstallerSpec:
@@ -69,6 +166,26 @@ class TestPyInstallerSpec:
 
         assert not missing, f"Missing required hidden imports: {missing}"
 
+    def test_pyinstaller_spec_root_entry_and_no_collect_all_bug(self, spec_content):
+        tree = ast.parse(spec_content)
+        assignments = {node.targets[0].id: node.value for node in tree.body
+                       if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)}
+        assert ast.unparse(assignments["SPEC_DIR"]) == "os.path.dirname(os.path.abspath(SPEC))"
+        assert ast.unparse(assignments["ROOT_DIR"]) == (
+            "os.path.abspath(os.path.join(SPEC_DIR, '..', '..'))"
+        )
+        analysis = assignments["a"]
+        assert ast.unparse(analysis.func) == "Analysis"
+        assert ast.unparse(analysis.args[0]) == "[os.path.join(ROOT_DIR, 'app', 'app.py')]"
+        config = {keyword.arg: keyword.value for keyword in analysis.keywords}
+        assert ast.literal_eval(config["module_collection_mode"]) == {"pptx": "py"}
+        assert not any(isinstance(node, ast.Call) and ast.unparse(node.func).endswith("collect_all")
+                       for node in ast.walk(tree))
+        for target in ("exe", "coll"):
+            upx = next(keyword.value for keyword in assignments[target].keywords
+                       if keyword.arg == "upx")
+            assert ast.literal_eval(upx) is False
+
 
 class TestBuildScripts:
     """Test PowerShell build scripts."""
@@ -92,6 +209,20 @@ class TestBuildScripts:
         open_parens = content.count("(")
         close_parens = content.count(")")
         assert open_parens == close_parens, f"Unmatched parentheses: ( {open_parens} vs ) {close_parens}"
+
+    def test_build_ps1_valid_spec_invocation(self):
+        content = (PACKAGING_WINDOWS / "build_app.ps1").read_text(encoding="utf-8")
+        assert re.search(r"^\s*(?:\$result = & )?python -m PyInstaller --version\b", content, re.M)
+        assert re.search(r"^\s*python -m PyInstaller @pyArgs\b", content, re.M)
+        assert not re.search(r'--(?:onedir|windowed|specpath)\b', content)
+        args = re.search(r"(?ms)^\$pyArgs\s*=\s*@\((.*?)^\)", content)
+        assert args and '"--noconfirm"' in args[1] and "$SPEC_FILE" in args[1]
+        assert re.findall(r"(?mi)^\s*\$PROJECT_ROOT\s*=\s*(.+)$", content) == [
+            r'(Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path'
+        ]
+        assert re.search(r"Push-Location \$PROJECT_ROOT\s+try \{", content)
+        assert re.search(r"finally \{\s+Pop-Location\b", content)
+        assert re.search(r"^\s*python \$iconScript \$iconSource \$icon\b", content, re.M)
 
     def test_firewall_script_syntax(self) -> None:
         """Parse firewall.ps1, no obvious syntax errors."""
@@ -146,6 +277,23 @@ class TestInnoSetup:
         # Note: .iss files use {} for constants like {app}, {cm:...}
         # We just check that brackets are present (not strictly balanced due to Inno Setup syntax)
         assert "{" in content, "No brackets found in .iss file"
+
+    def test_iss_guards_optional_signtool_and_chinese_isl(self):
+        content = (PACKAGING_WINDOWS / "app.iss").read_text(encoding="utf-8")
+        assert re.search(r"(?m)^#ifdef cert_thumb\nSignTool=.*\n#endif$", content)
+        assert ('#if FileExists(AddBackslash(SourcePath) + "icon.ico")\n'
+                'SetupIconFile=icon.ico\n#endif') in content
+        guard = r'#if FileExists(AddBackslash(CompilerPath) + "Languages\ChineseSimplified.isl")'
+        blocks = re.findall(rf"(?ms)^{re.escape(guard)}\n(.*?)^#endif$", content)
+        guarded_lines = [line for block in blocks for line in block.splitlines()]
+        chinese_lines = [line for line in content.splitlines()
+                         if line.startswith(('Name: "chinesesimplified"', "chinesesimplified."))]
+        assert len(chinese_lines) == 3
+        assert guarded_lines == chinese_lines
+        assert 'Name: "english"; MessagesFile: "compiler:Default.isl"' in content
+        defined = set(re.findall(r"(?m)^#define\s+(\w+)", content))
+        assert set(re.findall(r"\{#(\w+)\}", content)) <= defined | {"cert_thumb"}
+        assert not re.search(r"(?mi)^Unicode\s*=", content)
 
 
 class TestSignTool:

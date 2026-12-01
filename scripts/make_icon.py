@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""scripts/make_icon.py — 从 icon.svg 生成 .icns（不依赖 iconutil）
+"""scripts/make_icon.py — 从 icon.svg 生成 macOS .icns 或 Windows .ico
 
 为什么不用 iconutil
 -------------------
@@ -19,6 +19,7 @@ chunk 类型与尺寸（PNG 数据即可）：
 
 用法：
     python scripts/make_icon.py app/assets/icon.svg packaging/macos/icon.icns
+    python scripts/make_icon.py app/assets/icon.svg packaging/windows/icon.ico
 """
 from __future__ import annotations
 
@@ -39,24 +40,19 @@ CHUNKS = [
     (b"ic09", 512),
     (b"ic10", 1024),    # 512@2x
 ]
+ICO_SIZES = (16, 32, 48, 64, 128, 256)
+ICO_HEADER = struct.Struct("<HHH")
+ICO_ENTRY = struct.Struct("<BBBBHHII")
 
 
-def render_pngs(svg: str, out_dir: Path) -> dict[int, bytes]:
+def render_pngs(svg: Path, sizes: tuple[int, ...], *, alpha: bool) -> dict[int, bytes]:
     """把 SVG 各尺寸栅格化成 PNG 字节。"""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    doc = pymupdf.open(svg)
-    page = doc[0]
-    base = 512.0  # SVG viewBox 是 512
-
     pngs: dict[int, bytes] = {}
-    for _tag, size in CHUNKS:
-        if size in pngs:
-            continue
-        scale = size / base
-        pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
-        path = out_dir / f"{size}.png"
-        pix.save(str(path))
-        pngs[size] = path.read_bytes()
+    with pymupdf.open(svg) as doc:
+        page = doc[0]
+        for size in dict.fromkeys(sizes):
+            matrix = pymupdf.Matrix(size / page.rect.width, size / page.rect.height)
+            pngs[size] = page.get_pixmap(matrix=matrix, alpha=alpha).tobytes("png")
     return pngs
 
 
@@ -70,6 +66,22 @@ def build_icns(pngs: dict[int, bytes]) -> bytes:
     return b"icns" + struct.pack(">I", len(body) + 8) + body
 
 
+def build_ico(pngs: dict[int, bytes]) -> bytes:
+    """写入 ICO 目录，再按目录偏移拼接 32 位 PNG 数据。"""
+    offset = ICO_HEADER.size + ICO_ENTRY.size * len(ICO_SIZES)
+    entries = []
+    for size in ICO_SIZES:
+        length = len(pngs[size])
+        dimension = size % 256  # ICO 用 0 表示 256 像素。
+        entries.append(ICO_ENTRY.pack(dimension, dimension, 0, 0, 1, 32, length, offset))
+        offset += length
+    return b"".join([
+        ICO_HEADER.pack(0, 1, len(entries)),
+        *entries,
+        *(pngs[size] for size in ICO_SIZES),
+    ])
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 3:
         print(__doc__)
@@ -80,20 +92,25 @@ def main(argv: list[str]) -> int:
         print(f"找不到 SVG: {svg}", file=sys.stderr)
         return 1
 
-    cache = out.parent / "_icon_pngs"
-    pngs = render_pngs(str(svg), cache)
-    blob = build_icns(pngs)
+    is_ico = out.suffix.lower() == ".ico"
+    sizes = ICO_SIZES if is_ico else tuple(size for _, size in CHUNKS)
+    pngs = render_pngs(svg, sizes, alpha=is_ico)
+    blob = build_ico(pngs) if is_ico else build_icns(pngs)
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(blob)
 
-    print(f"[icon] {svg} → {out}  ({len(blob) / 1024:.0f} KB, "
-          f"{len(pngs)} 种尺寸, {len(CHUNKS)} 个 chunk)")
-    # 校验能读回来
-    magic = out.read_bytes()[:4]
-    total = struct.unpack(">I", out.read_bytes()[4:8])[0]
-    assert magic == b"icns", f"magic 不对: {magic!r}"
-    assert total == out.stat().st_size, (
-        f"头里的总长度 {total} 与实际 {out.stat().st_size} 不符")
-    print(f"[icon] 校验通过：magic=icns, 总长 {total} 字节与文件一致")
+    data = out.read_bytes()
+    if is_ico:
+        assert ICO_HEADER.unpack_from(data) == (0, 1, len(ICO_SIZES))
+        *_, length, offset = ICO_ENTRY.unpack_from(
+            data, ICO_HEADER.size + ICO_ENTRY.size * (len(ICO_SIZES) - 1)
+        )
+        total = offset + length
+    else:
+        assert data[:4] == b"icns", f"magic 不对: {data[:4]!r}"
+        total = struct.unpack_from(">I", data, 4)[0]
+    assert total == len(data), f"目录总长 {total} 与实际 {len(data)} 不符"
+    print(f"[icon] {svg} → {out} ({total / 1024:.0f} KB, {len(pngs)} 种尺寸，校验通过)")
     return 0
 
 

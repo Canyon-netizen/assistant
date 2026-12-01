@@ -60,14 +60,10 @@ python-dateutil>=2.9.0.post0
 # ──────────────────────────────────────
 # [2] 桌面 UI（PyWebView）
 # ──────────────────────────────────────
-pywebview[qt]>=4.4.0
-
-# Qt 后端依赖（Mac M-series 通常自带，其他平台可能需要）
-# Mac: brew install pyqt5 (or pip install PyQt5)
-# Linux: sudo apt install python3-pyqt5
-# Windows: pip install PyQt5
-
-PyQt5>=5.15.0; sys_platform == "win32" or sys_platform == "linux"
+# macOS 使用 Cocoa/WKWebView，Windows 使用 Edge WebView2。
+pywebview>=4.4.0; sys_platform != "linux"
+pywebview[qt]>=4.4.0; sys_platform == "linux"
+PyQt5>=5.15.0; sys_platform == "linux"
 
 # ──────────────────────────────────────
 # [3] 可选（功能降级）
@@ -81,7 +77,7 @@ PyQt5>=5.15.0; sys_platform == "win32" or sys_platform == "linux"
 #   ⇒ ⇒ 缺它 ⇒ **图片/图像那几条技能整条不能用**（不只是图标）。
 pillow>=10.0.0
 cairosvg>=2.9.1
-png2icons>=1.0.0; sys_platform == "win32"
+# Windows .ico 由 scripts/make_icon.py 用 PyMuPDF 和标准库生成，可独立于 Pillow 运行。
 
 # PDF 解析（2026-10-23 补声明）
 #
