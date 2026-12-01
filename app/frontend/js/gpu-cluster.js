@@ -5,6 +5,7 @@
   const MODAL = 'ra-gpu-cluster-modal';
   const STYLES = 'ra-gpu-styles';
   const ALIAS = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+  const MAX_NODES = 256;
   const UUID = /^GPU-[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$/;
   const emptyNode = () => ({
     alias: '', label: '', banned: false, ban_reason: '', notes: '', default_log_path: '', role_hint: '',
@@ -96,6 +97,13 @@
       #ra-gpu-cluster-modal :is(.gpu-sidebar,.gpu-box,.gpu-card) {background:var(--bg-elevated);
         border:1px solid var(--border); border-radius:9px; padding:12px;}
       #ra-gpu-cluster-modal .gpu-sidebar {gap:8px;}
+      #ra-gpu-cluster-modal .gpu-ssh-import {margin-bottom:16px;}
+      #ra-gpu-cluster-modal .gpu-ssh-list {display:grid; max-height:260px; overflow:auto;
+        border:1px solid var(--border); border-radius:7px;}
+      #ra-gpu-cluster-modal .gpu-ssh-list:empty {display:none;}
+      #ra-gpu-cluster-modal .gpu-ssh-candidate {padding:8px 10px; overflow-wrap:anywhere;}
+      #ra-gpu-cluster-modal .gpu-ssh-candidate + .gpu-ssh-candidate {border-top:1px solid var(--border);}
+      #ra-gpu-cluster-modal .gpu-ssh-candidate p {margin-top:4px;}
       #ra-gpu-cluster-modal .gpu-node-list {display:grid; gap:4px;}
       #ra-gpu-cluster-modal .gpu-node-list button {width:100%; text-align:start; overflow-wrap:anywhere;}
       #ra-gpu-cluster-modal .gpu-node-list button[aria-pressed="true"] {border-color:var(--focus-ring);}
@@ -152,16 +160,54 @@
       <button type="button" id="gpu-tab-logs" role="tab" aria-selected="false" aria-controls="gpu-panel-logs" tabindex="-1" data-tab="logs">📈 训练日志与曲线</button>
     </div>
     <section id="gpu-panel-nodes" class="gpu-panel" role="tabpanel" aria-labelledby="gpu-tab-nodes" tabindex="0">
+      <section id="gpu-ssh-import-panel" class="gpu-box gpu-stack gpu-ssh-import" aria-labelledby="gpu-ssh-title" hidden>
+        <h3 id="gpu-ssh-title">从本机 SSH 配置导入</h3>
+        <div id="gpu-ssh-consent" class="gpu-stack">
+          <ul class="gpu-muted">
+            <li>只读解析 <code>~/.ssh/config</code> 及同目录内的 <code>Include</code> 文件，展示 Host 别名、主机、端口、用户名和跳板机。</li>
+            <li>不读取私钥，不发起任何 SSH 网络连接。</li>
+            <li>默认过滤通配符与 Git 托管域名，保留已有节点的备注与封禁状态。</li>
+          </ul>
+          <div class="gpu-row">
+            <button id="gpu-ssh-authorize" type="button" class="gpu-primary" data-action="ssh-authorize">授权并读取本机 SSH 配置</button>
+            <button type="button" data-action="ssh-cancel">取消</button>
+          </div>
+        </div>
+        <div id="gpu-ssh-review" class="gpu-stack" hidden>
+          <p id="gpu-ssh-summary" class="gpu-muted" aria-live="polite"></p>
+          <label class="gpu-field">筛选节点<input id="gpu-ssh-filter" type="search" placeholder="别名、主机或用户名" spellcheck="false"></label>
+          <div class="gpu-row gpu-between">
+            <label class="gpu-row"><input id="gpu-ssh-git" type="checkbox">显示已过滤的 Git 域名</label>
+            <div class="gpu-row">
+              <button id="gpu-ssh-select-all" type="button" data-action="ssh-select-all">全选新节点</button>
+              <button id="gpu-ssh-clear" type="button" data-action="ssh-clear">清空选择</button>
+            </div>
+          </div>
+          <div id="gpu-ssh-candidates" class="gpu-ssh-list"></div>
+          <p id="gpu-ssh-no-matches" class="gpu-muted" hidden>没有与筛选条件匹配的节点。</p>
+          <div class="gpu-row">
+            <button id="gpu-ssh-save" type="button" class="gpu-primary" data-action="ssh-save">导入所选（0 台）并保存</button>
+            <button id="gpu-ssh-reread" type="button" data-action="ssh-reread">重新读取</button>
+            <button id="gpu-ssh-collapse" type="button" data-action="ssh-cancel">收起</button>
+          </div>
+        </div>
+        <p id="gpu-ssh-note" class="gpu-muted gpu-note" role="status"></p>
+      </section>
       <div class="gpu-node-layout">
         <aside class="gpu-sidebar gpu-stack" aria-label="SSH 节点列表">
           <button id="gpu-add" type="button" data-action="add">+ 添加节点</button>
+          <button id="gpu-ssh-import" type="button" data-action="ssh-import" aria-controls="gpu-ssh-import-panel" aria-expanded="false" disabled>📥 从本机 SSH 导入</button>
           <div id="gpu-node-list" class="gpu-node-list"></div>
           <button id="gpu-save-empty" type="button" data-action="save-empty" hidden>保存节点列表</button>
           <button id="gpu-reload" type="button" data-action="reload" hidden>重新读取节点</button>
           <p id="gpu-node-note" class="gpu-muted gpu-note" role="status"></p>
+          <details id="gpu-node-draft" hidden>
+            <summary>查看待手工合并的草稿</summary>
+            <pre id="gpu-node-draft-text"></pre>
+          </details>
         </aside>
         <div class="gpu-stack">
-          <p id="gpu-empty" class="gpu-muted">添加本机 SSH 配置中的节点别名后，即可现查 GPU 状态。</p>
+          <p id="gpu-empty" class="gpu-muted">可手动添加 SSH 节点别名，或授权从本机 <code>~/.ssh/config</code> 导入，再现查 GPU 状态。</p>
           <form id="gpu-node-form" class="gpu-box gpu-stack" hidden>
             <div class="gpu-row gpu-between"><h3>节点设置</h3><span id="gpu-lockout" class="gpu-pill gpu-danger" hidden>🔒 封禁隔离</span></div>
             <div class="gpu-fields">
@@ -239,11 +285,14 @@
     const tabs = ['nodes', 'preflight', 'logs'];
     const draftFields = ['alias', 'label', 'banned', 'ban_reason', 'notes', 'default_log_path', 'role_hint'];
     let nodes = [], saved = new Map(), activeNode = -1, loaded = false, dirty = false;
+    let nodesETag, needsReload = false, sshImport = null;
     let tab = 'nodes', composing = false, probe = null, selection = new Set(), liveTimer;
     let remoteLogLoaded = false;
     let launchCommand = '', copyVersion = 0;
     const current = () => nodes[activeNode];
     const writable = () => loaded && !requests.has('save');
+    const canSave = () => writable() && !needsReload && Boolean(nodesETag);
+    const canImport = () => canSave() && !dirty;
     const savedNode = alias => saved.get(alias.toLowerCase());
     const blocked = node => Boolean(node?.banned || (node && savedNode(node.alias)?.banned));
     const canProbe = node => Boolean(writable() && node && savedNode(node.alias) && !blocked(node));
@@ -258,7 +307,7 @@
       pending?.abort();
     }
 
-    function request(key, path, {method = 'GET', body, error, success, done}) {
+    function request(key, path, {method = 'GET', body, headers, error, success, done}) {
       cancel(key);
       const controller = new AbortController();
       requests.set(key, controller);
@@ -267,16 +316,16 @@
         try {
           const response = await fetch(API + path, {
             method, signal: controller.signal, credentials: 'same-origin', cache: 'no-store',
-            ...(body === undefined ? {} : {headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}),
+            ...(body === undefined ? {} : {headers: {'Content-Type': 'application/json', ...headers}, body: JSON.stringify(body)}),
           });
           const payload = await response.json();
           if (!fresh()) return;
           if (!response.ok) {
             const detail = Array.isArray(payload.detail) ? payload.detail[0]?.msg : payload.detail;
-            error(typeof detail === 'string' ? detail : `请求失败（${response.status}）`);
+            await error(typeof detail === 'string' ? detail : `请求失败（${response.status}）`, response.status);
             return;
           }
-          success(payload);
+          success(payload, response);
         } catch {
           if (fresh()) error('无法读取 GPU 集群接口，请稍后重试。');
         } finally {
@@ -323,6 +372,7 @@
     }
 
     function selectTab(next, focus = false) {
+      if (next !== 'nodes') closeSshImport();
       tab = next;
       for (const name of tabs) {
         const button = find('tab-' + name);
@@ -367,15 +417,18 @@
     function syncNodeEditor() {
       const node = current();
       find('add').disabled = !writable();
+      find('ssh-import').disabled = !canImport();
+      find('ssh-import').title = requests.has('save') ? '正在保存节点，请保存完成后再从 SSH 导入'
+        : needsReload ? '请先重新读取节点配置' : dirty ? '请先保存当前节点更改后再从 SSH 导入' : '';
       find('node-form').hidden = !node;
       find('empty').hidden = Boolean(node) || !loaded;
       find('lockout').hidden = !blocked(node);
       find('reason-field').hidden = !node?.banned;
       find('probe').disabled = !canProbe(node);
       find('probe').title = blocked(node) ? '封禁期间禁止 SSH 探测' : canProbe(node) ? '' : '请先保存节点';
-      find('save').disabled = !writable() || !dirty;
+      find('save').disabled = !canSave() || !dirty;
       find('save-empty').hidden = Boolean(node) || !dirty;
-      find('save-empty').disabled = !writable();
+      find('save-empty').disabled = !canSave();
       for (const field of draftFields) find(field).disabled = !writable();
       syncSelection();
     }
@@ -395,24 +448,88 @@
       if (focus) find('node-list').querySelectorAll('button')[index]?.focus();
     }
 
-    function adoptNodes(next, alias) {
+    function adoptNodes(next, alias, response, focus = false) {
       nodes = next;
+      nodesETag = response.headers?.get('ETag');
       saved = new Map(nodes.map(node => [node.alias.toLowerCase(), {...node}]));
+      needsReload = !nodesETag;
       loaded = true;
       dirty = false;
       const index = nodes.findIndex(node => node.alias === alias);
-      showNode(index < 0 && nodes.length ? 0 : index);
+      showNode(index < 0 && nodes.length ? 0 : index, focus);
       renderLogNodes();
     }
 
+    const sameNode = (left, right) => draftFields.every(field => left[field] === right[field]);
+
+    function rebaseNodeDraft(latest) {
+      const byAlias = list => new Map(list.map(node => [node.alias.toLowerCase(), node]));
+      const draft = byAlias(nodes);
+      const merged = byAlias(latest.map(node => ({...node})));
+      const sameIsolation = (left, right) => left.banned === right.banned && left.ban_reason === right.ban_reason;
+      if (draft.size !== nodes.length) return null;
+      for (const [key, original] of saved) {
+        const local = draft.get(key);
+        const remote = merged.get(key);
+        if (!local) {
+          if (remote && !sameNode(original, remote)) return null;
+          merged.delete(key);
+        } else if (!sameNode(original, local)) {
+          if (!remote) return null;
+          if (!sameIsolation(local, original) && !sameIsolation(remote, original) && !sameIsolation(local, remote)) {
+            return null;
+          }
+          for (const field of draftFields) {
+            if (local[field] === original[field]) continue;
+            if (remote[field] !== original[field] && remote[field] !== local[field]) return null;
+            remote[field] = local[field];
+          }
+        }
+      }
+      for (const [key, local] of draft) {
+        if (saved.has(key)) continue;
+        const remote = merged.get(key);
+        if (remote && !sameNode(remote, local)) return null;
+        merged.set(key, local);
+      }
+      return merged.size <= MAX_NODES ? [...merged.values()] : null;
+    }
+
     function loadNodes() {
+      const alias = current()?.alias;
+      const wasDirty = dirty;
+      loaded = false;
       find('reload').hidden = true;
       note('node-note', '正在读取节点…');
       syncNodeEditor();
       return request('load', '/nodes', {
-        success(payload) {
-          adoptNodes(payload.nodes);
-          note('node-note', '');
+        success(payload, response) {
+          const merged = wasDirty ? rebaseNodeDraft(payload.nodes) : null;
+          if (wasDirty && !merged) {
+            const draftKeys = new Set(nodes.map(node => node.alias.toLowerCase()));
+            const removed = [...saved.keys()].filter(key => !draftKeys.has(key));
+            find('node-draft-text').textContent = JSON.stringify({nodes, removed}, null, 2);
+            find('node-draft').hidden = false;
+          }
+          adoptNodes(payload.nodes, alias, response);
+          if (merged && (merged.length !== payload.nodes.length
+              || merged.some((node, index) => !sameNode(node, payload.nodes[index])))) {
+            nodes = merged;
+            dirty = true;
+            const index = nodes.findIndex(node => node.alias === alias);
+            showNode(index < 0 && nodes.length ? 0 : index);
+            renderLogNodes();
+          }
+          if (needsReload) {
+            find('reload').hidden = false;
+            note('node-note', '无法获取节点配置版本，请重新读取。', true);
+          } else if (wasDirty) {
+            note('node-note', merged ? '节点已重新读取，请核对合并后的草稿再保存。'
+              : '节点已重新读取。存在冲突，请参考保留的草稿手工合并。', !merged);
+          } else {
+            note('node-note', sshImport?.needsDiscovery ? '节点已重新读取，请重新读取 SSH 候选后再导入。' : '');
+          }
+          syncSshImport();
         },
         error(message) {
           find('reload').hidden = false;
@@ -423,30 +540,54 @@
 
     function saveNodes(event) {
       event?.preventDefault();
-      if (!writable() || !dirty) return;
+      if (!canSave() || !dirty) return;
       const aliases = nodes.map(node => node.alias.toLowerCase());
       if (nodes.some(node => !ALIAS.test(node.alias)) || new Set(aliases).size !== aliases.length) {
         note('node-note', '请填写有效且不重复的 SSH 别名。', true);
         find('alias').focus();
         return;
       }
-      const alias = current()?.alias;
-      note('node-note', '正在保存节点…');
+      return persistNodes(nodes, current()?.alias);
+    }
+
+    function persistNodes(next, alias, importing = false) {
+      const output = importing ? 'ssh-note' : 'node-note';
+      note(output, '正在保存节点…');
       const pending = request('save', '/nodes', {
-        method: 'PUT', body: {nodes},
-        success(payload) {
-          adoptNodes(payload.nodes, alias);
-          note('node-note', '节点已保存。');
+        method: 'PUT', body: {nodes: next},
+        headers: {'If-Match': nodesETag},
+        success(payload, response) {
+          if (importing) closeSshImport();
+          adoptNodes(payload.nodes, alias, response, importing && tab === 'nodes');
+          note('node-note', importing ? '所选 SSH 节点已导入并保存。' : '节点已保存。');
         },
-        error: message => note('node-note', message, true),
-        done: syncNodeEditor,
+        error(message, status) {
+          if (status === 412) {
+            needsReload = true;
+            const conflict = '节点配置已在其他窗口更新，请重新读取后再合并保存。';
+            find('reload').hidden = false;
+            note('node-note', conflict, true);
+            if (importing && sshImport) {
+              sshImport.needsDiscovery = true;
+              note('ssh-note', conflict, true);
+            }
+            return;
+          }
+          note(sshImport ? output : 'node-note', message, true);
+        },
+        done() {
+          syncNodeEditor();
+          syncSshImport();
+        },
       });
       syncNodeEditor();
+      syncSshImport();
       return pending;
     }
 
     function editNode(field) {
       if (!current() || !writable()) return;
+      closeSshImport();
       current()[field] = field === 'banned' ? checked(field) : value(field);
       dirty = true;
       note('node-note', '有未保存的节点更改。');
@@ -454,6 +595,150 @@
       if (field === 'alias' || field === 'label' || field === 'banned') renderNodeList();
       if (field === 'alias' || field === 'label' || field === 'banned') renderLogNodes();
       syncNodeEditor();
+    }
+
+    function openSshImport() {
+      if (!canImport()) return;
+      if (!sshImport) {
+        sshImport = {result: null, selected: new Set(), isolated: new Set(), includeGit: false};
+        find('ssh-import-panel').hidden = false;
+        find('ssh-import').setAttribute('aria-expanded', 'true');
+        syncSshImport();
+      }
+      (sshImport.result ? find('ssh-filter') : find('ssh-authorize')).focus();
+    }
+
+    function closeSshImport(focus = false) {
+      if (!sshImport) return;
+      cancel('ssh-discover');
+      sshImport = null;
+      find('ssh-import-panel').hidden = true;
+      find('ssh-import').setAttribute('aria-expanded', 'false');
+      find('ssh-filter').value = '';
+      find('ssh-git').checked = false;
+      find('ssh-candidates').textContent = '';
+      note('ssh-summary', '');
+      note('ssh-note', '');
+      if (focus) find('ssh-import').focus();
+    }
+
+    const sshEntryKey = entry => entry.alias.toLowerCase();
+    const isNewSshEntry = entry => !entry.already_saved && !savedNode(entry.alias);
+    const forcedIsolation = entry => entry.matches_banned_target && !entry.target_uncertain;
+
+    function visibleSshEntries() {
+      const filter = value('ssh-filter').trim().toLowerCase();
+      return (sshImport?.result?.candidates ?? []).filter(entry =>
+        (sshImport.includeGit || !entry.is_git_host)
+        && [entry.alias, entry.hostname, entry.user].some(text => text?.toLowerCase().includes(filter)));
+    }
+
+    function selectedSshEntries() {
+      return visibleSshEntries().filter(entry =>
+        isNewSshEntry(entry) && ALIAS.test(entry.alias) && sshImport.selected.has(sshEntryKey(entry)));
+    }
+
+    function syncSshImport() {
+      if (!sshImport) return;
+      const {result, selected} = sshImport;
+      const saving = requests.has('save');
+      const busy = saving || requests.has('ssh-discover');
+      const editing = !busy && canImport() && !sshImport.needsDiscovery;
+      find('ssh-consent').hidden = Boolean(result);
+      find('ssh-review').hidden = !result;
+      find('ssh-authorize').disabled = busy || !canImport();
+      for (const id of ['ssh-filter', 'ssh-git', 'ssh-reread']) find(id).disabled = busy || !canImport();
+      find('ssh-select-all').disabled = !editing || !visibleSshEntries().some(isNewSshEntry);
+      find('ssh-clear').disabled = !editing || !selected.size;
+      find('ssh-collapse').disabled = saving;
+      const save = find('ssh-save');
+      const selectedCount = selectedSshEntries().length;
+      save.textContent = `导入所选（${selectedCount} 台）并保存`;
+      const overLimit = nodes.length + selectedCount > MAX_NODES;
+      save.disabled = !editing || !selectedCount || overLimit;
+      save.title = overLimit ? `最多保存 ${MAX_NODES} 台节点，请减少选择。` : '';
+      for (const input of find('ssh-candidates').querySelectorAll('input')) {
+        const entry = result?.candidates[Number(input.dataset.index)];
+        if (!entry) continue;
+        const key = sshEntryKey(entry);
+        const isolation = input.dataset.sshChoice === 'isolation';
+        input.checked = isolation
+          ? Boolean(entry.saved_banned || forcedIsolation(entry) || sshImport.isolated.has(key))
+          : selected.has(key);
+        input.disabled = !editing || !isNewSshEntry(entry) || (isolation && forcedIsolation(entry));
+      }
+    }
+
+    function renderSshCandidates() {
+      const {result} = sshImport;
+      const visible = new Set(visibleSshEntries());
+      find('ssh-candidates').innerHTML = (result?.candidates ?? []).map((entry, index) => {
+        if (!visible.has(entry)) return '';
+        const hostname = entry.hostname || entry.alias;
+        const address = `${entry.user ? entry.user + '@' : ''}${hostname.includes(':') ? '[' + hostname + ']' : hostname}:${entry.port || 22}`;
+        return `<div class="gpu-ssh-candidate">
+          <div class="gpu-row gpu-between">
+            <label class="gpu-row"><input type="checkbox" data-ssh-choice="import" data-index="${index}">
+              <strong>${escapeHtml(entry.alias)}</strong></label>
+            ${isNewSshEntry(entry) ? '' : '<span class="gpu-pill">已登记</span>'}
+            <label class="gpu-row"><input type="checkbox" data-ssh-choice="isolation" data-index="${index}">封禁隔离</label>
+          </div>
+          <p class="gpu-muted"><code>${escapeHtml(address)}</code>
+            ${entry.proxy_jump ? ` · 跳板机 <code>${escapeHtml(entry.proxy_jump)}</code>` : ''}</p>
+          ${forcedIsolation(entry) && !entry.saved_banned ? `<p class="gpu-danger">
+            ⚠️ 与已封禁节点 ${escapeHtml(entry.banned_match_alias)} 同主机，导入即锁死</p>` : ''}
+          ${entry.target_uncertain ? '<p class="gpu-warn">SSH 目标或封禁关系无法离线确认，请手动核对封禁状态。</p>' : ''}
+        </div>`;
+      }).join('');
+      find('ssh-no-matches').hidden = !result?.candidates.length || visible.size > 0;
+      syncSshImport();
+    }
+
+    function discoverSsh(triggerId) {
+      if (!sshImport || !canImport() || requests.has('ssh-discover')) return;
+      let focusId = triggerId;
+      note('ssh-note', '正在只读解析本机 SSH 配置…');
+      const pending = request('ssh-discover', '/ssh-config/discover', {
+        method: 'POST', body: {consent: true, include_git_hosts: sshImport.includeGit},
+        success(result) {
+          if (!sshImport.result) focusId = 'ssh-filter';
+          sshImport.result = result;
+          sshImport.needsDiscovery = false;
+          const summary = result.config_exists
+            ? `发现 ${result.candidates.length} 个候选节点 · 已自动过滤 ${result.filtered_git_count} 个 Git 域名`
+            : '本机没有 ~/.ssh/config。';
+          const notices = [summary];
+          if (result.truncated) notices.push('配置项较多，已按上限截断部分候选。');
+          if (result.partial) notices.push('存在无法按 UTF-8 解码的配置片段，已跳过。');
+          note('ssh-summary', notices.join(' '));
+          renderSshCandidates();
+          note('ssh-note', '');
+        },
+        error(message) {
+          sshImport.needsDiscovery = true;
+          note('ssh-note', message, true);
+        },
+        done() {
+          syncSshImport();
+          const control = find(focusId);
+          if (control?.isConnected && !control.disabled) control.focus();
+        },
+      });
+      syncSshImport();
+      return pending;
+    }
+
+    function saveSshImport() {
+      if (!sshImport?.result || sshImport.needsDiscovery || !canImport() || requests.has('ssh-discover')) return;
+      const additions = selectedSshEntries().map(entry => {
+        const forced = forcedIsolation(entry);
+        const banned = forced || sshImport.isolated.has(sshEntryKey(entry));
+        const ban_reason = forced ? `与已封禁节点 ${entry.banned_match_alias} 同主机`
+          : banned ? '导入时由用户预标封禁隔离' : '';
+        return {...emptyNode(), alias: entry.alias, banned: Boolean(banned), ban_reason};
+      });
+      if (!additions.length || nodes.length + additions.length > MAX_NODES) return;
+      return persistNodes([...nodes, ...additions], additions[0].alias, true);
     }
 
     function renderProbe(data) {
@@ -623,6 +908,7 @@
       if (session !== view) return;
       session = null;
       stopLive();
+      closeSshImport();
       for (const key of requests.keys()) cancel(key);
       if (modal.open && typeof modal.close === 'function') modal.close();
       modal.remove();
@@ -661,9 +947,22 @@
         case 'close': return close();
         case 'reload': return loadNodes();
         case 'save-empty': return saveNodes();
+        case 'ssh-import': return openSshImport();
+        case 'ssh-authorize': return discoverSsh('ssh-authorize');
+        case 'ssh-reread': if (sshImport?.result) return discoverSsh('ssh-reread'); break;
+        case 'ssh-cancel': if (!requests.has('save')) closeSshImport(true); break;
+        case 'ssh-select-all':
+        case 'ssh-clear':
+          if (!sshImport?.result || sshImport.needsDiscovery || !canImport() || requests.has('ssh-discover')) return;
+          if (button.dataset.action === 'ssh-clear') sshImport.selected.clear();
+          else for (const entry of visibleSshEntries().filter(isNewSshEntry)) sshImport.selected.add(sshEntryKey(entry));
+          syncSshImport();
+          break;
+        case 'ssh-save': return saveSshImport();
         case 'select-node': if (index !== activeNode) showNode(index, true); break;
         case 'add':
           if (!writable()) return;
+          closeSshImport();
           nodes.push(emptyNode());
           dirty = true;
           showNode(nodes.length - 1);
@@ -672,6 +971,7 @@
           break;
         case 'remove':
           if (!writable() || !current()) return;
+          closeSshImport();
           nodes.splice(activeNode, 1);
           dirty = true;
           showNode(Math.min(activeNode, nodes.length - 1));
@@ -685,6 +985,28 @@
     });
     for (const field of draftFields) on(field, field === 'banned' ? 'change' : 'input', () => editNode(field));
     on('node-form', 'submit', saveNodes);
+    on('ssh-filter', 'input', () => { if (sshImport?.result) renderSshCandidates(); });
+    on('ssh-git', 'change', () => {
+      if (!sshImport?.result || !canImport() || requests.has('ssh-discover')) return;
+      sshImport.includeGit = checked('ssh-git');
+      renderSshCandidates();
+      return discoverSsh('ssh-git');
+    });
+    on('ssh-candidates', 'change', event => {
+      if (!sshImport?.result || sshImport.needsDiscovery || !canImport() || requests.has('ssh-discover')) return;
+      const entry = sshImport.result.candidates[Number(event.target.dataset.index)];
+      if (!entry || !isNewSshEntry(entry)) return;
+      const isolation = event.target.dataset.sshChoice === 'isolation';
+      if (isolation && forcedIsolation(entry)) {
+        syncSshImport();
+        return;
+      }
+      const choices = isolation ? sshImport.isolated : sshImport.selected;
+      const key = sshEntryKey(entry);
+      if (event.target.checked) choices.add(key);
+      else choices.delete(key);
+      syncSshImport();
+    });
     on('probe-output', 'change', event => {
       const idx = event.target.dataset.gpuIndex;
       const uuid = idx === undefined ? '' : probe?.gpus[Number(idx)]?.uuid;
