@@ -958,3 +958,205 @@ def test_m17_paper_and_audit_groups_preserve_ledger_ids_and_delta_material(libra
         assert f"Original passage {paper_id[1:]}" not in delta.prompt
     for paper_id in remaining:
         assert f"Original passage {paper_id[1:]}" in delta.prompt
+
+
+def test_m172_lenses_have_unique_ids_and_academic_profiles():
+    from core.academic_prompts import ACADEMIC_TASK_PROFILES
+
+    lenses = m13.ULTRA_CORPUS_LENSES
+    assert len(lenses) == len({lens_id for lens_id, _, _, _ in lenses}) == 25
+    assert all(profile in ACADEMIC_TASK_PROFILES for _, _, profile, _ in lenses)
+    assert all(text.endswith(m13.ULTRA_LENS_OUTPUT) for _, _, _, text in lenses)
+    assert len({text for _, _, _, text in lenses}) == 25
+
+
+def test_m172_cli_defaults_and_explicit_overrides():
+    standard = m13.parse_args([])
+    assert (standard.cache_mode, standard.session_max_turns, standard.session_max_context, standard.effort) == (
+        "standard", 20, 135_000, None,
+    )
+    ultra = m13.parse_args(["--cache-mode", "ultra"])
+    assert (ultra.ultra_bundle_papers, ultra.ultra_bundle_chars) == (12, 220_000)
+    assert (ultra.session_max_turns, ultra.session_max_context, ultra.effort) == (30, 170_000, "low")
+    explicit = m13.parse_args([
+        "--cache-mode", "ultra", "--ultra-bundle-papers", "4", "--ultra-bundle-chars", "80000",
+        "--session-max-turns", "20", "--session-max-context", "135000", "--effort", "medium",
+    ])
+    assert (explicit.ultra_bundle_papers, explicit.ultra_bundle_chars) == (4, 80_000)
+    assert (explicit.session_max_turns, explicit.session_max_context, explicit.effort) == (20, 135_000, "medium")
+
+
+@pytest.mark.parametrize(("flag", "value"), [
+    ("--cache-mode", "unknown"), ("--ultra-bundle-papers", "3"),
+    ("--ultra-bundle-papers", "21"), ("--ultra-bundle-chars", "0"),
+])
+def test_m172_cli_rejects_invalid_bundle_options(flag, value):
+    with pytest.raises(SystemExit, match="2"):
+        m13.parse_args([flag, value])
+
+
+@pytest.fixture
+def ultra_queue(library):
+    with closing(sqlite3.connect(library / "papers.db")) as conn, conn:
+        for i in range(8, 12):
+            conn.execute("INSERT INTO papers VALUES (?,?,?,?,?,?)",
+                         (f"p{i}", f"Paper {i} on causal retrieval", f"Abstract {i} causal retrieval",
+                          2026, "ACL", f"https://example.org/p{i}"))
+        for i in range(12):
+            conn.execute("INSERT INTO chunks VALUES (?,?,?)",
+                         (f"p{i}", 0, f"CORPUS_BODY_{i:02d} " + "full research evidence " * 1100))
+    return m13.ResearchTaskQueue(library, repo_root=library, cache_mode="ultra")
+
+
+def test_m172_small_library_keeps_metadata_only_papers_and_falls_back_to_audits(library):
+    source = library / "core" / "fixture.py"
+    source.parent.mkdir()
+    source.write_text("ANSWER = 42\n", encoding="utf-8")
+    queue = m13.ResearchTaskQueue(library, repo_root=library, cache_mode="ultra")
+    tasks = list(queue.tasks(1, {}, set()))
+    bundle, audits = tasks[:25], tasks[25:]
+    assert set(bundle[0].paper_ids) == {f"p{i}" for i in range(8)}
+    assert len(audits) == 3 and all(task.source_path == "core/fixture.py" for task in audits)
+    assert [task.task_id for task in list(queue.tasks(2, {}, set()))[:25]] == [task.task_id for task in bundle]
+    done = dict.fromkeys(task.task_id for task in bundle)
+    assert {task.task_id for task in queue.tasks(2, done, set())} == {task.task_id for task in audits}
+    prepared, _, loaded = queue.prepare_for_session(bundle[0], loaded_sources=set(), loaded_papers=set())
+    assert "Abstract 7 causal retrieval" in prepared.prompt and "无本地全文" in prepared.prompt
+    assert loaded == set(bundle[0].paper_ids)
+    delta, _, new_papers = queue.prepare_for_session(bundle[1], loaded_sources=set(), loaded_papers=loaded)
+    assert "8 篇" in delta.prompt and "Abstract 7" not in delta.prompt and not new_papers
+
+
+def ultra_materials(prompt):
+    return prompt.split("[待分析的材料]\n", 1)[1].rsplit("\n\n[本次任务指令]\n", 1)[0]
+
+
+@pytest.mark.parametrize(("warm_input", "expected_rate", "reaches_target"), [
+    (1800, 0.9487240539535738, False),
+    (1500, 0.9501404832976098, True),
+])
+def test_m172_full_bundle_sticky_session_and_dashboard(ultra_queue, out, monkeypatch,
+                                                     warm_input, expected_rate, reaches_target):
+    calls = []
+    system_profiles = []
+    build_system = m13.build_academic_system_prompt
+
+    def record_system_profile(profile, **kwargs):
+        system_profiles.append(profile)
+        return build_system(profile, **kwargs)
+
+    monkeypatch.setattr(m13, "build_academic_system_prompt", record_system_profile)
+
+    def call(model, prompt, effort, *, session_id, cwd, **kwargs):
+        turn = len(calls) + 1
+        calls.append((session_id, cwd, prompt))
+        assert effort == "low"
+        if turn == 1:
+            return m17_turn("mvs_ultra", cached=128, uncached=55_000)
+        return m17_turn("mvs_ultra", cached=55_000 + (turn - 2) * warm_input, uncached=warm_input)
+
+    daemon = run_m17_audits(ultra_queue, out, monkeypatch, call, "--cache-mode", "ultra", cap=25)
+    assert system_profiles == ["literature_survey"]
+    tasks = list(ultra_queue.tasks(1, {}, set()))
+    assert len(tasks) == len(calls) == 25
+    batch = tasks[0].paper_ids
+    key = m13.fingerprint(*sorted(batch))
+    assert len(batch) == 12 and tasks[0].anchor_title == f"Paper {batch[0][1:]} on causal retrieval"
+    assert all(task.paper_ids == batch and task.cache_group == f"ultra_bundle:{key}"
+               and task.bundle_char_budget == 220_000 and task.track == "library_cluster_and_code_audit"
+               for task in tasks)
+    for idx, (task, (lens_id, _, _, _)) in enumerate(zip(tasks, m13.ULTRA_CORPUS_LENSES, strict=True), 1):
+        assert task.task_id == f"ultra:{key}:{lens_id}"
+        assert task.path == f"ultra_dossiers/{key}/{idx:02d}_{lens_id}.md"
+        assert (out / task.path).is_file()
+    assert [sid for sid, _, _ in calls] == [""] + ["mvs_ultra"] * 24
+    assert len({cwd for _, cwd, _ in calls}) == 1
+    full = calls[0][2]
+    materials = ultra_materials(full)
+    assert 219_000 < len(materials) <= 220_000
+    assert "你是科研助手" in full and full.endswith(tasks[0].instructions)
+    assert [entry.split("]", 1)[0] for entry in materials.split("论文 [")[1:]] == list(batch)
+    for i in range(12):
+        assert f"CORPUS_BODY_{i:02d}" in materials and f"Abstract {i} causal retrieval" in materials
+    for task, (_, _, delta) in zip(tasks[1:], calls[1:], strict=True):
+        assert len(delta) < 800 and "12 篇" in delta
+        assert task.anchor_title in delta and f"【{task.title}】" in delta
+        assert delta.endswith(f"[本次透镜任务]\n{task.instructions}")
+        assert all(text not in delta for text in ("CORPUS_BODY_", "论文 [", "你是科研助手", "[待分析的材料]"))
+    stats = daemon.state.stats
+    assert stats.deliverables_written == 25
+    assert stats.cache_hit_rate == pytest.approx(expected_rate)
+    assert (stats.cache_hit_rate > 0.95) is reaches_target
+    assert f"| cache_hit_rate | {expected_rate:.2%} | {expected_rate:.2%} |" in (
+        out / "DASHBOARD.md"
+    ).read_text(encoding="utf-8")
+
+
+def test_m172_turn_five_recovers_complete_bundle_on_same_worker(ultra_queue, out, monkeypatch):
+    calls = []
+
+    def call(model, prompt, effort, *, session_id, cwd, **kwargs):
+        calls.append((session_id, cwd, prompt))
+        if len(calls) == 5:
+            return m17_turn("", kind="error")
+        return m17_turn("mvs_old" if len(calls) < 5 else "mvs_new")
+
+    daemon = run_m17_audits(ultra_queue, out, monkeypatch, call, "--cache-mode", "ultra", cap=25)
+    assert [sid for sid, _, _ in calls] == [""] + ["mvs_old"] * 4 + [""] + ["mvs_new"] * 20
+    assert len({cwd for _, cwd, _ in calls}) == 1
+    assert [i for i, (_, _, prompt) in enumerate(calls) if "CORPUS_BODY_" in prompt] == [0, 5]
+    assert ultra_materials(calls[5][2]) == ultra_materials(calls[0][2])
+    assert "你是科研助手" in calls[5][2]
+    fifth = m13.ULTRA_CORPUS_LENSES[4][3]
+    assert calls[4][2].endswith(fifth) and calls[5][2].endswith(fifth)
+    stats = daemon.state.stats
+    assert (stats.calls_failed, stats.calls_ok, stats.deliverables_written) == (1, 25, 25)
+    ledger = list(m13.ledger_rows(out / "TASK_LEDGER.jsonl"))
+    assert len(ledger) == len({row["task_id"] for row in ledger}) == 25
+
+
+def test_m172_new_bundle_starts_cold_on_previously_used_worker(ultra_queue, out, monkeypatch):
+    ultra_queue.ultra_bundle_papers = 4
+    ultra_queue.ultra_bundle_chars = 80_000
+    calls = []
+
+    def call(model, prompt, effort, *, session_id, cwd, **kwargs):
+        calls.append((session_id, cwd, prompt))
+        return m17_turn(session_id or f"mvs_{len(calls)}")
+
+    run_m17_audits(ultra_queue, out, monkeypatch, call, "--cache-mode", "ultra", workers=1, cap=50)
+    assert [sid for sid, _, _ in calls] == [""] + ["mvs_1"] * 24 + [""] + ["mvs_26"] * 24
+    assert len({cwd for _, cwd, _ in calls}) == 1
+    tasks = list(ultra_queue.tasks(1, {}, set()))
+    first, second = tasks[0], tasks[25]
+    assert first.cache_group != second.cache_group and set(first.paper_ids) & set(second.paper_ids)
+    for idx in (0, 25):
+        material = ultra_materials(calls[idx][2])
+        assert 79_000 < len(material) <= 80_000
+        assert all(f"CORPUS_BODY_{int(paper_id[1:]):02d}" in material for paper_id in tasks[idx].paper_ids)
+
+
+def test_m172_main_runs_audits_after_bundle_delivery(ultra_queue, out, monkeypatch):
+    source = ultra_queue.repo_root / "core" / "fixture.py"
+    source.parent.mkdir()
+    source.write_text("AUDIT_AFTER_BUNDLE = 42\n", encoding="utf-8")
+    calls = []
+
+    def call(self, model, prompt, effort, *, session_id, cwd, **kwargs):
+        calls.append(prompt)
+        return m17_turn(session_id or f"mvs_{len(calls)}")
+
+    monkeypatch.setattr(m13, "find_agent_binary", lambda _: "/fake/mcode")
+    queue_class = m13.ResearchTaskQueue
+    monkeypatch.setattr(m13, "ResearchTaskQueue", lambda data_dir, **options: queue_class(
+        data_dir, repo_root=ultra_queue.repo_root, **options,
+    ))
+    monkeypatch.setattr(m13.McodeRunner, "call", call)
+    assert m13.main(cli_args(
+        ultra_queue.data_dir, out, "--cache-mode", "ultra", "--ultra-bundle-papers", "20",
+        "--ultra-bundle-chars", "100000", "--workers", "2", "--max-tasks-per-window", "26", "--max-windows", "1",
+    )) == 0
+    assert len(calls) == 26
+    assert 99_000 < len(ultra_materials(calls[0])) <= 100_000
+    assert all("[本次透镜任务]" in prompt for prompt in calls[1:25])
+    assert "AUDIT_AFTER_BUNDLE" in calls[25]
