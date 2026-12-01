@@ -52,9 +52,9 @@ function harness() {
   return {document, window, calls};
 }
 
-test('入口页在论文工作台之后连续 defer 加载两个 M16 脚本', () => {
+test('入口页在论文工作台和配图顾问之后连续 defer 加载两个 M16 脚本', () => {
   const lines = read('index.html').split('\n').map(line => line.trim());
-  const scripts = ['paper-studio', 'token-efficiency', 'multi-option']
+  const scripts = ['paper-studio', 'paper-figure-studio', 'token-efficiency', 'multi-option']
     .map(name => `<script src="/static/js/${name}.js" defer></script>`);
   const start = lines.indexOf(scripts[0]);
   assert.notEqual(start, -1);
