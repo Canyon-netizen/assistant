@@ -719,3 +719,242 @@ def test_refresh_does_not_resubmit_a_slow_inflight_task(library, out, monkeypatc
     daemon.run()
     assert len(scans) >= 2 and submissions == [task.task_id]
     assert daemon.state.stats.deliverables_written == 1
+
+
+@pytest.mark.parametrize("key", ["sessionId", "session_id"])
+def test_m17_receipt_extracts_session_id(key):
+    stdout = "mcode diagnostic\n" + json.dumps({"result": {"output": "OK", key: "  mvs_abc  "}})
+    result = m13.parse_mcode_result(0, stdout, "", 12)
+    assert result.ok and result.session_id == "mvs_abc"
+    failed = m13.parse_mcode_result(1, json.dumps({"error": "expired", key: "mvs_abc"}), "", 12)
+    assert not failed.ok and failed.session_id == "mvs_abc"
+
+
+@pytest.mark.parametrize(("session_id", "flags"), [
+    ("", ["--mode", "lightweight"]), ("mvs_abc", ["--session", "mvs_abc"]),
+])
+@pytest.mark.parametrize("model", [A, B, ""])
+def test_m17_mcode_session_flags_and_persistent_cwd(tmp_path, monkeypatch, session_id, flags, model):
+    cwd = tmp_path / "persistent cwd"
+    cwd.mkdir()
+    launches = []
+
+    class Finished:
+        returncode = 0
+
+        def communicate(self, **kwargs):
+            return '{"output":"OK"}', ""
+
+    def popen(cmd, **kwargs):
+        launches.append(cmd)
+        assert kwargs["cwd"] == str(cwd)
+        (cwd / "local marker").touch()
+        return Finished()
+
+    monkeypatch.setattr(m13.subprocess, "Popen", popen)
+    monkeypatch.setattr(m13, "record_usage", lambda **kwargs: None)
+    result = m13.McodeRunner("mcode").call(model, "prompt", "high", track="test",
+                                          session_id=session_id, cwd=str(cwd))
+    effort = ["--effort", "high"] if model != B else []
+    assert launches == [["mcode", "exec", "--input", "-", "--model", model, *flags,
+                         "--permission", "off", "--max-steps", "1", *effort,
+                         "--output-format", "json", "--timeout", "180s"]]
+    assert result.ok and (cwd / "local marker").is_file()
+
+
+@pytest.fixture
+def audit_queue(library, tmp_path, monkeypatch):
+    repo = tmp_path / "audit-repo"
+    (repo / "core").mkdir(parents=True)
+    source = repo / "core" / "worker.py"
+    source.write_text("AUDIT_FIXTURE_PAYLOAD = 42\n" + "# stable source fixture\n" * 1000, encoding="utf-8")
+    queue = m13.ResearchTaskQueue(library, repo_root=repo, disable_web_sweep=True)
+    scan = queue.tasks
+    monkeypatch.setattr(queue, "tasks", lambda *args: (task for task in scan(*args) if task.source_path))
+    return queue
+
+
+def run_m17_audits(audit_queue, out, monkeypatch, call, *options, workers=3, cap=3, models=(A,)):
+    args = m13.parse_args(cli_args(audit_queue.data_dir, out, "--workers", str(workers),
+                                  "--max-tasks-per-window", str(cap), "--max-windows", "1",
+                                  "--models", *models, *options))
+    runner = m13.McodeRunner("/fake/mcode")
+    monkeypatch.setattr(runner, "call", call)
+    daemon = m13.QuotaDaemon(args, runner, m13.RunStore(out, 18000), audit_queue)
+    daemon.run()
+    return daemon
+
+
+def m17_turn(session_id, *, cached=0, uncached=100, kind="ok"):
+    return m13.CallResult(kind, "## 完整报告" if kind == "ok" else "",
+                          m13.TokenUsage(uncached, 10, cached, uncached + 10 + cached, exact=True),
+                          session_id=session_id)
+
+
+def test_m17_audits_use_one_slot_and_delta_and_publish_cache_rate(audit_queue, out, monkeypatch):
+    calls = []
+
+    def call(model, prompt, effort, *, session_id, cwd, **kwargs):
+        assert Path(cwd).is_dir()
+        calls.append((session_id, cwd, prompt))
+        return m17_turn("mvs_1", cached=0 if len(calls) == 1 else 2600)
+
+    daemon = run_m17_audits(audit_queue, out, monkeypatch, call)
+    assert [sid for sid, _, _ in calls] == ["", "mvs_1", "mvs_1"]
+    assert len({cwd for _, cwd, _ in calls}) == 1
+    assert not Path(calls[0][1]).exists()
+    tasks = list(audit_queue.tasks(1, {}, set()))
+    full = calls[0][2]
+    assert full.index("[待分析的材料]") < full.index("AUDIT_FIXTURE_PAYLOAD") < full.index("[本次任务指令]")
+    for task, (_, _, prompt) in zip(tasks, calls, strict=True):
+        assert prompt.endswith(task.instructions) and prompt.count(task.instructions) == 1
+    for _, _, delta in calls[1:]:
+        assert "本会话前文已完整加载的源文件 `core/worker.py`（行 1–1001）" in delta
+        assert "独立输出完整 Markdown" in delta and "AUDIT_FIXTURE_PAYLOAD" not in delta
+        assert len(delta) < len(full) / 10
+    assert daemon.state.stats.cache_hit_rate == pytest.approx(5200 / 5500)
+    assert "| cache_hit_rate | 94.55% | 94.55% |" in (out / "DASHBOARD.md").read_text(encoding="utf-8")
+    assert len(list(m13.ledger_rows(out / "TASK_LEDGER.jsonl"))) == 3
+
+
+@pytest.mark.parametrize(("options", "expected_sessions"), [
+    (("--session-max-turns", "2"), ["", "mvs_1", ""]),
+    (("--session-max-context", "1050"), ["", "mvs_1", ""]),
+    (("--session-max-context", "1200"), ["", "mvs_1", "mvs_1"]),
+    (("--disable-session-reuse",), ["", "", ""]),
+])
+def test_m17_session_rotation_restores_complete_material(audit_queue, out, monkeypatch, options, expected_sessions):
+    calls = []
+
+    def call(model, prompt, effort, *, session_id, cwd, **kwargs):
+        calls.append((session_id, prompt))
+        return m17_turn(session_id or f"mvs_{len(calls)}", cached=950 if session_id else 0)
+
+    run_m17_audits(audit_queue, out, monkeypatch, call, *options)
+    assert [sid for sid, _ in calls] == expected_sessions
+    assert ["AUDIT_FIXTURE_PAYLOAD" in prompt for _, prompt in calls] == [not sid for sid in expected_sessions]
+
+
+def test_m17_idle_session_rotates_at_ttl_and_preserves_worker_cwd(library, out, monkeypatch):
+    args = m13.parse_args(cli_args(library, out))
+    assert (args.session_max_turns, args.session_max_context, args.session_idle_ttl) == (20, 135_000, 240)
+    manager = m13.WorkerSessionManager(args)
+    clock = [1000.0]
+    monkeypatch.setattr(m13.time, "monotonic", lambda: clock[0])
+    cwd = manager.cwd
+    try:
+        session = manager.start(A)
+        session.record(m17_turn("mvs_1"), {("core/worker.py", "rev", 0, 10)}, {"p0"}, {"p0": {"chunks": 1}})
+        clock[0] += 239
+        assert manager.start(A) is session
+        clock[0] += 1
+        rotated = manager.start(A)
+        assert rotated is not session and not rotated.session_id and not rotated.turns
+        assert not rotated.loaded_sources and not rotated.loaded_papers
+        assert not rotated.paper_inputs
+        assert manager.cwd == cwd
+    finally:
+        manager.close()
+    assert not Path(cwd).exists()
+
+
+def test_m17_expired_session_retries_complete_prompt_and_accounts_for_failure(audit_queue, out, monkeypatch):
+    calls = []
+    results = iter([m17_turn("mvs_old"), m17_turn("", cached=20, kind="error"),
+                    m17_turn("mvs_new"), m17_turn("mvs_new", cached=1000)])
+
+    def call(model, prompt, effort, *, session_id, cwd, **kwargs):
+        calls.append((session_id, cwd, prompt))
+        return next(results)
+
+    daemon = run_m17_audits(audit_queue, out, monkeypatch, call)
+    assert [sid for sid, _, _ in calls] == ["", "mvs_old", "", "mvs_new"]
+    assert ["AUDIT_FIXTURE_PAYLOAD" in prompt for _, _, prompt in calls] == [True, False, True, False]
+    assert calls[1][2].split("[本次任务指令]")[1] == calls[2][2].split("[本次任务指令]")[1]
+    assert len({cwd for _, cwd, _ in calls}) == 1
+    stats = daemon.state.stats
+    assert (stats.calls_ok, stats.calls_failed, stats.deliverables_written) == (3, 1, 3)
+    assert (stats.input_tokens, stats.cache_read_tokens) == (400, 1020)
+
+
+def test_m17_quota_fallback_keeps_group_and_starts_model_specific_session(audit_queue, out, monkeypatch):
+    calls = []
+    results = iter([m17_turn("mvs_a"), m17_turn("", kind="quota_exhausted"),
+                    m17_turn("mvs_b"), m17_turn("mvs_b")])
+
+    def call(model, prompt, effort, *, session_id, cwd, **kwargs):
+        calls.append((model, session_id, cwd, "AUDIT_FIXTURE_PAYLOAD" in prompt))
+        return next(results)
+
+    daemon = run_m17_audits(audit_queue, out, monkeypatch, call, models=(A, B))
+    assert [(model, sid, full) for model, sid, _, full in calls] == [
+        (A, "", True), (A, "mvs_a", False), (B, "", True), (B, "mvs_b", False),
+    ]
+    assert len({cwd for _, _, cwd, _ in calls}) == 1
+    assert daemon.state.exhausted_models == [A]
+
+
+@pytest.mark.parametrize("kind", ["rate_limited", "cancelled"])
+def test_m17_resume_rate_limit_or_cancel_skips_cold_retry(audit_queue, out, monkeypatch, kind):
+    calls = []
+    monkeypatch.setattr(m13, "RATE_DELAYS", (0.001, 30, 60, 120))
+
+    def call(model, prompt, effort, *, session_id, cwd, **kwargs):
+        calls.append(session_id)
+        if len(calls) == 2:
+            if kind == "cancelled":
+                m13.STOP_EVENT.set()
+                return m13.parse_mcode_result(1, '{"status":"cancelled"}', "network error", 3)
+            return m17_turn("", kind=kind)
+        return m17_turn("mvs_1")
+
+    daemon = run_m17_audits(audit_queue, out, monkeypatch, call)
+    assert calls == (["", "mvs_1"] if kind == "cancelled" else ["", "mvs_1", "mvs_1", "mvs_1"])
+    assert daemon.state.stats.calls_failed == 1
+
+
+def test_m17_two_groups_run_concurrently_with_distinct_cwds(audit_queue, out, monkeypatch):
+    (audit_queue.repo_root / "core" / "other.py").write_text("OTHER_FIXTURE_PAYLOAD = 42\n", encoding="utf-8")
+    barrier = threading.Barrier(2, timeout=5)
+    calls = {"worker.py": [], "other.py": []}
+
+    def call(model, prompt, effort, *, session_id, cwd, **kwargs):
+        name = "worker.py" if "core/worker.py" in prompt else "other.py"
+        calls[name].append((session_id, cwd))
+        if not session_id:
+            barrier.wait()
+        return m17_turn(f"mvs_{name}")
+
+    run_m17_audits(audit_queue, out, monkeypatch, call, workers=2, cap=6)
+    for name, turns in calls.items():
+        assert [sid for sid, _ in turns] == ["", f"mvs_{name}", f"mvs_{name}"]
+        assert len({cwd for _, cwd in turns}) == 1 and not Path(turns[0][1]).exists()
+    assert calls["worker.py"][0][1] != calls["other.py"][0][1]
+
+
+def test_m17_paper_and_audit_groups_preserve_ledger_ids_and_delta_material(library, tmp_path):
+    repo = tmp_path / "grouping-repo"
+    (repo / "core").mkdir(parents=True)
+    for name in ("one.py", "two.py"):
+        (repo / "core" / name).write_text("REVIEW = 1\n", encoding="utf-8")
+    queue = m13.ResearchTaskQueue(library, repo_root=repo, disable_web_sweep=True)
+    tasks = [task for task in queue.tasks(1, {}, set()) if task.cache_group]
+    for key in ("file:core/one.py:0", "file:core/two.py:0"):
+        positions = [i for i, task in enumerate(tasks) if task.cache_group == key]
+        assert len(positions) == 3 and positions == list(range(positions[0], positions[0] + 3))
+    clusters = [(i, task) for i, task in enumerate(tasks) if task.paper_ids]
+    for _, task in clusters:
+        assert task.cache_group == f"anchor:{task.paper_ids[0]}"
+        assert task.task_id == f"cluster:{m13.fingerprint(*sorted(task.paper_ids))}"
+    first_index, first = clusters[0]
+    second_index, second = clusters[1]
+    assert second_index == first_index + 1 and first.cache_group == second.cache_group
+    full, new_sources, new_papers = queue.prepare_for_session(first, loaded_sources=set(), loaded_papers=set())
+    assert full == queue.prepare(first) and not new_sources and new_papers == set(first.paper_ids)
+    delta, _, remaining = queue.prepare_for_session(second, loaded_sources=set(), loaded_papers=new_papers)
+    assert remaining == set(second.paper_ids) - new_papers
+    for paper_id in set(second.paper_ids) & new_papers:
+        assert f"论文 [{paper_id}] 《Paper {paper_id[1:]} on causal retrieval》已在当前会话前文完整加载" in delta.prompt
+        assert f"Original passage {paper_id[1:]}" not in delta.prompt
+    for paper_id in remaining:
+        assert f"Original passage {paper_id[1:]}" in delta.prompt
