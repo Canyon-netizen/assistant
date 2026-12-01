@@ -364,7 +364,7 @@ test('默认命令保留清单顺序，匹配中英文、拼音、连续关键�
   const ids = query => Array.from(palette.filterCommands(query), command => command.id);
   assert.deepEqual(ids('  '), Array.from(palette.COMMANDS, command => command.id));
   assert.equal(ids('')[0], 'home');
-  assert.equal(ids('').length, 29);
+  assert.equal(ids('').length, 30);
   assert.equal(ids('系统设置')[0], 'settings');
   assert.equal(ids('读工台')[0], 'reading');
   assert.equal(ids('待办')[0], 'tasks');
