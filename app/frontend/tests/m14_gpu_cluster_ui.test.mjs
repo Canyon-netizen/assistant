@@ -25,8 +25,16 @@ const log = (fields = {}) => ({
   status: 'ok', series: [{name: 'loss', points: [{step: 1, value: 0.6}, {step: 9, value: 0.2}],
     latest: 0.2, min: 0.2, max: 0.6}], alerts: [], line_count: 2, tail_excerpt: '', ...fields,
 });
-const reply = (data, status = 200) => ({ok: status < 400, status, json: async () => structuredClone(data)});
+const reply = (data, status = 200, headers = {}) => ({
+  ok: status < 400, status, headers: new Headers({ETag: '"nodes"', ...headers}), json: async () => structuredClone(data),
+});
 const portable = data => JSON.parse(JSON.stringify(data));
+const discovery = (candidates = [], fields = {}) => ({
+  status: 'ok', config_exists: true, source_summary: '~/.ssh/config', filtered_git_count: 0, candidates, ...fields,
+});
+const candidate = (alias, fields = {}) => ({
+  alias, already_saved: false, saved_banned: false, matches_banned_target: false, banned_match_alias: '', ...fields,
+});
 
 function deferred() {
   let resolve;
@@ -46,10 +54,12 @@ function harness(answer) {
   document.body = document.querySelector('body');
   document.createElement = tag => tag === 'dialog' ? new Dialog(tag) : new Element(tag);
   document.getElementById = id => document.querySelector('#' + id);
+  document.focusEvents = [];
   Element.prototype.focus = function () {
     let root = this;
     while (root.parentNode) root = root.parentNode;
     root.activeElement = this;
+    root.focusEvents?.push({id: this.id, disabled: this.disabled});
   };
   Object.defineProperty(Element.prototype, 'isConnected', {
     configurable: true,
@@ -64,7 +74,8 @@ function harness(answer) {
       assert.equal(url, API + path);
       assert.equal(init.credentials, 'same-origin');
       assert.equal(init.cache, 'no-store');
-      const call = {path, method: init.method, body: init.body && JSON.parse(init.body), signal: init.signal};
+      const call = {path, method: init.method, body: init.body && JSON.parse(init.body),
+        signal: init.signal, headers: init.headers};
       calls.push(call);
       return answer(call);
     },
@@ -147,6 +158,7 @@ test('节点表单可保存与隔离，封禁前后均拒绝从界面发起探�
   assert.equal(find('probe').disabled, true);
   await find('node-form').emit('submit');
   assert.deepEqual(calls[1].body.nodes, [node('zju-46', {label: XSS, banned: true, ban_reason: '管理员要求隔离'})]);
+  assert.equal(calls[1].headers['If-Match'], '"nodes"');
   assert.equal(find('node-list').querySelector('img'), null);
   assert.match(find('node-list').textContent, /封禁/);
   assert.equal(find('lockout').hidden, false);
@@ -157,6 +169,342 @@ test('节点表单可保存与隔离，封禁前后均拒绝从界面发起探�
   await find('node-form').emit('submit');
   assert.equal(find('probe').disabled, false);
   assert.equal(find('lockout').hidden, true);
+  panel.close();
+});
+
+test('SSH 导入入口先告知范围，只有授权按钮才读取配置', async () => {
+  const {panel, find, action, calls} = harness(call => {
+    if (call.path === '/nodes') return reply({status: 'ok', nodes: []});
+    assert.equal(call.path, '/ssh-config/discover');
+    assert.equal(call.method, 'POST');
+    return reply(discovery([], {config_exists: false}));
+  });
+  await panel.open();
+  assert.deepEqual(calls.map(call => call.path), ['/nodes']);
+  assert.equal(find('ssh-import-panel').hidden, true);
+  assert.match(find('empty').textContent, /手动添加.*授权.*~\/\.ssh\/config/);
+  await action('ssh-import').emit('click');
+  assert.equal(find('ssh-import-panel').hidden, false);
+  assert.equal(find('ssh-review').hidden, true);
+  for (const text of ['只读解析', '~/.ssh/config', 'Include', '不读取私钥', '不发起任何 SSH 网络连接', '保留已有节点']) {
+    assert.ok(find('ssh-consent').textContent.includes(text), text);
+  }
+  assert.equal(calls.length, 1);
+  await action('ssh-cancel').emit('click');
+  assert.equal(find('ssh-import-panel').hidden, true);
+  assert.equal(calls.length, 1);
+  await action('ssh-import').emit('click');
+  await action('ssh-authorize').emit('click');
+  assert.deepEqual(calls[1].body, {consent: true, include_git_hosts: false});
+  assert.equal(find('ssh-review').hidden, false);
+  assert.match(find('ssh-summary').textContent, /本机没有/);
+  assert.equal(find('ssh-save').disabled, true);
+  panel.close();
+});
+
+test('SSH 候选可筛选、勾选和预标隔离，按发现顺序保存且不探测', async () => {
+  const existing = [
+    node('saved', {label: '既有显示名', banned: true, ban_reason: '既有原因', notes: '既有备注', role_hint: '训练'}),
+    node('known', {notes: '普通节点'}),
+  ];
+  const candidates = [
+    candidate('new-fast', {hostname: XSS, user: XSS, port: XSS, proxy_jump: XSS}),
+    candidate('SAVED', {already_saved: true, saved_banned: true, matches_banned_target: true}),
+    candidate('locked', {hostname: 'shared.example.test', matches_banned_target: true, banned_match_alias: XSS}),
+    candidate('known', {already_saved: true}),
+    candidate('later', {user: 'keyword'}),
+    candidate(XSS, {already_saved: true}),
+  ];
+  const savedReply = deferred();
+  const {panel, find, action, calls, input, checkbox} = harness(call => {
+    if (call.path === '/nodes' && call.method === 'GET') {
+      return reply({status: 'ok', nodes: existing}, 200, {ETag: '"loaded"'});
+    }
+    if (call.path === '/ssh-config/discover') {
+      return call.body.include_git_hosts
+        ? reply(discovery([...candidates, candidate('github.com', {is_git_host: true})]))
+        : reply(discovery(candidates, {filtered_git_count: 1}));
+    }
+    assert.equal(call.path, '/nodes');
+    assert.equal(call.method, 'PUT');
+    return savedReply.promise;
+  });
+  await panel.open();
+  await action('ssh-import').emit('click');
+  await action('ssh-authorize').emit('click');
+  assert.match(find('ssh-summary').textContent, /发现 6 个候选节点.*过滤 1 个 Git 域名/);
+  const list = find('ssh-candidates');
+  assert.equal(list.querySelector('img'), null);
+  assert.ok(list.textContent.includes(XSS + '@' + XSS + ':' + XSS));
+  assert.ok(list.textContent.includes('与已封禁节点 ' + XSS + ' 同主机，导入即锁死'));
+  assert.equal(list.querySelectorAll('strong').at(-1).textContent, XSS);
+  const choice = (index, kind) => list.querySelectorAll('input')
+    .find(field => Number(field.dataset.index) === index && field.dataset.sshChoice === kind);
+  assert.equal(choice(1, 'import').disabled, true);
+  assert.equal(choice(1, 'isolation').checked, true);
+  assert.equal(choice(3, 'import').disabled, true);
+  assert.match(list.textContent, /已登记/);
+  assert.equal(choice(2, 'isolation').checked, true);
+  assert.equal(choice(2, 'isolation').disabled, true);
+  await checkbox(choice(2, 'isolation'), false);
+  assert.equal(choice(2, 'isolation').checked, true);
+  assert.equal(find('ssh-save').disabled, true);
+  await input('ssh-filter', 'KEYWORD');
+  assert.deepEqual(list.querySelectorAll('strong').map(entry => entry.textContent), ['later']);
+  await action('ssh-select-all').emit('click');
+  assert.equal(choice(4, 'import').checked, true);
+  await action('ssh-clear').emit('click');
+  assert.equal(find('ssh-save').disabled, true);
+  await input('ssh-filter', 'shared.example');
+  assert.deepEqual(list.querySelectorAll('strong').map(entry => entry.textContent), ['locked']);
+  await checkbox(choice(2, 'import'));
+  await input('ssh-filter', '');
+  await checkbox(choice(0, 'import'));
+  await checkbox(choice(0, 'isolation'));
+  await checkbox(find('ssh-git'));
+  assert.deepEqual(calls.at(-1).body, {consent: true, include_git_hosts: true});
+  assert.match(list.textContent, /github\.com/);
+  await checkbox(find('ssh-git'), false);
+  assert.doesNotMatch(list.textContent, /github\.com/);
+  await action('ssh-reread').emit('click');
+  assert.deepEqual(calls.at(-1).body, {consent: true, include_git_hosts: false});
+  assert.equal(choice(0, 'isolation').checked, true);
+  assert.match(find('ssh-save').textContent, /2 台/);
+  const saving = action('ssh-save').emit('click');
+  assert.equal(find('ssh-import').disabled, true);
+  assert.match(find('ssh-import').title, /正在保存节点/);
+  const save = calls.at(-1);
+  assert.equal(save.headers['If-Match'], '"loaded"');
+  assert.deepEqual(save.body.nodes, [
+    ...existing,
+    node('new-fast', {banned: true, ban_reason: '导入时由用户预标封禁隔离'}),
+    node('locked', {banned: true, ban_reason: `与已封禁节点 ${XSS} 同主机`}),
+  ]);
+  savedReply.resolve(reply({status: 'ok', nodes: save.body.nodes}, 200, {ETag: '"saved"'}));
+  await saving;
+  assert.equal(find('ssh-import-panel').hidden, true);
+  assert.equal(find('ssh-import').disabled, false);
+  assert.equal(find('alias').value, 'new-fast');
+  assert.equal(find('banned').checked, true);
+  assert.equal(find('probe').disabled, true);
+  assert.equal(calls.filter(call => call.path.endsWith('/probe')).length, 0);
+  panel.close();
+});
+
+test('SSH 导入阻止未保存草稿，取消或关闭时中止读取并清除状态', async () => {
+  const pending = [];
+  const {panel, find, action, calls, input} = harness(call => {
+    if (call.path === '/nodes') return reply({status: 'ok', nodes: call.body?.nodes ?? [node('saved')]});
+    assert.equal(call.path, '/ssh-config/discover');
+    const request = deferred();
+    pending.push(request);
+    return request.promise;
+  });
+  await panel.open();
+  await input('notes', '未保存的备注');
+  assert.equal(find('ssh-import').disabled, true);
+  assert.match(find('ssh-import').title, /先保存当前节点更改/);
+  await action('ssh-import').emit('click');
+  assert.equal(find('ssh-import-panel').hidden, true);
+  assert.equal(calls.length, 1);
+  await find('node-form').emit('submit');
+  await action('ssh-import').emit('click');
+  const cancelled = action('ssh-authorize').emit('click');
+  const cancelledSignal = calls.at(-1).signal;
+  await action('ssh-cancel').emit('click');
+  assert.equal(cancelledSignal.aborted, true);
+  await action('ssh-import').emit('click');
+  pending[0].resolve(reply(discovery([candidate('stale')])));
+  await cancelled;
+  assert.equal(find('ssh-review').hidden, true);
+  assert.equal(find('ssh-summary').textContent, '');
+  const closed = action('ssh-authorize').emit('click');
+  const closedSignal = calls.at(-1).signal;
+  panel.close();
+  assert.equal(closedSignal.aborted, true);
+  pending[1].resolve(reply(discovery([candidate('stale-after-close')])));
+  await closed;
+  await panel.open();
+  assert.equal(find('ssh-import-panel').hidden, true);
+  assert.equal(calls.filter(call => call.path === '/ssh-config/discover').length, 2);
+  panel.close();
+});
+
+test('SSH 导入保存遇到另一窗口更新时保留选择并在重新读取后重新发现', async () => {
+  const updated = node('saved', {banned: true, notes: '外部更新'});
+  let readCount = 0;
+  const {panel, find, action, calls, checkbox} = harness(call => {
+    if (call.path === '/ssh-config/discover') return reply(discovery([candidate('fresh')]));
+    if (call.method === 'GET') {
+      readCount += 1;
+      return reply({status: 'ok', nodes: [readCount === 1 ? node('saved') : updated]}, 200, {ETag: `"${readCount}"`});
+    }
+    assert.equal(call.headers['If-Match'], '"1"');
+    return reply({detail: '节点列表已更新，请重新读取后再导入。'}, 412);
+  });
+  await panel.open();
+  await action('ssh-import').emit('click');
+  await action('ssh-authorize').emit('click');
+  await checkbox(find('ssh-candidates').querySelector('input'));
+  await action('ssh-save').emit('click');
+  assert.equal(find('ssh-import-panel').hidden, false);
+  assert.equal(find('ssh-save').disabled, true);
+  assert.equal(find('reload').hidden, false);
+  assert.equal(find('ssh-candidates').querySelector('input').checked, true);
+  assert.deepEqual(calls.map(call => call.method), ['GET', 'POST', 'PUT']);
+  await action('reload').emit('click');
+  assert.equal(find('notes').value, '外部更新');
+  assert.equal(find('banned').checked, true);
+  assert.match(find('node-note').textContent, /重新读取 SSH 候选/);
+  assert.deepEqual(calls.map(call => call.method), ['GET', 'POST', 'PUT', 'GET']);
+  assert.equal(find('ssh-save').disabled, true);
+  await action('ssh-reread').emit('click');
+  assert.equal(find('ssh-save').disabled, false);
+  assert.equal(find('ssh-candidates').querySelector('input').checked, true);
+  panel.close();
+});
+
+test('旧窗口手动保存收到 412 时保留草稿，重新读取并合并后不会覆盖已导入节点和封禁', async () => {
+  let revision = 1;
+  let persisted = [node('existing', {label: '节点'})];
+  const answer = call => {
+    if (call.path === '/ssh-config/discover') return reply(discovery([candidate('imported')]));
+    assert.equal(call.path, '/nodes');
+    if (call.method === 'PUT') {
+      if (call.headers['If-Match'] !== `"${revision}"`) return reply({detail: '版本过期'}, 412);
+      persisted = call.body.nodes;
+      revision += 1;
+    }
+    return reply({status: 'ok', nodes: persisted}, 200, {ETag: `"${revision}"`});
+  };
+  const a = harness(answer);
+  const b = harness(answer);
+  await a.panel.open();
+  await b.panel.open();
+  await b.input('notes', '窗口 B 的未保存备注');
+  await a.action('ssh-import').emit('click');
+  await a.action('ssh-authorize').emit('click');
+  const checks = a.find('ssh-candidates').querySelectorAll('input');
+  await a.checkbox(checks[0]);
+  await a.checkbox(checks[1]);
+  await a.action('ssh-save').emit('click');
+  const imported = node('imported', {banned: true, ban_reason: '导入时由用户预标封禁隔离'});
+  assert.deepEqual(persisted[1], imported);
+
+  await b.find('node-form').emit('submit');
+  assert.deepEqual(b.calls.map(call => call.method), ['GET', 'PUT']);
+  assert.equal(b.calls[1].headers['If-Match'], '"1"');
+  assert.equal(b.find('notes').value, '窗口 B 的未保存备注');
+  assert.match(b.find('node-note').textContent, /其他窗口更新.*重新读取/);
+  assert.equal(b.find('reload').hidden, false);
+  assert.equal(b.find('save').disabled, true);
+  assert.deepEqual(persisted[1], imported);
+
+  await b.action('reload').emit('click');
+  assert.equal(b.find('notes').value, '窗口 B 的未保存备注');
+  assert.match(b.find('node-note').textContent, /核对合并后的草稿/);
+  assert.equal(b.find('save').disabled, false);
+  await b.find('node-form').emit('submit');
+  assert.equal(b.calls.at(-1).headers['If-Match'], '"2"');
+  assert.deepEqual(persisted, [node('existing', {label: '节点', notes: '窗口 B 的未保存备注'}), imported]);
+  a.panel.close();
+  b.panel.close();
+});
+
+test('并发更改同一备注时保留待手工合并的草稿，删除最后一台也发送 If-Match', async () => {
+  let revision = 1;
+  let persisted = [node('existing', {notes: '原备注'})];
+  const {panel, find, action, calls, input} = harness(call => {
+    if (call.method === 'PUT') {
+      if (call.headers['If-Match'] !== `"${revision}"`) return reply({detail: '版本过期'}, 412);
+      persisted = call.body.nodes;
+      revision += 1;
+    }
+    return reply({status: 'ok', nodes: persisted}, 200, {ETag: `"${revision}"`});
+  });
+  await panel.open();
+  await input('notes', '没有保存的备注');
+  persisted = [node('existing', {notes: '另一窗口的新备注'})];
+  revision += 1;
+  await find('node-form').emit('submit');
+  assert.equal(find('notes').value, '没有保存的备注');
+  await action('reload').emit('click');
+  assert.equal(find('notes').value, '另一窗口的新备注');
+  assert.equal(find('node-draft').hidden, false);
+  assert.match(find('node-draft-text').textContent, /没有保存的备注/);
+  assert.match(find('node-note').textContent, /手工合并/);
+  await action('remove').emit('click');
+  await action('save-empty').emit('click');
+  assert.equal(calls.at(-1).headers['If-Match'], '"2"');
+  assert.deepEqual(calls.at(-1).body, {nodes: []});
+  panel.close();
+});
+
+test('Git 候选隐藏时排除在计数和提交之外，恢复显示后保留勾选和预标隔离', async () => {
+  const hiddenReply = deferred();
+  let discoveryCount = 0;
+  const {panel, find, action, checkbox, calls} = harness(call => {
+    if (call.path === '/ssh-config/discover') {
+      discoveryCount += 1;
+      if (discoveryCount === 3) return hiddenReply.promise;
+      const entries = [candidate('local')];
+      if (call.body.include_git_hosts) entries.push(candidate('github.com', {is_git_host: true}));
+      return reply(discovery(entries, {filtered_git_count: call.body.include_git_hosts ? 0 : 1}));
+    }
+    return reply({status: 'ok', nodes: call.body?.nodes ?? []});
+  });
+  await panel.open();
+  await action('ssh-import').emit('click');
+  await action('ssh-authorize').emit('click');
+  await checkbox(find('ssh-git'));
+  const list = find('ssh-candidates');
+  let checkboxes = list.querySelectorAll('input');
+  await checkbox(checkboxes[0]);
+  await checkbox(checkboxes[2]);
+  await checkbox(checkboxes[3]);
+  assert.match(find('ssh-save').textContent, /2 台/);
+  const hidden = checkbox(find('ssh-git'), false);
+  assert.match(find('ssh-save').textContent, /1 台/);
+  assert.doesNotMatch(list.textContent, /github\.com/);
+  hiddenReply.resolve(reply(discovery([candidate('local')], {filtered_git_count: 1})));
+  await hidden;
+  await checkbox(find('ssh-git'));
+  checkboxes = list.querySelectorAll('input');
+  assert.equal(checkboxes[2].checked, true);
+  assert.equal(checkboxes[3].checked, true);
+  assert.match(find('ssh-save').textContent, /2 台/);
+  await checkbox(find('ssh-git'), false);
+  await action('ssh-save').emit('click');
+  assert.deepEqual(calls.at(-1).body.nodes, [node('local')]);
+  panel.close();
+});
+
+test('发现请求恢复控件后移动焦点，截断与不确定目标有提醒且不会自动隔离', async () => {
+  const {panel, document, find, action, checkbox, calls} = harness(call => {
+    if (call.path === '/ssh-config/discover') {
+      return reply(discovery([candidate('uncertain', {
+        target_uncertain: true, matches_banned_target: true, banned_match_alias: 'old',
+      })], {partial: true, truncated: true}));
+    }
+    return reply({status: 'ok', nodes: call.body?.nodes ?? []});
+  });
+  await panel.open();
+  await action('ssh-import').emit('click');
+  await action('ssh-authorize').emit('click');
+  assert.deepEqual(document.focusEvents.at(-1), {id: 'gpu-ssh-filter', disabled: false});
+  assert.match(find('ssh-summary').textContent, /配置项较多，已按上限截断部分候选/);
+  assert.match(find('ssh-summary').textContent, /无法按 UTF-8 解码/);
+  assert.match(find('ssh-candidates').textContent, /请手动核对封禁状态/);
+  await action('ssh-reread').emit('click');
+  assert.deepEqual(document.focusEvents.at(-1), {id: 'gpu-ssh-reread', disabled: false});
+  await checkbox(find('ssh-git'));
+  assert.deepEqual(document.focusEvents.at(-1), {id: 'gpu-ssh-git', disabled: false});
+  const [select, isolate] = find('ssh-candidates').querySelectorAll('input');
+  assert.equal(isolate.checked, false);
+  assert.equal(isolate.disabled, false);
+  await checkbox(select);
+  await action('ssh-save').emit('click');
+  assert.deepEqual(calls.at(-1).body.nodes, [node('uncertain')]);
   panel.close();
 });
 

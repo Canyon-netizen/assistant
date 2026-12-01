@@ -1,16 +1,23 @@
 """M14 GPU 防封号规则和本机路由回归测试。"""
 from __future__ import annotations
 
+import errno
 import json
+import os
 import re
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from threading import Event
 from time import perf_counter
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.backend import gpu_cluster_api
 from app.backend.gpu_cluster_api import _redact_log, register_gpu_cluster_routes
+from core import gpu_antiban
 from core.gpu_antiban import (
     build_compliant_launch,
     detect_zero_util_alerts,
@@ -19,6 +26,7 @@ from core.gpu_antiban import (
     is_fast_gpu,
     parse_nvidia_smi_apps,
     parse_nvidia_smi_gpus,
+    parse_ssh_config_hosts,
     parse_training_metrics,
 )
 
@@ -253,7 +261,9 @@ def api(monkeypatch, tmp_path, remote_logs):
         }.get(alias, (alias, "22"))
 
     app = FastAPI()
-    register_gpu_cluster_routes(app, ssh_runner=runner, ssh_target_resolver=resolve)
+    register_gpu_cluster_routes(
+        app, ssh_runner=runner, ssh_target_resolver=resolve, ssh_config_path=tmp_path / "ssh" / "config",
+    )
     return TestClient(app), calls, tmp_path
 
 
@@ -270,6 +280,505 @@ def remote_log(client, alias, path="/home/zhourui/result.log"):
 def preflight_body(alias):
     return {"node_alias": alias, "gpus": [card(0, "RTX PRO 6000")], "selected_uuids": [uuid(0)],
             "task_type": "train", "command": "python train.py", "log_path": "/home/zhourui/train.log", "banned": False}
+
+
+def test_ssh_config_discovery_requires_strict_local_consent_before_io(api, monkeypatch):
+    client, calls, _ = api
+
+    def unexpected_io(*args, **kwargs):
+        pytest.fail("未授权的发现请求触碰了文件系统")
+
+    monkeypatch.setattr("app.backend.gpu_cluster_api._config_lock", unexpected_io)
+    monkeypatch.setattr("app.backend.gpu_cluster_api.read_ssh_config", unexpected_io)
+    url = API + "/ssh-config/discover"
+    denied = client.post(url, json={"consent": False})
+    assert denied.status_code == 403
+    assert denied.headers["cache-control"] == "no-store"
+    assert denied.json()["detail"] == "请先明确授权后，再只读解析本机 ~/.ssh/config。"
+    for headers in ({"Origin": "https://example.test"}, {"Sec-Fetch-Site": "same-site"},
+                    {"Host": "nonlocal.test"}, {"X-Forwarded-For": "127.0.0.1"}):
+        response = client.post(url, json={"consent": True}, headers=headers)
+        assert response.status_code == 403
+        assert response.headers["cache-control"] == "no-store"
+    for body in ({}, {"consent": 1}, {"consent": True, "include_git_hosts": "true"},
+                 {"consent": True, "config_path": "/private/path"}):
+        response = client.post(url, json=body)
+        assert response.status_code == 422
+        assert response.headers["cache-control"] == "no-store"
+        assert "/private/path" not in response.text
+    assert calls == []
+
+
+def test_missing_ssh_config_discovery(api):
+    client, calls, _ = api
+    response = client.post(API + "/ssh-config/discover", json={"consent": True})
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {
+        "status": "ok", "source_summary": "~/.ssh/config", "config_exists": False,
+        "candidates": [], "filtered_git_count": 0,
+    }
+    assert calls == []
+
+
+def test_ssh_config_hosts_order_first_values_and_match_isolation(tmp_path):
+    config = tmp_path / "config"
+    config.write_text(
+        'Port = 0022\n'
+        'Host zju-* !zju-skip\n'
+        '  User = cluster\n'
+        '  ProxyJump bastion\n'
+        'hOsT= "ZJU-46" zju-47 zju-skip !excluded zju-? -invalid "bad alias" ' + 'x' * 65 + '\n'
+        '  HostName="gpu.example.test" # inline comment\n'
+        '  User="later"\n'
+        '  ProxyJump later-hop\n'
+        'Match exec "ignored"\n'
+        '  HostName ignored.example.test\n'
+        '  User ignored\n'
+        '  Include ignored.conf\n'
+        'Host zju-46 fresh\n'
+        '  HostName later.example.test\n'
+        'Host *\n'
+        '  User fallback\n'
+        '  ProxyJump fallback-hop\n'
+        'Host after-star\n'
+        '  User too-late\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "ignored.conf").write_text("Host match-only\n", encoding="utf-8")
+    result = parse_ssh_config_hosts(config)
+    assert result["config_exists"] is True
+    entries = {entry["alias"]: entry for entry in result["candidates"]}
+    assert list(entries) == ["ZJU-46", "zju-47", "zju-skip", "fresh", "after-star"]
+    assert entries["ZJU-46"] == {
+        "alias": "ZJU-46", "hostname": "gpu.example.test", "user": "later", "port": "22",
+        "proxy_jump": "later-hop", "is_git_host": False, "target_uncertain": True,
+    }
+    assert entries["zju-47"]["hostname"] == "gpu.example.test"
+    assert entries["zju-47"]["user"] == "cluster"
+    assert entries["zju-47"]["proxy_jump"] == "bastion"
+    assert entries["zju-skip"]["user"] == "later"
+    assert entries["fresh"]["hostname"] == "later.example.test"
+    assert entries["fresh"]["proxy_jump"] == "fallback-hop"
+    assert entries["after-star"]["user"] == "fallback"
+
+
+def test_ssh_config_includes_are_sorted_relative_bounded_and_confined(tmp_path, monkeypatch):
+    root = tmp_path / ".ssh"
+    root.mkdir()
+    parts = root / "parts"
+    parts.mkdir()
+    config = root / "config"
+    config.write_text(
+        "Include ../outside.conf parts/outside.conf parts/symlink-loop.conf parts/large.conf parts/\n"
+        "Include external/*.conf ../outside*.conf\n"
+        "Include ~/.ssh/parts/[12].conf\n"
+        "Host conditional\nInclude scoped.conf\nPort 2200\nHost root-tail\n",
+        encoding="utf-8",
+    )
+    outside = tmp_path / "outside.conf"
+    outside.write_text("Host outside\n", encoding="utf-8")
+    (root / "external").symlink_to(tmp_path, target_is_directory=True)
+    (parts / "outside.conf").symlink_to(outside)
+    (parts / "symlink-loop.conf").symlink_to("symlink-loop.conf")
+    (parts / "2.conf").write_text("Host second common\n User two\n", encoding="utf-8")
+    (parts / "1.conf").write_text("Include nested.conf config\nHost first common\n User one\n", encoding="utf-8")
+    (parts / "large.conf").write_text("Host oversized\n" + "#" * 512, encoding="utf-8")
+    (root / "nested.conf").write_text("Host nested\n", encoding="utf-8")
+    (root / "scoped.conf").write_text("Host *\n HostName only-conditional.test\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    def aliases(**limits):
+        result = parse_ssh_config_hosts(config, **limits)
+        return {entry["alias"]: entry for entry in result["candidates"]}
+
+    entries = aliases(max_bytes=256)
+    assert list(entries) == ["nested", "first", "common", "second", "conditional", "root-tail"]
+    assert entries["common"]["user"] == "one"
+    assert entries["conditional"]["hostname"] == "only-conditional.test"
+    assert entries["conditional"]["port"] == "2200"
+    assert "hostname" not in entries["root-tail"]
+    assert list(aliases(max_depth=1, max_bytes=256)) == ["first", "common", "second", "conditional", "root-tail"]
+    assert list(aliases(max_files=2, max_bytes=256)) == ["conditional", "root-tail"]
+    assert list(aliases(max_bytes=10)) == []
+
+
+@pytest.mark.skipif(not gpu_antiban._ANCHORED_OPEN or not hasattr(os, "mkfifo"), reason="需要本机 dir_fd 和 FIFO")
+def test_ssh_include_uses_anchored_nonblocking_open_and_rejects_path_swap(tmp_path, monkeypatch):
+    root = tmp_path / "ssh"
+    root.mkdir()
+    parts = root / "parts"
+    parts.mkdir()
+    config = root / "config"
+    config.write_text("Include parts/*.conf outside.conf\nHost safe\n", encoding="utf-8")
+    outside = tmp_path / "outside.conf"
+    outside.write_text("Host forbidden\n", encoding="utf-8")
+    (root / "outside.conf").symlink_to(outside)
+    os.mkfifo(parts / "fifo.conf")
+    swapped = parts / "swapped.conf"
+    swapped.write_text("Host old-file\n", encoding="utf-8")
+    original_open = os.open
+    opened = []
+
+    def controlled_open(path, flags, *args, **kwargs):
+        if path == "parts":
+            assert kwargs["dir_fd"] is not None
+            assert flags & os.O_NOFOLLOW and flags & os.O_DIRECTORY
+        if path in {"fifo.conf", "swapped.conf"}:
+            assert kwargs["dir_fd"] is not None
+            assert flags & os.O_NOFOLLOW and flags & os.O_NONBLOCK
+        if path == "swapped.conf":
+            swapped.unlink()
+            swapped.symlink_to(outside)
+        assert path not in {outside, "outside.conf"}
+        fd = original_open(path, flags, *args, **kwargs)
+        opened.append(fd)
+        return fd
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gpu_antiban.os, "open", controlled_open)
+        entries = parse_ssh_config_hosts(config)["candidates"]
+        for fd in set(opened):
+            with pytest.raises(OSError) as exc:
+                os.fstat(fd)
+            assert exc.value.errno == errno.EBADF
+    assert [entry["alias"] for entry in entries] == ["safe"]
+
+
+def test_ssh_include_fallback_skips_symlinks_outside_and_nonregular_files(tmp_path, monkeypatch):
+    root = tmp_path / "ssh"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.write_text("Host forbidden\n", encoding="utf-8")
+    (root / "outside").symlink_to(outside)
+    (root / "directory").mkdir()
+    (root / "inside").write_text("Host included\n", encoding="utf-8")
+    config = root / "config"
+    config.write_text("Include outside directory inside\n", encoding="utf-8")
+    monkeypatch.setattr(gpu_antiban, "_ANCHORED_OPEN", False)
+    assert [entry["alias"] for entry in parse_ssh_config_hosts(config)["candidates"]] == ["included"]
+
+
+def test_ssh_includes_reapply_cached_inode_and_discard_unreachable_or_wrong_case_hosts(tmp_path, monkeypatch):
+    config = tmp_path / "config"
+    fragment = tmp_path / "common.conf"
+    fragment.write_text(
+        "Port 2201\nHostName gpu.lab.test\nInclude loop.conf\n"
+        "Host dev-1 PROD-1 !prod-denied prod-denied prod-3\n User scoped\n",
+        encoding="utf-8",
+    )
+    os.link(fragment, tmp_path / "common-again.conf")
+    config.write_text(
+        "Host prod-1\n Include common.conf\n"
+        "Host prod-2\n Include common-again.conf\n"
+        "Host prod-*\n Include common.conf\n"
+        "Host !zju-1 zju-1\n User no\n"
+        "Host ZJU-2\n User upper\n"
+        "Host zju-2\n User lower\n",
+        encoding="utf-8",
+    )
+    os.link(config, tmp_path / "loop.conf")
+    underlying_fdopen = os.fdopen
+    reads = []
+
+    def track_read(fd, *args, **kwargs):
+        reads.append(os.fstat(fd).st_ino)
+        return underlying_fdopen(fd, *args, **kwargs)
+
+    monkeypatch.setattr(gpu_antiban.os, "fdopen", track_read)
+    result = parse_ssh_config_hosts(config)
+    assert not result.get("truncated")
+    entries = {entry["alias"]: entry for entry in result["candidates"]}
+    assert list(entries) == ["prod-1", "prod-2", "prod-3", "ZJU-2"]
+    assert entries["ZJU-2"]["user"] == "upper"
+    assert entries["prod-3"]["user"] == "scoped"
+    for alias in ("prod-1", "prod-2", "prod-3"):
+        assert entries[alias]["hostname"] == "gpu.lab.test"
+        assert entries[alias]["port"] == "2201"
+    assert reads == [config.stat().st_ino, fragment.stat().st_ino]
+
+
+def test_ssh_include_directory_entry_and_expansion_budgets_stop_work(tmp_path, monkeypatch):
+    parts = tmp_path / "parts"
+    parts.mkdir()
+    for i in range(12):
+        (parts / f"{i:02}.conf").write_text(f"Host included-{i}\n", encoding="utf-8")
+    config = tmp_path / "config"
+    config.write_text("Include parts/*.conf\nHost root\n", encoding="utf-8")
+    real_scan = os.scandir
+    scanned = []
+
+    @contextmanager
+    def counted_scan(directory):
+        with real_scan(directory) as stream:
+            def count_entries():
+                for child in stream:
+                    scanned.append(child.name)
+                    yield child
+
+            yield count_entries()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gpu_antiban.os, "scandir", counted_scan)
+        result = parse_ssh_config_hosts(config, max_entries=4)
+    assert len(scanned) == 4
+    assert result["truncated"] and result["truncated_reason"] == "max_entries"
+    assert [entry["alias"] for entry in result["candidates"]] == ["root"]
+    result = parse_ssh_config_hosts(config, max_expansions=3)
+    assert result["truncated"] and result["truncated_reason"] == "max_expansions"
+    assert [entry["alias"] for entry in result["candidates"]] == ["included-0", "included-1", "root"]
+    assert all(entry["target_uncertain"] for entry in result["candidates"])
+
+
+def test_ssh_candidate_and_wildcard_rule_budgets_are_independent(tmp_path):
+    config = tmp_path / "config"
+    config.write_text(
+        "".join(f"Host name-{i}*\n User fallback\n" for i in range(10))
+        + "".join(f"Host gpu-{i:03}\n Port 2200\n" for i in range(300)),
+        encoding="utf-8",
+    )
+    limited = parse_ssh_config_hosts(config, max_candidates=3)
+    assert limited["truncated"] and limited["truncated_reason"] == "max_candidates"
+    assert [entry["alias"] for entry in limited["candidates"]] == ["gpu-000", "gpu-001", "gpu-002"]
+    assert len(parse_ssh_config_hosts(config)["candidates"]) == 256
+    matched = parse_ssh_config_hosts(config, max_rule_checks=50)
+    assert matched["truncated"] and matched["truncated_reason"] == "max_rule_checks"
+    assert [entry["alias"] for entry in matched["candidates"]] == ["gpu-000", "gpu-001"]
+    assert all(entry["target_uncertain"] for entry in matched["candidates"])
+
+
+def test_ssh_display_fields_validate_and_proxycommand_preempts_jump(tmp_path):
+    config = tmp_path / "config"
+    config.write_text(
+        'Host blocked secret\n ProxyCommand none\n'
+        'Host secret\n ProxyCommand private-command\n'
+        'Host bad\n HostName "/private/my-secret"\n User "bad user"\n Port 65536\n ProxyJump exploit/path\n'
+        'Host invalid\n HostName bad\\host\n User "bad\x00user"\n Port -2\n ProxyJump "jump\x1fhost"\n'
+        'Host first\n ProxyJump user@[2001:db8::1]:2200,other-hop\n ProxyCommand another-command\n'
+        'Host *\n ProxyJump bastion\n',
+        encoding="utf-8",
+    )
+    result = parse_ssh_config_hosts(config)
+    entries = {entry["alias"]: entry for entry in result["candidates"]}
+    for alias in ("blocked", "secret"):
+        assert "proxy_jump" not in entries[alias]
+    for alias in ("bad", "invalid"):
+        assert not {"hostname", "user", "port", "proxy_jump"} & entries[alias].keys()
+        assert entries[alias]["target_uncertain"]
+    assert entries["first"]["proxy_jump"] == "user@[2001:db8::1]:2200,other-hop"
+    assert "private-command" not in str(result) and "another-command" not in str(result)
+
+
+def test_ssh_discovery_normalizes_targets_skips_uncertain_bans_and_reports_invalid_utf8(api, monkeypatch):
+    client, _, path = api
+    config = path / "ssh" / "config"
+    config.parent.mkdir()
+    config.write_text(
+        "Host known\n HostName [2001:0DB8:0:0:0:0:0:1]\n"
+        "Host certain\n HostName 2001:db8::1\n Port 00022\n"
+        "Host unresolved\n HostName %n\n"
+        "Host scope\n HostName [fe80::1%%en0]\n"
+        "Host local\n HostName %h.LAB.INTERNAL.\n"
+        "Host same-estimate\n HostName unresolved\n"
+        "Host other-port\n HostName [2001:db8::1]\n Port 65535\n",
+        encoding="utf-8",
+    )
+    save_nodes(client, {"alias": "known", "banned": True}, {"alias": "unresolved", "banned": True})
+
+    def unexpected_process(*args, **kwargs):
+        pytest.fail("不确定的目标不得通过外部命令解析")
+
+    monkeypatch.setattr(gpu_cluster_api.subprocess, "run", unexpected_process)
+    url = API + "/ssh-config/discover"
+    response = client.post(url, json={"consent": True})
+    assert response.status_code == 200
+    entries = {entry["alias"]: entry for entry in response.json()["candidates"]}
+    assert entries["certain"]["hostname"] == "2001:db8::1"
+    assert entries["certain"]["banned_match_alias"] == "known"
+    assert entries["certain"]["target_uncertain"] is False
+    assert entries["scope"]["hostname"] == "fe80::1%en0"
+    assert entries["local"]["hostname"] == "local.lab.internal"
+    assert entries["unresolved"]["saved_banned"] and entries["unresolved"]["target_uncertain"]
+    assert "hostname" not in entries["unresolved"]
+    for alias in ("same-estimate", "unresolved", "other-port"):
+        assert not entries[alias]["matches_banned_target"]
+        assert entries[alias]["target_uncertain"]
+    (config.parent / "bad.conf").write_bytes(b"Host invalid-utf8\n HostName bad\xffhost\n")
+    with config.open("a", encoding="utf-8") as stream:
+        stream.write("Include bad.conf\n")
+    payload = client.post(url, json={"consent": True}).json()
+    assert payload["partial"] is True
+    assert payload["target_uncertain"] is True
+    assert all(entry["target_uncertain"] and not entry["matches_banned_target"] for entry in payload["candidates"])
+    assert "invalid-utf8" not in {entry["alias"] for entry in payload["candidates"]}
+
+
+def test_ssh_discovery_never_confirms_ban_from_truncated_candidates(api, monkeypatch):
+    client, _, path = api
+    config = path / "ssh" / "config"
+    config.parent.mkdir()
+    config.write_text("Host first known\n HostName shared.lab.test\n", encoding="utf-8")
+    save_nodes(client, {"alias": "known", "banned": True})
+    monkeypatch.setattr(gpu_cluster_api, "read_ssh_config",
+                        lambda path: gpu_antiban.read_ssh_config(path, max_candidates=1))
+    response = client.post(API + "/ssh-config/discover", json={"consent": True})
+    assert response.status_code == 200
+    result = response.json()
+    assert result["truncated"] and result["truncated_reason"] == "max_candidates"
+    assert result["target_uncertain"] is True
+    entry, = result["candidates"]
+    assert entry["alias"] == "first"
+    assert entry["target_uncertain"] and not entry["matches_banned_target"]
+
+
+def test_ssh_discovery_does_not_hold_node_lock_during_config_scan(api, monkeypatch):
+    client, _, path = api
+    config = path / "ssh" / "config"
+    config.parent.mkdir()
+    config.write_text("Host newly-saved\n", encoding="utf-8")
+    scanning = Event()
+    finish_scan = Event()
+    original_read = gpu_cluster_api.read_ssh_config
+
+    def slow_scan(cfg_path):
+        scanning.set()
+        assert finish_scan.wait(5)
+        return original_read(cfg_path)
+
+    monkeypatch.setattr(gpu_cluster_api, "read_ssh_config", slow_scan)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        discovery = executor.submit(client.post, API + "/ssh-config/discover", json={"consent": True})
+        try:
+            assert scanning.wait(3)
+            write = executor.submit(save_nodes, client, {"alias": "newly-saved", "banned": True})
+            assert write.result(timeout=3).status_code == 200
+        finally:
+            finish_scan.set()
+        result = discovery.result(timeout=3)
+    assert result.status_code == 200
+    assert result.json()["candidates"][0]["saved_banned"] is True
+
+
+def test_ssh_config_discovery_filters_git_preserves_bans_and_only_returns_display_fields(api, monkeypatch):
+    client, calls, path = api
+    save_nodes(client, {"alias": "ZJU-46", "banned": True, "ban_reason": "既有原因", "notes": "既有备注"},
+               {"alias": "gpu46-alt"}, {"alias": "gitee", "banned": True})
+    config = path / "ssh" / "config"
+    config.parent.mkdir()
+    config.write_text(
+        'Host zju-46 ZJU-46\n HostName GPU46.LAB.TEST.\n Port 0022\n'
+        'Host new-alt gpu46-alt\n HostName gpu46.lab.test\n Port 22\n'
+        '  IdentityFile /private/id_ed25519\n  CertificateFile /private/id-cert.pub\n'
+        '  ProxyCommand /private/proxy\n  SetEnv TOKEN=not-for-display\n'
+        '  LocalForward 9999 tunnel:22\n  RemoteForward 9998 tunnel:22\n'
+        '  User "lab\x1buser"\n  ProxyJump jump\n'
+        'Host gpu46-other-port\n HostName gpu46.lab.test\n Port 2200\n'
+        'Host GitHub.COM build-code\n HostName SSH.GITHUB.COM.\n'
+        'Host gitlab\n HostName gitlab.lab.internal\n'
+        'Host github.com.\n'
+        'Host gitee same-gitee-target\n HostName gitee.com\n',
+        encoding="utf-8",
+    )
+    real_open = os.open
+
+    def read_only_expected(file, flags, *args, **kwargs):
+        assert file in {config.parent, config, config.name}
+        assert flags & os.O_ACCMODE == os.O_RDONLY
+        return real_open(file, flags, *args, **kwargs)
+
+    monkeypatch.setattr(gpu_antiban.os, "open", read_only_expected)
+    url = API + "/ssh-config/discover"
+    response = client.post(url, json={"consent": True})
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    payload = response.json()
+    assert payload["source_summary"] == "~/.ssh/config"
+    assert payload["filtered_git_count"] == 5
+    for secret in (str(path), "IdentityFile", "CertificateFile", "ProxyCommand", "SetEnv", "LocalForward",
+                   "RemoteForward", "/private/", "not-for-display", "既有原因", "既有备注"):
+        assert secret not in response.text
+    entries = {entry["alias"]: entry for entry in payload["candidates"]}
+    assert list(entries) == ["zju-46", "new-alt", "gpu46-alt", "gpu46-other-port", "gitlab"]
+    assert entries["new-alt"] == {
+        "alias": "new-alt", "hostname": "gpu46.lab.test", "port": "22",
+        "is_git_host": False, "already_saved": False, "saved_banned": False,
+        "matches_banned_target": True, "banned_match_alias": "ZJU-46", "target_uncertain": False,
+    }
+    assert entries["zju-46"]["already_saved"] and entries["zju-46"]["saved_banned"]
+    assert entries["gpu46-alt"]["already_saved"] and not entries["gpu46-alt"]["saved_banned"]
+    assert entries["gpu46-alt"]["matches_banned_target"]
+    assert not entries["gpu46-other-port"]["matches_banned_target"]
+    unfiltered = client.post(url, json={"consent": True, "include_git_hosts": True}).json()
+    assert unfiltered["filtered_git_count"] == 0
+    git = {entry["alias"]: entry for entry in unfiltered["candidates"] if entry["is_git_host"]}
+    assert set(git) == {"GitHub.COM", "build-code", "github.com.", "gitee", "same-gitee-target"}
+    assert git["same-gitee-target"]["banned_match_alias"] == "gitee"
+    assert calls == []
+
+
+def test_ssh_config_discovery_default_never_runs_ssh_and_redacts_read_errors(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(tmp_path))
+    config = tmp_path / ".ssh" / "config"
+    config.parent.mkdir()
+    config.write_text(
+        'Host alias-1 alias-2\n HostName test.example\n'
+        'Host gpu-special\n HostName 10.0.0.17\n'
+        'Match all # 静态默认值\n Port 2200\n',
+        encoding="utf-8",
+    )
+
+    def unexpected_process(*args, **kwargs):
+        pytest.fail("发现路径不得运行 ssh -G 或发起 SSH 探测")
+
+    monkeypatch.setattr("app.backend.gpu_cluster_api.subprocess.run", unexpected_process)
+    app = FastAPI()
+    register_gpu_cluster_routes(app)
+    client = TestClient(app)
+    save_nodes(client, {"alias": "alias-1", "banned": True}, {"alias": "10.0.0.17", "banned": True})
+    url = API + "/ssh-config/discover"
+    response = client.post(url, json={"consent": True})
+    assert response.status_code == 200
+    entries = {entry["alias"]: entry for entry in response.json()["candidates"]}
+    assert entries["alias-2"]["banned_match_alias"] == "alias-1"
+    assert entries["gpu-special"]["banned_match_alias"] == "10.0.0.17"
+    assert entries["alias-2"]["port"] == "2200"
+    with config.open("a", encoding="utf-8") as stream:
+        stream.write('Match exec "unsafe command"\n HostName ignored\n')
+    uncertain = client.post(url, json={"consent": True})
+    assert uncertain.status_code == 200
+    assert uncertain.json()["target_uncertain"] is True
+    entries = uncertain.json()["candidates"]
+    assert all(entry["target_uncertain"] and not entry["matches_banned_target"] for entry in entries)
+    assert next(entry for entry in entries if entry["alias"] == "alias-1")["saved_banned"]
+    real_open = os.open
+
+    def unreadable(file, flags, *args, **kwargs):
+        if file in {config.resolve(), config.name}:
+            raise PermissionError(f"private path: {file}")
+        return real_open(file, flags, *args, **kwargs)
+
+    monkeypatch.setattr(gpu_antiban.os, "open", unreadable)
+    response = client.post(url, json={"consent": True})
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {"detail": "无法读取本机 SSH 配置，请检查文件权限后重试。"}
+
+
+def test_node_import_conditional_put_preserves_concurrent_node_changes(api):
+    client, _, _ = api
+    initial = save_nodes(client, {"alias": "existing"})
+    latest = save_nodes(client, {"alias": "existing", "banned": True, "notes": "另一窗口更新"})
+    new_node = {"alias": "new"}
+    url = API + "/nodes"
+    response = client.put(url, headers={"If-Match": initial.headers["etag"]},
+                          json={"nodes": [*initial.json()["nodes"], new_node]})
+    assert response.status_code == 412
+    assert client.get(url).json() == latest.json()
+    imported = client.put(url, headers={"If-Match": latest.headers["etag"]},
+                          json={"nodes": [*latest.json()["nodes"], new_node]})
+    assert imported.status_code == 200
+    assert imported.json()["nodes"][0] == latest.json()["nodes"][0]
+    assert imported.headers["etag"] == client.get(url).headers["etag"] != latest.headers["etag"]
 
 
 def test_nodes_atomically_persist_and_bans_block_both_ssh_paths(api):

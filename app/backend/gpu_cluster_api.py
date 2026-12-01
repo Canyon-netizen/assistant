@@ -6,11 +6,12 @@ import logging
 import re
 import subprocess
 from contextlib import contextmanager
+from hashlib import sha256
 from ipaddress import ip_address
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
@@ -20,8 +21,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from core.file_io import atomic_json_write
 from core.gpu_antiban import (
     COSHARE_MARGIN_MIB, DEFAULT_ACCOUNT, FAST_GPU_CAP, OCCUPIED_MIB, ZERO_UTIL_MEMORY_MIB,
-    ZERO_UTIL_THRESHOLD, build_compliant_launch, detect_zero_util_alerts, evaluate_preflight,
-    half_quota_limit, is_free_gpu, parse_nvidia_smi_apps, parse_nvidia_smi_gpus, parse_training_metrics, strip_ansi,
+    SSH_ALIAS, ZERO_UTIL_THRESHOLD, build_compliant_launch, detect_zero_util_alerts, evaluate_preflight,
+    half_quota_limit, is_free_gpu, normalize_ssh_hostname, normalize_ssh_port, parse_nvidia_smi_apps,
+    parse_nvidia_smi_gpus, parse_training_metrics, read_ssh_config, strip_ansi,
 )
 from core.paths import data_root
 from core.runtime_relay_client import redact_relay_secrets
@@ -29,7 +31,6 @@ from core.runtime_relay_client import redact_relay_secrets
 _PREFIX = "/api/gpu-cluster"
 _NO_STORE = {"Cache-Control": "no-store"}
 _BANNED = "节点处于封禁期，按防封号红线严禁 SSH 探测或绕过"
-_ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _REMOTE_PATH = re.compile(r"/home/[A-Za-z0-9_./-]+")
 _SURROGATE = re.compile(r"[\ud800-\udfff]")
 _LOG_BYTES = 512 * 1024
@@ -106,7 +107,7 @@ class _GpuClusterRoute(APIRoute):
 
 
 def _alias(value: str) -> str:
-    if not _ALIAS.fullmatch(value):
+    if not SSH_ALIAS.fullmatch(value):
         raise ValueError("节点须使用有效的 SSH 别名。")
     return value
 
@@ -139,6 +140,11 @@ _Pid = Annotated[int, Field(gt=0)]
 
 class _Request(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class _SshDiscover(_Request):
+    consent: bool
+    include_git_hosts: bool = False
 
 
 class _Node(_Request):
@@ -243,6 +249,19 @@ def _ssh_config_target(alias: str) -> tuple[str, str]:
     return fields.get("hostname", ""), fields.get("port", "")
 
 
+def _discovered_target(entry: dict) -> tuple[str, str] | None:
+    if entry.get("target_uncertain"):
+        return None
+    hostname = normalize_ssh_hostname(entry.get("hostname", entry["alias"]))
+    port = normalize_ssh_port(entry.get("port", "22"))
+    return (hostname, port) if hostname and port else None
+
+
+def _nodes_etag(nodes: list[_Node]) -> str:
+    encoded = _NodeList(nodes=nodes).model_dump_json().encode("utf-8")
+    return '"' + sha256(encoded).hexdigest() + '"'
+
+
 def _node_view(nodes: list[_Node]) -> dict:
     return {
         "status": "ok", "nodes": [node.model_dump() for node in nodes],
@@ -286,8 +305,10 @@ def _redact_log(text: str) -> str:
     return _EXTRA_SECRETS.sub("[REDACTED]", redact_relay_secrets(text))
 
 
-def register_gpu_cluster_routes(app: FastAPI, *, ssh_runner=None, ssh_target_resolver=None) -> None:
-    """可注入 subprocess.run 兼容函数和将别名解析为 (hostname, port) 的函数。"""
+def register_gpu_cluster_routes(
+    app: FastAPI, *, ssh_runner=None, ssh_target_resolver=None, ssh_config_path: Path | None = None,
+) -> None:
+    """可注入 SSH 执行器、离线目标解析函数与本机配置路径。"""
     routes = APIRouter(prefix=_PREFIX, route_class=_GpuClusterRoute, dependencies=[Depends(_local)])
     run = subprocess.run if ssh_runner is None else ssh_runner
     resolve = _ssh_config_target if ssh_target_resolver is None else ssh_target_resolver
@@ -302,14 +323,14 @@ def register_gpu_cluster_routes(app: FastAPI, *, ssh_runner=None, ssh_target_res
 
     def target(alias: str) -> tuple[str, str]:
         try:
-            hostname, port = resolve(alias)
-            hostname, port = hostname.strip(), str(port).strip()
-            if (hostname and not any(char.isspace() for char in hostname)
-                    and re.fullmatch(r"[0-9]{1,5}", port) and 0 < int(port) <= 65535):
-                return hostname.casefold(), str(int(port))
+            raw_host, raw_port = resolve(alias)
+            hostname = normalize_ssh_hostname(raw_host.strip())
+            port = normalize_ssh_port(str(raw_port).strip())
+            if hostname and port:
+                return hostname, port
         except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError):
             pass
-        return alias.casefold(), "22"
+        return normalize_ssh_hostname(alias) or alias.casefold(), "22"
 
     def check_target(path: Path, alias: str) -> tuple[_Node | None, _Node | None]:
         nodes = _load_nodes(path)
@@ -346,15 +367,62 @@ def register_gpu_cluster_routes(app: FastAPI, *, ssh_runner=None, ssh_target_res
         return result.stdout or ""
 
     @routes.get("/nodes")
-    def get_nodes() -> dict:
+    def get_nodes(response: Response) -> dict:
         with _config_lock() as path:
-            return _node_view(_load_nodes(path))
+            nodes = _load_nodes(path)
+            response.headers["ETag"] = _nodes_etag(nodes)
+            return _node_view(nodes)
 
     @routes.put("/nodes")
-    def put_nodes(body: _NodeList) -> dict:
+    def put_nodes(body: _NodeList, response: Response, if_match: Annotated[str | None, Header()] = None) -> dict:
         with _config_lock(write=True) as path:
+            if if_match is not None and if_match != _nodes_etag(_load_nodes(path)):
+                raise HTTPException(412, "节点配置已在其他窗口更新，请重新读取后再合并保存。")
             atomic_json_write(path, body.model_dump())
+        response.headers["ETag"] = _nodes_etag(body.nodes)
         return _node_view(body.nodes)
+
+    @routes.post("/ssh-config/discover")
+    def discover_ssh_config(body: _SshDiscover) -> dict:
+        if not body.consent:
+            raise HTTPException(403, "请先明确授权后，再只读解析本机 ~/.ssh/config。")
+        try:
+            cfg_path = ssh_config_path if ssh_config_path is not None else Path.home() / ".ssh" / "config"
+            config = read_ssh_config(cfg_path)
+            result = config.discover(include_git_hosts=body.include_git_hosts)
+        except (OSError, RuntimeError) as exc:
+            raise HTTPException(503, "无法读取本机 SSH 配置，请检查文件权限后重试。") from exc
+        with _config_lock() as path:
+            nodes = _load_nodes(path)
+        saved = {node.alias.casefold(): node for node in nodes}
+        # 包含只匹配通配条件或被 Git 过滤的已登记别名。整个发现路径只使用内存快照。
+        banned_aliases = [node.alias for node in nodes if node.banned]
+        checked = {}
+        if result["candidates"] and not (config.truncated_reason or config.partial):
+            checked = config.saved_entries(banned_aliases)
+        incomplete = bool(config.truncated_reason or config.partial)
+        banned_targets = {}
+        banned_uncertain = False
+        for alias, entry in checked.items():
+            endpoint = _discovered_target(entry)
+            if endpoint is None:
+                banned_uncertain = True
+            else:
+                banned_targets.setdefault(endpoint, alias)
+        for candidate in result["candidates"]:
+            existing = saved.get(candidate["alias"].casefold())
+            endpoint = _discovered_target(candidate)
+            banned_alias = banned_targets.get(endpoint, "") if not incomplete else ""
+            candidate.update(
+                already_saved=existing is not None,
+                saved_banned=bool(existing and existing.banned),
+                matches_banned_target=bool(banned_alias),
+                banned_match_alias=banned_alias,
+                target_uncertain=incomplete or endpoint is None or (banned_uncertain and not banned_alias),
+            )
+        if incomplete or banned_uncertain or any(entry["target_uncertain"] for entry in result["candidates"]):
+            result["target_uncertain"] = True
+        return {"status": "ok", "source_summary": "~/.ssh/config", **result, **config.flags()}
 
     @routes.post("/nodes/{alias}/probe")
     def probe(alias: _Alias) -> dict:
