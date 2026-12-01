@@ -21,6 +21,10 @@ const gpu = (fields = {}) => ({
 const snapshot = (gpus = [gpu()], apps = []) => ({
   status: 'ok', gpus, apps, half_quota_limit: 1, free_gpus: gpus.filter(card => card.memory_used_mib < 500),
 });
+const overviewProbe = (alias, fields = {}) => ({
+  ...snapshot(), node_alias: alias, current_uid: 1001, owner_complete: true, unknown_owner_pids: [],
+  own_gpu_uuids: [], own_pids: [], zero_util_alerts: [], ...fields,
+});
 const log = (fields = {}) => ({
   status: 'ok', series: [{name: 'loss', points: [{step: 1, value: 0.6}, {step: 9, value: 0.2}],
     latest: 0.2, min: 0.2, max: 0.6}], alerts: [], line_count: 2, tail_excerpt: '', ...fields,
@@ -557,6 +561,299 @@ test('现查从服务端绘制卡态并复制 UUID，体检按勾选与表单生
   await find('preflight-form').emit('submit');
   assert.match(find('verdict').textContent, /BLOCK.*CLUSTER_FAST_CAP_EXCEEDED/s);
   assert.equal(action('copy-launch'), undefined);
+  panel.close();
+});
+
+test('多节点总览只探查已勾选的可用节点，显示跨节点告警并用现成卡态回填体检', async () => {
+  const alert = {node_alias: 'train', gpu_uuid: UUID, pids: [41, 42], message: `${UUID} · PID 41, 42 ${XSS}`};
+  const slow = gpu({index: 1, uuid: OTHER_UUID, name: 'A6000', is_fast: false});
+  const apps = [41, 42].map(pid => ({gpu_uuid: UUID, pid}));
+  const otherCard = gpu({uuid: 'GPU-00f90021-a8da-2428-6658-000000000003', memory_used_mib: 7000});
+  const results = [
+    overviewProbe('train', {...snapshot([gpu({memory_used_mib: 7000}), slow], apps),
+      own_gpu_uuids: [UUID.toLowerCase()], own_pids: [41, 42], zero_util_alerts: [alert]}),
+    overviewProbe('eval', {...snapshot([otherCard], [{gpu_uuid: otherCard.uuid, pid: 12}]), current_user: null,
+      own_gpu_uuids: [otherCard.uuid.toLowerCase()], own_pids: [12]}),
+  ];
+  const {panel, find, action, calls, checkbox, input, document} = harness(call => {
+    if (call.path === '/nodes') return reply({nodes: [node('train'), node('eval', {label: XSS}),
+      node('locked', {banned: true})]});
+    if (call.path === '/cluster-overview') return reply({status: 'ok', nodes: results, summary: {
+      probed_nodes: 2, failed_nodes: 0, banned_nodes: 0, free_gpus: 1, total_gpus: 3,
+      free_fast_gpus: 0, total_fast_gpus: 2, own_fast_gpus_total: 2, cluster_fast_cap: 8,
+      own_fast_remaining: 6, own_fast_over_cap: false, other_nodes_fast_count_by_alias: {train: 1, eval: 1},
+      zero_util_alerts: [alert], owner_complete: true, all_registered_nodes_probed: true,
+    }});
+    assert.equal(call.path, '/preflight');
+    return reply({allowed: true, launch_command: '', violations: []});
+  });
+
+  await panel.open();
+  await input('fast-count', '6');
+  await find('tab-logs').emit('keydown', {key: 'ArrowRight'});
+  assert.equal(document.activeElement, find('tab-overview'));
+  assert.equal(find('panel-overview').hidden, false);
+  assert.equal(find('tab-overview')['aria-selected'], 'true');
+  const choices = find('overview-choices');
+  const [train, evalNode, locked] = choices.querySelectorAll('[data-overview-index]');
+  assert.equal(choices.querySelector('img'), null);
+  assert.match(locked.parentNode.textContent, /封禁隔离/);
+  assert.equal(locked.disabled, true);
+  assert.equal(find('overview-probe').disabled, true);
+  await checkbox(evalNode);
+  assert.equal(find('overview-probe').disabled, false);
+  await action('overview-clear').emit('click');
+  assert.equal(evalNode.checked, false);
+  assert.equal(find('overview-probe').disabled, true);
+  await action('overview-select-all').emit('click');
+  assert.ok([train, evalNode].every(input => input.checked));
+  assert.equal(locked.checked, false);
+  assert.equal(calls.length, 1);
+  await action('overview-probe').emit('click');
+  assert.equal(calls[1].method, 'POST');
+  assert.equal(calls[1].path, '/cluster-overview');
+  assert.deepEqual(calls[1].body, {aliases: ['train', 'eval']});
+  const alerts = find('overview-alerts');
+  assert.equal(alerts.hidden, false);
+  assert.equal(alerts.role, 'alert');
+  assert.equal(alerts.querySelector('img'), null);
+  assert.match(alerts.querySelector('h3').textContent, /跨节点空转封号告警/);
+  assert.equal(alerts.querySelector('strong').textContent, 'train');
+  assert.match(alerts.querySelector('p').textContent, new RegExp(`${UUID} · PID 41, 42`));
+  const output = find('overview-output');
+  assert.equal(output.querySelector('img'), null);
+  assert.match(output.textContent, /已探查 2 台 · 失败 0 台/);
+  assert.match(output.textContent, /集群空闲卡 \/ 总卡\s*1 \/ 3\s*Fast GPU 0 \/ 2/);
+  assert.match(output.textContent, /我已占 Fast GPU\s*2 \/ 8\s*剩余 6 张/);
+  assert.match(output.textContent, /半数上限 1 张.*我的占卡 1 张 · 我的 PID 41, 42.*空转告警 1 条/s);
+  const oneCardNode = output.querySelectorAll('article')[1];
+  assert.match(oneCardNode.textContent, /空闲 \/ 总卡 0 \/ 1 张\s*· 半数上限 1 张/);
+  assert.equal(find('overview-note').textContent, '批量探查完成。');
+
+  await action('overview-open-node').emit('click');
+  assert.equal(find('panel-nodes').hidden, false);
+  assert.equal(calls.length, 2);
+  assert.equal(find('alias').value, 'train');
+  assert.equal(find('fast-count').value, '1');
+  assert.equal(find('preflight-overview-note').textContent, '');
+  assert.equal(find('own-pids').value, '41, 42');
+  assert.match(find('probe-note').textContent, /已自动填入其他节点 Fast GPU 占用：1 张，本节点我的 PID：41, 42/);
+  assert.match(find('probe-output').textContent, /2 张 GPU · 1 张空闲/);
+  await checkbox(find('probe-output').querySelectorAll('[data-gpu-index]')[1]);
+  await find('tab-preflight').emit('click');
+  await input('command', 'python train.py');
+  await input('launch-path', '/home/me/run.log');
+  await find('preflight-form').emit('submit');
+  assert.equal(calls[2].body.node_alias, 'train');
+  assert.equal(calls[2].body.cluster_active_fast_gpus, 1);
+  assert.deepEqual(calls[2].body.my_pids, [41, 42]);
+  assert.deepEqual(calls[2].body.selected_uuids, [OTHER_UUID]);
+  await find('tab-nodes').emit('click');
+  await action('select-node', 1).emit('click');
+  assert.equal(find('fast-count').value, '6');
+  assert.equal(find('own-pids').value, '');
+  panel.close();
+});
+
+for (const [reason, otherResult] of [
+  ['漏选节点', null],
+  ['节点探查失败', {node_alias: 'eval', status: 'failed', error: `无法连接 ${XSS}`}],
+  ['目标未核实', {node_alias: 'eval', status: 'unverified', error: '目标无法核实'}],
+  ['归属未知', overviewProbe('eval', {owner_complete: false, unknown_owner_pids: [83]})],
+  ['后端发现节点配置变化', overviewProbe('eval')],
+]) {
+  test(`总览因${reason}不完整时保留手填配额，并在体检表单提示下界`, async () => {
+    const results = [overviewProbe('train'), ...(otherResult ? [otherResult] : [])];
+    const failed = results.filter(item => item.status !== 'ok').length;
+    const unknownOwner = reason === '归属未知';
+    const {panel, find, action, calls, input, checkbox} = harness(call => {
+      if (call.path === '/nodes') return reply({nodes: [node('train'), node('eval')]});
+      if (call.path === '/cluster-overview') return reply({status: 'ok', nodes: results, summary: {
+        probed_nodes: results.length - failed, failed_nodes: failed, banned_nodes: 0,
+        free_gpus: 1, total_gpus: 1, free_fast_gpus: 1, total_fast_gpus: 1,
+        own_fast_gpus_total: 0, cluster_fast_cap: 8, own_fast_remaining: 8, own_fast_over_cap: false,
+        other_nodes_fast_count_by_alias: {train: 0}, zero_util_alerts: [], owner_complete: !unknownOwner,
+        all_registered_nodes_probed: unknownOwner,
+      }});
+      assert.equal(call.path, '/preflight');
+      return reply({allowed: true, launch_command: '', violations: []});
+    });
+
+    await panel.open();
+    await input('fast-count', '6');
+    await find('tab-overview').emit('click');
+    if (otherResult) await action('overview-select-all').emit('click');
+    else await checkbox(find('overview-choices').querySelector('[data-overview-index]'));
+    await action('overview-probe').emit('click');
+    assert.deepEqual(calls[1].body.aliases, otherResult ? ['train', 'eval'] : ['train']);
+    const output = find('overview-output');
+    assert.equal(output.querySelector('img'), null);
+    if (unknownOwner) assert.match(output.textContent, /进程归属未知 · PID 83/);
+    if (failed) assert.match(output.textContent, /探查失败|目标未核实/);
+    await action('overview-open-node').emit('click');
+    assert.equal(find('fast-count').value, '6');
+    await checkbox(find('probe-output').querySelector('[data-gpu-index]'));
+    await find('tab-preflight').emit('click');
+    const notice = find('preflight-form').querySelector('#gpu-preflight-overview-note');
+    assert.equal(find('panel-preflight').hidden, false);
+    assert.equal(notice.role, 'status');
+    assert.match(notice.textContent, /下界为 0 张.*已保留手填值/);
+    await input('command', 'python train.py');
+    await input('launch-path', '/home/me/run.log');
+    await find('preflight-form').emit('submit');
+    assert.equal(calls[2].body.cluster_active_fast_gpus, 6);
+    assert.match(notice.textContent, /下界为 0 张/);
+    panel.close();
+  });
+}
+
+test('多节点批量探查在取消、切换标签页或关闭时中止并丢弃过期结果', async () => {
+  const canceled = deferred(), navigated = deferred(), closed = deferred();
+  const replies = [canceled, navigated, closed];
+  const lateResult = {status: 'ok', nodes: [{node_alias: 'train', status: 'failed', error: '延迟响应'}], summary: {
+    probed_nodes: 0, failed_nodes: 1, banned_nodes: 0, free_gpus: 0, total_gpus: 0,
+    free_fast_gpus: 0, total_fast_gpus: 0, own_fast_gpus_total: 0, cluster_fast_cap: 8,
+    own_fast_remaining: 8, own_fast_over_cap: false, other_nodes_fast_count_by_alias: {}, zero_util_alerts: [],
+  }};
+  const {panel, find, action, calls, document} = harness(call => {
+    if (call.path === '/nodes') return reply({nodes: [node('train')]});
+    assert.equal(call.path, '/cluster-overview');
+    return replies.shift().promise;
+  });
+
+  await panel.open();
+  await find('tab-overview').emit('click');
+  await action('overview-select-all').emit('click');
+  const pending = action('overview-probe').emit('click');
+  assert.equal(find('overview-probe').disabled, true);
+  assert.equal(find('overview-cancel').disabled, false);
+  await action('overview-cancel').emit('click');
+  assert.equal(calls[1].signal.aborted, true);
+  assert.equal(document.activeElement, find('overview-probe'));
+  assert.match(find('overview-note').textContent, /已取消/);
+  const afterCancel = action('overview-probe').emit('click');
+  canceled.resolve(reply(lateResult));
+  await pending;
+  assert.equal(find('overview-output').textContent, '');
+  assert.match(find('overview-note').textContent, /正在并发/);
+  await find('tab-logs').emit('click');
+  assert.equal(calls[2].signal.aborted, true);
+  navigated.resolve(reply(lateResult));
+  await afterCancel;
+  await find('tab-overview').emit('click');
+  assert.equal(find('overview-output').textContent, '');
+  assert.equal(find('overview-probe').disabled, false);
+
+  const afterNavigation = action('overview-probe').emit('click');
+  await action('close').emit('click');
+  assert.equal(panel.isOpen(), false);
+  assert.equal(calls[3].signal.aborted, true);
+  await panel.open();
+  await find('tab-overview').emit('click');
+  closed.resolve(reply(lateResult));
+  await afterNavigation;
+  assert.equal(find('overview-output').textContent, '');
+  assert.equal(find('overview-probe').disabled, true);
+  panel.close();
+});
+
+test('Fast GPU 超额时高亮，后端识别出的封禁别名会从探查选择中移除', async () => {
+  const cards = Array.from({length: 9}, (_, index) => gpu({index,
+    uuid: `GPU-00f90021-a8da-2428-6658-${String(index).padStart(12, '0')}`, memory_used_mib: 600}));
+  const owned = cards.map(card => card.uuid.toLowerCase());
+  const {panel, find, action} = harness(call => {
+    if (call.path === '/nodes') return reply({nodes: [node('train'), node('indirect')]});
+    assert.deepEqual(call.body.aliases, ['train', 'indirect']);
+    return reply({status: 'ok', nodes: [
+      {...snapshot(cards), node_alias: 'train', current_user: 'me', own_gpu_uuids: owned, own_pids: [41], zero_util_alerts: []},
+      {node_alias: 'indirect', status: 'banned', error: '已封禁'},
+    ], summary: {
+      probed_nodes: 1, failed_nodes: 0, banned_nodes: 1, free_gpus: 0, total_gpus: 9,
+      free_fast_gpus: 0, total_fast_gpus: 9, own_fast_gpus_total: 9, cluster_fast_cap: 8,
+      own_fast_remaining: 0, own_fast_over_cap: true, other_nodes_fast_count_by_alias: {train: 0}, zero_util_alerts: [],
+    }});
+  });
+  await panel.open();
+  await find('tab-overview').emit('click');
+  await action('overview-select-all').emit('click');
+  await action('overview-probe').emit('click');
+  const capWarning = find('overview-output').querySelector('.gpu-overview-alert');
+  assert.equal(capWarning.querySelector('strong').textContent, '9 / 8');
+  assert.match(capWarning.querySelector('p').textContent, /剩余 0 张 · 已超上限/);
+  const indirect = find('overview-choices').querySelectorAll('[data-overview-index]')[1];
+  assert.equal(indirect.disabled, true);
+  assert.equal(indirect.checked, false);
+  assert.match(indirect.parentNode.textContent, /封禁隔离/);
+  panel.close();
+});
+
+test('单节点现查在 PID 留空时自动回填并保留手动输入', async () => {
+  const {panel, find, action, input} = harness(call => {
+    if (call.path === '/nodes') return reply({nodes: [node('train')]});
+    assert.equal(call.path, '/nodes/train/probe');
+    return reply({...snapshot(), own_pids: [41, 42]});
+  });
+  await panel.open();
+  await action('probe').emit('click');
+  assert.equal(find('own-pids').value, '41, 42');
+  assert.match(find('probe-note').textContent, /已自动填入本节点我的 PID：41, 42/);
+  await input('own-pids', '55');
+  await action('probe').emit('click');
+  assert.equal(find('own-pids').value, '55');
+  assert.equal(find('probe-note').textContent, '');
+  panel.close();
+});
+
+test('更新的单节点现查使旧总览失效，往返节点后仍保留新卡态', async () => {
+  const old = overviewProbe('train', {...snapshot([gpu({name: '旧总览 GPU'})]), own_pids: [41]});
+  const fresh = overviewProbe('train', {...snapshot([gpu({name: '更新的单节点 GPU', uuid: OTHER_UUID})]), own_pids: [89]});
+  let batches = 0;
+  const {panel, find, action, calls, input, checkbox} = harness(call => {
+    if (call.path === '/nodes') return reply({nodes: [node('train'), node('eval')]});
+    if (call.path === '/nodes/train/probe') return reply(fresh);
+    assert.equal(call.path, '/cluster-overview');
+    return reply({status: 'ok', nodes: [batches++ ? fresh : old, overviewProbe('eval')], summary: {
+      probed_nodes: 2, failed_nodes: 0, banned_nodes: 0, free_gpus: 2, total_gpus: 2,
+      free_fast_gpus: 2, total_fast_gpus: 2, own_fast_gpus_total: 1, cluster_fast_cap: 8,
+      own_fast_remaining: 7, own_fast_over_cap: false, other_nodes_fast_count_by_alias: {train: 1, eval: 0},
+      zero_util_alerts: [], owner_complete: true, all_registered_nodes_probed: true,
+    }});
+  });
+
+  await panel.open();
+  await input('fast-count', '6');
+  await find('tab-overview').emit('click');
+  await action('overview-select-all').emit('click');
+  await action('overview-probe').emit('click');
+  await action('overview-open-node').emit('click');
+  assert.equal(find('fast-count').value, '1');
+  assert.match(find('probe-output').textContent, /旧总览 GPU/);
+  await action('probe').emit('click');
+  assert.equal(find('own-pids').value, '89');
+  assert.equal(find('fast-count').value, '6');
+  await checkbox(find('probe-output').querySelector('[data-gpu-index]'));
+
+  await find('tab-overview').emit('click');
+  assert.match(find('overview-output').textContent, /已有更新的单节点现查/);
+  await action('overview-open-node').emit('click');
+  assert.equal(find('check').disabled, false);
+  assert.match(find('probe-note').textContent, /已保留更新的单节点现查卡态.*重查总览/);
+  assert.match(find('preflight-overview-note').textContent, /请重新探查以刷新跨节点汇总/);
+  await action('select-node', 1).emit('click');
+  await find('tab-overview').emit('click');
+  await action('overview-open-node').emit('click');
+  assert.match(find('probe-output').textContent, /更新的单节点 GPU/);
+  assert.doesNotMatch(find('probe-output').textContent, /旧总览 GPU/);
+  assert.equal(find('own-pids').value, '89');
+  assert.equal(find('fast-count').value, '6');
+  assert.equal(calls.filter(call => call.path === '/nodes/train/probe').length, 1);
+
+  await find('tab-overview').emit('click');
+  await action('overview-probe').emit('click');
+  assert.doesNotMatch(find('overview-output').textContent, /已有更新的单节点现查/);
+  await action('overview-open-node').emit('click');
+  assert.equal(find('fast-count').value, '1');
+  assert.equal(find('preflight-overview-note').textContent, '');
   panel.close();
 });
 

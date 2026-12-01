@@ -29,7 +29,7 @@ _BLACKWELL = r"RTX\s+PRO\s+(?:6000D?|5000)|RTX\s+5090D?|B200|Blackwell"
 _FAST = _BLACKWELL + r"|H100|H20|H200|A100|RTX\s+4090D?"
 _BLACKWELL_RE = re.compile(rf"\b(?:{_BLACKWELL})\b", re.IGNORECASE)
 _FAST_RE = re.compile(rf"\b(?:{_FAST})\b", re.IGNORECASE)
-_UUID = re.compile(r"GPU-[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
+_UUID = re.compile(r"GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE | re.ASCII)
 _GPU_NUMBERS = (
     "memory_total_mib", "memory_used_mib", "memory_free_mib", "utilization_gpu", "temperature_gpu",
 )
@@ -559,6 +559,108 @@ def parse_nvidia_smi_apps(csv_text: str) -> list[dict]:
             apps.append({"gpu_uuid": uuid, "pid": pid, "process_name": name,
                          "used_memory_mib": _nonnegative_int(memory)})
     return apps
+
+
+def _process_number(text: str) -> int | None:
+    return _nonnegative_int(text) if text.isascii() and text.isdecimal() else None
+
+
+def parse_process_owners(text: str) -> tuple[str | None, int | None, dict[int, int]]:
+    current_user = None
+    current_uid = None
+    pid_owners: dict[int, int] = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("__USER__="):
+            fields = line.removeprefix("__USER__=").split()
+            if current_user is None and len(fields) == 1 and fields[0].isprintable():
+                current_user = fields[0]
+            continue
+        if line.startswith("__UID__="):
+            if current_uid is None:
+                current_uid = _process_number(line.removeprefix("__UID__=").strip())
+            continue
+        fields = line.split()
+        if len(fields) == 2:
+            pid, uid = map(_process_number, fields)
+            if pid and uid is not None:
+                pid_owners[pid] = uid
+    return current_user, current_uid, pid_owners
+
+
+def identify_own_gpu_usage(
+    gpus: list[dict], apps: list[dict], current_uid: int | None, pid_owners: dict[int, int],
+    explicit_pids: set[int] | None = None,
+) -> dict:
+    own_pids, unknown_pids, used_uuids = set(), set(), set()
+    for app in apps:
+        pid = app["pid"]
+        owner_uid = pid_owners.get(pid)
+        if (explicit_pids and pid in explicit_pids) or (owner_uid is not None and owner_uid == current_uid):
+            own_pids.add(pid)
+            used_uuids.add(app["gpu_uuid"].casefold())
+        elif owner_uid is None or current_uid is None:
+            unknown_pids.add(pid)
+    by_uuid = {gpu["uuid"].casefold(): gpu for gpu in gpus}
+    own_uuids = used_uuids & by_uuid.keys()
+    return {
+        "own_pids": sorted(own_pids),
+        "own_gpu_uuids": sorted(own_uuids),
+        "own_fast_gpu_uuids": sorted(key for key in own_uuids if is_fast_gpu(by_uuid[key]["name"])),
+        "unknown_owner_pids": sorted(unknown_pids), "owner_complete": not unknown_pids,
+    }
+
+
+def summarize_cluster_overview(node_results: list[dict]) -> dict:
+    local_gpus_by_alias = {}
+    all_own_fast = set()
+    all_gpus, free_gpus, unavailable_gpus, fast_gpus = set(), set(), set(), set()
+    unknown_owners_by_alias = {}
+    owner_complete = True
+    alerts = []
+    probed_nodes = banned_nodes = 0
+    for node in node_results:
+        if node["status"] != "ok":
+            banned_nodes += node["status"] == "banned"
+            continue
+        probed_nodes += 1
+        alias = node["node_alias"]
+        all_own_fast.update(uuid.casefold() for uuid in node.get("own_fast_gpu_uuids", []))
+        unknown_pids = node.get("unknown_owner_pids", [])
+        if unknown_pids:
+            unknown_owners_by_alias[alias] = unknown_pids
+        if not node.get("owner_complete", True) or node.get("owner_unknown") or unknown_pids:
+            owner_complete = False
+        alerts.extend({**alert, "node_alias": alias} for alert in node.get("zero_util_alerts", []))
+        local_gpus = local_gpus_by_alias.setdefault(alias, set())
+        for gpu in node["gpus"]:
+            if not is_gpu_uuid(gpu.get("uuid")):
+                continue
+            key = gpu["uuid"].casefold()
+            local_gpus.add(key)
+            all_gpus.add(key)
+            if is_fast_gpu(gpu["name"]):
+                fast_gpus.add(key)
+            if is_free_gpu(gpu):
+                free_gpus.add(key)
+            else:
+                unavailable_gpus.add(key)
+
+    # 同一卡的两次采样不一致时，按占用或遥测未知处理。
+    free_gpus.difference_update(unavailable_gpus)
+    return {
+        "probed_nodes": probed_nodes, "failed_nodes": len(node_results) - probed_nodes - banned_nodes,
+        "banned_nodes": banned_nodes, "total_gpus": len(all_gpus), "free_gpus": len(free_gpus),
+        "total_fast_gpus": len(fast_gpus), "free_fast_gpus": len(fast_gpus & free_gpus),
+        "own_fast_uuids": sorted(all_own_fast), "own_fast_gpus_total": len(all_own_fast),
+        "cluster_fast_cap": FAST_GPU_CAP, "own_fast_remaining": max(0, FAST_GPU_CAP - len(all_own_fast)),
+        "own_fast_over_cap": len(all_own_fast) > FAST_GPU_CAP,
+        "other_nodes_fast_count_by_alias": {
+            alias: len(all_own_fast - local_gpus) for alias, local_gpus in local_gpus_by_alias.items()
+        },
+        "owner_complete": owner_complete, "unknown_owner_pids_by_alias": unknown_owners_by_alias,
+        "zero_util_alerts": alerts,
+    }
 
 
 def half_quota_limit(gpu_count: int) -> int:

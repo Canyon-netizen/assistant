@@ -1,14 +1,17 @@
 """M14 GPU 防封号规则和本机路由回归测试。"""
 from __future__ import annotations
 
+import asyncio
 import errno
 import json
 import os
 import re
 import subprocess
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from threading import Event
+from pathlib import Path
+from threading import Barrier, Event
 from time import perf_counter
 
 import pytest
@@ -22,12 +25,15 @@ from core.gpu_antiban import (
     build_compliant_launch,
     detect_zero_util_alerts,
     evaluate_preflight,
+    identify_own_gpu_usage,
     is_blackwell_gpu,
     is_fast_gpu,
     parse_nvidia_smi_apps,
     parse_nvidia_smi_gpus,
+    parse_process_owners,
     parse_ssh_config_hosts,
     parse_training_metrics,
+    summarize_cluster_overview,
 )
 
 API = "/api/gpu-cluster"
@@ -93,6 +99,104 @@ broken row
         {"gpu_uuid": uuid(0), "pid": 1313, "process_name": "/home/user/a,b", "used_memory_mib": 4321},
         {"gpu_uuid": uuid(1), "pid": 1414, "process_name": "python", "used_memory_mib": None},
     ]
+
+
+def test_parse_process_owners_ignores_bad_lines_and_preserves_user_spelling():
+    assert parse_process_owners("""
+        登录消息
+        __USER__=
+        __USER__=two names
+        __USER__=LabUserWithALongName
+        __UID__=-1
+        __UID__=0
+        41 0
+        52 1005
+        pid euid
+        0 1005
+        -56 1005
+        57 -1
+        58 longuser+
+        61 1 extra
+        72
+    """) == ("LabUserWithALongName", 0, {41: 0, 52: 1005})
+    assert parse_process_owners("1 1005\n") == (None, None, {1: 1005})
+
+
+def test_identify_own_gpu_usage_combines_process_owners_and_explicit_pids():
+    gpus = [card(10, "H100"), card(11), card(12, "RTX 4090")]
+    apps = [
+        {"gpu_uuid": uuid(10).upper(), "pid": 41}, {"gpu_uuid": uuid(10), "pid": 42},
+        {"gpu_uuid": uuid(11), "pid": 41}, {"gpu_uuid": uuid(12), "pid": 52},
+        {"gpu_uuid": uuid(12), "pid": 63},
+    ]
+    assert identify_own_gpu_usage(gpus, apps, 0, {41: 0, 42: 0, 63: 1005}, {52, 99}) == {
+        "own_pids": [41, 42, 52], "own_gpu_uuids": [uuid(i).lower() for i in (10, 11, 12)],
+        "own_fast_gpu_uuids": [uuid(i).lower() for i in (10, 12)],
+        "unknown_owner_pids": [], "owner_complete": True,
+    }
+    assert identify_own_gpu_usage(gpus, apps, None, {}) == {
+        "own_pids": [], "own_gpu_uuids": [], "own_fast_gpu_uuids": [],
+        "unknown_owner_pids": [41, 42, 52, 63], "owner_complete": False,
+    }
+    mixed = identify_own_gpu_usage(gpus, apps, 0, {41: 0, 63: 1005}, {52})
+    assert mixed["own_pids"] == [41, 52]
+    assert mixed["unknown_owner_pids"] == [42]
+    assert mixed["owner_complete"] is False
+    without_uid = identify_own_gpu_usage(gpus, apps, None, {41: 0, 63: 1005}, {52})
+    assert without_uid["own_pids"] == [52]
+    assert without_uid["unknown_owner_pids"] == [41, 42, 63]
+    assert identify_own_gpu_usage(gpus, [], None, {})["owner_complete"] is True
+
+
+def test_cluster_summary_deduplicates_uuid_and_uses_per_alias_set_difference():
+    busy = card(10, "H100", used=8128)
+    old_free = {**card(10, "H100"), "uuid": uuid(10).lower()}
+    slow = card(11)
+    fast = card(12, "RTX 4090", used=500, util=90)
+    alerts = detect_zero_util_alerts([busy], [{"gpu_uuid": uuid(10), "pid": 41}])
+    summary = summarize_cluster_overview([
+        {"node_alias": "first", "status": "ok", "gpus": [busy, slow],
+         "own_fast_gpu_uuids": [uuid(10)], "zero_util_alerts": alerts},
+        {"node_alias": "same-machine", "status": "ok", "gpus": [old_free, slow],
+         "own_fast_gpu_uuids": [], "unknown_owner_pids": [41], "owner_complete": False},
+        {"node_alias": "other", "status": "ok", "gpus": [fast, card(13, "H200")],
+         "own_fast_gpu_uuids": [uuid(12)]},
+        {"node_alias": "locked", "status": "banned", "gpus": [card(14, "H100")]},
+        {"node_alias": "broken", "status": "failed"},
+        {"node_alias": "missing", "status": "unregistered"},
+    ])
+    assert summary == {
+        "probed_nodes": 3, "failed_nodes": 2, "banned_nodes": 1,
+        "total_gpus": 4, "free_gpus": 2, "total_fast_gpus": 3, "free_fast_gpus": 1,
+        "own_fast_uuids": [uuid(10).lower(), uuid(12).lower()], "own_fast_gpus_total": 2,
+        "cluster_fast_cap": 8, "own_fast_remaining": 6, "own_fast_over_cap": False,
+        "other_nodes_fast_count_by_alias": {"first": 1, "same-machine": 1, "other": 1},
+        "owner_complete": False, "unknown_owner_pids_by_alias": {"same-machine": [41]},
+        "zero_util_alerts": [{**alerts[0], "node_alias": "first"}],
+    }
+
+
+@pytest.mark.parametrize("count", [8, 9])
+def test_cluster_summary_clamps_remaining_and_only_warns_above_cap(count):
+    gpus = [card(index, "A100", used=500) for index in range(count)]
+    summary = summarize_cluster_overview([{
+        "node_alias": "fast", "status": "ok", "gpus": gpus,
+        "own_fast_gpu_uuids": [gpu["uuid"] for gpu in gpus],
+    }])
+    assert summary["own_fast_remaining"] == 0
+    assert summary["own_fast_over_cap"] is (count > 8)
+    assert summary["other_nodes_fast_count_by_alias"] == {"fast": 0}
+
+
+def test_same_physical_card_with_unknown_ownership_at_one_alias_is_not_another_node_card():
+    gpu = card(10, "H100")
+    summary = summarize_cluster_overview([
+        {"node_alias": "A", "status": "ok", "gpus": [gpu], "own_fast_gpu_uuids": [gpu["uuid"]]},
+        {"node_alias": "B", "status": "ok", "gpus": [{**gpu, "uuid": gpu["uuid"].lower()}],
+         "own_fast_gpu_uuids": [], "owner_complete": False, "unknown_owner_pids": [41]},
+    ])
+    assert summary["own_fast_gpus_total"] == 1
+    assert summary["other_nodes_fast_count_by_alias"]["B"] == 0
 
 
 @pytest.mark.parametrize(("count", "limit"), [(1, 1), (2, 1), (3, 1), (4, 2), (6, 3), (8, 4)])
@@ -251,6 +355,12 @@ def api(monkeypatch, tmp_path, remote_logs):
         cards = (f"0, {uuid(0)}, RTX PRO 6000, 49152, 0, 49152, 0, 51\n"
                  f"1, {uuid(1)}, A6000, 49152, 8128, 41024, 0, 42\n")
         apps = f"{uuid(1)}, 1313, python, 8128\n"
+        if alias == "with-owners":
+            apps += (f"{uuid(0)}, 2020, python, 800\n{uuid(0)}, 3030, python, 1024\n"
+                     "\n__RA_GPU_PROC_OWNERS__\n__USER__=long_ssh_account\n__UID__=1001\n"
+                     "1313 1001\n2020 1001\n3030 1002\nbad line\n")
+        elif alias == "legacy-no-apps":
+            apps = ""
         return subprocess.CompletedProcess(argv, 0, cards + f"\n{marker}\n" + apps, "")
 
     def resolve(alias):
@@ -819,13 +929,282 @@ def test_probe_uses_fixed_noninteractive_readonly_argv_and_structured_metrics(ap
     assert result["half_quota_limit"] == 1
     assert [gpu["uuid"] for gpu in result["free_gpus"]] == [uuid(0)]
     assert result["zero_util_alerts"][0]["pids"] == [1313]
+    assert result["current_user"] is result["current_uid"] is None
+    assert result["own_pids"] == result["own_gpu_uuids"] == result["own_fast_gpu_uuids"] == []
+    assert result["unknown_owner_pids"] == [1313]
+    assert result["owner_complete"] is False
     argv, options = calls[0]
     assert argv[:9] == ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6",
                         "-o", "StrictHostKeyChecking=accept-new", "--", "zju-46"]
     assert len(argv) == 10
     assert "--query-gpu=index,uuid,name,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu" in argv[9]
     assert "--query-compute-apps=gpu_uuid,pid,process_name,used_memory" in argv[9]
+    assert "__RA_GPU_PROC_OWNERS__" in argv[9]
+    assert argv[9].startswith("sh -c '")
+    assert "ps -eo pid=,euid= 2>/dev/null" in argv[9]
     assert options["shell"] is False and options["timeout"] == 12
+
+
+def test_probe_returns_gpu_processes_owned_by_current_ssh_user(api):
+    client, _, _ = api
+    save_nodes(client, {"alias": "with-owners"})
+    response = client.post(API + "/nodes/with-owners/probe")
+    assert response.status_code == 200
+    result = response.json()
+    assert result["current_user"] == "long_ssh_account"
+    assert result["current_uid"] == 1001
+    assert result["own_pids"] == [1313, 2020]
+    assert result["own_gpu_uuids"] == [uuid(0).lower(), uuid(1).lower()]
+    assert result["own_fast_gpu_uuids"] == [uuid(0).lower()]
+    assert [app["pid"] for app in result["apps"]] == [1313, 2020, 3030]
+    assert result["owner_complete"] is True and result["unknown_owner_pids"] == []
+    assert "pid_owners" not in result
+
+
+def test_legacy_probe_without_compute_apps_has_complete_ownership(api):
+    client, _, _ = api
+    save_nodes(client, {"alias": "legacy-no-apps"})
+    result = client.post(API + "/nodes/legacy-no-apps/probe").json()
+    assert result["apps"] == result["unknown_owner_pids"] == []
+    assert result["current_uid"] is None and result["owner_complete"] is True
+
+
+@pytest.mark.parametrize("shell", ["/bin/sh", "/bin/tcsh"])
+def test_probe_command_executes_via_login_shell_and_degrades_when_ps_fails(shell, tmp_path):
+    if not Path(shell).is_file():
+        pytest.skip(f"{shell} 不可用")
+    scripts = {
+        "nvidia-smi": f"""case "$1" in
+            --query-gpu=*) printf '%s\\n' '0, {uuid(0)}, H100, 81920, 8128, 73792, 0, 42' ;;
+            --query-compute-apps=*) printf '%s\\n' '{uuid(0)}, 41, python, 8128' '{uuid(0)}, 42, python, 900' ;;
+            *) exit 4 ;;
+        esac""",
+        "id": """case "$1" in
+            -un) printf '%s\\n' long_account_name_in_full ;;
+            -u) printf '%s\\n' 1001 ;;
+            *) exit 4 ;;
+        esac""",
+        "ps": """[ "$*" = '-eo pid=,euid=' ] && [ -z "$PROBE_PS_FAIL" ] || exit 4
+            printf '%s\\n' ' 41 1001' ' 42 1002'""",
+    }
+    for name, script in scripts.items():
+        path = tmp_path / name
+        path.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+        path.chmod(0o700)
+    args = [shell, *(["-f"] if shell.endswith("tcsh") else []), "-c", gpu_cluster_api._PROBE_COMMAND]
+    env = {**os.environ, "PATH": f"{tmp_path}:/usr/bin:/bin"}
+    for ps_fails in ("", "1"):
+        result = subprocess.run(args, env={**env, "PROBE_PS_FAIL": ps_fails}, check=True,
+                                capture_output=True, text=True, timeout=5)
+        data = gpu_cluster_api._parse_probe_output("sandbox", result.stdout)
+        assert (data["current_user"], data["current_uid"]) == ("long_account_name_in_full", 1001)
+        assert data["own_pids"] == ([] if ps_fails else [41])
+        assert data["unknown_owner_pids"] == ([41, 42] if ps_fails else [])
+        assert data["owner_complete"] is (not ps_fails)
+
+
+def test_cluster_overview_banned_targets_and_unregistered_aliases_never_run_ssh(api):
+    client, calls, _ = api
+    save_nodes(client, {"alias": "zju-46", "banned": True}, {"alias": "gpu46-alt"})
+    response = client.post(API + "/cluster-overview", json={
+        "aliases": ["not-saved", "ZJU-46", "zju-46", "gpu46-alt", "gpu46.lab.test", "not-saved"],
+    })
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    result = response.json()
+    assert [(item["node_alias"], item["status"]) for item in result["nodes"]] == [
+        ("not-saved", "unregistered"), ("ZJU-46", "banned"), ("gpu46-alt", "banned"), ("gpu46.lab.test", "banned"),
+    ]
+    assert result["nodes"][0]["error"] == "节点未在本地配置中登记。"
+    assert all("严禁 SSH 探测或绕过" in item["error"] for item in result["nodes"][1:])
+    assert result["summary"]["banned_nodes"] == 3 and result["summary"]["failed_nodes"] == 1
+    assert result["summary"]["probed_nodes"] == 0
+    assert calls == []
+
+
+def test_cluster_overview_validates_local_strict_request_before_ssh(api):
+    client, calls, _ = api
+    save_nodes(client, {"alias": "saved"})
+    denied = client.post(API + "/cluster-overview", json={"aliases": ["saved"]},
+                         headers={"Origin": "https://example.invalid"})
+    assert denied.status_code == 403
+    assert denied.headers["cache-control"] == "no-store"
+    invalid_bodies = [
+        {"aliases": []}, {"aliases": ["saved"] * 33}, {"aliases": "saved"},
+        {"aliases": ["-unsafe"]}, {"aliases": ["saved"], "command": "topsecret"},
+        *({"aliases": ["saved"], "my_pids_by_alias": {"saved": [pid]}} for pid in ("1", 0, True)),
+        {"aliases": ["saved"], "my_pids_by_alias": {"saved": [1] * 257}},
+    ]
+    for body in invalid_bodies:
+        response = client.post(API + "/cluster-overview", json=body)
+        assert response.status_code == 422
+        assert response.headers["cache-control"] == "no-store"
+        assert "topsecret" not in response.text
+    assert calls == []
+
+
+def test_cluster_overview_rechecks_registration_and_ban_after_batch_validation(api, monkeypatch):
+    client, calls, _ = api
+    save_nodes(client, {"alias": "zju-46"}, {"alias": "gpu46-alt"}, {"alias": "removed"}, {"alias": "safe"})
+    original_lock = gpu_cluster_api._config_lock
+    first_read = True
+
+    @contextmanager
+    def lock_with_concurrent_update(*, write=False):
+        nonlocal first_read
+        update_after_read = first_read and not write
+        if update_after_read:
+            first_read = False
+        with original_lock(write=write) as path:
+            yield path
+        if update_after_read:
+            with original_lock(write=True) as path:
+                gpu_cluster_api.atomic_json_write(path, {"nodes": [
+                    {"alias": "zju-46", "banned": True}, {"alias": "gpu46-alt"}, {"alias": "safe"},
+                ]})
+
+    monkeypatch.setattr(gpu_cluster_api, "_config_lock", lock_with_concurrent_update)
+    response = client.post(API + "/cluster-overview", json={"aliases": ["gpu46-alt", "removed", "safe"]})
+    assert response.status_code == 200
+    assert [item["status"] for item in response.json()["nodes"]] == ["banned", "unregistered", "ok"]
+    assert response.json()["summary"]["all_registered_nodes_probed"] is False
+    assert [argv[8] for argv, _ in calls] == ["safe"]
+
+
+def test_cluster_overview_resolves_each_alias_once_across_checks_and_workers(monkeypatch, tmp_path):
+    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(tmp_path))
+    aliases = [f"gpu-{index}" for index in range(6)]
+    locked = ["locked-first", "locked-last"]
+    resolved = Counter()
+    queried = []
+
+    def resolver(alias):
+        resolved[alias] += 1
+        return f"{alias}.lab.test", 22
+
+    def runner(argv, **kwargs):
+        queried.append(argv[8])
+        return subprocess.CompletedProcess(argv, 0, "No devices were found\n__RA_GPU_COMPUTE_APPS__\n", "")
+
+    app = FastAPI()
+    register_gpu_cluster_routes(app, ssh_runner=runner, ssh_target_resolver=resolver)
+    client = TestClient(app)
+    save_nodes(client, *({"alias": alias, "banned": alias in locked} for alias in aliases + locked))
+    partial = client.post(API + "/cluster-overview", json={"aliases": aliases[:-1]}).json()
+    assert partial["summary"]["all_registered_nodes_probed"] is False
+    resolved.clear()
+    queried.clear()
+    complete = client.post(API + "/cluster-overview", json={"aliases": aliases + ["GPU-0"]}).json()
+    assert complete["summary"]["all_registered_nodes_probed"] is True
+    assert complete["summary"]["owner_complete"] is True
+    assert resolved == Counter(aliases + locked)
+    assert Counter(queried) == Counter(aliases)
+
+
+def test_cluster_overview_disconnect_stops_queued_ssh(monkeypatch, tmp_path):
+    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(tmp_path))
+    aliases = [f"gpu-{index}" for index in range(7)]
+    started = Event()
+    release = Event()
+    barrier = Barrier(4, action=started.set, timeout=5)
+    queried = []
+
+    def runner(argv, **kwargs):
+        queried.append(argv[8])
+        if argv[8] in aliases[:4]:
+            barrier.wait()
+            assert release.wait(5)
+        return subprocess.CompletedProcess(argv, 0, "No devices were found\n__RA_GPU_COMPUTE_APPS__\n", "")
+
+    app = FastAPI()
+    register_gpu_cluster_routes(app, ssh_runner=runner)
+    save_nodes(TestClient(app), *({"alias": alias} for alias in aliases))
+
+    async def disconnect():
+        disconnect_now = asyncio.Event()
+        cancellation_observed = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        class ObservedEvent(Event):
+            def set(self):
+                super().set()
+                loop.call_soon_threadsafe(cancellation_observed.set)
+
+        monkeypatch.setattr(gpu_cluster_api, "Event", ObservedEvent)
+        sent_body = False
+        path = API + "/cluster-overview"
+
+        async def receive():
+            nonlocal sent_body
+            if not sent_body:
+                sent_body = True
+                return {"type": "http.request", "body": json.dumps({"aliases": aliases}).encode(), "more_body": False}
+            await disconnect_now.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            pass
+
+        scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}, "http_version": "1.1",
+                 "method": "POST", "scheme": "http", "path": path, "query_string": b"", "root_path": "",
+                 "client": ("127.0.0.1", 12345), "server": ("localhost", 80),
+                 "headers": [(b"host", b"localhost"), (b"content-type", b"application/json")]}
+        task = asyncio.create_task(app(scope, receive, send))
+        try:
+            assert await asyncio.to_thread(started.wait, 4)
+            assert Counter(queried) == Counter(aliases[:4])
+            disconnect_now.set()
+            await asyncio.wait_for(cancellation_observed.wait(), 4)
+        finally:
+            release.set()
+            await asyncio.wait_for(task, 5)
+        assert Counter(queried) == Counter(aliases[:4])
+
+    asyncio.run(disconnect())
+
+
+def test_cluster_overview_runs_four_ssh_queries_concurrently_and_keeps_partial_results(monkeypatch, tmp_path):
+    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(tmp_path))
+    started = Barrier(4, timeout=5)
+    aliases = ["second", "broken", "first", "timeout"]
+
+    def runner(argv, **kwargs):
+        alias = argv[8]
+        assert kwargs["timeout"] == 12
+        started.wait()
+        if alias == "timeout":
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"], stderr="topsecret")
+        if alias == "broken":
+            return subprocess.CompletedProcess(argv, 1, "topsecret", "Permission denied: topsecret")
+        index = 0 if alias == "first" else 1
+        output = (f"0, {uuid(index)}, H100, 81920, 8128, 73792, 0, 42\n"
+                  f"\n__RA_GPU_COMPUTE_APPS__\n{uuid(index)}, 41, python, 8128\n"
+                  "\n__RA_GPU_PROC_OWNERS__\n__USER__=me\n__UID__=1001\n"
+                  f"41 {1001 if alias == 'first' else 1002}\n")
+        return subprocess.CompletedProcess(argv, 0, output, "")
+
+    app = FastAPI()
+    register_gpu_cluster_routes(app, ssh_runner=runner)
+    client = TestClient(app)
+    save_nodes(client, *({"alias": alias} for alias in aliases))
+    response = client.post(API + "/cluster-overview", json={
+        "aliases": aliases + ["second"], "my_pids_by_alias": {"SECOND": [41]},
+    })
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert "topsecret" not in response.text
+    result = response.json()
+    assert result["status"] == "ok"
+    assert [item["node_alias"] for item in result["nodes"]] == aliases
+    assert [item["status"] for item in result["nodes"]] == ["ok", "failed", "ok", "failed"]
+    assert result["nodes"][1]["error"] == "SSH 认证失败，请检查本机 SSH 配置与权限。"
+    assert result["nodes"][3]["error"] == "SSH 查询超时，请稍后重试。"
+    assert result["nodes"][0]["own_pids"] == result["nodes"][2]["own_pids"] == [41]
+    assert result["summary"]["own_fast_gpus_total"] == 2
+    assert result["summary"]["owner_complete"] is True
+    assert result["summary"]["all_registered_nodes_probed"] is False
+    assert result["summary"]["other_nodes_fast_count_by_alias"] == {"first": 1, "second": 1}
+    assert [alert["node_alias"] for alert in result["summary"]["zero_util_alerts"]] == ["second", "first"]
 
 
 def test_preflight_uses_persisted_ban_and_rejects_unusable_launch_paths(api):
@@ -863,7 +1242,7 @@ def test_ssh_bans_resolved_targets_before_registration_and_preserves_ports(api):
     assert calls[-1][0][8] == "gpu46-other-port"
 
 
-def test_default_target_resolver_reads_local_config_and_falls_back(monkeypatch, tmp_path):
+def test_default_target_resolver_normalizes_local_config_and_rejects_timeouts(monkeypatch, tmp_path):
     monkeypatch.setenv("ASSISTANT_DATA_DIR", str(tmp_path))
     config_calls = []
 
@@ -884,11 +1263,57 @@ def test_default_target_resolver_reads_local_config_and_falls_back(monkeypatch, 
     app = FastAPI()
     register_gpu_cluster_routes(app, ssh_runner=runner)
     client = TestClient(app)
-    save_nodes(client, {"alias": "zju-46", "banned": True})
+    save_nodes(client, {"alias": "zju-46", "banned": True}, {"alias": "gpu46.lab.test"}, {"alias": "alt"})
     assert client.post(API + "/nodes/ZJU-46/probe").status_code == 403
     assert config_calls == []
-    assert client.post(API + "/nodes/gpu46.lab.test/probe").status_code == 403
-    assert config_calls == ["gpu46.lab.test", "zju-46"]
+    assert client.post(API + "/nodes/gpu46.lab.test/probe").status_code == 503
+    assert config_calls == ["gpu46.lab.test"]
+    assert client.post(API + "/nodes/alt/probe").status_code == 403
+    assert config_calls == ["gpu46.lab.test", "alt", "zju-46"]
+
+
+@pytest.mark.parametrize("unverified_alias", ["requested", "locked"])
+@pytest.mark.parametrize("failure", ["error", "timeout", "invalid"])
+def test_all_ssh_paths_fail_closed_with_unverified_target_and_bans(monkeypatch, tmp_path, unverified_alias, failure):
+    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(tmp_path))
+    requested = []
+    resolved = []
+
+    def resolver(alias):
+        resolved.append(alias)
+        if alias != unverified_alias:
+            return f"{alias}.lab.test", 22
+        if failure == "error":
+            raise RuntimeError("topsecret")
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(alias, 2, stderr="topsecret")
+        return "topsecret host", 65536
+
+    def runner(argv, **kwargs):
+        requested.append(argv[8])
+        return subprocess.CompletedProcess(argv, 0, "No devices were found\n__RA_GPU_COMPUTE_APPS__\n", "")
+
+    app = FastAPI()
+    register_gpu_cluster_routes(app, ssh_runner=runner, ssh_target_resolver=resolver)
+    client = TestClient(app)
+    save_nodes(client, {"alias": "requested"}, {"alias": "locked", "banned": True})
+    diagnostic = "存在封禁节点且无法核实目标主机的 SSH 配置，已拒绝发起连接。"
+    for response in (client.post(API + "/nodes/requested/probe"), remote_log(client, "requested")):
+        assert response.status_code == 503
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json() == {"detail": diagnostic}
+    overview = client.post(API + "/cluster-overview", json={"aliases": ["requested"]})
+    assert overview.status_code == 200
+    assert overview.json()["nodes"] == [{"node_alias": "requested", "status": "unverified", "error": diagnostic}]
+    assert overview.json()["summary"]["all_registered_nodes_probed"] is False
+    assert requested == []
+
+    save_nodes(client, {"alias": "requested"})
+    resolved.clear()
+    assert client.post(API + "/nodes/requested/probe").status_code == 200
+    assert remote_log(client, "requested").status_code == 200
+    assert client.post(API + "/cluster-overview", json={"aliases": ["requested"]}).json()["nodes"][0]["status"] == "ok"
+    assert requested == ["requested"] * 3 and resolved == []
 
 
 def test_paste_is_offline_and_remote_tail_is_read_only_and_redacted(api):
