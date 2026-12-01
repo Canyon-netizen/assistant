@@ -111,7 +111,7 @@ scipy>=1.10
 sympy>=1.12
 
 # PyInstaller 打包
-pyinstaller>=6.0.0
+pyinstaller>=6.22.3
 
 # 桌面增强（**懒加载** ⇒ 缺了 app 照常跑，只是少了这几个功能）
 #   · 托盘图标      app/integration/tray.py
