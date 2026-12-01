@@ -1598,11 +1598,12 @@
       stopLive();
       reloadOnResume = !loaded && !needsReload && find('reload').hidden;
       cancelOverview();
+      cancelWatchdogRequests();
       if (requests.has('ssh-discover')) note('ssh-note', '已暂停读取 SSH 配置。');
       if (requests.has('probe')) note('probe-output', '已暂停探查，请重新探查。');
       if (requests.has('preflight')) note('verdict', '已暂停体检，请重新检查。');
       if (requests.has('logs') && !remoteLogLoaded) note('log-output', '已暂停读取日志。');
-      for (const key of requests.keys()) if (key !== 'save') cancel(key);
+      for (const key of requests.keys()) if (key !== 'save' && key !== 'watchdog-save') cancel(key);
       syncSshImport();
     }
 
