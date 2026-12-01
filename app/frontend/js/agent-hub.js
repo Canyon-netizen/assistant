@@ -132,7 +132,6 @@
       .ah-popover h2, .ah-dialog h2, .ah-dialog h3 { color:var(--fg-strong); margin:0; }
       .ah-popover h2, .ah-dialog h3 { font-size:14px; }
       .ah-popover .ah-list + .ah-list { border-top:1px solid var(--border); padding-top:9px; margin-top:9px; }
-      .ah-popover .ah-list > .ah-button { text-align:start; }
       .ah-dialog {
         width:min(1040px, calc(100vw - 28px)); max-width:none; max-height:calc(100vh - 28px);
         margin:auto; padding:0; overflow:auto; accent-color:var(--accent);
@@ -255,41 +254,25 @@
     const button = el('shell-runtime-pill');
     if (!button) return;
     button.title = badge.tooltip;
+    button.setAttribute('aria-label', `模型运行状态，${badge.shortLabel}`);
     button.dataset.health = badge.healthy ? 'healthy' : badge.degraded ? 'degraded' : 'unknown';
     button.querySelector('.ah-runtime-software').textContent = badge.software;
     button.querySelector('.ah-runtime-model').textContent = badge.model;
     if (!runtimePopover || runtimePopover.hidden) return;
-    const focus = document.activeElement?.dataset;
+    runtimePopover.querySelector('#ah-popover-software').textContent = badge.software;
+    runtimePopover.querySelector('#ah-popover-model').textContent = badge.model;
+    runtimePopover.querySelector('#ah-popover-meta').textContent = badge.tooltip.slice(badge.shortLabel.length + 3);
+    const focus = document.activeElement?.dataset.ahActivate;
     const agents = installedAgents(cliStatus);
-    runtimePopover.innerHTML = `
-      <div class="ah-list"><h2>${escapeHtml(badge.software)}</h2><p>${escapeHtml(badge.model)}</p>
-        <p class="ah-meta">${escapeHtml(badge.tooltip.slice(badge.shortLabel.length + 3))}</p></div>
-      <section class="ah-list" aria-label="一键切换本机 Agent 引擎">
-        <h2>一键切换本机 Agent 引擎</h2>
-        ${agents.map(agent => {
-          const active = agent.active === true || cliStatus.active_provider === agent.provider;
-          return `<button type="button" class="ah-button" data-ah-activate="${escapeHtml(agent.provider)}"${active || activating ? ' disabled' : ''}>
-            ${escapeHtml(agentName(agent.provider))} · ${active ? '当前使用' : '点击激活'}</button>`;
-        }).join('') || `<p class="ah-meta" role="status">${escapeHtml(cliError || (cliStatus ? '未检测到已安装的本机 Agent。' : '正在读取安装状态…'))}</p>`}
-      </section>
-      <div class="ah-list">
-        <button type="button" class="ah-button" data-ah-open="studio">🤖 打开多 Agent 协同台</button>
-        <button type="button" class="ah-button" data-ah-open="code-workbench" aria-haspopup="dialog">🖥️ 代码与实验工作台</button>
-        <button type="button" class="ah-button" data-ah-open="gpu-cluster" aria-haspopup="dialog">🧪 实验室 GPU 与防封号</button>
-        <button type="button" class="ah-button" data-ah-open="paper-studio" aria-haspopup="dialog">📝 论文精修与红队工作台</button>
-        <button type="button" class="ah-button" data-ah-open="paper-figure" aria-haspopup="dialog">📊 论文配图顾问</button>
-        <button type="button" class="ah-button" data-ah-open="multi-option" aria-haspopup="dialog">🔀 多方案生成与对比选择</button>
-        <button type="button" class="ah-button" data-ah-open="workspace-harness" aria-haspopup="dialog">🧬 领域自进化与界面 Harness</button>
-        <button type="button" class="ah-button" data-ah-open="token-efficiency" aria-haspopup="dialog">📈 Token 使用效率分析</button>
-        <button type="button" class="ah-button" data-ah-open="analytics">📊 查看 Token 用量与偏好</button>
-        <button type="button" class="ah-button" data-ah-open="budget-relay" aria-haspopup="dialog">⚡ 预算与自动接力</button>
-        <button type="button" class="ah-button" data-ah-open="appearance">🎨 黑白主题与配色风格</button>
-      </div>`;
-    if (focus?.ahOpen || focus?.ahActivate) {
-      const controls = runtimePopover.querySelectorAll('[data-ah-open], [data-ah-activate]');
-      (Array.from(controls).find(control => !control.disabled &&
-        ((focus.ahOpen && control.dataset.ahOpen === focus.ahOpen) ||
-          (focus.ahActivate && control.dataset.ahActivate === focus.ahActivate))) ||
+    const engines = runtimePopover.querySelector('#ah-popover-engines');
+    engines.innerHTML = agents.map(agent => {
+      const active = agent.active === true || cliStatus.active_provider === agent.provider;
+      return `<button type="button" class="ah-button" data-ah-activate="${escapeHtml(agent.provider)}"${active || activating ? ' disabled' : ''}>
+        ${escapeHtml(agentName(agent.provider))} · ${active ? '当前使用' : '点击激活'}</button>`;
+    }).join('') || `<p class="ah-meta" role="status">${escapeHtml(cliError || (cliStatus ? '未检测到已安装的本机 Agent。' : '正在读取安装状态…'))}</p>`;
+    if (focus) {
+      const controls = engines.querySelectorAll('[data-ah-activate]');
+      (Array.from(controls).find(control => !control.disabled && control.dataset.ahActivate === focus) ||
         runtimePopover.querySelector('[data-ah-open]'))?.focus();
     }
     positionPopover();
@@ -310,12 +293,47 @@
       '<span class="ah-runtime-label"><span class="ah-runtime-software"></span>' +
       '<span class="ah-runtime-separator"> · </span><span class="ah-runtime-model"></span></span>' +
       '<span aria-hidden="true">▾</span>';
-    const breadcrumb = tabbar.querySelector('.shell-breadcrumb');
-    tabbar.insertBefore(button, breadcrumb ? breadcrumb.nextSibling : tabbar.firstChild);
+    // 搜索框插在面包屑后，预留它与弹性空白的相邻关系。
+    const anchor = tabbar.querySelector('.tabbar-spacer') || tabbar.querySelector('.shell-breadcrumb');
+    tabbar.insertBefore(button, anchor ? anchor.nextSibling : tabbar.firstChild);
 
     runtimePopover = document.createElement('div');
     runtimePopover.id = 'agent-hub-runtime-popover';
     runtimePopover.className = 'ah-popover';
+    runtimePopover.innerHTML = `
+      <div class="ah-list ah-runtime-details">
+        <h2 id="ah-popover-software"></h2><p id="ah-popover-model"></p><p class="ah-meta" id="ah-popover-meta"></p>
+      </div>
+      <section class="ah-list" aria-labelledby="ah-popover-engine-label">
+        <h2 id="ah-popover-engine-label">一键切换本机 Agent 引擎</h2>
+        <div class="ah-group-grid" id="ah-popover-engines"></div>
+      </section>
+      <section class="ah-group" aria-labelledby="ah-core-workbenches">
+        <h2 id="ah-core-workbenches">核心工作台</h2>
+        <div class="ah-group-grid">
+          <button type="button" class="ah-button" data-ah-open="gpu-cluster" aria-haspopup="dialog">🧪 实验室 GPU 与防封号</button>
+          <button type="button" class="ah-button" data-ah-open="paper-studio" aria-haspopup="dialog">📝 论文精修与红队工作台</button>
+          <button type="button" class="ah-button" data-ah-open="paper-figure" aria-haspopup="dialog">📊 论文配图顾问</button>
+          <button type="button" class="ah-button" data-ah-open="code-workbench" aria-haspopup="dialog">🖥️ 代码与实验工作台</button>
+        </div>
+      </section>
+      <details class="ah-group" open>
+        <summary>智能体与多方案</summary>
+        <div class="ah-group-grid">
+          <button type="button" class="ah-button" data-ah-open="studio">🤖 打开多 Agent 协同台</button>
+          <button type="button" class="ah-button" data-ah-open="multi-option" aria-haspopup="dialog">🔀 多方案生成与对比选择</button>
+          <button type="button" class="ah-button" data-ah-open="workspace-harness" aria-haspopup="dialog">🧬 领域自进化与界面 Harness</button>
+        </div>
+      </details>
+      <details class="ah-group">
+        <summary>配额与外观</summary>
+        <div class="ah-group-grid">
+          <button type="button" class="ah-button" data-ah-open="budget-relay" aria-haspopup="dialog">⚡ 预算与自动接力</button>
+          <button type="button" class="ah-button" data-ah-open="token-efficiency" aria-haspopup="dialog">📈 Token 使用效率分析</button>
+          <button type="button" class="ah-button" data-ah-open="analytics">📊 查看 Token 用量与偏好</button>
+          <button type="button" class="ah-button" data-ah-open="appearance">🎨 黑白主题与配色风格</button>
+        </div>
+      </details>`;
     runtimePopover.hidden = true;
     document.body.appendChild(runtimePopover);
     button.addEventListener('click', () => {

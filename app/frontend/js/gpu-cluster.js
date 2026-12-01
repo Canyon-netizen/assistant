@@ -16,6 +16,78 @@
   })[char]);
   const formatMetric = value => Number.isFinite(value) ? String(Number(value.toPrecision(5))) : '—';
   let session = null;
+  let registeredNodes = null;
+  let nodeListRevision = 0;
+  let pendingNodeSave = null;
+  let topbarNodesRequested = false;
+  const idleNodes = new Set();
+
+  function paintShellBadges() {
+    const topbar = document.getElementById('shell-gpu-pill');
+    const sidebar = document.getElementById('nav-studio-gpu');
+    const warning = idleNodes.size > 0;
+    const count = registeredNodes?.size;
+    const status = count === undefined ? '' : `已登记 ${count} 个节点`;
+    const label = ['服务器 GPU', status, warning ? '有空转封号告警' : ''].filter(Boolean).join('，');
+    for (const [button, badge] of [[topbar, topbar?.querySelector('.shell-gpu-badge')],
+      [sidebar, document.getElementById('nav-gpu-badge')]]) {
+      if (!button || !badge) continue;
+      button.setAttribute('aria-label', label);
+      badge.hidden = count === undefined && !warning;
+      badge.dataset.alert = String(warning);
+      badge.textContent = warning ? '' : String(count ?? '');
+      badge.title = label;
+    }
+  }
+
+  function syncRegisteredNodes(nodes) {
+    if (!Array.isArray(nodes)) return;
+    ++nodeListRevision;
+    registeredNodes = new Map(nodes.map(node => [node.alias.toLowerCase(), Boolean(node.banned)]));
+    for (const key of idleNodes) {
+      if (registeredNodes.get(key) !== false) idleNodes.delete(key);
+    }
+    paintShellBadges();
+  }
+
+  async function refreshShellNodes() {
+    const revision = ++nodeListRevision;
+    try {
+      const response = await fetch(API + '/nodes', {method: 'GET', credentials: 'same-origin', cache: 'no-store'});
+      if (!response.ok) return;
+      const {nodes} = await response.json();
+      // 期间如收到面板登记或更新的读取请求，以更新的状态为准。
+      if (revision === nodeListRevision) syncRegisteredNodes(nodes);
+    } catch {
+      // 保留现有徽标，面板仍可重新读取本地登记。
+    }
+  }
+
+  function mountTopbar() {
+    const tabbar = document.getElementById('tabbar');
+    if (!tabbar) return null;
+    const mounted = document.getElementById('shell-gpu-pill');
+    if (mounted) return mounted;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.id = 'shell-gpu-pill';
+    button.className = 'shell-gpu-pill';
+    button.title = '打开实验室 GPU 集群与防封号面板';
+    button.setAttribute('aria-haspopup', 'dialog');
+    button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/>
+      <rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></svg>
+      <span>GPU</span><span class="shell-gpu-badge" aria-hidden="true" hidden></span>`;
+    button.addEventListener('click', () => open({trigger: button, initialTab: 'auto'}));
+    const spacer = tabbar.querySelector('.tabbar-spacer');
+    tabbar.insertBefore(button, spacer?.nextSibling ?? tabbar.querySelector('#act-chat'));
+    paintShellBadges();
+    if (!topbarNodesRequested && registeredNodes === null) {
+      topbarNodesRequested = true;
+      // 首屏只读本地登记。任何远端探查均由面板内的操作触发。
+      void refreshShellNodes();
+    }
+    return button;
+  }
 
   function evaluateLocalAlerts(gpus = [], apps = []) {
     const pids = new Map();
@@ -297,8 +369,10 @@
       </div>
     </section>`;
 
-  const open = (trigger = document.activeElement) => {
+  const open = (arg = document.activeElement) => {
     if (session) return session.ready;
+    const {trigger = document.activeElement, initialTab} = arg == null || typeof arg.focus === 'function'
+      ? {trigger: arg} : arg;
     installStyles();
     const modal = document.createElement('dialog');
     modal.id = MODAL;
@@ -316,12 +390,14 @@
     const draftFields = ['alias', 'label', 'banned', 'ban_reason', 'notes', 'default_log_path', 'role_hint'];
     let nodes = [], saved = new Map(), activeNode = -1, loaded = false, dirty = false;
     let nodesETag, needsReload = false, sshImport = null;
-    let tab = 'nodes', composing = false, probe = null, selection = new Set(), liveTimer;
+    let tab = 'nodes', autoTab = initialTab === 'auto';
+    let composing = false, probe = null, selection = new Set(), liveTimer;
     let remoteLogLoaded = false;
     let launchCommand = '', copyVersion = 0;
     let overview = null, replacedFastCount = null, filledOwnPids = false, probeSequence = 0;
     const overviewSelected = new Set(), overviewBanned = new Set();
     const singleProbes = new Map();
+    const appliedAlertSequences = new Map();
     const current = () => nodes[activeNode];
     const writable = () => loaded && !requests.has('save');
     const canSave = () => writable() && !needsReload && Boolean(nodesETag);
@@ -340,11 +416,12 @@
       pending?.abort();
     }
 
-    function request(key, path, {method = 'GET', body, headers, error, success, done}) {
+    function request(key, path, {method = 'GET', body, headers, error, success, committed, done}) {
       cancel(key);
       const controller = new AbortController();
       requests.set(key, controller);
-      const fresh = () => session === view && requests.get(key) === controller && !controller.signal.aborted;
+      const currentRequest = () => requests.get(key) === controller && !controller.signal.aborted;
+      const fresh = () => session === view && currentRequest();
       return (async () => {
         try {
           const response = await fetch(API + path, {
@@ -352,22 +429,31 @@
             ...(body === undefined ? {} : {headers: {'Content-Type': 'application/json', ...headers}, body: JSON.stringify(body)}),
           });
           const payload = await response.json();
-          if (!fresh()) return;
+          if (!currentRequest()) return;
           if (!response.ok) {
+            if (!fresh()) return;
             const detail = Array.isArray(payload.detail) ? payload.detail[0]?.msg : payload.detail;
             await error(typeof detail === 'string' ? detail : `请求失败（${response.status}）`, response.status);
             return;
           }
-          success(payload, response);
+          committed?.(payload);
+          if (fresh()) success(payload, response);
         } catch {
           if (fresh()) error('无法读取 GPU 集群接口，请稍后重试。');
         } finally {
-          if (fresh()) {
+          if (currentRequest()) {
             requests.delete(key);
-            done?.();
+            if (session === view) done?.();
           }
         }
       })();
+    }
+
+    function applyProbeAlert(key, sequence, alerted) {
+      if (sequence < (appliedAlertSequences.get(key) ?? 0)) return;
+      appliedAlertSequences.set(key, sequence);
+      if (alerted && registeredNodes?.get(key) === false) idleNodes.add(key);
+      else idleNodes.delete(key);
     }
 
     function clearVerdict() {
@@ -408,6 +494,7 @@
     }
 
     function selectTab(next, focus = false) {
+      autoTab = false;
       if (next !== 'nodes') closeSshImport();
       if (tab === 'overview' && next !== 'overview') cancelOverview();
       tab = next;
@@ -544,7 +631,7 @@
       return merged.size <= MAX_NODES ? [...merged.values()] : null;
     }
 
-    function loadNodes() {
+    async function loadNodes() {
       const alias = current()?.alias;
       const wasDirty = dirty;
       loaded = false;
@@ -552,8 +639,12 @@
       note('node-note', '正在读取节点…');
       syncNodeEditor();
       if (tab === 'overview') renderOverviewChoices();
+      // 重新打开时先等上一个面板已提交的写入落盘。
+      if (pendingNodeSave) await pendingNodeSave;
+      if (session !== view) return;
       return request('load', '/nodes', {
         success(payload, response) {
+          syncRegisteredNodes(payload.nodes);
           const merged = wasDirty ? rebaseNodeDraft(payload.nodes) : null;
           if (wasDirty && !merged) {
             const draftKeys = new Set(nodes.map(node => node.alias.toLowerCase()));
@@ -580,7 +671,13 @@
             note('node-note', sshImport?.needsDiscovery ? '节点已重新读取，请重新读取 SSH 候选后再导入。' : '');
           }
           syncSshImport();
-          if (tab === 'overview') renderOverviewChoices();
+          const showOverview = autoTab && payload.nodes.some(node => !node.banned);
+          autoTab = false;
+          if (showOverview) {
+            const active = document.activeElement;
+            const focusTab = active === find('tab-nodes') || Boolean(find('panel-nodes').contains?.(active));
+            selectTab('overview', focusTab);
+          } else if (tab === 'overview') renderOverviewChoices();
         },
         error(message) {
           find('reload').hidden = false;
@@ -607,6 +704,7 @@
       const pending = request('save', '/nodes', {
         method: 'PUT', body: {nodes: next},
         headers: {'If-Match': nodesETag},
+        committed: payload => syncRegisteredNodes(payload.nodes),
         success(payload, response) {
           if (importing) closeSshImport();
           adoptNodes(payload.nodes, alias, response, importing && tab === 'nodes');
@@ -631,7 +729,10 @@
           syncSshImport();
           if (tab === 'overview') renderOverviewChoices();
         },
+      }).finally(() => {
+        if (pendingNodeSave === pending) pendingNodeSave = null;
       });
+      pendingNodeSave = pending;
       syncNodeEditor();
       syncSshImport();
       return pending;
@@ -947,9 +1048,18 @@
         method: 'POST', body: {aliases},
         success(data) {
           overview = {...data, sequence};
+          const alerted = new Set(data.summary.zero_util_alerts.map(alert => alert.node_alias.toLowerCase()));
+          let hasUnregistered = false;
           for (const result of data.nodes) {
-            if (result.status === 'banned') overviewBanned.add(result.node_alias.toLowerCase());
+            const key = result.node_alias.toLowerCase();
+            if (result.status === 'banned') overviewBanned.add(key);
+            if (result.status === 'unregistered') hasUnregistered = true;
+            if (result.status === 'ok' || result.status === 'banned' || result.status === 'unregistered') {
+              applyProbeAlert(key, sequence, result.status === 'ok' && alerted.has(key));
+            }
           }
+          paintShellBadges();
+          if (hasUnregistered) void refreshShellNodes();
           renderOverview(overview);
           if (data.summary.banned_nodes) renderOverviewChoices();
         },
@@ -987,9 +1097,8 @@
       selectTab('nodes', true);
     }
 
-    function renderProbe(data) {
-      const {gpus, apps, half_quota_limit: limit, free_gpus: free} = data;
-      const alerts = data.zero_util_alerts ?? evaluateLocalAlerts(gpus, apps);
+    function renderProbe(data, alerts = data.zero_util_alerts ?? evaluateLocalAlerts(data.gpus, data.apps)) {
+      const {gpus, half_quota_limit: limit, free_gpus: free} = data;
       const cards = gpus.map((gpu, index) => {
         const total = gpu.memory_total_mib, used = gpu.memory_used_mib;
         const vram = Number.isFinite(used) && Number.isFinite(total) && total > 0
@@ -1023,9 +1132,13 @@
       return request('probe', '/nodes/' + encodeURIComponent(node.alias) + '/probe', {
         method: 'POST',
         success(data) {
-          singleProbes.set(node.alias.toLowerCase(), {sequence, data});
+          const key = node.alias.toLowerCase();
+          const alerts = data.zero_util_alerts ?? evaluateLocalAlerts(data.gpus, data.apps);
+          applyProbeAlert(key, sequence, alerts.length > 0);
+          paintShellBadges();
+          singleProbes.set(key, {sequence, data});
           probe = data;
-          renderProbe(data);
+          renderProbe(data, alerts);
           if (overview) {
             renderOverview(overview);
             const result = overview.nodes.find(item => item.node_alias.toLowerCase() === node.alias.toLowerCase());
@@ -1172,7 +1285,8 @@
       session = null;
       stopLive();
       closeSshImport();
-      for (const key of requests.keys()) cancel(key);
+      // 已提交的节点保存继续等待回执，面板相关读取可以取消。
+      for (const key of requests.keys()) if (key !== 'save') cancel(key);
       if (modal.open && typeof modal.close === 'function') modal.close();
       modal.remove();
       if (trigger?.isConnected) trigger.focus({preventScroll: true});
@@ -1329,12 +1443,15 @@
     if (typeof modal.showModal === 'function') modal.showModal();
     else modal.setAttribute('open', '');
     find('close').focus();
+    if (initialTab !== 'nodes' && tabs.includes(initialTab)) selectTab(initialTab);
     renderLogNodes();
     view.ready = loadNodes();
     return view.ready;
   };
 
   window.GpuClusterPanel = {
-    open, close: () => session?.close(), isOpen: () => session !== null, renderSparklineSvg, evaluateLocalAlerts,
+    open, mountTopbar, close: () => session?.close(), isOpen: () => session !== null, renderSparklineSvg, evaluateLocalAlerts,
   };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountTopbar, {once: true});
+  else mountTopbar();
 })();

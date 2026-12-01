@@ -55,10 +55,10 @@ h1, h2, h3,
 
 #activity {
   border-inline-end: 1px solid var(--cursor-hairline);
-  padding: 12px 10px 10px;
-  gap: 2px;
+  padding: 10px 10px 8px;
+  gap: 1px;
 }
-.shell-brand { gap: 9px; padding: 4px 8px 12px; font-size: 14px; }
+.shell-brand { gap: 9px; padding: 3px 8px 8px; font-size: 14px; }
 .shell-brand-mark {
   width: 28px;
   height: 28px;
@@ -71,7 +71,29 @@ h1, h2, h3,
   font-size: 16px;
 }
 .shell-brand small { margin-top: 1px; color: var(--cursor-muted); }
-.shell-nav-label { padding: 10px 10px 3px; color: var(--cursor-muted); }
+#activity .shell-nav-label:not(.shell-nav-label--studios) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.shell-nav-sublabel, .shell-nav-label--studios {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  padding: 7px 10px 2px;
+  color: var(--cursor-muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+.shell-nav-sublabel::after, .shell-nav-label--studios::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--cursor-hairline);
+}
 
 #activity .activity-btn {
   height: 32px;
@@ -80,6 +102,17 @@ h1, h2, h3,
   gap: 9px;
   border-radius: 7px;
   color: var(--fg);
+}
+#activity .shell-product, #activity .shell-studio-btn {
+  height: 30px;
+  min-height: 30px;
+}
+#activity .shell-product small { display: none; }
+#activity :is(.shell-product, .shell-studio-btn) > span:first-of-type {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 #activity .activity-btn svg,
 #activity .shell-nav-icon {
@@ -106,16 +139,32 @@ h1, h2, h3,
   border-radius: 2px;
 }
 #activity .activity-spacer {
-  flex: 1 0 10px;
+  flex: 1 0 4px;
+  min-height: 4px;
   border-bottom: 1px solid var(--cursor-hairline);
-  margin: 0 8px 4px;
+  margin: 0 8px 3px;
 }
+.shell-utility-dock {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  flex: none;
+}
+#activity .shell-utility-dock .activity-btn { justify-content: center; padding-inline: 0; }
+.shell-utility-dock .activity-btn > span { display: none; }
 .shell-account {
   border-top-color: var(--cursor-hairline);
-  padding: 9px 8px 2px;
+  margin-top: 3px;
+  padding: 6px 8px 2px;
   gap: 8px;
 }
 .shell-account small { margin-top: 0; color: var(--cursor-muted); }
+@media (max-height: 720px) {
+  #activity { gap: 0; }
+  #activity .shell-product, #activity .shell-studio-btn { height: 24px; min-height: 24px; }
+  #activity .shell-product:is(.active, [aria-current="page"])::before { inset-block-start: 4px; }
+  .shell-nav-sublabel, .shell-nav-label--studios { padding-top: 4px; }
+}
 
 #tabbar {
   height: var(--cursor-tabbar-height);
@@ -125,17 +174,28 @@ h1, h2, h3,
   border-bottom: 1px solid var(--cursor-hairline);
   flex-wrap: nowrap;
 }
-#tabbar .shell-breadcrumb {
+#main #tabbar .shell-breadcrumb {
   display: block;
-  min-width: 0;
-  overflow: hidden;
-  gap: 0;
-  text-overflow: ellipsis;
+  min-width: 2em;
+  flex: 0 1 auto;
   font-size: 13px;
   color: var(--cursor-muted);
 }
-.shell-breadcrumb > span { margin-inline: 5px; }
-#tabbar .tabbar-spacer { flex: 1 1 0; }
+.shell-breadcrumb-prefix { display: none; }
+#shell-page-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#tabbar :is(#shell-nav-toggle, .shell-breadcrumb) { order: 1; }
+#tabbar #shell-cmdk-trigger { order: 2; }
+#tabbar .tabbar-spacer { order: 3; flex: 1 1 auto; }
+#tabbar #shell-gpu-pill { order: 4; }
+#tabbar #shell-runtime-pill { order: 5; }
+#tabbar #shell-budget-pill { order: 6; }
+#tabbar :is(#act-chat, #act-history, #shell-copilot-toggle, #btn-new) { order: 8; }
+#tabbar #act-chat { margin-inline-start: 5px; }
 
 #tabbar > button {
   min-height: 28px;
@@ -149,6 +209,47 @@ h1, h2, h3,
   border-radius: 999px;
 }
 #tabbar #btn-new { flex: none; padding: 4px 10px; }
+#tabbar #shell-gpu-pill {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  padding-inline: 7px;
+  border: 1px solid var(--cursor-hairline);
+  border-radius: 999px;
+  background: var(--bg-input);
+  color: var(--fg);
+  font: 12px var(--font-ui);
+}
+#tabbar #shell-gpu-pill:hover { background: var(--bg-hover); color: var(--fg-strong); }
+#shell-gpu-pill svg, #tabbar .shell-top-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#tabbar .shell-top-action .shell-top-icon { display: none; }
+.shell-gpu-badge, #activity .shell-studio-badge {
+  flex: none;
+  padding-inline: 4px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  color: var(--fg-strong);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 15px;
+}
+#activity .shell-studio-badge { margin-inline-start: auto; }
+#shell-gpu-pill .shell-gpu-badge[data-alert="true"], #activity .shell-studio-badge[data-alert="true"] {
+  width: 7px;
+  height: 7px;
+  padding: 0;
+  background: var(--error);
+}
 #main #tabbar #shell-runtime-pill,
 #tabbar #shell-budget-pill {
   min-height: 28px;
@@ -157,8 +258,9 @@ h1, h2, h3,
   box-shadow: none;
 }
 #main #tabbar #shell-runtime-pill {
-  max-width: min(24vw, 240px);
+  max-width: min(22vw, 220px);
   gap: 5px;
+  padding-inline: 7px;
   color: var(--cursor-muted);
 }
 #tabbar #shell-budget-pill { max-width: min(21vw, 146px); }
@@ -169,8 +271,11 @@ h1, h2, h3,
 }
 #statusbar { border-top-color: var(--cursor-hairline); }
 
-@media (max-width: 850px) {
+@media (max-width: 960px) {
   #tabbar > button { min-width: 26px; }
+  #tabbar #shell-copilot-toggle kbd, #tabbar #shell-cmdk-trigger .ra-cmdk-trigger-label { display: none; }
+  #tabbar #shell-cmdk-trigger { flex: none; justify-content: center; width: 28px; padding: 0; }
+  #tabbar #shell-cmdk-trigger kbd { display: none; }
   #tabbar .shell-top-action {
     flex: 0 1 auto;
     min-width: 26px;
@@ -193,8 +298,19 @@ h1, h2, h3,
     padding-inline: 8px;
     gap: 4px;
   }
-  #tabbar .shell-breadcrumb { font-size: 12px; }
-  #shell-nav-toggle { flex: none; margin-inline-end: 0; padding-inline: 7px; }
+  #main #tabbar { flex-wrap: nowrap; }
+  #main #tabbar .shell-breadcrumb { font-size: 12px; }
+  #tabbar #shell-nav-toggle { flex: none; width: 28px; margin-inline-end: 0; padding-inline: 0; }
+  #tabbar #act-chat { margin-inline-start: 0; }
+  #tabbar :is(.shell-top-action, #btn-new, #shell-copilot-toggle) {
+    flex: none;
+    justify-content: center;
+    width: 28px;
+    padding-inline: 0;
+  }
+  #tabbar .shell-top-action .shell-top-icon { display: block; }
+  #tabbar :is(.shell-top-action, #btn-new) > span { display: none; }
+  #tabbar #shell-copilot-toggle { gap: 0; font-size: 0; }
 }
 @supports (top: anchor(bottom)) {
   @media (max-width: 700px) {
@@ -205,9 +321,24 @@ h1, h2, h3,
   }
 }
 @media (max-width: 440px) {
-  #tabbar:has(#shell-runtime-pill) .shell-breadcrumb { display: none; }
-  #main #tabbar #shell-runtime-pill { max-width: 24vw; padding-inline: 5px; }
-  #tabbar #shell-budget-pill, #tabbar #btn-new { padding-inline: 5px; }
+  #main #tabbar { gap: 3px; padding-inline: 6px; }
+  #tabbar :is(#shell-nav-toggle, #act-chat, #act-history, #btn-new, #shell-copilot-toggle, #shell-cmdk-trigger) { width: 26px; }
+  #main #tabbar #shell-runtime-pill { flex: none; padding-inline: 4px; }
+  #tabbar #shell-runtime-pill .ah-runtime-label { display: none; }
+  #tabbar #shell-budget-pill { flex: none; width: 26px; padding-inline: 0; font-size: 0; }
+  #tabbar #shell-budget-pill::before { content: "⚡"; font-size: 12px; }
+  #tabbar #shell-gpu-pill { gap: 3px; padding-inline: 4px; }
+  #shell-gpu-pill svg { width: 12px; height: 12px; }
+}
+@media (max-width: 360px) {
+  #main #tabbar { gap: 2px; }
+  #tabbar :is(#shell-nav-toggle, #act-chat, #act-history, #btn-new, #shell-copilot-toggle, #shell-cmdk-trigger, #shell-budget-pill) {
+    width: 24px;
+    min-width: 24px;
+  }
+  #tabbar #shell-gpu-pill { gap: 2px; padding-inline: 3px; }
+  .shell-gpu-badge { padding-inline: 2px; }
+  #main #tabbar #shell-runtime-pill { gap: 3px; padding-inline: 3px; }
 }
 
 /* 对话阅读列、内联核查与悬浮输入框 */
@@ -414,6 +545,32 @@ dialog::backdrop, dialog.ah-dialog::backdrop, dialog.br-dialog::backdrop,
   backdrop-filter: blur(6px);
 }
 dialog.ah-dialog::backdrop { opacity: 1; }
+#agent-hub-runtime-popover .ah-runtime-details { gap: 2px; }
+#agent-hub-runtime-popover .ah-group {
+  margin-block-start: 8px;
+  padding-block-start: 7px;
+  border-top: 1px solid var(--cursor-hairline);
+}
+#agent-hub-runtime-popover .ah-group > :is(h2, summary) {
+  padding: 2px 4px;
+  color: var(--fg-strong);
+  font-size: 12px;
+  font-weight: 600;
+}
+.ah-popover .ah-group summary { cursor: pointer; border-radius: 6px; }
+.ah-popover .ah-group summary:hover { background: var(--bg-hover); }
+.ah-popover .ah-group-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+.ah-popover .ah-group > .ah-group-grid { margin-block-start: 4px; }
+#agent-hub-runtime-popover .ah-group-grid > .ah-button {
+  min-height: 30px;
+  padding: 4px 6px;
+  font-size: 11px;
+  text-align: start;
+}
 .ah-dialog .ah-header, .br-dialog .br-header, .mp-modal .mp-header,
 #settings-modal :is(.settings-tabs, .settings-footer) {
   border-color: var(--cursor-hairline);
