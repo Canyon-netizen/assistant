@@ -6,7 +6,8 @@
   const STYLES = 'ra-gpu-styles';
   const ALIAS = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
   const MAX_NODES = 256;
-  const UUID = /^GPU-[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$/;
+  const MAX_OVERVIEW_NODES = 32;
+  const UUID = /^GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
   const emptyNode = () => ({
     alias: '', label: '', banned: false, ban_reason: '', notes: '', default_log_path: '', role_hint: '',
   });
@@ -126,6 +127,10 @@
       #ra-gpu-cluster-modal .gpu-note:empty {display:none;}
       #ra-gpu-cluster-modal .gpu-grid {display:grid; gap:9px; grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr));}
       #ra-gpu-cluster-modal .gpu-card {gap:8px;}
+      #ra-gpu-cluster-modal .gpu-overview-choices {max-height:210px; overflow:auto; padding:4px;}
+      #ra-gpu-cluster-modal .gpu-overview-choice {min-height:28px; overflow-wrap:anywhere;}
+      #ra-gpu-cluster-modal .gpu-overview-alert {background:var(--bg-elevated);
+        background:color-mix(in srgb, var(--error) 9%, var(--bg-elevated));}
       #ra-gpu-cluster-modal .gpu-pill {display:inline-block; padding:1px 6px; border:1px solid var(--border-strong);
         border-radius:20px; font-size:11px; white-space:nowrap;}
       #ra-gpu-cluster-modal .gpu-card progress {width:100%; height:7px; accent-color:var(--info);}
@@ -158,6 +163,7 @@
       <button type="button" id="gpu-tab-nodes" role="tab" aria-selected="true" aria-controls="gpu-panel-nodes" data-tab="nodes">🖥️ 节点与实时卡态</button>
       <button type="button" id="gpu-tab-preflight" role="tab" aria-selected="false" aria-controls="gpu-panel-preflight" tabindex="-1" data-tab="preflight">🛡️ 防封号体检</button>
       <button type="button" id="gpu-tab-logs" role="tab" aria-selected="false" aria-controls="gpu-panel-logs" tabindex="-1" data-tab="logs">📈 训练日志与曲线</button>
+      <button type="button" id="gpu-tab-overview" role="tab" aria-selected="false" aria-controls="gpu-panel-overview" tabindex="-1" data-tab="overview">📊 多节点总览</button>
     </div>
     <section id="gpu-panel-nodes" class="gpu-panel" role="tabpanel" aria-labelledby="gpu-tab-nodes" tabindex="0">
       <section id="gpu-ssh-import-panel" class="gpu-box gpu-stack gpu-ssh-import" aria-labelledby="gpu-ssh-title" hidden>
@@ -225,6 +231,7 @@
               <button id="gpu-probe" type="button" data-action="probe">📡 现查 nvidia-smi</button>
             </div>
           </form>
+          <p id="gpu-probe-note" class="gpu-muted gpu-note" role="status"></p>
           <div id="gpu-probe-output" class="gpu-stack" aria-live="polite"></div>
         </div>
       </div>
@@ -234,6 +241,7 @@
         <form id="gpu-preflight-form" class="gpu-box gpu-stack">
           <h3>启动前防封号体检与合规命令</h3>
           <p id="gpu-selection" class="gpu-muted"></p>
+          <p id="gpu-preflight-overview-note" class="gpu-banner gpu-warn gpu-note" role="status"></p>
           <div class="gpu-fields">
             <label class="gpu-field">任务类型<select id="gpu-task"><option value="train">训练 train</option><option value="eval">评测 eval</option></select></label>
             <label class="gpu-field">其他节点已占用的 Fast GPU<input id="gpu-fast-count" type="number" min="0" step="1" value="0" required></label>
@@ -265,6 +273,28 @@
         </form>
         <div id="gpu-log-output" class="gpu-stack" aria-live="polite"></div>
       </div>
+    </section>
+    <section id="gpu-panel-overview" class="gpu-panel" role="tabpanel" aria-labelledby="gpu-tab-overview" tabindex="0" hidden>
+      <div class="gpu-stack">
+        <div id="gpu-overview-alerts" class="gpu-banners" role="alert" hidden></div>
+        <section class="gpu-box gpu-stack" aria-labelledby="gpu-overview-title">
+          <div class="gpu-row gpu-between">
+            <h3 id="gpu-overview-title">选择已登记节点</h3>
+            <div class="gpu-row">
+              <button id="gpu-overview-select-all" type="button" data-action="overview-select-all" disabled>全选可用节点</button>
+              <button id="gpu-overview-clear" type="button" data-action="overview-clear" disabled>清空选择</button>
+            </div>
+          </div>
+          <div id="gpu-overview-choices" class="gpu-grid gpu-overview-choices" role="group" aria-labelledby="gpu-overview-title"></div>
+          <p id="gpu-overview-selection" class="gpu-muted" role="status"></p>
+          <div class="gpu-row">
+            <button id="gpu-overview-probe" type="button" class="gpu-primary" data-action="overview-probe" disabled>📡 批量现查所选节点</button>
+            <button id="gpu-overview-cancel" type="button" data-action="overview-cancel" disabled>取消批量探查</button>
+          </div>
+          <p id="gpu-overview-note" class="gpu-muted gpu-note" role="status"></p>
+        </section>
+        <div id="gpu-overview-output" class="gpu-stack"></div>
+      </div>
     </section>`;
 
   const open = (trigger = document.activeElement) => {
@@ -282,13 +312,16 @@
     const checked = id => find(id).checked;
     const view = session = {};
     const requests = new Map();
-    const tabs = ['nodes', 'preflight', 'logs'];
+    const tabs = ['nodes', 'preflight', 'logs', 'overview'];
     const draftFields = ['alias', 'label', 'banned', 'ban_reason', 'notes', 'default_log_path', 'role_hint'];
     let nodes = [], saved = new Map(), activeNode = -1, loaded = false, dirty = false;
     let nodesETag, needsReload = false, sshImport = null;
     let tab = 'nodes', composing = false, probe = null, selection = new Set(), liveTimer;
     let remoteLogLoaded = false;
     let launchCommand = '', copyVersion = 0;
+    let overview = null, replacedFastCount = null, filledOwnPids = false, probeSequence = 0;
+    const overviewSelected = new Set(), overviewBanned = new Set();
+    const singleProbes = new Map();
     const current = () => nodes[activeNode];
     const writable = () => loaded && !requests.has('save');
     const canSave = () => writable() && !needsReload && Boolean(nodesETag);
@@ -354,6 +387,9 @@
       cancel('probe');
       probe = null;
       selection = new Set();
+      if (filledOwnPids) find('own-pids').value = '';
+      filledOwnPids = false;
+      note('probe-note', '');
       note('probe-output', '');
       clearVerdict();
       syncSelection();
@@ -373,6 +409,7 @@
 
     function selectTab(next, focus = false) {
       if (next !== 'nodes') closeSshImport();
+      if (tab === 'overview' && next !== 'overview') cancelOverview();
       tab = next;
       for (const name of tabs) {
         const button = find('tab-' + name);
@@ -383,6 +420,7 @@
       if (focus) find('tab-' + next).focus();
       if (next !== 'logs') stopLive();
       else scheduleLive();
+      if (next === 'overview') renderOverviewChoices();
     }
 
     function renderNodeList() {
@@ -433,9 +471,16 @@
       syncSelection();
     }
 
+    function clearFilledFastCount() {
+      if (replacedFastCount !== null) find('fast-count').value = replacedFastCount;
+      replacedFastCount = null;
+    }
+
     function showNode(index, focus = false) {
       activeNode = index;
       clearProbe();
+      clearFilledFastCount();
+      note('preflight-overview-note', '');
       const node = current();
       for (const field of draftFields) {
         if (field === 'banned') find(field).checked = node?.banned ?? false;
@@ -458,6 +503,10 @@
       const index = nodes.findIndex(node => node.alias === alias);
       showNode(index < 0 && nodes.length ? 0 : index, focus);
       renderLogNodes();
+      singleProbes.clear();
+      overviewBanned.clear();
+      clearOverview();
+      if (tab === 'overview') renderOverviewChoices();
     }
 
     const sameNode = (left, right) => draftFields.every(field => left[field] === right[field]);
@@ -502,6 +551,7 @@
       find('reload').hidden = true;
       note('node-note', '正在读取节点…');
       syncNodeEditor();
+      if (tab === 'overview') renderOverviewChoices();
       return request('load', '/nodes', {
         success(payload, response) {
           const merged = wasDirty ? rebaseNodeDraft(payload.nodes) : null;
@@ -530,6 +580,7 @@
             note('node-note', sshImport?.needsDiscovery ? '节点已重新读取，请重新读取 SSH 候选后再导入。' : '');
           }
           syncSshImport();
+          if (tab === 'overview') renderOverviewChoices();
         },
         error(message) {
           find('reload').hidden = false;
@@ -578,6 +629,7 @@
         done() {
           syncNodeEditor();
           syncSshImport();
+          if (tab === 'overview') renderOverviewChoices();
         },
       });
       syncNodeEditor();
@@ -591,7 +643,13 @@
       current()[field] = field === 'banned' ? checked(field) : value(field);
       dirty = true;
       note('node-note', '有未保存的节点更改。');
-      if (field === 'alias' || field === 'banned') clearProbe();
+      if (field === 'alias' || field === 'banned') {
+        clearProbe();
+        clearFilledFastCount();
+        note('preflight-overview-note', '');
+        singleProbes.clear();
+        clearOverview();
+      }
       if (field === 'alias' || field === 'label' || field === 'banned') renderNodeList();
       if (field === 'alias' || field === 'label' || field === 'banned') renderLogNodes();
       syncNodeEditor();
@@ -741,6 +799,194 @@
       return persistNodes([...nodes, ...additions], additions[0].alias, true);
     }
 
+    const overviewNodes = () => nodes.filter(node => savedNode(node.alias));
+    const overviewBlocked = node => blocked(node) || overviewBanned.has(node.alias.toLowerCase());
+
+    function syncOverview() {
+      const candidates = overviewNodes();
+      const available = candidates.filter(node => !overviewBlocked(node));
+      const pending = requests.has('overview');
+      const count = overviewSelected.size;
+      const limit = Math.min(MAX_OVERVIEW_NODES, available.length);
+      for (const input of find('overview-choices').querySelectorAll('[data-overview-index]')) {
+        const node = candidates[Number(input.dataset.overviewIndex)];
+        input.checked = overviewSelected.has(node.alias);
+        input.disabled = !writable() || overviewBlocked(node) || (!input.checked && count >= MAX_OVERVIEW_NODES);
+      }
+      find('overview-select-all').disabled = !writable() || count >= limit;
+      find('overview-clear').disabled = !writable() || !count;
+      find('overview-probe').disabled = !writable() || !count || pending;
+      find('overview-cancel').disabled = !pending;
+      note('overview-selection', !loaded ? '请先读取节点配置。' : candidates.length
+        ? `已选 ${count} 台 · ${available.length} 台可用${available.length > MAX_OVERVIEW_NODES ? ` · 每次最多 ${MAX_OVERVIEW_NODES} 台` : ''}`
+        : '请先在「节点与实时卡态」登记节点。');
+    }
+
+    function renderOverviewChoices() {
+      const candidates = overviewNodes();
+      const available = new Set(candidates.filter(node => !overviewBlocked(node)).map(node => node.alias));
+      for (const alias of overviewSelected) if (!available.has(alias)) overviewSelected.delete(alias);
+      find('overview-choices').innerHTML = candidates.map((node, index) => `
+        <label class="gpu-row gpu-overview-choice${overviewBlocked(node) ? ' gpu-muted' : ''}">
+          <input type="checkbox" data-overview-index="${index}">
+          <span>${escapeHtml(node.label ? `${node.label} · ${node.alias}` : node.alias)}</span>
+          ${overviewBlocked(node) ? '<span class="gpu-pill">🔒 封禁隔离</span>' : ''}
+        </label>`).join('');
+      syncOverview();
+    }
+
+    function clearOverview() {
+      cancel('overview');
+      overview = null;
+      note('overview-note', '');
+      find('overview-alerts').textContent = '';
+      find('overview-alerts').hidden = true;
+      find('overview-output').textContent = '';
+    }
+
+    function cancelOverview(focus = false) {
+      if (!requests.has('overview')) return;
+      cancel('overview');
+      note('overview-note', '已取消批量探查。');
+      syncOverview();
+      if (focus) find('overview-probe').focus();
+    }
+
+    const ownershipUnknown = item => item.owner_complete !== true || item.owner_unknown === true
+      || Boolean(item.unknown_owner_pids?.length);
+
+    function newerSingleProbe(item) {
+      const latest = singleProbes.get(item.node_alias.toLowerCase());
+      return item.status === 'ok' && latest?.sequence > overview.sequence ? latest.data : null;
+    }
+
+    function overviewCoverage() {
+      const {nodes: results, summary} = overview;
+      const assessed = new Set(results.filter(item => item.status === 'ok' || item.status === 'banned')
+        .map(item => item.node_alias.toLowerCase()));
+      const missingNodes = summary.all_registered_nodes_probed !== true || summary.failed_nodes > 0
+        || overview.truncated === true || summary.truncated === true
+        || results.some(item => item.status !== 'ok' && item.status !== 'banned')
+        || [...saved.values()].some(node => !node.banned && !assessed.has(node.alias.toLowerCase()));
+      const missingOwners = summary.owner_complete !== true
+        || results.some(item => item.status === 'ok' && ownershipUnknown(item));
+      const stale = results.some(newerSingleProbe);
+      return {missingNodes, missingOwners, stale};
+    }
+
+    function noteOverviewForPreflight(alias) {
+      const {missingNodes, missingOwners, stale} = overviewCoverage();
+      const lowerBound = overview.summary.other_nodes_fast_count_by_alias[alias];
+      if (stale || missingNodes || missingOwners) {
+        const messages = [];
+        if (missingNodes || missingOwners) {
+          messages.push(`总览仅覆盖部分节点或存在未知进程归属，本次总览中其他节点的 Fast GPU 占用下界为 ${lowerBound} 张。`);
+        }
+        if (stale) messages.push('总览后已有更新的单节点现查，请重新探查以刷新跨节点汇总。');
+        messages.push('已保留手填值，请核对后提交。');
+        note('preflight-overview-note', messages.join(''));
+        return false;
+      }
+      note('preflight-overview-note', '');
+      return true;
+    }
+
+    function renderOverview({nodes: results, summary}) {
+      const alerts = find('overview-alerts');
+      alerts.hidden = !summary.zero_util_alerts.length;
+      alerts.innerHTML = summary.zero_util_alerts.length ? `
+        <h3>🚨 跨节点空转封号告警</h3>
+        ${summary.zero_util_alerts.map(alert => `<p class="gpu-banner gpu-danger gpu-overview-alert">
+          <strong>${escapeHtml(alert.node_alias)}</strong> · ${escapeHtml(alert.message)}</p>`).join('')}` : '';
+      const stateLabels = {banned: '🔒 封禁隔离', unregistered: '未登记', unverified: '目标未核实', failed: '探查失败'};
+      const cards = results.map((item, index) => `
+        <article class="gpu-card gpu-stack">
+          <div class="gpu-row gpu-between"><h3><code>${escapeHtml(item.node_alias)}</code></h3>
+            <span class="gpu-pill">${item.status === 'ok' ? '已探查' : escapeHtml(stateLabels[item.status])}</span></div>
+          ${item.status === 'ok' ? `
+            <p>空闲 / 总卡 ${escapeHtml(item.free_gpus.length)} / ${escapeHtml(item.gpus.length)} 张
+              · 半数上限 ${escapeHtml(item.half_quota_limit)} 张</p>
+            <p>我的占卡 ${escapeHtml(item.own_gpu_uuids.length)} 张 · 我的 PID ${escapeHtml(item.own_pids.join(', ') || '—')}</p>
+            ${ownershipUnknown(item) ? `<p class="gpu-warn">进程归属未知${item.unknown_owner_pids?.length
+              ? ` · PID ${escapeHtml(item.unknown_owner_pids.join(', '))}` : ''}</p>` : ''}
+            ${newerSingleProbe(item) ? '<p class="gpu-muted">已有更新的单节点现查</p>' : ''}
+            <p class="${item.zero_util_alerts.length ? 'gpu-danger' : 'gpu-muted'}">空转告警 ${escapeHtml(item.zero_util_alerts.length)} 条</p>
+            <div><button type="button" data-action="overview-open-node" data-index="${index}">进入此节点体检 →</button></div>`
+            : `<p class="gpu-muted">${escapeHtml(item.error)}</p>`}
+        </article>`).join('');
+      find('overview-output').innerHTML = `
+        <div class="gpu-grid" aria-label="集群汇总">
+          <div class="gpu-card gpu-stack"><h3>节点探查</h3>
+            <p>已探查 ${escapeHtml(summary.probed_nodes)} 台 · 失败 ${escapeHtml(summary.failed_nodes)} 台</p>
+            <p class="gpu-muted">封禁隔离 ${escapeHtml(summary.banned_nodes)} 台</p></div>
+          <div class="gpu-card gpu-stack"><h3>集群空闲卡 / 总卡</h3>
+            <strong>${escapeHtml(summary.free_gpus)} / ${escapeHtml(summary.total_gpus)}</strong>
+            <p class="gpu-muted">Fast GPU ${escapeHtml(summary.free_fast_gpus)} / ${escapeHtml(summary.total_fast_gpus)}</p></div>
+          <div class="gpu-card gpu-stack${summary.own_fast_over_cap ? ' gpu-banner gpu-danger gpu-overview-alert' : ''}">
+            <h3>我已占 Fast GPU</h3>
+            <strong>${escapeHtml(summary.own_fast_gpus_total)} / ${escapeHtml(summary.cluster_fast_cap)}</strong>
+            <p>剩余 ${escapeHtml(summary.own_fast_remaining)} 张${summary.own_fast_over_cap ? ' · 已超上限' : ''}</p></div>
+        </div>
+        <div class="gpu-grid">${cards}</div>`;
+      const {missingNodes, missingOwners, stale} = overviewCoverage();
+      note('overview-note', '批量探查完成。'
+        + (missingNodes ? '有节点未完成探查，统计仅涵盖成功探查的节点。' : '')
+        + (missingOwners ? '部分进程归属未知，我的占用统计为下界。' : '')
+        + (stale ? '已有更新的单节点现查，请重查总览以更新跨节点汇总。' : ''));
+    }
+
+    function fetchOverview() {
+      if (tab !== 'overview' || !writable() || !overviewSelected.size || requests.has('overview')) return;
+      const aliases = overviewNodes().filter(node => !overviewBlocked(node) && overviewSelected.has(node.alias))
+        .map(node => node.alias);
+      if (!aliases.length) return;
+      clearOverview();
+      const sequence = ++probeSequence;
+      note('overview-note', '正在并发探查所选节点…');
+      const pending = request('overview', '/cluster-overview', {
+        method: 'POST', body: {aliases},
+        success(data) {
+          overview = {...data, sequence};
+          for (const result of data.nodes) {
+            if (result.status === 'banned') overviewBanned.add(result.node_alias.toLowerCase());
+          }
+          renderOverview(overview);
+          if (data.summary.banned_nodes) renderOverviewChoices();
+        },
+        error: message => note('overview-note', message, true),
+        done: syncOverview,
+      });
+      syncOverview();
+      return pending;
+    }
+
+    function enterOverviewNode(index) {
+      const result = overview?.nodes[index];
+      if (result?.status !== 'ok') return;
+      const nodeIndex = nodes.findIndex(node => node.alias === result.node_alias);
+      if (!canProbe(nodes[nodeIndex])) return;
+      const latest = newerSingleProbe(result);
+      if (!(latest && nodeIndex === activeNode && probe === latest)) {
+        showNode(nodeIndex);
+        probe = latest ?? result;
+        renderProbe(probe);
+        const ownPids = probe.own_pids?.join(', ') ?? '';
+        find('own-pids').value = ownPids;
+        filledOwnPids = Boolean(ownPids);
+      }
+      if (noteOverviewForPreflight(result.node_alias)) {
+        const otherFast = overview.summary.other_nodes_fast_count_by_alias[result.node_alias];
+        replacedFastCount = value('fast-count');
+        find('fast-count').value = String(otherFast);
+        note('probe-note', `已自动填入其他节点 Fast GPU 占用：${otherFast} 张，本节点我的 PID：${value('own-pids') || '—'}。`);
+      } else {
+        clearFilledFastCount();
+        note('probe-note', latest ? '已保留更新的单节点现查卡态，请重查总览以更新跨节点汇总。'
+          : '已载入本节点卡态，其他节点 Fast GPU 占用请在体检表单内核对。');
+      }
+      selectTab('nodes', true);
+    }
+
     function renderProbe(data) {
       const {gpus, apps, half_quota_limit: limit, free_gpus: free} = data;
       const alerts = data.zero_util_alerts ?? evaluateLocalAlerts(gpus, apps);
@@ -762,6 +1008,7 @@
       find('probe-output').innerHTML = `
         ${alerts.length ? `<div class="gpu-banner gpu-danger" role="alert"><strong>🚨 占显存 0% 利用率封号告警</strong>
           ${alerts.map(alert => `<p>${escapeHtml(alert.message)}</p>`).join('')}</div>` : ''}
+        ${data.unknown_owner_pids?.length ? `<p class="gpu-warn">进程归属未知 · PID ${escapeHtml(data.unknown_owner_pids.join(', '))}</p>` : ''}
         <p class="gpu-muted">${gpus.length} 张 GPU · ${free.length} 张空闲 · 本节点占用上限 ${escapeHtml(limit)} 张</p>
         <div class="gpu-grid">${cards}</div>`;
       find('probe-output').dataset.error = 'false';
@@ -771,12 +1018,28 @@
       const node = current();
       if (!canProbe(node)) return;
       clearProbe();
+      const sequence = ++probeSequence;
       note('probe-output', '正在读取 nvidia-smi…');
       return request('probe', '/nodes/' + encodeURIComponent(node.alias) + '/probe', {
         method: 'POST',
         success(data) {
+          singleProbes.set(node.alias.toLowerCase(), {sequence, data});
           probe = data;
           renderProbe(data);
+          if (overview) {
+            renderOverview(overview);
+            const result = overview.nodes.find(item => item.node_alias.toLowerCase() === node.alias.toLowerCase());
+            if (result && newerSingleProbe(result)) {
+              clearFilledFastCount();
+              noteOverviewForPreflight(result.node_alias);
+            }
+          }
+          if (data.own_pids?.length && !value('own-pids').trim()) {
+            const ownPids = data.own_pids.join(', ');
+            find('own-pids').value = ownPids;
+            filledOwnPids = true;
+            note('probe-note', `已自动填入本节点我的 PID：${ownPids}。`);
+          }
         },
         error: message => note('probe-output', message, true),
       });
@@ -932,7 +1195,8 @@
       }
       const index = tabs.indexOf(event.target.dataset.tab);
       if (index < 0) return;
-      const adjacent = {ArrowLeft: (index + 2) % 3, ArrowRight: (index + 1) % 3, Home: 0, End: 2};
+      const adjacent = {ArrowLeft: (index + tabs.length - 1) % tabs.length,
+        ArrowRight: (index + 1) % tabs.length, Home: 0, End: tabs.length - 1};
       if (!Object.hasOwn(adjacent, event.key)) return;
       event.preventDefault();
       selectTab(tabs[adjacent[event.key]], true);
@@ -959,6 +1223,20 @@
           syncSshImport();
           break;
         case 'ssh-save': return saveSshImport();
+        case 'overview-probe': return fetchOverview();
+        case 'overview-cancel': return cancelOverview(true);
+        case 'overview-open-node': return enterOverviewNode(index);
+        case 'overview-select-all':
+        case 'overview-clear':
+          if (tab !== 'overview' || button.disabled) return;
+          if (button.dataset.action === 'overview-clear') overviewSelected.clear();
+          else for (const node of overviewNodes()) {
+            if (overviewSelected.size >= MAX_OVERVIEW_NODES) break;
+            if (!overviewBlocked(node)) overviewSelected.add(node.alias);
+          }
+          clearOverview();
+          syncOverview();
+          break;
         case 'select-node': if (index !== activeNode) showNode(index, true); break;
         case 'add':
           if (!writable()) return;
@@ -974,6 +1252,7 @@
           closeSshImport();
           nodes.splice(activeNode, 1);
           dirty = true;
+          clearOverview();
           showNode(Math.min(activeNode, nodes.length - 1));
           renderLogNodes();
           note('node-note', '节点将在保存后移除。');
@@ -1007,6 +1286,15 @@
       else choices.delete(key);
       syncSshImport();
     });
+    on('overview-choices', 'change', event => {
+      const input = event.target;
+      const node = overviewNodes()[Number(input.dataset.overviewIndex)];
+      if (tab !== 'overview' || !node || !writable() || overviewBlocked(node) || input.disabled) return;
+      if (input.checked && overviewSelected.size < MAX_OVERVIEW_NODES) overviewSelected.add(node.alias);
+      else if (!input.checked) overviewSelected.delete(node.alias);
+      clearOverview();
+      syncOverview();
+    });
     on('probe-output', 'change', event => {
       const idx = event.target.dataset.gpuIndex;
       const uuid = idx === undefined ? '' : probe?.gpus[Number(idx)]?.uuid;
@@ -1016,6 +1304,10 @@
       clearVerdict();
       syncSelection();
     });
+    for (const event of ['input', 'change']) {
+      on('fast-count', event, () => { replacedFastCount = null; });
+      on('own-pids', event, () => { filledOwnPids = false; });
+    }
     on('preflight-form', 'input', clearVerdict);
     on('preflight-form', 'change', clearVerdict);
     on('preflight-form', 'submit', preflight);

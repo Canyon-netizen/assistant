@@ -1,14 +1,20 @@
 """本机 GPU 集群配置、只读 SSH 查询及防封号体检。"""
 from __future__ import annotations
 
+import asyncio
 import fcntl
 import logging
 import re
+import shlex
 import subprocess
-from contextlib import contextmanager
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import contextmanager, suppress
+from functools import cache
 from hashlib import sha256
 from ipaddress import ip_address
+from itertools import islice
 from pathlib import Path
+from threading import Event, Lock
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request, Response
@@ -16,14 +22,16 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from core.file_io import atomic_json_write
 from core.gpu_antiban import (
     COSHARE_MARGIN_MIB, DEFAULT_ACCOUNT, FAST_GPU_CAP, OCCUPIED_MIB, ZERO_UTIL_MEMORY_MIB,
     SSH_ALIAS, ZERO_UTIL_THRESHOLD, build_compliant_launch, detect_zero_util_alerts, evaluate_preflight,
-    half_quota_limit, is_free_gpu, normalize_ssh_hostname, normalize_ssh_port, parse_nvidia_smi_apps,
-    parse_nvidia_smi_gpus, parse_training_metrics, read_ssh_config, strip_ansi,
+    half_quota_limit, identify_own_gpu_usage, is_free_gpu, normalize_ssh_hostname, normalize_ssh_port,
+    parse_nvidia_smi_apps, parse_nvidia_smi_gpus, parse_process_owners, parse_training_metrics,
+    read_ssh_config, strip_ansi, summarize_cluster_overview,
 )
 from core.paths import data_root
 from core.runtime_relay_client import redact_relay_secrets
@@ -31,6 +39,8 @@ from core.runtime_relay_client import redact_relay_secrets
 _PREFIX = "/api/gpu-cluster"
 _NO_STORE = {"Cache-Control": "no-store"}
 _BANNED = "节点处于封禁期，按防封号红线严禁 SSH 探测或绕过"
+_UNVERIFIED = "存在封禁节点且无法核实目标主机的 SSH 配置，已拒绝发起连接。"
+_UNREGISTERED = "节点未在本地配置中登记。"
 _REMOTE_PATH = re.compile(r"/home/[A-Za-z0-9_./-]+")
 _SURROGATE = re.compile(r"[\ud800-\udfff]")
 _LOG_BYTES = 512 * 1024
@@ -38,11 +48,15 @@ _TAIL_EXCERPT_CHARS = 8000
 _SSH = ("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6",
         "-o", "StrictHostKeyChecking=accept-new", "--")
 _APPS_MARKER = "__RA_GPU_COMPUTE_APPS__"
-_PROBE_COMMAND = (
+_OWNERS_MARKER = "__RA_GPU_PROC_OWNERS__"
+_PROBE_COMMAND = "sh -c " + shlex.quote(
     "nvidia-smi --query-gpu=index,uuid,name,memory.total,memory.used,memory.free,"
     "utilization.gpu,temperature.gpu --format=csv,noheader,nounits"
-    f" && printf '\\n{_APPS_MARKER}\\n' && "
+    f' && printf "\\n{_APPS_MARKER}\\n" && '
     "nvidia-smi --query-compute-apps=gpu_uuid,pid,process_name,used_memory --format=csv,noheader,nounits"
+    f' && {{ printf "\\n{_OWNERS_MARKER}\\n" && '
+    'printf "__USER__=%s\\n__UID__=%s\\n" "$(id -un 2>/dev/null)" "$(id -u 2>/dev/null)" && '
+    "ps -eo pid=,euid= 2>/dev/null || true; }"
 )
 _SSH_DIAGNOSTICS = (
     ("permission denied", "SSH 认证失败，请检查本机 SSH 配置与权限。"),
@@ -106,6 +120,15 @@ class _GpuClusterRoute(APIRoute):
         return handle
 
 
+class _UnverifiedTarget(HTTPException):
+    def __init__(self):
+        super().__init__(503, _UNVERIFIED)
+
+
+class _ProbeCancelled(Exception):
+    pass
+
+
 def _alias(value: str) -> str:
     if not SSH_ALIAS.fullmatch(value):
         raise ValueError("节点须使用有效的 SSH 别名。")
@@ -165,6 +188,11 @@ class _NodeList(_Request):
         if len({node.alias.casefold() for node in self.nodes}) != len(self.nodes):
             raise ValueError("节点 SSH 别名不能重复。")
         return self
+
+
+class _ClusterOverview(_Request):
+    aliases: Annotated[list[_Alias], Field(min_length=1, max_length=32)]
+    my_pids_by_alias: dict[str, Annotated[list[_Pid], Field(max_length=256)]] = Field(default_factory=dict)
 
 
 class _Gpu(_Request):
@@ -305,6 +333,24 @@ def _redact_log(text: str) -> str:
     return _EXTRA_SECRETS.sub("[REDACTED]", redact_relay_secrets(text))
 
 
+def _parse_probe_output(alias: str, output: str, explicit_pids: set[int] | None = None) -> dict:
+    cards, marker, apps_output = output.partition(f"\n{_APPS_MARKER}\n")
+    gpus = parse_nvidia_smi_gpus(cards)
+    if not marker or (not gpus and "no devices were found" not in cards.casefold()):
+        raise HTTPException(502, "未收到可识别的 nvidia-smi GPU 数据。")
+    apps_output, _, owners_output = apps_output.partition(f"\n{_OWNERS_MARKER}\n")
+    apps = parse_nvidia_smi_apps(apps_output)
+    current_user, current_uid, pid_owners = parse_process_owners(owners_output)
+    return {
+        "status": "ok", "node_alias": alias, "gpus": gpus, "apps": apps,
+        "zero_util_alerts": detect_zero_util_alerts(gpus, apps),
+        "half_quota_limit": half_quota_limit(len(gpus)),
+        "free_gpus": [gpu for gpu in gpus if is_free_gpu(gpu)],
+        "current_user": current_user, "current_uid": current_uid,
+        **identify_own_gpu_usage(gpus, apps, current_uid, pid_owners, explicit_pids),
+    }
+
+
 def register_gpu_cluster_routes(
     app: FastAPI, *, ssh_runner=None, ssh_target_resolver=None, ssh_config_path: Path | None = None,
 ) -> None:
@@ -321,36 +367,69 @@ def register_gpu_cluster_routes(
             response.headers.update(_NO_STORE)
         return response
 
-    def target(alias: str) -> tuple[str, str]:
+    def target(alias: str) -> tuple[str, str] | None:
         try:
             raw_host, raw_port = resolve(alias)
             hostname = normalize_ssh_hostname(raw_host.strip())
             port = normalize_ssh_port(str(raw_port).strip())
             if hostname and port:
                 return hostname, port
-        except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError):
+        except Exception:
+            # 解析失败和无效字段都不能当成已核实的主机。
             pass
-        return normalize_ssh_hostname(alias) or alias.casefold(), "22"
+        return None
 
-    def check_target(path: Path, alias: str) -> tuple[_Node | None, _Node | None]:
-        nodes = _load_nodes(path)
-        saved = next((node for node in nodes if node.alias.casefold() == alias.casefold()), None)
-        if saved and saved.banned:
-            return saved, saved
-        banned_nodes = [node for node in nodes if node.banned]
-        if not banned_nodes:
-            return saved, None
-        requested = target(saved.alias if saved else alias)
-        return saved, next((node for node in banned_nodes if target(node.alias) == requested), None)
+    def target_checker(cancel_event: Event | None = None):
+        targets = {}
+        resolve_lock = Lock()
 
-    def ssh(alias: str, *command: str) -> str:
+        def resolve_once(alias: str) -> tuple[str, str] | None:
+            # 连核实失败也在本次请求内缓存，并避免并发复核重复解析新别名。
+            with resolve_lock:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise _ProbeCancelled()
+                if alias not in targets:
+                    targets[alias] = target(alias)
+                return targets[alias]
+
+        @cache
+        def banned_targets(aliases: tuple[str, ...]) -> dict[tuple[str, str], str] | None:
+            endpoints = {}
+            for alias in aliases:
+                endpoint = resolve_once(alias)
+                if endpoint is None:
+                    return None
+                endpoints.setdefault(endpoint, alias.casefold())
+            return endpoints
+
+        def check_target(nodes: list[_Node], alias: str) -> tuple[_Node | None, _Node | None]:
+            by_alias = {node.alias.casefold(): node for node in nodes}
+            saved = by_alias.get(alias.casefold())
+            if saved and saved.banned:
+                return saved, saved
+            banned_aliases = tuple(node.alias for node in nodes if node.banned)
+            if not banned_aliases:
+                return saved, None
+            requested = resolve_once(saved.alias if saved else alias)
+            if requested is None or (blocked := banned_targets(banned_aliases)) is None:
+                raise _UnverifiedTarget()
+            return saved, by_alias.get(blocked.get(requested, ""))
+
+        return check_target
+
+    def ssh(alias: str, *command: str, check_target=None, cancel_event: Event | None = None) -> str:
+        if cancel_event is not None and cancel_event.is_set():
+            raise _ProbeCancelled()
         # 共享锁把封禁检查与本次 SSH 请求放在同一个配置版本内。
         with _config_lock() as path:
-            node, banned = check_target(path, alias)
+            check = target_checker() if check_target is None else check_target
+            node, banned = check(_load_nodes(path), alias)
             if banned:
                 raise HTTPException(403, _BANNED)
             if node is None:
                 raise HTTPException(404, "节点未在本地配置中登记，请先保存节点后再执行只读 SSH 查询。")
+            if cancel_event is not None and cancel_event.is_set():
+                raise _ProbeCancelled()
             try:
                 result = run([*_SSH, node.alias, *command], shell=False, capture_output=True,
                              encoding="utf-8", errors="replace", timeout=12)
@@ -426,23 +505,108 @@ def register_gpu_cluster_routes(
 
     @routes.post("/nodes/{alias}/probe")
     def probe(alias: _Alias) -> dict:
-        output = ssh(alias, _PROBE_COMMAND)
-        cards, marker, apps_output = output.partition(f"\n{_APPS_MARKER}\n")
-        gpus = parse_nvidia_smi_gpus(cards)
-        if not marker or (not gpus and "no devices were found" not in cards.casefold()):
-            raise HTTPException(502, "未收到可识别的 nvidia-smi GPU 数据。")
-        apps = parse_nvidia_smi_apps(apps_output)
-        return {
-            "status": "ok", "node_alias": alias, "gpus": gpus, "apps": apps,
-            "zero_util_alerts": detect_zero_util_alerts(gpus, apps),
-            "half_quota_limit": half_quota_limit(len(gpus)),
-            "free_gpus": [gpu for gpu in gpus if is_free_gpu(gpu)],
-        }
+        return _parse_probe_output(alias, ssh(alias, _PROBE_COMMAND))
+
+    def probe_overview(body: _ClusterOverview, cancel_event: Event) -> dict:
+        unique_aliases = {}
+        for alias in body.aliases:
+            unique_aliases.setdefault(alias.casefold(), alias)
+        aliases = list(unique_aliases.values())
+        explicit_pids = {alias.casefold(): set(pids) for alias, pids in body.my_pids_by_alias.items()}
+        results = {}
+        allowed = []
+        check_target = target_checker(cancel_event)
+        with _config_lock() as path:
+            configured = _load_nodes(path)
+            for alias in aliases:
+                if cancel_event.is_set():
+                    return {"status": "cancelled"}
+                try:
+                    node, banned = check_target(configured, alias)
+                except _UnverifiedTarget:
+                    results[alias] = {"node_alias": alias, "status": "unverified", "error": _UNVERIFIED}
+                    continue
+                except _ProbeCancelled:
+                    return {"status": "cancelled"}
+                if banned:
+                    results[alias] = {"node_alias": alias, "status": "banned", "error": _BANNED}
+                elif node is None:
+                    results[alias] = {"node_alias": alias, "status": "unregistered", "error": _UNREGISTERED}
+                else:
+                    allowed.append(alias)
+
+        def probe_node(alias: str) -> dict | None:
+            try:
+                # 每个线程用既有 SSH 路径的共享锁复核，避免排队期间配置变化。
+                output = ssh(alias, _PROBE_COMMAND, check_target=check_target, cancel_event=cancel_event)
+                return _parse_probe_output(alias, output, explicit_pids.get(alias.casefold()))
+            except _ProbeCancelled:
+                return None
+            except _UnverifiedTarget:
+                return {"node_alias": alias, "status": "unverified", "error": _UNVERIFIED}
+            except HTTPException as exc:
+                if exc.status_code == 403:
+                    return {"node_alias": alias, "status": "banned", "error": _BANNED}
+                if exc.status_code == 404:
+                    return {"node_alias": alias, "status": "unregistered", "error": _UNREGISTERED}
+                return {"node_alias": alias, "status": "failed", "error": exc.detail}
+            except Exception as exc:
+                logging.getLogger(__name__).error("GPU 节点探查失败 (%s)", type(exc).__name__)
+                return {"node_alias": alias, "status": "failed", "error": "GPU 节点探查失败，请稍后重试。"}
+
+        if allowed and not cancel_event.is_set():
+            workers = min(4, len(allowed))
+            queued = iter(allowed)
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                pending = {pool.submit(probe_node, alias) for alias in islice(queued, workers)}
+                while pending and not cancel_event.is_set():
+                    done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                    for finished in done:
+                        result = finished.result()
+                        if result is not None:
+                            results[result["node_alias"]] = result
+                        if not cancel_event.is_set() and (alias := next(queued, None)) is not None:
+                            pending.add(pool.submit(probe_node, alias))
+        if cancel_event.is_set():
+            return {"status": "cancelled"}
+        nodes = [results[alias] for alias in aliases]
+        summary = summarize_cluster_overview(nodes)
+        statuses = {item["node_alias"].casefold(): item["status"] for item in nodes}
+        try:
+            with _config_lock() as path:
+                latest = _load_nodes(path)
+            same_targets = ([(node.alias, node.banned) for node in latest]
+                            == [(node.alias, node.banned) for node in configured])
+        except HTTPException:
+            same_targets = False
+        summary["all_registered_nodes_probed"] = same_targets and all(
+            node.banned or statuses.get(node.alias.casefold()) in {"ok", "banned"} for node in configured
+        )
+        return {"status": "ok", "nodes": nodes, "summary": summary}
+
+    @routes.post("/cluster-overview")
+    async def cluster_overview(body: _ClusterOverview, request: Request) -> dict:
+        cancel_event = Event()
+
+        async def watch_disconnect():
+            while not await request.is_disconnected():
+                if (await request.receive())["type"] == "http.disconnect":
+                    break
+            cancel_event.set()
+
+        listener = asyncio.create_task(watch_disconnect())
+        try:
+            return await run_in_threadpool(probe_overview, body, cancel_event)
+        finally:
+            cancel_event.set()
+            listener.cancel()
+            with suppress(asyncio.CancelledError):
+                await listener
 
     @routes.post("/preflight")
     def preflight(body: _Preflight) -> dict:
         with _config_lock() as path:
-            _, banned = check_target(path, body.node_alias)
+            _, banned = target_checker()(_load_nodes(path), body.node_alias)
         node = {
             "alias": body.node_alias, "banned": body.banned or banned is not None,
             "ban_reason": banned.ban_reason if banned else "",
