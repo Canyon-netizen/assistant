@@ -60,7 +60,7 @@ sympy>=1.12
 # app/integration/tray.py）
 # ⚖ 实测 2026-10-22：缺它 ⇒ **6 条**判据红（tests/b6/test_image_format.py，
 #   而且是**收集期**就红 —— 整个模块直接报错）。
-Pillow>=10.0.0
+Pillow>=13.0.0
 
 # LaTeX → Markdown 的那条路（scripts/extract_latex_source.py 与
 # tests/app/test_latex_citations.py）

@@ -75,7 +75,7 @@ PyQt5>=5.15.0; sys_platform == "linux"
 #     skills/image_format.py · skills/pdf_to_image.py · skills/image_resize.py ·
 #     skills/pdf_parser.py · skills/latex_render.py · app/integration/tray.py
 #   ⇒ ⇒ 缺它 ⇒ **图片/图像那几条技能整条不能用**（不只是图标）。
-pillow>=10.0.0
+pillow>=13.0.0
 cairosvg>=2.9.1
 # Windows .ico 由 scripts/make_icon.py 用 PyMuPDF 和标准库生成，可独立于 Pillow 运行。
 
