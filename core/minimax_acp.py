@@ -1,4 +1,4 @@
-"""MiniMax Code 的常驻 ACP 进程、独立会话及原始搜索结果。"""
+"""MiniMax Code 的常驻 ACP 进程、可复用会话及原始搜索结果。"""
 from __future__ import annotations
 
 import atexit
@@ -10,7 +10,7 @@ import tempfile
 import threading
 import time
 from collections import OrderedDict
-from contextlib import closing, suppress
+from contextlib import closing, contextmanager, nullcontext, suppress
 from queue import Empty, Queue
 from urllib.parse import unquote, urlsplit
 
@@ -18,10 +18,31 @@ from core import cli_agents as cli
 
 _WEB_TOOLS = ("web_search", "web_fetch")
 _POLL_INTERVAL = 0.05
+STICKY_MAX_TURNS = 20
+STICKY_IDLE_TTL = 240.0
 
 
 class _Cancelled(Exception):
     pass
+
+
+class _SessionUnavailable(RuntimeError):
+    pass
+
+
+def _session_unavailable(error, sid):
+    if not isinstance(error, dict):
+        return False
+    data = error.get("data")
+    uri = data.get("uri") if isinstance(data, dict) else None
+    # mcode 的 ACP 适配器用 Resource not found，并把 sessionId 放在 data.uri。
+    if error.get("code") == -32002 and uri in (None, sid):
+        return True
+    message = str(error.get("message", "")).strip().lower()
+    return message == "invalid session" or any(marker in message for marker in (
+        "session not found", "unknown session", "invalid session id", "session expired",
+        "session has expired", "session does not exist", "session is closed",
+    ))
 
 
 def _model_option(config, model, thinking):
@@ -55,7 +76,7 @@ def _model_option(config, model, thinking):
 
 
 class _ACPWorker:
-    """一个进程同一时间只服务一个会话，管道线程让等待可取消。"""
+    """一个进程串行处理提示，管道线程让等待可取消。"""
 
     def __init__(self, binary):
         self.binary = binary
@@ -66,6 +87,15 @@ class _ACPWorker:
         self.request_id = 0
         self.initialized = False
         self.prompt_cancel_sent = False
+        self._pending_prompt_sid = ""
+        self._closing = threading.Event()
+        self._prompt_lock = threading.Lock()
+        self._sticky_key: str = ""
+        self._sticky_sid: str = ""
+        self._sticky_config: tuple = ()
+        self._sticky_turns: int = 0
+        self._sticky_last_used: float = 0.0
+        self._sticky_directory = None
         self.proc = None
         self.threads = []
         try:
@@ -105,11 +135,16 @@ class _ACPWorker:
             self.incoming.put(None)
 
     def alive(self):
-        return not self.failed.is_set() and self.proc.poll() is None
+        return not self._closing.is_set() and not self.failed.is_set() and self.proc.poll() is None
 
     def close(self):
-        self.failed.set()
-        self.outgoing.put(None)
+        self._closing.set()
+        with self._prompt_lock:
+            if self._sticky_sid and self._pending_prompt_sid == self._sticky_sid and self.proc.poll() is None:
+                self._cancel_prompt(self._sticky_sid)
+            self._close_sticky()
+            self.failed.set()
+            self.outgoing.put(None)
         if self.proc is not None:
             with suppress(OSError):
                 cli._kill_process_group(self.proc)
@@ -121,6 +156,41 @@ class _ACPWorker:
                 with suppress(OSError):
                     stream.close()
         self.directory.cleanup()
+
+    def _close_session(self, sid, *, ignore_missing=False):
+        if sid and self.proc.poll() is None:
+            try:
+                for _ in self._exchange(
+                    "session/close", {"sessionId": sid}, time.monotonic() + 0.25, lambda: False,
+                ):
+                    pass
+            except _SessionUnavailable:
+                if not ignore_missing:
+                    self.failed.set()
+            except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
+                self.failed.set()
+
+    def _close_sticky(self):
+        sid, directory = self._sticky_sid, self._sticky_directory
+        self._sticky_key = self._sticky_sid = ""
+        self._sticky_config = ()
+        self._sticky_turns = 0
+        self._sticky_last_used = 0.0
+        self._sticky_directory = None
+        try:
+            self._close_session(sid, ignore_missing=True)
+        finally:
+            if directory is not None:
+                directory.cleanup()
+
+    def _matches_sticky(self, session_key, model, thinking, effort, *, cwd=None):
+        return (
+            bool(session_key) and self._sticky_key == session_key and bool(self._sticky_sid)
+            and (cwd is None or self._sticky_config[0] == cwd)
+            and self._sticky_config[1:] == (model, thinking, effort)
+            and self._sticky_turns < STICKY_MAX_TURNS
+            and time.monotonic() - self._sticky_last_used < STICKY_IDLE_TTL
+        )
 
     def _send(self, message):
         self.outgoing.put((json.dumps({"jsonrpc": "2.0", **message}) + "\n").encode("utf-8"))
@@ -190,7 +260,10 @@ class _ACPWorker:
                 if "error" in message:
                     error = message["error"]
                     code = error.get("code") if isinstance(error, dict) else None
-                    raise RuntimeError(f"MiniMax ACP {method} 失败（错误码 {code if type(code) is int else '未知'}）")
+                    detail = f"MiniMax ACP {method} 失败（错误码 {code if type(code) is int else '未知'}）"
+                    if method in ("session/prompt", "session/close") and _session_unavailable(error, session_id):
+                        raise _SessionUnavailable(detail)
+                    raise RuntimeError(detail)
                 result = message.get("result")
                 if not isinstance(result, dict):
                     raise RuntimeError(f"MiniMax ACP {method} 缺少结果")
@@ -200,10 +273,37 @@ class _ACPWorker:
                 if session_id and update.get("sessionId") == session_id and isinstance(update.get("update"), dict):
                     yield update["update"]
 
-    def iter_prompt(self, prompt, *, cwd, deadline, model, thinking, effort, cancelled, allow_web_search):
-        sid = None
-        pending_prompt = False
+    def iter_prompt(
+        self, prompt, *, cwd, deadline, model, thinking, effort, cancelled, allow_web_search, session_key: str = "",
+    ):
+        events = self._iter_prompt(
+            prompt, cwd=cwd, deadline=deadline, model=model, thinking=thinking, effort=effort,
+            cancelled=lambda: self._closing.is_set() or cancelled(),
+            allow_web_search=allow_web_search, session_key=session_key,
+        )
+        # 调用方暂停消费时释放管道的使用权，让 close() 能发出取消和关闭请求。
         try:
+            while True:
+                with self._prompt_lock:
+                    try:
+                        event = next(events)
+                    except StopIteration as done:
+                        return done.value
+                yield event
+        finally:
+            with self._prompt_lock:
+                events.close()
+
+    def _iter_prompt(self, prompt, *, cwd, deadline, model, thinking, effort, cancelled, allow_web_search, session_key):
+        sid = ""
+        keep_sticky = False
+        reuse = self._matches_sticky(session_key, model, thinking, effort, cwd=cwd)
+        try:
+            # 无键请求使用独立的会话和目录，保留当前的粘性会话。
+            if session_key and not reuse:
+                self._close_sticky()
+                if self.failed.is_set():
+                    raise RuntimeError("MiniMax ACP 无法释放旧会话")
             if not self.initialized:
                 result = yield from self._exchange("initialize", {
                     "protocolVersion": 1, "clientCapabilities": {},
@@ -212,32 +312,58 @@ class _ACPWorker:
                 if result.get("protocolVersion") != 1:
                     raise RuntimeError("MiniMax ACP 协议版本不受支持")
                 self.initialized = True
-            session = yield from self._exchange(
-                "session/new", {"cwd": cwd, "mcpServers": []},
-                min(deadline, time.monotonic() + 5), cancelled,
-            )
-            sid = session.get("sessionId")
-            if not isinstance(sid, str) or not sid:
-                raise RuntimeError("MiniMax ACP 缺少 sessionId")
-            config = {"permissionMode": "default"}
-            if model:
-                value = _model_option(session.get("configOptions", []), model, thinking)
-                if value is None:
-                    raise RuntimeError("MiniMax ACP 未提供请求的模型配置")
-                config["model"] = value
-            if effort is not None:
-                config["thinkingEffort"] = effort
-            for key, value in config.items():
-                yield from self._exchange("session/set_config_option", {
-                    "sessionId": sid, "configId": key, "value": value,
-                }, min(deadline, time.monotonic() + 5), cancelled)
-            self.prompt_cancel_sent = False
-            pending_prompt = True
-            result = yield from self._prompt(
-                sid, prompt, deadline, cancelled, allow_web_search,
-            )
-            pending_prompt = False
-            return result
+            while True:
+                if reuse:
+                    sid = self._sticky_sid
+                else:
+                    session_cwd = cwd
+                    if session_cwd is None:
+                        self._sticky_directory = tempfile.TemporaryDirectory(prefix="session_", dir=self.directory.name)
+                        session_cwd = self._sticky_directory.name
+                    session = yield from self._exchange(
+                        "session/new", {"cwd": session_cwd, "mcpServers": []},
+                        min(deadline, time.monotonic() + 5), cancelled,
+                    )
+                    session_id = session.get("sessionId")
+                    if not isinstance(session_id, str) or not session_id:
+                        raise RuntimeError("MiniMax ACP 缺少 sessionId")
+                    sid = session_id
+                    if session_key:
+                        self._sticky_key, self._sticky_sid = session_key, sid
+                        self._sticky_config = (session_cwd, model, thinking, effort)
+                    yield from self._configure_session(sid, session, model, thinking, effort, deadline, cancelled)
+
+                self.prompt_cancel_sent = False
+                self._pending_prompt_sid = sid
+                emitted = False
+                try:
+                    with closing(self._prompt(sid, prompt, deadline, cancelled, allow_web_search)) as events:
+                        while True:
+                            try:
+                                event = next(events)
+                            except StopIteration as done:
+                                result = done.value
+                                break
+                            emitted = True
+                            yield event
+                except _SessionUnavailable:
+                    if not reuse or emitted or not self.alive():
+                        raise
+                    self._pending_prompt_sid = ""
+                    self._close_sticky()
+                    if not self.alive():
+                        raise
+                    sid = ""
+                    # 只有复用旧会话的首次尝试允许重试。
+                    reuse = False
+                    continue
+
+                self._pending_prompt_sid = ""
+                keep_sticky = bool(session_key) and result.get("stopReason") != "cancelled" and self.alive()
+                if keep_sticky:
+                    self._sticky_turns += 1
+                    self._sticky_last_used = time.monotonic()
+                return result
         except _Cancelled:
             if not sid:
                 self.failed.set()
@@ -246,17 +372,28 @@ class _ACPWorker:
             self.failed.set()
             raise
         finally:
-            if sid and self.proc.poll() is None:
-                # 迭代器被调用方关闭时，也要中止正在运行的提示。
-                if pending_prompt and not self.failed.is_set():
+            if not keep_sticky:
+                if self._pending_prompt_sid and self.proc.poll() is None and (session_key or not self.failed.is_set()):
                     self._cancel_prompt(sid)
-                try:
-                    for _ in self._exchange(
-                        "session/close", {"sessionId": sid}, time.monotonic() + 0.25, lambda: False,
-                    ):
-                        pass
-                except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
-                    self.failed.set()
+                self._pending_prompt_sid = ""
+                if session_key:
+                    self._close_sticky()
+                else:
+                    self._close_session(sid)
+
+    def _configure_session(self, sid, session, model, thinking, effort, deadline, cancelled):
+        config = {"permissionMode": "default"}
+        if model:
+            value = _model_option(session.get("configOptions", []), model, thinking)
+            if value is None:
+                raise RuntimeError("MiniMax ACP 未提供请求的模型配置")
+            config["model"] = value
+        if effort is not None:
+            config["thinkingEffort"] = effort
+        for key, value in config.items():
+            yield from self._exchange("session/set_config_option", {
+                "sessionId": sid, "configId": key, "value": value,
+            }, min(deadline, time.monotonic() + 5), cancelled)
 
     def _prompt(self, sid, prompt, deadline, cancelled, allow_web_search):
         tools = {}
@@ -295,6 +432,7 @@ class MiniMaxACPPool:
         self._condition = threading.Condition()
         self._workers = set()
         self._idle = {}
+        self._active_keys = set()
         self._starting = 0
         self._closed = False
         self._reaper = None
@@ -317,7 +455,32 @@ class MiniMaxACPPool:
                 self._condition.notify_all()
             worker.close()
 
-    def _acquire(self, binary, deadline, cancelled):
+    @contextmanager
+    def _reserve_key(self, binary, session_key, deadline, cancelled):
+        if not session_key:
+            yield
+            return
+        key = (binary, session_key)
+        # 同一对话的并发请求串行进入连接池，避免在两个进程上各建一条历史。
+        with self._condition:
+            while key in self._active_keys and not self._closed:
+                if cancelled():
+                    raise _Cancelled
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("等待 MiniMax ACP 会话超时")
+                self._condition.wait(min(_POLL_INTERVAL, remaining))
+            if self._closed:
+                raise RuntimeError("MiniMax ACP 连接池已关闭")
+            self._active_keys.add(key)
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._active_keys.remove(key)
+                self._condition.notify_all()
+
+    def _acquire(self, binary, deadline, cancelled, *, session_key="", model="", thinking=None, effort=None):
         while True:
             discarded = None
             with self._condition:
@@ -328,13 +491,24 @@ class MiniMaxACPPool:
                     raise TimeoutError("等待 MiniMax ACP 进程超时")
                 if self._closed:
                     raise RuntimeError("MiniMax ACP 连接池已关闭")
+                fallback = None
                 for worker, expiry in reversed(self._idle.items()):
                     if not worker.alive() or expiry <= time.monotonic():
-                        discarded = worker
-                        break
-                    if worker.binary == binary:
+                        if discarded is None:
+                            discarded = worker
+                        if not session_key:
+                            break
+                        continue
+                    if worker.binary != binary:
+                        continue
+                    if not session_key or worker._matches_sticky(session_key, model, thinking, effort):
                         del self._idle[worker]
                         return worker
+                    if fallback is None:
+                        fallback = worker
+                if fallback is not None:
+                    del self._idle[fallback]
+                    return fallback
                 if discarded is None and len(self._workers) + self._starting < self._max_workers:
                     self._starting += 1
                     break
@@ -379,25 +553,46 @@ class MiniMaxACPPool:
 
     def iter_prompt(
         self, binary, prompt, *, timeout=240.0, model="", thinking=None, effort=None,
-        cancel_event=None, stream_control=None, allow_web_search=False,
+        cancel_event=None, stream_control=None, allow_web_search=False, session_key: str = "",
     ):
+        """流式返回 ACP 片段，迭代结束时返回协议回执。"""
         deadline = time.monotonic() + timeout
 
         def cancelled():
             return cli._is_cancelled(cancel_event, stream_control)
 
         try:
-            worker = self._acquire(binary, deadline, cancelled)
+            with self._reserve_key(binary, session_key, deadline, cancelled):
+                worker = self._acquire(
+                    binary, deadline, cancelled, session_key=session_key, model=model, thinking=thinking, effort=effort,
+                )
+                try:
+                    directory = nullcontext() if session_key else tempfile.TemporaryDirectory(
+                        prefix="session_", dir=worker.directory.name,
+                    )
+                    with directory as cwd:
+                        return (yield from worker.iter_prompt(
+                            prompt, cwd=cwd, deadline=deadline, model=model, thinking=thinking, effort=effort,
+                            cancelled=cancelled, allow_web_search=allow_web_search, session_key=session_key,
+                        ))
+                finally:
+                    self._release(worker)
         except _Cancelled:
             return {"stopReason": "cancelled"}
-        try:
-            with tempfile.TemporaryDirectory(prefix="session_", dir=worker.directory.name) as cwd:
-                return (yield from worker.iter_prompt(
-                    prompt, cwd=cwd, deadline=deadline, model=model, thinking=thinking, effort=effort,
-                    cancelled=cancelled, allow_web_search=allow_web_search,
-                ))
-        finally:
-            self._release(worker)
+
+    prompt_stream = iter_prompt
+
+    def prompt_full(self, binary, prompt, *, session_key: str = "", **kwargs):
+        """汇总正文、思考片段和 ACP 回执。"""
+        text, thinking = [], []
+        with closing(self.prompt_stream(binary, prompt, session_key=session_key, **kwargs)) as events:
+            while True:
+                try:
+                    event = next(events)
+                except StopIteration as done:
+                    return {**done.value, "text": "".join(text), "thinking": "".join(thinking)}
+                text.append(event.get("text", ""))
+                thinking.append(event.get("thinking", ""))
 
     def close(self):
         with self._condition:
@@ -416,6 +611,14 @@ atexit.register(_POOL.close)
 
 def get_minimax_acp_pool():
     return _POOL
+
+
+def prompt_stream(binary, prompt, *, session_key: str = "", **kwargs):
+    return get_minimax_acp_pool().prompt_stream(binary, prompt, session_key=session_key, **kwargs)
+
+
+def prompt_full(binary, prompt, *, session_key: str = "", **kwargs):
+    return get_minimax_acp_pool().prompt_full(binary, prompt, session_key=session_key, **kwargs)
 
 
 _SEARCH_CACHE: OrderedDict = OrderedDict()
