@@ -4,17 +4,22 @@ from __future__ import annotations
 import asyncio
 import fcntl
 import logging
+import os
 import re
 import shlex
+import signal
 import subprocess
+import time
+from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import contextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, suppress
+from copy import deepcopy
 from functools import cache
 from hashlib import sha256
 from ipaddress import ip_address
 from itertools import islice
 from pathlib import Path
-from threading import Event, Lock
+from threading import Event, Lock, Thread
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request, Response
@@ -34,6 +39,7 @@ from core.gpu_antiban import (
     parse_process_owners, parse_process_user_map, parse_training_metrics,
     read_ssh_config, sanitize_process_name, strip_ansi, summarize_cluster_overview,
 )
+from core.gpu_watchdog import GpuIdleWatchdogTracker, WATCHDOG_BOUNDS, WATCHDOG_DEFAULTS, normalize_watchdog_config
 from core.paths import data_root
 from core.runtime_relay_client import redact_relay_secrets
 
@@ -215,6 +221,23 @@ class _ClusterOverview(_Request):
     my_pids_by_alias: dict[str, Annotated[list[_Pid], Field(max_length=256)]] = Field(default_factory=dict)
 
 
+class _WatchdogConfig(_Request):
+    enabled: bool = WATCHDOG_DEFAULTS["enabled"]
+    interval_seconds: int = Field(WATCHDOG_DEFAULTS["interval_seconds"],
+                                  ge=WATCHDOG_BOUNDS["interval_seconds"][0], le=WATCHDOG_BOUNDS["interval_seconds"][1])
+    consecutive_checks: int = Field(WATCHDOG_DEFAULTS["consecutive_checks"],
+                                    ge=WATCHDOG_BOUNDS["consecutive_checks"][0], le=WATCHDOG_BOUNDS["consecutive_checks"][1])
+    cooldown_seconds: int = Field(WATCHDOG_DEFAULTS["cooldown_seconds"],
+                                  ge=WATCHDOG_BOUNDS["cooldown_seconds"][0], le=WATCHDOG_BOUNDS["cooldown_seconds"][1])
+    notify_recovery: bool = WATCHDOG_DEFAULTS["notify_recovery"]
+    include_unknown_owner: bool = WATCHDOG_DEFAULTS["include_unknown_owner"]
+    aliases: list[_Alias] = Field(default_factory=list, max_length=256)
+
+
+class _WatchdogCheckNow(_Request):
+    dry_run: bool = False
+
+
 class _Gpu(_Request):
     index: _Nonnegative | None = None
     uuid: _ShortText
@@ -266,12 +289,23 @@ class _Logs(_Request):
 
 
 @contextmanager
-def _config_lock(*, write: bool = False):
+def _config_lock(*, write: bool = False, cancel_event: Event | None = None):
     path = data_root() / "gpu_cluster_nodes.json"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.with_suffix(".lock").open("a", encoding="utf-8") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+            mode = fcntl.LOCK_EX if write else fcntl.LOCK_SH
+            if cancel_event is None:
+                fcntl.flock(lock, mode)
+            else:
+                while not cancel_event.is_set():
+                    try:
+                        fcntl.flock(lock, mode | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        cancel_event.wait(timeout=0.1)
+                else:
+                    raise _ProbeCancelled()
             yield path
     except (OSError, UnicodeError) as exc:
         raise HTTPException(503, "无法访问本地 GPU 节点配置。") from exc
@@ -286,9 +320,40 @@ def _load_nodes(path: Path) -> list[_Node]:
         raise HTTPException(503, "本地 GPU 节点配置无效。") from exc
 
 
-def _ssh_config_target(alias: str) -> tuple[str, str]:
-    result = subprocess.run(["ssh", "-G", "--", alias], shell=False, capture_output=True,
-                            encoding="utf-8", errors="replace", timeout=2, check=True)
+def _interruptible_ssh(argv, *, timeout: float, cancel_event: Event):
+    if cancel_event.is_set():
+        raise _ProbeCancelled()
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+                          encoding="utf-8", errors="replace") as process:
+        partial = None
+        try:
+            while not cancel_event.is_set():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(argv, timeout, output=partial.stdout if partial else None,
+                                                    stderr=partial.stderr if partial else None)
+                try:
+                    stdout, stderr = process.communicate(timeout=min(0.1, remaining))
+                    return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+                except subprocess.TimeoutExpired as exc:
+                    partial = exc
+            raise _ProbeCancelled()
+        except BaseException:
+            # 代理命令也可能持有管道，取消时一并终止同进程组。
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            raise
+
+
+def _ssh_config_target(alias: str, *, cancel_event: Event | None = None) -> tuple[str, str]:
+    argv = ["ssh", "-G", "--", alias]
+    if cancel_event is None:
+        result = subprocess.run(argv, shell=False, capture_output=True,
+                                encoding="utf-8", errors="replace", timeout=2, check=True)
+    else:
+        result = _interruptible_ssh(argv, timeout=2, cancel_event=cancel_event)
+        result.check_returncode()
     fields = {}
     for line in result.stdout.splitlines():
         parts = line.split(maxsplit=1)
@@ -307,6 +372,11 @@ def _discovered_target(entry: dict) -> tuple[str, str] | None:
 
 def _nodes_etag(nodes: list[_Node]) -> str:
     encoded = _NodeList(nodes=nodes).model_dump_json().encode("utf-8")
+    return '"' + sha256(encoded).hexdigest() + '"'
+
+
+def _watchdog_etag(config: dict) -> str:
+    encoded = _WatchdogConfig(**config).model_dump_json().encode("utf-8")
     return '"' + sha256(encoded).hexdigest() + '"'
 
 
@@ -395,13 +465,206 @@ def _parse_probe_output(alias: str, output: str, explicit_pids: set[int] | None 
     }
 
 
+class GpuWatchdogService:
+    """串行评估手动与后台采样，配置变更时丢弃旧配置下的在途采样。"""
+
+    def __init__(self, probe, push_alert, ready_push_channels):
+        self._path = data_root() / "gpu_watchdog_config.json"
+        self._probe = probe
+        self._push = push_alert
+        self._ready = ready_push_channels
+        self._lock = Lock()
+        self._check_lock = Lock()
+        self._wake = Event()
+        self._cancel = Event()
+        self._active_cancel: Event | None = None
+        self._thread: Thread | None = None
+        self._started = False
+        self._last_check_at = None
+        self._last_error = None
+        self._notifications = deque(maxlen=20)
+        self._config = self._load()
+        self._tracker = GpuIdleWatchdogTracker(self._config)
+
+    def _load(self) -> dict:
+        try:
+            return normalize_watchdog_config(_WatchdogConfig.model_validate_json(self._path.read_bytes()).model_dump())
+        except FileNotFoundError:
+            return normalize_watchdog_config(None)
+        except (OSError, ValidationError):
+            self._last_error = "无法读取 GPU 守护配置，已保持关闭。"
+            return normalize_watchdog_config(None)
+
+    def _ensure_thread(self):
+        if self._started and self._config["enabled"] and self._thread is None:
+            self._thread = Thread(target=self._loop, name="gpu-idle-watchdog", daemon=True)
+            self._thread.start()
+
+    def start(self):
+        with self._lock:
+            if self._started:
+                return
+            self._last_error = None
+            self._config = self._load()
+            self._tracker = GpuIdleWatchdogTracker(self._config)
+            self._cancel = Event()
+            self._started = True
+            self._ensure_thread()
+
+    def stop(self):
+        with self._lock:
+            self._started = False
+            self._cancel.set()
+            if self._active_cancel is not None:
+                self._active_cancel.set()
+            self._wake.set()
+            thread = self._thread
+        if thread is not None:
+            thread.join(timeout=2)
+
+    def save(self, body: _WatchdogConfig, if_match: str | None = None):
+        config = normalize_watchdog_config(body.model_dump())
+        with self._lock:
+            if if_match is not None and if_match != _watchdog_etag(self._config):
+                raise HTTPException(412, "守护配置已在其他窗口更新，请重新读取后再保存。")
+            try:
+                atomic_json_write(self._path, config)
+            except OSError as exc:
+                raise HTTPException(503, "无法保存 GPU 守护配置。") from exc
+            if config != self._config:
+                if any(config[key] != self._config[key] for key in ("enabled", "aliases", "include_unknown_owner")):
+                    self._cancel.set()
+                    if self._active_cancel is not None:
+                        self._active_cancel.set()
+                    self._cancel = Event()
+                    self._tracker = GpuIdleWatchdogTracker(config)
+                else:
+                    self._tracker.config = config
+                self._config = config
+                self._wake.set()
+            self._last_error = None
+            self._ensure_thread()
+            result = self._snapshot_locked()
+        return self._with_ready_channels(result)
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            result = self._snapshot_locked()
+        return self._with_ready_channels(result)
+
+    def _snapshot_locked(self) -> dict:
+        config = deepcopy(self._config)
+        state = self._tracker.snapshot_state()
+        runtime = {
+            "running": self._started and config["enabled"] and self._thread is not None,
+            "last_check_at": self._last_check_at, "last_error": self._last_error,
+            "tracked_idle_count": state["tracked_idle_count"], "active_alert_uuids": state["active_alert_uuids"],
+            "telemetry_degraded": state["telemetry_degraded"], "recent_notifications": deepcopy(list(self._notifications)),
+        }
+        return {"status": "ok", "config": config, "runtime": runtime}
+
+    def _with_ready_channels(self, result: dict) -> dict:
+        try:
+            available = self._ready()
+            channels = [channel for channel in ("feishu", "telegram") if channel in available]
+        except Exception:
+            channels = []
+        result["runtime"]["im_push_ready_channels"] = channels
+        return result
+
+    def _loop(self):
+        try:
+            while True:
+                with self._lock:
+                    if not self._started or not self._config["enabled"]:
+                        return
+                    interval, cancel = self._config["interval_seconds"], self._cancel
+                    self._wake.clear()
+                if not self._wake.wait(timeout=interval):
+                    self.check_now(expected_cancel=cancel)
+        finally:
+            with self._lock:
+                self._thread = None
+                self._ensure_thread()
+
+    def check_now(self, *, dry_run: bool = False, expected_cancel: Event | None = None,
+                  cancel_event: Event | None = None) -> dict:
+        if not self._check_lock.acquire(blocking=False):
+            return {"status": "busy", "detail": "已有巡检正在执行，请稍后重试。"}
+        try:
+            with self._lock:
+                if self._cancel.is_set() or (expected_cancel is not None and expected_cancel is not self._cancel):
+                    return {"status": "cancelled"}
+                aliases, cancel = self._config["aliases"], cancel_event or self._cancel
+                self._active_cancel = cancel
+                if cancel.is_set():
+                    return {"status": "cancelled"}
+            try:
+                overview = self._probe(aliases, cancel)
+                if overview["status"] == "cancelled" or cancel.is_set():
+                    return {"status": "cancelled"}
+                summary = overview["summary"]
+                now = time.time()
+                with self._lock:
+                    if cancel.is_set():
+                        return {"status": "cancelled"}
+                    tracker = deepcopy(self._tracker) if dry_run else self._tracker
+                    events = tracker.evaluate_snapshot(overview, now=now)
+                    if not dry_run:
+                        self._last_check_at = now
+                        self._last_error = (
+                            f"{summary['failed_nodes']} 台 GPU 节点探查失败。" if summary["failed_nodes"] else None
+                        )
+            except Exception:
+                with self._lock:
+                    if cancel.is_set():
+                        return {"status": "cancelled"}
+                    detail = "无法完成 GPU 守护巡检，请检查本地节点配置。"
+                    if not dry_run:
+                        self._last_check_at = time.time()
+                        self._last_error = detail
+                    return {"status": "failed", "detail": detail}
+            notifications = []
+            if not dry_run:
+                for event in events:
+                    if cancel.is_set():
+                        break
+                    receipt = {
+                        "timestamp": now, "kind": event["kind"], "node_alias": event["node_alias"],
+                        "gpu_uuid": event["gpu_uuid"], "result": self._send(event, cancel),
+                    }
+                    with self._lock:
+                        tracker.record_delivery(event, delivered=receipt["result"]["sent"] > 0, now=time.time())
+                        self._notifications.append(receipt)
+                    notifications.append(receipt)
+            nodes = [{key: node[key] for key in ("node_alias", "status")} for node in overview["nodes"]]
+            return {"status": "cancelled" if cancel.is_set() else "ok", "dry_run": dry_run,
+                    "summary": summary, "nodes": nodes,
+                    "events": events, "notifications": notifications}
+        finally:
+            with self._lock:
+                self._active_cancel = None
+            self._check_lock.release()
+
+    def _send(self, event: dict, cancel: Event) -> dict:
+        try:
+            result = self._push(event["title"], event["body"], severity=event["severity"], cancel=cancel)
+            counts = {key: value if type(value) is int and value >= 0 else 0
+                      for key in ("sent", "failed", "cancelled") for value in [result.get(key, 0)]}
+            if not counts["cancelled"]:
+                del counts["cancelled"]
+            return {"status": "ok" if counts["sent"] else "failed", **counts}
+        except Exception:
+            return {"status": "failed", "sent": 0, "failed": 0}
+
+
 def register_gpu_cluster_routes(
     app: FastAPI, *, ssh_runner=None, ssh_target_resolver=None, ssh_config_path: Path | None = None,
+    push_alert=None, ready_push_channels=None,
 ) -> None:
     """可注入 SSH 执行器、离线目标解析函数与本机配置路径。"""
     routes = APIRouter(prefix=_PREFIX, route_class=_GpuClusterRoute, dependencies=[Depends(_local)])
     run = subprocess.run if ssh_runner is None else ssh_runner
-    resolve = _ssh_config_target if ssh_target_resolver is None else ssh_target_resolver
 
     @app.middleware("http")
     async def gpu_cluster_no_store(request: Request, call_next):
@@ -411,19 +674,23 @@ def register_gpu_cluster_routes(
             response.headers.update(_NO_STORE)
         return response
 
-    def target(alias: str) -> tuple[str, str] | None:
+    def target(alias: str, cancel_event: Event | None) -> tuple[str, str] | None:
         try:
-            raw_host, raw_port = resolve(alias)
+            raw_host, raw_port = (_ssh_config_target(alias, cancel_event=cancel_event)
+                                  if ssh_target_resolver is None else ssh_target_resolver(alias))
             hostname = normalize_ssh_hostname(raw_host.strip())
             port = normalize_ssh_port(str(raw_port).strip())
             if hostname and port:
                 return hostname, port
+        except _ProbeCancelled:
+            raise
         except Exception:
             # 解析失败和无效字段都不能当成已核实的主机。
             pass
         return None
 
-    def target_checker(cancel_event: Event | None = None):
+    def target_checker(cancel_event: Event | None = None, *, interruptible: bool = False,
+                       strict_host_identity: bool = False):
         targets = {}
         resolve_lock = Lock()
 
@@ -433,7 +700,7 @@ def register_gpu_cluster_routes(
                 if cancel_event is not None and cancel_event.is_set():
                     raise _ProbeCancelled()
                 if alias not in targets:
-                    targets[alias] = target(alias)
+                    targets[alias] = target(alias, cancel_event if interruptible else None)
                 return targets[alias]
 
         @cache
@@ -446,6 +713,11 @@ def register_gpu_cluster_routes(
                 endpoints.setdefault(endpoint, alias.casefold())
             return endpoints
 
+        def ip_endpoint(endpoint: tuple[str, str]) -> tuple[str, str]:
+            host, port = endpoint
+            address = ip_address(host.partition("%")[0])
+            return str(getattr(address, "ipv4_mapped", None) or address), port
+
         def check_target(nodes: list[_Node], alias: str) -> tuple[_Node | None, _Node | None]:
             by_alias = {node.alias.casefold(): node for node in nodes}
             saved = by_alias.get(alias.casefold())
@@ -457,16 +729,26 @@ def register_gpu_cluster_routes(
             requested = resolve_once(saved.alias if saved else alias)
             if requested is None or (blocked := banned_targets(banned_aliases)) is None:
                 raise _UnverifiedTarget()
-            return saved, by_alias.get(blocked.get(requested, ""))
+            match = blocked.get(requested)
+            if match is None and strict_host_identity:
+                try:
+                    blocked_ips = {ip_endpoint(endpoint): name for endpoint, name in blocked.items()}
+                    match = blocked_ips.get(ip_endpoint(requested))
+                except ValueError as exc:
+                    raise _UnverifiedTarget() from exc
+            return saved, by_alias.get(match)
 
         return check_target
 
+    def probe_lock(cancel_event, interruptible):
+        return _config_lock(cancel_event=cancel_event) if interruptible else _config_lock()
+
     def ssh(alias: str, *command: str, check_target=None, cancel_event: Event | None = None,
-            partial_after_marker: str | None = None) -> str:
+            partial_after_marker: str | None = None, interruptible: bool = False) -> str:
         if cancel_event is not None and cancel_event.is_set():
             raise _ProbeCancelled()
         # 共享锁把封禁检查与本次 SSH 请求放在同一个配置版本内。
-        with _config_lock() as path:
+        with probe_lock(cancel_event, interruptible) as path:
             check = target_checker() if check_target is None else check_target
             node, banned = check(_load_nodes(path), alias)
             if banned:
@@ -476,8 +758,11 @@ def register_gpu_cluster_routes(
             if cancel_event is not None and cancel_event.is_set():
                 raise _ProbeCancelled()
             try:
-                result = run([*_SSH, node.alias, *command], shell=False, capture_output=True,
-                             encoding="utf-8", errors="replace", timeout=12)
+                argv = [*_SSH, node.alias, *command]
+                if interruptible and ssh_runner is None:
+                    result = _interruptible_ssh(argv, timeout=12, cancel_event=cancel_event)
+                else:
+                    result = run(argv, shell=False, capture_output=True, encoding="utf-8", errors="replace", timeout=12)
             except subprocess.TimeoutExpired as exc:
                 if partial_after_marker == _DISK_MARKER:
                     partial = exc.stdout or ""
@@ -560,16 +845,17 @@ def register_gpu_cluster_routes(
     def probe(alias: _Alias) -> dict:
         return _parse_probe_output(alias, ssh(alias, _PROBE_COMMAND, partial_after_marker=_DISK_MARKER))
 
-    def probe_overview(body: _ClusterOverview, cancel_event: Event) -> dict:
+    def probe_overview(aliases: list[str], cancel_event: Event, *, my_pids_by_alias=None, interruptible=False,
+                       strict_host_identity: bool = False) -> dict:
         unique_aliases = {}
-        for alias in body.aliases:
+        for alias in aliases:
             unique_aliases.setdefault(alias.casefold(), alias)
         aliases = list(unique_aliases.values())
-        explicit_pids = {alias.casefold(): set(pids) for alias, pids in body.my_pids_by_alias.items()}
+        explicit_pids = {alias.casefold(): set(pids) for alias, pids in (my_pids_by_alias or {}).items()}
         results = {}
         allowed = []
-        check_target = target_checker(cancel_event)
-        with _config_lock() as path:
+        check_target = target_checker(cancel_event, interruptible=interruptible, strict_host_identity=strict_host_identity)
+        with probe_lock(cancel_event, interruptible) as path:
             configured = _load_nodes(path)
             for alias in aliases:
                 if cancel_event.is_set():
@@ -592,7 +878,7 @@ def register_gpu_cluster_routes(
             try:
                 # 每个线程用既有 SSH 路径的共享锁复核，避免排队期间配置变化。
                 output = ssh(alias, _PROBE_COMMAND, check_target=check_target, cancel_event=cancel_event,
-                             partial_after_marker=_DISK_MARKER)
+                             partial_after_marker=_DISK_MARKER, interruptible=interruptible)
                 return _parse_probe_output(alias, output, explicit_pids.get(alias.casefold()))
             except _ProbeCancelled:
                 return None
@@ -627,7 +913,7 @@ def register_gpu_cluster_routes(
         summary = summarize_cluster_overview(nodes)
         statuses = {item["node_alias"].casefold(): item["status"] for item in nodes}
         try:
-            with _config_lock() as path:
+            with probe_lock(cancel_event, interruptible) as path:
                 latest = _load_nodes(path)
             same_targets = ([(node.alias, node.banned) for node in latest]
                             == [(node.alias, node.banned) for node in configured])
@@ -638,8 +924,7 @@ def register_gpu_cluster_routes(
         )
         return {"status": "ok", "nodes": nodes, "summary": summary}
 
-    @routes.post("/cluster-overview")
-    async def cluster_overview(body: _ClusterOverview, request: Request) -> dict:
+    async def probe_until_disconnect(request: Request, operation) -> dict:
         cancel_event = Event()
 
         async def watch_disconnect():
@@ -650,12 +935,95 @@ def register_gpu_cluster_routes(
 
         listener = asyncio.create_task(watch_disconnect())
         try:
-            return await run_in_threadpool(probe_overview, body, cancel_event)
+            return await run_in_threadpool(operation, cancel_event)
         finally:
             cancel_event.set()
             listener.cancel()
             with suppress(asyncio.CancelledError):
                 await listener
+
+    @routes.post("/cluster-overview")
+    async def cluster_overview(body: _ClusterOverview, request: Request) -> dict:
+        return await probe_until_disconnect(request, lambda cancel: probe_overview(
+            body.aliases, cancel, my_pids_by_alias=body.my_pids_by_alias,
+        ))
+
+    def probe_registered(aliases: list[str], cancel: Event, *, alias: str | None = None, interruptible=False) -> dict:
+        with probe_lock(cancel, interruptible) as path:
+            nodes = _load_nodes(path)
+        if alias is not None:
+            node = next((node for node in nodes if node.alias.casefold() == alias.casefold()), None)
+            if node is None or node.banned:
+                status, error = ("banned", _BANNED) if node else ("unregistered", _UNREGISTERED)
+                return {"status": status, "nodes": [{"node_alias": alias, "status": status, "error": error}]}
+            selected = [node.alias]
+        else:
+            allowed = {name.casefold() for name in aliases}
+            selected = [node.alias for node in nodes if not node.banned
+                        and (not allowed or node.alias.casefold() in allowed)]
+        return probe_overview(selected, cancel, interruptible=interruptible, strict_host_identity=True)
+
+    def push_watchdog(title, body, *, severity, cancel):
+        hook = push_alert if push_alert is not None else getattr(app.state, "im_bot_push_alert", None)
+        if hook is None:
+            return {}
+        from app.backend.im_bot_gateway import _IM_CANCEL_EVENT
+
+        token = _IM_CANCEL_EVENT.set(cancel)
+        try:
+            return hook(title, body, severity=severity, require_gpu_flag=True)
+        finally:
+            _IM_CANCEL_EVENT.reset(token)
+
+    def ready_watchdog():
+        hook = (ready_push_channels if ready_push_channels is not None
+                else getattr(app.state, "im_bot_ready_push_channels", None))
+        return hook(require_gpu_flag=True) if hook is not None else []
+
+    watchdog = GpuWatchdogService(
+        lambda aliases, cancel: probe_registered(aliases, cancel, interruptible=True),
+        push_watchdog, ready_watchdog,
+    )
+
+    def im_overview(*, alias=None):
+        from app.backend.im_bot_gateway import _IM_CANCEL_EVENT
+
+        cancel = _IM_CANCEL_EVENT.get()
+        return probe_registered([], cancel or Event(), alias=alias, interruptible=cancel is not None)
+
+    app.state.gpu_cluster_overview = im_overview
+    lifespan = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def watchdog_lifespan(application):
+        async with lifespan(application) as state:
+            watchdog.start()
+            try:
+                yield state
+            finally:
+                await run_in_threadpool(watchdog.stop)
+
+    app.router.lifespan_context = watchdog_lifespan
+
+    @routes.get("/watchdog")
+    def get_watchdog(response: Response) -> dict:
+        result = watchdog.snapshot()
+        response.headers["ETag"] = _watchdog_etag(result["config"])
+        return result
+
+    @routes.put("/watchdog")
+    def put_watchdog(body: _WatchdogConfig, response: Response,
+                     if_match: Annotated[str | None, Header()] = None) -> dict:
+        result = watchdog.save(body, if_match)
+        response.headers["ETag"] = _watchdog_etag(result["config"])
+        return result
+
+    @routes.post("/watchdog/check-now")
+    async def check_watchdog(request: Request, body: _WatchdogCheckNow | None = None) -> dict:
+        result = await probe_until_disconnect(request, lambda cancel: watchdog.check_now(
+            dry_run=body.dry_run if body else False, cancel_event=cancel,
+        ))
+        return {**result, "runtime": watchdog.snapshot()["runtime"]}
 
     @routes.post("/preflight")
     def preflight(body: _Preflight) -> dict:

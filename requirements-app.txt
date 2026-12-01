@@ -128,8 +128,8 @@ pynput>=1.7
 # Windows Service（bridge/windows_service.py）
 pywin32>=306; sys_platform == "win32"
 
-# 飞书 SDK（bridge/feishu_bridge.py）
-# lark-oapi>=1.2.0   # 注释掉：MVP 用裸 WebSocket，不强依赖
+# 飞书免公网 IP WebSocket 长连接（app/backend/im_bot_gateway.py）
+lark-oapi>=1.2.0
 
 # ──────────────────────────────────────
 # 注释掉的（曾经用过但当前不需要）

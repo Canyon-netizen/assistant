@@ -14,6 +14,7 @@ import threading
 import time
 from collections import OrderedDict, deque
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from importlib import import_module
 from importlib.util import find_spec
@@ -33,6 +34,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from agents.bridge.channels import BridgeMessage, MessageType
 from core.file_io import atomic_json_write
+from core.gpu_antiban import SSH_ALIAS
+from core.gpu_watchdog import format_gpu_status_report
 from core.paths import APP_NAME, data_root
 
 _API = "/api/im-bots"
@@ -61,6 +64,7 @@ _DEFAULTS = {
     "push_human_gates": True,
     "push_failover_alerts": True,
 }
+_PUSH_DEFAULTS = {"push_gpu_alerts": True, "alert_chat_id": ""}
 _CHANNELS = {
     "feishu": {"transport": "websocket", "requires_public_ip": False, "card_callbacks": True,
                "guidance": "飞书自建应用可通过 SDK WebSocket 长连接接收文本和卡片回调。普通消息回复由连接器发送。"},
@@ -75,12 +79,13 @@ _HELP = (
     "/approve <run_id> 同意 · /reject <run_id> [原因] 拒绝\n"
     "/metrics <指标草案> 指标审计 · /scoop <研究构想> 碰撞审计\n"
     "/sa <目标> SuperAgent 派单\n"
+    "/gpu [节点别名] 查询实验室 GPU 与主机状态\n"
     "/arxiv <编号或链接> 添加论文 · /help 命令指南"
 )
 _ALIASES = {
     "帮助": "/help", "状态": "/status", "同意": "/approve", "批准": "/approve",
     "拒绝": "/reject", "指标": "/metrics", "撞车": "/scoop", "添加论文": "/arxiv",
-    "总控": "/sa",
+    "总控": "/sa", "显卡": "/gpu", "卡态": "/gpu",
 }
 
 
@@ -234,6 +239,15 @@ def parse_inbound_event(channel: str, payload: dict) -> BridgeMessage | dict:
     telegram_callback = channel == "telegram" and bool(_obj(payload.get("callback_query")))
     kind = MessageType.CARD if metadata.get("callback") or telegram_callback else MessageType.TEXT
     return BridgeMessage(platform_id or uuid4().hex, channel, _id(chat), kind, text.strip(), metadata)
+
+
+def _is_gpu_query(channel, payload):
+    try:
+        event = parse_inbound_event(channel, payload)
+    except (ValueError, RecursionError):
+        return False
+    return (isinstance(event, BridgeMessage)
+            and _command_parts(event.content, bot_username="" if channel == "telegram" else None)[0] == "/gpu")
 
 
 def _settings_patch(current: dict, patch: dict, *, keep_mask: bool) -> dict:
@@ -394,12 +408,13 @@ def _markdown(text):
     return re.sub(r"([\\\[\]`*~]|(?<!\w)_|_(?!\w))", r"\\\1", html.escape(text, quote=False))
 
 
-def _reply(channel, title, body, status):
+def _reply(channel, title, body, status, *, severity="info"):
     footer = runtime_footer()[:240]
     body = body if len(body) <= 750 else body[:749] + "…"
     text = f"{title}\n{body}\n\n{footer}"
     if channel == "feishu":
-        card = {"header": {"template": "blue", "title": {"tag": "plain_text", "content": title}},
+        template = {"critical": "red", "recovery": "green", "ok": "green"}.get(severity, "blue")
+        card = {"header": {"template": template, "title": {"tag": "plain_text", "content": title}},
                 "elements": [{"tag": "div", "text": {"tag": "lark_md", "content": _markdown(body)}},
                              {"tag": "note", "elements": [{"tag": "plain_text", "content": footer}]}]}
     elif channel == "wecom":
@@ -414,9 +429,10 @@ def _reply(channel, title, body, status):
 class IMBotGateway:
     """单个 FastAPI 实例内共享配置锁、事件审计和审批回执。"""
 
-    def __init__(self, superagent_getter=None):
+    def __init__(self, superagent_getter=None, gpu_overview_getter=None):
         self.config_path = data_root() / "im_bot_config.json"
         self._superagent_getter = superagent_getter
+        self._gpu_overview_getter = gpu_overview_getter
         self._config_lock = threading.Lock()
         self._event_lock = threading.Lock()
         self._decision_lock = threading.Lock()
@@ -424,7 +440,7 @@ class IMBotGateway:
         self._decisions = OrderedDict()
 
     def _load(self):
-        defaults = {channel: dict(_DEFAULTS, allowed_senders=[], **_CONNECTOR_FIELDS[channel])
+        defaults = {channel: dict(_DEFAULTS, allowed_senders=[], **_CONNECTOR_FIELDS[channel], **_PUSH_DEFAULTS)
                     for channel in _CHANNELS}
         try:
             disk = self.config_path.read_text(encoding="utf-8")
@@ -443,7 +459,7 @@ class IMBotGateway:
         channels = {
             name: {key: (_MASK if value else "") if key in _SECRET_FIELDS else value
                    for key, value in values.items()
-                   if not legacy or value or key in _DEFAULTS or key == "bot_username"}
+                   if not legacy or (key not in _PUSH_DEFAULTS and (value or key in _DEFAULTS or key == "bot_username"))}
             for name, values in settings.items()
         }
         readiness = {}
@@ -544,6 +560,25 @@ class IMBotGateway:
             lines.append(result["reply_text"])
         return "ok", "\n".join(lines)
 
+    def _gpu_status(self, argument, simulate):
+        alias = argument.strip()
+        if alias and not SSH_ALIAS.fullmatch(alias):
+            return "invalid", "用法 /gpu [节点别名]，例如 /gpu zju-57。"
+        if simulate:
+            scope = f"节点 {alias}" if alias else "已登记节点的数量与可用 GPU"
+            return "ok", f"离线模拟 · 可查询{scope}，本次未执行 SSH 探查。"
+        if self._gpu_overview_getter is None:
+            return "unavailable", "GPU 查询暂不可用，请检查本机 GPU 集群配置。"
+        try:
+            overview = self._gpu_overview_getter(alias=alias or None)
+            if overview is not None:
+                status = (overview["nodes"][0]["status"] if alias and overview.get("nodes")
+                          else overview.get("status", "ok"))
+                return status, format_gpu_status_report(overview, requested_alias=alias)
+        except Exception:
+            pass  # 不将 SSH 异常或本机配置内容传给远端。
+        return "unavailable", "GPU 查询暂不可用，请检查本机 GPU 集群配置。"
+
     def _dispatch(self, event, project_id, *, simulate=False, bot_username=None):
         command, argument = _command_parts(event.content, bot_username=bot_username)
         if command is None:
@@ -570,6 +605,9 @@ class IMBotGateway:
         elif command == "/arxiv":
             title = "arXiv 论文"
             status, body = _arxiv(argument, simulate)
+        elif command == "/gpu":
+            title = "实验室 GPU 状态"
+            status, body = self._gpu_status(argument, simulate)
         elif command in ("/sa", "/superagent"):
             title = "SuperAgent 总控"
             status, body = self._superagent(argument, event, project_id, simulate)
@@ -649,11 +687,17 @@ class IMBotGateway:
         result = self._run(event, settings["default_project_id"], bot_username=settings.get("bot_username"))
         if result["status"] == "ignored":
             return result
-        if event.metadata.get("callback") == "feishu_v2":
+        callback = event.metadata.get("callback")
+        if channel == "feishu":
+            async_gpu_callback = callback and polled and _command_parts(event.content)[0] == "/gpu"
+            if (not callback and event.target) or async_gpu_callback:
+                result["delivery"] = {
+                    "receive_id_type": "chat_id" if event.target else "open_id",
+                    "receive_id": event.target or event.metadata["sender_id"],
+                    "msg_type": "interactive", "content": json.dumps(result["card"], ensure_ascii=False),
+                }
+        if callback == "feishu_v2":
             result["card"] = {"type": "raw", "data": result["card"]}
-        elif channel == "feishu" and not event.metadata.get("callback") and event.target:
-            result["delivery"] = {"receive_id_type": "chat_id", "receive_id": event.target,
-                                  "msg_type": "interactive", "content": json.dumps(result["card"], ensure_ascii=False)}
         if channel == "telegram":
             if event.target:
                 result.update(method="sendMessage", chat_id=event.target)
@@ -708,6 +752,7 @@ class _LocalIMRoute(APIRoute):
 _CONNECTOR_MODES = {"telegram": "long_polling", "feishu": "websocket", "wecom": "webhook_bridge"}
 _CONNECTOR_KEYS = {"telegram": ("bot_token",), "feishu": ("app_id", "app_secret")}
 _CONNECTOR_NAMES = {"telegram": "Telegram", "feishu": "飞书"}
+_PUSH_CHANNELS = ("feishu", "telegram")
 _FEISHU_SDK_GUIDANCE = (
     "本机未安装 lark-oapi，可运行 pip install lark-oapi 启用免公网 IP 飞书长连接，"
     "或使用 /api/im-bot/webhook/feishu 桥接模式"
@@ -715,6 +760,9 @@ _FEISHU_SDK_GUIDANCE = (
 _BACKOFF = (2, 5, 15, 30)
 _FEISHU_LOOP_LOCK = threading.Lock()
 _FEISHU_DISCOVERY_TIMEOUT = 2
+_FEISHU_API = "https://open.feishu.cn/open-apis"
+_TELEGRAM_CHAT = re.compile(r"(?:-?[1-9][0-9]{0,19}|@[A-Za-z][A-Za-z0-9_]{4,31})")
+_IM_CANCEL_EVENT: ContextVar[threading.Event | None] = ContextVar("im_cancel_event", default=None)
 
 
 async def _connector_http(url, *, method, payload, timeout, headers=None):
@@ -788,6 +836,124 @@ class IMConnectorManager:
     def status(self):
         with self._lock:
             return {channel: self._snapshot(channel, run) for channel, run in self._runs.items()}
+
+    @staticmethod
+    def _push_recipients(channel, settings, require_gpu_flag):
+        name = _CONNECTOR_NAMES[channel]
+        if not settings["enabled"]:
+            return [], f"请先启用{name}频道，并保存 IM 配置。"
+        if require_gpu_flag and not settings["push_gpu_alerts"]:
+            return [], f"请在{name}频道开启 GPU 持续空转告警。"
+        if not all(settings[key] for key in _CONNECTOR_KEYS[channel]):
+            credentials = "App ID / App Secret" if channel == "feishu" else "Bot Token"
+            return [], f"请填写{name}的 {credentials}，并保存 IM 配置。"
+        recipients = [settings["alert_chat_id"]] if settings["alert_chat_id"] else settings["allowed_senders"]
+        if channel == "telegram":
+            recipients = [value for value in recipients if _TELEGRAM_CHAT.fullmatch(value)]
+        if not recipients:
+            return [], f"请在{name}白名单或推送目标会话中填写有效的接收人 ID。"
+        return list(dict.fromkeys(recipients))[:20], ""
+
+    def ready_push_channels(self, require_gpu_flag: bool = True) -> list[str]:
+        try:
+            settings = self.gateway._read_config()
+        except HTTPException:
+            return []
+        return [channel for channel in _PUSH_CHANNELS
+                if self._push_recipients(channel, settings[channel], require_gpu_flag)[0]]
+
+    def push_alert(self, title: str, body: str, *, severity: str = "info",
+                   channels: list[str] | None = None, require_gpu_flag: bool = False) -> dict:
+        """主动推送使用本次读取的配置，与收消息的连接器独立运行。"""
+        outcomes = {}
+        explicit = channels is not None
+        requested = _PUSH_CHANNELS if channels is None else dict.fromkeys(channels)
+        targets = []
+        try:
+            settings = self.gateway._read_config()
+        except HTTPException:
+            settings = {}
+        for channel in requested:
+            if channel not in _CONNECTOR_NAMES:
+                outcomes["unsupported"] = {"sent": 0, "failed": 1, "detail": "该频道不支持主动推送。"}
+                continue
+            values = settings.get(channel)
+            if values is None:
+                recipients, detail = [], "IM Bot 配置不可读取。"
+            else:
+                if not explicit and (not values["enabled"] or (require_gpu_flag and not values["push_gpu_alerts"])):
+                    continue
+                recipients, detail = self._push_recipients(channel, values, require_gpu_flag)
+            if recipients:
+                targets.append((channel, values, recipients))
+            else:
+                outcomes[channel] = {"sent": 0, "failed": 1, "detail": detail}
+
+        cancel = _IM_CANCEL_EVENT.get()
+
+        async def deliver():
+            results = await asyncio.gather(*(self._push_channel(
+                channel, values, recipients, title, body, severity, cancel,
+            ) for channel, values, recipients in targets))
+            return dict(zip((channel for channel, _, _ in targets), results))
+
+        if targets:
+            if cancel is None:
+                outcomes.update(asyncio.run(deliver()))
+            else:
+                # 守护停止时取消在途请求，系统 DNS 查询由系统自行收尾。
+                loop = asyncio.new_event_loop()
+                try:
+                    outcomes.update(loop.run_until_complete(deliver()))
+                finally:
+                    loop.close()
+        for channel, result in outcomes.items():
+            if channel in _CONNECTOR_NAMES:
+                self.gateway._record(channel, "push", "ok" if result["sent"] else "failed")
+        sent = sum(result["sent"] for result in outcomes.values())
+        failed = sum(result["failed"] for result in outcomes.values())
+        cancelled = sum(result.get("cancelled", 0) for result in outcomes.values())
+        details = [result["detail"] for result in outcomes.values() if result["detail"]]
+        detail = " ".join(details) if details else (
+            "测试或告警消息已送达。" if sent else "请先启用并配置飞书或 Telegram 推送。"
+        )
+        return {"status": "ok" if sent else "failed", "sent": sent, "failed": failed, "cancelled": cancelled,
+                "detail": detail, "channels": outcomes}
+
+    async def _push_channel(self, channel, settings, recipients, title, body, severity, cancel):
+        failure = ("飞书发送失败，请检查网络、应用凭证、机器人发送权限及接收人 ID。"
+                   if channel == "feishu" else "Telegram 发送失败，请检查网络、Bot Token 及会话 ID。")
+        tasks = []
+
+        async def send():
+            reply = _reply(channel, title, body, "ok", severity=severity)
+            if channel == "feishu":
+                token = await self._feishu_token(settings["app_id"], settings["app_secret"])
+                content = json.dumps(reply["card"], ensure_ascii=False)
+                messages = [self._feishu_send(token, {
+                    "receive_id_type": ("chat_id" if rid.startswith("oc_") else
+                                        "open_id" if rid.startswith("ou_") else "user_id"),
+                    "receive_id": rid, "msg_type": "interactive", "content": content,
+                }) for rid in recipients]
+            else:
+                endpoint = "https://api.telegram.org/bot" + quote(settings["bot_token"], safe=":")
+                messages = [self._telegram_api(endpoint, "sendMessage",
+                                           payload={"chat_id": rid, "text": reply["text"]}) for rid in recipients]
+            tasks.extend(asyncio.create_task(message) for message in messages)
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        try:
+            if cancel is None:
+                await send()
+            else:
+                await self._until_stopped(cancel, send())
+        except Exception:
+            return {"sent": 0, "failed": len(recipients), "cancelled": 0, "detail": failure}
+        cancelled = sum(task.cancelled() for task in tasks) + len(recipients) - len(tasks)
+        failed = sum(not task.cancelled() and task.exception() is not None for task in tasks)
+        detail = " ".join(message for message in (failure if failed else "", "部分或全部推送已取消。" if cancelled else "")
+                          if message)
+        return {"sent": len(recipients) - failed - cancelled, "failed": failed, "cancelled": cancelled, "detail": detail}
 
     def _require_channel(self, channel):
         if channel not in self._runs:
@@ -880,7 +1046,7 @@ class IMConnectorManager:
                     return
                 loop = asyncio.new_event_loop()
                 try:
-                    loop.run_until_complete(self._until_stopped(run, self._feishu_loop(run, sdk)))
+                    loop.run_until_complete(self._until_stopped(run.stop, self._feishu_loop(run, sdk)))
                 finally:
                     try:
                         loop.run_until_complete(loop.shutdown_asyncgens())
@@ -888,7 +1054,7 @@ class IMConnectorManager:
                         # 发现任务已取消。原生 DNS 查询可能还在系统执行器中，关闭循环时无需等待它返回。
                         loop.close()
             else:
-                asyncio.run(self._until_stopped(run, self._telegram_loop(run)))
+                asyncio.run(self._until_stopped(run.stop, self._telegram_loop(run)))
         except Exception:
             # SDK 和 HTTP 异常可能含完整 URL、凭证或消息。界面和日志只用固定文案。
             with self._lock:
@@ -900,14 +1066,14 @@ class IMConnectorManager:
                 run.thread = None
 
     @staticmethod
-    async def _until_stopped(run, operation):
+    async def _until_stopped(stop, operation):
         task = asyncio.create_task(operation)
-        while not task.done() and not run.stop.is_set():
+        while not task.done() and not stop.is_set():
             await asyncio.wait((task,), timeout=0.05)
-        if run.stop.is_set() and task.cancel():
+        if stop.is_set() and task.cancel():
             await asyncio.gather(task, return_exceptions=True)
-        else:
-            await task
+            return None
+        return await task
 
     async def _request(self, url, *, method="POST", payload=None, timeout=8, headers=None):
         args = {"method": method, "payload": payload, "timeout": timeout}
@@ -939,6 +1105,13 @@ class IMConnectorManager:
                 run.messages_handled += 1
         return result
 
+    async def _handle_gpu_query(self, channel, run, update, cancel):
+        token = _IM_CANCEL_EVENT.set(cancel)
+        try:
+            return await asyncio.to_thread(self._handle_update, channel, run, update)
+        finally:
+            _IM_CANCEL_EVENT.reset(token)
+
     async def _telegram_api(self, endpoint, method, *, query=None, payload=None):
         url = f"{endpoint}/{method}"
         if query is not None:
@@ -968,7 +1141,17 @@ class IMConnectorManager:
                     update_id = _obj(update).get("update_id")
                     if type(update_id) is not int or update_id < run.next_offset:
                         continue
-                    reply = self._handle_update("telegram", run, update)
+                    if _is_gpu_query("telegram", update):
+                        callback_id = _id(_obj(update.get("callback_query")).get("id"))
+                        if callback_id:
+                            await self._telegram_reply(endpoint, {
+                                "acknowledgement": {"callback_query_id": callback_id},
+                            }, run)
+                        reply = await self._handle_gpu_query("telegram", run, update, run.stop)
+                        if callback_id and reply:
+                            reply.pop("acknowledgement", None)
+                    else:
+                        reply = self._handle_update("telegram", run, update)
                     if reply is None:
                         break
                     # 指令可能已写入本机工作流，发送失败也不得重放该指令。
@@ -1026,15 +1209,51 @@ class IMConnectorManager:
             _FEISHU_LOOP_LOCK.release()
 
     async def _feishu_session(self, run, sdk, ws_module):
+        cancel_queries = threading.Event()
+        query_lock = asyncio.Lock()
+        session_tasks: set[asyncio.Task] = set()
+        loop = asyncio.get_running_loop()
+        previous_factory = loop.get_task_factory()
+
+        def hold(task):
+            if task not in session_tasks:
+                session_tasks.add(task)
+                task.add_done_callback(session_tasks.discard)
+            return task
+
+        def track(coro):
+            return hold(loop.create_task(coro))
+
+        def task_factory(loop, coro, **kwargs):
+            # SDK 的 _connect 和接收循环也会直接调用 loop.create_task。
+            task = (previous_factory(loop, coro, **kwargs) if previous_factory else
+                    asyncio.Task(coro, loop=loop, **kwargs))
+            return hold(task)
+
+        async def reply_to_gpu_query(payload):
+            try:
+                async with query_lock:
+                    if run.stop.is_set() or cancel_queries.is_set():
+                        return
+                    reply = await self._handle_gpu_query("feishu", run, payload, cancel_queries)
+                    if reply and reply.get("delivery"):
+                        await self._feishu_reply(run, reply["delivery"])
+            except Exception:
+                self.gateway._record("feishu", "delivery", "failed")
+
         def on_event(payload):
             if run.stop.is_set():
                 return None
             self._poll_ok(run)
+            if _is_gpu_query("feishu", payload):
+                # SDK 回调先返回确认，SSH 与发送卡片在事件循环之外或异步执行。
+                track(reply_to_gpu_query(payload))
+                return None
             reply = self._handle_update("feishu", run, payload)
             if not reply:
                 return None
             if reply.get("delivery"):
-                asyncio.create_task(self._feishu_reply(run, reply["delivery"]))
+                track(self._feishu_reply(run, reply["delivery"]))
             elif _obj(_obj(payload).get("header")).get("event_type") == "card.action.trigger" and reply.get("card"):
                 return {"card": reply["card"]}
             return None
@@ -1053,7 +1272,7 @@ class IMConnectorManager:
                 receive.set()
 
         client._receive_message_loop = receive_until_closed
-        original_tasks = asyncio.all_tasks()
+        loop.set_task_factory(task_factory)
         try:
             # SDK 在 _connect() 内同步发现端点。先用可取消的 HTTP 完成发现，再交回 SDK 握手。
             app_id, app_secret = run.credentials
@@ -1074,41 +1293,50 @@ class IMConnectorManager:
             client._get_conn_url = lambda: url
             await client._connect()
             self._poll_ok(run)
-            asyncio.create_task(client._ping_loop())
+            track(client._ping_loop())
             await receive.wait()
         except Exception:
             pass  # 交由外层循环按退避策略重试。
         finally:
-            tasks = asyncio.all_tasks() - original_tasks
-            for task in tasks:
-                task.cancel()
-            if tasks:
-                _, pending = await asyncio.wait(tasks, timeout=0.05)
-                for task in pending:
-                    task.cancel()  # SDK 心跳的 finally 可再次进入 sleep。
-                await asyncio.gather(*tasks, return_exceptions=True)
+            cancel_queries.set()
+            try:
+                while session_tasks:
+                    tasks = list(session_tasks)
+                    for task in tasks:
+                        task.cancel()
+                    _, pending = await asyncio.wait(tasks, timeout=0.05)
+                    for task in pending:
+                        task.cancel()  # SDK 心跳的 finally 可再次进入 sleep。
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                    session_tasks.difference_update(tasks)
+            finally:
+                loop.set_task_factory(previous_factory)
             try:
                 await asyncio.wait_for(client._disconnect(), timeout=1)
             except Exception:
                 pass
 
+    async def _feishu_token(self, app_id, app_secret):
+        auth = _obj(await self._request(f"{_FEISHU_API}/auth/v3/tenant_access_token/internal",
+                                        payload={"app_id": app_id, "app_secret": app_secret}))
+        token = _str(auth.get("tenant_access_token"))
+        if auth.get("code") != 0 or not token:
+            raise ValueError("飞书 API 未签发访问令牌")
+        return token
+
+    async def _feishu_send(self, token, delivery):
+        payload = {key: value for key, value in delivery.items() if key != "receive_id_type"}
+        query = urlencode({"receive_id_type": delivery["receive_id_type"]})
+        result = _obj(await self._request(f"{_FEISHU_API}/im/v1/messages?{query}", payload=payload,
+                                          headers={"Authorization": f"Bearer {token}"}))
+        if result.get("code") != 0:
+            raise ValueError("飞书 API 未确认发送")
+
     async def _feishu_reply(self, run, delivery):
         try:
-            app_id, app_secret = run.credentials
-            api = "https://open.feishu.cn/open-apis"
-            auth = _obj(await self._request(f"{api}/auth/v3/tenant_access_token/internal",
-                                            payload={"app_id": app_id, "app_secret": app_secret}))
-            token = _str(auth.get("tenant_access_token"))
-            if run.stop.is_set():
-                return
-            if auth.get("code") != 0 or not token:
-                raise ValueError("飞书 API 未签发访问令牌")
-            payload = {key: value for key, value in delivery.items() if key != "receive_id_type"}
-            query = urlencode({"receive_id_type": delivery["receive_id_type"]})
-            result = _obj(await self._request(f"{api}/im/v1/messages?{query}", payload=payload,
-                                              headers={"Authorization": f"Bearer {token}"}))
-            if result.get("code") != 0:
-                raise ValueError("飞书 API 未确认发送")
+            token = await self._feishu_token(*run.credentials)
+            if not run.stop.is_set():
+                await self._feishu_send(token, delivery)
         except Exception:
             with self._lock:
                 run.last_error = "飞书回复发送失败，请检查机器人发送消息权限"
@@ -1134,8 +1362,15 @@ async def _json_body(request: Request):
 
 
 def register_im_bot_routes(app: FastAPI) -> None:
-    gateway = IMBotGateway(superagent_getter=lambda: getattr(app.state, "get_superagent_kernel", lambda: None)())
+    def gpu_overview(*, alias=None):
+        getter = getattr(app.state, "gpu_cluster_overview", None)
+        return getter(alias=alias) if getter is not None else None
+
+    gateway = IMBotGateway(superagent_getter=lambda: getattr(app.state, "get_superagent_kernel", lambda: None)(),
+                           gpu_overview_getter=gpu_overview)
     connectors = IMConnectorManager(gateway)
+    app.state.im_bot_push_alert = connectors.push_alert
+    app.state.im_bot_ready_push_channels = connectors.ready_push_channels
     local = APIRouter(dependencies=[Depends(_local)], route_class=_LocalIMRoute)
     lifespan = app.router.lifespan_context
 
@@ -1182,6 +1417,21 @@ def register_im_bot_routes(app: FastAPI) -> None:
             raise HTTPException(422, "请提供有效的频道")
         return await run_in_threadpool(gateway.dispatch_command, body.get("sender_id"), body.get("text"),
                                        channel=channel, project_id=body.get("project_id", ""), simulate=True)
+
+    @local.post(_P3_API + "/push-test")
+    async def push_test(request: Request):
+        body = await _json_body(request)
+        channel = body.get("channel")
+        if channel not in ("feishu", "telegram") or set(body) - {"channel", "title", "body"}:
+            raise HTTPException(422, "请选择飞书或 Telegram，且仅提交频道、标题和正文。")
+        title = body.get("title", "📤 研究助手 · IM 测试推送")
+        message = body.get("body", "收到这条消息，表示当前频道的主动推送已连通。")
+        if (not isinstance(title, str) or not title.strip() or len(title) > 120
+                or not title.isprintable() or not isinstance(message, str)
+                or not message.strip() or len(message) > 700 or _SURROGATES.search(message)):
+            raise HTTPException(422, "标题须为 1–120 个单行字符，正文须为 1–700 个字符。")
+        result = await run_in_threadpool(connectors.push_alert, title.strip(), message, channels=[channel])
+        return {"channel": channel, **{key: result[key] for key in ("status", "sent", "failed", "detail")}}
 
     @local.get(_P3_API + "/events")
     @local.get(_API + "/events")

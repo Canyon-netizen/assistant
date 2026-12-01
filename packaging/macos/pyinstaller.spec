@@ -297,6 +297,9 @@ if importlib.util.find_spec("mcp") is not None:
         "mcp", filter=lambda name: name != "mcp.cli" and not name.startswith("mcp.cli.")
     )
     datas += collect_data_files("mcp")
+if importlib.util.find_spec("lark_oapi") is not None:
+    hidden_imports += ["lark_oapi", "lark_oapi.ws", "lark_oapi.ws.client", "Crypto", "Crypto.Cipher.AES"]
+    datas += collect_data_files("lark_oapi")
 
 # ModelScope SDK：模型市场的「下载」能力依赖它 —— 只有 HTTP 模式时搜索能用、
 # 下载会直接失败。这包全是运行期动态 import（hub/api 走内部插件机制），
