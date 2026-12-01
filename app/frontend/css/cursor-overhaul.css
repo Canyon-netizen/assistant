@@ -162,7 +162,7 @@ h1, h2, h3,
 @media (max-height: 720px) {
   #activity { gap: 0; }
   #activity .shell-product, #activity .shell-studio-btn { height: 24px; min-height: 24px; }
-  #activity .shell-product:is(.active, [aria-current="page"])::before { inset-block-start: 4px; }
+  #activity :is(.shell-product, .shell-studio-btn):is(.active, [aria-current="page"])::before { inset-block-start: 4px; }
   .shell-nav-sublabel, .shell-nav-label--studios { padding-top: 4px; }
 }
 

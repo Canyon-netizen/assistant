@@ -49,6 +49,7 @@
         border-bottom:1px solid var(--border,#444); background:var(--bg-elevated,#171717);
       }
       #multi-option-modal .mo-body {padding:16px 18px; overflow:auto; min-height:0;}
+      #multi-option-modal.ra-studio-embedded .mo-body {flex:1;}
       #multi-option-modal .mo-stack {display:grid; gap:12px; align-content:start;}
       #multi-option-modal .mo-label {display:grid; gap:4px;}
       #multi-option-modal .mo-muted {color:var(--fg-dim,#aaa); font-size:12px;}
@@ -82,6 +83,8 @@
       #multi-option-modal .mo-history-item span {display:block;}
       @media (max-width:1000px) {#multi-option-modal .mo-grid[data-count] {grid-template-columns:repeat(2,minmax(0,1fr));}}
       @media (max-width:570px) {#multi-option-modal .mo-grid[data-count] {grid-template-columns:minmax(0,1fr);}}
+      @container studio-canvas (max-width:1000px) {#multi-option-modal .mo-grid[data-count] {grid-template-columns:repeat(2,minmax(0,1fr));}}
+      @container studio-canvas (max-width:570px) {#multi-option-modal .mo-grid[data-count] {grid-template-columns:minmax(0,1fr);}}
     `;
     document.head.appendChild(style);
   }
@@ -192,12 +195,15 @@
     }
     ensureStyles();
     const trigger = document.activeElement;
-    const dialog = document.createElement('dialog');
+    const embedded = window.StudioHost?.canEmbed?.() === true;
+    const dialog = document.createElement(embedded ? 'section' : 'dialog');
     dialog.id = 'multi-option-modal';
+    if (!embedded) dialog.setAttribute('aria-modal', 'true');
     dialog.setAttribute('aria-labelledby', 'mo-title');
     dialog.innerHTML = markup;
-    document.body.appendChild(dialog);
+    if (!embedded) document.body.appendChild(dialog);
     const el = id => dialog.querySelector('#mo-' + id);
+    if (embedded) el('close').textContent = '关闭';
     const providers = Array.from(dialog.querySelectorAll('[data-mo-provider]'));
     const projectId = options.projectId || '';
     const sessionId = options.sessionId || window.Chat?.currentSession?.() || '';
@@ -211,12 +217,16 @@
     const owner = {focus: () => el('prompt').focus(), close, generate, selectOption, synthesizeSelected, loadHistory};
     studio = owner;
 
-    function close() {
+    function close(opts = {}) {
+      if (studio !== owner) return;
       studio = null;
       controller.abort();
-      dialog.close();
-      dialog.remove();
-      if (trigger?.isConnected) trigger.focus();
+      if (embedded) window.StudioHost.unmount(dialog, {restoreView: !opts?.switching});
+      else {
+        dialog.close();
+        dialog.remove();
+        if (!opts?.switching && trigger?.isConnected) trigger.focus();
+      }
     }
 
     function status(message, kind = '') {
@@ -390,7 +400,7 @@
 
     el('prompt').value = initialPrompt ?? document.getElementById('input')?.value ?? '';
     el('close').addEventListener('click', close);
-    dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
+    if (!embedded) dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
     el('form').addEventListener('submit', event => { event.preventDefault(); return generate(); });
     el('mode').addEventListener('change', updateControls);
     el('count').addEventListener('change', () => { lastSingleCount = el('count').value; });
@@ -433,7 +443,8 @@
       }
     });
     updateControls();
-    dialog.showModal();
+    if (embedded) window.StudioHost.mount(dialog, {id: 'multi-option', title: '多方案对比', onClose: close});
+    else dialog.showModal();
     el('prompt').focus();
   }
 

@@ -180,7 +180,8 @@ test('侧栏科研流程分组、四个工作台入口及工具栏保留既有�
     ['nav-studio-gpu', 'nav-studio-paper', 'nav-studio-figure', 'nav-studio-code']);
   for (const [id, panel] of [['gpu', 'GpuClusterPanel'], ['paper', 'PaperStudio'], ['figure', 'PaperFigureStudio'], ['code', 'CodeWorkbench']]) {
     const markup = button('nav-studio-' + id, studios);
-    assert.ok(markup.includes('aria-haspopup="dialog"'));
+    assert.ok(markup.includes(`data-studio-view="${id}"`));
+    assert.ok(!markup.includes('aria-haspopup="dialog"'));
     const open = markup.match(/onclick="([^"]+)"/)[1];
     const trigger = {};
     const calls = [];

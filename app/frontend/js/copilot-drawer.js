@@ -16,6 +16,10 @@
     ideas: '构思', workflows: '研究执行', reports: '汇报',
     tasks: '代办与面板', history: '对话历史', skills: '技能工具',
     proactive: '代办与面板', chat: '科研对话',
+    studio: '专业工作台', 'studio:gpu': '服务器 GPU', 'studio:paper': '论文精修',
+    'studio:figure': '论文配图', 'studio:code': '代码工作台', 'studio:superagent': 'SuperAgent 总控',
+    'studio:multi-option': '多方案对比', 'studio:workspace-harness': '领域自进化',
+    'studio:token-efficiency': 'Token 效率分析',
   }));
   const PROACTIVE_VIEWS = new Map([
     ['papers', 'discovery'], ['daily', 'reports'], ['weekly', 'reports'],
@@ -30,6 +34,15 @@
     reports: ['把本期汇报提炼为组会 3 条结论', '列出本期进展、风险和下周重点'],
     projects: ['基于课题目标规划下周实验', '梳理当前课题待验证的假设'],
     ideas: ['梳理当前构思的关键假设', '为这个想法提出可验证的实验'],
+    studio: DEFAULT_PROMPTS,
+    'studio:gpu': ['检查当前 GPU 占卡与防封号状态', '生成合规的多卡训练启动命令'],
+    'studio:paper': ['从审稿人视角挑出当前段落硬伤', '帮我润色这段摘要并精简篇幅'],
+    'studio:figure': ['为当前实验数据推荐最合适图型', '核查图表色盲安全与期刊排版规范'],
+    'studio:code': ['审查当前代码 Diff 的潜在风险', '为这次改动补充关键单元测试'],
+    'studio:superagent': ['把科研目标拆成并行 Worker 任务', '帮我复核待审批收件箱里的风险项'],
+    'studio:multi-option': ['对比候选方案的核心取舍与风险', '融合各方案优点生成执行清单'],
+    'studio:workspace-harness': ['从导入论文提炼本领域审稿红线', '推荐适合当前课题的界面模板'],
+    'studio:token-efficiency': ['定位当前最耗 Token 的环节', '如何把缓存命中率保持在 95% 以上'],
   }));
 
   const el = id => document.getElementById(id);
@@ -305,6 +318,10 @@
 
   function onActivity(event) {
     activeView = event.detail?.name;
+    if (activeView === 'studio') {
+      const studio = window.StudioHost?.current?.();
+      if (studio?.id) activeView = 'studio:' + studio.id;
+    }
     if (!isOpen()) return;
     if (activeView === 'chat') {
       close();

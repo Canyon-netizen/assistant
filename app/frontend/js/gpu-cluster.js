@@ -73,7 +73,7 @@
     button.id = 'shell-gpu-pill';
     button.className = 'shell-gpu-pill';
     button.title = '打开实验室 GPU 集群与防封号面板';
-    button.setAttribute('aria-haspopup', 'dialog');
+    if (!window.StudioHost?.canEmbed?.()) button.setAttribute('aria-haspopup', 'dialog');
     button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/>
       <rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></svg>
       <span>GPU</span><span class="shell-gpu-badge" aria-hidden="true" hidden></span>`;
@@ -220,6 +220,10 @@
       #ra-gpu-cluster-modal .gpu-gridlines {stroke:var(--border-strong); stroke-dasharray:3 3;}
       #ra-gpu-cluster-modal details summary {cursor:pointer;}
       @media (max-width:670px) {
+        #ra-gpu-cluster-modal .gpu-node-layout, #ra-gpu-cluster-modal .gpu-fields {grid-template-columns:minmax(0,1fr);}
+        #ra-gpu-cluster-modal .gpu-panel {padding:12px;}
+      }
+      @container studio-canvas (max-width:670px) {
         #ra-gpu-cluster-modal .gpu-node-layout, #ra-gpu-cluster-modal .gpu-fields {grid-template-columns:minmax(0,1fr);}
         #ra-gpu-cluster-modal .gpu-panel {padding:12px;}
       }`;
@@ -370,14 +374,20 @@
     </section>`;
 
   const open = (arg = document.activeElement) => {
-    if (session) return session.ready;
     const {trigger = document.activeElement, initialTab} = arg == null || typeof arg.focus === 'function'
       ? {trigger: arg} : arg;
+    const embedded = window.StudioHost?.canEmbed?.() === true;
+    if (session) {
+      if (embedded) session.setInitialTab(initialTab);
+      return session.ready;
+    }
     installStyles();
-    const modal = document.createElement('dialog');
+    const modal = document.createElement(embedded ? 'section' : 'dialog');
     modal.id = MODAL;
-    modal.setAttribute('role', 'dialog');
-    modal.setAttribute('aria-modal', 'true');
+    if (!embedded) {
+      modal.setAttribute('role', 'dialog');
+      modal.setAttribute('aria-modal', 'true');
+    }
     modal.setAttribute('aria-labelledby', 'gpu-title');
     modal.innerHTML = markup;
     const find = id => modal.querySelector('#gpu-' + id);
@@ -1280,28 +1290,38 @@
       }
     }
 
-    function close() {
+    function close(opts = {}) {
       if (session !== view) return;
       session = null;
       stopLive();
       closeSshImport();
       // 已提交的节点保存继续等待回执，面板相关读取可以取消。
       for (const key of requests.keys()) if (key !== 'save') cancel(key);
-      if (modal.open && typeof modal.close === 'function') modal.close();
-      modal.remove();
-      if (trigger?.isConnected) trigger.focus({preventScroll: true});
+      if (embedded) window.StudioHost.unmount(modal, {restoreView: !opts?.switching});
+      else {
+        if (modal.open && typeof modal.close === 'function') modal.close();
+        modal.remove();
+        if (!opts?.switching && trigger?.isConnected) trigger.focus({preventScroll: true});
+      }
     }
 
     view.close = close;
+    view.setInitialTab = next => {
+      if (tabs.includes(next)) selectTab(next);
+      else if (next === 'auto') {
+        if (loaded) selectTab(nodes.some(node => !node.banned) ? 'overview' : 'nodes');
+        else autoTab = true;
+      }
+    };
     modal.addEventListener('compositionstart', () => { composing = true; });
     modal.addEventListener('compositionend', () => { composing = false; });
-    modal.addEventListener('cancel', event => {
+    if (!embedded) modal.addEventListener('cancel', event => {
       event.preventDefault();
       if (!composing) close();
     });
-    modal.addEventListener('close', close);
+    if (!embedded) modal.addEventListener('close', close);
     modal.addEventListener('keydown', event => {
-      if (event.key === 'Escape') {
+      if (!embedded && event.key === 'Escape') {
         event.stopPropagation();
         event.preventDefault();
         if (!composing && !event.isComposing && event.keyCode !== 229) close();
@@ -1439,9 +1459,12 @@
       else scheduleLive();
     });
 
-    document.body.appendChild(modal);
-    if (typeof modal.showModal === 'function') modal.showModal();
-    else modal.setAttribute('open', '');
+    if (embedded) window.StudioHost.mount(modal, {id: 'gpu', title: '服务器 GPU', navId: 'nav-studio-gpu', onClose: close});
+    else {
+      document.body.appendChild(modal);
+      if (typeof modal.showModal === 'function') modal.showModal();
+      else modal.setAttribute('open', '');
+    }
     find('close').focus();
     if (initialTab !== 'nodes' && tabs.includes(initialTab)) selectTab(initialTab);
     renderLogNodes();

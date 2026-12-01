@@ -568,20 +568,20 @@
       <button class="activity-btn shell-product" id="act-reports" data-activity="reports" title="汇报" onclick="ResearchShell.open('reports')"><svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10zm0 0v7h7M8 14h8m-8 3h6"/></svg><span>汇报<small>组会讲什么、这周做了什么</small></span></button>
       <button class="activity-btn shell-product" id="act-tasks" data-activity="tasks" title="代办与面板" onclick="ResearchShell.open('tasks')"><svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 2.5 2.5L16 9"/></svg><span>代办与面板<small>谁在替我干活、什么在等我决定</small></span></button>
       <div class="shell-nav-label shell-nav-label--studios">专业工作台</div>
-      <button type="button" class="activity-btn shell-studio-btn" id="nav-studio-gpu" title="实验室 GPU 服务器与防封号" aria-haspopup="dialog" onclick="window.GpuClusterPanel?.open?.({trigger: this, initialTab: 'auto'})">
+      <button type="button" class="activity-btn shell-studio-btn" id="nav-studio-gpu" title="实验室 GPU 服务器与防封号" data-studio-view="gpu" onclick="window.GpuClusterPanel?.open?.({trigger: this, initialTab: 'auto'})">
         <svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></svg>
         <span>服务器 GPU</span>
         <span class="shell-studio-badge" id="nav-gpu-badge" aria-hidden="true" hidden></span>
       </button>
-      <button type="button" class="activity-btn shell-studio-btn" id="nav-studio-paper" title="论文精修与审稿红队工作台" aria-haspopup="dialog" onclick="window.PaperStudio?.open?.({trigger: this})">
+      <button type="button" class="activity-btn shell-studio-btn" id="nav-studio-paper" title="论文精修与审稿红队工作台" data-studio-view="paper" onclick="window.PaperStudio?.open?.({trigger: this})">
         <svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
         <span>论文精修</span>
       </button>
-      <button type="button" class="activity-btn shell-studio-btn" id="nav-studio-figure" title="论文配图顾问与出版级矢量出图" aria-haspopup="dialog" onclick="window.PaperFigureStudio?.open?.({trigger: this})">
+      <button type="button" class="activity-btn shell-studio-btn" id="nav-studio-figure" title="论文配图顾问与出版级矢量出图" data-studio-view="figure" onclick="window.PaperFigureStudio?.open?.({trigger: this})">
         <svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h16"/><path d="M7 15v-4M12 15V7M17 15v-6"/></svg>
         <span>论文配图</span>
       </button>
-      <button type="button" class="activity-btn shell-studio-btn" id="nav-studio-code" title="多 Agent 代码与实验工作台" aria-haspopup="dialog" onclick="window.CodeWorkbench?.open?.({trigger: this})">
+      <button type="button" class="activity-btn shell-studio-btn" id="nav-studio-code" title="多 Agent 代码与实验工作台" data-studio-view="code" onclick="window.CodeWorkbench?.open?.({trigger: this})">
         <svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 9 3 3-3 3M13 15h4"/><rect x="3" y="4" width="18" height="16" rx="2"/></svg>
         <span>代码工作台</span>
       </button>
@@ -633,6 +633,7 @@
       </section>
 
       <!-- 视图: chat(默认) -->
+      <section id="view-studio" class="view-panel hidden" data-view-panel="studio" aria-label="专业工作台"></section>
       <div id="messages" data-view-panel="chat">
         <div class="empty-state" id="empty-state">
           <h2>讨论一个科研问题</h2>
@@ -1057,6 +1058,7 @@
   <script src="/static/js/budget-relay.js" defer></script>
   <script src="/static/js/command-palette.js" defer></script>
   <script src="/static/js/copilot-drawer.js" defer></script>
+  <script src="/static/js/studio-host.js" defer></script>
   <script src="/static/js/code-workbench.js" defer></script>
   <script src="/static/js/im-bot-settings.js" defer></script>
   <script src="/static/js/gpu-cluster.js" defer></script>
