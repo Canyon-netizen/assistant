@@ -1,6 +1,7 @@
 """科研 SuperAgent 的本机同源 API，由桌面后端显式注册。"""
 import logging
 import sqlite3
+from contextlib import asynccontextmanager
 from threading import Lock
 from typing import Annotated, Literal, Optional
 
@@ -9,6 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.backend.domain_evolution_api import _local_browser as _domain_local_browser
@@ -80,7 +82,8 @@ class _Decision(_Body):
     note: str = Field(default="", max_length=24000)
 
 
-def register_superagent_routes(app: FastAPI, *, kernel: Optional[SuperAgentKernel] = None) -> None:
+def register_superagent_routes(app: FastAPI, *, kernel: Optional[SuperAgentKernel] = None,
+                               start_watchdog: bool = False) -> None:
     """挂载管理路由，同一个应用实例复用同一个 Kernel。"""
     router = APIRouter(prefix="/api/superagent", tags=["科研 SuperAgent"], route_class=_SuperAgentRoute)
     lock = Lock()
@@ -91,6 +94,22 @@ def register_superagent_routes(app: FastAPI, *, kernel: Optional[SuperAgentKerne
             if kernel is None:
                 kernel = SuperAgentKernel()
             return kernel
+
+    app.state.get_superagent_kernel = get_kernel
+    lifespan = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def superagent_lifespan(application):
+        async with lifespan(application) as state:
+            try:
+                if start_watchdog:
+                    await run_in_threadpool(get_kernel().start_watchdog)
+                yield state
+            finally:
+                if kernel is not None:
+                    await run_in_threadpool(kernel.close)
+
+    app.router.lifespan_context = superagent_lifespan
 
     Service = Annotated[SuperAgentKernel, Depends(get_kernel)]
 

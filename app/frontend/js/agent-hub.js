@@ -280,6 +280,7 @@
         <button type="button" class="ah-button" data-ah-open="paper-figure" aria-haspopup="dialog">📊 论文配图顾问</button>
         <button type="button" class="ah-button" data-ah-open="multi-option" aria-haspopup="dialog">🔀 多方案生成与对比选择</button>
         <button type="button" class="ah-button" data-ah-open="workspace-harness" aria-haspopup="dialog">🧬 领域自进化与界面 Harness</button>
+        <button type="button" class="ah-button" data-ah-open="superagent" aria-haspopup="dialog">🛰️ SuperAgent 总控与审批收件箱</button>
         <button type="button" class="ah-button" data-ah-open="token-efficiency" aria-haspopup="dialog">📈 Token 使用效率分析</button>
         <button type="button" class="ah-button" data-ah-open="analytics">📊 查看 Token 用量与偏好</button>
         <button type="button" class="ah-button" data-ah-open="budget-relay" aria-haspopup="dialog">⚡ 预算与自动接力</button>
@@ -395,6 +396,7 @@
       if (action === 'paper-figure') return window.PaperFigureStudio?.open?.({trigger: el('shell-runtime-pill')});
       if (action === 'multi-option') return window.MultiOptionStudio?.open?.();
       if (action === 'workspace-harness') return window.WorkspaceHarness?.openStudio?.();
+      if (action === 'superagent') return window.SuperAgentConsole?.open?.({trigger: el('shell-runtime-pill')});
       if (action === 'token-efficiency') return window.TokenEfficiencyPanel?.open?.();
       if (action === 'analytics') return openAnalytics();
       if (action === 'budget-relay') return window.BudgetRelayUI?.openStudio();
