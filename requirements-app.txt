@@ -123,7 +123,7 @@ pyinstaller>=6.0.0
 pystray>=0.19
 plyer>=2.1
 pyperclip>=1.8
-pynput>=1.7
+pynput>=1.8.2
 
 # ⚠ 测试超时上限（`pytest-timeout`）**搬去了 `requirements-dev.txt`** ——
 #   它**只有测试用**（打包 app 用不到）⇒ ⇒ 「跑判据要装什么」那份清单里更该有它。
