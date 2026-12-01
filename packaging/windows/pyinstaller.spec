@@ -103,6 +103,9 @@ if importlib.util.find_spec("mcp") is not None:
         "mcp", filter=lambda name: name != "mcp.cli" and not name.startswith("mcp.cli.")
     )
     datas += collect_data_files("mcp")
+if importlib.util.find_spec("lark_oapi") is not None:
+    hidden_imports += ["lark_oapi", "lark_oapi.ws", "lark_oapi.ws.client", "Crypto", "Crypto.Cipher.AES"]
+    datas += collect_data_files("lark_oapi")
 if importlib.util.find_spec("modelscope") is not None:
     # 模型市场需要 hub，跳过会加载训练和视觉依赖的子包。
     hidden_imports += collect_submodules(

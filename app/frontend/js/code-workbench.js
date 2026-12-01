@@ -3,6 +3,7 @@
   'use strict';
 
   const CLI = '/api/cli-agents';
+  const STUDIO_ID = 'code';
   const JOBS = CLI + '/jobs';
   const POLL_MS = 2500;
   const STREAM_START_MS = 10000;
@@ -308,10 +309,11 @@
   }
 
   let session;
-  const isOpen = () => !!session && (session.embedded ? session.dialog.isConnected : Boolean(session.dialog.open));
+  const isOpen = () => !!session && (session.embedded ? window.StudioHost.isMounted(session.dialog) : Boolean(session.dialog.open));
   function close() { session?.close(); }
 
   function open(context = {}) {
+    if (window.StudioHost?.resume?.(STUDIO_ID, context)) return session?.initial;
     if (isOpen()) return;
     if (!document.body) return;
     close();
@@ -337,6 +339,7 @@
     const reverting = new Set();
     const revertRequests = {controller: new AbortController()};
     let scope, selectionToken = 0, agents, activeCount = 0, composing = false, queueSignature = '';
+    let suspended = false;
 
     const view = {dialog, embedded, close(opts = {}) {
       if (session !== view) return;
@@ -350,7 +353,9 @@
         if (!opts?.switching && trigger?.isConnected) trigger.focus();
       }
     }};
-    const current = sel => session === view && isOpen() && sel?.token === selectionToken;
+    const selected = sel => session === view && sel?.token === selectionToken;
+    const current = sel => selected(sel) && isOpen();
+    const reading = (sel, read) => current(sel) && !read.controller.signal.aborted;
     const actionPending = sel => !!sel.action || reverting.has(sel.job?.job_id);
     const revertDisabled = sel => actionPending(sel) || sel.diffLoading || sel.filterLoading;
 
@@ -361,6 +366,7 @@
       clearTimeout(sel.streamTimer);
       clearTimeout(sel.settleTimer);
       clearTimeout(sel.pollTimer);
+      sel.settleTimer = undefined;
     }
 
     function retire() {
@@ -369,11 +375,13 @@
       stopMonitoring(scope);
       clearTimeout(scope.queueTimer);
       scope.controller.abort();
+      scope.read.controller.abort();
     }
 
     function newScope(job = null) {
       retire();
       scope = {token: selectionToken, controller: new AbortController(), job, seq: 0,
+        read: {controller: new AbortController()},
         output: new Map(), jobRevision: 0, reviewRevision: 0, filterRevision: 0, queueRevision: 0};
       return scope;
     }
@@ -398,16 +406,17 @@
 
     async function loadAgents(sel) {
       if (agents || sel.loadingAgents) return;
+      const read = sel.read;
       sel.loadingAgents = true;
       note('launch-note', '正在检测本机 Agent…');
       try {
         let data;
-        try { data = await request(sel, CLI, undefined, 20000); }
+        try { data = await request(read, CLI, undefined, 20000); }
         catch (error) {
-          if (!current(sel) || ![404, 405].includes(error.status)) throw error;
-          data = await request(sel, CLI + '/status', undefined, 20000);
+          if (!reading(sel, read) || ![404, 405].includes(error.status)) throw error;
+          data = await request(read, CLI + '/status', undefined, 20000);
         }
-        if (!current(sel)) return;
+        if (!reading(sel, read)) return;
         if (!Array.isArray(data.agents)) throw new Error('安装状态无法判读');
         agents = new Map(data.agents.filter(agent => PROVIDERS.has(agent?.provider)).map(agent => [agent.provider, agent]));
         launcher.textContent = '';
@@ -423,9 +432,9 @@
         if (sel.job) paintJob(sel);
         paintQueue(sel);
       } catch (error) {
-        if (current(sel)) note('launch-note', '安装状态读取失败 · ' + error.message);
+        if (reading(sel, read)) note('launch-note', '安装状态读取失败 · ' + error.message);
       } finally {
-        sel.loadingAgents = false;
+        if (sel.read === read) sel.loadingAgents = false;
       }
     }
 
@@ -467,11 +476,12 @@
 
     async function refreshQueue(sel) {
       if (!current(sel)) return;
+      const read = sel.read;
       clearTimeout(sel.queueTimer);
       const revision = ++sel.queueRevision;
       try {
-        const data = await request(sel, listUrl);
-        if (!current(sel) || revision !== sel.queueRevision) return;
+        const data = await request(read, listUrl);
+        if (!reading(sel, read) || revision !== sel.queueRevision) return;
         if (!Array.isArray(data.jobs)) throw new Error('任务列表无法判读');
         activeCount = Number(data.active_count) || 0;
         const previous = new Map(jobs);
@@ -486,9 +496,9 @@
         if (!sel.job && !sel.sending && jobs.size) return select(jobs.values().next().value);
         paintQueue(sel);
       } catch (error) {
-        if (current(sel) && revision === sel.queueRevision) note('queue-note', '队列读取失败 · ' + error.message);
+        if (reading(sel, read) && revision === sel.queueRevision) note('queue-note', '队列读取失败 · ' + error.message);
       } finally {
-        if (current(sel) && revision === sel.queueRevision) scheduleQueue(sel);
+        if (reading(sel, read) && revision === sel.queueRevision) scheduleQueue(sel);
       }
     }
 
@@ -529,7 +539,7 @@
     }
 
     function applyJob(sel, job) {
-      if (!current(sel) || job?.job_id !== sel.job.job_id || !STATUS.has(job.status) ||
+      if (!selected(sel) || job?.job_id !== sel.job.job_id || !STATUS.has(job.status) ||
           rank(job.status) < rank(sel.job.status)) return false;
       sel.jobRevision++;
       sel.job = {...sel.job, ...job};
@@ -582,10 +592,12 @@
 
     async function readJob(sel, monitoring = false) {
       if (!current(sel) || (monitoring && sel.finished)) return;
+      const read = sel.read;
       const revision = sel.jobRevision;
+      if (!monitoring) sel.needsJob = true;
       try {
-        const {job} = await request(sel, jobUrl(sel.job.job_id));
-        if (!current(sel) || (monitoring && sel.finished)) return;
+        const {job} = await request(read, jobUrl(sel.job.job_id));
+        if (!reading(sel, read) || (monitoring && sel.finished)) return;
         if (job?.job_id !== sel.job.job_id || !STATUS.has(job.status)) throw new Error('任务回执无法判读');
         if (monitoring && TERMINAL.has(job.status)) return finish(sel, job);
         if ((revision === sel.jobRevision || rank(job.status) > rank(sel.job.status)) && applyJob(sel, job)) {
@@ -595,11 +607,13 @@
           if (!monitoring) paintRepository(sel);
         }
       } catch (error) {
-        if (!current(sel) || (monitoring && sel.finished)) return;
+        if (!reading(sel, read) || (monitoring && sel.finished)) return;
         note('terminal-note', '任务详情读取失败 · ' + error.message + (monitoring && error.status !== 404 ? ' · 将自动重试' : ''));
         if (error.status === 404) return;
+      } finally {
+        if (!monitoring && reading(sel, read)) sel.needsJob = false;
       }
-      if (monitoring && current(sel) && ACTIVE.has(sel.job.status)) {
+      if (monitoring && reading(sel, read) && ACTIVE.has(sel.job.status)) {
         sel.pollTimer = setTimeout(() => readJob(sel, true), POLL_MS);
       }
     }
@@ -762,6 +776,7 @@
     }
 
     async function loadFiltered(sel) {
+      const read = sel.read;
       const path = sel.path;
       const revision = ++sel.filterRevision;
       sel.filtered = undefined;
@@ -770,12 +785,12 @@
       paintRepository(sel);
       if (!path) return;
       try {
-        const data = await request(sel, jobUrl(sel.job.job_id) + '/diff?path=' + encodeURIComponent(path));
-        if (!current(sel) || revision !== sel.filterRevision) return;
+        const data = await request(read, jobUrl(sel.job.job_id) + '/diff?path=' + encodeURIComponent(path));
+        if (!reading(sel, read) || revision !== sel.filterRevision) return;
         sel.filtered = fileRows(data).find(file => file.path === path) || null;
         sel.filterNote = sel.filtered ? '' : '该路径暂无差异。';
       } catch (error) {
-        if (!current(sel) || revision !== sel.filterRevision) return;
+        if (!reading(sel, read) || revision !== sel.filterRevision) return;
         sel.filterNote = '文件差异读取失败 · ' + error.message;
       }
       sel.filterLoading = false;
@@ -783,7 +798,9 @@
     }
 
     async function refreshReview(sel) {
+      sel.needsReview = true;
       if (!current(sel)) return;
+      const read = sel.read;
       const url = jobUrl(sel.job.job_id);
       const revision = ++sel.reviewRevision;
       ++sel.filterRevision;
@@ -793,25 +810,26 @@
       sel.diffLoading = true;
       sel.diffError = '';
       paintRepository(sel);
-      const diff = request(sel, url + '/diff').then(data => {
-        if (!current(sel) || revision !== sel.reviewRevision) return;
+      const diff = request(read, url + '/diff').then(data => {
+        if (!reading(sel, read) || revision !== sel.reviewRevision) return;
         sel.diff = data;
       }, error => {
-        if (!current(sel) || revision !== sel.reviewRevision) return;
+        if (!reading(sel, read) || revision !== sel.reviewRevision) return;
         sel.diff = null;
         sel.diffError = [404, 405].includes(error.status) ? '当前后端未提供差异审阅。' : '差异读取失败 · ' + error.message;
       }).finally(() => {
-        if (!current(sel) || revision !== sel.reviewRevision) return;
+        if (!reading(sel, read) || revision !== sel.reviewRevision) return;
         sel.diffLoading = false;
         if (sel.path) return loadFiltered(sel);
         paintRepository(sel);
       });
-      const files = request(sel, url + '/files?limit=120').then(data => {
-        if (!current(sel) || revision !== sel.reviewRevision) return;
+      const files = request(read, url + '/files?limit=120').then(data => {
+        if (!reading(sel, read) || revision !== sel.reviewRevision) return;
         sel.inventory = data;
         paintRepository(sel);
       }, () => {});
       await Promise.all([diff, files]);
+      if (reading(sel, read) && revision === sel.reviewRevision) sel.needsReview = false;
     }
 
     function select(job) {
@@ -827,9 +845,13 @@
       paintJob(sel);
       paintQueue(sel);
       scheduleQueue(sel);
-      if (!agents) void loadAgents(sel);
-      if (ACTIVE.has(job.status)) monitor(sel);
-      else void readJob(sel);
+      if (current(sel)) {
+        if (!agents) void loadAgents(sel);
+        if (ACTIVE.has(job.status)) monitor(sel);
+        else void readJob(sel);
+      } else {
+        sel.needsJob = !ACTIVE.has(job.status);
+      }
       void refreshReview(sel);
       return sel;
     }
@@ -859,15 +881,15 @@
       note('launch-note', '正在派发任务…');
       try {
         const {job} = await request(sel, JOBS, body);
-        if (!current(sel)) return;
+        if (!selected(sel)) return;
         if (!clean(job?.job_id)) throw new Error('任务回执无法判读');
         if (clean(find('task').value) === task) find('task').value = '';
         note('launch-note', '任务已派发。');
         void refreshQueue(select(job));
       } catch (error) {
-        if (current(sel)) note('launch-note', '派发失败 · ' + errorMessage(error));
+        if (selected(sel)) note('launch-note', '派发失败 · ' + errorMessage(error));
       } finally {
-        if (current(sel)) {
+        if (selected(sel)) {
           sel.sending = false;
           paintLauncher(sel);
         }
@@ -886,15 +908,15 @@
       note('action-note', '正在处理…');
       try {
         const data = await request(sel, jobUrl(sel.job.job_id) + '/' + action, body);
-        if (!current(sel)) return;
+        if (!selected(sel)) return;
         if (!clean(data.job?.job_id) || (action !== 'handoff' && data.job.job_id !== sel.job.job_id)) {
           throw new Error('任务回执无法判读');
         }
         await accept(data);
       } catch (error) {
-        if (current(sel)) note('action-note', '操作未完成 · ' + errorMessage(error));
+        if (selected(sel)) note('action-note', '操作未完成 · ' + errorMessage(error));
       } finally {
-        if (current(sel)) {
+        if (selected(sel)) {
           sel.action = null;
           paintActionControls(sel);
         }
@@ -921,23 +943,23 @@
       } finally {
         reverting.delete(id);
       }
-      const selected = scope;
-      if (!current(selected) || selected.job?.job_id !== id) return;
+      const selAfter = scope;
+      if (!selected(selAfter) || selAfter.job?.job_id !== id) return;
       if (result) {
-        if (applyJob(selected, result.job)) {
-          showSnapshot(selected, selected.job);
-          note('terminal-note', selected.job.error || (terminal.textContent ? '' : '任务没有返回输出。'));
+        if (applyJob(selAfter, result.job)) {
+          showSnapshot(selAfter, selAfter.job);
+          note('terminal-note', selAfter.job.error || (terminal.textContent ? '' : '任务没有返回输出。'));
         }
-        selected.diff = selected.inventory = null;
-        if (selected.path === file.path) selected.path = '';
+        selAfter.diff = selAfter.inventory = null;
+        if (selAfter.path === file.path) selAfter.path = '';
         const names = Array.isArray(result.reverted) ? result.reverted.filter(path => typeof path === 'string') : [];
         note('revert-note', names.length ? '已撤销 · ' + names.join('、') : '撤销回执已返回。');
       } else {
         note('revert-note', '操作未完成 · ' + errorMessage(failure));
-        void readJob(selected);
+        void readJob(selAfter);
       }
-      paintJob(selected);
-      await refreshReview(selected);
+      paintJob(selAfter);
+      await refreshReview(selAfter);
     }
 
     async function copyOutput(sel) {
@@ -1058,13 +1080,35 @@
     session = view;
     const initial = newScope();
     if (embedded) {
-      window.StudioHost.mount(dialog, {id: 'code', title: '代码工作台', navId: 'nav-studio-code', onClose: view.close});
+      window.StudioHost.mount(dialog, {
+        id: STUDIO_ID, title: '代码工作台', navId: 'nav-studio-code', onClose: view.close,
+        onSuspend() {
+          suspended = true;
+          composing = false;
+          stopMonitoring(scope);
+          clearTimeout(scope.queueTimer);
+          scope.read.controller.abort();
+          scope.loadingAgents = false;
+        },
+        onResume() {
+          if (!suspended) return;
+          suspended = false;
+          const sel = scope;
+          sel.read = {controller: new AbortController()};
+          const reads = [loadAgents(sel), refreshQueue(sel)];
+          if (ACTIVE.has(sel.job?.status)) monitor(sel);
+          else if (sel.needsJob) reads.push(readJob(sel));
+          if (sel.needsReview) reads.push(refreshReview(sel));
+          else if (sel.filterLoading) reads.push(loadFiltered(sel));
+          view.initial = Promise.all(reads);
+        },
+      });
     } else {
       document.body.appendChild(dialog);
       dialog.showModal();
     }
     find('close').focus();
-    return Promise.all([loadAgents(initial), refreshQueue(initial)]);
+    return view.initial = Promise.all([loadAgents(initial), refreshQueue(initial)]);
   }
 
   window.CodeWorkbench = {open, close, isOpen, renderUnifiedDiffHtml, parseSseChunk};

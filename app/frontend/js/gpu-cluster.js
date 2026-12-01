@@ -2,6 +2,7 @@
   'use strict';
 
   const API = '/api/gpu-cluster';
+  const STUDIO_ID = 'gpu';
   const MODAL = 'ra-gpu-cluster-modal';
   const STYLES = 'ra-gpu-styles';
   const ALIAS = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -537,8 +538,10 @@
     </section>`;
 
   const open = (arg = document.activeElement) => {
-    const {trigger = document.activeElement, initialTab} = arg == null || typeof arg.focus === 'function'
+    const options = arg == null || typeof arg.focus === 'function'
       ? {trigger: arg} : arg;
+    if (window.StudioHost?.resume?.(STUDIO_ID, options)) return session?.ready;
+    const {trigger = document.activeElement, initialTab} = options;
     const embedded = window.StudioHost?.canEmbed?.() === true;
     if (session) {
       if (embedded) session.setInitialTab(initialTab);
@@ -557,13 +560,14 @@
     const on = (id, type, handler) => find(id).addEventListener(type, handler);
     const value = id => find(id).value;
     const checked = id => find(id).checked;
-    const view = session = {};
+    const view = session = {modal, embedded};
     const requests = new Map();
     const tabs = ['nodes', 'preflight', 'logs', 'overview'];
     const draftFields = ['alias', 'label', 'banned', 'ban_reason', 'notes', 'default_log_path', 'role_hint'];
     let nodes = [], saved = new Map(), activeNode = -1, loaded = false, dirty = false;
     let nodesETag, needsReload = false, sshImport = null;
     let tab = 'nodes', autoTab = initialTab === 'auto';
+    let suspended = false, reloadOnResume = false, loadRevision = 0;
     let composing = false, probe = null, selection = new Set(), liveTimer;
     let remoteLogLoaded = false;
     let launchCommand = '', copyVersion = 0;
@@ -810,6 +814,7 @@
     }
 
     async function loadNodes() {
+      const revision = ++loadRevision;
       const alias = current()?.alias;
       const wasDirty = dirty;
       loaded = false;
@@ -819,7 +824,7 @@
       if (tab === 'overview') renderOverviewChoices();
       // 重新打开时先等上一个面板已提交的写入落盘。
       if (pendingNodeSave) await pendingNodeSave;
-      if (session !== view) return;
+      if (session !== view || suspended || revision !== loadRevision) return;
       return request('load', '/nodes', {
         success(payload, response) {
           syncRegisteredNodes(payload.nodes);
@@ -885,7 +890,7 @@
         committed: payload => syncRegisteredNodes(payload.nodes),
         success(payload, response) {
           if (importing) closeSshImport();
-          adoptNodes(payload.nodes, alias, response, importing && tab === 'nodes');
+          adoptNodes(payload.nodes, alias, response, importing && tab === 'nodes' && !suspended);
           note('node-note', importing ? '所选 SSH 节点已导入并保存。' : '节点已保存。');
         },
         error(message, status) {
@@ -1497,7 +1502,7 @@
     }
 
     function scheduleLive() {
-      if (liveTimer !== undefined || requests.has('logs')) return;
+      if (suspended || liveTimer !== undefined || requests.has('logs')) return;
       if (remoteLogLoaded && tab === 'logs' && value('log-source') === 'remote'
           && checked('log-live') && value('log-node')) {
         liveTimer = setTimeout(() => {
@@ -1585,6 +1590,32 @@
         else autoTab = true;
       }
     };
+
+    function onSuspend() {
+      suspended = true;
+      ++loadRevision;
+      composing = false;
+      stopLive();
+      reloadOnResume = !loaded && !needsReload && find('reload').hidden;
+      cancelOverview();
+      cancelWatchdogRequests();
+      if (requests.has('ssh-discover')) note('ssh-note', '已暂停读取 SSH 配置。');
+      if (requests.has('probe')) note('probe-output', '已暂停探查，请重新探查。');
+      if (requests.has('preflight')) note('verdict', '已暂停体检，请重新检查。');
+      if (requests.has('logs') && !remoteLogLoaded) note('log-output', '已暂停读取日志。');
+      for (const key of requests.keys()) if (key !== 'save' && key !== 'watchdog-save') cancel(key);
+      syncSshImport();
+    }
+
+    function onResume(options) {
+      suspended = false;
+      view.setInitialTab(options?.initialTab);
+      if (reloadOnResume) {
+        reloadOnResume = false;
+        view.ready = loadNodes();
+      }
+      scheduleLive();
+    }
     modal.addEventListener('compositionstart', () => { composing = true; });
     modal.addEventListener('compositionend', () => { composing = false; });
     if (!embedded) modal.addEventListener('cancel', event => {
@@ -1747,7 +1778,9 @@
       else scheduleLive();
     });
 
-    if (embedded) window.StudioHost.mount(modal, {id: 'gpu', title: '服务器 GPU', navId: 'nav-studio-gpu', onClose: close});
+    if (embedded) window.StudioHost.mount(modal, {
+      id: STUDIO_ID, title: '服务器 GPU', navId: 'nav-studio-gpu', onClose: close, onSuspend, onResume,
+    });
     else {
       document.body.appendChild(modal);
       if (typeof modal.showModal === 'function') modal.showModal();
@@ -1761,7 +1794,9 @@
   };
 
   window.GpuClusterPanel = {
-    open, mountTopbar, close: () => session?.close(), isOpen: () => session !== null, renderSparklineSvg, evaluateLocalAlerts,
+    open, mountTopbar, close: () => session?.close(),
+    isOpen: () => session !== null && (!session.embedded || window.StudioHost.isMounted(session.modal)),
+    renderSparklineSvg, evaluateLocalAlerts,
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountTopbar, {once: true});
   else mountTopbar();

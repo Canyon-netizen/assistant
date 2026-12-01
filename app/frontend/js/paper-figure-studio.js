@@ -3,6 +3,7 @@
   'use strict';
 
   const API = '/api/paper-studio/figures';
+  const STUDIO_ID = 'figure';
   const DIALOG_ID = 'ra-paper-figure-studio';
   const CHARTS = new Map([
     ['strip_dot', '散点条带图'], ['box_strip', '箱线图 + 原始点'], ['bar_horizontal', '横向柱图'],
@@ -353,9 +354,10 @@ Ours,86.6`,
   }
 
   function showAdvice(s, result) {
-    s.advice = result;
     const {profile, recommended_columns: selected} = result;
     const entries = Object.entries(profile.columns);
+    clearPreview(s);
+    s.advice = result;
     const skewed = entries.filter(([, info]) => Math.abs(info.skewness ?? 0) >= 1).map(([name]) => name);
     const summary = [profile.row_count + ' 行', profile.column_count + ' 列',
       '有效分组最小 n = ' + result.min_group_n, result.width_in + ' in'];
@@ -407,6 +409,7 @@ Ours,86.6`,
     for (const ext of ['pdf', 'svg', 'py']) {
       if (links[ext] !== API + '/' + result.figure_id + '.' + ext) throw new Error('下载链接格式无效。');
     }
+    clearPreview(s);
     // SVG 只在 img 的静态图像模式中加载。此处禁止插入任何响应 HTML 或 SVG 节点。
     s.previewUrl = URL.createObjectURL(new Blob([result.svg], {type: 'image/svg+xml'}));
     s.el('preview').src = s.previewUrl;
@@ -423,7 +426,6 @@ Ours,86.6`,
 
   function render(s) {
     if (!s.advice || !CHARTS.has(s.chart)) return;
-    clearPreview(s);
     const selected = id => s.el(id).value || null;
     return post(s, 'render', {
       ...requestConfig(s), chart: s.chart, title: s.el('title').value,
@@ -448,11 +450,12 @@ Ours,86.6`,
   }
 
   async function insertLatex(s) {
-    if (!s.result || s.inserting || typeof s.context.onInsertLatex !== 'function') return;
+    const insert = s.context.onInsertLatex ?? s.context.onInsert;
+    if (!s.result || s.inserting || typeof insert !== 'function') return;
     s.inserting = true;
     s.el('insert').disabled = true;
     try {
-      await s.context.onInsertLatex(s.result.latex_snippet, {
+      await insert(s.result.latex_snippet, {
         manuscriptId: s.context.manuscriptId, section: s.context.section, figureId: s.result.figure_id,
       });
       if (active === s) status(s, 'LaTeX 代码块已插入当前论文章节。');
@@ -479,6 +482,7 @@ Ours,86.6`,
   }
 
   function open(context = {}) {
+    if (window.StudioHost?.resume?.(STUDIO_ID, context)) return;
     const embedded = window.StudioHost?.canEmbed?.() === true;
     const trigger = context.trigger || active?.trigger || document.activeElement;
     if (active) {
@@ -501,7 +505,7 @@ Ours,86.6`,
     active = s;
     const on = (id, name, listener) => s.el(id).addEventListener(name, listener);
     s.el('data').value = typeof context.initialCsv === 'string' ? context.initialCsv : '';
-    s.el('insert').hidden = typeof context.onInsertLatex !== 'function';
+    s.el('insert').hidden = typeof (context.onInsertLatex ?? context.onInsert) !== 'function';
     on('close', 'click', close);
     for (const [example, config] of Object.entries(EXAMPLES)) {
       on('example-' + example, 'click', () => {
@@ -526,7 +530,6 @@ Ours,86.6`,
       if (s.result || s.request?.kind === 'render') return render(s);
     });
     on('advise', 'click', () => {
-      invalidateAdvice(s);
       const body = requestConfig(s);
       if (!body.raw_text.trim()) {
         status(s, '请先粘贴数据或载入示例。', true);
@@ -547,7 +550,20 @@ Ours,86.6`,
       if (!event.isComposing && !s.composing && event.keyCode !== 229) close();
     });
     if (embedded) {
-      window.StudioHost.mount(dialog, {id: 'figure', title: '论文配图', navId: 'nav-studio-figure', onClose: close});
+      window.StudioHost.mount(dialog, {
+        id: STUDIO_ID, title: '论文配图', navId: 'nav-studio-figure', onClose: close,
+        onSuspend() {
+          const pending = s.request;
+          cancel(s);
+          s.composing = false;
+          if (pending) status(s, '配图请求已暂停，可重新运行。');
+        },
+        onResume(options) {
+          if (!options || !['onInsertLatex', 'onInsert', 'manuscriptId', 'section'].some(key => Object.hasOwn(options, key))) return;
+          s.context = options;
+          s.el('insert').hidden = typeof (options.onInsertLatex ?? options.onInsert) !== 'function';
+        },
+      });
     } else {
       dialog.addEventListener('cancel', event => {
         event.preventDefault();
@@ -562,5 +578,5 @@ Ours,86.6`,
   }
 
   window.PaperFigureStudio = {open, close,
-    isOpen: () => !!active && (active.embedded ? active.dialog.isConnected : Boolean(active.dialog.open))};
+    isOpen: () => !!active && (active.embedded ? window.StudioHost.isMounted(active.dialog) : Boolean(active.dialog.open))};
 }());

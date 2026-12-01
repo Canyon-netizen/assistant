@@ -3,6 +3,7 @@
   'use strict';
 
   const API = '/api/proposals';
+  const STUDIO_ID = 'multi-option';
   const SINGLE = 'single_model_diverse';
   const PARALLEL = 'multi_model_parallel';
   const PRESETS = {general: '通用决策', experiment: '实验设计', writing: '论文写作',
@@ -187,8 +188,10 @@
   function open(initialPrompt, options = {}) {
     if (initialPrompt && typeof initialPrompt === 'object') {
       options = initialPrompt;
-      initialPrompt = options.initialPrompt;
+      initialPrompt = undefined;
     }
+    initialPrompt ??= options.initialPrompt ?? options.prompt;
+    if (window.StudioHost?.resume?.(STUDIO_ID, {...options, initialPrompt})) return;
     if (studio) {
       studio.focus();
       return;
@@ -208,6 +211,7 @@
     const projectId = options.projectId || '';
     const sessionId = options.sessionId || window.Chat?.currentSession?.() || '';
     const controller = new AbortController();
+    let historyRequest;
     let proposal = null;
     let history = [];
     let busy = false;
@@ -221,6 +225,7 @@
       if (studio !== owner) return;
       studio = null;
       controller.abort();
+      historyRequest?.abort();
       if (embedded) window.StudioHost.unmount(dialog, {restoreView: !opts?.switching});
       else {
         dialog.close();
@@ -297,7 +302,7 @@
       renderProposal();
     }
 
-    async function run(message, action) {
+    async function run(message, action, signal) {
       if (busy) return;
       busy = true;
       status(message);
@@ -305,9 +310,9 @@
       try {
         return await action();
       } catch (error) {
-        if (studio === owner) status(error.message, 'error');
+        if (studio === owner && !signal?.aborted) status(error.message, 'error');
       } finally {
-        if (studio === owner) {
+        if (studio === owner && !signal?.aborted) {
           busy = false;
           updateControls();
         }
@@ -349,7 +354,7 @@
       const message = input ? '已采纳并填入对话。' : '已采纳，当前页面没有对话输入框。';
       status(message, 'success');
       window.showToast?.(message, {type: 'success'});
-      el('close').focus();
+      if (!embedded || window.StudioHost.isMounted(dialog)) el('close').focus();
       if (typeof options.onAdopt === 'function') return options.onAdopt(text, receipt);
     }
 
@@ -385,9 +390,10 @@
       if (busy) return;
       showPanel(true);
       const query = projectId ? '?project_id=' + encodeURIComponent(projectId) : '';
+      const pending = historyRequest = new AbortController();
       return run('正在加载历史记录…', async () => {
-        const rows = await request('/history' + query, controller.signal);
-        if (studio !== owner) return;
+        const rows = await request('/history' + query, pending.signal);
+        if (studio !== owner || pending.signal.aborted) return;
         history = rows;
         el('history').innerHTML = rows.map((row, index) => `<button type="button" class="mo-history-item"
           data-mo-action="history" data-id="${index}"><span>${escapeHtml(row.prompt)}</span>
@@ -395,7 +401,7 @@
           </button>`).join('');
         status(rows.length ? '' : '暂无历史记录。');
         return rows;
-      });
+      }, pending.signal).finally(() => { if (historyRequest === pending) historyRequest = null; });
     }
 
     el('prompt').value = initialPrompt ?? document.getElementById('input')?.value ?? '';
@@ -443,7 +449,21 @@
       }
     });
     updateControls();
-    if (embedded) window.StudioHost.mount(dialog, {id: 'multi-option', title: '多方案对比', onClose: close});
+    if (embedded) window.StudioHost.mount(dialog, {
+      id: STUDIO_ID, title: '多方案对比', onClose: close,
+      onSuspend() {
+        if (!historyRequest) return;
+        historyRequest.abort();
+        historyRequest = null;
+        busy = false;
+        status('已暂停读取历史记录。');
+        updateControls();
+      },
+      onResume(options) {
+        const prompt = options?.initialPrompt ?? options?.prompt;
+        if (typeof prompt === 'string') el('prompt').value = prompt;
+      },
+    });
     else dialog.showModal();
     el('prompt').focus();
   }

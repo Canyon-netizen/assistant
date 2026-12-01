@@ -3,6 +3,7 @@
   'use strict';
 
   const API = '/api/superagent';
+  const STUDIO_ID = 'superagent';
   const MODAL_ID = 'superagent-modal';
   const STYLE_ID = 'sa-styles';
   const TABS = [
@@ -68,8 +69,28 @@
   const preserve = key => ` data-sa-preserve="${escapeHtml(key)}"`;
   let session = null;
   let epoch = 0;
+  let topbarPill, topbarRequest, topbarTimer = null;
+  let overviewRevision = 0, badgeRevision = 0;
 
   const CSS = `
+    #shell-superagent-pill {
+      display:inline-flex; align-items:center; gap:5px; flex:none; min-height:26px;
+      padding:2px 7px; border:1px solid var(--cursor-hairline,var(--border)); border-radius:6px;
+      background:var(--bg-elevated); color:var(--fg); font:inherit; font-size:12px;
+      white-space:nowrap; cursor:pointer;
+    }
+    #shell-superagent-pill:hover {background:var(--bg-hover); color:var(--fg-strong);}
+    #shell-superagent-pill:focus-visible {outline:2px solid var(--focus-ring,var(--accent)); outline-offset:2px;}
+    #shell-sa-badge {
+      padding:0 5px; border-radius:4px; line-height:18px;
+      color:var(--accent); background:color-mix(in srgb,var(--accent) 13%,transparent);
+      font-size:11px; font-variant-numeric:tabular-nums;
+    }
+    #shell-sa-badge[data-alert="true"] {
+      color:var(--warning,#b45309); background:color-mix(in srgb,var(--warning,#b45309) 16%,transparent);
+      font-weight:600;
+    }
+    #shell-sa-badge[hidden] {display:none!important;}
     #superagent-modal {
       box-sizing:border-box; width:min(1120px,calc(100vw - 28px)); height:min(860px,calc(100vh - 28px));
       height:min(860px,calc(100dvh - 28px)); max-width:none; max-height:none; margin:auto; padding:0;
@@ -149,6 +170,8 @@
     <header class="sa-header sa-stack">
       <div class="sa-row sa-heading"><h2 id="sa-title">SuperAgent 指挥中心</h2>
         <div class="sa-row">
+          ${button('open-agent-hub', '🤖 多 Agent 协同')}
+          ${button('open-multi-option', '🔀 多方案对比')}
           ${button('sweep', '🛡️ 立即巡检', '', ' id="sa-sweep-header"' + mutationAttrs('sweep'))}
           ${button('refresh', '刷新', '', ' id="sa-refresh"')}
           ${button('close', '关闭', '', ' id="sa-close" autofocus')}
@@ -226,6 +249,90 @@
     el.dataset.kind = kind;
   }
 
+  function installStyles() {
+    if (document.getElementById(STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = CSS;
+    document.head.appendChild(style);
+  }
+
+  function paintTopbarBadge(overview, revision) {
+    if (!topbarPill?.isConnected || !overview || revision < badgeRevision) return;
+    const badge = topbarPill.querySelector('#shell-sa-badge');
+    const pending = overview.pending_approval_count ?? overview.pending_approvals ?? 0;
+    const running = overview.running_count ?? overview.counts?.running ?? 0;
+    badgeRevision = revision;
+    topbarPill.dataset.pending = pending > 0 ? String(pending) : '0';
+    badge.dataset.alert = String(pending > 0);
+    const label = pending > 0 ? '待拍板 ' + pending : running > 0 ? '运行中 ' + running : '';
+    if (badge.textContent !== label) badge.textContent = label;
+    badge.hidden = !label;
+  }
+
+  async function refreshTopbarBadge() {
+    const pill = topbarPill;
+    if (!pill?.isConnected) return;
+    topbarRequest?.abort();
+    const pending = topbarRequest = new AbortController();
+    const revision = ++overviewRevision;
+    try {
+      const response = await fetch(API + '/overview', {
+        method: 'GET', credentials: 'same-origin', cache: 'no-store', signal: pending.signal,
+      });
+      if (!response.ok) return;
+      const overview = await response.json();
+      if (topbarPill === pill && !pending.signal.aborted) paintTopbarBadge(overview, revision);
+    } catch {
+      // 保留上次成功读取的计数。
+    } finally {
+      if (topbarRequest === pending) topbarRequest = null;
+    }
+  }
+
+  function syncTopbarPolling() {
+    if (!topbarPill?.isConnected || document.visibilityState === 'hidden') {
+      clearInterval(topbarTimer);
+      topbarTimer = null;
+      topbarRequest?.abort();
+      if (!topbarPill?.isConnected) {
+        document.removeEventListener('visibilitychange', syncTopbarPolling);
+        topbarPill = null;
+      }
+      return;
+    }
+    if (topbarTimer !== null) return;
+    void refreshTopbarBadge();
+    topbarTimer = setInterval(() => {
+      if (topbarPill?.isConnected && document.visibilityState !== 'hidden') void refreshTopbarBadge();
+      else syncTopbarPolling();
+    }, 30000);
+  }
+
+  function mountTopbar() {
+    const tabbar = document.getElementById('tabbar');
+    if (!tabbar) return null;
+    if (topbarPill?.isConnected) return topbarPill;
+    if (topbarPill) syncTopbarPolling();
+    installStyles();
+    const pill = document.createElement('button');
+    pill.id = 'shell-superagent-pill';
+    pill.type = 'button';
+    pill.title = '打开 SuperAgent 总控';
+    pill.dataset.pending = '0';
+    if (!window.StudioHost?.canEmbed?.()) pill.setAttribute('aria-haspopup', 'dialog');
+    pill.innerHTML = '<span>SuperAgent</span><span id="shell-sa-badge" data-alert="false" hidden></span>';
+    pill.addEventListener('click', () => open({trigger: pill, initialTab: Number(pill.dataset.pending) > 0 ? 'approvals' : 'router'}));
+    const gpu = tabbar.querySelector('#shell-gpu-pill');
+    const anchor = gpu || tabbar.querySelector('.tabbar-spacer');
+    tabbar.insertBefore(pill, anchor ? anchor.nextSibling : tabbar.querySelector('#act-chat'));
+    topbarPill = pill;
+    if (session) paintTopbarBadge(session.overview, session.overviewRevision);
+    document.addEventListener('visibilitychange', syncTopbarPolling);
+    syncTopbarPolling();
+    return pill;
+  }
+
   // 内容未变时保留节点。变动时恢复预览和键盘焦点，批注草稿由收件箱单独保存。
   function updateMarkup(owner, id, html) {
     if (owner.markup.get(id) === html) return;
@@ -251,6 +358,7 @@
     owner.el('running-count').textContent = count(owner.overview?.counts?.running ?? owner.overview?.running_count);
     owner.el('pending-approvals').textContent = count(owner.overview?.pending_approvals ?? owner.overview?.pending_approval_count);
     owner.el('watchdog-state').textContent = statusText((owner.overview?.watchdog || owner.watchdog)?.running);
+    paintTopbarBadge(owner.overview, owner.overviewRevision);
   }
 
   function taskCard(task) {
@@ -457,6 +565,7 @@
   }
 
   function read(owner, channel, path, label, apply, onFailure, poll) {
+    if (owner.suspended) return;
     const pending = owner.requests.get(channel);
     if (poll && pending) return pending.promise;
     return request(owner, channel, path, undefined, data => {
@@ -503,8 +612,11 @@
   }
 
   function refreshSession(owner, poll = false, includeWatchdog = owner.tab === 'watchdog') {
+    if (owner.suspended) return;
+    const revision = ++overviewRevision;
     const overview = read(owner, 'overview', '/overview', '运行概览', data => {
       owner.overview = data;
+      owner.overviewRevision = revision;
       renderWatchdog(owner);
     }, renderOverview, poll);
     const loads = [
@@ -541,7 +653,7 @@
     return loadDetail(owner);
   }
 
-  function selectTab(owner, tab, focus = false) {
+  function selectTab(owner, tab, focus = false, load = true) {
     owner.tab = tab;
     for (const [name] of TABS) {
       const selected = name === tab;
@@ -552,6 +664,7 @@
       if (selected && focus) control.focus();
     }
     renderLoadErrors(owner);
+    if (!load) return;
     if (tab === 'thread') return owner.selection ? loadDetail(owner, true) : renderThreadPicker(owner);
     if (tab === 'watchdog') return loadWatchdog(owner, true);
   }
@@ -601,6 +714,7 @@
     if (visible()) setFeedback(owner, feedbackId, pendingText);
     const data = await request(owner, 'post:' + key, path, body, result => {
       // 写入之前启动的读取可能仍带着旧状态，先作废再更新当前视图。
+      badgeRevision = ++overviewRevision;
       for (const channel of owner.requests.keys()) {
         if (!channel.startsWith('post:')) invalidate(owner, channel);
       }
@@ -612,7 +726,10 @@
     if (session !== owner) return;
     owner.mutations.delete(key);
     syncControls(owner);
-    if (data) await refreshSession(owner, false, watchdog || owner.tab === 'watchdog');
+    if (data) {
+      if (owner.suspended) await refreshTopbarBadge();
+      else await refreshSession(owner, false, watchdog || owner.tab === 'watchdog');
+    }
     return data;
   }
 
@@ -735,6 +852,8 @@
       case 'close': return close();
       case 'refresh': return refresh();
       case 'sweep': return runWatchdogSweep();
+      case 'open-agent-hub': return window.AgentHub?.openStudio?.();
+      case 'open-multi-option': return window.MultiOptionStudio?.open?.();
       case 'tab': return selectTab(owner, value, true);
       case 'inbox':
         selectTab(owner, 'approvals', true);
@@ -779,11 +898,21 @@
     return selectTab(owner, TABS[keys.get(event.key)][0], true);
   }
 
+  function stopPolling(owner) {
+    clearInterval(owner.timer);
+    owner.timer = null;
+  }
+
+  function startPolling(owner) {
+    if (owner.timer !== null) return;
+    owner.timer = setInterval(() => { if (session === owner) void refreshSession(owner, true); }, 5000);
+  }
+
   function close(opts = {}) {
     const owner = session;
     if (!owner) return;
     session = null;
-    clearInterval(owner.timer);
+    stopPolling(owner);
     for (const channel of owner.requests.keys()) invalidate(owner, channel);
     if (owner.embedded) window.StudioHost.unmount(owner.modal, {restoreView: !opts?.switching});
     else {
@@ -794,13 +923,13 @@
   }
 
   function open(options = {}) {
-    if (session) return session.initial;
-    if (!document.getElementById(STYLE_ID)) {
-      const style = document.createElement('style');
-      style.id = STYLE_ID;
-      style.textContent = CSS;
-      document.head.appendChild(style);
+    if (window.StudioHost?.resume?.(STUDIO_ID, options)) return session?.initial;
+    const initialTab = TABS.some(([name]) => name === options.initialTab) ? options.initialTab : '';
+    if (session) {
+      if (initialTab && session.tab !== initialTab) selectTab(session, initialTab, true);
+      return session.initial;
     }
+    installStyles();
     const embedded = window.StudioHost?.canEmbed?.() === true;
     const modal = document.createElement(embedded ? 'section' : 'dialog');
     modal.id = MODAL_ID;
@@ -813,7 +942,7 @@
       el: id => modal.querySelector('#sa-' + id), tab: 'router', taskFilter: '', approvalFilter: 'pending',
       tasks: new Map(), approvals: new Map(), requests: new Map(), errors: new Map(), mutations: new Set(),
       markup: new Map(), notes: new Map(), drafts: new Map(), selection: null, detail: null,
-      overview: null, watchdog: null, sweep: null,
+      overview: null, overviewRevision: 0, watchdog: null, sweep: null, suspended: false, timer: null,
     };
     modal.addEventListener('click', event => handleClick(owner, event));
     modal.addEventListener('keydown', event => handleKey(owner, event));
@@ -837,13 +966,28 @@
       if ('saNote' in event.target.dataset) owner.notes.set(event.target.dataset.saNote, event.target.value);
     });
     if (!embedded) document.body.appendChild(modal);
-    selectTab(owner, 'router');
-    if (embedded) window.StudioHost.mount(modal, {id: 'superagent', title: 'SuperAgent 总控', onClose: close});
+    selectTab(owner, initialTab || 'router', false, false);
+    if (embedded) window.StudioHost.mount(modal, {
+      id: STUDIO_ID, title: 'SuperAgent 总控', onClose: close,
+      onSuspend() {
+        owner.suspended = true;
+        stopPolling(owner);
+        for (const channel of owner.requests.keys()) {
+          if (!channel.startsWith('post:')) invalidate(owner, channel);
+        }
+      },
+      onResume(opts) {
+        owner.suspended = false;
+        if (TABS.some(([name]) => name === opts?.initialTab)) selectTab(owner, opts.initialTab, Boolean(opts.trigger), false);
+        startPolling(owner);
+        owner.initial = refreshSession(owner, true);
+      },
+    });
     else if (typeof modal.showModal === 'function') modal.showModal();
     else modal.setAttribute('open', '');
     owner.el('close').focus();
     owner.initial = refreshSession(owner);
-    owner.timer = setInterval(() => { if (session === owner) void refreshSession(owner, true); }, 5000);
+    startPolling(owner);
     return owner.initial;
   }
 
@@ -851,7 +995,8 @@
     const owner = session;
     if (!owner) return {open: false};
     const state = {
-      open: true, tab: owner.tab, taskFilter: owner.taskFilter, approvalFilter: owner.approvalFilter,
+      open: !owner.embedded || window.StudioHost.isMounted(owner.modal),
+      tab: owner.tab, taskFilter: owner.taskFilter, approvalFilter: owner.approvalFilter,
       overview: owner.overview, tasks: owner.tasks.get('') || [], approvals: owner.approvals.get(owner.approvalFilter) || [],
       taskId: owner.selection?.task_id ?? null, threadId: owner.selection?.thread_id ?? null,
       detail: owner.detail, watchdog: owner.watchdog || owner.overview?.watchdog || null,
@@ -859,5 +1004,8 @@
     return JSON.parse(JSON.stringify(state));
   }
 
-  window.SuperAgentConsole = {open, close, refresh, dispatchGoal, decideApproval, sendThreadFollowUp, runWatchdogSweep, getState};
+  window.SuperAgentConsole = {open, close, refresh, dispatchGoal, decideApproval, sendThreadFollowUp, runWatchdogSweep,
+    getState, mountTopbar, refreshTopbarBadge};
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountTopbar, {once: true});
+  else mountTopbar();
 })();

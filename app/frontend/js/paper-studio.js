@@ -3,6 +3,7 @@
   'use strict';
 
   const API = '/api/paper-studio/manuscripts';
+  const STUDIO_ID = 'paper';
   const DISCLOSURE = '/api/paper-studio/llm-disclosure';
   const ALL_PROJECTS = '*';
   const SECTIONS = new Map([
@@ -17,8 +18,6 @@
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   })[char]);
   let session = null;
-  // 切换工作台时释放请求和界面，草稿留在内存中供重新打开手稿时恢复。
-  const suspendedDrafts = new Map();
 
   function renderDiffHtml(diff) {
     if (typeof diff !== 'string' || !diff) return '';
@@ -295,9 +294,10 @@
   }
 
   function open(context = {}) {
+    if (window.StudioHost?.resume?.(STUDIO_ID, context)) return;
     if (session) {
-      session.closeButton.focus();
-      return;
+      if (!session.embedded) return session.closeButton.focus();
+      session.close({switching: true, hostClosing: true});
     }
     ensureStyles();
     const embedded = window.StudioHost?.canEmbed?.() === true;
@@ -326,13 +326,13 @@
     const projectNames = new Map(initialProject === ALL_PROJECTS ? [] : [[initialProject, context.projectTitle || initialProject]]);
     const tasks = new Map();
     const tree = new Map();
-    const owner = {closeButton, close: dismiss};
+    const owner = {dialog, embedded, closeButton, close: dismiss};
     session = owner;
     let project = initialProject, selected = 'abstract', tab = 'audit';
     let rows = [], manuscript = null, draft = null, draftRevision, audit = null, review = null;
     let busy = false, loading = false, conflicted = false, composing = false, closeAfterWrite = false;
     let disclosure = null, disclosureError = '', preview = null;
-    let auditTimer;
+    let auditTimer, suspended = false, pausedAudit = false, pausedProjects = false, pausedDisclosure = false, pendingLoad;
 
     const url = (suffix = '') => API + '/' + encodeURIComponent(manuscript.id) + suffix;
     const value = section => section === 'bibtex' ? draft?.bibtex || '' : draft?.sections[section] || '';
@@ -367,7 +367,45 @@
 
     function clearPendingAudit() {
       clearTimeout(auditTimer);
+      auditTimer = undefined;
       abort('audit');
+    }
+
+    function onSuspend() {
+      suspended = true;
+      composing = false;
+      if (exportModal.open) closePreview(false);
+      pausedAudit ||= auditTimer !== undefined || tasks.has('audit');
+      pausedProjects ||= tasks.has('projects');
+      pausedDisclosure ||= tasks.has('disclosure');
+      clearPendingAudit();
+      for (const slot of tasks.keys()) if (slot !== 'write') abort(slot);
+      loading = false;
+      updateControls();
+    }
+
+    function onResume(options) {
+      const wasSuspended = suspended;
+      suspended = false;
+      if (wasSuspended) {
+        if (pendingLoad) void load(pendingLoad);
+        if (pausedProjects) void loadProjects();
+        if (pausedDisclosure) void loadDisclosure();
+      }
+      const needsAudit = pausedAudit;
+      pausedProjects = pausedDisclosure = pausedAudit = false;
+      if (typeof options?.insertLatex === 'string') insertLatex(options.insertLatex, options.section ?? selected);
+      else if (needsAudit && manuscript) void runAudit();
+    }
+
+    function insertLatex(snippet, section) {
+      if (!snippet.trim() || !draft || section === 'bibtex' || busy || loading ||
+          !SECTIONS.has(section)) throw new Error('当前章节无法插入配图代码。');
+      const text = section === selected ? editor.value : value(section);
+      const appended = text ? text + '\n\n' + snippet : snippet;
+      if (section === selected) editor.value = appended;
+      changeText(section, appended);
+      note('已插入配图 LaTeX 代码块，记得保存手稿');
     }
 
     function dismiss(opts = {}) {
@@ -379,9 +417,6 @@
         return;
       }
       if (!hostClosing && !discard()) return;
-      if (hostClosing && isDirty()) {
-        suspendedDrafts.set(manuscript.id, {draft, revision: draftRevision, section: selected});
-      }
       session = null;
       clearTimeout(auditTimer);
       for (const controller of tasks.values()) controller.abort();
@@ -598,6 +633,10 @@
 
     async function runAudit() {
       if (!manuscript) return;
+      if (suspended) {
+        pausedAudit = true;
+        return;
+      }
       clearPendingAudit();
       const task = start('audit');
       el('audit-note').textContent = '正在审计…';
@@ -636,6 +675,7 @@
     }
 
     async function load({refreshList = false, id = ''} = {}) {
+      pendingLoad = {refreshList, id};
       const task = start('load');
       abort('export');
       clearReview();
@@ -661,14 +701,6 @@
         if (!task.current()) return;
         showManuscript(detail?.manuscript ?? null);
         note(manuscript ? '' : '此课题范围内暂无手稿。');
-        const suspended = embedded && suspendedDrafts.get(manuscript?.id);
-        if (suspended) {
-          suspendedDrafts.delete(manuscript.id);
-          ({draft, revision: draftRevision, section: selected} = suspended);
-          renderEditor();
-          if (draftRevision !== manuscript.revision) markConflict('手稿版本已更新，已恢复上次的草稿供核对');
-          else note(suspended.note || '已恢复未保存的手稿修改。');
-        }
         if (manuscript) void runAudit();
       } catch (error) {
         if (!task.current()) return;
@@ -678,6 +710,7 @@
         el('reload').hidden = false;
       } finally {
         if (task.current()) {
+          pendingLoad = null;
           loading = false;
           renderManuscripts();
           updateControls();
@@ -932,13 +965,13 @@
       }
     }
 
-    function closePreview() {
+    function closePreview(focus = true) {
       abort('export');
       abort('download');
       preview = null;
       exportModal.close();
       updateControls();
-      el('export').focus();
+      if (focus) el('export').focus();
     }
 
     closeButton.addEventListener('click', dismiss);
@@ -1036,24 +1069,13 @@
       const manuscriptId = manuscript?.id;
       const options = {trigger: figureButton, manuscriptId, section};
       if (targetDraft && section !== 'bibtex' && !busy && !loading) {
-        const revision = draftRevision;
-        const projectId = project;
         options.onInsertLatex = snippet => {
           if (typeof snippet !== 'string' || !snippet.trim()) throw new Error('配图 LaTeX 代码块为空。');
-          if (embedded) {
-            const text = targetDraft.sections[section];
-            targetDraft.sections[section] = text ? text + '\n\n' + snippet : snippet;
-            suspendedDrafts.set(manuscriptId, {draft: targetDraft, revision, section,
-              note: '已插入配图 LaTeX 代码块，记得保存手稿'});
-            return open({projectId, manuscriptId});
-          }
-          if (session !== owner || draft !== targetDraft || selected !== section || busy || loading) {
+          if (session !== owner || draft !== targetDraft || busy || loading || (!embedded && selected !== section)) {
             throw new Error('当前论文章节已变更。');
           }
-          const text = value(section);
-          editor.value = text ? text + '\n\n' + snippet : snippet;
-          changeText(section, editor.value);
-          note('已插入配图 LaTeX 代码块，记得保存手稿');
+          if (embedded) return open({insertLatex: snippet, section});
+          insertLatex(snippet, section);
         };
       }
       window.PaperFigureStudio?.open?.(options);
@@ -1088,13 +1110,14 @@
     renderProjects();
     renderEditor();
     if (embedded) {
-      window.StudioHost.mount(dialog, {id: 'paper', title: '论文精修', navId: 'nav-studio-paper',
-        onClose: opts => dismiss({...opts, hostClosing: true})});
+      window.StudioHost.mount(dialog, {id: STUDIO_ID, title: '论文精修', navId: 'nav-studio-paper',
+        onClose: opts => dismiss({...opts, hostClosing: true}), onSuspend, onResume});
     } else dialog.showModal();
     closeButton.focus();
     void load({refreshList: true, id: context.manuscriptId});
     void loadProjects();
   }
 
-  window.PaperStudio = {open, close: () => session?.close(), isOpen: () => Boolean(session), renderDiffHtml};
+  window.PaperStudio = {open, close: () => session?.close(),
+    isOpen: () => Boolean(session) && (!session.embedded || window.StudioHost.isMounted(session.dialog)), renderDiffHtml};
 }());

@@ -3,6 +3,7 @@
   'use strict';
 
   const MODAL_ID = 'token-efficiency-modal';
+  const STUDIO_ID = 'token-efficiency';
   const STYLE_ID = 'te-styles';
   const DAYS = [7, 30, 90];
   const DEFAULT_SORT = 'efficiency_score';
@@ -263,8 +264,10 @@
     session?.close();
   }
 
-  function open(trigger = document.activeElement) {
+  function open(options = {}) {
+    if (window.StudioHost?.resume?.(STUDIO_ID, options)) return session?.pending;
     if (session) return session.pending;
+    const trigger = typeof options?.focus === 'function' ? options : options?.trigger ?? document.activeElement;
     installStyles();
     const embedded = window.StudioHost?.canEmbed?.() === true;
     const modal = document.createElement(embedded ? 'section' : 'dialog');
@@ -277,6 +280,8 @@
         <div class="te-windows" role="group" aria-label="统计时间窗">
           ${DAYS.map(day => `<button type="button" data-te-days="${day}" aria-pressed="${day === 30}">${day} 天</button>`).join('')}
         </div>
+        <button type="button" data-te-action="open-budget-relay">⚡ 预算与接力</button>
+        <button type="button" data-te-action="open-analytics">📊 用量与偏好</button>
         <button type="button" data-te-action="refresh">刷新</button>
         <button id="te-close" type="button" data-te-action="close" autofocus>关闭</button>
       </div>
@@ -311,8 +316,6 @@
       status.className = 'te-muted';
       status.textContent = '正在读取近 ' + windowDays + ' 天的 Token 用量…';
       content.setAttribute('aria-busy', 'true');
-      content.textContent = '';
-      data = null;
       view.pending = (async () => {
         try {
           const result = await fetch('/api/efficiency/summary?days=' + windowDays, {
@@ -331,7 +334,10 @@
           status.className = 'te-error';
           status.textContent = '无法读取 Token 使用效率，请刷新重试。';
         } finally {
-          if (current()) content.setAttribute('aria-busy', 'false');
+          if (current()) {
+            controller = null;
+            content.setAttribute('aria-busy', 'false');
+          }
         }
       })();
       return view.pending;
@@ -347,6 +353,8 @@
       const button = event.target.closest('button');
       if (!button) return;
       if (button.dataset.teAction === 'close') return dismiss();
+      if (button.dataset.teAction === 'open-budget-relay') return window.BudgetRelayUI?.openStudio?.();
+      if (button.dataset.teAction === 'open-analytics') return window.AgentHub?.openAnalytics?.();
       if (button.dataset.teAction === 'refresh') return load();
       const nextDays = Number(button.dataset.teDays);
       if (DAYS.includes(nextDays) && nextDays !== days) {
@@ -364,7 +372,18 @@
         modal.querySelector('#te-sort-' + sortKey).focus({preventScroll: true});
       }
     });
-    if (embedded) window.StudioHost.mount(modal, {id: 'token-efficiency', title: 'Token 效率分析', onClose: dismiss});
+    if (embedded) window.StudioHost.mount(modal, {
+      id: STUDIO_ID, title: 'Token 效率分析', onClose: dismiss,
+      onSuspend() {
+        if (!controller) return;
+        controller.abort();
+        content.setAttribute('aria-busy', 'false');
+        status.textContent = '已暂停读取用量。';
+      },
+      onResume() {
+        if (controller?.signal.aborted) load();
+      },
+    });
     else {
       modal.addEventListener('keydown', event => {
         if (event.key !== 'Escape' || event.isComposing) return;
