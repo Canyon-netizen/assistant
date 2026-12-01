@@ -188,6 +188,7 @@
           <p id="ps-venue" class="ps-muted"></p>
           <div class="ps-row">
             <h3 id="ps-section-title" class="ps-grow">Abstract</h3>
+            <button id="ps-open-figure-studio" type="button" data-action="open-figure-studio" aria-haspopup="dialog">📊 论文配图顾问</button>
             <button id="ps-save" type="button" class="ps-primary">💾 保存</button>
             <button id="ps-undo" type="button">↩ 撤销上次采纳</button>
             <button id="ps-export" type="button">📦 导出 .tex / .bib</button>
@@ -298,6 +299,7 @@
 
     const el = id => dialog.querySelector('#ps-' + id);
     const closeButton = el('close');
+    const figureButton = el('open-figure-studio');
     const projectPicker = el('project');
     const manuscriptPicker = el('manuscript');
     const createForm = el('create');
@@ -994,6 +996,24 @@
     });
     editor.addEventListener('input', () => changeText(selected, editor.value));
     bibEditor.addEventListener('input', () => changeText('bibtex', bibEditor.value));
+    figureButton.addEventListener('click', () => {
+      const section = selected;
+      const targetDraft = draft;
+      const options = {trigger: figureButton, manuscriptId: manuscript?.id, section};
+      if (targetDraft && section !== 'bibtex' && !busy && !loading) {
+        options.onInsertLatex = snippet => {
+          if (session !== owner || draft !== targetDraft || selected !== section || busy || loading) {
+            throw new Error('当前论文章节已变更。');
+          }
+          if (typeof snippet !== 'string' || !snippet.trim()) throw new Error('配图 LaTeX 代码块为空。');
+          const text = value(section);
+          editor.value = text ? text + '\n\n' + snippet : snippet;
+          changeText(section, editor.value);
+          note('已插入配图 LaTeX 代码块，记得保存手稿');
+        };
+      }
+      window.PaperFigureStudio?.open?.(options);
+    });
     el('save').addEventListener('click', () => {
       if (el('save').disabled) return;
       return write(url(), 'PUT', {...patch(), expected_revision: manuscript.revision}, '手稿已保存。');

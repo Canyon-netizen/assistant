@@ -277,6 +277,7 @@
         <button type="button" class="ah-button" data-ah-open="code-workbench" aria-haspopup="dialog">🖥️ 代码与实验工作台</button>
         <button type="button" class="ah-button" data-ah-open="gpu-cluster" aria-haspopup="dialog">🧪 实验室 GPU 与防封号</button>
         <button type="button" class="ah-button" data-ah-open="paper-studio" aria-haspopup="dialog">📝 论文精修与红队工作台</button>
+        <button type="button" class="ah-button" data-ah-open="paper-figure" aria-haspopup="dialog">📊 论文配图顾问</button>
         <button type="button" class="ah-button" data-ah-open="multi-option" aria-haspopup="dialog">🔀 多方案生成与对比选择</button>
         <button type="button" class="ah-button" data-ah-open="token-efficiency" aria-haspopup="dialog">📈 Token 使用效率分析</button>
         <button type="button" class="ah-button" data-ah-open="analytics">📊 查看 Token 用量与偏好</button>
@@ -390,6 +391,7 @@
       if (action === 'code-workbench') return window.CodeWorkbench?.open({trigger: el('shell-runtime-pill')});
       if (action === 'gpu-cluster') return window.GpuClusterPanel?.open?.({trigger: el('shell-runtime-pill')});
       if (action === 'paper-studio') return window.PaperStudio?.open?.({trigger: el('shell-runtime-pill')});
+      if (action === 'paper-figure') return window.PaperFigureStudio?.open?.({trigger: el('shell-runtime-pill')});
       if (action === 'multi-option') return window.MultiOptionStudio?.open?.();
       if (action === 'token-efficiency') return window.TokenEfficiencyPanel?.open?.();
       if (action === 'analytics') return openAnalytics();

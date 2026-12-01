@@ -276,6 +276,12 @@ def _register_module_routes(app) -> List[str]:
 
     _try("paper_studio", _register_paper_studio_routes)
 
+    def _register_paper_figure_routes():
+        from app.backend import paper_figure_api
+        paper_figure_api.register_paper_figure_routes(app)
+
+    _try("paper_figure", _register_paper_figure_routes)
+
     def _register_token_efficiency_routes():
         from app.backend import token_efficiency_api
         token_efficiency_api.register_token_efficiency_routes(app)
