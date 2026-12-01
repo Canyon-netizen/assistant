@@ -217,8 +217,8 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
       <div class="feature">
         <span class="icon">🔌</span>
         <div>
-          <h3>灵活接入</h3>
-          <p>支持 Ollama 和 OpenAI API</p>
+          <h3>免 Key / 灵活接入</h3>
+          <p>支持免 Key 本地 CLI（MiniMax Code / Claude Code / Codex）、Ollama 与 OpenAI 兼容 API</p>
         </div>
       </div>
       <div class="feature">
@@ -345,13 +345,14 @@ async function finishSetup() {
 
   // Save profile
   try {
-    await fetch('/setup/profile', {
+    const response = await fetch('/setup/profile', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({profile: selectedProfile})
     });
+    if (!response.ok) console.warn(`保存使用身份失败（HTTP ${response.status}），将继续进入主界面。`);
   } catch (e) {
-    console.error('保存 profile 失败:', e);
+    console.warn('保存使用身份失败，将继续进入主界面。', e);
   }
 
   // Mark as onboarded

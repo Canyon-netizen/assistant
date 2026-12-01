@@ -18,6 +18,8 @@ const POLL_WATCHDOG_MS = 600000;
 async function openOnboarding() {
   const modal = document.getElementById('onboarding-modal');
   if (!modal) return;
+  _obCliAgentsEpoch++;
+  _obCliProviderChosen = false;
   modal.classList.add('open');
   obCurrentStep = 1;
   obUpdateStepUI();
@@ -32,6 +34,7 @@ function closeOnboarding() {
   _obConfigLoadEpoch++;
   _obTestEpoch++;
   _obModelsEpoch++;
+  _obCliAgentsEpoch++;
   const modal = document.getElementById('onboarding-modal');
   if (modal) modal.classList.remove('open');
 }
@@ -45,6 +48,12 @@ async function obNextStep() {
     const source = document.querySelector('input[name="llm-source"]:checked')?.value || 'ollama';
     obToggleConfig(source);
 
+    if (source === 'cli') {
+      obCurrentStep = 2;
+      obUpdateStepUI();
+      await obLoadCliAgents();
+      return;
+    }
     if (source === 'ollama') {
       await obLoadOllamaModels();
     }
@@ -81,6 +90,7 @@ async function obNextStep() {
  */
 function obPrevStep() {
   if (obCurrentStep > 1) {
+    if (obCurrentStep === 2) _obCliAgentsEpoch++;
     obCurrentStep--;
     obUpdateStepUI();
   }
@@ -105,10 +115,63 @@ function obUpdateStepUI() {
  * 切换配置区域显示
  */
 function obToggleConfig(source) {
+  const cliConfig = document.getElementById('ob-cli-config');
   const ollamaConfig = document.getElementById('ob-ollama-config');
   const openaiConfig = document.getElementById('ob-openai-config');
+  if (cliConfig) cliConfig.style.display = source === 'cli' ? 'block' : 'none';
   if (ollamaConfig) ollamaConfig.style.display = source === 'ollama' ? 'block' : 'none';
   if (openaiConfig) openaiConfig.style.display = source === 'openai' ? 'block' : 'none';
+}
+
+function _obCliDraft() {
+  return {
+    provider: document.getElementById('ob-cli-provider')?.value || 'minimax_code',
+    llm_model: (document.getElementById('ob-cli-model')?.value || '').trim(),
+  };
+}
+
+function _obRenderCliStatus() {
+  const hint = document.getElementById('ob-cli-status-hint');
+  if (!hint || !_obCliAgents) return;
+  const agent = _obCliAgents.get(_obCliDraft().provider);
+  if (!agent) { hint.textContent = '未收到该 CLI 的安装状态，可刷新检测。'; return; }
+  hint.textContent = [agent.installed ? '已安装' : '未安装', agent.binary, agent.message,
+    agent.suggestion || (!agent.installed ? '请先安装并登录此 CLI。' : '')].filter(Boolean).join(' · ');
+}
+
+async function obLoadCliAgents() {
+  const select = document.getElementById('ob-cli-provider');
+  if (!select) return;
+  const hint = document.getElementById('ob-cli-status-hint');
+  const epoch = ++_obCliAgentsEpoch;
+  _obCliAgents = null;
+  for (const option of select.options || []) option.label = option.textContent;
+  if (hint) hint.textContent = '正在检测本机 CLI…';
+  try {
+    const response = await fetch('/api/cli-agents/status');
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const data = await response.json();
+    if (epoch !== _obCliAgentsEpoch) return;
+    if (data.status !== 'ok' || !Array.isArray(data.agents)) throw new Error('CLI 检测响应无法判读');
+    _obCliAgents = new Map(data.agents.map(agent => [agent.provider, agent]));
+    for (const option of select.options || []) {
+      const agent = _obCliAgents.get(option.value);
+      if (agent) option.label = option.textContent + (agent.installed ? ' · 已安装' : ' · 未安装');
+    }
+    const draft = _obCliDraft();
+    if (!_obCliProviderChosen && !draft.llm_model && !_obCliAgents.get(draft.provider)?.installed) {
+      const detected = _obCliProviders.find(provider => _obCliAgents.get(provider)?.installed);
+      if (detected) {
+        select.value = detected;
+        _obInvalidateConnectionTest();
+      }
+    }
+    _obRenderCliStatus();
+  } catch (error) {
+    if (epoch === _obCliAgentsEpoch && hint) {
+      hint.textContent = 'CLI 检测失败：' + error.message + '。可刷新检测或继续保存。';
+    }
+  }
 }
 
 /**
@@ -179,7 +242,9 @@ async function obPostSettings(payload) {
   for (const [key, value] of Object.entries(payload)) {
     if (key === 'llm_api_key') {
       if (data.settings[key] !== '***') throw new Error('后端没有确认密钥已保存');
-    } else if (String(data.settings[key] || '').replace(/\/$/, '') !== String(value).replace(/\/$/, '')) {
+    } else if (_obCliProviders.includes(payload.provider)
+      ? data.settings[key] !== value
+      : String(data.settings[key] || '').replace(/\/$/, '') !== String(value).replace(/\/$/, '')) {
       throw new Error('后端保存的配置与当前填写不一致：' + key);
     }
   }
@@ -196,7 +261,10 @@ async function obSaveConfig() {
   const source = document.querySelector('input[name="llm-source"]:checked')?.value || 'ollama';
 
   try {
-    if (source === 'ollama') {
+    if (source === 'cli') {
+      _obCliProviderChosen = true;
+      await obPostSettings(_obCliDraft());
+    } else if (source === 'ollama') {
       const model = document.getElementById('ob-ollama-model')?.value?.trim() || '';
       const url = (document.getElementById('ob-ollama-url')?.value || 'http://localhost:11434').trim().replace(/\/+$/, '');
       if (!model) { alert('请选择可用模型，或跳过后在设置中配置'); return false; }
@@ -811,7 +879,11 @@ document.addEventListener('click', (e) => {
     document.querySelectorAll('.llm-source-option').forEach(o => o.classList.remove('selected'));
     option.classList.add('selected');
     const radio = option.querySelector('input');
-    if (radio) radio.checked = true;
+    if (radio && !radio.checked) {
+      const previous = document.querySelector('input[name="llm-source"]:checked')?.value;
+      radio.checked = true;
+      if (radio.value === 'cli' || previous === 'cli') _obInvalidateConnectionTest();
+    }
   }
 });
 
@@ -829,12 +901,23 @@ let _obSavedConfig = {};
 let _obConfigLoadEpoch = 0;
 let _obTestEpoch = 0;
 let _obModelsEpoch = 0;
+let _obCliAgentsEpoch = 0;
+let _obCliAgents = null;
+let _obCliProviderChosen = false;
+const _obCliProviders = ['minimax_code', 'claude_code', 'codex_cli'];
 const _obWatchedDraft = new WeakSet();
-const _obDraftIds = ['ob-ollama-url', 'ob-ollama-model', 'ob-api-url', 'ob-api-model', 'ob-api-key'];
+const _obDraftIds = ['ob-ollama-url', 'ob-ollama-model', 'ob-api-url', 'ob-api-model', 'ob-api-key',
+  'ob-cli-provider', 'ob-cli-model'];
 
 function _obDraftSnapshot() {
   return JSON.stringify([document.querySelector('input[name="llm-source"]:checked')?.value,
     ..._obDraftIds.map(id => document.getElementById(id)?.value || '')]);
+}
+
+function _obInvalidateConnectionTest() {
+  _obTestEpoch++;
+  const label = document.getElementById('ob-connection-result');
+  if (label && label.textContent) label.textContent = '填写已改变，请重新测试';
 }
 
 function _obWatchDraft() {
@@ -843,9 +926,11 @@ function _obWatchDraft() {
     if (!field || _obWatchedDraft.has(field)) continue;
     _obWatchedDraft.add(field);
     const changed = () => {
-      _obTestEpoch++;
-      const label = document.getElementById('ob-connection-result');
-      if (label && label.textContent) label.textContent = '填写已改变，请重新测试';
+      _obInvalidateConnectionTest();
+      if (field === document.getElementById('ob-cli-provider')) {
+        _obCliProviderChosen = true;
+        _obRenderCliStatus();
+      }
     };
     field.addEventListener('input', changed);
     field.addEventListener('change', changed);
@@ -879,15 +964,19 @@ async function _obLoadSavedConfig() {
     if (epoch !== _obConfigLoadEpoch) return;
     _obSavedConfig = saved;
     if (snapshot !== _obDraftSnapshot()) return; // 慢响应不能覆盖用户正在填写的值。
-    const source = saved.provider === 'openai' ? 'openai' : 'ollama';
+    const isCli = _obCliProviders.includes(saved.provider);
+    const source = isCli ? 'cli' : saved.provider === 'openai' ? 'openai' : 'ollama';
     document.querySelectorAll('input[name="llm-source"]').forEach(input => { input.checked = input.value === source; });
     document.querySelectorAll('.llm-source-option').forEach(option => {
       option.classList.toggle('selected', option.querySelector('input')?.value === source);
     });
     const values = { 'ob-ollama-url': source === 'ollama' && saved.llm_base_url ? saved.llm_base_url : 'http://localhost:11434',
       'ob-api-url': source === 'openai' && saved.llm_base_url ? saved.llm_base_url : 'https://api.openai.com/v1',
-      'ob-api-model': source === 'openai' && saved.llm_model ? saved.llm_model : '' };
+      'ob-api-model': source === 'openai' && saved.llm_model ? saved.llm_model : '',
+      'ob-cli-provider': isCli ? saved.provider : 'minimax_code',
+      'ob-cli-model': isCli ? saved.llm_model || '' : '' };
     for (const [id, value] of Object.entries(values)) { const field = document.getElementById(id); if (field) field.value = value; }
+    _obCliProviderChosen = isCli;
     const key = document.getElementById('ob-api-key');
     if (key) { key.value = ''; key.placeholder = saved.llm_api_key === '***' ? '已保存；同一服务留空沿用' : '填写 API Key'; }
     obToggleConfig(source);
@@ -918,6 +1007,10 @@ async function obTestConnection() {
   const epoch = ++_obTestEpoch;
   const draft = () => {
     const provider = document.querySelector('input[name="llm-source"]:checked')?.value || 'ollama';
+    if (provider === 'cli') {
+      const cli = _obCliDraft();
+      return { provider: cli.provider, base_url: '', model: cli.llm_model, api_key: '' };
+    }
     return { provider,
     base_url: document.getElementById(provider === 'ollama' ? 'ob-ollama-url' : 'ob-api-url')?.value || '',
     model: document.getElementById(provider === 'ollama' ? 'ob-ollama-model' : 'ob-api-model')?.value || '',
@@ -925,7 +1018,7 @@ async function obTestConnection() {
   };
   const body = draft(), signature = JSON.stringify(body);
   const provider = body.provider;
-  if (!body.model) { if (label) label.textContent = '请先选择或填写模型'; return; }
+  if (!body.model && !_obCliProviders.includes(provider)) { if (label) label.textContent = '请先选择或填写模型'; return; }
   if (provider === 'openai' && !body.api_key) {
     if (!_obCanReuseKey(provider, body.base_url)) { if (label) label.textContent = '新服务地址需要填写 API Key'; return; }
     body.api_key = '__SAVED__';
