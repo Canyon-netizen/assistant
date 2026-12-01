@@ -74,11 +74,13 @@ _HELP = (
     "/ask 总结当前研究进度\n"
     "/approve <run_id> 同意 · /reject <run_id> [原因] 拒绝\n"
     "/metrics <指标草案> 指标审计 · /scoop <研究构想> 碰撞审计\n"
+    "/sa <目标> SuperAgent 派单\n"
     "/arxiv <编号或链接> 添加论文 · /help 命令指南"
 )
 _ALIASES = {
     "帮助": "/help", "状态": "/status", "同意": "/approve", "批准": "/approve",
     "拒绝": "/reject", "指标": "/metrics", "撞车": "/scoop", "添加论文": "/arxiv",
+    "总控": "/sa",
 }
 
 
@@ -412,8 +414,9 @@ def _reply(channel, title, body, status):
 class IMBotGateway:
     """单个 FastAPI 实例内共享配置锁、事件审计和审批回执。"""
 
-    def __init__(self):
+    def __init__(self, superagent_getter=None):
         self.config_path = data_root() / "im_bot_config.json"
+        self._superagent_getter = superagent_getter
         self._config_lock = threading.Lock()
         self._event_lock = threading.Lock()
         self._decision_lock = threading.Lock()
@@ -515,6 +518,32 @@ class IMBotGateway:
                     self._decisions.popitem(last=False)
             return self._decisions[key]
 
+    def _superagent(self, argument, event, project_id, simulate):
+        channel = event.source if event.source in ("feishu", "wecom", "telegram") else "api"
+        if simulate or not argument:
+            from core.superagent import SuperAgentStore
+
+            # Kernel 初始化会恢复排队任务，预览与用法查询只读取概览。
+            overview = SuperAgentStore().overview()
+            counts = f"运行中 {overview['running_count']} 项，待审批 {overview['pending_approval_count']} 项。"
+            if not argument:
+                return "ok", f"用法 /sa <目标>\n{counts}"
+            return "ok", f"模拟预览（{channel}）\n{counts}\n目标 {argument}"
+
+        kernel = self._superagent_getter() if self._superagent_getter is not None else None
+        if kernel is None:
+            return "unavailable", "SuperAgent 暂不可用。"
+
+        result = kernel.dispatch(
+            argument, channel=channel, thread_id=f"im:{event.source}:{event.target}" if event.target else "",
+            sender_id=event.metadata.get("sender_id") or "default", project_id=project_id,
+        )
+        lines = [result["decision"]]
+        lines.extend(f"{task['task_id']} · {task['title'][:64]}" for task in result["tasks"])
+        if result["reply_text"]:
+            lines.append(result["reply_text"])
+        return "ok", "\n".join(lines)
+
     def _dispatch(self, event, project_id, *, simulate=False, bot_username=None):
         command, argument = _command_parts(event.content, bot_username=bot_username)
         if command is None:
@@ -541,21 +570,26 @@ class IMBotGateway:
         elif command == "/arxiv":
             title = "arXiv 论文"
             status, body = _arxiv(argument, simulate)
+        elif command in ("/sa", "/superagent"):
+            title = "SuperAgent 总控"
+            status, body = self._superagent(argument, event, project_id, simulate)
         else:
             title = "科研 Bot"
             body = f"当前项目 {project_id or '未绑定'}。可用命令\n{_HELP}"
         return _reply(event.source, title, body, status)
 
-    def dispatch_command(self, sender_id, text, *, channel, project_id="", simulate=False):
+    def dispatch_command(self, sender_id, text, *, channel, project_id="", simulate=False, target=""):
         """供已验证身份的本机调用方派发指令。"""
         text = _clean_text(text)
         if channel not in _CHANNELS or not _id(sender_id) or not text.strip() or len(text) > _MAX_TEXT:
             raise HTTPException(422, "请提供有效的频道、发送者和指令文本")
         if not isinstance(project_id, str) or (project_id and not _id(project_id)):
             raise HTTPException(422, "项目 ID 无效")
+        if not isinstance(target, str) or (target and not _id(target)):
+            raise HTTPException(422, "会话 ID 无效")
         settings = self._read_config()[channel] if not project_id or channel == "telegram" else {}
         project_id = project_id or settings["default_project_id"]
-        event = BridgeMessage(uuid4().hex, channel, "", content=text.strip(), metadata={"sender_id": _id(sender_id)})
+        event = BridgeMessage(uuid4().hex, channel, target, content=text.strip(), metadata={"sender_id": _id(sender_id)})
         return self._run(event, project_id, simulate=simulate, bot_username=settings.get("bot_username"))
 
     def _run(self, event, project_id, *, simulate=False, bot_username=None):
@@ -1100,7 +1134,7 @@ async def _json_body(request: Request):
 
 
 def register_im_bot_routes(app: FastAPI) -> None:
-    gateway = IMBotGateway()
+    gateway = IMBotGateway(superagent_getter=lambda: getattr(app.state, "get_superagent_kernel", lambda: None)())
     connectors = IMConnectorManager(gateway)
     local = APIRouter(dependencies=[Depends(_local)], route_class=_LocalIMRoute)
     lifespan = app.router.lifespan_context

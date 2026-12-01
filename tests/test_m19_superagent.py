@@ -401,11 +401,11 @@ def test_default_planner_and_model_worker_use_fenced_json_session_and_ledger(bui
     kernel = build(None)
     with client_for(kernel) as client:
         response = client.post(f"{PREFIX}/dispatch", json={"text": "整理文献", "project_id": "test"})
-    assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
-    event = response.json()
-    assert event["planning_mode"] == "llm"
-    task_id, = event["task_ids"]
-    task = await_task(kernel, task_id, "completed", reclaimed=True)
+        assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+        event = response.json()
+        assert event["planning_mode"] == "llm"
+        task_id, = event["task_ids"]
+        task = await_task(kernel, task_id, "completed", reclaimed=True)
     assert keys == ["", f"sa:{task_id}"]
     assert task["model_name"] == "mock-model" and task["tokens_used"] == 11
     assert Path(task["artifacts"][0]).read_text(encoding="utf-8") == "# 文献汇总"

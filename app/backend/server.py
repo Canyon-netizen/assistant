@@ -300,6 +300,12 @@ def _register_module_routes(app) -> List[str]:
 
     _try("domain_evolution", _register_domain_evolution_routes)
 
+    def _register_superagent_routes():
+        from app.backend import superagent_api
+        superagent_api.register_superagent_routes(app, start_watchdog=True)
+
+    _try("superagent", _register_superagent_routes)
+
     from app.backend import submission_rebuttal as submission_rebuttal_mod
     _try("submission_rebuttal", submission_rebuttal_mod.register_submission_rebuttal_routes, app)
     from app.backend import home_today as home_today_mod
