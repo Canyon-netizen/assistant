@@ -14,12 +14,7 @@ name: Release
 #   macOS   —— **已验证**。2026-10-01 在 M4 Pro 上实跑：
 #             build_app.sh 产出 dist/ResearchAssistant.app，
 #             dmg_build.sh 能越过「找不到 app」并走到 hdiutil create。
-#   Windows —— **未验证**。Mac 上无法构建。已知两处静态可见的缺陷，
-#             本轮只修了能确认的（见下），能否一次跑通要看 CI 结果：
-#               ① build_app.ps1 的 DIST_DIR 指向 packaging/windows/dist，
-#                  而 app.iss 从 <repo>/dist/ 读 —— 两个不同目录
-#               ② APP_NAME 在 spec("Assistant") / app.iss("Research Assistant")
-#                  / OutputBaseFilename("AssistantSetup") 三处不一致
+#   Windows —— 在 CI 构建便携 ZIP 与 Inno Setup 安装包。
 #   Linux   —— **未验证**。AppImage 依赖下载 appimagetool，
 #             脚本自带 tar 兜底，但没在 Linux 上跑过
 #
@@ -62,7 +57,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      # Linux 缺 Qt 系统库，pywebview[qt] 装不上；mac/win 由 pip 装 PyQt5。
+      # Linux 的 Qt 后端需要额外的系统库。
       - name: Install Linux system deps
         if: matrix.platform == 'linux'
         run: |
@@ -92,25 +87,45 @@ jobs:
             packaging/macos/Info.plist).app" \
             || { echo "构建产物名与 Info.plist 不一致"; exit 1; }
           VERSION="${GITHUB_REF_NAME#v}"
-          bash packaging/macos/dmg_build.sh || {
+          bash packaging/macos/dmg_build.sh --skip-layout || {
             echo "::warning::DMG 构建失败（通常是 hdiutil 在 runner 上不可用）"
             echo "::warning::退回上传裸 .app"
-            tar -czf "ResearchAssistant-${VERSION}-macos-app.tar.gz" -C dist ResearchAssistant.app
+            tar -czf "dist/ResearchAssistant-${VERSION}-macos-app.tar.gz" -C dist ResearchAssistant.app
           }
 
       - name: Build (Windows)
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Continue"
-          & packaging\windows\build_app.ps1
-          # app.iss 要 Inno Setup，runner 上默认没有。装得上就出 .exe，
-          # 装不上就交 pyinstaller 产出的目录 —— 至少有东西可下载。
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (Test-Path $iscc) {
-            & $iscc packaging\windows\app.iss
-          } else {
-            Write-Host "::warning::Inno Setup 不在 runner 上，跳过 .exe 打包"
+          $ErrorActionPreference = "Stop"
+          python scripts/make_icon.py app/assets/icon.svg packaging/windows/icon.ico
+          if ($LASTEXITCODE -ne 0) {
+            throw "Icon generation failed with exit code $LASTEXITCODE"
+          }
+          & packaging\windows\build_app.ps1 -Clean
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "dist\Assistant\Assistant.exe" -PathType Leaf)) {
+            throw "Windows build failed to produce dist\Assistant\Assistant.exe"
+          }
+          Compress-Archive -Path "dist\Assistant\*" -DestinationPath "dist\ResearchAssistant-windows-x64-portable.zip" -Force
+
+          $isccPaths = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $isccPaths | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) {
+              throw "Inno Setup installation failed with exit code $LASTEXITCODE"
+            }
+            $iscc = $isccPaths | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          }
+          if (-not $iscc) {
+            throw "Could not find Inno Setup 6 ISCC.exe"
+          }
+          & $iscc packaging\windows\app.iss
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "dist\AssistantSetup.exe" -PathType Leaf)) {
+            throw "ISCC failed to produce dist\AssistantSetup.exe (exit code $LASTEXITCODE)"
           }
 
       - name: Build (Linux)
@@ -124,6 +139,8 @@ jobs:
           }
 
       - name: Collect artifacts
+        # 安装包编译失败时，仍上传已经生成的便携 ZIP。
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: researchassistant-${{ matrix.platform }}

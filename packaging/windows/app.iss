@@ -7,7 +7,7 @@
 #define MyAppPublisher "Research Assistant"
 #define MyAppExeName "Assistant.exe"
 #define MyAppAssocName "Research Assistant"
-#define MyAppURL "https://github.com/your-repo/research-assistant"
+#define MyAppURL "https://github.com/Canyon-netizen/assistant"
 
 [Setup]
 ; Require admin only for per-machine install; we use per-user so no UAC needed
@@ -25,7 +25,9 @@ LicenseFile=..\..\LICENSE
 InfoBeforeFile=..\..\DISCLAIMER.md
 OutputDir=..\..\dist
 OutputBaseFilename=AssistantSetup
+#if FileExists(AddBackslash(SourcePath) + "icon.ico")
 SetupIconFile=icon.ico
+#endif
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
@@ -34,18 +36,22 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-; Unicode support
-Unicode=yes
-; Sign the installer if signtool is available
+; For signed builds, define cert_thumb and register the signtool command with ISCC.
+#ifdef cert_thumb
 SignTool=signtool sign /sha1 {#cert_thumb} /fd sha256 /tr http://timestamp.digicert.com /td sha256 $f
+#endif
 
 [Languages]
-Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
+#if FileExists(AddBackslash(CompilerPath) + "Languages\ChineseSimplified.isl")
+Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+#endif
 
 [CustomMessages]
+#if FileExists(AddBackslash(CompilerPath) + "Languages\ChineseSimplified.isl")
 chinesesimplified.LaunchApp=运行 Research Assistant
 chinesesimplified.CreateDesktopIcon=创建桌面快捷方式
+#endif
 english.LaunchApp=Launch Research Assistant
 english.CreateDesktopIcon=Create Desktop Shortcut
 
@@ -69,7 +75,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{#MyAppName}"; ValueType: string; ValueName: "DisplayName"; ValueData: "{#MyAppName}"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{#MyAppName}"; ValueType: string; ValueName: "DisplayVersion"; ValueData: "{#MyAppVersion}"
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{#MyAppName}"; ValueType: string; ValueName: "DisplayIcon"; ValueData: "{app}\{#MyAppExeName}"
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{#MyAppName}"; ValueType: string; ValueName: "Publisher"; ValueData: "{#MyMyAppPublisher}"
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{#MyAppName}"; ValueType: string; ValueName: "Publisher"; ValueData: "{#MyAppPublisher}"
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{#MyAppName}"; ValueType: string; ValueName: "UninstallString"; ValueData: """{app}\Uninstall.exe"""
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{#MyAppName}"; ValueType: string; ValueName: "InstallLocation"; ValueData: "{app}"
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{#MyAppName}"; ValueType: string; ValueName: "URLInfoAbout"; ValueData: "{#MyAppURL}"

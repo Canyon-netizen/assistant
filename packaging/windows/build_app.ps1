@@ -10,10 +10,12 @@
 #>
 
 param(
-    [switch]$Clean,        # --clean: remove build/dist dirs before building
+    [switch]$Clean,        # Remove this build's work and output directories
     [switch]$Verbose,      # -Verbose: show pyinstaller output
     [switch]$DryRun       # Dry-run: show what would be done without executing
 )
+
+$ErrorActionPreference = "Stop"
 
 # ─── Configuration ───────────────────────────────────────────────────────────
 # $APP_NAME 是**产物目录名**，必须与 pyinstaller.spec 的 APP_NAME 一致
@@ -40,10 +42,10 @@ $PYINSTALLER = "pyinstaller"
 # ─── Helpers ─────────────────────────────────────────────────────────────────
 function Get-PythonVersion {
     $py = Get-Command python -ErrorAction SilentlyContinue
-    if (-not $py) { $py = Get-Command python3 -ErrorAction SilentlyContinue }
     if (-not $py) { return $null }
     try {
         $ver = & $py.Source -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"
+        if ($LASTEXITCODE -ne 0) { return $null }
         return [version]$ver
     } catch { return $null }
 }
@@ -74,46 +76,39 @@ function Install-PyInstaller {
 }
 
 function Test-PyInstaller {
-    $result = & python -m pyinstaller --version 2>$null
-    if ($LASTEXITCODE -eq 0) {
-        Write-Host "PyInstaller $($result.Trim()) detected." -ForegroundColor Green
-        return $true
+    try {
+        $result = & python -m PyInstaller --version 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host "PyInstaller $($result.Trim()) detected." -ForegroundColor Green
+            return $true
+        }
+    } catch {
+        return $false
     }
     return $false
 }
 
 function Clean-BuildDirs {
+    $appOutput = Join-Path $DIST_DIR $APP_NAME
     if ($DryRun) {
-        Write-Host "[DryRun] Would remove: $BUILD_DIR, $DIST_DIR" -ForegroundColor Cyan
+        Write-Host "[DryRun] Would remove: $BUILD_DIR, $appOutput" -ForegroundColor Cyan
         return
     }
-    if (Test-Path $BUILD_DIR) {
-        Remove-Item -Recurse -Force $BUILD_DIR
-        Write-Host "Removed: $BUILD_DIR" -ForegroundColor Green
+    foreach ($path in @($BUILD_DIR, $appOutput)) {
+        if (Test-Path -LiteralPath $path) {
+            Remove-Item -LiteralPath $path -Recurse -Force
+            Write-Host "Removed: $path" -ForegroundColor Green
+        }
     }
-    if (Test-Path $DIST_DIR) {
-        Remove-Item -Recurse -Force $DIST_DIR
-        Write-Host "Removed: $DIST_DIR" -ForegroundColor Green
-    }
-}
-
-function Get-ProjectRoot {
-    # If running from packaging/windows/, go up one level
-    $root = $PSScriptRoot
-    if ((Split-Path $root -Leaf) -eq "windows") {
-        return Split-Path $root -Parent
-    }
-    return $root
 }
 
 # ─── Main ─────────────────────────────────────────────────────────────────────
 Write-Host ""
 Write-Host "========================================" -ForegroundColor Magenta
-Write-Host "  Research Assistant — Windows Builder" -ForegroundColor Magenta
+Write-Host "  Research Assistant - Windows Builder" -ForegroundColor Magenta
 Write-Host "========================================" -ForegroundColor Magenta
 Write-Host ""
 
-$PROJECT_ROOT = Get-ProjectRoot
 Write-Host "Project root: $PROJECT_ROOT"
 Write-Host "Spec file   : $SPEC_FILE"
 Write-Host ""
@@ -137,46 +132,55 @@ if (-not (Test-PyInstaller)) {
     }
 }
 
-# 3. Create build/dist dirs
-if (-not $DryRun) {
-    $null = New-Item -ItemType Directory -Force -Path $BUILD_DIR | Out-Null
-    $null = New-Item -ItemType Directory -Force -Path $DIST_DIR | Out-Null
-}
-
-# 4. Clean if requested
-if ($Clean) {
-    Clean-BuildDirs
-}
-
-# 5. Resolve spec file path
+# 3. Check the spec and generate the icon if needed
 if (-not (Test-Path $SPEC_FILE)) {
     Write-Error "Spec file not found: $SPEC_FILE"
     exit 1
 }
 
-# 6. Run PyInstaller
+$icon = Join-Path $PSScriptRoot "icon.ico"
+$iconScript = Join-Path $PROJECT_ROOT "scripts\make_icon.py"
+$iconSource = Join-Path $PROJECT_ROOT "app\assets\icon.svg"
+if (-not (Test-Path $icon) -and (Test-Path $iconScript) -and (Test-Path $iconSource)) {
+    if ($DryRun) {
+        Write-Host "[DryRun] Would generate: $icon" -ForegroundColor Cyan
+    } else {
+        python $iconScript $iconSource $icon
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $icon -PathType Leaf)) {
+            throw "Failed to generate $icon"
+        }
+    }
+}
+
+if ($Clean) {
+    Clean-BuildDirs
+}
+
+# 4. Run PyInstaller
 Write-Host ""
 Write-Host "Running PyInstaller (onedir, windowed)..." -ForegroundColor Yellow
 $pyArgs = @(
-    "--onedir",
-    "--windowed",
-    "--specpath", $PSScriptRoot,
+    "--noconfirm",
     "--distpath", $DIST_DIR,
     "--workpath", $BUILD_DIR,
     $SPEC_FILE
 )
 
 if ($Verbose) {
-    Write-Host "Command: python -m pyinstaller $($pyArgs -join ' ')" -ForegroundColor Cyan
+    Write-Host "Command: python -m PyInstaller $($pyArgs -join ' ')" -ForegroundColor Cyan
 }
 
 if ($DryRun) {
-    Write-Host "[DryRun] Would run: python -m pyinstaller $($pyArgs -join ' ')" -ForegroundColor Cyan
+    Write-Host "[DryRun] Would run: python -m PyInstaller $($pyArgs -join ' ')" -ForegroundColor Cyan
 } else {
-    python -m pyinstaller @pyArgs
-    if ($LASTEXITCODE -ne 0) {
-        Write-Error "PyInstaller failed with exit code $LASTEXITCODE"
-        exit 1
+    Push-Location $PROJECT_ROOT
+    try {
+        python -m PyInstaller @pyArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "PyInstaller failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        Pop-Location
     }
     Write-Host ""
     Write-Host "========================================" -ForegroundColor Green
