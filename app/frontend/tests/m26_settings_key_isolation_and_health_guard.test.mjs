@@ -276,7 +276,11 @@ test('保存失败优先显示后端 detail，原密钥仍绑定原服务', asyn
   await h.preset('deepseek');
   await h.edit('key', 'sk-rejected-fixture');
   await h.save();
-  assert.match(h.alerts[0], /后端拒绝切换服务/);
+  assert.deepEqual(h.alerts, []);
+  const feedback = h.el('settings-inline-feedback');
+  assert.equal(feedback.hidden, false);
+  assert.match(feedback.textContent, /后端拒绝切换服务/);
+  assert.match(h.toasts.at(-1), /后端拒绝切换服务/);
   assert.deepEqual(chatCalls, []);
   assert.equal(h.el('settings-llm-key').value, 'sk-rejected-fixture');
   assert.equal(h.ctx.isSavedLLMKeyReusable(), false);

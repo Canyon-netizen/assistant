@@ -25,11 +25,15 @@
   const SEARCH_HIDDEN_ATTR = 'data-search-hidden';
   const FALLBACK_STYLE_ID = 'settings-search-fallback-style';
 
-  // 可搜索单元：覆盖 通用 / LLM / 快捷键 / 关于 四个 Tab
-  // .setting-row  —— settings.html 内联的设置行
-  // .sg-*        —— 通用设置组件（settings-general.html）
-  // .sl-*        —— LLM 设置组件（settings-llm.html）
-  // .shortcut-table tbody tr / .about-info —— 快捷键表、关于页
+  // 可搜索单元：覆盖 通用 / LLM / 联网检索 / 本地模型与向量 / 个人记忆 / IM 机器人 / 快捷键 / 关于
+  // .setting-row          —— settings.html 内联的设置行
+  // .sg-*                 —— 通用设置组件（settings-general.html）
+  // .sl-*                 —— LLM 设置组件（settings-llm.html）
+  // .mm-*                 —— 本地模型与向量管理（model-manager.html）
+  // .personal-memory-card —— 个人记忆卡片（personal-memory.html）
+  // .im-card              —— IM 机器人频道卡（im-bot-settings.js）
+  // #tab-web-search .form-group —— 联网检索表单项
+  // .shortcut-table tbody tr / .sc-table tbody tr / .about-info —— 快捷键表、关于页
   const UNIT_SELECTOR = [
     '.setting-row',
     '.sg-group',
@@ -37,6 +41,13 @@
     '.sl-group',
     '.sl-slider-row',
     '.shortcut-table tbody tr',
+    '.sc-table tbody tr',
+    '.mm-status-card',
+    '.mm-model-item',
+    '.mm-embed-row',
+    '.personal-memory-card',
+    '.im-card',
+    '#tab-web-search .form-group',
     '.about-info',
   ].join(',');
 
@@ -64,6 +75,7 @@
   let bound = false;             // 事件是否已绑定（幂等）
   let modalBound = false;        // 面板开关观察器是否已挂
   let observer = null;           // 监听面板内容变化（组件延迟注入时重算命中）
+  const autoOpenedDetails = new Set(); // 记录搜索自动展开的 <details>，清空时恢复折叠
 
   // ── 作用域限定：全部 DOM 查询限定在 #settings-modal 内 ──
 
@@ -164,9 +176,31 @@
   // ── 显隐 / 高亮 ──
 
   function setUnitState(unit, matched) {
-    // 改用 data-search-hidden 属性控制搜索过滤，绝不覆盖行内 style.display
+    // 改用 data-search-hidden 属性控制搜索过滤，绝不覆盖行内样式
     setSearchHidden(unit, !matched);
     unit.classList.toggle(HIT_CLASS, !!matched);
+    if (matched) expandEnclosingDetails(unit);
+  }
+
+  /** 若命中项被 <details> 折叠包裹，则自动展开并记录以便清空搜索时还原 */
+  function expandEnclosingDetails(unit) {
+    let cur = unit && unit.parentElement;
+    while (cur) {
+      const tag = String(cur.tagName || cur.tag || '').toLowerCase();
+      if (tag === 'details' && !cur.open) {
+        cur.open = true;
+        autoOpenedDetails.add(cur);
+      }
+      cur = cur.parentElement;
+    }
+  }
+
+  /** 折叠此前由搜索自动展开的 <details>（不动用户手动展开的） */
+  function restoreAutoOpenedDetails() {
+    autoOpenedDetails.forEach((details) => {
+      details.open = false;
+    });
+    autoOpenedDetails.clear();
   }
 
   function clearTabHints() {
@@ -197,6 +231,9 @@
     getSettingsTabs().forEach((t) => {
       t.classList.toggle('active', t.dataset.tab === tabKey);
     });
+    if (typeof window !== 'undefined' && typeof window.syncSettingsFooter === 'function') {
+      window.syncSettingsFooter();
+    }
   }
 
   function rememberActivePanel() {
@@ -271,6 +308,7 @@
       }
 
       rememberActivePanel();
+      restoreAutoOpenedDetails();
       const emptyEl = ensureEmptyState(content);
       const panels = Array.prototype.slice.call(content.querySelectorAll('.tab-panel'));
       const panelHits = [];
@@ -352,6 +390,7 @@
     }
 
     clearTabHints();
+    restoreAutoOpenedDetails();
     restoreActivePanel();
 
     const bar = getByIdScoped(BAR_ID);

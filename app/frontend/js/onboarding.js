@@ -3,8 +3,29 @@
 
 let obCurrentStep = 1;
 let _obStepEpoch = 0;
+let _obDirty = false;
+let _obSavedInWizard = false;
 let _obSavedDuringWizard = false;
 let _obFinishing = false;
+
+function _obSetInlineFeedback(message, state = 'error') {
+  const box = document.getElementById('ob-inline-feedback');
+  const text = message ? String(message) : '';
+  if (box) {
+    box.textContent = text;
+    box.hidden = !text;
+    if (box.dataset) box.dataset.state = text ? state : '';
+  }
+  if (text) {
+    if (typeof window !== 'undefined' && window.Chat && typeof window.Chat.toast === 'function') {
+      window.Chat.toast(text, state === 'error' ? 'warn' : state);
+    } else if (!box && typeof showToast === 'function') {
+      showToast(text);
+    } else if (!box && typeof console !== 'undefined' && console.warn) {
+      console.warn('[onboarding]', text);
+    }
+  }
+}
 
 // 索引轮询的兜底上限：10 分钟还没结束就放行（索引继续在后台跑）。
 //
@@ -24,7 +45,11 @@ async function openOnboarding() {
   _obStopFeishu();
   _obCliAgentsEpoch++;
   _obCliProviderChosen = false;
+  _obDirty = false;
+  _obSavedInWizard = false;
   _obSavedDuringWizard = false;
+  _obFinishWarning = '';
+  _obSetInlineFeedback('');
   modal.classList.add('open');
   obCurrentStep = 1;
   obUpdateStepUI();
@@ -43,6 +68,7 @@ function closeOnboarding() {
   _obTestEpoch++;
   _obModelsEpoch++;
   _obCliAgentsEpoch++;
+  _obSetInlineFeedback('');
   const modal = document.getElementById('onboarding-modal');
   if (modal) modal.classList.remove('open');
 }
@@ -91,6 +117,7 @@ async function obGoToStep(step) {
     _obCliAgentsEpoch++;
     _obModelsEpoch++;
   }
+  _obSetInlineFeedback('');
   obCurrentStep = step;
   obUpdateStepUI();
   if (step === 2) await _obPrepareModelStep();
@@ -167,6 +194,8 @@ function obApplyApiPreset(id) {
   if (key && _obNormalizeApiUrl(url.value) !== _obNormalizeApiUrl(preset.base_url)) key.value = '';
   url.value = preset.base_url;
   model.value = preset.model;
+  _obDirty = true;
+  _obSetInlineFeedback('');
   _obSyncApiKeyScope();
   _obInvalidateConnectionTest();
 }
@@ -322,6 +351,7 @@ async function obPostSettings(payload) {
  */
 async function obSaveConfig() {
   const source = document.querySelector('input[name="llm-source"]:checked')?.value || 'ollama';
+  _obSetInlineFeedback('');
 
   try {
     if (source === 'cli') {
@@ -330,7 +360,7 @@ async function obSaveConfig() {
     } else if (source === 'ollama') {
       const model = document.getElementById('ob-ollama-model')?.value?.trim() || '';
       const url = (document.getElementById('ob-ollama-url')?.value || 'http://localhost:11434').trim().replace(/\/+$/, '');
-      if (!model) { alert('请选择可用模型，或跳过后在设置中配置'); return false; }
+      if (!model) { _obSetInlineFeedback('请选择可用模型，或跳过后在设置中配置', 'warn'); return false; }
       await obPostSettings({
         provider: 'ollama',
         ollama_model: model,
@@ -343,7 +373,7 @@ async function obSaveConfig() {
       const model = (document.getElementById('ob-api-model')?.value || '').trim();
 
       if (!apiKey && !_obCanReuseKey('openai', baseUrl)) {
-        alert('请输入 API Key');
+        _obSetInlineFeedback('请输入 API Key', 'warn');
         return false;
       }
 
@@ -354,11 +384,14 @@ async function obSaveConfig() {
         llm_model: model,
       });
     }
+    _obDirty = false;
+    _obSavedInWizard = true;
     _obSavedDuringWizard = true;
+    _obSetInlineFeedback('');
     return true;
   } catch (e) {
-    alert('未能确认配置保存生效：' + e.message
-      + '\n\n向导已停在这一步，改完再点「下一步」。');
+    _obSetInlineFeedback('未能确认配置保存生效：' + e.message
+      + '\n向导已停在这一步，改完再点「下一步」。', 'error');
     return false;
   }
 }
@@ -720,16 +753,69 @@ async function _obShowSuggestions() {
 }
 
 function _obFillFinishText() {
+  const icon = document.getElementById('ob-finish-icon');
   const title = document.getElementById('ob-finish-title');
-  const saved = _obSavedConfig;
-  if (title) title.textContent = _obSavedDuringWizard || saved.llm_model || _obCliProviders.includes(saved.provider)
-    ? '配置已保存' : '完成设置';
   const el = document.getElementById('ob-finish-text');
+  const warnBox = document.getElementById('ob-finish-warning');
+  const warnText = document.getElementById('ob-finish-warning-text');
+  const warnActions = document.getElementById('ob-finish-warning-actions');
+  const backBtn = document.getElementById('ob-finish-back-step2');
+
+  const saved = _obSavedConfig || {};
+  const hasSavedModel = !!(saved.llm_model || _obCliProviders.includes(saved.provider));
+  const hasIndexWarning = !!_obFinishWarning;
+  const unsavedDirty = !!_obDirty;
+  const neverConfigured = !unsavedDirty && !_obSavedInWizard && !hasSavedModel;
+
+  const warnings = [];
+  if (unsavedDirty) {
+    warnings.push('⚠️ 你的模型配置修改尚未保存，可返回第 2 步保存');
+  } else if (neverConfigured) {
+    warnings.push('⚠️ 当前尚未在第 2 步保存模型配置，可返回第 2 步完成配置');
+  }
+  if (hasIndexWarning) {
+    warnings.push(_obFinishWarning);
+  }
+
+  const showWarningBox = warnings.length > 0;
+  const needBackStep2 = unsavedDirty || neverConfigured;
+
+  if (icon) {
+    icon.textContent = showWarningBox ? '⚠️' : (_obSavedInWizard ? '🎉' : '✅');
+  }
+  if (title) {
+    if (unsavedDirty) {
+      title.textContent = '配置修改尚未保存';
+    } else if (hasIndexWarning) {
+      title.textContent = _obSavedInWizard ? '配置已保存（索引存在异常）' : '完成设置（索引存在异常）';
+    } else if (_obSavedInWizard) {
+      title.textContent = '配置已保存';
+    } else if (hasSavedModel) {
+      title.textContent = '沿用已有配置';
+    } else {
+      title.textContent = '尚未保存模型配置';
+    }
+  }
+
+  if (warnBox) {
+    warnBox.hidden = !showWarningBox;
+    if (warnBox.dataset) {
+      warnBox.dataset.state = !showWarningBox
+        ? ''
+        : (hasIndexWarning && _obFinishWarning.includes('失败') ? 'error' : 'warn');
+    }
+    const target = warnText || warnBox;
+    target.textContent = warnings.join('\n');
+    if (warnActions) warnActions.hidden = !needBackStep2;
+    if (backBtn) backBtn.hidden = !needBackStep2;
+  }
+
   if (!el) return;
-  // _obFinishWarning 存的是「索引失败 / 等待超时」这类必须让用户看到的异常状态。
-  // 它跟着完成页一起渲染，所以从 Step 3 跳过来时不会丢。
-  el.textContent = '设置与论文保存在本机。选择云端模型后，请求会发送到你配置的服务。点击「完成」开始提问；模型可用性请以连接测试为准。'
-    + (_obFinishWarning ? ' ' + _obFinishWarning : '');
+  const baseText = '设置与论文保存在本机。选择云端模型后，请求会发送到你配置的服务。点击「完成」开始提问；模型可用性请以连接测试为准。';
+  // _obFinishWarning 存的是「索引失败 / 等待超时」这类必须让用户看到的异常状态：
+  // 有独立高对比警告框 #ob-finish-warning 时突出渲染到警告框，不再默默塞进普通正文末尾；
+  // 若运行在缺少 #ob-finish-warning 的极简旧 DOM 中，仍降级附在正文里确保不被吞掉。
+  el.textContent = (!warnBox && _obFinishWarning) ? `${baseText} ${_obFinishWarning}` : baseText;
 }
 
 // 飞书扫码会话只在完成页可见时保留。
@@ -1205,6 +1291,8 @@ document.addEventListener('click', (e) => {
     if (radio && !radio.checked) {
       const previous = document.querySelector('input[name="llm-source"]:checked')?.value;
       radio.checked = true;
+      _obDirty = true;
+      _obSetInlineFeedback('');
       if (radio.value === 'cli' || previous === 'cli') _obInvalidateConnectionTest();
     }
   }
@@ -1268,6 +1356,8 @@ function _obWatchDraft() {
     if (!field || _obWatchedDraft.has(field)) continue;
     _obWatchedDraft.add(field);
     const changed = () => {
+      _obDirty = true;
+      _obSetInlineFeedback('');
       _obInvalidateConnectionTest();
       if (field.name === 'llm-source' && field.checked) {
         document.querySelectorAll('.llm-source-option').forEach(option => {
@@ -1288,8 +1378,18 @@ function _obWatchDraft() {
 }
 
 function _obNotify(message) {
-  if (window.Chat && window.Chat.toast) window.Chat.toast(message, 'warn');
-  else if (typeof alert === 'function') alert(message);
+  const modal = document.getElementById('onboarding-modal');
+  if (modal && modal.classList && modal.classList.contains('open')) {
+    _obSetInlineFeedback(message, 'warn');
+    return;
+  }
+  if (typeof window !== 'undefined' && window.Chat && typeof window.Chat.toast === 'function') {
+    window.Chat.toast(message, 'warn');
+  } else if (typeof showToast === 'function') {
+    showToast(message);
+  } else if (typeof console !== 'undefined' && console.warn) {
+    console.warn('[onboarding]', message);
+  }
 }
 
 async function maybeOpenOnboarding() {

@@ -31,7 +31,8 @@ const saveSource=settings.slice(start,end+2);
 for(const item of [{ok:true,applied:1,expect:1},{ok:false,applied:1,expect:0},{ok:true,applied:0,expect:0}]){
  test('保存身份刷新必须在实际保存成功之后 '+JSON.stringify(item),async()=>{
   let rendered=0,closed=0,alerts=0;
-  const c=vm.createContext({document:{querySelector:()=>null,getElementById:()=>null},
+  const feedback={textContent:'',hidden:true,dataset:{}};
+  const c=vm.createContext({document:{querySelector:()=>null,getElementById:id=>id==='settings-inline-feedback'?feedback:null},
    window:{ProfileCurrent:{render:()=>{rendered++;return Promise.reject(new Error('读取失败'));}}},
    getContextWindowValue:()=>32768,getReasoningSegValue:()=>"auto",_llmProvider:'ollama',llmMissingFields:()=>[],_llmKeyCleared:false,
    _llmKeyConfigured:false,_llmSavedProvider:'',_llmSavedBaseUrl:'',
@@ -40,6 +41,8 @@ for(const item of [{ok:true,applied:1,expect:1},{ok:false,applied:1,expect:0},{o
    applyTheme(){},applyAccent(){},applyFontSettings(){},closeSettings(){closed++;},refreshLLMStatus(){},
    alert(){alerts++;},showToast(){},LLM_CLI_PROVIDERS:['claude_code','minimax_code','codex_cli'],LLM_PROVIDER_LABEL:{ollama:'Ollama'}});
   vm.runInContext(saveSource,c);await c.saveSettings();
-  assert.equal(rendered,item.expect);assert.equal(closed,item.expect);assert.equal(alerts,item.expect?0:1);
+  assert.equal(rendered,item.expect);assert.equal(closed,item.expect);assert.equal(alerts,0);
+  assert.equal(feedback.hidden,!!item.expect);
+  if(!item.expect)assert.match(feedback.textContent,/保存失败/);
  });
 }

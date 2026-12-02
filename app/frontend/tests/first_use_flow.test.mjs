@@ -10,7 +10,7 @@ const deferred = () => { let resolve; const promise = new Promise(r => { resolve
 
 function element(value = '') {
   const classes = new Set(), events = {};
-  return { value, textContent: '', innerHTML: '', style: {}, children: [],
+  return { value, textContent: '', innerHTML: '', style: {}, dataset: {}, hidden: false, children: [],
     classList: { add: (...v) => v.forEach(x => classes.add(x)), remove: (...v) => v.forEach(x => classes.delete(x)),
       contains: v => classes.has(v), toggle: (v, on) => on ? classes.add(v) : classes.delete(v) },
     appendChild(child) { this.children.push(child); },
@@ -20,22 +20,24 @@ function element(value = '') {
 }
 
 function harness(handler = async () => reply({ settings: { provider: 'ollama' } })) {
-  const ids = Object.fromEntries(['onboarding-modal', 'ob-ollama-url', 'ob-ollama-model', 'ob-api-url', 'ob-api-model',
+  const ids = Object.fromEntries(['onboarding-modal', 'ob-inline-feedback', 'ob-ollama-url', 'ob-ollama-model', 'ob-api-url', 'ob-api-model',
     'ob-api-key', 'ob-ollama-config', 'ob-openai-config', 'ob-connection-result', 'ob-finish-text'].map(id => [id, element()]));
+  ids['ob-inline-feedback'].hidden = true;
   ids['ob-ollama-url'].value = 'http://localhost:11434';
   const radios = [element('ollama'), element('openai')]; radios[0].checked = true;
   const options = radios.map(r => ({ ...element(), querySelector: () => r }));
-  const requests = [], alerts = [], timers = new Map(); let reloads = 0, sequence = 0;
+  const requests = [], alerts = [], toasts = [], timers = new Map(); let reloads = 0, sequence = 0;
   const context = vm.createContext({ console, WeakSet, AbortController,
     document: { readyState: 'loading', getElementById: id => ids[id] || null, createElement: () => element(),
       querySelector: q => q.includes(':checked') ? radios.find(r => r.checked) : null,
       querySelectorAll: q => q === 'input[name="llm-source"]' ? radios : q === '.llm-source-option' ? options : [], addEventListener() {} },
     window: { location: { reload() { reloads++; } } }, sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     setTimeout(fn) { const id = ++sequence; timers.set(id, fn); return id; }, clearTimeout(id) { timers.delete(id); },
-    alert: text => alerts.push(text), escapeHtml: text => String(text).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;'),
+    alert: text => alerts.push(text), showToast: text => toasts.push(text),
+    escapeHtml: text => String(text).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;'),
     fetch: async (url, options = {}) => { requests.push({ url, ...options }); return handler(url, options); } });
   vm.runInContext(source, context);
-  return { context, ids, requests, alerts, timers, reloads: () => reloads,
+  return { context, ids, requests, alerts, toasts, timers, reloads: () => reloads,
     call: (fn, ...args) => context[fn](...args), select(provider) { radios.forEach(r => { r.checked = r.value === provider; }); } };
 }
 
@@ -59,7 +61,9 @@ for (const result of [reply({ detail: '磁盘不可写' }, 503), reply({ applied
     await h.call('obNextStep');
     assert.equal(vm.runInContext('obCurrentStep', h.context), 2);
     assert.equal(h.ids['ob-api-model'].value, 'draft'); assert.equal(h.ids['ob-api-key'].value, 'draft-key');
-    assert.match(h.alerts[0], /未能确认/);
+    assert.deepEqual(h.alerts, []);
+    assert.equal(h.ids['ob-inline-feedback'].hidden, false);
+    assert.match(h.ids['ob-inline-feedback'].textContent, /未能确认/);
   });
 }
 
@@ -74,7 +78,10 @@ for (const [fn, outcome] of [['obSkip', 'skipped'], ['obFinish', 'completed']]) 
     assert.equal(JSON.parse(h.requests[0].body).outcome, outcome);
     const failed = harness(async () => reply({ detail: '不可写' }, 503)); failed.ids['onboarding-modal'].classList.add('open');
     await failed.call(fn); assert.equal(failed.ids['onboarding-modal'].classList.contains('open'), true);
-    assert.equal(failed.reloads(), 0); assert.match(failed.alerts[0], /状态未保存/);
+    assert.equal(failed.reloads(), 0);
+    assert.deepEqual(failed.alerts, []);
+    assert.equal(failed.ids['ob-inline-feedback'].hidden, false);
+    assert.match(failed.ids['ob-inline-feedback'].textContent, /状态未保存/);
   });
 }
 
@@ -83,7 +90,8 @@ test('已跳过的空库不自动重开，新用户自动打开，状态未知�
     const h = harness(async url => url === '/onboarding/status' ? reply({ setup: { status, should_open: status === 'new', reason: '状态不可读' } }) : reply({ settings: { provider: 'ollama' } }));
     await h.call('maybeOpenOnboarding');
     assert.equal(h.ids['onboarding-modal'].classList.contains('open'), status === 'new');
-    assert.equal(h.alerts.length, status === 'unavailable' ? 1 : 0);
+    assert.deepEqual(h.alerts, []);
+    assert.equal(h.toasts.length, status === 'unavailable' ? 1 : 0);
   }
 });
 

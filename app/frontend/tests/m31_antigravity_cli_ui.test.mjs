@@ -71,8 +71,8 @@ test('设置页的 Antigravity 分段按钮、四个 CLI 区域及模型组位�
   assert.equal(chips.parentElement, picker);
   assert.equal(chips.role, 'group');
   assert.ok(el(chips['aria-labelledby']));
-  assert.equal(el('settings-web-search-result').closest('#tab-llm'), tab);
-  for (const id of ['tab-general', 'tab-models', 'tab-im-bot', 'tab-shortcuts', 'tab-about']) {
+  assert.equal(el('settings-web-search-result').closest('#tab-web-search'), el('tab-web-search'));
+  for (const id of ['tab-general', 'tab-web-search', 'tab-models', 'tab-im-bot', 'tab-shortcuts', 'tab-about']) {
     assert.equal(el(id).parentElement, tab.parentElement);
   }
 });
