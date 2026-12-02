@@ -226,3 +226,60 @@ def test_旧写法确实会被执行_证明这个检查不是恒绿():
     assert "PWNED" in out, (
         "内联写法竟然没被执行 —— 说明这个 payload 无效，"
         "上面那条测试是恒绿的废断言")
+
+
+def test_coverage_and_security_workflows_hardened():
+    cov = yaml.safe_load((ROOT / ".github" / "workflows" / "coverage.yml").read_text(encoding="utf-8"))
+    cov_runs = "\n".join(
+        str(step.get("run", ""))
+        for job in (cov.get("jobs") or {}).values()
+        for step in (job.get("steps") or [])
+    )
+    assert 'pip install -e ".[dev]"' not in cov_runs
+    assert "requirements-app.txt" in cov_runs and "requirements-dev.txt" in cov_runs
+    assert "TEST_DIRS.txt" in cov_runs
+    assert "coverage combine" in cov_runs
+
+    sec = yaml.safe_load((ROOT / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8"))
+    sec_runs = "\n".join(
+        str(step.get("run", ""))
+        for job in (sec.get("jobs") or {}).values()
+        for step in (job.get("steps") or [])
+    )
+    for target_dir in ("app/", "core/", "skills/", "agents/", "db/", "indexer/", "workflows/", "scripts/"):
+        assert target_dir in sec_runs, f"bandit 扫描范围漏掉 {target_dir}"
+    assert "requirements-app.txt" in sec_runs
+    assert "safety check" in sec_runs
+
+
+def test_gen_test_dirs_catches_untracked_and_respects_gitignore(tmp_path, monkeypatch):
+    import subprocess
+    from scripts import gen_test_dirs
+
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    (tmp_path / ".gitignore").write_text("ignored_pkg/\n", encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "TEST_DIRS.txt").write_text("", encoding="utf-8")
+
+    # 尚未 git add 的新目录测试
+    untracked_dir = tmp_path / "new_pkg" / "tests"
+    untracked_dir.mkdir(parents=True)
+    (untracked_dir / "test_untracked.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+
+    # .gitignore 忽略的目录与 SKIP_DIRS 目录都不应收
+    ignored_dir = tmp_path / "ignored_pkg"
+    ignored_dir.mkdir()
+    (ignored_dir / "test_ignored.py").write_text("def test_skip():\n    assert True\n", encoding="utf-8")
+    dist_dir = tmp_path / "dist" / "pkg"
+    dist_dir.mkdir(parents=True)
+    (dist_dir / "test_dist.py").write_text("def test_skip():\n    assert True\n", encoding="utf-8")
+
+    monkeypatch.setattr(gen_test_dirs, "ROOT", tmp_path)
+    monkeypatch.setattr(gen_test_dirs, "OUT", tmp_path / "tests" / "TEST_DIRS.txt")
+
+    extra = gen_test_dirs.find_extra_test_dirs([])
+    assert extra == ["new_pkg/tests"]
+
+    # --check 必须发现未登记的未跟踪测试并退出 1
+    monkeypatch.setattr(sys, "argv", ["gen_test_dirs.py", "--check"])
+    assert gen_test_dirs.main() == 1

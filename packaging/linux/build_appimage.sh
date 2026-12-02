@@ -4,35 +4,65 @@
 
 set -euo pipefail
 
-# Configuration
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+
 VERSION="${VERSION:-0.1.0}"
-ARCH="${ARCH:-x86_64}"
+RAW_ARCH="${1:-${ARCH:-$(uname -m)}}"
+case "${RAW_ARCH}" in
+    x86_64|amd64)
+        ARCH="x86_64"
+        ;;
+    aarch64|arm64)
+        ARCH="aarch64"
+        ;;
+    *)
+        ARCH="${RAW_ARCH}"
+        ;;
+esac
+
 APP_NAME="assistant"
-APP_DIR="build/appimage"
-DIST_DIR="dist"
-SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BUILD_DIR="${ASSISTANT_BUILD_WORK_DIR:-${PROJECT_ROOT}/build/linux}"
+APP_DIR="${BUILD_DIR}/appimage"
+DIST_DIR="${ASSISTANT_BUILD_DIST_DIR:-${PROJECT_ROOT}/dist}"
+SPEC_FILE="${SCRIPT_DIR}/pyinstaller.spec"
+
+if [ -n "${ASSISTANT_BUILD_PYTHON:-}" ]; then
+    PY="${ASSISTANT_BUILD_PYTHON}"
+elif [ -x "${PROJECT_ROOT}/.venv/bin/python" ]; then
+    PY="${PROJECT_ROOT}/.venv/bin/python"
+else
+    PY="python3"
+fi
 
 echo "=== Building ${APP_NAME} AppImage v${VERSION} for ${ARCH} ==="
 
-# Create working directory
-mkdir -p "${APP_DIR}/AppDir"
-mkdir -p "${DIST_DIR}"
+[ -f "${SPEC_FILE}" ] || { echo "ERROR: Missing PyInstaller spec: ${SPEC_FILE}" >&2; exit 1; }
 
-# Build with PyInstaller
-echo "=== Building with PyInstaller ==="
-pyinstaller --onedir --name "${APP_NAME}" \
+rm -rf "${APP_DIR}/AppDir"
+mkdir -p "${APP_DIR}/AppDir" "${BUILD_DIR}/pyi-cache" "${DIST_DIR}"
+export PYINSTALLER_CONFIG_DIR="${BUILD_DIR}/pyi-cache"
+
+cd "${PROJECT_ROOT}"
+
+echo "=== Building with PyInstaller (${SPEC_FILE}) ==="
+"${PY}" -m PyInstaller \
+    --noconfirm \
     --distpath "${DIST_DIR}" \
-    --workpath "build/pyinstaller" \
-    --specpath "build" \
-    app/app.py
+    --workpath "${BUILD_DIR}/pyinstaller" \
+    "${SPEC_FILE}"
 
-# Copy built application to AppDir
+[ -x "${DIST_DIR}/${APP_NAME}/${APP_NAME}" ] || {
+    echo "ERROR: PyInstaller output missing: ${DIST_DIR}/${APP_NAME}/${APP_NAME}" >&2
+    exit 1
+}
+
 echo "=== Copying application to AppDir ==="
-cp -r "${DIST_DIR}/${APP_NAME}" "${APP_DIR}/AppDir/usr/bin/"
+mkdir -p "${APP_DIR}/AppDir/usr/bin"
 mkdir -p "${APP_DIR}/AppDir/usr/share/${APP_NAME}"
-cp -r "${DIST_DIR}/${APP_NAME}"/* "${APP_DIR}/AppDir/usr/share/${APP_NAME}/" 2>/dev/null || true
+cp -r "${DIST_DIR}/${APP_NAME}" "${APP_DIR}/AppDir/usr/bin/"
+cp -r "${DIST_DIR}/${APP_NAME}/." "${APP_DIR}/AppDir/usr/share/${APP_NAME}/"
 
-# Install .desktop file
 echo "=== Installing desktop files ==="
 mkdir -p "${APP_DIR}/AppDir/usr/share/applications"
 mkdir -p "${APP_DIR}/AppDir/usr/share/metainfo"
@@ -51,8 +81,8 @@ Keywords=AI;assistant;research;papers;
 StartupNotify=true
 StartupWMClass=assistant
 EOF
+cp "${APP_DIR}/AppDir/usr/share/applications/${APP_NAME}.desktop" "${APP_DIR}/AppDir/${APP_NAME}.desktop"
 
-# Install AppStream metainfo
 cat > "${APP_DIR}/AppDir/usr/share/metainfo/org.assistant.Assistant.appdata.xml" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
@@ -76,76 +106,115 @@ cat > "${APP_DIR}/AppDir/usr/share/metainfo/org.assistant.Assistant.appdata.xml"
 </component>
 EOF
 
-# Copy icon (placeholder - in real build, use actual icon)
-if [ -f "app/frontend/icon.png" ]; then
-    cp "app/frontend/icon.png" "${APP_DIR}/AppDir/usr/share/icons/hicolor/256x256/apps/org.assistant.Assistant.png"
+ICON_SRC="${PROJECT_ROOT}/app/assets/icon.png"
+if [ -f "${ICON_SRC}" ]; then
+    cp "${ICON_SRC}" "${APP_DIR}/AppDir/usr/share/icons/hicolor/256x256/apps/org.assistant.Assistant.png"
+    cp "${ICON_SRC}" "${APP_DIR}/AppDir/org.assistant.Assistant.png"
+    cp "${ICON_SRC}" "${APP_DIR}/AppDir/.DirIcon"
+else
+    echo "WARNING: Icon not found at ${ICON_SRC}" >&2
 fi
 
-# Create AppRun script
 cat > "${APP_DIR}/AppDir/AppRun" << 'EOF'
 #!/bin/bash
 set -e
 
-# Get the directory where this script is located
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export PATH="${APP_DIR}/usr/bin:${PATH}"
-export PYTHONPATH="${APP_DIR}/usr/lib/python3.10/site-packages:${PYTHONPATH}"
-export QT_QPA_PLATFORM=offscreen
+export PATH="${APP_DIR}/usr/bin:${APP_DIR}/usr/bin/assistant:${PATH}"
 
-# Run the application
 exec "${APP_DIR}/usr/bin/assistant/assistant" "$@"
 EOF
 chmod +x "${APP_DIR}/AppDir/AppRun"
 
-# Download appimagetool
-echo "=== Downloading appimagetool ==="
-APPIMAGETOOL_URL="https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage"
-APPIMAGETOOL="${APP_DIR}/appimagetool.AppImage"
-
-if command -v curl &> /dev/null; then
-    DOWNLOADER="curl -L -o"
-elif command -v wget &> /dev/null; then
-    DOWNLOADER="wget -O"
-else
-    echo "ERROR: Neither curl nor wget available" >&2
-    exit 1
-fi
-
-# Try to download appimagetool with SHA256 check
-APPIMAGETOOL_SHA256="0000000000000000000000000000000000000000000000000000000000000000"  # Placeholder
-
-if ! ${DOWNLOADER} "${APPIMAGETOOL}" "${APPIMAGETOOL_URL}" 2>/dev/null; then
-    echo "WARNING: Could not download appimagetool, attempting fallback build method"
-    # Fallback: create a simple portable directory structure
-    TARBALL="${DIST_DIR}/${APP_NAME}-${VERSION}-${ARCH}.tar.gz"
-    tar -czf "${TARBALL}" -C "${APP_DIR}" AppDir
-    echo "=== Created portable archive: ${TARBALL} ==="
+create_tarball_fallback() {
+    local tarball="${DIST_DIR}/${APP_NAME}-${VERSION}-${ARCH}.tar.gz"
+    tar -czf "${tarball}" -C "${APP_DIR}" AppDir
+    echo "=== Created portable archive: ${tarball} ==="
     echo "To run: extract and execute AppDir/AppRun"
+}
+
+sha256_of_file() {
+    local file="$1"
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "${file}" | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "${file}" | awk '{print $1}'
+    else
+        "${PY}" -c "import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], 'rb').read()).hexdigest())" "${file}"
+    fi
+}
+
+verify_appimagetool_sha256() {
+    local bin="$1"
+    local expected="${APPIMAGETOOL_SHA256:-}"
+    local actual=""
+
+    if [ -n "${expected}" ]; then
+        actual="$(sha256_of_file "${bin}")"
+        if [ "${actual}" != "${expected}" ]; then
+            echo "ERROR: appimagetool SHA256 mismatch (expected ${expected}, got ${actual})" >&2
+            return 1
+        fi
+        echo "=== Verified appimagetool SHA256: ${actual} ==="
+        return 0
+    fi
+
+    if [ "${ALLOW_UNVERIFIED_APPIMAGETOOL:-0}" = "1" ]; then
+        echo "WARNING: APPIMAGETOOL_SHA256 unset; continuing because ALLOW_UNVERIFIED_APPIMAGETOOL=1" >&2
+        return 0
+    fi
+
+    echo "WARNING: APPIMAGETOOL_SHA256 not set and ALLOW_UNVERIFIED_APPIMAGETOOL!=1; refusing unverified appimagetool" >&2
+    return 1
+}
+
+OUTPUT_APPIMAGE="${DIST_DIR}/${APP_NAME}-${VERSION}-${ARCH}.AppImage"
+
+if command -v appimagetool >/dev/null 2>&1; then
+    echo "=== Using system appimagetool ==="
+    ARCH="${ARCH}" appimagetool "${APP_DIR}/AppDir" "${OUTPUT_APPIMAGE}"
+    echo "=== AppImage created: ${OUTPUT_APPIMAGE} ==="
     exit 0
 fi
 
-# Verify download (basic check)
-if [ -f "${APPIMAGETOOL}" ] && [ -s "${APPIMAGETOOL}" ]; then
-    chmod +x "${APPIMAGETOOL}"
+APPIMAGETOOL_URL="${APPIMAGETOOL_URL:-https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-${ARCH}.AppImage}"
+APPIMAGETOOL="${APP_DIR}/appimagetool.AppImage"
 
-    # Try to make it executable, fallback if it fails
-    if ! "${APPIMAGETOOL}" --version &> /dev/null; then
-        # Try extracting and running
-        cd "${APP_DIR}"
-        if "${APPIMAGETOOL}" --appimage-extract &> /dev/null; then
-            mv squashfs-root "${APP_DIR}/squashfs-root"
-            "${APP_DIR}/squashfs-root/usr/bin/appimagetool" "${APP_DIR}/AppDir" "${DIST_DIR}/${APP_NAME}-${VERSION}-${ARCH}.AppImage"
-        fi
-    else
-        "${APPIMAGETOOL}" "${APP_DIR}/AppDir" "${DIST_DIR}/${APP_NAME}-${VERSION}-${ARCH}.AppImage"
-    fi
-
-    echo "=== AppImage created: ${DIST_DIR}/${APP_NAME}-${VERSION}-${ARCH}.AppImage ==="
+if command -v curl >/dev/null 2>&1; then
+    DOWNLOAD_OK=0
+    curl -fsSL -o "${APPIMAGETOOL}" "${APPIMAGETOOL_URL}" || DOWNLOAD_OK=1
+elif command -v wget >/dev/null 2>&1; then
+    DOWNLOAD_OK=0
+    wget -q -O "${APPIMAGETOOL}" "${APPIMAGETOOL_URL}" || DOWNLOAD_OK=1
 else
-    echo "WARNING: appimagetool download failed, creating fallback archive"
-    TARBALL="${DIST_DIR}/${APP_NAME}-${VERSION}-${ARCH}.tar.gz"
-    tar -czf "${TARBALL}" -C "${APP_DIR}" AppDir
-    echo "=== Created portable archive: ${TARBALL} ==="
+    echo "WARNING: Neither curl nor wget available; creating portable archive fallback" >&2
+    create_tarball_fallback
+    exit 0
 fi
 
+if [ "${DOWNLOAD_OK}" -ne 0 ] || [ ! -s "${APPIMAGETOOL}" ]; then
+    echo "WARNING: Could not download appimagetool; creating portable archive fallback" >&2
+    create_tarball_fallback
+    exit 0
+fi
+
+if ! verify_appimagetool_sha256 "${APPIMAGETOOL}"; then
+    rm -f "${APPIMAGETOOL}"
+    create_tarball_fallback
+    exit 0
+fi
+
+chmod +x "${APPIMAGETOOL}"
+if ARCH="${ARCH}" "${APPIMAGETOOL}" --version >/dev/null 2>&1; then
+    ARCH="${ARCH}" "${APPIMAGETOOL}" "${APP_DIR}/AppDir" "${OUTPUT_APPIMAGE}"
+else
+    rm -rf "${APP_DIR}/squashfs-root"
+    (
+        cd "${APP_DIR}"
+        "${APPIMAGETOOL}" --appimage-extract >/dev/null
+    )
+    ARCH="${ARCH}" "${APP_DIR}/squashfs-root/AppRun" "${APP_DIR}/AppDir" "${OUTPUT_APPIMAGE}"
+fi
+
+echo "=== AppImage created: ${OUTPUT_APPIMAGE} ==="
 echo "=== Build complete ==="

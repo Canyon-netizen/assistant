@@ -14,12 +14,29 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
-      - run: pip install -e ".[dev]"
-      - name: Run pytest with coverage
+          cache: pip
+      - name: Install dependencies
         run: |
-          python -m pytest tests/ skills/tests/ memory/tests/ agents/tests/ \
-            --cov=app --cov=agents --cov=core --cov=skills --cov=memory --cov=workflows \
-            --cov-report=xml --cov-report=term --cov-fail-under=60
+          python -m pip install --upgrade pip
+          pip install -r requirements-app.txt -r requirements-dev.txt pytest-cov coverage
+      - name: Run pytest with coverage
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f .coverage .coverage.*
+          while IFS= read -r entry || [ -n "$entry" ]; do
+            case "$entry" in
+              ''|'#'*) continue ;;
+            esac
+            echo "=== Coverage: $entry ==="
+            COVERAGE_FILE=".coverage.$(printf '%s' "$entry" | tr '/.' '__')" \
+              python -m pytest "$entry" -q -p no:cacheprovider \
+              --cov=app --cov=agents --cov=core --cov=skills --cov=memory --cov=workflows \
+              --cov-report=
+          done < tests/TEST_DIRS.txt
+          python -m coverage combine
+          python -m coverage xml
+          python -m coverage report --fail-under=60
       - name: Upload to Codecov
         uses: codecov/codecov-action@v7
         with:

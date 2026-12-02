@@ -202,3 +202,75 @@ def test_changelog命令真能跑通(doc, tmp_path):
         "workflow 里的 changelog 命令实跑失败：\n%s\n%s" % (p.stdout, p.stderr)
     out = tmp_path / "CHANGELOG.md"
     assert out.is_file() and out.stat().st_size > 0, "CHANGELOG.md 没生成或是空的"
+
+
+def test_linux_pyinstaller_spec_aligned_with_desktop_specs():
+    import ast
+
+    linux_spec = ROOT / "packaging" / "linux" / "pyinstaller.spec"
+    macos_spec = ROOT / "packaging" / "macos" / "pyinstaller.spec"
+    assert linux_spec.is_file(), f"缺少 Linux PyInstaller spec: {linux_spec}"
+
+    linux_text = linux_spec.read_text(encoding="utf-8")
+    macos_text = macos_spec.read_text(encoding="utf-8")
+    linux_tree = ast.parse(linux_text)
+    macos_tree = ast.parse(macos_text)
+
+    def _assigns(tree):
+        return {
+            node.targets[0].id: node.value
+            for node in tree.body
+            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+        }
+
+    la = _assigns(linux_tree)
+    ma = _assigns(macos_tree)
+
+    assert ast.unparse(la["ROOT_DIR"]) == "os.path.abspath(os.path.join(SPEC_DIR, '..', '..'))"
+    assert ast.literal_eval(la["APP_NAME"]) == "assistant"
+    assert ast.literal_eval(la["PROJECT_PACKAGES"]) == ast.literal_eval(ma["PROJECT_PACKAGES"])
+    assert ast.literal_eval(la["DATA_DIRS"]) == ast.literal_eval(ma["DATA_DIRS"])
+    assert ast.literal_eval(la["DATA_FILES"]) == ast.literal_eval(ma["DATA_FILES"])
+
+    for expected in (
+        "uvicorn.loops.auto",
+        "uvicorn.protocols.http.h11_impl",
+        "uvicorn.lifespan.on",
+        "lark_oapi",
+        "modelscope",
+        "webview.platforms.qt",
+        "webview.platforms.gtk",
+    ):
+        assert expected in linux_text, f"Linux spec 缺少关键依赖: {expected}"
+
+    excludes = ast.literal_eval(la["excludes"])
+    assert "torch" in excludes and "pytest" in excludes
+    assert "PyQt5" not in excludes, "Linux 桌面端依赖 pywebview[qt]/PyQt5，不能排除 PyQt5"
+
+    analysis = la["a"]
+    assert ast.unparse(analysis.args[0]) == "[os.path.join(ROOT_DIR, 'app', 'app.py')]"
+    kwargs = {kw.arg: kw.value for kw in analysis.keywords}
+    assert ast.literal_eval(kwargs["module_collection_mode"]) == {"pptx": "py"}
+    for target in ("exe", "coll"):
+        upx = next(kw.value for kw in la[target].keywords if kw.arg == "upx")
+        assert ast.literal_eval(upx) is False
+
+
+def test_linux_build_appimage_script_hardened():
+    import subprocess
+
+    script = ROOT / "packaging" / "linux" / "build_appimage.sh"
+    assert script.is_file()
+    text = script.read_text(encoding="utf-8")
+
+    proc = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
+    assert proc.returncode == 0, f"build_appimage.sh 语法错误: {proc.stderr}"
+
+    assert "pyinstaller.spec" in text
+    assert "pyinstaller --onedir" not in text
+    assert "app/assets/icon.png" in text
+    assert "app/frontend/icon.png" not in text
+    assert "QT_QPA_PLATFORM=offscreen" not in text
+    assert "0" * 64 not in text
+    assert "APPIMAGETOOL_SHA256" in text
+    assert "ALLOW_UNVERIFIED_APPIMAGETOOL" in text

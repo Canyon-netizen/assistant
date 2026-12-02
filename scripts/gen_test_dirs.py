@@ -112,6 +112,7 @@ CLAUDE.md 的「怎么跑」里原来写着「下面的目录清单是**完整**
 from __future__ import annotations
 
 import ast
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -150,6 +151,36 @@ def _tracked_files() -> List[str]:
     if proc.returncode != 0:
         return []
     return [ln for ln in proc.stdout.splitlines() if ln.strip()]
+
+
+def _repo_files() -> List[str]:
+    """仓里所有应扫描的文件：已跟踪 + 磁盘上未 `git add` 且未被 `.gitignore` 忽略的文件。"""
+    try:
+        proc = subprocess.run(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard"],
+            cwd=str(ROOT), capture_output=True, text=True,
+        )
+    except OSError:
+        proc = None
+    if proc is not None and proc.returncode == 0:
+        seen = set()
+        out = []
+        for ln in proc.stdout.splitlines():
+            item = ln.strip()
+            if item and item not in seen:
+                seen.add(item)
+                out.append(item)
+        return out
+
+    # 非 git 环境兜底：遍历磁盘并跳过 SKIP_DIRS。
+    out = []
+    for dirpath, dirnames, filenames in os.walk(ROOT):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        rel_dir = Path(dirpath).relative_to(ROOT)
+        for fn in sorted(filenames):
+            rel = (rel_dir / fn).as_posix()
+            out.append(rel)
+    return out
 
 
 def _judgments_in(path: Path) -> int:
@@ -206,11 +237,11 @@ def _covered_by(directory: str, entries) -> bool:
 def find_extra_test_dirs(entries) -> List[str]:
     """**全仓**扫一遍 ⇒ 找出「有真判据、却没被任何条目盖住」的目录。
 
-    ⚖ 这是第三十九轮补上的那一腿 —— 原来**只扫** `tests/` 的直接子目录
-    + 4 个硬编码包根 ⇒ ⇒ 别的树它一眼都看不见 ⇒ ⇒ 266 条判据从没跑过。
+    同时扫描已跟踪文件与磁盘上尚未 `git add` 的 `test_*.py`（仍尊重 `SKIP_DIRS` 与 `.gitignore`），
+    防止新建测试目录在 `git add` 前逃过 `--check`。
     """
     by_dir: Dict[str, List[Path]] = {}
-    for f in _tracked_files():
+    for f in _repo_files():
         p = Path(f)
         if p.suffix != ".py":
             continue
@@ -218,7 +249,7 @@ def find_extra_test_dirs(entries) -> List[str]:
             continue
         if any(part in SKIP_DIRS for part in p.parts):
             continue
-        by_dir.setdefault(str(p.parent), []).append(p)
+        by_dir.setdefault(p.parent.as_posix(), []).append(ROOT / p)
 
     out = []
     for d in sorted(by_dir):
