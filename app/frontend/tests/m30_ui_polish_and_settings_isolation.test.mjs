@@ -94,5 +94,5 @@ test('博客卡片底部动作齐平，状态栏有全宽顶边框和独立层�
   assert.match(statusbar, /border-top:\s*1px solid var\(--border\);/);
   assert.match(statusbar, /background:\s*var\(--bg-surface, var\(--bg-elevated\)\);/);
   assert.match(statusbar, /position:\s*relative;/);
-  assert.match(statusbar, /z-index:\s*20;/);
+  assert.match(statusbar, /z-index:\s*var\(--z-sticky\);/);
 });

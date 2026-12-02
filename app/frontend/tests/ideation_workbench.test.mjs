@@ -792,5 +792,5 @@ test('CSS 规则括号平衡，三个文件均使用 LF', () => {
   for (const content of [source, css, readFileSync(new URL(import.meta.url), 'utf8')]) {
     assert.equal(content.includes(String.fromCharCode(13)), false);
   }
-  assert.match(css, /@media \(max-width: 900px\)/);
+  assert.match(css, /@media \(max-width: 1024px\)/);
 });

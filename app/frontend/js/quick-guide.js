@@ -535,54 +535,11 @@
   }
 
   const STYLES = `
-    #tabbar #shell-guide-trigger {
-      order: 9;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 3px;
-      flex: none;
-      padding-inline: 7px;
-      border-radius: 999px;
-      font-size: 12px;
-    }
-    #main #tabbar :is(#shell-gpu-pill, #shell-superagent-pill, #shell-runtime-pill, #shell-budget-pill):not(:hover, [aria-expanded="true"]) {
-      background: var(--bg);
-      border-color: var(--cursor-hairline);
-      box-shadow: none;
-      color: var(--fg-dim);
-    }
-    #tabbar #shell-superagent-pill { order: 4; border-radius: 999px; }
-    #tabbar #act-chat { position: relative; margin-inline-start: 7px; }
-    #tabbar #act-chat::after {
-      content: "";
-      position: absolute;
-      inset-block: 5px;
-      inset-inline-start: -7px;
-      border-inline-start: 1px solid var(--border);
-      pointer-events: none;
-    }
-    @media (width > 960px) {
-      #main #tabbar { padding-inline: 12px; gap: 4px; }
-      #main #tabbar .shell-breadcrumb { flex: 0 0 auto; max-width: 132px; }
-      #tabbar #shell-cmdk-trigger { flex: 0 1 132px; min-width: 96px; gap: 5px; padding-inline: 6px; }
-      #tabbar #shell-cmdk-trigger .ra-cmdk-trigger-label { font-size: 0; }
-      #tabbar #shell-cmdk-trigger .ra-cmdk-trigger-label::after { content: "搜索…" / ""; font-size: 12px; }
-      #tabbar #shell-gpu-pill { max-width: 96px; }
-      #tabbar #shell-superagent-pill { max-width: 156px; padding-inline: 7px; font-size: 12px; }
-      #main #tabbar #shell-runtime-pill,
-      body[data-active-view="chat"] #main #tabbar #shell-runtime-pill {
-        max-width: min(16vw, 156px);
-        flex: 0 2 156px;
-      }
-      #tabbar #shell-budget-pill { min-width: 88px; max-width: 108px; padding-inline: 7px; font-size: 12px; }
-    }
-    #activity .shell-utility-dock:has(> :nth-child(5)) { grid-template-columns: repeat(5, 1fr); }
-
+    @layer components {
     #ra-quick-guide-dialog {
       position: fixed;
       inset: 0;
-      z-index: 900;
+      z-index: var(--z-modal);
       box-sizing: border-box;
       margin: 0;
       padding: 16px;
@@ -670,13 +627,13 @@
       font: inherit;
     }
     #ra-quick-guide-dialog [role="status"] { color: var(--fg-dim); font-size: 12px; }
-    #ra-quick-guide-dialog .ra-guide-actions, .ra-view-guide-strip .ra-guide-actions, #empty-state .ra-chat-tips {
+    #ra-quick-guide-dialog .ra-guide-actions {
       display: flex;
       align-items: center;
       flex-wrap: wrap;
       gap: 5px;
     }
-    .ra-guide-button {
+    #ra-quick-guide-dialog .ra-guide-button {
       padding: 4px 9px;
       border: 1px solid transparent;
       border-radius: 6px;
@@ -688,23 +645,22 @@
       line-height: 1.5;
       cursor: pointer;
     }
-    #ra-quick-guide-dialog .ra-guide-actions button, #empty-state .ra-chat-tips button {
+    #ra-quick-guide-dialog .ra-guide-actions button {
       border-color: var(--cursor-hairline);
     }
-    .ra-guide-button:hover {
+    #ra-quick-guide-dialog .ra-guide-button:hover {
       background: var(--bg-hover);
       color: var(--fg-strong);
     }
-    .ra-guide-button:focus-visible,
-    #ra-quick-guide-dialog .ra-guide-tabpanel:focus-visible,
-    #empty-state .suggestion-chip:focus-visible {
+    #ra-quick-guide-dialog .ra-guide-button:focus-visible,
+    #ra-quick-guide-dialog .ra-guide-tabpanel:focus-visible {
       outline: 2px solid var(--focus-ring, var(--accent));
       outline-offset: -2px;
     }
 
     #ra-nav-tooltip {
       position: fixed;
-      z-index: 240;
+      z-index: var(--z-popover);
       box-sizing: border-box;
       width: max-content;
       max-width: min(240px, calc(100vw - 16px));
@@ -722,127 +678,28 @@
     #ra-nav-tooltip strong { display: block; color: var(--fg-strong); }
     #ra-nav-tooltip span:not([hidden]) { display: block; margin-block-start: 2px; }
 
-    .view-panel .ra-view-guide-strip {
-      display: flex;
-      flex: none;
-      align-items: center;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 2px 10px;
-      margin: 10px 14px 0;
-      padding: 4px 8px 4px 10px;
-      border: 1px solid var(--cursor-hairline);
-      border-radius: 8px;
-      background: var(--bg-elevated);
-      color: var(--fg-dim);
-      font-size: 12px;
-      line-height: 1.55;
-    }
-    .shell-content .ra-view-guide-strip { margin: 0 0 14px; }
-    .ra-view-guide-strip .ra-guide-actions { margin-inline-start: auto; }
-    .ra-view-guide-strip .ra-guide-actions button:first-child { color: var(--accent-ink); }
-
-    #main > #messages #empty-state .suggestion-chips { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-    #copilot-chat-slot #empty-state .suggestion-chips { grid-template-columns: minmax(0, 1fr); }
-    #empty-state .suggestion-chip {
-      min-width: 0;
-      padding: 10px 12px;
-      border: 1px solid var(--cursor-hairline);
-      border-radius: 10px;
-      background: var(--bg-elevated);
-      color: var(--fg);
-      font-size: 13px;
-      overflow-wrap: anywhere;
-    }
-    #empty-state .suggestion-chip:hover { background: var(--accent-soft); border-color: var(--border-strong); }
-    #empty-state .empty-stats {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      flex-wrap: wrap;
-      gap: 4px 18px;
-      margin: 12px 0 0;
-      padding: 6px 0 0;
-      border-top: 1px solid var(--cursor-hairline);
-    }
-    #empty-state .empty-stats .stat-card {
-      display: inline-flex;
-      flex-direction: row;
-      align-items: baseline;
-      gap: 5px;
-      min-width: 0;
-      padding: 2px 0;
-      border: 0;
-      background: transparent;
-      box-shadow: none;
-      transform: none;
-    }
-    #empty-state .empty-stats .stat-icon { display: none; }
-    #empty-state .empty-stats .stat-value {
-      margin: 0;
-      color: var(--fg);
-      font-size: 13px;
-      font-weight: 600;
-      font-variant-numeric: tabular-nums;
-    }
-    #empty-state .empty-stats .stat-label { margin: 0; color: var(--fg-dim); font-size: 11px; }
-    #empty-state .ra-chat-tips { justify-content: center; margin-block-start: 10px; }
-    #empty-state .ra-chat-tips button { border-radius: 999px; }
-
-    @media (max-width: 700px) {
-      #tabbar #shell-guide-trigger { min-width: 26px; padding-inline: 4px; }
-      #tabbar .ra-guide-trigger-label { display: none; }
-      #tabbar #act-chat { margin-inline-start: 3px; }
-      #tabbar #act-chat::after { inset-inline-start: -4px; }
+    @media (max-width: 768px) {
       #ra-quick-guide-dialog .ra-guide-task-grid { grid-template-columns: minmax(0, 1fr); }
     }
-    @media (max-width: 520px) {
-      #main #tabbar { gap: 3px; padding-inline: 6px; }
-      #main #tabbar .shell-breadcrumb { display: none; }
-      #tabbar #shell-guide-trigger { width: 26px; min-width: 26px; padding-inline: 0; }
-      #tabbar #shell-gpu-pill, #tabbar #shell-superagent-pill { padding-inline: 5px; gap: 3px; font-size: 11px; }
-      #tabbar #shell-superagent-pill { justify-content: center; }
-      #tabbar #shell-superagent-pill > span:first-child {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        overflow: hidden;
-        clip-path: inset(50%);
-      }
-      #tabbar #shell-superagent-pill:not(:has(#shell-sa-badge:not([hidden])))::before { content: "SA" / ""; }
-    }
-    @media (max-width: 440px) {
-      #tabbar #shell-gpu-pill, #tabbar #shell-superagent-pill { padding-inline: 4px; }
-      #tabbar #shell-gpu-pill > svg { display: none; }
-      #tabbar #shell-sa-badge {
-        max-width: 54px;
-        padding-inline: 3px;
-        font-size: 10px;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-      #main > #messages #empty-state .suggestion-chips { grid-template-columns: minmax(0, 1fr); }
-    }
-    @media (max-width: 400px) {
-      #main #tabbar { gap: 2px; padding-inline: 4px; }
-      #tabbar :is(#shell-nav-toggle, #shell-cmdk-trigger, #act-chat, #act-history,
-        #shell-copilot-toggle, #btn-new, #shell-budget-pill) { width: 24px; min-width: 24px; }
-      #tabbar #shell-gpu-pill { padding-inline: 3px; gap: 2px; }
-      #tabbar #shell-superagent-pill { padding-inline: 3px; }
-      #tabbar #shell-guide-trigger { width: 24px; min-width: 24px; }
-    }
     @media (prefers-reduced-motion: reduce) {
-      #ra-quick-guide-dialog, #ra-quick-guide-dialog .ra-guide-button, #ra-nav-tooltip,
-      .ra-view-guide-strip .ra-guide-button, #tabbar #shell-guide-trigger,
-      #empty-state :is(.suggestion-chip, .stat-card, .ra-guide-button) {
+      #ra-quick-guide-dialog, #ra-quick-guide-dialog .ra-guide-button, #ra-nav-tooltip {
         animation: none;
         transition: none;
         transform: none;
       }
     }
+    }
   `;
 
   window.QuickGuide = {open, close, isOpen, mountTopbar, showViewGuide, resetDismissed};
+  window.RAShellRegistry?.registerTopbarItem?.({
+    id: 'quick-guide',
+    elementId: TRIGGER_ID,
+    title: '使用指南',
+    slot: 'actions',
+    order: 90,
+    mount: mountTopbar,
+  });
   if (document.readyState === 'complete') init();
   else document.addEventListener('DOMContentLoaded', init, {once: true});
 })();

@@ -28,11 +28,13 @@ import { dirname, join } from 'node:path';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CHAT_JS = join(HERE, '..', 'js', 'chat.js');
 const INDEX_HTML = join(HERE, '..', 'index.html');
+const CHAT_BLOCKS_CSS = join(HERE, '..', 'css', 'chat-blocks.css');
 
-let SRC, HTML;
+let SRC, HTML, BLOCK_CSS;
 try {
   SRC = readFileSync(CHAT_JS, 'utf8');
   HTML = readFileSync(INDEX_HTML, 'utf8');
+  BLOCK_CSS = readFileSync(CHAT_BLOCKS_CSS, 'utf8');
 } catch (e) {
   console.error('加载被测文件失败：', e.message);
   process.exit(2);
@@ -130,7 +132,8 @@ test('登记在案与作者自述用不同的样式类', () => {
   assert.match(a, /class="ccf-badge"/);
   assert.match(b, /ccf-badge selfreported/);
   // 两档必须在 CSS 里真的不同（虚线 vs 实线），否则徽章形同虚设
-  const css = HTML.slice(HTML.indexOf('.ccf-badge {'));
+  assert.ok(HTML.includes('/static/css/chat-blocks.css'), 'index.html 未挂载 chat-blocks.css');
+  const css = BLOCK_CSS.slice(BLOCK_CSS.indexOf('.ccf-badge {'));
   assert.match(css.slice(0, 1200), /\.ccf-badge\.selfreported[\s\S]*border-style:\s*dashed/);
 });
 

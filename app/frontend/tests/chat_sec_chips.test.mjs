@@ -34,7 +34,7 @@ import { dirname, join } from 'node:path';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = readFileSync(join(HERE, '..', 'js', 'chat.js'), 'utf8');
 const HTML = readFileSync(join(HERE, '..', 'index.html'), 'utf8');
-const CSS = readFileSync(join(HERE, '..', 'index.html'), 'utf8');
+const CSS = readFileSync(join(HERE, '..', 'css', 'chat-blocks.css'), 'utf8');
 
 const SIG = 'function appendSectionChips';
 

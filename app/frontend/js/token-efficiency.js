@@ -407,4 +407,16 @@
   }
 
   window.TokenEfficiencyPanel = {open, close, refresh, renderSummary};
+  window.RAShellRegistry?.registerStudio?.({
+    id: STUDIO_ID,
+    title: 'Token 效率分析',
+    navId: '',
+    popoverId: 'token-efficiency',
+    popoverLabel: '📈 Token 使用效率分析',
+    popoverGroup: 'quota',
+    commandId: 'token-efficiency',
+    commandTitle: '打开 Token 使用效率分析面板',
+    order: 70,
+    open,
+  });
 })();

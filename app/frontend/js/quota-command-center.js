@@ -853,4 +853,17 @@
   }
 
   window.QuotaCommandCenter = {open, close, refresh, getState};
+  window.RAShellRegistry?.registerStudio?.({
+    id: STUDIO,
+    title: '配额调度总控',
+    navId: '',
+    popoverId: 'quota-command',
+    popoverLabel: '⚡ 配额调度总控',
+    popoverGroup: 'quota',
+    commandId: 'quota-command',
+    commandTitle: '打开多模型配额调度与探索总控',
+    commandKeywords: 'quota drain flush pool minimax codex gemini antigravity 配额 调度 清仓 探索 算力 pq qc',
+    order: 65,
+    open,
+  });
 })();

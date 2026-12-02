@@ -1798,6 +1798,26 @@
     isOpen: () => session !== null && (!session.embedded || window.StudioHost.isMounted(session.modal)),
     renderSparklineSvg, evaluateLocalAlerts,
   };
+  window.RAShellRegistry?.registerStudio?.({
+    id: STUDIO_ID,
+    title: '服务器 GPU',
+    navId: 'nav-studio-gpu',
+    popoverId: 'gpu-cluster',
+    popoverLabel: '🧪 实验室 GPU 与防封号',
+    popoverGroup: 'core',
+    commandId: 'gpu-cluster',
+    commandTitle: '打开实验室 GPU 算力与防封号面板',
+    order: 10,
+    open,
+  });
+  window.RAShellRegistry?.registerTopbarItem?.({
+    id: 'gpu-pill',
+    elementId: 'shell-gpu-pill',
+    title: '服务器 GPU',
+    slot: 'status',
+    order: 40,
+    mount: mountTopbar,
+  });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountTopbar, {once: true});
   else mountTopbar();
 })();

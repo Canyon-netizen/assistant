@@ -1434,6 +1434,18 @@
 
   window.WorkspaceHarness = {boot, openStudio, closeStudio, applyVersionData, previewVersionData,
     cancelPreview, restoreFactory, runAction, getState};
+  window.RAShellRegistry?.registerStudio?.({
+    id: STUDIO_ID,
+    title: '领域自进化',
+    navId: '',
+    popoverId: 'workspace-harness',
+    popoverLabel: '🧬 领域自进化与界面 Harness',
+    popoverGroup: 'agents',
+    commandId: 'workspace-harness',
+    commandTitle: '打开领域自进化与界面重构工作室',
+    order: 55,
+    open: openStudio,
+  });
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, {once: true});
   else if (document.readyState) void boot();

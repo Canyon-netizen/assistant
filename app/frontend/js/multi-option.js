@@ -473,4 +473,16 @@
     selectOption: (...args) => studio?.selectOption(...args), synthesizeSelected: () => studio?.synthesizeSelected(),
     loadHistory: () => studio?.loadHistory(),
   };
+  window.RAShellRegistry?.registerStudio?.({
+    id: STUDIO_ID,
+    title: '多方案对比',
+    navId: '',
+    popoverId: 'multi-option',
+    popoverLabel: '🔀 多方案生成与对比选择',
+    popoverGroup: 'agents',
+    commandId: 'multi-option',
+    commandTitle: '打开多方案生成与对比选择工作台',
+    order: 50,
+    open,
+  });
 }());

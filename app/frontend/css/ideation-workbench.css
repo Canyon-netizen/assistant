@@ -1,4 +1,5 @@
 /* 构思工作台使用应用的明暗主题变量。 */
+@layer workbenches {
 #ideation-workbench {
   display: grid;
   gap: 1rem;
@@ -315,7 +316,7 @@
 
 .iw-designer { justify-items: start; }
 
-@media (max-width: 900px) {
+@media (max-width: 1024px) {
   .iw-split,
   .iw-insights > li {
     grid-template-columns: minmax(0, 1fr);
@@ -325,7 +326,7 @@
   .iw-history-list { max-height: 14rem; }
 }
 
-@media (max-width: 520px) {
+@media (max-width: 640px) {
   .iw-form-pair,
   .iw-fields,
   .iw-audits,
@@ -335,4 +336,5 @@
 
   .iw-context,
   .iw-card { padding: 0.8rem; }
+}
 }

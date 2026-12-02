@@ -1055,6 +1055,15 @@
     formatBudgetBadge, buildPolicyPayload, openStudio, refreshStatus, mountTopbar,
     deadlinePreset, buildRelayPayload, providerHealth, normalizeEvaluation, buildSimulationPayload, renderSimulation,
   };
+  window.RAShellRegistry?.registerTopbarItem?.({
+    id: 'budget-pill',
+    elementId: 'shell-budget-pill',
+    title: '预算与接力',
+    slot: 'status',
+    order: 60,
+    mount: mountTopbar,
+    refresh: refreshStatus,
+  });
   function boot() {
     if (mountTopbar()) void refreshStatus().catch(() => {});
   }

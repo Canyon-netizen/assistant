@@ -1,3 +1,4 @@
+@layer workbenches {
 #rp-submission {
   color: var(--fg);
   line-height: 1.55;
@@ -228,7 +229,7 @@
   margin: 0;
 }
 
-@media (max-width: 600px) {
+@media (max-width: 640px) {
   #research-project-workbench .rp-section-tabs {
     flex-wrap: wrap;
     gap: 0 12px;
@@ -239,4 +240,5 @@
   #rp-submission .sr-checklist li {
     grid-template-columns: minmax(0, 1fr);
   }
+}
 }

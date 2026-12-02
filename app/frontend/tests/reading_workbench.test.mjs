@@ -408,5 +408,5 @@ test('源码和样式使用 LF，样式花括号成对且定义窄屏布局', ()
   }
   assert.equal(depth, 0);
   assert.match(stylesheet, /grid-template-columns: minmax\(280px, 340px\) minmax\(0, 1fr\)/);
-  assert.match(stylesheet, /@media \(max-width: 900px\)/);
+  assert.match(stylesheet, /@media \(max-width: 1024px\)/);
 });

@@ -84,13 +84,13 @@ test('侧栏与顶栏共用紧凑尺寸，并保留窄屏抽屉的对齐', () =>
   assert.match(rule('#activity .activity-btn:is(:hover, .active, [aria-current="page"]) svg'), /color:\s*var\(--fg-strong\)\s*;/);
   assert.match(rule('#activity .activity-btn:is(.active, [aria-current="page"])::before'), /width:\s*2px;\s*height:\s*16px/);
   assert.match(rule('#tabbar'), /flex-wrap:\s*nowrap/);
-  const mobile = css.match(/@media \(max-width: 700px\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/)?.[1];
+  const mobile = css.match(/@media \(max-width: 768px\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/)?.[1];
   assert.ok(mobile);
   const mobileRules = [...mobile.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
   const drawer = rule('body.shell-nav-open #activity', mobileRules);
   assert.match(drawer, /top:\s*max\(58px, var\(--shell-topbar-h, 58px\)\)\s*;/);
   assert.match(rule('#tabbar', mobileRules), /min-height:\s*58px\s*;/);
-  const anchored = css.match(/@supports \(top: anchor\(bottom\)\)\s*\{\s*@media \(max-width: 700px\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/)?.[1];
+  const anchored = css.match(/@supports \(top: anchor\(bottom\)\)\s*\{\s*@media \(max-width: 768px\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/)?.[1];
   assert.ok(anchored);
   const anchoredRules = [...anchored.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
   assert.match(rule('#tabbar', anchoredRules), /anchor-name:\s*--cursor-mobile-tabbar\s*;/);

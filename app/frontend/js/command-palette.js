@@ -80,7 +80,57 @@
   ].map(([group, id, title, keywords, run, key, available]) => ({group, id, title, keywords, run, key, available}));
 
   function availableCommands() {
-    return COMMANDS.filter(command => !command.available || command.available());
+    const base = COMMANDS.filter(command => !command.available || command.available());
+    const registry = window.RAShellRegistry;
+    if (!registry) return base;
+    const merged = base.slice();
+    const seen = new Set(merged.map(command => command.id));
+    if (typeof registry.listCommands === 'function') {
+      for (const cmd of registry.listCommands()) {
+        if (!cmd?.id || seen.has(cmd.id)) continue;
+        if (typeof cmd.available === 'function' && !cmd.available()) continue;
+        seen.add(cmd.id);
+        merged.push({
+          group: Object.hasOwn(GROUPS, cmd.group) ? cmd.group : 'actions',
+          id: cmd.id,
+          title: cmd.title || cmd.id,
+          keywords: cmd.keywords || cmd.id,
+          run: () => afterClosingSettings(() => cmd.run?.()),
+          key: cmd.key,
+          available: cmd.available,
+        });
+      }
+    }
+    if (typeof registry.listStudios === 'function') {
+      for (const studio of registry.listStudios()) {
+        const id = studio?.commandId || studio?.popoverId || studio?.id;
+        if (!id || seen.has(id) || seen.has(studio.id) || typeof studio.open !== 'function') continue;
+        if (typeof studio.available === 'function' && !studio.available()) continue;
+        seen.add(id);
+        seen.add(studio.id);
+        merged.push({
+          group: Object.hasOwn(GROUPS, studio.commandGroup) ? studio.commandGroup : 'actions',
+          id,
+          title: studio.commandTitle || ('打开' + (studio.title || studio.id)),
+          keywords: studio.commandKeywords || (studio.id + ' ' + (studio.title || '')),
+          run: () => afterClosingSettings(() => studio.open?.()),
+          key: studio.key,
+          available: studio.available,
+        });
+      }
+    }
+    return merged;
+  }
+
+  let registryBound = false;
+  function bindRegistry() {
+    if (registryBound || typeof window.RAShellRegistry?.onChange !== 'function') return;
+    registryBound = true;
+    window.RAShellRegistry.onChange(event => {
+      if ((event?.kind === 'command' || event?.kind === 'studio') && isOpen()) {
+        renderQuery();
+      }
+    });
   }
 
   let dialog, input, list, status, previousFocus, sections;
@@ -126,6 +176,7 @@
     const style = document.createElement('style');
     style.id = STYLES_ID;
     style.textContent = `
+      @layer components {
       #shell-cmdk-trigger {
         display: inline-flex;
         align-items: center;
@@ -266,8 +317,9 @@
         color: var(--fg-dim);
         font-size: 11px;
       }
-      @media (max-width: 760px) {
+      @media (max-width: 768px) {
         #shell-cmdk-trigger .ra-cmdk-trigger-label { display: none; }
+      }
       }
     `;
     document.head.appendChild(style);
@@ -317,6 +369,7 @@
 
   function open() {
     if (isOpen() || !document.body || hasVisibleModal()) return;
+    bindRegistry();
     ensureStyles();
     previousFocus = document.activeElement;
     dialog = document.createElement('dialog');
@@ -629,6 +682,7 @@
     open, close, toggle, isOpen, mountTrigger, filterCommands,
     get COMMANDS() { return availableCommands(); },
   };
+  bindRegistry();
   // 在 document 上的应用快捷键之前处理，包括聊天页旧的 ⌘K 聚焦输入框。
   window.addEventListener('keydown', onKeyDown, true);
   window.addEventListener('pointerup', releasePointer, true);

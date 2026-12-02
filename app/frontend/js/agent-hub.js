@@ -103,6 +103,7 @@
     const style = document.createElement('style');
     style.id = 'agent-hub-styles';
     style.textContent = `
+      @layer components {
       #shell-runtime-pill {
         box-sizing:border-box; border:1px solid var(--border); border-radius:7px;
         background:var(--bg); color:var(--fg); font:inherit; cursor:pointer;
@@ -132,7 +133,7 @@
       }
       .ah-popover *, .ah-dialog * { box-sizing:border-box; }
       .ah-popover {
-        position:fixed; z-index:950; width:min(340px, calc(100vw - 16px)); max-height:calc(100vh - 65px);
+        position:fixed; z-index:var(--z-popover); width:min(340px, calc(100vw - 16px)); max-height:calc(100vh - 65px);
         overflow:auto; padding:12px; background:var(--bg-elevated);
       }
       .ah-popover[hidden] { display:none; }
@@ -196,12 +197,13 @@
       .ah-table :is(th,td) { padding:6px 8px; text-align:start; border-bottom:1px solid var(--border); }
       .ah-table :is(th,td):nth-child(n+2) { white-space:nowrap; font-variant-numeric:tabular-nums; }
       .ah-analytics-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
-      @media (max-width:700px) {
+      @media (max-width:768px) {
         #tabbar { flex-wrap:wrap; min-height:58px; height:auto; }
         #tabbar #shell-runtime-pill { max-width:min(260px, 46vw); margin-inline-start:0; }
         .ah-studio-grid, .ah-analytics-grid { grid-template-columns:minmax(0,1fr); }
         .ah-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); }
         .ah-content, .ah-header { padding:12px; }
+      }
       }
     `;
     document.head.appendChild(style);
@@ -258,6 +260,52 @@
     if (restoreFocus) button?.focus();
   }
 
+  let registryBound = false;
+  function syncRegistryPopover() {
+    if (!runtimePopover || typeof window.RAShellRegistry?.listStudios !== 'function') return;
+    const studios = window.RAShellRegistry.listStudios();
+    if (!studios.length) return;
+    const existing = Array.from(runtimePopover.querySelectorAll('[data-ah-open]'));
+    const byAction = new Map(existing.map(node => [node.dataset.ahOpen, node]));
+    const groups = Array.from(runtimePopover.querySelectorAll('[data-ah-group]'));
+    const gridFor = key => {
+      const target = ['core', 'agents', 'quota'].includes(key) ? key : 'agents';
+      const group = groups.find(node => node.dataset.ahGroup === target) || groups.find(node => node.dataset.ahGroup === 'agents');
+      return group?.querySelector('.ah-group-grid') || null;
+    };
+    for (const studio of studios) {
+      const actionId = studio.popoverId || studio.id;
+      if (!actionId) continue;
+      if (typeof studio.available === 'function' && !studio.available()) continue;
+      const current = byAction.get(actionId);
+      if (current) {
+        if (current.dataset.ahRegistryStudio) {
+          current.textContent = studio.popoverLabel || studio.title || actionId;
+        }
+        continue;
+      }
+      const grid = gridFor(studio.popoverGroup);
+      if (!grid) continue;
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'ah-button';
+      item.setAttribute('data-ah-open', actionId);
+      item.setAttribute('data-ah-registry-studio', studio.id);
+      if (studio.hasDialog !== false) item.setAttribute('aria-haspopup', 'dialog');
+      item.textContent = studio.popoverLabel || studio.title || actionId;
+      grid.appendChild(item);
+      byAction.set(actionId, item);
+    }
+  }
+
+  function bindRegistry() {
+    if (registryBound || typeof window.RAShellRegistry?.onChange !== 'function') return;
+    registryBound = true;
+    window.RAShellRegistry.onChange(event => {
+      if (event?.kind === 'studio') syncRegistryPopover();
+    });
+  }
+
   function paintTopbar() {
     const button = el('shell-runtime-pill');
     if (!button) return;
@@ -267,6 +315,7 @@
     button.querySelector('.ah-runtime-software').textContent = badge.toolbarSoftware;
     button.querySelector('.ah-runtime-model').textContent = badge.model;
     if (!runtimePopover || runtimePopover.hidden) return;
+    syncRegistryPopover();
     runtimePopover.querySelector('#ah-popover-software').textContent = badge.software;
     runtimePopover.querySelector('#ah-popover-model').textContent = badge.model;
     runtimePopover.querySelector('#ah-popover-meta').textContent = badge.tooltip.slice(badge.shortLabel.length + 3);
@@ -316,7 +365,7 @@
         <h2 id="ah-popover-engine-label">一键切换本机 Agent 引擎</h2>
         <div class="ah-group-grid" id="ah-popover-engines"></div>
       </section>
-      <section class="ah-group" aria-labelledby="ah-core-workbenches">
+      <section class="ah-group" data-ah-group="core" aria-labelledby="ah-core-workbenches">
         <h2 id="ah-core-workbenches">核心工作台</h2>
         <div class="ah-group-grid">
           <button type="button" class="ah-button" data-ah-open="gpu-cluster" aria-haspopup="dialog">🧪 实验室 GPU 与防封号</button>
@@ -325,7 +374,7 @@
           <button type="button" class="ah-button" data-ah-open="code-workbench" aria-haspopup="dialog">🖥️ 代码与实验工作台</button>
         </div>
       </section>
-      <details class="ah-group" open>
+      <details class="ah-group" data-ah-group="agents" open>
         <summary>智能体与多方案</summary>
         <div class="ah-group-grid">
           <button type="button" class="ah-button" data-ah-open="studio">🤖 打开多 Agent 协同台</button>
@@ -334,7 +383,7 @@
           <button type="button" class="ah-button" data-ah-open="superagent" aria-haspopup="dialog">🛰️ SuperAgent 总控与审批收件箱</button>
         </div>
       </details>
-      <details class="ah-group">
+      <details class="ah-group" data-ah-group="quota">
         <summary>配额与外观</summary>
         <div class="ah-group-grid">
           <button type="button" class="ah-button" data-ah-open="budget-relay" aria-haspopup="dialog">⚡ 预算与自动接力</button>
@@ -345,6 +394,8 @@
       </details>`;
     runtimePopover.hidden = true;
     document.body.appendChild(runtimePopover);
+    bindRegistry();
+    syncRegistryPopover();
     button.addEventListener('click', () => {
       if (!runtimePopover.hidden) return closePopover();
       runtimePopover.hidden = false;
@@ -427,6 +478,12 @@
       if (action === 'analytics') return openAnalytics();
       if (action === 'budget-relay') return window.BudgetRelayUI?.openStudio();
       if (action === 'appearance') return window.Appearance?.openStudio?.();
+      const registered = window.RAShellRegistry?.listStudios?.().find(
+        studio => (studio.popoverId || studio.id) === action || studio.id === action
+      );
+      if (typeof registered?.open === 'function') {
+        return registered.open({trigger: el('shell-runtime-pill')});
+      }
     }
     const provider = event.target.closest('[data-ah-activate]')?.dataset.ahActivate;
     if (activating || !installedAgents(cliStatus).some(agent => agent.provider === provider)) return;
@@ -1101,6 +1158,16 @@
     escapeHtml, formatRuntimeBadge, formatTokenCount, buildHandoffPayload, renderAnalyticsHtml,
     mountTopbar, refreshTopbar, openStudio, openAnalytics,
   };
+  bindRegistry();
+  window.RAShellRegistry?.registerTopbarItem?.({
+    id: 'runtime-pill',
+    elementId: 'shell-runtime-pill',
+    title: '运行状态',
+    slot: 'status',
+    order: 50,
+    mount: mountTopbar,
+    refresh: refreshTopbar,
+  });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => void refreshTopbar(), {once: true});
   else void refreshTopbar();
 })();

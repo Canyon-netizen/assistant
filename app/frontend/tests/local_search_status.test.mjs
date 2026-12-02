@@ -23,8 +23,10 @@ import { dirname, join } from 'node:path';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CHAT_JS = join(HERE, '..', 'js', 'chat.js');
 const INDEX_HTML = join(HERE, '..', 'index.html');
+const CHAT_BLOCKS_CSS = join(HERE, '..', 'css', 'chat-blocks.css');
 const SRC = readFileSync(CHAT_JS, 'utf8');
 const HTML = readFileSync(INDEX_HTML, 'utf8');
+const BLOCK_CSS = readFileSync(CHAT_BLOCKS_CSS, 'utf8');
 
 function cutFn(sig) {
   const start = SRC.indexOf(sig);
@@ -139,9 +141,10 @@ test('SSE 分发里单独处理', () => {
 });
 
 test('故障样式在 CSS 里存在', () => {
-  assert.ok(HTML.includes('.web-search-skip.local-status-broken'),
+  assert.ok(HTML.includes('/static/css/chat-blocks.css'), 'index.html 未挂载 chat-blocks.css');
+  assert.ok(BLOCK_CSS.includes('.web-search-skip.local-status-broken'),
     '故障样式没定义 = 和正常态长得一样，用户分不出');
-  const rule = (HTML.match(/\.local-status-broken[^{]*\{[^}]*\}/) || [])[0] || '';
+  const rule = (BLOCK_CSS.match(/\.local-status-broken[^{]*\{[^}]*\}/) || [])[0] || '';
   assert.ok(/var\(--/.test(rule), '颜色应走主题变量');
 });
 

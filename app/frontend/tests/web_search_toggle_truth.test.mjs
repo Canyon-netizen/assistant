@@ -28,12 +28,14 @@ import { dirname, join } from 'node:path';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CHAT_JS = join(HERE, '..', 'js', 'chat.js');
 const INDEX_HTML = join(HERE, '..', 'index.html');
+const CHAT_BLOCKS_CSS = join(HERE, '..', 'css', 'chat-blocks.css');
 const SETTINGS_HTML = join(HERE, '..', 'components', 'settings.html');
 
-let SRC, INDEX, SETTINGS;
+let SRC, INDEX, BLOCK_CSS, SETTINGS;
 try {
   SRC = readFileSync(CHAT_JS, 'utf8');
   INDEX = readFileSync(INDEX_HTML, 'utf8');
+  BLOCK_CSS = readFileSync(CHAT_BLOCKS_CSS, 'utf8');
   SETTINGS = readFileSync(SETTINGS_HTML, 'utf8');
 } catch (e) {
   console.error('加载被测文件失败：', e.message);
@@ -131,7 +133,8 @@ test('出厂默认是关的 ⇒ 关态文案不得说成已经开着', () => {
 // ── from-settings 必须真的有样式，否则那个类等于没加 ────────────────
 
 test('from-settings 有对应样式', () => {
-  assert.match(INDEX, /#web-search-toggle\.from-settings/,
+  assert.ok(INDEX.includes('/static/css/chat-blocks.css'), 'index.html 未挂载 chat-blocks.css');
+  assert.match(BLOCK_CSS, /#web-search-toggle\.from-settings/,
     'classList 加了 from-settings，但 CSS 里没有对应规则 ⇒ 界面上毫无变化');
 });
 

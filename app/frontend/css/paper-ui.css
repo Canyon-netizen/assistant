@@ -1,4 +1,5 @@
 /* 课题文献架的对比矩阵与可展开的原文摘录。 */
+@layer workbenches {
 .pm-host { margin:20px 0; padding:16px; min-width:0; border:1px solid var(--border); border-radius:10px; }
 .pm-host h4 { margin:0 0 10px; }
 .pm-selection > summary { cursor:pointer; margin-bottom:8px; }
@@ -72,7 +73,7 @@
 .pn-note code { background:var(--bg-input); border-radius:4px; padding:1px 4px; }
 .pn-unavailable { color:var(--fg-dim); }
 .pc-card a:focus-visible, .pc-abstract summary:focus-visible, .pf-host button:focus-visible, .pn-note a:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
-@media (max-width:600px) {
+@media (max-width:640px) {
   .pc-heading { flex-wrap:wrap; gap:8px; }
   .pc-card { padding:14px; }
   .pf-host button { min-height:36px; }
@@ -85,7 +86,7 @@
 .papers-reading-note > div { margin-top:14px; line-height:1.8; }
 .papers-detail-actions { flex-wrap:wrap; }
 .papers-digest-hint { flex-basis:100%; color:var(--fg-dim); font-size:12px; }
-.pa-overlay { position:fixed; inset:0; z-index:1200; display:flex; align-items:center; justify-content:center; padding:20px; background:rgb(0 0 0 / .45); }
+.pa-overlay { position:fixed; inset:0; z-index:var(--z-modal); display:flex; align-items:center; justify-content:center; padding:20px; background:rgb(0 0 0 / .45); }
 .pa-dialog { box-sizing:border-box; width:680px; max-width:100%; max-height:calc(100dvh - 40px); overflow:auto; border:1px solid var(--border); border-radius:12px; padding:24px; background:var(--bg); color:var(--fg); line-height:1.7; overflow-wrap:anywhere; }
 .pa-dialog header { display:flex; align-items:center; justify-content:space-between; gap:16px; }
 .pa-dialog h2 { margin:0 0 16px; font-size:20px; }
@@ -107,7 +108,7 @@
 .pa-steps > li { flex:1; min-width:120px; }
 .pa-assignment { margin:12px 0; }
 .pa-assignment label { display:flex; gap:8px; align-items:baseline; cursor:pointer; }
-@media (max-width:600px) {
+@media (max-width:640px) {
   .pa-overlay { padding:10px; }
   .pa-dialog { padding:16px; max-height:calc(100dvh - 20px); }
   .pa-input-row { flex-wrap:wrap; }
@@ -140,14 +141,14 @@
 .pd-host summary { cursor:pointer; color:var(--fg); padding:6px 0; }
 .pd-rationale { margin:14px 0; padding:14px; border-left:3px solid var(--accent); background:var(--bg-input); border-radius:5px; }
 .pd-confirm { border-color:var(--accent); }
-.pd-confirm-overlay { position:fixed; inset:0; z-index:300; display:grid; place-items:center; padding:16px; background:#0006; }
+.pd-confirm-overlay { position:fixed; inset:0; z-index:var(--z-modal); display:grid; place-items:center; padding:16px; background:#0006; }
 .pd-confirm-overlay .pd-confirm { box-sizing:border-box; width:100%; max-width:640px; max-height:85vh; overflow:auto; margin:0; }
 .pd-history-row { margin:8px 0; }
 .pd-host .pd-material { display:flex; align-items:flex-start; gap:8px; }
 .pd-material input { margin-top:5px; flex-shrink:0; }
 .pd-host [role="alert"] { color:var(--error); }
 .pd-host :is(button,textarea,input,summary):focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
-@media (max-width:600px) {
+@media (max-width:640px) {
   .pd-card, .pd-host fieldset { padding:12px; }
   .pd-host dl { grid-template-columns:minmax(0,1fr); gap:4px; }
   .pd-host dd + dt { margin-top:8px; }
@@ -186,3 +187,4 @@
 .pm-discovery-form textarea { resize:vertical; }
 .pm-discovery-form button { justify-self:start; }
 .pm-discovery .pc-card { margin:10px 0; }
+}
