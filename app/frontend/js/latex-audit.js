@@ -17,6 +17,7 @@
     contradicted: 0, missing_bib_entry: 1, not_found: 2, suspicious: 3,
     unsupported: 4, cannot_verify: 5, not_checked: 6, verified: 7, supported: 8,
   };
+  const instances = new WeakMap();
 
   function node(tag, text = '', className = '') {
     const element = document.createElement(tag);
@@ -110,9 +111,19 @@
     return {group, text, path};
   }
 
-  function mount(root) {
-    if (!root || root.dataset.auditMounted) return;
+  function mount(root, opts = {}) {
+    if (!root) return;
+    const getSource = typeof opts?.getSource === 'function' ? opts.getSource : null;
+    if (root.dataset.auditMounted) {
+      const existing = instances.get(root);
+      if (existing && getSource) {
+        existing.setGetSource(getSource);
+        if (opts?.autoFill !== false && !existing.hasInput()) existing.fillFromSource(true);
+      }
+      return;
+    }
     root.dataset.auditMounted = 'true';
+    let sourceGetter = getSource;
     const tex = fieldset('LaTeX 草稿', '.tex');
     const bib = fieldset('参考文献', '.bib');
     const form = node('form', '', 'p0-audit-form');
@@ -126,12 +137,50 @@
     const status = node('p', '', 'pro-desc');
     status.setAttribute('role', 'status');
     const output = node('div');
+    const fillFromSource = (silent = false) => {
+      if (!sourceGetter) return false;
+      try {
+        const source = sourceGetter() || {};
+        const texText = typeof source.tex === 'string' ? source.tex : '';
+        const bibText = typeof source.bib === 'string' ? source.bib : '';
+        if (!texText.trim() && !bibText.trim()) {
+          if (!silent) status.textContent = '当前手稿暂无可填入的 LaTeX 正文或 BibTeX。';
+          return false;
+        }
+        tex.text.value = texText;
+        tex.path.value = '';
+        bib.text.value = bibText;
+        bib.path.value = '';
+        if (!silent) status.textContent = '已从当前手稿填入 LaTeX 正文与 BibTeX。';
+        return true;
+      } catch (error) {
+        if (!silent) status.textContent = '读取当前手稿失败 · ' + error.message;
+        return false;
+      }
+    };
+    const hasInput = () => Boolean(
+      tex.text.value.trim() || tex.path.value.trim() || bib.text.value.trim() || bib.path.value.trim(),
+    );
+    if (sourceGetter) {
+      const fillBtn = node('button', '📥 从当前手稿填入');
+      fillBtn.type = 'button';
+      fillBtn.dataset.auditAction = 'fill-source';
+      fillBtn.addEventListener('click', () => fillFromSource(false));
+      const sourceBar = node('div', '', 'pro-actions');
+      sourceBar.append(fillBtn);
+      form.append(sourceBar);
+    }
     form.append(tex.group, bib.group,
       node('p', '使用 .tex 路径时，可以从草稿所在目录自动读取 .bib。', 'pm-meta'),
       modelLabel,
       node('p', '开启时，引用句及相关本机选段会发给当前配置的模型。', 'pm-meta'),
       submit, status);
     root.append(form, output);
+    instances.set(root, {
+      tex, bib, fillFromSource, hasInput,
+      setGetSource: fn => { sourceGetter = fn; },
+    });
+    if (sourceGetter && opts?.autoFill !== false) fillFromSource(true);
     form.addEventListener('submit', async event => {
       event.preventDefault();
       if (submit.disabled) return;

@@ -29,10 +29,11 @@
   // TABS.find(...).loader() 会抛 "loader is not a function"，面板永远停在
   // "⚠ 加载失败"。函数声明会提升，所以这里可以在定义之前引用。
   const TABS = [
-    { key: 'daily',  label: '📅 日报',   loader: loadDaily },
-    { key: 'weekly', label: '📊 周报',   loader: loadWeekly },
-    { key: 'papers', label: '🔭 每日发现', loader: loadPapers },
-    { key: 'tasks',  label: '⏰ 任务提醒', loader: loadTasks },
+    { key: 'daily',   label: '📅 日报',   loader: loadDaily },
+    { key: 'weekly',  label: '📊 周报',   loader: loadWeekly },
+    { key: 'meeting', label: '🎤 组会汇报与 PPT', loader: loadMeeting },
+    { key: 'papers',  label: '🔭 每日发现', loader: loadPapers },
+    { key: 'tasks',   label: '⏰ 任务提醒', loader: loadTasks },
     { key: 'projects', label: '🧭 科研项目', loader: loadProjects },
   ];
 
@@ -81,6 +82,7 @@
   };
 
   let _activeTab = 'daily';
+  let _meetingContext = null;
   const _taskRunsCache = new Map();
   const _taskRunLoads = new Map();
   const TASK_RUN_STATES = {pending:'等待执行',running:'执行中',ok:'执行完成',partial:'部分完成',failed:'执行失败',interrupted:'运行中断'};
@@ -165,19 +167,50 @@
     }
   }
 
-  function switchTab(key) {
+  function _setMeetingContext(context) {
+    if (!context || typeof context !== 'object') return;
+    _meetingContext = {
+      projectId: typeof context.projectId === 'string' && context.projectId.trim() ? context.projectId.trim() : null,
+      selectedPaperIds: Array.isArray(context.selectedPaperIds)
+        ? context.selectedPaperIds.filter(id => typeof id === 'string' && id.trim()) : [],
+    };
+  }
+
+  function switchTab(key, context) {
     if (!TABS.some(t => t.key === key)) return;
     if (key !== 'tasks') _pendingTaskJump = null;
+    if (key === 'meeting') _setMeetingContext(context);
+    else _meetingContext = null;
     _activeTab = key;
-    window.ResearchShell?.location({papers:'discovery',daily:'reports',weekly:'reports',tasks:'tasks',projects:'projects'}[key]);
+    window.ResearchShell?.location({papers:'discovery',daily:'reports',weekly:'reports',meeting:'reports',tasks:'tasks',projects:'projects'}[key]);
     return refresh();
   }
 
-  function openTab(key) {
+  function openTab(key, context) {
     if (!TABS.some(t => t.key === key)) return;
     if (key !== 'tasks') _pendingTaskJump = null;
+    if (key === 'meeting') _setMeetingContext(context);
+    else _meetingContext = null;
     _activeTab = key;
-    return window.Chat.setActivity('proactive');
+    return window.Chat?.setActivity ? window.Chat.setActivity('proactive') : refresh();
+  }
+
+  function openReports(subtab = 'daily', context) {
+    let target = 'daily';
+    let ctx = context;
+    if (subtab && typeof subtab === 'object') {
+      target = ['meeting', 'daily', 'weekly'].includes(subtab.tab) ? subtab.tab : 'daily';
+      ctx = subtab;
+    } else if (['meeting', 'daily', 'weekly'].includes(subtab)) {
+      target = subtab;
+    }
+    if (target === 'meeting') _setMeetingContext(ctx);
+    else _meetingContext = null;
+    _pendingTaskJump = null;
+    _activeTab = target;
+    const result = window.Chat?.setActivity ? window.Chat.setActivity('proactive') : refresh();
+    window.ResearchShell?.location?.('reports');
+    return result;
   }
 
   // ============ 渲染外壳(tabs + 列表区) ============
@@ -194,7 +227,7 @@
     // 课题已有独立导航；保留旧 switchTab('projects') 的调用兼容。
     const tabsHtml = TABS.filter(t=>t.key!=='projects').map(t => `
       <button class="pro-tab${t.key === _activeTab ? ' active' : ''}"
-              data-tab="${t.key}">${t.label}</button>
+              data-tab="${t.key}" data-proactive-tab="${t.key}">${t.label}</button>
     `).join('');
     list.innerHTML = `
       <div class="pro-tabs">${tabsHtml}</div>
@@ -211,6 +244,22 @@
 
   function _itemsHtml() {
     return el('proactive-items');
+  }
+
+  async function loadMeeting() {
+    const wrap = _itemsHtml();
+    if (!wrap) return;
+    const ctx = _meetingContext;
+    wrap.innerHTML = '<div class="pro-meta">选择活跃课题生成组会汇报包与 .pptx 幻灯片，并随时查看或修改历史版本。</div><div id="pro-group-meeting-host"></div>';
+    const host = (typeof wrap.querySelector === 'function' && wrap.querySelector('#pro-group-meeting-host')) || el('pro-group-meeting-host');
+    if (!host) return;
+    if (!window.GroupMeeting || typeof window.GroupMeeting.mount !== 'function') {
+      host.innerHTML = '<div class="panel-empty">⚠ 组会汇报模块尚未加载</div>';
+      return;
+    }
+    const projectId = ctx?.projectId || null;
+    const selectedPaperIds = Array.isArray(ctx?.selectedPaperIds) ? ctx.selectedPaperIds : [];
+    return window.GroupMeeting.mount(host, projectId, selectedPaperIds, { showProjectPicker: true });
   }
 
   async function loadProjects() {
@@ -274,6 +323,7 @@
     return `<div class="pro-report-actions">
       ${_reportButton('ai-summary', kind, '✨ 让 AI 总结并规划下一步')}
       ${_reportButton('copy-md', kind, '📋 复制 Markdown 汇报')}
+      <button type="button" class="pro-btn" data-proactive-switch="meeting">🎤 组会汇报与 PPT</button>
     </div>`;
   }
 
@@ -1566,6 +1616,12 @@
 
     // 委托:点 + 生成日报 按钮
     document.addEventListener('click', (ev) => {
+      const switchBtn = ev.target.closest('[data-proactive-switch]');
+      if (switchBtn) {
+        ev.preventDefault();
+        switchTab(switchBtn.dataset.proactiveSwitch);
+        return;
+      }
       const directionButton = ev.target.closest('[data-pro-direction-project]');
       if (directionButton) {
         Promise.resolve().then(()=>window.ProjectWorkbench.open(directionButton.dataset.proDirectionProject))
@@ -1637,6 +1693,7 @@
   // ============ 对外 API ============
   window.ProactiveClient = {
     openTab,
+    openReports,
     refresh,
     switchTab,
     // ⚖ **纯函数**（不读 DOM、不发请求）⇒ 判据能**真执行**它。

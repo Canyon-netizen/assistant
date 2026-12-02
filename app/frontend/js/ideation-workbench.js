@@ -386,6 +386,21 @@
         <td>${esc(paper.delta_from_idea)}</td></tr>`).join('')}</tbody></table></div>`;
   }
 
+  function buildKillTestPrompt(report) {
+    const kt = report.kill_test || {};
+    const lines = [
+      `执行 Idea「${report.title || report.idea || '未命名'}」的最小证伪实验（Kill-Test）：`,
+      ...Object.entries(killFields)
+        .filter(([key]) => typeof kt[key] === 'string' && kt[key].trim())
+        .map(([key, label]) => `- ${label}：${kt[key].trim()}`),
+    ];
+    const steps = rows(kt.minimal_steps).filter(Boolean);
+    if (steps.length) {
+      lines.push('最小步骤：', ...steps.map((step, index) => `${index + 1}. ${step}`));
+    }
+    return lines.join('\n');
+  }
+
   function renderIdea(view, panel, report) {
     const host = panel.result;
     const assumptions = rows(report.hidden_assumptions);
@@ -409,7 +424,8 @@
         }).join('')}</div>`)}
       ${section('第三层 · 最小证伪实验（Kill-Test）', description(Object.entries(killFields)
         .map(([key, title]) => [title, report.kill_test?.[key]])) +
-        `<h4>最小步骤</h4>${steps.length ? `<ol>${steps.map(step => `<li>${esc(step)}</li>`).join('')}</ol>` : note('本轮未提供实验步骤。')}`)}
+        `<h4>最小步骤</h4>${steps.length ? `<ol>${steps.map(step => `<li>${esc(step)}</li>`).join('')}</ol>` : note('本轮未提供实验步骤。')}` +
+        `<div class="iw-actions">${button('🖥️ 转代码工作台执行最小验证', 'kill-test-code')}</div>`)}
       ${pivots.length ? section('可试的调整方案', `<ul class="iw-findings">${pivots.map(item => `<li>
         <strong>${esc(item.title)}</strong><p>${esc(item.description)}</p>${item.benefit ? note(item.benefit) : ''}
         ${button('拿此调整方案再验一轮', 'pivot')}</li>`).join('')}</ul>`) : ''}
@@ -422,6 +438,21 @@
     });
     bindCopy(host, report.markdown);
     bindButtons(host, 'discuss-report', (_, control) => discussReport(view, host, report, control));
+    bindButtons(host, 'kill-test-code', (_, control) => {
+      const status = host.querySelector('[data-iw-report-status]');
+      if (typeof window.CodeWorkbench?.open !== 'function') {
+        if (status) status.textContent = '代码工作台暂不可用。';
+        return;
+      }
+      const targetProjectId = report.project_id || view.projectId || '';
+      const targetProject = view.projects.find(item => item.id === targetProjectId);
+      window.CodeWorkbench.open({
+        trigger: control,
+        projectId: targetProjectId,
+        projectTitle: targetProject?.title || '',
+        initialPrompt: buildKillTestPrompt(report),
+      });
+    });
     if (report.verdict === 'go') {
       bindBuild(view, host, detailPath(panel.path, report.validation_id) + '/build-project',
         () => ({auto_ingest_missing: checked(view, 'idea-ingest-missing')}));
@@ -1034,6 +1065,36 @@
     return true;
   }
 
+  function openSeed(paperId, opts = {}) {
+    const id = String(paperId ?? '').trim();
+    const container = document.getElementById('ideation-workbench');
+    if (!container || !id) return false;
+    mount(container);
+    const view = views.get(container);
+    const page = document.getElementById('view-ideas');
+    if (page?.classList?.contains?.('hidden') || !['ideas', 'ideation'].includes(document.body?.dataset.activeView)) {
+      if (window.ResearchShell?.open) window.ResearchShell.open('ideas');
+      else window.Chat?.setActivity?.('ideas');
+    }
+    showTab(view, 'seed');
+    const kindSelect = view.field('seed-kind');
+    const input = view.field('seed-input');
+    const explicitKind = typeof opts?.kind === 'string' && ['arxiv_id', 'paper_id', 'title'].includes(opts.kind) ? opts.kind : '';
+    kindSelect.value = explicitKind || 'paper_id';
+    input.value = id;
+    view.field('seed-status').textContent = opts?.title
+      ? `已预填种子论文「${opts.title}」（${id}），可直接点击开始以文拓文。`
+      : `已预填种子论文 ${id}，可直接点击开始以文拓文。`;
+    input.focus?.();
+    if (typeof opts?.projectId === 'string' && opts.projectId && view.projects.some(p => p.id === opts.projectId)) {
+      view.projectId = opts.projectId;
+      view.field('project-select').value = opts.projectId;
+      renderProject(view);
+    }
+    if (!view.projectsVersion) void loadProjects(view);
+    return true;
+  }
+
   async function refresh(container = document.getElementById('ideation-workbench')) {
     mount(container);
     const view = views.get(container);
@@ -1041,5 +1102,6 @@
     await Promise.all([loadProjects(view), loadHistory(view, view.idea), loadHistory(view, view.seed)]);
   }
 
-  window.IdeationWorkbench = {mount, unmount, refresh, draftFromMatrix};
+  window.IdeationWorkbench = {mount, unmount, refresh, draftFromMatrix, openSeed};
+  window.ResearchDiscovery?.syncCompactMode?.();
 })();

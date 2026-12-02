@@ -3,6 +3,8 @@
   'use strict';
 
   const views = new Map();
+  const mountedViews = new WeakMap();
+  const pickerHosts = new WeakMap();
   const depthLabels = {body: '正文选段', abstract_only: '仅摘要', metadata_only: '仅元数据'};
   const packetsEndpoint = '/api/group-meeting/packets';
   const pptxEndpoint = '/api/group-meeting/pptx';
@@ -238,6 +240,10 @@
 
   async function generate(view) {
     if (view.busy) return;
+    if (!view.projectId) {
+      setStatus(view, '请先选择一个课题。');
+      return;
+    }
     if (view.selected.length > 8 && view.source.value === 'selected') {
       setStatus(view, '请将当前勾选缩减至 8 篇以内。');
       return;
@@ -348,6 +354,10 @@
       }
       endpoint = pptxEndpoint + '/' + encodeURIComponent(pptx.deck.deck_id) + '/revise';
     } else {
+      if (!view.projectId) {
+        pptx.status.textContent = '请先选择一个课题。';
+        return;
+      }
       body.template_path = pptx.template.value.trim();
       if (!body.template_path) {
         pptx.status.textContent = '请填写本机 .pptx 模板路径。';
@@ -424,15 +434,17 @@
       changes: changes.input, generate, revise, status, output, revision, busy: false};
   }
 
-  function mount(root, projectId, selected) {
-    if (!root) return;
+  function mountProjectView(root, projectId, selected = []) {
+    if (!root || !projectId) return;
+    const selectedList = Array.isArray(selected) ? selected : [];
     if (!views.has(projectId)) views.set(projectId, {projectId, message: '', busy: false});
     const view = views.get(projectId);
-    view.selected = selected;
-    if (view.root !== root) {
+    view.selected = selectedList;
+    if (view.root !== root || mountedViews.get(root) !== view) {
       const previousSource = view.source?.value;
       const previousModel = view.model?.checked;
       view.root = root;
+      mountedViews.set(root, view);
       view.source = node('select');
       view.source.setAttribute('aria-label', '汇报包的论文来源');
       const chosen = node('option', '当前勾选');
@@ -440,7 +452,7 @@
       const candidates = node('option', '全部组会候选（最多 8 篇）');
       candidates.value = 'feedback';
       view.source.append(chosen, candidates);
-      view.source.value = previousSource || (selected.length ? 'selected' : 'feedback');
+      view.source.value = previousSource || (selectedList.length ? 'selected' : 'feedback');
       view.source.addEventListener('change', () => { view.sourceChanged = true; });
       view.model = node('input');
       view.model.type = 'checkbox';
@@ -462,8 +474,97 @@
       void refreshHistory(view, 'packets');
       void refreshHistory(view, 'pptx');
     }
-    view.source.options[0].textContent = '当前勾选（' + selected.length + ' 篇）';
-    if (!view.sourceChanged) view.source.value = selected.length ? 'selected' : 'feedback';
+    view.source.options[0].textContent = '当前勾选（' + selectedList.length + ' 篇）';
+    if (!view.sourceChanged) view.source.value = selectedList.length ? 'selected' : 'feedback';
+  }
+
+  function mountWithPicker(root, initialProjectId, selectedList) {
+    let state = pickerHosts.get(root);
+    if (!state) {
+      const pickerBar = node('div', '', 'gm-project-picker pro-actions');
+      const select = node('select');
+      select.dataset.gmProjectPicker = 'true';
+      select.setAttribute('aria-label', '选择组会汇报课题');
+      const label = node('label');
+      label.append(node('span', '汇报课题 '), select);
+      const status = node('p', '', 'pro-desc gm-picker-status');
+      status.setAttribute('role', 'status');
+      const body = node('div', '', 'gm-picker-body');
+      pickerBar.append(label, status);
+      root.classList.add('p0-meeting');
+      root.replaceChildren(pickerBar, body);
+      state = {select, status, body, loadToken: 0, handoffProjectId: '', handoffSelected: [], currentProjectId: ''};
+      pickerHosts.set(root, state);
+      select.addEventListener('change', () => {
+        const nextId = select.value;
+        state.currentProjectId = nextId;
+        if (!nextId) {
+          mountedViews.delete(state.body);
+          state.body.replaceChildren();
+          return;
+        }
+        const nextSelected = nextId === state.handoffProjectId ? state.handoffSelected : [];
+        mountProjectView(state.body, nextId, nextSelected);
+      });
+    }
+    const requestedId = typeof initialProjectId === 'string' ? initialProjectId.trim() : '';
+    if (requestedId) {
+      state.handoffProjectId = requestedId;
+      state.handoffSelected = selectedList;
+      state.currentProjectId = requestedId;
+      mountProjectView(state.body, requestedId, selectedList);
+    } else if (selectedList.length) {
+      state.handoffSelected = selectedList;
+    }
+    const token = ++state.loadToken;
+    state.select.disabled = true;
+    if (!state.select.options.length) state.select.replaceChildren(historyOption('正在读取活跃课题…'));
+    state.status.textContent = '';
+    return api('/api/research-projects').then(data => {
+      if (state.loadToken !== token) return;
+      const all = Array.isArray(data?.projects) ? data.projects : [];
+      const active = all.filter(project => project && typeof project.id === 'string' && project.id && project.status !== 'archived');
+      const options = active.map(project => historyOption(project.title || project.id, project.id));
+      const desiredId = requestedId || state.currentProjectId;
+      let chosenId = active.some(project => project.id === desiredId) ? desiredId : (active[0]?.id || '');
+      if (desiredId && !active.some(project => project.id === desiredId)) {
+        const matched = all.find(project => project && project.id === desiredId);
+        options.unshift(historyOption(matched?.title || desiredId, desiredId));
+        chosenId = desiredId;
+      }
+      if (options.length) {
+        state.select.replaceChildren(...options);
+        state.select.disabled = false;
+        state.select.value = chosenId;
+        state.currentProjectId = chosenId;
+        state.status.textContent = '';
+        const chosenSelected = chosenId === state.handoffProjectId ? state.handoffSelected : [];
+        mountProjectView(state.body, chosenId, chosenSelected);
+      } else {
+        state.select.replaceChildren(historyOption('暂无活跃课题'));
+        state.select.disabled = true;
+        state.currentProjectId = '';
+        mountedViews.delete(state.body);
+        state.body.replaceChildren();
+        state.status.textContent = '当前没有活跃课题，请先在「课题与关注方向」创建课题。';
+      }
+    }).catch(error => {
+      if (state.loadToken !== token) return;
+      state.select.replaceChildren(historyOption(requestedId || '课题列表暂不可用', requestedId || ''));
+      state.select.disabled = !requestedId;
+      if (requestedId) state.select.value = requestedId;
+      state.status.textContent = '课题列表读取失败 · ' + error.message;
+    });
+  }
+
+  function mount(root, projectId, selected = [], opts = {}) {
+    if (!root) return;
+    const selectedList = Array.isArray(selected) ? selected : [];
+    const pid = typeof projectId === 'string' ? projectId.trim() : '';
+    if (opts?.showProjectPicker || !pid) {
+      return mountWithPicker(root, pid, selectedList);
+    }
+    return mountProjectView(root, pid, selectedList);
   }
 
   window.GroupMeeting = {mount};

@@ -11,7 +11,7 @@
     ['method', 'Method'], ['experiments', 'Experiments'], ['limitations', 'Limitations'],
     ['rebuttal', 'Rebuttal'], ['bibtex', 'BibTeX'],
   ]);
-  const TABS = ['audit', 'redteam', 'bib'];
+  const TABS = ['audit', 'redteam', 'bib', 'citation-audit'];
   const WORDS = /[\u3400-\u9fff]|(?:(?![\u3400-\u9fff])[\p{L}\p{N}])+(?:[-'’](?:(?![\u3400-\u9fff])[\p{L}\p{N}])+)*/gu;
   const wordCount = value => (value.match(WORDS) || []).length;
   const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
@@ -125,7 +125,7 @@
       #ra-paper-studio-modal :is(textarea,pre) {font:13px/1.68 ui-monospace,Menlo,Consolas,monospace; tab-size:4;}
       #ra-paper-studio-modal #ps-bib-editor {width:100%; padding:8px; min-height:180px; resize:vertical;}
       #ra-paper-studio-modal .ps-footer {padding:7px 16px; border-top:1px solid var(--border);}
-      #ra-paper-studio-modal .ps-tabs {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px;}
+      #ra-paper-studio-modal .ps-tabs {display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:4px;}
       #ra-paper-studio-modal .ps-tabs button {padding-inline:3px; font-size:12px;}
       #ra-paper-studio-modal .ps-findings, #ra-paper-studio-modal .ps-review-list {
         display:grid; align-content:start; gap:10px;
@@ -172,7 +172,10 @@
   const markup = `
     <header class="ps-header">
       <h2 id="ps-title">论文精修与红队工作台</h2>
-      <button id="ps-close" type="button" autofocus>关闭</button>
+      <div class="ps-row">
+        <button id="ps-open-submission" type="button" data-action="open-submission">🛡️ 投稿与 Rebuttal</button>
+        <button id="ps-close" type="button" autofocus>关闭</button>
+      </div>
     </header>
     <div class="ps-grid">
       <aside class="ps-sidebar ps-stack" aria-label="手稿与章节">
@@ -221,6 +224,7 @@
           <button id="ps-tab-audit" type="button" role="tab" aria-controls="ps-panel-audit">🔍 实时审计</button>
           <button id="ps-tab-redteam" type="button" role="tab" aria-controls="ps-panel-redteam">🥊 审稿红队</button>
           <button id="ps-tab-bib" type="button" role="tab" aria-controls="ps-panel-bib">📚 BibTeX</button>
+          <button id="ps-tab-citation-audit" type="button" role="tab" aria-controls="ps-panel-citation-audit">🔎 引用核查</button>
         </div>
         <section id="ps-panel-audit" class="ps-stack" role="tabpanel" aria-labelledby="ps-tab-audit">
           <div class="ps-row">
@@ -253,6 +257,9 @@
         <section id="ps-panel-bib" class="ps-stack" role="tabpanel" aria-labelledby="ps-tab-bib" hidden>
           <label class="ps-stack">参考文献条目 <textarea id="ps-bib-editor" spellcheck="false"></textarea></label>
           <div id="ps-bib-keys" class="ps-stack"></div>
+        </section>
+        <section id="ps-panel-citation-audit" class="ps-stack" role="tabpanel" aria-labelledby="ps-tab-citation-audit" hidden>
+          <div id="ps-latex-audit-host" class="ps-stack"></div>
         </section>
       </aside>
     </div>
@@ -296,7 +303,10 @@
   function open(context = {}) {
     if (window.StudioHost?.resume?.(STUDIO_ID, context)) return;
     if (session) {
-      if (!session.embedded) return session.closeButton.focus();
+      if (!session.embedded) {
+        session.applyContext?.(context);
+        return session.closeButton.focus();
+      }
       session.close({switching: true, hostClosing: true});
     }
     ensureStyles();
@@ -328,7 +338,10 @@
     const tree = new Map();
     const owner = {dialog, embedded, closeButton, close: dismiss};
     session = owner;
-    let project = initialProject, selected = 'abstract', tab = 'audit';
+    const initialSection = typeof context.section === 'string' && SECTIONS.has(context.section) ? context.section : 'abstract';
+    let project = initialProject, selected = initialSection, tab = 'audit';
+    let pendingInsert = typeof context.insertText === 'string' && context.insertText.trim()
+      ? {section: initialSection, text: context.insertText} : null;
     let rows = [], manuscript = null, draft = null, draftRevision, audit = null, review = null;
     let busy = false, loading = false, conflicted = false, composing = false, closeAfterWrite = false;
     let disclosure = null, disclosureError = '', preview = null;
@@ -384,6 +397,56 @@
       updateControls();
     }
 
+    function insertTextIntoSection(snippet, targetSection = selected, message = '已插入草稿内容，记得保存手稿') {
+      const sec = SECTIONS.has(targetSection) ? targetSection : selected;
+      if (typeof snippet !== 'string' || !snippet.trim() || !draft || busy || loading) return false;
+      if (selected !== sec) {
+        selected = sec;
+        clearReview();
+        renderEditor();
+      }
+      const text = value(sec);
+      const appended = text ? text + '\n\n' + snippet : snippet;
+      if (sec === 'bibtex') {
+        bibEditor.value = appended;
+        if (selected === 'bibtex') editor.value = appended;
+      } else {
+        editor.value = appended;
+      }
+      changeText(sec, appended);
+      note(message);
+      return true;
+    }
+
+    function applyContext(options) {
+      if (!options || typeof options !== 'object') return false;
+      if (typeof options.insertLatex === 'string') {
+        insertLatex(options.insertLatex, options.section ?? selected);
+        return true;
+      }
+      const targetSec = typeof options.section === 'string' && SECTIONS.has(options.section) ? options.section : selected;
+      if (typeof options.insertText === 'string' && options.insertText.trim()) {
+        if (draft && !busy && !loading) {
+          insertTextIntoSection(options.insertText, targetSec);
+        } else {
+          selected = targetSec;
+          pendingInsert = {section: targetSec, text: options.insertText};
+          renderEditor();
+        }
+        return true;
+      }
+      if (typeof options.section === 'string' && SECTIONS.has(options.section)) {
+        if (manuscript && !busy && !loading) navigate(options.section);
+        else {
+          selected = options.section;
+          renderEditor();
+        }
+        return true;
+      }
+      return false;
+    }
+    owner.applyContext = applyContext;
+
     function onResume(options) {
       const wasSuspended = suspended;
       suspended = false;
@@ -394,8 +457,8 @@
       }
       const needsAudit = pausedAudit;
       pausedProjects = pausedDisclosure = pausedAudit = false;
-      if (typeof options?.insertLatex === 'string') insertLatex(options.insertLatex, options.section ?? selected);
-      else if (needsAudit && manuscript) void runAudit();
+      if (applyContext(options)) return;
+      if (needsAudit && manuscript) void runAudit();
     }
 
     function insertLatex(snippet, section) {
@@ -430,6 +493,34 @@
       }
     }
 
+    function currentLatexSource() {
+      if (!draft) return {tex: '', bib: ''};
+      const parts = [];
+      for (const [key, label] of SECTIONS) {
+        if (key === 'bibtex') continue;
+        const body = (draft.sections?.[key] || '').trim();
+        if (!body) continue;
+        parts.push('\\section{' + label + '}\n' + body);
+      }
+      return {tex: parts.join('\n\n'), bib: draft.bibtex || ''};
+    }
+
+    function mountCitationAudit() {
+      const host = el('latex-audit-host');
+      if (!host) return;
+      if (typeof window.LatexAudit?.mount === 'function') {
+        if (host.dataset.auditFallback) {
+          host.textContent = '';
+          delete host.dataset.auditFallback;
+        }
+        window.LatexAudit.mount(host, {getSource: currentLatexSource});
+      } else if (!host.dataset.auditMounted) {
+        host.dataset.auditFallback = 'true';
+        host.textContent = '';
+        host.appendChild(node('p', '引用核查模块暂未加载。', 'ps-muted'));
+      }
+    }
+
     function showTab(next, focus = false) {
       tab = next;
       for (const key of TABS) {
@@ -438,6 +529,7 @@
         el('tab-' + key).tabIndex = active ? 0 : -1;
         el('panel-' + key).hidden = !active;
       }
+      if (tab === 'citation-audit') mountCitationAudit();
       if (focus) el('tab-' + tab).focus();
     }
 
@@ -714,6 +806,11 @@
           loading = false;
           renderManuscripts();
           updateControls();
+          if (pendingInsert && draft) {
+            const next = pendingInsert;
+            pendingInsert = null;
+            insertTextIntoSection(next.text, next.section);
+          }
         }
         task.finish();
       }
@@ -777,6 +874,11 @@
           closeAfterWrite = false;
           updateControls();
           renderReview();
+          if (pendingInsert && draft && !closeNow) {
+            const next = pendingInsert;
+            pendingInsert = null;
+            insertTextIntoSection(next.text, next.section);
+          }
         }
         task.finish();
         if (closeNow) dismiss();
@@ -975,6 +1077,29 @@
     }
 
     closeButton.addEventListener('click', dismiss);
+    el('open-submission').addEventListener('click', async () => {
+      const pid = manuscript?.project_id || (project && project !== ALL_PROJECTS ? project : '');
+      try {
+        if (pid && typeof window.ProjectWorkbench?.openSection === 'function') {
+          await window.ProjectWorkbench.openSection(pid, 'submission');
+          if (!embedded && !isDirty()) dismiss();
+          return;
+        }
+        if (typeof window.ProjectWorkbench?.open === 'function') {
+          await window.ProjectWorkbench.open();
+          if (!embedded && !isDirty()) dismiss();
+          return;
+        }
+        if (typeof window.Chat?.setActivity === 'function') {
+          window.Chat.setActivity('projects');
+          if (!embedded && !isDirty()) dismiss();
+          return;
+        }
+        note('投稿与 Rebuttal 工作台暂未就绪。');
+      } catch (error) {
+        note('打开投稿与 Rebuttal 未完成：' + error.message);
+      }
+    });
     el('export-close').addEventListener('click', closePreview);
     dialog.addEventListener('compositionstart', () => { composing = true; });
     dialog.addEventListener('compositionend', () => { composing = false; });
@@ -1107,6 +1232,7 @@
     el('zip').addEventListener('click', downloadZip);
 
     showTab('audit');
+    if (typeof window.LatexAudit?.mount === 'function') mountCitationAudit();
     renderProjects();
     renderEditor();
     if (embedded) {

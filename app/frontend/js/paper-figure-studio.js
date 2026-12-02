@@ -9,6 +9,9 @@
     ['strip_dot', '散点条带图'], ['box_strip', '箱线图 + 原始点'], ['bar_horizontal', '横向柱图'],
     ['line_band', '折线 + 误差带'], ['scatter_reg', '散点 + 线性拟合'], ['heatmap', '热力图'],
   ]);
+  const GOALS = new Set([
+    'compare_groups', 'trend_over_steps', 'distribution', 'correlation', 'ablation', 'matrix_heatmap',
+  ]);
   const EXAMPLES = {
     ablation: {
       goal: 'ablation', text: `Method,Accuracy
@@ -489,7 +492,7 @@ Ours,86.6`,
     const embedded = window.StudioHost?.canEmbed?.() === true;
     const trigger = context.trigger || active?.trigger || document.activeElement;
     if (active) {
-      const updatesContext = ['initialCsv', 'onInsertLatex', 'manuscriptId', 'section'].some(key => Object.hasOwn(context, key));
+      const updatesContext = ['initialCsv', 'dataText', 'goal', 'onInsertLatex', 'manuscriptId', 'section'].some(key => Object.hasOwn(context, key));
       if (embedded && !updatesContext) return;
       close({switching: embedded});
     }
@@ -507,7 +510,12 @@ Ours,86.6`,
     s.el('canvas').appendChild(preview);
     active = s;
     const on = (id, name, listener) => s.el(id).addEventListener(name, listener);
-    s.el('data').value = typeof context.initialCsv === 'string' ? context.initialCsv : '';
+    const initialData = typeof context.dataText === 'string' ? context.dataText
+      : typeof context.initialCsv === 'string' ? context.initialCsv : '';
+    s.el('data').value = initialData;
+    if (typeof context.goal === 'string' && GOALS.has(context.goal)) {
+      s.el('goal').value = context.goal;
+    }
     s.el('insert').hidden = typeof (context.onInsertLatex ?? context.onInsert) !== 'function';
     on('close', 'click', close);
     for (const [example, config] of Object.entries(EXAMPLES)) {
@@ -562,9 +570,19 @@ Ours,86.6`,
           if (pending) status(s, '配图请求已暂停，可重新运行。');
         },
         onResume(options) {
-          if (!options || !['onInsertLatex', 'onInsert', 'manuscriptId', 'section'].some(key => Object.hasOwn(options, key))) return;
-          s.context = options;
-          s.el('insert').hidden = typeof (options.onInsertLatex ?? options.onInsert) !== 'function';
+          if (!options) return;
+          if (['onInsertLatex', 'onInsert', 'manuscriptId', 'section'].some(key => Object.hasOwn(options, key))) {
+            s.context = {...s.context, ...options};
+            s.el('insert').hidden = typeof (options.onInsertLatex ?? options.onInsert) !== 'function';
+          }
+          const incomingData = typeof options.dataText === 'string' ? options.dataText
+            : typeof options.initialCsv === 'string' ? options.initialCsv : null;
+          const incomingGoal = typeof options.goal === 'string' && GOALS.has(options.goal) ? options.goal : null;
+          if (incomingData !== null || incomingGoal !== null) {
+            if (incomingData !== null) s.el('data').value = incomingData;
+            if (incomingGoal !== null) s.el('goal').value = incomingGoal;
+            invalidateAdvice(s);
+          }
         },
       });
     } else {

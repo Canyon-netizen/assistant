@@ -123,6 +123,23 @@
     </details>`;
   }
 
+  function csvCell(value) {
+    const text = String(value ?? '');
+    return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+  }
+
+  function seriesToCsv(series = []) {
+    const lines = ['step,metric,value'];
+    for (const metric of Array.isArray(series) ? series : []) {
+      const name = String(metric?.name ?? '').trim() || 'metric';
+      for (const point of Array.isArray(metric?.points) ? metric.points : []) {
+        if (!Number.isFinite(point?.step) || !Number.isFinite(point?.value)) continue;
+        lines.push(`${point.step},${csvCell(name)},${point.value}`);
+      }
+    }
+    return lines.length > 1 ? lines.join('\n') : '';
+  }
+
   function renderSparklineSvg(series) {
     const points = (series?.points ?? []).filter(point => Number.isFinite(point?.step) && Number.isFinite(point?.value));
     if (!points.length) return '';
@@ -569,7 +586,7 @@
     let tab = 'nodes', autoTab = initialTab === 'auto';
     let suspended = false, reloadOnResume = false, loadRevision = 0;
     let composing = false, probe = null, selection = new Set(), liveTimer;
-    let remoteLogLoaded = false;
+    let remoteLogLoaded = false, lastLogSeries = [];
     let launchCommand = '', copyVersion = 0;
     let overview = null, replacedFastCount = null, filledOwnPids = false, probeSequence = 0;
     let watchdogConfig, watchdogETag, watchdogDirty = false, watchdogConflict = false, watchdogSequence = 0;
@@ -668,6 +685,7 @@
       stopLive();
       cancel('logs');
       remoteLogLoaded = false;
+      lastLogSeries = [];
       note('log-output', '');
     }
 
@@ -1484,6 +1502,8 @@
     }
 
     function renderLogs(data) {
+      lastLogSeries = Array.isArray(data?.series) ? data.series : [];
+      const canExportFigure = Boolean(seriesToCsv(lastLogSeries));
       const charts = data.series.map(metric => `<article class="gpu-card gpu-stack">
         <h3>${escapeHtml(metric.name)}</h3><div class="gpu-chart">${renderSparklineSvg(metric)}</div>
         <div class="gpu-row gpu-muted">
@@ -1494,8 +1514,11 @@
       find('log-output').innerHTML = `
         ${data.alerts.length ? `<div class="gpu-banners" role="alert">
           ${data.alerts.map(alert => `<div class="gpu-banner gpu-danger">${escapeHtml(alert)}</div>`).join('')}</div>` : ''}
-        <p class="gpu-muted">${escapeHtml(data.line_count)} 行 · ${data.series.length ? `${data.series.length} 项指标` : '未找到可绘制的指标'}
-          ${data.truncated ? ' · 已截取日志末尾' : ''}</p>
+        <div class="gpu-row gpu-between">
+          <p class="gpu-muted">${escapeHtml(data.line_count)} 行 · ${data.series.length ? `${data.series.length} 项指标` : '未找到可绘制的指标'}
+            ${data.truncated ? ' · 已截取日志末尾' : ''}</p>
+          ${canExportFigure ? '<button type="button" id="gpu-export-figure" data-action="export-figure">📊 导出指标到论文配图</button>' : ''}
+        </div>
         <div class="gpu-grid">${charts}</div>
         ${data.tail_excerpt ? `<details><summary>日志片段</summary><pre>${escapeHtml(data.tail_excerpt)}</pre></details>` : ''}`;
       find('log-output').dataset.error = 'false';
@@ -1531,6 +1554,7 @@
         },
         error(message) {
           remoteLogLoaded = false;
+          lastLogSeries = [];
           note('log-output', message, true);
         },
         done: scheduleLive,
@@ -1704,6 +1728,16 @@
         case 'probe': return fetchProbe();
         case 'copy-uuid': return copy(probe?.gpus[index]?.uuid, button);
         case 'copy-launch': return copy(launchCommand, button);
+        case 'export-figure': {
+          const dataText = seriesToCsv(lastLogSeries);
+          if (!dataText) return;
+          if (typeof window.PaperFigureStudio?.open !== 'function') {
+            note('log-output', '论文配图工作台暂不可用。', true);
+            return;
+          }
+          window.PaperFigureStudio.open({trigger: button, dataText, goal: 'trend_over_steps'});
+          return;
+        }
       }
     });
     for (const field of draftFields) on(field, field === 'banned' ? 'change' : 'input', () => editNode(field));
@@ -1796,7 +1830,7 @@
   window.GpuClusterPanel = {
     open, mountTopbar, close: () => session?.close(),
     isOpen: () => session !== null && (!session.embedded || window.StudioHost.isMounted(session.modal)),
-    renderSparklineSvg, evaluateLocalAlerts,
+    renderSparklineSvg, evaluateLocalAlerts, seriesToCsv,
   };
   window.RAShellRegistry?.registerStudio?.({
     id: STUDIO_ID,
