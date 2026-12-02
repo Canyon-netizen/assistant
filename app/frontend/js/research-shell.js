@@ -24,7 +24,7 @@
   const blogIngests = new Map();
   const syncedCapabilityDrawerOpen = new WeakMap();
   let serial = 0, state = {}, observationTimer, toastTimer;
-  let capabilityDrawerChoice;
+  let capabilityDrawerChoice, quickstartChoice;
   const el = name => document.getElementById(name);
   const button = (action, label, extra='') => `<button type="button" class="shell-button" data-home-action="${action}" ${extra}>${label}</button>`;
   const hint = text => `<p class="shell-empty">${esc(text)}</p>`;
@@ -282,12 +282,31 @@
     if(host.todayState===state.today && host.projectState===state.projects)return;
     host.todayState=state.today;host.projectState=state.projects;
     const columns=el('shell-today-sections');
-    columns.innerHTML=todaySection('must_read','今日必读',items=>`<div class="shell-today-papers">${items.slice(0,5).map(p=>`<div>${window.PaperCard.html({...p,analysis:p.analysis||{why:p.why}},{compact:true,feedback:true})}${p.id?button('paper','在库里打开',`data-paper-id="${esc(p.id)}"`):''}</div>`).join('')}</div>`,'今天没有要先看的论文')
+    columns.innerHTML=todaySection('must_read','今日必读',items=>`<div class="shell-today-papers">${items.slice(0,5).map(p=>`<div>${window.PaperCard.html({...p,analysis:p.analysis||{why:p.why}},{compact:true,feedback:true})}${p.id?`<div class="shell-today-paper-actions">${button('read-paper','📖 精读',`data-paper-id="${esc(p.id)}"`)}${button('paper','在库里打开',`data-paper-id="${esc(p.id)}"`)}</div>`:''}</div>`).join('')}</div>`,'今天没有要先看的论文')
       +(state.today?.sections?.blog_picks?todaySection('blog_picks','📰 今日精选博客',blogCards,'今天没有精选博客'):'')
       +`<div class="shell-home-grid">${todaySection('waiting','在等你决定',items=>items.map(item=>`<button type="button" class="shell-status-card" data-home-action="tasks"><strong>${esc(item.title)}</strong><span>来自：${esc(item.from)}</span><span>要你做什么：${esc(item.ask)}</span>${item.since?`<span>从 ${esc(sinceDate(item.since))} 起</span>`:''}</button>`).join(''),'当前没有待决定事项')}
       ${todaySection('in_progress','进行中',items=>items.map(item=>`<article class="shell-status-card"><strong>${esc(item.title)}</strong><p>在哪：${esc(item.where)}</p><p>状态：${esc(item.state)}</p></article>`).join(''),'当前没有进行中的事项')}</div>`;
     const projects=(state.projects?.rows||[]).map(({id,title})=>({id,title}));
     columns.querySelectorAll('.pf-host').forEach(node=>window.PaperFeedback.mount(node,{paperId:node.dataset.pfPaper,projects}));
+  }
+  function coveredTodayTasks() {
+    const ids=new Set(), titles=new Set();
+    const sections=state.today?.error?null:state.today?.sections;
+    for(const key of ['waiting','in_progress']) {
+      const sec=sections?.[key];
+      if(!sec || sec.status==='unavailable' || !Array.isArray(sec.items))continue;
+      for(const item of sec.items) {
+        if(typeof item?.task_id==='string' && item.task_id.trim())ids.add(item.task_id.trim());
+        if(typeof item?.id==='string' && item.id.trim())ids.add(item.id.trim());
+        if(typeof item?.title==='string' && item.title.trim())titles.add(item.title.trim());
+      }
+    }
+    return {ids,titles};
+  }
+  function filterPendingTasks(rows) {
+    const {ids,titles}=coveredTodayTasks();
+    const remaining=rows.filter(t=>!(ids.has(t.id) || (typeof t.title==='string' && titles.has(t.title.trim()))));
+    return {remaining,covered:rows.length-remaining.length};
   }
   function paint() {
     const host=el('research-home');if(!host)return;
@@ -307,20 +326,35 @@
       <div id="shell-home-saved"></div>`;
     paintToday();
     paintCapabilities();
+    const hasActivity=Boolean((state.projects?.rows?.length>0)||(state.runs?.rows?.length>0));
+    const quickstartOpen=quickstartChoice ?? !hasActivity;
+    let coveredTasks=0;
+    const tasksMarkup=content('tasks',rows=>{
+      const {remaining,covered}=filterPendingTasks(rows);
+      coveredTasks=covered;
+      if(!remaining.length)return '<div class="shell-tasks-covered"><p class="shell-empty">以上任务均已在今日重点中展示</p></div>';
+      return remaining.slice(0,3).map(t=>`<button class="shell-task-row" data-home-action="tasks"><span class="shell-task-dot${t.status==='overdue'?' is-overdue':''}"></span><div><strong>${esc(t.title)}</strong><p>${esc(TASKS[t.task_status])} · ${t.status==='overdue'?'已逾期 · ':''}${esc(date(t.due_at))}</p></div></button>`).join('');
+    },'当前没有待推进的任务。可从课题计划创建，或手动添加。');
+    const tasksFoot=coveredTasks>0 && state.tasks?.rows?.length!==coveredTasks
+      ? `已折叠 ${coveredTasks} 项今日重点中展示的任务 · 任务和提醒在本机保存。`
+      : '任务和提醒在本机保存。';
     el('shell-home-saved').innerHTML=`
-      <div class="shell-journey" aria-label="科研入口">
-        <div class="shell-journey-head"><h2>三步开始研究</h2><span>按常见科研流程快速进入</span></div>
-        <button class="shell-entry" data-home-action="papers"><span class="shell-step">01</span><strong>整理文献</strong><span>检索论文，选出课题的相关研究</span><b>打开文献库 <span aria-hidden="true">↗</span></b></button>
-        <button class="shell-entry" data-home-action="design"><span class="shell-step">02</span><strong>形成方案</strong><span>描述问题与约束，生成候选思路</span><b>进入方案生成 <span aria-hidden="true">↗</span></b></button>
-        <button class="shell-entry" data-home-action="workflows"><span class="shell-step">03</span><strong>运行与复核</strong><span>选择研究流程，查看运行与证据</span><b>浏览研究流程 <span aria-hidden="true">↗</span></b></button>
-      </div>
+      <details class="shell-quickstart-fold"${quickstartOpen?' open':''}>
+        <summary class="shell-quickstart-summary">查看三步研究指南</summary>
+        <div class="shell-journey" aria-label="科研入口">
+          <div class="shell-journey-head"><h2>三步开始研究</h2><span>按常见科研流程快速进入</span></div>
+          <button class="shell-entry" data-home-action="papers"><span class="shell-step">01</span><strong>整理文献</strong><span>检索论文，选出课题的相关研究</span><b>打开文献库 <span aria-hidden="true">↗</span></b></button>
+          <button class="shell-entry" data-home-action="design"><span class="shell-step">02</span><strong>形成方案</strong><span>描述问题与约束，生成候选思路</span><b>进入方案生成 <span aria-hidden="true">↗</span></b></button>
+          <button class="shell-entry" data-home-action="workflows"><span class="shell-step">03</span><strong>运行与复核</strong><span>选择研究流程，查看运行与证据</span><b>浏览研究流程 <span aria-hidden="true">↗</span></b></button>
+        </div>
+      </details>
       <div class="shell-home-grid">
         <section class="shell-card"><div class="shell-card-head"><h2>继续课题 <span>${count('projects')}</span></h2>${button('projects','全部课题 →')}</div>
           ${content('projects',rows=>rows.slice(0,3).map(p=>`<button class="shell-project-row" data-home-action="project" data-project-id="${esc(p.id)}"><div><strong>${esc(p.title)}</strong><p>${esc(p.objective)}</p></div><span class="shell-pill">${esc(STAGES[p.stage])}</span><span class="shell-row-arrow" aria-hidden="true">→</span></button>`).join(''),'还没有课题。新建一个课题，记录你想解决的问题。')}
           <div class="shell-card-foot">研究阶段由你维护。</div></section>
-        <section class="shell-card"><div class="shell-card-head"><h2>待推进任务 <span>${count('tasks')}</span></h2>${button('tasks','查看任务 →')}</div>
-          ${content('tasks',rows=>rows.slice(0,3).map(t=>`<button class="shell-task-row" data-home-action="tasks"><span class="shell-task-dot${t.status==='overdue'?' is-overdue':''}"></span><div><strong>${esc(t.title)}</strong><p>${esc(TASKS[t.task_status])} · ${t.status==='overdue'?'已逾期 · ':''}${esc(date(t.due_at))}</p></div></button>`).join(''),'当前没有待推进的任务。可从课题计划创建，或手动添加。')}
-          <div class="shell-card-foot">任务和提醒在本机保存。</div></section>
+        <section class="shell-card" data-home-card="tasks"><div class="shell-card-head"><h2>待推进任务 <span>${count('tasks')}</span></h2>${button('tasks','查看任务 →')}</div>
+          ${tasksMarkup}
+          <div class="shell-card-foot">${tasksFoot}</div></section>
       </div>
       <section class="shell-card"><div class="shell-card-head"><div><h2>最近研究产物</h2><p>文件、运行与人工验收分别核对。</p></div></div>${content('artifacts',rows=>window.ProjectArtifacts.cards(rows,true),'尚无已登记的终态产物。')}</section>
       <section class="shell-card shell-runs"><div class="shell-card-head"><div><h2>最近执行记录</h2><p>查看执行记录与产物，再核对科研证据。</p></div>${button('runs','全部运行 →')}</div>
@@ -423,6 +457,11 @@
       capabilityDrawerChoice=!summary.parentElement.open;
       return;
     }
+    const quickstartSummary=event.target.closest('.shell-quickstart-summary');
+    if(quickstartSummary) {
+      quickstartChoice=!quickstartSummary.parentElement.open;
+      return;
+    }
     if(event.target.closest('[data-artifact-run]'))return window.ProjectArtifacts.action(event);
     const target=event.target.closest('[data-home-action]');if(!target)return;
     try {
@@ -462,6 +501,15 @@
         case 'model-settings':window.openSettings();document.querySelector('.settings-tabs [data-tab="llm"]')?.click();return;
         case 'papers':return window.Papers.openPanel();
         case 'blog-ingest':return await ingestBlog(target);
+        case 'read-paper': {
+          const paperId=(target.dataset.paperId||'').replace(/^arxiv:/i,'').trim();
+          if(!paperId)return;
+          if(typeof window.ReadingWorkbench?.openPaper!=='function') {
+            return toast('阅读工作台暂未就绪，可先在论文库打开。');
+          }
+          open('reading');
+          return await window.ReadingWorkbench.openPaper(paperId);
+        }
         case 'paper':
           window.Chat.setActivity('papers');
           try {

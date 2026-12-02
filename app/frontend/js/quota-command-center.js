@@ -93,6 +93,17 @@
       .qcc-header { background: var(--bg-elevated); border-bottom: 1px solid var(--border); padding: 14px 20px 10px; }
       .qcc-row, .qcc-tabs { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
       .qcc-between { justify-content: space-between; }
+      .qcc-suite-bar {
+        display: flex; gap: 6px; flex-wrap: wrap; align-items: center;
+        margin-top: 8px; padding: 6px 8px; border: 1px solid var(--border);
+        border-radius: 9px; background: var(--bg-input);
+      }
+      .qcc-suite-label { font-size: 11px; color: var(--fg-dim); margin-inline-end: 2px; }
+      .qcc-suite-current {
+        padding: 4px 9px; border: 1px solid var(--accent); border-radius: 7px;
+        background: var(--bg-elevated); color: var(--accent); font-size: 12px; font-weight: 650;
+      }
+      #quota-command-modal .qcc-suite-bar button { padding: 4px 10px; font-size: 12px; }
       .qcc-tabs { margin-top: 10px; }
       #quota-command-modal .qcc-tabs [aria-selected="true"], #quota-command-modal .qcc-primary {
         color: var(--accent); border-color: var(--accent); font-weight: 650;
@@ -773,8 +784,13 @@
     modal.setAttribute('aria-labelledby', 'qcc-title');
     modal.innerHTML = `<header class="qcc-header">
       <div class="qcc-row qcc-between"><h2 id="qcc-title">⚡ 多模型配额调度与探索总控</h2>
-        <div class="qcc-row">${button('Token 效率', 'efficiency')}${button('预算接力', 'relay')}
-          ${button('刷新', 'refresh')}${button('关闭', 'close', 'id="qcc-close"')}</div></div>
+        <div class="qcc-row">${button('刷新', 'refresh')}${button('关闭', 'close', 'id="qcc-close"')}</div></div>
+      <nav class="qcc-suite-bar" aria-label="配额与预算工具切换">
+        <span class="qcc-suite-label">算力与预算套件</span>
+        <span class="qcc-suite-current" aria-current="page">⚡ 4 池配额调度总控</span>
+        ${button('📊 Token 效率分析', 'efficiency')}
+        ${button('🔁 接力与预算策略', 'relay')}
+      </nav>
       <nav class="qcc-tabs" role="tablist" aria-label="配额总控视图">${TABS.map(([key, label]) =>
         `<button type="button" role="tab" id="qcc-tab-${key}" aria-controls="qcc-panel" ${dataAttr('tab', key)}>${label}
           ${key === 'proposals' ? '<span id="qcc-pending" class="qcc-badge" hidden></span>' : ''}</button>`).join('')}</nav>

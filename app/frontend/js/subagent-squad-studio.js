@@ -775,6 +775,20 @@
     view: session?.view ?? 'transcript', overview: session?.overview, detail: session?.detail,
     recommendation: session?.recommendation,
   })};
+  window.RAShellRegistry?.registerStudio?.({
+    id: 'subagent-squads',
+    studioId: ID,
+    title: TITLE,
+    navId: '',
+    popoverId: 'subagent-squads',
+    popoverLabel: '👥 子智能体与小队',
+    popoverGroup: 'agents',
+    commandId: 'subagent-squads',
+    commandTitle: '打开子智能体与小队',
+    commandKeywords: 'subagent squad transcript 子智能体 小队 合并 组队 互动',
+    order: 62,
+    open,
+  });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountPill, {once: true});
   else mountPill();
 })();
