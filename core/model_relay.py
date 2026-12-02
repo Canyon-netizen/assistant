@@ -176,6 +176,22 @@ class _Circuit:
     last_failure_monotonic: float
     expires_monotonic: float | None
     tripped_until_wall: datetime | None
+    external: bool = False
+
+
+def _parse_reset_iso(value: str) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if not raw or not any(sep in raw for sep in ("T", "t", " ")):
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00") if raw.endswith("Z") else raw)
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
 class ModelRelayRouter:
@@ -195,7 +211,10 @@ class ModelRelayRouter:
         providers = {entry["provider"] for entry in chain}
         with self._lock:
             self._chain = chain
-            self._circuits = {key: state for key, state in self._circuits.items() if key in providers}
+            self._circuits = {
+                key: state for key, state in self._circuits.items()
+                if key in providers or state.external
+            }
 
     @property
     def provider_chain(self) -> list[dict[str, str]]:
@@ -214,6 +233,80 @@ class ModelRelayRouter:
             return None
         return state
 
+    def is_circuit_open(
+        self, provider: str, *, monotonic_fn: Callable[[], float] = time.monotonic,
+    ) -> bool:
+        """检查指定提供方当前是否处于熔断/外部耗尽冷却期。"""
+        if not isinstance(provider, str) or not provider.strip():
+            return False
+        key = provider.strip().lower()
+        with self._lock:
+            state = self._expire(key, monotonic_fn())
+            return bool(state and state.expires_monotonic is not None)
+
+    def sync_external_exhaustion(
+        self,
+        provider: str,
+        reset_at_iso: str | None = None,
+        reason: str = "",
+        *,
+        default_cooldown_s: float = 3600.0,
+        now_fn: Callable[[], float] = time.time,
+        monotonic_fn: Callable[[], float] = time.monotonic,
+    ) -> bool:
+        """将外部配额池耗尽信号同步为熔断状态。
+
+        若 ``reset_at_iso`` 已过期则清除旧的外部耗尽标记并返回 ``False``；
+        否则置为熔断状态直至重置时间（未提供或无法解析时按 ``default_cooldown_s`` 冷却）并返回 ``True``。
+        """
+        if not isinstance(provider, str) or not provider.strip():
+            raise ValueError("provider 不能为空")
+        key = provider.strip().lower()
+        wall_now = float(now_fn())
+        mono_now = float(monotonic_fn())
+        fallback_cooldown = max(1.0, float(default_cooldown_s))
+
+        reset_dt = _parse_reset_iso(reset_at_iso) if reset_at_iso else None
+        if reset_dt is not None:
+            remaining_s = reset_dt.timestamp() - wall_now
+            if remaining_s <= 0:
+                self.clear_external_exhaustion(key)
+                return False
+            cooldown = remaining_s
+            tripped_until_wall = reset_dt
+        else:
+            cooldown = fallback_cooldown
+            tripped_until_wall = datetime.fromtimestamp(wall_now + cooldown, tz=timezone.utc)
+
+        reason_text = (reason or "").strip() or "external_quota_exhausted"
+        with self._lock:
+            previous = self._expire(key, mono_now)
+            if previous is not None:
+                failures = previous.failures if previous.external else previous.failures + 1
+            else:
+                failures = 1
+            self._circuits[key] = _Circuit(
+                reason=reason_text,
+                failures=failures,
+                last_failure_monotonic=mono_now,
+                expires_monotonic=mono_now + cooldown,
+                tripped_until_wall=tripped_until_wall,
+                external=True,
+            )
+        return True
+
+    def clear_external_exhaustion(self, provider: str) -> bool:
+        """清除指定提供方的外部配额耗尽熔断标记（不影响运行时 429/402 熔断）。"""
+        if not isinstance(provider, str) or not provider.strip():
+            return False
+        key = provider.strip().lower()
+        with self._lock:
+            state = self._circuits.get(key)
+            if state is not None and state.external:
+                del self._circuits[key]
+                return True
+            return False
+
     def circuit_states(
         self, *, monotonic_fn: Callable[[], float] = time.monotonic,
     ) -> dict[str, dict[str, Any]]:
@@ -227,6 +320,7 @@ class ModelRelayRouter:
                     "tripped_until_iso": state.tripped_until_wall.isoformat() if state.tripped_until_wall else None,
                     "reason": state.reason,
                     "failures": state.failures,
+                    **({"external": True} if state.external else {}),
                 }
                 for provider, state in self._circuits.items()
             }

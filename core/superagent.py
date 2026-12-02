@@ -630,7 +630,8 @@ class SuperAgentKernel:
     def __init__(self, store: SuperAgentStore | None = None, *, router_planner: Callable | None = None,
                  worker_executor: Callable | None = None, on_approve: Callable[[dict], None] | None = None,
                  max_workers: int = 6, max_recoveries: int = 2, timeout_s: float = 900,
-                 stall_timeout_s: float = 120, planner_timeout_s: float = 2):
+                 stall_timeout_s: float = 120, planner_timeout_s: float = 2,
+                 budget_governor=None, relay_router=None):
         if type(max_recoveries) is not int or max_recoveries < 0:
             raise ValueError("max_recoveries 须为非负整数")
         if any(not math.isfinite(value) or value <= 0 for value in (timeout_s, stall_timeout_s, planner_timeout_s)):
@@ -640,6 +641,8 @@ class SuperAgentKernel:
         self._router_planner = router_planner
         self._worker_executor = worker_executor or _production_executor
         self._on_approve = on_approve
+        self._budget_governor = budget_governor
+        self._relay_router = relay_router
         self._max_recoveries = max_recoveries
         self._timeout_s, self._stall_timeout_s = timeout_s, stall_timeout_s
         self._planner_timeout_s = planner_timeout_s
@@ -769,11 +772,12 @@ class SuperAgentKernel:
                                     task_ids=ids, planning_mode=planning_mode)
                 now = event["ts"]
                 tasks = []
+                initial_provider = self._initial_provider()
                 for task_id, plan in zip(ids, plans):
                     task_thread = event_thread if len(plans) == 1 else f"th_{uuid4().hex[:12]}"
                     self.store._insert(db, "worker_tasks", task_id=task_id, **plan, thread_id=task_thread,
                                        parent_event_id=event["event_id"], project_id=project_id, repo_dir=repo,
-                                       provider=PROVIDERS[0], timeout_s=self._timeout_s, stall_timeout_s=self._stall_timeout_s,
+                                       provider=initial_provider, timeout_s=self._timeout_s, stall_timeout_s=self._stall_timeout_s,
                                        max_recoveries=self._max_recoveries, created_at=now, updated_at=now)
                     self.store._insert(db, "thread_subscriptions", thread_id=task_thread, task_id=task_id,
                                        sender_id=sender_id, channel=channel, created_at=now, updated_at=now)
@@ -1072,13 +1076,94 @@ class SuperAgentKernel:
         self.store._insert(db, "watchdog_log", ts=now, task_id=row["task_id"], action=action,
                            from_provider=row["provider"], to_provider=to_provider, detail=detail)
 
+    def _relay_control_plane(self):
+        """解析共享的 BudgetGovernor 与 ModelRelayRouter，供派发与故障接力复用。"""
+        from core.budget_governor import BudgetGovernor
+
+        governor = self._budget_governor
+        router = self._relay_router
+        if governor is None and router is None:
+            try:
+                from app.backend.budget_relay_api import get_runtime_relay_router
+
+                return get_runtime_relay_router()
+            except Exception:
+                return BudgetGovernor(), None
+        if governor is None:
+            governor = BudgetGovernor()
+        if router is None:
+            try:
+                from app.backend.budget_relay_api import get_runtime_relay_router
+
+                shared_gov, shared_router = get_runtime_relay_router()
+                if shared_gov.relay_path.absolute() == governor.relay_path.absolute():
+                    router = shared_router
+            except Exception:
+                router = None
+        return governor, router
+
+    def _load_relay_state(self) -> tuple[list[str], set[str]]:
+        """读取已配置接力链（限定在 SuperAgent 支持的 PROVIDERS 内）以及熔断/耗尽集合。"""
+        governor, router = self._relay_control_plane()
+        configured_chain: list[str] = []
+        blocked: set[str] = set()
+        now = time.time()
+        try:
+            chain, quotas = governor.load_relay_settings()
+            configured_chain = [
+                entry["provider"] for entry in chain if entry.get("provider") in PROVIDERS
+            ]
+            for quota in quotas:
+                if quota.provider in PROVIDERS and not quota.reset_due(now) and quota.remaining_tokens == 0:
+                    blocked.add(quota.provider)
+        except Exception:
+            configured_chain = []
+        if router is not None:
+            try:
+                for provider, state in router.circuit_states().items():
+                    if state.get("tripped_until_iso"):
+                        blocked.add(provider)
+            except Exception:
+                pass
+        return configured_chain, blocked
+
+    def _initial_provider(self) -> str:
+        """为新派发任务挑选首个未熔断的提供方（优先接力链，未配置时回落默认顺序）。"""
+        configured_chain, blocked = self._load_relay_state()
+        order = configured_chain if configured_chain else list(PROVIDERS)
+        for candidate in order:
+            if candidate not in blocked:
+                return candidate
+        return order[0]
+
     def _next_provider(self, task, *, skip_unavailable=False) -> str | None:
+        """优先读取 BudgetGovernor 接力链与 ModelRelayRouter 熔断状态选择可用提供方，未配置时回落默认顺序。"""
         if task["attempt"] >= task["max_recoveries"]:
             return None
-        candidates = PROVIDERS[PROVIDERS.index(task["provider"]) + 1:]
+        current = task["provider"]
+        configured_chain, blocked = self._load_relay_state()
+        if configured_chain:
+            if current in configured_chain:
+                if task["attempt"] == 0 and current != configured_chain[0]:
+                    candidates = [p for p in configured_chain if p != current]
+                else:
+                    candidates = list(configured_chain[configured_chain.index(current) + 1:])
+            else:
+                candidates = [p for p in configured_chain if p != current]
+        else:
+            candidates = (
+                list(PROVIDERS[PROVIDERS.index(current) + 1:])
+                if current in PROVIDERS else list(PROVIDERS)
+            )
+
+        candidates = [p for p in candidates if p not in blocked and p != current]
         if skip_unavailable and self._worker_executor is _production_executor:
             from core.cli_agents import find_agent_binary
-            candidates = tuple(candidate for candidate in candidates if candidate == "ollama" or find_agent_binary(candidate))
+
+            candidates = [
+                candidate for candidate in candidates
+                if candidate == "ollama" or find_agent_binary(candidate)
+            ]
         return next(iter(candidates), None)
 
     def _relay(self, db, task, now, provider, detail):
@@ -1096,6 +1181,14 @@ class SuperAgentKernel:
                 if not execution.owns(task):
                     return None
                 now = time.time()
+                if fault and fault.get("trip_circuit"):
+                    _, router = self._relay_control_plane()
+                    if router is not None:
+                        with suppress(Exception):
+                            router.sync_external_exhaustion(
+                                task["provider"],
+                                reason=fault.get("error_kind", "quota_exhausted"),
+                            )
                 if calling_provider and isinstance(exc, TimeoutError):
                     outcome = self._watchdog_fault(db, task, now, "timeout_detected", error)
                     status = "queued" if outcome["action"] == "auto_recovered" else "needs_attention"

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import fcntl
+import inspect
 import logging
 import os
 import re
@@ -23,6 +24,7 @@ from threading import Event, Lock, Thread
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
@@ -596,6 +598,7 @@ class GpuWatchdogService:
                 if self._cancel.is_set() or (expected_cancel is not None and expected_cancel is not self._cancel):
                     return {"status": "cancelled"}
                 aliases, cancel = self._config["aliases"], cancel_event or self._cancel
+                initial_tracker = self._tracker
                 self._active_cancel = cancel
                 if cancel.is_set():
                     return {"status": "cancelled"}
@@ -606,7 +609,7 @@ class GpuWatchdogService:
                 summary = overview["summary"]
                 now = time.time()
                 with self._lock:
-                    if cancel.is_set():
+                    if cancel.is_set() or (not dry_run and self._tracker is not initial_tracker):
                         return {"status": "cancelled"}
                     tracker = deepcopy(self._tracker) if dry_run else self._tracker
                     events = tracker.evaluate_snapshot(overview, now=now)
@@ -617,7 +620,7 @@ class GpuWatchdogService:
                         )
             except Exception:
                 with self._lock:
-                    if cancel.is_set():
+                    if cancel.is_set() or self._tracker is not initial_tracker:
                         return {"status": "cancelled"}
                     detail = "无法完成 GPU 守护巡检，请检查本地节点配置。"
                     if not dry_run:
@@ -625,6 +628,7 @@ class GpuWatchdogService:
                         self._last_error = detail
                     return {"status": "failed", "detail": detail}
             notifications = []
+            stale = False
             if not dry_run:
                 for event in events:
                     if cancel.is_set():
@@ -634,11 +638,14 @@ class GpuWatchdogService:
                         "gpu_uuid": event["gpu_uuid"], "result": self._send(event, cancel),
                     }
                     with self._lock:
+                        if self._tracker is not tracker:
+                            stale = True
+                            break
                         tracker.record_delivery(event, delivered=receipt["result"]["sent"] > 0, now=time.time())
                         self._notifications.append(receipt)
                     notifications.append(receipt)
             nodes = [{key: node[key] for key in ("node_alias", "status")} for node in overview["nodes"]]
-            return {"status": "cancelled" if cancel.is_set() else "ok", "dry_run": dry_run,
+            return {"status": "cancelled" if (stale or cancel.is_set()) else "ok", "dry_run": dry_run,
                     "summary": summary, "nodes": nodes,
                     "events": events, "notifications": notifications}
         finally:
@@ -666,13 +673,22 @@ def register_gpu_cluster_routes(
     routes = APIRouter(prefix=_PREFIX, route_class=_GpuClusterRoute, dependencies=[Depends(_local)])
     run = subprocess.run if ssh_runner is None else ssh_runner
 
-    @app.middleware("http")
-    async def gpu_cluster_no_store(request: Request, call_next):
-        response = await call_next(request)
-        path = request.url.path
-        if path == _PREFIX or path.startswith(_PREFIX + "/"):
-            response.headers.update(_NO_STORE)
-        return response
+    # 不再给全站注册 @app.middleware("http")；命中路由已由 _GpuClusterRoute 附带 Cache-Control: no-store，
+    # 未命中路由（404/405）仅在 HTTP 异常路径按前缀补齐 no-store，对全站正常请求零开销。
+    prev_http_handler = app.exception_handlers.get(StarletteHTTPException) or http_exception_handler
+    if not getattr(prev_http_handler, "_gpu_cluster_no_store", False):
+        async def _gpu_cluster_http_exception_handler(request: Request, exc: StarletteHTTPException):
+            if inspect.iscoroutinefunction(prev_http_handler):
+                response = await prev_http_handler(request, exc)
+            else:
+                response = await run_in_threadpool(prev_http_handler, request, exc)
+            path = request.url.path
+            if path == _PREFIX or path.startswith(_PREFIX + "/"):
+                response.headers.update(_NO_STORE)
+            return response
+
+        _gpu_cluster_http_exception_handler._gpu_cluster_no_store = True  # type: ignore[attr-defined]
+        app.add_exception_handler(StarletteHTTPException, _gpu_cluster_http_exception_handler)
 
     def target(alias: str, cancel_event: Event | None) -> tuple[str, str] | None:
         try:

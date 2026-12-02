@@ -17,14 +17,19 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
+import re
 import sys
+import threading
 import time
+import uuid
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from core.paths import ensure_data_root
-import logging
+
 logger = logging.getLogger(__name__)
 
 # 让"从项目根 import"成立
@@ -141,7 +146,9 @@ def _apply_flat_settings(payload: Dict[str, Any]) -> int:
 
 
 def _as_dict(model: Any) -> Dict[str, Any]:
-    """兼容 pydantic / dataclass 两种配置模型。"""
+    """兼容 pydantic v1/v2 / dataclass 配置模型。"""
+    if hasattr(model, "model_dump"):
+        return model.model_dump()
     if hasattr(model, "dict"):
         return model.dict()
     import dataclasses
@@ -150,430 +157,388 @@ def _as_dict(model: Any) -> Dict[str, Any]:
     return dict(model)
 
 
+# ────────────────────────── 声明式模块清单 & 路由完整性 & 全局异常处理 ──────────────────────────
+
+
+@dataclass(frozen=True)
+class ModuleSpec:
+    """声明式后端模块注册规范。
+
+    ``priority`` 越小越先注册（同 priority 保持声明顺序）。
+    带贪婪通配路径的模块（如 ``library`` 的 ``/api/papers/{paper_id:path}``）
+    必须设置高 priority（如 900），确保静态/子路径路由永不被遮蔽。
+    """
+
+    name: str
+    module: str
+    register_fn: str
+    priority: int = 100
+    pass_settings: bool = False
+    kwargs: Tuple[Tuple[str, Any], ...] = ()
+
+
+MODULE_SPECS: Tuple[ModuleSpec, ...] = (
+    # 核心设置与基础设施
+    ModuleSpec("config", "app.backend.config", "register_config_routes", priority=10),
+    ModuleSpec("profile", "app.backend.profile", "register_profile_routes", priority=10),
+    ModuleSpec("llm", "app.backend.llm", "register_llm_routes", priority=10, pass_settings=True),
+    ModuleSpec("cli_agents", "app.backend.cli_agents_api", "register_cli_agent_routes", priority=20),
+    ModuleSpec("openai_auth", "app.backend.openai_auth_api", "register_openai_auth_routes", priority=20),
+    ModuleSpec("academic_prompts", "app.backend.academic_prompts_api", "register_academic_prompt_routes", priority=20),
+    ModuleSpec("logging", "app.backend.logging", "register_startup_routes", priority=20),
+    ModuleSpec("update", "app.backend.update", "register_update_routes", priority=20, pass_settings=True),
+    # 对话、记忆与审校
+    ModuleSpec("session", "app.backend.session", "register_session_routes", priority=100),
+    ModuleSpec("chat", "app.backend.chat", "register_chat_routes", priority=100),
+    ModuleSpec("personal_memory", "app.backend.personal_memory", "register_personal_memory_routes", priority=100),
+    ModuleSpec("claim_review", "app.backend.claim_review", "register_claim_review_routes", priority=100),
+    ModuleSpec("source_verification", "app.backend.source_verification", "register_source_verification_routes", priority=100),
+    ModuleSpec("export", "app.backend.export", "register_export_routes", priority=100),
+    ModuleSpec("favorite", "app.backend.favorite", "register_favorite_routes", priority=100),
+    ModuleSpec("feedback", "app.backend.feedback", "register_feedback_routes", priority=100),
+    # 模型安装、探针与监控
+    ModuleSpec("installer", "app.backend.installer", "register_installer_routes", priority=100),
+    ModuleSpec("embed_probe", "app.backend.installer", "register_embed_probe_routes", priority=100),
+    ModuleSpec("throughput_probe", "app.backend.installer", "register_throughput_routes", priority=100),
+    ModuleSpec("modelscope", "app.backend.modelscope_api", "register_modelscope_routes", priority=100),
+    ModuleSpec("monitor", "app.backend.monitor", "register_monitor_routes", priority=100),
+    ModuleSpec("onboarding", "app.backend.onboarding", "register_onboarding_routes", priority=100),
+    ModuleSpec("arxiv_pull", "app.backend.arxiv_pull_api", "register_arxiv_pull_routes", priority=100),
+    # Agent / 工作流 / 主动能力
+    ModuleSpec("designer", "app.backend.designer", "register_designer_routes", priority=100),
+    ModuleSpec("workflows", "app.backend.workflows_api", "register_workflow_routes", priority=100),
+    ModuleSpec("proactive", "app.backend.proactive_api", "register_proactive_routes", priority=100),
+    # 论文辅助与科研项目
+    ModuleSpec("paper_feedback", "app.backend.paper_feedback", "register_paper_feedback_routes", priority=100),
+    ModuleSpec("paper_notes", "app.backend.paper_notes_api", "register_paper_notes_routes", priority=100),
+    ModuleSpec("paper_matrix", "app.backend.paper_matrix_api", "register_paper_matrix_routes", priority=100),
+    ModuleSpec("group_meeting", "app.backend.group_meeting_api", "register_group_meeting_routes", priority=100),
+    ModuleSpec("latex_audit", "app.backend.latex_audit_api", "register_latex_audit_routes", priority=100),
+    ModuleSpec("research_discovery", "app.backend.research_discovery_api", "register_research_discovery_routes", priority=100),
+    ModuleSpec("meeting_pptx", "app.backend.meeting_pptx_api", "register_meeting_pptx_routes", priority=100),
+    ModuleSpec("research_projects", "app.backend.research_projects", "register_research_project_routes", priority=100),
+    ModuleSpec("playbook_presets", "app.backend.playbook_presets", "register_playbook_preset_routes", priority=100),
+    ModuleSpec("agent_hub", "app.backend.agent_hub", "register_agent_hub_routes", priority=100),
+    ModuleSpec("appearance", "app.backend.appearance_api", "register_appearance_routes", priority=100),
+    ModuleSpec("workflow_ai_author", "app.backend.workflow_ai_author", "register_workflow_ai_author_routes", priority=100),
+    ModuleSpec("budget_relay", "app.backend.budget_relay_api", "register_budget_relay_routes", priority=100),
+    ModuleSpec("im_bot", "app.backend.im_bot_gateway", "register_im_bot_routes", priority=100),
+    ModuleSpec("gpu_cluster", "app.backend.gpu_cluster_api", "register_gpu_cluster_routes", priority=100),
+    ModuleSpec("paper_studio", "app.backend.paper_studio_api", "register_paper_studio_routes", priority=100),
+    ModuleSpec("paper_figure", "app.backend.paper_figure_api", "register_paper_figure_routes", priority=100),
+    ModuleSpec("token_efficiency", "app.backend.token_efficiency_api", "register_token_efficiency_routes", priority=100),
+    ModuleSpec("quota_knowledge", "app.backend.quota_knowledge_api", "register_quota_knowledge_routes", priority=100),
+    ModuleSpec("quota_command", "app.backend.quota_command_api", "register_quota_command_routes", priority=100),
+    ModuleSpec("multi_option", "app.backend.multi_option_api", "register_multi_option_routes", priority=100),
+    ModuleSpec("domain_evolution", "app.backend.domain_evolution_api", "register_domain_evolution_routes", priority=100),
+    ModuleSpec(
+        "superagent",
+        "app.backend.superagent_api",
+        "register_superagent_routes",
+        priority=100,
+        kwargs=(("start_watchdog", True),),
+    ),
+    ModuleSpec("submission_rebuttal", "app.backend.submission_rebuttal", "register_submission_rebuttal_routes", priority=100),
+    ModuleSpec("home_today", "app.backend.home_today", "register_home_routes", priority=100),
+    ModuleSpec("project_directions", "app.backend.project_directions", "register_direction_routes", priority=100),
+    ModuleSpec("research_artifacts", "app.backend.research_artifacts", "register_research_artifact_routes", priority=100),
+    ModuleSpec("project_papers", "app.backend.project_papers", "register_project_paper_routes", priority=100),
+    ModuleSpec("research_plans", "app.backend.research_plans", "register_research_plan_routes", priority=100),
+    ModuleSpec("task_reviews", "app.backend.task_reviews", "register_task_review_routes", priority=100),
+    ModuleSpec("team", "app.backend.collaboration_api", "register_c9_routes", priority=100),
+    # 论文子路径端点：必须早于 library 的贪婪路由 `/api/papers/{paper_id:path}`
+    ModuleSpec("paper_digest", "app.backend.paper_digest", "register_digest_routes", priority=200),
+    ModuleSpec("paper_synthesis", "app.backend.paper_synthesis", "register_synthesis_routes", priority=200),
+    ModuleSpec("paper_import", "app.backend.paper_import", "register_paper_import_routes", priority=200),
+    ModuleSpec("paper_add", "app.backend.paper_add", "register_paper_add_routes", priority=200),
+    ModuleSpec("paper_duplicates", "app.backend.paper_duplicates", "register_duplicate_routes", priority=200),
+    ModuleSpec("blog", "app.backend.blog_api", "register_blog_routes", priority=200),
+    # 含贪婪通配路由 `/api/papers/{paper_id:path}`，永远最后注册
+    ModuleSpec("library", "app.backend.library", "register_library_routes", priority=900),
+)
+
+_PARAM_PATTERN = re.compile(r"\{([^}:]+)(?::([^}]+))?\}")
+_EXC_SENSITIVE_RE = re.compile(
+    r"(?i)(?:"
+    r"(?:api[_-]?key|access[_-]?token|secret|password|passwd|authorization|token)\s*[:=]\s*['\"]?[^\s'\",;]+"
+    r"|bearer\s+[a-z0-9._\-]+"
+    r"|sk-[a-z0-9_\-]{6,}"
+    r"|gh[pousr]_[a-z0-9_]{6,}"
+    r"|hf_[a-z0-9]{6,}"
+    r"|-----begin\s+[^-\r\n]*private\s+key-----[\s\S]*?-----end\s+[^-\r\n]*private\s+key-----"
+    r")"
+)
+
+
+def _import_module(module_path: str):
+    """通过 ``__import__(parent, fromlist=(child,))`` 懒导入子模块，保持与 ``from pkg import mod`` 一致。"""
+    if "." in module_path:
+        parent, child = module_path.rsplit(".", 1)
+        pkg = __import__(parent, fromlist=(child,))
+        mod = getattr(pkg, child, None)
+        if mod is not None:
+            return mod
+        return sys.modules[module_path]
+    return __import__(module_path)
+
+
+def _sample_path_for_route(path: str) -> str:
+    def _sub(match: re.Match[str]) -> str:
+        conv = (match.group(2) or "str").strip().lower()
+        if conv == "path":
+            return "__seg_a__/__seg_b__"
+        if conv == "int":
+            return "12345"
+        if conv == "float":
+            return "12.5"
+        if conv == "uuid":
+            return "00000000-0000-0000-0000-000000000000"
+        return "__param__"
+
+    return _PARAM_PATTERN.sub(_sub, path)
+
+
+def _iter_effective_api_routes(app):
+    """展开顶层 APIRoute 与 FastAPI ``include_router`` 生成的嵌套有效路由。"""
+    from fastapi.routing import APIRoute
+
+    for route in getattr(app, "routes", ()):
+        if isinstance(route, APIRoute):
+            yield (
+                route.path,
+                route.path_regex,
+                sorted(route.methods or ()),
+                getattr(route.endpoint, "__qualname__", repr(route.endpoint)),
+            )
+        elif hasattr(route, "effective_route_contexts"):
+            for ctx in route.effective_route_contexts():
+                orig = getattr(ctx, "original_route", None)
+                if isinstance(orig, APIRoute):
+                    path = getattr(ctx, "path_format", None) or orig.path
+                    rx = getattr(ctx, "path_regex", None) or orig.path_regex
+                    yield (
+                        path,
+                        rx,
+                        sorted(orig.methods or ()),
+                        getattr(orig.endpoint, "__qualname__", repr(orig.endpoint)),
+                    )
+
+
+def find_route_integrity_issues(app) -> List[str]:
+    """检查 FastAPI 路由完整性：无重复 (method, path) 且静态/具体路由不被同级 {param} 路由遮蔽。"""
+    issues: List[str] = []
+    seen: Dict[Tuple[str, str], str] = {}
+    by_method: Dict[str, List[Tuple[str, Any, str]]] = {}
+
+    for path, path_regex, methods, endpoint_name in _iter_effective_api_routes(app):
+        for method in methods:
+            if method in ("HEAD", "OPTIONS"):
+                continue
+            key = (method, path)
+            if key in seen:
+                issues.append(
+                    f"duplicate route {method} {path} ({seen[key]} vs {endpoint_name})"
+                )
+            else:
+                seen[key] = endpoint_name
+            by_method.setdefault(method, []).append((path, path_regex, endpoint_name))
+
+    for method, entries in by_method.items():
+        for i, (path1, rx1, fn1) in enumerate(entries):
+            if "{" not in path1:
+                continue
+            for path2, _rx2, fn2 in entries[i + 1:]:
+                if path1 == path2:
+                    continue
+                sample = _sample_path_for_route(path2)
+                if rx1.match(sample):
+                    issues.append(
+                        f"shadowed route: {method} {path1} ({fn1}) shadows {method} {path2} ({fn2})"
+                    )
+    return issues
+
+
+def _assert_route_integrity(app) -> None:
+    """断言 FastAPI 应用中无重复或被遮蔽的路由。"""
+    issues = find_route_integrity_issues(app)
+    if issues:
+        raise RuntimeError("FastAPI route integrity check failed:\n" + "\n".join(issues))
+
+
+def _redact_exception_text(text: str) -> str:
+    try:
+        from core.runtime_relay_client import redact_relay_secrets
+
+        text = redact_relay_secrets(text)
+    except Exception:
+        pass
+    return _EXC_SENSITIVE_RE.sub("[REDACTED]", text)
+
+
+def _friendly_exception_suggestion(exc: Exception) -> str:
+    lower = str(exc).lower()
+    if "connection" in lower or "connect" in lower:
+        return "请检查网络连接或 API 服务是否运行"
+    if "timeout" in lower or "timed out" in lower:
+        return "请求超时，请稍后重试或检查网络"
+    if "permission" in lower or "denied" in lower:
+        return "权限不足，请检查文件或目录访问权限"
+    if "no such file" in lower or "not found" in lower:
+        return "文件或资源不存在，请检查路径配置"
+    if "memory" in lower:
+        return "内存不足，请关闭其他应用或减小模型"
+    return "请查看日志获取详细信息"
+
+
+def register_global_exception_handler(app) -> None:
+    """把未捕获异常转换为带 trace_id 且过滤敏感原文的友好 500 JSON 响应。"""
+    from fastapi.responses import JSONResponse
+
+    @app.exception_handler(Exception)
+    async def global_exception_handler(request, exc: Exception):
+        trace_id = str(uuid.uuid4())
+        safe_log_msg = _redact_exception_text(str(exc))
+        logger.error(
+            "[error] trace_id=%s path=%s %s: %s",
+            trace_id,
+            getattr(getattr(request, "url", None), "path", ""),
+            type(exc).__name__,
+            safe_log_msg[:500],
+        )
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": "服务器内部错误，请稍后重试或凭 trace_id 排查后端日志",
+                "error_type": type(exc).__name__,
+                "suggestion": _friendly_exception_suggestion(exc),
+                "trace_id": trace_id,
+            },
+        )
+
+
 # ────────────────────────── App 组装 ──────────────────────────
 
 
-def _register_module_routes(app) -> List[str]:
-    """依次注册各功能模块的路由，返回注册成功的模块名。"""
-    from app.backend import config as cfg_mod
-    from app.backend import health as health_mod
-    from app.backend import llm as llm_mod
-    from app.backend import logging as logging_mod
-    from app.backend import profile as profile_mod
-    from app.backend import update as update_mod
+def _register_module_routes(app, *, specs: Optional[Tuple[ModuleSpec, ...]] = None) -> List[str]:
+    """按优先级依次注册各功能模块的路由，返回注册成功的模块名并记录失败模块。"""
+    from fastapi import Depends, HTTPException
+    from fastapi.responses import JSONResponse
+
+    from app.backend.security import require_local_origin
 
     registered: List[str] = []
+    failed: List[Dict[str, str]] = []
 
-    def _try(name: str, fn, *args, **kwargs) -> None:
+    ordered_specs = sorted(MODULE_SPECS if specs is None else specs, key=lambda spec: spec.priority)
+    for spec in ordered_specs:
         try:
-            fn(*args, **kwargs)
-            registered.append(name)
+            mod = _import_module(spec.module)
+            fn = getattr(mod, spec.register_fn)
+            args = (app, _settings_as_flat_dict) if spec.pass_settings else (app,)
+            fn(*args, **dict(spec.kwargs))
+            registered.append(spec.name)
         except Exception as e:  # 单模块失败不影响整体启动
-            print(f"[server] 模块 {name} 注册失败: {type(e).__name__}: {e}", file=sys.stderr)
-
-    # A-022 / A-023：通用设置 + LLM 设置
-    _try("config", cfg_mod.register_config_routes, app)
-    # A-026/A-027：多 Profile 管理 + 配置隔离
-    # （list / create / save / switch / delete / rename，切走前回写旧 Profile）
-    _try("profile", profile_mod.register_profile_routes, app)
-    # A-015：LLM 连接检测
-    _try("llm", llm_mod.register_llm_routes, app, _settings_as_flat_dict)
-    # 本地 CLI Agent（Claude Code / MiniMax Code / Codex CLI）管理与派发
-    from app.backend import cli_agents_api as cli_agents_mod
-    _try("cli_agents", cli_agents_mod.register_cli_agent_routes, app)
-    from app.backend import openai_auth_api as openai_auth_mod
-    _try("openai_auth", openai_auth_mod.register_openai_auth_routes, app)
-    from app.backend import academic_prompts_api as academic_prompts_mod
-    _try("academic_prompts", academic_prompts_mod.register_academic_prompt_routes, app)
-    # A-019：启动日志
-    _try("logging", logging_mod.register_startup_routes, app)
-    # A-020：自动更新检查
-    _try("update", update_mod.register_update_routes, app, _settings_as_flat_dict)
-    # A-031~A-033：对话历史列表 / 会话管理 / 会话内搜索
-    from app.backend import session as session_mod
-    _try("session", session_mod.register_session_routes, app)
-    # A-031~A-040：对话发送与回复
-    from app.backend import chat as chat_mod
-    _try("chat", chat_mod.register_chat_routes, app)
-    from app.backend import personal_memory as personal_memory_mod
-    _try("personal_memory", personal_memory_mod.register_personal_memory_routes, app)
-    from app.backend import claim_review as claim_review_mod
-    _try("claim_review", claim_review_mod.register_claim_review_routes, app)
-    from app.backend import source_verification as source_verification_mod
-    _try("source_verification", source_verification_mod.register_source_verification_routes, app)
-    # A-034：对话导出（Markdown / HTML）
-    from app.backend import export as export_mod
-    _try("export", export_mod.register_export_routes, app)
-    # A-035：消息收藏
-    from app.backend import favorite as favorite_mod
-    _try("favorite", favorite_mod.register_favorite_routes, app)
-    # A-037：消息反馈（👍/👎，联动 G4 训练池）
-    from app.backend import feedback as feedback_mod
-    _try("feedback", feedback_mod.register_feedback_routes, app)
-    # A-041~A-049：模型安装/管理与基准
-    from app.backend import installer as installer_mod
-    _try("installer", installer_mod.register_installer_routes, app)
-    # ⚠ 2026-10-06：嵌入后端探针（/api/llm/embed/health）。
-    #   刻意**不进**健康面板的 run_all() —— 诚实的探针要真的 embed 一条
-    #   （要加载 1.1GB 的 bge-m3，十几秒），每次打开面板都付这个代价不合理。
-    #   改成用户点「测试嵌入后端」才跑，于是「GPU 崩了」与「模型太大」
-    #   这两种处方完全相反的失败第一次能被分开报。
-    _try("embed_probe", installer_mod.register_embed_probe_routes, app)
-    # ⚠ 2026-10-06：生成吞吐体检（/api/llm/throughput）。
-    #   同样刻意不进健康面板：要真的生成几十个 token，冷启动还要加载几 GB 权重。
-    #   它替换的是旧 /api/llm/benchmark 那个数 —— 后者把**模型加载时间**
-    #   算进了 tok/s，而它报的字段名叫 tokens_per_s（量的却是端到端延迟倒数）。
-    #   ⇒ 「端点能通」与「这个数是对的」是两回事，这里第一次被分开。
-    _try("throughput_probe", installer_mod.register_throughput_routes, app)
-    # ModelScope 小模型市场：搜 / 下载 / 转 ollama
-    # （app/installer/modelscope.py 里的管线此前没有任何入口，这层是接线）
-    from app.backend import modelscope_api as ms_mod
-    _try("modelscope", ms_mod.register_modelscope_routes, app)
-    # A-051~A-060：运行监控（日志/性能/统计/错误聚合/告警/健康）
-    from app.backend import monitor as monitor_mod
-    _try("monitor", monitor_mod.register_monitor_routes, app)
-    # G-016：首次价值闭环（导入→索引→首问→带引用回答）
-    from app.backend import onboarding as onboarding_mod
-    _try("onboarding", onboarding_mod.register_onboarding_routes, app)
-    # 把订阅的新论文拉进论文库（检索→下载全文→入库）。
-    # 业务在 db/arxiv_pull.run_pull（784 篇实证），这层是**触发口**。
-    # 2026-10-06：此前该函数零生产调用方 —— 能力在、入口无，
-    # 于是「扫到的论文读不了全文」这个断点一直没人碰。
-    from app.backend import arxiv_pull_api as ap_mod
-    _try("arxiv_pull", ap_mod.register_arxiv_pull_routes, app)
-    # C5:Designer Agent 多 LLM 投票端点(chat UI 暴露)
-    # 懒加载：避免启动时导入 agents.designer
-    def _register_designer_routes():
-        from app.backend import designer as designer_mod
-        designer_mod.register_designer_routes(app)
-    _try("designer", _register_designer_routes)
-    # C7:workflow 模板库 + 执行 stub 端点(前端工作流面板)
-    # 懒加载：避免启动时导入 agents
-    def _register_workflow_routes():
-        from app.backend import workflows_api as wf_mod
-        wf_mod.register_workflow_routes(app)
-    _try("workflows", _register_workflow_routes)
-
-    # C8:主动能力 stub 端点(daily/weekly report + paper alerts + task reminders)
-    # 业务在 agents/proactive.py,这里只做 HTTP 暴露 + 降级 fallback。
-    # 懒加载：避免启动时导入 agents.proactive
-    def _register_proactive_routes():
-        from app.backend import proactive_api as c8_mod
-        c8_mod.register_proactive_routes(app)
-    _try("proactive", _register_proactive_routes)
-
-    from app.backend import paper_feedback as paper_feedback_mod
-    _try("paper_feedback", paper_feedback_mod.register_paper_feedback_routes, app)
-    from app.backend import paper_notes_api as paper_notes_mod
-    _try("paper_notes", paper_notes_mod.register_paper_notes_routes, app)
-    from app.backend import paper_matrix_api as paper_matrix_mod
-    _try("paper_matrix", paper_matrix_mod.register_paper_matrix_routes, app)
-
-    from app.backend import group_meeting_api as group_meeting_mod
-    _try("group_meeting", group_meeting_mod.register_group_meeting_routes, app)
-    from app.backend import latex_audit_api as latex_audit_mod
-    _try("latex_audit", latex_audit_mod.register_latex_audit_routes, app)
-
-    from app.backend import research_discovery_api as discovery_mod
-    _try("research_discovery", discovery_mod.register_research_discovery_routes, app)
-
-    from app.backend import meeting_pptx_api as meeting_pptx_mod
-    _try("meeting_pptx", meeting_pptx_mod.register_meeting_pptx_routes, app)
-
-    from app.backend import research_projects as research_projects_mod
-    _try("research_projects", research_projects_mod.register_research_project_routes, app)
-
-    def _register_playbook_preset_routes():
-        from app.backend import playbook_presets
-        playbook_presets.register_playbook_preset_routes(app)
-
-    _try("playbook_presets", _register_playbook_preset_routes)
-
-    def _register_agent_hub_routes():
-        from app.backend import agent_hub
-        agent_hub.register_agent_hub_routes(app)
-
-    _try("agent_hub", _register_agent_hub_routes)
-
-    def _register_appearance_routes():
-        from app.backend import appearance_api
-        appearance_api.register_appearance_routes(app)
-
-    _try("appearance", _register_appearance_routes)
-
-    def _register_workflow_ai_author_routes():
-        from app.backend import workflow_ai_author
-        workflow_ai_author.register_workflow_ai_author_routes(app)
-
-    _try("workflow_ai_author", _register_workflow_ai_author_routes)
-
-    def _register_budget_relay_routes():
-        from app.backend import budget_relay_api
-        budget_relay_api.register_budget_relay_routes(app)
-
-    _try("budget_relay", _register_budget_relay_routes)
-
-    def _register_im_bot_routes():
-        from app.backend import im_bot_gateway
-        im_bot_gateway.register_im_bot_routes(app)
-
-    _try("im_bot", _register_im_bot_routes)
-
-    def _register_gpu_cluster_routes():
-        from app.backend import gpu_cluster_api
-        gpu_cluster_api.register_gpu_cluster_routes(app)
-
-    _try("gpu_cluster", _register_gpu_cluster_routes)
-
-    def _register_paper_studio_routes():
-        from app.backend import paper_studio_api
-        paper_studio_api.register_paper_studio_routes(app)
-
-    _try("paper_studio", _register_paper_studio_routes)
-
-    def _register_paper_figure_routes():
-        from app.backend import paper_figure_api
-        paper_figure_api.register_paper_figure_routes(app)
-
-    _try("paper_figure", _register_paper_figure_routes)
-
-    def _register_token_efficiency_routes():
-        from app.backend import token_efficiency_api
-        token_efficiency_api.register_token_efficiency_routes(app)
-
-    _try("token_efficiency", _register_token_efficiency_routes)
-
-    def _register_quota_knowledge_routes():
-        from app.backend import quota_knowledge_api
-        quota_knowledge_api.register_quota_knowledge_routes(app)
-
-    _try("quota_knowledge", _register_quota_knowledge_routes)
-
-    def _register_quota_command_routes():
-        from app.backend import quota_command_api
-        quota_command_api.register_quota_command_routes(app)
-
-    _try("quota_command", _register_quota_command_routes)
-
-    def _register_multi_option_routes():
-        from app.backend import multi_option_api
-        multi_option_api.register_multi_option_routes(app)
-
-    _try("multi_option", _register_multi_option_routes)
-
-    def _register_domain_evolution_routes():
-        from app.backend import domain_evolution_api
-        domain_evolution_api.register_domain_evolution_routes(app)
-
-    _try("domain_evolution", _register_domain_evolution_routes)
-
-    def _register_superagent_routes():
-        from app.backend import superagent_api
-        superagent_api.register_superagent_routes(app, start_watchdog=True)
-
-    _try("superagent", _register_superagent_routes)
-
-    from app.backend import submission_rebuttal as submission_rebuttal_mod
-    _try("submission_rebuttal", submission_rebuttal_mod.register_submission_rebuttal_routes, app)
-    from app.backend import home_today as home_today_mod
-    _try("home_today", home_today_mod.register_home_routes, app)
-    from app.backend import project_directions as project_directions_mod
-    _try("project_directions", project_directions_mod.register_direction_routes, app)
-    from app.backend import research_artifacts as research_artifacts_mod
-    _try("research_artifacts", research_artifacts_mod.register_research_artifact_routes, app)
-    from app.backend import project_papers as project_papers_mod
-    _try("project_papers", project_papers_mod.register_project_paper_routes, app)
-    from app.backend import research_plans as research_plans_mod
-    _try("research_plans", research_plans_mod.register_research_plan_routes, app)
-    from app.backend import task_reviews as task_reviews_mod
-    _try("task_reviews", task_reviews_mod.register_task_review_routes, app)
-
-    # C9:协作模块端点(权限/团队/技能分享/仪表盘/审计日志)
-    # 业务在 agents/collaboration.py,这里只做 HTTP 暴露。
-    # 懒加载：避免启动时导入 agents.collaboration
-    def _register_c9_routes():
-        from app.backend import collaboration_api as c9_mod
-        c9_mod.register_c9_routes(app)
-    _try("team", _register_c9_routes)
-
-    # 论文解读（按 paper_id 生成 / 读取结构化解读 / 导出 Markdown）。
-    #
-    # ⚠ 注册顺序不可与下面 library 互换：library 的
-    #   /api/papers/{paper_id:path} 是贪婪匹配，晚注册的 /digest
-    #   会被它整条吞成 paper_id（本项目吃过「端点写好了、请求到不了」的亏）。
-    def _register_paper_digest_routes():
-        from app.backend.paper_digest import register_digest_routes as _reg
-        _reg(app)
-
-    _try("paper_digest", _register_paper_digest_routes)
-
-    # 论文整合（多篇论文对比/综合）。同样必须早于 library 的贪婪详情路由：
-    #   GET /api/papers/synthesis/{id} 晚注册会被 /api/papers/{paper_id:path}
-    #   整条吞成 paper_id="synthesis/<id>"。
-    def _register_paper_synthesis_routes():
-        from app.backend.paper_synthesis import register_synthesis_routes as _reg
-        _reg(app)
-
-    _try("paper_synthesis", _register_paper_synthesis_routes)
-
-    # 单篇/多文件 PDF 上传（原始字节 API + 撞库提示）。同样早于 library：
-    # 上传失败/撞库都是结构化 JSON，不能被贪婪详情路由吞成 paper_id。
-    def _register_paper_import_routes():
-        from app.backend.paper_import import register_paper_import_routes as _reg
-        _reg(app)
-
-    _try("paper_import", _register_paper_import_routes)
-
-    from app.backend.paper_add import register_paper_add_routes
-    _try("paper_add", register_paper_add_routes, app)
-
-    # 跨源重复检测（只读；仅提示，不自动删除）。同样早于 library：
-    #   /api/papers/duplicates 晚注册会被贪婪详情路由吞成 paper_id="duplicates"。
-    def _register_paper_duplicate_routes():
-        from app.backend.paper_duplicates import register_duplicate_routes as _reg
-        _reg(app)
-
-    _try("paper_duplicates", _register_paper_duplicate_routes)
-
-    def _register_blog_routes():
-        from app.backend.blog_api import register_blog_routes
-        register_blog_routes(app)
-
-    _try("blog", _register_blog_routes)
-
-    # 论文库（列表 / 检索 / 详情 / 全文 / 删除）。
-    #
-    # 2026-09-30 接入。此前 App **完全没有论文库 API**（112 个路由里一个都没有），
-    # 所以 papers.js 面板里那句「论文库本身尚未提供后端接口」不是免责，是事实。
-    #
-    # 放进 `_try` 体系而不是在 create_app() 里另写 try/except：`registered` 是
-    # **本函数**的局部变量，在 create_app() 里引用它会 NameError
-    # （这个坑踩过一次：路由其实注册成功了，但每次启动都往 stderr 刷
-    #  `[server] 论文库路由未启用: NameError`，而 /health 的模块清单还少一项）。
-    # 走 `_try` 同时拿到统一错误处理和 /health.modules 登记。
-    def _register_library_routes():
-        from app.backend.library import register_library_routes as _reg
-        _reg(app)
-
-    _try("library", _register_library_routes)
+            err_summary = f"{type(e).__name__}: {e}"
+            failed.append({"name": spec.name, "error": err_summary})
+            print(f"[server] 模块 {spec.name} 注册失败: {err_summary}", file=sys.stderr)
 
     # A-014：环境检测（health.py 只提供 HealthChecker，路由在这里接）
-    checker = health_mod.get_health_checker()
+    try:
+        health_mod = _import_module("app.backend.health")
+        checker = health_mod.get_health_checker()
+        _health_lock = threading.Lock()
 
-    @app.get("/api/health")
-    async def api_health():
-        """环境检查（供 A-014 前端 health.js 使用）。
+        @app.get("/api/health")
+        def api_health():
+            """环境检查（同步阻塞探针在线程池执行，不阻塞事件循环与 SSE 聊天流）。"""
+            checks = checker.run_all_sync()
+            try:
+                from app.backend.degradation import degradation_checks
 
-        ⚠⚠ 2026-10-07：**并进降级状态**。
+                extra = degradation_checks()
+            except Exception as e:  # noqa: BLE001
+                extra = [{
+                    "name": "降级档位",
+                    "status": "unknown",
+                    "message": "读不到降级状态：%s: %s" % (type(e).__name__, e),
+                    "suggestion": None,
+                }]
+            with _health_lock:
+                checker.checks = list(checks) + list(extra)
+                combined = list(checker.checks)
+                summary = checker.summary()
+            return {"checks": combined, "summary": summary}
 
-        原来这里只有 5 项静态环境检查，而降级状态（模型不可用 ⇒ 规则路由、
-        embedding 不可用 ⇒ 退成关键词检索）**一条都没有**。
-        而 `grep -rn "degradation" app/frontend/` 零命中 ⇒ 前端对它零引用。
+        @app.get("/setup/full-check")
+        def setup_full_check():
+            """完整环境检查（A-012 welcome 页用；同步探测跑在工作线程）。"""
+            results = {}
+            for item in checker.run_all_sync():
+                key = {
+                    "Python 版本": "python",
+                    "依赖包": "deps",
+                    "Ollama 安装": "ollama",
+                    "磁盘空间": "disk",
+                }.get(item["name"], item["name"])
+                results[key] = {
+                    "status": item["status"],
+                    "message": item["message"],
+                    "icon": {"ok": "✅", "warning": "⚠️", "error": "❌"}.get(item["status"], ""),
+                }
+            return results
 
-        ⇒ 用户检索结果变差、问答不再调用模型时，**没有任何地方告诉他** ——
-          那正是「告知用户当前能力边界」这半一直没人做的直接原因。
-
-        ⚠ 为什么并进这里而不是新开一块 UI：
-          `/api/health` 的渲染层**已经**按诚实口径写好了（认不出来的状态
-          一律 `unknown` = `?` 且不带 `ok` class，不冒充绿勾）。
-          复用它比新造一个渲染器更不容易再谎一次。
-
-        ⚠ 追加进 `checker.checks` 再算 summary ——
-          否则新加的故障不会被数进 `summary.errors`，
-          界面顶上的结论会与逐条显示**互相矛盾**。
-        ⚠ 降级探测本身失败不许让 `/api/health` 挂掉：
-          它是辅助信息，这个端点首先要能回答「环境能不能用」。
-        """
-        checks = checker.run_all_sync()
-        try:
-            from app.backend.degradation import degradation_checks
-            extra = degradation_checks()
-        except Exception as e:  # noqa: BLE001
-            extra = [{"name": "降级档位", "status": "unknown",
-                      "message": "读不到降级状态：%s: %s" % (type(e).__name__, e),
-                      "suggestion": None}]
-        # ⚠ `run_all_sync()` 刚把 self.checks 换成了那一批，
-        #   所以这里必须**同时**改写它，否则 summary 只数前 5 项。
-        checker.checks = list(checks) + list(extra)
-        return {"checks": checker.checks, "summary": checker.summary()}
-
-    @app.get("/setup/full-check")
-    async def setup_full_check():
-        """完整环境检查（A-012 welcome 页用）。"""
-        results = {}
-        for item in checker.run_all_sync():
-            key = {
-                "Python 版本": "python",
-                "依赖包": "deps",
-                "Ollama 安装": "ollama",
-                "磁盘空间": "disk",
-            }.get(item["name"], item["name"])
-            results[key] = {
-                "status": item["status"],
-                "message": item["message"],
-                "icon": {"ok": "✅", "warning": "⚠️", "error": "❌"}.get(item["status"], ""),
-            }
-        return results
-
-    registered.append("health")
+        registered.append("health")
+    except Exception as e:
+        err_summary = f"{type(e).__name__}: {e}"
+        failed.append({"name": "health", "error": err_summary})
+        print(f"[server] 模块 health 注册失败: {err_summary}", file=sys.stderr)
 
     # ── Skills 路由端点 ──
-    # 注意：skills 和 telemetry 模块在启动时很慢，改为懒加载
-    _skills_loaded = {"ready": False}
-    _telemetry_loaded = {"ready": False}
+    # 注意：skills 和 telemetry 模块在启动时很慢，改为懒加载 + 锁保护
+    _skills_loaded: Dict[str, Any] = {"ready": False}
+    _skills_lock = threading.Lock()
+    _telemetry_loaded: Dict[str, Any] = {"ready": False}
+    _telemetry_lock = threading.Lock()
 
     def _ensure_skills():
-        """懒加载 skill 注册中心。
-
-        ⚠️ 这里必须用 init_router_registry()，**不是** get_router_registry()。
-        两者只差一个 scan()，但后果是致命的：
-
-        - get_router_registry() 只 new 一个空的 SkillRouterRegistry，**不扫描**任何模块
-        - init_router_registry() 才会先读 registry.json、没内容就 scan() 一遍
-          skills/*.py，把带 register() 的模块真正登记进去
-
-        之前用的是前者，于是注册表永远是空的：/api/skills/list 恒返回
-        {"skills": [], "count": 0}，/api/skills/run/{name} 恒返回
-        "Skill 'xxx' not found" —— 磁盘上 90+ 个 skill 一个都调不到。
-        这就是「明明写了 arxiv_search 却说没法搜论文」的真实原因
-        （2026-09-30 实测：GET /api/skills/list → count=0）。
-        """
+        """懒加载 skill 注册中心（init_router_registry 会 scan 磁盘上的 skills/*.py）。"""
         if not _skills_loaded["ready"]:
-            from skills.router_registry import init_router_registry
-            # 不传 force（=False）：注册表为空时它会自动 scan() 一次并缓存。
-            # 传 force=True 会让「chat.py 的斜杠命令先扫过一次」之后这里再扫一遍，
-            # 每次白等 0.3~2s。而 load() 只恢复 metadata、不恢复函数
-            # （router_registry.py:288），所以「已加载但仍需 scan」是正常路径，
-            # 不会读到过期的 skill 列表。
-            _skills_loaded["reg"] = init_router_registry()
-            _skills_loaded["ready"] = True
+            with _skills_lock:
+                if not _skills_loaded["ready"]:
+                    from skills.router_registry import init_router_registry
+
+                    _skills_loaded["reg"] = init_router_registry()
+                    _skills_loaded["ready"] = True
         return _skills_loaded["reg"]
 
+    def _ensure_telemetry():
+        if not _telemetry_loaded["ready"]:
+            with _telemetry_lock:
+                if not _telemetry_loaded["ready"]:
+                    from telemetry.skill_monitor import get_skill_monitor
+
+                    _telemetry_loaded["monitor"] = get_skill_monitor()
+                    _telemetry_loaded["ready"] = True
+        return _telemetry_loaded["monitor"]
+
     @app.get("/api/skills/list")
-    async def list_skills():
+    def list_skills():
         """列出所有已注册的 skills。"""
         reg = _ensure_skills()
-
-        reg = _skills_loaded["reg"]
-        skills = []
-        for name in reg.list_skills():
-            skills.append({
-                "name": name,
-                "category": reg.category_for(name),
-            })
+        skills = [
+            {"name": name, "category": reg.category_for(name)}
+            for name in reg.list_skills()
+        ]
         return {"skills": skills, "count": len(skills)}
 
     @app.get("/api/skills/info/{name}")
-    async def skill_info(name: str):
-        """查看 skill 详情。"""
+    def skill_info(name: str):
+        """查看 skill 详情。不存在时返回规范 404 JSONResponse。"""
         reg = _ensure_skills()
         metadata = reg.get_metadata(name)
         if "error" in metadata:
-            return {"error": metadata["error"]}, 404
+            return JSONResponse({"error": metadata["error"]}, status_code=404)
         return metadata
-
-    from fastapi import Depends, HTTPException
-    from app.backend.security import require_local_origin
 
     @app.post("/api/skills/run/{name}", dependencies=[Depends(require_local_origin)])
     async def run_skill(name: str, body: Dict[str, Any] = None):
@@ -589,62 +554,49 @@ def _register_module_routes(app) -> List[str]:
         result = await asyncio.to_thread(reg.dispatch, name, payload)
         return result
 
-    # ── Skill 监控端点 ──
+    # ── Skill 监控端点（静态路由必须在 /{name} 之前注册，防止路由遮蔽） ──
     @app.get("/api/telemetry/skills/top")
-    async def telemetry_skills_top(limit: int = 10):
+    def telemetry_skills_top(limit: int = 10):
         """最常调用的 skills。"""
         try:
-            if not _telemetry_loaded["ready"]:
-                from telemetry.skill_monitor import get_skill_monitor
-                _telemetry_loaded["ready"] = True
-                _telemetry_loaded["monitor"] = get_skill_monitor()
-            monitor = _telemetry_loaded["monitor"]
+            monitor = _ensure_telemetry()
             return {"status": "ok", "skills": monitor.get_top_skills(limit)}
         except Exception as e:
             return {"status": "error", "error": str(e)[:200], "skills": []}
 
     @app.get("/api/telemetry/skills/slowest")
-    async def telemetry_skills_slowest(limit: int = 10):
+    def telemetry_skills_slowest(limit: int = 10):
         """最慢的 skills。"""
         try:
-            if not _telemetry_loaded["ready"]:
-                from telemetry.skill_monitor import get_skill_monitor
-                _telemetry_loaded["ready"] = True
-                _telemetry_loaded["monitor"] = get_skill_monitor()
-            monitor = _telemetry_loaded["monitor"]
+            monitor = _ensure_telemetry()
             return {"status": "ok", "skills": monitor.get_slowest_skills(limit)}
         except Exception as e:
             return {"status": "error", "error": str(e)[:200], "skills": []}
 
+    @app.get("/api/telemetry/skills/overview")
+    def telemetry_skills_overview():
+        """整体概览（必须在 /api/telemetry/skills/{name} 之前注册）。"""
+        try:
+            monitor = _ensure_telemetry()
+            return {"status": "ok", **monitor.get_overview()}
+        except Exception as e:
+            return {"status": "error", "error": str(e)[:200]}
+
     @app.get("/api/telemetry/skills/{name}")
-    async def telemetry_skills_stats(name: str):
+    def telemetry_skills_stats(name: str):
         """单个 skill 的统计信息。"""
         try:
-            if not _telemetry_loaded["ready"]:
-                from telemetry.skill_monitor import get_skill_monitor
-                _telemetry_loaded["ready"] = True
-                _telemetry_loaded["monitor"] = get_skill_monitor()
-            monitor = _telemetry_loaded["monitor"]
+            monitor = _ensure_telemetry()
             stats = monitor.get_stats(name)
             return {"status": "ok", "name": name, **stats}
         except Exception as e:
             return {"status": "error", "error": str(e)[:200]}
 
-    @app.get("/api/telemetry/skills/overview")
-    async def telemetry_skills_overview():
-        """整体概览。"""
-        try:
-            if not _telemetry_loaded["ready"]:
-                from telemetry.skill_monitor import get_skill_monitor
-                _telemetry_loaded["ready"] = True
-                _telemetry_loaded["monitor"] = get_skill_monitor()
-            monitor = _telemetry_loaded["monitor"]
-            return {"status": "ok", **monitor.get_overview()}
-        except Exception as e:
-            return {"status": "error", "error": str(e)[:200]}
-
     # 防御性去重：避免任何路由重复 append 导致 /health.modules 出现重复项
-    return list(dict.fromkeys(registered))
+    deduped = list(dict.fromkeys(registered))
+    app.state.registered_modules = deduped
+    app.state.failed_modules = list(failed)
+    return deduped
 
 
 def create_app():
@@ -886,6 +838,7 @@ def create_app():
     from app.backend.security import LOCAL_ORIGIN_REGEX, require_local_origin
 
     app = FastAPI(title="Research Assistant", lifespan=lifespan)
+    register_global_exception_handler(app)
     app.add_middleware(
         CORSMiddleware,
         allow_origin_regex=LOCAL_ORIGIN_REGEX,
@@ -961,6 +914,7 @@ def create_app():
             "uptime_s": int(time.time() - started_at),
             "version": _current_version(),
             "modules": modules,
+            "failed_modules": list(getattr(app.state, "failed_modules", [])),
         }
         try:
             from app.backend.degradation import STATE_DEG
@@ -995,14 +949,13 @@ def create_app():
 
     # ── i18n locales（A-079 / A-080） ──
     @app.get("/api/locales")
-    async def locales():
-        """返回可用语言 + 当前默认 locale（来自 settings）。"""
-        from app.backend.gui_extras import Locale
-
-        # 从 settings 推断当前 locale
-        flat = _settings_as_flat_dict() if hasattr(__builtins__, "_settings_as_flat_dict") else {}
+    def locales():
+        """返回可用语言 + 当前默认 locale（直接读取 settings）。"""
+        try:
+            flat = _settings_as_flat_dict()
+        except Exception:
+            flat = {}
         current = flat.get("locale") or flat.get("language") or "zh-CN"
-        # Locale 模块已知列表
         available = ["zh-CN", "en-US"]
         return {"available": available, "current": current, "supported": available}
 
@@ -1047,22 +1000,25 @@ def create_app():
 
     # ── G9：AppContext + 检索/记忆端点（懒加载、全降级） ──
 
-    _ctx = {"obj": None}
+    _ctx: Dict[str, Any] = {"obj": None}
+    _ctx_lock = threading.Lock()
 
     def _get_ctx():
         """懒加载 AppContext（第一次用才组装；失败返回 None）。"""
         if _ctx["obj"] is None:
-            try:
-                from core.app import build_context
-                _ctx["obj"] = build_context()
-            except Exception as e:
-                print(f"[server] AppContext 组装失败（端点降级）: {type(e).__name__}: {e}",
-                      file=sys.stderr)
-                return None
+            with _ctx_lock:
+                if _ctx["obj"] is None:
+                    try:
+                        from core.app import build_context
+                        _ctx["obj"] = build_context()
+                    except Exception as e:
+                        print(f"[server] AppContext 组装失败（端点降级）: {type(e).__name__}: {e}",
+                              file=sys.stderr)
+                        return None
         return _ctx["obj"]
 
     @app.get("/api/context/health")
-    async def context_health():
+    def context_health():
         """AppContext 健康快照（含降级状态；组装失败给明确说明）。"""
         ctx = _get_ctx()
         if ctx is None:
@@ -1224,7 +1180,6 @@ def create_app():
         retr = getattr(ctx, "retriever", None) if ctx is not None else None
         if retr is not None:
             try:
-                import asyncio
                 # ⚠ 只在**真的要限额时**才传这个 kwarg，不是图省事。
                 #   `core.contracts.RetrieverLike` 声明的是
                 #   `retrieve(query, top_k=5)`，无条件多传一个 kwarg
@@ -1286,7 +1241,7 @@ def create_app():
         memories_state = "ok"
         memories_error = ""
         try:
-            memories = _mem().search(query, limit=top_k)
+            memories = await asyncio.to_thread(_mem().search, query, limit=tk)
         except Exception as e:
             memories_state = "error"
             memories_error = "%s: %s" % (type(e).__name__, e)
@@ -1352,25 +1307,28 @@ def create_app():
 
     # ── 记忆端点（面板/未来 chat 集成用） ──
 
-    _mem_obj = {"obj": None}
+    _mem_obj: Dict[str, Any] = {"obj": None}
+    _mem_lock = threading.Lock()
 
     def _mem():
         if _mem_obj["obj"] is None:
-            from memory.manager import MemoryManager
-            _mem_obj["obj"] = MemoryManager(
-                root_dir=str(ensure_data_root()),
-                session_id="api", user_id="default")
+            with _mem_lock:
+                if _mem_obj["obj"] is None:
+                    from memory.manager import MemoryManager
+                    _mem_obj["obj"] = MemoryManager(
+                        root_dir=str(ensure_data_root()),
+                        session_id="api", user_id="default")
         return _mem_obj["obj"]
 
     @app.get("/api/memory/stats")
-    async def memory_stats():
+    def memory_stats():
         try:
             return {"status": "ok", **(_mem().stats())}
         except Exception as e:
             return {"status": "error", "error": str(e)[:200]}
 
     @app.get("/api/memory/search")
-    async def memory_search(q: str = "", limit: int = 20):
+    def memory_search(q: str = "", limit: int = 20):
         try:
             hits = _mem().search((q or "").strip(), limit=limit)
             return {"status": "ok", "results": hits}
@@ -1378,7 +1336,7 @@ def create_app():
             return {"status": "error", "error": str(e)[:200], "results": []}
 
     @app.post("/api/memory/remember")
-    async def memory_remember(body: Dict[str, Any]):
+    def memory_remember(body: Dict[str, Any]):
         body = body or {}
         key = str(body.get("key") or "").strip()
         if not key:
@@ -1390,7 +1348,7 @@ def create_app():
             return {"status": "error", "error": str(e)[:200]}
 
     @app.post("/api/memory/notes")
-    async def memory_add_note(body: Dict[str, Any]):
+    def memory_add_note(body: Dict[str, Any]):
         body = body or {}
         project = str(body.get("project") or "default")
         text = str(body.get("text") or "").strip()
@@ -1426,8 +1384,8 @@ def create_app():
             return {"status": "error", "error": str(e)[:200]}
 
     @app.get("/api/memory/notes")
-    async def memory_list_notes(project: str = "default",
-                                paper_id: str = "", limit: int = 100):
+    def memory_list_notes(project: str = "default",
+                          paper_id: str = "", limit: int = 100):
         """读回笔记 —— 2026-10-03 新增，之前**只有 POST 没有 GET**。
 
         那意味着「记笔记」这个功能是**只写不读**的：能存进去，
@@ -1575,6 +1533,7 @@ def create_app():
                     "title_zh": str((found.get(p) or {}).get("title_zh") or "")}
                 for p in ids}
 
+    _assert_route_integrity(app)
     log_startup_stage("backend", "success", f"后端就绪（{len(modules)} 个模块）")
     return app
 
@@ -1587,7 +1546,31 @@ def _current_version() -> str:
         return "0.0.0"
 
 
-app = create_app()
+_CACHED_APP: Any = None
+_APP_INITIALIZED: bool = False
+_APP_LOCK = threading.Lock()
+
+
+def _get_or_create_app():
+    global _CACHED_APP, _APP_INITIALIZED
+    if not _APP_INITIALIZED:
+        with _APP_LOCK:
+            if not _APP_INITIALIZED:
+                _CACHED_APP = create_app()
+                _APP_INITIALIZED = True
+    return _CACHED_APP
+
+
+def __getattr__(name: str):
+    if name == "app":
+        instance = _get_or_create_app()
+        globals()["app"] = instance
+        return instance
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> List[str]:
+    return sorted(set(globals()) | {"app"})
 
 
 def _resolve_port(argv: Optional[List[str]] = None) -> int:
@@ -1640,12 +1623,13 @@ def _resolve_port(argv: Optional[List[str]] = None) -> int:
 
 def main() -> None:
     """开发模式启动。"""
-    if app is None:
+    asgi_app = _get_or_create_app()
+    if asgi_app is None:
         print("⚠️ fastapi 未装。pip install fastapi uvicorn", file=sys.stderr)
         sys.exit(1)
     import uvicorn
     port = _resolve_port()
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")
+    uvicorn.run(asgi_app, host="127.0.0.1", port=port, log_level="info")
 
 
 if __name__ == "__main__":
