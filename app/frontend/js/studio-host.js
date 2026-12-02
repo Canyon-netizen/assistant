@@ -12,102 +12,10 @@
   let closing = false;
 
   function installStyles() {
-    if (el('ra-studio-host-styles')) return;
+    // 宿主样式已外置至 app/frontend/css/studio-host.css，此处仅保留轻量空节点以兼容既有挂载校验。
+    if (!document.head || el('ra-studio-host-styles')) return;
     const style = document.createElement('style');
     style.id = 'ra-studio-host-styles';
-    style.textContent = `
-      #view-studio {
-        flex: 1;
-        min-height: 0;
-        min-width: 0;
-        overflow: hidden;
-        padding: 0;
-        container: studio-canvas / inline-size;
-      }
-      #view-studio:not(.hidden) {
-        display: flex;
-        flex-direction: column;
-      }
-      #studio-keepalive-bar {
-        box-sizing: border-box;
-        display: flex;
-        align-items: center;
-        gap: 4px;
-        height: 34px;
-        padding: 4px 12px;
-        border-bottom: 1px solid var(--cursor-hairline, var(--border));
-        background: var(--bg-elevated);
-        overflow-x: auto;
-        flex: none;
-      }
-      #studio-keepalive-bar[hidden] { display: none !important; }
-      .ra-studio-tab {
-        display: inline-flex;
-        align-items: center;
-        flex: none;
-        box-sizing: border-box;
-        height: 26px;
-        border: 1px solid var(--border);
-        border-radius: 6px;
-        color: var(--fg);
-      }
-      .ra-studio-tab[aria-selected="true"] {
-        background: var(--bg);
-        border-color: var(--border-strong);
-        color: var(--fg-strong);
-        font-weight: 600;
-      }
-      .ra-studio-tab button {
-        height: 100%;
-        border: 0;
-        border-radius: 5px;
-        padding: 0 7px;
-        background: transparent;
-        color: inherit;
-        font: inherit;
-        font-size: 12px;
-        cursor: pointer;
-      }
-      .ra-studio-tab .ra-studio-tab-close { font-size: 15px; }
-      .ra-studio-tab button:hover { background: var(--bg-hover); }
-      .ra-studio-tab button:focus-visible {
-        outline: 2px solid var(--focus-ring, var(--accent));
-        outline-offset: -2px;
-      }
-      #studio-canvas-stack {
-        flex: 1 1 auto;
-        min-height: 0;
-        min-width: 0;
-        display: flex;
-        flex-direction: column;
-        overflow: hidden;
-      }
-      #view-studio > .ra-studio-embedded,
-      #studio-canvas-stack > .ra-studio-embedded {
-        position: static !important;
-        inset: auto !important;
-        display: flex !important;
-        flex-direction: column !important;
-        flex: 1 1 auto !important;
-        width: 100% !important;
-        max-width: none !important;
-        height: 100% !important;
-        max-height: none !important;
-        margin: 0 !important;
-        border: 0 !important;
-        border-radius: 0 !important;
-        box-shadow: none !important;
-        background: var(--bg) !important;
-        overflow: hidden !important;
-        min-height: 0;
-        min-width: 0;
-      }
-      #view-studio > .ra-studio-embedded[hidden],
-      #studio-canvas-stack > .ra-studio-embedded[hidden],
-      #studio-canvas-stack > .ra-studio-embedded[data-studio-suspended="true"] {
-        display: none !important;
-      }
-    `;
     document.head.appendChild(style);
   }
 
@@ -246,7 +154,12 @@
     delete element.dataset.studioSuspended;
   }
 
-  function mount(element, {id = '', title = '专业工作台', navId = '', onClose, onSuspend, onResume} = {}) {
+  function mount(element, options = {}) {
+    const id = options.id ?? '';
+    const registered = id ? window.RAShellRegistry?.getStudio?.(id) : null;
+    const title = options.title || registered?.title || '专业工作台';
+    const navId = options.navId !== undefined ? options.navId : (registered?.navId || '');
+    const {onClose, onSuspend, onResume} = options;
     if (!canEmbed() || closing) return false;
     rememberView();
     if (active && active.element !== element) suspendActive();

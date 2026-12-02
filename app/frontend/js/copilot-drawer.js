@@ -545,6 +545,14 @@
   `;
 
   window.CopilotDrawer = {open, close, toggle, isOpen, mount, contextForView, clampWidth};
+  window.RAShellRegistry?.registerTopbarItem?.({
+    id: 'copilot-toggle',
+    elementId: 'shell-copilot-toggle',
+    title: 'AI 副驾驶',
+    slot: 'actions',
+    order: 80,
+    mount,
+  });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, {once: true});
   else mount();
 })();

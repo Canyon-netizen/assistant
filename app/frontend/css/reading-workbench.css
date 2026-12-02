@@ -1,4 +1,5 @@
 /* 阅读队列与精读区共用应用主题色。 */
+@layer workbenches {
 #reading-workbench {
   color: var(--fg);
   background: var(--bg);
@@ -284,7 +285,7 @@
   margin-top: 4px;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1024px) {
   #reading-workbench .rw-layout {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -296,4 +297,5 @@
   #reading-workbench .rw-items {
     max-height: 38vh;
   }
+}
 }

@@ -1120,4 +1120,16 @@
 
   window.PaperStudio = {open, close: () => session?.close(),
     isOpen: () => Boolean(session) && (!session.embedded || window.StudioHost.isMounted(session.dialog)), renderDiffHtml};
+  window.RAShellRegistry?.registerStudio?.({
+    id: STUDIO_ID,
+    title: '论文精修',
+    navId: 'nav-studio-paper',
+    popoverId: 'paper-studio',
+    popoverLabel: '📝 论文精修与红队工作台',
+    popoverGroup: 'core',
+    commandId: 'paper-studio',
+    commandTitle: '打开论文精修与审稿红队工作台',
+    order: 20,
+    open,
+  });
 }());

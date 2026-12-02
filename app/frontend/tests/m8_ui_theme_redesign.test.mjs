@@ -591,7 +591,7 @@ test('新对话、发送、论文库及消息编辑保存共用主按钮令牌�
   for (const css of [shell, read('css/claim-review.css'), read('css/source-verification.css')]) {
     assert.match(css, /:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--focus-ring\);/);
   }
-  assert.match(read('index.html'), /\.web-search-tag\s*\{[^}]*background:\s*var\(--bg-active\);[^}]*color:\s*var\(--fg-strong\);/);
+  assert.match(read('css/chat-blocks.css'), /\.web-search-tag\s*\{[^}]*background:\s*var\(--bg-active\);[^}]*color:\s*var\(--fg-strong\);/);
 });
 
 test('样式表定义纯白和纯黑、内联核查摘要及限高的引用审计', () => {

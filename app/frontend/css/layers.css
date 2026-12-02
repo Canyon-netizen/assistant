@@ -1,0 +1,2 @@
+/* 原生级联分层：按固定优先顺序声明，消除选择器军备竞赛与高优先级覆盖。 */
+@layer reset, tokens, base, components, workbenches, overrides;

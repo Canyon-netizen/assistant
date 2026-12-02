@@ -582,4 +582,16 @@ Ours,86.6`,
 
   window.PaperFigureStudio = {open, close,
     isOpen: () => !!active && (active.embedded ? window.StudioHost.isMounted(active.dialog) : Boolean(active.dialog.open))};
+  window.RAShellRegistry?.registerStudio?.({
+    id: STUDIO_ID,
+    title: '论文配图',
+    navId: 'nav-studio-figure',
+    popoverId: 'paper-figure',
+    popoverLabel: '📊 论文配图顾问',
+    popoverGroup: 'core',
+    commandId: 'paper-figure',
+    commandTitle: '打开论文配图顾问与出版级出图',
+    order: 30,
+    open,
+  });
 }());

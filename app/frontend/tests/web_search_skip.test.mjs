@@ -23,11 +23,13 @@ import { dirname, join } from 'node:path';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CHAT_JS = join(HERE, '..', 'js', 'chat.js');
 const INDEX_HTML = join(HERE, '..', 'index.html');
+const CHAT_BLOCKS_CSS = join(HERE, '..', 'css', 'chat-blocks.css');
 
-let SRC, HTML;
+let SRC, HTML, BLOCK_CSS;
 try {
   SRC = readFileSync(CHAT_JS, 'utf8');
   HTML = readFileSync(INDEX_HTML, 'utf8');
+  BLOCK_CSS = readFileSync(CHAT_BLOCKS_CSS, 'utf8');
 } catch (e) {
   console.error('加载被测文件失败：', e.message);
   process.exit(2);
@@ -201,15 +203,16 @@ test('web_search_skipped 必须在 SSE 分发里单独处理', () => {
 });
 
 test('提示行与关闭态的 CSS 必须真的存在', () => {
+  assert.ok(HTML.includes('/static/css/chat-blocks.css'), 'index.html 未挂载 chat-blocks.css');
   for (const sel of ['.web-search-skip', '.web-search-skip-btn']) {
-    assert.ok(HTML.includes(sel), `index.html 缺 ${sel} —— 提示行会退化成裸文字`);
+    assert.ok(BLOCK_CSS.includes(sel), `chat-blocks.css 缺 ${sel} —— 提示行会退化成裸文字`);
   }
-  assert.ok(/#web-search-toggle:not\(\.on\)/.test(HTML),
+  assert.ok(/#web-search-toggle:not\(\.on\)/.test(BLOCK_CSS),
     '关闭态没有任何视觉区分，在一排按钮里根本扫不出来');
 });
 
 test('颜色走主题变量，不写死', () => {
-  const m = HTML.match(/\.web-search-skip[^{]*\{[^}]*\}/g) || [];
+  const m = BLOCK_CSS.match(/\.web-search-skip[^{]*\{[^}]*\}/g) || [];
   assert.ok(m.length > 0, '找不到 .web-search-skip 规则');
   const rule = m.join('\n');
   assert.ok(/var\(--/.test(rule), '应走主题变量: %s', rule);

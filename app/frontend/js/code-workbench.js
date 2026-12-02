@@ -1115,4 +1115,16 @@
   }
 
   window.CodeWorkbench = {open, close, isOpen, renderUnifiedDiffHtml, parseSseChunk};
+  window.RAShellRegistry?.registerStudio?.({
+    id: STUDIO_ID,
+    title: '代码工作台',
+    navId: 'nav-studio-code',
+    popoverId: 'code-workbench',
+    popoverLabel: '🖥️ 代码与实验工作台',
+    popoverGroup: 'core',
+    commandId: 'code-workbench',
+    commandTitle: '打开多 Agent 代码与实验工作台',
+    order: 40,
+    open,
+  });
 })();

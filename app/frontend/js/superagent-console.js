@@ -1015,6 +1015,27 @@
 
   window.SuperAgentConsole = {open, close, refresh, dispatchGoal, decideApproval, sendThreadFollowUp, runWatchdogSweep,
     getState, mountTopbar, refreshTopbarBadge};
+  window.RAShellRegistry?.registerStudio?.({
+    id: STUDIO_ID,
+    title: 'SuperAgent 总控',
+    navId: '',
+    popoverId: 'superagent',
+    popoverLabel: '🛰️ SuperAgent 总控与审批收件箱',
+    popoverGroup: 'agents',
+    commandId: 'superagent',
+    commandTitle: '打开 SuperAgent 总控与审批收件箱',
+    order: 60,
+    open,
+  });
+  window.RAShellRegistry?.registerTopbarItem?.({
+    id: 'superagent-pill',
+    elementId: 'shell-superagent-pill',
+    title: 'SuperAgent',
+    slot: 'status',
+    order: 45,
+    mount: mountTopbar,
+    refresh: refreshTopbarBadge,
+  });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountTopbar, {once: true});
   else mountTopbar();
 })();

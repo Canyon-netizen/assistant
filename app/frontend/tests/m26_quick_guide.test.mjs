@@ -684,9 +684,11 @@ test('确认静态接入、语义样式与 LF 换行契约', async () => {
   const h = harness();
   await start(h);
   const css = h.el('ra-guide-styles').textContent;
-  assert.match(css, /#tabbar #shell-guide-trigger\s*\{\s*order:\s*9;/);
+  const overhaul = read('../css/cursor-overhaul.css');
+  assert.match(overhaul, /#tabbar #shell-guide-trigger\s*\{\s*order:\s*9;/);
   assert.match(css, /prefers-reduced-motion:\s*reduce/);
   assert.doesNotMatch(css, /!important/);
+  assert.doesNotMatch(css, /#tabbar|#activity|#empty-state/);
   for (const [, selectors, declarations] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
     const parts = selectors.split(',').map(selector => selector.trim());
     if (parts.some(selector => ['#activity', '#tabbar', '#messages', '#composer'].includes(selector))) {
@@ -696,55 +698,47 @@ test('确认静态接入、语义样式与 LF 换行契约', async () => {
       assert.doesNotMatch(declarations, /(?:^|;)\s*(?:background[\w-]*|border[\w-]*|box-shadow)\s*:/);
     }
   }
-  for (const path of ['../index.html', '../js/quick-guide.js', '../js/command-palette.js', './m26_quick_guide.test.mjs']) {
+  for (const path of ['../index.html', '../js/quick-guide.js', '../js/command-palette.js', '../css/cursor-overhaul.css', './m26_quick_guide.test.mjs']) {
     assert.ok(!readFileSync(new URL(path, import.meta.url)).includes(0x0d), path);
   }
 });
 
 test('桌面顶栏保护搜索和页面名的宽度，窄屏收紧次级胶囊并保留指南入口', async () => {
-  const h = harness();
-  await start(h);
-  const css = h.el('ra-guide-styles').textContent;
-  const desktop = css.match(/@media \(width > 960px\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/)[1];
-  assert.match(desktop, /#main #tabbar\s*\{[^}]*padding-inline:\s*12px;[^}]*gap:\s*4px;/);
+  const overhaul = read('../css/cursor-overhaul.css');
+  const desktop = overhaul.match(/@media \(width > 1024px\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/)[1];
+  assert.match(desktop, /#tabbar\s*\{[^}]*padding-inline:\s*12px;[^}]*gap:\s*4px;/);
   assert.match(desktop, /\.shell-breadcrumb\s*\{[^}]*flex:\s*0 0 auto;[^}]*max-width:\s*132px;/);
   assert.match(desktop, /#shell-cmdk-trigger\s*\{[^}]*flex:\s*0 1 132px;[^}]*min-width:\s*96px;/);
   assert.match(desktop, /\.ra-cmdk-trigger-label::after\s*\{[^}]*content:\s*"搜索…"/);
   assert.match(desktop, /#shell-runtime-pill\s*\{[^}]*max-width:\s*min\(16vw, 156px\);/);
   assert.match(desktop, /#shell-budget-pill\s*\{[^}]*max-width:\s*108px;/);
 
-  const mobile = css.match(/@media \(max-width: 520px\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/)[1];
-  assert.match(mobile, /#main #tabbar\s*\{[^}]*gap:\s*3px;[^}]*padding-inline:\s*6px;/);
+  const mobile = overhaul.match(/@media \(max-width: 640px\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/)[1];
+  assert.match(mobile, /#tabbar\s*\{[^}]*gap:\s*3px;[^}]*padding-inline:\s*6px;/);
   assert.match(mobile, /\.shell-breadcrumb\s*\{[^}]*display:\s*none;/);
   assert.match(mobile, /#shell-guide-trigger\s*\{[^}]*width:\s*26px;[^}]*min-width:\s*26px;[^}]*padding-inline:\s*0;/);
   assert.match(mobile, /#shell-gpu-pill, #tabbar #shell-superagent-pill\s*\{[^}]*padding-inline:\s*5px;[^}]*gap:\s*3px;[^}]*font-size:\s*11px;/);
   assert.match(mobile, /#shell-superagent-pill > span:first-child\s*\{[^}]*position:\s*absolute;[^}]*clip-path:\s*inset\(50%\);/);
   assert.match(mobile, /:not\(:has\(#shell-sa-badge:not\(\[hidden\]\)\)\)::before\s*\{[^}]*content:\s*"SA"/);
 
-  const compact = css.match(/@media \(max-width: 440px\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/)[1];
-  assert.match(compact, /#shell-gpu-pill > svg\s*\{[^}]*display:\s*none;/);
-  assert.match(compact, /#shell-sa-badge\s*\{[^}]*max-width:\s*54px;[^}]*text-overflow:\s*ellipsis;/);
-
-  const narrow = css.match(/@media \(max-width: 400px\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/)[1];
-  assert.match(narrow, /#main #tabbar\s*\{[^}]*gap:\s*2px;[^}]*padding-inline:\s*4px;/);
+  const narrow = overhaul.match(/@media \(max-width: 420px\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/)[1];
+  assert.match(narrow, /#tabbar\s*\{[^}]*gap:\s*2px;[^}]*padding-inline:\s*4px;/);
   assert.match(narrow, /#tabbar :is\([^)]*#btn-new[^)]*\)\s*\{[^}]*width:\s*24px;[^}]*min-width:\s*24px;/);
   assert.match(narrow, /#shell-gpu-pill\s*\{[^}]*padding-inline:\s*3px;[^}]*gap:\s*2px;/);
+  assert.match(narrow, /#shell-gpu-pill > svg\s*\{[^}]*display:\s*none;/);
   assert.match(narrow, /#shell-superagent-pill\s*\{[^}]*padding-inline:\s*3px;/);
+  assert.match(narrow, /#shell-sa-badge\s*\{[^}]*max-width:\s*54px;[^}]*text-overflow:\s*ellipsis;/);
   assert.match(narrow, /#shell-guide-trigger\s*\{[^}]*width:\s*24px;[^}]*min-width:\s*24px;/);
 });
 
 test('工具坞在第五个图标挂载后扩为五列', async () => {
-  const h = harness();
-  await start(h);
-  assert.match(h.el('ra-guide-styles').textContent,
+  assert.match(read('../css/cursor-overhaul.css'),
     /#activity \.shell-utility-dock:has\(> :nth-child\(5\)\)\s*\{\s*grid-template-columns:\s*repeat\(5, 1fr\);/);
 });
 
 test('主消息区使用两列任务卡，副驾驶抽屉在宽屏也显式保持单列', async () => {
-  const h = harness();
-  await start(h);
-  const css = h.el('ra-guide-styles').textContent;
-  const gridRules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+  const overhaul = read('../css/cursor-overhaul.css');
+  const gridRules = [...overhaul.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
     .filter(([, selector, declarations]) => selector.includes('.suggestion-chips') && declarations.includes('grid-template-columns'))
     .map(([, selector, declarations]) => [selector.trim(), declarations.match(/grid-template-columns:\s*([^;]+);/)[1]]);
   assert.deepEqual(gridRules, [
@@ -752,5 +746,5 @@ test('主消息区使用两列任务卡，副驾驶抽屉在宽屏也显式保�
     ['#copilot-chat-slot #empty-state .suggestion-chips', 'minmax(0, 1fr)'],
     ['#main > #messages #empty-state .suggestion-chips', 'minmax(0, 1fr)'],
   ]);
-  assert.ok(css.indexOf('#copilot-chat-slot') < css.indexOf('@media (max-width: 700px)'));
+  assert.ok(overhaul.indexOf('#copilot-chat-slot') < overhaul.indexOf('@media (max-width: 768px)'));
 });
