@@ -813,7 +813,7 @@
 .papers-import {
   margin: 10px 0 4px;
   padding: 10px 12px;
-  border: 1px solid var(--pa-line, rgba(128,128,128,.22));
+  border: 1px solid var(--border);
   border-radius: 8px;
 }
 .papers-import[hidden] { display: none; }
@@ -831,12 +831,12 @@
   font-family: var(--font-mono, ui-monospace, monospace);
   color: inherit;
   background: transparent;
-  border: 1px solid var(--pa-line, rgba(128,128,128,.28));
+  border: 1px solid var(--border);
   border-radius: 6px;
 }
 .papers-import-input:focus {
   outline: none;
-  border-color: var(--pa-accent, #4a9eff);
+  border-color: var(--accent);
 }
 .papers-import-status {
   margin-top: 8px;
@@ -1382,12 +1382,12 @@
 .papers-cites {
   margin-top: 8px;
   padding-top: 8px;
-  border-top: 1px dashed var(--border-subtle, rgba(128, 128, 128, 0.25));
+  border-top: 1px dashed var(--border);
 }
 
 .papers-cites-head {
   font-size: var(--fs-xs);
-  color: var(--fg-muted);
+  color: var(--fg-dim);
   margin-bottom: 6px;
 }
 
@@ -1412,7 +1412,7 @@
   text-align: left;
   padding: 4px 8px;
   margin-bottom: 4px;
-  border: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.22));
+  border: 1px solid var(--border);
   border-radius: 6px;
   background: transparent;
   color: var(--fg);
@@ -1424,8 +1424,8 @@
 
 .papers-cite:hover,
 .papers-cite:focus-visible {
-  border-color: var(--accent, #6aa9ff);
-  background: var(--bg-hover, rgba(128, 128, 128, 0.08));
+  border-color: var(--accent);
+  background: var(--bg-hover);
   outline: none;
 }
 
@@ -1433,7 +1433,7 @@
   flex: 0 0 auto;
   font-family: var(--font-mono);
   font-weight: 600;
-  color: var(--accent, #6aa9ff);
+  color: var(--accent-ink);
 }
 
 .papers-cite-t {
@@ -1445,7 +1445,7 @@
 .papers-cite-relaxed {
   flex: 0 0 auto;
   font-size: var(--fs-xs);
-  color: var(--fg-muted);
+  color: var(--fg-dim);
   cursor: help;
   border: 1px solid currentColor;
   border-radius: 3px;
@@ -1456,14 +1456,14 @@
 .papers-cite-sec {
   flex: 0 0 auto;
   font-size: var(--fs-xs);
-  color: var(--fg-muted);
+  color: var(--fg-dim);
 }
 
 /* 检索已放宽的提示（2026-10-02）。后端 `match='relaxed'` 时出现在
    结果计数后面 —— 用户以为看到的是精确匹配，比搜不到更坏。 */
 .papers-match-relaxed {
   font-size: var(--fs-xs);
-  color: var(--fg-muted);
+  color: var(--fg-dim);
   cursor: help;
   border: 1px solid currentColor;
   border-radius: 3px;
@@ -1479,7 +1479,7 @@
    （那一条是「换成了英文去查」，性质上更接近翻译）。 */
 .papers-match-or {
   font-size: var(--fs-xs);
-  color: var(--fg-muted);
+  color: var(--fg-dim);
   cursor: help;
   border: 1px solid currentColor;
   border-radius: 3px;
@@ -1492,7 +1492,7 @@
    都是「我们悄悄替你做了一件事」，必须说出来（见 papers.js 里的注释）。 */
 .papers-zh-bridge {
   font-size: var(--fs-xs);
-  color: var(--fg-muted);
+  color: var(--fg-dim);
   cursor: help;
   border: 1px dashed currentColor;
   border-radius: 3px;
@@ -1598,9 +1598,9 @@
 .excerpt-panel {
   margin-top: 14px;
   padding: 12px 14px;
-  border: 1px solid var(--border, rgba(128, 128, 128, .25));
+  border: 1px solid var(--border);
   border-radius: 10px;
-  background: var(--surface-2, rgba(128, 128, 128, .05));
+  background: var(--bg-input);
 }
 .excerpt-head {
   display: flex; align-items: baseline; gap: 8px;
@@ -1610,7 +1610,7 @@
 .excerpt-input {
   width: 100%; box-sizing: border-box; resize: vertical;
   padding: 8px 10px; font-size: 13px; line-height: 1.6;
-  border: 1px solid var(--border, rgba(128, 128, 128, .3));
+  border: 1px solid var(--border);
   border-radius: 8px; background: transparent; color: inherit;
 }
 .excerpt-actions { display: flex; align-items: center; gap: 10px; margin: 8px 0; }
@@ -1618,15 +1618,15 @@
 .excerpt-loading, .excerpt-error, .excerpt-empty {
   font-size: 12.5px; opacity: .75; margin: 6px 0;
 }
-.excerpt-error { color: #d97706; opacity: 1; }
+.excerpt-error { color: var(--warning); opacity: 1; }
 .excerpt-list { margin: 4px 0 0; padding-left: 20px; }
 .excerpt-item { margin-bottom: 10px; }
 .excerpt-text { font-size: 13px; line-height: 1.65; white-space: pre-wrap; }
 .excerpt-meta { margin-top: 3px; font-size: 11.5px; opacity: .7; }
 .excerpt-sec { margin-right: 8px; }
 .excerpt-flag { font-size: 11.5px; }
-.excerpt-gone { color: #dc2626; opacity: 1; }
-.excerpt-unknown { color: #d97706; opacity: 1; }
+.excerpt-gone { color: var(--error); opacity: 1; }
+.excerpt-unknown { color: var(--warning); opacity: 1; }
 .excerpt-item.is-gone .excerpt-text { text-decoration: line-through; opacity: .55; }
 
 /* ── 论文解读（2026-10-17）────────────────────────────────────
@@ -1636,8 +1636,8 @@
  */
 .papers-digest {
   margin: 14px 0; padding: 12px 14px; border-radius: 10px;
-  border: 1px solid var(--border, rgba(128, 128, 128, .28));
-  background: rgba(128, 128, 128, .04);
+  border: 1px solid var(--border);
+  background: var(--bg-input);
 }
 .papers-digest-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .papers-digest-head strong { font-size: 14px; }
@@ -1652,8 +1652,8 @@
 }
 .papers-digest-warn {
   font-size: 12.5px; line-height: 1.6; margin: 8px 0; padding: 6px 9px;
-  border-radius: 6px; background: rgba(217, 119, 6, .12);
-  color: #b45309;
+  border-radius: 6px; background: color-mix(in srgb, var(--warning) 12%, transparent);
+  color: var(--warning);
 }
 .papers-digest-findings { margin: 6px 0 0; padding-left: 20px; }
 .papers-digest-findings li { margin-bottom: 10px; }

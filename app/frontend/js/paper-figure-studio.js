@@ -166,55 +166,58 @@ Ours,86.6`,
     style.id = 'ra-pfs-styles';
     style.textContent = `
       #${DIALOG_ID} {
-        color:#18212d; background:#fff; border:1px solid #ccd4de; border-radius:13px;
+        color:var(--fg); background:var(--bg-elevated); border:1px solid var(--border-strong); border-radius:var(--radius-lg, 12px);
         padding:0; width:min(1120px,94vw); max-width:none; max-height:92vh; margin:auto;
-        font:14px/1.5 system-ui,sans-serif; box-shadow:0 20px 60px #11234433;
+        font:var(--fs-md, 14px)/1.5 var(--font-ui, system-ui, sans-serif);
+        box-shadow:0 20px 60px color-mix(in srgb, var(--fg-strong) 18%, rgba(0, 0, 0, 0.42));
       }
-      #${DIALOG_ID}::backdrop {background:#12223572}
+      #${DIALOG_ID}::backdrop {background:rgba(0, 0, 0, 0.54)}
       #${DIALOG_ID} * {box-sizing:border-box}
       #${DIALOG_ID} [hidden] {display:none !important}
       #${DIALOG_ID} :is(h2,h3,p) {margin:0; overflow-wrap:anywhere}
-      #${DIALOG_ID} h2 {font-size:17px}
-      #${DIALOG_ID} h3 {font-size:15px}
+      #${DIALOG_ID} h2 {font-size:var(--fs-lg, 16px); color:var(--fg-strong)}
+      #${DIALOG_ID} h3 {font-size:var(--fs-md, 14px); color:var(--fg-strong)}
       #${DIALOG_ID} .pfs-header {
         display:flex; gap:10px; align-items:center; justify-content:space-between;
-        position:sticky; top:0; z-index:1; background:#fff; padding:12px 18px; border-bottom:1px solid #dbe0e7;
+        position:sticky; top:0; z-index:1; background:var(--bg-elevated); padding:12px 18px; border-bottom:1px solid var(--border);
       }
       #${DIALOG_ID} .pfs-layout {display:grid; grid-template-columns:minmax(240px,1fr) minmax(0,1.8fr)}
       #${DIALOG_ID} .pfs-pane {display:grid; gap:10px; padding:16px 18px; align-content:start; min-width:0}
-      #${DIALOG_ID} .pfs-pane:first-child {background:#f7f8fa; border-right:1px solid #dbe0e7}
+      #${DIALOG_ID} .pfs-pane:first-child {background:var(--bg-sidebar); border-right:1px solid var(--border)}
       #${DIALOG_ID} section {display:grid; gap:9px}
       #${DIALOG_ID} .pfs-fields {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px}
       #${DIALOG_ID} .pfs-row {display:flex; flex-wrap:wrap; align-items:center; gap:6px}
-      #${DIALOG_ID} label {display:grid; gap:3px; font-weight:550; min-width:0}
+      #${DIALOG_ID} label {display:grid; gap:3px; font-weight:550; min-width:0; color:var(--fg)}
       #${DIALOG_ID} label.pfs-check {display:flex; align-items:center; gap:5px}
       #${DIALOG_ID} :is(button,select,textarea,input:not([type="checkbox"]),.pfs-export a) {
-        font:inherit; color:#202b3a; background:#fff; min-width:0; border:1px solid #bdc7d4;
-        border-radius:6px; padding:6px 9px; margin:0;
+        font:inherit; color:var(--fg); background:var(--bg-input); min-width:0; border:1px solid var(--border);
+        border-radius:var(--radius, 6px); padding:6px 9px; margin:0;
       }
       #${DIALOG_ID} :is(textarea,select,input:not([type="checkbox"])) {width:100%}
-      #${DIALOG_ID} textarea {font:12px/1.5 ui-monospace,monospace; resize:vertical}
+      #${DIALOG_ID} textarea {font:var(--fs-sm, 12px)/1.5 var(--font-mono, ui-monospace, monospace); resize:vertical}
       #${DIALOG_ID} :is(button,.pfs-export a,summary) {cursor:pointer}
-      #${DIALOG_ID} :is(button,.pfs-export a):hover {background:#edf2f8}
-      #${DIALOG_ID} :focus-visible {outline:2px solid #155baf; outline-offset:2px}
-      #${DIALOG_ID} .pfs-primary {background:#24344a; border-color:#24344a; color:#fff; font-weight:650}
-      #${DIALOG_ID} .pfs-primary:hover {background:#354d6b}
+      #${DIALOG_ID} :is(button,.pfs-export a):hover {background:var(--bg-hover); border-color:var(--border-strong)}
+      #${DIALOG_ID} :focus-visible {outline:2px solid var(--focus-ring, var(--accent)); outline-offset:2px}
+      #${DIALOG_ID} .pfs-primary {background:var(--accent); border-color:var(--accent); color:var(--on-accent); font-weight:650}
+      #${DIALOG_ID} .pfs-primary:hover {background:var(--accent-hover); border-color:var(--accent-hover)}
       #${DIALOG_ID} button:disabled {opacity:.55; cursor:default}
-      #${DIALOG_ID} button[aria-pressed="true"] {background:#e6f0ff; border-color:#3b6fa7}
-      #${DIALOG_ID} .pfs-muted {color:#49596b; font-size:12px}
-      #${DIALOG_ID} .pfs-card {padding:8px 11px; border:1px solid #d5dce5; border-radius:7px; background:#f7f9fc}
-      #${DIALOG_ID} .pfs-finding {border-left:4px solid; padding:6px 9px; margin-top:5px; border-radius:4px}
-      #${DIALOG_ID} .pfs-block {color:#83182a; background:#fff0f2}
-      #${DIALOG_ID} .pfs-warn {color:#664710; background:#fff4d6}
-      #${DIALOG_ID} .pfs-preview {padding:8px; border:1px solid #d5dce5; overflow:auto; background:#fff}
+      #${DIALOG_ID} button[aria-pressed="true"] {
+        background:var(--accent-soft); border-color:var(--accent-ink); color:var(--fg-strong);
+      }
+      #${DIALOG_ID} .pfs-muted {color:var(--fg-dim); font-size:var(--fs-sm, 12px)}
+      #${DIALOG_ID} .pfs-card {padding:8px 11px; border:1px solid var(--border); border-radius:var(--radius-md, 8px); background:var(--bg-elevated)}
+      #${DIALOG_ID} .pfs-finding {border-left:4px solid currentColor; padding:6px 9px; margin-top:5px; border-radius:var(--radius-sm, 4px)}
+      #${DIALOG_ID} .pfs-block {color:var(--error); background:color-mix(in srgb, var(--error) 12%, var(--bg-elevated))}
+      #${DIALOG_ID} .pfs-warn {color:var(--warning); background:color-mix(in srgb, var(--warning) 12%, var(--bg-elevated))}
+      #${DIALOG_ID} .pfs-preview {padding:8px; border:1px solid var(--border); border-radius:var(--radius, 6px); overflow:auto; background:var(--bg-elevated)}
       #${DIALOG_ID} .pfs-preview img {display:block; width:100%; max-height:470px; object-fit:contain}
       #${DIALOG_ID} .pfs-export a {text-decoration:none}
       #${DIALOG_ID} #pfs-status:empty {display:none}
       @media (max-width:680px) {
         #${DIALOG_ID} .pfs-layout {grid-template-columns:minmax(0,1fr)}
-        #${DIALOG_ID} .pfs-pane:first-child {border-right:0; border-bottom:1px solid #dbe0e7}
+        #${DIALOG_ID} .pfs-pane:first-child {border-right:0; border-bottom:1px solid var(--border)}
       }
-      #${DIALOG_ID}.ra-studio-embedded {color:var(--fg);}
+      #${DIALOG_ID}.ra-studio-embedded {color:var(--fg); background:var(--bg);}
       #${DIALOG_ID}.ra-studio-embedded .pfs-layout {flex:1; min-height:0; overflow:auto;}
       #${DIALOG_ID}.ra-studio-embedded :is(.pfs-header, .pfs-pane:first-child, .pfs-card) {
         background:var(--bg-elevated); border-color:var(--border);
@@ -228,7 +231,7 @@ Ours,86.6`,
       }
       #${DIALOG_ID}.ra-studio-embedded .pfs-primary:hover {background:var(--accent-hover);}
       #${DIALOG_ID}.ra-studio-embedded button[aria-pressed="true"] {
-        background:var(--bg-active); border-color:var(--border-strong);
+        background:var(--bg-active); border-color:var(--border-strong); color:var(--fg-strong);
       }
       #${DIALOG_ID}.ra-studio-embedded .pfs-muted {color:var(--fg-dim);}
       @container studio-canvas (max-width:680px) {

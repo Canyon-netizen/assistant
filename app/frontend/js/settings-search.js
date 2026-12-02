@@ -13,6 +13,7 @@
   window.__settingsSearchLoaded = true;
 
   // ── 常量 ──
+  const MODAL_ID = 'settings-modal';
   const INPUT_ID = 'settings-search';
   const BAR_ID = 'settings-search-bar';
   const CLEAR_ID = 'settings-search-clear';
@@ -20,6 +21,8 @@
   const HIT_CLASS = 'search-hit';
   const DIM_CLASS = 'search-dim';
   const QUERY_CLASS = 'has-query';
+  const VISIBLE_CLASS = 'is-visible';
+  const SEARCH_HIDDEN_ATTR = 'data-search-hidden';
   const FALLBACK_STYLE_ID = 'settings-search-fallback-style';
 
   // 可搜索单元：覆盖 通用 / LLM / 快捷键 / 关于 四个 Tab
@@ -37,29 +40,93 @@
     '.about-info',
   ].join(',');
 
-  // 组件自带样式缺失时的兜底样式（探测不到 .settings-search 样式才注入）
+  // 组件自带样式缺失时的兜底样式（全部限定在 #settings-modal 作用域内）
   const FALLBACK_CSS = [
-    '.settings-search { display: flex; align-items: center; gap: 8px; padding: 10px 20px; border-bottom: 1px solid var(--border, #2a3038); flex-shrink: 0; }',
-    '.settings-search .search-icon { font-size: 13px; color: var(--fg-dim, #9aa0a6); line-height: 1; }',
-    '.settings-search input[type="text"] { flex: 1; background: var(--bg-input, #232830); border: 1px solid var(--border, #2a3038); color: var(--fg, #e8eaed); padding: 8px 12px; border-radius: 6px; font-size: 13px; font-family: inherit; }',
-    '.settings-search input[type="text"]:focus { outline: none; border-color: var(--accent, #4a9eff); }',
-    '.settings-search .search-clear { display: none; background: transparent; border: none; color: var(--fg-dim, #9aa0a6); cursor: pointer; font-size: 16px; line-height: 1; padding: 4px 6px; border-radius: 4px; }',
-    '.settings-search .search-clear:hover { color: var(--fg, #e8eaed); }',
-    '.settings-search.has-query .search-clear { display: block; }',
-    '.search-hit { outline: 1px solid var(--accent, #4a9eff); outline-offset: 2px; border-radius: 6px; animation: searchHitFlash 0.9s ease-out 2; }',
+    '#settings-modal [data-search-hidden="true"] { display: none !important; }',
+    '#settings-modal .settings-search { display: flex; align-items: center; gap: 8px; padding: 10px 20px; border-bottom: 1px solid var(--border, #2a3038); flex-shrink: 0; }',
+    '#settings-modal .settings-search .search-icon { font-size: 13px; color: var(--fg-dim, #9aa0a6); line-height: 1; }',
+    '#settings-modal .settings-search input[type="text"] { flex: 1; background: var(--bg-input, #232830); border: 1px solid var(--border, #2a3038); color: var(--fg, #e8eaed); padding: 8px 12px; border-radius: 6px; font-size: 13px; font-family: inherit; }',
+    '#settings-modal .settings-search input[type="text"]:focus { outline: none; border-color: var(--accent, #4a9eff); }',
+    '#settings-modal .settings-search .search-clear { display: none; background: transparent; border: none; color: var(--fg-dim, #9aa0a6); cursor: pointer; font-size: 16px; line-height: 1; padding: 4px 6px; border-radius: 4px; }',
+    '#settings-modal .settings-search .search-clear:hover { color: var(--fg, #e8eaed); }',
+    '#settings-modal .settings-search.has-query .search-clear { display: block; }',
+    '#settings-modal .search-hit { outline: 1px solid var(--accent, #4a9eff); outline-offset: 2px; border-radius: 6px; animation: searchHitFlash 0.9s ease-out 2; }',
     '@keyframes searchHitFlash { 0% { background: var(--accent-soft, rgba(74,158,255,0.25)); } 100% { background: transparent; } }',
-    '.settings-search-empty { display: none; text-align: center; padding: 40px 20px; color: var(--fg-dim, #9aa0a6); font-size: 13px; }',
-    '.settings-search-empty .empty-title { font-size: 14px; color: var(--fg, #e8eaed); margin-bottom: 6px; }',
-    '.settings-tabs .tab.search-dim { opacity: 0.45; }',
+    '#settings-modal .settings-search-empty { display: none; text-align: center; padding: 40px 20px; color: var(--fg-dim, #9aa0a6); font-size: 13px; }',
+    '#settings-modal .settings-search-empty.is-visible { display: block; }',
+    '#settings-modal .settings-search-empty .empty-title { font-size: 14px; color: var(--fg, #e8eaed); margin-bottom: 6px; }',
+    '#settings-modal .settings-tabs .tab.search-dim { opacity: 0.45; }',
   ].join('\n');
 
-  const origDisplay = new Map(); // 单元 → 搜索前的内联 display（值可能是 'none'，须原样还原）
   let prevActivePanelId = null;  // 进入搜索前的 active 面板，清空搜索时恢复
   let forcedPanelId = null;      // 搜索中手动点 Tab 时的强制目标面板
   let applying = false;          // 正在应用过滤（防止 MutationObserver 自触发）
   let bound = false;             // 事件是否已绑定（幂等）
   let modalBound = false;        // 面板开关观察器是否已挂
   let observer = null;           // 监听面板内容变化（组件延迟注入时重算命中）
+
+  // ── 作用域限定：全部 DOM 查询限定在 #settings-modal 内 ──
+
+  function getModal() {
+    return typeof document.getElementById === 'function' ? document.getElementById(MODAL_ID) : null;
+  }
+
+  function getScope() {
+    return getModal() || document;
+  }
+
+  function queryScoped(selector) {
+    const scope = getScope();
+    return scope && typeof scope.querySelector === 'function' ? scope.querySelector(selector) : null;
+  }
+
+  function queryScopedAll(selector) {
+    const scope = getScope();
+    return scope && typeof scope.querySelectorAll === 'function'
+      ? Array.prototype.slice.call(scope.querySelectorAll(selector))
+      : [];
+  }
+
+  function getByIdScoped(id) {
+    const modal = getModal();
+    if (modal && typeof modal.querySelector === 'function') {
+      return modal.querySelector('#' + id);
+    }
+    return typeof document.getElementById === 'function' ? document.getElementById(id) : null;
+  }
+
+  function getSettingsTabs() {
+    const tabBar = queryScoped('.settings-tabs');
+    if (tabBar && typeof tabBar.querySelectorAll === 'function') {
+      return Array.prototype.slice.call(tabBar.querySelectorAll('.tab'));
+    }
+    return queryScopedAll('.settings-tabs .tab');
+  }
+
+  function isInsideModal(node) {
+    const modal = getModal();
+    if (!modal) return true;
+    if (!node) return false;
+    if (typeof modal.contains === 'function') return modal.contains(node);
+    if (typeof node.closest === 'function') return !!node.closest('#' + MODAL_ID);
+    let cur = node;
+    while (cur) {
+      if (cur === modal || cur.id === MODAL_ID) return true;
+      cur = cur.parentNode || cur.parentElement;
+    }
+    return false;
+  }
+
+  function setSearchHidden(el, hidden) {
+    if (!el) return;
+    if (hidden) {
+      if (typeof el.setAttribute === 'function') el.setAttribute(SEARCH_HIDDEN_ATTR, 'true');
+      else if (el.dataset) el.dataset.searchHidden = 'true';
+    } else {
+      if (typeof el.removeAttribute === 'function') el.removeAttribute(SEARCH_HIDDEN_ATTR);
+      else if (el.dataset) delete el.dataset.searchHidden;
+    }
+  }
 
   // ── 文本匹配 ──
 
@@ -97,21 +164,20 @@
   // ── 显隐 / 高亮 ──
 
   function setUnitState(unit, matched) {
-    if (!origDisplay.has(unit)) origDisplay.set(unit, unit.style.display);
-    // 命中：清空内联 display（恢复 CSS 默认；原先因 provider 而 display:none 的字段也会临时显示）
-    unit.style.display = matched ? '' : 'none';
+    // 改用 data-search-hidden 属性控制搜索过滤，绝不覆盖行内 style.display
+    setSearchHidden(unit, !matched);
     unit.classList.toggle(HIT_CLASS, !!matched);
   }
 
   function clearTabHints() {
-    document.querySelectorAll('.settings-tabs .tab').forEach((tab) => {
+    getSettingsTabs().forEach((tab) => {
       tab.classList.remove(DIM_CLASS);
     });
   }
 
   function updateTabHints(panelHits) {
     const hitByPanelId = new Map(panelHits.map((p) => [p.panel.id, p.hits]));
-    document.querySelectorAll('.settings-tabs .tab').forEach((tab) => {
+    getSettingsTabs().forEach((tab) => {
       const hits = hitByPanelId.get('tab-' + tab.dataset.tab) || 0;
       tab.classList.toggle(DIM_CLASS, hits === 0); // 无命中的 Tab 变暗，提示搜索已覆盖全部 Tab
     });
@@ -121,25 +187,31 @@
 
   function activatePanel(panel) {
     if (!panel) return;
-    const scope = panel.closest('.settings-modal') || document;
+    const scope = (panel.closest && (panel.closest('#' + MODAL_ID) || panel.closest('.settings-modal'))) || getScope();
     const tabKey = (panel.id || '').replace(/^tab-/, '');
-    scope.querySelectorAll('.tab-panel').forEach((p) => {
-      p.classList.toggle('active', p === panel);
-    });
-    scope.querySelectorAll('.settings-tabs .tab').forEach((t) => {
+    if (scope && typeof scope.querySelectorAll === 'function') {
+      scope.querySelectorAll('.tab-panel').forEach((p) => {
+        p.classList.toggle('active', p === panel);
+      });
+    }
+    getSettingsTabs().forEach((t) => {
       t.classList.toggle('active', t.dataset.tab === tabKey);
     });
   }
 
   function rememberActivePanel() {
     if (prevActivePanelId) return;
-    const active = document.querySelector('.settings-content .tab-panel.active');
+    const content = queryScoped('.settings-content');
+    if (!content) return;
+    const panels = Array.prototype.slice.call(content.querySelectorAll('.tab-panel'));
+    const active = panels.filter((p) => p.classList && p.classList.contains('active'))[0] ||
+      (typeof content.querySelector === 'function' ? content.querySelector('.tab-panel.active') : null);
     if (active && active.id) prevActivePanelId = active.id;
   }
 
   function restoreActivePanel() {
     if (!prevActivePanelId) return;
-    const panel = document.getElementById(prevActivePanelId);
+    const panel = getByIdScoped(prevActivePanelId);
     if (panel) activatePanel(panel);
     prevActivePanelId = null;
   }
@@ -147,7 +219,7 @@
   // ── 空状态提示 ──
 
   function ensureEmptyState(content) {
-    let el = document.getElementById(EMPTY_ID);
+    let el = getByIdScoped(EMPTY_ID);
     if (!el) {
       el = document.createElement('div');
       el.className = 'settings-search-empty';
@@ -181,12 +253,12 @@
   // ── 核心：应用过滤 ──
 
   function applySearch(query) {
-    const content = document.querySelector('.settings-content');
+    const content = queryScoped('.settings-content');
     if (!content) return;
 
     const raw = query == null ? '' : String(query);
     const terms = raw.toLowerCase().trim().split(/\s+/).filter(Boolean);
-    const bar = document.getElementById(BAR_ID);
+    const bar = getByIdScoped(BAR_ID);
 
     applying = true;
     try {
@@ -217,9 +289,13 @@
       const total = panelHits.reduce((n, p) => n + p.hits, 0);
 
       if (total === 0) {
-        panels.forEach((p) => { p.style.display = 'none'; }); // 全部隐藏
+        panels.forEach((p) => {
+          p.classList.remove('active');
+          setSearchHidden(p, true);
+        });
         setEmptyMessage(emptyEl, raw.trim());
-        emptyEl.style.display = 'block';
+        setSearchHidden(emptyEl, false);
+        emptyEl.classList.add(VISIBLE_CLASS);
       } else {
         // 目标面板：搜索中手动点过 Tab 则优先；否则沿用当前 Tab（若其有命中），再否则第一个有命中的 Tab
         let target = null;
@@ -229,14 +305,16 @@
         }
         forcedPanelId = null;
         if (!target) {
-          const current = content.querySelector('.tab-panel.active');
+          const current = panels.filter((p) => p.classList && p.classList.contains('active'))[0] ||
+            (typeof content.querySelector === 'function' ? content.querySelector('.tab-panel.active') : null);
           const currentHasHit = panelHits.some((p) => p.panel === current && p.hits > 0);
           target = currentHasHit ? current : panelHits.filter((p) => p.hits > 0)[0].panel;
         }
 
         activatePanel(target); // 自动切到命中项所在 Tab
-        panelHits.forEach((p) => { p.panel.style.display = (p.panel === target) ? 'block' : 'none'; });
-        emptyEl.style.display = 'none';
+        panelHits.forEach((p) => { setSearchHidden(p.panel, p.panel !== target); });
+        emptyEl.classList.remove(VISIBLE_CLASS);
+        setSearchHidden(emptyEl, true);
         scrollToFirstHit(target);
       }
 
@@ -256,23 +334,19 @@
 
   /** 还原到搜索前的状态（显示 / 高亮 / Tab / 空状态） */
   function resetState() {
-    const content = document.querySelector('.settings-content');
+    const content = queryScoped('.settings-content');
     if (content) {
       collectUnits(content).forEach((unit) => {
         unit.classList.remove(HIT_CLASS);
-        if (origDisplay.has(unit)) {
-          unit.style.display = origDisplay.get(unit); // 原值可能是 'none'，须原样还原
-        } else {
-          unit.style.display = '';
-        }
+        setSearchHidden(unit, false);
       });
-      content.querySelectorAll('.tab-panel').forEach((p) => { p.style.display = ''; });
+      content.querySelectorAll('.tab-panel').forEach((p) => { setSearchHidden(p, false); });
     }
-    origDisplay.clear();
 
-    const emptyEl = document.getElementById(EMPTY_ID);
+    const emptyEl = getByIdScoped(EMPTY_ID);
     if (emptyEl) {
-      emptyEl.style.display = 'none';
+      emptyEl.classList.remove(VISIBLE_CLASS);
+      setSearchHidden(emptyEl, true);
       emptyEl.textContent = '';
       emptyEl.dataset.msg = '';
     }
@@ -280,12 +354,12 @@
     clearTabHints();
     restoreActivePanel();
 
-    const bar = document.getElementById(BAR_ID);
+    const bar = getByIdScoped(BAR_ID);
     if (bar) bar.classList.remove(QUERY_CLASS);
   }
 
   function clearSettingsSearch() {
-    const input = document.getElementById(INPUT_ID);
+    const input = getByIdScoped(INPUT_ID);
     if (input) input.value = '';
     resetState();
   }
@@ -293,13 +367,14 @@
   // ── 样式兜底 ──
 
   function searchStylesPresent() {
-    if (!document.body) return true;
+    const host = getModal() || document.body;
+    if (!host) return true;
     try {
       const probe = document.createElement('div');
       probe.className = 'settings-search';
       probe.style.position = 'absolute';
       probe.style.left = '-9999px';
-      document.body.appendChild(probe);
+      host.appendChild(probe);
       const present = getComputedStyle(probe).display === 'flex';
       probe.remove();
       return present;
@@ -318,7 +393,7 @@
     document.head.appendChild(style);
   }
 
-  // ── 事件绑定（全部委托到 document，DOM 重渲染后依然有效） ──
+  // ── 事件绑定（全部委托到 document，并校验目标位于 #settings-modal 内） ──
 
   function bindSearchEvents() {
     if (bound) return;
@@ -327,14 +402,14 @@
     // 实时过滤
     document.addEventListener('input', (e) => {
       const t = e.target;
-      if (!t || t.id !== INPUT_ID) return;
+      if (!t || t.id !== INPUT_ID || !isInsideModal(t)) return;
       applySearch(t.value);
     });
 
     // Esc：清空并失焦（capture 阶段 + 阻断传播，避免同一次按键又触发「Esc 关闭弹窗」）
     document.addEventListener('keydown', (e) => {
       const t = e.target;
-      if (!t || t.id !== INPUT_ID || e.key !== 'Escape') return;
+      if (!t || t.id !== INPUT_ID || e.key !== 'Escape' || !isInsideModal(t)) return;
       e.stopPropagation();
       clearSettingsSearch();
       if (t.blur) t.blur();
@@ -343,18 +418,18 @@
     // 清空按钮
     document.addEventListener('click', (e) => {
       const btn = e.target && e.target.closest ? e.target.closest('#' + CLEAR_ID) : null;
-      if (!btn) return;
+      if (!btn || !isInsideModal(btn)) return;
       e.preventDefault();
       clearSettingsSearch();
-      const input = document.getElementById(INPUT_ID);
+      const input = getByIdScoped(INPUT_ID);
       if (input) input.focus();
     });
 
     // 搜索状态下点 Tab：强制切到该 Tab 并重算
     document.addEventListener('click', (e) => {
       const tab = e.target && e.target.closest ? e.target.closest('.settings-tabs .tab') : null;
-      if (!tab || !tab.dataset.tab) return;
-      const input = document.getElementById(INPUT_ID);
+      if (!tab || !tab.dataset.tab || !isInsideModal(tab)) return;
+      const input = getByIdScoped(INPUT_ID);
       if (!input || !input.value.trim()) return;
       forcedPanelId = 'tab-' + tab.dataset.tab;
       applySearch(input.value);
@@ -364,14 +439,14 @@
   /** 设置面板每次打开时重置搜索（避免残留过滤状态） */
   function bindModalObserver() {
     if (modalBound || typeof MutationObserver === 'undefined') return;
-    const modal = document.getElementById('settings-modal');
+    const modal = getModal();
     if (!modal) return;
     modalBound = true;
     let wasOpen = modal.classList.contains('open');
     new MutationObserver(() => {
       const isOpen = modal.classList.contains('open');
       if (isOpen && !wasOpen) {
-        const input = document.getElementById(INPUT_ID);
+        const input = getByIdScoped(INPUT_ID);
         if (input) input.value = '';
         resetState();
         observeContent();
@@ -383,13 +458,13 @@
   /** 面板内容被动态注入（如 settings-general / settings-llm 组件）时，用当前关键词重算命中 */
   function observeContent() {
     if (typeof MutationObserver === 'undefined') return;
-    const content = document.querySelector('.settings-content');
+    const content = queryScoped('.settings-content');
     if (!content) return;
     if (observer && observer._target === content) return; // 已观察同一节点
     if (observer) observer.disconnect();
     observer = new MutationObserver(() => {
       if (applying) return;
-      const input = document.getElementById(INPUT_ID);
+      const input = getByIdScoped(INPUT_ID);
       if (!input || !input.value.trim()) return;
       applySearch(input.value);
     });
@@ -399,10 +474,10 @@
 
   /** 组装层延迟注入设置面板时的兜底：面板一出现就补做初始化 */
   function watchForPanel() {
-    if (document.querySelector('.settings-content')) return;
+    if (queryScoped('.settings-content')) return;
     if (typeof MutationObserver === 'undefined' || !document.body) return;
     const mo = new MutationObserver(() => {
-      if (!document.querySelector('.settings-content')) return;
+      if (!queryScoped('.settings-content')) return;
       mo.disconnect();
       boot();
     });
@@ -417,7 +492,7 @@
     bindModalObserver();
     observeContent();
     watchForPanel();
-    const input = document.getElementById(INPUT_ID);
+    const input = getByIdScoped(INPUT_ID);
     if (input && input.value) applySearch(input.value); // 重新挂载后延续已有关键词
   }
 

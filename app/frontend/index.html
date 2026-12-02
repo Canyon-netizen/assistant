@@ -6,13 +6,19 @@
   <title>Research Assistant</title>
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
   <script>
-    // 在样式加载前恢复主题和缓存的自定义色。
+    // 在样式加载前恢复主题、配色预设、按钮风格和缓存的自定义色。
     try {
       const saved = JSON.parse(localStorage.getItem('ra_appearance_v1'));
       const theme = saved?.theme_mode || localStorage.getItem('theme');
       if (['light', 'dark', 'system'].includes(theme)) document.documentElement.dataset.theme = theme;
-      if (['monochrome', 'editorial_paper', 'slate_indigo', 'emerald_lab', 'rose_crimson', 'custom'].includes(saved?.color_style)) {
+      if ([
+        'monochrome', 'editorial_paper', 'slate_indigo', 'emerald_lab', 'rose_crimson', 'custom',
+        'claude_default', 'cursor_default', 'chatgpt_default', 'vscode_default', 'notion_default', 'linear_default',
+      ].includes(saved?.color_style)) {
         document.documentElement.dataset.colorStyle = saved.color_style;
+      }
+      if (['soft_tactile', 'airy_tint', 'outline_clean', 'solid_bold'].includes(saved?.button_style)) {
+        document.documentElement.dataset.buttonStyle = saved.button_style;
       }
       if (saved?.color_style === 'custom') {
         for (const [key, token] of Object.entries({ bg: '--bg', surface: '--bg-sidebar', text: '--fg', accent: '--accent' })) {

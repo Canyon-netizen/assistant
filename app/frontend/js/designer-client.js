@@ -221,7 +221,7 @@
     },
     _appendError(text) {
       const node = document.createElement('div'); node.className = 'message assistant';
-      node.innerHTML = `<div class="message-content"><span style="color:var(--red)">⚠ ${this._escape(text)}</span></div>`;
+      node.innerHTML = `<div class="message-content"><span style="color:var(--error)">⚠ ${this._escape(text)}</span></div>`;
       document.getElementById('messages').appendChild(node);
     },
     _scrollToBottom() { const m = document.getElementById('messages'); if (m) m.scrollTop = m.scrollHeight; },

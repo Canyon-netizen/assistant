@@ -120,13 +120,50 @@
   }
 }
 
-/* 配色预设沿用经典主题的布局及语义色。 */
+/* 配色预设沿用经典主题的布局及语义色；排版、间距、圆角与 8 档层级令牌统一在此确立唯一真源。 */
 :root {
   --accent-ink: var(--accent);
   --focus-ring: var(--accent-ink);
   --bg-elev: var(--bg-elevated);
   --muted: var(--fg-dim);
   --text-secondary: var(--fg-dim);
+
+  /* 字体与缩放（唯一真源） */
+  --font-scale: 1;
+  --font-family: -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Text", "PingFang SC",
+                 "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-ui: var(--font-family);
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+
+  /* 间距（唯一真源） */
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+  --space-xl: 24px;
+
+  /* 字号（绑定 --font-scale，随设置页字体大小实时生效） */
+  --fs-xs: calc(11px * var(--font-scale));
+  --fs-sm: calc(12px * var(--font-scale));
+  --fs-base: calc(13px * var(--font-scale));
+  --fs-md: calc(14px * var(--font-scale));
+  --fs-lg: calc(16px * var(--font-scale));
+
+  /* 圆角（唯一真源） */
+  --radius-sm: 4px;
+  --radius: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+
+  /* 8 档层级体系（唯一真源） */
+  --z-base: 0;
+  --z-sticky: 20;
+  --z-dropdown: 100;
+  --z-drawer: 200;
+  --z-modal: 1000;
+  --z-popover: 2000;
+  --z-overlay: 3500;
+  --z-toast: 9999;
 }
 
 :root:is(
@@ -469,19 +506,30 @@
 :root:not([data-color-style])[data-accent="yellow"] { --accent: #eab308; --accent-dim: #a16207; }
 
 /* ── 字体大小 (A-002-1) ── */
-:root { --font-scale: 1; }
-[data-font-size="small"]  { --font-scale: 0.85; }
-[data-font-size="medium"] { --font-scale: 1; }
-[data-font-size="large"]  { --font-scale: 1.15; }
-[data-font-size="xlarge"] { --font-scale: 1.3; }
+:root[data-font-size="small"],  [data-font-size="small"]  { --font-scale: 0.85; }
+:root[data-font-size="medium"], [data-font-size="medium"] { --font-scale: 1; }
+:root[data-font-size="large"],  [data-font-size="large"]  { --font-scale: 1.15; }
+:root[data-font-size="xlarge"], [data-font-size="xlarge"] { --font-scale: 1.3; }
 
-/* ── 字体选择 (A-002-1) ── */
-:root {
-  --font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+/* ── 字体选择 (A-002-1)：提升至 :root[...] 权重并同步 --font-ui，实时驱动全站字体 ── */
+:root[data-font-family="system"], [data-font-family="system"] {
+  --font-family: -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Text", "PingFang SC",
+                 "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-ui: var(--font-family);
 }
-[data-font-family="system"]     { --font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; }
-[data-font-family="monospace"] { --font-family: "SF Mono", Menlo, Monaco, "Courier New", monospace; }
-[data-font-family="chinese"]   { --font-family: "Source Han Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif; }
+:root[data-font-family="monospace"], [data-font-family="monospace"] {
+  --font-family: var(--font-mono);
+  --font-ui: var(--font-family);
+}
+:root[data-font-family="chinese"], [data-font-family="chinese"] {
+  --font-family: "Source Han Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-ui: var(--font-family);
+}
+
+html {
+  font-family: var(--font-ui);
+  font-size: var(--fs-base);
+}
 
 /* ── 消息气泡 (A-003-1) ── */
 .msg {
@@ -595,7 +643,7 @@
 /* ── 上下文窗口调整菜单（A-038） ── */
 .cm-ctx-menu {
   position: fixed;
-  z-index: 3000;
+  z-index: var(--z-popover);
   display: flex;
   gap: 4px;
   background: var(--bg-elevated);
@@ -678,7 +726,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 3500;
+  z-index: var(--z-overlay);
 }
 .cm-fav-panel {
   width: 560px;
