@@ -17,6 +17,7 @@
     pass_criterion: '通过条件', kill_criterion: '终止条件',
   };
   const mounted = new WeakSet();
+  const compactHosts = new WeakSet();
 
   function add(parent, tag, text, className) {
     const node = parent.appendChild(document.createElement(tag));
@@ -294,8 +295,41 @@
     });
   }
 
+  function applyCompactMode(host) {
+    if (!host || !window.IdeationWorkbench || compactHosts.has(host)) return false;
+    compactHosts.add(host);
+    const existing = [...host.children];
+    const banner = document.createElement('div');
+    banner.className = 'pm-discovery-banner pm-ai-bridge';
+    banner.dataset.discoveryBanner = 'true';
+    add(banner, 'span', '💡 以文拓文与 Idea 红队验证已升级至独立构思工作台');
+    button(banner, '前往构思 →', () => {
+      if (window.ResearchShell?.open) window.ResearchShell.open('ideas');
+      else if (window.Chat?.setActivity) window.Chat.setActivity('ideas');
+      else window.IdeationWorkbench?.refresh?.();
+    }, 'open-ideation');
+    const legacy = document.createElement('details');
+    legacy.className = 'pm-discovery-legacy';
+    legacy.dataset.discoveryLegacy = 'true';
+    legacy.open = false;
+    add(legacy, 'summary', '展开旧版快捷入口（兼容模式）');
+    for (const child of existing) legacy.appendChild(child);
+    host.appendChild(banner);
+    host.appendChild(legacy);
+    return true;
+  }
+
+  function syncCompactMode(host = document.getElementById('research-discovery-workbench')) {
+    if (!host || !mounted.has(host)) return false;
+    return applyCompactMode(host);
+  }
+
   function mount(host) {
-    if (!host || mounted.has(host)) return;
+    if (!host) return;
+    if (mounted.has(host)) {
+      applyCompactMode(host);
+      return;
+    }
     mounted.add(host);
     host.innerHTML = `
       <details class="pm-host pm-discovery"><summary>以文拓文 → 建课题</summary>
@@ -342,8 +376,12 @@
       compute_budget: field('idea-compute').value.trim(), constraints: field('idea-constraints').value.trim(),
       online_search: field('idea-online').checked, use_llm: field('idea-llm').checked,
     }), renderIdea);
+    if (window.IdeationWorkbench) applyCompactMode(host);
   }
 
-  window.ResearchDiscovery = {mount};
+  window.ResearchDiscovery = {mount, syncCompactMode};
   mount(document.getElementById('research-discovery-workbench'));
+  if (typeof document.addEventListener === 'function') {
+    document.addEventListener('DOMContentLoaded', () => syncCompactMode());
+  }
 })();

@@ -230,6 +230,7 @@
         <button type="button" data-sr-action="save-item"${disabled}>保存该条修改</button>
         ${item.linked_task_id ? '<span class="sr-badge sr-pass">✅ 已关联课题任务</span>'
           : `<button type="button" data-sr-action="create-task"${disabled}>＋ 转为课题补实验任务</button>`}
+        <button type="button" data-sr-action="send-item-to-studio"${disabled}>✉️ 发送该条到论文精修</button>
         <span class="sr-feedback" role="status">${esc(message)}</span>
       </div>
     </article>`;
@@ -240,8 +241,9 @@
     const needsExperiment = items.filter(item => item.needs_experiment && item.status !== 'done').length;
     const done = items.filter(item => item.status === 'done').length;
     const note = ['deterministic', 'rule_only', 'heuristic'].includes(record.mode) ? '本轮使用规则拆解。' : '';
+    const canSend = Boolean(record.markdown.trim() || items.length);
     return `<section class="sr-report" aria-label="逐条回复跟踪">
-      <div class="sr-toolbar sr-report-head"><h3>${esc(string(record.title) || 'Rebuttal 记录')}</h3>${copyButton(record, PANELS.reb)}</div>
+      <div class="sr-toolbar sr-report-head"><h3>${esc(string(record.title) || 'Rebuttal 记录')}</h3>${copyButton(record, PANELS.reb)}<button type="button" data-sr-action="send-to-studio"${canSend ? '' : ' disabled'}>✉️ 发送到论文精修</button></div>
       <p class="sr-progress">共 ${items.length} 条审稿意见 · 待补实验 ${needsExperiment} · 已定稿 ${done}</p>
       ${degradation(record, note)}
       ${items.map((item, index) => {
@@ -371,6 +373,54 @@
     }
   }
 
+  function formatItemForStudio(item, values) {
+    const reviewer = string(item.reviewer) || 'Reviewer';
+    const concern = string(item.concern).trim();
+    const draft = string(values.response_draft).trim();
+    const evidence = string(values.evidence_note).trim();
+    const parts = [`### ${reviewer}${concern ? ' — ' + concern : ''}`];
+    if (draft) parts.push(draft);
+    if (evidence) parts.push('新增证据：' + evidence);
+    return parts.join('\n\n');
+  }
+
+  function formatRebuttalForStudio(state, record) {
+    const hasEdits = record.items.some(item => {
+      const edit = state.edits.get(itemKey(record, item));
+      return edit && Object.keys(edit).length > 0;
+    });
+    if (!hasEdits && record.markdown.trim()) return record.markdown.trim();
+    const title = string(record.title).trim();
+    const blocks = record.items.map(item => formatItemForStudio(item, {...item, ...state.edits.get(itemKey(record, item))}));
+    return [title ? `# ${title}` : '', ...blocks].filter(Boolean).join('\n\n');
+  }
+
+  function sendToPaperStudio(state, key, control, insertText, cardFeedback) {
+    const text = string(insertText).trim();
+    if (!text) return;
+    const panel = state[key];
+    const show = message => {
+      if (cardFeedback) {
+        state.itemFeedback = {key: cardFeedback, text: message};
+        paintPanel(state, key);
+      } else {
+        panel.message = message;
+        if (isMounted(state)) active.container.querySelector('#sr-panel-' + key).querySelector('[data-sr-message]').textContent = message;
+      }
+    };
+    if (typeof window.PaperStudio?.open !== 'function') {
+      show('论文精修工作台暂未就绪。');
+      return;
+    }
+    window.PaperStudio.open({
+      trigger: control,
+      projectId: state.id,
+      section: 'rebuttal',
+      insertText: text,
+    });
+    show('已发送到论文精修（Rebuttal 章节）。');
+  }
+
   async function copy(state, key, record) {
     if (!record.markdown.trim()) return;
     // 复制回执只显示在发起复制的历史记录上。
@@ -452,8 +502,16 @@
       const record = currentRecord(state[key]);
       if (!record) return;
       if (action === 'copy') return copy(state, key, record);
+      if (action === 'send-to-studio' && key === 'reb') {
+        return sendToPaperStudio(state, key, control, formatRebuttalForStudio(state, record));
+      }
       const card = control.closest('[data-sr-item]');
       const item = record.items?.find(row => row.id === card?.dataset.srItem);
+      if (item && action === 'send-item-to-studio') {
+        const values = {...item, ...state.edits.get(itemKey(record, item))};
+        for (const field of card.querySelectorAll('[data-sr-edit]')) values[field.dataset.srEdit] = field.value;
+        return sendToPaperStudio(state, key, control, formatItemForStudio(item, values), itemKey(record, item));
+      }
       if (item && ['save-item', 'create-task'].includes(action)) {
         return updateItem(state, record, item, card, action === 'create-task');
       }

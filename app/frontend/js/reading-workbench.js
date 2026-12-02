@@ -154,6 +154,7 @@
       + (link ? '<a href="' + esc(link) + '" target="_blank" rel="noopener noreferrer">打开原文</a>' : '') + '</div>'
       + (reader.detailError ? message('详情读取失败：' + reader.detailError) : '')
       + '<div class="rw-actions"><button type="button" data-rw-action="chat">💬 带这篇进入科研对话</button>'
+      + '<button type="button" data-rw-action="ideate-seed">🌱 以此文拓文</button>'
       + '<button type="button" data-rw-action="library-open">在论文库中打开</button>'
       + (item ? '<label>阅读状态 <select id="rw-status-select"'
         + (writingShelf.has(projectId) || shelf.project_status === 'archived' ? ' disabled' : '') + '>'
@@ -698,6 +699,26 @@
     if (!button) return;
     const {rwAction: action, rwValue: value, rwTab} = button.dataset;
     if (rwTab) return activateTab(rwTab);
+    if (action === 'switch-view') {
+      if (value === 'reading') {
+        if (typeof window.ResearchShell?.open === 'function') return window.ResearchShell.open('reading');
+        if (typeof window.Chat?.setActivity === 'function') return window.Chat.setActivity('reading');
+        if (typeof window.setActivity === 'function') return window.setActivity('reading');
+        return;
+      }
+      if (value === 'papers') {
+        if (typeof window.Papers?.openPanel === 'function') return window.Papers.openPanel();
+        if (typeof window.Chat?.setActivity === 'function') return window.Chat.setActivity('papers');
+        if (typeof window.setActivity === 'function') return window.setActivity('papers');
+        return notify('论文库暂不可用。');
+      }
+      if (value === 'files') {
+        if (typeof window.setActivity === 'function') return window.setActivity('files');
+        if (typeof window.Chat?.setActivity === 'function') return window.Chat.setActivity('files');
+        return notify('索引诊断暂不可用。');
+      }
+      return;
+    }
     if (action === 'mode' && value !== mode) {
       mode = value;
       filter = 'all';
@@ -733,6 +754,12 @@
         window.Chat.setPaperScope(paper.id, paper.title || title(paper));
         window.Chat.setActivity('chat');
         break;
+      case 'ideate-seed':
+        if (typeof window.IdeationWorkbench?.openSeed !== 'function') return notify('构思工作台暂不可用。');
+        return window.IdeationWorkbench.openSeed(paper.id, {
+          title: paper.title || title(paper),
+          projectId: projectId || '',
+        });
       case 'library-open':
         if (typeof window.Papers?.openPaper !== 'function') return notify('论文库暂不可用。');
         return window.Papers.openPaper(paper.id);
@@ -766,7 +793,11 @@
   function ensureHost(container) {
     if (!container || host === container) return false;
     host = container;
-    host.innerHTML = '<div class="rw-layout"><aside class="rw-queue" aria-label="阅读队列"><h2>阅读队列</h2>'
+    host.innerHTML = '<nav class="rw-view-switch rw-actions" role="group" aria-label="阅读与文献库视图">'
+      + '<button type="button" data-rw-action="switch-view" data-rw-value="reading" aria-pressed="true">精读工作台</button>'
+      + '<button type="button" data-rw-action="switch-view" data-rw-value="papers" aria-pressed="false">论文库与导入</button>'
+      + '<button type="button" data-rw-action="switch-view" data-rw-value="files" aria-pressed="false">索引诊断</button>'
+      + '</nav><div class="rw-layout"><aside class="rw-queue" aria-label="阅读队列"><h2>阅读队列</h2>'
       + '<div class="rw-modes" role="group" aria-label="队列来源"></div>'
       + '<label>课题 <select id="rw-project-select"></select></label>'
       + '<div class="rw-filters" role="group" aria-label="筛选类型或状态"></div>'

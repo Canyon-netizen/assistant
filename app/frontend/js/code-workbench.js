@@ -175,7 +175,10 @@
   const markup = `
     <header class="cw-header">
       <div><h2 id="cw-title">🖥️ 代码与实验工作台</h2><p id="cw-project" class="cw-kicker"></p></div>
-      <button id="cw-close" type="button" autofocus>关闭</button>
+      <div class="cw-row">
+        <button id="cw-open-gpu" type="button" data-action="open-gpu">⚡ 打开服务器 GPU</button>
+        <button id="cw-close" type="button" autofocus>关闭</button>
+      </div>
     </header>
     <div class="cw-grid">
       <div class="cw-sidebar">
@@ -315,7 +318,11 @@
 
   function open(context = {}) {
     if (window.StudioHost?.resume?.(STUDIO_ID, context)) return session?.initial;
-    if (isOpen()) return;
+    if (isOpen()) {
+      const changed = session?.applyContext?.(context);
+      if (changed) session.refresh?.();
+      return session?.initial;
+    }
     if (!document.body) return;
     close();
     ensureStyles();
@@ -332,8 +339,8 @@
     const note = (name, message) => { find(name).textContent = message; };
     const on = (name, type, handler) => find(name).addEventListener(type, handler);
     const trigger = context.trigger || document.activeElement;
-    const projectId = clean(context.projectId);
-    const listUrl = JOBS + '?project_id=' + encodeURIComponent(projectId) + '&limit=20';
+    let projectId = clean(context.projectId);
+    let listUrl = JOBS + '?project_id=' + encodeURIComponent(projectId) + '&limit=20';
     const terminal = find('terminal'), launcher = find('agent'), target = find('target');
     const model = find('model'), workdir = find('workdir');
     const jobs = new Map();
@@ -1021,6 +1028,17 @@
     }
 
     on('close', 'click', () => view.close());
+    on('open-gpu', 'click', () => {
+      if (typeof window.GpuClusterPanel?.open !== 'function') {
+        note('launch-note', '服务器 GPU 面板暂不可用。');
+        return;
+      }
+      window.GpuClusterPanel.open({
+        trigger: find('open-gpu'),
+        initialTab: 'auto',
+        projectId,
+      });
+    });
     dialog.addEventListener('compositionstart', () => { composing = true; });
     dialog.addEventListener('compositionend', () => { composing = false; });
     dialog.addEventListener('keydown', event => {
@@ -1074,11 +1092,44 @@
     on('target', 'change', () => paintJob(scope));
     on('handoff', 'submit', handoffJob);
 
+    function applyContext(opts = {}) {
+      if (!opts || typeof opts !== 'object') return false;
+      let projectChanged = false;
+      if (typeof opts.projectId === 'string') {
+        const nextProject = clean(opts.projectId);
+        if (nextProject !== projectId) {
+          projectId = nextProject;
+          listUrl = JOBS + '?project_id=' + encodeURIComponent(projectId) + '&limit=20';
+          projectChanged = true;
+        }
+      }
+      if (typeof opts.projectTitle === 'string' && clean(opts.projectTitle)) {
+        note('project', clean(opts.projectTitle));
+      } else if (projectChanged) {
+        note('project', projectId);
+      }
+      if (typeof opts.defaultWorkdir === 'string') {
+        workdir.value = clean(opts.defaultWorkdir);
+      } else if (projectChanged && projectId) {
+        try { workdir.value = window.localStorage.getItem('ra_project_workdir_' + projectId) || ''; }
+        catch { /* 本地存储不可用时使用默认目录。 */ }
+      }
+      if (typeof opts.initialPrompt === 'string' && opts.initialPrompt.trim()) {
+        find('task').value = opts.initialPrompt;
+      }
+      return projectChanged;
+    }
+    view.applyContext = applyContext;
+    view.refresh = () => { if (scope) view.initial = refreshQueue(scope); };
+
     note('project', clean(context.projectTitle));
     workdir.value = clean(context.defaultWorkdir);
     if (projectId && typeof context.defaultWorkdir !== 'string') {
       try { workdir.value = window.localStorage.getItem('ra_project_workdir_' + projectId) || ''; }
       catch { /* 本地存储不可用时使用默认目录。 */ }
+    }
+    if (typeof context.initialPrompt === 'string' && context.initialPrompt.trim()) {
+      find('task').value = context.initialPrompt;
     }
     session = view;
     const initial = newScope();
@@ -1093,8 +1144,12 @@
           scope.read.controller.abort();
           scope.loadingAgents = false;
         },
-        onResume() {
-          if (!suspended) return;
+        onResume(options) {
+          const projectChanged = applyContext(options);
+          if (!suspended) {
+            if (projectChanged && scope) view.initial = refreshQueue(scope);
+            return;
+          }
           suspended = false;
           const sel = scope;
           sel.read = {controller: new AbortController()};

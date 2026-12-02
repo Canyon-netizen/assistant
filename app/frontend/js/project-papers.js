@@ -98,6 +98,7 @@
     if(s.preview)html+=materialHTML(s.preview,project.id,'预览材料')+'<p>确认后保存固定快照。聊天发送和模型起草会把材料交给当前模型，云端模型也会收到；检索范围仍按聊天设置。后续材料变化请重新选择。</p>'
       +'<div class="pro-actions"><button type="button" data-pp-action="material-chat"'+(blocked?' disabled':'')+'>用这份材料开始课题会话</button><button type="button" data-pp-action="material-plan"'+(blocked?' disabled':'')+'>把这份材料用于下一份计划</button></div>';
     html+='</div>';
+    html+='<div class="pp-meeting-bridge pro-actions"><span class="pro-desc">组会汇报与 PPT 已统一归位至「汇报」中心。</span><button type="button" data-pp-action="open-meeting-reports">去汇报台生成组会 PPT →</button></div>';
     html+='<section id="pp-meeting" aria-label="组会汇报包"></section>';
     html+='<section id="pp-matrix"></section><div class="pp-items">';
     if(s.shelf)html+=s.shelf.items.filter(item=>s.removed||item.state==='active').map(item=>{
@@ -109,7 +110,7 @@
       if(!removed)card+='<label><input type="checkbox" data-pp-select="'+esc(key)+'"'+(s.selected.has(key)?' checked':'')+(blocked||!open?' disabled':'')+'>选作背景材料 · '+esc(item.title||item.title_at_add)+'</label>';
       card+='<p class="pp-note">'+esc(item.note||'尚未填写相关性备注')+'</p><p class="pro-desc">'+esc(READING[item.reading_status])+'</p>';
       if(d)card+='<label>相关性备注<textarea data-pp-note="'+esc(key)+'" maxlength="2000" rows="3"'+(blocked?' disabled':'')+'>'+esc(value.note)+'</textarea></label><label>阅读状态（手动）<select data-pp-reading="'+esc(key)+'"'+(blocked?' disabled':'')+'>'+Object.entries(READING).map(([k,label])=>'<option value="'+k+'"'+(value.reading_status===k?' selected':'')+'>'+esc(label)+'</option>').join('')+'</select></label>';
-      card+='<div class="pro-actions">'+(open?'<button type="button" data-pp-action="open" data-paper="'+esc(key)+'">打开论文</button>':'');
+      card+='<div class="pro-actions">'+(open?'<button type="button" data-pp-action="read" data-paper="'+esc(key)+'">📖 精读</button><button type="button" data-pp-action="open" data-paper="'+esc(key)+'">论文库详情</button>':'');
       if(open&&!removed)card+='<button type="button" data-pp-action="excerpt-browse" data-paper="'+esc(key)+'"'+(blocked?' disabled':'')+'>选择索引文本选段</button>';
       if(removed)card+='<button type="button" data-pp-action="restore" data-paper="'+esc(key)+'"'+(blocked?' disabled':'')+'>恢复到文献架</button>';
       else card+=(d?'<button type="button" data-pp-action="save" data-paper="'+esc(key)+'"'+(blocked?' disabled':'')+'>保存备注与状态</button><button type="button" data-pp-action="cancel" data-paper="'+esc(key)+'"'+(s.busy||s.pending?' disabled':'')+'>取消修改</button>':'<button type="button" data-pp-action="edit" data-paper="'+esc(key)+'"'+(blocked?' disabled':'')+'>编辑备注与状态</button>')+'<button type="button" data-pp-action="remove" data-paper="'+esc(key)+'"'+(blocked||d?' disabled':'')+'>移出文献架</button>';
@@ -244,7 +245,29 @@
         else {window.ProjectPlans.useLiterature(project.id,s.preview);s.materialMessage='已带入下一份计划；请在计划区选择手工编写或模型起草。尚未调用模型。';paint();}
       } catch(error){s.materialMessage='材料交接未确认：'+error.message;paint();}return;
     }
+    if(a==='open-meeting-reports'){
+      const selectedIds=(s.shelf?.items||[]).filter(x=>s.selected.has(x.paper_id)&&x.state==='active'&&['available','changed'].includes(x.paper_state)).map(x=>x.paper_id);
+      const ctx={projectId:project.id,selectedPaperIds:selectedIds};
+      try{
+        if(window.ProactiveClient?.openReports)await window.ProactiveClient.openReports('meeting',ctx);
+        else if(window.ProactiveClient?.openTab)await window.ProactiveClient.openTab('meeting',ctx);
+        else if(window.ProactiveClient?.switchTab)await window.ProactiveClient.switchTab('meeting',ctx);
+        else if(window.ResearchShell?.open)window.ResearchShell.open('reports');
+        else throw Error('汇报中心暂未就绪');
+      }catch(error){s.message='打开汇报台失败：'+error.message;paint();}return;
+    }
     const item=s.shelf?.items.find(x=>x.paper_id===key);
+    if(a==='read'&&item&&['available','changed'].includes(item.paper_state)){
+      try{
+        if(window.ReadingWorkbench?.openPaper){
+          if(window.ResearchShell?.open)window.ResearchShell.open('reading');
+          else window.Chat?.setActivity?.('reading');
+          await window.ReadingWorkbench.openPaper(key);
+        }else if(window.Papers?.openPaper){
+          await window.Papers.openPanel?.();await window.Papers.openPaper(key);
+        }else throw Error('精读工作台暂未就绪');
+      }catch(error){s.message='打开精读失败：'+error.message;paint();}return;
+    }
     if(a==='open'&&item&&['available','changed'].includes(item.paper_state)){
       try {await window.Papers.openPanel();await window.Papers.openPaper(key);}
       catch(error){s.message='打开论文失败：'+error.message;paint();}return;
