@@ -370,7 +370,7 @@ class MultiOptionEngine:
             params = inspect.signature(chat).parameters
             accepts_keywords = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
             settings = {"max_tokens": max_tokens, "track_usage": False}
-            if runtime in {"ollama", "llama_cpp", "minimax_code"}:
+            if runtime in {"ollama", "llama_cpp", "minimax_code", "antigravity_cli"}:
                 settings["thinking"] = False
             response = chat(system, user, **{k: v for k, v in settings.items() if accepts_keywords or k in params})
         except Exception as exc:

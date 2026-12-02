@@ -11,10 +11,10 @@
   const JOB_CAPACITY = '并发 Agent 任务已达上限（最多同时运行 2 个），请等待当前任务完成或取消后再试';
   const SOFTWARE = {
     minimax_code: 'MiniMax Code (mcode CLI)', claude_code: 'Claude Code (claude CLI)',
-    codex_cli: 'Codex CLI', ollama: '本机 Ollama', llama_cpp: '本机 llama.cpp',
+    codex_cli: 'Codex CLI', antigravity_cli: 'Antigravity CLI (agy)', ollama: '本机 Ollama', llama_cpp: '本机 llama.cpp',
     anthropic: 'Anthropic API', openai: 'OpenAI 兼容 API',
   };
-  const AGENTS = {codex_cli: 'Codex CLI', claude_code: 'Claude Code', minimax_code: 'MiniMax Code'};
+  const AGENTS = {codex_cli: 'Codex CLI', claude_code: 'Claude Code', minimax_code: 'MiniMax Code', antigravity_cli: 'Antigravity CLI'};
   const JOB_STATUS = {
     queued: '排队中', pending: '排队中', running: '运行中', cancelling: '取消中',
     done: '已完成', completed: '已完成', succeeded: '已完成', ok: '已完成',
@@ -58,6 +58,7 @@
     const matches = !observed || observed === provider;
     const configuredModel = matches ? clean(runtime?.model) || clean(llmStatus?.model) : '';
     const software = softwareName(provider) || '未配置引擎';
+    const toolbarSoftware = provider === 'openai' ? 'OpenAI' : provider === 'minimax_code' ? AGENTS.minimax_code : software;
     const model = configuredModel || clean(agent?.default_model) || '模型未确认';
     const shortLabel = software + ' · ' + model;
     const expired = observationExpired || (runtime?.ttl_seconds > 0 && runtime.age_seconds >= runtime.ttl_seconds);
@@ -70,7 +71,7 @@
     const reason = agent?.installed === false ? clean(agent.message) || '本机未安装'
       : expired ? '上次生成观测已过期'
       : (matches && clean(runtime?.reason)) || (healthy ? '最近生成成功' : '运行状态未确认');
-    return {software, model, shortLabel, tooltip: shortLabel + ' · ' + reason, healthy, degraded};
+    return {software, toolbarSoftware, model, shortLabel, tooltip: shortLabel + ' · ' + reason, healthy, degraded};
   }
 
   function formatTokenCount(value) {
@@ -256,7 +257,7 @@
     button.title = badge.tooltip;
     button.setAttribute('aria-label', `模型运行状态，${badge.shortLabel}`);
     button.dataset.health = badge.healthy ? 'healthy' : badge.degraded ? 'degraded' : 'unknown';
-    button.querySelector('.ah-runtime-software').textContent = badge.software;
+    button.querySelector('.ah-runtime-software').textContent = badge.toolbarSoftware;
     button.querySelector('.ah-runtime-model').textContent = badge.model;
     if (!runtimePopover || runtimePopover.hidden) return;
     runtimePopover.querySelector('#ah-popover-software').textContent = badge.software;

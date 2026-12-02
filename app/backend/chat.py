@@ -32,8 +32,10 @@ A-036（编辑重生成）、A-038（上下文管理）都要改这里，
 """
 from __future__ import annotations
 
+from core.academic_prompts import build_research_assistant_identity_prompt
 from core.cli_agents import CLIAgentClient
 from core.generation_provenance import GenerationTrace
+from core.research_harness import research_harness_enabled, run_research_harness_stream
 
 import asyncio
 import json
@@ -60,9 +62,8 @@ if TYPE_CHECKING:
 
 APP_ROOT = Path(__file__).resolve().parents[2]
 
-# 默认系统提示。刻意写短：本地小模型对长 system 反而更容易跑偏。
-DEFAULT_SYSTEM_PROMPT = (
-    "你是 Research Assistant，一个科研场景的本地助手。"
+# 默认系统提示保留产品身份和简短的通用回答规则。
+DEFAULT_SYSTEM_PROMPT = build_research_assistant_identity_prompt(
     "回答要准确、简洁，不确定就直说不确定，不要编造文献或数据。"
     "涉及代码时用 Markdown 代码块。"
 )
@@ -90,7 +91,7 @@ def _resolve_chat_system_prompt(
         prompt = build_academic_system_prompt(
             task_type, has_web_results=has_web_results, has_local_papers=has_local_papers, concise=True,
         )
-        return prompt, task_type
+        return build_research_assistant_identity_prompt(prompt), task_type
     except Exception:
         logger.debug("科研提示词解析失败，使用默认提示词", exc_info=True)
         return DEFAULT_SYSTEM_PROMPT, "general_academic"
@@ -3749,13 +3750,20 @@ def _record_llm_call(client: Any, t0: float, ok: bool, error: str = "", *,
         input_tokens = usage.get("input_tokens", usage.get("prompt_tokens"))
         output_tokens = usage.get("output_tokens", usage.get("completion_tokens"))
         thinking_tokens = usage.get("thinking_tokens", usage.get("reasoning_tokens", 0))
-        counts_valid = all(type(count) is int and count >= 0 for count in (input_tokens, output_tokens, thinking_tokens))
-        if not counts_valid or (usage.get("available") is False and source != "estimated"):
+        counts = (input_tokens, output_tokens, thinking_tokens)
+        valid = tuple(type(count) is int and count >= 0 for count in counts)
+        has_measured_count = any(valid[:2]) or (valid[2] and ("thinking_tokens" in usage or "reasoning_tokens" in usage))
+        if usage.get("available") is True and usage.get("usage_partial") is True and has_measured_count:
+            # 账本只累计已知的分类计数，缺失项不参加累计。
+            input_tokens, output_tokens, thinking_tokens = (
+                count if known else 0 for count, known in zip(counts, valid)
+            )
+        elif not all(valid) or (usage.get("available") is False and source != "estimated"):
             source = "estimated"
             input_tokens = estimate_tokens("\n".join(prompt_parts))
             output_tokens = estimate_tokens("".join(reply_parts))
             thinking_tokens = estimate_tokens("".join(thinking_parts))
-        elif source == "exact_api" and "completion_tokens" in usage:
+        if source == "exact_api" and "completion_tokens" in usage:
             details = usage.get("completion_tokens_details") or {}
             reasoning = details.get("reasoning_tokens")
             if type(reasoning) is int and 0 <= reasoning <= output_tokens:
@@ -3936,9 +3944,8 @@ def resolve_web_search(flag: Any) -> bool:
 #   误搜索（真元问题被判成研究问题）→ 白等 8 秒 + 一堆噪声
 # 后者便宜得多。**所以判不准一律放行。**
 #
-# 已知漏网（刻意不放宽，判据 tests/app/backend/test_web_search_prejudge.py
-# 逐条锁住）：「你会写代码吗」「介绍一下你自己」这类不��什么/哪些收尾的
-# 问句仍会联网。宁可多搜一次，不去赌一个可能盖住真问题的正则。
+# 未覆盖的具体能力问法（如「你会写代码吗」）继续放行。常见自我介绍
+# 用短整句枚举，避免把任务请求一起拦截。
 
 # 寒暄 / 致谢 / 确认：整句就是这些，没有研究对象。
 _WS_SKIP_SMALLTALK = frozenset({
@@ -3965,20 +3972,28 @@ _WS_SKIP_META_EXACT = frozenset({
     "你有哪些功能", "你有什么功能", "你有什么能力", "你有哪些能力",
     "你能干什么", "你都能做什么", "你会做什么", "你可以做什么",
     "你有什么技能", "你有哪些技能", "你能帮我做什么",
+    "你现在有哪些功能", "你现在有什么功能", "你现在有哪些能力", "你现在有什么能力",
+    "你现在能做什么", "你目前有哪些功能", "你目前有什么功能", "你都有哪些功能",
+    "你都有什么功能", "介绍一下你自己", "自我介绍一下", "你有什么用", "你能干嘛",
+    "who are you", "what are you", "what can you do", "what can you help me with",
+    "what are your capabilities", "what features do you have", "what tools do you have",
+    "introduce yourself",
 })
 
 # 结构化兜底：主语是「你/您/咱」+ 疑问收尾（什么/哪些/哪/多少…），
-# 中间只允许「能/会/可以/帮我/做/干」这类无信息量助词，末尾允许
-# 「内容/东西/事/功能/能力」等同样无信息量的补语。
+# 中间只允许时间、范围和通用动作词，末尾允许「内容/东西/事/功能/能力」等补语。
+# 「有/支持/提供」类问法须明确提及能力，避免拦截「你现在有多少」等省略对象的追问。
 #
 # 整句锚定（^…$）是刻意的：不锚定的话「你能帮我分析这篇论文的什么方法」
 # 也会被当成元问题跳过 —— 那是一次真研究提问，误杀它比多搜一次糟得多。
 _WS_META_QUESTION_RE = re.compile(
     r"^(?:那|那么|所以|然后)?"
-    r"(?:你|您|咱)(?:都|还|能|会|可以|给我|能不能|会不会)?"
-    r"(?:帮|给)?(?:我)?(?:做|干|搞)?"
-    r"(?:什么|啥|哪些|哪个|哪一些|哪一种|多少)"
-    r"(?:内容|东西|事|事情|功能|能力|技能|服务)?$"
+    r"(?:你|您|咱)(?:现在|目前|当前|如今)?(?:都|还|一共)?"
+    r"(?:能不能|会不会|能|会|可以|给我)?(?:帮|给)?(?:我)?"
+    r"(?:"
+    r"(?:有|拥有|具备|支持|提供)(?:什么|啥|哪些|哪个|哪一些|哪一种|多少)(?:功能|能力|技能|服务|用|用途)"
+    r"|(?:做|干|搞)?(?:什么|啥|哪些|哪个|哪一些|哪一种|多少)(?:内容|东西|事|事情|功能|能力|技能|服务)?"
+    r"|干嘛)$"
 )
 
 
@@ -4000,9 +4015,9 @@ def _normalize_for_prejudge(message: str) -> str:
         if s2 == s:
             break
         s = s2
-    # 尾语气词 / 标点
+    # 尾语气词 / 标点，「干嘛」整体作为疑问词保留。
     s = re.sub(r"[\s?？!！。\.~～…]+$", "", s)
-    s = re.sub(r"(?:吗|呢|啊|呀|哦|噢|嘛|哈|呗)$", "", s)
+    s = re.sub(r"(?:吗|呢|啊|呀|哦|噢|(?<!干)嘛|哈|呗)$", "", s)
     return s.strip()
 
 
@@ -4109,7 +4124,9 @@ def iter_reply_deltas(
     project_id: str = "",
     *,
     skill_catalog_prompt: str = "",
-) -> Iterator[Dict[str, str]]:
+    enable_tools: bool = False,
+    tool_context: Optional[Dict[str, Any]] = None,
+) -> Iterator[Dict[str, Any]]:
     """真流式：模型吐一段 yield 一段，**不等整段生成完**。
 
     逐个 yield `{"text": 正文增量, "thinking": 思考增量}`。
@@ -4140,7 +4157,10 @@ def iter_reply_deltas(
     client, reason = build_governed_llm_client(handoff_context=_chat_relay_context(project_id))
     if client is None:
         raise ModelGenerationFailed(GenerationError(reason or "未配置可用模型", "unconfigured"))
-    if not getattr(client, "iter_chat_full", None):
+    tools_active = enable_tools and research_harness_enabled()
+    native_stream = (tools_active and getattr(client, "supports_tool_loop", False) is True
+                     and callable(getattr(client, "iter_turn_with_tools", None)))
+    if not getattr(client, "iter_chat_full", None) and not native_stream:
         raise StreamUnavailable("该客户端不支持流式")
 
     recent = prompt_messages(messages)[-max_messages:]
@@ -4167,11 +4187,9 @@ def iter_reply_deltas(
         except Exception:
             thinking = "default"
     mode = resolve_reasoning(thinking)
-    system_text, task_type = system_prompt, "custom"
-    if not system_text:
-        system_text, task_type = _resolve_chat_system_prompt(None, messages, context_text)
-        if skill_catalog_prompt:
-            system_text += "\n\n" + skill_catalog_prompt
+    system_text, task_type = _resolve_chat_system_prompt(system_prompt, messages, context_text)
+    if task_type != "custom" and skill_catalog_prompt:
+        system_text += "\n\n" + skill_catalog_prompt
     use_thinking, effort = _chat_reasoning_params(client, mode, task_type)
     req_max_tokens = _request_max_tokens(mode, cfg_mod.config.llm)
     if req_max_tokens and hasattr(client, "timeout"):
@@ -4195,11 +4213,18 @@ def iter_reply_deltas(
     t_called = time.time()
     usage_context = dict(prompt_parts=(system_text, user_text), reply_parts=[], thinking_parts=[], project_id=project_id)
     has_text, has_thoughts, completed, saw_done, truncated = False, False, False, False, False
+    stop_reason = ""
     try:
-        for evt in client.iter_chat_full(
-                system_text, user_text,
-                temperature=temperature, thinking=use_thinking,
-                reasoning_effort=effort, max_tokens=req_max_tokens, **stream_args, **budget_args):
+        options = dict(temperature=temperature, thinking=use_thinking,
+                       reasoning_effort=effort, max_tokens=req_max_tokens, **stream_args, **budget_args)
+        if tools_active:
+            options.pop("stream_control", None)
+            events = run_research_harness_stream(
+                client, system_text, user_text, context=tool_context, stream_control=stream_control, **options,
+            )
+        else:
+            events = client.iter_chat_full(system_text, user_text, **options)
+        for evt in events:
             attempt, target = _observe_chat_relay(client, provenance, attempt, target)
             if provenance is not None:provenance.observe(attempt, (evt or {}).get("reported_model"))
             if (evt or {}).get("reported_model"):
@@ -4212,14 +4237,23 @@ def iter_reply_deltas(
                 usage_context["reply_parts"].append(piece)
             if think:
                 usage_context["thinking_parts"].append(think)
-            if (evt or {}).get("usage"):
-                usage_context["usage"] = evt["usage"]
+            if event_usage := (evt or {}).get("usage"):
+                previous_usage = usage_context.get("usage") or {}
+                # 后续轮未返回用量时，监控仍记录先前轮次已确认的计数。
+                if (event_usage.get("available") is not False or not previous_usage.get("partial")
+                        or previous_usage.get("available") is False):
+                    usage_context["usage"] = event_usage
+            if tools_active and (evt or {}).get("tool_fallback"):
+                yield {"tool_fallback": evt["tool_fallback"]}
+            if tools_active and (evt or {}).get("tool_event"):
+                yield {"tool_event": evt["tool_event"]}
             if piece or think:
                 yield {"text": piece, "thinking": think}
             if (evt or {}).get("done"):
                 saw_done = True
                 completed = (evt or {}).get("completion_observed") is not False
                 truncated = (evt or {}).get("truncated") is True
+                stop_reason = evt.get("stop_reason") or ""
                 # ⚠ usage 必须带出来，否则整条链路上一个 token 数都没有
                 #   （非流式路径早就带了，见 _chat_completion）。
                 #   它是**最后一个**才到的东西，break 之前不取就永远丢了。
@@ -4229,6 +4263,9 @@ def iter_reply_deltas(
                 break
         if stream_control is not None:
             stream_control.check()
+        if tools_active and stop_reason == "max_steps":
+            raise ModelGenerationFailed(GenerationError(
+                "已达到本轮科研工具调用步数上限，回答未完成。可缩小问题范围后重试。", "tool_step_limit"))
         if completed and not has_text:
             raise ModelGenerationFailed(public_failure("empty_reply"))
         if completed and truncated:
@@ -4347,11 +4384,9 @@ def generate_reply_full(
                 logger.debug("Ignored error in app/backend/chat.py:3977: %s", _exc)
     mode = resolve_reasoning(thinking)
 
-    system_text, task_type = system_prompt, "custom"
-    if not system_text:
-        system_text, task_type = _resolve_chat_system_prompt(None, messages, context_text)
-        if skill_catalog_prompt:
-            system_text += "\n\n" + skill_catalog_prompt
+    system_text, task_type = _resolve_chat_system_prompt(system_prompt, messages, context_text)
+    if task_type != "custom" and skill_catalog_prompt:
+        system_text += "\n\n" + skill_catalog_prompt
     use_thinking, effort = _chat_reasoning_params(client, mode, task_type)
     # 每档的输出上限 = effort_base_max_tokens × 该档倍率（default 档不覆盖）。
     # 基数用独立的 effort_base_max_tokens，不动 max_tokens —— 后者是
@@ -4929,9 +4964,11 @@ def compute_perf(
         out["char_s"] = round(chars / (out["total_ms"] / 1000.0), 2)
 
     tok = None
+    if usage and "usage_partial" in usage:
+        out["usage_partial"] = usage["usage_partial"]
     if usage and usage.get("available") is not False:
         try:
-            raw = usage.get("completion_tokens")
+            raw = usage.get("completion_tokens", usage.get("output_tokens"))
             if raw is not None:
                 tok = int(raw)
         except (TypeError, ValueError):
@@ -4943,6 +4980,7 @@ def compute_perf(
 
     out["usage_available"] = True
     out["output_tokens"] = tok
+    out["why"] = usage.get("why", "")
     if out["gen_ms"] and out["gen_ms"] > 0:
         out["gen_tok_s"] = round(tok / (out["gen_ms"] / 1000.0), 1)
     if out["total_ms"] and out["total_ms"] > 0:
@@ -4953,10 +4991,10 @@ def compute_perf(
 _INTERRUPTED_SAVES = set()
 
 
-def _save_stopped_reply(store, session_id, pieces, thoughts, sources, scoped_paper, workflows, user_fingerprint="", memory_status=None, project_status=None, retrieval_status=None, provenance=None, question=""):
+def _save_stopped_reply(store, session_id, pieces, thoughts, sources, scoped_paper, workflows, user_fingerprint="", memory_status=None, project_status=None, retrieval_status=None, provenance=None, question="", tool_trace=None, tool_fallback=None):
     """连接断开后保留已产生的片段；标记未完成，不重发模型请求。"""
     text, thinking = "".join(pieces).strip(), "".join(thoughts).strip()
-    if not text and not thinking:
+    if not text and not thinking and not tool_trace:
         return
     extra = {"generation_status": "stopped", "sources": sources,
              "citation_audit": _citation_audit(text, sources, question=question, scoped=bool(scoped_paper) or _query_reading_scope(retrieval_status)),
@@ -4974,6 +5012,10 @@ def _save_stopped_reply(store, session_id, pieces, thoughts, sources, scoped_pap
         extra["scoped_paper"] = scoped_paper
     if workflows:
         extra["workflows"] = list(workflows)
+    if tool_trace:
+        extra["tool_trace"] = list(tool_trace)
+    if tool_fallback:
+        extra["tool_fallback"] = tool_fallback
     # 不在已经被取消的请求任务中 await；仍保留 Future，直至写盘结束。
     def save():
         if user_fingerprint:
@@ -5007,6 +5049,7 @@ async def stream_chat_response(
 
     协议(简单、可调试):
         data: {"type": "start",    "session_id": "..."}
+        data: {"type": "thinking_delta", "text": "..."}    ← 推理片段
         data: {"type": "delta",    "text": "..."}    ← 多次,逐段
         data: {"type": "done",     "reply": "...",   ← 最后一次,完整回复
                 "sources": [...], "session": {...}}
@@ -5464,6 +5507,18 @@ async def stream_chat_response(
     t_llm_req: Optional[float] = None
     t_first: Optional[float] = None
     usage: Optional[Dict[str, Any]] = None
+    tool_trace: Dict[str, Dict[str, Any]] = {}
+    tool_fallback = None
+    tools_active = (research_harness_enabled() and slash is None
+                    and need_search and bool(message.strip()))
+    effective_scoped_paper = scoped_paper or (str(rstat.get("scoped_paper") or "").strip() if query_scoped else "")
+    tool_context = {
+        "web_search_enabled": web_search, "ccf_only": ccf_only,
+        "project_text": project_text, "project_status": project_status,
+        "memory_text": memory_text, "memory_status": memory_status,
+        "scoped_paper": effective_scoped_paper,
+        "scoped_section": str(section or "").strip() if scoped_paper else "",
+    }
     sent_provenance = None
     try:
         t_llm_req = time.time()
@@ -5474,6 +5529,7 @@ async def stream_chat_response(
                 system_prompt=system_prompt, thinking=thinking, stream_control=control, provenance=provenance,
                 project_id=project_status.get("project_id", ""),
                 skill_catalog_prompt=catalog,
+                enable_tools=tools_active, tool_context=tool_context,
                 paper_reasoning_budget_tokens=reading_options.get("paper_reasoning_budget_tokens")))) as stream:
             async for evt in stream:
                 snapshot = provenance.snapshot()
@@ -5482,8 +5538,24 @@ async def stream_chat_response(
                     sent_provenance = snapshot
                 piece = (evt or {}).get("text") or ""
                 th = (evt or {}).get("thinking") or ""
+                if fallback := (evt or {}).get("tool_fallback"):
+                    tool_fallback = fallback
+                tool_event = (evt or {}).get("tool_event")
+                if tool_event:
+                    phase = tool_event.get("phase")
+                    if phase in {"start", "end"}:
+                        call_id = tool_event["call_id"]
+                        trace = tool_trace.setdefault(call_id, {
+                            **{key: tool_event[key] for key in ("call_id", "tool", "label", "arguments_preview")},
+                            "ok": None, "summary": "对话已停止，结果未确认", "duration_ms": None,
+                        })
+                        if phase == "end":
+                            trace.update({key: tool_event[key] for key in ("arguments_preview", "ok", "summary",
+                                                                          "duration_ms")})
+                    yield _sse({"type": "tool_event", **tool_event})
                 if th:
                     think_pieces.append(th)
+                    yield _sse({"type": "thinking_delta", "text": th})
                 if piece:
                     if t_first is None:
                         t_first = time.time()
@@ -5495,7 +5567,8 @@ async def stream_chat_response(
                     usage = evt.get("usage")
     except (asyncio.CancelledError, GeneratorExit):
         _save_stopped_reply(store, session_id, pieces, think_pieces, sources, scoped_paper, workflow_refs,
-                            generation_request["user_fingerprint"], memory_status, project_status, rstat, provenance, question=message)
+                            generation_request["user_fingerprint"], memory_status, project_status, rstat, provenance,
+                            question=message, tool_trace=list(tool_trace.values()), tool_fallback=tool_fallback)
         raise
     except StreamUnavailable:
         pass  # 未调用模型前发现客户端不支持流式，允许非流式兼容路径。
@@ -5537,7 +5610,8 @@ async def stream_chat_response(
                     yield _sse({"type": "delta", "text": piece})
         except (asyncio.CancelledError, GeneratorExit):
             _save_stopped_reply(store, session_id, pieces, [thinking_out], sources, scoped_paper, workflow_refs,
-                                generation_request["user_fingerprint"], memory_status, project_status, rstat, provenance, question=message)
+                                generation_request["user_fingerprint"], memory_status, project_status, rstat, provenance,
+                                question=message, tool_trace=list(tool_trace.values()), tool_fallback=tool_fallback)
             raise
     thinking = thinking_out
 
@@ -5546,6 +5620,10 @@ async def stream_chat_response(
     extra["generation_provenance"] = provenance.snapshot()
     extra["personal_memory"] = memory_status
     extra['research_project'] = project_status
+    if tool_trace:
+        extra["tool_trace"] = list(tool_trace.values())
+    if tool_fallback:
+        extra["tool_fallback"] = tool_fallback
     notice = local_search_notice(rstat)
     if notice:
         extra["local_search"] = notice
@@ -5596,6 +5674,7 @@ async def stream_chat_response(
         "thinking": thinking,
         "session": final_session,
         "generation_provenance": provenance.snapshot(),
+        **({"tool_fallback": tool_fallback} if tool_fallback else {}),
         "elapsed_ms": int((time.time() - t0) * 1000),
     })
 

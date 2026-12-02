@@ -321,6 +321,20 @@ def save_config(cfg: Optional[AppConfig] = None) -> bool:
         return False
 
 
+def _assert_llm_secret_origin_isolated(current_llm, candidate_llm, *, key_explicitly_set: bool) -> None:
+    if not getattr(current_llm, "llm_api_key", "") or key_explicitly_set:
+        return
+    # 与运行时一致：未识别的提供方也会走 OpenAI 兼容客户端并发送密钥。
+    candidate_provider = getattr(candidate_llm, "provider", "")
+    provider = str(candidate_provider or "").strip().lower() or "ollama"
+    if provider in {"ollama", "codex_cli", "minimax_code", "claude_code", "antigravity_cli"}:
+        return
+    current_url = str(getattr(current_llm, "llm_base_url", "") or "").rstrip("/")
+    candidate_url = str(getattr(candidate_llm, "llm_base_url", "") or "").rstrip("/")
+    if candidate_provider != getattr(current_llm, "provider", "") or candidate_url != current_url:
+        raise ValueError("服务地址或来源已改变，请填写新服务的 API Key 或先清除原密钥")
+
+
 def apply_flat_updates(payload):
     """先保存候选配置，再更新原对象；不让写盘失败产生假成功或丢掉旧设置。"""
     with _CONFIG_LOCK:
@@ -330,19 +344,29 @@ def apply_flat_updates(payload):
         candidate = copy.deepcopy(config)
         changes = []
         for key, value in payload.items():
-            if key in _SECRET_FIELDS and is_masked(value):
+            if key.startswith("_") or (key in _SECRET_FIELDS and is_masked(value)):
                 continue
             for group in ("general", "llm"):
-                if hasattr(getattr(candidate, group), key):
-                    setattr(getattr(candidate, group), key, value)
+                target = getattr(candidate, group)
+                if hasattr(target, key) and not callable(getattr(target, key)):
+                    setattr(target, key, value)
                     changes.append((group, key, value))
                     break
         if not changes:
             return 0
+        key = payload.get("llm_api_key")
+        _assert_llm_secret_origin_isolated(config.llm, candidate.llm,
+                                           key_explicitly_set=isinstance(key, str) and not is_masked(key))
         if save_config(candidate) is not True:
             raise OSError("配置未保存，磁盘不可写或写入失败；原配置仍在使用")
+        # 同时发布地址、提供方和密钥，避免并发建连读到半套新配置。
+        replace_llm = any(group == "llm" and key in {"provider", "llm_base_url", "llm_api_key"}
+                          for group, key, _ in changes)
+        if replace_llm:
+            config.llm = candidate.llm
         for group, key, value in changes:
-            setattr(getattr(config, group), key, value)
+            if group != "llm" or not replace_llm:
+                setattr(getattr(config, group), key, value)
         return len(changes)
 
 
@@ -557,18 +581,22 @@ def _coerce_value(key: str, value: Any):
     return False, None
 
 
-def _apply_import(data: Dict[str, Any]):
-    """把导入数据写入 config（未知键忽略、类型纠正、失败跳过）。
+def _apply_import(data: Dict[str, Any], target_config=None):
+    """校验后应用导入数据（未知键忽略、类型纠正、失败跳过）。
 
     返回 (applied, skipped)：applied 为成功写入的键数，skipped 为中文原因列表。
     """
-    applied = 0
+    target_config = config if target_config is None else target_config
+    candidate_llm = copy.deepcopy(target_config.llm)
+    general_changes = []
+    llm_applied = 0
     skipped: list = []
 
     for group_name in ("general", "llm"):
-        target = getattr(config, group_name, None)
+        target = getattr(target_config, group_name, None)
         if target is None:
             continue
+        fields = _model_dict(target)
 
         section = data.get(group_name)
         if section is None:
@@ -578,7 +606,7 @@ def _apply_import(data: Dict[str, Any]):
             continue
 
         for key, value in section.items():
-            if not isinstance(key, str) or not hasattr(target, key):
+            if key not in fields:
                 skipped.append(f"{group_name}.{key}: 未知配置项，已忽略")
                 continue
             # 打码后的密钥：保留原值，避免"导出再导入"把自己的 Key 洗掉
@@ -591,13 +619,30 @@ def _apply_import(data: Dict[str, Any]):
                     f"{group_name}.{key}: 类型不匹配（{_type_name(value)} → 期望{_expect_name(key)}），已跳过"
                 )
                 continue
+            if group_name == "general":
+                general_changes.append((key, converted))
+                continue
             try:
-                setattr(target, key, converted)
+                setattr(candidate_llm, key, converted)
             except Exception as e:
                 skipped.append(f"{group_name}.{key}: 写入失败（{type(e).__name__}），已跳过")
                 continue
-            applied += 1
+            llm_applied += 1
 
+    llm_data = data.get("llm")
+    key = llm_data.get("llm_api_key") if isinstance(llm_data, dict) else None
+    _assert_llm_secret_origin_isolated(target_config.llm, candidate_llm,
+                                       key_explicitly_set=isinstance(key, str) and not is_masked(key))
+    if llm_applied:
+        target_config.llm = candidate_llm
+    applied = llm_applied
+    for key, converted in general_changes:
+        try:
+            setattr(target_config.general, key, converted)
+        except Exception as e:
+            skipped.append(f"general.{key}: 写入失败（{type(e).__name__}），已跳过")
+            continue
+        applied += 1
     return applied, skipped
 
 
@@ -671,39 +716,23 @@ def register_config_routes(app):
         前端拿到打码值后原样回传是很自然的事，这里必须挡住，
         否则一次普通的「改个温度」就会把用户的 Key 洗掉。
         """
-        if 'paper_reasoning_budget_tokens' in body:
-            from core.reasoning_budget import validate_budget
-            try:validate_budget(body['paper_reasoning_budget_tokens'])
-            except ValueError as exc:
-                from fastapi import HTTPException
-                raise HTTPException(400,str(exc)) from exc
-        skipped: list[str] = []
-        if 'paper_reasoning_budget_tokens' in body:
-            updates={}
-            for key,value in body.items():
-                if not hasattr(config.llm,key):continue
-                if key in _SECRET_FIELDS and is_masked(value):
-                    skipped.append(f"{key}: 密钥已打码（{MASKED_SECRET}），保留原值")
-                else:updates[key]=value
-            try:apply_flat_updates(updates)
-            except (ValueError,OSError) as exc:
-                from fastapi import HTTPException
-                raise HTTPException(400 if isinstance(exc,ValueError) else 503,str(exc)) from exc
-            return {"status":"ok","settings":mask_secrets(_model_dict(config.llm)),"skipped":skipped}
+        from fastapi import HTTPException
 
-        for k, v in body.items():
-            if not hasattr(config.llm, k):
+        skipped: list[str] = []
+        updates = {}
+        fields = _model_dict(config.llm)
+        for key, value in body.items():
+            if key not in fields:
                 continue
-            if k in _SECRET_FIELDS and is_masked(v):
-                skipped.append(f"{k}: 密钥已打码（{MASKED_SECRET}），保留原值")
-                continue
-            setattr(config.llm, k, v)
-        save_config()
-        if HAS_PYDANTIC:
-            return {"status": "ok", "settings": mask_secrets(config.llm.dict()),
-                    "skipped": skipped}
-        return {"status": "ok", "settings": mask_secrets(asdict(config.llm)),
-                "skipped": skipped}
+            if key in _SECRET_FIELDS and is_masked(value):
+                skipped.append(f"{key}: 密钥已打码（{MASKED_SECRET}），保留原值")
+            else:
+                updates[key] = value
+        try:
+            apply_flat_updates(updates)
+        except (ValueError, OSError) as exc:
+            raise HTTPException(400 if isinstance(exc, ValueError) else 503, str(exc)) from exc
+        return {"status": "ok", "settings": mask_secrets(_model_dict(config.llm)), "skipped": skipped}
 
     # ── A-025-1：配置导入导出 ──
 
@@ -758,15 +787,22 @@ def register_config_routes(app):
         if not isinstance(data, dict):
             return _bad(f"导入数据必须是 JSON 对象（实际是{_type_name(data)}）")
 
-        applied, skipped = _apply_import(data)
-
-        if applied <= 0:
-            detail = "；".join(str(s) for s in skipped[:3])
-            msg = f"没有可应用的配置项：{detail}" if detail else "没有可应用的配置项（未知键已忽略）"
-            return _bad(msg, skipped)
-
-        if not save_config():
-            return _bad("写入配置文件失败，请检查 memory_store/ 目录权限")
+        with _CONFIG_LOCK:
+            candidate = copy.deepcopy(config)
+            try:
+                applied, skipped = _apply_import(data, candidate)
+            except ValueError as exc:
+                return _bad(str(exc))
+            if applied <= 0:
+                detail = "；".join(str(s) for s in skipped[:3])
+                msg = f"没有可应用的配置项：{detail}" if detail else "没有可应用的配置项（未知键已忽略）"
+                return _bad(msg, skipped)
+            if not save_config(candidate):
+                return _bad("写入配置文件失败，请检查 memory_store/ 目录权限")
+            if config.llm != candidate.llm:
+                config.llm = candidate.llm
+            for key, value in _model_dict(candidate.general).items():
+                setattr(config.general, key, value)
 
         return {
             "status": "ok",
@@ -847,9 +883,17 @@ def register_config_routes(app):
             return {"status": "ok", "category": category, "key": key,
                     "value": converted, "changed": False}
 
-        setattr(group, key, converted)
-        if not save_config():
-            return _bad("保存配置失败，请检查 memory_store/ 目录权限", status_code=500)
+        if category == "llm" and key in {"provider", "llm_base_url"}:
+            try:
+                apply_flat_updates({key: converted})
+            except ValueError as exc:
+                return _bad(str(exc))
+            except OSError as exc:
+                return _bad(str(exc), status_code=500)
+        else:
+            setattr(group, key, converted)
+            if not save_config():
+                return _bad("保存配置失败，请检查 memory_store/ 目录权限", status_code=500)
 
         notify_change(category, key, converted)
 

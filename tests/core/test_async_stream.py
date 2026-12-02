@@ -37,6 +37,66 @@ def test_full_queue_applies_backpressure_and_cancel_closes_generator():
     asyncio.run(go())
 
 
+def test_external_stop_wakes_waiting_consumer_before_blocked_producer_exits():
+    reading = threading.Event()
+    release = threading.Event()
+    control = StreamControl()
+
+    def factory(_):
+        yield "第一段"
+        reading.set()
+        assert release.wait(2)
+        yield "停止后不再交付"
+
+    async def go():
+        first = asyncio.Event()
+
+        async def consume():
+            received = []
+            async for value in stream_in_thread(factory, capacity=1, control=control):
+                received.append(value)
+                first.set()
+            return received
+
+        consumer = asyncio.create_task(consume())
+        try:
+            await asyncio.wait_for(first.wait(), 1)
+            assert await asyncio.to_thread(reading.wait, 1)
+            assert not consumer.done()
+            await asyncio.to_thread(control.stop)
+            assert await asyncio.wait_for(consumer, 0.5) == ["第一段"]
+        finally:
+            release.set()
+            await settled()
+
+    asyncio.run(go())
+
+
+def test_external_stop_exits_with_full_queue():
+    full = threading.Event()
+    control = StreamControl()
+
+    def factory(_):
+        yield "已读取"
+        yield "尚在队列"
+        full.set()
+        yield "等待入队"
+
+    async def go():
+        stream = stream_in_thread(factory, capacity=1, control=control)
+        try:
+            assert await anext(stream) == "已读取"
+            assert await asyncio.to_thread(full.wait, 1)
+            control.stop()
+            with pytest.raises(StopAsyncIteration):
+                await asyncio.wait_for(anext(stream), 0.5)
+        finally:
+            await stream.aclose()
+            await settled()
+
+    asyncio.run(go())
+
+
 def test_error_after_partial_content_is_forwarded_once_and_closed():
     closed=threading.Event()
     def factory(control):

@@ -1,9 +1,10 @@
-"""本地 CLI Agent 执行与推理引擎（Claude Code / MiniMax Code / Codex CLI）。
+"""本地 CLI Agent 执行与推理引擎（Claude Code / MiniMax Code / Codex CLI / Antigravity CLI）。
 
 无需配置裸大模型 API Key，直接调用本机已安装并登录的 CLI Agent：
 - ``claude_code``  -> ``claude -p``（Claude Code）
 - ``minimax_code`` -> ``mcode exec``（MiniMax Code）
-- ``codex_cli``    -> ``codex exec``（Codex CLI）
+- ``codex_cli``    -> ``codex app-server``（可回退至 ``codex exec``）
+- ``antigravity_cli`` -> ``agy``（stream-json）
 
 兼容从 Finder 双击打开的 macOS ``.app``：自动补全 ``/opt/homebrew/bin``、
 ``/usr/local/bin``、``~/.local/bin`` 等路径，确保 shebang ``#!/usr/bin/env node`` 可解析。
@@ -26,6 +27,8 @@ from pathlib import Path
 from queue import Empty, Queue
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
+from core.academic_prompts import RESEARCH_ASSISTANT_IDENTITY_PROMPT, build_research_assistant_identity_prompt
+
 _PROVIDER_SEMAPHORES: Dict[str, threading.Semaphore] = {
     # mcode exec 启动/收尾会写本地共享 SQLite 会话库，高并发同时拉起易触发 database is locked
     "minimax_code": threading.Semaphore(4),
@@ -47,7 +50,15 @@ _QUOTA_NON_LOCK_MARKERS: Tuple[str, ...] = (
     "insufficient_quota",
     "quota_exceeded",
     "usage_limit",
+    "额度不足",
+    "余额不足",
 )
+_MINIMAX_EXEC_FAILURES = {
+    "quota_exhausted": "quota_exceeded：模型服务额度已用尽",
+    "rate_limited": "rate_limited：服务限流或请求过于频繁",
+    "invalid_model": "invalid_model：模型名无效",
+    "sqlite_busy": "sqlite_busy：本地会话库繁忙",
+}
 
 
 def _is_transient_cli_lock(stdout_s: str, stderr_s: str) -> bool:
@@ -55,6 +66,25 @@ def _is_transient_cli_lock(stdout_s: str, stderr_s: str) -> bool:
     if any(marker in combined for marker in _QUOTA_NON_LOCK_MARKERS):
         return False
     return any(marker in combined for marker in _TRANSIENT_LOCK_MARKERS)
+
+
+def _classify_minimax_error(stdout_s: str, stderr_s: str, *, locked: bool = False) -> str:
+    """识别失败原因，只返回受控类别。"""
+    combined = f"{stdout_s}\n{stderr_s}".lower()
+    if any(marker in combined for marker in _QUOTA_NON_LOCK_MARKERS):
+        return "quota_exhausted"
+    if re.search(r"(?<!\d)(?:429|529)(?!\d)", combined) or any(marker in combined for marker in (
+        "rate_limit", "too many requests", "限流", "请求过于频繁",
+    )):
+        return "rate_limited"
+    if any(marker in combined for marker in (
+        "unknown model", "invalid model", "model not found", "unsupported model", "not in whitelist",
+        "模型不存在", "不支持的模型", "未提供请求的模型配置",
+    )):
+        return "invalid_model"
+    if locked or _is_transient_cli_lock(stdout_s, stderr_s):
+        return "sqlite_busy"
+    return ""
 
 
 def _stagger_minimax_launch(min_gap_s: float = 0.25) -> None:
@@ -83,7 +113,13 @@ CLI_AGENT_SPECS: Dict[str, Dict[str, str]] = {
         "binary": "codex",
         "label": "Codex CLI",
         "default_model": "codex-cli (本地默认)",
-        "description": "调用本机已登录的 Codex CLI（codex exec），无需配置 API Key",
+        "description": "通过本机已登录的 Codex CLI 进行流式对话，无需配置 API Key",
+    },
+    "antigravity_cli": {
+        "binary": "agy",
+        "label": "Antigravity CLI",
+        "default_model": "antigravity-cli (本地默认)",
+        "description": "调用本机已登录的 Antigravity CLI（agy），免 API Key 使用 Gemini 4 / Claude 5.5 等模型",
     },
 }
 
@@ -93,12 +129,21 @@ _AGENT_ENV_OVERRIDES = {
     "claude_code": "RA_CLAUDE_BIN",
     "minimax_code": "RA_MCODE_BIN",
     "codex_cli": "RA_CODEX_BIN",
+    "antigravity_cli": "RA_AGY_BIN",
 }
 _PROVIDER_CREDENTIALS = {
     "claude_code": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"),
     "minimax_code": ("MINIMAX_API_KEY",),
     "codex_cli": ("OPENAI_API_KEY", "CODEX_API_KEY"),
+    "antigravity_cli": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
 }
+_AGY_EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+_AGY_AUTH_MARKERS = ("authentication required", "not authenticated", "login required")
+_AGY_LOGIN_HINT = "Antigravity CLI 尚未登录，请先在终端运行 agy 完成登录"
+_AGY_MODEL_CACHE_TTL = 60.0
+_AGY_MODEL_CACHE: Dict[str, Tuple[float, Tuple[str, ...]]] = {}
+_AGY_MODEL_CACHE_LOCK = threading.Lock()
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 _USAGE_EVENT_TYPES = ("result", "turn.completed", "response.completed", "message_stop")
 _USAGE_RESULT_FIELDS = {"total_cost_usd", "is_error", "subtype", "session_id"}
 
@@ -133,8 +178,6 @@ def build_agent_env(provider: str = "") -> Dict[str, str]:
     env = dict(os.environ)
     env.pop("CLAUDECODE", None)
     if provider:
-        env.pop("GEMINI_API_KEY", None)
-        env.pop("GOOGLE_API_KEY", None)
         for owner, names in _PROVIDER_CREDENTIALS.items():
             if owner != provider:
                 for name in names:
@@ -202,6 +245,99 @@ def _minimax_model_names() -> List[str]:
     return list(dict.fromkeys(sections["model_order"] + sections["whitelist"]))
 
 
+_MINIMAX_KNOWN_MODELS = (
+    "minimax/MiniMax-M3.1-Flash", "minimax/MiniMax-M3",
+    "minimax/MiniMax-M2.7-highspeed", "minimax/MiniMax-M2.7",
+)
+
+
+def _minimax_model_key(name: str) -> str:
+    return re.sub(r"[-_.\s]+", "", name.lower()).removeprefix("minimax")
+
+
+def normalize_minimax_model(model: str, available: Optional[List[str]] = None) -> str:
+    """优先匹配原型号名，分隔符变体只在唯一命中时修正。"""
+    model = (model or "").strip()
+    if not model or model == CLI_AGENT_SPECS["minimax_code"]["default_model"]:
+        return ""
+    provider, _, name = model.rpartition("/")
+    if provider.lower() not in ("", "minimax"):
+        return model
+
+    candidates = {}
+    listed = _minimax_model_names() if available is None else available
+    for candidate in (*listed, *_MINIMAX_KNOWN_MODELS):
+        owner, _, candidate_name = candidate.rpartition("/")
+        if owner.lower() in ("", "minimax") and candidate_name:
+            candidates.setdefault(candidate_name.lower(), candidate_name)
+
+    exact = candidates.get(name.lower())
+    if exact is not None:
+        return f"minimax/{exact}" if provider else exact
+    key = _minimax_model_key(name)
+    matches = [candidate for candidate in candidates.values() if _minimax_model_key(candidate) == key]
+    return f"minimax/{matches[0]}" if len(matches) == 1 else model
+
+
+def _cached_antigravity_models(binary: str) -> Tuple[str, ...]:
+    with _AGY_MODEL_CACHE_LOCK:
+        cached = _AGY_MODEL_CACHE.get(binary)
+        if cached and time.monotonic() - cached[0] < _AGY_MODEL_CACHE_TTL:
+            return cached[1]
+    return ()
+
+
+def _clear_antigravity_model_cache() -> None:
+    with _AGY_MODEL_CACHE_LOCK:
+        _AGY_MODEL_CACHE.clear()
+
+
+def _antigravity_model_names(
+    binary: str, *, timeout: float = 12.0, force_refresh: bool = False,
+) -> Tuple[List[str], str]:
+    if not force_refresh and (cached := _cached_antigravity_models(binary)):
+        return list(cached), ""
+    try:
+        out = subprocess.check_output(
+            [binary, "models"], stderr=subprocess.STDOUT, timeout=timeout,
+            env=build_agent_env("antigravity_cli"),
+        )
+    except subprocess.CalledProcessError:
+        return [], _AGY_LOGIN_HINT
+    except (OSError, subprocess.TimeoutExpired):
+        return [], ""
+
+    output = _ANSI_ESCAPE.sub("", out.decode("utf-8", errors="replace"))
+    if any(marker in output.lower() for marker in _AGY_AUTH_MARKERS):
+        return [], _AGY_LOGIN_HINT
+    models = {}
+    for line in output.split("\n"):
+        line = line.rstrip("\r").rsplit("\r", 1)[-1].strip()
+        if match := re.match(r"^([a-zA-Z0-9][a-zA-Z0-9._-]{2,})(?:\t+|\s{2,})(.+)$", line):
+            models[match[1]] = None
+    if models:
+        with _AGY_MODEL_CACHE_LOCK:
+            _AGY_MODEL_CACHE[binary] = (time.monotonic(), tuple(models))
+    return list(models), ""
+
+
+def _resolve_antigravity_model_and_effort(
+    binary: str, model: str, *, thinking=None, reasoning_effort=None,
+) -> Tuple[str, Optional[str]]:
+    effort = str(reasoning_effort or "").strip().lower()
+    if thinking is False and effort in ("", "default"):
+        effort = "low"
+    effort = effort if effort in _AGY_EFFORT_LEVELS else None
+    if not model or model == CLI_AGENT_SPECS["antigravity_cli"]["default_model"]:
+        return "", effort
+    base, _, suffix = model.rpartition("-")
+    if suffix in _AGY_EFFORT_LEVELS and effort and suffix != effort:
+        sibling = f"{base}-{effort}"
+        if sibling in _cached_antigravity_models(binary):
+            model = sibling
+    return model, None
+
+
 def probe_agent(provider: str, *, timeout: float = 5.0) -> Dict[str, Any]:
     """只读探测本地 CLI Agent 是否已安装并读取版本号（不发起模型生成）。"""
     key = str(provider or "").strip().lower()
@@ -215,7 +351,7 @@ def probe_agent(provider: str, *, timeout: float = 5.0) -> Dict[str, Any]:
             "status": "error",
             "version": "",
             "message": f"未知的本地 CLI Agent: {key}",
-            "suggestion": "可选值：claude_code / minimax_code / codex_cli",
+            "suggestion": "可选值：claude_code / minimax_code / codex_cli / antigravity_cli",
         }
     binary = find_agent_binary(key)
     if not binary:
@@ -241,19 +377,24 @@ def probe_agent(provider: str, *, timeout: float = 5.0) -> Dict[str, Any]:
         version = lines[0][:80] if lines else ""
     except Exception:
         version = ""
-    model_names = (_minimax_model_names() if key == "minimax_code" else []) or [spec["default_model"]]
+    listed, auth_hint = [], ""
+    if key == "minimax_code":
+        listed = _minimax_model_names()
+    elif key == "antigravity_cli":
+        listed, auth_hint = _antigravity_model_names(binary, timeout=max(float(timeout), 12.0))
+    model_names = listed or [spec["default_model"]]
     return {
         "provider": key,
         "label": spec["label"],
         "binary": binary,
         "installed": True,
-        "status": "ok",
+        "status": "warn" if auth_hint else "ok",
         "version": version,
         "default_model": spec["default_model"],
         "models": len(model_names),
         "model_names": model_names,
-        "message": f"{spec['label']} 已就绪" + (f"（{version}）" if version else ""),
-        "suggestion": None,
+        "message": auth_hint or (f"{spec['label']} 已就绪" + (f"（{version}）" if version else "")),
+        "suggestion": "请在终端运行 agy 完成账号登录，或登录本机 Antigravity 桌面端" if auth_hint else None,
     }
 
 
@@ -316,7 +457,7 @@ def _exact_cli_usage(provider: str, usage: Any) -> Optional[Dict[str, Any]]:
         "thinking_tokens": thinking_tokens, "total_tokens": total_tokens,
         "source": "exact_cli_json", "available": True, "estimated": False,
     }
-    if provider == "minimax_code":
+    if provider in ("minimax_code", "antigravity_cli"):
         result.update(prompt_tokens=input_tokens, completion_tokens=output_tokens)
         cache_tokens = usage.get("cacheReadTokens", usage.get("cachedReadTokens", usage.get("cache_read_tokens")))
         if type(cache_tokens) is int and cache_tokens >= 0:
@@ -337,7 +478,9 @@ def extract_cli_usage(
         event = _json_object(line)
         if event is None:
             continue
-        if event.get("type") not in _USAGE_EVENT_TYPES and not _USAGE_RESULT_FIELDS.intersection(event):
+        if event.get("event") == "result" and isinstance(event.get("result"), dict):
+            event = event["result"]
+        elif event.get("type") not in _USAGE_EVENT_TYPES and not _USAGE_RESULT_FIELDS.intersection(event):
             continue
         if usage := _exact_cli_usage(provider, event.get("usage")):
             return usage
@@ -526,10 +669,7 @@ def _run_subprocess(
                 pipe_threads[stream] = thread
 
             while True:
-                cancelled = (
-                    (cancel_event is not None and cancel_event.is_set())
-                    or (stream_control is not None and getattr(stream_control, "is_cancelled", lambda: False)())
-                )
+                cancelled = _is_cancelled(cancel_event, stream_control)
                 if cancelled:
                     break
                 if proc.poll() is not None:
@@ -579,10 +719,16 @@ def _minimax_acp_enabled() -> bool:
     )
 
 
+def _codex_app_server_enabled() -> bool:
+    return os.environ.get("RA_CODEX_TRANSPORT", "app_server").strip().lower() not in ("exec", "0", "off")
+
+
 def _is_cancelled(cancel_event=None, stream_control=None) -> bool:
+    stopped = getattr(stream_control, "stopped", None)
     return bool(
         (cancel_event is not None and cancel_event.is_set())
         or (stream_control is not None and getattr(stream_control, "is_cancelled", lambda: False)())
+        or (isinstance(stopped, threading.Event) and stopped.is_set())
     )
 
 
@@ -676,6 +822,7 @@ class _MinimaxExecEvents:
         self.recognized = False
         self.final_text = ""
         self.locked = False
+        self.error_message = ""
 
     def feed(self, line):
         self.locked |= _is_transient_cli_lock(line, "")
@@ -689,10 +836,15 @@ class _MinimaxExecEvents:
         if event_type == "turn.completed":
             self.receipt["usage"] = event.get("usage")
             self.receipt["reported_model"] = _minimax_model_name(event.get("model"))
-        elif event_type == "exec.completed":
-            result = event.get("result")
-            if isinstance(result, dict) and isinstance(result.get("output"), str):
-                self.final_text = result["output"]
+        elif event_type in ("turn.failed", "exec.completed"):
+            result = event if event_type == "turn.failed" else event.get("result")
+            if isinstance(result, dict):
+                if event_type == "turn.failed" or result.get("status") == "failed":
+                    error = result.get("error")
+                    if isinstance(error, dict) and isinstance(error.get("message"), str):
+                        self.error_message = "\n".join(filter(None, (self.error_message, error["message"])))
+                elif isinstance(result.get("output"), str):
+                    self.final_text = result["output"]
         elif event_type in ("item.started", "item.updated", "item.completed"):
             item = event.get("item")
             if not isinstance(item, dict) or item.get("type") not in ("reasoning", "agent_message"):
@@ -713,7 +865,11 @@ class _MinimaxExecEvents:
         return None
 
 
-def _iter_minimax_exec(binary, prompt, *, model, effort, timeout, stream_control, cancel_event):
+def _iter_minimax_exec(
+    binary, prompt, *, model, effort, timeout, stream_control, cancel_event, system_prompt: str = "",
+):
+    model = normalize_minimax_model(model)
+    effective_system = build_research_assistant_identity_prompt(system_prompt)
     cmd = [
         binary, "exec", "--input", "-", "--mode", "lightweight", "--permission", "off",
         "--max-steps", "1", "--output-format", "stream-json", "--timeout", f"{timeout}s",
@@ -744,24 +900,27 @@ def _iter_minimax_exec(binary, prompt, *, model, effort, timeout, stream_control
                     args["cancel_event"] = cancel_event
                 if _is_cancelled(cancel_event, stream_control):
                     return {"stopReason": "cancelled"}
+                prompt_file = Path(cwd) / "system_prompt.txt"
+                prompt_file.write_text(effective_system, encoding="utf-8", newline="\n")
+                exec_cmd = [*cmd, "--system-prompt-file", str(prompt_file)]
                 if _run_subprocess is not _ORIG_RUN_SUBPROCESS:
-                    rc, stdout, stderr, cancelled = _run_subprocess(cmd, **args)
+                    rc, stdout, stderr, cancelled = _run_subprocess(exec_cmd, **args)
                     if not cancelled:
                         for line in stdout.splitlines():
                             if delta := parsed.feed(line):
                                 emitted = True
                                 yield delta
-                        if not parsed.recognized and not (rc and (parsed.locked or _is_transient_cli_lock("", stderr))):
+                        if rc == 0 and not parsed.recognized:
                             text, thinking = _split_thinking_safe(stdout)
                             if text or thinking:
                                 emitted = True
                                 parsed.has_text = bool(text)
                                 yield {"text": text, "thinking": thinking, "done": False}
                             parsed.receipt["normalized_usage"] = extract_cli_usage(
-                                "minimax_code", stdout, prompt, text, thinking,
+                                "minimax_code", stdout, f"{effective_system}\n{prompt}", text, thinking,
                             )
                 else:
-                    with closing(_stream_subprocess(cmd, **args)) as lines:
+                    with closing(_stream_subprocess(exec_cmd, **args)) as lines:
                         while True:
                             try:
                                 line = next(lines)
@@ -776,17 +935,188 @@ def _iter_minimax_exec(binary, prompt, *, model, effort, timeout, stream_control
 
         if cancelled or _is_cancelled(cancel_event, stream_control):
             return {**parsed.receipt, "stopReason": "cancelled"}
-        if rc and not emitted and (parsed.locked or _is_transient_cli_lock("", stderr)) and attempt < 3:
-            retry_at = time.monotonic() + 1.2 * (attempt + 1) + random.uniform(0.2, 0.8)
-            while not _is_cancelled(cancel_event, stream_control) and time.monotonic() < retry_at:
-                time.sleep(0.05)
-            continue
         if rc:
-            raise RuntimeError(f"MiniMax Code 调用失败（退出码 {rc}）")
+            category = _classify_minimax_error(parsed.error_message, stderr, locked=parsed.locked)
+            if category == "sqlite_busy" and not emitted and attempt < 3:
+                retry_at = time.monotonic() + 1.2 * (attempt + 1) + random.uniform(0.2, 0.8)
+                while not _is_cancelled(cancel_event, stream_control) and time.monotonic() < retry_at:
+                    time.sleep(0.05)
+                continue
+            detail = f"MiniMax Code 调用失败（退出码 {rc}）"
+            if category:
+                detail += f"：{_MINIMAX_EXEC_FAILURES[category]}"
+            raise RuntimeError(detail)
         if parsed.final_text and not parsed.has_text:
             text, thinking = _split_thinking_safe(parsed.final_text)
             yield {"text": text, "thinking": thinking if not emitted else "", "done": False}
         return parsed.receipt
+
+
+class _AntigravityStreamEvents:
+    """读取 agy 的增量输出和最终回执。"""
+
+    def __init__(self):
+        self.receipt = {}
+        self.recognized = False
+        self.has_text = False
+        self.step_usage = None
+        self.last_tool_event = ""
+        self.error_message = ""
+        self.failed = False
+        self.final_text = ""
+        self.denied_actions = []
+
+    def feed(self, line):
+        self.last_tool_event = ""
+        event = _json_object(line)
+        if event is None:
+            return None
+        event_type = event.get("event")
+        if event_type == "init":
+            self.recognized = True
+            init = event.get("init")
+            if isinstance(init, dict) and isinstance(init.get("model"), str):
+                self.receipt["reported_model"] = init["model"]
+        elif event_type == "step_update":
+            self.recognized = True
+            step = event.get("step_update")
+            if not isinstance(step, dict):
+                return None
+            step_type = step.get("step_type")
+            delta = step.get("text_delta")
+            if step_type == "agent_response":
+                if isinstance(step.get("usage"), dict) and step["usage"]:
+                    self.step_usage = step["usage"]
+                if isinstance(delta, str) and delta:
+                    self.has_text = True
+                    return {"text": delta, "thinking": "", "done": False}
+            elif step_type in ("thinking", "thought", "reasoning"):
+                if isinstance(delta, str) and delta:
+                    return {"text": "", "thinking": delta, "done": False}
+            elif step_type == "tool" and isinstance(step.get("tool_name"), str):
+                self.last_tool_event = step["tool_name"]
+        else:
+            if event_type == "result":
+                result = event.get("result")
+            elif (
+                event.get("status") in ("SUCCESS", "ERROR", "CANCELED", "INTERRUPTED")
+                and ("response" in event or "error" in event)
+            ):
+                result = event
+            else:
+                return None
+            if not isinstance(result, dict):
+                return None
+            self.recognized = True
+            self.receipt["usage"] = result.get("usage")
+            status = str(result.get("status") or "").upper()
+            if status == "ERROR":
+                self.error_message = str(result.get("error") or "")
+                self.failed = True
+            elif status in ("CANCELED", "INTERRUPTED"):
+                self.receipt["stopReason"] = "cancelled"
+            if isinstance(result.get("response"), str):
+                self.final_text = result["response"]
+            self.denied_actions = result.get("denied_actions") or []
+        return None
+
+    def finish(self):
+        if self.step_usage and not self.receipt.get("usage"):
+            self.receipt["usage"] = self.step_usage
+        return self.receipt
+
+
+def _classify_antigravity_error(error_text: str, stderr: str) -> str:
+    combined = f"{error_text}\n{stderr}".lower()
+    if any(marker in combined for marker in (*_AGY_AUTH_MARKERS, "unauthenticated")):
+        return "尚未登录，请先在终端运行 agy 完成账号登录"
+    if re.search(r"\b429\b|quota|rate[ _-]?limit|too many requests|resource_exhausted", combined):
+        return "额度不足或请求频率受限"
+    if any(marker in combined for marker in ("invalid model", "unknown model", "model not found", "conflicts with --effort")):
+        return "所选模型不可用，请在设置或模型面板重新选择"
+    return "执行失败，请在终端检查 agy 的运行状态"
+
+
+def _antigravity_command(binary, settings_file, settings, timeout):
+    settings_file.write_text(json.dumps(settings) + "\n", encoding="utf-8", newline="\n")
+    return [
+        binary, "--input-format", "stream-json", "--output-format", "stream-json",
+        "--disable-slash-commands", "--settings", str(settings_file),
+        "--print-timeout", f"{int(timeout)}s",
+    ]
+
+
+def _antigravity_prompt(content: str) -> str:
+    return json.dumps({"event": "user", "message": {"content": content}}, ensure_ascii=False) + "\n"
+
+
+_AGY_SESSION_SETTINGS = {
+    "agentMode": "",
+    "allowNonWorkspaceAccess": False,
+    "disableSlashCommands": True,
+    "notifications": False,
+}
+
+
+def _iter_antigravity_exec(
+    binary, system, user, *, model, thinking, reasoning_effort, timeout, stream_control, cancel_event,
+):
+    if _is_cancelled(cancel_event, stream_control):
+        return {"stopReason": "cancelled"}
+    effective_system = build_research_assistant_identity_prompt(system)
+    chat_guidance = (
+        f"{effective_system}\n\n"
+        "当前为纯文本科研对话模式，已关闭本地命令行、浏览器与文件读写工具；请勿调用任何内置工具，直接用文字作答。"
+    )
+    prompt = _antigravity_prompt(f"[System Instructions]\n{chat_guidance}\n\n[User Request]\n{user}")
+    parsed = _AntigravityStreamEvents()
+    with tempfile.TemporaryDirectory(prefix="ra_antigravity_cli_") as cwd:
+        for filename in ("system_prompt.md", "AGENTS.md"):
+            (Path(cwd) / filename).write_text(effective_system, encoding="utf-8", newline="\n")
+        cmd = _antigravity_command(
+            binary, Path(cwd) / "settings.json", {**_AGY_SESSION_SETTINGS, "toolPermission": "strict"}, timeout,
+        )
+        resolved_model, resolved_effort = _resolve_antigravity_model_and_effort(
+            binary, model, thinking=thinking, reasoning_effort=reasoning_effort,
+        )
+        if resolved_model:
+            cmd += ["--model", resolved_model]
+        if resolved_effort:
+            cmd += ["--effort", resolved_effort]
+        args = dict(prompt=prompt, cwd=cwd, timeout=timeout, stream_control=stream_control, provider="antigravity_cli")
+        if _run_subprocess is not _ORIG_RUN_SUBPROCESS:
+            cancel_args = {} if cancel_event is None else {"cancel_event": cancel_event}
+            rc, stdout, stderr, cancelled = _run_subprocess(cmd, **args, **cancel_args)
+            if not cancelled:
+                for line in stdout.splitlines():
+                    if delta := parsed.feed(line):
+                        yield delta
+                if rc == 0 and not parsed.recognized:
+                    parsed.final_text = stdout
+        else:
+            with closing(_stream_subprocess(cmd, **args, cancel_event=cancel_event)) as lines:
+                while True:
+                    try:
+                        line = next(lines)
+                    except StopIteration as done:
+                        rc, stderr, cancelled = done.value
+                        break
+                    if delta := parsed.feed(line):
+                        yield delta
+
+    receipt = parsed.finish()
+    if cancelled or receipt.get("stopReason") == "cancelled" or _is_cancelled(cancel_event, stream_control):
+        return {**receipt, "stopReason": "cancelled"}
+    if rc or parsed.failed:
+        detail = _classify_antigravity_error(parsed.error_message, stderr)
+        raise RuntimeError(f"Antigravity CLI：{detail}")
+    if not parsed.has_text:
+        if parsed.final_text:
+            text, thought = _split_thinking_safe(parsed.final_text)
+            yield {"text": text, "thinking": thought, "done": False}
+        elif parsed.denied_actions:
+            raise RuntimeError("Antigravity CLI 尝试调用受限工具而被安全策略拦截，请重试或使用代码工作台执行本地操作")
+    return receipt
 
 
 class CLIAgentClient:
@@ -803,11 +1133,14 @@ class CLIAgentClient:
             spec = CLI_AGENT_SPECS[key]
             raise RuntimeError(f"本机未找到 {spec['label']}（{spec['binary']}），请先安装并登录")
         self.provider = key
+        self.supports_dynamic_tools = key == "codex_cli"
         self.binary = binary
         self._spec = CLI_AGENT_SPECS[key]
         cleaned_model = str(model or "").strip()
         if cleaned_model == self._spec["default_model"]:
             cleaned_model = ""
+        if key == "minimax_code" and cleaned_model:
+            cleaned_model = normalize_minimax_model(cleaned_model)
         self.custom_model = cleaned_model
         self.model = cleaned_model or self._spec["default_model"]
         self.base_url = f"cli://{key}"
@@ -830,6 +1163,7 @@ class CLIAgentClient:
     ) -> Dict[str, Any]:
         sys_text = str(system or "").strip()
         usr_text = str(user or "").strip()
+        effective_system = build_research_assistant_identity_prompt(sys_text)
         timeout = self._effective_timeout(max_tokens)
         started = time.monotonic()
         cancel_args = {} if cancel_event is None else {"cancel_event": cancel_event}
@@ -843,17 +1177,19 @@ class CLIAgentClient:
                     "--output-format", "text",
                     "--tools", "",
                     "--no-session-persistence",
+                    "--system-prompt", effective_system,
                 ]
-                if sys_text:
-                    cmd += ["--system-prompt", sys_text]
                 if self.custom_model:
                     cmd += ["--model", self.custom_model]
-                prompt = usr_text
                 use_last_file = False
             else:  # codex_cli
+                prompt_file = Path(tmp_dir) / "system_prompt.md"
+                prompt_file.write_text(effective_system, encoding="utf-8", newline="\n")
+                (Path(tmp_dir) / "AGENTS.md").write_text(effective_system, encoding="utf-8", newline="\n")
                 cmd = [
                     self.binary,
                     "exec",
+                    "-c", f"model_instructions_file={json.dumps(str(prompt_file))}",
                     "--ephemeral",
                     "--skip-git-repo-check",
                     "-s", "read-only",
@@ -863,29 +1199,26 @@ class CLIAgentClient:
                 if self.custom_model:
                     cmd += ["-m", self.custom_model]
                 cmd.append("-")
-                prompt = (
-                    f"[System Instructions]\n{sys_text}\n\n[User Request]\n{usr_text}"
-                    if sys_text
-                    else usr_text
-                )
                 use_last_file = True
 
-            usage_prompt = f"{sys_text}\n{prompt}" if sys_text and self.provider == "claude_code" else prompt
+            usage_prompt = f"{effective_system}\n{usr_text}"
             try:
                 rc, stdout_s, stderr_s, cancelled = _run_subprocess(
-                    cmd, prompt=prompt, cwd=tmp_dir, timeout=timeout,
+                    cmd, prompt=usr_text, cwd=tmp_dir, timeout=timeout,
                     stream_control=stream_control, provider=self.provider, **cancel_args,
                 )
-            except Exception:
+            except Exception as exc:
                 if track_usage:
                     usage = extract_cli_usage(self.provider, "", usage_prompt, "")
                     _record_cli_usage(self.provider, self.model, "chat", "chat", usage, started, "error")
+                if self.provider == "codex_cli" and isinstance(exc, OSError) and not isinstance(exc, TimeoutError):
+                    raise RuntimeError("无法执行 Codex CLI") from None
                 raise
             raw_output = ""
             if not cancelled:
                 if use_last_file and os.path.isfile(last_msg_path):
                     raw_output = Path(last_msg_path).read_text(encoding="utf-8", errors="replace").strip()
-                if not raw_output:
+                if not raw_output and (rc == 0 or self.provider != "codex_cli"):
                     raw_output = stdout_s
 
             text, thinking = _split_thinking_safe(raw_output if not cancelled else "")
@@ -894,6 +1227,8 @@ class CLIAgentClient:
                 status = "cancelled" if cancelled else "ok" if rc == 0 and text else "error"
                 _record_cli_usage(self.provider, self.model, "chat", "chat", usage, started, status)
             if rc != 0 and not raw_output and not cancelled:
+                if self.provider == "codex_cli":
+                    raise RuntimeError(f"Codex CLI 调用失败（退出码 {rc}）")
                 tail = (stderr_s or stdout_s)[-300:].strip()
                 raise RuntimeError(f"{self._spec['label']} 调用失败（退出码 {rc}）：{tail or '无错误输出'}")
 
@@ -907,13 +1242,16 @@ class CLIAgentClient:
             }
 
     def _minimax_transport(
-        self, prompt, *, thinking, effort, timeout, stream_control, cancel_event, session_key: str = "",
+        self, user, *, system, thinking, effort, timeout, stream_control, cancel_event, session_key: str = "",
     ):
         if _is_cancelled(cancel_event, stream_control):
             return {"stopReason": "cancelled"}
         if _minimax_acp_enabled():
             from core.minimax_acp import get_minimax_acp_pool
 
+            # 常驻进程共享固定身份，逐轮变化的任务约束随本轮请求发送。
+            extra = system.replace(RESEARCH_ASSISTANT_IDENTITY_PROMPT, "").strip()
+            prompt = f"[Task Guidance]\n{extra}\n\n[User Request]\n{user}" if extra else user
             emitted = False
             session_args = {"session_key": session_key} if session_key else {}
             try:
@@ -935,8 +1273,8 @@ class CLIAgentClient:
                 if emitted:
                     raise
         return (yield from _iter_minimax_exec(
-            self.binary, prompt, model=self.custom_model, effort=effort, timeout=timeout,
-            stream_control=stream_control, cancel_event=cancel_event,
+            self.binary, user, model=self.custom_model, effort=effort, timeout=timeout,
+            stream_control=stream_control, cancel_event=cancel_event, system_prompt=system,
         ))
 
     def _iter_minimax(
@@ -945,20 +1283,33 @@ class CLIAgentClient:
     ):
         system = str(system or "").strip()
         user = str(user or "").strip()
-        prompt = f"[System Instructions]\n{system}\n\n[User Request]\n{user}" if system else user
         effort = str(reasoning_effort or "").strip().lower()
         if thinking is False and effort in ("", "default"):
             effort = "low"
         effort = effort if effort in _MINIMAX_EFFORT_LEVELS else None
+        yield from self._iter_with_usage(system, user, self._minimax_transport(
+            user, system=system, thinking=thinking, effort=effort, timeout=self._effective_timeout(max_tokens),
+            stream_control=stream_control, cancel_event=cancel_event, session_key=session_key,
+        ), track_usage=track_usage)
+
+    def _iter_antigravity(
+        self, system, user, *, thinking, reasoning_effort, max_tokens, track_usage,
+        stream_control=None, cancel_event=None,
+    ):
+        system = str(system or "").strip()
+        user = str(user or "").strip()
+        yield from self._iter_with_usage(system, user, _iter_antigravity_exec(
+            self.binary, system, user, model=self.custom_model, thinking=thinking, reasoning_effort=reasoning_effort,
+            timeout=self._effective_timeout(max_tokens), stream_control=stream_control, cancel_event=cancel_event,
+        ), track_usage=track_usage)
+
+    def _iter_with_usage(self, system, user, transport, *, track_usage):
         started = time.monotonic()
         text, thought = [], []
         receipt = {}
         status = "error"
         try:
-            with closing(self._minimax_transport(
-                prompt, thinking=thinking, effort=effort, timeout=self._effective_timeout(max_tokens),
-                stream_control=stream_control, cancel_event=cancel_event, session_key=session_key,
-            )) as events:
+            with closing(transport) as events:
                 while True:
                     try:
                         chunk = next(events)
@@ -973,7 +1324,8 @@ class CLIAgentClient:
         finally:
             usage = receipt.get("normalized_usage") or _exact_cli_usage(self.provider, receipt.get("usage"))
             if usage is None:
-                usage = extract_cli_usage(self.provider, "", prompt, "".join(text), "".join(thought))
+                usage_prompt = f"{build_research_assistant_identity_prompt(system)}\n{user}"
+                usage = extract_cli_usage(self.provider, "", usage_prompt, "".join(text), "".join(thought))
             model = receipt.get("reported_model") or self.model
             if track_usage:
                 _record_cli_usage(self.provider, model, "chat", "chat", usage, started, status)
@@ -981,6 +1333,73 @@ class CLIAgentClient:
             "text": "", "thinking": "", "done": True,
             "truncated": stop_reason == "max_tokens", "stop_reason": stop_reason,
             "reported_model": model, "usage": usage,
+            "output_tokens": usage["output_tokens"] if usage["available"] else None,
+        }
+
+    def _use_codex_app_server(self, dynamic_tools):
+        return self.provider == "codex_cli" and _codex_app_server_enabled() and (
+            _run_subprocess is _ORIG_RUN_SUBPROCESS
+            or bool(dynamic_tools)
+            or os.environ.get("RA_CODEX_TRANSPORT", "").strip().lower() == "app_server"
+        )
+
+    def _iter_codex(
+        self, system, user, *, reasoning_effort, max_tokens, track_usage, stream_control, cancel_event,
+        dynamic_tools, tool_executor,
+    ):
+        from core.codex_app_server import CodexAppServerError, get_codex_app_server_pool
+
+        started = time.monotonic()
+        system_prompt = build_research_assistant_identity_prompt(str(system or "").strip())
+        user_prompt = str(user or "").strip()
+        text, thought = [], []
+        receipt = {}
+        emitted = False
+        status = "error"
+        try:
+            with closing(get_codex_app_server_pool().iter_turn(
+                self.binary, system_prompt=system_prompt, user_prompt=user_prompt,
+                model=self.custom_model, effort=str(reasoning_effort or "").strip().lower() or None,
+                dynamic_tools=dynamic_tools, tool_executor=tool_executor,
+                timeout=self._effective_timeout(max_tokens), stream_control=stream_control, cancel_event=cancel_event,
+            )) as events:
+                while True:
+                    try:
+                        chunk = next(events)
+                    except StopIteration as done:
+                        receipt = done.value
+                        break
+                    text.append(chunk["text"])
+                    thought.append(chunk["thinking"])
+                    emitted |= bool(chunk["text"] or chunk["thinking"] or chunk.get("tool_event"))
+                    yield chunk
+        except (RuntimeError, OSError) as exc:
+            if _is_cancelled(cancel_event, stream_control):
+                receipt = {"stopReason": "cancelled"}
+            elif not emitted:
+                # exec 生成自己的完整回复和用量，只在本轮尚未交付任何片段时切换。
+                yield from self._iter_invoke(system, user, max_tokens=max_tokens, track_usage=track_usage,
+                                             stream_control=stream_control, cancel_event=cancel_event)
+                return
+            else:
+                if track_usage:
+                    usage = extract_cli_usage(self.provider, "", f"{system_prompt}\n{user_prompt}",
+                                              "".join(text), "".join(thought))
+                    _record_cli_usage(self.provider, self.model, "chat", "chat", usage, started, status)
+                if not isinstance(exc, (CodexAppServerError, TimeoutError)):
+                    raise CodexAppServerError("Codex App Server 对话中断") from None
+                raise
+        stop_reason = receipt.get("stopReason") or "end_turn"
+        model = receipt.get("reported_model") or self.model
+        usage = receipt.get("usage") or extract_cli_usage(
+            self.provider, "", f"{system_prompt}\n{user_prompt}", "".join(text), "".join(thought),
+        )
+        if track_usage:
+            status = "cancelled" if stop_reason == "cancelled" else "ok" if any(text) else "error"
+            _record_cli_usage(self.provider, model, "chat", "chat", usage, started, status)
+        yield {
+            "text": "", "thinking": "", "done": True,
+            "truncated": False, "stop_reason": stop_reason, "reported_model": model, "usage": usage,
             "output_tokens": usage["output_tokens"] if usage["available"] else None,
         }
 
@@ -1002,14 +1421,16 @@ class CLIAgentClient:
         track_usage: bool = True,
         cancel_event: Optional[threading.Event] = None,
         session_key: str = "",
+        dynamic_tools: Optional[List[Dict[str, Any]]] = None,
+        tool_executor: Optional[Callable[[str, Dict[str, Any]], Tuple[bool, str]]] = None,
     ) -> Dict[str, Any]:
         del temperature, service_tier, reasoning_budget_tokens
-        if self.provider == "minimax_code":
+        if self.provider in ("minimax_code", "antigravity_cli") or self._use_codex_app_server(dynamic_tools):
             text, thought = [], []
-            for event in self._iter_minimax(
+            for event in self.iter_chat_full(
                 system, user, thinking=thinking, reasoning_effort=reasoning_effort,
                 max_tokens=max_tokens, track_usage=track_usage, cancel_event=cancel_event,
-                session_key=session_key,
+                session_key=session_key, dynamic_tools=dynamic_tools, tool_executor=tool_executor,
             ):
                 if event["done"]:
                     result = {key: value for key, value in event.items() if key != "done"}
@@ -1037,8 +1458,17 @@ class CLIAgentClient:
         track_usage: bool = True,
         cancel_event: Optional[threading.Event] = None,
         session_key: str = "",
+        dynamic_tools: Optional[List[Dict[str, Any]]] = None,
+        tool_executor: Optional[Callable[[str, Dict[str, Any]], Tuple[bool, str]]] = None,
     ) -> Iterator[Dict[str, Any]]:
         del temperature, service_tier, reasoning_budget_tokens
+        if self.provider == "antigravity_cli":
+            yield from self._iter_antigravity(
+                system, user, thinking=thinking, reasoning_effort=reasoning_effort,
+                max_tokens=max_tokens, track_usage=track_usage, stream_control=stream_control,
+                cancel_event=cancel_event,
+            )
+            return
         if self.provider == "minimax_code":
             yield from self._iter_minimax(
                 system, user, thinking=thinking, reasoning_effort=reasoning_effort,
@@ -1046,6 +1476,17 @@ class CLIAgentClient:
                 cancel_event=cancel_event, session_key=session_key,
             )
             return
+        if self._use_codex_app_server(dynamic_tools):
+            yield from self._iter_codex(
+                system, user, reasoning_effort=reasoning_effort, max_tokens=max_tokens, track_usage=track_usage,
+                stream_control=stream_control, cancel_event=cancel_event,
+                dynamic_tools=dynamic_tools, tool_executor=tool_executor,
+            )
+            return
+        yield from self._iter_invoke(system, user, max_tokens=max_tokens, track_usage=track_usage,
+                                     stream_control=stream_control, cancel_event=cancel_event)
+
+    def _iter_invoke(self, system, user, *, max_tokens, track_usage, stream_control, cancel_event):
         usage_args = {} if track_usage else {"track_usage": False}
         cancel_args = {} if cancel_event is None else {"cancel_event": cancel_event}
         result = self._invoke(
@@ -1110,9 +1551,12 @@ def run_agent_task(
     cleaned_model = str(model or "").strip()
     if cleaned_model == spec["default_model"]:
         cleaned_model = ""
+    if key == "minimax_code" and cleaned_model:
+        cleaned_model = normalize_minimax_model(cleaned_model)
     model_name = cleaned_model or spec["default_model"]
     cancel_args = {} if cancel_event is None else {"cancel_event": cancel_event}
     chunk_args = {} if on_chunk is None else {"on_chunk": on_chunk}
+    prompt = task_text
 
     with tempfile.TemporaryDirectory(prefix=f"ra_task_{key}_") as tmp_dir:
         last_msg_path = os.path.join(tmp_dir, "last_message.txt")
@@ -1144,6 +1588,40 @@ def run_agent_task(
             if cleaned_model:
                 cmd += ["--model", cleaned_model]
             use_last_file = True
+        elif key == "antigravity_cli":
+            settings = dict(_AGY_SESSION_SETTINGS)
+            if allow_write:
+                settings.update(agentMode="auto", toolPermission="proceed-in-sandbox", enableTerminalSandbox=True)
+            else:
+                settings.update(toolPermission="request-review", permissions={
+                    "allow": ["view_file(*)", "list_dir(*)", "find_by_name(*)", "grep_search(*)"],
+                    "deny": [
+                        "write_to_file(*)", "replace_file_content(*)", "multi_replace_file_content(*)",
+                        "run_command(*)", "notebook_edit(*)", "notebook_execution(*)", "sed_file(*)",
+                        "delete_knowledge(*)",
+                    ],
+                })
+            cmd = _antigravity_command(binary, Path(tmp_dir) / "task_settings.json", settings, timeout)
+            if allow_write:
+                cmd += ["--mode", "auto", "--sandbox"]
+            if cleaned_model:
+                cmd += ["--model", cleaned_model]
+            use_last_file = False
+            prompt = _antigravity_prompt(task_text)
+            if on_chunk is not None:
+                live = _AntigravityStreamEvents()
+
+                def emit_antigravity_chunk(channel, line):
+                    if channel == "stderr":
+                        on_chunk(channel, line)
+                    else:
+                        delta = live.feed(line)
+                        if delta and delta["text"]:
+                            on_chunk("stdout", delta["text"])
+                        elif live.last_tool_event:
+                            on_chunk("stdout", f"[tool] {live.last_tool_event}\n")
+
+                chunk_args["on_chunk"] = emit_antigravity_chunk
         else:  # codex_cli
             cmd = [
                 binary,
@@ -1162,7 +1640,7 @@ def run_agent_task(
 
         try:
             rc, stdout_s, stderr_s, cancelled = _run_subprocess(
-                cmd, prompt=task_text, cwd=str(cwd_path), timeout=timeout, provider=key, **cancel_args, **chunk_args,
+                cmd, prompt=prompt, cwd=str(cwd_path), timeout=timeout, provider=key, **cancel_args, **chunk_args,
             )
         except Exception:
             if track_usage:
@@ -1176,13 +1654,34 @@ def run_agent_task(
             output = stdout_s
 
     elapsed_s = round(time.monotonic() - started, 2)
+    failed = False
+    usage = None
+    thought_parts = []
+    if key == "antigravity_cli":
+        parsed = _AntigravityStreamEvents()
+        text_parts = []
+        for line in stdout_s.splitlines():
+            if delta := parsed.feed(line):
+                text_parts.append(delta["text"])
+                thought_parts.append(delta["thinking"])
+        receipt = parsed.finish()
+        if parsed.recognized:
+            output = "".join(text_parts) if parsed.has_text else parsed.final_text
+        cancelled = cancelled or receipt.get("stopReason") == "cancelled"
+        failed = parsed.failed
+        usage = _exact_cli_usage(key, receipt.get("usage"))
+        model_name = receipt.get("reported_model") or model_name
+        if failed:
+            detail = _classify_antigravity_error(parsed.error_message, stderr_s)
+            stderr_s = f"{stderr_s}\nAntigravity CLI：{detail}".strip()
     text, thinking = _split_thinking_safe(output)
-    usage = extract_cli_usage(key, stdout_s, task_text, text, thinking)
+    thinking = "".join(thought_parts).strip() or thinking
+    usage = usage or extract_cli_usage(key, stdout_s, task_text, text, thinking)
     # 接力模块依赖 CLI 类型，在执行阶段导入以避免循环导入。
     from core.runtime_relay_client import redact_relay_secrets
 
     stderr_tail = redact_relay_secrets(stderr_s)[-500:]
-    ok = not cancelled and rc == 0 and bool(text)
+    ok = not cancelled and not failed and rc == 0 and bool(text)
     if track_usage:
         status = "cancelled" if cancelled else "ok" if ok else "error"
         _record_cli_usage(key, model_name, f"agent_hub:{key}", "cli_task", usage, started, status)

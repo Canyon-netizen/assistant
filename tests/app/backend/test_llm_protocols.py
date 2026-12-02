@@ -299,7 +299,7 @@ class TestProbeChatPath:
             responses.append(req.full_url)
             return _FakeResponse({"content": [{"type": "text", "text": "pong"}]})
 
-        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        with patch("app.backend.llm._PROBE_OPENER.open", side_effect=fake_urlopen):
             out = asyncio.run(LLMStatus.probe_chat_path(
                 provider="anthropic", base_url="https://api.minimaxi.com/anthropic",
                 api_key="sk-x", model="claude"))
@@ -310,7 +310,7 @@ class TestProbeChatPath:
         assert responses == ["https://api.minimaxi.com/anthropic/v1/messages"]  # 一次就通，不多试
 
     def test_anthropic_probe_uses_native_headers(self):
-        with patch("urllib.request.urlopen") as mock:
+        with patch("app.backend.llm._PROBE_OPENER.open") as mock:
             mock.return_value = _FakeResponse({"content": [{"type": "text", "text": "ok"}]})
             asyncio.run(LLMStatus.probe_chat_path(
                 provider="anthropic", base_url="https://api.anthropic.com",
@@ -328,7 +328,7 @@ class TestProbeChatPath:
             if req.full_url.endswith('/v1/messages'):
                 raise _http_error(404)
             return _FakeResponse({'choices': [{'message': {'content': 'ok'}}]})
-        with patch('urllib.request.urlopen', side_effect=fake_urlopen):
+        with patch("app.backend.llm._PROBE_OPENER.open", side_effect=fake_urlopen):
             out = asyncio.run(LLMStatus.probe_chat_path(
                 provider='anthropic', base_url='https://gw.example.com', api_key='sk-x', model='m'))
         assert out['status'] == 'error'
@@ -343,7 +343,7 @@ class TestProbeChatPath:
             calls.append(req.full_url)
             raise _http_error(401, '{"error":"login fail"}')
 
-        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        with patch("app.backend.llm._PROBE_OPENER.open", side_effect=fake_urlopen):
             out = asyncio.run(LLMStatus.probe_chat_path(
                 provider="anthropic", base_url="https://api.minimaxi.com/anthropic",
                 api_key="sk-fake", model="claude"))
@@ -359,7 +359,7 @@ class TestProbeChatPath:
             seen.append(req.full_url)
             return _FakeResponse({"choices": [{"message": {"content": "ok"}}]})
 
-        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        with patch("app.backend.llm._PROBE_OPENER.open", side_effect=fake_urlopen):
             out = asyncio.run(LLMStatus.probe_chat_path(
                 provider="openai", base_url="https://api.openai.com/v1",
                 api_key="sk-x", model="gpt-4o"))
@@ -372,7 +372,7 @@ class TestProbeChatPath:
         def fake_urlopen(req, timeout=None):
             raise _http_error(404)
 
-        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        with patch("app.backend.llm._PROBE_OPENER.open", side_effect=fake_urlopen):
             out = asyncio.run(LLMStatus.probe_chat_path(
                 provider="anthropic", base_url="https://gw.example.com",
                 api_key="sk-x", model="m"))

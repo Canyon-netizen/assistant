@@ -22,6 +22,7 @@ from inspect import isawaitable
 from ipaddress import ip_address
 from urllib.parse import quote, urlencode
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
@@ -33,13 +34,16 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from agents.bridge.channels import BridgeMessage, MessageType
+from core.feishu_qr_onboarding import FeishuQRBusyError, FeishuQROnboardingManager, FeishuQRStartError
 from core.file_io import atomic_json_write
 from core.gpu_antiban import SSH_ALIAS
 from core.gpu_watchdog import format_gpu_status_report
+from core.im_research_chat import reset_im_session, run_im_research_turn, sanitize_im_markdown, split_im_reply
 from core.paths import APP_NAME, data_root
 
 _API = "/api/im-bots"
 _P3_API = "/api/im-bot"
+_FEISHU_QR_API = _P3_API + "/feishu/qr-setup"
 _MAX_BODY_BYTES = 65536
 _NO_STORE = {"Cache-Control": "no-store"}
 _MAX_TEXT = 8000
@@ -51,7 +55,7 @@ _MASK = "***"
 _SECRET_FIELDS = {"verification_token", "bot_token", "webhook_secret", "app_secret", "bridge_token"}
 _CONNECTOR_FIELDS = {
     "telegram": {"bot_username": "", "bot_token": "", "webhook_secret": ""},
-    "feishu": {"app_id": "", "app_secret": ""},
+    "feishu": {"app_id": "", "app_secret": "", "brand": ""},
     "wecom": {"bridge_token": ""},
     "webhook": {"bridge_token": ""},
 }
@@ -74,8 +78,9 @@ _CHANNELS = {
     "webhook": {"transport": "json_webhook", "guidance": "受信任的中继提交发送者 ID、文本和共享令牌，并转发回复。"},
 }
 _HELP = (
+    "直接发送科研问题或输入 /ask <问题>，即可查本地论文库、精读小节、核验引用和多轮追问。\n"
+    "/new 开启新对话\n"
     "/status 状态和待审批节点\n"
-    "/ask 总结当前研究进度\n"
     "/approve <run_id> 同意 · /reject <run_id> [原因] 拒绝\n"
     "/metrics <指标草案> 指标审计 · /scoop <研究构想> 碰撞审计\n"
     "/sa <目标> SuperAgent 派单\n"
@@ -85,7 +90,7 @@ _HELP = (
 _ALIASES = {
     "帮助": "/help", "状态": "/status", "同意": "/approve", "批准": "/approve",
     "拒绝": "/reject", "指标": "/metrics", "撞车": "/scoop", "添加论文": "/arxiv",
-    "总控": "/sa", "显卡": "/gpu", "卡态": "/gpu",
+    "总控": "/sa", "显卡": "/gpu", "卡态": "/gpu", "新对话": "/new",
 }
 
 
@@ -133,6 +138,8 @@ def _command_parts(text, *, bot_username=None):
         command, separator, target = command.partition("@")
         if separator and bot_username and target != bot_username.removeprefix("@").casefold():
             return None, ""
+    if command == "/reset":
+        command = "/new"
     return _ALIASES.get(command.removeprefix("/"), command), parts[1] if len(parts) == 2 else ""
 
 
@@ -250,6 +257,34 @@ def _is_gpu_query(channel, payload):
             and _command_parts(event.content, bot_username="" if channel == "telegram" else None)[0] == "/gpu")
 
 
+def _research_question(event, command, argument, *, natural):
+    if command == "/ask":
+        return argument
+    if natural and event.type is MessageType.TEXT and command and not command.startswith("/"):
+        return event.content
+    return ""
+
+
+def _is_research_chat_message(channel, payload):
+    try:
+        event = parse_inbound_event(channel, payload)
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(event, BridgeMessage):
+        return False
+    command, argument = _command_parts(event.content, bot_username="" if channel == "telegram" else None)
+    return bool(_research_question(event, command, argument, natural=True))
+
+
+def _is_session_reset(channel, payload):
+    try:
+        event = parse_inbound_event(channel, payload)
+    except (ValueError, RecursionError):
+        return False
+    return (isinstance(event, BridgeMessage)
+            and _command_parts(event.content, bot_username="" if channel == "telegram" else None)[0] == "/new")
+
+
 def _settings_patch(current: dict, patch: dict, *, keep_mask: bool) -> dict:
     if not isinstance(patch, dict) or set(patch) - _CHANNELS.keys():
         raise ValueError("配置须为支持的频道对象")
@@ -276,6 +311,8 @@ def _settings_patch(current: dict, patch: dict, *, keep_mask: bool) -> dict:
                     value = list(dict.fromkeys(value))
             elif key == "bot_username":
                 valid = isinstance(value, str) and (not value or re.fullmatch(r"@?[A-Za-z0-9_]{1,32}", value))
+            elif key == "brand":
+                valid = value in ("", "feishu", "lark")
             else:
                 valid = isinstance(value, str) and (value == "" or bool(_id(value)))
             if not valid:
@@ -408,14 +445,16 @@ def _markdown(text):
     return re.sub(r"([\\\[\]`*~]|(?<!\w)_|_(?!\w))", r"\\\1", html.escape(text, quote=False))
 
 
-def _reply(channel, title, body, status, *, severity="info"):
-    footer = runtime_footer()[:240]
-    body = body if len(body) <= 750 else body[:749] + "…"
+def _reply(channel, title, body, status, *, severity="info", max_chars=750,
+           footer=None, research_markdown=False):
+    footer = runtime_footer()[:240] if footer is None else footer
+    body = body if len(body) <= max_chars else body[:max_chars - 1] + "…"
     text = f"{title}\n{body}\n\n{footer}"
     if channel == "feishu":
         template = {"critical": "red", "recovery": "green", "ok": "green"}.get(severity, "blue")
+        markdown = body if research_markdown else _markdown(body)
         card = {"header": {"template": template, "title": {"tag": "plain_text", "content": title}},
-                "elements": [{"tag": "div", "text": {"tag": "lark_md", "content": _markdown(body)}},
+                "elements": [{"tag": "div", "text": {"tag": "lark_md", "content": markdown}},
                              {"tag": "note", "elements": [{"tag": "plain_text", "content": footer}]}]}
     elif channel == "wecom":
         card = {"msgtype": "markdown", "markdown": {"content": f"**{title}**\n{_markdown(body)}\n\n{_markdown(footer)}"}}
@@ -426,13 +465,41 @@ def _reply(channel, title, body, status, *, severity="info"):
     return {"status": status, "text": text, "card": card, "footer": footer}
 
 
+def _address_reply(channel, target, sender, reply):
+    if channel == "feishu":
+        reply["delivery"] = {
+            "receive_id_type": "chat_id" if target else "open_id",
+            "receive_id": target or sender,
+            "msg_type": "interactive", "content": json.dumps(reply["card"], ensure_ascii=False),
+        }
+    elif channel == "telegram" and target:
+        reply.update(method="sendMessage", chat_id=target)
+
+
+def build_chat_deliveries(channel, target, title, body, status, *, footer=None, sender_id=""):
+    """构建有序的科研回复载荷，每张卡保留当轮的来源和工具说明。"""
+    limit = 3600 if channel == "telegram" else 3400
+    markdown = channel == "feishu"
+    parts = split_im_reply(sanitize_im_markdown(body) if markdown else _clean_text(body), limit=limit)
+    footer = (runtime_footer() if footer is None else footer)[:300]
+    deliveries = []
+    for i, part in enumerate(parts, 1):
+        part_title = f"{title} ({i}/{len(parts)})" if len(parts) > 1 else title
+        reply = _reply(channel, part_title, part, status, max_chars=limit,
+                       footer=footer, research_markdown=markdown)
+        _address_reply(channel, target, sender_id, reply)
+        deliveries.append(reply)
+    return deliveries
+
+
 class IMBotGateway:
     """单个 FastAPI 实例内共享配置锁、事件审计和审批回执。"""
 
-    def __init__(self, superagent_getter=None, gpu_overview_getter=None):
+    def __init__(self, superagent_getter=None, gpu_overview_getter=None, chat_runner=None):
         self.config_path = data_root() / "im_bot_config.json"
         self._superagent_getter = superagent_getter
         self._gpu_overview_getter = gpu_overview_getter
+        self._chat_runner = chat_runner
         self._config_lock = threading.Lock()
         self._event_lock = threading.Lock()
         self._decision_lock = threading.Lock()
@@ -459,14 +526,20 @@ class IMBotGateway:
         channels = {
             name: {key: (_MASK if value else "") if key in _SECRET_FIELDS else value
                    for key, value in values.items()
-                   if not legacy or (key not in _PUSH_DEFAULTS and (value or key in _DEFAULTS or key == "bot_username"))}
+                   if not legacy or (key not in _PUSH_DEFAULTS and key != "brand"
+                                     and (value or key in _DEFAULTS or key == "bot_username"))}
             for name, values in settings.items()
         }
         readiness = {}
         for name, values in settings.items():
             secret = _WEBHOOK_SECRETS.get(name, "verification_token")
+            has_auth = bool(values[secret] or values["verification_token"])
+            if name == "feishu" and not legacy and values.get("app_id") and values.get("app_secret"):
+                has_auth = True
+            elif name == "telegram" and not legacy and values.get("bot_token"):
+                has_auth = True
             required = {"enabled": values["enabled"],
-                        "verification_token" if legacy else secret: values[secret] or values["verification_token"],
+                        "verification_token" if legacy else secret: has_auth,
                         "allowed_senders": values["allowed_senders"]}
             missing = [key for key, value in required.items() if not value]
             readiness[name] = {"ready": not missing, "missing": missing}
@@ -579,17 +652,52 @@ class IMBotGateway:
             pass  # 不将 SSH 异常或本机配置内容传给远端。
         return "unavailable", "GPU 查询暂不可用，请检查本机 GPU 集群配置。"
 
-    def _dispatch(self, event, project_id, *, simulate=False, bot_username=None):
+    def _research_reply(self, question, event, project_id):
+        sender = event.metadata["sender_id"]
+        try:
+            result = (self._chat_runner or run_im_research_turn)(
+                question, channel=event.source, chat_id=event.target, sender_id=sender,
+                project_id=project_id, cancel_event=_IM_CANCEL_EVENT.get(),
+            )
+        except Exception:
+            result = {"status": "error", "reply": "科研助手暂时无法完成本轮回答，请稍后重试。"}
+        footer = runtime_footer()[:160]
+        if result.get("sources_count"):
+            footer += f" · 本地论文 {result['sources_count']} 篇"
+        if result.get("tools_used"):
+            footer += f" · 工具：{'、'.join(result['tools_used'])}"
+        deliveries = build_chat_deliveries(
+            event.source, event.target, result.get("title", "科研助手"), result["reply"], result["status"],
+            footer=footer, sender_id=sender,
+        )
+        reply = dict(deliveries[0])
+        if len(deliveries) > 1:
+            reply["deliveries"] = deliveries
+        return reply
+
+    def _dispatch(self, event, project_id, *, simulate=False, bot_username=None, natural=False):
         command, argument = _command_parts(event.content, bot_username=bot_username)
         if command is None:
             return {"status": "ignored"}
+        question = _research_question(event, command, argument, natural=natural and not simulate)
+        if question and not simulate:
+            return self._research_reply(question, event, project_id)
         status = "ok"
         if command == "/help":
             title, body = "科研 Bot 命令", _HELP
         elif command == "/status":
             title, body = "科研状态", _status(project_id)
         elif command == "/ask":
-            title, body = "本机科研进度", _status(project_id)
+            title = "科研助手"
+            body = (f"离线模拟 · 当前项目 {project_id or '未绑定'}。将把问题交给本机科研助手。"
+                    if argument else "用法 /ask <问题>")
+        elif command == "/new":
+            title = "科研助手"
+            if simulate:
+                body = "离线模拟 · 将清空当前会话上下文并新建科研对话。"
+            else:
+                reset_im_session(event.source, event.target, event.metadata["sender_id"])
+                body = "已开启新的科研对话上下文，之前的历史记录已保存在桌面端「对话历史」中。"
         elif command in ("/approve", "/reject"):
             title = "工作流人工确认"
             status, body = self._decide(command, argument, event, simulate)
@@ -630,11 +738,11 @@ class IMBotGateway:
         event = BridgeMessage(uuid4().hex, channel, target, content=text.strip(), metadata={"sender_id": _id(sender_id)})
         return self._run(event, project_id, simulate=simulate, bot_username=settings.get("bot_username"))
 
-    def _run(self, event, project_id, *, simulate=False, bot_username=None):
+    def _run(self, event, project_id, *, simulate=False, bot_username=None, natural=False):
         interaction_id = uuid4().hex
         self._record(event.source, "inbound", "accepted", simulated=simulate, interaction_id=interaction_id)
         try:
-            result = self._dispatch(event, project_id, simulate=simulate, bot_username=bot_username)
+            result = self._dispatch(event, project_id, simulate=simulate, bot_username=bot_username, natural=natural)
         except (ValueError, RecursionError):
             result = _reply(event.source, "科研 Bot", "指令参数无法读取，请核对格式。", "invalid")
         except (OSError, sqlite3.Error):
@@ -684,29 +792,34 @@ class IMBotGateway:
         if event.metadata["sender_id"] not in settings["allowed_senders"]:
             self._record(channel, "inbound", "sender_denied")
             raise HTTPException(403, "发送者不在白名单中")
-        result = self._run(event, settings["default_project_id"], bot_username=settings.get("bot_username"))
+        result = self._run(event, settings["default_project_id"], bot_username=settings.get("bot_username"),
+                           natural=polled)
         if result["status"] == "ignored":
             return result
         callback = event.metadata.get("callback")
         if channel == "feishu":
             async_gpu_callback = callback and polled and _command_parts(event.content)[0] == "/gpu"
-            if (not callback and event.target) or async_gpu_callback:
-                result["delivery"] = {
-                    "receive_id_type": "chat_id" if event.target else "open_id",
-                    "receive_id": event.target or event.metadata["sender_id"],
-                    "msg_type": "interactive", "content": json.dumps(result["card"], ensure_ascii=False),
-                }
+            if "delivery" not in result and ((not callback and event.target) or async_gpu_callback
+                    or (polled and _command_parts(event.content)[0] == "/new")):
+                _address_reply(channel, event.target, event.metadata["sender_id"], result)
         if callback == "feishu_v2":
             result["card"] = {"type": "raw", "data": result["card"]}
         if channel == "telegram":
             if event.target:
-                result.update(method="sendMessage", chat_id=event.target)
+                _address_reply(channel, event.target, event.metadata["sender_id"], result)
             elif event.metadata["inline_message_id"]:
-                result.update(method="editMessageText", inline_message_id=event.metadata["inline_message_id"])
+                inline = {"method": "editMessageText", "inline_message_id": event.metadata["inline_message_id"]}
+                result.update(inline)
+                if deliveries := result.get("deliveries"):
+                    deliveries[0].update(inline)
+                    for part in deliveries[1:]:
+                        _address_reply(channel, event.metadata["sender_id"], "", part)
             # 轮询或中继连接器可在发送完整回复的同时结束客户端的等待动画。
             if event.metadata["callback_query_id"]:
                 result["acknowledgement"] = {"method": "answerCallbackQuery",
                                              "callback_query_id": event.metadata["callback_query_id"]}
+                if deliveries := result.get("deliveries"):
+                    deliveries[0]["acknowledgement"] = result["acknowledgement"]
         return result
 
 
@@ -759,8 +872,8 @@ _FEISHU_SDK_GUIDANCE = (
 )
 _BACKOFF = (2, 5, 15, 30)
 _FEISHU_LOOP_LOCK = threading.Lock()
-_FEISHU_DISCOVERY_TIMEOUT = 2
-_FEISHU_API = "https://open.feishu.cn/open-apis"
+_FEISHU_DISCOVERY_TIMEOUT = 5
+_FEISHU_ORIGINS = {"feishu": "https://open.feishu.cn", "lark": "https://open.larksuite.com"}
 _TELEGRAM_CHAT = re.compile(r"(?:-?[1-9][0-9]{0,19}|@[A-Za-z][A-Za-z0-9_]{4,31})")
 _IM_CANCEL_EVENT: ContextVar[threading.Event | None] = ContextVar("im_cancel_event", default=None)
 
@@ -796,7 +909,9 @@ class _ConnectorRun:
     stop: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread | None = None
     credentials: tuple[str, ...] = ()
+    brand: str = "feishu"
     next_offset: int = 0
+    chat_locks: WeakValueDictionary = field(default_factory=WeakValueDictionary)
 
 
 class _FeishuEvents:
@@ -928,13 +1043,14 @@ class IMConnectorManager:
         async def send():
             reply = _reply(channel, title, body, "ok", severity=severity)
             if channel == "feishu":
-                token = await self._feishu_token(settings["app_id"], settings["app_secret"])
+                brand = settings["brand"] or "feishu"
+                token = await self._feishu_token(settings["app_id"], settings["app_secret"], brand=brand)
                 content = json.dumps(reply["card"], ensure_ascii=False)
                 messages = [self._feishu_send(token, {
                     "receive_id_type": ("chat_id" if rid.startswith("oc_") else
                                         "open_id" if rid.startswith("ou_") else "user_id"),
                     "receive_id": rid, "msg_type": "interactive", "content": content,
-                }) for rid in recipients]
+                }, brand=brand) for rid in recipients]
             else:
                 endpoint = "https://api.telegram.org/bot" + quote(settings["bot_token"], safe=":")
                 messages = [self._telegram_api(endpoint, "sendMessage",
@@ -976,7 +1092,7 @@ class IMConnectorManager:
             if channel == "feishu" and "lark_oapi" not in sys.modules and find_spec("lark_oapi") is None:
                 self._runs[channel] = run = _ConnectorRun(state="sdk_missing", last_error=_FEISHU_SDK_GUIDANCE)
                 return self._snapshot(channel, run)
-            run = _ConnectorRun(credentials=credentials)
+            run = _ConnectorRun(credentials=credentials, brand=settings.get("brand") or "feishu")
             if channel == "telegram" and previous.credentials == credentials:
                 run.next_offset = previous.next_offset
             self._runs[channel] = run
@@ -1013,7 +1129,8 @@ class IMConnectorManager:
             for channel, keys in _CONNECTOR_KEYS.items():
                 run = self._runs[channel]
                 values = settings[channel]
-                if run.thread and (not values["enabled"] or tuple(values[key] for key in keys) != run.credentials):
+                if run.thread and (not values["enabled"] or tuple(values[key] for key in keys) != run.credentials
+                                   or (values.get("brand") or "feishu") != run.brand):
                     run.stop.set()
 
     def shutdown(self):
@@ -1031,6 +1148,25 @@ class IMConnectorManager:
     def reopen(self):
         with self._lock:
             self._closing = False
+
+    def auto_start_enabled(self) -> list[str]:
+        """应用启动时自动拉起已启用且凭据齐全的本机长连接频道。"""
+        started = []
+        try:
+            settings = self.gateway._read_config()
+        except HTTPException:
+            return started
+        for channel, keys in _CONNECTOR_KEYS.items():
+            values = settings.get(channel) or {}
+            if not values.get("enabled") or not all(values.get(key) for key in keys):
+                continue
+            try:
+                snap = self.start(channel)
+                if snap.get("active") or snap.get("state") == "running":
+                    started.append(channel)
+            except Exception:
+                pass
+        return started
 
     def _worker(self, channel, run):
         try:
@@ -1112,6 +1248,31 @@ class IMConnectorManager:
         finally:
             _IM_CANCEL_EVENT.reset(token)
 
+    async def _handle_research_chat(self, channel, run, payload, cancel_chats, *, endpoint=None):
+        try:
+            event = parse_inbound_event(channel, payload)
+            key = (channel, event.target or event.metadata["sender_id"])
+            lock = run.chat_locks.setdefault(key, asyncio.Lock())
+            async with lock:
+                if run.stop.is_set() or cancel_chats.is_set():
+                    return
+                token = _IM_CANCEL_EVENT.set(cancel_chats)
+                try:
+                    reply = await asyncio.to_thread(self._handle_update, channel, run, payload)
+                finally:
+                    _IM_CANCEL_EVENT.reset(token)
+                if not reply or reply.get("status") == "cancelled":
+                    return
+                for part in reply.get("deliveries") or [reply]:
+                    if run.stop.is_set() or cancel_chats.is_set():
+                        return
+                    if channel == "feishu" and part.get("delivery"):
+                        await self._feishu_reply(run, part["delivery"])
+                    elif channel == "telegram":
+                        await self._telegram_reply(endpoint, part, run)
+        except Exception:
+            self.gateway._record(channel, "delivery", "failed")
+
     async def _telegram_api(self, endpoint, method, *, query=None, payload=None):
         url = f"{endpoint}/{method}"
         if query is not None:
@@ -1124,6 +1285,17 @@ class IMConnectorManager:
 
     async def _telegram_loop(self, run):
         endpoint = "https://api.telegram.org/bot" + quote(run.credentials[0], safe=":")
+        cancel_chats = threading.Event()
+        chat_tasks = set()
+        try:
+            await self._telegram_poll(run, endpoint, cancel_chats, chat_tasks)
+        finally:
+            cancel_chats.set()
+            for task in chat_tasks:
+                task.cancel()
+            await asyncio.gather(*chat_tasks, return_exceptions=True)
+
+    async def _telegram_poll(self, run, endpoint, cancel_chats, chat_tasks):
         failures = 0
         while not run.stop.is_set():
             try:
@@ -1140,6 +1312,14 @@ class IMConnectorManager:
                         break
                     update_id = _obj(update).get("update_id")
                     if type(update_id) is not int or update_id < run.next_offset:
+                        continue
+                    if (_is_research_chat_message("telegram", update)
+                            or _is_session_reset("telegram", update)):
+                        task = asyncio.create_task(self._handle_research_chat(
+                            "telegram", run, update, cancel_chats, endpoint=endpoint))
+                        chat_tasks.add(task)
+                        task.add_done_callback(chat_tasks.discard)
+                        run.next_offset = update_id + 1
                         continue
                     if _is_gpu_query("telegram", update):
                         callback_id = _id(_obj(update.get("callback_query")).get("id"))
@@ -1199,7 +1379,11 @@ class IMConnectorManager:
             try:
                 failures = 0
                 while not run.stop.is_set():
-                    await self._feishu_session(run, sdk, ws_module)
+                    connected = await self._feishu_session(run, sdk, ws_module)
+                    if connected:
+                        failures = 0
+                    if run.stop.is_set():
+                        break
                     self._poll_error(run, "飞书长连接不可用，将自动重试。请检查网络和应用长连接配置")
                     await asyncio.sleep(_BACKOFF[min(failures, len(_BACKOFF) - 1)])
                     failures += 1
@@ -1210,6 +1394,7 @@ class IMConnectorManager:
 
     async def _feishu_session(self, run, sdk, ws_module):
         cancel_queries = threading.Event()
+        cancel_chats = threading.Event()
         query_lock = asyncio.Lock()
         session_tasks: set[asyncio.Task] = set()
         loop = asyncio.get_running_loop()
@@ -1249,6 +1434,9 @@ class IMConnectorManager:
                 # SDK 回调先返回确认，SSH 与发送卡片在事件循环之外或异步执行。
                 track(reply_to_gpu_query(payload))
                 return None
+            if _is_research_chat_message("feishu", payload) or _is_session_reset("feishu", payload):
+                track(self._handle_research_chat("feishu", run, payload, cancel_chats))
+                return None
             reply = self._handle_update("feishu", run, payload)
             if not reply:
                 return None
@@ -1273,11 +1461,12 @@ class IMConnectorManager:
 
         client._receive_message_loop = receive_until_closed
         loop.set_task_factory(task_factory)
+        connected = False
         try:
             # SDK 在 _connect() 内同步发现端点。先用可取消的 HTTP 完成发现，再交回 SDK 握手。
             app_id, app_secret = run.credentials
             endpoint = await asyncio.wait_for(self._request(
-                "https://open.feishu.cn/callback/ws/endpoint",
+                f"{_FEISHU_ORIGINS[run.brand]}/callback/ws/endpoint",
                 payload={"AppID": app_id, "AppSecret": app_secret},
                 headers={"locale": "zh"},
                 timeout=_FEISHU_DISCOVERY_TIMEOUT,
@@ -1289,9 +1478,10 @@ class IMConnectorManager:
             if isinstance(data.get("ClientConfig"), dict):
                 client._configure(ws_module.ClientConfig(data["ClientConfig"]))
             if run.stop.is_set():
-                return
+                return False
             client._get_conn_url = lambda: url
             await client._connect()
+            connected = True
             self._poll_ok(run)
             track(client._ping_loop())
             await receive.wait()
@@ -1299,6 +1489,7 @@ class IMConnectorManager:
             pass  # 交由外层循环按退避策略重试。
         finally:
             cancel_queries.set()
+            cancel_chats.set()
             try:
                 while session_tasks:
                     tasks = list(session_tasks)
@@ -1315,41 +1506,44 @@ class IMConnectorManager:
                 await asyncio.wait_for(client._disconnect(), timeout=1)
             except Exception:
                 pass
+        return connected
 
-    async def _feishu_token(self, app_id, app_secret):
-        auth = _obj(await self._request(f"{_FEISHU_API}/auth/v3/tenant_access_token/internal",
+    async def _feishu_token(self, app_id, app_secret, *, brand="feishu"):
+        auth = _obj(await self._request(f"{_FEISHU_ORIGINS[brand]}/open-apis/auth/v3/tenant_access_token/internal",
                                         payload={"app_id": app_id, "app_secret": app_secret}))
         token = _str(auth.get("tenant_access_token"))
         if auth.get("code") != 0 or not token:
             raise ValueError("飞书 API 未签发访问令牌")
         return token
 
-    async def _feishu_send(self, token, delivery):
+    async def _feishu_send(self, token, delivery, *, brand="feishu"):
         payload = {key: value for key, value in delivery.items() if key != "receive_id_type"}
         query = urlencode({"receive_id_type": delivery["receive_id_type"]})
-        result = _obj(await self._request(f"{_FEISHU_API}/im/v1/messages?{query}", payload=payload,
+        result = _obj(await self._request(f"{_FEISHU_ORIGINS[brand]}/open-apis/im/v1/messages?{query}", payload=payload,
                                           headers={"Authorization": f"Bearer {token}"}))
         if result.get("code") != 0:
             raise ValueError("飞书 API 未确认发送")
 
     async def _feishu_reply(self, run, delivery):
         try:
-            token = await self._feishu_token(*run.credentials)
+            token = await self._feishu_token(*run.credentials, brand=run.brand)
             if not run.stop.is_set():
-                await self._feishu_send(token, delivery)
+                await self._feishu_send(token, delivery, brand=run.brand)
         except Exception:
             with self._lock:
                 run.last_error = "飞书回复发送失败，请检查机器人发送消息权限"
             self.gateway._record("feishu", "delivery", "failed")
 
 
-async def _json_body(request: Request):
+async def _json_body(request: Request, *, allow_empty=False):
     # 手动解析有大小上限的 JSON，错误响应不回显请求体或凭证。
     buffer = bytearray()
     async for chunk in request.stream():
         if len(buffer) + len(chunk) > _MAX_BODY_BYTES:
             raise HTTPException(413, "IM Bot 请求体过大")
         buffer.extend(chunk)
+    if allow_empty and not buffer:
+        return {}
     try:
         body = json.loads(buffer)
         if not isinstance(body, dict):
@@ -1369,6 +1563,8 @@ def register_im_bot_routes(app: FastAPI) -> None:
     gateway = IMBotGateway(superagent_getter=lambda: getattr(app.state, "get_superagent_kernel", lambda: None)(),
                            gpu_overview_getter=gpu_overview)
     connectors = IMConnectorManager(gateway)
+    feishu_qr = FeishuQROnboardingManager()
+    settings_lock = threading.Lock()
     app.state.im_bot_push_alert = connectors.push_alert
     app.state.im_bot_ready_push_channels = connectors.ready_push_channels
     local = APIRouter(dependencies=[Depends(_local)], route_class=_LocalIMRoute)
@@ -1378,6 +1574,7 @@ def register_im_bot_routes(app: FastAPI) -> None:
     async def connector_lifespan(application):
         async with lifespan(application) as state:
             connectors.reopen()
+            await run_in_threadpool(connectors.auto_start_enabled)
             try:
                 yield state
             finally:
@@ -1397,9 +1594,76 @@ def register_im_bot_routes(app: FastAPI) -> None:
         return await run_in_threadpool(save_config, body, request.url.path.startswith(_API + "/"))
 
     def save_config(body, legacy):
-        result = gateway.update_config(body, legacy=legacy)
-        connectors.config_changed()
-        return result
+        with settings_lock:
+            result = gateway.update_config(body, legacy=legacy)
+            connectors.config_changed()
+            return result
+
+    def _apply_feishu_qr_result(*, app_id, app_secret, open_id, brand, auto_start):
+        # 与本机配置写入共用锁，确保白名单合并基于最新配置。
+        with settings_lock:
+            allowed_senders = gateway.get_config()["channels"]["feishu"]["allowed_senders"]
+            whitelist_added = bool(_id(open_id) and open_id not in allowed_senders)
+            if whitelist_added:
+                allowed_senders.append(open_id)
+            gateway.update_config({"channels": {"feishu": {
+                "enabled": True, "app_id": app_id, "app_secret": app_secret, "brand": brand,
+                "allowed_senders": allowed_senders,
+            }}})
+            refresh_failed = False
+            try:
+                connectors.config_changed()
+                if auto_start and connectors.status()["feishu"].get("stopping"):
+                    connectors.stop("feishu")
+                connector = connectors.start("feishu") if auto_start else connectors.status()["feishu"]
+            except Exception:
+                refresh_failed = True
+                try:
+                    connector = connectors.status()["feishu"]
+                except Exception:
+                    connector = {}
+
+        message = "飞书机器人已创建，凭证已保存"
+        if refresh_failed:
+            message += "，长连接状态刷新或启动失败，请在设置中检查连接器"
+        elif not auto_start:
+            message += "，未请求自动启动长连接"
+        elif connector.get("stopping"):
+            message += "，旧长连接正在停止，请稍后在设置中启动"
+        elif connector.get("state") == "running":
+            message += "，免公网 IP 长连接已启动"
+        elif connector.get("connecting"):
+            message += "，免公网 IP 长连接正在连接"
+        elif connector.get("state") == "sdk_missing":
+            message += "，本机未安装飞书 SDK，长连接未启动"
+        else:
+            message += "，长连接尚未就绪，请在设置中查看状态"
+        return {"whitelist_added": whitelist_added, "connector": connector, "message": message}
+
+    @local.post(_FEISHU_QR_API + "/start")
+    async def start_feishu_qr(request: Request):
+        body = await _json_body(request, allow_empty=True)
+        brand, auto_start = body.get("brand", "feishu"), body.get("auto_start", True)
+        if set(body) - {"brand", "auto_start"} or brand not in ("feishu", "lark") or type(auto_start) is not bool:
+            raise HTTPException(422, "仅接受 feishu 或 lark 品牌及布尔型 auto_start")
+        try:
+            return await run_in_threadpool(feishu_qr.start, brand=brand, auto_start=auto_start)
+        except FeishuQRBusyError as exc:
+            raise HTTPException(429, str(exc)) from None
+        except FeishuQRStartError as exc:
+            raise HTTPException(502, str(exc)) from None
+
+    @local.get(_FEISHU_QR_API + "/poll/{session_id}")
+    def poll_feishu_qr(session_id: str):
+        return feishu_qr.poll(session_id, on_complete=_apply_feishu_qr_result)
+
+    @local.post(_FEISHU_QR_API + "/cancel")
+    async def cancel_feishu_qr(request: Request):
+        body = await _json_body(request)
+        session_id = body.get("session_id")
+        if set(body) != {"session_id"} or not isinstance(session_id, str) or not session_id.strip():
+            raise HTTPException(422, "请提供有效的扫码会话 ID")
+        return feishu_qr.cancel(session_id)
 
     @app.post(_P3_API + "/webhook/{channel}")
     @app.post(_API + "/webhook/{channel}")

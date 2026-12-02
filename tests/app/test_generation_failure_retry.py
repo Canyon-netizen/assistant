@@ -10,8 +10,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.backend import chat, session, claim_review, llm_runtime
-from app.backend.generation_attempts import FAILED_TEXT
+from app.backend.generation_attempts import FAILED_TEXT, public_failure
 from app.backend.session import SessionStore, message_snapshot
+from core import cli_agents as cli
 from tests.app.test_chat_responsiveness import wired, client_for  # noqa: F401
 
 
@@ -84,6 +85,60 @@ def test_failure_is_one_request_not_an_answer_or_raw_diagnostic(recovery, status
     body = {'session_id': 'recover', 'index': 1, 'expected': message_snapshot(saved)}
     assert client.post('/api/chat/claim-review/run', json=body).status_code == 400
     assert SessionStore(store.dir).load('recover')['messages'][-1] == saved
+
+
+@pytest.mark.parametrize(('reason', 'code', 'message', 'attempts'), [
+    ('Token Plan 用量上限 (2056)', 'quota_exhausted',
+     '模型服务额度已用尽（配额上限），请等待重置或切换模型后手动重试。', 1),
+    ('unknown model', 'not_found', '当前配置的模型名不被该服务识别，请在设置中重新选择可用模型。', 1),
+    ('HTTP 429', 'rate_limited', '服务限流或请求过于频繁，请稍后手动重试。', 1),
+    ('database is locked', 'busy', '本地 CLI 会话库正忙（并发锁冲突），请稍后手动重试。', 4),
+])
+def test_minimax_failure_is_safe_in_sse_and_saved_session(recovery, monkeypatch, reason, code, message, attempts):
+    from app.backend.config import config
+
+    client, store, _, state, _ = recovery
+    monkeypatch.setattr(cli, 'find_agent_binary', lambda _: '/fixtures/mcode')
+    monkeypatch.setattr(cli, '_stagger_minimax_launch', lambda: None)
+    monkeypatch.setattr(cli.random, 'uniform', lambda *_: -4)
+    monkeypatch.setenv('RA_DISABLE_USAGE_ANALYTICS', '1')
+    model = cli.CLIAgentClient('minimax_code')
+    monkeypatch.setattr(config.llm, 'provider', model.provider)
+    monkeypatch.setattr(config.llm, 'llm_model', model.model)
+    monkeypatch.setattr(chat, 'build_llm_client', lambda: (model, ''))
+    calls = []
+
+    def fail(cmd, **_kwargs):
+        calls.append(cmd)
+        stdout = json.dumps({'type': 'turn.failed', 'error': {'message': f'{reason} synthetic-stdout-diagnostic'}})
+        return 4, stdout, 'synthetic-stderr-diagnostic. Retry after the connection recovers.', False
+
+    monkeypatch.setattr(cli, '_run_subprocess', fail)
+    frames = ask(client)
+    saved = SessionStore(store.dir).load('recover')['messages'][-1]
+    assert len(calls) == attempts and not state['calls']
+    assert saved['content'] == FAILED_TEXT and saved['generation_status'] == 'failed'
+    error = saved['generation_error']
+    assert error['code'] == code and error['http_status'] is None
+    assert error['message'].splitlines()[0] == message
+    if code == 'not_found':
+        assert f'当前配置：{model.provider} · {model.model}。' in error['message']
+    assert frames[-1]['error'] == error['message']
+    assert all(frame['type'] not in {'delta', 'perf'} for frame in frames)
+    assert 'synthetic-stdout-diagnostic' not in json.dumps([saved, frames])
+    assert 'synthetic-stderr-diagnostic' not in json.dumps([saved, frames])
+
+
+@pytest.mark.parametrize(('detail', 'code'), [
+    ('quota_exceeded', 'quota_exhausted'), ('配额已达上限', 'quota_exhausted'),
+    ('rate_limited', 'rate_limited'), ('触发限流', 'rate_limited'),
+    ('invalid_model', 'not_found'), ('未提供请求的模型配置', 'not_found'),
+    ('sqlite_busy', 'busy'), ('database is locked', 'busy'),
+])
+def test_public_failure_maps_minimax_reasons_without_returning_private_diagnostics(detail, code):
+    failure = public_failure(RuntimeError(f'{detail} synthetic-private-diagnostic'))
+    assert failure.summary['code'] == code and failure.summary['http_status'] is None
+    assert 'synthetic-private-diagnostic' not in failure
 
 
 def test_retry_uses_saved_question_and_scope_not_current_input_and_does_not_repeat_failure_context(recovery):

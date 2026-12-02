@@ -1,0 +1,567 @@
+"""本地配额产物的增量全文索引与结构化审计查询。"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import stat
+import time
+import unicodedata
+from contextlib import closing, contextmanager, nullcontext
+from pathlib import Path, PureWindowsPath
+
+from core import paths
+
+try:
+    import fcntl
+except ImportError:  # Windows 通过单次 SQLite 写事务串行同步。
+    fcntl = None
+
+SUBDIR_TRACKS = {
+    "project_mega_dossiers": "project_mega_dossier",
+    "mega_code_audits": "codebase_mega_audit",
+    "four_part_notes": "four_part_backfill",
+    "ultra_dossiers": "ultra_dossier",
+    "code_audits": "code_audit",
+    "deep_dives": "deep_dive",
+    "project_syntheses": "project_synthesis",
+    "library_clusters": "library_cluster",
+    "frontier_sweeps": "frontier_sweep",
+}
+
+_AUDIT_TRACKS = {"codebase_mega_audit", "code_audit"}
+_IGNORED_FILES = {
+    "STATE.json", "TASK_LEDGER.jsonl", "WINDOW_LEDGER.jsonl",
+    "DASHBOARD.md", "DAEMON.lock",
+}
+_SEVERITIES = ("P0", "P1", "P2", "P3")
+_SEVERITY_ALIASES = {
+    **{value.lower(): value for value in _SEVERITIES},
+    "critical": "P0", "high": "P1", "medium": "P2", "low": "P3", "info": "P3",
+}
+_JSON_FENCE = re.compile(
+    r"^ {0,3}(`{3,})[ \t]*json[ \t]*\r?\n(.*?)^ {0,3}\1`*[ \t]*\r?$",
+    re.IGNORECASE | re.MULTILINE | re.DOTALL,
+)
+_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\U00020000-\U000323af]")
+_BODY_CHARS = 60_000
+_BATCH_SIZE = 200
+
+_SCHEMA = """
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS knowledge_docs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    rel_path TEXT UNIQUE NOT NULL,
+    track TEXT NOT NULL,
+    title TEXT NOT NULL,
+    project_hint TEXT NOT NULL DEFAULT '',
+    mtime_ns INTEGER NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    indexed_at REAL NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
+    title, body, rel_path, track, project_hint,
+    content='knowledge_docs', content_rowid='id', tokenize='unicode61'
+);
+CREATE TRIGGER IF NOT EXISTS knowledge_docs_insert AFTER INSERT ON knowledge_docs BEGIN
+    INSERT INTO knowledge_fts(rowid, title, body, rel_path, track, project_hint)
+    VALUES (new.id, new.title, new.body, new.rel_path, new.track, new.project_hint);
+END;
+CREATE TRIGGER IF NOT EXISTS knowledge_docs_delete AFTER DELETE ON knowledge_docs BEGIN
+    INSERT INTO knowledge_fts(knowledge_fts, rowid, title, body, rel_path, track, project_hint)
+    VALUES ('delete', old.id, old.title, old.body, old.rel_path, old.track, old.project_hint);
+END;
+CREATE TRIGGER IF NOT EXISTS knowledge_docs_update AFTER UPDATE ON knowledge_docs BEGIN
+    INSERT INTO knowledge_fts(knowledge_fts, rowid, title, body, rel_path, track, project_hint)
+    VALUES ('delete', old.id, old.title, old.body, old.rel_path, old.track, old.project_hint);
+    INSERT INTO knowledge_fts(rowid, title, body, rel_path, track, project_hint)
+    VALUES (new.id, new.title, new.body, new.rel_path, new.track, new.project_hint);
+END;
+CREATE TABLE IF NOT EXISTS audit_findings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_rel_path TEXT NOT NULL REFERENCES knowledge_docs(rel_path) ON DELETE CASCADE,
+    severity TEXT NOT NULL,
+    severity_rank INTEGER NOT NULL,
+    category TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    lines TEXT NOT NULL DEFAULT '',
+    symbol TEXT NOT NULL DEFAULT '',
+    issue TEXT NOT NULL,
+    impact TEXT NOT NULL DEFAULT '',
+    fix TEXT NOT NULL DEFAULT '',
+    regression_test TEXT NOT NULL DEFAULT '',
+    dedup_key TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS audit_severity_file ON audit_findings(severity_rank, file_path);
+CREATE INDEX IF NOT EXISTS audit_doc_path ON audit_findings(doc_rel_path);
+CREATE INDEX IF NOT EXISTS audit_dedup_doc ON audit_findings(dedup_key, doc_rel_path);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+COMMIT;
+"""
+
+_UPSERT_DOC = """
+INSERT INTO knowledge_docs(rel_path, track, title, project_hint, mtime_ns, size_bytes, body, indexed_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(rel_path) DO UPDATE SET
+    track=excluded.track, title=excluded.title, project_hint=excluded.project_hint,
+    mtime_ns=excluded.mtime_ns, size_bytes=excluded.size_bytes,
+    body=excluded.body, indexed_at=excluded.indexed_at
+"""
+
+_INSERT_FINDING = """
+INSERT INTO audit_findings(
+    doc_rel_path, severity, severity_rank, category, file_path, lines,
+    symbol, issue, impact, fix, regression_test, dedup_key
+) VALUES (
+    :doc_rel_path, :severity, :severity_rank, :category, :file_path, :lines,
+    :symbol, :issue, :impact, :fix, :regression_test, :dedup_key
+)
+"""
+
+
+def resolve_quota_work_dir(quota_dir: str | Path | None = None) -> Path | None:
+    for candidate in (
+        quota_dir, os.environ.get("RA_QUOTA_WORK_DIR"),
+        paths.resource_root() / "docs" / "minimax_quota_work",
+        paths.data_root() / "minimax_quota_daemon",
+    ):
+        if not candidate:
+            continue
+        try:
+            path = Path(candidate).expanduser().resolve()
+            if path.is_dir():
+                return path
+        except (OSError, ValueError, RuntimeError):
+            continue
+    return None
+
+
+def index_db_path(db_path: str | Path | None = None) -> Path:
+    path = Path(db_path) if db_path is not None else paths.data_root() / "quota_knowledge.db"
+    return path.expanduser().resolve()
+
+
+def _load_json(text: str):
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+
+
+def _field(card: dict, *names: str) -> str:
+    for name in names:
+        value = card.get(name)
+        if isinstance(value, str):
+            # JSON 可以编码孤立代理字符，SQLite 文本需要有效的 UTF-8。
+            value = value.encode("utf-8", errors="replace").decode("utf-8").strip()
+            if value:
+                return value
+        elif type(value) is int:
+            return str(value)
+    return ""
+
+
+def extract_audit_findings(rel_path: str, text: str) -> list[dict]:
+    """解析结构化卡片并保留原文，去重键供跨文档归并使用。"""
+    text = text.lstrip("\ufeff")
+    payloads = [_load_json(text)] if text.lstrip().startswith(("[", "{")) else []
+    payloads.extend(_load_json(match[2]) for match in _JSON_FENCE.finditer(text))
+    findings = []
+    for payload in payloads:
+        cards = payload.get("findings") if isinstance(payload, dict) else payload
+        if not isinstance(cards, list):
+            continue
+        for card in cards:
+            if not isinstance(card, dict):
+                continue
+            file_path = _field(card, "file", "file_path")
+            issue = _field(card, "issue", "description", "summary")
+            if not file_path or not issue:
+                continue
+            severity = _SEVERITY_ALIASES.get(_field(card, "severity").lower(), "P3")
+            category = _field(card, "category")
+            lines = _field(card, "lines", "line")
+            normalized_issue = " ".join(unicodedata.normalize("NFKC", issue).casefold().split())
+            key = f"{file_path.lower()}|{lines}|{category.lower()}|{normalized_issue[:120]}"
+            findings.append({
+                "doc_rel_path": rel_path, "severity": severity,
+                "severity_rank": _SEVERITIES.index(severity), "category": category,
+                "file_path": file_path, "lines": lines, "issue": issue,
+                "symbol": _field(card, "symbol"), "impact": _field(card, "impact"),
+                "fix": _field(card, "fix"), "regression_test": _field(card, "regression_test"),
+                "dedup_key": hashlib.sha256(key.encode()).hexdigest()[:24],
+            })
+    return findings
+
+
+def _document_fields(path: Path, rel_path: str, track: str, text: str) -> tuple[str, str]:
+    parts = rel_path.split("/")
+    project_hint = parts[1] if len(parts) > 2 else parts[0]
+    title = ""
+    if path.suffix.lower() == ".json":
+        value = _load_json(text)
+        if isinstance(value, dict):
+            title = _field(value, "title", "title_en")
+            if track.startswith("project_"):
+                project_hint = _field(value, "project_key", "project_id", "project_hint") or project_hint
+    else:
+        heading = re.search(r"^#[ \t]+([^\r\n]+)", text, re.MULTILINE)
+        if heading:
+            title = heading[1].strip()
+        if track.startswith("project_"):
+            project = re.search(r"^[ \t]*(?:课题|project(?:[_ ](?:key|id))?)[：:][ \t]*(.+)$",
+                                text, re.MULTILINE | re.IGNORECASE)
+            filename_key = re.match(r"(.+?)_(?:hypotheses|comparison|latex|review)_", path.stem)
+            if project:
+                project_hint = project[1].strip()
+            elif len(parts) == 2 and filename_key:
+                project_hint = filename_key[1]
+    return title or path.stem, project_hint
+
+
+def _valid_rel_path(rel_path: str) -> bool:
+    return (
+        bool(rel_path) and "\x00" not in rel_path and "\\" not in rel_path
+        and not PureWindowsPath(rel_path).drive
+        and all(part not in {"", ".", ".."} for part in rel_path.split("/"))
+    )
+
+
+def _walk_error(error: OSError) -> None:
+    raise error
+
+
+def _deliverables(root: Path):
+    for directory, track in SUBDIR_TRACKS.items():
+        base = root / directory
+        if base.is_symlink() or not base.is_dir() or not base.resolve().is_relative_to(root):
+            continue
+        for folder, dirs, names in os.walk(base, onerror=_walk_error):
+            folder = Path(folder)
+            dirs[:] = sorted(name for name in dirs if not (folder / name).is_symlink())
+            for name in sorted(names):
+                path = folder / name
+                if (path.suffix.lower() not in {".md", ".json"} or name in _IGNORED_FILES
+                        or name.startswith("ACTIONABLE_CODE_AUDIT_REPORT.") or path.is_symlink()):
+                    continue
+                rel_path = path.relative_to(root).as_posix()
+                if _valid_rel_path(rel_path) and path.resolve() == path:
+                    yield path, rel_path, track
+
+
+def _read_deliverable(root: Path, rel_path: str) -> tuple[str, os.stat_result] | None:
+    # 逐级拒绝链接，避免扫描与打开之间的目录或文件替换越过根目录。
+    parts = rel_path.split("/")
+    try:
+        if os.open in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW"):
+            directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                for part in parts[:-1]:
+                    child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                                    dir_fd=directory)
+                    os.close(directory)
+                    directory = child
+                fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                             dir_fd=directory)
+            finally:
+                os.close(directory)
+        else:
+            path = root.joinpath(*parts)
+            if path.resolve() != path or not path.is_file():
+                return None
+            fd = os.open(path, os.O_RDONLY)
+        with os.fdopen(fd, "rb") as stream:
+            before = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before.st_mode):
+                return None
+            data = stream.read()
+            after = os.fstat(stream.fileno())
+    except FileNotFoundError:
+        return None
+    if _fingerprint(before) != _fingerprint(after):
+        return None
+    return data.decode("utf-8-sig", errors="replace"), after
+
+
+def _fingerprint(info: os.stat_result) -> tuple[int, int]:
+    return info.st_mtime_ns, info.st_size
+
+
+@contextmanager
+def _sync_lock(db: Path):
+    # WAL 读者无需拿锁。同步进程持锁跨越批次，避免不同扫描互相清理。
+    lock_path = db.with_name(db.name + ".sync.lock")
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def sync_knowledge_index(quota_dir=None, db_path=None, *, max_files: int = 0) -> dict:
+    """刷新已变化的文档，并在完整扫描后删除失效路径。"""
+    if max_files < 0:
+        raise ValueError("max_files 须为非负整数。")
+    started = time.perf_counter()
+    root = resolve_quota_work_dir(quota_dir)
+    db = index_db_path(db_path)
+    result = dict(status="ok", work_dir=str(root) if root else None, db_path=str(db),
+                  scanned=0, added=0, updated=0, skipped=0, removed=0, findings_extracted=0)
+    if root is None:
+        return {**result, "status": "unavailable", "indexed": db.is_file(),
+                "duration_ms": round((time.perf_counter() - started) * 1000, 2)}
+
+    db.parent.mkdir(parents=True, exist_ok=True)
+    with (_sync_lock(db) if fcntl else nullcontext()), closing(sqlite3.connect(db, timeout=15)) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.executescript(_SCHEMA)
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            previous_root = conn.execute("SELECT value FROM meta WHERE key=?", ("work_dir",)).fetchone()
+            if previous_root and previous_root[0] != str(root):
+                if max_files:
+                    raise ValueError("更换配额产物目录时须执行完整同步。")
+                result["removed"] = conn.execute("DELETE FROM knowledge_docs").rowcount
+                conn.execute("DELETE FROM meta WHERE key=?", ("last_sync_ts",))
+            conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", ("work_dir", str(root)))
+            existing = {path: (mtime, size) for path, mtime, size in conn.execute(
+                "SELECT rel_path, mtime_ns, size_bytes FROM knowledge_docs"
+            )}
+            changed = 0
+            for path, rel_path, track in _deliverables(root):
+                try:
+                    info = path.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                if max_files and result["scanned"] >= max_files:
+                    break
+                result["scanned"] += 1
+                prior = existing.pop(rel_path, None)
+                if prior == _fingerprint(info):
+                    result["skipped"] += 1
+                    continue
+                document = _read_deliverable(root, rel_path)
+                if document is None:
+                    result["skipped"] += 1
+                    continue
+                body, info = document
+                title, project_hint = _document_fields(path, rel_path, track, body)
+                findings = extract_audit_findings(rel_path, body) if track in _AUDIT_TRACKS else []
+                conn.execute(_UPSERT_DOC, (rel_path, track, title, project_hint, *_fingerprint(info),
+                                          body[:_BODY_CHARS], time.time()))
+                conn.execute("DELETE FROM audit_findings WHERE doc_rel_path=?", (rel_path,))
+                conn.executemany(_INSERT_FINDING, findings)
+                result["updated" if prior is not None else "added"] += 1
+                result["findings_extracted"] += len(findings)
+                changed += 1
+                if fcntl and changed % _BATCH_SIZE == 0:
+                    conn.commit()
+                    conn.execute("BEGIN IMMEDIATE")
+            if max_files == 0:
+                conn.executemany("DELETE FROM knowledge_docs WHERE rel_path=?", ((key,) for key in existing))
+                result["removed"] += len(existing)
+            conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", ("last_sync_ts", str(time.time())))
+    return {**result, "indexed": True, "duration_ms": round((time.perf_counter() - started) * 1000, 2)}
+
+
+@contextmanager
+def _reader(db_path):
+    db = index_db_path(db_path)
+    try:
+        conn = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=15)
+    except sqlite3.OperationalError:
+        if db.exists():
+            raise
+        yield None
+        return
+    with closing(conn):
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN")
+        # WAL 初始化期间，读者也可收到空索引响应。
+        ready = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type=? AND name=?", ("table", "knowledge_docs")
+        ).fetchone()
+        yield conn if ready else None
+
+
+def _escape_like(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _fallback_snippet(row: dict, phrase: str) -> str:
+    title, body = row["title"], row.pop("body")
+    for source in (body, title):
+        match = re.search(re.escape(phrase), source, re.IGNORECASE)
+        if match:
+            start, end = match.span()
+            return (("…" if start > 90 else "") + source[max(0, start - 90):start]
+                    + "【" + source[start:end] + "】" + source[end:end + 140]
+                    + ("…" if end + 140 < len(source) else ""))
+    return body[:230]
+
+
+def search_knowledge(
+    query: str, *, track: str | None = None, project_hint: str | None = None,
+    limit: int = 20, db_path=None, quota_dir=None, auto_sync: bool = False,
+) -> dict:
+    if auto_sync:
+        sync_knowledge_index(quota_dir, db_path)
+    if limit < 1:
+        raise ValueError("limit 须为正整数。")
+    tokens = re.findall(r"[^\W_]+", query)
+    with _reader(db_path) as conn:
+        result = {"status": "ok", "indexed": conn is not None, "query": query,
+                  "results": [], "search_mode": None}
+        if conn is None or not tokens:
+            return result
+        fields = "d.rel_path, d.track, d.title, d.project_hint"
+        filters = "AND (? IS NULL OR d.track=?) AND (? IS NULL OR d.project_hint=?)"
+        params = (track, track, project_hint, project_hint, limit)
+        expression = " AND ".join(f'"{token}"' for token in tokens)
+        rows = conn.execute(f"""
+            SELECT {fields}, bm25(knowledge_fts) AS score,
+                   snippet(knowledge_fts, 1, '【', '】', '…', 28) AS snippet
+            FROM knowledge_fts JOIN knowledge_docs d ON d.id=knowledge_fts.rowid
+            WHERE knowledge_fts MATCH ? {filters}
+            ORDER BY score, d.rel_path LIMIT ?
+        """, (expression, *params)).fetchall()
+        result["results"] = [dict(row) for row in rows]
+        result["search_mode"] = "fts5"
+        phrase = query.strip(' \t\r\n*":-()')
+        if not rows and _CJK.search(phrase):
+            pattern = f"%{_escape_like(phrase)}%"
+            rows = conn.execute(f"""
+                SELECT {fields}, d.body, NULL AS score
+                FROM knowledge_docs d
+                WHERE (d.title LIKE ? ESCAPE '\\' OR d.body LIKE ? ESCAPE '\\') {filters}
+                ORDER BY d.rel_path LIMIT ?
+            """, (pattern, pattern, *params))
+            for row in rows:
+                item = dict(row)
+                item["snippet"] = _fallback_snippet(item, phrase)
+                result["results"].append(item)
+            result["search_mode"] = "like"
+        return result
+
+
+def get_knowledge_document(rel_path: str, *, quota_dir=None, db_path=None,
+                           max_chars: int = _BODY_CHARS) -> dict:
+    if not _valid_rel_path(rel_path):
+        raise ValueError("须使用配额产物目录内的 POSIX 相对路径。")
+    if max_chars < 0:
+        raise ValueError("max_chars 须为非负整数。")
+    with _reader(db_path) as conn:
+        if conn is None:
+            return {"status": "ok", "indexed": False, "document": None}
+        row = conn.execute("""
+            SELECT rel_path, track, title, project_hint, mtime_ns, size_bytes, indexed_at,
+                   body
+            FROM knowledge_docs WHERE rel_path=?
+        """, (rel_path,)).fetchone()
+        document = dict(row) if row else None
+        if document is not None:
+            document["body"] = document["body"][:max_chars]
+        return {"status": "ok" if row else "not_found", "indexed": True,
+                "document": document}
+
+
+def knowledge_summary(*, db_path=None, quota_dir=None) -> dict:
+    root = resolve_quota_work_dir(quota_dir)
+    db = index_db_path(db_path)
+    with _reader(db) as conn:
+        result = dict(status="ok", indexed=conn is not None, db_exists=db.is_file(),
+                      total_docs=0, by_track={}, total_audit_findings=0,
+                      deduplicated_audit_findings=0, by_severity=dict.fromkeys(_SEVERITIES, 0),
+                      last_sync_ts=None, work_dir=str(root) if root else None)
+        if conn is None:
+            return result
+        meta = dict(conn.execute("SELECT key, value FROM meta"))
+        counts = dict(conn.execute("SELECT track, COUNT(*) FROM knowledge_docs GROUP BY track"))
+        result["by_track"] = counts
+        result["total_docs"] = sum(counts.values())
+        result["total_audit_findings"] = conn.execute("SELECT COUNT(*) FROM audit_findings").fetchone()[0]
+        for rank, count in conn.execute("""
+            SELECT min_rank, COUNT(*) FROM (
+                SELECT MIN(severity_rank) AS min_rank FROM audit_findings GROUP BY dedup_key
+            ) GROUP BY min_rank
+        """):
+            result["by_severity"][_SEVERITIES[rank]] = count
+        result["deduplicated_audit_findings"] = sum(result["by_severity"].values())
+        result["last_sync_ts"] = float(meta["last_sync_ts"]) if "last_sync_ts" in meta else None
+        result["work_dir"] = meta.get("work_dir", result["work_dir"])
+        return result
+
+
+def list_audit_findings(
+    *, severity: str | None = None, category: str | None = None, file_prefix: str | None = None,
+    deduplicate: bool = True, limit: int = 50, db_path=None,
+) -> dict:
+    if limit < 1:
+        raise ValueError("limit 须为正整数。")
+    if severity is not None:
+        severity = _SEVERITY_ALIASES.get(severity.strip().lower())
+        if severity is None:
+            raise ValueError("severity 须为 P0、P1、P2 或 P3。")
+    prefix = _escape_like(file_prefix) + "%" if file_prefix is not None else None
+    params = (severity, severity, category, category, prefix, prefix)
+    filtered = """
+        SELECT * FROM audit_findings
+        WHERE (? IS NULL OR severity=?) AND (? IS NULL OR category = ? COLLATE NOCASE)
+          AND (? IS NULL OR file_path LIKE ? ESCAPE '\\')
+    """
+    order = "severity_rank, file_path, doc_rel_path, id"
+    ranked = f"""
+        SELECT *, ROW_NUMBER() OVER (PARTITION BY dedup_key ORDER BY {order}) AS position,
+                  COUNT(*) OVER (PARTITION BY dedup_key) AS occurrences
+        FROM filtered
+    """ if deduplicate else "SELECT *, 1 AS occurrences, 1 AS position FROM filtered"
+    cte = f"WITH filtered AS ({filtered}), ranked AS ({ranked})"
+    with _reader(db_path) as conn:
+        result = dict(status="ok", indexed=conn is not None, findings=[], total=0,
+                      by_severity_category={value: {} for value in _SEVERITIES})
+        if conn is None:
+            return result
+        for level, kind, count in conn.execute(f"""
+            {cte} SELECT severity, category, COUNT(*) FROM ranked WHERE position=1
+            GROUP BY severity, category ORDER BY severity, category
+        """, params):
+            result["by_severity_category"][level][kind] = count
+            result["total"] += count
+        for row in conn.execute(f"""
+            {cte} SELECT * FROM ranked WHERE position=1 ORDER BY {order} LIMIT ?
+        """, (*params, limit)):
+            item = dict(row)
+            item.pop("position")
+            if deduplicate:
+                item["source_docs"] = [source[0] for source in conn.execute(f"""
+                    SELECT DISTINCT doc_rel_path FROM ({filtered}) WHERE dedup_key=?
+                    ORDER BY doc_rel_path LIMIT 5
+                """, (*params, item["dedup_key"]))]
+            else:
+                item["source_docs"] = [item["doc_rel_path"]]
+            result["findings"].append(item)
+        return result
+
+
+def build_knowledge_context_snippet(query: str, *, project_hint: str | None = None,
+                                    max_chars: int = 4000, db_path=None) -> str:
+    results = search_knowledge(query, project_hint=project_hint, limit=5, db_path=db_path)
+    blocks = []
+    remaining = max_chars
+    for row in results["results"]:
+        label = f'[{len(blocks) + 1}] {row["title"]} — {row["rel_path"]}\n'
+        budget = remaining - len(label) - (2 if blocks else 0)
+        if budget <= 0:
+            break
+        snippet = row["snippet"]
+        if len(snippet) > budget:
+            snippet = snippet[:budget - 1].rstrip() + "…"
+        block = label + snippet
+        blocks.append(block)
+        remaining -= len(block) + (2 if len(blocks) > 1 else 0)
+    return "\n\n".join(blocks)

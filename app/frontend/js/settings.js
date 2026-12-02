@@ -20,6 +20,7 @@ function openSettings() {
     return;
   }
   modal.classList.add('open');
+  syncLLMSettingsSection();
   loadSettingsToUI();
   refreshLLMStatus();
 }
@@ -30,6 +31,7 @@ function openSettings() {
 function closeSettings() {
   const modal = document.getElementById('settings-modal');
   if (modal) modal.classList.remove('open');
+  syncLLMSettingsSection();
 }
 
 /**
@@ -54,6 +56,7 @@ function initSettingsTabs() {
     tab.classList.add('active');
     const panel = document.getElementById(`tab-${tab.dataset.tab}`);
     if (panel) panel.classList.add('active');
+    syncLLMSettingsSection();
   });
 }
 
@@ -101,6 +104,8 @@ async function loadSettingsToUI() {
     // LLM
     // provider 决定下面显示哪组字段（本地模型 / 云端 Base URL+Key+模型）
     _llmProvider = normalizeLLMProvider(s.provider);
+    _llmSavedProvider = _llmProvider;
+    _llmSavedBaseUrl = normalizeLLMBaseUrl(s.llm_base_url);
     // API Key 只记「有没有配过」，绝不回显明文到 input
     _llmKeyConfigured = !!String(s.llm_api_key || '').trim();
     _llmKeyCleared = false;
@@ -111,6 +116,7 @@ async function loadSettingsToUI() {
     if (llmUrlEl) llmUrlEl.value = s.llm_base_url || '';
     const llmKeyEl = document.getElementById('settings-llm-key');
     if (llmKeyEl) llmKeyEl.value = '';
+    _llmTypedKeyScope = '';
     const llmModelEl = document.getElementById('settings-llm-model');
     if (llmModelEl) llmModelEl.value = s.llm_model || '';
     const cliModelEl = document.getElementById('settings-cli-model');
@@ -277,7 +283,8 @@ async function saveSettings() {
   const fontFamily = document.getElementById('settings-font-family')?.value || 'system';
   const ollamaModel = document.getElementById('settings-ollama-model')?.value || '';
   const llmUrl = document.getElementById('settings-llm-url')?.value || '';
-  const llmKey = (document.getElementById('settings-llm-key')?.value || '').trim();
+  const llmKey = readTypedLLMKey();
+  const typedKeyScope = llmKey ? _llmTypedKeyScope : '';
   const llmModel = LLM_CLI_PROVIDERS.indexOf(_llmProvider) >= 0
     ? (document.getElementById('settings-cli-model')?.value || '').trim()
     : (document.getElementById('settings-llm-model')?.value || '');
@@ -344,12 +351,12 @@ async function saveSettings() {
 
   if (budgetElement) payload.paper_reasoning_budget_tokens = paperBudget;
 
-  // API Key 不回显，所以空值有两种含义，要分开处理：
-  //   有输入   → 覆盖后端存的 Key
-  //   点了清除 → 明确清空
-  //   空且没点 → 保持后端已存的 Key 不动
+  // 留空只沿用同来源的 Key。切换到支持免密的服务时显式清除旧 Key。
+  const reusable = isSavedLLMKeyReusable(provider);
   if (llmKey || _llmKeyCleared) {
-    payload.llm_api_key = _llmKeyCleared ? '' : llmKey;
+    payload.llm_api_key = llmKey;
+  } else if (_llmKeyConfigured && !reusable && provider === 'llama_cpp') {
+    payload.llm_api_key = '';
   }
 
   // 联网搜索的 Key 同理：空值表示「保持后端已存的」，不覆盖。
@@ -373,28 +380,23 @@ async function saveSettings() {
     });
     const data = await resp.json().catch(() => null);
 
-    // ⚠ 这里原来写了 `const data = await resp.json()` 然后**从头到尾没用过**
-    //   （典型「算出来就扔」），于是失败完全静默：
-    //   · HTTP 400/500 → resp.ok 是 false，但没人看
-    //   · 后端一个键都不认 → applied=0，`save_config()` 压根没跑，
-    //     却照样弹「设置已保存」
-    //   用户配完模型看到「已保存」，下次聊天才发现连不上，
-    //   而且**没有任何地方告诉他配置没存上**。
-    //
-    // ⚠ 判据用 `applied` 而不是只看 `resp.ok`：实测这个端点**永远返回 200**
-    //   （`server.py:566` 没有错误分支），`resp.ok` 在这里恒为 true，
-    //   只查它是抓不到任何失败的。
-    //   `applied` 是后端实际写入的键数（`server.py:75 _apply_flat_settings`）。
     if (!resp.ok) {
-      throw new Error(`HTTP ${resp.status}`);
+      throw new Error(data?.detail || data?.error || data?.message || ('HTTP ' + resp.status));
     }
     const applied = (data && typeof data.applied === 'number') ? data.applied : null;
-    // payload 恒含十几个已知键（theme/accent/provider/…），且前端从不下发
-    // 打码值（`llm_api_key` 只在用户真填了才进 payload），
-    // 所以 applied=0 在这里只有一个含义：**后端一个键都没认**。
+    // 保存包含多个已知设置项，applied=0 表示后端未应用配置。
     if (applied === 0) {
       throw new Error('后端没有接受任何一项设置（applied=0），配置未生效');
     }
+
+    _llmSavedProvider = provider;
+    _llmSavedBaseUrl = normalizeLLMBaseUrl(llmUrl);
+    _llmKeyConfigured = !!(llmKey || (payload.llm_api_key !== '' && reusable));
+    _llmKeyCleared = false;
+    const keyInput = document.getElementById('settings-llm-key');
+    // 保留等待保存回包时新填的 Key 及其来源。
+    if (llmKey && keyInput?.value.trim() === llmKey && _llmTypedKeyScope === typedKeyScope) keyInput.value = '';
+    if (!keyInput?.value) _llmTypedKeyScope = '';
 
     // 立即应用主题到页面
     if (!window.Appearance) {
@@ -407,6 +409,12 @@ async function saveSettings() {
 
     // 配置变了，重新探测一次连接（不阻塞关闭）
     refreshLLMStatus();
+    const chat = window.Chat;
+    if (typeof chat?.invalidateConfigState === 'function') {
+      chat.invalidateConfigState(provider === 'ollama' ? ollamaModel : llmModel);
+    } else {
+      chat?.refreshHealth?.();
+    }
     // 只在保存已确认后刷新配置身份；读取失败不把已保存的设置误报成失败。
     if (window.ProfileCurrent) window.ProfileCurrent.render().catch(() => {});
 
@@ -686,13 +694,14 @@ if (document.readyState === 'loading') {
 //
 // 连通性不自己猜，一律读后端 /api/llm/status 的真实探测结果。
 
-const LLM_CLI_PROVIDERS = ['claude_code', 'minimax_code', 'codex_cli'];
-const LLM_PROVIDERS = ['claude_code', 'minimax_code', 'codex_cli', 'ollama', 'llama_cpp', 'openai', 'anthropic'];
+const LLM_CLI_PROVIDERS = ['claude_code', 'minimax_code', 'codex_cli', 'antigravity_cli'];
+const LLM_PROVIDERS = ['claude_code', 'minimax_code', 'codex_cli', 'antigravity_cli', 'ollama', 'llama_cpp', 'openai', 'anthropic'];
 const LLM_CLOUD_PROVIDERS = ['llama_cpp', 'openai', 'anthropic'];
 const LLM_PROVIDER_LABEL = {
   claude_code: 'Claude Code（本机 Agent）',
   minimax_code: 'MiniMax Code（本机 Agent）',
-  codex_cli: 'Codex CLI（本机 Agent）',
+  codex_cli: 'OpenAI 账号登录（Codex App Server）',
+  antigravity_cli: 'Antigravity CLI（本机 agy）',
   ollama: '本地 ollama',
   llama_cpp: '服务器 llama.cpp',
   openai: 'OpenAI 兼容 API',
@@ -708,8 +717,12 @@ const LLM_CLI_PRESET = {
     note: '调用本机已登录的 mcode exec，无需填写 Base URL 或 API Key，直接驱动对话、论文对比、组会 PPT 与课题验证。',
   },
   codex_cli: {
-    title: 'Codex CLI（本机 CLI Agent）',
-    note: '调用本机已登录的 codex exec，无需填写 Base URL 或 API Key，直接驱动对话、论文对比、组会 PPT 与课题验证。',
+    title: 'OpenAI 账号登录（Codex App Server）',
+    note: '通过本机 Codex App Server 使用 ChatGPT 账号，无需填写 Base URL 或 API Key。',
+  },
+  antigravity_cli: {
+    title: 'Antigravity CLI（本机 agy）',
+    note: '调用本机已登录的 Antigravity CLI（agy），免 API Key 直接使用 Gemini 4 / Claude 5.5 等账号可用模型。',
   },
 };
 // 云端两组字段（Base URL / API Key / 模型）共用同一份配置，只换标题与示例
@@ -737,10 +750,387 @@ const LLM_CLOUD_PRESET = {
 let _llmProvider = 'ollama';       // 当前选中的 provider（保存时写进 payload）
 let _llmKeyConfigured = false;    // 后端是否已存有 llm_api_key（只记有无，不留明文）
 let _llmKeyCleared = false;       // 用户是否点了「清除已保存的 Key」
+let _llmTypedKeyScope = '';       // 未保存 Key 的提供方与 Base URL
+let _llmSavedProvider = '';
+let _llmSavedBaseUrl = '';
 let _llmStatusReadError = '';
 let _llmStatusCache = null;       // /api/llm/status 的原始返回
 let _llmStatusPending = false;    // 探测是否在飞（避免重复请求）
 let _llmProviderBound = false;    // 事件绑定幂等标记
+
+const API_PRESETS = {
+  openai_official: { label: 'OpenAI API', provider: 'openai', base_url: 'https://api.openai.com/v1', model: 'gpt-5.4-mini',
+    auth_note: '填写 OpenAI API Key，API 用量独立于 ChatGPT 订阅计费。' },
+  deepseek: { label: 'DeepSeek', provider: 'openai', base_url: 'https://api.deepseek.com', model: 'deepseek-flash',
+    auth_note: '填写 DeepSeek API Key，直连 DeepSeek 的 OpenAI 兼容端点。' },
+  minimax_api: { label: 'MiniMax API', provider: 'openai', base_url: 'https://api.minimax.io/v1', model: 'MiniMax-M3.1-Flash',
+    auth_note: '填写 MiniMax API Key，直连 MiniMax 的 OpenAI 兼容端点。' },
+  anthropic: { label: 'Anthropic', provider: 'anthropic', base_url: 'https://api.anthropic.com', model: 'claude-sonnet-5-5',
+    auth_note: '填写 Anthropic Console API Key，直连 Claude Messages API。' },
+  gemini_compat: { label: 'Gemini', provider: 'openai', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-4-hydrogen',
+    auth_note: '填写 Google AI Studio 的 Gemini API Key，连接 Google 的 OpenAI 兼容端点。' },
+  openrouter: { label: 'OpenRouter', provider: 'openai', base_url: 'https://openrouter.ai/api/v1', model: 'openrouter/auto',
+    auth_note: '填写 OpenRouter API Key，由 OpenRouter 将请求路由到模型厂商。' },
+};
+const OPENAI_AUTH_API = '/api/auth/openai';
+const OPENAI_AUTH_POLL_MS = 1500;
+let _apiPresetsLoaded = false;
+let _llmSettingsSection = '';
+let _llmSettingsObservedModal = null;
+let _cliModelsVersion = 0;
+let _cliModelsProvider = '';
+const _cliModelsByProvider = Object.create(null);
+let _openAIAccount = null;
+let _openAIStatusVersion = 0;
+let _openAIStatusError = '';
+let _openAIFeedback = '';
+let _openAILogin = null;
+let _openAIActionPending = false;
+let _openAIPollTimer = null;
+let _openAIPollRequest = null;
+
+function httpsSettingsUrl(value) {
+  if (typeof value !== 'string' || !/^https:\/\//i.test(value.trim())) return '';
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && url.hostname && !url.username && !url.password ? value.trim() : '';
+  } catch (_) { return ''; }
+}
+
+function syncAPIPresetUI() {
+  const panel = document.getElementById('settings-api-presets');
+  if (!panel || !['openai', 'anthropic'].includes(_llmProvider)) return;
+  const url = document.getElementById('settings-llm-url')?.value.trim();
+  const model = document.getElementById('settings-llm-model')?.value.trim();
+  let selected;
+  panel.querySelectorAll('[data-api-preset]').forEach(button => {
+    const preset = API_PRESETS[button.dataset.apiPreset];
+    const active = preset.provider === _llmProvider && preset.base_url === url && preset.model === model;
+    button.setAttribute('aria-pressed', String(active));
+    if (active) selected = preset;
+  });
+  const note = document.getElementById('settings-api-preset-note');
+  const text = selected ? `已选用 ${selected.label} 预设。${selected.auth_note}` : '选择厂商可填入接口地址和推荐模型。';
+  if (note.textContent !== text) note.textContent = text;
+}
+
+async function loadAPIPresets() {
+  if (_apiPresetsLoaded) return;
+  _apiPresetsLoaded = true;
+  try {
+    const response = await fetch('/api/llm/presets');
+    const data = await response.json();
+    if (!response.ok || data.status !== 'ok' || !Array.isArray(data.presets)) return;
+    for (const [id, fallback] of Object.entries(API_PRESETS)) {
+      const preset = data.presets.find(item => item && (item.id === id || item.label === fallback.label));
+      const url = httpsSettingsUrl(preset?.base_url);
+      if (!url || !['openai', 'anthropic'].includes(preset.provider) || typeof preset.model !== 'string' || !preset.model.trim()) continue;
+      API_PRESETS[id] = { ...fallback, provider: preset.provider, base_url: url, model: preset.model.trim(),
+        auth_note: typeof preset.auth_note === 'string' && preset.auth_note.trim() ? preset.auth_note : fallback.auth_note };
+    }
+    syncAPIPresetUI();
+  } catch (_) { /* 接口不可用时沿用随应用发布的厂商预设。 */ }
+}
+
+function applyAPIPreset(id) {
+  if (!Object.hasOwn(API_PRESETS, id)) return;
+  const preset = API_PRESETS[id];
+  const urlInput = document.getElementById('settings-llm-url');
+  if (preset.provider !== _llmProvider || normalizeLLMBaseUrl(preset.base_url) !== normalizeLLMBaseUrl(urlInput.value)) {
+    const keyInput = document.getElementById('settings-llm-key');
+    if (keyInput) keyInput.value = '';
+    _llmTypedKeyScope = '';
+  }
+  _llmProvider = preset.provider;
+  urlInput.value = preset.base_url;
+  document.getElementById('settings-llm-model').value = preset.model;
+  _llmKeyCleared = false;
+  syncLLMProviderUI();
+  renderLLMStatus();
+}
+
+function renderOpenAIAuth() {
+  const card = document.getElementById('settings-openai-auth-card');
+  if (!card) return;
+  const signedIn = _openAIAccount?.signed_in === true;
+  const missing = _openAIAccount?.installed === false;
+  const plan = String(_openAIAccount?.plan_type || '').replace(/^./, c => c.toUpperCase());
+  const email = _openAIAccount?.email;
+  const account = _openAIAccount?.auth_type === 'chatgpt' ? ['ChatGPT', plan].filter(Boolean).join(' ') + ' 账号' : 'OpenAI 账号';
+  card.dataset.state = _openAIStatusError ? 'error' : missing ? 'missing' : signedIn ? 'signed-in' : 'idle';
+  const status = document.getElementById('settings-openai-auth-status');
+  const statusText = _openAIStatusError ||
+    (missing ? '未安装 Codex，请安装后刷新状态。'
+      : signedIn ? `已通过 ${account}登录${email ? `（${email}）` : ''}`
+      : _openAIAccount ? '未登录。请使用 OpenAI 账号授权。' : '正在读取账号状态…');
+  if (status.textContent !== statusText) status.textContent = statusText;
+
+  const modelList = document.getElementById('settings-openai-auth-models');
+  const models = signedIn && Array.isArray(_openAIAccount.models)
+    ? [...new Set(_openAIAccount.models.filter(model => typeof model === 'string' && model.trim()))] : [];
+  const modelNames = JSON.stringify(models);
+  if (modelNames !== modelList.dataset.models) {
+    modelList.dataset.models = modelNames;
+    modelList.textContent = '';
+    for (const model of models) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'llm-chip';
+      button.dataset.openaiModel = model;
+      button.textContent = model;
+      modelList.appendChild(button);
+    }
+  }
+  modelList.parentElement.hidden = !models.length;
+
+  const login = _openAILogin;
+  const instructions = document.getElementById('settings-openai-auth-instructions');
+  const link = document.getElementById('settings-openai-auth-link');
+  const code = document.getElementById('settings-openai-auth-code');
+  instructions.hidden = !login?.url && !login?.code;
+  link.hidden = !login?.url;
+  if (login?.url) link.setAttribute('href', login.url);
+  else link.removeAttribute('href');
+  if (link.textContent !== (login?.url || '')) link.textContent = login?.url || '';
+  code.hidden = !login?.code;
+  const codeValue = code.querySelector('code');
+  if (codeValue.textContent !== (login?.code || '')) codeValue.textContent = login?.code || '';
+  const feedback = document.getElementById('settings-openai-auth-feedback');
+  if (feedback.textContent !== _openAIFeedback) feedback.textContent = _openAIFeedback;
+  feedback.hidden = !_openAIFeedback;
+  const hidden = { 'login-browser': !!login || signedIn || missing, 'login-device': login?.mode === 'device_code' || signedIn || missing,
+    cancel: !login, logout: !signedIn || !!login, refresh: false, copy: !login?.url };
+  card.querySelectorAll('[data-openai-auth]').forEach(button => {
+    const action = button.dataset.openaiAuth;
+    button.hidden = hidden[action];
+    button.disabled = _openAIActionPending;
+    if (action === 'login-device') {
+      const label = login ? '改用设备码登录' : '设备码登录';
+      if (button.textContent !== label) button.textContent = label;
+    }
+  });
+}
+
+async function openAIAuthRequest(path, body, signal) {
+  const response = await fetch(OPENAI_AUTH_API + path, body === undefined ? { signal } : {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const data = await response.json();
+  if ((!response.ok && !(response.status === 404 && data?.status === 'not_found')) || !data) {
+    throw new Error(data?.error || data?.message || data?.detail || '无法连接 OpenAI 账号服务');
+  }
+  return data;
+}
+
+async function refreshOpenAIAuth(force = false) {
+  const version = ++_openAIStatusVersion;
+  _openAIStatusError = '';
+  renderOpenAIAuth();
+  try {
+    const data = await openAIAuthRequest(force ? '/status?refresh=1' : '/status');
+    if (version !== _openAIStatusVersion) return;
+    if (data.status !== 'ok' && !(data.status === 'unavailable' && data.installed === false)) {
+      throw new Error(data.message || data.error || '状态不可用');
+    }
+    _openAIAccount = data;
+  } catch (error) {
+    if (version !== _openAIStatusVersion) return;
+    _openAIStatusError = `无法读取 OpenAI 账号状态。 ${error.message}`;
+  }
+  renderOpenAIAuth();
+}
+
+function stopOpenAIAuthPolling() {
+  if (_openAIPollTimer !== null) clearTimeout(_openAIPollTimer);
+  _openAIPollTimer = null;
+  _openAIPollRequest?.abort();
+  _openAIPollRequest = null;
+}
+
+function scheduleOpenAIAuthPoll() {
+  if (_llmSettingsSection !== 'auth' || !_openAILogin || _openAIActionPending || _openAIPollRequest || _openAIPollTimer !== null) return;
+  _openAIPollTimer = setTimeout(pollOpenAIAuth, OPENAI_AUTH_POLL_MS);
+}
+
+async function pollOpenAIAuth() {
+  _openAIPollTimer = null;
+  const login = _openAILogin;
+  if (!login || _llmSettingsSection !== 'auth') return;
+  const request = new AbortController();
+  _openAIPollRequest = request;
+  try {
+    const data = await openAIAuthRequest(`/login/poll/${encodeURIComponent(login.id)}`, undefined, request.signal);
+    if (request.signal.aborted) return;
+    if (data.status === 'pending') _openAIFeedback = login.hint;
+    else {
+      _openAILogin = null;
+      if (data.status === 'completed') {
+        _openAIFeedback = '授权完成。';
+        await refreshOpenAIAuth(true);
+      } else if (data.status === 'cancelled') _openAIFeedback = '登录已取消。';
+      else _openAIFeedback = data.error || (data.status === 'not_found' ? '登录请求已失效，请重新发起。' : '登录未完成，请重试。');
+    }
+  } catch (error) {
+    if (request.signal.aborted) return;
+    _openAIFeedback = `暂时无法确认登录结果，将继续重试。 ${error.message}`;
+  } finally {
+    if (_openAIPollRequest === request) {
+      _openAIPollRequest = null;
+      renderOpenAIAuth();
+      scheduleOpenAIAuthPoll();
+    }
+  }
+}
+
+async function handleOpenAIAuthAction(action) {
+  if (_llmSettingsSection !== 'auth' || _openAIActionPending) return;
+  if (action === 'refresh') return refreshOpenAIAuth(true);
+  if (action === 'copy') {
+    const login = _openAILogin;
+    if (!login?.url) return;
+    let text;
+    try {
+      await navigator.clipboard.writeText(login.url);
+      text = '链接已复制。';
+    } catch (_) {
+      text = '可选中上方链接文字后手动复制。';
+    }
+    if (_openAILogin === login) {
+      _openAIFeedback = text;
+      renderOpenAIAuth();
+    }
+    return;
+  }
+
+  _openAIActionPending = true;
+  stopOpenAIAuthPolling();
+  renderOpenAIAuth();
+  try {
+    if (_openAILogin && (action === 'cancel' || action === 'login-device')) {
+      const data = await openAIAuthRequest('/login/cancel', { login_id: _openAILogin.id });
+      if (!['ok', 'cancelled', 'completed', 'not_found', 'failed'].includes(data.status)) {
+        throw new Error(data.error || data.message || '无法确认登录已取消');
+      }
+      _openAILogin = null;
+      if (data.status === 'completed') {
+        _openAIFeedback = '授权已完成。';
+        return await refreshOpenAIAuth(true);
+      }
+      _openAIFeedback = ['ok', 'cancelled'].includes(data.status) ? '登录已取消。' : '登录请求已结束。';
+    }
+    if (action === 'login-browser' || action === 'login-device') {
+      const mode = action === 'login-device' ? 'device_code' : 'browser';
+      const data = await openAIAuthRequest('/login/start', { mode });
+      if (data.status !== 'ok' || !data.login_id) throw new Error(data.error || data.message || '无法发起登录');
+      const device = data.type === 'chatgptDeviceCode' || mode === 'device_code';
+      const url = httpsSettingsUrl(device ? data.verification_url : data.auth_url);
+      const hint = !url ? '登录服务未返回有效的 HTTPS 链接。请取消后重试。'
+        : device ? '在浏览器中输入设备码，完成后将自动刷新。' : '请在浏览器中完成授权。等待登录结果…';
+      _openAILogin = { id: data.login_id, mode: device ? 'device_code' : 'browser', url,
+        code: device && typeof data.user_code === 'string' ? data.user_code : '', hint };
+      _openAIFeedback = hint;
+      if (url && !device && _llmSettingsSection === 'auth') {
+        try { window.open(url, '_blank', 'noopener,noreferrer'); } catch (_) { /* 卡片仍提供链接。 */ }
+      }
+    } else if (action === 'logout') {
+      const data = await openAIAuthRequest('/logout', {});
+      if (data.status !== 'ok' || data.signed_in !== false) throw new Error(data.error || data.message || '无法确认退出登录');
+      ++_openAIStatusVersion;
+      _openAIStatusError = '';
+      _openAIAccount = { installed: true, signed_in: false };
+      _openAIFeedback = '已退出 OpenAI 账号。';
+    }
+  } catch (error) {
+    _openAIFeedback = error.message;
+  } finally {
+    _openAIActionPending = false;
+    renderOpenAIAuth();
+    scheduleOpenAIAuthPoll();
+  }
+}
+
+function renderCliModelPicker() {
+  const picker = document.getElementById('settings-cli-model-picker');
+  const chips = document.getElementById('settings-cli-model-chips');
+  if (!picker || !chips) return;
+
+  const input = document.getElementById('settings-cli-model');
+  const models = ['antigravity_cli', 'minimax_code'].includes(_llmProvider)
+    ? _cliModelsByProvider[_llmProvider] || [] : [];
+  const names = [...new Set(models.filter(name => typeof name === 'string')
+    .map(name => name.trim()).filter(name => name && !name.endsWith('(本地默认)')))];
+  picker.hidden = !input || names.length === 0;
+  if (picker.hidden) {
+    chips.textContent = '';
+    return;
+  }
+
+  // 编辑或选择模型时复用按钮，保留键盘焦点。
+  if (chips.children.length !== names.length ||
+      names.some((name, index) => chips.children[index].textContent !== name)) {
+    chips.textContent = '';
+    for (const name of names) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'llm-chip';
+      button.textContent = name;
+      button.addEventListener('click', () => {
+        input.value = name;
+        renderCliModelPicker();
+      });
+      chips.appendChild(button);
+    }
+  }
+  const selected = input.value.trim();
+  for (const button of chips.children) {
+    button.setAttribute('aria-pressed', String(button.textContent === selected));
+  }
+}
+
+async function loadCliModels(provider) {
+  if (typeof fetch !== 'function') return;
+  const ver = ++_cliModelsVersion;
+  try {
+    const response = await fetch('/api/cli-agents/status');
+    if (response.ok === false) return;
+    const data = await response.json();
+    if (ver !== _cliModelsVersion || provider !== _cliModelsProvider || !Array.isArray(data?.agents)) return;
+    for (const entry of data.agents) {
+      if (entry && typeof entry.provider === 'string' && Array.isArray(entry.model_names)) {
+        _cliModelsByProvider[entry.provider] = entry.model_names;
+      }
+    }
+    renderCliModelPicker();
+  } catch (_) { /* 模型清单不可用时仍可手动填写覆写。 */ }
+}
+
+function syncLLMSettingsSection() {
+  const modal = document.getElementById('settings-modal');
+  const panel = document.getElementById('tab-llm');
+  if (modal && panel && modal !== _llmSettingsObservedModal && typeof MutationObserver !== 'undefined') {
+    _llmSettingsObservedModal = modal;
+    const observer = new MutationObserver(syncLLMSettingsSection);
+    observer.observe(modal, { attributes: true, attributeFilter: ['class'] });
+    // 搜索设置也会切换面板或隐藏所有面板。
+    observer.observe(panel, { attributes: true, attributeFilter: ['class', 'style'] });
+  }
+  const visible = modal?.classList.contains('open') && panel?.classList.contains('active') && panel.style.display !== 'none';
+  const section = visible && _llmProvider === 'codex_cli' ? 'auth'
+    : visible && ['openai', 'anthropic'].includes(_llmProvider) ? 'presets'
+    : visible && ['antigravity_cli', 'minimax_code'].includes(_llmProvider) ? 'cli:' + _llmProvider : '';
+  if (section === _llmSettingsSection) return;
+  _llmSettingsSection = section;
+  if (_cliModelsProvider) ++_cliModelsVersion;
+  _cliModelsProvider = section.startsWith('cli:') ? _llmProvider : '';
+  if (_cliModelsProvider) loadCliModels(_llmProvider);
+  if (section === 'auth') {
+    refreshOpenAIAuth();
+    scheduleOpenAIAuthPoll();
+  } else {
+    stopOpenAIAuthPolling();
+    if (section === 'presets') loadAPIPresets();
+  }
+}
 
 /** 兜底成合法 provider 值 */
 function normalizeLLMProvider(value) {
@@ -818,11 +1208,42 @@ function syncLLMProviderUI() {
       ? `切换后点底部「保存」生效。当前还差：${missing.join('；')}`
       : `当前使用「${LLM_PROVIDER_LABEL[provider]}」，点底部「保存」生效。连接状态探测的是已保存的配置。`;
   }
+  syncAPIPresetUI();
+  renderCliModelPicker();
+  syncLLMSettingsSection();
+}
+
+function normalizeLLMBaseUrl(url) {
+  return String(url || '').trim().replace(/\/+$/, '');
+}
+
+function clearUnsavedLLMKeyIfOriginChanged() {
+  const keyInput = document.getElementById('settings-llm-key');
+  const scope = `${_llmProvider}|${normalizeLLMBaseUrl(document.getElementById('settings-llm-url')?.value)}`;
+  if (!keyInput?.value || !_llmTypedKeyScope || _llmTypedKeyScope === scope) return;
+  if (_llmTypedKeyScope === `${_llmProvider}|`) {
+    // 同一提供方下首次补填 Base URL 时，将新密钥绑定到该地址。
+    _llmTypedKeyScope = scope;
+    return;
+  }
+  keyInput.value = '';
+  _llmTypedKeyScope = '';
+}
+
+function isSavedLLMKeyReusable(provider = _llmProvider) {
+  return _llmKeyConfigured && !_llmKeyCleared && provider === _llmSavedProvider
+    && normalizeLLMBaseUrl(document.getElementById('settings-llm-url')?.value) === normalizeLLMBaseUrl(_llmSavedBaseUrl);
+}
+
+function readTypedLLMKey() {
+  const key = (document.getElementById('settings-llm-key')?.value || '').trim();
+  return key === '***' || key === '__SAVED__' ? '' : key;
 }
 
 /** API Key 输入框旁的「已配置 / 未配置」文字（不回显明文） */
 function syncLLMKeyState() {
-  const typed = (document.getElementById('settings-llm-key')?.value || '').trim();
+  const typed = readTypedLLMKey();
+  const reusable = isSavedLLMKeyReusable();
   const stateEl = document.getElementById('settings-llm-key-state');
   if (stateEl) {
     if (typed) {
@@ -831,9 +1252,14 @@ function syncLLMKeyState() {
     } else if (_llmKeyCleared) {
       stateEl.textContent = '已保存的 API Key 将在保存后清除';
       stateEl.classList.add('is-warn');
-    } else if (_llmKeyConfigured) {
+    } else if (reusable) {
       stateEl.textContent = '已配置（不回显明文；留空则保持原 Key 不变）';
       stateEl.classList.remove('is-warn');
+    } else if (_llmKeyConfigured) {
+      stateEl.textContent = _llmProvider === 'llama_cpp'
+        ? '已切换服务来源，原 API Key 不会沿用；留空保存将清除旧密钥'
+        : '已切换服务来源，原 API Key 不会沿用；请填写新服务的 API Key';
+      stateEl.classList.add('is-warn');
     } else {
       stateEl.textContent = _llmProvider==='llama_cpp' ? '未配置 API Key（服务端未启用认证时可留空）' : '未配置 API Key';
       stateEl.classList.toggle('is-warn',_llmProvider!=='llama_cpp');
@@ -841,7 +1267,7 @@ function syncLLMKeyState() {
   }
   const clearBtn = document.getElementById('settings-llm-key-clear');
   if (clearBtn) {
-    const showable = _llmKeyConfigured && !_llmKeyCleared && !typed;
+    const showable = reusable && !typed;
     clearBtn.classList.toggle('llm-hidden', !showable);
   }
 }
@@ -865,9 +1291,11 @@ function llmMissingFields(provider) {
   if (!val('settings-llm-url')) {
     missing.push(`请填写 Base URL，例如 ${LLM_CLOUD_PRESET[provider].urlPlaceholder}`);
   }
-  const typedKey = val('settings-llm-key');
-  if (provider !== 'llama_cpp' && !typedKey && !_llmKeyConfigured) {
-    missing.push('请填写 API Key（sk-... / cr_... 等服务商密钥）');
+  const typedKey = readTypedLLMKey();
+  if (provider !== 'llama_cpp' && !typedKey && !isSavedLLMKeyReusable(provider)) {
+    missing.push(_llmKeyConfigured
+      ? '已切换服务来源，请填写新服务的 API Key（不会沿用原密钥）'
+      : '请填写 API Key（sk-... / cr_... 等服务商密钥）');
   }
   if (!val('settings-llm-model')) {
     missing.push(`请填写「模型」：${LLM_CLOUD_PRESET[provider].modelHint}`);
@@ -958,15 +1386,17 @@ async function testCurrentLLMConfig() {
       : document.getElementById('settings-llm-model'));
   const model = (modelEl?.value || '').trim();
 
-  // Key 框留空 = 沿用已保存的（后端存着，浏览器拿不到明文）。
-  // 所以这种情况**不能**拿空 Key 去测，否则一定 401，看起来像"配错了"。
-  const typedKey = (document.getElementById('settings-llm-key')?.value || '').trim();
-  const keyToTest = typedKey || (isCli || isOllama || (provider==='llama_cpp'&&!_llmKeyConfigured) ? '' : '__SAVED__');
-  if (!isCli && provider !== 'llama_cpp' && !isOllama && !typedKey && !_llmKeyConfigured) {
+  // 只有来源一致时才请后端沿用已保存的密钥。
+  const typedKey = readTypedLLMKey();
+  const reusable = !isCli && !isOllama && isSavedLLMKeyReusable(provider);
+  const keyToTest = typedKey || (reusable ? '__SAVED__' : '');
+  if (!isCli && provider !== 'llama_cpp' && !isOllama && !keyToTest) {
     if (box) {
       box.hidden = false;
       box.className = 'llm-status warn';
-      box.innerHTML = '请先填 API Key 再测（留空表示沿用已保存的 Key，但本机还没保存过）';
+      box.textContent = _llmKeyConfigured
+        ? '请先填写新服务的 API Key 再测试（不会沿用原密钥）'
+        : '请先填写 API Key 再测试';
     }
     return;
   }
@@ -1270,10 +1700,21 @@ function initLLMProvider() {
       const next = normalizeLLMProvider(seg.dataset.provider);
       if (next === _llmProvider) return;
       _llmProvider = next;
+      clearUnsavedLLMKeyIfOriginChanged();
       syncLLMProviderUI();
       renderLLMStatus();
       return;
     }
+
+    const auth = t.closest('[data-openai-auth]');
+    if (auth) return handleOpenAIAuthAction(auth.dataset.openaiAuth);
+    const model = t.closest('[data-openai-model]');
+    if (model) {
+      document.getElementById('settings-cli-model').value = model.dataset.openaiModel;
+      return;
+    }
+    const preset = t.closest('[data-api-preset]');
+    if (preset) return applyAPIPreset(preset.dataset.apiPreset);
 
     // 状态行里的动作按钮
     const action = t.closest('[data-llm-action]');
@@ -1291,9 +1732,8 @@ function initLLMProvider() {
     } else if (kind === 'clear-key') {
       const keyEl = document.getElementById('settings-llm-key');
       if (keyEl) keyEl.value = '';
+      _llmTypedKeyScope = '';
       _llmKeyCleared = true;
-      _llmKeyConfigured = false;
-      syncLLMKeyState();
       syncLLMProviderUI();
     }
   });
@@ -1302,11 +1742,17 @@ function initLLMProvider() {
   document.addEventListener('input', (e) => {
     const t = e.target;
     if (!t) return;
+    if (t.id === 'settings-cli-model') renderCliModelPicker();
     if (t.id === 'settings-llm-key' || t.id === 'settings-llm-url' ||
         t.id === 'settings-llm-model' || t.id === 'settings-ollama-model') {
-      // 手动填了 Key 就不再是"待清除"状态
-      if (t.id === 'settings-llm-key' && t.value.trim()) _llmKeyCleared = false;
-      syncLLMKeyState();
+      if (t.id === 'settings-llm-key') {
+        _llmTypedKeyScope = t.value
+          ? `${_llmProvider}|${normalizeLLMBaseUrl(document.getElementById('settings-llm-url')?.value)}`
+          : '';
+        if (readTypedLLMKey()) _llmKeyCleared = false;
+      } else if (t.id === 'settings-llm-url') {
+        clearUnsavedLLMKeyIfOriginChanged();
+      }
       syncLLMProviderUI();
       renderLLMStatus();
     }

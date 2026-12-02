@@ -1,15 +1,74 @@
 """配置、目录与生成观测分别验；HTTP 夹具跑真实客户端，不打桩成功结论。"""
 import asyncio
+import http.client
 import json
+import socket
 import threading
+import urllib.request
+import urllib.response
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from email.message import Message
+from http.server import BaseHTTPRequestHandler
+from io import BytesIO
 from types import SimpleNamespace
 
 import pytest
 
 from app.backend import chat, config, llm, llm_runtime as runtime
 from app.backend.health import HealthChecker
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+@pytest.mark.parametrize("probe", ["test_connection", "probe_chat_path"])
+@pytest.mark.parametrize("location, code, same_origin", [
+    ("/redirected", 307, True),
+    ("https://Provider.Example:443/redirected", 308, True),
+    ("https://other.example/redirected", 308, False),
+    ("https://provider.example:8443/redirected", 307, False),
+    ("http://provider.example:443/redirected", 307, False),
+    ("ftp://provider.example/redirected", 307, False),
+])
+def test_probe_redirect_only_forwards_auth_to_same_origin(monkeypatch, provider, probe, location, code, same_origin):
+    requests = []
+    final_body = {
+        "data": [{"id": "m"}],
+        "choices": [{"message": {"content": "OK"}}],
+        "content": [{"type": "text", "text": "OK"}],
+    }
+
+    def transport(_handler, _connection_type, req, **_):
+        requests.append(req)
+        first = len(requests) == 1
+        headers = Message()
+        if first:
+            headers["Location"] = location
+        body = BytesIO(b"" if first else json.dumps(final_body).encode())
+        response = urllib.response.addinfourl(body, headers, req.full_url, code if first else 200)
+        response.msg = "Redirect" if first else "OK"
+        return response
+
+    monkeypatch.setattr(urllib.request.AbstractHTTPHandler, "do_open", transport)
+    result = asyncio.run(getattr(llm.LLMStatus, probe)(
+        provider, "https://provider.example", "synthetic-test-key", "m",
+    ))
+    auth = {"x-api-key": "synthetic-test-key"}
+    if provider == "openai":
+        auth["authorization"] = "Bearer synthetic-test-key"
+
+    def credentials(req):
+        return {name.lower(): value for name, value in req.header_items()
+                if name.lower() in {"authorization", "x-api-key"}}
+
+    assert credentials(requests[0]) == auth
+    if location.startswith("ftp:"):
+        assert len(requests) == 1 and result["status"] == "error"
+    else:
+        assert len(requests) == 2 and result["status"] == "ok"
+        original, redirected = requests
+        assert credentials(redirected) == (auth if same_origin else {})
+        assert redirected.get_method() == original.get_method()
+        assert redirected.data == original.data
+        assert redirected.full_url.endswith("/redirected")
 
 
 @pytest.fixture(autouse=True)
@@ -23,7 +82,8 @@ def clean():
 
 @contextmanager
 def service(directory=200, generation='ok'):
-    state = {'directory': directory, 'generation': generation, 'requests': []}
+    state = {'directory': directory, 'generation': generation, 'requests': [], 'base': 'http://127.0.0.1:1'}
+    threads = []
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -60,17 +120,33 @@ def service(directory=200, generation='ok'):
                 return self.send(200, {'content': [{'type': 'text', 'text': content}], 'stop_reason': 'end_turn'})
             self.send(200, {'choices': [{'message': {'content': content}, 'finish_reason': 'stop'}]})
 
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    state['base'] = f'http://127.0.0.1:{server.server_port}'
-    try:
-        yield state
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=2)
-        assert not thread.is_alive()
+    def respond(peer):
+        with peer:
+            Handler(peer, ("127.0.0.1", 1), None)
+
+    class SocketPairConnection(http.client.HTTPConnection):
+        def connect(self):
+            self.sock, peer = socket.socketpair()
+            self.sock.settimeout(self.timeout)
+            thread = threading.Thread(target=respond, args=(peer,), daemon=True)
+            threads.append(thread)
+            thread.start()
+
+    do_open = urllib.request.AbstractHTTPHandler.do_open
+
+    def transport(handler, _connection_type, req, **kwargs):
+        assert req.host == "127.0.0.1:1", "模型夹具只处理自己的地址"
+        return do_open(handler, SocketPairConnection, req, **kwargs)
+
+    # 保留 urllib 请求与 HTTP/SSE 字节解析，同时让夹具可在禁止监听端口的环境中运行。
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(urllib.request.AbstractHTTPHandler, "do_open", transport)
+        try:
+            yield state
+        finally:
+            for thread in threads:
+                thread.join(timeout=2)
+                assert not thread.is_alive()
 
 
 def configure(monkeypatch, base, provider='openai', model='cloud-model'):
@@ -202,7 +278,7 @@ def test_passive_result_without_directory_cache_is_read_only(monkeypatch):
     runtime.record_client_result(client, True)
     def no_network(*args, **kwargs):
         pytest.fail('同步状态读取不应发网络请求')
-    monkeypatch.setattr('urllib.request.urlopen', no_network)
+    monkeypatch.setattr(urllib.request.AbstractHTTPHandler, "do_open", no_network)
     assert chat.llm_status()['reachable'] is True
     assert HealthChecker().check_llm_service()['status'] == 'ok'
     from app.backend.monitor import get_monitor

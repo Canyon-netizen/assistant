@@ -11,10 +11,13 @@ import threading
 import time
 from collections import OrderedDict
 from contextlib import closing, contextmanager, nullcontext, suppress
+from pathlib import Path
 from queue import Empty, Queue
+from typing import Optional
 from urllib.parse import unquote, urlsplit
 
 from core import cli_agents as cli
+from core.academic_prompts import RESEARCH_ASSISTANT_IDENTITY_PROMPT
 
 _WEB_TOOLS = ("web_search", "web_fetch")
 _POLL_INTERVAL = 0.05
@@ -47,38 +50,44 @@ def _session_unavailable(error, sid):
 
 def _model_option(config, model, thinking):
     provider, _, name = model.rpartition("/")
-    provider = provider or "minimax"
-    for option in config:
-        if option.get("id") != "model":
+    provider = provider.lower() or "minimax"
+    name = name.lower()
+    option = next((entry for entry in config if entry.get("id") == "model"), {})
+    models = {}
+    for entry in option.get("options", []):
+        value = entry.get("value")
+        if not isinstance(value, str):
             continue
-        variants = {}
-        for entry in option.get("options", []):
-            value = entry.get("value")
-            if not isinstance(value, str):
-                continue
-            fields = value.split(":", 4)
-            if len(fields) < 4 or fields[0] != "m":
-                continue
-            if (unquote(fields[1]).lower(), unquote(fields[2]).lower()) != (provider.lower(), name.lower()):
-                continue
-            variants[unquote(fields[4]) if len(fields) == 5 else None] = value
-        if name.lower() == "minimax-m3.1-flash":
-            return variants.get("thinking")
-        if thinking is not None:
-            preferred = variants.get("thinking" if thinking else "")
-            if preferred:
-                return preferred
-        current = option.get("currentValue")
-        if current in variants.values():
-            return current
-        return next(iter(variants.values()), None)
-    return None
+        fields = value.split(":", 4)
+        if len(fields) < 4 or fields[0] != "m" or unquote(fields[1]).lower() != provider:
+            continue
+        variants = models.setdefault(unquote(fields[2]).lower(), {})
+        variants[unquote(fields[4]) if len(fields) == 5 else None] = value
+
+    if name not in models and provider == "minimax":
+        key = cli._minimax_model_key(name)
+        matches = [candidate for candidate in models if cli._minimax_model_key(candidate) == key]
+        if len(matches) == 1:
+            name = matches[0]
+    variants = models.get(name)
+    if not variants:
+        return None
+    if name == "minimax-m3.1-flash":
+        return variants.get("thinking")
+    if thinking is not None:
+        preferred = variants.get("thinking" if thinking else "")
+        if preferred:
+            return preferred
+    current = option.get("currentValue")
+    if current in variants.values():
+        return current
+    return next(iter(variants.values()), None)
 
 
 class _ACPWorker:
     """一个进程串行处理提示，管道线程让等待可取消。"""
 
-    def __init__(self, binary):
+    def __init__(self, binary, *, system_prompt: Optional[str] = None):
         self.binary = binary
         self.directory = tempfile.TemporaryDirectory(prefix="ra_minimax_acp_")
         self.incoming = Queue()
@@ -99,9 +108,15 @@ class _ACPWorker:
         self.proc = None
         self.threads = []
         try:
+            prompt_file = Path(self.directory.name) / "system_prompt.txt"
+            prompt_file.write_text(
+                RESEARCH_ASSISTANT_IDENTITY_PROMPT if system_prompt is None else system_prompt,
+                encoding="utf-8", newline="\n",
+            )
             cli._stagger_minimax_launch()
             self.proc = subprocess.Popen(
-                [binary, "acp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                [binary, "acp", "--system-prompt-file", str(prompt_file)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, cwd=self.directory.name,
                 env=cli.build_agent_env("minimax_code"), start_new_session=(os.name != "nt"),
             )
@@ -261,6 +276,17 @@ class _ACPWorker:
                     error = message["error"]
                     code = error.get("code") if isinstance(error, dict) else None
                     detail = f"MiniMax ACP {method} 失败（错误码 {code if type(code) is int else '未知'}）"
+                    if isinstance(error, dict):
+                        error_message = error.get("message")
+                        data = error.get("data")
+                        if isinstance(data, dict):
+                            data = "\n".join(value for value in data.values() if isinstance(value, str))
+                        category = cli._classify_minimax_error(
+                            error_message if isinstance(error_message, str) else "",
+                            data if isinstance(data, str) else "",
+                        )
+                        if category:
+                            detail += f"：{category}"
                     if method in ("session/prompt", "session/close") and _session_unavailable(error, session_id):
                         raise _SessionUnavailable(detail)
                     raise RuntimeError(detail)

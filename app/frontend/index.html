@@ -640,10 +640,10 @@
           <h2>讨论一个科研问题</h2>
           <p>检索文献、梳理思路，或结合课题讨论下一步。</p>
           <div class="suggestion-chips">
-            <button class="suggestion-chip" onclick="useSuggestion(this.textContent)">📚 帮我找几篇 diffusion model 论文</button>
-            <button class="suggestion-chip" onclick="useSuggestion(this.textContent)">💡 解释 attention 的计算复杂度</button>
-            <button class="suggestion-chip" onclick="useSuggestion(this.textContent)">📊 把这段实验数据做统计分析</button>
-            <button class="suggestion-chip" onclick="useSuggestion(this.textContent)">⚡ /arxiv_search 强化学习综述</button>
+            <button class="suggestion-chip" onclick="useSuggestion(this.textContent)">📚 /arxiv_search 查找近期 diffusion model 加速综述</button>
+            <button class="suggestion-chip" onclick="useSuggestion(this.textContent)">🔎 帮我总结一篇论文的核心方法并列出 3 个实验隐患</button>
+            <button class="suggestion-chip" onclick="useSuggestion(this.textContent)">🧪 帮我设计一组同预算对比与消融实验方案</button>
+            <button class="suggestion-chip" onclick="useSuggestion(this.textContent)">✍️ 按顶会风格精简润色下面这段论文摘要</button>
           </div>
           <div class="empty-stats">
             <div class="stat-card">
@@ -832,7 +832,7 @@
           </div>
           <textarea
             id="input"
-            placeholder="问点什么, Shift+Enter 换行..."
+            placeholder="输入科研问题，或输入 / 搜技能 · 点 + 切模式"
             rows="1"></textarea>
           <div class="composer-footer">
             <div class="left">
@@ -1069,6 +1069,7 @@
   <script src="/static/js/multi-option.js" defer></script>
   <script src="/static/js/workspace-harness.js" defer></script>
   <script src="/static/js/superagent-console.js" defer></script>
+  <script src="/static/js/quota-command-center.js" defer></script>
   <script src="/static/js/chat-search.js" defer></script>
   <!-- 论文能力层(js/papers.js 独占)。
        ⚠️ 放在 chat.js **之后**：boot() 里要挂 fetch 观察器接 chat.js 那条 SSE，
@@ -1086,6 +1087,7 @@
        不在本文件留静态节点,避免污染 components/onboarding.html -->
   <script src="/static/js/onboarding.js" defer></script>
   <script src="/static/js/settings-search.js" defer></script>
+  <script src="/static/js/quick-guide.js" defer></script>
   <script src="/static/js/app.js" defer></script>
   <script>
     // 工具

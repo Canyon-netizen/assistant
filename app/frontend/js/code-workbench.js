@@ -10,6 +10,7 @@
   const STREAM_SETTLE_MS = 2500;
   const PROVIDERS = new Map([
     ['minimax_code', 'MiniMax Code'], ['claude_code', 'Claude Code'], ['codex_cli', 'Codex CLI'],
+    ['antigravity_cli', 'Antigravity CLI'],
   ]);
   const STATUS = new Map([
     ['queued', '排队中'], ['pending', '排队中'], ['running', '运行中'], ['cancelling', '取消中'],
@@ -422,6 +423,8 @@
         launcher.textContent = '';
         const installed = [...PROVIDERS.keys()].find(key => agents.get(key)?.installed === true);
         for (const [key] of PROVIDERS) {
+          // 旧版后端支持的提供方清单里没有 Antigravity。
+          if (key === 'antigravity_cli' && !agents.has(key)) continue;
           const available = agents.get(key)?.installed === true;
           launcher.appendChild(option(key, agentLabel(key) + (available ? '' : '（未安装）'), !available));
         }

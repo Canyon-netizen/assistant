@@ -1,0 +1,856 @@
+/* 多模型配额调度与探索总控。 */
+(() => {
+  'use strict';
+
+  const CENTER = '/api/quota-center';
+  const KNOWLEDGE = '/api/quota-knowledge';
+  const STUDIO = 'quota-command';
+  const TABS = [
+    ['pools', '4 池配额与清仓'], ['tasks', '主线与边界探索'],
+    ['proposals', '探索提案卡'], ['knowledge', '知识库与代码审计'],
+  ];
+  const POOLS = [
+    ['minimax_5h', 'MiniMax 5h'], ['codex_weekly', 'Codex 7d'],
+    ['antigravity_gemini', 'Antigravity Gemini'], ['antigravity_other', 'Antigravity Non-Gemini'],
+  ];
+  const TIERS = [['main', 'Tier-1 主线'], ['explore', 'Tier-2 边界探索']];
+  const MODES = [['reserve', '留余保护'], ['granted', '定量授权'], ['flush', '全额清仓']];
+  const PRIORITIES = ['P0', 'P1', 'P2'];
+  const SEVERITIES = [...PRIORITIES, 'P3'];
+  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[char]);
+  const list = value => Array.isArray(value) ? value : [];
+  const metric = (value, suffix = '') => Number.isFinite(value)
+    ? escapeHtml(value.toLocaleString('zh-CN', {maximumFractionDigits: 1})) + suffix : '—';
+  const empty = message => `<p class="qcc-muted">${escapeHtml(message)}</p>`;
+  const badge = value => `<span class="qcc-badge">${escapeHtml(value)}</span>`;
+  const options = (items, selected) => items.map(([id, label]) =>
+    `<option value="${escapeHtml(id)}"${id === selected ? ' selected' : ''}>${escapeHtml(label)}</option>`).join('');
+  const select = (label, name, items, selected) =>
+    `<label>${label}<select name="${name}">${options(items, selected)}</select></label>`;
+  const field = (label, name, value = '', attrs = '') =>
+    `<label>${label}<input name="${name}" value="${escapeHtml(value)}" ${attrs}></label>`;
+  const percent = (label, name, value, required = false) =>
+    field(label, name, value, 'type="number" min="0" max="100" step="any"' + (required ? ' required' : ''));
+  const tokens = value => field('Token 上限（可选）', 'budget_tokens', value, 'type="number" min="1" step="1"');
+  const checkbox = (label, name, checked, value = '') =>
+    `<label class="qcc-check"><input type="checkbox" name="${name}" value="${escapeHtml(value)}"${checked ? ' checked' : ''}>${escapeHtml(label)}</label>`;
+  const button = (label, action, attrs = '') =>
+    `<button type="button" data-qcc-action="${action}" ${attrs}>${label}</button>`;
+  const submit = (label, action, attrs = '') =>
+    `<button type="submit" data-qcc-action="${action}" ${attrs}>${label}</button>`;
+  const dataAttr = (key, value) => `data-qcc-${key}="${escapeHtml(value)}"`;
+  const poolName = (data, id) => list(data?.pools).find(pool => pool.id === id)?.name
+    || POOLS.find(([key]) => key === id)?.[1] || (id === 'auto' ? '自动路由' : id) || '未分配';
+  const poolOptions = data => POOLS.map(([id]) => [id, poolName(data, id)]);
+  const projectOptions = data => [['', '未指定项目'], ...list(data.projects).map(p => [p.id, p.title])];
+
+  let session = null;
+
+  function installStyles() {
+    if (document.getElementById('qcc-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'qcc-styles';
+    style.textContent = `
+      #quota-command-modal {
+        box-sizing: border-box; container: qcc / inline-size;
+        width: min(1240px, calc(100vw - 32px)); height: min(920px, calc(100dvh - 32px));
+        max-width: none; max-height: none; margin: auto; padding: 0; overflow: hidden;
+        color: var(--fg); background: var(--bg); border: 1px solid var(--border-strong);
+        border-radius: 14px; font: inherit; font-size: 13px;
+      }
+      #quota-command-modal[open] { display: flex; flex-direction: column; }
+      #quota-command-modal::backdrop { background: #0007; }
+      #quota-command-modal * { box-sizing: border-box; }
+      #quota-command-modal [hidden] { display: none !important; }
+      #quota-command-modal :is(h2,h3,h4,p,dl,dd,pre,fieldset) { margin: 0; }
+      #quota-command-modal :is(h2,h3,h4,strong) { color: var(--fg-strong); }
+      #quota-command-modal h2 { font-size: 19px; }
+      #quota-command-modal h3 { font-size: 15px; }
+      #quota-command-modal :is(button,input,select,textarea) {
+        font: inherit; color: var(--fg); border: 1px solid var(--border);
+        border-radius: 7px; background: var(--bg-input); padding: 6px 9px; min-width: 0;
+      }
+      #quota-command-modal button { background: var(--bg-elevated); cursor: pointer; }
+      #quota-command-modal button:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+      #quota-command-modal button:disabled { opacity: .55; cursor: default; }
+      #quota-command-modal :focus-visible { outline: 2px solid var(--focus-ring, var(--accent)); outline-offset: 2px; }
+      #quota-command-modal label { display: grid; gap: 4px; min-width: 0; color: var(--fg-dim); }
+      #quota-command-modal label.qcc-check { display: flex; align-items: center; gap: 6px; }
+      #quota-command-modal textarea { resize: vertical; min-height: 62px; }
+      #quota-command-modal fieldset { border: 1px solid var(--border); border-radius: 7px; }
+      #quota-command-modal progress {
+        width: 100%; height: 8px; accent-color: var(--accent); appearance: none;
+        border: 0; border-radius: 99px; background: var(--bg-input); overflow: hidden;
+      }
+      #quota-command-modal progress::-webkit-progress-bar { background: var(--bg-input); }
+      #quota-command-modal progress::-webkit-progress-value { background: var(--accent); }
+      #quota-command-modal pre {
+        padding: 12px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-input);
+        white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
+      }
+      .qcc-header { background: var(--bg-elevated); border-bottom: 1px solid var(--border); padding: 14px 20px 10px; }
+      .qcc-row, .qcc-tabs { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+      .qcc-between { justify-content: space-between; }
+      .qcc-tabs { margin-top: 10px; }
+      #quota-command-modal .qcc-tabs [aria-selected="true"], #quota-command-modal .qcc-primary {
+        color: var(--accent); border-color: var(--accent); font-weight: 650;
+      }
+      #quota-command-modal .qcc-flush { color: var(--warning); border-color: var(--warning); font-weight: 650; }
+      #qcc-status { padding: 7px 20px; border-bottom: 1px solid var(--border); color: var(--fg-dim); }
+      #qcc-status[data-level="error"] { color: var(--error); }
+      #qcc-status[data-level="success"] { color: var(--success); }
+      .qcc-body { flex: 1; min-height: 0; overflow: auto; padding: 18px 20px; }
+      .qcc-stack { display: grid; gap: 12px; align-content: start; min-width: 0; }
+      .qcc-grid { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+      .qcc-kpis { display: grid; gap: 10px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+      .qcc-card {
+        display: grid; align-content: start; gap: 9px; min-width: 0; overflow-wrap: anywhere; padding: 13px;
+        background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 10px;
+      }
+      .qcc-kpis strong { font-size: 19px; font-variant-numeric: tabular-nums; }
+      .qcc-urgent { border-inline-start: 3px solid var(--warning); }
+      .qcc-dispatch { border-inline-start: 3px solid var(--accent); }
+      .qcc-muted { color: var(--fg-dim); }
+      .qcc-badge { border: 1px solid var(--border-strong); border-radius: 99px; padding: 2px 7px; font-size: 11px; }
+      .qcc-fields {
+        display: grid; gap: 8px; align-items: end;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
+      }
+      .qcc-span { grid-column: 1 / -1; }
+      .qcc-table { overflow: auto; }
+      .qcc-table table { width: 100%; border-collapse: collapse; }
+      .qcc-table :is(th,td) { padding: 7px 9px; border-bottom: 1px solid var(--border); text-align: start; }
+      .qcc-table th { color: var(--fg-dim); }
+      .qcc-results { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
+      .qcc-results button { width: 100%; text-align: start; overflow-wrap: anywhere; }
+      .qcc-reader pre, .qcc-dispatch pre { max-height: 360px; overflow: auto; }
+      #quota-command-modal summary { cursor: pointer; color: var(--fg-strong); }
+      #quota-command-modal details[open] summary { margin-bottom: 10px; }
+      @container qcc (max-width: 700px) {
+        .qcc-grid { grid-template-columns: minmax(0, 1fr); }
+        .qcc-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function poolCard(pool) {
+    const live = pool.live || {};
+    const known = Number.isFinite(pool.effective_used_pct);
+    const isMiniMax = pool.id === 'minimax_5h';
+    const isAntigravity = pool.id.startsWith('antigravity_');
+    const status = pool.mode === 'flush' ? 'FLUSH 清仓中' : live.phase
+      || (pool.mode === 'granted' ? '定量态' : '保护态');
+    const reset = live.next_reset_at || pool.next_reset_at || pool.manual_reset_at;
+    return `<article class="qcc-card${pool.urgent_expiring ? ' qcc-urgent' : ''}" ${dataAttr('pool', pool.id)}>
+      <div class="qcc-row qcc-between"><h3>${escapeHtml(pool.name)}</h3>
+        <div class="qcc-row">${badge(pool.priority_label)}${badge(status)}</div></div>
+      <div class="qcc-row qcc-muted">${escapeHtml(pool.cycle_label)} ${badge(pool.role_label)}${pool.urgent_expiring ? badge('临近重置') : ''}</div>
+      <p class="qcc-muted" title="${escapeHtml(pool.model_hint)}">${escapeHtml(pool.role_description)}</p>
+      ${known ? `<div class="qcc-row qcc-between"><strong>已用 ${metric(pool.effective_used_pct, '%')}</strong>
+        <span>剩余 ${metric(pool.effective_remaining_pct, '%')} · 后台可用 ${metric(pool.background_allowed_pct, '%')}</span></div>
+        <progress aria-label="已用配额" max="100" value="${escapeHtml(pool.effective_used_pct)}"></progress>`
+        : '<strong>待校准</strong>'}
+      <p class="qcc-muted">重置 ${escapeHtml(reset || '—')} <span data-qcc-reset></span></p>
+      ${isMiniMax ? `<p>本窗口 ${metric(live.window_total_tokens)} Token · 缓存命中 ${metric(live.cache_hit_rate_pct, '%')}</p>` : ''}
+      ${isAntigravity ? `<p>近 7 天 ${metric(live.calls_7d)} 次调用 · ${metric(live.tokens_7d)} Token</p>` : ''}
+      <form class="qcc-fields" ${dataAttr('form', 'pool')} ${dataAttr('id', pool.id)}>
+        ${select('策略模式', 'mode', MODES, pool.mode)}
+        ${percent('个人保留 %', 'user_reserve_pct', pool.user_reserve_pct, true)}
+        ${percent('定量授权 %', 'grant_budget_pct', pool.grant_budget_pct, true)}
+        ${field('授权 Token（可选）', 'grant_tokens', pool.grant_tokens, 'type="number" min="1" step="1"')}
+        ${field('重置前提醒（分钟）', 'auto_flush_before_reset_min', pool.auto_flush_before_reset_min, 'type="number" min="0" max="1440" step="1" required')}
+        ${isAntigravity ? percent('手动校准已用 %', 'manual_used_pct', pool.manual_used_pct)
+          + field('手动重置时间（ISO 8601）', 'manual_reset_at', pool.manual_reset_at, 'placeholder="2026-12-03T00:00:00+08:00"') : ''}
+        ${field('备注', 'notes', pool.notes)}
+        ${submit('保存策略', 'save-pool', dataAttr('save-pool', pool.id))}
+      </form>
+      <div class="qcc-row">
+        ${pool.mode === 'flush' ? button('🛡️ 恢复保护态', 'restore', dataAttr('restore', pool.id))
+          : button('🔥 剩余全清仓', 'flush', `class="qcc-flush" ${dataAttr('flush', pool.id)}`)}
+        ${isMiniMax ? (live.running
+          ? button('⏹ 停止守护', 'minimax', dataAttr('minimax', 'stop'))
+          : button('▶ 启动 12路 max_yield', 'minimax', dataAttr('minimax', 'start'))) : ''}
+      </div>
+    </article>`;
+  }
+
+  function poolsView(data) {
+    const pools = list(data.pools);
+    const mini = pools.find(pool => pool.id === 'minimax_5h')?.live || {};
+    const kpis = [
+      ['活跃池', metric(pools.filter(pool => pool.live?.running || pool.live?.available).length)],
+      ['紧迫清仓提醒', metric(pools.filter(pool => pool.urgent_expiring).length)],
+      ['MiniMax 累计真实 Token · 缓存命中', `${metric(mini.lifetime_total_tokens)} · ${metric(mini.cache_hit_rate_pct, '%')}`],
+      ['知识库已索引文档', metric(data.knowledge_summary?.total_docs)],
+    ];
+    const plan = list(data.allocation_plan);
+    return `<div class="qcc-kpis">${kpis.map(([label, value]) =>
+      `<div class="qcc-card"><span class="qcc-muted">${label}</span><strong>${value}</strong></div>`).join('')}</div>
+      <section id="qcc-dispatch" class="qcc-card qcc-dispatch" hidden aria-label="清仓调度方案"></section>
+      <div class="qcc-grid">${pools.map(poolCard).join('') || empty('暂无配额池。')}</div>
+      <section class="qcc-card qcc-table"><h3>EDF 调度建议</h3>
+        ${plan.length ? `<table><thead><tr><th>池</th><th>后台可用</th><th>排队</th><th>建议</th><th>原因</th></tr></thead>
+        <tbody>${plan.map(row => `<tr><th scope="row">${escapeHtml(row.name || poolName(data, row.pool_id))}</th>
+          <td>${metric(row.available_bg_pct, '%')}</td><td>${metric(row.queued_tasks_count)}</td>
+          <td>${escapeHtml(row.action)}</td><td>${escapeHtml(row.reason)}</td></tr>`).join('')}</tbody></table>` : empty('暂无调度建议。')}
+      </section>`;
+  }
+
+  const CHARTER_FLAGS = [
+    ['allow_codebase_audit', '代码库审计'], ['allow_four_part_backfill', '四件套回填'],
+    ['allow_frontier_exploration', '前沿探索'],
+  ];
+
+  function tasksView(data) {
+    const charter = data.charter || {};
+    const allowed = list(charter.allowed_project_ids);
+    const projects = list(data.projects).filter(project => project.status === 'active');
+    return `<section class="qcc-card"><h3>边界宪章</h3>
+      <form class="qcc-stack" data-qcc-form="charter">
+        <fieldset><legend>允许的活跃研究项目</legend><div class="qcc-row">
+          ${projects.map(project => checkbox(project.title, 'allowed_project_ids', allowed.includes(project.id), project.id)).join('')
+            || empty('暂无活跃项目。')}
+        </div></fieldset>
+        <div class="qcc-row">${CHARTER_FLAGS.map(([key, label]) => checkbox(label, key, charter[key])).join('')}</div>
+        <div class="qcc-fields">
+          ${percent('探索额度 %', 'exploration_ratio_pct', charter.exploration_ratio_pct, true)}
+          ${field('当前研究重点', 'custom_focus', charter.custom_focus)}
+          <label class="qcc-span">红线（每行一条）<textarea name="redlines">${escapeHtml(list(charter.redlines).join('\n'))}</textarea></label>
+        </div>
+        <div>${submit('保存边界宪章', 'save-charter', 'class="qcc-primary"')}</div>
+      </form></section>
+      <section class="qcc-card"><h3>新任务</h3>
+        <form class="qcc-stack" data-qcc-form="task"><div class="qcc-fields">
+          ${field('标题', 'title', '', 'maxlength="200" required')}
+          ${select('层级', 'tier', TIERS, 'main')}
+          ${select('项目', 'project_id', projectOptions(data), '')}
+          ${select('配额池', 'assigned_pool', [['auto', '自动路由'], ...poolOptions(data)], 'auto')}
+          ${select('优先级', 'priority', PRIORITIES.map(p => [p, p]), 'P1')}
+          ${tokens()}
+          ${field('任务说明（可选）', 'description')}
+        </div><div class="qcc-row">${submit('+ 添加任务', 'add-task', 'class="qcc-primary"')}
+          ${button('从审计导入 Top P0/P1', 'import-audit')}</div></form>
+      </section>
+      <div class="qcc-grid">${TIERS.map(([tier, label]) => `<section class="qcc-stack">
+        <h3>${label}</h3><p class="qcc-muted">${tier === 'main' ? '优先执行' : '主线清空后自动消耗剩余额度'}</p>
+        ${list(data.tasks).filter(task => task.tier === tier).map(task => taskCard(data, task)).join('') || empty('暂无任务。')}
+      </section>`).join('')}</div>`;
+  }
+
+  function taskCard(data, task) {
+    const status = {queued: '排队中', running: '进行中', review: '待审阅', done: '已完成', rejected: '已驳回'};
+    return `<article class="qcc-card" ${dataAttr('task', task.id)}>
+      <h4>${escapeHtml(task.title)}</h4>
+      <div class="qcc-row">${badge(status[task.status] || task.status)}${badge(poolName(data, task.resolved_pool || task.assigned_pool))}
+        ${badge(task.priority)}</div>
+      ${task.description ? `<p>${escapeHtml(task.description)}</p>` : ''}
+      ${task.result_summary ? `<p>${escapeHtml(task.result_summary)}</p>` : ''}
+      ${task.deliverable_path ? empty(task.deliverable_path) : ''}
+      <div class="qcc-row">
+        ${task.status === 'queued' ? button('开始', 'task-status', dataAttr('task-status', 'running')) : ''}
+        ${['queued', 'running', 'review'].includes(task.status) ? button('完成', 'task-status', dataAttr('task-status', 'done')) : ''}
+        ${button('删除', 'delete-task')}
+      </div>
+    </article>`;
+  }
+
+  function proposalsView(data) {
+    const states = {pending: '待决策', accepted: '已采纳', deferred: '已延后', rejected: '已驳回'};
+    return `<details class="qcc-card"><summary>+ 记录探索提案</summary>
+      <form class="qcc-fields" data-qcc-form="proposal">
+        ${field('标题', 'title', '', 'maxlength="200" required')}
+        ${select('来源池', 'source_pool', poolOptions(data), '')}
+        ${select('项目', 'project_id', projectOptions(data), '')}
+        ${field('最小验证成本', 'min_verification_cost')}
+        ${field('预期收益', 'expected_gain')}
+        <label class="qcc-span">摘要<textarea name="summary"></textarea></label>
+        ${submit('保存提案', 'add-proposal', 'class="qcc-primary"')}
+      </form></details>
+      ${list(data.proposals).map(proposal => `<article class="qcc-card" ${dataAttr('proposal', proposal.id)}>
+        <div class="qcc-row qcc-between"><h3>${escapeHtml(proposal.title)}</h3>${badge(states[proposal.status] || proposal.status)}</div>
+        <div class="qcc-row">${badge(poolName(data, proposal.source_pool))}</div>
+        <p>${escapeHtml(proposal.summary)}</p>
+        <p>最小验证成本 ${escapeHtml(proposal.min_verification_cost || '—')} · 预期收益 ${escapeHtml(proposal.expected_gain || '—')}</p>
+        ${list(proposal.evidence_paths).length ? `<ul class="qcc-results qcc-muted">${proposal.evidence_paths.map(path =>
+          `<li>${escapeHtml(path)}</li>`).join('')}</ul>` : ''}
+        ${proposal.decision_note ? empty(proposal.decision_note) : ''}
+        ${proposal.promoted_task_id ? empty('主线任务 ' + proposal.promoted_task_id) : ''}
+        ${['pending', 'deferred'].includes(proposal.status) ? `
+          ${field('决策备注（可选）', 'decision_note', proposal.decision_note)}
+          <div class="qcc-row">
+            ${button('✅ 采纳并转主线任务', 'decide', 'class="qcc-primary" ' + dataAttr('decision', 'accepted'))}
+            ${proposal.status === 'pending' ? button('⏸ 延后', 'decide', dataAttr('decision', 'deferred')) : ''}
+            ${button('✕ 驳回', 'decide', dataAttr('decision', 'rejected'))}
+          </div>` : ''}
+      </article>`).join('') || empty('暂无探索提案。')}`;
+  }
+
+  function knowledgeView(state) {
+    return `<section class="qcc-card"><h3>知识索引</h3>
+      <form class="qcc-fields" data-qcc-form="search">
+        ${field('全文关键词', 'q', state.query.q, 'type="search" required')}
+        <label>资料类别<select name="track" id="qcc-track">${options([['', '全部'], ...(state.query.track ? [[state.query.track, state.query.track]] : [])], state.query.track)}</select></label>
+        <div class="qcc-row">${submit('🔍 搜索', 'search', 'class="qcc-primary"')}
+          ${button('🔄 增量同步索引', 'sync')}</div>
+      </form></section>
+      <div class="qcc-grid">
+        <section class="qcc-card"><h3>检索结果</h3><div id="qcc-results"></div></section>
+        <section class="qcc-card qcc-reader"><h3>文档预览</h3><div id="qcc-reader"></div></section>
+      </div>
+      <section class="qcc-card">
+        <div class="qcc-row qcc-between"><h3>代码审计榜</h3>
+          ${select('严重级别', 'severity', [['', '全部'], ...SEVERITIES.map(p => [p, p])], state.severity)}</div>
+        <p id="qcc-audit-summary" class="qcc-muted"></p>
+        <div id="qcc-audit"></div>
+      </section>`;
+  }
+
+  function renderKnowledgeSummary(state) {
+    const track = find(state, '#qcc-track');
+    if (!track) return;
+    const selected = track.value;
+    const summary = state.overview?.knowledge_summary;
+    const tracks = Object.keys(summary?.by_track || {});
+    if (selected && !tracks.includes(selected)) tracks.push(selected);
+    track.innerHTML = options([['', '全部'], ...tracks.map(key => [key, key])], selected);
+    track.value = selected;
+    find(state, '#qcc-audit-summary').textContent = summary?.indexed === false ? '本地索引尚未建立。'
+      : summary ? ['去重问题 ' + metric(summary.deduplicated_audit_findings),
+        ...SEVERITIES.map(p => p + ' ' + metric(summary.by_severity?.[p]))].join(' · ')
+      : '';
+  }
+
+  function renderKnowledge(state) {
+    renderSearchResults(state);
+    renderReader(state);
+    renderAudit(state);
+  }
+
+  function renderSearchResults(state) {
+    const results = find(state, '#qcc-results');
+    if (!results) return;
+    results.innerHTML = state.results?.length ? `<ul class="qcc-results">${state.results.map(doc => `
+      <li><button type="button" data-qcc-action="preview" ${dataAttr('path', doc.rel_path)}>
+        <strong>${escapeHtml(doc.title || doc.rel_path)}</strong><br>
+        <span class="qcc-muted">${escapeHtml(doc.track)} · ${escapeHtml(doc.rel_path)}</span>
+        ${doc.snippet ? `<br><span>${escapeHtml(doc.snippet)}</span>` : ''}
+      </button></li>`).join('')}</ul>`
+      : empty(state.searchIndexed === false ? '本地索引尚未建立，请先同步。'
+        : state.results ? '没有匹配文档。' : '输入关键词检索本地文档。');
+  }
+
+  function renderReader(state) {
+    const reader = find(state, '#qcc-reader');
+    if (!reader) return;
+    const doc = state.doc;
+    reader.innerHTML = doc ? `<div class="qcc-stack">
+      <strong>${escapeHtml(doc.title || state.docPath)}</strong>
+      ${empty(doc.rel_path || state.docPath)}
+      <pre tabindex="0">${escapeHtml(doc.body)}</pre>
+      </div>` : empty('选择检索结果打开文档。');
+  }
+
+  function renderAudit(state) {
+    const audit = find(state, '#qcc-audit');
+    if (!audit) return;
+    audit.innerHTML = state.findings?.length ? `<ol class="qcc-results">${state.findings.map((finding, index) => `
+      <li class="qcc-card"><div class="qcc-row">${badge(finding.severity)}
+        <strong>${escapeHtml(finding.issue)}</strong></div>
+        ${finding.impact ? `<p>${escapeHtml(finding.impact)}</p>` : ''}
+        ${empty(finding.file_path)}
+        <div>${button('→ 转 Codex 修复任务', 'audit-task', dataAttr('finding', index))}</div>
+      </li>`).join('')}</ol>` : empty(state.auditIndexed === false ? '本地索引尚未建立，请先同步。'
+        : state.findings ? '此范围暂无审计发现。' : '等待读取审计榜。');
+  }
+
+  const find = (state, selector) => state.modal.querySelector(selector);
+  const active = state => session === state && !state.suspended;
+  function dispatchText(plan) {
+    const prompt = plan?.antigravity_prompt;
+    const goal = prompt && !/^\/goal(?:\s|$)/.test(prompt) ? '/goal ' + prompt : prompt;
+    return [plan?.dispatch_command, goal].filter(Boolean).join('\n\n');
+  }
+
+  function renderDispatch(state) {
+    const drawer = find(state, '#qcc-dispatch');
+    if (!drawer) return;
+    const plan = state.lastDispatch;
+    drawer.hidden = !plan && !state.flushing;
+    drawer.innerHTML = '';
+    if (state.flushing) {
+      drawer.innerHTML = `<h3>清仓调度方案</h3>${empty('正在生成 ' + poolName(state.overview, state.flushing) + ' 的调度方案…')}`;
+    } else if (plan) {
+      const ordered = [...list(plan.selected_tasks)].sort((a, b) => Number(a?.tier === 'explore') - Number(b?.tier === 'explore'));
+      const command = dispatchText(plan);
+      drawer.innerHTML = `<h3>清仓调度方案 · ${escapeHtml(poolName(state.overview, plan.pool_id))}</h3>
+        <p>Tier-1 ${metric(plan.tier1_count)} 项 · Tier-2 ${metric(plan.tier2_count)} 项</p>
+        ${ordered.length ? `<ol>${ordered.map(task => `<li>${task?.tier ? badge(task.tier === 'main' ? 'Tier-1' : 'Tier-2') : ''}
+          ${escapeHtml(task?.title ?? task?.id ?? task)}</li>`).join('')}</ol>` : empty('本次没有选中任务。')}
+        ${command ? `<pre tabindex="0">${escapeHtml(command)}</pre>
+          <div>${button('📋 复制调度指令', 'copy-dispatch')}</div>` : empty('本次没有返回调度指令。')}`;
+    }
+  }
+
+  function updateCountdowns(state) {
+    const elapsed = (Date.now() - state.loadedAt) / 1000;
+    const pools = list(state.overview?.pools);
+    for (const card of state.modal.querySelectorAll('[data-qcc-pool]')) {
+      const pool = pools.find(item => item.id === card.dataset.qccPool);
+      const live = pool?.live;
+      const reset = Date.parse(live?.next_reset_at || pool?.next_reset_at || pool?.manual_reset_at);
+      const secondsToReset = live?.seconds_to_reset ?? pool?.seconds_to_reset;
+      const remaining = Number.isFinite(reset) ? (reset - Date.now()) / 1000
+        : Number.isFinite(secondsToReset) ? secondsToReset - elapsed : null;
+      const output = card.querySelector('[data-qcc-reset]');
+      if (remaining == null) output.textContent = '';
+      else if (remaining <= 0) output.textContent = '· 已到重置时间';
+      else {
+        const seconds = Math.ceil(remaining);
+        output.textContent = `· ${Math.floor(seconds / 3600)} 小时 ${Math.floor(seconds / 60) % 60} 分 ${seconds % 60} 秒`;
+      }
+    }
+  }
+
+  function render(state) {
+    for (const tab of state.modal.querySelectorAll('[data-qcc-tab]')) {
+      const selected = tab.dataset.qccTab === state.tab;
+      tab.setAttribute('aria-selected', String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+    }
+    const pending = list(state.overview?.proposals).filter(item => item.status === 'pending').length;
+    const count = find(state, '#qcc-pending');
+    count.hidden = pending === 0;
+    count.textContent = String(pending);
+    const panel = find(state, '#qcc-panel');
+    panel.setAttribute('aria-labelledby', 'qcc-tab-' + state.tab);
+    if (state.tab === 'knowledge') {
+      if (!find(state, '#qcc-results')) {
+        panel.innerHTML = knowledgeView(state);
+        renderKnowledge(state);
+      }
+      renderKnowledgeSummary(state);
+    } else if (state.overview) {
+      const views = {pools: poolsView, tasks: tasksView, proposals: proposalsView};
+      panel.innerHTML = views[state.tab](state.overview);
+      renderDispatch(state);
+      updateCountdowns(state);
+    } else {
+      panel.innerHTML = empty('配额总览暂不可用。');
+    }
+  }
+
+  function status(state, message = '', level = '') {
+    if (!active(state)) return;
+    const banner = find(state, '#qcc-status');
+    banner.textContent = message;
+    banner.dataset.level = level;
+    banner.hidden = !message;
+  }
+
+  async function request(state, key, url, {method = 'GET', body, label, receive}) {
+    if (!active(state)) return false;
+    state.requests.get(key)?.abort();
+    const controller = new AbortController();
+    state.requests.set(key, controller);
+    const current = () => active(state) && !controller.signal.aborted && state.requests.get(key) === controller;
+    try {
+      const init = {method, credentials: 'same-origin', cache: 'no-store', signal: controller.signal};
+      if (body !== undefined) {
+        init.headers = {'Content-Type': 'application/json'};
+        init.body = JSON.stringify(body);
+      }
+      const response = await fetch(url, init);
+      if (!current()) return false;
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const payload = response.status === 204 ? {} : await response.json();
+      if (!current()) return false;
+      if (['error', 'unavailable'].includes(payload?.status) || payload?.ok === false) {
+        throw new Error(payload.message || payload.detail || payload.error || '服务返回错误');
+      }
+      receive(payload);
+      return true;
+    } catch (error) {
+      if (current()) status(state, label + '失败。' + (error.message || '服务不可用。'), 'error');
+      return false;
+    } finally {
+      if (state.requests.get(key) === controller) state.requests.delete(key);
+    }
+  }
+
+  function loadOverview(state) {
+    return request(state, 'overview', CENTER + '/overview', {label: '读取配额总览', receive(data) {
+      if (!Array.isArray(data?.pools)) throw new Error('配额总览格式无效');
+      state.overview = data;
+      state.loadedAt = Date.now();
+      render(state);
+    }});
+  }
+
+  const query = params => '?' + new URLSearchParams(params);
+  const input = (root, name) => [...root.querySelectorAll('input,select,textarea')].find(node => node.name === name);
+  const value = (root, name) => input(root, name)?.value ?? '';
+  const digit = (root, name) => value(root, name) === '' ? null : Number(value(root, name));
+  const fields = (root, names) => Object.fromEntries(names.map(name => [name, value(root, name).trim()]));
+
+  function loadAudit(state) {
+    const params = state.severity ? {severity: state.severity, limit: 50} : {limit: 50};
+    return request(state, 'audit', KNOWLEDGE + '/audit-findings' + query(params), {
+      label: '读取审计榜',
+      receive(data) {
+        if (!Array.isArray(data?.findings)) throw new Error('响应缺少审计列表');
+        state.findings = data.findings;
+        state.auditIndexed = data.indexed;
+        renderAudit(state);
+      },
+    });
+  }
+
+  function search(state) {
+    const {q, track} = state.query;
+    const params = track ? {q, track, limit: 20} : {q, limit: 20};
+    return request(state, 'search', KNOWLEDGE + '/search' + query(params), {
+      label: '检索知识索引',
+      receive(data) {
+        if (!Array.isArray(data?.results)) throw new Error('响应缺少搜索结果');
+        state.results = data.results;
+        state.searchIndexed = data.indexed;
+        renderSearchResults(state);
+      },
+    });
+  }
+
+  function preview(state) {
+    return request(state, 'doc', KNOWLEDGE + '/doc' + query({path: state.docPath}), {
+      label: '读取文档',
+      receive(data) {
+        if (data?.indexed === false) throw new Error('本地索引尚未建立');
+        if (typeof data?.document?.body !== 'string') throw new Error('响应缺少文档正文');
+        state.doc = data.document;
+        renderReader(state);
+      },
+    });
+  }
+
+  async function refresh() {
+    const state = session;
+    if (!state || !active(state)) return;
+    status(state, '正在刷新本地数据…');
+    const jobs = [loadOverview(state)];
+    if (state.tab === 'knowledge') jobs.push(loadAudit(state));
+    if (state.query.q) jobs.push(search(state));
+    if (state.docPath) jobs.push(preview(state));
+    const results = await Promise.all(jobs);
+    if (results.every(Boolean) && find(state, '#qcc-status').textContent === '正在刷新本地数据…') status(state);
+  }
+
+  async function mutate(state, url, method, body, label, control, {flush, after} = {}) {
+    if (!active(state) || state.mutation) return;
+    const operation = {control};
+    state.mutation = operation;
+    if (control) control.disabled = true;
+    if (flush) {
+      state.flushing = flush;
+      renderDispatch(state);
+      find(state, '#qcc-dispatch')?.scrollIntoView?.({block: 'nearest'});
+    }
+    status(state, label + '中…');
+    let message = '';
+    let level = 'success';
+    try {
+      const ok = await request(state, 'mutation', url, {method, body, label, receive(data) {
+        if (flush) {
+          state.flushing = null;
+          if (!data?.dispatch_plan) throw new Error('服务未返回调度方案，请刷新确认配额池状态');
+          state.lastDispatch = data.dispatch_plan;
+          renderDispatch(state);
+          const daemon = data.minimax_action;
+          if (['blocked', 'error'].includes(daemon?.status)) {
+            level = 'error';
+            message = '清仓已授权。' + (daemon.message || 'MiniMax 守护进程未能启动。');
+          }
+        }
+        if (data?.requested_cache_mode) message = 'MiniMax 已启动，实际缓存模式为 ' + data.cache_mode + '。';
+      }});
+      if (!ok || !active(state) || state.mutation !== operation) return;
+      status(state, message || label + '成功。', level);
+      await (after ? after() : loadOverview(state));
+    } finally {
+      if (state.mutation === operation) {
+        if (control) control.disabled = false;
+        state.mutation = null;
+        state.flushing = null;
+        renderDispatch(state);
+      }
+    }
+  }
+
+  function submitForm(state, event) {
+    const form = event.target;
+    const type = form.dataset.qccForm;
+    if (!type) return;
+    event.preventDefault();
+    const control = event.submitter || form.querySelector('[data-qcc-action]');
+    if (type === 'search') {
+      const q = value(form, 'q').trim();
+      if (!q) return status(state, '请输入检索关键词。', 'error');
+      state.query = {q, track: value(form, 'track')};
+      status(state);
+      return search(state);
+    }
+    if (type === 'pool') {
+      const pool = list(state.overview?.pools).find(item => item.id === form.dataset.qccId);
+      if (!pool) return;
+      const calibrated = pool.id.startsWith('antigravity_');
+      return mutate(state, CENTER + '/pools/' + encodeURIComponent(pool.id), 'PUT', {
+        ...fields(form, ['mode', 'notes']),
+        user_reserve_pct: digit(form, 'user_reserve_pct'),
+        grant_budget_pct: digit(form, 'grant_budget_pct'),
+        grant_tokens: digit(form, 'grant_tokens'),
+        auto_flush_before_reset_min: digit(form, 'auto_flush_before_reset_min'),
+        manual_used_pct: calibrated ? digit(form, 'manual_used_pct') : pool.manual_used_pct ?? null,
+        manual_reset_at: calibrated ? value(form, 'manual_reset_at').trim() || null : pool.manual_reset_at ?? null,
+      }, '保存配额策略', control);
+    }
+    if (type === 'charter') {
+      const activeIds = new Set(list(state.overview?.projects).filter(p => p.status === 'active').map(p => p.id));
+      const retainedIds = list(state.overview?.charter?.allowed_project_ids).filter(id => !activeIds.has(id));
+      const allowed = [...form.querySelectorAll('input')].filter(node => node.name === 'allowed_project_ids' && node.checked);
+      return mutate(state, CENTER + '/charter', 'PUT', {
+        allowed_project_ids: [...retainedIds, ...allowed.map(node => node.value)],
+        ...Object.fromEntries(CHARTER_FLAGS.map(([key]) => [key, input(form, key).checked])),
+        exploration_ratio_pct: digit(form, 'exploration_ratio_pct'),
+        redlines: value(form, 'redlines').split('\n').map(line => line.trim()).filter(Boolean),
+        custom_focus: value(form, 'custom_focus').trim(),
+      }, '保存边界宪章', control);
+    }
+    const title = value(form, 'title').trim();
+    if (!title) return status(state, '请输入标题。', 'error');
+    if (type === 'task') return mutate(state, CENTER + '/tasks', 'POST', {
+      ...fields(form, ['tier', 'title', 'description', 'project_id', 'assigned_pool', 'priority']),
+      budget_tokens: digit(form, 'budget_tokens'),
+    }, '添加任务', control);
+    if (type === 'proposal') return mutate(state, CENTER + '/proposals', 'POST',
+      fields(form, ['title', 'source_pool', 'project_id', 'summary', 'min_verification_cost', 'expected_gain']), '保存提案', control);
+  }
+
+  function selectTab(state, tab) {
+    if (!TABS.some(([key]) => key === tab) || tab === state.tab) return;
+    state.tab = tab;
+    render(state);
+    find(state, '.qcc-body').scrollTop = 0;
+    if (tab === 'knowledge') return loadAudit(state);
+  }
+
+  async function copyDispatch(state) {
+    try {
+      await window.navigator.clipboard.writeText(dispatchText(state.lastDispatch));
+      status(state, '调度指令已复制。', 'success');
+    } catch {
+      const pre = find(state, '#qcc-dispatch')?.querySelector('pre');
+      pre?.focus?.();
+      const selection = window.getSelection?.();
+      if (pre && selection && document.createRange) {
+        const range = document.createRange();
+        range.selectNodeContents(pre);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        if (document.execCommand?.('copy')) return status(state, '调度指令已复制。', 'success');
+      }
+      status(state, '无法访问剪贴板，请从调度方案手动复制。', 'error');
+    }
+  }
+
+  function click(state, event) {
+    const control = event.target.closest('button');
+    if (!control) return;
+    const data = control.dataset;
+    if (data.qccTab) return selectTab(state, data.qccTab);
+    switch (data.qccAction) {
+      case 'close': return close();
+      case 'refresh': return refresh();
+      case 'efficiency': return window.TokenEfficiencyPanel?.open?.();
+      case 'relay': return window.BudgetRelayUI?.openStudio?.();
+      case 'copy-dispatch': return copyDispatch(state);
+      case 'flush': return mutate(state, CENTER + '/pools/' + encodeURIComponent(data.qccFlush) + '/flush',
+        'POST', {note: '', auto_start_minimax: data.qccFlush === 'minimax_5h'}, '授权清仓', control, {flush: data.qccFlush});
+      case 'restore': return mutate(state, CENTER + '/pools/' + encodeURIComponent(data.qccRestore) + '/restore',
+        'POST', undefined, '恢复保护态', control);
+      case 'minimax': return mutate(state, CENTER + '/minimax/control', 'POST', {
+        action: data.qccMinimax, cache_mode: 'max_yield', workers: 12, effort: 'low',
+      }, data.qccMinimax === 'start' ? '启动 MiniMax 守护' : '停止 MiniMax 守护', control);
+      case 'import-audit': return mutate(state, CENTER + '/tasks/import-audit-top', 'POST',
+        {limit: 5, severities: ['P0', 'P1']}, '导入审计任务', control);
+      case 'task-status':
+      case 'delete-task': {
+        const id = control.closest('[data-qcc-task]').dataset.qccTask;
+        const url = CENTER + '/tasks/' + encodeURIComponent(id);
+        return data.qccAction === 'delete-task'
+          ? mutate(state, url, 'DELETE', undefined, '删除任务', control)
+          : mutate(state, url, 'PATCH', {status: data.qccTaskStatus}, '更新任务', control);
+      }
+      case 'decide': {
+        const card = control.closest('[data-qcc-proposal]');
+        return mutate(state, CENTER + '/proposals/' + encodeURIComponent(card.dataset.qccProposal), 'PATCH', {
+          status: data.qccDecision,
+          decision_note: value(card, 'decision_note').trim(),
+          promote_to_task: data.qccDecision === 'accepted',
+        }, '保存提案决策', control);
+      }
+      case 'preview':
+        state.docPath = data.qccPath;
+        status(state);
+        return preview(state);
+      case 'sync': return mutate(state, KNOWLEDGE + '/sync', 'POST', undefined, '同步知识索引', control, {
+        after: () => Promise.all([loadOverview(state), loadAudit(state), ...(state.query.q ? [search(state)] : [])]),
+      });
+      case 'audit-task': {
+        const finding = state.findings?.[Number(data.qccFinding)];
+        if (!finding) return;
+        return mutate(state, CENTER + '/tasks', 'POST', {
+          tier: 'main',
+          title: ('修复审计发现 · ' + (finding.issue || finding.file_path || '代码审计')).slice(0, 200),
+          description: [finding.file_path, finding.issue, finding.impact, finding.fix, finding.regression_test]
+            .filter(Boolean).join('\n').slice(0, 4000),
+          project_id: finding.project_id || '',
+          assigned_pool: 'codex_weekly',
+          priority: PRIORITIES.includes(finding.severity) ? finding.severity : 'P2',
+          budget_tokens: null,
+        }, '添加 Codex 修复任务', control);
+      }
+    }
+  }
+
+  function stop(state) {
+    for (const controller of state.requests.values()) controller.abort();
+    state.requests.clear();
+    if (state.mutation?.control) state.mutation.control.disabled = false;
+    state.mutation = null;
+    state.flushing = null;
+    window.clearInterval?.(state.clock);
+    state.clock = null;
+  }
+
+  function startClock(state) {
+    if (state.clock == null) state.clock = window.setInterval?.(() => updateCountdowns(state), 1000);
+  }
+
+  function dismiss(state) {
+    if (session !== state) return;
+    session = null;
+    stop(state);
+    if (!state.embedded && state.modal.open) state.modal.close?.();
+    state.modal.remove();
+    if (!state.embedded && state.trigger?.isConnected) state.trigger.focus?.();
+  }
+
+  function close() {
+    if (!session) return;
+    const state = session;
+    if (state.embedded && state.host.closeStudio) state.host.closeStudio(STUDIO);
+    else if (state.embedded) state.host.unmount?.(state.modal);
+    dismiss(state);
+  }
+
+  function open(options) {
+    return openView(options, window.StudioHost);
+  }
+
+  function openView({trigger = document.activeElement, initialTab} = {}, host) {
+    const tab = TABS.some(([key]) => initialTab === key) ? initialTab : null;
+    if (session) {
+      if (tab && session.suspended) session.tab = tab;
+      if (session.suspended) return session.host.resume?.(STUDIO);
+      if (tab) return selectTab(session, tab);
+      return;
+    }
+    installStyles();
+    const embedded = Boolean(host?.canEmbed?.());
+    const modal = document.createElement(embedded ? 'section' : 'dialog');
+    modal.id = 'quota-command-modal';
+    modal.setAttribute('aria-labelledby', 'qcc-title');
+    modal.innerHTML = `<header class="qcc-header">
+      <div class="qcc-row qcc-between"><h2 id="qcc-title">⚡ 多模型配额调度与探索总控</h2>
+        <div class="qcc-row">${button('Token 效率', 'efficiency')}${button('预算接力', 'relay')}
+          ${button('刷新', 'refresh')}${button('关闭', 'close', 'id="qcc-close"')}</div></div>
+      <nav class="qcc-tabs" role="tablist" aria-label="配额总控视图">${TABS.map(([key, label]) =>
+        `<button type="button" role="tab" id="qcc-tab-${key}" aria-controls="qcc-panel" ${dataAttr('tab', key)}>${label}
+          ${key === 'proposals' ? '<span id="qcc-pending" class="qcc-badge" hidden></span>' : ''}</button>`).join('')}</nav>
+      </header>
+      <div id="qcc-status" role="status" hidden></div>
+      <div class="qcc-body"><div id="qcc-panel" role="tabpanel" class="qcc-stack"></div></div>`;
+    const state = {
+      modal, host, trigger, embedded, tab: tab || 'pools', overview: null, lastDispatch: null, requests: new Map(),
+      query: {q: '', track: ''}, severity: '',
+    };
+    session = state;
+    modal.addEventListener('click', event => click(state, event));
+    modal.addEventListener('submit', event => submitForm(state, event));
+    modal.addEventListener('change', event => {
+      if (event.target.name !== 'severity') return;
+      state.severity = event.target.value;
+      state.findings = null;
+      renderAudit(state);
+      status(state);
+      return loadAudit(state);
+    });
+    modal.addEventListener('keydown', event => {
+      const key = event.target.dataset.qccTab;
+      if (!key) return;
+      const index = TABS.findIndex(([id]) => id === key);
+      const offsets = {ArrowLeft: (index + TABS.length - 1) % TABS.length, ArrowRight: (index + 1) % TABS.length,
+        Home: 0, End: TABS.length - 1};
+      if (!Object.hasOwn(offsets, event.key)) return;
+      event.preventDefault();
+      const next = TABS[offsets[event.key]][0];
+      find(state, '#qcc-tab-' + next).focus?.();
+      return selectTab(state, next);
+    });
+
+    if (embedded) {
+      const mounted = host.mount(modal, {
+        id: STUDIO, title: '配额调度总控',
+        onClose: () => dismiss(state),
+        onSuspend() {
+          if (session !== state) return;
+          state.suspended = true;
+          stop(state);
+          renderDispatch(state);
+        },
+        onResume() {
+          if (session !== state || !state.suspended) return;
+          state.suspended = false;
+          render(state);
+          startClock(state);
+          return refresh();
+        },
+      });
+      if (mounted === false) {
+        dismiss(state);
+        return openView({trigger, initialTab}, null);
+      }
+    } else {
+      modal.addEventListener('cancel', event => {
+        event.preventDefault();
+        close();
+      });
+      modal.addEventListener('close', () => dismiss(state));
+      document.body.appendChild(modal);
+      if (typeof modal.showModal === 'function') modal.showModal();
+      else modal.setAttribute('open', '');
+    }
+    render(state);
+    startClock(state);
+    find(state, '#qcc-tab-' + state.tab).focus?.();
+    return refresh();
+  }
+
+  function getState() {
+    return {open: Boolean(session), tab: session?.tab ?? 'pools', overview: session?.overview ?? null,
+      lastDispatch: session?.lastDispatch ?? null};
+  }
+
+  window.QuotaCommandCenter = {open, close, refresh, getState};
+})();

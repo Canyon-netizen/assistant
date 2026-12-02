@@ -20,6 +20,7 @@ SOFTWARE_LABELS = {
     "minimax_code": "MiniMax Code (mcode CLI)",
     "claude_code": "Claude Code (claude CLI)",
     "codex_cli": "Codex CLI (codex)",
+    "antigravity_cli": "Antigravity CLI (agy)",
     "anthropic": "Anthropic API",
     "openai": "OpenAI 兼容 API",
     "ollama": "本机 Ollama",
@@ -29,6 +30,7 @@ CALLER_LABELS = {
     "chat": "科研对话",
     "project_chat": "课题对话参谋",
     "agent_hub:codex_cli": "协同台 · Codex CLI",
+    "agent_hub:antigravity_cli": "协同台 · Antigravity CLI",
     "agent_hub:claude_code": "协同台 · Claude Code",
     "agent_hub:minimax_code": "协同台 · MiniMax Code",
     "workflow": "科研工作流",
@@ -36,6 +38,8 @@ CALLER_LABELS = {
     "matrix": "论文对比矩阵",
 }
 _RUNTIME_ALIASES = {
+    "agy_cli": "antigravity_cli",
+    "agy": "antigravity_cli",
     "mcode_cli": "minimax_code",
     "claude_cli": "claude_code",
     "anthropic_api": "anthropic",

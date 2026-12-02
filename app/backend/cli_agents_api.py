@@ -1,4 +1,4 @@
-"""本地 CLI Agent 管理与任务派发路由（Claude Code / MiniMax Code / Codex CLI）。"""
+"""本地 CLI Agent 管理与任务派发路由（Claude Code / MiniMax Code / Codex CLI / Antigravity CLI）。"""
 from __future__ import annotations
 
 import asyncio
@@ -17,12 +17,12 @@ from core.cli_agents import (
 
 
 class ActivateAgentRequest(BaseModel):
-    provider: str = Field(..., description="claude_code / minimax_code / codex_cli")
+    provider: str = Field(..., description="claude_code / minimax_code / codex_cli / antigravity_cli")
     model: str = Field(default="", description="可选自定义模型名；留空则使用 CLI 默认模型")
 
 
 class RunAgentTaskRequest(BaseModel):
-    agent: str = Field(..., description="claude_code / minimax_code / codex_cli")
+    agent: str = Field(..., description="claude_code / minimax_code / codex_cli / antigravity_cli")
     task: str = Field(..., min_length=1, description="交给本地 Agent 执行的具体任务描述")
     workdir: Optional[str] = Field(default=None, description="可选工作目录，默认为当前项目目录")
     allow_write: bool = Field(default=False, description="是否允许 Agent 修改工作区文件")

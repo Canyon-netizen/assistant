@@ -2540,7 +2540,7 @@ def _summary(row: sqlite3.Row, cols: Set[str], meta: Dict[str, Any],
 # ── 全文切片 ──
 
 
-def _section_slice(text: str, section: str) -> Optional[str]:
+def _section_slice(text: str, section: str, *, exact: bool = False) -> Optional[str]:
     """从 markdown 全文里切出某个 `## 小节` 的正文（到同级或更高级标题为止）。
 
     返回 None = 没这个标题。标题比对先精确（忽略大小写），再退化到包含。
@@ -2552,10 +2552,10 @@ def _section_slice(text: str, section: str) -> Optional[str]:
     want = section.strip()
     hit = None
     for h in heads:
-        if h[3].lower() == want.lower():
+        if h[3].casefold() == want.casefold():
             hit = h
             break
-    if hit is None:
+    if hit is None and not exact:
         for h in heads:
             if want.lower() in h[3].lower():
                 hit = h
@@ -2572,7 +2572,7 @@ def _section_slice(text: str, section: str) -> Optional[str]:
     return text[body_start:body_end].strip()
 
 
-def _match_section_rows(rows: List[Any], want: str) -> Tuple[List[str], List[str]]:
+def _match_section_rows(rows: List[Any], want: str, *, exact: bool = False) -> Tuple[List[str], List[str]]:
     """在 chunks 行里找 `want` 那一节。返回 `(正文片段列表, 命中的小节名列表)`。
 
     ## 为什么先精确后包含（2026-10-02）
@@ -2599,8 +2599,8 @@ def _match_section_rows(rows: List[Any], want: str) -> Tuple[List[str], List[str
         return bool(r[2] and str(r[1]).strip()
                     and is_plausible_section_name(r[2]))
 
-    exact = [r for r in rows if _usable(r) and str(r[2]).strip().lower() == wl]
-    picked = exact if exact else [
+    matches = [r for r in rows if _usable(r) and str(r[2]).strip().lower() == wl]
+    picked = matches if matches or exact else [
         r for r in rows if _usable(r) and wl in str(r[2]).strip().lower()]
     # 保持首次出现的顺序（rows 已按 seq 排序），去重保序
     seen: Set[str] = set()
@@ -2614,7 +2614,7 @@ def _match_section_rows(rows: List[Any], want: str) -> Tuple[List[str], List[str
 
 
 def _pick_section(full: str, want: str,
-                  rows: Optional[List[Any]] = None
+                  rows: Optional[List[Any]] = None, *, exact: bool = False
                   ) -> Tuple[str, bool, List[str]]:
     """按小节名切正文。返回 `(正文, section_missing, 命中的小节名列表)`。
 
@@ -2655,10 +2655,12 @@ def _pick_section(full: str, want: str,
         #   列表（`_sections_of`）已经滤掉脏名字，如果过滤时还认它们，
         #   就会出现「列表里没有、但你手输 ?section=100% 却能取到内容」——
         #   比脏名字本身更怪。**列表与过滤必须同一套判据。**
-        picked, names = _match_section_rows(rows, want)
+        picked, names = _match_section_rows(rows, want, exact=exact)
         if picked:
             return "\n\n".join(x.strip() for x in picked), False, names
-    sliced = _section_slice(full, want)
+    if exact and rows and any(is_plausible_section_name(row[2]) for row in rows):
+        return "", True, []
+    sliced = _section_slice(full, want, exact=exact)
     if sliced is None:
         return "", True, []
     return sliced, False, [str(want).strip()]
@@ -4795,7 +4797,7 @@ def _formula_reader_view(text: str, limit: int):
 
 
 def _fulltext_from_chunks(conn, paper_id: str, section: Optional[str] = None,
-                          max_overlap: int = 1024) -> Optional[Dict[str, Any]]:
+                          max_overlap: int = 1024, *, exact_section: bool = False) -> Optional[Dict[str, Any]]:
     """从 chunks 表按 seq 顺序重建全文。
 
     为什么不能直接拼接：切块时带 OVERLAP（indexer/chunker.py 里是 512 字），
@@ -4849,7 +4851,7 @@ def _fulltext_from_chunks(conn, paper_id: str, section: Optional[str] = None,
     # 调用方点名要「Methods」一节，拿到的是整篇，而且连
     # section_missing 都没有，看起来像是「这一节就是全文」。
     want = (section or "").strip()
-    full, section_missing, matched = _pick_section(full, want, rows)
+    full, section_missing, matched = _pick_section(full, want, rows, exact=exact_section)
 
     # ⚠ 清洗必须在这一步**之后**，而且只做一次：
     #   `_pick_section` 在 `rows` 命中时返回的是 **chunk 原文**（不是 `full`），

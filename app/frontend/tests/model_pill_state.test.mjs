@@ -119,7 +119,9 @@ function boot({ llmData, failLlm = false, httpError = false } = {}) {
   //   否则 `new Function` 的非严格作用域会往 globalThis 上挂一个全局。
   //   声明之后还能顺手断言「面板看到的那个模型名」到底是什么。
   const f = new Function('el', 'fetch', 'window', 'document',
-    `var _cfgModel = '';
+    `let _cfgModel = '';
+     let _cfgStateVersion = 0;
+     let _healthProbeSeq = 0;
      ${refreshHealthSource()}
      return { refreshHealth, cfgModel: () => _cfgModel };`);
   const runtimeWindow = {};

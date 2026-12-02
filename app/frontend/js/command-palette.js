@@ -5,7 +5,7 @@
   const DIALOG_ID = 'ra-cmdk-dialog';
   const LIST_ID = 'ra-cmdk-results';
   const STYLES_ID = 'ra-cmdk-styles';
-  const MODALS = 'dialog[open], .mp-bg.open, [aria-modal="true"], #appearance-studio';
+  const MODALS = 'dialog[open], .mp-bg.open, .settings-bg.open, .onboarding-bg.open, .profile-modal-bg.open, #appearance-studio, [aria-modal="true"]';
   const userAgent = window.navigator.userAgent;
   const isMac = /Macintosh|Mac OS X/.test(userAgent) && !/iPhone|iPad|iPod/.test(userAgent);
   const shortcut = key => isMac ? '⌘' + key : 'Ctrl ' + key;
@@ -23,6 +23,10 @@
     if (window.Appearance?.openStudio) return window.Appearance.openStudio();
     el('btn-appearance')?.click();
   };
+  function afterClosingSettings(openTarget) {
+    if (document.querySelector('.settings-bg.open')) window.closeSettings?.();
+    return openTarget();
+  }
 
   const GROUPS = {
     navigation: '导航', actions: '快捷操作', projects: '课题', papers: '论文库',
@@ -64,7 +68,18 @@
     ['actions', 'multi-option', '打开多方案生成与对比选择工作台', 'multi option proposal compare synthesize choice 多方案 方案 对比 选择 融合 df', () => window.MultiOptionStudio?.open?.()],
     ['actions', 'workspace-harness', '打开领域自进化与界面重构工作室', 'workspace harness domain evolution adaptive ui self evolve redlines 领域 自进化 界面 重构 红线 jh', () => window.WorkspaceHarness?.openStudio?.()],
     ['actions', 'superagent', '打开 SuperAgent 总控与审批收件箱', 'superagent router worker watchdog approval inbox 总控 审批 收件箱 sa', () => window.SuperAgentConsole?.open?.()],
-  ].map(([group, id, title, keywords, run, key]) => ({group, id, title, keywords, run, key}));
+    ['actions', 'quota-command', '打开多模型配额调度与探索总控', 'quota drain flush pool minimax codex gemini antigravity 配额 调度 清仓 探索 算力 pq qc',
+      () => afterClosingSettings(() => window.QuotaCommandCenter?.open?.()), undefined, () => typeof window.QuotaCommandCenter?.open === 'function'],
+    ['actions', 'quick-guide', '打开使用指南与功能地图', 'guide help quickstart 指南 帮助 新手 上手 教程 zn bz',
+      () => afterClosingSettings(() => window.QuickGuide?.open?.()), undefined, () => typeof window.QuickGuide?.open === 'function'],
+    ['actions', 'rerun-onboarding', '重新运行首次配置向导（模型与导入论文）', 'onboarding setup wizard import pdf 配置 导入 首次 向导 pz dr',
+      () => afterClosingSettings(() => window.openOnboarding?.()), undefined,
+      () => typeof window.openOnboarding === 'function' && Boolean(el('onboarding-modal'))],
+  ].map(([group, id, title, keywords, run, key, available]) => ({group, id, title, keywords, run, key, available}));
+
+  function availableCommands() {
+    return COMMANDS.filter(command => !command.available || command.available());
+  }
 
   let dialog, input, list, status, previousFocus, sections;
   let results = [], rows = [], selectedIndex = -1;
@@ -92,7 +107,7 @@
 
   function filterCommands(value) {
     const search = normalize(value);
-    const commands = COMMANDS.filter(command =>
+    const commands = availableCommands().filter(command =>
       command.id !== 'copilot' || typeof window.CopilotDrawer?.toggle === 'function');
     if (!search) return commands;
     const terms = search.split(/\s+/);
@@ -608,7 +623,10 @@
     event.stopImmediatePropagation();
   }
 
-  window.CommandPalette = {open, close, toggle, isOpen, mountTrigger, filterCommands, COMMANDS};
+  window.CommandPalette = {
+    open, close, toggle, isOpen, mountTrigger, filterCommands,
+    get COMMANDS() { return availableCommands(); },
+  };
   // 在 document 上的应用快捷键之前处理，包括聊天页旧的 ⌘K 聚焦输入框。
   window.addEventListener('keydown', onKeyDown, true);
   window.addEventListener('pointerup', releasePointer, true);

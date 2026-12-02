@@ -22,7 +22,9 @@
   const BLOG_INGEST_LABEL = '＋ 抓取全文并建向量';
   const BLOG_INGEST_PENDING = '正在抓取并建向量…';
   const blogIngests = new Map();
+  const syncedCapabilityDrawerOpen = new WeakMap();
   let serial = 0, state = {}, observationTimer, toastTimer;
+  let capabilityDrawerChoice;
   const el = name => document.getElementById(name);
   const button = (action, label, extra='') => `<button type="button" class="shell-button" data-home-action="${action}" ${extra}>${label}</button>`;
   const hint = text => `<p class="shell-empty">${esc(text)}</p>`;
@@ -98,7 +100,7 @@
     return {data};
   }
   function capability(title, status, detail, action, label, tone='unknown') {
-    return `<article class="shell-capability"><div><h3>${esc(title)}</h3><span class="shell-cap-state" data-state="${tone}">${esc(status)}</span></div><p>${esc(detail)}</p>${button(action,label)}</article>`;
+    return {title,status,detail,action,label,tone};
   }
   function capabilities() {
     const m=state.model, lib=state.library;
@@ -141,10 +143,31 @@
         semantic=capability('语义检索',semStatus,detail,'papers','去文献库验证',semTone);
       }
     }
-    return `<div class="shell-capabilities-head"><h2>当前能力</h2><span>只读状态 · 不触发生成</span></div><div class="shell-capabilities-grid">${model}${keyword}${semantic}</div>`;
+    return [model,keyword,semantic];
   }
   function paintCapabilities() {
-    const host=el('shell-capabilities');if(host)host.innerHTML=capabilities();
+    const drawer=el('shell-capabilities')?.querySelector('.shell-cap-drawer');if(!drawer)return;
+    if(!syncedCapabilityDrawerOpen.has(drawer)) {
+      drawer.addEventListener('toggle',()=>rememberCapabilityDrawer(drawer));
+    } else {
+      rememberCapabilityDrawer(drawer);
+    }
+    const cards=capabilities();
+    drawer.querySelector('.shell-cap-pills').innerHTML=cards.map(({title,status,tone})=>
+      `<span class="shell-cap-pill" data-state="${tone}">${esc(title)} · ${esc(status)}</span>`
+    ).join('');
+    drawer.querySelector('.shell-capabilities-grid').innerHTML=cards.map(({title,status,detail,action,label,tone})=>
+      `<article class="shell-capability"><div><h3>${esc(title)}</h3><span class="shell-cap-state" data-state="${tone}">${esc(status)}</span></div><p>${esc(detail)}</p>${button(action,label)}</article>`
+    ).join('');
+    const open=capabilityDrawerChoice ?? Boolean(state.model?.error || state.library?.error || cards.some(card=>card.tone==='warning'));
+    syncedCapabilityDrawerOpen.set(drawer,open);
+    drawer.open=open;
+  }
+  function rememberCapabilityDrawer(drawer) {
+    // 原生 toggle 异步派发且可能合并。与最近同步的状态比较，重绘前也接住尚未派发的变化。
+    if(drawer.open===syncedCapabilityDrawerOpen.get(drawer))return;
+    capabilityDrawerChoice=drawer.open;
+    syncedCapabilityDrawerOpen.set(drawer,drawer.open);
   }
   // 每栏单独校验，兼容尚未返回博客栏的聚合接口。
   function todayData(data) {
@@ -168,7 +191,8 @@
       const note=key==='waiting' && section.status==='not_configured'?'还没有配置路由器，这里暂时只显示任务提醒':reason;
       body=(note?`<p class="shell-today-note">${esc(note)}</p>`:'')
         +(key==='must_read' && section.data_date?`<p class="shell-today-note">数据日期 ${esc(section.data_date)}</p>`:'')
-        +(section.items.length?render(section.items):hint(reason||empty));
+        +(section.items.length?render(section.items):hint(key==='must_read'?empty:reason||empty));
+      if(key==='must_read' && !section.items.length)body=`<div class="shell-today-compact">${body}</div>`;
     }
     const browse=key==='must_read'?'去看全部':key==='blog_picks'?'全部博客 →':'';
     return `<section class="shell-card shell-today-section" data-today-section="${key}"><div class="shell-card-head"><h2>${title}${size}</h2>${browse?button('discovery',browse):''}</div>${body}</section>`;
@@ -260,11 +284,25 @@
   }
   function paint() {
     const host=el('research-home');if(!host)return;
-    if(!el('shell-home-saved'))host.innerHTML=`<div class="shell-page-head"><div><div class="shell-eyebrow">个人研究空间</div><h1>今天</h1><p>从研究目标出发，整理文献、安排任务、查看产物。</p></div><div class="shell-head-actions">${button('new-project','＋ 新课题')}${button('chat','打开对话')}${button('refresh','重新读取')}</div></div><div id="shell-today"></div><div id="shell-home-saved"></div>`;
+    if(!el('shell-home-saved'))host.innerHTML=`
+      <div class="shell-page-head"><div><div class="shell-eyebrow">个人研究空间</div><h1>今天</h1><p>从研究目标出发，整理文献、安排任务、查看产物。</p></div><div class="shell-head-actions">${button('new-project','＋ 新课题')}${button('chat','打开对话')}${button('refresh','重新读取')}${button('onboarding', '✨ 新手配置')}${button('quick-guide','? 使用指南')}</div></div>
+      <div id="shell-today"></div>
+      <section id="shell-capabilities" class="shell-capabilities" aria-label="当前能力">
+        <details class="shell-cap-drawer">
+          <summary class="shell-cap-summary">
+            <span class="shell-cap-title">系统能力</span>
+            <span class="shell-cap-pills"></span>
+            <span class="shell-cap-toggle"><span class="shell-cap-expand">展开详情</span><span class="shell-cap-collapse">收起详情</span></span>
+          </summary>
+          <div class="shell-capabilities-grid"></div>
+        </details>
+      </section>
+      <div id="shell-home-saved"></div>`;
     paintToday();
+    paintCapabilities();
     el('shell-home-saved').innerHTML=`
-      <section id="shell-capabilities" class="shell-capabilities" aria-label="当前能力">${capabilities()}</section>
       <div class="shell-journey" aria-label="科研入口">
+        <div class="shell-journey-head"><h2>三步开始研究</h2><span>按常见科研流程快速进入</span></div>
         <button class="shell-entry" data-home-action="papers"><span class="shell-step">01</span><strong>整理文献</strong><span>检索论文，选出课题的相关研究</span><b>打开文献库 <span aria-hidden="true">↗</span></b></button>
         <button class="shell-entry" data-home-action="design"><span class="shell-step">02</span><strong>形成方案</strong><span>描述问题与约束，生成候选思路</span><b>进入方案生成 <span aria-hidden="true">↗</span></b></button>
         <button class="shell-entry" data-home-action="workflows"><span class="shell-step">03</span><strong>运行与复核</strong><span>选择研究流程，查看运行与证据</span><b>浏览研究流程 <span aria-hidden="true">↗</span></b></button>
@@ -372,11 +410,23 @@
     } finally {clearTimeout(timer);}
   }
   async function action(event) {
+    const summary=event.target.closest('.shell-cap-summary');
+    if(summary) {
+      // 在原生点击切换前记下选择，避免异步状态重绘盖掉用户操作。
+      capabilityDrawerChoice=!summary.parentElement.open;
+      return;
+    }
     if(event.target.closest('[data-artifact-run]'))return window.ProjectArtifacts.action(event);
     const target=event.target.closest('[data-home-action]');if(!target)return;
     try {
       switch(target.dataset.homeAction) {
         case 'refresh':return refresh();
+        case 'quick-guide':
+          if(typeof window.QuickGuide?.open==='function')return await window.QuickGuide.open();
+          return toast('使用指南模块未加载，可按 ⌘K 搜索功能或前往设置。');
+        case 'onboarding':
+          if(document.getElementById('onboarding-modal') && typeof window.openOnboarding==='function')return await window.openOnboarding?.();
+          return toast('新手配置向导暂未就绪，可前往设置配置模型和飞书机器人。');
         case 'new-project':return await window.ProjectWorkbench.open();
         case 'project':return await window.ProjectWorkbench.open(target.dataset.projectId);
         case 'copilot-chat': {
@@ -453,20 +503,191 @@
       location(name);
     } catch(error){window.Chat?.toast('打开未完成：'+error.message,'warn');}
   }
-  function advancedOptions() {
-    const toolbar=document.querySelector('.composer-toolbar .left');if(!toolbar)return;
-    const options=document.createElement('details');options.className='shell-options';
-    const summary=document.createElement('summary');summary.textContent='更多选项';options.appendChild(summary);
-    const panel=document.createElement('div');panel.className='shell-options-body';options.appendChild(panel);
-    for(const name of ['ccf-only-toggle','btn-ultra']){const control=el(name);if(control)panel.appendChild(control);}
-    if(!panel.children.length)return;
-    toolbar.appendChild(options);
-    const sync=()=>{summary.textContent=Array.from(panel.children).some(b=>b.dataset.on==='1')?'更多选项 · 已启用':'更多选项';};
-    if(typeof MutationObserver==='function')new MutationObserver(sync).observe(panel,{subtree:true,attributes:true,attributeFilter:['data-on']});
-    sync();
-    for(const [name,label] of [['btn-mode-designer','方案生成'],['web-search-toggle','联网查资料'],['btn-attach','附件']]){const control=el(name);if(control)control.textContent=label;}
-    document.addEventListener('click',event=>{if(!options.contains(event.target))options.open=false;});
-    options.addEventListener('keydown',event=>{if(event.key==='Escape'){options.open=false;summary.focus();}});
+  function composerIcon(path) {
+    return `<svg class="ag-composer-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
+  }
+  function setupAntigravityComposer() {
+    const wrap = el('composer')?.querySelector('.composer-wrap');
+    const toolbar = wrap?.querySelector('.composer-toolbar');
+    const controls = toolbar?.querySelector('.left');
+    const bar = wrap?.querySelector('.composer-footer');
+    const web = el('web-search-toggle');
+    const config = el('config-pill');
+    const configPanel = el('config-panel');
+    const send = el('btn-send');
+    if (!controls || !bar || !web || !config || !configPanel || !send || el('ag-composer-plus')) return;
+
+    const plus = document.createElement('button');
+    plus.type = 'button';
+    plus.id = 'ag-composer-plus';
+    plus.title = '插入与研究工具';
+    plus.setAttribute('aria-label', plus.title);
+    plus.setAttribute('aria-haspopup', 'menu');
+    plus.setAttribute('aria-expanded', 'false');
+    plus.setAttribute('aria-controls', 'ag-plus-menu');
+    plus.innerHTML = composerIcon('M12 5v14 M5 12h14');
+
+    const menu = document.createElement('div');
+    menu.id = 'ag-plus-menu';
+    menu.className = 'ag-plus-menu';
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-labelledby', plus.id);
+    menu.hidden = true;
+    const academic = document.createElement('button');
+    academic.type = 'button';
+    academic.dataset.agAction = 'academic-plugins';
+    academic.setAttribute('aria-controls', 'chat-academic-plugins');
+
+    const badges = document.createElement('div');
+    badges.className = 'ag-active-modes';
+    const modes = [];
+    const items = [];
+    const groups = [
+      ['插入与工具', [
+        [el('btn-attach'), '附件', '记录本地文件名作为对话参考', 'M9 12l5-5a3 3 0 014 4l-8 8a4 4 0 01-6-6l8-8'],
+        [el('btn-mention'), '引用文件或技能', '在输入框插入 @ 标记（调技能请直接输入 /）', 'M16 12a4 4 0 11-8 0 4 4 0 018 0v2a2 2 0 004 0v-2a8 8 0 10-3 6'],
+        [academic, '学术插件', '审稿、引用核查、润色等一键指令', 'M9 3h6 M10 3v6l-5 9a2 2 0 002 3h10a2 2 0 002-3l-5-9V3 M8 14h8'],
+      ]],
+      ['研究模式', [
+        [el('btn-mode-designer'), '方案生成', '生成多套候选方案并手动评分对比（⌘⇧D）', 'M12 5H5v14h14v-7 M10 14l1-4 7-7 3 3-7 7-4 1Z', '方案生成'],
+        [el('btn-multi-option'), '多方案对比', '生成 2–4 套思路并排比较或融合', 'M4 5h6v14H4z M14 5h6v14h-6z'],
+        [el('ccf-only-toggle'), '只看 CCF A 类', '联网查资料时仅保留顶会顶刊', 'M4 6h16l-6 7v5l-4 2v-7L4 6Z', '只看 A'],
+        [el('btn-ultra'), 'Ultra 深度推理', '自动编排多步工作流，适合复杂课题', 'M13 3L5 14h6l-1 7 9-11h-7l1-7Z', 'Ultra'],
+      ]],
+    ];
+    for (const [label, entries] of groups) {
+      const group = document.createElement('div');
+      group.setAttribute('role', 'group');
+      group.setAttribute('aria-label', label);
+      group.innerHTML = `<div class="ag-menu-label" aria-hidden="true">${label}</div>`;
+      for (const [control, title, desc, path, mode] of entries) {
+        if (!control) continue;
+        control.classList.add('ag-menu-item');
+        control.setAttribute('role', mode ? 'menuitemcheckbox' : 'menuitem');
+        control.tabIndex = -1;
+        control.innerHTML = composerIcon(path) + `<span class="ag-menu-copy"><span class="ag-menu-title">${title}</span><span class="ag-menu-desc">${desc}</span></span>`;
+        group.appendChild(control);
+        items.push(control);
+        if (mode) {
+          const badge = document.createElement('button');
+          badge.type = 'button';
+          badge.className = 'ag-mode-badge';
+          badge.setAttribute('aria-label', `关闭${mode}`);
+          badge.innerHTML = `${mode} <span aria-hidden="true">×</span>`;
+          badge.addEventListener('click', () => control.click());
+          badges.appendChild(badge);
+          modes.push({control, badge});
+        }
+      }
+      menu.appendChild(group);
+    }
+    const foot = document.createElement('div');
+    foot.className = 'ag-menu-foot';
+    foot.textContent = '提示：在输入框开头键入 / 可按名称搜索技能';
+    menu.appendChild(foot);
+
+    web.innerHTML = composerIcon('M21 12a9 9 0 11-18 0 9 9 0 0118 0Z M3 12h18 M12 3a15 15 0 010 18 15 15 0 010-18Z') + '<span>联网</span>';
+    const caret = document.createElement('span');
+    caret.className = 'ag-config-caret';
+    caret.setAttribute('aria-hidden', 'true');
+    caret.innerHTML = composerIcon('m7 10 5 5 5-5');
+    config.appendChild(caret);
+    send.textContent = '↑';
+    send.setAttribute('aria-label', send.title);
+
+    // 直接移动节点，保留聊天模块已绑定的监听器和状态。
+    controls.insertBefore(plus, web);
+    controls.append(config, configPanel, menu);
+    bar.querySelector('.left').replaceWith(controls);
+    wrap.insertBefore(badges, bar);
+    toolbar.hidden = true;
+    bar.classList.add('ag-composer-bar');
+    wrap.classList.add('ag-composer');
+
+    function syncModes() {
+      for (const {control, badge} of modes) {
+        const on = control.classList.contains('mode-active') || control.dataset.on === '1';
+        control.setAttribute('aria-checked', String(on));
+        if (!on && document.activeElement === badge) plus.focus();
+        badge.hidden = !on;
+      }
+      badges.hidden = modes.every(({badge}) => badge.hidden);
+    }
+    if (typeof MutationObserver === 'function') {
+      new MutationObserver(syncModes).observe(menu, {
+        subtree: true, attributes: true, attributeFilter: ['class', 'data-on'],
+      });
+    }
+    syncModes();
+
+    function setMenuOpen(open) {
+      menu.style.maxHeight = '';
+      if (open) {
+        const topBound = Math.max(8, el('tabbar')?.getBoundingClientRect?.().bottom || 56);
+        const anchorTop = wrap.getBoundingClientRect?.().top;
+        if (Number.isFinite(anchorTop) && anchorTop > topBound) {
+          menu.style.maxHeight = Math.max(140, Math.floor(anchorTop - topBound - 12)) + 'px';
+        }
+      }
+      menu.hidden = !open;
+      plus.setAttribute('aria-expanded', String(open));
+    }
+    function focusMenuItem(key) {
+      const enabled = items.filter(item => !item.disabled);
+      const index = enabled.indexOf(document.activeElement);
+      let next = 0;
+      if (key === 'End' || (key === 'ArrowUp' && index <= 0)) next = enabled.length - 1;
+      if (key === 'ArrowUp' && index > 0) next = index - 1;
+      if (key === 'ArrowDown') next = (index + 1) % enabled.length;
+      enabled[next]?.focus();
+    }
+    plus.addEventListener('click', () => {
+      const open = menu.hidden;
+      window.Chat?.toggleConfigPanel?.(false);
+      setMenuOpen(open);
+      if (open) focusMenuItem('Home');
+    });
+    config.addEventListener('click', () => window.Chat?.closeContextPopover?.(), true);
+    plus.addEventListener('keydown', onMenuKey);
+    menu.addEventListener('keydown', onMenuKey);
+    function onMenuKey(event) {
+      if (event.isComposing || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+      if (menu.hidden && !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+      event.preventDefault();
+      window.Chat?.toggleConfigPanel?.(false);
+      setMenuOpen(true);
+      focusMenuItem(event.key);
+    }
+    menu.addEventListener('focusout', event => {
+      if (event.relatedTarget && event.relatedTarget !== plus && !menu.contains(event.relatedTarget)) setMenuOpen(false);
+    });
+    menu.addEventListener('click', event => {
+      const item = event.target.closest('.ag-menu-item');
+      if (!item) return;
+      // 原按钮的回调可能打开工作台，先让它记录一个可见的焦点返回目标。
+      plus.focus();
+      setMenuOpen(false);
+      const plugins = el('chat-academic-plugins');
+      if (!plugins) return;
+      plugins.open = item === academic && !plugins.open;
+      if (plugins.open) plugins.querySelector('.ag-plugin-close')?.focus();
+    }, true);
+    document.addEventListener('click', event => {
+      if (plus.contains(event.target) || menu.contains(event.target)) return;
+      setMenuOpen(false);
+      const plugins = el('chat-academic-plugins');
+      if (plugins?.open && !plugins.contains(event.target)) plugins.open = false;
+    }, true);
+    wrap.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
+      const plugins = el('chat-academic-plugins');
+      if (!menu.hidden) setMenuOpen(false);
+      else if (plugins?.open) plugins.open = false;
+      else return;
+      plus.focus();
+      event.preventDefault();
+      event.stopPropagation();
+    });
   }
   window.ResearchShell={refresh,open,location,toast};
   window.addEventListener('activity-changed',event=>location(event.detail.name));
@@ -475,7 +696,7 @@
     el('shell-nav-toggle')?.addEventListener('click',()=>{
       const open=document.body.classList.toggle('shell-nav-open');el('shell-nav-toggle').setAttribute('aria-expanded',String(open));
     });
-    advancedOptions();
+    setupAntigravityComposer();
     // 配置模块会写入全名；头像只显示首字，完整名称继续在其 title 内。
     const avatar=el('activity-profile');
     if(avatar && typeof MutationObserver==='function') {

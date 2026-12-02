@@ -953,7 +953,7 @@ const Chat = (() => {
       const firstLine = content.trim().split('\n')[0].slice(0, 100);
       // 末尾补空行：模型常把 <think>…</think> 和正文写在同一行，不隔开的话
       // 段落包装那步会因为「这段以 < 开头」而整段跳过，正文拿不到 <p>。
-      return `<details class="thinking-block"><summary>🧠 思考过程 <span class="thinking-preview">${firstLine}…</span></summary><pre class="thinking-content">${content}</pre></details>\n\n`;
+      return `<details class="thinking-block"><summary><span class="thinking-label">思考过程</span><span class="thinking-preview">${firstLine}…</span></summary><pre class="thinking-content">${content}</pre></details>\n\n`;
     };
     h = h.replace(/&lt;thinking&gt;([\s\S]*?)&lt;\/thinking&gt;/g, (m, c) => _mkThink(c))
          .replace(/&lt;think&gt;([\s\S]*?)&lt;\/think&gt;/g, (m, c) => _mkThink(c));
@@ -1466,25 +1466,54 @@ const Chat = (() => {
    * md() 里的正则只作为「服务端没拆、思考混在正文里」的兜底。
    */
   function thinkingBlockHtml(thinkingText) {
-    const t = String(thinkingText == null ? '' : thinkingText).trim();
-    if (!t) return '';
-    // 已被 escapeHtml 转义过，直接进 innerHTML 安全
-    const first = t.split('\n')[0].slice(0, 100);
-    return '<details class="thinking-block"><summary>🧠 思考过程' +
-      '<span class="thinking-preview">' + first + (t.length > 100 ? '…' : '') +
-      '</span></summary><pre class="thinking-content">' + t + '</pre></details>';
+    const raw = String(thinkingText ?? '').trim();
+    if (!raw) return '';
+    return '<details class="thinking-block"><summary><span class="thinking-label">' +
+      `思考过程 · ${raw.length} 字</span>` +
+      '<span class="thinking-preview">' + escapeHtml(thinkingPreview(raw)) +
+      '</span></summary><pre class="thinking-content">' + escapeHtml(raw) + '</pre></details>';
+  }
+
+  function thinkingPreview(raw) {
+    const first = raw.split('\n', 1)[0];
+    return first.slice(0, 100) + (first.length > 100 ? '…' : '');
   }
 
   function renderThinking(msgEl, thinkingText) {
     const html = thinkingBlockHtml(thinkingText);
     if (!msgEl || !html) return false;
-    // 已有就替换，不重复叠
-    const old = msgEl.querySelector ? msgEl.querySelector('.thinking-block') : null;
-    if (old && old.parentNode) old.parentNode.removeChild(old);
-    const host = msgEl.querySelector
-      ? (msgEl.querySelector('.message-content') || msgEl)
-      : msgEl;
+    const host = msgEl.querySelector('.message-content') || msgEl;
+    for (const old of host.querySelectorAll('.thinking-block')) old.remove();
     host.insertAdjacentHTML('afterbegin', html);
+    return true;
+  }
+
+  /** 流式帧传入本轮已累计的原文。只有创建思考块时才默认展开。 */
+  function renderLiveThinking(msgEl, deltaText, options = {}) {
+    const raw = String(deltaText ?? '');
+    if (!msgEl || !raw.trim()) return false;
+    const live = options.live === true;
+    const host = msgEl.querySelector('.message-content') || msgEl;
+    let block = host.querySelector('.thinking-block');
+    if (!block) {
+      block = document.createElement('details');
+      block.className = live ? 'thinking-block thinking-live' : 'thinking-block';
+      block.open = live;
+      block.innerHTML = '<summary><span class="thinking-label"></span><span class="thinking-preview"></span></summary>' +
+        '<pre class="thinking-content"></pre>';
+      host.insertBefore(block, host.firstChild);
+    } else if (live) {
+      block.classList.add('thinking-live');
+    } else if (host.querySelector('.thinking-live') === block) {
+      block.classList.remove('thinking-live');
+      block.open = false;
+    }
+    block.querySelector('.thinking-label').textContent = live ? '思考中…' : `思考过程 · ${raw.trim().length} 字`;
+    block.querySelector('.thinking-preview').textContent = live ? thinkingPreview(raw.trimStart()) : '';
+    const content = block.querySelector('.thinking-content');
+    content.textContent = raw;
+    if (block.open) content.scrollTop = content.scrollHeight;
+    if (live) scrollToBottom();
     return true;
   }
 
@@ -1519,6 +1548,109 @@ const Chat = (() => {
     _highlightCodeBlocks(div);
     if (!placeholder) renderCitationAudit(div, citationAudit, sources, text);
     return div;
+  }
+
+  const toolTraces = new WeakMap();
+
+  function renderToolEvent(payload, host = currentAiMsg) {
+    if (!host || typeof payload?.call_id !== 'string' || !payload.call_id ||
+        !['start', 'end'].includes(payload.phase)) return;
+    let trace = toolTraces.get(host);
+    if (!trace) {
+      const node = document.createElement('div');
+      node.className = 'harness-trace';
+      node.innerHTML = '<details class="harness-trace-box"><summary class="harness-trace-summary">' +
+        '<span class="harness-trace-summary-text" aria-live="polite"></span></summary><ol class="harness-trace-list"></ol></details>';
+      const content = host.querySelector('.message-content');
+      host.insertBefore(node, content?.parentNode === host ? content : host.firstChild);
+      trace = { node, box: node.querySelector('details'), title: node.querySelector('.harness-trace-summary-text'),
+        list: node.querySelector('ol'), steps: new Map() };
+      toolTraces.set(host, trace);
+    }
+
+    const { call_id, phase } = payload;
+    let step = trace.steps.get(call_id);
+    if (step && step.state !== 'running' && phase === 'start') return;
+    if (!step) {
+      const row = document.createElement('li');
+      row.className = 'harness-trace-step';
+      row.dataset.callId = call_id;
+      step = { row };
+      trace.steps.set(call_id, step);
+      trace.list.appendChild(row);
+    }
+    step.tool = payload.tool || step.tool || '';
+    step.label = payload.label || step.label || step.tool || '科研工具';
+    step.arguments = payload.arguments_preview ?? step.arguments;
+    step.summary = payload.summary ?? step.summary;
+    step.duration = payload.duration_ms ?? step.duration;
+    step.ok = payload.ok ?? step.ok;
+    step.state = phase === 'start' ? 'running' : step.ok === true ? 'ok' : 'error';
+    renderToolTraceStep(step);
+    updateToolTraceSummary(trace);
+  }
+
+  function renderToolTraceStep(step) {
+    const { row, label, tool, state, duration, summary } = step;
+    row.dataset.state = state;
+    row.textContent = '';
+    const line = document.createElement('div');
+    line.className = 'harness-trace-line';
+    const name = document.createElement('strong');
+    name.textContent = label;
+    line.appendChild(name);
+    if (tool && tool !== label) {
+      const id = document.createElement('code');
+      id.textContent = tool;
+      line.appendChild(id);
+    }
+    const status = document.createElement('span');
+    status.className = 'harness-trace-step-status';
+    status.textContent = state === 'running' ? '执行中' : state === 'ok' ? '已完成' : step.ok === false ? '失败' : '结果未确认';
+    line.appendChild(status);
+    if (Number.isFinite(duration) && duration >= 0) {
+      const timing = document.createElement('span');
+      timing.textContent = `${duration}ms`;
+      line.appendChild(timing);
+    }
+    row.appendChild(line);
+    if (step.arguments) {
+      const args = document.createElement('p');
+      args.textContent = `参数 · ${step.arguments}`;
+      row.appendChild(args);
+    }
+    if (summary) {
+      const result = document.createElement('p');
+      result.textContent = summary;
+      row.appendChild(result);
+    }
+  }
+
+  function updateToolTraceSummary(trace) {
+    const steps = [...trace.steps.values()];
+    const running = steps.find(step => step.state === 'running');
+    if (!running && trace.node.dataset.state === 'running') trace.box.open = false;
+    trace.node.dataset.state = running ? 'running' : 'settled';
+    const text = running ? `正在调用科研工具 · ${running.label}…`
+      : `已使用 ${steps.length} 项科研工具 · ${[...new Set(steps.map(step => step.label))].join('、')}`;
+    if (trace.title.textContent !== text) trace.title.textContent = text;
+  }
+
+  function renderToolTrace(steps, host) {
+    if (!host || !Array.isArray(steps)) return;
+    for (const step of steps) renderToolEvent({ ...step, phase: 'end' }, host);
+  }
+
+  function settleInterruptedToolTrace(host) {
+    const trace = toolTraces.get(host);
+    if (trace?.node.dataset.state !== 'running') return;
+    for (const step of trace.steps.values()) {
+      if (step.state !== 'running') continue;
+      step.state = 'error';
+      step.summary = '对话流已结束，未收到工具执行结果。';
+      renderToolTraceStep(step);
+    }
+    updateToolTraceSummary(trace);
   }
 
   function renderCitationAudit(host, audit, sources, replyText = '') {
@@ -2143,6 +2275,8 @@ const Chat = (() => {
         : '搜索已被【设置里的默认】打开，不是你这次点的。点一下可关掉，'
           + '或到设置里改「搜索源」（出厂只有 arXiv 一条腿，只覆盖论文）');
     box.title += '。课题会话中的中文追问若缺少具体检索词，会自动参考生效关注方向。';
+    box.ariaLabel = '联网。' + box.title;
+    box.ariaPressed = String(!!box.checked);
   }
 
   /**
@@ -2901,7 +3035,7 @@ const Chat = (() => {
 
   /** 「只看 CCF A」是否开着（会话级，默认关）。 */
   function ccfOnlyEnabled() {
-    return !!document.getElementById('ccf-only-toggle')?.dataset.on;
+    return document.getElementById('ccf-only-toggle')?.dataset.on === '1';
   }
 
   /**
@@ -2952,7 +3086,7 @@ const Chat = (() => {
   function syncCcfToggle() {
     const box = document.getElementById('ccf-only-toggle');
     if (!box) return;
-    const on = !!box.dataset.on;
+    const on = ccfOnlyEnabled();
     box.classList.toggle('on', on);
     box.classList.toggle('from-settings', false);
     const wsOn = _webSearchEnabled();
@@ -3026,9 +3160,10 @@ const Chat = (() => {
       ? '<div class="web-search-hint">🛠️ ' + escapeHtml(hint) + '</div>'
       : '';
     box.innerHTML =
-      '<div class="web-search-head">🌐 联网搜索未成功</div>' +
+      '<details class="web-search-warn-details">' +
+      '<summary class="web-search-head">🌐 联网搜索未成功<span class="web-search-warn-toggle">查看详情</span></summary>' +
       '<div class="web-search-err">' + escapeHtml((payload && payload.error) || '未知原因') + '</div>' +
-      hintHtml;
+      hintHtml + '</details>';
     // ⚠⚠ 2026-10-04 补：原来这里**到此为止** —— box 建好了、innerHTML 设好了，
     //   然后**从来没进过 DOM**。
     //
@@ -3198,7 +3333,7 @@ const Chat = (() => {
       why += `（模型给的名字是「${payload.hallucinated_name}」，可手动换一个）`;
     }
     const conf = payload.confidence != null
-      ? ` · 置信度 ${Number(payload.confidence).toFixed(2)}` : '';
+      ? `置信度 ${Number(payload.confidence).toFixed(2)}` : '';
     // 低置信度时明确提示确认，别让用户以为跑完就一定对
     const awaiting = !!payload.awaiting_confirm;
     const confirm = awaiting
@@ -3208,6 +3343,15 @@ const Chat = (() => {
     const params = payload.use_workflow || payload.items
       ? renderWorkflowParams(payload.items || [], { editable: awaiting })
       : '';
+    if (!payload.use_workflow && !awaiting && !payload.hallucinated_name && !payload.hold_error) {
+      box.className += ' wf-route-block--quiet';
+      const detail = escapeHtml([why, conf].filter(Boolean).join(' · ')) || '没有提供编排依据';
+      box.innerHTML = '<details class="wf-route-quiet">' +
+        '<summary class="wf-route-head">本次未走工作流编排</summary>' +
+        `<div class="wf-route-why">${detail}</div>${params}</details>`;
+      host.insertBefore(box, host.firstChild);
+      return;
+    }
     // 确认按钮：挂起状态下才有。plan_id 缺失就不画 —— 画个点不动的
     // 按钮比不画更糟，用户会以为功能坏了。
     const confirmBtn = (awaiting && payload.plan_id)
@@ -3215,7 +3359,7 @@ const Chat = (() => {
         + escapeHtml(String(payload.plan_id)) + '">用这些参数运行</button>'
       : '';
     box.innerHTML =
-      `<div class="wf-route-head">${head}${conf}</div>` +
+      `<div class="wf-route-head">${head}${conf ? ' · ' + conf : ''}</div>` +
       (why ? `<div class="wf-route-why">${escapeHtml(why)}</div>` : '') +
       (payload.hold_error ? `<div class="wf-route-warn">确认机制不可用：${escapeHtml(payload.hold_error)}</div>` : '') +
       confirm + params + confirmBtn;
@@ -3575,13 +3719,32 @@ const Chat = (() => {
   // 这里的档位按钮和 ⚡ Ultra 按钮一样，都只是它的第二个视图。
   // 统一真源的意义：getReasoningMode() 一行都不用改，三个入口也不可能失同步。
   //
-  // 模型侧有个不对称的事实必须如实呈现：`/api/llm/models` 只列 **ollama 本地**
-  // 已装模型；云端（MiniMax/OpenAI/Anthropic）的模型名是用户手填的，
-  // 服务端没有列表接口。所以云端时不该画一个假的下拉框假装能选。
+  // Ollama、本地 CLI 和自定义 API 各自使用对应的模型来源。
 
   let _cfgModel = '';
+  let _cfgStateVersion = 0;
   let _cfgProvider = '';
   let _cfgModelsCache = null;
+  let _cfgRenderId = 0;
+  let _cfgSaving = false;
+
+  function invalidateConfigState(nextModel) {
+    _cfgStateVersion += 1;
+    _cfgProvider = '';
+    _cfgModelsCache = null;
+    _cfgRenderId += 1;
+    if (typeof nextModel === 'string') {
+      _cfgModel = nextModel.trim();
+      const pillModel = el('config-pill-model');
+      if (pillModel) {
+        pillModel.textContent = _cfgModel ? `● ${_cfgModel}` : '● 未配置模型';
+        pillModel.title = _cfgModel;
+      }
+      const statusModel = el('status-model');
+      if (statusModel) statusModel.textContent = `model: ${_cfgModel || '-'}`;
+    }
+    if (typeof refreshHealth === 'function') return refreshHealth();
+  }
 
   /** pill 上的档位小标签 */
   function syncConfigPill() {
@@ -3600,38 +3763,49 @@ const Chat = (() => {
   }
 
   /** 面板打开时按需拉本地模型列表（缓存，避免每次开都打一次端点） */
-  async function _loadLocalModels() {
+  async function _loadLocalModels(renderId) {
     if (_cfgModelsCache) return _cfgModelsCache;
+    let models;
     try {
       const r = await fetch('/api/llm/models');
       const d = await r.json();
-      _cfgModelsCache = Array.isArray(d.models) ? d.models : [];
+      models = Array.isArray(d.models) ? d.models : [];
     } catch (e) {
-      _cfgModelsCache = [];
+      models = [];
     }
-    return _cfgModelsCache;
+    if (renderId === _cfgRenderId) _cfgModelsCache = models;
+    return models;
   }
 
   /** 面板判断「云端 / 本地」需要 provider，而 /api/llm/status 只给探测出的通道名，
    *  两者不是一回事（通道是 openai，配置可能是 anthropic）。这里读设置里的真值。 */
-  async function _ensureCfgProvider() {
-    if (_cfgProvider) return _cfgProvider;
+  async function _ensureCfgProvider(renderId) {
+    if (_cfgProvider) return;
     try {
       const r = await fetch('/api/settings/llm');
+      if (r.ok === false) return;
       const d = await r.json();
+      if (renderId !== _cfgRenderId) return;
       _cfgProvider = String((d && d.provider) || '').trim().toLowerCase();
-    } catch (e) {
-      _cfgProvider = '';
-    }
-    return _cfgProvider;
+      const model = _cfgProvider === 'ollama' ? d?.ollama_model : d?.llm_model;
+      if (typeof model === 'string') _cfgModel = model.trim();
+    } catch (_) { /* 设置暂不可读时沿用当前模型显示。 */ }
   }
 
   async function renderConfigPanel() {
-    await _ensureCfgProvider();
+    const renderId = ++_cfgRenderId;
     renderConfigTiers();
 
     const host = el('config-model-list');
     if (!host) return;
+    host.textContent = '正在读取模型…';
+    _setCfgNote('');
+    await _ensureCfgProvider(renderId);
+    if (renderId !== _cfgRenderId) return;
+    if (_cfgProvider === 'codex_cli' || _cfgProvider === 'minimax_code' || _cfgProvider === 'antigravity_cli') {
+      await _renderCliConfigModels(host, _cfgProvider, renderId);
+      return;
+    }
     const isOllama = (_cfgProvider || '') === 'ollama';
 
     if (!isOllama) {
@@ -3646,7 +3820,8 @@ const Chat = (() => {
       return;
     }
 
-    const models = await _loadLocalModels();
+    const models = await _loadLocalModels(renderId);
+    if (renderId !== _cfgRenderId) return;
     if (!models.length) {
       host.innerHTML = `<div class="config-item-hint">没查到本地模型，先在设置里装一个</div>`;
       _setCfgNote('', null);
@@ -3663,6 +3838,51 @@ const Chat = (() => {
       '推理控制依赖所选模型和端点支持，不能仅凭档位确认思考深度。' +
       '档位也改变输出上限；请同时核对服务端返回的推理内容。',
       'warn');
+  }
+
+  async function _renderCliConfigModels(host, provider, renderId) {
+    const isOpenAI = provider === 'codex_cli';
+    const label = isOpenAI ? 'OpenAI 账号' : provider === 'antigravity_cli' ? 'Antigravity CLI' : 'MiniMax Code';
+    let current = _cfgModel;
+    let models = [];
+    let plan = '';
+    let signedIn = false;
+    try {
+      const response = await window.fetch(isOpenAI ? '/api/auth/openai/status' : '/api/cli-agents/status');
+      if (response.ok) {
+        const data = await response.json();
+        if (isOpenAI && data?.signed_in) {
+          signedIn = true;
+          models = data.models;
+          if (data.auth_type === 'chatgpt' && typeof data.plan_type === 'string' && data.plan_type) {
+            plan = '（ChatGPT ' + data.plan_type[0].toUpperCase() + data.plan_type.slice(1) + '）';
+          }
+        } else if (!isOpenAI && Array.isArray(data?.agents)) {
+          const agent = data.agents.find(entry => entry?.provider === provider);
+          models = agent?.model_names;
+          current ||= agent?.default_model || '';
+        }
+      }
+    } catch (_) { /* 模型清单不可用时仍显示当前模型和设置入口。 */ }
+    if (renderId !== _cfgRenderId) return;
+
+    const names = Array.isArray(models)
+      ? [...new Set(models.filter(name => typeof name === 'string').map(name => name.trim()).filter(Boolean))]
+      : [];
+    const items = names.map(name =>
+      `<button type="button" class="config-item" data-model="${escapeHtml(name)}" data-provider="${provider}" ` +
+      `role="radio" aria-checked="${name === current}"><span>${escapeHtml(name)}</span>` +
+      (name === current ? '<span class="config-item-hint">使用中</span>' : '') + '</button>'
+    ).join('');
+    const fallback = `<div class="config-item"><span>${escapeHtml(current || '（CLI 默认模型）')}</span>` +
+      '<span class="config-item-hint">当前模型</span></div>';
+    const settingsLabel = isOpenAI
+      ? (signedIn ? '管理 OpenAI 账号…' : '去设置登录 OpenAI 账号')
+      : provider === 'antigravity_cli' ? '管理 Antigravity CLI…' : '管理 MiniMax Code…';
+    host.innerHTML = (items ? `<div class="config-list" role="radiogroup" aria-label="${label}模型">${items}</div>` : fallback) +
+      `<button type="button" class="config-item" data-act="open-settings"><span>${settingsLabel}</span>` +
+      '<span class="config-item-hint">去设置</span></button>';
+    _setCfgNote(label + plan + (items ? ' · 点击模型立即切换并保存' : ' · 暂时无法读取模型清单'));
   }
 
   function renderConfigTiers() {
@@ -3686,11 +3906,16 @@ const Chat = (() => {
     const open = force === undefined ? panel.hidden : !!force;
     panel.hidden = !open;
     if (pill) pill.setAttribute('aria-expanded', open ? 'true' : 'false');
-    if (open) { renderConfigPanel(); syncConfigPill(); }
+    if (open) {
+      _cfgProvider = '';
+      syncConfigPill();
+      return renderConfigPanel();
+    }
+    _cfgRenderId++;
   }
 
-  /** 面板里的点击：切档位 / 切本地模型 / 去设置 */
-  function onConfigPanelClick(e) {
+  /** 面板里的点击：切档位 / 切 CLI 模型 / 去设置 */
+  async function onConfigPanelClick(e) {
     const item = e.target.closest('.config-item');
     if (!item) return;
     if (item.dataset.act === 'open-settings') { toggleConfigPanel(false); openSettings(); return; }
@@ -3701,6 +3926,40 @@ const Chat = (() => {
       return;
     }
     if (item.dataset.model) {
+      const { model, provider } = item.dataset;
+      if (provider === 'codex_cli' || provider === 'minimax_code' || provider === 'antigravity_cli') {
+        if (_cfgSaving || provider !== _cfgProvider) return;
+        _cfgSaving = true;
+        item.disabled = true;
+        try {
+          const resp = await fetch('/settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ provider, llm_model: model }),
+          });
+          const data = await resp.json().catch(() => null);
+          if (!resp.ok || !data || typeof data !== 'object' || Array.isArray(data) ||
+              data.applied === false || data.applied === 0) {
+            const reason = [data?.detail, data?.error, data?.message].find(value => typeof value === 'string' && value);
+            throw new Error(reason || (resp.ok ? '后端未确认模型已保存' : `HTTP ${resp.status}`));
+          }
+        } catch (error) {
+          window.Chat?.toast?.('模型切换失败：' + (error?.message || String(error)), 'warn');
+          return;
+        } finally {
+          _cfgSaving = false;
+          item.disabled = false;
+        }
+        invalidateConfigState(model);
+        toggleConfigPanel(false);
+        window.Chat?.toast?.('已切换模型：' + model);
+        try {
+          const hub = window.AgentHub;
+          if (typeof hub?.refresh === 'function') await hub.refresh();
+          else await hub?.refreshTopbar?.();
+        } catch (_) { /* 顶栏刷新可由轮询补上。 */ }
+        return;
+      }
       toggleConfigPanel(false);
       // 切本地模型要落到设置里：provider/模型名是后端配置项，
       // 前端单独记一份会和设置页各说各话
@@ -3797,7 +4056,14 @@ const Chat = (() => {
     const note = document.createElement('p');
     note.className = 'chat-plugin-note';
     note.setAttribute('role', 'status');
-    bar.append(toggle, chips, note);
+    const header = document.createElement('div');
+    header.className = 'ag-plugin-head';
+    header.innerHTML = '<span>学术插件</span><button type="button" class="ag-plugin-close" aria-label="关闭学术插件">×</button>';
+    header.querySelector('.ag-plugin-close').addEventListener('click', () => {
+      bar.open = false;
+      el('ag-composer-plus')?.focus();
+    });
+    bar.append(toggle, header, chips, note);
     input.before(bar);
 
     function insertCommand(example) {
@@ -3815,6 +4081,7 @@ const Chat = (() => {
       input.value = command;
       input.setSelectionRange?.(command.length, command.length);
       input.dispatchEvent(new Event('input', {bubbles: true}));
+      if (bar.closest('.ag-composer')) bar.open = false;
     }
 
     let catalogInFlight = false;
@@ -4432,6 +4699,9 @@ const Chat = (() => {
         renderLocalSearchStatus(m.local_search, node);
       } catch (e) { console.warn('渲染检索状态失败', e); }
     }
+    if (m.role === 'assistant' && Array.isArray(m.tool_trace) && m.tool_trace.length) {
+      renderToolTrace(m.tool_trace, node);
+    }
   }
 
   // ── 消息编辑 + 重新生成（A-036）────────────────────────────────
@@ -4720,7 +4990,7 @@ const Chat = (() => {
     try {
       const resp = await fetch('/api/chat/sessions');
       const data = await resp.json();
-      const tab = document.querySelector('.tab.active');
+      const tab = document.querySelector('#tabbar .tab.active');
       if (tab) {
         const sessions = data.sessions || data || [];
         tab.innerHTML = `<span>⚡</span><span>Composer</span><span style="opacity:0.6;font-size:11px">· ${sessions.length}</span><span class="close">×</span>`;
@@ -5116,7 +5386,6 @@ const Chat = (() => {
     let streamThinking = '';
     let streamError = null;
     let streamWeb = null;
-    let firstChunkAt = 0;
     // 性能行（2026-10-06）。首字延迟在**第一个 delta 到达**时就报，
     // 整条结束后由后端的 perf 事件补齐 tok/s 等真值。
     // streamStartAt 用 performance.now()，和 firstChunkAt 同一时间基准。
@@ -5148,7 +5417,8 @@ const Chat = (() => {
       const reader = resp.body.getReader();
       const decoder = new TextDecoder('utf-8');
       let buf = '';
-      const contentEl = currentAiMsg && currentAiMsg.querySelector('.message-content');
+      const messageContentEl = currentAiMsg?.querySelector('.message-content');
+      let contentEl = messageContentEl;
 
       // eslint-disable-next-line no-constant-condition
       while (true) {
@@ -5184,6 +5454,8 @@ const Chat = (() => {
             }
           } else if (msg.type === 'generation_provenance') {
             if (window.GenerationProvenance) window.GenerationProvenance.mount(currentAiMsg, msg.generation_provenance);
+          } else if (msg.type === 'tool_event') {
+            renderToolEvent(msg);
           } else if (msg.type === 'web_search') {
             // 联网搜索命中：先把参考资料渲染出来，模型正文随后到达
             streamWeb = msg;
@@ -5227,14 +5499,29 @@ const Chat = (() => {
                 '<span class="stream-stage">' + escapeHtml(streamStage) + '</span>'
                 + '<span class="typing-cursor"></span>';
             }
+          } else if (msg.type === 'thinking_delta') {
+            streamThinking += String(msg.text || '');
+            // 思考块和流式正文用独立节点，每次刷新正文时保留折叠状态。
+            if (contentEl && contentEl === messageContentEl && streamThinking.trim()) {
+              contentEl.innerHTML = '<span class="stream-reply">' + contentEl.innerHTML + '</span>';
+              contentEl = messageContentEl.querySelector('.stream-reply');
+            }
+            if (renderLiveThinking(currentAiMsg, streamThinking, { live: !liveTtftShown }) && !liveTtftShown && streamStage) {
+              if (contentEl) contentEl.innerHTML = '<span class="typing-cursor"></span>';
+              streamStage = '';
+            }
           } else if (msg.type === 'delta') {
-            if (!firstChunkAt) firstChunkAt = performance.now();
             const piece = String(msg.text || '');
+            if (!piece) continue;
             fullText += piece;
             // 首字延迟在**第一个 delta 到达时**就能报了，不必等整条结束 ——
             // 用户此刻正盯着屏幕等，这是他唯一真正在等的那个数。
-            if (firstChunkAt && !liveTtftShown) {
+            if (!liveTtftShown) {
+              const firstChunkAt = performance.now();
               liveTtftShown = true;
+              if (currentAiMsg?.querySelector('.thinking-live')) {
+                renderLiveThinking(currentAiMsg, streamThinking, { live: false });
+              }
               renderPerfLine({
                 live: true,
                 ttft_user_ms: (firstChunkAt - streamStartAt),
@@ -5265,7 +5552,7 @@ const Chat = (() => {
               if (currentSessionId === msg.session.id) _viewMessages = finalMessages.slice();
             }
             // 深度思考：后端三条协议都会把思考拆成独立字段带回来
-            streamThinking = msg.thinking || '';
+            streamThinking = msg.thinking || streamThinking;
             streamError = msg.error || null;
           } else if (msg.type === 'error') {
             throw new Error(msg.error || 'stream error');
@@ -5277,8 +5564,8 @@ const Chat = (() => {
       // 流结束:用 Markdown 完整重渲染,并挂上引用/复制按钮
       const parsed = parseResponse(fullText);
       if (currentAiMsg) currentAiMsg.classList.remove('thinking');
-      if (contentEl) {
-        contentEl.innerHTML = md(parsed.text || fullText || '(空响应)', { citations: true });
+      if (messageContentEl) {
+        messageContentEl.innerHTML = md(parsed.text || fullText || '(空响应)', { citations: true });
       }
       // ⚠ 2026-10-04 新增消费点：`parsed.tools` 原来**从来没有消费点**，
       //   而 parseResponse 原来会把这些块从正文里删掉 ⇒ 凭空丢字
@@ -5310,6 +5597,7 @@ const Chat = (() => {
       }
       renderCitationAudit(currentAiMsg, streamCitationAudit, streamSources, fullText);
       if (streamFinalMessage) {
+        if (streamFinalMessage.tool_trace?.length) renderToolTrace(streamFinalMessage.tool_trace, currentAiMsg);
         renderGenerationState(currentAiMsg, streamFinalMessage.generation_status);
         if (window.GenerationProvenance) window.GenerationProvenance.mount(currentAiMsg, streamFinalMessage.generation_provenance);
         if (window.GenerationFailure) window.GenerationFailure.mount(currentAiMsg,
@@ -5351,7 +5639,7 @@ const Chat = (() => {
       } else {
         if (currentAiMsg) {
           currentAiMsg.classList.remove('thinking');
-          const contentEl = currentAiMsg.querySelector('.message-content');
+          const contentEl = currentAiMsg.querySelector('.stream-reply') || currentAiMsg.querySelector('.message-content');
           if (contentEl) {
             contentEl.innerHTML =
               (fullText ? md(fullText, {citations: true}) + '<hr>' : '') +
@@ -5364,6 +5652,10 @@ const Chat = (() => {
       }
       return typeof retryAccepted !== 'undefined' && retryAccepted;
     } finally {
+      if (currentAiMsg?.querySelector('.thinking-live')) {
+        renderLiveThinking(currentAiMsg, streamThinking, { live: false });
+      }
+      if (currentAiMsg?.querySelector('.harness-trace')) settleInterruptedToolTrace(currentAiMsg);
       isStreaming = false;
       currentAiMsg = null;
       abortController = null;
@@ -5445,6 +5737,7 @@ const Chat = (() => {
     if (!btn) return;
     btn.className = 'stop-btn';
     btn.textContent = '■';
+    btn.title = btn.ariaLabel = '停止生成';
     btn.onclick = stopMessage;
   }
 
@@ -5452,7 +5745,8 @@ const Chat = (() => {
     const btn = el('btn-send');
     if (!btn) return;
     btn.className = 'send-btn';
-    btn.textContent = '▶';
+    btn.textContent = '↑';
+    btn.title = btn.ariaLabel = '发送';
     // 点击事件不能传进 retryRequest；普通发送与失败重试有不同的绑定。
     btn.onclick = () => sendMessage();
   }
@@ -5525,17 +5819,26 @@ const Chat = (() => {
 
   // ============ 状态栏 ============
 
+  let _healthProbeSeq = 0;
+
   async function refreshHealth() {
+    const probeSeq = ++_healthProbeSeq;
+    const cfgVer = _cfgStateVersion;
+    const isStale = () => probeSeq !== _healthProbeSeq || cfgVer !== _cfgStateVersion;
+    let uptime;
     try {
       // HTTP 状态与 payload 都须可读；后端进程健康不代替模型生成观测。
       const resp = await fetch('/health');
+      if (isStale()) return;
       if (!resp.ok) throw new Error('后端健康状态读取失败');
       const data = await resp.json();
-      const up = el('status-uptime');
-      if (up) up.textContent = `uptime: ${data.uptime_s}s`;
+      if (isStale()) return;
+      uptime = data.uptime_s;
       const llmResp = await fetch('/api/llm/status');
+      if (isStale()) return;
       if (!llmResp.ok) throw new Error('模型状态读取失败');
       const llmData = await llmResp.json();
+      if (isStale()) return;
       if (!llmData || typeof llmData !== 'object' || Array.isArray(llmData)) throw new Error('模型状态无法解析');
       const v = window.LLMRuntimeView.view(llmData);
       const dot = el('status-dot');
@@ -5557,6 +5860,7 @@ const Chat = (() => {
       }
       _cfgModel = v.model || '';
     } catch (e) {
+      if (isStale()) return;
       const dot = el('status-dot');
       if (dot) dot.className = 'status-dot is-error';
       const llm = el('status-llm');
@@ -5571,6 +5875,9 @@ const Chat = (() => {
         pillModel.title = '没能问到后端的模型状态（后端可能刚重启）';
       }
     }
+    // 整次探测完成后再提交 uptime，避免过期探测只更新一部分界面。
+    const up = el('status-uptime');
+    if (up && uptime !== undefined) up.textContent = `uptime: ${uptime}s`;
   }
 
   // ============ 暴露 API ============
@@ -5578,7 +5885,7 @@ const Chat = (() => {
   return {
     // chat
     loadSessions, loadSession, loadMessages: renderMessages,
-    sendMessage, stopMessage, refreshHealth,
+    sendMessage, stopMessage, refreshHealth, invalidateConfigState,
     createNewSession, toggleHistory,
     deleteSession, appendMessage, renderMessages,
     // A-036 消息编辑。导出而不是只留内部：papers.js 与 chat.js 是两个 IIFE，
@@ -5602,7 +5909,8 @@ const Chat = (() => {
     isProgrammaticInput: () => _suppressNavReset,
     resetHistoryNav: () => { _historyIdx = -1; },
     // 深度思考
-    renderAssistantMessage, renderThinking, thinkingBlockHtml,
+    renderAssistantMessage, renderThinking, renderLiveThinking, thinkingBlockHtml,
+    renderToolEvent, renderToolTrace,
     // composer 附件 / 引用
     attachFiles, removeAttachment, insertMention,
     mountAcademicPlugins, applyAcademicPluginCommand,

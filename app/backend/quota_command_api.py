@@ -1,0 +1,264 @@
+"""本机同源的配额指挥中心 API。"""
+from __future__ import annotations
+
+import math
+import sqlite3
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.backend.token_efficiency_api import _local
+from core import quota_command_center as center
+
+PoolId = Literal["minimax_5h", "codex_weekly", "antigravity_gemini", "antigravity_other"]
+Priority = Literal["P0", "P1", "P2"]
+Percent = Annotated[float, Field(ge=0, le=100, allow_inf_nan=False)]
+Tokens = Annotated[int, Field(gt=0)]
+Title = Annotated[str, Field(min_length=1, max_length=200, pattern=r"\S")]
+Details = Annotated[str, Field(max_length=4000)]
+
+
+class _Input(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class _PoolUpdate(_Input):
+    mode: Literal["reserve", "granted", "flush"] = "reserve"
+    user_reserve_pct: Percent = 0
+    grant_budget_pct: Percent = 0
+    grant_tokens: Tokens | None = None
+    auto_flush_before_reset_min: Annotated[int, Field(ge=0, le=1440)] = 0
+    manual_used_pct: Percent | None = None
+    manual_reset_at: str | None = None
+    notes: Details = ""
+
+    @field_validator("manual_reset_at")
+    @classmethod
+    def validate_reset(cls, value):
+        if value is not None and center._timestamp(value) is None:
+            raise ValueError("manual_reset_at 须为带时区的 ISO-8601 时间")
+        return value
+
+
+class _Flush(_Input):
+    note: Details = ""
+    grant_tokens: Tokens | None = None
+    auto_start_minimax: bool = False
+
+
+class _CharterUpdate(_Input):
+    allowed_project_ids: list[Annotated[str, Field(min_length=1)]] = Field(default_factory=list)
+    allow_codebase_audit: bool = True
+    allow_four_part_backfill: bool = True
+    allow_frontier_exploration: bool = True
+    exploration_ratio_pct: Percent = 30
+    redlines: list[Annotated[str, Field(min_length=1, max_length=4000)]] = Field(default_factory=list)
+    custom_focus: Details = ""
+
+
+class _TaskFields(_Input):
+    tier: Literal["main", "explore"] = "main"
+    description: Details = ""
+    project_id: str = ""
+    assigned_pool: Literal["auto"] | PoolId = "auto"
+    priority: Priority = "P1"
+    budget_tokens: Tokens | None = None
+    status: Literal["queued", "running", "review", "done", "rejected"] = "queued"
+    deliverable_path: str = ""
+    result_summary: Details = ""
+    source: Literal["manual", "audit_finding", "proposal"] = "manual"
+
+
+class _TaskCreate(_TaskFields):
+    title: Title
+
+
+class _TaskUpdate(_TaskFields):
+    title: Title = ""
+
+
+class _AuditImport(_Input):
+    limit: Annotated[int, Field(ge=1)] = 5
+    severities: list[Priority | Literal["P3"]] = Field(default_factory=lambda: ["P0", "P1"])
+
+
+class _ProposalCreate(_Input):
+    title: Title
+    source_pool: PoolId
+    project_id: str = ""
+    summary: Details = ""
+    evidence_paths: list[str] = Field(default_factory=list)
+    min_verification_cost: Details = ""
+    expected_gain: Details = ""
+
+
+class _ProposalUpdate(_Input):
+    status: Literal["pending", "accepted", "deferred", "rejected"] = "pending"
+    decision_note: Details = ""
+    promote_to_task: bool = True
+
+
+class _DaemonControl(_Input):
+    action: Literal["start", "stop"]
+    cache_mode: Literal["max_yield", "ultra", "standard"] = "max_yield"
+    workers: Annotated[int, Field(ge=1, le=12)] = 12
+    effort: Literal["low", "medium", "high"] = "low"
+    restart: bool = False
+
+
+def _local_browser(request: Request, response: Response) -> None:
+    _local(request, response)
+
+
+def _safe_error_value(value):
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {key: _safe_error_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_safe_error_value(item) for item in value]
+    if isinstance(value, ValueError):
+        return str(value)
+    return value
+
+
+class _QuotaRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def handle(request):
+            try:
+                return await handler(request)
+            except RequestValidationError as exc:
+                # 原始 JSON 中的 NaN/Infinity 仍须返回可序列化的 422。
+                raise HTTPException(422, _safe_error_value(exc.errors())) from exc
+            except (OSError, sqlite3.Error) as exc:
+                raise HTTPException(503, "本机配额状态或 MiniMax 守护进程暂不可用。") from exc
+
+        return handle
+
+
+def _pool(state, pool_id):
+    if pool_id not in center.POOL_IDS:
+        raise HTTPException(404, "配额池不存在。")
+    return state["pools"][pool_id]
+
+
+def _record(records, record_id):
+    for record in records:
+        if record["id"] == record_id:
+            return record
+    raise HTTPException(404, "记录不存在。")
+
+
+def register_quota_command_routes(app: FastAPI) -> None:
+    routes = APIRouter(prefix="/api/quota-center", dependencies=[Depends(_local_browser)],
+                       route_class=_QuotaRoute)
+
+    @routes.get("/overview")
+    def overview():
+        telemetry = center.read_telemetry()
+        with center.edit_state(minimax_live=telemetry["minimax_5h"]) as state:
+            pass
+        pools = center.effective_pools(state, telemetry)
+        return dict(status="ok", generated_at=center._now().isoformat(), pools=pools,
+                    allocation_plan=center.compute_allocation_plan(state, pools=pools),
+                    projects=center.list_active_projects(), charter=state["charter"],
+                    tasks=[center.task_view(task) for task in state["tasks"]],
+                    proposals=state["proposals"], knowledge_summary=center.read_knowledge_summary())
+
+    @routes.put("/pools/{pool_id}")
+    def update_pool(pool_id: str, body: _PoolUpdate):
+        fields = body.model_dump(exclude_unset=True)
+        mode = fields.pop("mode", None)
+        with center.edit_state() as state:
+            pool = _pool(state, pool_id)
+            pool.update(fields)
+            if mode == "flush" and pool["mode"] != "flush":
+                center.authorize_flush(pool)
+            elif mode in ("reserve", "granted"):
+                center.restore_pool(pool)
+                pool["mode"] = mode
+        return dict(status="ok", pool=pool)
+
+    @routes.post("/pools/{pool_id}/flush")
+    def flush(pool_id: str, body: _Flush = _Flush()):
+        projects = center.list_active_projects()
+        with center.edit_state() as state:
+            pool = _pool(state, pool_id)
+            grant = {"grant_tokens": body.grant_tokens} if "grant_tokens" in body.model_fields_set else {}
+            center.authorize_flush(pool, body.note, **grant)
+            dispatch = center.build_flush_dispatch_plan(pool_id, state, projects)
+        action = None
+        if pool_id == "minimax_5h" and body.auto_start_minimax:
+            if not center.minimax_autostart_in_scope(state):
+                action = dict(status="blocked", message="守护进程的内置队列无法应用当前范围或预算限制。")
+            else:
+                try:
+                    action = center.control_minimax_daemon("start")
+                except OSError:
+                    action = dict(status="error", message="MiniMax 守护进程启动失败。")
+        return dict(status="ok", pool=pool, dispatch_plan=dispatch, minimax_action=action)
+
+    @routes.post("/pools/{pool_id}/restore")
+    def restore(pool_id: str):
+        with center.edit_state() as state:
+            pool = _pool(state, pool_id)
+            center.restore_pool(pool)
+        return dict(status="ok", pool=pool)
+
+    @routes.put("/charter")
+    def update_charter(body: _CharterUpdate):
+        with center.edit_state() as state:
+            charter = state["charter"]
+            charter.update(body.model_dump(exclude_unset=True), updated_at=center._now().isoformat())
+        return dict(status="ok", charter=charter)
+
+    @routes.post("/tasks")
+    def create_task(body: _TaskCreate):
+        with center.edit_state() as state:
+            task = center.add_task(state, **body.model_dump())
+        return dict(status="ok", task=center.task_view(task))
+
+    @routes.patch("/tasks/{task_id}")
+    def update_task(task_id: str, body: _TaskUpdate):
+        with center.edit_state() as state:
+            task = _record(state["tasks"], task_id)
+            task.update(body.model_dump(exclude_unset=True), updated_at=center._now().isoformat())
+        return dict(status="ok", task=center.task_view(task))
+
+    @routes.delete("/tasks/{task_id}")
+    def delete_task(task_id: str):
+        with center.edit_state() as state:
+            state["tasks"].remove(_record(state["tasks"], task_id))
+        return dict(status="ok", deleted_id=task_id)
+
+    @routes.post("/tasks/import-audit-top")
+    def import_audit_top(body: _AuditImport = _AuditImport()):
+        findings = center.read_audit_findings(body.severities, body.limit)
+        with center.edit_state() as state:
+            imported, skipped = center.import_audit_findings(state, findings, body.limit)
+        return dict(status="ok", imported=imported, skipped=skipped)
+
+    @routes.post("/proposals")
+    def create_proposal(body: _ProposalCreate):
+        with center.edit_state() as state:
+            proposal = center.add_proposal(state, **body.model_dump())
+        return dict(status="ok", proposal=proposal)
+
+    @routes.patch("/proposals/{proposal_id}")
+    def update_proposal(proposal_id: str, body: _ProposalUpdate):
+        with center.edit_state() as state:
+            proposal = _record(state["proposals"], proposal_id)
+            task = center.decide_proposal(state, proposal, promote_to_task=body.promote_to_task,
+                                          **body.model_dump(exclude_unset=True, exclude={"promote_to_task"}))
+        return dict(status="ok", proposal=proposal, promoted_task=center.task_view(task) if task else None)
+
+    @routes.post("/minimax/control")
+    def control(body: _DaemonControl):
+        return center.control_minimax_daemon(**body.model_dump())
+
+    app.include_router(routes)

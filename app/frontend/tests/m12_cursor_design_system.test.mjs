@@ -125,6 +125,15 @@ test('对话列和输入框共用宽度、轻描边与主题阴影', () => {
   assert.match(rule('.assistant > .message-content :is(.md-table-wrap, pre:not(.thinking-content))'), /border-radius:\s*10px/);
 });
 
+test('聊天输入框的焦点环由圆角外层绘制', () => {
+  for (const selector of ['.composer-wrap #input:focus-visible', ':root[data-color-style="custom"] .composer-wrap #input:focus-visible']) {
+    const inputFocus = rule(selector);
+    assert.match(inputFocus, /outline:\s*none\s*;/);
+    assert.match(inputFocus, /outline-offset:\s*0\s*;/);
+  }
+  assert.match(rule('.composer-wrap:focus-within'), /box-shadow:[^;]*var\(--focus-ring\)/);
+});
+
 test('分段托盘和画布使用主题表面并保留执行徽章', () => {
   for (const selector of ['.wf-view-switcher', '.pro-tabs', '#research-project-workbench .rp-section-tabs', '#reading-workbench .rw-tabs', '.iw-tabs']) {
     const tabs = rule(selector);

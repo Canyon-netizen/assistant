@@ -110,6 +110,14 @@ test('未配置路由器仍展示任务提醒；空日期不显示，空必读�
   assert.match(h.column('waiting').textContent,/暂时只显示任务提醒.*确认方案/s);assert.doesNotMatch(h.column('waiting').textContent,/从 .* 起/);
   assert.match(h.column('must_read').textContent,/今天没有要先看的论文/);assert.doesNotMatch(h.column('must_read').textContent,/数据日期/);
 });
+test('必读空态把数据日期、筛选说明和空提示集中在同一行容器',async()=>{
+  const data=payload();data.must_read.items=[];
+  const h=harness(url=>url==='/api/home/today'?response(data):null);await h.start();
+  const compact=h.column('must_read').querySelector('.shell-today-compact');
+  assert.deepEqual(compact.children.map(node=>node.textContent),[
+    '未按反馈过滤','数据日期 2026-11-21','今天没有要先看的论文'
+  ]);
+});
 test('单栏结构损坏只降级这一栏，原因与标题等动态文本均转义',async()=>{
   const data=payload();data.waiting.items=null;data.must_read.items[0]={...paper,title:'<img src=x>',why:'<script>坏文本</script>'};
   const h=harness(url=>url==='/api/home/today'?response(data):null);await h.start();

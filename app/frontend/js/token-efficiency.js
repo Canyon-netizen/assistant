@@ -280,6 +280,7 @@
         <div class="te-windows" role="group" aria-label="统计时间窗">
           ${DAYS.map(day => `<button type="button" data-te-days="${day}" aria-pressed="${day === 30}">${day} 天</button>`).join('')}
         </div>
+        <button type="button" data-te-action="open-quota-center">⚡ 4池配额总控</button>
         <button type="button" data-te-action="open-budget-relay">⚡ 预算与接力</button>
         <button type="button" data-te-action="open-analytics">📊 用量与偏好</button>
         <button type="button" data-te-action="refresh">刷新</button>
@@ -353,6 +354,7 @@
       const button = event.target.closest('button');
       if (!button) return;
       if (button.dataset.teAction === 'close') return dismiss();
+      if (button.dataset.teAction === 'open-quota-center') return window.QuotaCommandCenter?.open?.({trigger: button});
       if (button.dataset.teAction === 'open-budget-relay') return window.BudgetRelayUI?.openStudio?.();
       if (button.dataset.teAction === 'open-analytics') return window.AgentHub?.openAnalytics?.();
       if (button.dataset.teAction === 'refresh') return load();

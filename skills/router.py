@@ -30,7 +30,8 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from urllib.parse import urlsplit
 import logging
 logger = logging.getLogger(__name__)
 
@@ -77,7 +78,7 @@ def _http_error_detail(exc: Exception) -> str:
         return ""
 
 
-def _friendly_llm_error(exc: Exception, url: str, protocol: str) -> RuntimeError:
+def _friendly_llm_error(exc: Exception, url: str, protocol: str, *, detail=None) -> RuntimeError:
     """把 urllib 的 HTTPError 翻成一条「人话 + 原文」的 RuntimeError。
 
     用户被 404 坑过：只说"端点不存在"等于让他猜。这里保证三件事都在消息里：
@@ -86,7 +87,8 @@ def _friendly_llm_error(exc: Exception, url: str, protocol: str) -> RuntimeError
       3. 服务端返回的原始正文（很多网关的报错比状态码信息量大得多）
     """
     code = getattr(exc, "code", None)
-    detail = _http_error_detail(exc)
+    if detail is None:
+        detail = _http_error_detail(exc)
     if code in (401, 403):
         hint = "鉴权被拒 —— 地址能通，但 API Key 不对 / 没权限 / 没额度"
     elif code == 404:
@@ -406,6 +408,107 @@ def _reasoning_fields(provider,thinking,effort,reasoning_budget_tokens=None,max_
     if effort:out['reasoning_effort']=effort
     return out
 
+class ToolCallingUnavailable(RuntimeError):
+    """端点明确拒绝工具协议，尚未产生模型增量。"""
+
+
+def _stream_options_rejected(status: int, detail: str) -> bool:
+    return status in (400, 422) and "stream_options" in detail
+
+
+def _tool_fields_rejected(detail: str) -> bool:
+    return bool(re.search(r"\b(tools?|tool_choice|function[_ ]calling)\b", detail, re.I)
+                and re.search(r"not support|unsupported|unknown|unrecognized|not (?:allowed|enabled)|"
+                              r"unexpected|extra inputs|不支持", detail, re.I))
+
+
+def _tool_stream_frames(url, payload, headers, timeout, protocol, control, *,
+                        system_fallback=None) -> Iterator[Dict[str, Any]]:
+    """读取 SSE 或端点忽略 stream 后返回的单次 JSON 响应。"""
+    import urllib.error
+    import urllib.request
+
+    while True:
+        if control is not None:
+            control.check()
+        try:
+            response = urllib.request.urlopen(
+                urllib.request.Request(
+                    url, data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Accept": "text/event-stream", **headers},
+                ),
+                timeout=timeout,
+            )
+            break
+        except urllib.error.HTTPError as exc:
+            with exc:
+                detail = _http_error_detail(exc)
+            if "stream_options" in payload and _stream_options_rejected(exc.code, detail):
+                payload.pop("stream_options")
+                continue
+            if exc.code in (400, 422, 501) and _tool_fields_rejected(detail):
+                raise ToolCallingUnavailable(f"{protocol} 端点不支持原生工具调用（HTTP {exc.code}）") from exc
+            if exc.code == 400 and system_fallback is not None:
+                payload["system"], system_fallback = system_fallback, None
+                continue
+            raise _friendly_llm_error(exc, url, protocol, detail=detail) from exc
+
+    try:
+        if control is not None:
+            control.bind_response(response)
+            control.check()
+        for raw in response:
+            if control is not None:
+                control.check()
+            line = raw.strip()
+            if line.startswith(b"data:"):
+                data = line[5:].strip()
+                if data == b"[DONE]":
+                    yield {"type": "[DONE]"}
+                    return
+                if not data:
+                    continue
+                frame = json.loads(data)
+            elif line.startswith(b"{"):
+                frame = json.loads(raw + response.read())
+            else:
+                continue
+            if not isinstance(frame, dict):
+                raise RuntimeError(f"{protocol} 返回了无效的流式帧")
+            if frame.get("type") == "error" or frame.get("error"):
+                detail = str(frame.get("error") or "")[:400]
+                if _tool_fields_rejected(detail):
+                    raise ToolCallingUnavailable(f"{protocol} 端点不支持原生工具调用")
+                raise RuntimeError(f"{protocol} 工具流出错：{detail}")
+            yield frame
+        if control is not None:
+            control.check()
+    except Exception:
+        if control is not None:
+            control.check()
+        raise
+    finally:
+        if control is not None:
+            control.unbind_response()
+        try:
+            response.close()
+        except OSError:
+            pass
+
+
+def _tool_call(call_id: str, name: str, raw: str) -> Dict[str, Any]:
+    try:
+        arguments = json.loads(raw or "{}")
+    except (ValueError, RecursionError):
+        arguments = None
+    call = {"id": call_id, "name": name, "arguments": {}, "raw_arguments": raw}
+    if isinstance(arguments, dict):
+        call["arguments"] = arguments
+    else:
+        call["arguments_valid"] = False
+    return call
+
+
 class LLMClient:
     """OpenAI 兼容协议客户端。环境变量：LLM_BASE_URL / LLM_API_KEY / LLM_MODEL。
 
@@ -414,6 +517,9 @@ class LLMClient:
     查找顺序：显式入参 > 环境变量 > **app 侧注入的配置** > 硬编码默认值。
     注入这一层是桌面 app 用的：那里没有环境变量，只有设置界面里的配置。
     """
+
+    supports_tool_loop = True
+    tool_protocol = "openai"
 
     def __init__(
         self,
@@ -689,7 +795,7 @@ class LLMClient:
                 body = e.read().decode("utf-8", "replace")[:400]
             except Exception as _exc:
                 logger.debug("Ignored error in skills/router.py:687: %s", _exc)
-            if e.code in (400, 422) and "stream_options" in body:
+            if _stream_options_rejected(e.code, body):
                 payload.pop("stream_options", None)
                 try:
                     resp = _open()
@@ -796,6 +902,123 @@ class LLMClient:
             except OSError:
                 pass
 
+    def iter_turn_with_tools(
+        self, system: str, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]], *,
+        temperature=0.0, thinking=None, reasoning_effort=None, max_tokens=None,
+        service_tier=None, stream_control=None, reasoning_budget_tokens=None,
+    ) -> Iterator[Dict[str, Any]]:
+        """读取一次工具轮，原样保留续轮所需的协议字段。"""
+        payload = {
+            "model": self.model, "messages": [{"role": "system", "content": system}, *messages],
+            "temperature": temperature, "tools": tools, "tool_choice": "auto",
+            "stream": True, "stream_options": {"include_usage": True},
+        }
+        host = urlsplit(self.base_url).hostname
+        if max_tokens:
+            limit_key = "max_completion_tokens" if host == "api.openai.com" else "max_tokens"
+            payload[limit_key] = int(max_tokens)
+        reasoning = _reasoning_fields(getattr(self, "_runtime_provider", ""), thinking,
+                                      reasoning_effort, reasoning_budget_tokens, max_tokens)
+        if host in {"api.openai.com", "generativelanguage.googleapis.com"}:
+            reasoning.pop("thinking", None)
+        if host == "generativelanguage.googleapis.com" and reasoning_effort in {"xhigh", "max"}:
+            reasoning["reasoning_effort"] = "high"
+        if host == "api.deepseek.com" and thinking is not None:
+            reasoning["thinking"] = {"type": "enabled" if thinking else "disabled"}
+        if host == "openrouter.ai":
+            reasoning = {}
+            if thinking is not None or reasoning_effort:
+                reasoning["reasoning"] = {"enabled": thinking} if thinking is not None else {}
+                if reasoning_effort and thinking is not False:
+                    reasoning["reasoning"]["effort"] = reasoning_effort
+        payload.update(reasoning)
+        if service_tier:
+            payload["service_tier"] = service_tier
+        frames = _tool_stream_frames(
+            f"{self.base_url}/chat/completions", payload,
+            {"Authorization": f"Bearer {self.api_key}", "X-Api-Key": self.api_key},
+            self._request_timeout(max_tokens), "OpenAI 兼容协议（工具流式）", stream_control,
+        )
+        calls, reasoning_details = {}, {}
+        content, reasoning_content = [], []
+        stripper = _ThinkStripper()
+        usage = {}
+        model = stop_reason = ""
+        completed = False
+        try:
+            for frame in frames:
+                if frame.get("type") == "[DONE]":
+                    completed = True
+                    break
+                model = frame.get("model") or model
+                usage = frame.get("usage") or usage
+                choices = frame.get("choices") or []
+                if not choices:
+                    continue
+                choice = choices[0]
+                stop_reason = choice.get("finish_reason") or stop_reason
+                completed |= bool(stop_reason)
+                delta = choice.get("delta") or choice.get("message") or {}
+                for index, call in enumerate(delta.get("tool_calls") or []):
+                    entry = calls.setdefault(call.get("index", index), {
+                        "id": "", "type": "function", "function": {"name": "", "arguments": ""},
+                    })
+                    entry["id"] += call.get("id") or ""
+                    function = call.get("function") or {}
+                    entry["function"]["name"] += function.get("name") or ""
+                    if isinstance(function.get("arguments"), dict):
+                        entry["function"]["arguments"] += json.dumps(function["arguments"], ensure_ascii=False)
+                    else:
+                        entry["function"]["arguments"] += function.get("arguments") or ""
+                    if call.get("extra_content"):
+                        entry["extra_content"] = call["extra_content"]
+                for index, detail in enumerate(delta.get("reasoning_details") or []):
+                    key = detail.get("index", detail.get("id", index))
+                    entry = reasoning_details.setdefault(key, {})
+                    for field, value in detail.items():
+                        if field in {"text", "summary", "data", "signature"} and isinstance(value, str):
+                            entry[field] = entry.get(field, "") + value
+                        elif value is not None:
+                            entry[field] = value
+                raw = delta.get("content") or ""
+                content.append(raw)
+                reason = delta.get("reasoning_content")
+                if isinstance(reason, str):
+                    reasoning_content.append(reason)
+                if not isinstance(reason, str) or not reason:
+                    reason = delta.get("reasoning") or _extract_reasoning(delta)
+                piece, inline = stripper.feed(raw)
+                thought = (reason if isinstance(reason, str) else "") + inline
+                if piece or thought:
+                    yield {"text": piece, "thinking": thought, "done": False}
+        finally:
+            frames.close()
+        piece, thought = stripper.flush()
+        if piece or thought:
+            yield {"text": piece, "thinking": thought, "done": False}
+        wire_calls = [calls[index] for index in sorted(calls)]
+        normalized = []
+        for index, call in enumerate(wire_calls):
+            call["id"] = call["id"] or f"call_{len(messages)}_{index}"
+            function = call["function"]
+            normalized.append(_tool_call(call["id"], function["name"], function["arguments"]))
+            function["arguments"] = function["arguments"] or "{}"
+        assistant = {"role": "assistant", "content": "".join(content) or None, "tool_calls": wire_calls}
+        if reasoning_content:
+            assistant["reasoning_content"] = "".join(reasoning_content)
+        if reasoning_details:
+            assistant["reasoning_details"] = list(reasoning_details.values())
+        yield {
+            "text": "", "thinking": "", "done": True, "completion_observed": completed,
+            "tool_calls": normalized, "assistant_message": assistant, "stop_reason": stop_reason,
+            "reported_model": model, "truncated": stop_reason == "length",
+            "usage": {**usage, "available": True} if usage else {
+                "available": False,
+                "why": ("端点没有在流里返回 usage" if "stream_options" in payload
+                        else "端点不接受 stream_options，未返回 token 计数"),
+            },
+        }
+
     def has_streaming(self) -> bool:
         """能不能走真流式。OpenAI 兼容协议支持；子类可覆盖。"""
         return True
@@ -816,6 +1039,9 @@ class AnthropicClient:
 
     环境变量沿用 LLM_BASE_URL / LLM_API_KEY / LLM_MODEL（换协议不用改配置来源）。
     """
+
+    supports_tool_loop = True
+    tool_protocol = "anthropic"
 
     def __init__(
         self,
@@ -950,6 +1176,114 @@ class AnthropicClient:
             r["usage"] = usage
         r["max_tokens"] = mt
         return r
+
+    def iter_turn_with_tools(
+        self, system: str, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]], *,
+        temperature=0.0, thinking=None, reasoning_effort=None, max_tokens=None,
+        service_tier=None, stream_control=None, reasoning_budget_tokens=None,
+    ) -> Iterator[Dict[str, Any]]:
+        """读取 Messages 工具轮，保留签名和加密思考块供下一轮回传。"""
+        mt = int(max_tokens) if max_tokens else self.max_tokens
+        payload = {"model": self.model, "messages": messages, "tools": tools,
+                   "max_tokens": mt, "stream": True}
+        if system:
+            payload["system"] = [{"type": "text", "text": system,
+                                  "cache_control": {"type": "ephemeral"}}]
+        if thinking is not None:
+            payload["thinking"] = {"type": "adaptive" if thinking else "disabled"}
+        if thinking is True and reasoning_budget_tokens is not None:
+            from core.reasoning_budget import validate_budget
+            budget = validate_budget(reasoning_budget_tokens, mt, require_total=True)
+            payload["thinking"] = {"type": "enabled", "budget_tokens": budget}
+        if temperature is not None and thinking is not True:
+            payload["temperature"] = temperature
+        if reasoning_effort:
+            if urlsplit(self.base_url).hostname == "api.anthropic.com":
+                payload["output_config"] = {"effort": reasoning_effort}
+            else:
+                payload["reasoning_effort"] = reasoning_effort
+        if service_tier:
+            payload["service_tier"] = service_tier
+        frames = _tool_stream_frames(
+            self.chat_url, payload, {"x-api-key": self.api_key, "anthropic-version": ANTHROPIC_VERSION},
+            max(self.timeout, self._timeout_for(mt)), "Anthropic 原生协议（工具流式）",
+            stream_control, system_fallback=system or None,
+        )
+        blocks, partial_json, usage = {}, {}, {}
+        stripper = _ThinkStripper()
+        model = stop_reason = ""
+        completed = False
+        try:
+            for frame in frames:
+                kind = frame.get("type")
+                piece = thought = ""
+                if kind in {"message_stop", "[DONE]"}:
+                    completed = True
+                    break
+                if kind == "message_start" or kind == "message":
+                    message = frame.get("message") or frame
+                    model = message.get("model") or model
+                    usage.update(message.get("usage") or {})
+                    if kind == "message":  # 普通 JSON 响应。
+                        stop_reason = message.get("stop_reason") or ""
+                        completed = bool(stop_reason)
+                        blocks.update((i, dict(block)) for i, block in enumerate(message.get("content") or []))
+                        for block in blocks.values():
+                            if block.get("type") == "text":
+                                piece, thought = stripper.feed(block.get("text") or "")
+                                if piece or thought:
+                                    yield {"text": piece, "thinking": thought, "done": False}
+                            elif block.get("type") == "thinking" and block.get("thinking"):
+                                yield {"text": "", "thinking": block["thinking"], "done": False}
+                        continue
+                elif kind == "message_delta":
+                    stop_reason = (frame.get("delta") or {}).get("stop_reason") or stop_reason
+                    usage.update(frame.get("usage") or {})
+                elif kind == "content_block_start":
+                    block = blocks[frame["index"]] = dict(frame["content_block"])
+                    if block.get("type") == "text":
+                        piece, thought = stripper.feed(block.get("text") or "")
+                    elif block.get("type") == "thinking":
+                        thought = block.get("thinking") or ""
+                elif kind == "content_block_delta":
+                    index, delta = frame["index"], frame["delta"]
+                    block = blocks[index]
+                    delta_type = delta.get("type")
+                    if delta_type == "input_json_delta":
+                        partial_json.setdefault(index, []).append(delta["partial_json"])
+                    elif delta_type == "text_delta":
+                        block["text"] = block.get("text", "") + delta["text"]
+                        piece, thought = stripper.feed(delta["text"])
+                    elif delta_type == "thinking_delta":
+                        thought = delta["thinking"]
+                        block["thinking"] = block.get("thinking", "") + thought
+                    elif delta_type == "signature_delta":
+                        block["signature"] = block.get("signature", "") + delta["signature"]
+                if piece or thought:
+                    yield {"text": piece, "thinking": thought, "done": False}
+        finally:
+            frames.close()
+        piece, thought = stripper.flush()
+        if piece or thought:
+            yield {"text": piece, "thinking": thought, "done": False}
+        calls = []
+        for index, block in sorted(blocks.items()):
+            if block.get("type") != "tool_use":
+                continue
+            raw = ("".join(partial_json[index]) if index in partial_json else
+                   json.dumps(block.get("input", {}), ensure_ascii=False))
+            call = _tool_call(block["id"], block["name"], raw)
+            block["input"] = call["arguments"]
+            calls.append(call)
+        if "output_tokens" in usage:
+            usage["completion_tokens"] = usage["output_tokens"]
+        yield {
+            "text": "", "thinking": "", "done": True, "completion_observed": completed,
+            "tool_calls": calls, "assistant_message": {"role": "assistant", "content": [
+                blocks[index] for index in sorted(blocks)
+            ]}, "stop_reason": stop_reason, "reported_model": model,
+            "usage": {**usage, "available": bool(usage)}, "truncated": stop_reason == "max_tokens",
+        }
 
     @staticmethod
     def _extract_text(body: Dict[str, Any], url: str) -> str:

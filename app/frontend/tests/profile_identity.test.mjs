@@ -34,6 +34,8 @@ for(const item of [{ok:true,applied:1,expect:1},{ok:false,applied:1,expect:0},{o
   const c=vm.createContext({document:{querySelector:()=>null,getElementById:()=>null},
    window:{ProfileCurrent:{render:()=>{rendered++;return Promise.reject(new Error('读取失败'));}}},
    getContextWindowValue:()=>32768,getReasoningSegValue:()=>"auto",_llmProvider:'ollama',llmMissingFields:()=>[],_llmKeyCleared:false,
+   _llmKeyConfigured:false,_llmSavedProvider:'',_llmSavedBaseUrl:'',
+   readTypedLLMKey:()=>'',isSavedLLMKeyReusable:()=>false,normalizeLLMBaseUrl:url=>url,
    fetch:async()=>({ok:item.ok,status:500,json:async()=>({applied:item.applied})}),
    applyTheme(){},applyAccent(){},applyFontSettings(){},closeSettings(){closed++;},refreshLLMStatus(){},
    alert(){alerts++;},showToast(){},LLM_CLI_PROVIDERS:['claude_code','minimax_code','codex_cli'],LLM_PROVIDER_LABEL:{ollama:'Ollama'}});

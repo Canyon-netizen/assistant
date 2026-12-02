@@ -517,7 +517,7 @@ class _UrlopenRecorder:
         self.handler = None
 
     def install(self, monkeypatch):
-        import urllib.request as _r
+        from app.backend.llm import _PROBE_OPENER
 
         def fake_urlopen(req, *a, **kw):
             url = getattr(req, "full_url", None) or getattr(req, "url", str(req))
@@ -526,7 +526,7 @@ class _UrlopenRecorder:
                 raise urllib.error.HTTPError(url, 400, "probe", None, None)
             return self.handler(url)
 
-        monkeypatch.setattr(_r, "urlopen", fake_urlopen)
+        monkeypatch.setattr(_PROBE_OPENER, "open", fake_urlopen)
         return self
 
 

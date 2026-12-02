@@ -1,6 +1,7 @@
 """同步模型流的有限、保序异步桥接；主动取消与读取失败分开。"""
 import asyncio
 from concurrent.futures import TimeoutError
+from inspect import Parameter, signature
 import socket
 import threading
 
@@ -9,11 +10,24 @@ class StreamStopped(Exception):
     """调用方停止接收，不能据此重发生成请求。"""
 
 
+def supported_kwargs(function, options):
+    """为兼容旧回调，只下发其签名能接受的关键字。"""
+    try:
+        params = signature(function).parameters
+    except (TypeError, ValueError):
+        return {}
+    if any(param.kind is Parameter.VAR_KEYWORD for param in params.values()):
+        return options
+    return {name: value for name, value in options.items() if name in params
+            and params[name].kind in (Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY)}
+
+
 class StreamControl:
     def __init__(self):
         self.stopped = threading.Event()
         self._guard = threading.Lock()
         self._socket = None
+        self._stop_callbacks = set()
 
     def check(self):
         if self.stopped.is_set():
@@ -34,10 +48,25 @@ class StreamControl:
         with self._guard:
             self._socket = None
 
-    def stop(self):
-        self.stopped.set()
+    def _add_stop_callback(self, callback):
         with self._guard:
+            if not self.stopped.is_set():
+                self._stop_callbacks.add(callback)
+                return
+        callback()
+
+    def _remove_stop_callback(self, callback):
+        with self._guard:
+            self._stop_callbacks.discard(callback)
+
+    def stop(self):
+        with self._guard:
+            self.stopped.set()
+            callbacks = tuple(self._stop_callbacks)
+            self._stop_callbacks.clear()
             transport = self._socket
+        for callback in callbacks:
+            callback()
         if transport is not None:
             try:
                 transport.shutdown(socket.SHUT_RDWR)
@@ -61,6 +90,17 @@ async def stream_in_thread(factory, *, capacity=32, control=None):
     control = control or StreamControl()
     loop = asyncio.get_running_loop()
     queue = asyncio.Queue(maxsize=capacity)
+
+    def wake_consumer():
+        # 队列非空时消费者已经能醒来。空队列需要一条独立于生产线程的通知。
+        if queue.empty():
+            queue.put_nowait(("done", None))
+
+    def notify_stopped():
+        try:
+            loop.call_soon_threadsafe(wake_consumer)
+        except RuntimeError:
+            pass  # 事件循环已关闭
 
     def put(item):
         if control.stopped.is_set():
@@ -109,13 +149,16 @@ async def stream_in_thread(factory, *, capacity=32, control=None):
             finally:
                 put(("done", None))
 
+    control._add_stop_callback(notify_stopped)
     worker = asyncio.create_task(asyncio.to_thread(produce))
     _WORKERS.add(worker)
     worker.add_done_callback(_completed)
     terminal = False
     try:
-        while True:
+        while not control.stopped.is_set():
             kind, value = await queue.get()
+            if control.stopped.is_set():
+                break
             if kind == "done":
                 terminal = True
                 break
@@ -124,6 +167,7 @@ async def stream_in_thread(factory, *, capacity=32, control=None):
                 raise value
             yield value
     finally:
+        control._remove_stop_callback(notify_stopped)
         control.stop()
         if terminal:
             # 终态已送达时收尾线程，避免调用方随后关闭事件循环，把已结束

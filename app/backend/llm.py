@@ -20,6 +20,7 @@ import urllib.request
 import weakref
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 # 环境探测的异常 → 人话映射器。与 `app/backend/monitor.py` 同一份，
 # 不另造一套（抄一份就会与健康面板那份慢慢分家）。
@@ -80,6 +81,43 @@ def _reason_text(e: BaseException) -> str:
 from skills.router import ANTHROPIC_VERSION  # noqa: E402
 
 
+class _SameOriginAuthRedirectHandler(urllib.request.HTTPRedirectHandler):
+    _ports = {"http": 80, "https": 443}
+    _auth_headers = {"authorization", "x-api-key"}
+
+    def _origin(self, url):
+        parts = urlsplit(url)
+        scheme = parts.scheme.lower()
+        port = parts.port
+        return scheme, (parts.hostname or "").lower(), self._ports.get(scheme) if port is None else port
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = self._origin(newurl)
+        if target[0] not in self._ports:
+            raise urllib.error.HTTPError(req.full_url, code, "探测重定向仅支持 HTTP(S)", headers, fp)
+
+        if code in (307, 308) and req.get_method() == "POST":
+            # urllib 默认拒绝重定向 POST，探测使用可重发的 JSON 字节串。
+            redirected = urllib.request.Request(
+                newurl, data=req.data, method="POST",
+                headers={name: value for name, value in req.headers.items()
+                         if name.lower() not in {"host", "content-length"}},
+                origin_req_host=req.origin_req_host, unverifiable=True,
+            )
+        else:
+            redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+
+        if redirected is not None and self._origin(req.full_url) != target:
+            for mapping in (redirected.headers, redirected.unredirected_hdrs):
+                for name in tuple(mapping):
+                    if name.lower() in self._auth_headers:
+                        del mapping[name]
+        return redirected
+
+
+_PROBE_OPENER = urllib.request.build_opener(_SameOriginAuthRedirectHandler)
+
+
 async def _fetch_json(url: str, headers: Optional[Dict[str, str]] = None,
                       timeout: float = 5.0) -> Dict[str, Any]:
     """异步 HTTP GET + JSON 解析（不依赖第三方库）。"""
@@ -87,7 +125,7 @@ async def _fetch_json(url: str, headers: Optional[Dict[str, str]] = None,
 
     def _do():
         req = urllib.request.Request(url, headers=headers or {})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _PROBE_OPENER.open(req, timeout=timeout) as resp:
             body = resp.read()
             return json.loads(body.decode("utf-8"))
 
@@ -487,7 +525,7 @@ class LLMStatus:
 
         def request():
             req = urllib.request.Request(url, data=json.dumps(payload).encode(), headers=headers, method='POST')
-            with urllib.request.urlopen(req, timeout=8.0) as resp:
+            with _PROBE_OPENER.open(req, timeout=8.0) as resp:
                 body = resp.read(1048577)
             if len(body) > 1048576:
                 raise ValueError('测试响应过大')

@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import errno
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -45,6 +46,14 @@ import webbrowser
 from pathlib import Path
 from typing import Optional, Tuple
 
+from core.background_service import (
+    BACKGROUND_LOCK_PORT,
+    PREFERRED_PORT,
+    clear_runtime_service,
+    kickstart_if_installed,
+    read_live_runtime_service,
+    write_runtime_service,
+)
 from core.paths import data_root, is_frozen
 from app.desktop_bridge import DesktopBridge as _DesktopBridge
 import logging
@@ -177,15 +186,20 @@ def _find_free_port(preferred: int = 7860) -> int:
         return port
 
 
-def _wait_for_port(host: str, port: int, timeout: float = 15.0) -> bool:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+def _wait_for_port(host: str, port: int, timeout: float = 15.0, *,
+                   stop_event: threading.Event | None = None) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if stop_event is not None and stop_event.is_set():
+            return False
         try:
             with socket.create_connection((host, port), timeout=0.5):
                 return True
         except OSError:
-            time.time() < deadline  # keep waiting
-            time.sleep(0.2)
+            if stop_event is None:
+                time.sleep(0.2)
+            elif stop_event.wait(0.2):
+                return False
     return False
 
 
@@ -202,8 +216,20 @@ def _start_backend(port: int, splash_window=None):
     return _start_backend_subprocess(port)
 
 
+async def _background_backend(scope, receive, send) -> None:
+    from app.backend.server import app
+
+    # 首启页的 Esc 仍可关闭窗口。常驻后端继续为飞书和后续窗口服务。
+    if scope["type"] == "http" and scope["method"] == "POST" and scope["path"] == "/app/quit":
+        from starlette.responses import JSONResponse
+
+        await JSONResponse({"ok": True})(scope, receive, send)
+        return
+    await app(scope, receive, send)
+
+
 class _InProcessServer:
-    """进程内 uvicorn（frozen 模式用）。
+    """进程内 uvicorn（打包桌面和后台常驻模式使用）。
 
     对外伪装成 ``subprocess.Popen`` 的最小子集（poll / wait / terminate / kill），
     这样 ``BackendWatchdog`` 那套「轮询存活 → 死了重启」的逻辑两种模式共用一套代码。
@@ -220,7 +246,8 @@ class _InProcessServer:
         import uvicorn
 
         config = uvicorn.Config(
-            "app.backend.server:app",
+            _background_backend if os.environ.get("RA_BACKGROUND_SERVICE") == "1"
+            else "app.backend.server:app",
             host=self.host,
             port=self.port,
             log_level="warning",
@@ -247,10 +274,14 @@ class _InProcessServer:
             self._thread.join(timeout=timeout)
         return 0
 
-    def terminate(self) -> None:
-        """让 uvicorn 自己优雅退出（设 should_exit，走 lifespan shutdown）。"""
+    def request_stop(self) -> None:
+        """通知 uvicorn 退出。"""
         if self._server is not None:
             self._server.should_exit = True
+
+    def terminate(self) -> None:
+        """让 uvicorn 自己优雅退出（设 should_exit，走 lifespan shutdown）。"""
+        self.request_stop()
         if self._thread is not None:
             self._thread.join(timeout=5)
             if self._thread.is_alive():
@@ -328,8 +359,11 @@ class BackendWatchdog:
                 self.restart_count += 1
                 print(f"[watchdog] restarting ({self.restart_count}/{self.max_restarts})",
                       file=sys.stderr)
-                time.sleep(1.0)
+                if self._stop.wait(1.0):
+                    return
                 with self._lock:
+                    if self._stop.is_set():
+                        return
                     self.proc = _start_backend(self.port)
                 _wait_for_port("127.0.0.1", self.port, timeout=10)
 
@@ -416,7 +450,7 @@ def _ollama_bootstrap() -> Tuple[str, str]:
 # ────────────────────────── 前端回退（pywebview 没装） ──────────────────────────
 
 
-def _run_browser_fallback(port: int, backend: subprocess.Popen) -> None:
+def _run_browser_fallback(port: int, backend: subprocess.Popen | None) -> None:
     """pywebview 没装时退到浏览器模式。"""
     url = f"http://127.0.0.1:{port}/"
     print(f"⚠️ pywebview 未装，退到浏览器模式：{url}")
@@ -429,9 +463,13 @@ def _run_browser_fallback(port: int, backend: subprocess.Popen) -> None:
         print(f"   手动访问: {url}")
     print("\n按 Ctrl+C 退出")
     try:
-        backend.wait()
+        if backend is None:
+            threading.Event().wait()
+        else:
+            backend.wait()
     except KeyboardInterrupt:
-        backend.terminate()
+        if backend is not None:
+            backend.terminate()
 
 
 # ────────────────────────── 主入口 ──────────────────────────
@@ -499,8 +537,7 @@ def first_run_target_url(port: int, is_first_run: bool,
 
 def main() -> int:
     """桌面 app 主入口。"""
-    import time as time_module
-    start_time = time_module.time()
+    start_time = time.time()
 
     _setup_runtime_logging()
 
@@ -541,24 +578,61 @@ def main() -> int:
 
     # 2. 选端口 + 启后端（带 watchdog）
     print("[2/6] 启动后端 ...")
-    port = _find_free_port(7860)
-    print(f"      port = {port}")
-
-    # 3. 先尝试启动后端
-    print("[3/6] 等待后端就绪 ...")
+    attached_to_background = False
+    watchdog = None
     try:
-        import webview
-    except ImportError:
-        # pywebview 没装时退到浏览器模式
-        proc = _start_backend(port)
-        _run_browser_fallback(port, proc)
-        lock.release()
-        return 0
+        existing = read_live_runtime_service(verify_http=True)
+        attached_to_background = bool(existing and existing["mode"] == "background")
+        port = existing["port"] if attached_to_background else _find_free_port(PREFERRED_PORT)
+        print(f"      port = {port}")
 
-    # 启动后端
-    watchdog = BackendWatchdog(port=port, max_restarts=3)
-    watchdog.start()
+        print("[3/6] 等待后端就绪 ...")
+        try:
+            import webview
+        except ImportError:
+            proc = None
+            if not attached_to_background:
+                proc = _start_backend(port)
+                _publish_gui_runtime(port)
+            _run_browser_fallback(port, proc)
+            return 0
 
+        if not attached_to_background:
+            watchdog = BackendWatchdog(port=port, max_restarts=3)
+            watchdog.start()
+            _publish_gui_runtime(port)
+
+        return _run_gui(port, webview, start_time)
+    finally:
+        if attached_to_background:
+            print("\n关窗 → 保留后台常驻服务运行")
+            lock.release()
+        else:
+            print("\n关窗 → 停后端")
+            try:
+                try:
+                    clear_runtime_service(os.getpid())
+                except OSError as exc:
+                    logger.warning("清理桌面服务状态失败: %s", exc)
+                finally:
+                    if watchdog is not None:
+                        watchdog.stop()
+            finally:
+                lock.release()
+                try:
+                    kickstart_if_installed()
+                except Exception as exc:
+                    logger.debug("后台服务接管失败: %s", exc)
+
+
+def _publish_gui_runtime(port: int) -> None:
+    try:
+        write_runtime_service(pid=os.getpid(), port=port, mode="gui")
+    except OSError as exc:
+        logger.warning("写入桌面服务状态失败: %s", exc)
+
+
+def _run_gui(port: int, webview, start_time: float) -> int:
     # 检查是否首次启动（通过配置文件）
     config_file = data_root() / "config.json"
     is_first_run = not config_file.exists()
@@ -683,7 +757,7 @@ def main() -> int:
                 except Exception as _exc:
                     logger.debug("Ignored error in app/app.py:681: %s", _exc)
                 return
-            elapsed = time_module.time() - start_time
+            elapsed = time.time() - start_time
             print(f"✓ 后端已启动: {main_url} (耗时: {elapsed:.1f}s)")
             _navigate_to_app(window)
         except Exception as e:
@@ -711,11 +785,73 @@ def main() -> int:
     except Exception as e:
         print(f"[error] webview.start 失败: {e}", file=sys.stderr)
         rc = 1
-    finally:
-        print("\n关窗 → 停后端")
-        watchdog.stop()
-        lock.release()
     return rc
+
+
+def _hide_macos_dock_icon() -> None:
+    if sys.platform == "darwin":
+        try:
+            from AppKit import NSApplication
+
+            NSApplication.sharedApplication().setActivationPolicy_(2)
+        except Exception:
+            pass
+
+
+def main_background_service() -> int:
+    """后台常驻入口。桌面后端运行期间等待，接管后在本进程内运行后端。"""
+    _hide_macos_dock_icon()
+    os.environ.setdefault("RA_BACKGROUND_SERVICE", "1")
+    lock = SingleInstanceLock(port=BACKGROUND_LOCK_PORT)
+    acquired, _ = lock.acquire()
+    if not acquired:
+        print("后台常驻服务已在运行")
+        return 0
+
+    stop_event = threading.Event()
+    server = None
+
+    def request_stop(signum, frame) -> None:
+        stop_event.set()
+        if server is not None:
+            server.request_stop()
+
+    previous_handlers = {}
+    try:
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            previous_handlers[sig] = signal.signal(sig, request_stop)
+
+        pid = os.getpid()
+        while not stop_event.is_set():
+            live = read_live_runtime_service(verify_http=True)
+            if not (live and live["mode"] == "gui" and live["pid"] != pid):
+                break
+            stop_event.wait(1.5)
+        if stop_event.is_set():
+            return 0
+
+        port = _find_free_port(PREFERRED_PORT)
+        server = _InProcessServer(port)
+        server.start()
+        ready = _wait_for_port("127.0.0.1", port, timeout=60, stop_event=stop_event)
+        if ready and not stop_event.is_set() and server.poll() is None:
+            write_runtime_service(pid=pid, port=port, mode="background")
+            while not stop_event.is_set() and server.poll() is None:
+                stop_event.wait(0.5)
+        elif not stop_event.is_set():
+            print("后台常驻服务启动超时", file=sys.stderr)
+    finally:
+        try:
+            if server is not None:
+                server.terminate()
+        finally:
+            try:
+                clear_runtime_service(os.getpid())
+            finally:
+                lock.release()
+                for sig, handler in previous_handlers.items():
+                    signal.signal(sig, handler)
+    return 0 if stop_event.is_set() else 1
 
 
 def main_dev() -> int:
@@ -774,5 +910,7 @@ if __name__ == "__main__":
         sys.exit(verify_bundle_main(sys.argv[1:]))
     elif "--dev" in sys.argv:
         sys.exit(main_dev())
+    elif "--background-service" in sys.argv:
+        sys.exit(main_background_service())
     else:
         sys.exit(main())

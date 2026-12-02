@@ -60,7 +60,18 @@ def public_failure(error):
         return GenerationError("端点或模型不存在（404），请检查 Base URL 的 /v1 层级及模型名。", "not_found", status or 404)
     if status is not None:
         return GenerationError(f"模型服务返回 HTTP {status}，本轮已停止；请检查服务状态后手动重试。", "provider_error", status)
-    if "timed out" in detail.lower() or "timeout" in detail.lower():
+    lowered = detail.lower()
+    if any(marker in lowered for marker in (
+        "quota_exhausted", "quota_exceeded", "insufficient_quota", "usage_limit", "用量上限", "(2056)", "配额已达上限",
+    )):
+        return GenerationError("模型服务额度已用尽（配额上限），请等待重置或切换模型后手动重试。", "quota_exhausted")
+    if any(marker in lowered for marker in ("rate_limited", "too many requests", "触发限流")):
+        return GenerationError("服务限流或请求过于频繁，请稍后手动重试。", "rate_limited")
+    if any(marker in lowered for marker in ("invalid_model", "unknown model", "未提供请求的模型配置", "模型名无效")):
+        return GenerationError("当前配置的模型名不被该服务识别，请在设置中重新选择可用模型。", "not_found")
+    if any(marker in lowered for marker in ("sqlite_busy", "database is locked", "本地会话库繁忙")):
+        return GenerationError("本地 CLI 会话库正忙（并发锁冲突），请稍后手动重试。", "busy")
+    if "timed out" in lowered or "timeout" in lowered:
         return GenerationError("生成超时，内容未完成；请检查输出上限或服务状态后手动重试。", "timeout")
     if "Connection refused" in detail or "urlopen error" in detail:
         return GenerationError("连不上模型服务，请检查地址、端口或服务是否启动。", "connection_failed")

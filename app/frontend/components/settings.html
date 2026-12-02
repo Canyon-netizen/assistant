@@ -47,6 +47,22 @@
   border-bottom-color: var(--accent, #4a9eff);
   color: var(--accent, #4a9eff);
 }
+.settings-tabs .settings-close-btn {
+  align-self: center;
+  flex: 0 0 28px;
+  margin-left: auto;
+  height: 28px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg-dim);
+  font: 20px/1 var(--font-ui);
+  cursor: pointer;
+}
+.settings-tabs .settings-close-btn:hover {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
+}
 
 /* 设置搜索（A-029-1） */
 .settings-search {
@@ -136,6 +152,33 @@
 /* 表单行 */
 .setting-row {
   margin-bottom: 20px;
+}
+.settings-onboarding-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-input);
+}
+.settings-onboarding-row strong {
+  color: var(--fg-strong);
+  font-size: 13px;
+  font-weight: 600;
+}
+.settings-onboarding-row p {
+  margin-top: 4px;
+  color: var(--fg-dim);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.settings-onboarding-row .shell-button {
+  --button-bg: transparent;
+  --button-shadow: none;
+  --button-hover-bg: var(--bg-hover);
 }
 .setting-row > label {
   display: block;
@@ -227,6 +270,14 @@
   gap: 10px;
   flex-wrap: wrap;
 }
+#settings-provider-hint { flex: 1 1 240px; }
+.llm-hint-actions {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  white-space: nowrap;
+}
 /* 上下文窗口：预设下拉 + 自定义输入并排（两个都常驻可编辑，不做显隐切换） */
 .context-window-row select { flex: 0 0 120px; }
 .context-window-row input[type="number"] { flex: 1 1 140px; min-width: 0; }
@@ -274,6 +325,8 @@
   line-height: 1.6;
   color: var(--fg-dim, #9aa0a6);
 }
+.llm-status[hidden],
+#settings-modal [hidden] { display: none !important; }
 .llm-status .llm-dot {
   width: 7px;
   height: 7px;
@@ -450,10 +503,60 @@
   font: inherit;
 }
 #im-bot-settings-root textarea { resize: vertical; }
-#im-bot-settings-root :is(button, input, select, textarea):focus-visible {
+#im-bot-settings-root :is(a, button, input, select, textarea):focus-visible {
   outline: 2px solid var(--focus-ring, var(--accent));
   outline-offset: 2px;
 }
+#im-bot-settings-root .im-qr-box {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-input);
+}
+#im-bot-settings-root .im-qr-primary {
+  --button-bg: var(--btn-primary-bg);
+  --button-fg: var(--btn-primary-fg);
+  --button-border: var(--btn-primary-border);
+  --button-border-width: var(--btn-primary-border-width);
+  --button-radius: var(--btn-primary-radius, var(--btn-radius));
+  --button-shadow: var(--btn-primary-shadow);
+  --button-hover-bg: var(--btn-primary-hover-bg);
+  --button-hover-border: var(--btn-primary-hover-border);
+  --button-hover-shadow: var(--btn-primary-shadow);
+  max-width: 100%;
+  white-space: normal;
+  font-weight: 600;
+}
+#im-bot-settings-root .im-qr-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px 16px;
+  margin-top: 12px;
+}
+#im-bot-settings-root .im-qr-panel[hidden] { display: none !important; }
+#im-bot-settings-root .im-qr-frame {
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 10px;
+  border-radius: 10px;
+  background: #fff;
+  color-scheme: light;
+}
+#im-bot-settings-root .im-qr-frame img { display: block; max-width: 100%; height: auto; }
+#im-bot-settings-root .im-qr-details {
+  display: grid;
+  flex: 1 1 180px;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#im-bot-settings-root .im-qr-details a { justify-self: start; color: var(--accent-ink, var(--accent)); }
+#im-bot-settings-root .im-qr-details code { color: var(--fg-strong); font-weight: 600; }
+#im-bot-settings-root [data-feishu-qr-status]:not(:empty) { margin-top: 8px; }
+#im-bot-settings-root [data-feishu-qr-status][data-state="success"] { color: var(--success); }
+#im-bot-settings-root [data-feishu-qr-status][data-state="error"] { color: var(--error); }
 #im-bot-settings-root .im-badge {
   padding: 3px 8px;
   border: 1px solid var(--border);
@@ -492,6 +595,7 @@
       <button class="tab" data-tab="im-bot">IM 机器人</button>
       <button class="tab" data-tab="shortcuts">快捷键</button>
       <button class="tab" data-tab="about">关于</button>
+      <button type="button" class="settings-close-btn" onclick="closeSettings()" aria-label="关闭设置" title="关闭设置 (Esc)">×</button>
     </div>
 
     <!-- 设置搜索（A-029-1）：跨 Tab 过滤设置项 -->
@@ -505,7 +609,13 @@
     <div class="settings-content">
       <div id="tab-memory" class="tab-panel"></div>
       <div id="tab-general" class="tab-panel active">
-        <button type="button" onclick="closeSettings(); openOnboarding();">重新运行开始设置</button>
+        <div class="setting-row settings-onboarding-row">
+          <div>
+            <strong>新手配置向导</strong>
+            <p>重新引导配置模型、本地论文库与飞书扫码互联</p>
+          </div>
+          <button type="button" class="shell-button" onclick="closeSettings(); openOnboarding();">重新运行开始设置</button>
+        </div>
         <div class="setting-section-title">外观</div>
         <div class="setting-row" data-keywords="外观 深浅色 明暗 夜间模式 主题 theme dark light">
           <label>主题</label>
@@ -554,7 +664,8 @@
           <div class="provider-picker" id="settings-provider-picker" role="radiogroup" aria-label="LLM 提供方">
             <button type="button" class="provider-seg" data-provider="claude_code" role="radio" aria-checked="false">Claude Code</button>
             <button type="button" class="provider-seg" data-provider="minimax_code" role="radio" aria-checked="false">MiniMax Code</button>
-            <button type="button" class="provider-seg" data-provider="codex_cli" role="radio" aria-checked="false">Codex CLI</button>
+            <button type="button" class="provider-seg" data-provider="codex_cli" role="radio" aria-checked="false">OpenAI 账号登录</button>
+            <button type="button" class="provider-seg" data-provider="antigravity_cli" role="radio" aria-checked="false">Antigravity CLI</button>
             <button type="button" class="provider-seg active" data-provider="ollama" role="radio" aria-checked="true">本地 ollama</button>
             <button type="button" class="provider-seg" data-provider="llama_cpp" role="radio" aria-checked="false">服务器 llama.cpp</button>
             <button type="button" class="provider-seg" data-provider="openai" role="radio" aria-checked="false">OpenAI 兼容 API</button>
@@ -562,20 +673,51 @@
           </div>
           <div class="field-hint hint-row">
             <span id="settings-provider-hint"></span>
-            <button type="button" class="link-btn" data-llm-action="test-current">测试当前填写</button>
-            <button type="button" class="link-btn" data-llm-action="refresh-status">重新检测连接</button>
+            <span class="llm-hint-actions">
+              <button type="button" class="link-btn" data-llm-action="test-current">测试当前填写</button>
+              <button type="button" class="link-btn" data-llm-action="refresh-status">重新检测连接</button>
+            </span>
           </div>
           <div id="settings-test-result" class="llm-status" hidden></div>
         </div>
 
-        <div class="setting-section-title llm-hidden" id="settings-cli-title" data-llm-provider="claude_code,minimax_code,codex_cli">本地 CLI Agent（免 API Key）</div>
-        <div class="field-hint llm-hidden" id="settings-cli-note" data-llm-provider="claude_code,minimax_code,codex_cli">直接调用本机已登录的 CLI Agent 执行对话、论文对比、组会 PPT 与课题验证，无需配置 Base URL 或 API Key。</div>
-        <div class="setting-row llm-hidden" data-llm-provider="claude_code,minimax_code,codex_cli" data-keywords="cli agent claude minimax codex 模型覆写 model">
+        <div class="setting-section-title llm-hidden" id="settings-cli-title" data-llm-provider="claude_code,minimax_code,codex_cli,antigravity_cli">本地 CLI Agent（免 API Key）</div>
+        <div class="field-hint llm-hidden" id="settings-cli-note" data-llm-provider="claude_code,minimax_code,codex_cli,antigravity_cli">直接调用本机已登录的 CLI Agent 执行对话、论文对比、组会 PPT 与课题验证，无需配置 Base URL 或 API Key。</div>
+        <section id="settings-openai-auth-card" class="setting-row llm-hidden" data-llm-provider="codex_cli"
+                 aria-labelledby="settings-openai-auth-title" data-keywords="chatgpt codex openai 订阅 官方账号 登录 授权">
+          <h3 id="settings-openai-auth-title">OpenAI 官方账号登录</h3>
+          <div class="openai-auth-status">
+            <span class="openai-auth-dot" aria-hidden="true"></span>
+            <span id="settings-openai-auth-status" role="status">等待读取账号状态…</span>
+          </div>
+          <div class="llm-chip-row openai-auth-actions">
+            <button type="button" class="llm-chip openai-auth-primary" data-openai-auth="login-browser">使用 OpenAI 账号登录</button>
+            <button type="button" class="llm-chip" data-openai-auth="login-device">设备码登录</button>
+            <button type="button" class="llm-chip" data-openai-auth="cancel" hidden>取消登录</button>
+            <button type="button" class="llm-chip" data-openai-auth="logout" hidden>退出登录</button>
+            <button type="button" class="llm-chip" data-openai-auth="refresh">刷新状态</button>
+          </div>
+          <div id="settings-openai-auth-instructions" hidden>
+            <p id="settings-openai-auth-code" hidden>设备码 <code></code></p>
+            <a id="settings-openai-auth-link" target="_blank" rel="noopener noreferrer" data-ext></a>
+            <button type="button" class="link-btn" data-openai-auth="copy">复制链接</button>
+          </div>
+          <p id="settings-openai-auth-feedback" role="status" hidden></p>
+          <div class="openai-auth-model-picker" hidden>
+            <p id="settings-openai-auth-model-label">可用模型 · 点击填入模型覆写</p>
+            <div id="settings-openai-auth-models" class="llm-chip-row" role="group" aria-labelledby="settings-openai-auth-model-label"></div>
+          </div>
+        </section>
+        <div class="setting-row llm-hidden" data-llm-provider="claude_code,minimax_code,codex_cli,antigravity_cli" data-keywords="cli agent claude minimax codex antigravity agy 模型覆写 model">
           <label>模型覆写（可选）</label>
           <input type="text" id="settings-cli-model" placeholder="留空使用该 CLI 默认模型" autocomplete="off" spellcheck="false">
           <div class="field-hint">通常留空即可，直接沿用本机 CLI 已登录的默认模型。</div>
+          <div id="settings-cli-model-picker" class="openai-auth-model-picker" hidden>
+            <p id="settings-cli-model-picker-label">可用模型 · 点击填入模型覆写</p>
+            <div id="settings-cli-model-chips" class="llm-chip-row" role="group" aria-labelledby="settings-cli-model-picker-label"></div>
+          </div>
         </div>
-        <div class="llm-status llm-hidden" id="settings-status-cli" data-llm-provider="claude_code,minimax_code,codex_cli">
+        <div class="llm-status llm-hidden" id="settings-status-cli" data-llm-provider="claude_code,minimax_code,codex_cli,antigravity_cli">
           <span class="llm-dot" aria-hidden="true"></span>
           <span class="llm-status-text">等待检测本地 CLI Agent…</span>
         </div>
@@ -595,6 +737,18 @@
              这里的静态文本只是 JS 跑起来之前的兜底，所以不能写死成某一种协议 -->
         <div class="setting-section-title llm-hidden" id="settings-cloud-title" data-llm-provider="llama_cpp,openai,anthropic">云端 API（OpenAI 兼容 / Anthropic 原生）</div>
         <div class="field-hint llm-hidden" id="settings-cloud-note" data-llm-provider="llama_cpp,openai,anthropic"></div>
+        <div id="settings-api-presets" class="setting-row llm-hidden" data-llm-provider="openai,anthropic">
+          <div class="llm-chip-row" role="group" aria-label="厂商 API 预设">
+            <button type="button" class="llm-chip" data-api-preset="openai_official" aria-pressed="false">OpenAI API</button>
+            <button type="button" class="llm-chip" data-api-preset="deepseek" aria-pressed="false">DeepSeek</button>
+            <button type="button" class="llm-chip" data-api-preset="minimax_api" aria-pressed="false">MiniMax API</button>
+            <button type="button" class="llm-chip" data-api-preset="anthropic" aria-pressed="false">Anthropic</button>
+            <button type="button" class="llm-chip" data-api-preset="gemini_compat" aria-pressed="false">Gemini</button>
+            <button type="button" class="llm-chip" data-api-preset="openrouter" aria-pressed="false">OpenRouter</button>
+          </div>
+          <p id="settings-api-preset-note" class="field-hint" role="status"></p>
+          <p class="field-hint">科研助手自有 Harness 直连所选 API 端点。使用 ChatGPT 订阅免填 API Key，请切换到「OpenAI 账号登录」。</p>
+        </div>
         <div class="setting-row llm-hidden" data-llm-provider="llama_cpp,openai,anthropic" data-keywords="base url 接口地址 api 地址 endpoint openai anthropic">
           <label>Base URL</label>
           <input type="text" id="settings-llm-url" placeholder="https://api.openai.com/v1" autocomplete="off" spellcheck="false">
@@ -678,77 +832,77 @@
             思考 token 也从这个上限里扣。
           </div>
         </div>
-      </div>
 
-      <!-- ── 联网搜索 ── -->
-      <div class="setting-section-title" id="web-search-title">联网搜索</div>
-      <div class="setting-row" data-keywords="联网 搜索 web search 检索 查资料">
-        <label>对话前先搜索</label>
-        <input type="checkbox" id="settings-web-search-enabled">
-        <div class="field-hint">打开后，发送消息前会先查一遍资料，把结果作为参考资料一起交给模型。
-          <b>查的是哪一片由下面的「搜索源」决定</b>；出厂默认只有 arXiv 一条腿（只覆盖论文）。
-          寒暄和「你能做什么」这类不需要查资料的问题会直接跳过，不会白等。</div>
-      </div>
-      <div class="setting-row" data-keywords="搜索源 provider 搜索引擎 searxng bing duckduckgo 博查 bocha arxiv 论文">
-        <label>搜索源</label>
-        <select id="settings-web-search-provider">
-          <option value="arxiv">arXiv 论文（免 Key、给标题摘要原文）</option>
-          <option value="academic_fusion">学术融合检索（推荐：并行 arXiv + OpenAlex + MiniMax 联网，免 Key）</option>
-          <option value="auto">自动（论文优先 arXiv / OpenAlex / Crossref，网页优先 MiniMax）</option>
-          <option value="openalex">OpenAlex（免 Key；<b>收录中文期刊</b>：软件学报/自动化学报等）</option>
-          <option value="crossref">Crossref（免 Key；按 DOI，含大量中文期刊记录）</option>
-          <option value="minimax_web">MiniMax Code 联网搜索（免 Key，国内直达全网与学术）</option>
-          <option value="bocha">博查 Bocha（国内可达，需申请免费 Key）</option>
-          <option value="searxng">SearXNG（需自填地址，且实例要开放 JSON 接口）</option>
-          <option value="duckduckgo">DuckDuckGo（免 Key，国内多数网络不通）</option>
-          <option value="google_cse">Google 自定义搜索（需 Key + CX，国内不通）</option>
-          <option value="bing" disabled>Bing 搜索 API —— 已于 2025-08-11 退役，无法申请</option>
-        </select>
-        <div class="field-hint"><b>学术融合检索</b>会并行查询 arXiv、OpenAlex 和 MiniMax Code，
-          合并去重，并保留预算内已返回的结果。MiniMax 联网需要本机安装并登录 <code>mcode</code>。
-          选择「自动」会按查询词尝试论文索引或网页源。选择 arXiv 等单独来源时，仅查询该来源。
-          <br>arXiv 免 API Key、装完即用，命中时给论文标题 + 摘要原文，
-          但它<b>只覆盖预印本、且元数据是英文的</b>。
-          <b>OpenAlex 与 Crossref 也免 Key</b>，收录了部分中文期刊
-          （实测：自动化学报 3889 篇 / 软件学报 2168 篇 / 计算机学报 224 篇）。
-          <br><b>但覆盖是部分的，不是全部</b>：上表那些是被索引收录的部分，
-          付费墙后面的中文期刊论文多数没被收进去。
-          <b>CNKI / 万方 / 维普 搜不到</b> —— 那三家没有公开检索 API，
-          要接必须各自购买授权并申请 Key。
-          <br>OpenAlex 与 Crossref 都带相关性闸门：检索式太泛时会拒收
-          （宁可显示没找到，也不把无关论文当证据注入）。</div>
-      </div>
-      <div class="setting-row" data-keywords="博查 bocha 搜索 key 密钥">
-        <label>博查 API Key</label>
-        <input type="password" id="settings-web-search-bocha-key" placeholder="留空表示未配置" autocomplete="off">
-        <div class="field-hint">在 <code>open.bochaai.com</code> 注册后领取，新用户免费 1000 次调用。填上就能用。</div>
-      </div>
-      <div class="setting-row" data-keywords="bing 必应 搜索 key 密钥">
-        <label>Bing API Key</label>
-        <input type="password" id="settings-web-search-bing-key" placeholder="留空表示未配置" autocomplete="off">
-      </div>
-      <div class="setting-row" data-keywords="google cse 自定义搜索 key cx 引擎 id">
-        <label>Google CSE Key / CX</label>
-        <input type="password" id="settings-web-search-cse-key" placeholder="Key" autocomplete="off">
-        <input type="text" id="settings-web-search-cse-cx" placeholder="CX（搜索引擎 ID）" autocomplete="off">
-      </div>
-      <div class="setting-row" data-keywords="searxng 地址 url 实例">
-        <label>SearXNG 地址</label>
-        <input type="text" id="settings-web-search-searxng-url" placeholder="https://your-searxng.example.com" autocomplete="off">
-        <div class="field-hint">很多公共实例禁用了 <code>format=json</code>，那样用不了；自建或确认支持 JSON 接口的实例才有效。</div>
-      </div>
-      <div class="llm-status" id="settings-web-search-status">
-        <span class="llm-dot" aria-hidden="true"></span>
-        <span class="llm-status-text">联网搜索状态未检测</span>
-      </div>
+        <!-- ── 联网搜索 ── -->
+        <div class="setting-section-title" id="web-search-title">联网搜索</div>
+        <div class="setting-row" data-keywords="联网 搜索 web search 检索 查资料">
+          <label>对话前先搜索</label>
+          <input type="checkbox" id="settings-web-search-enabled">
+          <div class="field-hint">打开后，发送消息前会先查一遍资料，把结果作为参考资料一起交给模型。
+            <b>查的是哪一片由下面的「搜索源」决定</b>；出厂默认只有 arXiv 一条腿（只覆盖论文）。
+            寒暄和「你能做什么」这类不需要查资料的问题会直接跳过，不会白等。</div>
+        </div>
+        <div class="setting-row" data-keywords="搜索源 provider 搜索引擎 searxng bing duckduckgo 博查 bocha arxiv 论文">
+          <label>搜索源</label>
+          <select id="settings-web-search-provider">
+            <option value="arxiv">arXiv 论文（免 Key、给标题摘要原文）</option>
+            <option value="academic_fusion">学术融合检索（推荐：并行 arXiv + OpenAlex + MiniMax 联网，免 Key）</option>
+            <option value="auto">自动（论文优先 arXiv / OpenAlex / Crossref，网页优先 MiniMax）</option>
+            <option value="openalex">OpenAlex（免 Key；<b>收录中文期刊</b>：软件学报/自动化学报等）</option>
+            <option value="crossref">Crossref（免 Key；按 DOI，含大量中文期刊记录）</option>
+            <option value="minimax_web">MiniMax Code 联网搜索（免 Key，国内直达全网与学术）</option>
+            <option value="bocha">博查 Bocha（国内可达，需申请免费 Key）</option>
+            <option value="searxng">SearXNG（需自填地址，且实例要开放 JSON 接口）</option>
+            <option value="duckduckgo">DuckDuckGo（免 Key，国内多数网络不通）</option>
+            <option value="google_cse">Google 自定义搜索（需 Key + CX，国内不通）</option>
+            <option value="bing" disabled>Bing 搜索 API —— 已于 2025-08-11 退役，无法申请</option>
+          </select>
+          <div class="field-hint"><b>学术融合检索</b>会并行查询 arXiv、OpenAlex 和 MiniMax Code，
+            合并去重，并保留预算内已返回的结果。MiniMax 联网需要本机安装并登录 <code>mcode</code>。
+            选择「自动」会按查询词尝试论文索引或网页源。选择 arXiv 等单独来源时，仅查询该来源。
+            <br>arXiv 免 API Key、装完即用，命中时给论文标题 + 摘要原文，
+            但它<b>只覆盖预印本、且元数据是英文的</b>。
+            <b>OpenAlex 与 Crossref 也免 Key</b>，收录了部分中文期刊
+            （实测：自动化学报 3889 篇 / 软件学报 2168 篇 / 计算机学报 224 篇）。
+            <br><b>但覆盖是部分的，不是全部</b>：上表那些是被索引收录的部分，
+            付费墙后面的中文期刊论文多数没被收进去。
+            <b>CNKI / 万方 / 维普 搜不到</b> —— 那三家没有公开检索 API，
+            要接必须各自购买授权并申请 Key。
+            <br>OpenAlex 与 Crossref 都带相关性闸门：检索式太泛时会拒收
+            （宁可显示没找到，也不把无关论文当证据注入）。</div>
+        </div>
+        <div class="setting-row" data-keywords="博查 bocha 搜索 key 密钥">
+          <label>博查 API Key</label>
+          <input type="password" id="settings-web-search-bocha-key" placeholder="留空表示未配置" autocomplete="off">
+          <div class="field-hint">在 <code>open.bochaai.com</code> 注册后领取，新用户免费 1000 次调用。填上就能用。</div>
+        </div>
+        <div class="setting-row" data-keywords="bing 必应 搜索 key 密钥">
+          <label>Bing API Key</label>
+          <input type="password" id="settings-web-search-bing-key" placeholder="留空表示未配置" autocomplete="off">
+        </div>
+        <div class="setting-row" data-keywords="google cse 自定义搜索 key cx 引擎 id">
+          <label>Google CSE Key / CX</label>
+          <input type="password" id="settings-web-search-cse-key" placeholder="Key" autocomplete="off">
+          <input type="text" id="settings-web-search-cse-cx" placeholder="CX（搜索引擎 ID）" autocomplete="off">
+        </div>
+        <div class="setting-row" data-keywords="searxng 地址 url 实例">
+          <label>SearXNG 地址</label>
+          <input type="text" id="settings-web-search-searxng-url" placeholder="https://your-searxng.example.com" autocomplete="off">
+          <div class="field-hint">很多公共实例禁用了 <code>format=json</code>，那样用不了；自建或确认支持 JSON 接口的实例才有效。</div>
+        </div>
+        <div class="llm-status" id="settings-web-search-status">
+          <span class="llm-dot" aria-hidden="true"></span>
+          <span class="llm-status-text">联网搜索状态未检测</span>
+        </div>
 
-      <div class="setting-row" data-keywords="测试 搜索 试试">
-        <label>测试搜索</label>
-        <button type="button" class="llm-btn" id="settings-web-search-test"
-                data-llm-action="test-web-search">试一下</button>
-        <input type="text" id="settings-web-search-test-q" placeholder="测试关键词" autocomplete="off">
+        <div class="setting-row" data-keywords="测试 搜索 试试">
+          <label>测试搜索</label>
+          <button type="button" class="llm-btn" id="settings-web-search-test"
+                  data-llm-action="test-web-search">试一下</button>
+          <input type="text" id="settings-web-search-test-q" placeholder="测试关键词" autocomplete="off">
+        </div>
+        <div id="settings-web-search-result" class="llm-status" hidden></div>
       </div>
-      <div id="settings-web-search-result" class="llm-status" hidden></div>
 
       <!-- 模型管理（A-041~A-049，model-manager.html 把内容挂进来） -->
       <div id="tab-models" class="tab-panel"></div>

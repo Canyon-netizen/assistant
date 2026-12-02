@@ -128,6 +128,8 @@ def _register_module_routes(app) -> List[str]:
     # 本地 CLI Agent（Claude Code / MiniMax Code / Codex CLI）管理与派发
     from app.backend import cli_agents_api as cli_agents_mod
     _try("cli_agents", cli_agents_mod.register_cli_agent_routes, app)
+    from app.backend import openai_auth_api as openai_auth_mod
+    _try("openai_auth", openai_auth_mod.register_openai_auth_routes, app)
     from app.backend import academic_prompts_api as academic_prompts_mod
     _try("academic_prompts", academic_prompts_mod.register_academic_prompt_routes, app)
     # A-019：启动日志
@@ -287,6 +289,18 @@ def _register_module_routes(app) -> List[str]:
         token_efficiency_api.register_token_efficiency_routes(app)
 
     _try("token_efficiency", _register_token_efficiency_routes)
+
+    def _register_quota_knowledge_routes():
+        from app.backend import quota_knowledge_api
+        quota_knowledge_api.register_quota_knowledge_routes(app)
+
+    _try("quota_knowledge", _register_quota_knowledge_routes)
+
+    def _register_quota_command_routes():
+        from app.backend import quota_command_api
+        quota_command_api.register_quota_command_routes(app)
+
+    _try("quota_command", _register_quota_command_routes)
 
     def _register_multi_option_routes():
         from app.backend import multi_option_api

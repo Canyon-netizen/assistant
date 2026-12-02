@@ -14,7 +14,7 @@
     {provider: 'claude_code', model: 'claude-code (本地默认)'},
     {provider: 'codex_cli', model: 'codex-cli (本地默认)'},
   ];
-  const PROVIDER_NAMES = {minimax_code: 'MiniMax', claude_code: 'Claude', codex_cli: 'Codex'};
+  const PROVIDER_NAMES = {minimax_code: 'MiniMax', claude_code: 'Claude', codex_cli: 'Codex', antigravity_cli: 'Antigravity'};
   const STAGES = [
     ['NORMAL', '正常 / 探索'], ['CONSERVE', '节流'], ['LANDING', '收尾'], ['HARD_STOP', '停止'],
   ];
@@ -404,6 +404,7 @@
     <header class="br-header">
       <h2 id="br-title">⚡ Token 预算与模型接力控制台</h2>
       <div class="br-actions">
+        <button class="br-button" type="button" data-br-action="open-quota-center">⚡ 4池配额总控</button>
         <button class="br-button" type="button" data-br-action="refresh">刷新状态</button>
         <button class="br-button" type="button" data-br-action="close" autofocus>关闭</button>
       </div>
@@ -984,6 +985,7 @@
       if (!button) return;
       const {brAction, brCap, brPercent, brDeadline, brRowAction} = button.dataset;
       if (brAction === 'close') return close();
+      if (brAction === 'open-quota-center') { close(); return window.QuotaCommandCenter?.open?.({trigger: button}); }
       if (brAction === 'refresh') return loadStatus(true);
       if (brRowAction) {
         const row = button.closest('[data-br-row]');

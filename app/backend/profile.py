@@ -50,7 +50,9 @@ from __future__ import annotations
 import json
 import re
 import time
+from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
 
 # ────────────────────────── 常量 ──────────────────────────
@@ -228,6 +230,16 @@ def _snapshot_current_settings() -> Dict[str, Any]:
         }
     except Exception:
         return {"general": {}, "llm": {}}
+
+
+def _mask_profile_secrets(profile: Dict[str, Any]) -> Dict[str, Any]:
+    """只对 HTTP 返回的副本打码，磁盘快照和运行时继续使用原值。"""
+    from app.backend import config as cfg_mod
+
+    public = cfg_mod.mask_secrets(deepcopy(profile))
+    if isinstance(public.get("llm"), dict):
+        public["llm"] = cfg_mod.mask_secrets(public["llm"])
+    return public
 
 
 def _model_identity(llm: Any) -> Tuple[str, str]:
@@ -515,10 +527,32 @@ class ProfileManager:
         if not self._ensure_dir():
             return False, "Profile 目录不可写", {}
 
-        groups = _snapshot_current_settings() if config is None else _normalize_groups(config)
-
         current = self._read_json(self._path(name)) or {}
-        merged = deep_merge(current, groups) if groups else dict(current)
+        groups = _snapshot_current_settings() if config is None else _normalize_groups(config)
+        key_explicitly_set = False
+        if config is not None:
+            from app.backend import config as cfg_mod
+
+            updates = groups.get("llm", {})
+            key = updates.get("llm_api_key")
+            if cfg_mod.is_masked(key):
+                updates.pop("llm_api_key")
+                if not updates:
+                    groups.pop("llm")
+            else:
+                key_explicitly_set = isinstance(key, str)
+
+        merged = deep_merge(current, groups)
+        if config is not None:
+            try:
+                cfg_mod._assert_llm_secret_origin_isolated(
+                    SimpleNamespace(**_as_dict(current.get("llm"))),
+                    SimpleNamespace(**_as_dict(merged.get("llm"))),
+                    key_explicitly_set=key_explicitly_set,
+                )
+            except ValueError as exc:
+                return False, str(exc), {}
+
         merged["name"] = name
         merged.setdefault("schema_version", _SCHEMA_VERSION)
         merged.setdefault("created_at", _now_iso())
@@ -735,7 +769,7 @@ def register_profile_routes(app):
         ok, msg, profile = mgr.create_profile(target)
         if not ok:
             return _err(msg)
-        return _ok(name=profile.get("name"), profile=profile)
+        return _ok(name=profile.get("name"), profile=_mask_profile_secrets(profile))
 
     @app.post("/profile/save")
     async def profile_save(body: Optional[Dict[str, Any]] = None, name: Optional[str] = None):
@@ -750,7 +784,7 @@ def register_profile_routes(app):
         ok, msg, profile = mgr.save_profile(target, payload)
         if not ok:
             return _err(msg)
-        return _ok(name=profile.get("name"), profile=profile, active=mgr.current_profile())
+        return _ok(name=profile.get("name"), profile=_mask_profile_secrets(profile), active=mgr.current_profile())
 
     @app.post("/profile/switch")
     async def profile_switch(
@@ -769,7 +803,7 @@ def register_profile_routes(app):
             active=info.get("active", mgr.active_name),
             previous=info.get("previous", ""),
             applied=info.get("applied", 0),
-            profile=info.get("profile", {}),
+            profile=_mask_profile_secrets(info.get("profile", {})),
         )
 
     @app.post("/profile/delete")

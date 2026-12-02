@@ -2,6 +2,9 @@
 // 首次使用引导向导逻辑
 
 let obCurrentStep = 1;
+let _obStepEpoch = 0;
+let _obSavedDuringWizard = false;
+let _obFinishing = false;
 
 // 索引轮询的兜底上限：10 分钟还没结束就放行（索引继续在后台跑）。
 //
@@ -18,12 +21,15 @@ const POLL_WATCHDOG_MS = 600000;
 async function openOnboarding() {
   const modal = document.getElementById('onboarding-modal');
   if (!modal) return;
+  _obStopFeishu();
   _obCliAgentsEpoch++;
   _obCliProviderChosen = false;
+  _obSavedDuringWizard = false;
   modal.classList.add('open');
   obCurrentStep = 1;
   obUpdateStepUI();
   _obWatchDraft();
+  modal.querySelector?.('.ob-close')?.focus?.();
   await _obLoadSavedConfig();
 }
 
@@ -31,6 +37,8 @@ async function openOnboarding() {
  * 关闭引导向导
  */
 function closeOnboarding() {
+  _obStepEpoch++;
+  _obStopFeishu();
   _obConfigLoadEpoch++;
   _obTestEpoch++;
   _obModelsEpoch++;
@@ -43,56 +51,58 @@ function closeOnboarding() {
  * 下一步
  */
 async function obNextStep() {
+  const epoch = _obStepEpoch;
   // Step 1 → 2: 加载模型列表
-  if (obCurrentStep === 1) {
-    const source = document.querySelector('input[name="llm-source"]:checked')?.value || 'ollama';
-    obToggleConfig(source);
-
-    if (source === 'cli') {
-      obCurrentStep = 2;
-      obUpdateStepUI();
-      await obLoadCliAgents();
-      return;
-    }
-    if (source === 'ollama') {
-      await obLoadOllamaModels();
-    }
-  }
+  if (obCurrentStep === 1) return obGoToStep(2);
 
   // Step 2 → 3: 保存配置 + 一致性校验
   if (obCurrentStep === 2) {
     const ok = await obSaveConfig();
-    if (!ok) return; // 校验失败则不前进
+    if (!ok || epoch !== _obStepEpoch) return;
     // 调后端检查 base_url / provider / model 是否自洽（防 MiniMax-M3+11434 这种配错）
     const proceed = await _obCheckConfigConsistency();
-    if (!proceed) return; // 用户选了"返回修改"
+    if (!proceed || epoch !== _obStepEpoch) return;
   }
 
   // Step 3 → 4: 若填了文件夹且还没开始索引，自动触发一次扫描+索引
   if (obCurrentStep === 3) {
     const folder = (document.getElementById('ob-papers-folder')?.value || '').trim();
     const job = await _obFetchJob();
+    if (epoch !== _obStepEpoch) return;
     if (folder && (!job || job.status === 'idle')) {
       await obImportAndIndex(folder);
       return;   // 索引完成后再前进（obImportAndIndex 末尾会跳步）
     }
   }
 
-  if (obCurrentStep < 4) {
-    obCurrentStep++;
-    obUpdateStepUI();
-    if (obCurrentStep === 4) _obFillFinishText();
-  }
+  if (obCurrentStep < 4) await obGoToStep(obCurrentStep + 1);
 }
 
 /**
  * 上一步
  */
 function obPrevStep() {
-  if (obCurrentStep > 1) {
-    if (obCurrentStep === 2) _obCliAgentsEpoch++;
-    obCurrentStep--;
-    obUpdateStepUI();
+  if (obCurrentStep > 1) void obGoToStep(obCurrentStep - 1);
+}
+
+async function obGoToStep(step) {
+  if (!Number.isInteger(step) || step < 1 || step > 4 || step === obCurrentStep) return;
+  if (obCurrentStep === 2) {
+    _obCliAgentsEpoch++;
+    _obModelsEpoch++;
+  }
+  obCurrentStep = step;
+  obUpdateStepUI();
+  if (step === 2) await _obPrepareModelStep();
+}
+
+async function _obPrepareModelStep() {
+  const source = document.querySelector('input[name="llm-source"]:checked')?.value || 'ollama';
+  obToggleConfig(source);
+  if (source === 'cli') await obLoadCliAgents();
+  if (source === 'ollama') await obLoadOllamaModels();
+  if (source === 'openai' && document.getElementById('ob-api-presets') && typeof loadAPIPresets === 'function') {
+    void loadAPIPresets();
   }
 }
 
@@ -100,6 +110,8 @@ function obPrevStep() {
  * 更新步骤 UI
  */
 function obUpdateStepUI() {
+  const epoch = ++_obStepEpoch;
+  if (obCurrentStep !== 4) _obStopFeishu();
   document.querySelectorAll('.ob-step').forEach(s => s.classList.remove('active'));
   const step = document.querySelector(`.ob-step[data-ob-step="${obCurrentStep}"]`);
   if (step) step.classList.add('active');
@@ -107,8 +119,56 @@ function obUpdateStepUI() {
   document.querySelectorAll('.ob-step-dot').forEach((d, i) => {
     d.classList.remove('active', 'done');
     if (i + 1 < obCurrentStep) d.classList.add('done');
-    if (i + 1 === obCurrentStep) d.classList.add('active');
+    if (i + 1 === obCurrentStep) {
+      d.classList.add('active');
+      d.setAttribute?.('aria-current', 'step');
+    } else {
+      d.removeAttribute?.('aria-current');
+    }
   });
+  if (obCurrentStep === 3) void _obLoadLibrarySummary(epoch);
+  if (obCurrentStep === 4) {
+    _obFillFinishText();
+    void _obLoadFeishuStatus();
+  }
+}
+
+async function _obLoadLibrarySummary(epoch) {
+  const summary = document.getElementById('ob-library-summary');
+  if (!summary) return;
+  summary.hidden = true;
+  try {
+    const response = await fetch('/api/papers?limit=1');
+    if (!response.ok) return;
+    const {total} = await response.json();
+    if (epoch !== _obStepEpoch || !Number.isSafeInteger(total) || total < 1) return;
+    summary.textContent = `当前本地论文库已有 ${total.toLocaleString()} 篇论文，可直接下一步，或继续补充导入新文件夹。`;
+    summary.hidden = false;
+  } catch { /* 论文库暂不可读时仍可导入。 */ }
+}
+
+async function obOpenModelSettings() {
+  if (typeof window.openSettings !== 'function' || !document.getElementById('settings-modal')) {
+    _obNotify('模型设置暂未就绪，请稍后从主界面打开设置。');
+    return;
+  }
+  closeOnboarding();
+  await window.openSettings();
+  document.querySelector('.settings-tabs [data-tab="llm"]')?.click();
+}
+
+function obApplyApiPreset(id) {
+  if (typeof API_PRESETS === 'undefined' || !Object.hasOwn(API_PRESETS, id)) return;
+  const preset = API_PRESETS[id];
+  const url = document.getElementById('ob-api-url');
+  const model = document.getElementById('ob-api-model');
+  const key = document.getElementById('ob-api-key');
+  if (preset.provider !== 'openai' || !url || !model) return;
+  if (key && _obNormalizeApiUrl(url.value) !== _obNormalizeApiUrl(preset.base_url)) key.value = '';
+  url.value = preset.base_url;
+  model.value = preset.model;
+  _obSyncApiKeyScope();
+  _obInvalidateConnectionTest();
 }
 
 /**
@@ -121,6 +181,7 @@ function obToggleConfig(source) {
   if (cliConfig) cliConfig.style.display = source === 'cli' ? 'block' : 'none';
   if (ollamaConfig) ollamaConfig.style.display = source === 'ollama' ? 'block' : 'none';
   if (openaiConfig) openaiConfig.style.display = source === 'openai' ? 'block' : 'none';
+  _obRenderCliStatus();
 }
 
 function _obCliDraft() {
@@ -131,9 +192,11 @@ function _obCliDraft() {
 }
 
 function _obRenderCliStatus() {
+  const provider = _obCliDraft().provider;
+  document.getElementById('ob-codex-account-hint')?.toggleAttribute?.('hidden', provider !== 'codex_cli');
   const hint = document.getElementById('ob-cli-status-hint');
   if (!hint || !_obCliAgents) return;
-  const agent = _obCliAgents.get(_obCliDraft().provider);
+  const agent = _obCliAgents.get(provider);
   if (!agent) { hint.textContent = '未收到该 CLI 的安装状态，可刷新检测。'; return; }
   hint.textContent = [agent.installed ? '已安装' : '未安装', agent.binary, agent.message,
     agent.suggestion || (!agent.installed ? '请先安装并登录此 CLI。' : '')].filter(Boolean).join(' · ');
@@ -218,7 +281,7 @@ async function obLoadOllamaModels() {
       if (!hint) {
         hint = document.createElement('div');
         hint.className = 'ollama-error-hint';
-        hint.style.cssText = 'color: var(--warning, #ff9800); font-size: 12px; margin-top: 8px;';
+        hint.style.cssText = 'color: var(--warning); font-size: 12px; margin-top: 8px;';
         ollamaConfig.appendChild(hint);
       }
       hint.textContent = '模型列表读取失败：' + e.message + '。请确认服务地址和 Ollama 已启动，也可跳过稍后配置。';
@@ -291,6 +354,7 @@ async function obSaveConfig() {
         llm_model: model,
       });
     }
+    _obSavedDuringWizard = true;
     return true;
   } catch (e) {
     alert('未能确认配置保存生效：' + e.message
@@ -303,10 +367,17 @@ async function obSaveConfig() {
  * 完成引导
  */
 async function obFinish() {
-  if (!await _obPersistOutcome('completed')) return;
-  closeOnboarding();
-  // 刷新页面应用新配置
-  window.location.reload();
+  if (_obFinishing) return;
+  _obStopFeishu();
+  _obFinishing = true;
+  try {
+    if (!await _obPersistOutcome('completed')) return;
+    closeOnboarding();
+    // 刷新页面应用新配置
+    window.location.reload();
+  } finally {
+    _obFinishing = false;
+  }
 }
 
 /**
@@ -434,6 +505,7 @@ function _obSetFinishWarning(msg) {
  * 扫描文件夹 → 确认 → 后台索引（带进度轮询）→ 生成示例问题
  */
 async function obImportAndIndex(folder) {
+  const stepEpoch = _obStepEpoch;
   const scanEl = document.getElementById('ob-import-scan');
   const progEl = document.getElementById('ob-index-progress');
   const fillEl = document.getElementById('ob-index-fill');
@@ -553,9 +625,7 @@ async function obImportAndIndex(folder) {
   if (nextBtn) nextBtn.disabled = false;
 
   // 自动进入完成页
-  obCurrentStep = 4;
-  obUpdateStepUI();
-  _obFillFinishText();
+  if (stepEpoch === _obStepEpoch) await obGoToStep(4);
 }
 
 // ────────────────────────── 示例首问的跨刷新交接 ──────────────────────────
@@ -623,7 +693,7 @@ async function _obShowSuggestions() {
     const qs = data.questions || [];
     if (!qs.length) return;   // 后端确实没给（库里没论文），这是真的阴性结论
     host.style.display = 'block';
-    host.innerHTML = '<div style="font-size:12px;color:var(--fg-dim,#9aa0a6);margin-bottom:6px;">试试这些问题（点了会填进输入框）：</div>';
+    host.innerHTML = '<div class="ob-hint">试试这些问题（点了会填进输入框）：</div>';
     qs.forEach((q) => {
       const b = document.createElement('button');
       b.className = 'ob-btn-secondary';
@@ -643,13 +713,17 @@ async function _obShowSuggestions() {
     host.style.display = 'block';
     host.innerHTML = '';
     const warn = document.createElement('div');
-    warn.style.cssText = 'font-size:12px;color:var(--warning,#ff9800);margin-bottom:6px;';
+    warn.style.cssText = 'font-size:12px;color:var(--warning);margin-bottom:6px;';
     warn.textContent = '⚠️ 没能取到示例问题：' + ((e && e.message) || e);
     host.appendChild(warn);
   }
 }
 
 function _obFillFinishText() {
+  const title = document.getElementById('ob-finish-title');
+  const saved = _obSavedConfig;
+  if (title) title.textContent = _obSavedDuringWizard || saved.llm_model || _obCliProviders.includes(saved.provider)
+    ? '配置已保存' : '完成设置';
   const el = document.getElementById('ob-finish-text');
   if (!el) return;
   // _obFinishWarning 存的是「索引失败 / 等待超时」这类必须让用户看到的异常状态。
@@ -657,6 +731,255 @@ function _obFillFinishText() {
   el.textContent = '设置与论文保存在本机。选择云端模型后，请求会发送到你配置的服务。点击「完成」开始提问；模型可用性请以连接测试为准。'
     + (_obFinishWarning ? ' ' + _obFinishWarning : '');
 }
+
+// 飞书扫码会话只在完成页可见时保留。
+const _obFeishuApi = '/api/im-bot';
+const _obFeishuQrApi = _obFeishuApi + '/feishu/qr-setup';
+const _obFeishuHosts = new Set([
+  'open.feishu.cn', 'accounts.feishu.cn', 'open.larksuite.com',
+  'accounts.larksuite.com', 'open.larkoffice.com',
+]);
+const _obFeishuStartLabel = '📱 扫码一键配置飞书机器人';
+const _obFeishuWaiting = '等待手机飞书扫码并确认创建机器人…';
+const _obFeishuConnectorLabels = {
+  running: '运行中', stopped: '已停止', sdk_missing: '缺少飞书 SDK', error: '连接异常',
+};
+const _obFeishuErrors = {
+  denied: '手机端拒绝了授权，请重新扫码。',
+  expired: '二维码已过期，请重新扫码。',
+  cancelled: '扫码已取消，请重新发起。',
+  not_found: '扫码会话已失效，请重新发起。',
+};
+let _obFeishuStatusRequest;
+let _obFeishuQr;
+
+function _obFeishuVisible() {
+  return obCurrentStep === 4 && !document.hidden && document.getElementById('onboarding-modal')?.classList.contains('open');
+}
+
+async function _obFeishuRequest(url, signal, body) {
+  const response = await fetch(url, body ? {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body), signal,
+  } : {signal});
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  return response.json();
+}
+
+function _obFeishuText(id, text) {
+  const node = document.getElementById(id);
+  if (node) node.textContent = text;
+}
+
+function _obSetFeishuStatus(text, state = '') {
+  document.getElementById('ob-feishu-status')?.setAttribute?.('data-state', state);
+  _obFeishuText('ob-feishu-status', text);
+}
+
+function _obSetFeishuStartLabel(replacing) {
+  const button = document.getElementById('ob-feishu-qr-start');
+  if (!button) return;
+  button.textContent = replacing ? '重新扫码更换' : _obFeishuStartLabel;
+  button.classList.toggle('ob-btn-secondary', replacing);
+  button.classList.toggle('ob-btn-primary', !replacing);
+}
+
+function _obAbortFeishuStatus() {
+  const request = _obFeishuStatusRequest;
+  if (!request) return;
+  _obFeishuStatusRequest = undefined;
+  clearTimeout(request.timer);
+  request.controller.abort();
+}
+
+async function _obLoadFeishuStatus() {
+  if (!document.getElementById('ob-feishu-card') || !_obFeishuVisible() || _obFeishuQr || _obFinishing) return;
+  _obAbortFeishuStatus();
+  const request = {controller: new AbortController()};
+  _obFeishuStatusRequest = request;
+  request.timer = setTimeout(_obAbortFeishuStatus, 8000);
+  const {signal} = request.controller;
+  _obSetFeishuStartLabel(false);
+  _obSetFeishuStatus('');
+  try {
+    const [config, status] = await Promise.all([
+      _obFeishuRequest(_obFeishuApi + '/config', signal).catch(() => null),
+      _obFeishuRequest(_obFeishuApi + '/connectors/status', signal).catch(() => null),
+    ]);
+    if (signal.aborted || !_obFeishuVisible()) return;
+    const appId = config?.channels?.feishu?.app_id;
+    const connector = status?.connectors?.feishu;
+    if (appId) {
+      _obSetFeishuStartLabel(true);
+      if (connector?.state === 'running' && !connector.connecting && !connector.stopping) {
+        _obSetFeishuStatus(`✅ 已连接飞书机器人（App ID: ${appId}）`, 'success');
+      } else {
+        _obSetFeishuStatus(`已配置飞书机器人（App ID: ${appId}） · 长连接：${_obFeishuConnectorText(connector)}`);
+      }
+    }
+  } finally {
+    if (_obFeishuStatusRequest === request) _obAbortFeishuStatus();
+  }
+}
+
+function _obFeishuConnectorText(connector) {
+  if (connector?.stopping) return '正在停止';
+  if (connector?.connecting) return '正在连接';
+  const state = connector?.state;
+  return Object.hasOwn(_obFeishuConnectorLabels, state) ? _obFeishuConnectorLabels[state] : '状态待确认';
+}
+
+function _obOfficialFeishuUrl(value) {
+  if (typeof value !== 'string' || !/^https:\/\/[^/]/i.test(value) || /[\s\\]/.test(value)) return '';
+  try {
+    const url = new URL(value);
+    return _obFeishuHosts.has(url.hostname) && !url.username && !url.password && !url.port ? url.href : '';
+  } catch { return ''; }
+}
+
+function _obRenderFeishuQr(data, url) {
+  const image = document.getElementById('ob-feishu-qr-img');
+  const link = document.getElementById('ob-feishu-qr-link');
+  if (url) {
+    image?.setAttribute?.('src', data.qr_svg_data_uri);
+    link?.setAttribute?.('href', url);
+  } else {
+    image?.removeAttribute?.('src');
+    link?.removeAttribute?.('href');
+  }
+  _obFeishuText('ob-feishu-qr-code', data?.user_code || '');
+  _obFeishuLinkFeedback('');
+  document.getElementById('ob-feishu-qr-panel')?.toggleAttribute?.('hidden', !url);
+  document.getElementById('ob-feishu-qr-start')?.setAttribute?.('aria-expanded', String(!!url));
+}
+
+function _obStopFeishu(message = '', state = '') {
+  _obAbortFeishuStatus();
+  const qr = _obFeishuQr;
+  if (!qr) return;
+  _obFeishuQr = undefined;
+  clearTimeout(qr.timer);
+  qr.controller.abort();
+  _obRenderFeishuQr();
+  document.getElementById('ob-feishu-qr-start')?.removeAttribute?.('disabled');
+  _obSetFeishuStatus(message, state);
+}
+
+async function _obRequestFeishuQr(qr, path, body) {
+  const timer = qr.timer = setTimeout(() => {
+    if (_obFeishuQr === qr) _obStopFeishu('飞书扫码请求超时，请重试。', 'error');
+  }, 15000);
+  try {
+    return await _obFeishuRequest(_obFeishuQrApi + path, qr.controller.signal, body);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function _obScheduleFeishuPoll(qr, data) {
+  _obSetFeishuStatus(data.message || _obFeishuWaiting);
+  if (Number.isFinite(data.interval) && data.interval > 0) qr.interval = data.interval;
+  qr.timer = setTimeout(() => _obPollFeishuQr(qr), qr.interval * 1000);
+}
+
+function _obFeishuFailure(data) {
+  const status = data?.status;
+  return data?.message || (Object.hasOwn(_obFeishuErrors, status) ? _obFeishuErrors[status] : '飞书扫码配置失败，请重试。');
+}
+
+async function obStartFeishuQr() {
+  const start = document.getElementById('ob-feishu-qr-start');
+  if (!start || _obFeishuQr || _obFinishing || !_obFeishuVisible()) return;
+  _obAbortFeishuStatus();
+  const qr = _obFeishuQr = {controller: new AbortController(), interval: 5};
+  start.setAttribute('disabled', '');
+  _obSetFeishuStatus('正在获取飞书授权二维码…');
+  try {
+    const data = await _obRequestFeishuQr(qr, '/start', {brand: 'feishu', auto_start: true});
+    if (_obFeishuQr !== qr || !_obFeishuVisible()) return;
+    if (data?.status !== 'pending') return _obStopFeishu(_obFeishuFailure(data), 'error');
+    const url = _obOfficialFeishuUrl(data.verification_uri_complete);
+    if (!url || typeof data.session_id !== 'string' || !data.session_id.trim()
+        || typeof data.qr_svg_data_uri !== 'string' || !data.qr_svg_data_uri.startsWith('data:image/svg+xml;base64,')) {
+      return _obStopFeishu('飞书返回的授权链接或二维码无效，请重试。', 'error');
+    }
+    qr.sessionId = data.session_id;
+    qr.url = url;
+    _obRenderFeishuQr(data, url);
+    _obScheduleFeishuPoll(qr, data);
+  } catch {
+    if (_obFeishuQr === qr) _obStopFeishu('无法获取飞书授权二维码，请稍后重试或前往设置。', 'error');
+  }
+}
+
+async function _obPollFeishuQr(qr) {
+  if (_obFeishuQr !== qr || !_obFeishuVisible()) return;
+  try {
+    const data = await _obRequestFeishuQr(qr, '/poll/' + encodeURIComponent(qr.sessionId));
+    if (_obFeishuQr !== qr || !_obFeishuVisible()) return;
+    if (data?.status === 'pending' || data?.status === 'slow_down') {
+      _obScheduleFeishuPoll(qr, data);
+    } else if (data?.status === 'completed') {
+      const summary = [
+        '✅ 飞书机器人已配置',
+        data.app_id && `App ID: ${data.app_id}`,
+        data.open_id && `Open ID: ${data.open_id}${data.whitelist_added ? '（已加入白名单）' : ''}`,
+        `长连接：${_obFeishuConnectorText(data.connector)}`,
+      ].filter(Boolean).join(' · ');
+      _obStopFeishu(summary, 'success');
+      _obSetFeishuStartLabel(true);
+    } else {
+      _obStopFeishu(_obFeishuFailure(data), 'error');
+    }
+  } catch {
+    if (_obFeishuQr === qr) _obStopFeishu('无法读取飞书扫码结果，请重试。', 'error');
+  }
+}
+
+function obCancelFeishuQr() {
+  const sessionId = _obFeishuQr?.sessionId;
+  if (!sessionId) return;
+  _obStopFeishu('已停止扫码。');
+  void _obFeishuRequest(_obFeishuQrApi + '/cancel', undefined, {session_id: sessionId}).catch(() => {});
+}
+
+function _obFeishuLinkFeedback(message) {
+  _obFeishuText('ob-feishu-link-feedback', message);
+  document.getElementById('ob-feishu-link-feedback')?.toggleAttribute?.('hidden', !message);
+}
+
+async function obCopyFeishuQrLink() {
+  const qr = _obFeishuQr;
+  if (!qr?.url) return;
+  let message = '已复制授权链接。';
+  try {
+    await navigator.clipboard.writeText(qr.url);
+  } catch {
+    message = '无法复制授权链接，请直接在浏览器打开授权页。';
+  }
+  if (_obFeishuQr === qr) _obFeishuLinkFeedback(message);
+}
+
+async function obOpenFeishuQrLink(event) {
+  const qr = _obFeishuQr;
+  const bridge = window.pywebview?.api;
+  if (!qr?.url || typeof bridge?.open_external !== 'function') return;
+  event.preventDefault();
+  try {
+    if ((await bridge.open_external(qr.url))?.ok) return;
+  } catch { /* 桌面桥接不可用时仍可复制授权链接。 */ }
+  if (_obFeishuQr === qr) _obFeishuLinkFeedback('无法打开系统浏览器，请复制授权链接。');
+}
+
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || event.isComposing || !document.getElementById('onboarding-modal')?.classList.contains('open')) return;
+  if (document.getElementById('ob-config-warning')?.classList.contains('open')) return;
+  closeOnboarding();
+  event.preventDefault?.();
+}, true);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) _obStopFeishu('扫码已暂停，请重新发起。');
+});
+window.addEventListener?.('pagehide', () => _obStopFeishu());
 
 // ────────────────────────── 配置一致性校验 ──────────────────────────
 //
@@ -788,22 +1111,22 @@ function _obEnsureWarningCSS() {
 }
 .ob-warn-header h2 {
   flex: 1; margin: 0; font-size: 18px;
-  color: var(--fg, #e8eaed);
+  color: var(--fg-strong, var(--fg));
 }
 .ob-warn-icon { font-size: 22px; }
 .ob-warn-close {
-  background: transparent; border: none; color: var(--fg-dim, #9aa0a6);
+  background: transparent; border: none; color: var(--fg-muted, var(--fg-dim));
   font-size: 22px; cursor: pointer; padding: 0 6px; line-height: 1;
 }
-.ob-warn-close:hover { color: var(--fg, #e8eaed); }
+.ob-warn-close:hover { color: var(--fg-strong, var(--fg)); }
 .ob-warn-intro {
-  font-size: 13px; color: var(--fg-dim, #9aa0a6);
+  font-size: 13px; color: var(--fg-muted, var(--fg-dim));
   margin: 0 0 14px 0; line-height: 1.55;
 }
 .ob-warn-intro code, .ob-warn-hint code {
-  background: var(--bg, #0f1419);
+  background: var(--bg-subtle, var(--bg));
   padding: 1px 5px; border-radius: 3px;
-  font-size: 12px; color: #ffb86c;
+  font-size: 12px; color: var(--warning);
 }
 .ob-warn-list {
   display: flex; flex-direction: column; gap: 8px;
@@ -811,48 +1134,48 @@ function _obEnsureWarningCSS() {
 }
 .ob-warn-item {
   display: flex; gap: 10px; align-items: flex-start;
-  background: rgba(255, 152, 0, 0.08);
-  border: 1px solid rgba(255, 152, 0, 0.3);
+  background: color-mix(in srgb, var(--warning) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warning) 30%, transparent);
   border-left-width: 3px;
   border-radius: 6px;
   padding: 10px 12px;
   font-size: 13px; line-height: 1.5;
-  color: var(--fg, #e8eaed);
+  color: var(--fg-strong, var(--fg));
 }
 .ob-warn-item.ob-warn-high {
-  border-left-color: #f44336;
-  background: rgba(244, 67, 54, 0.08);
-  border-color: rgba(244, 67, 54, 0.4);
+  border-left-color: var(--error);
+  background: color-mix(in srgb, var(--error) 8%, transparent);
+  border-color: color-mix(in srgb, var(--error) 40%, transparent);
   border-left-width: 3px;
 }
 .ob-warn-item.ob-warn-medium {
-  border-left-color: #ff9800;
+  border-left-color: var(--warning);
 }
 .ob-warn-item.ob-warn-low {
-  border-left-color: #2196f3;
+  border-left-color: var(--accent);
 }
 .ob-warn-badge {
   flex-shrink: 0;
-  background: rgba(244, 67, 54, 0.25);
-  color: #ff8a80;
+  background: color-mix(in srgb, var(--error) 15%, transparent);
+  color: var(--error);
   font-size: 11px; font-weight: 600;
   padding: 2px 8px; border-radius: 10px;
   align-self: flex-start;
   white-space: nowrap;
 }
 .ob-warn-item.ob-warn-medium .ob-warn-badge {
-  background: rgba(255, 152, 0, 0.25);
-  color: #ffd180;
+  background: color-mix(in srgb, var(--warning) 15%, transparent);
+  color: var(--warning);
 }
 .ob-warn-item.ob-warn-low .ob-warn-badge {
-  background: rgba(33, 150, 243, 0.25);
-  color: #82b1ff;
+  background: var(--accent-soft);
+  color: var(--accent-ink, var(--accent));
 }
 .ob-warn-msg { flex: 1; word-break: break-word; }
 .ob-warn-hint {
   font-size: 12px;
-  color: var(--fg-dim, #9aa0a6);
-  background: var(--bg, #0f1419);
+  color: var(--fg-muted, var(--fg-dim));
+  background: var(--bg-subtle, var(--bg));
   border-radius: 6px;
   padding: 10px 12px;
   margin-bottom: 16px;
@@ -904,7 +1227,8 @@ let _obModelsEpoch = 0;
 let _obCliAgentsEpoch = 0;
 let _obCliAgents = null;
 let _obCliProviderChosen = false;
-const _obCliProviders = ['minimax_code', 'claude_code', 'codex_cli'];
+let _obTypedApiKeyScope = '';
+const _obCliProviders = ['minimax_code', 'claude_code', 'codex_cli', 'antigravity_cli'];
 const _obWatchedDraft = new WeakSet();
 const _obDraftIds = ['ob-ollama-url', 'ob-ollama-model', 'ob-api-url', 'ob-api-model', 'ob-api-key',
   'ob-cli-provider', 'ob-cli-model'];
@@ -920,6 +1244,24 @@ function _obInvalidateConnectionTest() {
   if (label && label.textContent) label.textContent = '填写已改变，请重新测试';
 }
 
+function _obNormalizeApiUrl(value) {
+  return String(value || '').trim().replace(/\/+$/, '');
+}
+
+function _obSyncApiKeyScope(field) {
+  const key = document.getElementById('ob-api-key');
+  if (!key) return;
+  const url = document.getElementById('ob-api-url')?.value || '';
+  const scope = _obNormalizeApiUrl(url);
+  if (!key.value || field === key || !_obTypedApiKeyScope) {
+    _obTypedApiKeyScope = key.value ? scope : '';
+  } else if (_obTypedApiKeyScope !== scope) {
+    key.value = '';
+    _obTypedApiKeyScope = '';
+  }
+  key.placeholder = _obCanReuseKey('openai', url) ? '已保存；同一服务留空沿用' : '填写 API Key';
+}
+
 function _obWatchDraft() {
   const fields = [...document.querySelectorAll('input[name="llm-source"]'), ..._obDraftIds.map(id => document.getElementById(id))];
   for (const field of fields) {
@@ -927,6 +1269,14 @@ function _obWatchDraft() {
     _obWatchedDraft.add(field);
     const changed = () => {
       _obInvalidateConnectionTest();
+      if (field.name === 'llm-source' && field.checked) {
+        document.querySelectorAll('.llm-source-option').forEach(option => {
+          option.classList.toggle('selected', option.querySelector('input') === field);
+        });
+      }
+      if (field === document.getElementById('ob-api-url') || field === document.getElementById('ob-api-key')) {
+        _obSyncApiKeyScope(field);
+      }
       if (field === document.getElementById('ob-cli-provider')) {
         _obCliProviderChosen = true;
         _obRenderCliStatus();
@@ -978,8 +1328,14 @@ async function _obLoadSavedConfig() {
     for (const [id, value] of Object.entries(values)) { const field = document.getElementById(id); if (field) field.value = value; }
     _obCliProviderChosen = isCli;
     const key = document.getElementById('ob-api-key');
-    if (key) { key.value = ''; key.placeholder = saved.llm_api_key === '***' ? '已保存；同一服务留空沿用' : '填写 API Key'; }
+    if (key) {
+      key.value = '';
+      _obTypedApiKeyScope = '';
+      _obSyncApiKeyScope();
+    }
     obToggleConfig(source);
+    if (obCurrentStep === 2) void _obPrepareModelStep();
+    if (obCurrentStep === 4) _obFillFinishText();
   } catch (error) {
     if (epoch !== _obConfigLoadEpoch) return;
     _obSavedConfig = {};

@@ -3,6 +3,11 @@ const source=readFileSync(new URL('../js/settings.js',import.meta.url),'utf8'),a
 async function save(value,missing=false){
  const sent=[],toasts=[],els=new Map([['settings-effort-base',{value:'2048'}],['settings-paper-budget',{value}],['settings-llm-key',{value:''}]]);
  const context=vm.createContext({document:{querySelector(){return null},getElementById(id){if(missing&&id==='settings-paper-budget')return null;return els.get(id)||{value:'',checked:false}}},_llmProvider:'llama_cpp',_llmKeyCleared:false,LLM_CLI_PROVIDERS:['claude_code','minimax_code','codex_cli'],getContextWindowValue:()=>32768,getReasoningSegValue:()=> 'low',llmMissingFields:()=>[],syncLLMProviderUI(){},fetch:async(url,req)=>{sent.push(JSON.parse(req.body));return{ok:true,json:async()=>({applied:1,settings:{}})}},showToast:m=>toasts.push(m),alert:m=>toasts.push(m),applyTheme(){},applyAccentColor(){},applyFontSize(){},applyFontFamily(){},closeSettings(){},LLM_PROVIDER_LABEL:{llama_cpp:'服务器'},console:{warn(){},error(){},log(){}},window:{},localStorage:{setItem(){}}});
+ Object.assign(context, {
+  _llmKeyConfigured: false, _llmSavedProvider: '', _llmSavedBaseUrl: '',
+  readTypedLLMKey: () => '', isSavedLLMKeyReusable: () => false, normalizeLLMBaseUrl: url => url,
+  applyAccent() {}, applyFontSettings() {}, refreshLLMStatus() {},
+ });
  vm.runInContext(source.slice(a,b),context);await context.saveSettings();return{sent,toasts};
 }
 test('真实保存函数把留空与0、1024分开序列化，不擅自设默认预算',async()=>{

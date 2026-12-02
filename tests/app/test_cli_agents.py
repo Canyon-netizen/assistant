@@ -1,14 +1,18 @@
-"""本地 CLI Agent（Claude Code / MiniMax Code / Codex CLI）核心与路由单元测试。"""
+"""本地 CLI Agent 核心与路由单元测试。"""
 from __future__ import annotations
 
+import json
 import os
+from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.backend.cli_agents_api import register_cli_agent_routes
 from app.backend.llm_runtime import LLMTarget
+from core.academic_prompts import RESEARCH_ASSISTANT_IDENTITY_PROMPT
 from core.cli_agents import (
     CLI_AGENT_PROVIDERS,
     CLIAgentClient,
@@ -16,14 +20,15 @@ from core.cli_agents import (
     is_cli_agent_provider,
     run_agent_task,
 )
+from core.usage_analytics import estimate_tokens
 
 
 def test_is_cli_agent_provider():
-    for provider in ("claude_code", "minimax_code", "codex_cli"):
+    for provider in ("claude_code", "minimax_code", "codex_cli", "antigravity_cli"):
         assert is_cli_agent_provider(provider)
     assert not is_cli_agent_provider("openai")
     assert not is_cli_agent_provider("ollama")
-    assert CLI_AGENT_PROVIDERS == ("claude_code", "minimax_code", "codex_cli")
+    assert CLI_AGENT_PROVIDERS == ("claude_code", "minimax_code", "codex_cli", "antigravity_cli")
 
 
 def test_llm_target_builds_cli_client_without_api_key():
@@ -62,6 +67,55 @@ def test_cli_agent_client_chat_and_stream():
         assert events[-1]["done"] is True
 
 
+@pytest.mark.parametrize("provider", CLI_AGENT_PROVIDERS)
+@pytest.mark.parametrize("system", ["", "逐条核查论文主张。"])
+def test_chat_passes_research_identity_as_system_instructions(monkeypatch, provider, system):
+    expected = RESEARCH_ASSISTANT_IDENTITY_PROMPT
+    if system:
+        expected += "\n\n" + system
+    user = "你现在有哪些功能呢"
+
+    def fake_run(cmd, *, cwd, prompt, **_kwargs):
+        if provider != "antigravity_cli":
+            assert prompt == user
+        if provider == "claude_code":
+            assert cmd[cmd.index("--system-prompt") + 1] == expected
+        elif provider == "minimax_code":
+            path = Path(cwd) / "system_prompt.txt"
+            assert cmd[cmd.index("--system-prompt-file") + 1] == str(path)
+            assert path.read_bytes() == expected.encode("utf-8")
+        elif provider == "antigravity_cli":
+            for filename in ("system_prompt.md", "AGENTS.md"):
+                assert (Path(cwd) / filename).read_bytes() == expected.encode("utf-8")
+            settings_path = Path(cmd[cmd.index("--settings") + 1])
+            assert settings_path == Path(cwd) / "settings.json"
+            assert json.loads(settings_path.read_text()) == {
+                "agentMode": "",
+                "toolPermission": "strict",
+                "allowNonWorkspaceAccess": False,
+                "disableSlashCommands": True,
+                "notifications": False,
+            }
+            assert prompt.endswith("\n") and len(prompt.splitlines()) == 1
+            payload = json.loads(prompt)
+            assert payload["event"] == "user"
+            content = payload["message"]["content"]
+            assert content.startswith(f"[System Instructions]\n{expected}\n\n")
+            assert content.endswith(f"[User Request]\n{user}")
+        else:
+            path = Path(cwd) / "system_prompt.md"
+            assert cmd[cmd.index("-c") + 1] == f"model_instructions_file={json.dumps(str(path))}"
+            assert path.read_bytes() == expected.encode("utf-8")
+            assert path.with_name("AGENTS.md").read_bytes() == expected.encode("utf-8")
+        return 0, "我是科研助手。", "", False
+
+    monkeypatch.setattr("core.cli_agents.find_agent_binary", lambda _: "/fixtures/agent")
+    monkeypatch.setattr("core.cli_agents._run_subprocess", fake_run)
+    result = CLIAgentClient(provider).chat_full(system, user, track_usage=False)
+    assert result["text"] == "我是科研助手。"
+    assert result["usage"]["input_tokens"] == estimate_tokens(f"{expected}\n{user}")
+
+
 def test_run_agent_task_executes_with_bounded_workdir(tmp_path):
     with (
         patch("core.cli_agents.find_agent_binary", return_value="/opt/homebrew/bin/codex"),
@@ -73,6 +127,9 @@ def test_run_agent_task_executes_with_bounded_workdir(tmp_path):
         cmd = mock_run.call_args.args[0]
         assert cmd[0] == "/opt/homebrew/bin/codex"
         assert "-s" in cmd and "read-only" in cmd
+        assert cmd[cmd.index("-C") + 1] == str(tmp_path.resolve())
+        assert mock_run.call_args.kwargs["prompt"] == "检查目录"
+        assert "-c" not in cmd
 
 
 def test_build_agent_env_preserves_path():
@@ -129,3 +186,83 @@ def test_cli_agents_api_routes(tmp_path):
         assert resp.status_code == 200
         assert resp.json()["output"] == "OK"
     assert os.path.isdir(tmp_path)
+
+
+def test_codex_app_server_stream_and_blocking_tools(monkeypatch):
+    from core import codex_app_server as codex
+
+    calls = []
+    tools = [{"name": "find_paper", "description": "查论文", "inputSchema": {"type": "object"}}]
+
+    def execute(tool, arguments):
+        return True, f"{tool}: {arguments['query']}"
+
+    class Pool:
+        def iter_turn(self, binary, **kwargs):
+            calls.append((binary, kwargs))
+            assert kwargs["tool_executor"]("find_paper", {"query": "论文"}) == (True, "find_paper: 论文")
+            yield {"text": "", "thinking": "分析", "done": False}
+            yield {"text": "", "thinking": "", "done": False, "tool_event": {"phase": "start"}}
+            yield {"text": "结论", "thinking": "", "done": False}
+            return {"reported_model": "resolved", "usage": {"output_tokens": 10, "available": True}}
+
+    monkeypatch.delenv("RA_CODEX_TRANSPORT", raising=False)
+    monkeypatch.setattr("core.cli_agents.find_agent_binary", lambda _: "/fixtures/codex")
+    monkeypatch.setattr(codex, "get_codex_app_server_pool", Pool)
+    client = CLIAgentClient("codex_cli", model="selected")
+    assert client.supports_dynamic_tools is True
+    assert CLIAgentClient("claude_code").supports_dynamic_tools is False
+    options = dict(reasoning_effort="high", dynamic_tools=tools, tool_executor=execute, track_usage=False)
+    events = list(client.iter_chat_full(" 附加指令 ", " 论文 ", **options))
+    assert events[1]["tool_event"] == {"phase": "start"} and events[-1]["output_tokens"] == 10
+    result = client.chat_full(" 附加指令 ", " 论文 ", **options)
+    assert result["text"] == "结论" and result["thinking"] == "分析"
+    assert result["reported_model"] == "resolved"
+    assert len(calls) == 2
+    for binary, kwargs in calls:
+        assert binary == "/fixtures/codex"
+        assert kwargs["system_prompt"] == f"{RESEARCH_ASSISTANT_IDENTITY_PROMPT}\n\n附加指令"
+        assert kwargs["user_prompt"] == "论文"
+        assert kwargs["model"] == "selected" and kwargs["effort"] == "high"
+        assert kwargs["dynamic_tools"] is tools and kwargs["tool_executor"] is execute
+
+
+@pytest.mark.parametrize("mode", ["exec", "0", "off"])
+def test_codex_transport_override(mode, monkeypatch):
+    from core import codex_app_server as codex
+
+    monkeypatch.setenv("RA_CODEX_TRANSPORT", mode)
+    monkeypatch.setattr("core.cli_agents.find_agent_binary", lambda _: "/fixtures/codex")
+    monkeypatch.setattr(codex, "get_codex_app_server_pool", lambda: pytest.fail("已关闭 app-server"))
+    with patch("core.cli_agents._run_subprocess", return_value=(0, "旧传输", "", False)) as run:
+        result = CLIAgentClient("codex_cli").chat_full("系统", "用户", track_usage=False, dynamic_tools=[{}])
+    assert result["text"] == "旧传输"
+    assert run.call_args.args[0][1] == "exec"
+
+
+@pytest.mark.parametrize("first", [None, {"text": "片段"}, {"thinking": "片段"}, {"tool_event": {"phase": "start"}}])
+def test_codex_fallback_only_before_any_chunk(first, monkeypatch):
+    from core import codex_app_server as codex
+
+    class Pool:
+        def iter_turn(self, *_args, **_kwargs):
+            if first is not None:
+                yield {"text": "", "thinking": "", "done": False, **first}
+            raise codex.CodexAppServerError("连接失败")
+
+    monkeypatch.setenv("RA_CODEX_TRANSPORT", "app_server")
+    monkeypatch.setattr("core.cli_agents.find_agent_binary", lambda _: "/fixtures/codex")
+    monkeypatch.setattr(codex, "get_codex_app_server_pool", Pool)
+    client = CLIAgentClient("codex_cli")
+    with patch("core.cli_agents._run_subprocess", return_value=(0, "回退", "", False)) as run:
+        stream = client.iter_chat_full("系统", "用户", track_usage=False)
+        if first is None:
+            events = list(stream)
+            assert events[0]["text"] == "回退" and events[-1]["done"]
+            assert run.call_args.args[0][1] == "exec"
+        else:
+            event = next(stream)
+            assert all(event[key] == value for key, value in first.items())
+            with pytest.raises(codex.CodexAppServerError, match="连接失败"):
+                next(stream)
+            run.assert_not_called()

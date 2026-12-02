@@ -27,7 +27,8 @@ from core.model_relay import classify_relay_error
 from core.runtime_relay_client import redact_relay_secrets
 
 _LOG = logging.getLogger(__name__)
-PROVIDERS = ("minimax_code", "claude_code", "codex_cli", "ollama")
+PROVIDERS = ("minimax_code", "claude_code", "codex_cli", "antigravity_cli", "ollama")
+_LEGACY_PROVIDER_CHECK = "CHECK(provider IN ('minimax_code', 'claude_code', 'codex_cli', 'ollama'))"
 CHANNELS = ("web_ui", "feishu", "wecom", "telegram", "github", "api")
 KINDS = ("literature_research", "code_experiment", "paper_writing", "data_analysis", "gpu_ops", "general")
 TASK_STATUSES = ("queued", "running", "waiting_approval", "completed", "rejected", "failed", "cancelled", "needs_attention")
@@ -121,6 +122,35 @@ class SuperAgentStore:
         with closing(self._connect()) as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(_SCHEMA)
+            self._migrate_provider_check(db)
+
+    @staticmethod
+    def _migrate_provider_check(db: sqlite3.Connection) -> None:
+        # 重建任务表时保留子表的外键，事务提交前检查引用完整性。
+        db.execute("PRAGMA foreign_keys=OFF")
+        try:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                schema, = db.execute(
+                    "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'worker_tasks'"
+                ).fetchone()
+                if _LEGACY_PROVIDER_CHECK not in schema:
+                    return
+                dependent_sql = db.execute(
+                    "SELECT sql FROM sqlite_schema WHERE tbl_name = 'worker_tasks' "
+                    "AND type IN ('index', 'trigger') AND sql IS NOT NULL"
+                ).fetchall()
+                new_schema = schema.replace("CREATE TABLE worker_tasks", "CREATE TABLE worker_tasks_new", 1)
+                db.execute(new_schema.replace(_LEGACY_PROVIDER_CHECK, f"CHECK(provider IN {PROVIDERS})", 1))
+                db.execute("INSERT INTO worker_tasks_new SELECT * FROM worker_tasks")
+                db.execute("DROP TABLE worker_tasks")
+                db.execute("ALTER TABLE worker_tasks_new RENAME TO worker_tasks")
+                for statement, in dependent_sql:
+                    db.execute(statement)
+                if db.execute("PRAGMA foreign_key_check").fetchone():
+                    raise sqlite3.IntegrityError("迁移协同台任务表后发现无效的外键引用")
+        finally:
+            db.execute("PRAGMA foreign_keys=ON")
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.db_path)
@@ -359,7 +389,7 @@ def _chat(system, user, cancel, *, provider="", model="", session_key="", max_to
                "stream_control": cancel.stream}
     if session_key:
         options["session_key"] = session_key
-    if runtime in {"ollama", "llama_cpp", "minimax_code"} and heartbeat is None:
+    if runtime in {"ollama", "llama_cpp", "minimax_code", "antigravity_cli"} and heartbeat is None:
         options["thinking"] = False
     stream = getattr(client, "iter_chat_full", None)
     if callable(stream):
