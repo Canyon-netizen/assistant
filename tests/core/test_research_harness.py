@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import closing
 from copy import deepcopy
 from inspect import signature
 from io import BytesIO
@@ -15,7 +16,9 @@ from urllib.error import HTTPError
 import pytest
 
 from app.backend import chat, library
+from app.backend.research_projects import ProjectStorageError, ProjectStore
 from app.backend.session import SessionStore
+from app.backend.tasks import TaskStore
 from core import cli_agents
 from core.async_stream import StreamControl, StreamStopped
 from core.research_harness import (
@@ -423,6 +426,7 @@ def test_delegate_uses_auto_order_read_only_and_bounded_workspace(monkeypatch, t
 
 
 def test_default_tools_use_existing_library_and_scope_network(monkeypatch, tmp_path):
+    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(tmp_path))
     db = tmp_path / "paper.db"
     with sqlite3.connect(db) as conn:
         conn.executescript("""
@@ -457,6 +461,188 @@ def test_default_tools_use_existing_library_and_scope_network(monkeypatch, tmp_p
         {"paper_id": "paper-1", "title": "Lab research", "year": None},
     ]
     assert not registry.execute("run_research_skill", {"skill_name": "email_draft", "text": "Lab"})[0]
+
+
+@pytest.fixture
+def research_context_db(monkeypatch, tmp_path):
+    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(tmp_path))
+    papers_path = tmp_path / "papers.db"
+    with closing(sqlite3.connect(papers_path)) as conn, conn:
+        conn.execute("CREATE TABLE papers (id TEXT PRIMARY KEY)")
+        conn.execute("INSERT INTO papers VALUES ('paper-1')")
+    monkeypatch.setattr(library, "db_path", lambda: papers_path)
+    return tmp_path / "research_projects.db"
+
+
+def _create_project(store, number, *, title=None, objective="复现实验结果", archived=False):
+    project = store.create({
+        "request_id": f"{number:032x}", "title": title or f"课题 {number}",
+        "objective": objective, "stage": "experiment",
+    })
+    if archived:
+        project = store.update(project["id"], {"revision": project["revision"], "status": "archived"})
+    return project
+
+
+def _read_research_context(registry):
+    ok, output, summary = registry.execute("get_research_context", {})
+    assert ok, output
+    return json.loads(output), summary
+
+
+def test_get_research_context_unbound_session_returns_global_projects_overview(research_context_db):
+    store = ProjectStore()
+    linked = _create_project(store, 1, objective="验证结果。" * 50)
+    unlinked = _create_project(store, 2)
+    archived = _create_project(store, 3, archived=True)
+    tasks = TaskStore()
+    for title, status, due_at in (
+        ("待做", "pending", 4_000_000_000),
+        ("逾期", "pending", 1),
+        ("进行中", "in_progress", 4_000_000_000),
+        ("已完成", "completed", 4_000_000_000),
+        ("将删除", "pending", 4_000_000_000),
+    ):
+        task = tasks.create({"title": title, "status": status, "due_at": due_at})
+        linked = store.link(linked["id"], {"task_id": task["id"], "revision": linked["revision"]})
+        if title == "逾期":
+            assert task["status"] == "overdue"
+        if title == "将删除":
+            tasks.delete(task["id"])
+    with store.connection() as conn:
+        conn.executemany("UPDATE research_projects SET updated_at=? WHERE id=?", [
+            (30, linked["id"]), (20, unlinked["id"]), (10, archived["id"]),
+        ])
+
+    registry = build_default_research_tools({"session": {"messages": []}})
+    data, summary = _read_research_context(registry)
+    assert data["project"] == {"state": "none", "context": ""}
+    overview = data["projects_overview"]
+    assert overview["state"] == "ok"
+    assert (overview["total"], overview["active_count"], overview["archived_count"]) == (3, 2, 1)
+    assert overview["truncated"] is False
+    assert overview["active"] == [
+        {"id": linked["id"], "title": linked["title"], "stage": linked["stage"], "status": "active",
+         "objective_preview": linked["objective"][:159] + "…",
+         "tasks": {"pending": 2, "in_progress": 1, "completed": 1}},
+        {"id": unlinked["id"], "title": unlinked["title"], "stage": unlinked["stage"], "status": "active",
+         "objective_preview": unlinked["objective"], "tasks": {"pending": 0, "in_progress": 0, "completed": 0}},
+    ]
+    assert overview["archived"] == [
+        {"id": archived["id"], "title": archived["title"], "stage": archived["stage"], "status": "archived"},
+    ]
+    assert "活跃课题 2 个（归档 1 个）" in summary
+    assert "本地论文 1 篇" in summary
+    spec = next(spec for spec in registry.dynamic_tool_specs() if spec["name"] == "get_research_context")
+    assert spec["description"] == (
+        "读取全部已规划的科研课题清单与阶段进展、当前会话绑定课题目标、个人研究记忆及本地论文库篇数"
+        "（即使当前对话未绑定单课题也能查全局项目总数与详情）。"
+    )
+
+
+def test_get_research_context_bound_session_returns_both_bound_and_global_overview(research_context_db):
+    store = ProjectStore()
+    bound = _create_project(store, 1, objective="核对课题一的定量结论")
+    _create_project(store, 2)
+    _create_project(store, 3, archived=True)
+    session = {"research_project": {"id": bound["id"], "title_at_bind": bound["title"]}}
+
+    data, _ = _read_research_context(build_default_research_tools({"session": session}))
+    assert data["project"]["state"] == "used"
+    assert bound["objective"] in data["project"]["context"]
+    overview = data["projects_overview"]
+    assert (overview["state"], overview["total"], overview["active_count"], overview["archived_count"]) == (
+        "ok", 3, 2, 1,
+    )
+
+
+def test_get_research_context_empty_project_store_is_ok_and_read_only(research_context_db):
+    registry = build_default_research_tools()
+    expected = {"state": "ok", "total": 0, "active_count": 0, "archived_count": 0,
+                "active": [], "archived": [], "truncated": False}
+
+    data, _ = _read_research_context(registry)
+    assert data["projects_overview"] == expected
+    assert not research_context_db.exists()
+    assert not research_context_db.with_name("tasks.db").exists()
+
+    assert ProjectStore().list() == []
+    original = research_context_db.read_bytes()
+    research_context_db.chmod(0o444)
+    try:
+        data, _ = _read_research_context(registry)
+    finally:
+        research_context_db.chmod(0o644)
+    assert data["projects_overview"] == expected
+    assert research_context_db.read_bytes() == original
+    assert not research_context_db.with_name("tasks.db").exists()
+
+
+def test_get_research_context_truncates_active_and_archived_lists_cleanly(research_context_db):
+    store = ProjectStore()
+    with store.connection() as conn:
+        for number in range(1, 35):
+            store.create({"request_id": f"{number:032x}", "title": f"{number:02d}" + "课" * 118,
+                          "objective": "目标" * 110}, connection=conn)
+        conn.execute("UPDATE research_projects SET updated_at=CAST(substr(title, 1, 2) AS INTEGER)")
+        conn.execute("UPDATE research_projects SET status='archived' WHERE updated_at > 22")
+
+    data, _ = _read_research_context(build_default_research_tools())
+    overview = data["projects_overview"]
+    assert (overview["total"], overview["active_count"], overview["archived_count"]) == (34, 22, 12)
+    assert [p["id"] for p in overview["active"]] == [f"{n:032x}" for n in range(22, 2, -1)]
+    assert [p["id"] for p in overview["archived"]] == [f"{n:032x}" for n in range(34, 24, -1)]
+    assert overview["truncated"] is True
+
+
+@pytest.mark.parametrize("failure", ["bytes", "row", "directory", "symlink", "store_error", "locked"])
+def test_get_research_context_reports_unavailable_on_storage_errors(research_context_db, monkeypatch, failure):
+    db = research_context_db
+    if failure == "bytes":
+        db.write_bytes(b"not a sqlite db")
+    elif failure == "row":
+        store = ProjectStore()
+        _create_project(store, 1)
+        with store.connection() as conn:
+            conn.execute("UPDATE research_projects SET stage='broken'")
+    elif failure == "directory":
+        db.mkdir()
+    elif failure == "symlink":
+        target = db.with_name("target.db")
+        ProjectStore(target).list()
+        db.symlink_to(target)
+    else:
+        error = ProjectStorageError("corrupt") if failure == "store_error" else sqlite3.OperationalError("locked")
+        list_projects = Mock(side_effect=error)
+        monkeypatch.setattr(ProjectStore, "list", list_projects)
+
+    data, summary = _read_research_context(build_default_research_tools())
+    assert data["projects_overview"] == {
+        "state": "unavailable", "total": None, "active_count": None, "archived_count": None,
+        "active": [], "archived": [], "truncated": False,
+    }
+    assert "科研项目库不可用" in summary
+    if failure == "bytes":
+        assert db.read_bytes() == b"not a sqlite db"
+    if failure in {"store_error", "locked"}:
+        list_projects.assert_called_once_with(include_archived=True)
+
+
+def test_get_research_context_keeps_projects_when_task_storage_is_corrupt(research_context_db):
+    store = ProjectStore()
+    project = _create_project(store, 1)
+    tasks = TaskStore()
+    task = tasks.create({"title": "待做", "due_at": 4_000_000_000})
+    store.link(project["id"], {"task_id": task["id"], "revision": project["revision"]})
+    tasks.path.write_bytes(b"not a sqlite db")
+
+    data, _ = _read_research_context(build_default_research_tools())
+    overview = data["projects_overview"]
+    assert overview["state"] == "ok"
+    assert overview["active_count"] == 1
+    assert overview["active"][0]["tasks"] == {
+        "pending": None, "in_progress": None, "completed": None, "state": "unavailable",
+    }
 
 
 def test_read_paper_section_keeps_ordered_directory_with_long_text(monkeypatch, tmp_path):
