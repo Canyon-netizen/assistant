@@ -27,19 +27,24 @@
 /* Tab 栏 */
 #settings-modal .settings-tabs {
   display: flex;
+  align-items: stretch;
+  gap: 2px;
   border-bottom: 1px solid var(--border, #2a3038);
-  padding: 0 20px;
+  padding: 0 14px;
+  overflow-x: auto;
   flex-shrink: 0;
 }
 #settings-modal .settings-tabs .tab {
-  padding: 14px 18px;
+  padding: 13px 10px;
   border: none;
   background: none;
   cursor: pointer;
   border-bottom: 2px solid transparent;
   color: var(--fg-dim, #9aa0a6);
-  font-size: var(--fs-md, 14px);
+  font-size: var(--fs-base, 13px);
   font-family: inherit;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: all 0.2s;
 }
 #settings-modal .settings-tabs .tab:hover { color: var(--fg, #e8eaed); }
@@ -361,6 +366,57 @@
 /* 非当前 provider 的字段整块隐藏（!important：盖过设置搜索的显隐标记） */
 #settings-modal .llm-hidden { display: none !important; }
 
+/* 可折叠高级参数与可选第三方源 Key */
+#settings-modal details.settings-advanced {
+  margin: 18px 0;
+  border: 1px solid var(--border, #2a3038);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg-input, #232830);
+  padding: 0 14px;
+}
+#settings-modal details.settings-advanced > summary {
+  cursor: pointer;
+  padding: 11px 0;
+  font-size: var(--fs-base, 13px);
+  font-weight: 500;
+  color: var(--fg, #e8eaed);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+#settings-modal details.settings-advanced > summary::-webkit-details-marker { display: none; }
+#settings-modal details.settings-advanced > summary::after {
+  content: '▸';
+  color: var(--fg-dim, #9aa0a6);
+  font-size: var(--fs-sm, 12px);
+  transition: transform 0.15s ease;
+}
+#settings-modal details.settings-advanced[open] > summary::after {
+  transform: rotate(90deg);
+}
+#settings-modal details.settings-advanced > summary:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--accent));
+  outline-offset: 2px;
+  border-radius: var(--radius-sm, 4px);
+}
+#settings-modal details.settings-advanced[open] {
+  padding-bottom: 10px;
+}
+#settings-modal details.settings-advanced .setting-section-title:first-of-type {
+  margin-top: 8px;
+}
+#settings-modal #settings-web-search-optional-keys[data-mode="single"] {
+  margin: 0;
+  border: none;
+  background: transparent;
+  padding: 0;
+}
+#settings-modal #settings-web-search-optional-keys[data-mode="single"] > summary {
+  display: none;
+}
+
 /* 设置分组标题 */
 #settings-modal .setting-section-title {
   font-size: var(--fs-sm, 12px);
@@ -373,14 +429,46 @@
 }
 #settings-modal .setting-section-title:first-child { margin-top: 0; }
 
+/* 内联反馈条（取代原生阻塞 alert） */
+#settings-modal .settings-inline-feedback {
+  margin: 0;
+  padding: 10px 24px;
+  border-top: 1px solid var(--border, #2a3038);
+  border-left: 3px solid var(--accent, #4a9eff);
+  background: var(--bg-input, #232830);
+  color: var(--fg, #e8eaed);
+  font-size: var(--fs-sm, 12px);
+  line-height: 1.55;
+  white-space: pre-line;
+  flex-shrink: 0;
+}
+#settings-modal .settings-inline-feedback[data-state="warn"] {
+  border-left-color: var(--warning);
+  color: var(--warning);
+}
+#settings-modal .settings-inline-feedback[data-state="error"] {
+  border-left-color: var(--error);
+  color: var(--error);
+}
+#settings-modal .settings-inline-feedback[data-state="ok"] {
+  border-left-color: var(--success);
+  color: var(--success);
+}
+
 /* 底部按钮栏 */
 #settings-modal .settings-footer {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: 10px;
   padding: 16px 24px;
   border-top: 1px solid var(--border, #2a3038);
   flex-shrink: 0;
+}
+#settings-modal .settings-footer .settings-footer-note {
+  font-size: var(--fs-sm, 12px);
+  color: var(--fg-dim, #9aa0a6);
+  margin-right: 4px;
 }
 #settings-modal .settings-footer button {
   padding: 9px 22px;
@@ -600,7 +688,8 @@
     <div class="settings-tabs">
       <button class="tab active" data-tab="general">通用</button>
       <button class="tab" data-tab="llm">LLM</button>
-      <button class="tab" data-tab="models">模型</button>
+      <button class="tab" data-tab="web-search">联网检索</button>
+      <button class="tab" data-tab="models">本地模型与向量</button>
       <button class="tab" data-tab="memory">个人记忆</button>
       <button class="tab" data-tab="im-bot">IM 机器人</button>
       <button class="tab" data-tab="shortcuts">快捷键</button>
@@ -781,78 +870,84 @@
           <span class="llm-status-text">等待检测云端接口…</span>
         </div>
 
-        <!-- 上下文窗口（A-038 上下文条的分母）。与 provider 无关，所以不加 data-llm-provider -->
-        <div class="setting-section-title">上下文</div>
-        <div class="setting-row" data-keywords="上下文 context window 窗口 token 上限 长度 32k 128k">
-          <label>上下文窗口</label>
-          <div class="hint-row context-window-row">
-            <select id="settings-context-preset" aria-label="上下文窗口预设">
-              <option value="">自定义</option>
-              <option value="32768">32k</option>
-              <option value="65536">64k</option>
-              <option value="131072">128k</option>
-              <option value="200000">200k</option>
-              <option value="1000000">1M</option>
+        <!-- 高级上下文与推理参数（与 provider 无关，默认折叠降噪） -->
+        <details class="settings-advanced" id="settings-llm-advanced">
+          <summary>高级上下文与推理参数</summary>
+          <!-- 上下文窗口（A-038 上下文条的分母）。与 provider 无关，所以不加 data-llm-provider -->
+          <div class="setting-section-title">上下文</div>
+          <div class="setting-row" data-keywords="上下文 context window 窗口 token 上限 长度 32k 128k">
+            <label>上下文窗口</label>
+            <div class="hint-row context-window-row">
+              <select id="settings-context-preset" aria-label="上下文窗口预设">
+                <option value="">自定义</option>
+                <option value="32768">32k</option>
+                <option value="65536">64k</option>
+                <option value="131072">128k</option>
+                <option value="200000">200k</option>
+                <option value="1000000">1M</option>
+              </select>
+              <input type="number" id="settings-context-window" min="1024" max="1048576" step="1024"
+                     inputmode="numeric" placeholder="32768">
+            </div>
+            <div class="field-hint">状态栏「已用 X / Y」里的 Y 就是这个值。程序会**先向服务商接口探测**模型真实上限，探不到才用这里填的；<code>32768</code> 只是保守默认值，可能小于模型真实上限。允许 1024 ~ 1048576。</div>
+          </div>
+
+          <!-- 推理档位（标准 / 🧠 思考 / ⚡ Ultra）。与 provider 无关，三条协议都用得上。 -->
+          <div class="setting-section-title">推理</div>
+          <div class="setting-row" data-keywords="推理 档位 思考 深度思考 ultra 标准 思考模式 reasoning thinking">
+            <label>默认推理档位</label>
+            <select id="settings-reasoning" class="reasoning-select" aria-label="默认推理档位">
+              <option value="default">默认</option>
+              <option value="low">推理 低</option>
+              <option value="medium">推理 中</option>
+              <option value="high">推理 高</option>
+              <option value="xhigh">推理 超高</option>
+              <option value="max">推理 最高</option>
             </select>
-            <input type="number" id="settings-context-window" min="1024" max="1048576" step="1024"
-                   inputmode="numeric" placeholder="32768">
+            <div class="field-hint">
+              六档与 MiniMax 官方客户端同名。每档同时下发
+              <code>reasoning_effort</code> 与一个<b>按倍率抬高的输出上限</b>。<br>
+              ⚠ 实测 <code>reasoning_effort</code> 在 Anthropic 端点上<b>未被采纳</b>
+              （六档思考字数无差异），所以真正让档位产生区别的是输出上限 ——
+              这一点是实测生效的。<br>
+              聊天页输入框旁有同一个下拉，可临时切档而不改这里的默认值。
+            </div>
           </div>
-          <div class="field-hint">状态栏「已用 X / Y」里的 Y 就是这个值。程序会**先向服务商接口探测**模型真实上限，探不到才用这里填的；<code>32768</code> 只是保守默认值，可能小于模型真实上限。允许 1024 ~ 1048576。</div>
-        </div>
+          <div class="setting-row" id="settings-paper-budget-row" data-keywords="论文 思考 token 预算 llama.cpp 正文">
+            <label>论文思考块预算（token）</label>
+            <input type="number" id="settings-paper-budget" min="0" max="32767" step="1" inputmode="numeric" placeholder="留空：保持服务默认">
+            <div class="field-hint">仅服务器llama.cpp、明确打开思考的单篇方法阅读使用。按思考块计数，总输出上限仍独立限制；预算需小于本次总上限。0立即结束思考，留空保持服务默认。此处是请求值，执行情况仍需核对。</div>
+          </div>
+          <div class="setting-row" data-keywords="ultra 上限 max_tokens 输出 截断 长度 16384">
+            <label>档位阶梯基数（输出上限）</label>
+            <input type="number" id="settings-effort-base" min="1024" max="32768" step="1024"
+                   inputmode="numeric" placeholder="2048">
+            <div class="field-hint">
+              各档实际输出上限 = 这个值 × <code>0 / 2 / 4 / 6 / 10 / 16</code>（对应默认→最高），
+              封顶 32768。默认档不覆盖、直接用 LLM 设置里的「最大输出」。<br>
+              为什么封顶 32768 而不是更高：65536 token 纯生成要 655 秒（实测约 100 token/秒），
+              留一倍余量超过 11 分钟，塞不进任何合理超时 —— 那样「最高档」会变成
+              <b>必然超时</b>，等于废掉。而 16384 实测已能完整答完不截断。<br>
+              实测 MiniMax-M3 同一道长任务：<code>2048</code> → 回答被硬截断
+              （<code>stop_reason=max_tokens</code>），<code>4096</code> 仍会截断，
+              <code>16384</code> 才完整答完且正文约为 2048 下的 2.2 倍。
+              思考 token 也从这个上限里扣。
+            </div>
+          </div>
+        </details>
+      </div>
 
-        <!-- 推理档位（标准 / 🧠 思考 / ⚡ Ultra）。与 provider 无关，三条协议都用得上。 -->
-        <div class="setting-section-title">推理</div>
-        <div class="setting-row" data-keywords="推理 档位 思考 深度思考 ultra 标准 思考模式 reasoning thinking">
-          <label>默认推理档位</label>
-          <select id="settings-reasoning" class="reasoning-select" aria-label="默认推理档位">
-            <option value="default">默认</option>
-            <option value="low">推理 低</option>
-            <option value="medium">推理 中</option>
-            <option value="high">推理 高</option>
-            <option value="xhigh">推理 超高</option>
-            <option value="max">推理 最高</option>
-          </select>
-          <div class="field-hint">
-            六档与 MiniMax 官方客户端同名。每档同时下发
-            <code>reasoning_effort</code> 与一个<b>按倍率抬高的输出上限</b>。<br>
-            ⚠ 实测 <code>reasoning_effort</code> 在 Anthropic 端点上<b>未被采纳</b>
-            （六档思考字数无差异），所以真正让档位产生区别的是输出上限 ——
-            这一点是实测生效的。<br>
-            聊天页输入框旁有同一个下拉，可临时切档而不改这里的默认值。
-          </div>
-        </div>
-        <div class="setting-row" id="settings-paper-budget-row" data-keywords="论文 思考 token 预算 llama.cpp 正文">
-          <label>论文思考块预算（token）</label>
-          <input type="number" id="settings-paper-budget" min="0" max="32767" step="1" inputmode="numeric" placeholder="留空：保持服务默认">
-          <div class="field-hint">仅服务器llama.cpp、明确打开思考的单篇方法阅读使用。按思考块计数，总输出上限仍独立限制；预算需小于本次总上限。0立即结束思考，留空保持服务默认。此处是请求值，执行情况仍需核对。</div>
-        </div>
-        <div class="setting-row" data-keywords="ultra 上限 max_tokens 输出 截断 长度 16384">
-          <label>档位阶梯基数（输出上限）</label>
-          <input type="number" id="settings-effort-base" min="1024" max="32768" step="1024"
-                 inputmode="numeric" placeholder="2048">
-          <div class="field-hint">
-            各档实际输出上限 = 这个值 × <code>0 / 2 / 4 / 6 / 10 / 16</code>（对应默认→最高），
-            封顶 32768。默认档不覆盖、直接用 LLM 设置里的「最大输出」。<br>
-            为什么封顶 32768 而不是更高：65536 token 纯生成要 655 秒（实测约 100 token/秒），
-            留一倍余量超过 11 分钟，塞不进任何合理超时 —— 那样「最高档」会变成
-            <b>必然超时</b>，等于废掉。而 16384 实测已能完整答完不截断。<br>
-            实测 MiniMax-M3 同一道长任务：<code>2048</code> → 回答被硬截断
-            （<code>stop_reason=max_tokens</code>），<code>4096</code> 仍会截断，
-            <code>16384</code> 才完整答完且正文约为 2048 下的 2.2 倍。
-            思考 token 也从这个上限里扣。
-          </div>
-        </div>
-
-        <!-- ── 联网搜索 ── -->
+      <!-- ── 独立「联网检索」Tab ── -->
+      <div id="tab-web-search" class="tab-panel">
         <div class="setting-section-title" id="web-search-title">联网搜索</div>
-        <div class="setting-row" data-keywords="联网 搜索 web search 检索 查资料">
+        <div class="setting-row form-group" data-keywords="联网 搜索 web search 检索 查资料">
           <label>对话前先搜索</label>
           <input type="checkbox" id="settings-web-search-enabled">
           <div class="field-hint">打开后，发送消息前会先查一遍资料，把结果作为参考资料一起交给模型。
             <b>查的是哪一片由下面的「搜索源」决定</b>；出厂默认只有 arXiv 一条腿（只覆盖论文）。
             寒暄和「你能做什么」这类不需要查资料的问题会直接跳过，不会白等。</div>
         </div>
-        <div class="setting-row" data-keywords="搜索源 provider 搜索引擎 searxng bing duckduckgo 博查 bocha arxiv 论文">
+        <div class="setting-row form-group" data-keywords="搜索源 provider 搜索引擎 searxng bing duckduckgo 博查 bocha arxiv 论文">
           <label>搜索源</label>
           <select id="settings-web-search-provider">
             <option value="arxiv">arXiv 论文（免 Key、给标题摘要原文）</option>
@@ -881,31 +976,34 @@
             <br>OpenAlex 与 Crossref 都带相关性闸门：检索式太泛时会拒收
             （宁可显示没找到，也不把无关论文当证据注入）。</div>
         </div>
-        <div class="setting-row" data-keywords="博查 bocha 搜索 key 密钥">
-          <label>博查 API Key</label>
-          <input type="password" id="settings-web-search-bocha-key" placeholder="留空表示未配置" autocomplete="off">
-          <div class="field-hint">在 <code>open.bochaai.com</code> 注册后领取，新用户免费 1000 次调用。填上就能用。</div>
-        </div>
-        <div class="setting-row" data-keywords="bing 必应 搜索 key 密钥">
-          <label>Bing API Key</label>
-          <input type="password" id="settings-web-search-bing-key" placeholder="留空表示未配置" autocomplete="off">
-        </div>
-        <div class="setting-row" data-keywords="google cse 自定义搜索 key cx 引擎 id">
-          <label>Google CSE Key / CX</label>
-          <input type="password" id="settings-web-search-cse-key" placeholder="Key" autocomplete="off">
-          <input type="text" id="settings-web-search-cse-cx" placeholder="CX（搜索引擎 ID）" autocomplete="off">
-        </div>
-        <div class="setting-row" data-keywords="searxng 地址 url 实例">
-          <label>SearXNG 地址</label>
-          <input type="text" id="settings-web-search-searxng-url" placeholder="https://your-searxng.example.com" autocomplete="off">
-          <div class="field-hint">很多公共实例禁用了 <code>format=json</code>，那样用不了；自建或确认支持 JSON 接口的实例才有效。</div>
-        </div>
+        <details class="settings-advanced ws-optional-keys" id="settings-web-search-optional-keys" data-mode="auto">
+          <summary>可选第三方源 Key（博查 / Google CSE / SearXNG）</summary>
+          <div class="setting-row form-group" data-ws-provider="bocha" data-keywords="博查 bocha 搜索 key 密钥">
+            <label>博查 API Key</label>
+            <input type="password" id="settings-web-search-bocha-key" placeholder="留空表示未配置" autocomplete="off">
+            <div class="field-hint">在 <code>open.bochaai.com</code> 注册后领取，新用户免费 1000 次调用。填上就能用。</div>
+          </div>
+          <div class="setting-row form-group" data-ws-provider="bing" data-keywords="bing 必应 搜索 key 密钥" hidden>
+            <label>Bing API Key</label>
+            <input type="password" id="settings-web-search-bing-key" placeholder="留空表示未配置" autocomplete="off">
+          </div>
+          <div class="setting-row form-group" data-ws-provider="google_cse" data-keywords="google cse 自定义搜索 key cx 引擎 id">
+            <label>Google CSE Key / CX</label>
+            <input type="password" id="settings-web-search-cse-key" placeholder="Key" autocomplete="off">
+            <input type="text" id="settings-web-search-cse-cx" placeholder="CX（搜索引擎 ID）" autocomplete="off">
+          </div>
+          <div class="setting-row form-group" data-ws-provider="searxng" data-keywords="searxng 地址 url 实例">
+            <label>SearXNG 地址</label>
+            <input type="text" id="settings-web-search-searxng-url" placeholder="https://your-searxng.example.com" autocomplete="off">
+            <div class="field-hint">很多公共实例禁用了 <code>format=json</code>，那样用不了；自建或确认支持 JSON 接口的实例才有效。</div>
+          </div>
+        </details>
         <div class="llm-status" id="settings-web-search-status">
           <span class="llm-dot" aria-hidden="true"></span>
           <span class="llm-status-text">联网搜索状态未检测</span>
         </div>
 
-        <div class="setting-row" data-keywords="测试 搜索 试试">
+        <div class="setting-row form-group" data-keywords="测试 搜索 试试">
           <label>测试搜索</label>
           <button type="button" class="llm-btn" id="settings-web-search-test"
                   data-llm-action="test-web-search">试一下</button>
@@ -933,7 +1031,7 @@
             <tr><td>换行</td><td><kbd>Shift</kbd> + <kbd>Enter</kbd></td></tr>
             <tr><td>打开设置</td><td><kbd>Cmd</kbd> + <kbd>,</kbd></td></tr>
             <tr><td>新建对话</td><td><kbd>Cmd</kbd> + <kbd>N</kbd></td></tr>
-            <tr><td>搜索对话</td><td><kbd>Cmd</kbd> + <kbd>K</kbd></td></tr>
+            <tr><td>打开全局命令面板</td><td><kbd>Cmd</kbd> + <kbd>K</kbd></td></tr>
             <tr><td>关闭弹窗</td><td><kbd>Esc</kbd></td></tr>
           </tbody>
         </table>
@@ -952,11 +1050,16 @@
       </div>
     </div>
 
+    <!-- 内联反馈区（取代阻塞式原生 alert） -->
+    <div id="settings-inline-feedback" class="settings-inline-feedback" role="status" aria-live="polite" hidden></div>
+
     <!-- 底部按钮 -->
     <div class="settings-footer">
-      <button class="btn-reset" onclick="resetSettings()" title="把所有设置恢复为默认值">恢复默认</button>
-      <button class="btn-cancel" onclick="closeSettings()">取消</button>
-      <button class="btn-save" onclick="saveSettings()">保存</button>
+      <button type="button" class="btn-reset" onclick="resetSettings()" title="把所有设置恢复为默认值">恢复默认</button>
+      <span id="settings-footer-note" class="settings-footer-note">本页外观设置修改后即时生效</span>
+      <button type="button" class="btn-cancel" id="settings-btn-cancel" onclick="closeSettings()" hidden>取消</button>
+      <button type="button" class="btn-save" id="settings-btn-save" onclick="saveSettings()" hidden>保存</button>
+      <button type="button" class="btn-cancel" id="settings-btn-close" onclick="closeSettings()">关闭</button>
     </div>
   </div>
 </div>

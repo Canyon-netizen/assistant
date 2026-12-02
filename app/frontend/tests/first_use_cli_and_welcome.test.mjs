@@ -29,7 +29,7 @@ function element(value = '') {
   const classes = new Set();
   const events = new Map();
   return {
-    value, textContent: '', style: {},
+    value, textContent: '', style: {}, dataset: {}, hidden: false,
     classList: {
       add: key => classes.add(key), remove: key => classes.delete(key),
       toggle: (key, on) => on ? classes.add(key) : classes.delete(key),
@@ -41,9 +41,10 @@ function element(value = '') {
 }
 
 function harness(handler) {
-  const ids = Object.fromEntries(['onboarding-modal', 'ob-cli-config', 'ob-cli-provider', 'ob-cli-model',
+  const ids = Object.fromEntries(['onboarding-modal', 'ob-inline-feedback', 'ob-cli-config', 'ob-cli-provider', 'ob-cli-model',
     'ob-cli-status-hint', 'ob-ollama-config', 'ob-openai-config', 'ob-api-key', 'ob-connection-result']
     .map(id => [id, element()]));
+  ids['ob-inline-feedback'].hidden = true;
   const select = ids['ob-cli-provider'];
   select.value = 'minimax_code';
   select.options = providers.map((value, i) => ({ value, textContent: labels[i], label: labels[i] }));
@@ -185,7 +186,9 @@ test('检测失败仍可保存，但空模型也必须出现在持久化回执�
   await h.call('obNextStep');
   assert.match(h.hint.textContent, /检测失败.*HTTP 503.*继续保存/);
   assert.equal(await h.call('obSaveConfig'), false);
-  assert.match(h.alerts[0], /不一致.*llm_model/);
+  assert.deepEqual(h.alerts, []);
+  assert.equal(h.ids['ob-inline-feedback'].hidden, false);
+  assert.match(h.ids['ob-inline-feedback'].textContent, /不一致.*llm_model/);
   exactReceipt = true;
   assert.equal(await h.call('obSaveConfig'), true);
 });

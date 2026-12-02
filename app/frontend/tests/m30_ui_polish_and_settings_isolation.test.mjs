@@ -48,20 +48,24 @@ test('会话计数只更新编辑器标签，设置里的通用标签保持原�
   assert.equal(generalTab.textContent, '通用');
 });
 
-test('设置内容区只有七个独立面板，联网搜索的设置项都属于 LLM', () => {
+test('设置内容区有八个独立面板，联网检索设置项归属独立 tab-web-search', () => {
   const modal = settingsDocument().querySelector('#settings-modal');
   const content = modal.querySelector('.settings-content');
   assert.deepEqual(content.children.map(panel => panel.id),
-    ['tab-memory', 'tab-general', 'tab-llm', 'tab-models', 'tab-im-bot', 'tab-shortcuts', 'tab-about']);
+    ['tab-memory', 'tab-general', 'tab-llm', 'tab-web-search', 'tab-models', 'tab-im-bot', 'tab-shortcuts', 'tab-about']);
   assert.ok(content.children.every(panel => hasClass(panel, 'tab-panel')));
-  assert.equal(content.querySelectorAll('.tab-panel').length, 7);
+  assert.equal(content.querySelectorAll('.tab-panel').length, 8);
+  const webSearch = content.querySelector('#tab-web-search');
   const llm = content.querySelector('#tab-llm');
   const searchControls = walk(modal).filter(node =>
     node.id === 'web-search-title' || node.id.startsWith('settings-web-search-'));
   for (const id of ['web-search-title', 'settings-web-search-enabled', 'settings-web-search-test-q']) {
     assert.ok(searchControls.some(control => control.id === id), id);
   }
-  for (const control of searchControls) assert.equal(llm.querySelector('#' + control.id), control, control.id);
+  for (const control of searchControls) {
+    assert.equal(webSearch.querySelector('#' + control.id), control, control.id);
+    assert.equal(llm.querySelector('#' + control.id), null, control.id);
+  }
 });
 
 test('设置关闭按钮独立于标签切换，通用页保留有样式的配置向导入口', () => {

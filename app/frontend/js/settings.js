@@ -1,6 +1,72 @@
 // app/frontend/js/settings.js (A-021-1)
 // 设置面板逻辑：Tab 切换 + 设置读写
 
+const SETTINGS_FORM_TABS = ['llm', 'web-search'];
+const SETTINGS_TAB_FOOTER_NOTES = {
+  general: '本页外观设置修改后即时生效',
+  models: '本页设置由页内按钮独立保存或即时生效',
+  memory: '本页设置由页内按钮独立保存',
+  'im-bot': '本页设置由页内按钮独立保存',
+  shortcuts: '本页快捷键修改后即时生效',
+  about: '当前为版本与关于信息页',
+};
+
+function hasSettingsClass(el, name) {
+  if (!el) return false;
+  if (el.classList && typeof el.classList.contains === 'function') return el.classList.contains(name);
+  return String(el.className || '').split(/\s+/).includes(name);
+}
+
+function getActiveSettingsTab() {
+  const modal = document.getElementById('settings-modal');
+  const root = modal && typeof modal.querySelectorAll === 'function' ? modal : document;
+  if (typeof root.querySelectorAll === 'function') {
+    const panels = root.querySelectorAll('.tab-panel');
+    for (const panel of panels || []) {
+      if (hasSettingsClass(panel, 'active') && panel.id) {
+        return panel.id.replace(/^tab-/, '');
+      }
+    }
+    const tabs = root.querySelectorAll('.settings-tabs .tab');
+    for (const tab of tabs || []) {
+      if (hasSettingsClass(tab, 'active') && tab.dataset?.tab) {
+        return tab.dataset.tab;
+      }
+    }
+  }
+  return '';
+}
+
+function setSettingsFeedback(message, state = '') {
+  const box = document.getElementById('settings-inline-feedback');
+  if (!box) return;
+  const text = message ? String(message) : '';
+  box.textContent = text;
+  box.hidden = !text;
+  if (box.dataset) box.dataset.state = text ? state : '';
+}
+
+function syncSettingsFooter() {
+  const activeTab = getActiveSettingsTab() || 'general';
+  const isFormTab = SETTINGS_FORM_TABS.includes(activeTab);
+  const saveBtn = document.getElementById('settings-btn-save');
+  const cancelBtn = document.getElementById('settings-btn-cancel');
+  const closeBtn = document.getElementById('settings-btn-close');
+  const noteEl = document.getElementById('settings-footer-note');
+  if (saveBtn) saveBtn.hidden = !isFormTab;
+  if (cancelBtn) cancelBtn.hidden = !isFormTab;
+  if (closeBtn) closeBtn.hidden = isFormTab;
+  if (noteEl) {
+    noteEl.hidden = isFormTab;
+    noteEl.textContent = SETTINGS_TAB_FOOTER_NOTES[activeTab] || '本页设置即时生效或由页内按钮独立保存';
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.syncSettingsFooter = syncSettingsFooter;
+  window.setSettingsFeedback = setSettingsFeedback;
+}
+
 /**
  * 打开设置面板
  */
@@ -20,6 +86,8 @@ function openSettings() {
     return;
   }
   modal.classList.add('open');
+  setSettingsFeedback('');
+  syncSettingsFooter();
   syncLLMSettingsSection();
   loadSettingsToUI();
   refreshLLMStatus();
@@ -31,6 +99,7 @@ function openSettings() {
 function closeSettings() {
   const modal = document.getElementById('settings-modal');
   if (modal) modal.classList.remove('open');
+  setSettingsFeedback('');
   syncLLMSettingsSection();
 }
 
@@ -59,6 +128,8 @@ function initSettingsTabs() {
     const panel = (modal && typeof modal.querySelector === 'function' && modal.querySelector(`#tab-${tab.dataset.tab}`))
       || document.getElementById(`tab-${tab.dataset.tab}`);
     if (panel) panel.classList.add('active');
+    setSettingsFeedback('');
+    syncSettingsFooter();
     syncLLMSettingsSection();
   });
 }
@@ -177,9 +248,11 @@ async function loadSettingsToUI() {
 
     syncLLMProviderUI();
     renderLLMStatus();
+    syncWebSearchProviderUI();
     // 联网搜索状态条也要在加载时就说清「配置齐没齐」——
     // 否则它停在静态文案上，用户看不出哪些 Key 还没填。
     renderWebSearchConfigNote();
+    syncSettingsFooter();
 
   } catch (e) {
     console.warn('[settings] 加载设置失败:', e.message);
@@ -277,9 +350,96 @@ function bindContextWindowControls() {
 }
 
 /**
- * 保存设置
+ * 保存设置（按当前激活的表单 Tab 隔离校验与保存，不跨 Tab 误伤）
  */
 async function saveSettings() {
+  const reportFeedback = (msg, state = 'error') => {
+    const fb = document.getElementById('settings-inline-feedback');
+    if (fb) {
+      fb.textContent = msg || '';
+      fb.hidden = !msg;
+      if (fb.dataset) fb.dataset.state = msg ? state : '';
+    }
+    if (msg && typeof showToast === 'function') showToast(msg);
+    else if (msg && !fb && typeof console !== 'undefined' && console.warn) console.warn('[settings]', msg);
+  };
+
+  reportFeedback('', '');
+
+  const activeTab = (function () {
+    const modal = document.getElementById('settings-modal');
+    const scope = modal && typeof modal.querySelectorAll === 'function' ? modal : document;
+    if (scope && typeof scope.querySelectorAll === 'function') {
+      const panels = scope.querySelectorAll('.tab-panel');
+      for (const panel of panels || []) {
+        const isActive = panel && (
+          (panel.classList && typeof panel.classList.contains === 'function')
+            ? panel.classList.contains('active')
+            : String(panel.className || '').split(/\s+/).includes('active')
+        );
+        if (isActive && panel.id) {
+          return panel.id.replace(/^tab-/, '');
+        }
+      }
+    }
+    return '';
+  })();
+
+  // ── 联网检索 Tab 独立保存：不触发 LLM 必填项校验 ──
+  if (activeTab === 'web-search') {
+    const wsPayload = {
+      web_search_enabled: (document.getElementById('settings-web-search-enabled')?.checked) || false,
+      web_search_provider: (document.getElementById('settings-web-search-provider')?.value) || 'auto',
+      web_search_searxng_url: (document.getElementById('settings-web-search-searxng-url')?.value || '').trim(),
+      web_search_cse_cx: (document.getElementById('settings-web-search-cse-cx')?.value || '').trim(),
+    };
+    const typedWsKeys = [];
+    for (const [id, field, slot] of [
+      ['settings-web-search-bocha-key', 'web_search_bocha_key', 'bocha'],
+      ['settings-web-search-bing-key', 'web_search_bing_key', 'bing'],
+      ['settings-web-search-cse-key', 'web_search_cse_key', 'cse'],
+    ]) {
+      const v = (document.getElementById(id)?.value || '').trim();
+      if (v && v !== '***') {
+        wsPayload[field] = v;
+        typedWsKeys.push({ id, slot, value: v });
+      }
+    }
+
+    try {
+      const resp = await fetch('/settings', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(wsPayload),
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok) {
+        throw new Error(data?.detail || data?.error || data?.message || ('HTTP ' + resp.status));
+      }
+      const applied = (data && typeof data.applied === 'number') ? data.applied : null;
+      if (applied === 0) {
+        throw new Error('后端没有接受任何一项设置（applied=0），配置未生效');
+      }
+
+      for (const item of typedWsKeys) {
+        if (typeof _wsKeySaved === 'object' && _wsKeySaved) _wsKeySaved[item.slot] = true;
+        const input = document.getElementById(item.id);
+        if (input && input.value.trim() === item.value) input.value = '';
+      }
+      if (typeof _wsKeyLoaded !== 'undefined') _wsKeyLoaded = true;
+      if (typeof renderWebSearchConfigNote === 'function') renderWebSearchConfigNote();
+
+      closeSettings();
+      if (typeof showToast === 'function') {
+        const n = applied == null ? '' : `（已写入 ${applied} 项）`;
+        showToast(`联网检索设置已保存${n}`);
+      }
+    } catch (e) {
+      reportFeedback('保存失败，配置**没有**生效：' + e.message + '。面板已保持打开，改完再试一次。', 'error');
+    }
+    return;
+  }
+
   const theme = document.querySelector('input[name="settings-theme"]:checked')?.value || 'system';
   const accent = document.getElementById('settings-accent')?.value || 'blue';
   const fontSize = document.getElementById('settings-font-size')?.value || 'medium';
@@ -297,8 +457,7 @@ async function saveSettings() {
   if (contextWindow === null) {
     const msg = `上下文窗口需要是 ${CONTEXT_WINDOW_MIN} ~ ${CONTEXT_WINDOW_MAX} 之间的整数`
       + '（留空或超出范围都会让「已用 X / Y」的百分比失真）';
-    if (typeof showToast === 'function') showToast(msg);
-    else alert(msg);
+    reportFeedback(msg, 'warn');
     return;
   }
 
@@ -308,13 +467,9 @@ async function saveSettings() {
   // 必填项没填全就别存：存下去等于把回复通道切成一个必坏的状态
   const missing = llmMissingFields(provider);
   if (missing.length) {
-    const msg = `「${LLM_PROVIDER_LABEL[provider]}」还差必填项：\n· ${missing.join('\n· ')}`;
+    const msg = `「${LLM_PROVIDER_LABEL[provider]}」还差必填项：${missing.join('；')}`;
     syncLLMProviderUI();
-    if (typeof showToast === 'function') {
-      showToast(msg.replace(/\n· /g, '；'));
-    } else {
-      alert(msg);
-    }
+    reportFeedback(msg, 'warn');
     return;
   }
 
@@ -323,7 +478,7 @@ async function saveSettings() {
   const paperBudget = budgetRaw === '' ? null : Number(budgetRaw);
   if (paperBudget !== null && (!/^\d+$/.test(budgetRaw) || !Number.isInteger(paperBudget) || paperBudget < 0 || paperBudget > 32767)) {
     const msg = '论文思考token上限需为0到32767的整数或留空';
-    if (typeof showToast === 'function') showToast(msg); else alert(msg);
+    reportFeedback(msg, 'warn');
     return;
   }
 
@@ -345,11 +500,6 @@ async function saveSettings() {
       if (!Number.isFinite(n)) return 2048;
       return Math.min(Math.max(n, 1024), 32768);
     })(),
-    // ── 联网搜索 ──
-    web_search_enabled: (document.getElementById('settings-web-search-enabled')?.checked) || false,
-    web_search_provider: (document.getElementById('settings-web-search-provider')?.value) || 'auto',
-    web_search_searxng_url: (document.getElementById('settings-web-search-searxng-url')?.value || '').trim(),
-    web_search_cse_cx: (document.getElementById('settings-web-search-cse-cx')?.value || '').trim(),
   };
 
   if (budgetElement) payload.paper_reasoning_budget_tokens = paperBudget;
@@ -360,19 +510,6 @@ async function saveSettings() {
     payload.llm_api_key = llmKey;
   } else if (_llmKeyConfigured && !reusable && provider === 'llama_cpp') {
     payload.llm_api_key = '';
-  }
-
-  // 联网搜索的 Key 同理：空值表示「保持后端已存的」，不覆盖。
-  // 否则用户只想改个搜索源、没碰 Key 框，就会把已存的 Key 洗掉。
-  for (const id of ['settings-web-search-bocha-key',
-                    'settings-web-search-bing-key',
-                    'settings-web-search-cse-key']) {
-    const v = (document.getElementById(id)?.value || '').trim();
-    if (v) {
-      if (id.includes('bocha')) payload.web_search_bocha_key = v;
-      else if (id.includes('bing')) payload.web_search_bing_key = v;
-      else payload.web_search_cse_key = v;
-    }
   }
 
   try {
@@ -429,8 +566,7 @@ async function saveSettings() {
     }
   } catch (e) {
     // 失败时**不关面板**：用户的输入还在，关掉等于逼他重填一遍
-    alert('保存失败，配置**没有**生效：' + e.message
-      + '\n\n面板已保持打开，改完再试一次。');
+    reportFeedback('保存失败，配置**没有**生效：' + e.message + '。面板已保持打开，改完再试一次。', 'error');
   }
 }
 
@@ -445,6 +581,8 @@ async function resetSettings() {
     return;
   }
 
+  setSettingsFeedback('');
+
   try {
     const resp = await fetch('/api/settings/reset', { method: 'POST' });
     let data = null;
@@ -456,7 +594,9 @@ async function resetSettings() {
 
     if (!resp.ok || !data || data.status !== 'ok') {
       const msg = (data && (data.message || data.error)) || `HTTP ${resp.status}`;
-      alert('重置失败：' + msg);
+      const errMsg = '重置失败：' + msg;
+      setSettingsFeedback(errMsg, 'error');
+      if (typeof showToast === 'function') showToast(errMsg, { type: 'error' });
       return;
     }
 
@@ -470,10 +610,14 @@ async function resetSettings() {
       /* localStorage 不可用时忽略 */
     }
 
-    alert('已恢复默认设置，页面即将刷新。');
+    const okMsg = '已恢复默认设置，页面即将刷新。';
+    setSettingsFeedback(okMsg, 'ok');
+    if (typeof showToast === 'function') showToast(okMsg);
     location.reload();
   } catch (e) {
-    alert('重置失败：' + (e && e.message ? e.message : e));
+    const errMsg = '重置失败：' + (e && e.message ? e.message : e);
+    setSettingsFeedback(errMsg, 'error');
+    if (typeof showToast === 'function') showToast(errMsg, { type: 'error' });
   }
 }
 
@@ -1108,6 +1252,7 @@ async function loadCliModels(provider) {
 }
 
 function syncLLMSettingsSection() {
+  syncSettingsFooter();
   const modal = document.getElementById('settings-modal');
   const panel = document.getElementById('tab-llm');
   if (modal && panel && modal !== _llmSettingsObservedModal && typeof MutationObserver !== 'undefined') {
@@ -1116,6 +1261,10 @@ function syncLLMSettingsSection() {
     observer.observe(modal, { attributes: true, attributeFilter: ['class'] });
     // 搜索设置也会切换面板或隐藏所有面板。
     observer.observe(panel, { attributes: true, attributeFilter: ['class', 'style'] });
+    const webSearchPanel = document.getElementById('tab-web-search');
+    if (webSearchPanel) {
+      observer.observe(webSearchPanel, { attributes: true, attributeFilter: ['class', 'style'] });
+    }
   }
   const visible = modal?.classList.contains('open') && panel?.classList.contains('active') && panel.style.display !== 'none';
   const section = visible && _llmProvider === 'codex_cli' ? 'auth'
@@ -1547,6 +1696,56 @@ const _WS_KEY_FOR_PROVIDER = {
   bing: 'settings-web-search-bing-key',
 };
 
+const _WS_SINGLE_CREDENTIAL_PROVIDERS = ['bocha', 'google_cse', 'searxng', 'bing'];
+
+/**
+ * 按当前所选搜索源动态显隐第三方 Key / URL 表单项：
+ * - 免 Key 源（academic_fusion/arxiv/openalex/crossref/minimax_web/duckduckgo）：隐藏全部 Key 表单；
+ * - 单一凭据源（bocha/google_cse/searxng/bing）：展开且仅显示当前源对应项；
+ * - auto：折叠展示「可选第三方源 Key」（博查 / Google CSE / SearXNG）。
+ */
+function syncWebSearchProviderUI() {
+  const provEl = document.getElementById('settings-web-search-provider');
+  const provider = (provEl && provEl.value) || 'auto';
+  const optDetails = document.getElementById('settings-web-search-optional-keys');
+  const rows = typeof document.querySelectorAll === 'function'
+    ? Array.from(document.querySelectorAll('[data-ws-provider]'))
+    : [];
+
+  const isSingle = _WS_SINGLE_CREDENTIAL_PROVIDERS.includes(provider);
+  const isAuto = provider === 'auto';
+
+  if (optDetails) {
+    if (isAuto) {
+      optDetails.hidden = false;
+      if (optDetails.dataset && optDetails.dataset.mode !== 'auto') {
+        optDetails.open = false;
+      }
+      if (optDetails.dataset) optDetails.dataset.mode = 'auto';
+    } else if (isSingle) {
+      optDetails.hidden = false;
+      if (optDetails.dataset) optDetails.dataset.mode = 'single';
+      optDetails.open = true;
+    } else {
+      optDetails.hidden = true;
+      if (optDetails.dataset) optDetails.dataset.mode = 'none';
+      optDetails.open = false;
+    }
+  }
+
+  for (const row of rows) {
+    const target = row && row.dataset ? row.dataset.wsProvider : '';
+    if (!target) continue;
+    if (isAuto) {
+      row.hidden = target === 'bing';
+    } else if (isSingle) {
+      row.hidden = target !== provider;
+    } else {
+      row.hidden = true;
+    }
+  }
+}
+
 function renderWebSearchConfigNote() {
   const el = document.getElementById('settings-web-search-status');
   if (!el) return;
@@ -1768,6 +1967,21 @@ function initLLMProvider() {
       }
       syncLLMProviderUI();
       renderLLMStatus();
+    }
+    if (t.id === 'settings-web-search-bocha-key' || t.id === 'settings-web-search-bing-key' ||
+        t.id === 'settings-web-search-cse-key' || t.id === 'settings-web-search-cse-cx' ||
+        t.id === 'settings-web-search-searxng-url') {
+      renderWebSearchConfigNote();
+    }
+  });
+
+  // 联网搜索源 / 开关变更时动态显隐 Key 表单并刷新状态行
+  document.addEventListener('change', (e) => {
+    const t = e.target;
+    if (!t) return;
+    if (t.id === 'settings-web-search-provider' || t.id === 'settings-web-search-enabled') {
+      syncWebSearchProviderUI();
+      renderWebSearchConfigNote();
     }
   });
 }

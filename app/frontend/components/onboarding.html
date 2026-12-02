@@ -157,6 +157,48 @@
   font-size: 14px;
 }
 
+/* 内联错误/状态提示条 & 完成页高对比警告框（取代阻塞式 alert） */
+.ob-inline-feedback,
+.ob-finish-warning {
+  margin: 0 0 14px;
+  padding: 11px 14px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--warning) 48%, transparent);
+  border-left: 4px solid var(--warning);
+  background: color-mix(in srgb, var(--warning) 12%, var(--bg-surface, var(--bg-elevated, transparent)));
+  color: var(--fg-strong, var(--fg));
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-line;
+  text-align: left;
+}
+.ob-inline-feedback[hidden],
+.ob-finish-warning[hidden] { display: none; }
+.ob-inline-feedback[data-state="error"],
+.ob-finish-warning[data-state="error"] {
+  border-color: color-mix(in srgb, var(--error) 52%, transparent);
+  border-left-color: var(--error);
+  background: color-mix(in srgb, var(--error) 12%, var(--bg-surface, var(--bg-elevated, transparent)));
+}
+.ob-inline-feedback[data-state="ok"] {
+  border-color: color-mix(in srgb, var(--success) 45%, transparent);
+  border-left-color: var(--success);
+  background: color-mix(in srgb, var(--success) 10%, var(--bg-surface, var(--bg-elevated, transparent)));
+}
+.ob-finish-warning p {
+  margin: 0;
+  color: var(--fg-strong, var(--fg));
+  font-size: 13px;
+}
+.ob-finish-warning-actions {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ob-finish-warning-actions[hidden],
+#ob-finish-back-step2[hidden] { display: none; }
+
 /* 按钮 */
 .ob-actions {
   display: flex;
@@ -275,6 +317,8 @@
       <button type="button" class="ob-step-dot" data-ob-step="3" onclick="obGoToStep(3)">3 · 导入论文</button>
       <button type="button" class="ob-step-dot" data-ob-step="4" onclick="obGoToStep(4)">4 · 飞书互联与完成</button>
     </nav>
+
+    <div id="ob-inline-feedback" class="ob-inline-feedback" role="alert" aria-live="polite" hidden></div>
 
     <!-- Step 1: 选择 LLM 来源 -->
     <div class="ob-step active" data-ob-step="1">
@@ -418,9 +462,15 @@
     <!-- Step 4: 完成 -->
     <div class="ob-step" data-ob-step="4">
       <div class="ob-finish">
-        <div class="icon">🎉</div>
-        <h3 id="ob-finish-title">配置已保存</h3>
+        <div class="icon" id="ob-finish-icon">🎉</div>
+        <h3 id="ob-finish-title">完成设置</h3>
         <p id="ob-finish-text">点击"完成"开始使用 Research Assistant</p>
+      </div>
+      <div id="ob-finish-warning" class="ob-finish-warning" role="alert" aria-live="polite" hidden>
+        <p id="ob-finish-warning-text"></p>
+        <div class="ob-finish-warning-actions" id="ob-finish-warning-actions" hidden>
+          <button type="button" id="ob-finish-back-step2" class="ob-inline-button ob-btn-secondary" onclick="obGoToStep(2)" hidden>返回第 2 步保存</button>
+        </div>
       </div>
       <div id="ob-suggest-questions" style="display:none;margin-bottom:12px;"></div>
       <section id="ob-feishu-card" class="ob-feishu-card" aria-labelledby="ob-feishu-title">
