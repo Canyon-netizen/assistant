@@ -204,18 +204,19 @@ def _db_stats(db: Path) -> Dict[str, Any]:
                 #   取决于怎么调用它**。与本文件 :45 的 `_ROOT` 插入 + :231/:551
                 #   的 `from scripts.score_papers import …` 是同一套写法。
                 try:
-                    from scripts.backfill_embeddings import NON_SEMANTIC_SECTIONS as _NSS
+                    from core.sections import is_reference_section as _is_ref_sec
                 except Exception:                                  # noqa: BLE001
-                    try:
-                        from backfill_embeddings import NON_SEMANTIC_SECTIONS as _NSS
-                    except Exception:                              # noqa: BLE001
-                        _NSS = ()
-                if _NSS:
-                    _marks = ", ".join("?" * len(_NSS))
-                    out["non_semantic_chunks"] = conn.execute(
-                        "SELECT count(*) FROM chunks WHERE "
-                        "LOWER(TRIM(COALESCE(section,''))) IN (%s)" % _marks,
-                        list(_NSS)).fetchone()[0]
+                    _is_ref_sec = None
+                if _is_ref_sec is not None:
+                    # ⚠⚠ 按 distinct section 聚合再走权威精判 `core.sections.is_reference_section`，
+                    # 与 `/api/papers/debts` 及 `backfill_embeddings` 保持单一口径
+                    # （覆盖 "9. References" / "References 635" 等编号/页码形态）。
+                    all_sec_rows = conn.execute(
+                        "SELECT section, COUNT(*) FROM chunks GROUP BY section"
+                    ).fetchall()
+                    out["non_semantic_chunks"] = sum(
+                        int(n) for sec, n in all_sec_rows if _is_ref_sec(sec)
+                    )
                     # ⚠⚠⚠ 2026-10-14 修**减法**（第二个病根，更隐蔽）：
                     #   `non_semantic_chunks` 数的是名单段的**全部**块
                     #   （**含已经向量化的**），而 `chunks_without_vector` 数的
@@ -228,14 +229,18 @@ def _db_stats(db: Path) -> Dict[str, Any]:
                     #   （:163-169 明写「部分覆盖静默通过，2026-10-07 真发生过」）。
                     #
                     # ⇒ 该减的必须是「名单段里**真的没向量**的那些」。
-                    out["non_semantic_without_vector"] = conn.execute(
-                        "SELECT count(*) FROM chunks WHERE "
-                        "LOWER(TRIM(COALESCE(section,''))) IN (%s) AND "
-                        "id NOT IN (SELECT chunk_id FROM embeddings)" % _marks,
-                        list(_NSS)).fetchone()[0]
+                    gap_sec_rows = conn.execute(
+                        "SELECT c.section, COUNT(*) "
+                        "FROM chunks c LEFT JOIN embeddings e ON e.chunk_id = c.id "
+                        "WHERE e.chunk_id IS NULL "
+                        "GROUP BY c.section"
+                    ).fetchall()
+                    out["non_semantic_without_vector"] = sum(
+                        int(n) for sec, n in gap_sec_rows if _is_ref_sec(sec)
+                    )
                 else:
                     out["non_semantic_chunks"] = 0
-                    # ⚠⚠ **不许静默归零**：拿不到名单时呈现层必须知道，
+                    # ⚠⚠ **不许静默归零**：拿不到判据时呈现层必须知道，
                     # ⚠ 否则 `cw_real` 会把「无法判断」当成「没有缺口」。
                     out["non_semantic_without_vector"] = None
                 out["orphan_vectors"] = conn.execute(

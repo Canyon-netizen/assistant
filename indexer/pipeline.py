@@ -23,7 +23,7 @@ if str(_ROOT) not in sys.path:
 from db import connect  # noqa: E402
 from core.paths import data_path  # noqa: E402
 from db.indexer.paper_schema import upsert_paper_meta_fts  # noqa: E402
-from db.fts_shape import fts_insert_chunk, fts_delete_paper  # noqa: E402
+from db.fts_shape import fts_insert_chunk, fts_delete_paper, fts_is_external  # noqa: E402
 from indexer.chunker import chunk_by_section  # noqa: E402
 # ⚠⚠ `cjk_segment` 在本文件**不再被直接调用**（分段挪进 `fts_insert_chunk` 内部），
 # 但它**仍要从这里再导出** —— 外部代码按 `from indexer.pipeline import cjk_segment`
@@ -293,6 +293,12 @@ def index_pdf(conn, pdf_path: str, paper_id: Optional[str] = None,
     except sqlite3.Error:
         掉的向量 = 0
 
+    # ⚠⚠ external content 形状下，`INSERT OR REPLACE INTO papers` 会因
+    # `PRAGMA foreign_keys = ON` 先级联删掉该 pid 的 `chunks`；若等到后面才调
+    # `fts_delete_paper(conn, pid)`，它查 `chunks` 会得到空集，留下 `chunks_fts` 幽灵行。
+    # 因此必须在 `papers` 写操作（可能触发级联删除）之前先清 FTS 索引。
+    fts_delete_paper(conn, pid)
+
     # papers 表**一直有** abstract 列，但这里的 INSERT 从来没带上过 ——
     # arXiv 之外的论文摘要恒为空。正文段落冒充摘要的必须标出来
     # （沿用 paper_summarizer 的来源标记：section / body_para / none）。
@@ -446,10 +452,20 @@ def scan_and_index(papers_dir: str = "workspace/papers", db_path: str = _DEFAULT
 def rebuild(db_path: str = _DEFAULT_DB, papers_dir: str = "workspace/papers"):
     """全量重建：清空 chunks/embeddings/fts 后重索引（papers 元数据保留）。"""
     conn = connect(db_path)
-    conn.execute("DELETE FROM chunks_fts")
-    conn.execute("DELETE FROM embeddings")
-    conn.execute("DELETE FROM chunks")
-    conn.commit()
+    try:
+        if fts_is_external(conn):
+            # external content 形状下直接 DELETE 会回内容表扫描，内容缺失/不同步时
+            # 既清不掉幽灵行也可能报 malformed；必须先发 FTS5 `delete-all` 命令清空倒排索引，
+            # 再删 embeddings / chunks。
+            fts_tbl = "chunks_fts"
+            conn.execute("INSERT INTO %s(%s) VALUES('delete-all')" % (fts_tbl, fts_tbl))
+        else:
+            conn.execute("DELETE FROM chunks_fts")
+        conn.execute("DELETE FROM embeddings")
+        conn.execute("DELETE FROM chunks")
+        conn.commit()
+    finally:
+        conn.close()
     print("已清空索引，开始重建...")
     scan_and_index(papers_dir, db_path)
 

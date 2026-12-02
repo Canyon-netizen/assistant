@@ -752,3 +752,51 @@ def test_degraded_envelope_has_all_three_legs():
 def _tmpname() -> str:
     import tempfile
     return str(Path(tempfile.mkdtemp()) / "papers.db")
+
+
+def test_body_leg_detects_empty_external_fts_as_stale(tmp_path):
+    from contextlib import closing
+
+    from db.fts_shape import fts_is_external
+
+    db = tmp_path / "ext.db"
+    with closing(_make_db(db)) as conn:
+        assert fts_is_external(conn)
+        assert conn.execute("SELECT COUNT(*) FROM chunks_fts").fetchone()[0] == 3
+
+    assert _legs(db)["body"] == {"state": "stale", "rows": 0}
+
+
+def test_body_leg_ok_and_ghost_stale_on_external_fts(tmp_path):
+    from contextlib import closing
+
+    from db.fts_shape import fts_insert_chunk, fts_is_external
+
+    db = tmp_path / "ext.db"
+    with closing(_make_db(db)) as conn:
+        assert fts_is_external(conn)
+        for chunk_id, text, paper_id in conn.execute(
+            "SELECT id, text, paper_id FROM chunks"
+        ):
+            fts_insert_chunk(conn, chunk_id, text, paper_id)
+        conn.commit()
+        assert _legs(db)["body"] == {"state": "ok", "rows": 3}
+
+        conn.execute("PRAGMA foreign_keys = OFF")
+        ghost = conn.execute(
+            "INSERT INTO chunks (paper_id, seq, section, text) VALUES (?, ?, ?, ?)",
+            (paper_id, 1, "Introduction", "orphaned body"),
+        ).lastrowid
+        fts_insert_chunk(conn, ghost, "orphaned body", paper_id)
+        conn.execute("DELETE FROM chunks WHERE id = ?", (ghost,))
+        conn.commit()
+
+    assert _legs(db)["body"] == {"state": "stale", "rows": 4}
+
+
+def test_connect_sets_60s_busy_timeout(tmp_path):
+    from contextlib import closing
+
+    db = tmp_path / "bt.db"
+    with closing(_make_db(db)), closing(library._connect(db)) as conn:
+        assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 60000
