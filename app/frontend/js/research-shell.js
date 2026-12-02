@@ -87,7 +87,7 @@
     if(typeof data.db_exists!=='boolean' || typeof data.degraded!=='boolean' ||
       !['papers','chunks','embedded'].every(k=>Number.isSafeInteger(data[k]) && data[k]>=0) || !legs ||
       !['body','meta'].every(k=>legs[k] && ['ok','missing','stale','unknown'].includes(legs[k].state) && Number.isSafeInteger(legs[k].rows) && legs[k].rows>=0) ||
-      !legs.vector || !['ok','partial','none','missing','mismatch','unknown'].includes(legs.vector.state) ||
+      !legs.vector || !['ok','partial','none','missing','mismatch','busy','unreachable','unknown'].includes(legs.vector.state) ||
       !Number.isSafeInteger(legs.vector.rows) || legs.vector.rows<0 ||
       typeof legs.vector.configured!=='string' || !Array.isArray(legs.vector.models) ||
       legs.vector.models.some(m=>typeof m!=='string'))throw new Error('论文索引状态无法判读');
@@ -131,15 +131,22 @@
         const good=meta==='ok' && body==='ok';
         keyword=capability('关键词检索',good?'索引数量一致':'索引需检查',`${d.papers.toLocaleString('zh-CN')} 篇论文。${good?'标题/摘要与正文索引数量一致；本次没有执行查询。':'部分索引缺失、数量不一致或未知；查询结果可能不完整。'}`,'papers','检索本地论文',good?'observed':'warning');
         const pct=Number.isFinite(v.covered_pct)?`（覆盖 ${v.covered_pct}%）`:'';
-        const backendNote=v.backend_detail?` ${v.backend_detail}。`:'';
+        const backendDetail=typeof v.backend_detail==='string'?v.backend_detail.trim():'';
+        const backendNote=backendDetail?` ${backendDetail.replace(/。+$/,'')}。`:'';
+        const remedy=typeof v.remedy==='string'?v.remedy.trim():'';
+        const vecPrefix=v.configured?`${v.configured} · ${v.rows.toLocaleString('zh-CN')} 条向量${pct}。`:`${v.rows.toLocaleString('zh-CN')} 条向量${pct}。`;
         const detail=v.state==='ok'?`${v.configured} · ${v.rows.toLocaleString('zh-CN')} 条向量。${backendNote}库存匹配当前模型；输入主题并选择语义相关性，查询后查看本次状态。`:
-          v.state==='partial'?`${v.configured} · ${v.rows.toLocaleString('zh-CN')} 条向量${pct}。${backendNote}可用于语义和跨语言检索（参考文献段按策略跳过）。`:
+          v.state==='partial'?`${v.configured} · ${v.rows.toLocaleString('zh-CN')} 条向量${pct}。${backendNote}库存匹配当前模型（参考文献段按策略跳过）；输入主题并选择语义相关性，查询后查看本次状态。`:
+          v.state==='busy'?[vecPrefix,backendDetail||'嵌入后端响应过慢或繁忙，查询在超时内算不出向量。',remedy?`建议：${remedy}`:''].filter(Boolean).join(' '):
+          v.state==='unreachable'?[vecPrefix,backendDetail||'嵌入后端当前不可达，无法计算查询向量。',remedy?`建议：${remedy}`:''].filter(Boolean).join(' '):
           v.state==='mismatch'?`库内模型 ${v.models.join('、')} 与当前 ${v.configured||'未配置模型'} 不匹配。`:
           ['none','missing'].includes(v.state)?'当前模型没有可用向量库存；仍可尝试关键词查询。':'当前向量库存无法判读。';
-        const semStatus=v.state==='ok'?(v.backend_state==='ok'?'向量已就绪':'实际检索尚待验证'):
-          v.state==='partial'?(v.backend_state==='ok'?`向量已就绪${pct}`:`部分覆盖${pct}`):
+        const semStatus=v.state==='ok'?(v.backend_state==='ok'?'库存与后端就绪 · 待首次检索验证':'实际检索尚待验证'):
+          v.state==='partial'?(v.backend_state==='ok'?`部分覆盖${pct} · 待首次检索验证`:`部分覆盖${pct}`):
+          v.state==='busy'?'嵌入服务繁忙':
+          v.state==='unreachable'?'嵌入服务不可达':
           v.state==='mismatch'?'嵌入模型不匹配':['none','missing'].includes(v.state)?'尚无匹配向量':'状态未知';
-        const semTone=(v.state==='ok'||v.state==='partial')&&v.backend_state==='ok'?'observed':v.state==='mismatch'?'warning':'unknown';
+        const semTone=['mismatch','busy','unreachable'].includes(v.state)?'warning':'unknown';
         semantic=capability('语义检索',semStatus,detail,'papers','去文献库验证',semTone);
       }
     }

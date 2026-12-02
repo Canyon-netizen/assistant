@@ -202,7 +202,7 @@ test('打开自动拉取三份快照并轮询，关闭清理定时器并丢弃�
   assert.equal(h.modal().open, true);
   assert.equal(h.find('pending-approvals').textContent, '1');
   assert.equal(h.find('running-count').textContent, '1');
-  assert.equal(h.find('router-status').textContent, '在线');
+  assert.equal(h.find('router-status').textContent, '总控服务可达 · 路由配置未声明');
   assert.match(h.find('task-list').textContent, /推理加速论文调研[\s\S]*git_worktree[\s\S]*ollama \/ qwen3.6:27b[\s\S]*1,250 Token[\s\S]*核对引文/);
   assert.match(h.find('task-list').textContent, /sandbox_dir/);
   assert.equal(h.find('tab-router')['aria-selected'], 'true');
@@ -472,8 +472,27 @@ test('服务暂不可用时显示错误，保留派单目标并在刷新后恢�
   assert.equal(h.find('dispatch-submit').disabled, false);
   h.intercept(null);
   await h.panel.refresh();
-  assert.equal(h.find('router-status').textContent, '在线');
+  assert.equal(h.find('router-status').textContent, '总控服务可达 · 路由配置未声明');
   assert.equal(h.find('load-feedback').textContent, '');
+});
+
+test('路由器状态按 router_configured 如实区分在线、未配置与未声明', async () => {
+  const h = harness();
+  h.intercept(({path}) => path === '/overview'
+    ? json({status: 'ok', router_configured: false, counts: {running: 0}, pending_approvals: 0})
+    : null);
+  await h.panel.open();
+  assert.equal(h.find('router-status').textContent, '未配置路由器（仅本地任务）');
+
+  h.intercept(({path}) => path === '/overview'
+    ? json({status: 'ok', router_configured: true, counts: {running: 0}, pending_approvals: 0})
+    : null);
+  await h.panel.refresh();
+  assert.equal(h.find('router-status').textContent, '在线');
+
+  h.intercept(null);
+  await h.panel.refresh();
+  assert.equal(h.find('router-status').textContent, '总控服务可达 · 路由配置未声明');
 });
 
 test('Track 1 的计数与巡检回执可读取，累计巡检缺失时显示未知值', async () => {
