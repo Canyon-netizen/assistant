@@ -474,3 +474,158 @@ def test_盘点代价不会随调用次数线性涨(db, monkeypatch):
     per_call = (time.perf_counter() - t0) / 5
     assert per_call < 0.5, (
         "5 次调用平均每次 %.3f s ⇒ 缓存没生效（真库上这是 2.5 s/次）" % per_call)
+
+
+def test_并发等锁后age_seconds不为负数(db, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, local
+    from types import SimpleNamespace
+
+    writer_in_payload = Event()
+    reader_waiting = Event()
+    release_writer = Event()
+    reader = local()
+    reader_times = []
+    now = 1000.0
+    real_lock = library._debt_cache["lock"]
+    real_payload = library._debts_payload
+
+    def fake_time():
+        if getattr(reader, "active", False):
+            reader_times.append(now)
+        return now
+
+    class ObservedLock:
+        def __enter__(self):
+            nonlocal now
+            if getattr(reader, "active", False):
+                assert real_lock.locked(), "读线程应当遇到已持有的锁"
+                reader_waiting.set()
+                real_lock.acquire()
+                now = 1005.5
+            else:
+                real_lock.acquire()
+
+        def __exit__(self, *exc):
+            real_lock.release()
+
+    def paused_payload(*args, **kwargs):
+        writer_in_payload.set()
+        assert release_writer.wait(timeout=5)
+        return real_payload(*args, **kwargs)
+
+    def read_debts():
+        reader.active = True
+        return library.debts()
+
+    monkeypatch.setattr(library, "time", SimpleNamespace(time=fake_time))
+    monkeypatch.setitem(library._debt_cache, "lock", ObservedLock())
+    monkeypatch.setattr(library, "_debts_payload", paused_payload)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        writer = pool.submit(library.debts)
+        try:
+            assert writer_in_payload.wait(timeout=5)
+            now = 1001.0
+            waiter = pool.submit(read_debts)
+            assert reader_waiting.wait(timeout=5)
+            now = 1005.0
+        finally:
+            release_writer.set()
+        first = writer.result(timeout=5)
+        second = waiter.result(timeout=5)
+
+    assert first["cached"] is False
+    assert first["library"]["papers"] == 4
+    assert library._debt_cache["payloads"][str(db)][1] == 1005.0
+    assert second["cached"] is True
+    assert second["age_seconds"] == 0
+    assert reader_times == [1001.0, 1005.5]
+
+
+def test_delete_paper显式清理embeddings并失效debts缓存(db):
+    from contextlib import closing
+
+    first = library.debts()
+    assert first["library"]["papers"] == 4
+    assert first["library"]["vectors"] == 2
+    assert str(db) in library._debt_cache["payloads"]
+
+    result = library.delete_paper("q1")
+    assert result["status"] == "ok"
+    assert result["deleted"] is True
+    with closing(sqlite3.connect(str(db))) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0] == 0
+        assert conn.execute(
+            "SELECT COUNT(*) FROM chunks WHERE paper_id = 'q1'"
+        ).fetchone()[0] == 0
+    assert str(db) not in library._debt_cache["payloads"]
+
+    second = library.debts()
+    assert second["cached"] is False
+    assert second["library"]["papers"] == 3
+    assert second["library"]["vectors"] == 0
+
+
+def test_delete_paper设置60s_busy_timeout(db, monkeypatch):
+    import re
+
+    statements = []
+    real_connect = sqlite3.connect
+
+    def connect_with_trace(path, *args, **kwargs):
+        assert Path(path) == db
+        conn = real_connect(path, *args, **kwargs)
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(library.sqlite3, "connect", connect_with_trace)
+    assert library.delete_paper("q2")["deleted"] is True
+    busy_timeout = re.compile(r"\s*PRAGMA\s+busy_timeout\s*=\s*(\d+)\s*;?\s*", re.I)
+    assert any(
+        int(match[1]) >= 60000
+        for sql in statements
+        if (match := busy_timeout.fullmatch(sql))
+    ), statements
+
+
+def test_doctor与debts在编号参考文献小节口径一致(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    from db import connect
+    from db.indexer import paper_schema
+    from scripts.doctor_papers import _db_stats
+
+    path = tmp_path / "parity.db"
+    with closing(connect(str(path))) as conn:
+        paper_schema.insert_paper(conn, {"id": "p1", "title": "Section parity"})
+        sections = (
+            "9. References",
+            "23 References",
+            "References 635",
+            "VII. Bibliography",
+            "4 Reference Architecture",
+            "1. Introduction",
+            "References",
+        )
+        for seq, section in enumerate(sections):
+            chunk_id = paper_schema.insert_chunk(
+                conn, "p1", seq, f"Body text for section {section} in the parity fixture.", section
+            )
+            if section == "References":
+                paper_schema.insert_embedding(conn, chunk_id, b"\x00" * 16, 4, "test")
+        conn.commit()
+
+    monkeypatch.setenv("PAPERS_DB", str(path))
+    library._reset_debt_cache()
+    try:
+        stats = _db_stats(path)
+        gap = library.debts()["debts"]["vector_gap"]
+        assert stats["non_semantic_without_vector"] == gap["unfillable_blocks"] == 4
+        assert (
+            stats["chunks_without_vector"] - stats["non_semantic_without_vector"]
+            == gap["fillable_blocks"] == 2
+        )
+        assert stats["non_semantic_chunks"] == 5
+    finally:
+        library._reset_debt_cache()

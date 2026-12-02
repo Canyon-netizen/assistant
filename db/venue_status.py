@@ -78,8 +78,11 @@ _ACCEPT_PATTERNS = [
     # `Published in the IEEE/RSJ International Conference …` 原来要求后面
     # 紧跟 proceedings/journal/transactions，而真实原文在中间插了**会议
     # 全名**（IEEE/RSJ International Conference）。只列三个词太窄。
+    # ⚠ 必须用 (?:...) 分组，否则 `proceedings|journal|transactions|workshop|symposium`
+    #   会成为顶层分支，把 "Submitted to IEEE Transactions..." /
+    #   "Under review at ICML Workshop" 误判为 L1 accepted。
     r"published\s+in\s+(?:the\s+)?[^.]{0,80}?"
-    r"conference|proceedings|journal|transactions|workshop|symposium",
+    r"(?:conference|proceedings|journal|transactions|workshop|symposium)\b",
     # ⚠ `Published in AAAI 2026` / `Published in ECML-PKDD 2026`：
     #   后面跟的是**会议简称**，既不是 conference 也不是 proceedings，
     #   上面那条接不住。但「published in + 会议简称」本身就是强表述。
@@ -115,12 +118,47 @@ _URL_RE = re.compile(r"https?://\S+|\bwww\.\S+", re.I)
 # 会议名 + 年份。用于区分「提到了会议」与「声明被会议接收」。
 # ⚠ 年份用 `[12]\d{3}`（四位）而不是 `[\s,]*'?\d{2,4}?`（可只吃 2 位）——
 #   后者会让 `Nature 2026` 抽出 `Nature 20`（判据实测抓到的）。
-_VENUE_HINT_RE = re.compile(
+# ⚠ 完整期刊/汇刊短语（`IEEE Transactions on ...` / `Journal of ...`）必须优先于
+#   单词刊名（如 `Science`）匹配，且不再允许裸 `Journal of` 截断成残缺片段。
+_FULL_VENUE_TITLE_PAT = (
+    r"\b(?:"
+    r"(?:(?:IEEE|ACM|IEEE/ACM|IEEE/ASME|IEEE/RSJ)\s+)?Transactions\s+on|"
+    r"(?:(?:International|IEEE|ACM|SIAM)\s+)?Journal\s+of"
+    r")\s+"
+    r"(?:(?:the\s+)?(?-i:(?:[A-Z]|\d+[A-Z])[A-Za-z0-9\-&/]*)"
+    r"(?:\s+(?:(?:and|of|the|in|for|on|to|with|&)\s+)?"
+    r"(?-i:(?:[A-Z]|\d+[A-Z])[A-Za-z0-9\-&/]*)){0,10})"
+    r"(?:\s*\([A-Za-z0-9\-/]+\))?"
+    r"(?:[\s,]*'?[12]\d{3})?"
+)
+_FULL_VENUE_LOWER_PAT = (
+    r"\b(?:"
+    r"(?:(?:ieee|acm|ieee/acm|ieee/asme|ieee/rsj)\s+)?transactions\s+on|"
+    r"(?:(?:international|ieee|acm|siam)\s+)?journal\s+of"
+    r")\s+"
+    r"(?:(?:the\s+)?"
+    r"(?!(?:[12]\d{3}|and|of|the|in|for|on|at|to|by|with|as|a|an|vol|no|pp|pages?|figures?)\b)"
+    r"(?-i:[a-z][a-z0-9\-&/]*)"
+    r"(?:\s+(?:(?:and|of|the|in|for|on|to|&)\s+)?"
+    r"(?!(?:[12]\d{3}|and|of|the|in|for|on|at|to|by|with|as|a|an|vol|no|pp|pages?|figures?|"
+    r"accepted|submitted|under|preprint|code|project|website|see|available|special|issue|version)\b)"
+    r"(?-i:[a-z][a-z0-9\-&/]*)){0,10})"
+    r"(?:\s*\([A-Za-z0-9\-/]+\))?"
+    r"(?:[\s,]*'?[12]\d{3})?"
+)
+_FULL_VENUE_RE = re.compile(
+    _FULL_VENUE_TITLE_PAT + "|" + _FULL_VENUE_LOWER_PAT,
+    re.I,
+)
+_SHORT_VENUE_PAT = (
     r"\b("
     r"NeurIPS|NIPS|ICLR|ICML|IJCAI|AAAI|ACL|EMNLP|NAACL|CVPR|ICCV|ECCV|"
-    r"KDD|WWW|AAAS|IROS|ICRA|CoRL|RSS|ColM|WACV|ECML|PAKDD|SIGIR|WAKE|"
-    r"WAISE|Journal\s+of|TPAMI|TACL|TMLR|Nature|Science"
-    r")\b[\s,]*'?(?:[12]\d{3})?",
+    r"KDD|WWW|AAAS|IROS|ICRA|CoRL|RSS|ColM|WACV|ECML(?:-PKDD)?|PAKDD|SIGIR|WAKE|"
+    r"WAISE|TPAMI|TACL|TMLR|Nature|Science"
+    r")\b(?:[\s,]*'?[12]\d{3})?"
+)
+_VENUE_HINT_RE = re.compile(
+    _FULL_VENUE_TITLE_PAT + "|" + _FULL_VENUE_LOWER_PAT + "|" + _SHORT_VENUE_PAT,
     re.I,
 )
 
@@ -159,12 +197,25 @@ def classify(comment: Optional[str], journal_ref: Optional[str] = None,
                 "pending": False}
 
     joined = " || ".join("%s=%s" % (f, v) for f, v in parts)
+    jref = str(journal_ref).strip() if journal_ref and str(journal_ref).strip() else ""
 
     m = _ACCEPT_RE.search(joined)
     if m:
         s, e = max(0, m.start() - 60), min(len(joined), m.end() + 60)
         return {"level": "accepted", "venue": _venue_name(joined),
                 "evidence": joined[s:e], "pending": False}
+
+    # arXiv 的 `journal_ref` 字段本身就是正式出版文献引用（除非误填了 pending 或纯页数）。
+    if jref and not _PENDING_RE.search(jref) and not _PAGE_ONLY_RE.match(jref):
+        pos = joined.find("journal_ref=")
+        if pos >= 0:
+            s = max(0, pos - 20)
+            e = min(len(joined), pos + len("journal_ref=") + len(jref) + 20)
+            ev = joined[s:e]
+        else:
+            ev = "journal_ref=" + jref
+        return {"level": "accepted", "venue": _venue_name(jref) or _venue_name(joined),
+                "evidence": ev[:200], "pending": False}
 
     # 没有接收动词：即使有会议名，最多只能到 L2。
     # ⚠ 2026-10-06 判据实测：`Submitted to NeurIPS 2026, under review` 原来
@@ -204,12 +255,16 @@ def _venue_name(text: str) -> Optional[str]:
     `code: https://anonymous.4open.science/r/Trident-A934` 里的
     `.science` 会命中期刊名 Science，把一段**代码托管网址**报成期刊。
     URL 挖掉后该条正确落到 L3 unknown。
+
+    ⚠ 优先匹配完整期刊/汇刊短语（`IEEE Transactions on ...` / `Journal of ...`），
+    避免把 `"IEEE Transactions on Automation Science"` 截断成 `"Science"`，
+    或把 `"Journal of ..."` 截断成残缺的 `"Journal of"`。
     """
     clean = _URL_RE.sub(" ", text or "")
-    m = _VENUE_HINT_RE.search(clean)
+    m = _FULL_VENUE_RE.search(clean) or _VENUE_HINT_RE.search(clean)
     if not m:
         return None
-    frag = m.group(0).strip().strip("'").strip()
+    frag = m.group(0).strip().strip(",'").strip()
     return re.sub(r"\s+", " ", frag) or None
 
 

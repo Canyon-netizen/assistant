@@ -274,7 +274,8 @@ def _connect(path: Path) -> sqlite3.Connection:
                          kind="no_db",
                          remedy="点右上角「导入 PDF」，或用「配置」里的库路径指向已导入的 papers.db。")
     try:
-        conn = sqlite3.connect(str(path), timeout=5.0)
+        conn = sqlite3.connect(str(path), timeout=60.0)
+        conn.execute("PRAGMA busy_timeout = 60000")
         conn.row_factory = sqlite3.Row
         # 数字字符串与 JSON 数字共用解析，不能用 SQLite CAST 把坏值变成 0 分。
         conn.create_function("assistant_score", 1, _score_from_json, deterministic=True)
@@ -3630,8 +3631,12 @@ def _index_legs(conn: Any, tables: Set[str],
         if table not in tables:
             return {"state": "missing", "rows": 0}
         try:
-            rows = int(conn.execute(
-                "SELECT COUNT(*) FROM %s" % table).fetchone()[0] or 0)
+            if table == "chunks_fts":
+                from db.fts_shape import fts_index_count
+                rows = int(fts_index_count(conn) or 0)
+            else:
+                rows = int(conn.execute(
+                    "SELECT COUNT(*) FROM %s" % table).fetchone()[0] or 0)
         except Exception:
             return {"state": "unknown", "rows": 0}
         return {"state": "ok" if rows == want else "stale", "rows": rows}
@@ -4305,19 +4310,20 @@ def debts() -> Any:
         if (now - at) < _DEBT_TTL_SECONDS:
             out = dict(payload)
             out["cached"] = True
-            out["age_seconds"] = int(now - at)
+            out["age_seconds"] = max(0, int(now - at))
             return out
 
     lock = _debt_cache["lock"]
     with lock:
-        # ⚠ 拿到锁后再查一次：等锁期间可能已经有人算好了。
+        # ⚠ 拿到锁后再查一次：等锁期间可能已经有人算好了；重新取 now 避免负数 age_seconds。
+        now = time.time()
         hit = _debt_cache["payloads"].get(key)
         if hit is not None:
             payload, at = hit
             if (now - at) < _DEBT_TTL_SECONDS:
                 out = dict(payload)
                 out["cached"] = True
-                out["age_seconds"] = int(now - at)
+                out["age_seconds"] = max(0, int(now - at))
                 return out
 
         exists = path.is_file()
@@ -5107,7 +5113,8 @@ def delete_paper(paper_id: str) -> Any:
             "论文库文件不存在（尚未导入或路径不对）", deleted=False, id=paper_id))
 
     try:
-        conn = sqlite3.connect(str(path), timeout=5.0)
+        conn = sqlite3.connect(str(path), timeout=60.0)
+        conn.execute("PRAGMA busy_timeout = 60000")
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
         tables = _tables(conn)
@@ -5149,12 +5156,20 @@ def delete_paper(paper_id: str) -> Any:
             conn.execute("DELETE FROM papers_fts WHERE paper_id = ?", (paper_id,))
         # 2) 下面这些本来靠外键级联；显式再删一遍，兼容外键被关掉的连接
         #    （PRAGMA foreign_keys 是 per-connection 的，别人的连接关着）
+        if "embeddings" in tables and "chunks" in tables:
+            conn.execute(
+                "DELETE FROM embeddings WHERE chunk_id IN "
+                "(SELECT id FROM chunks WHERE paper_id = ?)",
+                (paper_id,),
+            )
         if "chunks" in tables:
             conn.execute("DELETE FROM chunks WHERE paper_id = ?", (paper_id,))
         if "paper_authors" in tables:
             conn.execute("DELETE FROM paper_authors WHERE paper_id = ?", (paper_id,))
         cur = conn.execute("DELETE FROM papers WHERE id = ?", (paper_id,))
         conn.commit()
+        with _debt_cache["lock"]:
+            _debt_cache["payloads"].pop(str(path), None)
         return {"status": "ok", "deleted": True, "id": paper_id,
                 "rows": cur.rowcount}
     except _Degraded as d:

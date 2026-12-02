@@ -381,3 +381,74 @@ def test_l2_venue_only_never_accepted():
               "8 pages, 5 figures, IROS 2026", "TPAMI 2026"):
         r = classify(s)
         assert r["level"] != "accepted", f"L2 被升级成 L1：{s!r} → {r}"
+
+
+def test_pending_transactions_workshop_journal_never_accepted():
+    for text in (
+        "Submitted to IEEE Transactions on Automation Science and Engineering",
+        "Submitted to IEEE Transactions on Robotics, 2026",
+        "Under review at ICML Workshop on Agentic Systems",
+        "Preprint submitted to Journal of Machine Learning Research",
+        "Under review for Symposium on Foundations of Computer Science",
+        "Submitted to Proceedings of NeurIPS 2026",
+    ):
+        assert _ACCEPT_RE.search(text) is None, text
+        result = classify(text)
+        assert result["level"] == "unknown", (text, result)
+        assert result["pending"] is True, (text, result)
+        assert result["venue"] is None, (text, result)
+
+    for text in ("8 pages, workshop submission", "Proceedings template draft"):
+        assert _ACCEPT_RE.search(text) is None, text
+        assert classify(text)["level"] != "accepted", text
+
+
+def test_published_in_transactions_workshop_journal_still_accepted():
+    for text in (
+        "Published in IEEE Transactions on Automation Science and Engineering, 2026",
+        "Published in ICML Workshop on Foundation Models, 2026",
+        "Published in Journal of Machine Learning Research, 2025",
+        "Published in the Proceedings of NeurIPS 2026",
+    ):
+        assert _ACCEPT_RE.search(text), text
+        assert classify(text)["level"] == "accepted", text
+
+
+def test_full_journal_and_transactions_venue_not_truncated():
+    result = classify("Published in IEEE Transactions on Automation Science")
+    assert result["level"] == "accepted"
+    assert result["venue"] == "IEEE Transactions on Automation Science"
+
+    for text, venue in (
+        (
+            "Accepted to IEEE Transactions on Automation Science and Engineering (T-ASE), 2026",
+            "IEEE Transactions on Automation Science and Engineering",
+        ),
+        (
+            "Published in Journal of Machine Learning Research, 2025",
+            "Journal of Machine Learning Research",
+        ),
+    ):
+        result = classify(text)
+        assert result["level"] == "accepted", (text, result)
+        assert venue in (result["venue"] or ""), (text, result)
+
+    result = classify("Published in Journal of")
+    assert result["level"] == "accepted"
+    assert result["venue"] is None
+
+    for text in (
+        "IEEE Transactions on Automation Science, 2026",
+        "Journal of Machine Learning Research 2025",
+    ):
+        result = classify(text)
+        assert result["level"] == "mentioned", (text, result)
+        assert result["venue"] == text
+
+    result = classify(None, journal_ref="IEEE Transactions on Robotics, 2026")
+    assert result["level"] == "accepted"
+    assert "IEEE Transactions on Robotics" in (result["venue"] or "")
+
+    result = classify(None, journal_ref="Submitted to Nature")
+    assert result["level"] == "unknown"
+    assert result["pending"] is True

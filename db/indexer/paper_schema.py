@@ -82,6 +82,8 @@ CREATE TABLE IF NOT EXISTS embeddings (
     model      TEXT NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_embeddings_model ON embeddings(model);
+
 -- 检索日志
 CREATE TABLE IF NOT EXISTS retrieval_log (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -281,11 +283,20 @@ def create_connection(db_path: str = ":memory:") -> sqlite3.Connection:
 
 
 def insert_paper(conn: sqlite3.Connection, paper: Dict[str, Any]) -> None:
-    """插入论文。"""
+    """插入或更新论文（ON CONFLICT DO UPDATE 避免触发 ON DELETE CASCADE 误删 chunks）。"""
     conn.execute("""
-        INSERT OR REPLACE INTO papers
+        INSERT INTO papers
         (id, title, abstract, year, venue, url, pdf_path, citation_count, source)
         VALUES (?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET
+            title = excluded.title,
+            abstract = excluded.abstract,
+            year = excluded.year,
+            venue = excluded.venue,
+            url = excluded.url,
+            pdf_path = excluded.pdf_path,
+            citation_count = excluded.citation_count,
+            source = excluded.source
     """, (
         paper.get("id"), paper.get("title"), paper.get("abstract"),
         paper.get("year"), paper.get("venue"), paper.get("url"),
