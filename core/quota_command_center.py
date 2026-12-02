@@ -1,6 +1,7 @@
 """本机多配额状态、派发计划与 MiniMax 进程控制。"""
 from __future__ import annotations
 
+import ctypes
 import json
 import math
 import os
@@ -208,9 +209,29 @@ def _minimax_state(quota_dir=None, data_dir=None):
     return locations[-1], {}
 
 
+def _is_windows():
+    return sys.platform.startswith("win")
+
+
+def _windows_pid_alive(pid):
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = kernel32.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return ctypes.get_last_error() == 5
+    try:
+        exit_code = ctypes.c_ulong()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+            return False
+        return exit_code.value == 259
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def pid_alive(pid):
     if type(pid) is not int or not 0 < pid <= 2**31 - 1:
         return False
+    if _is_windows() and hasattr(ctypes, "WinDLL"):
+        return _windows_pid_alive(pid)
     try:
         os.kill(pid, 0)
         return True
@@ -635,32 +656,89 @@ def _daemon_script():
 
 
 def _daemon_command(out_dir, data_dir, cache_mode, workers, effort):
-    return [sys.executable, "-u", str(_daemon_script()), "run", "--out-dir", str(out_dir),
+    executable = "python3" if paths.is_frozen() else sys.executable
+    return [executable, "-u", str(_daemon_script()), "run", "--out-dir", str(out_dir),
             "--data-dir", str(data_dir), "--cache-mode", cache_mode, "--workers", str(workers),
             "--models", _MINIMAX_MODEL, "--effort", effort, "--probe-near-s", "60", "--probe-far-s", "300"]
+
+
+def _process_command_line(pid):
+    if _is_windows():
+        cmd = [
+            "powershell", "-NoProfile", "-NonInteractive", "-Command",
+            f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine",
+        ]
+    else:
+        cmd = ["ps", "-p", str(pid), "-o", "command="]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=2, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    command = result.stdout.strip()
+    return command or None
 
 
 def _daemon_pid(pid):
     if not pid_alive(pid):
         return False
+    command = _process_command_line(pid)
+    if not command:
+        return False
+    windows = _is_windows()
     try:
-        result = subprocess.run(["ps", "-p", str(pid), "-o", "command="],
-                                capture_output=True, text=True, timeout=2, check=False)
+        tokens = [tok.strip('"') for tok in shlex.split(command, posix=not windows)]
+    except ValueError:
+        tokens = command.split()
+    if len(tokens) < 2:
+        return False
+    exe_name = re.split(r"[/\\]", tokens[0])[-1]
+    if not re.fullmatch(r"[Pp]ython(?:w|[0-9.]+)?(?:\.exe)?", exe_name):
+        return False
+    index = 1
+    if index < len(tokens) and tokens[index] == "-u":
+        index += 1
+    if index >= len(tokens):
+        return False
+    script_token = tokens[index]
+    expected = str(_daemon_script())
+    script_name = re.split(r"[/\\]", script_token)[-1]
+    if script_token != expected and script_name.lower() != "minimax_quota_daemon.py":
+        return False
+    if index + 1 < len(tokens):
+        nxt = tokens[index + 1]
+        if nxt != "run" and not nxt.startswith("--"):
+            return False
+    return True
+
+
+def _terminate_windows_pid(pid):
+    if hasattr(ctypes, "WinDLL"):
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.OpenProcess(0x0001, False, pid)
+        if handle:
+            try:
+                return bool(kernel32.TerminateProcess(handle, 1))
+            finally:
+                kernel32.CloseHandle(handle)
+        if ctypes.get_last_error() == 87:
+            return False
+    try:
+        result = subprocess.run(
+            ["taskkill", "/PID", str(pid), "/T", "/F"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        return result.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
-    if result.returncode != 0:
-        return False
-    command = result.stdout.strip()
-    # ps 将参数拼成一行。只接受解释器后紧跟脚本名的调用。
-    interpreter = r"(?:\S*/)?[Pp]ython(?:[0-9.]+)?"
-    script = r"(?:\S*/)?minimax_quota_daemon\.py"
-    expected = re.escape(str(_daemon_script()))
-    return re.match(rf"^{interpreter}\s+(?:-u\s+)?(?:{script}|{expected})(?:\s+run)?(?:\s+--|$)", command) is not None
 
 
 def _stop_daemon(pid):
     if not _daemon_pid(pid):
         return None
+    if _is_windows():
+        return pid if _terminate_windows_pid(pid) else None
     try:
         os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
@@ -671,8 +749,15 @@ def _stop_daemon(pid):
 def _supported_cache_mode(requested):
     if requested != "max_yield":
         return requested
+    script = _daemon_script()
+    if not script.is_file():
+        return requested
     # 旧工作树的解析器只支持 ultra。合并后的脚本可直接使用 max_yield。
-    for line in _daemon_script().read_text(encoding="utf-8").splitlines():
+    try:
+        lines = script.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return requested
+    for line in lines:
         if re.search(r'add_argument\(["\']--cache-mode["\']', line):
             return requested if '"max_yield"' in line or "'max_yield'" in line else "ultra"
     return requested
@@ -700,6 +785,23 @@ def control_minimax_daemon(action: Literal["start", "stop"], *, cache_mode="max_
             if stopped is None:
                 result["message"] = "当前没有运行中的 MiniMax 守护进程"
             return result
+        if paths.is_frozen():
+            # 打包态 sys.executable 指向桌面可执行文件，不可用 -u <script> 拉起守护进程，避免撞单实例锁。
+            return dict(
+                status="unavailable",
+                action="start",
+                reason="frozen_runtime",
+                message="当前安装包运行环境不支持通过内置入口启动独立 MiniMax 守护进程。",
+            )
+        script = _daemon_script()
+        if not script.is_file():
+            return dict(
+                status="unavailable",
+                action="start",
+                reason="missing_script",
+                script=str(script),
+                message=f"未找到 MiniMax 守护进程脚本：{script}",
+            )
         if pid is not None:
             if not restart:
                 return dict(status="ok", already_running=True, pid=pid)
@@ -711,9 +813,15 @@ def control_minimax_daemon(action: Literal["start", "stop"], *, cache_mode="max_
                 time.sleep(0.1)
         actual_mode = _supported_cache_mode(cache_mode)
         command = _daemon_command(out_dir, _data_dir(data_dir), actual_mode, workers, effort)
+        popen_kwargs = dict(stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+        if _is_windows():
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            if flags:
+                popen_kwargs["creationflags"] = flags
+        else:
+            popen_kwargs["start_new_session"] = True
         with (out_dir / "daemon_ui_control.log").open("ab") as log:
-            proc = subprocess.Popen(command, start_new_session=True, stdin=subprocess.DEVNULL,
-                                    stdout=log, stderr=subprocess.STDOUT)
+            proc = subprocess.Popen(command, stdout=log, **popen_kwargs)
         atomic_json_write(receipt, {"pid": proc.pid})
         result = dict(status="ok", action="start", pid=proc.pid, cache_mode=actual_mode, workers=workers)
         if actual_mode != cache_mode:

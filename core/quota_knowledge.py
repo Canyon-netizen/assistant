@@ -123,14 +123,17 @@ INSERT INTO audit_findings(
 
 
 def resolve_quota_work_dir(quota_dir: str | Path | None = None) -> Path | None:
-    for candidate in (
-        quota_dir, os.environ.get("RA_QUOTA_WORK_DIR"),
-        paths.resource_root() / "docs" / "minimax_quota_work",
-        paths.data_root() / "minimax_quota_daemon",
-    ):
-        if not candidate:
-            continue
+    resolvers = (
+        lambda: quota_dir,
+        lambda: os.environ.get("RA_QUOTA_WORK_DIR"),
+        lambda: paths.resource_root() / "docs" / "minimax_quota_work",
+        lambda: paths.data_root() / "minimax_quota_daemon",
+    )
+    for resolve in resolvers:
         try:
+            candidate = resolve()
+            if not candidate:
+                continue
             path = Path(candidate).expanduser().resolve()
             if path.is_dir():
                 return path
@@ -371,10 +374,14 @@ def sync_knowledge_index(quota_dir=None, db_path=None, *, max_files: int = 0) ->
 
 @contextmanager
 def _reader(db_path):
-    db = index_db_path(db_path)
+    try:
+        db = index_db_path(db_path)
+    except (OSError, ValueError, RuntimeError):
+        yield None
+        return
     try:
         conn = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=15)
-    except sqlite3.OperationalError:
+    except (OSError, sqlite3.OperationalError, ValueError):
         if db.exists():
             raise
         yield None
@@ -472,9 +479,14 @@ def get_knowledge_document(rel_path: str, *, quota_dir=None, db_path=None,
 
 def knowledge_summary(*, db_path=None, quota_dir=None) -> dict:
     root = resolve_quota_work_dir(quota_dir)
-    db = index_db_path(db_path)
-    with _reader(db) as conn:
-        result = dict(status="ok", indexed=conn is not None, db_exists=db.is_file(),
+    try:
+        db = index_db_path(db_path)
+        db_exists = db.is_file()
+    except (OSError, ValueError, RuntimeError):
+        db_exists = False
+    with _reader(db_path) as conn:
+        status = "unavailable" if (conn is None and root is None) else "ok"
+        result = dict(status=status, indexed=conn is not None, db_exists=db_exists,
                       total_docs=0, by_track={}, total_audit_findings=0,
                       deduplicated_audit_findings=0, by_severity=dict.fromkeys(_SEVERITIES, 0),
                       last_sync_ts=None, work_dir=str(root) if root else None)

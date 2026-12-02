@@ -355,3 +355,121 @@ def test_same_origin_guard(client):
                        headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
     response = client.get(BASE + "/overview", headers={"Origin": "http://testserver"})
     assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+
+
+def test_frozen_mode_blocks_daemon_spawn_and_missing_script_returns_safe_error(tmp_path, monkeypatch):
+    missing_script = tmp_path / "missing_minimax_quota_daemon.py"
+    monkeypatch.setattr(center, "_daemon_script", lambda: missing_script)
+    spawn = Mock()
+    monkeypatch.setattr(center.subprocess, "Popen", spawn)
+
+    assert center._supported_cache_mode("max_yield") == "max_yield"
+
+    monkeypatch.setattr(center.paths, "is_frozen", lambda: True)
+    frozen_res = center.control_minimax_daemon("start", quota_dir=tmp_path, data_dir=tmp_path)
+    assert frozen_res["status"] == "unavailable"
+    assert frozen_res["reason"] == "frozen_runtime"
+    spawn.assert_not_called()
+
+    plan = center.build_flush_dispatch_plan("minimax_5h", center.default_state(), [])
+    argv = shlex.split(plan["dispatch_command"])
+    assert argv[0] == "python3"
+    assert "--cache-mode" in argv
+
+    monkeypatch.setattr(center.paths, "is_frozen", lambda: False)
+    missing_res = center.control_minimax_daemon("start", quota_dir=tmp_path, data_dir=tmp_path)
+    assert missing_res["status"] == "unavailable"
+    assert missing_res["reason"] == "missing_script"
+    spawn.assert_not_called()
+
+
+def test_windows_daemon_pid_and_stop_compatibility(tmp_path, monkeypatch):
+    (tmp_path / "STATE.json").write_text(json.dumps({"pid": 4321}), encoding="utf-8")
+    monkeypatch.setattr(center.sys, "platform", "win32")
+
+    terminated = []
+
+    class FakeKernel32:
+        def OpenProcess(self, access, inherit, pid):
+            return 101 if pid == 4321 else 0
+
+        def GetExitCodeProcess(self, handle, out_ref):
+            out_ref._obj.value = 259
+            return 1
+
+        def TerminateProcess(self, handle, code):
+            terminated.append((handle, code))
+            return 1
+
+        def CloseHandle(self, handle):
+            return 1
+
+    monkeypatch.setattr(center.ctypes, "WinDLL", lambda *args, **kwargs: FakeKernel32(), raising=False)
+    win_cmd = r'"C:\Program Files\Python311\python.exe" -u "C:\repo\scripts\minimax_quota_daemon.py" run --workers 2'
+    run_mock = Mock(return_value=SimpleNamespace(returncode=0, stdout=win_cmd))
+    monkeypatch.setattr(center.subprocess, "run", run_mock)
+
+    res = center.control_minimax_daemon("stop", quota_dir=tmp_path, data_dir=tmp_path)
+    assert res["stopped_pid"] == 4321
+    assert terminated == [(101, 1)]
+    assert all(call.args[0][0] != "ps" for call in run_mock.call_args_list)
+
+    # 非守护进程命令绝不能被误杀
+    terminated.clear()
+    run_mock.return_value = SimpleNamespace(returncode=0, stdout=r"C:\Python311\python.exe -c print(1)")
+    res_other = center.control_minimax_daemon("stop", quota_dir=tmp_path, data_dir=tmp_path)
+    assert res_other["stopped_pid"] is None
+    assert terminated == []
+
+    # 无 WinDLL 时回退 taskkill
+    monkeypatch.delattr(center.ctypes, "WinDLL", raising=False)
+    monkeypatch.setattr(center.os, "kill", Mock())
+    fallback_run = Mock(side_effect=[
+        SimpleNamespace(returncode=0, stdout=win_cmd),
+        SimpleNamespace(returncode=0, stdout=win_cmd),
+        SimpleNamespace(returncode=0, stdout="SUCCESS"),
+    ])
+    monkeypatch.setattr(center.subprocess, "run", fallback_run)
+    res_taskkill = center.control_minimax_daemon("stop", quota_dir=tmp_path, data_dir=tmp_path)
+    assert res_taskkill["stopped_pid"] == 4321
+    assert fallback_run.call_args_list[-1].args[0] == ["taskkill", "/PID", "4321", "/T", "/F"]
+
+
+def test_quota_knowledge_frozen_empty_readonly_fallback(tmp_path, monkeypatch):
+    from core import quota_knowledge as knowledge
+
+    data_dir = tmp_path / "appdata"
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    monkeypatch.delenv("RA_QUOTA_WORK_DIR", raising=False)
+    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(data_dir))
+    monkeypatch.setattr(knowledge.paths, "is_frozen", lambda: True)
+    monkeypatch.setattr(knowledge.paths, "resource_root", lambda: bundle_dir)
+
+    assert knowledge.resolve_quota_work_dir() is None
+    summary = knowledge.knowledge_summary()
+    assert summary["status"] == "unavailable"
+    assert summary["indexed"] is False
+    assert summary["work_dir"] is None
+    assert summary["total_docs"] == 0
+
+    sync = knowledge.sync_knowledge_index()
+    assert sync["status"] == "unavailable"
+    assert sync["indexed"] is False
+
+    search = knowledge.search_knowledge("retrieval", auto_sync=True)
+    assert search["indexed"] is False
+    assert search["results"] == []
+
+    doc = knowledge.get_knowledge_document("deep_dives/note.md")
+    assert doc["indexed"] is False
+    assert doc["document"] is None
+
+    findings = knowledge.list_audit_findings()
+    assert findings["indexed"] is False
+    assert findings["findings"] == []
+
+    center_summary = center.read_knowledge_summary()
+    assert center_summary["status"] == "unavailable"
+    assert center_summary["indexed"] is False
+    assert not data_dir.exists()
