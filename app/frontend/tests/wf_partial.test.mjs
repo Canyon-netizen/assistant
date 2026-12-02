@@ -28,11 +28,13 @@ import { dirname, join } from 'node:path';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CHAT_JS = join(HERE, '..', 'js', 'chat.js');
 const CSS = join(HERE, '..', 'css', 'cursor.css');
+const THEME_CSS = join(HERE, '..', 'theme.css');
 
-let SRC, CSS_SRC;
+let SRC, CSS_SRC, THEME_SRC;
 try {
   SRC = readFileSync(CHAT_JS, 'utf8');
   CSS_SRC = readFileSync(CSS, 'utf8');
+  THEME_SRC = readFileSync(THEME_CSS, 'utf8');
 } catch (e) {
   console.error('加载被测文件失败：', e.message);
   process.exit(2);
@@ -198,7 +200,7 @@ test('状态色用主题变量而不是硬编码色值（项目有浅色+深色�
     const body = CSS_SRC.slice(i, CSS_SRC.indexOf('}', i));
     assert.match(body, /var\(--/, `${sel} 必须用 var(--*) 主题变量`);
   }
-  // 项目里确实定义了这两个变量
-  assert.match(CSS_SRC, /--error:/, '项目应已定义 --error');
-  assert.match(CSS_SRC, /--warning:/, '项目应已定义 --warning');
+  // 唯一真源 theme.css 里确实定义了这两个变量
+  assert.match(THEME_SRC, /--error:/, 'theme.css 应已定义 --error');
+  assert.match(THEME_SRC, /--warning:/, 'theme.css 应已定义 --warning');
 });

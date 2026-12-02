@@ -123,9 +123,9 @@
   cursor: pointer;
   transition: all 0.15s;
 }
-.mm-btn:hover { border-color: var(--accent, #4a9eff); }
-.mm-btn.primary { background: var(--accent, #4a9eff); border-color: var(--accent, #4a9eff); color: #fff; }
-.mm-btn.primary:hover { opacity: 0.9; }
+.mm-btn:hover { border-color: var(--accent); }
+.mm-btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.mm-btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 .mm-btn.danger:hover { border-color: var(--error, #f44336); color: var(--error, #f44336); }
 .mm-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
@@ -214,12 +214,12 @@
   flex-shrink: 0;
 }
 .ms-badge.ok { color: var(--success, #4caf50); border-color: var(--success, #4caf50); }
-.ms-badge.warn { color: var(--warn, #ffb020); border-color: var(--warn, #ffb020); }
+.ms-badge.warn { color: var(--warning); border-color: var(--warning); }
 
 /* 不可用时的整块提示 */
 .ms-offline {
-  background: rgba(255, 176, 32, 0.08);
-  border: 1px solid var(--warn, #ffb020);
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+  border: 1px solid var(--warning);
   border-radius: var(--radius-sm, 4px);
   padding: 10px 12px;
   font-size: var(--fs-sm, 12px);

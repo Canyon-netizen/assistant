@@ -482,7 +482,7 @@ test('头部脚本在样式加载前恢复有效的自定义色并拒绝无效�
     return { dataset: root.dataset, tokens };
   };
   const { dataset, tokens } = run(REMOTE_CUSTOM);
-  assert.deepEqual(dataset, { theme: 'light', colorStyle: 'custom' });
+  assert.deepEqual(dataset, { theme: 'light', colorStyle: 'custom', buttonStyle: 'soft_tactile' });
   assert.deepEqual(Object.fromEntries(tokens), {
     '--bg': '#101010', '--bg-sidebar': '#161616', '--fg': '#f4f4f4', '--accent': '#abcdef',
   });
@@ -496,17 +496,18 @@ test('头部脚本在样式加载前恢复有效的自定义色并拒绝无效�
 
 test('白天和黑夜的次要文字在画布及工作台表面均达到 4.5:1', () => {
   const { relativeLuminance } = harness().appearance;
-  for (const css of [read('theme.css'), read('css/cursor.css')]) {
-    const blocks = [...css.matchAll(/\[data-theme="(?:light|dark)"\]\s*\{([^}]+)\}/g)];
-    assert.equal(blocks.length, 2);
-    const contrast = (ink, surface) => contrastRatio(relativeLuminance, ink, surface);
-    for (const [, block] of blocks) {
-      const tokens = Object.fromEntries([...block.matchAll(/(--[\w-]+):\s*(#[0-9a-f]{6});/g)].map(([, name, color]) => [name, color]));
-      for (const surface of ['--bg', '--bg-sidebar', '--bg-elevated', '--bg-input', '--bg-hover', '--bg-active']) {
-        assert.ok(contrast(tokens['--fg-faint'], tokens[surface]) >= 4.5, `${tokens['--fg-faint']} / ${surface}`);
-      }
+  const css = read('theme.css');
+  const blocks = [...css.matchAll(/\[data-theme="(?:light|dark)"\]\s*\{([^}]+)\}/g)];
+  assert.equal(blocks.length, 2);
+  const contrast = (ink, surface) => contrastRatio(relativeLuminance, ink, surface);
+  for (const [, block] of blocks) {
+    const tokens = Object.fromEntries([...block.matchAll(/(--[\w-]+):\s*(#[0-9a-f]{6});/g)].map(([, name, color]) => [name, color]));
+    for (const surface of ['--bg', '--bg-sidebar', '--bg-elevated', '--bg-input', '--bg-hover', '--bg-active']) {
+      assert.ok(contrast(tokens['--fg-faint'], tokens[surface]) >= 4.5, `${tokens['--fg-faint']} / ${surface}`);
     }
   }
+  // cursor.css 不再重复定义颜色令牌，唯一真源在 theme.css。
+  assert.equal([...read('css/cursor.css').matchAll(/\[data-theme="(?:light|dark)"\]\s*\{([^}]+)\}/g)].length, 0);
 });
 
 test('每套软件配色的昼夜令牌均完整，文字、链接、焦点环和填色按钮达到 4.5:1', () => {
@@ -597,10 +598,9 @@ test('样式表定义纯白和纯黑、内联核查摘要及限高的引用审�
   const cursor = read('css/cursor.css');
   const shell = read('css/research-shell.css');
   const theme = read('theme.css');
-  for (const css of [cursor, theme]) {
-    assert.match(css, /\[data-theme="light"\]\s*\{[^}]*--bg:\s*#ffffff;/);
-    assert.match(css, /\[data-theme="dark"\]\s*\{[^}]*--bg:\s*#000000;/);
-  }
+  assert.match(theme, /\[data-theme="light"\]\s*\{[^}]*--bg:\s*#ffffff;/);
+  assert.match(theme, /\[data-theme="dark"\]\s*\{[^}]*--bg:\s*#000000;/);
+  assert.doesNotMatch(cursor, /\[data-theme="(?:light|dark)"\]\s*\{/);
   for (const [selector, css] of [
     ['generation-provenance', cursor],
     ['claim-review', read('css/claim-review.css')],

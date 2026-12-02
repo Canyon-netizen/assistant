@@ -233,13 +233,17 @@ test('用设置搜索重算实际挂载的卡片，组合查询保持飞书命�
   window.window = window;
   vm.runInNewContext(read('../js/settings-search.js'), window);
   window.applySettingsSearch('IM 机器人 App Secret');
-  assert.equal(panel.style.display, 'block');
+  assert.ok(panel.classList.contains('active'));
+  assert.notEqual(panel.getAttribute('data-search-hidden'), 'true');
+  assert.ok(!panel.style.display);
   assert.ok(units[0].classList.contains('search-hit'));
   await h.ui.load();
   units = [...h.host.innerHTML.matchAll(/<section([^>]*data-channel="[^"]+"[^>]*)>([\s\S]*?)<\/section>/g)]
     .map(([, attributes, text]) => makeUnit(attributes, text.replace(/<[^>]+>/g, ' ')));
   window.applySettingsSearch('IM 机器人 App Secret');
-  assert.equal(panel.style.display, 'block');
+  assert.ok(panel.classList.contains('active'));
+  assert.notEqual(panel.getAttribute('data-search-hidden'), 'true');
+  assert.ok(!panel.style.display);
   assert.deepEqual(units.filter(unit => unit.classList.contains('search-hit')).map(unit => unit.dataset.channel), ['feishu']);
 });
 

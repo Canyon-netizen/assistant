@@ -1680,16 +1680,16 @@ steps:
     style.id = 'wf-author-styles';
     style.textContent = `
       .wf-toolbar { flex-wrap: wrap; }
-      .wf-toolbar [data-wf-author] { color:var(--fg-strong, var(--text));
+      .wf-toolbar [data-wf-author] { color:var(--fg-strong, var(--fg));
         background:var(--bg-elevated, var(--bg)); border:1px solid var(--border); }
       .wf-toolbar [data-wf-author]:hover { background:var(--bg-hover, var(--bg-sidebar)); }
       .wf-flowchart-strip { display:flex; align-items:center; gap:9px; overflow-x:auto; padding:4px 2px 9px; }
       .wf-flowchart-layer { display:grid; gap:7px; flex:0 0 auto; }
       .wf-flowchart-node { display:grid; gap:3px; min-width:120px; max-width:205px; padding:8px 10px;
-        border:1px solid var(--border); border-radius:7px; color:var(--fg-strong, var(--text));
+        border:1px solid var(--border); border-radius:7px; color:var(--fg-strong, var(--fg));
         background:var(--bg-elevated, var(--bg)); font-size:13px; overflow-wrap:anywhere; }
       .wf-flowchart-node strong { font-size:inherit; }
-      .wf-flowchart-type, .wf-flowchart-node small, .wf-flowchart-arrow { color:var(--fg-muted, var(--text-muted)); font-size:11px; }
+      .wf-flowchart-type, .wf-flowchart-node small, .wf-flowchart-arrow { color:var(--fg-dim); font-size:11px; }
       .wf-flowchart-arrow { font-size:18px; flex:none; }
       .wf-flowchart-node .wf-flowchart-state { font-weight:600; }
       .wf-flowchart-node.is-pending, .wf-flowchart-node.is-skipped { border-style:dashed; }
