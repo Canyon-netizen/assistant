@@ -51,10 +51,13 @@ function initSettingsTabs() {
     const tab = e.target && e.target.closest && e.target.closest('.settings-tabs .tab');
     if (!tab) return;
 
-    document.querySelectorAll('.settings-tabs .tab').forEach(t => t.classList.remove('active'));
-    document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+    const modal = document.getElementById('settings-modal');
+    const root = modal && typeof modal.querySelectorAll === 'function' ? modal : document;
+    root.querySelectorAll('.settings-tabs .tab').forEach(t => t.classList.remove('active'));
+    root.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
     tab.classList.add('active');
-    const panel = document.getElementById(`tab-${tab.dataset.tab}`);
+    const panel = (modal && typeof modal.querySelector === 'function' && modal.querySelector(`#tab-${tab.dataset.tab}`))
+      || document.getElementById(`tab-${tab.dataset.tab}`);
     if (panel) panel.classList.add('active');
     syncLLMSettingsSection();
   });
@@ -1363,8 +1366,18 @@ function renderLLMStatus() {
     const directory = kind === 'cli'
       ? (d.cli || d.openai || {})
       : (d[kind === 'ollama' ? 'ollama' : 'openai'] || {});
-    const mark = v.state === 'ok' ? 'ok' : v.state === 'error' ? 'error' : (directory.status === 'ok' && kind === 'cli' ? 'ok' : 'warn');
-    setLLMStatus(node, mark, `已保存配置：${v.label}`, `${kind === 'cli' ? '本机 Agent' : '模型目录'}：${directory.message || '尚未确认'}`, v.title);
+    const mark = v.state === 'ok' ? 'ok' : v.state === 'error' ? 'error' : 'warn';
+    const cliInstalled = kind === 'cli' && directory.status === 'ok';
+    const detailText = cliInstalled
+      ? (v.state === 'ok'
+        ? `本机 CLI 已安装（${directory.message || '已检测到可执行文件'}）`
+        : v.state === 'error'
+          ? `本机 CLI 已安装（${directory.message || '已检测到可执行文件'}），但最近生成失败`
+          : v.state === 'unconfigured'
+            ? `本机 CLI 已安装（${directory.message || '已检测到可执行文件'}），尚未完成配置`
+            : `本机 CLI 已安装（${directory.message || '已检测到可执行文件'}），但生成尚未验证；请点击「测试连接」验证回复`)
+      : `${kind === 'cli' ? '本机 Agent' : '模型目录'}：${directory.message || '尚未确认'}`;
+    setLLMStatus(node, mark, `已保存配置：${v.label}`, detailText, v.title);
   }
 }
 

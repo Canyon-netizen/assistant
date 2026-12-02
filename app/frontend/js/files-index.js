@@ -47,11 +47,40 @@
 
   function renderRow(item, index, knownPath) {
     const kind = fulltextKind(item);
-    const chunks = item.vector?.chunks ?? item.total_chunks ?? item.chunk_count;
-    const vectors = item.vector?.vectors ?? item.embedded_chunks;
-    const complete = item.vector?.semantic_ok || item.semantic_ok || (chunks > 0 && vectors >= chunks);
-    const vectorLabel = complete ? '有向量' : vectors > 0 ? '部分向量'
+    const vec = item.vector && typeof item.vector === 'object' ? item.vector : null;
+    const vecState = vec?.state;
+    const chunks = vec?.chunks ?? item.total_chunks ?? item.chunk_count;
+    const vectors = vec?.vectors ?? item.embedded_chunks;
+    const fillable = Number.isFinite(vec?.fillable_missing) ? vec.fillable_missing : null;
+    const unfillable = Number.isFinite(vec?.unfillable_missing) ? vec.unfillable_missing : null;
+    const semanticOk = vec?.semantic_ok === true || item.semantic_ok === true;
+    const unmeasured = vecState === 'missing';
+    const emptyBody = vecState === 'empty';
+    const complete = !unmeasured && !emptyBody && (
+      semanticOk
+      || (fillable !== null ? (fillable === 0 && vectors > 0) : (chunks > 0 && vectors >= chunks))
+    );
+    const policySkippedOnly = !unmeasured && !emptyBody && !complete && fillable === 0 && unfillable > 0;
+    const vectorLabel = unmeasured ? '向量状态未知'
+      : emptyBody ? '无正文块'
+      : complete ? '有向量'
+      : policySkippedOnly ? '参考文献按策略跳过（非欠账）'
+      : fillable > 0 ? (vectors > 0 ? `部分向量 · 正文缺 ${number(fillable)} 块待补` : `无向量 · 正文缺 ${number(fillable)} 块待补`)
+      : vectors > 0 ? '部分向量'
       : vectors === 0 ? '无向量' : '向量状态未知';
+    const gapParts = [];
+    if (!unmeasured && !emptyBody) {
+      if (complete && unfillable > 0) {
+        gapParts.push(`正文已齐，${number(unfillable)} 块参考文献按策略跳过（非欠账）`);
+      } else if (policySkippedOnly) {
+        gapParts.push(`${number(unfillable)} 块参考文献按策略跳过（无需回填）`);
+      } else {
+        if (fillable > 0) gapParts.push(`正文待补 ${number(fillable)} 块`);
+        if (unfillable > 0) gapParts.push(`${number(unfillable)} 块参考文献按策略跳过（非欠账）`);
+      }
+    }
+    const gapNote = gapParts.length ? ` · ${gapParts.join(' · ')}` : '';
+    const vectorTitle = vec?.what ? ` title="${escapeHtml(vec.what)}"` : '';
     const path = localPath(item) || knownPath;
     const authors = Array.isArray(item.authors) ? item.authors.join('、') : item.authors;
     const pathLine = path ? `<span class="fi-path">${escapeHtml(basename(path))}</span>`
@@ -67,8 +96,8 @@
         </div>
         <div class="fi-meta">
           <span class="fi-badge${kind ? ' fi-badge-accent' : ''}">${kind ? '有全文 · ' + kind : '仅摘要'}</span>
-          <span class="fi-badge${complete ? ' fi-badge-accent' : ''}">${vectorLabel}</span>
-          <span>${number(chunks)} 块 / ${number(vectors)} 向量</span>
+          <span class="fi-badge${complete ? ' fi-badge-accent' : ''}"${vectorTitle}>${escapeHtml(vectorLabel)}</span>
+          <span>${number(chunks)} 块 / ${number(vectors)} 向量${escapeHtml(gapNote)}</span>
           ${pathLine}
         </div>
       </div>
@@ -85,6 +114,21 @@
       const vector = data.index_legs?.vector;
       const measured = vector && vector.state !== 'unknown';
       const coverage = measured && Number.isFinite(vector.covered_pct) ? `覆盖 ${number(vector.covered_pct)}%` : '';
+      const fillable = measured && Number.isFinite(vector?.fillable_missing) ? vector.fillable_missing : null;
+      const unfillable = measured && Number.isFinite(vector?.unfillable_missing) ? vector.unfillable_missing : null;
+      let gapDetail = '';
+      if (fillable !== null || unfillable !== null) {
+        const parts = [];
+        if (vector?.semantic_ok === true && !(fillable > 0) && unfillable > 0) {
+          parts.push(`正文已全覆盖，${number(unfillable)} 块参考文献按策略跳过（非欠账）`);
+        } else {
+          if (fillable > 0) parts.push(`正文待补 ${number(fillable)} 块`);
+          if (unfillable > 0) parts.push(`${number(unfillable)} 块参考文献按策略跳过（非欠账）`);
+        }
+        gapDetail = parts.join(' · ');
+      } else if (measured && vector?.state === 'partial') {
+        gapDetail = '参考文献段按策略跳过（非欠账）';
+      }
       const metric = (label, value, note = '') => `<div class="fi-metric">
         <dt>${label}</dt><dd>${number(value)}</dd>${note ? `<dd class="fi-metric-note">${escapeHtml(note)}</dd>` : ''}
       </div>`;
@@ -93,7 +137,7 @@
         ${metric('本地全文数', data.with_fulltext)}
         ${metric('正文切块总数', data.chunks)}
         ${metric('当前模型向量数', measured ? vector.rows : null,
-          [vector?.configured, coverage, vector ? VECTOR_STATES[vector.state] : '状态未知'].filter(Boolean).join(' · '))}
+          [vector?.configured, coverage, vector ? VECTOR_STATES[vector.state] : '状态未知', gapDetail].filter(Boolean).join(' · '))}
       </dl>`;
     } catch (error) {
       if (!signal.aborted) state.stats.textContent = `索引统计暂不可用 · ${error.message}`;

@@ -354,11 +354,20 @@
   }
 
   function renderOverview(owner) {
-    owner.el('router-status').textContent = owner.errors.has('overview') ? '连接失败' : owner.overview ? '在线' : '连接中';
-    owner.el('running-count').textContent = count(owner.overview?.counts?.running ?? owner.overview?.running_count);
-    owner.el('pending-approvals').textContent = count(owner.overview?.pending_approvals ?? owner.overview?.pending_approval_count);
-    owner.el('watchdog-state').textContent = statusText((owner.overview?.watchdog || owner.watchdog)?.running);
-    paintTopbarBadge(owner.overview, owner.overviewRevision);
+    const overview = owner.overview;
+    owner.el('router-status').textContent = owner.errors.has('overview')
+      ? '连接失败'
+      : !overview
+        ? '连接中'
+        : overview.router_configured === true
+          ? '在线'
+          : overview.router_configured === false
+            ? '未配置路由器（仅本地任务）'
+            : '总控服务可达 · 路由配置未声明';
+    owner.el('running-count').textContent = count(overview?.counts?.running ?? overview?.running_count);
+    owner.el('pending-approvals').textContent = count(overview?.pending_approvals ?? overview?.pending_approval_count);
+    owner.el('watchdog-state').textContent = statusText((overview?.watchdog || owner.watchdog)?.running);
+    paintTopbarBadge(overview, owner.overviewRevision);
   }
 
   function taskCard(task) {

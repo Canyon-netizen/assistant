@@ -61,13 +61,20 @@
     const toolbarSoftware = provider === 'openai' ? 'OpenAI' : provider === 'minimax_code' ? AGENTS.minimax_code : software;
     const model = configuredModel || clean(agent?.default_model) || '模型未确认';
     const shortLabel = software + ' · ' + model;
-    const expired = observationExpired || (runtime?.ttl_seconds > 0 && runtime.age_seconds >= runtime.ttl_seconds);
+    const hasTiming = Boolean(runtime && (runtime.ttl_seconds !== undefined || runtime.age_seconds !== undefined || runtime.checked_at !== undefined));
+    const timingInvalid = hasTiming && !(Number.isFinite(runtime.age_seconds) && runtime.age_seconds >= 0 &&
+      Number.isFinite(runtime.ttl_seconds) && runtime.ttl_seconds > 0 &&
+      (runtime.checked_at === undefined || (Number.isFinite(runtime.checked_at) && runtime.checked_at > 0)));
+    const expired = observationExpired || (Number.isFinite(runtime?.ttl_seconds) && runtime.ttl_seconds > 0 &&
+      Number.isFinite(runtime?.age_seconds) && runtime.age_seconds >= runtime.ttl_seconds);
     const unavailable = matches && (runtime?.configured === false || runtime?.status === 'unconfigured' ||
       (!expired && (runtime?.reachable === false || ['error', 'degraded', 'unavailable'].includes(runtime?.status))) ||
       (runtime?.reachable === undefined && llmStatus?.available === false));
     const degraded = !provider || model === '模型未确认' || agent?.installed === false || unavailable;
-    const healthy = !degraded && matches && !expired && (runtime?.reachable === true ||
-      (runtime?.reachable === undefined && (runtime?.available === true || runtime?.status === 'ok')));
+    const generationVerified = runtime?.evidence === 'generation' && !timingInvalid;
+    const healthy = !degraded && matches && !expired && generationVerified &&
+      (runtime?.reachable === true ||
+        (runtime?.reachable === undefined && (runtime?.available === true || runtime?.status === 'ok')));
     const reason = agent?.installed === false ? clean(agent.message) || '本机未安装'
       : expired ? '上次生成观测已过期'
       : (matches && clean(runtime?.reason)) || (healthy ? '最近生成成功' : '运行状态未确认');

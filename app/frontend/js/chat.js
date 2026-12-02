@@ -4366,20 +4366,45 @@ const Chat = (() => {
       const resp = await fetch('/api/llm/status');
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
-      const backend = data.ollama || {};
-      const n = backend.model_names || [];
-      const hint = n.length
-        ? `✅ LLM 就绪 · ${n.length} 个本地模型：${n.slice(0, 3).join(' / ')}`
-        : '⚠ 未检测到本地模型：技能清单仍可查看，但实际调用需要先在 ⚙ 设置里装好模型';
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        throw new Error('模型状态响应无效');
+      }
+      const v = window.LLMRuntimeView?.view
+        ? window.LLMRuntimeView.view(data)
+        : {
+          state: 'unknown',
+          provider: data.configured_provider || data.provider || '-',
+          model: data.model || '',
+          label: '生成未验证',
+          title: '尚未取得当前模型的生成观测',
+        };
+      const target = [v.provider && v.provider !== '-' ? v.provider : '', v.model].filter(Boolean).join(' · ');
+      const scope = target ? `（${target}）` : '';
+      let hint;
+      if (v.state === 'ok') {
+        hint = `✅ ${v.label}${scope} · 可直接调用技能`;
+      } else if (v.state === 'unconfigured') {
+        hint = `⚠ ${v.label}${scope}：技能清单仍可查看，实际调用需先在 ⚙ 设置中配置模型`;
+      } else if (v.state === 'error') {
+        hint = `⚠ ${v.label}${scope}：技能清单仍可查看，实际调用需先检查 ⚙ 模型配置或服务连接`;
+      } else {
+        hint = `ℹ ${v.label}${scope}：尚未验证当前通道生成能力，技能清单可查看`;
+      }
       _lastSkillsHint = hint;
+      _lastSkillsHintState = v.state;
+      _lastSkillsHintTitle = v.title || '';
       _renderSkills(hint);
     } catch (e) {
       // 降级:接口挂了也把清单留着,只提示状态查不到
       _lastSkillsHint = `⚠ 无法获取模型状态(${e.message})：以下为内置技能清单`;
+      _lastSkillsHintState = 'error';
+      _lastSkillsHintTitle = '';
       _renderSkills(_lastSkillsHint);
     }
   }
   let _lastSkillsHint = '';
+  let _lastSkillsHintState = 'unknown';
+  let _lastSkillsHintTitle = '';
 
   function _renderSkills(hint) {
     const list = el('skills-list');
@@ -4392,7 +4417,17 @@ const Chat = (() => {
     // 注册表拿到了就给每条标「可用 / 未注册」。未注册的置灰且不给「使用」按钮 ——
     // 让用户点一下才收到 not_found 是在浪费他的时间。
     const reg = _realSkillsCache && _realSkillsCache.names;
-    const hintHtml = hint ? `<div class="panel-hint" style="padding:0 0 8px">${escapeHtml(hint)}</div>` : '';
+    const hintColor = _lastSkillsHintState === 'ok'
+      ? 'var(--success)'
+      : _lastSkillsHintState === 'error'
+        ? 'var(--error)'
+        : _lastSkillsHintState === 'unconfigured'
+          ? 'var(--warning)'
+          : '';
+    const hintStyle = `padding:0 0 8px${hintColor ? `;color:${hintColor}` : ''}`;
+    const hintHtml = hint
+      ? `<div class="panel-hint" data-state="${escapeHtml(_lastSkillsHintState)}"${_lastSkillsHintTitle ? ` title="${escapeHtml(_lastSkillsHintTitle)}"` : ''} style="${hintStyle}">${escapeHtml(hint)}</div>`
+      : '';
     list.innerHTML = hintHtml + skills.map(s => {
       const on = !reg || reg.has(s.cmd);
       const badge = !reg ? '' : on ? '' :
@@ -5643,7 +5678,7 @@ const Chat = (() => {
           if (contentEl) {
             contentEl.innerHTML =
               (fullText ? md(fullText, {citations: true}) + '<hr>' : '') +
-              `<span style="color:var(--red)">⚠ 请求失败: ${escapeHtml(e.message || String(e))}</span>`;
+              `<span style="color:var(--error)">⚠ 请求失败: ${escapeHtml(e.message || String(e))}</span>`;
           }
         } else {
           console.error('[Chat.sendMessage]', e);
@@ -5867,7 +5902,7 @@ const Chat = (() => {
       if (llm) {
         llm.textContent = '状态读取失败';
         llm.title = '暂时读不到后端状态，当前模型的生成能力未知';
-        llm.style.color = 'var(--warn, #f0a020)';
+        llm.style.color = 'var(--warning, #f0a020)';
       }
       const pillModel = el('config-pill-model');
       if (pillModel) {

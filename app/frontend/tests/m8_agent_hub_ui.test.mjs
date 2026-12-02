@@ -90,12 +90,23 @@ test('运行胶囊明确区分软件和模型并保留真实观测状态', () =>
     ['codex_cli', 'Codex CLI'], ['ollama', '本机 Ollama'], ['llama_cpp', '本机 llama.cpp'],
     ['anthropic', 'Anthropic API'], ['openai', 'OpenAI 兼容 API'], ['custom', 'custom'],
   ]) {
-    const badge = formatRuntimeBadge({provider, model: 'research-model', available: true});
+    const badge = formatRuntimeBadge({
+      provider, model: 'research-model', available: true,
+      runtime: {
+        provider, model: 'research-model', status: 'ok', reachable: true,
+        evidence: 'generation', checked_at: 1700000000, age_seconds: 2, ttl_seconds: 90,
+      },
+    });
     assert.equal(badge.software, software);
     assert.equal(badge.model, 'research-model');
     assert.equal(badge.shortLabel, software + ' · research-model');
     assert.ok(badge.healthy);
     assert.match(badge.tooltip, /research-model/);
+    assert.equal(formatRuntimeBadge({provider, model: 'research-model', available: true}).healthy, false);
+    assert.equal(formatRuntimeBadge({
+      provider, model: 'research-model', available: true,
+      runtime: {provider, model: 'research-model', status: 'ok', reachable: true, evidence: 'directory'},
+    }).healthy, false);
   }
   assert.equal(formatRuntimeBadge().software, '未配置引擎');
   assert.equal(formatRuntimeBadge({provider: 'unknown'}).model, '模型未确认');
