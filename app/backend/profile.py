@@ -278,36 +278,83 @@ def _reset_group(target: Any) -> int:
 def _apply_to_current_config(profile: Dict[str, Any], reset: bool = True) -> int:
     """把 Profile 快照写回当前 config 并落盘，返回写入的键数。
 
-    这是"切换生效"的核心：切完 profile，新的模型 / 主题 / 参数
-    立刻成为当前设置（前端随后 reload 页面即可看到效果）。
-
-    注意：config 是模块级单例，其他模块（llm.py / server.py）持有它的引用，
-    所以这里**只逐字段 setattr**，绝不 `cfg.llm = LLMSettings(...)` 换对象。
+    持 ``config._CONFIG_LOCK`` 并以原子引用替换发布 ``config.llm``，
+    避免并发读取看到半更新的 provider/base_url/api_key 组合或跨源密钥串用。
     """
     try:
         from app.backend import config as cfg_mod
 
-        cfg = cfg_mod.config
-        applied = 0
-        for group in ("general", "llm"):
-            target = getattr(cfg, group, None)
-            if target is None:
-                continue
-            data = profile.get(group) or {}
-            if not isinstance(data, dict):
-                data = {}
-            if reset:
-                _reset_group(target)
-            for key, value in data.items():
-                if hasattr(target, key):
+        with cfg_mod._CONFIG_LOCK:
+            cfg = cfg_mod.config
+            applied = 0
+            old_llm = getattr(cfg, "llm", None)
+            candidate_llm = None
+            llm_changed = False
+
+            if old_llm is not None:
+                llm_data = profile.get("llm") or {}
+                if not isinstance(llm_data, dict):
+                    llm_data = {}
+                if reset:
                     try:
-                        setattr(target, key, value)
+                        candidate_llm = type(old_llm)()
+                    except Exception:
+                        candidate_llm = deepcopy(old_llm)
+                        _reset_group(candidate_llm)
+                    llm_changed = True
+                else:
+                    candidate_llm = deepcopy(old_llm)
+
+                secret_fields = getattr(cfg_mod, "_SECRET_FIELDS", frozenset({"llm_api_key"}))
+                key_val = llm_data.get("llm_api_key")
+                key_explicitly_set = isinstance(key_val, str) and not cfg_mod.is_masked(key_val)
+                for key, value in llm_data.items():
+                    if not hasattr(candidate_llm, key):
+                        continue
+                    if key in secret_fields and cfg_mod.is_masked(value):
+                        continue
+                    try:
+                        setattr(candidate_llm, key, value)
                         applied += 1
+                        llm_changed = True
                     except Exception as _exc:
                         logger.debug("Ignored error in app/backend/profile.py:292: %s", _exc)
-        if applied:
-            cfg_mod.save_config()
-        return applied
+                if not reset:
+                    cfg_mod._assert_llm_secret_origin_isolated(
+                        old_llm, candidate_llm, key_explicitly_set=key_explicitly_set,
+                    )
+
+            old_general = getattr(cfg, "general", None)
+            general_snapshot = _as_dict(old_general) if old_general is not None else {}
+            if old_general is not None:
+                gen_data = profile.get("general") or {}
+                if not isinstance(gen_data, dict):
+                    gen_data = {}
+                if reset:
+                    _reset_group(old_general)
+                for key, value in gen_data.items():
+                    if hasattr(old_general, key):
+                        try:
+                            setattr(old_general, key, value)
+                            applied += 1
+                        except Exception as _exc:
+                            logger.debug("Ignored error in app/backend/profile.py:292: %s", _exc)
+
+            if candidate_llm is not None and llm_changed:
+                cfg.llm = candidate_llm
+
+            if applied or (reset and llm_changed):
+                if cfg_mod.save_config() is False:
+                    if old_llm is not None and llm_changed:
+                        cfg.llm = old_llm
+                    if old_general is not None:
+                        for key, value in general_snapshot.items():
+                            if hasattr(old_general, key):
+                                setattr(old_general, key, value)
+                    return 0
+            return applied
+    except ValueError:
+        raise
     except Exception as e:
         print(f"[profile] 应用配置失败（忽略）: {type(e).__name__}: {e}")
         return 0

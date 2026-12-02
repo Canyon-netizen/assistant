@@ -32,6 +32,59 @@ APP_ROOT = Path(__file__).resolve().parents[2]
 if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
 
+_DANGEROUS_SKILLS = frozenset({
+    "diff_apply",
+    "test_runner",
+    "lint_runner",
+    "latex_compile",
+    "python_sandbox",
+    "code_reproduce",
+    "benchmark_runner",
+})
+
+
+def _close_initialized_agent_pools() -> None:
+    """在服务退出时安全关闭已初始化的 CLI 常驻进程池，不触发未加载模块的导入。"""
+    for mod_name in ("core.codex_app_server", "core.minimax_acp"):
+        mod = sys.modules.get(mod_name)
+        if mod is None:
+            continue
+        pool = getattr(mod, "_POOL", None)
+        if pool is None:
+            continue
+        close_fn = getattr(pool, "close", None)
+        if not callable(close_fn):
+            continue
+        if hasattr(pool, "_workers"):
+            has_live = (
+                bool(getattr(pool, "_workers", None))
+                or bool(getattr(pool, "_idle", None))
+                or bool(getattr(pool, "_starting", 0))
+            )
+            if not has_live:
+                continue
+        try:
+            close_fn()
+        except Exception as exc:
+            logger.warning("关闭 %s 进程池失败（不影响关服）: %s", mod_name, exc)
+
+
+def _graceful_self_terminate(delay: float = 0.2, fallback_timeout: float = 5.0) -> None:
+    """优雅退出当前进程：先向自身发 SIGTERM 走 lifespan 清理，超时后 os._exit(0) 兜底。"""
+    import signal
+
+    if delay > 0:
+        time.sleep(delay)
+    try:
+        os.kill(os.getpid(), signal.SIGTERM)
+    except (OSError, AttributeError):
+        os._exit(0)
+        return
+    if fallback_timeout > 0:
+        time.sleep(fallback_timeout)
+    os._exit(0)
+
+
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
 
@@ -519,12 +572,21 @@ def _register_module_routes(app) -> List[str]:
             return {"error": metadata["error"]}, 404
         return metadata
 
-    @app.post("/api/skills/run/{name}")
-    async def run_skill(name: str, body: Dict[str, Any] = None):
-        """执行 skill。"""
-        reg = _ensure_skills()
+    from fastapi import Depends, HTTPException
+    from app.backend.security import require_local_origin
 
-        result = reg.dispatch(name, body or {})
+    @app.post("/api/skills/run/{name}", dependencies=[Depends(require_local_origin)])
+    async def run_skill(name: str, body: Dict[str, Any] = None):
+        """执行 skill。默认拦截危险写盘/执行技能，并在工作线程运行避免阻塞事件循环。"""
+        payload = dict(body or {})
+        allow_dangerous = payload.pop("allow_dangerous", False)
+        if name in _DANGEROUS_SKILLS and allow_dangerous is not True:
+            raise HTTPException(
+                status_code=403,
+                detail=f"技能 {name} 具有写盘或命令执行权限，默认禁止通过 API 直接执行",
+            )
+        reg = await asyncio.to_thread(_ensure_skills)
+        result = await asyncio.to_thread(reg.dispatch, name, payload)
         return result
 
     # ── Skill 监控端点 ──
@@ -807,6 +869,11 @@ def create_app():
             await report_task
         except asyncio.CancelledError:
             pass
+        # 关闭已初始化的 CLI 常驻进程池（仅处理已导入且已初始化的池）
+        try:
+            await asyncio.to_thread(_close_initialized_agent_pools)
+        except Exception as _exc:
+            logger.warning("关闭 CLI 常驻进程池失败（不影响关服）: %s", _exc)
         # A-059：关服时把监控计数落盘
         try:
             from app.backend.monitor import get_monitor
@@ -815,10 +882,13 @@ def create_app():
             logger.debug("Ignored error in app/backend/server.py:693: %s", _exc)
         log_startup_stage("backend", "success", "后端服务停止")
 
+    from fastapi import Depends
+    from app.backend.security import LOCAL_ORIGIN_REGEX, require_local_origin
+
     app = FastAPI(title="Research Assistant", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],          # 本地桌面应用，仅监听 127.0.0.1
+        allow_origin_regex=LOCAL_ORIGIN_REGEX,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -911,16 +981,16 @@ def create_app():
             "history": get_startup_history()[-5:],  # 最近 5 次
         }
 
-    @app.post("/app/quit")
+    @app.post("/app/quit", dependencies=[Depends(require_local_origin)])
     async def quit_app():
         """退出应用（A-011 splash 的 Esc 退出用）。"""
         import threading
 
-        def _do_quit():
-            time.sleep(0.5)
-            os._exit(0)
-
-        threading.Thread(target=_do_quit, daemon=True).start()
+        threading.Thread(
+            target=_graceful_self_terminate,
+            daemon=True,
+            name="app-graceful-quit",
+        ).start()
         return {"ok": True}
 
     # ── i18n locales（A-079 / A-080） ──

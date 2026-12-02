@@ -20,13 +20,14 @@ from time import monotonic
 from typing import AsyncIterator, Collection, Iterator, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, FastAPI, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 
 from app.backend.cli_agents_api import RunAgentTaskRequest
+from app.backend.security import require_local_origin
 from core import paths, usage_analytics
 from core.budget_governor import BudgetGovernor, StorageCorruptError
 from core.cli_agents import (
@@ -1185,8 +1186,9 @@ class _AgentJobManager:
 def register_agent_hub_routes(app: FastAPI) -> None:
     jobs = _AgentJobManager()
     router = APIRouter(route_class=_AgentHubRoute)
+    local_only = [Depends(require_local_origin)]
 
-    @router.post(_JOBS)
+    @router.post(_JOBS, dependencies=local_only)
     def create_job(body: _JobRequest) -> dict:
         return {"status": "ok", "job": jobs.start(body)}
 
@@ -1218,15 +1220,15 @@ def register_agent_hub_routes(app: FastAPI) -> None:
     def list_job_files(job_id: str, limit: int = Query(120, ge=1, le=500)) -> dict:
         return _workspace_files(jobs.get(job_id), limit)
 
-    @router.post(_JOBS + "/{job_id}/revert")
+    @router.post(_JOBS + "/{job_id}/revert", dependencies=local_only)
     def revert_job(job_id: str, body: _RevertRequest) -> dict:
         return jobs.revert(job_id, body.paths)
 
-    @router.post(_JOBS + "/{job_id}/cancel")
+    @router.post(_JOBS + "/{job_id}/cancel", dependencies=local_only)
     def cancel_job(job_id: str) -> dict:
         return {"status": "ok", "job": jobs.cancel(job_id)}
 
-    @router.post(_JOBS + "/{job_id}/handoff")
+    @router.post(_JOBS + "/{job_id}/handoff", dependencies=local_only)
     def handoff_job(job_id: str, body: _HandoffRequest) -> dict:
         return {"status": "ok", "job": jobs.handoff(job_id, body)}
 
@@ -1234,7 +1236,7 @@ def register_agent_hub_routes(app: FastAPI) -> None:
     def get_usage(days: int = 30, project_id: str = "", recent_limit: int = 20) -> dict:
         return usage_analytics.query_usage_summary(days=days, project_id=project_id, recent_limit=recent_limit)
 
-    @router.post("/api/analytics/usage/clear")
+    @router.post("/api/analytics/usage/clear", dependencies=local_only)
     def clear_usage() -> dict:
         return usage_analytics.clear_usage()
 

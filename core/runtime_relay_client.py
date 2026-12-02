@@ -1,6 +1,7 @@
 """在实际模型调用边界执行预算控制、接力和用量记账。"""
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -135,6 +136,107 @@ def _token_count(data: Mapping, *keys: str) -> int | None:
     return None
 
 
+def _is_tool_calling_unavailable(exc: Exception | None) -> bool:
+    if exc is None:
+        return False
+    try:
+        from skills.router import ToolCallingUnavailable
+    except ImportError:
+        return False
+    return isinstance(exc, ToolCallingUnavailable)
+
+
+def _messages_to_text(messages: Any) -> str:
+    """将 OpenAI/Anthropic 工具消息序列提取为可读文本，供用量估算、交接摘要与无工具回退使用。"""
+    if isinstance(messages, str):
+        return messages
+    if not isinstance(messages, (list, tuple)):
+        return str(messages or "")
+    parts: list[str] = []
+    for msg in messages:
+        if not isinstance(msg, Mapping):
+            parts.append(str(msg))
+            continue
+        role = str(msg.get("role") or "")
+        content = msg.get("content")
+        chunks: list[str] = []
+        if isinstance(content, str):
+            if content:
+                chunks.append(content)
+        elif isinstance(content, (list, tuple)):
+            for block in content:
+                if isinstance(block, str):
+                    chunks.append(block)
+                elif isinstance(block, Mapping):
+                    btype = block.get("type")
+                    if btype == "text" and isinstance(block.get("text"), str):
+                        chunks.append(block["text"])
+                    elif btype == "tool_use":
+                        chunks.append(json.dumps(
+                            {"tool_use": block.get("name"), "input": block.get("input")},
+                            ensure_ascii=False, default=str,
+                        ))
+                    elif btype == "tool_result":
+                        body = block.get("content")
+                        chunks.append(body if isinstance(body, str) else json.dumps(body, ensure_ascii=False, default=str))
+                    elif isinstance(block.get("text"), str):
+                        chunks.append(block["text"])
+        if isinstance(msg.get("tool_calls"), list) and msg["tool_calls"]:
+            chunks.append(json.dumps(msg["tool_calls"], ensure_ascii=False, default=str))
+        joined = "\n".join(c for c in chunks if c)
+        if joined:
+            parts.append(f"[{role}] {joined}" if role and len(messages) > 1 else joined)
+    return "\n\n".join(parts)
+
+
+def _redact_messages(value: Any, *, known_secrets=()) -> Any:
+    if isinstance(value, str):
+        return redact_relay_secrets(value, known_secrets=known_secrets)
+    if isinstance(value, Mapping):
+        return {k: _redact_messages(v, known_secrets=known_secrets) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_messages(item, known_secrets=known_secrets) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_redact_messages(item, known_secrets=known_secrets) for item in value)
+    return value
+
+
+def _has_tool_history(messages: Any) -> bool:
+    if not isinstance(messages, (list, tuple)):
+        return False
+    for msg in messages:
+        if not isinstance(msg, Mapping):
+            continue
+        if msg.get("role") == "tool" or msg.get("tool_calls"):
+            return True
+        content = msg.get("content")
+        if isinstance(content, (list, tuple)):
+            for block in content:
+                if isinstance(block, Mapping) and block.get("type") in ("tool_use", "tool_result"):
+                    return True
+    return False
+
+
+def _infer_tool_protocol(tools: Any, fallback: str = "") -> str:
+    if isinstance(tools, (list, tuple)) and tools and isinstance(tools[0], Mapping):
+        if "input_schema" in tools[0]:
+            return "anthropic"
+        if tools[0].get("type") == "function":
+            return "openai"
+    return fallback or "openai"
+
+
+def _invoke_tools(method, system: str, messages: Any, tools: Any, options: dict):
+    """按签名过滤可选参数后调用 iter_turn_with_tools。"""
+    try:
+        sig = signature(method)
+    except (TypeError, ValueError):
+        return method(system, messages, tools, **options)
+    if not any(p.kind == Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+        options = {key: value for key, value in options.items() if key in sig.parameters}
+    return method(system, messages, tools, **options)
+
+
 def _usage(result: Mapping, system: str, user: str, *, estimate: bool) -> tuple[int, int, int, int, str]:
     raw = result.get("usage")
     if not isinstance(raw, Mapping):
@@ -167,7 +269,10 @@ def _usage(result: Mapping, system: str, user: str, *, estimate: bool) -> tuple[
     if not estimate:
         return 0, 0, 0, 0, "estimated"
     prompt = _estimate(system) + _estimate(user)
-    output = _estimate(str(result.get("text") or ""))
+    output_text = str(result.get("text") or "")
+    if not output_text and result.get("tool_calls"):
+        output_text = json.dumps(result["tool_calls"], ensure_ascii=False, default=str)
+    output = _estimate(output_text)
     thinking = _estimate(str(result.get("thinking") or ""))
     return prompt + output + thinking, prompt, output, thinking, "estimated"
 
@@ -233,6 +338,9 @@ def _limited_options(options: dict, controls: dict, client: Any) -> dict:
         limited["reasoning_budget_tokens"] = min(
             limited["reasoning_budget_tokens"], controls["thinking_budget_tokens"], max(0, maximum - 1),
         )
+    if controls["final_only"] or controls.get("allow_new_tools") is False:
+        limited.pop("dynamic_tools", None)
+        limited.pop("tool_executor", None)
     if isinstance(client, cli_agents.CLIAgentClient):
         limited["track_usage"] = False
     return limited
@@ -306,6 +414,53 @@ class RelayBudgetLLMClient:
     def _runtime_provider(self) -> str:
         return self.active_provider
 
+    def _tools_allowed_by_budget(self) -> bool:
+        with self._state_lock:
+            last = self.last_budget_decision
+            active_provider = self.active_provider
+        if isinstance(last, Mapping):
+            controls = last.get("controls")
+            if (last.get("stage") in ("LANDING", "HARD_STOP")
+                    or (isinstance(controls, Mapping)
+                        and (controls.get("allow_new_tools") is False
+                             or controls.get("final_only") is True))):
+                return False
+        if self.policy.mode == "standard":
+            return True
+        decision = evaluate_step_controls(
+            self.policy, provider_kind=active_provider, **self._budget_state(),
+        )
+        controls = decision.get("controls") or {}
+        if decision.get("stage") in ("LANDING", "HARD_STOP"):
+            return False
+        if controls.get("allow_new_tools") is False or controls.get("final_only") is True:
+            return False
+        return True
+
+    @property
+    def supports_dynamic_tools(self) -> bool:
+        if not self._tools_allowed_by_budget():
+            return False
+        with self._state_lock:
+            client = self._active_client
+        return getattr(client, "supports_dynamic_tools", False) is True
+
+    @property
+    def supports_tool_loop(self) -> bool:
+        if not self._tools_allowed_by_budget():
+            return False
+        with self._state_lock:
+            client = self._active_client
+        return (getattr(client, "supports_tool_loop", False) is True
+                and callable(getattr(client, "iter_turn_with_tools", None)))
+
+    @property
+    def tool_protocol(self) -> str:
+        with self._state_lock:
+            client = self._active_client
+        proto = getattr(client, "tool_protocol", "")
+        return proto if isinstance(proto, str) else ""
+
     def __getattr__(self, name: str):
         # 供生成留档和运行时监控读取实际候选的连接元数据。
         if name in {"api_key", "base_url", "_runtime_status_key"}:
@@ -354,15 +509,19 @@ class RelayBudgetLLMClient:
                 _LOG.debug("预算状态回调失败", exc_info=True)
 
     def _record(self, provider, model, system, user, result, started, status="ok") -> None:
+        has_output = bool(result.get("text") or result.get("thinking") or result.get("tool_calls"))
         total, prompt, output, thinking, source = _usage(
-            result, system, user, estimate=status == "ok" or bool(result.get("text") or result.get("thinking")),
+            result, system, user, estimate=status == "ok" or has_output,
         )
         with self._state_lock:
             self.spent_tokens += total
             if status == "ok":
                 text = str(result.get("text") or "").strip()
-                self.stagnant_rounds = self.stagnant_rounds + 1 if not text or text == self._last_text else 0
-                self._last_text = text or self._last_text
+                progress = text
+                if not progress and result.get("tool_calls"):
+                    progress = json.dumps(result["tool_calls"], sort_keys=True, ensure_ascii=False, default=str)
+                self.stagnant_rounds = self.stagnant_rounds + 1 if not progress or progress == self._last_text else 0
+                self._last_text = progress or self._last_text
         if total > 0:
             with suppress(Exception):
                 self.governor.record_provider_usage(provider, total)
@@ -472,6 +631,7 @@ class RelayBudgetLLMClient:
         )
         final_decision = updated_decision or outcome.get("budget", decision)
         if (not outcome["ok"] and not isinstance(last_error, StreamStopped)
+                and not _is_tool_calling_unavailable(last_error)
                 and final_decision["stage"] == "LANDING" and not landing_attempted):
             final_decision = evaluate_step_controls(
                 self.policy, provider_kind=self.primary_provider, provider_available_tokens=0, **self._budget_state(),
@@ -485,7 +645,7 @@ class RelayBudgetLLMClient:
         self._emit()
         if outcome["ok"]:
             return outcome["result"], router
-        if isinstance(last_error, StreamStopped):
+        if isinstance(last_error, StreamStopped) or _is_tool_calling_unavailable(last_error):
             raise last_error
         kind = outcome.get("error_kind", "")
         if self.last_budget_decision["stage"] == "HARD_STOP" or kind in ("budget_exhausted", "budget_hard_stop"):
@@ -571,18 +731,20 @@ class RelayBudgetLLMClient:
                     if not recorded and (text or thinking or usage or status == "error"):
                         record()
 
-            # 在发布正文前先试读。已经向调用方交付增量后，不再换模型拼接答案。
+            # 在发布正文或工具轨迹前先试读。已经向调用方交付可见增量后，不再换模型拼接答案。
             stream = measured()
-            metadata = None
+            leading_meta: list[Any] = []
             for item in stream:
-                if isinstance(item, Mapping) and not (item.get("text") or item.get("thinking") or item.get("done")):
-                    metadata = item
+                if isinstance(item, Mapping) and not (
+                    item.get("text") or item.get("thinking") or item.get("tool_event") or item.get("done")
+                ):
+                    leading_meta.append(item)
                     continue
 
                 def remainder():
                     try:
-                        if metadata is not None:
-                            yield metadata
+                        for meta in leading_meta:
+                            yield meta
                         yield item
                         yield from stream
                     finally:
@@ -599,6 +761,202 @@ class RelayBudgetLLMClient:
             except StreamStopped:
                 raise
             except Exception as exc:
+                fault = classify_relay_error(str(exc), exc=exc)
+                if fault["failover"]:
+                    router._record_failure(self.active_provider, fault, time.monotonic, time.time())
+                    if self.role == "sut":
+                        raise SutFailClosedError(dict(
+                            fault, active_provider=self.active_provider, active_model=self.active_model,
+                        )) from None
+                raise _public_error(fault["error_kind"], exc) from None
+            finally:
+                self._emit()
+
+    def iter_turn_with_tools(
+        self, system: str, messages: list[dict], tools: list[dict], **kwargs,
+    ) -> Iterator[dict]:
+        """执行带预算管控、用量记账与零可见输出前接力的工具调用轮。"""
+        options = dict(kwargs)
+        user_summary = _messages_to_text(messages)
+        expected_protocol = _infer_tool_protocol(tools, self.tool_protocol)
+        has_tool_history = _has_tool_history(messages)
+        known_secrets = tuple(getattr(client, "api_key", None) for client in self._clients.values())
+
+        def candidate(client, method, streamed, provider, model, prompt, task, request):
+            with self._state_lock:
+                decision = self.last_budget_decision or {}
+            controls = decision.get("controls") if isinstance(decision, Mapping) else {}
+            if not isinstance(controls, Mapping):
+                controls = {}
+            allow_new_tools = (
+                decision.get("stage") not in ("LANDING", "HARD_STOP")
+                and controls.get("allow_new_tools") is not False
+                and controls.get("final_only") is not True
+            )
+
+            is_tool_method = method == getattr(client, "iter_turn_with_tools", None)
+            client_proto = getattr(client, "tool_protocol", "") or expected_protocol
+            protocol_matches = (client_proto == expected_protocol)
+
+            use_native_tools = is_tool_method and protocol_matches and (
+                allow_new_tools or has_tool_history
+                or not any(callable(getattr(client, name, None)) for name in ("iter_chat_full", "stream", "chat_full", "chat"))
+            )
+
+            if not use_native_tools:
+                # 备用候选不支持同协议工具流，或进入收尾且无历史工具消息时，平滑降级为纯文本收尾。
+                text_method, text_streamed = _candidate_method(client, ("iter_chat_full", "stream"))
+                if not text_streamed:
+                    result = self._chat_candidate(client, text_method, False, provider, model, prompt, task, request)
+                    return iter((dict(result, done=True, completion_observed=True, tool_calls=[]),))
+
+                def measured_fallback():
+                    started = time.monotonic()
+                    text, thinking, usage = [], [], {}
+                    recorded = False
+                    status = "cancelled"
+
+                    def record():
+                        self._record(provider, model, prompt, task, {
+                            "text": "".join(text), "thinking": "".join(thinking), "usage": usage,
+                        }, started, status)
+
+                    try:
+                        for item in _invoke(text_method, prompt, task, request):
+                            if isinstance(item, Mapping):
+                                if item.get("text"):
+                                    text.append(str(item["text"]))
+                                if item.get("thinking"):
+                                    thinking.append(str(item["thinking"]))
+                                usage = item.get("usage") or usage
+                                if item.get("done"):
+                                    status = "error" if item.get("completion_observed") is False else "ok"
+                                    if item.get("stop_reason") == "cancelled":
+                                        status = "cancelled"
+                                    recorded = True
+                                    record()
+                                    yield {**item, "tool_calls": []}
+                                    return
+                                yield item
+                            elif isinstance(item, str):
+                                text.append(item)
+                                yield {"text": item, "thinking": "", "done": False}
+                        status = "ok" if text or thinking else "error"
+                        recorded = True
+                        record()
+                        yield {
+                            "text": "", "thinking": "", "done": True,
+                            "completion_observed": bool(text or thinking),
+                            "tool_calls": [], "usage": usage,
+                        }
+                    except StreamStopped:
+                        raise
+                    except Exception as exc:
+                        usage = getattr(exc, "usage", None) or usage
+                        status = "error"
+                        raise
+                    finally:
+                        if not recorded and (text or thinking or usage or status == "error"):
+                            record()
+
+                raw_stream = measured_fallback()
+            else:
+                call_messages = messages
+                if provider != self.primary_provider:
+                    backup_secrets = (*known_secrets, getattr(client, "api_key", None))
+                    call_messages = _redact_messages(messages, known_secrets=backup_secrets)
+                effective_tools = tools if (allow_new_tools or has_tool_history) else []
+
+                def measured_tools():
+                    started = time.monotonic()
+                    text, thinking, usage = [], [], {}
+                    tool_calls: list[Any] = []
+                    recorded = False
+                    status = "cancelled"
+
+                    def record():
+                        self._record(provider, model, prompt, task, {
+                            "text": "".join(text), "thinking": "".join(thinking),
+                            "tool_calls": tool_calls, "usage": usage,
+                        }, started, status)
+
+                    try:
+                        for item in _invoke_tools(method, prompt, call_messages, effective_tools, request):
+                            if isinstance(item, Mapping):
+                                if item.get("text"):
+                                    text.append(str(item["text"]))
+                                if item.get("thinking"):
+                                    thinking.append(str(item["thinking"]))
+                                usage = item.get("usage") or usage
+                                if item.get("done"):
+                                    emitted_item = dict(item)
+                                    calls = list(emitted_item.get("tool_calls") or [])
+                                    if not allow_new_tools and calls:
+                                        emitted_item["tool_calls"] = []
+                                        if emitted_item.get("stop_reason") in ("tool_calls", "tool_use", "function_call"):
+                                            emitted_item["stop_reason"] = "budget_landing"
+                                        calls = []
+                                    tool_calls = calls
+                                    status = "error" if emitted_item.get("completion_observed") is False else "ok"
+                                    if emitted_item.get("stop_reason") == "cancelled":
+                                        status = "cancelled"
+                                    recorded = True
+                                    record()
+                                    yield emitted_item
+                                    return
+                                yield item
+                            elif isinstance(item, str):
+                                text.append(item)
+                                yield {"text": item, "thinking": "", "done": False}
+                        status = "ok" if text or thinking or tool_calls else "error"
+                    except StreamStopped:
+                        raise
+                    except Exception as exc:
+                        if not _is_tool_calling_unavailable(exc):
+                            usage = getattr(exc, "usage", None) or usage
+                            status = "error"
+                        else:
+                            recorded = True
+                        raise
+                    finally:
+                        if not recorded and (text or thinking or tool_calls or usage or status == "error"):
+                            record()
+
+                raw_stream = measured_tools()
+
+            # 在发出任何可见增量或完成帧前先试读，确保零可见输出前可无缝接力 failover。
+            leading_meta: list[Any] = []
+            for item in raw_stream:
+                if isinstance(item, Mapping) and not (
+                    item.get("text") or item.get("thinking") or item.get("tool_event") or item.get("done")
+                ):
+                    leading_meta.append(item)
+                    continue
+
+                def remainder():
+                    try:
+                        for meta in leading_meta:
+                            yield meta
+                        yield item
+                        yield from raw_stream
+                    finally:
+                        raw_stream.close()
+
+                return remainder()
+            return iter(({"text": "", "thinking": "", "done": True, "completion_observed": False, "tool_calls": []},))
+
+        with self._call_lock:
+            stream, router = self._execute(
+                candidate, system, user_summary, options,
+                stream_methods=("iter_turn_with_tools", "iter_chat_full", "stream"),
+            )
+            try:
+                yield from stream
+            except StreamStopped:
+                raise
+            except Exception as exc:
+                if _is_tool_calling_unavailable(exc):
+                    raise
                 fault = classify_relay_error(str(exc), exc=exc)
                 if fault["failover"]:
                     router._record_failure(self.active_provider, fault, time.monotonic, time.time())
