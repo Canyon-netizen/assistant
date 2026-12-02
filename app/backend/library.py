@@ -45,6 +45,7 @@ f-string 拼接 SQL 的地方；FTS 的 MATCH 表达式也只由
 """
 from __future__ import annotations
 
+import copy
 import json
 import math
 import os
@@ -809,15 +810,72 @@ def _score_group_from_json(raw: Any) -> int:
     return {"ratio": 0, "ten": 1, "unknown": 2}[_score_scale_of({"score": value})]
 
 
-def _score_coverage(conn: sqlite3.Connection, cols: Set[str]) -> Optional[Dict[str, int]]:
-    """全库有限评分覆盖率；缺列或统计失败是未知，不填 0。"""
+_score_coverage_cache: Dict[str, Any] = {"payloads": {}, "lock": threading.Lock()}
+
+
+def _db_fingerprint(path: Path) -> Tuple[Any, ...]:
+    """库文件及 WAL 边车的轻量磁盘指纹（用于只读统计缓存自动失效）。
+
+    任意 SQLite 写入都会改写主库 header 变更计数/mtime（rollback 模式）或
+    `-wal` 的 mtime/size（WAL 模式），删库重建会改 `st_ino` ⇒ 写库后立刻失效，
+    高并发只读时 100% 命中同一键。
+    """
+    try:
+        real = os.path.realpath(str(path))
+    except OSError:
+        real = str(path)
+
+    def _stat_part(p: str) -> Optional[Tuple[int, int, int]]:
+        try:
+            st = os.stat(p)
+            return (int(st.st_ino), int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            return None
+
+    main_stat = _stat_part(real)
+    wal_stat = _stat_part(real + "-wal")
+    # 空的 0 字节 -wal 不含任何未合并帧（只读打开/关闭 WAL 库会反复创建并删除空 -wal），
+    # 与无 -wal 状态等价；归一为 None 避免只读连接打开期间误失配缓存。
+    if wal_stat is not None and wal_stat[2] == 0:
+        wal_stat = None
+    change_ctr: Optional[bytes] = None
+    if main_stat is not None and main_stat[2] >= 28:
+        try:
+            with open(real, "rb") as fh:
+                fh.seek(24)
+                change_ctr = fh.read(4)
+        except OSError:
+            change_ctr = None
+    return (real, main_stat, wal_stat, change_ctr)
+
+
+def _score_coverage(conn: sqlite3.Connection, cols: Set[str],
+                    path: Optional[Path] = None) -> Optional[Dict[str, int]]:
+    """全库有限评分覆盖率；缺列或统计失败是未知，不填 0。
+
+    传入 `path` 时按库文件指纹缓存（任意写库即自动失效），
+    避免 `sort=score` 翻页或并发请求反复全表 `json.loads`。
+    """
     if "meta_json" not in cols:
         return None
+    bucket: Optional[str] = None
+    fp: Optional[Tuple[Any, ...]] = None
+    if path is not None:
+        fp = _db_fingerprint(path)
+        bucket = str(fp[0])
+        hit = _score_coverage_cache["payloads"].get(bucket)
+        if hit is not None and hit[0] == fp:
+            return dict(hit[1])
     try:
         row = conn.execute("SELECT COUNT(*), COUNT(assistant_score(meta_json)) FROM papers").fetchone()
-        return {"total": int(row[0]), "scored": int(row[1])}
+        cov = {"total": int(row[0]), "scored": int(row[1])}
     except sqlite3.Error:
         return None
+    if bucket is not None and fp is not None and path is not None:
+        if _db_fingerprint(path) == fp:
+            with _score_coverage_cache["lock"]:
+                _score_coverage_cache["payloads"][bucket] = (fp, dict(cov))
+    return cov
 
 
 #: DPR 知识卡的字段标签（`db/dpr_source._CARD_FIELDS` 的 (键, 标签)）。
@@ -2888,7 +2946,7 @@ def list_papers(q: Optional[str] = None, year: Optional[str] = None,
             "total": total,
             "offset": off,
             "limit": lim,
-            "score_coverage": _score_coverage(conn, cols),
+            "score_coverage": _score_coverage(conn, cols, path) if sort == "score" else None,
             "score_order": "scale_groups_v1" if sort == "score" else None,
             # ⚠ 2026-10-19：「研究相关名次」的**总览**（`sort=research` 时才有）。
             # ⚖ 界面那一行「名次是怎么算的」要用它：
@@ -3765,97 +3823,174 @@ def _index_legs(conn: Any, tables: Set[str],
             "vector": _vector_leg()}
 
 
+#: `/api/papers/stats` 的短 TTL 缓存（D70 并发放大治理）。
+#:
+#: 按 `(realpath, main_stat, wal_stat, change_ctr, embed_model, embed_url, probe_fn)`
+#: 分键：库有任何写入、换库、切换嵌入模型或测试打桩时立刻自动失效；
+#: 高并发只读时双检锁保证一次只算一遍，其余并发请求直接复用结果。
+_STATS_TTL_SECONDS = 30.0
+_stats_cache: Dict[str, Any] = {"payloads": {}, "lock": threading.Lock()}
+
+
+def _reset_stats_cache() -> None:
+    """测试/写入钩子：清空 `/api/papers/stats` 与 `_score_coverage` 缓存。"""
+    with _stats_cache["lock"]:
+        _stats_cache["payloads"].clear()
+    with _score_coverage_cache["lock"]:
+        _score_coverage_cache["payloads"].clear()
+
+
+def _invalidate_stats_cache(path: Optional[Path] = None) -> None:
+    """写库后立刻清除对应库（或全部库）的统计与评分覆盖率缓存。"""
+    if path is None:
+        _reset_stats_cache()
+        return
+    try:
+        real = os.path.realpath(str(path))
+    except OSError:
+        real = str(path)
+    keys = {real, str(path)}
+    with _stats_cache["lock"]:
+        for k in keys:
+            _stats_cache["payloads"].pop(k, None)
+    with _score_coverage_cache["lock"]:
+        for k in keys:
+            _score_coverage_cache["payloads"].pop(k, None)
+
+
+def _stats_cache_key(path: Path) -> Tuple[str, Tuple[Any, ...]]:
+    fp = _db_fingerprint(path)
+    bucket = str(fp[0])
+    key = (fp, _configured_embed_model(), resolve_embed_url(), id(_probe_embed_backend))
+    return bucket, key
+
+
 def stats() -> Any:
     """GET /api/papers/stats —— 库级统计。**库不存在时也必须是 200 + status ok**，
     前端靠 `db_exists` / `papers` 决定显示"还没导入"还是"有数据"。"""
     path = db_path()
-    exists = path.is_file()
-    size = path.stat().st_size if exists else 0
-    # 降级时 db_exists/db_size_bytes 要如实反映磁盘状态：文件在（哪怕是坏的）
-    # 就是 true + 真实字节数，前端据此区分"还没导入"与"库坏了"
-    empty = {
-        "papers": 0, "chunks": 0, "embedded": 0, "with_fulltext": 0,
-        # ⚖⚠ 2026-10-21 第十九轮：降级时**量不到**正文档档位 ⇒ None（⛔ 不是 0）
-        #   —— 0 会让界面说「一篇都没读过正文」，而真相是「整个数都没算出来」。
-        "body_grades": None,
-        "sources": {}, "year_range": [None, None],
-        # ⚠⚠ 降级时给 **None** 不是 0（2026-10-06）：
-        #   「库读不到，所以不知道有几篇搜不到」与「一篇都搜不到」是**两件事**。
-        #   给 0 会让界面显示「0 篇搜不到」，读起来像「库里都有内容」——
-        #   而真相是**整个数都没算出来**。这与 `index_legs` 的 `unknown`
-        #   同一口径：读不到就说读不到。
-        "unsearchable": None,
-        # 检索的三条腿各自的状态。降级时一律 unknown：不是「缺」，
-        # 是「不知道」—— 前端要能把「表不存在」和「读不到」分开显示。
-        "index_legs": {"body": {"state": "unknown", "rows": 0},
-                       "meta": {"state": "unknown", "rows": 0},
-                       "vector": {"state": "unknown", "rows": 0,
-                                  "models": [],
-                                  "configured": _configured_embed_model()}},
-        "db_exists": exists, "db_size_bytes": size,
-        # 前端空态要告诉用户"往哪个文件导"才有用 —— 打包后 data_root()
-        # 和项目根不是同一处，见 _degraded_envelope 的注释
-        "db_path": str(path),
-    }
-    try:
-        conn = _connect(path)
-    except _Degraded as d:
-        return _degraded_envelope(d.reason, d.kind, d.remedy, **empty)
+    bucket, key = _stats_cache_key(path)
+    now = time.monotonic()
+    hit = _stats_cache["payloads"].get(bucket)
+    if hit is not None:
+        cached_key, payload, at = hit
+        if cached_key == key and (now - at) < _STATS_TTL_SECONDS:
+            out = copy.deepcopy(payload)
+            out["cached"] = True
+            out["age_seconds"] = max(0, int(now - at))
+            return out
 
-    try:
-        tables = _tables(conn)
-        if "papers" not in tables:
-            raise _Degraded("库里没有 papers 表（可能是空文件或非本应用的库）")
-        cols = _columns(conn, "papers")
-        n_papers = int(conn.execute("SELECT COUNT(*) FROM papers").fetchone()[0] or 0)
-        n_chunks = (int(conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] or 0)
-                    if "chunks" in tables else 0)
-        n_emb = (int(conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0] or 0)
-                 if "embeddings" in tables else 0)
+    with _stats_cache["lock"]:
+        now = time.monotonic()
+        bucket, key = _stats_cache_key(path)
+        hit = _stats_cache["payloads"].get(bucket)
+        if hit is not None:
+            cached_key, payload, at = hit
+            if cached_key == key and (now - at) < _STATS_TTL_SECONDS:
+                out = copy.deepcopy(payload)
+                out["cached"] = True
+                out["age_seconds"] = max(0, int(now - at))
+                return out
 
-        sources: Dict[str, int] = {}
-        if "source" in cols:
-            sources = {str(k): int(n) for k, n in
-                       conn.execute("SELECT p.source, COUNT(*) FROM papers p "
-                                    "WHERE p.source IS NOT NULL AND p.source <> '' "
-                                    "GROUP BY p.source")}
-        year_range: List[Any] = [None, None]
-        if "year" in cols and n_papers:
-            r = conn.execute("SELECT MIN(p.year), MAX(p.year) FROM papers p "
-                             "WHERE p.year IS NOT NULL").fetchone()
-            year_range = [r[0], r[1]]
-
-        n_full = 0
-        if "meta_json" in cols:
-            for (raw,) in conn.execute("SELECT p.meta_json FROM papers p"):
-                if not raw:
-                    continue
-                try:
-                    meta = json.loads(raw)
-                except (ValueError, TypeError):
-                    continue
-                if isinstance(meta, dict) and _has_fulltext(meta):
-                    n_full += 1
-
-        return {
-            "status": "ok", "degraded": False, "degraded_reason": None,
-            "papers": n_papers, "chunks": n_chunks, "embedded": n_emb,
-            "with_fulltext": n_full, "sources": sources, "year_range": year_range,
-            # ⚖ 2026-10-21 第十九轮：与卡片徽章**同源**的正文档档位篇数
-            #   （`body_grade_of`，唯一一份）⇒ 统计行与徽章不可能再互相打架。
-            "body_grades": _body_grade_counts(conn, n_papers),
-            "unsearchable": _unsearchable_papers(conn, tables, cols),
-            "index_legs": _index_legs(conn, tables, n_chunks, n_papers),
-            "db_exists": True, "db_size_bytes": size,
-            # 前端空态要拼导入命令，必须知道往哪个文件导（见 _degraded_envelope）
+        exists = path.is_file()
+        size = path.stat().st_size if exists else 0
+        # 降级时 db_exists/db_size_bytes 要如实反映磁盘状态：文件在（哪怕是坏的）
+        # 就是 true + 真实字节数，前端据此区分"还没导入"与"库坏了"
+        empty = {
+            "papers": 0, "chunks": 0, "embedded": 0, "with_fulltext": 0,
+            # ⚖⚠ 2026-10-21 第十九轮：降级时**量不到**正文档档位 ⇒ None（⛔ 不是 0）
+            #   —— 0 会让界面说「一篇都没读过正文」，而真相是「整个数都没算出来」。
+            "body_grades": None,
+            "sources": {}, "year_range": [None, None],
+            # ⚠⚠ 降级时给 **None** 不是 0（2026-10-06）：
+            #   「库读不到，所以不知道有几篇搜不到」与「一篇都搜不到」是**两件事**。
+            #   给 0 会让界面显示「0 篇搜不到」，读起来像「库里都有内容」——
+            #   而真相是**整个数都没算出来**。这与 `index_legs` 的 `unknown`
+            #   同一口径：读不到就说读不到。
+            "unsearchable": None,
+            # 检索的三条腿各自的状态。降级时一律 unknown：不是「缺」，
+            # 是「不知道」—— 前端要能把「表不存在」和「读不到」分开显示。
+            "index_legs": {"body": {"state": "unknown", "rows": 0},
+                           "meta": {"state": "unknown", "rows": 0},
+                           "vector": {"state": "unknown", "rows": 0,
+                                      "models": [],
+                                      "configured": _configured_embed_model()}},
+            "db_exists": exists, "db_size_bytes": size,
+            # 前端空态要告诉用户"往哪个文件导"才有用 —— 打包后 data_root()
+            # 和项目根不是同一处，见 _degraded_envelope 的注释
             "db_path": str(path),
         }
-    except _Degraded as d:
-        return _degraded_envelope(d.reason, d.kind, d.remedy, **empty)
-    except Exception as e:
-        return _degraded_envelope("统计时出现未预期错误：%s" % type(e).__name__, **empty)
-    finally:
-        conn.close()
+        try:
+            conn = _connect(path)
+        except _Degraded as d:
+            payload = _degraded_envelope(d.reason, d.kind, d.remedy, **empty)
+        else:
+            try:
+                tables = _tables(conn)
+                if "papers" not in tables:
+                    raise _Degraded("库里没有 papers 表（可能是空文件或非本应用的库）")
+                cols = _columns(conn, "papers")
+                n_papers = int(conn.execute("SELECT COUNT(*) FROM papers").fetchone()[0] or 0)
+                n_chunks = (int(conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] or 0)
+                            if "chunks" in tables else 0)
+                n_emb = (int(conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0] or 0)
+                         if "embeddings" in tables else 0)
+
+                sources: Dict[str, int] = {}
+                if "source" in cols:
+                    sources = {str(k): int(n) for k, n in
+                               conn.execute("SELECT p.source, COUNT(*) FROM papers p "
+                                            "WHERE p.source IS NOT NULL AND p.source <> '' "
+                                            "GROUP BY p.source")}
+                year_range: List[Any] = [None, None]
+                if "year" in cols and n_papers:
+                    r = conn.execute("SELECT MIN(p.year), MAX(p.year) FROM papers p "
+                                     "WHERE p.year IS NOT NULL").fetchone()
+                    year_range = [r[0], r[1]]
+
+                n_full = 0
+                if "meta_json" in cols:
+                    for (raw,) in conn.execute("SELECT p.meta_json FROM papers p"):
+                        if not raw:
+                            continue
+                        try:
+                            meta = json.loads(raw)
+                        except (ValueError, TypeError):
+                            continue
+                        if isinstance(meta, dict) and _has_fulltext(meta):
+                            n_full += 1
+
+                payload = {
+                    "status": "ok", "degraded": False, "degraded_reason": None,
+                    "papers": n_papers, "chunks": n_chunks, "embedded": n_emb,
+                    "with_fulltext": n_full, "sources": sources, "year_range": year_range,
+                    # ⚖ 2026-10-21 第十九轮：与卡片徽章**同源**的正文档档位篇数
+                    #   （`body_grade_of`，唯一一份）⇒ 统计行与徽章不可能再互相打架。
+                    "body_grades": _body_grade_counts(conn, n_papers),
+                    "unsearchable": _unsearchable_papers(conn, tables, cols),
+                    "index_legs": _index_legs(conn, tables, n_chunks, n_papers),
+                    "db_exists": True, "db_size_bytes": size,
+                    # 前端空态要拼导入命令，必须知道往哪个文件导（见 _degraded_envelope）
+                    "db_path": str(path),
+                }
+            except _Degraded as d:
+                payload = _degraded_envelope(d.reason, d.kind, d.remedy, **empty)
+            except Exception as e:
+                payload = _degraded_envelope("统计时出现未预期错误：%s" % type(e).__name__, **empty)
+            finally:
+                conn.close()
+
+        payload["measured_at"] = datetime.now().astimezone().isoformat(
+            timespec="seconds")
+        payload["cached"] = False
+        payload["age_seconds"] = 0
+        if not payload.get("degraded"):
+            post_bucket, post_key = _stats_cache_key(path)
+            if post_key == key:
+                _stats_cache["payloads"][post_bucket] = (
+                    post_key, copy.deepcopy(payload), time.monotonic(),
+                )
+        return payload
 
 
 def _reset_debt_cache() -> None:
@@ -5170,6 +5305,7 @@ def delete_paper(paper_id: str) -> Any:
         conn.commit()
         with _debt_cache["lock"]:
             _debt_cache["payloads"].pop(str(path), None)
+        _invalidate_stats_cache(path)
         return {"status": "ok", "deleted": True, "id": paper_id,
                 "rows": cur.rowcount}
     except _Degraded as d:
@@ -5222,13 +5358,13 @@ def register_library_routes(app, db_path_override: Optional[str] = None) -> None
     #   请求会落到 detail 路由上返回「论文不存在」（本项目已经吃过一次
     #   「端点写好了界面到不了」的亏，判据里钉住了这个顺序）。
     @app.get("/api/papers/export.bib")
-    async def _export_bib(q: Optional[str] = None, year: Optional[str] = None,
-                          category: Optional[str] = None, source: Optional[str] = None,
-                          venue: Optional[str] = None, ptype: Optional[str] = None,
-                          task: Optional[str] = None, method: Optional[str] = None,
-                          body_grade: Optional[str] = None,
-                          added: Optional[str] = None,
-                          cap: Optional[int] = None, download: int = 0):
+    def _export_bib(q: Optional[str] = None, year: Optional[str] = None,
+                    category: Optional[str] = None, source: Optional[str] = None,
+                    venue: Optional[str] = None, ptype: Optional[str] = None,
+                    task: Optional[str] = None, method: Optional[str] = None,
+                    body_grade: Optional[str] = None,
+                    added: Optional[str] = None,
+                    cap: Optional[int] = None, download: int = 0):
         return export_papers_bibtex(
             q=q, year=year, category=category, source=source, venue=venue,
             ptype=ptype, task=task, method=method,
@@ -5241,34 +5377,34 @@ def register_library_routes(app, db_path_override: Optional[str] = None) -> None
     #   请求落到 detail 上返回「论文不存在」——
     #   而界面会显示「这篇论文没有插图」。载荷对、投递位置让它说了假话。
     @app.get("/api/papers/{paper_id:path}/figures")
-    async def _figures(paper_id: str):
+    def _figures(paper_id: str):
         return list_figures(paper_id)
 
     @app.get("/api/papers/{paper_id:path}/figures/{name}")
-    async def _figure(paper_id: str, name: str):
+    def _figure(paper_id: str, name: str):
         return get_figure(paper_id, name)
 
     @app.get("/api/papers/{paper_id:path}/fulltext")
-    async def _fulltext(paper_id: str, section: Optional[str] = None):
+    def _fulltext(paper_id: str, section: Optional[str] = None):
         return get_fulltext(paper_id, section)
 
     @app.get("/api/papers/{paper_id:path}")
-    async def _detail(paper_id: str):
+    def _detail(paper_id: str):
         return get_paper(paper_id)
 
     @app.delete("/api/papers/{paper_id:path}")
-    async def _delete(paper_id: str):
+    def _delete(paper_id: str):
         return delete_paper(paper_id)
 
     @app.get("/api/papers")
-    async def _list(q: Optional[str] = None, year: Optional[str] = None,
-                    category: Optional[str] = None, source: Optional[str] = None,
-                    sort: str = "date", limit: Optional[str] = None,
-                    offset: Optional[str] = None, venue: Optional[str] = None,
-                    ptype: Optional[str] = None, task: Optional[str] = None,
-                    method: Optional[str] = None,
-                    body_grade: Optional[str] = None,
-                    added: Optional[str] = None):
+    def _list(q: Optional[str] = None, year: Optional[str] = None,
+              category: Optional[str] = None, source: Optional[str] = None,
+              sort: str = "date", limit: Optional[str] = None,
+              offset: Optional[str] = None, venue: Optional[str] = None,
+              ptype: Optional[str] = None, task: Optional[str] = None,
+              method: Optional[str] = None,
+              body_grade: Optional[str] = None,
+              added: Optional[str] = None):
         return list_papers(q=q, year=year, category=category, source=source,
                            sort=sort, limit=limit, offset=offset,
                            venue=venue, ptype=ptype, task=task, method=method,

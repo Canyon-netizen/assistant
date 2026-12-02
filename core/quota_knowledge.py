@@ -46,6 +46,9 @@ _JSON_FENCE = re.compile(
     re.IGNORECASE | re.MULTILINE | re.DOTALL,
 )
 _CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\U00020000-\U000323af]")
+_CJK_RUN = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\U00020000-\U000323af]+")
+_FTS_VERSION = "cjk_v1"
+_BUSY_TIMEOUT_MS = 60_000
 _BODY_CHARS = 60_000
 _BATCH_SIZE = 200
 
@@ -66,20 +69,9 @@ CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
     title, body, rel_path, track, project_hint,
     content='knowledge_docs', content_rowid='id', tokenize='unicode61'
 );
-CREATE TRIGGER IF NOT EXISTS knowledge_docs_insert AFTER INSERT ON knowledge_docs BEGIN
-    INSERT INTO knowledge_fts(rowid, title, body, rel_path, track, project_hint)
-    VALUES (new.id, new.title, new.body, new.rel_path, new.track, new.project_hint);
-END;
-CREATE TRIGGER IF NOT EXISTS knowledge_docs_delete AFTER DELETE ON knowledge_docs BEGIN
-    INSERT INTO knowledge_fts(knowledge_fts, rowid, title, body, rel_path, track, project_hint)
-    VALUES ('delete', old.id, old.title, old.body, old.rel_path, old.track, old.project_hint);
-END;
-CREATE TRIGGER IF NOT EXISTS knowledge_docs_update AFTER UPDATE ON knowledge_docs BEGIN
-    INSERT INTO knowledge_fts(knowledge_fts, rowid, title, body, rel_path, track, project_hint)
-    VALUES ('delete', old.id, old.title, old.body, old.rel_path, old.track, old.project_hint);
-    INSERT INTO knowledge_fts(rowid, title, body, rel_path, track, project_hint)
-    VALUES (new.id, new.title, new.body, new.rel_path, new.track, new.project_hint);
-END;
+DROP TRIGGER IF EXISTS knowledge_docs_insert;
+DROP TRIGGER IF EXISTS knowledge_docs_delete;
+DROP TRIGGER IF EXISTS knowledge_docs_update;
 CREATE TABLE IF NOT EXISTS audit_findings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     doc_rel_path TEXT NOT NULL REFERENCES knowledge_docs(rel_path) ON DELETE CASCADE,
@@ -102,13 +94,15 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 COMMIT;
 """
 
-_UPSERT_DOC = """
+_INSERT_DOC = """
 INSERT INTO knowledge_docs(rel_path, track, title, project_hint, mtime_ns, size_bytes, body, indexed_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(rel_path) DO UPDATE SET
-    track=excluded.track, title=excluded.title, project_hint=excluded.project_hint,
-    mtime_ns=excluded.mtime_ns, size_bytes=excluded.size_bytes,
-    body=excluded.body, indexed_at=excluded.indexed_at
+"""
+
+_UPDATE_DOC = """
+UPDATE knowledge_docs
+SET track=?, title=?, project_hint=?, mtime_ns=?, size_bytes=?, body=?, indexed_at=?
+WHERE id=?
 """
 
 _INSERT_FINDING = """
@@ -303,6 +297,109 @@ def _sync_lock(db: Path):
         yield
 
 
+def _cjk_segment(text: str) -> str:
+    """按字切分 CJK 字符，供 FTS5 unicode61 索引与查询双侧一致使用。"""
+    if not text or not _CJK.search(text):
+        return text
+    return re.sub(r"\s+", " ", _CJK.sub(r" \g<0> ", text)).strip()
+
+
+def _fts_insert_row(
+    conn: sqlite3.Connection, doc_id: int, title: str, body: str,
+    rel_path: str, track: str, project_hint: str,
+) -> None:
+    conn.execute(
+        "INSERT INTO knowledge_fts(rowid, title, body, rel_path, track, project_hint) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            int(doc_id),
+            _cjk_segment(title),
+            _cjk_segment(body),
+            _cjk_segment(rel_path),
+            track,
+            _cjk_segment(project_hint),
+        ),
+    )
+
+
+def _fts_delete_row(
+    conn: sqlite3.Connection, doc_id: int, title: str, body: str,
+    rel_path: str, track: str, project_hint: str,
+) -> None:
+    try:
+        present = conn.execute(
+            "SELECT 1 FROM knowledge_fts_docsize WHERE id=?", (int(doc_id),)
+        ).fetchone()
+    except sqlite3.DatabaseError:
+        present = True
+    if not present:
+        return
+    conn.execute(
+        "INSERT INTO knowledge_fts(knowledge_fts, rowid, title, body, rel_path, track, project_hint) "
+        "VALUES ('delete', ?, ?, ?, ?, ?, ?)",
+        (
+            int(doc_id),
+            _cjk_segment(title),
+            _cjk_segment(body),
+            _cjk_segment(rel_path),
+            track,
+            _cjk_segment(project_hint),
+        ),
+    )
+
+
+def _ensure_fts_cjk_index(conn: sqlite3.Connection) -> None:
+    """将旧版未分词的 knowledge_fts 一次性升级为按字分段 CJK 索引。"""
+    row = conn.execute("SELECT value FROM meta WHERE key=?", ("fts_version",)).fetchone()
+    if row and row[0] == _FTS_VERSION:
+        return
+    conn.execute("INSERT INTO knowledge_fts(knowledge_fts) VALUES ('delete-all')")
+    for doc_id, title, body, rel_path, track, project_hint in conn.execute(
+        "SELECT id, title, body, rel_path, track, project_hint FROM knowledge_docs"
+    ).fetchall():
+        _fts_insert_row(conn, doc_id, title, body, rel_path, track, project_hint)
+    conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", ("fts_version", _FTS_VERSION))
+
+
+def _upsert_doc_with_fts(
+    conn: sqlite3.Connection, rel_path: str, track: str, title: str,
+    project_hint: str, mtime_ns: int, size_bytes: int, body: str, indexed_at: float,
+) -> None:
+    old = conn.execute(
+        "SELECT id, title, body, rel_path, track, project_hint FROM knowledge_docs WHERE rel_path=?",
+        (rel_path,),
+    ).fetchone()
+    if old is not None:
+        doc_id = int(old[0])
+        _fts_delete_row(conn, doc_id, old[1], old[2], old[3], old[4], old[5])
+        conn.execute(
+            _UPDATE_DOC,
+            (track, title, project_hint, mtime_ns, size_bytes, body, indexed_at, doc_id),
+        )
+        _fts_insert_row(conn, doc_id, title, body, rel_path, track, project_hint)
+    else:
+        cur = conn.execute(
+            _INSERT_DOC,
+            (rel_path, track, title, project_hint, mtime_ns, size_bytes, body, indexed_at),
+        )
+        _fts_insert_row(conn, int(cur.lastrowid), title, body, rel_path, track, project_hint)
+
+
+def _delete_docs_with_fts(conn: sqlite3.Connection, rel_paths) -> int:
+    removed = 0
+    for rel_path in rel_paths:
+        old = conn.execute(
+            "SELECT id, title, body, rel_path, track, project_hint FROM knowledge_docs WHERE rel_path=?",
+            (rel_path,),
+        ).fetchone()
+        if old is None:
+            continue
+        _fts_delete_row(conn, int(old[0]), old[1], old[2], old[3], old[4], old[5])
+        conn.execute("DELETE FROM knowledge_docs WHERE id=?", (int(old[0]),))
+        removed += 1
+    return removed
+
+
 def sync_knowledge_index(quota_dir=None, db_path=None, *, max_files: int = 0) -> dict:
     """刷新已变化的文档，并在完整扫描后删除失效路径。"""
     if max_files < 0:
@@ -317,16 +414,21 @@ def sync_knowledge_index(quota_dir=None, db_path=None, *, max_files: int = 0) ->
                 "duration_ms": round((time.perf_counter() - started) * 1000, 2)}
 
     db.parent.mkdir(parents=True, exist_ok=True)
-    with (_sync_lock(db) if fcntl else nullcontext()), closing(sqlite3.connect(db, timeout=15)) as conn:
+    with (_sync_lock(db) if fcntl else nullcontext()), closing(
+        sqlite3.connect(db, timeout=_BUSY_TIMEOUT_MS / 1000.0)
+    ) as conn:
+        conn.execute("PRAGMA busy_timeout = %d" % _BUSY_TIMEOUT_MS)
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys=ON")
         conn.executescript(_SCHEMA)
         with conn:
             conn.execute("BEGIN IMMEDIATE")
+            _ensure_fts_cjk_index(conn)
             previous_root = conn.execute("SELECT value FROM meta WHERE key=?", ("work_dir",)).fetchone()
             if previous_root and previous_root[0] != str(root):
                 if max_files:
                     raise ValueError("更换配额产物目录时须执行完整同步。")
+                conn.execute("INSERT INTO knowledge_fts(knowledge_fts) VALUES ('delete-all')")
                 result["removed"] = conn.execute("DELETE FROM knowledge_docs").rowcount
                 conn.execute("DELETE FROM meta WHERE key=?", ("last_sync_ts",))
             conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", ("work_dir", str(root)))
@@ -355,8 +457,10 @@ def sync_knowledge_index(quota_dir=None, db_path=None, *, max_files: int = 0) ->
                 body, info = document
                 title, project_hint = _document_fields(path, rel_path, track, body)
                 findings = extract_audit_findings(rel_path, body) if track in _AUDIT_TRACKS else []
-                conn.execute(_UPSERT_DOC, (rel_path, track, title, project_hint, *_fingerprint(info),
-                                          body[:_BODY_CHARS], time.time()))
+                _upsert_doc_with_fts(
+                    conn, rel_path, track, title, project_hint,
+                    *_fingerprint(info), body[:_BODY_CHARS], time.time(),
+                )
                 conn.execute("DELETE FROM audit_findings WHERE doc_rel_path=?", (rel_path,))
                 conn.executemany(_INSERT_FINDING, findings)
                 result["updated" if prior is not None else "added"] += 1
@@ -365,11 +469,53 @@ def sync_knowledge_index(quota_dir=None, db_path=None, *, max_files: int = 0) ->
                 if fcntl and changed % _BATCH_SIZE == 0:
                     conn.commit()
                     conn.execute("BEGIN IMMEDIATE")
-            if max_files == 0:
-                conn.executemany("DELETE FROM knowledge_docs WHERE rel_path=?", ((key,) for key in existing))
-                result["removed"] += len(existing)
+            if max_files == 0 and existing:
+                result["removed"] += _delete_docs_with_fts(conn, existing)
             conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", ("last_sync_ts", str(time.time())))
     return {**result, "indexed": True, "duration_ms": round((time.perf_counter() - started) * 1000, 2)}
+
+
+def _open_reader_connection(db: Path) -> sqlite3.Connection | None:
+    """只读打开索引库；WAL 缺 `-shm` 时安全回退到 `query_only=ON` 或 `immutable=1`。"""
+    if not db.is_file():
+        return None
+    timeout = _BUSY_TIMEOUT_MS / 1000.0
+    try:
+        conn = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=timeout)
+        try:
+            conn.execute("PRAGMA busy_timeout = %d" % _BUSY_TIMEOUT_MS)
+            conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+            return conn
+        except sqlite3.OperationalError:
+            conn.close()
+            raise
+    except (OSError, sqlite3.OperationalError, ValueError):
+        # WAL 库只拷贝主文件（缺少 `-shm` 旁文件）时，`mode=ro` 无法建立共享内存索引。
+        # 回退到普通连接并设 `PRAGMA query_only = ON`（禁止任何写入）；若目录只读无法建 `-shm`
+        # 且没有未合并的 `-wal`，再回退 `immutable=1`。
+        try:
+            conn = sqlite3.connect(str(db), timeout=timeout)
+            try:
+                conn.execute("PRAGMA busy_timeout = %d" % _BUSY_TIMEOUT_MS)
+                conn.execute("PRAGMA query_only = ON")
+                conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+                return conn
+            except sqlite3.OperationalError:
+                conn.close()
+                raise
+        except (OSError, sqlite3.OperationalError):
+            wal = db.with_name(db.name + "-wal")
+            if wal.is_file() and wal.stat().st_size > 0:
+                raise
+            conn = sqlite3.connect(
+                db.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=timeout
+            )
+            try:
+                conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+                return conn
+            except Exception:
+                conn.close()
+                raise
 
 
 @contextmanager
@@ -379,11 +525,8 @@ def _reader(db_path):
     except (OSError, ValueError, RuntimeError):
         yield None
         return
-    try:
-        conn = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=15)
-    except (OSError, sqlite3.OperationalError, ValueError):
-        if db.exists():
-            raise
+    conn = _open_reader_connection(db)
+    if conn is None:
         yield None
         return
     with closing(conn):
@@ -412,6 +555,75 @@ def _fallback_snippet(row: dict, phrase: str) -> str:
     return body[:230]
 
 
+def _build_snippet(title: str, body: str, terms: list[str], phrase: str = "") -> str:
+    """在原文（未插空格）中定位并高亮命中词，避免 external-content CJK 分词导致 snippet 偏移。"""
+    candidates: list[str] = []
+    if phrase and not re.search(r"[\s*\":()]", phrase):
+        candidates.append(phrase)
+    for term in sorted(dict.fromkeys(t for t in terms if t), key=len, reverse=True):
+        if term not in candidates:
+            candidates.append(term)
+    if not candidates:
+        return body[:230]
+    pattern = re.compile("|".join(re.escape(c) for c in candidates), re.IGNORECASE)
+    for source in (body, title):
+        match = pattern.search(source)
+        if match:
+            start, end = match.span()
+            win_start = max(0, start - 90)
+            win_end = min(len(source), end + 140)
+            window = source[win_start:win_end]
+            highlighted = pattern.sub(lambda m: "【" + m.group(0) + "】", window)
+            return (("…" if win_start > 0 else "") + highlighted
+                    + ("…" if win_end < len(source) else ""))
+    return body[:230]
+
+
+def _fts_query_expression(tokens: list[str], *, cjk_segmented: bool) -> str:
+    if not cjk_segmented:
+        return " AND ".join(f'"{token}"' for token in tokens)
+    parts: list[str] = []
+    for token in tokens:
+        if not _CJK.search(token):
+            parts.append(f'"{token}"')
+            continue
+        pos = 0
+        for m in _CJK_RUN.finditer(token):
+            if m.start() > pos:
+                seg = token[pos:m.start()]
+                if seg:
+                    parts.append(f'"{seg}"')
+            parts.append(f'"{_cjk_segment(m.group(0))}"')
+            pos = m.end()
+        if pos < len(token):
+            tail = token[pos:]
+            if tail:
+                parts.append(f'"{tail}"')
+    return " AND ".join(parts)
+
+
+def _is_cjk_fts_ready(conn: sqlite3.Connection) -> bool:
+    try:
+        row = conn.execute("SELECT value FROM meta WHERE key=?", ("fts_version",)).fetchone()
+        return bool(row and row[0] == _FTS_VERSION)
+    except sqlite3.Error:
+        return False
+
+
+def _matches_cjk_phrase(row: dict, phrase: str) -> bool:
+    """校验 CJK 查询字面子串（含标点如 `机器%学习`），过滤 unicode61 忽略标点造成的误召回。"""
+    chunks = [seg for seg in phrase.split() if _CJK.search(seg)]
+    if not chunks:
+        return True
+    haystack = "\n".join((
+        row.get("title") or "",
+        row.get("body") or "",
+        row.get("rel_path") or "",
+        row.get("project_hint") or "",
+    )).casefold()
+    return all(chunk.casefold() in haystack for chunk in chunks)
+
+
 def search_knowledge(
     query: str, *, track: str | None = None, project_hint: str | None = None,
     limit: int = 20, db_path=None, quota_dir=None, auto_sync: bool = False,
@@ -428,8 +640,37 @@ def search_knowledge(
             return result
         fields = "d.rel_path, d.track, d.title, d.project_hint"
         filters = "AND (? IS NULL OR d.track=?) AND (? IS NULL OR d.project_hint=?)"
+        phrase = query.strip(' \t\r\n*":-()')
+        cjk_fts = _is_cjk_fts_ready(conn)
+        has_cjk = bool(_CJK.search(phrase))
+        expression = _fts_query_expression(tokens, cjk_segmented=cjk_fts)
+
+        if cjk_fts:
+            fetch_limit = max(limit * 5, 100) if has_cjk else limit
+            rows = conn.execute(f"""
+                SELECT {fields}, d.body, bm25(knowledge_fts) AS score
+                FROM knowledge_fts JOIN knowledge_docs d ON d.id=knowledge_fts.rowid
+                WHERE knowledge_fts MATCH ? {filters}
+                ORDER BY score, d.rel_path LIMIT ?
+            """, (expression, track, track, project_hint, project_hint, fetch_limit)).fetchall()
+            items: list[dict] = []
+            for row in rows:
+                item = dict(row)
+                if has_cjk and not _matches_cjk_phrase(item, phrase):
+                    continue
+                body = item.pop("body")
+                item["snippet"] = _build_snippet(
+                    item["title"], body, tokens, phrase=phrase if has_cjk else "",
+                )
+                items.append(item)
+                if len(items) >= limit:
+                    break
+            result["results"] = items
+            result["search_mode"] = "fts5"
+            return result
+
+        # 旧版未迁移索引库：沿用既有 FTS5 + CJK LIKE 回退（调用 sync_knowledge_index 自动升级）
         params = (track, track, project_hint, project_hint, limit)
-        expression = " AND ".join(f'"{token}"' for token in tokens)
         rows = conn.execute(f"""
             SELECT {fields}, bm25(knowledge_fts) AS score,
                    snippet(knowledge_fts, 1, '【', '】', '…', 28) AS snippet
@@ -439,8 +680,7 @@ def search_knowledge(
         """, (expression, *params)).fetchall()
         result["results"] = [dict(row) for row in rows]
         result["search_mode"] = "fts5"
-        phrase = query.strip(' \t\r\n*":-()')
-        if not rows and _CJK.search(phrase):
+        if not rows and has_cjk:
             pattern = f"%{_escape_like(phrase)}%"
             rows = conn.execute(f"""
                 SELECT {fields}, d.body, NULL AS score

@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
 from pathlib import Path
+from typing import Optional, Set, Tuple
 
 # ⚠ 2026-10-01 修：原来只认 PAPERS_DB，且默认值 `memory_store/papers.db`
 # 是**当前工作目录**下的相对路径。设了 ASSISTANT_DATA_DIR 时，
@@ -63,22 +65,76 @@ _SCHEMA = Path(__file__).parent / "schema.sql"
 # 而不是立刻报错。对夜间无人值守任务，这是想要的
 # （宁可多等，也不要整轮任务崩掉）；但**别把它调得更大**。
 _BUSY_TIMEOUT_MS = 60_000
+_INIT_LOCK = threading.Lock()
+_INITIALIZED_DBS: Set[Tuple[str, int, int]] = set()
 
 
-def connect(db_path: str = _DEFAULT_DB, ensure_schema: bool = True) -> sqlite3.Connection:
+def _schema_ver() -> int:
+    try:
+        return int(_SCHEMA.stat().st_mtime_ns)
+    except OSError:
+        return 0
+
+
+def _reset_init_cache() -> None:
+    """测试钩子：清空进程级 schema 初始化缓存。"""
+    with _INIT_LOCK:
+        _INITIALIZED_DBS.clear()
+
+
+def _resolve_default_db() -> str:
+    """运行期动态解析默认论文库路径：`PAPERS_DB` > `data_path("papers.db")`。"""
+    return os.environ.get("PAPERS_DB") or str(data_path("papers.db"))
+
+
+def connect(db_path: Optional[str] = None, ensure_schema: bool = True) -> sqlite3.Connection:
     """连接论文库（自动建表）。
 
     ⚠ 一定带 `PRAGMA busy_timeout`：真库实测是 **WAL**（`journal_mode=wal`），
     ⚖ 所以**读者不会被写者挡住**；但**写 vs 写照样互斥**，
     而长回填的写事务能持锁 ~18 秒 ——
     靠 Python 默认的 5 秒等不住，见上面 `_BUSY_TIMEOUT_MS` 的说明。
+
+    `db_path=None` 时在调用期动态解析 `PAPERS_DB` / `data_path("papers.db")`，
+    不再把默认参数固化在模块 import 时刻；对同一进程内已初始化过的库文件
+    用 `(realpath, st_ino, schema_ver)` 缓存跳过重复 `executescript(schema.sql)`。
     """
-    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path)
-    conn.execute("PRAGMA busy_timeout = %d" % _BUSY_TIMEOUT_MS)
-    conn.execute("PRAGMA foreign_keys = ON")
-    if ensure_schema:
-        conn.executescript(_SCHEMA.read_text())
+    resolved = _resolve_default_db() if db_path is None else str(db_path)
+    is_special = resolved == ":memory:" or resolved.startswith("file:")
+    pre_key: Optional[Tuple[str, int, int]] = None
+    schema_ver = _schema_ver()
+    if not is_special:
+        Path(resolved).parent.mkdir(parents=True, exist_ok=True)
+        try:
+            st = os.stat(resolved)
+            if st.st_size > 0:
+                pre_key = (os.path.realpath(resolved), int(st.st_ino), schema_ver)
+        except OSError:
+            pre_key = None
+
+    conn = sqlite3.connect(resolved, timeout=_BUSY_TIMEOUT_MS / 1000.0)
+    try:
+        conn.execute("PRAGMA busy_timeout = %d" % _BUSY_TIMEOUT_MS)
+        conn.execute("PRAGMA foreign_keys = ON")
+        if ensure_schema:
+            already_init = False
+            if pre_key is not None:
+                with _INIT_LOCK:
+                    already_init = pre_key in _INITIALIZED_DBS
+            if not already_init:
+                conn.executescript(_SCHEMA.read_text(encoding="utf-8"))
+                if not is_special:
+                    try:
+                        st_after = os.stat(resolved)
+                        if st_after.st_size > 0:
+                            key = (os.path.realpath(resolved), int(st_after.st_ino), schema_ver)
+                            with _INIT_LOCK:
+                                _INITIALIZED_DBS.add(key)
+                    except OSError:
+                        pass
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 
