@@ -8,7 +8,7 @@ help:
 	@echo "Available targets:"
 	@echo "  make test       - Run all tests"
 	@echo "  make test-report - Summarize the last 'make test-all' log (红的数)"
-	@echo "  make test-frontend - Run frontend (node) tests in app/frontend/tests/"
+	@echo "  make test-frontend - Run frontend (node) tests in app/frontend/tests/ and tests/e1/"
 	@echo "  make lint       - Run linting (if available)"
 	@echo "  make format     - Format code (if available)"
 	@echo "  make run        - Start the backend server"
@@ -164,7 +164,8 @@ test-frontend:
 	  echo "⚖ 定位规则只有一份：tests/nodeenv.py"; exit 1; \
 	fi; \
 	rc=0; n=0; \
-	for f in app/frontend/tests/*.test.mjs; do \
+	for f in app/frontend/tests/*.test.mjs tests/e1/*.mjs; do \
+	  test -f "$$f" || continue; \
 	  n=$$((n+1)); \
 	  printf '\n=== %s ===\n' "$$f"; \
 	  "$$NODE" "$$f" || rc=1; \

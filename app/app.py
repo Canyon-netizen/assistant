@@ -1,4 +1,4 @@
-"""app.app — 桌面 GUI app 主入口（PyWebView）。
+r"""app.app — 桌面 GUI app 主入口（PyWebView）。
 
 启动流程：
 1. 单实例锁（防止用户双开冲突）
@@ -9,27 +9,13 @@
 6. 弹 PyWebView 窗口，指向 localhost:7860
 7. 关窗 → 停后端 → 释放单实例锁
 
-打包（用户去做）：
-    pyinstaller --name "ResearchAssistant" \
-                --windowed \
-                --add-data "app/frontend:app/frontend" \
-                --add-data "skills:skills" \
-                --add-data "agents:agents" \
-                --add-data "memory:memory" \
-                --add-data "bridge:bridge" \
-                --add-data "monitor:monitor" \
-                --add-data "scripts:scripts" \
-                --add-data "models:models" \
-                --add-data "research:research" \
-                --add-data "plans:plans" \
-                --hidden-import "uvicorn" \
-                --hidden-import "fastapi" \
-                --hidden-import "webview" \
-                --icon "app/assets/icon.icns" \
-                app/app.py
+打包（请使用各平台打包脚本，不要手拼 pyinstaller 参数）：
+- macOS:   `./packaging/macos/build_app.sh --clean`
+- Windows: `.\packaging\windows\build_app.ps1 -Clean`
+- Linux:   `./packaging/linux/build_appimage.sh`
 
 ⚠️ **不自动跑 pip install / pyinstaller**（要 GUI 验证 + 跨平台测试）。
-用户本地跑 `pip install pywebview[qt]` 然后 `python -m app.app` 即可。
+用户本地跑 `pip install -r requirements-app.txt` 然后 `python -m app.app` 即可。
 """
 from __future__ import annotations
 

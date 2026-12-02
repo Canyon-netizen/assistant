@@ -56,7 +56,8 @@ def test_exec_only_reads_native_tool_json_and_caches_clean_copy(native, monkeypa
     def execute(args, **kwargs):
         calls.append(args)
         assert args[:5] == ["/mock/mcode", "exec", "--input", "-", "--mode"]
-        assert args[args.index("--permission") + 1] == "full"
+        assert args[args.index("--permission") + 1] == "off"
+        assert not ("--permission" in args and args[args.index("--permission") + 1] == "full")
         assert args[args.index("--max-steps") + 1] == "2"
         assert args[args.index("--output-format") + 1] == "stream-json"
         assert args[args.index("--timeout") + 1].endswith("s")
@@ -98,12 +99,29 @@ def test_failed_acp_falls_back_to_raw_exec_and_keeps_verified_result_at_timeout(
     monkeypatch.setattr(sys.modules["core.minimax_acp"], "minimax_acp_web_search", helper, raising=False)
 
     def execute(args, **kwargs):
+        assert not ("--permission" in args and args[args.index("--permission") + 1] == "full")
         row = _row("Cached tool output", "https://openreview.net/forum?id=1")
         raise subprocess.TimeoutExpired(args, kwargs["timeout"], output=_stdout(
             _event({"results": [row]})).encode())
 
     monkeypatch.setattr(ws.subprocess, "run", execute)
     assert ws._minimax_web("topic", 2)[0]["title"] == "Cached tool output"
+
+
+def test_mcode_exec_search_never_passes_full_permission(native, monkeypatch):
+    recorded = []
+
+    def execute(args, **kwargs):
+        recorded.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout=_stdout(_event({"results": []})), stderr="")
+
+    monkeypatch.setattr(ws.subprocess, "run", execute)
+    with pytest.raises(RuntimeError):
+        ws._mcode_exec_search("/mock/mcode", "untrusted query", 3, 2.0)
+    assert recorded
+    for cmd in recorded:
+        assert not ("--permission" in cmd and cmd[cmd.index("--permission") + 1] == "full")
+        assert cmd[cmd.index("--permission") + 1] == "off"
 
 
 def test_missing_mcode_is_reported_without_a_subprocess(native, monkeypatch):

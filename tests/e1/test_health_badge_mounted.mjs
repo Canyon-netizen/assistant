@@ -30,12 +30,15 @@ import { dirname, join } from 'node:path';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FRONT = join(HERE, '..', '..', 'app', 'frontend');
 const INDEX_HTML = join(FRONT, 'index.html');
+const THEME_CSS_PATH = join(FRONT, 'theme.css');
 const CURSOR_CSS = join(FRONT, 'css', 'cursor.css');
 const HEALTH_JS = join(FRONT, 'js', 'health.js');
 const COMPONENTS = join(FRONT, 'components');
 
 const HTML = readFileSync(INDEX_HTML, 'utf8');
+const THEME_CSS = readFileSync(THEME_CSS_PATH, 'utf8');
 const CSS = readFileSync(CURSOR_CSS, 'utf8');
+const TOKEN_CSS = `${THEME_CSS}\n${CSS}`;
 const HEALTH = readFileSync(HEALTH_JS, 'utf8');
 
 // ── 迷你断言框架（与 app/frontend/tests/*.test.mjs 同一套） ──
@@ -291,14 +294,14 @@ test('D 四态', 'health.js 会写出来的 class 名，css 里一个都不缺',
 
 // ══════════════════ E. 颜色变量必须是项目已有的 ══════════════════
 
-test('E 变量', 'css/cursor.css 里真的定义了用到的语义变量', () => {
+test('E 变量', 'theme.css / css/cursor.css 里真的定义了用到的语义变量', () => {
   for (const v of ['--success', '--warning', '--error', '--info']) {
-    has(CSS, `${v}:`, `cursor.css 里没有定义 ${v}`);
+    has(TOKEN_CSS, `${v}:`, `theme.css 与 cursor.css 中都没有定义 ${v}`);
   }
 });
 
 test('E 变量', '只用了项目已有的变量，没有凭空发明的变量名', () => {
-  const known = new Set([...CSS.matchAll(/(--[a-z0-9-]+)\s*:/g)].map(m => m[1]));
+  const known = new Set([...TOKEN_CSS.matchAll(/(--[a-z0-9-]+)\s*:/g)].map(m => m[1]));
   ok(known.has('--success') && known.has('--warning') && known.has('--error'),
     '本测试自身的前提不成立：语义变量没找到');
   // 取出健康徽章那一段里用到的所有 var(--x)

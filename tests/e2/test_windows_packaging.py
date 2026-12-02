@@ -188,10 +188,23 @@ class TestPyInstallerSpec:
         assert "datas" in spec_content, "Missing datas"
 
     def test_pyinstaller_spec_hidden_imports(self, spec_content: str) -> None:
-        """Check key hidden imports exist."""
-        # Check for critical hidden imports
+        """Check key hidden imports exist and unused SDKs are excluded."""
+        tree = ast.parse(spec_content)
+        assignments = {
+            node.targets[0].id: node.value
+            for node in tree.body
+            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+        }
+        hidden_imports = set(ast.literal_eval(assignments["hidden_imports"]))
+        # Also include PROJECT_PACKAGES collected dynamically in the loop
+        project_packages = set(ast.literal_eval(assignments["PROJECT_PACKAGES"]))
+        all_hidden = hidden_imports | project_packages
+
         required_imports = [
-            "anthropic",
+            "uvicorn.protocols.http.auto",
+            "uvicorn.protocols.http.httptools_impl",
+            "uvicorn.protocols.websockets.auto",
+            "uvicorn.protocols.websockets.websockets_sansio_impl",
             "pydantic",
             "httpx",
             "app",
@@ -200,16 +213,22 @@ class TestPyInstallerSpec:
             "memory",
             "agents",
             # Windows-specific
+            "webview.platforms.edgechromium",
+            "webview.platforms.winforms",
+            "clr",
+            "pythonnet",
             "winreg",
         ]
-
-        missing = []
-        for imp in required_imports:
-            # Check if import is in hidden_imports list
-            if f'"{imp}"' not in spec_content and f"'{imp}'" not in spec_content:
-                missing.append(imp)
-
+        missing = [imp for imp in required_imports if imp not in all_hidden]
         assert not missing, f"Missing required hidden imports: {missing}"
+        assert "anthropic" not in all_hidden, "Unused SDK 'anthropic' should not be in hidden_imports"
+
+        excludes = set(ast.literal_eval(assignments["excludes"]))
+        redundant_sdks = {"anthropic", "openai", "google", "cohere", "tiktoken", "transformers"}
+        missing_excludes = redundant_sdks - excludes
+        assert not missing_excludes, f"Redundant SDKs missing from excludes: {sorted(missing_excludes)}"
+        for required_win_dep in ("webview", "pythonnet", "clr", "pydantic", "httpx", "uvicorn", "fastapi"):
+            assert required_win_dep not in excludes, f"Windows runtime dep must not be excluded: {required_win_dep}"
 
     def test_pyinstaller_spec_root_entry_and_no_collect_all_bug(self, spec_content):
         tree = ast.parse(spec_content)
