@@ -31,28 +31,8 @@ hello.pdf
 # 构建产物（frontend 打包产物）
 build/
 
-# PyInstaller 产物 + 生成的图标
-#
-# ⚠️ dist/ 下面**只入库 dist/ResearchAssistant.app 这一个成品**（macOS 发行用），
-#    同级的 dist/ResearchAssistant/ 是 PyInstaller 的 onedir 中间产物，
-#    内容与 .app 几乎完全重复（约 173MB），继续忽略。
-#    用 `dist/*` 而不是 `dist/`：写成 `dist/` 时 git 根本不 descend 进目录，
-#    下面的 `!` 例外规则一律失效。
-#
-#    ⚠️ 入库前必须先过闸门，否则会把一个坏壳推进仓库：
-#        python3 scripts/check_release_artifact.py
-#       它验产物的 Info.plist 是否覆盖源的全部键
-#      （NSPrincipalClass / NSAppTransportSecurity 本地放行 / LSMinimumSystemVersion /
-#        CFBundleShortVersionString），并验单文件不超 GitHub 的 100MB 硬限制。
-#       判据是实测出来的：修复前 PyInstaller 收下的是**路径字符串**而不是 dict，
-#       `isinstance(self.info_plist, dict)` 判假 ⇒ 整段 merge 静默跳过，
-#       产出一个 version=0.0.0、丢 11 个键的 .app，构建全程零报错。
-dist/*
-!dist/ResearchAssistant.app/
-#  ⚠️ .app **内部**的全量放行规则在**本文件末尾**（# ==== 入库产物放行 ==== 段）。
-#     放这里没用：gitignore 是**后写的规则赢**，而本文件后面还有 `config/`（第 40 行）
-#     `__pycache__/`（第 9 行）这类规则会顺着路径前缀命中 bundle 内部
-#     ——实测 config/ 命中 dist/…/Resources/config/gray_release.json。
+# PyInstaller 产物 + 生成的图标（通过 CI -> GitHub Release 分发，不入 git 历史）
+dist/
 packaging/macos/icon.icns
 packaging/macos/build/
 
@@ -120,40 +100,8 @@ texput.log
 # 换目录会让「快照本身已被变异」这个失败模式变得难查。
 *.pre_*
 
-# ==== 入库产物放行（必须留在本文件**最后**）====
-#
-# 上面 dist/ 那段只是入口。.app 内部要全量放行，而放行规则**只能写在这里**：
-# gitignore 是**后写的规则赢**，任何排在后面的排除规则都会把 bundle 内部的
-# 路径重新盖回去（`config/` 第 40 行、`__pycache__/` 第 9 行都试过）。
-#
-# 为什么坚持不过滤 .app 内部：
-# 排除 config/gray_release.json 和 106 个 __pycache__/*.pyc 能省几个 MB，
-# 但入库的就不是构建出来的那个东西了 —— 我验过 A，用户拿到 B。
-# 产物的保真度优先于几 MB。
-#
-# `!…/**/` 那行（带斜杠，只放行**目录**）不能省：git 不会 descend 进被排除的
-# 目录，目录不先放行，后面文件级的 `!` 一律无效。
-!dist/ResearchAssistant.app/**/
-!dist/ResearchAssistant.app/**
-
-# ⚠⚠ **下面这两行必须限定在构建产物里**（2026-10-21 修）
-#
-# 原来写的是裸 `tests/` 与 `*tests/`（排在放行块之后，靠"后写的规则赢"
-# 压住 bundle 内部）—— **它连源码树一起吞了**：
-#
-#   实测 `git add -- tests/app/xxx_test.py` 直接报
-#     "The following paths are ignored by one of your .gitignore files"（exit=1）
-#   ⇒ **任何新写的测试文件都提交不上去**，仓库里 738 个测试文件是
-#     历史上已跟踪才幸免（gitignore 不影响已跟踪文件）。
-#   ⇒ 后果不是"不好看"，是**测试写了但永远进不了仓库**。
-#
-# 为什么它当初会被加进来：它紧跟在 `!dist/ResearchAssistant.app/**` 后面，
-# 本意是**别把测试目录打进 app 产物**。但实测产物里本来就带着测试
-# （SOURCE_MANIFEST.json 里 397 条 tests 条目，且 `dist/**/tests/` 下
-# 190 个测试文件是已跟踪的）⇒ 那两行**对产物毫无作用**，
-# 唯一可测量的效果就是卡死源码树的新测试文件。
-#
-# ⇒ 修法：把范围收窄到产物目录内，源码树的 tests/ 与 app/frontend/tests/
-#   恢复正常可跟踪。
-dist/ResearchAssistant.app/**/tests/
-dist/ResearchAssistant.app/**/*tests/
+# 本地配额守护进程与批量精炼生成产物（~137MB，保留本地磁盘，不入 git）
+docs/master_packs/
+docs/minimax_deep_burn/
+docs/minimax_quota_work/
+docs/refined_papers/
