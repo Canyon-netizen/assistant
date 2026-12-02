@@ -404,12 +404,21 @@
     <header class="br-header">
       <h2 id="br-title">⚡ Token 预算与模型接力控制台</h2>
       <div class="br-actions">
-        <button class="br-button" type="button" data-br-action="open-quota-center">⚡ 4池配额总控</button>
         <button class="br-button" type="button" data-br-action="refresh">刷新状态</button>
         <button class="br-button" type="button" data-br-action="close" autofocus>关闭</button>
       </div>
     </header>
     <div class="br-body">
+      <aside class="br-quota-callout" aria-label="4 池配额调度总控入口">
+        <div>
+          <strong>⚡ 4 池配额调度与清仓总控</strong>
+          <p class="br-muted">集中查看 MiniMax 5h / Codex 7d / Antigravity 配额余量、清仓调度与探索提案。</p>
+        </div>
+        <div class="br-actions">
+          <button class="br-button br-primary" type="button" data-br-action="open-quota-center">⚡ 进入 4 池配额调度总控</button>
+          <button class="br-button" type="button" data-br-action="open-token-efficiency">📊 Token 效率分析</button>
+        </div>
+      </aside>
       <p class="br-notice" data-br-status role="status"></p>
       <div class="br-grid" data-br-content hidden>
         <section class="br-panel" aria-labelledby="br-policy-title">
@@ -985,7 +994,16 @@
       if (!button) return;
       const {brAction, brCap, brPercent, brDeadline, brRowAction} = button.dataset;
       if (brAction === 'close') return close();
-      if (brAction === 'open-quota-center') { close(); return window.QuotaCommandCenter?.open?.({trigger: button}); }
+      if (brAction === 'open-quota-center') {
+        const anchor = previousFocus?.isConnected ? previousFocus : byId('shell-budget-pill') || button;
+        close();
+        return window.QuotaCommandCenter?.open?.({trigger: anchor});
+      }
+      if (brAction === 'open-token-efficiency') {
+        const anchor = previousFocus?.isConnected ? previousFocus : byId('shell-budget-pill') || button;
+        close();
+        return window.TokenEfficiencyPanel?.open?.({trigger: anchor});
+      }
       if (brAction === 'refresh') return loadStatus(true);
       if (brRowAction) {
         const row = button.closest('[data-br-row]');
