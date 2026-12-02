@@ -17,6 +17,7 @@ from agents.bridge.channels import BridgeMessage, MessageType
 from app.backend import im_bot_gateway as bot, workflows_api
 from app.backend.config import config
 from app.backend.research_projects import ProjectStore
+from core.feishu_card_renderer import card_plain_text
 from workflows import control
 
 API = "/api/im-bots"
@@ -206,9 +207,11 @@ def test_status_uses_active_runtime_project_and_recent_gate_in_feishu_card(clien
     assert "视觉复现" in reply["text"] and "run-now" in reply["text"]
     assert "private preview" not in response.text
     card = reply["card"]
-    assert card["header"]["title"]["content"] == "科研状态"
-    assert card["elements"][-1]["elements"][0]["content"] == FOOTER
-    assert "run-now" in card["elements"][0]["text"]["content"]
+    assert card["schema"] == "2.0" and "header" not in card
+    elements = card["body"]["elements"]
+    assert elements[0]["content"] == "**科研状态**"
+    assert elements[-1]["content"] == f"<font color='grey'>{FOOTER.removeprefix('ResearchAssistant · ')}</font>"
+    assert "run-now" in card_plain_text(card)
     assert reply["delivery"]["receive_id"] == "oc_research"
     assert json.loads(reply["delivery"]["content"]) == card
     monkeypatch.setattr(config.llm, "provider", "ollama")
@@ -221,7 +224,7 @@ def test_metrics_executes_real_skill_and_surfaces_pixel_proxy_trap(client):
     result = _post(client, "feishu", _feishu("/metrics pixel consistency"))
     assert result.status_code == 200
     reply = result.json()
-    markdown = reply["card"]["elements"][0]["text"]["content"]
+    markdown = card_plain_text(reply["card"])
     from skills.metric_freeze import run
 
     assert "FAIL" in markdown
@@ -262,7 +265,9 @@ def test_live_approve_and_reject_use_controller_and_validate_run_id(client, monk
         reply = response.json()
         assert reply["status"] == "decision_received" and "已同意" in reply["text"]
         assert reply["card"]["type"] == "raw"
-        assert reply["card"]["data"]["elements"][-1]["elements"][0]["content"] == FOOTER
+        card = reply["card"]["data"]
+        assert card["schema"] == "2.0" and "header" not in card
+        assert FOOTER.removeprefix("ResearchAssistant · ") in card["body"]["elements"][-1]["content"]
         assert finished.get(timeout=3)["state"] == "approved"
     with _live_gate(monkeypatch, "run-reject") as (_, finished):
         reply = _post(client, "feishu", _feishu("/reject run-reject 对照组缺失", event_id="reject-event")).json()

@@ -171,6 +171,7 @@
       <div class="sa-row sa-heading"><h2 id="sa-title">SuperAgent 指挥中心</h2>
         <div class="sa-row">
           ${button('open-agent-hub', '🤖 多 Agent 协同')}
+          ${button('open-subagent-squads', '👥 子智能体与小队')}
           ${button('open-multi-option', '🔀 多方案对比')}
           ${button('sweep', '🛡️ 立即巡检', '', ' id="sa-sweep-header"' + mutationAttrs('sweep'))}
           ${button('refresh', '刷新', '', ' id="sa-refresh"')}
@@ -862,6 +863,7 @@
       case 'refresh': return refresh();
       case 'sweep': return runWatchdogSweep();
       case 'open-agent-hub': return window.AgentHub?.openStudio?.();
+      case 'open-subagent-squads': return window.SubagentSquadStudio?.open?.();
       case 'open-multi-option': return window.MultiOptionStudio?.open?.();
       case 'tab': return selectTab(owner, value, true);
       case 'inbox':

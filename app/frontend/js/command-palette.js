@@ -68,6 +68,8 @@
     ['actions', 'multi-option', '打开多方案生成与对比选择工作台', 'multi option proposal compare synthesize choice 多方案 方案 对比 选择 融合 df', () => window.MultiOptionStudio?.open?.()],
     ['actions', 'workspace-harness', '打开领域自进化与界面重构工作室', 'workspace harness domain evolution adaptive ui self evolve redlines 领域 自进化 界面 重构 红线 jh', () => window.WorkspaceHarness?.openStudio?.()],
     ['actions', 'superagent', '打开 SuperAgent 总控与审批收件箱', 'superagent router worker watchdog approval inbox 总控 审批 收件箱 sa', () => window.SuperAgentConsole?.open?.()],
+    ['actions', 'subagent-squads', '打开子智能体与小队', 'subagent squad transcript 子智能体 小队 合并 组队 互动',
+      () => afterClosingSettings(() => window.SubagentSquadStudio?.open?.()), undefined, () => typeof window.SubagentSquadStudio?.open === 'function'],
     ['actions', 'quota-command', '打开多模型配额调度与探索总控', 'quota drain flush pool minimax codex gemini antigravity 配额 调度 清仓 探索 算力 pq qc',
       () => afterClosingSettings(() => window.QuotaCommandCenter?.open?.()), undefined, () => typeof window.QuotaCommandCenter?.open === 'function'],
     ['actions', 'quick-guide', '打开使用指南与功能地图', 'guide help quickstart 指南 帮助 新手 上手 教程 zn bz',

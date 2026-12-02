@@ -39,9 +39,33 @@ _IM_COMMANDS_CONTEXT = (
     "- /scoop <研究构想>（撞车）：竞品碰撞审计\n"
     "- /sa <目标>（总控）：SuperAgent 任务派单\n"
     "- /gpu [节点别名]（显卡/卡态）：查询实验室 GPU 与主机状态\n"
+    "- /model [引擎/模型]（别名：模型、切换模型）：查看或切换引擎与模型\n"
+    "- /agent [名称] [任务]（别名：智能体、子智能体）：查看或运行自定义子智能体\n"
+    "- /squad [名称] [目标]（别名：小队）：查看或运行智能体小队\n"
     "- /arxiv <编号或链接>（添加论文）：向本地论文库添加 arXiv 论文\n"
     "仅在用户询问可用指令或用法时引用以上真实指令，切勿编造不存在的指令。\n"
+    "回复会同时在手机端飞书展示：优先使用简短分段（段间空行）、单层要点列表和加粗小标题，避免宽多列表格和多层缩进列表。\n"
 )
+
+
+def _runtime_capabilities_note() -> str:
+    from app.backend.config import config
+    from core.cli_agents import CLI_AGENT_SPECS
+
+    settings = config.llm
+    provider = settings.provider.strip().lower() or "ollama"
+    spec = CLI_AGENT_SPECS.get(provider, {})
+    label = spec.get("label") or {
+        "ollama": "Ollama", "llama_cpp": "llama.cpp",
+        "openai": "OpenAI API", "anthropic": "Anthropic API",
+    }.get(provider, provider)
+    model = settings.ollama_model if provider == "ollama" else settings.llm_model
+    model = model.strip() or spec.get("default_model") or "未配置模型"
+    return (
+        "科研助手支持 Antigravity CLI (agy)、Codex CLI、MiniMax Code、Claude Code、Ollama、llama.cpp 和云端 API。\n"
+        f"当前配置为 {label}（{provider}）/ {model}，可随时在飞书发送 /model 或打开桌面设置 → LLM"
+        "查看已安装的本地 CLI 并切换引擎。\n"
+    )
 
 
 def _room(channel, chat_id, sender_id):
@@ -120,7 +144,8 @@ def _generate(question, session, project_id, control):
     tool_fallback = None
     control.check()
     with closing(chat.iter_reply_deltas(
-        messages, context_text=project_text + memory_text + context_text + _IM_COMMANDS_CONTEXT,
+        messages, context_text=project_text + memory_text + context_text + _IM_COMMANDS_CONTEXT
+        + _runtime_capabilities_note(),
         stream_control=control, provenance=provenance, project_id=effective_project_id,
         enable_tools=True, tool_context=tool_context, **chat._paper_reply_options(question, sources, scoped),
     )) as stream:
@@ -271,8 +296,12 @@ _REPLY_BOUNDARIES = tuple(re.compile(pattern) for pattern in (
 _OMITTED = "…（部分内容过长，完整回答见桌面对话历史）"
 
 
+_PLATFORM_TAG = re.compile(r"<(/?[a-zA-Z!][^>\n]*)>")
+_OPEN_TAG_PREFIX = re.compile(r"<(?=[a-zA-Z/!])")
+
+
 def sanitize_im_markdown(text: str) -> str:
-    """保留 Markdown，过滤平台标签与可执行链接。"""
+    """保留标准 Markdown（表格、代码、引用等），过滤平台标签与可执行链接。"""
     def safe_link(match):
         destination = match["destination"]
         if destination is not None:
@@ -283,7 +312,8 @@ def sanitize_im_markdown(text: str) -> str:
         return match[0]
 
     cleaned = re.sub(r"[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]", "", text.replace("\r\n", "\n"))
-    return html.escape(_MARKDOWN_LINK.sub(safe_link, cleaned), quote=False)
+    linked = _MARKDOWN_LINK.sub(safe_link, cleaned)
+    return _OPEN_TAG_PREFIX.sub("&lt;", _PLATFORM_TAG.sub(r"&lt;\1&gt;", linked))
 
 
 def split_im_reply(text: str, *, limit: int = 3400) -> list[str]:

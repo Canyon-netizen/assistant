@@ -373,6 +373,12 @@ def _register_module_routes(app) -> List[str]:
 
     _try("superagent", _register_superagent_routes)
 
+    def _register_subagent_squads_routes():
+        from app.backend import subagent_squads_api
+        subagent_squads_api.register_subagent_squads_routes(app)
+
+    _try("subagent_squads", _register_subagent_squads_routes)
+
     from app.backend import submission_rebuttal as submission_rebuttal_mod
     _try("submission_rebuttal", submission_rebuttal_mod.register_submission_rebuttal_routes, app)
     from app.backend import home_today as home_today_mod

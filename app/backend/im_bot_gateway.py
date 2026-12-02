@@ -14,7 +14,8 @@ import threading
 import time
 from collections import OrderedDict, deque
 from contextlib import asynccontextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
+from copy import deepcopy
 from dataclasses import dataclass, field
 from importlib import import_module
 from importlib.util import find_spec
@@ -34,6 +35,12 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from agents.bridge.channels import BridgeMessage, MessageType
+from core.feishu_card_renderer import (
+    build_collapsible_panel, build_feishu_card, linearize_feishu_tables, render_markdown_elements,
+)
+from core.feishu_catchup import (
+    DEFAULT_CATCHUP_WINDOW_SEC, FeishuCatchupStore, parse_create_time_ms, select_missed_messages,
+)
 from core.feishu_qr_onboarding import FeishuQRBusyError, FeishuQROnboardingManager, FeishuQRStartError
 from core.file_io import atomic_json_write
 from core.gpu_antiban import SSH_ALIAS
@@ -69,6 +76,7 @@ _DEFAULTS = {
     "push_failover_alerts": True,
 }
 _PUSH_DEFAULTS = {"push_gpu_alerts": True, "alert_chat_id": ""}
+_FEISHU_EXTRA_DEFAULTS = {"catchup_missed_messages": True}
 _CHANNELS = {
     "feishu": {"transport": "websocket", "requires_public_ip": False, "card_callbacks": True,
                "guidance": "飞书自建应用可通过 SDK WebSocket 长连接接收文本和卡片回调。普通消息回复由连接器发送。"},
@@ -85,13 +93,24 @@ _HELP = (
     "/metrics <指标草案> 指标审计 · /scoop <研究构想> 碰撞审计\n"
     "/sa <目标> SuperAgent 派单\n"
     "/gpu [节点别名] 查询实验室 GPU 与主机状态\n"
+    "/model [引擎/模型] 查看或切换当前底层引擎与模型\n"
+    "/agent [名称] [任务] 查看或运行自定义子智能体 · /squad [名称] [目标] 查看或运行智能体小队\n"
     "/arxiv <编号或链接> 添加论文 · /help 命令指南"
 )
 _ALIASES = {
     "帮助": "/help", "状态": "/status", "同意": "/approve", "批准": "/approve",
     "拒绝": "/reject", "指标": "/metrics", "撞车": "/scoop", "添加论文": "/arxiv",
     "总控": "/sa", "显卡": "/gpu", "卡态": "/gpu", "新对话": "/new",
+    "模型": "/model", "切换模型": "/model", "智能体": "/agent", "子智能体": "/agent", "小队": "/squad",
 }
+_MODEL_PROVIDER_ALIASES = {
+    "agy": "antigravity_cli", "antigravity": "antigravity_cli", "antigravity_cli": "antigravity_cli",
+    "codex": "codex_cli", "codex_cli": "codex_cli", "openai_cli": "codex_cli",
+    "mcode": "minimax_code", "minimax": "minimax_code", "minimax_code": "minimax_code",
+    "claude": "claude_code", "claude_code": "claude_code",
+    "ollama": "ollama", "llama_cpp": "llama_cpp", "openai": "openai", "anthropic": "anthropic",
+}
+_RUNTIME_COMMANDS = {"/model": "科研助手引擎与模型", "/agent": "子智能体", "/squad": "智能体小队"}
 
 
 def runtime_footer() -> str:
@@ -208,6 +227,14 @@ def _feishu_event(payload):
             header.get("event_id") or message.get("message_id"), {})
 
 
+def _feishu_message_meta(payload) -> tuple[str, str, int]:
+    payload = _obj(payload)
+    if _obj(payload.get("header")).get("event_type") != "im.message.receive_v1":
+        return "", "", 0
+    message = _obj(_obj(payload.get("event")).get("message"))
+    return _id(message.get("chat_id")), _id(message.get("message_id")), parse_create_time_ms(message.get("create_time"))
+
+
 def _telegram_event(payload):
     callback = _obj(payload.get("callback_query"))
     message = _obj(callback.get("message") if callback else payload.get("message"))
@@ -276,13 +303,16 @@ def _is_research_chat_message(channel, payload):
     return bool(_research_question(event, command, argument, natural=True))
 
 
-def _is_session_reset(channel, payload):
+def _is_async_im_command(channel, payload):
     try:
         event = parse_inbound_event(channel, payload)
     except (ValueError, RecursionError):
         return False
-    return (isinstance(event, BridgeMessage)
-            and _command_parts(event.content, bot_username="" if channel == "telegram" else None)[0] == "/new")
+    if not isinstance(event, BridgeMessage):
+        return False
+    command, argument = _command_parts(event.content, bot_username="" if channel == "telegram" else None)
+    return (command in _RUNTIME_COMMANDS or command == "/new"
+            or bool(_research_question(event, command, argument, natural=True)))
 
 
 def _settings_patch(current: dict, patch: dict, *, keep_mask: bool) -> dict:
@@ -445,17 +475,262 @@ def _markdown(text):
     return re.sub(r"([\\\[\]`*~]|(?<!\w)_|_(?!\w))", r"\\\1", html.escape(text, quote=False))
 
 
+@dataclass
+class _FeishuCommandBody:
+    body: str
+    extra_elements: list[dict]
+    text_body: str | None = None
+
+
+def _inline_code(value: str) -> str:
+    value = " ".join(value.splitlines())
+    delimiter = "`" * (max(map(len, re.findall(r"`+", value)), default=0) + 1)
+    if "`" in value:
+        value = f" {value} "
+    return f"{delimiter}{value}{delimiter}"
+
+
+def _model_inventory(settings, agents, *, feishu=False):
+    from core.cli_agents import CLI_AGENT_SPECS
+
+    provider = settings.provider.strip().lower() or "ollama"
+    spec = CLI_AGENT_SPECS.get(provider, {})
+    model = settings.ollama_model if provider == "ollama" else settings.llm_model
+    model = model.strip() or spec.get("default_model") or "未配置模型"
+    blocks = [f"**当前生效**\n{_markdown(_software_label(provider, spec))} · {_inline_code(model)}"]
+    missing = []
+    discovered = []
+    total = 0
+    has_more = False
+    for agent in agents:
+        label = _markdown(agent["label"])
+        if not agent.get("installed"):
+            missing.append(label)
+            continue
+        models = [_inline_code(name) for name in
+                  (agent.get("model_names") or [agent.get("default_model")]) if name]
+        block = f"🟢 **{label}** · {_inline_code(agent.get('version') or '—')}"
+        if models:
+            kind = "默认" if len(models) == 1 else "常用"
+            block += f"\n{kind}：{'、'.join(models[:3])}"
+            if feishu:
+                discovered.append(f"**{label}**\n{'、'.join(models)}")
+                total += len(models)
+                has_more = has_more or len(models) > 3
+        blocks.append(block)
+    if missing:
+        blocks.append(f"⚪ 未安装：{'、'.join(missing)}")
+    blocks.append(
+        "**切换示例**\n`/model agy` · `/model agy gemini-4-neon-high`\n"
+        "`/model codex` · `/model mcode`\n`/model ollama qwen3:8b` · `/model default`"
+    )
+    body = "\n\n".join(blocks)
+    if has_more:
+        elements = render_markdown_elements(sanitize_im_markdown("\n\n".join(discovered)))
+        panel = build_collapsible_panel(f"展开查看全部已发现模型（{total} 个）", elements)
+        return _FeishuCommandBody(body, [panel])
+    return body
+
+
+def _model_command(argument: str, *, simulate: bool = False, feishu: bool = False) -> tuple[str, str | _FeishuCommandBody]:
+    from app.backend import config as cfg_mod
+    from app.backend.llm import invalidate_llm_status_cache
+    from app.backend.llm_runtime import clear_observations
+    from core.cli_agents import CLI_AGENT_SPECS, detect_local_agents, is_cli_agent_provider, probe_agent
+
+    invalid = "invalid", "模型或引擎名称格式无效。"
+    if len(argument) > 200 or any(not char.isprintable() for char in argument):
+        return invalid
+    parts = argument.strip().split(maxsplit=1)
+    if not parts:
+        agents = detect_local_agents()
+        return "ok", _model_inventory(cfg_mod.config.llm, agents, feishu=feishu)
+
+    alias = parts[0].lower()
+    explicit_provider = _MODEL_PROVIDER_ALIASES.get(alias)
+    if explicit_provider:
+        target_model = parts[1].strip() if len(parts) == 2 else ""
+    elif len(parts) == 1:
+        target_model = parts[0]
+    else:
+        return "invalid", "未知引擎名称。可选：agy / codex / mcode / claude / ollama / openai / anthropic / llama_cpp"
+    if target_model.lower() == "default":
+        target_model = ""
+    if ("://" in target_model or target_model.startswith("-")
+            or re.match(r"(?i)(?:https?:|sk-|ak-|key-|api[_ -]?key\b|bearer\s)", target_model)):
+        return invalid
+
+    current_provider = cfg_mod.config.llm.provider.strip().lower() or "ollama"
+    target_provider = explicit_provider or current_provider
+    if is_cli_agent_provider(target_provider):
+        info = probe_agent(target_provider)
+        if not info.get("installed"):
+            return "unavailable", info.get("message") or f"{target_provider} 未安装"
+
+    # 与桌面设置共享写锁，探测期间允许继续读取和更新配置。
+    with cfg_mod._CONFIG_LOCK:
+        cancel = _IM_CANCEL_EVENT.get()
+        if cancel is not None and cancel.is_set():
+            return "cancelled", "已取消引擎切换。"
+        settings = cfg_mod.config.llm
+        if not explicit_provider and current_provider != (settings.provider.strip().lower() or "ollama"):
+            return "unavailable", "当前引擎已变更，请重新发送 /model 指令。"
+        if target_model and target_model == settings.llm_api_key:
+            return invalid
+        if target_provider in {"openai", "anthropic", "llama_cpp"}:
+            if not settings.llm_base_url.strip() or (
+                target_provider != "llama_cpp" and not settings.llm_api_key.strip()
+            ):
+                return "unavailable", "请先在桌面设置 → LLM 配置服务地址及所需的 API Key。"
+        if simulate:
+            return "ok", f"离线模拟 · 将切换引擎为 {target_provider}，模型：{target_model or '默认模型'}。"
+        candidate = deepcopy(cfg_mod.config)
+        candidate.llm.provider = target_provider
+        if target_provider == "ollama":
+            if target_model:
+                candidate.llm.ollama_model = target_model
+            effective_model = candidate.llm.ollama_model.strip()
+        else:
+            candidate.llm.llm_model = target_model
+            effective_model = target_model
+        if cfg_mod.save_config(candidate) is False:
+            return "unavailable", "模型配置暂时无法保存，请稍后重试。"
+        cfg_mod.config.llm = candidate.llm
+        invalidate_llm_status_cache()
+        clear_observations()
+
+    spec = CLI_AGENT_SPECS.get(target_provider, {})
+    label = _software_label(target_provider, spec)
+    effective_model = effective_model or spec.get("default_model") or "未配置模型"
+    return "ok", f"已切换科研助手引擎为 **{label}**（模型：`{effective_model}`）。后续桌面对话与飞书问答均立即生效。"
+
+
+def _subagent_squads_service():
+    try:
+        from core.subagent_squads import get_subagent_squad_service
+    except ModuleNotFoundError as exc:
+        if exc.name != "core.subagent_squads":
+            raise
+        return None
+    return get_subagent_squad_service()
+
+
+def _service_field(record, key, default=""):
+    return record.get(key, default) if isinstance(record, dict) else getattr(record, key, default)
+
+
+def _agent_squad_command(command, argument, *, simulate, feishu=False):
+    service = _subagent_squads_service()
+    title = _RUNTIME_COMMANDS[command]
+    if service is None:
+        return "unavailable", f"{title}服务暂未启用。"
+
+    squad = command == "/squad"
+    key = "squad_id" if squad else "agent_id"
+    usage = "`/squad <小队名> <目标>`" if squad else "`/agent <名称> <任务>`"
+    field = _service_field
+    records = (list(service.list_squads()) if squad else
+               [agent for agent in service.list_agents() if field(agent, "active", field(agent, "enabled", True))])
+    if not argument:
+        agent_names = None
+        rows = []
+        for record in records:
+            name = _markdown(str(field(record, "name") or field(record, key)))
+            if squad:
+                members = field(record, "member_names", None)
+                if members is None:
+                    if agent_names is None:
+                        agent_names = {field(agent, "agent_id"): field(agent, "name") for agent in service.list_agents()}
+                    member_ids = field(record, "member_ids") or field(record, "member_agent_ids", ())
+                    members = [agent_names.get(member) or member for member in member_ids]
+                mode = field(record, "coordination_mode") or field(record, "mode")
+                detail = f"{mode} · {'、'.join(members) or '暂无成员'}"
+            else:
+                model = field(record, "model") or "默认模型"
+                detail = f"{field(record, 'role')} · {field(record, 'provider') or '当前引擎'} / {model}"
+            rows.append(f"- **{name}** · {_markdown(detail)}")
+        return "ok", "\n".join([*(rows or [f"暂无可用{title}。"]), "", f"用法 {usage}"])
+
+    parts = argument.split(maxsplit=1)
+    record = next((item for item in records if field(item, key) == parts[0]), None)
+    if record is None:
+        # 支持带空格的显示名称，并优先匹配最长的名称。
+        for item in sorted(records, key=lambda item: len(field(item, "name")), reverse=True):
+            name = field(item, "name")
+            prefix, rest = argument[:len(name)], argument[len(name):]
+            if name and prefix.casefold() == name.casefold() and (not rest or rest[0].isspace()):
+                record, parts = item, [name, rest.strip()]
+                break
+    if record is None:
+        return "invalid", f"未找到{title}。发送 `{command}` 查看可用名称。"
+    if len(parts) < 2 or not parts[1]:
+        return "invalid", f"用法 {usage}"
+    name = _markdown(str(field(record, "name") or field(record, key)))
+    if simulate:
+        return "ok", f"离线模拟 · 将运行{title} **{name}**。"
+
+    run = service.run_squad_sync if squad else service.run_agent_sync
+    try:
+        result = run(field(record, key), parts[1], cancel_event=_IM_CANCEL_EVENT.get())
+    except Exception:
+        return "error", f"{title}运行失败，请在桌面端查看运行记录。"
+    status = field(result, "status", "ok")
+    if status == "cancelled":
+        return "cancelled", f"已停止{title}运行。"
+    run_id = field(result, "run_id")
+    lines = [f"**{name}**" + (f" · 运行记录 `{run_id}`" if run_id else "")]
+    output = field(result, "final_output") or field(result, "output") or field(result, "reply")
+    reply_status = "error" if status in {"error", "failed"} else "ok"
+    if squad:
+        output = field(result, "synthesis") or field(result, "final_synthesis") or output
+    lines.extend(("", output or f"{title}未返回正文，请在桌面端查看运行记录。"))
+    if squad:
+        members = field(result, "contributions") or field(result, "member_results", ())
+        if not members and run_id and hasattr(service, "get_run"):
+            try:
+                detail = service.get_run(run_id)
+                members = [
+                    {
+                        "name": field(group, "speaker_name") or field(group, "name") or field(group, "agent_id"),
+                        "summary": field(msgs[-1], "content") if (msgs := field(group, "messages", ())) else "",
+                        "output": "\n\n".join(
+                            field(msg, "content") for msg in msgs if field(msg, "phase") != "synthesis"
+                        ) if feishu else "",
+                    }
+                    for group in field(detail, "by_agent", ())
+                ]
+            except Exception:
+                members = ()
+        if members:
+            summaries = [*lines, "", "**成员贡献**"]
+            contributions = []
+            for member in members:
+                label = field(member, "name") or field(member, "agent_name") or field(member, "agent_id") or "成员"
+                summary = field(member, "summary") or field(member, "output") or field(member, "status")
+                summary = " ".join(summary.split())
+                name_heading = f"**{_markdown(label)}**"
+                summaries.append(f"- {name_heading} · {_markdown(summary[:200])}{'…' if len(summary) > 200 else ''}")
+                if feishu:
+                    detail = field(member, "output") or field(member, "summary") or field(member, "status")
+                    contributions.append(f"{name_heading}\n\n{detail}")
+            if feishu:
+                elements = render_markdown_elements(sanitize_im_markdown("\n\n".join(contributions)))
+                panel = build_collapsible_panel(f"查看各成员贡献（{len(contributions)} 位）", elements)
+                return reply_status, _FeishuCommandBody("\n".join(lines), [panel], "\n".join(summaries))
+            lines = summaries
+    return reply_status, "\n".join(lines)
+
+
 def _reply(channel, title, body, status, *, severity="info", max_chars=750,
-           footer=None, research_markdown=False):
+           footer=None, research_markdown=False, feishu_extra_elements=None):
     footer = runtime_footer()[:240] if footer is None else footer
     body = body if len(body) <= max_chars else body[:max_chars - 1] + "…"
     text = f"{title}\n{body}\n\n{footer}"
     if channel == "feishu":
-        template = {"critical": "red", "recovery": "green", "ok": "green"}.get(severity, "blue")
-        markdown = body if research_markdown else _markdown(body)
-        card = {"header": {"template": template, "title": {"tag": "plain_text", "content": title}},
-                "elements": [{"tag": "div", "text": {"tag": "lark_md", "content": markdown}},
-                             {"tag": "note", "elements": [{"tag": "plain_text", "content": footer}]}]}
+        card = build_feishu_card(
+            title=title, body=body, footer=footer, severity=severity,
+            research_markdown=research_markdown, extra_elements=feishu_extra_elements,
+        )
     elif channel == "wecom":
         card = {"msgtype": "markdown", "markdown": {"content": f"**{title}**\n{_markdown(body)}\n\n{_markdown(footer)}"}}
     elif channel == "telegram":
@@ -476,20 +751,36 @@ def _address_reply(channel, target, sender, reply):
         reply.update(method="sendMessage", chat_id=target)
 
 
-def build_chat_deliveries(channel, target, title, body, status, *, footer=None, sender_id=""):
+def build_chat_deliveries(channel, target, title, body, status, *, footer=None, sender_id="",
+                          feishu_extra_elements=None):
     """构建有序的科研回复载荷，每张卡保留当轮的来源和工具说明。"""
     limit = 3600 if channel == "telegram" else 3400
     markdown = channel == "feishu"
-    parts = split_im_reply(sanitize_im_markdown(body) if markdown else _clean_text(body), limit=limit)
+    text = sanitize_im_markdown(body) if markdown else _clean_text(body)
+    if markdown and len(text) > limit:
+        text = linearize_feishu_tables(text)
+    parts = split_im_reply(text, limit=limit)
     footer = (runtime_footer() if footer is None else footer)[:300]
     deliveries = []
     for i, part in enumerate(parts, 1):
         part_title = f"{title} ({i}/{len(parts)})" if len(parts) > 1 else title
         reply = _reply(channel, part_title, part, status, max_chars=limit,
-                       footer=footer, research_markdown=markdown)
+                       footer=footer, research_markdown=markdown,
+                       feishu_extra_elements=feishu_extra_elements if i == len(parts) else None)
         _address_reply(channel, target, sender_id, reply)
         deliveries.append(reply)
     return deliveries
+
+
+def _chat_delivery_reply(event, title, body, status, *, footer=None, feishu_extra_elements=None):
+    deliveries = build_chat_deliveries(
+        event.source, event.target, title, body, status,
+        footer=footer, sender_id=event.metadata["sender_id"], feishu_extra_elements=feishu_extra_elements,
+    )
+    reply = dict(deliveries[0])
+    if len(deliveries) > 1:
+        reply["deliveries"] = deliveries
+    return reply
 
 
 class IMBotGateway:
@@ -509,6 +800,7 @@ class IMBotGateway:
     def _load(self):
         defaults = {channel: dict(_DEFAULTS, allowed_senders=[], **_CONNECTOR_FIELDS[channel], **_PUSH_DEFAULTS)
                     for channel in _CHANNELS}
+        defaults["feishu"].update(_FEISHU_EXTRA_DEFAULTS)
         try:
             disk = self.config_path.read_text(encoding="utf-8")
         except FileNotFoundError:
@@ -526,7 +818,7 @@ class IMBotGateway:
         channels = {
             name: {key: (_MASK if value else "") if key in _SECRET_FIELDS else value
                    for key, value in values.items()
-                   if not legacy or (key not in _PUSH_DEFAULTS and key != "brand"
+                   if not legacy or (key not in _PUSH_DEFAULTS and key not in _FEISHU_EXTRA_DEFAULTS and key != "brand"
                                      and (value or key in _DEFAULTS or key == "bot_username"))}
             for name, values in settings.items()
         }
@@ -563,7 +855,11 @@ class IMBotGateway:
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
             try:
-                atomic_json_write(self.config_path, settings)
+                # 默认值由 _load 补齐，保留旧版配置文件结构。
+                feishu = settings["feishu"]
+                disk_feishu = {key: value for key, value in feishu.items()
+                               if key not in _FEISHU_EXTRA_DEFAULTS or value != _FEISHU_EXTRA_DEFAULTS[key]}
+                atomic_json_write(self.config_path, {**settings, "feishu": disk_feishu})
             except OSError as exc:
                 raise HTTPException(503, "IM Bot 配置保存失败") from exc
         return self._public_config(settings, legacy=legacy)
@@ -666,14 +962,8 @@ class IMBotGateway:
             footer += f" · 本地论文 {result['sources_count']} 篇"
         if result.get("tools_used"):
             footer += f" · 工具：{'、'.join(result['tools_used'])}"
-        deliveries = build_chat_deliveries(
-            event.source, event.target, result.get("title", "科研助手"), result["reply"], result["status"],
-            footer=footer, sender_id=sender,
-        )
-        reply = dict(deliveries[0])
-        if len(deliveries) > 1:
-            reply["deliveries"] = deliveries
-        return reply
+        return _chat_delivery_reply(
+            event, result.get("title", "科研助手"), result["reply"], result["status"], footer=footer)
 
     def _dispatch(self, event, project_id, *, simulate=False, bot_username=None, natural=False):
         command, argument = _command_parts(event.content, bot_username=bot_username)
@@ -682,6 +972,19 @@ class IMBotGateway:
         question = _research_question(event, command, argument, natural=natural and not simulate)
         if question and not simulate:
             return self._research_reply(question, event, project_id)
+        if command in _RUNTIME_COMMANDS:
+            feishu = event.source == "feishu"
+            if command == "/model":
+                status, body = _model_command(argument, simulate=simulate, feishu=feishu)
+            else:
+                status, body = _agent_squad_command(command, argument, simulate=simulate, feishu=feishu)
+            if isinstance(body, _FeishuCommandBody):
+                title = _RUNTIME_COMMANDS[command]
+                reply = _chat_delivery_reply(event, title, body.body, status, feishu_extra_elements=body.extra_elements)
+                if body.text_body is not None:
+                    reply["text"] = f"{title}\n{sanitize_im_markdown(body.text_body)}\n\n{reply['footer']}"
+                return reply
+            return _chat_delivery_reply(event, _RUNTIME_COMMANDS[command], body, status)
         status = "ok"
         if command == "/help":
             title, body = "科研 Bot 命令", _HELP
@@ -904,6 +1207,8 @@ class _ConnectorRun:
     state: str = "stopped"
     started_at: float | None = None
     last_poll_at: float | None = None
+    last_catchup_at: float | None = None
+    last_catchup_count: int = 0
     messages_handled: int = 0
     last_error: str | None = None
     stop: threading.Event = field(default_factory=threading.Event)
@@ -931,6 +1236,7 @@ class IMConnectorManager:
 
     def __init__(self, gateway: IMBotGateway, *, http_fn=_connector_http):
         self.gateway = gateway
+        self._catchup_store = FeishuCatchupStore()
         self._http_fn = http_fn
         self._lock = threading.RLock()
         self._runs = {channel: _ConnectorRun() for channel in _CONNECTOR_MODES}
@@ -946,6 +1252,8 @@ class IMConnectorManager:
                   "last_error": run.last_error}
         if channel == "wecom":
             status["guidance"] = "请使用支持微信互通的企业微信官方桥接 /api/im-bot/webhook/wecom。"
+        if channel == "feishu":
+            status.update(last_catchup_at=run.last_catchup_at, last_catchup_count=run.last_catchup_count)
         return status
 
     def status(self):
@@ -1244,34 +1552,59 @@ class IMConnectorManager:
     async def _handle_gpu_query(self, channel, run, update, cancel):
         token = _IM_CANCEL_EVENT.set(cancel)
         try:
+            if channel == "feishu":
+                return await self._feishu_thread_update(run, update, cancel)
             return await asyncio.to_thread(self._handle_update, channel, run, update)
         finally:
             _IM_CANCEL_EVENT.reset(token)
 
+    async def _feishu_thread_update(self, run, payload, cancel):
+        loop = asyncio.get_running_loop()
+        worker = loop.run_in_executor(None, copy_context().run, self._handle_update, "feishu", run, payload)
+        try:
+            return await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            cancel.set()
+            # 线程退出前保留消息认领，避免重连或手动补拉同时执行同一条指令。
+            while not worker.done():
+                try:
+                    await asyncio.shield(worker)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            if not worker.cancelled():
+                worker.exception()
+            raise
+
     async def _handle_research_chat(self, channel, run, payload, cancel_chats, *, endpoint=None):
         try:
             event = parse_inbound_event(channel, payload)
-            key = (channel, event.target or event.metadata["sender_id"])
+            # 手动补拉从 HTTP 事件循环运行，asyncio 锁只能在所属循环内使用。
+            key = (asyncio.get_running_loop(), channel, event.target or event.metadata["sender_id"])
             lock = run.chat_locks.setdefault(key, asyncio.Lock())
             async with lock:
                 if run.stop.is_set() or cancel_chats.is_set():
-                    return
+                    return False
                 token = _IM_CANCEL_EVENT.set(cancel_chats)
                 try:
-                    reply = await asyncio.to_thread(self._handle_update, channel, run, payload)
+                    if channel == "feishu":
+                        reply = await self._feishu_thread_update(run, payload, cancel_chats)
+                    else:
+                        reply = await asyncio.to_thread(self._handle_update, channel, run, payload)
                 finally:
                     _IM_CANCEL_EVENT.reset(token)
+                if channel == "feishu":
+                    return await self._deliver_feishu_update(run, reply, cancel_chats)
                 if not reply or reply.get("status") == "cancelled":
                     return
                 for part in reply.get("deliveries") or [reply]:
                     if run.stop.is_set() or cancel_chats.is_set():
                         return
-                    if channel == "feishu" and part.get("delivery"):
-                        await self._feishu_reply(run, part["delivery"])
-                    elif channel == "telegram":
-                        await self._telegram_reply(endpoint, part, run)
+                    await self._telegram_reply(endpoint, part, run)
         except Exception:
             self.gateway._record(channel, "delivery", "failed")
+            return False
 
     async def _telegram_api(self, endpoint, method, *, query=None, payload=None):
         url = f"{endpoint}/{method}"
@@ -1313,8 +1646,7 @@ class IMConnectorManager:
                     update_id = _obj(update).get("update_id")
                     if type(update_id) is not int or update_id < run.next_offset:
                         continue
-                    if (_is_research_chat_message("telegram", update)
-                            or _is_session_reset("telegram", update)):
+                    if _is_async_im_command("telegram", update):
                         task = asyncio.create_task(self._handle_research_chat(
                             "telegram", run, update, cancel_chats, endpoint=endpoint))
                         chat_tasks.add(task)
@@ -1393,7 +1725,6 @@ class IMConnectorManager:
             _FEISHU_LOOP_LOCK.release()
 
     async def _feishu_session(self, run, sdk, ws_module):
-        cancel_queries = threading.Event()
         cancel_chats = threading.Event()
         query_lock = asyncio.Lock()
         session_tasks: set[asyncio.Task] = set()
@@ -1416,15 +1747,18 @@ class IMConnectorManager:
             return hold(task)
 
         async def reply_to_gpu_query(payload):
+            async with query_lock:
+                await self._process_feishu_message(run, payload, cancel_chats)
+
+        def finish_delivery(task, meta):
+            completed = False
             try:
-                async with query_lock:
-                    if run.stop.is_set() or cancel_queries.is_set():
-                        return
-                    reply = await self._handle_gpu_query("feishu", run, payload, cancel_queries)
-                    if reply and reply.get("delivery"):
-                        await self._feishu_reply(run, reply["delivery"])
+                if not task.cancelled():
+                    completed = task.result()
             except Exception:
                 self.gateway._record("feishu", "delivery", "failed")
+            finally:
+                self._finish_feishu_message(meta, completed)
 
         def on_event(payload):
             if run.stop.is_set():
@@ -1434,15 +1768,25 @@ class IMConnectorManager:
                 # SDK 回调先返回确认，SSH 与发送卡片在事件循环之外或异步执行。
                 track(reply_to_gpu_query(payload))
                 return None
-            if _is_research_chat_message("feishu", payload) or _is_session_reset("feishu", payload):
-                track(self._handle_research_chat("feishu", run, payload, cancel_chats))
+            if _is_async_im_command("feishu", payload):
+                track(self._process_feishu_message(run, payload, cancel_chats))
                 return None
-            reply = self._handle_update("feishu", run, payload)
+            meta = _feishu_message_meta(payload)
+            if not self._catchup_store.claim_message(*meta[:2]):
+                return None
+            try:
+                reply = self._handle_update("feishu", run, payload)
+                if reply and reply.get("delivery"):
+                    task = track(self._deliver_feishu_update(run, reply, cancel_chats))
+                    task.add_done_callback(lambda task: finish_delivery(task, meta))
+                    return None
+                self._finish_feishu_message(meta, reply is not None and reply.get("status") != "cancelled")
+            except Exception:
+                self._catchup_store.release_message(*meta[:2])
+                raise
             if not reply:
                 return None
-            if reply.get("delivery"):
-                track(self._feishu_reply(run, reply["delivery"]))
-            elif _obj(_obj(payload).get("header")).get("event_type") == "card.action.trigger" and reply.get("card"):
+            if _obj(_obj(payload).get("header")).get("event_type") == "card.action.trigger" and reply.get("card"):
                 return {"card": reply["card"]}
             return None
 
@@ -1484,11 +1828,16 @@ class IMConnectorManager:
             connected = True
             self._poll_ok(run)
             track(client._ping_loop())
+            try:
+                catchup_enabled = self.gateway._read_config()["feishu"]["catchup_missed_messages"]
+            except HTTPException:
+                catchup_enabled = False
+            if catchup_enabled:
+                track(self._run_feishu_catchup(run, cancel_chats))
             await receive.wait()
         except Exception:
             pass  # 交由外层循环按退避策略重试。
         finally:
-            cancel_queries.set()
             cancel_chats.set()
             try:
                 while session_tasks:
@@ -1507,6 +1856,141 @@ class IMConnectorManager:
             except Exception:
                 pass
         return connected
+
+    def _finish_feishu_message(self, meta, completed):
+        if completed:
+            self._catchup_store.commit_message(*meta)
+        else:
+            self._catchup_store.release_message(*meta[:2])
+
+    async def _deliver_feishu_update(self, run, reply, cancel_chats):
+        if reply is None or reply.get("status") == "cancelled":
+            return False
+        for part in reply.get("deliveries") or [reply]:
+            if delivery := part.get("delivery"):
+                if run.stop.is_set() or cancel_chats.is_set():
+                    return False
+                if await self._feishu_reply(run, delivery) is False:
+                    return False
+        return True
+
+    async def _process_feishu_message(self, run, payload, cancel_chats):
+        """返回 True 表示已处理，False 表示可重试，None 表示重复。"""
+        if run.stop.is_set() or cancel_chats.is_set():
+            return False
+        meta = _feishu_message_meta(payload)
+        if not self._catchup_store.claim_message(*meta[:2]):
+            return None
+        completed = False
+        try:
+            if _is_gpu_query("feishu", payload):
+                reply = await self._handle_gpu_query("feishu", run, payload, cancel_chats)
+                completed = await self._deliver_feishu_update(run, reply, cancel_chats)
+            elif _is_async_im_command("feishu", payload):
+                completed = await self._handle_research_chat("feishu", run, payload, cancel_chats)
+            else:
+                reply = await self._feishu_thread_update(run, payload, cancel_chats)
+                completed = await self._deliver_feishu_update(run, reply, cancel_chats)
+        except Exception:
+            self.gateway._record("feishu", "delivery", "failed")
+        finally:
+            self._finish_feishu_message(meta, completed)
+        return completed
+
+    async def _feishu_history(self, brand, token, chat_id, start_sec, stop, cancel):
+        query = {"container_id_type": "chat", "container_id": chat_id, "start_time": start_sec,
+                 "sort_type": "ByCreateTimeAsc", "page_size": 20}
+        items = []
+        page_tokens = set()
+        while not stop.is_set() and not cancel.is_set():
+            response = _obj(await self._request(
+                f"{_FEISHU_ORIGINS[brand]}/open-apis/im/v1/messages?{urlencode(query)}",
+                method="GET", headers={"Authorization": f"Bearer {token}"},
+            ))
+            data = _obj(response.get("data"))
+            if response.get("code") != 0 or not isinstance(data.get("items"), list):
+                return None
+            items.extend(data["items"])
+            if not data.get("has_more"):
+                return items
+            page_token = _str(data.get("page_token"))
+            if not page_token or page_token in page_tokens:
+                return None
+            page_tokens.add(page_token)
+            query["page_token"] = page_token
+        return None
+
+    async def _run_feishu_catchup(self, run, cancel_chats=None, *, force=False) -> dict:
+        cancel_chats = cancel_chats if cancel_chats is not None else threading.Event()
+        skipped = {"status": "skipped", "replayed": 0}
+        if run.stop.is_set() or cancel_chats.is_set():
+            return skipped
+        try:
+            settings = self.gateway._read_config()["feishu"]
+        except HTTPException:
+            return {"status": "error", "replayed": 0}
+        credentials = (settings["app_id"], settings["app_secret"])
+        if not settings["enabled"] or not all(credentials) or not (force or settings["catchup_missed_messages"]):
+            return skipped
+        brand = settings["brand"] or "feishu"
+        if run.credentials != credentials or run.brand != brand:
+            return skipped
+        alert_chat_id = settings["alert_chat_id"]
+        chat_ids = self._catchup_store.known_chat_ids(extra_chat_ids=[alert_chat_id])
+        # 已知会话的游标时间可用于优先补拉近期活跃会话。
+        chat_ids = sorted(reversed(chat_ids),
+                          key=lambda chat_id: self._catchup_store.get_chat_state(chat_id)["last_create_time_ms"],
+                          reverse=True)[:20]
+        replayed = 0
+        if chat_ids:
+            try:
+                token = await self._feishu_token(*credentials, brand=brand)
+            except Exception:
+                self.gateway._record("feishu", "catchup", "failed")
+                return {"status": "error", "replayed": 0, "chats": len(chat_ids)}
+            for chat_id in chat_ids:
+                if run.stop.is_set() or cancel_chats.is_set():
+                    break
+                state = self._catchup_store.get_chat_state(chat_id)
+                now_ms = int(time.time() * 1000)
+                start_ms = max(now_ms - DEFAULT_CATCHUP_WINDOW_SEC * 1000, state["last_create_time_ms"])
+                start_sec = max(0, start_ms // 1000 - 5)
+                try:
+                    items = await self._feishu_history(brand, token, chat_id, start_sec, run.stop, cancel_chats)
+                except Exception:
+                    self.gateway._record("feishu", "catchup", "failed")
+                    continue
+                if items is None:
+                    continue
+                for payload in select_missed_messages(items, chat_id=chat_id, allowed_senders=settings["allowed_senders"],
+                                                      now_ms=now_ms, **state):
+                    payload.pop("_catchup_meta")
+                    completed = await self._process_feishu_message(run, payload, cancel_chats)
+                    if completed is False:
+                        break  # 保留失败消息的重试机会，避免同一批后续消息推进游标。
+                    if completed:
+                        replayed += 1
+        with self._lock:
+            run.last_catchup_at = time.time()
+            run.last_catchup_count = replayed
+        if replayed or force:
+            self.gateway._record("feishu", "catchup", f"replayed:{replayed}" if replayed else "ok")
+        return {"status": "ok", "replayed": replayed, "chats": len(chat_ids)}
+
+    async def catchup_feishu_now(self) -> dict:
+        settings = self.gateway._read_config()["feishu"]
+        with self._lock:
+            status_run = self._runs["feishu"]
+            run = status_run
+            if run.thread is None:
+                run = _ConnectorRun(credentials=(settings["app_id"], settings["app_secret"]),
+                                    brand=settings["brand"] or "feishu")
+        result = await self._run_feishu_catchup(run, force=True)
+        if run is not status_run and run.last_catchup_at is not None:
+            with self._lock:
+                status_run.last_catchup_at = run.last_catchup_at
+                status_run.last_catchup_count = run.last_catchup_count
+        return result
 
     async def _feishu_token(self, app_id, app_secret, *, brand="feishu"):
         auth = _obj(await self._request(f"{_FEISHU_ORIGINS[brand]}/open-apis/auth/v3/tenant_access_token/internal",
@@ -1529,10 +2013,12 @@ class IMConnectorManager:
             token = await self._feishu_token(*run.credentials, brand=run.brand)
             if not run.stop.is_set():
                 await self._feishu_send(token, delivery, brand=run.brand)
+                return True
         except Exception:
             with self._lock:
                 run.last_error = "飞书回复发送失败，请检查机器人发送消息权限"
             self.gateway._record("feishu", "delivery", "failed")
+        return False
 
 
 async def _json_body(request: Request, *, allow_empty=False):
@@ -1553,6 +2039,13 @@ async def _json_body(request: Request, *, allow_empty=False):
     except (ValueError, RecursionError) as exc:
         raise HTTPException(422, "IM Bot 请求须为有效的 JSON 对象") from exc
     return body
+
+
+def _background_service_module():
+    try:
+        return import_module("core.background_service")
+    except ImportError:
+        return None
 
 
 def register_im_bot_routes(app: FastAPI) -> None:
@@ -1704,7 +2197,31 @@ def register_im_bot_routes(app: FastAPI) -> None:
 
     @local.get(_P3_API + "/connectors/status")
     def connector_status():
-        return {"status": "ok", "connectors": connectors.status()}
+        mod = _background_service_module()
+        background = mod.get_status() if mod is not None else {
+            "supported": False, "installed": False, "running": False, "mode": "stopped", "message": "",
+        }
+        return {"status": "ok", "connectors": connectors.status(), "background_service": background}
+
+    @local.post(_P3_API + "/connectors/feishu/catchup")
+    async def catchup_feishu():
+        result = await connectors.catchup_feishu_now()
+        return {"status": "ok", "channel": "feishu", **result, "connector": connectors.status()["feishu"]}
+
+    def control_background_service(enable):
+        mod = _background_service_module()
+        if mod is None or not mod.get_status().get("supported"):
+            raise HTTPException(501, "当前平台不支持 IM Bot 后台服务")
+        action = mod.enable_background_service if enable else mod.disable_background_service
+        return action()
+
+    @local.post(_P3_API + "/background-service/enable")
+    async def enable_background_service():
+        return await run_in_threadpool(control_background_service, True)
+
+    @local.post(_P3_API + "/background-service/disable")
+    async def disable_background_service():
+        return await run_in_threadpool(control_background_service, False)
 
     def control(action, channel):
         status = action(channel)

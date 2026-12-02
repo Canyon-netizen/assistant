@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from app.backend import chat, im_bot_gateway as bot, personal_memory, session
 from app.backend.generation_attempts import GenerationError, ModelGenerationFailed
 from app.backend.research_projects import ProjectStore
+from core.feishu_card_renderer import card_plain_text
 from core.im_research_chat import run_im_research_turn, split_im_reply
 
 
@@ -119,8 +120,12 @@ def test_feishu_websocket_research_is_async_and_serial_per_chat(offline, monkeyp
 
         async def send(_run, delivery):
             card = _card(delivery)
-            title = card["header"]["title"]["content"]
-            delivered.append((delivery["receive_id"], title, card["elements"][0]["text"]["content"]))
+            assert card["schema"] == "2.0" and "header" not in card
+            elements = card["body"]["elements"]
+            titled = elements[0].get("text_size") == "heading-4"
+            title = elements[0]["content"].strip("*") if titled else "科研助手"
+            content = card_plain_text({"elements": elements[int(titled):-2]})
+            delivered.append((delivery["receive_id"], title, content))
             if title == "科研状态":
                 gate.set()
             if len(delivered) == 5:
@@ -322,11 +327,21 @@ def test_long_feishu_reply_preserves_markdown_and_delivery_order(offline, monkey
         assert complete.is_set()
 
     asyncio.run(exercise())
-    assert [c["header"]["title"]["content"] for c in received] == ["科研助手 (1/2)", "科研助手 (2/2)"]
-    actual = [c["elements"][0]["text"]["content"] for c in received]
-    assert actual == [first.rstrip(), second.rstrip().replace("<at id=all>", "&lt;at id=all&gt;")]
-    assert all(750 < len(part) <= 3400 for part in actual)
-    assert all("本地论文 1 篇 · 工具：检索本地论文库" in c["elements"][1]["elements"][0]["content"]
+    assert [c["config"]["summary"]["content"] for c in received] == ["科研助手 (1/2)", "科研助手 (2/2)"]
+    assert all(c["schema"] == "2.0" and "header" not in c for c in received)
+    first_elements, second_elements = (c["body"]["elements"] for c in received)
+    assert first_elements[0]["content"] == "<font color='grey'>第 1 / 2 部分</font>"
+    assert second_elements[0]["content"] == "<font color='grey'>第 2 / 2 部分</font>"
+    assert first_elements[1]["content"] == "**核心方法**"
+    assert first_elements[2]["content"] == "<br>".join(first.splitlines()[2:])
+    assert second_elements[1]["content"] == "**实验**"
+    assert 1 < len(second_elements[2:-2]) <= 35
+    actual = "\n\n".join(element["content"] for element in second_elements[2:-2]).split("\n\n")
+    assert actual == [
+        line.replace("- ", "• ", 1).replace("<at id=all>", "&lt;at id=all&gt;")
+        for line in second.splitlines()[2:]
+    ]
+    assert all("本地论文 1 篇 · 工具：检索本地论文库" in c["body"]["elements"][-1]["content"]
                for c in received)
 
 
@@ -342,9 +357,20 @@ def test_split_at_sentence_and_keep_links_intact():
     many = split_im_reply("\n\n".join(f"段落{n}。" * 8 for n in range(15)), limit=90)
     assert len(many) == 6 and all(len(part) <= 90 for part in many)
     assert "完整回答见桌面对话历史" in many[-1] and "段落10" in many[-1]
-    safe = bot.build_chat_deliveries("feishu", ROOM, "科研助手",
-                                     "**研究方法** [说明](javascript:alert(1))", "ok")[0]
-    assert _card(safe["delivery"])["elements"][0]["text"]["content"] == "**研究方法** 说明"
+    safe = bot.build_chat_deliveries(
+        "feishu", ROOM, "科研助手",
+        "| 指令 | 用途 |\n|---|---|\n| `/ask <问题>` | 提问 |\n\n> 引用\n\n**研究方法** [说明](javascript:alert(1)) <at id=all>",
+        "ok",
+    )[0]
+    card = _card(safe["delivery"])
+    assert card["schema"] == "2.0" and "header" not in card
+    md = card_plain_text(card)
+    assert [e["content"] for e in card["body"]["elements"][:3]] == [
+        "• `/ask <问题>` — 提问",
+        "> 引用",
+        "**研究方法** 说明 &lt;at id=all&gt;",
+    ]
+    assert "|---|" not in md and "javascript:" not in md and "<at id=all>" not in md
 
 
 def test_connector_stop_cancels_inflight_and_queued_turns(offline, monkeypatch):
