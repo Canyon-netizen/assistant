@@ -173,15 +173,28 @@ def extra_search_paths() -> List[str]:
     return [str(p) for p in candidates if p.is_dir()]
 
 
+_SAFE_ENV_KEYS = frozenset({
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG",
+    "TMPDIR", "TEMP", "TMP", "NO_COLOR", "TERM",
+    "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+    "http_proxy", "https_proxy", "no_proxy",
+})
+
+
 def build_agent_env(provider: str = "") -> Dict[str, str]:
-    """补全 Homebrew/Node 路径，并按提供方隔离凭证。"""
-    env = dict(os.environ)
-    env.pop("CLAUDECODE", None)
-    if provider:
-        for owner, names in _PROVIDER_CREDENTIALS.items():
-            if owner != provider:
-                for name in names:
-                    env.pop(name, None)
+    """按安全白名单构造子进程环境，补全 Homebrew/Node 路径，并按提供方隔离凭证。"""
+    key = str(provider or "").strip().lower()
+    if key:
+        allowed_creds = frozenset(_PROVIDER_CREDENTIALS.get(key, ()))
+    else:
+        allowed_creds = frozenset(name for names in _PROVIDER_CREDENTIALS.values() for name in names)
+
+    env: Dict[str, str] = {}
+    for name, value in os.environ.items():
+        if name in _SAFE_ENV_KEYS or name.startswith("LC_") or name in allowed_creds:
+            env[name] = value
+
     current = env.get("PATH", "")
     parts = [p for p in current.split(os.pathsep) if p]
     seen = set(parts)

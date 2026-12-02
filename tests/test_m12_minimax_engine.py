@@ -575,25 +575,17 @@ def test_acp_search_only_approves_web_tools_and_caches_verified_rows(monkeypatch
     assert '"query": "Transformer", "count": 2' in prompt
 
 
-def test_web_exec_fallback_uses_tool_output_only(monkeypatch):
-    urls = ("https://assistant-prose.test", "https://wrong-tool.test", "https://verified.test")
+def test_web_exec_fallback_degrades_safely_without_full_permission(monkeypatch):
     calls = []
 
     def fallback(cmd, **_kwargs):
         calls.append(cmd)
-        return 0, "\n".join(json.dumps(event) for event in [
-            {"type": "exec.completed", "result": {"output": json.dumps(_raw_search(urls[0]))}},
-            *({"type": "item.completed", "item": {"type": "tool_call", "toolCall": {
-                "name": name, "output": _raw_search(url),
-            }}} for name, url in zip(("other_tool", "web_search"), urls[1:])),
-        ]), "", False
+        return 0, "", "", False
 
     monkeypatch.setattr(cli, "_run_subprocess", fallback)
-    assert [row["url"] for row in acp.minimax_acp_web_search("search query", timeout=3.5)] == [urls[-1]]
-    assert calls[0][1:] == [
-        "exec", "--input", "-", "--mode", "standard", "--permission", "full", "--effort", "low",
-        "--max-steps", "2", "--output-format", "stream-json", "--timeout", "3500ms",
-    ]
+    assert acp.minimax_acp_web_search("search query", timeout=3.5) == []
+    assert calls == []
+    assert not any("--permission" in cmd and "full" in cmd for cmd in calls)
 
 
 def test_skills_router_and_orchestrator_use_injected_client(monkeypatch):

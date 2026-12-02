@@ -712,31 +712,7 @@ def minimax_acp_web_search(query: str, max_results: int = 8, timeout: float = 25
         except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
             pass
 
-    if not rows:
-        timeout_flag = f"{int(timeout)}s" if float(timeout).is_integer() else f"{math.ceil(timeout * 1000)}ms"
-        cmd = [
-            binary, "exec", "--input", "-", "--mode", "standard", "--permission", "full",
-            "--effort", "low", "--max-steps", "2", "--output-format", "stream-json",
-            "--timeout", timeout_flag,
-        ]
-        try:
-            with tempfile.TemporaryDirectory(prefix="ra_minimax_search_") as cwd:
-                with cli._PROVIDER_SEMAPHORES["minimax_code"]:
-                    cli._stagger_minimax_launch()
-                    _, stdout, _, _ = cli._run_subprocess(
-                        cmd, prompt=prompt, cwd=cwd, timeout=math.ceil(timeout), provider="minimax_code",
-                    )
-            for line in stdout.splitlines():
-                event = cli._json_object(line)
-                if not event or event.get("type") != "item.completed":
-                    continue
-                item = event.get("item") or {}
-                tool = item.get("toolCall") or {}
-                if item.get("type") == "tool_call" and tool.get("name") == "web_search":
-                    rows.extend(_search_rows(tool.get("output")))
-        except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
-            pass
-
+    # ACP 不可用或未返回结果时安全降级为空列表，绝不以 --permission full 拉起子进程处理不受信任查询。
     unique = {row["url"]: row for row in rows}
     results = list(unique.values())[:max_results]
     if results:

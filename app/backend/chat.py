@@ -3473,24 +3473,17 @@ def search_web(
                 "provider": provider,
                 "error": f"联网搜索模块不可用：{type(e).__name__}: {e}"}
 
-    injected = _web_search_config()
-    saved = {k: os.environ.get(k) for k in injected}
-    os.environ.update(injected)
+    credentials = _web_search_config()
     try:
         out = ws_run(WebSearchInput(query=query,
                                     max_results=max(1, int(max_results)),
                                     provider=provider or "auto",
-                                    ccf_only=bool(ccf_only)))
+                                    ccf_only=bool(ccf_only),
+                                    credentials=credentials or None))
     except Exception as e:
         return {"status": "error", "query": query, "results": [],
                 "provider": provider,
                 "error": f"搜索失败：{type(e).__name__}: {e}"}
-    finally:
-        for k, v in saved.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
 
     # skills.web_search.run() 返回的是 **WebSearchOutput 数据类对象**，不是 dict。
     # 早期版本一律按 dict 取值（isinstance(out, dict) 恒为 False），

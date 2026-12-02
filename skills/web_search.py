@@ -298,12 +298,24 @@ def _duckduckgo(query: str, max_results: int, **kw) -> List[Dict[str, Any]]:
     return out
 
 
+def _credential(key: str, credentials: Optional[Dict[str, str]] = None) -> str:
+    """优先从显式 credentials 字典读取凭据，再回退到 os.environ，避免并发篡改全局环境。"""
+    if isinstance(credentials, dict) and key in credentials:
+        value = credentials.get(key)
+        if value is not None:
+            text = str(value).strip()
+            if text:
+                return text
+    return (os.environ.get(key) or "").strip()
+
+
 def _google_cse(query: str, max_results: int, **kw) -> List[Dict[str, Any]]:
     # 一律 strip()：设置里留空可能存成 "   "，那不等于配了。
     # 不 strip 的话 "   " 是真值，会带着一个空 key 去打 Google，换回一句
     # 与"你根本没配"毫无关系的 400。
-    key = (os.environ.get("GOOGLE_CSE_KEY") or "").strip()
-    cx = (os.environ.get("GOOGLE_CSE_CX") or "").strip()
+    creds = kw.get("credentials")
+    key = _credential("GOOGLE_CSE_KEY", creds)
+    cx = _credential("GOOGLE_CSE_CX", creds)
     if not (key and cx):
         raise RuntimeError("GOOGLE_CSE_KEY / GOOGLE_CSE_CX 未配置")
     url = "https://www.googleapis.com/customsearch/v1?" + urllib.parse.urlencode(
@@ -322,7 +334,7 @@ def _google_cse(query: str, max_results: int, **kw) -> List[Dict[str, Any]]:
 
 
 def _bing(query: str, max_results: int, **kw) -> List[Dict[str, Any]]:
-    key = (os.environ.get("BING_SEARCH_KEY") or "").strip()
+    key = _credential("BING_SEARCH_KEY", kw.get("credentials"))
     if not key:
         raise RuntimeError("BING_SEARCH_KEY 未配置")
     url = "https://api.bing.microsoft.com/v7.0/search?" + urllib.parse.urlencode(
@@ -344,7 +356,7 @@ def _searxng(query: str, max_results: int, **kw) -> List[Dict[str, Any]]:
     # strip() 必须在 rstrip("/") **之前**：只 rstrip("/") 时，"   " 是真值，
     # 会拼出 "   /search?q=..."，然后由 urllib 抛出
     # ValueError: unknown url type —— 一句和"地址没填"完全无关的原始异常。
-    base = (os.environ.get("SEARXNG_URL") or "").strip().rstrip("/")
+    base = _credential("SEARXNG_URL", kw.get("credentials")).rstrip("/")
     if not base:
         raise RuntimeError("SEARXNG_URL 未配置")
     url = f"{base}/search?" + urllib.parse.urlencode(
@@ -369,7 +381,7 @@ def _bocha(query: str, max_results: int, **kw) -> List[Dict[str, Any]]:
 
     环境变量：BOCHA_API_KEY
     """
-    key = os.environ.get("BOCHA_API_KEY", "").strip()
+    key = _credential("BOCHA_API_KEY", kw.get("credentials"))
     if not key:
         raise RuntimeError("BOCHA_API_KEY 未配置")
     body = json.dumps({
@@ -902,7 +914,9 @@ class _FusionResults(list):
 
 
 def _academic_fusion(query: str, max_results: int, *, deadline_ms: int = 12000,
-                     ccf_only: bool = False, safesearch: str = "moderate") -> List[Dict[str, Any]]:
+                     ccf_only: bool = False, safesearch: str = "moderate",
+                     credentials: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
+    del credentials
     if type(ccf_only) is not bool:
         raise ValueError("ccf_only 须为布尔值")
     per_source = min(8000, deadline_ms)
@@ -1056,6 +1070,9 @@ class WebSearchInput:
     #   以及只写「to appear」而不写会议名的，在这里与 B 类无法区分。
     #   不报数的话，「10 条里只剩 2 条」会被读成「只搜到 2 篇」。
     ccf_only: bool = False
+    # 可选显式凭据字典（如 BOCHA_API_KEY / BING_SEARCH_KEY / GOOGLE_CSE_KEY / GOOGLE_CSE_CX / SEARXNG_URL），
+    # 优先于 os.environ 读取，避免并发请求篡改全局环境变量。
+    credentials: Optional[Dict[str, str]] = None
 
 
 @dataclass
@@ -1252,6 +1269,17 @@ def run(input_data: WebSearchInput) -> WebSearchOutput:
                 options["deadline_ms"] = max(1, int((timeout - min(0.05, timeout / 10)) * 1000))
             if name == "academic_fusion":
                 options["ccf_only"] = input_data.ccf_only
+            if input_data.credentials:
+                try:
+                    params = inspect.signature(fn).parameters
+                    accepts_credentials = (
+                        "credentials" in params
+                        or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+                    )
+                except (TypeError, ValueError):
+                    accepts_credentials = False
+                if accepts_credentials:
+                    options["credentials"] = dict(input_data.credentials)
             try:
                 fut = pool.submit(
                     fn, query=input_data.query, max_results=input_data.max_results,

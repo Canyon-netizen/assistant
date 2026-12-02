@@ -389,22 +389,23 @@ def reset_to_defaults() -> None:
     原地逐字段覆写，不重新绑定 `config` —— server / profile / llm 等模块
     通过 `config.general.xxx` 访问，重新绑定会让它们继续看到旧对象。
     """
-    defaults = default_config()
+    with _CONFIG_LOCK:
+        defaults = default_config()
 
-    for group_name in ("general", "llm"):
-        target = getattr(config, group_name, None)
-        source = getattr(defaults, group_name, None)
-        if target is None or source is None:
-            continue
-        for key, value in _model_dict(source).items():
-            if hasattr(target, key):
-                setattr(target, key, value)
+        for group_name in ("general", "llm"):
+            target = getattr(config, group_name, None)
+            source = getattr(defaults, group_name, None)
+            if target is None or source is None:
+                continue
+            for key, value in _model_dict(source).items():
+                if hasattr(target, key):
+                    setattr(target, key, value)
 
-    if hasattr(config, "schema_version"):
-        config.schema_version = getattr(defaults, "schema_version", 1)
+        if hasattr(config, "schema_version"):
+            config.schema_version = getattr(defaults, "schema_version", 1)
 
-    # 重置后所有值都等于出厂默认 → 没有任何字段算"用户设过"
-    _refresh_explicit_llm_keys(config)
+        # 重置后所有值都等于出厂默认 → 没有任何字段算"用户设过"
+        _refresh_explicit_llm_keys(config)
 
 
 # ────────────────────────── 配置导入导出（A-025-1） ──────────────────────────
@@ -416,7 +417,12 @@ MASKED_SECRET = "***"           # API Key 打码后的占位符
 _INT_FIELDS = frozenset({"max_tokens", "context_window"})
 _FLOAT_FIELDS = frozenset({"temperature", "top_p"})
 _BOOL_FIELDS = frozenset({"auto_start", "minimize_to_tray"})
-_SECRET_FIELDS = frozenset({"llm_api_key"})
+_SECRET_FIELDS = frozenset({
+    "llm_api_key",
+    "web_search_bocha_key",
+    "web_search_bing_key",
+    "web_search_cse_key",
+})
 
 
 def apply_embed_url_env(cfg: Optional[AppConfig] = None) -> str:
@@ -499,10 +505,10 @@ def _model_dict(model) -> Dict[str, Any]:
 
 
 def _config_snapshot() -> Dict[str, Any]:
-    """当前配置快照（供前端导入后刷新界面）。"""
+    """当前配置快照（供前端导入后刷新界面，密钥字段始终脱敏）。"""
     return {
         "general": _model_dict(config.general),
-        "llm": _model_dict(config.llm),
+        "llm": mask_secrets(_model_dict(config.llm)),
         "schema_version": getattr(config, "schema_version", 1) or 1,
     }
 
@@ -682,6 +688,10 @@ def notify_change(category: str, key: str, value: Any) -> None:
 
 def register_config_routes(app):
     """注册通用设置路由（由 server.py 调用）。"""
+    from fastapi import Depends
+    from fastapi.responses import JSONResponse
+
+    from app.backend.security import require_local_origin
 
     @app.get("/api/settings/general")
     async def get_general_settings():
@@ -693,13 +703,13 @@ def register_config_routes(app):
     @app.put("/api/settings/general")
     async def update_general_settings(body: dict):
         """更新通用设置。"""
-        for k, v in body.items():
-            if hasattr(config.general, k):
-                setattr(config.general, k, v)
-        save_config()
-        if HAS_PYDANTIC:
-            return {"status": "ok", "settings": config.general.dict()}
-        return {"status": "ok", "settings": asdict(config.general)}
+        with _CONFIG_LOCK:
+            for k, v in body.items():
+                if hasattr(config.general, k):
+                    setattr(config.general, k, v)
+            save_config()
+            settings = config.general.dict() if HAS_PYDANTIC else asdict(config.general)
+        return {"status": "ok", "settings": settings}
 
     @app.get("/api/settings/llm")
     async def get_llm_settings():
@@ -736,29 +746,33 @@ def register_config_routes(app):
 
     # ── A-025-1：配置导入导出 ──
 
-    @app.get("/api/settings/export")
+    @app.get("/api/settings/export", dependencies=[Depends(require_local_origin)])
     async def export_settings(include_secrets: str = ""):
         """导出全部配置为 JSON（A-025-1）。
 
         API Key 默认打码为 `***`；显式 `?include_secrets=1` 时才导出明文。
+        仅允许本机同源调用，响应强制 `Cache-Control: no-store`。
         """
         from datetime import datetime  # 局部 import，避免动模块顶部
 
-        general = _model_dict(config.general)
-        llm = _model_dict(config.llm)
+        with _CONFIG_LOCK:
+            general = _model_dict(config.general)
+            llm = _model_dict(config.llm)
+            schema_ver = getattr(config, "schema_version", 1) or 1
 
         if not _truthy(include_secrets):
-            for key in _SECRET_FIELDS:
-                if llm.get(key):
-                    llm[key] = MASKED_SECRET
+            llm = mask_secrets(llm)
 
-        return {
-            "version": EXPORT_FORMAT_VERSION,
-            "schema_version": getattr(config, "schema_version", 1) or 1,
-            "general": general,
-            "llm": llm,
-            "exported_at": datetime.now().isoformat(timespec="seconds"),
-        }
+        return JSONResponse(
+            {
+                "version": EXPORT_FORMAT_VERSION,
+                "schema_version": schema_ver,
+                "general": general,
+                "llm": llm,
+                "exported_at": datetime.now().isoformat(timespec="seconds"),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.post("/api/settings/import")
     async def import_settings(request: _Request):
@@ -853,11 +867,15 @@ def register_config_routes(app):
 
         与整组 PUT 的区别：这里做键级校验 + 类型纠正，返回**新值**供前端立即应用，
         并通知进程内监听器（例如 llm 模块据此重建 client）。
+        对密钥字段忽略 ``***`` 打码占位符覆盖，并在响应中对 ``value`` / ``previous`` 脱敏。
         """
-        from fastapi.responses import JSONResponse
-
         def _bad(message: str, status_code: int = 400):
             return JSONResponse({"status": "error", "error": message}, status_code=status_code)
+
+        def _public_value(field_name: str, field_value: Any) -> Any:
+            if field_name in _SECRET_FIELDS and field_value:
+                return MASKED_SECRET
+            return field_value
 
         if category not in ("general", "llm"):
             return _bad(f"未知配置分组：{category}（只支持 general / llm）")
@@ -873,29 +891,54 @@ def register_config_routes(app):
             return _bad(f"请求体需要是 {{\"value\": ...}} 形式")
 
         value = body.get("value")
+        if key in _SECRET_FIELDS and is_masked(value):
+            return {
+                "status": "ok",
+                "category": category,
+                "key": key,
+                "value": MASKED_SECRET,
+                "changed": False,
+            }
+
         ok, converted = _coerce_value(key, value)
         if not ok:
             return _bad(f"{key} 需要{_expect_name(key)}，收到{_type_name(value)}")
 
-        old = getattr(group, key)
-        if old == converted:
-            # 值没变就不写盘、不通知，省得前端每次按键都触发一次 IO
-            return {"status": "ok", "category": category, "key": key,
-                    "value": converted, "changed": False}
+        with _CONFIG_LOCK:
+            group = getattr(config, category, None)
+            if group is None:
+                return _bad(f"配置分组不可用：{category}")
+            old = getattr(group, key)
+            if old == converted:
+                # 值没变就不写盘、不通知，省得前端每次按键都触发一次 IO
+                return {
+                    "status": "ok",
+                    "category": category,
+                    "key": key,
+                    "value": _public_value(key, converted),
+                    "changed": False,
+                }
 
-        if category == "llm" and key in {"provider", "llm_base_url"}:
-            try:
-                apply_flat_updates({key: converted})
-            except ValueError as exc:
-                return _bad(str(exc))
-            except OSError as exc:
-                return _bad(str(exc), status_code=500)
-        else:
-            setattr(group, key, converted)
-            if not save_config():
-                return _bad("保存配置失败，请检查 memory_store/ 目录权限", status_code=500)
+            if category == "llm" and key in {"provider", "llm_base_url", "llm_api_key"}:
+                try:
+                    apply_flat_updates({key: converted})
+                except ValueError as exc:
+                    return _bad(str(exc))
+                except OSError as exc:
+                    return _bad(str(exc), status_code=500)
+            else:
+                setattr(group, key, converted)
+                if not save_config():
+                    setattr(group, key, old)
+                    return _bad("保存配置失败，请检查 memory_store/ 目录权限", status_code=500)
 
         notify_change(category, key, converted)
 
-        return {"status": "ok", "category": category, "key": key,
-                "value": converted, "previous": old, "changed": True}
+        return {
+            "status": "ok",
+            "category": category,
+            "key": key,
+            "value": _public_value(key, converted),
+            "previous": _public_value(key, old),
+            "changed": True,
+        }
