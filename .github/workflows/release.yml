@@ -96,6 +96,9 @@ jobs:
       - name: Build (Windows)
         if: matrix.platform == 'windows'
         shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
         run: |
           $ErrorActionPreference = "Stop"
           python scripts/make_icon.py app/assets/icon.svg packaging/windows/icon.ico
@@ -147,7 +150,7 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          bash packaging/linux/build_appimage.sh || {
+          VERSION="${GITHUB_REF_NAME#v}" bash packaging/linux/build_appimage.sh || {
             echo "::warning::AppImage 构建失败，脚本应已产出 tar 兜底"
             ls -la dist/ || true
           }

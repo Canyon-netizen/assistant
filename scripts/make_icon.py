@@ -159,6 +159,13 @@ def build_ico(pngs: dict[int, bytes]) -> bytes:
 
 
 def main(argv: list[str]) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     if len(argv) != 3:
         print(__doc__)
         return 2
