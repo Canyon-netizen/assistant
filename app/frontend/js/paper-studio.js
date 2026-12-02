@@ -125,8 +125,8 @@
       #ra-paper-studio-modal :is(textarea,pre) {font:13px/1.68 ui-monospace,Menlo,Consolas,monospace; tab-size:4;}
       #ra-paper-studio-modal #ps-bib-editor {width:100%; padding:8px; min-height:180px; resize:vertical;}
       #ra-paper-studio-modal .ps-footer {padding:7px 16px; border-top:1px solid var(--border);}
-      #ra-paper-studio-modal .ps-tabs {display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:4px;}
-      #ra-paper-studio-modal .ps-tabs button {padding-inline:3px; font-size:12px;}
+      #ra-paper-studio-modal .ps-tabs {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px;}
+      #ra-paper-studio-modal .ps-tabs button {padding:5px 8px; font-size:12px; white-space:nowrap;}
       #ra-paper-studio-modal .ps-findings, #ra-paper-studio-modal .ps-review-list {
         display:grid; align-content:start; gap:10px;
       }

@@ -449,27 +449,40 @@ body[data-active-view="chat"] #tabbar #shell-runtime-pill:is(:hover, [aria-expan
     padding-inline: 16px;
   }
   #tabbar .shell-breadcrumb {
-    max-width: 156px;
+    max-width: 102px;
   }
   #tabbar #shell-cmdk-trigger {
-    flex: 0 1 156px;
-    min-width: 108px;
-    padding-inline: 8px;
+    flex: 0 1 90px;
+    min-width: 72px;
+    padding-inline: 6px;
   }
   #tabbar #shell-runtime-pill,
   body[data-active-view="chat"] #tabbar #shell-runtime-pill {
     flex: 0 1 auto;
+    min-width: 156px;
     max-width: 248px;
     gap: 5px;
-    padding-inline: 9px;
+    padding-inline: 8px;
   }
   #tabbar #shell-budget-pill {
-    max-width: 136px;
-    padding-inline: 9px;
+    max-width: 86px;
+    padding-inline: 6px;
+  }
+  #tabbar #shell-superagent-pill {
+    max-width: 92px;
+    padding-inline: 6px;
   }
   #tabbar #shell-subagents-pill {
-    max-width: 128px;
-    padding-inline: 8px;
+    max-width: 88px;
+    padding-inline: 6px;
+  }
+  #tabbar #shell-guide-trigger .ra-guide-trigger-label {
+    display: none;
+  }
+  #tabbar #shell-guide-trigger {
+    width: 28px;
+    min-width: 28px;
+    padding-inline: 0;
   }
 }
 
@@ -530,6 +543,7 @@ body[data-active-view="chat"] #tabbar #shell-runtime-pill:is(:hover, [aria-expan
   #tabbar .shell-breadcrumb { display: none; }
   #tabbar #shell-guide-trigger { width: 26px; min-width: 26px; padding-inline: 0; }
   #tabbar #shell-gpu-pill, #tabbar #shell-superagent-pill { padding-inline: 5px; gap: 3px; font-size: 11px; }
+  #tabbar #shell-subagents-pill { padding-inline: 5px; gap: 3px; font-size: 11px; max-width: 68px; overflow: hidden; text-overflow: ellipsis; }
   #tabbar #shell-superagent-pill { justify-content: center; }
   #tabbar #shell-superagent-pill > span:first-child {
     position: absolute;
@@ -543,10 +557,18 @@ body[data-active-view="chat"] #tabbar #shell-runtime-pill:is(:hover, [aria-expan
 @media (max-width: 420px) {
   #tabbar { gap: 2px; padding-inline: 4px; }
   #tabbar :is(#shell-nav-toggle, #shell-cmdk-trigger, #act-chat, #act-history,
-    #shell-copilot-toggle, #btn-new, #shell-budget-pill) {
+    #shell-copilot-toggle, #btn-new, #shell-budget-pill, #shell-subagents-pill) {
     width: 24px;
     min-width: 24px;
   }
+  #tabbar #shell-subagents-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding-inline: 0;
+    font-size: 0;
+  }
+  #tabbar #shell-subagents-pill::before { content: "👥"; font-size: 12px; }
   #tabbar #shell-runtime-pill { flex: none; gap: 3px; padding-inline: 3px; }
   #tabbar #shell-runtime-pill .ah-runtime-label { display: none; }
   #tabbar #shell-budget-pill { flex: none; padding-inline: 0; font-size: 0; }

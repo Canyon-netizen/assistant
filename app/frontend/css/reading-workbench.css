@@ -13,6 +13,35 @@
   gap: clamp(16px, 2.2vw, 32px);
   padding: clamp(12px, 2.2vw, 32px);
 }
+#reading-workbench .rw-view-switch {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 14px clamp(12px, 2.2vw, 32px) 0;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+}
+#reading-workbench .rw-view-switch button {
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 13px;
+  font-weight: 500;
+}
+#reading-workbench .rw-view-switch button:hover {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
+}
+#reading-workbench .rw-view-switch button[aria-pressed="true"] {
+  background: var(--fg-strong);
+  color: var(--bg);
+  font-weight: 600;
+}
 
 #reading-workbench .rw-queue,
 #reading-workbench .rw-reader {

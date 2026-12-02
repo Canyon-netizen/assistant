@@ -831,6 +831,108 @@ button.shell-status-card:hover { background:var(--bg-input); }
 .gm-history-row select:focus-visible { outline:2px solid var(--focus-ring); outline-offset:2px; }
 .gm-history-status { color:var(--fg-dim); font-size:12px; }
 .gm-history-status:empty { margin:0; position:absolute; }
+.p0-meeting {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-elevated);
+}
+.p0-meeting .gm-project-picker,
+.p0-meeting .pro-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+.p0-meeting label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg);
+  font-size: 13px;
+}
+.p0-meeting select,
+.p0-meeting input[type="text"],
+.p0-meeting textarea {
+  box-sizing: border-box;
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-input);
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+}
+.p0-meeting button {
+  min-height: 32px;
+  padding: 5px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-input);
+  color: var(--fg-strong);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.p0-meeting .pro-actions > button:first-of-type {
+  background: var(--fg-strong);
+  border-color: var(--fg-strong);
+  color: var(--bg);
+}
+.p0-meeting button:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
+}
+.p0-meeting .pro-actions > button:first-of-type:hover:not(:disabled) {
+  background: var(--fg);
+  border-color: var(--fg);
+  color: var(--bg);
+}
+.p0-meeting details {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+}
+.p0-meeting details summary {
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--fg-strong);
+}
+#reading-workbench .rw-view-switch {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 12px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+}
+#reading-workbench .rw-view-switch button {
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+#reading-workbench .rw-view-switch button:hover {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
+}
+#reading-workbench .rw-view-switch button[aria-pressed="true"] {
+  background: var(--fg-strong);
+  color: var(--bg);
+  font-weight: 600;
+}
 
 /* 每日发现 · 科研博客 */
 #pro-blog-tracker:empty { display:none; }

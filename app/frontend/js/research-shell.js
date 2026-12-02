@@ -196,9 +196,11 @@
       body=`<div class="shell-today-message" role="status">${hint('没读到：'+(today.error||reason||'原因未提供'))}${button('refresh','重试')}</div>`;
     } else if(section) {
       const note=key==='waiting' && section.status==='not_configured'?'还没有配置路由器，这里暂时只显示任务提醒':reason;
-      body=(note?`<p class="shell-today-note">${esc(note)}</p>`:'')
+      const emptyText=key==='must_read'?empty:reason||empty;
+      const showNote=Boolean(note) && (section.items.length>0 || note!==emptyText);
+      body=(showNote?`<p class="shell-today-note">${esc(note)}</p>`:'')
         +(key==='must_read' && section.data_date?`<p class="shell-today-note">数据日期 ${esc(section.data_date)}</p>`:'')
-        +(section.items.length?render(section.items):hint(key==='must_read'?empty:reason||empty));
+        +(section.items.length?render(section.items):hint(emptyText));
       if(key==='must_read' && !section.items.length)body=`<div class="shell-today-compact">${body}</div>`;
     }
     const browse=key==='must_read'?'去看全部':key==='blog_picks'?'全部博客 →':'';
@@ -553,7 +555,7 @@
   function open(name) {
     if(name==='ideation')name='ideas';
     try {
-      if(['reading','ideas','chat'].includes(name))window.Chat.setActivity(name);
+      if(['home','projects','papers','reading','ideas','files','workflows','chat','history','skills'].includes(name))window.Chat.setActivity(name);
       else window.ProactiveClient.openTab({discovery:'papers',reports:'daily',tasks:'tasks'}[name]);
       location(name);
     } catch(error){window.Chat?.toast('打开未完成：'+error.message,'warn');}
