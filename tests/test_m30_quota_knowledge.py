@@ -140,13 +140,18 @@ def test_cjk_substring_and_search_syntax(store):
     _write(root, punctuation, "# 大规模机器%学习实践")
     assert not knowledge.search_knowledge("机器学习")["indexed"]
     result = knowledge.search_knowledge("机器学习", auto_sync=True)
-    assert result["search_mode"] == "like"
+    assert result["search_mode"] == "fts5"
     assert result["results"][0]["rel_path"] == rel
+    assert result["results"][0]["score"] is not None
     assert "【机器学习】" in result["results"][0]["snippet"]
-    assert [row["rel_path"] for row in knowledge.search_knowledge("机器%学习")["results"]] == [
+    punct_res = knowledge.search_knowledge("机器%学习")
+    assert punct_res["search_mode"] == "fts5"
+    assert [row["rel_path"] for row in punct_res["results"]] == [
         punctuation,
     ]
-    assert "【文献检索】" in knowledge.search_knowledge("文献检索")["results"][0]["snippet"]
+    lit_res = knowledge.search_knowledge("文献检索")
+    assert lit_res["search_mode"] == "fts5"
+    assert "【文献检索】" in lit_res["results"][0]["snippet"]
     assert not knowledge.search_knowledge("文献检索", track="deep_dive")["results"]
     for query in ('-*":()', 'foo" OR (bar* NEAR baz): -column', "\x00", "%"):
         assert knowledge.search_knowledge(query)["results"] == []
@@ -310,3 +315,78 @@ def test_cli_writes_full_counts_ranked_items_and_relative_links(store, tmp_path)
     assert knowledge.sync_knowledge_index()["removed"] == 1
     assert knowledge.knowledge_summary()["total_docs"] == 1
     assert sorted(os.listdir(out)) == [f"{_REPORT}.json", f"{_REPORT}.md"]
+
+
+def test_cjk_fts5_multi_term_and_mixed_query(store):
+    root, _ = store
+    rel = "deep_dives/mixed.md"
+    _write(root, rel, "# 扩散模型 Diffusion 综述\n本文对比了多智能体协作与强化学习基准。")
+    _write(root, "deep_dives/other.md", "# 量子计算基础\n仅讨论量子比特。")
+    knowledge.sync_knowledge_index()
+
+    res = knowledge.search_knowledge("扩散模型 Diffusion")
+    assert res["search_mode"] == "fts5"
+    assert [r["rel_path"] for r in res["results"]] == [rel]
+    assert "【扩散模型】" in res["results"][0]["snippet"] or "【Diffusion】" in res["results"][0]["snippet"]
+
+    multi = knowledge.search_knowledge("多智能体 强化学习")
+    assert multi["search_mode"] == "fts5"
+    assert [r["rel_path"] for r in multi["results"]] == [rel]
+
+
+def test_legacy_unmigrated_db_falls_back_then_upgrades_to_cjk_fts5(store):
+    """未迁移旧库（无 fts_version）查中文可回退 LIKE，sync 后自动升级直走 FTS5。"""
+    root, db = store
+    rel = "four_part_notes/legacy.md"
+    _write(root, rel, "# 注意力机制演进\n自注意力在长上下文中的稀疏近似。")
+    knowledge.sync_knowledge_index()
+
+    # 模拟旧版未分词的 FTS 索引（清掉 fts_version 并写入未分词文本）
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("DELETE FROM meta WHERE key=?", ("fts_version",))
+        conn.execute("INSERT INTO knowledge_fts(knowledge_fts) VALUES ('delete-all')")
+        conn.execute(
+            "INSERT INTO knowledge_fts(rowid, title, body, rel_path, track, project_hint) "
+            "SELECT id, title, body, rel_path, track, project_hint FROM knowledge_docs"
+        )
+        conn.commit()
+
+    legacy = knowledge.search_knowledge("注意力机制")
+    assert legacy["search_mode"] == "like"
+    assert [r["rel_path"] for r in legacy["results"]] == [rel]
+
+    # 再次同步后自动升级为 CJK FTS5（即使文件未变）
+    knowledge.sync_knowledge_index()
+    upgraded = knowledge.search_knowledge("注意力机制")
+    assert upgraded["search_mode"] == "fts5"
+    assert [r["rel_path"] for r in upgraded["results"]] == [rel]
+    assert "【注意力机制】" in upgraded["results"][0]["snippet"]
+
+
+def test_reader_handles_wal_db_without_shm_in_readonly_dir(store, tmp_path):
+    """WAL 库只拷主文件且所在目录只读（无 `-shm`）时，`_reader` 仍可安全只读查询。"""
+    import shutil
+
+    root, db = store
+    _write(root, "deep_dives/wal.md", "# 强化学习探索\n策略梯度收敛性分析。")
+    knowledge.sync_knowledge_index()
+
+    # 强制 checkpoint 并仅复制主库 .db（不含 -wal/-shm）到只读目录
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    ro_dir = tmp_path / "ro_copy"
+    ro_dir.mkdir()
+    copied = ro_dir / "quota_knowledge.db"
+    shutil.copy2(db, copied)
+    copied.chmod(0o444)
+    ro_dir.chmod(0o555)
+    try:
+        res = knowledge.search_knowledge("强化学习", db_path=copied)
+        assert res["indexed"] is True
+        assert res["search_mode"] == "fts5"
+        assert [r["rel_path"] for r in res["results"]] == ["deep_dives/wal.md"]
+        summary = knowledge.knowledge_summary(db_path=copied)
+        assert summary["total_docs"] == 1
+    finally:
+        ro_dir.chmod(0o755)
+        copied.chmod(0o644)

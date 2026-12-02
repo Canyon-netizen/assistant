@@ -9,16 +9,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import struct
 from datetime import datetime
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from core.paths import data_path  # noqa: E402
-from db.indexer.paper_schema import create_connection, get_schema_sql
-from db.indexer.embedding_selector import get_default_model, select_embedding_model
+from db.indexer.paper_schema import (  # noqa: E402
+    create_connection,
+    get_schema_sql,
+    upsert_paper_meta_fts,
+)
+from db.indexer.embedding_selector import get_default_model, select_embedding_model  # noqa: E402
 from db.fts_shape import fts_insert_chunk, fts_delete_paper  # noqa: E402
 
 # ⚠ 2026-10-01 修：原来写死相对路径 `memory_store/papers.db`，
@@ -27,6 +31,26 @@ from db.fts_shape import fts_insert_chunk, fts_delete_paper  # noqa: E402
 # 这里写 cwd，两边分家）。统一走 core.paths.data_path()。
 DEFAULT_DB = str(data_path("papers.db"))
 EMBED_DIM = 1024  # bge-m3 默认维度
+_BUSY_TIMEOUT_MS = 60_000
+
+
+def _resolve_db_path(db_path: Optional[str]) -> str:
+    if db_path:
+        return str(db_path)
+    return os.environ.get("PAPERS_DB") or str(data_path("papers.db"))
+
+
+def _open_db(db_path: str) -> sqlite3.Connection:
+    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path, timeout=_BUSY_TIMEOUT_MS / 1000.0)
+    try:
+        conn.execute("PRAGMA busy_timeout = %d" % _BUSY_TIMEOUT_MS)
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.executescript(get_schema_sql())
+    except Exception:
+        conn.close()
+        raise
+    return conn
 
 
 def _get_file_hash(path: str) -> str:
@@ -60,7 +84,8 @@ def needs_reindex(conn: sqlite3.Connection, paper_id: str, pdf_path: str) -> boo
 
 
 def get_embedding(text: str, model: str = "bge-m3") -> Optional[List[float]]:
-    """调用 ollama 获取 embedding。**失败返回 None**，不返回任何占位向量。
+    """通过标准嵌入接口（`core.embed_limits` + `resolve_embed_url`）获取 embedding。
+    **失败返回 None**，不返回任何占位向量。
 
     ⚠ 2026-10-01 改：原来 except 分支写的是
 
@@ -80,8 +105,33 @@ def get_embedding(text: str, model: str = "bge-m3") -> Optional[List[float]]:
     「说不清为什么这次没召回」）。
     """
     try:
-        import ollama
-        return ollama.embeddings(model=model, prompt=text)["embedding"]
+        from core.embed_limits import (
+            detect_backend,
+            detect_timeout,
+            embed_one,
+            embed_timeout,
+            guard_backend,
+            note_backend_failure,
+        )
+        from indexer.search import resolve_embed_url
+
+        base = resolve_embed_url()
+        guard_backend(base)
+        be = detect_backend(base, timeout=detect_timeout())
+        if be.kind not in ("ollama", "llama-server"):
+            note_backend_failure(base, be.error or be.kind)
+            raise RuntimeError("embedding 后端 %s 不可用：%s" % (base, be.error or be.kind))
+        vec, _clipped, err = embed_one(
+            base + be.endpoint,
+            model,
+            text,
+            timeout=embed_timeout(),
+            oai=bool(be.oai),
+            base=base,
+        )
+        if vec is None:
+            raise RuntimeError("embedding 失败（%s %s）：%s" % (base, be.endpoint, err))
+        return vec
     except Exception as e:
         print(f"[incremental] embedding 失败（{type(e).__name__}: {e}）—— 本篇走纯 FTS")
         return None
@@ -92,8 +142,9 @@ def index_single_pdf(conn: sqlite3.Connection, pdf_path: str,
     """索引单个 PDF 文件。"""
     import fitz  # PyMuPDF
 
-    doc = fitz.open(pdf_path)
-    text = "\n\n".join(page.get_text() for page in doc)
+    with fitz.open(pdf_path) as doc:
+        text = "\n\n".join(page.get_text() for page in doc)
+        pdf_meta_title = (doc.metadata or {}).get("title")
 
     pid = paper_id or hashlib.sha256(text[:2000].encode()).hexdigest()[:16]
 
@@ -116,9 +167,9 @@ def index_single_pdf(conn: sqlite3.Connection, pdf_path: str,
         meta = _extract_authors_title(text) or {}
     except Exception:
         meta = {}
-    title = doc.metadata.get("title") or meta.get("title") \
+    title = pdf_meta_title or meta.get("title") \
         or Path(pdf_path).stem
-    title_source = ("pdf_meta" if doc.metadata.get("title")
+    title_source = ("pdf_meta" if pdf_meta_title
                     else ("text" if meta.get("title") else "filename"))
 
     # abstract 同样**从来没被写进过**：papers 表有这一列，
@@ -176,16 +227,23 @@ def index_single_pdf(conn: sqlite3.Connection, pdf_path: str,
     if not chunks:
         # 没有可索引的文本：不写 index_hash（留待下轮重试），
         # 但把失败原因写进 meta_json，让「搜不到」有据可查。
+        # 用 ON CONFLICT DO UPDATE 避免 INSERT OR REPLACE 触发 ON DELETE CASCADE 抹掉 paper_authors。
         conn.execute("""
-            INSERT OR REPLACE INTO papers
+            INSERT INTO papers
                 (id, title, abstract, pdf_path, source, meta_json)
             VALUES (?, ?, ?, ?, 'manual', ?)
+            ON CONFLICT(id) DO UPDATE SET
+                title = excluded.title,
+                abstract = excluded.abstract,
+                pdf_path = excluded.pdf_path,
+                meta_json = excluded.meta_json
         """, (pid, title, abstract, pdf_path, json.dumps({
             "index_failed": "切块后 0 chunk（扫描件没有文本层？）",
             "indexed_at": None,
             "title_source": title_source,
             "abstract_source": abstract_source,
         }, ensure_ascii=False)))
+        upsert_paper_meta_fts(conn, pid, title or "", abstract or "")
         conn.commit()
         return pid, 0
 
@@ -273,11 +331,18 @@ def index_single_pdf(conn: sqlite3.Connection, pdf_path: str,
         meta["vector_lost_how"] = (
             "起好嵌入后端后跑 scripts/backfill_embeddings.py --rebuild")
 
+    # 用 ON CONFLICT DO UPDATE 避免 INSERT OR REPLACE 级联抹掉 paper_authors 及已有元数据列
     conn.execute("""
-        INSERT OR REPLACE INTO papers
+        INSERT INTO papers
             (id, title, abstract, pdf_path, source, meta_json)
         VALUES (?, ?, ?, ?, 'manual', ?)
+        ON CONFLICT(id) DO UPDATE SET
+            title = excluded.title,
+            abstract = excluded.abstract,
+            pdf_path = excluded.pdf_path,
+            meta_json = excluded.meta_json
     """, (pid, title, abstract, pdf_path, json.dumps(meta, ensure_ascii=False)))
+    upsert_paper_meta_fts(conn, pid, title or "", abstract or "")
 
     # 写入 chunks 和 embeddings
     # ⚠⚠ 2026-10-12：**不用 `zip(chunks, vecs)`**。
@@ -319,51 +384,51 @@ def index_single_pdf(conn: sqlite3.Connection, pdf_path: str,
 
 
 def incremental_index(papers_dir: str = "workspace/papers",
-                     db_path: str = DEFAULT_DB) -> Dict[str, int]:
+                     db_path: Optional[str] = None) -> Dict[str, int]:
     """增量索引目录。"""
-    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path)
-    conn.execute("PRAGMA foreign_keys=ON")
-    conn.executescript(get_schema_sql())
-
-    n_new, n_skip = 0, 0
+    resolved_db = _resolve_db_path(db_path)
     papers_path = Path(papers_dir)
 
     if not papers_path.exists():
         return {"new": 0, "skip": 0, "error": "directory not found"}
 
-    for pdf in papers_path.rglob("*.pdf"):
-        try:
-            pid = hashlib.sha256(str(pdf).encode()).hexdigest()[:16]
-            if not needs_reindex(conn, pid, str(pdf)):
-                n_skip += 1
-                continue
-            _, nchunks = index_single_pdf(conn, str(pdf), pid)
-            n_new += 1
-            print(f"  ✓ {pdf.name} ({nchunks} chunks)")
-        except Exception as e:
-            print(f"  ✗ {pdf.name}: {e}")
-
-    conn.close()
+    conn = _open_db(resolved_db)
+    n_new, n_skip = 0, 0
+    try:
+        for pdf in papers_path.rglob("*.pdf"):
+            try:
+                pid = hashlib.sha256(str(pdf).encode()).hexdigest()[:16]
+                if not needs_reindex(conn, pid, str(pdf)):
+                    n_skip += 1
+                    continue
+                _, nchunks = index_single_pdf(conn, str(pdf), pid)
+                n_new += 1
+                print(f"  ✓ {pdf.name} ({nchunks} chunks)")
+            except Exception as e:
+                print(f"  ✗ {pdf.name}: {e}")
+    finally:
+        conn.close()
     return {"new": n_new, "skip": n_skip}
 
 
 def rebuild_index(papers_dir: str = "workspace/papers",
-                 db_path: str = DEFAULT_DB) -> Dict[str, int]:
+                 db_path: Optional[str] = None) -> Dict[str, int]:
     """全量重建索引。"""
-    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+    resolved_db = _resolve_db_path(db_path)
+    db_file = Path(resolved_db)
+    db_file.parent.mkdir(parents=True, exist_ok=True)
 
-    # 删除数据库重建
-    if Path(db_path).exists():
-        Path(db_path).unlink()
+    # 删除数据库及 WAL 边车重建
+    for suffix in ("", "-wal", "-shm"):
+        target = Path(resolved_db + suffix)
+        if target.exists():
+            target.unlink()
 
-    conn = sqlite3.connect(db_path)
-    conn.execute("PRAGMA foreign_keys=ON")
-    conn.executescript(get_schema_sql())
+    conn = _open_db(resolved_db)
     conn.close()
 
     # 重新索引
-    return incremental_index(papers_dir, db_path)
+    return incremental_index(papers_dir, resolved_db)
 
 
 if __name__ == "__main__":
@@ -371,7 +436,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="增量索引")
     ap.add_argument("--scan", default="workspace/papers", help="PDF 目录")
     ap.add_argument("--rebuild", action="store_true", help="全量重建")
-    ap.add_argument("--db", default=DEFAULT_DB, help="数据库路径")
+    ap.add_argument("--db", default=None, help="数据库路径")
     args = ap.parse_args()
 
     if args.rebuild:

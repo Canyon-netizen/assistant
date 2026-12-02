@@ -50,7 +50,7 @@ import core.embed_codec as _embed_codec  # noqa: E402
 #   ⇒ 拿它当「索引大小」会得到一个**看起来正常但答非所问**的数。
 #   ⇒ 「索引里有几条」一律走 `fts_index_count()`（问 `chunks_fts_docsize`）。
 #   ⚠ `db.fts_shape` 只依赖标准库 ⇒ 这里顶层导入不会成环。
-from db.fts_shape import fts_index_count  # noqa: E402
+from db.fts_shape import fts_index_count, fts_is_external  # noqa: E402
 
 # ⚠ 2026-10-01 修：这里原来写死 `memory_store/papers.db` 并按 _ROOT 解析，
 # 完全绕过 core.paths.data_root() —— 于是设了 ASSISTANT_DATA_DIR 时
@@ -827,13 +827,18 @@ _FTS_ALIGNED_VERSION = 1
 def _fts_rowid_aligned(conn) -> bool:
     """这个库的 `chunks_fts` 是否**按 rowid == chunk_id 建立**。
 
-    ⚖ 读 `PRAGMA user_version`（≈免费）⇒ 读不到就当**没对齐**（保守）。
+    ⚖ 读 `PRAGMA user_version`（≈免费）或 DDL（external content 形状下
+      SQLite 保证 `rowid == chunks.id == chunk_id`）；均不满足时保守走慢路。
     ⚖ 判据：`tests/indexer/test_fts_rowid_alignment.py`。
     """
     try:
-        return int(conn.execute("PRAGMA user_version").fetchone()[0]) \
-            >= _FTS_ALIGNED_VERSION
+        if int(conn.execute("PRAGMA user_version").fetchone()[0]) >= _FTS_ALIGNED_VERSION:
+            return True
     except (sqlite3.Error, TypeError, ValueError, IndexError):
+        pass
+    try:
+        return fts_is_external(conn)
+    except (sqlite3.Error, TypeError, ValueError):
         return False
 
 # ── 标题/摘要腿（`papers_fts`）在 RRF 里的权重 ──
@@ -1908,6 +1913,26 @@ class PaperRetriever:
         self._backend_cache = None
         self._backend_at = 0.0
 
+    # ── 统一数据库连接 ──
+
+    _BUSY_TIMEOUT_MS = 60_000
+    _SEMANTIC_BATCH_ROWS = 16_384
+
+    def _connect(self) -> sqlite3.Connection:
+        """统一打开论文库连接：设 `timeout=60.0` 与 `PRAGMA busy_timeout = 60000`。
+
+        不用 `mode=ro` URI：WAL 库只拷 `.db`、缺少 `-shm` 旁文件时，
+        `mode=ro` 会直接抛 `OperationalError`（曾导致 `_drop_unreadable_candidates`
+        静默跳过可读性闸门）。本类所有查询只读，不写库。
+        """
+        conn = sqlite3.connect(str(self.db_path), timeout=self._BUSY_TIMEOUT_MS / 1000.0)
+        try:
+            conn.execute("PRAGMA busy_timeout = %d" % self._BUSY_TIMEOUT_MS)
+        except Exception:
+            conn.close()
+            raise
+        return conn
+
     # ── 后端识别 ──
 
     def _numpy_or_none(self):
@@ -2011,7 +2036,7 @@ class PaperRetriever:
         try:
             if not self.db_path or not Path(self.db_path).exists():
                 return False
-            conn = sqlite3.connect(str(self.db_path))
+            conn = self._connect()
             try:
                 names = {r[0] for r in conn.execute(
                     "SELECT name FROM sqlite_master WHERE type IN ('table','view')")}
@@ -2111,8 +2136,7 @@ class PaperRetriever:
           否则同分 chunk 的名次会随机跳变，而 RRF 是按名次融合的
         · 没有 numpy 时退回原来的 Python 循环（慢，但语义相同）
         """
-        import sqlite3
-        conn = sqlite3.connect(self.db_path)
+        conn = self._connect()
         try:
             # ⚠⚠ 必须把**行自己的 `dim`** 一起取出来（2026-10-09）。
             #   我第一版只按**查询向量**的 `qdim` 去 `len(blob)` 反推精度 ——
@@ -2293,8 +2317,10 @@ class PaperRetriever:
         self._vector_dropped_unreadable = 0
         if not chunk_ids:
             return []
+        if not self.db_path or not Path(self.db_path).is_file():
+            return list(chunk_ids)[:int(limit)]
         try:
-            conn = sqlite3.connect("file:%s?mode=ro" % self.db_path, uri=True)
+            conn = self._connect()
             try:
                 rows = conn.execute(
                     "SELECT id, text, section FROM chunks WHERE id IN (%s)"
@@ -2356,13 +2382,74 @@ class PaperRetriever:
                                or "拿不到查询向量（嵌入后端不可用或超时）")
             return {}, status
 
-        import sqlite3
-        conn = sqlite3.connect(self.db_path)
+        qdim = len(qvec)
+        _np = self._numpy_or_none()
+        qvec_arr = _np.asarray(qvec, dtype=_np.float32) if _np is not None else None
+        batch_size = max(1, int(self._SEMANTIC_BATCH_ROWS))
+
+        best: Dict[str, float] = {}
+        total_rows = 0
+        kept_total = 0
+
+        # ⚠ 分批拉取并立刻释放 batch/keep/mat，避免百万级库上同时驻留
+        #   全量 blob 列表（~2GB）+ 全量 float32 矩阵（~4GB）打爆 6GB 峰值内存。
+        conn = self._connect()
         try:
-            rows = conn.execute(
+            cur = conn.execute(
                 "SELECT e.chunk_id, c.paper_id, e.dim, e.vector "
                 "FROM embeddings e JOIN chunks c ON c.id = e.chunk_id "
-                "WHERE e.model=?", (self.embed_model,)).fetchall()
+                "WHERE e.model=?", (self.embed_model,))
+            while True:
+                rows = cur.fetchmany(batch_size)
+                if not rows:
+                    break
+                total_rows += len(rows)
+                if _np is not None:
+                    # ⚠ 逐行 Python 余弦在这套库上是 **6.5 秒**（实测 73447 行），
+                    #   而同样的活走 numpy 矩阵是 **0.35 秒** —— 差 19 倍。
+                    #   面板每次翻页都要排序，所以这里必须走矩阵，不能图省事写循环。
+                    keep = [(pid, blob) for _cid, pid, rdim, blob in rows
+                            if rdim == qdim and _embed_codec.blob_matches_dim(blob, rdim)]
+                    del rows
+                    if not keep:
+                        continue
+                    kept_total += len(keep)
+                    pids = [pid for pid, _ in keep]
+                    mat = _np.empty((len(keep), qdim), dtype=_np.float32)
+                    for i, (_pid, blob) in enumerate(keep):
+                        mat[i] = _embed_codec.unpack_np(blob, qdim, _np)
+                    del keep
+                    scores = _cosine_scores(mat, qvec_arr)
+                    del mat
+                    uniq = list(dict.fromkeys(pids))          # 去重且保序
+                    # ⚠⚠ 建一张 pid→下标 的表，避免 uniq.index(p) 的 O(n²) 退化。
+                    pos = {p: i for i, p in enumerate(uniq)}
+                    assert len(pos) == len(uniq), "去重后长度变了，说明 pids 有重复"
+                    idx = _np.fromiter((pos[p] for p in pids),
+                                       dtype=_np.intp, count=len(pids))
+                    out = _np.full(len(uniq), -_np.inf, dtype=_np.float32)
+                    # 每篇取**最大**块余弦：`np.maximum.at` 才是「重复下标取最大」，
+                    # 直接用 scores.max() 会把不同篇的分数混在一起。
+                    _np.maximum.at(out, idx, scores)
+                    del pids, idx, scores
+                    for p, v in zip(uniq, out):
+                        fv = float(v)
+                        prev = best.get(p)
+                        if prev is None or fv > prev:
+                            best[p] = fv
+                    del uniq, pos, out
+                else:
+                    for _cid, paper_id, rdim, blob in rows:
+                        # ⚠ 两道门，顺序不能反：先用**行自己的 dim** 校验 blob
+                        #   （无歧义），再拿它和 qdim 比。与 `_vector_search` 同序。
+                        if rdim != qdim or not _embed_codec.blob_matches_dim(blob, rdim):
+                            continue
+                        kept_total += 1
+                        s = _cosine(qvec, _unpack(blob, qdim))
+                        pid = str(paper_id)
+                        if pid not in best or s > best[pid]:
+                            best[pid] = s
+                    del rows
         except sqlite3.OperationalError as e:
             # ⚠⚠ 别把异常一律说成「表不存在」：实测踩过 ——
             #   这里原来写成 `c.chunk_id`（chunks 的主键叫 `id`，没有这一列），
@@ -2374,57 +2461,16 @@ class PaperRetriever:
             return {}, status
         finally:
             conn.close()
-        if not rows:
+
+        if not total_rows:
             status["state"] = "no_vectors"
             status["error"] = "库里没有 %s 的向量" % self.embed_model
             return {}, status
-
-        qdim = len(qvec)
-        _np = self._numpy_or_none()
-
-        best: Dict[str, float] = {}
-        if _np is not None:
-            # ⚠ 逐行 Python 余弦在这套库上是 **6.5 秒**（实测 73447 行），
-            #   而同样的活走 numpy 矩阵是 **0.35 秒** —— 差 19 倍。
-            #   面板每次翻页都要排序，所以这里必须走矩阵，不能图省事写循环。
-            keep = [(pid, blob) for _cid, pid, rdim, blob in rows
-                    if rdim == qdim and _embed_codec.blob_matches_dim(blob, rdim)]
-            if not keep:
-                status["state"] = "no_vectors"
-                status["error"] = ("库里 %d 条向量与查询维度 %d 不可比"
-                                   % (len(rows), qdim))
-                return {}, status
-            mat = _np.empty((len(keep), qdim), dtype=_np.float32)
-            for i, (_pid, blob) in enumerate(keep):
-                mat[i] = _embed_codec.unpack_np(blob, qdim, _np)
-            scores = _cosine_scores(mat, _np.asarray(qvec, dtype=_np.float32))
-            # 每篇取**最大**块余弦：`np.maximum.at` 才是「重复下标取最大」，
-            # 直接用 scores.max() 会把不同篇的分数混在一起。
-            pids = [pid for pid, _ in keep]
-            uniq = list(dict.fromkeys(pids))          # 去重且保序
-            # ⚠⚠ 第一版写的是 `uniq.index(p)` —— 那是对 18741 个元素的
-            #   列表做线性查找 × 73447 行 = **O(n²)**，实测单这一行就吃掉
-            #   2.1 秒（总耗时 2.49s，矩阵部分只占 0.35s）。
-            #   ⇒ 建一张 pid→下标 的表，顺便钉住「同一 pid 必得同一个下标」。
-            pos = {p: i for i, p in enumerate(uniq)}
-            assert len(pos) == len(uniq), "去重后长度变了，说明 pids 有重复"
-            idx = _np.fromiter((pos[p] for p in pids),
-                               dtype=_np.intp, count=len(pids))
-            out = _np.full(len(uniq), -1.0, dtype=_np.float32)
-            # 每篇取**最大**块余弦：`np.maximum.at` 才是「重复下标取最大」，
-            # 直接用 scores.max() 会把不同篇的分数混在一起。
-            _np.maximum.at(out, idx, scores)
-            best = {p: float(v) for p, v in zip(uniq, out)}
-        else:
-            for _cid, paper_id, rdim, blob in rows:
-                # ⚠ 两道门，顺序不能反：先用**行自己的 dim** 校验 blob
-                #   （无歧义），再拿它和 qdim 比。与 `_vector_search` 同序。
-                if rdim != qdim or not _embed_codec.blob_matches_dim(blob, rdim):
-                    continue
-                s = _cosine(qvec, _unpack(blob, qdim))
-                pid = str(paper_id)
-                if pid not in best or s > best[pid]:
-                    best[pid] = s
+        if not kept_total:
+            status["state"] = "no_vectors"
+            status["error"] = ("库里 %d 条向量与查询维度 %d 不可比"
+                               % (total_rows, qdim))
+            return {}, status
         status["scored_papers"] = len(best)
         return best, status
 
@@ -2561,7 +2607,7 @@ class PaperRetriever:
                 return {"ok": False, "state": "no_db",
                         "vector": _vector_leg(None, set(), self.ollama_url),
                         "detail": "数据库文件不存在"}
-            con = sqlite3.connect(str(self.db_path))
+            con = self._connect()
             try:
                 names = {r[0] for r in con.execute(
                     "SELECT name FROM sqlite_master WHERE type IN "
@@ -2758,7 +2804,7 @@ class PaperRetriever:
         m = re.search(r"v\d+$", pid)
         base = pid[:m.start()] if m else pid
         try:
-            con = sqlite3.connect(str(self.db_path))
+            con = self._connect()
         except Exception as e:      # noqa: BLE001 —— 打不开就说打不开
             return {"state": "error", "chunks": 0, "near": [],
                     "detail": "%s: %s" % (type(e).__name__, e)}
@@ -2818,7 +2864,7 @@ class PaperRetriever:
         取回后过滤会得到 0 条，而那篇论文明明就在库里。
         """
         import sqlite3
-        conn = sqlite3.connect(self.db_path)
+        conn = self._connect()
         try:
             # ⚠ 2026-10-02：中→英桥接。库是英文的、用户问的是中文，
             #   原来这里只按原查询查，中文提问在 98.4% 的英文正文里
@@ -2943,7 +2989,7 @@ class PaperRetriever:
         这是本项目的硬约束：任何新功能都得能降级。
         """
         try:
-            conn = sqlite3.connect(self.db_path)
+            conn = self._connect()
         except (sqlite3.Error, OSError):
             return [], []
         try:
@@ -3044,7 +3090,7 @@ class PaperRetriever:
         两边口径分裂的话，标签和召回会对不上。
         """
         import sqlite3
-        conn = sqlite3.connect(self.db_path)
+        conn = self._connect()
         try:
             counter = lambda e: self._count_fts(conn, e)   # noqa: E731
             limit_n = _noise_limit(self._total_chunks(conn))
@@ -3159,7 +3205,7 @@ class PaperRetriever:
         #     实测 `test_exact_hits_still_marked_exact` 就是这么红的。
         if not fts_q:
             return 0, 0
-        conn = sqlite3.connect(self.db_path)
+        conn = self._connect()
         try:
             limit = _label_noise_limit(self._total_chunks(conn))
             hits = conn.execute(
@@ -3261,7 +3307,7 @@ class PaperRetriever:
             # 查询本来就空，别标成放宽
             return set(ids)
         out = set()
-        conn = sqlite3.connect(self.db_path)
+        conn = self._connect()
         try:
             # ⚖⚠ 快路有门控：对齐的库走 `AND rowid IN (...)`（索引查找），
             #   没对齐的库走 `AND chunk_id IN (...)`（全索引扫）。
@@ -3404,7 +3450,7 @@ class PaperRetriever:
             return []
         import sqlite3
         try:
-            conn = sqlite3.connect(self.db_path)
+            conn = self._connect()
             try:
                 rows = conn.execute(
                     "SELECT id, section FROM chunks "
@@ -3422,7 +3468,7 @@ class PaperRetriever:
             return []
         # 恢复成 seq 顺序（上面那条 SQL 没排 seq）
         try:
-            conn = sqlite3.connect(self.db_path)
+            conn = self._connect()
             try:
                 q = ("SELECT id FROM chunks WHERE paper_id = ? AND section IS NOT NULL"
                      " AND section <> '' AND (section LIKE '%eference%'"
@@ -3472,7 +3518,7 @@ class PaperRetriever:
         import sqlite3
         ids = set()
         try:
-            conn = sqlite3.connect(self.db_path)
+            conn = self._connect()
             try:
                 # ⚖⚠ 粗筛模式**只有一份**（`core/sections.py::REFERENCE_SECTION_LIKE`）
                 #   ⇒ 以前这里抄过一份、`scripts/backfill_embeddings.py` 又抄过一份
@@ -3547,7 +3593,7 @@ class PaperRetriever:
             return set()
         out = set()
         try:
-            conn = sqlite3.connect(self.db_path)
+            conn = self._connect()
             try:
                 for i in range(0, len(ids), _SQL_ID_BATCH):
                     batch = ids[i:i + _SQL_ID_BATCH]
@@ -3624,7 +3670,7 @@ class PaperRetriever:
             return set()
         out = set()
         try:
-            conn = sqlite3.connect(self.db_path)
+            conn = self._connect()
             try:
                 for i in range(0, len(ids), _SQL_ID_BATCH):
                     batch = ids[i:i + _SQL_ID_BATCH]
@@ -3689,7 +3735,7 @@ class PaperRetriever:
             return set()
         out = set()
         try:
-            conn = sqlite3.connect(self.db_path)
+            conn = self._connect()
             try:
                 for i in range(0, len(ids), _SQL_ID_BATCH):
                     batch = ids[i:i + _SQL_ID_BATCH]
@@ -3741,7 +3787,7 @@ class PaperRetriever:
         退化成「当作没有参考文献块」⇒ 过滤静默失效，比过期更坏。
         """
         try:
-            conn = sqlite3.connect(self.db_path)
+            conn = self._connect()
             try:
                 row = conn.execute("SELECT MAX(id) FROM chunks").fetchone()
             finally:
@@ -3774,7 +3820,7 @@ class PaperRetriever:
         if not chunk_ids:
             return []
         import sqlite3
-        conn = sqlite3.connect(self.db_path)
+        conn = self._connect()
         try:
             marks = ",".join("?" * len(chunk_ids))
             rows = conn.execute(
@@ -3934,7 +3980,7 @@ class PaperRetriever:
             return {}
         import sqlite3
         try:
-            conn = sqlite3.connect(self.db_path)
+            conn = self._connect()
             try:
                 marks = ",".join("?" * len(chunk_ids))
                 rows = conn.execute(
@@ -4756,7 +4802,7 @@ class PaperRetriever:
                 skipped.add(int(cid))
             except (TypeError, ValueError):
                 continue
-        conn = sqlite3.connect(self.db_path)
+        conn = self._connect()
         try:
             rows = conn.execute(
                 "SELECT c.id, c.paper_id, c.text, c.section, p.title "
@@ -4852,7 +4898,7 @@ class PaperRetriever:
                 skipped.add(int(cid))
             except (TypeError, ValueError):
                 continue
-        conn = sqlite3.connect(self.db_path)
+        conn = self._connect()
         try:
             rows = conn.execute(
                 "SELECT c.id, c.paper_id, c.text, c.section, p.title "
@@ -4904,7 +4950,7 @@ class PaperRetriever:
         if not sec or not pid:
             return None
         try:
-            conn = sqlite3.connect(self.db_path)
+            conn = self._connect()
         except (sqlite3.Error, OSError):
             return None
         try:
