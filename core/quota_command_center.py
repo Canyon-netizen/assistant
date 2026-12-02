@@ -7,6 +7,7 @@ import math
 import os
 import re
 import shlex
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -29,6 +30,13 @@ except ImportError:
     fcntl = None
 
 POOL_IDS = ("minimax_5h", "codex_weekly", "antigravity_gemini", "antigravity_other")
+POOL_PROVIDER_MAP: dict[str, str] = {
+    "minimax_5h": "minimax_code",
+    "codex_weekly": "codex_cli",
+    "antigravity_gemini": "antigravity_cli",
+}
+_CODEX_RUNNER_ENV_KEYS = ("RA_CODEX_RUNNER", "CODEX_RUN_SCRIPT")
+_DEFAULT_CODEX_RUNNER = "codex-run.sh"
 _MINIMAX_MODEL = "minimax/MiniMax-M3.1-Flash"
 _STATE_FILE = "quota_command_center.json"
 _LOCK = threading.RLock()
@@ -258,6 +266,7 @@ def probe_minimax_live(quota_dir=None):
     pid = _count(state.get("pid"))
     alive = pid_alive(pid)
     exhausted = state.get("exhausted_models")
+    reached = phase == "WAITING_FOR_RESET" and state.get("completion_reason") == "quota_exhausted"
     return dict(source="minimax_state_json", available=bool(state), window_id=_count(state.get("window_id")),
                 phase=phase if isinstance(phase, str) else None, pid=pid, pid_alive=alive,
                 running=alive and phase != "STOPPED",
@@ -268,8 +277,7 @@ def probe_minimax_live(quota_dir=None):
                 window_notes_written=_count(stats.get("notes_written")),
                 lifetime_total_tokens=_count(totals.get("total_tokens")),
                 exhausted_models=[m for m in exhausted if isinstance(m, str)] if isinstance(exhausted, list) else [],
-                used_pct=100.0 if phase == "WAITING_FOR_RESET" and state.get("completion_reason") == "quota_exhausted"
-                else None, work_dir=str(work_dir))
+                used_pct=100.0 if reached else None, reached=reached, work_dir=str(work_dir))
 
 
 def _readonly_db(path):
@@ -374,6 +382,82 @@ def read_telemetry():
         "codex_weekly": probe_codex_live(),
         **{pool_id: probe_analytics_pool_usage(pool_id) for pool_id in POOL_IDS[2:]},
     }
+
+
+def sync_telemetry_to_relay_router(
+    telemetry: dict | None = None,
+    router=None,
+    *,
+    now_fn=None,
+    monotonic_fn=None,
+) -> dict[str, str]:
+    """将配额遥测中各池的耗尽 / 恢复状态同步给 ``ModelRelayRouter`` 熔断器。
+
+    当 ``codex_weekly`` / ``minimax_5h`` 等池探测到 ``reached=True``（或 ``used_pct >= 100``）时，
+    调用 ``router.sync_external_exhaustion(...)`` 熔断对应提供方；
+    当该池遥测可用且未耗尽时，调用 ``router.clear_external_exhaustion(...)`` 解除外部熔断。
+    """
+    if telemetry is None:
+        telemetry = read_telemetry()
+    if router is None:
+        try:
+            from app.backend.budget_relay_api import get_runtime_relay_router
+
+            _, router = get_runtime_relay_router()
+        except Exception:
+            return {}
+    if router is None:
+        return {}
+
+    clock_kwargs = {}
+    if now_fn is not None:
+        clock_kwargs["now_fn"] = now_fn
+    if monotonic_fn is not None:
+        clock_kwargs["monotonic_fn"] = monotonic_fn
+
+    synced: dict[str, str] = {}
+    for pool_id, provider in POOL_PROVIDER_MAP.items():
+        live = telemetry.get(pool_id)
+        if not isinstance(live, dict) or not live.get("available"):
+            continue
+        used = _pct(live.get("used_pct"))
+        reached = bool(live.get("reached")) or (used is not None and used >= 100.0)
+        if reached:
+            reset_at = live.get("next_reset_at")
+            tripped = router.sync_external_exhaustion(
+                provider,
+                reset_at_iso=reset_at if isinstance(reset_at, str) else None,
+                reason=f"{pool_id}_quota_exhausted",
+                **clock_kwargs,
+            )
+            synced[provider] = "tripped" if tripped else "cleared"
+        elif router.clear_external_exhaustion(provider):
+            synced[provider] = "cleared"
+    return synced
+
+
+def resolve_codex_runner(*, env=None, which=shutil.which) -> tuple[str, bool]:
+    """安全检测或读取可配置的 Codex 派发脚本路径，返回 ``(runner, available)``。"""
+    source_env = os.environ if env is None else env
+    for key in _CODEX_RUNNER_ENV_KEYS:
+        raw = source_env.get(key)
+        if not isinstance(raw, str):
+            continue
+        candidate = raw.strip()
+        if not candidate or any(ch in candidate for ch in ("\0", "\r", "\n")):
+            continue
+        expanded = Path(candidate).expanduser()
+        if expanded.is_file():
+            return str(expanded.resolve()), True
+        found = which(candidate)
+        if found:
+            return found, True
+        return candidate, False
+
+    detected = which(_DEFAULT_CODEX_RUNNER)
+    if detected:
+        return detected, True
+    return _DEFAULT_CODEX_RUNNER, False
 
 
 def effective_pools(state, telemetry, *, now=None):
@@ -645,7 +729,10 @@ def build_flush_dispatch_plan(pool_id, state, projects):
         mode = _supported_cache_mode("max_yield")
         result["dispatch_command"] = shlex.join(_daemon_command(directory, paths.data_root(), mode, 12, "low"))
     elif pool_id == "codex_weekly":
-        result["dispatch_command"] = shlex.join(["codex-run.sh", prompt])
+        runner, available = resolve_codex_runner()
+        result["dispatch_command"] = shlex.join([runner, prompt])
+        result["codex_runner"] = runner
+        result["codex_runner_available"] = available
     else:
         result["antigravity_prompt"] = prompt
     return result

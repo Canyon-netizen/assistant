@@ -225,7 +225,9 @@ def register_budget_relay_routes(app: FastAPI) -> None:
         policy = get_relay_policy()
         quotas = {quota["provider"]: quota for quota in policy["provider_quotas"]}
         providers = dict.fromkeys(
-            [entry["provider"] for entry in policy["provider_chain"]] + list(quotas)
+            [entry["provider"] for entry in policy["provider_chain"]]
+            + list(quotas)
+            + list(policy["circuit_states"])
         )
         health = {}
         for provider in providers:
