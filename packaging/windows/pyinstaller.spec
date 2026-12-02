@@ -17,7 +17,7 @@ assert os.path.isfile(os.path.join(ROOT_DIR, "app", "app.py")), (
 )
 
 APP_NAME = "Assistant"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 ICON_PATH = os.path.join(SPEC_DIR, "icon.ico")
 
 PROJECT_PACKAGES = [

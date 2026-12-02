@@ -7,6 +7,25 @@ and this project adheres to [Conventional Commits](https://www.conventionalcommi
 
 ---
 
+## [1.1.0] - 2026-12-03 (架构加固、交互重塑与全功能闭环大版本)
+
+### Security & Reliability
+- **本地安全边界加固**：收紧 CORS 为本机白名单正则，新增统一 `app/backend/security.py` 同源防线；补齐全部搜索 API Key 脱敏，修复 4 处明文密钥出口；为 `/api/cli-agents/*`、`/api/skills/run/{name}`、`/app/quit` 加固本机校验与工作目录/危险技能边界；移除 `minimax_acp.py` 与 `skills/web_search.py` 的 `--permission full`；`cli_agents.build_agent_env()` 改为安全环境变量白名单。
+- **AI 运行时与并发停机**：修复 `RelayBudgetLLMClient` 静默屏蔽 `research_harness` 工具循环的问题；消除 `search_web` 并发篡改全局 `os.environ` 的竞态；统一 `config.llm` 写锁原子更新；`/app/quit` 改优雅 `SIGTERM` 并关闭常驻进程池防孤儿进程。
+- **知识库数据完整性与并发性能**：修复 `indexer/pipeline.py` external-FTS5 重索引幽灵行与 `library.py::_index_legs` 假绿灯；修复 `db/venue_status.py` 正则优先级误判在审稿件为已录用的缺陷；解除 `library.py` 7 路由事件循环阻塞 + 库指纹缓存 + 语义排序流式分块降内存峰；收敛 `indexer/search.py` 23 处裸连接；修复 `core/quota_knowledge.py` 中文 FTS5 分词；`db/indexer/incremental.py` 接入 `core.embed_limits`。
+- **后端装配与控制面统一**：修复 `server.py` 4 个实测路由 Bug（`/api/telemetry/skills/overview` 遮蔽、404 元组返回、`/api/locales`、`/search` `top_k`），落地声明式 `ModuleSpec` 与启动路由完整性校验，消除包导入副作用；修复 GPU Watchdog 竞态；打通 QuotaCommandCenter / ModelRelay / SuperAgent 三套控制面。
+
+### Features & UX Overhaul
+- **全局科研项目洞察修复**：升级 `core/research_harness.py::get_research_context`，无论是否绑定单课题（含飞书/IM 机器人）均可直接查询全部活跃/归档科研课题清单、阶段与任务分布。
+- **M23–M33 新能力集成**：OpenAI 官方 Auth / Codex App Server、自有 Research Harness、实时思考流、飞书扫码一键配置与手机分身/卡片/补拉/`/model`、多池配额调度总控、子智能体与圆桌小队工作台。
+- **科研 7 阶段交互重塑**：组会汇报与 PPTX 迁入「汇报」视图并支持跨课题切换；`LatexAudit` 引用声明核查接入 `PaperStudio`；课题页重复构思降噪；`ReadingWorkbench` 新增 3 态文献切换胶囊；全面打通发现 → 精读 → 构思 → 代码 ⇄ GPU → 论文配图 → 论文精修 ⇄ 投稿 Rebuttal 跨工作台上下文联动。
+- **UI 设计系统与设置/引导升级**：`theme.css` 确立唯一 CSS Token 真源并清零 22 处幽灵变量，接通设置页字体/字号实时生效，修复暗色黑白 1:1 按钮对比度与首屏 12 预设防 FOUC；落地 CSS 6 层 `@layer` + 5 档标准断点 + 8 档 `--z-*` + `RAShellRegistry` 声明式壳层与 `StudioHost` 10 工作台快速切换器；设置页拆出独立「联网检索」Tab、跨 Tab 隔离保存按钮、修复搜索盲区并彻底清零原生 `alert()`；7 处前端状态诚实性清零。
+
+### Packaging, CI & Repo Hygiene
+- **跨平台打包与 CI 门禁**：修复 M31 `quota_command_center` 在 PyInstaller 打包态与 Windows 下的运行兼容；新增 `packaging/linux/pyinstaller.spec` 并重构 `build_appimage.sh`；对齐 macOS/Windows Spec 并为 Windows Release 增加指纹与离线阅读冒烟门禁；修复 `coverage.yml` 与 `security.yml`；纳管 `tests/e1/test_health_badge_mounted.mjs`；解绑 `dist/ResearchAssistant.app` 停止污染 git 索引。
+
+---
+
 ## [0.6.0] - 2026-09-26 (Stage 3 完成)
 
 ### Features
