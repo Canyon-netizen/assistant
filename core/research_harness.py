@@ -51,6 +51,10 @@ _SAFE_SKILLS = {
 _NETWORK_SKILLS = {"arxiv_search", "semantic_scholar"}
 _SCOPED_SKILLS = {"citation_check", "paper_review", "paper_evidence_audit", "bibtex_manager", "sympy_solve"}
 _PAPER_SECTION_MAX_OUTPUT = 6400
+_RESEARCH_CONTEXT_MAX_OUTPUT = 16000
+_PROJECTS_OVERVIEW_ACTIVE_LIMIT = 20
+_PROJECTS_OVERVIEW_ARCHIVED_LIMIT = 10
+_PROJECT_OBJECTIVE_PREVIEW_CHARS = 160
 _SYMPY_TIMEOUT = 8.0
 _TOOL_POLL = 0.05
 _TOOL_FALLBACK = {"state": "degraded", "reason": "当前端点不支持工具调用，已回落普通问答"}
@@ -472,6 +476,157 @@ def _verify_citation(context: dict, doi: str = "", arxiv_id: str = "", title: st
                        "找到同题名记录，标识待核实" if matches else "未找到同题名记录", bool(matches))
 
 
+def _open_readonly_sqlite(path: Path, *, timeout: float = 2.0):
+    conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=timeout)
+    conn.row_factory = sqlite3.Row
+    return closing(conn)
+
+
+def _is_native_project_store(store: Any, store_cls: type) -> bool:
+    if type(store) is not store_cls:
+        return False
+    for attr in ("list", "connection"):
+        method = getattr(type(store), attr, None)
+        if (getattr(method, "__module__", None) != "app.backend.research_projects"
+                or getattr(method, "__qualname__", None) != f"ProjectStore.{attr}"):
+            return False
+    return True
+
+
+def _unavailable_projects_overview() -> dict:
+    return {
+        "state": "unavailable",
+        "total": None,
+        "active_count": None,
+        "archived_count": None,
+        "active": [],
+        "archived": [],
+        "truncated": False,
+    }
+
+
+def _empty_projects_overview() -> dict:
+    return {
+        "state": "ok",
+        "total": 0,
+        "active_count": 0,
+        "archived_count": 0,
+        "active": [],
+        "archived": [],
+        "truncated": False,
+    }
+
+
+def _load_task_statuses(task_ids: Iterable[str]) -> tuple[dict[str, str], bool]:
+    ids = list(dict.fromkeys(task_ids))
+    if not ids:
+        return {}, False
+
+    from app.backend.tasks import TaskStore
+
+    try:
+        path = Path(TaskStore(read_only=True).path)
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            return {}, True
+        if not path.exists():
+            return {}, False
+        statuses = {}
+        with _open_readonly_sqlite(path) as conn:
+            for start in range(0, len(ids), 500):
+                batch = ids[start:start + 500]
+                placeholders = ", ".join("?" for _ in batch)
+                # 逾期是展示状态，概况按库中保存的任务状态计数。
+                rows = conn.execute(f"SELECT id, status FROM research_tasks WHERE id IN ({placeholders})", batch)
+                statuses.update((row["id"], row["status"]) for row in rows)
+        return statuses, False
+    except (OSError, sqlite3.Error):
+        return {}, True
+
+
+def _summarize_project_tasks(task_ids: list[str], statuses: dict[str, str], tasks_unavailable: bool) -> dict:
+    if task_ids and tasks_unavailable:
+        return {"pending": None, "in_progress": None, "completed": None, "state": "unavailable"}
+    counts = {"pending": 0, "in_progress": 0, "completed": 0}
+    for task_id in task_ids:
+        status = statuses.get(task_id)
+        if status in counts:
+            counts[status] += 1
+    return counts
+
+
+def _projects_overview() -> dict:
+    from app.backend.research_projects import ProjectStorageError, ProjectStore, _project, identifier
+
+    try:
+        store = ProjectStore()
+        task_links: dict[str, list[str]] = defaultdict(list)
+        if _is_native_project_store(store, ProjectStore):
+            path = Path(store.path)
+            if path.is_symlink() or (path.exists() and not path.is_file()):
+                raise ProjectStorageError("项目库须为普通文件")
+            if not path.exists():
+                return _empty_projects_overview()
+            with _open_readonly_sqlite(path) as conn:
+                rows = conn.execute("SELECT * FROM research_projects ORDER BY updated_at DESC, id").fetchall()
+                projects = [_project(row) for row in rows]
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_tasks'").fetchone():
+                    for row in conn.execute("SELECT project_id, task_id FROM project_tasks ORDER BY linked_at, task_id"):
+                        try:
+                            task_id = identifier(row["task_id"])
+                        except ValueError as exc:
+                            raise ProjectStorageError("项目的任务关联损坏") from exc
+                        task_links[row["project_id"]].append(task_id)
+        else:
+            projects = list(store.list(include_archived=True))
+            for project in projects:
+                tasks = project.get("tasks")
+                if isinstance(tasks, list):
+                    for task in tasks:
+                        task_id = task.get("task_id") if isinstance(task, dict) else task
+                        if isinstance(task_id, str):
+                            task_links[project["id"]].append(task_id)
+            if projects and all(type(p.get("updated_at")) in (int, float) for p in projects):
+                projects.sort(key=lambda p: (-float(p["updated_at"]), str(p.get("id") or "")))
+
+        active_all = [p for p in projects if p.get("status") == "active"]
+        archived_all = [p for p in projects if p.get("status") == "archived"]
+        active_slice = active_all[:_PROJECTS_OVERVIEW_ACTIVE_LIMIT]
+        archived_slice = archived_all[:_PROJECTS_OVERVIEW_ARCHIVED_LIMIT]
+        active_task_ids = [tid for p in active_slice for tid in task_links.get(p["id"], ())]
+        task_statuses, tasks_unavailable = _load_task_statuses(active_task_ids)
+        active = [
+            {
+                "id": project["id"],
+                "title": project["title"],
+                "stage": project["stage"],
+                "status": "active",
+                "objective_preview": _cap(project.get("objective") or "", _PROJECT_OBJECTIVE_PREVIEW_CHARS),
+                "tasks": _summarize_project_tasks(
+                    task_links.get(project["id"], []), task_statuses, tasks_unavailable,
+                ),
+            }
+            for project in active_slice
+        ]
+        archived = [
+            {"id": project["id"], "title": project["title"], "stage": project["stage"], "status": "archived"}
+            for project in archived_slice
+        ]
+        return {
+            "state": "ok",
+            "total": len(active_all) + len(archived_all),
+            "active_count": len(active_all),
+            "archived_count": len(archived_all),
+            "active": active,
+            "archived": archived,
+            "truncated": (
+                len(active_all) > _PROJECTS_OVERVIEW_ACTIVE_LIMIT
+                or len(archived_all) > _PROJECTS_OVERVIEW_ARCHIVED_LIMIT
+            ),
+        }
+    except (ProjectStorageError, sqlite3.Error, OSError):
+        return _unavailable_projects_overview()
+
+
 def _research_context(context: dict) -> _ToolResult:
     from app.backend import library
 
@@ -490,11 +645,19 @@ def _research_context(context: dict) -> _ToolResult:
             count = conn.execute("SELECT count(*) FROM papers").fetchone()[0]
     except (library._Degraded, sqlite3.Error):
         count = None
+    overview = _projects_overview()
+    if overview["state"] == "ok":
+        projects_part = f"活跃课题 {overview['active_count']} 个（归档 {overview['archived_count']} 个）"
+    else:
+        projects_part = "科研项目库不可用"
+    library_part = f"本地论文 {count} 篇" if count is not None else "论文库计数不可用"
+    summary = f"已读取科研上下文：{projects_part}，{library_part}"
     return _ToolResult({
         "library": {"state": "unavailable" if count is None else "ok", "papers": count},
         "project": {"state": project_status.get("state"), "context": _cap(project_text, 1200)},
         "personal_memory": {"state": memory_status.get("state"), "summary": _cap(memory_text, 1200)},
-    }, "已读取科研上下文" if count is not None else "已读取科研上下文，论文库计数不可用")
+        "projects_overview": overview,
+    }, summary)
 
 
 def _dedupe_bibtex_text(text: str) -> dict:
@@ -678,8 +841,9 @@ def build_default_research_tools(context: Optional[Dict[str, Any]] = None) -> Re
                               "scoop_audit 接受研究构想。")
     tools.extend([
         ResearchTool("get_research_context", "读取课题与论文库概况",
-                     "读取本会话课题目标、可用研究记忆及本地论文库篇数。",
-                     _schema({}), partial(_research_context, context)),
+                     "读取全部已规划的科研课题清单与阶段进展、当前会话绑定课题目标、个人研究记忆及本地论文库篇数"
+                     "（即使当前对话未绑定单课题也能查全局项目总数与详情）。",
+                     _schema({}), partial(_research_context, context), max_output_chars=_RESEARCH_CONTEXT_MAX_OUTPUT),
         ResearchTool("run_research_skill", "执行科研技能", skill_description,
                      _schema({"skill_name": {"type": "string", "enum": skill_names},
                               "text": _string(12000)}, "skill_name", "text"),
