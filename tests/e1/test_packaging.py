@@ -46,6 +46,19 @@ class TestPyInstallerSpec:
         """验证 spec 文件是合法的 Python 语法"""
         _assert_valid_python(PACKAGING_DIR / "pyinstaller.spec")
 
+    def test_spec_uvicorn_hidden_imports_aligned(self):
+        """验证 macOS spec 包含与 Windows/Linux 对齐的 uvicorn 协议隐藏导入"""
+        src = (PACKAGING_DIR / "pyinstaller.spec").read_text(encoding="utf-8")
+        for mod in (
+            "uvicorn.protocols.http.auto",
+            "uvicorn.protocols.http.h11_impl",
+            "uvicorn.protocols.http.httptools_impl",
+            "uvicorn.protocols.websockets.auto",
+            "uvicorn.protocols.websockets.websockets_impl",
+            "uvicorn.protocols.websockets.websockets_sansio_impl",
+        ):
+            assert f'"{mod}"' in src, f"macOS spec 缺少 uvicorn 隐藏导入: {mod}"
+
 
 class TestInfoPlist:
     """测试 Info.plist 配置"""

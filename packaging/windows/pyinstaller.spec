@@ -48,7 +48,7 @@ hidden_imports = [
     "starlette.routing", "starlette.middleware.cors", "starlette.websockets",
     "anyio", "anyio._backends._asyncio", "pydantic", "pydantic.main", "pydantic.fields",
     "pydantic_core", "pydantic_core._pydantic_core",
-    "anthropic", "httpx", "httpcore", "httpcore._sync", "httpcore._async",
+    "httpx", "httpcore", "httpcore._sync", "httpcore._async",
     "h11", "certifi", "idna", "yaml", "sqlite3", "fitz", "pymupdf", "psutil",
     "websockets", "importlib.metadata", "pptx", "lxml", "lxml.etree", "lxml._elementpath",
     "defusedxml", "defusedxml.minidom", "defusedxml.ElementTree", "PIL", "PIL.Image",
@@ -116,17 +116,25 @@ if importlib.util.find_spec("modelscope") is not None:
     )
     datas += collect_data_files("modelscope")
 
+excludes = [
+    "anthropic", "openai", "google", "cohere", "tiktoken", "transformers",
+    "torch", "tensorflow", "jax",
+    "tkinter",
+    "IPython", "notebook", "jupyter",
+    "pytest", "_pytest", "nose",
+    "matplotlib",
+    "PyQt5", "PyQt6", "PySide2", "PySide6",
+    "setuptools", "pip", "wheel",
+    "xmlrpc", "pydoc_data",
+]
+
 a = Analysis(
     [os.path.join(ROOT_DIR, "app", "app.py")],
     pathex=[ROOT_DIR],
     binaries=binaries,
     datas=datas,
     hiddenimports=hidden_imports,
-    excludes=[
-        "torch", "tensorflow", "jax", "tkinter", "IPython", "notebook", "jupyter",
-        "pytest", "_pytest", "nose", "matplotlib", "PyQt5", "PyQt6", "PySide2",
-        "PySide6", "setuptools", "pip", "wheel",
-    ],
+    excludes=excludes,
     # python-pptx 用源码目录作为相对路径基准加载模板。
     module_collection_mode={"pptx": "py"},
 )

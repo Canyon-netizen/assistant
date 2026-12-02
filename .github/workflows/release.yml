@@ -106,6 +106,20 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path "dist\Assistant\Assistant.exe" -PathType Leaf)) {
             throw "Windows build failed to produce dist\Assistant\Assistant.exe"
           }
+          python scripts/write_source_manifest.py dist\Assistant
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "dist\Assistant\Contents\Resources\SOURCE_MANIFEST.json" -PathType Leaf)) {
+            throw "Source manifest generation failed with exit code $LASTEXITCODE"
+          }
+          $readingReport = Join-Path $env:RUNNER_TEMP "reading-verification-windows.json"
+          Remove-Item -LiteralPath $readingReport -Force -ErrorAction SilentlyContinue
+          python -m app.app --verify-reading-bundle --allow-source --report $readingReport
+          if ($LASTEXITCODE -ne 0) {
+            throw "Offline reading verification failed with exit code $LASTEXITCODE"
+          }
+          python -c "import importlib.util, json, pathlib, sys; r = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8')); assert r.get('state') == 'passed' and r.get('attempts') == {'network': 0, 'subprocess': 0}, r; root = pathlib.Path('dist/Assistant'); data_root = root / '_internal' if (root / '_internal').is_dir() else root; missing = [p for p in ('app/frontend/index.html', 'prompts/data/claim_review.yaml', 'db/schema.sql', 'skills') if not (data_root / p).exists()]; assert not missing, f'Missing bundled resources: {missing}'; deps = [m for m in ('webview', 'fastapi', 'uvicorn', 'yaml', 'pydantic', 'httpx', 'fitz', 'modelscope') if importlib.util.find_spec(m) is None]; assert not deps, f'Missing runtime deps: {deps}'" $readingReport
+          if ($LASTEXITCODE -ne 0) {
+            throw "Windows offline reading or dependency smoke check failed with exit code $LASTEXITCODE"
+          }
           Compress-Archive -Path "dist\Assistant\*" -DestinationPath "dist\ResearchAssistant-windows-x64-portable.zip" -Force
 
           $isccPaths = @(

@@ -274,3 +274,27 @@ def test_linux_build_appimage_script_hardened():
     assert "0" * 64 not in text
     assert "APPIMAGETOOL_SHA256" in text
     assert "ALLOW_UNVERIFIED_APPIMAGETOOL" in text
+
+
+def test_windows_build_step_runs_manifest_and_offline_verification(doc):
+    steps = doc["jobs"]["build"]["steps"]
+    win_step = next(s for s in steps if s.get("name") == "Build (Windows)")
+    run = win_step["run"]
+
+    manifest_cmd = r"python scripts/write_source_manifest.py dist\Assistant"
+    verify_cmd = "--verify-reading-bundle"
+    archive_cmd = r'Compress-Archive -Path "dist\Assistant\*"'
+    iscc_cmd = r"& $iscc packaging\windows\app.iss"
+
+    assert manifest_cmd in run, "Windows 打包缺少 write_source_manifest.py 指纹生成"
+    assert "SOURCE_MANIFEST.json" in run, "Windows 打包缺少 SOURCE_MANIFEST.json 产物检查"
+    assert verify_cmd in run, "Windows 打包缺少 --verify-reading-bundle 离线阅读核查"
+    assert "attempts" in run and "importlib.util.find_spec" in run, (
+        "Windows 打包缺少离线阅读报告与核心依赖冒烟校验"
+    )
+    assert run.index(manifest_cmd) < run.index(archive_cmd) < run.index(iscc_cmd), (
+        "源码指纹必须在打便携 ZIP 与 Inno Setup 安装包之前写入 dist\\Assistant"
+    )
+    assert run.index(verify_cmd) < run.index(archive_cmd), (
+        "离线阅读与依赖校验必须在打便携 ZIP 之前通过"
+    )
