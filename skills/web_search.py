@@ -1070,9 +1070,6 @@ class WebSearchInput:
     #   以及只写「to appear」而不写会议名的，在这里与 B 类无法区分。
     #   不报数的话，「10 条里只剩 2 条」会被读成「只搜到 2 篇」。
     ccf_only: bool = False
-    # 可选显式凭据字典（如 BOCHA_API_KEY / BING_SEARCH_KEY / GOOGLE_CSE_KEY / GOOGLE_CSE_CX / SEARXNG_URL），
-    # 优先于 os.environ 读取，避免并发请求篡改全局环境变量。
-    credentials: Optional[Dict[str, str]] = None
 
 
 @dataclass
@@ -1166,7 +1163,11 @@ _WEB_QUERY = re.compile(
 _PAPER_QUERY = re.compile(r"\b(?:papers?|arxiv|publications?|preprints?|doi|survey)\b|论文|文献|期刊|学术", re.I)
 
 
-def run(input_data: WebSearchInput) -> WebSearchOutput:
+def run(
+    input_data: WebSearchInput,
+    *,
+    credentials: Optional[Dict[str, str]] = None,
+) -> WebSearchOutput:
     """按 resolve_order 的次序依次试搜索源，任意一个返回非空即返回。
 
     ⚠️ 必须有**整轮时间预算**（2026-09-29 实测踩出来的坑）：
@@ -1269,7 +1270,7 @@ def run(input_data: WebSearchInput) -> WebSearchOutput:
                 options["deadline_ms"] = max(1, int((timeout - min(0.05, timeout / 10)) * 1000))
             if name == "academic_fusion":
                 options["ccf_only"] = input_data.ccf_only
-            if input_data.credentials:
+            if credentials:
                 try:
                     params = inspect.signature(fn).parameters
                     accepts_credentials = (
@@ -1279,7 +1280,7 @@ def run(input_data: WebSearchInput) -> WebSearchOutput:
                 except (TypeError, ValueError):
                     accepts_credentials = False
                 if accepts_credentials:
-                    options["credentials"] = dict(input_data.credentials)
+                    options["credentials"] = dict(credentials)
             try:
                 fut = pool.submit(
                     fn, query=input_data.query, max_results=input_data.max_results,

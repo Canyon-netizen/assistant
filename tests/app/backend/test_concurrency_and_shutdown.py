@@ -71,9 +71,8 @@ def test_search_provider_credential_precedence(monkeypatch, provider, keys, expl
     http_get = Mock(return_value="{}")
     monkeypatch.setattr(web_search.urllib.request, "urlopen", urlopen)
     monkeypatch.setattr(web_search, "_http_get", http_get)
-    inp = web_search.WebSearchInput(query="fixture query", provider=provider,
-                                   credentials=supplied if explicit else None)
-    output = web_search.run(inp)
+    inp = web_search.WebSearchInput(query="fixture query", provider=provider)
+    output = web_search.run(inp, credentials=supplied if explicit else None)
     assert output.ok is False
     assert output.errors == [f"{provider}: empty"]
     assert read == expected
@@ -113,10 +112,10 @@ def test_parallel_search_passes_credentials_without_changing_environment(monkeyp
     inside_search = threading.Barrier(len(providers), timeout=5)
     seen = {}
 
-    def run(inp):
+    def run(inp, *, credentials=None):
         # 所有调用同时停在 skill 入口，每个线程均在返回前读取环境。
         inside_search.wait()
-        seen[inp.provider] = (dict(os.environ), inp.credentials)
+        seen[inp.provider] = (dict(os.environ), credentials)
         inside_search.wait()
         return web_search.WebSearchOutput(
             results=[{"title": inp.query, "url": "https://result.example"}], provider_used=inp.provider,

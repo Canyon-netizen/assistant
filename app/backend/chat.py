@@ -38,6 +38,7 @@ from core.generation_provenance import GenerationTrace
 from core.research_harness import research_harness_enabled, run_research_harness_stream
 
 import asyncio
+import inspect
 import json
 import os
 import re
@@ -3475,11 +3476,22 @@ def search_web(
 
     credentials = _web_search_config()
     try:
-        out = ws_run(WebSearchInput(query=query,
-                                    max_results=max(1, int(max_results)),
-                                    provider=provider or "auto",
-                                    ccf_only=bool(ccf_only),
-                                    credentials=credentials or None))
+        ws_inp = WebSearchInput(query=query,
+                                max_results=max(1, int(max_results)),
+                                provider=provider or "auto",
+                                ccf_only=bool(ccf_only))
+        try:
+            ws_params = inspect.signature(ws_run).parameters
+            accepts_creds = (
+                "credentials" in ws_params
+                or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in ws_params.values())
+            )
+        except (TypeError, ValueError):
+            accepts_creds = False
+        if accepts_creds:
+            out = ws_run(ws_inp, credentials=credentials or None)
+        else:
+            out = ws_run(ws_inp)
     except Exception as e:
         return {"status": "error", "query": query, "results": [],
                 "provider": provider,
