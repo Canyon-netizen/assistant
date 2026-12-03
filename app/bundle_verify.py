@@ -24,11 +24,20 @@ def offline_guard():
             attempts[kind] += 1
             raise RuntimeError('离线阅读检查禁止' + kind)
         return denied
+
+    orig_popen = subprocess.Popen
+
+    class _BlockedPopen(orig_popen):
+        """保持类形态，避免 Windows asyncio 等模块继承 subprocess.Popen 时触发 TypeError。"""
+
+        def __new__(cls, *args, **kwargs):
+            attempts['subprocess'] += 1
+            raise RuntimeError('离线阅读检查禁止subprocess')
+
     for obj, name, kind in (
         (socket, 'create_connection', 'network'),
         (socket.socket, 'connect', 'network'),
         (socket.socket, 'connect_ex', 'network'),
-        (subprocess, 'Popen', 'subprocess'),
         (os, 'system', 'subprocess'),
         (os, 'fork', 'subprocess'),
         (os, 'posix_spawn', 'subprocess'),
@@ -37,6 +46,8 @@ def offline_guard():
         if hasattr(obj, name):
             saved.append((obj, name, getattr(obj, name)))
             setattr(obj, name, block(kind))
+    saved.append((subprocess, 'Popen', orig_popen))
+    setattr(subprocess, 'Popen', _BlockedPopen)
     try:
         yield attempts
     finally:

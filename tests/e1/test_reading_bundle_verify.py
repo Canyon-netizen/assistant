@@ -31,10 +31,12 @@ def test_offline_guard_blocks_and_counts_swallowed_attempts(tmp_path):
     code='''import socket,subprocess
 from app.bundle_verify import offline_guard
 with offline_guard() as attempts:
- for fn in (lambda:socket.create_connection(('127.0.0.1',1)),lambda:subprocess.Popen(['MUST_NOT_START'])):
+ class ChildPopen(subprocess.Popen):
+  pass
+ for fn in (lambda:socket.create_connection(('127.0.0.1',1)),lambda:subprocess.Popen(['MUST_NOT_START']),lambda:ChildPopen(['MUST_NOT_START'])):
   try:fn()
   except RuntimeError:pass
- assert attempts=={'network':1,'subprocess':1}
+ assert attempts=={'network':1,'subprocess':2}
 '''
     result = subprocess.run([sys.executable, '-c', code], cwd=ROOT, capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
