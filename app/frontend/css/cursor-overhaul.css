@@ -985,7 +985,7 @@ body[data-active-view="chat"] #tabbar #shell-runtime-pill:is(:hover, [aria-expan
 }
 
 /* 控制台、设置、监控与浮层 */
-dialog, dialog.ah-dialog, dialog.br-dialog,
+dialog:not(#ra-quick-guide-dialog), dialog.ah-dialog, dialog.br-dialog,
 #agent-hub-runtime-popover.ah-popover, .mp-modal, #settings-modal .settings-modal,
 .citation-popover, .ag-plus-menu, .ag-composer .chat-academic-plugins, #config-panel,
 .wf-editor:not(.wf-editor-inline) .wf-editor-box {
@@ -994,7 +994,7 @@ dialog, dialog.ah-dialog, dialog.br-dialog,
   background: var(--bg-elevated);
   box-shadow: var(--cursor-modal-shadow);
 }
-dialog::backdrop, dialog.ah-dialog::backdrop, dialog.br-dialog::backdrop,
+dialog:not(#ra-quick-guide-dialog)::backdrop, dialog.ah-dialog::backdrop, dialog.br-dialog::backdrop,
 .mp-bg.open, #settings-modal.settings-bg, .wf-editor:not(.wf-editor-inline) {
   background: light-dark(rgba(15, 23, 42, 0.23), rgba(0, 0, 0, 0.56));
   backdrop-filter: blur(6px);

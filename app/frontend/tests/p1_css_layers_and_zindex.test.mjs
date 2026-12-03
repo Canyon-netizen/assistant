@@ -154,6 +154,21 @@ for (const name of workbenches) {
   });
 }
 
+test('base and legacy sheets stay layered so universal reset never crushes @layer components/workbenches', () => {
+  const cursorBlocks = cssBlocks(css('cursor'), 'cursor.css');
+  assert.deepEqual(
+    cursorBlocks.filter(block => block.depth === 0).map(block => block.head),
+    ['@layer reset', '@layer base'],
+    'cursor.css must wrap universal reset in @layer reset and base rules in @layer base',
+  );
+  for (const name of ['papers', 'claim-review', 'source-verification']) {
+    wrappedInLayer(css(name), name + '.css', 'components');
+  }
+  for (const name of ['project-papers', 'research-shell']) {
+    wrappedInLayer(css(name), name + '.css', 'workbenches');
+  }
+});
+
 test('theme defines eight z-index tiers and audited declarations use tokens or local integers', () => {
   const theme = stripComments(read('../theme.css'));
   const defined = new Set([...theme.matchAll(/(?:^|[;{])\s*(--z-[\w-]+)\s*:/g)].map(([, name]) => name));

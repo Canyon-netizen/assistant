@@ -154,7 +154,7 @@
       .ah-header .ah-actions { justify-content:flex-end; }
       .ah-content { padding:18px 20px; }
       .ah-studio-grid { display:grid; grid-template-columns:minmax(0, 2fr) minmax(0, 3fr); gap:22px; }
-      .ah-list { display:grid; gap:8px; }
+      .ah-list { display:grid; gap:8px; align-content:start; min-width:0; }
       .ah-stack { display:grid; gap:13px; align-content:start; min-width:0; }
       .ah-actions { display:flex; align-items:center; flex-wrap:wrap; gap:7px; }
       .ah-field { display:grid; gap:5px; min-width:0; }
@@ -196,7 +196,7 @@
       .ah-table { width:100%; border-collapse:collapse; text-align:start; }
       .ah-table :is(th,td) { padding:6px 8px; text-align:start; border-bottom:1px solid var(--border); }
       .ah-table :is(th,td):nth-child(n+2) { white-space:nowrap; font-variant-numeric:tabular-nums; }
-      .ah-analytics-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
+      .ah-analytics-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; align-items:start; }
       @media (max-width:768px) {
         #tabbar { flex-wrap:wrap; min-height:58px; height:auto; }
         #tabbar #shell-runtime-pill { max-width:min(260px, 46vw); margin-inline-start:0; }

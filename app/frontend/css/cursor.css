@@ -1,5 +1,6 @@
 /* 工作台布局与组件样式；颜色、字体、字号、间距、圆角与层级令牌均由 ../theme.css 唯一定义。 */
 
+@layer reset {
 * { box-sizing: border-box; margin: 0; padding: 0; }
 
 html, body {
@@ -34,7 +35,9 @@ input, textarea {
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: rgba(121, 121, 121, 0.4); border-radius: 5px; }
+}
 
+@layer base {
 /* ============== 布局: 活动栏 + 主区 + 侧栏 ============== */
 
 #app {
@@ -2837,3 +2840,4 @@ textarea.wf-param-input { min-height: 72px; resize: vertical; }
 .project-chat-scope span { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
 .project-chat-scope button { font-size: 12px; cursor: pointer; }
 .project-chat-status { padding: 6px 0; font-size: 12px; color: var(--fg-dim); }
+}

@@ -1,3 +1,4 @@
+@layer components {
 .source-verification:not([open]) { display: inline-block; width: auto; }
 .source-verification summary { cursor: pointer; font-weight: 600; }
 .source-verification > p { margin: 8px 0; }
@@ -17,3 +18,4 @@
 .source-verification-entry a { color: var(--accent-ink, var(--accent)); text-decoration: underline; }
 .source-verification-entry blockquote { margin: 8px 0; padding-left: 10px; border-left: 2px solid var(--accent, #d98a65); white-space: pre-wrap; }
 .source-verification-entry p:last-child { font-size: 12px; opacity: .8; }
+}

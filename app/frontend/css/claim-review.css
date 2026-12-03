@@ -1,3 +1,4 @@
+@layer components {
 .claim-review:not([open]) { display: inline-block; width: auto; }
 .claim-review summary { cursor: pointer; font-weight: 600; }
 .claim-review > p { margin: 8px 0; }
@@ -16,3 +17,4 @@
 .claim-review-entry p { margin: 6px 0; }
 .claim-review-entry blockquote { margin: 8px 0; padding-left: 10px; border-left: 2px solid var(--accent, #d98a65); white-space: pre-wrap; }
 .claim-review-entry p:last-child { font-size: 12px; opacity: .8; }
+}

@@ -12,6 +12,7 @@
  *      本文件凡是用到它们的地方都写了 var(--warning, <深色下可读的兜底值>)。
  */
 
+@layer components {
 /* ============================================================
  * 1. 斜杠命令补全面板
  *    挂载点在 index.html 的 .composer-wrap 里（papers.js 填内容）。
@@ -1795,4 +1796,5 @@
   font-size: var(--fs-xs);
   color: var(--fg-faint);
   line-height: 1.6;
+}
 }

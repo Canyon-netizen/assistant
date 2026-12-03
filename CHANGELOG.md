@@ -7,6 +7,15 @@ and this project adheres to [Conventional Commits](https://www.conventionalcommi
 
 ---
 
+## [1.1.1] - 2026-12-03 (CSS `@layer` 级联修复与弹窗/工作台排版恢复)
+
+### Bug Fixes
+- **CSS `@layer` 级联优先级根治**：将 `css/cursor.css` 顶部的通用重置规则（`* { margin: 0; padding: 0; }`、`button`、`input`）归入 `@layer reset`、基础样式归入 `@layer base`，并将 `papers.css` / `claim-review.css` / `source-verification.css` 归入 `@layer components`、`project-papers.css` / `research-shell.css` 归入 `@layer workbenches`。彻底解决未分层通用重置覆盖 `@layer components` / `@layer workbenches` 导致「用量与偏好分析」弹窗贴死左上角、内边距与按钮边框丢失，以及阅读/工作台等组件间距被清空的问题。
+- **弹窗对齐与背景修复**：修复 `agent-hub.js` 中「模型使用排行」与「软件使用排行」双栏未顶部对齐的问题（`.ah-analytics-grid` / `.ah-list` 增加 `align-items: start` / `align-content: start`）；排除 `cursor-overhaul.css` 对全屏容器 `#ra-quick-guide-dialog` 覆盖实体白底，恢复「使用指南与功能地图」半透明遮罩背景。
+- **回归守卫**：在 `app/frontend/tests/p1_css_layers_and_zindex.test.mjs` 新增断言，锁定基础样式表必须分层，杜绝未分层重置再次破坏弹窗与工作台样式。
+
+---
+
 ## [1.1.0] - 2026-12-03 (架构加固、交互重塑与全功能闭环大版本)
 
 ### Security & Reliability
