@@ -72,7 +72,7 @@
             Directory="ApplicationProgramsFolder"
             On="uninstall" />
         <RegistryValue
-            Root="HKCU"
+            Root="HKMU"
             Key="Software\ResearchAssistant\Research Assistant"
             Name="StartMenuShortcut"
             Type="integer"
@@ -91,7 +91,7 @@
             WorkingDirectory="INSTALLFOLDER"
             Icon="AppIcon.ico" />
         <RegistryValue
-            Root="HKCU"
+            Root="HKMU"
             Key="Software\ResearchAssistant\Research Assistant"
             Name="DesktopShortcut"
             Type="integer"
