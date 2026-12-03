@@ -222,7 +222,11 @@ def main(argv=None):
             os.environ['ASSISTANT_DATA_DIR'] = temporary
             report = run_checks(allow_source=args.allow_source)
             report['data_isolated'] = True
-            dest.write_text(json.dumps(report, ensure_ascii=False, indent=2))
+            dest.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+        if report['state'] != 'passed':
+            failed = [c for c in report.get('checks', []) if c.get('state') == 'failed']
+            print(json.dumps({'failed_checks': failed, 'attempts': report.get('attempts')}, ensure_ascii=False),
+                  file=sys.stderr)
         return 0 if report['state'] == 'passed' else 1
     finally:
         sys.dont_write_bytecode = bytecode

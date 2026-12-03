@@ -86,7 +86,8 @@ jobs:
           test -d "dist/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' \
             packaging/macos/Info.plist).app" \
             || { echo "构建产物名与 Info.plist 不一致"; exit 1; }
-          VERSION="${GITHUB_REF_NAME#v}"
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
           bash packaging/macos/dmg_build.sh --skip-layout || {
             echo "::warning::DMG 构建失败（通常是 hdiutil 在 runner 上不可用）"
             echo "::warning::退回上传裸 .app"
@@ -117,6 +118,9 @@ jobs:
           Remove-Item -LiteralPath $readingReport -Force -ErrorAction SilentlyContinue
           python -m app.app --verify-reading-bundle --allow-source --report $readingReport
           if ($LASTEXITCODE -ne 0) {
+            if (Test-Path -LiteralPath $readingReport) {
+              Get-Content -LiteralPath $readingReport -Raw | Write-Host
+            }
             throw "Offline reading verification failed with exit code $LASTEXITCODE"
           }
           python -c "import importlib.util, json, pathlib, sys; r = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8')); assert r.get('state') == 'passed' and r.get('attempts') == {'network': 0, 'subprocess': 0}, r; root = pathlib.Path('dist/Assistant'); data_root = root / '_internal' if (root / '_internal').is_dir() else root; missing = [p for p in ('app/frontend/index.html', 'prompts/data/claim_review.yaml', 'db/schema.sql', 'skills') if not (data_root / p).exists()]; assert not missing, f'Missing bundled resources: {missing}'; deps = [m for m in ('webview', 'fastapi', 'uvicorn', 'yaml', 'pydantic', 'httpx', 'fitz', 'modelscope') if importlib.util.find_spec(m) is None]; assert not deps, f'Missing runtime deps: {deps}'" $readingReport
@@ -161,7 +165,8 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          VERSION="${GITHUB_REF_NAME#v}" bash packaging/linux/build_appimage.sh || {
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}" bash packaging/linux/build_appimage.sh || {
             echo "::warning::AppImage 构建失败，脚本应已产出 tar 兜底"
             ls -la dist/ || true
           }
