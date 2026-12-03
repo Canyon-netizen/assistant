@@ -11,10 +11,11 @@
   const JOB_CAPACITY = '并发 Agent 任务已达上限（最多同时运行 2 个），请等待当前任务完成或取消后再试';
   const SOFTWARE = {
     minimax_code: 'MiniMax Code (mcode CLI)', claude_code: 'Claude Code (claude CLI)',
-    codex_cli: 'Codex CLI', antigravity_cli: 'Antigravity CLI (agy)', ollama: '本机 Ollama', llama_cpp: '本机 llama.cpp',
+    codex_cli: 'Codex CLI', antigravity_cli: 'Antigravity CLI (agy)',
+    pi_cli: 'Pi Agent (pi)', hermes_cli: 'Hermes Agent (hermes)', ollama: '本机 Ollama', llama_cpp: '本机 llama.cpp',
     anthropic: 'Anthropic API', openai: 'OpenAI 兼容 API',
   };
-  const AGENTS = {codex_cli: 'Codex CLI', claude_code: 'Claude Code', minimax_code: 'MiniMax Code', antigravity_cli: 'Antigravity CLI'};
+  const AGENTS = {codex_cli: 'Codex CLI', claude_code: 'Claude Code', minimax_code: 'MiniMax Code', antigravity_cli: 'Antigravity CLI', pi_cli: 'Pi Agent', hermes_cli: 'Hermes Agent'};
   const JOB_STATUS = {
     queued: '排队中', pending: '排队中', running: '运行中', cancelling: '取消中',
     done: '已完成', completed: '已完成', succeeded: '已完成', ok: '已完成',
@@ -133,8 +134,8 @@
       }
       .ah-popover *, .ah-dialog * { box-sizing:border-box; }
       .ah-popover {
-        position:fixed; z-index:var(--z-popover); width:min(340px, calc(100vw - 16px)); max-height:calc(100vh - 65px);
-        overflow:auto; padding:12px; background:var(--bg-elevated);
+        position:fixed; z-index:var(--z-popover); width:min(448px, calc(100vw - 24px)); max-height:calc(100vh - 68px);
+        overflow:auto; padding:14px; background:var(--bg-elevated);
       }
       .ah-popover[hidden] { display:none; }
       .ah-popover p, .ah-dialog p { margin:0; }
@@ -316,6 +317,7 @@
     button.querySelector('.ah-runtime-model').textContent = badge.model;
     if (!runtimePopover || runtimePopover.hidden) return;
     syncRegistryPopover();
+    runtimePopover.dataset.health = button.dataset.health;
     runtimePopover.querySelector('#ah-popover-software').textContent = badge.software;
     runtimePopover.querySelector('#ah-popover-model').textContent = badge.model;
     runtimePopover.querySelector('#ah-popover-meta').textContent = badge.tooltip.slice(badge.shortLabel.length + 3);
@@ -324,8 +326,10 @@
     const engines = runtimePopover.querySelector('#ah-popover-engines');
     engines.innerHTML = agents.map(agent => {
       const active = agent.active === true || cliStatus.active_provider === agent.provider;
-      return `<button type="button" class="ah-button" data-ah-activate="${escapeHtml(agent.provider)}"${active || activating ? ' disabled' : ''}>
-        ${escapeHtml(agentName(agent.provider))} · ${active ? '当前使用' : '点击激活'}</button>`;
+      return `<button type="button" class="ah-button ah-engine-item" data-ah-activate="${escapeHtml(agent.provider)}" data-active="${active ? 'true' : 'false'}"${active || activating ? ' disabled' : ''}>
+        <span class="ah-engine-name">${escapeHtml(agentName(agent.provider))}</span>
+        <span class="ah-engine-badge">${active ? '✓ 当前使用' : '点击激活'}</span>
+      </button>`;
     }).join('') || `<p class="ah-meta" role="status">${escapeHtml(cliError || (cliStatus ? '未检测到已安装的本机 Agent。' : '正在读取安装状态…'))}</p>`;
     if (focus) {
       const controls = engines.querySelectorAll('[data-ah-activate]');

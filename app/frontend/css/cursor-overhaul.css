@@ -1000,31 +1000,197 @@ dialog:not(#ra-quick-guide-dialog)::backdrop, dialog.ah-dialog::backdrop, dialog
   backdrop-filter: blur(6px);
 }
 dialog.ah-dialog::backdrop { opacity: 1; }
-#agent-hub-runtime-popover .ah-runtime-details { gap: 2px; }
+#agent-hub-runtime-popover.ah-popover {
+  padding: 14px;
+  border-radius: 14px;
+  box-shadow:
+    0 20px 50px -14px light-dark(rgba(15, 23, 42, 0.18), rgba(0, 0, 0, 0.72)),
+    0 2px 10px -2px light-dark(rgba(15, 23, 42, 0.06), rgba(0, 0, 0, 0.4));
+}
+#agent-hub-runtime-popover .ah-runtime-details {
+  gap: 5px;
+  padding: 11px 12px;
+  border: 1px solid var(--cursor-hairline);
+  border-radius: 10px;
+  background: var(--bg-input);
+}
+#agent-hub-runtime-popover #ah-popover-software {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+#agent-hub-runtime-popover #ah-popover-software::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--fg-dim);
+}
+#agent-hub-runtime-popover[data-health="healthy"] #ah-popover-software::before {
+  background: var(--success);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 18%, transparent);
+}
+#agent-hub-runtime-popover[data-health="degraded"] #ah-popover-software::before {
+  background: var(--warning);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning) 18%, transparent);
+}
+#agent-hub-runtime-popover #ah-popover-model {
+  justify-self: start;
+  max-width: 100%;
+  padding: 2px 8px;
+  border: 1px solid var(--cursor-hairline);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#agent-hub-runtime-popover #ah-popover-meta {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--fg-dim);
+}
+#agent-hub-runtime-popover .ah-list + .ah-list {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--cursor-hairline);
+  gap: 6px;
+}
+#agent-hub-runtime-popover #ah-popover-engine-label {
+  padding: 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--fg-dim);
+}
+#agent-hub-runtime-popover #ah-popover-engines {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+}
+#agent-hub-runtime-popover .ah-engine-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid var(--cursor-hairline);
+  border-radius: 9px;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background var(--cursor-motion), border-color var(--cursor-motion), color var(--cursor-motion);
+}
+#agent-hub-runtime-popover .ah-engine-item:not(:disabled):hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--fg-strong);
+}
+#agent-hub-runtime-popover .ah-engine-item[data-active="true"] {
+  opacity: 1;
+  cursor: default;
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-input));
+  color: var(--fg-strong);
+}
+#agent-hub-runtime-popover .ah-engine-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#agent-hub-runtime-popover .ah-engine-badge {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--bg-input);
+  color: var(--fg-dim);
+  font-size: 11px;
+  font-weight: 500;
+}
+#agent-hub-runtime-popover .ah-engine-item[data-active="true"] .ah-engine-badge {
+  background: color-mix(in srgb, var(--success) 16%, transparent);
+  color: var(--success);
+  font-weight: 600;
+}
+#agent-hub-runtime-popover .ah-engine-item:not(:disabled):hover .ah-engine-badge {
+  background: var(--bg-active);
+  color: var(--fg-strong);
+}
 #agent-hub-runtime-popover .ah-group {
-  margin-block-start: 8px;
-  padding-block-start: 7px;
+  margin-block-start: 11px;
+  padding-block-start: 9px;
   border-top: 1px solid var(--cursor-hairline);
 }
 #agent-hub-runtime-popover .ah-group > :is(h2, summary) {
-  padding: 2px 4px;
-  color: var(--fg-strong);
-  font-size: 12px;
+  padding: 3px 6px;
+  color: var(--fg-dim);
+  font-size: 11px;
   font-weight: 600;
+  letter-spacing: 0.02em;
 }
-.ah-popover .ah-group summary { cursor: pointer; border-radius: 6px; }
-.ah-popover .ah-group summary:hover { background: var(--bg-hover); }
+.ah-popover .ah-group summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  list-style: none;
+  cursor: pointer;
+  border-radius: 6px;
+  transition: background var(--cursor-motion), color var(--cursor-motion);
+}
+.ah-popover .ah-group summary::-webkit-details-marker { display: none; }
+.ah-popover .ah-group summary::after {
+  content: "›";
+  font-size: 14px;
+  line-height: 1;
+  color: var(--fg-dim);
+  transition: transform var(--cursor-motion);
+}
+.ah-popover details.ah-group[open] > summary::after { transform: rotate(90deg); }
+.ah-popover .ah-group summary:hover {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
+}
 .ah-popover .ah-group-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px;
+  gap: 6px;
 }
-.ah-popover .ah-group > .ah-group-grid { margin-block-start: 4px; }
+.ah-popover .ah-group > .ah-group-grid { margin-block-start: 6px; }
 #agent-hub-runtime-popover .ah-group-grid > .ah-button {
-  min-height: 30px;
-  padding: 4px 6px;
-  font-size: 11px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--bg-input);
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 500;
   text-align: start;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background var(--cursor-motion), border-color var(--cursor-motion), color var(--cursor-motion);
+}
+#agent-hub-runtime-popover .ah-group-grid > .ah-button:hover {
+  background: var(--bg-hover);
+  border-color: var(--cursor-hairline);
+  color: var(--fg-strong);
+}
+#agent-hub-runtime-popover .ah-group-grid > .ah-button:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
 }
 .ah-dialog .ah-header, .br-dialog .br-header, .mp-modal .mp-header,
 #settings-modal :is(.settings-tabs, .settings-footer) {
