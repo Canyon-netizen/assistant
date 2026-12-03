@@ -146,16 +146,19 @@ def test_release_workflow_builds_and_collects_installers():
         "choco install innosetup --yes --no-progress",
         r"& $iscc packaging\windows\app.iss",
         r'Test-Path "dist\AssistantSetup.exe"',
+        r"& packaging\windows\build_msi.ps1",
+        r'dist\ResearchAssistant-*-windows-x64.msi',
     ]
     positions = [windows.index(command) for command in commands]
     assert positions == sorted(positions)
     assert windows.count(r"\Inno Setup 6\ISCC.exe") == 2
+    assert "$LASTEXITCODE -ne 0" in windows[positions[-4]:positions[-3]]
     assert "$LASTEXITCODE -ne 0" in windows[positions[-2]:positions[-1]]
 
     upload = steps_by_name["Collect artifacts"]
     assert "!cancelled()" in upload["if"]
     assert set(upload["with"]["path"].split()) >= {
-        "dist/*.dmg", "dist/*.exe", "dist/*.AppImage", "dist/*.tar.gz", "dist/*.zip",
+        "dist/*.dmg", "dist/*.exe", "dist/*.msi", "dist/*.AppImage", "dist/*.tar.gz", "dist/*.zip",
     }
 
 
@@ -589,3 +592,62 @@ class TestDistDirConsistency:
             assert s == name, (
                 "app.iss 从 dist\\%s 取源，而 PyInstaller 产出的是 dist\\%s"
                 % (s, name))
+
+
+class TestWindowsMsiPackaging:
+    """Validate WiX v5 MSI installer definition, build script, and CI integration."""
+
+    WIX_NS = {"wix": "http://wixtoolset.org/schemas/v4/wxs"}
+
+    def test_installer_wxs_valid_xml_and_wix_v5_contract(self) -> None:
+        import xml.etree.ElementTree as ET
+
+        wxs_path = PACKAGING_WINDOWS / "installer.wxs"
+        assert wxs_path.is_file(), f"Missing WiX definition: {wxs_path}"
+        root = ET.fromstring(wxs_path.read_text(encoding="utf-8"))
+        assert root.tag == "{http://wixtoolset.org/schemas/v4/wxs}Wix"
+
+        pkg = root.find("wix:Package", self.WIX_NS)
+        assert pkg is not None, "Missing <Package> element"
+        assert pkg.attrib.get("Name") == "Research Assistant"
+        assert pkg.attrib.get("Scope") == "perUserOrMachine"
+        assert pkg.attrib.get("Version") == "$(var.Version)"
+        assert re.fullmatch(
+            r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}",
+            pkg.attrib.get("UpgradeCode", ""),
+        ), "UpgradeCode must be a valid GUID"
+
+        major = pkg.find("wix:MajorUpgrade", self.WIX_NS)
+        assert major is not None, "Missing <MajorUpgrade>"
+
+        media = pkg.find("wix:MediaTemplate", self.WIX_NS)
+        assert media is not None and media.attrib.get("EmbedCab") == "yes"
+
+        files = root.findall(".//wix:Files", self.WIX_NS)
+        assert any(el.attrib.get("Include") == r"$(var.SourceDir)\**" for el in files)
+
+        shortcuts = root.findall(".//wix:Shortcut", self.WIX_NS)
+        assert len(shortcuts) >= 2, "Expected Start Menu and Desktop shortcuts"
+        for sc in shortcuts:
+            assert sc.attrib.get("Target") == "[INSTALLFOLDER]Assistant.exe"
+
+        props = {p.attrib.get("Id"): p.attrib.get("Value") for p in pkg.findall("wix:Property", self.WIX_NS)}
+        assert props.get("ARPPRODUCTICON") == "AppIcon.ico"
+
+    def test_build_msi_script_uses_wix_v5_and_matches_dist_layout(self) -> None:
+        script_path = PACKAGING_WINDOWS / "build_msi.ps1"
+        assert script_path.is_file(), f"Missing MSI build script: {script_path}"
+        content = script_path.read_text(encoding="utf-8")
+        assert "installer.wxs" in content
+        assert "dist\\Assistant" in content
+        assert "Assistant.exe" in content
+        assert "dotnet tool install --global wix" in content
+        assert "-arch x64" in content
+        assert "ResearchAssistant-$Version-windows-x64.msi" in content
+
+    def test_release_workflow_collects_msi(self) -> None:
+        wf = (PROJECT_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        block = re.search(r"path:\s*\|[ \t]*\n((?:\s+dist/[^\n]*\n)+)", wf)
+        assert block is not None
+        entries = {x.strip() for x in block.group(1).strip().splitlines()}
+        assert "dist/*.msi" in entries, f"release.yml must upload dist/*.msi, got: {entries}"

@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Research Assistant — Windows MSI installer definition (WiX Toolset v5).
+  Build on Windows via:
+    pwsh -File packaging/windows/build_msi.ps1
+  Or directly:
+    wix build packaging/windows/installer.wxs -arch x64 \
+      -d SourceDir=dist/Assistant -d IconPath=packaging/windows/icon.ico \
+      -d Version=1.1.3 -o dist/ResearchAssistant-1.1.3-windows-x64.msi
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="Research Assistant"
+      Manufacturer="Research Assistant"
+      Version="$(var.Version)"
+      UpgradeCode="E2C7F4D1-8B3A-4E62-9A51-4F7D2C8E1B9A"
+      Scope="perUserOrMachine"
+      InstallerVersion="500">
+
+    <SummaryInformation
+        Description="Research Assistant — Local-first desktop Research OS"
+        Manufacturer="Research Assistant" />
+
+    <MajorUpgrade
+        AllowSameVersionUpgrades="yes"
+        DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="AppIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Canyon-netizen/assistant" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/Canyon-netizen/assistant" />
+
+    <Feature Id="MainFeature" Title="Research Assistant" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="StartMenuShortcutComponent" />
+      <ComponentRef Id="DesktopShortcutComponent" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Research Assistant" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="Research Assistant" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+  </Fragment>
+
+  <Fragment>
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(var.SourceDir)\**" />
+    </ComponentGroup>
+  </Fragment>
+
+  <Fragment>
+    <DirectoryRef Id="ApplicationProgramsFolder">
+      <Component Id="StartMenuShortcutComponent" Guid="7A4B2E19-6C3D-4F81-B2A5-9E1D3C4F5A6B">
+        <Shortcut
+            Id="StartMenuShortcut"
+            Name="Research Assistant"
+            Description="Local-first desktop Research OS"
+            Target="[INSTALLFOLDER]Assistant.exe"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="AppIcon.ico" />
+        <RemoveFolder
+            Id="RemoveApplicationProgramsFolder"
+            Directory="ApplicationProgramsFolder"
+            On="uninstall" />
+        <RegistryValue
+            Root="HKCU"
+            Key="Software\ResearchAssistant\Research Assistant"
+            Name="StartMenuShortcut"
+            Type="integer"
+            Value="1"
+            KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="DesktopFolder">
+      <Component Id="DesktopShortcutComponent" Guid="9C1E8A42-5D7F-4B90-8E21-3A6F4C8B7D2E">
+        <Shortcut
+            Id="DesktopShortcut"
+            Name="Research Assistant"
+            Description="Local-first desktop Research OS"
+            Target="[INSTALLFOLDER]Assistant.exe"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="AppIcon.ico" />
+        <RegistryValue
+            Root="HKCU"
+            Key="Software\ResearchAssistant\Research Assistant"
+            Name="DesktopShortcut"
+            Type="integer"
+            Value="1"
+            KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>

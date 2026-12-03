@@ -145,6 +145,17 @@ jobs:
             throw "ISCC failed to produce dist\AssistantSetup.exe (exit code $LASTEXITCODE)"
           }
 
+          $msiArgs = @()
+          $tagRef = "${{ github.event.inputs.tag }}"
+          if (-not $tagRef) { $tagRef = "${{ github.ref_name }}" }
+          if ($tagRef -match '^v?([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)$') {
+            $msiArgs += @("-Version", $Matches[1])
+          }
+          & packaging\windows\build_msi.ps1 @msiArgs
+          if ($LASTEXITCODE -ne 0 -or -not (Get-ChildItem -Path "dist\ResearchAssistant-*-windows-x64.msi" -ErrorAction SilentlyContinue)) {
+            throw "WiX MSI build failed to produce dist\ResearchAssistant-*-windows-x64.msi (exit code $LASTEXITCODE)"
+          }
+
       - name: Build (Linux)
         if: matrix.platform == 'linux'
         shell: bash
@@ -166,6 +177,7 @@ jobs:
           path: |
             dist/*.dmg
             dist/*.exe
+            dist/*.msi
             dist/*.AppImage
             dist/*.tar.gz
             dist/*.zip
