@@ -473,3 +473,63 @@ def test_quota_knowledge_frozen_empty_readonly_fallback(tmp_path, monkeypatch):
     assert center_summary["status"] == "unavailable"
     assert center_summary["indexed"] is False
     assert not data_dir.exists()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_nightly_charter_overview_and_daemon_commands(client, tmp_path, monkeypatch, enabled):
+    defaults = center.default_state()["charter"]
+    assert defaults["nightly_ingest_enabled"] is True
+    assert defaults["nightly_ingest_window"] == "19-23"
+    assert defaults["nightly_ingest_max_papers"] == 24
+    response = client.put(BASE + "/charter", json=dict(
+        nightly_ingest_enabled=enabled, nightly_ingest_window=" 20-23 ", nightly_ingest_max_papers=12,
+    ))
+    assert response.status_code == 200
+    state = center.load_state(tmp_path)
+    assert state["charter"]["nightly_ingest_window"] == "20-23"
+    overview = client.get(BASE + "/overview").json()
+    live = next(pool["live"] for pool in overview["pools"] if pool["pool_id"] == "minimax_5h")
+    assert live["nightly_ingest_enabled"] is enabled
+    assert live["nightly_ingest_window_raw"] == "20-23"
+    assert live["nightly_ingest_window"] == ("20:00–23:59" if enabled else "已关闭")
+    assert live["nightly_ingest_max_papers"] == 12
+    assert center.minimax_autostart_in_scope(state)
+
+    dispatch = center.build_flush_dispatch_plan("minimax_5h", state, [])
+    spawn = Mock(return_value=SimpleNamespace(pid=555))
+    monkeypatch.setattr(center.subprocess, "Popen", spawn)
+    assert center.control_minimax_daemon("start", data_dir=tmp_path)["pid"] == 555
+    for command in (shlex.split(dispatch["dispatch_command"]), spawn.call_args.args[0]):
+        assert command[command.index("--nightly-ingest-window") + 1] == ("20-23" if enabled else "off")
+        assert command[command.index("--nightly-ingest-max-papers") + 1] == "12"
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("nightly_ingest_window", "25-26"), ("nightly_ingest_window", "bad"),
+    ("nightly_ingest_max_papers", 0), ("nightly_ingest_max_papers", 61),
+])
+def test_invalid_nightly_charter(client, field, value):
+    assert client.put(BASE + "/charter", json={field: value}).status_code == 422
+
+
+def test_manual_nightly_ingest_reports_verified_process(client, tmp_path, monkeypatch):
+    spawn = Mock(return_value=SimpleNamespace(pid=555))
+    monkeypatch.setattr(center.subprocess, "Popen", spawn)
+    route = BASE + "/nightly-ingest/run"
+    result = client.post(route, json={"max_new_papers": 8}).json()
+    assert result["status"] == "ok" and result["already_running"] is False
+    assert result["pid"] == 555
+    command = spawn.call_args.args[0]
+    assert command[2].endswith("/nightly_paper_ingest.py")
+    assert command[command.index("--max-new-papers") + 1] == "8"
+    assert command[-1] == "--force"
+    assert spawn.call_args.kwargs["start_new_session"]
+    monkeypatch.setattr(center, "pid_alive", lambda pid: pid == 555)
+    monkeypatch.setattr(center, "_process_command_line", lambda pid: shlex.join(command))
+    assert client.post(route).json()["already_running"] is True
+    spawn.assert_called_once()
+    live = center.probe_minimax_live(data_dir=tmp_path)
+    assert live["nightly_ingest_running"] and live["nightly_ingest_pid"] == 555
+    monkeypatch.setattr(center, "_process_command_line", lambda pid: "python -c nightly_paper_ingest.py")
+    assert center.probe_minimax_live(data_dir=tmp_path)["nightly_ingest_pid"] is None
+    assert not (tmp_path / "quota_command_center.json").exists()

@@ -57,6 +57,14 @@ class _CharterUpdate(_Input):
     exploration_ratio_pct: Percent = 30
     redlines: list[Annotated[str, Field(min_length=1, max_length=4000)]] = Field(default_factory=list)
     custom_focus: Details = ""
+    nightly_ingest_enabled: bool = True
+    nightly_ingest_window: str = "19-23"
+    nightly_ingest_max_papers: Annotated[int, Field(ge=1, le=60)] = 24
+
+    @field_validator("nightly_ingest_window")
+    @classmethod
+    def validate_nightly_window(cls, value):
+        return center.validate_nightly_window(value)
 
 
 class _TaskFields(_Input):
@@ -99,6 +107,11 @@ class _ProposalUpdate(_Input):
     status: Literal["pending", "accepted", "deferred", "rejected"] = "pending"
     decision_note: Details = ""
     promote_to_task: bool = True
+
+
+class _NightlyIngestRun(_Input):
+    force: bool = True
+    max_new_papers: Annotated[int, Field(ge=1, le=60)] | None = None
 
 
 class _DaemonControl(_Input):
@@ -163,6 +176,10 @@ def register_quota_command_routes(app: FastAPI) -> None:
         telemetry = center.read_telemetry()
         with center.edit_state(minimax_live=telemetry["minimax_5h"]) as state:
             pass
+        telemetry["minimax_5h"] = {
+            **telemetry["minimax_5h"],
+            **center.nightly_policy_fields(charter=state["charter"]),
+        }
         pools = center.effective_pools(state, telemetry)
         return dict(status="ok", generated_at=center._now().isoformat(), pools=pools,
                     allocation_plan=center.compute_allocation_plan(state, pools=pools),
@@ -256,6 +273,10 @@ def register_quota_command_routes(app: FastAPI) -> None:
             task = center.decide_proposal(state, proposal, promote_to_task=body.promote_to_task,
                                           **body.model_dump(exclude_unset=True, exclude={"promote_to_task"}))
         return dict(status="ok", proposal=proposal, promoted_task=center.task_view(task) if task else None)
+
+    @routes.post("/nightly-ingest/run")
+    def run_nightly_ingest(body: _NightlyIngestRun = _NightlyIngestRun()):
+        return center.trigger_nightly_ingest(force=body.force, max_new_papers=body.max_new_papers)
 
     @routes.post("/minimax/control")
     def control(body: _DaemonControl):

@@ -1260,7 +1260,7 @@ class DomainEvolutionEngine:
             params = inspect.signature(chat).parameters
             variadic = any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values())
             settings = {"max_tokens": max_tokens, "track_usage": False}
-            if provider in ("ollama", "llama_cpp", "minimax_code", "antigravity_cli"):
+            if provider in ("ollama", "llama_cpp", "minimax_code", "antigravity_cli", "pi_cli", "hermes_cli"):
                 settings["thinking"] = False
             response = chat(_GENERATE_SYSTEM, user, **{k: v for k, v in settings.items() if variadic or k in params})
             if isinstance(response, dict):

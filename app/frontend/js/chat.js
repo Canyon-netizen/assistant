@@ -3592,6 +3592,10 @@ const Chat = (() => {
   // 六个分段按钮放不下；手搓弹层又要多写一套开合 + 焦点管理，容易出死按钮。
 
   const REASONING_MODES = ['default', 'low', 'medium', 'high', 'xhigh', 'max'];
+  const CONFIG_CLI_LABELS = {
+    codex_cli: 'OpenAI 账号', minimax_code: 'MiniMax Code',
+    antigravity_cli: 'Antigravity CLI', pi_cli: 'Pi Agent', hermes_cli: 'Hermes Agent',
+  };
   const REASONING_LABELS = {
     default: '默认', low: '低', medium: '中',
     high: '高', xhigh: '超高', max: '最高',
@@ -3802,7 +3806,7 @@ const Chat = (() => {
     _setCfgNote('');
     await _ensureCfgProvider(renderId);
     if (renderId !== _cfgRenderId) return;
-    if (_cfgProvider === 'codex_cli' || _cfgProvider === 'minimax_code' || _cfgProvider === 'antigravity_cli') {
+    if (Object.hasOwn(CONFIG_CLI_LABELS, _cfgProvider)) {
       await _renderCliConfigModels(host, _cfgProvider, renderId);
       return;
     }
@@ -3842,7 +3846,7 @@ const Chat = (() => {
 
   async function _renderCliConfigModels(host, provider, renderId) {
     const isOpenAI = provider === 'codex_cli';
-    const label = isOpenAI ? 'OpenAI 账号' : provider === 'antigravity_cli' ? 'Antigravity CLI' : 'MiniMax Code';
+    const label = CONFIG_CLI_LABELS[provider];
     let current = _cfgModel;
     let models = [];
     let plan = '';
@@ -3878,7 +3882,7 @@ const Chat = (() => {
       '<span class="config-item-hint">当前模型</span></div>';
     const settingsLabel = isOpenAI
       ? (signedIn ? '管理 OpenAI 账号…' : '去设置登录 OpenAI 账号')
-      : provider === 'antigravity_cli' ? '管理 Antigravity CLI…' : '管理 MiniMax Code…';
+      : `管理 ${label}…`;
     host.innerHTML = (items ? `<div class="config-list" role="radiogroup" aria-label="${label}模型">${items}</div>` : fallback) +
       `<button type="button" class="config-item" data-act="open-settings"><span>${settingsLabel}</span>` +
       '<span class="config-item-hint">去设置</span></button>';
@@ -3927,7 +3931,7 @@ const Chat = (() => {
     }
     if (item.dataset.model) {
       const { model, provider } = item.dataset;
-      if (provider === 'codex_cli' || provider === 'minimax_code' || provider === 'antigravity_cli') {
+      if (Object.hasOwn(CONFIG_CLI_LABELS, provider)) {
         if (_cfgSaving || provider !== _cfgProvider) return;
         _cfgSaving = true;
         item.disabled = true;

@@ -105,6 +105,7 @@ _ALIASES = {
 }
 _MODEL_PROVIDER_ALIASES = {
     "agy": "antigravity_cli", "antigravity": "antigravity_cli", "antigravity_cli": "antigravity_cli",
+    "pi": "pi_cli", "pi_cli": "pi_cli", "hermes": "hermes_cli", "hermes_cli": "hermes_cli",
     "codex": "codex_cli", "codex_cli": "codex_cli", "openai_cli": "codex_cli",
     "mcode": "minimax_code", "minimax": "minimax_code", "minimax_code": "minimax_code",
     "claude": "claude_code", "claude_code": "claude_code",
@@ -522,7 +523,7 @@ def _model_inventory(settings, agents, *, feishu=False):
         blocks.append(f"⚪ 未安装：{'、'.join(missing)}")
     blocks.append(
         "**切换示例**\n`/model agy` · `/model agy gemini-4-neon-high`\n"
-        "`/model codex` · `/model mcode`\n`/model ollama qwen3:8b` · `/model default`"
+        "`/model codex` · `/model mcode` · `/model pi` · `/model hermes`\n`/model ollama qwen3:8b` · `/model default`"
     )
     body = "\n\n".join(blocks)
     if has_more:
@@ -553,7 +554,7 @@ def _model_command(argument: str, *, simulate: bool = False, feishu: bool = Fals
     elif len(parts) == 1:
         target_model = parts[0]
     else:
-        return "invalid", "未知引擎名称。可选：agy / codex / mcode / claude / ollama / openai / anthropic / llama_cpp"
+        return "invalid", "未知引擎名称。可选：agy / codex / mcode / claude / pi / hermes / ollama / openai / anthropic / llama_cpp"
     if target_model.lower() == "default":
         target_model = ""
     if ("://" in target_model or target_model.startswith("-")

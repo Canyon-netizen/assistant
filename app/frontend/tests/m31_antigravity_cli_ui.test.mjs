@@ -63,7 +63,7 @@ test('设置页的 Antigravity 分段按钮、四个 CLI 区域及模型组位�
   assert.equal(segs[segs.indexOf(button) - 1].dataset.provider, 'codex_cli');
   for (const field of [el('settings-cli-title'), el('settings-cli-note'), row, el('settings-status-cli')]) {
     assert.equal(field.closest('#tab-llm'), tab);
-    assert.deepEqual(field.dataset.llmProvider.split(','), ['claude_code', 'minimax_code', 'codex_cli', agy]);
+    assert.deepEqual(field.dataset.llmProvider.split(','), ['claude_code', 'minimax_code', 'codex_cli', agy, 'pi_cli', 'hermes_cli']);
   }
   assert.match(row.dataset.keywords, /antigravity agy/);
   assert.equal(picker.parentElement, row);
@@ -236,8 +236,9 @@ test('向导可检测并自动选择 agy，Claude 和 Codex 保持原优先级',
   const markup = read('components/onboarding.html').match(/<select id="ob-cli-provider"[^>]*>[^]*?<\/select>/)[0];
   const document = dom(markup + '<p id="ob-cli-status-hint"></p>');
   const select = document.getElementById('ob-cli-provider');
-  assert.deepEqual(select.options.map(option => option.value), ['minimax_code', 'claude_code', 'codex_cli', agy]);
-  assert.equal(select.options.at(-1).textContent, 'Antigravity CLI（agy）');
+  const agyOption = select.options.find(option => option.value === agy);
+  assert.deepEqual(select.options.map(option => option.value), ['minimax_code', 'claude_code', 'codex_cli', agy, 'pi_cli', 'hermes_cli']);
+  assert.equal(agyOption.textContent, 'Antigravity CLI（agy）');
   let installed;
   const context = vm.createContext({ document, window: {},
     async fetch(url) {
@@ -260,7 +261,7 @@ test('向导可检测并自动选择 agy，Claude 和 Codex 保持原优先级',
     assert.equal(select.value, expected);
     if (expected === agy) {
       assert.match(document.getElementById('ob-cli-status-hint').textContent, /已安装.*\/test\/bin\/agy/);
-      assert.match(select.options.at(-1).label, /已安装/);
+      assert.match(agyOption.label, /已安装/);
     }
   }
 });

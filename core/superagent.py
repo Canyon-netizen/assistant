@@ -27,7 +27,7 @@ from core.model_relay import classify_relay_error
 from core.runtime_relay_client import redact_relay_secrets
 
 _LOG = logging.getLogger(__name__)
-PROVIDERS = ("minimax_code", "claude_code", "codex_cli", "antigravity_cli", "ollama")
+PROVIDERS = ("minimax_code", "claude_code", "codex_cli", "antigravity_cli", "pi_cli", "hermes_cli", "ollama")
 _LEGACY_PROVIDER_CHECK = "CHECK(provider IN ('minimax_code', 'claude_code', 'codex_cli', 'ollama'))"
 CHANNELS = ("web_ui", "feishu", "wecom", "telegram", "github", "api")
 KINDS = ("literature_research", "code_experiment", "paper_writing", "data_analysis", "gpu_ops", "general")
@@ -389,7 +389,7 @@ def _chat(system, user, cancel, *, provider="", model="", session_key="", max_to
                "stream_control": cancel.stream}
     if session_key:
         options["session_key"] = session_key
-    if runtime in {"ollama", "llama_cpp", "minimax_code", "antigravity_cli"} and heartbeat is None:
+    if runtime in {"ollama", "llama_cpp", "minimax_code", "antigravity_cli", "pi_cli", "hermes_cli"} and heartbeat is None:
         options["thinking"] = False
     stream = getattr(client, "iter_chat_full", None)
     if callable(stream):

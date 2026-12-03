@@ -1316,7 +1316,7 @@ let _obCliAgentsEpoch = 0;
 let _obCliAgents = null;
 let _obCliProviderChosen = false;
 let _obTypedApiKeyScope = '';
-const _obCliProviders = ['minimax_code', 'claude_code', 'codex_cli', 'antigravity_cli'];
+const _obCliProviders = ['minimax_code', 'claude_code', 'codex_cli', 'antigravity_cli', 'pi_cli', 'hermes_cli'];
 const _obWatchedDraft = new WeakSet();
 const _obDraftIds = ['ob-ollama-url', 'ob-ollama-model', 'ob-api-url', 'ob-api-model', 'ob-api-key',
   'ob-cli-provider', 'ob-cli-model'];

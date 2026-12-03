@@ -12,10 +12,38 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.backend.domain_evolution_api import _local_browser as _domain_local_browser
-from core.subagent_squads import SUPPORTED_PROVIDERS, SubagentSquadService, get_subagent_squad_service
+from core.subagent_squads import (
+    SUPPORTED_PROVIDERS,
+    SubagentSquadService,
+    _load_custom_cli,
+    get_subagent_squad_service,
+)
 
 _NO_STORE = {"Cache-Control": "no-store"}
 _Limit = Annotated[int, Query(ge=1, le=200)]
+_FALLBACK_CLI_PRESETS = [
+    {
+        "id": "claude_code", "label": "Claude Code", "cli_binary": "claude",
+        "cli_args": ["-p", "--output-format", "text", "--tools", "", "--no-session-persistence"],
+        "cli_input_mode": "stdin", "cli_output_mode": "text", "hint": "使用本机已登录的 Claude Code",
+    },
+    {
+        "id": "codex_cli", "label": "Codex CLI", "cli_binary": "codex",
+        "cli_args": ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "--color", "never", "-"],
+        "cli_input_mode": "stdin", "cli_output_mode": "text", "hint": "使用本机已登录的 Codex CLI",
+    },
+    {
+        "id": "minimax_code", "label": "MiniMax Code", "cli_binary": "mcode",
+        "cli_args": ["exec", "--input", "-", "--mode", "lightweight", "--permission", "off",
+                     "--max-steps", "1", "--output-format", "text"],
+        "cli_input_mode": "stdin", "cli_output_mode": "text", "hint": "使用本机已登录的 MiniMax Code",
+    },
+    {
+        "id": "pi_cli", "label": "Pi Agent", "cli_binary": "pi",
+        "cli_args": ["-p", "--no-session", "--no-tools"],
+        "cli_input_mode": "arg", "cli_output_mode": "text", "hint": "使用本机已配置的 Pi Agent",
+    },
+]
 
 
 def _local_browser(request: Request):
@@ -57,7 +85,14 @@ class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
-class _AgentFields(_Body):
+class _CLIFields(_Body):
+    cli_binary: str = ""
+    cli_args: list[str] = Field(default_factory=list)
+    cli_input_mode: str = "stdin"
+    cli_output_mode: str = "text"
+
+
+class _AgentFields(_CLIFields):
     name: str = ""
     role: str = ""
     system_prompt: str = ""
@@ -94,7 +129,7 @@ class _RunBody(_Body):
     workdir: str = ""
 
 
-class _MergeBody(_Body):
+class _MergeBody(_CLIFields):
     source_agent_ids: list[str]
     name: str
     role: str
@@ -104,6 +139,10 @@ class _MergeBody(_Body):
     reasoning_effort: str = ""
     execution_mode: str = "chat"
     tags: list[str] = Field(default_factory=list)
+
+
+class _CustomCLIProbeBody(_Body):
+    cli_binary: str
 
 
 def register_subagent_squads_routes(app: FastAPI, *, service: SubagentSquadService | None = None) -> None:
@@ -131,8 +170,18 @@ def register_subagent_squads_routes(app: FastAPI, *, service: SubagentSquadServi
 
     @router.get("/overview")
     def overview(store: Service):
+        module = _load_custom_cli()
+        presets = module.CUSTOM_CLI_PRESETS if module is not None else _FALLBACK_CLI_PRESETS
         return {"status": "ok", "agents": store.list_agents(), "squads": store.list_squads(),
-                "runs": store.list_runs(), "providers": list(SUPPORTED_PROVIDERS)}
+                "runs": store.list_runs(), "providers": list(SUPPORTED_PROVIDERS),
+                "custom_cli_presets": presets}
+
+    @router.post("/probe-custom-cli")
+    def probe_custom_cli(body: _CustomCLIProbeBody):
+        module = _load_custom_cli()
+        if module is None:
+            raise HTTPException(503, "自定义 CLI 探测模块暂不可用")
+        return {"status": "ok", "probe": module.probe_custom_cli(body.cli_binary)}
 
     @router.get("/agents")
     def agents(store: Service, include_archived: bool = False):

@@ -14,7 +14,7 @@
     {provider: 'claude_code', model: 'claude-code (本地默认)'},
     {provider: 'codex_cli', model: 'codex-cli (本地默认)'},
   ];
-  const PROVIDER_NAMES = {minimax_code: 'MiniMax', claude_code: 'Claude', codex_cli: 'Codex', antigravity_cli: 'Antigravity'};
+  const PROVIDER_NAMES = {minimax_code: 'MiniMax', claude_code: 'Claude', codex_cli: 'Codex', antigravity_cli: 'Antigravity', pi_cli: 'Pi', hermes_cli: 'Hermes'};
   const STAGES = [
     ['NORMAL', '正常 / 探索'], ['CONSERVE', '节流'], ['LANDING', '收尾'], ['HARD_STOP', '停止'],
   ];

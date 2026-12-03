@@ -765,6 +765,8 @@
             <button type="button" class="provider-seg" data-provider="minimax_code" role="radio" aria-checked="false">MiniMax Code</button>
             <button type="button" class="provider-seg" data-provider="codex_cli" role="radio" aria-checked="false">OpenAI 账号登录</button>
             <button type="button" class="provider-seg" data-provider="antigravity_cli" role="radio" aria-checked="false">Antigravity CLI</button>
+            <button type="button" class="provider-seg" data-provider="pi_cli" role="radio" aria-checked="false">Pi Agent</button>
+            <button type="button" class="provider-seg" data-provider="hermes_cli" role="radio" aria-checked="false">Hermes Agent</button>
             <button type="button" class="provider-seg active" data-provider="ollama" role="radio" aria-checked="true">本地 ollama</button>
             <button type="button" class="provider-seg" data-provider="llama_cpp" role="radio" aria-checked="false">服务器 llama.cpp</button>
             <button type="button" class="provider-seg" data-provider="openai" role="radio" aria-checked="false">OpenAI 兼容 API</button>
@@ -780,8 +782,8 @@
           <div id="settings-test-result" class="llm-status" hidden></div>
         </div>
 
-        <div class="setting-section-title llm-hidden" id="settings-cli-title" data-llm-provider="claude_code,minimax_code,codex_cli,antigravity_cli">本地 CLI Agent（免 API Key）</div>
-        <div class="field-hint llm-hidden" id="settings-cli-note" data-llm-provider="claude_code,minimax_code,codex_cli,antigravity_cli">直接调用本机已登录的 CLI Agent 执行对话、论文对比、组会 PPT 与课题验证，无需配置 Base URL 或 API Key。</div>
+        <div class="setting-section-title llm-hidden" id="settings-cli-title" data-llm-provider="claude_code,minimax_code,codex_cli,antigravity_cli,pi_cli,hermes_cli">本地 CLI Agent（免 API Key）</div>
+        <div class="field-hint llm-hidden" id="settings-cli-note" data-llm-provider="claude_code,minimax_code,codex_cli,antigravity_cli,pi_cli,hermes_cli">直接调用本机已登录的 CLI Agent 执行对话、论文对比、组会 PPT 与课题验证，无需配置 Base URL 或 API Key。</div>
         <section id="settings-openai-auth-card" class="setting-row llm-hidden" data-llm-provider="codex_cli"
                  aria-labelledby="settings-openai-auth-title" data-keywords="chatgpt codex openai 订阅 官方账号 登录 授权">
           <h3 id="settings-openai-auth-title">OpenAI 官方账号登录</h3>
@@ -807,7 +809,7 @@
             <div id="settings-openai-auth-models" class="llm-chip-row" role="group" aria-labelledby="settings-openai-auth-model-label"></div>
           </div>
         </section>
-        <div class="setting-row llm-hidden" data-llm-provider="claude_code,minimax_code,codex_cli,antigravity_cli" data-keywords="cli agent claude minimax codex antigravity agy 模型覆写 model">
+        <div class="setting-row llm-hidden" data-llm-provider="claude_code,minimax_code,codex_cli,antigravity_cli,pi_cli,hermes_cli" data-keywords="cli agent claude minimax codex antigravity agy pi hermes 模型覆写 model">
           <label>模型覆写（可选）</label>
           <input type="text" id="settings-cli-model" placeholder="留空使用该 CLI 默认模型" autocomplete="off" spellcheck="false">
           <div class="field-hint">通常留空即可，直接沿用本机 CLI 已登录的默认模型。</div>
@@ -816,7 +818,7 @@
             <div id="settings-cli-model-chips" class="llm-chip-row" role="group" aria-labelledby="settings-cli-model-picker-label"></div>
           </div>
         </div>
-        <div class="llm-status llm-hidden" id="settings-status-cli" data-llm-provider="claude_code,minimax_code,codex_cli,antigravity_cli">
+        <div class="llm-status llm-hidden" id="settings-status-cli" data-llm-provider="claude_code,minimax_code,codex_cli,antigravity_cli,pi_cli,hermes_cli">
           <span class="llm-dot" aria-hidden="true"></span>
           <span class="llm-status-text">等待检测本地 CLI Agent…</span>
         </div>

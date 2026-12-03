@@ -1,4 +1,5 @@
 import json
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -101,7 +102,8 @@ def test_provider_resolution_and_secret_isolation(service, monkeypatch):
     assert (captured[-1].provider, captured[-1].model) == ("ollama", "user typed model")
 
 
-def test_cli_chat_and_workspace(service, monkeypatch, tmp_path):
+@pytest.mark.parametrize("cli_provider", ["antigravity_cli", "pi_cli", "hermes_cli"])
+def test_cli_chat_and_workspace(service, monkeypatch, tmp_path, cli_provider):
     captured = []
 
     class Client:
@@ -119,7 +121,9 @@ def test_cli_chat_and_workspace(service, monkeypatch, tmp_path):
 
     monkeypatch.setattr(cli_agents, "CLIAgentClient", Client)
     monkeypatch.setattr(cli_agents, "run_agent_task", workspace)
-    key = agent(service, "Coder", provider="antigravity_cli", model="my-slug",
+    if cli_provider not in cli_agents.CLI_AGENT_SPECS:
+        monkeypatch.setitem(cli_agents.CLI_AGENT_SPECS, cli_provider, {"default_model": "测试模型"})
+    key = agent(service, "Coder", provider=cli_provider, model="my-slug",
                 reasoning_effort="xhigh")["agent_id"]
     event = threading.Event()
     run = service.run_agent_sync(key, "task", timeout=7, cancel_event=event)
@@ -127,18 +131,88 @@ def test_cli_chat_and_workspace(service, monkeypatch, tmp_path):
     output = service.get_run(run["run_id"])["messages"][1]
     assert output["model"] == "resolved-slug"
     assert output["usage"] == {"available": True, "details": {"thinking_tokens": 3}}
-    assert captured == [("antigravity_cli", "my-slug", 7), ("指令 Coder", "task", "xhigh", event)]
+    assert captured == [(cli_provider, "my-slug", 7), ("指令 Coder", "task", "xhigh", event)]
     for mode, writable in (("workspace_ro", False), ("workspace_rw", True)):
         service.update_agent(key, execution_mode=mode)
         run = service.run_agent_sync(key, "task", workdir=str(tmp_path), timeout=7)
         assert run["final_output"] == "workspace"
         provider, prompt, options = captured[-1]
-        assert (provider, prompt) == ("antigravity_cli", "指令 Coder\n\ntask")
+        assert (provider, prompt) == (cli_provider, "指令 Coder\n\ntask")
         assert options["allow_write"] is writable and options["workdir"] == str(tmp_path)
         assert options["model"] == "my-slug" and options["timeout"] == 7
     for invalid in ("", "/", "~", str(tmp_path / "missing")):
         run = service.run_agent_sync(key, "task", workdir=invalid)
         assert run["status"] == "failed" and run["error"] == "工作目录无效，请选择具体项目目录"
+
+
+def test_cli_columns_migrate_legacy_store(service):
+    original = agent(service, "Reader", provider="claude_code", model="saved", tags=["paper"],
+                     api_key="old-key")
+    other = agent(service, "Reviewer")
+    team = service.create_squad("Team", member_agent_ids=[original["agent_id"], other["agent_id"]])
+    with service._db(write=True) as db:
+        for column in ("cli_binary", "cli_args_json", "cli_input_mode", "cli_output_mode"):
+            db.execute(f"ALTER TABLE subagents DROP COLUMN {column}")
+
+    for _ in range(2):
+        reopened = squads.SubagentSquadService(service.db_path)
+        try:
+            assert reopened.get_agent(original["agent_id"]) == original
+            assert reopened.list_agents() == [original, other]
+            assert reopened.get_squad(team["squad_id"]) == team
+            with reopened._db() as db:
+                row = db.execute(
+                    "SELECT api_key, cli_binary, cli_args_json, cli_input_mode, cli_output_mode "
+                    "FROM subagents WHERE agent_id = ?", (original["agent_id"],),
+                ).fetchone()
+                assert tuple(row) == ("old-key", "", "[]", "stdin", "text")
+        finally:
+            reopened.close()
+
+
+def test_custom_cli_dispatch(service, monkeypatch, tmp_path):
+    validated = []
+    captured = []
+
+    def validate(cli_binary, cli_args, cli_input_mode, cli_output_mode):
+        validated.append((cli_binary, cli_args, cli_input_mode, cli_output_mode))
+        return dict(cli_binary=cli_binary, cli_args=list(cli_args), cli_input_mode=cli_input_mode,
+                    cli_output_mode=cli_output_mode)
+
+    def run(cli_binary, cli_args, **kwargs):
+        captured.append((cli_binary, cli_args, kwargs))
+        return {"ok": True, "status": "ok", "text": "answer dispatch-secret", "thinking": "thought",
+                "model": "", "usage": {"output_tokens": 2}}
+
+    module = SimpleNamespace(validate_custom_cli_config=validate, run_custom_cli=run)
+    monkeypatch.setitem(sys.modules, "core.custom_cli", module)
+    key = agent(service, "Custom", provider="custom_cli", cli_binary="custom-agent",
+                cli_args=("--once", "--once"), cli_input_mode="arg", cli_output_mode="jsonl",
+                api_key="dispatch-secret")["agent_id"]
+    assert validated == [("custom-agent", ("--once", "--once"), "arg", "jsonl")]
+    event = threading.Event()
+    for mode, model, workdir in (("chat", "", ""), ("workspace_ro", "typed", str(tmp_path.resolve()))):
+        service.update_agent(key, execution_mode=mode, model=model)
+        run_result = service.run_agent_sync(key, "task", workdir=str(tmp_path), timeout=7, cancel_event=event)
+        assert run_result["status"] == "completed"
+        message = service.get_run(run_result["run_id"])["messages"][1]
+        assert message["model"] == (model or "custom-agent") and message["provider"] == "custom_cli"
+        assert message["thinking"] == "thought" and message["usage"] == {"output_tokens": 2}
+        assert "dispatch-secret" not in run_result["final_output"]
+        assert captured[-1] == ("custom-agent", ["--once", "--once"], {
+            "prompt": "task", "system_prompt": "指令 Custom", "model": model,
+            "workdir": workdir, "input_mode": "arg", "output_mode": "jsonl",
+            "cancel_event": event, "timeout": 7,
+        })
+    assert service.run_agent_sync(key, "task", workdir="/")["status"] == "failed"
+    assert len(captured) == 2
+
+    module.run_custom_cli = lambda *args, **kwargs: {"status": "cancelled", "text": "partial"}
+    cancelled = service.run_agent_sync(key, "task", workdir=str(tmp_path))
+    assert cancelled["status"] == "cancelled" and cancelled["final_output"] == ""
+    monkeypatch.setitem(sys.modules, "core.custom_cli", None)
+    failed = service.run_agent_sync(key, "task", workdir=str(tmp_path))
+    assert failed["status"] == "failed" and "自定义 CLI 运行模块暂不可用" in failed["error"]
 
 
 @pytest.mark.parametrize("mode", squads.COORDINATION_MODES)
@@ -313,7 +387,9 @@ def test_cap_and_close_cancel_active_run(tmp_path, monkeypatch):
 
 def test_advisor_llm_sanitization_and_apply(service, monkeypatch):
     assert service.recommend_organization()["source"] == "rule"
-    a = agent(service, "Reader", api_key="advisor-credential")["agent_id"]
+    monkeypatch.setitem(sys.modules, "core.custom_cli", None)
+    a = agent(service, "Reader", api_key="advisor-credential", provider="custom_cli",
+              cli_binary="reader-cli", cli_args=["private-argument"])["agent_id"]
     b = agent(service, "Reader 2")["agent_id"]
     c = agent(service, "Reviewer")["agent_id"]
     existing = service.create_squad("Existing", member_agent_ids=[a, c, b], leader_agent_id=b)
@@ -326,9 +402,15 @@ def test_advisor_llm_sanitization_and_apply(service, monkeypatch):
 
     def execute(member, prompt, workdir, event, timeout):
         assert "advisor-credential" not in prompt and "run_count" in prompt and "Existing" in prompt
+        assert '"cli_binary": "reader-cli"' in prompt and "private-argument" not in prompt
         return result("```json\n" + json.dumps({
             "summary": "advisor-credential",
-            "merge_suggestions": [create_merge, {**create_merge, "suggested_provider": "invalid"}],
+            "merge_suggestions": [
+                create_merge,
+                {**create_merge, "suggested_provider": "invalid"},
+                {**create_merge, "suggested_provider": "custom_cli"},
+                {**create_merge, "suggested_provider": "custom_cli", "cli_binary": "invented"},
+            ],
             "squad_suggestions": [create_squad, {**create_squad, "coordination_mode": "invalid"},
                                   {**create_squad, "member_agent_ids": [c, "missing"]}],
         }) + "\n```")
@@ -359,14 +441,18 @@ def test_advisor_llm_sanitization_and_apply(service, monkeypatch):
 
 @pytest.mark.parametrize("failure", [result("", "error"), result("invalid json")])
 def test_advisor_heuristic(service, monkeypatch, failure):
-    a = agent(service, "A", tags=["Reading"])["agent_id"]
+    monkeypatch.setitem(sys.modules, "core.custom_cli", None)
+    a = agent(service, "A", tags=["Reading"], provider="custom_cli",
+              cli_binary="reader-cli", model="local-model")["agent_id"]
     b = agent(service, "B", tags=["reading"])["agent_id"]
     c = agent(service, "Reviewer", "code review")["agent_id"]
     d = agent(service, "Writer", "writing")["agent_id"]
     monkeypatch.setattr(squads, "_execute_agent_call", lambda *args, **kwargs: failure)
     found = service.recommend_organization()
     assert found == service.recommend_organization() and found["source"] == "heuristic"
-    assert found["merge_suggestions"][0]["source_agent_ids"] == [a, b]
+    merge = found["merge_suggestions"][0]
+    assert merge["source_agent_ids"] == [a, b]
+    assert merge["suggested_provider"] == "active" and merge["suggested_model"] == ""
     assert found["squad_suggestions"][0]["member_agent_ids"] == [d, c]
     assert found["squad_suggestions"][0]["coordination_mode"] == "sequential_pipeline"
 
@@ -436,3 +522,98 @@ def test_routes(service, monkeypatch):
         assert len(request("GET", "/squads")["squads"]) == 2
         assert request("DELETE", f"/squads/{key}")["deleted"] == key
         assert request("DELETE", f"/agents/{a}")["deleted"] == a
+
+
+def test_cli_agent_routes(service, monkeypatch):
+    monkeypatch.setitem(sys.modules, "core.custom_cli", None)
+    app = FastAPI()
+    register_subagent_squads_routes(app, service=service)
+    with TestClient(app, base_url="http://testserver", headers={"Origin": "http://testserver"}) as client:
+        url = "/api/subagents/agents"
+        defaults = {"cli_binary": "", "cli_args": [], "cli_input_mode": "stdin", "cli_output_mode": "text"}
+        custom = {"cli_binary": "agent-cli", "cli_args": ["-q", "-q"], "cli_input_mode": "arg",
+                  "cli_output_mode": "jsonl"}
+        created = []
+        for provider in ("pi_cli", "hermes_cli", "custom_cli"):
+            expected = custom if provider == "custom_cli" else defaults
+            body = {"name": provider, "role": "R", "provider": provider}
+            response = client.post(url, json={**body, **(custom if provider == "custom_cli" else {})})
+            assert response.status_code == 200, response.text
+            item = response.json()["agent"]
+            assert {field: item[field] for field in expected} == expected
+            assert "cli_args_json" not in item
+            edit = {"model": "edited"}
+            if provider == "custom_cli":
+                edit["cli_args"] = ["--quiet"]
+                expected = {**expected, "cli_args": ["--quiet"]}
+            response = client.put(f"{url}/{item['agent_id']}", json=edit)
+            assert response.status_code == 200, response.text
+            item = response.json()["agent"]
+            assert item["provider"] == provider and item["model"] == "edited"
+            assert {field: item[field] for field in expected} == expected
+            created.append(item)
+
+        def invalid(provider="custom_cli", **fields):
+            response = client.post(url, json={"name": "Bad", "role": "R", "provider": provider,
+                                              "cli_binary": "agent-cli", **fields})
+            assert response.status_code == 422, response.text
+
+        for binary in ("", "agent cli", "-flag", "agent\0cli", "agent\ncli"):
+            invalid(cli_binary=binary)
+        for provider in ("custom_cli", "pi_cli"):
+            invalid(provider, cli_input_mode="pipe")
+            invalid(provider, cli_output_mode="json")
+        invalid(cli_args=["-q"] * 33)
+        invalid(cli_args=[1])
+        assert client.get(url).json()["agents"] == created
+        overview = client.get("/api/subagents/overview").json()
+        assert {"pi_cli", "hermes_cli", "custom_cli"} <= set(overview["providers"])
+        presets = overview["custom_cli_presets"]
+        assert len(presets) == 4
+        assert all(preset.keys() == {*defaults, "id", "label", "hint"} for preset in presets)
+
+        merge = {"name": "Merged", "role": "R", "system_prompt": "", "provider": "custom_cli",
+                 "source_agent_ids": [item["agent_id"] for item in created[:2]]}
+        response = client.post("/api/subagents/apply-merge", json=merge)
+        assert response.status_code == 422
+        assert client.get(url).json()["agents"] == created
+        response = client.post("/api/subagents/apply-merge", json={**merge, **custom})
+        assert response.status_code == 200, response.text
+        merged = response.json()["agent"]
+        assert {field: merged[field] for field in custom} == custom
+
+
+def test_custom_cli_probe_route(service, monkeypatch):
+    app = FastAPI()
+    register_subagent_squads_routes(app, service=service)
+    probe = {"installed": True, "binary": "agent-cli", "path": "/bin/agent-cli",
+             "version": "1.0", "message": ""}
+    calls = []
+
+    def probe_cli(cli_binary, *, timeout=5.0):
+        calls.append((cli_binary, timeout))
+        return probe
+
+    presets = [{"id": "worker-preset", "label": "Worker preset", "cli_binary": "agent-cli", "cli_args": [],
+                "cli_input_mode": "stdin", "cli_output_mode": "text", "hint": ""}]
+    monkeypatch.setitem(sys.modules, "core.custom_cli", SimpleNamespace(
+        probe_custom_cli=probe_cli, CUSTOM_CLI_PRESETS=presets,
+    ))
+    url = "/api/subagents/probe-custom-cli"
+    body = {"cli_binary": "agent-cli"}
+    with TestClient(app, headers={"Origin": "http://testserver"}) as client:
+        for headers in ({"Origin": "https://remote.example"}, {"Sec-Fetch-Site": "cross-site"},
+                        {"X-Forwarded-For": "127.0.0.1"}):
+            response = client.post(url, headers=headers, content="{")
+            assert response.status_code == 403 and response.headers["cache-control"] == "no-store"
+        assert client.post(url, json={**body, "cli_args": []}).status_code == 422
+        assert calls == []
+        response = client.post(url, json=body)
+        assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+        assert response.json() == {"status": "ok", "probe": probe}
+        assert calls == [("agent-cli", 5.0)]
+        assert client.get("/api/subagents/overview").json()["custom_cli_presets"] == presets
+
+        monkeypatch.setitem(sys.modules, "core.custom_cli", None)
+        response = client.post(url, json=body)
+        assert response.status_code == 503 and response.headers["cache-control"] == "no-store"

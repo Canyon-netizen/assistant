@@ -62,7 +62,8 @@ def _runtime_capabilities_note() -> str:
     model = settings.ollama_model if provider == "ollama" else settings.llm_model
     model = model.strip() or spec.get("default_model") or "未配置模型"
     return (
-        "科研助手支持 Antigravity CLI (agy)、Codex CLI、MiniMax Code、Claude Code、Ollama、llama.cpp 和云端 API。\n"
+        "科研助手支持 Antigravity CLI (agy)、Codex CLI、MiniMax Code、Claude Code、"
+        "Pi Agent (pi)、Hermes Agent (hermes)、Ollama、llama.cpp 和云端 API。\n"
         f"当前配置为 {label}（{provider}）/ {model}，可随时在飞书发送 /model 或打开桌面设置 → LLM"
         "查看已安装的本地 CLI 并切换引擎。\n"
     )

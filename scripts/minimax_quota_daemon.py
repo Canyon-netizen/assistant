@@ -20,7 +20,7 @@ import time
 from collections import Counter, deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timedelta
 from heapq import nsmallest
 from inspect import Parameter, signature
@@ -119,7 +119,7 @@ TRACKS = {
     "project_cross_synthesis": "Project Syntheses",
     "frontier_web_sweep": "Frontier Sweeps",
     "library_cluster_and_code_audit": "Cluster/Code Audits",
-    **max_yield.MAX_YIELD_TRACKS,
+    **max_yield.MAX_YIELD_ALL_TRACKS,
 }
 
 FAILURE_PATTERNS = {
@@ -718,6 +718,7 @@ class ResearchTask:
     note_kind: str = ""
     target_paper_id: str = ""
     code_pack_files: tuple[SourceKey, ...] = ()
+    nightly_priority: int = 0
 
     @property
     def source_key(self) -> SourceKey | None:
@@ -793,8 +794,11 @@ def project_batches(paper_ids: list[str]):
 
 class ResearchTaskQueue:
     def __init__(self, data_dir: Path, *, disable_web_sweep: bool = False, repo_root: Path = REPO_ROOT,
-                 cache_mode: str = "standard", ultra_bundle_papers: int = 12, ultra_bundle_chars: int = 220_000):
+                 cache_mode: str = "standard", ultra_bundle_papers: int = 12, ultra_bundle_chars: int = 220_000,
+                 out_dir: Path | None = None):
         self.data_dir = data_dir
+        self.out_dir = out_dir
+        self.nightly_window = False
         self.papers_db = data_dir / "papers.db"
         self.projects_db = data_dir / "research_projects.db"
         self.state_db = data_dir / "assistant_state.db"
@@ -859,8 +863,38 @@ class ResearchTaskQueue:
         def eligible():
             if maximum:
                 budget, count = self.ultra_bundle_chars, self.ultra_bundle_papers
+                fresh, fresh_by_project = set(), {}
+                if self.out_dir is not None:
+                    from scripts.nightly_paper_ingest import read_ingest_state
+
+                    state = read_ingest_state(self.out_dir)
+                    day = datetime.now().astimezone().date().isoformat()
+                    if state.get("status") == "ok" and re.fullmatch(
+                        r"[0-9]{4}-[0-9]{2}-[0-9]{2}", str(state.get("last_ingest_date", "")),
+                    ) and (
+                        state.get("window_id") == window_id or state.get("last_ingest_date") == day
+                    ):
+                        for record in state.get("ingested_papers", []):
+                            pid, paper_id = record["project_id"], record["paper_id"]
+                            fresh_by_project.setdefault(pid, set()).add(paper_id)
+                        fresh = set().union(*fresh_by_project.values())
+                nightly = self.out_dir is not None and (self.nightly_window or bool(fresh))
+                background = library
+                if nightly:
+                    priority = [row for row in library if not fresh or row["id"] in fresh]
+                    background = [row for row in library if fresh and row["id"] not in fresh]
+                    for group in max_yield.build_four_part_groups(
+                        priority, noted, budget, count, fingerprint, file_key, task_type=ResearchTask,
+                    ):
+                        yield from (replace(task, nightly_priority=1) for task in group)
+                    yield from self._missing_deep_dives(priority, projects, attached, nightly_priority=2)
+                    for group in max_yield.build_nightly_synthesis_groups(
+                        library, projects, attached, fresh_by_project, state.get("last_ingest_date", day),
+                        budget, fingerprint, file_key, task_type=ResearchTask,
+                    ):
+                        yield from group
                 yield from max_yield.interleave_groups(
-                    max_yield.build_four_part_groups(library, noted, budget, count, fingerprint, file_key,
+                    max_yield.build_four_part_groups(background, noted, budget, count, fingerprint, file_key,
                                                      task_type=ResearchTask),
                     max_yield.build_project_mega_groups(
                         library, projects, attached, self._project_paper_sizes(library, projects, attached),
@@ -870,6 +904,8 @@ class ResearchTaskQueue:
                         self.repo_root, budget, fingerprint, self._code_parts, redact, task_type=ResearchTask,
                     ),
                 )
+                if self.out_dir is not None:
+                    yield from self._missing_deep_dives(background, projects, attached)
                 yield from self.ultra_bundles(library, window_id)
                 return
             if ultra:
@@ -930,6 +966,18 @@ class ResearchTaskQueue:
                 continue
             seen.add(task.task_id)
             yield task
+
+    def _missing_deep_dives(self, library, projects, attached, *, nightly_priority=0):
+        noted = self._noted_papers("deep-dive")
+        active_projects = {}
+        for pid, ids in attached.items():
+            if projects[pid].active:
+                for paper_id in ids:
+                    active_projects.setdefault(paper_id, projects[pid])
+        for row in library:
+            if row["id"] not in noted:
+                yield replace(self._deep_dive(row, active_projects.get(row["id"])),
+                              nightly_priority=nightly_priority)
 
     def _project_paper_sizes(self, library, projects, attached):
         project_ids = {paper_id for project in projects.values() if project.active
@@ -1046,7 +1094,7 @@ class ResearchTaskQueue:
                             ) -> tuple[PreparedTask | None, set[SourceKey], set[str]]:
         bundle_budget = task.bundle_char_budget
         four_part = task.note_kind == "four-part"
-        mega_project = task.track == "project_mega_dossier"
+        mega_project = task.track in ("project_mega_dossier", max_yield.NIGHTLY_SYNTHESIS)
         if task.code_pack_files:
             return self._prepare_code_pack(task, loaded_sources)
         if bundle_budget and task.paper_ids and loaded_papers.issuperset(task.paper_ids):
@@ -1434,7 +1482,7 @@ class RunStore:
         if task_id not in self.completed:
             body = pending["body"]
             artifact = self.out_dir / row["path"]
-            if not artifact.exists():
+            if not artifact.exists() or row["track"] == max_yield.NIGHTLY_SYNTHESIS:
                 atomic_text(artifact, body)
             if pending["note"]:
                 row["notes_written"] = int(persist_note(queue, pending["note"], body))
@@ -1452,6 +1500,10 @@ class RunStore:
             self.save()
         self.pending_path.unlink(missing_ok=True)
         sync_directory(self.out_dir)
+        if row["track"] == max_yield.NIGHTLY_SYNTHESIS and Path(row["path"]).name.startswith("06_"):
+            from scripts.nightly_paper_ingest import sync_nightly_knowledge
+
+            sync_nightly_knowledge(queue.data_dir, self.out_dir)
 
     def dashboard(self, models: tuple[str, ...]) -> None:
         state = self.state
@@ -1466,6 +1518,12 @@ class RunStore:
             f"- 可用模型 {', '.join(active) or '无'}",
             f"- 耗尽模型 {', '.join(state.exhausted_models) or '无'}",
         ]
+        from scripts.nightly_paper_ingest import read_ingest_state
+
+        nightly = read_ingest_state(self.out_dir)
+        if nightly:
+            lines.append(f"- 夜间新论文专窗：{nightly.get('last_ingest_date', '')} "
+                         f"新增 {nightly.get('ingested_count', 0)} 篇（全文 {nightly.get('fulltext_count', 0)} 篇）")
         if state.phase == WAITING:
             if state.completion_reason == "quota_exhausted":
                 lines += ["", f"⏳ Window #{state.window_id} 额度已跑满，等待 5 小时重置（预计 {reset_clock}）"]
@@ -1504,7 +1562,7 @@ class RunStore:
             "| 方向 | 成功 | 失败 | tokens | 交付物 |", "|---|---:|---:|---:|---:|",
         ]
         for key, label in TRACKS.items():
-            if key in max_yield.MAX_YIELD_TRACKS and key not in state.tracks:
+            if key in max_yield.MAX_YIELD_ALL_TRACKS and key not in state.tracks:
                 continue
             stats = state.tracks.get(key, Stats())
             lines.append(f"| {label} | {stats.calls_ok:,} | {stats.calls_failed:,} | "
@@ -1606,6 +1664,7 @@ class QuotaDaemon:
         self.queue = queue
         self.models = tuple(args.models)
         self.worker_sessions = [WorkerSessionManager(args) for _ in range(args.workers)]
+        self.nightly_attempted_window = None
         runner.model_available = self._can_launch
 
     @property
@@ -1751,7 +1810,35 @@ class QuotaDaemon:
         self.state.phase = WAITING
         self.publish()
 
+    def _maybe_run_nightly_ingest(self) -> None:
+        window_spec = getattr(self.args, "nightly_ingest_window", "off")
+        max_papers = getattr(self.args, "nightly_ingest_max_papers", 24)
+        if (getattr(self.args, "cache_mode", "standard") == "max_yield"
+                and not getattr(self.args, "nightly_ingest_explicit_off", False)):
+            charter_window, charter_max = read_charter_nightly_policy(self.queue.data_dir)
+            if charter_window is not None:
+                window_spec = charter_window
+            if charter_max is not None:
+                max_papers = charter_max
+        self.queue.nightly_window = in_nightly_ingest_window(self.state.window_started_ts, window_spec)
+        if (not self.queue.nightly_window or STOP_EVENT.is_set()
+                or self.nightly_attempted_window == self.state.window_id):
+            return
+        self.nightly_attempted_window = self.state.window_id
+        from scripts import nightly_paper_ingest
+
+        try:
+            result = nightly_paper_ingest.run_nightly_ingest(
+                self.queue.data_dir, self.store.out_dir,
+                max_new_papers=max_papers, window_id=self.state.window_id,
+            )
+            if result["status"] in ("ok", "skipped_already_done_today") and self.queue.out_dir is None:
+                self.queue.out_dir = self.store.out_dir
+        except Exception as exc:
+            LOG.warning("夜间新论文入库失败（%s），继续处理科研队列", type(exc).__name__)
+
     def _drain(self, pool: ThreadPoolExecutor) -> None:
+        self._maybe_run_nightly_ingest()
         slots: list[deque[Work]] = [deque() for _ in self.worker_sessions]
         active = {}
         in_progress = set()
@@ -1834,12 +1921,16 @@ class QuotaDaemon:
                         if not block:
                             continue
                         work = block[0]
+                        if any(queued and 0 < queued[0].task.nightly_priority
+                               < (work.task.nightly_priority or 4) for queued in slots):
+                            continue
                         # 空闲槽位可以先认领审计，但要等已认领的文献包交付后再发起调用。
                         if (self.args.cache_mode == "ultra" and work.task.source_path and not work.retry_model
                                 and any(queued and queued[0].task.bundle_char_budget for queued in slots)):
                             continue
-                        if (self.args.cache_mode == "max_yield" and work.task.track not in max_yield.MAX_YIELD_TRACKS
-                                and any(queued and queued[0].task.track in max_yield.MAX_YIELD_TRACKS
+                        if (self.args.cache_mode == "max_yield" and not work.task.nightly_priority
+                                and work.task.track not in max_yield.MAX_YIELD_ALL_TRACKS
+                                and any(queued and queued[0].task.track in max_yield.MAX_YIELD_ALL_TRACKS
                                         for queued in slots)):
                             continue
                         if work.retry_model == model and work.ready_at > now:
@@ -1964,6 +2055,45 @@ def nonnegative_int(value: str) -> int:
     return number
 
 
+def _nightly_hours(spec: str) -> tuple[int, int]:
+    if not re.fullmatch(r"(?:[01]?[0-9]|2[0-3])-(?:[01]?[0-9]|2[0-3])", spec):
+        raise ValueError("夜间窗口须为 off 或 0–23 小时范围，例如 19-23")
+    start, end = spec.split("-")
+    return int(start), int(end)
+
+
+def read_charter_nightly_policy(data_dir: Path) -> tuple[str | None, int | None]:
+    try:
+        saved = json.loads((data_dir / "quota_command_center.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None, None
+    charter = saved.get("charter") if isinstance(saved, dict) else None
+    if not isinstance(charter, dict):
+        return None, None
+    raw_max = charter.get("nightly_ingest_max_papers")
+    max_papers = raw_max if type(raw_max) is int and 1 <= raw_max <= 60 else None
+    if charter.get("nightly_ingest_enabled") is False:
+        return "off", max_papers
+    window = charter.get("nightly_ingest_window")
+    if isinstance(window, str):
+        window = window.strip()
+        try:
+            _nightly_hours(window)
+        except ValueError:
+            pass
+        else:
+            return window, max_papers
+    return None, max_papers
+
+
+def in_nightly_ingest_window(ts: float, spec: str) -> bool:
+    if spec == "off":
+        return False
+    start, end = _nightly_hours(spec)
+    hour = datetime.fromtimestamp(ts).hour
+    return start <= hour <= end if start <= end else hour >= start or hour <= end
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", nargs="?", default="run", choices=("run", "status", "probe"))
@@ -1977,6 +2107,8 @@ def parse_args(argv=None):
     parser.add_argument("--effort", choices=("low", "medium", "high"), help="覆盖科研任务的推理档位")
     parser.add_argument("--call-timeout-s", type=nonnegative_int, default=180)
     parser.add_argument("--cache-mode", choices=("standard", "ultra", "max_yield"), default="standard")
+    parser.add_argument("--nightly-ingest-window", help="本地窗口开始小时范围（如 19-23），或 off")
+    parser.add_argument("--nightly-ingest-max-papers", type=nonnegative_int, default=24)
     parser.add_argument("--ultra-bundle-papers", type=int, choices=range(4, 21), metavar="4..20")
     parser.add_argument("--ultra-bundle-chars", type=int)
     parser.add_argument("--session-max-turns", type=nonnegative_int)
@@ -1994,6 +2126,14 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     ultra = args.cache_mode == "ultra"
     maximum = args.cache_mode == "max_yield"
+    args.nightly_ingest_explicit_off = args.nightly_ingest_window == "off"
+    if args.nightly_ingest_window is None:
+        args.nightly_ingest_window = "19-23" if maximum else "off"
+    if args.nightly_ingest_window != "off":
+        try:
+            _nightly_hours(args.nightly_ingest_window)
+        except ValueError as exc:
+            parser.error(str(exc))
     if args.workers is None:
         args.workers = 12 if maximum else 6
     if args.ultra_bundle_papers is None:
@@ -2079,6 +2219,7 @@ def main(argv=None) -> int:
                 queue = ResearchTaskQueue(
                     args.data_dir, disable_web_sweep=args.disable_web_sweep, cache_mode=args.cache_mode,
                     ultra_bundle_papers=args.ultra_bundle_papers, ultra_bundle_chars=args.ultra_bundle_chars,
+                    out_dir=args.out_dir,
                 )
                 QuotaDaemon(args, runner, store, queue).run()
     except (OSError, ValueError, RuntimeError) as exc:

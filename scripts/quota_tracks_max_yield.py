@@ -8,11 +8,25 @@ from pathlib import Path
 from reading.four_part import FIELDS, PLACEHOLDERS, REQUIRED
 from reading.llm import clean_output
 
+NIGHTLY_SYNTHESIS = "nightly_new_paper_synthesis"
 MAX_YIELD_TRACKS = {
     "four_part_backfill": "Four-Part Note Backfill",
     "project_mega_dossier": "Project Mega Dossiers",
     "codebase_mega_audit": "Codebase Mega Audits",
 }
+MAX_YIELD_ALL_TRACKS = {
+    **MAX_YIELD_TRACKS,
+    NIGHTLY_SYNTHESIS: "Nightly New-Paper Syntheses",
+}
+
+NIGHTLY_LENSES = (
+    ("scoop_alert", "抢先风险", "peer_review", "定位与课题重叠的贡献，按紧迫性给出差异证据及待核查的优先权。"),
+    ("method_delta", "方法增量", "deep_paper_read", "逐项比较新增机制、适用条件、成本和可移植组件。"),
+    ("benchmark_sota_update", "基准进展", "literature_survey", "核对数据划分、指标和评测协议，给出可比较的变化及证据缺口。"),
+    ("cite_or_baseline_verdict", "引用与基线决策", "peer_review", "逐篇判定引用、复测为基线或暂缓，给出依据及复测条件。"),
+    ("new_hypothesis_spark", "新假设", "hypothesis_ideation", "提炼有区别性预测的假设，给出最小判别实验和推翻标准。"),
+    ("nightly_exec_brief", "夜间执行简报", "literature_survey", "归纳课题影响，按优先级列明下一步决策、证据和待办。"),
+)
 
 PROJECT_OUTPUT = (
     "只围绕本透镜，依据已加载的课题文献包、课题名称与具体目标作答。"
@@ -214,6 +228,35 @@ def build_project_mega_groups(library, projects, attached, paper_chars, bundle_c
                 for idx, (lens, title, profile, instructions) in enumerate(PROJECT_MEGA_LENSES, 1)
             ])
     return groups
+
+
+def build_nightly_synthesis_groups(library, projects, attached, new_by_project, day, bundle_chars,
+                                   fingerprint_fn, file_key_fn, *, task_type):
+    papers = {row["id"]: row for row in library}
+    for project_id, new in sorted(new_by_project.items()):
+        project = projects.get(project_id)
+        if not project or not project.active:
+            continue
+        members = papers.keys() & set(attached.get(project_id, ()))
+        fresh = tuple(sorted(members & new, key=lambda pid: paper_order(papers[pid])))
+        if not fresh:
+            continue
+        core = sorted(members - new, key=lambda pid: paper_order(papers[pid]))[:10]
+        pack = (*fresh, *core)
+        key = fingerprint_fn(day, project_id, *fresh)
+        directory = f"nightly_ingests/{day}_{file_key_fn(project_id)}"
+        guidance = (
+            f"本日新论文：{', '.join(f'[{pid}]' for pid in fresh)}。其余论文为既有课题文献。"
+            "对照课题目标比较新旧证据，输出约 400–650 tokens 的 Markdown，"
+            "就近标注证据 [paper_id]，说明缺失或无法核实的数据。"
+        )
+        yield [
+            task_type(f"nightly:{key}:{lens}", NIGHTLY_SYNTHESIS, title,
+                      f"{directory}/{idx:02d}_{lens}.md", profile, instruction + guidance, pack,
+                      project=project, cache_group=f"nightly:{key}",
+                      bundle_char_budget=min(bundle_chars, 950_000), nightly_priority=3)
+            for idx, (lens, title, profile, instruction) in enumerate(NIGHTLY_LENSES, 1)
+        ]
 
 
 def read_code_source(repo_root: Path, relative: str) -> str | None:

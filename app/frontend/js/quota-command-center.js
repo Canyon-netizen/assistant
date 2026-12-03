@@ -24,7 +24,20 @@
   const metric = (value, suffix = '') => Number.isFinite(value)
     ? escapeHtml(value.toLocaleString('zh-CN', {maximumFractionDigits: 1})) + suffix : '—';
   const empty = message => `<p class="qcc-muted">${escapeHtml(message)}</p>`;
-  const badge = value => `<span class="qcc-badge">${escapeHtml(value)}</span>`;
+  const badge = (value, tone = '') =>
+    `<span class="qcc-badge"${tone ? ` data-tone="${escapeHtml(tone)}"` : ''}>${escapeHtml(value)}</span>`;
+  const modeLabel = mode => MODES.find(([id]) => id === mode)?.[1] || mode || '留余保护';
+  function formatResetAt(iso) {
+    if (!iso) return '—';
+    const raw = String(iso).trim();
+    const offset = raw.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?([+-]\d{2}:\d{2})$/);
+    if (offset && offset[3] !== '+00:00' && offset[3] !== '-00:00') return `${offset[1]} ${offset[2]}`;
+    const ms = Date.parse(raw);
+    if (!Number.isFinite(ms)) return raw;
+    const d = new Date(ms);
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
   const options = (items, selected) => items.map(([id, label]) =>
     `<option value="${escapeHtml(id)}"${id === selected ? ' selected' : ''}>${escapeHtml(label)}</option>`).join('');
   const select = (label, name, items, selected) =>
@@ -66,80 +79,217 @@
       #quota-command-modal [hidden] { display: none !important; }
       #quota-command-modal :is(h2,h3,h4,p,dl,dd,pre,fieldset) { margin: 0; }
       #quota-command-modal :is(h2,h3,h4,strong) { color: var(--fg-strong); }
-      #quota-command-modal h2 { font-size: 19px; }
-      #quota-command-modal h3 { font-size: 15px; }
+      #quota-command-modal h2 { font-size: 19px; letter-spacing: -0.015em; }
+      #quota-command-modal h3 { font-size: 15px; letter-spacing: -0.01em; }
       #quota-command-modal :is(button,input,select,textarea) {
         font: inherit; color: var(--fg); border: 1px solid var(--border);
-        border-radius: 7px; background: var(--bg-input); padding: 6px 9px; min-width: 0;
+        border-radius: 8px; background: var(--bg); padding: 6px 10px; min-width: 0;
+        transition: border-color 120ms ease, background 120ms ease, box-shadow 120ms ease;
       }
-      #quota-command-modal button { background: var(--bg-elevated); cursor: pointer; }
+      #quota-command-modal :is(input:not([type="checkbox"]):not([type="radio"]), select) {
+        width: 100%; height: 34px; line-height: 1.25; font-size: 12.5px;
+      }
+      #quota-command-modal input[type="number"] { font-variant-numeric: tabular-nums; -moz-appearance: textfield; }
+      #quota-command-modal input[type="number"]::-webkit-inner-spin-button,
+      #quota-command-modal input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+      #quota-command-modal select {
+        appearance: none; -webkit-appearance: none; padding-right: 28px; cursor: pointer;
+        background-image: linear-gradient(45deg, transparent 50%, var(--fg-dim) 50%),
+          linear-gradient(135deg, var(--fg-dim) 50%, transparent 50%);
+        background-position: calc(100% - 14px) 50%, calc(100% - 9px) 50%;
+        background-size: 5px 5px, 5px 5px;
+        background-repeat: no-repeat;
+      }
+      #quota-command-modal :is(input,select,textarea):hover { border-color: var(--border-strong); }
+      #quota-command-modal :is(input,select,textarea):focus {
+        outline: none; border-color: var(--accent);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+      }
+      #quota-command-modal button {
+        display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+        min-height: 32px; background: var(--bg-elevated); cursor: pointer; font-size: 12.5px; font-weight: 500;
+      }
       #quota-command-modal button:hover { background: var(--bg-hover); border-color: var(--border-strong); }
       #quota-command-modal button:disabled { opacity: .55; cursor: default; }
       #quota-command-modal :focus-visible { outline: 2px solid var(--focus-ring, var(--accent)); outline-offset: 2px; }
-      #quota-command-modal label { display: grid; gap: 4px; min-width: 0; color: var(--fg-dim); }
-      #quota-command-modal label.qcc-check { display: flex; align-items: center; gap: 6px; }
-      #quota-command-modal textarea { resize: vertical; min-height: 62px; }
-      #quota-command-modal fieldset { border: 1px solid var(--border); border-radius: 7px; }
+      #quota-command-modal label {
+        display: grid; align-content: start; gap: 5px; min-width: 0;
+        font-size: 11.5px; font-weight: 500; color: var(--fg-dim);
+      }
+      #quota-command-modal label.qcc-check {
+        display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--fg);
+      }
+      #quota-command-modal input[type="checkbox"] { width: 15px; height: 15px; padding: 0; accent-color: var(--accent); }
+      #quota-command-modal textarea { resize: vertical; min-height: 68px; width: 100%; line-height: 1.5; }
+      #quota-command-modal fieldset { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+      #quota-command-modal fieldset legend { padding: 0 6px; font-size: 12px; color: var(--fg-dim); }
       #quota-command-modal progress {
-        width: 100%; height: 8px; accent-color: var(--accent); appearance: none;
-        border: 0; border-radius: 99px; background: var(--bg-input); overflow: hidden;
+        width: 100%; height: 7px; accent-color: var(--accent); appearance: none; -webkit-appearance: none;
+        border: 0; border-radius: 999px; background: color-mix(in srgb, var(--fg) 10%, transparent); overflow: hidden;
       }
-      #quota-command-modal progress::-webkit-progress-bar { background: var(--bg-input); }
-      #quota-command-modal progress::-webkit-progress-value { background: var(--accent); }
+      #quota-command-modal progress::-webkit-progress-bar {
+        background: color-mix(in srgb, var(--fg) 10%, transparent); border-radius: 999px;
+      }
+      #quota-command-modal progress::-webkit-progress-value { background: var(--accent); border-radius: 999px; transition: width 220ms ease; }
+      #quota-command-modal progress[data-tone="warn"]::-webkit-progress-value { background: var(--warning); }
+      #quota-command-modal progress[data-tone="high"]::-webkit-progress-value { background: var(--error); }
       #quota-command-modal pre {
-        padding: 12px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-input);
-        white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
+        padding: 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-input);
+        white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font-size: 12px;
       }
-      .qcc-header { background: var(--bg-elevated); border-bottom: 1px solid var(--border); padding: 14px 20px 10px; }
-      .qcc-row, .qcc-tabs { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+      .qcc-header { background: var(--bg-elevated); border-bottom: 1px solid var(--border); padding: 16px 20px 12px; }
+      .qcc-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
       .qcc-between { justify-content: space-between; }
       .qcc-suite-bar {
         display: flex; gap: 6px; flex-wrap: wrap; align-items: center;
-        margin-top: 8px; padding: 6px 8px; border: 1px solid var(--border);
-        border-radius: 9px; background: var(--bg-input);
+        margin-top: 10px; padding: 6px 10px; border: 1px solid var(--border);
+        border-radius: 10px; background: var(--bg-input);
       }
       .qcc-suite-label { font-size: 11px; color: var(--fg-dim); margin-inline-end: 2px; }
       .qcc-suite-current {
-        padding: 4px 9px; border: 1px solid var(--accent); border-radius: 7px;
-        background: var(--bg-elevated); color: var(--accent); font-size: 12px; font-weight: 650;
+        padding: 4px 10px; border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+        border-radius: 7px; background: var(--bg-elevated); color: var(--accent); font-size: 12px; font-weight: 600;
       }
-      #quota-command-modal .qcc-suite-bar button { padding: 4px 10px; font-size: 12px; }
-      .qcc-tabs { margin-top: 10px; }
-      #quota-command-modal .qcc-tabs [aria-selected="true"], #quota-command-modal .qcc-primary {
-        color: var(--accent); border-color: var(--accent); font-weight: 650;
+      #quota-command-modal .qcc-suite-bar button { min-height: 28px; padding: 4px 10px; font-size: 12px; }
+      .qcc-tabs {
+        display: inline-flex; gap: 3px; flex-wrap: wrap; align-items: center;
+        margin-top: 12px; padding: 3px; border-radius: 10px; background: var(--bg-input);
+        border: 1px solid var(--border);
       }
-      #quota-command-modal .qcc-flush { color: var(--warning); border-color: var(--warning); font-weight: 650; }
-      #qcc-status { padding: 7px 20px; border-bottom: 1px solid var(--border); color: var(--fg-dim); }
+      #quota-command-modal .qcc-tabs button {
+        min-height: 30px; padding: 5px 12px; border: 1px solid transparent; border-radius: 7px;
+        background: transparent; color: var(--fg-dim); font-size: 12.5px;
+      }
+      #quota-command-modal .qcc-tabs button:hover { color: var(--fg-strong); background: color-mix(in srgb, var(--fg) 5%, transparent); }
+      #quota-command-modal .qcc-tabs [aria-selected="true"] {
+        background: var(--bg-elevated); color: var(--fg-strong); border-color: var(--border);
+        font-weight: 600; box-shadow: 0 1px 3px light-dark(rgba(15, 23, 42, 0.08), rgba(0, 0, 0, 0.35));
+      }
+      #quota-command-modal .qcc-primary {
+        background: var(--accent); color: var(--on-accent, #fff); border-color: var(--accent); font-weight: 600;
+      }
+      #quota-command-modal .qcc-primary:hover { filter: brightness(1.06); background: var(--accent); border-color: var(--accent); }
+      #quota-command-modal .qcc-flush {
+        color: var(--warning); border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
+        background: color-mix(in srgb, var(--warning) 9%, var(--bg-elevated)); font-weight: 600;
+      }
+      #quota-command-modal .qcc-flush:hover {
+        background: color-mix(in srgb, var(--warning) 16%, var(--bg-elevated)); border-color: var(--warning);
+      }
+      #quota-command-modal .qcc-restore {
+        color: var(--success); border-color: color-mix(in srgb, var(--success) 45%, var(--border));
+        background: color-mix(in srgb, var(--success) 10%, var(--bg-elevated)); font-weight: 600;
+      }
+      #qcc-status { padding: 8px 20px; border-bottom: 1px solid var(--border); color: var(--fg-dim); font-size: 12.5px; }
       #qcc-status[data-level="error"] { color: var(--error); }
       #qcc-status[data-level="success"] { color: var(--success); }
-      .qcc-body { flex: 1; min-height: 0; overflow: auto; padding: 18px 20px; }
-      .qcc-stack { display: grid; gap: 12px; align-content: start; min-width: 0; }
-      .qcc-grid { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
-      .qcc-kpis { display: grid; gap: 10px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+      .qcc-body { flex: 1; min-height: 0; overflow: auto; padding: 18px 20px 24px; }
+      .qcc-stack { display: grid; gap: 14px; align-content: start; min-width: 0; }
+      .qcc-grid { display: grid; gap: 14px; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+      .qcc-kpis { display: grid; gap: 12px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
       .qcc-card {
-        display: grid; align-content: start; gap: 9px; min-width: 0; overflow-wrap: anywhere; padding: 13px;
-        background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 10px;
+        display: flex; flex-direction: column; gap: 11px; min-width: 0; overflow-wrap: anywhere;
+        padding: 16px 18px; background: var(--bg-elevated); border: 1px solid var(--border);
+        border-radius: 12px; box-shadow: 0 1px 2px light-dark(rgba(15, 23, 42, 0.04), rgba(0, 0, 0, 0.2));
       }
-      .qcc-kpis strong { font-size: 19px; font-variant-numeric: tabular-nums; }
+      .qcc-kpis .qcc-card { padding: 13px 15px; gap: 6px; }
+      .qcc-kpis .qcc-muted { font-size: 11.5px; }
+      .qcc-kpis strong { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
       .qcc-urgent { border-inline-start: 3px solid var(--warning); }
       .qcc-dispatch { border-inline-start: 3px solid var(--accent); }
       .qcc-muted { color: var(--fg-dim); }
-      .qcc-badge { border: 1px solid var(--border-strong); border-radius: 99px; padding: 2px 7px; font-size: 11px; }
+      .qcc-desc { font-size: 12px; line-height: 1.5; color: var(--fg-dim); min-height: 36px; }
+      .qcc-pool-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+      .qcc-pool-title-wrap { display: grid; gap: 4px; min-width: 0; }
+      .qcc-pool-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: var(--fg-dim); }
+      .qcc-badge {
+        display: inline-flex; align-items: center; gap: 4px;
+        border: 1px solid var(--border); border-radius: 999px;
+        background: var(--bg-input); color: var(--fg-dim);
+        padding: 2px 8px; font-size: 11px; font-weight: 500; white-space: nowrap;
+      }
+      .qcc-badge[data-tone="priority"] {
+        border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+        background: color-mix(in srgb, var(--accent) 10%, var(--bg-input));
+        color: var(--accent); font-weight: 600;
+      }
+      .qcc-badge[data-tone="safe"] {
+        border-color: color-mix(in srgb, var(--success) 35%, var(--border));
+        background: color-mix(in srgb, var(--success) 11%, var(--bg-input));
+        color: var(--success); font-weight: 600;
+      }
+      .qcc-badge[data-tone="granted"] {
+        border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+        background: color-mix(in srgb, var(--accent) 11%, var(--bg-input));
+        color: var(--accent); font-weight: 600;
+      }
+      .qcc-badge[data-tone="warn"] {
+        border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
+        background: color-mix(in srgb, var(--warning) 13%, var(--bg-input));
+        color: var(--warning); font-weight: 600;
+      }
+      .qcc-meter {
+        display: grid; align-content: space-between; gap: 8px; min-height: 108px;
+        padding: 12px 14px; border-radius: 10px;
+        background: var(--bg-input); border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+      }
+      .qcc-meter-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+      .qcc-meter-main { font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--fg-strong); }
+      .qcc-meter-sub { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--fg-dim); }
+      .qcc-meter-foot {
+        display: grid; gap: 3px; padding-top: 8px;
+        border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+        font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--fg-dim);
+      }
+      .qcc-meter-live { color: var(--fg); font-weight: 500; }
+      .qcc-policy-fold {
+        border: 1px solid var(--border); border-radius: 10px; background: var(--bg);
+        overflow: hidden;
+      }
+      .qcc-policy-fold > summary {
+        display: flex; align-items: center; justify-content: space-between; gap: 8px;
+        list-style: none; padding: 8px 12px; cursor: pointer;
+        font-size: 12px; color: var(--fg); user-select: none;
+        transition: background 120ms ease;
+      }
+      .qcc-policy-fold > summary::-webkit-details-marker { display: none; }
+      .qcc-policy-fold > summary:hover { background: var(--bg-hover); }
+      .qcc-policy-summary { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+      .qcc-policy-chip {
+        padding: 1px 7px; border-radius: 6px; background: var(--bg-input);
+        color: var(--fg-dim); font-size: 11px; font-variant-numeric: tabular-nums;
+      }
+      .qcc-policy-toggle {
+        flex: none; font-size: 11.5px; color: var(--fg-dim); display: inline-flex; align-items: center; gap: 4px;
+      }
+      .qcc-policy-toggle::after { content: "›"; font-size: 14px; line-height: 1; transition: transform 140ms ease; }
+      .qcc-policy-fold[open] > summary { border-bottom: 1px solid var(--border); background: var(--bg-input); }
+      .qcc-policy-fold[open] .qcc-policy-toggle::after { transform: rotate(90deg); }
+      .qcc-policy-fold > form { padding: 12px; }
+      .qcc-card-footer {
+        display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
+        margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border);
+      }
       .qcc-fields {
-        display: grid; gap: 8px; align-items: end;
-        grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
+        display: grid; gap: 10px 12px; align-items: end;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr));
+      }
+      .qcc-policy-fold .qcc-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .qcc-form-actions {
+        grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 8px;
+        padding-top: 4px;
       }
       .qcc-span { grid-column: 1 / -1; }
       .qcc-table { overflow: auto; }
-      .qcc-table table { width: 100%; border-collapse: collapse; }
-      .qcc-table :is(th,td) { padding: 7px 9px; border-bottom: 1px solid var(--border); text-align: start; }
-      .qcc-table th { color: var(--fg-dim); }
+      .qcc-table table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+      .qcc-table :is(th,td) { padding: 9px 10px; border-bottom: 1px solid var(--border); text-align: start; }
+      .qcc-table th { color: var(--fg-dim); font-weight: 600; font-size: 11.5px; }
       .qcc-results { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
-      .qcc-results button { width: 100%; text-align: start; overflow-wrap: anywhere; }
+      .qcc-results button { width: 100%; text-align: start; overflow-wrap: anywhere; justify-content: flex-start; }
       .qcc-reader pre, .qcc-dispatch pre { max-height: 360px; overflow: auto; }
       #quota-command-modal summary { cursor: pointer; color: var(--fg-strong); }
-      #quota-command-modal details[open] summary { margin-bottom: 10px; }
-      @container qcc (max-width: 700px) {
+      #quota-command-modal details:not(.qcc-policy-fold)[open] summary { margin-bottom: 10px; }
+      @container qcc (max-width: 760px) {
         .qcc-grid { grid-template-columns: minmax(0, 1fr); }
         .qcc-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       }
@@ -151,39 +301,73 @@
     const live = pool.live || {};
     const known = Number.isFinite(pool.effective_used_pct);
     const isMiniMax = pool.id === 'minimax_5h';
+    const nightlyEnabled = live.nightly_ingest_enabled !== false;
+    const nightlyWindow = live.nightly_ingest_window || (nightlyEnabled ? '19:00–23:59' : '已关闭');
+    const nightlyMax = live.nightly_ingest_max_papers ?? 24;
+    const nightly = live.nightly_ingest || null;
+    const reportPath = typeof nightly?.report_path === 'string' ? nightly.report_path.trim() : '';
     const isAntigravity = pool.id.startsWith('antigravity_');
     const status = pool.mode === 'flush' ? 'FLUSH 清仓中' : live.phase
       || (pool.mode === 'granted' ? '定量态' : '保护态');
+    const statusTone = (pool.mode === 'flush' || /WAIT|LIMIT|EXHAUST/i.test(String(status))) ? 'warn'
+      : pool.mode === 'granted' ? 'granted' : 'safe';
+    const priorityTone = pool.priority_label === 'P0' ? 'priority' : '';
+    const barTone = known ? (pool.effective_used_pct >= 85 ? 'high' : pool.effective_used_pct >= 65 ? 'warn' : '') : '';
     const reset = live.next_reset_at || pool.next_reset_at || pool.manual_reset_at;
     return `<article class="qcc-card${pool.urgent_expiring ? ' qcc-urgent' : ''}" ${dataAttr('pool', pool.id)}>
-      <div class="qcc-row qcc-between"><h3>${escapeHtml(pool.name)}</h3>
-        <div class="qcc-row">${badge(pool.priority_label)}${badge(status)}</div></div>
-      <div class="qcc-row qcc-muted">${escapeHtml(pool.cycle_label)} ${badge(pool.role_label)}${pool.urgent_expiring ? badge('临近重置') : ''}</div>
-      <p class="qcc-muted" title="${escapeHtml(pool.model_hint)}">${escapeHtml(pool.role_description)}</p>
-      ${known ? `<div class="qcc-row qcc-between"><strong>已用 ${metric(pool.effective_used_pct, '%')}</strong>
-        <span>剩余 ${metric(pool.effective_remaining_pct, '%')} · 后台可用 ${metric(pool.background_allowed_pct, '%')}</span></div>
-        <progress aria-label="已用配额" max="100" value="${escapeHtml(pool.effective_used_pct)}"></progress>`
-        : '<strong>待校准</strong>'}
-      <p class="qcc-muted">重置 ${escapeHtml(reset || '—')} <span data-qcc-reset></span></p>
-      ${isMiniMax ? `<p>本窗口 ${metric(live.window_total_tokens)} Token · 缓存命中 ${metric(live.cache_hit_rate_pct, '%')}</p>` : ''}
-      ${isAntigravity ? `<p>近 7 天 ${metric(live.calls_7d)} 次调用 · ${metric(live.tokens_7d)} Token</p>` : ''}
-      <form class="qcc-fields" ${dataAttr('form', 'pool')} ${dataAttr('id', pool.id)}>
-        ${select('策略模式', 'mode', MODES, pool.mode)}
-        ${percent('个人保留 %', 'user_reserve_pct', pool.user_reserve_pct, true)}
-        ${percent('定量授权 %', 'grant_budget_pct', pool.grant_budget_pct, true)}
-        ${field('授权 Token（可选）', 'grant_tokens', pool.grant_tokens, 'type="number" min="1" step="1"')}
-        ${field('重置前提醒（分钟）', 'auto_flush_before_reset_min', pool.auto_flush_before_reset_min, 'type="number" min="0" max="1440" step="1" required')}
-        ${isAntigravity ? percent('手动校准已用 %', 'manual_used_pct', pool.manual_used_pct)
-          + field('手动重置时间（ISO 8601）', 'manual_reset_at', pool.manual_reset_at, 'placeholder="2026-12-03T00:00:00+08:00"') : ''}
-        ${field('备注', 'notes', pool.notes)}
-        ${submit('保存策略', 'save-pool', dataAttr('save-pool', pool.id))}
-      </form>
-      <div class="qcc-row">
-        ${pool.mode === 'flush' ? button('🛡️ 恢复保护态', 'restore', dataAttr('restore', pool.id))
+      <div class="qcc-pool-head">
+        <div class="qcc-pool-title-wrap">
+          <h3>${escapeHtml(pool.name)}</h3>
+          <div class="qcc-pool-meta"><span>${escapeHtml(pool.cycle_label)}</span>${badge(pool.role_label)}${pool.urgent_expiring ? badge('临近重置', 'warn') : ''}</div>
+        </div>
+        <div class="qcc-row">${badge(pool.priority_label, priorityTone)}${badge(status, statusTone)}</div>
+      </div>
+      <p class="qcc-desc" title="${escapeHtml(pool.model_hint)}">${escapeHtml(pool.role_description)}</p>
+      <div class="qcc-meter">
+        ${known ? `<div class="qcc-meter-top"><strong class="qcc-meter-main">已用 ${metric(pool.effective_used_pct, '%')}</strong>
+          <span class="qcc-meter-sub">剩余 ${metric(pool.effective_remaining_pct, '%')} · 后台可用 ${metric(pool.background_allowed_pct, '%')}</span></div>
+          <progress aria-label="已用配额" max="100" value="${escapeHtml(pool.effective_used_pct)}"${barTone ? ` data-tone="${barTone}"` : ''}></progress>`
+          : `<div class="qcc-meter-top"><strong class="qcc-meter-main">待校准</strong>
+          <span class="qcc-meter-sub">展开下方策略可手动校准</span></div>`}
+        <div class="qcc-meter-foot">
+          <p title="${escapeHtml(reset || '')}">重置 ${escapeHtml(formatResetAt(reset))} <span data-qcc-reset></span></p>
+          ${isMiniMax ? `<p class="qcc-meter-live">本窗口 ${metric(live.window_total_tokens)} Token · 缓存命中 ${metric(live.cache_hit_rate_pct, '%')}</p>
+            <p class="qcc-meter-live">🌙 夜间新论文专窗：${escapeHtml(nightlyWindow)}${nightlyEnabled ? `（每晚最多 ${metric(nightlyMax)} 篇）` : ''}${live.nightly_ingest_running ? ' · 拉取中' : ''}</p>
+            ${nightly?.last_ingest_date ? `<p class="qcc-meter-live">最近入库 ${escapeHtml(nightly.last_ingest_date)} · 新增 ${metric(nightly.ingested_count)} 篇（全文 ${metric(nightly.fulltext_count)} 篇）</p>` : ''}` : ''}
+          ${isAntigravity ? `<p class="qcc-meter-live">近 7 天 ${metric(live.calls_7d)} 次调用 · ${metric(live.tokens_7d)} Token</p>` : ''}
+        </div>
+      </div>
+      <details class="qcc-policy-fold">
+        <summary>
+          <span class="qcc-policy-summary">
+            <span>策略</span>
+            <span class="qcc-policy-chip">${escapeHtml(modeLabel(pool.mode))}</span>
+            <span class="qcc-policy-chip">保留 ${metric(pool.user_reserve_pct, '%')}</span>
+            <span class="qcc-policy-chip">授权 ${metric(pool.grant_budget_pct, '%')}</span>
+          </span>
+          <span class="qcc-policy-toggle">调整</span>
+        </summary>
+        <form class="qcc-fields" ${dataAttr('form', 'pool')} ${dataAttr('id', pool.id)}>
+          ${select('策略模式', 'mode', MODES, pool.mode)}
+          ${percent('个人保留 %', 'user_reserve_pct', pool.user_reserve_pct, true)}
+          ${percent('定量授权 %', 'grant_budget_pct', pool.grant_budget_pct, true)}
+          ${field('授权 Token（可选）', 'grant_tokens', pool.grant_tokens, 'type="number" min="1" step="1" placeholder="不限"')}
+          ${field('重置前提醒（分钟）', 'auto_flush_before_reset_min', pool.auto_flush_before_reset_min, 'type="number" min="0" max="1440" step="1" required')}
+          ${isAntigravity ? percent('手动校准已用 %', 'manual_used_pct', pool.manual_used_pct)
+            + field('手动重置时间（ISO 8601）', 'manual_reset_at', pool.manual_reset_at, 'placeholder="2026-12-03T00:00:00+08:00"') : ''}
+          ${field('备注', 'notes', pool.notes, 'placeholder="添加备注…"')}
+          <div class="qcc-form-actions">${submit('保存策略', 'save-pool', `class="qcc-primary" ${dataAttr('save-pool', pool.id)}`)}</div>
+        </form>
+      </details>
+      <div class="qcc-card-footer">
+        ${pool.mode === 'flush' ? button('🛡️ 恢复保护态', 'restore', `class="qcc-restore" ${dataAttr('restore', pool.id)}`)
           : button('🔥 剩余全清仓', 'flush', `class="qcc-flush" ${dataAttr('flush', pool.id)}`)}
         ${isMiniMax ? (live.running
           ? button('⏹ 停止守护', 'minimax', dataAttr('minimax', 'stop'))
           : button('▶ 启动 12路 max_yield', 'minimax', dataAttr('minimax', 'start'))) : ''}
+        ${isMiniMax ? button(live.nightly_ingest_running ? '⏳ 新论文拉取中' : '📥 立即拉取新论文',
+          'nightly-ingest', live.nightly_ingest_running ? 'disabled' : '') : ''}
+        ${isMiniMax && reportPath ? button('📄 查看入库报告', 'open-doc', dataAttr('path', reportPath)) : ''}
       </div>
     </article>`;
   }
@@ -213,6 +397,7 @@
   const CHARTER_FLAGS = [
     ['allow_codebase_audit', '代码库审计'], ['allow_four_part_backfill', '四件套回填'],
     ['allow_frontier_exploration', '前沿探索'],
+    ['nightly_ingest_enabled', '每日夜间 5h 专窗自动拉取并精读新论文'],
   ];
 
   function tasksView(data) {
@@ -225,8 +410,10 @@
           ${projects.map(project => checkbox(project.title, 'allowed_project_ids', allowed.includes(project.id), project.id)).join('')
             || empty('暂无活跃项目。')}
         </div></fieldset>
-        <div class="qcc-row">${CHARTER_FLAGS.map(([key, label]) => checkbox(label, key, charter[key])).join('')}</div>
+        <div class="qcc-row">${CHARTER_FLAGS.map(([key, label]) => checkbox(label, key, charter[key] ?? (key === 'nightly_ingest_enabled'))).join('')}</div>
         <div class="qcc-fields">
+          ${field('夜间专窗时段（24h，如 19-23）', 'nightly_ingest_window', charter.nightly_ingest_window ?? '19-23', 'pattern="([01]?[0-9]|2[0-3])-([01]?[0-9]|2[0-3])" placeholder="19-23" required')}
+          ${field('每晚最多拉取篇数', 'nightly_ingest_max_papers', charter.nightly_ingest_max_papers ?? 24, 'type="number" min="1" max="60" step="1" required')}
           ${percent('探索额度 %', 'exploration_ratio_pct', charter.exploration_ratio_pct, true)}
           ${field('当前研究重点', 'custom_focus', charter.custom_focus)}
           <label class="qcc-span">红线（每行一条）<textarea name="redlines">${escapeHtml(list(charter.redlines).join('\n'))}</textarea></label>
@@ -420,7 +607,12 @@
       else if (remaining <= 0) output.textContent = '· 已到重置时间';
       else {
         const seconds = Math.ceil(remaining);
-        output.textContent = `· ${Math.floor(seconds / 3600)} 小时 ${Math.floor(seconds / 60) % 60} 分 ${seconds % 60} 秒`;
+        const days = Math.floor(seconds / 86400);
+        const hours = Math.floor((seconds % 86400) / 3600);
+        const mins = Math.floor((seconds % 3600) / 60);
+        if (days > 0) output.textContent = `· 约 ${days} 天 ${hours} 小时`;
+        else if (hours > 0) output.textContent = `· ${hours} 小时 ${mins} 分`;
+        else output.textContent = `· ${mins} 分 ${seconds % 60} 秒`;
       }
     }
   }
@@ -461,7 +653,7 @@
     banner.hidden = !message;
   }
 
-  async function request(state, key, url, {method = 'GET', body, label, receive}) {
+  async function request(state, key, url, {method = 'GET', body, label, receive, acceptUnavailable = false}) {
     if (!active(state)) return false;
     state.requests.get(key)?.abort();
     const controller = new AbortController();
@@ -478,7 +670,7 @@
       if (!response.ok) throw new Error('HTTP ' + response.status);
       const payload = response.status === 204 ? {} : await response.json();
       if (!current()) return false;
-      if (['error', 'unavailable'].includes(payload?.status) || payload?.ok === false) {
+      if (payload?.status === 'error' || (!acceptUnavailable && payload?.status === 'unavailable') || payload?.ok === false) {
         throw new Error(payload.message || payload.detail || payload.error || '服务返回错误');
       }
       receive(payload);
@@ -571,7 +763,8 @@
     let message = '';
     let level = 'success';
     try {
-      const ok = await request(state, 'mutation', url, {method, body, label, receive(data) {
+      const nightlyIngest = url === CENTER + '/nightly-ingest/run';
+      const ok = await request(state, 'mutation', url, {method, body, label, acceptUnavailable: nightlyIngest, receive(data) {
         if (flush) {
           state.flushing = null;
           if (!data?.dispatch_plan) throw new Error('服务未返回调度方案，请刷新确认配额池状态');
@@ -584,6 +777,16 @@
           }
         }
         if (data?.requested_cache_mode) message = 'MiniMax 已启动，实际缓存模式为 ' + data.cache_mode + '。';
+        if (nightlyIngest) {
+          if (data?.status === 'unavailable') {
+            level = 'error';
+            message = data.message || '当前环境不支持该操作。';
+          } else if (data?.already_running && data.max_new_papers !== undefined) {
+            message = data.message || '新论文拉取已在后台运行中。';
+          } else if (data?.action === 'start' && data.log_path) {
+            message = '已启动新论文拉取（PID ' + data.pid + '，上限 ' + data.max_new_papers + ' 篇）。';
+          }
+        }
       }});
       if (!ok || !active(state) || state.mutation !== operation) return;
       status(state, message || label + '成功。', level);
@@ -632,6 +835,8 @@
       return mutate(state, CENTER + '/charter', 'PUT', {
         allowed_project_ids: [...retainedIds, ...allowed.map(node => node.value)],
         ...Object.fromEntries(CHARTER_FLAGS.map(([key]) => [key, input(form, key).checked])),
+        nightly_ingest_window: value(form, 'nightly_ingest_window').trim(),
+        nightly_ingest_max_papers: digit(form, 'nightly_ingest_max_papers'),
         exploration_ratio_pct: digit(form, 'exploration_ratio_pct'),
         redlines: value(form, 'redlines').split('\n').map(line => line.trim()).filter(Boolean),
         custom_focus: value(form, 'custom_focus').trim(),
@@ -709,6 +914,20 @@
           decision_note: value(card, 'decision_note').trim(),
           promote_to_task: data.qccDecision === 'accepted',
         }, '保存提案决策', control);
+      }
+      case 'nightly-ingest': return mutate(state, CENTER + '/nightly-ingest/run', 'POST',
+        {force: true}, '启动新论文拉取', control);
+      case 'open-doc': {
+        if (!data.qccPath) return;
+        state.docPath = data.qccPath;
+        state.doc = null;
+        if (state.tab !== 'knowledge') {
+          state.tab = 'knowledge';
+          render(state);
+          find(state, '.qcc-body').scrollTop = 0;
+        }
+        status(state);
+        return Promise.all([loadAudit(state), preview(state)]);
       }
       case 'preview':
         state.docPath = data.qccPath;

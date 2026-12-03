@@ -7,6 +7,17 @@ and this project adheres to [Conventional Commits](https://www.conventionalcommi
 
 ---
 
+## [1.1.3] - 2026-12-03 (配额总控 UI 视觉重塑、M32 夜间新论文入库与 M34 自定义 CLI 扩展)
+
+### Features
+- **M32 夜间新论文自动入库与专窗联动**：新增 `scripts/nightly_paper_ingest.py` 与 `/api/quota-center/nightly-ingest` 接口，支持每日夜间专窗（可配置每晚篇数上限）与配额总控卡片内一键「📥 立即拉取新论文」及「📄 查看入库报告」，并在知识库中直接预览入库报告。
+- **M34 Pi / Hermes 与自定义 CLI 引擎接入**：新增 `core/custom_cli.py` 并全链路接入设置页、首次配置向导、聊天 Composer、预算接力、代码工作台、多方案工作台、子智能体小队与飞书 IM `/model` 命令，支持在本地自由扩展自定义 CLI 引擎。
+
+### UI Improvements
+- **多池配额调度总控 UI 全面精修**：重构 `quota-command-center.js` 四池配额卡片与表单控件——统一 `<input>` / `<select>` 高度为 `34px`，去除 macOS/WebKit 原生数字框双箭头微调器并改用自定义下拉箭头；低频 6 项策略表单默认收纳为一行策略摘要抽屉（点击展开 2 列齐整表单与右对齐保存）；顶部升级为等高内嵌配额仪表盘 + 动态色进度条 + 语义化优先/状态徽章；原始 UTC ISO 重置时间格式化为本地可读时间与友好倒计时；升级分段胶囊页签栏与对齐页脚操作栏。
+
+---
+
 ## [1.1.2] - 2026-12-03 (顶栏运行态浮层 UI 精修)
 
 ### UI Improvements

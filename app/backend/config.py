@@ -327,7 +327,7 @@ def _assert_llm_secret_origin_isolated(current_llm, candidate_llm, *, key_explic
     # 与运行时一致：未识别的提供方也会走 OpenAI 兼容客户端并发送密钥。
     candidate_provider = getattr(candidate_llm, "provider", "")
     provider = str(candidate_provider or "").strip().lower() or "ollama"
-    if provider in {"ollama", "codex_cli", "minimax_code", "claude_code", "antigravity_cli"}:
+    if provider in {"ollama", "codex_cli", "minimax_code", "claude_code", "antigravity_cli", "pi_cli", "hermes_cli"}:
         return
     current_url = str(getattr(current_llm, "llm_base_url", "") or "").rstrip("/")
     candidate_url = str(getattr(candidate_llm, "llm_base_url", "") or "").rstrip("/")

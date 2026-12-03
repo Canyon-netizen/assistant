@@ -109,6 +109,9 @@ def default_state():
             "所有探索产出必须收束为高信噪比决策提案卡，等待人工采纳",
         ],
         "custom_focus": "",
+        "nightly_ingest_enabled": True,
+        "nightly_ingest_window": "19-23",
+        "nightly_ingest_max_papers": 24,
         "updated_at": _now().isoformat(),
     }
     return dict(pools=pools, charter=charter, tasks=[], proposals=[])
@@ -249,8 +252,50 @@ def pid_alive(pid):
         return False
 
 
-def probe_minimax_live(quota_dir=None):
-    work_dir, state = _minimax_state(quota_dir)
+def validate_nightly_window(value: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(
+        r"(?:[01]?[0-9]|2[0-3])-(?:[01]?[0-9]|2[0-3])", value.strip(),
+    ):
+        raise ValueError("夜间专窗时段须为 0-23 小时范围，例如 19-23")
+    start, end = map(int, value.strip().split("-"))
+    return f"{start}-{end}"
+
+
+def format_nightly_window(window: str | None, enabled: bool = True) -> str:
+    if not enabled:
+        return "已关闭"
+    try:
+        start, end = map(int, validate_nightly_window(window or "19-23").split("-"))
+    except ValueError:
+        return "19:00–23:59"
+    return f"{start:02d}:00–{end:02d}:59"
+
+
+def _effective_nightly_policy(charter=None, data_dir=None) -> tuple[bool, str, int]:
+    if charter is None:
+        charter = _read_state(_data_dir(data_dir) / _STATE_FILE)["charter"]
+    enabled = bool(charter.get("nightly_ingest_enabled", True))
+    try:
+        window = validate_nightly_window(charter.get("nightly_ingest_window", "19-23"))
+    except ValueError:
+        window = "19-23"
+    limit = charter.get("nightly_ingest_max_papers", 24)
+    if type(limit) is not int or not 1 <= limit <= 60:
+        limit = 24
+    return enabled, window, limit
+
+
+def nightly_policy_fields(*, charter=None, data_dir=None):
+    enabled, window, limit = _effective_nightly_policy(charter, data_dir)
+    return dict(nightly_ingest_enabled=enabled,
+                nightly_ingest_window=format_nightly_window(window, enabled),
+                nightly_ingest_window_raw=window, nightly_ingest_max_papers=limit)
+
+
+def probe_minimax_live(quota_dir=None, *, charter=None, data_dir=None):
+    work_dir, state = _minimax_state(quota_dir, data_dir)
+    receipt_pid = _read_object(work_dir / "nightly_ingest_ui.json").get("pid")
+    ingest_pid = receipt_pid if _nightly_ingest_pid(receipt_pid) else None
     stats = state.get("stats")
     stats = stats if isinstance(stats, dict) else {}
     totals = state.get("lifetime")
@@ -277,7 +322,10 @@ def probe_minimax_live(quota_dir=None):
                 window_notes_written=_count(stats.get("notes_written")),
                 lifetime_total_tokens=_count(totals.get("total_tokens")),
                 exhausted_models=[m for m in exhausted if isinstance(m, str)] if isinstance(exhausted, list) else [],
-                used_pct=100.0 if reached else None, reached=reached, work_dir=str(work_dir))
+                used_pct=100.0 if reached else None, reached=reached, work_dir=str(work_dir),
+                nightly_ingest=_read_object(work_dir / "nightly_ingest_state.json") or None,
+                nightly_ingest_running=ingest_pid is not None, nightly_ingest_pid=ingest_pid,
+                **nightly_policy_fields(charter=charter, data_dir=data_dir))
 
 
 def _readonly_db(path):
@@ -376,9 +424,9 @@ def probe_analytics_pool_usage(pool_id, data_dir=None):
     return dict(source="usage_analytics_db", calls_7d=calls, tokens_7d=tokens)
 
 
-def read_telemetry():
+def read_telemetry(*, charter=None):
     return {
-        "minimax_5h": probe_minimax_live(),
+        "minimax_5h": probe_minimax_live(charter=charter),
         "codex_weekly": probe_codex_live(),
         **{pool_id: probe_analytics_pool_usage(pool_id) for pool_id in POOL_IDS[2:]},
     }
@@ -698,6 +746,7 @@ def build_flush_dispatch_plan(pool_id, state, projects):
                 capacity -= amount
         selected = bounded
     tier1 = sum(task["tier"] == "main" for task in selected)
+    enabled, window, max_papers = _effective_nightly_policy(charter)
     instructions = [
         f"配额池 {pool_id}。请按 Scope Charter 执行任务。",
         "允许项目：" + (", ".join(charter["allowed_project_ids"]) if allowed else
@@ -706,6 +755,7 @@ def build_flush_dispatch_plan(pool_id, state, projects):
         f"代码审计：{'允许' if charter['allow_codebase_audit'] else '禁止'}",
         f"4-part 回填：{'允许' if charter['allow_four_part_backfill'] else '禁止'}",
         f"自由探索：{'允许' if can_explore else '禁止'}。探索预算上限 {charter['exploration_ratio_pct']}%。",
+        f"夜间新论文专窗：{format_nightly_window(window, enabled)}（上限 {max_papers} 篇）",
         "红线：", *[f"- {line}" for line in charter["redlines"]],
         "派发队列（Tier-1 → Tier-2）。仅执行队列中标为 queued 的任务。",
     ]
@@ -727,7 +777,9 @@ def build_flush_dispatch_plan(pool_id, state, projects):
     if pool_id == "minimax_5h":
         directory, _ = _minimax_state()
         mode = _supported_cache_mode("max_yield")
-        result["dispatch_command"] = shlex.join(_daemon_command(directory, paths.data_root(), mode, 12, "low"))
+        result["dispatch_command"] = shlex.join(
+            _daemon_command(directory, paths.data_root(), mode, 12, "low", charter=charter)
+        )
     elif pool_id == "codex_weekly":
         runner, available = resolve_codex_runner()
         result["dispatch_command"] = shlex.join([runner, prompt])
@@ -742,11 +794,23 @@ def _daemon_script():
     return paths.resource_root() / "scripts" / "minimax_quota_daemon.py"
 
 
-def _daemon_command(out_dir, data_dir, cache_mode, workers, effort):
+def _daemon_script_supports_nightly() -> bool:
+    try:
+        return "--nightly-ingest-window" in _daemon_script().read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return True
+
+
+def _daemon_command(out_dir, data_dir, cache_mode, workers, effort, *, charter=None):
     executable = "python3" if paths.is_frozen() else sys.executable
-    return [executable, "-u", str(_daemon_script()), "run", "--out-dir", str(out_dir),
-            "--data-dir", str(data_dir), "--cache-mode", cache_mode, "--workers", str(workers),
-            "--models", _MINIMAX_MODEL, "--effort", effort, "--probe-near-s", "60", "--probe-far-s", "300"]
+    command = [executable, "-u", str(_daemon_script()), "run", "--out-dir", str(out_dir),
+               "--data-dir", str(data_dir), "--cache-mode", cache_mode, "--workers", str(workers),
+               "--models", _MINIMAX_MODEL, "--effort", effort, "--probe-near-s", "60", "--probe-far-s", "300"]
+    if _daemon_script_supports_nightly():
+        enabled, window, limit = _effective_nightly_policy(charter, data_dir)
+        command.extend(["--nightly-ingest-window", window if enabled else "off",
+                        "--nightly-ingest-max-papers", str(limit)])
+    return command
 
 
 def _process_command_line(pid):
@@ -767,37 +831,46 @@ def _process_command_line(pid):
     return command or None
 
 
-def _daemon_pid(pid):
+def _python_script_args(pid, script):
     if not pid_alive(pid):
-        return False
+        return None
     command = _process_command_line(pid)
     if not command:
-        return False
+        return None
     windows = _is_windows()
     try:
         tokens = [tok.strip('"') for tok in shlex.split(command, posix=not windows)]
     except ValueError:
         tokens = command.split()
     if len(tokens) < 2:
-        return False
+        return None
     exe_name = re.split(r"[/\\]", tokens[0])[-1]
     if not re.fullmatch(r"[Pp]ython(?:w|[0-9.]+)?(?:\.exe)?", exe_name):
-        return False
+        return None
     index = 1
     if index < len(tokens) and tokens[index] == "-u":
         index += 1
     if index >= len(tokens):
-        return False
+        return None
     script_token = tokens[index]
-    expected = str(_daemon_script())
+    expected = str(script)
     script_name = re.split(r"[/\\]", script_token)[-1]
-    if script_token != expected and script_name.lower() != "minimax_quota_daemon.py":
-        return False
-    if index + 1 < len(tokens):
-        nxt = tokens[index + 1]
-        if nxt != "run" and not nxt.startswith("--"):
-            return False
-    return True
+    if script_token != expected and script_name.lower() != script.name.lower():
+        return None
+    return tokens[index + 1:]
+
+
+def _daemon_pid(pid):
+    args = _python_script_args(pid, _daemon_script())
+    return args is not None and (not args or args[0] == "run" or args[0].startswith("--"))
+
+
+def _nightly_ingest_script() -> Path:
+    return paths.resource_root() / "scripts" / "nightly_paper_ingest.py"
+
+
+def _nightly_ingest_pid(pid) -> bool:
+    return _python_script_args(pid, _nightly_ingest_script()) is not None
 
 
 def _terminate_windows_pid(pid):
@@ -850,6 +923,18 @@ def _supported_cache_mode(requested):
     return requested
 
 
+def _spawn_detached(command, log_path):
+    popen_kwargs = dict(stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    if _is_windows():
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        if flags:
+            popen_kwargs["creationflags"] = flags
+    else:
+        popen_kwargs["start_new_session"] = True
+    with log_path.open("ab") as log:
+        return subprocess.Popen(command, stdout=log, **popen_kwargs)
+
+
 def control_minimax_daemon(action: Literal["start", "stop"], *, cache_mode="max_yield",
                            workers=12, effort="low", quota_dir=None, data_dir=None, restart=False):
     if action not in ("start", "stop"):
@@ -899,16 +984,10 @@ def control_minimax_daemon(action: Literal["start", "stop"], *, cache_mode="max_
                     raise OSError("MiniMax 守护进程尚未退出")
                 time.sleep(0.1)
         actual_mode = _supported_cache_mode(cache_mode)
-        command = _daemon_command(out_dir, _data_dir(data_dir), actual_mode, workers, effort)
-        popen_kwargs = dict(stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT)
-        if _is_windows():
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            if flags:
-                popen_kwargs["creationflags"] = flags
-        else:
-            popen_kwargs["start_new_session"] = True
-        with (out_dir / "daemon_ui_control.log").open("ab") as log:
-            proc = subprocess.Popen(command, stdout=log, **popen_kwargs)
+        resolved_data = _data_dir(data_dir)
+        charter = _read_state(resolved_data / _STATE_FILE)["charter"]
+        command = _daemon_command(out_dir, resolved_data, actual_mode, workers, effort, charter=charter)
+        proc = _spawn_detached(command, out_dir / "daemon_ui_control.log")
         atomic_json_write(receipt, {"pid": proc.pid})
         result = dict(status="ok", action="start", pid=proc.pid, cache_mode=actual_mode, workers=workers)
         if actual_mode != cache_mode:
@@ -916,10 +995,44 @@ def control_minimax_daemon(action: Literal["start", "stop"], *, cache_mode="max_
         return result
 
 
+def trigger_nightly_ingest(data_dir=None, quota_dir=None, *, force=True, max_new_papers=None) -> dict:
+    if paths.is_frozen():
+        return dict(status="unavailable", action="start", reason="frozen_runtime",
+                    message="当前安装包运行环境不支持通过内置入口启动夜间拉取脚本。")
+    script = _nightly_ingest_script()
+    if not script.is_file():
+        return dict(status="unavailable", action="start", reason="missing_script", script=str(script),
+                    message=f"未找到夜间拉取脚本：{script}")
+    resolved_data = _data_dir(data_dir)
+    out_dir, _ = _minimax_state(quota_dir, data_dir)
+    limit = max_new_papers
+    if limit is None:
+        limit = _effective_nightly_policy(data_dir=data_dir)[2]
+    elif type(limit) is not int or not 1 <= limit <= 60:
+        raise ValueError("max_new_papers 须为 1 到 60 的整数")
+    with _file_lock(out_dir / "nightly_ingest_ui.lock"):
+        receipt = out_dir / "nightly_ingest_ui.json"
+        pid = _read_object(receipt).get("pid")
+        if _nightly_ingest_pid(pid):
+            return dict(status="ok", action="start", already_running=True, pid=pid,
+                        max_new_papers=limit, message=f"新论文拉取已在后台运行中（PID {pid}）。")
+        command = [sys.executable, "-u", str(script), "--data-dir", str(resolved_data),
+                   "--out-dir", str(out_dir), "--max-new-papers", str(limit)]
+        if force:
+            command.append("--force")
+        log_path = out_dir / "nightly_ingest_ui.log"
+        proc = _spawn_detached(command, log_path)
+        atomic_json_write(receipt, dict(pid=proc.pid, started_at=_now().isoformat(),
+                                        max_new_papers=limit, force=bool(force)))
+        return dict(status="ok", action="start", already_running=False, pid=proc.pid,
+                    max_new_papers=limit, force=bool(force), log_path=str(log_path))
+
+
 def minimax_autostart_in_scope(state):
     """守护进程独立排队。仅在内置范围与默认授权一致时允许从清仓自动启动。"""
     charter = state["charter"]
     baseline = default_state()["charter"]
-    return (all(charter[key] == value for key, value in baseline.items() if key != "updated_at")
+    ignored = {"updated_at", "nightly_ingest_enabled", "nightly_ingest_window", "nightly_ingest_max_papers"}
+    return (all(charter[key] == value for key, value in baseline.items() if key not in ignored)
             and state["pools"]["minimax_5h"]["grant_tokens"] is None
             and not any(task["status"] in _OPEN for task in state["tasks"]))

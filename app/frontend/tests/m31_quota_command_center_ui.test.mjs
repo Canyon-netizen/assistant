@@ -287,6 +287,56 @@ test('MiniMax 启停使用 12 路 max_yield，MiniMax 清仓保留 CLI 和守护
   assert.match(h.find('status').textContent, /清仓已授权.*范围限制/);
 });
 
+test('MiniMax 展示夜间专窗和最近入库，并在知识库打开报告', async () => {
+  const reportPath = 'nightly_ingests/2026-12-03_ingest_report.md';
+  const docUrl = KNOWLEDGE + '/doc?path=nightly_ingests%2F2026-12-03_ingest_report.md';
+  const h = harness({reply(call) {
+    if (call.url === docUrl) {
+      return response({indexed: true, document: {rel_path: reportPath, title: '入库报告', body: '已入库 40 篇'}});
+    }
+  }});
+  Object.assign(h.overview.pools[0].live, {
+    nightly_ingest_enabled: true, nightly_ingest_window: '19:00–23:59', nightly_ingest_max_papers: 24,
+    nightly_ingest: {last_ingest_date: '2026-12-03', ingested_count: 40, fulltext_count: 40, report_path: ' ' + reportPath + ' '},
+  });
+  await h.ui.open();
+  const card = h.byData('pool', IDS[0]);
+  assert.ok(card.textContent.includes('夜间新论文专窗：19:00–23:59（每晚最多 24 篇）'));
+  assert.ok(card.textContent.includes('最近入库 2026-12-03 · 新增 40 篇（全文 40 篇）'));
+  assert.equal(h.action('nightly-ingest', card).textContent, '📥 立即拉取新论文');
+  const report = h.action('open-doc', card);
+  assert.equal(report.textContent, '📄 查看入库报告');
+  await report.emit('click');
+  assert.equal(h.ui.getState().tab, 'knowledge');
+  h.assertRequest('GET', KNOWLEDGE + '/audit-findings?limit=50');
+  h.assertRequest('GET', docUrl);
+  assert.equal(h.find('reader').querySelector('pre').textContent, '已入库 40 篇');
+});
+
+test('手动拉取新论文显示启动、已运行和不可用反馈', async () => {
+  const url = CENTER + '/nightly-ingest/run';
+  const started = {status: 'ok', action: 'start', pid: 12345, max_new_papers: 24};
+  for (const [result, message, level] of [
+    [{...started, already_running: false, log_path: 'ingest.log'}, '已启动新论文拉取（PID 12345，上限 24 篇）。', 'success'],
+    [{...started, already_running: true, message: '新论文拉取已在后台运行中（PID 12345）。'}, '新论文拉取已在后台运行中（PID 12345）。', 'success'],
+    [{status: 'unavailable', action: 'start'}, '当前环境不支持该操作。', 'error'],
+  ]) {
+    const h = harness({reply(call, data) {
+      if (call.url !== url) return;
+      data.pools[0].live.nightly_ingest_running = result.status === 'ok';
+      return response(result);
+    }});
+    await h.ui.open();
+    await h.action('nightly-ingest').emit('click');
+    h.assertRequest('POST', url, {force: true});
+    assert.equal(h.find('status').textContent, message);
+    assert.equal(h.find('status').dataset.level, level);
+    const control = h.action('nightly-ingest');
+    assert.equal(control.disabled, result.status === 'ok');
+    if (control.disabled) assert.equal(control.textContent, '⏳ 新论文拉取中');
+  }
+});
+
 test('保存边界宪章，创建两级任务，导入审计并更新和删除队列条目', async () => {
   const h = harness({reply(call, data) {
     if (call.url === CENTER + '/tasks/' + encodeURIComponent(task.id)) {
@@ -296,6 +346,15 @@ test('保存边界宪章，创建两级任务，导入审计并更新和删除�
   }});
   await h.ui.open({initialTab: 'tasks'});
   const scope = h.form('charter');
+  const enabled = h.field(scope, 'nightly_ingest_enabled');
+  const window = h.field(scope, 'nightly_ingest_window');
+  const maxPapers = h.field(scope, 'nightly_ingest_max_papers');
+  assert.equal(enabled.checked, true);
+  assert.equal(window.value, '19-23');
+  assert.equal(maxPapers.value, '24');
+  enabled.checked = false;
+  window.value = '20-22';
+  maxPapers.value = '36';
   h.field(scope, 'allowed_project_ids').checked = true;
   h.field(scope, 'allow_codebase_audit').checked = false;
   h.field(scope, 'exploration_ratio_pct').value = '42';
@@ -304,6 +363,7 @@ test('保存边界宪章，创建两级任务，导入审计并更新和删除�
   await scope.emit('submit');
   h.assertRequest('PUT', CENTER + '/charter', {
     ...charter, allowed_project_ids: ['archived', 'p1'], allow_codebase_audit: false,
+    nightly_ingest_enabled: false, nightly_ingest_window: '20-22', nightly_ingest_max_papers: 36,
     exploration_ratio_pct: 42, redlines: ['先验证', '第二条'], custom_focus: '做对照实验',
   });
   for (const tier of ['main', 'explore']) {

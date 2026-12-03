@@ -10,7 +10,7 @@
   const STREAM_SETTLE_MS = 2500;
   const PROVIDERS = new Map([
     ['minimax_code', 'MiniMax Code'], ['claude_code', 'Claude Code'], ['codex_cli', 'Codex CLI'],
-    ['antigravity_cli', 'Antigravity CLI'],
+    ['antigravity_cli', 'Antigravity CLI'], ['pi_cli', 'Pi Agent'], ['hermes_cli', 'Hermes Agent'],
   ]);
   const STATUS = new Map([
     ['queued', '排队中'], ['pending', '排队中'], ['running', '运行中'], ['cancelling', '取消中'],
@@ -430,9 +430,9 @@
         launcher.textContent = '';
         const installed = [...PROVIDERS.keys()].find(key => agents.get(key)?.installed === true);
         for (const [key] of PROVIDERS) {
-          // 旧版后端支持的提供方清单里没有 Antigravity。
-          if (key === 'antigravity_cli' && !agents.has(key)) continue;
           const available = agents.get(key)?.installed === true;
+          if (key === 'antigravity_cli' && !agents.has(key)) continue;
+          if (['pi_cli', 'hermes_cli'].includes(key) && !available) continue;
           launcher.appendChild(option(key, agentLabel(key) + (available ? '' : '（未安装）'), !available));
         }
         launcher.value = installed || '';

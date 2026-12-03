@@ -841,14 +841,17 @@ if (document.readyState === 'loading') {
 //
 // 连通性不自己猜，一律读后端 /api/llm/status 的真实探测结果。
 
-const LLM_CLI_PROVIDERS = ['claude_code', 'minimax_code', 'codex_cli', 'antigravity_cli'];
-const LLM_PROVIDERS = ['claude_code', 'minimax_code', 'codex_cli', 'antigravity_cli', 'ollama', 'llama_cpp', 'openai', 'anthropic'];
+const LLM_CLI_PROVIDERS = ['claude_code', 'minimax_code', 'codex_cli', 'antigravity_cli', 'pi_cli', 'hermes_cli'];
+const LLM_CLI_DISCOVERY_PROVIDERS = ['antigravity_cli', 'minimax_code', 'pi_cli', 'hermes_cli'];
+const LLM_PROVIDERS = [...LLM_CLI_PROVIDERS, 'ollama', 'llama_cpp', 'openai', 'anthropic'];
 const LLM_CLOUD_PROVIDERS = ['llama_cpp', 'openai', 'anthropic'];
 const LLM_PROVIDER_LABEL = {
   claude_code: 'Claude Code（本机 Agent）',
   minimax_code: 'MiniMax Code（本机 Agent）',
   codex_cli: 'OpenAI 账号登录（Codex App Server）',
   antigravity_cli: 'Antigravity CLI（本机 agy）',
+  pi_cli: 'Pi Agent（本机 pi）',
+  hermes_cli: 'Hermes Agent（本机 hermes）',
   ollama: '本地 ollama',
   llama_cpp: '服务器 llama.cpp',
   openai: 'OpenAI 兼容 API',
@@ -870,6 +873,14 @@ const LLM_CLI_PRESET = {
   antigravity_cli: {
     title: 'Antigravity CLI（本机 agy）',
     note: '调用本机已登录的 Antigravity CLI（agy），免 API Key 直接使用 Gemini 4 / Claude 5.5 等账号可用模型。',
+  },
+  pi_cli: {
+    title: 'Pi Agent（本机 pi）',
+    note: '调用本机已配置的 Pi Agent（pi），可从 pi --list-models 的结果中选择模型或手动填写。',
+  },
+  hermes_cli: {
+    title: 'Hermes Agent（本机 hermes）',
+    note: '调用本机已配置的 Hermes Agent（hermes），可选择检测到的模型或手动填写。',
   },
 };
 // 云端两组字段（Base URL / API Key / 模型）共用同一份配置，只换标题与示例
@@ -1202,7 +1213,7 @@ function renderCliModelPicker() {
   if (!picker || !chips) return;
 
   const input = document.getElementById('settings-cli-model');
-  const models = ['antigravity_cli', 'minimax_code'].includes(_llmProvider)
+  const models = LLM_CLI_DISCOVERY_PROVIDERS.includes(_llmProvider)
     ? _cliModelsByProvider[_llmProvider] || [] : [];
   const names = [...new Set(models.filter(name => typeof name === 'string')
     .map(name => name.trim()).filter(name => name && !name.endsWith('(本地默认)')))];
@@ -1269,7 +1280,7 @@ function syncLLMSettingsSection() {
   const visible = modal?.classList.contains('open') && panel?.classList.contains('active') && panel.style.display !== 'none';
   const section = visible && _llmProvider === 'codex_cli' ? 'auth'
     : visible && ['openai', 'anthropic'].includes(_llmProvider) ? 'presets'
-    : visible && ['antigravity_cli', 'minimax_code'].includes(_llmProvider) ? 'cli:' + _llmProvider : '';
+    : visible && LLM_CLI_DISCOVERY_PROVIDERS.includes(_llmProvider) ? 'cli:' + _llmProvider : '';
   if (section === _llmSettingsSection) return;
   _llmSettingsSection = section;
   if (_cliModelsProvider) ++_cliModelsVersion;

@@ -109,11 +109,12 @@ def test_indexes_all_tracks_and_filters_files(store, tmp_path):
     (root / "deep_dives/linkdir").symlink_to(outside.parent, target_is_directory=True)
     (root / "deep_dives/internal.md").symlink_to(root / "deep_dives/noheading.md")
 
+    expected = len(knowledge.SUBDIR_TRACKS) + 4
     stats = knowledge.sync_knowledge_index()
-    assert stats["added"] == stats["scanned"] == 13
+    assert stats["added"] == stats["scanned"] == expected
     assert stats["updated"] == stats["findings_extracted"] == 0
     summary = knowledge.knowledge_summary()
-    assert summary["total_docs"] == 13
+    assert summary["total_docs"] == expected
     assert set(summary["by_track"]) == set(knowledge.SUBDIR_TRACKS.values())
     assert summary["work_dir"] == str(root) and summary["last_sync_ts"] > 0
     assert knowledge.get_knowledge_document("deep_dives/noheading.md")["document"]["title"] == "noheading"

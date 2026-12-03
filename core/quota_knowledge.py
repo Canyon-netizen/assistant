@@ -29,6 +29,7 @@ SUBDIR_TRACKS = {
     "project_syntheses": "project_synthesis",
     "library_clusters": "library_cluster",
     "frontier_sweeps": "frontier_sweep",
+    "nightly_ingests": "nightly_ingest",
 }
 
 _AUDIT_TRACKS = {"codebase_mega_audit", "code_audit"}

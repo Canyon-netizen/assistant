@@ -24,11 +24,13 @@ from core.usage_analytics import estimate_tokens
 
 
 def test_is_cli_agent_provider():
-    for provider in ("claude_code", "minimax_code", "codex_cli", "antigravity_cli"):
+    for provider in CLI_AGENT_PROVIDERS:
         assert is_cli_agent_provider(provider)
     assert not is_cli_agent_provider("openai")
     assert not is_cli_agent_provider("ollama")
-    assert CLI_AGENT_PROVIDERS == ("claude_code", "minimax_code", "codex_cli", "antigravity_cli")
+    assert CLI_AGENT_PROVIDERS == (
+        "claude_code", "minimax_code", "codex_cli", "antigravity_cli", "pi_cli", "hermes_cli",
+    )
 
 
 def test_llm_target_builds_cli_client_without_api_key():
@@ -76,7 +78,7 @@ def test_chat_passes_research_identity_as_system_instructions(monkeypatch, provi
     user = "你现在有哪些功能呢"
 
     def fake_run(cmd, *, cwd, prompt, **_kwargs):
-        if provider != "antigravity_cli":
+        if provider not in ("antigravity_cli", "pi_cli", "hermes_cli"):
             assert prompt == user
         if provider == "claude_code":
             assert cmd[cmd.index("--system-prompt") + 1] == expected
@@ -102,6 +104,11 @@ def test_chat_passes_research_identity_as_system_instructions(monkeypatch, provi
             content = payload["message"]["content"]
             assert content.startswith(f"[System Instructions]\n{expected}\n\n")
             assert content.endswith(f"[User Request]\n{user}")
+        elif provider == "pi_cli":
+            assert cmd[cmd.index("--system-prompt") + 1] == expected
+            assert cmd[-2:] == ["-p", user]
+        elif provider == "hermes_cli":
+            assert prompt == f"[System Instructions]\n{expected}\n\n[User Request]\n{user}"
         else:
             path = Path(cwd) / "system_prompt.md"
             assert cmd[cmd.index("-c") + 1] == f"model_instructions_file={json.dumps(str(path))}"

@@ -65,6 +65,8 @@ def test_model_inventory(offline, monkeypatch):
         {"label": "Codex CLI", "installed": True, "version": "4.5.6", "model_names": ["codex-cli (本地默认)"]},
         {"label": "MiniMax Code", "installed": False},
         {"label": "Claude Code", "installed": False},
+        {"label": "Pi Agent", "installed": False},
+        {"label": "Hermes Agent", "installed": False},
     ]
     monkeypatch.setattr(cli_agents, "detect_local_agents", lambda: agents)
     reply = send(gateway, "模型")
@@ -79,10 +81,10 @@ def test_model_inventory(offline, monkeypatch):
     assert "**当前生效**<br>Ollama · `qwen3:32b`" in body
     assert "🟢 **Antigravity CLI** · `1.2.3`<br>常用：`gemini-0`、`gemini-1`、`gemini-2`" in body
     assert "🟢 **Codex CLI** · `4.5.6`<br>默认：`codex-cli (本地默认)`" in body
-    assert "⚪ 未安装：MiniMax Code、Claude Code" in body
+    assert "⚪ 未安装：MiniMax Code、Claude Code、Pi Agent、Hermes Agent" in body
     assert "gemini-3" not in body and "| --- |" not in body
     assert all(f"`gemini-{i}`" in card_plain_text(panel) for i in range(7))
-    for example in ("agy", "agy gemini-4-neon-high", "codex", "mcode", "ollama qwen3:8b", "default"):
+    for example in ("agy", "agy gemini-4-neon-high", "codex", "mcode", "pi", "hermes", "ollama qwen3:8b", "default"):
         assert f"`/model {example}`" in body
     assert not calls and not config.CONFIG_PATH.exists()
 
@@ -401,3 +403,17 @@ def test_im_agent_and_squad_commands_integrate_with_real_subagent_service(offlin
         assert "文献侦察员" in body
     finally:
         service.close()
+
+
+@pytest.mark.parametrize(("alias", "provider", "label"), [
+    ("pi", "pi_cli", "Pi Agent"), ("pi_cli", "pi_cli", "Pi Agent"),
+    ("hermes", "hermes_cli", "Hermes Agent"), ("hermes_cli", "hermes_cli", "Hermes Agent"),
+])
+def test_model_switch_new_cli_aliases(offline, alias, provider, label):
+    gateway, calls = offline
+    reply = send(gateway, f"/model {alias} provider/model")
+    assert reply["status"] == "ok"
+    assert label in markdown(reply)
+    saved = json.loads(config.CONFIG_PATH.read_text())["llm"]
+    assert (saved["provider"], saved["llm_model"]) == (provider, "provider/model")
+    assert calls

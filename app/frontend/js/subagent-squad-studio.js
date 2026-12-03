@@ -11,10 +11,19 @@
   const VIEWS = {transcript: '🧵 小队交互时间线', 'by-agent': '🧩 各智能体独立产出'};
   const PROVIDERS = {
     active: '继承科研助手当前默认', antigravity_cli: 'Antigravity CLI · agy',
+    pi_cli: 'Pi Agent · pi', hermes_cli: 'Hermes Agent · hermes', custom_cli: '自定义 CLI Agent',
     codex_cli: 'Codex CLI · codex', minimax_code: 'MiniMax Code · mcode',
     claude_code: 'Claude Code · claude', ollama: '本地 Ollama', llama_cpp: '服务器 llama.cpp',
     openai: 'OpenAI 兼容 API', anthropic: 'Anthropic API',
   };
+  const DEFAULT_CUSTOM_CLI_PRESETS = [
+    {id: 'opencode', label: 'OpenCode', cli_binary: 'opencode', cli_args: ['run', '--model', '{model}'], cli_input_mode: 'stdin', cli_output_mode: 'text'},
+    {id: 'gemini', label: 'Gemini CLI', cli_binary: 'gemini', cli_args: ['-m', '{model}', '-p', '{prompt}'], cli_input_mode: 'arg', cli_output_mode: 'text'},
+    {id: 'aider', label: 'Aider', cli_binary: 'aider', cli_args: ['--model', '{model}', '--message', '{prompt}', '--yes-always', '--no-git'], cli_input_mode: 'arg', cli_output_mode: 'text'},
+    {id: 'script', label: '自定义脚本', cli_binary: 'python3', cli_args: ['agent.py', '--model', '{model}'], cli_input_mode: 'stdin', cli_output_mode: 'text'},
+  ];
+  const CLI_INPUT_MODES = {stdin: '经 stdin 传入提示词（推荐）', arg: '经命令行参数 {prompt} 传入'};
+  const CLI_OUTPUT_MODES = {text: '纯文本流', jsonl: 'JSONL 事件流'};
   const MODES = {chat: '纯科研推理', workspace_ro: '只读代码分析', workspace_rw: '沙箱代码修改'};
   const COORDINATION = {
     parallel_synthesize: '并行分工 + 队长汇总', sequential_pipeline: '顺序接力流水线',
@@ -146,6 +155,42 @@
   const fieldNode = (form, name) => Array.from(form.querySelectorAll('input,select,textarea')).find(el => el.name === name);
   const value = (form, name) => fieldNode(form, name)?.value.trim() ?? '';
   const memberIds = form => Array.from(form.querySelectorAll('[data-ss-member]')).filter(el => el.checked).map(el => el.value);
+  const customCliPresets = owner => owner.overview?.custom_cli_presets ?? DEFAULT_CUSTOM_CLI_PRESETS;
+  const validCliBinary = binary => binary && !/\s/.test(binary);
+  const cliBinaryError = '请输入命令或路径，且不能包含空白。';
+
+  function parseCliArgs(raw) {
+    const args = [];
+    let token = '';
+    let quote = '';
+    let started = false;
+    for (let i = 0; i < raw.length; i++) {
+      const char = raw[i];
+      if (quote) {
+        if (char === quote) quote = '';
+        else if (quote === '"' && char === '\\' && ['"', '\\'].includes(raw[i + 1])) token += raw[++i];
+        else token += char;
+      } else if (char === '"' || char === "'") {
+        quote = char;
+        started = true;
+      } else if (/\s/.test(char)) {
+        if (started) args.push(token);
+        token = '';
+        started = false;
+      } else {
+        token += char;
+        started = true;
+      }
+    }
+    if (quote) throw new Error('参数模板中的引号未闭合。');
+    if (started) args.push(token);
+    return args;
+  }
+
+  function formatCliArgs(args) {
+    return list(args).map(arg => !arg || /[\s"']/.test(arg)
+      ? '"' + arg.replace(/["\\]/g, '\\$&') + '"' : arg).join(' ');
+  }
 
   function feedback(owner, text, error = false) {
     if (!live(owner)) return;
@@ -156,8 +201,10 @@
 
   function configureAgent(owner, form) {
     const provider = value(form, 'provider');
+    const custom = provider === 'custom_cli';
+    form.querySelector('#ss-custom-cli').hidden = !custom;
     form.querySelector('#ss-endpoint').hidden = !['openai', 'anthropic', 'llama_cpp'].includes(provider);
-    const cli = list(owner.cli?.agents).find(item => item.provider === provider);
+    const cli = custom ? undefined : list(owner.cli?.agents).find(item => item.provider === provider);
     const discovered = list(cli?.model_names);
     const accountModels = provider === 'codex_cli' && owner.auth?.signed_in ? list(owner.auth.models) : [];
     const names = new Set([...discovered, cli?.default_model, ...accountModels]
@@ -186,6 +233,17 @@
         <div class="ss-form-grid">${field('Base URL', 'base_url', agent.base_url)}
           ${field('API Key', 'api_key', '', 'type="password" autocomplete="off"')}</div>
       </details>
+      <fieldset id="ss-custom-cli" class="ss-stack" hidden><legend>自定义 CLI 配置（无 shell 直接执行）</legend>
+        <div class="ss-row" id="ss-custom-presets">${list(customCliPresets(owner))
+          .map(preset => button('pick-custom-preset', preset.label ?? preset.name ?? preset.id, preset.id)).join('')}</div>
+        ${field('命令 / 路径', 'cli_binary', agent.cli_binary, 'placeholder="例如 opencode、gemini 或 /usr/local/bin/my-agent"')}
+        <div class="ss-row">${button('probe-custom-cli', '🔍 检测命令')}<div id="ss-custom-probe" class="ss-muted" role="status"></div></div>
+        ${field('参数模板', 'cli_args', formatCliArgs(agent.cli_args), 'placeholder="例如 run --model {model}（支持 {prompt} {model} {system} {workdir}）"')}
+        <div class="ss-form-grid">
+          ${select('输入方式', 'cli_input_mode', options(CLI_INPUT_MODES, agent.cli_input_mode || 'stdin'))}
+          ${select('输出解析', 'cli_output_mode', options(CLI_OUTPUT_MODES, agent.cli_output_mode || 'text'))}
+        </div>
+      </fieldset>
       <div class="ss-form-grid">
         ${select('执行模式', 'execution_mode', options(MODES, agent.execution_mode || 'chat'))}
         ${select('思考强度', 'reasoning_effort', options(EFFORT, agent.reasoning_effort || ''))}
@@ -232,6 +290,7 @@
       const id = agentId(agent);
       return `<article class="ss-card"><h3>${e(agent.name)}</h3>${agent.role ? prose(agent.role) : ''}
         <div class="ss-row">${badge(label(PROVIDERS, agent.provider || 'active'))}${badge(agent.model)}
+          ${agent.provider === 'custom_cli' ? badge(agent.cli_binary) : ''}
           ${badge(label(MODES, agent.execution_mode || 'chat'))}${list(agent.tags).map(badge).join('')}</div>
         ${dispatchForm('agents', id, ['workspace_ro', 'workspace_rw'].includes(agent.execution_mode))}
         <div class="ss-controls">${button('edit-agent', '编辑', id)}${button('delete-agent', '删除', id)}</div></article>`;
@@ -541,6 +600,18 @@
       body = agentSettings(Object.fromEntries(['name', 'role', 'system_prompt', 'provider', 'model', 'reasoning_effort', 'execution_mode']
         .map(key => [key, value(form, key)])));
       body.tags = value(form, 'tags').split(/[\s,，]+/).filter(Boolean);
+      if (body.provider === 'custom_cli') {
+        const binary = value(form, 'cli_binary');
+        if (!validCliBinary(binary)) return feedback(owner, cliBinaryError, true);
+        try {
+          body.cli_args = parseCliArgs(value(form, 'cli_args'));
+        } catch (error) {
+          return feedback(owner, error.message, true);
+        }
+        body.cli_binary = binary;
+        body.cli_input_mode = value(form, 'cli_input_mode');
+        body.cli_output_mode = value(form, 'cli_output_mode');
+      }
       if (['openai', 'anthropic', 'llama_cpp'].includes(body.provider)) {
         body.base_url = value(form, 'base_url');
         const key = value(form, 'api_key');
@@ -579,6 +650,42 @@
     });
   }
 
+  function pickCustomPreset(owner, form, id) {
+    const preset = list(customCliPresets(owner)).find(item => item.id === id);
+    if (!preset) return;
+    fieldNode(form, 'cli_binary').value = preset.cli_binary;
+    fieldNode(form, 'cli_args').value = formatCliArgs(preset.cli_args);
+    fieldNode(form, 'cli_input_mode').value = preset.cli_input_mode;
+    fieldNode(form, 'cli_output_mode').value = preset.cli_output_mode;
+    form.querySelector('#ss-custom-probe').textContent = '';
+  }
+
+  async function probeCustomCli(owner, form, control) {
+    if (control.disabled) return;
+    const binary = value(form, 'cli_binary');
+    const output = form.querySelector('#ss-custom-probe');
+    if (!validCliBinary(binary)) {
+      output.textContent = cliBinaryError;
+      return;
+    }
+    const pending = '正在检测命令…';
+    output.textContent = pending;
+    control.disabled = true;
+    const current = () => live(owner) && part(owner, 'custom-probe') === output
+      && output.textContent === pending && value(form, 'cli_binary') === binary;
+    try {
+      const response = await request('/probe-custom-cli', 'POST', {cli_binary: binary});
+      const {found, installed, path, version, message} = response.probe ?? response;
+      if (current()) output.textContent = (found ?? installed)
+        ? `已找到：${path || binary}${version ? '（' + version + '）' : ''}`
+        : `未找到：${message || binary}`;
+    } catch (error) {
+      if (current()) output.textContent = `检测失败：${error.message}`;
+    } finally {
+      control.disabled = false;
+    }
+  }
+
   function handleClick(owner, event) {
     const control = event.target.closest('[data-ss-action]');
     if (!control) return;
@@ -599,6 +706,8 @@
       case 'pick-model':
         fieldNode(control.closest('form'), 'model').value = id;
         return;
+      case 'pick-custom-preset': return pickCustomPreset(owner, control.closest('form'), id);
+      case 'probe-custom-cli': return probeCustomCli(owner, control.closest('form'), control);
       case 'edit-agent':
       case 'edit-squad':
         if (action === 'edit-agent') owner.editAgent = id;
@@ -650,6 +759,9 @@
       <nav class="ss-nav" id="ss-nav"></nav><div id="ss-feedback" class="ss-feedback" role="status"></div>
       <div class="ss-main" id="ss-main" role="tabpanel"></div>`;
     root.addEventListener('click', event => handleClick(owner, event));
+    root.addEventListener('input', event => {
+      if (event.target.name === 'cli_binary') event.target.closest('form').querySelector('#ss-custom-probe').textContent = '';
+    });
     root.addEventListener('submit', event => {
       const form = event.target.closest('[data-ss-form]');
       if (!form) return;

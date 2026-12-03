@@ -341,6 +341,11 @@ PROVIDER_KEYS = {
     "minimax_code": {"MINIMAX_API_KEY"},
     "codex_cli": {"OPENAI_API_KEY", "CODEX_API_KEY"},
     "antigravity_cli": {"GEMINI_API_KEY", "GOOGLE_API_KEY"},
+    "pi_cli": {"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY",
+               "DEEPSEEK_API_KEY", "PI_CODING_AGENT_DIR"},
+    "hermes_cli": {"OPENROUTER_API_KEY", "NOUS_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY",
+                   "GEMINI_API_KEY", "HERMES_HOME"},
+    "custom_cli": set(),
 }
 
 

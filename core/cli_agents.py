@@ -1,10 +1,12 @@
-"""本地 CLI Agent 执行与推理引擎（Claude Code / MiniMax Code / Codex CLI / Antigravity CLI）。
+"""本地 CLI Agent 执行与推理引擎（Claude Code / MiniMax Code / Codex CLI / Antigravity CLI / Pi / Hermes）。
 
 无需配置裸大模型 API Key，直接调用本机已安装并登录的 CLI Agent：
 - ``claude_code``  -> ``claude -p``（Claude Code）
 - ``minimax_code`` -> ``mcode exec``（MiniMax Code）
 - ``codex_cli``    -> ``codex app-server``（可回退至 ``codex exec``）
 - ``antigravity_cli`` -> ``agy``（stream-json）
+- ``pi_cli`` -> ``pi --mode json``
+- ``hermes_cli`` -> ``hermes chat``
 
 兼容从 Finder 双击打开的 macOS ``.app``：自动补全 ``/opt/homebrew/bin``、
 ``/usr/local/bin``、``~/.local/bin`` 等路径，确保 shebang ``#!/usr/bin/env node`` 可解析。
@@ -121,6 +123,18 @@ CLI_AGENT_SPECS: Dict[str, Dict[str, str]] = {
         "default_model": "antigravity-cli (本地默认)",
         "description": "调用本机已登录的 Antigravity CLI（agy），免 API Key 使用 Gemini 4 / Claude 5.5 等模型",
     },
+    "pi_cli": {
+        "binary": "pi",
+        "label": "Pi Agent",
+        "default_model": "pi (本地默认)",
+        "description": "调用本机 Pi Agent（pi --mode json），免配置端点直接对话与执行任务",
+    },
+    "hermes_cli": {
+        "binary": "hermes",
+        "label": "Hermes Agent",
+        "default_model": "hermes (本地默认)",
+        "description": "调用本机 Nous Research Hermes Agent（hermes chat），支持非交互对话与工具集隔离",
+    },
 }
 
 CLI_AGENT_PROVIDERS: Tuple[str, ...] = tuple(CLI_AGENT_SPECS.keys())
@@ -130,12 +144,18 @@ _AGENT_ENV_OVERRIDES = {
     "minimax_code": "RA_MCODE_BIN",
     "codex_cli": "RA_CODEX_BIN",
     "antigravity_cli": "RA_AGY_BIN",
+    "pi_cli": "RA_PI_BIN",
+    "hermes_cli": "RA_HERMES_BIN",
 }
 _PROVIDER_CREDENTIALS = {
     "claude_code": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"),
     "minimax_code": ("MINIMAX_API_KEY",),
     "codex_cli": ("OPENAI_API_KEY", "CODEX_API_KEY"),
     "antigravity_cli": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+    "pi_cli": ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY",
+               "DEEPSEEK_API_KEY", "PI_CODING_AGENT_DIR"),
+    "hermes_cli": ("OPENROUTER_API_KEY", "NOUS_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY",
+                   "GEMINI_API_KEY", "HERMES_HOME"),
 }
 _AGY_EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 _AGY_AUTH_MARKERS = ("authentication required", "not authenticated", "login required")
@@ -143,6 +163,8 @@ _AGY_LOGIN_HINT = "Antigravity CLI 尚未登录，请先在终端运行 agy 完�
 _AGY_MODEL_CACHE_TTL = 60.0
 _AGY_MODEL_CACHE: Dict[str, Tuple[float, Tuple[str, ...]]] = {}
 _AGY_MODEL_CACHE_LOCK = threading.Lock()
+_PI_MODEL_CACHE: Dict[str, Tuple[float, Tuple[str, ...]]] = {}
+_PI_MODEL_CACHE_LOCK = threading.Lock()
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 _USAGE_EVENT_TYPES = ("result", "turn.completed", "response.completed", "message_stop")
 _USAGE_RESULT_FIELDS = {"total_cost_usd", "is_error", "subtype", "session_id"}
@@ -214,15 +236,15 @@ def find_agent_binary(provider: str) -> Optional[str]:
         return None
     override = os.environ.get(_AGENT_ENV_OVERRIDES[key], "").strip()
     if override and os.path.isfile(override) and os.access(override, os.X_OK):
-        return override
-    name = spec["binary"]
-    found = shutil.which(name)
-    if found:
-        return found
-    for directory in extra_search_paths():
-        candidate = os.path.join(directory, name)
-        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-            return candidate
+        return os.path.abspath(override)
+    names = (spec["binary"], "pi-coding-agent") if key == "pi_cli" else (spec["binary"],)
+    for name in names:
+        if found := shutil.which(name):
+            return os.path.abspath(found)
+        for directory in extra_search_paths():
+            candidate = os.path.join(directory, name)
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return os.path.abspath(candidate)
     return None
 
 
@@ -351,6 +373,51 @@ def _resolve_antigravity_model_and_effort(
     return model, None
 
 
+def _pi_model_names(binary: str, timeout: float = 8.0) -> List[str]:
+    with _PI_MODEL_CACHE_LOCK:
+        cached = _PI_MODEL_CACHE.get(binary)
+        if cached and time.monotonic() - cached[0] < 60:
+            return list(cached[1])
+    try:
+        out = subprocess.check_output(
+            [binary, "--list-models"], stderr=subprocess.STDOUT, timeout=timeout,
+            env=build_agent_env("pi_cli"),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    models = {}
+    for line in _ANSI_ESCAPE.sub("", out.decode("utf-8", errors="replace")).splitlines():
+        columns = line.split()
+        if not columns or columns[0].lower().rstrip(":") in {"provider", "model", "available"}:
+            continue
+        first = columns[0]
+        if not re.fullmatch(r"[\w][\w./:+@-]*", first) or not any(c.isalnum() for c in first):
+            continue
+        if len(columns) == 1 or "/" in first:
+            models[first] = None
+        elif re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", first):
+            candidate = columns[1]
+            if re.fullmatch(r"[\w][\w./:+@-]*", candidate) and any(c.isalnum() for c in candidate):
+                models[candidate if "/" in candidate else f"{first}/{candidate}"] = None
+    with _PI_MODEL_CACHE_LOCK:
+        _PI_MODEL_CACHE[binary] = (time.monotonic(), tuple(models))
+    return list(models)
+
+
+def _hermes_model_names() -> List[str]:
+    import yaml
+
+    try:
+        home = Path(os.environ.get("HERMES_HOME") or "~/.hermes").expanduser()
+        config = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+    except (OSError, ValueError, RuntimeError, yaml.YAMLError):
+        return []
+    model = config.get("model") if isinstance(config, dict) else None
+    if isinstance(model, dict):
+        model = model.get("default")
+    return [model.strip()] if isinstance(model, str) and model.strip() else []
+
+
 def probe_agent(provider: str, *, timeout: float = 5.0) -> Dict[str, Any]:
     """只读探测本地 CLI Agent 是否已安装并读取版本号（不发起模型生成）。"""
     key = str(provider or "").strip().lower()
@@ -364,7 +431,7 @@ def probe_agent(provider: str, *, timeout: float = 5.0) -> Dict[str, Any]:
             "status": "error",
             "version": "",
             "message": f"未知的本地 CLI Agent: {key}",
-            "suggestion": "可选值：claude_code / minimax_code / codex_cli / antigravity_cli",
+            "suggestion": "可选值：" + " / ".join(CLI_AGENT_PROVIDERS),
         }
     binary = find_agent_binary(key)
     if not binary:
@@ -395,6 +462,10 @@ def probe_agent(provider: str, *, timeout: float = 5.0) -> Dict[str, Any]:
         listed = _minimax_model_names()
     elif key == "antigravity_cli":
         listed, auth_hint = _antigravity_model_names(binary, timeout=max(float(timeout), 12.0))
+    elif key == "pi_cli":
+        listed = _pi_model_names(binary)
+    elif key == "hermes_cli":
+        listed = _hermes_model_names()
     model_names = listed or [spec["default_model"]]
     return {
         "provider": key,
@@ -626,9 +697,10 @@ def _run_subprocess(
     cancel_event: Optional[threading.Event] = None,
     provider: str = "",
     on_chunk: Callable[[str, str], None] | None = None,
+    env_overrides: Optional[Dict[str, str]] = None,
 ) -> Tuple[int, str, str, bool]:
     """启动并等待 CLI 子进程，支持 stream_control 取消和超时终止整组进程。"""
-    if cancel_event is not None and cancel_event.is_set():
+    if _is_cancelled(cancel_event, stream_control):
         return -1, "", "", True
 
     prompt_bytes = prompt.encode("utf-8")
@@ -662,11 +734,13 @@ def _run_subprocess(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         cwd=cwd,
-        env=build_agent_env(provider),
+        env={**build_agent_env(provider), **(env_overrides or {})},
         start_new_session=(os.name != "nt"),
     )
     if on_chunk is not None:
         return _drain_live_task(proc, prompt_bytes, timeout, cancel_event, stream_control, on_chunk)
+    # 新 CLI 的组长可能先退出，但工具子进程仍持有输出管道。
+    wait_for_pipes = provider in ("pi_cli", "hermes_cli")
     try:
         cancelled = cancel_event is not None and cancel_event.is_set()
         if not cancelled:
@@ -685,7 +759,9 @@ def _run_subprocess(
                 cancelled = _is_cancelled(cancel_event, stream_control)
                 if cancelled:
                     break
-                if proc.poll() is not None:
+                if proc.poll() is not None and (
+                    not wait_for_pipes or not any(thread.is_alive() for thread in pipe_threads.values())
+                ):
                     completed = True
                     break
                 if time.monotonic() >= deadline:
@@ -745,7 +821,10 @@ def _is_cancelled(cancel_event=None, stream_control=None) -> bool:
     )
 
 
-def _stream_subprocess(cmd, *, prompt, cwd, timeout, stream_control=None, cancel_event=None, provider=""):
+def _stream_subprocess(
+    cmd, *, prompt, cwd, timeout, stream_control=None, cancel_event=None, provider="", input_mode="stdin",
+    stderr_limit=4096,
+):
     """逐行交付 stdout；stdin 和 stderr 由独立线程处理，主线程检查取消。"""
     if _is_cancelled(cancel_event, stream_control):
         return -1, "", True
@@ -755,7 +834,8 @@ def _stream_subprocess(cmd, *, prompt, cwd, timeout, stream_control=None, cancel
     threads = {}
     finished = False
     proc = subprocess.Popen(
-        cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        cmd, shell=False, stdin=subprocess.PIPE if input_mode == "stdin" else subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         cwd=cwd, env=build_agent_env(provider), start_new_session=(os.name != "nt"),
     )
 
@@ -770,9 +850,10 @@ def _stream_subprocess(cmd, *, prompt, cwd, timeout, stream_control=None, cancel
 
     def read_stderr():
         with suppress(OSError):
-            while block := proc.stderr.read(4096):
+            while block := proc.stderr.read1(4096):
                 stderr_tail.extend(block)
-                del stderr_tail[:-4096]
+                if stderr_limit is not None:
+                    del stderr_tail[:-stderr_limit]
 
     def send_prompt():
         with proc.stdin, suppress(OSError):
@@ -782,6 +863,8 @@ def _stream_subprocess(cmd, *, prompt, cwd, timeout, stream_control=None, cancel
         if _is_cancelled(cancel_event, stream_control):
             return -1, "", True
         for stream, target in ((proc.stdout, read_lines), (proc.stderr, read_stderr), (proc.stdin, send_prompt)):
+            if stream is None:
+                continue
             thread = threading.Thread(target=target, daemon=True)
             thread.start()
             threads[stream] = thread
@@ -789,9 +872,8 @@ def _stream_subprocess(cmd, *, prompt, cwd, timeout, stream_control=None, cancel
         while True:
             if _is_cancelled(cancel_event, stream_control):
                 return -1, "", True
-            if eof and proc.poll() is not None:
+            if eof and proc.poll() is not None and not threads[proc.stderr].is_alive():
                 finished = True
-                threads[proc.stderr].join(timeout=0.25)
                 return proc.returncode, stderr_tail.decode("utf-8", errors="replace"), False
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -814,7 +896,7 @@ def _stream_subprocess(cmd, *, prompt, cwd, timeout, stream_control=None, cancel
             thread = threads.get(stream)
             if thread is not None:
                 thread.join(timeout=0.25)
-            if thread is None or not thread.is_alive():
+            if stream is not None and (thread is None or not thread.is_alive()):
                 with suppress(OSError):
                     stream.close()
 
@@ -1132,6 +1214,176 @@ def _iter_antigravity_exec(
     return receipt
 
 
+def _message_content(content):
+    """从消息内容块提取文本与思考。"""
+    if isinstance(content, str):
+        return content, ""
+    text, thought = [], []
+    if isinstance(content, list):
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") in ("text", "output_text") and isinstance(block.get("text"), str):
+                text.append(block["text"])
+            elif block.get("type") in ("thinking", "reasoning") and isinstance(block.get("thinking"), str):
+                thought.append(block["thinking"])
+    return "".join(text), "".join(thought)
+
+
+class _PiStreamEvents:
+    """解析 Pi 的消息增量和最终消息，避免重复输出。"""
+
+    def __init__(self):
+        self.receipt = {}
+        self.has_text = False
+        self.has_thinking = False
+        self.failed = False
+        self.error_message = ""
+
+    def feed(self, line):
+        line = _ANSI_ESCAPE.sub("", line)
+        event = _json_object(line)
+        if event is None:
+            return self._delta(line, "")
+        kind = event.get("type")
+        message = event.get("message")
+        if kind == "agent_end" and not isinstance(message, dict):
+            messages = event.get("messages")
+            if isinstance(messages, list):
+                message = next((msg for msg in reversed(messages)
+                                if isinstance(msg, dict) and msg.get("role") == "assistant"), None)
+        message = message if isinstance(message, dict) else {}
+        for item in (event, message):
+            stop = item.get("stopReason")
+            if kind == "error" or item.get("isError") or stop == "error":
+                self.failed = True
+                detail = item.get("errorMessage") or item.get("error") or item.get("message")
+                if isinstance(detail, (str, dict)):
+                    self.error_message = str(detail)
+            elif stop in ("aborted", "cancelled"):
+                self.receipt["stopReason"] = "cancelled"
+            elif stop == "length":
+                self.receipt["stopReason"] = "max_tokens"
+            if isinstance(usage := item.get("usage"), dict):
+                normalized = _exact_cli_usage("pi_cli", {
+                    **usage,
+                    "input_tokens": usage.get("input_tokens", usage.get("input", usage.get("inputTokens"))),
+                    "output_tokens": usage.get("output_tokens", usage.get("output", usage.get("outputTokens"))),
+                })
+                if normalized is not None:
+                    self.receipt["normalized_usage"] = normalized
+            if isinstance(model := item.get("model"), str) and model:
+                self.receipt["reported_model"] = model
+        if self.failed:
+            return None
+        if kind == "message_update":
+            update = event.get("assistantMessageEvent")
+            if isinstance(update, dict) and isinstance(delta := update.get("delta"), str):
+                if update.get("type") == "text_delta":
+                    return self._delta(delta, "")
+                if update.get("type") == "thinking_delta":
+                    return self._delta("", delta)
+        elif kind in ("message_end", "agent_end") and message.get("role") in (None, "assistant"):
+            text, thinking = _message_content(message.get("content"))
+            return self._delta("" if self.has_text else text, "" if self.has_thinking else thinking)
+        return None
+
+    def _delta(self, text, thinking):
+        if text or thinking:
+            self.has_text |= bool(text.strip())
+            self.has_thinking |= bool(thinking)
+            return {"text": text, "thinking": thinking, "done": False}
+        return None
+
+
+def _pi_prompt(user):
+    # Pi 会把前导选项和 @文件 引用作为 CLI 语法解析。
+    return f"[User Request]\n{user}" if user.startswith(("-", "@")) else user
+
+
+def _hermes_command(binary, toolsets, *, model, allow_write=False):
+    cmd = [binary, "chat", "--query-file", "-", "--quiet", "--toolsets", toolsets]
+    if allow_write:
+        cmd.append("--yolo")
+    if model:
+        cmd += ["--model", model]
+    return cmd
+
+
+def _iter_pi_exec(
+    binary, system, user, *, model, thinking, reasoning_effort, timeout, stream_control, cancel_event,
+):
+    guidance = build_research_assistant_identity_prompt(system)
+    cmd = [binary, "--mode", "json", "--no-session", "--no-tools", "--system-prompt", guidance,
+           "--no-extensions"]
+    if model:
+        cmd += ["--model", model]
+    effort = "off" if thinking is False else str(reasoning_effort or "").strip().lower()
+    if effort == "none":
+        effort = "off"
+    if effort in ("off", "minimal", *_AGY_EFFORT_LEVELS):
+        cmd += ["--thinking", effort]
+    cmd += ["-p", _pi_prompt(user)]
+    return (yield from _iter_native_cli_exec(
+        "pi_cli", cmd, "", timeout=timeout, stream_control=stream_control, cancel_event=cancel_event,
+    ))
+
+
+def _iter_hermes_exec(binary, system, user, *, model, timeout, stream_control, cancel_event):
+    guidance = build_research_assistant_identity_prompt(system)
+    prompt = f"[System Instructions]\n{guidance}\n\n[User Request]\n{user}"
+    return (yield from _iter_native_cli_exec(
+        "hermes_cli", _hermes_command(binary, "none", model=model), prompt,
+        timeout=timeout, stream_control=stream_control, cancel_event=cancel_event,
+    ))
+
+
+def _iter_native_cli_exec(provider, cmd, prompt, *, timeout, stream_control, cancel_event):
+    if _is_cancelled(cancel_event, stream_control):
+        return {"stopReason": "cancelled"}
+    parsed = _PiStreamEvents() if provider == "pi_cli" else None
+
+    def emit(line):
+        if parsed is not None:
+            return parsed.feed(line)
+        return {"text": _ANSI_ESCAPE.sub("", line), "thinking": "", "done": False}
+
+    with tempfile.TemporaryDirectory(prefix=f"ra_{provider}_") as cwd:
+        args = dict(prompt=prompt, cwd=cwd, timeout=timeout, stream_control=stream_control, provider=provider)
+        if _run_subprocess is not _ORIG_RUN_SUBPROCESS:
+            cancel_args = {} if cancel_event is None else {"cancel_event": cancel_event}
+            rc, stdout, stderr, cancelled = _run_subprocess(cmd, **args, **cancel_args)
+            if not cancelled:
+                for line in stdout.splitlines(keepends=True):
+                    if delta := emit(line):
+                        yield delta
+        else:
+            with closing(_stream_subprocess(cmd, **args, cancel_event=cancel_event)) as lines:
+                while True:
+                    try:
+                        line = next(lines)
+                    except StopIteration as done:
+                        rc, stderr, cancelled = done.value
+                        break
+                    if delta := emit(line):
+                        yield delta
+                    if parsed is not None and parsed.failed:
+                        rc, stderr, cancelled = 1, "", False
+                        break
+
+    receipt = parsed.receipt if parsed is not None else {}
+    if cancelled or receipt.get("stopReason") == "cancelled" or _is_cancelled(cancel_event, stream_control):
+        return {**receipt, "stopReason": "cancelled"}
+    if rc or (parsed is not None and parsed.failed):
+        from core.runtime_relay_client import redact_relay_secrets
+
+        detail = (parsed.error_message if parsed is not None else "") or stderr.strip() or f"退出码 {rc}"
+        known_secrets = [os.environ.get(key) for key in _PROVIDER_CREDENTIALS[provider] if key.endswith("_KEY")]
+        detail = redact_relay_secrets(_ANSI_ESCAPE.sub("", detail), known_secrets=known_secrets)
+        raise RuntimeError(f"{CLI_AGENT_SPECS[provider]['label']}：{detail[-500:]}")
+    return receipt
+
+
 class CLIAgentClient:
     """与 LLMClient / AnthropicClient 契约一致的本地 CLI Agent 推理客户端。"""
 
@@ -1438,7 +1690,7 @@ class CLIAgentClient:
         tool_executor: Optional[Callable[[str, Dict[str, Any]], Tuple[bool, str]]] = None,
     ) -> Dict[str, Any]:
         del temperature, service_tier, reasoning_budget_tokens
-        if self.provider in ("minimax_code", "antigravity_cli") or self._use_codex_app_server(dynamic_tools):
+        if self.provider in ("minimax_code", "antigravity_cli", "pi_cli", "hermes_cli") or self._use_codex_app_server(dynamic_tools):
             text, thought = [], []
             for event in self.iter_chat_full(
                 system, user, thinking=thinking, reasoning_effort=reasoning_effort,
@@ -1475,6 +1727,17 @@ class CLIAgentClient:
         tool_executor: Optional[Callable[[str, Dict[str, Any]], Tuple[bool, str]]] = None,
     ) -> Iterator[Dict[str, Any]]:
         del temperature, service_tier, reasoning_budget_tokens
+        if self.provider in ("pi_cli", "hermes_cli"):
+            system, user = str(system or "").strip(), str(user or "").strip()
+            args = dict(model=self.custom_model, timeout=self._effective_timeout(max_tokens),
+                        stream_control=stream_control, cancel_event=cancel_event)
+            if self.provider == "pi_cli":
+                transport = _iter_pi_exec(self.binary, system, user, thinking=thinking,
+                                          reasoning_effort=reasoning_effort, **args)
+            else:
+                transport = _iter_hermes_exec(self.binary, system, user, **args)
+            yield from self._iter_with_usage(system, user, transport, track_usage=track_usage)
+            return
         if self.provider == "antigravity_cli":
             yield from self._iter_antigravity(
                 system, user, thinking=thinking, reasoning_effort=reasoning_effort,
@@ -1635,6 +1898,36 @@ def run_agent_task(
                             on_chunk("stdout", f"[tool] {live.last_tool_event}\n")
 
                 chunk_args["on_chunk"] = emit_antigravity_chunk
+        elif key == "pi_cli":
+            tools = "read,write,edit,bash,grep,find,ls" if allow_write else "read,grep,find,ls"
+            cmd = [binary, "--mode", "json", "--no-session", "--tools", tools, "--no-extensions"]
+            if cleaned_model:
+                cmd += ["--model", cleaned_model]
+            cmd += ["-p", _pi_prompt(task_text)]
+            prompt = ""
+            use_last_file = False
+            if on_chunk is not None:
+                live_pi = _PiStreamEvents()
+
+                def emit_pi_chunk(channel, line):
+                    if channel == "stderr":
+                        on_chunk(channel, line)
+                    elif (delta := live_pi.feed(line)) and delta["text"]:
+                        on_chunk("stdout", delta["text"])
+
+                chunk_args["on_chunk"] = emit_pi_chunk
+        elif key == "hermes_cli":
+            cmd = _hermes_command(binary, "file,terminal" if allow_write else "file",
+                                  model=cleaned_model, allow_write=allow_write)
+            use_last_file = False
+            if not allow_write:
+                # Hermes 的 file 工具集也含写工具。只允许它们写入一次性目录。
+                chunk_args["env_overrides"] = {"HERMES_WRITE_SAFE_ROOT": tmp_dir}
+            if on_chunk is not None:
+                def emit_hermes_chunk(channel, line):
+                    on_chunk(channel, _ANSI_ESCAPE.sub("", line))
+
+                chunk_args["on_chunk"] = emit_hermes_chunk
         else:  # codex_cli
             cmd = [
                 binary,
@@ -1687,6 +1980,24 @@ def run_agent_task(
         if failed:
             detail = _classify_antigravity_error(parsed.error_message, stderr_s)
             stderr_s = f"{stderr_s}\nAntigravity CLI：{detail}".strip()
+    elif key == "pi_cli":
+        parsed_pi = _PiStreamEvents()
+        text_parts = []
+        for line in stdout_s.splitlines(keepends=True):
+            if delta := parsed_pi.feed(line):
+                text_parts.append(delta["text"])
+                thought_parts.append(delta["thinking"])
+        output = "".join(text_parts).strip()
+        receipt = parsed_pi.receipt
+        cancelled = cancelled or receipt.get("stopReason") == "cancelled"
+        failed = parsed_pi.failed
+        usage = receipt.get("normalized_usage")
+        model_name = receipt.get("reported_model") or model_name
+        if failed:
+            stderr_s = f"{stderr_s}\nPi Agent：{parsed_pi.error_message or '执行失败'}".strip()
+    elif key == "hermes_cli":
+        output = _ANSI_ESCAPE.sub("", output).strip()
+        stderr_s = _ANSI_ESCAPE.sub("", stderr_s)
     text, thinking = _split_thinking_safe(output)
     thinking = "".join(thought_parts).strip() or thinking
     usage = usage or extract_cli_usage(key, stdout_s, task_text, text, thinking)
