@@ -156,7 +156,15 @@ def test_due_display(tmp_path, due, display):
     assert task['due_time_local'] == '09:22'
 
 
-@pytest.mark.parametrize('error,reason', [(TimeoutError('SECRET /private/key'), '模型响应超时'), (RuntimeError('circuit SECRET /private/key'), '当前模型通道熔断保护中'), (RuntimeError('未配置 SECRET'), '尚未配置可用模型'), (RuntimeError('SECRET /private/key'), '模型暂不可用')])
+@pytest.mark.parametrize('error,reason', [
+    (TimeoutError('SECRET /private/key'), '模型响应超时'),
+    (RuntimeError('circuit SECRET /private/key'), '当前模型通道熔断保护中'),
+    (RuntimeError('未配置 SECRET'), '尚未配置可用模型'),
+    (RuntimeError('quota_exceeded SECRET'), '可用模型额度已用尽'),
+    (RuntimeError('rate_limited SECRET'), '模型服务触发限流'),
+    (RuntimeError('connection error SECRET'), '模型网络连接失败'),
+    (RuntimeError('SECRET /private/key'), '模型暂不可用'),
+])
 def test_llm_fallback_reason(tmp_path, monkeypatch, caplog, error, reason):
     from app.backend import chat
     def fail(*a, **kw):
@@ -168,3 +176,45 @@ def test_llm_fallback_reason(tmp_path, monkeypatch, caplog, error, reason):
     assert reason in result['markdown'] and reason in result['summary'] and '归档' in result['summary']
     assert todos.get_today_todo_state(tmp_path)['latest_briefing']['fallback_reason'] == reason
     assert 'SECRET' not in str(result) + caplog.text and '/private/key' not in caplog.text
+
+
+def test_briefing_captures_relay_provider_and_preserves_three_tuple_unpacking(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from app.backend import chat
+
+    def relayed_stream(*args, provenance=None, **kwargs):
+        if provenance is not None:
+            first = provenance.start(SimpleNamespace(
+                _runtime_provider='minimax_code', model='minimax/MiniMax-M3.1-Flash', base_url='cli://minimax_code', api_key='',
+            ))
+            provenance.finish(first, 'failed')
+            second = provenance.start(SimpleNamespace(
+                _runtime_provider='codex_cli', model='codex-cli (本地默认)', base_url='cli://codex_cli', api_key='',
+            ))
+            provenance.observe(second, 'gpt-6.2-sol')
+            yield {'text': briefing()}
+            provenance.finish(second, 'complete')
+        else:
+            yield {'text': briefing()}
+
+    monkeypatch.setattr(chat, 'iter_reply_deltas', relayed_stream)
+    monkeypatch.setattr(scheduled, '_collect_briefing_context', lambda *a: {})
+
+    generated = scheduled._generate_briefing_with_llm({}, max_tasks=3, focus_prompt='', today_str='2026-12-04')
+    text, mode, reason = generated
+    assert mode == 'llm' and reason == '' and '核对实验' in text
+    assert generated.meta['provider'] == 'codex_cli'
+    assert generated.meta['provider_label'] == 'Codex CLI'
+    assert generated.meta['model'] == 'gpt-6.2-sol'
+    assert generated.meta['relayed'] is True
+    assert generated.meta['primary_provider_label'] == 'MiniMax Code'
+
+    result = scheduled.run_briefing_once(data_dir=tmp_path)
+    assert result['mode'] == 'llm' and result['relayed'] is True
+    assert result['provider'] == 'codex_cli' and result['provider_label'] == 'Codex CLI'
+    assert '已由 Codex CLI 接力' in result['summary']
+    latest = todos.get_today_todo_state(tmp_path)['latest_briefing']
+    assert latest['relayed'] is True
+    assert latest['provider_label'] == 'Codex CLI'
+    assert latest['primary_provider_label'] == 'MiniMax Code'
+    assert latest['model'] == 'gpt-6.2-sol'

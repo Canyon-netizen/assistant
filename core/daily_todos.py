@@ -75,13 +75,29 @@ def _active(state):
     return [r for r in recs if r['date'] == date][-12:]
 
 
-def record_briefing_recommendations(date_str, markdown, *, mode='llm', file_path='', source='daily_work_briefing', max_tasks=None, data_dir=None, fallback_reason=''):
+def record_briefing_recommendations(
+    date_str, markdown, *, mode='llm', file_path='', source='daily_work_briefing',
+    max_tasks=None, data_dir=None, fallback_reason='', provider='', provider_label='',
+    model='', relayed=False, primary_provider='', primary_provider_label='',
+):
     path = _path(data_dir)
     with _file_lock(path.with_suffix('.lock')):
         state = _read(path)
         settings = state['settings']
         parsed = extract_recommended_tasks(markdown, max_tasks=max_tasks if max_tasks is not None else settings['max_recommended_tasks'], default_due_time=settings['default_due_time'], data_dir=data_dir)
         latest = dict(id='br_' + uuid4().hex[:10], date=date_str, generated_at=_now().isoformat(), mode=mode, fallback_reason=str(fallback_reason or '')[:200], markdown=markdown[:16000], file_path=str(file_path or ''), source=source)
+        if provider:
+            latest['provider'] = str(provider)[:80]
+        if provider_label:
+            latest['provider_label'] = str(provider_label)[:80]
+        if model:
+            latest['model'] = str(model)[:120]
+        if relayed:
+            latest['relayed'] = True
+            if primary_provider:
+                latest['primary_provider'] = str(primary_provider)[:80]
+            if primary_provider_label:
+                latest['primary_provider_label'] = str(primary_provider_label)[:80]
         retained = [r for r in state['recommendations'] if r['date'] != date_str or r['status'] == 'accepted' or r.get('task_id')]
         norm = lambda s: ''.join(s.casefold().split())
         retained_keys = {norm(r['title']) for r in retained if r['date'] == date_str}

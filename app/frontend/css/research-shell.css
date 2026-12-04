@@ -1729,7 +1729,8 @@ button.shell-status-card:hover { background:var(--bg-input); }
 .shell-todo-recs-sub { font-size:12px; color:var(--fg-dim); }
 .shell-todo-rec-item p { margin:5px 0 0; line-height:1.6; }
 .shell-todo-rec-item:last-child { border-bottom:0; }
-.shell-todo-fallback { padding:10px 12px; border-radius:8px; background:var(--bg-input); color:var(--fg-dim); font-size:13px; line-height:1.7; }
+.shell-todo-fallback,.shell-todo-relay-note { padding:10px 12px; border-radius:8px; background:var(--bg-input); color:var(--fg-dim); font-size:13px; line-height:1.7; }
+.shell-todo-relay-note { color:var(--accent-ink); background:var(--accent-soft); }
 .shell-home-note { font-size:12px; color:var(--fg-dim); line-height:1.7; }
 
 /* 三栏对话优先工作区。 */
