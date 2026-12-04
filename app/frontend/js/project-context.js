@@ -77,26 +77,43 @@
     writeStorage(EXPANDED_KEY, JSON.stringify([...expanded]));
   }
 
+  function projectSessions(projectId) {
+    return sessions
+      .filter(row => row.project_id === projectId)
+      .sort((a, b) => {
+        const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
+        if (pinDiff) return pinDiff;
+        if (a.pinned && b.pinned) {
+          const pt = String(b.pinned_at || '').localeCompare(String(a.pinned_at || ''));
+          if (pt) return pt;
+        }
+        return new Date(b.updated_at || b.created_at || 0) - new Date(a.updated_at || a.created_at || 0);
+      });
+  }
+
   function projectNode(project) {
     const { id, stage } = project;
+    const pinned = Boolean(project.pinned);
     const title = escapeHtml(project.title);
     const tooltip = typeof project.workspace_dir === 'string' && project.workspace_dir
       ? escapeHtml(`${project.title} — ${project.workspace_dir}`) : title;
     const isExpanded = expanded.has(id);
     const isActive = id === activeProjectId;
     const stageLabel = Object.prototype.hasOwnProperty.call(STAGES, stage) ? STAGES[stage] : stage;
-    const rows = sessions.filter(row => row.project_id === id).sort((a,b) => new Date(b.updated_at) - new Date(a.updated_at));
-    const conversations = rows.slice(0,12).map(row => {
+    const rows = projectSessions(id);
+    const visibleLimit = 6;
+    const conversations = rows.slice(0, visibleLimit).map(row => {
       const sid = escapeHtml(String(row.id));
-      return `<div class="shell-conversation shell-project-conv${row.id === activeSessionId ? ' is-active' : ''}"><button type="button" data-pc-action="open-session" data-session-id="${sid}" data-project-id="${id}"><span>${escapeHtml(String(row.title || '新对话'))}</span><time>${relative(row.updated_at || row.created_at)}</time></button><button type="button" class="shell-conversation-assign" data-pc-action="move-session" data-session-id="${sid}" data-project-id="${id}" title="调整归属项目 / 移出项目" aria-label="调整归属项目 / 移出项目">↗</button><button type="button" class="shell-conversation-delete" data-pc-action="delete-session" data-session-id="${sid}" aria-label="删除对话">×</button></div>`;
-    }).join('') + (rows.length > 12 ? '<button type="button" data-pc-action="history">查看全部历史</button>' : '') || `<button type="button" class="shell-project-empty-chat" data-pc-action="new-chat" data-project-id="${id}">＋ 在此项目下开始对话</button>`;
-    return `<div class="shell-project-node" role="none" data-project-id="${id}" data-expanded="${isExpanded}" data-active-project="${isActive}">
+      const isPinned = Boolean(row.pinned);
+      return `<div class="shell-conversation shell-project-conv${row.id === activeSessionId ? ' is-active' : ''}${isPinned ? ' is-pinned' : ''}"><button type="button" data-pc-action="open-session" data-session-id="${sid}" data-project-id="${id}">${isPinned ? '<span class="shell-pin-mark" aria-hidden="true">📌</span>' : ''}<span>${escapeHtml(String(row.title || '新对话'))}</span><time>${relative(row.updated_at || row.created_at)}</time></button><button type="button" class="shell-conversation-pin${isPinned ? ' is-pinned' : ''}" data-pc-action="pin-session" data-session-id="${sid}" data-pinned="${isPinned}" title="${isPinned ? '取消置顶对话' : '置顶对话'}" aria-label="${isPinned ? '取消置顶对话' : '置顶对话'}">📌</button><button type="button" class="shell-conversation-assign" data-pc-action="move-session" data-session-id="${sid}" data-project-id="${id}" title="调整归属项目 / 移出项目" aria-label="调整归属项目 / 移出项目">↗</button><button type="button" class="shell-conversation-delete" data-pc-action="delete-session" data-session-id="${sid}" aria-label="删除对话">×</button></div>`;
+    }).join('') + (rows.length > visibleLimit ? `<button type="button" class="shell-project-more" data-pc-action="project-history" data-project-id="${id}">查看本项目全部 ${rows.length} 条 →</button>` : '') || `<button type="button" class="shell-project-empty-chat" data-pc-action="new-chat" data-project-id="${id}">＋ 在此项目下开始对话</button>`;
+    return `<div class="shell-project-node${pinned ? ' is-pinned' : ''}" role="none" data-project-id="${id}" data-expanded="${isExpanded}" data-active-project="${isActive}" data-pinned="${pinned}">
       <div class="shell-project-row-head" role="none">
         <button type="button" class="shell-project-caret" data-pc-action="toggle" data-project-id="${id}" aria-label="${isExpanded ? '折叠' : '展开'}项目：${title}" aria-controls="pc-conversations-${id}" aria-expanded="${isExpanded}">${isExpanded ? '▾' : '▸'}</button>
         <button type="button" class="shell-project-trigger" role="treeitem" data-pc-action="select" data-project-id="${id}" aria-expanded="${isExpanded}" aria-selected="${isActive}" aria-owns="pc-conversations-${id}" title="${tooltip}" style="min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">
-          <span class="shell-stage-pill">${escapeHtml(stageLabel)}</span> ${title}
+          ${pinned ? '<span class="shell-pin-mark" aria-hidden="true" title="已置顶">📌</span>' : ''}<span class="shell-stage-pill">${escapeHtml(stageLabel)}</span> ${title}
         </button>
-        <div class="shell-project-row-actions"><button type="button" class="shell-project-inline-btn" data-pc-action="new-chat" data-project-id="${id}" title="在该项目下新建对话" aria-label="在该项目下新建对话">+</button><button type="button" class="shell-project-inline-btn" data-pc-action="open-workbench" data-project-id="${id}" title="打开项目概览与计划" aria-label="打开项目概览与计划">⋯</button></div>
+        <div class="shell-project-row-actions"><button type="button" class="shell-project-inline-btn shell-project-pin-btn${pinned ? ' is-pinned' : ''}" data-pc-action="toggle-pin" data-project-id="${id}" aria-pressed="${pinned}" title="${pinned ? '取消置顶项目' : '置顶项目'}" aria-label="${pinned ? '取消置顶项目' : '置顶项目'}">📌</button><button type="button" class="shell-project-inline-btn" data-pc-action="new-chat" data-project-id="${id}" title="在该项目下新建对话" aria-label="在该项目下新建对话">+</button><button type="button" class="shell-project-inline-btn" data-pc-action="open-workbench" data-project-id="${id}" title="打开项目概览与计划" aria-label="打开项目概览与计划">⋯</button></div>
       </div>
       <div class="shell-project-conversations" id="pc-conversations-${id}" role="group"${isExpanded ? '' : ' hidden'}>${conversations}</div>
     </div>`;
@@ -300,92 +317,135 @@
     modal.id = 'ra-new-project-modal';
     modal.setAttribute('aria-labelledby', 'pc-modal-title');
     modal.innerHTML = `
-      <header><h2 id="pc-modal-title">新建项目</h2><button type="button" id="pc-modal-close" aria-label="关闭">×</button></header>
-      <div class="pc-modal-tabs" role="tablist" aria-label="工作区模式">
-        <button type="button" role="tab" id="pc-mode-create" aria-controls="pc-create-form">新建项目文件夹</button>
-        <button type="button" role="tab" id="pc-mode-open" aria-controls="pc-open-form">打开已有文件夹</button>
-      </div>
-      <form id="pc-create-form" role="tabpanel" aria-labelledby="pc-mode-create">
-        <label for="pc-create-title">项目名称</label>
-        <input id="pc-create-title" required autofocus maxlength="120" placeholder="例如：diffusion-fast 或 论文复现">
-        <label for="pc-create-dir">工作区路径</label>
-        <div class="pc-modal-path"><input id="pc-create-dir" required spellcheck="false"><button type="button" id="pc-pick-parent-btn">选择父目录…</button></div>
-        <label class="pc-modal-check"><input type="checkbox" id="pc-create-folder" checked> 在本地自动创建该文件夹</label>
+      <header><h2 id="pc-modal-title">新建 / 打开项目</h2><button type="button" id="pc-modal-close" aria-label="关闭">×</button></header>
+      <form id="pc-project-form">
+        <label for="pc-project-dir">工作区文件夹</label>
+        <div class="pc-dir-combo">
+          <div class="pc-modal-path pc-dir-input-row">
+            <div class="pc-dir-field">
+              <input id="pc-project-dir" required spellcheck="false" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="pc-dir-menu" placeholder="输入路径、点击展开历史目录或点右侧浏览…">
+              <button type="button" id="pc-dir-toggle" class="pc-dir-toggle" aria-label="展开历史工作区列表" aria-expanded="false" aria-controls="pc-dir-menu" title="历史与推荐工作区">▾</button>
+            </div>
+            <button type="button" id="pc-pick-dir-btn">📁 浏览…</button>
+          </div>
+          <div id="pc-dir-menu" class="pc-dir-menu" role="listbox" aria-label="历史与推荐工作区" hidden></div>
+        </div>
+        <label for="pc-project-title">项目名称</label>
+        <input id="pc-project-title" required maxlength="120" placeholder="选目录后自动填入，或先填名称自动生成路径">
+        <label class="pc-modal-check"><input type="checkbox" id="pc-create-folder" checked> 若文件夹不存在，自动在本地创建</label>
         <details class="pc-modal-advanced"><summary>补充项目说明与阶段（可选）</summary>
-          <label for="pc-create-objective">项目说明</label>
-          <textarea id="pc-create-objective" maxlength="3000" rows="3"></textarea>
-          <label for="pc-create-stage">项目阶段</label>
-          <select id="pc-create-stage">${['literature', 'idea', 'idea_review', 'experiment', 'writing', 'paper_review', 'rebuttal', 'framing']
+          <label for="pc-project-objective">项目说明</label>
+          <textarea id="pc-project-objective" maxlength="3000" rows="3"></textarea>
+          <label for="pc-project-stage">项目阶段</label>
+          <select id="pc-project-stage">${['literature', 'idea', 'idea_review', 'experiment', 'writing', 'paper_review', 'rebuttal', 'framing']
             .map(id => `<option value="${id}">${STAGES[id]}</option>`).join('')}</select>
         </details>
-        <footer><button type="submit" id="pc-create-submit">创建项目</button></footer>
-      </form>
-      <form id="pc-open-form" role="tabpanel" aria-labelledby="pc-mode-open" hidden>
-        <label for="pc-open-dir">工作区文件夹</label>
-        <div class="pc-modal-path"><input id="pc-open-dir" required spellcheck="false"><button type="button" id="pc-pick-open-btn">📁 选择文件夹…</button></div>
-        <div id="pc-suggested-dirs" class="pc-modal-chips"></div>
-        <label for="pc-open-title">项目名称</label>
-        <input id="pc-open-title" required maxlength="120">
-        <footer><button type="submit" id="pc-open-submit">打开为项目</button></footer>
+        <footer><button type="submit" id="pc-project-submit">创建项目</button></footer>
       </form>
       <p id="pc-modal-status" role="status"></p>`;
     const el = id => modal.querySelector('#pc-' + id);
-    if (!el('create-title')) return null;
+    if (!el('project-title')) return null;
     const status = el('modal-status');
-    const modes = ['create', 'open'];
-    let parentDir = '';
+    const dirInput = el('project-dir');
+    const titleInput = el('project-title');
+    const dirMenu = el('dir-menu');
+    const dirToggle = el('dir-toggle');
+    const createFolderBox = el('create-folder');
+    const submitBtn = el('project-submit');
+    let defaultRoot = '';
+    let suggestedDirs = [];
     let manualPath = false;
-    let manualOpenTitle = false;
+    let manualTitle = false;
+    let menuOpen = false;
+    let activeOptionIdx = -1;
     let submitting = false;
     let retry;
 
-    function updateCreatePath() {
-      const name = el('create-title').value.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').replace(/[. ]+$/, '');
-      if (!manualPath) el('create-dir').value = name && parentDir
-        ? parentDir.replace(/[/\\]+$/, '') + (parentDir.includes('\\') && !parentDir.includes('/') ? '\\' : '/') + name
-        : '';
+    function syncSubmitLabel() {
+      submitBtn.textContent = createFolderBox.checked ? '创建项目' : '打开为项目';
     }
 
-    function updateOpenTitle() {
-      const dir = el('open-dir').value.trim().replace(/[/\\]+$/, '');
-      if (!manualOpenTitle) el('open-title').value = (dir.split(/[/\\]/).pop() || '').slice(0, 120);
-    }
-
-    function chooseOpenDir(dir) {
-      el('open-dir').value = dir;
-      manualOpenTitle = false;
-      updateOpenTitle();
-      status.textContent = '';
-    }
-
-    function setMode(mode, focusTab = false) {
-      if (submitting) return;
-      for (const name of modes) {
-        const active = mode === name;
-        const tab = el('mode-' + name);
-        tab.setAttribute('aria-selected', String(active));
-        tab.tabIndex = active ? 0 : -1;
-        el(name + '-form').hidden = !active;
+    function updatePathFromTitle() {
+      const name = titleInput.value.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').replace(/[. ]+$/, '');
+      if (!manualPath) {
+        dirInput.value = name && defaultRoot
+          ? defaultRoot.replace(/[/\\]+$/, '') + (defaultRoot.includes('\\') && !defaultRoot.includes('/') ? '\\' : '/') + name
+          : '';
       }
+    }
+
+    function updateTitleFromPath() {
+      const dir = dirInput.value.trim().replace(/[/\\]+$/, '');
+      if (!manualTitle) titleInput.value = (dir.split(/[/\\]/).pop() || '').slice(0, 120);
+    }
+
+    function filteredDirs(query = '') {
+      const needle = String(query || '').trim().toLowerCase();
+      if (!needle) return suggestedDirs;
+      return suggestedDirs.filter(item =>
+        item.name.toLowerCase().includes(needle) || item.path.toLowerCase().includes(needle));
+    }
+
+    function setMenuOpen(open) {
+      menuOpen = Boolean(open) && suggestedDirs.length > 0;
+      dirMenu.hidden = !menuOpen;
+      dirInput.setAttribute('aria-expanded', String(menuOpen));
+      dirToggle.setAttribute('aria-expanded', String(menuOpen));
+      if (!menuOpen) activeOptionIdx = -1;
+    }
+
+    function renderDirMenu(query = '') {
+      const rows = filteredDirs(query);
+      if (!rows.length) {
+        dirMenu.innerHTML = '<div class="pc-dir-empty">无匹配的历史目录，可直接输入路径或点击「浏览…」</div>';
+        activeOptionIdx = -1;
+        return;
+      }
+      if (activeOptionIdx >= rows.length) activeOptionIdx = rows.length - 1;
+      dirMenu.innerHTML = rows.map((entry, idx) => `
+        <button type="button" role="option" class="pc-dir-option${idx === activeOptionIdx ? ' is-active' : ''}"
+                aria-selected="${idx === activeOptionIdx}" data-dir-path="${escapeHtml(entry.path)}" title="${escapeHtml(entry.path)}">
+          <strong>${escapeHtml(entry.name)}</strong>
+          <small>${escapeHtml(entry.path)}</small>
+        </button>`).join('');
+    }
+
+    function chooseExistingDir(dir) {
+      dirInput.value = dir;
+      manualPath = true;
+      manualTitle = false;
+      createFolderBox.checked = false;
+      syncSubmitLabel();
+      updateTitleFromPath();
+      setMenuOpen(false);
       status.textContent = '';
-      el(focusTab ? 'mode-' + mode : mode === 'create' ? 'create-title' : 'open-dir').focus();
     }
 
     function close() {
       if (newProjectModal !== modal) return;
       newProjectModal = null;
+      document.removeEventListener?.('click', onDocClick);
       if (modal.open) modal.close?.();
       modal.remove();
       opener?.focus?.();
     }
 
-    async function pick(button, apply) {
+    const onDocClick = event => {
+      if (!menuOpen) return;
+      const combo = modal.querySelector('.pc-dir-combo');
+      if (combo && !combo.contains(event.target)) setMenuOpen(false);
+    };
+
+    async function pick(button) {
       button.disabled = true;
       status.textContent = '';
+      setMenuOpen(false);
       try {
         const result = await workspaceRequest('/pick-folder', 'POST');
         const dir = result.path ?? result.workspace_dir;
-        if (newProjectModal === modal && !submitting && typeof dir === 'string' && dir) apply(dir);
+        if (newProjectModal === modal && !submitting && typeof dir === 'string' && dir) {
+          chooseExistingDir(dir);
+        }
       } catch (error) {
         status.textContent = '选择文件夹失败：' + error.message;
       } finally {
@@ -393,24 +453,23 @@
       }
     }
 
-    async function submit(event, mode) {
+    async function submit(event) {
       event.preventDefault();
       if (submitting) return;
-      const create = mode === 'create';
+      setMenuOpen(false);
       const payload = {
-        title: el(mode + '-title').value.trim(),
-        workspace_dir: el(mode + '-dir').value.trim(),
-        create_folder: create && el('create-folder').checked,
-        objective: create ? el('create-objective').value.trim() : '',
-        stage: create ? el('create-stage').value : 'literature',
+        title: titleInput.value.trim(),
+        workspace_dir: dirInput.value.trim(),
+        create_folder: Boolean(createFolderBox.checked),
+        objective: el('project-objective').value.trim(),
+        stage: el('project-stage').value || 'literature',
       };
       if (!payload.title || !payload.workspace_dir) {
         status.textContent = '请填写项目名称和工作区路径。';
         return;
       }
       submitting = true;
-      const button = el(mode + '-submit');
-      button.disabled = true;
+      submitBtn.disabled = true;
       el('modal-close').disabled = true;
       status.textContent = '正在保存项目…';
       let project;
@@ -427,7 +486,7 @@
         return;
       } finally {
         submitting = false;
-        button.disabled = false;
+        submitBtn.disabled = false;
         el('modal-close').disabled = false;
       }
       if (typeof project.workspace_dir === 'string' && project.workspace_dir) {
@@ -444,59 +503,105 @@
       window.ResearchShell?.toast?.(`已创建项目「${project.title}」${project.workspace_dir ? ' · ' + project.workspace_dir : ''}`, 'success');
     }
 
-    for (const mode of modes) {
-      const tab = el('mode-' + mode);
-      tab.addEventListener('click', () => setMode(mode));
-      tab.addEventListener('keydown', event => {
-        if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
-        event.preventDefault();
-        setMode(event.key === 'Home' ? 'create' : event.key === 'End' ? 'open' : modes.find(name => name !== mode), true);
-      });
-      el(mode + '-form').addEventListener('submit', event => submit(event, mode));
-    }
+    el('project-form').addEventListener('submit', submit);
     el('modal-close').addEventListener('click', close);
     modal.addEventListener('cancel', event => {
       event.preventDefault();
+      if (menuOpen) { setMenuOpen(false); return; }
       if (!submitting) close();
     });
-    el('create-title').addEventListener('input', updateCreatePath);
-    el('create-dir').addEventListener('input', () => { manualPath = true; });
-    el('open-title').addEventListener('input', () => { manualOpenTitle = Boolean(el('open-title').value); });
-    el('open-dir').addEventListener('input', updateOpenTitle);
-    el('pick-parent-btn').addEventListener('click', event => pick(event.target, dir => {
-      parentDir = dir;
-      manualPath = false;
-      updateCreatePath();
-    }));
-    el('pick-open-btn').addEventListener('click', event => pick(event.target, chooseOpenDir));
+    titleInput.addEventListener('input', () => {
+      manualTitle = Boolean(titleInput.value.trim());
+      updatePathFromTitle();
+    });
+    dirInput.addEventListener('input', () => {
+      manualPath = Boolean(dirInput.value.trim());
+      updateTitleFromPath();
+      if (suggestedDirs.length) {
+        renderDirMenu(dirInput.value);
+        setMenuOpen(true);
+      }
+    });
+    dirInput.addEventListener('focus', () => {
+      if (suggestedDirs.length && !dirInput.value.trim()) {
+        renderDirMenu('');
+        setMenuOpen(true);
+      }
+    });
+    dirInput.addEventListener('keydown', event => {
+      if (!suggestedDirs.length) return;
+      const rows = filteredDirs(dirInput.value);
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        if (!menuOpen) { renderDirMenu(dirInput.value); setMenuOpen(true); }
+        if (rows.length) {
+          activeOptionIdx = (activeOptionIdx + 1) % rows.length;
+          renderDirMenu(dirInput.value);
+        }
+      } else if (event.key === 'ArrowUp' && menuOpen && rows.length) {
+        event.preventDefault();
+        activeOptionIdx = activeOptionIdx <= 0 ? rows.length - 1 : activeOptionIdx - 1;
+        renderDirMenu(dirInput.value);
+      } else if (event.key === 'Enter' && menuOpen && activeOptionIdx >= 0 && rows[activeOptionIdx]) {
+        event.preventDefault();
+        chooseExistingDir(rows[activeOptionIdx].path);
+      } else if (event.key === 'Escape' && menuOpen) {
+        event.preventDefault();
+        setMenuOpen(false);
+      }
+    });
+    dirToggle.addEventListener('click', event => {
+      event.stopPropagation();
+      if (!suggestedDirs.length) return;
+      if (menuOpen) setMenuOpen(false);
+      else { renderDirMenu(''); setMenuOpen(true); dirInput.focus(); }
+    });
+    dirMenu.addEventListener('click', event => {
+      const opt = event.target.closest('[data-dir-path]');
+      if (!opt) return;
+      chooseExistingDir(opt.dataset.dirPath);
+    });
+    createFolderBox.addEventListener('change', syncSubmitLabel);
+    el('pick-dir-btn').addEventListener('click', event => pick(event.target));
+    document.addEventListener?.('click', onDocClick);
     try {
       document.body.appendChild(modal);
       if (typeof modal.showModal === 'function') modal.showModal();
       else modal.setAttribute('open', '');
     } catch (_) {
+      document.removeEventListener?.('click', onDocClick);
       modal.remove();
       return null;
     }
     newProjectModal = modal;
-    setMode(options.mode === 'open' ? 'open' : 'create');
+    if (options.mode === 'open') {
+      createFolderBox.checked = false;
+      syncSubmitLabel();
+      dirInput.focus();
+    } else {
+      createFolderBox.checked = true;
+      syncSubmitLabel();
+      titleInput.focus();
+    }
     workspaceRequest('/workspace-defaults').then(result => {
       if (newProjectModal !== modal) return;
-      if (!parentDir && typeof result.default_root === 'string') {
-        parentDir = result.default_root;
-        updateCreatePath();
+      if (!defaultRoot && typeof result.default_root === 'string') {
+        defaultRoot = result.default_root;
+        updatePathFromTitle();
       }
-      const suggested = el('suggested-dirs');
-      for (const entry of Array.isArray(result.suggested_dirs) ? result.suggested_dirs : []) {
-        const dir = typeof entry === 'string' ? entry : entry?.path;
-        if (typeof dir !== 'string' || !dir) continue;
-        const chip = document.createElement('button');
-        chip.type = 'button';
-        chip.textContent = typeof entry?.name === 'string' ? entry.name : dir;
-        chip.title = dir;
-        chip.addEventListener('click', () => chooseOpenDir(dir));
-        suggested.appendChild(chip);
-      }
-    }).catch(() => { /* 路径仍可手动输入或通过选择器填入。 */ });
+      suggestedDirs = (Array.isArray(result.suggested_dirs) ? result.suggested_dirs : [])
+        .map(entry => {
+          const path = typeof entry === 'string' ? entry : entry?.path;
+          if (typeof path !== 'string' || !path) return null;
+          const name = typeof entry?.name === 'string' && entry.name.trim()
+            ? entry.name.trim()
+            : (path.replace(/[/\\]+$/, '').split(/[/\\]/).pop() || path);
+          return { name, path };
+        })
+        .filter(Boolean);
+      dirToggle.hidden = suggestedDirs.length === 0;
+      if (suggestedDirs.length) renderDirMenu(dirInput.value);
+    }).catch(() => { dirToggle.hidden = true; });
     return modal;
   }
 
@@ -518,6 +623,11 @@
     if (!project) return;
     setActive(projectId, { expand: true });
     try {
+      if (window.ProjectChat?.prepare && !window.Chat?.isStreaming) {
+        window.ProjectChat.prepare(project);
+        closeDrawer();
+        return;
+      }
       if (window.ProjectChat?.start) await window.ProjectChat.start(project);
       else {
         const response = await fetch('/api/chat/sessions', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({project_id:project.id, request_id:crypto.randomUUID().replaceAll('-', '')})});
@@ -529,6 +639,50 @@
       await window.WorkspaceOverview?.refreshConversations?.();
       closeDrawer();
     } catch (error) { window.ResearchShell?.toast?.('新建项目对话失败：' + error.message, 'warn'); }
+  }
+  async function enterProjectChat(projectId) {
+    const project = getActiveProjects().find(p => p.id === projectId);
+    if (!project) return;
+    setActive(projectId, { expand: true });
+    const rows = projectSessions(projectId);
+    if (rows.length && window.Chat?.loadSession) {
+      window.ProjectChat?.clearPending?.();
+      window.setActivity?.('chat');
+      closeDrawer();
+      return window.Chat.loadSession(rows[0].id);
+    }
+    if (window.ProjectChat?.prepare) {
+      window.ProjectChat.prepare(project);
+      closeDrawer();
+      return;
+    }
+    return openPhase(projectId);
+  }
+  async function togglePinProject(projectId) {
+    const project = getActiveProjects().find(p => p.id === projectId);
+    if (!project) return;
+    const nextPinned = !project.pinned;
+    try {
+      await workspaceRequest('/' + projectId, 'PATCH', { revision: project.revision, pinned: nextPinned });
+      await refresh();
+      await window.ProjectWorkbench?.refreshList?.();
+      window.ResearchShell?.toast?.(nextPinned ? `已置顶项目「${project.title}」` : `已取消置顶「${project.title}」`, 'success');
+    } catch (error) {
+      window.ResearchShell?.toast?.('更新置顶状态失败：' + error.message, 'warn');
+    }
+  }
+  async function togglePinSession(sessionId, pinned) {
+    try {
+      const response = await fetch('/api/chat/sessions/' + encodeURIComponent(sessionId) + '/pin', {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pinned: Boolean(pinned) }),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      await window.WorkspaceOverview?.refreshConversations?.();
+      window.ResearchShell?.toast?.(pinned ? '已置顶对话' : '已取消置顶对话', 'success');
+    } catch (error) {
+      window.ResearchShell?.toast?.('置顶对话失败：' + error.message, 'warn');
+    }
   }
   async function restoreArchivedProject(projectId) {
     const project = getArchivedProjects().find(p => p.id === projectId);
@@ -555,21 +709,23 @@
     if (!target) return;
     const { pcAction, projectId, phase } = target.dataset;
     switch (pcAction) {
+      case 'toggle-pin': return togglePinProject(projectId);
+      case 'pin-session': return togglePinSession(target.dataset.sessionId, target.dataset.pinned !== 'true');
       case 'new-chat': return startProjectChat(projectId);
       case 'open-workbench': return openPhase(projectId);
       case 'restore-project': return restoreArchivedProject(projectId);
       case 'delete-project': return deleteArchivedProject(projectId);
-      case 'history': return window.setActivity?.('history');
+      case 'history': return window.Chat?.openHistoryManager ? window.Chat.openHistoryManager() : window.setActivity?.('history');
+      case 'project-history': return window.Chat?.openHistoryManager ? window.Chat.openHistoryManager({ projectId }) : window.setActivity?.('history');
       case 'open-session':
+        window.ProjectChat?.clearPending?.();
         setActive(projectId, {silent:false, expand:true});
         window.setActivity?.('chat'); closeDrawer();
         return window.Chat?.loadSession?.(target.dataset.sessionId);
       case 'move-session': return window.WorkspaceOverview?.openAssignPicker?.(target.dataset.sessionId, projectId, target);
       case 'delete-session': return window.Chat?.deleteSession?.(target.dataset.sessionId);
       case 'toggle': return toggleExpand(projectId);
-      case 'select':
-        if (expanded.has(projectId) && projectId !== activeProjectId) return openPhase(projectId);
-        return setActive(projectId);
+      case 'select': return enterProjectChat(projectId);
       // 兼容工作台的 data-pc-action="phase" 调用入口。
       case 'phase': return openPhase(projectId, phase);
       case 'archived': return openPhase(projectId);
@@ -611,7 +767,7 @@
   }
 
   window.ProjectContext = Object.freeze({
-    setSessions, startProjectChat, restoreArchivedProject, deleteArchivedProject,
+    setSessions, startProjectChat, enterProjectChat, togglePinProject, togglePinSession, restoreArchivedProject, deleteArchivedProject,
     init, refresh, getProjects, getActiveProjects, getArchivedProjects, getActiveProject,
     getActiveId: () => activeProjectId,
     getActivePhase: () => activePhase,

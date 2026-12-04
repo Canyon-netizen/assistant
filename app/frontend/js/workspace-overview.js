@@ -18,8 +18,34 @@
   }
   function updateBreadcrumb() {
     const project = window.ProjectContext?.getActiveProject?.();
-    const names = {home:'今天',projects:'我的项目',history:'历史对话',reading:'文献与精读',papers:'知识库',skills:'技能与插件',files:'本地文件',discovery:'每日发现',ideas:'构思',studio:'工作台',workflows:'工作流',proactive:'主动助手'};
-    if (el('workspace-breadcrumb')) el('workspace-breadcrumb').textContent = `${project?.name || project?.title || '科研工作区'} / ${state.activity === 'chat' ? state.title : names[state.activity] || '工作区'}`;
+    const names = {home:'今天',projects:'我的项目',history:'全部历史对话',reading:'文献与精读',papers:'知识库',skills:'技能与插件',files:'本地文件',discovery:'每日发现',ideas:'构思',studio:'工作台',workflows:'工作流',proactive:'主动助手'};
+    const node = el('workspace-breadcrumb');
+    if (!node) return;
+    if (state.activity === 'chat') {
+      const pending = window.ProjectChat?.getPendingProject?.();
+      if (pending?.title) {
+        node.textContent = `${pending.title} / 新对话`;
+        return;
+      }
+      const current = state.sessionId ? state.sessions.find(row => row.id === state.sessionId) : null;
+      if (current) {
+        if (current.project_id) {
+          const allProjects = window.ProjectContext?.getProjects?.() || window.ProjectContext?.getActiveProjects?.() || [];
+          const bound = allProjects.find(p => p.id === current.project_id);
+          node.textContent = `${bound?.title || bound?.name || project?.name || project?.title || '科研工作区'} / ${state.title}`;
+        } else {
+          node.textContent = `独立对话 / ${state.title}`;
+        }
+        return;
+      }
+      node.textContent = `${project?.name || project?.title || '科研工作区'} / ${state.title}`;
+      return;
+    }
+    if (state.activity === 'history') {
+      node.textContent = `科研工作区 / ${names.history}`;
+      return;
+    }
+    node.textContent = `${project?.name || project?.title || '科研工作区'} / ${names[state.activity] || '工作区'}`;
   }
   async function refreshConversations() {
     conversationRequest?.abort();
@@ -28,15 +54,30 @@
       const data = await read('/api/chat/sessions?limit=100', controller.signal);
       if (controller.signal.aborted) return;
       state.sessions = Array.isArray(data) ? data : data.sessions || [];
+      const totalCount = typeof data?.total === 'number' ? data.total : state.sessions.length;
       const current = state.sessions.find(row => row.id === state.sessionId);
       if (current) state.title = current.title || '新对话';
       window.ProjectContext?.setSessions?.(state.sessions, state.sessionId);
       if (typeof CustomEvent === 'function') window.dispatchEvent(new CustomEvent('ra:sessions-updated', {detail:{sessions:state.sessions, sessionId:state.sessionId}}));
       const activeIds = new Set((window.ProjectContext?.getActiveProjects?.() || []).map(p => p.id));
-      const rows = state.sessions.filter(row => row && (!row.project_id || !activeIds.has(row.project_id))).sort((a,b) => new Date(b.updated_at) - new Date(a.updated_at));
+      const rows = state.sessions
+        .filter(row => row && (!row.project_id || !activeIds.has(row.project_id)))
+        .sort((a,b) => {
+          const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
+          if (pinDiff) return pinDiff;
+          if (a.pinned && b.pinned) {
+            const pt = String(b.pinned_at || '').localeCompare(String(a.pinned_at || ''));
+            if (pt) return pt;
+          }
+          return new Date(b.updated_at) - new Date(a.updated_at);
+        });
       const host = el('sidebar-conversations-list');
       if (!host) return;
-      host.innerHTML = (!rows.length ? '<p class="shell-conv-empty">所有最近对话均已归入项目</p>' : '') + rows.slice(0,15).map(row => `<div role="listitem" class="shell-conversation${row.id === state.sessionId ? ' is-active' : ''}"><button type="button" data-sid="${escapeHtml(row.id)}" ${row.id === state.sessionId ? 'aria-current="true"' : ''} title="${escapeHtml(row.title)}"><span>${escapeHtml(row.title || '新对话')}</span><time>${relative(row.updated_at || row.created_at)}</time></button><button type="button" class="shell-conversation-assign" data-assign="true" data-sid="${escapeHtml(row.id)}" title="归类到项目" aria-label="归类到项目">↗</button><button type="button" class="shell-conversation-delete" data-sid="${escapeHtml(row.id)}" data-delete="true" aria-label="删除对话">×</button></div>`).join('') + '<button type="button" data-history="true" class="wo-item">查看全部历史</button>';
+      const moreLabel = totalCount > 0 ? `查看全部历史（${totalCount}）` : '查看全部历史';
+      host.innerHTML = (!rows.length ? '<p class="shell-conv-empty">所有最近对话均已归入项目</p>' : '') + rows.slice(0,8).map(row => {
+        const isPinned = Boolean(row.pinned);
+        return `<div role="listitem" class="shell-conversation${row.id === state.sessionId ? ' is-active' : ''}${isPinned ? ' is-pinned' : ''}"><button type="button" data-sid="${escapeHtml(row.id)}" ${row.id === state.sessionId ? 'aria-current="true"' : ''} title="${escapeHtml(row.title)}">${isPinned ? '<span class="shell-pin-mark" aria-hidden="true">📌</span>' : ''}<span>${escapeHtml(row.title || '新对话')}</span><time>${relative(row.updated_at || row.created_at)}</time></button><button type="button" class="shell-conversation-pin${isPinned ? ' is-pinned' : ''}" data-pin="true" data-pinned="${isPinned}" data-sid="${escapeHtml(row.id)}" title="${isPinned ? '取消置顶' : '置顶对话'}" aria-label="${isPinned ? '取消置顶' : '置顶对话'}">📌</button><button type="button" class="shell-conversation-assign" data-assign="true" data-sid="${escapeHtml(row.id)}" title="归类到项目" aria-label="归类到项目">↗</button><button type="button" class="shell-conversation-delete" data-sid="${escapeHtml(row.id)}" data-delete="true" aria-label="删除对话">×</button></div>`;
+      }).join('') + `<button type="button" data-history="true" class="wo-item">${moreLabel}</button>`;
       updateBreadcrumb();
     } catch (error) {
       if (error.name !== 'AbortError' && el('sidebar-conversations-list')) el('sidebar-conversations-list').textContent = '暂时无法读取对话';
@@ -82,8 +123,18 @@
     document.addEventListener('click', outside); document.addEventListener('keydown', keydown);
     select.focus?.();
   }
+  async function pinSession(sessionId, pinned) {
+    try {
+      await write('/api/chat/sessions/' + encodeURIComponent(sessionId) + '/pin', 'PATCH', {pinned: Boolean(pinned)});
+      await refreshConversations();
+      toast(pinned ? '已置顶对话' : '已取消置顶');
+    } catch (error) { toast('置顶对话失败：' + error.message); }
+  }
   let classifying = false;
   async function autoClassifyConversations() {
+    if (el('history-classify-preview') && typeof window.Chat?.openHistoryManager === 'function') {
+      return window.Chat.openHistoryManager({ autoClassify: true });
+    }
     if (classifying) return;
     classifying = true;
     try {
@@ -133,12 +184,13 @@
     el('sidebar-conversations-list')?.addEventListener('click', event => {
       const button = event.target.closest('button');
       if (!button) return;
-      if (button.dataset.history) return window.setActivity?.('history');
+      if (button.dataset.history) return window.Chat?.openHistoryManager ? window.Chat.openHistoryManager() : window.setActivity?.('history');
       const id = button.dataset.sid;
       if (!id) return;
+      if (button.dataset.pin) { event.stopPropagation(); return pinSession(id, button.dataset.pinned !== 'true'); }
       if (button.dataset.assign) return openAssignPicker(id, state.sessions.find(s => s.id === id)?.project_id || '', button);
       if (button.dataset.delete) { event.stopPropagation(); window.Chat?.deleteSession?.(id); }
-      else { window.setActivity?.('chat'); window.Chat?.loadSession?.(id); }
+      else { window.ProjectChat?.clearPending?.(); window.setActivity?.('chat'); window.Chat?.loadSession?.(id); }
     });
     el('workspace-overview')?.addEventListener('click', event => {
       const action = event.target.closest('[data-overview-action]')?.dataset.overviewAction;
@@ -152,6 +204,6 @@
     window.addEventListener('ra:session-changed', event => { state.sessionId = event.detail?.sessionId ?? null; state.title = event.detail?.title || (state.sessionId ? state.title : '新对话'); updateBreadcrumb(); refreshConversations(); });
     updateBreadcrumb(); refreshConversations(); refresh();
   }
-  window.WorkspaceOverview = {assignSessionToProject,openAssignPicker,promptAssignSession:openAssignPicker,autoClassifyConversations,init,refresh,refreshConversations,toggle,setOpen,updateBreadcrumb,getState:() => ({...state,sessions:[...state.sessions]})};
+  window.WorkspaceOverview = {assignSessionToProject,pinSession,openAssignPicker,promptAssignSession:openAssignPicker,autoClassifyConversations,init,refresh,refreshConversations,toggle,setOpen,updateBreadcrumb,getState:() => ({...state,sessions:[...state.sessions]})};
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded',init,{once:true}); else init();
 })();

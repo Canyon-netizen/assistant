@@ -71,6 +71,10 @@ def create_project_session(store, body):
             result = store.create(title='课题 · '+project['title'], session_id=sid, research_project=binding)
             if result is None:
                 raise ProjectStorageError('课题会话未能保存')
+            try:
+                ProjectStore().touch_activity(pid)
+            except Exception:
+                pass
             return result
         if 'literature' in body:
             from app.backend.project_materials import confirm

@@ -155,3 +155,81 @@ def test_auto_classify_route_preview_then_write(setup):
     assert saved['research_project']['id'] == p['id']
     assert saved['updated_at'] == item['updated_at']
     assert saved['messages'] == item['messages']
+
+
+def test_project_pin_ordering_and_chat_activity_refresh(setup):
+    import time
+    client, store = setup
+    p1 = client.post(PROJECTS, json=dict(request_id='a' * 32, title='项目甲')).json()['project']
+    time.sleep(0.01)
+    p2 = client.post(PROJECTS, json=dict(request_id='b' * 32, title='项目乙')).json()['project']
+    time.sleep(0.01)
+    p3 = client.post(PROJECTS, json=dict(request_id='c' * 32, title='项目丙')).json()['project']
+
+    # 默认按最近活跃倒序
+    listed = [p['id'] for p in client.get(PROJECTS).json()['projects']]
+    assert listed == [p3['id'], p2['id'], p1['id']]
+
+    # 置顶项目甲 -> 立即排在最前，且保留原 updated_at
+    pinned = client.patch(f"{PROJECTS}/{p1['id']}", json=dict(revision=p1['revision'], pinned=True)).json()['project']
+    assert pinned['pinned'] is True and pinned['pinned_at'] > 0
+    assert [p['id'] for p in client.get(PROJECTS).json()['projects']] == [p1['id'], p3['id'], p2['id']]
+
+    # 在项目乙下新建课题会话并发送首条用户消息 -> 刷新项目乙活跃排序，且默认「课题 ·」标题更新为首句摘要
+    time.sleep(0.01)
+    created = client.post(API, json=dict(project_id=p2['id'], request_id='d' * 32)).json()['session']
+    assert created['title'] == '课题 · 项目乙'
+    updated_sess = store.append_message(created['id'], 'user', '设计一组同预算消融实验对比表')
+    assert updated_sess['title'] == '设计一组同预算消融实验对比表'
+    assert [p['id'] for p in client.get(PROJECTS).json()['projects']] == [p1['id'], p2['id'], p3['id']]
+
+    # 取消置顶项目甲 -> 按活跃度回位
+    unpinned = client.patch(f"{PROJECTS}/{p1['id']}", json=dict(revision=pinned['revision'], pinned=False)).json()['project']
+    assert unpinned['pinned'] is False and unpinned['pinned_at'] == 0.0
+    assert [p['id'] for p in client.get(PROJECTS).json()['projects']] == [p2['id'], p3['id'], p1['id']]
+
+
+def test_session_pin_pagination_filters_and_batch_operations(setup):
+    client, store = setup
+    p1 = client.post(PROJECTS, json=dict(request_id='e' * 32, title='目标项目')).json()['project']
+    s_empty_1 = store.create(title='新会话')
+    s_empty_2 = store.create(title='新会话')
+    s_free_1 = historical(store, '独立讨论一', '问题一')
+    s_free_2 = historical(store, '独立讨论二', '问题二')
+    s_proj = historical(store, '项目讨论', '内容')
+    store.set_project(s_proj['id'], p1)
+
+    # 置顶独立讨论一 -> 排在最前
+    pin_resp = client.patch(f"{API}/{s_free_1['id']}/pin", json={'pinned': True})
+    assert pin_resp.status_code == 200 and pin_resp.json()['session']['pinned'] is True
+    assert client.patch(f"{API}/{s_free_1['id']}/pin", json={'pinned': 'yes'}).status_code == 422
+
+    # 分页、总数、空会话计数、按项目与未归类过滤
+    page1 = client.get(API, params={'limit': 2, 'offset': 0}).json()
+    assert page1['total'] == 5 and page1['has_more'] is True and page1['empty_count'] == 2
+    assert page1['sessions'][0]['id'] == s_free_1['id'] and page1['sessions'][0]['pinned'] is True
+    proj_only = client.get(API, params={'project_id': p1['id']}).json()
+    assert [s['id'] for s in proj_only['sessions']] == [s_proj['id']]
+    unassigned_only = client.get(API, params={'unassigned': 'true'}).json()
+    assert s_proj['id'] not in {s['id'] for s in unassigned_only['sessions']}
+
+    # 批量归类（assignments 与 session_ids 两种模式）
+    r_assign = client.post(f"{API}/batch-assign", json={
+        'assignments': [{'session_id': s_free_1['id'], 'project_id': p1['id']}],
+    })
+    assert r_assign.status_code == 200 and r_assign.json()['updated_count'] == 1
+    assert store.load(s_free_1['id'])['research_project']['id'] == p1['id']
+
+    r_unassign = client.post(f"{API}/batch-assign", json={'session_ids': [s_free_1['id']], 'project_id': ''})
+    assert r_unassign.status_code == 200 and 'research_project' not in store.load(s_free_1['id'])
+
+    # 清理空会话：先预览后执行（排除其中一条）
+    preview = client.post(f"{API}/cleanup-empty", json={'dry_run': True, 'exclude_ids': [s_empty_2['id']]}).json()
+    assert preview['empty_count'] == 1 and preview['deleted_count'] == 0
+    cleaned = client.post(f"{API}/cleanup-empty", json={'dry_run': False, 'exclude_ids': [s_empty_2['id']]}).json()
+    assert cleaned['deleted_count'] == 1 and store.load(s_empty_1['id']) is None and store.load(s_empty_2['id']) is not None
+
+    # 批量删除
+    del_resp = client.post(f"{API}/batch-delete", json={'session_ids': [s_free_2['id'], s_empty_2['id']]})
+    assert del_resp.status_code == 200 and del_resp.json()['deleted_count'] == 2
+    assert store.load(s_free_2['id']) is None and store.load(s_empty_2['id']) is None

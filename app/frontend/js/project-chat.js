@@ -3,6 +3,7 @@
   'use strict';
   const attempts = new Map();
   let busy = false;
+  let pendingProject = null;
   const STAGE_PROMPTS = {
     literature:'请基于当前课题目标，列出最该补查的文献空白、可用检索词和筛选标准。',
     idea:'请基于当前课题目标，比较可行的研究假说，选出最值得先验证的一条。',
@@ -27,8 +28,74 @@
     }
     return bar;
   }
+  function showPendingScope(project) {
+    const bar=scopeBar();if(!bar)return;
+    bar.textContent='';
+    if(!project){bar.hidden=true;return;}
+    bar.hidden=false;
+    const label=document.createElement('span');
+    label.textContent=`🧭 当前项目对话：${project.title || '未命名项目'} · 发送首条消息即自动归属本项目`;
+    bar.appendChild(label);
+    if(window.ProjectContext?.openPhase){
+      const wbBtn=document.createElement('button');wbBtn.type='button';wbBtn.className='paper-scope-clear';wbBtn.textContent='项目概览';
+      wbBtn.addEventListener('click',()=>window.ProjectContext.openPhase(project.id,'overview'));
+      bar.appendChild(wbBtn);
+    }
+    const freeBtn=document.createElement('button');freeBtn.type='button';freeBtn.className='paper-scope-clear';freeBtn.textContent='切为独立对话';
+    freeBtn.addEventListener('click',()=>{
+      if(window.Chat?.isStreaming){window.Chat.toast('请先停止当前生成，再切换独立对话。','error');return;}
+      clearPending();
+      window.Chat?.createNewSession?.({free:true});
+    });
+    bar.appendChild(freeBtn);
+  }
+  function getPendingProject() { return pendingProject; }
+  function clearPending() {
+    if(!pendingProject)return;
+    pendingProject=null;
+    const bar=document.getElementById('project-chat-scope');
+    if(bar && !window.Chat?.currentSessionId){bar.textContent='';bar.hidden=true;}
+  }
+  function prepare(project) {
+    if(!project||!/^[a-f0-9]{32}$/.test(project.id)||project.status!=='active')return false;
+    pendingProject=project;
+    window.Chat?.enterProjectEmptyState?.(project);
+    showPendingScope(project);
+    window.setActivity?.('chat');
+    if(typeof CustomEvent==='function'){
+      window.dispatchEvent(new CustomEvent('ra:session-changed',{
+        detail:{sessionId:null,title:'新对话',projectId:project.id,projectTitle:project.title},
+      }));
+    }
+    const input=document.getElementById('input');
+    input?.focus?.();
+    return true;
+  }
+  async function materializePending() {
+    const project=pendingProject;
+    if(!project)return null;
+    const request_id=crypto.randomUUID().replaceAll('-','');
+    const response=await fetch('/api/chat/sessions',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({project_id:project.id,request_id}),
+    });
+    const data=await response.json();
+    if(!response.ok||data.status!=='ok'||!data.session?.id){
+      throw Error(typeof data?.detail==='string'?data.detail:'项目对话创建未确认，请重试');
+    }
+    pendingProject=null;
+    showScope(data.session,'ready');
+    return data.session;
+  }
   function showScope(session, state='ready') {
     const bar=scopeBar();if(!bar)return;
+    if(state==='ready'&&(!session||!Object.hasOwn(session,'research_project'))&&pendingProject){
+      showPendingScope(pendingProject);
+      return;
+    }
+    if(state==='ready'&&session&&Object.hasOwn(session,'research_project')){
+      pendingProject=null;
+    }
     bar.textContent='';bar.hidden=state==='ready'&&(!session||!Object.hasOwn(session,'research_project'));
     if(bar.hidden)return;
     if(state!=='ready'){bar.textContent=state==='loading'?'正在确认会话的课题范围…':'会话范围尚未确认，暂不能发送；请重新打开会话。';return;}
@@ -41,10 +108,16 @@
       catch {note.textContent=' · 文献材料身份无法判读，本轮背景可能不可用';}
       bar.appendChild(note);
     }
+    if(valid&&window.ProjectContext?.openPhase){
+      const wbBtn=document.createElement('button');wbBtn.type='button';wbBtn.className='paper-scope-clear';wbBtn.textContent='项目概览';
+      wbBtn.addEventListener('click',()=>window.ProjectContext.openPhase(scope.id,'overview'));
+      bar.appendChild(wbBtn);
+    }
     const button=document.createElement('button');button.type='button';button.className='paper-scope-clear';button.textContent='新建普通会话';
     button.addEventListener('click',()=>{
       if(window.Chat.isStreaming){window.Chat.toast('请先停止当前生成，再新建普通会话。','error');return;}
-      window.Chat.createNewSession();
+      clearPending();
+      window.Chat.createNewSession({free:true});
     });bar.appendChild(button);
   }
   function mountStatus(host,payload) {
@@ -98,5 +171,5 @@
       await window.Chat.loadSessions();
     } finally {clearTimeout(timer);busy=false;}
   }
-  window.ProjectChat={start,promptForStage,showScope,mountStatus};
+  window.ProjectChat={start,prepare,clearPending,getPendingProject,materializePending,promptForStage,showScope,mountStatus};
 })();

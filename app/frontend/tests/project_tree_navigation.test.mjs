@@ -357,7 +357,7 @@ test('可选工作台缺席时使用现有导航入口', async () => {
   assert.deepEqual(h.calls, ['projects', 'reading', 'ideas', 'workflows', 'projects'].map(view => ['chat', view]));
 });
 
-test('新建工作区支持自动路径、错误重试、侧栏展开和目录同步', async () => {
+test('单表单新建项目支持自动路径、错误重试、侧栏展开与目录同步', async () => {
   const h = harness({ dialog: true });
   await h.ready();
   h.document.body.dataset.activeView = 'today';
@@ -365,27 +365,32 @@ test('新建工作区支持自动路径、错误重试、侧栏展开和目录�
   assert.equal(h.document.getElementById('ra-new-project-modal'), modal);
   assert.equal(modal.open, true);
   const el = id => modal.querySelector('#pc-' + id);
-  const titleInput = el('create-title');
+  // 合并后不再有冗余的双 Tab
+  assert.equal(el('mode-create'), null);
+  assert.equal(el('mode-open'), null);
+  const titleInput = el('project-title');
+  const dirInput = el('project-dir');
   assert.equal(h.document.activeElement, titleInput);
+  assert.equal(el('create-folder').checked, true);
+  assert.equal(el('project-submit').textContent, '创建项目');
+
   titleInput.value = 'diffusion / fast';
   await titleInput.emit('input');
   await setImmediate();
-  assert.equal(el('create-dir').value, '/home/user/NexusWorkspaces/diffusion - fast');
-  el('create-dir').value = '/work/custom';
-  await el('create-dir').emit('input');
+  assert.equal(dirInput.value, '/home/user/NexusWorkspaces/diffusion - fast');
+  dirInput.value = '/work/custom';
+  await dirInput.emit('input');
   titleInput.value = 'diffusion-fast';
   await titleInput.emit('input');
-  assert.equal(el('create-dir').value, '/work/custom');
-  await el('pick-parent-btn').emit('click');
-  assert.equal(el('create-dir').value, '/work/chosen/diffusion-fast');
+  assert.equal(dirInput.value, '/work/custom');
 
   h.response.createError = '文件夹已存在';
-  await el('create-form').emit('submit');
+  await el('project-form').emit('submit');
   assert.match(el('modal-status').textContent, /文件夹已存在/);
   assert.equal(titleInput.value, 'diffusion-fast');
   assert.equal(modal.open, true);
   h.response.createError = '';
-  await el('create-form').emit('submit');
+  await el('project-form').emit('submit');
 
   const posts = h.requests.filter(r => r.url === '/api/research-projects' && r.method === 'POST');
   assert.equal(posts.length, 2);
@@ -394,7 +399,7 @@ test('新建工作区支持自动路径、错误重试、侧栏展开和目录�
   const pid = body.request_id;
   assert.match(pid, /^[a-f0-9]{32}$/);
   assert.deepEqual(body, { request_id: pid, title: 'diffusion-fast',
-    workspace_dir: '/work/chosen/diffusion-fast', create_folder: true, objective: '', stage: 'literature' });
+    workspace_dir: '/work/custom', create_folder: true, objective: '', stage: 'literature' });
   assert.equal(h.requests.at(-1).url, ENDPOINT);
   assert.equal(h.document.getElementById('ra-new-project-modal'), null);
   assert.equal(h.api.getActiveId(), pid);
@@ -405,28 +410,47 @@ test('新建工作区支持自动路径、错误重试、侧栏展开和目录�
   assert.deepEqual(h.calls, [['toast', '已创建项目「diffusion-fast」 · ' + body.workspace_dir, 'success']]);
 });
 
-test('打开已有文件夹支持候选目录与系统选择器，并激活项目工作台', async () => {
+test('单表单打开已有文件夹支持历史目录组合框下拉筛选与系统选择器', async () => {
   const h = harness({ dialog: true });
   await h.ready();
   h.document.body.dataset.activeView = 'projects';
-  const modal = await h.api.openNewProject();
+  const modal = await h.api.openNewProject({ mode: 'open' });
   const el = id => modal.querySelector('#pc-' + id);
-  await el('mode-open').emit('click');
-  assert.equal(el('mode-open').getAttribute('aria-selected'), 'true');
-  assert.equal(el('create-form').hidden, true);
-  assert.equal(el('open-form').hidden, false);
   await setImmediate();
-  const chip = el('suggested-dirs').querySelector('button');
-  assert.equal(chip.textContent, '最近项目');
-  await chip.emit('click');
-  assert.equal(el('open-dir').value, '/work/recent');
-  assert.equal(el('open-title').value, 'recent');
-  await el('pick-open-btn').emit('click');
+  assert.equal(el('create-folder').checked, false);
+  assert.equal(el('project-submit').textContent, '打开为项目');
+  assert.equal(el('dir-menu').hidden, true);
+
+  // 点击下拉箭头展开历史/候选目录菜单（不再平铺胶囊）
+  await el('dir-toggle').emit('click', { stopPropagation() {} });
+  assert.equal(el('dir-menu').hidden, false);
+  const opt = el('dir-menu').querySelector('[data-dir-path]');
+  assert.ok(opt);
+  assert.match(opt.textContent, /最近项目/);
+  assert.match(opt.textContent, /\/work\/recent/);
+
+  // 选中下拉项自动回填路径与名称并关闭菜单
+  await el('dir-menu').emit('click', { target: opt });
+  assert.equal(el('dir-menu').hidden, true);
+  assert.equal(el('project-dir').value, '/work/recent');
+  assert.equal(el('project-title').value, 'recent');
+
+  // 键盘过滤与回车选择
+  el('project-dir').value = 'recent';
+  await el('project-dir').emit('input');
+  assert.equal(el('dir-menu').hidden, false);
+  await el('project-dir').emit('keydown', { key: 'ArrowDown', preventDefault() {} });
+  await el('project-dir').emit('keydown', { key: 'Enter', preventDefault() {} });
+  assert.equal(el('dir-menu').hidden, true);
+  assert.equal(el('project-dir').value, '/work/recent');
+
+  // 系统文件夹选择器
+  await el('pick-dir-btn').emit('click', { target: el('pick-dir-btn') });
   assert.equal(h.requests.at(-1).url, '/api/research-projects/pick-folder');
   assert.equal(h.requests.at(-1).method, 'POST');
-  assert.equal(el('open-dir').value, '/work/chosen/');
-  assert.equal(el('open-title').value, 'chosen');
-  await el('open-form').emit('submit');
+  assert.equal(el('project-dir').value, '/work/chosen/');
+  assert.equal(el('project-title').value, 'chosen');
+  await el('project-form').emit('submit');
   const body = JSON.parse(h.requests.find(r => r.url === '/api/research-projects' && r.method === 'POST').body);
   assert.deepEqual(body, { request_id: body.request_id, title: 'chosen', workspace_dir: '/work/chosen/',
     create_folder: false, objective: '', stage: 'literature' });
@@ -434,4 +458,55 @@ test('打开已有文件夹支持候选目录与系统选择器，并激活项�
   assert.equal(h.api.getActiveProject().id, body.request_id);
   assert.equal(h.storage.get('ra_project_workdir_' + body.request_id), body.workspace_dir);
   assert.deepEqual(h.calls, [['projects', body.request_id]]);
+});
+
+test('项目置顶切换调用 PATCH 并刷新排序，点击项目直接进入项目对话', async () => {
+  const pinnedProjects = [
+    { id: FIRST, title: '课题一', stage: 'literature', status: 'active', pinned: false, revision: 1 },
+    { id: SECOND, title: '课题二', stage: 'idea_review', status: 'active', pinned: false, revision: 2 },
+  ];
+  const h = harness({ projects: pinnedProjects });
+  const loaded = [];
+  const prepared = [];
+  h.context.Chat.loadSession = sid => loaded.push(sid);
+  h.context.ProjectChat = { prepare: project => prepared.push(project.id) };
+  const origFetch = h.context.fetch;
+  h.context.fetch = async (url, options = {}) => {
+    if (options.method === 'PATCH' && url === `/api/research-projects/${SECOND}`) {
+      h.requests.push({ url, ...options });
+      const body = JSON.parse(options.body);
+      h.response.projects = [
+        { ...pinnedProjects[1], pinned: body.pinned, revision: 3 },
+        pinnedProjects[0],
+      ];
+      return { ok: true, json: async () => ({ status: 'ok', project: h.response.projects[0] }) };
+    }
+    return origFetch(url, options);
+  };
+  await h.ready();
+
+  // 1) 点课题二的置顶按钮 → PATCH pinned: true 且排到第一位
+  const pinBtn = h.node(SECOND).querySelector('.shell-project-pin-btn');
+  assert.ok(pinBtn);
+  await h.tree.emit('click', { target: pinBtn, stopPropagation() {} });
+  await setImmediate();
+  const patchReq = h.requests.find(r => r.method === 'PATCH');
+  assert.ok(patchReq);
+  assert.deepEqual(JSON.parse(patchReq.body), { revision: 2, pinned: true });
+  assert.equal(h.nodes()[0].dataset.projectId, SECOND);
+  assert.equal(h.nodes()[0].dataset.pinned, 'true');
+
+  // 2) 点击没有历史会话的项目 → 直接进入该项目带背景的空白对话（ProjectChat.prepare）
+  const triggerSecond = h.node(SECOND).querySelector('.shell-project-trigger');
+  await h.tree.emit('click', { target: triggerSecond });
+  assert.deepEqual(prepared, [SECOND]);
+
+  // 3) 若项目已有历史会话 → 点击项目直接打开最近一条（或置顶第一条）
+  h.api.setSessions([
+    { id: 'sess-old', project_id: FIRST, title: '旧讨论', updated_at: '2026-12-01T00:00:00Z' },
+    { id: 'sess-pin', project_id: FIRST, title: '置顶讨论', pinned: true, pinned_at: 200, updated_at: '2026-11-01T00:00:00Z' },
+  ]);
+  const triggerFirst = h.node(FIRST).querySelector('.shell-project-trigger');
+  await h.tree.emit('click', { target: triggerFirst });
+  assert.deepEqual(loaded, ['sess-pin']);
 });

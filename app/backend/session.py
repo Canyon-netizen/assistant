@@ -147,42 +147,65 @@ class SessionStore:
         data.setdefault("messages", [])
         return data
 
-    def list(self, search: str = "", limit: int = 200) -> List[Dict[str, Any]]:
-        """列出会话（按更新时间倒序）。
-
-        Args:
-            search: 关键词；非空时在**标题**和消息内容里做不区分大小写的匹配
-            limit:  最多返回条数
-        """
+    def list(
+        self,
+        search: str = "",
+        limit: int = 200,
+        *,
+        offset: int = 0,
+        project_id: Optional[str] = None,
+        unassigned: bool = False,
+        include_total: bool = False,
+    ) -> Any:
+        """列出会话（置顶优先，其后按更新时间倒序），支持按项目/未归类筛选与分页。"""
         if not self.dir.exists():
-            return []
+            return ([], 0, 0) if include_total else []
 
         out: List[Dict[str, Any]] = []
+        empty_count = 0
         try:
             files = list(self.dir.glob("*.json"))
         except Exception:
-            return []
+            return ([], 0, 0) if include_total else []
 
+        target_pid = (project_id or "").strip()
         for f in files:
             s = self.load(f.stem)
             if not s:
                 continue
-            if search:
-                if not self._matches(s, search):
-                    continue
+            msgs = s.get("messages") or []
+            if len(msgs) == 0:
+                empty_count += 1
+            if search and not self._matches(s, search):
+                continue
+            pid = (s.get("research_project") or {}).get("id", "") if isinstance(s.get("research_project"), dict) else ""
+            if unassigned and pid:
+                continue
+            if not unassigned and target_pid and pid != target_pid:
+                continue
             # 列表不需要整份消息，只给数量和预览
             out.append({
                 "id": s.get("id"),
                 "title": s.get("title") or "新对话",
-                "message_count": len(s.get("messages") or []),
+                "message_count": len(msgs),
                 "created_at": s.get("created_at"),
                 "updated_at": s.get("updated_at"),
                 "preview": self._preview(s),
-                "project_id": (s.get("research_project") or {}).get("id", "") if isinstance(s.get("research_project"), dict) else "",
+                "project_id": pid,
+                "pinned": bool(s.get("pinned")),
+                "pinned_at": str(s.get("pinned_at") or ""),
             })
 
-        out.sort(key=lambda x: x.get("updated_at") or "", reverse=True)
-        return out[:limit]
+        out.sort(
+            key=lambda x: (1 if x.get("pinned") else 0, x.get("pinned_at") or "", x.get("updated_at") or ""),
+            reverse=True,
+        )
+        safe_offset = max(0, int(offset or 0))
+        safe_limit = max(1, min(int(limit or 200), 1000))
+        page = out[safe_offset : safe_offset + safe_limit]
+        if include_total:
+            return page, len(out), empty_count
+        return page
 
     @staticmethod
     def _matches(s: Dict[str, Any], query: str) -> bool:
@@ -262,6 +285,50 @@ class SessionStore:
                 binding["literature"] = previous["literature"]
             session["research_project"] = binding
         return session if self._write_session(session, touch=touch) else None
+
+    @_locked
+    def set_pinned(self, session_id: str, pinned: bool) -> Optional[Dict[str, Any]]:
+        """切换会话置顶状态，保留原更新时间。"""
+        session = self.load(session_id)
+        if session is None:
+            return None
+        flag = bool(pinned)
+        session["pinned"] = flag
+        session["pinned_at"] = (session.get("pinned_at") or _now()) if flag else ""
+        return session if self._write_session(session, touch=False) else None
+
+    @_locked
+    def cleanup_empty(self, *, dry_run: bool = False, exclude_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+        """预览或清理 0 条消息的空会话。"""
+        excluded = {str(x) for x in (exclude_ids or []) if x}
+        if not self.dir.exists():
+            return {"status": "ok", "dry_run": bool(dry_run), "empty_count": 0, "deleted_count": 0, "sessions": []}
+        targets: List[Dict[str, Any]] = []
+        for path in sorted(self.dir.glob("*.json")):
+            if path.stem in excluded:
+                continue
+            session = self.load(path.stem)
+            if session is None:
+                continue
+            if len(session.get("messages") or []) == 0:
+                targets.append({
+                    "id": session.get("id") or path.stem,
+                    "title": session.get("title") or "新对话",
+                    "updated_at": session.get("updated_at") or "",
+                })
+        deleted_ids: List[str] = []
+        if not dry_run:
+            for item in targets:
+                if self.delete(item["id"]):
+                    deleted_ids.append(item["id"])
+        return {
+            "status": "ok",
+            "dry_run": bool(dry_run),
+            "empty_count": len(targets),
+            "deleted_count": len(deleted_ids),
+            "deleted_ids": deleted_ids,
+            "sessions": targets,
+        }
 
     @_locked
     def auto_classify(self, projects: List[Dict[str, Any]], *, dry_run: bool = False,
@@ -378,11 +445,24 @@ class SessionStore:
             except Exception:
                 pass
 
-        # 首条用户消息 → 标题
-        if role == "user" and not (session.get("title") or "").strip():
+        # 首条用户消息 → 标题（同时把默认「新会话 / 新对话 / 课题 · XXX」替换为首句摘要）
+        current_title = (session.get("title") or "").strip()
+        binding = session.get("research_project")
+        default_project_title = f"课题 · {binding.get('title_at_bind', '')}" if isinstance(binding, dict) else ""
+        if role == "user" and (
+            not current_title
+            or (len(session.get("messages") or []) == 1 and current_title in {"新会话", "新对话", default_project_title})
+        ):
             session["title"] = self.derive_title(content)
 
-        return session if self.save(session) else None
+        saved = self.save(session)
+        if saved and isinstance(binding, dict) and binding.get("id"):
+            try:
+                from app.backend.research_projects import ProjectStore
+                ProjectStore().touch_activity(binding["id"])
+            except Exception:
+                pass
+        return session if saved else None
 
     @staticmethod
     def derive_title(text: str) -> str:
@@ -560,8 +640,31 @@ def register_session_routes(app) -> None:
     store = get_store()
 
     @app.get("/api/chat/sessions")
-    async def list_sessions(search: str = "", limit: int = 200):
-        return {"sessions": store.list(search=search, limit=limit)}
+    async def list_sessions(
+        search: str = "",
+        limit: int = 200,
+        offset: int = 0,
+        project_id: str = "",
+        unassigned: bool = False,
+    ):
+        page, total, empty_count = store.list(
+            search=search,
+            limit=limit,
+            offset=offset,
+            project_id=project_id,
+            unassigned=unassigned,
+            include_total=True,
+        )
+        safe_offset = max(0, int(offset or 0))
+        safe_limit = max(1, min(int(limit or 200), 1000))
+        return {
+            "sessions": page,
+            "total": total,
+            "offset": safe_offset,
+            "limit": safe_limit,
+            "has_more": safe_offset + len(page) < total,
+            "empty_count": empty_count,
+        }
 
     @app.post("/api/chat/sessions")
     async def create_session(body: dict = None):
@@ -635,6 +738,77 @@ def register_session_routes(app) -> None:
                 raise HTTPException(503, "会话写入失败")
             return {"status": "ok", "session": updated}
         return await asyncio.to_thread(bind)
+
+    @app.patch("/api/chat/sessions/{session_id}/pin")
+    async def pin_session(session_id: str, body: dict):
+        from fastapi import HTTPException
+        if not isinstance(body, dict) or type(body.get("pinned")) is not bool:
+            raise HTTPException(422, "pinned 须为布尔值")
+        updated = store.set_pinned(session_id, body["pinned"])
+        if updated is None:
+            raise HTTPException(404, "会话不存在")
+        return {"status": "ok", "session": updated}
+
+    @app.post("/api/chat/sessions/batch-assign")
+    async def batch_assign_sessions(body: dict):
+        import asyncio
+        from fastapi import HTTPException
+        from app.backend.research_projects import ProjectStore
+
+        if not isinstance(body, dict):
+            raise HTTPException(422, "请求体须为对象")
+
+        def run():
+            assignments = body.get("assignments")
+            pairs: List[tuple[str, str]] = []
+            if isinstance(assignments, list):
+                for item in assignments:
+                    if isinstance(item, dict) and isinstance(item.get("session_id"), str):
+                        pairs.append((item["session_id"], str(item.get("project_id") or "")))
+            elif isinstance(body.get("session_ids"), list):
+                target_pid = str(body.get("project_id") or "")
+                for sid in body["session_ids"]:
+                    if isinstance(sid, str):
+                        pairs.append((sid, target_pid))
+            else:
+                raise HTTPException(422, "须提供 session_ids 或 assignments")
+
+            project_cache: Dict[str, Optional[Dict[str, Any]]] = {"": None}
+            pstore = ProjectStore()
+            for _, pid in pairs:
+                if pid in project_cache:
+                    continue
+                if not re.fullmatch(r"[a-f0-9]{32}", pid):
+                    raise HTTPException(422, "项目 ID 格式不合法")
+                try:
+                    proj = pstore.get(pid)
+                except KeyError as exc:
+                    raise HTTPException(404, "科研项目不存在") from exc
+                if proj["status"] != "active":
+                    raise HTTPException(409, "课题已归档，请先恢复再归类对话")
+                project_cache[pid] = proj
+
+            updated_ids: List[str] = []
+            for sid, pid in pairs:
+                if store.set_project(sid, project_cache[pid], touch=False) is not None:
+                    updated_ids.append(sid)
+            return {"status": "ok", "updated_count": len(updated_ids), "updated_ids": updated_ids}
+
+        return await asyncio.to_thread(run)
+
+    @app.post("/api/chat/sessions/batch-delete")
+    async def batch_delete_sessions(body: dict):
+        from fastapi import HTTPException
+        if not isinstance(body, dict) or not isinstance(body.get("session_ids"), list):
+            raise HTTPException(422, "须提供 session_ids 列表")
+        deleted_ids = [sid for sid in body["session_ids"] if isinstance(sid, str) and store.delete(sid)]
+        return {"status": "ok", "deleted_count": len(deleted_ids), "deleted_ids": deleted_ids}
+
+    @app.post("/api/chat/sessions/cleanup-empty")
+    async def cleanup_empty_sessions(body: dict | None = None):
+        payload = body if isinstance(body, dict) else {}
+        exclude_ids = payload.get("exclude_ids") if isinstance(payload.get("exclude_ids"), list) else []
+        return store.cleanup_empty(dry_run=bool(payload.get("dry_run", False)), exclude_ids=exclude_ids)
 
     @app.get("/api/chat/sessions/{session_id}")
     async def get_session(session_id: str):

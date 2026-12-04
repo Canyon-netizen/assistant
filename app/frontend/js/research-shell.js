@@ -355,8 +355,14 @@
     const d=new Date(typeof value==='number'?value*1000:value);
     return Number.isNaN(d.getTime())?'日期未知':d.toLocaleDateString('zh-CN');
   }
+  function currentFocusProject() {
+    const rows=state.projects?.rows;
+    if(!Array.isArray(rows)||!rows.length)return undefined;
+    const activeId=window.ProjectContext?.getActiveId?.();
+    return (activeId && rows.find(p=>p.id===activeId)) || rows[0];
+  }
   function todayCopilot() {
-    const project=state.projects?.rows?.[0];
+    const project=currentFocusProject();
     const canLaunchPlaybook=project && window.ProjectWorkbench?.fetchPlaybookPresets;
     const sections=state.today?.sections;
     const waiting=sections?.waiting;
@@ -385,10 +391,11 @@
     const host=el('shell-today');if(!host)return;
     if(!el('shell-today-copilot'))host.innerHTML='<div id="shell-today-copilot"></div><div id="shell-today-sections"></div>';
     const copilot=el('shell-today-copilot');
-    if(host.todayState!==state.today || host.projectState!==state.projects ||
+    if(host.todayState!==state.today || host.projectState!==state.projects || host.activeProjectId!==currentFocusProject()?.id ||
       (state.today?.sections?.in_progress?.status!=='ok' && copilot.taskState!==state.tasks)){
       copilot.innerHTML=todayCopilot();
       copilot.taskState=state.tasks;
+      host.activeProjectId=currentFocusProject()?.id;
     }
     // 其他首页请求完成时保留反馈条，避免重复挂载和打断正在操作的菜单。
     if(host.todayState===state.today && host.projectState===state.projects)return;
@@ -591,20 +598,20 @@
           return await window.ProjectWorkbench?.open?.();
         case 'project':return await window.ProjectWorkbench.open(target.dataset.projectId);
         case 'copilot-chat': {
-          const project=state.projects?.rows?.[0];
+          const project=currentFocusProject();
           if(!project)return;
           try {return await window.ProjectChat.start(project,null,window.ProjectChat.promptForStage(project.stage));}
           catch(error){return toast('课题会话未打开：'+error.message,'error');}
         }
         case 'copilot-ideation':return open('ideation');
-        case 'copilot-project':return await window.ProjectWorkbench.open(state.projects?.rows?.[0]?.id);
+        case 'copilot-project':return await window.ProjectWorkbench.open(currentFocusProject()?.id);
         case 'copilot-analytics':return window.AgentHub?.openAnalytics?.();
         case 'copilot-playbook': {
-          const project=state.projects?.rows?.[0];
+          const project=currentFocusProject();
           if(!project)return;
           const view=document.body?.dataset.activeView;
           const {presets}=await window.ProjectWorkbench.fetchPlaybookPresets(project);
-          if(project!==state.projects?.rows?.[0] || document.body?.dataset.activeView!==view)return;
+          if(project!==currentFocusProject() || document.body?.dataset.activeView!==view)return;
           const preset=presets.find(p=>p.recommended);
           if(!preset)return;
           const opened=await window.WorkflowClient.openWithParams(preset.workflow,preset.params,
@@ -894,6 +901,7 @@
   }
   window.ResearchShell={refresh,open,location,toast,toggleSidebar,isSidebarCollapsed};
   window.addEventListener('activity-changed',event=>location(event.detail.name));
+  window.addEventListener('ra:project-changed',()=>{ if(el('shell-today')) paintToday(); });
   document.addEventListener('DOMContentLoaded',()=>{
     el('research-home')?.addEventListener('click',action);
     el('research-home')?.addEventListener('submit',todoSubmit);

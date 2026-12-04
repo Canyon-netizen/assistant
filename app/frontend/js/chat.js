@@ -4138,7 +4138,8 @@ const Chat = (() => {
     projects: () => window.ProjectWorkbench && window.ProjectWorkbench.refresh(el('projects-list')),
     reading: () => window.ReadingWorkbench && window.ReadingWorkbench.refresh(el('reading-workbench')),
     ideas: () => window.IdeationWorkbench && window.IdeationWorkbench.refresh(el('ideation-workbench')),
-    chat: loadHistoryPanel,
+    chat: () => (isHistoryPaneOpen() ? loadHistoryPanel({ reset: true }) : Promise.resolve()),
+    history: () => loadHistoryPanel({ reset: true }),
     skills: loadSkillsPanel,
     files: loadFilesPanel,
     workflows: () => window.WorkflowClient && window.WorkflowClient.refresh(),
@@ -4162,27 +4163,26 @@ const Chat = (() => {
   }
 
   function syncHistoryPane() {
-    const visible = currentView === 'chat' && isHistoryPaneOpen();
+    const visible = currentView === 'history' || (currentView === 'chat' && isHistoryPaneOpen());
     el('view-history')?.classList.toggle('hidden', !visible);
     el('chat-history-collapse-btn')?.setAttribute('aria-expanded', String(visible));
     el('chat-history-expand-btn')?.setAttribute('aria-expanded', String(visible));
   }
 
   function toggleHistoryPane(forceOpen) {
+    if (currentView === 'history' && forceOpen !== true) {
+      return setActivity('chat');
+    }
     const open = typeof forceOpen === 'boolean' ? forceOpen : !isHistoryPaneOpen();
     const restoreFocus = ['chat-history-collapse-btn', 'chat-history-expand-btn'].includes(document.activeElement?.id);
     setHistoryPaneOpen(open);
     syncHistoryPane();
     if (currentView !== 'chat') return;
     if (restoreFocus) el(open ? 'chat-history-collapse-btn' : 'chat-history-expand-btn')?.focus();
-    if (open) return loadHistoryPanel();
+    if (open) return loadHistoryPanel({ reset: true });
   }
 
   function setActivity(name) {
-    if (name === 'history') {
-      setHistoryPaneOpen(true);
-      name = 'chat';
-    }
     const target = qs(`[data-view-panel="${name}"]`);
     if (!target && name !== 'chat') {
       toast(`⚠ 视图「${name}」不存在，已退回聊天`, 'warn');
@@ -4221,9 +4221,30 @@ const Chat = (() => {
     }
   }
 
-  // ============ 历史抽屉 ============
+  // ============ 主区全量历史管理 ============
 
   let _historySessions = [];
+  const HISTORY_PAGE_SIZE = 40;
+  let _historyTotal = 0;
+  let _historyHasMore = false;
+  let _historyEmptyCount = 0;
+  let _historyOffset = 0;
+  let _historyProjectFilter = '';
+  let _historySelected = typeof Set === 'function' ? new Set() : null;
+  let _historyClassifyItems = [];
+  let _historyCleanupItems = [];
+  let _historyBatchDeleteConfirm = false;
+  let _historySearchTimer = null;
+
+  function _historyWin() {
+    return typeof window !== 'undefined' ? window : null;
+  }
+
+  function _historyOptEl(id) {
+    const node = el(id);
+    if (!node || node === el('history-list') || node === el('history-filter')) return null;
+    return node;
+  }
 
   function historyDateGroup(ts) {
     const date = new Date(ts);
@@ -4236,63 +4257,418 @@ const Chat = (() => {
     return '更早';
   }
 
-  async function loadHistoryPanel() {
+  function _projectTitleMap() {
+    const pc = _historyWin()?.ProjectContext;
+    const all = pc?.getProjects?.() || pc?.getActiveProjects?.() || [];
+    return new Map(all.map(p => [p.id, p.title || p.name || p.id]));
+  }
+
+  function _syncHistoryProjectSelect() {
+    const sel = _historyOptEl('history-project-filter');
+    if (!sel) return;
+    const active = _historyWin()?.ProjectContext?.getActiveProjects?.() || [];
+    sel.innerHTML = '<option value="">全部对话</option><option value="__unassigned__">仅独立对话（未归类）</option>'
+      + active.map(p => `<option value="${escapeHtml(p.id)}">${p.pinned ? '📌 ' : ''}${escapeHtml(p.title)}</option>`).join('');
+    sel.value = _historyProjectFilter;
+  }
+
+  function _syncHistoryBadges() {
+    const totalEl = _historyOptEl('history-total-badge');
+    if (totalEl) totalEl.textContent = _historyTotal ? `共 ${_historyTotal} 条` : '';
+    const cleanBtn = _historyOptEl('history-cleanup-empty-btn');
+    if (cleanBtn) {
+      cleanBtn.textContent = _historyEmptyCount > 0 ? `🧹 清理空会话 (${_historyEmptyCount})` : '🧹 清理空会话';
+    }
+  }
+
+  function _renderHistoryBatchBar() {
+    const bar = _historyOptEl('history-batch-bar');
+    if (!bar || !_historySelected) return;
+    const count = _historySelected.size;
+    if (!count) {
+      _historyBatchDeleteConfirm = false;
+      bar.hidden = true;
+      bar.innerHTML = '';
+      return;
+    }
+    const active = _historyWin()?.ProjectContext?.getActiveProjects?.() || [];
+    const allChecked = _historySessions.length > 0 && _historySessions.every(s => _historySelected.has(s.id));
+    bar.hidden = false;
+    bar.innerHTML = `
+      <label class="history-batch-all"><input type="checkbox" ${allChecked ? 'checked' : ''} onchange="Chat.toggleHistorySelectAll()"> 全选当前</label>
+      <span class="history-batch-count">已选 <strong>${count}</strong> 条</span>
+      <select id="history-batch-project" aria-label="批量移入目标项目">
+        <option value="">移出项目（独立对话）</option>
+        ${active.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.title)}</option>`).join('')}
+      </select>
+      <button type="button" class="panel-btn" onclick="Chat.batchAssignHistory()">批量移入</button>
+      ${_historyBatchDeleteConfirm
+        ? `<button type="button" class="panel-btn history-btn-danger" onclick="Chat.batchDeleteHistory(true)">确认删除 ${count} 条</button>
+           <button type="button" class="panel-btn" onclick="Chat.cancelBatchDelete()">取消</button>`
+        : `<button type="button" class="panel-btn history-btn-danger" onclick="Chat.batchDeleteHistory(false)">批量删除</button>`}
+      <button type="button" class="panel-btn" onclick="Chat.clearHistorySelection()">清空选择</button>`;
+  }
+
+  function _renderHistoryPagination() {
+    const pager = _historyOptEl('history-pagination');
+    if (!pager) return;
+    if (!_historyHasMore) {
+      pager.hidden = true;
+      pager.innerHTML = '';
+      return;
+    }
+    pager.hidden = false;
+    pager.innerHTML = `<span>已加载 ${_historySessions.length} / 共 ${_historyTotal} 条</span>
+      <button type="button" class="panel-btn" onclick="Chat.loadMoreHistory()">加载更多</button>`;
+  }
+
+  async function openHistoryManager({ projectId = '', autoClassify = false } = {}) {
+    _historyProjectFilter = String(projectId || '');
+    _historySelected?.clear();
+    _historyBatchDeleteConfirm = false;
+    _syncHistoryProjectSelect();
+    await setActivity('history');
+    if (autoClassify) await previewAutoClassifyInHistory();
+  }
+
+  async function loadHistoryPanel(options = {}) {
+    const opts = typeof options === 'object' && options !== null ? options : {};
+    const reset = opts.reset !== false;
     const list = el('history-list');
     if (!list) return;
     const filter = el('history-filter');
     if (filter && !filter.dataset.historyBound) {
-      filter.addEventListener('input', () => renderHistoryList(filter.value));
+      filter.addEventListener('input', () => {
+        renderHistoryList(filter.value);
+        if (typeof setTimeout === 'function' && typeof clearTimeout === 'function') {
+          clearTimeout(_historySearchTimer);
+          _historySearchTimer = setTimeout(() => loadHistoryPanel({ reset: true }), 180);
+        }
+      });
       filter.dataset.historyBound = 'true';
     }
-    list.innerHTML = '<div class="panel-loading">加载中…</div>';
+    const projSel = _historyOptEl('history-project-filter');
+    if (projSel && !projSel.dataset.historyBound) {
+      projSel.addEventListener('change', () => {
+        _historyProjectFilter = projSel.value;
+        _historySelected?.clear();
+        loadHistoryPanel({ reset: true });
+      });
+      projSel.dataset.historyBound = 'true';
+    }
+    _syncHistoryProjectSelect();
+    if (reset) {
+      _historyOffset = 0;
+      _historySelected?.clear();
+      list.innerHTML = '<div class="panel-loading">加载中…</div>';
+    }
+    const qsParts = [
+      `limit=${encodeURIComponent(String(HISTORY_PAGE_SIZE))}`,
+      `offset=${encodeURIComponent(String(_historyOffset))}`,
+    ];
+    const q = (filter?.value || '').trim();
+    if (q) qsParts.push(`search=${encodeURIComponent(q)}`);
+    if (_historyProjectFilter === '__unassigned__') qsParts.push('unassigned=true');
+    else if (_historyProjectFilter) qsParts.push(`project_id=${encodeURIComponent(_historyProjectFilter)}`);
     try {
-      const resp = await fetch('/api/chat/sessions?limit=100');
+      const resp = await fetch(`/api/chat/sessions?${qsParts.join('&')}`);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
-      const sessions = Array.isArray(data.sessions) ? data.sessions : [];
-      _historySessions = sessions;
-      renderHistoryList(filter?.value || '');
+      const page = Array.isArray(data.sessions) ? data.sessions : [];
+      _historySessions = reset ? page : [..._historySessions, ...page];
+      _historyTotal = typeof data.total === 'number' ? data.total : _historySessions.length;
+      _historyHasMore = Boolean(data.has_more);
+      _historyEmptyCount = typeof data.empty_count === 'number' ? data.empty_count : 0;
+      _historyOffset = _historySessions.length;
+      _syncHistoryBadges();
+      renderHistoryList(q);
+      _renderHistoryBatchBar();
+      _renderHistoryPagination();
     } catch (e) {
       list.innerHTML = `<div class="panel-empty">加载失败: ${escapeHtml(e.message)}</div>`;
     }
+  }
+
+  function loadMoreHistory() {
+    if (!_historyHasMore) return;
+    return loadHistoryPanel({ reset: false });
   }
 
   function renderHistoryList(query = '') {
     const list = el('history-list');
     if (!list) return;
     const needle = query.trim().toLocaleLowerCase();
+    const projectMap = _projectTitleMap();
     const sessions = _historySessions.filter(s =>
-      `${s.title || ''} ${s.preview || ''}`.toLocaleLowerCase().includes(needle));
+      !needle || `${s.title || ''} ${s.preview || ''}`.toLocaleLowerCase().includes(needle));
+    const pinnedGroup = [];
     const groups = new Map(['今天', '近 7 天', '更早'].map(label => [label, []]));
-    sessions.forEach(s => groups.get(historyDateGroup(s.updated_at || s.created_at)).push(s));
-    list.innerHTML = [...groups].map(([label, entries]) => entries.length ?
-      `<div class="history-group-label">${label}</div>` + entries.map(s => {
-        const title = s.title || s.preview || '未命名会话';
-        const ts = escapeHtml(formatTime(s.updated_at || s.created_at));
-        const isCurrent = s.id === currentSessionId;
-        return `
-          <div class="history-item${isCurrent ? ' current' : ''}"
-               data-sid="${escapeHtml(s.id)}" title="${escapeHtml(title)}"
-               onclick="Chat.loadSession('${escapeHtml(s.id)}')">
-            <div class="history-item-main">
-              <div class="history-title">${escapeHtml(title)}</div>
-              <div class="history-meta">
-                <span class="history-count">${Number(s.message_count) || 0} 条</span>
-                <span class="dot" aria-hidden="true">·</span>
-                <span class="history-time">${ts}</span>
-              </div>
+    sessions.forEach(s => {
+      if (s.pinned) pinnedGroup.push(s);
+      else groups.get(historyDateGroup(s.updated_at || s.created_at)).push(s);
+    });
+    const orderedGroups = pinnedGroup.length ? [['📌 已置顶', pinnedGroup], ...groups] : [...groups];
+    const renderRow = s => {
+      const sid = escapeHtml(String(s.id));
+      const title = s.title || s.preview || '未命名会话';
+      const ts = escapeHtml(formatTime(s.updated_at || s.created_at));
+      const isCurrent = s.id === currentSessionId;
+      const isPinned = Boolean(s.pinned);
+      const isChecked = _historySelected ? _historySelected.has(s.id) : false;
+      const projLabel = s.project_id ? (projectMap.get(s.project_id) || '所属项目') : '独立对话';
+      const count = Number(s.message_count) || 0;
+      return `
+        <div class="history-item${isCurrent ? ' current' : ''}${isPinned ? ' is-pinned' : ''}"
+             data-sid="${sid}" title="${escapeHtml(title)}"
+             onclick="Chat.loadSession('${sid}')">
+          <input type="checkbox" class="history-select-cb" aria-label="选择对话：${escapeHtml(title)}"
+                 ${isChecked ? 'checked' : ''}
+                 onclick="event.stopPropagation(); Chat.toggleHistorySelect('${sid}')">
+          <div class="history-item-main">
+            <div class="history-title">${isPinned ? '<span class="shell-pin-mark" aria-hidden="true">📌</span>' : ''}${escapeHtml(title)}</div>
+            <div class="history-meta">
+              <span class="history-proj-pill${s.project_id ? ' is-project' : ''}">${escapeHtml(projLabel)}</span>
+              <span class="dot" aria-hidden="true">·</span>
+              <span class="history-count">${count} 条</span>
+              <span class="dot" aria-hidden="true">·</span>
+              <span class="history-time">${ts}</span>
             </div>
-            <div class="history-actions">
-              <button type="button" class="history-act" title="导出为 Markdown"
-                onclick="event.stopPropagation(); Chat.exportSession('${escapeHtml(s.id)}','md')">MD</button>
-              <button type="button" class="history-act" title="导出为 HTML"
-                onclick="event.stopPropagation(); Chat.exportSession('${escapeHtml(s.id)}','html')">HTML</button>
-              <button type="button" class="history-del" title="删除会话"
-                onclick="event.stopPropagation(); Chat.deleteSession('${escapeHtml(s.id)}')">✕</button>
-            </div>
-          </div>`;
-      }).join('') : '').join('') ||
-      `<div class="panel-empty">${needle ? '没有匹配的对话' : '暂无历史会话'}</div>`;
+          </div>
+          <div class="history-actions">
+            <button type="button" class="history-act${isPinned ? ' is-pinned' : ''}" title="${isPinned ? '取消置顶' : '置顶对话'}"
+              onclick="event.stopPropagation(); Chat.toggleHistoryPin('${sid}', ${!isPinned})">📌</button>
+            <button type="button" class="history-act" title="归类到项目"
+              onclick="event.stopPropagation(); window.WorkspaceOverview?.openAssignPicker?.('${sid}', '${escapeHtml(s.project_id || '')}', this)">↗</button>
+            <button type="button" class="history-act" title="导出为 Markdown"
+              onclick="event.stopPropagation(); Chat.exportSession('${sid}','md')">MD</button>
+            <button type="button" class="history-act" title="导出为 HTML"
+              onclick="event.stopPropagation(); Chat.exportSession('${sid}','html')">HTML</button>
+            <button type="button" class="history-del" title="删除会话"
+              onclick="event.stopPropagation(); Chat.deleteSession('${sid}')">✕</button>
+          </div>
+        </div>`;
+    };
+    list.innerHTML = orderedGroups.map(([label, entries]) => entries.length
+      ? `<div class="history-group-label">${label}</div>` + entries.map(renderRow).join('') : '').join('')
+      || `<div class="panel-empty">${needle || _historyProjectFilter ? '没有匹配的对话' : '暂无历史会话'}</div>`;
+  }
+
+  function toggleHistorySelect(sid) {
+    if (_historySelected.has(sid)) _historySelected.delete(sid);
+    else _historySelected.add(sid);
+    _historyBatchDeleteConfirm = false;
+    _renderHistoryBatchBar();
+  }
+
+  function toggleHistorySelectAll() {
+    const allSelected = _historySessions.length > 0 && _historySessions.every(s => _historySelected.has(s.id));
+    if (allSelected) _historySelected.clear();
+    else _historySessions.forEach(s => _historySelected.add(s.id));
+    _historyBatchDeleteConfirm = false;
+    renderHistoryList(el('history-filter')?.value || '');
+    _renderHistoryBatchBar();
+  }
+
+  function clearHistorySelection() {
+    _historySelected.clear();
+    _historyBatchDeleteConfirm = false;
+    renderHistoryList(el('history-filter')?.value || '');
+    _renderHistoryBatchBar();
+  }
+
+  function cancelBatchDelete() {
+    _historyBatchDeleteConfirm = false;
+    _renderHistoryBatchBar();
+  }
+
+  async function toggleHistoryPin(sid, pinned) {
+    try {
+      const resp = await fetch(`/api/chat/sessions/${encodeURIComponent(sid)}/pin`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pinned: Boolean(pinned) }),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      toast(pinned ? '已置顶对话' : '已取消置顶', 'success');
+      await loadHistoryPanel({ reset: true });
+      await window.WorkspaceOverview?.refreshConversations?.();
+    } catch (e) {
+      toast('置顶操作失败：' + e.message, 'warn');
+    }
+  }
+
+  async function batchAssignHistory() {
+    const ids = [..._historySelected];
+    if (!ids.length) return;
+    const projectId = el('history-batch-project')?.value || '';
+    try {
+      const resp = await fetch('/api/chat/sessions/batch-assign', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_ids: ids, project_id: projectId }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data?.detail || `HTTP ${resp.status}`);
+      _historySelected.clear();
+      toast(`已批量调整 ${data.updated_count || 0} 条对话归属`, 'success');
+      await loadHistoryPanel({ reset: true });
+      await window.WorkspaceOverview?.refreshConversations?.();
+    } catch (e) {
+      toast('批量归类失败：' + e.message, 'warn');
+    }
+  }
+
+  async function batchDeleteHistory(confirmed = false) {
+    const ids = [..._historySelected];
+    if (!ids.length) return;
+    if (!confirmed) {
+      _historyBatchDeleteConfirm = true;
+      _renderHistoryBatchBar();
+      return;
+    }
+    try {
+      const resp = await fetch('/api/chat/sessions/batch-delete', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_ids: ids }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data?.detail || `HTTP ${resp.status}`);
+      if (ids.includes(currentSessionId)) {
+        currentSessionId = null;
+        renderMessages([]);
+      }
+      _historySelected.clear();
+      _historyBatchDeleteConfirm = false;
+      toast(`已删除 ${data.deleted_count || 0} 条对话`, 'success');
+      await loadHistoryPanel({ reset: true });
+      await window.WorkspaceOverview?.refreshConversations?.();
+    } catch (e) {
+      toast('批量删除失败：' + e.message, 'warn');
+    }
+  }
+
+  async function previewAutoClassifyInHistory() {
+    const panel = el('history-classify-preview');
+    if (!panel) return;
+    panel.hidden = false;
+    panel.innerHTML = '<div class="history-inline-head"><span>正在分析可归类的历史对话…</span></div>';
+    try {
+      const resp = await fetch('/api/chat/sessions/auto-classify', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dry_run: true }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data?.detail || `HTTP ${resp.status}`);
+      const items = data.classified || data.assignments || [];
+      _historyClassifyItems = items;
+      if (!items.length) {
+        panel.innerHTML = `<div class="history-inline-head"><span>未发现可自动归类的新对话（可勾选下方对话批量指定项目）</span><button type="button" class="panel-btn" onclick="Chat.cancelAutoClassifyPreview()">关闭</button></div>`;
+        return;
+      }
+      panel.innerHTML = `
+        <div class="history-inline-head">
+          <strong>自动归类预览（共 ${items.length} 条，可取消勾选不想移动的条目）</strong>
+          <div class="history-inline-actions">
+            <button type="button" class="panel-btn history-btn-primary" onclick="Chat.applyAutoClassifySelection()">确认归类</button>
+            <button type="button" class="panel-btn" onclick="Chat.cancelAutoClassifyPreview()">取消</button>
+          </div>
+        </div>
+        <div class="history-preview-list">${items.map((row, idx) => `
+          <label class="history-preview-row">
+            <input type="checkbox" data-classify-idx="${idx}" checked>
+            <span class="history-preview-title">${escapeHtml(row.title || row.session_title || row.session_id)}</span>
+            <span class="history-preview-arrow">→</span>
+            <span class="history-proj-pill is-project">${escapeHtml(row.project_title || row.project_name || row.project_id)}</span>
+          </label>`).join('')}
+        </div>`;
+    } catch (e) {
+      panel.innerHTML = `<div class="history-inline-head"><span>自动归类预览失败：${escapeHtml(e.message)}</span><button type="button" class="panel-btn" onclick="Chat.cancelAutoClassifyPreview()">关闭</button></div>`;
+    }
+  }
+
+  function cancelAutoClassifyPreview() {
+    const panel = el('history-classify-preview');
+    if (panel) { panel.hidden = true; panel.innerHTML = ''; }
+    _historyClassifyItems = [];
+  }
+
+  async function applyAutoClassifySelection() {
+    const panel = el('history-classify-preview');
+    if (!panel) return;
+    const chosen = Array.from(panel.querySelectorAll('[data-classify-idx]'))
+      .filter(cb => cb.checked)
+      .map(cb => _historyClassifyItems[Number(cb.dataset.classifyIdx)])
+      .filter(Boolean)
+      .map(row => ({ session_id: row.session_id, project_id: row.project_id }));
+    if (!chosen.length) {
+      toast('请至少勾选一条要归类的对话', 'warn');
+      return;
+    }
+    try {
+      const resp = await fetch('/api/chat/sessions/batch-assign', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ assignments: chosen }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data?.detail || `HTTP ${resp.status}`);
+      cancelAutoClassifyPreview();
+      toast(`已归类 ${data.updated_count || 0} 条对话到对应项目`, 'success');
+      await loadHistoryPanel({ reset: true });
+      await window.WorkspaceOverview?.refreshConversations?.();
+    } catch (e) {
+      toast('执行归类失败：' + e.message, 'warn');
+    }
+  }
+
+  async function previewCleanupEmpty() {
+    const panel = el('history-cleanup-confirm');
+    if (!panel) return;
+    panel.hidden = false;
+    panel.innerHTML = '<div class="history-inline-head"><span>正在统计空白会话…</span></div>';
+    try {
+      const resp = await fetch('/api/chat/sessions/cleanup-empty', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dry_run: true, exclude_ids: currentSessionId ? [currentSessionId] : [] }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data?.detail || `HTTP ${resp.status}`);
+      _historyCleanupItems = data.sessions || [];
+      if (!data.empty_count) {
+        panel.innerHTML = `<div class="history-inline-head"><span>当前没有可清理的 0 消息空白会话</span><button type="button" class="panel-btn" onclick="Chat.cancelCleanupEmpty()">关闭</button></div>`;
+        return;
+      }
+      panel.innerHTML = `
+        <div class="history-inline-head">
+          <span>发现 <strong>${data.empty_count}</strong> 条 0 消息空白会话（已保护当前会话），确认一键清理？</span>
+          <div class="history-inline-actions">
+            <button type="button" class="panel-btn history-btn-danger" onclick="Chat.confirmCleanupEmpty()">确认清理 (${data.empty_count})</button>
+            <button type="button" class="panel-btn" onclick="Chat.cancelCleanupEmpty()">取消</button>
+          </div>
+        </div>`;
+    } catch (e) {
+      panel.innerHTML = `<div class="history-inline-head"><span>统计空会话失败：${escapeHtml(e.message)}</span><button type="button" class="panel-btn" onclick="Chat.cancelCleanupEmpty()">关闭</button></div>`;
+    }
+  }
+
+  function cancelCleanupEmpty() {
+    const panel = el('history-cleanup-confirm');
+    if (panel) { panel.hidden = true; panel.innerHTML = ''; }
+    _historyCleanupItems = [];
+  }
+
+  async function confirmCleanupEmpty() {
+    try {
+      const resp = await fetch('/api/chat/sessions/cleanup-empty', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dry_run: false, exclude_ids: currentSessionId ? [currentSessionId] : [] }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data?.detail || `HTTP ${resp.status}`);
+      cancelCleanupEmpty();
+      toast(`已清理 ${data.deleted_count || 0} 条空白会话`, 'success');
+      await loadHistoryPanel({ reset: true });
+      await window.WorkspaceOverview?.refreshConversations?.();
+    } catch (e) {
+      toast('清理空会话失败：' + e.message, 'warn');
+    }
   }
 
 
@@ -4386,8 +4762,10 @@ const Chat = (() => {
         renderMessages([]);
         scheduleContextUsage();   // 当前会话被删 → 用量归零
       }
-      loadHistoryPanel();
+      loadHistoryPanel({ reset: true });
       loadSessions();
+      window.WorkspaceOverview?.refreshConversations?.();
+      window.ProjectContext?.refresh?.();
       if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
         window.dispatchEvent(new CustomEvent('ra:session-changed', { detail: { sessionId: currentSessionId } }));
       }
@@ -5103,7 +5481,10 @@ const Chat = (() => {
   async function loadSession(id) {
     const token=++sessionLoad;sessionScopeReady=false;
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
-    if(window.ProjectChat)window.ProjectChat.showScope(null,'loading');
+    if(window.ProjectChat) {
+      window.ProjectChat.clearPending?.();
+      window.ProjectChat.showScope(null,'loading');
+    }
     currentSessionId = id;
     _resetInputHistory(true);   // 换会话 → 输入历史跟着换（范围限定为本会话）
     // 新建会话可以保留停靠的工作区，历史入口仍切到聊天视图。
@@ -5186,7 +5567,56 @@ const Chat = (() => {
     clearPaperScope();
   }
 
+  function enterProjectEmptyState(project) {
+    currentSessionId = null;
+    _resetInputHistory(true);
+    clearPaperScope();
+    sessionScopeReady = true;
+    ++sessionLoad;
+    renderMessages([]);
+    const container = el('messages');
+    const empty = container?.querySelector('#empty-state');
+    if (empty && project) {
+      const stagePrompt = window.ProjectChat?.promptForStage?.(project.stage) || '请基于当前项目目标，帮我梳理下一步和关键验证点。';
+      const obj = String(project.objective || '').trim();
+      const summary = obj ? obj.slice(0, 140) + (obj.length > 140 ? '…' : '') : '直接在下方输入消息，首条提问将自动归属到本项目。';
+      empty.innerHTML = `
+        <span class="empty-brand-mark" aria-hidden="true"><svg width="34" height="34" viewBox="0 0 34 34"><image href="/static/icon.svg" width="34" height="34"></image></svg></span>
+        <h2>${escapeHtml(project.title || '项目对话')}</h2>
+        <p>${escapeHtml(summary)}</p>
+        <div class="suggestion-chips">
+          <button type="button" class="suggestion-chip" onclick="useSuggestion(this.textContent)">${escapeHtml(stagePrompt)}</button>
+          <button type="button" class="suggestion-chip" onclick="useSuggestion(this.textContent)">结合本项目当前进展，列出今天最值得优先完成的 3 件事</button>
+        </div>`;
+    }
+    scheduleContextUsage();
+  }
+
+  function _maybePrepareProjectNewSession(rawOpts) {
+    const opts = (rawOpts && typeof rawOpts === 'object') ? rawOpts : {};
+    const win = typeof window !== 'undefined' ? window : null;
+    const freeTrigger = Boolean(
+      opts.free
+      || win?.event?.currentTarget?.dataset?.newSessionScope === 'free'
+      || win?.event?.target?.closest?.('[data-new-session-scope="free"]')
+    );
+    if (!freeTrigger && typeof currentView !== 'undefined' && currentView === 'chat' && win?.ProjectChat?.prepare && win?.ProjectContext?.getActiveProjects) {
+      const pendingProj = win.ProjectChat.getPendingProject?.();
+      const activeList = win.ProjectContext.getActiveProjects() || [];
+      const currentSess = win.WorkspaceOverview?.getState?.()?.sessions?.find(s => s.id === currentSessionId);
+      const boundProject = pendingProj || (currentSess?.project_id ? activeList.find(p => p.id === currentSess.project_id) : null);
+      if (boundProject) {
+        win.ProjectChat.prepare(boundProject);
+        toast(`✓ 已在项目「${boundProject.title}」下就绪新对话`, 'success');
+        return true;
+      }
+    }
+    win?.ProjectChat?.clearPending?.();
+    return false;
+  }
+
   async function createNewSession() {
+    if (typeof _maybePrepareProjectNewSession === 'function' && _maybePrepareProjectNewSession(arguments[0])) return null;
     try {
       const resp = await fetch('/api/chat/sessions', {
         method: 'POST',
@@ -5429,6 +5859,23 @@ const Chat = (() => {
     const text = attachLine ? `${attachLine}\n${raw}` : raw;
 
     if (currentView !== 'chat' && !globalThis.window?.CopilotDrawer?.isOpen?.()) setActivity('chat');
+
+    if (!retryRequest && !currentSessionId && window.ProjectChat?.getPendingProject?.()) {
+      try {
+        const created = await window.ProjectChat.materializePending();
+        if (created?.id) {
+          currentSessionId = created.id;
+          if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('ra:session-changed', { detail: { sessionId: currentSessionId, title: created.title || '新对话' } }));
+          }
+          window.WorkspaceOverview?.refreshConversations?.();
+          window.ProjectContext?.refresh?.();
+        }
+      } catch (err) {
+        toast('创建项目对话失败：' + (err?.message || err), 'error');
+        return false;
+      }
+    }
 
     if (!retryRequest) {
       appendMessage({ role: 'user', content: text, ts: new Date() });
@@ -5719,6 +6166,8 @@ const Chat = (() => {
       }
       scrollToBottom();
       loadSessions();
+      window.WorkspaceOverview?.refreshConversations?.();
+      window.ProjectContext?.refresh?.();
       scheduleContextUsage();   // 一轮对话结束 → 用量已变,重算两处指示器
       // ⚠ 原来这里算了个 `ttfbMs` 然后 `void ttfbMs` 掉（注释写「预留:调试用」）。
       //   那是个**死测量**：算了、存了、扔了 —— 下一个人看到它会以为首字延迟
@@ -6035,8 +6484,6 @@ const Chat = (() => {
     // 从落盘消息重建作用域 —— 导出来是为了可测（外部读历史会话后
     // 想知道「界面认为在问哪篇」时也能问，不必去抠 DOM）。
     restoreScopeFromMessages,
-    // 导出会话（带出处）——入口挂在这儿，以前全仓没有第二个调用方
-    exportSession,
     // empty state
     loadEmptyStats,
     // 上下文用量
@@ -6086,8 +6533,12 @@ const Chat = (() => {
     md,
     // C8 任务提醒等模块复用非阻塞提示，不能回落到阻塞的 alert。
     toast,
-    toggleContextPopover: _toggleCtxPop,
-    closeContextPopover: _hideCtxPop,
+    toggleContextPopover: _toggleCtxPop, closeContextPopover: _hideCtxPop,
+    exportSession, enterProjectEmptyState, openHistoryManager, loadMoreHistory, toggleHistoryPin,
+    toggleHistorySelect, toggleHistorySelectAll, clearHistorySelection, cancelBatchDelete,
+    batchAssignHistory, batchDeleteHistory, previewAutoClassifyInHistory,
+    cancelAutoClassifyPreview, applyAutoClassifySelection, previewCleanupEmpty,
+    cancelCleanupEmpty, confirmCleanupEmpty,
     // state
     get isStreaming() { return isStreaming; },
     get currentSessionId() { return currentSessionId; },
@@ -6104,7 +6555,7 @@ async function stopMessage() { return Chat.stopMessage(); }
 async function refreshHealth() { return Chat.refreshHealth(); }
 async function loadSessions() { return Chat.loadSessions(); }
 async function loadSession(id) { return Chat.loadSession(id); }
-async function createNewSession() { return Chat.createNewSession(); }
+async function createNewSession() { return Chat.createNewSession(arguments[0]); }
 async function toggleHistory() { return Chat.toggleHistory(); }
 function attachFiles() { return Chat.attachFiles(); }
 function removeAttachment(idx) { return Chat.removeAttachment(idx); }

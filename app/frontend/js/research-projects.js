@@ -7,7 +7,7 @@
   const TASKS = {pending:'待办',in_progress:'进行中',completed:'用户标记完成'};
   const SECTIONS = {overview:'研究目标',plans:'行动计划',papers:'文献架',tasks:'科研任务',artifacts:'研究成果',submission:'投稿与 Rebuttal'};
   let activeSection='overview';
-  let host=null, projects=[], selected='', detail=null, choices=[], message='', pending=false, load=0, known=false;
+  let host=null, projects=[], selected='', detail=null, choices=[], message='', pending=false, load=0, known=false, explicitNew=false;
   let readInProgress=false;
   let creating={title:'',objective:'',stage:'literature'}, submission=null;
   let creatingDirections='',submissionDirections='';
@@ -337,10 +337,14 @@
     window.ProjectDirections?.unmount();
     const d=draft(),disabled=pending||(!selected&&!!submission),archived=detail?.status==='archived';
     const fork=forkDrafts.get(selected);
+    const activeProjects=projects.filter(p=>p.status==='active');
+    const archivedProjects=projects.filter(p=>p.status==='archived');
+    const pill=p=>`<button type="button" data-rp-action="select" data-pid="${esc(p.id)}" aria-pressed="${p.id===selected}"${pending?' disabled':''}>${p.pinned?'📌 ':''}${esc(p.title)}${p.status==='archived'?'（已归档）':''}${p.id===selected?' · 当前':''}</button>`;
     host.innerHTML=`<div class="pro-desc">保存研究目标，安排计划，关联文献与任务。</div>
       <div class="pro-actions"><button type="button" id="rp-new"${pending?' disabled':''}>＋ 新建项目</button><button type="button" id="rp-refresh"${pending?' disabled':''}>重新读取</button></div>
       <div role="status" id="rp-message" class="pro-desc">${esc(message)}</div>
-      <div class="pro-actions">${projects.map(p=>`<button type="button" data-rp-action="select" data-pid="${esc(p.id)}" aria-pressed="${p.id===selected}"${pending?' disabled':''}>${esc(p.title)}${p.status==='archived'?'（已归档）':''}${p.id===selected?' · 当前':''}</button>`).join('')||(known?'<p>尚未创建科研项目。</p>':'<p>项目列表尚未确认。</p>')}</div>
+      <div class="pro-actions">${activeProjects.map(pill).join('')||(known&&!archivedProjects.length?'<p>尚未创建科研项目。</p>':known?'':'<p>项目列表尚未确认。</p>')}</div>
+      ${archivedProjects.length?`<details class="rp-archived-fold"${archived?' open':''}><summary>已归档项目 (${archivedProjects.length})</summary><div class="pro-actions">${archivedProjects.map(pill).join('')}</div></details>`:''}
       ${detail?`<div class="rp-section-tabs" role="tablist" aria-label="课题内容">${Object.entries(SECTIONS).map(([key,label])=>`<button type="button" role="tab" id="rp-tab-${key}" aria-controls="rp-section-${key}" data-rp-section-link="${key}">${label}</button>`).join('')}</div>`:''}
       <section id="rp-section-overview" data-rp-section="overview" role="tabpanel" aria-labelledby="rp-tab-overview">
       ${detail?.status==='active'?`<div class="rp-ai-copilot-bar" role="group" aria-label="AI 课题参谋">
@@ -362,7 +366,7 @@
         <label for="rp-stage">当前研究阶段（手动维护）</label><select id="rp-stage"${disabled?' disabled':''}>${Object.entries(STAGES).map(([key,label])=>`<option value="${key}"${key===d.stage?' selected':''}>${label}</option>`).join('')}</select>
         <div class="pro-actions"><button type="submit" id="rp-save"${pending?' disabled':''}>${selected?'保存修改':submission?'重试同一创建请求':'创建项目'}</button>
         ${submission&&!selected?'<button type="button" id="rp-confirm">查询创建回执</button>':''}
-        ${selected?`<button type="button" id="rp-cancel"${pending?' disabled':''}>取消修改</button><button type="button" id="rp-archive"${pending?' disabled':''}>${archived?'恢复项目':'归档项目'}</button>${archived?`<button type="button" id="rp-delete" class="rp-danger-btn"${pending?' disabled':''}>永久删除</button>`:''}`:''}
+        ${selected?`<button type="button" id="rp-cancel"${pending?' disabled':''}>取消修改</button>${!archived?`<button type="button" id="rp-pin"${pending?' disabled':''}>${detail?.pinned?'取消置顶':'📌 置顶项目'}</button>`:''}<button type="button" id="rp-archive"${pending?' disabled':''}>${archived?'恢复项目':'归档项目'}</button>${archived?`<button type="button" id="rp-delete" class="rp-danger-btn"${pending?' disabled':''}>永久删除</button>`:''}`:''}
         ${detail?.status==='active'?`<button type="button" class="pro-ack-btn" id="rp-fork-btn" aria-controls="rp-fork-form" aria-expanded="${!!fork?.open}"${pending?' disabled':''}>分拆新课题</button>`:''}
         </div></form>`:selected?'<p>项目详情不可用，请重新读取；不会用空目标覆盖。</p>':''}
       ${detail?.status==='active'?forkPanel(fork):''}
@@ -411,6 +415,12 @@
       if (!Array.isArray(result.projects)||result.projects.some(p=>!validProject(p))) throw new Error('项目列表无法判读');
       projects=result.projects;known=true;
       projects.forEach(p=>syncWorkspace(p));
+      if (!selected && !explicitNew && !creating.title && !creating.objective && !submission) {
+        const ctxId = window.ProjectContext?.getActiveId?.();
+        if (ctxId && projects.some(p => p.id === ctxId && p.status === 'active')) {
+          selected = ctxId;
+        }
+      }
       if (selected) {
         const result=await request(API+'/'+selected);
         if (token!==load) return;
@@ -502,7 +512,10 @@
       paint();el('fork-btn')?.focus?.();return;
     }
     if(id==='rp-refresh'){remember();return read();}
-    if(id==='rp-new'){remember();activeSection='overview';selected='';detail=null;message='';return paint();}
+    if(id==='rp-new'){remember();explicitNew=true;activeSection='overview';selected='';detail=null;message='';return paint();}
+    if(id==='rp-pin'&&detail&&detail.status==='active'){
+      return mutate(()=>request(API+'/'+selected,'PATCH',{revision:detail.revision,pinned:!detail.pinned}),p=>{detail={...p,tasks:detail.tasks};if(drafts.has(selected))drafts.get(selected).revision=p.revision;return read();});
+    }
     if(id==='rp-cancel'){drafts.delete(selected);message='已载入最近读取的项目内容。';return paint();}
     if(id==='rp-confirm'&&submission) return mutate(()=>request(API+'/'+submission.request_id),created);
     if(id==='rp-delete'&&detail&&detail.status==='archived') {
@@ -542,7 +555,7 @@
       return mutate(()=>request(API+'/'+selected+'/tasks','PUT',{task_id:tid,revision:detail.revision}),p=>{if(drafts.has(selected))drafts.get(selected).revision=p.revision;return read();});
     }
     if(!target)return;
-    if(target.dataset.rpAction==='select'){remember();activeSection='overview';selected=target.dataset.pid;detail=null;message='';window.ProjectContext?.setActive?.(selected,{phase:'overview',silent:true});return read();}
+    if(target.dataset.rpAction==='select'){remember();explicitNew=false;activeSection='overview';selected=target.dataset.pid;detail=null;message='';window.ProjectContext?.setActive?.(selected,{phase:'overview',silent:true});return read();}
     const item=detail?.tasks.find(t=>t.task_id===target.dataset.tid);if(!item)return;
     try {
       if(target.dataset.rpAction==='unlink') return mutate(()=>request(API+'/'+selected+'/tasks','DELETE',{task_id:item.task_id,revision:detail.revision}),p=>{if(drafts.has(selected))drafts.get(selected).revision=p.revision;return read();});
