@@ -1,0 +1,196 @@
+name: Build Test Installers
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "要构建测试安装包的分支或提交（默认 dev）"
+        required: false
+        default: "dev"
+        type: string
+      platforms:
+        description: "构建平台范围"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - macos
+          - windows
+          - linux
+permissions:
+  contents: read
+concurrency:
+  group: build-test-installers-${{ inputs.ref || 'dev' }}-${{ inputs.platforms || 'all' }}
+  cancel-in-progress: true
+jobs:
+  plan:
+    name: Select target platforms
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - id: select
+        env:
+          TARGET_PLATFORM: ${{ inputs.platforms || 'all' }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          all_items = [
+              {"platform": "macos", "os": "macos-latest"},
+              {"platform": "windows", "os": "windows-latest"},
+              {"platform": "linux", "os": "ubuntu-latest"},
+          ]
+          target = os.environ.get("TARGET_PLATFORM", "all").strip()
+          selected = all_items if target == "all" else [x for x in all_items if x["platform"] == target]
+          if not selected:
+              raise SystemExit(f"Unsupported platform: {target}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write("matrix=" + json.dumps({"include": selected}, separators=(",", ":")) + "\n")
+          PY
+
+  build:
+    name: test-installer-${{ matrix.platform }}
+    needs: plan
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || 'dev' }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      # Linux 的 Qt 后端需要额外的系统库。
+      - name: Install Linux system deps
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1 libegl1 libxkbcommon-x11-0 libdbus-1-3 \
+            libxcb-cursor0 libxcb-xinerama0 fuse3 libfuse2
+
+      - name: Install Python deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-app.txt
+
+      - name: Build (macOS)
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # build_app.sh 硬依赖 .venv/bin/python（它自己就是这么取解释器的）
+          python -m venv .venv
+          .venv/bin/pip install -q --upgrade pip
+          .venv/bin/pip install -q -r requirements-app.txt
+          bash packaging/macos/build_app.sh --clean
+          # APP_NAME 三个来源现在都读 Info.plist，这里只做一次自检：
+          # 名字漂移过一次，产物名对不上时静默产出不了东西。
+          APP_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' packaging/macos/Info.plist)"
+          test -d "dist/${APP_NAME}.app" \
+            || { echo "构建产物名与 Info.plist 不一致"; exit 1; }
+          VERSION="$(python -c "import plistlib; print(plistlib.load(open('packaging/macos/Info.plist', 'rb'))['CFBundleShortVersionString'])")"
+          bash packaging/macos/dmg_build.sh --skip-layout || {
+            echo "::warning::DMG 构建失败（通常是 hdiutil 在 runner 上不可用）"
+            echo "::warning::退回上传裸 .app"
+            tar -czf "dist/${APP_NAME}-${VERSION}-macos-app.tar.gz" -C dist "${APP_NAME}.app"
+          }
+
+      - name: Build (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
+        run: |
+          $ErrorActionPreference = "Stop"
+          python scripts/make_icon.py app/assets/icon.svg packaging/windows/icon.ico
+          if ($LASTEXITCODE -ne 0) {
+            throw "Icon generation failed with exit code $LASTEXITCODE"
+          }
+          & packaging\windows\build_app.ps1 -Clean
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "dist\Assistant\Assistant.exe" -PathType Leaf)) {
+            throw "Windows build failed to produce dist\Assistant\Assistant.exe"
+          }
+          python scripts/write_source_manifest.py dist\Assistant
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "dist\Assistant\Contents\Resources\SOURCE_MANIFEST.json" -PathType Leaf)) {
+            throw "Source manifest generation failed with exit code $LASTEXITCODE"
+          }
+          $readingReport = Join-Path $env:RUNNER_TEMP "reading-verification-windows.json"
+          Remove-Item -LiteralPath $readingReport -Force -ErrorAction SilentlyContinue
+          python -m app.app --verify-reading-bundle --allow-source --report $readingReport
+          if ($LASTEXITCODE -ne 0) {
+            if (Test-Path -LiteralPath $readingReport) {
+              Get-Content -LiteralPath $readingReport -Raw | Write-Host
+            }
+            throw "Offline reading verification failed with exit code $LASTEXITCODE"
+          }
+          python -c "import importlib.util, json, pathlib, sys; r = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8')); assert r.get('state') == 'passed' and r.get('attempts') == {'network': 0, 'subprocess': 0}, r; root = pathlib.Path('dist/Assistant'); data_root = root / '_internal' if (root / '_internal').is_dir() else root; missing = [p for p in ('app/frontend/index.html', 'prompts/data/claim_review.yaml', 'db/schema.sql', 'skills') if not (data_root / p).exists()]; assert not missing, f'Missing bundled resources: {missing}'; deps = [m for m in ('webview', 'fastapi', 'uvicorn', 'yaml', 'pydantic', 'httpx', 'fitz', 'modelscope') if importlib.util.find_spec(m) is None]; assert not deps, f'Missing runtime deps: {deps}'" $readingReport
+          if ($LASTEXITCODE -ne 0) {
+            throw "Windows offline reading or dependency smoke check failed with exit code $LASTEXITCODE"
+          }
+          Compress-Archive -Path "dist\Assistant\*" -DestinationPath "dist\ResearchAssistant-windows-x64-portable.zip" -Force
+
+          $isccPaths = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $isccPaths | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) {
+              throw "Inno Setup installation failed with exit code $LASTEXITCODE"
+            }
+            $iscc = $isccPaths | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          }
+          if (-not $iscc) {
+            throw "Could not find Inno Setup 6 ISCC.exe"
+          }
+          & $iscc packaging\windows\app.iss
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "dist\AssistantSetup.exe" -PathType Leaf)) {
+            throw "ISCC failed to produce dist\AssistantSetup.exe (exit code $LASTEXITCODE)"
+          }
+
+          $msiVersion = python -c "import plistlib; print(plistlib.load(open('packaging/macos/Info.plist', 'rb'))['CFBundleShortVersionString'])"
+          if ($LASTEXITCODE -ne 0) { throw "Failed to read version from Info.plist" }
+          if ($msiVersion) {
+            & packaging\windows\build_msi.ps1 -Version $msiVersion
+          } else {
+            & packaging\windows\build_msi.ps1
+          }
+          if ($LASTEXITCODE -ne 0 -or -not (Get-ChildItem -Path "dist\ResearchAssistant-*-windows-x64.msi" -ErrorAction SilentlyContinue)) {
+            throw "WiX MSI build failed to produce dist\ResearchAssistant-*-windows-x64.msi (exit code $LASTEXITCODE)"
+          }
+
+      - name: Build (Linux)
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -uo pipefail
+          VERSION="$(python -c "import plistlib; print(plistlib.load(open('packaging/macos/Info.plist', 'rb'))['CFBundleShortVersionString'])")" bash packaging/linux/build_appimage.sh || {
+            echo "::warning::AppImage 构建失败，脚本应已产出 tar 兜底"
+            ls -la dist/ || true
+          }
+
+      - name: Collect artifacts
+        # 安装包编译失败时，仍上传已经生成的便携 ZIP。
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-installers-${{ matrix.platform }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            dist/*.dmg
+            dist/*.exe
+            dist/*.msi
+            dist/*.AppImage
+            dist/*.tar.gz
+            dist/*.zip

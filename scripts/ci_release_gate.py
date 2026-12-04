@@ -1,7 +1,14 @@
-"""按平台检查发布产物；残缺版本保留为 Draft，避免推送给客户端。"""
+"""按平台检查发布产物；所有版本保留为 Draft，实机测试后手动转正。"""
 
 import os
 from pathlib import Path
+
+DRAFT_CANDIDATE_NOTE = (
+    "> [!NOTE]\n"
+    "> 三端（macOS / Windows / Linux）安装包已构建齐全。当前为 **Draft 待实机测试候选版**"
+    "（未标记为 `Latest`，不会触发客户端自动更新）。"
+    "请在目标设备完成装机实测后，运行 `Publish Draft Release` 工作流或在 GitHub 页面点击 **Publish release** 转为正式 `Latest`。\n\n"
+)
 
 PLATFORMS = ("macos", "windows", "linux")
 ARTIFACT_DIR_NAMES = {
@@ -43,8 +50,8 @@ def evaluate_release_artifacts(
         "missing_platforms": missing,
         "build_result": build_result,
         "is_complete": complete,
-        "draft": not complete,
-        "make_latest": "true" if complete else "false",
+        "draft": True,
+        "make_latest": "false",
     }
 
 
@@ -77,15 +84,15 @@ def render_release_summary_markdown(report: dict, tag: str = "") -> str:
             f"{_escape(f['name'])} ({f['size']} bytes)" for f in entry["files"]
         ) or "无"
         lines.append(f"| {platform} | {'✅' if entry['ok'] else '❌'} | {files} |")
-    prefix = "" if report["is_complete"] else _warning(report)
+    prefix = DRAFT_CANDIDATE_NOTE if report["is_complete"] else _warning(report)
     return prefix + "\n".join(lines) + "\n"
 
 
 def append_to_changelog(changelog_path: Path, report: dict, tag: str = "") -> None:
-    """残缺警示置顶，产物清单追加到原有变更记录末尾。"""
+    """候选提示或残缺警示置顶，产物清单追加到原有变更记录末尾。"""
     original = changelog_path.read_text(encoding="utf-8")
     summary = render_release_summary_markdown(report, tag)
-    warning = "" if report["is_complete"] else _warning(report)
+    warning = DRAFT_CANDIDATE_NOTE if report["is_complete"] else _warning(report)
     if warning:
         summary = summary.removeprefix(warning)
     changelog_path.write_text(warning + original.rstrip() + "\n\n" + summary, encoding="utf-8")

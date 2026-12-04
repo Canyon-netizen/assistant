@@ -33,8 +33,8 @@ def test_completeness(tmp_path, missing, build_result):
     report = gate.evaluate_release_artifacts(tmp_path, build_result=build_result)
     complete = missing is None and build_result == "success"
     assert report["is_complete"] is complete
-    assert report["draft"] is not complete
-    assert report["make_latest"] == str(complete).lower()
+    assert report["draft"] is True
+    assert report["make_latest"] == "false"
     assert report["missing_platforms"] == ([missing] if missing else [])
     assert report["total_files"] == (2 if missing else 3)
     assert report["build_result"] == build_result
@@ -102,15 +102,16 @@ def test_env_outputs_and_changelog(tmp_path, complete):
     values = dict(line.split("=", 1) for line in output.read_text().splitlines())
     assert values == {
         "existing": "value", "total_files": "3" if complete else "2",
-        "is_complete": str(complete).lower(), "draft": str(not complete).lower(),
-        "make_latest": str(complete).lower(), "missing_platforms": "" if complete else "linux",
+        "is_complete": str(complete).lower(), "draft": "true",
+        "make_latest": "false", "missing_platforms": "" if complete else "linux",
     }
     text = changelog.read_text()
     assert "Existing notes" in text and "v1.2.3" in text
     assert "app.dmg (7 bytes)" in text and "app.msi (7 bytes)" in text
     assert "✅" in text
     if complete:
-        assert text.startswith("# Changes") and "WARNING" not in text
+        assert text.startswith("> [!NOTE]") and "WARNING" not in text
+        assert "Draft" in text and "Publish Draft Release" in text
         assert "app.tar.gz" in text
     else:
         assert text.startswith("> [!WARNING]")
