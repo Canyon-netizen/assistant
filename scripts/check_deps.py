@@ -20,7 +20,7 @@ def check_data_dir() -> tuple:
         return ("fail", "data_dir", str(e))
 
 
-def check_port(port: int = 8765) -> tuple:
+def check_port(port: int = 7860) -> tuple:
     """检查端口可用性。"""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         try:
@@ -72,13 +72,14 @@ def run() -> dict:
 def main():
     parser = argparse.ArgumentParser(description="运行环境自检")
     parser.add_argument("--json", action="store_true", help="JSON 输出")
-    parser.add_argument("--port", type=int, default=8765, help="检查端口")
+    parser.add_argument("--port", type=int, default=7860, help="检查端口")
 
     args = parser.parse_args()
 
     # 动态设置端口检查
     global check_port
-    check_port = lambda p=args.port: check_port(p)
+    _orig_check_port = check_port
+    check_port = lambda p=args.port: _orig_check_port(p)
 
     report = run()
     if args.json:

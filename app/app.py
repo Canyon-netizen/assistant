@@ -2,7 +2,7 @@ r"""app.app — 桌面 GUI app 主入口（PyWebView）。
 
 启动流程：
 1. 单实例锁（防止用户双开冲突）
-2. 选端口（首选 7860，被占则随机）
+2. 固定端口 7860（可通过 APP_PORT 显式覆盖，不再静默回退到随机端口）
 3. 启动后端（uvicorn/FastAPI）在子进程
 4. 后端 watchdog（崩了自动重启 + 上限 3 次）
 5. 检查 ollama（缺失 → 不阻塞，UI 引导）
@@ -157,19 +157,43 @@ def _serve_pid_on_lock_port(sock: socket.socket) -> None:
 # ────────────────────────── 端口 + 后端 ──────────────────────────
 
 
-def _find_free_port(preferred: int = 7860) -> int:
-    """找空闲端口。优先 preferred，被占就随机选。"""
-    s = socket.socket()
+def _resolve_configured_port(preferred: int = PREFERRED_PORT) -> int:
+    """解析固定服务端口：显式 APP_PORT 环境变量优先，否则固定使用 preferred（默认 7860）。"""
+    raw = os.environ.get("APP_PORT", "").strip()
+    if not raw:
+        return int(preferred)
     try:
-        s.bind(("127.0.0.1", preferred))
-        return preferred
-    except OSError:
-        s.close()
-        s = socket.socket()
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-        s.close()
-        return port
+        port = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"APP_PORT 必须为整数，收到: {raw!r}") from exc
+    if not 1 <= port <= 65535:
+        raise ValueError(f"APP_PORT 超出 1-65535 范围: {port}")
+    return port
+
+
+def _find_free_port(preferred: int = PREFERRED_PORT, *, retry_seconds: float = 1.5) -> int:
+    """校验固定端口可用性（默认 7860，可通过 APP_PORT 覆盖）。
+
+    不再静默回退到随机高位端口；设置 SO_REUSEADDR 避免重启瞬间的 TIME_WAIT 误报，
+    并在端口短暂释放期间做短时间重试。若仍被占用则直接抛出明确错误。
+    """
+    target = _resolve_configured_port(preferred)
+    deadline = time.monotonic() + max(0.0, float(retry_seconds))
+    last_err: Optional[OSError] = None
+    while True:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                s.bind(("127.0.0.1", target))
+                return target
+            except OSError as exc:
+                last_err = exc
+        if time.monotonic() >= deadline:
+            raise RuntimeError(
+                f"固定端口 {target} 已被占用，无法启动本地服务（{last_err}）。"
+                f"请先停止占用 127.0.0.1:{target} 的进程后再重试（或显式设置 APP_PORT）。"
+            ) from last_err
+        time.sleep(0.1)
 
 
 def _wait_for_port(host: str, port: int, timeout: float = 15.0, *,
@@ -569,7 +593,14 @@ def main() -> int:
     try:
         existing = read_live_runtime_service(verify_http=True)
         attached_to_background = bool(existing and existing["mode"] == "background")
-        port = existing["port"] if attached_to_background else _find_free_port(PREFERRED_PORT)
+        try:
+            port = existing["port"] if attached_to_background else _find_free_port(PREFERRED_PORT)
+        except (RuntimeError, ValueError) as exc:
+            msg = f"❌ {exc}"
+            print(msg)
+            print(msg, file=sys.stderr)
+            _show_simple_dialog(title="Nexus 端口不可用", message=str(exc))
+            return 1
         print(f"      port = {port}")
 
         print("[3/6] 等待后端就绪 ...")
@@ -816,7 +847,11 @@ def main_background_service() -> int:
         if stop_event.is_set():
             return 0
 
-        port = _find_free_port(PREFERRED_PORT)
+        try:
+            port = _find_free_port(PREFERRED_PORT)
+        except (RuntimeError, ValueError) as exc:
+            print(f"❌ 后台常驻服务启动失败: {exc}", file=sys.stderr)
+            return 1
         server = _InProcessServer(port)
         server.start()
         ready = _wait_for_port("127.0.0.1", port, timeout=60, stop_event=stop_event)
@@ -842,7 +877,11 @@ def main_background_service() -> int:
 
 def main_dev() -> int:
     """开发模式：不弹窗，只起后端。访问 http://127.0.0.1:7860"""
-    port = _find_free_port(7860)
+    try:
+        port = _find_free_port(PREFERRED_PORT)
+    except (RuntimeError, ValueError) as exc:
+        print(f"❌ {exc}", file=sys.stderr)
+        return 1
     print(f"Dev mode: 后端在 http://127.0.0.1:{port}/")
     backend = _start_backend(port)
     if not _wait_for_port("127.0.0.1", port):
