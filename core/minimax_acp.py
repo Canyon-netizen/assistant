@@ -72,8 +72,8 @@ def _model_option(config, model, thinking):
     variants = models.get(name)
     if not variants:
         return None
-    if name == "minimax-m3.1-flash":
-        return variants.get("thinking")
+    if name in ("minimax-m3.1-flash", "minimax-m4"):
+        return variants.get("thinking") or next(iter(variants.values()), None)
     if thinking is not None:
         preferred = variants.get("thinking" if thinking else "")
         if preferred:

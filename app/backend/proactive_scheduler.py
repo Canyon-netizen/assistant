@@ -95,6 +95,18 @@ async def _maybe_run_daily_blogs() -> None:
         logger.warning("定时博客扫描失败: %s: %s", type(exc).__name__, exc)
 
 
+async def _maybe_run_scheduled_tasks() -> None:
+    """在工作线程内执行到期的自定义定时任务。"""
+    if os.environ.get("CUSTOM_SCHEDULES_ENABLED", "1") == "0":
+        return
+    try:
+        from core import scheduled_tasks
+
+        await asyncio.wait_for(asyncio.to_thread(scheduled_tasks.run_due_jobs), timeout=180.0)
+    except Exception as exc:
+        logger.warning("自定义定时任务执行失败: %s", type(exc).__name__)
+
+
 def _get_idle_detector() -> "IdleDetector":
     global _idle_detector
     if _idle_detector is None:
@@ -292,6 +304,7 @@ async def run_c8_scheduler():
             #      生产代码零调用点 ⇒ 恒空 ⇒ PaperAlert 永远不会触发）。
             await _maybe_run_daily_papers()
             await _maybe_run_daily_blogs()
+            await _maybe_run_scheduled_tasks()
 
             # 1. 检查 IdleDetector
             if idle_detector.is_idle():

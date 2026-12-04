@@ -58,6 +58,8 @@ if HAS_PYDANTIC:
         language: str = "zh-CN"        # zh-CN / en-US
         auto_start: bool = False       # 开机自启
         minimize_to_tray: bool = True  # 关闭时最小化到托盘
+        auto_check_update: bool = True
+        skip_update_version: str = ""
 
     class LLMSettings(_BM):
         """LLM 设置 (A-023-1)。"""
@@ -153,6 +155,8 @@ else:
         language: str = "zh-CN"
         auto_start: bool = False
         minimize_to_tray: bool = True
+        auto_check_update: bool = True
+        skip_update_version: str = ""
 
     @dataclass
     class LLMSettings:  # type: ignore
@@ -416,7 +420,7 @@ MASKED_SECRET = "***"           # API Key 打码后的占位符
 # 导入时的类型语义表：类型不对但"可救"的值按此转换，救不回来的跳过
 _INT_FIELDS = frozenset({"max_tokens", "context_window"})
 _FLOAT_FIELDS = frozenset({"temperature", "top_p"})
-_BOOL_FIELDS = frozenset({"auto_start", "minimize_to_tray"})
+_BOOL_FIELDS = frozenset({"auto_start", "minimize_to_tray", "auto_check_update"})
 _SECRET_FIELDS = frozenset({
     "llm_api_key",
     "web_search_bocha_key",
@@ -703,12 +707,19 @@ def register_config_routes(app):
     @app.put("/api/settings/general")
     async def update_general_settings(body: dict):
         """更新通用设置。"""
-        with _CONFIG_LOCK:
-            for k, v in body.items():
-                if hasattr(config.general, k):
-                    setattr(config.general, k, v)
-            save_config()
-            settings = config.general.dict() if HAS_PYDANTIC else asdict(config.general)
+        from fastapi import HTTPException
+        updates = {}
+        for key, value in body.items():
+            if key in _model_dict(config.general):
+                ok, converted = _coerce_value(key, value)
+                if not ok:
+                    raise HTTPException(422, f"{key} 类型无效")
+                updates[key] = converted
+        try:
+            apply_flat_updates(updates)
+        except OSError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        settings = _model_dict(config.general)
         return {"status": "ok", "settings": settings}
 
     @app.get("/api/settings/llm")

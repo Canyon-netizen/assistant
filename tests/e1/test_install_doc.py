@@ -21,10 +21,17 @@ from pathlib import Path
 import pytest
 
 PROJECT_ROOT = Path(__file__).parent.parent.parent
+
+
+def _plist_value(key):
+    with (PROJECT_ROOT / "packaging/macos/Info.plist").open("rb") as stream:
+        return plistlib.load(stream)[key]
+
+
 PACKAGING_DIR = PROJECT_ROOT / "packaging" / "macos"
 INSTALL_MD = PACKAGING_DIR / "INSTALL.md"
 SOURCE_PLIST = PACKAGING_DIR / "Info.plist"
-DEFAULT_APP = Path(os.environ.get("ASSISTANT_RELEASE_APP_PATH") or PROJECT_ROOT / "dist" / "ResearchAssistant.app")
+DEFAULT_APP = Path(os.environ.get("ASSISTANT_RELEASE_APP_PATH") or PROJECT_ROOT / "dist" / f"{_plist_value('CFBundleName')}.app")
 
 
 def _read_install_md() -> str:
@@ -109,7 +116,7 @@ class TestDocClaimsMatchBuiltArtifact:
         assert built.get("LSMinimumSystemVersion") == src.get("LSMinimumSystemVersion")
 
     def test_built_app_arch_is_arm64_and_doc_says_so(self):
-        exe = DEFAULT_APP / "Contents" / "MacOS" / "ResearchAssistant"
+        exe = DEFAULT_APP / "Contents" / "MacOS" / _plist_value("CFBundleExecutable")
         out = subprocess.run(
             ["lipo", "-archs", str(exe)], capture_output=True, text=True
         )

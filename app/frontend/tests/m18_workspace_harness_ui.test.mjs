@@ -44,6 +44,12 @@ Element.prototype.insertBefore = function (child, reference) {
   child.parentNode = this;
   return child;
 };
+Element.prototype.contains = function (node) {
+  for (let current = node; current; current = current.parentNode) {
+    if (current === this) return true;
+  }
+  return false;
+};
 Element.prototype.replaceChildren = function (...children) {
   for (const child of [...this.children]) child.remove();
   this._text = '';
@@ -101,7 +107,9 @@ function version(id = 'ai-1', title = '推理加速工作台', overrides = {}) {
       nav_overrides: [
         {id: 'act-projects', label: '实验课题', subtitle: '管理消融与复现', order: 0, hidden: false, badge: '核心'},
         {id: 'act-home', label: '研究驾驶舱', subtitle: '今日计划', order: 1, hidden: false},
-        {id: 'act-files', label: '', subtitle: '', order: 2, hidden: true},
+        {id: 'btn-monitor-side', label: '', subtitle: '', order: 2, hidden: true},
+        {id: 'act-chat', order: 0},
+        {id: 'act-files', label: '旧文件入口', hidden: true},
         {id: 'btn-settings', label: '非法覆盖', order: 0, hidden: true},
       ],
       widgets: [
@@ -134,7 +142,7 @@ function version(id = 'ai-1', title = '推理加速工作台', overrides = {}) {
       benchmarks: [{name: 'LongBench', metric: 'P99', key_baselines: ['vLLM', 'SGLang'], notes: '限制批大小'}],
     },
     diff_summary: {highlights: ['新增推理基准'], nav_renamed: [{id: 'act-projects', from: '课题', to: '实验课题'}],
-      nav_hidden: ['act-files'], widgets_added: ['推理基准']},
+      nav_hidden: ['btn-monitor-side'], widgets_added: ['推理基准']},
     ...overrides,
   };
 }
@@ -202,28 +210,32 @@ function harness(answer = () => { throw Error('后端离线'); }, {home = true} 
 test('套用学科工作台，实时调整原导航与对话，并渲染全部驾驶舱组件', async () => {
   const h = harness();
   const projects = h.el('act-projects');
-  const svg = projects.querySelector('svg');
+  const chat = h.el('act-chat');
+  const svg = chat.querySelector('svg');
   const button = projects.getAttribute('onclick');
   const row = version();
   h.api.applyVersionData(row, {c2: true});
   assert.equal(projects.style.order, '0');
   assert.equal(h.el('act-home').style.order, '1');
-  assert.equal(projects.querySelector('span').textContent, '实验课题管理消融与复现');
+  assert.equal(projects.textContent, '实验课题管理消融与复现核心');
   assert.equal(projects.querySelector('small').textContent, '管理消融与复现');
   assert.equal(projects.querySelector('.wh-nav-badge').textContent, '核心');
   assert.equal(projects.getAttribute('onclick'), button);
-  assert.equal(projects.querySelector('svg'), svg);
-  assert.equal(h.el('act-files').hidden, true);
-  assert.equal(h.el('act-files').style.display, 'none');
-  assert.equal(h.el('act-files').querySelector('span').textContent, '文件索引本地已索引全文与向量');
+  assert.ok(svg);
+  assert.equal(chat.querySelector('svg'), svg);
+  assert.match(h.wh('runtime-style').textContent, /\.shell-nav-global > \.shell-nav-row--chat \{order:0;/);
+  assert.equal(h.el('btn-monitor-side').hidden, true);
+  assert.equal(h.el('btn-monitor-side').style.display, 'none');
+  assert.equal(h.el('btn-monitor-side').querySelector('span').textContent, '运行监控');
   assert.equal(h.el('btn-settings').hidden, false);
   const toggle = h.el('activity').querySelector('.wh-collapsed-toggle');
+  assert.equal(toggle.getAttribute('aria-controls'), 'btn-monitor-side');
   assert.match(toggle.textContent, /已折叠 1 项 · 临时展开/);
   await toggle.emit('click');
-  assert.equal(h.el('act-files').hidden, false);
+  assert.equal(h.el('btn-monitor-side').hidden, false);
   assert.equal(toggle.getAttribute('aria-expanded'), 'true');
   await toggle.emit('click');
-  assert.equal(h.el('act-files').hidden, true);
+  assert.equal(h.el('btn-monitor-side').hidden, true);
   assert.match(h.document.querySelector('.shell-brand').textContent, /推理加速工作台模型与推理系统/);
   assert.equal(h.el('empty-state').querySelector('h2').textContent, '今天怎么测推理延迟？');
   assert.equal(h.el('empty-state').querySelector('p').textContent, '从已有基准开始');
@@ -250,8 +262,8 @@ test('套用学科工作台，实时调整原导航与对话，并渲染全部�
 test('恢复出厂精确还原原节点、导航内联样式和输入属性', async () => {
   const h = harness();
   const projects = h.el('act-projects');
-  const files = h.el('act-files');
-  const label = projects.querySelector('span');
+  const monitor = h.el('btn-monitor-side');
+  const label = projects;
   const labelNodes = [...label.childNodes];
   const brand = h.document.querySelector('.shell-brand');
   const empty = h.el('empty-state');
@@ -261,7 +273,7 @@ test('恢复出厂精确还原原节点、导航内联样式和输入属性', as
   let fired = 0;
   chip.addEventListener('click', () => { fired += 1; });
   projects.style.setProperty('order', '8', 'important');
-  files.style.setProperty('display', 'inline-flex');
+  monitor.style.setProperty('display', 'inline-flex');
   const originals = [label.textContent, brand.textContent, empty.textContent, h.input.getAttribute('placeholder')];
   h.api.applyVersionData(version());
   h.api.previewVersionData(version('other', '预览工作台'));
@@ -269,8 +281,8 @@ test('恢复出厂精确还原原节点、导航内联样式和输入属性', as
   assert.equal(h.api.restoreFactory(), true);
   assert.equal(projects.style.order, '8');
   assert.equal(projects.style.getPropertyPriority('order'), 'important');
-  assert.equal(files.style.display, 'inline-flex');
-  assert.equal(files.hidden, false);
+  assert.equal(monitor.style.display, 'inline-flex');
+  assert.equal(monitor.hidden, false);
   assert.equal(label.querySelector('small'), subtitle);
   assert.deepEqual([...label.childNodes], labelNodes);
   assert.deepEqual([label.textContent, brand.textContent, empty.textContent, h.input.getAttribute('placeholder')], originals);
@@ -469,7 +481,7 @@ test('模型文本、属性及预览标题均按文本显示，拦截非法 CSS 
   assert.equal(h.wh('cockpit').querySelector('h2').textContent, XSS);
   assert.equal(h.wh('cockpit').querySelector('.wh-blueprint').querySelector('h4').textContent, XSS);
   assert.ok(h.wh('preview-banner').textContent.includes(XSS));
-  assert.ok(h.el('act-projects').querySelector('span').textContent.includes(XSS));
+  assert.ok(h.el('act-projects').textContent.includes(XSS));
   assert.doesNotMatch(h.wh('runtime-style').textContent, /--accent:|--cursor-sidebar-width:|display:none\}/);
   assert.equal(h.document.querySelector('script'), null);
   assert.equal(h.document.querySelector('img'), null);

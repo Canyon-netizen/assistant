@@ -113,6 +113,11 @@
         display:inline-flex; align-items:center; gap:7px; min-width:0; max-width:340px;
         margin-inline-start:10px; padding:5px 9px; border-radius:20px; font-size:12px; white-space:nowrap;
       }
+      #sidebar-runtime-slot #shell-runtime-pill {
+        display:flex; align-items:center; gap:7px; width:100%; min-width:0;
+        padding:5px 9px; font-size:12px; white-space:nowrap;
+      }
+      #sidebar-runtime-slot .ah-runtime-label { flex:1; }
       .ah-runtime-label { display:flex; min-width:0; }
       .ah-runtime-software, .ah-runtime-model { min-width:0; overflow:hidden; text-overflow:ellipsis; }
       .ah-runtime-separator { flex:none; white-space:pre; }
@@ -248,9 +253,13 @@
     const button = el('shell-runtime-pill');
     if (!button || !runtimePopover || runtimePopover.hidden) return;
     const rect = button.getBoundingClientRect();
-    const width = document.documentElement.clientWidth;
-    runtimePopover.style.left = Math.max(8, Math.min(rect.left, width - runtimePopover.offsetWidth - 8)) + 'px';
-    runtimePopover.style.top = rect.bottom + 7 + 'px';
+    const width = window.innerWidth || document.documentElement.clientWidth;
+    const height = window.innerHeight || document.documentElement.clientHeight;
+    const above = button.dataset.shellSlot === 'sidebar-runtime' || rect.top > height * 0.5;
+    const availableHeight = above ? rect.top - 20 : height - rect.bottom - 20;
+    if (height > 0) runtimePopover.style.maxHeight = Math.max(0, availableHeight) + 'px';
+    runtimePopover.style.left = Math.max(12, Math.min(rect.left, width - runtimePopover.offsetWidth - 12)) + 'px';
+    runtimePopover.style.top = (above ? Math.max(12, rect.top - runtimePopover.offsetHeight - 8) : rect.bottom + 8) + 'px';
   }
 
   function closePopover(restoreFocus = false) {
@@ -340,8 +349,9 @@
   }
 
   function mountTopbar() {
-    const tabbar = el('tabbar');
-    if (!tabbar || !document.body) return null;
+    const slot = el('sidebar-runtime-slot');
+    const target = slot || el('tabbar');
+    if (!target || !document.body) return null;
     const mounted = el('shell-runtime-pill');
     if (mounted) return mounted;
     _ensureStyles();
@@ -353,10 +363,14 @@
     button.innerHTML = '<span class="ah-dot" aria-hidden="true"></span>' +
       '<span class="ah-runtime-label"><span class="ah-runtime-software"></span>' +
       '<span class="ah-runtime-separator"> · </span><span class="ah-runtime-model"></span></span>' +
-      '<span aria-hidden="true">▾</span>';
-    // 搜索框插在面包屑后，预留它与弹性空白的相邻关系。
-    const anchor = tabbar.querySelector('.tabbar-spacer') || tabbar.querySelector('.shell-breadcrumb');
-    tabbar.insertBefore(button, anchor ? anchor.nextSibling : tabbar.firstChild);
+      '<span aria-hidden="true">' + (slot ? '▴' : '▾') + '</span>';
+    if (slot) {
+      button.dataset.shellSlot = 'sidebar-runtime';
+      slot.appendChild(button);
+    } else {
+      const anchor = target.querySelector('.tabbar-spacer') || target.querySelector('.shell-breadcrumb');
+      target.insertBefore(button, anchor ? anchor.nextSibling : target.firstChild);
+    }
 
     runtimePopover = document.createElement('div');
     runtimePopover.id = 'agent-hub-runtime-popover';
@@ -1167,7 +1181,7 @@
     id: 'runtime-pill',
     elementId: 'shell-runtime-pill',
     title: '运行状态',
-    slot: 'status',
+    slot: 'runtime',
     order: 50,
     mount: mountTopbar,
     refresh: refreshTopbar,

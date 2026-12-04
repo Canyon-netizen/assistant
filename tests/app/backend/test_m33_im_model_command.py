@@ -417,3 +417,107 @@ def test_model_switch_new_cli_aliases(offline, alias, provider, label):
     saved = json.loads(config.CONFIG_PATH.read_text())["llm"]
     assert (saved["provider"], saved["llm_model"]) == (provider, "provider/model")
     assert calls
+
+
+def test_model_order_command_persists_relay_chain_and_syncs_primary(offline, monkeypatch):
+    from app.backend.budget_relay_api import get_runtime_relay_router
+
+    gateway, _ = offline
+    reply = send(gateway, "/model order mcode codex agy")
+    assert reply["status"] == "ok"
+    body = markdown(reply)
+    assert "MiniMax Code" in body and "Codex CLI" in body and "Antigravity CLI" in body
+
+    _, router = get_runtime_relay_router()
+    assert [c["provider"] for c in router.provider_chain] == ["minimax_code", "codex_cli", "antigravity_cli"]
+    assert config.config.llm.provider == "minimax_code"
+
+    listed = send(gateway, "接力顺序")
+    assert listed["status"] == "ok"
+    assert "1. **MiniMax Code" in markdown(listed)
+    assert "2. **Codex CLI**" in markdown(listed)
+    assert "3. **Antigravity CLI**" in markdown(listed)
+
+    monkeypatch.setattr(cli_agents, "detect_local_agents", lambda: [])
+    inv = send(gateway, "/model")
+    assert "自动接力顺序" in markdown(inv)
+
+    cleared = send(gateway, "/model order off")
+    assert cleared["status"] == "ok"
+    _, router = get_runtime_relay_router()
+    assert router.provider_chain == []
+
+
+def test_feishu_chat_auto_fails_over_mcode_codex_agy_and_updates_footer(offline, monkeypatch, tmp_path):
+    from core.budget_governor import BudgetGovernor
+    from core.model_relay import ModelRelayRouter
+    from core.runtime_relay_client import RelayBudgetLLMClient
+
+    gateway, _ = offline
+    monkeypatch.setattr(session, "_store", session.SessionStore(tmp_path / "sessions"))
+    monkeypatch.setattr(chat, "resolve_web_search", lambda flag: False)
+    monkeypatch.setattr(chat, "retrieve_sources_detailed", lambda *args, **kwargs: ([], {"state": "ok"}))
+    monkeypatch.setattr(personal_memory, "personal_context", lambda: ("", {"state": "unused"}))
+    monkeypatch.setattr(chat, "research_harness_enabled", lambda: False)
+
+    chain = [
+        {"provider": "minimax_code", "model": "minimax-code (本地默认)"},
+        {"provider": "codex_cli", "model": "codex-cli (本地默认)"},
+        {"provider": "antigravity_cli", "model": "antigravity-cli (本地默认)"},
+    ]
+    governor = BudgetGovernor(tmp_path / "relay_policy.json")
+    governor.save_relay_settings(chain, [])
+    router = ModelRelayRouter(chain, governor=governor)
+
+    class _FakeClient:
+        supports_stream_control = True
+
+        def __init__(self, provider, model, *, fail_msg=""):
+            self._runtime_provider = provider
+            self.provider = provider
+            self.model = model
+            self.base_url = f"cli://{provider}"
+            self._fail_msg = fail_msg
+
+        def iter_chat_full(self, system, user, **kwargs):
+            if self._fail_msg:
+                raise RuntimeError(self._fail_msg)
+            yield {"text": f"由 {self.provider} 完成回答", "thinking": "", "done": False}
+            yield {"text": "", "thinking": "", "done": True, "completion_observed": True}
+
+    config.config.llm.provider = "minimax_code"
+    config.config.llm.llm_model = ""
+
+    # 场景 1：mcode 中文额度耗尽 -> 自动接力到 codex_cli
+    clients_1 = {
+        "minimax_code": _FakeClient("minimax_code", "minimax-code (本地默认)", fail_msg="模型服务额度已用尽"),
+        "codex_cli": _FakeClient("codex_cli", "codex-cli (本地默认)"),
+        "antigravity_cli": _FakeClient("antigravity_cli", "antigravity-cli (本地默认)"),
+    }
+    relay_1 = RelayBudgetLLMClient(
+        clients_1["minimax_code"], "minimax_code", "minimax-code (本地默认)",
+        router, governor, client_factory=lambda p, m: clients_1[p],
+    )
+    monkeypatch.setattr(chat, "build_governed_llm_client", lambda **kw: (relay_1, ""))
+    reply_1 = send(gateway, "请帮我清理归档任务")
+    assert reply_1["status"] == "ok"
+    assert "由 codex_cli 完成回答" in markdown(reply_1)
+    assert "Codex CLI" in reply_1["footer"]
+    assert "由 MiniMax Code (mcode CLI) 自动接力" in reply_1["footer"]
+
+    # 场景 2：mcode 冷却跳过 + codex_cli 也触发额度上限 -> 自动顺延到第 3 位 antigravity_cli
+    clients_2 = {
+        "minimax_code": _FakeClient("minimax_code", "minimax-code (本地默认)", fail_msg="不应该再调 mcode"),
+        "codex_cli": _FakeClient("codex_cli", "codex-cli (本地默认)", fail_msg="You hit your usage limit"),
+        "antigravity_cli": _FakeClient("antigravity_cli", "antigravity-cli (本地默认)"),
+    }
+    relay_2 = RelayBudgetLLMClient(
+        clients_2["minimax_code"], "minimax_code", "minimax-code (本地默认)",
+        router, governor, client_factory=lambda p, m: clients_2[p],
+    )
+    monkeypatch.setattr(chat, "build_governed_llm_client", lambda **kw: (relay_2, ""))
+    reply_2 = send(gateway, "继续处理下一步")
+    assert reply_2["status"] == "ok"
+    assert "由 antigravity_cli 完成回答" in markdown(reply_2)
+    assert "Antigravity CLI" in reply_2["footer"]
+    assert "由 MiniMax Code (mcode CLI) 自动接力" in reply_2["footer"]

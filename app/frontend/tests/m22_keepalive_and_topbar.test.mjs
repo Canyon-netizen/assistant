@@ -129,14 +129,14 @@ test('标签支持点击和方向键，后台关闭保持当前页，主动关�
   assert.equal(h.el('studio-canvas-stack').children.length, 0);
 });
 
-test('顶栏徽标紧邻 GPU，按待拍板或运行状态直达目标标签，审批后立即刷新', async () => {
+test('侧栏总控在待审时直达审批，审批后立即刷新徽标，正常打开时显示路由', async () => {
   const stale = deferred();
   let pending = 2, running = 3, holdPoll = false;
   const approvals = [
     {approval_id: 'a1', status: 'pending', title: '审批一'},
     {approval_id: 'a2', status: 'pending', title: '审批二'},
   ];
-  const h = harness({autoTopbar: true, answer(path, opts) {
+  const h = harness({autoSidebarBadges: true, answer(path, opts) {
     if (path === overviewPath) return holdPoll ? stale.promise : {status: 'ok',
       pending_approval_count: pending, running_count: running};
     if (path === approvalsPath) return {status: 'ok', approvals: approvals.filter(row => row.status === 'pending')};
@@ -149,16 +149,18 @@ test('顶栏徽标紧邻 GPU，按待拍板或运行状态直达目标标签，�
   }});
   const {SuperAgentConsole} = h.window;
   await settle();
-  const pill = h.el('shell-superagent-pill');
-  const badge = h.el('shell-sa-badge');
-  assert.equal(h.el('shell-gpu-pill').nextSibling, pill);
+  const pill = h.el('nav-studio-control');
+  const badge = h.el('nav-sa-badge');
+  assert.equal(h.el('tabbar'), null);
+  assert.equal(h.el('nav-studio-gpu').nextSibling, pill);
   assert.equal(SuperAgentConsole.mountTopbar(), pill);
   assert.equal(h.calls.filter(call => call.url === overviewPath).length, 1);
   assert.equal(badge.hidden, false);
   assert.equal(badge.dataset.alert, 'true');
-  assert.equal(badge.textContent, '待拍板 2');
+  assert.equal(badge.textContent, '待审 2');
   assert.equal(pill.dataset.pending, '2');
-  await pill.emit('click');
+  h.clickNav(pill.id);
+  await settle();
   assert.equal(SuperAgentConsole.getState().tab, 'approvals');
   assert.equal(h.el('sa-panel-approvals').hidden, false);
 
@@ -167,18 +169,20 @@ test('顶栏徽标紧邻 GPU，按待拍板或运行状态直达目标标签，�
   holdPoll = false;
   const card = h.el('sa-approval-list').querySelector('[data-sa-approval="a1"]');
   await card.querySelector('[data-sa-decision="approve"]').emit('click');
-  assert.equal(badge.textContent, '待拍板 1');
+  assert.equal(badge.textContent, '待审 1');
   stale.resolve({status: 'ok', pending_approval_count: 2, running_count: 3});
   await settle();
-  assert.equal(badge.textContent, '待拍板 1');
+  assert.equal(badge.textContent, '待审 1');
 
   pending = 0;
   await SuperAgentConsole.refreshTopbarBadge();
-  assert.equal(badge.textContent, '运行中 3');
+  assert.equal(badge.hidden, true);
+  assert.equal(badge.textContent, '');
   assert.equal(badge.dataset.alert, 'false');
   assert.equal(pill.dataset.pending, '0');
-  h.window.setActivity('home');
-  await pill.emit('click');
+  SuperAgentConsole.close();
+  h.clickNav(pill.id);
+  await settle();
   assert.equal(SuperAgentConsole.getState().tab, 'router');
   assert.equal(h.el('sa-panel-router').hidden, false);
   running = 0;
@@ -259,11 +263,11 @@ test('暂停 Token 效率读取时保留时间范围和已绘制的指标，恢�
   assert.match(h.el('te-content').textContent, /更新后的统计/);
 });
 
-test('切离总控时保留已发出的审批，审批回执只刷新顶栏概览', async () => {
+test('切离总控时保留已发出的审批，审批回执只刷新侧栏概览', async () => {
   const receipt = deferred();
   let pending = 1;
   const approval = {approval_id: 'a1', status: 'pending'};
-  const h = harness({autoTopbar: true, async answer(path) {
+  const h = harness({autoSidebarBadges: true, async answer(path) {
     if (path === overviewPath) return {status: 'ok', pending_approval_count: pending};
     if (path === approvalsPath) return {status: 'ok', approvals: pending ? [approval] : []};
     if (path === approvalsPath + '/a1/decide') {
@@ -274,7 +278,7 @@ test('切离总控时保留已发出的审批，审批回执只刷新顶栏概�
   }});
   const {SuperAgentConsole} = h.window;
   await SuperAgentConsole.open({initialTab: 'approvals'});
-  assert.equal(h.el('shell-sa-badge').textContent, '待拍板 1');
+  assert.equal(h.el('nav-sa-badge').textContent, '待审 1');
   const decision = SuperAgentConsole.decideApproval('a1', 'approve');
   const post = h.calls.at(-1);
   assert.equal(post.method, 'POST');
@@ -284,7 +288,7 @@ test('切离总控时保留已发出的审批，审批回执只刷新顶栏概�
   receipt.resolve();
   await decision;
   assert.equal(h.document.body.dataset.activeView, 'home');
-  assert.equal(h.el('shell-sa-badge').hidden, true);
+  assert.equal(h.el('nav-sa-badge').hidden, true);
   assert.deepEqual(h.calls.slice(previousRequests).map(call => call.url), [overviewPath]);
   assert.equal(timer(h, 5000), undefined);
 });

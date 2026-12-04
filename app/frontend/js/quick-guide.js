@@ -37,6 +37,7 @@
       ['论文配图', () => runTask(window.PaperFigureStudio, 'open')],
       ['服务器 GPU', () => runTask(window.GpuClusterPanel, 'open')],
       ['配额调度总控', () => runTask(window.QuotaCommandCenter, 'open')],
+      ['向开发者反馈 / 提 GitHub Issue', () => runTask(window.GitHubIssueReporter, 'open')],
     ]],
   ];
 
@@ -58,10 +59,13 @@
       ['⚡ 多模型配额调度总控 (QuotaCommandCenter)', '管理 MiniMax 5h / Codex 7d / Antigravity 4 池配额、清仓调度、边界宪章与知识库审计，顶部可一键切换 Token 效率分析与接力策略。'],
       ['👥 子智能体与小队 (SubagentSquadStudio)', '配置独立模型引擎的子智能体，组建并行分工/流水线/圆桌小队，追踪互动时间线并获取合并组队建议。'],
     ]],
-    ['顶栏状态胶囊', [
+    ['侧栏与画布入口', [
+      ['侧栏顶部搜索', '按 ' + shortcut('K') + ' 搜索命令、项目和论文。'],
+      ['我的项目树', '展开项目，直达当前研究阶段。'],
+      ['右上角副驾驶', '点击 ◨ 或按 ' + shortcut('L') + '，在当前页面旁打开对话。'],
       ['GPU', '看服务器显卡的占用和可用算力。'],
       ['SuperAgent', '看协作任务与需要你拍板的审批。'],
-      ['运行状态', '看任务和模型当前的运行状态，并展开专业工作台入口。'],
+      ['左下角运行引擎状态条', '查看当前模型，并展开引擎切换与专业工作台入口。'],
       ['预算', '看 Token 预算与模型接力，管理用量并进入 4 池配额调度总控。'],
     ]],
   ];
@@ -167,8 +171,9 @@
   }
 
   function mountTopbar() {
-    const tabbar = el('tabbar');
-    if (!tabbar) return null;
+    const dock = el('sidebar-utility-dock');
+    const target = dock || el('tabbar');
+    if (!target) return null;
     const existing = el(TRIGGER_ID);
     if (existing) return existing;
 
@@ -180,11 +185,20 @@
     trigger.setAttribute('aria-haspopup', 'dialog');
     trigger.setAttribute('aria-controls', DIALOG_ID);
     trigger.setAttribute('aria-expanded', String(isOpen()));
-    const mark = element('span', '?');
-    mark.setAttribute('aria-hidden', 'true');
-    trigger.appendChild(mark);
-    trigger.appendChild(element('span', ' 指南', 'ra-guide-trigger-label'));
-    tabbar.appendChild(trigger);
+    if (dock) {
+      trigger.className = 'activity-btn shell-utility';
+      trigger.title = '使用指南 (?)';
+      trigger.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/>' +
+        '<path d="M9.5 9a2.5 2.5 0 1 1 4 2c-1 .7-1.5 1.2-1.5 2.5M12 17h.01"/></svg>';
+      const theme = el('btn-theme');
+      dock.insertBefore(trigger, theme?.parentNode === dock ? theme : null);
+    } else {
+      const mark = element('span', '?');
+      mark.setAttribute('aria-hidden', 'true');
+      trigger.appendChild(mark);
+      trigger.appendChild(element('span', ' 指南', 'ra-guide-trigger-label'));
+      target.appendChild(trigger);
+    }
     return trigger;
   }
 

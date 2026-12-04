@@ -13,7 +13,7 @@ const Chat = (() => {
   let isStreaming = false;
   let abortController = null;
   let currentAiMsg = null;
-  let currentView = 'chat';   // chat | history | skills | files
+  let currentView = 'chat';
   let sessionScopeReady = true, sessionLoad = 0;
 
   // ★ 单篇作用域（2026-10-03）。用户在论文详情点「问这一篇」之后，
@@ -1522,7 +1522,7 @@ const Chat = (() => {
     const div = document.createElement('div');
     div.className = 'message-container assistant' + (placeholder ? ' thinking' : '');
     div.innerHTML = `
-      <span class="message-avatar assistant">A</span>
+      <span class="message-avatar assistant" aria-hidden="true"><img src="/static/icon.svg" alt="" width="18" height="18"></span>
       <span class="message-content">${md(text, { citations: true }) || '<span class="typing-cursor"></span>'}</span>
     `;
     if (ts) {
@@ -4130,7 +4130,7 @@ const Chat = (() => {
 
   // 视图切换(chat / history / skills / files / workflows / proactive)
   //
-  // 这里是活动栏唯一的分发点：6 个按钮 → 6 个 [data-view-panel] → 各自的数据加载。
+  // 活动栏、快捷键与程序入口共用视图分发和数据加载。
   // 原则：点了必须看得见。目标面板不存在时不能把全部面板一起藏了事（那正是
   // 「点了跟没点一样」），要给出可见提示并退回聊天视图。
   const VIEW_LOADERS = {
@@ -4138,42 +4138,72 @@ const Chat = (() => {
     projects: () => window.ProjectWorkbench && window.ProjectWorkbench.refresh(el('projects-list')),
     reading: () => window.ReadingWorkbench && window.ReadingWorkbench.refresh(el('reading-workbench')),
     ideas: () => window.IdeationWorkbench && window.IdeationWorkbench.refresh(el('ideation-workbench')),
-    history: loadHistoryPanel,
+    chat: loadHistoryPanel,
     skills: loadSkillsPanel,
     files: loadFilesPanel,
     workflows: () => window.WorkflowClient && window.WorkflowClient.refresh(),
     proactive: () => window.ProactiveClient && window.ProactiveClient.refresh(),
   };
 
+  const HISTORY_PANE_KEY = 'ra_chat_history_open_v1';
+  let historyPaneOpen;
+  try {
+    const stored = localStorage.getItem(HISTORY_PANE_KEY);
+    if (stored === 'true' || stored === 'false') historyPaneOpen = stored === 'true';
+  } catch {}
+
+  function isHistoryPaneOpen() {
+    return historyPaneOpen ?? !window.matchMedia?.('(width < 1024px)').matches;
+  }
+
+  function setHistoryPaneOpen(open) {
+    historyPaneOpen = open;
+    try { localStorage.setItem(HISTORY_PANE_KEY, String(open)); } catch {}
+  }
+
+  function syncHistoryPane() {
+    const visible = currentView === 'chat' && isHistoryPaneOpen();
+    el('view-history')?.classList.toggle('hidden', !visible);
+    el('chat-history-collapse-btn')?.setAttribute('aria-expanded', String(visible));
+    el('chat-history-expand-btn')?.setAttribute('aria-expanded', String(visible));
+  }
+
+  function toggleHistoryPane(forceOpen) {
+    const open = typeof forceOpen === 'boolean' ? forceOpen : !isHistoryPaneOpen();
+    const restoreFocus = ['chat-history-collapse-btn', 'chat-history-expand-btn'].includes(document.activeElement?.id);
+    setHistoryPaneOpen(open);
+    syncHistoryPane();
+    if (currentView !== 'chat') return;
+    if (restoreFocus) el(open ? 'chat-history-collapse-btn' : 'chat-history-expand-btn')?.focus();
+    if (open) return loadHistoryPanel();
+  }
+
   function setActivity(name) {
+    if (name === 'history') {
+      setHistoryPaneOpen(true);
+      name = 'chat';
+    }
+    const target = qs(`[data-view-panel="${name}"]`);
+    if (!target && name !== 'chat') {
+      toast(`⚠ 视图「${name}」不存在，已退回聊天`, 'warn');
+      return setActivity('chat');
+    }
     currentView = name;
-    // 顶栏 + 活动栏按钮 active 状态
     qsa('.activity-btn').forEach(b => {
       b.classList.toggle('active', b.dataset.activity === name);
     });
 
-    const target = qs(`[data-view-panel="${name}"]`);
-    if (!target) {
-      // 兜底:页面结构对不上(例如某个 panel 被删了)——不要静默把视图全藏掉
-      qsa('[data-view-panel]').forEach(p => p.classList.add('hidden'));
-      el('messages')?.classList.remove('hidden');
-      el('composer')?.classList.remove('hidden');
-      qsa('.activity-btn').forEach(b => b.classList.toggle('active', b.dataset.activity === 'chat'));
-      currentView = 'chat';
-      toast(`⚠ 视图「${name}」不存在，已退回聊天`, 'warn');
-      return;
-    }
-
     // 隐藏所有 view panel
     qsa('[data-view-panel]').forEach(p => p.classList.add('hidden'));
     // 显示目标 view
-    target.classList.remove('hidden');
+    if (target) target.classList.remove('hidden');
     // 切回 chat 时,把消息区恢复显示
     const msg = el('messages');
     if (msg) msg.classList.toggle('hidden', name !== 'chat');
     const composer = el('composer');
     if (composer) composer.classList.toggle('hidden', name !== 'chat');
-    // 同一分发点通知页标题；内部快捷键、历史跳转和论文问答也遵循此状态。
+    syncHistoryPane();
+    // 内部快捷键、历史跳转和论文问答也同步导航状态。
     if (typeof CustomEvent === 'function') window.dispatchEvent?.(new CustomEvent('activity-changed', {detail: {name}}));
 
     // 触发 view 进入事件（loader 缺失也不该让切换失败,面板标题仍然可见）
@@ -4193,50 +4223,78 @@ const Chat = (() => {
 
   // ============ 历史抽屉 ============
 
+  let _historySessions = [];
+
+  function historyDateGroup(ts) {
+    const date = new Date(ts);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const week = new Date(today);
+    week.setDate(week.getDate() - 6);
+    if (date >= today) return '今天';
+    if (date >= week) return '近 7 天';
+    return '更早';
+  }
+
   async function loadHistoryPanel() {
     const list = el('history-list');
-    if (!list) {
-      console.warn('[history] #history-list not found');
-      return;
+    if (!list) return;
+    const filter = el('history-filter');
+    if (filter && !filter.dataset.historyBound) {
+      filter.addEventListener('input', () => renderHistoryList(filter.value));
+      filter.dataset.historyBound = 'true';
     }
-    list.innerHTML = '<div class="panel-loading">⏳ 加载中...</div>';
+    list.innerHTML = '<div class="panel-loading">加载中…</div>';
     try {
       const resp = await fetch('/api/chat/sessions?limit=100');
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
-      const sessions = data.sessions || [];
-      console.log('[history] sessions:', sessions.length);
-      if (sessions.length === 0) {
-        list.innerHTML = '<div class="panel-empty">💭 暂无历史会话</div>';
-        return;
-      }
-      list.innerHTML = sessions.map(s => {
+      const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+      _historySessions = sessions;
+      renderHistoryList(filter?.value || '');
+    } catch (e) {
+      list.innerHTML = `<div class="panel-empty">加载失败: ${escapeHtml(e.message)}</div>`;
+    }
+  }
+
+  function renderHistoryList(query = '') {
+    const list = el('history-list');
+    if (!list) return;
+    const needle = query.trim().toLocaleLowerCase();
+    const sessions = _historySessions.filter(s =>
+      `${s.title || ''} ${s.preview || ''}`.toLocaleLowerCase().includes(needle));
+    const groups = new Map(['今天', '近 7 天', '更早'].map(label => [label, []]));
+    sessions.forEach(s => groups.get(historyDateGroup(s.updated_at || s.created_at)).push(s));
+    list.innerHTML = [...groups].map(([label, entries]) => entries.length ?
+      `<div class="history-group-label">${label}</div>` + entries.map(s => {
         const title = s.title || s.preview || '未命名会话';
-        const ts = formatTime(s.updated_at || s.created_at);
+        const ts = escapeHtml(formatTime(s.updated_at || s.created_at));
         const isCurrent = s.id === currentSessionId;
         return `
           <div class="history-item${isCurrent ? ' current' : ''}"
-               data-sid="${escapeHtml(s.id)}"
+               data-sid="${escapeHtml(s.id)}" title="${escapeHtml(title)}"
                onclick="Chat.loadSession('${escapeHtml(s.id)}')">
-            <div class="history-title">${escapeHtml(title)}</div>
-            <div class="history-meta">
-              <span>${s.message_count || 0} 条消息</span>
-              <span class="dot">·</span>
-              <span>${ts}</span>
-              <span class="spacer"></span>
-              <button class="history-act" title="导出为 Markdown"
-                onclick="event.stopPropagation(); Chat.exportSession('${escapeHtml(s.id)}','md')">↓ md</button>
-              <button class="history-act" title="导出为 HTML"
-                onclick="event.stopPropagation(); Chat.exportSession('${escapeHtml(s.id)}','html')">↓ html</button>
-              <button class="history-del" title="删除"
+            <div class="history-item-main">
+              <div class="history-title">${escapeHtml(title)}</div>
+              <div class="history-meta">
+                <span class="history-count">${Number(s.message_count) || 0} 条</span>
+                <span class="dot" aria-hidden="true">·</span>
+                <span class="history-time">${ts}</span>
+              </div>
+            </div>
+            <div class="history-actions">
+              <button type="button" class="history-act" title="导出为 Markdown"
+                onclick="event.stopPropagation(); Chat.exportSession('${escapeHtml(s.id)}','md')">MD</button>
+              <button type="button" class="history-act" title="导出为 HTML"
+                onclick="event.stopPropagation(); Chat.exportSession('${escapeHtml(s.id)}','html')">HTML</button>
+              <button type="button" class="history-del" title="删除会话"
                 onclick="event.stopPropagation(); Chat.deleteSession('${escapeHtml(s.id)}')">✕</button>
             </div>
-          </div>
-        `;
-      }).join('');
-    } catch (e) {
-      list.innerHTML = `<div class="panel-empty">⚠ 加载失败: ${escapeHtml(e.message)}</div>`;
-    }
+          </div>`;
+      }).join('') : '').join('') ||
+      `<div class="panel-empty">${needle ? '没有匹配的对话' : '暂无历史会话'}</div>`;
   }
+
 
   /**
    * 导出会话（带出处）。
@@ -4650,13 +4708,14 @@ const Chat = (() => {
     if (!_viewMessages.length) {
       container.innerHTML = `
         <div class="empty-state" id="empty-state">
-          <h2>👋 有什么需要帮忙的?</h2>
-          <p>本地科研助手 · 论文检索 · 实验对比 · 引用核查</p>
+          <span class="empty-brand-mark" aria-hidden="true"><svg width="34" height="34" viewBox="0 0 34 34"><image href="/static/icon.svg" width="34" height="34"></image></svg></span>
+          <h2>开始一段智能协作</h2>
+          <p>检索文献、梳理思路，或结合课题讨论下一步。</p>
           <div class="suggestion-chips">
-            <button class="suggestion-chip" onclick="useSuggestion('📚 帮我找几篇 diffusion model 论文')">📚 找论文</button>
-            <button class="suggestion-chip" onclick="useSuggestion('💡 解释 attention 的计算复杂度')">💡 解释概念</button>
-            <button class="suggestion-chip" onclick="useSuggestion('📊 把这段实验数据做统计分析')">📊 数据分析</button>
-            <button class="suggestion-chip" onclick="useSuggestion('⚡ /arxiv_search 强化学习综述')">⚡ 用技能</button>
+            <button class="suggestion-chip" onclick="useSuggestion(this.textContent)">/arxiv_search 查找近期 diffusion model 加速综述</button>
+            <button class="suggestion-chip" onclick="useSuggestion(this.textContent)">总结这篇论文的核心方法，并列出 3 个实验隐患</button>
+            <button class="suggestion-chip" onclick="useSuggestion(this.textContent)">设计一组同预算公平对比与消融实验方案</button>
+            <button class="suggestion-chip" onclick="useSuggestion(this.textContent)">按顶会风格精简润色下面这段论文摘要</button>
           </div>
           <div class="empty-stats">
             <div class="stat-card">
@@ -5157,9 +5216,10 @@ const Chat = (() => {
     }
   }
 
-  // 顶栏 📋 / ⌘2 用的抽屉开关:在 history 视图再点一次回到 chat
+  // 兼容旧历史入口。
   function toggleHistory() {
-    setActivity(currentView === 'history' ? 'chat' : 'history');
+    if (currentView === 'chat') return toggleHistoryPane();
+    return setActivity('history');
   }
 
   // ============ 附件(📎)与引用(@) ============
@@ -5955,7 +6015,7 @@ const Chat = (() => {
     mountAcademicPlugins, applyAcademicPluginCommand,
     // view
     setActivity, openMonitor, closeMonitor, refreshMonitor,
-    loadHistoryPanel, loadSkillsPanel, loadFilesPanel,
+    loadHistoryPanel, loadSkillsPanel, loadFilesPanel, toggleHistoryPane, isHistoryPaneOpen,
     // ★ 单篇作用域。论文详情页「问这一篇」按钮通过
     //   `window.Chat.setPaperScope(id, title)` 设置，
     //   `clearPaperScope()` 取消。必须挂到 Chat 对象上：

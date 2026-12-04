@@ -212,7 +212,7 @@ def test_version_lifecycle_restores_full_snapshot_and_checklist(workspace):
     assert _read(client.post(f"{API}/rollback"), 422)["detail"]
     first = _apply(client, "ai_ml", project_id="test-project")
     first_id = first["version_id"]
-    assert {"id": "act-reading", "from": "阅读", "to": "论文审计"} in first["diff_summary"]["nav_renamed"]
+    assert {"id": "act-papers", "from": "知识库", "to": "论文审计"} in first["diff_summary"]["nav_renamed"]
     checked = _read(client.post(f"{API}/checklist/split", json={"version_id": first_id, "checked": True}))
     assert checked["checked"] is True
     second = _apply(client, "systems_hw")
@@ -319,7 +319,7 @@ def test_instruction_single_and_three_candidates_report_changes(workspace):
     patch = {
         "title": "审计布局",
         "spec": {"visual": {"density": "compact", "brand_title": "研究审计"},
-                 "nav_overrides": [{"id": "act-reading", "label": "证据精读", "order": 40, "hidden": True}],
+                 "nav_overrides": [{"id": "act-papers", "label": "证据精读", "order": 40, "hidden": True}],
                  "widgets": [{"id": "repro", "type": "checklist_board", "title": "核对复现",
                               "config": {"items": [{"id": "method", "label": "方法可复现"}]}}]},
     }
@@ -328,8 +328,8 @@ def test_instruction_single_and_three_candidates_report_changes(workspace):
     version = single["versions"][0]
     assert version["status"] == "active" and engine.store.get_active().version_id == version["version_id"]
     diff = version["diff_summary"]
-    assert diff["nav_renamed"] == [{"id": "act-reading", "from": "论文审计", "to": "证据精读"}]
-    assert diff["nav_hidden"] == ["act-reading"] and "act-reading" in {row["id"] for row in diff["nav_reordered"]}
+    assert diff["nav_renamed"] == [{"id": "act-papers", "from": "论文审计", "to": "证据精读"}]
+    assert diff["nav_hidden"] == ["act-papers"] and "act-papers" in {row["id"] for row in diff["nav_reordered"]}
     assert diff["widgets_added"] == ["repro"] and "ai-matrix" in diff["widgets_removed"]
     assert diff["brand_changed"] and diff["density_changed"] and diff["highlights"]
 

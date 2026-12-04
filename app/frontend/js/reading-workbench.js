@@ -621,7 +621,9 @@
     if (projectResult.status === 'fulfilled') {
       projects = list(projectResult.value.projects).filter(project => project?.status === 'active' && project.id);
       if (!projects.some(project => project.id === projectId)) {
-        projectId = projects[0]?.id || '';
+        const active = window.ProjectContext?.getActiveId?.();
+        const preferred = !projectId && active && projects.some(project => project.id === active) ? active : '';
+        projectId = preferred || projects[0]?.id || '';
         shelf = null;
         statusMessage = '';
       }
@@ -817,7 +819,11 @@
     host.addEventListener('keydown', handle(onTabKey));
     host.addEventListener('change', handle(event => {
       const {id, value} = event.target;
-      if (id === 'rw-project-select') return changeProject(value);
+      if (id === 'rw-project-select') {
+        const changing = changeProject(value);
+        if (value) window.ProjectContext?.setActive?.(value, {phase: 'reading', silent: true});
+        return changing;
+      }
       if (id === 'rw-status-select' && reader) return writeStatus(reader, value);
     }));
     host.addEventListener('submit', handle(event => {
@@ -850,5 +856,23 @@
     await Promise.all([selection, mounted && refreshQueue()]);
   }
 
-  window.ReadingWorkbench = {mount, refresh, openPaper};
+  async function selectProject(id) {
+    const next = String(id ?? '').trim();
+    if (!next) return;
+    if (projects.some(project => project.id === next)) {
+      mode = 'shelf';
+      if (next === projectId) { renderQueue(); return; }
+      await changeProject(next);
+      return;
+    }
+    // 课题列表尚未加载（或尚未包含该课题）：先记下，由 refreshQueue 完成后判定保留或回退。
+    projectId = next;
+  }
+
+  window.addEventListener?.('ra:project-changed', event => {
+    const pid = event?.detail?.projectId;
+    if (pid && host) void selectProject(pid);
+  });
+
+  window.ReadingWorkbench = {mount, refresh, openPaper, selectProject};
 })();

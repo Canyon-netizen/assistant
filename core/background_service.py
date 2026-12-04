@@ -115,7 +115,9 @@ def build_launchagent_plist(
         "StandardErrorPath": log,
     }
     if frozen:
-        installed_exe = Path("/Applications/ResearchAssistant.app/Contents/MacOS/ResearchAssistant")
+        installed_exe = Path("/Applications/Nexus.app/Contents/MacOS/Nexus")
+        if not installed_exe.exists():
+            installed_exe = Path("/Applications/ResearchAssistant.app/Contents/MacOS/ResearchAssistant")
         plist["ProgramArguments"] = [str(installed_exe) if installed_exe.exists() else exe,
                                      "--background-service"]
     else:

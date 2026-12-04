@@ -342,7 +342,7 @@ class McodeRunner:
         cmd = [self.binary, "exec", "--input", "-", "--model", model]
         cmd += ["--session", session_id] if session_id else ["--mode", "lightweight"]
         cmd += ["--permission", "off", "--max-steps", "1"]
-        if effort and (not model or "m3.1" in model.lower()):
+        if effort and (not model or "m3.1" in model.lower() or "m4" in model.lower()):
             cmd += ["--effort", effort]
         cmd += ["--output-format", "json", "--timeout", f"{timeout}s"]
         started = time.monotonic()
@@ -795,7 +795,7 @@ def project_batches(paper_ids: list[str]):
 class ResearchTaskQueue:
     def __init__(self, data_dir: Path, *, disable_web_sweep: bool = False, repo_root: Path = REPO_ROOT,
                  cache_mode: str = "standard", ultra_bundle_papers: int = 12, ultra_bundle_chars: int = 220_000,
-                 out_dir: Path | None = None):
+                 code_bundle_chars: int | None = None, out_dir: Path | None = None):
         self.data_dir = data_dir
         self.out_dir = out_dir
         self.nightly_window = False
@@ -807,6 +807,7 @@ class ResearchTaskQueue:
         self.cache_mode = cache_mode
         self.ultra_bundle_papers = ultra_bundle_papers
         self.ultra_bundle_chars = ultra_bundle_chars
+        self.code_bundle_chars = code_bundle_chars
 
     def _projects(self):
         if not self.projects_db.is_file():
@@ -902,6 +903,7 @@ class ResearchTaskQueue:
                     ),
                     max_yield.build_codebase_mega_groups(
                         self.repo_root, budget, fingerprint, self._code_parts, redact, task_type=ResearchTask,
+                        code_bundle_chars=self.code_bundle_chars,
                     ),
                 )
                 if self.out_dir is not None:
@@ -2111,9 +2113,10 @@ def parse_args(argv=None):
     parser.add_argument("--nightly-ingest-max-papers", type=nonnegative_int, default=24)
     parser.add_argument("--ultra-bundle-papers", type=int, choices=range(4, 21), metavar="4..20")
     parser.add_argument("--ultra-bundle-chars", type=int)
+    parser.add_argument("--code-bundle-chars", type=int)
     parser.add_argument("--session-max-turns", type=nonnegative_int)
     parser.add_argument("--session-max-context", type=nonnegative_int)
-    parser.add_argument("--session-idle-ttl", type=positive_float, default=240)
+    parser.add_argument("--session-idle-ttl", type=positive_float)
     parser.add_argument("--disable-session-reuse", action="store_true")
     parser.add_argument("--window-hours", type=positive_float, default=5)
     parser.add_argument("--max-windows", type=nonnegative_int, default=0)
@@ -2134,19 +2137,24 @@ def parse_args(argv=None):
             _nightly_hours(args.nightly_ingest_window)
         except ValueError as exc:
             parser.error(str(exc))
+    args.models = tuple(dict.fromkeys(part.strip() for value in args.models for part in value.split(",") if part.strip()))
+    has_m4 = any("m4" in model.lower() for model in args.models)
     if args.workers is None:
-        args.workers = 12 if maximum else 6
+        args.workers = (3 if has_m4 else 12) if maximum else 6
     if args.ultra_bundle_papers is None:
         args.ultra_bundle_papers = 20 if maximum else 12
     if args.ultra_bundle_chars is None:
-        args.ultra_bundle_chars = 980_000 if maximum else 220_000
+        args.ultra_bundle_chars = (450_000 if has_m4 else 980_000) if maximum else 220_000
+    if args.code_bundle_chars is None:
+        args.code_bundle_chars = min(args.ultra_bundle_chars, 280_000 if (maximum and has_m4) else 920_000)
     if args.session_max_turns is None:
         args.session_max_turns = 60 if maximum else 30 if ultra else 20
     if args.session_max_context is None:
-        args.session_max_context = 460_000 if maximum else 170_000 if ultra else 135_000
+        args.session_max_context = (375_000 if has_m4 else 460_000) if maximum else 170_000 if ultra else 135_000
+    if args.session_idle_ttl is None:
+        args.session_idle_ttl = 600.0 if (maximum and has_m4) else 240.0
     if (ultra or maximum) and args.effort is None:
         args.effort = "low"
-    args.models = tuple(dict.fromkeys(part.strip() for value in args.models for part in value.split(",") if part.strip()))
     if not args.models or any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,119}", model)
                               or redact(model) != model for model in args.models):
         parser.error("--models 须包含有效的模型名称")
@@ -2156,6 +2164,8 @@ def parse_args(argv=None):
         parser.error("--session-max-turns 与 --session-max-context 须为正整数")
     if args.ultra_bundle_chars <= 0:
         parser.error("--ultra-bundle-chars 须为正整数")
+    if args.code_bundle_chars <= 0:
+        parser.error("--code-bundle-chars 须为正整数")
     if parse_timestamp(time.time() + args.window_hours * 3600) is None:
         parser.error("--window-hours 超出日期范围")
     args.data_dir = args.data_dir.expanduser().resolve()
@@ -2219,7 +2229,7 @@ def main(argv=None) -> int:
                 queue = ResearchTaskQueue(
                     args.data_dir, disable_web_sweep=args.disable_web_sweep, cache_mode=args.cache_mode,
                     ultra_bundle_papers=args.ultra_bundle_papers, ultra_bundle_chars=args.ultra_bundle_chars,
-                    out_dir=args.out_dir,
+                    code_bundle_chars=args.code_bundle_chars, out_dir=args.out_dir,
                 )
                 QuotaDaemon(args, runner, store, queue).run()
     except (OSError, ValueError, RuntimeError) as exc:

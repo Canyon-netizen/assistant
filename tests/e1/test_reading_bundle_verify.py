@@ -65,7 +65,9 @@ args=sys.argv[1:]
 def event(s):
  with Path(os.environ['EVENT_LOG']).open('a') as f:f.write(json.dumps(s)+'\\n')
 if args[:2]==['-m','PyInstaller']:
- event('build');app=Path(args[args.index('--distpath')+1])/'ResearchAssistant.app';bin=app/'Contents/MacOS/ResearchAssistant';bin.parent.mkdir(parents=True,exist_ok=True)
+ import plistlib
+ with Path('packaging/macos/Info.plist').open('rb') as stream: info=plistlib.load(stream)
+ event('build');app=Path(args[args.index('--distpath')+1])/(info['CFBundleName']+'.app');bin=app/'Contents/MacOS'/info['CFBundleExecutable'];bin.parent.mkdir(parents=True,exist_ok=True)
  bin.write_text('#!'+sys.executable+'\\n'+os.environ['FAKE_APP_BODY']);bin.chmod(0o755)
 elif args and args[0]=='-' and len(args)>1:
  sys.argv=args;exec(sys.stdin.read())

@@ -17,10 +17,12 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar, copy_context
 from copy import deepcopy
 from dataclasses import dataclass, field
+from datetime import datetime
 from importlib import import_module
 from importlib.util import find_spec
 from inspect import isawaitable
 from ipaddress import ip_address
+from typing import Callable
 from urllib.parse import quote, urlencode
 from uuid import uuid4
 from weakref import WeakValueDictionary
@@ -45,6 +47,7 @@ from core.feishu_qr_onboarding import FeishuQRBusyError, FeishuQROnboardingManag
 from core.file_io import atomic_json_write
 from core.gpu_antiban import SSH_ALIAS
 from core.gpu_watchdog import format_gpu_status_report
+from core.im_pending_actions import ACTION_ID_RE, MAX_DELETE_PROJECTS
 from core.im_research_chat import reset_im_session, run_im_research_turn, sanitize_im_markdown, split_im_reply
 from core.paths import APP_NAME, data_root
 
@@ -86,24 +89,41 @@ _CHANNELS = {
     "webhook": {"transport": "json_webhook", "guidance": "受信任的中继提交发送者 ID、文本和共享令牌，并转发回复。"},
 }
 _HELP = (
+    "/briefing [关注重点] 固定5节科研简报\n/todo list|add|adopt|done|cal|cal-allow|cal-deny|settings 今日待办与日历授权\n"
     "直接发送科研问题或输入 /ask <问题>，即可查本地论文库、精读小节、核验引用和多轮追问。\n"
     "/new 开启新对话\n"
+    "/schedule [daily HH:MM [名称] | pause/resume/run/delete <id>] 定时任务管理\n"
+    "/issue [list | 标题 | 描述] GitHub 问题反馈\n"
+    "/stop（停止）立即中断当前正在生成的回答\n"
     "/status 状态和待审批节点\n"
     "/approve <run_id> 同意 · /reject <run_id> [原因] 拒绝\n"
     "/metrics <指标草案> 指标审计 · /scoop <研究构想> 碰撞审计\n"
     "/sa <目标> SuperAgent 派单\n"
     "/gpu [节点别名] 查询实验室 GPU 与主机状态\n"
-    "/model [引擎/模型] 查看或切换当前底层引擎与模型\n"
+    "/model [引擎/模型] 查看或切换当前底层引擎与模型 · /model order <顺序> 设置自动接力顺序\n"
     "/agent [名称] [任务] 查看或运行自定义子智能体 · /squad [名称] [目标] 查看或运行智能体小队\n"
+    "/projects [clean-archived] 查看课题或发起清理（课题 / 清理归档）\n"
+    "/confirm [确认号] 确认永久删除 · /cancel [确认号] 取消删除\n"
     "/arxiv <编号或链接> 添加论文 · /help 命令指南"
 )
 _ALIASES = {
+    "待办": "/todo", "今日待办": "/todo", "简报": "/briefing", "今日简报": "/briefing", "昨日简报": "/briefing",
+    "定时": "/schedule", "定时任务": "/schedule",
+    "反馈": "/issue", "报错": "/issue", "提issue": "/issue", "提Issue": "/issue",
     "帮助": "/help", "状态": "/status", "同意": "/approve", "批准": "/approve",
     "拒绝": "/reject", "指标": "/metrics", "撞车": "/scoop", "添加论文": "/arxiv",
     "总控": "/sa", "显卡": "/gpu", "卡态": "/gpu", "新对话": "/new",
-    "模型": "/model", "切换模型": "/model", "智能体": "/agent", "子智能体": "/agent", "小队": "/squad",
+    "模型": "/model", "切换模型": "/model", "模型顺序": "/relay", "接力顺序": "/relay", "接力": "/relay",
+    "智能体": "/agent", "子智能体": "/agent", "小队": "/squad",
+    "课题": "/projects", "项目": "/projects", "清理归档": "/clean_archived",
+    "确认删除": "/confirm", "确认": "/confirm", "取消删除": "/cancel",
+    "停止": "/stop", "停止回答": "/stop", "中断": "/stop",
 }
+_CLEAN_ARCHIVED_ARGS = {"clean-archived", "清理归档"}
+_PROJECT_LIST_ARGS = {"", "archived", "归档"}
+_PROJECT_COMMANDS = {"/projects", "/clean_archived", "/confirm", "/cancel"}
 _MODEL_PROVIDER_ALIASES = {
+    "待办": "/todo", "今日待办": "/todo", "简报": "/briefing", "今日简报": "/briefing", "昨日简报": "/briefing",
     "agy": "antigravity_cli", "antigravity": "antigravity_cli", "antigravity_cli": "antigravity_cli",
     "pi": "pi_cli", "pi_cli": "pi_cli", "hermes": "hermes_cli", "hermes_cli": "hermes_cli",
     "codex": "codex_cli", "codex_cli": "codex_cli", "openai_cli": "codex_cli",
@@ -111,7 +131,31 @@ _MODEL_PROVIDER_ALIASES = {
     "claude": "claude_code", "claude_code": "claude_code",
     "ollama": "ollama", "llama_cpp": "llama_cpp", "openai": "openai", "anthropic": "anthropic",
 }
-_RUNTIME_COMMANDS = {"/model": "科研助手引擎与模型", "/agent": "子智能体", "/squad": "智能体小队"}
+_RUNTIME_COMMANDS = {
+    "/todo": "今日待办", "/briefing": "每日科研简报",
+    "/schedule": "定时任务管理", "/issue": "GitHub 问题反馈",
+    "/model": "科研助手引擎与模型",
+    "/relay": "自动接力顺序",
+    "/agent": "子智能体",
+    "/squad": "智能体小队",
+}
+
+
+def format_runtime_footer(provider: str | None = None, model: str | None = None, *, relay_from: str = "") -> str:
+    """按指定或当前配置的运行引擎构造页脚，自动接力时标注来源引擎。"""
+    if not provider:
+        return runtime_footer()
+    from core.cli_agents import CLI_AGENT_SPECS
+
+    key = str(provider).strip().lower()
+    spec = CLI_AGENT_SPECS.get(key, {})
+    model_text = str(model or "").strip() or spec.get("default_model") or "未配置模型"
+    base = f"{APP_NAME} · {_software_label(key, spec)} · {model_text}"
+    src = str(relay_from or "").strip().lower()
+    if src and src != key:
+        src_label = _software_label(src, CLI_AGENT_SPECS.get(src, {}))
+        return f"{base}（由 {src_label} 自动接力）"
+    return base
 
 
 def runtime_footer() -> str:
@@ -151,16 +195,208 @@ def _clean_text(value) -> str:
     return _SURROGATES.sub("\ufffd", _str(value))
 
 
+def _local_schedule_time(value):
+    from datetime import datetime
+    return datetime.fromisoformat(value).astimezone().strftime("%Y-%m-%d %H:%M %Z") if value else "无"
+
+
+def _briefing_command(argument: str, *, simulate=False, feishu=False):
+    if simulate:
+        return "ok", "离线模拟 · 将按固定 5 节格式生成科研工作简报，并同步推荐事项到桌面端今日待办。"
+    from core import scheduled_tasks, daily_todos
+    from core.briefing_format import build_feishu_briefing_action_elements
+    res = scheduled_tasks.run_briefing_once(focus_prompt=argument.strip(), push_im=False)
+    settings = daily_todos.get_settings()
+    extra = build_feishu_briefing_action_elements(res["recommendations"], ask_calendar=settings["ask_feishu_calendar"], calendar_authorized=settings["feishu_calendar_authorized"])
+    return "ok", (_FeishuCommandBody(res["markdown"], extra) if feishu else res["markdown"] + "\n使用 /todo adopt <序号> 或 /todo add <事项> 自主加入今日待办；/todo cal 申请日历同步。")
+
+
+def _todo_command(argument: str, *, sender_id="", simulate=False, feishu=False):
+    from core import daily_todos as todos, feishu_calendar
+    from core.briefing_format import build_feishu_briefing_action_elements
+    from app.backend.tasks import TaskStore
+    parts = argument.strip().split(maxsplit=1)
+    action, arg = (parts + [""])[:2] if parts else ("list", "")
+    action = {"列表": "list", "添加": "add", "采纳": "adopt", "完成": "done", "不用日历": "cal-deny", "允许日历": "cal-allow", "日历": "cal", "设置": "settings"}.get(action, action)
+    if simulate:
+        return "ok", f"离线模拟 · 今日待办 {action} {arg}"
+    def reply(text, *, ask=False):
+        state = todos.get_today_todo_state()
+        settings = state["settings"]
+        extra = build_feishu_briefing_action_elements(state["pending_recommendations"], ask_calendar=ask or settings["ask_feishu_calendar"], calendar_authorized=settings["feishu_calendar_authorized"])
+        return "ok", _FeishuCommandBody(text, extra) if feishu else text
+    def targets(key):
+        items = todos.list_today_todos(include_completed=False)
+        if key in ("", "all", "全部"):
+            return items
+        if key.isdigit() and 1 <= int(key) <= len(items):
+            return [items[int(key)-1]]
+        found = [t for t in items if t["id"] == key]
+        if not found:
+            raise ValueError("今日待办不存在")
+        return found
+    try:
+        if action == "list":
+            state = todos.get_today_todo_state()
+            lines = ["今日待办"] + [f"{i}. {t['title']} · {t['task_status']} · {t['due_time_local']}" for i, t in enumerate(state["today_todos"], 1)]
+            lines += ["简报待确认推荐"] + [f"{i}. {r['title']} · {r.get('reason', '')} · {r['suggested_time']}" for i, r in enumerate(state["pending_recommendations"], 1)]
+            lines += ["飞书日历：" + ("已授权" if state["settings"]["feishu_calendar_authorized"] else "未授权"), "/todo add <事项> [HH:MM]；adopt <序号|all>；done <序号>；cal [序号|all]；settings"]
+            return reply("\n".join(lines))
+        if action == "settings":
+            s = todos.get_settings()
+            lines = [
+                "**今日待办与简报设置**",
+                f"- 默认截止时间：{s['default_due_time']}",
+                f"- 默认提前提醒：{s['default_remind_before_minutes']} 分钟",
+                f"- 每次简报推荐上限：{s['max_recommended_tasks']} 项",
+                f"- 日常关注重点：{s['custom_focus'] or '未设置'}",
+                f"- 飞书日历询问：{'开启' if s['ask_feishu_calendar'] else '关闭'}",
+                f"- 飞书日历授权：{'已授权' if s['feishu_calendar_authorized'] else '未授权'}",
+            ]
+            return reply("\n".join(lines))
+        if action == "add":
+            words = arg.rsplit(maxsplit=1)
+            due = words[-1] if words and re.fullmatch(r"\d{1,2}:\d{2}", words[-1]) else None
+            title = words[0] if due and len(words) == 2 else ("" if due else arg)
+            task = todos.add_today_todo(title, due_time=due)
+            text = "已加入今日待办并同步桌面端：" + task["title"]
+        elif action == "adopt":
+            accepted = todos.accept_all_pending_recommendations() if arg in ("all", "全部") else [todos.accept_recommendation(arg)]
+            if not accepted:
+                return reply("当前没有待确认的简报推荐事项。")
+            text = "已加入今日待办并同步桌面端：" + "、".join(r["task"]["title"] for r in accepted)
+        elif action == "done":
+            if not arg:
+                raise ValueError("请指定待办序号或 ID")
+            task = targets(arg)[0]
+            TaskStore().update(task["id"], {"status": "completed"})
+            return reply("已完成：" + task["title"])
+        elif action == "cal-deny":
+            todos.update_settings(dict(feishu_calendar_authorized=False, ask_feishu_calendar=False))
+            return reply("已记住：暂不使用飞书日历，后续待办仅保存在本机今日待办列表（可随时通过 /todo cal-allow 重新开启）")
+        elif action in ("cal", "cal-allow"):
+            if action == "cal" and not todos.get_settings()["feishu_calendar_authorized"]:
+                return reply("是否允许使用飞书日历将待办加入日程？请点击允许或回复 /todo cal-allow " + (arg or "all"), ask=True)
+            if action == "cal-allow":
+                todos.update_settings(dict(feishu_calendar_authorized=True, ask_feishu_calendar=True))
+                if arg and todos.get_today_todo_state()["pending_recommendations"]:
+                    if arg in ("all", "全部"):
+                        todos.accept_all_pending_recommendations()
+                    else:
+                        accepted = todos.accept_recommendation(arg)
+                        arg = accepted["task"]["id"]
+            result = feishu_calendar.sync_todos_to_feishu_calendar(targets(arg), open_id=sender_id)
+            for item in result.get("synced", []):
+                todos.mark_calendar_synced(task_id=item["task_id"], event_id=item.get("event_id", ""))
+            return reply(f"{result['status']} · {result.get('detail', '')} · 同步 {len(result.get('synced', []))} 条\n{result.get('ics_path', '')}")
+        else:
+            return "invalid", "用法：/todo list | add <事项> [HH:MM] | adopt <序号|all> | done <序号> | cal [序号|all] | cal-allow [序号|all] | cal-deny | settings"
+        settings = todos.get_settings()
+        if settings["feishu_calendar_authorized"]:
+            text += "\n如需同步到飞书日历，可点击下方按钮或回复 /todo cal all。"
+        elif settings["ask_feishu_calendar"]:
+            text += "\n是否允许使用飞书日历将这些待办加入日程？可点击下方按钮，或回复 /todo cal-allow all / /todo cal-deny。"
+        return reply(text)
+    except (ValueError, KeyError) as exc:
+        return "invalid", str(exc)
+    except (OSError, sqlite3.Error):
+        return "unavailable", "本机今日待办暂不可用。"
+
+
+def _schedule_command(argument: str, *, simulate: bool = False) -> tuple[str, str]:
+    from core import scheduled_tasks as tasks
+    from core.research_harness import _resolve_job_id
+    usage = "/schedule daily HH:MM [名称]；pause/resume/run/delete <id>；/schedule list"
+    parts = argument.strip().split(maxsplit=1)
+    verb = parts[0].casefold() if parts else "list"
+    rest = parts[1] if len(parts) > 1 else ""
+    try:
+        if verb in {"list", "列表"}:
+            jobs = tasks.list_state()["jobs"]
+            lines = [f"{j['id'][:10]} · {j['name']} · {'启用' if j['enabled'] else '暂停'} · {j['schedule_summary']}\n"
+                     f"下次：{_local_schedule_time(j['next_run_at'])} · 上次：{j.get('last_status') or '未执行'} {j.get('last_summary') or ''}" for j in jobs]
+            return "ok", "\n\n".join(lines or ["暂无定时任务"]) + "\n\n" + tasks.im_push_readiness()["detail"] + "\n" + usage
+        if verb in {"daily", "briefing", "每日"}:
+            fields = rest.split(maxsplit=1)
+            hhmm = tasks.validate_time_of_day(fields[0] if fields else "")
+            name = fields[1] if len(fields) > 1 else "每日工作简报"
+            if simulate:
+                return "ok", f"离线模拟 · 将创建每日 {hhmm} 的 AI 工作简报任务「{name}」并推送至飞书。"
+            job = tasks.create_job(name=name, schedule_kind="daily", time_of_day=hhmm,
+                                   action_kind="daily_work_briefing", action_params={"push_im": True, "max_tasks": 3})
+        elif verb in {"pause", "暂停", "resume", "启用", "delete", "删除", "run", "运行", "立即运行"}:
+            resolved = _resolve_job_id(rest.strip())
+            if simulate:
+                return "ok", f"离线模拟 · 将执行 {verb}：{resolved}（不写盘）"
+            if verb in {"delete", "删除"}:
+                tasks.delete_job(job_id=resolved)
+                return "ok", f"已删除定时任务 {resolved}"
+            if verb in {"run", "运行", "立即运行"}:
+                job, run = tasks.execute_job(resolved, trigger="manual")
+                return "ok", f"{resolved} · 执行状态：{run['status']}\n{run['summary']}"
+            job = tasks.update_job(job_id=resolved, enabled=verb in {"resume", "启用"})
+        else:
+            return "invalid", usage
+        return "ok", (f"任务：{job['name']}\nID：{job['id']}\n{'启用' if job['enabled'] else '暂停'} · {job['schedule_summary']}\n"
+                      f"下次运行：{_local_schedule_time(job['next_run_at'])}\n{tasks.im_push_readiness()['detail']}")
+    except (KeyError, ValueError) as exc:
+        return "invalid", f"{exc}\n{usage}"
+    except OSError:
+        return "unavailable", "本机定时任务状态暂不可用。"
+
+
+def _issue_command(argument: str, *, channel: str, simulate: bool = False) -> tuple[str, str]:
+    from core import github_issues
+    text = argument.strip()
+    if not text or text.casefold() == "help":
+        return "invalid", "用法：/issue 标题 | 问题描述；/issue bug 标题 | 描述；/issue list"
+    try:
+        if text.casefold() in {"list", "历史"}:
+            history = github_issues.list_issue_history(limit=8)
+            return "ok", "\n\n".join(f"{r['title']} · {r['status']}\n{r.get('issue_url') or r.get('fallback_url') or ''}" for r in history) or "暂无反馈记录"
+        parts = text.split(maxsplit=1)
+        category = "bug"
+        if parts[0].casefold() in {"bug", "feature", "ux", "question"}:
+            category = parts[0].casefold()
+            text = parts[1] if len(parts) > 1 else ""
+        split = re.split(r"[|｜]", text, maxsplit=1)
+        title, description = (split[0].strip(), split[1].strip()) if len(split) == 2 else (text.splitlines()[0][:60] if text else "", text)
+        res = github_issues.submit_github_issue(title=title, description=description, category=category, source=channel, dry_run=simulate)
+        if simulate:
+            return "ok", f"离线预览 · {res['title']}\n仓库：{res['repo']}\n标签：{', '.join(res['labels'])}"
+        if res["status"] == "created":
+            return "ok", f"已提交 {res['repo']} #{res['issue_number']}\n{res['issue_url']}"
+        return "ok", f"本机未配置可用的 GitHub 直连认证或提交失败；草稿已保存在本机，请打开脱敏预填链接确认提交：\n{res['fallback_url']}"
+    except ValueError as exc:
+        return "invalid", str(exc)
+    except OSError:
+        return "unavailable", "本机反馈记录暂不可用。"
+
+
 def _command_parts(text, *, bot_username=None):
     parts = text.split(maxsplit=1)
     command = parts[0].casefold() if parts else ""
+    argument = parts[1] if len(parts) == 2 else ""
+    normalized = argument.strip().casefold()
+    if command == "确认" and normalized and not ACTION_ID_RE.fullmatch(argument.strip()):
+        return command, argument
+    if command in {"课题", "项目"} and normalized not in (_CLEAN_ARCHIVED_ARGS | _PROJECT_LIST_ARGS):
+        return command, argument
+    if command == "清理归档" and normalized:
+        return command, argument
+    if command in {"停止", "停止回答", "中断"} and normalized:
+        return command, argument
+    if command in {"定时", "定时任务"} and normalized:
+        verb = normalized.split(maxsplit=1)[0]
+        if verb not in {"list", "列表", "daily", "briefing", "每日", "pause", "暂停", "resume", "启用", "delete", "删除", "run", "运行", "立即运行"}:
+            return command, argument
     if bot_username is not None and command.startswith("/"):
         command, separator, target = command.partition("@")
         if separator and bot_username and target != bot_username.removeprefix("@").casefold():
             return None, ""
     if command == "/reset":
         command = "/new"
-    return _ALIASES.get(command.removeprefix("/"), command), parts[1] if len(parts) == 2 else ""
+    return _ALIASES.get(command.removeprefix("/"), command), argument
 
 
 def _id(value) -> str:
@@ -283,6 +519,15 @@ def _is_gpu_query(channel, payload):
         return False
     return (isinstance(event, BridgeMessage)
             and _command_parts(event.content, bot_username="" if channel == "telegram" else None)[0] == "/gpu")
+
+
+def _is_stop_command(channel, payload):
+    try:
+        event = parse_inbound_event(channel, payload)
+    except (ValueError, RecursionError):
+        return False
+    return (isinstance(event, BridgeMessage)
+            and _command_parts(event.content, bot_username="" if channel == "telegram" else None)[0] == "/stop")
 
 
 def _research_question(event, command, argument, *, natural):
@@ -491,6 +736,52 @@ def _inline_code(value: str) -> str:
     return f"{delimiter}{value}{delimiter}"
 
 
+_RESET_SOURCE_ZH = {
+    "error_message": "报错提示",
+    "http_header": "响应头",
+    "rolling_5h_window": "5h 首用窗口",
+    "external_telemetry": "配额遥测",
+    "default_cooldown": "默认冷却",
+}
+
+
+def _format_cooldown_zh(seconds: int) -> str:
+    hours, minutes = divmod(max(0, seconds) // 60, 60)
+    parts = []
+    if hours:
+        parts.append(f"{hours} 小时")
+    if minutes:
+        parts.append(f"{minutes} 分钟")
+    return " ".join(parts) or "< 1 分钟"
+
+
+def _format_local_reset_clock(iso_str: str) -> str:
+    try:
+        reset = datetime.fromisoformat(iso_str).astimezone()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+    return reset.strftime("%H:%M" if reset.date() == datetime.now().date() else "%m-%d %H:%M")
+
+
+def _model_availability_note(circuit: dict, window: dict) -> str:
+    if circuit.get("tripped_until_iso"):
+        remaining = (
+            circuit["remaining_s"] if "remaining_s" in circuit
+            else max(0, int(round(float(circuit.get("tripped_until") or 0) - time.time())))
+        )
+        duration = _format_cooldown_zh(remaining)
+        clock = _format_local_reset_clock(circuit["tripped_until_iso"])
+        source = _RESET_SOURCE_ZH.get(circuit.get("reset_source", ""), "默认冷却")
+        return f" · ⏳ 冷却中（约 {duration}后自动恢复，预计 {clock} · {source}）"
+    if window.get("state") == "active":
+        duration = _format_cooldown_zh(window["remaining_s"])
+        clock = _format_local_reset_clock(window["window_ends_at_iso"])
+        return f" · 🟢 就绪（5h 窗口余 {duration}，预计 {clock} 重置）"
+    if window:
+        return " · 🟢 就绪（5h 窗口未激活，首次使用起计时）"
+    return ""
+
+
 def _model_inventory(settings, agents, *, feishu=False):
     from core.cli_agents import CLI_AGENT_SPECS
 
@@ -499,6 +790,28 @@ def _model_inventory(settings, agents, *, feishu=False):
     model = settings.ollama_model if provider == "ollama" else settings.llm_model
     model = model.strip() or spec.get("default_model") or "未配置模型"
     blocks = [f"**当前生效**\n{_markdown(_software_label(provider, spec))} · {_inline_code(model)}"]
+    try:
+        from app.backend.budget_relay_api import get_runtime_relay_router
+        _, router = get_runtime_relay_router()
+        chain = router.provider_chain
+        circuits = router.circuit_states()
+        windows = router.window_states()
+        blocks[0] += _model_availability_note(circuits.get(provider, {}), windows.get(provider, {}))
+        if chain:
+            labels = [
+                (item["provider"], _markdown(_software_label(
+                    item["provider"], CLI_AGENT_SPECS.get(item["provider"], {}),
+                )))
+                for item in chain
+            ]
+            order = " → ".join(label for _, label in labels)
+            details = [
+                label + note for key, label in labels if key != provider
+                and (note := _model_availability_note(circuits.get(key, {}), windows.get(key, {})))
+            ]
+            blocks.append("\n".join([f"**自动接力顺序**\n{order}", *details]))
+    except Exception:
+        pass
     missing = []
     discovered = []
     total = 0
@@ -523,7 +836,9 @@ def _model_inventory(settings, agents, *, feishu=False):
         blocks.append(f"⚪ 未安装：{'、'.join(missing)}")
     blocks.append(
         "**切换示例**\n`/model agy` · `/model agy gemini-4-neon-high`\n"
-        "`/model codex` · `/model mcode` · `/model pi` · `/model hermes`\n`/model ollama qwen3:8b` · `/model default`"
+        "`/model codex` · `/model mcode` · `/model pi` · `/model hermes`\n"
+        "`/model ollama qwen3:8b` · `/model default`\n"
+        "`/model order mcode codex agy`（按序自动接力）"
     )
     body = "\n\n".join(blocks)
     if has_more:
@@ -531,6 +846,126 @@ def _model_inventory(settings, agents, *, feishu=False):
         panel = build_collapsible_panel(f"展开查看全部已发现模型（{total} 个）", elements)
         return _FeishuCommandBody(body, [panel])
     return body
+
+
+def _sync_quota_center_priority(providers: list[str]) -> None:
+    try:
+        from core import quota_command_center as qcc
+        pool_for_provider = {
+            "minimax_code": ("minimax_5h",),
+            "codex_cli": ("codex_weekly",),
+            "antigravity_cli": ("antigravity_gemini", "antigravity_other"),
+        }
+        with qcc.edit_state() as state:
+            pools = state.get("pools") or {}
+            rank = 0
+            for provider in providers:
+                for pool_id in pool_for_provider.get(provider, ()):
+                    if pool_id in pools:
+                        pools[pool_id]["priority_rank"] = rank
+                        rank += 1
+    except Exception:
+        pass
+
+
+def _model_order_command(argument: str, *, simulate: bool = False) -> tuple[str, str]:
+    from app.backend import config as cfg_mod
+    from app.backend.budget_relay_api import get_runtime_relay_router
+    from app.backend.llm import invalidate_llm_status_cache
+    from app.backend.llm_runtime import clear_observations
+    from core.budget_governor import StorageCorruptError, normalize_provider_chain
+    from core.cli_agents import CLI_AGENT_SPECS, is_cli_agent_provider, probe_agent
+
+    if len(argument) > 200 or any(not char.isprintable() for char in argument):
+        return "invalid", "接力顺序参数无效。"
+    governor, router = get_runtime_relay_router()
+    text = argument.strip()
+    if not text:
+        chain = router.provider_chain
+        circuits = router.circuit_states()
+        windows = router.window_states()
+        if not chain:
+            return "ok", (
+                "尚未设置自动接力顺序（额度耗尽时会直接提示失败）。\n\n"
+                "**设置示例**\n`/model order mcode codex agy`"
+            )
+        lines = ["**当前自动接力顺序**（额度耗尽/限流时按序无缝切换）"]
+        for idx, item in enumerate(chain, 1):
+            prov = item["provider"]
+            label = _markdown(_software_label(prov, CLI_AGENT_SPECS.get(prov, {})))
+            note = _model_availability_note(circuits.get(prov, {}), windows.get(prov, {}))
+            lines.append(f"{idx}. **{label}** · {_inline_code(item['model'])}{note}")
+        lines.extend(("", "**调整示例**\n`/model order mcode codex agy` · `/model order off`"))
+        return "ok", "\n".join(lines)
+
+    if text.lower() in {"off", "clear", "none", "关闭", "清空"}:
+        if simulate:
+            return "ok", "离线模拟 · 将清空自动接力顺序。"
+        try:
+            _, quotas = governor.load_relay_settings()
+        except StorageCorruptError:
+            quotas = []
+        governor.save_relay_settings([], quotas)
+        router.replace_chain([])
+        return "ok", "已关闭自动接力顺序，仅使用当前主引擎。"
+
+    raw_tokens = [tok.strip() for tok in re.split(r"[\s,，、→]+|\s*->\s*", text) if tok.strip()]
+    providers: list[str] = []
+    for tok in raw_tokens:
+        mapped = _MODEL_PROVIDER_ALIASES.get(tok.lower())
+        if not mapped:
+            return "invalid", f"未知引擎 `{_markdown(tok)}`。可选：mcode / codex / agy / claude / pi / hermes / ollama / openai / anthropic / llama_cpp"
+        if mapped not in providers:
+            providers.append(mapped)
+    if not providers:
+        return "invalid", "用法 `/model order mcode codex agy` 或 `/model order off`"
+
+    settings = cfg_mod.config.llm
+    candidates = []
+    for prov in providers:
+        if is_cli_agent_provider(prov):
+            info = probe_agent(prov)
+            if not info.get("installed"):
+                return "unavailable", info.get("message") or f"{prov} 未安装"
+            model = settings.llm_model if (settings.provider.strip().lower() == prov and settings.llm_model.strip()) else ""
+            candidates.append({"provider": prov, "model": model})
+        elif prov == "ollama":
+            model = settings.ollama_model.strip() or "qwen3:8b"
+            candidates.append({"provider": prov, "model": model})
+        else:
+            if not settings.llm_base_url.strip() or (prov != "llama_cpp" and not settings.llm_api_key.strip()):
+                return "unavailable", f"{prov} 需先在桌面设置 → LLM 配置服务地址与所需 API Key。"
+            model = settings.llm_model.strip()
+            if not model:
+                return "unavailable", f"{prov} 需先在桌面设置 → LLM 配置默认模型名。"
+            candidates.append({"provider": prov, "model": model})
+
+    chain = normalize_provider_chain(candidates)
+    order_str = " → ".join(_software_label(item["provider"], CLI_AGENT_SPECS.get(item["provider"], {})) for item in chain)
+    if simulate:
+        return "ok", f"离线模拟 · 将设置自动接力顺序：{order_str}。"
+
+    try:
+        _, quotas = governor.load_relay_settings()
+    except StorageCorruptError:
+        quotas = []
+    governor.save_relay_settings(chain, quotas)
+    router.replace_chain(chain)
+    _sync_quota_center_priority([item["provider"] for item in chain])
+
+    first = chain[0]["provider"]
+    with cfg_mod._CONFIG_LOCK:
+        candidate = deepcopy(cfg_mod.config)
+        if candidate.llm.provider.strip().lower() != first:
+            candidate.llm.provider = first
+            if is_cli_agent_provider(first):
+                candidate.llm.llm_model = ""
+            if cfg_mod.save_config(candidate) is not False:
+                cfg_mod.config.llm = candidate.llm
+                invalidate_llm_status_cache()
+                clear_observations()
+
+    return "ok", f"已设置自动接力顺序：**{_markdown(order_str)}**。\n优先使用第 1 位，遇到额度耗尽或限流时自动按序无缝切换（桌面端与飞书同时生效）。"
 
 
 def _model_command(argument: str, *, simulate: bool = False, feishu: bool = False) -> tuple[str, str | _FeishuCommandBody]:
@@ -548,6 +983,8 @@ def _model_command(argument: str, *, simulate: bool = False, feishu: bool = Fals
         return "ok", _model_inventory(cfg_mod.config.llm, agents, feishu=feishu)
 
     alias = parts[0].lower()
+    if alias in {"order", "chain", "relay", "顺序", "接力"}:
+        return _model_order_command(parts[1] if len(parts) == 2 else "", simulate=simulate)
     explicit_provider = _MODEL_PROVIDER_ALIASES.get(alias)
     if explicit_provider:
         target_model = parts[1].strip() if len(parts) == 2 else ""
@@ -784,6 +1221,59 @@ def _chat_delivery_reply(event, title, body, status, *, footer=None, feishu_extr
     return reply
 
 
+def _project_command(command, argument, identity, *, simulate):
+    from app.backend.research_projects import ProjectStore
+    from core.im_pending_actions import (
+        cancel_pending_action, confirm_pending_action, create_pending_delete_projects,
+    )
+
+    if command == "/confirm":
+        if simulate:
+            return "ok", "离线模拟 · 将核验待确认单并永久删除对应的归档课题。"
+        status, body, _ = confirm_pending_action(argument, **identity)
+        return status, body
+    if command == "/cancel":
+        if simulate:
+            return "ok", "离线模拟 · 将取消待确认的删除操作。"
+        return cancel_pending_action(argument, **identity)
+
+    option = argument.casefold()
+    clean = command == "/clean_archived" or option in _CLEAN_ARCHIVED_ARGS
+    if (command == "/clean_archived" and option) or option not in (_PROJECT_LIST_ARGS | _CLEAN_ARCHIVED_ARGS):
+        return "invalid", "用法 /projects [clean-archived]"
+    projects = ProjectStore().list(include_archived=True)
+    if clean:
+        archived = [project for project in projects if project["status"] == "archived"]
+        if not archived:
+            return "ok", "当前没有已归档课题。"
+        if simulate:
+            return "ok", f"离线模拟 · 将为 {len(archived)} 个已归档课题生成永久删除确认单。"
+        if len(archived) > MAX_DELETE_PROJECTS:
+            return "invalid", f"当前有 {len(archived)} 个归档课题。请通过对话指定待删课题，每次最多 {MAX_DELETE_PROJECTS} 个。"
+        try:
+            pending = create_pending_delete_projects([project["id"] for project in archived], **identity)
+        except (KeyError, ValueError):
+            return "invalid", "无法为这批课题生成确认单，请重新查看归档课题后重试。"
+        action_id = pending["action_id"]
+        lines = [f"**待永久删除 {len(pending['items'])} 个归档课题**"]
+        lines.extend(f"- {_project_title(item)}" for item in pending["items"])
+        lines.append(f"\n确认号 `{action_id}`，10 分钟内有效。")
+        lines.append(f"回复「确认」或 `/confirm {action_id}` 执行永久删除，回复「取消删除」放弃。")
+        return "ok", "\n".join(lines)
+
+    lines = [f"**科研课题 · {len(projects)} 个**"] if projects else ["当前没有科研课题。"]
+    for project in projects:
+        status = "已归档" if project["status"] == "archived" else "活跃"
+        lines.append(f"- {_project_title(project)} · {project['stage']} · {status}")
+    lines.append("\n发送「清理归档」可发起归档课题的永久删除确认。")
+    return "ok", "\n".join(lines)
+
+
+def _project_title(project):
+    title = " ".join(project["title"].split())
+    return re.sub(r"([\\`*_\[\]~<>!|])", r"\\\1", title)
+
+
 class IMBotGateway:
     """单个 FastAPI 实例内共享配置锁、事件审计和审批回执。"""
 
@@ -951,14 +1441,21 @@ class IMBotGateway:
 
     def _research_reply(self, question, event, project_id):
         sender = event.metadata["sender_id"]
+        callback = _IM_PROGRESS_CALLBACK.get()
+        options = {"on_progress": callback} if self._chat_runner is None and callback is not None else {}
         try:
             result = (self._chat_runner or run_im_research_turn)(
                 question, channel=event.source, chat_id=event.target, sender_id=sender,
                 project_id=project_id, cancel_event=_IM_CANCEL_EVENT.get(),
+                **options,
             )
         except Exception:
             result = {"status": "error", "reply": "科研助手暂时无法完成本轮回答，请稍后重试。"}
-        footer = runtime_footer()[:160]
+        footer = format_runtime_footer(
+            result.get("actual_provider"),
+            result.get("actual_model"),
+            relay_from=result.get("relay_from") or "",
+        )[:180]
         if result.get("sources_count"):
             footer += f" · 本地论文 {result['sources_count']} 篇"
         if result.get("tools_used"):
@@ -970,13 +1467,42 @@ class IMBotGateway:
         command, argument = _command_parts(event.content, bot_username=bot_username)
         if command is None:
             return {"status": "ignored"}
+        if command == "/stop":
+            return _chat_delivery_reply(event, "科研助手", "当前没有正在进行的回答。", "ok")
         question = _research_question(event, command, argument, natural=natural and not simulate)
         if question and not simulate:
             return self._research_reply(question, event, project_id)
+        if command in _PROJECT_COMMANDS:
+            argument = argument.strip()
+            identity = {"channel": event.source, "sender_id": event.metadata["sender_id"], "chat_id": event.target}
+            event_id = event.metadata.get("platform_event_id")
+            mutates = command != "/projects" or argument.casefold() in _CLEAN_ARCHIVED_ARGS
+            if mutates and event_id and not simulate:
+                # 平台重投时复用回执，避免重复建单或让裸确认匹配到新单。
+                key = (command, event.source, identity["sender_id"], event.target, event_id)
+                with self._decision_lock:
+                    if key not in self._decisions:
+                        self._decisions[key] = _project_command(command, argument, identity, simulate=False)
+                        if len(self._decisions) > _MAX_DECISION_RECEIPTS:
+                            self._decisions.popitem(last=False)
+                    status, body = self._decisions[key]
+            else:
+                status, body = _project_command(command, argument, identity, simulate=simulate)
+            return _chat_delivery_reply(event, "科研课题", body, status)
         if command in _RUNTIME_COMMANDS:
             feishu = event.source == "feishu"
             if command == "/model":
                 status, body = _model_command(argument, simulate=simulate, feishu=feishu)
+            elif command == "/todo":
+                status, body = _todo_command(argument, sender_id=event.metadata.get("sender_id", ""), simulate=simulate, feishu=feishu)
+            elif command == "/briefing":
+                status, body = _briefing_command(argument, simulate=simulate, feishu=feishu)
+            elif command == "/schedule":
+                status, body = _schedule_command(argument, simulate=simulate)
+            elif command == "/issue":
+                status, body = _issue_command(argument, channel=event.source, simulate=simulate)
+            elif command == "/relay":
+                status, body = _model_order_command(argument, simulate=simulate)
             else:
                 status, body = _agent_squad_command(command, argument, simulate=simulate, feishu=feishu)
             if isinstance(body, _FeishuCommandBody):
@@ -1063,7 +1589,10 @@ class IMBotGateway:
             raise HTTPException(404, "未知本机 IM Bot 频道")
         return self._handle_inbound(channel, payload, None, None, polled=True)
 
-    def _handle_inbound(self, channel, payload, bridge_token, telegram_secret, *, polled=False):
+    def _authorize_polled(self, channel, payload):
+        return self._authorize_inbound(channel, payload, None, None, polled=True)
+
+    def _authorize_inbound(self, channel, payload, bridge_token, telegram_secret, *, polled):
         if channel not in _CHANNELS:
             raise HTTPException(404, "未知 IM Bot 频道")
         settings = self._read_config()[channel]
@@ -1090,16 +1619,27 @@ class IMBotGateway:
             self._record(channel, "inbound", "invalid_payload")
             raise HTTPException(422, "IM Bot 事件格式无效") from exc
         if handshake:
-            self._record(channel, "inbound", "url_verification")
-            self._record(channel, "outbound", "challenge")
-            return event
+            return event, settings
         if event.metadata["sender_id"] not in settings["allowed_senders"]:
             self._record(channel, "inbound", "sender_denied")
             raise HTTPException(403, "发送者不在白名单中")
+        return event, settings
+
+    def _handle_inbound(self, channel, payload, bridge_token, telegram_secret, *, polled=False):
+        event, settings = self._authorize_inbound(channel, payload, bridge_token, telegram_secret, polled=polled)
+        if isinstance(event, dict):
+            self._record(channel, "inbound", "url_verification")
+            self._record(channel, "outbound", "challenge")
+            return event
         result = self._run(event, settings["default_project_id"], bot_username=settings.get("bot_username"),
                            natural=polled)
+        return self._address_inbound_reply(event, result, polled=polled)
+
+    @staticmethod
+    def _address_inbound_reply(event, result, *, polled):
         if result["status"] == "ignored":
             return result
+        channel = event.source
         callback = event.metadata.get("callback")
         if channel == "feishu":
             async_gpu_callback = callback and polled and _command_parts(event.content)[0] == "/gpu"
@@ -1180,6 +1720,60 @@ _FEISHU_DISCOVERY_TIMEOUT = 5
 _FEISHU_ORIGINS = {"feishu": "https://open.feishu.cn", "lark": "https://open.larksuite.com"}
 _TELEGRAM_CHAT = re.compile(r"(?:-?[1-9][0-9]{0,19}|@[A-Za-z][A-Za-z0-9_]{4,31})")
 _IM_CANCEL_EVENT: ContextVar[threading.Event | None] = ContextVar("im_cancel_event", default=None)
+_IM_PROGRESS_CALLBACK: ContextVar[Callable[[dict], None] | None] = ContextVar("im_progress_callback", default=None)
+_FEISHU_PROGRESS_INTERVAL = 1.5
+
+
+class _FeishuProgress:
+    def __init__(self, patch, stopped):
+        self.loop = asyncio.get_running_loop()
+        self.patch = patch
+        self.stopped = stopped
+        self.closed = False
+        self.pending = self.sent = ""
+        self.next_update = 0.0
+        self.timer = self.task = None
+
+    def report(self, event):
+        if not self.closed and not self.loop.is_closed():
+            self.loop.call_soon_threadsafe(self._queue, event["text"])
+
+    def _queue(self, text):
+        self.pending = text
+        self._schedule()
+
+    def _schedule(self):
+        if (self.closed or self.stopped() or self.task is not None or self.timer is not None
+                or not self.pending or self.pending == self.sent):
+            return
+        self.timer = self.loop.call_at(max(self.next_update, self.loop.time()), self._start)
+
+    def _start(self):
+        self.timer = None
+        if not self.closed and not self.stopped() and self.pending != self.sent:
+            self.sent = self.pending
+            self.task = self.loop.create_task(self._flush(self.sent))
+
+    async def _flush(self, text):
+        try:
+            await self.patch(text)
+        except Exception:
+            pass
+        finally:
+            self.next_update = self.loop.time() + _FEISHU_PROGRESS_INTERVAL
+            self.task = None
+            self._schedule()
+
+    async def finish(self, *, shutdown=False):
+        self.closed = True
+        if self.timer is not None:
+            self.timer.cancel()
+        if self.task is not None:
+            if shutdown:
+                self.task.cancel()
+                await asyncio.gather(self.task, return_exceptions=True)
+            else:
+                await self.task
 
 
 async def _connector_http(url, *, method, payload, timeout, headers=None):
@@ -1218,6 +1812,8 @@ class _ConnectorRun:
     brand: str = "feishu"
     next_offset: int = 0
     chat_locks: WeakValueDictionary = field(default_factory=WeakValueDictionary)
+    active_turns: dict[tuple[str, str], threading.Event] = field(default_factory=dict)
+    active_turns_lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 class _FeishuEvents:
@@ -1287,7 +1883,8 @@ class IMConnectorManager:
                 if self._push_recipients(channel, settings[channel], require_gpu_flag)[0]]
 
     def push_alert(self, title: str, body: str, *, severity: str = "info",
-                   channels: list[str] | None = None, require_gpu_flag: bool = False) -> dict:
+                   channels: list[str] | None = None, require_gpu_flag: bool = False,
+                   research_markdown: bool = False, max_chars: int = 750, feishu_extra_elements: list[dict] | None = None) -> dict:
         """主动推送使用本次读取的配置，与收消息的连接器独立运行。"""
         outcomes = {}
         explicit = channels is not None
@@ -1318,6 +1915,7 @@ class IMConnectorManager:
         async def deliver():
             results = await asyncio.gather(*(self._push_channel(
                 channel, values, recipients, title, body, severity, cancel,
+                research_markdown=research_markdown, max_chars=max_chars, feishu_extra_elements=feishu_extra_elements,
             ) for channel, values, recipients in targets))
             return dict(zip((channel for channel, _, _ in targets), results))
 
@@ -1344,13 +1942,14 @@ class IMConnectorManager:
         return {"status": "ok" if sent else "failed", "sent": sent, "failed": failed, "cancelled": cancelled,
                 "detail": detail, "channels": outcomes}
 
-    async def _push_channel(self, channel, settings, recipients, title, body, severity, cancel):
+    async def _push_channel(self, channel, settings, recipients, title, body, severity, cancel,
+                            research_markdown: bool = False, max_chars: int = 750, feishu_extra_elements: list[dict] | None = None):
         failure = ("飞书发送失败，请检查网络、应用凭证、机器人发送权限及接收人 ID。"
                    if channel == "feishu" else "Telegram 发送失败，请检查网络、Bot Token 及会话 ID。")
         tasks = []
 
         async def send():
-            reply = _reply(channel, title, body, "ok", severity=severity)
+            reply = _reply(channel, title, body, "ok", severity=severity, max_chars=max_chars, research_markdown=research_markdown, feishu_extra_elements=feishu_extra_elements)
             if channel == "feishu":
                 brand = settings["brand"] or "feishu"
                 token = await self._feishu_token(settings["app_id"], settings["app_secret"], brand=brand)
@@ -1578,6 +2177,92 @@ class IMConnectorManager:
                 worker.exception()
             raise
 
+    def _cancel_active_turn(self, channel, run, payload):
+        try:
+            event, settings = self.gateway._authorize_polled(channel, payload)
+        except HTTPException as exc:
+            if exc.status_code in (403, 422):
+                return {}
+            raise
+        if _command_parts(event.content, bot_username=settings.get("bot_username"))[0] != "/stop":
+            return {"status": "ignored"}
+        key = (channel, event.target or event.metadata["sender_id"])
+        with run.active_turns_lock:
+            turn = run.active_turns.get(key)
+            if turn is not None:
+                turn.set()
+        body = "已发送停止指令，正在中断当前回答…" if turn is not None else "当前没有正在进行的回答。"
+        with self._lock:
+            run.messages_handled += 1
+        self.gateway._record(channel, "inbound", "accepted")
+        self.gateway._record(channel, "outbound", "ok")
+        reply = _chat_delivery_reply(event, "科研助手", body, "ok")
+        return self.gateway._address_inbound_reply(event, reply, polled=True)
+
+    @staticmethod
+    async def _watch_turn_shutdown(run, cancel_chats, turn_cancel):
+        while not (run.stop.is_set() or cancel_chats.is_set()):
+            await asyncio.sleep(0.05)
+        turn_cancel.set()
+
+    async def _run_chat_turn(self, channel, run, payload, cancel):
+        token = _IM_CANCEL_EVENT.set(cancel)
+        try:
+            if channel == "feishu":
+                return await self._feishu_thread_update(run, payload, cancel)
+            return await asyncio.to_thread(self._handle_update, channel, run, payload)
+        finally:
+            _IM_CANCEL_EVENT.reset(token)
+
+    async def _run_research_with_progress(self, channel, run, payload, cancel_chats, event):
+        key = (channel, event.target or event.metadata["sender_id"])
+
+        def shutting_down():
+            return run.stop.is_set() or cancel_chats.is_set()
+
+        turn_cancel = threading.Event()
+        # 手动补拉与实时连接可能在不同事件循环中处理同一会话。
+        while not shutting_down():
+            with run.active_turns_lock:
+                if key not in run.active_turns:
+                    run.active_turns[key] = turn_cancel
+                    break
+            await asyncio.sleep(0.05)
+        else:
+            return None, "", False
+
+        shutdown_watch = asyncio.create_task(self._watch_turn_shutdown(run, cancel_chats, turn_cancel))
+        progress = None
+        try:
+            placeholder_id = await self._feishu_send_placeholder(run, event) if channel == "feishu" else ""
+            if placeholder_id:
+                async def patch(text):
+                    card = build_feishu_card(body=text, footer=runtime_footer(), research_markdown=False)
+                    card["config"] = {**_obj(card.get("config")), "update_multi": True}
+                    await self._try_feishu_patch(
+                        run, placeholder_id, card, should_stop=lambda: progress.closed or progress.stopped())
+
+                progress = _FeishuProgress(patch, lambda: shutting_down() or turn_cancel.is_set())
+            callback_token = _IM_PROGRESS_CALLBACK.set(progress.report if progress else None)
+            try:
+                reply = None if shutting_down() else await self._run_chat_turn(channel, run, payload, turn_cancel)
+            finally:
+                _IM_PROGRESS_CALLBACK.reset(callback_token)
+        except asyncio.CancelledError:
+            turn_cancel.set()
+            raise
+        finally:
+            with run.active_turns_lock:
+                if run.active_turns.get(key) is turn_cancel:
+                    del run.active_turns[key]
+            shutdown_watch.cancel()
+            if progress is not None:
+                await progress.finish(shutdown=shutting_down())
+        stopped = turn_cancel.is_set() and not shutting_down()
+        if stopped:
+            reply = _chat_delivery_reply(event, "科研助手", "已停止本轮回答。", "cancelled")
+        return reply, placeholder_id, stopped
+
     async def _handle_research_chat(self, channel, run, payload, cancel_chats, *, endpoint=None):
         try:
             event = parse_inbound_event(channel, payload)
@@ -1587,22 +2272,37 @@ class IMConnectorManager:
             async with lock:
                 if run.stop.is_set() or cancel_chats.is_set():
                     return False
-                token = _IM_CANCEL_EVENT.set(cancel_chats)
-                try:
-                    if channel == "feishu":
-                        reply = await self._feishu_thread_update(run, payload, cancel_chats)
-                    else:
-                        reply = await asyncio.to_thread(self._handle_update, channel, run, payload)
-                finally:
-                    _IM_CANCEL_EVENT.reset(token)
+                placeholder_id = ""
+                stopped = False
+                if _research_question(event, *_command_parts(
+                        event.content, bot_username="" if channel == "telegram" else None), natural=True):
+                    event, settings = self.gateway._authorize_polled(channel, payload)
+                    if _command_parts(event.content, bot_username=settings.get("bot_username"))[0] is None:
+                        return True
+                    reply, placeholder_id, stopped = await self._run_research_with_progress(
+                        channel, run, payload, cancel_chats, event)
+                else:
+                    reply = await self._run_chat_turn(channel, run, payload, cancel_chats)
+                if run.stop.is_set() or cancel_chats.is_set():
+                    return False
                 if channel == "feishu":
+                    if stopped or placeholder_id:
+                        delivered = await self._deliver_feishu_update(
+                            run, reply, cancel_chats, placeholder_id=placeholder_id, stopped=stopped)
+                        return stopped or delivered
                     return await self._deliver_feishu_update(run, reply, cancel_chats)
-                if not reply or reply.get("status") == "cancelled":
-                    return
+                if not reply or (reply.get("status") == "cancelled" and not stopped):
+                    return False
                 for part in reply.get("deliveries") or [reply]:
                     if run.stop.is_set() or cancel_chats.is_set():
-                        return
+                        return False
                     await self._telegram_reply(endpoint, part, run)
+                return True
+        except HTTPException as exc:
+            if exc.status_code in (403, 422):
+                return True
+            self.gateway._record(channel, "delivery", "failed")
+            return False
         except Exception:
             self.gateway._record(channel, "delivery", "failed")
             return False
@@ -1654,7 +2354,9 @@ class IMConnectorManager:
                         task.add_done_callback(chat_tasks.discard)
                         run.next_offset = update_id + 1
                         continue
-                    if _is_gpu_query("telegram", update):
+                    if _is_stop_command("telegram", update):
+                        reply = self._cancel_active_turn("telegram", run, update)
+                    elif _is_gpu_query("telegram", update):
                         callback_id = _id(_obj(update.get("callback_query")).get("id"))
                         if callback_id:
                             await self._telegram_reply(endpoint, {
@@ -1776,6 +2478,13 @@ class IMConnectorManager:
             if not self._catchup_store.claim_message(*meta[:2]):
                 return None
             try:
+                if _is_stop_command("feishu", payload):
+                    reply = self._cancel_active_turn("feishu", run, payload)
+                    # 停止已生效，回执投递失败也不能把同一指令用于后续回答。
+                    self._catchup_store.commit_message(*meta[:2])
+                    if reply and reply.get("delivery"):
+                        track(self._deliver_feishu_update(run, reply, cancel_chats))
+                    return None
                 reply = self._handle_update("feishu", run, payload)
                 if reply and reply.get("delivery"):
                     task = track(self._deliver_feishu_update(run, reply, cancel_chats))
@@ -1864,15 +2573,22 @@ class IMConnectorManager:
         else:
             self._catchup_store.release_message(*meta[:2])
 
-    async def _deliver_feishu_update(self, run, reply, cancel_chats):
-        if reply is None or reply.get("status") == "cancelled":
+    async def _deliver_feishu_update(self, run, reply, cancel_chats, *, placeholder_id="", stopped=False):
+        if reply is None or (reply.get("status") == "cancelled" and not stopped):
             return False
-        for part in reply.get("deliveries") or [reply]:
-            if delivery := part.get("delivery"):
+        parts = reply.get("deliveries") or [reply]
+        for index, part in enumerate(parts):
+            if not (delivery := part.get("delivery")):
+                continue
+            if run.stop.is_set() or cancel_chats.is_set():
+                return False
+            if index == 0 and placeholder_id:
+                if await self._try_feishu_patch(run, placeholder_id, part["card"], should_stop=cancel_chats.is_set):
+                    continue
                 if run.stop.is_set() or cancel_chats.is_set():
                     return False
-                if await self._feishu_reply(run, delivery) is False:
-                    return False
+            if await self._feishu_reply(run, delivery) is False:
+                return False
         return True
 
     async def _process_feishu_message(self, run, payload, cancel_chats):
@@ -2001,13 +2717,45 @@ class IMConnectorManager:
             raise ValueError("飞书 API 未签发访问令牌")
         return token
 
-    async def _feishu_send(self, token, delivery, *, brand="feishu"):
+    async def _feishu_send(self, token, delivery, *, brand="feishu") -> str:
         payload = {key: value for key, value in delivery.items() if key != "receive_id_type"}
         query = urlencode({"receive_id_type": delivery["receive_id_type"]})
         result = _obj(await self._request(f"{_FEISHU_ORIGINS[brand]}/open-apis/im/v1/messages?{query}", payload=payload,
                                           headers={"Authorization": f"Bearer {token}"}))
         if result.get("code") != 0:
             raise ValueError("飞书 API 未确认发送")
+        return _id(_obj(result.get("data")).get("message_id"))
+
+    async def _feishu_patch(self, token, message_id, card, *, brand="feishu") -> None:
+        url = f"{_FEISHU_ORIGINS[brand]}/open-apis/im/v1/messages/{quote(message_id, safe='')}"
+        result = _obj(await self._request(url, method="PATCH", payload={"content": json.dumps(card, ensure_ascii=False)},
+                                          headers={"Authorization": f"Bearer {token}"}))
+        if result.get("code") != 0:
+            raise ValueError("飞书 API 未确认卡片更新")
+
+    async def _try_feishu_patch(self, run, message_id, card, *, should_stop):
+        try:
+            token = await self._feishu_token(*run.credentials, brand=run.brand)
+            if not run.stop.is_set() and not should_stop():
+                await self._feishu_patch(token, message_id, card, brand=run.brand)
+                return True
+        except Exception:
+            pass
+        return False
+
+    async def _feishu_send_placeholder(self, run, event) -> str:
+        if "_feishu_reply" in self.__dict__:
+            return ""
+        try:
+            reply = _reply("feishu", "科研助手", "⏳ 正在思考…（发送「停止」或 /stop 可随时中断）", "ok")
+            reply["card"]["config"]["update_multi"] = True
+            _address_reply("feishu", event.target, event.metadata["sender_id"], reply)
+            token = await self._feishu_token(*run.credentials, brand=run.brand)
+            if not run.stop.is_set():
+                return await self._feishu_send(token, reply["delivery"], brand=run.brand)
+        except Exception:
+            pass
+        return ""
 
     async def _feishu_reply(self, run, delivery):
         try:
@@ -2050,6 +2798,8 @@ def _background_service_module():
 
 
 def register_im_bot_routes(app: FastAPI) -> None:
+    from core import scheduled_tasks as _scheduled_tasks
+
     def gpu_overview(*, alias=None):
         getter = getattr(app.state, "gpu_cluster_overview", None)
         return getter(alias=alias) if getter is not None else None
@@ -2057,6 +2807,7 @@ def register_im_bot_routes(app: FastAPI) -> None:
     gateway = IMBotGateway(superagent_getter=lambda: getattr(app.state, "get_superagent_kernel", lambda: None)(),
                            gpu_overview_getter=gpu_overview)
     connectors = IMConnectorManager(gateway)
+    _scheduled_tasks.set_im_push_handler(connectors.push_alert)
     feishu_qr = FeishuQROnboardingManager()
     settings_lock = threading.Lock()
     app.state.im_bot_push_alert = connectors.push_alert
@@ -2067,12 +2818,17 @@ def register_im_bot_routes(app: FastAPI) -> None:
     @asynccontextmanager
     async def connector_lifespan(application):
         async with lifespan(application) as state:
-            connectors.reopen()
-            await run_in_threadpool(connectors.auto_start_enabled)
+            _scheduled_tasks.set_im_push_handler(connectors.push_alert)
             try:
+                connectors.reopen()
+                await run_in_threadpool(connectors.auto_start_enabled)
                 yield state
             finally:
-                await run_in_threadpool(connectors.shutdown)
+                try:
+                    await run_in_threadpool(connectors.shutdown)
+                finally:
+                    if _scheduled_tasks.get_im_push_handler() == connectors.push_alert:
+                        _scheduled_tasks.set_im_push_handler(None)
 
     app.router.lifespan_context = connector_lifespan
 

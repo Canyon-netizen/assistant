@@ -27,7 +27,13 @@
   const validId=id=>typeof id==='string'&&/^[a-f0-9]{32}$/.test(id);
   function validProject(p) {
     return p && validId(p.id) && typeof p.title==='string' && typeof p.objective==='string'
+      && (p.workspace_dir===undefined || typeof p.workspace_dir==='string')
       && Object.hasOwn(STAGES,p.stage) && ['active','archived'].includes(p.status) && Number.isSafeInteger(p.revision) && p.revision>0;
+  }
+  function syncWorkspace(p,clear=false) {
+    if(typeof p.workspace_dir!=='string'||(!p.workspace_dir&&!clear))return;
+    try {window.localStorage.setItem('ra_project_workdir_'+p.id,p.workspace_dir);}
+    catch (_) { /* 项目仍可通过服务读取工作区路径。 */ }
   }
   async function request(url,method='GET',body,timeout=8000) {
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);
@@ -129,12 +135,14 @@
   function draft() {
     if (!selected) return creating;
     if (!detail) return null;
-    if (!drafts.has(selected)) drafts.set(selected,{title:detail.title,objective:detail.objective,stage:detail.stage,revision:detail.revision});
+    if (!drafts.has(selected)) drafts.set(selected,{title:detail.title,objective:detail.objective,stage:detail.stage,
+      revision:detail.revision,workspace_dir:detail.workspace_dir});
     return drafts.get(selected);
   }
   function remember() {
     const d=draft(); if (!d || !el('title')) return;
     Object.assign(d,{title:el('title').value,objective:el('objective').value,stage:el('stage').value});
+    if(el('workspace-dir'))d.workspace_dir=el('workspace-dir').value;
     if(!selected&&el('directions-text'))creatingDirections=el('directions-text').value;
     const fork=forkDrafts.get(selected);
     if(fork?.open&&!fork.request&&el('fork-title')){
@@ -223,10 +231,12 @@
         throw new Error('服务没有确认这次分拆的课题及复制数量');
       }
       forkDrafts.delete(source);
+      syncWorkspace(p);
       selected=p.id;activeSection='overview';detail={...p,tasks:[]};
       await read();
       detail??={...p,tasks:[]};
       if(!projects.some(item=>item.id===p.id))projects=[p,...projects];
+      window.ProjectContext?.refresh?.();
       const reloadError=message.includes('读取失败')?'。'+message:'';
       message=`已分拆新课题，复制 ${result.copied_papers} 篇文献与 ${result.copied_directions} 条方向`+reloadError;
     } catch(error) {
@@ -343,8 +353,10 @@
       </div>`:''}
       ${detail?'<div id="rp-playbooks" class="rp-playbook-bar" role="group" aria-label="我的科研范式工作流"></div>':''}
       ${d?`<form id="rp-form" class="pro-subscriptions"><label for="rp-title">项目名称</label><input id="rp-title" maxlength="120" value="${esc(d.title)}"${disabled?' disabled':''} style="width:100%">
+        <label for="rp-workspace-dir">工作区文件夹</label>
+        <div class="pc-modal-path"><input id="rp-workspace-dir" maxlength="1024" spellcheck="false" value="${esc(d.workspace_dir)}"${disabled?' disabled':''}><button type="button" id="rp-pick-workspace"${disabled?' disabled':''}>选择文件夹…</button></div>
         <div class="rp-label-row"><label for="rp-objective">研究目标</label><button type="button" id="rp-objective-ai" class="rp-ai-btn">✨ AI 辅助完善研究目标</button></div>
-        <textarea id="rp-objective" maxlength="3000" rows="4"${disabled?' disabled':''} style="width:100%">${esc(d.objective)}</textarea>
+        <textarea id="rp-objective" maxlength="3000" rows="4" placeholder="可选：简述项目目标与背景（建好后可随时补充）"${disabled?' disabled':''} style="width:100%">${esc(d.objective)}</textarea>
         <div id="rp-objective-preview" class="rp-ai-preview" hidden></div>
         ${!selected?`<details${creatingDirections?' open':''}><summary>让助手起草关注方向（可选）</summary><label for="rp-directions-text">写一段话：你在做什么、关心什么、不想看什么</label><textarea id="rp-directions-text" maxlength="3000" rows="3"${disabled?' disabled':''} style="width:100%">${esc(creatingDirections)}</textarea><p class="pro-desc">助手只起草，你确认之后才生效。</p></details>`:''}
         <label for="rp-stage">当前研究阶段（手动维护）</label><select id="rp-stage"${disabled?' disabled':''}>${Object.entries(STAGES).map(([key,label])=>`<option value="${key}"${key===d.stage?' selected':''}>${label}</option>`).join('')}</select>
@@ -398,11 +410,13 @@
       if (token!==load) return;
       if (!Array.isArray(result.projects)||result.projects.some(p=>!validProject(p))) throw new Error('项目列表无法判读');
       projects=result.projects;known=true;
+      projects.forEach(p=>syncWorkspace(p));
       if (selected) {
         const result=await request(API+'/'+selected);
         if (token!==load) return;
         if (!validProject(result.project)||result.project.id!==selected||!Array.isArray(result.project.tasks)||result.project.tasks.some(t=>!t||!validId(t.task_id)||typeof t.title_at_link!=='string'||!['available','missing','unavailable'].includes(t.state)||(t.state==='available'&&(!t.task||t.task.id!==t.task_id||!TASKS[t.task.task_status])))) throw new Error('项目详情与请求不一致');
         detail=result.project;
+        syncWorkspace(detail);
       } else detail=null;
       try {
         const result=await request('/api/proactive/task-reminders?include_completed=true');
@@ -419,20 +433,26 @@
     try {
       const result=await operation();
       if (!validProject(result.project)||result.project.id!==expected) throw new Error('服务没有确认本次项目的保存');
-      await onSuccess(result.project);if(!message.includes('读取失败'))message='保存已确认。';
+      syncWorkspace(result.project,Boolean(detail?.workspace_dir));
+      await onSuccess(result.project);window.ProjectContext?.refresh?.();if(!message.includes('读取失败'))message='保存已确认。';
     } catch(error) {if(!selected&&[409,422].includes(error.status))submission=null;message='本次保存未确认：'+error.message+'。草稿保留；版本冲突时可重新读取并取消修改载入最新内容。';}
     finally {pending=false;paint();}
   }
   async function save() {
     remember();const d=draft();if(!d||pending)return;
-    if(selected) return mutate(()=>request(API+'/'+selected,'PATCH',{...d}),p=>{detail={...p,tasks:detail.tasks};drafts.delete(selected);return read();});
-    if(!submission){submission={...d,request_id:crypto.randomUUID().replaceAll('-','')};submissionDirections=creatingDirections;}
+    const {workspace_dir,...payload}=d;
+    const dir=(workspace_dir??'').trim();
+    if(dir||detail?.workspace_dir)payload.workspace_dir=dir;
+    if(selected) return mutate(()=>request(API+'/'+selected,'PATCH',payload),p=>{detail={...p,tasks:detail.tasks};drafts.delete(selected);return read();});
+    if(!submission){submission={...payload,request_id:crypto.randomUUID().replaceAll('-','')};submissionDirections=creatingDirections;}
     return mutate(()=>request(API,'POST',submission),created);
   }
   async function created(p) {
     const text=submissionDirections;
+    syncWorkspace(p);
     if(objectiveSuggestion?.key==='__new__')objectiveSuggestion=null;
     selected=p.id;submission=null;submissionDirections='';creatingDirections='';creating={title:'',objective:'',stage:'literature'};detail={...p,tasks:[]};
+    window.ProjectContext?.refresh?.();
     if(text.trim())await window.ProjectDirections?.startDraft(p,text);
     return read();
   }
@@ -449,6 +469,20 @@
     }
     if(pending)return;
     if(id==='rp-save')return;
+    if(id==='rp-pick-workspace'){
+      const button=event.target,input=el('workspace-dir'),previous=input.value;
+      button.disabled=true;
+      try {
+        const result=await request(API+'/pick-folder','POST',undefined,305000);
+        const dir=result.path??result.workspace_dir;
+        if(live()&&el('workspace-dir')===input&&input.value===previous&&typeof dir==='string'&&dir){
+          input.value=dir;remember();
+        }
+      } catch(error) {
+        if(live()&&el('workspace-dir')===input)objectiveMessage('选择文件夹失败：'+error.message);
+      } finally {button.disabled=false;}
+      return;
+    }
     if(id==='rp-objective-ai')return generateObjective();
     if(id==='rp-objective-apply'||id==='rp-objective-discard')return resolveObjective(id==='rp-objective-apply');
     if(id==='rp-fork-ai')return suggestFork();
@@ -500,7 +534,7 @@
       return mutate(()=>request(API+'/'+selected+'/tasks','PUT',{task_id:tid,revision:detail.revision}),p=>{if(drafts.has(selected))drafts.get(selected).revision=p.revision;return read();});
     }
     if(!target)return;
-    if(target.dataset.rpAction==='select'){remember();activeSection='overview';selected=target.dataset.pid;detail=null;message='';return read();}
+    if(target.dataset.rpAction==='select'){remember();activeSection='overview';selected=target.dataset.pid;detail=null;message='';window.ProjectContext?.setActive?.(selected,{phase:'overview',silent:true});return read();}
     const item=detail?.tasks.find(t=>t.task_id===target.dataset.tid);if(!item)return;
     try {
       if(target.dataset.rpAction==='unlink') return mutate(()=>request(API+'/'+selected+'/tasks','DELETE',{task_id:item.task_id,revision:detail.revision}),p=>{if(drafts.has(selected))drafts.get(selected).revision=p.revision;return read();});
@@ -542,6 +576,7 @@
     window.ProjectDirections?.unmount();
     ++load;
     activeSection=sectionKey;selected=id||'';detail=null;message='';
+    if(id)window.ProjectContext?.setActive?.(selected,{phase:'overview',silent:true});
     return window.Chat.setActivity('projects');
   }
   const open=id=>openSection(id,'overview');

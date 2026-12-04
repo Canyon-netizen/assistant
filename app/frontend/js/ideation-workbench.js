@@ -267,7 +267,9 @@
       if (view.matrixDraft) {
         applyMatrixDraftProject(view);
       } else if (view.projectId == null || (view.projectId && !selectedProject(view))) {
-        view.projectId = view.projects[0]?.id ?? null;
+        const active = window.ProjectContext?.getActiveId?.();
+        const preferred = view.projectId == null && active && view.projects.some(project => project.id === active) ? active : '';
+        view.projectId = (preferred || view.projects[0]?.id) ?? null;
       }
       const select = view.field('project-select');
       select.innerHTML = '<option value="">不绑定课题</option>' +
@@ -975,6 +977,7 @@
       }
       view.projectId = field('project-select').value;
       view.ideaProjectId = view.projectId;
+      window.ProjectContext?.setActive?.(view.projectId, {phase: 'ideas', silent: true});
       renderProject(view);
       return loadMatrix(view);
     });
@@ -1102,6 +1105,26 @@
     await Promise.all([loadProjects(view), loadHistory(view, view.idea), loadHistory(view, view.seed)]);
   }
 
-  window.IdeationWorkbench = {mount, unmount, refresh, draftFromMatrix, openSeed};
+  function selectProject(id) {
+    const container = document.getElementById('ideation-workbench');
+    const view = container && views.get(container);
+    if (!view || !id) return false;
+    if (view.projects.some(project => project.id === id)) {
+      view.projectId = id;
+      view.field('project-select').value = id;
+      renderProject(view);
+    } else {
+      // 课题列表尚未加载：先记下，loadProjects 完成后若存在则保留，否则回退。
+      view.projectId = id;
+    }
+    return true;
+  }
+
+  window.addEventListener?.('ra:project-changed', event => {
+    const pid = event?.detail?.projectId;
+    if (pid) selectProject(pid);
+  });
+
+  window.IdeationWorkbench = {mount, unmount, refresh, draftFromMatrix, openSeed, selectProject};
   window.ResearchDiscovery?.syncCompactMode?.();
 })();

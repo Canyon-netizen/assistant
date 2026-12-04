@@ -254,30 +254,10 @@
   async function bootAfterMount(mounted) {
     var tasks = [];
 
-    // ⚠⚠ 2026-10-08 删掉 A-020 的新版本检查（这里原本是
-    //     `if (typeof checkForUpdate === 'function') tasks.push(...)`）。
-    //
-    //     那不是容错守卫，是**掩盖功能缺失的幌子**。实测（node + vm 里
-    //     加载各文件后读全局作用域）：
-    //       typeof checkForUpdate        = undefined  ← 恒假
-    //       typeof showHealthBadge       = function   ← 真的可达
-    //       typeof renderCurrentProfile  = function   ← 真的可达
-    //     `checkForUpdate` 定义在 `app/frontend/js/update.js:4`，而那个文件
-    //     **没有任何页面加载它**（它是一份孤儿前端文件，见
-    //     tests/repo_hygiene/test_frontend_files_are_loaded.py 的登记）⇒
-    //     这个守卫从写下那天起就没让任何一行代码跑过。
-    //
-    //     为什么留着比删掉更坏：`typeof` 守卫的意思是「依赖可有可无，缺了
-    //     就跳过」。而 A-020 的依赖**不是可有可无，是根本没有** ⇒ 守卫把
-    //     「功能缺失」说成了「功能被容错掉了」，下一个人读到这里会以为
-    //     更新检查在跑。
-    //
-    //     删它零行为变化（守卫恒假 ⇒ 前后都不调用）。
-    //     若日后真要做 A-020：要**加载 update.js 并显式挂 window**，再把
-    //     调用加进下面的 tasks —— 那时这个 `typeof` 守卫才有容错的意义。
-    //     顺带一提：跨文件裸函数名必须挂 window（顶层 `function` 声明在
-    //     经典 script 里会进全局，`async function` 顶层声明同理；被 IIFE
-    //     包住的就不会）。
+    // update.js 已通过 index.html 正式加载：展示版本，并按用户开关自动检查更新。
+    if (typeof initVersionAndUpdate === 'function') {
+      tasks.push(initVersionAndUpdate().catch(function () {}));
+    }
 
     // 顶栏的环境徽章（A-014）
     // ⚠ 这个守卫是真的可达：showHealthBadge 在 js/health.js:150 顶层定义，

@@ -5,6 +5,21 @@
   const views = new Map();
   const mountedViews = new WeakMap();
   const pickerHosts = new WeakMap();
+  let lastPickerHost = null;
+
+  // 全局课题切换：最近挂载的 picker 仍在 DOM 中时自动跟随。
+  window.addEventListener?.('ra:project-changed', event => {
+    const root = lastPickerHost;
+    if (!root || !root.isConnected) return;
+    const state = pickerHosts.get(root);
+    if (!state) return;
+    const nextId = typeof event?.detail?.projectId === 'string' ? event.detail.projectId.trim() : '';
+    if (!nextId || nextId === state.currentProjectId) return;
+    state.currentProjectId = nextId;
+    if (Array.from(state.select?.options || []).some(option => option.value === nextId)) state.select.value = nextId;
+    const nextSelected = nextId === state.handoffProjectId ? state.handoffSelected : [];
+    mountProjectView(state.body, nextId, nextSelected);
+  });
   const depthLabels = {body: '正文选段', abstract_only: '仅摘要', metadata_only: '仅元数据'};
   const packetsEndpoint = '/api/group-meeting/packets';
   const pptxEndpoint = '/api/group-meeting/pptx';
@@ -479,6 +494,7 @@
   }
 
   function mountWithPicker(root, initialProjectId, selectedList) {
+    lastPickerHost = root;
     let state = pickerHosts.get(root);
     if (!state) {
       const pickerBar = node('div', '', 'gm-project-picker pro-actions');
@@ -498,6 +514,7 @@
       select.addEventListener('change', () => {
         const nextId = select.value;
         state.currentProjectId = nextId;
+        if (nextId) window.ProjectContext?.setActive?.(nextId, {phase: 'reports', silent: true});
         if (!nextId) {
           mountedViews.delete(state.body);
           state.body.replaceChildren();
@@ -525,7 +542,13 @@
       const all = Array.isArray(data?.projects) ? data.projects : [];
       const active = all.filter(project => project && typeof project.id === 'string' && project.id && project.status !== 'archived');
       const options = active.map(project => historyOption(project.title || project.id, project.id));
-      const desiredId = requestedId || state.currentProjectId;
+      let contextId = '';
+      if (!requestedId && !state.currentProjectId) {
+        const fromContext = window.ProjectContext?.getActiveId?.();
+        contextId = typeof fromContext === 'string' ? fromContext.trim() : '';
+      }
+      const desiredId = requestedId || state.currentProjectId ||
+        (active.some(project => project.id === contextId) ? contextId : '');
       let chosenId = active.some(project => project.id === desiredId) ? desiredId : (active[0]?.id || '');
       if (desiredId && !active.some(project => project.id === desiredId)) {
         const matched = all.find(project => project && project.id === desiredId);

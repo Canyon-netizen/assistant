@@ -61,6 +61,18 @@
     return entries.map(({ item }) => ({ ...item }));
   }
 
+  function registerShellSlot(spec) {
+    return register('topbar', spec, (input, id) => ({
+      elementId: String(input.elementId || ''),
+      title: String(input.title || id),
+      slot: String(input.slot || 'status'),
+    }));
+  }
+
+  function listShellSlots(filter) {
+    return list('topbar', 'slot', filter?.slot);
+  }
+
   window.RAShellRegistry = Object.freeze({
     registerView(spec) {
       return register('view', spec, (input, id) => ({
@@ -86,13 +98,8 @@
       }));
     },
 
-    registerTopbarItem(spec) {
-      return register('topbar', spec, (input, id) => ({
-        elementId: String(input.elementId || ''),
-        title: String(input.title || id),
-        slot: String(input.slot || 'status'),
-      }));
-    },
+    registerShellSlot,
+    registerTopbarItem: registerShellSlot,
 
     registerCommand(spec) {
       return register('command', spec, (input, id) => ({
@@ -118,9 +125,8 @@
       return list('studio', 'popoverGroup', filter?.popoverGroup);
     },
 
-    listTopbarItems(filter) {
-      return list('topbar', 'slot', filter?.slot);
-    },
+    listShellSlots,
+    listTopbarItems: listShellSlots,
 
     listCommands() {
       return list('command');

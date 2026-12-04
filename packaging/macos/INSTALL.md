@@ -1,6 +1,6 @@
 # 安装与首次运行（macOS）
 
-本文针对**仓库里随源码一起提供的** `dist/ResearchAssistant.app`（commit `61aeff3` 起入库）。
+本文针对**仓库里随源码一起提供的** `dist/Nexus.app`（commit `61aeff3` 起入库）。
 
 如果你只是想**从源码跑**，不用管本文：
 
@@ -20,7 +20,7 @@ python3 -m app.app                 # 桌面应用
 | 签名 | **ad-hoc 自签名** | 没有 Apple 公证，首次打开会被 Gatekeeper 拦 |
 | 体积 | 约 170MB | 含完整 Python 运行时，不需要另装 Python |
 | Bundle ID | `dev.assistant.research` | |
-| 版本 | `1.0.0` | |
+| 版本 | `1.1.3` | |
 
 **确认自己是 Apple Silicon**：左上角  → 关于本机 → 芯片是「Apple M 系列」即是。
 Intel Mac 暂时没有可用的构建（需要另一套 x86_64 的 Python 运行时才能打出来）。
@@ -29,7 +29,7 @@ Intel Mac 暂时没有可用的构建（需要另一套 x86_64 的 Python 运行
 
 ## 安装
 
-1. 把 `dist/ResearchAssistant.app` **拖进「应用程序」文件夹**。
+1. 把 `dist/Nexus.app` **拖进「应用程序」文件夹**。
    **必须先拖过去** —— 在下载目录里直接双击是不行的。
 2. 首次打开大概率会被拦。见下一节。
 
@@ -44,7 +44,7 @@ Intel Mac 暂时没有可用的构建（需要另一套 x86_64 的 Python 运行
 
 ```bash
 # 先拖进 /Applications 再执行这一条，在下载目录里执行无效
-sudo xattr -cr "/Applications/ResearchAssistant.app"
+sudo xattr -cr "/Applications/Nexus.app"
 ```
 
 **然后再双击一次。** 两条容易踩的坑：
@@ -54,7 +54,7 @@ sudo xattr -cr "/Applications/ResearchAssistant.app"
 - 想确认命令是否奏效：
 
   ```bash
-  xattr -l "/Applications/ResearchAssistant.app"
+  xattr -l "/Applications/Nexus.app"
   ```
 
   **没有输出**就说明隔离属性已经清掉了。
@@ -73,13 +73,13 @@ sudo xattr -cr "/Applications/ResearchAssistant.app"
 /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \
   -c 'Print :LSMinimumSystemVersion' \
   -c 'Print :CFBundleIdentifier' \
-  "dist/ResearchAssistant.app/Contents/Info.plist"
+  "dist/Nexus.app/Contents/Info.plist"
 
 # 架构（应输出 arm64 或含 arm64）
-lipo -archs "dist/ResearchAssistant.app/Contents/MacOS/ResearchAssistant"
+lipo -archs "dist/Nexus.app/Contents/MacOS/Nexus"
 
 # 签名类型（应输出 Signature=adhoc）
-codesign -dv "dist/ResearchAssistant.app"
+codesign -dv "dist/Nexus.app"
 ```
 
 ### 完整性校验

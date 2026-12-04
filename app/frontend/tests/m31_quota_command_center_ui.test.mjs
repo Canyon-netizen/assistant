@@ -62,6 +62,28 @@ class TestElement extends Element {
 
 const response = (data, status = 200) => ({ok: status < 400, status, json: async () => structuredClone(data)});
 const success = {status: 'ok'};
+const RUBRIC = CENTER + '/paper-rubric';
+const rubricPayload = {
+  enabled: true, preset_id: 'balanced_research', min_ingest_score: 6.5,
+  fallback_on_llm_error: true, batch_size: 10, model: 'minimax/MiniMax-M3.1-Flash',
+  grade_thresholds: {S: 8.5, A: 7, B: 5.5},
+  dimensions: [
+    {key: 'relevance', label: '课题契合度', weight: 0.4, criteria: '贴合课题'},
+    {key: 'novelty', label: '方法创新性', weight: 0.25, criteria: '新方法'},
+    {key: 'reusability', label: '可复用与启发价值', weight: 0.2, criteria: '可复用'},
+    {key: 'rigor', label: '实验与证据扎实度', weight: 0.15, criteria: '证据充分'},
+  ],
+  prompt_template: '{{papers_json}}', custom_instructions: '',
+};
+const rubricResponse = {
+  ...success,
+  rubric: {...rubricPayload, version: 1, updated_at: '2026-12-03'},
+  presets: [
+    {id: 'balanced_research', label: '均衡科研（默认）'},
+    {id: 'method_hunter', label: '追新方法 / 找 Idea'},
+  ],
+  rendered_preview: '初始预览',
+};
 const deferred = () => {
   let resolve;
   const promise = new Promise(done => { resolve = done; });
@@ -112,7 +134,10 @@ function harness({embedded = false, reply, hostRejects = false} = {}) {
       if (init.body) assert.equal(init.headers['Content-Type'], 'application/json');
       const call = {url, method: init.method, signal: init.signal, body: init.body && JSON.parse(init.body)};
       requests.push(call);
-      return reply?.(call, overview) ?? response(url === CENTER + '/overview' ? overview : success);
+      const mock = reply?.(call, overview);
+      if (mock) return mock;
+      if (url === RUBRIC && call.method === 'GET') return response(rubricResponse);
+      return response(url === CENTER + '/overview' ? overview : success);
     },
   });
   const modal = () => document.getElementById('quota-command-modal');
@@ -524,4 +549,295 @@ test('本地服务错误公开显示，刷新重试保留上次快照，未建�
 test('两个交付文件使用 LF 行尾', () => {
   assert.doesNotMatch(source, /\r/);
   assert.doesNotMatch(readFileSync(new URL(import.meta.url), 'utf8'), /\r/);
+});
+
+const SCHEDULES = '/api/scheduled-tasks';
+const preset = {
+  id: 'daily_report', label: '每日 08:30 生成科研日报', name: '每日科研日报',
+  schedule_kind: 'daily', time_of_day: '08:30', weekdays: [], interval_minutes: 300,
+  window_hours: '19-23', action_kind: 'generate_report', action_params: {report_kind: 'daily'}, notes: '',
+};
+const scheduledJob = {
+  id: 'sj_test', name: '晚间论文拉取', enabled: true, action_kind: 'nightly_paper_ingest',
+  schedule_summary: '每天 20:00', action_label: '拉取新论文入库', run_count: 1,
+  next_run_at: '2026-12-03T20:00:00+08:00',
+};
+const scheduledRun = {
+  job_name: scheduledJob.name, started_at: '2026-12-03T13:40:00+08:00',
+  trigger: 'manual', status: 'unavailable', duration_ms: 42, summary: '论文拉取暂不可用',
+};
+
+function scheduleHarness() {
+  const jobs = [{...scheduledJob}];
+  const runs = [{...scheduledRun}];
+  return harness({reply({method, url, body}) {
+    if (url === SCHEDULES && method === 'GET') return response({...success, jobs, runs, presets: [preset]});
+    if (url === SCHEDULES && method === 'POST') {
+      const job = {...scheduledJob, ...body, id: 'sj_added_' + jobs.length};
+      jobs.push(job);
+      return response({...success, job});
+    }
+    const jobUrl = SCHEDULES + '/' + scheduledJob.id;
+    if (url === jobUrl + '/run' && method === 'POST') {
+      runs.unshift({...scheduledRun, summary: '本次拉取暂不可用'});
+      return response({...success, job: jobs[0], run: runs[0]});
+    }
+    if (url === jobUrl && method === 'PATCH') {
+      Object.assign(jobs[0], body);
+      return response({...success, job: jobs[0]});
+    }
+    if (url === jobUrl && method === 'DELETE') {
+      jobs.shift();
+      return response({...success, deleted_id: scheduledJob.id});
+    }
+  }});
+}
+
+test('定时任务按需读取，展示模板、任务和最近执行记录', async () => {
+  const h = scheduleHarness();
+  await h.ui.open();
+  assert.equal(h.requests.some(call => call.url === SCHEDULES), false);
+  await h.byData('tab', 'schedules').emit('click');
+  h.assertRequest('GET', SCHEDULES);
+  assert.equal(h.find('schedules-badge').textContent, '1');
+  const job = h.byData('schedule', scheduledJob.id).textContent;
+  assert.match(job, /晚间论文拉取/);
+  assert.match(job, /每天 20:00/);
+  assert.equal(h.byData('preset', preset.id).textContent, preset.label);
+  const history = h.find('panel').querySelector('tbody').textContent;
+  for (const text of ['2026-12-03 13:40', '手动', '42 ms', scheduledRun.summary]) assert.ok(history.includes(text));
+});
+
+test('新增每日入队和每周报告时仅提交所选周期和动作的字段', async () => {
+  const h = scheduleHarness();
+  await h.ui.open({initialTab: 'schedules'});
+  h.assertRequest('GET', SCHEDULES);
+  let form = h.form('schedule');
+  const set = (name, value) => {
+    const node = h.field(form, name);
+    node.value = value;
+    return node;
+  };
+  set('name', '每日入队');
+  await set('action_kind', 'enqueue_quota_task').emit('change');
+  set('task_title', '  核查引用  ');
+  set('task_pool', 'codex_weekly');
+  set('task_project_id', 'p1');
+  await set('action_kind', 'generate_report').emit('change');
+  assert.equal(h.byData('act-group', 'enqueue_quota_task').hidden, true);
+  await set('action_kind', 'enqueue_quota_task').emit('change');
+  assert.equal(h.field(form, 'task_title').value, '  核查引用  ');
+  await form.emit('submit');
+  h.assertRequest('POST', SCHEDULES, {
+    name: '每日入队', enabled: true, schedule_kind: 'daily', time_of_day: '20:00',
+    action_kind: 'enqueue_quota_task', notes: '',
+    action_params: {task_title: '核查引用', tier: 'main', assigned_pool: 'codex_weekly', project_id: 'p1',
+      priority: 'P1', task_description: '', skip_if_open_duplicate: true},
+  });
+  form = h.form('schedule');
+  set('name', '每周报告');
+  await set('schedule_kind', 'weekly').emit('change');
+  assert.equal(h.byData('sched-group', 'weekdays').hidden, false);
+  await set('action_kind', 'generate_report').emit('change');
+  set('report_kind', 'weekly');
+  await form.emit('submit');
+  h.assertRequest('POST', SCHEDULES, {
+    name: '每周报告', enabled: true, schedule_kind: 'weekly', time_of_day: '20:00', weekdays: [4],
+    action_kind: 'generate_report', notes: '', action_params: {report_kind: 'weekly'},
+  });
+  assert.match(h.find('panel').textContent, /每周报告/);
+});
+
+test('运行、暂停、启用、删除与模板添加后更新定时任务界面', async () => {
+  const h = scheduleHarness();
+  await h.ui.open({initialTab: 'schedules'});
+  const url = SCHEDULES + '/' + scheduledJob.id;
+  await h.action('run-schedule').emit('click');
+  h.assertRequest('POST', url + '/run');
+  assert.equal(h.find('status').textContent, '本次拉取暂不可用');
+  assert.equal(h.find('status').dataset.level, 'error');
+  assert.equal(h.requests.filter(call => call.url === CENTER + '/overview').length, 2);
+  await h.action('toggle-schedule').emit('click');
+  h.assertRequest('PATCH', url, {enabled: false});
+  assert.equal(h.find('schedules-badge').hidden, true);
+  assert.match(h.action('toggle-schedule').textContent, /启用/);
+  await h.action('toggle-schedule').emit('click');
+  h.assertRequest('PATCH', url, {enabled: true});
+  assert.equal(h.find('schedules-badge').hidden, false);
+  await h.action('delete-schedule').emit('click');
+  h.assertRequest('DELETE', url);
+  assert.equal(h.find('panel').querySelector('[data-qcc-schedule]'), null);
+  await h.byData('preset', preset.id).emit('click');
+  const {id, label, ...body} = preset;
+  h.assertRequest('POST', SCHEDULES, {...body, enabled: true});
+  assert.match(h.byData('schedule', 'sj_added_0').textContent, /每日科研日报/);
+});
+
+test('MiniMax 展示夜间打分门槛和低分拦截数，默认页无需读取模版', async () => {
+  const h = harness();
+  Object.assign(h.overview.pools[0].live, {
+    paper_scoring_enabled: true, paper_scoring_min_score: 6.5,
+    nightly_ingest: {last_ingest_date: '2026-12-03', ingested_count: 8, fulltext_count: 8, rejected_count: 3},
+  });
+  await h.ui.open();
+  const card = h.byData('pool', IDS[0]);
+  assert.match(card.innerHTML, /AI 门槛 ≥ 6\.5 分/);
+  assert.match(card.innerHTML, /拦截低分 3 篇/);
+  assert.ok(h.requests.every(call => call.url !== RUBRIC));
+});
+
+test('打分模版展示四个维度并只提交契约字段', async () => {
+  const h = harness({reply(call) {
+    if (call.method === 'PUT' && call.url === RUBRIC) {
+      return response({...rubricResponse, rubric: {...rubricResponse.rubric, ...call.body}});
+    }
+  }});
+  await h.ui.open({initialTab: 'tasks'});
+  h.assertRequest('GET', RUBRIC);
+  const form = h.form('rubric');
+  assert.match(h.byData('preset', 'balanced_research').className, /qcc-primary/);
+  assert.equal(form.querySelectorAll('[data-qcc-dim-row]').length, 4);
+  for (const [name, expected] of Object.entries({
+    min_ingest_score: '6.5', batch_size: '10', grade_s: '8.5', grade_a: '7', grade_b: '5.5',
+  })) assert.equal(h.field(form, name).value, expected);
+  assert.match(h.find('rubric-slot').innerHTML, /{{papers_json}}/);
+  h.field(form, 'enabled').checked = false;
+  h.field(form, 'min_ingest_score').value = '7.5';
+  h.field(form, 'dim_label_relevance').value = ' 贴合度 ';
+  h.field(form, 'dim_weight_relevance').value = '0.5';
+  h.field(form, 'dim_criteria_relevance').value = ' 对照当前课题 ';
+  h.field(form, 'prompt_template').value = ' {{papers_json}} ';
+  h.field(form, 'custom_instructions').value = ' 重视复现 ';
+  const title = h.field(h.form('task'), 'title');
+  title.value = '未保存任务';
+  await form.emit('submit');
+  h.assertRequest('PUT', RUBRIC, {
+    ...rubricPayload, enabled: false, min_ingest_score: 7.5,
+    dimensions: [{key: 'relevance', label: '贴合度', weight: 0.5, criteria: '对照当前课题'},
+      ...rubricPayload.dimensions.slice(1)],
+    prompt_template: ' {{papers_json}} ', custom_instructions: '重视复现',
+  });
+  assert.equal(h.field(h.form('task'), 'title').value, '未保存任务');
+});
+
+test('应用预设后预览当前草稿，保留表单与原始文本', async () => {
+  const preset = {...rubricPayload, preset_id: 'method_hunter'};
+  const h = harness({reply(call) {
+    if (call.url === RUBRIC + '/preset') return response({...rubricResponse, rubric: preset, rendered_preview: ''});
+    if (call.url === RUBRIC + '/preview') return response({...success, rendered_preview: XSS});
+  }});
+  await h.ui.open();
+  await h.byData('tab', 'tasks').emit('click');
+  await h.byData('preset', 'method_hunter').emit('click');
+  h.assertRequest('POST', RUBRIC + '/preset', {preset_id: 'method_hunter'});
+  assert.match(h.byData('preset', 'method_hunter').className, /qcc-primary/);
+  assert.equal(h.find('rubric-preview').textContent, '');
+  const form = h.form('rubric');
+  h.field(form, 'prompt_template').value = '新草稿 {{papers_json}}';
+  await h.action('preview-rubric').emit('click');
+  h.assertRequest('POST', RUBRIC + '/preview', {...preset, prompt_template: '新草稿 {{papers_json}}'});
+  assert.equal(h.find('rubric-preview').textContent, XSS);
+  assert.equal(h.find('rubric-preview').hidden, false);
+  assert.equal(h.form('rubric'), form);
+  assert.equal(h.field(form, 'prompt_template').value, '新草稿 {{papers_json}}');
+});
+
+test('旧后端缺少打分接口时，保留任务草稿且不覆盖保存状态', async () => {
+  const pending = deferred();
+  const h = harness({reply(call) {
+    if (call.url === RUBRIC) return pending.promise;
+  }});
+  await h.ui.open();
+  const loading = h.byData('tab', 'tasks').emit('click');
+  await h.form('charter').emit('submit');
+  h.field(h.form('task'), 'title').value = '保留草稿';
+  pending.resolve(response({}, 404));
+  await loading;
+  assert.equal(h.field(h.form('task'), 'title').value, '保留草稿');
+  assert.equal(h.find('status').textContent, '保存边界宪章成功。');
+  assert.match(h.find('rubric-slot').textContent, /暂不可用/);
+  assert.equal(h.find('status').textContent, '保存边界宪章成功。');
+});
+
+const committeePolicy = {
+  aggregation: 'weighted_mean', min_judges_quorum: 1, disagreement_threshold: 2,
+  judges: [
+    {id: 'minimax_flash', label: 'MiniMax Flash', provider: 'minimax_code', model: 'MiniMax-M3.1-Flash', weight: 1, enabled: true},
+    {id: 'codex_judge', label: 'Codex', provider: 'codex_cli', model: '', weight: 1, enabled: false},
+    {id: 'agy_gemini', label: 'Gemini', provider: 'antigravity_cli', model: 'gemini', weight: 1, enabled: true},
+  ],
+};
+
+function committeeHarness() {
+  return harness({reply(call) {
+    if (call.url === RUBRIC + '/preview') return response({...success, rendered_preview: '评审团预览'});
+    if (call.url === RUBRIC) return response({
+      ...rubricResponse,
+      available_providers: {minimax_code: true, codex_cli: false, antigravity_cli: true},
+      rubric: {...rubricResponse.rubric, ...committeePolicy, ...call.body},
+    });
+  }});
+}
+
+test('MiniMax 夜间打分门槛显示评审团模型数', async () => {
+  const h = harness();
+  Object.assign(h.overview.pools[0].live, {
+    paper_scoring_enabled: true, paper_scoring_min_score: 6.5, paper_scoring_judges_count: 2,
+  });
+  await h.ui.open();
+  assert.match(h.byData('pool', IDS[0]).textContent, /AI 门槛 ≥ 6\.5 分（2 模型评审团）/);
+});
+
+test('任务页展示评审团策略、评委配置和提供方状态', async () => {
+  const h = committeeHarness();
+  await h.ui.open({initialTab: 'tasks'});
+  const form = h.form('rubric');
+  assert.match(form.textContent, /多模型评审团（消除单模型偏见，并行打分）/);
+  assert.equal(form.querySelectorAll('[data-qcc-judge-row]').length, committeePolicy.judges.length);
+  assert.match(h.byData('judge-row', 'minimax_flash').textContent, /MiniMax Flash.*minimax_code.*已就绪/s);
+  assert.match(h.byData('judge-row', 'codex_judge').textContent, /Codex.*codex_cli.*未安装/s);
+  const aggregation = h.field(form, 'aggregation');
+  assert.equal(aggregation.value, 'weighted_mean');
+  assert.deepEqual([...aggregation.querySelectorAll('option')].map(option => option.value),
+    ['weighted_mean', 'median', 'trimmed_mean', 'conservative_min']);
+  assert.equal(h.field(form, 'min_judges_quorum').value, '1');
+  assert.equal(h.field(form, 'disagreement_threshold').value, '2');
+  for (const judge of committeePolicy.judges) {
+    assert.equal(h.field(form, 'judge_enabled_' + judge.id).checked, judge.enabled);
+    assert.equal(h.field(form, 'judge_model_' + judge.id).value, judge.model);
+    assert.equal(h.field(form, 'judge_weight_' + judge.id).value, String(judge.weight));
+  }
+});
+
+test('打分模版保存和预览提交相同的评审团草稿', async () => {
+  const h = committeeHarness();
+  await h.ui.open({initialTab: 'tasks'});
+  const form = h.form('rubric');
+  h.field(form, 'judge_enabled_minimax_flash').checked = false;
+  h.field(form, 'judge_enabled_codex_judge').checked = true;
+  h.field(form, 'judge_model_codex_judge').value = ' gpt-5 ';
+  h.field(form, 'judge_weight_codex_judge').value = '1.5';
+  h.field(form, 'aggregation').value = 'median';
+  h.field(form, 'min_judges_quorum').value = '2';
+  h.field(form, 'disagreement_threshold').value = '1.5';
+  const [minimax, codex, gemini] = committeePolicy.judges;
+  const expected = {
+    ...rubricPayload, aggregation: 'median', min_judges_quorum: 2, disagreement_threshold: 1.5,
+    judges: [{...minimax, enabled: false}, {...codex, enabled: true, model: 'gpt-5', weight: 1.5}, gemini],
+  };
+  await h.action('preview-rubric').emit('click');
+  h.assertRequest('POST', RUBRIC + '/preview', expected);
+  await form.emit('submit');
+  h.assertRequest('PUT', RUBRIC, expected);
+});
+
+test('启用打分时取消所有评委会阻止保存', async () => {
+  const h = committeeHarness();
+  await h.ui.open({initialTab: 'tasks'});
+  const form = h.form('rubric');
+  for (const {id} of committeePolicy.judges) h.field(form, 'judge_enabled_' + id).checked = false;
+  await form.emit('submit');
+  assert.equal(h.find('status').textContent, '启用评分时至少需要勾选 1 个评委模型。');
+  assert.equal(h.find('status').dataset.level, 'error');
+  assert.ok(h.requests.every(call => call.method !== 'PUT' || call.url !== RUBRIC));
 });

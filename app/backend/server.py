@@ -229,6 +229,9 @@ MODULE_SPECS: Tuple[ModuleSpec, ...] = (
     ModuleSpec("token_efficiency", "app.backend.token_efficiency_api", "register_token_efficiency_routes", priority=100),
     ModuleSpec("quota_knowledge", "app.backend.quota_knowledge_api", "register_quota_knowledge_routes", priority=100),
     ModuleSpec("quota_command", "app.backend.quota_command_api", "register_quota_command_routes", priority=100),
+    ModuleSpec("scheduled_tasks", "app.backend.scheduled_tasks_api", "register_scheduled_tasks_routes", priority=100),
+    ModuleSpec("daily_todos", "app.backend.daily_todos_api", "register_daily_todos_routes", priority=100),
+    ModuleSpec("github_issues", "app.backend.github_issues_api", "register_github_issues_routes", priority=100),
     ModuleSpec("multi_option", "app.backend.multi_option_api", "register_multi_option_routes", priority=100),
     ModuleSpec("domain_evolution", "app.backend.domain_evolution_api", "register_domain_evolution_routes", priority=100),
     ModuleSpec(

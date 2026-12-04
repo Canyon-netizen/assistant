@@ -3,7 +3,7 @@
 
 const SETTINGS_FORM_TABS = ['llm', 'web-search'];
 const SETTINGS_TAB_FOOTER_NOTES = {
-  general: '本页外观设置修改后即时生效',
+  general: '本页外观与更新偏好修改后即时生效',
   models: '本页设置由页内按钮独立保存或即时生效',
   memory: '本页设置由页内按钮独立保存',
   'im-bot': '本页设置由页内按钮独立保存',
@@ -70,7 +70,7 @@ if (typeof window !== 'undefined') {
 /**
  * 打开设置面板
  */
-function openSettings() {
+function openSettings(initialTab) {
   const modal = document.getElementById('settings-modal');
   if (!modal) {
     // ⚠ 原来这里是裸 `return` —— 用户点 ⚙ 完全没有反应，
@@ -86,6 +86,15 @@ function openSettings() {
     return;
   }
   modal.classList.add('open');
+  if (initialTab && typeof modal.querySelectorAll === 'function') {
+    const tabs = Array.from(modal.querySelectorAll('.settings-tabs .tab'));
+    const selected = tabs.find(tab => tab.dataset?.tab === initialTab);
+    if (selected) {
+      tabs.forEach(tab => tab.classList.toggle('active', tab === selected));
+      modal.querySelectorAll('.tab-panel').forEach(panel => panel.classList.toggle('active', panel.id === `tab-${initialTab}`));
+    }
+  }
+  if (typeof loadAppVersionInfo === 'function') loadAppVersionInfo();
   setSettingsFeedback('');
   syncSettingsFooter();
   syncLLMSettingsSection();
@@ -125,6 +134,7 @@ function initSettingsTabs() {
     root.querySelectorAll('.settings-tabs .tab').forEach(t => t.classList.remove('active'));
     root.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
     tab.classList.add('active');
+    if (tab.dataset.tab === 'about' && typeof loadAppVersionInfo === 'function') loadAppVersionInfo();
     const panel = (modal && typeof modal.querySelector === 'function' && modal.querySelector(`#tab-${tab.dataset.tab}`))
       || document.getElementById(`tab-${tab.dataset.tab}`);
     if (panel) panel.classList.add('active');
@@ -142,6 +152,10 @@ async function loadSettingsToUI() {
     const resp = await fetch('/settings');
     const data = await resp.json();
     const s = data.settings || {};
+    ['settings-auto-update', 'about-auto-update'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) { el.checked = s.auto_check_update !== false; el.setAttribute('aria-checked', String(el.checked)); }
+    });
 
     // 主题
     const theme = window.Appearance?.getState().theme_mode || s.theme || 'system';
@@ -771,6 +785,7 @@ async function updateSetting(category, key, value) {
  */
 function readSettingFromUI(category, key) {
   const map = {
+    'general.auto_check_update': () => document.getElementById('settings-auto-update')?.checked,
     'general.theme': () => document.querySelector('input[name="settings-theme"]:checked')?.value,
     'general.accent_color': () => document.getElementById('settings-accent')?.value,
     'general.font_size': () => document.getElementById('settings-font-size')?.value,
@@ -808,6 +823,11 @@ function initRealtimeSettings() {
     const el = e.target;
     if (!el) return;
 
+    if (el.id === 'settings-auto-update' || el.id === 'about-auto-update') {
+      if (typeof setAutoUpdateEnabled === 'function') setAutoUpdateEnabled(el.checked);
+      else updateSetting('general', 'auto_check_update', el.checked);
+      return;
+    }
     // 主题单选
     if (el.name === 'settings-theme' && el.checked) {
       if (window.Appearance) applyTheme(el.value);

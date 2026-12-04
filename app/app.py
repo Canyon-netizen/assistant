@@ -553,7 +553,7 @@ def main() -> int:
         print(msg, file=sys.stderr)
         # 简单弹个原生对话框（如果可能）
         _show_simple_dialog(
-            title="Research Assistant 已在运行",
+            title="Nexus 已在运行",
             message=msg + "\n按 OK 退出。",
         )
         return 1
@@ -670,7 +670,7 @@ def _run_gui(port: int, webview, start_time: float) -> int:
                                       welcome_path.exists())
 
     window = webview.create_window(
-        title="Research Assistant",
+        title="Nexus",
         url=f"file://{splash_path}",
         # 直接按最终尺寸开窗（splash 只是它的首屏内容），省掉「小窗 → resize 大窗」
         # 这一步。splash 用的是 flex 居中 + 渐变背景，任何尺寸下都好看。
@@ -714,7 +714,7 @@ def _run_gui(port: int, webview, start_time: float) -> int:
             return
         _navigated.set()
         try:
-            win.set_title("Research Assistant")
+            win.set_title("Nexus")
             win.load_url(target_url)
             # 窗口已经按最终尺寸（1180x800）开好了，这里不用再 resize
             print("✓ 已切到主界面")

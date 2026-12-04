@@ -43,17 +43,13 @@ class Node extends Element {
   close() { this.open = false; }
 }
 
-function harness({hostType, reply, superagent = true} = {}) {
+function harness({hostType, reply} = {}) {
   const document = new Node('document');
   document.head = document.appendChild(new Node('head'));
   document.body = document.appendChild(new Node('body'));
   document.createElement = tag => new Node(tag);
   document.getElementById = id => document.querySelector('#' + id);
-  const tabbar = document.body.appendChild(new Node('div'));
-  tabbar.id = 'tabbar';
-  if (superagent) tabbar.appendChild(new Node('button')).id = 'shell-superagent-pill';
-  tabbar.appendChild(new Node('button')).id = 'act-chat';
-  const window = {confirm: () => true};
+  const window = {confirm: () => true, navigator: {userAgent: ''}, addEventListener() {}};
   const requests = [];
   const timers = new Map();
   let timerId = 0;
@@ -114,14 +110,20 @@ function harness({hostType, reply, superagent = true} = {}) {
     assert.ok(found, method + ' ' + endpoint);
     return found;
   };
-  return {document, find, ui: window.SubagentSquadStudio, action, field, call, requests, timers, tabbar,
+  return {window, document, find, ui: window.SubagentSquadStudio, action, field, call, requests, timers,
     form: name => byData('form', name), lifecycle: () => lifecycle};
 }
 
-test('只在配额脚本后注册入口，保留四个侧栏工作台和 LF', () => {
+test('在配额脚本后注册小队入口，无顶栏壳层保留两个固定侧栏工作台和 LF', () => {
   const index = read('index.html');
   assert.match(index, /<script src="\/static\/js\/quota-command-center\.js" defer><\/script>\n  <script src="\/static\/js\/subagent-squad-studio\.js" defer><\/script>/);
-  assert.equal((index.match(/<button[^>]*class="[^"]*\bshell-studio-btn\b/g) || []).length, 4);
+  assert.doesNotMatch(index, /\bid="tabbar"/);
+  const buttons = index.match(/<button[^>]*class="[^"]*\bshell-studio-btn\b[^>]*>/g) || [];
+  assert.deepEqual(buttons.map(button => [button.match(/\bid="([^"]+)"/)?.[1],
+    button.match(/\bdata-studio-view="([^"]+)"/)?.[1]]), [
+    ['nav-studio-gpu', 'gpu'],
+    ['nav-studio-control', 'superagent'],
+  ]);
   const palette = read('js/command-palette.js');
   const consoleSource = read('js/superagent-console.js');
   let opened = 0;
@@ -141,15 +143,18 @@ test('只在配额脚本后注册入口，保留四个侧栏工作台和 LF', ()
     'tests/m33_subagent_squad_studio.test.mjs']) assert.ok(!read(path).includes('\r'), path);
 });
 
-test('顶栏打开嵌入工作台，模型芯片可填入，任意手写模型名可创建且显示安全', async () => {
+test('命令面板打开嵌入工作台，模型芯片可填入，任意手写模型名可创建且显示安全', async () => {
   const h = harness({hostType: 'open', reply(call, overview) {
     if (call.method !== 'POST') return;
     const agent = {...call.body, agent_id: 'new-agent'};
     overview.agents.push(agent);
     return {agent};
   }});
-  assert.deepEqual(h.tabbar.children.map(node => node.id), ['shell-superagent-pill', 'shell-subagents-pill', 'act-chat']);
-  await h.find('shell-subagents-pill').emit('click');
+  assert.equal(h.find('shell-subagents-pill'), null);
+  vm.runInNewContext(read('js/command-palette.js'), {window: h.window, document: h.document});
+  const [command] = h.window.CommandPalette.filterCommands('subagent squad');
+  assert.equal(command.id, 'subagent-squads');
+  await command.run();
   assert.equal(h.lifecycle().id, 'subagents');
   assert.equal(h.lifecycle().title, '子智能体与小队');
   assert.equal(h.find('subagent-squad-modal'), null);
@@ -230,7 +235,7 @@ test('编辑工作区智能体、派发到指定目录并删除', async () => {
 
 test('圆桌小队表单、派发、轮询及双视图通过原生对话框工作', async () => {
   let finished = false;
-  const h = harness({superagent: false, reply(call, overview) {
+  const h = harness({reply(call, overview) {
     if (call.method === 'POST' && call.url === api + '/squads') {
       const squad = {...call.body, squad_id: 's/1'};
       overview.squads.push(squad);
@@ -241,7 +246,6 @@ test('圆桌小队表单、派发、轮询及双视图通过原生对话框工�
       ...detail, run, messages: [contribution], by_agent: [],
     };
   }});
-  assert.deepEqual(h.tabbar.children.map(node => node.id), ['shell-subagents-pill', 'act-chat']);
   await h.ui.open({tab: 'squads'});
   assert.equal(h.find('subagent-squad-modal').open, true);
   const form = h.form('squads');

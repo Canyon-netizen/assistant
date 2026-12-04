@@ -10,6 +10,9 @@
   const RESIZER_WIDTH = 4;
   const DEFAULT_TOP = 52;
   const CHAT_IDS = ['designer-banner', 'messages', 'composer'];
+  const PROJECT_VIEWS = new Set([
+    'projects', 'reading', 'ideas', 'workflows', 'reports', 'studio:code', 'studio:paper', 'studio:figure',
+  ]);
   const LABELS = new Map(Object.entries({
     home: '今天', projects: '课题与关注方向', discovery: '每日发现',
     reading: '阅读', papers: '论文库与笔记', files: '文件索引',
@@ -84,8 +87,10 @@
   function resizeDock() {
     if (!isOpen()) return;
     setWidth(drag ? width : preferredWidth);
-    const bottom = el('tabbar')?.getBoundingClientRect().bottom;
-    dock.style.setProperty('--copilot-top', (Number.isFinite(bottom) && bottom > 0 ? bottom : DEFAULT_TOP) + 'px');
+    const tabbar = el('tabbar');
+    const bottom = tabbar?.getBoundingClientRect().bottom;
+    const top = tabbar ? (Number.isFinite(bottom) && bottom > 0 ? bottom : DEFAULT_TOP) : 0;
+    dock.style.setProperty('--copilot-top', top + 'px');
   }
 
   function finishDrag(event) {
@@ -141,10 +146,11 @@
 
   function renderContext(view) {
     if (view === 'proactive') view = PROACTIVE_VIEWS.get(window.ProactiveClient?.activeTab) || view;
+    const context = contextForView(view);
+    const project = PROJECT_VIEWS.has(view) ? window.ProjectContext?.getActiveProject?.() : null;
+    badge.textContent = project?.title ? project.title + ' · ' + context.label : '当前视图：' + context.label;
     if (view === renderedView) return;
     renderedView = view;
-    const context = contextForView(view);
-    badge.textContent = '当前视图：' + context.label;
     prompts.replaceChildren(...context.prompts.map(prompt => button(prompt, () => fillPrompt(prompt))));
   }
 
@@ -289,7 +295,8 @@
     document.body.classList.add('copilot-docked');
     resizeDock();
     layoutObserver?.observe(main);
-    layoutObserver?.observe(el('tabbar'));
+    const tabbar = el('tabbar');
+    if (tabbar) layoutObserver?.observe(tabbar);
     toggleButton.setAttribute('aria-pressed', 'true');
     showChat(true);
     renderContext(activeView);
@@ -335,7 +342,8 @@
   function mount() {
     if (toggleButton) return true;
     const tabbar = el('tabbar');
-    if (!tabbar) return false;
+    const main = el('main');
+    if (!tabbar && !main) return false;
     const platform = window.navigator?.platform || window.navigator?.userAgent || '';
     const isMac = /mac|iphone|ipad|ipod/i.test(platform);
 
@@ -346,20 +354,31 @@
 
     toggleButton = button('', toggle);
     toggleButton.id = 'shell-copilot-toggle';
-    toggleButton.className = 'shell-button';
+    toggleButton.className = tabbar ? 'shell-button' : 'shell-corner-btn shell-corner-btn--right';
     toggleButton.setAttribute('aria-pressed', 'false');
     toggleButton.setAttribute('aria-controls', 'copilot-dock-shell');
     const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     icon.setAttribute('viewBox', '0 0 20 20');
     icon.setAttribute('aria-hidden', 'true');
     const path = document.createElementNS(icon.namespaceURI, 'path');
-    path.setAttribute('d', 'M3 4h14v12H3z M12 4v12 M7.5 7.5v5 M5 10h5');
+    path.setAttribute('d', tabbar ? 'M3 4h14v12H3z M12 4v12 M7.5 7.5v5 M5 10h5' : 'M3 4h14v12H3z M12 4v12');
     icon.appendChild(path);
-    const shortcut = document.createElement('kbd');
-    shortcut.textContent = isMac ? '⌘L' : 'Ctrl L';
-    toggleButton.append(icon, '副驾驶', shortcut);
-    const newButton = el('btn-new');
-    tabbar.insertBefore(toggleButton, newButton?.parentNode === tabbar ? newButton : null);
+    if (tabbar) {
+      const shortcut = document.createElement('kbd');
+      shortcut.textContent = isMac ? '⌘L' : 'Ctrl L';
+      toggleButton.append(icon, '副驾驶', shortcut);
+      const newButton = el('btn-new');
+      tabbar.insertBefore(toggleButton, newButton?.parentNode === tabbar ? newButton : null);
+    } else {
+      const panel = document.createElementNS(icon.namespaceURI, 'path');
+      panel.setAttribute('d', 'M12 16V4h5z');
+      panel.setAttribute('fill', 'currentColor');
+      icon.appendChild(panel);
+      toggleButton.title = '副驾驶 (⌘L)';
+      toggleButton.setAttribute('aria-label', '副驾驶');
+      toggleButton.appendChild(icon);
+      main.appendChild(toggleButton);
+    }
 
     toggleButton.setAttribute('aria-keyshortcuts', isMac ? 'Meta+L Meta+Shift+L' : 'Control+L Control+Shift+L');
     document.addEventListener('keydown', event => {
@@ -375,6 +394,9 @@
     });
     window.addEventListener('activity-changed', onActivity);
     window.addEventListener('resize', resizeDock);
+    window.addEventListener('ra:project-changed', () => {
+      if (isOpen()) renderContext(document.body.dataset.activeView || activeView);
+    });
     if (typeof ResizeObserver === 'function') layoutObserver = new ResizeObserver(resizeDock);
     // 主动面板内部的日报、周报和提醒共用一个 activity，切换时只更新外壳的视图名。
     if (typeof MutationObserver === 'function') {
@@ -396,6 +418,23 @@
       color: var(--fg-dim);
     }
     #shell-copilot-toggle:hover { background: var(--bg-hover); }
+    #main > #shell-copilot-toggle.shell-corner-btn--right {
+      position: absolute;
+      z-index: 2;
+      inset-block-start: 8px;
+      inset-inline: auto 8px;
+      display: grid;
+      place-items: center;
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      box-shadow: none;
+    }
+    #main > #shell-copilot-toggle.shell-corner-btn--right:hover { background: var(--bg-hover); }
+    body.copilot-docked #main > #shell-copilot-toggle.shell-corner-btn--right { display: none; }
     #shell-copilot-toggle[aria-pressed="true"] {
       background: var(--accent-soft);
       border-color: var(--border);
@@ -410,13 +449,15 @@
       stroke-linejoin: round;
       stroke-linecap: round;
     }
+    #shell-copilot-toggle svg [fill="currentColor"] { stroke: none; }
     #shell-copilot-toggle kbd { color: var(--fg-faint); font: inherit; font-size: 11px; }
     #copilot-dock-shell[hidden], #copilot-resizer[hidden] { display: none; }
     body.copilot-docked #main {
       display: grid;
       grid-template-columns: minmax(0, 1fr) 4px var(--copilot-width, 400px);
-      grid-template-rows: auto minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
     }
+    body.copilot-docked #main:has(> #tabbar) { grid-template-rows: auto minmax(0, 1fr); }
     body.copilot-docked #main > #tabbar { grid-area: 1 / 1 / 2 / -1; }
     body.copilot-docked #main > [data-view-panel] {
       grid-area: 2 / 1;
@@ -445,6 +486,9 @@
       border-left: 1px solid var(--border);
       background: var(--bg-elevated);
     }
+    body.copilot-docked #main:not(:has(> #tabbar)) > [data-view-panel]:not(.hidden) { grid-area: 1 / 1; }
+    body.copilot-docked #main:not(:has(> #tabbar)) > #copilot-resizer { grid-area: 1 / 2; }
+    body.copilot-docked #main:not(:has(> #tabbar)) > #copilot-dock-shell { grid-area: 1 / 3; }
     #copilot-dock-shell .copilot-header {
       display: flex;
       flex: none;

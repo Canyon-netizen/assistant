@@ -14,6 +14,14 @@
     {provider: 'claude_code', model: 'claude-code (本地默认)'},
     {provider: 'codex_cli', model: 'codex-cli (本地默认)'},
   ];
+  const CLI_DEFAULT_MODELS = {
+    minimax_code: 'minimax-code (本地默认)',
+    claude_code: 'claude-code (本地默认)',
+    codex_cli: 'codex-cli (本地默认)',
+    antigravity_cli: 'antigravity-cli (本地默认)',
+    pi_cli: 'pi (本地默认)',
+    hermes_cli: 'hermes (本地默认)',
+  };
   const PROVIDER_NAMES = {minimax_code: 'MiniMax', claude_code: 'Claude', codex_cli: 'Codex', antigravity_cli: 'Antigravity', pi_cli: 'Pi', hermes_cli: 'Hermes'};
   const STAGES = [
     ['NORMAL', '正常 / 探索'], ['CONSERVE', '节流'], ['LANDING', '收尾'], ['HARD_STOP', '停止'],
@@ -164,7 +172,8 @@
       if (!provider) throw new Error('请填写第 ' + (index + 1) + ' 个候选的提供方');
       if (providers.has(provider)) throw new Error('接力链的提供方须唯一（' + provider + '）');
       providers.add(provider);
-      const model = clean(row.model) || STARTER_CHAIN.find(candidate => candidate.provider === provider)?.model;
+      const model = clean(row.model) || lookup(CLI_DEFAULT_MODELS, provider)
+        || STARTER_CHAIN.find(candidate => candidate.provider === provider)?.model;
       if (!model) throw new Error('请填写 ' + provider + ' 的模型');
       return {provider, model};
     });
@@ -329,9 +338,27 @@
 
   function paintTopbar() {
     const pill = byId('shell-budget-pill');
-    if (!pill) return;
     const summary = formatBudgetBadge(latestStatus);
     const count = list(latestStatus?.provider_chain).length;
+    if (!pill) {
+      const badge = byId('nav-quota-badge');
+      if (!badge) return;
+      const providers = new Set([
+        ...Object.keys(latestStatus?.health || {}),
+        ...Object.keys(latestStatus?.circuit_states || {}),
+        ...list(latestStatus?.provider_quotas).map(quota => quota.provider),
+      ]);
+      const health = Array.from(providers, provider => providerHealth(latestStatus, provider));
+      const cooling = health.some(state => state.tone === 'warning');
+      const exhausted = health.some(state => state.tone === 'error');
+      const relaying = count > 1 && latestStatus?.active_budget_policy?.role !== 'sut';
+      const label = cooling ? '熔断' : exhausted ? '额度耗尽' : relaying ? '接力' : '';
+      badge.textContent = label;
+      badge.hidden = !label;
+      badge.dataset.alert = String(cooling || exhausted);
+      badge.title = label;
+      return;
+    }
     pill.textContent = summary;
     pill.title = summary + (latestStatus ? ' · ' + count + ' 个接力候选' : '') + ' · 打开控制台';
     pill.setAttribute('aria-label', pill.title);
@@ -384,6 +411,12 @@
   }
 
   function mountTopbar() {
+    const tabbar = byId('tabbar');
+    if (!tabbar) {
+      const badge = byId('nav-quota-badge');
+      if (badge) paintTopbar();
+      return badge;
+    }
     const runtime = byId('shell-runtime-pill') || window.AgentHub?.mountTopbar?.();
     if (!runtime?.parentNode) return null;
     const existing = byId('shell-budget-pill');
@@ -395,7 +428,7 @@
     pill.setAttribute('aria-haspopup', 'dialog');
     pill.setAttribute('aria-controls', DIALOG_ID);
     pill.addEventListener('click', () => openStudio(pill));
-    runtime.parentNode.insertBefore(pill, runtime.nextSibling);
+    tabbar.insertBefore(pill, runtime.parentNode === tabbar ? runtime.nextSibling : tabbar.querySelector('.tabbar-spacer'));
     paintTopbar();
     return pill;
   }

@@ -28,6 +28,7 @@ health.js / model-manager.js / proactive-client.js / cursor.css）。
 import filecmp
 import json
 import os
+import plistlib
 import sys
 from pathlib import Path
 
@@ -40,7 +41,14 @@ from scripts.write_source_manifest import (  # noqa: E402
 )
 
 PROJECT_ROOT = Path(__file__).parent.parent.parent
-APP = Path(os.environ.get("ASSISTANT_RELEASE_APP_PATH") or PROJECT_ROOT / "dist" / "ResearchAssistant.app")
+
+
+def _plist_value(key):
+    with (PROJECT_ROOT / "packaging/macos/Info.plist").open("rb") as stream:
+        return plistlib.load(stream)[key]
+
+
+APP = Path(os.environ.get("ASSISTANT_RELEASE_APP_PATH") or PROJECT_ROOT / "dist" / f"{_plist_value('CFBundleName')}.app")
 FRONT = PROJECT_ROOT / "app" / "frontend"
 # PyInstaller 把 datas 摊平到 Contents/Resources 下
 ARTIFACT_FRONT = APP / "Contents" / "Resources" / "app" / "frontend"

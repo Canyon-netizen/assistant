@@ -243,6 +243,19 @@ class SessionStore:
 
         session.setdefault("messages", []).append(msg)
 
+        if role == "assistant" and extra.get("generation_status") not in {"failed", "stopped", "interrupted", "truncated"}:
+            try:
+                from app.backend import config as cfg_mod
+                from core.session_handoff import build_session_handoff_snapshot, extract_last_model_identity
+
+                provider, model = extract_last_model_identity(session["messages"], session.get("handoff_summary"))
+                session["handoff_summary"] = build_session_handoff_snapshot(
+                    session["messages"], last_provider=provider, last_model=model,
+                    known_secrets=(getattr(cfg_mod.config.llm, "llm_api_key", ""),),
+                )
+            except Exception:
+                pass
+
         # 首条用户消息 → 标题
         if role == "user" and not (session.get("title") or "").strip():
             session["title"] = self.derive_title(content)
@@ -287,6 +300,7 @@ class SessionStore:
         if index < 0 or index >= len(msgs):
             return session
         session["messages"] = msgs[: index + 1]
+        session.pop("handoff_summary", None)
         return session if self.save(session) else None
 
     @_locked
@@ -298,6 +312,7 @@ class SessionStore:
             return None
         msgs[index]["content"] = content
         session["messages"] = msgs[:index + 1]
+        session.pop("handoff_summary", None)
         if index == 0:
             session["title"] = self.derive_title(content)
         return session if self.save(session) else None

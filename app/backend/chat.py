@@ -4092,9 +4092,12 @@ def _record_paper_budget(provenance,attempt,args,total):
         provenance.request_controls(attempt,args['reasoning_budget_tokens'],total)
 
 
-def _chat_relay_context(project_id: str) -> dict:
+def _chat_relay_context(project_id: str, *, handoff_context=None) -> dict:
+    handoff = handoff_context or {}
     return {"caller_agent": "project_chat" if project_id else "chat",
-            "task_type": "chat", "project_id": project_id}
+            "task_type": "chat", "project_id": project_id,
+            **{key: handoff[key] for key in ("goal", "completed_facts", "open_queue", "exact_next_action")
+               if key in handoff}}
 
 
 def _observe_chat_relay(client, provenance, attempt, target):
@@ -4131,6 +4134,7 @@ def iter_reply_deltas(
     skill_catalog_prompt: str = "",
     enable_tools: bool = False,
     tool_context: Optional[Dict[str, Any]] = None,
+    session_handoff: Optional[dict] = None,
 ) -> Iterator[Dict[str, Any]]:
     """真流式：模型吐一段 yield 一段，**不等整段生成完**。
 
@@ -4159,7 +4163,25 @@ def iter_reply_deltas(
     与协议测试钉着，抽它要同时改这两条已验证的路径；而流式这条是新增的。
     重复的代价（改档位公式时记得改两处）远小于动已验证路径的代价。
     """
-    client, reason = build_governed_llm_client(handoff_context=_chat_relay_context(project_id))
+    from app.backend import config as cfg_mod
+    from core.cli_agents import CLI_AGENT_SPECS
+    from core.session_handoff import compose_chat_history_context
+
+    settings = cfg_mod.config.llm
+    configured_provider = (getattr(settings, "provider", "") or "").strip().lower()
+    configured_model = (getattr(settings, "model", "") or
+                        getattr(settings, "ollama_model" if configured_provider == "ollama" else "llm_model", "") or
+                        CLI_AGENT_SPECS.get(configured_provider, {}).get("default_model", ""))
+    history = prompt_messages(messages)
+    history_options = {
+        "stored_handoff": session_handoff, "max_messages": max_messages,
+        "known_secrets": (getattr(settings, "llm_api_key", ""),),
+    }
+    composed = compose_chat_history_context(history, current_provider=configured_provider,
+                                            current_model=configured_model, **history_options)
+    client, reason = build_governed_llm_client(
+        handoff_context=_chat_relay_context(project_id, handoff_context=composed["relay_handoff"]),
+    )
     if client is None:
         raise ModelGenerationFailed(GenerationError(reason or "未配置可用模型", "unconfigured"))
     tools_active = enable_tools and research_harness_enabled()
@@ -4168,17 +4190,22 @@ def iter_reply_deltas(
     if not getattr(client, "iter_chat_full", None) and not native_stream:
         raise StreamUnavailable("该客户端不支持流式")
 
-    recent = prompt_messages(messages)[-max_messages:]
+    actual_provider = (getattr(client, "active_provider", "") or getattr(client, "_runtime_provider", "")
+                       or getattr(client, "provider", "") or configured_provider)
+    actual_model = getattr(client, "active_model", "") or getattr(client, "model", "") or configured_model
+    if (actual_provider, actual_model) != (configured_provider, configured_model):
+        composed = compose_chat_history_context(history, current_provider=actual_provider,
+                                                current_model=actual_model, **history_options)
     lines = []
-    for m in recent:
+    for m in composed["recent_messages"]:
         role = m.get("role", "user")
         who = "用户" if role == "user" else "助手"
         lines.append(f"{who}：{m.get('content', '')}")
     user_text = "\n\n".join(lines)
+    if handoff_block := composed["handoff_block"]:
+        user_text = handoff_block + "\n\n" + user_text
     if context_text:
         user_text = context_text + user_text
-
-    from app.backend import config as cfg_mod
 
     if temperature is None:
         try:
@@ -5518,6 +5545,7 @@ async def stream_chat_response(
                     and need_search and bool(message.strip()))
     effective_scoped_paper = scoped_paper or (str(rstat.get("scoped_paper") or "").strip() if query_scoped else "")
     tool_context = {
+        "allow_write": True, "source_channel": "desktop",
         "web_search_enabled": web_search, "ccf_only": ccf_only,
         "project_text": project_text, "project_status": project_status,
         "memory_text": memory_text, "memory_status": memory_status,
@@ -5535,6 +5563,7 @@ async def stream_chat_response(
                 project_id=project_status.get("project_id", ""),
                 skill_catalog_prompt=catalog,
                 enable_tools=tools_active, tool_context=tool_context,
+                session_handoff=user_session.get("handoff_summary"),
                 paper_reasoning_budget_tokens=reading_options.get("paper_reasoning_budget_tokens")))) as stream:
             async for evt in stream:
                 snapshot = provenance.snapshot()

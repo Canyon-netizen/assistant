@@ -117,11 +117,18 @@ def _blog_picks():
     return recommend_blog_posts(limit=4, read_only=True)
 
 
+def _daily_todos():
+    from core.daily_todos import get_today_todo_state
+    state = get_today_todo_state(include_completed=True)
+    return dict(status="ok", reason="", date=state["date"], items=state["today_todos"],
+                recommendations=state["pending_recommendations"], latest_briefing=state["latest_briefing"], settings=state["settings"])
+
+
 def get_home_today():
     must_read = _column(_must_read)
     must_read.setdefault("data_date", None)
     return {"status": "ok", "generated_at": datetime.now(timezone.utc).isoformat(),
-            "must_read": must_read, "waiting": _column(_waiting),
+            "daily_todos": _column(_daily_todos), "must_read": must_read, "waiting": _column(_waiting),
             "in_progress": _column(_in_progress), "blog_picks": _column(_blog_picks)}
 
 

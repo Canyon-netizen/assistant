@@ -40,7 +40,6 @@ print(f"[spec] ROOT_DIR = {ROOT_DIR}")
 assert os.path.isfile(os.path.join(ROOT_DIR, "app", "app.py")), \
     f"ROOT_DIR 算错了：{ROOT_DIR}/app/app.py 不存在"
 
-APP_NAME = "ResearchAssistant"          # bundle 目录名（保持 ASCII，避免工具链问题）
 BUNDLE_IDENTIFIER = "dev.assistant.research"
 ICON_PATH = os.path.join(SPEC_DIR, "icon.icns")
 INFO_PLIST = os.path.join(SPEC_DIR, "Info.plist")
@@ -88,6 +87,7 @@ def _load_info_plist(path):
 
 
 INFO_PLIST_DATA = _load_info_plist(INFO_PLIST)
+APP_NAME = str(INFO_PLIST_DATA.get("CFBundleName") or "Nexus")
 
 # ── 项目内包：运行时动态 import 的重灾区，全部兜底收集 ──
 PROJECT_PACKAGES = [

@@ -6,7 +6,7 @@ import {Element, walk} from './workflow-dom.mjs';
 
 const read = path => readFileSync(new URL('../../' + path, import.meta.url), 'utf8');
 const html = read('index.html');
-const sources = ['chat', 'proactive-client', 'research-shell', 'command-palette', 'copilot-drawer', 'studio-host',
+const sources = ['shell-registry', 'chat', 'proactive-client', 'research-shell', 'command-palette', 'copilot-drawer', 'studio-host',
   'code-workbench', 'gpu-cluster', 'paper-studio', 'paper-figure-studio', 'token-efficiency', 'multi-option',
   'workspace-harness', 'superagent-console'].map(name => [name, read('js/' + name + '.js')]);
 
@@ -19,8 +19,9 @@ const studios = [
   ['multi-option', '多方案对比', 'MultiOptionStudio', 'multi-option-modal', 'mo-close', '对比候选方案的核心取舍与风险', '融合各方案优点生成执行清单'],
   ['workspace-harness', '领域自进化', 'WorkspaceHarness', 'workspace-harness-modal', 'wh-studio-close', '从导入论文提炼本领域审稿红线', '推荐适合当前课题的界面模板'],
   ['token-efficiency', 'Token 效率分析', 'TokenEfficiencyPanel', 'token-efficiency-modal', 'te-close', '定位当前最耗 Token 的环节', '如何把缓存命中率保持在 95% 以上'],
-].map(([id, title, api, rootId, closeId, ...prompts], i) => ({
-  id, title, api, rootId, closeId, prompts, navId: i < 4 ? 'nav-studio-' + id : '',
+].map(([id, title, api, rootId, closeId, ...prompts]) => ({
+  id, title, api, rootId, closeId, prompts,
+  navId: {gpu: 'nav-studio-gpu', superagent: 'nav-studio-control'}[id] ?? '',
 }));
 
 const manuscriptPath = '/api/paper-studio/manuscripts';
@@ -134,7 +135,7 @@ Element.prototype.dispatchEvent = function (event) {
   return !event.defaultPrevented;
 };
 
-function harness({embedded = true, answer = () => undefined, withActivity = true, autoTopbar = false} = {}) {
+function harness({embedded = true, answer = () => undefined, withActivity = true, autoSidebarBadges = false} = {}) {
   const stylable = node => {
     node.style.setProperty = (name, value) => { node.style[name] = value; };
     node.style.removeProperty = name => { delete node.style[name]; };
@@ -142,15 +143,19 @@ function harness({embedded = true, answer = () => undefined, withActivity = true
     node.style.getPropertyPriority = () => '';
     return node;
   };
-  const nav = studios.filter(s => s.navId).map(s =>
-    html.match(new RegExp('<button[^>]*id="' + s.navId + '"[^>]*>'))[0] + '</button>').join('');
+  const nav = studios.filter(s => s.navId).map(s => {
+    const button = html.match(new RegExp('<button[^>]*id="' + s.navId + '"[^>]*>[\\s\\S]*?</button>'))?.[0] ?? '';
+    // 夹具解析器不支持 SVG 的自闭合标签，保留按钮属性和徽标节点。
+    return button.replace(/<svg\b[\s\S]*?<\/svg>/g, '');
+  }).join('');
   const document = new Element('document');
   document.innerHTML = `<head></head><body><nav id="activity">
     <button id="act-home" class="activity-btn" data-activity="home">今天</button>
-    <button id="act-chat" class="activity-btn" data-activity="chat">科研对话</button>${nav}
-    </nav><main id="main"><header id="tabbar">
-    <button id="shell-nav-toggle" aria-expanded="false"></button><div class="shell-breadcrumb"><strong id="shell-page-title"></strong></div>
-    <div class="tabbar-spacer"></div><button id="btn-new"></button></header>
+    <button id="act-chat" class="activity-btn" data-activity="chat">科研对话</button><button id="btn-new"></button>
+    <div id="sidebar-projects-tree" role="tree"></div>
+    <div class="shell-nav-bottom">${nav}</div>
+    </nav><main id="main">
+    <button id="shell-nav-toggle" aria-controls="activity" aria-expanded="false"></button>
     <section id="view-home" class="view-panel" data-view-panel="home"><div id="research-home"></div></section>
     <section id="view-chat" class="view-panel hidden" data-view-panel="chat">
       <div id="designer-banner" class="hidden"></div><div id="messages"></div>
@@ -210,9 +215,13 @@ function harness({embedded = true, answer = () => undefined, withActivity = true
       return {ok: true, status: 200, headers: {get: () => '"rev"'}, json: async () => structuredClone(data)};
     },
   });
+  for (const button of document.querySelectorAll('.shell-studio-btn')) {
+    button.onclick = vm.runInContext('(function () {' + button.onclick + '})', context);
+    button.addEventListener('click', () => button.onclick());
+  }
   for (const [name, source] of sources) {
     if (!withActivity && name === 'chat') continue;
-    if (autoTopbar && ['gpu-cluster', 'superagent-console'].includes(name)) document.readyState = 'interactive';
+    if (autoSidebarBadges && ['gpu-cluster', 'superagent-console'].includes(name)) document.readyState = 'interactive';
     vm.runInContext(source, context, {filename: name + '.js'});
     document.readyState = 'loading';
   }
@@ -225,7 +234,8 @@ function harness({embedded = true, answer = () => undefined, withActivity = true
   };
   const key = (target, key, options) => target.dispatchEvent(new ShellEvent('keydown', {key, bubbles: true, ...options}));
   const click = id => el(id).emit('click');
-  return {window, document, el, drawer, open, key, click, calls, timeouts, intervals, streams};
+  const clickNav = id => el(id).dispatchEvent(new ShellEvent('click', {bubbles: true}));
+  return {window, document, el, drawer, open, key, click, clickNav, calls, timeouts, intervals, streams};
 }
 
 export {harness, html, settle, studios};

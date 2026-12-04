@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-from core import paths
+from core import paper_scoring, paths
 from core.file_io import atomic_json_write
 
 try:
@@ -38,6 +38,7 @@ POOL_PROVIDER_MAP: dict[str, str] = {
 _CODEX_RUNNER_ENV_KEYS = ("RA_CODEX_RUNNER", "CODEX_RUN_SCRIPT")
 _DEFAULT_CODEX_RUNNER = "codex-run.sh"
 _MINIMAX_MODEL = "minimax/MiniMax-M3.1-Flash"
+_MINIMAX_DEFAULT_WORKERS = 3 if "m4" in _MINIMAX_MODEL.lower() else 12
 _STATE_FILE = "quota_command_center.json"
 _LOCK = threading.RLock()
 _OPEN = {"queued", "running", "review"}
@@ -287,9 +288,19 @@ def _effective_nightly_policy(charter=None, data_dir=None) -> tuple[bool, str, i
 
 def nightly_policy_fields(*, charter=None, data_dir=None):
     enabled, window, limit = _effective_nightly_policy(charter, data_dir)
-    return dict(nightly_ingest_enabled=enabled,
-                nightly_ingest_window=format_nightly_window(window, enabled),
-                nightly_ingest_window_raw=window, nightly_ingest_max_papers=limit)
+    fields = dict(nightly_ingest_enabled=enabled,
+                  nightly_ingest_window=format_nightly_window(window, enabled),
+                  nightly_ingest_window_raw=window, nightly_ingest_max_papers=limit)
+    try:
+        rubric = paper_scoring.load_rubric(data_dir)
+        fields.update(paper_scoring_enabled=bool(rubric["enabled"]),
+                      paper_scoring_min_score=rubric["min_ingest_score"],
+                      paper_scoring_preset=rubric["preset_id"],
+                      paper_scoring_judges_count=sum(judge["enabled"] for judge in rubric["judges"]),
+                      paper_scoring_aggregation=rubric["aggregation"])
+    except (OSError, ValueError, KeyError):
+        pass
+    return fields
 
 
 def probe_minimax_live(quota_dir=None, *, charter=None, data_dir=None):
@@ -457,9 +468,11 @@ def sync_telemetry_to_relay_router(
     if router is None:
         return {}
 
-    clock_kwargs = {}
-    if now_fn is not None:
-        clock_kwargs["now_fn"] = now_fn
+    from core.model_relay import ROLLING_WINDOW_SECONDS
+
+    sync_window = getattr(router, "sync_provider_window", None)
+    wall_clock_kwargs = {"now_fn": now_fn} if now_fn is not None else {}
+    clock_kwargs = dict(wall_clock_kwargs)
     if monotonic_fn is not None:
         clock_kwargs["monotonic_fn"] = monotonic_fn
 
@@ -468,10 +481,15 @@ def sync_telemetry_to_relay_router(
         live = telemetry.get(pool_id)
         if not isinstance(live, dict) or not live.get("available"):
             continue
+        started_at = live.get("window_started_at")
+        reset_at = live.get("next_reset_at")
+        if callable(sync_window) and provider in ROLLING_WINDOW_SECONDS and (started_at or reset_at):
+            sync_window(
+                provider, window_started_at_iso=started_at, window_ends_at_iso=reset_at, **wall_clock_kwargs,
+            )
         used = _pct(live.get("used_pct"))
         reached = bool(live.get("reached")) or (used is not None and used >= 100.0)
         if reached:
-            reset_at = live.get("next_reset_at")
             tripped = router.sync_external_exhaustion(
                 provider,
                 reset_at_iso=reset_at if isinstance(reset_at, str) else None,
@@ -778,7 +796,7 @@ def build_flush_dispatch_plan(pool_id, state, projects):
         directory, _ = _minimax_state()
         mode = _supported_cache_mode("max_yield")
         result["dispatch_command"] = shlex.join(
-            _daemon_command(directory, paths.data_root(), mode, 12, "low", charter=charter)
+            _daemon_command(directory, paths.data_root(), mode, _MINIMAX_DEFAULT_WORKERS, "low", charter=charter)
         )
     elif pool_id == "codex_weekly":
         runner, available = resolve_codex_runner()
@@ -936,7 +954,7 @@ def _spawn_detached(command, log_path):
 
 
 def control_minimax_daemon(action: Literal["start", "stop"], *, cache_mode="max_yield",
-                           workers=12, effort="low", quota_dir=None, data_dir=None, restart=False):
+                           workers=_MINIMAX_DEFAULT_WORKERS, effort="low", quota_dir=None, data_dir=None, restart=False):
     if action not in ("start", "stop"):
         raise ValueError("action 须为 start 或 stop")
     if cache_mode not in ("max_yield", "ultra", "standard"):

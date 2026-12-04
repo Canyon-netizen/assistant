@@ -20,11 +20,12 @@ const artifactSource=readFileSync(new URL('../js/project-artifacts.js',import.me
 const emptyArtifacts={status:'ok',project:null,scope:'registered_terminal_artifacts_current_files',notice:'仅核对当前文件可用性',items:[],next_cursor:null};
 const fixtures=url=>url==='/api/home/today'?{must_read:{status:'ok',items:[]},waiting:{status:'ok',items:[]},in_progress:{status:'ok',items:[]}}:url==='/api/chat/status'?clone(model):url==='/api/papers/stats'?clone(library):url.startsWith('/api/research-artifacts')?clone(emptyArtifacts):url.startsWith('/api/research-projects')?{status:'ok',projects:[project]}:url.startsWith('/api/proactive')?{status:'ok',tasks:[task]}:{status:'ok',runs:[run]};
 function harness(answer=async url=>response(fixtures(url)),artifactAnswer=async()=>response(clone(emptyArtifacts))) {
-  const doc=new Element('document');doc.innerHTML='<body><div id="research-home"></div><span id="shell-page-title"></span><button data-activity="home"></button><button data-activity="chat"></button><button id="shell-nav-toggle"></button></body>';
+  const doc=new Element('document');doc.innerHTML='<body><div id="research-home"></div><button data-activity="home"></button><button data-activity="chat"></button><button id="shell-nav-toggle"></button><button id="sidebar-collapse-btn"></button></body>';
   doc.body=doc.querySelector('body');doc.getElementById=id=>walk(doc).find(n=>n.id===id)||null;doc.createElement=tag=>new Element(tag);
+  doc.body.classList.contains = name => doc.body.className.split(/\s+/).includes(name);
   for(const n of [doc,...walk(doc)])n.removeAttribute=key=>delete n[key];
   const calls=[],actions=[],errors=[],events={},timers=new Map();
-  const window={Chat:{setActivity:name=>{actions.push(['view',name]);if(name==='home')return window.ResearchShell.refresh();},toast:t=>errors.push(t)},
+  const window={matchMedia:()=>({matches:true}),Chat:{setActivity:name=>{actions.push(['view',name]);if(name==='home')return window.ResearchShell.refresh();},toast:t=>errors.push(t)},
     ProjectWorkbench:{open:id=>actions.push(['project',id])},Papers:{openPanel:()=>actions.push(['papers'])},
     ProactiveClient:{openTab:key=>actions.push(['proactive',key])},Designer:{setMode:value=>actions.push(['design',value])},
     WorkflowClient:{switchView:key=>actions.push(['workflow',key]),openRun:id=>actions.push(['run',id])},
@@ -64,10 +65,18 @@ test('空库与读取失败分别解释，归档课题和已完成任务不充�
   assert.match(h.host.textContent,/还没有课题/);assert.match(h.host.textContent,/没有待推进/);assert.match(h.host.textContent,/尚无保存的运行/);assert.doesNotMatch(h.host.textContent,/读取未完成/);
   await h.click('new-project');assert.deepEqual(h.actions.at(-1),['project',undefined]);
 });
-test('内部视图切换同步页标题、导航语义与移动菜单',()=>{
-  const h=harness();h.events['activity-changed']({detail:{name:'chat'}});
-  assert.equal(h.doc.body.dataset.activeView,'chat');assert.equal(h.doc.getElementById('shell-page-title').textContent,'科研对话');
-  assert.equal(h.doc.querySelectorAll('[data-activity]').find(n=>n.dataset.activity==='chat')['aria-current'],'page');
+test('无顶栏标题时，内部视图切换同步导航语义并关闭移动菜单', () => {
+  const h = harness();
+  h.events['activity-changed']({detail: {name: 'home'}});
+  h.window.ResearchShell.toggleSidebar();
+  assert.equal(h.doc.getElementById('shell-nav-toggle')['aria-expanded'], 'true');
+  h.events['activity-changed']({detail: {name: 'chat'}});
+  assert.equal(h.doc.body.dataset.activeView, 'chat');
+  const [home, chat] = h.doc.querySelectorAll('[data-activity]');
+  assert.equal(chat['aria-current'], 'page');
+  assert.equal(home['aria-current'], undefined);
+  assert.doesNotMatch(h.doc.body.className, /\bshell-nav-open\b/);
+  assert.equal(h.doc.getElementById('shell-nav-toggle')['aria-expanded'], 'false');
 });
 
 test('全局提示采用纯文本与礼貌播报，新提示重置 3.2 秒的淡出计时',()=>{

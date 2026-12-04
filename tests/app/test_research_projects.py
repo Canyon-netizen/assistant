@@ -1,5 +1,6 @@
 """项目到真实任务与运行；用实际存储/产物证明接线，不以样例卡片作验收。"""
 import json
+import os
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -279,3 +280,137 @@ def test_full_server_registers_actual_project_routes(setup):
     from app.backend.server import create_app
     paths = {getattr(route, 'path', None) for route in create_app().routes}
     assert {'/api/research-projects', '/api/research-projects/objective-draft'} <= paths
+
+
+def test_create_workspace_with_optional_objective(setup):
+    client, root = setup
+    path = root / 'workspace' / 'new-project'
+    body = dict(request_id=PID, title='课题', workspace_dir=f'  {path}  ', create_folder=True)
+    response = client.post(API, json=body)
+    assert response.status_code == 201, response.text
+    project = response.json()['project']
+    assert project['objective'] == '' and project['workspace_dir'] == str(path.resolve())
+    assert path.is_dir()
+    assert 'create_folder' not in project
+    assert projects.ProjectStore().get(PID)['workspace_dir'] == str(path.resolve())
+
+    response = client.post(API + '/' + PID + '/fork',
+                           json=dict(request_id='b' * 32, title='子课题'))
+    assert response.status_code == 201, response.text
+    assert response.json()['project']['workspace_dir'] == ''
+
+
+def test_create_project_from_existing_directory(setup):
+    client, root = setup
+    path = root / 'existing'
+    body = dict(request_id=PID, workspace_dir=str(path), create_folder=False)
+    assert client.post(API, json=body).status_code == 422
+    assert not path.exists()
+    path.write_text('已有文件')
+    response = client.post(API, json=dict(body, create_folder=True))
+    assert response.status_code == 422
+    assert response.json()['detail'] == '目标路径是已存在的文件，无法作为工作区文件夹'
+    assert path.read_text() == '已有文件'
+    path.unlink()
+    path.mkdir()
+    response = client.post(API, json=body)
+    assert response.status_code == 201, response.text
+    project = response.json()['project']
+    assert project['title'] == path.name and project['objective'] == ''
+    assert project['workspace_dir'] == str(path.resolve())
+
+
+@pytest.mark.parametrize('invalid', [
+    {'workspace_dir': None}, {'workspace_dir': 'a' * 1025},
+    {'workspace_dir': 'bad\x00path'}, {'workspace_dir': 'bad\npath'},
+    {'workspace_dir': 'bad\rpath'}, {'create_folder': 1}, {'create_folder': 'true'},
+    {'objective': 0},
+])
+def test_workspace_creation_rejects_invalid_fields(setup, invalid):
+    client, _ = setup
+    assert client.post(API, json=dict(title='课题', request_id=PID, **invalid)).status_code == 422
+    assert client.get(API).json()['projects'] == []
+
+
+def test_workspace_migration_preserves_legacy_record_and_supports_patch(setup):
+    client, root = setup
+    db = root / 'research_projects.db'
+    legacy = dict(title='旧课题', objective='原目标', stage='literature')
+    with sqlite3.connect(db) as conn:
+        conn.execute('''CREATE TABLE research_projects (
+            id TEXT PRIMARY KEY, title TEXT NOT NULL, objective TEXT NOT NULL, stage TEXT NOT NULL,
+            status TEXT NOT NULL, revision INTEGER NOT NULL, created_at REAL NOT NULL,
+            updated_at REAL NOT NULL, request_hash TEXT NOT NULL)''')
+        conn.execute('INSERT INTO research_projects VALUES (?,?,?,?,?,?,?,?,?)',
+                     (PID, legacy['title'], legacy['objective'], legacy['stage'], 'active',
+                      1, 100, 100, projects._request_digest(legacy)))
+
+    response = client.get(API + '/' + PID)
+    assert response.status_code == 200, response.text
+    project = response.json()['project']
+    assert project['workspace_dir'] == '' and project['revision'] == 1
+    assert all(project[key] == value for key, value in legacy.items())
+    replay = client.post(API, json=dict(legacy, request_id=PID, workspace_dir='', create_folder=False))
+    assert replay.status_code == 201 and replay.json()['project']['replayed']
+
+    for rev, folder in enumerate(('first', 'second', ''), start=1):
+        path = str(root / folder) if folder else ''
+        response = client.patch(API + '/' + PID, json=dict(revision=rev, workspace_dir=path, objective=''))
+        assert response.status_code == 200, response.text
+        assert response.json()['project']['workspace_dir'] == (str((root / folder).resolve()) if folder else '')
+        assert projects.ProjectStore().get(PID)['objective'] == ''
+    assert create(client, 'b' * 32).status_code == 201
+    with sqlite3.connect(db) as conn:
+        assert conn.execute('SELECT workspace_dir FROM research_projects ORDER BY id').fetchall() == [('',), ('',)]
+
+
+def test_workspace_defaults_lists_recent_visible_directories(setup, monkeypatch):
+    client, home = setup
+    monkeypatch.setattr(projects.Path, 'home', lambda: home)
+    for root in ('NexusWorkspaces', 'code', 'Projects', 'workspace'):
+        (home / root).mkdir()
+    paths = []
+    for i in range(10):
+        parent = ('NexusWorkspaces', 'code', 'Projects', 'workspace')[i % 4]
+        path = home / parent / f'project-{i}'
+        path.mkdir()
+        os.utime(path, (100 + i, 100 + i))
+        paths.append(path)
+    (home / 'code' / '.hidden').mkdir()
+    (home / 'Projects' / 'file.txt').touch()
+
+    response = client.get(API + '/workspace-defaults')
+    assert response.status_code == 200 and response.headers['Cache-Control'] == 'no-store'
+    assert response.json() == dict(
+        status='ok', default_root=str((home / 'NexusWorkspaces').resolve()), home_dir=str(home),
+        suggested_dirs=[dict(name=path.name, path=str(path.resolve())) for path in reversed(paths[-8:])],
+    )
+
+
+def test_pick_folder_local_selection_cancellation_and_remote_rejection(tmp_path):
+    folder = tmp_path / 'selected'
+    folder.mkdir()
+    outcomes = iter([folder, None])
+    app = FastAPI()
+    projects.register_research_project_routes(app, folder_picker=lambda: next(outcomes))
+    url = API + '/pick-folder'
+    with TestClient(app, base_url='http://localhost', client=('192.0.2.1', 50000)) as remote:
+        assert remote.post(url).status_code == 403
+    with TestClient(app, base_url='http://localhost', client=('127.0.0.1', 50000)) as local:
+        assert local.post(url, headers={'Origin': 'https://remote.example'}).status_code == 403
+        selected = local.post(url)
+        assert selected.status_code == 200
+        assert selected.json() == dict(status='ok', cancelled=False, path=str(folder.resolve()), name=folder.name)
+        cancelled = local.post(url)
+        assert cancelled.status_code == 200
+        assert cancelled.json() == dict(status='ok', cancelled=True, path='', name='')
+
+
+def test_pick_folder_unavailable_allows_manual_path(monkeypatch):
+    monkeypatch.setattr(projects.shutil, 'which', lambda _: None)
+    app = FastAPI()
+    projects.register_research_project_routes(app)
+    with TestClient(app) as client:
+        response = client.post(API + '/pick-folder')
+    assert response.status_code == 503
+    assert '请手动输入工作区路径' in response.json()['detail']

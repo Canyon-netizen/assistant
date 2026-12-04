@@ -4,9 +4,8 @@
 
   const API = '/api/harness';
   const STUDIO_ID = 'workspace-harness';
-  const PRODUCT_NAV_IDS = ['act-home', 'act-projects', 'act-discovery', 'act-reading', 'act-papers',
-    'act-files', 'act-ideas', 'act-workflows', 'act-reports', 'act-tasks'];
-  const UTILITY_NAV_IDS = ['btn-monitor-side', 'act-skills'];
+  const PRODUCT_NAV_IDS = ['act-home', 'act-discovery', 'act-papers', 'act-chat', 'act-projects'];
+  const UTILITY_NAV_IDS = ['nav-studio-gpu', 'nav-studio-control', 'btn-monitor-side', 'act-skills'];
   const NAV_IDS = [...PRODUCT_NAV_IDS, ...UTILITY_NAV_IDS];
   const MAX_NAV_ORDER = 100;
   const VIEWS = new Set(['home', 'chat', 'projects', 'reading', 'ideas', 'workflows']);
@@ -266,16 +265,15 @@
   function captureFactorySnapshot() {
     if (factory) return;
     const nav = el('activity');
-    const dock = nav?.querySelector('.shell-utility-dock');
     const brand = document.querySelector('.shell-brand');
     const input = el('input');
     factory = {
       brand: captureLabel(brand?.querySelector('div') || brand),
       nav, empty: captureEmpty(), input, placeholder: input?.getAttribute('placeholder'),
       drawer: currentLayout().drawer,
-      navItems: NAV_IDS.map(el).filter(item => item &&
-        (item.parentNode === nav || (dock && item.parentNode === dock))).map(item => ({
-        item, label: captureLabel(Array.from(item.children).find(child => child.tagName === 'SPAN')),
+      navItems: NAV_IDS.map(el).filter(item => item && nav?.contains(item)).map(item => ({
+        item,
+        label: captureLabel(Array.from(item.children).find(child => child.tagName === 'SPAN') || item),
         hidden: item.getAttribute('hidden'), ariaLabel: item.getAttribute('aria-label'), title: item.getAttribute('title'),
         order: item.style.getPropertyValue('order'), orderPriority: item.style.getPropertyPriority('order'),
         display: item.style.getPropertyValue('display'), displayPriority: item.style.getPropertyPriority('display'),
@@ -307,6 +305,7 @@
     const collapsed = [];
     factory.nav?.querySelector('.wh-collapsed-toggle')?.remove();
     for (const snapshot of factory.navItems) {
+      if (!factory.nav?.contains(snapshot.item)) continue;
       restoreNavItem(snapshot);
       const {item, label} = snapshot;
       const row = rows.get(item.id);
@@ -324,7 +323,7 @@
       }
       if (row.hidden === true) collapsed.push(snapshot);
     }
-    if (!collapsed.length) return;
+    if (!collapsed.length || !factory.nav) return;
     const toggle = node('button', '', factory.nav);
     toggle.type = 'button';
     toggle.className = 'wh-button wh-collapsed-toggle';
@@ -361,25 +360,23 @@
         --accent-soft:color-mix(in srgb,var(--accent) 13%,var(--bg));
         --accent-ink:color-mix(in srgb,var(--accent) 54%,var(--fg));`);
     }
-    const orderedIds = list(overrides).filter(row => bounded(row?.order, 0, MAX_NAV_ORDER, null) !== null).map(row => row.id);
-    // 产品区重新排序时隐藏原分组小标题，并保留工作台和底部工具各自的位置。
-    const navCss = orderedIds.some(id => PRODUCT_NAV_IDS.includes(id)) ? `
-      #activity > .shell-brand {order:-10002;}
-      #activity > .shell-nav-label:not(.shell-nav-label--studios) {order:-10001;}
-      #activity > .shell-nav-sublabel {display:none;}
-      #activity > .shell-nav-label--studios {order:${MAX_NAV_ORDER + 1};}
-      #activity > .shell-studio-btn {order:${MAX_NAV_ORDER + 2};}
-      #activity > .activity-spacer {order:10000;}
-      #activity > .shell-utility-dock {order:10001;}
-      #activity > .shell-account {order:10002;}
-      ${PRODUCT_NAV_IDS.map((id, i) => `#activity > #${id} {order:${i};}`).join('')}
-    ` : '';
-    const dockCss = orderedIds.some(id => UTILITY_NAV_IDS.includes(id)) ? `
+    const navOrders = new Map(list(overrides)
+      .filter(row => NAV_IDS.includes(row?.id) && bounded(row.order, 0, MAX_NAV_ORDER, null) !== null)
+      .map(row => [row.id, row.order]));
+    // 对话和新建按钮同行，按整行排序。项目树及底部工具保留各自分组。
+    const globalIds = PRODUCT_NAV_IDS.filter(id => id !== 'act-projects');
+    const navCss = globalIds.some(id => navOrders.has(id)) ? globalIds.map((id, index) => {
+      const selector = id === 'act-chat' ? '.shell-nav-row--chat' : `#${id}`;
+      return `#activity .shell-nav-global > ${selector} {order:${navOrders.get(id) ?? index};}`;
+    }).join('') : '';
+    const utilityCss = UTILITY_NAV_IDS.some(id => navOrders.has(id)) ? `
+      #activity .shell-nav-bottom > #nav-studio-control {order:1;}
+      #activity .shell-nav-bottom > :is(#sidebar-runtime-slot,#sidebar-utility-dock,.shell-account) {order:${MAX_NAV_ORDER + 1};}
       #activity .shell-utility-dock #act-skills {order:1;}
-      #activity .shell-utility-dock :is(#btn-theme,#btn-settings) {order:${MAX_NAV_ORDER + 1};}
+      #activity .shell-utility-dock :is(#btn-theme,#btn-settings,#shell-guide-trigger) {order:${MAX_NAV_ORDER + 1};}
     ` : '';
     const style = el('wh-runtime-style') || node('style', 'wh-runtime-style', document.head);
-    style.textContent = COMMON_CSS + WORKSPACE_CSS + navCss + dockCss +
+    style.textContent = COMMON_CSS + WORKSPACE_CSS + navCss + utilityCss +
       (tokens.length ? `:root:root {${tokens.join('')}}` : '');
   }
 

@@ -13,17 +13,48 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
+import plistlib
+from pathlib import Path
+from datetime import datetime, timezone
 import urllib.request
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
 # ────────────────────────── 版本 ──────────────────────────
 
-CURRENT_VERSION_STR = "1.0.0"
-APP_NAME = "Research Assistant"
+def _resolve_app_version() -> tuple[str, str]:
+    """优先读取运行中 bundle，其次读取源码资源，最后使用发行兜底。"""
+    candidates = []
+    if getattr(sys, "frozen", False):
+        candidates.append(Path(sys.executable).resolve().parents[1] / "Info.plist")
+    candidates.append(Path(__file__).resolve().parents[2] / "packaging/macos/Info.plist")
+    try:
+        from core.paths import resource_root
+        candidates.append(resource_root() / "packaging/macos/Info.plist")
+    except Exception:
+        pass
+    for path in candidates:
+        try:
+            with path.open("rb") as stream:
+                data = plistlib.load(stream)
+            version = str(data.get("CFBundleShortVersionString") or "").strip()
+            build = str(data.get("CFBundleVersion") or "").strip()
+            if version and build:
+                return version, build
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+    return "1.1.3", "113"
 
-# 更新检查源（可指向 GitHub releases API 或自建端点）
-UPDATE_CHECK_URL = ""  # 空 = 未配置，跳过网络检查
+
+CURRENT_VERSION_STR, CURRENT_BUILD_STR = _resolve_app_version()
+APP_NAME = "Nexus"
+RELEASE_PAGE_URL = "https://github.com/Canyon-netizen/assistant/releases"
+DEFAULT_UPDATE_CHECK_URL = "https://api.github.com/repos/Canyon-netizen/assistant/releases/latest"
+UPDATE_CHECK_URL = os.environ.get("ASSISTANT_UPDATE_CHECK_URL", DEFAULT_UPDATE_CHECK_URL).strip()
+if UPDATE_CHECK_URL.lower() in {"off", "none"}:
+    UPDATE_CHECK_URL = ""
 
 
 @dataclass(frozen=True)
@@ -74,7 +105,7 @@ def _fetch_latest_remote(url: str, timeout: float = 5.0) -> Optional[Dict[str, A
     2. 自定义: {"version": "1.2.3", "changelog": "...", "download_url": "..."}
     """
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": APP_NAME})
+        req = urllib.request.Request(url, headers={"User-Agent": f"{APP_NAME}/{CURRENT_VERSION_STR}", "Accept": "application/vnd.github+json"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
 
@@ -84,6 +115,7 @@ def _fetch_latest_remote(url: str, timeout: float = 5.0) -> Optional[Dict[str, A
                 "version": data["tag_name"],
                 "changelog": data.get("body", ""),
                 "download_url": data.get("html_url", ""),
+                "published_at": data.get("published_at", ""),
             }
         # 自定义格式
         return {
@@ -98,6 +130,7 @@ def _fetch_latest_remote(url: str, timeout: float = 5.0) -> Optional[Dict[str, A
 async def check_update(
     skip_version: str = "",
     check_url: str = "",
+    force: bool = False,
 ) -> Dict[str, Any]:
     """检查是否有新版本可用。
 
@@ -115,6 +148,7 @@ async def check_update(
             "error": str（失败时）
         }
     """
+    checked_at = datetime.now(timezone.utc).isoformat()
     current = str(CURRENT_VERSION)
     url = check_url or UPDATE_CHECK_URL
 
@@ -145,19 +179,22 @@ async def check_update(
     latest = Version.parse(latest_str)
 
     # 用户已忽略该版本
-    if skip_version and Version.parse(skip_version) == latest:
-        return {"has_update": False, "current": current, "skipped": True}
+    if not force and skip_version and Version.parse(skip_version) == latest:
+        return {"has_update": False, "current": current, "latest": str(latest), "skipped": True, "checked_at": checked_at}
 
     if latest > CURRENT_VERSION:
         return {
             "has_update": True,
             "current": current,
             "latest": str(latest),
+            "checked_at": checked_at,
+            "published_at": remote.get("published_at", ""),
             "changelog": remote.get("changelog", ""),
             "download_url": remote.get("download_url", ""),
         }
 
-    return {"has_update": False, "current": current, "latest": str(latest)}
+    return {"has_update": False, "current": current, "latest": str(latest),
+            "download_url": remote.get("download_url", ""), "checked_at": checked_at}
 
 
 # ────────────────────────── FastAPI 路由 ──────────────────────────
@@ -169,25 +206,55 @@ def register_update_routes(app, settings_getter=None):
         app: FastAPI 实例
         settings_getter: 返回 settings dict 的函数（读 skip_version）
     """
+    from app.backend import config as config_module
+    from fastapi import HTTPException
+
     if settings_getter is None:
         def settings_getter():
-            return {}
+            return config_module._model_dict(config_module.config.general)
 
     @app.get("/api/update/check")
-    async def update_check():
-        """检查更新。"""
+    async def update_check(force: bool = False):
         settings = settings_getter() or {}
-        return await check_update(
-            skip_version=settings.get("skip_update_version", ""),
-        )
+        enabled = bool(settings.get("auto_check_update", True))
+        if not force and not enabled:
+            return {"has_update": False, "current": str(CURRENT_VERSION),
+                    "auto_check_disabled": True, "auto_check_update": False}
+        result = await check_update(
+            skip_version="" if force else settings.get("skip_update_version", ""), force=force)
+        return {**result, "auto_check_update": enabled}
 
     @app.get("/api/update/version")
     async def update_version():
-        """返回当前版本。"""
-        return {"version": str(CURRENT_VERSION), "name": APP_NAME}
+        settings = settings_getter() or {}
+        return {"version": CURRENT_VERSION_STR, "build": CURRENT_BUILD_STR, "name": APP_NAME,
+                "auto_check_update": bool(settings.get("auto_check_update", True)),
+                "skip_update_version": settings.get("skip_update_version", ""),
+                "release_url": RELEASE_PAGE_URL, "check_url_configured": bool(UPDATE_CHECK_URL)}
+
+    def persist(updates):
+        try:
+            config_module.apply_flat_updates(updates)
+        except OSError as exc:
+            raise HTTPException(503, str(exc)) from exc
 
     @app.post("/api/update/skip")
     async def update_skip(body: dict):
-        """跳过指定版本（不再提示）。"""
-        version = body.get("version", "")
+        version = str(body.get("version") or "").strip()
+        persist({"skip_update_version": version})
         return {"ok": True, "skipped": version}
+
+    @app.put("/api/update/preferences")
+    @app.post("/api/update/preferences")
+    async def update_preferences(body: dict):
+        updates = {}
+        if "auto_check_update" in body:
+            if not isinstance(body["auto_check_update"], bool):
+                raise HTTPException(422, "auto_check_update 必须为布尔值")
+            updates["auto_check_update"] = body["auto_check_update"]
+        if "skip_update_version" in body:
+            updates["skip_update_version"] = str(body["skip_update_version"] or "").strip()
+        persist(updates)
+        general = config_module.config.general
+        return {"status": "ok", "auto_check_update": bool(general.auto_check_update),
+                "skip_update_version": general.skip_update_version}
