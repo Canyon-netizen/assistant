@@ -809,13 +809,25 @@ def _run_skill(context: dict, skill_name: str, text: str, *, cancel_event=None, 
     return _ToolResult(result, "科研技能已完成" if ok else "科研技能未通过或不可用", ok)
 
 
+def _resolve_delegate_executors(context: dict) -> tuple[str, ...]:
+    """解析本轮允许委派的执行器列表；未覆写时保持既有安全沙箱默认列表。"""
+    configured = context.get("delegate_executors")
+    if isinstance(configured, (list, tuple)):
+        cleaned = tuple(dict.fromkeys(str(item).strip() for item in configured if str(item).strip()))
+        if cleaned:
+            return cleaned
+    return _CLI_PROVIDERS
+
+
 def _delegate(context: dict, task: str, provider: str = "auto", workdir: str = "",
               allow_write: bool = False, timeout: int = 120, *, cancel_event=None) -> _ToolResult:
     from core.cli_agents import find_agent_binary, run_agent_task
+    from core.execution import ExecutionRequest, get_executor_registry
 
     cancel_event = _context_cancel(context, cancel_event)
     _check_cancel(cancel_event)
-    if provider != "auto" and provider not in _CLI_PROVIDERS:
+    allowed_executors = _resolve_delegate_executors(context)
+    if provider != "auto" and provider not in allowed_executors:
         return _unavailable(_DELEGATE_ISOLATION_REQUIRED)
     if allow_write:
         return _unavailable("本轮未授权编码 Agent 写入")
@@ -823,7 +835,7 @@ def _delegate(context: dict, task: str, provider: str = "auto", workdir: str = "
     try:
         allowed = [Path(root).expanduser().resolve(strict=True) for root in roots]
         allowed = [root for root in allowed if root.is_dir()
-                   and root not in {Path(root.anchor), Path.home().resolve()}]
+                   and root not in {Path(root.anchor), Path(Path.home()).resolve()}]
         if not allowed:
             return _unavailable("本轮没有可用的编码工作目录")
         requested = Path(workdir).expanduser() if workdir else allowed[0]
@@ -832,16 +844,47 @@ def _delegate(context: dict, task: str, provider: str = "auto", workdir: str = "
             return _unavailable("工作目录不在允许范围")
     except (OSError, ValueError, RuntimeError):
         return _unavailable("工作目录不存在或不可用")
+    registry = context.get("executor_registry") or get_executor_registry()
     if provider == "auto":
-        provider = next((candidate for candidate in _CLI_PROVIDERS if find_agent_binary(candidate)), "")
+        selected = ""
+        for candidate in allowed_executors:
+            if candidate in _CLI_PROVIDERS:
+                if find_agent_binary(candidate):
+                    selected = candidate
+                    break
+            else:
+                adapter = registry.get(candidate)
+                if adapter is not None and adapter.capabilities().isolation.satisfies(
+                    require_workdir_isolation=True, allow_write=False
+                ) and registry.probe_one(candidate).available:
+                    selected = candidate
+                    break
+        provider = selected
     if not provider:
-        return _unavailable("本机没有可用的编码 CLI")
+        return _unavailable("本机没有可用的编码执行器")
     _check_cancel(cancel_event)
-    kwargs = {"cancel_event": cancel_event} if cancel_event is not None else {}
-    result = run_agent_task(provider, task, workdir=directory, allow_write=False, timeout=min(timeout, 180), **kwargs)
-    if result.get("ok"):
-        return _ToolResult(result.get("output") or "", "编码 Agent 已完成")
-    return _unavailable("编码 Agent 已停止" if result.get("cancelled") else "编码 Agent 未完成任务")
+    if provider in _CLI_PROVIDERS:
+        kwargs = {"cancel_event": cancel_event} if cancel_event is not None else {}
+        result = run_agent_task(provider, task, workdir=directory, allow_write=False, timeout=min(timeout, 180), **kwargs)
+        if result.get("ok"):
+            return _ToolResult(result.get("output") or "", "编码 Agent 已完成")
+        return _unavailable("编码 Agent 已停止" if result.get("cancelled") else "编码 Agent 未完成任务")
+    adapter = registry.get(provider)
+    if adapter is None:
+        return _unavailable(_DELEGATE_ISOLATION_REQUIRED)
+    if not adapter.capabilities().isolation.satisfies(require_workdir_isolation=True, allow_write=False):
+        return _unavailable(_DELEGATE_ISOLATION_REQUIRED)
+    exec_result = adapter.execute(ExecutionRequest(
+        task=task,
+        workdir=str(directory),
+        allow_write=False,
+        timeout=float(min(timeout, 180)),
+        cancel_event=cancel_event,
+        llm_client=context.get("direct_llm_client"),
+    ))
+    if exec_result.ok:
+        return _ToolResult(exec_result.output or "", "编码执行器已完成")
+    return _unavailable("编码执行器已停止" if exec_result.cancelled else "编码执行器未完成任务")
 
 
 def _manage_project(context, action, project_id=None, project_ids=None, *, cancel_event=None, timeout=None, **fields):
@@ -1086,10 +1129,11 @@ def build_default_research_tools(context: Optional[Dict[str, Any]] = None) -> Re
                      partial(_run_skill, context)),
     ])
     if not scoped_paper and context.get("allow_coding_delegate") is True:
+        delegate_providers = _resolve_delegate_executors(context)
         tools.append(ResearchTool("delegate_coding_agent", "委派本地编码 Agent",
                      "委派只读代码分析、脚本草拟或 LaTeX 排查，在允许的工作目录中运行。",
                      _schema({"task": _string(12000),
-                              "provider": {"type": "string", "enum": ["auto", *_CLI_PROVIDERS],
+                              "provider": {"type": "string", "enum": ["auto", *delegate_providers],
                                            "description": _DELEGATE_ISOLATION_REQUIRED},
                               "workdir": _string(1024), "allow_write": {"type": "boolean"},
                               "timeout": _integer(1, 180)}, "task"),

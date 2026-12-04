@@ -1,0 +1,404 @@
+"""CLI 无绑定执行适配器与跨 CLI 任务迁移闭环测试。"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.backend.task_migration_api import register_task_migration_routes
+from core.execution import (
+    DirectLLMAdapter,
+    ExecutionRequest,
+    ExecutionResult,
+    ExecutorAdapter,
+    ExecutorCapabilities,
+    ExecutorProbeStatus,
+    ExecutorRegistry,
+    IsolationProfile,
+    MigrationConflictError,
+    MigrationIntegrityError,
+    MigrationLeaseError,
+    TaskExecutionCoordinator,
+    TaskMigrationStore,
+    WorkspaceToolSandbox,
+    capture_workspace_baseline,
+    compute_envelope_sha256,
+    restore_workspace_baseline,
+    verify_envelope_integrity,
+)
+
+
+class _ScriptedToolLLM:
+    """真实驱动 WorkspaceToolSandbox 工具循环的确定性测试 LLM 客户端（不伪造工具结果）。"""
+
+    def __init__(self, turns):
+        self._turns = list(turns)
+        self.calls = []
+
+    def chat_full(self, system: str, user: str):
+        self.calls.append((system, user))
+        if not self._turns:
+            return {"text": "任务已完成。", "model": "direct-test-v1", "usage": {"total_tokens": 12}}
+        return self._turns.pop(0)
+
+
+class _SlowBlockingExecutor(ExecutorAdapter):
+    """模拟不会瞬间退出的旧执行器，用于验证迁移必须真等进程/线程退出并防止双写。"""
+
+    def __init__(self, executor_id: str, *, honor_cancel: bool = True, exit_delay: float = 0.2):
+        self.executor_id = executor_id
+        self.honor_cancel = honor_cancel
+        self.exit_delay = exit_delay
+        self.started = threading.Event()
+        self.exited = threading.Event()
+        self.writes = []
+
+    def capabilities(self) -> ExecutorCapabilities:
+        return ExecutorCapabilities(
+            executor_id=self.executor_id,
+            kind="custom_cli",
+            label=self.executor_id,
+            supports_write=True,
+            supports_tools=True,
+            isolation=IsolationProfile("workdir_sandbox", "restricted", "process_group", "cli_flags"),
+            non_transferable_state=("native_thread_memory",),
+        )
+
+    def probe(self, timeout: float = 5.0) -> ExecutorProbeStatus:
+        return ExecutorProbeStatus(self.executor_id, True, True, "2026-12-04T00:00:00Z")
+
+    def execute(self, request: ExecutionRequest) -> ExecutionResult:
+        self.started.set()
+        deadline = time.monotonic() + (1.5 if not self.honor_cancel else 5.0)
+        while time.monotonic() < deadline:
+            if self.honor_cancel and request.cancel_event and request.cancel_event.is_set():
+                time.sleep(self.exit_delay)
+                self.exited.set()
+                return ExecutionResult(False, self.executor_id, "custom_cli", "cancelled", cancelled=True)
+            time.sleep(0.02)
+        self.exited.set()
+        return ExecutionResult(True, self.executor_id, "custom_cli", "ok", output="slow done")
+
+
+def _init_git_repo(repo: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+    (repo / "tracked.txt").write_text("base line\n", encoding="utf-8")
+    (repo / "remove_me.txt").write_text("to delete\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+
+
+def test_zero_cli_direct_llm_runs_real_workspace_tool_loop(tmp_path):
+    """零 CLI 场景：DirectLLMAdapter 真实读取、搜索并原子修改工作区文件，同时阻断逃逸路径。"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret outside", encoding="utf-8")
+    (workspace / "notes.txt").write_text("alpha=1\nbeta=2\n", encoding="utf-8")
+    (workspace / "escape_link").symlink_to(outside)
+
+    sandbox = WorkspaceToolSandbox(str(workspace), allow_write=False)
+    ok_escape, _, err_escape = sandbox.execute("read_file", {"path": "../outside.txt"})
+    assert not ok_escape and err_escape
+    ok_sym, _, err_sym = sandbox.execute("read_file", {"path": "escape_link"})
+    assert not ok_sym and err_sym
+    ok_ro_write, _, _ = sandbox.execute("write_file", {"path": "x.txt", "content": "nope"})
+    assert not ok_ro_write
+
+    llm = _ScriptedToolLLM([
+        {"text": '```tool_call\n{"tool": "read_file", "arguments": {"path": "notes.txt"}}\n```', "model": "api-1"},
+        {
+            "text": (
+                '```tool_call\n{"tool": "replace_in_file", "arguments": '
+                '{"path": "notes.txt", "old_text": "beta=2", "new_text": "beta=42"}}\n```'
+            ),
+            "model": "api-1",
+        },
+        {"text": "已将 notes.txt 的 beta 更新为 42。", "model": "api-1"},
+    ])
+    adapter = DirectLLMAdapter(client_factory=lambda: llm)
+    assert adapter.probe().available is True
+    res = adapter.execute(ExecutionRequest(task="把 beta 改为 42", workdir=str(workspace), allow_write=True))
+    assert res.ok is True
+    assert res.status == "ok"
+    assert res.changed_files == ["notes.txt"]
+    assert len(res.tool_events) == 2
+    assert (workspace / "notes.txt").read_text(encoding="utf-8") == "alpha=1\nbeta=42\n"
+
+
+def test_cross_cli_round_trip_custom_cli_to_direct_api_to_custom_cli_b(tmp_path):
+    """真实跨运行时往返：Custom CLI A -> Direct HTTP API -> Custom CLI B，任务 ID、产物与检查点保持一致。"""
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    _init_git_repo(workspace)
+
+    # 两个真实本地 Python CLI 脚本（分别模拟 CLI A 与 CLI B）
+    cli_a = tmp_path / "fake_cli_a.py"
+    cli_a.write_text(
+        "import pathlib, sys\n"
+        "prompt = sys.stdin.read()\n"
+        "pathlib.Path('stage_a.txt').write_text('from_cli_a\\n', encoding='utf-8')\n"
+        "print('CLI_A_DONE:' + str(len(prompt)))\n",
+        encoding="utf-8",
+    )
+    cli_b = tmp_path / "fake_cli_b.py"
+    cli_b.write_text(
+        "import pathlib, sys\n"
+        "prompt = sys.stdin.read()\n"
+        "assert 'UNTRUSTED_MIGRATION_JSON' in prompt\n"
+        "prev = pathlib.Path('stage_a.txt').read_text(encoding='utf-8').strip()\n"
+        "pathlib.Path('final.txt').write_text(prev + '+from_cli_b\\n', encoding='utf-8')\n"
+        "print('CLI_B_VERIFIED:' + prev)\n",
+        encoding="utf-8",
+    )
+
+    registry = ExecutorRegistry()
+    llm = _ScriptedToolLLM([
+        {"text": '```tool_call\n{"tool": "read_file", "arguments": {"path": "stage_a.txt"}}\n```', "model": "http-llm"},
+        {
+            "text": (
+                '```tool_call\n{"tool": "write_file", "arguments": '
+                '{"path": "stage_a.txt", "content": "from_cli_a+api_refined\\n"}}\n```'
+            ),
+            "model": "http-llm",
+        },
+        {"text": "API 阶段已基于 CLI A 产物完成精修。", "model": "http-llm"},
+    ])
+    registry.set_direct_llm_factory(lambda: llm)
+    iso = IsolationProfile("workdir_sandbox", "restricted", "process_group", "cli_flags")
+    registry.register_custom_cli("custom:cli_a", sys.executable, [str(cli_a)], isolation=iso, replace=True)
+    registry.register_custom_cli("custom:cli_b", sys.executable, [str(cli_b)], isolation=iso, replace=True)
+
+    store = TaskMigrationStore(db_path=tmp_path / "migration.db")
+    coord = TaskExecutionCoordinator(registry, store)
+
+    # 1) CLI A 启动任务
+    t1 = coord.start_task(
+        "custom:cli_a",
+        "完成三阶段跨 CLI 协作任务",
+        str(workspace),
+        allow_write=True,
+        idempotency_key="roundtrip-1",
+        decisions=["保持 ASCII 输出"],
+        background=False,
+    )
+    # 幂等键防重复创建
+    t1_dup = coord.start_task(
+        "custom:cli_a", "重复提交", str(workspace), allow_write=True, idempotency_key="roundtrip-1", background=False
+    )
+    assert t1_dup["task_id"] == t1["task_id"]
+    assert t1["status"] == "completed"
+    assert (workspace / "stage_a.txt").read_text(encoding="utf-8").strip() == "from_cli_a"
+
+    # 2) 迁移至 Direct HTTP API（零 CLI 执行器）
+    t2 = coord.migrate_task(
+        t1["task_id"],
+        "direct_llm",
+        extra_instruction="读取 stage_a.txt 并追加 api_refined",
+        allow_write=True,
+        background=False,
+    )
+    assert t2["task_id"] == t1["task_id"]
+    assert t2["current_executor"] == "direct_llm"
+    assert t2["lease_generation"] > t1["lease_generation"]
+    assert (workspace / "stage_a.txt").read_text(encoding="utf-8").strip() == "from_cli_a+api_refined"
+
+    # 3) 再迁移至 CLI B
+    t3 = coord.migrate_task(
+        t1["task_id"],
+        "custom:cli_b",
+        extra_instruction="生成最终产物 final.txt",
+        allow_write=True,
+        background=False,
+    )
+    assert t3["task_id"] == t1["task_id"]
+    assert t3["current_executor"] == "custom:cli_b"
+    assert (workspace / "final.txt").read_text(encoding="utf-8").strip() == "from_cli_a+api_refined+from_cli_b"
+
+    # 导出便携包并检查不可迁移状态披露与 SHA-256 完整性
+    bundle = coord.export_bundle(t1["task_id"])
+    env = bundle["envelope"]
+    assert verify_envelope_integrity(env) is True
+    assert env["content_sha256"] == compute_envelope_sha256(env)
+    assert any("不可迁移" in note for note in env["non_transferable_disclosure"])
+
+    # 篡改后必须拒绝导入
+    tampered = json.loads(json.dumps(bundle))
+    tampered["envelope"]["goal"] = "tampered goal"
+    with pytest.raises(MigrationIntegrityError):
+        coord.import_bundle(tampered, target_workdir=str(tmp_path / "other"))
+
+
+def test_workspace_baseline_cross_machine_restore_with_staged_binary_deleted_untracked(tmp_path):
+    """完整跨目录/异机恢复：覆盖 staged、unstaged、二进制、删除文件与未跟踪文件。"""
+    src = tmp_path / "src_repo"
+    src.mkdir()
+    _init_git_repo(src)
+    (src / "tracked.txt").write_text("staged change\n", encoding="utf-8")
+    subprocess.run(["git", "add", "tracked.txt"], cwd=src, check=True)
+    (src / "tracked.txt").write_text("staged + unstaged change\n", encoding="utf-8")
+    (src / "remove_me.txt").unlink()
+    (src / "logo.bin").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x01\x02\x03")
+    (src / "extra_note.md").write_text("# Untracked note\n", encoding="utf-8")
+
+    baseline = capture_workspace_baseline(src, include_untracked=["logo.bin", "extra_note.md"])
+    assert baseline.is_git_repo is True
+    assert "remove_me.txt" in baseline.deleted_files
+    assert not baseline.snapshots_truncated
+
+    # 异机目标目录（独立目录，预先存在 remove_me.txt）
+    dst = tmp_path / "dst_machine"
+    dst.mkdir()
+    (dst / "remove_me.txt").write_text("old copy\n", encoding="utf-8")
+    # 默认不覆盖已存在冲突文件
+    with pytest.raises(MigrationConflictError):
+        restore_workspace_baseline(baseline, dst, allow_overwrite=False)
+
+    receipt = restore_workspace_baseline(baseline, dst, allow_overwrite=True)
+    assert receipt["verified_sha256"] is True
+    assert (dst / "tracked.txt").read_text(encoding="utf-8") == "staged + unstaged change\n"
+    assert (dst / "logo.bin").read_bytes() == b"\x89PNG\r\n\x1a\n\x00\x01\x02\x03"
+    assert (dst / "extra_note.md").read_text(encoding="utf-8") == "# Untracked note\n"
+    assert not (dst / "remove_me.txt").exists()
+
+
+def test_migration_waits_for_old_executor_exit_and_blocks_if_stuck(tmp_path):
+    """迁移防双写：正常取消必须等旧执行器真退出；拒绝退出时必须阻断迁移并抛出 MigrationLeaseError。"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    registry = ExecutorRegistry()
+    slow_ok = _SlowBlockingExecutor("custom:slow_ok", honor_cancel=True, exit_delay=0.15)
+    slow_stuck = _SlowBlockingExecutor("custom:slow_stuck", honor_cancel=False)
+    fast_target = _SlowBlockingExecutor("custom:target", honor_cancel=True, exit_delay=0.01)
+    for adapter in (slow_ok, slow_stuck, fast_target):
+        registry.register(adapter, replace=True)
+
+    store = TaskMigrationStore(db_path=tmp_path / "lease.db")
+    coord = TaskExecutionCoordinator(registry, store)
+
+    # 1) 旧执行器响应取消后，迁移必须等其彻底退出后再交接
+    task = coord.start_task("custom:slow_ok", "长时间任务", str(workspace), allow_write=True, background=True)
+    assert slow_ok.started.wait(2.0)
+    migrated = coord.migrate_task(task["task_id"], "custom:target", wait_stop_timeout=3.0, background=True)
+    assert slow_ok.exited.is_set()
+    assert migrated["current_executor"] == "custom:target"
+    assert migrated["lease_generation"] > task["lease_generation"]
+    # 过期代次写回必须被原子拒绝
+    assert store.update_task_if_lease_matches(task["task_id"], task["lease_generation"], status="completed") is False
+    coord.stop_task(task["task_id"], wait_timeout=3.0)
+
+    # 2) 旧执行器拒不退出时，迁移必须超时阻断
+    stuck_task = coord.start_task("custom:slow_stuck", "卡死任务", str(workspace), allow_write=True, background=True)
+    assert slow_stuck.started.wait(2.0)
+    with pytest.raises(MigrationLeaseError):
+        coord.migrate_task(stuck_task["task_id"], "custom:target", wait_stop_timeout=0.15, background=True)
+
+    # 3) 崩溃恢复
+    recovered = store.recover_interrupted_leases()
+    assert stuck_task["task_id"] in recovered
+    assert store.get_task(stuck_task["task_id"])["status"] == "interrupted_recoverable"
+
+
+def test_task_migration_api_endpoints(tmp_path):
+    """验证 /api/execution/* HTTP 契约与自定义 CLI 注册、导出/导入闭环。"""
+    ws = tmp_path / "api_ws"
+    ws.mkdir()
+    (ws / "hello.txt").write_text("hello world\n", encoding="utf-8")
+
+    registry = ExecutorRegistry()
+    llm = _ScriptedToolLLM([
+        {"text": '```tool_call\n{"tool": "read_file", "arguments": {"path": "hello.txt"}}\n```'},
+        {"text": "读到 hello world"},
+    ])
+    registry.set_direct_llm_factory(lambda: llm)
+    store = TaskMigrationStore(db_path=tmp_path / "api.db")
+    coord = TaskExecutionCoordinator(registry, store)
+
+    app = FastAPI()
+    register_task_migration_routes(app, coordinator=coord)
+    client = TestClient(app, base_url="http://127.0.0.1:7860")
+
+    r_adapters = client.get("/api/execution/adapters?probe=false")
+    assert r_adapters.status_code == 200
+    assert r_adapters.json()["zero_cli_capable"] is True
+
+    # 跨源写请求必须被 403 阻断
+    r_csrf = client.post(
+        "/api/execution/tasks",
+        headers={"Origin": "https://evil.example"},
+        json={"executor_id": "direct_llm", "goal": "读取 hello.txt", "workdir": str(ws), "background": False},
+    )
+    assert r_csrf.status_code == 403
+
+    headers = {"Origin": "http://127.0.0.1:7860"}
+    r_start = client.post(
+        "/api/execution/tasks",
+        headers=headers,
+        json={"executor_id": "direct_llm", "goal": "读取 hello.txt", "workdir": str(ws), "background": False},
+    )
+    assert r_start.status_code == 200, r_start.text
+    tid = r_start.json()["task"]["task_id"]
+
+    r_export = client.get(f"/api/execution/tasks/{tid}/export")
+    assert r_export.status_code == 200
+    bundle = r_export.json()["bundle"]
+    assert verify_envelope_integrity(bundle["envelope"]) is True
+
+    # 导入到独立目录并验证文件恢复
+    restored_dir = tmp_path / "api_restored"
+    restored_dir.mkdir()
+    r_import = client.post(
+        "/api/execution/envelopes/import",
+        headers=headers,
+        json={"bundle": bundle, "target_workdir": str(restored_dir), "restore_files": True, "allow_overwrite": True},
+    )
+    assert r_import.status_code == 409  # 同 task_id 在同库防覆盖租约
+
+    # 新库导入便携包应成功并真实恢复文件
+    coord2 = TaskExecutionCoordinator(registry, TaskMigrationStore(db_path=tmp_path / "api2.db"))
+    app2 = FastAPI()
+    register_task_migration_routes(app2, coordinator=coord2)
+    client2 = TestClient(app2, base_url="http://127.0.0.1:7860")
+    r_import2 = client2.post(
+        "/api/execution/envelopes/import",
+        headers=headers,
+        json={"bundle": bundle, "target_workdir": str(restored_dir), "restore_files": True, "allow_overwrite": True},
+    )
+    assert r_import2.status_code == 200, r_import2.text
+    assert (restored_dir / "hello.txt").read_text(encoding="utf-8") == "hello world\n"
+
+
+def test_research_harness_delegates_to_zero_cli_direct_llm_when_configured(tmp_path):
+    """research_harness 委派工具解除硬编码双 CLI 绑定，可通过 ExecutorRegistry 委派给零 CLI 的 direct_llm。"""
+    from core.research_harness import build_default_research_tools
+
+    ws = tmp_path / "delegate_ws"
+    ws.mkdir()
+    (ws / "spec.md").write_text("target_metric=latency_p99\n", encoding="utf-8")
+
+    registry = ExecutorRegistry()
+    llm = _ScriptedToolLLM([
+        {"text": '```tool_call\n{"tool": "read_file", "arguments": {"path": "spec.md"}}\n```'},
+        {"text": "指标是 latency_p99"},
+    ])
+    registry.set_direct_llm_factory(lambda: llm)
+
+    tools = build_default_research_tools({
+        "allowed_workdirs": [ws],
+        "allow_coding_delegate": True,
+        "delegate_executors": ["direct_llm"],
+        "executor_registry": registry,
+    })
+    ok, output, summary = tools.execute("delegate_coding_agent", {"task": "读取 spec.md 指标", "provider": "auto"})
+    assert ok is True
+    assert "latency_p99" in output
+    assert "完成" in summary

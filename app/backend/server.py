@@ -183,6 +183,7 @@ MODULE_SPECS: Tuple[ModuleSpec, ...] = (
     ModuleSpec("profile", "app.backend.profile", "register_profile_routes", priority=10),
     ModuleSpec("llm", "app.backend.llm", "register_llm_routes", priority=10, pass_settings=True),
     ModuleSpec("cli_agents", "app.backend.cli_agents_api", "register_cli_agent_routes", priority=20),
+    ModuleSpec("task_migration", "app.backend.task_migration_api", "register_task_migration_routes", priority=25),
     ModuleSpec("openai_auth", "app.backend.openai_auth_api", "register_openai_auth_routes", priority=20),
     ModuleSpec("academic_prompts", "app.backend.academic_prompts_api", "register_academic_prompt_routes", priority=20),
     ModuleSpec("logging", "app.backend.logging", "register_startup_routes", priority=20),
