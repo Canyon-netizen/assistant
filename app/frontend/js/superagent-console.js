@@ -260,13 +260,16 @@
 
   function paintTopbarBadge(overview, revision) {
     if (!topbarPill?.isConnected || !overview || revision < badgeRevision) return;
-    const badge = topbarPill.querySelector('#shell-sa-badge');
+    const sidebar = topbarPill.id === 'nav-studio-control';
+    const badge = topbarPill.querySelector(sidebar ? '#nav-sa-badge' : '#shell-sa-badge');
+    if (!badge) return;
     const pending = overview.pending_approval_count ?? overview.pending_approvals ?? 0;
     const running = overview.running_count ?? overview.counts?.running ?? 0;
     badgeRevision = revision;
     topbarPill.dataset.pending = pending > 0 ? String(pending) : '0';
     badge.dataset.alert = String(pending > 0);
-    const label = pending > 0 ? '待拍板 ' + pending : running > 0 ? '运行中 ' + running : '';
+    const label = pending > 0 ? (sidebar ? '待审 ' : '待拍板 ') + pending
+      : !sidebar && running > 0 ? '运行中 ' + running : '';
     if (badge.textContent !== label) badge.textContent = label;
     badge.hidden = !label;
   }
@@ -312,21 +315,31 @@
 
   function mountTopbar() {
     const tabbar = document.getElementById('tabbar');
-    if (!tabbar) return null;
+    const nav = tabbar ? null : document.getElementById('nav-studio-control');
+    if (!tabbar && !nav?.querySelector('#nav-sa-badge')) return null;
     if (topbarPill?.isConnected) return topbarPill;
     if (topbarPill) syncTopbarPolling();
     installStyles();
-    const pill = document.createElement('button');
-    pill.id = 'shell-superagent-pill';
-    pill.type = 'button';
-    pill.title = '打开 SuperAgent 总控';
+    const pill = nav || document.createElement('button');
     pill.dataset.pending = '0';
     if (!window.StudioHost?.canEmbed?.()) pill.setAttribute('aria-haspopup', 'dialog');
-    pill.innerHTML = '<span>SuperAgent</span><span id="shell-sa-badge" data-alert="false" hidden></span>';
-    pill.addEventListener('click', () => open({trigger: pill, initialTab: Number(pill.dataset.pending) > 0 ? 'approvals' : 'router'}));
-    const gpu = tabbar.querySelector('#shell-gpu-pill');
-    const anchor = gpu || tabbar.querySelector('.tabbar-spacer');
-    tabbar.insertBefore(pill, anchor ? anchor.nextSibling : tabbar.querySelector('#act-chat'));
+    const openFromPill = () => open({trigger: pill, initialTab: Number(pill.dataset.pending) > 0 ? 'approvals' : 'router'});
+    if (nav) {
+      nav.addEventListener('click', event => {
+        if (Number(nav.dataset.pending) === 0 && typeof nav.onclick === 'function') return;
+        event.stopImmediatePropagation();
+        return openFromPill();
+      }, true);
+    } else {
+      pill.id = 'shell-superagent-pill';
+      pill.type = 'button';
+      pill.title = '打开 SuperAgent 总控';
+      pill.innerHTML = '<span>SuperAgent</span><span id="shell-sa-badge" data-alert="false" hidden></span>';
+      pill.addEventListener('click', openFromPill);
+      const gpu = tabbar.querySelector('#shell-gpu-pill');
+      const anchor = gpu || tabbar.querySelector('.tabbar-spacer');
+      tabbar.insertBefore(pill, anchor ? anchor.nextSibling : tabbar.querySelector('#act-chat'));
+    }
     topbarPill = pill;
     if (session) paintTopbarBadge(session.overview, session.overviewRevision);
     document.addEventListener('visibilitychange', syncTopbarPolling);
@@ -1020,7 +1033,7 @@
   window.RAShellRegistry?.registerStudio?.({
     id: STUDIO_ID,
     title: 'SuperAgent 总控',
-    navId: '',
+    navId: 'nav-studio-control',
     popoverId: 'superagent',
     popoverLabel: '🛰️ SuperAgent 总控与审批收件箱',
     popoverGroup: 'agents',

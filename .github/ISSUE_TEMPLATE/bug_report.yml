@@ -1,0 +1,31 @@
+name: 缺陷报告 (Bug Report)
+description: 反馈在使用桌面端或飞书机器人时遇到的异常与报错
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 发生了什么问题？请避免粘贴真实 API Key / Token / 密钥。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开桌面端或飞书对话
+        2. 执行某操作或指令
+        3. 出现报错 / 异常行为
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+  - type: dropdown
+    id: source
+    attributes:
+      label: 发现入口
+      options:
+        - 桌面端 (macOS / Windows / Linux)
+        - 飞书机器人
+        - CLI / 其他

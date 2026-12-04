@@ -75,22 +75,33 @@ def grouped(queue, window=1, completed=None):
 
 
 @pytest.mark.parametrize(("mode", "expected"), [
-    ("standard", (6, 12, 220_000, 20, 135_000, None)),
-    ("ultra", (6, 12, 220_000, 30, 170_000, "low")),
-    ("max_yield", (12, 20, 980_000, 60, 460_000, "low")),
+    ("standard", (6, 12, 220_000, 220_000, 20, 135_000, 240.0, None)),
+    ("ultra", (6, 12, 220_000, 220_000, 30, 170_000, 240.0, "low")),
+    ("max_yield", (12, 20, 980_000, 920_000, 60, 460_000, 240.0, "low")),
 ])
 def test_cli_defaults(mode, expected):
     args = daemon.parse_args(["--cache-mode", mode])
-    assert (args.workers, args.ultra_bundle_papers, args.ultra_bundle_chars,
-            args.session_max_turns, args.session_max_context, args.effort) == expected
+    assert (args.workers, args.ultra_bundle_papers, args.ultra_bundle_chars, args.code_bundle_chars,
+            args.session_max_turns, args.session_max_context, args.session_idle_ttl, args.effort) == expected
+
+
+def test_cli_defaults_m4_uses_high_cache_profile():
+    args = daemon.parse_args(["--cache-mode", "max_yield", "--models", "minimax/MiniMax-M4"])
+    assert (args.workers, args.ultra_bundle_papers, args.ultra_bundle_chars, args.code_bundle_chars,
+            args.session_max_turns, args.session_max_context, args.session_idle_ttl, args.effort) == (
+        3, 20, 450_000, 280_000, 60, 375_000, 600.0, "low",
+    )
 
 
 def test_cli_overrides():
     args = daemon.parse_args(["--cache-mode", "max_yield", "--workers", "2", "--ultra-bundle-papers", "5",
-                              "--ultra-bundle-chars", "60000", "--session-max-turns", "11",
-                              "--session-max-context", "90000", "--effort", "medium"])
-    assert (args.workers, args.ultra_bundle_papers, args.ultra_bundle_chars,
-            args.session_max_turns, args.session_max_context, args.effort) == (2, 5, 60_000, 11, 90_000, "medium")
+                              "--ultra-bundle-chars", "60000", "--code-bundle-chars", "40000",
+                              "--session-max-turns", "11", "--session-max-context", "90000",
+                              "--session-idle-ttl", "180", "--effort", "medium"])
+    assert (args.workers, args.ultra_bundle_papers, args.ultra_bundle_chars, args.code_bundle_chars,
+            args.session_max_turns, args.session_max_context, args.session_idle_ttl, args.effort) == (
+        2, 5, 60_000, 40_000, 11, 90_000, 180.0, "medium",
+    )
 
 
 def test_four_part_groups_and_prompt(queue):
@@ -232,6 +243,20 @@ def test_large_code_file_packs_stay_within_budget(queue):
         assert len(material) <= task.bundle_char_budget
 
 
+def test_code_bundle_chars_tighter_cap_splits_m4_code_packs(queue):
+    queue.ultra_bundle_chars = 450_000
+    queue.code_bundle_chars = 6_000
+    (queue.repo_root / "core" / "large_m4.py").write_text("value = 42  # padded m4 line\n" * 400)
+    packs = [group[0] for group in grouped(queue) if group[0].track == A]
+    core_packs = [task for task in packs if any(path == "core/large_m4.py" for path, *_ in task.code_pack_files)]
+    assert len(core_packs) >= 2
+    for task in core_packs:
+        assert task.bundle_char_budget == 6_000
+        prompt = queue.prepare(task).prompt
+        material = prompt.split("[待分析的材料]\n", 1)[1].split("\n\n[本次任务指令]", 1)[0]
+        assert len(material) <= 6_000
+
+
 def test_round_robin_then_fallback_and_next_window(queue):
     groups = grouped(queue)
     assert [group[0].track for group in groups[:12]] == [B, C, A] * 4
@@ -257,7 +282,8 @@ def test_drained_fallback_finishes_window(queue, tmp_path, monkeypatch):
 
 def test_daemon_run_uses_all_slots_and_sticky_sessions(queue, tmp_path):
     out = tmp_path / "out"
-    args = daemon.parse_args(["--cache-mode", "max_yield", "--max-tasks-per-window", "24", "--max-windows", "1"])
+    args = daemon.parse_args(["--cache-mode", "max_yield", "--workers", "12",
+                              "--max-tasks-per-window", "24", "--max-windows", "1"])
     turns = Counter()
     cold_tracks = Counter()
     barrier = threading.Barrier(12)

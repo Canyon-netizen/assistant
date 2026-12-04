@@ -871,6 +871,7 @@
 
   function mountPill() {
     const tabbar = document.getElementById('tabbar');
+    // 无顶栏壳层通过总控和工作台切换器进入小队。
     if (!tabbar || document.getElementById('shell-subagents-pill')) return;
     installStyles();
     const pill = document.createElement('button');

@@ -7,12 +7,13 @@ import {Element, walk} from './helpers/workflow-dom.mjs';
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 const html = read('../index.html');
 const sidebar = html.match(/<aside id="activity"[^>]*>[\s\S]*?<\/aside>/)[0];
+const overview = html.match(/<aside id="workspace-overview"[^>]*>[\s\S]*?<\/aside>/)[0];
 const API = '/api/gpu-cluster';
 const GET_NODES = ['GET', API + '/nodes'];
 const node = (alias, banned = false) => ({alias, banned, label: '', ban_reason: '', notes: '', default_log_path: '', role_hint: ''});
 const reply = (data, ok = true) => ({ok, headers: new Headers({ETag: '"nodes"'}), json: async () => structuredClone(data)});
 const settle = () => new Promise(resolve => setImmediate(resolve));
-const button = (id, source = sidebar) => source.match(new RegExp(`<button\\b[^>]*id="${id}"[^>]*>[\\s\\S]*?</button>`))?.[0];
+const button = (id, source = sidebar + overview) => source.match(new RegExp(`<button\\b[^>]*id="${id}"[^>]*>[\\s\\S]*?</button>`))?.[0];
 const expandSvg = source => source.replace(/<(rect|path|circle)([^>]+)\/>/g, '<$1$2></$1>');
 
 function deferred() {
@@ -55,10 +56,10 @@ Element.prototype.close = function () { this.open = false; };
 
 function harness({nodes = [], answer, hasTopbar = true, readyState = 'loading', scripts = ['gpu-cluster']} = {}) {
   const document = new Element('document');
-  const gpu = expandSvg(button('nav-studio-gpu'));
+  const navigation = hasTopbar ? expandSvg(button('nav-studio-gpu')) : expandSvg(sidebar + overview);
   const topbar = '<header id="tabbar"><span class="shell-breadcrumb">今天</span>' +
     '<span class="tabbar-spacer"></span><button id="act-chat">科研对话</button></header>';
-  document.innerHTML = `<head></head><body>${gpu}${hasTopbar ? topbar : ''}</body>`;
+  document.innerHTML = `<head></head><body>${navigation}${hasTopbar ? topbar : ''}</body>`;
   const find = id => document.querySelector('#' + id);
   document.readyState = readyState;
   document.head = document.querySelector('head');
@@ -127,7 +128,7 @@ Element.prototype.replaceChildren = function (...children) {
 
 function workspaceHarness() {
   const document = new Element('document');
-  document.innerHTML = `<html><head></head><body>${expandSvg(sidebar)}</body></html>`;
+  document.innerHTML = `<html><head></head><body>${expandSvg(sidebar + overview)}</body></html>`;
   document.readyState = 'loading';
   document.documentElement = document.querySelector('html');
   document.head = document.querySelector('head');
@@ -136,7 +137,7 @@ function workspaceHarness() {
   document.createTextNode = text => Object.assign(new Element('#text'), {nodeType: 3, textContent: text});
   const find = document.getElementById = id => document.querySelector('#' + id);
   const nav = find('activity');
-  for (const entry of nav.querySelectorAll('button')) {
+  for (const entry of document.querySelectorAll('button')) {
     Object.defineProperties(entry.style, {
       getPropertyValue: {value: name => entry.style[name] ?? ''},
       getPropertyPriority: {value: name => entry.style[name + 'Priority'] ?? ''},
@@ -170,49 +171,59 @@ async function addGpuNode(h, alias) {
   await h.find('gpu-alias').emit('input');
 }
 
-test('侧栏科研流程分组、四个工作台入口及工具栏保留既有导航契约', () => {
-  assert.match(sidebar, /<div class="shell-nav-label">产品<\/div>\s*<div class="shell-nav-sublabel">文献与知识<\/div>\s*<button[^>]*id="act-projects"/);
-  assert.match(sidebar, /<div class="shell-nav-sublabel">构思与执行<\/div>\s*<button[^>]*id="act-ideas"/);
-  assert.equal([...sidebar.matchAll(/class="activity-btn shell-product"/g)].length, 9);
-  const studios = sidebar.slice(sidebar.indexOf('id="act-tasks"'), sidebar.indexOf('class="activity-spacer"'));
-  assert.match(studios, /class="shell-nav-label shell-nav-label--studios">专业工作台/);
-  assert.deepEqual([...studios.matchAll(/class="activity-btn shell-studio-btn" id="([^"]+)"/g)].map(m => m[1]),
-    ['nav-studio-gpu', 'nav-studio-paper', 'nav-studio-figure', 'nav-studio-code']);
-  for (const [id, panel] of [['gpu', 'GpuClusterPanel'], ['paper', 'PaperStudio'], ['figure', 'PaperFigureStudio'], ['code', 'CodeWorkbench']]) {
-    const markup = button('nav-studio-' + id, studios);
-    assert.ok(markup.includes(`data-studio-view="${id}"`));
-    assert.ok(!markup.includes('aria-haspopup="dialog"'));
-    const open = markup.match(/onclick="([^"]+)"/)[1];
-    const trigger = {};
+test('底部 GPU 与 Agent 控制台直达对应工作台，工具坞紧接引擎状态', () => {
+  const document = new Element('document');
+  document.innerHTML = expandSvg(sidebar + overview);
+  const bottom = document.querySelector('.shell-nav-bottom');
+  const right = document.querySelector('#workspace-overview');
+  assert.deepEqual(right.querySelectorAll('.shell-studio-btn').map(entry => entry.id),
+    ['nav-studio-gpu', 'nav-studio-control']);
+  for (const [id, view, panel, options] of [
+    ['nav-studio-gpu', 'gpu', 'GpuClusterPanel', {initialTab: 'auto'}],
+    ['nav-studio-control', 'superagent', 'SuperAgentConsole', {}],
+  ]) {
+    const trigger = right.querySelector('#' + id);
+    assert.equal(trigger.dataset.studioView, view);
+    assert.equal(trigger.getAttribute('aria-haspopup'), null);
     const calls = [];
-    const window = {[panel]: {open: options => calls.push({...options})}};
-    vm.runInNewContext(`(function () { ${open}; }).call(trigger)`, {window, trigger});
-    assert.deepEqual(calls, [id === 'gpu' ? {trigger, initialTab: 'auto'} : {trigger}]);
+    const window = {[panel]: {open: args => calls.push({...args})}};
+    vm.runInNewContext(`(function () { ${trigger.onclick}; }).call(trigger)`, {window, trigger});
+    assert.deepEqual(calls, [{trigger, ...options}]);
   }
-  const dock = sidebar.match(/<div class="shell-utility-dock" role="group" aria-label="工具">[\s\S]*?<\/div>/)[0];
-  assert.ok(sidebar.indexOf(dock) > sidebar.indexOf('class="activity-spacer"'));
-  assert.ok(sidebar.indexOf(dock) < sidebar.indexOf('class="shell-account"'));
-  assert.deepEqual([...dock.matchAll(/id="([^"]+)"[^>]*title="([^"]+)"[^>]*aria-label="\2"/g)].map(m => m[1]),
-    ['btn-monitor-side', 'act-skills', 'btn-theme', 'btn-settings']);
-  const css = read('../css/cursor-overhaul.css');
-  assert.match(css, /#activity \.shell-product small\s*{\s*display:\s*none/);
-  assert.match(css, /\.shell-utility-dock\s*{[^}]*grid-template-columns:\s*repeat\(4, 1fr\)/);
+  assert.deepEqual(right.querySelector('#nav-studio-control').querySelectorAll('.shell-studio-badge').map(badge => badge.id),
+    ['nav-sa-badge', 'nav-quota-badge', 'nav-squads-badge']);
+  const dock = bottom.querySelector('#sidebar-utility-dock');
+  assert.ok(right.querySelector('#sidebar-runtime-slot'));
+  assert.ok(right.querySelector('#nav-gpu-badge'));
+  assert.equal(dock.nextSibling, bottom.querySelector('.shell-account'));
+  const tools = dock.querySelectorAll('button');
+  assert.deepEqual(tools.map(tool => tool.id), ['btn-settings', 'btn-theme']);
+  for (const tool of tools) assert.equal(tool.getAttribute('title'), tool.getAttribute('aria-label'));
+  assert.match(read('../css/cursor-overhaul.css'), /\.shell-utility-dock\s*\{[^}]*grid-auto-columns:\s*minmax\(0, 1fr\)/);
 });
 
-test('副驾驶与新建对话同一视觉顺序，沿用 DOM 的键盘顺序', () => {
-  const css = read('../css/cursor-overhaul.css');
-  const orderedRules = [...css.matchAll(/([^{}]+)\{[^{}]*\border:\s*(\d+)[^{}]*\}/g)];
-  const order = id => orderedRules.filter(([, selector]) => new RegExp(`#${id}\\b`).test(selector)).at(-1)?.[2];
-  assert.notEqual(order('btn-new'), undefined);
-  assert.equal(order('shell-copilot-toggle'), order('btn-new'));
-  assert.equal(order('act-history'), order('btn-new'));
+test('全局对话入口与新建按钮同行，保留 DOM 的键盘顺序', () => {
+  const document = new Element('document');
+  document.innerHTML = expandSvg(sidebar + overview);
+  const global = document.querySelector('.shell-nav-global');
+  const row = document.querySelector('.shell-conversations-head');
+  assert.equal(document.querySelector('#btn-new').parentNode.className, 'shell-new-chat-wrap');
+  assert.deepEqual(row.children.map(child => child.id), ['act-chat', '']);
+  assert.equal(row.children[1].onclick, 'createNewSession()');
+  assert.equal(global.querySelector('#act-chat'), null);
+  assert.equal(row.children[0].id, 'act-chat');
+  assert.doesNotMatch(sidebar, /id="shell-copilot-toggle"/);
+  const css = read('../css/research-shell.css');
+  assert.match(css, /\.shell-nav-row, \.shell-nav-section-head, \.chat-history-actions\s*\{[^}]*display:\s*flex/);
+  assert.match(css, /\.shell-nav-row > \.activity-btn\s*\{\s*flex:\s*1;/);
 });
 
 test('学科模板可折叠和重命名工具坞入口，标题与无障碍名称随模板恢复', async () => {
   const h = workspaceHarness();
   const dock = h.nav.querySelector('.shell-utility-dock');
   const entries = [h.find('btn-monitor-side'), h.find('act-skills')];
-  assert.ok(entries.every(entry => entry.parentNode === dock));
+  assert.ok(h.find('workspace-overview').contains(entries[0]));
+  assert.equal(entries[1].parentNode, h.nav.querySelector('.shell-nav-global'));
   function labels() {
     return entries.map(entry => [entry.querySelector('span').textContent,
       entry.getAttribute('title'), entry.getAttribute('aria-label')]);
@@ -232,37 +243,54 @@ test('学科模板可折叠和重命名工具坞入口，标题与无障碍名�
   assert.deepEqual(labels(), defaults);
 });
 
-test('学科模板重排产品区时工作台成组跟随，恢复默认后静态小标题按原序显示', () => {
+test('学科模板按整行重排全局导航，恢复后各区顺序和样式复原', () => {
   const h = workspaceHarness();
-  const productButtons = [h.find('act-home'), ...h.nav.querySelectorAll('.shell-product')];
-  const studios = h.nav.querySelectorAll('.shell-studio-btn');
-  const sublabels = h.nav.querySelectorAll('.shell-nav-sublabel');
-  const originalOrder = h.nav.children.slice();
-  h.apply([{id: 'act-home', order: 100}, {id: 'act-tasks', order: 0}]);
+  const global = h.nav.querySelector('.shell-nav-global');
+  const bottom = h.nav.querySelector('.shell-nav-bottom');
+  const originalSidebar = h.nav.children.slice();
+  const originalGlobal = global.children.slice();
+  const originalBottom = bottom.children.slice();
+  const right = h.find('workspace-overview');
+  const originalRight = right.children.slice();
+  const originalWorkbench = h.find('nav-studio-gpu').parentNode.children.slice();
+  h.apply([{id: 'act-home', order: 100}, {id: 'act-chat', order: 0}, {id: 'nav-studio-gpu', order: 2}]);
   const runtime = h.find('wh-runtime-style').textContent;
-  const order = selector => Number(cssProperty(runtime, '#activity > ' + selector, 'order'));
-  const products = productButtons.map(item => Number(item.style.order ?? order('#' + item.id)));
-  const primaryTitle = order('.shell-nav-label:not(.shell-nav-label--studios)');
-  const studiosTitle = order('.shell-nav-label--studios');
-  const studiosButtons = order('.shell-studio-btn');
-  assert.equal(Math.max(...products), 100);
-  assert.ok(primaryTitle < Math.min(...products));
-  assert.equal(cssProperty(runtime, '#activity > .shell-nav-label', 'order'), undefined);
-  assert.ok(Math.max(...products) < studiosTitle && studiosTitle < studiosButtons);
-  assert.ok(studiosButtons < order('.activity-spacer') && order('.activity-spacer') < order('.shell-utility-dock'));
-  assert.ok(order('.shell-utility-dock') < order('.shell-account'));
-  assert.equal(cssProperty(runtime, '#activity > .shell-nav-sublabel', 'display'), 'none');
+  const order = selector => cssProperty(runtime, selector, 'order');
+  assert.deepEqual(['#act-chat', '#act-discovery', '#act-papers', '#act-home']
+    .map(selector => order('#activity .shell-nav-global > ' + selector)), ['0', '1', '2', '100']);
+  const pinned = order('#activity .shell-nav-bottom > :is(#sidebar-runtime-slot,#sidebar-utility-dock,.shell-account)');
+  assert.ok(Number(pinned) > Number(h.find('nav-studio-gpu').style.order));
+  assert.equal(h.find('act-chat').parentNode.className, 'shell-nav-section-head shell-conversations-head');
+  assert.equal(h.find('act-chat').nextSibling.onclick, 'createNewSession()');
+  assert.equal(h.find('nav-studio-gpu').style.order, '2');
   assert.equal(h.restore(), true);
   assert.equal(h.find('wh-runtime-style'), null);
-  assert.deepEqual(h.nav.children, originalOrder);
-  assert.ok([...productButtons, ...studios, ...sublabels].every(item => !item.hidden && item.style.order === undefined));
-  assert.deepEqual(sublabels.map(item => item.nextSibling.id), ['act-projects', 'act-ideas']);
-  assert.deepEqual(h.nav.children.slice(h.nav.children.indexOf(h.nav.querySelector('.shell-nav-label--studios')) + 1,
-    h.nav.children.indexOf(h.nav.querySelector('.activity-spacer'))), studios);
+  assert.deepEqual(h.nav.children, originalSidebar);
+  assert.deepEqual(global.children, originalGlobal);
+  assert.deepEqual(bottom.children, originalBottom);
+  assert.deepEqual(right.children, originalRight);
+  assert.deepEqual(h.find('nav-studio-gpu').parentNode.children, originalWorkbench);
+  for (const id of ['act-home', 'act-chat', 'nav-studio-gpu']) assert.equal(h.find(id).style.order, undefined);
 });
 
-test('GPU 顶栏只挂载一次，首屏只读取登记，保留命令入口和空白的相邻关系', async () => {
-  assert.match(html, /id="shell-page-title"[^>]*>[^<]+<\/strong><\/span><span class="tabbar-spacer">/);
+test('无顶栏首屏在侧栏挂载搜索和引擎状态，GPU 只读取登记', async () => {
+  const h = harness({hasTopbar: false, nodes: [node('a'), node('b', true)],
+    scripts: ['agent-hub', 'budget-relay', 'command-palette', 'gpu-cluster']});
+  assert.equal(h.find('tabbar'), null);
+  assert.equal(h.gpuPill(), null);
+  await h.ready();
+  await settle();
+  assert.equal(h.find('shell-cmdk-trigger').parentNode, h.find('sidebar-search-slot'));
+  assert.equal(h.find('shell-runtime-pill').parentNode, h.find('sidebar-runtime-slot'));
+  assert.equal(h.find('shell-runtime-pill').dataset.shellSlot, 'sidebar-runtime');
+  assert.equal(h.find('shell-budget-pill'), null);
+  assert.equal(h.panel.mountTopbar(), h.sideEntry);
+  assert.equal(h.gpuPill(), null);
+  assert.equal(h.find('nav-gpu-badge').textContent, '2');
+  assert.deepEqual(h.calls.filter(([, url]) => url.startsWith(API)), [GET_NODES]);
+});
+
+test('旧顶栏 GPU 只挂载一次，保留搜索、运行状态与预算的相邻关系', async () => {
   const h = harness({nodes: [node('a'), node('b'), node('c', true)],
     scripts: ['agent-hub', 'budget-relay', 'command-palette', 'gpu-cluster']});
   assert.equal(h.gpuPill(), null);
@@ -300,8 +328,13 @@ test('直达 GPU 按可用节点落页，旧调用仍打开节点页并还原焦
     assert.equal(h.document.activeElement?.id, h.sideEntry.id);
   }
   const h = harness({hasTopbar: false, readyState: 'complete'});
-  assert.equal(h.panel.mountTopbar(), null);
-  assert.deepEqual(h.calls, []);
+  assert.equal(h.panel.mountTopbar(), h.sideEntry);
+  assert.equal(h.gpuPill(), null);
+  await h.sideEntry.emit('click');
+  assert.equal(h.tab('nodes')['aria-selected'], 'true');
+  assert.deepEqual(h.calls, [GET_NODES, GET_NODES]);
+  h.panel.close();
+  assert.equal(h.document.activeElement, h.sideEntry);
 });
 
 test('保存与实际总览结果同步双徽标，迟到的首屏读取无法覆盖已保存登记', async () => {

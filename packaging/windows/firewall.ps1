@@ -8,7 +8,7 @@ param(
     [string]$Action = "Test",
 
     [Parameter(Position=1)]
-    [int]$Port = 8765,
+    [int]$Port = 7860,
 
     [string]$RuleName = "Assistant Local Server"
 )

@@ -17,7 +17,7 @@ const studios = [
   ['superagent-console', 'superagent', 'superagent'],
   ['quota-command-center', 'quota-command', 'quota-command'],
 ];
-const topbarModules = [
+const shellSlotModules = [
   ['agent-hub', 'runtime-pill'],
   ['budget-relay', 'budget-pill'],
   ['copilot-drawer', 'copilot-toggle'],
@@ -104,7 +104,7 @@ test('index defers the registry ahead of the shell consumers and all studios', (
   assert.ok(registry[0].defer && !registry[0].async);
   for (const name of new Set([
     'agent-hub', 'command-palette', 'studio-host',
-    ...studios.map(([module]) => module), ...topbarModules.map(([module]) => module),
+    ...studios.map(([module]) => module), ...shellSlotModules.map(([module]) => module),
   ])) {
     const index = scripts.findIndex(script => script.src === '/static/js/' + name + '.js');
     assert.ok(index > scripts.indexOf(registry[0]), name + ' must follow shell-registry.js');
@@ -118,6 +118,7 @@ test('registry exposes a frozen API and rejects invalid ids and listeners', () =
   const methods = [
     'registerView', 'registerStudio', 'registerTopbarItem', 'registerCommand', 'getView', 'getStudio',
     'listViews', 'listStudios', 'listTopbarItems', 'listCommands', 'onChange',
+    'registerShellSlot', 'listShellSlots',
   ];
   assert.ok(Object.isFrozen(registry));
   assert.deepEqual(Object.keys(registry).sort(), methods.sort());
@@ -159,9 +160,10 @@ test('overwrite preserves tie order and listing filters preserve numeric orderin
 
   registry.registerTopbarItem({ id: 'later', order: 9, slot: 'actions' });
   registry.registerTopbarItem({ id: 'status', order: 1, slot: 'status' });
-  registry.registerTopbarItem({ id: 'earlier', order: 2, slot: 'actions' });
+  registry.registerShellSlot({ id: 'earlier', order: 2, slot: 'actions' });
   assert.deepEqual(ids(registry.listTopbarItems()), ['status', 'earlier', 'later']);
   assert.deepEqual(ids(registry.listTopbarItems({ slot: 'actions' })), ['earlier', 'later']);
+  assert.deepEqual(ids(registry.listShellSlots({ slot: 'actions' })), ['earlier', 'later']);
 });
 
 test('registry copies entries and isolates listeners, including after unsubscribe', () => {
@@ -193,7 +195,6 @@ test('StudioHost fills mount metadata from the registry and honors explicit over
   const { context, add, load, document } = sandbox();
   load('shell-registry', 'studio-host');
   add('view-studio');
-  const title = add('shell-page-title');
   const registeredNav = add('nav-custom', 'button');
   const explicitNav = add('nav-explicit', 'button');
   registeredNav.className = explicitNav.className = 'activity-btn';
@@ -203,7 +204,6 @@ test('StudioHost fills mount metadata from the registry and honors explicit over
 
   function assertMount(expectedTitle, nav) {
     assert.deepEqual({ ...context.StudioHost.current() }, { id, title: expectedTitle, navId: nav.id });
-    assert.equal(title.textContent, expectedTitle);
     assert.ok(nav.className.split(/\s+/).includes('active'));
     assert.equal(nav.getAttribute('aria-current'), 'page');
   }
@@ -273,11 +273,12 @@ function popoverActions(popover) {
   return popover.querySelectorAll('[data-ah-open]').map(node => node.dataset.ahOpen);
 }
 
-test('late quota registration updates the mounted runtime popover and opens the real quota center', async () => {
+test('late quota registration updates the sidebar runtime popover and opens the real quota center', async () => {
   const { context, document, add, load } = sandbox();
-  add('tabbar');
+  const slot = add('sidebar-runtime-slot');
   load('shell-registry', 'agent-hub');
   const runtime = context.AgentHub.mountTopbar();
+  assert.equal(runtime.parentNode, slot);
   const popover = document.getElementById('agent-hub-runtime-popover');
   assert.ok(popover);
   const before = popoverActions(popover);
@@ -303,9 +304,9 @@ test('late quota registration updates the mounted runtime popover and opens the 
   context.QuotaCommandCenter.close();
 });
 
-test('all studio and topbar modules register into a shared shell without duplicate actions', () => {
+test('all studio and shell slot modules register into a shared shell without duplicate actions', () => {
   const { context, document, add, load } = sandbox();
-  add('tabbar');
+  add('sidebar-runtime-slot');
   load('shell-registry', 'agent-hub', 'command-palette', 'studio-host');
   context.AgentHub.mountTopbar();
   const registry = context.RAShellRegistry;
@@ -318,12 +319,12 @@ test('all studio and topbar modules register into a shared shell without duplica
     assert.equal(studio.commandId, action, module);
     assert.equal(typeof studio.open, 'function', module);
   }
-  for (const [module, id] of topbarModules) {
+  for (const [module, id] of shellSlotModules) {
     if (module !== 'agent-hub' && !studios.some(([name]) => name === module)) load(module);
-    assert.ok(ids(registry.listTopbarItems()).includes(id), module);
+    assert.ok(ids(registry.listShellSlots()).includes(id), module);
   }
   assert.deepEqual(ids(registry.listStudios()).sort(), studios.map(([, id]) => id).sort());
-  assert.deepEqual(ids(registry.listTopbarItems()).sort(), topbarModules.map(([, id]) => id).sort());
+  assert.deepEqual(ids(registry.listShellSlots()).sort(), shellSlotModules.map(([, id]) => id).sort());
 
   const expectedActions = new Set([...initialActions, ...studios.map(([, , action]) => action)]);
   assert.deepEqual(popoverActions(popover).sort(), [...expectedActions].sort());
@@ -338,14 +339,13 @@ test('all studio and topbar modules register into a shared shell without duplica
 test('quota center and StudioHost load and open a studio without the registry', async () => {
   const { context, document, add, load } = sandbox();
   add('view-studio');
-  const title = add('shell-page-title');
   load('quota-command-center', 'studio-host');
   assert.equal(context.RAShellRegistry, undefined);
   await context.QuotaCommandCenter.open();
   const studio = document.getElementById('quota-command-modal');
   assert.ok(studio);
   assert.equal(context.StudioHost.isMounted(studio), true);
-  assert.equal(title.textContent, '配额调度总控');
+  assert.equal(context.StudioHost.current().title, '配额调度总控');
   assert.ok(context.QuotaCommandCenter.getState().overview, 'overview fetched successfully');
   context.QuotaCommandCenter.close();
   assert.equal(context.QuotaCommandCenter.getState().open, false);

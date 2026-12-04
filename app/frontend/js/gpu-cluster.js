@@ -27,22 +27,26 @@
   let pendingNodeSave = null;
   let topbarNodesRequested = false;
   const idleNodes = new Set();
+  const freeCardsByNode = new Map();
 
   function paintShellBadges() {
     const topbar = document.getElementById('shell-gpu-pill');
     const sidebar = document.getElementById('nav-studio-gpu');
     const warning = idleNodes.size > 0;
     const count = registeredNodes?.size;
+    const freeCards = Array.from(freeCardsByNode.values()).reduce((total, cards) => total + cards, 0);
     const status = count === undefined ? '' : `已登记 ${count} 个节点`;
     const label = ['服务器 GPU', status, warning ? '有空转封号告警' : ''].filter(Boolean).join('，');
     for (const [button, badge] of [[topbar, topbar?.querySelector('.shell-gpu-badge')],
       [sidebar, document.getElementById('nav-gpu-badge')]]) {
       if (!button || !badge) continue;
-      button.setAttribute('aria-label', label);
+      const showFreeCards = !topbar && freeCardsByNode.size > 0;
+      const badgeLabel = showFreeCards ? label + '，已探查节点空闲 ' + freeCards + ' 张卡' : label;
+      button.setAttribute('aria-label', badgeLabel);
       badge.hidden = count === undefined && !warning;
       badge.dataset.alert = String(warning);
-      badge.textContent = warning ? '' : String(count ?? '');
-      badge.title = label;
+      badge.textContent = warning ? '' : showFreeCards ? freeCards + ' 空闲' : String(count ?? '');
+      badge.title = badgeLabel;
     }
   }
 
@@ -52,6 +56,9 @@
     registeredNodes = new Map(nodes.map(node => [node.alias.toLowerCase(), Boolean(node.banned)]));
     for (const key of idleNodes) {
       if (registeredNodes.get(key) !== false) idleNodes.delete(key);
+    }
+    for (const key of freeCardsByNode.keys()) {
+      if (registeredNodes.get(key) !== false) freeCardsByNode.delete(key);
     }
     paintShellBadges();
   }
@@ -71,7 +78,12 @@
 
   function mountTopbar() {
     const tabbar = document.getElementById('tabbar');
-    if (!tabbar) return null;
+    if (!tabbar) {
+      const nav = document.getElementById('nav-studio-gpu');
+      if (!nav || !document.getElementById('nav-gpu-badge')) return null;
+      initializeShellBadges();
+      return nav;
+    }
     const mounted = document.getElementById('shell-gpu-pill');
     if (mounted) return mounted;
     const button = document.createElement('button');
@@ -86,13 +98,17 @@
     button.addEventListener('click', () => open({trigger: button, initialTab: 'auto'}));
     const spacer = tabbar.querySelector('.tabbar-spacer');
     tabbar.insertBefore(button, spacer?.nextSibling ?? tabbar.querySelector('#act-chat'));
+    initializeShellBadges();
+    return button;
+  }
+
+  function initializeShellBadges() {
     paintShellBadges();
     if (!topbarNodesRequested && registeredNodes === null) {
       topbarNodesRequested = true;
       // 首屏只读本地登记。任何远端探查均由面板内的操作触发。
       void refreshShellNodes();
     }
-    return button;
   }
 
   function evaluateLocalAlerts(gpus = [], apps = []) {
@@ -644,11 +660,13 @@
       })();
     }
 
-    function applyProbeAlert(key, sequence, alerted) {
+    function applyProbeBadge(key, sequence, alerted, freeCards) {
       if (sequence < (appliedAlertSequences.get(key) ?? 0)) return;
       appliedAlertSequences.set(key, sequence);
       if (alerted && registeredNodes?.get(key) === false) idleNodes.add(key);
       else idleNodes.delete(key);
+      if (registeredNodes?.get(key) === false && Number.isInteger(freeCards)) freeCardsByNode.set(key, freeCards);
+      else freeCardsByNode.delete(key);
     }
 
     function clearVerdict() {
@@ -1366,7 +1384,8 @@
             if (result.status === 'banned') overviewBanned.add(key);
             if (result.status === 'unregistered') hasUnregistered = true;
             if (result.status === 'ok' || result.status === 'banned' || result.status === 'unregistered') {
-              applyProbeAlert(key, sequence, result.status === 'ok' && alerted.has(key));
+              applyProbeBadge(key, sequence, result.status === 'ok' && alerted.has(key),
+                result.status === 'ok' ? result.free_gpus?.length : undefined);
             }
           }
           paintShellBadges();
@@ -1435,7 +1454,7 @@
         success(data) {
           const key = node.alias.toLowerCase();
           const alerts = data.zero_util_alerts ?? evaluateLocalAlerts(data.gpus, data.apps);
-          applyProbeAlert(key, sequence, alerts.some(countsTowardIdleBadge));
+          applyProbeBadge(key, sequence, alerts.some(countsTowardIdleBadge), data.free_gpus?.length);
           paintShellBadges();
           singleProbes.set(key, {sequence, data});
           probe = data;

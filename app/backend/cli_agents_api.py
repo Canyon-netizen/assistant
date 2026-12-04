@@ -65,6 +65,8 @@ def register_cli_agent_routes(app) -> None:
             raise HTTPException(status_code=400, detail=info.get("message") or "本地 Agent 未安装")
 
         cleaned_model = str(body.model or "").strip()
+        if provider == "minimax_code" and cleaned_model in ("", info.get("default_model", "")):
+            cleaned_model = "minimax/MiniMax-M3.1-Flash"
         with cfg_mod._CONFIG_LOCK:
             previous_llm = cfg_mod.config.llm
             candidate_llm = copy.deepcopy(previous_llm)

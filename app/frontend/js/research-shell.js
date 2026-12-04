@@ -4,7 +4,11 @@
   const STAGES = {literature:'文献调研',idea:'形成想法',idea_review:'想法评审',design:'实验设计',experiment:'实验与复现',writing:'论文写作',submission:'论文投稿',paper_review:'论文审稿',rebuttal:'审稿回复 (Rebuttal)',framing:'课题构思'};
   const TASKS = {pending:'待办',in_progress:'进行中',completed:'用户标记完成'};
   const RUNS = {pending:'等待执行',running:'执行中',ok:'执行完成',partial:'部分完成',failed:'执行失败',interrupted:'运行中断'};
-  const PAGES = {home:'今天',projects:'课题与关注方向',papers:'论文库与笔记',proactive:'代办与面板',workflows:'研究执行',chat:'科研对话',history:'对话历史',skills:'技能工具',files:'文件索引',discovery:'每日发现',reading:'阅读',ideas:'构思',reports:'汇报',tasks:'代办与面板',studio:'专业工作台'};
+  const PAGES = {home:'今天',projects:'我的项目',papers:'知识库 · 文档与笔记',proactive:'代办与面板',workflows:'研究执行',chat:'对话',history:'对话历史',skills:'技能库',files:'知识库 · 本地索引',discovery:'每日发现',reading:'资料与精读',ideas:'构思与推演',reports:'汇报',tasks:'代办与面板',studio:'专业工作台'};
+  const SIDEBAR_KEY = 'ra_sidebar_collapsed_v1';
+  const narrowSidebar = window.matchMedia?.('(max-width: 768px)');
+  let sidebarCollapsed = false;
+  try { sidebarCollapsed = localStorage.getItem(SIDEBAR_KEY) === 'true'; } catch {}
   const STAGE_NEXT = {
     literature:'先圈定一处需要补查的文献空白',
     idea:'先挑出一条可以证伪的核心假说',
@@ -26,7 +30,7 @@
   let serial = 0, state = {}, observationTimer, toastTimer;
   let capabilityDrawerChoice, quickstartChoice;
   const el = name => document.getElementById(name);
-  const button = (action, label, extra='') => `<button type="button" class="shell-button" data-home-action="${action}" ${extra}>${label}</button>`;
+  const button = (action, label, extra='') => `<button type="button" class="shell-button ${(extra.match(/class="([^"]*)"/)||[])[1]||''}" data-home-action="${action}" ${extra.replace(/class="[^"]*"/,'')}>${label}</button>`;
   const hint = text => `<p class="shell-empty">${esc(text)}</p>`;
   function toast(message, tone='info') {
     if(!document.body)return;
@@ -180,12 +184,113 @@
   function todayData(data) {
     const keys=['must_read','waiting','in_progress'];
     if(Object.prototype.hasOwnProperty.call(data,'blog_picks'))keys.push('blog_picks');
+    if(Object.prototype.hasOwnProperty.call(data,'daily_todos'))keys.push('daily_todos');
     return {sections:Object.fromEntries(keys.map(key=>{
       const section=data[key];
       return [key,section && ['ok','unavailable','not_configured'].includes(section.status) && Array.isArray(section.items)
         && section.items.every(item=>item && typeof item==='object' && !Array.isArray(item))
         ? section : {status:'unavailable',items:[],reason:'这一栏的数据无法判读'}];
     }))};
+  }
+  let todoBusy=false, todoSettingsOpen=false;
+  const todoObjects = value => Array.isArray(value)?value.filter(x=>x && typeof x==='object' && !Array.isArray(x)):[];
+  function todayDateLabel() {
+    const now=new Date();
+    return `${now.getMonth()+1} 月 ${now.getDate()} 日 · 周${'日一二三四五六'[now.getDay()]}`;
+  }
+  function dailyTodosSection(section) {
+    if(state.today?.error || section.status==='unavailable')return `<section class="shell-card shell-today-section shell-daily-todos" data-today-section="daily_todos"><h2>📋 今日待办</h2>${hint('没读到：'+(state.today?.error||section.reason||'这一栏暂不可用'))}${button('refresh','重试')}</section>`;
+    const settings=section.settings||{}, items=todoObjects(section.items), briefing=section.latest_briefing;
+    const done=t=>t.task_status==='completed'||t.status==='completed';
+    const normalize=title=>String(title||'').replace(/\s+/g,'').toLowerCase();
+    const pendingTitles=new Set(items.filter(t=>!done(t)).map(t=>normalize(t.title)));
+    const recs=todoObjects(section.recommendations).filter(r=>(!r.status||r.status==='pending')&&!pendingTitles.has(normalize(r.title)));
+    const doneCount=items.filter(done).length;
+    const overdue=t=>!done(t)&&(t.status==='overdue'||(t.due_at&&t.due_at<Date.now()/1000));
+
+    return `<section class="shell-card shell-today-section shell-daily-todos" data-today-section="daily_todos">
+      <div class="shell-todo-heading"><h2>📋 今日待办 <span class="shell-todo-progress${items.length&&doneCount===items.length?' is-all-done':''}">${items.length?`已完成 ${doneCount}/${items.length}`:'0 项'}</span></h2><div>${button('todo-generate-briefing','✨ 生成简报')}${button('todo-toggle-settings','⚙ 偏好',`aria-expanded="${todoSettingsOpen}"`)}${button('tasks','全部任务 →')}</div></div>
+      <form class="shell-todo-add-form" data-todo-form="add"><input type="text" name="title" maxlength="300" placeholder="添加一条今日待办，按回车保存…" required><input type="time" name="due_time" value="${esc(settings.default_due_time||'18:00')}" aria-label="截止时间"><button type="submit" class="shell-button shell-todo-add-btn">＋ 添加</button></form>
+      <div class="shell-todo-list">${items.length?items.map(t=>`<div class="shell-todo-item${done(t)?' is-done':''}">${button('todo-toggle',done(t)?'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8l3 3 7-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>':'',`class="shell-todo-check" aria-pressed="${done(t)}" data-task-id="${esc(t.id)}" data-next-status="${done(t)?'pending':'completed'}" aria-label="${done(t)?'重开':'完成'} ${esc(t.title)}"`)}<div><strong>${esc(t.title)}</strong> <span class="shell-todo-time">${esc(t.due_display_local||(t.is_today===false&&t.due_at?date(t.due_at):t.due_time_local||(t.due_at?date(t.due_at):'未设截止时间')))}</span>${overdue(t)?'<span class="shell-todo-overdue">已逾期</span>':!done(t)&&t.is_today===false?'<span class="shell-todo-tag">跨日进行中</span>':''}</div>${button('todo-delete','删除',`class="shell-todo-del" data-task-id="${esc(t.id)}"`)}</div>`).join(''):hint('今天还没有待办事项。你可以在上方自己添加，或从下方采纳简报推荐。')}</div>
+      <div class="shell-todo-recs">${recs.length?`<div class="shell-todo-recs-box"><h3>✨ AI 建议补充</h3><span class="shell-todo-recs-sub">点「加入」才会进入上方待办</span>${recs.map(r=>`<div class="shell-todo-rec-item"><div><strong>${esc(r.title)}</strong> <span class="shell-todo-time">${esc(r.suggested_time)}</span><p>${esc(r.reason)}</p></div><div>${button('todo-accept-rec','＋ 加入',`class="shell-todo-accept-btn" data-rec-id="${esc(r.id)}"`)}${button('todo-dismiss-rec','忽略',`class="shell-todo-dismiss-btn" data-rec-id="${esc(r.id)}"`)}</div></div>`).join('')}</div>`:briefing?hint('今日简报推荐已全部处理'):''}</div>
+      ${briefing?.markdown?`<details class="shell-todo-briefing-fold"><summary>今日简报 · ${esc(briefing.date)} ${briefing.mode==='llm'?'<span class="shell-todo-mode is-llm">AI 总结</span>':briefing.mode==='fallback'?'<span class="shell-todo-mode is-fallback">本地汇总</span>':''}</summary>${briefing.mode==='fallback'&&briefing.fallback_reason?`<p class="shell-todo-fallback">本次模型未返回（${esc(briefing.fallback_reason)}），已用本地课题与任务线索生成汇总</p>`:''}<pre class="shell-todo-briefing-pre">${esc(briefing.markdown)}</pre></details>`:''}
+      <div class="shell-todo-settings"${todoSettingsOpen?'':' hidden'}><form data-todo-form="settings">
+        <label>默认截止时间<input type="time" name="default_due_time" value="${esc(settings.default_due_time||'18:00')}" required></label>
+        <label>默认提前提醒<select name="default_remind_before_minutes">${[0,30,60,1440].map(n=>`<option value="${n}"${n===Number(settings.default_remind_before_minutes??60)?' selected':''}>${n} 分钟</option>`).join('')}</select></label>
+        <label>每次简报推荐上限<input type="number" name="max_recommended_tasks" min="1" max="5" value="${esc(settings.max_recommended_tasks||3)}" required></label>
+        <label>日常关注重点<input type="text" name="custom_focus" maxlength="500" value="${esc(settings.custom_focus||'')}"></label>
+        <label class="shell-todo-checkbox"><input type="checkbox" name="ask_feishu_calendar"${settings.ask_feishu_calendar?' checked':''}>飞书推送简报/待办时询问是否加入飞书日历</label>
+        <p>飞书日历：${settings.feishu_calendar_authorized?'已授权':'未授权（会在飞书端先询问确认）'}</p><button type="submit" class="shell-button">保存设置</button>
+      </form></div><p class="shell-todo-status" role="status"></p></section>`;
+  }
+  // 只替换待办区；paint 的缓存保留论文反馈条。
+  function paintTodos() {
+    const old=el('research-home')?.querySelector('.shell-daily-todos');
+    if(!old)return;
+    const box=document.createElement('div');box.innerHTML=dailyTodosSection(state.today.sections.daily_todos);
+    old.replaceWith(box.children[0]);
+  }
+  function todoNotice(message,tone) {
+    const node=el('research-home')?.querySelector('.shell-todo-status');
+    if(node)node.textContent=message;
+    toast(message,tone);
+  }
+  async function todoWrite(url,method,body,update) {
+    if(todoBusy)return;
+    todoBusy=true;
+    const token=serial;
+    const controls=el('research-home').querySelector('.shell-daily-todos')?.querySelectorAll('button')||[];
+    controls.forEach(b=>b.disabled=true);
+    const generating=url.endsWith('/briefing/generate');
+    const generateButton=Array.from(controls).find(b=>b.dataset.homeAction==='todo-generate-briefing');
+    if(generating&&generateButton)generateButton.textContent='生成中…';
+    try {
+      const response=await fetch(url,{method,headers:{'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});
+      const data=await response.json();
+      if(!response.ok||data?.status!=='ok')throw new Error(typeof data?.detail==='string'?data.detail:typeof data?.reason==='string'?data.reason:'操作未完成，请重试');
+      if(token!==serial)return;
+      const previous=state.today.sections.daily_todos;
+      let section={...previous};
+      if(data.state) {
+        section={...section,...data.state,items:todoObjects(data.state.today_todos),recommendations:todoObjects(data.state.pending_recommendations)};
+      } else section=update(section,data);
+      const oldIds=new Set(todoObjects(previous.items).map(t=>t.id));
+      const rows=[...(state.tasks?.rows||[]).filter(t=>!oldIds.has(t.id)),...todoObjects(section.items).filter(t=>t.task_status!=='completed'&&t.status!=='completed').map(t=>({...t,task_status:t.task_status||'pending'}))];
+      state.tasks={...state.tasks,rows};
+      state.today={...state.today,sections:{...state.today.sections,daily_todos:section}};
+      const host=el('shell-today');if(host)host.todayState=state.today;
+      const message=generating?(data.summary||'今日简报已更新')
+        :url.endsWith('/accept')?(data.accept_status==='already_in_todos'?'该事项已在今日待办中':'已加入今日待办')
+        :url.endsWith('/dismiss')?'已忽略该建议'
+        :url.endsWith('/settings')?'待办与简报偏好已保存'
+        :method==='DELETE'?'已删除该待办'
+        :method==='PATCH'?(body.status==='completed'?'已标记为完成':'已恢复为待办'):'已添加到今日待办';
+      paintTodos();paint();todoNotice(message,'success');
+    } catch(error) {todoNotice(error.message||'操作未完成，请重试','error');}
+    finally {todoBusy=false;controls.forEach(b=>b.disabled=false);if(generating&&generateButton)generateButton.textContent='✨ 生成简报';}
+  }
+  function todoSubmit(event) {
+    const form=event.target.closest('[data-todo-form]');if(!form)return;
+    event.preventDefault();
+    const field=name=>Array.from(form.querySelectorAll('input,select')).find(n=>n.name===name);
+    if(form.dataset.todoForm==='add') {
+      const title=field('title').value.trim();if(!title)return;
+      return todoWrite('/api/daily-todos','POST',{title,due_time:field('due_time').value},s=>s);
+    }
+    const body={default_due_time:field('default_due_time').value,default_remind_before_minutes:Number(field('default_remind_before_minutes').value),max_recommended_tasks:Number(field('max_recommended_tasks').value),custom_focus:field('custom_focus').value,ask_feishu_calendar:field('ask_feishu_calendar').checked};
+    return todoWrite('/api/daily-todos/settings','PATCH',body,(s,d)=>({...s,settings:{...s.settings,...d.settings}}));
+  }
+  function todoAction(target) {
+    const a=target.dataset.homeAction, taskId=target.dataset.taskId, recId=target.dataset.recId;
+    if(a==='todo-toggle-settings') {
+      todoSettingsOpen=!todoSettingsOpen;
+      target.setAttribute('aria-expanded',String(todoSettingsOpen));
+      el('research-home').querySelector('.shell-todo-settings').hidden=!todoSettingsOpen;return;
+    }
+    if(a==='todo-toggle')return todoWrite('/api/proactive/task-reminders/'+encodeURIComponent(taskId),'PATCH',{status:target.dataset.nextStatus},(s,d)=>({...s,items:s.items.map(t=>t.id===taskId?{...t,...d.task,status:target.dataset.nextStatus,task_status:target.dataset.nextStatus}:t)}));
+    if(a==='todo-delete')return todoWrite('/api/proactive/task-reminders/'+encodeURIComponent(taskId),'DELETE',undefined,s=>({...s,items:s.items.filter(t=>t.id!==taskId)}));
+    if(a==='todo-accept-rec'||a==='todo-dismiss-rec')return todoWrite('/api/daily-todos/recommendations/'+encodeURIComponent(recId)+(a==='todo-accept-rec'?'/accept':'/dismiss'),'POST',{},s=>s);
+    if(a==='todo-generate-briefing')return todoWrite('/api/daily-todos/briefing/generate','POST',{push_im:false},s=>s);
   }
   function todaySection(key,title,render,empty) {
     const today=state.today, section=today?.sections?.[key];
@@ -284,7 +389,7 @@
     if(host.todayState===state.today && host.projectState===state.projects)return;
     host.todayState=state.today;host.projectState=state.projects;
     const columns=el('shell-today-sections');
-    columns.innerHTML=todaySection('must_read','今日必读',items=>`<div class="shell-today-papers">${items.slice(0,5).map(p=>`<div>${window.PaperCard.html({...p,analysis:p.analysis||{why:p.why}},{compact:true,feedback:true})}${p.id?`<div class="shell-today-paper-actions">${button('read-paper','📖 精读',`data-paper-id="${esc(p.id)}"`)}${button('paper','在库里打开',`data-paper-id="${esc(p.id)}"`)}</div>`:''}</div>`).join('')}</div>`,'今天没有要先看的论文')
+    columns.innerHTML=(state.today?.sections?.daily_todos?dailyTodosSection(state.today.sections.daily_todos):'')+todaySection('must_read','今日必读',items=>`<div class="shell-today-papers">${items.slice(0,5).map(p=>`<div>${window.PaperCard.html({...p,analysis:p.analysis||{why:p.why}},{compact:true,feedback:true})}${p.id?`<div class="shell-today-paper-actions">${button('read-paper','📖 精读',`data-paper-id="${esc(p.id)}"`)}${button('paper','在库里打开',`data-paper-id="${esc(p.id)}"`)}</div>`:''}</div>`).join('')}</div>`,'今天没有要先看的论文')
       +(state.today?.sections?.blog_picks?todaySection('blog_picks','📰 今日精选博客',blogCards,'今天没有精选博客'):'')
       +`<div class="shell-home-grid">${todaySection('waiting','在等你决定',items=>items.map(item=>`<button type="button" class="shell-status-card" data-home-action="tasks"><strong>${esc(item.title)}</strong><span>来自：${esc(item.from)}</span><span>要你做什么：${esc(item.ask)}</span>${item.since?`<span>从 ${esc(sinceDate(item.since))} 起</span>`:''}</button>`).join(''),'当前没有待决定事项')}
       ${todaySection('in_progress','进行中',items=>items.map(item=>`<article class="shell-status-card"><strong>${esc(item.title)}</strong><p>在哪：${esc(item.where)}</p><p>状态：${esc(item.state)}</p></article>`).join(''),'当前没有进行中的事项')}</div>`;
@@ -313,7 +418,7 @@
   function paint() {
     const host=el('research-home');if(!host)return;
     if(!el('shell-home-saved'))host.innerHTML=`
-      <div class="shell-page-head"><div><div class="shell-eyebrow">个人研究空间</div><h1>今天</h1><p>从研究目标出发，整理文献、安排任务、查看产物。</p></div><div class="shell-head-actions">${button('new-project','＋ 新课题')}${button('chat','打开对话')}${button('refresh','重新读取')}${button('onboarding', '✨ 新手配置')}${button('quick-guide','? 使用指南')}</div></div>
+      <div class="shell-page-head"><div><div class="shell-eyebrow">个人研究空间</div><div class="shell-today-title"><h1>今天</h1><span class="shell-today-date">${todayDateLabel()}</span></div><p>先定下今天要推进的事，再处理文献、博客与课题进展。</p></div><div class="shell-head-actions">${button('new-project','＋ 新项目')}${button('chat','打开对话')}${button('refresh','刷新')}${button('onboarding', '✨ 新手配置','aria-label="新手引导"')}${button('quick-guide','? 使用指南','aria-label="? 指南"')}</div></div>
       <div id="shell-today"></div>
       <section id="shell-capabilities" class="shell-capabilities" aria-label="当前能力">
         <details class="shell-cap-drawer">
@@ -352,16 +457,16 @@
       </details>
       <div class="shell-home-grid">
         <section class="shell-card"><div class="shell-card-head"><h2>继续课题 <span>${count('projects')}</span></h2>${button('projects','全部课题 →')}</div>
-          ${content('projects',rows=>rows.slice(0,3).map(p=>`<button class="shell-project-row" data-home-action="project" data-project-id="${esc(p.id)}"><div><strong>${esc(p.title)}</strong><p>${esc(p.objective)}</p></div><span class="shell-pill">${esc(STAGES[p.stage])}</span><span class="shell-row-arrow" aria-hidden="true">→</span></button>`).join(''),'还没有课题。新建一个课题，记录你想解决的问题。')}
+          ${content('projects',rows=>rows.slice(0,3).map(p=>`<button class="shell-project-row" data-home-action="project" data-project-id="${esc(p.id)}"><div><strong>${esc(p.title)}</strong><p>${esc(p.objective.trim() || p.workspace_dir || '未填写说明')}</p></div><span class="shell-pill">${esc(STAGES[p.stage])}</span><span class="shell-row-arrow" aria-hidden="true">→</span></button>`).join(''),'还没有课题。新建一个课题，记录你想解决的问题。')}
           <div class="shell-card-foot">研究阶段由你维护。</div></section>
         <section class="shell-card" data-home-card="tasks"><div class="shell-card-head"><h2>待推进任务 <span>${count('tasks')}</span></h2>${button('tasks','查看任务 →')}</div>
           ${tasksMarkup}
           <div class="shell-card-foot">${tasksFoot}</div></section>
       </div>
-      <section class="shell-card"><div class="shell-card-head"><div><h2>最近研究产物</h2><p>文件、运行与人工验收分别核对。</p></div></div>${content('artifacts',rows=>window.ProjectArtifacts.cards(rows,true),'尚无已登记的终态产物。')}</section>
+      <section class="shell-card"><div class="shell-card-head"><div><h2>最近研究产物</h2><p>已保存的论文、报告与复核产物</p></div></div>${content('artifacts',rows=>window.ProjectArtifacts.cards(rows,true),'还没有登记的研究产物')}</section>
       <section class="shell-card shell-runs"><div class="shell-card-head"><div><h2>最近执行记录</h2><p>查看执行记录与产物，再核对科研证据。</p></div>${button('runs','全部运行 →')}</div>
-        ${content('runs',rows=>rows.map(r=>`<button class="shell-run-row" data-home-action="run" data-run-id="${esc(r.run_id)}"><strong>${esc(r.name)}</strong><span class="shell-pill${['failed','interrupted','partial'].includes(r.status)?' shell-pill--warn':''}">${esc(RUNS[r.status])}</span><span>${r.steps.filter(s=>s.output_path).length} 个产物引用</span><time>${esc(date(r.started_at))}</time><span aria-hidden="true">→</span></button>`).join(''),'尚无保存的运行记录。选择研究流程后，可在这里找回产物。')}
-      </section><p class="shell-home-note">首页读取保存的数据与已有状态；生成方案和执行流程都由你发起。</p>`;
+        ${content('runs',rows=>rows.map(r=>`<button class="shell-run-row" data-home-action="run" data-run-id="${esc(r.run_id)}"><strong>${esc(r.name)}</strong><span class="shell-pill${['failed','interrupted','partial'].includes(r.status)?' shell-pill--warn':''}">${esc(RUNS[r.status])}</span><span>${r.steps.filter(s=>s.output_path).length} 个产物引用</span><time>${esc(date(r.started_at))}</time><span aria-hidden="true">→</span></button>`).join(''),'还没有工作流运行记录，运行后可在这里回看产物（尚无保存的运行）')}
+      </section><p class="shell-home-note">按自己的节奏推进，研究进展会保存在这里。</p>`;
   }
   async function request(url, envelope=true) {
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
@@ -380,7 +485,7 @@
       ['model','/api/chat/status',modelData,false],
       ['library','/api/papers/stats',libraryData],
       ['projects','/api/research-projects',data=>{
-        if(!Array.isArray(data.projects)||data.projects.some(p=>!p||!id(p.id)||typeof p.title!=='string'||typeof p.objective!=='string'||!Object.hasOwn(STAGES,p.stage)||!['active','archived'].includes(p.status)))throw new Error('课题列表无法判读');
+        if(!Array.isArray(data.projects)||data.projects.some(p=>!p||!id(p.id)||typeof p.title!=='string'||typeof p.objective!=='string'||(p.workspace_dir!==undefined&&typeof p.workspace_dir!=='string')||!Object.hasOwn(STAGES,p.stage)||!['active','archived'].includes(p.status)))throw new Error('课题列表无法判读');
         return {rows:data.projects.filter(p=>p.status==='active')};}],
       ['tasks','/api/proactive/task-reminders',data=>{
         if(!Array.isArray(data.tasks)||data.tasks.some(t=>!t||!id(t.id)||typeof t.title!=='string'||!TASKS[t.task_status]||!Number.isFinite(t.due_at)))throw new Error('任务列表无法判读');
@@ -466,6 +571,7 @@
     }
     if(event.target.closest('[data-artifact-run]'))return window.ProjectArtifacts.action(event);
     const target=event.target.closest('[data-home-action]');if(!target)return;
+    if(target.dataset.homeAction.startsWith('todo-'))return todoAction(target);
     try {
       switch(target.dataset.homeAction) {
         case 'refresh':return refresh();
@@ -475,7 +581,9 @@
         case 'onboarding':
           if(document.getElementById('onboarding-modal') && typeof window.openOnboarding==='function')return await window.openOnboarding?.();
           return toast('新手配置向导暂未就绪，可前往设置配置模型和飞书机器人。');
-        case 'new-project':return await window.ProjectWorkbench.open();
+        case 'new-project':
+          if(typeof window.ProjectContext?.openNewProject==='function')return await window.ProjectContext.openNewProject();
+          return await window.ProjectWorkbench?.open?.();
         case 'project':return await window.ProjectWorkbench.open(target.dataset.projectId);
         case 'copilot-chat': {
           const project=state.projects?.rows?.[0];
@@ -529,12 +637,38 @@
       }
     } catch(error){window.Chat?.toast('打开未完成：'+error.message,'warn');}
   }
+  function isSidebarCollapsed() {
+    return narrowSidebar?.matches
+      ? !document.body?.classList?.contains?.('shell-nav-open')
+      : sidebarCollapsed;
+  }
+  function syncSidebar() {
+    document.body?.classList?.toggle?.('shell-sidebar-collapsed', sidebarCollapsed);
+    const expanded = String(!isSidebarCollapsed());
+    el('sidebar-collapse-btn')?.setAttribute('aria-expanded', expanded);
+    el('shell-nav-toggle')?.setAttribute('aria-expanded', expanded);
+  }
+  function toggleSidebar() {
+    const opening = isSidebarCollapsed();
+    const focusInSidebar = el('activity')?.contains?.(document.activeElement);
+    const focusOnToggle = document.activeElement === el('shell-nav-toggle');
+    if (narrowSidebar?.matches) {
+      document.body?.classList?.toggle?.('shell-nav-open', opening);
+    } else {
+      sidebarCollapsed = !opening;
+      try { localStorage.setItem(SIDEBAR_KEY, String(sidebarCollapsed)); } catch {}
+    }
+    syncSidebar();
+    if (opening && focusOnToggle) el('sidebar-collapse-btn')?.focus?.();
+    if (!opening && focusInSidebar) el('shell-nav-toggle')?.focus?.();
+  }
   function location(name) {
     const studio=name==='studio'?window.StudioHost?.current?.():null;
-    if(document.body)document.body.dataset.activeView=studio?.id?'studio:'+studio.id:name;
-    const title=el('shell-page-title');if(title)title.textContent=studio?.title||PAGES[name]||'科研助手';
+    const activeView=studio?.id?'studio:'+studio.id:name;
+    if(document.body)document.body.dataset.activeView=activeView;
+    const title=el('shell-page-title');if(title)title.textContent=studio?.title||PAGES[name]||'Nexus';
     document.querySelectorAll('[data-activity]').forEach(btn=>{
-      const selected=!studio&&btn.dataset.activity===name;
+      const selected=!studio&&btn.dataset.activity===(name==='files'?'papers':name);
       btn.classList[selected?'add':'remove']('active');
       if(selected)btn.setAttribute('aria-current','page');else btn.removeAttribute('aria-current');
     });
@@ -547,16 +681,22 @@
       button?.classList.add('active');
       button?.setAttribute('aria-current','page');
     }
-    document.body?.classList.remove('shell-nav-open');
-    el('shell-nav-toggle')?.setAttribute('aria-expanded','false');
-    const papersTitle=el('shell-papers-title');if(papersTitle)papersTitle.textContent='论文库与笔记';
+    if(document.body) {
+      document.body.classList?.remove?.('shell-nav-open');
+      if (el('sidebar-collapse-btn')) syncSidebar();
+      else el('shell-nav-toggle')?.setAttribute('aria-expanded','false');
+    }
+    window.ProjectContext?.syncActiveHighlight?.(activeView);
     const proactiveTitle=el('shell-proactive-title');if(proactiveTitle)proactiveTitle.textContent=PAGES[name]||'代办与面板';
   }
   function open(name) {
     if(name==='ideation')name='ideas';
     try {
-      if(['home','projects','papers','reading','ideas','files','workflows','chat','history','skills'].includes(name))window.Chat.setActivity(name);
-      else window.ProactiveClient.openTab({discovery:'papers',reports:'daily',tasks:'tasks'}[name]);
+      if(['home','projects','papers','reading','ideas','files','workflows','chat','history','skills'].includes(name)) {
+        window.Chat.setActivity(name);
+      } else {
+        window.ProactiveClient.openTab({discovery:'papers',reports:'daily',tasks:'tasks'}[name]);
+      }
       location(name);
     } catch(error){window.Chat?.toast('打开未完成：'+error.message,'warn');}
   }
@@ -680,7 +820,8 @@
     function setMenuOpen(open) {
       menu.style.maxHeight = '';
       if (open) {
-        const topBound = Math.max(8, el('tabbar')?.getBoundingClientRect?.().bottom || 56);
+        const tabbarEl = el('tabbar');
+        const topBound = tabbarEl ? Math.max(8, tabbarEl.getBoundingClientRect?.().bottom || 56) : 12;
         const anchorTop = wrap.getBoundingClientRect?.().top;
         if (Number.isFinite(anchorTop) && anchorTop > topBound) {
           menu.style.maxHeight = Math.max(140, Math.floor(anchorTop - topBound - 12)) + 'px';
@@ -746,12 +887,25 @@
       event.stopPropagation();
     });
   }
-  window.ResearchShell={refresh,open,location,toast};
+  window.ResearchShell={refresh,open,location,toast,toggleSidebar,isSidebarCollapsed};
   window.addEventListener('activity-changed',event=>location(event.detail.name));
   document.addEventListener('DOMContentLoaded',()=>{
     el('research-home')?.addEventListener('click',action);
-    el('shell-nav-toggle')?.addEventListener('click',()=>{
-      const open=document.body.classList.toggle('shell-nav-open');el('shell-nav-toggle').setAttribute('aria-expanded',String(open));
+    el('research-home')?.addEventListener('submit',todoSubmit);
+    syncSidebar();
+    el('shell-nav-toggle')?.addEventListener('click',toggleSidebar);
+    el('sidebar-collapse-btn')?.addEventListener('click',toggleSidebar);
+    narrowSidebar?.addEventListener?.('change',()=>{
+      document.body.classList.remove('shell-nav-open');
+      syncSidebar();
+    });
+    document.addEventListener('keydown', event => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+          event.key !== '\\' || !(event.metaKey || event.ctrlKey) || event.altKey) return;
+      const modals = document.querySelectorAll('dialog[open], [aria-modal="true"], .mp-bg.open, .settings-bg.open, .onboarding-bg.open, .profile-modal-bg.open, #appearance-studio');
+      if ([...modals].some(modal => modal.getClientRects().length && window.getComputedStyle(modal).visibility !== 'hidden')) return;
+      event.preventDefault();
+      if (!event.repeat) toggleSidebar();
     });
     setupAntigravityComposer();
     // 配置模块会写入全名；头像只显示首字，完整名称继续在其 title 内。

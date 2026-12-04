@@ -337,6 +337,7 @@
     const bar = el('studio-keepalive-bar');
     if (!bar) return;
     const tabsSlot = el('studio-keepalive-tabs') || bar;
+    bar.classList?.toggle?.('is-single-studio', kept.size === 1);
     bar.hidden = kept.size === 0;
     if (bar.hidden) closeSwitcherMenu();
     for (const entry of kept.values()) {
@@ -377,16 +378,21 @@
         mounting = false;
       }
     }
-    if (document.body) document.body.dataset.activeView = id ? 'studio:' + id : 'studio';
+    const view = id ? 'studio:' + id : 'studio';
+    if (document.body) document.body.dataset.activeView = view;
     const pageTitle = el('shell-page-title');
     if (pageTitle) pageTitle.textContent = title || '专业工作台';
     document.querySelectorAll('.activity-btn, [data-activity], .shell-studio-btn').forEach(clearNav);
-    if (navId) {
-      el(navId)?.classList.add('active');
-      el(navId)?.setAttribute('aria-current', 'page');
+    const navButton = (navId && el(navId)) || [...document.querySelectorAll('[data-studio-view]')]
+      .find(button => button.dataset.studioView === id);
+    navButton?.classList.add('active');
+    navButton?.setAttribute('aria-current', 'page');
+    if (document.body?.classList?.contains?.('shell-nav-open')) window.ResearchShell?.toggleSidebar?.();
+    else {
+      document.body?.classList?.remove?.('shell-nav-open');
+      el('shell-nav-toggle')?.setAttribute('aria-expanded', 'false');
     }
-    document.body?.classList.remove('shell-nav-open');
-    el('shell-nav-toggle')?.setAttribute('aria-expanded', 'false');
+    window.ProjectContext?.syncActiveHighlight?.(view);
     renderTabs();
   }
 

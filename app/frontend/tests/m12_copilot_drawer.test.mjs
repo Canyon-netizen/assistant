@@ -22,7 +22,7 @@ class TestEvent {
 }
 
 // 复用 MiniDom 的选择器与 classList，补上节点搬移、焦点和键盘冒泡。
-function harness({platform = 'MacIntel', savedWidth, storageDenied, loading, noTabbar} = {}) {
+function harness({platform = 'MacIntel', savedWidth, storageDenied, loading, noTabbar = true, noMain = false} = {}) {
   function listen(target) {
     const listeners = new Map();
     target.addEventListener = (type, fn, options) => {
@@ -141,10 +141,11 @@ function harness({platform = 'MacIntel', savedWidth, storageDenied, loading, noT
   root.parentNode = document;
   root.append(document.head, document.body);
   document.activeElement = document.body;
-  const main = document.body.appendChild(node('main', {id: 'main'}));
+  const main = node('main', {id: 'main'});
+  if (!noMain) document.body.appendChild(main);
   const tabbar = node('header', {id: 'tabbar'});
   const newButton = node('button', {id: 'btn-new'});
-  if (!noTabbar) main.append(tabbar);
+  if (!noTabbar) (noMain ? document.body : main).append(tabbar);
   tabbar.append(node('strong', {id: 'shell-page-title'}), newButton);
   const banner = node('div', {id: 'designer-banner', cls: 'designer-banner hidden'});
   const composer = node('div', {id: 'composer'});
@@ -160,16 +161,14 @@ function harness({platform = 'MacIntel', savedWidth, storageDenied, loading, noT
   const panels = parsed.panels.map(panel => node('section', {
     id: panel.id, cls: panel.cls, attrs: {'data-view-panel': panel.name},
   }));
-  const original = [tabbar, ...panels, banner, composer].sort((a, b) =>
+  const original = [...panels, banner, composer].sort((a, b) =>
     html.indexOf('id="' + a.id + '"') - html.indexOf('id="' + b.id + '"'));
-  for (const child of original.slice(1)) main.append(document.createComment(child.id), child, '\n');
+  for (const child of original) main.append(document.createComment(child.id), child, '\n');
   for (const entry of parsed.buttons) {
     const button = node('button', {
       id: entry.id, cls: entry.cls, attrs: {'data-activity': entry.activity}, dataset: {activity: entry.activity},
     });
-    (entry.id === 'act-chat' || entry.id === 'act-history' ? tabbar : document.body).insertBefore(
-      button, (entry.id === 'act-chat' || entry.id === 'act-history') ? newButton : null,
-    );
+    document.body.appendChild(button);
   }
 
   let attributeChanged;
@@ -254,7 +253,7 @@ function assertClosed(h, chatVisible) {
 }
 
 test('DOMContentLoaded 装载顶栏按钮，重复 mount 只装载一次', () => {
-  const h = harness({loading: true});
+  const h = harness({loading: true, noTabbar: false, noMain: true});
   assert.equal(h.get('shell-copilot-toggle'), null);
   h.document.dispatchEvent(new TestEvent('DOMContentLoaded'));
   const toggle = h.get('shell-copilot-toggle');
@@ -270,8 +269,30 @@ test('DOMContentLoaded 装载顶栏按钮，重复 mount 只装载一次', () =>
   assert.equal(h.get('copilot-dock-shell'), null);
 });
 
-test('顶栏缺失时跳过初始化', () => {
-  const h = harness({loading: true, noTabbar: true});
+test('无顶栏时主画布挂载右上角副驾驶，抽屉占满主画布高度', () => {
+  const h = harness();
+  assert.equal(h.get('tabbar'), null);
+  const toggle = h.get('shell-copilot-toggle');
+  assert.equal(toggle.parentNode, h.main);
+  assert.ok(toggle.classList.contains('shell-corner-btn--right'));
+  assert.equal(toggle.getAttribute('aria-label'), '副驾驶');
+  assert.equal(toggle.getAttribute('aria-controls'), 'copilot-dock-shell');
+  assert.equal(toggle.querySelector('[fill="currentColor"]').getAttribute('d'), 'M12 16V4h5z');
+  h.drawer.mount();
+  assert.equal(h.document.querySelectorAll('#shell-copilot-toggle').length, 1);
+  const styles = h.get('ra-copilot-styles').textContent;
+  assert.match(styles, /#main > #shell-copilot-toggle\.shell-corner-btn--right\s*\{[^}]*inset-block-start:\s*8px;[^}]*inset-inline:\s*auto 8px;/);
+  assert.match(styles, /#main:not\(:has\(> #tabbar\)\) > #copilot-dock-shell\s*\{\s*grid-area:\s*1 \/ 3;/);
+  h.win.setActivity('papers');
+  toggle.click();
+  assertDocked(h);
+  assert.equal(h.get('copilot-dock-shell').style.getPropertyValue('--copilot-top'), '0px');
+  h.drawer.close();
+  assertClosed(h, false);
+});
+
+test('主画布与旧顶栏均缺失时跳过初始化', () => {
+  const h = harness({loading: true, noMain: true});
   h.document.dispatchEvent(new TestEvent('DOMContentLoaded'));
   h.drawer.mount();
   h.drawer.open();
@@ -314,7 +335,7 @@ for (const view of ['workflows', 'papers']) {
 
 test('真实 setActivity 切换工作台后同步恢复聊天，切到聊天后还原原位', () => {
   const h = harness();
-  h.sideClick('workflows');
+  h.win.setActivity('workflows');
   const original = h.main.childNodes.slice();
   h.drawer.open();
   assert.equal(h.get('copilot-context-badge').textContent, '当前视图：研究执行');
@@ -337,9 +358,9 @@ test('真实 setActivity 切换工作台后同步恢复聊天，切到聊天后�
 
 test('共享主动面板入口和日报、周报、任务内页更新上下文', async () => {
   const h = harness();
-  h.sideClick('workflows');
+  h.win.setActivity('workflows');
   h.drawer.open();
-  h.sideClick('reports');
+  h.win.ResearchShell.open('reports');
   assertDocked(h);
   assert.equal(h.get('copilot-context-badge').textContent, '当前视图：汇报');
   assert.equal(h.chips()[0], '把本期汇报提炼为组会 3 条结论');
@@ -432,7 +453,7 @@ test('宽度限制支持存储异常，键盘调整仍可用', () => {
 });
 
 test('打开、拖动和窗口缩放均按主区宽度限位，窄屏浮层跟随顶栏底边', () => {
-  const h = harness({savedWidth: '580'});
+  const h = harness({savedWidth: '580', noTabbar: false});
   let mainWidth = 800;
   let barBottom = 61;
   h.main.getBoundingClientRect = () => ({width: mainWidth});
@@ -473,7 +494,7 @@ for (const [platform, modifier, other, hint, aria] of [
   ['Win32', 'ctrlKey', 'metaKey', 'Ctrl L', 'Control+L Control+Shift+L'],
 ]) {
   test(platform + ' 的快捷键打开和关闭抽屉，聊天页聚焦输入框', () => {
-    const h = harness({platform});
+    const h = harness({platform, noTabbar: false});
     const toggle = h.get('shell-copilot-toggle');
     assert.equal(toggle.children.find(node => node.tagName === 'KBD').textContent, hint);
     assert.equal(toggle.getAttribute('aria-keyshortcuts'), aria);

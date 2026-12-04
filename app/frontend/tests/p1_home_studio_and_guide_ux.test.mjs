@@ -455,23 +455,17 @@ function cssRule(css, selector) {
   return rule[2];
 }
 
-function pixelValue(rule, property) {
-  const declaration = rule.match(new RegExp(`(?:^|;)\\s*${property}\\s*:\\s*(\\d+)px\\s*(?:;|$)`));
-  assert.ok(declaration, '缺少像素值 ' + property);
-  return Number(declaration[1]);
-}
-
-test('1280px 顶栏间距、工作台菜单层级及首页和预算样式契约', () => {
+test('无顶栏工作台为两侧按钮预留空间，并保留切换菜单层级与首页样式', () => {
+  const html = read('../index.html');
   const cursor = read('../css/cursor-overhaul.css').replace(/\/\*[\s\S]*?\*\//g, '');
   const shell = read('../css/research-shell.css');
-  const desktop = cursor.match(/@media\s*\(min-width:\s*1280px\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/);
-  assert.ok(desktop, '缺少 1280px 媒体查询');
-  const runtimeWidth = pixelValue(cssRule(desktop[1], '#tabbar #shell-runtime-pill'), 'max-width');
-  assert.ok(runtimeWidth >= 220 && runtimeWidth <= 260, `运行胶囊宽度为 ${runtimeWidth}px`);
-  const tabbar = cssRule(desktop[1], '#tabbar');
-  assert.ok(pixelValue(tabbar, 'gap') >= 6);
-  assert.ok(pixelValue(tabbar, 'padding-inline') >= 16);
-  assert.match(cssRule(cursor, '#tabbar #shell-subagents-pill'), /(?:^|;)\s*order:\s*4\s*;/);
+  assert.doesNotMatch(html, /<[^>]+\bid="tabbar"/);
+  assert.match(html, /<main id="main">\s*<button[^>]*id="shell-nav-toggle"[\s\S]*?<section id="view-studio"[^>]*data-view-panel="studio"/);
+  assert.match(cssRule(cursor, '#studio-keepalive-bar'),
+    /padding-inline-start:\s*max\(10px, calc\(8px \+ var\(--shell-corner-offset, 0px\)\)\)/);
+  assert.match(cssRule(cursor, 'body:not(.copilot-docked) #main:has(> .shell-corner-btn--right) #studio-keepalive-bar'),
+    /padding-inline-end:\s*42px/);
+  assert.match(cssRule(cursor, '.ra-studio-switcher-menu'), /max-width:\s*min\(300px, calc\(100vw - 24px\)\)/);
   assert.match(cssRule(cursor, '#studio-keepalive-bar'), /(?:^|;)\s*overflow:\s*visible\s*;/);
   assert.match(cssRule(cursor, '.ra-studio-switcher-menu'), /(?:^|;)\s*z-index:\s*var\(--z-dropdown\)\s*;/);
   for (const selector of ['.shell-quickstart-fold', '.shell-tasks-covered', '.shell-today-paper-actions', '.br-quota-callout']) {

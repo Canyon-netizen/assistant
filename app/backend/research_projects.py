@@ -5,7 +5,11 @@ import hashlib
 import json
 import math
 import re
+import shutil
 import sqlite3
+import stat
+import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import Future
@@ -45,23 +49,54 @@ def revision(value):
     return value
 
 
+def _valid_workspace_text(value):
+    return (isinstance(value, str) and len(value.strip()) <= 1024
+            and not any(char in value for char in ('\x00', '\r', '\n')))
+
+
+def _workspace_path(value):
+    if not _valid_workspace_text(value):
+        raise ValueError('工作区路径须为至多 1024 字符的文本，且不能含空字符或换行')
+    raw = value.strip()
+    if not raw:
+        return ''
+    try:
+        return str(Path(raw).expanduser().resolve(strict=False))
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError('工作区路径无效') from exc
+
+
 def fields(body, *, creating=False):
-    allowed = {'title', 'objective', 'stage'} | ({'request_id'} if creating else {'revision', 'status'})
-    if set(body) - allowed or (creating and not {'title', 'objective', 'request_id'} <= set(body)):
+    allowed = {'title', 'objective', 'stage', 'workspace_dir'} | (
+        {'request_id', 'create_folder'} if creating else {'revision', 'status'})
+    if set(body) - allowed or (creating and 'request_id' not in body):
         raise ValueError('项目字段不完整或含不支持的字段')
     out = dict(body)
-    for key, limit in (('title', 120), ('objective', 3000)):
+    for key, minimum, limit in (('title', 1, 120), ('objective', 0, 3000)):
         if key in out:
             value = out[key]
-            if not isinstance(value, str) or not 1 <= len(value.strip()) <= limit:
-                raise ValueError(f'{key} 须为 1 至 {limit} 字符的文本')
+            if not isinstance(value, str) or not minimum <= len(value.strip()) <= limit:
+                raise ValueError(f'{key} 须为 {minimum} 至 {limit} 字符的文本')
             out[key] = value.strip()
+    if 'workspace_dir' in out:
+        out['workspace_dir'] = _workspace_path(out['workspace_dir'])
     if 'stage' in out and out['stage'] not in STAGES:
         raise ValueError('未知的科研阶段')
     if 'status' in out and out['status'] not in ('active', 'archived'):
         raise ValueError('项目状态须为 active 或 archived')
     if creating:
         out['request_id'] = identifier(out['request_id'])
+        if type(out.get('create_folder', False)) is not bool:
+            raise ValueError('create_folder 须为布尔值')
+        if 'title' not in out:
+            if not out.get('workspace_dir'):
+                raise ValueError('请提供项目标题或工作区路径')
+            name = Path(body['workspace_dir'].strip()).expanduser().name
+            title = name.strip()[:120].rstrip()
+            if not title:
+                raise ValueError('无法从工作区路径取得目录名，请提供项目标题')
+            out['title'] = title
+        out.setdefault('objective', '')
         out.setdefault('stage', 'literature')
     else:
         revision(out.get('revision'))
@@ -83,11 +118,19 @@ def _project(row):
     except (ValueError, KeyError, TypeError) as exc:
         raise ProjectStorageError('项目记录无法判读') from exc
     data.pop('request_hash')
+    if not _valid_workspace_text(data.get('workspace_dir')):
+        data['workspace_dir'] = ''
     return data
 
 
 def _request_digest(values):
     return hashlib.sha256(json.dumps(values, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def _creation_digest(values):
+    # 保留旧请求在没有工作区配置时的回执摘要。
+    return _request_digest({key: value for key, value in values.items()
+                            if key not in ('workspace_dir', 'create_folder') or value})
 
 
 def _fork_fields(body, paper_id, max_papers):
@@ -131,7 +174,17 @@ class ProjectStore:
         conn = sqlite3.connect(str(self.path), timeout=5)
         conn.row_factory = sqlite3.Row
         try:
-            conn.execute('CREATE TABLE IF NOT EXISTS research_projects (id TEXT PRIMARY KEY, title TEXT NOT NULL, objective TEXT NOT NULL, stage TEXT NOT NULL, status TEXT NOT NULL, revision INTEGER NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL, request_hash TEXT NOT NULL)')
+            conn.execute("""CREATE TABLE IF NOT EXISTS research_projects (
+                id TEXT PRIMARY KEY, title TEXT NOT NULL, objective TEXT NOT NULL,
+                stage TEXT NOT NULL, status TEXT NOT NULL, revision INTEGER NOT NULL,
+                created_at REAL NOT NULL, updated_at REAL NOT NULL, request_hash TEXT NOT NULL,
+                workspace_dir TEXT NOT NULL DEFAULT '')""")
+            columns = 'PRAGMA table_info(research_projects)'
+            if not any(row['name'] == 'workspace_dir' for row in conn.execute(columns)):
+                conn.execute('BEGIN IMMEDIATE')
+                if not any(row['name'] == 'workspace_dir' for row in conn.execute(columns)):
+                    conn.execute("ALTER TABLE research_projects ADD COLUMN workspace_dir TEXT NOT NULL DEFAULT ''")
+                conn.commit()
             conn.execute('CREATE TABLE IF NOT EXISTS project_tasks (project_id TEXT NOT NULL, task_id TEXT NOT NULL, title_at_link TEXT NOT NULL, linked_at REAL NOT NULL, PRIMARY KEY(project_id,task_id))')
             conn.commit()
             yield conn
@@ -181,7 +234,7 @@ class ProjectStore:
     def create(self, body, *, connection=None):
         values = fields(body, creating=True)
         pid = values.pop('request_id')
-        digest = _request_digest(values)
+        digest = _creation_digest(values)
         with self.connection() if connection is None else nullcontext(connection) as conn:
             if connection is None:
                 conn.execute('BEGIN IMMEDIATE')
@@ -191,14 +244,26 @@ class ProjectStore:
                 if previous['request_hash'] != digest:
                     raise ProjectConflict('创建请求号已绑定另一份内容；本次未另建项目')
                 return dict(result, replayed=True)
-            return dict(self._insert(conn, pid, values, digest), replayed=False)
+            result = self._insert(conn, pid, values, digest)
+            if values.get('workspace_dir'):
+                folder = Path(values['workspace_dir'])
+                if values.get('create_folder', False):
+                    if folder.is_file():
+                        raise ValueError('目标路径是已存在的文件，无法作为工作区文件夹')
+                    folder.mkdir(parents=True, exist_ok=True)
+                elif not folder.is_dir():
+                    raise ValueError('工作区文件夹不存在，请先选择已有目录或勾选自动创建文件夹')
+            return dict(result, replayed=False)
 
     def _insert(self, conn, pid, values, digest):
         if conn.execute('SELECT count(*) FROM research_projects').fetchone()[0] >= MAX_PROJECTS:
             raise ValueError(f'最多保存 {MAX_PROJECTS} 个项目（含归档）')
         now = time.time()
-        conn.execute('INSERT INTO research_projects VALUES (?,?,?,?,?,?,?,?,?)',
-                     (pid, values['title'], values['objective'], values['stage'], 'active', 1, now, now, digest))
+        conn.execute('''INSERT INTO research_projects
+            (id, title, objective, stage, status, revision, created_at, updated_at, request_hash, workspace_dir)
+            VALUES (?,?,?,?,?,?,?,?,?,?)''',
+                     (pid, values['title'], values['objective'], values['stage'], 'active', 1,
+                      now, now, digest, values.get('workspace_dir', '')))
         return self.read(conn, pid)
 
     def fork_project(self, source_pid, body):
@@ -208,7 +273,7 @@ class ProjectStore:
         identifier(source_pid)
         values = _fork_fields(body, paper_id, MAX_PAPERS)
         pid = values.pop('request_id')
-        digest = _request_digest({'source_project_id': source_pid, **values})
+        digest = _creation_digest({'source_project_id': source_pid, **values})
         shelf = PaperShelfStore(self.path)
         with shelf.connection() as conn:
             DirectionStore._prepare(conn)
@@ -227,6 +292,7 @@ class ProjectStore:
                         raise ValueError('分拆回执摘要不符')
                 except (TypeError, ValueError) as exc:
                     raise ProjectStorageError('课题分拆回执损坏') from exc
+                result['project'].setdefault('workspace_dir', '')
                 return dict(result, replayed=True)
 
             source = self.read(conn, source_pid)
@@ -272,9 +338,26 @@ class ProjectStore:
         with self.connection() as conn:
             conn.execute('BEGIN IMMEDIATE')
             current = self.read(conn, pid); self.check_version(current, expected)
-            values.update(revision=current['revision']+1, updated_at=time.time())
-            conn.execute('UPDATE research_projects SET '+','.join(k+'=?' for k in values)+' WHERE id=?', (*values.values(),pid))
+            updated = {**current, **values, 'revision': current['revision'] + 1, 'updated_at': time.time()}
+            conn.execute('''UPDATE research_projects SET title=:title, objective=:objective, stage=:stage,
+                status=:status, workspace_dir=:workspace_dir, revision=:revision, updated_at=:updated_at
+                WHERE id=:id''', updated)
             return self.read(conn, pid)
+
+    def delete(self, pid, *, expected_revision=None, allow_active=False):
+        identifier(pid)
+        with self.connection() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            current = self.read(conn, pid)
+            if expected_revision is not None:
+                self.check_version(current, expected_revision)
+            if not allow_active and current['status'] != 'archived':
+                raise ProjectConflict('只能永久删除已归档的科研项目，请先归档')
+            for table in ('project_tasks', 'project_directions', 'project_papers'):
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                    conn.execute(f'DELETE FROM {table} WHERE project_id=?', (pid,))
+            conn.execute('DELETE FROM research_projects WHERE id=?', (pid,))
+            return current
 
     def link(self, pid, body, *, remove=False):
         identifier(pid)
@@ -502,11 +585,71 @@ def suggest_fork(source_pid: str, body: dict | None = None) -> dict:
                 fallback_reason=reason)
 
 
-def register_research_project_routes(app):
-    from fastapi import HTTPException
+def _workspace_defaults():
+    home = Path.home()
+    default_root = home / 'NexusWorkspaces'
+    candidates = []
+    for root in (default_root, home / 'code', home / 'Projects', home / 'workspace'):
+        try:
+            entries = list(root.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.name.startswith('.'):
+                continue
+            try:
+                info = entry.stat()
+                if stat.S_ISDIR(info.st_mode):
+                    candidates.append((info.st_mtime_ns, entry.name, str(entry.resolve(strict=False))))
+            except (OSError, RuntimeError):
+                continue
+    candidates.sort(key=lambda item: (-item[0], item[1], item[2]))
+    return dict(status='ok', default_root=str(default_root.resolve(strict=False)), home_dir=str(home),
+                suggested_dirs=[dict(name=name, path=path) for _, name, path in candidates[:8]])
+
+
+def _system_folder_picker():
+    unavailable = '系统文件夹选择器不可用，请手动输入工作区路径'
+    if sys.platform == 'darwin':
+        commands = [['osascript', '-e', 'POSIX path of (choose folder with prompt "选择项目工作区文件夹")']]
+    elif sys.platform == 'win32':
+        script = ("$ErrorActionPreference = 'Stop'; "
+                  '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; '
+                  'Add-Type -AssemblyName System.Windows.Forms; '
+                  '$dialog = New-Object System.Windows.Forms.FolderBrowserDialog; '
+                  '$dialog.Description = "Select project workspace folder"; '
+                  'if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) '
+                  '{ [Console]::WriteLine($dialog.SelectedPath) }')
+        commands = [['powershell.exe', '-NoProfile', '-STA', '-Command', script]]
+    elif sys.platform.startswith('linux'):
+        commands = [['zenity', '--file-selection', '--directory'],
+                    ['kdialog', '--getexistingdirectory']]
+    else:
+        commands = []
+    for command in commands:
+        executable = shutil.which(command[0])
+        if executable is None:
+            continue
+        try:
+            result = subprocess.run([executable, *command[1:]], capture_output=True,
+                                    encoding='utf-8', timeout=300, check=False)
+        except (OSError, subprocess.TimeoutExpired, UnicodeError):
+            continue
+        if result.returncode == 0:
+            return result.stdout.rstrip('\r\n') or None
+        if sys.platform == 'darwin' and ('-128' in result.stderr or 'User canceled' in result.stderr):
+            return None
+        if sys.platform.startswith('linux') and result.returncode == 1 and not result.stderr.strip():
+            return None
+    raise ProjectStorageError(unavailable)
+
+
+def register_research_project_routes(app, *, folder_picker=None):
+    from fastapi import Depends, HTTPException
     from fastapi.responses import JSONResponse
     from app.backend.objective_drafting import draft_objective
     from app.backend.paper_tasks import TaskSourceError
+    from app.backend.security import require_local_origin
 
     def call(operation):
         try:
@@ -541,6 +684,20 @@ def register_research_project_routes(app):
         result = call(lambda: ProjectStore().fork_project(project_id, body))
         return JSONResponse(result, status_code=200 if result['replayed'] else 201)
 
+    @app.get('/api/research-projects/workspace-defaults')
+    def workspace_defaults():
+        return JSONResponse(call(_workspace_defaults), headers={'Cache-Control': 'no-store'})
+
+    @app.post('/api/research-projects/pick-folder', dependencies=[Depends(require_local_origin)])
+    def pick_folder():
+        def pick():
+            picker = _system_folder_picker if folder_picker is None else folder_picker
+            selected = picker()
+            path = _workspace_path(str(selected)) if selected else ''
+            return dict(cancelled=not path, path=path, name=Path(path).name if path else '')
+
+        return call(pick)
+
     @app.get('/api/research-projects/{project_id}')
     def read_project(project_id: str):
         return call(lambda: {'project': project_detail(project_id)})
@@ -548,6 +705,10 @@ def register_research_project_routes(app):
     @app.patch('/api/research-projects/{project_id}')
     def update_project(project_id: str, body: dict):
         return call(lambda: {'project': ProjectStore().update(project_id, body)})
+
+    @app.delete('/api/research-projects/{project_id}')
+    def delete_project(project_id: str, revision: int | None = None):
+        return call(lambda: {'deleted': ProjectStore().delete(project_id, expected_revision=revision)})
 
     @app.put('/api/research-projects/{project_id}/tasks')
     def link_task(project_id: str, body: dict):

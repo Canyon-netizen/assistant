@@ -250,10 +250,11 @@ def find_agent_binary(provider: str) -> Optional[str]:
 
 def _minimax_model_names() -> List[str]:
     """仅提取模型列表的标识符，配置中的其余字段不交给 YAML 解析器。"""
-    sections = {"model_order": [], "whitelist": []}
+    sections = {"model_order": [], "models": [], "whitelist": []}
     section = None
     section_indent = 0
     model_id = re.compile(r"""["']?(?:minimax/)?(MiniMax-[A-Za-z0-9][A-Za-z0-9._-]*)["']?""", re.I)
+    model_key = re.compile(r"""["']?(?:minimax/)?(MiniMax-[A-Za-z0-9][A-Za-z0-9._-]*)["']?\s*:""", re.I)
     try:
         with (Path.home() / ".minimax" / "config.yaml").open(encoding="utf-8", errors="replace") as config:
             for line in config:
@@ -261,27 +262,36 @@ def _minimax_model_names() -> List[str]:
                 if not raw.strip() or raw.startswith("#"):
                     continue
                 indent = len(line) - len(raw)
-                header = re.match(r"(model_order|whitelist)\s*:", raw)
+                header = re.match(r"(model_order|whitelist|models)\s*:", raw)
                 if header:
                     section, section_indent = header[1], indent
                     inline = raw[header.end():].partition("#")[0].strip()
-                    if inline.startswith("[") and inline.endswith("]"):
+                    if section != "models" and inline.startswith("[") and inline.endswith("]"):
                         for item in inline[1:-1].split(","):
                             if match := model_id.fullmatch(item.strip()):
                                 sections[section].append("minimax/" + match[1])
                     continue
-                if section is not None and raw.startswith("- ") and indent >= section_indent:
+                if section == "models":
+                    if indent <= section_indent:
+                        section = None
+                    elif match := model_key.match(raw):
+                        sections["models"].append("minimax/" + match[1])
+                elif section is not None and raw.startswith("- ") and indent >= section_indent:
                     if match := model_id.fullmatch(raw[2:].partition("#")[0].strip()):
                         sections[section].append("minimax/" + match[1])
                 else:
                     section = None
     except OSError:
         return []
-    return list(dict.fromkeys(sections["model_order"] + sections["whitelist"]))
+    ordered = list(dict.fromkeys(sections["model_order"] + sections["models"] + sections["whitelist"]))
+    preferred = next((m for m in ordered if m.lower() == "minimax/minimax-m3.1-flash"), None)
+    if preferred is not None:
+        ordered = [preferred, *(m for m in ordered if m != preferred)]
+    return ordered
 
 
 _MINIMAX_KNOWN_MODELS = (
-    "minimax/MiniMax-M3.1-Flash", "minimax/MiniMax-M3",
+    "minimax/MiniMax-M3.1-Flash", "minimax/MiniMax-M4", "minimax/MiniMax-M3",
     "minimax/MiniMax-M2.7-highspeed", "minimax/MiniMax-M2.7",
 )
 
@@ -971,7 +981,7 @@ def _iter_minimax_exec(
     ]
     if model:
         cmd += ["--model", model if "/" in model else f"minimax/{model}"]
-    if effort is not None and (not model or "m3.1" in model.lower()):
+    if effort is not None and (not model or "m3.1" in model.lower() or "m4" in model.lower()):
         cmd += ["--effort", effort]
 
     sem = _PROVIDER_SEMAPHORES["minimax_code"]
@@ -1399,6 +1409,7 @@ class CLIAgentClient:
             raise RuntimeError(f"本机未找到 {spec['label']}（{spec['binary']}），请先安装并登录")
         self.provider = key
         self.supports_dynamic_tools = key == "codex_cli"
+        self.supports_text_tools = not self.supports_dynamic_tools
         self.binary = binary
         self._spec = CLI_AGENT_SPECS[key]
         cleaned_model = str(model or "").strip()

@@ -67,7 +67,6 @@ EXPECTED_UNLOADED = {
     #   `if (typeof checkForUpdate === 'function') { … }`
     #   被 `typeof` 守卫包着 ⇒ **永不触发**，而守卫本身看不出来。
     # 待决：加载它（守卫就变成真调用），还是删掉调用点。
-    "update.js",
 }
 
 #: 每个悬空文件都要有处置说明（第 4 条判据）。
@@ -91,10 +90,7 @@ DISPOSITION_NOTES = {
         "（`profile.js` 是另一个文件且已加载，别认错。）",
     "settings-import.js":
         "待决：无调用点。接它要先定「从哪导入、导入什么」。",
-    "update.js":
-        "待决：唯一有调用点的一个 —— `assembler.js:235` 的 "
-        "`typeof checkForUpdate === 'function'`。被守卫包着 ⇒ 永不触发。"
-        "加载它（守卫就变成真调用），或删掉那个调用点。",
+
 }
 
 

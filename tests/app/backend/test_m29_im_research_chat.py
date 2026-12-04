@@ -197,7 +197,10 @@ def test_desktop_history_project_context_trace_and_reset(offline, monkeypatch, t
     for call in observed:
         assert call["enable_tools"] is True
         assert call["tool_context"]["allow_coding_delegate"] is False
-        assert call["tool_context"]["allow_write"] is False
+        assert call["tool_context"]["allow_write"] is True
+        assert {key: call["tool_context"][key] for key in ("im_channel", "im_chat_id", "im_sender_id")} == {
+            "im_channel": "feishu", "im_chat_id": ROOM, "im_sender_id": OWNER,
+        }
         assert call["tool_context"]["web_search_enabled"] is True
         assert call["project_id"] == project["id"]
         assert all(block in call["context_text"] for block in ("视觉方法复现", "个人记忆测试快照", "论文原文片段"))

@@ -316,6 +316,15 @@
   const isOpen = () => !!session && (session.embedded ? window.StudioHost.isMounted(session.dialog) : Boolean(session.dialog.open));
   function close() { session?.close(); }
 
+  // 全局课题切换：工作台已打开时自动跟随，并复用 applyContext 切换 ra_project_workdir_<pid>。
+  window.addEventListener?.('ra:project-changed', event => {
+    const nextId = typeof event?.detail?.projectId === 'string' ? event.detail.projectId.trim() : '';
+    if (!nextId || !isOpen()) return;
+    if (session?.getProjectId?.() === nextId) return;
+    const changed = session?.applyContext?.({projectId: nextId, projectTitle: event?.detail?.project?.title || ''});
+    if (changed) session?.refresh?.();
+  });
+
   function open(context = {}) {
     if (window.StudioHost?.resume?.(STUDIO_ID, context)) return session?.initial;
     if (isOpen()) {
@@ -340,6 +349,12 @@
     const on = (name, type, handler) => find(name).addEventListener(type, handler);
     const trigger = context.trigger || document.activeElement;
     let projectId = clean(context.projectId);
+    let projectTitle = context.projectTitle;
+    if (context.projectId === undefined) {
+      const activeId = window.ProjectContext?.getActiveId?.() || '';
+      if (activeId) projectId = clean(activeId);
+      if (projectTitle === undefined) projectTitle = window.ProjectContext?.getActiveProject?.()?.title || '';
+    }
     let listUrl = JOBS + '?project_id=' + encodeURIComponent(projectId) + '&limit=20';
     const terminal = find('terminal'), launcher = find('agent'), target = find('target');
     const model = find('model'), workdir = find('workdir');
@@ -1092,6 +1107,23 @@
     on('target', 'change', () => paintJob(scope));
     on('handoff', 'submit', handoffJob);
 
+    function activeWorkspaceDir() {
+      const project = window.ProjectContext?.getActiveProject?.();
+      return projectId && project?.id === projectId ? clean(project.workspace_dir) : '';
+    }
+
+    let workspaceDir = activeWorkspaceDir();
+
+    function projectWorkdir(defaultWorkdir) {
+      if (workspaceDir) return workspaceDir;
+      if (typeof defaultWorkdir === 'string') return clean(defaultWorkdir);
+      if (projectId) {
+        try { return window.localStorage.getItem('ra_project_workdir_' + projectId) || ''; }
+        catch { /* 本地存储不可用时使用默认目录。 */ }
+      }
+      return '';
+    }
+
     function applyContext(opts = {}) {
       if (!opts || typeof opts !== 'object') return false;
       let projectChanged = false;
@@ -1108,11 +1140,10 @@
       } else if (projectChanged) {
         note('project', projectId);
       }
-      if (typeof opts.defaultWorkdir === 'string') {
-        workdir.value = clean(opts.defaultWorkdir);
-      } else if (projectChanged && projectId) {
-        try { workdir.value = window.localStorage.getItem('ra_project_workdir_' + projectId) || ''; }
-        catch { /* 本地存储不可用时使用默认目录。 */ }
+      const nextWorkspaceDir = activeWorkspaceDir();
+      if (projectChanged || nextWorkspaceDir !== workspaceDir || typeof opts.defaultWorkdir === 'string') {
+        workspaceDir = nextWorkspaceDir;
+        workdir.value = projectWorkdir(opts.defaultWorkdir);
       }
       if (typeof opts.initialPrompt === 'string' && opts.initialPrompt.trim()) {
         find('task').value = opts.initialPrompt;
@@ -1120,14 +1151,11 @@
       return projectChanged;
     }
     view.applyContext = applyContext;
+    view.getProjectId = () => projectId;
     view.refresh = () => { if (scope) view.initial = refreshQueue(scope); };
 
-    note('project', clean(context.projectTitle));
-    workdir.value = clean(context.defaultWorkdir);
-    if (projectId && typeof context.defaultWorkdir !== 'string') {
-      try { workdir.value = window.localStorage.getItem('ra_project_workdir_' + projectId) || ''; }
-      catch { /* 本地存储不可用时使用默认目录。 */ }
-    }
+    note('project', clean(projectTitle));
+    workdir.value = projectWorkdir(context.defaultWorkdir);
     if (typeof context.initialPrompt === 'string' && context.initialPrompt.trim()) {
       find('task').value = context.initialPrompt;
     }

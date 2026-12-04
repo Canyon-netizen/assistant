@@ -378,7 +378,7 @@ test('菜单排版给副标题和状态点留空间，并受输入框宽度约�
   assert.match(css, /\.ag-menu-item\[role="menuitemcheckbox"\]::after\s*\{[^}]*flex:\s*none/);
 });
 
-test('每次打开加号菜单都按顶栏与输入框之间的空间限高', async () => {
+test('加号菜单根据旧顶栏底边或无顶栏留白重新计算限高', async () => {
   const h = composerHarness();
   h.document.body.insertAdjacentHTML('beforeend', '<header id="tabbar"></header>');
   const tabbar = h.el('tabbar'), wrap = h.el('composer').querySelector('.composer-wrap');
@@ -395,12 +395,20 @@ test('每次打开加号菜单都按顶栏与输入框之间的空间限高', as
   await h.dispatch(plus, 'keydown', {key: 'ArrowDown'});
   assert.equal(menu.style.maxHeight, '140px');
   await h.dispatch(plus, 'keydown', {key: 'Escape'});
-  tabbar.remove();
+  tabbar.rect = {bottom: 0};
   wrap.rect = {top: 300};
   await plus.click();
   assert.equal(menu.style.maxHeight, '232px');
   await plus.click();
+  tabbar.remove();
+  await plus.click();
+  assert.equal(menu.style.maxHeight, '276px');
+  await plus.click();
   wrap.rect = {top: 54};
+  await plus.click();
+  assert.equal(menu.style.maxHeight, '140px');
+  await plus.click();
+  wrap.rect = {top: 12};
   await plus.click();
   assert.equal(menu.style.maxHeight, '', '空间无法计算时使用 CSS 回退');
 });

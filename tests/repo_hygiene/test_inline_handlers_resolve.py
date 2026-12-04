@@ -96,7 +96,7 @@ KNOWN_DEAD_HANDLERS: dict[str, str] = {
 
 #: 负控用的对照：**确实**没被任何页面加载的文件（口径同
 #: `test_frontend_files_are_loaded.py`）—— 拿它验「检测器能把已加载/未加载分开」。
-CONTROL_UNLOADED_JS = "update.js"
+CONTROL_UNLOADED_JS = "multi_window.js"
 
 
 def _read(p: Path) -> str:
@@ -284,7 +284,7 @@ def test_负控_检测器必须真的扫到了handler():
 def test_负控_检测器必须能分清已加载与未加载():
     """拿一个**确实没被加载**的文件做对照。
 
-    `update.js` 没有被任何页面加载（已登记在
+    `multi_window.js` 没有被任何页面加载（已登记在
     `test_frontend_files_are_loaded.py::EXPECTED_UNLOADED`）⇒
     它里面定义的全局名必须被判成「**不可达**」；
     而 `chat.js`（已加载）里的全局名必须被判成「**可达**」。

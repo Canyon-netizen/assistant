@@ -1,17 +1,23 @@
 """本地接力链、提供方额度、预算评估与无模型调用的模拟接口。"""
 from __future__ import annotations
 
+import logging
+import os
 import threading
 import time
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any
+from weakref import WeakKeyDictionary
 
-from fastapi import APIRouter, FastAPI, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, field_validator
 
+from app.backend.token_efficiency_api import _local
+from core import quota_command_center
 from core.budget_governor import (
     BudgetGovernor, BudgetPolicy, ProviderQuota, Role, StorageCorruptError, normalize_provider_chain,
 )
@@ -21,6 +27,10 @@ _PREFIX = "/api/runtime"
 _Tokens = Annotated[int, Field(strict=True, ge=0)]
 _RUNTIME_LOCK = threading.Lock()
 _RUNTIMES: dict[Path, tuple[BudgetGovernor, ModelRelayRouter]] = {}
+_QUOTA_SYNC_LOCK = threading.Lock()
+_QUOTA_SYNC_TIMES: WeakKeyDictionary[ModelRelayRouter, float] = WeakKeyDictionary()
+_QUOTA_SYNC_START_DELAY_S = 2.0
+logger = logging.getLogger(__name__)
 
 
 def _sync_chain(router: ModelRelayRouter, chain: list[dict[str, str]]) -> None:
@@ -34,16 +44,75 @@ def get_runtime_relay_router() -> tuple[BudgetGovernor, ModelRelayRouter]:
     key = governor.relay_path.absolute()
     with _RUNTIME_LOCK:
         runtime = _RUNTIMES.get(key)
-        if runtime is None:
-            runtime = _RUNTIMES[key] = (governor, ModelRelayRouter([], governor=governor))
-        governor, router = runtime
+        if runtime is not None:
+            governor, router = runtime
         try:
             chain, _ = governor.load_relay_settings()
         except StorageCorruptError:
-            pass  # 显式读取策略的接口仍会报告存储错误。
+            if runtime is not None:
+                return runtime  # 显式读取策略的接口仍会报告存储错误。
+            chain = []
+        if runtime is None:
+            router = ModelRelayRouter(chain, governor=governor, persist_circuits=True)
+            runtime = _RUNTIMES[key] = (governor, router)
         else:
             _sync_chain(router, chain)
         return runtime
+
+
+def sync_quota_telemetry_to_router(
+    router: ModelRelayRouter | None = None, *, force: bool = False, min_interval_s: float = 60.0,
+) -> dict[str, Any]:
+    """探测配额并同步熔断状态，按运行时路由器节流。"""
+    synced = {}
+    skipped = False
+    try:
+        if router is None:
+            _, router = get_runtime_relay_router()
+        with _QUOTA_SYNC_LOCK:
+            now = time.monotonic()
+            last_sync = _QUOTA_SYNC_TIMES.get(router)
+            skipped = not force and last_sync is not None and now - last_sync < min_interval_s
+            if not skipped:
+                _QUOTA_SYNC_TIMES[router] = now
+        if not skipped:
+            synced = quota_command_center.sync_telemetry_to_relay_router(router=router)
+    except Exception:
+        logger.debug("无法同步配额遥测到接力路由", exc_info=True)
+    result = {
+        "skipped": skipped,
+        "synced": synced,
+        "circuit_states": router.circuit_states() if router is not None else {},
+    }
+    if not skipped:
+        result["synced_at"] = time.time()
+    return result
+
+
+class _QuotaTelemetrySyncThread(threading.Thread):
+    def __init__(self, router: ModelRelayRouter, interval_s: float) -> None:
+        super().__init__(name="quota-telemetry-sync", daemon=True)
+        self.router = router
+        self.interval_s = interval_s
+        self.stop_event = threading.Event()
+
+    def run(self) -> None:
+        delay = _QUOTA_SYNC_START_DELAY_S
+        while not self.stop_event.wait(delay):
+            sync_quota_telemetry_to_router(self.router, force=False)
+            delay = self.interval_s
+
+    def stop(self) -> None:
+        self.stop_event.set()
+        self.join(timeout=1.0)
+
+
+def start_quota_telemetry_sync(
+    router: ModelRelayRouter, interval_s: float = 180.0,
+) -> _QuotaTelemetrySyncThread:
+    worker = _QuotaTelemetrySyncThread(router, interval_s)
+    worker.start()
+    return worker
 
 
 class _BudgetRelayRoute(APIRoute):
@@ -175,6 +244,25 @@ def register_budget_relay_routes(app: FastAPI) -> None:
 
     app.state.budget_governor = governor
     app.state.budget_relay_router = router
+    lifespan = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def quota_sync_lifespan(application):
+        async with lifespan(application) as state:
+            worker = None
+            if os.environ.get("RA_DISABLE_QUOTA_SYNC") != "1" and "PYTEST_CURRENT_TEST" not in os.environ:
+                worker = start_quota_telemetry_sync(router)
+            try:
+                yield state
+            finally:
+                if worker is not None:
+                    worker.stop()
+
+    app.router.lifespan_context = quota_sync_lifespan
+
+    @routes.post(f"{_PREFIX}/relay/sync-telemetry", dependencies=[Depends(_local)])
+    def sync_relay_telemetry() -> dict:
+        return {"status": "ok", **sync_quota_telemetry_to_router(router, force=True)}
 
     def policy_view(chain: list[dict[str, str]], quotas: list[ProviderQuota], now: float) -> dict:
         return {
@@ -222,24 +310,39 @@ def register_budget_relay_routes(app: FastAPI) -> None:
 
     @routes.get(f"{_PREFIX}/budget/status")
     def get_budget_status() -> dict:
+        now = time.time()
         policy = get_relay_policy()
+        circuits = {
+            provider: {
+                **state,
+                "remaining_s": max(0, int(round(float(state["tripped_until"]) - now)))
+                if state.get("tripped_until_iso") and state.get("tripped_until") else 0,
+            }
+            for provider, state in policy["circuit_states"].items()
+        }
         quotas = {quota["provider"]: quota for quota in policy["provider_quotas"]}
         providers = dict.fromkeys(
             [entry["provider"] for entry in policy["provider_chain"]]
             + list(quotas)
-            + list(policy["circuit_states"])
+            + list(circuits)
         )
         health = {}
         for provider in providers:
             quota = quotas.get(provider)
-            cooling = bool(policy["circuit_states"].get(provider, {}).get("tripped_until_iso"))
+            cooling = bool(circuits.get(provider, {}).get("tripped_until_iso"))
             if quota is None or quota["reset_due"]:
                 state = "unknown"
             else:
                 state = "available" if quota["remaining_tokens"] else "exhausted"
             health[provider] = {"quota_state": state, "circuit_open": cooling}
-        return dict(policy, health=health, active_budget_policy=get_budget_policy()["active_budget_policy"],
-                    relay_audit=router.audit_log[-25:])
+        return dict(
+            policy,
+            circuit_states=circuits,
+            rolling_windows=router.window_states(),
+            health=health,
+            active_budget_policy=get_budget_policy()["active_budget_policy"],
+            relay_audit=router.audit_log[-25:],
+        )
 
     @routes.post(f"{_PREFIX}/budget/evaluate")
     def evaluate_budget(body: BudgetEvaluateRequest) -> dict:
@@ -275,6 +378,7 @@ def register_budget_relay_routes(app: FastAPI) -> None:
 
         simulation = ModelRelayRouter(chain, governor=governor).execute_with_relay(
             fake_call, role=body.role, handoff_context=body.handoff_context.model_dump(),
+            record_successful_use=False,
         )
         return dict(simulation, simulated=True, attempts=attempts)
 

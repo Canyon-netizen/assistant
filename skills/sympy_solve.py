@@ -105,6 +105,8 @@ def run(
                 solutions.append({str(k): sp.sstr(v) for k, v in item.items()})
                 latex.append({sp.latex(k): sp.latex(v) for k, v in item.items()})
             else:
+                if len(variables) == 1 and isinstance(item, tuple) and len(item) == 1:
+                    item = item[0]
                 solutions.append(sp.sstr(item))
                 latex.append(sp.latex(item))
     else:  # 非 list：单解

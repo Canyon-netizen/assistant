@@ -50,6 +50,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
           fetch-depth: 0
 
       - name: Setup Python
@@ -74,6 +75,9 @@ jobs:
       - name: Build (macOS)
         if: matrix.platform == 'macos'
         shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           # build_app.sh 硬依赖 .venv/bin/python（它自己就是这么取解释器的）
@@ -83,21 +87,23 @@ jobs:
           bash packaging/macos/build_app.sh --clean
           # APP_NAME 三个来源现在都读 Info.plist，这里只做一次自检：
           # 名字漂移过一次，产物名对不上时静默产出不了东西。
-          test -d "dist/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' \
-            packaging/macos/Info.plist).app" \
+          APP_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' packaging/macos/Info.plist)"
+          test -d "dist/${APP_NAME}.app" \
             || { echo "构建产物名与 Info.plist 不一致"; exit 1; }
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          TAG="${INPUT_TAG:-$REF_NAME}"
           VERSION="${TAG#v}"
           bash packaging/macos/dmg_build.sh --skip-layout || {
             echo "::warning::DMG 构建失败（通常是 hdiutil 在 runner 上不可用）"
             echo "::warning::退回上传裸 .app"
-            tar -czf "dist/ResearchAssistant-${VERSION}-macos-app.tar.gz" -C dist ResearchAssistant.app
+            tar -czf "dist/${APP_NAME}-${VERSION}-macos-app.tar.gz" -C dist "${APP_NAME}.app"
           }
 
       - name: Build (Windows)
         if: matrix.platform == 'windows'
         shell: pwsh
         env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
           PYTHONUTF8: "1"
           PYTHONIOENCODING: "utf-8"
         run: |
@@ -150,8 +156,8 @@ jobs:
           }
 
           $msiVersion = ""
-          $tagRef = "${{ github.event.inputs.tag }}"
-          if (-not $tagRef) { $tagRef = "${{ github.ref_name }}" }
+          $tagRef = $env:INPUT_TAG
+          if (-not $tagRef) { $tagRef = $env:REF_NAME }
           if ($tagRef -match '^v?([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)$') {
             $msiVersion = $Matches[1]
           }
@@ -167,9 +173,12 @@ jobs:
       - name: Build (Linux)
         if: matrix.platform == 'linux'
         shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -uo pipefail
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          TAG="${INPUT_TAG:-$REF_NAME}"
           VERSION="${TAG#v}" bash packaging/linux/build_appimage.sh || {
             echo "::warning::AppImage 构建失败，脚本应已产出 tar 兜底"
             ls -la dist/ || true
@@ -201,17 +210,26 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
           fetch-depth: 0
 
       - name: Resolve tag
         id: meta
         shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.tag }}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
           else
-            TAG="${GITHUB_REF_NAME}"
+            TAG="$REF_NAME"
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::非法 Release tag：${TAG}，应为 vX.Y.Z"
+            exit 1
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
@@ -238,7 +256,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts
-          merge-multiple: true
+          merge-multiple: false
 
       - name: List what we actually got
         shell: bash
@@ -273,6 +291,18 @@ jobs:
           python scripts/changelog.py --version "${{ steps.meta.outputs.tag }}"
           test -s CHANGELOG.md || { echo "::error::CHANGELOG.md 为空"; exit 1; }
 
+      - name: Gate release artifacts
+        id: gate
+        shell: bash
+        env:
+          ARTIFACTS_DIR: artifacts
+          BUILD_RESULT: ${{ needs.build.result }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          CHANGELOG_PATH: CHANGELOG.md
+        run: |
+          # 模块在 total_files == 0 时输出 ::error:: 并返回 1。
+          python3 -m scripts.ci_release_gate || exit 1
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
@@ -282,3 +312,14 @@ jobs:
           generate_release_notes: true
           files: artifacts/**/*
           fail_on_unmatched_files: false
+          draft: ${{ steps.gate.outputs.draft == 'true' }}
+          make_latest: ${{ steps.gate.outputs.make_latest }}
+
+      - name: Enforce 3-platform completeness
+        if: steps.gate.outputs.is_complete != 'true'
+        env:
+          MISSING_PLATFORMS: ${{ steps.gate.outputs.missing_platforms }}
+          BUILD_RESULT: ${{ needs.build.result }}
+        run: |
+          echo "::error::Release 未满足三端齐全要求（missing=${MISSING_PLATFORMS:-none}, build=${BUILD_RESULT}），已降级为 Draft 草稿且未标记为 Latest"
+          exit 1

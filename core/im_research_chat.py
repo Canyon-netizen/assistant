@@ -9,7 +9,7 @@ import time
 from concurrent.futures import Future, wait
 from contextlib import closing
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Callable, Optional
 from weakref import WeakValueDictionary
 
 from core.async_stream import StreamControl, StreamStopped
@@ -32,6 +32,7 @@ _IM_COMMANDS_CONTEXT = (
     "除直接发送科研问题外，真实支持的斜杠指令及中文别名如下：\n"
     "- /ask <问题>：显式向科研助手提问\n"
     "- /new（别名：新对话、/reset）：开启新的科研对话上下文\n"
+    "- /stop（别名：停止、停止回答、中断）：立即中止当前正在生成的对话\n"
     "- /help（别名：帮助）：查看指令指南\n"
     "- /status（别名：状态）：查看绑定科研项目与待审批工作流节点\n"
     "- /approve <run_id>（同意/批准）与 /reject <run_id> [原因]（拒绝）：审批人工确认节点\n"
@@ -39,10 +40,24 @@ _IM_COMMANDS_CONTEXT = (
     "- /scoop <研究构想>（撞车）：竞品碰撞审计\n"
     "- /sa <目标>（总控）：SuperAgent 任务派单\n"
     "- /gpu [节点别名]（显卡/卡态）：查询实验室 GPU 与主机状态\n"
-    "- /model [引擎/模型]（别名：模型、切换模型）：查看或切换引擎与模型\n"
+    "- /model [引擎/模型]（别名：模型、切换模型）：查看或切换引擎与模型；/model order <引擎顺序>（别名：模型顺序、接力顺序、/relay）可设置额度耗尽时的自动接力顺序（如 /model order mcode codex agy）\n"
     "- /agent [名称] [任务]（别名：智能体、子智能体）：查看或运行自定义子智能体\n"
     "- /squad [名称] [目标]（别名：小队）：查看或运行智能体小队\n"
     "- /arxiv <编号或链接>（添加论文）：向本地论文库添加 arXiv 论文\n"
+    "- /projects [clean-archived]（课题、项目、清理归档）：查看活跃与归档课题，或发起归档清理确认\n"
+    "- /confirm [确认号]（确认、确认删除）：确认永久删除；/cancel [确认号]（取消删除）：取消待删除操作\n"
+    "- /briefing [关注重点]（别名：简报、今日简报、昨日简报）：按固定 5 节格式立即生成科研工作简报，并同步推荐事项至桌面端\n"
+    "- /todo [list | add <事项> [HH:MM] | adopt <序号|all> | done <序号> | cal [序号|all] | cal-allow [序号|all] | cal-deny | settings]（别名：待办、今日待办）：查看或自己决定加入今日待办，并控制是否同步到飞书日历\n"
+    "- /schedule [daily HH:MM [名称] | pause/resume/run/delete <id>]（别名：定时、定时任务）：查看、创建每日 AI 工作简报或管理定时任务\n"
+    "- /issue [list | <标题> | <描述>]（别名：反馈、报错、提issue）：向开发者提交 GitHub Issue 或查看近期反馈\n"
+    "调用 manage_scheduled_tasks 管理定时任务（支持 daily_work_briefing 每日模型总结简报并推送飞书）；调用 manage_today_todos 查看/添加/完成今日待办、采纳或忽略简报推荐及修改设置；在用户明确要求向开发者反馈问题或提建议时调用 report_github_issue 提交 GitHub Issue。"
+    "当前飞书会话已开启受控写入权限。按用户要求调用 manage_research_project 新建、编辑、归档或恢复课题，"
+    "也可为归档课题发起永久删除确认；调用 manage_personal_memory 读写个人研究记忆。\n"
+    "[固定简报格式与飞书日历询问规范]\n"
+    "当用户要求今日简报、昨日简报、工作简报或今日汇总时，先调用 manage_today_todos(action=\"list\") 查看真实待办与记录，"
+    "并严格按固定 5 节输出：一、昨日 / 近期进展；二、当前阻塞与风险；三、已确认待办；四、今日推荐事项（AI 建议，待你确认）；五、今日必读与线索。无真实记录的板块统一写「暂无记录」，严禁编造。"
+    "简报结尾必须主动询问用户：① 想把哪几项（或自己新增什么自定义事项）加入今日待办列表？② 是否允许使用飞书日历将这些待办加入日程？未经用户明确同意不得同步飞书日历。\n"
+    "精读范围限制或当前模型能力可能使工具不可用，只有收到工具成功结果才能报告操作已完成。\n"
     "仅在用户询问可用指令或用法时引用以上真实指令，切勿编造不存在的指令。\n"
     "回复会同时在手机端飞书展示：优先使用简短分段（段间空行）、单层要点列表和加粗小标题，避免宽多列表格和多层缩进列表。\n"
 )
@@ -107,7 +122,15 @@ def reset_im_session(channel, chat_id, sender_id) -> dict:
         return {"status": "ok", "session_id": _mapped_session(get_store(), key, channel, reset=True)}
 
 
-def _generate(question, session, project_id, control):
+def _report_progress(callback, stage, text, **details):
+    if callback is not None:
+        try:
+            callback({"stage": stage, "text": text, **details})
+        except Exception:
+            pass
+
+
+def _generate(question, session, project_id, control, *, channel="", chat_id="", sender_id="", on_progress=None):
     from app.backend import chat
     from app.backend.generation_attempts import ModelGenerationFailed, public_failure
     from app.backend.personal_memory import personal_context
@@ -119,6 +142,7 @@ def _generate(question, session, project_id, control):
     if search_query == question and history and _IM_FOLLOWUP.search(question):
         search_query = f"{history[-1]['content']} {question}"
     control.check()
+    _report_progress(on_progress, "retrieving", "正在检索本地论文与课题上下文…")
     try:
         sources, retrieval = chat.retrieve_sources_detailed(
             search_query, **chat._current_request_options(question, search_query))
@@ -134,7 +158,8 @@ def _generate(question, session, project_id, control):
     effective_project_id = project_status.get("project_id", "") or project_id
     memory_text = chat._append_domain_evolution_context(memory_text, effective_project_id)
     tool_context = {
-        "allow_coding_delegate": False, "allow_write": False,
+        "allow_coding_delegate": False, "allow_write": True,
+        "im_channel": channel, "im_chat_id": chat_id, "im_sender_id": sender_id,
         "web_search_enabled": chat.resolve_web_search(None),
         "project_text": project_text, "project_status": project_status,
         "memory_text": memory_text, "memory_status": memory_status,
@@ -143,26 +168,48 @@ def _generate(question, session, project_id, control):
     provenance = GenerationTrace()
     pieces, think_pieces, tool_trace = [], [], {}
     tool_fallback = None
+    generating = False
+    seen_attempts = 0
+    previous_provider = None
     control.check()
+    _report_progress(on_progress, "thinking", "正在思考并组织回答…")
     with closing(chat.iter_reply_deltas(
         messages, context_text=project_text + memory_text + context_text + _IM_COMMANDS_CONTEXT
         + _runtime_capabilities_note(),
         stream_control=control, provenance=provenance, project_id=effective_project_id,
-        enable_tools=True, tool_context=tool_context, **chat._paper_reply_options(question, sources, scoped),
+        enable_tools=True, tool_context=tool_context, session_handoff=session.get("handoff_summary"),
+        **chat._paper_reply_options(question, sources, scoped),
     )) as stream:
         for event in stream:
             control.check()
+            if on_progress is not None:
+                attempts = provenance.snapshot()["attempts"]
+                for attempt in attempts[seen_attempts:]:
+                    first = attempts[0]["provider"]
+                    current = attempt["provider"]
+                    if first and current and current not in {first, previous_provider}:
+                        _report_progress(on_progress, "relay", f"已自动接力至 {current} 继续处理…",
+                                         from_provider=first, to_provider=current)
+                    previous_provider = current
+                seen_attempts = len(attempts)
             pieces.append(event.get("text") or "")
             think_pieces.append(event.get("thinking") or "")
             tool_fallback = event.get("tool_fallback") or tool_fallback
             tool = event.get("tool_event") or {}
-            if tool.get("phase") in {"start", "end"}:
-                trace = tool_trace.setdefault(tool["call_id"], {
-                    "call_id": tool["call_id"], "tool": tool["tool"], "label": tool["label"],
+            phase = tool.get("phase")
+            name, label = tool.get("tool", ""), tool.get("label", "")
+            if phase == "start":
+                _report_progress(on_progress, "tool", f"正在调用工具：{label or name}…", tool=name, label=label)
+            if event.get("text") and not generating:
+                generating = True
+                _report_progress(on_progress, "generating", "正在生成回答…")
+            if phase in {"start", "end"} and (call_id := tool.get("call_id")):
+                trace = tool_trace.setdefault(call_id, {
+                    "call_id": call_id, "tool": name, "label": label,
                     "ok": None, "summary": "工具结果未确认", "duration_ms": None,
                 })
                 trace["arguments_preview"] = tool.get("arguments_preview", "")
-                if tool["phase"] == "end":
+                if phase == "end":
                     trace.update(ok=tool.get("ok"), summary=tool.get("summary", ""),
                                  duration_ms=tool.get("duration_ms"))
     reply = "".join(pieces).strip()
@@ -190,13 +237,16 @@ def _check_deadline(cancel_event, deadline):
     return remaining
 
 
-def _bounded_generation(question, session, project_id, cancel_event, deadline):
+def _bounded_generation(question, session, project_id, cancel_event, deadline, *, channel, chat_id, sender_id,
+                        on_progress=None):
     control = StreamControl()
     result = Future()
 
     def generate():
         try:
-            result.set_result(_generate(question, session, project_id, control))
+            result.set_result(_generate(question, session, project_id, control,
+                                        channel=channel, chat_id=chat_id, sender_id=sender_id,
+                                        on_progress=on_progress))
         except Exception as exc:
             result.set_exception(exc)
 
@@ -237,6 +287,7 @@ def _failure(exc):
 def run_im_research_turn(
     question: str, *, channel: str, chat_id: str, sender_id: str, project_id: str = "",
     cancel_event: Optional[threading.Event] = None, timeout: float = 120.0,
+    on_progress: Optional[Callable[[dict], None]] = None,
 ) -> dict:
     from app.backend.session import get_store, message_fingerprint
 
@@ -259,7 +310,11 @@ def run_im_research_turn(
             return result
         fingerprint = message_fingerprint(session["messages"][-1])
         try:
-            reply, extra = _bounded_generation(question, session, project_id, cancel_event, deadline)
+            reply, extra = _bounded_generation(
+                question, session, project_id, cancel_event, deadline,
+                channel=channel, chat_id=chat_id, sender_id=sender_id,
+                on_progress=on_progress,
+            )
             _check_deadline(cancel_event, deadline)
         except Exception as exc:
             status, message, state, code = _failure(exc)
@@ -273,7 +328,20 @@ def run_im_research_turn(
         papers = {source.get("paper_id") or source.get("title") or index
                   for index, source in enumerate(extra["sources"])}
         labels = dict.fromkeys(tool["label"] for tool in extra["tool_trace"] if tool["ok"] is not None)
-        return dict(result, status="ok", reply=reply, sources_count=len(papers), tools_used=list(labels))
+        attempts = (extra.get("generation_provenance") or {}).get("attempts") or []
+        actual_provider = actual_model = relay_from = ""
+        if attempts:
+            last = attempts[-1]
+            actual_provider = str(last.get("provider") or "").strip().lower()
+            reported = last.get("reported_models") or []
+            actual_model = str((reported[0] if reported else "") or last.get("requested_model") or "").strip()
+            first_provider = str(attempts[0].get("provider") or "").strip().lower()
+            if len(attempts) > 1 and first_provider and actual_provider and first_provider != actual_provider:
+                relay_from = first_provider
+        return dict(
+            result, status="ok", reply=reply, sources_count=len(papers), tools_used=list(labels),
+            actual_provider=actual_provider, actual_model=actual_model, relay_from=relay_from,
+        )
     except (StreamStopped, TimeoutError) as exc:
         status, message, _, _ = _failure(exc)
         return dict(result, status=status, reply=message)

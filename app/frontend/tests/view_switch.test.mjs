@@ -72,6 +72,7 @@ function env(k) {
 const FRONT_ROOT = env('RA_FRONT_ROOT') || '.';
 const P_CHAT = FRONT_ROOT + '/app/frontend/js/chat.js';
 const P_PAPERS = FRONT_ROOT + '/app/frontend/js/papers.js';
+const P_PROJECT_CONTEXT = FRONT_ROOT + '/app/frontend/js/project-context.js';
 const P_HTML = FRONT_ROOT + '/app/frontend/index.html';
 
 function readText(p) {
@@ -260,11 +261,12 @@ function ok(name, cond, extra) {
 }
 
 // ── 读真文件 ──
-let htmlSrc, chatSrc, papersSrc;
+let htmlSrc, chatSrc, papersSrc, projectContextSrc;
 try {
   htmlSrc = readText(P_HTML);
   chatSrc = readText(P_CHAT);
   papersSrc = readText(P_PAPERS);
+  projectContextSrc = readText(P_PROJECT_CONTEXT);
 } catch (e) {
   console.log('⛔ 加载不了被测文件：' + (e && e.message ? e.message : e));
   console.log('   （请在仓库根目录运行；或用 RA_FRONT_ROOT 指到别处）');
@@ -275,22 +277,54 @@ const parsed = MiniDom.parseHtml(htmlSrc);
 
 // ══ 段 0：解析自证（防空过）══
 console.log('=== 段 0：真 index.html 的解析结果（防空过）===');
-ok('解析出 ≥ 9 个视图面板', parsed.panels.length >= 9, '解析到 ' + parsed.panels.length + ' 个');
 const panelNames = parsed.panels.map((p) => p.name);
-const wantPanels = ['chat', 'history', 'skills', 'files', 'workflows', 'proactive', 'papers', 'home', 'projects'];
-ok('九个视图面板都在',
+const wantPanels = ['chat', 'history', 'skills', 'files', 'workflows', 'proactive', 'papers', 'home', 'projects', 'reading', 'ideas', 'studio'];
+ok('所有视图面板都在',
   wantPanels.every((n) => panelNames.indexOf(n) !== -1),
   '缺: ' + wantPanels.filter((n) => panelNames.indexOf(n) === -1).join(',') + '｜实到: ' + panelNames.join(','));
 ok('解析出 ≥ 9 个活动栏按钮', parsed.buttons.length >= 9, '解析到 ' + parsed.buttons.length + ' 个');
-const actNames = parsed.buttons.map((b) => b.activity);
-ok('每个视图面板都有入口，专业工作台共享主画布',
-  panelNames.every((n) => {
-    if (n === 'proactive') return ['discovery','reports','tasks'].every((entry) => actNames.includes(entry));
-    if (n === 'studio') return ['gpu','paper','figure','code'].every((id) => parsed.buttons.some(
-      (btn) => btn.id === 'nav-studio-' + id && MiniDom.hasClass({className: btn.cls}, 'shell-studio-btn') && btn.onclick));
-    return actNames.includes(n);
-  }),
-  '入口: ' + actNames.join(','));
+const sidebar = htmlSrc.match(/<aside id="activity"[^>]*>[\s\S]*?<\/aside>/)?.[0] || '';
+const overview = htmlSrc.match(/<aside id="workspace-overview"[^>]*>[\s\S]*?<\/aside>/)[0];
+const overviewButtons = MiniDom.parseHtml(overview).buttons;
+const sidebarButtons = MiniDom.parseHtml(sidebar).buttons;
+const globalRoutes = [
+  ['act-home', "setActivity('home')"],
+  ['act-discovery', "ResearchShell.open('discovery')"],
+  ['act-papers', 'Papers.openPanel()'],
+  ['act-chat', "setActivity('chat')"],
+  ['act-skills', "setActivity('skills')"],
+];
+for (const [id, onclick] of globalRoutes) {
+  ok('侧栏全局入口 ' + id, (id === 'act-discovery' ? overviewButtons : sidebarButtons).some(button => button.id === id && button.onclick === onclick));
+}
+ok('项目区标题打开全部项目', /<button[^>]*id="act-projects"[^>]*onclick="setActivity\('projects'\)"/.test(sidebar));
+ok('侧栏保留 GPU 与 Agent 入口', ['nav-studio-gpu', 'nav-studio-control'].every(id =>
+  overviewButtons.some(button => button.id === id && button.onclick && button.cls.includes('shell-studio-btn'))));
+
+const knowledgeTabs = [...htmlSrc.matchAll(/<nav class="kb-subtabs"[^>]*>([\s\S]*?)<\/nav>/g)];
+ok('知识库两页均可往返文档与笔记、本地索引',
+  knowledgeTabs.length === 2 && knowledgeTabs.every(([, tabs]) =>
+    tabs.includes('onclick="Papers.openPanel()"') && tabs.includes('onclick="setActivity(\'files\')"')));
+ok('对话内可展开和收起历史',
+  /id="chat-history-expand-btn"[^>]*onclick="Chat\.toggleHistoryPane\?\.\(true\)"/.test(htmlSrc) &&
+  /id="chat-history-collapse-btn"[^>]*onclick="Chat\.toggleHistoryPane\?\.\(\)"/.test(htmlSrc));
+
+ok('项目树容器接入项目阶段点击', sidebar.includes('id="sidebar-projects-tree"') &&
+  htmlSrc.includes('js/project-context.js') &&
+  projectContextSrc.includes('data-pc-action="phase"') &&
+  projectContextSrc.includes("case 'phase': return openPhase(projectId, phase)"));
+const phaseRoutes = [
+  ['overview', /ProjectWorkbench\.open\(projectId\)/],
+  ['reading', /openResearchView\('reading'\)/],
+  ['ideas', /openResearchView\('ideas'\)/],
+  ['experiments', /CodeWorkbench\.open\(context\)[\s\S]*setActivity\?\.\('workflows'\)/],
+  ['writing', /PaperStudio\?\.open\?\.\(context\)/],
+  ['reports', /ProactiveClient\.openTab\('meeting', \{ projectId \}\)/],
+];
+for (const [phase, route] of phaseRoutes) {
+  const branch = projectContextSrc.split(`case '${phase}':`)[1]?.split('case ')[0] || '';
+  ok('项目树阶段入口 ' + phase, projectContextSrc.includes(`id: '${phase}'`) && route.test(branch));
+}
 
 // ══ 段 1：真 index.html 的接线事实 ══
 console.log('=== 段 1：真 index.html 的接线事实 ===');

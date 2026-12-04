@@ -1,0 +1,96 @@
+name: PR Gate
+
+on:
+  pull_request:
+    branches: [main, dev]
+  push:
+    branches: [main, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-hygiene:
+    name: Lint & Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install lint & CI test deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install ruff pyyaml pytest pytest-timeout
+      - name: Ruff lint
+        run: ruff check .
+      - name: Python syntax compileall
+        run: python -m compileall -q app core agents skills workflows indexer db memory router mcp_server scripts
+      - name: CI workflow hardening & hygiene checks
+        run: |
+          python -m pytest tests/ci/ tests/repo_hygiene/test_ci_lint_gate.py -q
+          python -m scripts.gen_test_dirs --check
+
+  frontend-tests:
+    name: Frontend Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Run frontend unit & layout tests
+        run: make test-frontend
+
+  backend-smoke:
+    name: Backend Smoke & Route Guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-app.txt -r requirements-dev.txt
+      - name: Verify FastAPI route integrity
+        run: |
+          python -c "from app.backend.server import create_app, _assert_route_integrity; a = create_app(); assert a is not None; _assert_route_integrity(a); print('Route integrity OK')"
+      - name: Core & security smoke tests
+        run: |
+          python -m pytest -q \
+            tests/test_m34_scheduled_tasks.py \
+            tests/test_m38_github_issues.py \
+            tests/app/backend/test_m38_im_schedule_and_issue.py \
+            tests/app/backend/test_m35_im_write_actions.py \
+            tests/core/test_research_harness.py \
+            tests/app/test_m26_security_and_harness_hardening.py
+
+  secret-and-security-guard:
+    name: Secret & Security Guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Install YAML checker
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyyaml
+      - name: Scan tracked source for leaked secrets
+        run: python scripts/ci_secret_scan.py
+      - name: Validate workflow YAML files
+        run: |
+          python -c "import pathlib, yaml; files = sorted(pathlib.Path('.github/workflows').glob('*.yml')); assert files; [yaml.safe_load(f.read_text(encoding='utf-8')) for f in files]; print(f'Validated {len(files)} workflow files')"

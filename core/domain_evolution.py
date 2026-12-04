@@ -19,8 +19,8 @@ from core import multi_option, paths, token_efficiency, usage_analytics
 from core.academic_prompts import ACADEMIC_TASK_PROFILES
 
 ALLOWED_NAV_IDS = (
-    "act-home", "act-projects", "act-discovery", "act-reading", "act-papers", "act-files",
-    "act-ideas", "act-workflows", "act-reports", "act-tasks", "btn-monitor-side", "act-skills",
+    "act-home", "act-discovery", "act-papers", "act-chat", "act-projects",
+    "nav-studio-gpu", "nav-studio-control", "btn-monitor-side", "act-skills",
 )
 ALLOWED_WIDGET_TYPES = (
     "idea_blueprints", "domain_redlines", "benchmark_matrix", "checklist_board",
@@ -43,8 +43,8 @@ _ITEM_TYPES = {
     "blueprint": ("idea_blueprints", ("candidate", "pinned", "dismissed")),
 }
 _FACTORY_NAV_LABELS = dict(zip(ALLOWED_NAV_IDS, (
-    "今天", "课题与关注方向", "每日发现", "阅读", "论文库与笔记", "文件索引",
-    "构思", "研究执行", "汇报", "代办与面板", "运行监控", "技能工具",
+    "今天", "每日发现", "知识库", "对话", "我的项目",
+    "算力集群 GPU", "Agent 与配额", "运行监控", "技能库",
 )))
 _ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 _CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
@@ -183,6 +183,7 @@ def sanitize_harness_spec(raw) -> WorkspaceHarnessSpec:
 
     nav = {}
     for item in _dict_items(src.get("nav_overrides"), 48):
+        # 旧工作台可能仍保存已迁入项目树或子页的导航 ID，读入时直接忽略。
         nav_id = _choice(item.get("id"), ALLOWED_NAV_IDS, "")
         if nav_id and nav_id not in nav:
             nav[nav_id] = {
@@ -373,9 +374,9 @@ DISCIPLINE_PRESETS = {
                        "对齐采样次数与答案归一化，报告失败样本及计算预算。"),
         ],
         nav=[("act-projects", "课题组合", "目标、证据与下一项实验"),
-             ("act-reading", "论文审计", "复现线索与方法对比"),
-             ("act-ideas", "假设与构思", "竞争解释及最小判别实验"),
-             ("act-workflows", "实验执行", "消融、复现与结果归档")],
+             ("act-papers", "论文审计", "复现线索与方法对比"),
+             ("act-chat", "假设与构思", "竞争解释及最小判别实验"),
+             ("nav-studio-gpu", "实验算力", "消融、复现与设备资源")],
         widgets=[
             _widget("ai-ideas", "idea_blueprints", "可证伪方案"),
             _widget("ai-redlines", "domain_redlines", "评测与复现红线"),
@@ -413,11 +414,12 @@ DISCIPLINE_PRESETS = {
             _benchmark("推理服务负载回放", "TTFT、TPOT、p99 和峰值显存", ["vLLM 默认配置", "固定批处理"],
                        "固定输入与输出长度分布，记录到达过程、热身和测量窗口。"),
         ],
-        nav=[("btn-monitor-side", "GPU / 运行监控", "设备利用率、显存与错误"),
-             ("act-workflows", "性能实验", "内核 Profile、负载回放与复现"),
-             ("act-files", "追踪与日志索引", "运行配置、性能轨迹、原始数据"),
-             ("act-projects", "架构方案", "约束与方案取舍")],
-        hidden=("act-discovery", "act-tasks"),
+        nav=[("nav-studio-gpu", "GPU 性能资源", "设备利用率、显存与实验环境"),
+             ("btn-monitor-side", "服务运行监控", "负载、延迟与错误"),
+             ("nav-studio-control", "实验调度与配额", "Agent 任务与运行预算"),
+             ("act-papers", "系统文献与索引", "方法、性能轨迹与本地资料"),
+             ("act-projects", "架构方案", "约束、负载回放与方案取舍")],
+        hidden=("act-discovery",),
         widgets=[
             _widget("sys-matrix", "benchmark_matrix", "吞吐与服务目标", 2),
             _checklist("sys-profile", "Profile 前置自查", ("warmup", "固定预热与测量窗口"),
@@ -455,11 +457,11 @@ DISCIPLINE_PRESETS = {
                           "若可构造沿轨道满足条件而不收敛的实例，否定弱化。")],
         benchmarks=[_benchmark("二次型与退化例族", "目标残差、迭代数及条件数依赖",
                                ["梯度下降", "Nesterov 加速"], "显式扫描谱边界和奇异极限，区分数值检验与证明。")],
-        nav=[("act-ideas", "定理与构思", "定义、命题、引理与反例"),
-             ("act-reading", "文献脉络", "假设谱系与最接近结果"),
-             ("act-workflows", "LaTeX 精修", "推导审计与排版"),
-             ("act-projects", "问题档案", "猜想、边界与已证结果")],
-        hidden=("btn-monitor-side", "act-files", "act-tasks"),
+        nav=[("act-chat", "定理与构思", "定义、命题、引理与反例"),
+             ("act-papers", "文献脉络", "假设谱系与最接近结果"),
+             ("act-projects", "问题档案", "猜想、边界与已证结果"),
+             ("act-skills", "推导与排版工具", "符号推导与 LaTeX")],
+        hidden=("nav-studio-gpu", "nav-studio-control", "btn-monitor-side"),
         widgets=[
             _widget("math-ideas", "idea_blueprints", "猜想与反例", 2),
             _checklist("math-checks", "假设与符号边界", ("quantifier", "量词、依赖和符号定义一致"),
@@ -500,11 +502,11 @@ DISCIPLINE_PRESETS = {
             _benchmark("RoB 2 / CONSORT", "偏倚域判断与报告完整性", ["预注册方案", "最终报告"],
                        "依据研究设计选工具，逐条标注判断出处与方案偏离。"),
         ],
-        nav=[("act-reading", "文献证据", "逐结局提取证据和来源"),
+        nav=[("act-papers", "文献证据", "逐结局提取证据和来源"),
              ("act-projects", "研究方案与队列", "主要终点、纳排及随访"),
-             ("act-workflows", "统计与偏倚核查", "样本量、盲法和敏感性分析"),
-             ("act-reports", "组会与汇报", "证据确定性与待核实项")],
-        hidden=("btn-monitor-side", "act-skills", "act-files"),
+             ("act-chat", "统计与偏倚讨论", "样本量、盲法和敏感性分析"),
+             ("act-discovery", "领域研究动态", "追踪新增证据与方法进展")],
+        hidden=("nav-studio-gpu", "btn-monitor-side"),
         widgets=[
             _widget("bio-matrix", "benchmark_matrix", "证据表与分级", 2),
             _checklist("bio-checks", "方案与伦理自查", ("power", "核对主要终点的样本量假设和变化"),
@@ -547,10 +549,10 @@ DISCIPLINE_PRESETS = {
                        "检查排序变量密度、协变量连续性及伪断点。"),
         ],
         nav=[("act-projects", "研究议题", "政策问题、目标人群与估计对象"),
-             ("act-reading", "文献综述", "比较背景、方法和效应"),
-             ("act-workflows", "因果与识别策略", "反事实、内生性与稳健性"),
-             ("act-reports", "论文写作", "主张和对应证据")],
-        hidden=("btn-monitor-side", "act-skills"),
+             ("act-papers", "文献综述", "比较背景、方法和效应"),
+             ("act-chat", "因果与识别讨论", "反事实、内生性与稳健性"),
+             ("act-discovery", "政策与实证动态", "追踪同领域的新研究")],
+        hidden=("nav-studio-gpu", "btn-monitor-side"),
         widgets=[
             _widget("econ-matrix", "benchmark_matrix", "DID / IV / RDD 识别比较", 2),
             _checklist("econ-checks", "内生性与稳健性", ("estimand", "明确估计量、目标人群与证据边界"),

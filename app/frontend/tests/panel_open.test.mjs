@@ -123,15 +123,11 @@ test('HTML 接线', '没有活动栏按钮用裸 openPanel()（会 ReferenceErro
   eq(bad, [], '这些 onclick 用了裸 openPanel()，点一下必然 ReferenceError');
 });
 
-test('HTML 接线', '常规活动栏按钮走 setActivity，任务入口显式选择任务页', () => {
-  // 反向护栏：论文库特意绕开了裸名（要 Papers.openPanel），
-  // 但**其余按钮**就该继续用全局 setActivity，谁把它们也改成 Papers. 就会在别处出问题。
-  for (const id of ['act-home', 'act-projects', 'act-chat', 'act-history', 'act-skills', 'act-files', 'act-workflows']) {
-    const code = onclickOf(id);
-    ok(code && /setActivity\(/.test(code), `#${id} 的 onclick 丢了 setActivity(…): ${clip(code)}`);
+test('HTML 接线', '侧栏活动按钮打开各自的页面', () => {
+  for (const view of ['home', 'projects', 'chat', 'skills']) {
+    eq(onclickOf('act-' + view), `setActivity('${view}')`, `侧栏入口应切到 ${view}`);
   }
-  eq(onclickOf('act-tasks'), "ResearchShell.open('tasks')", '新任务入口须经首页壳打开任务页；生产分发见 sidebar_layout.test.mjs');
-  eq(onclickOf('act-proactive'), null, '旧任务与订阅入口已移除，面板仍保留');
+  eq(onclickOf('act-discovery'), "ResearchShell.open('discovery')", '每日发现由首页壳打开');
 });
 
 // ============================================================

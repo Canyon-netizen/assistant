@@ -733,7 +733,7 @@ def test_m17_receipt_extracts_session_id(key):
 @pytest.mark.parametrize(("session_id", "flags"), [
     ("", ["--mode", "lightweight"]), ("mvs_abc", ["--session", "mvs_abc"]),
 ])
-@pytest.mark.parametrize("model", [A, B, ""])
+@pytest.mark.parametrize("model", [A, B, "minimax/MiniMax-M3", ""])
 def test_m17_mcode_session_flags_and_persistent_cwd(tmp_path, monkeypatch, session_id, flags, model):
     cwd = tmp_path / "persistent cwd"
     cwd.mkdir()
@@ -755,7 +755,7 @@ def test_m17_mcode_session_flags_and_persistent_cwd(tmp_path, monkeypatch, sessi
     monkeypatch.setattr(m13, "record_usage", lambda **kwargs: None)
     result = m13.McodeRunner("mcode").call(model, "prompt", "high", track="test",
                                           session_id=session_id, cwd=str(cwd))
-    effort = ["--effort", "high"] if model != B else []
+    effort = ["--effort", "high"] if model != "minimax/MiniMax-M3" else []
     assert launches == [["mcode", "exec", "--input", "-", "--model", model, *flags,
                          "--permission", "off", "--max-steps", "1", *effort,
                          "--output-format", "json", "--timeout", "180s"]]

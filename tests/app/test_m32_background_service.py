@@ -27,20 +27,26 @@ def service_paths(monkeypatch, tmp_path):
     return home
 
 
-@pytest.mark.parametrize("installed", [True, False])
+@pytest.mark.parametrize("installed", ["nexus", "legacy", "neither"])
 def test_frozen_launchagent(monkeypatch, service_paths, installed):
-    installed_exe = Path("/Applications/ResearchAssistant.app/Contents/MacOS/ResearchAssistant")
+    nexus = Path("/Applications/Nexus.app/Contents/MacOS/Nexus")
+    legacy = Path("/Applications/ResearchAssistant.app/Contents/MacOS/ResearchAssistant")
+    installed_exe = nexus if installed == "nexus" else legacy
     original_exists = Path.exists
 
     def exists(path):
-        return installed if path == installed_exe else original_exists(path)
+        if path == nexus:
+            return installed == "nexus"
+        if path == legacy:
+            return installed in {"nexus", "legacy"}
+        return original_exists(path)
 
     monkeypatch.setattr(Path, "exists", exists)
     monkeypatch.setattr(service, "is_frozen", lambda: True)
     plist = service.build_launchagent_plist(executable="/tmp/ResearchAssistant")
     assert plist["Label"] == service.LABEL
     assert plist["ProgramArguments"] == [
-        str(installed_exe) if installed else "/tmp/ResearchAssistant", "--background-service",
+        str(installed_exe) if installed != "neither" else "/tmp/ResearchAssistant", "--background-service",
     ]
     assert "WorkingDirectory" not in plist
     assert plist["RunAtLoad"] is True

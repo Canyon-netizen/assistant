@@ -40,6 +40,7 @@
 """
 import json
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -50,7 +51,14 @@ from pathlib import Path
 import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-APP = Path(os.environ.get("ASSISTANT_RELEASE_APP_PATH") or PROJECT_ROOT / "dist" / "ResearchAssistant.app")
+
+
+def _plist_value(key):
+    with (PROJECT_ROOT / "packaging/macos/Info.plist").open("rb") as stream:
+        return plistlib.load(stream)[key]
+
+
+APP = Path(os.environ.get("ASSISTANT_RELEASE_APP_PATH") or PROJECT_ROOT / "dist" / f"{_plist_value('CFBundleName')}.app")
 RESOURCES = APP / "Contents" / "Resources"
 SPEC = PROJECT_ROOT / "packaging" / "macos" / "pyinstaller.spec"
 

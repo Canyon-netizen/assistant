@@ -29,8 +29,13 @@
   }
 
   const GROUPS = {
-    navigation: '导航', actions: '快捷操作', projects: '课题', papers: '论文库',
+    navigation: '导航', actions: '快捷操作', projectSwitch: '项目快速切换', projects: '课题', papers: '论文库',
   };
+  const PROJECT_PHASES = [
+    {id: 'overview', label: '概览与计划'}, {id: 'reading', label: '资料与精读'},
+    {id: 'ideas', label: '构思与推演'}, {id: 'experiments', label: '代码与执行'},
+    {id: 'writing', label: '创作与交付'}, {id: 'reports', label: '汇报与演示'},
+  ];
   const COMMANDS = [
     ['navigation', 'home', '今天', 'home today dashboard 首页 jintian jt', () => activate('home')],
     ['navigation', 'projects', '课题与关注方向', 'projects topics directions 项目 keti guanzhufangxiang kt', () => activate('projects')],
@@ -72,18 +77,43 @@
       () => afterClosingSettings(() => window.SubagentSquadStudio?.open?.()), undefined, () => typeof window.SubagentSquadStudio?.open === 'function'],
     ['actions', 'quota-command', '打开多模型配额调度与探索总控', 'quota drain flush pool minimax codex gemini antigravity 配额 调度 清仓 探索 算力 pq qc',
       () => afterClosingSettings(() => window.QuotaCommandCenter?.open?.()), undefined, () => typeof window.QuotaCommandCenter?.open === 'function'],
+    ['actions', 'quota-schedules', '打开自定义定时任务管理', 'schedule cron timer recurring 定时 定时任务 周期 计划任务 ds',
+      () => afterClosingSettings(() => window.QuotaCommandCenter?.open?.({initialTab: 'schedules'})), undefined, () => typeof window.QuotaCommandCenter?.open === 'function'],
     ['actions', 'quick-guide', '打开使用指南与功能地图', 'guide help quickstart 指南 帮助 新手 上手 教程 zn bz',
       () => afterClosingSettings(() => window.QuickGuide?.open?.()), undefined, () => typeof window.QuickGuide?.open === 'function'],
+    ['actions', 'report-github-issue', '向开发者反馈问题 / 提交 GitHub Issue', 'github issue bug feedback feature 反馈 报错 建议 开发者 提issue fk',
+      () => afterClosingSettings(() => window.GitHubIssueReporter?.open?.()), undefined, () => typeof window.GitHubIssueReporter?.open === 'function'],
     ['actions', 'rerun-onboarding', '重新运行首次配置向导（模型与导入论文）', 'onboarding setup wizard import pdf 配置 导入 首次 向导 pz dr',
       () => afterClosingSettings(() => window.openOnboarding?.()), undefined,
       () => typeof window.openOnboarding === 'function' && Boolean(el('onboarding-modal'))],
   ].map(([group, id, title, keywords, run, key, available]) => ({group, id, title, keywords, run, key, available}));
 
   function availableCommands() {
-    const base = COMMANDS.filter(command => !command.available || command.available());
+    const merged = COMMANDS.filter(command => !command.available || command.available());
+    const context = window.ProjectContext;
+    if (typeof context?.getActiveProjects === 'function' && typeof context.openPhase === 'function') {
+      const projects = context.getActiveProjects();
+      for (const project of Array.isArray(projects) ? projects : []) {
+        if (project?.id == null) continue;
+        merged.push({
+          group: 'projectSwitch', id: 'switch-project-' + project.id,
+          title: '切换到项目：' + (project.title || project.id), keywords: '项目 切换 project switch',
+          run: () => afterClosingSettings(() => context.openPhase(project.id, 'overview')),
+        });
+      }
+      const active = context.getActiveProject?.();
+      if (active?.id != null) {
+        for (const {id: phase, label} of context.PHASES || PROJECT_PHASES) {
+          merged.push({
+            group: 'projectSwitch', id: 'project-phase-' + phase,
+            title: '当前项目 · ' + label, keywords: '项目 ' + phase,
+            run: () => afterClosingSettings(() => context.openPhase(active.id, phase)),
+          });
+        }
+      }
+    }
     const registry = window.RAShellRegistry;
-    if (!registry) return base;
-    const merged = base.slice();
+    if (!registry) return merged;
     const seen = new Set(merged.map(command => command.id));
     if (typeof registry.listCommands === 'function') {
       for (const cmd of registry.listCommands()) {
@@ -326,8 +356,9 @@
   }
 
   function mountTrigger() {
-    const tabbar = el('tabbar');
-    if (!tabbar) return null;
+    const slot = el('sidebar-search-slot');
+    const target = slot || el('tabbar');
+    if (!target) return null;
     const existing = el(TRIGGER_ID);
     if (existing) return existing;
 
@@ -343,8 +374,14 @@
     trigger.setAttribute('aria-expanded', String(isOpen()));
     trigger.innerHTML = searchIcon + '<span class="ra-cmdk-trigger-label">搜索或命令…</span>' +
       '<kbd>' + escapeHtml(shortcut('K')) + '</kbd>';
-    const breadcrumb = tabbar.querySelector('.shell-breadcrumb');
-    tabbar.insertBefore(trigger, breadcrumb ? breadcrumb.nextSibling : tabbar.querySelector('.tabbar-spacer'));
+    if (slot) {
+      trigger.style.width = '100%';
+      trigger.style.justifyContent = 'space-between';
+      slot.appendChild(trigger);
+    } else {
+      const breadcrumb = target.querySelector('.shell-breadcrumb');
+      target.insertBefore(trigger, breadcrumb ? breadcrumb.nextSibling : target.querySelector('.tabbar-spacer'));
+    }
     trigger.addEventListener('click', toggle);
     return trigger;
   }

@@ -42,38 +42,40 @@ test('延迟脚本按相邻依赖顺序装配', () => {
   assert.match(html, /src="\/static\/js\/agent-hub\.js" defer><\/script>\s*<script src="\/static\/js\/budget-relay\.js" defer><\/script>\s*<script src="\/static\/js\/command-palette\.js" defer><\/script>\s*<script src="\/static\/js\/copilot-drawer\.js" defer><\/script>/);
 });
 
-test('九个产品入口保留标题、顺序、副标题与点击绑定，并各有一枚线性图标', () => {
+test('全局导航保留入口顺序、标题、点击绑定和独立线性图标', () => {
   const products = [
-    ['projects', '课题与关注方向', '我在做什么、关心什么', "setActivity('projects')"],
-    ['discovery', '每日发现', '今天有哪些新论文值得看', "ResearchShell.open('discovery')"],
-    ['reading', '阅读', '这篇讲了什么、靠不靠谱', "ResearchShell.open('reading')"],
-    ['papers', '论文库与笔记', '我读过、存了什么', 'Papers.openPanel()'],
-    ['files', '文件索引', '本地已索引全文与向量', "setActivity('files')"],
-    ['ideas', '构思', '下一步可以做什么', "ResearchShell.open('ideas')"],
-    ['workflows', '研究执行', '把想法做成实验和论文', "setActivity('workflows')"],
-    ['reports', '汇报', '组会讲什么、这周做了什么', "ResearchShell.open('reports')"],
-    ['tasks', '代办与面板', '谁在替我干活、什么在等我决定', "ResearchShell.open('tasks')"],
+    ['home', '今天', '今天', "setActivity('home')"],
+    ['automations', '定时任务与简报', '定时任务', "window.QuotaCommandCenter?.open?.({initialTab: 'schedules'})"],
+    ['papers', '论文库与知识库', '知识库', 'Papers.openPanel()'],
+    ['skills', '技能库', '技能与插件', "setActivity('skills')"],
   ];
-  const sidebar = html.match(/<aside id="activity"[^>]*>[\s\S]*?<\/aside>/)?.[0];
-  assert.ok(sidebar);
-  const buttons = [...sidebar.matchAll(/<button class="activity-btn shell-product"([^>]*)>([\s\S]*?)<\/button>/g)];
+  const global = html.match(/<div class="shell-nav-global"[^>]*>([\s\S]*?)<div class="shell-nav-section-head"/)?.[1];
+  assert.ok(global);
+  const buttons = [...global.matchAll(/<button([^>]*id="act-[^"]+"[^>]*)>([\s\S]*?)<\/button>/g)];
   assert.equal(buttons.length, products.length);
+  for (const [region, id, title, handler] of [
+    [html.match(/<aside id="workspace-overview"[\s\S]*?<\/aside>/)[0], 'discovery', '每日发现', "ResearchShell.open('discovery')"],
+    [html.match(/<div class="shell-nav-section-head shell-conversations-head">[\s\S]*?<\/div>/)[0], 'chat', '对话', "setActivity('chat')"],
+  ]) {
+    buttons.push([...region.matchAll(/<button([^>]*id="act-[^"]+"[^>]*)>([\s\S]*?)<\/button>/g)][0]);
+    products.push([id, title, title, handler]);
+  }
   const shapes = new Set();
   for (const [i, [, attributes, children]] of buttons.entries()) {
-    const [id, title, subtitle, handler] = products[i];
-    assert.equal(attributes, ` id="act-${id}" data-activity="${id}" title="${title}" onclick="${handler}"`);
-    const icon = children.match(/^\s*<svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true">((?:<(?:path|rect|circle) [^>]+\/>)+)<\/svg>\s*/);
+    const [id, title, label, handler] = products[i];
+    for (const attribute of [`id="act-${id}"`, `title="${title}"`, `onclick="${handler}"`]) assert.ok(attributes.includes(attribute), id);
+    const icon = children.match(/^\s*<svg(?: class="shell-nav-icon")? viewBox="0 0 24 24" aria-hidden="true">((?:<(?:path|rect|circle) [^>]+\/>)+)<\/svg>\s*/);
     assert.ok(icon, id);
     assert.doesNotMatch(icon[1], /\b(?:fill|stroke|style|on\w+)\s*=/);
-    assert.equal(children.slice(icon[0].length).trim(), `<span>${title}<small>${subtitle}</small></span>`);
+    assert.equal(children.slice(icon[0].length).trim(), `<span>${label}</span>`);
     shapes.add(icon[1]);
   }
   assert.equal(shapes.size, products.length);
 });
 
-test('侧栏与顶栏共用紧凑尺寸，并保留窄屏抽屉的对齐', () => {
-  assert.match(rule(':root'), /--cursor-sidebar-width:\s*220px/);
-  assert.match(rule(':root'), /--cursor-tabbar-height:\s*46px/);
+test('侧栏使用紧凑尺寸，窄屏抽屉从无顶栏画布顶边展开', () => {
+  assert.doesNotMatch(html, /<[^>]+\bid="tabbar"/);
+  assert.match(rule(':root'), /--cursor-sidebar-width:\s*244px/);
   assert.match(rule('#activity'), /border-inline-end:\s*1px solid var\(--cursor-hairline\)/);
   assert.match(rule('#activity .activity-btn'), /height:\s*32px;[\s\S]*?gap:\s*9px;[\s\S]*?border-radius:\s*7px/);
   const icon = rule('#activity .shell-nav-icon');
@@ -81,35 +83,24 @@ test('侧栏与顶栏共用紧凑尺寸，并保留窄屏抽屉的对齐', () =>
   assert.match(icon, /fill:\s*none;[\s\S]*?stroke:\s*currentColor;[\s\S]*?stroke-width:\s*1\.65/);
   assert.match(icon, /color:\s*var\(--fg-dim\)\s*;/);
   assert.match(icon, /opacity:\s*1\s*;/);
-  assert.match(rule('#activity .activity-btn:is(:hover, .active, [aria-current="page"]) svg'), /color:\s*var\(--fg-strong\)\s*;/);
-  assert.match(rule('#activity .activity-btn:is(.active, [aria-current="page"])::before'), /width:\s*2px;\s*height:\s*16px/);
-  assert.match(rule('#tabbar'), /flex-wrap:\s*nowrap/);
-  const mobile = css.match(/@media \(max-width: 768px\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/)?.[1];
+  const shell = read('../css/research-shell.css');
+  const mobile = shell.match(/@media \(max-width:\s*768px\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g);
   assert.ok(mobile);
-  const mobileRules = [...mobile.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+  const mobileRules = [...mobile.join('\n').matchAll(/([^{}]+)\{([^{}]*)\}/g)];
   const drawer = rule('body.shell-nav-open #activity', mobileRules);
-  assert.match(drawer, /top:\s*max\(58px, var\(--shell-topbar-h, 58px\)\)\s*;/);
-  assert.match(rule('#tabbar', mobileRules), /min-height:\s*58px\s*;/);
-  const anchored = css.match(/@supports \(top: anchor\(bottom\)\)\s*\{\s*@media \(max-width: 768px\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/)?.[1];
-  assert.ok(anchored);
-  const anchoredRules = [...anchored.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
-  assert.match(rule('#tabbar', anchoredRules), /anchor-name:\s*--cursor-mobile-tabbar\s*;/);
-  assert.match(rule('body.shell-nav-open #activity', anchoredRules), /top:\s*max\(58px, anchor\(--cursor-mobile-tabbar bottom, var\(--shell-topbar-h, 58px\)\)\)\s*;/);
+  assert.match(drawer, /position:\s*absolute;[^}]*top:\s*0;[^}]*width:\s*min\(var\(--cursor-sidebar-width\), 100%\);[^}]*z-index:\s*var\(--z-drawer\)/);
+  assert.match(rule('#main > #shell-nav-toggle', mobileRules), /display:\s*inline-grid/);
 });
 
-test('顶栏选中按钮及其悬停态继续使用按钮风格令牌', () => {
-  const shellRules = [...read('../css/research-shell.css').matchAll(/([^{}]+)\{([^{}]*)\}/g)];
-  for (const [state, token] of [['.active', '--btn-'], ['.active:hover', '--btn-hover-']]) {
-    const selector = '#tabbar .shell-top-action' + state;
-    const declarations = rule(selector, shellRules);
-    for (const [property, suffix] of [['background', 'bg'], ['border-color', 'border'], ['box-shadow', 'shadow']]) {
-      assert.ok(declarations.includes(`${property}:var(${token}${suffix})`), `${selector} ${property}`);
-    }
-  }
-  for (const [, selectors, declarations] of rules) {
-    if (!selectors.includes('.shell-top-action')) continue;
-    assert.doesNotMatch(declarations, /(?:^|;)\s*(?:background(?:-color)?|border(?:-color)?|box-shadow)\s*:/, selectors.trim());
-  }
+test('侧栏选中项、悬停图标和画布角按钮使用主题令牌', () => {
+  const state = rule('#activity .activity-btn:is(.active, [aria-current="page"])');
+  assert.match(state, /background:\s*var\(--bg-active\)/);
+  assert.match(state, /color:\s*var\(--fg-strong\)/);
+  assert.match(rule('#activity .activity-btn:is(:hover, .active, [aria-current="page"]) svg'), /color:\s*var\(--fg-strong\)/);
+  assert.match(rule('#activity .activity-btn:is(.active, [aria-current="page"])::before'),
+    /width:\s*2px;\s*height:\s*16px;\s*background:\s*var\(--accent\)/);
+  assert.match(read('../css/research-shell.css'),
+    /:is\(\.shell-icon-btn, \.shell-nav-inline-action, \.shell-corner-btn\):hover\s*\{[^}]*background:\s*var\(--bg-hover\)/);
 });
 
 test('对话列和输入框共用宽度、轻描边与主题阴影', () => {
@@ -154,7 +145,7 @@ test('滚动条、焦点、模态和减少动效都有明确样式，组件仍�
   assert.match(rule('::-webkit-scrollbar'), /width:\s*6px;\s*height:\s*6px/);
   assert.match(rule('::-webkit-scrollbar-track'), /background:\s*transparent/);
   assert.match(rule('::-webkit-scrollbar-thumb'), /border-radius:\s*999px/);
-  assert.match(rule('#tabbar > button:focus-visible'), /outline:\s*2px solid var\(--accent\);\s*outline-offset:\s*2px/);
+  assert.match(rule('.shell-corner-btn:focus-visible'), /outline:\s*2px solid var\(--accent\);\s*outline-offset:\s*2px/);
   assert.match(rule('dialog.br-dialog'), /border-radius:\s*14px/);
   assert.match(css, /dialog::backdrop[^{}]*\{[^}]*backdrop-filter:\s*blur\(6px\)/);
   const [motion] = css.match(/@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]+/) ?? [];
@@ -164,7 +155,7 @@ test('滚动条、焦点、模态和减少动效都有明确样式，组件仍�
   assert.match(motion, /transform:\s*none/);
   assert.match(css, /@media \(prefers-reduced-motion: no-preference\)\s*\{[\s\S]*?transform:\s*translateY\(-1px\)/);
   assert.doesNotMatch(css, /!important/);
-  for (const selector of ['#activity', '#tabbar', '#messages', '#composer', 'dialog.br-dialog', '.mp-modal', '#settings-modal .settings-modal']) {
+  for (const selector of ['#activity', '#messages', '#composer', 'dialog.br-dialog', '.mp-modal', '#settings-modal .settings-modal']) {
     assert.doesNotMatch(rule(selector), /\bdisplay\s*:/, selector);
   }
 });

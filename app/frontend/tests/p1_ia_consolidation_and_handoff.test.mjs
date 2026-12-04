@@ -611,6 +611,15 @@ test('GPU 日志导出转义后的指标 CSV，配图保留目标并支持工作
   assert.equal(StudioHost.isKept('figure'), true);
   assert.equal(PaperFigureStudio.isOpen(), false);
 
+  await h.click('studio-switcher-btn');
+  const figureOption = find(h.el('studio-switcher-menu'), '[data-studio-switch-id="figure"]');
+  assert.equal(figureOption.dataset.kept, 'true');
+  await figureOption.emit('click');
+  assert.equal(StudioHost.current().id, 'figure');
+  assert.equal(h.el('pfs-data'), data);
+  assert.equal(data.value, csv);
+  assert.equal(goalField.value, 'trend_over_steps');
+
   const replacement = 'step,metric,value\n10,loss,0.15';
   goalField.value = 'compare_groups';
   PaperFigureStudio.open({dataText: replacement, goal: 'trend_over_steps'});

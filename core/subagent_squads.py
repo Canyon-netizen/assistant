@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from itertools import combinations
 from pathlib import Path
 
-from core.async_stream import supported_kwargs
+from core.async_stream import StreamControl, StreamStopped, supported_kwargs
 from core.paths import data_root
 from core.runtime_relay_client import redact_relay_secrets
 
@@ -240,9 +240,11 @@ def _execute_agent_call(agent, user_prompt, workdir, cancel_event, timeout=180):
     custom = provider == "custom_cli"
     cli = cli_agents.is_cli_agent_provider(provider)
     workspace = (custom or cli) and agent["execution_mode"] != "chat"
+    governed = active and agent["execution_mode"] == "chat" and not custom
     if workspace:
         workdir = _workspace(workdir)
 
+    client, reason = None, ""
     try:
         if custom:
             result["model"] = model or agent["cli_binary"] or "custom_cli"
@@ -265,11 +267,12 @@ def _execute_agent_call(agent, user_prompt, workdir, cancel_event, timeout=180):
                     timeout=timeout, model=model, cancel_event=cancel_event,
                 )
             else:
-                client = cli_agents.CLIAgentClient(provider, model=model, timeout=timeout)
-                raw = client.chat_full(
-                    agent["system_prompt"], user_prompt,
-                    reasoning_effort=agent["reasoning_effort"] or None, cancel_event=cancel_event,
-                )
+                try:
+                    client = cli_agents.CLIAgentClient(provider, model=model, timeout=timeout)
+                except RuntimeError as exc:
+                    if not governed:
+                        raise
+                    client, reason = None, str(exc)
         else:
             _choice(provider, "provider", ("ollama", "llama_cpp", "openai", "anthropic"))
             custom_url = agent["base_url"] if provider != "ollama" else ""
@@ -284,19 +287,43 @@ def _execute_agent_call(agent, user_prompt, workdir, cancel_event, timeout=180):
             })
             result["model"] = target.model
             client, reason = target.build_client()
-            if client is None:
-                raise ValueError(reason)
             if hasattr(client, "timeout"):
                 client.timeout = timeout
+
+        if not custom and not workspace:
+            options = {"reasoning_effort": agent["reasoning_effort"] or None, "cancel_event": cancel_event}
+            if governed and (client is not None or not (agent["base_url"] or agent["api_key"])):
+                from app.backend.chat import build_governed_llm_client
+
+                client, gov_reason = build_governed_llm_client(
+                    _base_client=client,
+                    handoff_context={
+                        "caller_agent": f"subagent:{agent.get('agent_id') or agent.get('name') or 'active'}",
+                        "task_type": "subagent",
+                        "goal": str(user_prompt or "")[:600],
+                    },
+                )
+                reason = gov_reason or reason
+                control = StreamControl()
+                # 共用取消事件，让接力客户端在候选调用边界检查取消。
+                control.stopped = cancel_event
+                options["stream_control"] = control
+            if client is None:
+                raise ValueError(reason)
             chat = getattr(client, "chat_full", None) or client.chat
-            raw = chat(agent["system_prompt"], user_prompt, **supported_kwargs(chat, {
-                "reasoning_effort": agent["reasoning_effort"] or None, "cancel_event": cancel_event,
-            }))
+            raw = chat(agent["system_prompt"], user_prompt, **supported_kwargs(chat, options))
 
         raw = {"text": raw} if isinstance(raw, str) else raw
         result["text"] = _clean(raw.get("text") or raw.get("output"), secrets)
         result["thinking"] = _clean(raw.get("thinking"), secrets)
-        result["model"] = raw.get("reported_model") or raw.get("model") or result["model"]
+        active_model = ""
+        if governed:
+            actual_provider = getattr(client, "active_provider", "") or provider
+            result["provider"] = actual_provider
+            active_model = getattr(client, "active_model", "")
+            if actual_provider != provider:
+                result["relay_from"] = provider
+        result["model"] = raw.get("reported_model") or raw.get("model") or active_model or result["model"]
         if isinstance(raw.get("usage"), dict):
             result["usage"] = _clean_usage(raw["usage"], secrets)
         if raw.get("cancelled") or raw.get("stop_reason") == "cancelled" or raw.get("status") == "cancelled":
@@ -304,6 +331,8 @@ def _execute_agent_call(agent, user_prompt, workdir, cancel_event, timeout=180):
         elif raw.get("ok") is False or raw.get("status") == "error" or raw.get("error") or not result["text"].strip():
             result.update(status="error", error=_clean(raw.get("error") or raw.get("stderr"), secrets)
                           or "模型调用失败或返回空内容")
+    except StreamStopped:
+        result["status"] = "cancelled"
     except Exception as exc:
         result.update(status="error", error=_clean(exc, secrets) or "模型调用失败")
     if cancel_event.is_set() or result["status"] == "cancelled":

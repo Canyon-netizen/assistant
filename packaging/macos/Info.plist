@@ -6,7 +6,7 @@
     <string>zh_CN</string>
     <!-- 必须和 pyinstaller.spec 里的 APP_NAME 一致，否则双击没反应 -->
     <key>CFBundleExecutable</key>
-    <string>ResearchAssistant</string>
+    <string>Nexus</string>
     <key>CFBundleIconFile</key>
     <string>icon.icns</string>
     <key>CFBundleIdentifier</key>
@@ -15,9 +15,9 @@
     <string>6.0</string>
     <!-- Finder 里显示的名字（用户看到的是这个）-->
     <key>CFBundleDisplayName</key>
-    <string>科研助手</string>
+    <string>Nexus</string>
     <key>CFBundleName</key>
-    <string>ResearchAssistant</string>
+    <string>Nexus</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -29,7 +29,7 @@
     <key>LSMinimumSystemVersion</key>
     <string>12.0</string>
     <key>NSHumanReadableCopyright</key>
-    <string>Research Assistant — 科研人的本地第二大脑</string>
+    <string>Nexus — AI Project Workspace</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
 

@@ -1,0 +1,566 @@
+(function () {
+  'use strict';
+
+  const PHASES = Object.freeze([
+    { id: 'overview', label: '概览与计划', short: '概览', view: 'projects' },
+    { id: 'reading', label: '资料与精读', short: '精读', view: 'reading' },
+    { id: 'ideas', label: '构思与推演', short: '构思', view: 'ideas' },
+    { id: 'experiments', label: '代码与执行', short: '执行', view: 'studio:code' },
+    { id: 'writing', label: '创作与交付', short: '创作', view: 'studio:paper' },
+    { id: 'reports', label: '汇报与演示', short: '汇报', view: 'reports' },
+  ].map(phase => Object.freeze(phase)));
+  const STAGES = {
+    literature: '调研', idea: '构思', idea_review: '评审', design: '设计',
+    experiment: '实验', writing: '写作', submission: '投稿',
+    paper_review: '审稿', rebuttal: 'Rebuttal', framing: '立项',
+  };
+  const STORAGE_KEY = 'ra_active_project_v1';
+  const EXPANDED_KEY = 'ra_expanded_projects_v1';
+  const ENDPOINT = '/api/research-projects?include_archived=true';
+  const PROJECT_API = '/api/research-projects';
+  const subscribers = new Set();
+  const boundTrees = new WeakSet();
+  const escapeHtml = value => value.replace(/[&<>"']/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[char]);
+  const validId = id => typeof id === 'string' && id.length === 32 && /^[0-9a-f]+$/i.test(id);
+  const validProject = project => project && validId(project.id) &&
+    typeof project.title === 'string' && typeof project.stage === 'string' &&
+    (project.status === 'active' || project.status === 'archived');
+
+  function readStorage(key) {
+    try { return window.localStorage.getItem(key); } catch (_) { return null; }
+  }
+
+  function writeStorage(key, value) {
+    try { window.localStorage.setItem(key, value); } catch (_) { /* 本次会话仍可使用。 */ }
+  }
+
+  function readExpanded() {
+    try {
+      const ids = JSON.parse(readStorage(EXPANDED_KEY));
+      if (Array.isArray(ids)) return new Set(ids.filter(validId));
+    } catch (_) { /* 损坏的记录使用默认展开状态。 */ }
+    return null;
+  }
+
+  const storedId = readStorage(STORAGE_KEY);
+  const storedExpanded = readExpanded();
+  let activeProjectId = validId(storedId) ? storedId : '';
+  let expanded = storedExpanded || new Set();
+  let activePhase = 'overview';
+  let highlightedPhase = activePhase;
+  let projects = [];
+  let initialized = false;
+  let loaded = false;
+  let failed = false;
+  let pending = null;
+  let newProjectModal = null;
+
+  const getProjects = () => projects.slice();
+  const getActiveProjects = () => projects.filter(project => project.status === 'active');
+  const getArchivedProjects = () => projects.filter(project => project.status === 'archived');
+  const getActiveProject = () => projects.find(project => project.id === activeProjectId);
+
+  function persistExpanded() {
+    writeStorage(EXPANDED_KEY, JSON.stringify([...expanded]));
+  }
+
+  function projectNode(project) {
+    const { id, stage } = project;
+    const title = escapeHtml(project.title);
+    const tooltip = typeof project.workspace_dir === 'string' && project.workspace_dir
+      ? escapeHtml(`${project.title} — ${project.workspace_dir}`) : title;
+    const isExpanded = expanded.has(id);
+    const isActive = id === activeProjectId;
+    const stageLabel = Object.prototype.hasOwnProperty.call(STAGES, stage) ? STAGES[stage] : stage;
+    const phases = PHASES.map(phase => {
+      const selected = isActive && isExpanded && highlightedPhase === phase.id;
+      return `<button type="button" class="shell-phase-btn${selected ? ' active' : ''}" data-pc-action="phase" data-project-id="${id}" data-phase="${phase.id}"${selected ? ' aria-current="page"' : ''}>${phase.label}</button>`;
+    }).join('');
+    return `<div class="shell-project-node" role="none" data-project-id="${id}" data-expanded="${isExpanded}" data-active-project="${isActive}">
+      <div class="shell-project-row-head" role="none">
+        <button type="button" class="shell-project-caret" data-pc-action="toggle" data-project-id="${id}" aria-label="${isExpanded ? '折叠' : '展开'}项目：${title}" aria-controls="pc-phases-${id}" aria-expanded="${isExpanded}">${isExpanded ? '▾' : '▸'}</button>
+        <button type="button" class="shell-project-trigger" role="treeitem" data-pc-action="select" data-project-id="${id}" aria-expanded="${isExpanded}" aria-selected="${isActive}" aria-owns="pc-phases-${id}" title="${tooltip}" style="min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">
+          <span class="shell-stage-pill">${escapeHtml(stageLabel)}</span> ${title}
+        </button>
+      </div>
+      <div class="shell-project-phases" id="pc-phases-${id}" role="group"${isExpanded ? '' : ' hidden'}>${phases}</div>
+    </div>`;
+  }
+
+  function render() {
+    const tree = document.getElementById('sidebar-projects-tree');
+    if (!tree) return;
+    if (!boundTrees.has(tree)) {
+      tree.addEventListener('click', onClick);
+      tree.addEventListener('keydown', onKeyDown);
+      boundTrees.add(tree);
+    }
+    const focused = document.activeElement;
+    const focusedAction = tree.contains(focused) ? focused.dataset : null;
+    const archiveOpen = tree.querySelector('.shell-archived-projects')?.open;
+    const active = getActiveProjects();
+    const archived = getArchivedProjects();
+    const nodes = active.map(projectNode).join('');
+    const list = active.length
+      ? (tree.getAttribute('role') === 'tree' ? nodes : `<div role="tree" aria-label="项目">${nodes}</div>`)
+      : loaded ? `<div class="shell-project-empty"><p>尚未创建项目</p>
+        <button type="button" data-pc-action="new-project">＋ 创建首个项目</button></div>` : '';
+    const archive = archived.length ? `<details class="shell-archived-projects"${archiveOpen ? ' open' : ''}>
+      <summary>已归档项目 (${archived.length})</summary>
+      ${archived.map(project => `<button type="button" data-pc-action="archived" data-project-id="${project.id}">${escapeHtml(project.title)}</button>`).join('')}
+    </details>` : '';
+    const status = failed
+      ? '<button type="button" data-pc-action="retry">项目加载失败 · 重试</button>'
+      : !loaded ? '<p role="status">正在读取项目…</p>' : '';
+    tree.innerHTML = status + list + archive;
+
+    if (focusedAction?.pcAction) {
+      Array.from(tree.querySelectorAll('[data-pc-action]')).find(button =>
+        button.dataset.pcAction === focusedAction.pcAction &&
+        button.dataset.projectId === focusedAction.projectId &&
+        button.dataset.phase === focusedAction.phase)?.focus();
+    } else if (focusedAction && focused.tagName === 'SUMMARY') {
+      tree.querySelector('summary')?.focus();
+    }
+  }
+
+  function notify(previousId) {
+    const detail = {
+      projectId: activeProjectId, project: getActiveProject(), previousId, phase: activePhase,
+    };
+    window.dispatchEvent(new CustomEvent('ra:project-changed', { detail }));
+    for (const listener of [...subscribers]) {
+      try { listener(detail); } catch (error) {
+        window.console?.warn('项目上下文订阅回调失败', error);
+      }
+    }
+  }
+
+  function setActive(projectId, { phase, silent, expand = true } = {}) {
+    if (projectId !== '' && !validId(projectId)) return;
+    const previousId = activeProjectId;
+    const previousPhase = activePhase;
+    activeProjectId = projectId;
+    if (PHASES.some(item => item.id === phase)) {
+      activePhase = phase;
+      highlightedPhase = phase;
+    }
+    writeStorage(STORAGE_KEY, projectId);
+    if (expand && getActiveProject()?.status === 'active' && !expanded.has(projectId)) {
+      if (expanded.size <= 1) expanded.clear();
+      expanded.add(projectId);
+      persistExpanded();
+    }
+    render();
+    if (!silent && (activeProjectId !== previousId || activePhase !== previousPhase)) notify(previousId);
+  }
+
+  async function loadProjects() {
+    const firstLoad = !loaded;
+    let timeout;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    try {
+      const deadline = new Promise((_, reject) => {
+        timeout = setTimeout(() => {
+          controller?.abort();
+          reject(new Error('项目列表请求超时'));
+        }, 8000);
+      });
+      const request = async () => {
+        const response = await fetch(ENDPOINT, controller ? { signal: controller.signal } : {});
+        if (!response.ok) throw new Error('项目列表请求失败');
+        const result = await response.json();
+        if (!Array.isArray(result?.projects)) throw new Error('项目列表格式无效');
+        return result.projects.filter(validProject).map(project => Object.freeze({ ...project }));
+      };
+      projects = await Promise.race([deadline, request()]);
+      loaded = true;
+      failed = false;
+    } catch (_) {
+      failed = true;
+      render();
+      return;
+    } finally {
+      clearTimeout(timeout);
+    }
+
+    if (!getActiveProject()) {
+      setActive(getActiveProjects()[0]?.id || '');
+    } else {
+      if (firstLoad && !storedExpanded && getActiveProject().status === 'active') {
+        expanded.add(activeProjectId);
+        persistExpanded();
+      }
+      render();
+    }
+  }
+
+  function refresh() {
+    if (!pending) pending = loadProjects().finally(() => { pending = null; });
+    return pending;
+  }
+
+  function toggleExpand(projectId) {
+    if (!getActiveProjects().some(project => project.id === projectId)) return;
+    if (!expanded.delete(projectId)) expanded.add(projectId);
+    persistExpanded();
+    render();
+  }
+
+  function syncActiveHighlight(viewName) {
+    let view = viewName ?? document.body?.dataset.activeView;
+    if (view === 'proactive' && ['meeting', 'daily', 'weekly'].includes(window.ProactiveClient?.activeTab)) {
+      view = 'reports';
+    }
+    const phase = PHASES.find(item => item.view === view)?.id || '';
+    if (highlightedPhase !== phase) {
+      highlightedPhase = phase;
+      render();
+    }
+  }
+
+  function closeDrawer() {
+    if (!document.body?.classList.contains('shell-nav-open')) return;
+    document.body.classList.remove('shell-nav-open');
+    document.getElementById('shell-nav-toggle')?.setAttribute('aria-expanded', 'false');
+  }
+
+  function openResearchView(view) {
+    if (typeof window.ResearchShell?.open !== 'function') return window.Chat?.setActivity?.(view);
+    const opened = window.ResearchShell.open(view);
+    // ResearchShell.open 在成功切换时也可能返回 undefined。
+    return opened || (document.body?.dataset.activeView !== view && window.Chat?.setActivity?.(view));
+  }
+
+  async function openPhase(projectId, phase = 'overview') {
+    if (!validId(projectId) || !PHASES.some(item => item.id === phase)) return;
+    setActive(projectId, { phase, expand: true });
+    const context = { projectId, projectTitle: getActiveProject()?.title || '' };
+    try {
+      switch (phase) {
+        case 'overview':
+          if (window.ProjectWorkbench?.open) return await window.ProjectWorkbench.open(projectId);
+          return await window.Chat?.setActivity?.('projects');
+        case 'reading':
+          await openResearchView('reading');
+          return await window.ReadingWorkbench?.selectProject?.(projectId);
+        case 'ideas':
+          await openResearchView('ideas');
+          return await window.IdeationWorkbench?.selectProject?.(projectId);
+        case 'experiments':
+          if (window.CodeWorkbench?.open) return await window.CodeWorkbench.open(context);
+          return await window.Chat?.setActivity?.('workflows');
+        case 'writing':
+          return await window.PaperStudio?.open?.(context);
+        case 'reports':
+          if (window.ProactiveClient?.openTab) return await window.ProactiveClient.openTab('meeting', { projectId });
+          return await window.ResearchShell?.open?.('reports');
+      }
+    } catch (error) {
+      window.ResearchShell?.toast?.('打开项目阶段失败：' + error.message, 'warn');
+    } finally {
+      closeDrawer();
+    }
+  }
+
+  async function workspaceRequest(path, method = 'GET', payload) {
+    const response = await fetch(PROJECT_API + path, {
+      method,
+      ...(payload && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
+    });
+    const result = await response.json().catch(() => null);
+    if (!response.ok || !result || result.status === 'error') {
+      throw new Error(typeof result?.detail === 'string' ? result.detail : `请求失败（HTTP ${response.status}）`);
+    }
+    return result;
+  }
+
+  function mountNewProjectModal(options) {
+    if (newProjectModal) return newProjectModal;
+    if (typeof document.createElement !== 'function' || typeof document.body?.appendChild !== 'function') return null;
+    const modal = document.createElement('dialog');
+    if (typeof modal?.querySelector !== 'function') return null;
+    const opener = document.activeElement;
+    modal.id = 'ra-new-project-modal';
+    modal.setAttribute('aria-labelledby', 'pc-modal-title');
+    modal.innerHTML = `
+      <header><h2 id="pc-modal-title">新建项目</h2><button type="button" id="pc-modal-close" aria-label="关闭">×</button></header>
+      <div class="pc-modal-tabs" role="tablist" aria-label="工作区模式">
+        <button type="button" role="tab" id="pc-mode-create" aria-controls="pc-create-form">新建项目文件夹</button>
+        <button type="button" role="tab" id="pc-mode-open" aria-controls="pc-open-form">打开已有文件夹</button>
+      </div>
+      <form id="pc-create-form" role="tabpanel" aria-labelledby="pc-mode-create">
+        <label for="pc-create-title">项目名称</label>
+        <input id="pc-create-title" required autofocus maxlength="120" placeholder="例如：diffusion-fast 或 论文复现">
+        <label for="pc-create-dir">工作区路径</label>
+        <div class="pc-modal-path"><input id="pc-create-dir" required spellcheck="false"><button type="button" id="pc-pick-parent-btn">选择父目录…</button></div>
+        <label class="pc-modal-check"><input type="checkbox" id="pc-create-folder" checked> 在本地自动创建该文件夹</label>
+        <details class="pc-modal-advanced"><summary>补充项目说明与阶段（可选）</summary>
+          <label for="pc-create-objective">项目说明</label>
+          <textarea id="pc-create-objective" maxlength="3000" rows="3"></textarea>
+          <label for="pc-create-stage">项目阶段</label>
+          <select id="pc-create-stage">${['literature', 'idea', 'idea_review', 'experiment', 'writing', 'paper_review', 'rebuttal', 'framing']
+            .map(id => `<option value="${id}">${STAGES[id]}</option>`).join('')}</select>
+        </details>
+        <footer><button type="submit" id="pc-create-submit">创建项目</button></footer>
+      </form>
+      <form id="pc-open-form" role="tabpanel" aria-labelledby="pc-mode-open" hidden>
+        <label for="pc-open-dir">工作区文件夹</label>
+        <div class="pc-modal-path"><input id="pc-open-dir" required spellcheck="false"><button type="button" id="pc-pick-open-btn">📁 选择文件夹…</button></div>
+        <div id="pc-suggested-dirs" class="pc-modal-chips"></div>
+        <label for="pc-open-title">项目名称</label>
+        <input id="pc-open-title" required maxlength="120">
+        <footer><button type="submit" id="pc-open-submit">打开为项目</button></footer>
+      </form>
+      <p id="pc-modal-status" role="status"></p>`;
+    const el = id => modal.querySelector('#pc-' + id);
+    if (!el('create-title')) return null;
+    const status = el('modal-status');
+    const modes = ['create', 'open'];
+    let parentDir = '';
+    let manualPath = false;
+    let manualOpenTitle = false;
+    let submitting = false;
+    let retry;
+
+    function updateCreatePath() {
+      const name = el('create-title').value.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').replace(/[. ]+$/, '');
+      if (!manualPath) el('create-dir').value = name && parentDir
+        ? parentDir.replace(/[/\\]+$/, '') + (parentDir.includes('\\') && !parentDir.includes('/') ? '\\' : '/') + name
+        : '';
+    }
+
+    function updateOpenTitle() {
+      const dir = el('open-dir').value.trim().replace(/[/\\]+$/, '');
+      if (!manualOpenTitle) el('open-title').value = (dir.split(/[/\\]/).pop() || '').slice(0, 120);
+    }
+
+    function chooseOpenDir(dir) {
+      el('open-dir').value = dir;
+      manualOpenTitle = false;
+      updateOpenTitle();
+      status.textContent = '';
+    }
+
+    function setMode(mode, focusTab = false) {
+      if (submitting) return;
+      for (const name of modes) {
+        const active = mode === name;
+        const tab = el('mode-' + name);
+        tab.setAttribute('aria-selected', String(active));
+        tab.tabIndex = active ? 0 : -1;
+        el(name + '-form').hidden = !active;
+      }
+      status.textContent = '';
+      el(focusTab ? 'mode-' + mode : mode === 'create' ? 'create-title' : 'open-dir').focus();
+    }
+
+    function close() {
+      if (newProjectModal !== modal) return;
+      newProjectModal = null;
+      if (modal.open) modal.close?.();
+      modal.remove();
+      opener?.focus?.();
+    }
+
+    async function pick(button, apply) {
+      button.disabled = true;
+      status.textContent = '';
+      try {
+        const result = await workspaceRequest('/pick-folder', 'POST');
+        const dir = result.path ?? result.workspace_dir;
+        if (newProjectModal === modal && !submitting && typeof dir === 'string' && dir) apply(dir);
+      } catch (error) {
+        status.textContent = '选择文件夹失败：' + error.message;
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    async function submit(event, mode) {
+      event.preventDefault();
+      if (submitting) return;
+      const create = mode === 'create';
+      const payload = {
+        title: el(mode + '-title').value.trim(),
+        workspace_dir: el(mode + '-dir').value.trim(),
+        create_folder: create && el('create-folder').checked,
+        objective: create ? el('create-objective').value.trim() : '',
+        stage: create ? el('create-stage').value : 'literature',
+      };
+      if (!payload.title || !payload.workspace_dir) {
+        status.textContent = '请填写项目名称和工作区路径。';
+        return;
+      }
+      submitting = true;
+      const button = el(mode + '-submit');
+      button.disabled = true;
+      el('modal-close').disabled = true;
+      status.textContent = '正在保存项目…';
+      let project;
+      try {
+        const key = JSON.stringify(payload);
+        if (retry?.key !== key) retry = { key, id: crypto.randomUUID().replaceAll('-', '') };
+        const result = await workspaceRequest('', 'POST', { request_id: retry.id, ...payload });
+        if (!validProject(result.project) || result.project.id !== retry.id || result.project.status !== 'active') {
+          throw new Error('服务没有确认本次项目的保存');
+        }
+        project = result.project;
+      } catch (error) {
+        status.textContent = '保存项目失败：' + error.message;
+        return;
+      } finally {
+        submitting = false;
+        button.disabled = false;
+        el('modal-close').disabled = false;
+      }
+      if (typeof project.workspace_dir === 'string' && project.workspace_dir) {
+        writeStorage('ra_project_workdir_' + project.id, project.workspace_dir);
+      }
+      close();
+      await refresh();
+      if (!projects.some(item => item.id === project.id)) projects.push(Object.freeze({ ...project }));
+      setActive(project.id, { phase: 'overview', expand: true });
+      if (document.body.dataset.activeView === 'projects' && window.ProjectWorkbench?.open) {
+        try { return await window.ProjectWorkbench.open(project.id); }
+        catch (error) { window.ResearchShell?.toast?.('打开项目失败：' + error.message, 'warn'); }
+      }
+      window.ResearchShell?.toast?.(`已创建项目「${project.title}」${project.workspace_dir ? ' · ' + project.workspace_dir : ''}`, 'success');
+    }
+
+    for (const mode of modes) {
+      const tab = el('mode-' + mode);
+      tab.addEventListener('click', () => setMode(mode));
+      tab.addEventListener('keydown', event => {
+        if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
+        event.preventDefault();
+        setMode(event.key === 'Home' ? 'create' : event.key === 'End' ? 'open' : modes.find(name => name !== mode), true);
+      });
+      el(mode + '-form').addEventListener('submit', event => submit(event, mode));
+    }
+    el('modal-close').addEventListener('click', close);
+    modal.addEventListener('cancel', event => {
+      event.preventDefault();
+      if (!submitting) close();
+    });
+    el('create-title').addEventListener('input', updateCreatePath);
+    el('create-dir').addEventListener('input', () => { manualPath = true; });
+    el('open-title').addEventListener('input', () => { manualOpenTitle = Boolean(el('open-title').value); });
+    el('open-dir').addEventListener('input', updateOpenTitle);
+    el('pick-parent-btn').addEventListener('click', event => pick(event.target, dir => {
+      parentDir = dir;
+      manualPath = false;
+      updateCreatePath();
+    }));
+    el('pick-open-btn').addEventListener('click', event => pick(event.target, chooseOpenDir));
+    try {
+      document.body.appendChild(modal);
+      if (typeof modal.showModal === 'function') modal.showModal();
+      else modal.setAttribute('open', '');
+    } catch (_) {
+      modal.remove();
+      return null;
+    }
+    newProjectModal = modal;
+    setMode(options.mode === 'open' ? 'open' : 'create');
+    workspaceRequest('/workspace-defaults').then(result => {
+      if (newProjectModal !== modal) return;
+      if (!parentDir && typeof result.default_root === 'string') {
+        parentDir = result.default_root;
+        updateCreatePath();
+      }
+      const suggested = el('suggested-dirs');
+      for (const entry of Array.isArray(result.suggested_dirs) ? result.suggested_dirs : []) {
+        const dir = typeof entry === 'string' ? entry : entry?.path;
+        if (typeof dir !== 'string' || !dir) continue;
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.textContent = typeof entry?.name === 'string' ? entry.name : dir;
+        chip.title = dir;
+        chip.addEventListener('click', () => chooseOpenDir(dir));
+        suggested.appendChild(chip);
+      }
+    }).catch(() => { /* 路径仍可手动输入或通过选择器填入。 */ });
+    return modal;
+  }
+
+  async function openNewProject(options = {}) {
+    try {
+      const modal = mountNewProjectModal(options);
+      if (modal) return modal;
+      if (window.ProjectWorkbench?.open) return await window.ProjectWorkbench.open();
+      return await window.Chat?.setActivity?.('projects');
+    } catch (error) {
+      window.ResearchShell?.toast?.('打开项目表单失败：' + error.message, 'warn');
+    } finally {
+      closeDrawer();
+    }
+  }
+
+  function onClick(event) {
+    const target = event.target.closest('[data-pc-action]');
+    if (!target) return;
+    const { pcAction, projectId, phase } = target.dataset;
+    switch (pcAction) {
+      case 'toggle': return toggleExpand(projectId);
+      case 'select':
+        if (expanded.has(projectId) && projectId !== activeProjectId) return openPhase(projectId);
+        return setActive(projectId);
+      case 'phase': return openPhase(projectId, phase);
+      case 'archived': return openPhase(projectId);
+      case 'new-project': return openNewProject();
+      case 'retry': return refresh();
+    }
+  }
+
+  function onKeyDown(event) {
+    const trigger = event.target.closest('.shell-project-trigger');
+    if (!trigger) return;
+    const { projectId } = trigger.dataset;
+    switch (event.key) {
+      case 'ArrowDown':
+      case 'ArrowUp': {
+        event.preventDefault();
+        const triggers = Array.from(event.currentTarget.querySelectorAll('.shell-project-trigger'));
+        triggers[triggers.indexOf(trigger) + (event.key === 'ArrowDown' ? 1 : -1)]?.focus();
+        break;
+      }
+      case 'ArrowRight':
+      case 'ArrowLeft':
+        event.preventDefault();
+        if (expanded.has(projectId) !== (event.key === 'ArrowRight')) toggleExpand(projectId);
+        break;
+    }
+  }
+
+  function init() {
+    if (initialized) return pending;
+    initialized = true;
+    const view = document.body?.dataset.activeView;
+    if (view) syncActiveHighlight(view);
+    window.addEventListener('activity-changed', event => syncActiveHighlight(event.detail?.name));
+    render();
+    return refresh();
+  }
+
+  window.ProjectContext = Object.freeze({
+    init, refresh, getProjects, getActiveProjects, getArchivedProjects, getActiveProject,
+    getActiveId: () => activeProjectId,
+    getActivePhase: () => activePhase,
+    setActive, openPhase, openNewProject, toggleExpand, syncActiveHighlight,
+    subscribe(listener) {
+      if (typeof listener !== 'function') return () => {};
+      subscribers.add(listener);
+      return () => { subscribers.delete(listener); };
+    },
+    PHASES,
+  });
+
+  if (document.readyState === 'loading' && !document.getElementById('sidebar-projects-tree')) {
+    document.addEventListener('DOMContentLoaded', init, { once: true });
+  } else {
+    init();
+  }
+})();

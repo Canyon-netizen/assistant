@@ -115,6 +115,10 @@ class _CallRouter(ModelRelayRouter):
         return self._shared._circuits
 
     @property
+    def _windows(self):
+        return self._shared._windows
+
+    @property
     def handoffs(self) -> list[dict]:
         return self._audit.events
 
@@ -443,7 +447,20 @@ class RelayBudgetLLMClient:
             return False
         with self._state_lock:
             client = self._active_client
-        return getattr(client, "supports_dynamic_tools", False) is True
+        if getattr(client, "supports_dynamic_tools", False) is True:
+            return True
+        if self.role == "sut" or getattr(client, "supports_tool_loop", False) is True:
+            return False
+        # 主引擎已熔断冷却时，预判下一个可用接力候选是否支持动态工具（如 mcode 冷却 -> codex_cli）。
+        circuits = self.router.circuit_states()
+        if not (circuits.get(self.primary_provider) or {}).get("tripped_until"):
+            return False
+        for candidate in self.router.provider_chain:
+            prov = candidate["provider"]
+            if prov == self.primary_provider or (circuits.get(prov) or {}).get("tripped_until"):
+                continue
+            return prov == "codex_cli" and bool(cli_agents.find_agent_binary("codex_cli"))
+        return False
 
     @property
     def supports_tool_loop(self) -> bool:
@@ -453,6 +470,28 @@ class RelayBudgetLLMClient:
             client = self._active_client
         return (getattr(client, "supports_tool_loop", False) is True
                 and callable(getattr(client, "iter_turn_with_tools", None)))
+
+    @property
+    def supports_text_tools(self) -> bool:
+        if not self._tools_allowed_by_budget() or self.supports_dynamic_tools or self.supports_tool_loop:
+            return False
+        with self._state_lock:
+            client = self._active_client
+        if getattr(client, "supports_text_tools", False) is True:
+            return True
+        if self.role == "sut":
+            return False
+        circuits = self.router.circuit_states()
+        if not (circuits.get(self.primary_provider) or {}).get("tripped_until"):
+            return False
+        for candidate in self.router.provider_chain:
+            provider = candidate["provider"]
+            if provider == self.primary_provider or (circuits.get(provider) or {}).get("tripped_until"):
+                continue
+            if cli_agents.is_cli_agent_provider(provider) and not cli_agents.find_agent_binary(provider):
+                continue
+            return provider != "codex_cli" and cli_agents.is_cli_agent_provider(provider)
+        return False
 
     @property
     def tool_protocol(self) -> str:
@@ -509,6 +548,8 @@ class RelayBudgetLLMClient:
                 _LOG.debug("预算状态回调失败", exc_info=True)
 
     def _record(self, provider, model, system, user, result, started, status="ok") -> None:
+        if status == "ok":
+            self.router.record_provider_use(provider)
         has_output = bool(result.get("text") or result.get("thinking") or result.get("tool_calls"))
         total, prompt, output, thinking, source = _usage(
             result, system, user, estimate=status == "ok" or has_output,
@@ -553,7 +594,7 @@ class RelayBudgetLLMClient:
             "stagnant_rounds": self.stagnant_rounds,
         }
 
-    def _execute(self, invoke, system: str, user: str, options: dict, *, stream_methods=()):
+    def _execute(self, invoke, system: str, user: str, options: dict, *, stream_methods=(), tool_history=()):
         control = options.get("stream_control")
         if control is not None:
             control.check()
@@ -625,9 +666,16 @@ class RelayBudgetLLMClient:
                 last_error = exc
                 raise
 
+        handoff = _handoff_context(self._context, user, secrets)
+        if tool_history:
+            handoff["completed_facts"] = [
+                *(redact_relay_secrets(item, known_secrets=secrets) for item in reversed(tool_history)),
+                *handoff.get("completed_facts", ()),
+            ]
         outcome = router.execute_with_relay(
             call, role=self.role, budget_policy=self.policy,
-            handoff_context=dict(_handoff_context(self._context, user, secrets), budget_state=state),
+            # 流式候选可能只返回了首帧，统一在 _record 确认成功时计时。
+            handoff_context=dict(handoff, budget_state=state), record_successful_use=False,
         )
         final_decision = updated_decision or outcome.get("budget", decision)
         if (not outcome["ok"] and not isinstance(last_error, StreamStopped)
@@ -684,7 +732,8 @@ class RelayBudgetLLMClient:
     def chat(self, system: str, user: str, temperature: float = 0.0, **kwargs) -> str:
         return self.chat_full(system, user, temperature, **kwargs).get("text") or ""
 
-    def _stream(self, system: str, user: str, options: dict, *, native_stream: bool) -> Iterator:
+    def _stream(self, system: str, user: str, options: dict, *, native_stream: bool,
+                tool_adapter=None, tool_history=()) -> Iterator:
         def candidate(client, method, streamed, provider, model, prompt, user, request):
             if not streamed:
                 result = self._chat_candidate(client, method, streamed, provider, model, prompt, user, request)
@@ -702,7 +751,11 @@ class RelayBudgetLLMClient:
                     }, started, status)
 
                 try:
-                    for item in _invoke(method, prompt, user, request):
+                    adapted = None
+                    if tool_adapter is not None and self._tools_allowed_by_budget():
+                        adapted = tool_adapter(client, prompt, user, request)
+                    upstream = adapted if adapted is not None else _invoke(method, prompt, user, request)
+                    for item in upstream:
                         if isinstance(item, Mapping):
                             if item.get("text"):
                                 text.append(str(item["text"]))
@@ -755,15 +808,17 @@ class RelayBudgetLLMClient:
 
         with self._call_lock:
             method_order = ("stream", "iter_chat_full") if native_stream else ("iter_chat_full", "stream")
-            stream, router = self._execute(candidate, system, user, options, stream_methods=method_order)
+            stream, router = self._execute(candidate, system, user, options,
+                                           stream_methods=method_order, tool_history=tool_history)
             try:
                 yield from stream
             except StreamStopped:
                 raise
             except Exception as exc:
-                fault = classify_relay_error(str(exc), exc=exc)
+                failed_at = time.time()
+                fault = classify_relay_error(str(exc), exc=exc, now_ts=failed_at)
                 if fault["failover"]:
-                    router._record_failure(self.active_provider, fault, time.monotonic, time.time())
+                    router._record_failure(self.active_provider, fault, time.monotonic, failed_at)
                     if self.role == "sut":
                         raise SutFailClosedError(dict(
                             fault, active_provider=self.active_provider, active_model=self.active_model,
@@ -771,6 +826,11 @@ class RelayBudgetLLMClient:
                 raise _public_error(fault["error_kind"], exc) from None
             finally:
                 self._emit()
+
+    def _iter_chat_with_text_tools(self, system: str, user: str, adapter, *, tool_history=(), **options) -> Iterator[dict]:
+        """在接力候选确定后选择工具协议，保留原生动态工具入口。"""
+        yield from self._stream(system, user, options, native_stream=False,
+                                tool_adapter=adapter, tool_history=tool_history)
 
     def iter_turn_with_tools(
         self, system: str, messages: list[dict], tools: list[dict], **kwargs,
@@ -957,9 +1017,10 @@ class RelayBudgetLLMClient:
             except Exception as exc:
                 if _is_tool_calling_unavailable(exc):
                     raise
-                fault = classify_relay_error(str(exc), exc=exc)
+                failed_at = time.time()
+                fault = classify_relay_error(str(exc), exc=exc, now_ts=failed_at)
                 if fault["failover"]:
-                    router._record_failure(self.active_provider, fault, time.monotonic, time.time())
+                    router._record_failure(self.active_provider, fault, time.monotonic, failed_at)
                     if self.role == "sut":
                         raise SutFailClosedError(dict(
                             fault, active_provider=self.active_provider, active_model=self.active_model,

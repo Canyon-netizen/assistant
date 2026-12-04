@@ -6,23 +6,13 @@ import {readFileSync} from 'node:fs';
 import './helpers/mini-dom.mjs';
 const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const parsed=MiniDom.parseHtml(html);
-// 产品问题是验收文案，不从样张运行代码动态推导。
-const products=[
-  ['projects','课题与关注方向','我在做什么、关心什么'],
-  ['discovery','每日发现','今天有哪些新论文值得看'],
-  ['reading','阅读','这篇讲了什么、靠不靠谱'],
-  ['papers','论文库与笔记','我读过、存了什么'],
-  ['files','文件索引','本地已索引全文与向量'],
-  ['ideas','构思','下一步可以做什么'],
-  ['workflows','研究执行','把想法做成实验和论文'],
-  ['reports','汇报','组会讲什么、这周做了什么'],
-  ['tasks','代办与面板','谁在替我干活、什么在等我决定'],
-];
 const button=id=>html.match(new RegExp('<button\\b[^>]*id="'+id+'"[^>]*>[\\s\\S]*?</button>'))?.[0];
-function harness() {
+function harness({narrow=false, legacyTitle=false}={}) {
   const all=[...parsed.panels.map(p=>MiniDom.mkEl({id:p.id,cls:p.cls,attrs:{'data-view-panel':p.name}})),
     ...parsed.buttons.map(b=>MiniDom.mkEl({id:b.id,cls:b.cls,dataset:{activity:b.activity},attrs:{onclick:b.onclick,'data-activity':b.activity}}))];
-  for(const id of ['shell-page-title','shell-nav-toggle','shell-papers-title','shell-proactive-title','composer','papers-list','files-list','input','proactive-list','reading-workbench','ideation-workbench'])all.push(MiniDom.mkEl({id}));
+  all.push(MiniDom.mkEl({id:'act-projects',dataset:{activity:'projects'},attrs:{'data-activity':'projects'}}));
+  if(legacyTitle)all.push(MiniDom.mkEl({id:'shell-page-title'}));
+  for(const id of ['sidebar-collapse-btn','chat-history-expand-btn','chat-history-collapse-btn','history-list','shell-nav-toggle','shell-papers-title','shell-proactive-title','composer','papers-list','files-list','input','proactive-list','reading-workbench','ideation-workbench'])all.push(MiniDom.mkEl({id}));
   const {document,byId}=MiniDom.makeDocument(all),listeners={},ready=[];
   document.addEventListener=(type,fn)=>{if(type==='DOMContentLoaded')ready.push(fn);};
   const win={document,console,AbortController,
@@ -32,62 +22,135 @@ function harness() {
     addEventListener:(key,fn)=>(listeners[key]||=[]).push(fn),
     dispatchEvent:event=>{for(const fn of listeners[event.type]||[])fn(event);},
     CustomEvent:class {constructor(type,options){this.type=type;this.detail=options.detail;}},
-    matchMedia:()=>({matches:false,addEventListener(){}})};
+    matchMedia:query=>({matches:narrow && query==='(max-width: 768px)',addEventListener(){}})};
   win.window=win;const ctx=vm.createContext(win);
   for(const name of ['chat','papers','proactive-client','designer-client','research-shell'])vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),ctx);
-  return {win,document,byId,ready,click(id){const code=parsed.buttons.find(b=>b.id===id)?.onclick;assert.ok(code,id);vm.runInContext(code,ctx);},
-    visible(){return parsed.panels.filter(p=>!MiniDom.hasClass(byId[p.id],'hidden')).map(p=>p.name);}};
+  const run=code=>vm.runInContext(code,ctx);
+  return {win,document,byId,ready,run,
+    click(id){const code=button(id)?.match(/onclick="([^"]+)"/)?.[1];assert.ok(code,id);return run(code);},
+    visible(){return parsed.panels.filter(p=>!MiniDom.hasClass(byId[p.id],'hidden')).map(p=>p.name);},
+    selected(){return [...parsed.buttons.map(b=>b.id),'act-projects'].filter(id=>byId[id].getAttribute('aria-current')==='page');}};
 }
-test('今天和产品入口的顺序、双行文案和对齐一致；既有 ID 保留',()=>{
-  const side=html.slice(html.indexOf('<aside id="activity"'),html.indexOf('</aside>'));
-  assert.match(side,/<div class="shell-nav-label">产品<\/div>/);
-  const ids=[...side.matchAll(/<button[^>]*id="(act-[^"]+)"/g)].map(m=>m[1]);
-  assert.deepEqual(ids,['act-home','act-projects','act-discovery','act-reading','act-papers','act-files','act-ideas','act-workflows','act-reports','act-tasks','act-skills']);
-  for(const [name,title,question] of products){const markup=button('act-'+name);assert.ok(markup);assert.ok(markup.includes('title="'+title+'"'));assert.ok(markup.includes('<small>'+question+'</small>'));}
-  assert.match(button('act-home'),/<span>今天<\/span>/);
-  for(const [name] of products) assert.match(button('act-'+name),/class="activity-btn shell-product"/);
-  for(const name of ['home','projects','papers','files','workflows','chat','history','skills'])assert.equal(parsed.buttons.filter(b=>b.id==='act-'+name).length,1,name);
-  assert.equal(button('act-proactive'),undefined);assert.ok(parsed.panels.some(p=>p.name==='proactive'));
+
+test('无顶栏壳层依次呈现品牌、全局导航、项目树和底部控制',()=>{
+  const sidebar=html.match(/<aside id="activity"[^>]*>[\s\S]*?<\/aside>/)[0];
+  assert.doesNotMatch(html, /<[^>]+\bid="tabbar"/);
+  assert.match(html, /<main id="main">\s*<button[^>]+id="shell-nav-toggle"[^>]+aria-controls="activity"/);
+  const landmarks=['class="shell-brand"','id="sidebar-search-slot"','class="shell-new-chat-wrap"','class="shell-nav-global"',
+    'class="shell-nav-section-head"','id="sidebar-projects-tree"','id="sidebar-conversations-list"','class="shell-nav-bottom"','id="sidebar-utility-dock"','class="shell-account"'];
+  const indexes=landmarks.map(marker=>sidebar.indexOf(marker));
+  assert.ok(indexes.every((index,i)=>index>=0 && (!i || index>indexes[i-1])));
+  assert.match(sidebar, /Nexus<small>AI PROJECT WORKSPACE<\/small>/);
+  assert.match(button('sidebar-collapse-btn'), /title="折叠侧栏 \(⌘\\\)"[^>]*aria-controls="activity"/);
+  assert.match(sidebar, /id="sidebar-projects-tree"[^>]*role="tree"/);
+  assert.match(button('act-projects'), />我的项目<\/button>/);
+  assert.match(button('sidebar-new-project-btn'), /ProjectContext\?\.openNewProject/);
+  const global=sidebar.slice(indexes[3],indexes[4]);
+  assert.deepEqual([...global.matchAll(/<button[^>]*id="([^"]+)"/g)].map(match=>match[1]),
+    ['act-home','act-automations','act-papers','act-skills']);
+  assert.match(button('act-papers'), /title="论文库与知识库" onclick="Papers\.openPanel\(\)"/);
+  const overview = html.match(/<aside id="workspace-overview"[^>]*>[\s\S]*?<\/aside>/)[0];
+  for(const id of ['act-discovery','nav-studio-gpu','nav-studio-control','sidebar-runtime-slot']) assert.ok(overview.includes('id="'+id+'"'));
+  assert.match(button('btn-new'), /onclick="createNewSession\(\)"/);
 });
-test('科研对话和历史在顶栏新对话旁，底部工具顺序保持',()=>{
-  const top=html.slice(html.indexOf('<header id="tabbar"'),html.indexOf('</header>'));
-  for(const id of ['act-chat','act-history','btn-new'])assert.ok(top.includes('id="'+id+'"'));
-  assert.match(button('act-chat'),/setActivity\('chat'\)/);assert.match(button('act-history'),/setActivity\('history'\)/);
-  const tools=html.slice(html.indexOf('<span class="activity-spacer"'),html.indexOf('</aside>'));
-  const order=['btn-monitor-side','act-skills','btn-theme','btn-settings','activity-profile'].map(id=>tools.indexOf('id="'+id+'"'));
-  assert.ok(order.every((index,i)=>index>=0&&(i===0||index>order[i-1])));
-});
-test('进入文件索引时把列表节点交给 FilesIndex，脚本缺失时显示提示',()=>{
+
+test('知识库双 Tab 往返保留侧栏高亮，并把列表节点交给 FilesIndex',()=>{
   const h=harness();
-  h.click('act-files');
+  h.click('act-papers');
+  assert.deepEqual(h.visible(),['papers']);
+  const documents=html.match(/<h3 id="shell-papers-title">[\s\S]*?<\/div>/)[0];
+  const localIndex=html.match(/<h3>知识库 · 本地索引<\/h3>[\s\S]*?<\/div>/)[0];
+  assert.match(documents,/aria-current="page" onclick="Papers\.openPanel\(\)">文档与笔记/);
+  assert.match(localIndex,/aria-current="page" onclick="setActivity\('files'\)">本地索引/);
+  const clickTab=(markup,label)=>h.run([...markup.matchAll(/onclick="([^"]+)">([^<]+)<\/button>/g)]
+    .find(match=>match[2]===label)[1]);
+  clickTab(documents,'本地索引');
+  assert.deepEqual(h.visible(),['files']);
+  assert.deepEqual(h.selected(),['act-papers']);
   assert.match(h.byId['files-list'].innerHTML,/文件索引面板未能加载/);
   const calls=[];
   h.win.FilesIndex={refresh:container=>calls.push(container)};
-  h.click('act-files');
+  clickTab(localIndex,'文档与笔记');
+  assert.deepEqual(h.visible(),['papers']);
+  clickTab(documents,'本地索引');
   assert.deepEqual(calls,[h.byId['files-list']]);
   assert.match(html,/<link rel="stylesheet" href="\/static\/css\/ideation-workbench\.css">\s*<link rel="stylesheet" href="\/static\/css\/files-index\.css">/);
   assert.match(html,/<script src="\/static\/js\/files-index\.js" defer><\/script>\s*<script src="\/static\/js\/research-shell\.js" defer><\/script>/);
 });
-for(const [entry,panel,title,tab] of [
-  ['home','home','今天'],['projects','projects','课题与关注方向'],['discovery','proactive','每日发现','papers'],
-  ['reading','reading','阅读'],['papers','papers','论文库与笔记'],['files','files','文件索引'],['ideas','ideas','构思'],
-  ['workflows','workflows','研究执行'],['reports','proactive','汇报','daily'],['tasks','proactive','代办与面板','tasks'],
-  ['chat','chat','科研对话'],['history','history','对话历史'],['skills','skills','技能工具'],
-])test('点击 '+entry+' 落到现有 '+panel+'，标题和高亮一致',()=>{
-  const h=harness();h.click('act-'+entry);
-  assert.deepEqual(h.visible(),[panel]);assert.equal(h.byId['shell-page-title'].textContent,title);
+
+for(const [entry,panel] of [
+  ['home','home'],['discovery','proactive'],['papers','papers'],
+  ['chat','chat'],['projects','projects'],['skills','skills'],
+])test('点击 '+entry+' 显示对应视图并同步侧栏高亮',()=>{
+  const h=harness();
+  h.win.Chat.toggleHistoryPane(false);
+  h.click('act-'+entry);
+  assert.deepEqual(h.visible(),[panel]);
   assert.equal(h.document.body.dataset.activeView,entry);
-  assert.deepEqual(parsed.buttons.filter(b=>h.byId[b.id].getAttribute('aria-current')==='page').map(b=>b.activity),[entry]);
-  assert.deepEqual(parsed.buttons.filter(b=>MiniDom.hasClass(h.byId[b.id],'active')).map(b=>b.activity),[entry]);
+  assert.deepEqual(h.selected(),['act-'+entry]);
+  assert.ok(MiniDom.hasClass(h.byId['act-'+entry],'active'));
+  if(entry==='discovery')assert.equal(h.win.ProactiveClient.activeTab,'papers');
+});
+
+for(const [entry,panel,title,tab] of [
+  ['reading','reading','资料与精读'],['ideas','ideas','构思与推演'],['workflows','workflows','研究执行'],
+  ['reports','proactive','汇报','daily'],['tasks','proactive','代办与面板','tasks'],
+])test('应用路由 '+entry+' 保留视图与旧壳层标题更新',()=>{
+  const h=harness({legacyTitle:true});
+  h.win.ResearchShell.open(entry);
+  assert.deepEqual(h.visible(),[panel]);
+  assert.equal(h.document.body.dataset.activeView,entry);
+  assert.equal(h.byId['shell-page-title'].textContent,title);
+  assert.deepEqual(h.selected(),[]);
   if(tab)assert.equal(h.win.ProactiveClient.activeTab,tab);
 });
-test('阅读和构思已升级为独立工作台且不再含建设中占位；移动菜单仍能展开收起',()=>{
-  assert.doesNotMatch(html,/这一块还在建设中/);
-  assert.ok(parsed.panels.some(p=>p.name==='reading' && p.id==='view-reading'));
-  assert.ok(parsed.panels.some(p=>p.name==='ideas' && p.id==='view-ideas'));
+
+test('阅读与构思保留独立工作台容器',()=>{
+  assert.match(html, /<section id="view-reading"[^>]*data-view-panel="reading"[^>]*>[\s\S]*?<div id="reading-workbench">/);
+  assert.match(html, /<section id="view-ideas"[^>]*data-view-panel="ideas"[^>]*>[\s\S]*?<div id="ideation-workbench">/);
+  assert.doesNotMatch(html, /这一块还在建设中/);
+});
+
+test('对话历史可折叠，切走自动隐藏，回到对话恢复展开状态',()=>{
   const h=harness();
-  h.ready.at(-1)();const toggle=h.byId['shell-nav-toggle'];
-  toggle._evts.click[0]();assert.ok(MiniDom.hasClass(h.document.body,'shell-nav-open'));assert.equal(toggle.getAttribute('aria-expanded'),'true');
-  toggle._evts.click[0]();assert.equal(MiniDom.hasClass(h.document.body,'shell-nav-open'),false);assert.equal(toggle.getAttribute('aria-expanded'),'false');
-  toggle._evts.click[0]();h.click('act-tasks');assert.equal(MiniDom.hasClass(h.document.body,'shell-nav-open'),false);
+  h.click('act-chat');
+  assert.deepEqual(h.visible(),['chat']);
+  assert.equal(h.byId['chat-history-expand-btn'].getAttribute('aria-expanded'),'false');
+  h.click('chat-history-expand-btn');
+  assert.deepEqual(h.visible(),['chat','history']);
+  assert.equal(h.byId['chat-history-collapse-btn'].getAttribute('aria-expanded'),'true');
+  h.click('act-home');
+  assert.deepEqual(h.visible(),['home']);
+  h.click('act-chat');
+  assert.deepEqual(h.visible(),['chat','history']);
+  h.click('chat-history-collapse-btn');
+  assert.deepEqual(h.visible(),['chat']);
+});
+
+test('桌面折叠和窄屏抽屉同步两个侧栏按钮的展开状态',()=>{
+  for(const narrow of [false,true]){
+    const h=harness({narrow});
+    h.ready.at(-1)();
+    const expand=h.byId['shell-nav-toggle'],collapse=h.byId['sidebar-collapse-btn'];
+    const state=expected=>{
+      assert.equal(expand.getAttribute('aria-expanded'),String(expected));
+      assert.equal(collapse.getAttribute('aria-expanded'),String(expected));
+    };
+    state(!narrow);
+    if(!narrow){
+      collapse._evts.click[0]();
+      assert.ok(MiniDom.hasClass(h.document.body,'shell-sidebar-collapsed'));
+      state(false);
+    }
+    expand._evts.click[0]();
+    state(true);
+    const mode=narrow?'shell-nav-open':'shell-sidebar-collapsed';
+    assert.equal(MiniDom.hasClass(h.document.body,mode),narrow);
+    collapse._evts.click[0]();
+    state(false);
+    expand._evts.click[0]();
+    h.click('act-discovery');
+    assert.equal(MiniDom.hasClass(h.document.body,'shell-nav-open'),false);
+    state(!narrow);
+  }
 });

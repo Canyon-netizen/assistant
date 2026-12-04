@@ -332,8 +332,15 @@
     const editor = el('editor');
     const bibEditor = el('bib-editor');
     const exportModal = el('export-modal');
-    const initialProject = typeof context.projectId === 'string' && context.projectId ? context.projectId : ALL_PROJECTS;
-    const projectNames = new Map(initialProject === ALL_PROJECTS ? [] : [[initialProject, context.projectTitle || initialProject]]);
+    let initialProject = typeof context.projectId === 'string' && context.projectId ? context.projectId : ALL_PROJECTS;
+    let activeTitle = '';
+    if (context.projectId === undefined) {
+      const activeId = window.ProjectContext?.getActiveId?.();
+      if (typeof activeId === 'string' && activeId) initialProject = activeId;
+      activeTitle = window.ProjectContext?.getActiveProject?.()?.title || '';
+    }
+    const projectNames = new Map(initialProject === ALL_PROJECTS
+      ? [] : [[initialProject, context.projectTitle || activeTitle || initialProject]]);
     const tasks = new Map();
     const tree = new Map();
     const owner = {dialog, embedded, closeButton, close: dismiss};
@@ -481,6 +488,7 @@
       }
       if (!hostClosing && !discard()) return;
       session = null;
+      window.removeEventListener?.('ra:project-changed', onProjectChanged);
       clearTimeout(auditTimer);
       for (const controller of tasks.values()) controller.abort();
       tasks.clear();
@@ -1146,12 +1154,32 @@
       });
     }
 
+    // 全局课题切换：手稿精修台已打开时跟随，并刷新手稿列表。
+    const onProjectChanged = event => {
+      if (session !== owner) return;
+      const nextId = typeof event?.detail?.projectId === 'string' ? event.detail.projectId.trim() : '';
+      if (!nextId || nextId === project) return;
+      if (busy || loading) return;
+      project = nextId;
+      if (!projectNames.has(nextId)) projectNames.set(nextId, event?.detail?.project?.title || nextId);
+      rows = [];
+      createForm.hidden = true;
+      selected = 'abstract';
+      renderProjects();
+      projectPicker.value = project;
+      void load({refreshList: true});
+    };
+    window.addEventListener?.('ra:project-changed', onProjectChanged);
+
     projectPicker.addEventListener('change', () => {
       if (busy || loading || !discard()) {
         projectPicker.value = project;
         return;
       }
       project = projectPicker.value;
+      if (project && project !== ALL_PROJECTS) {
+        window.ProjectContext?.setActive?.(project, {phase: 'writing', silent: true});
+      }
       rows = [];
       createForm.hidden = true;
       selected = 'abstract';

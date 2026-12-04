@@ -11,6 +11,7 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.backend.token_efficiency_api import _local
+from core import paper_scoring
 from core import quota_command_center as center
 
 PoolId = Literal["minimax_5h", "codex_weekly", "antigravity_gemini", "antigravity_other"]
@@ -114,10 +115,53 @@ class _NightlyIngestRun(_Input):
     max_new_papers: Annotated[int, Field(ge=1, le=60)] | None = None
 
 
+class _RubricDimension(_Input):
+    key: str
+    label: str
+    weight: int | float
+    criteria: str
+
+
+class _RubricGrades(_Input):
+    S: int | float
+    A: int | float
+    B: int | float
+
+
+class _RubricJudge(_Input):
+    id: str
+    label: str
+    provider: str
+    model: str = ""
+    weight: int | float = 1.0
+    enabled: bool = True
+
+
+class _PaperRubric(_Input):
+    enabled: bool
+    preset_id: str = "custom"
+    min_ingest_score: int | float
+    fallback_on_llm_error: bool
+    batch_size: int
+    model: str
+    grade_thresholds: _RubricGrades
+    dimensions: list[_RubricDimension]
+    prompt_template: str
+    custom_instructions: str
+    judges: list[_RubricJudge] | None = None
+    aggregation: str = "weighted_mean"
+    min_judges_quorum: int = 1
+    disagreement_threshold: int | float = 2.0
+
+
+class _PaperRubricPreset(_Input):
+    preset_id: str
+
+
 class _DaemonControl(_Input):
     action: Literal["start", "stop"]
     cache_mode: Literal["max_yield", "ultra", "standard"] = "max_yield"
-    workers: Annotated[int, Field(ge=1, le=12)] = 12
+    workers: Annotated[int, Field(ge=1, le=12)] = center._MINIMAX_DEFAULT_WORKERS
     effort: Literal["low", "medium", "high"] = "low"
     restart: bool = False
 
@@ -167,6 +211,13 @@ def _record(records, record_id):
     raise HTTPException(404, "记录不存在。")
 
 
+def _rubric_response(rubric):
+    return dict(status="ok", rubric=rubric, presets=paper_scoring.RUBRIC_PRESETS,
+                rendered_preview=paper_scoring.preview_prompt(rubric),
+                available_providers=paper_scoring.available_judge_providers(),
+                aggregation_methods=paper_scoring.AGGREGATION_METHODS)
+
+
 def register_quota_command_routes(app: FastAPI) -> None:
     routes = APIRouter(prefix="/api/quota-center", dependencies=[Depends(_local_browser)],
                        route_class=_QuotaRoute)
@@ -174,6 +225,10 @@ def register_quota_command_routes(app: FastAPI) -> None:
     @routes.get("/overview")
     def overview():
         telemetry = center.read_telemetry()
+        try:
+            center.sync_telemetry_to_relay_router(telemetry=telemetry)
+        except Exception:
+            pass
         with center.edit_state(minimax_live=telemetry["minimax_5h"]) as state:
             pass
         telemetry["minimax_5h"] = {
@@ -277,6 +332,34 @@ def register_quota_command_routes(app: FastAPI) -> None:
     @routes.post("/nightly-ingest/run")
     def run_nightly_ingest(body: _NightlyIngestRun = _NightlyIngestRun()):
         return center.trigger_nightly_ingest(force=body.force, max_new_papers=body.max_new_papers)
+
+    @routes.get("/paper-rubric")
+    def get_paper_rubric():
+        return _rubric_response(paper_scoring.load_rubric())
+
+    @routes.put("/paper-rubric")
+    def put_paper_rubric(body: _PaperRubric):
+        try:
+            return _rubric_response(paper_scoring.save_rubric(body.model_dump(exclude_none=True)))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @routes.post("/paper-rubric/preset")
+    def apply_paper_rubric_preset(body: _PaperRubricPreset):
+        try:
+            return _rubric_response(paper_scoring.apply_preset(body.preset_id))
+        except KeyError as exc:
+            raise HTTPException(404, "论文评分预设不存在。") from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @routes.post("/paper-rubric/preview")
+    def preview_paper_rubric(body: _PaperRubric):
+        try:
+            validated = paper_scoring.validate_rubric(body.model_dump(exclude_none=True))
+            return dict(status="ok", rendered_preview=paper_scoring.preview_prompt(validated))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @routes.post("/minimax/control")
     def control(body: _DaemonControl):

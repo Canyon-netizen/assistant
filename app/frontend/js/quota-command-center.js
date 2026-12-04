@@ -4,10 +4,12 @@
 
   const CENTER = '/api/quota-center';
   const KNOWLEDGE = '/api/quota-knowledge';
+  const SCHEDULES = '/api/scheduled-tasks';
   const STUDIO = 'quota-command';
   const TABS = [
-    ['pools', '4 池配额与清仓'], ['tasks', '主线与边界探索'],
-    ['proposals', '探索提案卡'], ['knowledge', '知识库与代码审计'],
+    ['pools', '配额池总览'], ['tasks', '任务与边界宪章'],
+    ['proposals', '探索提案'], ['knowledge', '知识库与审计'],
+    ['schedules', '定时任务'],
   ];
   const POOLS = [
     ['minimax_5h', 'MiniMax 5h'], ['codex_weekly', 'Codex 7d'],
@@ -76,7 +78,7 @@
       #quota-command-modal[open] { display: flex; flex-direction: column; }
       #quota-command-modal::backdrop { background: #0007; }
       #quota-command-modal * { box-sizing: border-box; }
-      #quota-command-modal [hidden] { display: none !important; }
+      #quota-command-modal [hidden] { display: none; }
       #quota-command-modal :is(h2,h3,h4,p,dl,dd,pre,fieldset) { margin: 0; }
       #quota-command-modal :is(h2,h3,h4,strong) { color: var(--fg-strong); }
       #quota-command-modal h2 { font-size: 19px; letter-spacing: -0.015em; }
@@ -332,8 +334,11 @@
         <div class="qcc-meter-foot">
           <p title="${escapeHtml(reset || '')}">重置 ${escapeHtml(formatResetAt(reset))} <span data-qcc-reset></span></p>
           ${isMiniMax ? `<p class="qcc-meter-live">本窗口 ${metric(live.window_total_tokens)} Token · 缓存命中 ${metric(live.cache_hit_rate_pct, '%')}</p>
-            <p class="qcc-meter-live">🌙 夜间新论文专窗：${escapeHtml(nightlyWindow)}${nightlyEnabled ? `（每晚最多 ${metric(nightlyMax)} 篇）` : ''}${live.nightly_ingest_running ? ' · 拉取中' : ''}</p>
-            ${nightly?.last_ingest_date ? `<p class="qcc-meter-live">最近入库 ${escapeHtml(nightly.last_ingest_date)} · 新增 ${metric(nightly.ingested_count)} 篇（全文 ${metric(nightly.fulltext_count)} 篇）</p>` : ''}` : ''}
+            <p class="qcc-meter-live">🌙 夜间新论文专窗：${escapeHtml(nightlyWindow)}${nightlyEnabled ? `（每晚最多 ${metric(nightlyMax)} 篇）` : ''}${live.nightly_ingest_running ? ' · 拉取中' : ''}${live.paper_scoring_enabled === true && Number.isFinite(live.paper_scoring_min_score)
+              ? ` · AI 门槛 ≥ ${metric(live.paper_scoring_min_score)} 分${live.paper_scoring_judges_count > 1
+                ? `（${metric(live.paper_scoring_judges_count)} 模型评审团）` : ''}` : ''}</p>
+            ${nightly?.last_ingest_date ? `<p class="qcc-meter-live">最近入库 ${escapeHtml(nightly.last_ingest_date)} · 新增 ${metric(nightly.ingested_count)} 篇（全文 ${metric(nightly.fulltext_count)} 篇）${nightly.rejected_count > 0
+              ? ` · 拦截低分 ${metric(nightly.rejected_count)} 篇` : ''}</p>` : ''}` : ''}
           ${isAntigravity ? `<p class="qcc-meter-live">近 7 天 ${metric(live.calls_7d)} 次调用 · ${metric(live.tokens_7d)} Token</p>` : ''}
         </div>
       </div>
@@ -394,13 +399,81 @@
       </section>`;
   }
 
+  function rubricSection(state) {
+    const rubric = state.rubric;
+    const judges = list(rubric?.judges);
+    const numberField = (label, name, value, min, max, step) =>
+      field(label, name, value, `type="number" min="${min}" max="${max}" step="${step}" required`);
+    return `<h3>新论文 AI 精打分模版（维度权重 + 提示词模版）</h3>
+      <p class="qcc-muted">每晚 5h 专窗先做关键词初筛，再用此模版由多模型评审团（默认 MiniMax-M3.1-Flash）批量打分，达标才下载全文写入 papers.db。</p>
+      ${rubric ? `
+        ${state.rubricPresets.length ? `<div class="qcc-row">${state.rubricPresets.map(preset =>
+          button(escapeHtml(preset.label), 'rubric-preset', `${dataAttr('preset', preset.id)} ${preset.id === rubric.preset_id ? 'class="qcc-primary"' : ''}`)).join('')}</div>` : ''}
+        <form class="qcc-stack" data-qcc-form="rubric">
+          <div class="qcc-row">
+            ${checkbox('开启 LLM 语义精打分', 'enabled', rubric.enabled)}
+            ${checkbox('LLM 不可用时降级关键词初筛', 'fallback_on_llm_error', rubric.fallback_on_llm_error)}
+          </div>
+          <div class="qcc-fields">
+            ${numberField('入库最低分门槛（0-10）', 'min_ingest_score', rubric.min_ingest_score, 0, 10, 0.5)}
+            ${numberField('每批打分篇数（1-20）', 'batch_size', rubric.batch_size, 1, 20, 1)}
+            ${numberField('S 必读线', 'grade_s', rubric.grade_thresholds?.S, 1, 10, 0.5)}
+            ${numberField('A 推荐线', 'grade_a', rubric.grade_thresholds?.A, 0.5, 9.5, 0.5)}
+            ${numberField('B 备查线', 'grade_b', rubric.grade_thresholds?.B, 0.5, 9, 0.5)}
+          </div>
+          ${judges.length ? `<fieldset class="qcc-stack"><legend>多模型评审团（消除单模型偏见，并行打分）</legend>
+            <div class="qcc-fields">
+              ${select('聚合算法', 'aggregation', [
+                ['weighted_mean', '加权平均'], ['median', '中位数（抗极值）'],
+                ['trimmed_mean', '去极值均值（≥3 模型）'], ['conservative_min', '保守取低分'],
+              ], rubric.aggregation || 'weighted_mean')}
+              ${numberField('最少有效评委数（法定人数）', 'min_judges_quorum', rubric.min_judges_quorum ?? 1, 1, 6, 1)}
+              ${numberField('分歧告警阈值（分差 ≥）', 'disagreement_threshold', rubric.disagreement_threshold ?? 2.0, 0.5, 10, 0.5)}
+            </div>
+            ${judges.map(judge => {
+              const avail = state.availableProviders?.[judge.provider];
+              const id = escapeHtml(judge.id);
+              return `<div ${dataAttr('judge-row', judge.id)}>
+                <div class="qcc-row">
+                  ${checkbox(judge.label, 'judge_enabled_' + id, Boolean(judge.enabled))}
+                  ${badge(judge.provider)}
+                  ${avail === true ? badge('已就绪', 'safe') : avail === false ? badge('未安装') : ''}
+                </div>
+                <div class="qcc-fields">
+                  ${field('模型标识（空则用默认）', 'judge_model_' + id, judge.model || '', 'placeholder="CLI 默认模型"')}
+                  ${numberField('评委权重', 'judge_weight_' + id, judge.weight ?? 1.0, 0.1, 10, 0.1)}
+                </div>
+              </div>`;
+            }).join('')}
+          </fieldset>` : ''}
+          <fieldset><legend>评分维度与权重（保存时自动按比例归一化）</legend>
+            ${list(rubric.dimensions).map(dim => `<div class="qcc-fields" ${dataAttr('dim-row', dim.key)}>
+              ${field('维度名称', 'dim_label_' + dim.key, dim.label)}
+              ${numberField('权重', 'dim_weight_' + dim.key, dim.weight, 0.05, 10, 0.05)}
+              <label class="qcc-span">评判标准<textarea name="dim_criteria_${escapeHtml(dim.key)}">${escapeHtml(dim.criteria)}</textarea></label>
+            </div>`).join('')}
+          </fieldset>
+          <details><summary>自定义提示词模版与偏好补充（支持占位符）</summary>
+            <div class="qcc-stack">
+              <label>补充打分偏好（可选）<textarea name="custom_instructions">${escapeHtml(rubric.custom_instructions)}</textarea></label>
+              <label>提示词模版（须保留 {{papers_json}}，可用 {{dimensions_spec}} {{grade_rules}} {{custom_instructions}} {{project_context}}）<textarea name="prompt_template" rows="8">${escapeHtml(rubric.prompt_template)}</textarea></label>
+            </div>
+          </details>
+          <div class="qcc-row">
+            ${submit('保存打分模版', 'save-rubric', 'class="qcc-primary"')}
+            ${button('👁 预览渲染后的 Prompt', 'preview-rubric')}
+          </div>
+          <pre id="qcc-rubric-preview" ${state.rubricPreview ? '' : 'hidden'}>${escapeHtml(state.rubricPreview)}</pre>
+        </form>` : empty(state.rubricLoading ? '正在读取论文打分模版…' : '论文打分模版暂不可用，可刷新重试。')}`;
+  }
+
   const CHARTER_FLAGS = [
     ['allow_codebase_audit', '代码库审计'], ['allow_four_part_backfill', '四件套回填'],
     ['allow_frontier_exploration', '前沿探索'],
     ['nightly_ingest_enabled', '每日夜间 5h 专窗自动拉取并精读新论文'],
   ];
 
-  function tasksView(data) {
+  function tasksView(data, state) {
     const charter = data.charter || {};
     const allowed = list(charter.allowed_project_ids);
     const projects = list(data.projects).filter(project => project.status === 'active');
@@ -420,6 +493,7 @@
         </div>
         <div>${submit('保存边界宪章', 'save-charter', 'class="qcc-primary"')}</div>
       </form></section>
+      <section class="qcc-card" id="qcc-rubric-slot">${rubricSection(state)}</section>
       <section class="qcc-card"><h3>新任务</h3>
         <form class="qcc-stack" data-qcc-form="task"><div class="qcc-fields">
           ${field('标题', 'title', '', 'maxlength="200" required')}
@@ -617,6 +691,106 @@
     }
   }
 
+  const SCHEDULE_KINDS = [
+    ['daily', '每天定点'], ['weekly', '每周定点'], ['interval', '固定间隔'], ['minimax_window', 'MiniMax 5h 窗口'],
+  ];
+  const SCHEDULE_ACTIONS = [
+    ['daily_work_briefing', 'AI 每日工作简报与今日待办'],
+    ['nightly_paper_ingest', '拉取新论文入库'], ['sync_knowledge_and_audit', '同步知识库并聚合代码审计'],
+    ['generate_report', '生成科研日报 / 周报'], ['enqueue_quota_task', '自动入队配额任务'],
+    ['scan_blogs', '刷新订阅技术博客'], ['broadcast_reminder', '发送定时研究提醒'],
+  ];
+  const schedulePools = overview => [['auto', '自动路由'], ...poolOptions(overview)];
+
+  function schedulesView(state) {
+    const {schedules, overview} = state;
+    const presets = list(schedules?.presets);
+    const number = (label, name, initial, min, max) =>
+      field(label, name, initial, `type="number" min="${min}" max="${max}" step="1"`);
+    const actionGroup = (kind, content) =>
+      `<div class="qcc-fields" data-qcc-act-group="${kind}"${kind === 'nightly_paper_ingest' ? '' : ' hidden'}>${content}</div>`;
+    return `${presets.length ? `<section class="qcc-card"><h3>常用科研定时模板（一键添加）</h3>
+      <div class="qcc-row">${presets.map(preset =>
+        button(escapeHtml(preset.label), 'preset-schedule', dataAttr('preset', preset.id))).join('')}</div></section>` : ''}
+      <section class="qcc-card"><h3>创建自定义定时任务</h3>
+        <form class="qcc-stack" data-qcc-form="schedule">
+          <div class="qcc-fields">
+            ${field('任务名称', 'name', '', 'maxlength="120" required')}
+            ${select('触发周期', 'schedule_kind', SCHEDULE_KINDS, 'daily')}
+            <div data-qcc-sched-group="clock">${field('执行时间', 'time_of_day', '20:00', 'type="time"')}</div>
+            <div data-qcc-sched-group="interval" hidden>${number('间隔分钟', 'interval_minutes', 300, 15, 10080)}</div>
+            <div data-qcc-sched-group="window" hidden>${field('窗口时段（24h）', 'window_hours', '19-23')}</div>
+            ${select('执行动作', 'action_kind', SCHEDULE_ACTIONS, 'nightly_paper_ingest')}
+          </div>
+          <fieldset data-qcc-sched-group="weekdays" hidden><legend>每周执行日</legend><div class="qcc-row">
+            ${[...'一二三四五六日'].map((day, i) => checkbox('周' + day, 'weekdays', i === 4, i)).join('')}
+          </div></fieldset>
+          ${actionGroup('daily_work_briefing', [
+            field('关注重点（可选）', 'briefing_focus_prompt', '', 'maxlength="500"'),
+            number('今日重点任务数', 'briefing_max_tasks', 3, 1, 5),
+            checkbox('生成后自动推送至飞书 / IM', 'briefing_push_im', true),
+          ].join(''))}
+          ${actionGroup('nightly_paper_ingest', number('最多拉取篇数', 'max_new_papers', 24, 1, 60)
+            + checkbox('允许当日强制重拉', 'force', true))}
+          ${actionGroup('sync_knowledge_and_audit', number('报告最多列出条数', 'audit_top', 100, 1, 500))}
+          ${actionGroup('generate_report', select('报告类型', 'report_kind', [['daily', '日报'], ['weekly', '周报']], 'daily'))}
+          ${actionGroup('enqueue_quota_task', [
+            field('入队任务标题', 'task_title'),
+            select('层级', 'task_tier', TIERS, 'main'),
+            select('配额池', 'task_pool', schedulePools(overview), 'auto'),
+            select('项目', 'task_project_id', projectOptions(overview || {}), ''),
+            select('优先级', 'task_priority', PRIORITIES.map(p => [p, p]), 'P1'),
+            field('任务说明', 'task_description'),
+            checkbox('存在同名未完成任务时跳过', 'skip_if_open_duplicate', true),
+          ].join(''))}
+          ${actionGroup('scan_blogs', number('最小刷新间隔（小时）', 'min_interval_hours', 6, 1, 168))}
+          ${actionGroup('broadcast_reminder', field('提醒内容', 'reminder_message'))}
+          ${field('备注（可选）', 'notes')}
+          <div>${submit('+ 添加定时任务', 'add-schedule', 'class="qcc-primary"')}</div>
+        </form>
+      </section>
+      <section class="qcc-stack"><h3>已保存的定时任务</h3>
+        ${list(schedules?.jobs).map(job => `<article class="qcc-card" ${dataAttr('schedule', job.id)}>
+          <div class="qcc-row"><h4>${escapeHtml(job.name)}</h4>
+            ${job.enabled ? badge('已启用', 'safe') : badge('已暂停')}
+            ${badge(job.schedule_summary)}${badge(job.action_label)}</div>
+          <p class="qcc-muted">下次运行 ${escapeHtml(formatResetAt(job.next_run_at))} · 已运行 ${metric(job.run_count)} 次</p>
+          ${job.last_run_at ? `<p class="qcc-muted">上次 ${escapeHtml(formatResetAt(job.last_run_at))}
+            · ${escapeHtml(job.last_status)} · ${escapeHtml(job.last_summary)}</p>` : ''}
+          <div class="qcc-row">${button('▶ 立即运行', 'run-schedule')}
+            ${button(job.enabled ? '⏸ 暂停' : '▶ 启用', 'toggle-schedule', dataAttr('enabled', String(!job.enabled)))}
+            ${button('删除', 'delete-schedule')}</div></article>`).join('')
+            || empty(schedules ? '暂无定时任务。' : '尚未读取定时任务。')}
+      </section>
+      <section class="qcc-card"><h3>最近执行记录</h3>
+        ${list(schedules?.runs).length ? `<div class="qcc-table"><table>
+          <thead><tr><th>时间</th><th>任务</th><th>触发</th><th>状态</th><th>耗时</th><th>摘要</th></tr></thead>
+          <tbody>${schedules.runs.slice(0, 20).map(run => `<tr>
+            <td>${escapeHtml(formatResetAt(run.started_at))}</td><td>${escapeHtml(run.job_name)}</td>
+            <td>${run.trigger === 'manual' ? '手动' : '定时'}</td><td>${escapeHtml(run.status)}</td>
+            <td>${metric(run.duration_ms, ' ms')}</td><td>${escapeHtml(run.summary)}</td></tr>`).join('')}</tbody>
+        </table></div>` : empty('暂无执行记录。')}
+      </section>`;
+  }
+
+  function updateScheduleGroups(form) {
+    const kind = value(form, 'schedule_kind');
+    const action = value(form, 'action_kind');
+    const visible = {clock: kind === 'daily' || kind === 'weekly', weekdays: kind === 'weekly',
+      interval: kind === 'interval', window: kind === 'minimax_window'};
+    for (const group of form.querySelectorAll('[data-qcc-sched-group], [data-qcc-act-group]')) {
+      group.hidden = group.dataset.qccSchedGroup
+        ? !visible[group.dataset.qccSchedGroup] : group.dataset.qccActGroup !== action;
+      for (const control of group.querySelectorAll('input,select,textarea')) control.disabled = group.hidden;
+    }
+  }
+
+  function renderSchedules(state) {
+    const panel = find(state, '#qcc-panel');
+    panel.innerHTML = schedulesView(state);
+    updateScheduleGroups(panel.querySelector('form'));
+  }
+
   function render(state) {
     for (const tab of state.modal.querySelectorAll('[data-qcc-tab]')) {
       const selected = tab.dataset.qccTab === state.tab;
@@ -635,9 +809,11 @@
         renderKnowledge(state);
       }
       renderKnowledgeSummary(state);
+    } else if (state.tab === 'schedules') {
+      renderSchedules(state);
     } else if (state.overview) {
       const views = {pools: poolsView, tasks: tasksView, proposals: proposalsView};
-      panel.innerHTML = views[state.tab](state.overview);
+      panel.innerHTML = views[state.tab](state.overview, state);
       renderDispatch(state);
       updateCountdowns(state);
     } else {
@@ -653,7 +829,7 @@
     banner.hidden = !message;
   }
 
-  async function request(state, key, url, {method = 'GET', body, label, receive, acceptUnavailable = false}) {
+  async function request(state, key, url, {method = 'GET', body, label, receive, acceptUnavailable = false, quiet = false}) {
     if (!active(state)) return false;
     state.requests.get(key)?.abort();
     const controller = new AbortController();
@@ -676,19 +852,25 @@
       receive(payload);
       return true;
     } catch (error) {
-      if (current()) status(state, label + '失败。' + (error.message || '服务不可用。'), 'error');
+      if (current() && !quiet) status(state, label + '失败。' + (error.message || '服务不可用。'), 'error');
       return false;
     } finally {
       if (state.requests.get(key) === controller) state.requests.delete(key);
     }
   }
 
-  function loadOverview(state) {
+  function loadOverview(state, {preserveTasks = false} = {}) {
     return request(state, 'overview', CENTER + '/overview', {label: '读取配额总览', receive(data) {
       if (!Array.isArray(data?.pools)) throw new Error('配额总览格式无效');
       state.overview = data;
       state.loadedAt = Date.now();
-      render(state);
+      if (state.tab === 'schedules') {
+        const form = find(state, '#qcc-panel').querySelector('form');
+        const pool = input(form, 'task_pool');
+        const project = input(form, 'task_project_id');
+        pool.innerHTML = options(schedulePools(data), pool.value);
+        project.innerHTML = options(projectOptions(data), project.value);
+      } else if (!(preserveTasks && state.tab === 'tasks' && find(state, '#qcc-rubric-slot'))) render(state);
     }});
   }
 
@@ -697,6 +879,95 @@
   const value = (root, name) => input(root, name)?.value ?? '';
   const digit = (root, name) => value(root, name) === '' ? null : Number(value(root, name));
   const fields = (root, names) => Object.fromEntries(names.map(name => [name, value(root, name).trim()]));
+
+  function renderRubric(state) {
+    const slot = find(state, '#qcc-rubric-slot');
+    if (slot) slot.innerHTML = rubricSection(state);
+  }
+
+  function receiveRubric(state, data) {
+    if (!data.rubric) throw new Error('响应缺少论文打分模版');
+    state.rubric = data.rubric;
+    state.availableProviders = data?.available_providers || state.availableProviders || {};
+    state.rubricPresets = list(data.presets);
+    state.rubricPreview = data.rendered_preview || '';
+    renderRubric(state);
+  }
+
+  async function loadRubric(state) {
+    state.rubricLoading = true;
+    if (!state.rubric) renderRubric(state);
+    const ok = await request(state, 'rubric', CENTER + '/paper-rubric', {
+      label: '读取论文打分模版', quiet: true,
+      receive(data) { receiveRubric(state, data); },
+    });
+    if (!active(state) || state.requests.has('rubric')) return;
+    state.rubricLoading = false;
+    if (!ok && !state.rubric) renderRubric(state);
+    return true;
+  }
+
+  function readRubricForm(form, rubric, state) {
+    const body = {
+      enabled: input(form, 'enabled').checked,
+      preset_id: rubric.preset_id || 'custom',
+      min_ingest_score: digit(form, 'min_ingest_score'),
+      fallback_on_llm_error: input(form, 'fallback_on_llm_error').checked,
+      batch_size: digit(form, 'batch_size'),
+      model: rubric.model || 'minimax/MiniMax-M3.1-Flash',
+      grade_thresholds: {S: digit(form, 'grade_s'), A: digit(form, 'grade_a'), B: digit(form, 'grade_b')},
+      dimensions: list(rubric.dimensions).map(dim => ({
+        key: dim.key,
+        label: value(form, 'dim_label_' + dim.key).trim(),
+        weight: digit(form, 'dim_weight_' + dim.key),
+        criteria: value(form, 'dim_criteria_' + dim.key).trim(),
+      })),
+      prompt_template: value(form, 'prompt_template'),
+      custom_instructions: value(form, 'custom_instructions').trim(),
+    };
+    if (Array.isArray(rubric.judges)) {
+      body.judges = rubric.judges.map(judge => ({
+        id: judge.id,
+        label: judge.label,
+        provider: judge.provider,
+        model: value(form, 'judge_model_' + judge.id).trim(),
+        weight: digit(form, 'judge_weight_' + judge.id),
+        enabled: input(form, 'judge_enabled_' + judge.id).checked,
+      }));
+      if (body.enabled && !body.judges.some(judge => judge.enabled)) {
+        status(state, '启用评分时至少需要勾选 1 个评委模型。', 'error');
+        return;
+      }
+      if (body.judges.length) {
+        body.aggregation = value(form, 'aggregation') || rubric.aggregation || 'weighted_mean';
+        body.min_judges_quorum = digit(form, 'min_judges_quorum');
+        body.disagreement_threshold = digit(form, 'disagreement_threshold');
+      }
+    }
+    return body;
+  }
+
+  function saveRubric(state, suffix, method, body, label, control) {
+    return mutate(state, CENTER + '/paper-rubric' + suffix, method, body, label, control, {
+      receive(data) {
+        state.requests.get('rubric')?.abort();
+        receiveRubric(state, data);
+      },
+      after: () => loadOverview(state, {preserveTasks: true}),
+    });
+  }
+
+  function loadSchedules(state) {
+    return request(state, 'schedules', SCHEDULES, {label: '读取定时任务', receive(data) {
+      if (!Array.isArray(data?.jobs)) throw new Error('响应缺少定时任务列表');
+      state.schedules = data;
+      const count = data.jobs.filter(job => job.enabled).length;
+      const marker = find(state, '#qcc-schedules-badge');
+      marker.hidden = count === 0;
+      marker.textContent = String(count);
+      if (state.tab === 'schedules') renderSchedules(state);
+    }});
+  }
 
   function loadAudit(state) {
     const params = state.severity ? {severity: state.severity, limit: 50} : {limit: 50};
@@ -742,14 +1013,16 @@
     if (!state || !active(state)) return;
     status(state, '正在刷新本地数据…');
     const jobs = [loadOverview(state)];
+    if (state.tab === 'tasks') jobs.push(loadRubric(state));
     if (state.tab === 'knowledge') jobs.push(loadAudit(state));
+    if (state.tab === 'schedules') jobs.push(loadSchedules(state));
     if (state.query.q) jobs.push(search(state));
     if (state.docPath) jobs.push(preview(state));
     const results = await Promise.all(jobs);
     if (results.every(Boolean) && find(state, '#qcc-status').textContent === '正在刷新本地数据…') status(state);
   }
 
-  async function mutate(state, url, method, body, label, control, {flush, after} = {}) {
+  async function mutate(state, url, method, body, label, control, {flush, after, scheduledRun, receive} = {}) {
     if (!active(state) || state.mutation) return;
     const operation = {control};
     state.mutation = operation;
@@ -765,6 +1038,12 @@
     try {
       const nightlyIngest = url === CENTER + '/nightly-ingest/run';
       const ok = await request(state, 'mutation', url, {method, body, label, acceptUnavailable: nightlyIngest, receive(data) {
+        receive?.(data);
+        if (scheduledRun) {
+          if (!data?.run) throw new Error('响应缺少执行记录');
+          message = data.run.summary;
+          if (['error', 'unavailable'].includes(data.run.status)) level = 'error';
+        }
         if (flush) {
           state.flushing = null;
           if (!data?.dispatch_plan) throw new Error('服务未返回调度方案，请刷新确认配额池状态');
@@ -801,12 +1080,66 @@
     }
   }
 
+  function submitSchedule(state, form, control) {
+    const {name, schedule_kind, action_kind, notes} = fields(form, ['name', 'schedule_kind', 'action_kind', 'notes']);
+    if (!name) return status(state, '请输入任务名称。', 'error');
+    const body = {name, enabled: true, schedule_kind, action_kind, notes};
+    if (['daily', 'weekly'].includes(schedule_kind)) body.time_of_day = value(form, 'time_of_day');
+    if (schedule_kind === 'weekly') {
+      body.weekdays = [...form.querySelectorAll('input')].filter(node => node.name === 'weekdays' && node.checked)
+        .map(node => Number(node.value));
+      if (!body.weekdays.length) return status(state, '请选择每周执行日。', 'error');
+    }
+    if (schedule_kind === 'interval') body.interval_minutes = digit(form, 'interval_minutes');
+    if (schedule_kind === 'minimax_window') body.window_hours = value(form, 'window_hours').trim();
+    switch (action_kind) {
+      case 'daily_work_briefing':
+        body.action_params = {
+          focus_prompt: value(form, 'briefing_focus_prompt').trim(),
+          max_tasks: digit(form, 'briefing_max_tasks'),
+          push_im: input(form, 'briefing_push_im').checked,
+          channels: [],
+        };
+        break;
+      case 'nightly_paper_ingest':
+        body.action_params = {max_new_papers: digit(form, 'max_new_papers'), force: input(form, 'force').checked};
+        break;
+      case 'sync_knowledge_and_audit':
+        body.action_params = {top: digit(form, 'audit_top')};
+        break;
+      case 'generate_report':
+        body.action_params = fields(form, ['report_kind']);
+        break;
+      case 'enqueue_quota_task': {
+        const {task_title, task_tier, task_pool, task_project_id, task_priority, task_description} =
+          fields(form, ['task_title', 'task_tier', 'task_pool', 'task_project_id', 'task_priority', 'task_description']);
+        if (!task_title) return status(state, '请输入入队任务标题。', 'error');
+        body.action_params = {task_title, tier: task_tier, assigned_pool: task_pool, project_id: task_project_id,
+          priority: task_priority, task_description,
+          skip_if_open_duplicate: input(form, 'skip_if_open_duplicate').checked};
+        break;
+      }
+      case 'scan_blogs':
+        body.action_params = {min_interval_hours: digit(form, 'min_interval_hours')};
+        break;
+      case 'broadcast_reminder': {
+        const message = value(form, 'reminder_message').trim();
+        if (!message) return status(state, '请输入提醒内容。', 'error');
+        body.action_params = {message};
+        break;
+      }
+      default: return status(state, '请选择执行动作。', 'error');
+    }
+    return mutate(state, SCHEDULES, 'POST', body, '添加定时任务', control, {after: () => loadSchedules(state)});
+  }
+
   function submitForm(state, event) {
     const form = event.target;
     const type = form.dataset.qccForm;
     if (!type) return;
     event.preventDefault();
     const control = event.submitter || form.querySelector('[data-qcc-action]');
+    if (type === 'schedule') return submitSchedule(state, form, control);
     if (type === 'search') {
       const q = value(form, 'q').trim();
       if (!q) return status(state, '请输入检索关键词。', 'error');
@@ -827,6 +1160,11 @@
         manual_used_pct: calibrated ? digit(form, 'manual_used_pct') : pool.manual_used_pct ?? null,
         manual_reset_at: calibrated ? value(form, 'manual_reset_at').trim() || null : pool.manual_reset_at ?? null,
       }, '保存配额策略', control);
+    }
+    if (type === 'rubric') {
+      const body = readRubricForm(form, state.rubric, state);
+      if (body) return saveRubric(state, '', 'PUT', body, '保存打分模版', control);
+      return;
     }
     if (type === 'charter') {
       const activeIds = new Set(list(state.overview?.projects).filter(p => p.status === 'active').map(p => p.id));
@@ -857,7 +1195,9 @@
     state.tab = tab;
     render(state);
     find(state, '.qcc-body').scrollTop = 0;
+    if (tab === 'tasks') return loadRubric(state);
     if (tab === 'knowledge') return loadAudit(state);
+    if (tab === 'schedules') return loadSchedules(state);
   }
 
   async function copyDispatch(state) {
@@ -885,6 +1225,51 @@
     const data = control.dataset;
     if (data.qccTab) return selectTab(state, data.qccTab);
     switch (data.qccAction) {
+      case 'rubric-preset':
+        return saveRubric(state, '/preset', 'POST', {preset_id: data.qccPreset}, '应用打分预设', control);
+      case 'preview-rubric': {
+        const form = control.closest('form');
+        if (form.reportValidity?.() === false) return;
+        const body = readRubricForm(form, state.rubric, state);
+        if (!body) return;
+        return mutate(state, CENTER + '/paper-rubric/preview', 'POST', body, '预览打分模版', control, {
+          receive(payload) {
+            state.rubricPreview = payload.rendered_preview || '';
+            const pre = find(state, '#qcc-rubric-preview');
+            if (pre) {
+              pre.textContent = state.rubricPreview;
+              pre.hidden = !state.rubricPreview;
+            }
+          },
+          after: () => {},
+        });
+      }
+      case 'preset-schedule': {
+        const preset = list(state.schedules?.presets).find(item => item.id === data.qccPreset);
+        if (!preset) return;
+        const {id, label, ...body} = preset;
+        return mutate(state, SCHEDULES, 'POST', {...body, enabled: true}, '添加定时模板', control,
+          {after: () => loadSchedules(state)});
+      }
+      case 'run-schedule':
+      case 'toggle-schedule':
+      case 'delete-schedule': {
+        const id = control.closest('[data-qcc-schedule]').dataset.qccSchedule;
+        const url = SCHEDULES + '/' + encodeURIComponent(id);
+        const after = () => loadSchedules(state);
+        if (data.qccAction === 'delete-schedule') {
+          return mutate(state, url, 'DELETE', undefined, '删除定时任务', control, {after});
+        }
+        if (data.qccAction === 'toggle-schedule') {
+          return mutate(state, url, 'PATCH', {enabled: data.qccEnabled === 'true'}, '更新定时任务', control, {after});
+        }
+        const job = state.schedules.jobs.find(item => item.id === id);
+        const refreshOverview = ['enqueue_quota_task', 'nightly_paper_ingest'].includes(job?.action_kind);
+        return mutate(state, url + '/run', 'POST', undefined, '运行定时任务', control, {
+          scheduledRun: true,
+          after: () => refreshOverview ? Promise.all([after(), loadOverview(state)]) : after(),
+        });
+      }
       case 'close': return close();
       case 'refresh': return refresh();
       case 'efficiency': return window.TokenEfficiencyPanel?.open?.();
@@ -1012,18 +1397,25 @@
       </nav>
       <nav class="qcc-tabs" role="tablist" aria-label="配额总控视图">${TABS.map(([key, label]) =>
         `<button type="button" role="tab" id="qcc-tab-${key}" aria-controls="qcc-panel" ${dataAttr('tab', key)}>${label}
-          ${key === 'proposals' ? '<span id="qcc-pending" class="qcc-badge" hidden></span>' : ''}</button>`).join('')}</nav>
+          ${key === 'proposals' ? '<span id="qcc-pending" class="qcc-badge" hidden></span>' : ''}
+          ${key === 'schedules' ? '<span id="qcc-schedules-badge" class="qcc-badge" hidden></span>' : ''}</button>`).join('')}</nav>
       </header>
       <div id="qcc-status" role="status" hidden></div>
       <div class="qcc-body"><div id="qcc-panel" role="tabpanel" class="qcc-stack"></div></div>`;
     const state = {
-      modal, host, trigger, embedded, tab: tab || 'pools', overview: null, lastDispatch: null, requests: new Map(),
+      modal, host, trigger, embedded, tab: tab || 'pools', overview: null, schedules: null, lastDispatch: null, requests: new Map(),
+      rubric: null, rubricPresets: [], rubricPreview: '', availableProviders: {},
       query: {q: '', track: ''}, severity: '',
     };
     session = state;
     modal.addEventListener('click', event => click(state, event));
     modal.addEventListener('submit', event => submitForm(state, event));
     modal.addEventListener('change', event => {
+      if (['schedule_kind', 'action_kind'].includes(event.target.name)) {
+        const form = event.target.closest('form');
+        if (form?.dataset.qccForm === 'schedule') updateScheduleGroups(form);
+        return;
+      }
       if (event.target.name !== 'severity') return;
       state.severity = event.target.value;
       state.findings = null;

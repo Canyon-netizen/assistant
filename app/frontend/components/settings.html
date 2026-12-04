@@ -680,6 +680,28 @@
   #settings-modal .settings-tabs { flex-wrap: wrap; padding-inline: 10px; }
   #settings-modal .settings-tabs .tab { padding: 8px 10px; }
 }
+
+#settings-modal .ra-toggle-row { display:flex; align-items:center; justify-content:space-between; gap:20px; }
+#settings-modal .ra-toggle-row p { margin:4px 0 0; font-size:var(--fs-sm, 12px); color:var(--fg-dim, #9aa0a6); }
+#settings-modal .ra-switch { position:relative; display:inline-flex; flex-shrink:0; width:40px; height:24px; }
+#settings-modal .ra-switch input { position:absolute; opacity:0; width:100%; height:100%; margin:0; z-index:1; cursor:pointer; }
+#settings-modal .ra-switch-track { width:100%; border-radius:20px; background:var(--border, #888); transition:background .2s; }
+#settings-modal .ra-switch-track::after { content:''; display:block; width:18px; height:18px; margin:3px; border-radius:50%; background:var(--bg-elevated, #fff); transition:transform .2s; }
+#settings-modal .ra-switch input:checked + .ra-switch-track { background:var(--accent); }
+#settings-modal .ra-switch input:checked + .ra-switch-track::after { transform:translateX(16px); }
+#settings-modal .ra-switch input:focus-visible + .ra-switch-track { outline:2px solid var(--accent); outline-offset:3px; }
+#settings-modal .about-hero { text-align:center; padding:24px 12px 18px; }
+#settings-modal .about-hero p { margin:6px 0 0; color:var(--fg-dim, #9aa0a6); font-size:var(--fs-base, 13px); }
+#settings-modal .about-brand-icon { display:block; margin:0 auto 12px; border-radius:12px; }
+#settings-modal .about-version-badge { display:inline-block; padding:3px 10px; border-radius:999px; background:var(--bg-input); color:var(--fg-dim); font-size:12px; font-family:var(--font-mono); }
+#settings-modal .about-update-card { display:grid; gap:14px; padding:18px 20px; border:1px solid var(--border); border-radius:12px; background:var(--bg-elevated); }
+#settings-modal .about-update-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+#settings-modal .update-status-msg { margin-top:4px; font-size:var(--fs-sm, 12px); line-height:1.6; color:var(--fg-dim); }
+#settings-modal .update-status-msg:empty { display:none; }
+#settings-modal .update-status-msg button { margin-left:8px; }
+#settings-modal .update-status-msg[data-state="available"] { color:var(--accent-ink, var(--accent)); }
+#settings-modal .update-status-msg[data-state="ok"] { color:var(--success, var(--fg-dim)); }
+#settings-modal .update-status-msg[data-state="error"] { color:var(--warning); }
 </style>
 
 <div class="settings-bg" id="settings-modal">
@@ -753,6 +775,17 @@
             <option value="monospace">等宽</option>
             <option value="chinese">中文优化</option>
           </select>
+        </div>
+
+        <div class="setting-section-title">软件更新</div>
+        <div class="setting-row ra-toggle-row" data-keywords="自动更新 更新 版本 检查更新 auto update version">
+          <div><strong>自动检查更新</strong><p>启动 Nexus 时自动检查 GitHub 新版本并提醒（关闭后仅手动检查）</p></div>
+          <label class="ra-switch"><input type="checkbox" id="settings-auto-update" checked aria-label="自动检查更新"><span class="ra-switch-track" aria-hidden="true"></span></label>
+        </div>
+        <div class="setting-row" data-keywords="当前版本 软件版本 检查更新 version check update">
+          <p>当前版本 <span class="about-version-badge" id="settings-general-version">读取中…</span></p>
+          <button type="button" class="shell-button" id="btn-check-update-general" onclick="checkForUpdate({ manual: true })">立即检查更新</button>
+          <div class="update-status-msg" id="settings-update-status" role="status" aria-live="polite"></div>
         </div>
       </div>
 
@@ -1040,14 +1073,19 @@
       </div>
 
       <div id="tab-about" class="tab-panel">
-        <div class="about-info" data-keywords="关于 版本 信息 帮助 about version license 开源">
-          <div class="app-icon">🤖</div>
-          <h3>Research Assistant</h3>
-          <p class="version" id="about-version">v1.0.0</p>
-          <p class="desc">
-            科研人的本地第二大脑<br>
-            本地优先 · 隐私安全 · 零边际成本
-          </p>
+        <div class="about-hero" data-keywords="关于 版本 信息 帮助 about version license 开源">
+          <svg class="about-brand-icon" viewBox="0 0 52 52" width="52" height="52" aria-hidden="true"><image href="/static/icon.svg" width="52" height="52"></image></svg>
+          <h3>Nexus</h3>
+          <p>AI Project Workspace · 本地优先 · 隐私安全</p>
+          <p class="about-version-badge" id="about-version">读取版本中…</p>
+        </div>
+        <div class="about-update-card">
+          <div class="ra-toggle-row"><div><strong>自动检查更新</strong><p>启动时自动检查 GitHub 新版本并提醒</p></div><label class="ra-switch"><input type="checkbox" id="about-auto-update" checked aria-label="启动时自动检查更新"><span class="ra-switch-track" aria-hidden="true"></span></label></div>
+          <div class="about-update-actions">
+            <button type="button" class="shell-button" id="btn-check-update-about" onclick="checkForUpdate({ manual: true })">立即检查更新</button>
+            <a id="about-release-link" class="shell-button" href="https://github.com/Canyon-netizen/assistant/releases" target="_blank" rel="noopener noreferrer" data-ext>查看发行版</a>
+          </div>
+          <div class="update-status-msg" id="about-update-status" role="status" aria-live="polite"></div>
         </div>
       </div>
     </div>

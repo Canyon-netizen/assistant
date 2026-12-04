@@ -18,9 +18,10 @@ function mounted(h, studio) {
   assert.equal(root.hasAttribute('open'), false);
   assert.equal(root.hasAttribute('aria-modal'), false);
   assert.equal(root.getAttribute('role'), 'region');
-  assert.equal(h.el('shell-page-title').textContent, title);
   assert.equal(h.document.body.dataset.activeView, 'studio:' + id);
-  assert.deepEqual({...h.window.StudioHost.current()}, {id, title, navId});
+  // 宿主仍保留三个项目工作台的旧入口 ID，活动态只标记真实存在的侧栏按钮。
+  const hostNavId = ['paper', 'figure', 'code'].includes(id) ? 'nav-studio-' + id : navId;
+  assert.deepEqual({...h.window.StudioHost.current()}, {id, title, navId: hostNavId});
   assert.equal(h.window.StudioHost.isMounted(root), true);
   assert.deepEqual(h.document.querySelectorAll('.activity-btn.active').map(button => button.id), navId ? [navId] : []);
   assert.deepEqual(h.document.querySelectorAll('[aria-current="page"]').map(button => button.id), navId ? [navId] : []);
@@ -45,8 +46,10 @@ function suspended(h, studio, root) {
   assert.equal(h.window.StudioHost.isMounted(root), false);
 }
 
-test('入口页在 main 内声明工作台面板并按顺序加载宿主', () => {
+test('无顶栏入口页提供项目树，在 main 内声明工作台面板并按顺序加载宿主', () => {
   const main = html.match(/<main id="main">([\s\S]*?)<\/main>/)?.[1];
+  assert.doesNotMatch(html, /\bid="tabbar"/);
+  assert.match(html, /<div id="sidebar-projects-tree"[^>]*\brole="tree"/);
   assert.match(main, /<section id="view-studio" class="view-panel hidden" data-view-panel="studio" aria-label="专业工作台"><\/section>/);
   assert.match(html, /copilot-drawer\.js" defer><\/script>\s*<script src="\/static\/js\/studio-host\.js" defer><\/script>\s*<script src="\/static\/js\/code-workbench\.js" defer>/);
 });
@@ -330,7 +333,7 @@ test('没有 Chat 路由或 replaceChildren 的夹具也能嵌入并恢复', asy
   h.window.StudioHost.closeActive();
   restored(h, 'home');
   assert.equal(h.window.GpuClusterPanel.isOpen(), false);
-  assert.equal(h.el('shell-page-title').textContent, '今天');
+  assert.equal(h.el('view-home').classList.contains('hidden'), false);
 });
 
 test('缺少主画布时所有工作台仍调用原生 showModal', async () => {

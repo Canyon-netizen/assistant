@@ -11,10 +11,9 @@ const html = read('../index.html');
 const fragment = (tag, id) => html.match(new RegExp(`<${tag} id="${id}"[^>]*>[\\s\\S]*?<\/${tag}>`))[0];
 const stripIcons = markup => markup.replace(/<svg\b[\s\S]*?<\/svg>/g, '');
 const sidebar = stripIcons(fragment('aside', 'activity'));
-const topbar = stripIcons(fragment('header', 'tabbar')).replace('<button class="activity-btn shell-top-action" id="act-chat"',
-  '<button id="shell-gpu-pill"></button><button id="shell-superagent-pill"></button>' +
-  '<button id="shell-runtime-pill"></button><button id="shell-budget-pill"></button>' +
-  '<button class="activity-btn shell-top-action" id="act-chat"');
+const overview = stripIcons(fragment('aside', 'workspace-overview'));
+const legacyTopbar = '<header id="tabbar"><button id="legacy-chat">对话</button>' +
+  '<button id="legacy-new">新建对话</button></header>';
 const emptyState = html.match(/<div class="empty-state" id="empty-state">[\s\S]*?\n {8}<\/div>/)[0];
 const views = ['projects', 'reading', 'ideas', 'papers', 'files', 'workflows', 'proactive', 'skills'];
 const storageKey = 'ra_guide_dismissed_v1';
@@ -93,11 +92,12 @@ Element.prototype.setSelectionRange = function (start, end) {
   this.selectionEnd = end;
 };
 
-function harness({native = true, userAgent = 'Macintosh; Mac OS X', storage = new Map(), palette = false, onboarding = true} = {}) {
+function harness({native = true, userAgent = 'Macintosh; Mac OS X', storage = new Map(), palette = false, onboarding = true, legacy = false} = {}) {
   const document = new Element('document');
   const panels = views.map(view => `<section class="view-panel" data-view-panel="${view}">
     <div class="shell-content"><h1>${view}</h1></div></section>`).join('');
-  document.innerHTML = `<head></head><body>${sidebar}<main id="main">${topbar}${panels}
+  const navigation = legacy ? sidebar.replace('id="sidebar-utility-dock"', '') : sidebar;
+  document.innerHTML = `<head></head><body>${navigation}${overview}<main id="main">${legacy ? legacyTopbar : ''}${panels}
     <div id="messages">${emptyState}</div>
     <textarea id="input"></textarea><input id="search"><select id="select"></select>
     <div contenteditable="true"><span id="editable-child">草稿</span></div>
@@ -118,6 +118,7 @@ function harness({native = true, userAgent = 'Macintosh; Mac OS X', storage = ne
   };
   const el = document.getElementById = id => document.querySelector('#' + id);
   el('activity').rect = {right: 220};
+  el('workspace-overview').rect = {left: 936, right: 1200};
   const events = new Map();
   const observed = new Map();
   const calls = [];
@@ -190,18 +191,31 @@ const tabButtons = h => h.dialog().querySelectorAll('[role="tab"]');
 const viewPanel = (h, view) => h.document.querySelector(`[data-view-panel="${view}"]`);
 const start = h => h.document.emit('DOMContentLoaded');
 
-test('顶栏只在新建对话之后追加一次指南，原兄弟顺序完整保留', async () => {
+test('指南挂载到无顶栏工具坞的主题按钮前，只挂载一次', async () => {
   const h = harness();
+  assert.equal(h.el('tabbar'), null);
+  const dock = h.el('sidebar-utility-dock');
+  const before = [...dock.children];
+  const themeIndex = before.indexOf(h.el('btn-theme'));
+  assert.ok(themeIndex > 0);
+  await start(h);
+  const trigger = h.el('shell-guide-trigger');
+  assert.equal(trigger.getAttribute('aria-label'), '使用指南');
+  assert.equal(trigger.getAttribute('aria-haspopup'), 'dialog');
+  assert.equal(h.guide.mountTopbar(), trigger);
+  assert.deepEqual(dock.children, [...before.slice(0, themeIndex), trigger, ...before.slice(themeIndex)]);
+  assert.equal(h.document.querySelectorAll('#ra-guide-styles').length, 1);
+});
+
+test('工具坞缺失时，指南仍可追加到旧顶栏并保留按钮顺序', async () => {
+  const h = harness({legacy: true});
   const bar = h.el('tabbar');
   const before = [...bar.children];
-  assert.equal(before.at(-1), h.el('btn-new'));
   await start(h);
   const trigger = h.el('shell-guide-trigger');
   assert.equal(trigger.textContent, '? 指南');
-  assert.equal(trigger.getAttribute('aria-haspopup'), 'dialog');
   assert.equal(h.guide.mountTopbar(), trigger);
   assert.deepEqual(bar.children, [...before, trigger]);
-  assert.equal(h.document.querySelectorAll('#ra-guide-styles').length, 1);
 });
 
 test('点击和 ? 打开三个指南章节，方向键循环，Esc 和遮罩恢复焦点', async () => {
@@ -243,7 +257,7 @@ test('点击和 ? 打开三个指南章节，方向键循环，Esc 和遮罩恢�
   selected(1);
   assert.match(h.el('ra-guide-panel-1').textContent, /每日发现.*论文库与笔记.*阅读.*文件索引/);
   assert.match(h.el('ra-guide-panel-1').textContent, /科研对话.*AI 副驾驶.*构思.*研究执行/);
-  assert.match(h.el('ra-guide-panel-1').textContent, /GPU.*SuperAgent.*运行状态.*预算/);
+  assert.match(h.el('ra-guide-panel-1').textContent, /侧栏顶部搜索.*我的项目树.*右上角副驾驶.*◨.*GPU.*SuperAgent.*运行引擎状态条.*预算/);
   await h.dialog().querySelector('.ra-guide-card').click();
   assert.equal(h.dialog().open, true);
   await h.key('Escape', {isComposing: true});
@@ -394,21 +408,25 @@ test('侧栏委托悬停和聚焦读取实时说明，保留原按钮的属性�
   await start(h);
   const nav = h.el('activity');
   const product = h.el('act-papers');
-  const studio = h.el('nav-studio-code');
-  const small = product.querySelector('small');
+  const studio = h.el('nav-studio-gpu');
+  await product.emit('focusin');
+  const tooltip = h.el('ra-nav-tooltip');
+  assert.equal(tooltip.textContent, '论文库与知识库');
+  await product.emit('focusout');
+  const small = h.document.createElement('small');
   small.textContent = '<img src=x onerror=alert(1)> 模板自定义说明';
+  product.querySelector('span').appendChild(small);
   const settings = h.el('btn-settings');
   settings.setAttribute('aria-label', '学科设置');
-  const snapshot = () => nav.querySelectorAll('button').map(node => ({
+  const snapshot = () => [nav, h.el('workspace-overview')].flatMap(root => root.querySelectorAll('button')).map(node => ({
     title: node.getAttribute('title'), ariaLabel: node.getAttribute('aria-label'), text: node.textContent,
     attributes: node.getAttribute('aria-describedby'), children: [...node.children],
   }));
   const before = snapshot();
   await small.emit('mouseover');
-  const tooltip = h.el('ra-nav-tooltip');
   assert.equal(tooltip.hidden, false);
   assert.equal(tooltip.style.left, '228px');
-  assert.match(tooltip.textContent, /论文库与笔记.*<img src=x onerror=alert\(1\)> 模板自定义说明/);
+  assert.match(tooltip.textContent, /论文库与知识库.*<img src=x onerror=alert\(1\)> 模板自定义说明/);
   assert.equal(tooltip.querySelector('img'), null);
   await small.emit('mouseout', {relatedTarget: product});
   assert.equal(tooltip.hidden, false);
@@ -416,14 +434,22 @@ test('侧栏委托悬停和聚焦读取实时说明，保留原按钮的属性�
   assert.equal(tooltip.hidden, true);
   await studio.emit('focusin');
   assert.equal(tooltip.textContent, studio.getAttribute('title'));
+  assert.equal(tooltip.style.left, '28px');
+  await studio.emit('mouseover');
+  assert.equal(tooltip.style.left, '28px');
+  await studio.emit('mouseout');
   await studio.emit('focusout');
   assert.equal(tooltip.hidden, true);
   for (const [id, purpose] of [
     ['btn-monitor-side', /服务状态/], ['act-skills', /科研技能/], ['btn-theme', /浅色与深色/], ['btn-settings', /配置模型/],
   ]) {
     const tool = h.el(id);
+    await tool.emit('mouseover');
+    assert.equal(tooltip.hidden, false);
+    await tool.emit('mouseout');
     await tool.emit('focusin');
     assert.equal(tooltip.hidden, false);
+    assert.equal(tooltip.style.left, id === 'btn-monitor-side' ? '28px' : '228px');
     assert.ok(tooltip.textContent.startsWith(tool.getAttribute('aria-label')));
     assert.match(tooltip.textContent, purpose);
     await tool.emit('focusout');
@@ -684,8 +710,7 @@ test('确认静态接入、语义样式与 LF 换行契约', async () => {
   const h = harness();
   await start(h);
   const css = h.el('ra-guide-styles').textContent;
-  const overhaul = read('../css/cursor-overhaul.css');
-  assert.match(overhaul, /#tabbar #shell-guide-trigger\s*\{\s*order:\s*9;/);
+  assert.doesNotMatch(html, /<[^>]+\bid="tabbar"/);
   assert.match(css, /prefers-reduced-motion:\s*reduce/);
   assert.doesNotMatch(css, /!important/);
   assert.doesNotMatch(css, /#tabbar|#activity|#empty-state/);
@@ -703,37 +728,23 @@ test('确认静态接入、语义样式与 LF 换行契约', async () => {
   }
 });
 
-test('桌面顶栏保护搜索和页面名的宽度，窄屏收紧次级胶囊并保留指南入口', async () => {
-  const overhaul = read('../css/cursor-overhaul.css');
-  const desktop = overhaul.match(/@media \(width > 1024px\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/)[1];
-  assert.match(desktop, /#tabbar\s*\{[^}]*padding-inline:\s*12px;[^}]*gap:\s*4px;/);
-  assert.match(desktop, /\.shell-breadcrumb\s*\{[^}]*flex:\s*0 0 auto;[^}]*max-width:\s*132px;/);
-  assert.match(desktop, /#shell-cmdk-trigger\s*\{[^}]*flex:\s*0 1 132px;[^}]*min-width:\s*96px;/);
-  assert.match(desktop, /\.ra-cmdk-trigger-label::after\s*\{[^}]*content:\s*"搜索…"/);
-  assert.match(desktop, /#shell-runtime-pill\s*\{[^}]*max-width:\s*min\(16vw, 156px\);/);
-  assert.match(desktop, /#shell-budget-pill\s*\{[^}]*max-width:\s*108px;/);
-
-  const mobile = overhaul.match(/@media \(max-width: 640px\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/)[1];
-  assert.match(mobile, /#tabbar\s*\{[^}]*gap:\s*3px;[^}]*padding-inline:\s*6px;/);
-  assert.match(mobile, /\.shell-breadcrumb\s*\{[^}]*display:\s*none;/);
-  assert.match(mobile, /#shell-guide-trigger\s*\{[^}]*width:\s*26px;[^}]*min-width:\s*26px;[^}]*padding-inline:\s*0;/);
-  assert.match(mobile, /#shell-gpu-pill, #tabbar #shell-superagent-pill\s*\{[^}]*padding-inline:\s*5px;[^}]*gap:\s*3px;[^}]*font-size:\s*11px;/);
-  assert.match(mobile, /#shell-superagent-pill > span:first-child\s*\{[^}]*position:\s*absolute;[^}]*clip-path:\s*inset\(50%\);/);
-  assert.match(mobile, /:not\(:has\(#shell-sa-badge:not\(\[hidden\]\)\)\)::before\s*\{[^}]*content:\s*"SA"/);
-
-  const narrow = overhaul.match(/@media \(max-width: 420px\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/)[1];
-  assert.match(narrow, /#tabbar\s*\{[^}]*gap:\s*2px;[^}]*padding-inline:\s*4px;/);
-  assert.match(narrow, /#tabbar :is\([^)]*#btn-new[^)]*\)\s*\{[^}]*width:\s*24px;[^}]*min-width:\s*24px;/);
-  assert.match(narrow, /#shell-gpu-pill\s*\{[^}]*padding-inline:\s*3px;[^}]*gap:\s*2px;/);
-  assert.match(narrow, /#shell-gpu-pill > svg\s*\{[^}]*display:\s*none;/);
-  assert.match(narrow, /#shell-superagent-pill\s*\{[^}]*padding-inline:\s*3px;/);
-  assert.match(narrow, /#shell-sa-badge\s*\{[^}]*max-width:\s*54px;[^}]*text-overflow:\s*ellipsis;/);
-  assert.match(narrow, /#shell-guide-trigger\s*\{[^}]*width:\s*24px;[^}]*min-width:\s*24px;/);
+test('命令搜索与使用指南各自在侧栏槽位挂载，并保留快捷键', async () => {
+  const h = harness({palette: true});
+  await start(h);
+  const search = h.el('shell-cmdk-trigger');
+  assert.equal(search.parentNode, h.el('sidebar-search-slot'));
+  assert.equal(search.getAttribute('aria-keyshortcuts'), 'Meta+K');
+  const guide = h.el('shell-guide-trigger');
+  assert.equal(guide.parentNode, h.el('sidebar-utility-dock'));
+  assert.equal(guide.getAttribute('aria-keyshortcuts'), '?');
+  assert.deepEqual(guide.parentNode.children.map(button => button.id),
+    ['btn-settings', 'shell-guide-trigger', 'btn-theme']);
 });
 
-test('工具坞在第五个图标挂载后扩为五列', async () => {
-  assert.match(read('../css/cursor-overhaul.css'),
-    /#activity \.shell-utility-dock:has\(> :nth-child\(5\)\)\s*\{\s*grid-template-columns:\s*repeat\(5, 1fr\);/);
+test('工具坞自动为五个图标建立等宽列，窄屏隐藏侧栏时可从主画布唤回', () => {
+  assert.match(read('../css/cursor-overhaul.css'), /\.shell-utility-dock\s*\{[^}]*grid-auto-flow:\s*column;[^}]*grid-auto-columns:\s*minmax\(0, 1fr\);/);
+  assert.match(read('../css/research-shell.css'),
+    /@media \(max-width: 768px\)\s*\{[^{}]*#main\s*\{[^}]*\}\s*#main > #shell-nav-toggle\s*\{\s*display:\s*inline-grid;/);
 });
 
 test('主消息区使用两列任务卡，副驾驶抽屉在宽屏也显式保持单列', async () => {
