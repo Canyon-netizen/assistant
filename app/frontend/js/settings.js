@@ -189,6 +189,21 @@ async function loadSettingsToUI() {
     const fontFamilyEl = document.getElementById('settings-font-family');
     if (fontFamilyEl) fontFamilyEl.value = s.font_family || 'system';
 
+    // 本地服务端口
+    const serverPortEl = document.getElementById('settings-server-port');
+    if (serverPortEl) serverPortEl.value = String(Number.isInteger(s.server_port) ? s.server_port : 7860);
+    const autoFreePortEl = document.getElementById('settings-auto-free-port');
+    if (autoFreePortEl) {
+      autoFreePortEl.checked = s.auto_find_free_port === true;
+      autoFreePortEl.setAttribute('aria-checked', String(autoFreePortEl.checked));
+    }
+    const currentPortEl = document.getElementById('settings-current-port');
+    if (currentPortEl) {
+      const livePort = (typeof window !== 'undefined' && window.location && window.location.port) ? window.location.port : '7860';
+      currentPortEl.textContent = livePort;
+    }
+    setServerPortStatus('');
+
     // LLM
     // provider 决定下面显示哪组字段（本地模型 / 云端 Base URL+Key+模型）
     _llmProvider = normalizeLLMProvider(s.provider);
@@ -786,6 +801,11 @@ async function updateSetting(category, key, value) {
 function readSettingFromUI(category, key) {
   const map = {
     'general.auto_check_update': () => document.getElementById('settings-auto-update')?.checked,
+    'general.auto_find_free_port': () => document.getElementById('settings-auto-free-port')?.checked,
+    'general.server_port': () => {
+      const v = Number(document.getElementById('settings-server-port')?.value);
+      return Number.isInteger(v) ? v : undefined;
+    },
     'general.theme': () => document.querySelector('input[name="settings-theme"]:checked')?.value,
     'general.accent_color': () => document.getElementById('settings-accent')?.value,
     'general.font_size': () => document.getElementById('settings-font-size')?.value,
@@ -807,6 +827,63 @@ function readSettingFromUI(category, key) {
  *
  * 同样用事件委托：这些控件在装配完成前都不存在。
  */
+function setServerPortStatus(message, state = '') {
+  const box = document.getElementById('settings-server-port-status');
+  if (!box) return;
+  box.textContent = message || '';
+  if (box.dataset) box.dataset.state = message ? state : '';
+}
+
+async function saveServerPortSetting() {
+  const input = document.getElementById('settings-server-port');
+  if (!input) return false;
+  const raw = String(input.value || '').trim();
+  if (!/^\d+$/.test(raw)) {
+    setServerPortStatus('请输入 1–65535 之间的整数端口', 'error');
+    return false;
+  }
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    setServerPortStatus('端口必须在 1–65535 之间', 'error');
+    return false;
+  }
+  const res = await updateSetting('general', 'server_port', port);
+  if (res && res.ok) {
+    input.value = String(res.value ?? port);
+    setServerPortStatus(`已保存本地端口 ${res.value ?? port}，重启应用后生效`, 'ok');
+    return true;
+  }
+  setServerPortStatus(`保存失败：${(res && res.error) || '请重试'}`, 'error');
+  return false;
+}
+
+async function findFreeServerPort() {
+  const input = document.getElementById('settings-server-port');
+  const btn = document.getElementById('btn-find-free-port');
+  const raw = Number(String(input?.value || '').trim());
+  const preferred = Number.isInteger(raw) && raw >= 1 && raw <= 65535 ? raw : 7860;
+  if (btn) btn.disabled = true;
+  setServerPortStatus('正在探测空闲端口…');
+  try {
+    const resp = await fetch(`/api/settings/server-port/free?preferred=${encodeURIComponent(String(preferred))}`);
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok || !data || data.status !== 'ok' || !Number.isInteger(data.port)) {
+      throw new Error((data && (data.detail || data.error)) || `HTTP ${resp.status}`);
+    }
+    if (input) input.value = String(data.port);
+    const note = data.preferred_available
+      ? `端口 ${data.port} 当前空闲，可点击「保存端口」应用`
+      : `端口 ${data.preferred} 已被占用，已找到空闲端口 ${data.port}，点击「保存端口」应用`;
+    setServerPortStatus(note, 'ok');
+    return data.port;
+  } catch (e) {
+    setServerPortStatus(`探测空闲端口失败：${(e && e.message) || e}`, 'error');
+    return null;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 let _realtimeBound = false;
 
 function initRealtimeSettings() {
@@ -828,6 +905,20 @@ function initRealtimeSettings() {
       else updateSetting('general', 'auto_check_update', el.checked);
       return;
     }
+    if (el.id === 'settings-auto-free-port') {
+      const next = !!el.checked;
+      el.setAttribute('aria-checked', String(next));
+      updateSetting('general', 'auto_find_free_port', next).then((res) => {
+        if (!res || !res.ok) {
+          el.checked = !next;
+          el.setAttribute('aria-checked', String(!next));
+          setServerPortStatus(`开关保存失败：${(res && res.error) || '请重试'}`, 'error');
+        } else {
+          setServerPortStatus(next ? '已开启：端口被占用时启动将自动寻找空闲端口' : '已关闭：启动将固定使用上方设置的端口', 'ok');
+        }
+      });
+      return;
+    }
     // 主题单选
     if (el.name === 'settings-theme' && el.checked) {
       if (window.Appearance) applyTheme(el.value);
@@ -842,6 +933,23 @@ function initRealtimeSettings() {
       return;
     }
     if (key) updateSetting('general', key, el.value);
+  });
+
+  document.addEventListener('click', (e) => {
+    const btn = e.target && e.target.closest && e.target.closest('#btn-save-server-port, #btn-find-free-port');
+    if (!btn) return;
+    if (btn.id === 'btn-save-server-port') {
+      void saveServerPortSetting();
+    } else if (btn.id === 'btn-find-free-port') {
+      void findFreeServerPort();
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target && e.target.id === 'settings-server-port') {
+      e.preventDefault();
+      void saveServerPortSetting();
+    }
   });
 }
 

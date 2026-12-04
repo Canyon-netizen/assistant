@@ -22,7 +22,7 @@ def test_pages_workflow_builds_website_and_preserves_d8_contract():
     on_block = doc.get(True, doc.get("on", {}))
     assert "workflow_dispatch" in on_block
     push_cfg = on_block["push"]
-    assert "main" in push_cfg["branches"]
+    assert push_cfg["branches"] == ["main"]
     assert "website/**" in push_cfg["paths"]
     assert "docs/**" in push_cfg["paths"]
 

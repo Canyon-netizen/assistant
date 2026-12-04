@@ -60,6 +60,8 @@ if HAS_PYDANTIC:
         minimize_to_tray: bool = True  # 关闭时最小化到托盘
         auto_check_update: bool = True
         skip_update_version: str = ""
+        server_port: int = 7860
+        auto_find_free_port: bool = False
 
     class LLMSettings(_BM):
         """LLM 设置 (A-023-1)。"""
@@ -157,6 +159,8 @@ else:
         minimize_to_tray: bool = True
         auto_check_update: bool = True
         skip_update_version: str = ""
+        server_port: int = 7860
+        auto_find_free_port: bool = False
 
     @dataclass
     class LLMSettings:  # type: ignore
@@ -345,6 +349,16 @@ def apply_flat_updates(payload):
         if "paper_reasoning_budget_tokens" in payload:
             from core.reasoning_budget import validate_budget
             validate_budget(payload["paper_reasoning_budget_tokens"])
+        if "server_port" in payload:
+            ok_port, coerced_port = _coerce_value("server_port", payload["server_port"])
+            if not ok_port:
+                raise ValueError("server_port 必须为 1 到 65535 的整数")
+            payload = {**payload, "server_port": coerced_port}
+        if "auto_find_free_port" in payload:
+            ok_auto, coerced_auto = _coerce_value("auto_find_free_port", payload["auto_find_free_port"])
+            if not ok_auto:
+                raise ValueError("auto_find_free_port 必须为布尔值")
+            payload = {**payload, "auto_find_free_port": coerced_auto}
         candidate = copy.deepcopy(config)
         changes = []
         for key, value in payload.items():
@@ -418,9 +432,9 @@ EXPORT_FORMAT_VERSION = "1.0"   # 导出文件的格式版本（与 schema_versi
 MASKED_SECRET = "***"           # API Key 打码后的占位符
 
 # 导入时的类型语义表：类型不对但"可救"的值按此转换，救不回来的跳过
-_INT_FIELDS = frozenset({"max_tokens", "context_window"})
+_INT_FIELDS = frozenset({"max_tokens", "context_window", "server_port"})
 _FLOAT_FIELDS = frozenset({"temperature", "top_p"})
-_BOOL_FIELDS = frozenset({"auto_start", "minimize_to_tray", "auto_check_update"})
+_BOOL_FIELDS = frozenset({"auto_start", "minimize_to_tray", "auto_check_update", "auto_find_free_port"})
 _SECRET_FIELDS = frozenset({
     "llm_api_key",
     "web_search_bocha_key",
@@ -535,7 +549,10 @@ def _type_name(value: Any) -> str:
 
 
 def _expect_name(key: str) -> str:
-    if key=='paper_reasoning_budget_tokens':return '0到32767的整数或空值'
+    if key == "paper_reasoning_budget_tokens":
+        return "0到32767的整数或空值"
+    if key == "server_port":
+        return "1 到 65535 的整数"
     if key in _BOOL_FIELDS:
         return "布尔值"
     if key in _INT_FIELDS:
@@ -568,6 +585,22 @@ def _coerce_value(key: str, value: Any):
             if low in _FALSE_WORDS:
                 return True, False
         return False, None
+
+    if key == "server_port":
+        if isinstance(value, bool) or isinstance(value, (list, dict)):
+            return False, None
+        if isinstance(value, float) and not value.is_integer():
+            return False, None
+        try:
+            raw_str = str(value).strip()
+            if not raw_str:
+                return False, None
+            port_val = int(value) if isinstance(value, (int, float)) else int(raw_str)
+        except (TypeError, ValueError):
+            return False, None
+        if not 1 <= port_val <= 65535:
+            return False, None
+        return True, port_val
 
     # 数值字段：字符串数字也能救（"0.7" → 0.7）
     if key in _FLOAT_FIELDS or key in _INT_FIELDS:
@@ -754,6 +787,29 @@ def register_config_routes(app):
         except (ValueError, OSError) as exc:
             raise HTTPException(400 if isinstance(exc, ValueError) else 503, str(exc)) from exc
         return {"status": "ok", "settings": mask_secrets(_model_dict(config.llm)), "skipped": skipped}
+
+    # ── 本地服务空闲端口探测 ──
+
+    @app.get("/api/settings/server-port/free")
+    async def find_free_server_port(preferred: Optional[int] = None):
+        """查找本机可用的空闲端口（从首选端口起按序探测）。"""
+        from fastapi import HTTPException
+        from core.background_service import PREFERRED_PORT, find_available_port, is_port_available
+
+        with _CONFIG_LOCK:
+            configured = getattr(config.general, "server_port", PREFERRED_PORT)
+        target = preferred if preferred is not None else configured
+        if type(target) is not int or not 1 <= target <= 65535:
+            raise HTTPException(422, "preferred 端口必须为 1-65535 的整数")
+        preferred_available = is_port_available(target)
+        start = target if preferred_available else (target + 1 if target < 65535 else 1024)
+        picked = target if preferred_available else find_available_port(start)
+        return {
+            "status": "ok",
+            "port": picked,
+            "preferred": target,
+            "preferred_available": preferred_available,
+        }
 
     # ── A-025-1：配置导入导出 ──
 

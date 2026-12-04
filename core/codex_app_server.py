@@ -165,7 +165,11 @@ class _CodexAppServerWorker:
                 result = message.get("result")
                 if not message.get("error") and isinstance(result, dict):
                     return result
-                raise CodexAppServerError(f"Codex {method} 请求失败")
+                prefix = f"Codex {method} 请求失败"
+                if method in ("thread/start", "turn/start"):
+                    detail, _ = cli._format_codex_failure(prefix, message.get("error"))
+                    raise CodexAppServerError(detail)
+                raise CodexAppServerError(prefix)
             if deferred is not None and "method" in message and (
                 "id" not in message or message["method"] == "item/tool/call"
             ):
@@ -371,7 +375,8 @@ def _iter_turn(worker, *, system_prompt, user_prompt, model, effort, dynamic_too
                 if turn.get("status") in ("interrupted", "cancelled"):
                     receipt["stopReason"] = "cancelled"
                 elif turn.get("status") != "completed" or turn.get("error"):
-                    raise CodexAppServerError("Codex 对话生成失败")
+                    detail, _ = cli._format_codex_failure("Codex 对话生成失败", turn.get("error"))
+                    raise CodexAppServerError(detail)
                 elif not streamed_text:
                     for item in turn.get("items") or []:
                         if isinstance(item, dict) and item.get("type") == "agentMessage":

@@ -306,7 +306,17 @@ class ReportStore:
                 and all(s["state"] != "unavailable" for s in saved["sources"].values()))
 
 
-def _markdown(report):
+def _markdown(report, *, template=None, data_dir=None):
+    from core.format_templates import get_template, render_sections
+    tpl = template or get_template('research_report', data_dir)
+    if template is not None or tpl.get('customized') or tpl.get('preset_id') != 'standard':
+        comparison = report.get('comparison')
+        contents = dict(overview=report['summary'] + '\n\n统计范围：' + report['scope'] + '\n状态：' + report['status'] + ('（期间已结束）' if report['finalized'] else '（期间尚未结束）'),
+            warnings='\n'.join('- ' + w for w in report['warnings']),
+            events='\n'.join('- ' + e['date'] + ' · ' + e['text'].replace('\n',' ') for e in report['events']),
+            comparison=(json.dumps(comparison['delta'],ensure_ascii=False) if comparison['status']=='ok' else comparison['reason']) if comparison else '')
+        return render_sections(tpl, contents, dict(report,kind_label='日报' if report['kind']=='daily' else '周报'))
+
     lines = [f"# 科研{'日报' if report['kind'] == 'daily' else '周报'} · {report['period_start']} 至 {report['period_end']}",
         "", report["summary"], "", "统计范围：" + report["scope"],
         "", "状态：" + report["status"] + ("（期间已结束）" if report["finalized"] else "（期间尚未结束）"), ""]

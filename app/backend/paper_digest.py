@@ -600,7 +600,22 @@ def load_digest(paper_id: str, store_path: Optional[str] = None) -> Dict[str, An
                        else (reason or ""))}
 
 
-def markdown_record(record: Dict[str, Any]) -> str:
+def markdown_record(record: Dict[str, Any], *, template=None, data_dir=None) -> str:
+    from core.format_templates import get_template, render_sections, _default
+    tpl = template or get_template('paper_digest', data_dir)
+    original = _standard_markdown_record(record)
+    if template is None and not tpl.get('customized') and tpl.get('preset_id') == 'standard':
+        return original
+    body, scope = original.rsplit('\n---\n', 1)
+    import re
+    chunks = re.split(r'^## (.+)\n', body, flags=re.M)
+    by_title = dict(zip(chunks[1::2], chunks[2::2]))
+    contents = {s['key']: by_title.get(s['title'], '').strip() for s in _default('paper_digest')['sections']}
+    title = record.get('title') or record.get('paper_id') or ''
+    return render_sections(tpl, contents, {'title':title}) + '\n---\n' + scope
+
+
+def _standard_markdown_record(record: Dict[str, Any]) -> str:
     """把落库记录渲染成可下载的 Markdown（引句核验结果可见）。"""
     digest = record.get("digest") or {}
     coverage = record.get("coverage") or {}

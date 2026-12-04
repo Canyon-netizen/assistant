@@ -273,3 +273,117 @@ def test_codex_fallback_only_before_any_chunk(first, monkeypatch):
             with pytest.raises(codex.CodexAppServerError, match="连接失败"):
                 next(stream)
             run.assert_not_called()
+
+
+def test_build_agent_env_drops_missing_ca_bundle_and_keeps_existing_file(tmp_path, monkeypatch):
+    valid_ca = tmp_path / "valid_ca.pem"
+    valid_ca.write_text("-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n", encoding="utf-8")
+    missing_ca = tmp_path / "missing_ca.pem"
+    monkeypatch.setenv("SSL_CERT_FILE", str(missing_ca))
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(valid_ca))
+
+    env = build_agent_env("codex_cli")
+    assert "SSL_CERT_FILE" not in env
+    assert env["REQUESTS_CA_BUNDLE"] == str(valid_ca)
+
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path))
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", "   ")
+    env2 = build_agent_env("codex_cli")
+    assert "SSL_CERT_FILE" not in env2
+    assert "REQUESTS_CA_BUNDLE" not in env2
+
+
+def test_codex_exec_classifies_errors_for_relay_without_leaking_secrets(monkeypatch):
+    from core.model_relay import classify_relay_error
+
+    monkeypatch.setenv("RA_CODEX_TRANSPORT", "exec")
+    monkeypatch.setattr("core.cli_agents.find_agent_binary", lambda _: "/fixtures/codex")
+    client = CLIAgentClient("codex_cli")
+
+    cases = [
+        (
+            "Failed to read CA certificate file /private/proxy_cert_123.pem: No such file or directory",
+            "transient",
+            True,
+            False,
+            "/private/proxy_cert_123.pem",
+        ),
+        (
+            "You hit your usage limit; try again in 20 minutes; token=sk-secret-token",
+            "quota_exhausted",
+            True,
+            True,
+            "sk-secret-token",
+        ),
+        (
+            "HTTP 429 too many requests; Bearer secret-bearer-999",
+            "rate_limited",
+            True,
+            False,
+            "secret-bearer-999",
+        ),
+    ]
+    for stderr_text, expected_kind, expected_failover, expected_trip, secret in cases:
+        with patch("core.cli_agents._run_subprocess", return_value=(1, "", stderr_text, False)):
+            with pytest.raises(RuntimeError) as exc_info:
+                client.chat_full("系统", "用户", track_usage=False)
+        msg = str(exc_info.value)
+        assert secret not in msg
+        fault = classify_relay_error(msg)
+        assert fault["error_kind"] == expected_kind
+        assert fault["failover"] is expected_failover
+        assert fault["trip_circuit"] is expected_trip
+        if expected_kind == "quota_exhausted":
+            assert fault.get("reset_source") == "error_message"
+
+
+def test_three_tier_relay_codex_tls_error_continues_to_antigravity(monkeypatch):
+    from core.model_relay import ModelRelayRouter
+
+    monkeypatch.setenv("RA_CODEX_TRANSPORT", "exec")
+    monkeypatch.setattr("core.cli_agents.find_agent_binary", lambda p: f"/fixtures/{p}")
+    chain = [
+        {"provider": "minimax_code", "model": "minimax/MiniMax-M3.1-Flash"},
+        {"provider": "codex_cli", "model": "codex-cli (本地默认)"},
+        {"provider": "antigravity_cli", "model": "antigravity-cli (本地默认)"},
+    ]
+    router = ModelRelayRouter(chain)
+    codex_client = CLIAgentClient("codex_cli")
+
+    def call(provider, model, packet):
+        if provider == "minimax_code":
+            raise RuntimeError("MiniMax Code 调用失败（退出码 1）：quota_exceeded：模型服务额度已用尽")
+        if provider == "codex_cli":
+            with patch(
+                "core.cli_agents._run_subprocess",
+                return_value=(1, "", "Failed to read CA certificate file /private/tmp/cert.pem: os error 2", False),
+            ):
+                return codex_client.chat_full("系统", "用户", track_usage=False)
+        return {"text": "由 Antigravity CLI 接力完成"}
+
+    outcome = router.execute_with_relay(call, now_fn=lambda: 1_800_000_000)
+    assert outcome["ok"] is True
+    assert outcome["active_provider"] == "antigravity_cli"
+    assert outcome["result"]["text"] == "由 Antigravity CLI 接力完成"
+    assert [(e["from_provider"], e["to_provider"], e["error_kind"]) for e in outcome["handoff_events"]] == [
+        ("minimax_code", "codex_cli", "quota_exhausted"),
+        ("codex_cli", "antigravity_cli", "transient"),
+    ]
+
+
+def test_codex_app_server_quota_skips_exec_fallback_for_fast_relay(monkeypatch):
+    from core import codex_app_server as codex
+
+    class QuotaPool:
+        def iter_turn(self, *_args, **_kwargs):
+            raise codex.CodexAppServerError("Codex 对话生成失败：quota_exceeded：模型服务额度已用尽")
+            yield  # pragma: no cover
+
+    monkeypatch.setenv("RA_CODEX_TRANSPORT", "app_server")
+    monkeypatch.setattr("core.cli_agents.find_agent_binary", lambda _: "/fixtures/codex")
+    monkeypatch.setattr(codex, "get_codex_app_server_pool", QuotaPool)
+    client = CLIAgentClient("codex_cli")
+    with patch("core.cli_agents._run_subprocess") as run:
+        with pytest.raises(codex.CodexAppServerError, match="quota_exceeded"):
+            list(client.iter_chat_full("系统", "用户", track_usage=False))
+        run.assert_not_called()

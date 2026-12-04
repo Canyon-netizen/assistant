@@ -213,13 +213,14 @@
       <form class="shell-todo-add-form" data-todo-form="add"><input type="text" name="title" maxlength="300" placeholder="添加一条今日待办，按回车保存…" required><input type="time" name="due_time" value="${esc(settings.default_due_time||'18:00')}" aria-label="截止时间"><button type="submit" class="shell-button shell-todo-add-btn">＋ 添加</button></form>
       <div class="shell-todo-list">${items.length?items.map(t=>`<div class="shell-todo-item${done(t)?' is-done':''}">${button('todo-toggle',done(t)?'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8l3 3 7-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>':'',`class="shell-todo-check" aria-pressed="${done(t)}" data-task-id="${esc(t.id)}" data-next-status="${done(t)?'pending':'completed'}" aria-label="${done(t)?'重开':'完成'} ${esc(t.title)}"`)}<div><strong>${esc(t.title)}</strong> <span class="shell-todo-time">${esc(t.due_display_local||(t.is_today===false&&t.due_at?date(t.due_at):t.due_time_local||(t.due_at?date(t.due_at):'未设截止时间')))}</span>${overdue(t)?'<span class="shell-todo-overdue">已逾期</span>':!done(t)&&t.is_today===false?'<span class="shell-todo-tag">跨日进行中</span>':''}</div>${button('todo-delete','删除',`class="shell-todo-del" data-task-id="${esc(t.id)}"`)}</div>`).join(''):hint('今天还没有待办事项。你可以在上方自己添加，或从下方采纳简报推荐。')}</div>
       <div class="shell-todo-recs">${recs.length?`<div class="shell-todo-recs-box"><h3>✨ AI 建议补充</h3><span class="shell-todo-recs-sub">点「加入」才会进入上方待办</span>${recs.map(r=>`<div class="shell-todo-rec-item"><div><strong>${esc(r.title)}</strong> <span class="shell-todo-time">${esc(r.suggested_time)}</span><p>${esc(r.reason)}</p></div><div>${button('todo-accept-rec','＋ 加入',`class="shell-todo-accept-btn" data-rec-id="${esc(r.id)}"`)}${button('todo-dismiss-rec','忽略',`class="shell-todo-dismiss-btn" data-rec-id="${esc(r.id)}"`)}</div></div>`).join('')}</div>`:briefing?hint('今日简报推荐已全部处理'):''}</div>
-      ${briefing?.markdown?`<details class="shell-todo-briefing-fold"><summary>今日简报 · ${esc(briefing.date)} ${briefing.mode==='llm'?'<span class="shell-todo-mode is-llm">AI 总结</span>':briefing.mode==='fallback'?'<span class="shell-todo-mode is-fallback">本地汇总</span>':''}</summary>${briefing.mode==='fallback'&&briefing.fallback_reason?`<p class="shell-todo-fallback">本次模型未返回（${esc(briefing.fallback_reason)}），已用本地课题与任务线索生成汇总</p>`:''}<pre class="shell-todo-briefing-pre">${esc(briefing.markdown)}</pre></details>`:''}
+      ${briefing?.markdown?`<details class="shell-todo-briefing-fold"><summary>今日简报 · ${esc(briefing.date)} ${briefing.mode==='llm'?(briefing.relayed&&briefing.provider_label?`<span class="shell-todo-mode is-llm">AI 总结 · ${esc(briefing.provider_label)} 接力</span>`:'<span class="shell-todo-mode is-llm">AI 总结</span>'):briefing.mode==='fallback'?'<span class="shell-todo-mode is-fallback">本地汇总</span>':''}</summary>${briefing.mode==='fallback'&&briefing.fallback_reason?`<p class="shell-todo-fallback">本次模型未返回（${esc(briefing.fallback_reason)}），已用本地课题与任务线索生成汇总</p>`:briefing.mode==='llm'&&briefing.relayed&&briefing.provider_label?`<p class="shell-todo-relay-note">主模型${briefing.primary_provider_label?`（${esc(briefing.primary_provider_label)}）`:''}暂不可用，已自动接力至 ${esc(briefing.provider_label)}${briefing.model?`（${esc(briefing.model)}）`:''} 完成生成</p>`:''}<pre class="shell-todo-briefing-pre">${esc(briefing.markdown)}</pre></details>`:''}
       <div class="shell-todo-settings"${todoSettingsOpen?'':' hidden'}><form data-todo-form="settings">
         <label>默认截止时间<input type="time" name="default_due_time" value="${esc(settings.default_due_time||'18:00')}" required></label>
         <label>默认提前提醒<select name="default_remind_before_minutes">${[0,30,60,1440].map(n=>`<option value="${n}"${n===Number(settings.default_remind_before_minutes??60)?' selected':''}>${n} 分钟</option>`).join('')}</select></label>
         <label>每次简报推荐上限<input type="number" name="max_recommended_tasks" min="1" max="5" value="${esc(settings.max_recommended_tasks||3)}" required></label>
         <label>日常关注重点<input type="text" name="custom_focus" maxlength="500" value="${esc(settings.custom_focus||'')}"></label>
         <label class="shell-todo-checkbox"><input type="checkbox" name="ask_feishu_calendar"${settings.ask_feishu_calendar?' checked':''}>飞书推送简报/待办时询问是否加入飞书日历</label>
+        <button type="button" class="shell-button" data-home-action="todo-edit-template">🎨 自定义简报与文档模板</button>
         <p>飞书日历：${settings.feishu_calendar_authorized?'已授权':'未授权（会在飞书端先询问确认）'}</p><button type="submit" class="shell-button">保存设置</button>
       </form></div><p class="shell-todo-status" role="status"></p></section>`;
   }
@@ -282,6 +283,10 @@
   }
   function todoAction(target) {
     const a=target.dataset.homeAction, taskId=target.dataset.taskId, recId=target.dataset.recId;
+    if(a==='todo-edit-template') {
+      if(window.FormatTemplates?.open) return window.FormatTemplates.open({templateId: 'daily_briefing', trigger: target});
+      return toast('模板中心模块尚未加载', 'warn');
+    }
     if(a==='todo-toggle-settings') {
       todoSettingsOpen=!todoSettingsOpen;
       target.setAttribute('aria-expanded',String(todoSettingsOpen));

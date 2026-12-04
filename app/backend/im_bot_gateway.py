@@ -89,6 +89,7 @@ _CHANNELS = {
     "webhook": {"transport": "json_webhook", "guidance": "受信任的中继提交发送者 ID、文本和共享令牌，并转发回复。"},
 }
 _HELP = (
+    "/template [list|show|preset|style|reset] 格式化模板中心\n"
     "/briefing [关注重点] 固定5节科研简报\n/todo list|add|adopt|done|cal|cal-allow|cal-deny|settings 今日待办与日历授权\n"
     "直接发送科研问题或输入 /ask <问题>，即可查本地论文库、精读小节、核验引用和多轮追问。\n"
     "/new 开启新对话\n"
@@ -107,6 +108,7 @@ _HELP = (
     "/arxiv <编号或链接> 添加论文 · /help 命令指南"
 )
 _ALIASES = {
+    "模板": "/template", "模版": "/template", "格式模板": "/template",
     "待办": "/todo", "今日待办": "/todo", "简报": "/briefing", "今日简报": "/briefing", "昨日简报": "/briefing",
     "定时": "/schedule", "定时任务": "/schedule",
     "反馈": "/issue", "报错": "/issue", "提issue": "/issue", "提Issue": "/issue",
@@ -132,6 +134,7 @@ _MODEL_PROVIDER_ALIASES = {
     "ollama": "ollama", "llama_cpp": "llama_cpp", "openai": "openai", "anthropic": "anthropic",
 }
 _RUNTIME_COMMANDS = {
+    "/template": "格式化模板中心",
     "/todo": "今日待办", "/briefing": "每日科研简报",
     "/schedule": "定时任务管理", "/issue": "GitHub 问题反馈",
     "/model": "科研助手引擎与模型",
@@ -198,6 +201,48 @@ def _clean_text(value) -> str:
 def _local_schedule_time(value):
     from datetime import datetime
     return datetime.fromisoformat(value).astimezone().strftime("%Y-%m-%d %H:%M %Z") if value else "无"
+
+
+def _template_command(argument: str, *, simulate: bool = False, feishu: bool = False):
+    from core import format_templates as templates
+    usage = "/template [list | show <模板ID> | preset <模板ID> <预设ID> | style <模板ID> <补充要求> | reset <模板ID>]"
+    parts = argument.strip().split(maxsplit=2)
+    action = parts[0].lower() if parts else "list"
+    action = {"列表": "list", "查看": "show", "预设": "preset", "风格": "style", "恢复默认": "reset"}.get(action, action)
+    aliases = {"简报": "daily_briefing", "日报": "research_report", "周报": "research_report", "组会": "group_meeting", "论文": "paper_digest", "论文解读": "paper_digest", "issue": "github_issue", "反馈": "github_issue"}
+    try:
+        if action == "list" and len(parts) <= 1:
+            rows = [f"{t['id']} · {t['name']} · {t['preset_id']} · {'已自定义' if t['customized'] else '默认'}" for t in templates.list_templates()]
+            return "ok", "\n".join(rows) + "\n\n" + usage
+        if action not in ("show", "preset", "style", "reset") or len(parts) != (3 if action in ("preset", "style") else 2):
+            return "invalid", usage
+        tid = aliases.get(parts[1].lower(), parts[1])
+        tpl = templates.get_template(tid)
+        if action == "preset":
+            pid = parts[2]
+            if pid not in [p['id'] for p in tpl['presets']]:
+                return "invalid", usage
+            tpl = templates._build_preset_template(tid, pid) if simulate else templates.apply_preset(tid, pid)
+        elif action == "style":
+            patch = templates.validate_template_patch(tid, {"style_instructions": parts[2]})
+            tpl = templates.preview_template(tid, patch)["template"] if simulate else templates.update_template(tid, patch)
+        elif action == "reset":
+            tpl = templates._default(tid) if simulate else templates.reset_template(tid)
+        preview = templates.preview_template(tid, {k: tpl[k] for k in ("title_template", "sections", "style_instructions", "empty_placeholder", "footer_note", "preset_id")})["markdown"]
+        body = ("离线预览（未保存）\n" if simulate else "") + f"{tpl['name']} ({tid}) · {tpl['preset_id']}\n标题模板：{tpl['title_template']}\n"
+        body += "\n".join(f"{'启用' if section['enabled'] else '停用'} · {section['title']}" for section in tpl['sections'])
+        body += "\n可用预设：" + "、".join(p['id'] + '（' + p['label'] + '）' for p in tpl['presets'])
+        body += "\n风格说明：" + (tpl['style_instructions'] or "默认") + "\n\n" + preview[:1800]
+        if feishu:
+            buttons = [(p['label'], f"/template preset {tid} {p['id']}") for p in tpl['presets']]
+            buttons.append(("↺ 恢复默认", f"/template reset {tid}"))
+            elements = [dict(tag="column_set", columns=[dict(tag="column", width="weighted", weight=1, elements=[dict(tag="button", text=dict(tag="plain_text", content=label), behaviors=[dict(type="callback", value=dict(command=command))])]) for label, command in buttons])]
+            return "ok", _FeishuCommandBody(body, elements)
+        return "ok", body
+    except (KeyError, ValueError, TypeError):
+        return "invalid", "模板或参数无效。\n" + usage
+    except OSError:
+        return "unavailable", "本机模板配置暂不可用。"
 
 
 def _briefing_command(argument: str, *, simulate=False, feishu=False):
@@ -1491,7 +1536,9 @@ class IMBotGateway:
             return _chat_delivery_reply(event, "科研课题", body, status)
         if command in _RUNTIME_COMMANDS:
             feishu = event.source == "feishu"
-            if command == "/model":
+            if command == "/template":
+                status, body = _template_command(argument, simulate=simulate, feishu=feishu)
+            elif command == "/model":
                 status, body = _model_command(argument, simulate=simulate, feishu=feishu)
             elif command == "/todo":
                 status, body = _todo_command(argument, sender_id=event.metadata.get("sender_id", ""), simulate=simulate, feishu=feishu)

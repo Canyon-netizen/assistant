@@ -110,7 +110,15 @@ def collect_diagnostics(source: str = "desktop", *, extra_context: str = "") -> 
     return result
 
 
-def format_issue_body(description: str, *, steps_to_reproduce: str = "", expected_behavior: str = "", source: str = "desktop", extra_context: str = "", include_diagnostics: bool = True) -> str:
+def format_issue_body(description: str, *, steps_to_reproduce: str = "", expected_behavior: str = "", source: str = "desktop", extra_context: str = "", include_diagnostics: bool = True, data_dir=None, template=None) -> str:
+    from core.format_templates import get_template, render_sections
+    tpl = template or get_template('github_issue', data_dir)
+    if template is not None or tpl.get('customized') or tpl.get('preset_id') != 'standard':
+        diagnostics = json.dumps(collect_diagnostics(source, extra_context=extra_context),ensure_ascii=False,indent=2) if include_diagnostics else ''
+        contents = dict(description=description,steps_to_reproduce=steps_to_reproduce,expected_behavior=expected_behavior,diagnostics=('```json\n' + diagnostics + '\n```') if diagnostics else '')
+        active = dict(tpl, sections=[s for s in tpl['sections'] if s['key'] != 'diagnostics' or include_diagnostics])
+        body = render_sections(active,contents,{'title':''}).lstrip('\n')
+        return redact_sensitive_text(body)
     body = "## 问题描述\n\n" + description
     for heading, value in (("复现步骤", steps_to_reproduce), ("期望行为", expected_behavior)):
         if value.strip():
@@ -210,7 +218,7 @@ def submit_github_issue(title: str, description: str, category: str = 'bug', sou
     title = redact_sensitive_text(title if title.startswith('[') else _CATEGORY_META[category]['prefix'] + ' ' + title)
     labels = [redact_sensitive_text(str(v)) for v in labels] if labels is not None else [_CATEGORY_META[category]['label']]
     repo = resolve_target_repo(data_dir)
-    body = format_issue_body(description.strip(), steps_to_reproduce=steps_to_reproduce, expected_behavior=expected_behavior, source=source, extra_context=extra_context, include_diagnostics=include_diagnostics)
+    body = format_issue_body(description.strip(), steps_to_reproduce=steps_to_reproduce, expected_behavior=expected_behavior, source=source, extra_context=extra_context, include_diagnostics=include_diagnostics, data_dir=data_dir)
     fallback_url = build_web_issue_url(repo, title, body, labels=labels)
     if dry_run:
         return dict(status='dry_run', repo=repo, title=title, body=body, labels=labels, fallback_url=fallback_url)

@@ -160,3 +160,18 @@ test('重复采纳给出已有待办回执，不伪称新增',async()=>{
   await h.click('todo-accept-rec');
   assert.equal(h.host.querySelector('.shell-todo-status').textContent,'该事项已在今日待办中');
 });
+test('简报由接力模型生成时展示接力徽章与来源说明',async()=>{
+  const h=setup(()=>response({status:'ok'}),{
+    ...initial(),
+    latest_briefing:{
+      date:'2026-12-04',mode:'llm',markdown:'简报正文',
+      relayed:true,provider:'codex_cli',provider_label:'Codex CLI',
+      primary_provider:'minimax_code',primary_provider_label:'MiniMax Code',model:'gpt-6.2-sol',
+    },
+  });
+  await h.start();
+  assert.equal(h.host.querySelector('.shell-todo-mode').textContent,'AI 总结 · Codex CLI 接力');
+  const note=h.host.querySelector('.shell-todo-relay-note');
+  assert.ok(note);
+  assert.match(note.textContent,/MiniMax Code.*Codex CLI.*gpt-6\.2-sol/);
+});

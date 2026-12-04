@@ -528,3 +528,37 @@ def test_login_completion_racing_with_cancel_is_preserved(account_server):
     login_id = codex.start_openai_login()["login_id"]
     assert codex.cancel_openai_login(login_id)["status"] == "completed"
     assert processes[0].stopped.is_set()
+
+
+@pytest.mark.parametrize(("raw_error", "expected_fragment", "forbidden"), [
+    (
+        {"message": "Failed to read CA certificate file /private/proxy_cert.pem: os error 2"},
+        "connection error",
+        "/private/proxy_cert.pem",
+    ),
+    (
+        {"message": "You hit your usage limit; user@example.test TOKEN_PRIVATE"},
+        "quota_exceeded",
+        "TOKEN_PRIVATE",
+    ),
+    (
+        {"message": "unrecognized user@example.test TOKEN_PRIVATE"},
+        "Codex 对话生成失败",
+        "TOKEN_PRIVATE",
+    ),
+])
+def test_turn_error_classifies_safely_without_leaking_diagnostics(pool, stdio, raw_error, expected_fragment, forbidden):
+    handlers, _ = stdio
+
+    def on_turn(proc, msg):
+        proc.start_turn(msg)
+        proc.complete(status="failed", error=raw_error)
+
+    handlers["turn/start"] = on_turn
+    with pytest.raises(codex.CodexAppServerError) as exc_info:
+        list(_turn(pool))
+    text = str(exc_info.value)
+    assert expected_fragment in text
+    assert forbidden not in text
+    if expected_fragment == "Codex 对话生成失败":
+        assert text == "Codex 对话生成失败"

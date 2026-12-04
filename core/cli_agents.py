@@ -61,6 +61,99 @@ _MINIMAX_EXEC_FAILURES = {
     "invalid_model": "invalid_model：模型名无效",
     "sqlite_busy": "sqlite_busy：本地会话库繁忙",
 }
+_CODEX_EXEC_FAILURES = {
+    "quota_exhausted": "quota_exceeded：模型服务额度已用尽",
+    "rate_limited": "rate_limited：服务限流或请求过于频繁",
+    "context_overflow": "context_length_exceeded：上下文超长",
+    "timeout": "timeout：请求超时",
+    "transient": "connection error：模型服务连接失败或暂时不可用",
+}
+_CODEX_QUOTA_RE = re.compile(
+    r"(?<!\d)402(?!\d)|usage[_ -]?limit|usagelimitexceeded|hit your usage limit|"
+    r"credit[_ -]?exhausted|spend_control_reached|balance.*insufficient|"
+    r"配额.*用尽|额度.*用尽",
+    re.IGNORECASE,
+)
+_CODEX_RATE_RE = re.compile(
+    r"(?<!\d)(?:429|529)(?!\d)|rate[_ -]?limit|too many requests|限流|请求过于频繁",
+    re.IGNORECASE,
+)
+_CODEX_CONTEXT_RE = re.compile(
+    r"context[_ -]?length|maximum context|too many tokens|context window|上下文超长",
+    re.IGNORECASE,
+)
+_CODEX_TIMEOUT_RE = re.compile(
+    r"timed?\s*out|timeout|deadline exceeded|超时",
+    re.IGNORECASE,
+)
+_CODEX_TRANSIENT_RE = re.compile(
+    r"(?<!\d)(?:408|500|502|503|504)(?!\d)|"
+    r"connection (?:error|reset|refused|aborted|closed)|"
+    r"transport channel closed|failed to read ca certificate|"
+    r"error sending request|service unavailable|temporarily unavailable|"
+    r"bad gateway|gateway timeout|network(?: error| is unreachable)?|"
+    r"\b(?:tls|ssl|dns|proxy|certificate)\b|连接失败|暂时不可用",
+    re.IGNORECASE,
+)
+
+
+def _flatten_diagnostic_text(*parts: Any) -> str:
+    chunks: List[str] = []
+    for part in parts:
+        if not part:
+            continue
+        if isinstance(part, str):
+            chunks.append(part)
+        elif isinstance(part, (dict, list, tuple)):
+            try:
+                chunks.append(json.dumps(part, ensure_ascii=False, default=str))
+            except Exception:
+                chunks.append(str(part))
+        else:
+            chunks.append(str(part))
+    return "\n".join(chunks)
+
+
+def _classify_codex_failure(*parts: Any) -> Tuple[str, str]:
+    """对 Codex 错误做受控分类并提取安全重置时间，严禁透出原始诊断文本。"""
+    raw = _flatten_diagnostic_text(*parts)
+    if not raw.strip():
+        return "", ""
+    lowered = raw.lower()
+    category = ""
+    if any(marker in lowered for marker in _QUOTA_NON_LOCK_MARKERS) or _CODEX_QUOTA_RE.search(raw):
+        category = "quota_exhausted"
+    elif _CODEX_RATE_RE.search(raw):
+        category = "rate_limited"
+    elif _CODEX_CONTEXT_RE.search(raw):
+        category = "context_overflow"
+    elif _CODEX_TIMEOUT_RE.search(raw):
+        category = "timeout"
+    elif _CODEX_TRANSIENT_RE.search(raw):
+        category = "transient"
+    if not category:
+        return "", ""
+    reset_iso = ""
+    if category in ("quota_exhausted", "rate_limited"):
+        try:
+            from core.model_relay import parse_reset_time
+            reset_dt, _ = parse_reset_time(raw)
+            if reset_dt is not None:
+                reset_iso = reset_dt.isoformat()
+        except Exception:
+            pass
+    return category, reset_iso
+
+
+def _format_codex_failure(prefix: str, *parts: Any) -> Tuple[str, str]:
+    """返回脱敏后的受控错误文案及类别，兼容接力路由分类。"""
+    category, reset_iso = _classify_codex_failure(*parts)
+    if not category:
+        return prefix, ""
+    detail = f"{prefix}：{_CODEX_EXEC_FAILURES[category]}"
+    if reset_iso:
+        detail += f"（预计恢复：{reset_iso}）"
+    return detail, category
 
 
 def _is_transient_cli_lock(stdout_s: str, stderr_s: str) -> bool:
@@ -204,6 +297,9 @@ _SAFE_ENV_KEYS = frozenset({
 })
 
 
+_EXISTING_FILE_ENV_KEYS = frozenset({"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"})
+
+
 def build_agent_env(provider: str = "") -> Dict[str, str]:
     """按安全白名单构造子进程环境，补全 Homebrew/Node 路径，并按提供方隔离凭证。"""
     key = str(provider or "").strip().lower()
@@ -215,6 +311,10 @@ def build_agent_env(provider: str = "") -> Dict[str, str]:
     env: Dict[str, str] = {}
     for name, value in os.environ.items():
         if name in _SAFE_ENV_KEYS or name.startswith("LC_") or name in allowed_creds:
+            if name in _EXISTING_FILE_ENV_KEYS:
+                candidate = str(value or "").strip()
+                if not candidate or not os.path.isfile(candidate):
+                    continue
             env[name] = value
 
     current = env.get("PATH", "")
@@ -1139,6 +1239,10 @@ def _classify_antigravity_error(error_text: str, stderr: str) -> str:
         return "额度不足或请求频率受限"
     if any(marker in combined for marker in ("invalid model", "unknown model", "model not found", "conflicts with --effort")):
         return "所选模型不可用，请在设置或模型面板重新选择"
+    if _CODEX_TIMEOUT_RE.search(combined):
+        return "timeout：请求超时"
+    if _CODEX_TRANSIENT_RE.search(combined):
+        return "connection error：服务连接失败或暂时不可用"
     return "执行失败，请在终端检查 agy 的运行状态"
 
 
@@ -1504,7 +1608,8 @@ class CLIAgentClient:
                 _record_cli_usage(self.provider, self.model, "chat", "chat", usage, started, status)
             if rc != 0 and not raw_output and not cancelled:
                 if self.provider == "codex_cli":
-                    raise RuntimeError(f"Codex CLI 调用失败（退出码 {rc}）")
+                    detail, _ = _format_codex_failure(f"Codex CLI 调用失败（退出码 {rc}）", stderr_s, stdout_s)
+                    raise RuntimeError(detail)
                 tail = (stderr_s or stdout_s)[-300:].strip()
                 raise RuntimeError(f"{self._spec['label']} 调用失败（退出码 {rc}）：{tail or '无错误输出'}")
 
@@ -1653,10 +1758,19 @@ class CLIAgentClient:
             if _is_cancelled(cancel_event, stream_control):
                 receipt = {"stopReason": "cancelled"}
             elif not emitted:
+                app_category, _ = _classify_codex_failure(str(exc))
+                if app_category in ("quota_exhausted", "rate_limited", "context_overflow"):
+                    raise
                 # exec 生成自己的完整回复和用量，只在本轮尚未交付任何片段时切换。
-                yield from self._iter_invoke(system, user, max_tokens=max_tokens, track_usage=track_usage,
-                                             stream_control=stream_control, cancel_event=cancel_event)
-                return
+                try:
+                    yield from self._iter_invoke(system, user, max_tokens=max_tokens, track_usage=track_usage,
+                                                 stream_control=stream_control, cancel_event=cancel_event)
+                    return
+                except RuntimeError as exec_exc:
+                    exec_category, _ = _classify_codex_failure(str(exec_exc))
+                    if not exec_category and app_category:
+                        raise exc from None
+                    raise
             else:
                 if track_usage:
                     usage = extract_cli_usage(self.provider, "", f"{system_prompt}\n{user_prompt}",

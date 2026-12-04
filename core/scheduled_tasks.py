@@ -486,10 +486,67 @@ def _collect_briefing_context(data_dir) -> dict:
     return ctx
 
 
-def _format_local_briefing_fallback(ctx: dict, *, max_tasks: int, focus_prompt: str, today_str: str, fallback_reason: str = "") -> str:
+def _format_local_briefing_fallback(ctx: dict, *, max_tasks: int, focus_prompt: str, today_str: str, fallback_reason: str = "", data_dir=None) -> str:
     from core.briefing_format import format_fixed_local_briefing
     return format_fixed_local_briefing(ctx, max_tasks=max_tasks, focus_prompt=focus_prompt,
-                                       today_str=today_str, default_due_time=ctx.get("default_due_time", "18:00"), fallback_reason=fallback_reason)
+                                       today_str=today_str, default_due_time=ctx.get("default_due_time", "18:00"), fallback_reason=fallback_reason, data_dir=data_dir)
+
+
+class _BriefingResult(tuple):
+    """保持 `(text, mode, fallback_reason)` 三元组解包，同时携带实际执行模型元信息。"""
+
+    def __new__(cls, text: str, mode: str, *, fallback_reason: str = "", meta: dict | None = None):
+        reason = str(fallback_reason or "")
+        obj = super().__new__(cls, (text, mode, reason))
+        obj.fallback_reason = reason
+        obj.meta = dict(meta or {})
+        return obj
+
+
+_PROVIDER_LABELS = {
+    "openai": "OpenAI",
+    "anthropic": "Anthropic",
+    "ollama": "Ollama",
+    "llama_cpp": "llama.cpp",
+}
+
+
+def _provider_display_label(provider: str) -> str:
+    key = str(provider or "").strip().lower()
+    if not key:
+        return ""
+    try:
+        from core.cli_agents import CLI_AGENT_SPECS
+        spec = CLI_AGENT_SPECS.get(key)
+        if spec and spec.get("label"):
+            return str(spec["label"])
+    except Exception:
+        pass
+    return _PROVIDER_LABELS.get(key, provider.strip())
+
+
+def _extract_briefing_meta(trace) -> dict:
+    attempts = (trace.snapshot().get("attempts") or []) if trace is not None else []
+    if not attempts:
+        return {}
+    chosen = next((a for a in reversed(attempts) if a.get("status") == "complete" and a.get("provider")), None)
+    if chosen is None:
+        chosen = next((a for a in reversed(attempts) if a.get("provider")), None)
+    if not chosen:
+        return {}
+    provider = str(chosen.get("provider") or "").strip()
+    reported = chosen.get("reported_models") or []
+    model = str((reported[0] if reported else "") or chosen.get("requested_model") or "").strip()
+    primary_provider = str(attempts[0].get("provider") or "").strip()
+    relayed = bool(len(attempts) > 1 and provider and primary_provider and provider != primary_provider)
+    return {
+        "provider": provider,
+        "provider_label": _provider_display_label(provider),
+        "model": model,
+        "relayed": relayed,
+        "primary_provider": primary_provider if relayed else "",
+        "primary_provider_label": _provider_display_label(primary_provider) if relayed else "",
+    }
 
 
 def _briefing_error_reason(error):
@@ -501,27 +558,38 @@ def _briefing_error_reason(error):
         return "当前模型通道熔断保护中"
     if any(word in message for word in ('未配置', 'not configured', 'unconfigured', 'no model')):
         return "尚未配置可用模型"
+    if any(word in message for word in ('额度已用尽', '额度不足', '配额已用尽', 'quota_exhausted', 'quota_exceeded', 'insufficient_quota')):
+        return "可用模型额度已用尽"
+    if any(word in message for word in ('限流', 'rate_limit', 'too many requests')):
+        return "模型服务触发限流"
+    if any(word in message for word in ('连接失败', 'connection', 'ssl', 'tls', 'certificate')):
+        return "模型网络连接失败"
     return "模型暂不可用"
 
 
 def _generate_briefing_with_llm(ctx: dict, *, max_tasks: int, focus_prompt: str,
-                                today_str: str, timeout_s: float = 75.0) -> tuple[str, str, str]:
-    from core.async_stream import StreamControl
+                                today_str: str, timeout_s: float = 75.0, data_dir=None) -> tuple[str, str, str]:
+    from core.async_stream import StreamControl, supported_kwargs
+    from core.generation_provenance import GenerationTrace
     control = StreamControl()
+    trace = GenerationTrace()
     done = threading.Event()
     result = []
     error_reason = "模型暂不可用"
     from core.briefing_format import build_briefing_system_prompt
     system_prompt = build_briefing_system_prompt(max_tasks=max_tasks,
-        default_due_time=ctx.get("default_due_time", "18:00"), for_im_chat=False)
+        default_due_time=ctx.get("default_due_time", "18:00"), for_im_chat=False, data_dir=data_dir)
     user_prompt = f"日期：{today_str}\n用户自定义关注重点：{focus_prompt}\n本地上下文：\n" + json.dumps(ctx, ensure_ascii=False)
     def generate():
         nonlocal error_reason
         try:
             from app.backend.chat import iter_reply_deltas
             chunks = []
-            with closing(iter_reply_deltas([dict(role="user", content=user_prompt)], system_prompt=system_prompt,
-                                           enable_tools=False, thinking="fast", stream_control=control)) as stream:
+            call_kwargs = supported_kwargs(iter_reply_deltas, dict(
+                system_prompt=system_prompt, enable_tools=False, thinking="fast",
+                stream_control=control, provenance=trace,
+            ))
+            with closing(iter_reply_deltas([dict(role="user", content=user_prompt)], **call_kwargs)) as stream:
                 for event in stream:
                     control.check()
                     chunks.append(event.get("text") or "")
@@ -537,13 +605,17 @@ def _generate_briefing_with_llm(ctx: dict, *, max_tasks: int, focus_prompt: str,
         threading.Thread(target=generate, name="daily-briefing-llm", daemon=True).start()
         finished = done.wait(timeout_s)
         if finished and result and result[0]:
-            return result[0], "llm", ""
+            return _BriefingResult(result[0], "llm", meta=_extract_briefing_meta(trace))
         if not finished:
             error_reason = "模型响应超时"
             logging.getLogger(__name__).warning("简报生成降级：%s", error_reason)
     finally:
         control.stop()
-    return _format_local_briefing_fallback(ctx, max_tasks=max_tasks, focus_prompt=focus_prompt, today_str=today_str, fallback_reason=error_reason), "fallback", error_reason
+    return _BriefingResult(
+        _format_local_briefing_fallback(ctx, max_tasks=max_tasks, focus_prompt=focus_prompt, today_str=today_str, fallback_reason=error_reason, data_dir=data_dir),
+        "fallback",
+        fallback_reason=error_reason,
+    )
 
 
 def _execute_daily_work_briefing(job, params, data_dir) -> dict:
@@ -555,13 +627,19 @@ def _execute_daily_work_briefing(job, params, data_dir) -> dict:
     params = dict(params, focus_prompt=params["focus_prompt"] or settings["custom_focus"])
     ctx = _collect_briefing_context(data_dir)
     ctx["default_due_time"] = settings["default_due_time"]
-    options = dict(max_tasks=params["max_tasks"], focus_prompt=params["focus_prompt"], today_str=today_str)
+    options = dict(data_dir=data_dir, max_tasks=params["max_tasks"], focus_prompt=params["focus_prompt"], today_str=today_str)
     fallback_reason = ""
+    gen_meta = {}
     try:
         generated = _generate_briefing_with_llm(ctx, **options)
         content, mode = generated[:2]
-        if len(generated) == 3:
-            fallback_reason = generated[2]
+        if len(generated) >= 3:
+            fallback_reason = str(generated[2] or "")
+        else:
+            fallback_reason = str(getattr(generated, "fallback_reason", "") or "")
+        raw_meta = getattr(generated, "meta", None)
+        if isinstance(raw_meta, dict):
+            gen_meta = raw_meta
     except Exception as exc:
         fallback_reason = _briefing_error_reason(exc)
         logging.getLogger(__name__).warning("简报生成降级：%s", fallback_reason)
@@ -581,13 +659,21 @@ def _execute_daily_work_briefing(job, params, data_dir) -> dict:
             pass
     pending_recs = []
     try:
-        recorded = daily_todos.record_briefing_recommendations(today_str, content, mode=mode,
-            file_path=str(path), fallback_reason=fallback_reason, source="daily_work_briefing", max_tasks=params["max_tasks"], data_dir=data_dir)
+        recorded = daily_todos.record_briefing_recommendations(
+            today_str, content, mode=mode, file_path=str(path), fallback_reason=fallback_reason,
+            source="daily_work_briefing", max_tasks=params["max_tasks"], data_dir=data_dir,
+            provider=gen_meta.get("provider", ""), provider_label=gen_meta.get("provider_label", ""),
+            model=gen_meta.get("model", ""), relayed=bool(gen_meta.get("relayed", False)),
+            primary_provider=gen_meta.get("primary_provider", ""),
+            primary_provider_label=gen_meta.get("primary_provider_label", ""),
+        )
         pending_recs = recorded["pending_recommendations"]
     except Exception:
         pass
     result = None
-    mode_label = "模型总结" if mode == "llm" else "本地结构化汇总"
+    relayed = bool(mode == "llm" and gen_meta.get("relayed") and gen_meta.get("provider_label"))
+    mode_label = (f"模型总结 · 已由 {gen_meta['provider_label']} 接力" if relayed
+                  else ("模型总结" if mode == "llm" else "本地结构化汇总"))
     summary = f"已生成工作简报并归档（{mode_label}）"
     if mode == "fallback" and fallback_reason:
         summary = f"已生成工作简报并归档（本地汇总：{fallback_reason}）"
@@ -604,8 +690,12 @@ def _execute_daily_work_briefing(job, params, data_dir) -> dict:
         sent = result.get("sent", 0)
         summary = (f"已生成工作简报（{mode_label}）并推送至 IM（{sent} 处）" if sent else
                    f"已生成工作简报（{mode_label}），但 IM 未送达：{str(result.get('detail') or '未配置接收频道或发送失败')[:120]}")
-    return dict(status="ok", summary=summary, mode=mode, fallback_reason=fallback_reason, date=today_str, markdown=content,
-                file_path=str(path), recommendations=pending_recs, push_result=result)
+    return dict(status="ok", summary=summary, mode=mode, fallback_reason=fallback_reason,
+                provider=gen_meta.get("provider", ""), provider_label=gen_meta.get("provider_label", ""),
+                model=gen_meta.get("model", ""), relayed=relayed,
+                primary_provider=gen_meta.get("primary_provider", ""),
+                date=today_str, markdown=content, file_path=str(path),
+                recommendations=pending_recs, push_result=result)
 
 
 def _run_daily_work_briefing(job, params, data_dir) -> tuple[str, str]:

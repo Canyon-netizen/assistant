@@ -47,6 +47,8 @@ _IM_COMMANDS_CONTEXT = (
     "- /projects [clean-archived]（课题、项目、清理归档）：查看活跃与归档课题，或发起归档清理确认\n"
     "- /confirm [确认号]（确认、确认删除）：确认永久删除；/cancel [确认号]（取消删除）：取消待删除操作\n"
     "- /briefing [关注重点]（别名：简报、今日简报、昨日简报）：按固定 5 节格式立即生成科研工作简报，并同步推荐事项至桌面端\n"
+    "- /template [list | show <模板ID> | preset <模板ID> <预设ID> | style <模板ID> <补充要求> | reset <模板ID>]（别名：模板、模版、格式模板）：查看或自定义简报、日报、组会、论文解读与 Issue 模板\n"
+    "调用 manage_format_templates 查看、修改、切换预设、预览或恢复格式化模板。"
     "- /todo [list | add <事项> [HH:MM] | adopt <序号|all> | done <序号> | cal [序号|all] | cal-allow [序号|all] | cal-deny | settings]（别名：待办、今日待办）：查看或自己决定加入今日待办，并控制是否同步到飞书日历\n"
     "- /schedule [daily HH:MM [名称] | pause/resume/run/delete <id>]（别名：定时、定时任务）：查看、创建每日 AI 工作简报或管理定时任务\n"
     "- /issue [list | <标题> | <描述>]（别名：反馈、报错、提issue）：向开发者提交 GitHub Issue 或查看近期反馈\n"
@@ -55,12 +57,22 @@ _IM_COMMANDS_CONTEXT = (
     "也可为归档课题发起永久删除确认；调用 manage_personal_memory 读写个人研究记忆。\n"
     "[固定简报格式与飞书日历询问规范]\n"
     "当用户要求今日简报、昨日简报、工作简报或今日汇总时，先调用 manage_today_todos(action=\"list\") 查看真实待办与记录，"
-    "并严格按固定 5 节输出：一、昨日 / 近期进展；二、当前阻塞与风险；三、已确认待办；四、今日推荐事项（AI 建议，待你确认）；五、今日必读与线索。无真实记录的板块统一写「暂无记录」，严禁编造。"
+    "并按本轮动态读取的简报格式约定输出。无真实记录的板块统一写「暂无记录」，严禁编造。"
     "简报结尾必须主动询问用户：① 想把哪几项（或自己新增什么自定义事项）加入今日待办列表？② 是否允许使用飞书日历将这些待办加入日程？未经用户明确同意不得同步飞书日历。\n"
     "精读范围限制或当前模型能力可能使工具不可用，只有收到工具成功结果才能报告操作已完成。\n"
     "仅在用户询问可用指令或用法时引用以上真实指令，切勿编造不存在的指令。\n"
     "回复会同时在手机端飞书展示：优先使用简短分段（段间空行）、单层要点列表和加粗小标题，避免宽多列表格和多层缩进列表。\n"
 )
+
+
+def _briefing_template_context() -> str:
+    """每轮读取生效模板；存储不可用时回退默认五节。"""
+    from core.briefing_format import build_briefing_system_prompt, BRIEFING_TEMPLATE_SPEC
+    try:
+        prompt = build_briefing_system_prompt(for_im_chat=True)
+    except Exception:
+        prompt = BRIEFING_TEMPLATE_SPEC.replace("{max_tasks}", "3")
+    return "\n\n[当前简报格式约定]\n" + prompt
 
 
 def _runtime_capabilities_note() -> str:
@@ -175,7 +187,7 @@ def _generate(question, session, project_id, control, *, channel="", chat_id="",
     _report_progress(on_progress, "thinking", "正在思考并组织回答…")
     with closing(chat.iter_reply_deltas(
         messages, context_text=project_text + memory_text + context_text + _IM_COMMANDS_CONTEXT
-        + _runtime_capabilities_note(),
+        + _briefing_template_context() + _runtime_capabilities_note(),
         stream_control=control, provenance=provenance, project_id=effective_project_id,
         enable_tools=True, tool_context=tool_context, session_handoff=session.get("handoff_summary"),
         **chat._paper_reply_options(question, sources, scoped),
