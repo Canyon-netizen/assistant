@@ -2,7 +2,7 @@ r"""app.app — 桌面 GUI app 主入口（PyWebView）。
 
 启动流程：
 1. 单实例锁（防止用户双开冲突）
-2. 固定端口 7860（可通过 APP_PORT 显式覆盖，不再静默回退到随机端口）
+2. 本地 Web 端口默认固定 7860（支持用户在设置中自定义，或开启自动寻找空闲端口 / 通过 APP_PORT、APP_AUTO_PORT 覆盖）
 3. 启动后端（uvicorn/FastAPI）在子进程
 4. 后端 watchdog（崩了自动重启 + 上限 3 次）
 5. 检查 ollama（缺失 → 不阻塞，UI 引导）
@@ -36,8 +36,10 @@ from core.background_service import (
     BACKGROUND_LOCK_PORT,
     PREFERRED_PORT,
     clear_runtime_service,
+    find_available_port,
     kickstart_if_installed,
     read_live_runtime_service,
+    read_saved_port_preferences,
     write_runtime_service,
 )
 from core.paths import data_root, is_frozen
@@ -158,26 +160,49 @@ def _serve_pid_on_lock_port(sock: socket.socket) -> None:
 
 
 def _resolve_configured_port(preferred: int = PREFERRED_PORT) -> int:
-    """解析固定服务端口：显式 APP_PORT 环境变量优先，否则固定使用 preferred（默认 7860）。"""
+    """解析本地服务端口：APP_PORT > 已保存配置 general.server_port > preferred（默认 7860）。"""
     raw = os.environ.get("APP_PORT", "").strip()
-    if not raw:
-        return int(preferred)
-    try:
-        port = int(raw)
-    except ValueError as exc:
-        raise ValueError(f"APP_PORT 必须为整数，收到: {raw!r}") from exc
-    if not 1 <= port <= 65535:
-        raise ValueError(f"APP_PORT 超出 1-65535 范围: {port}")
-    return port
+    if raw:
+        try:
+            port = int(raw)
+        except ValueError as exc:
+            raise ValueError(f"APP_PORT 必须为整数，收到: {raw!r}") from exc
+        if not 1 <= port <= 65535:
+            raise ValueError(f"APP_PORT 超出 1-65535 范围: {port}")
+        return port
+    if int(preferred) == PREFERRED_PORT:
+        saved_port, _ = read_saved_port_preferences()
+        return saved_port
+    return int(preferred)
 
 
-def _find_free_port(preferred: int = PREFERRED_PORT, *, retry_seconds: float = 1.5) -> int:
-    """校验固定端口可用性（默认 7860，可通过 APP_PORT 覆盖）。
+def _resolve_auto_find_free_port(auto_fallback: Optional[bool] = None) -> bool:
+    """解析是否允许在端口被占用时自动寻找空闲端口：显式参数 > APP_AUTO_PORT > 已保存配置 > False。"""
+    if auto_fallback is not None:
+        return bool(auto_fallback)
+    raw = os.environ.get("APP_AUTO_PORT", "").strip().lower()
+    if raw:
+        if raw in ("1", "true", "yes", "on"):
+            return True
+        if raw in ("0", "false", "no", "off"):
+            return False
+        raise ValueError(f"APP_AUTO_PORT 必须为布尔值（1/0/true/false），收到: {raw!r}")
+    _, saved_auto = read_saved_port_preferences()
+    return saved_auto
 
-    不再静默回退到随机高位端口；设置 SO_REUSEADDR 避免重启瞬间的 TIME_WAIT 误报，
-    并在端口短暂释放期间做短时间重试。若仍被占用则直接抛出明确错误。
+
+def _find_free_port(
+    preferred: int = PREFERRED_PORT,
+    *,
+    retry_seconds: float = 1.5,
+    auto_fallback: Optional[bool] = None,
+) -> int:
+    """校验配置的本地端口可用性；默认固定使用配置端口，仅在用户开启自动寻找空闲端口时顺延避让。
+
+    设置 SO_REUSEADDR 避免重启瞬间的 TIME_WAIT 误报，并在端口短暂释放期间做短时间重试。
     """
     target = _resolve_configured_port(preferred)
+    allow_fallback = _resolve_auto_find_free_port(auto_fallback)
     deadline = time.monotonic() + max(0.0, float(retry_seconds))
     last_err: Optional[OSError] = None
     while True:
@@ -189,9 +214,15 @@ def _find_free_port(preferred: int = PREFERRED_PORT, *, retry_seconds: float = 1
             except OSError as exc:
                 last_err = exc
         if time.monotonic() >= deadline:
+            if allow_fallback:
+                next_start = target + 1 if target < 65535 else 1024
+                picked = find_available_port(next_start)
+                print(f"⚠️ 端口 {target} 已被占用，已按设置自动选用空闲端口 {picked}")
+                return picked
             raise RuntimeError(
                 f"固定端口 {target} 已被占用，无法启动本地服务（{last_err}）。"
-                f"请先停止占用 127.0.0.1:{target} 的进程后再重试（或显式设置 APP_PORT）。"
+                f"请先停止占用 127.0.0.1:{target} 的进程，或在「设置 → 通用 → 本地服务」修改端口"
+                f" / 开启「端口被占用时自动寻找空闲端口」（也可通过 APP_PORT 或 APP_AUTO_PORT=1 指定）。"
             ) from last_err
         time.sleep(0.1)
 

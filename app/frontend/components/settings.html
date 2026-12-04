@@ -221,6 +221,24 @@
   outline: none;
   border-color: var(--accent, #4a9eff);
 }
+#settings-modal .setting-port-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#settings-modal .setting-port-controls input[type="number"] {
+  width: 132px;
+  flex: 0 0 auto;
+}
+#settings-modal .setting-port-status {
+  margin-top: 6px;
+  font-size: var(--fs-sm, 12px);
+  color: var(--fg-dim, #9aa0a6);
+  min-height: 18px;
+}
+#settings-modal .setting-port-status[data-state="ok"] { color: var(--success, #22c55e); }
+#settings-modal .setting-port-status[data-state="error"] { color: var(--error, #ef4444); }
 
 /* 单选组 */
 #settings-modal .radio-group {
@@ -775,6 +793,25 @@
             <option value="monospace">等宽</option>
             <option value="chinese">中文优化</option>
           </select>
+        </div>
+
+        <div class="setting-section-title">本地服务</div>
+        <div class="setting-row" data-keywords="本地服务 端口 port 7860 空闲端口 监听端口 server port">
+          <label for="settings-server-port">本地网站端口</label>
+          <div class="setting-port-controls">
+            <input type="number" id="settings-server-port" min="1" max="65535" step="1" value="7860" aria-describedby="settings-server-port-hint">
+            <button type="button" class="shell-button" id="btn-save-server-port">保存端口</button>
+            <button type="button" class="shell-button" id="btn-find-free-port">查找空闲端口</button>
+          </div>
+          <div class="field-hint" id="settings-server-port-hint">默认 7860（当前页面端口：<span id="settings-current-port">—</span>）。修改后重启应用生效；环境变量 APP_PORT 或命令行 --port 优先级更高。</div>
+          <div class="setting-port-status" id="settings-server-port-status" role="status" aria-live="polite"></div>
+        </div>
+        <div class="setting-row ra-toggle-row" data-keywords="自动寻找空闲端口 空闲端口 端口占用 端口冲突 auto port free port">
+          <div>
+            <strong>端口被占用时自动寻找空闲端口</strong>
+            <p>默认关闭（固定使用上方配置的端口）；开启后若目标端口被占用，启动时自动顺延寻找可用端口</p>
+          </div>
+          <label class="ra-switch"><input type="checkbox" id="settings-auto-free-port" aria-label="端口被占用时自动寻找空闲端口"><span class="ra-switch-track" aria-hidden="true"></span></label>
         </div>
 
         <div class="setting-section-title">软件更新</div>

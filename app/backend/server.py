@@ -1582,19 +1582,17 @@ def __dir__() -> List[str]:
     return sorted(set(globals()) | {"app"})
 
 
-def _resolve_port(argv: Optional[List[str]] = None) -> int:
-    """决定监听端口：``--port N`` > 环境变量 ``APP_PORT`` > 7860。
+def _resolve_server_port_options(argv: Optional[List[str]] = None) -> tuple[int, bool]:
+    """解析后端监听端口与自动找空闲端口开关。
 
-    ⚠️ 2026-10-02 补：这以前**只**读 ``APP_PORT``，``sys.argv`` 被整个忽略。
-    写 ``python -m app.backend.server --port 7899`` 会去抢 7860，报出来的是
-    「address already in use」—— 一个和真实原因毫无关系的错误：
-    用户以为自己指定了端口，实际根本没指定。
-    同一族的还有别的命令行参数：以前**传什么都不报错**，只是被丢掉。
-
-    不认识的参数现在**明确报错**而不是继续跑（静默忽略比报错更难查）。
+    端口优先级：``--port N`` > 环境变量 ``APP_PORT`` > 已保存配置 ``general.server_port`` > 7860。
+    自动空闲端口优先级：``--auto-port`` > 环境变量 ``APP_AUTO_PORT`` > 已保存配置 ``general.auto_find_free_port`` > False。
     """
+    from core.background_service import PREFERRED_PORT, read_saved_port_preferences
+
     argv = list(sys.argv[1:] if argv is None else argv)
     port: Optional[int] = None
+    auto_port: Optional[bool] = None
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -1606,10 +1604,14 @@ def _resolve_port(argv: Optional[List[str]] = None) -> int:
         elif a.startswith("--port="):
             raw = a.split("=", 1)[1]
             i += 1
+        elif a == "--auto-port":
+            auto_port = True
+            i += 1
+            continue
         else:
             raise SystemExit(
                 f"不认识的命令行参数: {a}\n"
-                f"本模块只支持 --port N（或用环境变量 APP_PORT）。\n"
+                f"本模块只支持 --port N 与 --auto-port（或用环境变量 APP_PORT / APP_AUTO_PORT）。\n"
                 f"注意它不转发 uvicorn 的参数 —— 想调别的请改用 "
                 f"uvicorn app.backend.server:app。"
             )
@@ -1620,6 +1622,7 @@ def _resolve_port(argv: Optional[List[str]] = None) -> int:
         if not (1 <= port <= 65535):
             raise SystemExit(f"端口 {port} 超出 1-65535")
 
+    saved_port, saved_auto = read_saved_port_preferences()
     if port is None:
         env = os.environ.get("APP_PORT", "").strip()
         if env:
@@ -1627,7 +1630,30 @@ def _resolve_port(argv: Optional[List[str]] = None) -> int:
                 port = int(env)
             except ValueError:
                 raise SystemExit(f"APP_PORT 要一个整数，收到的是 {env!r}")
-    return port or 7860
+            if not (1 <= port <= 65535):
+                raise SystemExit(f"APP_PORT {port} 超出 1-65535")
+        else:
+            port = saved_port
+
+    if auto_port is None:
+        env_auto = os.environ.get("APP_AUTO_PORT", "").strip().lower()
+        if env_auto:
+            if env_auto in ("1", "true", "yes", "on"):
+                auto_port = True
+            elif env_auto in ("0", "false", "no", "off"):
+                auto_port = False
+            else:
+                raise SystemExit(f"APP_AUTO_PORT 要一个布尔值（1/0/true/false），收到的是 {env_auto!r}")
+        else:
+            auto_port = saved_auto
+
+    return port or PREFERRED_PORT, bool(auto_port)
+
+
+def _resolve_port(argv: Optional[List[str]] = None) -> int:
+    """决定监听端口：``--port N`` > 环境变量 ``APP_PORT`` > 已保存配置 > 7860。"""
+    port, _ = _resolve_server_port_options(argv)
+    return port
 
 
 def main() -> None:
@@ -1637,7 +1663,14 @@ def main() -> None:
         print("⚠️ fastapi 未装。pip install fastapi uvicorn", file=sys.stderr)
         sys.exit(1)
     import uvicorn
-    port = _resolve_port()
+    port, auto_port = _resolve_server_port_options()
+    if auto_port:
+        from core.background_service import find_available_port, is_port_available
+        if not is_port_available(port):
+            next_start = port + 1 if port < 65535 else 1024
+            picked = find_available_port(next_start)
+            print(f"⚠️ 端口 {port} 已被占用，已自动选用空闲端口 {picked}")
+            port = picked
     uvicorn.run(asgi_app, host="127.0.0.1", port=port, log_level="info")
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import socket
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,56 @@ from core.paths import data_root, is_frozen
 LABEL = "com.researchassistant.background"
 BACKGROUND_LOCK_PORT = 47830
 PREFERRED_PORT = 7860
+
+
+def read_saved_port_preferences() -> tuple[int, bool]:
+    """从 config.json 读取用户配置的本地端口与自动找空闲端口开关。"""
+    cfg_path = data_root() / "config.json"
+    port = PREFERRED_PORT
+    auto_find = False
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return port, auto_find
+    general = data.get("general") if isinstance(data, dict) else None
+    if isinstance(general, dict):
+        raw_port = general.get("server_port")
+        if type(raw_port) is int and 1 <= raw_port <= 65535:
+            port = raw_port
+        raw_auto = general.get("auto_find_free_port")
+        if isinstance(raw_auto, bool):
+            auto_find = raw_auto
+    return port, auto_find
+
+
+def is_port_available(port: int, host: str = "127.0.0.1") -> bool:
+    """探测本地 TCP 端口是否可绑定（使用 SO_REUSEADDR 避免 TIME_WAIT 误报）。"""
+    if type(port) is not int or not 1 <= port <= 65535:
+        return False
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind((host, port))
+            return True
+        except OSError:
+            return False
+
+
+def find_available_port(
+    preferred: int = PREFERRED_PORT,
+    *,
+    host: str = "127.0.0.1",
+    search_span: int = 100,
+) -> int:
+    """从 preferred 起按序寻找可用空闲端口；范围内均被占用时回退到系统分配空闲端口。"""
+    start = preferred if (type(preferred) is int and 1 <= preferred <= 65535) else PREFERRED_PORT
+    end = min(65535, start + max(0, int(search_span)))
+    for candidate in range(start, end + 1):
+        if is_port_available(candidate, host=host):
+            return candidate
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind((host, 0))
+        return int(s.getsockname()[1])
 
 
 def plist_path(home: Path | None = None) -> Path:

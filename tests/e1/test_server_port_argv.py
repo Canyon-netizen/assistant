@@ -35,9 +35,11 @@ from app.backend.server import _resolve_port  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
-def _no_ambient_port(monkeypatch):
-    """清掉环境里可能存在的 APP_PORT，否则判据会被外部环境污染。"""
+def _no_ambient_port(monkeypatch, tmp_path):
+    """清掉环境里可能存在的 APP_PORT/APP_AUTO_PORT 并隔离数据目录，避免被本机配置污染。"""
     monkeypatch.delenv("APP_PORT", raising=False)
+    monkeypatch.delenv("APP_AUTO_PORT", raising=False)
+    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(tmp_path))
 
 
 def test_没有任何输入时用默认端口():
