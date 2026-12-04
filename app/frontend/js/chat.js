@@ -5101,22 +5101,22 @@ const Chat = (() => {
           </div>
           <div class="empty-stats">
             <div class="stat-card">
-              <div class="stat-icon">💬</div>
+              <div class="stat-icon" aria-hidden="true"><svg class="ra-icon" viewBox="0 0 24 24"><path d="M21 14.5a2.5 2.5 0 0 1-2.5 2.5H8l-4.5 4V5.5A2.5 2.5 0 0 1 6 3h12.5A2.5 2.5 0 0 1 21 5.5Z"/></svg></div>
               <div class="stat-value" id="stat-sessions-today">...</div>
               <div class="stat-label">今日对话</div>
             </div>
             <div class="stat-card">
-              <div class="stat-icon">📅</div>
+              <div class="stat-icon" aria-hidden="true"><svg class="ra-icon" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="16" rx="2"/><path d="M8 2.8v3.4M16 2.8v3.4M3.5 9.5h17"/></svg></div>
               <div class="stat-value" id="stat-sessions-week">...</div>
               <div class="stat-label">本周对话</div>
             </div>
             <div class="stat-card">
-              <div class="stat-icon">📑</div>
+              <div class="stat-icon" aria-hidden="true"><svg class="ra-icon" viewBox="0 0 24 24"><path d="M6 3h8.5L19 7.5V20a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 20V4.5A1.5 1.5 0 0 1 6 3Z"/><path d="M14 3v5h5M8.5 12h7M8.5 16h5"/></svg></div>
               <div class="stat-value" id="stat-docs">...</div>
               <div class="stat-label">已索引文档</div>
             </div>
             <div class="stat-card">
-              <div class="stat-icon">⚡</div>
+              <div class="stat-icon" aria-hidden="true"><svg class="ra-icon" viewBox="0 0 24 24"><path d="M13.2 2.8 4.8 13.2h6.3L10 21.2l9.2-11h-6.4Z"/></svg></div>
               <div class="stat-value" id="stat-skill">...</div>
               <div class="stat-label">可调用 skill</div>
             </div>

@@ -1,0 +1,328 @@
+/* 统一 SVG 图标系统、DSH 实时界面定制令牌与工作台高阶审美精修层。 */
+@layer overrides {
+  /* 统一 24x24 几何 SVG 图标基础对齐与光学平衡 */
+  .ra-icon {
+    display: inline-block;
+    flex: none;
+    vertical-align: -0.16em;
+    fill: none;
+    stroke: currentColor;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .shell-icon-btn .ra-icon,
+  .composer-btn .ra-icon,
+  .panel-btn .ra-icon,
+  .wo-item .ra-icon,
+  .activity-btn .ra-icon {
+    width: 15px;
+    height: 15px;
+  }
+
+  /* 顶栏动作按钮与 DSH 定制入口 */
+  .workspace-header-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .shell-header-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 9px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-elevated);
+    color: var(--fg);
+    font-size: var(--fs-sm);
+    font-weight: 500;
+    line-height: 1;
+    cursor: pointer;
+    transition: background 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+  }
+
+  .shell-header-pill:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+    color: var(--fg-strong);
+  }
+
+  .shell-header-pill:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  .shell-header-pill[aria-pressed="true"],
+  .shell-header-pill.is-active {
+    background: var(--accent-soft);
+    border-color: var(--accent-ink);
+    color: var(--accent-ink);
+  }
+
+  .shell-header-pill .ra-icon {
+    width: 14px;
+    height: 14px;
+  }
+
+  /* 首页空态统计卡：精致几何图标底托，告别浮动原始 emoji */
+  #empty-state .stat-card {
+    position: relative;
+    transition: transform 140ms ease, border-color 140ms ease, background 140ms ease;
+  }
+
+  #empty-state .stat-card:hover {
+    border-color: var(--border-strong);
+    transform: translateY(-1px);
+  }
+
+  #empty-state .stat-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    margin: 0 auto 8px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+    font-size: 0;
+  }
+
+  #empty-state .stat-icon .ra-icon {
+    width: 17px;
+    height: 17px;
+  }
+
+  /* Composer 工具栏按钮图标与标签对齐 */
+  #composer .composer-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+
+  #composer .composer-btn .ra-icon {
+    width: 14px;
+    height: 14px;
+    color: var(--fg-dim);
+  }
+
+  #composer .composer-btn:hover .ra-icon,
+  #composer .composer-btn.on .ra-icon,
+  #composer .composer-btn[data-on="1"] .ra-icon,
+  #composer .composer-btn[aria-pressed="true"] .ra-icon,
+  #composer .composer-btn[aria-checked="true"] .ra-icon {
+    color: currentColor;
+  }
+
+  #btn-send {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  #btn-send .ra-icon {
+    width: 15px;
+    height: 15px;
+  }
+
+  /* 面板标题与工具按钮图标对齐 */
+  .panel-header h3 {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .panel-header h3 .ra-icon,
+  .mp-header > span .ra-icon {
+    width: 17px;
+    height: 17px;
+    color: var(--accent-ink);
+  }
+
+  .panel-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .wf-search-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .wf-search-wrap .ra-icon {
+    position: absolute;
+    inset-inline-start: 9px;
+    width: 14px;
+    height: 14px;
+    color: var(--fg-dim);
+    pointer-events: none;
+  }
+
+  .wf-search-wrap .wf-search {
+    padding-inline-start: 28px;
+  }
+
+  /* 统一三态诚实状态胶囊（可用 / 未知 / 不可用） */
+  .ra-state-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--bg-input);
+    color: var(--fg-dim);
+    font-size: var(--fs-xs);
+    font-weight: 500;
+    line-height: 1.4;
+  }
+
+  .ra-state-pill::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--fg-faint);
+  }
+
+  .ra-state-pill[data-state="available"],
+  .ra-state-pill[data-state="ok"] {
+    color: var(--success);
+    border-color: color-mix(in srgb, var(--success) 35%, var(--border));
+    background: color-mix(in srgb, var(--success) 9%, var(--bg-elevated));
+  }
+
+  .ra-state-pill[data-state="available"]::before,
+  .ra-state-pill[data-state="ok"]::before {
+    background: var(--success);
+  }
+
+  .ra-state-pill[data-state="unavailable"],
+  .ra-state-pill[data-state="error"],
+  .ra-state-pill[data-state="down"] {
+    color: var(--error);
+    border-color: color-mix(in srgb, var(--error) 35%, var(--border));
+    background: color-mix(in srgb, var(--error) 9%, var(--bg-elevated));
+  }
+
+  .ra-state-pill[data-state="unavailable"]::before,
+  .ra-state-pill[data-state="error"]::before,
+  .ra-state-pill[data-state="down"]::before {
+    background: var(--error);
+  }
+
+  .ra-state-pill[data-state="degraded"],
+  .ra-state-pill[data-state="warning"] {
+    color: var(--warning);
+    border-color: color-mix(in srgb, var(--warning) 38%, var(--border));
+    background: color-mix(in srgb, var(--warning) 10%, var(--bg-elevated));
+  }
+
+  .ra-state-pill[data-state="degraded"]::before,
+  .ra-state-pill[data-state="warning"]::before {
+    background: var(--warning);
+  }
+
+  /* Unified Harness DSH 实时布局属性映射（不污染业务 DOM，取消预览时完整还原） */
+  :root[data-uh-density="compact"] {
+    --space-sm: 6px;
+    --space-md: 9px;
+    --space-lg: 12px;
+  }
+
+  :root[data-uh-density="spacious"] {
+    --space-sm: 10px;
+    --space-md: 15px;
+    --space-lg: 20px;
+  }
+
+  :root[data-uh-radius="sharp"] {
+    --radius-sm: 2px;
+    --radius: 3px;
+    --radius-md: 4px;
+    --radius-lg: 6px;
+  }
+
+  :root[data-uh-radius="rounded"] {
+    --radius-sm: 8px;
+    --radius: 10px;
+    --radius-md: 12px;
+    --radius-lg: 16px;
+  }
+
+  @media (min-width: 1025px) {
+    :root[data-uh-overview="hidden"] #app {
+      grid-template-columns: var(--cursor-sidebar-width, 244px) minmax(0, 1fr) 0px;
+    }
+
+    :root[data-uh-overview="hidden"] body.shell-sidebar-collapsed #app {
+      grid-template-columns: 0px minmax(0, 1fr) 0px;
+    }
+
+    :root[data-uh-overview="hidden"] #workspace-overview {
+      display: none !important;
+    }
+
+    :root[data-uh-overview="left"] body:not(.overview-collapsed):not(.copilot-docked) #app {
+      grid-template-columns: var(--cursor-sidebar-width, 244px) var(--overview-width, 264px) minmax(0, 1fr);
+      grid-template-areas: "activity overview main" "status status status";
+    }
+
+    :root[data-uh-overview="left"] body.shell-sidebar-collapsed:not(.overview-collapsed):not(.copilot-docked) #app {
+      grid-template-columns: 0px var(--overview-width, 264px) minmax(0, 1fr);
+      grid-template-areas: "activity overview main" "status status status";
+    }
+
+    :root[data-uh-overview="left"] #workspace-overview {
+      margin: 8px 8px 8px 0;
+    }
+  }
+
+  /* DSH 所见即所得编辑态下的非破坏性导航指示线 */
+  body.uh-live-edit-active #activity .activity-btn,
+  body.uh-live-edit-active #workspace-overview .wo-item {
+    outline: 1px dashed color-mix(in srgb, var(--accent-ink) 55%, var(--border));
+    outline-offset: -1px;
+  }
+
+  /* 侧栏域分组微标签 */
+  .shell-nav-domain-tag {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 10px 3px;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--fg-faint);
+    text-transform: uppercase;
+  }
+
+  /* Overview 工具按钮统一 SVG 渲染与精简间距 */
+  #workspace-overview .wo-header .shell-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  #workspace-overview .wo-item svg,
+  #workspace-overview .wo-footer-links svg {
+    width: 15px;
+    height: 15px;
+    flex: none;
+    color: var(--fg-dim);
+  }
+
+  #workspace-overview .wo-item:hover svg,
+  #workspace-overview .wo-footer-links button:hover svg {
+    color: var(--fg-strong);
+  }
+}
