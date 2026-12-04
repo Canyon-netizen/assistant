@@ -167,6 +167,8 @@ class ModuleSpec:
     ``priority`` 越小越先注册（同 priority 保持声明顺序）。
     带贪婪通配路径的模块（如 ``library`` 的 ``/api/papers/{paper_id:path}``）
     必须设置高 priority（如 900），确保静态/子路径路由永不被遮蔽。
+    每个模块必须归属到六大标准领域之一（``execution`` / ``tasks`` / ``assets`` /
+    ``knowledge`` / ``workspace`` / ``platform``）并声明唯一能力标识。
     """
 
     name: str
@@ -175,97 +177,172 @@ class ModuleSpec:
     priority: int = 100
     pass_settings: bool = False
     kwargs: Tuple[Tuple[str, Any], ...] = ()
+    domain: str = "platform"
+    capabilities: Tuple[str, ...] = ()
 
 
 MODULE_SPECS: Tuple[ModuleSpec, ...] = (
-    # 核心设置与基础设施
-    ModuleSpec("config", "app.backend.config", "register_config_routes", priority=10),
-    ModuleSpec("profile", "app.backend.profile", "register_profile_routes", priority=10),
-    ModuleSpec("llm", "app.backend.llm", "register_llm_routes", priority=10, pass_settings=True),
-    ModuleSpec("cli_agents", "app.backend.cli_agents_api", "register_cli_agent_routes", priority=20),
-    ModuleSpec("task_migration", "app.backend.task_migration_api", "register_task_migration_routes", priority=25),
-    ModuleSpec("openai_auth", "app.backend.openai_auth_api", "register_openai_auth_routes", priority=20),
-    ModuleSpec("academic_prompts", "app.backend.academic_prompts_api", "register_academic_prompt_routes", priority=20),
-    ModuleSpec("logging", "app.backend.logging", "register_startup_routes", priority=20),
-    ModuleSpec("update", "app.backend.update", "register_update_routes", priority=20, pass_settings=True),
-    # 对话、记忆与审校
-    ModuleSpec("session", "app.backend.session", "register_session_routes", priority=100),
-    ModuleSpec("chat", "app.backend.chat", "register_chat_routes", priority=100),
-    ModuleSpec("personal_memory", "app.backend.personal_memory", "register_personal_memory_routes", priority=100),
-    ModuleSpec("claim_review", "app.backend.claim_review", "register_claim_review_routes", priority=100),
-    ModuleSpec("source_verification", "app.backend.source_verification", "register_source_verification_routes", priority=100),
-    ModuleSpec("export", "app.backend.export", "register_export_routes", priority=100),
-    ModuleSpec("favorite", "app.backend.favorite", "register_favorite_routes", priority=100),
-    ModuleSpec("feedback", "app.backend.feedback", "register_feedback_routes", priority=100),
-    # 模型安装、探针与监控
-    ModuleSpec("installer", "app.backend.installer", "register_installer_routes", priority=100),
-    ModuleSpec("embed_probe", "app.backend.installer", "register_embed_probe_routes", priority=100),
-    ModuleSpec("throughput_probe", "app.backend.installer", "register_throughput_routes", priority=100),
-    ModuleSpec("modelscope", "app.backend.modelscope_api", "register_modelscope_routes", priority=100),
-    ModuleSpec("monitor", "app.backend.monitor", "register_monitor_routes", priority=100),
-    ModuleSpec("onboarding", "app.backend.onboarding", "register_onboarding_routes", priority=100),
-    ModuleSpec("arxiv_pull", "app.backend.arxiv_pull_api", "register_arxiv_pull_routes", priority=100),
-    # Agent / 工作流 / 主动能力
-    ModuleSpec("designer", "app.backend.designer", "register_designer_routes", priority=100),
-    ModuleSpec("workflows", "app.backend.workflows_api", "register_workflow_routes", priority=100),
-    ModuleSpec("proactive", "app.backend.proactive_api", "register_proactive_routes", priority=100),
-    # 论文辅助与科研项目
-    ModuleSpec("paper_feedback", "app.backend.paper_feedback", "register_paper_feedback_routes", priority=100),
-    ModuleSpec("paper_notes", "app.backend.paper_notes_api", "register_paper_notes_routes", priority=100),
-    ModuleSpec("paper_matrix", "app.backend.paper_matrix_api", "register_paper_matrix_routes", priority=100),
-    ModuleSpec("group_meeting", "app.backend.group_meeting_api", "register_group_meeting_routes", priority=100),
-    ModuleSpec("latex_audit", "app.backend.latex_audit_api", "register_latex_audit_routes", priority=100),
-    ModuleSpec("research_discovery", "app.backend.research_discovery_api", "register_research_discovery_routes", priority=100),
-    ModuleSpec("meeting_pptx", "app.backend.meeting_pptx_api", "register_meeting_pptx_routes", priority=100),
-    ModuleSpec("research_projects", "app.backend.research_projects", "register_research_project_routes", priority=100),
-    ModuleSpec("playbook_presets", "app.backend.playbook_presets", "register_playbook_preset_routes", priority=100),
-    ModuleSpec("agent_hub", "app.backend.agent_hub", "register_agent_hub_routes", priority=100),
-    ModuleSpec("appearance", "app.backend.appearance_api", "register_appearance_routes", priority=100),
-    ModuleSpec("workflow_ai_author", "app.backend.workflow_ai_author", "register_workflow_ai_author_routes", priority=100),
-    ModuleSpec("budget_relay", "app.backend.budget_relay_api", "register_budget_relay_routes", priority=100),
-    ModuleSpec("im_bot", "app.backend.im_bot_gateway", "register_im_bot_routes", priority=100),
-    ModuleSpec("gpu_cluster", "app.backend.gpu_cluster_api", "register_gpu_cluster_routes", priority=100),
-    ModuleSpec("paper_studio", "app.backend.paper_studio_api", "register_paper_studio_routes", priority=100),
-    ModuleSpec("paper_figure", "app.backend.paper_figure_api", "register_paper_figure_routes", priority=100),
-    ModuleSpec("token_efficiency", "app.backend.token_efficiency_api", "register_token_efficiency_routes", priority=100),
-    ModuleSpec("quota_knowledge", "app.backend.quota_knowledge_api", "register_quota_knowledge_routes", priority=100),
-    ModuleSpec("quota_command", "app.backend.quota_command_api", "register_quota_command_routes", priority=100),
-    ModuleSpec("scheduled_tasks", "app.backend.scheduled_tasks_api", "register_scheduled_tasks_routes", priority=100),
-    ModuleSpec("daily_todos", "app.backend.daily_todos_api", "register_daily_todos_routes", priority=100),
-    ModuleSpec("format_templates", "app.backend.format_templates_api", "register_format_templates_routes", priority=100),
-    ModuleSpec("github_issues", "app.backend.github_issues_api", "register_github_issues_routes", priority=100),
-    ModuleSpec("multi_option", "app.backend.multi_option_api", "register_multi_option_routes", priority=100),
-    ModuleSpec("domain_evolution", "app.backend.domain_evolution_api", "register_domain_evolution_routes", priority=100),
+    # ── 1. Platform 基础设施域 ──
+    ModuleSpec("config", "app.backend.config", "register_config_routes", priority=10,
+               domain="platform", capabilities=("platform.config",)),
+    ModuleSpec("profile", "app.backend.profile", "register_profile_routes", priority=10,
+               domain="platform", capabilities=("platform.profiles",)),
+    ModuleSpec("llm", "app.backend.llm", "register_llm_routes", priority=10, pass_settings=True,
+               domain="platform", capabilities=("platform.llm_status",)),
+    ModuleSpec("openai_auth", "app.backend.openai_auth_api", "register_openai_auth_routes", priority=20,
+               domain="platform", capabilities=("platform.openai_auth",)),
+    ModuleSpec("logging", "app.backend.logging", "register_startup_routes", priority=20,
+               domain="platform", capabilities=("platform.logging",)),
+    ModuleSpec("update", "app.backend.update", "register_update_routes", priority=20, pass_settings=True,
+               domain="platform", capabilities=("platform.update",)),
+    ModuleSpec("installer", "app.backend.installer", "register_installer_routes", priority=100,
+               domain="platform", capabilities=("platform.installer",)),
+    ModuleSpec("embed_probe", "app.backend.installer", "register_embed_probe_routes", priority=100,
+               domain="platform", capabilities=("platform.embed_probe",)),
+    ModuleSpec("throughput_probe", "app.backend.installer", "register_throughput_routes", priority=100,
+               domain="platform", capabilities=("platform.throughput_probe",)),
+    ModuleSpec("modelscope", "app.backend.modelscope_api", "register_modelscope_routes", priority=100,
+               domain="platform", capabilities=("platform.modelscope",)),
+    ModuleSpec("monitor", "app.backend.monitor", "register_monitor_routes", priority=100,
+               domain="platform", capabilities=("platform.monitor",)),
+    ModuleSpec("onboarding", "app.backend.onboarding", "register_onboarding_routes", priority=100,
+               domain="platform", capabilities=("platform.onboarding",)),
+    ModuleSpec("export", "app.backend.export", "register_export_routes", priority=100,
+               domain="platform", capabilities=("platform.export",)),
+    ModuleSpec("favorite", "app.backend.favorite", "register_favorite_routes", priority=100,
+               domain="platform", capabilities=("platform.favorites",)),
+    ModuleSpec("feedback", "app.backend.feedback", "register_feedback_routes", priority=100,
+               domain="platform", capabilities=("platform.feedback",)),
+    ModuleSpec("github_issues", "app.backend.github_issues_api", "register_github_issues_routes", priority=100,
+               domain="platform", capabilities=("platform.github_issues",)),
+    # ── 2. Execution 执行与跨 CLI 迁移域 ──
+    ModuleSpec("cli_agents", "app.backend.cli_agents_api", "register_cli_agent_routes", priority=20,
+               domain="execution", capabilities=("execution.cli_agents",)),
+    ModuleSpec("task_migration", "app.backend.task_migration_api", "register_task_migration_routes", priority=25,
+               domain="execution", capabilities=("execution.adapters", "execution.task_migration")),
+    ModuleSpec("agent_hub", "app.backend.agent_hub", "register_agent_hub_routes", priority=100,
+               domain="execution", capabilities=("execution.agent_hub",)),
+    ModuleSpec("budget_relay", "app.backend.budget_relay_api", "register_budget_relay_routes", priority=100,
+               domain="execution", capabilities=("execution.budget_relay",)),
+    ModuleSpec("gpu_cluster", "app.backend.gpu_cluster_api", "register_gpu_cluster_routes", priority=100,
+               domain="execution", capabilities=("execution.gpu_cluster",)),
+    ModuleSpec("token_efficiency", "app.backend.token_efficiency_api", "register_token_efficiency_routes", priority=100,
+               domain="execution", capabilities=("execution.token_efficiency",)),
+    ModuleSpec("quota_knowledge", "app.backend.quota_knowledge_api", "register_quota_knowledge_routes", priority=100,
+               domain="execution", capabilities=("execution.quota_knowledge",)),
+    ModuleSpec("quota_command", "app.backend.quota_command_api", "register_quota_command_routes", priority=100,
+               domain="execution", capabilities=("execution.quota_command",)),
     ModuleSpec(
         "superagent",
         "app.backend.superagent_api",
         "register_superagent_routes",
         priority=100,
         kwargs=(("start_watchdog", True),),
+        domain="execution",
+        capabilities=("execution.superagent",),
     ),
     ModuleSpec(
         "subagent_squads",
         "app.backend.subagent_squads_api",
         "register_subagent_squads_routes",
         priority=100,
+        domain="execution",
+        capabilities=("execution.subagent_squads",),
     ),
-    ModuleSpec("submission_rebuttal", "app.backend.submission_rebuttal", "register_submission_rebuttal_routes", priority=100),
-    ModuleSpec("home_today", "app.backend.home_today", "register_home_routes", priority=100),
-    ModuleSpec("project_directions", "app.backend.project_directions", "register_direction_routes", priority=100),
-    ModuleSpec("research_artifacts", "app.backend.research_artifacts", "register_research_artifact_routes", priority=100),
-    ModuleSpec("project_papers", "app.backend.project_papers", "register_project_paper_routes", priority=100),
-    ModuleSpec("research_plans", "app.backend.research_plans", "register_research_plan_routes", priority=100),
-    ModuleSpec("task_reviews", "app.backend.task_reviews", "register_task_review_routes", priority=100),
-    ModuleSpec("team", "app.backend.collaboration_api", "register_c9_routes", priority=100),
+    # ── 3. Assets 技能与工作流资产域 ──
+    ModuleSpec("academic_prompts", "app.backend.academic_prompts_api", "register_academic_prompt_routes", priority=20,
+               domain="assets", capabilities=("assets.academic_prompts",)),
+    ModuleSpec("workflows", "app.backend.workflows_api", "register_workflow_routes", priority=100,
+               domain="assets", capabilities=("assets.workflows",)),
+    ModuleSpec("workflow_ai_author", "app.backend.workflow_ai_author", "register_workflow_ai_author_routes", priority=100,
+               domain="assets", capabilities=("assets.workflow_ai_author",)),
+    ModuleSpec("playbook_presets", "app.backend.playbook_presets", "register_playbook_preset_routes", priority=100,
+               domain="assets", capabilities=("assets.playbooks",)),
+    ModuleSpec("format_templates", "app.backend.format_templates_api", "register_format_templates_routes", priority=100,
+               domain="assets", capabilities=("assets.format_templates",)),
+    # ── 4. Tasks 对话与任务协作域 ──
+    ModuleSpec("session", "app.backend.session", "register_session_routes", priority=100,
+               domain="tasks", capabilities=("tasks.sessions",)),
+    ModuleSpec("chat", "app.backend.chat", "register_chat_routes", priority=100,
+               domain="tasks", capabilities=("tasks.chat",)),
+    ModuleSpec("proactive", "app.backend.proactive_api", "register_proactive_routes", priority=100,
+               domain="tasks", capabilities=("tasks.proactive",)),
+    ModuleSpec("research_projects", "app.backend.research_projects", "register_research_project_routes", priority=100,
+               domain="tasks", capabilities=("tasks.projects",)),
+    ModuleSpec("project_directions", "app.backend.project_directions", "register_direction_routes", priority=100,
+               domain="tasks", capabilities=("tasks.project_directions",)),
+    ModuleSpec("research_artifacts", "app.backend.research_artifacts", "register_research_artifact_routes", priority=100,
+               domain="tasks", capabilities=("tasks.research_artifacts",)),
+    ModuleSpec("project_papers", "app.backend.project_papers", "register_project_paper_routes", priority=100,
+               domain="tasks", capabilities=("tasks.project_papers",)),
+    ModuleSpec("research_plans", "app.backend.research_plans", "register_research_plan_routes", priority=100,
+               domain="tasks", capabilities=("tasks.research_plans",)),
+    ModuleSpec("task_reviews", "app.backend.task_reviews", "register_task_review_routes", priority=100,
+               domain="tasks", capabilities=("tasks.reviews",)),
+    ModuleSpec("scheduled_tasks", "app.backend.scheduled_tasks_api", "register_scheduled_tasks_routes", priority=100,
+               domain="tasks", capabilities=("tasks.scheduled",)),
+    ModuleSpec("daily_todos", "app.backend.daily_todos_api", "register_daily_todos_routes", priority=100,
+               domain="tasks", capabilities=("tasks.daily_todos",)),
+    ModuleSpec("im_bot", "app.backend.im_bot_gateway", "register_im_bot_routes", priority=100,
+               domain="tasks", capabilities=("tasks.im_bot",)),
+    ModuleSpec("group_meeting", "app.backend.group_meeting_api", "register_group_meeting_routes", priority=100,
+               domain="tasks", capabilities=("tasks.group_meeting",)),
+    ModuleSpec("meeting_pptx", "app.backend.meeting_pptx_api", "register_meeting_pptx_routes", priority=100,
+               domain="tasks", capabilities=("tasks.meeting_pptx",)),
+    ModuleSpec("team", "app.backend.collaboration_api", "register_c9_routes", priority=100,
+               domain="tasks", capabilities=("tasks.team",)),
+    # ── 5. Workspace 工作台与可编辑 Harness 域 ──
+    ModuleSpec("home_today", "app.backend.home_today", "register_home_routes", priority=100,
+               domain="workspace", capabilities=("workspace.home_today",)),
+    ModuleSpec("appearance", "app.backend.appearance_api", "register_appearance_routes", priority=100,
+               domain="workspace", capabilities=("workspace.appearance",)),
+    ModuleSpec("designer", "app.backend.designer", "register_designer_routes", priority=100,
+               domain="workspace", capabilities=("workspace.designer",)),
+    ModuleSpec("multi_option", "app.backend.multi_option_api", "register_multi_option_routes", priority=100,
+               domain="workspace", capabilities=("workspace.multi_option",)),
+    ModuleSpec("domain_evolution", "app.backend.domain_evolution_api", "register_domain_evolution_routes", priority=100,
+               domain="workspace", capabilities=("workspace.domain_evolution",)),
+    # ── 6. Knowledge 知识库与科研资料域 ──
+    ModuleSpec("personal_memory", "app.backend.personal_memory", "register_personal_memory_routes", priority=100,
+               domain="knowledge", capabilities=("knowledge.personal_memory",)),
+    ModuleSpec("claim_review", "app.backend.claim_review", "register_claim_review_routes", priority=100,
+               domain="knowledge", capabilities=("knowledge.claim_review",)),
+    ModuleSpec("source_verification", "app.backend.source_verification", "register_source_verification_routes", priority=100,
+               domain="knowledge", capabilities=("knowledge.source_verification",)),
+    ModuleSpec("arxiv_pull", "app.backend.arxiv_pull_api", "register_arxiv_pull_routes", priority=100,
+               domain="knowledge", capabilities=("knowledge.arxiv_pull",)),
+    ModuleSpec("paper_feedback", "app.backend.paper_feedback", "register_paper_feedback_routes", priority=100,
+               domain="knowledge", capabilities=("knowledge.paper_feedback",)),
+    ModuleSpec("paper_notes", "app.backend.paper_notes_api", "register_paper_notes_routes", priority=100,
+               domain="knowledge", capabilities=("knowledge.paper_notes",)),
+    ModuleSpec("paper_matrix", "app.backend.paper_matrix_api", "register_paper_matrix_routes", priority=100,
+               domain="knowledge", capabilities=("knowledge.paper_matrix",)),
+    ModuleSpec("latex_audit", "app.backend.latex_audit_api", "register_latex_audit_routes", priority=100,
+               domain="knowledge", capabilities=("knowledge.latex_audit",)),
+    ModuleSpec("research_discovery", "app.backend.research_discovery_api", "register_research_discovery_routes", priority=100,
+               domain="knowledge", capabilities=("knowledge.research_discovery",)),
+    ModuleSpec("paper_studio", "app.backend.paper_studio_api", "register_paper_studio_routes", priority=100,
+               domain="knowledge", capabilities=("knowledge.paper_studio",)),
+    ModuleSpec("paper_figure", "app.backend.paper_figure_api", "register_paper_figure_routes", priority=100,
+               domain="knowledge", capabilities=("knowledge.paper_figure",)),
+    ModuleSpec("submission_rebuttal", "app.backend.submission_rebuttal", "register_submission_rebuttal_routes", priority=100,
+               domain="knowledge", capabilities=("knowledge.submission_rebuttal",)),
     # 论文子路径端点：必须早于 library 的贪婪路由 `/api/papers/{paper_id:path}`
-    ModuleSpec("paper_digest", "app.backend.paper_digest", "register_digest_routes", priority=200),
-    ModuleSpec("paper_synthesis", "app.backend.paper_synthesis", "register_synthesis_routes", priority=200),
-    ModuleSpec("paper_import", "app.backend.paper_import", "register_paper_import_routes", priority=200),
-    ModuleSpec("paper_add", "app.backend.paper_add", "register_paper_add_routes", priority=200),
-    ModuleSpec("paper_duplicates", "app.backend.paper_duplicates", "register_duplicate_routes", priority=200),
-    ModuleSpec("blog", "app.backend.blog_api", "register_blog_routes", priority=200),
+    ModuleSpec("paper_digest", "app.backend.paper_digest", "register_digest_routes", priority=200,
+               domain="knowledge", capabilities=("knowledge.paper_digest",)),
+    ModuleSpec("paper_synthesis", "app.backend.paper_synthesis", "register_synthesis_routes", priority=200,
+               domain="knowledge", capabilities=("knowledge.paper_synthesis",)),
+    ModuleSpec("paper_import", "app.backend.paper_import", "register_paper_import_routes", priority=200,
+               domain="knowledge", capabilities=("knowledge.paper_import",)),
+    ModuleSpec("paper_add", "app.backend.paper_add", "register_paper_add_routes", priority=200,
+               domain="knowledge", capabilities=("knowledge.paper_add",)),
+    ModuleSpec("paper_duplicates", "app.backend.paper_duplicates", "register_duplicate_routes", priority=200,
+               domain="knowledge", capabilities=("knowledge.paper_duplicates",)),
+    ModuleSpec("blog", "app.backend.blog_api", "register_blog_routes", priority=200,
+               domain="knowledge", capabilities=("knowledge.blogs",)),
     # 含贪婪通配路由 `/api/papers/{paper_id:path}`，永远最后注册
-    ModuleSpec("library", "app.backend.library", "register_library_routes", priority=900),
+    ModuleSpec("library", "app.backend.library", "register_library_routes", priority=900,
+               domain="knowledge", capabilities=("knowledge.library",)),
 )
 
 _PARAM_PATTERN = re.compile(r"\{([^}:]+)(?::([^}]+))?\}")
@@ -436,22 +513,62 @@ def _register_module_routes(app, *, specs: Optional[Tuple[ModuleSpec, ...]] = No
     from fastapi.responses import JSONResponse
 
     from app.backend.security import require_local_origin
+    from core.architecture.domains import build_architecture_report, validate_module_manifest
 
     registered: List[str] = []
     failed: List[Dict[str, str]] = []
+    route_counts: Dict[str, int] = {}
 
-    ordered_specs = sorted(MODULE_SPECS if specs is None else specs, key=lambda spec: spec.priority)
+    active_specs = MODULE_SPECS if specs is None else specs
+    manifest_dicts = [
+        {
+            "name": spec.name,
+            "module": spec.module,
+            "domain": spec.domain,
+            "capabilities": spec.capabilities,
+        }
+        for spec in active_specs
+    ]
+    manifest_errors, _manifest_warnings = validate_module_manifest(manifest_dicts)
+    if manifest_errors:
+        raise RuntimeError("Module manifest validation failed:\n" + "\n".join(manifest_errors))
+
+    ordered_specs = sorted(active_specs, key=lambda spec: spec.priority)
     for spec in ordered_specs:
+        before_routes = len(getattr(app, "routes", ()))
         try:
             mod = _import_module(spec.module)
             fn = getattr(mod, spec.register_fn)
             args = (app, _settings_as_flat_dict) if spec.pass_settings else (app,)
             fn(*args, **dict(spec.kwargs))
             registered.append(spec.name)
-        except Exception as e:  # 单模块失败不影响整体启动
+            route_counts[spec.name] = max(0, len(getattr(app, "routes", ())) - before_routes)
+        except Exception as e:  # 单模块失败不影响其他域整体启动（故障域隔离）
             err_summary = f"{type(e).__name__}: {e}"
             failed.append({"name": spec.name, "error": err_summary})
-            print(f"[server] 模块 {spec.name} 注册失败: {err_summary}", file=sys.stderr)
+            print(f"[server] 模块 {spec.name} ({spec.domain}) 注册失败: {err_summary}", file=sys.stderr)
+
+    arch_report = build_architecture_report(
+        manifest_dicts,
+        registered_names=registered,
+        failed_records=failed,
+        route_counts=route_counts,
+    )
+    if hasattr(app, "state"):
+        app.state.architecture_report = arch_report
+
+    @app.get("/api/architecture/domains")
+    def api_architecture_domains():
+        """按六大标准领域返回模块归类与健康隔离快照（前端单一真源）。"""
+        return {"status": "ok", **arch_report.to_dict()}
+
+    @app.get("/api/architecture/modules")
+    def api_architecture_modules(domain: Optional[str] = None):
+        """按可选领域筛选模块清单与能力声明。"""
+        mods = arch_report.modules
+        if domain:
+            mods = [m for m in mods if m["domain"] == domain]
+        return {"status": "ok", "modules": mods, "count": len(mods)}
 
     # A-014：环境检测（health.py 只提供 HealthChecker，路由在这里接）
     try:
