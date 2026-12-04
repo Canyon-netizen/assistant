@@ -134,8 +134,8 @@ _MODEL_PROVIDER_ALIASES = {
     "ollama": "ollama", "llama_cpp": "llama_cpp", "openai": "openai", "anthropic": "anthropic",
 }
 _RUNTIME_COMMANDS = {
-    "/template": "格式化模板中心",
-    "/todo": "今日待办", "/briefing": "每日科研简报",
+    "/template": "输出模板中心",
+    "/todo": "今日待办", "/briefing": "每日工作简报",
     "/schedule": "定时任务管理", "/issue": "GitHub 问题反馈",
     "/model": "科研助手引擎与模型",
     "/relay": "自动接力顺序",
@@ -209,7 +209,7 @@ def _template_command(argument: str, *, simulate: bool = False, feishu: bool = F
     parts = argument.strip().split(maxsplit=2)
     action = parts[0].lower() if parts else "list"
     action = {"列表": "list", "查看": "show", "预设": "preset", "风格": "style", "恢复默认": "reset"}.get(action, action)
-    aliases = {"简报": "daily_briefing", "日报": "research_report", "周报": "research_report", "组会": "group_meeting", "论文": "paper_digest", "论文解读": "paper_digest", "issue": "github_issue", "反馈": "github_issue"}
+    aliases = {"简报": "daily_briefing", "工作简报": "daily_briefing", "日报": "research_report", "周报": "research_report", "汇报": "group_meeting", "组会": "group_meeting", "资料": "paper_digest", "论文": "paper_digest", "论文解读": "paper_digest", "issue": "github_issue", "反馈": "github_issue"}
     try:
         if action == "list" and len(parts) <= 1:
             rows = [f"{t['id']} · {t['name']} · {t['preset_id']} · {'已自定义' if t['customized'] else '默认'}" for t in templates.list_templates()]

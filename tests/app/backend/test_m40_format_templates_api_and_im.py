@@ -110,7 +110,7 @@ def test_commands_and_card_callback(tmp_path):
     assert '/template' in bot._RUNTIME_COMMANDS
     for arg in ('', '列表','查看 简报','预设 简报 compact_action','风格 简报 使用短句','恢复默认 简报'):
         assert bot._template_command(arg)[0] == 'ok'
-    for alias in ('日报','周报','组会','论文','论文解读','issue','反馈'):
+    for alias in ('工作简报','日报','周报','汇报','组会','资料','论文','论文解读','issue','反馈'):
         assert bot._template_command('show '+alias)[0] == 'ok'
     status, body = bot._template_command('show 简报',feishu=True)
     assert status == 'ok'
@@ -142,4 +142,4 @@ def test_dynamic_briefing(monkeypatch):
         raise OSError('/private/secret')
     monkeypatch.setattr(briefing,'build_briefing_system_prompt',fail)
     prompt = _briefing_template_context()
-    assert '五、今日必读与线索' in prompt and '/private' not in prompt
+    assert '五、重点资料与线索' in prompt and '/private' not in prompt

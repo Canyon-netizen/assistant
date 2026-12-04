@@ -7,6 +7,15 @@ def test_defaults(tmp_path):
     templates = ft.list_templates(tmp_path)
     assert tuple(t['id'] for t in templates) == ft.TEMPLATE_IDS
     assert all(t['preset_id']=='standard' and not t['customized'] for t in templates)
+    names = {t['id']: t['name'] for t in templates}
+    assert names['daily_briefing'] == '每日工作简报'
+    assert names['research_report'] == '日报 / 周报导出'
+    assert names['group_meeting'] == '汇报材料包'
+    assert names['paper_digest'] == '论文与资料解读'
+    for t in templates:
+        assert all(p['description'] for p in t['presets'])
+    assert 'project_sync' in [p['id'] for p in ft.get_template('research_report', tmp_path)['presets']]
+    assert 'academic_seminar' in [p['id'] for p in ft.get_template('group_meeting', tmp_path)['presets']]
 
 
 @pytest.mark.parametrize('tid',ft.TEMPLATE_IDS)
@@ -105,4 +114,7 @@ def test_slides_template(tmp_path, monkeypatch):
     slides = group_meeting.render_slides_outline(packets[0],data_dir=tmp_path)
     assert slides.startswith('---\nmarp: true')
     assert '议程 · 10 分钟速讲' in slides and '待拍板决策' in slides
-    assert '已保存笔记 · 供备课回查' not in slides
+    assert '备忘笔记 · 供回查' not in slides
+    ft.apply_preset('group_meeting','academic_seminar',data_dir=tmp_path)
+    seminar = group_meeting.render_markdown(packets[0],data_dir=tmp_path)
+    assert '实验复现与消融核对' in seminar and '讨论与课题启发' in seminar

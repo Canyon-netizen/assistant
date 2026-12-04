@@ -30,11 +30,20 @@ function setup() {
   const field=name=>document.querySelectorAll('input,textarea').find(n=>n.name===name);
   return {window,document,trigger,requests,q,click,field,focused:()=>focused,fail:n=>{failure=n;},defer:p=>{deferred=p;}};
 }
-test('加载、转义、章节编辑、预览、保存、预设与恢复默认',async()=>{
+test('加载、左右分栏、折叠高级项、排版与源码预览防 XSS、章节编辑、保存、预设与恢复默认',async()=>{
   const h=setup(); const api=h.window.FormatTemplates;
   await api.open({templateId:'daily_briefing',trigger:h.trigger});
   assert.equal(api.getState().templates.length,5); assert.equal(api.getState().activeId,'daily_briefing');
-  assert.equal(h.document.querySelector('img'),null); assert.equal(h.q('preview').textContent,xss);
+  assert.equal(h.document.querySelector('img'),null);
+  assert.ok(h.document.querySelector('.ra-fmt-workspace'));
+  assert.ok(h.document.querySelector('.ra-fmt-preview-pane'));
+  assert.equal(Boolean(h.q('advanced').open),false);
+  assert.equal(h.q('preview-rendered').hidden,false); assert.equal(h.q('preview').hidden,true);
+  assert.equal(h.q('preview').textContent,xss);
+  await h.click('fmtPreviewMode','source');
+  assert.equal(h.q('preview-rendered').hidden,true); assert.equal(h.q('preview').hidden,false);
+  await h.click('fmtPreviewMode','rendered');
+  assert.equal(h.q('preview-rendered').hidden,false); assert.equal(h.q('preview').hidden,true);
   const required=h.q('sections').children[0];
   assert.equal(required.querySelector('input').disabled,true); assert.equal(required.querySelector('input').checked,true);
   assert.equal(required.querySelectorAll('button').some(b=>b.dataset.fmtAction==='remove-section'),false);
@@ -47,6 +56,7 @@ test('加载、转义、章节编辑、预览、保存、预设与恢复默认',
   assert.equal(api.getState().draft.sections[2].key,'custom_1');
   await h.click('fmtAction','preview');
   assert.equal(h.requests.at(-1).method,'POST'); assert.match(h.requests.at(-1).url,/\/preview$/); assert.equal(h.q('preview').textContent,xss);
+  assert.equal(h.document.querySelector('img'),null);
   await h.q('form').emit('submit');
   assert.equal(h.requests.at(-1).method,'PUT'); assert.equal(h.requests.at(-1).body.sections[0].title,'必选标题');
   assert.equal(h.requests.at(-1).body.style_instructions,xss); assert.equal(h.requests.at(-1).body.footer_note,'附注');
