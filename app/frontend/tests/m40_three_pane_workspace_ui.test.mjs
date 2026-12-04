@@ -171,3 +171,33 @@ test('审批接口故障时待办与后台任务仍独立可用', async () => {
   assert.match(h.el('overview-bg-list').textContent, /每日简报/);
   assert.doesNotMatch(h.el('overview-bg-list').textContent, /无法读取/);
 });
+
+test('三栏顶栏隐藏旧对话历史角标避免遮挡面包屑，并与副驾驶图标等高对齐（refs #27）', () => {
+  const shellCss = read('../css/research-shell.css');
+  const copilotJs = read('../js/copilot-drawer.js');
+
+  assert.match(
+    shellCss,
+    /#main:not\(:has\(> #workspace-header\)\):has\(> #view-history\.hidden\) > #chat-history-expand-btn/,
+  );
+  assert.match(
+    shellCss,
+    /#main:has\(> #workspace-header\) > #chat-history-expand-btn\s*\{\s*display:\s*none;\s*\}/,
+  );
+  assert.match(
+    shellCss,
+    /body:not\(\.copilot-docked\)\s+\.workspace-header-actions\s*\{\s*padding-right:\s*32px;\s*\}/,
+  );
+  assert.match(
+    shellCss,
+    /#main:has\(> #workspace-header\) > #shell-nav-toggle\s*\{[^}]*inset-block-start:\s*calc\(\(40px - 1px - 28px\) \/ 2\);/,
+  );
+  assert.match(
+    copilotJs,
+    /#main:has\(> #workspace-header\) > #shell-copilot-toggle\.shell-corner-btn--right\s*\{[^}]*inset-block-start:\s*calc\(\(40px - 1px - 28px\) \/ 2\);[^}]*inset-inline:\s*auto 14px;/,
+  );
+  assert.match(
+    copilotJs,
+    /#main:has\(> #workspace-header\) > #shell-copilot-toggle\.shell-corner-btn--right svg\s*\{[^}]*width:\s*16px;[^}]*height:\s*16px;/,
+  );
+});

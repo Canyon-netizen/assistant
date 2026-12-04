@@ -1547,7 +1547,7 @@ button.shell-status-card:hover { background:var(--bg-input); }
   body[data-active-view="chat"]:not(.copilot-docked) #main > #designer-banner { grid-row: 1; }
   body[data-active-view="chat"]:not(.copilot-docked) #main > #messages { grid-row: 2; min-height: 0; }
   body[data-active-view="chat"]:not(.copilot-docked) #main > #composer { grid-row: 3; }
-  body[data-active-view="chat"]:not(.copilot-docked) #main:has(> #view-history.hidden) > #chat-history-expand-btn {
+  body[data-active-view="chat"]:not(.copilot-docked) #main:not(:has(> #workspace-header)):has(> #view-history.hidden) > #chat-history-expand-btn {
     display: inline-grid;
     inset-inline-start: calc(8px + var(--shell-corner-offset));
   }
@@ -1745,9 +1745,11 @@ body:is(.overview-collapsed, .copilot-docked) #workspace-overview, #workspace-ov
 body.shell-sidebar-collapsed:is(.overview-collapsed, .copilot-docked) #app { grid-template-columns: 0px minmax(0, 1fr) 0px; }
 #workspace-header { height: 40px; flex: 0 0 40px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 14px; min-width: 0; }
 .workspace-breadcrumb { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-dim); font-size: 12px; }
-.workspace-header-actions { display: flex; flex-shrink: 0; gap: 4px; }
-body:not(.copilot-docked) .workspace-header-actions { padding-right: 38px; }
-body.shell-sidebar-collapsed #workspace-header { padding-left: 42px; }
+.workspace-header-actions { display: flex; align-items: center; flex-shrink: 0; gap: 4px; }
+body:not(.copilot-docked) .workspace-header-actions { padding-right: 32px; }
+#main:has(> #workspace-header) > #shell-nav-toggle { inset-block-start: calc((40px - 1px - 28px) / 2); inset-inline-start: 10px; }
+#main:has(> #workspace-header) > #chat-history-expand-btn { display: none; }
+body.shell-sidebar-collapsed #workspace-header { padding-left: 44px; }
 .shell-sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
 #activity .shell-projects-tree { flex: 0 0 auto; overflow: visible; }
 .shell-new-chat-wrap { padding: 4px 0 8px; flex-shrink: 0; }
