@@ -30,7 +30,7 @@
   let serial = 0, state = {}, observationTimer, toastTimer;
   let capabilityDrawerChoice, quickstartChoice;
   const el = name => document.getElementById(name);
-  const button = (action, label, extra='') => `<button type="button" class="shell-button" data-home-action="${action}" ${extra}>${label}</button>`;
+  const button = (action, label, extra='') => `<button type="button" class="shell-button ${(extra.match(/class="([^"]*)"/)||[])[1]||''}" data-home-action="${action}" ${extra.replace(/class="[^"]*"/,'')}>${label}</button>`;
   const hint = text => `<p class="shell-empty">${esc(text)}</p>`;
   function toast(message, tone='info') {
     if(!document.body)return;
@@ -194,16 +194,26 @@
   }
   let todoBusy=false, todoSettingsOpen=false;
   const todoObjects = value => Array.isArray(value)?value.filter(x=>x && typeof x==='object' && !Array.isArray(x)):[];
+  function todayDateLabel() {
+    const now=new Date();
+    return `${now.getMonth()+1} 月 ${now.getDate()} 日 · 周${'日一二三四五六'[now.getDay()]}`;
+  }
   function dailyTodosSection(section) {
     if(state.today?.error || section.status==='unavailable')return `<section class="shell-card shell-today-section shell-daily-todos" data-today-section="daily_todos"><h2>📋 今日待办</h2>${hint('没读到：'+(state.today?.error||section.reason||'这一栏暂不可用'))}${button('refresh','重试')}</section>`;
-    const settings=section.settings||{}, items=todoObjects(section.items), recs=todoObjects(section.recommendations).filter(r=>!r.status||r.status==='pending'), briefing=section.latest_briefing;
+    const settings=section.settings||{}, items=todoObjects(section.items), briefing=section.latest_briefing;
     const done=t=>t.task_status==='completed'||t.status==='completed';
+    const normalize=title=>String(title||'').replace(/\s+/g,'').toLowerCase();
+    const pendingTitles=new Set(items.filter(t=>!done(t)).map(t=>normalize(t.title)));
+    const recs=todoObjects(section.recommendations).filter(r=>(!r.status||r.status==='pending')&&!pendingTitles.has(normalize(r.title)));
+    const doneCount=items.filter(done).length;
+    const overdue=t=>!done(t)&&(t.status==='overdue'||(t.due_at&&t.due_at<Date.now()/1000));
+
     return `<section class="shell-card shell-today-section shell-daily-todos" data-today-section="daily_todos">
-      <div class="shell-todo-heading"><h2>📋 今日待办 <span>${items.filter(t=>!done(t)).length}/${items.length}</span></h2><div>${button('todo-generate-briefing','✨ 生成今日简报')}${button('todo-toggle-settings','⚙ 设置',`aria-expanded="${todoSettingsOpen}"`)}${button('tasks','全部任务 →')}</div></div>
-      <form class="shell-todo-add-form" data-todo-form="add"><input type="text" name="title" maxlength="300" placeholder="自己决定今天要做什么，输入后回车加入待办…" required><input type="time" name="due_time" value="${esc(settings.default_due_time||'18:00')}" aria-label="截止时间"><button type="submit" class="shell-button">＋ 加入今日待办</button></form>
-      <div class="shell-todo-list">${items.length?items.map(t=>`<div class="shell-todo-item${done(t)?' is-done':''}">${button('todo-toggle',done(t)?'☑':'☐',`data-task-id="${esc(t.id)}" data-next-status="${done(t)?'pending':'completed'}" aria-label="${done(t)?'重开':'完成'} ${esc(t.title)}"`)}<div><strong>${esc(t.title)}</strong> <span class="shell-todo-time">${esc(t.due_time_local||(t.due_at?date(t.due_at):'未设截止时间'))}</span>${!done(t)&&(t.status==='overdue'||(t.due_at&&t.due_at<Date.now()/1000))?'<span class="shell-todo-overdue">已逾期</span>':''}</div>${button('todo-delete','删除',`data-task-id="${esc(t.id)}"`)}</div>`).join(''):hint('今天还没有待办事项。你可以在上方自己添加，或从下方采纳简报推荐。')}</div>
-      <div class="shell-todo-recs">${recs.length?`<h3>✨ 简报推荐（待你确认）</h3><p>采纳后才会加入你的今日待办</p>${recs.map(r=>`<div class="shell-todo-rec-item"><div><strong>${esc(r.title)}</strong> <span class="shell-todo-time">${esc(r.suggested_time)}</span><p>${esc(r.reason)}</p></div><div>${button('todo-accept-rec','＋ 加入待办',`data-rec-id="${esc(r.id)}"`)}${button('todo-dismiss-rec','忽略',`data-rec-id="${esc(r.id)}"`)}</div></div>`).join('')}`:briefing?hint(`最近简报（${briefing.date||''}）的推荐事项已处理完毕。`):''}</div>
-      ${briefing?.markdown?`<details class="shell-todo-briefing-fold"><summary>查看最近固定格式简报（${esc(briefing.date)}）</summary><pre class="shell-todo-briefing-pre">${esc(briefing.markdown)}</pre></details>`:''}
+      <div class="shell-todo-heading"><h2>📋 今日待办 <span class="shell-todo-progress${items.length&&doneCount===items.length?' is-all-done':''}">${items.length?`已完成 ${doneCount}/${items.length}`:'0 项'}</span></h2><div>${button('todo-generate-briefing','✨ 生成简报')}${button('todo-toggle-settings','⚙ 偏好',`aria-expanded="${todoSettingsOpen}"`)}${button('tasks','全部任务 →')}</div></div>
+      <form class="shell-todo-add-form" data-todo-form="add"><input type="text" name="title" maxlength="300" placeholder="添加一条今日待办，按回车保存…" required><input type="time" name="due_time" value="${esc(settings.default_due_time||'18:00')}" aria-label="截止时间"><button type="submit" class="shell-button shell-todo-add-btn">＋ 添加</button></form>
+      <div class="shell-todo-list">${items.length?items.map(t=>`<div class="shell-todo-item${done(t)?' is-done':''}">${button('todo-toggle',done(t)?'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8l3 3 7-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>':'',`class="shell-todo-check" aria-pressed="${done(t)}" data-task-id="${esc(t.id)}" data-next-status="${done(t)?'pending':'completed'}" aria-label="${done(t)?'重开':'完成'} ${esc(t.title)}"`)}<div><strong>${esc(t.title)}</strong> <span class="shell-todo-time">${esc(t.due_display_local||(t.is_today===false&&t.due_at?date(t.due_at):t.due_time_local||(t.due_at?date(t.due_at):'未设截止时间')))}</span>${overdue(t)?'<span class="shell-todo-overdue">已逾期</span>':!done(t)&&t.is_today===false?'<span class="shell-todo-tag">跨日进行中</span>':''}</div>${button('todo-delete','删除',`class="shell-todo-del" data-task-id="${esc(t.id)}"`)}</div>`).join(''):hint('今天还没有待办事项。你可以在上方自己添加，或从下方采纳简报推荐。')}</div>
+      <div class="shell-todo-recs">${recs.length?`<div class="shell-todo-recs-box"><h3>✨ AI 建议补充</h3><span class="shell-todo-recs-sub">点「加入」才会进入上方待办</span>${recs.map(r=>`<div class="shell-todo-rec-item"><div><strong>${esc(r.title)}</strong> <span class="shell-todo-time">${esc(r.suggested_time)}</span><p>${esc(r.reason)}</p></div><div>${button('todo-accept-rec','＋ 加入',`class="shell-todo-accept-btn" data-rec-id="${esc(r.id)}"`)}${button('todo-dismiss-rec','忽略',`class="shell-todo-dismiss-btn" data-rec-id="${esc(r.id)}"`)}</div></div>`).join('')}</div>`:briefing?hint('今日简报推荐已全部处理'):''}</div>
+      ${briefing?.markdown?`<details class="shell-todo-briefing-fold"><summary>今日简报 · ${esc(briefing.date)} ${briefing.mode==='llm'?'<span class="shell-todo-mode is-llm">AI 总结</span>':briefing.mode==='fallback'?'<span class="shell-todo-mode is-fallback">本地汇总</span>':''}</summary>${briefing.mode==='fallback'&&briefing.fallback_reason?`<p class="shell-todo-fallback">本次模型未返回（${esc(briefing.fallback_reason)}），已用本地课题与任务线索生成汇总</p>`:''}<pre class="shell-todo-briefing-pre">${esc(briefing.markdown)}</pre></details>`:''}
       <div class="shell-todo-settings"${todoSettingsOpen?'':' hidden'}><form data-todo-form="settings">
         <label>默认截止时间<input type="time" name="default_due_time" value="${esc(settings.default_due_time||'18:00')}" required></label>
         <label>默认提前提醒<select name="default_remind_before_minutes">${[0,30,60,1440].map(n=>`<option value="${n}"${n===Number(settings.default_remind_before_minutes??60)?' selected':''}>${n} 分钟</option>`).join('')}</select></label>
@@ -231,6 +241,9 @@
     const token=serial;
     const controls=el('research-home').querySelector('.shell-daily-todos')?.querySelectorAll('button')||[];
     controls.forEach(b=>b.disabled=true);
+    const generating=url.endsWith('/briefing/generate');
+    const generateButton=Array.from(controls).find(b=>b.dataset.homeAction==='todo-generate-briefing');
+    if(generating&&generateButton)generateButton.textContent='生成中…';
     try {
       const response=await fetch(url,{method,headers:{'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});
       const data=await response.json();
@@ -246,9 +259,15 @@
       state.tasks={...state.tasks,rows};
       state.today={...state.today,sections:{...state.today.sections,daily_todos:section}};
       const host=el('shell-today');if(host)host.todayState=state.today;
-      paintTodos();paint();todoNotice('操作成功','success');
+      const message=generating?(data.summary||'今日简报已更新')
+        :url.endsWith('/accept')?(data.accept_status==='already_in_todos'?'该事项已在今日待办中':'已加入今日待办')
+        :url.endsWith('/dismiss')?'已忽略该建议'
+        :url.endsWith('/settings')?'待办与简报偏好已保存'
+        :method==='DELETE'?'已删除该待办'
+        :method==='PATCH'?(body.status==='completed'?'已标记为完成':'已恢复为待办'):'已添加到今日待办';
+      paintTodos();paint();todoNotice(message,'success');
     } catch(error) {todoNotice(error.message||'操作未完成，请重试','error');}
-    finally {todoBusy=false;controls.forEach(b=>b.disabled=false);}
+    finally {todoBusy=false;controls.forEach(b=>b.disabled=false);if(generating&&generateButton)generateButton.textContent='✨ 生成简报';}
   }
   function todoSubmit(event) {
     const form=event.target.closest('[data-todo-form]');if(!form)return;
@@ -399,7 +418,7 @@
   function paint() {
     const host=el('research-home');if(!host)return;
     if(!el('shell-home-saved'))host.innerHTML=`
-      <div class="shell-page-head"><div><div class="shell-eyebrow">个人研究空间</div><h1>今天</h1><p>从研究目标出发，整理文献、安排任务、查看产物。</p></div><div class="shell-head-actions">${button('new-project','＋ 新项目')}${button('chat','打开对话')}${button('refresh','重新读取')}${button('onboarding', '✨ 新手配置')}${button('quick-guide','? 使用指南')}</div></div>
+      <div class="shell-page-head"><div><div class="shell-eyebrow">个人研究空间</div><div class="shell-today-title"><h1>今天</h1><span class="shell-today-date">${todayDateLabel()}</span></div><p>先定下今天要推进的事，再处理文献、博客与课题进展。</p></div><div class="shell-head-actions">${button('new-project','＋ 新项目')}${button('chat','打开对话')}${button('refresh','刷新')}${button('onboarding', '✨ 新手配置','aria-label="新手引导"')}${button('quick-guide','? 使用指南','aria-label="? 指南"')}</div></div>
       <div id="shell-today"></div>
       <section id="shell-capabilities" class="shell-capabilities" aria-label="当前能力">
         <details class="shell-cap-drawer">
@@ -444,10 +463,10 @@
           ${tasksMarkup}
           <div class="shell-card-foot">${tasksFoot}</div></section>
       </div>
-      <section class="shell-card"><div class="shell-card-head"><div><h2>最近研究产物</h2><p>文件、运行与人工验收分别核对。</p></div></div>${content('artifacts',rows=>window.ProjectArtifacts.cards(rows,true),'尚无已登记的终态产物。')}</section>
+      <section class="shell-card"><div class="shell-card-head"><div><h2>最近研究产物</h2><p>已保存的论文、报告与复核产物</p></div></div>${content('artifacts',rows=>window.ProjectArtifacts.cards(rows,true),'还没有登记的研究产物')}</section>
       <section class="shell-card shell-runs"><div class="shell-card-head"><div><h2>最近执行记录</h2><p>查看执行记录与产物，再核对科研证据。</p></div>${button('runs','全部运行 →')}</div>
-        ${content('runs',rows=>rows.map(r=>`<button class="shell-run-row" data-home-action="run" data-run-id="${esc(r.run_id)}"><strong>${esc(r.name)}</strong><span class="shell-pill${['failed','interrupted','partial'].includes(r.status)?' shell-pill--warn':''}">${esc(RUNS[r.status])}</span><span>${r.steps.filter(s=>s.output_path).length} 个产物引用</span><time>${esc(date(r.started_at))}</time><span aria-hidden="true">→</span></button>`).join(''),'尚无保存的运行记录。选择研究流程后，可在这里找回产物。')}
-      </section><p class="shell-home-note">首页读取保存的数据与已有状态；生成方案和执行流程都由你发起。</p>`;
+        ${content('runs',rows=>rows.map(r=>`<button class="shell-run-row" data-home-action="run" data-run-id="${esc(r.run_id)}"><strong>${esc(r.name)}</strong><span class="shell-pill${['failed','interrupted','partial'].includes(r.status)?' shell-pill--warn':''}">${esc(RUNS[r.status])}</span><span>${r.steps.filter(s=>s.output_path).length} 个产物引用</span><time>${esc(date(r.started_at))}</time><span aria-hidden="true">→</span></button>`).join(''),'还没有工作流运行记录，运行后可在这里回看产物（尚无保存的运行）')}
+      </section><p class="shell-home-note">按自己的节奏推进，研究进展会保存在这里。</p>`;
   }
   async function request(url, envelope=true) {
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);

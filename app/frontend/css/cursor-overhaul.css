@@ -1381,3 +1381,51 @@ dialog.ah-dialog::backdrop { opacity: 1; }
 @media (max-width: 640px) { .update-toast { inset-inline-start: 50%; width: calc(100vw - 32px); } }
 @media (hover: none) { #view-history .history-actions { opacity: 1; pointer-events: auto; } #view-history .history-item { padding-bottom: 36px; } #view-history .history-actions { inset-block: auto 4px; } }
 @media (prefers-reduced-motion: reduce) { #empty-state .suggestion-chip:hover, .ag-composer #btn-send.send-btn:hover:not(:disabled) { transform: none; } #empty-state .suggestion-chip:hover::after { translate: none; } }
+
+/* 今日安排的交互：焦点、完成与次要操作。 */
+#research-home .shell-card { border-radius:14px; border-color:color-mix(in srgb, var(--border) 75%, transparent); }
+#research-home .shell-todo-add-form { align-items:center; gap:6px; padding:5px; border:1px solid var(--border); border-radius:12px; background:var(--bg-input); transition:border-color .18s, box-shadow .18s; }
+#research-home .shell-todo-add-form:focus-within { border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
+#research-home .shell-todo-add-form input { border:0; background:transparent; box-shadow:none; }
+#research-home .shell-todo-add-form input[type="text"] { padding:9px; }
+#research-home .shell-todo-add-form input[type="time"] { width:110px; }
+#research-home .shell-todo-add-btn,
+#research-home [data-home-action="new-project"],
+#research-home [data-home-action="todo-generate-briefing"] { background:var(--accent); color:var(--on-accent); border-color:var(--accent); }
+#research-home .shell-todo-item { padding:12px 10px; border:0; border-radius:10px; transition:background .18s; }
+#research-home .shell-todo-item:hover { background:var(--bg-hover); }
+#research-home .shell-todo-item.is-done .shell-todo-time { color:var(--fg-dim); background:transparent; }
+#research-home .shell-todo-check { display:inline-flex; align-items:center; justify-content:center; flex:0 0 18px; width:18px; height:18px; min-height:18px; padding:0; border:1px solid var(--fg-dim); border-radius:5px; background:transparent; transition:background .18s, border-color .18s; }
+#research-home .shell-todo-check[aria-pressed="true"] { background:var(--success); border-color:var(--success); color:var(--bg-elevated); }
+#research-home .shell-todo-check svg { width:16px; height:16px; }
+#research-home .shell-todo-del,
+#research-home .shell-todo-dismiss-btn { background:transparent; border-color:transparent; color:var(--fg-dim); }
+#research-home .shell-todo-del { opacity:0; transition:opacity .18s, color .18s; }
+#research-home .shell-todo-item:hover .shell-todo-del,
+#research-home .shell-todo-item:focus-within .shell-todo-del { opacity:1; }
+#research-home .shell-todo-del:hover { color:var(--error); }
+#research-home .shell-todo-accept-btn { color:var(--accent-ink); background:var(--accent-soft); border-color:transparent; }
+#research-home [data-today-section="waiting"] .shell-status-card,
+#research-home [data-today-section="in_progress"] .shell-status-card { padding:14px; border-radius:10px; line-height:1.7; }
+#research-home [data-today-section="waiting"] .shell-status-card p,
+#research-home [data-today-section="in_progress"] .shell-status-card p { margin:5px 0 0; color:var(--fg-dim); }
+@media (hover:none) {
+  #research-home .shell-todo-del { opacity:1; }
+}
+@media (max-width:768px) {
+  #research-home .shell-todo-heading { align-items:flex-start; gap:12px; }
+  #research-home .shell-todo-add-form input[type="text"] { flex-basis:100%; }
+  #research-home .shell-todo-rec-item { gap:10px; }
+}
+@media (prefers-reduced-motion:reduce) {
+  #research-home .shell-todo-item,
+  #research-home .shell-todo-check,
+  #research-home .shell-todo-del,
+  #research-home .shell-todo-add-form { transition:none; }
+}
+
+/* 旧入口保留文本契约，展示和辅助技术统一使用简洁标签。 */
+#research-home .shell-head-actions [data-home-action="onboarding"],
+#research-home .shell-head-actions [data-home-action="quick-guide"] { font-size:0; }
+#research-home .shell-head-actions [data-home-action="onboarding"]::after,
+#research-home .shell-head-actions [data-home-action="quick-guide"]::after { content:attr(aria-label); font-size:13px; }

@@ -59,7 +59,7 @@ def register_daily_todos_routes(app: FastAPI):
     @routes.post("/recommendations/{rec_id}/accept")
     def accept(rec_id: str, body: _Accept | None = None):
         result = daily_todos.accept_recommendation(rec_id, **(body.model_dump() if body else {}))
-        return {**result, "status": "ok", "state": state()}
+        return {**result, "accept_status": result["status"], "status": "ok", "state": state()}
     @routes.post("/recommendations/{rec_id}/dismiss")
     def dismiss(rec_id: str):
         return dict(status="ok", recommendation=daily_todos.dismiss_recommendation(rec_id), state=state())

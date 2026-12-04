@@ -69,7 +69,7 @@ test('手动添加传递标题与时间，即时更新任务与下方卡片，�
   assert.match(h.column('daily_todos').textContent,/新增任务/);assert.match(h.doc.getElementById('shell-home-saved').textContent,/新增任务/);assert.equal(h.mounts.length,mounts);assert.equal(writes(h)[0].options.method,'POST');
 });
 test('采纳与忽略使用推荐接口并刷新',async()=>{
-  const h=setup((url)=>response({status:'ok',state:url.endsWith('/accept')?snapshot([{...task,title:'推荐事项'}],[{...rec,id:'rec_2'}]):snapshot([{...task,title:'推荐事项'}])}));await h.start();
+  const h=setup((url)=>response({status:'ok',state:url.endsWith('/accept')?snapshot([{...task,title:'推荐事项'}],[{...rec,id:'rec_2',title:'另一条建议'}]):snapshot([{...task,title:'推荐事项'}])}));await h.start();
   await h.click('todo-accept-rec');assert.equal(writes(h)[0].url,'/api/daily-todos/recommendations/rec_1/accept');assert.equal(h.column('daily_todos').querySelectorAll('.shell-todo-item').length,1);
   await h.click('todo-dismiss-rec');assert.equal(writes(h)[1].url,'/api/daily-todos/recommendations/rec_2/dismiss');assert.equal(h.column('daily_todos').querySelectorAll('.shell-todo-rec-item').length,0);
 });
@@ -104,4 +104,59 @@ test('请求进行中重复提交只写一次',async()=>{
   assert.equal(writes(h).length,1);
   finish(response({status:'ok',state:snapshot([{...task,title:'只加一次'}])}));await first;
   assert.match(h.column('daily_todos').textContent,/只加一次/);
+});
+
+test('完成进度、勾选语义与具体回执同步更新',async()=>{
+  const h=setup((url,o)=>response({status:'ok',task:{...task,task_status:JSON.parse(o.body).status}}));await h.start();
+  assert.equal(h.host.querySelector('.shell-todo-progress').textContent,'已完成 0/1');
+  assert.equal(homeAction(h.host,'todo-toggle')['aria-pressed'],'false');
+  await h.click('todo-toggle');
+  assert.equal(h.host.querySelector('.shell-todo-progress').textContent,'已完成 1/1');
+  assert.ok(h.host.querySelector('.is-all-done'));
+  assert.equal(homeAction(h.host,'todo-toggle')['aria-pressed'],'true');
+  assert.ok(homeAction(h.host,'todo-toggle').querySelector('svg'));
+  assert.equal(h.host.querySelector('.shell-todo-status').textContent,'已标记为完成');
+});
+test('跨日时间优先展示后端文字，旧字段回退月日，逾期替换跨日标签',async()=>{
+  for(const due_display_local of ['12/21 09:22',undefined]){
+    const h=setup(null,{...initial(),items:[{...task,is_today:false,due_display_local}]});await h.start();
+    const row=h.host.querySelector('.shell-todo-item');
+    assert.match(row.querySelector('.shell-todo-time').textContent,due_display_local?/12\/21 09:22/:/\d+\/\d+.*\d{2}:\d{2}/);
+    assert.equal(row.querySelector('.shell-todo-tag').textContent,'跨日进行中');
+  }
+  const h=setup(null,{...initial(),items:[{...task,is_today:false,status:'overdue'}]});await h.start();
+  assert.ok(h.host.querySelector('.shell-todo-overdue'));assert.equal(h.host.querySelector('.shell-todo-tag'),null);
+});
+test('建议按去空白小写过滤未完成同名事项，完成事项允许再推荐',async()=>{
+  const h=setup(null,{...initial(),items:[{...task,title:'Read Paper'},{...task,id:'done',title:'完成事项',task_status:'completed'}],
+    recommendations:[{...rec,title:' rEAd  PaPer '},{...rec,id:'other',title:'完成事项'}]});await h.start();
+  const rows=h.host.querySelectorAll('.shell-todo-rec-item');assert.equal(rows.length,1);assert.match(rows[0].textContent,/完成事项/);
+});
+test('生成简报呈现后端回执与来源，fallback 原因安全展示',async()=>{
+  for(const mode of ['fallback','llm']){
+    const summary=mode==='fallback'?'本地汇总：模型离线':'模型总结已更新';
+    const h=setup(()=>response({status:'ok',summary,state:snapshot([],[],{latest_briefing:{date:'2026-12-04',markdown:'汇总正文',mode,fallback_reason:'离线 <img src=x>'}})}));await h.start();
+    await h.click('todo-generate-briefing');
+    assert.equal(h.host.querySelector('.shell-todo-status').textContent,summary);
+    assert.equal(h.host.querySelector('.shell-todo-mode').textContent,mode==='fallback'?'本地汇总':'AI 总结');
+    assert.doesNotMatch(h.column('daily_todos').textContent,/操作成功|固定格式简报/);
+    if(mode==='fallback')assert.match(h.host.querySelector('.shell-todo-fallback').textContent,/离线 <img src=x>/);
+    assert.equal(h.host.querySelector('img'),null);
+  }
+});
+test('生成等待时显示生成中，失败后恢复按钮',async()=>{
+  let finish;
+  const pending=new Promise(resolve=>{finish=resolve;});
+  const h=setup(()=>pending);await h.start();
+  const first=h.click('todo-generate-briefing');await settle();
+  const button=homeAction(h.host,'todo-generate-briefing');
+  assert.equal(button.textContent,'生成中…');assert.equal(button.disabled,true);
+  finish(response({detail:'模型暂不可用'},503));await first;
+  assert.equal(button.textContent,'✨ 生成简报');assert.equal(button.disabled,false);
+  assert.match(h.host.querySelector('.shell-todo-status').textContent,/模型暂不可用/);
+});
+test('重复采纳给出已有待办回执，不伪称新增',async()=>{
+  const h=setup(()=>response({status:'ok',accept_status:'already_in_todos',state:snapshot([task])}));await h.start();
+  await h.click('todo-accept-rec');
+  assert.equal(h.host.querySelector('.shell-todo-status').textContent,'该事项已在今日待办中');
 });

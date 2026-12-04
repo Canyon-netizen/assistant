@@ -1,5 +1,6 @@
 """今日待办接入的离线授权与状态契约。"""
 import json
+import socket
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -14,6 +15,8 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv('ASSISTANT_DATA_DIR', str(tmp_path))
     def forbidden(*a, **kw):
         raise AssertionError('测试禁止网络')
+    monkeypatch.setattr(socket.socket, 'connect', forbidden)
+    monkeypatch.setattr(socket.socket, 'connect_ex', forbidden)
     monkeypatch.setattr(feishu_calendar.httpx, 'post', forbidden)
     monkeypatch.setattr(feishu_calendar.httpx, 'get', forbidden)
 
@@ -154,3 +157,20 @@ def test_remaining_tool_actions(briefing):
     assert not todos.get_today_todo_state()['pending_recommendations']
     assert invoke(reg,action='update_settings',settings={'feishu_calendar_authorized':True})['status'] == 'needs_confirmation'
     assert not todos.get_settings()['feishu_calendar_authorized']
+
+
+def test_api_generation_metadata_and_duplicate_accept(monkeypatch):
+    markdown = '**四、今日推荐事项（AI 建议，待你确认）**\n- [1] 核查结果 — 对比基线'
+    rec = todos.record_briefing_recommendations('2099-01-01', markdown)['new_recommendations'][0]
+    task = todos.add_today_todo('核查结果')
+    monkeypatch.setattr(scheduled_tasks, 'run_briefing_once', lambda **kw: dict(summary='已归档', mode='fallback', fallback_reason='模型响应超时'))
+    app = FastAPI()
+    register_daily_todos_routes(app)
+    c = TestClient(app)
+    result = c.post('/api/daily-todos/briefing/generate').json()
+    assert result['status'] == 'ok' and result['summary'] == '已归档'
+    assert result['mode'] == 'fallback' and result['fallback_reason'] == '模型响应超时'
+    assert result['state']['pending_recommendations'] == []
+    result = c.post('/api/daily-todos/recommendations/' + rec['id'] + '/accept').json()
+    assert result['status'] == 'ok' and result['accept_status'] == 'already_in_todos'
+    assert result['task']['id'] == task['id'] and len(result['state']['today_todos']) == 1

@@ -1,5 +1,6 @@
 """M39 离线契约测试，禁止真实网络访问。"""
 import json
+import socket
 from datetime import datetime, timedelta
 import pytest
 from core import briefing_format as fmt, daily_todos as todos, feishu_calendar as cal, scheduled_tasks as scheduled
@@ -10,6 +11,8 @@ from app.backend.tasks import TaskStore
 def offline(monkeypatch):
     def forbidden(*a, **kw):
         raise AssertionError('测试禁止触网')
+    monkeypatch.setattr(socket.socket, 'connect', forbidden)
+    monkeypatch.setattr(socket.socket, 'connect_ex', forbidden)
     monkeypatch.setattr(cal.httpx, 'post', forbidden)
     monkeypatch.setattr(cal.httpx, 'get', forbidden)
 
@@ -121,3 +124,47 @@ def test_scheduled_integration(tmp_path, monkeypatch):
     assert result['recommendations'] and (tmp_path / 'daily_briefing_state.json').exists()
     status, summary = scheduled._run_daily_work_briefing(dict(name='简报'), dict(max_tasks=3, focus_prompt='', push_im=False, channels=[]), tmp_path)
     assert status == 'ok' and '归档' in summary
+
+
+def test_incremental_suggestions():
+    ctx = dict(tasks={'today': [dict(title='推进课题：测试')]}, projects=[dict(title='测试')])
+    text = fmt.format_fixed_local_briefing(ctx, max_tasks=3, focus_prompt='', today_str='2026-12-04')
+    section = text.split('**' + fmt.BRIEFING_SECTIONS[3] + '**')[1].split('**')[0]
+    assert '推进已确认待办' not in text
+    assert '推进课题' not in section and '- 暂无记录' in section
+
+
+def test_duplicate_recommendations(tmp_path):
+    now = datetime.now().astimezone()
+    recorded = todos.record_briefing_recommendations(now.date().isoformat(), briefing(), data_dir=tmp_path)
+    rec = recorded['new_recommendations'][0]
+    task = todos.add_today_todo(' 核对 实验 ', data_dir=tmp_path, now=now)
+    assert rec['id'] not in {r['id'] for r in todos.get_today_todo_state(tmp_path, now=now)['pending_recommendations']}
+    result = todos.accept_recommendation(rec['id'], data_dir=tmp_path, now=now)
+    assert result['status'] == 'already_in_todos' and result['task']['id'] == task['id']
+    assert len(todos.list_today_todos(tmp_path, now=now)) == 1
+    recorded = todos.record_briefing_recommendations('2099-01-01', briefing(), data_dir=tmp_path)
+    assert [r['title'] for r in recorded['new_recommendations']] == ['阅读论文']
+
+
+@pytest.mark.parametrize('due,display', [(datetime(2026,12,4,9,22), '09:22'), (datetime(2026,12,21,9,22), '12/21 09:22'), (datetime(2027,1,2,9,22), '2027/01/02 09:22')])
+def test_due_display(tmp_path, due, display):
+    now = datetime(2026,12,4,12).astimezone()
+    task = todos.add_today_todo('截止日期', due_at=due.astimezone().timestamp(), data_dir=tmp_path, now=now)
+    assert task['due_display_local'] == display
+    assert task['due_date_local'] == due.strftime('%Y-%m-%d')
+    assert task['due_time_local'] == '09:22'
+
+
+@pytest.mark.parametrize('error,reason', [(TimeoutError('SECRET /private/key'), '模型响应超时'), (RuntimeError('circuit SECRET /private/key'), '当前模型通道熔断保护中'), (RuntimeError('未配置 SECRET'), '尚未配置可用模型'), (RuntimeError('SECRET /private/key'), '模型暂不可用')])
+def test_llm_fallback_reason(tmp_path, monkeypatch, caplog, error, reason):
+    from app.backend import chat
+    def fail(*a, **kw):
+        raise error
+    monkeypatch.setattr(chat, 'iter_reply_deltas', fail)
+    monkeypatch.setattr(scheduled, '_collect_briefing_context', lambda *a: {})
+    result = scheduled.run_briefing_once(data_dir=tmp_path)
+    assert result['mode'] == 'fallback' and result['fallback_reason'] == reason
+    assert reason in result['markdown'] and reason in result['summary'] and '归档' in result['summary']
+    assert todos.get_today_todo_state(tmp_path)['latest_briefing']['fallback_reason'] == reason
+    assert 'SECRET' not in str(result) + caplog.text and '/private/key' not in caplog.text

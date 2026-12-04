@@ -75,24 +75,29 @@ def _active(state):
     return [r for r in recs if r['date'] == date][-12:]
 
 
-def record_briefing_recommendations(date_str, markdown, *, mode='llm', file_path='', source='daily_work_briefing', max_tasks=None, data_dir=None):
+def record_briefing_recommendations(date_str, markdown, *, mode='llm', file_path='', source='daily_work_briefing', max_tasks=None, data_dir=None, fallback_reason=''):
     path = _path(data_dir)
     with _file_lock(path.with_suffix('.lock')):
         state = _read(path)
         settings = state['settings']
         parsed = extract_recommended_tasks(markdown, max_tasks=max_tasks if max_tasks is not None else settings['max_recommended_tasks'], default_due_time=settings['default_due_time'])
-        latest = dict(id='br_' + uuid4().hex[:10], date=date_str, generated_at=_now().isoformat(), mode=mode, markdown=markdown[:16000], file_path=str(file_path or ''), source=source)
+        latest = dict(id='br_' + uuid4().hex[:10], date=date_str, generated_at=_now().isoformat(), mode=mode, fallback_reason=str(fallback_reason or '')[:200], markdown=markdown[:16000], file_path=str(file_path or ''), source=source)
         retained = [r for r in state['recommendations'] if r['date'] != date_str or r['status'] == 'accepted' or r.get('task_id')]
         norm = lambda s: ''.join(s.casefold().split())
-        keys = {norm(r['title']) for r in retained if r['date'] == date_str}
+        retained_keys = {norm(r['title']) for r in retained if r['date'] == date_str}
+        existing_todo_keys = {norm(t['title']) for t in list_today_todos(data_dir, include_completed=False)}
+        keys = retained_keys | existing_todo_keys
         new = [dict(p, id='rec_' + uuid4().hex[:8], date=date_str, remind_before_minutes=settings['default_remind_before_minutes'], status='pending', task_id=None, calendar_synced=False, calendar_event_id=None, source=source, created_at=_now().isoformat()) for p in parsed if norm(p['title']) not in keys]
         state.update(latest_briefing=latest, recommendations=(retained + new)[-40:])
         atomic_json_write(path, state)
         return dict(latest_briefing=latest, new_recommendations=new, pending_recommendations=[r for r in _active(state) if r['status'] == 'pending'])
 
 
-def _decorate(task):
-    return dict(task, due_time_local=datetime.fromtimestamp(task['due_at']).astimezone().strftime('%H:%M'))
+def _decorate(task, *, now=None):
+    dt = datetime.fromtimestamp(task['due_at']).astimezone()
+    ref = (now or _now()).astimezone()
+    display = dt.strftime('%H:%M') if dt.date() == ref.date() else (f"{dt.month}/{dt.day} {dt.strftime('%H:%M')}" if dt.year == ref.year else dt.strftime('%Y/%m/%d %H:%M'))
+    return dict(task, due_time_local=dt.strftime('%H:%M'), due_date_local=dt.strftime('%Y-%m-%d'), due_display_local=display)
 
 
 def list_today_todos(data_dir=None, *, include_completed=True, now=None):
@@ -106,19 +111,22 @@ def list_today_todos(data_dir=None, *, include_completed=True, now=None):
     for task in TaskStore(path, read_only=True).list(include_completed=include_completed, now=now.timestamp()):
         today = start <= task['due_at'] < end
         if today or (task['task_status'] != 'completed' and (task['status'] == 'overdue' or task['task_status'] == 'in_progress')):
-            result.append(dict(_decorate(task), is_today=today))
+            result.append(dict(_decorate(task, now=now), is_today=today))
     return sorted(result, key=lambda t: (t['task_status'] == 'completed', t['due_at']))
 
 
 def get_today_todo_state(data_dir=None, *, include_completed=True, now=None):
     state = _read(_path(data_dir))
     recs = _active(state)
-    return dict(date=(now or _now()).astimezone().date().isoformat(), settings=state['settings'], latest_briefing=state.get('latest_briefing'), recommendations=recs, pending_recommendations=[r for r in recs if r['status'] == 'pending'], today_todos=list_today_todos(data_dir, include_completed=include_completed, now=now))
+    today_todos = list_today_todos(data_dir, include_completed=include_completed, now=now)
+    norm = lambda title: ''.join(title.casefold().split())
+    open_todo_keys = {norm(t['title']) for t in today_todos if t['task_status'] != 'completed'}
+    return dict(date=(now or _now()).astimezone().date().isoformat(), settings=state['settings'], latest_briefing=state.get('latest_briefing'), recommendations=recs, pending_recommendations=[r for r in recs if r['status'] == 'pending' and norm(r['title']) not in open_todo_keys], today_todos=today_todos)
 
 
 def add_today_todo(title, *, due_time=None, due_at=None, remind_before_minutes=None, data_dir=None, now=None):
     settings = get_settings(data_dir)
-    return _decorate(TaskStore(_data_dir(data_dir) / 'tasks.db').create(dict(title=title, due_at=due_at if due_at is not None else _today_due_timestamp(due_time or settings['default_due_time'], now=now), remind_before_minutes=settings['default_remind_before_minutes'] if remind_before_minutes is None else remind_before_minutes)))
+    return _decorate(TaskStore(_data_dir(data_dir) / 'tasks.db').create(dict(title=title, due_at=due_at if due_at is not None else _today_due_timestamp(due_time or settings['default_due_time'], now=now), remind_before_minutes=settings['default_remind_before_minutes'] if remind_before_minutes is None else remind_before_minutes)), now=now)
 
 
 def _resolve(state, rec_id):
@@ -141,9 +149,16 @@ def accept_recommendation(rec_id, *, title=None, due_time=None, remind_before_mi
         if rec['status'] == 'accepted' and rec.get('task_id'):
             try:
                 task = TaskStore(_data_dir(data_dir) / 'tasks.db', read_only=True).get(rec['task_id'])
-                return dict(status='already_accepted', recommendation=rec, task=_decorate(task))
+                return dict(status='already_accepted', recommendation=rec, task=_decorate(task, now=now))
             except KeyError:
                 pass
+        norm = lambda value: ''.join(value.casefold().split())
+        target_title = title if title is not None else rec['title']
+        for existing in list_today_todos(data_dir, include_completed=False, now=now):
+            if norm(existing['title']) == norm(target_title):
+                rec.update(status='accepted', task_id=existing['id'], accepted_at=_now().isoformat())
+                atomic_json_write(path, state)
+                return dict(status='already_in_todos', recommendation=rec, task=existing)
         task = add_today_todo(title if title is not None else rec['title'], due_time=due_time or rec['suggested_time'], remind_before_minutes=rec['remind_before_minutes'] if remind_before_minutes is None else remind_before_minutes, data_dir=data_dir, now=now)
         rec.update(status='accepted', task_id=task['id'], accepted_at=_now().isoformat())
         atomic_json_write(path, state)
