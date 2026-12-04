@@ -25,18 +25,78 @@
     conversationRequest?.abort();
     const controller = conversationRequest = new AbortController();
     try {
-      const data = await read('/api/chat/sessions?limit=30', controller.signal);
+      const data = await read('/api/chat/sessions?limit=100', controller.signal);
       if (controller.signal.aborted) return;
       state.sessions = Array.isArray(data) ? data : data.sessions || [];
       const current = state.sessions.find(row => row.id === state.sessionId);
       if (current) state.title = current.title || '新对话';
+      window.ProjectContext?.setSessions?.(state.sessions, state.sessionId);
+      if (typeof CustomEvent === 'function') window.dispatchEvent(new CustomEvent('ra:sessions-updated', {detail:{sessions:state.sessions, sessionId:state.sessionId}}));
+      const activeIds = new Set((window.ProjectContext?.getActiveProjects?.() || []).map(p => p.id));
+      const rows = state.sessions.filter(row => row && (!row.project_id || !activeIds.has(row.project_id))).sort((a,b) => new Date(b.updated_at) - new Date(a.updated_at));
       const host = el('sidebar-conversations-list');
       if (!host) return;
-      host.innerHTML = state.sessions.slice(0,15).map(row => `<div role="listitem" class="shell-conversation${row.id === state.sessionId ? ' is-active' : ''}"><button type="button" data-sid="${escapeHtml(row.id)}" ${row.id === state.sessionId ? 'aria-current="true"' : ''} title="${escapeHtml(row.title)}"><span>${escapeHtml(row.title || '新对话')}</span><time>${relative(row.updated_at || row.created_at)}</time></button><button type="button" class="shell-conversation-delete" data-sid="${escapeHtml(row.id)}" data-delete="true" aria-label="删除对话">×</button></div>`).join('') + '<button type="button" data-history="true" class="wo-item">查看全部历史</button>';
+      host.innerHTML = (!rows.length ? '<p class="shell-conv-empty">所有最近对话均已归入项目</p>' : '') + rows.slice(0,15).map(row => `<div role="listitem" class="shell-conversation${row.id === state.sessionId ? ' is-active' : ''}"><button type="button" data-sid="${escapeHtml(row.id)}" ${row.id === state.sessionId ? 'aria-current="true"' : ''} title="${escapeHtml(row.title)}"><span>${escapeHtml(row.title || '新对话')}</span><time>${relative(row.updated_at || row.created_at)}</time></button><button type="button" class="shell-conversation-assign" data-assign="true" data-sid="${escapeHtml(row.id)}" title="归类到项目" aria-label="归类到项目">↗</button><button type="button" class="shell-conversation-delete" data-sid="${escapeHtml(row.id)}" data-delete="true" aria-label="删除对话">×</button></div>`).join('') + '<button type="button" data-history="true" class="wo-item">查看全部历史</button>';
       updateBreadcrumb();
     } catch (error) {
       if (error.name !== 'AbortError' && el('sidebar-conversations-list')) el('sidebar-conversations-list').textContent = '暂时无法读取对话';
     }
+  }
+  const toast = message => window.ResearchShell?.toast?.(message);
+  async function write(url, method, body) {
+    const response = await fetch(url, {method, headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+    const data = await response.json();
+    if (!response.ok || data.status === 'error') throw Error(typeof data.detail === 'string' ? data.detail : `HTTP ${response.status}`);
+    return data;
+  }
+  async function assignSessionToProject(sessionId, projectId) {
+    try {
+      await write('/api/chat/sessions/' + encodeURIComponent(sessionId) + '/project', 'PATCH', {project_id:projectId || ''});
+      await refreshConversations();
+      const project = window.ProjectContext?.getActiveProjects?.().find(p => p.id === projectId);
+      toast(projectId ? '已归入项目「' + (project?.title || projectId) + '」' : '已移回独立对话');
+    } catch (error) { toast('调整对话归属失败：' + error.message); }
+  }
+  let closePicker;
+  function openAssignPicker(sessionId, currentProjectId = '', anchorEl = null) {
+    closePicker?.();
+    if (typeof document.createElement !== 'function' || !document.body?.appendChild) return;
+    const menu = document.createElement('div'), select = document.createElement('select');
+    if (!select?.addEventListener || !menu?.appendChild) return;
+    menu.className = 'shell-assign-popover';
+    select.setAttribute('aria-label', '调整归属项目');
+    const choices = [{id:'', title:'移出项目（独立对话）'}, ...(window.ProjectContext?.getActiveProjects?.() || [])];
+    for (const project of choices) {
+      const option = document.createElement('option'); option.value = project.id; option.textContent = project.title;
+      select.appendChild(option);
+    }
+    select.value = currentProjectId;
+    menu.appendChild(select); document.body.appendChild(menu);
+    const rect = anchorEl?.getBoundingClientRect?.();
+    if (rect) { menu.style.left = Math.max(0, Math.min(rect.left, window.innerWidth - 240)) + 'px'; menu.style.top = Math.max(0, Math.min(rect.bottom, window.innerHeight - 80)) + 'px'; }
+    const outside = event => { if (!menu.contains(event.target) && !anchorEl?.contains?.(event.target)) close(); };
+    const keydown = event => { if (event.key === 'Escape') close(); };
+    function close() { menu.remove(); document.removeEventListener?.('click', outside); document.removeEventListener?.('keydown', keydown); closePicker = null; anchorEl?.focus?.(); }
+    closePicker = close;
+    select.addEventListener('change', () => { const value = select.value; close(); assignSessionToProject(sessionId, value); });
+    document.addEventListener('click', outside); document.addEventListener('keydown', keydown);
+    select.focus?.();
+  }
+  let classifying = false;
+  async function autoClassifyConversations() {
+    if (classifying) return;
+    classifying = true;
+    try {
+      const preview = await write('/api/chat/sessions/auto-classify', 'POST', {dry_run:true});
+      const count = preview.classified_count || 0;
+      if (!count) { toast('未发现可自动归类的新对话（可点单条对话的文件夹图标手动指定项目）'); return; }
+      const rows = preview.classified || preview.classifications || preview.assignments || preview.results || [];
+      const lines = rows.slice(0,8).map(row => `${row.session_title || row.title || row.session_id} → ${row.project_title || row.project_name || row.project_id}`);
+      if (!window.confirm?.('将按以下预览归类对话：\n' + lines.join('\n') + (count > 8 ? `\n…等共 ${count} 条` : `\n共 ${count} 条`) + '\n确认执行？')) return;
+      const result = await write('/api/chat/sessions/auto-classify', 'POST', {dry_run:false});
+      await refreshConversations(); toast(`已自动归类 ${result.classified_count || 0} 条对话到对应项目`);
+    } catch (error) { toast('自动归类失败：' + error.message); }
+    finally { classifying = false; }
   }
   function setOpen(open) {
     state.open = !!open;
@@ -76,8 +136,9 @@
       if (button.dataset.history) return window.setActivity?.('history');
       const id = button.dataset.sid;
       if (!id) return;
+      if (button.dataset.assign) return openAssignPicker(id, state.sessions.find(s => s.id === id)?.project_id || '', button);
       if (button.dataset.delete) { event.stopPropagation(); window.Chat?.deleteSession?.(id); }
-      else window.Chat?.loadSession?.(id);
+      else { window.setActivity?.('chat'); window.Chat?.loadSession?.(id); }
     });
     el('workspace-overview')?.addEventListener('click', event => {
       const action = event.target.closest('[data-overview-action]')?.dataset.overviewAction;
@@ -86,10 +147,11 @@
       if (action === 'schedules') window.QuotaCommandCenter?.open?.({initialTab:'schedules'});
     });
     window.addEventListener('activity-changed', event => { state.activity = event.detail?.name || 'home'; updateBreadcrumb(); });
-    window.addEventListener('ra:project-changed', updateBreadcrumb);
+    window.addEventListener('ra:project-changed', () => { updateBreadcrumb(); refreshConversations(); });
+    window.addEventListener('ra:projects-updated', refreshConversations);
     window.addEventListener('ra:session-changed', event => { state.sessionId = event.detail?.sessionId ?? null; state.title = event.detail?.title || (state.sessionId ? state.title : '新对话'); updateBreadcrumb(); refreshConversations(); });
     updateBreadcrumb(); refreshConversations(); refresh();
   }
-  window.WorkspaceOverview = {init,refresh,refreshConversations,toggle,setOpen,updateBreadcrumb,getState:() => ({...state,sessions:[...state.sessions]})};
+  window.WorkspaceOverview = {assignSessionToProject,openAssignPicker,promptAssignSession:openAssignPicker,autoClassifyConversations,init,refresh,refreshConversations,toggle,setOpen,updateBreadcrumb,getState:() => ({...state,sessions:[...state.sessions]})};
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded',init,{once:true}); else init();
 })();

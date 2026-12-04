@@ -362,7 +362,7 @@
         <label for="rp-stage">当前研究阶段（手动维护）</label><select id="rp-stage"${disabled?' disabled':''}>${Object.entries(STAGES).map(([key,label])=>`<option value="${key}"${key===d.stage?' selected':''}>${label}</option>`).join('')}</select>
         <div class="pro-actions"><button type="submit" id="rp-save"${pending?' disabled':''}>${selected?'保存修改':submission?'重试同一创建请求':'创建项目'}</button>
         ${submission&&!selected?'<button type="button" id="rp-confirm">查询创建回执</button>':''}
-        ${selected?`<button type="button" id="rp-cancel"${pending?' disabled':''}>取消修改</button><button type="button" id="rp-archive"${pending?' disabled':''}>${archived?'恢复项目':'归档项目'}</button>`:''}
+        ${selected?`<button type="button" id="rp-cancel"${pending?' disabled':''}>取消修改</button><button type="button" id="rp-archive"${pending?' disabled':''}>${archived?'恢复项目':'归档项目'}</button>${archived?`<button type="button" id="rp-delete" class="rp-danger-btn"${pending?' disabled':''}>永久删除</button>`:''}`:''}
         ${detail?.status==='active'?`<button type="button" class="pro-ack-btn" id="rp-fork-btn" aria-controls="rp-fork-form" aria-expanded="${!!fork?.open}"${pending?' disabled':''}>分拆新课题</button>`:''}
         </div></form>`:selected?'<p>项目详情不可用，请重新读取；不会用空目标覆盖。</p>':''}
       ${detail?.status==='active'?forkPanel(fork):''}
@@ -427,14 +427,14 @@
     } catch(error) {if(token===load){detail=null;choices=[];message='读取失败：'+error.message;}}
     finally {if(token===load){readInProgress=false;paint();}}
   }
-  async function mutate(operation,onSuccess) {
+  async function mutate(operation,onSuccess,deleting=false) {
     if (pending) return;
     remember();const expected=selected||submission?.request_id;pending=true;message='正在保存，请稍候…';paint();
     try {
       const result=await operation();
-      if (!validProject(result.project)||result.project.id!==expected) throw new Error('服务没有确认本次项目的保存');
-      syncWorkspace(result.project,Boolean(detail?.workspace_dir));
-      await onSuccess(result.project);window.ProjectContext?.refresh?.();if(!message.includes('读取失败'))message='保存已确认。';
+      if (!deleting && (!validProject(result.project)||result.project.id!==expected)) throw new Error('服务没有确认本次项目的保存');
+      if (!deleting) syncWorkspace(result.project,Boolean(detail?.workspace_dir));
+      await onSuccess(result.project);window.ProjectContext?.refresh?.();if(!deleting&&!message.includes('读取失败'))message='保存已确认。';
     } catch(error) {if(!selected&&[409,422].includes(error.status))submission=null;message='本次保存未确认：'+error.message+'。草稿保留；版本冲突时可重新读取并取消修改载入最新内容。';}
     finally {pending=false;paint();}
   }
@@ -505,6 +505,14 @@
     if(id==='rp-new'){remember();activeSection='overview';selected='';detail=null;message='';return paint();}
     if(id==='rp-cancel'){drafts.delete(selected);message='已载入最近读取的项目内容。';return paint();}
     if(id==='rp-confirm'&&submission) return mutate(()=>request(API+'/'+submission.request_id),created);
+    if(id==='rp-delete'&&detail&&detail.status==='archived') {
+      const pid=selected,title=detail.title,revision=detail.revision;
+      if(!window.confirm?.('确定永久删除已归档项目「'+title+'」吗？关联对话正文仍会保留。'))return;
+      return mutate(()=>request(API+'/'+pid+'?revision='+revision,'DELETE'),async()=>{
+        selected='';detail=null;drafts.delete(pid);await read();message='已永久删除归档项目「'+title+'」。';
+        await window.ProjectContext?.refresh?.();await window.WorkspaceOverview?.refreshConversations?.();
+      },true);
+    }
     if(id==='rp-archive'&&detail) return mutate(()=>request(API+'/'+selected,'PATCH',{revision:detail.revision,status:detail.status==='archived'?'active':'archived'}),p=>{detail={...p,tasks:detail.tasks};if(drafts.has(selected))drafts.get(selected).revision=p.revision;return read();});
     if(id==='rp-copilot-ideation')return window.ResearchShell?.open?.('ideation');
     if(id==='rp-copilot-plans'){

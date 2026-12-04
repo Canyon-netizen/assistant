@@ -1798,5 +1798,18 @@ body[data-active-view="chat"]:not(.copilot-docked) #main:has(> #view-history:not
   #workspace-header { padding-left: 42px; }
 }
 
+  .shell-project-row-head, .shell-project-row-actions, .shell-archived-row { display: flex; align-items: center; gap: 2px; }
+  .shell-project-trigger, .shell-archived-row > button:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .shell-project-row-actions { opacity: 0; transition: opacity .15s; }
+  .shell-project-row-head:hover .shell-project-row-actions, .shell-project-row-head:focus-within .shell-project-row-actions { opacity: 1; }
+  .shell-project-inline-btn, .shell-archived-row > button { background: transparent; border: 0; color: var(--fg-dim); cursor: pointer; padding: 4px; }
+  .shell-project-conversations { margin-left: 14px; padding-left: 6px; border-left: 1px solid var(--border); }
+  .shell-project-conversations[hidden] { display: none; }
+  .shell-project-empty-chat { background: transparent; border: 0; color: var(--fg-dim); padding: 8px 4px; font-size: 12px; cursor: pointer; }
+  .shell-conversation .shell-conversation-assign { flex: 0 0 auto; width: 24px; padding: 2px; opacity: 0; background: transparent; border: 0; color: var(--fg-dim); }
+  .shell-conversation:hover .shell-conversation-assign, .shell-conversation:focus-within .shell-conversation-assign, .shell-conversation:focus-within .shell-conversation-delete { opacity: 1; }
+  .shell-archived-row [data-pc-action="delete-project"]:hover, .rp-danger-btn:hover { color: var(--error); }
+  .shell-assign-popover { position: fixed; z-index: var(--z-popover); padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--fg); }
+  .shell-assign-popover select { max-width: 240px; background: inherit; color: inherit; }
+  .rp-danger-btn { border: 1px solid var(--error); color: var(--error); background: transparent; border-radius: 6px; padding: 6px 10px; cursor: pointer; }
 }
-

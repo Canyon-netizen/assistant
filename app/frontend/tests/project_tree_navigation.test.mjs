@@ -21,7 +21,7 @@ const activeProjects = [
 ];
 const archive = { id: ARCHIVED, title: '历史课题', stage: 'submission', status: 'archived' };
 
-function harness({ storage = new Map(), projects = activeProjects, early = false, clock = {}, dialog = false } = {}) {
+export function harness({ storage = new Map(), projects = activeProjects, early = false, clock = {}, dialog = false } = {}) {
   const document = new Element('document');
   const windowEvents = new Element('window');
   class TestElement extends Element {
@@ -167,7 +167,7 @@ test('立即显示骨架，初始化只拉取一次，校验项目并默认展�
   assert.equal(h.node(SECOND).querySelector('.shell-stage-pill').textContent, '评审');
   assert.equal(h.node(FIRST).querySelector('.shell-project-trigger').title, title);
   assert.equal(h.tree.querySelector('img'), null);
-  assert.equal(h.current()[0].dataset.phase, 'overview');
+  assert.ok(h.node(FIRST).querySelector('.shell-project-empty-chat'));
   assert.ok(Object.isFrozen(h.api.PHASES));
   assert.ok(Object.isFrozen(h.api.PHASES[0]));
 });
@@ -193,7 +193,7 @@ test('展开按钮只切换展开状态并持久化，重载后保留手动折�
   assert.deepEqual(JSON.parse(h.storage.get(EXPANDED_KEY)), [FIRST, SECOND]);
 
   await h.node(FIRST).querySelector('.shell-project-caret').emit('click');
-  assert.equal(h.node(FIRST).querySelector('.shell-project-phases').hidden, true);
+  assert.equal(h.node(FIRST).querySelector('.shell-project-conversations').hidden, true);
   await h.api.refresh();
   assert.equal(h.node(FIRST).dataset.expanded, 'false');
   const reloaded = harness({ storage: h.storage });
@@ -234,11 +234,10 @@ test('六个阶段按钮导航，传递项目上下文并发布项目或阶段�
   for (const phase of phases) {
     h.document.body.classList.add('shell-nav-open');
     h.toggle.setAttribute('aria-expanded', 'true');
-    const button = h.node(SECOND).querySelectorAll('.shell-phase-btn').find(item => item.dataset.phase === phase);
-    await button.emit('click');
+    await h.api.openPhase(SECOND, phase);
     assert.equal(h.api.getActiveId(), SECOND);
     assert.equal(h.api.getActivePhase(), phase);
-    assert.deepEqual(h.current().map(item => item.dataset.phase), [phase]);
+    assert.equal(h.api.getActivePhase(), phase);
     assert.doesNotMatch(h.document.body.className, /shell-nav-open/);
     assert.equal(h.toggle.getAttribute('aria-expanded'), 'false');
   }
@@ -257,7 +256,7 @@ test('全局视图清除阶段高亮并保留活跃项目，回到阶段视图�
   await h.ready();
   for (const view of ['home', 'papers', 'chat', 'studio:gpu', 'studio:superagent']) {
     h.activity('studio:code');
-    assert.equal(h.current()[0].dataset.phase, 'experiments');
+    assert.equal(h.node(FIRST).dataset.activeProject, 'true');
     h.activity(view);
     assert.deepEqual(h.current(), []);
     assert.equal(h.node(FIRST).dataset.activeProject, 'true');

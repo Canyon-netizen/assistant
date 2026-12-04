@@ -77,6 +77,38 @@ def _safe_id(session_id: str) -> Optional[str]:
     return session_id
 
 
+_EN_STOP = set("the and for with from that this model paper project code test chat ai llm api run new fix bug doc docs".split())
+_ZH_STOP = set("研究 项目 课题 论文 实验 对话 分析 方案 问题 方法 测试 总结 一下 可以 什么 怎么 需要 我们 现在 这个 那个 进行 使用 相关 结果 数据 模型 任务 计划 系统 功能 界面 工作 当前 已有 实现 设计 优化 改进".split())
+
+
+def _classification_terms(text):
+    terms = set(re.findall(r"[a-z0-9][a-z0-9_-]{1,}", text.lower())) - _EN_STOP
+    for span in re.findall(r"[\u4e00-\u9fff]+", text):
+        for size in range(2, 5):
+            terms.update(span[i:i + size] for i in range(len(span) - size + 1)
+                         if not any(stop in span[i:i + size] for stop in _ZH_STOP))
+    return terms
+
+
+def _project_features(project):
+    title = str(project.get("title") or "").strip().lower()
+    workspace = Path(project["workspace_dir"]).name.lower() if project.get("workspace_dir") else ""
+    terms = {}
+    fields = [(title, 3.0), (workspace, 2.5), (str(project.get("objective") or ""), 1.0)]
+    fields.extend((tag, 2.0) for tag in project.get("direction_tags", []) if isinstance(tag, str))
+    for text, weight in fields:
+        for term in _classification_terms(text):
+            effective = weight * (0.35 if weight <= 1.0 and len(term) == 2 and all("\u4e00" <= ch <= "\u9fff" for ch in term) else 1.0)
+            terms[term] = max(terms.get(term, 0), effective)
+    phrases = set()
+    for text in (title, workspace):
+        for phrase in [text, *re.split(r"→|->|：|:|\||-|·", text)]:
+            phrase = phrase.strip()
+            if len(phrase) >= 3:
+                phrases.add(phrase)
+    return terms, phrases
+
+
 class SessionStore:
     """会话存储。I/O 失败返回空值；重试绑定失效抛 ValueError/LookupError。"""
 
@@ -175,11 +207,16 @@ class SessionStore:
     @_locked
     def save(self, session: Dict[str, Any]) -> bool:
         """整份写回。"""
+        return self._write_session(session, touch=True)
+
+    def _write_session(self, session: Dict[str, Any], *, touch: bool = True) -> bool:
+        """原子替换会话文件，可保留历史排序时间。"""
         sid = _safe_id(str(session.get("id") or ""))
         p = self._path(sid) if sid else None
         if p is None:
             return False
-        session["updated_at"] = _now()
+        if touch or "updated_at" not in session:
+            session["updated_at"] = _now()
         tmp = None
         try:
             payload = json.dumps(session, ensure_ascii=False, indent=2, allow_nan=False)
@@ -200,6 +237,90 @@ class SessionStore:
                     tmp.unlink(missing_ok=True)
                 except OSError:
                     pass
+
+    @_locked
+    def set_project(self, session_id: str, project: Optional[Dict[str, Any]],
+                    *, touch: bool = False) -> Optional[Dict[str, Any]]:
+        """调整归属，同课题保留文献范围。"""
+        session = self.load(session_id)
+        if session is None:
+            return None
+        if project is None:
+            session.pop("research_project", None)
+        else:
+            if not isinstance(project, dict):
+                raise ValueError("项目须为对象")
+            pid = project.get("id")
+            title = project.get("title_at_bind", project.get("title"))
+            if not isinstance(pid, str) or not re.fullmatch(r"[a-f0-9]{32}", pid):
+                raise ValueError("项目 ID 格式不合法")
+            if not isinstance(title, str) or not 1 <= len(title.strip()) <= 120:
+                raise ValueError("项目标题须为 1 至 120 字符的文本")
+            previous = session.get("research_project")
+            binding = {"id": pid, "title_at_bind": title.strip()}
+            if isinstance(previous, dict) and previous.get("id") == pid and "literature" in previous:
+                binding["literature"] = previous["literature"]
+            session["research_project"] = binding
+        return session if self._write_session(session, touch=touch) else None
+
+    @_locked
+    def auto_classify(self, projects: List[Dict[str, Any]], *, dry_run: bool = False,
+                      include_bound: bool = False) -> Dict[str, Any]:
+        """以本地词项与短语保守分类，不依赖模型或网络。"""
+        active = [p for p in projects if p.get("status") == "active"]
+        result = dict(status="ok", dry_run=bool(dry_run), total_scanned=0,
+                      classified_count=0, skipped_already_bound=0, unmatched_count=0, classified=[])
+        if not active:
+            return result
+        features = [_project_features(p) for p in active]
+        if len(active) >= 2:
+            shared = set.intersection(*(set(terms) for terms, _ in features))
+            for terms, _ in features:
+                for term in shared:
+                    terms[term] *= 0.15
+        active_ids = {p["id"] for p in active}
+        for path in sorted(self.dir.glob("*.json")):
+            session = self.load(path.stem)
+            if session is None:
+                continue
+            result["total_scanned"] += 1
+            binding = session.get("research_project")
+            if not include_bound and isinstance(binding, dict) and binding.get("id") in active_ids:
+                result["skipped_already_bound"] += 1
+                continue
+            title = str(session.get("title") or "").lower()
+            msgs = [m for m in (session.get("messages") or [])[:6] if isinstance(m, dict)]
+            user_body = "\n".join(str(m.get("content") or "") for m in msgs if m.get("role") == "user")[:1800].lower()
+            asst_body = "\n".join(str(m.get("content") or "") for m in msgs if m.get("role") != "user")[:1200].lower()
+            title_terms = _classification_terms(title)
+            user_terms = _classification_terms(user_body)
+            asst_terms = _classification_terms(asst_body)
+            scores = []
+            for project, (terms, phrases) in zip(active, features):
+                hits = {}
+                for t, w in terms.items():
+                    mult = 2.5 * (t in title_terms) + 1.0 * (t in user_terms) + 0.2 * (t in asst_terms)
+                    if mult > 0:
+                        hits[t] = w * mult
+                for phrase in phrases:
+                    bonus = 6.0 * (phrase in title) + 3.5 * (phrase in user_body) + 1.0 * (phrase in asst_body)
+                    if bonus:
+                        hits[phrase] = hits.get(phrase, 0) + bonus
+                scores.append((sum(hits.values()), project, sorted(hits, key=hits.get, reverse=True)))
+            scores.sort(key=lambda item: item[0], reverse=True)
+            score, project, hits = scores[0]
+            second = scores[1][0] if len(scores) > 1 else 0
+            if score < 3.5 or (second > 0 and score < second * 1.35):
+                result["unmatched_count"] += 1
+                continue
+            if not dry_run and self.set_project(path.stem, project, touch=False) is None:
+                result["unmatched_count"] += 1
+                continue
+            result["classified"].append(dict(session_id=path.stem, title=session.get("title", ""),
+                project_id=project["id"], project_title=project["title"], score=round(score, 2),
+                matched_terms=hits[:5]))
+        result["classified_count"] = len(result["classified"])
+        return result
 
     @_locked
     def create(self, title: str = "", session_id: Optional[str] = None, *, research_project=None) -> Optional[Dict[str, Any]]:
@@ -466,6 +587,54 @@ def register_session_routes(app) -> None:
         if session is None:
             return {"status": "error", "error": "会话目录不可写"}
         return {"status": "ok", "session": session}
+
+    @app.post("/api/chat/sessions/auto-classify")
+    async def auto_classify_sessions(body: dict | None = None):
+        import asyncio
+        from app.backend.research_projects import ProjectStore
+        from app.backend.project_directions import DirectionStore
+
+        def classify():
+            projects = ProjectStore().list(include_archived=False)
+            for project in projects:
+                project["direction_tags"] = []
+                try:
+                    active = DirectionStore().list(project["id"])["active"]
+                    if active:
+                        project["direction_tags"] = [d["tag"] for d in active["body"]["directions"]]
+                except Exception:
+                    pass
+            return store.auto_classify(projects, dry_run=bool((body or {}).get("dry_run", False)),
+                                       include_bound=bool((body or {}).get("include_bound", False)))
+        return await asyncio.to_thread(classify)
+
+    @app.patch("/api/chat/sessions/{session_id}/project")
+    async def set_session_project(session_id: str, body: dict):
+        import asyncio
+        from fastapi import HTTPException
+        from app.backend.research_projects import ProjectStore
+
+        def bind():
+            if store.load(session_id) is None:
+                raise HTTPException(404, "会话不存在")
+            if "project_id" not in body:
+                raise HTTPException(422, "须提供 project_id")
+            pid = body["project_id"]
+            project = None
+            if pid is not None and pid != "":
+                if not isinstance(pid, str) or not re.fullmatch(r"[a-f0-9]{32}", pid):
+                    raise HTTPException(422, "项目 ID 格式不合法")
+                try:
+                    project = ProjectStore().get(pid)
+                except KeyError as exc:
+                    raise HTTPException(404, "科研项目不存在") from exc
+                if project["status"] != "active":
+                    raise HTTPException(409, "课题已归档，请先恢复再归类对话")
+            updated = store.set_project(session_id, project, touch=False)
+            if updated is None:
+                raise HTTPException(503, "会话写入失败")
+            return {"status": "ok", "session": updated}
+        return await asyncio.to_thread(bind)
 
     @app.get("/api/chat/sessions/{session_id}")
     async def get_session(session_id: str):

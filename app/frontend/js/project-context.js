@@ -51,6 +51,17 @@
   let activePhase = 'overview';
   let highlightedPhase = activePhase;
   let projects = [];
+  let sessions = [], activeSessionId = null;
+  function setSessions(list, currentSessionId) {
+    sessions = Array.isArray(list) ? list.filter(Boolean) : [];
+    activeSessionId = currentSessionId ?? null;
+    render();
+  }
+  function relative(value) {
+    const stamp = typeof value === "number" ? value * (value < 1e12 ? 1000 : 1) : Date.parse(value);
+    const m = Math.max(0, Math.floor((Date.now() - stamp) / 60000));
+    return !Number.isFinite(m) || m < 1 ? "刚刚" : m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m/60)}h` : `${Math.floor(m/1440)}d`;
+  }
   let initialized = false;
   let loaded = false;
   let failed = false;
@@ -74,18 +85,20 @@
     const isExpanded = expanded.has(id);
     const isActive = id === activeProjectId;
     const stageLabel = Object.prototype.hasOwnProperty.call(STAGES, stage) ? STAGES[stage] : stage;
-    const phases = PHASES.map(phase => {
-      const selected = isActive && isExpanded && highlightedPhase === phase.id;
-      return `<button type="button" class="shell-phase-btn${selected ? ' active' : ''}" data-pc-action="phase" data-project-id="${id}" data-phase="${phase.id}"${selected ? ' aria-current="page"' : ''}>${phase.label}</button>`;
-    }).join('');
+    const rows = sessions.filter(row => row.project_id === id).sort((a,b) => new Date(b.updated_at) - new Date(a.updated_at));
+    const conversations = rows.slice(0,12).map(row => {
+      const sid = escapeHtml(String(row.id));
+      return `<div class="shell-conversation shell-project-conv${row.id === activeSessionId ? ' is-active' : ''}"><button type="button" data-pc-action="open-session" data-session-id="${sid}" data-project-id="${id}"><span>${escapeHtml(String(row.title || '新对话'))}</span><time>${relative(row.updated_at || row.created_at)}</time></button><button type="button" class="shell-conversation-assign" data-pc-action="move-session" data-session-id="${sid}" data-project-id="${id}" title="调整归属项目 / 移出项目" aria-label="调整归属项目 / 移出项目">↗</button><button type="button" class="shell-conversation-delete" data-pc-action="delete-session" data-session-id="${sid}" aria-label="删除对话">×</button></div>`;
+    }).join('') + (rows.length > 12 ? '<button type="button" data-pc-action="history">查看全部历史</button>' : '') || `<button type="button" class="shell-project-empty-chat" data-pc-action="new-chat" data-project-id="${id}">＋ 在此项目下开始对话</button>`;
     return `<div class="shell-project-node" role="none" data-project-id="${id}" data-expanded="${isExpanded}" data-active-project="${isActive}">
       <div class="shell-project-row-head" role="none">
-        <button type="button" class="shell-project-caret" data-pc-action="toggle" data-project-id="${id}" aria-label="${isExpanded ? '折叠' : '展开'}项目：${title}" aria-controls="pc-phases-${id}" aria-expanded="${isExpanded}">${isExpanded ? '▾' : '▸'}</button>
-        <button type="button" class="shell-project-trigger" role="treeitem" data-pc-action="select" data-project-id="${id}" aria-expanded="${isExpanded}" aria-selected="${isActive}" aria-owns="pc-phases-${id}" title="${tooltip}" style="min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">
+        <button type="button" class="shell-project-caret" data-pc-action="toggle" data-project-id="${id}" aria-label="${isExpanded ? '折叠' : '展开'}项目：${title}" aria-controls="pc-conversations-${id}" aria-expanded="${isExpanded}">${isExpanded ? '▾' : '▸'}</button>
+        <button type="button" class="shell-project-trigger" role="treeitem" data-pc-action="select" data-project-id="${id}" aria-expanded="${isExpanded}" aria-selected="${isActive}" aria-owns="pc-conversations-${id}" title="${tooltip}" style="min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">
           <span class="shell-stage-pill">${escapeHtml(stageLabel)}</span> ${title}
         </button>
+        <div class="shell-project-row-actions"><button type="button" class="shell-project-inline-btn" data-pc-action="new-chat" data-project-id="${id}" title="在该项目下新建对话" aria-label="在该项目下新建对话">+</button><button type="button" class="shell-project-inline-btn" data-pc-action="open-workbench" data-project-id="${id}" title="打开项目概览与计划" aria-label="打开项目概览与计划">⋯</button></div>
       </div>
-      <div class="shell-project-phases" id="pc-phases-${id}" role="group"${isExpanded ? '' : ' hidden'}>${phases}</div>
+      <div class="shell-project-conversations" id="pc-conversations-${id}" role="group"${isExpanded ? '' : ' hidden'}>${conversations}</div>
     </div>`;
   }
 
@@ -109,7 +122,7 @@
         <button type="button" data-pc-action="new-project">＋ 创建首个项目</button></div>` : '';
     const archive = archived.length ? `<details class="shell-archived-projects"${archiveOpen ? ' open' : ''}>
       <summary>已归档项目 (${archived.length})</summary>
-      ${archived.map(project => `<button type="button" data-pc-action="archived" data-project-id="${project.id}">${escapeHtml(project.title)}</button>`).join('')}
+      ${archived.map(project => `<div class="shell-archived-row"><button type="button" data-pc-action="archived" data-project-id="${project.id}">${escapeHtml(project.title)}</button><button type="button" data-pc-action="restore-project" data-project-id="${project.id}" title="恢复项目">↶</button><button type="button" data-pc-action="delete-project" data-project-id="${project.id}" title="永久删除已归档项目" aria-label="永久删除：${escapeHtml(project.title)}">×</button></div>`).join('')}
     </details>` : '';
     const status = failed
       ? '<button type="button" data-pc-action="retry">项目加载失败 · 重试</button>'
@@ -195,6 +208,7 @@
       }
       render();
     }
+    if (typeof CustomEvent === "function") window.dispatchEvent(new CustomEvent("ra:projects-updated", {detail:{}}));
   }
 
   function refresh() {
@@ -499,15 +513,64 @@
     }
   }
 
+  async function startProjectChat(projectId) {
+    const project = getActiveProjects().find(p => p.id === projectId);
+    if (!project) return;
+    setActive(projectId, { expand: true });
+    try {
+      if (window.ProjectChat?.start) await window.ProjectChat.start(project);
+      else {
+        const response = await fetch('/api/chat/sessions', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({project_id:project.id, request_id:crypto.randomUUID().replaceAll('-', '')})});
+        const data = await response.json();
+        if (!response.ok || !data.session?.id) throw Error(data.detail || '服务未确认新对话');
+        await window.Chat?.loadSession?.(data.session.id);
+      }
+      window.setActivity?.('chat');
+      await window.WorkspaceOverview?.refreshConversations?.();
+      closeDrawer();
+    } catch (error) { window.ResearchShell?.toast?.('新建项目对话失败：' + error.message, 'warn'); }
+  }
+  async function restoreArchivedProject(projectId) {
+    const project = getArchivedProjects().find(p => p.id === projectId);
+    if (!project) return;
+    try {
+      await workspaceRequest('/' + projectId, 'PATCH', {revision:project.revision, status:'active'});
+      await refresh(); await window.WorkspaceOverview?.refreshConversations?.();
+      window.ResearchShell?.toast?.('已恢复项目');
+    } catch (error) { window.ResearchShell?.toast?.('恢复项目失败：' + error.message, 'warn'); }
+  }
+  async function deleteArchivedProject(projectId) {
+    const project = getArchivedProjects().find(p => p.id === projectId);
+    if (!project || !window.confirm?.('确定永久删除已归档项目「' + project.title + '」吗？关联对话正文会保留在「对话」中。')) return;
+    try {
+      await workspaceRequest('/' + projectId + (Number.isSafeInteger(project.revision) ? '?revision=' + project.revision : ''), 'DELETE');
+      await refresh(); await window.WorkspaceOverview?.refreshConversations?.();
+      await window.ProjectWorkbench?.refreshList?.();
+      window.ResearchShell?.toast?.('已永久删除归档项目');
+    } catch (error) { window.ResearchShell?.toast?.('删除项目失败：' + error.message, 'warn'); }
+  }
+
   function onClick(event) {
     const target = event.target.closest('[data-pc-action]');
     if (!target) return;
     const { pcAction, projectId, phase } = target.dataset;
     switch (pcAction) {
+      case 'new-chat': return startProjectChat(projectId);
+      case 'open-workbench': return openPhase(projectId);
+      case 'restore-project': return restoreArchivedProject(projectId);
+      case 'delete-project': return deleteArchivedProject(projectId);
+      case 'history': return window.setActivity?.('history');
+      case 'open-session':
+        setActive(projectId, {silent:false, expand:true});
+        window.setActivity?.('chat'); closeDrawer();
+        return window.Chat?.loadSession?.(target.dataset.sessionId);
+      case 'move-session': return window.WorkspaceOverview?.openAssignPicker?.(target.dataset.sessionId, projectId, target);
+      case 'delete-session': return window.Chat?.deleteSession?.(target.dataset.sessionId);
       case 'toggle': return toggleExpand(projectId);
       case 'select':
         if (expanded.has(projectId) && projectId !== activeProjectId) return openPhase(projectId);
         return setActive(projectId);
+      // 兼容工作台的 data-pc-action="phase" 调用入口。
       case 'phase': return openPhase(projectId, phase);
       case 'archived': return openPhase(projectId);
       case 'new-project': return openNewProject();
@@ -541,11 +604,14 @@
     const view = document.body?.dataset.activeView;
     if (view) syncActiveHighlight(view);
     window.addEventListener('activity-changed', event => syncActiveHighlight(event.detail?.name));
+    window.addEventListener('ra:sessions-updated', event => setSessions(event.detail?.sessions || [], event.detail?.sessionId));
+    window.addEventListener('ra:session-changed', event => { activeSessionId = event.detail?.sessionId ?? null; render(); });
     render();
     return refresh();
   }
 
   window.ProjectContext = Object.freeze({
+    setSessions, startProjectChat, restoreArchivedProject, deleteArchivedProject,
     init, refresh, getProjects, getActiveProjects, getArchivedProjects, getActiveProject,
     getActiveId: () => activeProjectId,
     getActivePhase: () => activePhase,
