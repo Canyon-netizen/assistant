@@ -60,7 +60,7 @@ def test_workflow_contract():
     assert doc["concurrency"]["cancel-in-progress"] is False
     assert list(doc["jobs"]) == ["auto-approve-and-merge"]
     job = doc["jobs"]["auto-approve-and-merge"]
-    assert job["permissions"] == dict(actions="read", checks="read", contents="write", **{"pull-requests": "write"})
+    assert job["permissions"] == dict(actions="write", checks="read", contents="write", **{"pull-requests": "write"})
     checkout, run = job["steps"]
     assert checkout["uses"] == "actions/checkout@v7"
     assert checkout["with"] == {"ref": "${{ github.event.repository.default_branch }}", "persist-credentials": False}
@@ -133,7 +133,10 @@ def test_merge(mode, outcome):
 
 
 @pytest.mark.parametrize("event,number", [("workflow_run", ""), ("workflow_dispatch", "11"), ("workflow_dispatch", "")])
-def test_entrypoint(event, number):
+def test_entrypoint(event, number, monkeypatch):
+    from unittest.mock import Mock
+    hook = Mock(return_value=("skipped", "版本未递增"))
+    monkeypatch.setattr(m, "maybe_trigger_release_for_main", hook)
     env = dict(GITHUB_REPOSITORY=REPO, GITHUB_EVENT_NAME=event, INPUT_PR_NUMBER=number,
                WORKFLOW_RUN_EVENT="pull_request", WORKFLOW_RUN_CONCLUSION="success",
                WORKFLOW_RUN_ID="47273324205", WORKFLOW_RUN_HEAD_SHA=SHA)
@@ -141,6 +144,7 @@ def test_entrypoint(event, number):
     client = FakeClient(responses)
     assert m.run_from_env(env, client) == 0
     assert client.calls[-1][2] == {"sha": SHA, "merge_method": "squash"}
+    hook.assert_called_once_with(client, REPO, base_branch="main")
 
 
 def test_pagination_and_graphql_errors():
@@ -166,3 +170,16 @@ def test_race_merged_during_graphql_and_dispatch_ineligible():
     dispatch_client = FakeClient([(200, fork_pr, {})])
     env = dict(GITHUB_REPOSITORY=REPO, GITHUB_EVENT_NAME="workflow_dispatch", INPUT_PR_NUMBER=" 11 ")
     assert m.run_from_env(env, dispatch_client) == 1
+
+
+@pytest.mark.parametrize('outcome', ['merged', 'already_merged', 'auto_merge_enabled', 'skipped'])
+def test_release_hook_outcomes(monkeypatch, outcome):
+    from unittest.mock import Mock
+    hook = Mock(return_value=('skipped', '版本未递增'))
+    monkeypatch.setattr(m, 'maybe_trigger_release_for_main', hook)
+    monkeypatch.setattr(m, 'squash_merge_or_arm_auto_merge', Mock(return_value=outcome))
+    if outcome == 'skipped':
+        monkeypatch.setattr(m, 'evaluate_pr_eligibility', lambda *a, **kw: (False, '跳过'))
+    client = FakeClient([(200, {}, {})])
+    assert m.run_from_env(dict(GITHUB_REPOSITORY=REPO, GITHUB_EVENT_NAME='workflow_dispatch'), client) == 0
+    assert hook.call_count == int(outcome in {'merged', 'already_merged'})

@@ -9,6 +9,11 @@ import re
 from typing import Any
 from urllib.parse import quote, urlsplit
 
+try:
+    from scripts.ci_auto_release_on_bump import maybe_trigger_release_for_main
+except ImportError:
+    from ci_auto_release_on_bump import maybe_trigger_release_for_main
+
 REQUIRED_PR_GATE_CHECKS = (
     "Lint & Hygiene", "Frontend Tests", "Backend Smoke & Route Guard", "Secret & Security Guard",
 )
@@ -240,6 +245,8 @@ def run_from_env(environ, client=None):
             approve_pr(client, repo, pr["number"], sha)
             outcome = squash_merge_or_arm_auto_merge(client, repo, pr, sha)
             print(f"PR #{pr['number']}: {outcome}")
+            if outcome in {"merged", "already_merged"}:
+                print(*maybe_trigger_release_for_main(client, repo, base_branch=base))
         return 0
     except (GitHubApiError, OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as exc:
         print(f"自动审批合并失败: {exc}")
