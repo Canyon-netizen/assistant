@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Nexus · Research Assistant — 科研人的本地第二大脑</title>
+  <meta name="description" content="开源本地优先跨学科科研 AI 工作台：191+ 内置技能、科研 7 阶段全链路工作流、C3 引用与事实核查、多池配额调度与跨平台桌面客户端。">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Nexus · Research Assistant — 科研人的本地第二大脑">
+  <meta property="og:description" content="Open-source local-first AI research workspace: 191+ skills, 7-stage research pipeline, citation audit & cross-platform desktop apps.">
+  <meta property="og:image" content="./assets/og-card.svg">
+  <meta name="theme-color" content="#163A6B">
+  <link rel="icon" type="image/svg+xml" href="./assets/icon.svg">
+  <script>
+    // Apply saved theme and language before first paint to prevent FOUC.
+    (function () {
+      try {
+        var savedTheme = localStorage.getItem("nexus_site_theme");
+        if (savedTheme === "light" || savedTheme === "dark") {
+          document.documentElement.dataset.theme = savedTheme;
+        } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+          document.documentElement.dataset.theme = "dark";
+        }
+        var savedLang = localStorage.getItem("nexus_site_lang");
+        if (savedLang === "en" || savedLang === "zh") {
+          document.documentElement.lang = savedLang === "en" ? "en" : "zh-CN";
+          document.documentElement.dataset.lang = savedLang;
+        } else {
+          var browserLang = (navigator.language || "zh").toLowerCase();
+          var initialLang = browserLang.startsWith("zh") ? "zh" : "en";
+          document.documentElement.lang = initialLang === "en" ? "en" : "zh-CN";
+          document.documentElement.dataset.lang = initialLang;
+        }
+      } catch (_err) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content" data-i18n="nav.skip">跳到主要内容</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="Nexus Research Assistant">
+        <img class="brand-icon" src="./assets/icon.svg" alt="" width="32" height="32">
+        <span class="brand-text">
+          <span class="brand-name">
+            Nexus
+            <span class="version-pill mono" id="header-version-pill">v1.1.3</span>
+          </span>
+          <span class="brand-sub" data-i18n="nav.brandSub">RESEARCH ASSISTANT</span>
+        </span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#pipeline" data-i18n="nav.pipeline">科研管线</a>
+        <a href="#capabilities" data-i18n="nav.capabilities">核心能力</a>
+        <a href="#architecture" data-i18n="nav.architecture">系统架构</a>
+        <a href="#download" data-i18n="nav.download">下载安装</a>
+        <a href="#changelog" data-i18n="nav.changelog">更新日志</a>
+      </nav>
+
+      <div class="header-actions">
+        <button type="button" class="control-btn" id="lang-toggle" aria-label="切换语言">
+          <span id="lang-toggle-label">EN</span>
+        </button>
+
+        <button type="button" class="control-btn" id="theme-toggle" aria-label="切换明暗主题">
+          <svg id="theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true" hidden>
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg id="theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+          <span id="theme-toggle-label">深色</span>
+        </button>
+
+        <a class="control-btn header-cta-desktop" href="https://github.com/Canyon-netizen/assistant" target="_blank" rel="noopener noreferrer">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path>
+          </svg>
+          <span data-i18n="nav.github">GitHub</span>
+        </a>
+
+        <a class="btn btn-primary btn-sm header-cta-desktop" href="#download" data-i18n="nav.ctaDownload">立即下载</a>
+
+        <button type="button" class="control-btn mobile-menu-btn" id="mobile-menu-btn" aria-expanded="false" aria-controls="mobile-drawer" aria-label="打开导航菜单">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 6h16M4 12h16M4 18h16"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <nav class="mobile-drawer" id="mobile-drawer" aria-label="Mobile navigation">
+      <a href="#pipeline" data-i18n="nav.pipeline">科研管线</a>
+      <a href="#capabilities" data-i18n="nav.capabilities">核心能力</a>
+      <a href="#architecture" data-i18n="nav.architecture">系统架构</a>
+      <a href="#download" data-i18n="nav.download">下载安装</a>
+      <a href="#changelog" data-i18n="nav.changelog">更新日志</a>
+      <a href="https://github.com/Canyon-netizen/assistant" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+    </nav>
+  </header>
+
+  <main id="main-content">
+    <!-- ── Hero ─────────────────────────────────────────────────────────── -->
+    <section class="hero" id="top">
+      <div class="container">
+        <div class="hero-copy">
+          <div class="hero-badge">
+            <span class="hero-badge-dot" aria-hidden="true"></span>
+            <span data-i18n="hero.eyebrowBadge">开源 · 本地优先 · MIT 协议</span>
+          </div>
+
+          <h1 class="hero-title">
+            <span data-i18n="hero.titleLine1">科研人的本地</span>
+            <span class="hero-title-accent" data-i18n="hero.titleAccent">第二大脑</span>
+          </h1>
+
+          <p class="hero-subtitle" data-i18n="hero.subtitle">
+            专为跨学科研究者打造的开源桌面 AI 工作台。将文献发现、深度精读、代码与 GPU 算力协同、论文配图、引用事实核查与投稿 Rebuttal 收敛为私密、零边际成本的本地闭环。
+          </p>
+
+          <div class="hero-actions">
+            <a class="btn btn-primary" id="hero-primary-download" href="#download">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="7 10 12 15 17 10"></polyline>
+                <line x1="12" y1="15" x2="12" y2="3"></line>
+              </svg>
+              <span id="hero-primary-download-label">下载桌面端</span>
+            </a>
+
+            <a class="btn btn-secondary" href="https://github.com/Canyon-netizen/assistant" target="_blank" rel="noopener noreferrer">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path>
+              </svg>
+              <span data-i18n="hero.secondaryCta">查看源码与文档</span>
+            </a>
+          </div>
+
+          <div class="hero-meta">
+            <span id="hero-release-meta" class="mono">最新版本 v1.1.3 · 2026-12-03</span>
+            <a href="#download" data-i18n="hero.allPlatformsLink">查看全部平台与源码运行 →</a>
+          </div>
+        </div>
+
+        <!-- Interactive Desktop Workspace Preview -->
+        <div class="preview-shell" aria-label="Interactive product preview">
+          <div class="preview-chrome">
+            <div class="window-dots" aria-hidden="true">
+              <span></span><span></span><span></span>
+            </div>
+            <div class="preview-window-title mono" data-i18n="hero.previewWindowTitle">Nexus — AI Project Workspace</div>
+            <div class="preview-status mono">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span data-i18n="hero.previewStatus">本地运行 · 127.0.0.1:7860</span>
+            </div>
+          </div>
+
+          <div class="preview-tabs" id="preview-tabs" role="tablist"></div>
+          <div class="preview-body" id="preview-body" role="tabpanel"></div>
+        </div>
+
+        <div class="stats-grid" id="hero-stats"></div>
+      </div>
+    </section>
+
+    <!-- ── 7-Stage Research Pipeline ────────────────────────────────────── -->
+    <section class="section section-subtle" id="pipeline">
+      <div class="container">
+        <div class="section-head">
+          <div class="eyebrow" data-i18n="pipeline.eyebrow">7-STAGE RESEARCH PIPELINE</div>
+          <h2 class="section-title" data-i18n="pipeline.title">覆盖科研全生命周期的 7 阶段联动工作台</h2>
+          <p class="section-subtitle" data-i18n="pipeline.subtitle">
+            告别在浏览器、PDF 阅读器、终端、画图脚本与 LaTeX 编辑器之间反复割裂切换。Nexus 让每个阶段共享同一份项目记忆与文献上下文。
+          </p>
+        </div>
+
+        <div class="pipeline-rail" id="pipeline-rail" role="tablist" aria-label="7 research stages"></div>
+        <div class="stage-panel" id="pipeline-panel" role="tabpanel"></div>
+      </div>
+    </section>
+
+    <!-- ── Core Capabilities & Skills Explorer ──────────────────────────── -->
+    <section class="section" id="capabilities">
+      <div class="container">
+        <div class="section-head">
+          <div class="eyebrow" data-i18n="capabilities.eyebrow">CORE CAPABILITIES</div>
+          <h2 class="section-title" data-i18n="capabilities.title">为真实科研强度而设计的底层架构</h2>
+          <p class="section-subtitle" data-i18n="capabilities.subtitle">
+            不是套壳聊天框，而是由技能注册中心、多阶段智能体编排、三层记忆与安全边界构成的完整系统。
+          </p>
+        </div>
+
+        <div class="bento-grid" id="bento-grid"></div>
+
+        <div class="skills-explorer">
+          <div class="skills-explorer-head">
+            <div>
+              <h3 data-i18n="capabilities.skillsTitle">191+ 内置技能浏览器（17 个领域）</h3>
+              <p data-i18n="capabilities.skillsSubtitle">按研究与工程分类筛选真实内置技能，也支持通过 YAML 与 Plugin SDK 扩展自定义技能。</p>
+            </div>
+          </div>
+          <div class="domain-filters" id="domain-filters" role="tablist" aria-label="Skill domains"></div>
+          <div class="skill-tags-grid" id="skill-tags-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Architecture & Comparison ────────────────────────────────────── -->
+    <section class="section section-subtle" id="architecture">
+      <div class="container">
+        <div class="section-head">
+          <div class="eyebrow" data-i18n="architecture.eyebrow">SYSTEM ARCHITECTURE & COMPARISON</div>
+          <h2 class="section-title" data-i18n="architecture.title">清晰分层的本地科研操作系统</h2>
+          <p class="section-subtitle" data-i18n="architecture.subtitle">
+            PyWebView 桌面壳 + FastAPI 控制面 + Orchestrator 智能体编排 + SQLite/DPR 持久化存储，无黑盒云端绑定。
+          </p>
+        </div>
+
+        <div class="arch-stack" id="arch-stack"></div>
+
+        <div class="compare-card">
+          <div class="compare-head">
+            <h3 data-i18n="architecture.compareTitle">与同类工具的定位对照</h3>
+          </div>
+          <div class="table-scroll">
+            <table class="compare-table" id="compare-table"></table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Download & Quick Start ───────────────────────────────────────── -->
+    <section class="section" id="download">
+      <div class="container">
+        <div class="section-head">
+          <div class="eyebrow" data-i18n="download.eyebrow">DOWNLOAD & QUICK START</div>
+          <h2 class="section-title" data-i18n="download.title">获取跨平台桌面端，或直接从源码启动</h2>
+          <p class="section-subtitle" data-i18n="download.subtitle">
+            由 GitHub Actions 自动构建并分发至 GitHub Releases；页面自动同步最新发行版本。
+          </p>
+        </div>
+
+        <div class="release-banner">
+          <div class="release-banner-left">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="release-sync-status" class="mono">v1.1.3 · 2026-12-03</span>
+          </div>
+          <a id="all-releases-link" href="https://github.com/Canyon-netizen/assistant/releases" target="_blank" rel="noopener noreferrer" data-i18n="download.allReleasesBtn">
+            查看全部历史版本与校验信息
+          </a>
+        </div>
+
+        <div class="download-grid">
+          <article class="download-card" id="card-macos" data-os="macos">
+            <span class="rec-badge" data-i18n="download.recommendedBadge">推荐用于当前系统</span>
+            <div class="download-card-head">
+              <h3 data-i18n="download.macTitle">macOS</h3>
+              <span class="size-pill mono" id="size-macos">180 MB</span>
+            </div>
+            <div class="download-spec" data-i18n="download.macSpec">Apple Silicon (M1–M4) · macOS 12.0+</div>
+            <p class="download-desc" data-i18n="download.macDesc">
+              内置完整 Python 运行时与离线阅读支持，无需额外配置环境。推荐 M4 Pro / Apple Silicon 搭配 Ollama 本地模型运行。
+            </p>
+            <a class="btn btn-primary" id="dl-macos" href="https://github.com/Canyon-netizen/assistant/releases/download/v1.1.3/ResearchAssistant-1.1.3.dmg" target="_blank" rel="noopener noreferrer" data-i18n="download.macBtn">
+              下载 .dmg 安装包
+            </a>
+            <div class="download-alt-links">
+              <a href="https://github.com/Canyon-netizen/assistant/blob/main/packaging/macos/INSTALL.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.links.installMac">macOS 安装说明</a>
+            </div>
+          </article>
+
+          <article class="download-card" id="card-windows" data-os="windows">
+            <span class="rec-badge" data-i18n="download.recommendedBadge">推荐用于当前系统</span>
+            <div class="download-card-head">
+              <h3 data-i18n="download.winTitle">Windows</h3>
+              <span class="size-pill mono" id="size-windows">162 MB</span>
+            </div>
+            <div class="download-spec" data-i18n="download.winSpec">Windows 10 / 11 (x64)</div>
+            <p class="download-desc" data-i18n="download.winDesc">
+              提供标准 WiX MSI 企业级安装程序、EXE 安装向导与免安装便携压缩包三种形态。
+            </p>
+            <a class="btn btn-primary" id="dl-windows" href="https://github.com/Canyon-netizen/assistant/releases/download/v1.1.3/ResearchAssistant-1.1.3-windows-x64.msi" target="_blank" rel="noopener noreferrer" data-i18n="download.winBtn">
+              下载 .msi 安装包
+            </a>
+            <div class="download-alt-links">
+              <a id="dl-windows-exe" href="https://github.com/Canyon-netizen/assistant/releases/download/v1.1.3/AssistantSetup.exe" target="_blank" rel="noopener noreferrer" data-i18n="download.winAltExe">EXE 安装版</a>
+              <a id="dl-windows-zip" href="https://github.com/Canyon-netizen/assistant/releases/download/v1.1.3/ResearchAssistant-windows-x64-portable.zip" target="_blank" rel="noopener noreferrer" data-i18n="download.winAltZip">便携版 (.zip)</a>
+            </div>
+          </article>
+
+          <article class="download-card" id="card-linux" data-os="linux">
+            <span class="rec-badge" data-i18n="download.recommendedBadge">推荐用于当前系统</span>
+            <div class="download-card-head">
+              <h3 data-i18n="download.linuxTitle">Linux</h3>
+              <span class="size-pill mono" id="size-linux">583 MB</span>
+            </div>
+            <div class="download-spec" data-i18n="download.linuxSpec">x86_64 发行版</div>
+            <p class="download-desc" data-i18n="download.linuxDesc">
+              提供完整离线运行归档包，适合工作站与实验室 Linux 桌面及无头后端服务部署。
+            </p>
+            <a class="btn btn-primary" id="dl-linux" href="https://github.com/Canyon-netizen/assistant/releases/download/v1.1.3/assistant-1.1.3-x86_64.tar.gz" target="_blank" rel="noopener noreferrer" data-i18n="download.linuxBtn">
+              下载 .tar.gz 归档
+            </a>
+            <div class="download-alt-links">
+              <a href="#quickstart" data-i18n="download.linuxAltGuide">源码运行指南</a>
+            </div>
+          </article>
+        </div>
+
+        <details class="mac-note">
+          <summary data-i18n="download.macNoteTitle">首次打开提示（自签名版本解除隔离）</summary>
+          <p data-i18n="download.macNoteBody">
+            将 Nexus.app 拖入「应用程序」文件夹后，若 Gatekeeper 提示无法验证开发者，执行以下命令后再次双击即可：
+          </p>
+          <div class="inline-cmd-row">
+            <code id="mac-xattr-cmd">sudo xattr -cr "/Applications/Nexus.app"</code>
+            <button type="button" class="copy-btn inline-copy" data-copy-target="mac-xattr-cmd" data-i18n="download.copyBtn">复制</button>
+          </div>
+        </details>
+
+        <div class="quickstart-card" id="quickstart">
+          <div class="quickstart-top">
+            <div>
+              <h3 data-i18n="download.quickstartTitle">从源码快速启动</h3>
+              <p data-i18n="download.quickstartSubtitle">需要 Python 3.10+（开发/测试推荐使用 3.11 虚拟环境）。</p>
+            </div>
+            <div class="code-tabs" id="code-tabs" role="tablist"></div>
+          </div>
+          <div class="code-block-wrap">
+            <button type="button" class="copy-btn" id="quickstart-copy-btn" data-copy-target="quickstart-code" data-i18n="download.copyBtn">复制</button>
+            <pre><code id="quickstart-code"></code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Changelog & RSI Evaluation Pyramid ───────────────────────────── -->
+    <section class="section section-subtle" id="changelog">
+      <div class="container">
+        <div class="section-head">
+          <div class="eyebrow" data-i18n="changelog.eyebrow">RECENT RELEASES & ROADMAP</div>
+          <h2 class="section-title" data-i18n="changelog.title">持续演进的工程里程碑</h2>
+          <p class="section-subtitle" data-i18n="changelog.subtitle">
+            公开透明的变更记录与 RSI L0–L5 评测金字塔，每一项能力都有实测与自动化测试护航。
+          </p>
+        </div>
+
+        <div class="changelog-grid">
+          <div class="release-list" id="release-list"></div>
+
+          <aside class="pyramid-card">
+            <h3 data-i18n="changelog.pyramidTitle">RSI 科研智能评估金字塔（Stage 4 推进中）</h3>
+            <div class="pyramid-levels" id="pyramid-levels"></div>
+            <div class="changelog-links">
+              <a href="https://github.com/Canyon-netizen/assistant/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer" data-i18n="changelog.fullChangelog">阅读完整 CHANGELOG.md →</a>
+              <a href="https://github.com/Canyon-netizen/assistant/blob/main/ROADMAP.md" target="_blank" rel="noopener noreferrer" data-i18n="changelog.roadmapLink">查看项目路线图 →</a>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="#top">
+            <img class="brand-icon" src="./assets/icon.svg" alt="" width="32" height="32">
+            <span class="brand-text">
+              <span class="brand-name">Nexus</span>
+              <span class="brand-sub" data-i18n="nav.brandSub">RESEARCH ASSISTANT</span>
+            </span>
+          </a>
+          <p data-i18n="footer.tagline">科研人的本地第二大脑 · 开源跨学科 AI 科研工作台</p>
+          <div class="footer-license" data-i18n="footer.license">
+            基于 MIT 许可证开源。本地模型权重遵循各自原始许可协议（如 Qwen 系列采用 Apache 2.0）。
+          </div>
+        </div>
+
+        <div class="footer-col">
+          <h4 data-i18n="footer.colProject">项目资源</h4>
+          <ul>
+            <li><a href="https://github.com/Canyon-netizen/assistant" target="_blank" rel="noopener noreferrer" data-i18n="footer.links.repo">GitHub 仓库</a></li>
+            <li><a href="https://github.com/Canyon-netizen/assistant/releases" target="_blank" rel="noopener noreferrer" data-i18n="footer.links.releases">版本与安装包</a></li>
+            <li><a href="https://github.com/Canyon-netizen/assistant/issues" target="_blank" rel="noopener noreferrer" data-i18n="footer.links.issues">提交 Issue / 反馈</a></li>
+            <li><a href="https://github.com/Canyon-netizen/assistant/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.links.changelog">更新日志</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h4 data-i18n="footer.colDocs">文档与社区</h4>
+          <ul>
+            <li><a href="https://github.com/Canyon-netizen/assistant/blob/main/README.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.links.readme">项目自述 (README)</a></li>
+            <li><a href="https://github.com/Canyon-netizen/assistant/blob/main/packaging/macos/INSTALL.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.links.installMac">macOS 安装说明</a></li>
+            <li><a href="https://github.com/Canyon-netizen/assistant/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.links.contributing">贡献指南</a></li>
+            <li><a href="https://github.com/Canyon-netizen/assistant/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" data-i18n="footer.links.licenseFile">MIT 许可证</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h4 data-i18n="footer.colCredits">核心致谢</h4>
+          <ul>
+            <li><a href="https://github.com/QwenLM/Qwen" target="_blank" rel="noopener noreferrer">Qwen</a></li>
+            <li><a href="https://github.com/ollama/ollama" target="_blank" rel="noopener noreferrer">Ollama</a></li>
+            <li><a href="https://github.com/r0x0r/pywebview" target="_blank" rel="noopener noreferrer">PyWebView</a></li>
+            <li><a href="https://github.com/tiangolo/fastapi" target="_blank" rel="noopener noreferrer">FastAPI</a></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span data-i18n="footer.bottomLeft">Nexus · Research Assistant — Local-First Open Source Research Workspace</span>
+        <span data-i18n="footer.bottomRight">通过 GitHub Pages 自动构建与部署</span>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

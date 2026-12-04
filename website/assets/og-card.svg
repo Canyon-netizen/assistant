@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B1324"/>
+      <stop offset="55%" stop-color="#10203E"/>
+      <stop offset="100%" stop-color="#163A6B"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="78%" cy="28%" r="55%">
+      <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.22"/>
+      <stop offset="60%" stop-color="#3B82F6" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#0B1324" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#FFFFFF" stroke-opacity="0.05" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <rect width="1200" height="630" fill="url(#grid)"/>
+  <rect width="1200" height="630" fill="url(#glow)"/>
+
+  <!-- Brand Icon -->
+  <g transform="translate(88 92) scale(0.18)">
+    <rect width="512" height="512" rx="112" fill="#DCE9F7"/>
+    <path d="M0 112 A112 112 0 0 1 112 0 H359 C185 35 48 141 0 294 Z" fill="#F3F8FD"/>
+    <circle cx="256" cy="256" r="122" fill="none" stroke="#2B5A96" stroke-width="7"/>
+    <ellipse cx="0" cy="0" rx="150" ry="50" transform="translate(256 256) rotate(-42)" fill="none" stroke="#2B5A96" stroke-width="6"/>
+    <path d="M256 92 C275 224 288 237 420 256 C288 275 275 288 256 420 C237 288 224 275 92 256 C224 237 237 224 256 92 Z" fill="#163A6B" stroke="#E8F1FA" stroke-width="8" stroke-linejoin="round"/>
+    <path d="M256 231 Q259 253 281 256 Q259 259 256 281 Q253 259 231 256 Q253 253 256 231 Z" fill="#F59E0B"/>
+  </g>
+
+  <text x="206" y="132" font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif" font-size="30" font-weight="700" fill="#F8FAFC" letter-spacing="-0.02em">Nexus</text>
+  <text x="206" y="164" font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif" font-size="16" font-weight="600" fill="#93C5FD" letter-spacing="0.14em">RESEARCH ASSISTANT · AI PROJECT WORKSPACE</text>
+
+  <text x="88" y="294" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Inter', sans-serif" font-size="60" font-weight="750" fill="#FFFFFF" letter-spacing="-0.03em">科研人的本地第二大脑</text>
+  <text x="88" y="356" font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif" font-size="30" font-weight="500" fill="#CBD5E1">Your Local-First Second Brain for Research</text>
+  <text x="88" y="416" font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif" font-size="22" fill="#94A3B8">191+ Skills · 7-Stage Research Pipeline · Citation Audit · Multi-Engine Quota Hub</text>
+
+  <!-- Pill badges -->
+  <g transform="translate(88 478)">
+    <rect x="0" y="0" width="166" height="44" rx="22" fill="#FFFFFF" fill-opacity="0.12" stroke="#FFFFFF" stroke-opacity="0.22"/>
+    <text x="83" y="28" text-anchor="middle" font-family="ui-monospace, monospace" font-size="16" font-weight="600" fill="#F8FAFC">Local-First</text>
+
+    <rect x="184" y="0" width="186" height="44" rx="22" fill="#FFFFFF" fill-opacity="0.12" stroke="#FFFFFF" stroke-opacity="0.22"/>
+    <text x="277" y="28" text-anchor="middle" font-family="ui-monospace, monospace" font-size="16" font-weight="600" fill="#F8FAFC">macOS · Win · Linux</text>
+
+    <rect x="388" y="0" width="154" height="44" rx="22" fill="#F59E0B" fill-opacity="0.20" stroke="#F59E0B" stroke-opacity="0.55"/>
+    <text x="465" y="28" text-anchor="middle" font-family="ui-monospace, monospace" font-size="16" font-weight="600" fill="#FDE68A">MIT License</text>
+  </g>
+</svg>
