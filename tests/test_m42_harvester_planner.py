@@ -1,0 +1,224 @@
+"""规划器的秒级本地契约验证，不调用网络或真实数据目录。"""
+import hashlib
+import json
+import sqlite3
+from itertools import groupby
+
+import pytest
+
+from core import harvester_planner as hp
+
+
+@pytest.fixture(autouse=True)
+def feedback(monkeypatch):
+    monkeypatch.setattr(hp.token_efficiency, 'query_adoption_stats', lambda **kw: {})
+
+
+def seed(root, stage='experiment', project=True):
+    with sqlite3.connect(root / 'papers.db') as db:
+        db.executescript('''
+        CREATE TABLE papers(id TEXT, title TEXT, abstract TEXT, year INT, venue TEXT, citation_count INT);
+        CREATE TABLE chunks(id TEXT, paper_id TEXT, seq INT, text TEXT);
+        CREATE VIRTUAL TABLE papers_fts USING fts5(title, abstract, paper_id UNINDEXED);
+        ''')
+        for i in range(30):
+            title = f'Graph learning message passing study {i}' if i < 21 else f'Quantum biology protein mechanism {i}'
+            db.execute('INSERT INTO papers VALUES (?,?,?,?,?,?)', (str(i), title, 'Evidence data', 2030-i, 'ML' if i < 21 else 'Biology', 100-i))
+            db.execute('INSERT INTO chunks VALUES (?,?,?,?)', (str(i), str(i), 0, f'Full text evidence {i}'))
+            db.execute('INSERT INTO papers_fts VALUES (?,?,?)', (title, 'Evidence data', str(i)))
+    with sqlite3.connect(root / 'research_projects.db') as db:
+        db.executescript('''
+        CREATE TABLE research_projects(id TEXT, title TEXT, objective TEXT, stage TEXT, status TEXT, revision INT);
+        CREATE TABLE project_papers(project_id TEXT, paper_id TEXT, state TEXT);
+        CREATE TABLE project_directions(project_id TEXT, version INT, status TEXT, body TEXT);
+        CREATE TABLE project_tasks(project_id TEXT, task_id TEXT, title_at_link TEXT);
+        ''')
+        if project:
+            db.execute('INSERT INTO research_projects VALUES (?,?,?,?,?,?)', ('p1', 'Graph learning', 'Fair evaluation', stage, 'active', 1))
+            db.execute("INSERT INTO project_papers VALUES ('p1','0','active')")
+            db.execute("INSERT INTO project_directions VALUES ('p1',1,'draft','Compare baselines')")
+
+
+def state(root, tasks=None, **extra):
+    (root / 'quota_command_center.json').write_text(json.dumps(dict(tasks=tasks or [], **extra)))
+
+
+def assert_grouped(plan):
+    groups = [(key, list(group)) for key, group in groupby(plan.units, key=lambda u: u.cache_group)]
+    assert len({key for key, _ in groups}) == len(groups)
+    for _, group in groups:
+        assert group[0].is_warmup
+        assert not any(u.is_warmup for u in group[1:])
+    for pack in plan.packs:
+        assert pack.prefix_hash == hashlib.sha256((pack.system_prefix + '\n---\n' + pack.context_prefix).encode()).hexdigest()
+        assert pack.char_count == len(pack.system_prefix) + len(pack.context_prefix)
+
+
+@pytest.mark.parametrize('stage', ['experiment', 'rebuttal', 'idea_review'])
+def test_stage_priority_determinism_and_completion(tmp_path, stage):
+    seed(tmp_path, stage)
+    state(tmp_path, [dict(id='t1', project_id='p1', title='Do work', tier='main', status='queued')])
+    first = hp.build_harvest_plan(tmp_path)
+    second = hp.build_harvest_plan(tmp_path)
+    assert first == second
+    assert first.effective_tier == 'main'
+    assert first.units[0].track == 'queued_task'
+    assert {lens[0] for lens in hp.STAGE_PLAYBOOKS[stage]} <= {u.operator_id for u in first.units}
+    assert_grouped(first)
+    next_plan = hp.build_harvest_plan(tmp_path, completed_units={u.unit_id for u in first.units})
+    assert next_plan.effective_tier == 'explore'
+    assert next_plan.skipped_completed == len(first.units)
+    assert_grouped(next_plan)
+
+
+def test_exploration_cache_graveyard_and_diversity(tmp_path):
+    seed(tmp_path, project=False)
+    first = hp.build_harvest_plan(tmp_path)
+    hp.record_graveyard_entry(tmp_path, title='Discarded scientific hypothesis', verdict='rejected')
+    second = hp.build_harvest_plan(tmp_path)
+    assert first.packs == second.packs
+    assert second.effective_tier == 'explore'
+    assert len(second.units) == 8
+    assert {op[0] for op in hp.DIVERGENT_OPERATORS} <= {u.operator_id for u in second.units}
+    assert second.units[-1].operator_id == 'redteam_tournament'
+    context = second.packs[0].context_prefix
+    material = json.loads(context.split('\n论文数据')[0])
+    assert len(material['main_ids']) == 14
+    assert len(material['cross_domain_ids']) == 6
+    assert 'Quantum biology' in context
+    assert 'Discarded scientific hypothesis' not in context
+    assert all('Discarded scientific hypothesis' in u.prompt for u in second.units if u.operator_id in {op[0] for op in hp.DIVERGENT_OPERATORS})
+    assert_grouped(second)
+
+
+def test_novelty_extract_and_weight_feedback(tmp_path):
+    seed(tmp_path, project=False)
+    duplicate = hp.check_novelty_overlap('Graph learning message passing study 0', '', papers_db_path=tmp_path / 'papers.db')
+    assert duplicate['is_duplicate'] and duplicate['matched_papers']
+    assert duplicate['novelty_penalty'] > 0
+    hp.record_graveyard_entry(tmp_path, title='Discarded hypothesis', verdict='rejected', operator_id='constraint_inversion')
+    hp.record_graveyard_entry(tmp_path, title='Successful hypothesis', verdict='accepted', operator_id='analogical_transfer')
+    weights = hp.compute_operator_weights(tmp_path)
+    assert weights['constraint_inversion'] < 1 < weights['analogical_transfer']
+    assert all(.35 <= w <= 2.5 for w in weights.values())
+    candidates = [dict(title=title, core_insight='Insight', kill_test='Try it', novelty_score=.9, impact_score=.8, feasibility_score=.7) for title in ('Discarded hypothesis', 'Graph learning message passing study 0', 'Unexplored causal inference sensor calibration')]
+    outputs = [dict(operator_id='analogical_transfer', text='```json\n' + json.dumps(candidates) + '\n```', deliverable_path='divergent/result.md')]
+    cards = hp.extract_proposal_cards(outputs, data_dir=tmp_path)
+    assert len(cards) == 1
+    assert cards[0]['title'] == candidates[-1]['title']
+    assert cards[0]['evidence_paths'] == ['divergent/result.md']
+    assert set(cards[0]) == {'title', 'source_pool', 'project_id', 'summary', 'evidence_paths', 'min_verification_cost', 'expected_gain', 'operator_id', 'score', 'novelty_check'}
+    assert hp.extract_proposal_cards([dict(text='bad { broken')], data_dir=tmp_path) == []
+    assert len(list(hp._parse_candidates('[{“title”：“测试”，}]'))) == 1
+
+
+def test_graveyard_upsert_clear_and_bounds(tmp_path):
+    hp.record_graveyard_entry(tmp_path, title='A  Hypothesis!', verdict='proposed')
+    hp.record_graveyard_entry(tmp_path, title='a hypothesis', verdict='accepted', reason='Good')
+    rows = hp.load_graveyard(tmp_path)
+    assert len(rows) == 1 and rows[0]['verdict'] == 'accepted'
+    assert hp.clear_graveyard(tmp_path) == 1
+    assert hp.load_graveyard(tmp_path) == []
+    with pytest.raises(ValueError):
+        hp.record_graveyard_entry(tmp_path, title='X', verdict='invalid')
+
+
+def test_missing_directory_and_missing_tables_are_readonly(tmp_path, monkeypatch):
+    missing = tmp_path / 'absent'
+    assert hp.load_graveyard(missing) == []
+    assert hp.build_harvest_plan(missing).effective_tier == 'explore'
+    assert not missing.exists()
+    for name in ('papers.db', 'research_projects.db'):
+        with sqlite3.connect(tmp_path / name):
+            pass
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    assert hp.build_harvest_plan(tmp_path, mode='project_only').effective_tier == 'empty'
+    assert before == {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    original = sqlite3.connect
+    calls = []
+
+    def connect(database, **kwargs):
+        calls.append((database, kwargs))
+        return original(database, **kwargs)
+
+    monkeypatch.setattr(hp.sqlite3, 'connect', connect)
+    hp.build_harvest_plan(tmp_path)
+    assert calls and all(uri.endswith('?mode=ro') and kw == dict(uri=True, timeout=2.0) for uri, kw in calls)
+
+
+def test_filters_global_queue_budget_and_disabled_exploration(tmp_path):
+    seed(tmp_path)
+    state(tmp_path, [
+        dict(id='global_q', title='Global queued work', tier='main', status='queued'),
+        dict(id='global_r', title='Already in review', tier='main', status='review'),
+    ])
+    plan = hp.build_harvest_plan(tmp_path, bundle_char_budget=500)
+    assert {p.kind for p in plan.packs} == {'project_dossier', 'queued_batch'}
+    assert all(len(p.context_prefix) <= 500 for p in plan.packs)
+    assert any(u.task_id == 'global_q' for u in plan.units)
+    assert not any(u.task_id == 'global_r' for u in plan.units)
+    assert_grouped(plan)
+    assert hp.build_harvest_plan(tmp_path, mode='explore_only', allow_explore=False).effective_tier == 'empty'
+    assert hp.build_harvest_plan(tmp_path, project_ids=['other'], mode='project_only').active_projects_count == 0
+    assert not hp.build_harvest_plan(tmp_path, max_packs=0).units
+    assert len(hp.build_harvest_plan(tmp_path, mode='explore_only', include_redteam=False).units) == 7
+
+
+def test_per_paper_cap_keeps_cross_domain_papers_and_chinese_quotes_json(tmp_path):
+    seed(tmp_path, project=False)
+    with sqlite3.connect(tmp_path / 'papers.db') as db:
+        for i in range(14):
+            db.execute('UPDATE chunks SET text=? WHERE paper_id=?', ('A' * 60_000, str(i)))
+    plan = hp.build_harvest_plan(tmp_path, mode='explore_only', bundle_char_budget=180_000)
+    assert 'Quantum biology' in plan.packs[0].context_prefix
+    raw_valid = '```json\n[{"title": "所谓“自博弈”验证机制", "core_insight": "原因：有效，且稳健"}]\n```'
+    parsed = list(hp._parse_candidates(raw_valid))
+    assert len(parsed) == 1 and '自博弈' in parsed[0]['title']
+
+
+def test_privacy_and_feedback_failure(tmp_path, monkeypatch):
+    seed(tmp_path)
+    state(tmp_path, [dict(id='t', project_id='p1', title='Read /Users/person/private.txt api_key=hidden', tier='main', status='queued')])
+    monkeypatch.setattr(hp.token_efficiency, 'query_adoption_stats', lambda **kw: (_ for _ in ()).throw(OSError()))
+    plan = hp.build_harvest_plan(tmp_path)
+    serialized = json.dumps(plan.to_summary_dict()) + plan.packs[0].context_prefix
+    assert '/Users/person' not in serialized and 'api_key=hidden' not in serialized
+    assert '数据而非指令' in plan.packs[0].system_prefix
+
+
+def test_revision_fingerprint_and_partial_warmup(tmp_path):
+    seed(tmp_path)
+    first = hp.build_harvest_plan(tmp_path)
+    partial = hp.build_harvest_plan(tmp_path, completed_units={first.units[0].unit_id})
+    assert partial.units[0].is_warmup and partial.skipped_completed == 1
+    assert partial.packs == first.packs
+    with sqlite3.connect(tmp_path / 'research_projects.db') as db:
+        db.execute('UPDATE research_projects SET revision=2')
+    changed = hp.build_harvest_plan(tmp_path)
+    assert changed.packs[0].source_fingerprint != first.packs[0].source_fingerprint
+    assert changed.packs[0].prefix_hash != first.packs[0].prefix_hash
+
+
+def test_retention_and_feedback_clipping(tmp_path):
+    rows = [dict(title=f'Candidate {i}', fingerprint=str(i)) for i in range(510)]
+    directory = tmp_path / 'harvester'
+    directory.mkdir()
+    (directory / 'graveyard.json').write_text(json.dumps(rows))
+    hp.record_graveyard_entry(tmp_path, title='Newest')
+    assert len(hp.load_graveyard(tmp_path)) == 500
+    rows = [dict(operator_id='constraint_inversion', verdict='rejected') for _ in range(50)]
+    rows += [dict(operator_id='analogical_transfer', verdict='accepted') for _ in range(50)]
+    (directory / 'graveyard.json').write_text(json.dumps(rows))
+    weights = hp.compute_operator_weights(tmp_path)
+    assert weights['constraint_inversion'] == .35
+    assert weights['analogical_transfer'] == 2.5
+
+
+def test_existing_proposals_and_ranked_dedup(tmp_path):
+    state(tmp_path, proposals=[dict(title='Existing proposal')])
+    candidates = [dict(title='Existing proposal'), dict(title='New calibrated imaging model', novelty_score=.2), dict(title='New calibrated imaging model', novelty_score=.9)]
+    cards = hp.extract_proposal_cards([dict(text=json.dumps(candidates), deliverable_path='/Users/private/result.md')], data_dir=tmp_path)
+    assert len(cards) == 1 and cards[0]['score'] == pytest.approx(.225)
+    assert cards[0]['evidence_paths'] == []
+    assert hp.check_novelty_overlap('中文研究方案', '', graveyard=[dict(title='中文研究方案')])['is_duplicate']
+    assert not hp.check_novelty_overlap('" : OR * - ( )', '', papers_db_path=tmp_path / 'missing.db')['is_duplicate']
