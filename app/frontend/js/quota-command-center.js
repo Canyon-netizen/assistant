@@ -9,7 +9,7 @@
   const TABS = [
     ['pools', '配额池总览'], ['tasks', '任务与边界宪章'],
     ['proposals', '探索提案'], ['knowledge', '知识库与审计'],
-    ['schedules', '定时任务'],
+    ['harvester', '自治推进'], ['schedules', '定时任务'],
   ];
   const POOLS = [
     ['minimax_5h', 'MiniMax 5h'], ['codex_weekly', 'Codex 7d'],
@@ -691,6 +691,104 @@
     }
   }
 
+  const HARVEST_MODES = [['auto', '项目优先→自动发散'], ['project_only', '仅推进项目'], ['explore_only', '仅发散探索']];
+  const HARVEST_TRANSPORTS = [['cli_session', 'CLI 会话亲和'], ['http_anthropic', 'Anthropic 双断点预热'], ['http_openai', 'OpenAI 前缀预热']];
+  const HARVEST_PACING = [['rolling_harvest', '5h 滚动抢跑'], ['pre_reset_flush', '重置前清仓'], ['budget_capped_idle', '闲时预算帽']];
+  const harvestLabel = (items, id) => items.find(([key]) => key === id)?.[1] || id;
+
+  function harvesterView(state) {
+    const data = state.harvester || {};
+    const stats = data.stats || {};
+    const plan = state.harvesterPreview;
+    const cards = [
+      ['运行中档案', list(data.running).length], ['累计缓存命中率', metric(stats.cache_hit_rate_pct, '%')],
+      ['累计消耗 Tokens', metric(stats.total_tokens)], ['累计交付物 / 生成提案', `${metric(stats.deliverables_written)} / ${metric(stats.proposals_created)}`],
+      ['探索墓地去重条数', metric(data.graveyard_count)], ['交互让路', data.user_active ? '前台活跃·自动让路' : '空闲可调度'],
+    ];
+    return `<div class="qcc-stack"><div class="qcc-kpis">${cards.map(([label, text]) =>
+      `<article class="qcc-card"><span>${label}</span><strong>${text}</strong></article>`).join('')}</div>
+      <section class="qcc-grid">${Object.entries(data.profiles || {}).map(([id, profile]) => {
+        const current = data.states?.[id] || {};
+        const running = list(data.running).some(item => (typeof item === 'string' ? item : item?.profile_id) === id);
+        return `<article class="qcc-card" ${dataAttr('harvester-profile', id)}><h3>${escapeHtml(profile.name)}</h3>
+          <div class="qcc-row">${badge(running ? '运行中' : current.phase || 'IDLE')}${badge(harvestLabel(HARVEST_TRANSPORTS, profile.transport))}
+          ${badge(harvestLabel(HARVEST_PACING, profile.pacing_mode))}${badge(harvestLabel(HARVEST_MODES, profile.work_mode))}</div>
+          <p>当前窗口 ${metric(current.stats?.cache_hit_rate_pct, '%')} · ${metric(current.stats?.total_tokens)} Tokens</p>
+          ${current.last_error ? `<p>${escapeHtml(current.last_error)}</p>` : ''}
+          <div class="qcc-row">${[['预览计划', 'preview'], ['单轮试跑', 'run-once'], ['开启常驻', 'start'], ['停止', 'stop'],
+            [profile.enabled ? '暂停定时' : '启用定时', 'toggle'], ...(id === 'minimax_code' ? [] : [['删除', 'delete']])]
+            .map(([label, action]) => button(label, 'harvester-' + action)).join('')}</div></article>`;
+      }).join('') || empty('暂无 API 提供商档案。')}</section>
+      <section class="qcc-card" id="qcc-harvester-preview"><h3>自治计划预览</h3>${plan ? `
+        <p>命中层级 ${escapeHtml(plan.effective_tier)} · ${escapeHtml(plan.reason)}</p>
+        <p>缓存包 ${list(plan.packs).length} · 字符规模 ${escapeHtml(JSON.stringify(plan.pack_sizes || []))} · 预计缓存复用单元 ${metric(plan.expected_cache_reuse_units)}</p>
+        <pre>${escapeHtml(JSON.stringify({packs: plan.packs, units: plan.units}, null, 2))}</pre>` : empty('选择档案预览计划。')}</section>
+      <section class="qcc-card"><h3>添加 / 更新 API 提供商档案</h3><form class="qcc-stack" data-qcc-form="harvester-profile"><div class="qcc-fields">
+        ${field('档案 ID', 'profile_id', '', 'required')}${field('名称', 'name', '', 'required')}
+        ${select('传输协议', 'transport', HARVEST_TRANSPORTS, 'cli_session')}${field('CLI 提供商', 'cli_provider', 'minimax_code')}
+        ${field('API 地址', 'base_url')}${select('凭证来源', 'api_key_source', [['none', '无'], ['app_config', '应用配置'], ['env', '环境变量']], 'none')}
+        ${field('密钥环境变量名', 'api_key_env')}${field('模型', 'model')}
+        ${select('节奏策略', 'pacing_mode', HARVEST_PACING, 'rolling_harvest')}${select('工作策略', 'work_mode', HARVEST_MODES, 'auto')}
+        ${field('活跃时段', 'active_hours', '00-23')}
+        ${[['并发数', 'workers', 4], ['缓存 TTL 秒', 'cache_ttl_seconds', 270], ['单轮单元上限', 'max_units_per_run', 24]].map(([label, name, initial]) => field(label, name, initial, 'type="number" min="1" required')).join('')}
+        ${checkbox('启用定时', 'enabled', false)}${checkbox('用户活跃时让路', 'yield_on_user_activity', true)}</div>
+        <div>${submit('保存档案', 'harvester-save')}</div></form></section>
+      <section class="qcc-card"><h3>最近自治运行记录</h3><div class="qcc-table"><table><thead><tr>
+        ${['时间', '档案', '阶段', 'Tokens', '缓存命中率', '交付数', '提案数', '停止原因'].map(text => `<th>${text}</th>`).join('')}</tr></thead><tbody>
+        ${list(data.runs).slice(0, 20).map(run => `<tr>${[formatResetAt(run.started_at), run.profile_id, run.phase, run.tokens,
+          run.cache_hit_rate_pct == null ? '—' : run.cache_hit_rate_pct + '%', list(run.deliverables).length, run.proposals_created, run.stopped_reason]
+          .map(text => `<td>${escapeHtml(text)}</td>`).join('')}</tr>`).join('')}</tbody></table></div></section>
+      <section class="qcc-card"><h3>探索墓地</h3>${list(state.graveyard?.entries).slice(0, 20).map(entry =>
+        `<article><strong>${escapeHtml(entry.title)}</strong> ${badge(entry.verdict)}<p>${escapeHtml(entry.reason)}</p>
+        <p class="qcc-muted">${escapeHtml(entry.operator_id)} · ${escapeHtml(entry.updated_at)}</p></article>`).join('') || empty('暂无去重条目。')}
+        <div>${button('清空墓地', 'harvester-clear-graveyard')}</div></section></div>`;
+  }
+
+  async function loadHarvester(state) {
+    const results = await Promise.all([
+      request(state, 'harvester', CENTER + '/harvester/status', {label: '读取自治状态', receive(data) {
+        state.harvester = data;
+        if (state.tab === 'harvester') render(state);
+      }}),
+      request(state, 'graveyard', CENTER + '/harvester/graveyard', {label: '读取探索墓地', receive(data) {
+        state.graveyard = data;
+        if (state.tab === 'harvester') render(state);
+      }}),
+    ]);
+    return results.every(Boolean);
+  }
+
+  function submitHarvester(state, form, control) {
+    const id = value(form, 'profile_id').trim();
+    if (!id) return status(state, '请输入档案 ID。', 'error');
+    const body = fields(form, ['name', 'transport', 'model', 'pacing_mode', 'work_mode', 'active_hours']);
+    if (body.transport === 'cli_session') body.cli_provider = value(form, 'cli_provider').trim();
+    else Object.assign(body, fields(form, ['base_url', 'api_key_source', 'api_key_env']));
+    for (const name of ['workers', 'cache_ttl_seconds', 'max_units_per_run']) body[name] = digit(form, name);
+    for (const name of ['enabled', 'yield_on_user_activity']) body[name] = input(form, name).checked;
+    return mutate(state, CENTER + '/harvester/profiles/' + encodeURIComponent(id), 'PUT', body, '保存档案', control, {after: () => loadHarvester(state)});
+  }
+
+  function harvestAction(state, control) {
+    const action = control.dataset.qccAction.slice('harvester-'.length);
+    const id = control.closest('[data-qcc-harvester-profile]')?.dataset.qccHarvesterProfile;
+    const after = () => loadHarvester(state);
+    if (action === 'clear-graveyard') return mutate(state, CENTER + '/harvester/graveyard/clear', 'POST', {}, '清空墓地', control, {after});
+    if (!id) return;
+    const profile = state.harvester?.profiles?.[id];
+    const url = CENTER + '/harvester/profiles/' + encodeURIComponent(id);
+    if (action === 'toggle') return mutate(state, url, 'PUT', {enabled: !profile?.enabled}, '切换定时', control, {after});
+    if (action === 'delete') return mutate(state, url, 'DELETE', undefined, '删除档案', control, {after});
+    const body = {action: action === 'preview' ? 'preview_plan' : action === 'run-once' ? 'run_once' : action,
+      profile_id: id, work_mode: profile?.work_mode || null, max_units: profile?.max_units_per_run ?? null, allow_explore: true};
+    return mutate(state, CENTER + '/harvester/control', 'POST', body, '自治操作', control, {
+      receive(data) {
+        if (data.plan) state.harvesterPreview = data.plan;
+        if (state.tab === 'harvester') render(state);
+      }, after,
+    });
+  }
+
   const SCHEDULE_KINDS = [
     ['daily', '每天定点'], ['weekly', '每周定点'], ['interval', '固定间隔'], ['minimax_window', 'MiniMax 5h 窗口'],
   ];
@@ -698,7 +796,7 @@
     ['daily_work_briefing', 'AI 每日工作简报与今日待办'],
     ['nightly_paper_ingest', '拉取新论文入库'], ['sync_knowledge_and_audit', '同步知识库并聚合代码审计'],
     ['generate_report', '生成科研日报 / 周报'], ['enqueue_quota_task', '自动入队配额任务'],
-    ['scan_blogs', '刷新订阅技术博客'], ['broadcast_reminder', '发送定时研究提醒'],
+    ['harvest_provider_quota', '高缓存配额自治推进'], ['scan_blogs', '刷新订阅技术博客'], ['broadcast_reminder', '发送定时研究提醒'],
   ];
   const schedulePools = overview => [['auto', '自动路由'], ...poolOptions(overview)];
 
@@ -743,6 +841,7 @@
             field('任务说明', 'task_description'),
             checkbox('存在同名未完成任务时跳过', 'skip_if_open_duplicate', true),
           ].join(''))}
+          ${actionGroup('harvest_provider_quota', field('自治档案', 'harvest_profile_id', 'minimax_code') + select('工作策略', 'harvest_work_mode', HARVEST_MODES, 'auto') + number('单元上限', 'harvest_max_units', 16, 1, 200) + checkbox('允许探索', 'harvest_allow_explore', true))}
           ${actionGroup('scan_blogs', number('最小刷新间隔（小时）', 'min_interval_hours', 6, 1, 168))}
           ${actionGroup('broadcast_reminder', field('提醒内容', 'reminder_message'))}
           ${field('备注（可选）', 'notes')}
@@ -809,6 +908,8 @@
         renderKnowledge(state);
       }
       renderKnowledgeSummary(state);
+    } else if (state.tab === 'harvester') {
+      panel.innerHTML = harvesterView(state);
     } else if (state.tab === 'schedules') {
       renderSchedules(state);
     } else if (state.overview) {
@@ -1015,6 +1116,7 @@
     const jobs = [loadOverview(state)];
     if (state.tab === 'tasks') jobs.push(loadRubric(state));
     if (state.tab === 'knowledge') jobs.push(loadAudit(state));
+    if (state.tab === 'harvester') jobs.push(loadHarvester(state));
     if (state.tab === 'schedules') jobs.push(loadSchedules(state));
     if (state.query.q) jobs.push(search(state));
     if (state.docPath) jobs.push(preview(state));
@@ -1039,6 +1141,10 @@
       const nightlyIngest = url === CENTER + '/nightly-ingest/run';
       const ok = await request(state, 'mutation', url, {method, body, label, acceptUnavailable: nightlyIngest, receive(data) {
         receive?.(data);
+        if (url === CENTER + '/harvester/control' && data.reason) {
+          message = data.reason;
+          if (data.started === false) level = 'error';
+        }
         if (scheduledRun) {
           if (!data?.run) throw new Error('响应缺少执行记录');
           message = data.run.summary;
@@ -1119,6 +1225,9 @@
           skip_if_open_duplicate: input(form, 'skip_if_open_duplicate').checked};
         break;
       }
+      case 'harvest_provider_quota':
+        body.action_params = {profile_id: value(form, 'harvest_profile_id').trim(), work_mode: value(form, 'harvest_work_mode'), max_units: digit(form, 'harvest_max_units'), allow_explore: input(form, 'harvest_allow_explore').checked};
+        break;
       case 'scan_blogs':
         body.action_params = {min_interval_hours: digit(form, 'min_interval_hours')};
         break;
@@ -1139,6 +1248,7 @@
     if (!type) return;
     event.preventDefault();
     const control = event.submitter || form.querySelector('[data-qcc-action]');
+    if (type === 'harvester-profile') return submitHarvester(state, form, control);
     if (type === 'schedule') return submitSchedule(state, form, control);
     if (type === 'search') {
       const q = value(form, 'q').trim();
@@ -1197,6 +1307,7 @@
     find(state, '.qcc-body').scrollTop = 0;
     if (tab === 'tasks') return loadRubric(state);
     if (tab === 'knowledge') return loadAudit(state);
+    if (tab === 'harvester') return loadHarvester(state);
     if (tab === 'schedules') return loadSchedules(state);
   }
 
@@ -1224,6 +1335,7 @@
     if (!control) return;
     const data = control.dataset;
     if (data.qccTab) return selectTab(state, data.qccTab);
+    if (data.qccAction?.startsWith('harvester-')) return harvestAction(state, control);
     switch (data.qccAction) {
       case 'rubric-preset':
         return saveRubric(state, '/preset', 'POST', {preset_id: data.qccPreset}, '应用打分预设', control);
@@ -1403,7 +1515,7 @@
       <div id="qcc-status" role="status" hidden></div>
       <div class="qcc-body"><div id="qcc-panel" role="tabpanel" class="qcc-stack"></div></div>`;
     const state = {
-      modal, host, trigger, embedded, tab: tab || 'pools', overview: null, schedules: null, lastDispatch: null, requests: new Map(),
+      modal, host, trigger, embedded, tab: tab || 'pools', overview: null, schedules: null, harvester: null, harvesterPreview: null, graveyard: null, lastDispatch: null, requests: new Map(),
       rubric: null, rubricPresets: [], rubricPreview: '', availableProviders: {},
       query: {q: '', track: ''}, severity: '',
     };

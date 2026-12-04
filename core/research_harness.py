@@ -1119,7 +1119,7 @@ def build_default_research_tools(context: Optional[Dict[str, Any]] = None) -> Re
                              "time_of_day": _string(8),
                              "weekdays": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 6}, "maxItems": 7},
                              "interval_minutes": _integer(15, 10080), "window_hours": _string(16),
-                             "action_kind": {"type": "string", "enum": ["daily_work_briefing", "generate_report", "broadcast_reminder", "nightly_paper_ingest", "sync_knowledge_and_audit", "enqueue_quota_task", "scan_blogs"]},
+                             "action_kind": {"type": "string", "enum": ["daily_work_briefing", "generate_report", "broadcast_reminder", "nightly_paper_ingest", "sync_knowledge_and_audit", "enqueue_quota_task", "scan_blogs", "harvest_provider_quota"]},
                              "action_params": {"type": "object"}, "enabled": {"type": "boolean"}, "notes": {"type": "string", "maxLength": 500},
                          }, "action"), _manage_scheduled_tasks, read_only=False, max_output_chars=12000),
             ResearchTool("report_github_issue", "提交 GitHub Issue", "仅按用户明确要求向开发者反馈问题或建议。",

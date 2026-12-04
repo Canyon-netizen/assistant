@@ -739,7 +739,8 @@ def _run(pid, root, mode, max_units, allow_explore, dry_run, runner, event, plan
                 sync_knowledge_index(deliverables_root, root / 'quota_knowledge.db')
             except Exception:
                 pass
-    result = dict(profile_id=pid, phase=s['phase'], tokens=s['stats'].get('total_tokens', 0),
+    result = dict(profile_id=pid, started_at=datetime.fromtimestamp(now).astimezone().isoformat(),
+                  phase=s['phase'], tokens=s['stats'].get('total_tokens', 0),
                   cache_hit_rate_pct=s['stats'].get('cache_hit_rate_pct', 0), stats=s['stats'],
                   deliverables=deliverables, proposals_created=proposals_created, exhausted=s['exhausted'],
                   stopped_reason=stopped, last_error=s['last_error'], plan=summary)
@@ -802,7 +803,7 @@ class HarvesterManager:
             run_path = root / 'harvester/runs.jsonl'
             runs = []
             if run_path.exists():
-                for line in run_path.read_text(encoding='utf-8').splitlines()[-20:]:
+                for line in reversed(run_path.read_text(encoding='utf-8').splitlines()[-20:]):
                     try:
                         runs.append(json.loads(line))
                     except ValueError:

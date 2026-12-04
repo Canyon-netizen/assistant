@@ -20,6 +20,8 @@ except ImportError:  # Windows 通过单次 SQLite 写事务串行同步。
     fcntl = None
 
 SUBDIR_TRACKS = {
+    "project_advance": "project_advance",
+    "divergent": "divergent_ideation",
     "project_mega_dossiers": "project_mega_dossier",
     "mega_code_audits": "codebase_mega_audit",
     "four_part_notes": "four_part_backfill",

@@ -11,7 +11,7 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.backend.token_efficiency_api import _local
-from core import paper_scoring
+from core import harvester_planner, quota_harvester, paper_scoring
 from core import quota_command_center as center
 
 PoolId = Literal["minimax_5h", "codex_weekly", "antigravity_gemini", "antigravity_other"]
@@ -24,6 +24,41 @@ Details = Annotated[str, Field(max_length=4000)]
 
 class _Input(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class _HarvesterProfileUpsert(_Input):
+    name: Annotated[str, Field(min_length=1, max_length=100)] = None
+    pool_id: PoolId | Literal["custom"] = None
+    transport: Literal["cli_session", "http_anthropic", "http_openai"] = None
+    cli_provider: Literal["", "minimax_code", "codex_cli", "claude_code"] = None
+    base_url: Annotated[str, Field(max_length=2048)] = None
+    api_key_source: Literal["none", "app_config", "env"] = None
+    api_key_env: Annotated[str, Field(max_length=64)] = None
+    model: Annotated[str, Field(max_length=200)] = None
+    effort: Literal["low", "medium", "high"] = None
+    pacing_mode: Literal["rolling_harvest", "pre_reset_flush", "budget_capped_idle"] = None
+    work_mode: Literal["auto", "project_only", "explore_only"] = None
+    window_seconds: Annotated[int, Field(ge=300, le=2592000)] = None
+    active_hours: Annotated[str, Field(max_length=5)] = None
+    user_reserve_pct: Percent = None
+    pre_reset_flush_minutes: Annotated[int, Field(ge=0, le=1440)] = None
+    workers: Annotated[int, Field(ge=1, le=12)] = None
+    cache_ttl_seconds: Annotated[int, Field(ge=30, le=3600)] = None
+    max_units_per_run: Annotated[int, Field(ge=1, le=200)] = None
+    max_tokens_per_window: Tokens | None = None
+    yield_on_user_activity: bool = None
+    yield_cooldown_seconds: Annotated[int, Field(ge=10, le=3600)] = None
+    bundle_char_budget: Annotated[int, Field(ge=20000, le=950000)] = None
+    enabled: bool = None
+    notes: Annotated[str, Field(max_length=1000)] = None
+
+
+class _HarvesterControl(_Input):
+    action: Literal["preview_plan", "run_once", "start", "stop"]
+    profile_id: str = "minimax_code"
+    work_mode: Literal["auto", "project_only", "explore_only"] | None = None
+    max_units: Annotated[int, Field(ge=1, le=200)] | None = None
+    allow_explore: bool = True
 
 
 class _PoolUpdate(_Input):
@@ -222,6 +257,54 @@ def register_quota_command_routes(app: FastAPI) -> None:
     routes = APIRouter(prefix="/api/quota-center", dependencies=[Depends(_local_browser)],
                        route_class=_QuotaRoute)
 
+    @routes.get("/harvester/status")
+    def harvester_status():
+        return dict(status="ok", **quota_harvester.get_manager().status())
+
+    @routes.put("/harvester/profiles/{profile_id}")
+    def upsert_harvester_profile(profile_id: str, body: _HarvesterProfileUpsert):
+        try:
+            profile = quota_harvester.upsert_profile(profile_id, body.model_dump(exclude_unset=True))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return dict(status="ok", profile=profile)
+
+    @routes.delete("/harvester/profiles/{profile_id}")
+    def delete_harvester_profile(profile_id: str):
+        try:
+            removed = quota_harvester.delete_profile(profile_id)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if not removed:
+            raise HTTPException(404, "提供商档案不存在。")
+        return dict(status="ok", deleted_id=profile_id)
+
+    @routes.post("/harvester/control")
+    def harvester_control(body: _HarvesterControl):
+        try:
+            options = dict(work_mode=body.work_mode, max_units=body.max_units, allow_explore=body.allow_explore)
+            if body.action == "preview_plan":
+                res = quota_harvester.run_harvest_once(body.profile_id, **options, dry_run=True)
+            elif body.action == "run_once":
+                res = quota_harvester.get_manager().start_once_async(body.profile_id, **options, respect_pacing=False)
+            elif body.action == "start":
+                res = quota_harvester.get_manager().start_continuous(body.profile_id, work_mode=body.work_mode)
+            else:
+                res = dict(stopped=quota_harvester.get_manager().stop(body.profile_id))
+            return {**res, "status": "ok", "action": body.action, "profile_id": body.profile_id}
+        except KeyError as exc:
+            raise HTTPException(404, "提供商档案不存在。") from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @routes.get("/harvester/graveyard")
+    def harvester_graveyard():
+        return dict(status="ok", entries=harvester_planner.load_graveyard())
+
+    @routes.post("/harvester/graveyard/clear")
+    def clear_harvester_graveyard():
+        return dict(status="ok", cleared=harvester_planner.clear_graveyard())
+
     @routes.get("/overview")
     def overview():
         telemetry = center.read_telemetry()
@@ -327,6 +410,14 @@ def register_quota_command_routes(app: FastAPI) -> None:
             proposal = _record(state["proposals"], proposal_id)
             task = center.decide_proposal(state, proposal, promote_to_task=body.promote_to_task,
                                           **body.model_dump(exclude_unset=True, exclude={"promote_to_task"}))
+        if proposal["status"] in ("accepted", "rejected", "deferred"):
+            try:
+                harvester_planner.record_graveyard_entry(
+                    title=proposal["title"], summary=proposal.get("summary", ""),
+                    verdict=proposal["status"], reason=proposal.get("decision_note", ""),
+                    project_id=proposal.get("project_id", ""), source_pool=proposal.get("source_pool", ""))
+            except Exception:
+                pass
         return dict(status="ok", proposal=proposal, promoted_task=center.task_view(task) if task else None)
 
     @routes.post("/nightly-ingest/run")

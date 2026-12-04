@@ -107,6 +107,18 @@ async def _maybe_run_scheduled_tasks() -> None:
         logger.warning("自定义定时任务执行失败: %s", type(exc).__name__)
 
 
+async def _maybe_tick_quota_harvester() -> None:
+    """推进配额自治任务，失败时保留调度循环。"""
+    if os.environ.get("QUOTA_HARVESTER_ENABLED", "1") == "0":
+        return
+    try:
+        from core import quota_harvester
+
+        await asyncio.wait_for(asyncio.to_thread(quota_harvester.get_manager().tick_scheduled), timeout=15.0)
+    except Exception as exc:
+        logger.warning("配额自治推进调度失败: %s", exc)
+
+
 def _get_idle_detector() -> "IdleDetector":
     global _idle_detector
     if _idle_detector is None:
@@ -305,6 +317,7 @@ async def run_c8_scheduler():
             await _maybe_run_daily_papers()
             await _maybe_run_daily_blogs()
             await _maybe_run_scheduled_tasks()
+            await _maybe_tick_quota_harvester()
 
             # 1. 检查 IdleDetector
             if idle_detector.is_idle():
