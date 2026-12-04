@@ -426,10 +426,10 @@ def test_briefing_timeout_and_empty_model(monkeypatch):
         yield {'text': '过迟的输出'}
     monkeypatch.setattr(chat, 'iter_reply_deltas', reply)
     try:
-        text, mode = schedules._generate_briefing_with_llm({}, max_tasks=3, focus_prompt='',
-                                                        today_str='2026-12-04', timeout_s=.05)
+        text, mode, reason = schedules._generate_briefing_with_llm({}, max_tasks=3, focus_prompt='',
+                                                                today_str='2026-12-04', timeout_s=.05)
         assert started.is_set() and controls[0].stopped.is_set()
-        assert mode == 'fallback' and '过迟' not in text
+        assert mode == 'fallback' and '过迟' not in text and reason
     finally:
         release.set()
     monkeypatch.setattr(chat, 'iter_reply_deltas', lambda *a, **k: iter([]))

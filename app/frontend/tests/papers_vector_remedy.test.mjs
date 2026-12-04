@@ -29,7 +29,7 @@
  *
  * 运行: node app/frontend/tests/papers_vector_remedy.test.mjs
  */
-import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -135,7 +135,8 @@ test('★ 界面说的「默认 dry-run」与脚本真行为一致（不是只�
   // 用独立带块夹具走真实 CLI，并证明到达 dry_run 分支，任意异常不算通过。
   const folder = mkdtempSync(join(tmpdir(), 'remedy-dry-run-'));
   const db = join(folder, 'papers.db'), receipt = join(folder, 'receipt.json');
-  const python = join(ROOT, '.venv/bin/python');
+  const venvPython = join(ROOT, '.venv/bin/python');
+  const python = existsSync(venvPython) ? venvPython : 'python3';
   try {
     execFileSync(python, ['-c', 'import sqlite3,sys;c=sqlite3.connect(sys.argv[1]);c.executescript("CREATE TABLE chunks(id INTEGER PRIMARY KEY,text TEXT); CREATE TABLE embeddings(chunk_id INTEGER,model TEXT); INSERT INTO chunks VALUES(1,\'fixture body\');");c.commit();c.close()', db], {cwd:ROOT});
     const hash = () => createHash('sha256').update(readFileSync(db)).digest('hex');
