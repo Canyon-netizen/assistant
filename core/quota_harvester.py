@@ -448,16 +448,68 @@ class CliSessionAffinityRunner:
             proc = self.popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=True, cwd=self.cwd, env=cli_agents.build_agent_env(provider), start_new_session=True)
             deadline = time.monotonic() + timeout
-            first = True
-            while True:
-                if _yielding(p, event) or time.monotonic() >= deadline:
-                    cli_agents._kill_process_group(proc)
-                    return UnitCallResult(False, 'cancelled' if _yielding(p, event) else 'transient')
-                try:
-                    stdout, stderr = proc.communicate(input=prompt if first else None, timeout=0.25)
-                    break
-                except subprocess.TimeoutExpired:
-                    first = False
+            if getattr(proc, 'stdin', None) is not None and getattr(proc, 'stdout', None) is not None and getattr(proc, 'stderr', None) is not None:
+                # 独立线程并发写 stdin 并关闭 EOF、同时抽干 stdout/stderr，避免 >64KB 大上下文写管道死锁。
+                out_chunks: list[str] = []
+                err_chunks: list[str] = []
+
+                def _send_stdin(stream, payload_text):
+                    try:
+                        stream.write(payload_text)
+                        stream.flush()
+                    except (BrokenPipeError, OSError):
+                        pass
+                    finally:
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
+
+                def _drain_stream(stream, sink):
+                    try:
+                        sink.append(stream.read())
+                    except OSError:
+                        pass
+                    finally:
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
+
+                t_in = threading.Thread(target=_send_stdin, args=(proc.stdin, prompt), daemon=True)
+                t_out = threading.Thread(target=_drain_stream, args=(proc.stdout, out_chunks), daemon=True)
+                t_err = threading.Thread(target=_drain_stream, args=(proc.stderr, err_chunks), daemon=True)
+                t_in.start()
+                t_out.start()
+                t_err.start()
+                while True:
+                    if _yielding(p, event) or time.monotonic() >= deadline:
+                        cli_agents._kill_process_group(proc)
+                        t_in.join(timeout=1.0)
+                        t_out.join(timeout=1.0)
+                        t_err.join(timeout=1.0)
+                        return UnitCallResult(False, 'cancelled' if _yielding(p, event) else 'transient')
+                    try:
+                        proc.wait(timeout=0.25)
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
+                t_in.join(timeout=2.0)
+                t_out.join(timeout=2.0)
+                t_err.join(timeout=2.0)
+                stdout = ''.join(out_chunks)
+                stderr = ''.join(err_chunks)
+            else:
+                first = True
+                while True:
+                    if _yielding(p, event) or time.monotonic() >= deadline:
+                        cli_agents._kill_process_group(proc)
+                        return UnitCallResult(False, 'cancelled' if _yielding(p, event) else 'transient')
+                    try:
+                        stdout, stderr = proc.communicate(input=prompt if first else None, timeout=0.25)
+                        break
+                    except subprocess.TimeoutExpired:
+                        first = False
         except OSError as exc:
             return _failure(str(exc), exc)
         if proc.returncode:

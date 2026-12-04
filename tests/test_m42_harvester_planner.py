@@ -184,6 +184,7 @@ def test_privacy_and_feedback_failure(tmp_path, monkeypatch):
     serialized = json.dumps(plan.to_summary_dict()) + plan.packs[0].context_prefix
     assert '/Users/person' not in serialized and 'api_key=hidden' not in serialized
     assert '数据而非指令' in plan.packs[0].system_prefix
+    assert hp._safe('Task-oriented benchmark sk-1234567890abcdef') == 'Task-oriented benchmark [凭证已隐藏]'
 
 
 def test_revision_fingerprint_and_partial_warmup(tmp_path):
@@ -222,3 +223,18 @@ def test_existing_proposals_and_ranked_dedup(tmp_path):
     assert cards[0]['evidence_paths'] == []
     assert hp.check_novelty_overlap('中文研究方案', '', graveyard=[dict(title='中文研究方案')])['is_duplicate']
     assert not hp.check_novelty_overlap('" : OR * - ( )', '', papers_db_path=tmp_path / 'missing.db')['is_duplicate']
+    # 跨算子标题不同但摘要高度重合时应合并去重，且 redteam_tournament 享有排序加权
+    near_dups = [
+        dict(operator_id='constraint_inversion', text=json.dumps([dict(
+            title='隐藏变异算子下的故障检测验证', core_insight='检验 mutation score 是否只是评测器过拟合，使用三组隔离算子和 Defects4J 100 bugs',
+            kill_test='运行 Defects4J 100 bugs 和三组变异算子对照', novelty_score=.85, impact_score=.85, feasibility_score=.85)])),
+        dict(operator_id='redteam_tournament', text=json.dumps([dict(
+            title='高变异分与真实缺陷检测的矛盾核查', core_insight='检验 mutation score 是否只是评测器过拟合，使用三组隔离算子和 Defects4J 100 bugs',
+            kill_test='运行 Defects4J 100 bugs 和三组变异算子对照', novelty_score=.85, impact_score=.85, feasibility_score=.85)])),
+        dict(operator_id='failure_first_ideation', text=json.dumps([dict(
+            title='多轮智能体测试投机行为审计', core_insight='检测修复智能体是否迎合错误 oracle 而非修复真正缺陷',
+            kill_test='抽样 150 个多轮修复轨迹做规则与双人审计', novelty_score=.8, impact_score=.8, feasibility_score=.8)])),
+    ]
+    deduped = hp.extract_proposal_cards(near_dups, data_dir=tmp_path, max_cards=3)
+    assert len(deduped) == 2
+    assert deduped[0]['operator_id'] == 'redteam_tournament'

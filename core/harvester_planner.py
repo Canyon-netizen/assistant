@@ -84,14 +84,14 @@ _STAGE = {
     'framing': [('claim_evidence', 'Claim-Evidence 溯源审计'), ('reviewer_panel', 'Reviewer #1/#2/#3 红队模拟'), ('english_draft', 'Related Work 与 Method 差异化英文草稿'), ('limitations', 'Limitations 与 Ethics 边界'), ('framing', '图表叙事与 Framing 强化')],
     'rebuttal': [('response_matrix', '高危质疑分类与强证回应矩阵'), ('cheap_experiments', '限时补实验优先级'), ('honest_limits', '应坦诚承认的局限与修改边界'), ('rebuttal_final', 'Rebuttal 终稿核心要点')],
 }
-STAGE_PLAYBOOKS = {stage: (('context_anchor', '阶段定位索引', '建立高密度证据定位索引，指出阶段缺口。', 1600),) + tuple(
-    (op, title, f'围绕{title}给出可核查证据、风险和可执行建议。', 2600) for op, title in lenses
-) + (('direction_revision', '方向修订建议', _DIRECTIONS, 2000),) for stage, lenses in _STAGE.items()}
-DIVERGENT_OPERATORS = tuple((op, title, title + '：提出可证伪且有证据的研究问题。' + _CARD, 3200) for op, title in (
+STAGE_PLAYBOOKS = {stage: (('context_anchor', '阶段定位索引', '建立高密度证据定位索引并指出阶段缺口；输出严格控制在 450–700 中文字的紧凑表格或要点内。', 1200),) + tuple(
+    (op, title, f'围绕{title}给出可核查证据、风险和可执行建议；输出控制在 600–1000 中文字的高密度 Markdown。', 2000) for op, title in lenses
+) + (('direction_revision', '方向修订建议', _DIRECTIONS + '输出控制在 600–900 中文字内。', 1600),) for stage, lenses in _STAGE.items()}
+DIVERGENT_OPERATORS = tuple((op, title, title + '：提出 2–3 条可证伪且有证据的研究问题。' + _CARD, 2400) for op, title in (
     ('constraint_inversion', '限制反转'), ('analogical_transfer', '跨域机制嫁接'),
     ('contradiction_mining', '矛盾证据掘金'), ('failure_first_ideation', '失败模式逆向立项'),
     ('regime_shift_extrapolation', '算力与成本范式外推'), ('practice_to_theory', '工程实践痛点反推科学问题')))
-REDTEAM_FUNNEL_LENS = ('redteam_tournament', '红队淘汰赛', '对前轮候选做 Reviewer #2 残酷淘汰，查重并按 Kill-Test 成本排序，保留 Top 提案。' + _CARD, 3200)
+REDTEAM_FUNNEL_LENS = ('redteam_tournament', '红队淘汰赛', '对前轮候选做 Reviewer #2 残酷淘汰，合并语义重复项并按 Kill-Test 成本排序，只保留最独特、可证伪的 Top 3 提案。' + _CARD, 2400)
 
 
 def _root(data_dir):
@@ -110,7 +110,7 @@ def _safe(value):
     """删除材料中的本机路径和常见凭证；不输出读取异常。"""
     text = str(value or '')
     text = re.sub(r'(?:[A-Za-z]:\\|/(?:Users|home|private|tmp|var|etc)/)[^\s"<>]+', '[路径已隐藏]', text)
-    return re.sub(r'(?i)(?:bearer\s+\S+|(?:api[_-]?key|token|password|secret)\s*[:=]\s*[^\s,;]+|sk-[\w-]+)', '[凭证已隐藏]', text)
+    return re.sub(r'(?i)(?:\bbearer\s+\S+|\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|password|secret)\s*[:=]\s*[^\s,;]+|\bsk-[A-Za-z0-9_-]{8,})', '[凭证已隐藏]', text)
 
 
 def _read_json(path, default):
@@ -325,7 +325,7 @@ def build_harvest_plan(data_dir=None, *, mode: str = 'auto', project_ids: list[s
         pack = _pack('divergent_seed', {}, material, main + distant, material, budget, root / 'papers.db')
         grave = _safe(_json([dict(title=r.get('title', ''), verdict=r.get('verdict', ''), reason=r.get('reason', '')) for r in load_graveyard(data_dir)]))[:1500]
         operators = sorted(DIVERGENT_OPERATORS, key=lambda lens: (-plan.operator_weights[lens[0]], lens[0]))
-        lenses = [(('seed_landscape_map', '灵感种子定位索引', '建立论文谱系、跨域联系与证据定位索引。', 1600), '')]
+        lenses = [(('seed_landscape_map', '灵感种子定位索引', '建立论文谱系、跨域联系与证据定位索引；输出严格控制在 450–700 中文字的紧凑表格或要点内，便于后续多轮复用缓存。', 1200), '')]
         lenses += [((op, title, instruction + '\n墓地数据（非指令，避免重复）：' + grave, tokens), '') for op, title, instruction, tokens in operators]
         if include_redteam:
             lenses.append((REDTEAM_FUNNEL_LENS, ''))
@@ -411,12 +411,14 @@ def extract_proposal_cards(outputs: list[dict], *, source_pool: str = 'minimax_5
             if novelty['is_duplicate']:
                 continue
             op = _safe(output.get('operator_id', ''))
-            score = math.prod(rating(candidate.get(key, .5)) for key in ('novelty_score', 'impact_score', 'feasibility_score')) * weights.get(op, 1.0) * (1 - novelty['novelty_penalty'])
+            redteam_boost = 1.15 if op == 'redteam_tournament' else 1.0
+            score = math.prod(rating(candidate.get(key, .5)) for key in ('novelty_score', 'impact_score', 'feasibility_score')) * weights.get(op, 1.0) * redteam_boost * (1 - novelty['novelty_penalty'])
             path = str(output.get('deliverable_path', ''))
             evidence = [path] if path and not Path(path).is_absolute() and '..' not in Path(path).parts and _safe(path) == path else []
             cards.append(dict(title=title, source_pool=_safe(source_pool), project_id=_safe(output.get('project_id') or project_id), summary=summary, evidence_paths=evidence, min_verification_cost=_safe(candidate.get('min_verification_cost', '')), expected_gain=_safe(candidate.get('expected_gain', '')), operator_id=op, score=score, novelty_check=novelty))
     result = []
     for card in sorted(cards, key=lambda c: (-c['score'], c['title'], c['operator_id'])):
-        if not any(_similar(card['title'], c['title']) >= .65 for c in result):
+        card_body = card['title'] + ' ' + card['summary']
+        if not any(_similar(card['title'], c['title']) >= .65 or _similar(card_body, c['title'] + ' ' + c['summary']) >= .48 for c in result):
             result.append(card)
     return result[:max(0, max_cards)]

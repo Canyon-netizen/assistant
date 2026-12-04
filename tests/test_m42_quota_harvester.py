@@ -327,3 +327,29 @@ def test_runtime_app_key_and_stop(tmp_path, monkeypatch):
     for thread, _ in manager.jobs.values():
         thread.join(1)
         assert not thread.is_alive()
+
+
+def test_cli_runner_large_stdin_real_pipe_no_deadlock(monkeypatch):
+    # 超过 OS 64KB 管道缓冲区的大上下文必须完整写入并收到 EOF，绝不能在 communicate(timeout=0.25) 上死锁。
+    import subprocess
+    script = (
+        "import json, sys; data = sys.stdin.read(); "
+        "print(json.dumps({'output': f'len={len(data)}', 'sessionId': 's_pipe', "
+        "'usage': {'inputTokens': 100, 'outputTokens': 10, 'cacheReadTokens': 900}}))"
+    )
+    real_popen = subprocess.Popen
+    monkeypatch.setattr(h.cli_agents, 'find_agent_binary', lambda p: sys.executable)
+
+    def redirect_popen(args, **kw):
+        return real_popen([sys.executable, '-c', script], **kw)
+
+    big_pack = NS(pack_id='big', cache_group='big_g', system_prefix='SYS',
+                  context_prefix='X' * 300_000, char_count=300_003)
+    runner = h.CliSessionAffinityRunner(h.default_profiles()['minimax_code'], popen_fn=redirect_popen)
+    try:
+        res = runner.call_unit(big_pack, unit(0))
+    finally:
+        runner.close()
+    assert res.ok and res.output.startswith('len=300')
+    assert res.session_id == 's_pipe'
+    assert res.cache_hit_rate_pct == 90.0
