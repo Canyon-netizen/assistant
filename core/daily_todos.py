@@ -80,7 +80,7 @@ def record_briefing_recommendations(date_str, markdown, *, mode='llm', file_path
     with _file_lock(path.with_suffix('.lock')):
         state = _read(path)
         settings = state['settings']
-        parsed = extract_recommended_tasks(markdown, max_tasks=max_tasks if max_tasks is not None else settings['max_recommended_tasks'], default_due_time=settings['default_due_time'])
+        parsed = extract_recommended_tasks(markdown, max_tasks=max_tasks if max_tasks is not None else settings['max_recommended_tasks'], default_due_time=settings['default_due_time'], data_dir=data_dir)
         latest = dict(id='br_' + uuid4().hex[:10], date=date_str, generated_at=_now().isoformat(), mode=mode, fallback_reason=str(fallback_reason or '')[:200], markdown=markdown[:16000], file_path=str(file_path or ''), source=source)
         retained = [r for r in state['recommendations'] if r['date'] != date_str or r['status'] == 'accepted' or r.get('task_id')]
         norm = lambda s: ''.join(s.casefold().split())

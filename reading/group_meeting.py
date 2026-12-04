@@ -505,7 +505,42 @@ def _scope(packet: dict) -> list[str]:
     ]
 
 
-def render_markdown(packet: dict) -> str:
+def _custom_packet(packet, tpl, *, slides=False):
+    from core.format_templates import render_sections
+    contents = {'agenda': '\n'.join(_agenda(packet)), 'action_items': '- 【建议】记录要重读的章节、需要补核的结果与可比较的实验条件。', 'verification_scope': '\n'.join(_scope(packet))}
+    for key in ('problem_and_method','core_results','discussion','notes'):
+        blocks = []
+        for paper in packet['papers']:
+            if key == 'problem_and_method':
+                lines = [_metadata(paper), _paper_link(paper['url']), '值得讲 · ' + _md(paper['why_present']), *_evidence_lines(paper[key],tpl['empty_placeholder'])]
+            elif key == 'core_results': lines = _result_lines(paper)
+            elif key == 'discussion': lines = [_md(paper['project_relevance']), *['- '+_md(q) for q in paper['discussion_questions']]]
+            else:
+                lines = ['- ' + _md(n['kind']) + ' · ' + _md(n['paper_id']) + ' · ' + _md(n['created_at']) + (' · 版本对应关系未确认' if n['version_unconfirmed'] else '') + (' · 摘录有删节' if n['truncated'] else '') + '\n  - ' + _md(n['excerpt']) for n in paper['notes']]
+            if lines: blocks.append('### ' + _md(paper['title']) + '\n\n' + '\n'.join(lines))
+        contents[key] = '\n\n'.join(blocks)
+    result = render_sections(tpl,contents,{'title':_md(packet['title'])},separator='\n\n---\n\n' if slides else '\n\n')
+    if packet.get('mode') == 'notes_only': result += '\n笔记与原文预览模式。\n'
+    return ('---\nmarp: true\n---\n\n' if slides else '') + result
+
+
+def render_markdown(packet: dict, *, template=None, data_dir=None) -> str:
+    from core.format_templates import get_template
+    tpl = template or get_template('group_meeting', data_dir)
+    if template is None and not tpl.get('customized') and tpl.get('preset_id') == 'standard':
+        return _standard_render_markdown(packet)
+    return _custom_packet(packet,tpl)
+
+
+def render_slides_outline(packet: dict, *, template=None, data_dir=None) -> str:
+    from core.format_templates import get_template
+    tpl = template or get_template('group_meeting', data_dir)
+    if template is None and not tpl.get('customized') and tpl.get('preset_id') == 'standard':
+        return _standard_render_slides_outline(packet)
+    return _custom_packet(packet,tpl,slides=True)
+
+
+def _standard_render_markdown(packet: dict) -> str:
     """导出完整讲稿，保留每条作者摘录、纸面位置及笔记来源。"""
     lines = [f"# {_md(packet['title'])}", "", "## 议程 · 25 分钟", "", *_agenda(packet)]
     if packet["mode"] == "notes_only":
@@ -537,7 +572,7 @@ def render_markdown(packet: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def render_slides_outline(packet: dict) -> str:
+def _standard_render_slides_outline(packet: dict) -> str:
     """导出以 Markdown 分隔符分页的 Marp / Slidev 幻灯片大纲。"""
     pages = [f"# {_md(packet['title'])}\n\n组会 · 25 分钟", "\n".join(["# 议程", "", *_agenda(packet)])]
     for paper in packet["papers"]:

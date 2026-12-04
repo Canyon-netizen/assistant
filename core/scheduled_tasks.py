@@ -486,10 +486,10 @@ def _collect_briefing_context(data_dir) -> dict:
     return ctx
 
 
-def _format_local_briefing_fallback(ctx: dict, *, max_tasks: int, focus_prompt: str, today_str: str, fallback_reason: str = "") -> str:
+def _format_local_briefing_fallback(ctx: dict, *, max_tasks: int, focus_prompt: str, today_str: str, fallback_reason: str = "", data_dir=None) -> str:
     from core.briefing_format import format_fixed_local_briefing
     return format_fixed_local_briefing(ctx, max_tasks=max_tasks, focus_prompt=focus_prompt,
-                                       today_str=today_str, default_due_time=ctx.get("default_due_time", "18:00"), fallback_reason=fallback_reason)
+                                       today_str=today_str, default_due_time=ctx.get("default_due_time", "18:00"), fallback_reason=fallback_reason, data_dir=data_dir)
 
 
 def _briefing_error_reason(error):
@@ -505,7 +505,7 @@ def _briefing_error_reason(error):
 
 
 def _generate_briefing_with_llm(ctx: dict, *, max_tasks: int, focus_prompt: str,
-                                today_str: str, timeout_s: float = 75.0) -> tuple[str, str, str]:
+                                today_str: str, timeout_s: float = 75.0, data_dir=None) -> tuple[str, str, str]:
     from core.async_stream import StreamControl
     control = StreamControl()
     done = threading.Event()
@@ -513,7 +513,7 @@ def _generate_briefing_with_llm(ctx: dict, *, max_tasks: int, focus_prompt: str,
     error_reason = "模型暂不可用"
     from core.briefing_format import build_briefing_system_prompt
     system_prompt = build_briefing_system_prompt(max_tasks=max_tasks,
-        default_due_time=ctx.get("default_due_time", "18:00"), for_im_chat=False)
+        default_due_time=ctx.get("default_due_time", "18:00"), for_im_chat=False, data_dir=data_dir)
     user_prompt = f"日期：{today_str}\n用户自定义关注重点：{focus_prompt}\n本地上下文：\n" + json.dumps(ctx, ensure_ascii=False)
     def generate():
         nonlocal error_reason
@@ -543,7 +543,7 @@ def _generate_briefing_with_llm(ctx: dict, *, max_tasks: int, focus_prompt: str,
             logging.getLogger(__name__).warning("简报生成降级：%s", error_reason)
     finally:
         control.stop()
-    return _format_local_briefing_fallback(ctx, max_tasks=max_tasks, focus_prompt=focus_prompt, today_str=today_str, fallback_reason=error_reason), "fallback", error_reason
+    return _format_local_briefing_fallback(ctx, max_tasks=max_tasks, focus_prompt=focus_prompt, today_str=today_str, fallback_reason=error_reason, data_dir=data_dir), "fallback", error_reason
 
 
 def _execute_daily_work_briefing(job, params, data_dir) -> dict:
@@ -555,7 +555,7 @@ def _execute_daily_work_briefing(job, params, data_dir) -> dict:
     params = dict(params, focus_prompt=params["focus_prompt"] or settings["custom_focus"])
     ctx = _collect_briefing_context(data_dir)
     ctx["default_due_time"] = settings["default_due_time"]
-    options = dict(max_tasks=params["max_tasks"], focus_prompt=params["focus_prompt"], today_str=today_str)
+    options = dict(data_dir=data_dir, max_tasks=params["max_tasks"], focus_prompt=params["focus_prompt"], today_str=today_str)
     fallback_reason = ""
     try:
         generated = _generate_briefing_with_llm(ctx, **options)

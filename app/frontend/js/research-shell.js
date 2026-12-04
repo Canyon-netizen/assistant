@@ -220,6 +220,7 @@
         <label>每次简报推荐上限<input type="number" name="max_recommended_tasks" min="1" max="5" value="${esc(settings.max_recommended_tasks||3)}" required></label>
         <label>日常关注重点<input type="text" name="custom_focus" maxlength="500" value="${esc(settings.custom_focus||'')}"></label>
         <label class="shell-todo-checkbox"><input type="checkbox" name="ask_feishu_calendar"${settings.ask_feishu_calendar?' checked':''}>飞书推送简报/待办时询问是否加入飞书日历</label>
+        <button type="button" class="shell-button" data-home-action="todo-edit-template">🎨 自定义简报与文档模板</button>
         <p>飞书日历：${settings.feishu_calendar_authorized?'已授权':'未授权（会在飞书端先询问确认）'}</p><button type="submit" class="shell-button">保存设置</button>
       </form></div><p class="shell-todo-status" role="status"></p></section>`;
   }
@@ -282,6 +283,10 @@
   }
   function todoAction(target) {
     const a=target.dataset.homeAction, taskId=target.dataset.taskId, recId=target.dataset.recId;
+    if(a==='todo-edit-template') {
+      if(window.FormatTemplates?.open) return window.FormatTemplates.open({templateId: 'daily_briefing', trigger: target});
+      return toast('模板中心模块尚未加载', 'warn');
+    }
     if(a==='todo-toggle-settings') {
       todoSettingsOpen=!todoSettingsOpen;
       target.setAttribute('aria-expanded',String(todoSettingsOpen));
