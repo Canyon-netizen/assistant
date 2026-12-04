@@ -318,6 +318,7 @@ button {
   color: var(--brand);
   border: 1px solid var(--brand-border);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 [data-theme="dark"] .version-pill {
@@ -773,6 +774,7 @@ button {
   background: var(--gold-soft);
   color: var(--gold);
   border: 1px solid var(--gold-border);
+  white-space: nowrap;
 }
 
 .preview-excerpt {
@@ -818,6 +820,7 @@ button {
   font-weight: 700;
   padding: 3px 8px;
   border-radius: 6px;
+  white-space: nowrap;
 }
 
 .check-badge.verified {
@@ -1206,6 +1209,7 @@ button {
   background: var(--bg-subtle);
   color: var(--fg);
   border: 1px solid var(--border);
+  white-space: nowrap;
 }
 
 .skills-explorer {
@@ -1298,15 +1302,22 @@ button {
   border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-sm);
   display: grid;
-  grid-template-columns: 76px 240px 1fr;
+  grid-template-columns: minmax(108px, max-content) 232px 1fr;
   align-items: center;
-  gap: 16px;
+  gap: 18px;
 }
 
 .arch-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 108px;
+  white-space: nowrap;
+  flex-shrink: 0;
   font-size: 11.5px;
   font-weight: 700;
-  padding: 4px 10px;
+  line-height: 1.2;
+  padding: 6px 12px;
   border-radius: 999px;
   text-align: center;
   background: var(--brand-soft);
@@ -1876,7 +1887,7 @@ button {
   }
 
   .arch-layer {
-    grid-template-columns: 76px 1fr;
+    grid-template-columns: minmax(108px, max-content) 1fr;
   }
 
   .arch-layer span {

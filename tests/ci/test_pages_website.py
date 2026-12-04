@@ -63,6 +63,15 @@ def test_website_required_files_and_local_asset_links():
         target = (WEBSITE / ref[2:]).resolve()
         assert target.is_file(), f"相对资源引用悬空: {ref}"
 
+    css = (WEBSITE / "styles.css").read_text(encoding="utf-8")
+    arch_badge_block = re.search(r"\.arch-badge\s*\{([^}]*)\}", css)
+    assert arch_badge_block and "white-space: nowrap" in arch_badge_block.group(1), (
+        ".arch-badge 必须设置 white-space: nowrap 防止层级标签折成两行"
+    )
+    assert "grid-template-columns: 76px" not in css, (
+        ".arch-layer 第一列宽度不得回归过窄的 76px"
+    )
+
 
 def test_website_i18n_parity_and_helpers_via_node():
     node = shutil.which("node")
