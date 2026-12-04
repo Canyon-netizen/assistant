@@ -146,6 +146,7 @@ class SessionStore:
                 "created_at": s.get("created_at"),
                 "updated_at": s.get("updated_at"),
                 "preview": self._preview(s),
+                "project_id": (s.get("research_project") or {}).get("id", "") if isinstance(s.get("research_project"), dict) else "",
             })
 
         out.sort(key=lambda x: x.get("updated_at") or "", reverse=True)

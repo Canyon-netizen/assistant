@@ -7,6 +7,7 @@ import {Element} from './helpers/workflow-dom.mjs';
 const index = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const sidebar = index.match(/<aside id="activity"[^>]*>[\s\S]*?<\/aside>/)?.[0] || '';
 
+const overview = index.match(/<aside id="workspace-overview"[^>]*>[\s\S]*?<\/aside>/)[0];
 // 补齐共享 DOM 桩缺少的浏览器 API。布局尺寸由测试注入。
 const classes = node => node.className.split(/\s+/);
 Element.prototype.contains = function (node) {
@@ -46,7 +47,7 @@ function withBrowserState(node) {
 function harness() {
   const document = new Element('document');
   document.innerHTML = `<html><head></head><body>${sidebar.replace(/<svg\b[\s\S]*?<\/svg>/g, '')}
-    <main id="main">
+    ${overview.replace(/<svg\b[\s\S]*?<\/svg>/g, '')}<main id="main">
       <button id="shell-nav-toggle"></button>
       <section id="view-home" data-view-panel="home"></section>
       <div id="designer-banner"></div>
@@ -106,12 +107,14 @@ test('页面移除顶栏并保留侧栏、知识库与对话历史入口', () =>
   assert.doesNotMatch(index, /<[^>]+\bid=["']tabbar["']/);
   assert.match(sidebar, /<button[^>]*\bid="act-papers"[^>]*\bonclick="Papers\.openPanel\(\)"/);
   for (const id of ['sidebar-collapse-btn', 'sidebar-search-slot', 'sidebar-projects-tree',
-    'sidebar-runtime-slot', 'sidebar-utility-dock']) {
+    'sidebar-conversations-list', 'sidebar-utility-dock']) {
     assert.ok(sidebar.includes(`id="${id}"`), id);
   }
   for (const id of ['shell-nav-toggle', 'chat-history-collapse-btn', 'chat-history-expand-btn']) {
     assert.ok(index.includes(`id="${id}"`), id);
   }
+  assert.ok(overview.includes('id="sidebar-runtime-slot"'));
+  assert.ok(index.includes('id="workspace-header"'));
   assert.match(index, /<nav\b[^>]*class="kb-subtabs"/);
 });
 

@@ -1429,3 +1429,17 @@ dialog.ah-dialog::backdrop { opacity: 1; }
 #research-home .shell-head-actions [data-home-action="quick-guide"] { font-size:0; }
 #research-home .shell-head-actions [data-home-action="onboarding"]::after,
 #research-home .shell-head-actions [data-home-action="quick-guide"]::after { content:attr(aria-label); font-size:13px; }
+
+/* 品牌工具行、左下角工具坞与右侧概览栏徽标。 */
+#activity .shell-brand { padding-inline: 0; gap: 5px; flex-shrink: 0; }
+#activity .shell-brand-copy { min-width: 0; flex: 1; font-size: 13px; }
+#activity .shell-brand-copy small { font-size: 7px; white-space: nowrap; }
+#activity .shell-brand #sidebar-search-slot { width: 30px; margin: 0; flex-shrink: 0; }
+#activity .shell-brand #sidebar-search-slot button { width: 30px; padding: 3px; overflow: hidden; font-size: 10px; }
+#activity .shell-nav-bottom { margin-top: auto; flex-shrink: 0; }
+#activity .shell-utility-dock { display: flex; align-items: center; gap: 4px; width: 100%; }
+#activity .shell-utility-dock .activity-btn { flex: 0 0 28px; width: 28px; min-width: 28px; justify-content: center; padding-inline: 0; }
+#activity .shell-utility-dock #btn-settings { flex: 1 1 auto; width: auto; justify-content: flex-start; padding-inline: 10px; }
+#activity .shell-utility-dock #btn-settings > span { display: inline; }
+#workspace-overview .shell-studio-badge { flex: none; padding-inline: 5px; border-radius: 999px; background: var(--bg-hover); color: var(--fg-strong); font-size: 11px; }
+

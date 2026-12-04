@@ -69,46 +69,68 @@
         <button type="button" class="shell-icon-btn shell-sidebar-toggle" id="sidebar-collapse-btn" title="折叠侧栏 (⌘\)" aria-label="折叠侧栏" aria-controls="activity" aria-expanded="true">
           <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M7.5 3.5v13"/></svg>
         </button>
+        <div id="sidebar-search-slot" class="shell-search-slot"></div>
       </div>
-      <div id="sidebar-search-slot" class="shell-search-slot"></div>
+
+      <div class="shell-new-chat-wrap">
+        <button type="button" class="activity-btn shell-new-chat-btn" id="btn-new" title="新建对话 (⌘N)" aria-label="新建对话" onclick="createNewSession()">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          <span>新建对话</span>
+        </button>
+      </div>
 
       <div class="shell-nav-global" role="group" aria-label="全局导航">
-        <button class="activity-btn" id="act-home" data-activity="home" title="今天" onclick="setActivity('home')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"/></svg><span>今天</span></button>
-        <button class="activity-btn shell-product" id="act-discovery" data-activity="discovery" title="每日发现" onclick="ResearchShell.open('discovery')"><svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m16 8-2.5 5.5L8 16l2.5-5.5z"/></svg><span>每日发现</span></button>
-        <button class="activity-btn shell-product" id="act-papers" data-activity="papers" title="论文库与知识库" onclick="Papers.openPanel()"><svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="3" width="13" height="15" rx="2"/><path d="M4 7v12a2 2 0 0 0 2 2h10M11 8h5m-5 4h5"/></svg><span>知识库</span></button>
-        <div class="shell-nav-row shell-nav-row--chat">
-          <button class="activity-btn shell-product" id="act-chat" data-activity="chat" title="对话" onclick="setActivity('chat')" aria-label="对话"><svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 16a2 2 0 0 1-2 2H8l-5 3V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span>对话</span></button>
-          <button type="button" class="shell-nav-inline-action" id="btn-new" title="新建对话 (⌘N)" aria-label="新建对话" onclick="createNewSession()"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+        <button class="activity-btn shell-product" id="act-home" data-activity="home" title="今天" onclick="setActivity('home')">
+          <svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"/></svg>
+          <span>今天</span>
+        </button>
+        <button type="button" class="activity-btn shell-utility" id="act-automations" title="定时任务与简报" aria-label="定时任务" onclick="window.QuotaCommandCenter?.open?.({initialTab: 'schedules'})">
+          <svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          <span>定时任务</span>
+        </button>
+        <button class="activity-btn shell-product" id="act-papers" data-activity="papers" title="论文库与知识库" onclick="Papers.openPanel()">
+          <svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="3" width="13" height="15" rx="2"/><path d="M4 7v12a2 2 0 0 0 2 2h10M11 8h5m-5 4h5"/></svg>
+          <span>知识库</span>
+        </button>
+        <button class="activity-btn shell-utility" id="act-skills" data-activity="skills" title="技能库" onclick="setActivity('skills')" aria-label="技能库">
+          <svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3L4 14h7l-1 7 10-12h-7z"/></svg>
+          <span>技能与插件</span>
+        </button>
+      </div>
+
+      <div class="shell-sidebar-scroll">
+        <div class="shell-nav-section-head">
+          <button type="button" class="shell-nav-section-title" id="act-projects" data-activity="projects" title="全部项目与管理" onclick="setActivity('projects')">我的项目</button>
+          <button type="button" class="shell-nav-inline-action" id="sidebar-new-project-btn" title="新建项目" aria-label="新建项目" onclick="window.ProjectContext?.openNewProject?.() || window.ProjectWorkbench?.open?.()">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
         </div>
+        <div id="sidebar-projects-tree" class="shell-projects-tree" role="tree" aria-label="项目导航"></div>
+
+        <section class="shell-conversations-section">
+          <div class="shell-nav-section-head shell-conversations-head">
+            <button type="button" class="shell-nav-section-title activity-btn" id="act-chat" data-activity="chat" title="对话" aria-label="对话" onclick="setActivity('chat')">
+              <svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+              <span>对话</span>
+            </button>
+            <button type="button" class="shell-nav-inline-action" title="新建对话" aria-label="新建对话" onclick="createNewSession()">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+          </div>
+          <div id="sidebar-conversations-list" class="shell-conversations-list" role="list" aria-label="最近对话"></div>
+        </section>
       </div>
 
-      <div class="shell-nav-section-head">
-        <button type="button" class="shell-nav-section-title" id="act-projects" data-activity="projects" title="全部项目与管理" onclick="setActivity('projects')">我的项目</button>
-        <button type="button" class="shell-nav-inline-action" id="sidebar-new-project-btn" title="新建项目" aria-label="新建项目" onclick="window.ProjectContext?.openNewProject?.() || window.ProjectWorkbench?.open?.()">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-        </button>
-      </div>
-      <div id="sidebar-projects-tree" class="shell-projects-tree" role="tree" aria-label="项目导航"></div>
-
-      <span class="activity-spacer"></span>
       <div class="shell-nav-bottom">
-        <div class="shell-nav-sublabel">算力与控制</div>
-        <button type="button" class="activity-btn shell-studio-btn" id="nav-studio-gpu" title="实验室 GPU 服务器与防封号" data-studio-view="gpu" onclick="window.GpuClusterPanel?.open?.({trigger: this, initialTab: 'auto'})">
-          <svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></svg>
-          <span>算力集群 GPU</span>
-          <span class="shell-studio-badge" id="nav-gpu-badge" aria-hidden="true" hidden></span>
-        </button>
-        <button type="button" class="activity-btn shell-studio-btn" id="nav-studio-control" data-studio-view="superagent" title="Agent 与配额" onclick="window.SuperAgentConsole?.open?.({trigger: this})">
-          <svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="7" width="14" height="12" rx="3"/><path d="M12 7V4M9 12h.01M15 12h.01M9 16h6M5 12H3m16 0h2"/></svg>
-          <span>Agent 与配额</span>
-          <span class="shell-studio-badge-cluster" id="nav-control-badges"><span class="shell-studio-badge" id="nav-sa-badge" aria-hidden="true" hidden></span><span class="shell-studio-badge" id="nav-quota-badge" aria-hidden="true" hidden></span><span class="shell-studio-badge" id="nav-squads-badge" aria-hidden="true" hidden></span></span>
-        </button>
-        <div id="sidebar-runtime-slot" class="shell-runtime-slot"></div>
-        <div class="shell-utility-dock" id="sidebar-utility-dock" role="group" aria-label="工具">
-          <button class="activity-btn shell-utility" id="btn-monitor-side" title="运行监控" onclick="openMonitor()" aria-label="运行监控"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10 M10 20V4 M16 20v-7 M22 20H2"/></svg><span>运行监控</span></button>
-          <button class="activity-btn shell-utility" id="act-skills" data-activity="skills" title="技能库" onclick="setActivity('skills')" aria-label="技能库"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3L4 14h7l-1 7 10-12h-7z"/></svg><span>技能库</span></button>
-          <button class="activity-btn shell-utility" id="btn-theme" title="切换主题" onclick="cycleTheme()" aria-label="切换主题"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11z"/></svg><span>切换主题</span></button>
-          <button class="activity-btn shell-utility" id="btn-settings" title="设置" onclick="openSettings()" aria-label="设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8 M12 2v3 M12 19v3 M2 12h3 M19 12h3 M5 5l2 2 M17 17l2 2 M5 19l2-2 M17 7l2-2"/></svg><span>设置</span></button>
+        <div id="sidebar-utility-dock" class="shell-utility-dock">
+          <button class="activity-btn shell-utility" id="btn-settings" title="设置" onclick="openSettings()" aria-label="设置">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8 M12 2v3 M12 19v3 M2 12h3 M19 12h3 M5 5l2 2 M17 17l2 2 M5 19l2-2 M17 7l2-2"/></svg>
+            <span>设置</span>
+          </button>
+          <button class="activity-btn shell-utility" id="btn-theme" title="切换主题" onclick="cycleTheme()" aria-label="切换主题">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11z"/></svg>
+            <span>切换主题</span>
+          </button>
         </div>
         <div class="shell-account"><div class="activity-profile" id="activity-profile" role="button" tabindex="0" data-profile-current title="切换配置档案" onclick="typeof openProfileModal === 'function' ? openProfileModal() : (window.Chat &amp;&amp; Chat.toast('配置档案尚未就绪', 'warn'))" onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); this.click(); }">D</div><span>个人工作区<small>配置档案</small></span><button type="button" class="shell-version-pill" id="shell-app-version" title="软件版本与更新设置" aria-label="软件版本与更新设置" onclick="openSettings('about')">v1.1.3</button></div>
       </div>
@@ -118,6 +140,17 @@
       <button type="button" class="shell-corner-btn shell-corner-btn--left" id="shell-nav-toggle" aria-controls="activity" aria-expanded="false" aria-label="展开侧栏" title="展开侧栏 (⌘\)">
         <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M7.5 3.5v13"/></svg>
       </button>
+      <header id="workspace-header" class="workspace-header">
+        <nav id="workspace-breadcrumb" class="workspace-breadcrumb" aria-label="当前位置">科研工作区 / 今天</nav>
+        <div class="workspace-header-actions">
+          <button type="button" class="shell-icon-btn" id="workspace-issue-btn" title="向开发者反馈 / 提交 GitHub Issue" aria-label="向开发者反馈" onclick="window.GitHubIssueReporter?.open?.({trigger: this})">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/></svg>
+          </button>
+          <button type="button" class="shell-icon-btn" id="workspace-overview-toggle" title="展开/收起右侧概览栏" aria-label="展开/收起右侧概览栏" aria-controls="workspace-overview" aria-expanded="true" onclick="window.WorkspaceOverview?.toggle?.()">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
+          </button>
+        </div>
+      </header>
 
       <section id="view-home" class="view-panel hidden" data-view-panel="home" aria-label="今天">
         <div id="research-home" class="shell-content"></div>
@@ -441,6 +474,65 @@
         </div>
       </div>
     </main>
+    <aside id="workspace-overview" class="workspace-overview" aria-label="工作区概览">
+      <div class="wo-header">
+        <span class="wo-title">Overview</span>
+        <button type="button" class="shell-icon-btn" title="刷新概览" aria-label="刷新概览" onclick="window.WorkspaceOverview?.refresh?.()">↻</button>
+        <button type="button" class="shell-icon-btn" title="收起概览" aria-label="收起概览" onclick="window.WorkspaceOverview?.toggle?.(false)">×</button>
+      </div>
+
+      <section class="wo-section">
+        <h2>工作台与工具</h2>
+        <button class="wo-item activity-btn shell-product" id="act-discovery" data-activity="discovery" title="每日发现" onclick="ResearchShell.open('discovery')">
+          <svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m16 8-2.5 5.5L8 16l2.5-5.5z"/></svg>
+          <span>每日发现</span>
+        </button>
+        <button type="button" class="wo-item" data-wo-nav="reading" onclick="ResearchShell.open('reading')">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H10a2 2 0 0 1 2 2v14a1.5 1.5 0 0 0-1.5-1.5H4.5A2.5 2.5 0 0 1 2 15z"/><path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H14a2 2 0 0 0-2 2v14a1.5 1.5 0 0 1 1.5-1.5h6A2.5 2.5 0 0 0 22 15z"/></svg>
+          <span>文献与精读</span>
+        </button>
+        <button type="button" class="wo-item" data-wo-nav="files" onclick="setActivity('files')">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          <span>本地文件</span>
+        </button>
+        <button type="button" class="wo-item" data-wo-nav="paper" onclick="window.PaperStudio?.open?.({trigger: this})">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+          <span>构思与论文</span>
+        </button>
+        <button type="button" class="wo-item" data-wo-nav="code" onclick="window.CodeWorkbench?.open?.({trigger: this})">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 17 6-6-6-6"/><path d="M12 19h8"/></svg>
+          <span>代码与工作流</span>
+        </button>
+        <button type="button" class="wo-item activity-btn shell-studio-btn" id="nav-studio-gpu" title="实验室 GPU 服务器与防封号" data-studio-view="gpu" onclick="window.GpuClusterPanel?.open?.({trigger: this, initialTab: 'auto'})">
+          <svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></svg>
+          <span>算力集群 GPU</span>
+          <span class="shell-studio-badge" id="nav-gpu-badge" aria-hidden="true" hidden></span>
+        </button>
+        <button type="button" class="wo-item activity-btn shell-studio-btn" id="nav-studio-control" data-studio-view="superagent" title="Agent 与配额" onclick="window.SuperAgentConsole?.open?.({trigger: this})">
+          <svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="7" width="14" height="12" rx="3"/><path d="M12 7V4M9 12h.01M15 12h.01M9 16h6M5 12H3m16 0h2"/></svg>
+          <span>Agent 与配额</span>
+          <span class="shell-studio-badge-cluster" id="nav-control-badges"><span class="shell-studio-badge" id="nav-sa-badge" aria-hidden="true" hidden></span><span class="shell-studio-badge" id="nav-quota-badge" aria-hidden="true" hidden></span><span class="shell-studio-badge" id="nav-squads-badge" aria-hidden="true" hidden></span></span>
+        </button>
+      </section>
+
+      <section class="wo-section">
+        <h2>待办与审批 <span class="wo-count" id="overview-todos-count">0</span></h2>
+        <div id="overview-todos-list" class="wo-list"></div>
+      </section>
+
+      <section class="wo-section">
+        <h2>后台任务 <span class="wo-count" id="overview-bg-count">0</span></h2>
+        <div id="overview-bg-list" class="wo-list"></div>
+        <div id="sidebar-runtime-slot" class="shell-runtime-slot wo-runtime-slot"></div>
+        <div class="wo-footer-links">
+          <button class="activity-btn shell-utility" id="btn-monitor-side" title="运行监控" onclick="openMonitor()" aria-label="运行监控">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10 M10 20V4 M16 20v-7 M22 20H2"/></svg>
+            <span>运行监控</span>
+          </button>
+          <button type="button" onclick="window.GitHubIssueReporter?.open?.({trigger: this})">反馈 Issue</button>
+        </div>
+      </section>
+    </aside>
 
     <!-- 监控面板(模态)
          显隐由 class="open" 单一控制(css/cursor.css 的 .mp-bg / .mp-bg.open 基础
@@ -623,6 +715,7 @@
        warning 覆盖层由 onboarding.js 内部的 _obEnsureWarningOverlay/_obEnsureWarningCSS 注入,
        不在本文件留静态节点,避免污染 components/onboarding.html -->
   <script src="/static/js/github-issue-reporter.js" defer></script>
+  <script src="/static/js/workspace-overview.js" defer></script>
   <script src="/static/js/onboarding.js" defer></script>
   <script src="/static/js/settings-search.js" defer></script>
   <script src="/static/js/quick-guide.js" defer></script>

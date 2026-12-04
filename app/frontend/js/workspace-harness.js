@@ -140,8 +140,8 @@
     :root[data-harness-density] #composer .composer-wrap {padding-block:calc(var(--wh-pad) / 2);}
     :root[data-harness-density] #empty-state .suggestion-chips {gap:var(--wh-gap);}
     #activity > .wh-collapsed-toggle {flex:none; order:10003; text-align:start;}
-    #activity .activity-btn[hidden] {display:none !important;}
-    #activity .wh-nav-badge {margin-inline-start:auto; max-width:40%; overflow:hidden; text-overflow:ellipsis;}
+    #activity .activity-btn[hidden], #workspace-overview .activity-btn[hidden] {display:none !important;}
+    #activity .wh-nav-badge, #workspace-overview .wh-nav-badge {margin-inline-start:auto; max-width:40%; overflow:hidden; text-overflow:ellipsis;}
     .wh-cockpit {
       margin-block-end:16px; min-width:0; font-size:13px; line-height:1.5;
       color:var(--fg); container-type:inline-size;
@@ -265,13 +265,16 @@
   function captureFactorySnapshot() {
     if (factory) return;
     const nav = el('activity');
+    const overview = el('workspace-overview');
+    const navRoots = [nav, overview].filter(Boolean);
+    const inNav = item => item && navRoots.some(root => root.contains(item));
     const brand = document.querySelector('.shell-brand');
     const input = el('input');
     factory = {
       brand: captureLabel(brand?.querySelector('div') || brand),
-      nav, empty: captureEmpty(), input, placeholder: input?.getAttribute('placeholder'),
+      nav, overview, navRoots, empty: captureEmpty(), input, placeholder: input?.getAttribute('placeholder'),
       drawer: currentLayout().drawer,
-      navItems: NAV_IDS.map(el).filter(item => item && nav?.contains(item)).map(item => ({
+      navItems: NAV_IDS.map(el).filter(inNav).map(item => ({
         item,
         label: captureLabel(Array.from(item.children).find(child => child.tagName === 'SPAN') || item),
         hidden: item.getAttribute('hidden'), ariaLabel: item.getAttribute('aria-label'), title: item.getAttribute('title'),
@@ -303,9 +306,10 @@
   function applyNavigation(overrides) {
     const rows = new Map(list(overrides).filter(row => row && NAV_IDS.includes(row.id)).map(row => [row.id, row]));
     const collapsed = [];
+    const inNav = item => factory.navRoots?.some(root => root.contains(item));
     factory.nav?.querySelector('.wh-collapsed-toggle')?.remove();
     for (const snapshot of factory.navItems) {
-      if (!factory.nav?.contains(snapshot.item)) continue;
+      if (!inNav(snapshot.item)) continue;
       restoreNavItem(snapshot);
       const {item, label} = snapshot;
       const row = rows.get(item.id);
@@ -366,11 +370,11 @@
     // 对话和新建按钮同行，按整行排序。项目树及底部工具保留各自分组。
     const globalIds = PRODUCT_NAV_IDS.filter(id => id !== 'act-projects');
     const navCss = globalIds.some(id => navOrders.has(id)) ? globalIds.map((id, index) => {
-      const selector = id === 'act-chat' ? '.shell-nav-row--chat' : `#${id}`;
+      const selector = `#${id}`;
       return `#activity .shell-nav-global > ${selector} {order:${navOrders.get(id) ?? index};}`;
     }).join('') : '';
     const utilityCss = UTILITY_NAV_IDS.some(id => navOrders.has(id)) ? `
-      #activity .shell-nav-bottom > #nav-studio-control {order:1;}
+      #workspace-overview .wo-section > #nav-studio-control {order:1;}
       #activity .shell-nav-bottom > :is(#sidebar-runtime-slot,#sidebar-utility-dock,.shell-account) {order:${MAX_NAV_ORDER + 1};}
       #activity .shell-utility-dock #act-skills {order:1;}
       #activity .shell-utility-dock :is(#btn-theme,#btn-settings,#shell-guide-trigger) {order:${MAX_NAV_ORDER + 1};}

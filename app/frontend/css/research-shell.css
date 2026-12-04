@@ -1732,4 +1732,70 @@ button.shell-status-card:hover { background:var(--bg-input); }
 .shell-todo-fallback { padding:10px 12px; border-radius:8px; background:var(--bg-input); color:var(--fg-dim); font-size:13px; line-height:1.7; }
 .shell-home-note { font-size:12px; color:var(--fg-dim); line-height:1.7; }
 
+/* 三栏对话优先工作区。 */
+:root { --overview-width: 264px; }
+#app { background: var(--bg-sidebar); grid-template-columns: var(--cursor-sidebar-width, 244px) minmax(0, 1fr) var(--overview-width, 264px); grid-template-areas: "activity main overview" "status status status"; grid-template-rows: minmax(0, 1fr) 28px; }
+#main { margin: 8px 8px 8px 0; border-radius: 12px; border: 1px solid var(--border); background: var(--bg); box-shadow: 0 1px 3px color-mix(in srgb, var(--fg-strong) 5%, transparent); }
+#workspace-overview { grid-area: overview; margin: 8px 8px 8px 0; border-radius: 12px; border: 1px solid var(--border); background: var(--bg-elevated); padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; min-height: 0; min-width: 0; }
+body.shell-sidebar-collapsed #app { grid-template-columns: 0px minmax(0, 1fr) var(--overview-width, 264px); }
+body.shell-sidebar-collapsed #activity { display: none; }
+body:is(.overview-collapsed, .copilot-docked) #app { grid-template-columns: var(--cursor-sidebar-width, 244px) minmax(0, 1fr) 0px; }
+body:is(.overview-collapsed, .copilot-docked) #workspace-overview, #workspace-overview[hidden] { display: none; }
+body.shell-sidebar-collapsed:is(.overview-collapsed, .copilot-docked) #app { grid-template-columns: 0px minmax(0, 1fr) 0px; }
+#workspace-header { height: 40px; flex: 0 0 40px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 14px; min-width: 0; }
+.workspace-breadcrumb { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-dim); font-size: 12px; }
+.workspace-header-actions { display: flex; flex-shrink: 0; gap: 4px; }
+body:not(.copilot-docked) .workspace-header-actions { padding-right: 38px; }
+body.shell-sidebar-collapsed #workspace-header { padding-left: 42px; }
+.shell-sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+#activity .shell-projects-tree { flex: 0 0 auto; overflow: visible; }
+.shell-new-chat-wrap { padding: 4px 0 8px; flex-shrink: 0; }
+#activity .shell-new-chat-btn { width: 100%; border-radius: 8px; background: var(--bg-active); border: 1px solid var(--border); justify-content: flex-start; color: var(--fg-strong); }
+#activity .shell-new-chat-btn:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+#activity .shell-nav-section-title.activity-btn { width: auto; height: 24px; min-height: 24px; padding: 0 6px; gap: 6px; font-size: 11px; font-weight: 600; color: var(--fg-dim); border-radius: 5px; }
+#activity .shell-nav-section-title.activity-btn svg { width: 13px; height: 13px; }
+#activity .shell-nav-section-title.activity-btn::before { display: none; }
+.shell-conversation { display: flex; align-items: center; border-radius: 6px; }
+.shell-conversation > button { border: 0; background: transparent; color: var(--fg); cursor: pointer; padding: 6px 6px; font-size: 12.5px; }
+.shell-conversation > button:first-child { display: flex; gap: 8px; align-items: center; min-width: 0; flex: 1; text-align: left; }
+.shell-conversation span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.shell-conversation time { color: var(--fg-dim); font-size: 10px; flex-shrink: 0; }
+.shell-conversation .shell-conversation-delete { opacity: 0; color: var(--fg-dim); }
+.shell-conversation:hover, .shell-conversation.is-active { background: var(--bg-active); }
+.shell-conversation:hover .shell-conversation-delete, .shell-conversation:focus-within .shell-conversation-delete { opacity: 1; }
+.wo-header { display: flex; align-items: center; gap: 4px; }
+.wo-title { font-weight: 600; font-size: 13px; color: var(--fg-strong); flex: 1; }
+.wo-section { display: flex; flex-direction: column; gap: 3px; padding: 8px 0; border-top: 1px solid var(--border); }
+.wo-section h2 { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 500; color: var(--fg-dim); margin: 0 0 6px; }
+.wo-count { border: 1px solid var(--border); border-radius: 5px; padding: 0 5px; font-size: 10px; color: var(--fg-dim); }
+#workspace-overview .wo-item, .wo-item { display: flex; align-items: center; gap: 8px; width: 100%; height: auto; min-height: 30px; padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--fg); text-align: left; cursor: pointer; font-size: 12.5px; }
+.wo-item:hover { background: var(--bg-hover); color: var(--fg-strong); }
+.wo-item.active { background: var(--bg-active); color: var(--fg-strong); font-weight: 600; }
+.wo-item svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; color: var(--fg-dim); }
+.wo-item:hover svg, .wo-item.active svg { color: var(--fg-strong); }
+.wo-item span { min-width: 0; overflow-wrap: anywhere; }
+.wo-list p, .wo-item small { display: block; font-size: 11px; color: var(--fg-dim); margin: 2px 0 0; }
+.wo-footer-links { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--border); }
+.wo-footer-links button { background: transparent; border: 0; color: var(--fg-dim); font-size: 11px; cursor: pointer; padding: 4px 6px; border-radius: 5px; }
+.wo-footer-links button:hover { background: var(--bg-hover); color: var(--fg-strong); }
+.wo-footer-links .activity-btn { width: auto; height: auto; min-height: 24px; padding: 4px 6px; gap: 6px; font-size: 11px; }
+.wo-footer-links svg { width: 13px; height: 13px; }
+#workspace-overview .activity-btn[hidden] { display: none; }
+body[data-active-view="chat"]:not(.copilot-docked) #main:has(> #view-history:not(.hidden)) > #workspace-header { grid-column: 2; grid-row: 1; }
+body[data-active-view="chat"]:not(.copilot-docked) #main:has(> #view-history:not(.hidden)) { grid-template-rows: 40px auto minmax(0, 1fr) auto; }
+body[data-active-view="chat"]:not(.copilot-docked) #main:has(> #view-history:not(.hidden)) > #designer-banner { grid-row: 2; }
+body[data-active-view="chat"]:not(.copilot-docked) #main:has(> #view-history:not(.hidden)) > #messages { grid-row: 3; }
+body[data-active-view="chat"]:not(.copilot-docked) #main:has(> #view-history:not(.hidden)) > #composer { grid-row: 4; }
+@media (max-width: 1024px) {
+  #app, body:is(.overview-collapsed, .copilot-docked) #app { grid-template-columns: var(--cursor-sidebar-width, 244px) minmax(0, 1fr) 0px; }
+  #workspace-overview { display: none; }
+  body.shell-sidebar-collapsed #app { grid-template-columns: 0px minmax(0, 1fr) 0px; }
 }
+@media (max-width: 768px) {
+  #app, body:is(.overview-collapsed, .copilot-docked) #app { grid-template-columns: minmax(0, 1fr); grid-template-areas: "main" "status"; }
+  #main { margin: 6px; }
+  #workspace-header { padding-left: 42px; }
+}
+
+}
+

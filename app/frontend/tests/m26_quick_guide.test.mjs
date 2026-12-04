@@ -11,6 +11,7 @@ const html = read('../index.html');
 const fragment = (tag, id) => html.match(new RegExp(`<${tag} id="${id}"[^>]*>[\\s\\S]*?<\/${tag}>`))[0];
 const stripIcons = markup => markup.replace(/<svg\b[\s\S]*?<\/svg>/g, '');
 const sidebar = stripIcons(fragment('aside', 'activity'));
+const overview = stripIcons(fragment('aside', 'workspace-overview'));
 const legacyTopbar = '<header id="tabbar"><button id="legacy-chat">对话</button>' +
   '<button id="legacy-new">新建对话</button></header>';
 const emptyState = html.match(/<div class="empty-state" id="empty-state">[\s\S]*?\n {8}<\/div>/)[0];
@@ -96,7 +97,7 @@ function harness({native = true, userAgent = 'Macintosh; Mac OS X', storage = ne
   const panels = views.map(view => `<section class="view-panel" data-view-panel="${view}">
     <div class="shell-content"><h1>${view}</h1></div></section>`).join('');
   const navigation = legacy ? sidebar.replace('id="sidebar-utility-dock"', '') : sidebar;
-  document.innerHTML = `<head></head><body>${navigation}<main id="main">${legacy ? legacyTopbar : ''}${panels}
+  document.innerHTML = `<head></head><body>${navigation}${overview}<main id="main">${legacy ? legacyTopbar : ''}${panels}
     <div id="messages">${emptyState}</div>
     <textarea id="input"></textarea><input id="search"><select id="select"></select>
     <div contenteditable="true"><span id="editable-child">草稿</span></div>
@@ -117,6 +118,7 @@ function harness({native = true, userAgent = 'Macintosh; Mac OS X', storage = ne
   };
   const el = document.getElementById = id => document.querySelector('#' + id);
   el('activity').rect = {right: 220};
+  el('workspace-overview').rect = {left: 936, right: 1200};
   const events = new Map();
   const observed = new Map();
   const calls = [];
@@ -416,7 +418,7 @@ test('侧栏委托悬停和聚焦读取实时说明，保留原按钮的属性�
   product.querySelector('span').appendChild(small);
   const settings = h.el('btn-settings');
   settings.setAttribute('aria-label', '学科设置');
-  const snapshot = () => nav.querySelectorAll('button').map(node => ({
+  const snapshot = () => [nav, h.el('workspace-overview')].flatMap(root => root.querySelectorAll('button')).map(node => ({
     title: node.getAttribute('title'), ariaLabel: node.getAttribute('aria-label'), text: node.textContent,
     attributes: node.getAttribute('aria-describedby'), children: [...node.children],
   }));
@@ -432,14 +434,22 @@ test('侧栏委托悬停和聚焦读取实时说明，保留原按钮的属性�
   assert.equal(tooltip.hidden, true);
   await studio.emit('focusin');
   assert.equal(tooltip.textContent, studio.getAttribute('title'));
+  assert.equal(tooltip.style.left, '28px');
+  await studio.emit('mouseover');
+  assert.equal(tooltip.style.left, '28px');
+  await studio.emit('mouseout');
   await studio.emit('focusout');
   assert.equal(tooltip.hidden, true);
   for (const [id, purpose] of [
     ['btn-monitor-side', /服务状态/], ['act-skills', /科研技能/], ['btn-theme', /浅色与深色/], ['btn-settings', /配置模型/],
   ]) {
     const tool = h.el(id);
+    await tool.emit('mouseover');
+    assert.equal(tooltip.hidden, false);
+    await tool.emit('mouseout');
     await tool.emit('focusin');
     assert.equal(tooltip.hidden, false);
+    assert.equal(tooltip.style.left, id === 'btn-monitor-side' ? '28px' : '228px');
     assert.ok(tooltip.textContent.startsWith(tool.getAttribute('aria-label')));
     assert.match(tooltip.textContent, purpose);
     await tool.emit('focusout');
@@ -728,7 +738,7 @@ test('命令搜索与使用指南各自在侧栏槽位挂载，并保留快捷�
   assert.equal(guide.parentNode, h.el('sidebar-utility-dock'));
   assert.equal(guide.getAttribute('aria-keyshortcuts'), '?');
   assert.deepEqual(guide.parentNode.children.map(button => button.id),
-    ['btn-monitor-side', 'act-skills', 'shell-guide-trigger', 'btn-theme', 'btn-settings']);
+    ['btn-settings', 'shell-guide-trigger', 'btn-theme']);
 });
 
 test('工具坞自动为五个图标建立等宽列，窄屏隐藏侧栏时可从主画布唤回', () => {

@@ -36,9 +36,8 @@ test('无顶栏壳层依次呈现品牌、全局导航、项目树和底部控�
   const sidebar=html.match(/<aside id="activity"[^>]*>[\s\S]*?<\/aside>/)[0];
   assert.doesNotMatch(html, /<[^>]+\bid="tabbar"/);
   assert.match(html, /<main id="main">\s*<button[^>]+id="shell-nav-toggle"[^>]+aria-controls="activity"/);
-  const landmarks=['class="shell-brand"','id="sidebar-search-slot"','class="shell-nav-global"',
-    'class="shell-nav-section-head"','id="sidebar-projects-tree"','class="shell-nav-bottom"',
-    'id="sidebar-runtime-slot"','id="sidebar-utility-dock"','class="shell-account"'];
+  const landmarks=['class="shell-brand"','id="sidebar-search-slot"','class="shell-new-chat-wrap"','class="shell-nav-global"',
+    'class="shell-nav-section-head"','id="sidebar-projects-tree"','id="sidebar-conversations-list"','class="shell-nav-bottom"','id="sidebar-utility-dock"','class="shell-account"'];
   const indexes=landmarks.map(marker=>sidebar.indexOf(marker));
   assert.ok(indexes.every((index,i)=>index>=0 && (!i || index>indexes[i-1])));
   assert.match(sidebar, /Nexus<small>AI PROJECT WORKSPACE<\/small>/);
@@ -46,10 +45,12 @@ test('无顶栏壳层依次呈现品牌、全局导航、项目树和底部控�
   assert.match(sidebar, /id="sidebar-projects-tree"[^>]*role="tree"/);
   assert.match(button('act-projects'), />我的项目<\/button>/);
   assert.match(button('sidebar-new-project-btn'), /ProjectContext\?\.openNewProject/);
-  const global=sidebar.slice(indexes[2],indexes[3]);
+  const global=sidebar.slice(indexes[3],indexes[4]);
   assert.deepEqual([...global.matchAll(/<button[^>]*id="([^"]+)"/g)].map(match=>match[1]),
-    ['act-home','act-discovery','act-papers','act-chat','btn-new']);
+    ['act-home','act-automations','act-papers','act-skills']);
   assert.match(button('act-papers'), /title="论文库与知识库" onclick="Papers\.openPanel\(\)"/);
+  const overview = html.match(/<aside id="workspace-overview"[^>]*>[\s\S]*?<\/aside>/)[0];
+  for(const id of ['act-discovery','nav-studio-gpu','nav-studio-control','sidebar-runtime-slot']) assert.ok(overview.includes('id="'+id+'"'));
   assert.match(button('btn-new'), /onclick="createNewSession\(\)"/);
 });
 
@@ -113,7 +114,6 @@ test('阅读与构思保留独立工作台容器',()=>{
 test('对话历史可折叠，切走自动隐藏，回到对话恢复展开状态',()=>{
   const h=harness();
   h.click('act-chat');
-  h.click('chat-history-collapse-btn');
   assert.deepEqual(h.visible(),['chat']);
   assert.equal(h.byId['chat-history-expand-btn'].getAttribute('aria-expanded'),'false');
   h.click('chat-history-expand-btn');
@@ -123,6 +123,8 @@ test('对话历史可折叠，切走自动隐藏，回到对话恢复展开状�
   assert.deepEqual(h.visible(),['home']);
   h.click('act-chat');
   assert.deepEqual(h.visible(),['chat','history']);
+  h.click('chat-history-collapse-btn');
+  assert.deepEqual(h.visible(),['chat']);
 });
 
 test('桌面折叠和窄屏抽屉同步两个侧栏按钮的展开状态',()=>{

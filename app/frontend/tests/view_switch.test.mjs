@@ -284,6 +284,8 @@ ok('所有视图面板都在',
   '缺: ' + wantPanels.filter((n) => panelNames.indexOf(n) === -1).join(',') + '｜实到: ' + panelNames.join(','));
 ok('解析出 ≥ 9 个活动栏按钮', parsed.buttons.length >= 9, '解析到 ' + parsed.buttons.length + ' 个');
 const sidebar = htmlSrc.match(/<aside id="activity"[^>]*>[\s\S]*?<\/aside>/)?.[0] || '';
+const overview = htmlSrc.match(/<aside id="workspace-overview"[^>]*>[\s\S]*?<\/aside>/)[0];
+const overviewButtons = MiniDom.parseHtml(overview).buttons;
 const sidebarButtons = MiniDom.parseHtml(sidebar).buttons;
 const globalRoutes = [
   ['act-home', "setActivity('home')"],
@@ -293,11 +295,11 @@ const globalRoutes = [
   ['act-skills', "setActivity('skills')"],
 ];
 for (const [id, onclick] of globalRoutes) {
-  ok('侧栏全局入口 ' + id, sidebarButtons.some(button => button.id === id && button.onclick === onclick));
+  ok('侧栏全局入口 ' + id, (id === 'act-discovery' ? overviewButtons : sidebarButtons).some(button => button.id === id && button.onclick === onclick));
 }
 ok('项目区标题打开全部项目', /<button[^>]*id="act-projects"[^>]*onclick="setActivity\('projects'\)"/.test(sidebar));
 ok('侧栏保留 GPU 与 Agent 入口', ['nav-studio-gpu', 'nav-studio-control'].every(id =>
-  sidebarButtons.some(button => button.id === id && button.onclick && button.cls.includes('shell-studio-btn'))));
+  overviewButtons.some(button => button.id === id && button.onclick && button.cls.includes('shell-studio-btn'))));
 
 const knowledgeTabs = [...htmlSrc.matchAll(/<nav class="kb-subtabs"[^>]*>([\s\S]*?)<\/nav>/g)];
 ok('知识库两页均可往返文档与笔记、本地索引',

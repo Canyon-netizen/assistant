@@ -10,6 +10,7 @@ const source = readFileSync(new URL('../js/workspace-harness.js', import.meta.ur
 const index = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const factoryNav = index.match(/<aside id="activity"[\s\S]*?<\/aside>/)[0]
   .replace(/<([a-z]+)([^<>]*?)\/>/g, '<$1$2></$1>');
+const factoryOverview = index.match(/<aside id="workspace-overview"[\s\S]*?<\/aside>/)[0].replace(/<([a-z]+)([^<>]*?)\/>/g, '<$1$2></$1>');
 const factoryEmpty = index.match(/<div class="empty-state" id="empty-state">[\s\S]*?(?=<div class="empty-stats">)/)[0] + '</div>';
 const factoryInput = index.match(/<textarea\s+id="input"[\s\S]*?<\/textarea>/)[0];
 
@@ -158,7 +159,7 @@ function presets() {
 
 function harness(answer = () => { throw Error('后端离线'); }, {home = true} = {}) {
   const document = new Element('document');
-  document.innerHTML = `<html><head></head><body>${factoryNav}
+  document.innerHTML = `<html><head></head><body>${factoryNav}${factoryOverview}
     <main id="main">${home ? '<section id="view-home"><div id="research-home"><h1>今天</h1></div></section>' : ''}
     <div id="messages">${factoryEmpty}</div>
     <div id="composer"><div class="composer-wrap">${factoryInput}</div></div></main>
@@ -171,7 +172,7 @@ function harness(answer = () => { throw Error('后端离线'); }, {home = true} 
   const el = document.getElementById = id => document.querySelector('#' + id);
   document.createElement = tag => new Element(tag);
   document.createTextNode = value => new TextNode(value);
-  for (const nav of el('activity').querySelectorAll('button')) cssom(nav);
+  for (const nav of document.querySelectorAll('button')) cssom(nav);
   const calls = [], effects = [], copied = [], observers = [];
   const input = el('input');
   input.value = '未发送的草稿';
@@ -223,7 +224,7 @@ test('套用学科工作台，实时调整原导航与对话，并渲染全部�
   assert.equal(projects.getAttribute('onclick'), button);
   assert.ok(svg);
   assert.equal(chat.querySelector('svg'), svg);
-  assert.match(h.wh('runtime-style').textContent, /\.shell-nav-global > \.shell-nav-row--chat \{order:0;/);
+  assert.match(h.wh('runtime-style').textContent, /\.shell-nav-global > #act-home \{order:1;/);
   assert.equal(h.el('btn-monitor-side').hidden, true);
   assert.equal(h.el('btn-monitor-side').style.display, 'none');
   assert.equal(h.el('btn-monitor-side').querySelector('span').textContent, '运行监控');

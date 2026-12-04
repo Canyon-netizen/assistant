@@ -7,12 +7,13 @@ import {Element, walk} from './helpers/workflow-dom.mjs';
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 const html = read('../index.html');
 const sidebar = html.match(/<aside id="activity"[^>]*>[\s\S]*?<\/aside>/)[0];
+const overview = html.match(/<aside id="workspace-overview"[^>]*>[\s\S]*?<\/aside>/)[0];
 const API = '/api/gpu-cluster';
 const GET_NODES = ['GET', API + '/nodes'];
 const node = (alias, banned = false) => ({alias, banned, label: '', ban_reason: '', notes: '', default_log_path: '', role_hint: ''});
 const reply = (data, ok = true) => ({ok, headers: new Headers({ETag: '"nodes"'}), json: async () => structuredClone(data)});
 const settle = () => new Promise(resolve => setImmediate(resolve));
-const button = (id, source = sidebar) => source.match(new RegExp(`<button\\b[^>]*id="${id}"[^>]*>[\\s\\S]*?</button>`))?.[0];
+const button = (id, source = sidebar + overview) => source.match(new RegExp(`<button\\b[^>]*id="${id}"[^>]*>[\\s\\S]*?</button>`))?.[0];
 const expandSvg = source => source.replace(/<(rect|path|circle)([^>]+)\/>/g, '<$1$2></$1>');
 
 function deferred() {
@@ -55,7 +56,7 @@ Element.prototype.close = function () { this.open = false; };
 
 function harness({nodes = [], answer, hasTopbar = true, readyState = 'loading', scripts = ['gpu-cluster']} = {}) {
   const document = new Element('document');
-  const navigation = hasTopbar ? expandSvg(button('nav-studio-gpu')) : expandSvg(sidebar);
+  const navigation = hasTopbar ? expandSvg(button('nav-studio-gpu')) : expandSvg(sidebar + overview);
   const topbar = '<header id="tabbar"><span class="shell-breadcrumb">今天</span>' +
     '<span class="tabbar-spacer"></span><button id="act-chat">科研对话</button></header>';
   document.innerHTML = `<head></head><body>${navigation}${hasTopbar ? topbar : ''}</body>`;
@@ -127,7 +128,7 @@ Element.prototype.replaceChildren = function (...children) {
 
 function workspaceHarness() {
   const document = new Element('document');
-  document.innerHTML = `<html><head></head><body>${expandSvg(sidebar)}</body></html>`;
+  document.innerHTML = `<html><head></head><body>${expandSvg(sidebar + overview)}</body></html>`;
   document.readyState = 'loading';
   document.documentElement = document.querySelector('html');
   document.head = document.querySelector('head');
@@ -136,7 +137,7 @@ function workspaceHarness() {
   document.createTextNode = text => Object.assign(new Element('#text'), {nodeType: 3, textContent: text});
   const find = document.getElementById = id => document.querySelector('#' + id);
   const nav = find('activity');
-  for (const entry of nav.querySelectorAll('button')) {
+  for (const entry of document.querySelectorAll('button')) {
     Object.defineProperties(entry.style, {
       getPropertyValue: {value: name => entry.style[name] ?? ''},
       getPropertyPriority: {value: name => entry.style[name + 'Priority'] ?? ''},
@@ -172,15 +173,16 @@ async function addGpuNode(h, alias) {
 
 test('底部 GPU 与 Agent 控制台直达对应工作台，工具坞紧接引擎状态', () => {
   const document = new Element('document');
-  document.innerHTML = expandSvg(sidebar);
+  document.innerHTML = expandSvg(sidebar + overview);
   const bottom = document.querySelector('.shell-nav-bottom');
-  assert.deepEqual(bottom.querySelectorAll('.shell-studio-btn').map(entry => entry.id),
+  const right = document.querySelector('#workspace-overview');
+  assert.deepEqual(right.querySelectorAll('.shell-studio-btn').map(entry => entry.id),
     ['nav-studio-gpu', 'nav-studio-control']);
   for (const [id, view, panel, options] of [
     ['nav-studio-gpu', 'gpu', 'GpuClusterPanel', {initialTab: 'auto'}],
     ['nav-studio-control', 'superagent', 'SuperAgentConsole', {}],
   ]) {
-    const trigger = bottom.querySelector('#' + id);
+    const trigger = right.querySelector('#' + id);
     assert.equal(trigger.dataset.studioView, view);
     assert.equal(trigger.getAttribute('aria-haspopup'), null);
     const calls = [];
@@ -188,25 +190,28 @@ test('底部 GPU 与 Agent 控制台直达对应工作台，工具坞紧接引�
     vm.runInNewContext(`(function () { ${trigger.onclick}; }).call(trigger)`, {window, trigger});
     assert.deepEqual(calls, [{trigger, ...options}]);
   }
-  assert.deepEqual(bottom.querySelector('#nav-studio-control').querySelectorAll('.shell-studio-badge').map(badge => badge.id),
+  assert.deepEqual(right.querySelector('#nav-studio-control').querySelectorAll('.shell-studio-badge').map(badge => badge.id),
     ['nav-sa-badge', 'nav-quota-badge', 'nav-squads-badge']);
   const dock = bottom.querySelector('#sidebar-utility-dock');
-  assert.equal(bottom.querySelector('#sidebar-runtime-slot').nextSibling, dock);
+  assert.ok(right.querySelector('#sidebar-runtime-slot'));
+  assert.ok(right.querySelector('#nav-gpu-badge'));
   assert.equal(dock.nextSibling, bottom.querySelector('.shell-account'));
   const tools = dock.querySelectorAll('button');
-  assert.deepEqual(tools.map(tool => tool.id), ['btn-monitor-side', 'act-skills', 'btn-theme', 'btn-settings']);
+  assert.deepEqual(tools.map(tool => tool.id), ['btn-settings', 'btn-theme']);
   for (const tool of tools) assert.equal(tool.getAttribute('title'), tool.getAttribute('aria-label'));
   assert.match(read('../css/cursor-overhaul.css'), /\.shell-utility-dock\s*\{[^}]*grid-auto-columns:\s*minmax\(0, 1fr\)/);
 });
 
 test('全局对话入口与新建按钮同行，保留 DOM 的键盘顺序', () => {
   const document = new Element('document');
-  document.innerHTML = expandSvg(sidebar);
+  document.innerHTML = expandSvg(sidebar + overview);
   const global = document.querySelector('.shell-nav-global');
-  const row = global.querySelector('.shell-nav-row--chat');
-  assert.deepEqual(row.children.map(child => child.id), ['act-chat', 'btn-new']);
-  assert.equal(row.parentNode, global);
-  assert.equal(global.querySelector('#act-papers').nextSibling, row);
+  const row = document.querySelector('.shell-conversations-head');
+  assert.equal(document.querySelector('#btn-new').parentNode.className, 'shell-new-chat-wrap');
+  assert.deepEqual(row.children.map(child => child.id), ['act-chat', '']);
+  assert.equal(row.children[1].onclick, 'createNewSession()');
+  assert.equal(global.querySelector('#act-chat'), null);
+  assert.equal(row.children[0].id, 'act-chat');
   assert.doesNotMatch(sidebar, /id="shell-copilot-toggle"/);
   const css = read('../css/research-shell.css');
   assert.match(css, /\.shell-nav-row, \.shell-nav-section-head, \.chat-history-actions\s*\{[^}]*display:\s*flex/);
@@ -217,7 +222,8 @@ test('学科模板可折叠和重命名工具坞入口，标题与无障碍名�
   const h = workspaceHarness();
   const dock = h.nav.querySelector('.shell-utility-dock');
   const entries = [h.find('btn-monitor-side'), h.find('act-skills')];
-  assert.ok(entries.every(entry => entry.parentNode === dock));
+  assert.ok(h.find('workspace-overview').contains(entries[0]));
+  assert.equal(entries[1].parentNode, h.nav.querySelector('.shell-nav-global'));
   function labels() {
     return entries.map(entry => [entry.querySelector('span').textContent,
       entry.getAttribute('title'), entry.getAttribute('aria-label')]);
@@ -244,20 +250,26 @@ test('学科模板按整行重排全局导航，恢复后各区顺序和样式�
   const originalSidebar = h.nav.children.slice();
   const originalGlobal = global.children.slice();
   const originalBottom = bottom.children.slice();
+  const right = h.find('workspace-overview');
+  const originalRight = right.children.slice();
+  const originalWorkbench = h.find('nav-studio-gpu').parentNode.children.slice();
   h.apply([{id: 'act-home', order: 100}, {id: 'act-chat', order: 0}, {id: 'nav-studio-gpu', order: 2}]);
   const runtime = h.find('wh-runtime-style').textContent;
   const order = selector => cssProperty(runtime, selector, 'order');
-  assert.deepEqual(['.shell-nav-row--chat', '#act-discovery', '#act-papers', '#act-home']
+  assert.deepEqual(['#act-chat', '#act-discovery', '#act-papers', '#act-home']
     .map(selector => order('#activity .shell-nav-global > ' + selector)), ['0', '1', '2', '100']);
   const pinned = order('#activity .shell-nav-bottom > :is(#sidebar-runtime-slot,#sidebar-utility-dock,.shell-account)');
   assert.ok(Number(pinned) > Number(h.find('nav-studio-gpu').style.order));
-  assert.equal(h.find('act-chat').parentNode, global.querySelector('.shell-nav-row--chat'));
-  assert.equal(h.find('act-chat').nextSibling, h.find('btn-new'));
+  assert.equal(h.find('act-chat').parentNode.className, 'shell-nav-section-head shell-conversations-head');
+  assert.equal(h.find('act-chat').nextSibling.onclick, 'createNewSession()');
+  assert.equal(h.find('nav-studio-gpu').style.order, '2');
   assert.equal(h.restore(), true);
   assert.equal(h.find('wh-runtime-style'), null);
   assert.deepEqual(h.nav.children, originalSidebar);
   assert.deepEqual(global.children, originalGlobal);
   assert.deepEqual(bottom.children, originalBottom);
+  assert.deepEqual(right.children, originalRight);
+  assert.deepEqual(h.find('nav-studio-gpu').parentNode.children, originalWorkbench);
   for (const id of ['act-home', 'act-chat', 'nav-studio-gpu']) assert.equal(h.find(id).style.order, undefined);
 });
 

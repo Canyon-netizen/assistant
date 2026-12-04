@@ -4146,14 +4146,14 @@ const Chat = (() => {
   };
 
   const HISTORY_PANE_KEY = 'ra_chat_history_open_v1';
-  let historyPaneOpen;
+  let historyPaneOpen = false;
   try {
     const stored = localStorage.getItem(HISTORY_PANE_KEY);
     if (stored === 'true' || stored === 'false') historyPaneOpen = stored === 'true';
   } catch {}
 
   function isHistoryPaneOpen() {
-    return historyPaneOpen ?? !window.matchMedia?.('(width < 1024px)').matches;
+    return historyPaneOpen;
   }
 
   function setHistoryPaneOpen(open) {
@@ -4379,7 +4379,8 @@ const Chat = (() => {
   async function deleteSession(sid) {
     if (!confirm('确定删除此会话?')) return;
     try {
-      await fetch(`/api/chat/sessions/${sid}`, { method: 'DELETE' });
+      const response = await fetch(`/api/chat/sessions/${sid}`, { method: 'DELETE' });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
       if (currentSessionId === sid) {
         currentSessionId = null;
         renderMessages([]);
@@ -4387,6 +4388,9 @@ const Chat = (() => {
       }
       loadHistoryPanel();
       loadSessions();
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('ra:session-changed', { detail: { sessionId: currentSessionId } }));
+      }
     } catch (e) {
       alert('删除失败: ' + e.message);
     }
@@ -5124,6 +5128,9 @@ const Chat = (() => {
       restoreScopeFromMessages(msgs);
       sessionScopeReady=true;
       if(window.ProjectChat)window.ProjectChat.showScope(sess);
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('ra:session-changed', { detail: { sessionId: currentSessionId, title: sess.title || '新对话' } }));
+      }
       scheduleContextUsage();   // 切会话 → 重算上下文用量
       return true;
     } catch (e) {
@@ -5207,6 +5214,9 @@ const Chat = (() => {
         scheduleContextUsage();
       }
       loadSessions();
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('ra:session-changed', { detail: { sessionId: currentSessionId, title: data.session?.title || '新对话' } }));
+      }
       toast('✓ 已新建会话', 'success');
       return sessionId;
     } catch (e) {

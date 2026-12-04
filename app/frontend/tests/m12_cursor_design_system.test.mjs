@@ -45,18 +45,25 @@ test('延迟脚本按相邻依赖顺序装配', () => {
 test('全局导航保留入口顺序、标题、点击绑定和独立线性图标', () => {
   const products = [
     ['home', '今天', '今天', "setActivity('home')"],
-    ['discovery', '每日发现', '每日发现', "ResearchShell.open('discovery')"],
+    ['automations', '定时任务与简报', '定时任务', "window.QuotaCommandCenter?.open?.({initialTab: 'schedules'})"],
     ['papers', '论文库与知识库', '知识库', 'Papers.openPanel()'],
-    ['chat', '对话', '对话', "setActivity('chat')"],
+    ['skills', '技能库', '技能与插件', "setActivity('skills')"],
   ];
   const global = html.match(/<div class="shell-nav-global"[^>]*>([\s\S]*?)<div class="shell-nav-section-head"/)?.[1];
   assert.ok(global);
   const buttons = [...global.matchAll(/<button([^>]*id="act-[^"]+"[^>]*)>([\s\S]*?)<\/button>/g)];
   assert.equal(buttons.length, products.length);
+  for (const [region, id, title, handler] of [
+    [html.match(/<aside id="workspace-overview"[\s\S]*?<\/aside>/)[0], 'discovery', '每日发现', "ResearchShell.open('discovery')"],
+    [html.match(/<div class="shell-nav-section-head shell-conversations-head">[\s\S]*?<\/div>/)[0], 'chat', '对话', "setActivity('chat')"],
+  ]) {
+    buttons.push([...region.matchAll(/<button([^>]*id="act-[^"]+"[^>]*)>([\s\S]*?)<\/button>/g)][0]);
+    products.push([id, title, title, handler]);
+  }
   const shapes = new Set();
   for (const [i, [, attributes, children]] of buttons.entries()) {
     const [id, title, label, handler] = products[i];
-    assert.ok(attributes.includes(`id="act-${id}" data-activity="${id}" title="${title}" onclick="${handler}"`), id);
+    for (const attribute of [`id="act-${id}"`, `title="${title}"`, `onclick="${handler}"`]) assert.ok(attributes.includes(attribute), id);
     const icon = children.match(/^\s*<svg(?: class="shell-nav-icon")? viewBox="0 0 24 24" aria-hidden="true">((?:<(?:path|rect|circle) [^>]+\/>)+)<\/svg>\s*/);
     assert.ok(icon, id);
     assert.doesNotMatch(icon[1], /\b(?:fill|stroke|style|on\w+)\s*=/);

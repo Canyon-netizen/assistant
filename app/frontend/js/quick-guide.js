@@ -7,7 +7,7 @@
   const DISMISSED_KEY = 'ra_guide_dismissed_v1';
   const MODALS = 'dialog[open], .mp-bg.open, .settings-bg.open, .onboarding-bg.open, .profile-modal-bg.open, #appearance-studio, [aria-modal="true"]';
   const EDITABLE = 'input, textarea, select, [contenteditable]';
-  const NAV_BUTTONS = '.shell-product, .shell-studio-btn, .shell-utility-dock button';
+  const NAV_BUTTONS = '.shell-product, .shell-studio-btn, .shell-utility, .shell-utility-dock button';
   const el = id => document.getElementById(id);
   const userAgent = window.navigator?.userAgent || '';
   const isMac = /Macintosh|Mac OS X/.test(userAgent) && !/iPhone|iPad|iPod/.test(userAgent);
@@ -100,6 +100,7 @@
   ]);
   const PROACTIVE_ALIASES = new Set(['discovery', 'reports', 'tasks']);
   const UTILITY_GUIDES = new Map([
+    ['act-automations', '管理定时任务与每日 AI 工作简报推送。'],
     ['btn-monitor-side', '查看服务状态、请求记录和运行指标。'],
     ['act-skills', '浏览可调用的科研技能和对应的 / 命令。'],
     ['btn-theme', '在浅色与深色主题之间切换。'],
@@ -448,29 +449,38 @@
     tooltip.children[1].hidden = !tooltip.children[1].textContent;
     tooltip.hidden = false;
     const rect = tooltip.getBoundingClientRect();
-    tooltip.style.left = Math.max(8, Math.min(nav.getBoundingClientRect().right + 8, window.innerWidth - rect.width - 8)) + 'px';
+    const navRect = nav.getBoundingClientRect();
+    const preferredLeft = nav.id === 'workspace-overview' ? navRect.left - rect.width - 8 : navRect.right + 8;
+    tooltip.style.left = Math.max(8, Math.min(preferredLeft, window.innerWidth - rect.width - 8)) + 'px';
     tooltip.style.top = Math.max(8, Math.min(anchor.getBoundingClientRect().top, window.innerHeight - rect.height - 8)) + 'px';
   }
 
   function bindNav() {
-    const nav = el('activity');
-    if (!nav) return;
-    const change = (event, isPointer, entering) => {
-      const anchor = event.target.closest?.(NAV_BUTTONS);
-      if (!anchor || !nav.contains(anchor) || anchor.contains(event.relatedTarget)) return;
-      if (isPointer) hoveredNav = entering ? anchor : null;
-      else focusedNav = entering ? anchor : null;
-      updateTooltip(nav, entering ? anchor : hoveredNav || focusedNav);
-    };
-    nav.addEventListener('mouseover', event => change(event, true, true));
-    nav.addEventListener('mouseout', event => change(event, true, false));
-    nav.addEventListener('focusin', event => change(event, false, true));
-    nav.addEventListener('focusout', event => change(event, false, false));
-    const reposition = () => {
-      if (tooltip && !tooltip.hidden) updateTooltip(nav, hoveredNav || focusedNav);
-    };
-    nav.addEventListener('scroll', reposition);
-    window.addEventListener('resize', reposition);
+    const roots = [el('activity'), el('workspace-overview')].filter(Boolean);
+    if (!roots.length) return;
+    let activeNav = roots[0];
+    for (const nav of roots) {
+      const change = (event, isPointer, entering) => {
+        const anchor = event.target.closest?.(NAV_BUTTONS);
+        if (!anchor || !nav.contains(anchor) || anchor.contains(event.relatedTarget)) return;
+        if (isPointer) hoveredNav = entering ? anchor : null;
+        else focusedNav = entering ? anchor : null;
+        if (entering) activeNav = nav;
+        const next = entering ? anchor : hoveredNav || focusedNav;
+        const owner = roots.find(root => next && root.contains(next)) || activeNav;
+        updateTooltip(owner, next);
+      };
+      nav.addEventListener('mouseover', event => change(event, true, true));
+      nav.addEventListener('mouseout', event => change(event, true, false));
+      nav.addEventListener('focusin', event => change(event, false, true));
+      nav.addEventListener('focusout', event => change(event, false, false));
+      nav.addEventListener('scroll', () => {
+        if (tooltip && !tooltip.hidden) updateTooltip(activeNav, hoveredNav || focusedNav);
+      });
+    }
+    window.addEventListener('resize', () => {
+      if (tooltip && !tooltip.hidden) updateTooltip(activeNav, hoveredNav || focusedNav);
+    });
   }
 
   function showViewGuide(view) {
