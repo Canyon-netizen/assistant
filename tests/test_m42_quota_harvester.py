@@ -353,3 +353,54 @@ def test_cli_runner_large_stdin_real_pipe_no_deadlock(monkeypatch):
     assert res.ok and res.output.startswith('len=300')
     assert res.session_id == 's_pipe'
     assert res.cache_hit_rate_pct == 90.0
+
+
+def test_probe_pool_telemetry_and_stagger_lock(tmp_path, monkeypatch):
+    # 空目录纯只读返回 None 且不建目录
+    absent = tmp_path / 'absent_dir'
+    assert h.probe_pool_telemetry('minimax_5h', data_dir=absent) is None
+    assert not absent.exists()
+
+    # 写入 harvester/state.json 后 probe_minimax_live 能直接读出真实 Token 与缓存命中率
+    h_dir = tmp_path / 'harvester'
+    h_dir.mkdir()
+    now = 1800000000.0
+    (h_dir / 'state.json').write_text(json.dumps({
+        'minimax_code': {
+            'window_id': 7, 'phase': 'IDLE', 'exhausted': False,
+            'window_started_at': now, 'next_reset_at': now + 18000,
+            'stats': {'input_tokens': 10000, 'cache_read_tokens': 90000, 'total_tokens': 102000, 'deliverables_written': 5},
+            'lifetime': {'total_tokens': 500000},
+        }
+    }), encoding='utf-8')
+    monkeypatch.setenv('RA_QUOTA_WORK_DIR', str(tmp_path / 'empty_legacy'))
+    live = h.center.probe_minimax_live(data_dir=tmp_path)
+    assert live['available'] is True and live['source'] == 'quota_harvester'
+    assert live['cache_hit_rate_pct'] == 90.0
+    assert live['window_total_tokens'] == 102000
+    assert live['lifetime_total_tokens'] == 500000
+
+    # 验证 minimax_code 使用真实 subprocess.Popen 时启用错峰启动锁
+    import subprocess
+    stamps = []
+    monkeypatch.setattr(h, '_MINIMAX_LAUNCH_STAGGER_S', 0.08)
+    monkeypatch.setattr(h, '_LAST_LAUNCH', float('-inf'))
+    monkeypatch.setattr(h.cli_agents, 'find_agent_binary', lambda p: '/fake/mcode')
+
+    class FakePopen:
+        def __init__(self, args, **kw):
+            stamps.append(h.time.monotonic())
+            self.returncode = 0
+
+        def communicate(self, input=None, timeout=None):
+            return json.dumps(dict(output='ok', sessionId='s1', usage=dict(inputTokens=10, outputTokens=2, cacheReadTokens=90))), ''
+
+    monkeypatch.setattr(subprocess, 'Popen', FakePopen)
+    runner = h.CliSessionAffinityRunner(h.default_profiles()['minimax_code'])
+    try:
+        r1 = runner.call_unit(pack(), unit(0))
+        r2 = runner.call_unit(pack(), unit(1))
+    finally:
+        runner.close()
+    assert r1.ok and r2.ok and len(stamps) == 2
+    assert stamps[1] - stamps[0] >= 0.07

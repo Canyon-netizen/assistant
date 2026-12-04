@@ -23,6 +23,9 @@ from core.model_relay import classify_relay_error, parse_reset_time
 from core.runtime_relay_client import redact_relay_secrets
 
 _LOCK = threading.RLock()
+_LAUNCH_LOCK = threading.Lock()
+_LAST_LAUNCH = float('-inf')
+_MINIMAX_LAUNCH_STAGGER_S = 0.35
 _ACTIVITY = float('-inf')
 _RUN_LOCKS = {}
 
@@ -445,8 +448,18 @@ class CliSessionAffinityRunner:
         stdout = ''
         stderr = ''
         try:
-            proc = self.popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              text=True, cwd=self.cwd, env=cli_agents.build_agent_env(provider), start_new_session=True)
+            global _LAST_LAUNCH
+            if provider == 'minimax_code' and self.popen is subprocess.Popen:
+                with _LAUNCH_LOCK:
+                    delay = max(0.0, _MINIMAX_LAUNCH_STAGGER_S - (time.monotonic() - _LAST_LAUNCH))
+                    if delay > 0 and event.wait(delay):
+                        return UnitCallResult(False, 'cancelled')
+                    proc = self.popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      text=True, cwd=self.cwd, env=cli_agents.build_agent_env(provider), start_new_session=True)
+                    _LAST_LAUNCH = time.monotonic()
+            else:
+                proc = self.popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True, cwd=self.cwd, env=cli_agents.build_agent_env(provider), start_new_session=True)
             deadline = time.monotonic() + timeout
             if getattr(proc, 'stdin', None) is not None and getattr(proc, 'stdout', None) is not None and getattr(proc, 'stderr', None) is not None:
                 # 独立线程并发写 stdin 并关闭 EOF、同时抽干 stdout/stderr，避免 >64KB 大上下文写管道死锁。
@@ -906,3 +919,58 @@ def trigger_scheduled_harvest(profile_id='minimax_code', *, data_dir=None, work_
                               allow_explore=True, push_summary_im=False):
     return get_manager().start_once_async(profile_id, data_dir=data_dir, work_mode=work_mode,
                                            max_units=max_units, allow_explore=allow_explore)
+
+
+def probe_pool_telemetry(pool_id='minimax_5h', *, data_dir=None) -> dict | None:
+    """纯只读读取内置自治引擎对指定配额池的遥测，不创建目录或文件。"""
+    root = _root(data_dir)
+    state_path = root / 'harvester/state.json'
+    mgr = get_manager()
+    with mgr.lock:
+        resolved = str(root.resolve())
+        running_ids = [pid for (directory, pid), (thread, _) in mgr.jobs.items()
+                       if directory == resolved and thread.is_alive()]
+    if not state_path.is_file() and not running_ids:
+        return None
+    states = _read(state_path, {}) if state_path.is_file() else {}
+    if not isinstance(states, dict):
+        states = {}
+    profiles_path = root / 'harvester/profiles.json'
+    saved_profiles = _read(profiles_path, {}) if profiles_path.is_file() else {}
+    profiles = default_profiles() | (saved_profiles if isinstance(saved_profiles, dict) else {})
+    matched_ids = [pid for pid, prof in profiles.items() if isinstance(prof, dict) and prof.get('pool_id') == pool_id]
+    if not matched_ids:
+        return None
+    candidates = []
+    for pid in matched_ids:
+        st = states.get(pid) if isinstance(states.get(pid), dict) else {}
+        is_running = pid in running_ids
+        if not st and not is_running:
+            continue
+        candidates.append((is_running, _timestamp(st.get('window_started_at')), pid, st))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    is_running, started_ts, pid, st = candidates[0]
+    stats = st.get('stats') if isinstance(st.get('stats'), dict) else {}
+    lifetime = st.get('lifetime') if isinstance(st.get('lifetime'), dict) else {}
+    reset_ts = _timestamp(st.get('next_reset_at'))
+    phase = st.get('phase') if isinstance(st.get('phase'), str) else ('ACTIVE_HARVEST' if is_running else 'IDLE')
+    reached = bool(st.get('exhausted')) or phase == 'WAITING_FOR_RESET'
+    inputs = int(stats.get('input_tokens') or 0)
+    cached = int(stats.get('cache_read_tokens') or 0)
+    hit_rate = round(100.0 * cached / (inputs + cached), 2) if (inputs + cached) > 0 else None
+    return dict(
+        profile_id=pid,
+        window_id=st.get('window_id') if type(st.get('window_id')) is int else None,
+        phase='ACTIVE_HARVEST' if is_running else phase,
+        running=is_running,
+        window_started_ts=started_ts or None,
+        next_reset_ts=reset_ts or None,
+        cache_hit_rate_pct=hit_rate,
+        window_total_tokens=int(stats.get('total_tokens') or 0) if stats else None,
+        window_deliverables=int(stats.get('deliverables_written') or 0) if stats else None,
+        lifetime_total_tokens=int(lifetime.get('total_tokens') or 0) if lifetime else None,
+        reached=reached,
+        work_dir=str(root / 'harvester'),
+    )

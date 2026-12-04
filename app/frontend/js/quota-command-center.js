@@ -1162,6 +1162,7 @@
           }
         }
         if (data?.requested_cache_mode) message = 'MiniMax 已启动，实际缓存模式为 ' + data.cache_mode + '。';
+        else if (url === CENTER + '/minimax/control' && data?.message) message = data.message;
         if (nightlyIngest) {
           if (data?.status === 'unavailable') {
             level = 'error';
