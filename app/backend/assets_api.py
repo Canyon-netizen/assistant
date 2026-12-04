@@ -1,0 +1,457 @@
+"""Skill & Workflow 资产导入、提取、验证、三态激活与跨 CLI 导出接口。"""
+from __future__ import annotations
+
+import asyncio
+import threading
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any, Dict, List, Literal, Optional
+
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from app.backend.security import require_local_origin
+from core.assets import (
+    AssetConflictError,
+    AssetSecurityError,
+    AssetStore,
+    AssetValidationError,
+    discover_local_cli_skills,
+    export_skill,
+    export_workflow,
+    extract_skill_from_messages,
+    extract_skill_from_task_envelope,
+    extract_workflow_from_messages,
+    extract_workflow_from_task_envelope,
+    preview_import_content,
+    preview_import_file,
+    write_exported_files,
+)
+
+_STORE_LOCK = threading.Lock()
+_STORE: Optional[AssetStore] = None
+
+
+def get_asset_store(store: Optional[AssetStore] = None) -> AssetStore:
+    global _STORE
+    if store is not None:
+        return store
+    with _STORE_LOCK:
+        if _STORE is None:
+            _STORE = AssetStore()
+        return _STORE
+
+
+def _registered_skill_names() -> set[str]:
+    try:
+        from skills.router_registry import init_router_registry
+
+        return set(init_router_registry().list_skills())
+    except Exception:
+        return set()
+
+
+def _default_cli_scan_roots() -> List[Path]:
+    project_root = Path(__file__).resolve().parents[2]
+    home = Path.home()
+    return [
+        home / ".claude" / "skills",
+        home / ".codex" / "skills",
+        home / ".gemini" / "config" / "skills",
+        home / ".gemini" / "config" / "plugins",
+        project_root / ".agents" / "skills",
+        project_root / "agent_skills",
+    ]
+
+
+class PreviewImportRequest(BaseModel):
+    content: str = Field(..., min_length=1, max_length=524288)
+    kind: Literal["auto", "skill", "workflow"] = "auto"
+    filename: str = Field(default="", max_length=240)
+    source_origin: str = Field(default="paste", max_length=240)
+    allow_lossy_conversion: bool = False
+
+
+class CommitImportRequest(PreviewImportRequest):
+    conflict_policy: Literal["reject", "rename", "overwrite", "skip"] = "reject"
+    auto_validate: bool = True
+
+
+class ImportLocalFileRequest(BaseModel):
+    file_path: str = Field(..., min_length=1, max_length=1024)
+    kind: Literal["auto", "skill", "workflow"] = "auto"
+    allow_lossy_conversion: bool = False
+    commit: bool = False
+    conflict_policy: Literal["reject", "rename", "overwrite", "skip"] = "reject"
+
+
+class ExtractFromSessionRequest(BaseModel):
+    session_id: str = Field(..., min_length=1, max_length=128)
+    kind: Literal["skill", "workflow"] = "skill"
+    name: str = Field(default="", max_length=80)
+    description: str = Field(default="", max_length=400)
+    commit: bool = False
+    conflict_policy: Literal["reject", "rename", "overwrite", "skip"] = "rename"
+
+
+class ExtractFromTaskRequest(BaseModel):
+    task_id: str = Field(..., min_length=1, max_length=128)
+    kind: Literal["skill", "workflow"] = "skill"
+    name: str = Field(default="", max_length=80)
+    commit: bool = False
+    conflict_policy: Literal["reject", "rename", "overwrite", "skip"] = "rename"
+
+
+class ValidateAssetRequest(BaseModel):
+    sample_params: Optional[Dict[str, Any]] = None
+
+
+class ActivationRequest(BaseModel):
+    enabled: Optional[bool] = None
+    authorized: Optional[bool] = None
+    confirm_authorization: bool = False
+
+
+class UpdateAssetRequest(BaseModel):
+    patch: Dict[str, Any] = Field(default_factory=dict)
+
+
+class ExportWriteRequest(BaseModel):
+    target: str = Field(default="skill_md", max_length=64)
+    target_dir: Optional[str] = Field(default=None, max_length=1024)
+    overwrite: bool = False
+
+
+def _http_err(exc: Exception) -> HTTPException:
+    if isinstance(exc, AssetConflictError):
+        return HTTPException(status_code=409, detail=str(exc))
+    if isinstance(exc, AssetSecurityError):
+        return HTTPException(status_code=403, detail=str(exc))
+    if isinstance(exc, (AssetValidationError, ValueError)):
+        return HTTPException(status_code=422, detail=str(exc))
+    return HTTPException(status_code=500, detail="资产管理服务异常")
+
+
+def register_assets_routes(
+    app: FastAPI,
+    *,
+    store: Optional[AssetStore] = None,
+    allowed_scan_roots: Optional[List[Path]] = None,
+    session_loader=None,
+    task_envelope_loader=None,
+) -> None:
+    router = APIRouter(prefix="/api/assets", tags=["技能与工作流资产"])
+
+    def get_store() -> AssetStore:
+        return get_asset_store(store)
+
+    def scan_roots() -> List[Path]:
+        return list(allowed_scan_roots) if allowed_scan_roots is not None else _default_cli_scan_roots()
+
+    def _load_session_messages(session_id: str) -> List[Dict[str, Any]]:
+        if callable(session_loader):
+            return list(session_loader(session_id))
+        from app.backend.session import get_store as get_session_store
+
+        session = get_session_store().get_session(session_id)
+        if not session:
+            raise HTTPException(status_code=404, detail="对话会话不存在")
+        return list(session.get("messages") or [])
+
+    def _load_task_envelope(task_id: str) -> Dict[str, Any]:
+        if callable(task_envelope_loader):
+            return dict(task_envelope_loader(task_id))
+        from app.backend.task_migration_api import get_task_coordinator
+
+        coord = get_task_coordinator()
+        task = coord.store.get_task(task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="执行任务不存在")
+        bundle = coord.export_bundle(task_id)
+        return dict(bundle["envelope"])
+
+    @router.get("/list")
+    async def list_assets(
+        kind: Optional[Literal["skill", "workflow"]] = Query(None),
+        enabled_only: bool = Query(False),
+        authorized_only: bool = Query(False),
+    ) -> Dict[str, Any]:
+        items = await asyncio.to_thread(
+            get_store().list_assets, kind, enabled_only=enabled_only, authorized_only=authorized_only
+        )
+        return {"status": "ok", "assets": items, "count": len(items)}
+
+    @router.get("/discover/local-cli")
+    async def discover_local_cli() -> Dict[str, Any]:
+        roots = [r for r in scan_roots() if r.exists()]
+        found = await asyncio.to_thread(discover_local_cli_skills, roots)
+        return {
+            "status": "ok",
+            "roots": [str(r) for r in roots],
+            "items": found,
+            "count": len(found),
+        }
+
+    @router.post("/import/preview", dependencies=[Depends(require_local_origin)])
+    async def import_preview(body: PreviewImportRequest) -> Dict[str, Any]:
+        try:
+            preview = await asyncio.to_thread(
+                preview_import_content,
+                body.content,
+                kind=body.kind,
+                filename=body.filename,
+                source_origin=body.source_origin,
+                allow_lossy_conversion=body.allow_lossy_conversion,
+            )
+        except Exception as exc:
+            raise _http_err(exc) from exc
+        return {"status": "ok", "preview": preview.to_dict()}
+
+    @router.post("/import/commit", dependencies=[Depends(require_local_origin)])
+    async def import_commit(body: CommitImportRequest) -> Dict[str, Any]:
+        try:
+            preview = await asyncio.to_thread(
+                preview_import_content,
+                body.content,
+                kind=body.kind,
+                filename=body.filename,
+                source_origin=body.source_origin,
+                allow_lossy_conversion=body.allow_lossy_conversion,
+            )
+            skills = _registered_skill_names() if preview.asset.kind == "workflow" else None
+            result = await asyncio.to_thread(
+                get_store().commit_preview,
+                preview,
+                conflict_policy=body.conflict_policy,
+                auto_validate=body.auto_validate,
+                registered_skills=skills,
+            )
+        except Exception as exc:
+            raise _http_err(exc) from exc
+        return {"status": "ok", **result}
+
+    @router.post("/import/local-file", dependencies=[Depends(require_local_origin)])
+    async def import_local_file(body: ImportLocalFileRequest) -> Dict[str, Any]:
+        roots = [r for r in scan_roots() if r.exists()]
+        if not roots:
+            raise HTTPException(status_code=404, detail="未检测到可读的本机 CLI 技能目录")
+        try:
+            preview = await asyncio.to_thread(
+                preview_import_file,
+                body.file_path,
+                allowed_roots=roots,
+                kind=body.kind,
+                allow_lossy_conversion=body.allow_lossy_conversion,
+            )
+            if not body.commit:
+                return {"status": "ok", "preview": preview.to_dict()}
+            skills = _registered_skill_names() if preview.asset.kind == "workflow" else None
+            result = await asyncio.to_thread(
+                get_store().commit_preview,
+                preview,
+                conflict_policy=body.conflict_policy,
+                auto_validate=True,
+                registered_skills=skills,
+            )
+        except Exception as exc:
+            raise _http_err(exc) from exc
+        return {"status": "ok", "preview": preview.to_dict(), **result}
+
+    @router.post("/extract/session", dependencies=[Depends(require_local_origin)])
+    async def extract_from_session(body: ExtractFromSessionRequest) -> Dict[str, Any]:
+        messages = await asyncio.to_thread(_load_session_messages, body.session_id)
+        try:
+            if body.kind == "skill":
+                preview = await asyncio.to_thread(
+                    extract_skill_from_messages,
+                    messages,
+                    name=body.name or f"session-{body.session_id[:8]}",
+                    description=body.description,
+                    source_origin=f"chat_session:{body.session_id}",
+                )
+            else:
+                skills = _registered_skill_names()
+                preview = await asyncio.to_thread(
+                    extract_workflow_from_messages,
+                    messages,
+                    name=body.name or f"wf-{body.session_id[:8]}",
+                    description=body.description,
+                    registered_skills=skills,
+                    source_origin=f"chat_session:{body.session_id}",
+                )
+            if not body.commit:
+                return {"status": "ok", "preview": preview.to_dict()}
+            skills = _registered_skill_names() if preview.asset.kind == "workflow" else None
+            committed = await asyncio.to_thread(
+                get_store().commit_preview,
+                preview,
+                conflict_policy=body.conflict_policy,
+                auto_validate=True,
+                registered_skills=skills,
+            )
+        except Exception as exc:
+            raise _http_err(exc) from exc
+        return {"status": "ok", "preview": preview.to_dict(), **committed}
+
+    @router.post("/extract/task", dependencies=[Depends(require_local_origin)])
+    async def extract_from_task(body: ExtractFromTaskRequest) -> Dict[str, Any]:
+        envelope = await asyncio.to_thread(_load_task_envelope, body.task_id)
+        try:
+            if body.kind == "skill":
+                preview = await asyncio.to_thread(
+                    extract_skill_from_task_envelope,
+                    envelope,
+                    name=body.name or f"task-{body.task_id[:8]}",
+                )
+            else:
+                skills = _registered_skill_names()
+                preview = await asyncio.to_thread(
+                    extract_workflow_from_task_envelope,
+                    envelope,
+                    name=body.name or f"wf-task-{body.task_id[:8]}",
+                    registered_skills=skills,
+                )
+            if not body.commit:
+                return {"status": "ok", "preview": preview.to_dict()}
+            skills = _registered_skill_names() if preview.asset.kind == "workflow" else None
+            committed = await asyncio.to_thread(
+                get_store().commit_preview,
+                preview,
+                conflict_policy=body.conflict_policy,
+                auto_validate=True,
+                registered_skills=skills,
+            )
+        except Exception as exc:
+            raise _http_err(exc) from exc
+        return {"status": "ok", "preview": preview.to_dict(), **committed}
+
+    @router.get("/{kind}/{asset_id}")
+    async def get_asset(kind: Literal["skill", "workflow"], asset_id: str) -> Dict[str, Any]:
+        try:
+            asset = await asyncio.to_thread(get_store().get, kind, asset_id)
+            if asset is None:
+                raise HTTPException(status_code=404, detail="资产不存在")
+            revisions = await asyncio.to_thread(get_store().list_revisions, kind, asset_id)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise _http_err(exc) from exc
+        return {"status": "ok", "asset": asdict(asset), "revisions": revisions}
+
+    @router.post("/{kind}/{asset_id}/validate", dependencies=[Depends(require_local_origin)])
+    async def validate_asset(
+        kind: Literal["skill", "workflow"], asset_id: str, body: ValidateAssetRequest | None = None
+    ) -> Dict[str, Any]:
+        try:
+            skills = _registered_skill_names() if kind == "workflow" else None
+            asset = await asyncio.to_thread(
+                get_store().validate_and_dry_run,
+                kind,
+                asset_id,
+                sample_params=(body.sample_params if body else None),
+                registered_skills=skills,
+            )
+        except Exception as exc:
+            raise _http_err(exc) from exc
+        return {"status": "ok", "asset": asdict(asset)}
+
+    @router.post("/{kind}/{asset_id}/publish", dependencies=[Depends(require_local_origin)])
+    async def publish_asset(kind: Literal["skill", "workflow"], asset_id: str) -> Dict[str, Any]:
+        try:
+            asset = await asyncio.to_thread(get_store().publish, kind, asset_id)
+            # 若发布的是 Workflow，同时可按需同步到用户自定义工作流定义目录供引擎直接运行
+            workflow_synced = False
+            if kind == "workflow":
+                try:
+                    from workflows.definitions import DefinitionStore
+
+                    def_store = DefinitionStore()
+                    existing = None
+                    try:
+                        existing = def_store.read(asset.asset_id)
+                    except OSError:
+                        existing = None
+                    if existing is None or existing.get("editable"):
+                        def_store.save(
+                            asset.asset_id,
+                            asset.body,
+                            expected_revision=existing["revision"] if existing else None,
+                        )
+                        workflow_synced = True
+                except Exception:
+                    workflow_synced = False
+        except Exception as exc:
+            raise _http_err(exc) from exc
+        return {"status": "ok", "asset": asdict(asset), "workflow_synced": workflow_synced}
+
+    @router.post("/{kind}/{asset_id}/activation", dependencies=[Depends(require_local_origin)])
+    async def activate_asset(
+        kind: Literal["skill", "workflow"], asset_id: str, body: ActivationRequest
+    ) -> Dict[str, Any]:
+        try:
+            asset = await asyncio.to_thread(
+                get_store().set_activation,
+                kind,
+                asset_id,
+                enabled=body.enabled,
+                authorized=body.authorized,
+                confirm_authorization=body.confirm_authorization,
+            )
+        except Exception as exc:
+            raise _http_err(exc) from exc
+        return {"status": "ok", "asset": asdict(asset)}
+
+    @router.patch("/{kind}/{asset_id}", dependencies=[Depends(require_local_origin)])
+    async def update_asset(
+        kind: Literal["skill", "workflow"], asset_id: str, body: UpdateAssetRequest
+    ) -> Dict[str, Any]:
+        try:
+            asset = await asyncio.to_thread(get_store().update_asset, kind, asset_id, body.patch)
+        except Exception as exc:
+            raise _http_err(exc) from exc
+        return {"status": "ok", "asset": asdict(asset)}
+
+    @router.delete("/{kind}/{asset_id}", dependencies=[Depends(require_local_origin)])
+    async def delete_asset(kind: Literal["skill", "workflow"], asset_id: str) -> Dict[str, Any]:
+        try:
+            deleted = await asyncio.to_thread(get_store().delete, kind, asset_id)
+        except Exception as exc:
+            raise _http_err(exc) from exc
+        if not deleted:
+            raise HTTPException(status_code=404, detail="资产不存在")
+        return {"status": "ok", "deleted": asset_id}
+
+    @router.post("/{kind}/{asset_id}/export", dependencies=[Depends(require_local_origin)])
+    async def export_asset(
+        kind: Literal["skill", "workflow"], asset_id: str, body: ExportWriteRequest | None = None
+    ) -> Dict[str, Any]:
+        req = body or ExportWriteRequest(target="skill_md" if kind == "skill" else "nexus_yaml")
+        try:
+            asset = await asyncio.to_thread(get_store().get, kind, asset_id)
+            if asset is None:
+                raise HTTPException(status_code=404, detail="资产不存在")
+            bundle = (
+                export_skill(asset, target=req.target)
+                if kind == "skill"
+                else export_workflow(asset, target=req.target)
+            )
+            written_paths: List[str] = []
+            if req.target_dir:
+                project_root = Path(__file__).resolve().parents[2]
+                allowed = [Path.home() / ".claude", Path.home() / ".codex", Path.home() / ".gemini", project_root]
+                if allowed_scan_roots is not None:
+                    allowed = list(allowed_scan_roots)
+                written_paths = await asyncio.to_thread(
+                    write_exported_files,
+                    bundle,
+                    req.target_dir,
+                    allowed_roots=allowed,
+                    overwrite=req.overwrite,
+                )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise _http_err(exc) from exc
+        return {"status": "ok", "export": bundle, "written_paths": written_paths}
+
+    app.include_router(router)

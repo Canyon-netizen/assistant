@@ -252,6 +252,8 @@ MODULE_SPECS: Tuple[ModuleSpec, ...] = (
     # ── 3. Assets 技能与工作流资产域 ──
     ModuleSpec("academic_prompts", "app.backend.academic_prompts_api", "register_academic_prompt_routes", priority=20,
                domain="assets", capabilities=("assets.academic_prompts",)),
+    ModuleSpec("assets", "app.backend.assets_api", "register_assets_routes", priority=90,
+               domain="assets", capabilities=("assets.import_extract", "assets.cross_cli_export")),
     ModuleSpec("workflows", "app.backend.workflows_api", "register_workflow_routes", priority=100,
                domain="assets", capabilities=("assets.workflows",)),
     ModuleSpec("workflow_ai_author", "app.backend.workflow_ai_author", "register_workflow_ai_author_routes", priority=100,
