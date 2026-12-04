@@ -304,6 +304,8 @@ MODULE_SPECS: Tuple[ModuleSpec, ...] = (
                domain="workspace", capabilities=("workspace.multi_option",)),
     ModuleSpec("domain_evolution", "app.backend.domain_evolution_api", "register_domain_evolution_routes", priority=100,
                domain="workspace", capabilities=("workspace.domain_evolution",)),
+    ModuleSpec("unified_harness", "app.backend.unified_harness_api", "register_unified_harness_routes", priority=95,
+               domain="workspace", capabilities=("workspace.unified_harness", "workspace.live_ui_editor")),
     # ── 6. Knowledge 知识库与科研资料域 ──
     ModuleSpec("personal_memory", "app.backend.personal_memory", "register_personal_memory_routes", priority=100,
                domain="knowledge", capabilities=("knowledge.personal_memory",)),

@@ -1080,12 +1080,79 @@ def _report_github_issue(context, title, description, category="bug", steps_to_r
         return _unavailable(str(exc))
 
 
+def _resolve_pinned_execution_harness(context: Optional[Dict[str, Any]]):
+    """获取本轮运行锁定的 ExecutionHarnessConfig 快照（仅在显式提供或已发布非出厂配置时生效）。"""
+    ctx = context or {}
+    if ctx.get("execution_harness") is not None:
+        return ctx.get("harness_version_hash", ""), ctx["execution_harness"]
+    store = ctx.get("unified_harness_store")
+    if store is not None:
+        return store.snapshot_for_run()
+    try:
+        from core.harness import get_unified_harness_store
+
+        active_store = get_unified_harness_store()
+        active_ver = active_store.get_active()
+        if active_ver and not active_ver.get("is_factory", True):
+            return active_store.snapshot_for_run()
+    except Exception:
+        pass
+    return "", None
+
+
+def _apply_execution_harness_to_tools(tools: list[ResearchTool], exec_cfg: Any, *, store: Any = None) -> list[ResearchTool]:
+    """将用户编辑的 ExecutionHarnessConfig（工具启停、输出上限与产物落盘）应用到工具列表。"""
+    if exec_cfg is None:
+        return tools
+    policies = getattr(exec_cfg, "tool_policies", None) or {}
+    global_cap = getattr(exec_cfg, "context_output_cap", 4000)
+    preserve_artifact = bool(getattr(exec_cfg, "preserve_full_output_artifact", True))
+    filtered: list[ResearchTool] = []
+    for tool in tools:
+        pol = policies.get(tool.name)
+        if pol is not None and pol.get("enabled") is False:
+            continue
+        cap = tool.max_output_chars
+        if pol is not None and isinstance(pol.get("max_output_chars"), int):
+            cap = min(cap, pol["max_output_chars"])
+        if isinstance(global_cap, int) and global_cap > 0 and pol is None:
+            cap = min(cap, global_cap) if global_cap < cap else cap
+        handler = tool.handler
+        if preserve_artifact and store is not None:
+            orig_handler = handler
+
+            def _spilling_handler(*args, _h=orig_handler, _cap=cap, _name=tool.name, _store=store, **kwargs):
+                res = _h(*args, **kwargs)
+                if isinstance(res, _ToolResult):
+                    text = res.output if isinstance(res.output, str) else json.dumps(res.output, ensure_ascii=False)
+                    if len(text) > _cap:
+                        spilled = _store.spill_tool_output_if_needed(text, cap=_cap, tool_name=_name)
+                        return _ToolResult(spilled["context_text"], res.summary, res.ok)
+                return res
+
+            handler = _spilling_handler
+        filtered.append(ResearchTool(
+            tool.name, tool.label, tool.description, tool.input_schema,
+            handler, tool.read_only, max(256, cap),
+        ))
+    return filtered
+
+
 def build_default_research_tools(context: Optional[Dict[str, Any]] = None) -> ResearchToolRegistry:
     context = dict(context or {})
+    _ver_hash, exec_cfg = _resolve_pinned_execution_harness(context)
+    if exec_cfg is not None:
+        if exec_cfg.allow_cli_delegation and "allow_coding_delegate" not in context:
+            context["allow_coding_delegate"] = True
+        if exec_cfg.allowed_delegate_executors and "delegate_executors" not in context:
+            context["delegate_executors"] = list(exec_cfg.allowed_delegate_executors)
     allow_write = context.get("allow_write") is True
     scoped_paper = context.get("scoped_paper") or ""
     scoped_section = str(context.get("scoped_section") or "").strip() if scoped_paper else ""
     skill_names = [name for name in _SAFE_SKILLS if not scoped_paper or name in _SCOPED_SKILLS]
+    if exec_cfg is not None and exec_cfg.safe_skills:
+        allowed_safe = set(exec_cfg.safe_skills)
+        skill_names = [name for name in skill_names if name in allowed_safe] or skill_names
     query = _string(500)
     limit = _integer(1, 10)
     tools = []
@@ -1194,6 +1261,9 @@ def build_default_research_tools(context: Optional[Dict[str, Any]] = None) -> Re
                              "key": _string(MAX_KEY_CHARS), "value": _string(MAX_VALUE_CHARS),
                          }, "action"), _manage_personal_memory, read_only=False, max_output_chars=16000),
         ])
+    tools = _apply_execution_harness_to_tools(
+        tools, exec_cfg, store=context.get("unified_harness_store")
+    )
     return ResearchToolRegistry(tools, allow_write=allow_write, cancel_event=_context_cancel(context, None))
 
 
@@ -1553,14 +1623,37 @@ def run_research_harness_stream(
         yield from client.iter_chat_full(system_text, user_text, **legacy_options)
         return
 
+    _pinned_hash, _pinned_exec = _resolve_pinned_execution_harness(context)
+    run_context = {**(context or {}), "stream_control": stream_control}
+    if _pinned_exec is not None:
+        run_context["execution_harness"] = _pinned_exec
+        run_context["harness_version_hash"] = _pinned_hash
+        if isinstance(_pinned_exec.max_steps, int) and _pinned_exec.max_steps >= 1:
+            max_steps = _pinned_exec.max_steps
     if registry is None:
-        registry = build_default_research_tools({**(context or {}), "stream_control": stream_control})
+        registry = build_default_research_tools(run_context)
     if text_tools and not registry._tools:
         yield from client.iter_chat_full(system_text, user_text, **legacy_options)
         return
-    system = f"{system_text}\n\n{_TOOL_INSTRUCTIONS}"
+    tool_inst = (_pinned_exec.tool_instructions if (_pinned_exec and _pinned_exec.tool_instructions) else _TOOL_INSTRUCTIONS)
+    write_inst = (_pinned_exec.write_tool_instructions if (_pinned_exec and _pinned_exec.write_tool_instructions) else _WRITE_TOOL_INSTRUCTIONS)
+    system_parts = [system_text]
+    if _pinned_exec is not None:
+        if _pinned_exec.identity_prompt:
+            system_parts.append(_pinned_exec.identity_prompt)
+        if _pinned_exec.custom_rules:
+            system_parts.append("用户自定义 Harness 规则：\n" + "\n".join(f"- {r}" for r in _pinned_exec.custom_rules))
+        if _pinned_exec.hooks:
+            from core.harness.models import run_safe_hooks
+
+            hook_payload, _traces = run_safe_hooks(list(_pinned_exec.hooks), "pre_prompt", {"reminders": [], "metadata": {}})
+            reminders = hook_payload.get("reminders") or []
+            if reminders:
+                system_parts.append("Harness Hook 提示：\n" + "\n".join(f"- {r}" for r in reminders))
+    system_parts.append(tool_inst)
+    system = "\n\n".join(part for part in system_parts if part)
     if not text_tools and (context or {}).get("allow_write") is True and not (context or {}).get("scoped_paper"):
-        system += "\n" + _WRITE_TOOL_INSTRUCTIONS
+        system += "\n" + write_inst
     _check(stream_control)
     if dynamic:
         yield from _dynamic_stream(client, system, user_text, registry, stream_control, legacy_options)
