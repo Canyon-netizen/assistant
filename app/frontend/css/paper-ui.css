@@ -87,7 +87,7 @@
 .papers-detail-actions { flex-wrap:wrap; }
 .papers-digest-hint { flex-basis:100%; color:var(--fg-dim); font-size:12px; }
 .pa-overlay { position:fixed; inset:0; z-index:var(--z-modal); display:flex; align-items:center; justify-content:center; padding:20px; background:rgb(0 0 0 / .45); }
-.pa-dialog { box-sizing:border-box; width:680px; max-width:100%; max-height:calc(100dvh - 40px); overflow:auto; border:1px solid var(--border); border-radius:12px; padding:24px; background:var(--bg); color:var(--fg); line-height:1.7; overflow-wrap:anywhere; }
+.pa-dialog { box-sizing:border-box; margin:auto; width:680px; max-width:100%; max-height:calc(100dvh - 40px); overflow:auto; border:1px solid var(--border); border-radius:12px; padding:24px; background:var(--bg); color:var(--fg); line-height:1.7; overflow-wrap:anywhere; }
 .pa-dialog header { display:flex; align-items:center; justify-content:space-between; gap:16px; }
 .pa-dialog h2 { margin:0 0 16px; font-size:20px; }
 .pa-dialog h3 { margin:0 0 8px; font-size:15px; }

@@ -27,13 +27,53 @@
     if (dialog) return;
     if (!document.getElementById('ra-gh-issue-styles')) {
       const style = document.createElement('style'); style.id = 'ra-gh-issue-styles';
-      style.textContent = `#ra-gh-issue-dialog{background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:12px;width:min(640px,90vw);max-height:85vh;padding:24px;overflow:auto}#ra-gh-issue-dialog form{display:grid;gap:12px}#ra-gh-issue-dialog label{display:grid;gap:5px}#ra-gh-issue-dialog input,#ra-gh-issue-dialog textarea,#ra-gh-issue-dialog select{background:var(--bg-input);color:var(--fg);border:1px solid var(--border);padding:8px}#ra-gh-issue-dialog button{background:var(--bg-elevated);color:var(--fg);border:1px solid var(--border);padding:8px;cursor:pointer}#ra-gh-issue-dialog a{color:var(--accent)}#ra-gh-mode,#ra-gh-preview{color:var(--fg-dim)}#ra-gh-preview{white-space:pre-wrap;overflow-wrap:anywhere}#ra-gh-result{background:var(--bg-elevated);padding:10px;overflow-wrap:anywhere}#ra-gh-result[data-tone=created]{border:1px solid var(--success)}#ra-gh-result[data-tone=fallback]{border:1px solid var(--warning)}#ra-gh-result[data-tone=error]{color:var(--error)}`;
+      style.textContent = [
+        '#ra-gh-issue-dialog{position:fixed;inset:0;margin:auto;box-sizing:border-box;background:var(--bg-elevated,var(--bg));color:var(--fg);border:1px solid var(--border-strong,var(--border));border-radius:14px;width:min(620px,calc(100vw - 32px));max-width:calc(100vw - 32px);max-height:min(86vh,780px);padding:22px 24px;overflow:auto;font-family:inherit;font-size:13px;line-height:1.5;box-shadow:0 24px 64px rgba(0,0,0,.28)}',
+        '#ra-gh-issue-dialog::backdrop{background:rgba(15,23,42,.36);backdrop-filter:blur(6px)}',
+        '#ra-gh-issue-dialog *{box-sizing:border-box}',
+        '#ra-gh-issue-dialog .ra-gh-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--border)}',
+        '#ra-gh-issue-dialog h2{margin:0;font-size:17px;font-weight:650;color:var(--fg-strong,var(--fg));line-height:1.35}',
+        '#ra-gh-mode{margin:4px 0 0;font-size:12px;color:var(--fg-dim)}',
+        '#ra-gh-issue-dialog #ra-gh-close-x{width:30px;height:30px;padding:0;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--fg-dim);font-size:18px;line-height:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0}',
+        '#ra-gh-issue-dialog #ra-gh-close-x:hover{background:var(--bg-hover,var(--bg-input));color:var(--fg-strong,var(--fg));border-color:transparent}',
+        '#ra-gh-issue-dialog form{display:grid;gap:12px}',
+        '#ra-gh-issue-dialog label{display:grid;gap:6px;font-size:12.5px;font-weight:500;color:var(--fg-strong,var(--fg))}',
+        '#ra-gh-issue-dialog label.ra-gh-check{display:flex;align-items:center;gap:8px;font-weight:400;color:var(--fg);cursor:pointer;padding:2px 0}',
+        '#ra-gh-issue-dialog label.ra-gh-check input[type=checkbox]{width:15px;height:15px;margin:0;accent-color:var(--accent);cursor:pointer;flex-shrink:0}',
+        '#ra-gh-issue-dialog input:not([type=checkbox]),#ra-gh-issue-dialog textarea,#ra-gh-issue-dialog select{width:100%;background:var(--bg-input);color:var(--fg-strong,var(--fg));border:1px solid var(--border);border-radius:8px;padding:8px 11px;font:inherit;font-size:13px;transition:border-color .15s,box-shadow .15s}',
+        '#ra-gh-issue-dialog textarea{min-height:72px;resize:vertical;line-height:1.55}',
+        '#ra-gh-issue-dialog :is(input,textarea,select,button,summary):focus-visible{outline:2px solid var(--focus-ring,var(--accent));outline-offset:1px;border-color:var(--accent)}',
+        '#ra-gh-issue-dialog details{border:1px solid var(--border);border-radius:8px;padding:8px 11px;background:var(--bg-input)}',
+        '#ra-gh-issue-dialog summary{cursor:pointer;font-size:12.5px;color:var(--fg-dim);user-select:none}',
+        '#ra-gh-preview{margin:8px 0 0;padding-top:8px;border-top:1px solid var(--border);font-size:12px;color:var(--fg-dim);white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto}',
+        '#ra-gh-issue-dialog .ra-gh-actions{display:flex;justify-content:flex-end;align-items:center;gap:8px;margin-top:4px}',
+        '#ra-gh-issue-dialog button{background:var(--bg-input);color:var(--fg);border:1px solid var(--border);border-radius:8px;padding:7px 14px;font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:background .15s,border-color .15s,opacity .15s}',
+        '#ra-gh-issue-dialog button:hover:not(:disabled){background:var(--bg-hover,var(--bg-elevated));border-color:var(--border-strong,var(--border))}',
+        '#ra-gh-issue-dialog button:disabled{opacity:.55;cursor:not-allowed}',
+        '#ra-gh-issue-dialog #ra-gh-submit{background:var(--accent);color:var(--btn-primary-fg,#fff);border-color:transparent;font-weight:600}',
+        '#ra-gh-issue-dialog #ra-gh-submit:hover:not(:disabled){background:var(--accent);opacity:.9;border-color:transparent}',
+        '#ra-gh-issue-dialog a{color:var(--accent);text-decoration:none}',
+        '#ra-gh-issue-dialog a:hover{text-decoration:underline}',
+        '#ra-gh-result:empty{display:none}',
+        '#ra-gh-result{margin-top:12px;background:var(--bg-input);border:1px solid var(--border);border-radius:8px;padding:10px 12px;font-size:12.5px;overflow-wrap:anywhere}',
+        '#ra-gh-result p{margin:0 0 6px}',
+        '#ra-gh-result[data-tone=created]{border-color:var(--success)}',
+        '#ra-gh-result[data-tone=fallback]{border-color:var(--warning)}',
+        '#ra-gh-result[data-tone=error]{border-color:var(--error);color:var(--error)}',
+        '#ra-gh-issue-dialog .ra-gh-history-box{margin-top:16px;padding-top:14px;border-top:1px solid var(--border)}',
+        '#ra-gh-issue-dialog h3{margin:0 0 8px;font-size:13px;font-weight:600;color:var(--fg-strong,var(--fg))}',
+        '#ra-gh-history{margin:0;padding:0;list-style:none;display:grid;gap:6px;font-size:12.5px;color:var(--fg-dim)}',
+        '#ra-gh-history li{padding:6px 10px;border-radius:6px;background:var(--bg-input);border:1px solid var(--border)}',
+      ].join('');
       document.head.appendChild(style);
     }
     dialog = document.createElement('dialog'); dialog.id = 'ra-gh-issue-dialog'; dialog.setAttribute('aria-labelledby', 'ra-gh-heading');
-    dialog.innerHTML = `<h2 id="ra-gh-heading">向开发者反馈问题</h2><p id="ra-gh-mode"></p><form id="ra-gh-form"><label>问题类型<select name="category"><option value="bug">缺陷报告</option><option value="feature">功能建议</option><option value="ux">体验改进</option><option value="question">使用咨询</option></select></label><label>标题<input name="title" required minlength="2" maxlength="160"></label><label>问题描述<textarea name="description" required minlength="4" maxlength="8000"></textarea></label><label>复现步骤<textarea name="steps_to_reproduce"></textarea></label><label>期望行为<textarea name="expected_behavior"></textarea></label><label><span><input type="checkbox" name="include_diagnostics" checked>附带脱敏后的运行环境诊断信息</span></label><details><summary>诊断预览</summary><pre id="ra-gh-preview"></pre></details><div><button type="submit" id="ra-gh-submit">提交反馈</button> <button type="button" id="ra-gh-close">关闭</button></div></form><div id="ra-gh-result" role="status" aria-live="polite"></div><h3>最近提交 / 草稿记录</h3><ul id="ra-gh-history"></ul>`;
+    dialog.innerHTML = `<div class="ra-gh-head"><div><h2 id="ra-gh-heading">向开发者反馈问题</h2><p id="ra-gh-mode"></p></div><button type="button" id="ra-gh-close-x" aria-label="关闭" title="关闭">×</button></div><form id="ra-gh-form"><label>问题类型<select name="category"><option value="bug">缺陷报告</option><option value="feature">功能建议</option><option value="ux">体验改进</option><option value="question">使用咨询</option></select></label><label>标题<input name="title" required minlength="2" maxlength="160" placeholder="一句话概括问题或建议"></label><label>问题描述<textarea name="description" required minlength="4" maxlength="8000" placeholder="描述具体现象、报错信息或改进想法"></textarea></label><label>复现步骤<textarea name="steps_to_reproduce" placeholder="可选：1. 点击… 2. 出现…"></textarea></label><label>期望行为<textarea name="expected_behavior" placeholder="可选：期望看到的结果"></textarea></label><label class="ra-gh-check"><input type="checkbox" name="include_diagnostics" checked><span>附带脱敏后的运行环境诊断信息</span></label><details><summary>诊断预览</summary><pre id="ra-gh-preview"></pre></details><div class="ra-gh-actions"><button type="button" id="ra-gh-close">关闭</button><button type="submit" id="ra-gh-submit">提交反馈</button></div></form><div id="ra-gh-result" role="status" aria-live="polite"></div><div class="ra-gh-history-box"><h3>最近提交 / 草稿记录</h3><ul id="ra-gh-history"></ul></div>`;
     document.body.appendChild(dialog);
     el('close').onclick = close;
+    const closeX = el('close-x');
+    if (closeX) closeX.onclick = close;
+    dialog.addEventListener('click', event => { if (event.target === dialog && !busy) close(); });
     dialog.addEventListener('close', () => { generation++; trigger?.focus(); });
     dialog.addEventListener('cancel', () => { /* 原生 Escape 关闭后统一恢复焦点。 */ });
     el('form').addEventListener('submit', async event => {
