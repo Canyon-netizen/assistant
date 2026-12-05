@@ -302,8 +302,13 @@ class ReportStore:
 
     @staticmethod
     def _reusable(saved):
-        return (saved["finalized"] and saved["sources"]["sessions"]["state"] == "ok"
-                and all(s["state"] != "unavailable" for s in saved["sources"].values()))
+        sources = saved.get("sources") or {}
+        sessions = sources.get("sessions") or {}
+        return (bool(saved.get("finalized"))
+                and saved.get("status") != "partial"
+                and sessions.get("state") == "ok"
+                and all((s or {}).get("state") not in ("unavailable", "partial")
+                        for s in sources.values()))
 
 
 def _markdown(report, *, template=None, data_dir=None):

@@ -66,6 +66,11 @@ def _desktop_model() -> Any:
 
 def _papers(body: MatrixRequest) -> list[str]:
     pid = body.project_id
+    if body.paper_ids is not None:
+        if len(body.paper_ids) == 0:
+            raise ValueError("paper_ids 不能为空")
+        if len(body.paper_ids) > 10:
+            raise ValueError("单次最多对比 10 篇论文")
     if pid is None:
         if body.paper_ids is None:
             raise ValueError("须提供 paper_ids 或 project_id")
