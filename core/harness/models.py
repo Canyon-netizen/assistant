@@ -212,7 +212,12 @@ def sanitize_workspace_config(raw: Any) -> dict:
         if "span" in widget:
             _integer(widget["span"], 1, 3)
         _mapping(widget.get("config", {}))
-    result = sanitize_harness_spec(src).to_dict()
+    raw_widgets = src.get("widgets", [])
+    for widget in raw_widgets:
+        if widget.get("type") not in EXTENDED_WIDGET_TYPES:
+            _fail("未知组件")
+    std_raw = [w for w in raw_widgets if w.get("type") in ALLOWED_WIDGET_TYPES]
+    result = sanitize_harness_spec({**src, "widgets": std_raw}).to_dict()
     extra.update({k: src[k] for k in extra if k in src})
     for key, choices in {"overview_position": ("right", "left", "hidden"), "radius_scale": ("sharp", "default", "rounded")}.items():
         if extra[key] not in choices:
@@ -227,17 +232,36 @@ def sanitize_workspace_config(raw: Any) -> dict:
         has_toolbar_id = item.get("id") in ALLOWED_COMPOSER_TOOLBAR_IDS
         if not has_action and not has_toolbar_id:
             _fail("工具栏动作或控件 ID 不在白名单")
-    for widget in src.get("widgets", []):
-        if widget.get("type") not in EXTENDED_WIDGET_TYPES:
-            _fail("未知组件")
-        if widget["type"] not in ALLOWED_WIDGET_TYPES:
+    std_queue = list(result["widgets"])
+    std_by_id = {w["id"]: w for w in std_queue}
+    ordered_widgets: list[dict] = []
+    seen_ids: set[str] = set()
+    std_cursor = 0
+    for idx, widget in enumerate(raw_widgets, 1):
+        wtype = widget["type"]
+        if wtype in ALLOWED_WIDGET_TYPES:
+            raw_id = str(widget.get("id") or "").strip()
+            entry = std_by_id.get(raw_id) if raw_id in std_by_id else (
+                std_queue[std_cursor] if std_cursor < len(std_queue) else None
+            )
+            std_cursor += 1
+            if entry is None:
+                continue
+        else:
             _mapping(widget.get("config", {}))
             entry = copy.deepcopy(widget)
-            entry.setdefault("id", f"{entry['type']}-{len(result['widgets']) + 1}")
+            raw_id = str(entry.get("id") or "").strip()
+            entry["id"] = raw_id or f"{wtype}-{idx}"
             entry.setdefault("title", "")
             entry["span"] = _integer(entry.get("span", 1), 1, 3)
             entry.setdefault("config", {})
-            result["widgets"].append(entry)
+        if entry["id"] in seen_ids:
+            continue
+        seen_ids.add(entry["id"])
+        ordered_widgets.append(entry)
+        if len(ordered_widgets) >= 16:
+            break
+    result["widgets"] = ordered_widgets
     result.update(extra)
     return result
 

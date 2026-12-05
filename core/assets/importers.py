@@ -16,6 +16,16 @@ from .schema import (AssetPackage, AssetSecurityError, AssetValidationError,
                      preflight_yaml_safe, scan_asset_secrets)
 
 UNKNOWN = '无法识别的资产格式，请提供 SKILL.md、Nexus YAML/JSON、Dify/n8n JSON 或 Markdown SOP'
+_POSIX_DIRFD = (
+    os.name != 'nt'
+    and hasattr(os, 'O_DIRECTORY')
+    and hasattr(os, 'O_NOFOLLOW')
+    and os.open in getattr(os, 'supports_dir_fd', set())
+)
+
+
+def _normalize_newlines(text: str) -> str:
+    return text.replace('\r\n', '\n').replace('\r', '\n')
 
 
 @dataclass
@@ -45,6 +55,7 @@ def finish(asset, original):
 
 
 def parse_skill_markdown(text, *, source_origin='paste', source_format='skill_md'):
+    text = _normalize_newlines(text)
     if len(text.encode()) > MAX_ASSET_BYTES:
         raise AssetSecurityError('资产超过 512 KiB')
     meta, body = {}, text
@@ -113,6 +124,7 @@ def workflow_preview(spec, origin, fmt, original):
 
 
 def parse_workflow_content(text, *, source_origin='paste', allow_lossy_conversion=False):
+    text = _normalize_newlines(text)
     # Markdown 在 YAML 解析之前识别。
     parts = re.findall(r'(?:^##\s+Step[^\n]*|^\d+[.)]\s+[^\n]*)(?:\n(?!(?:##\s+Step|\d+[.)]\s))[^\n]*)*', text, re.M | re.I)
     if parts:
@@ -162,10 +174,17 @@ def parse_workflow_content(text, *, source_origin='paste', allow_lossy_conversio
 def preview_import_content(content, *, kind='auto', filename='', source_origin='paste', allow_lossy_conversion=False):
     if kind not in ('auto', 'skill', 'workflow'):
         raise AssetValidationError('未知资产类型')
+    content = _normalize_newlines(content)
     if kind == 'workflow':
         return parse_workflow_content(content, source_origin=source_origin, allow_lossy_conversion=allow_lossy_conversion)
-    if filename.lower().endswith('.md') and ('skill' in filename.lower() or kind == 'skill') or content.startswith('---\n'):
+    if filename.lower().endswith('.md') and ('skill' in filename.lower() or kind == 'skill'):
         return parse_skill_markdown(content, source_origin=source_origin)
+    if content.startswith('---\n'):
+        if kind == 'skill':
+            return parse_skill_markdown(content, source_origin=source_origin)
+        fm_match = re.match(r'\A---\n(.*?)\n---(?:\n|$)(.*)\Z', content, re.S)
+        if fm_match and fm_match[2].strip():
+            return parse_skill_markdown(content, source_origin=source_origin)
     if kind == 'skill':
         return parse_skill_yaml_or_json(content, source_origin=source_origin)
     try:
@@ -177,7 +196,7 @@ def preview_import_content(content, *, kind='auto', filename='', source_origin='
     return parse_workflow_content(content, source_origin=source_origin, allow_lossy_conversion=allow_lossy_conversion)
 
 
-def safe_parent(path, allowed_roots, *, create=False):
+def _match_allowed_root(path, allowed_roots):
     path = Path(os.path.abspath(Path(path).expanduser()))
     roots = []
     for entry in allowed_roots:
@@ -189,6 +208,34 @@ def safe_parent(path, allowed_roots, *, create=False):
     root = next((r for r in roots if path.is_relative_to(r) and path != r), None)
     if root is None:
         raise AssetSecurityError('路径超出允许目录')
+    return root, path
+
+
+def _resolve_safe_path(path, allowed_roots, *, create_parents=False):
+    """Windows / 无 dir_fd 平台的等价防穿越、防符号链接安全路径校验。"""
+    root, target = _match_allowed_root(path, allowed_roots)
+    if root.is_symlink() or not root.is_dir():
+        raise AssetSecurityError('允许根目录无效或为符号链接')
+    parts = target.relative_to(root).parts
+    current = root
+    for part in parts[:-1]:
+        current = current / part
+        if current.is_symlink():
+            raise AssetSecurityError('禁止经由符号链接目录访问')
+        if create_parents and not current.exists():
+            current.mkdir(mode=0o700, exist_ok=True)
+        if current.is_symlink() or not current.is_dir():
+            raise AssetSecurityError('禁止经由非目录或符号链接访问')
+    final = current / parts[-1]
+    if final.is_symlink():
+        raise AssetSecurityError('禁止读取符号链接文件')
+    if not final.parent.resolve().is_relative_to(root):
+        raise AssetSecurityError('路径超出允许目录')
+    return final
+
+
+def safe_parent(path, allowed_roots, *, create=False):
+    root, path = _match_allowed_root(path, allowed_roots)
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         parts = path.relative_to(root).parts
@@ -213,10 +260,26 @@ def safe_parent(path, allowed_roots, *, create=False):
 
 
 def read_safe(path, roots):
+    if not _POSIX_DIRFD:
+        target = _resolve_safe_path(path, roots, create_parents=False)
+        st_l = os.lstat(target)
+        if stat.S_ISLNK(st_l.st_mode):
+            raise AssetSecurityError('禁止读取符号链接文件')
+        if not stat.S_ISREG(st_l.st_mode) or st_l.st_size > MAX_ASSET_BYTES:
+            raise AssetSecurityError('必须是 <=512 KiB 的普通文件')
+        with target.open('rb') as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_ASSET_BYTES:
+                raise AssetSecurityError('必须是 <=512 KiB 的普通文件')
+            raw = handle.read(MAX_ASSET_BYTES + 1)
+            if len(raw) > MAX_ASSET_BYTES:
+                raise AssetSecurityError('文件过大')
+            return raw
     parent, name = safe_parent(path, roots)
     try:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0)
         try:
-            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            fd = os.open(name, flags, dir_fd=parent)
         except OSError as exc:
             if exc.errno == errno.ELOOP:
                 raise AssetSecurityError('禁止读取符号链接文件') from exc

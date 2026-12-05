@@ -28,6 +28,8 @@ class _StrictBody(BaseModel):
 class PreviewPatchRequest(_StrictBody):
     execution_patch: Optional[Dict[str, Any]] = None
     workspace_patch: Optional[Dict[str, Any]] = None
+    execution: Optional[Dict[str, Any]] = None
+    workspace: Optional[Dict[str, Any]] = None
     title: str = Field(default="", max_length=120)
     summary: str = Field(default="", max_length=400)
 
@@ -110,6 +112,8 @@ def register_unified_harness_routes(
                 get_store().preview_patch,
                 execution_patch=body.execution_patch,
                 workspace_patch=body.workspace_patch,
+                execution=body.execution,
+                workspace=body.workspace,
                 title=body.title,
                 summary=body.summary,
             )

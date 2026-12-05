@@ -784,6 +784,9 @@ def _run_skill(context: dict, skill_name: str, text: str, *, cancel_event=None, 
 
     if skill_name not in _SAFE_SKILLS:
         return _unavailable("只允许已列出的科研分析技能")
+    exec_cfg = context.get("execution_harness")
+    if exec_cfg is not None and getattr(exec_cfg, "safe_skills", None) and skill_name not in exec_cfg.safe_skills:
+        return _unavailable("当前 Harness 配置未允许该科研技能")
     if context.get("scoped_paper") and skill_name not in _SCOPED_SKILLS:
         return _unavailable("本轮已限定精读当前论文，不能执行跨库或联网检索技能")
     if skill_name in _NETWORK_SKILLS and not _web_enabled(context):
@@ -1081,32 +1084,38 @@ def _report_github_issue(context, title, description, category="bug", steps_to_r
 
 
 def _resolve_pinned_execution_harness(context: Optional[Dict[str, Any]]):
-    """获取本轮运行锁定的 ExecutionHarnessConfig 快照（仅在显式提供或已发布非出厂配置时生效）。"""
+    """获取本轮运行锁定的 ExecutionHarnessConfig 快照与对应 store（仅在显式提供或已发布非出厂配置时生效）。"""
     ctx = context or {}
     if ctx.get("execution_harness") is not None:
-        return ctx.get("harness_version_hash", ""), ctx["execution_harness"]
+        return ctx.get("harness_version_hash", ""), ctx["execution_harness"], ctx.get("unified_harness_store")
     store = ctx.get("unified_harness_store")
     if store is not None:
-        return store.snapshot_for_run()
+        ver_hash, exec_cfg = store.snapshot_for_run()
+        return ver_hash, exec_cfg, store
     try:
         from core.harness import get_unified_harness_store
 
         active_store = get_unified_harness_store()
         active_ver = active_store.get_active()
         if active_ver and not active_ver.get("is_factory", True):
-            return active_store.snapshot_for_run()
+            ver_hash, exec_cfg = active_store.snapshot_for_run()
+            return ver_hash, exec_cfg, active_store
     except Exception:
         pass
-    return "", None
+    return "", None, None
 
 
 def _apply_execution_harness_to_tools(tools: list[ResearchTool], exec_cfg: Any, *, store: Any = None) -> list[ResearchTool]:
-    """将用户编辑的 ExecutionHarnessConfig（工具启停、输出上限与产物落盘）应用到工具列表。"""
+    """将用户编辑的 ExecutionHarnessConfig（工具启停、post_tool Hook、输出上限与产物落盘）应用到工具列表。"""
     if exec_cfg is None:
         return tools
     policies = getattr(exec_cfg, "tool_policies", None) or {}
     global_cap = getattr(exec_cfg, "context_output_cap", 4000)
     preserve_artifact = bool(getattr(exec_cfg, "preserve_full_output_artifact", True))
+    post_hooks = [
+        h for h in (getattr(exec_cfg, "hooks", None) or ())
+        if isinstance(h, dict) and h.get("enabled") and h.get("stage") == "post_tool"
+    ]
     filtered: list[ResearchTool] = []
     for tool in tools:
         pol = policies.get(tool.name)
@@ -1118,19 +1127,46 @@ def _apply_execution_harness_to_tools(tools: list[ResearchTool], exec_cfg: Any, 
         if isinstance(global_cap, int) and global_cap > 0 and pol is None:
             cap = min(cap, global_cap) if global_cap < cap else cap
         handler = tool.handler
-        if preserve_artifact and store is not None:
+        if (preserve_artifact and store is not None) or post_hooks:
             orig_handler = handler
 
-            def _spilling_handler(*args, _h=orig_handler, _cap=cap, _name=tool.name, _store=store, **kwargs):
+            def _wrapped_handler(
+                *args,
+                _h=orig_handler,
+                _cap=cap,
+                _name=tool.name,
+                _store=store,
+                _preserve=preserve_artifact,
+                _post_hooks=post_hooks,
+                **kwargs,
+            ):
                 res = _h(*args, **kwargs)
                 if isinstance(res, _ToolResult):
                     text = res.output if isinstance(res.output, str) else json.dumps(res.output, ensure_ascii=False)
-                    if len(text) > _cap:
+                    changed = False
+                    if _post_hooks:
+                        from core.harness.models import run_safe_hooks
+
+                        hook_payload, _traces = run_safe_hooks(
+                            _post_hooks,
+                            "post_tool",
+                            {"tool_name": _name, "text": text, "reminders": [], "metadata": {}},
+                        )
+                        if isinstance(hook_payload.get("text"), str) and hook_payload["text"] != text:
+                            text = hook_payload["text"]
+                            changed = True
+                        reminders = hook_payload.get("reminders") or []
+                        if reminders:
+                            text = text + "\n" + "\n".join(f"[Hook] {r}" for r in reminders)
+                            changed = True
+                    if _preserve and _store is not None and len(text) > _cap:
                         spilled = _store.spill_tool_output_if_needed(text, cap=_cap, tool_name=_name)
                         return _ToolResult(spilled["context_text"], res.summary, res.ok)
+                    if changed:
+                        return _ToolResult(text, res.summary, res.ok)
                 return res
 
-            handler = _spilling_handler
+            handler = _wrapped_handler
         filtered.append(ResearchTool(
             tool.name, tool.label, tool.description, tool.input_schema,
             handler, tool.read_only, max(256, cap),
@@ -1140,8 +1176,12 @@ def _apply_execution_harness_to_tools(tools: list[ResearchTool], exec_cfg: Any, 
 
 def build_default_research_tools(context: Optional[Dict[str, Any]] = None) -> ResearchToolRegistry:
     context = dict(context or {})
-    _ver_hash, exec_cfg = _resolve_pinned_execution_harness(context)
+    _ver_hash, exec_cfg, active_store = _resolve_pinned_execution_harness(context)
     if exec_cfg is not None:
+        if "execution_harness" not in context:
+            context["execution_harness"] = exec_cfg
+        if active_store is not None and "unified_harness_store" not in context:
+            context["unified_harness_store"] = active_store
         if exec_cfg.allow_cli_delegation and "allow_coding_delegate" not in context:
             context["allow_coding_delegate"] = True
         if exec_cfg.allowed_delegate_executors and "delegate_executors" not in context:
@@ -1152,7 +1192,7 @@ def build_default_research_tools(context: Optional[Dict[str, Any]] = None) -> Re
     skill_names = [name for name in _SAFE_SKILLS if not scoped_paper or name in _SCOPED_SKILLS]
     if exec_cfg is not None and exec_cfg.safe_skills:
         allowed_safe = set(exec_cfg.safe_skills)
-        skill_names = [name for name in skill_names if name in allowed_safe] or skill_names
+        skill_names = [name for name in skill_names if name in allowed_safe]
     query = _string(500)
     limit = _integer(1, 10)
     tools = []
@@ -1185,16 +1225,19 @@ def build_default_research_tools(context: Optional[Dict[str, Any]] = None) -> Re
     if not scoped_paper:
         skill_description += ("arxiv_search、semantic_scholar（需联网）和 local_literature 接受检索词，"
                               "scoop_audit 接受研究构想。")
-    tools.extend([
+    tools.append(
         ResearchTool("get_research_context", "读取课题与论文库概况",
                      "读取全部已规划的科研课题清单与阶段进展、当前会话绑定课题目标、个人研究记忆及本地论文库篇数"
                      "（即使当前对话未绑定单课题也能查全局项目总数与详情）。",
                      _schema({}), partial(_research_context, context), max_output_chars=_RESEARCH_CONTEXT_MAX_OUTPUT),
-        ResearchTool("run_research_skill", "执行科研技能", skill_description,
-                     _schema({"skill_name": {"type": "string", "enum": skill_names},
-                              "text": _string(12000)}, "skill_name", "text"),
-                     partial(_run_skill, context)),
-    ])
+    )
+    if skill_names:
+        tools.append(
+            ResearchTool("run_research_skill", "执行科研技能", skill_description,
+                         _schema({"skill_name": {"type": "string", "enum": skill_names},
+                                  "text": _string(12000)}, "skill_name", "text"),
+                         partial(_run_skill, context)),
+        )
     if not scoped_paper and context.get("allow_coding_delegate") is True:
         delegate_providers = _resolve_delegate_executors(context)
         tools.append(ResearchTool("delegate_coding_agent", "委派本地编码 Agent",
@@ -1262,7 +1305,7 @@ def build_default_research_tools(context: Optional[Dict[str, Any]] = None) -> Re
                          }, "action"), _manage_personal_memory, read_only=False, max_output_chars=16000),
         ])
     tools = _apply_execution_harness_to_tools(
-        tools, exec_cfg, store=context.get("unified_harness_store")
+        tools, exec_cfg, store=active_store or context.get("unified_harness_store")
     )
     return ResearchToolRegistry(tools, allow_write=allow_write, cancel_event=_context_cancel(context, None))
 
@@ -1623,11 +1666,13 @@ def run_research_harness_stream(
         yield from client.iter_chat_full(system_text, user_text, **legacy_options)
         return
 
-    _pinned_hash, _pinned_exec = _resolve_pinned_execution_harness(context)
+    _pinned_hash, _pinned_exec, _pinned_store = _resolve_pinned_execution_harness(context)
     run_context = {**(context or {}), "stream_control": stream_control}
     if _pinned_exec is not None:
         run_context["execution_harness"] = _pinned_exec
         run_context["harness_version_hash"] = _pinned_hash
+        if _pinned_store is not None and "unified_harness_store" not in run_context:
+            run_context["unified_harness_store"] = _pinned_store
         if isinstance(_pinned_exec.max_steps, int) and _pinned_exec.max_steps >= 1:
             max_steps = _pinned_exec.max_steps
     if registry is None:

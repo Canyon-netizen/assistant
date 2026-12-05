@@ -19,6 +19,8 @@ import time
 from typing import Any, Callable, Literal
 
 from core import cli_agents, custom_cli
+from core.file_io import atomic_json_write
+from core.paths import data_root
 from core.runtime_relay_client import redact_relay_secrets
 
 
@@ -565,12 +567,70 @@ class CustomCLIAdapter(ExecutorAdapter):
 
 
 class ExecutorRegistry:
-    def __init__(self):
+    def __init__(self, *, persist_path: str | Path | None = None):
         self._lock = threading.RLock()
         self._adapters: dict[str, ExecutorAdapter] = {}
+        self._persist_path = Path(persist_path).expanduser() if persist_path is not None else None
         self.register(DirectLLMAdapter())
         for provider in _ISOLATION:
             self.register(BuiltinCLIAdapter(provider))
+        if self._persist_path is not None:
+            self._load_persisted_custom_adapters()
+
+    def _load_persisted_custom_adapters(self) -> None:
+        if self._persist_path is None or not self._persist_path.is_file():
+            return
+        try:
+            payload = json.loads(self._persist_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return
+        items = payload.get('custom_adapters', []) if isinstance(payload, dict) else []
+        if not isinstance(items, list):
+            return
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            try:
+                iso_raw = item.get('isolation') if isinstance(item.get('isolation'), dict) else {}
+                iso = IsolationProfile(
+                    fs_boundary=iso_raw.get('fs_boundary', 'none'),
+                    network_boundary=iso_raw.get('network_boundary', 'unrestricted'),
+                    process_boundary=iso_raw.get('process_boundary', 'process_group'),
+                    enforcement=iso_raw.get('enforcement', 'none'),
+                )
+                adapter = CustomCLIAdapter(
+                    str(item.get('executor_id', '')),
+                    str(item.get('cli_binary', '')),
+                    list(item.get('cli_args') or ()),
+                    label=str(item.get('label', '')),
+                    description=str(item.get('description', '')),
+                    cli_input_mode=str(item.get('cli_input_mode', 'stdin')),
+                    cli_output_mode=str(item.get('cli_output_mode', 'text')),
+                    isolation=iso,
+                )
+                self.register(adapter, replace=True)
+            except (ValueError, TypeError):
+                continue
+
+    def _save_persisted_custom_adapters(self) -> None:
+        if self._persist_path is None:
+            return
+        with self._lock:
+            records = [
+                {
+                    'executor_id': adapter.executor_id,
+                    'cli_binary': adapter.config['cli_binary'],
+                    'cli_args': list(adapter.config['cli_args']),
+                    'label': adapter.label,
+                    'description': adapter.description,
+                    'cli_input_mode': adapter.config['cli_input_mode'],
+                    'cli_output_mode': adapter.config['cli_output_mode'],
+                    'isolation': adapter.isolation.to_dict(),
+                }
+                for adapter in self._adapters.values()
+                if isinstance(adapter, CustomCLIAdapter)
+            ]
+        atomic_json_write(self._persist_path, {'version': 1, 'custom_adapters': records})
 
     def register(self, adapter: ExecutorAdapter, replace: bool = False) -> None:
         executor_id = adapter.capabilities().executor_id
@@ -586,11 +646,15 @@ class ExecutorRegistry:
                             **kwargs: Any) -> CustomCLIAdapter:
         adapter = CustomCLIAdapter(executor_id, cli_binary, cli_args, **kwargs)
         self.register(adapter, replace=replace)
+        self._save_persisted_custom_adapters()
         return adapter
 
     def unregister(self, executor_id: str) -> ExecutorAdapter | None:
         with self._lock:
-            return self._adapters.pop(executor_id, None)
+            removed = self._adapters.pop(executor_id, None)
+        if isinstance(removed, CustomCLIAdapter):
+            self._save_persisted_custom_adapters()
+        return removed
 
     def get(self, executor_id: str) -> ExecutorAdapter | None:
         with self._lock:
@@ -651,5 +715,5 @@ def get_executor_registry() -> ExecutorRegistry:
     global _registry
     with _registry_lock:
         if _registry is None:
-            _registry = ExecutorRegistry()
+            _registry = ExecutorRegistry(persist_path=data_root() / 'custom_executors.json')
         return _registry

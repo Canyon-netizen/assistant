@@ -179,12 +179,35 @@ class AssetStore:
 
     def update_asset(self, kind, asset_id, patch):
         with self._lock:
+            if not isinstance(patch, dict):
+                raise AssetValidationError('更新补丁须为对象')
             asset = self._required(kind, asset_id)
             allowed = {'name', 'description', 'version', 'license', 'tags', 'dependencies', 'permissions', 'params', 'body', 'steps', 'examples'}
             if set(patch) - allowed:
                 raise AssetValidationError('禁止修改身份、哈希或生命周期字段')
             data = asdict(asset)
-            data.update(copy.deepcopy(patch))
+            patch_copy = copy.deepcopy(patch)
+            if 'permissions' in patch_copy:
+                if not isinstance(patch_copy['permissions'], dict):
+                    raise AssetValidationError('permissions 须为对象')
+                merged_perms = dict(asset.permissions)
+                merged_perms.update(patch_copy['permissions'])
+                patch_copy['permissions'] = merged_perms
+            if kind == 'workflow' and 'body' in patch_copy:
+                if not isinstance(patch_copy['body'], str) or not patch_copy['body'].strip():
+                    raise AssetValidationError('Workflow 正文不能为空')
+                from workflows.definitions import validate_source
+
+                preflight_yaml_safe(patch_copy['body'])
+                try:
+                    spec = validate_source(patch_copy['body'])
+                except ValueError as exc:
+                    raise AssetValidationError(str(exc)) from exc
+                if 'steps' not in patch_copy:
+                    patch_copy['steps'] = spec['steps']
+                if 'params' not in patch_copy:
+                    patch_copy['params'] = spec.get('params', {})
+            data.update(patch_copy)
             updated = AssetPackage(**data)
             # 内容变化全部撤销授权，比仅识别权限扩张更保守。
             if canonical_asset_hash(data) != asset.content_sha256:

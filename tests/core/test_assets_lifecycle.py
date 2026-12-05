@@ -290,3 +290,83 @@ def test_extraction_from_chat_and_task_envelope_and_http_api(tmp_path):
     r_exp = client.post(f"/api/assets/skill/{aid}/export", headers=headers, json={"target": "codex_cli"})
     assert r_exp.status_code == 200
     assert r_exp.json()["export"]["filename"].startswith(".codex/skills/")
+
+
+def test_workflow_patch_syncs_steps_windows_fallback_and_crlf_auto_detection(tmp_path, monkeypatch):
+    """回归：Workflow UI 编辑正文后可再次校验发布、Windows 无 dir_fd 回退路径、CRLF/YAML --- 自动识别与导出收口。"""
+    from core.assets import importers
+
+    store = AssetStore(root=tmp_path / "assets_reg")
+
+    # 1) CRLF SKILL.md 与以 `---` 开头的 Nexus YAML Workflow 自动识别
+    crlf_skill = SKILL_MD.replace("\n", "\r\n")
+    sk_prev = preview_import_content(crlf_skill, kind="auto")
+    assert sk_prev.can_commit is True
+    assert sk_prev.asset.kind == "skill"
+
+    yaml_doc_wf = "---\r\n" + NEXUS_WF_YAML.replace("\n", "\r\n")
+    wf_prev = preview_import_content(yaml_doc_wf, kind="auto")
+    assert wf_prev.can_commit is True
+    assert wf_prev.asset.kind == "workflow"
+    assert len(wf_prev.asset.steps) == 2
+
+    # 2) Workflow 编辑正文后同步 steps/params，支持重新校验与发布；局部 permissions 更新保留 execution_kind
+    committed = store.commit_preview(wf_prev, registered_skills={"arxiv_search"})
+    wf_id = committed["asset"]["asset_id"]
+    updated_yaml = NEXUS_WF_YAML.replace("总结检索结果并列出缺口", "总结检索结果、列出缺口并核对指标")
+    edited = store.update_asset("workflow", wf_id, {
+        "name": "ablation_audit_flow_v2",
+        "description": "更新后描述",
+        "body": updated_yaml,
+        "permissions": {"requires_network": True},
+    })
+    assert edited.lifecycle_state == "draft"
+    assert edited.permissions["execution_kind"] == "workflow_dag"
+    assert edited.permissions["requires_network"] is True
+    assert "核对指标" in edited.steps[1]["prompt"]
+
+    validated = store.validate_and_dry_run("workflow", wf_id, registered_skills={"arxiv_search"})
+    assert validated.lifecycle_state == "validated"
+    published = store.publish("workflow", wf_id)
+    assert published.lifecycle_state == "published"
+
+    with pytest.raises(AssetSecurityError):
+        store.update_asset("workflow", wf_id, {"permissions": {"execution_kind": "prompt_instruction"}})
+
+    # 3) 模拟 Windows（无 dir_fd / O_NOFOLLOW）：读写、导出落盘与符号链接防护均正常工作
+    monkeypatch.setattr(importers, "_POSIX_DIRFD", False)
+    win_store = AssetStore(root=tmp_path / "win_assets")
+    win_commit = win_store.commit_preview(sk_prev)
+    win_id = win_commit["asset"]["asset_id"]
+    loaded = win_store.get("skill", win_id)
+    assert loaded is not None and loaded.name == "paper-audit-checklist"
+    assert len(win_store.list_assets("skill")) == 1
+
+    win_out = tmp_path / "win_export"
+    win_out.mkdir()
+    bundle = export_skill(loaded, target="claude_cli")
+    written = write_exported_files(bundle, win_out, allowed_roots=[win_out], overwrite=False)
+    assert len(written) == 1
+    with pytest.raises(FileExistsError):
+        write_exported_files(bundle, win_out, allowed_roots=[win_out], overwrite=False)
+    written2 = write_exported_files(bundle, win_out, allowed_roots=[win_out], overwrite=True)
+    assert len(written2) == 1
+
+    outside = tmp_path / "win_outside.md"
+    outside.write_text(SKILL_MD, encoding="utf-8")
+    sym = win_out / "link.md"
+    sym.symlink_to(outside)
+    with pytest.raises(AssetSecurityError):
+        preview_import_file(sym, allowed_roots=[win_out])
+
+    # 4) 默认导出接口拒绝直接写入仓库根目录
+    app = FastAPI()
+    register_assets_routes(app, store=win_store)
+    client = TestClient(app, base_url="http://127.0.0.1:7860")
+    repo_root = str(importers.Path(__file__).resolve().parents[2])
+    r_denied = client.post(
+        f"/api/assets/skill/{win_id}/export",
+        headers={"Origin": "http://127.0.0.1:7860"},
+        json={"target": "skill_md", "target_dir": repo_root, "overwrite": False},
+    )
+    assert r_denied.status_code == 403

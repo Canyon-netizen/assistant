@@ -441,9 +441,25 @@ test('HarnessEditor: DSH 纯状态预览取消不污染业务 DOM，UI 补丁物
   await window.HarnessEditor.applyWorkspaceDraft(draft);
   assert.equal(calls.some(c => c.url === '/api/unified-harness/workspace/patch'), true);
 
+  // 2.5) 工作台强调色预设点击同步回显输入框，执行规则差异预览发送完整 execution（准确反映删除工具策略）
+  await window.HarnessEditor.openStudio('workspace');
+  const wsStudio = document.getElementById('harness-editor');
+  const accentBtn = wsStudio.querySelectorAll('button').find(b => b.textContent === '#087d86');
+  assert.ok(accentBtn);
+  await accentBtn.trigger('click');
+  const accentField = wsStudio.querySelectorAll('input').find(i => i.value === '#087d86');
+  assert.ok(accentField, '点击强调色预设按钮应同步更新上方色值输入框');
+  window.HarnessEditor.closeStudio();
+
   // 3) 执行规则权限扩大 -> 409 弹窗 -> 确认后携带 approval_token 二次提交
   await window.HarnessEditor.openStudio('execution');
   const studio = document.getElementById('harness-editor');
+  const previewBtn = studio.querySelectorAll('button').find(b => b.textContent === '差异预览');
+  assert.ok(previewBtn);
+  await previewBtn.trigger('click');
+  await settle();
+  const prevCall = calls.find(c => c.url === '/api/unified-harness/preview');
+  assert.ok(prevCall && prevCall.body && 'execution' in prevCall.body, '差异预览应提交完整 execution 对象以准确反映删除项');
   const publishBtn = studio.querySelectorAll('button').find(b => b.textContent === '发布执行规则');
   assert.ok(publishBtn);
   const clickPromise = publishBtn.trigger('click');

@@ -223,3 +223,98 @@ def test_unified_harness_http_api_flow(tmp_path):
                        json={"execution": wider, "approval_token": token})
     assert r_ok.status_code == 200
     assert r_ok.json()["version"]["execution"]["max_steps"] == 12
+
+
+def test_harness_hardening_reset_tool_policies_post_tool_hook_default_store_and_widget_order(tmp_path, monkeypatch):
+    """回归：reset_to_factory 保留禁用工具且运行态生效、默认 store 触发落盘与 post_tool Hook、混合 Widget 保序与工具删除预览。"""
+    import core.harness as harness_pkg
+    from core.harness.models import sanitize_workspace_config
+    from core.research_harness import ResearchTool, _apply_execution_harness_to_tools
+
+    # 1) 混合基础与扩展 Widget 保持原顺序，同时去重并限制 <= 16
+    ws = sanitize_workspace_config({
+        "widgets": [
+            {"id": "w-ext-1", "type": "cli_task_board", "title": "任务板", "span": 2, "config": {}},
+            {"id": "w-std-1", "type": "idea_blueprints", "title": "蓝图", "span": 1, "config": {}},
+            {"id": "w-ext-2", "type": "custom_markdown", "title": "笔记", "span": 1, "config": {"text": "hi"}},
+            {"id": "w-ext-1", "type": "cli_task_board", "title": "重复项", "span": 1, "config": {}},
+        ]
+    })
+    assert [w["id"] for w in ws["widgets"]] == ["w-ext-1", "w-std-1", "w-ext-2"]
+
+    many = [{"id": f"m-{i}", "type": "custom_markdown", "title": f"M{i}", "span": 1, "config": {}} for i in range(25)]
+    ws_capped = sanitize_workspace_config({"widgets": many})
+    assert len(ws_capped["widgets"]) == 16
+
+    # 2) reset_to_factory 保留已禁用工具且 is_factory=False，确保运行态不跳过约束
+    store = UnifiedHarnessStore(db_path=tmp_path / "hardening.db", artifacts_dir=tmp_path / "hard_artifacts")
+    monkeypatch.setattr(harness_pkg, "get_unified_harness_store", lambda: store)
+
+    exec_cfg = copy.deepcopy(store.get_active()["execution"])
+    exec_cfg["tool_policies"] = {
+        "search_academic_web": {
+            "enabled": False,
+            "allow_write": False,
+            "require_approval": True,
+            "max_output_chars": 4000,
+            "timeout_s": 30,
+        }
+    }
+    exec_cfg["safe_skills"] = ["nonexistent_only_skill"]
+    exec_cfg["context_output_cap"] = 300
+    exec_cfg["hooks"] = [{
+        "id": "h-post-redact",
+        "stage": "post_tool",
+        "action": "redact_patterns",
+        "enabled": True,
+        "timeout_ms": 2000,
+        "config": {"patterns": [r"SECRET_TOKEN_[0-9]+"]},
+    }]
+    with pytest.raises(PermissionApprovalRequired) as exc_info:
+        store.publish_version(execution=exec_cfg, title="配置禁用工具与 post_tool Hook")
+    store.publish_version(
+        execution=exec_cfg,
+        title="配置禁用工具与 post_tool Hook",
+        approval_token=exc_info.value.challenge["approval_token"],
+    )
+
+    # 生产默认 store 路径（不手动传 unified_harness_store）：safe_skills 不回退放行全部内置技能，post_tool Hook + 产物落盘均生效
+    reg = build_default_research_tools({})
+    names = {spec["name"] for spec in reg.dynamic_tool_specs()}
+    assert "search_academic_web" not in names
+    assert "run_research_skill" not in names
+
+    from core.research_harness import _ToolResult
+    dummy_tool = ResearchTool(
+        "dummy_reader", "读取测试", "测试工具", {"type": "object", "properties": {}},
+        lambda: _ToolResult("前文 SECRET_TOKEN_42 " + ("X" * 600), "ok", True),
+        True, 2000,
+    )
+    _, pinned = store.snapshot_for_run()
+    wrapped = _apply_execution_harness_to_tools([dummy_tool], pinned, store=store)[0]
+    res = wrapped.handler()
+    assert "SECRET_TOKEN_42" not in res.output
+    assert "[REDACTED]" in res.output
+    assert "[完整输出:" in res.output
+
+    # 全量 execution 预览准确体现工具策略删除
+    app = FastAPI()
+    register_unified_harness_routes(app, store=store)
+    client = TestClient(app, base_url="http://127.0.0.1:7860")
+    exec_deleted_tool = copy.deepcopy(store.get_active()["execution"])
+    exec_deleted_tool["tool_policies"] = {}
+    r_prev = client.post(
+        "/api/unified-harness/preview",
+        headers={"Origin": "http://127.0.0.1:7860"},
+        json={"execution": exec_deleted_tool},
+    )
+    assert r_prev.status_code == 200
+    assert "tool_policies" in r_prev.json()["preview"]["diff_summary"]["execution"]
+    assert r_prev.json()["preview"]["diff_summary"]["execution"]["tool_policies"]["after"] == {}
+
+    # reset_to_factory 保留禁用工具，不将 is_factory 标为 True，且生产默认解析仍屏蔽该工具
+    v_reset = store.reset_to_factory()
+    assert v_reset["is_factory"] is False
+    assert v_reset["execution"]["tool_policies"]["search_academic_web"]["enabled"] is False
+    reg_after_reset = build_default_research_tools({})
+    assert "search_academic_web" not in {spec["name"] for spec in reg_after_reset.dynamic_tool_specs()}

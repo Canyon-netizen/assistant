@@ -138,15 +138,17 @@ class UnifiedHarnessStore:
         with self._transaction(write=False) as conn:
             return self._decode(conn.execute("SELECT * FROM harness_versions WHERE version_id=?", (version_id,)).fetchone())
 
-    def preview_patch(self, *, execution_patch=None, workspace_patch=None, title="", summary="") -> dict:
+    def preview_patch(self, *, execution_patch=None, workspace_patch=None, execution=None, workspace=None, title="", summary="") -> dict:
         active = self.get_active()
-        execution = asdict(sanitize_execution_config(_merge(active["execution"], execution_patch if execution_patch is not None else {})))
-        workspace = sanitize_workspace_config(_merge(active["workspace"], workspace_patch if workspace_patch is not None else {}))
-        diff = compute_unified_diff(active["execution"], active["workspace"], execution, workspace)
-        escalations = detect_permission_escalations(active["execution"], execution)
-        return dict(execution=execution, workspace=workspace, diff_summary=diff, escalations=escalations,
+        exec_raw = execution if execution is not None else _merge(active["execution"], execution_patch if execution_patch is not None else {})
+        ws_raw = workspace if workspace is not None else _merge(active["workspace"], workspace_patch if workspace_patch is not None else {})
+        exec_norm = asdict(sanitize_execution_config(exec_raw))
+        ws_norm = sanitize_workspace_config(ws_raw)
+        diff = compute_unified_diff(active["execution"], active["workspace"], exec_norm, ws_norm)
+        escalations = detect_permission_escalations(active["execution"], exec_norm)
+        return dict(execution=exec_norm, workspace=ws_norm, diff_summary=diff, escalations=escalations,
                     requires_approval=bool(escalations), parent_version_id=active["version_id"],
-                    version_hash=compute_harness_hash(execution, workspace), title=title, summary=summary)
+                    version_hash=compute_harness_hash(exec_norm, ws_norm), title=title, summary=summary)
 
     def _insert(self, conn, execution, workspace, parent, title, summary, source, factory=False):
         version_id, stamp = uuid4().hex, _now()
@@ -217,10 +219,11 @@ class UnifiedHarnessStore:
         return self._publish(target=version_id, title="恢复历史版本", source="rollback", approval_token=approval_token)
 
     def reset_to_factory(self) -> dict:
-        # 与当前权限取交集，避免默认预算或隔离设置反而扩大既有权限。
+        # 与当前权限取交集，避免默认预算、隔离或工具策略反而扩大既有权限。
         with self._transaction() as conn:
             parent = self._active(conn)
-            execution = asdict(ExecutionHarnessConfig())
+            factory_exec = asdict(ExecutionHarnessConfig())
+            execution = copy.deepcopy(factory_exec)
             old = parent["execution"]
             for key in ("enabled_executors", "allowed_delegate_executors", "fallback_chain"):
                 execution[key] = [x for x in execution[key] if x in old[key]]
@@ -229,7 +232,13 @@ class UnifiedHarnessStore:
             for key in ("max_steps", "max_tool_calls_per_step", "context_output_cap"):
                 execution[key] = min(execution[key], old[key])
             execution["token_budget_limit"] = old["token_budget_limit"]
-            return self._insert(conn, execution, sanitize_workspace_config({}), parent, "恢复出厂安全基线", "", "factory_reset", True)
+            execution["tool_policies"] = {
+                name: copy.deepcopy(pol)
+                for name, pol in (old.get("tool_policies") or {}).items()
+                if isinstance(pol, dict) and pol.get("enabled") is False
+            }
+            is_pure_factory = execution == factory_exec
+            return self._insert(conn, execution, sanitize_workspace_config({}), parent, "恢复出厂安全基线", "", "factory_reset", is_pure_factory)
 
     def export_bundle(self, version_id=None) -> dict:
         version = self.get_active() if version_id is None else self.get_version(version_id)

@@ -587,12 +587,21 @@ class TaskMigrationStore:
 class TaskExecutionCoordinator:
     """registry.get(id) 返回阻塞 execute/run 执行器；取消必须终止并收割子进程。"""
 
-    def __init__(self, registry, store):
+    def __init__(self, registry, store, *, harness_store=None):
         self.registry, self.store = registry, store
+        self.harness_store = harness_store
         self._active = {}
         self._contexts = {}
         self._lock = threading.RLock()
         self._local = threading.local()
+
+    def _active_harness_snapshot(self):
+        if self.harness_store is None:
+            return '', None
+        try:
+            return self.harness_store.snapshot_for_run()
+        except Exception:
+            return '', None
 
     def _task(self, task_id):
         task = self.store.get_task(task_id)
@@ -673,7 +682,11 @@ class TaskExecutionCoordinator:
                     error=_redact(result_error) if result_error else '',
                 )
                 if state != 'migrating' and not cancel.is_set():
-                    self.create_checkpoint(tid, exact_next_action='依据最后结果继续任务')
+                    try:
+                        self.create_checkpoint(tid, exact_next_action='依据最后结果继续任务')
+                    except Exception as cp_exc:
+                        with self.store._connect() as c:
+                            self.store._event(c, tid, 'checkpoint_warning', {'error': _redact(str(cp_exc))})
             except Exception as exc:
                 self.store.update_task_if_lease_matches(tid, gen, status='failed', error=_redact(str(exc)))
             finally:
@@ -692,13 +705,20 @@ class TaskExecutionCoordinator:
                    plan_steps=(), llm_client=None, background=True):
         with self._lock:
             executor = self._executor(executor_id, allow_write)
+            ver_hash, _exec_cfg = self._active_harness_snapshot()
             task = self.store.create_task(goal, workdir, executor_id, idempotency_key=idempotency_key,
-                                          allow_write=allow_write, model=model)
+                                          allow_write=allow_write, model=model, harness_version_hash=ver_hash)
             if task['lease_generation'] != 0:
                 return task
             gen = self.store.try_advance_lease(task['task_id'], 0, new_status='running')
-            self._contexts[task['task_id']] = dict(active_skills=list(active_skills), active_workflows=list(active_workflows),
-                                                  decisions=list(decisions), constraints=list(constraints), plan_steps=list(plan_steps))
+            self._contexts[task['task_id']] = dict(
+                active_skills=list(active_skills),
+                active_workflows=list(active_workflows),
+                decisions=list(decisions),
+                constraints=list(constraints),
+                plan_steps=list(plan_steps),
+                system_prompt=system_prompt,
+            )
             task['lease_generation'] = gen
             return self._launch(task, executor, goal, system_prompt=system_prompt, timeout=timeout,
                                 llm_client=llm_client, background=background)
@@ -764,20 +784,58 @@ class TaskExecutionCoordinator:
                                     "AND lease_generation=? AND status != 'migrating'", (task_id, gen))
                 if claimed.rowcount != 1:
                     raise MigrationLeaseError('并发迁移冲突')
+            stopped_old = False
             try:
                 if t['status'] == 'running' or task_id in self._active:
                     self.stop_task(task_id, wait_timeout=wait_stop_timeout)
-            except MigrationLeaseError:
-                self.store.update_task_if_lease_matches(task_id, gen, status=t['status'])
+                    stopped_old = True
+                ver_hash, exec_cfg = self._active_harness_snapshot()
+                effective_instruction = extra_instruction or '从计划中第一个未完成步骤继续'
+                if exec_cfg is not None and getattr(exec_cfg, 'hooks', None):
+                    from core.harness.models import run_safe_hooks
+
+                    hook_payload, traces = run_safe_hooks(
+                        list(exec_cfg.hooks),
+                        'pre_migration',
+                        {
+                            'task_id': task_id,
+                            'source_executor': t['current_executor'],
+                            'target_executor': target_executor,
+                            'instruction': effective_instruction,
+                            'reminders': [],
+                            'metadata': {},
+                        },
+                    )
+                    if traces:
+                        with self.store._connect() as c:
+                            self.store._event(c, task_id, 'pre_migration_hooks', {'traces': traces})
+                    hook_inst = hook_payload.get('instruction')
+                    if isinstance(hook_inst, str) and hook_inst.strip():
+                        effective_instruction = hook_inst
+                    reminders = hook_payload.get('reminders') or []
+                    if reminders:
+                        effective_instruction += '\n' + '\n'.join(f'- {r}' for r in reminders)
+                envelope = self.create_checkpoint(task_id, target_executor=target_executor,
+                                                  exact_next_action=effective_instruction)
+                workdir = str(Path(restore_to_workdir).resolve()) if restore_to_workdir else t['workdir']
+                if restore_to_workdir:
+                    restore_workspace_baseline(envelope.workspace_baseline, workdir)
+                new_gen = self.store.try_advance_lease(task_id, gen, new_status='running', target_executor=target_executor)
+            except Exception as exc:
+                fallback_status = 'stopped' if stopped_old else (
+                    t['status'] if t['status'] != 'migrating' else 'interrupted_recoverable'
+                )
+                self.store.update_task_if_lease_matches(task_id, gen, status=fallback_status)
+                with self.store._connect() as c:
+                    self.store._event(c, task_id, 'migration_failed', {'error': _redact(str(exc)), 'restored_status': fallback_status})
                 raise
-            envelope = self.create_checkpoint(task_id, target_executor=target_executor,
-                                               exact_next_action=extra_instruction or '从计划中第一个未完成步骤继续')
-            workdir = str(Path(restore_to_workdir).resolve()) if restore_to_workdir else t['workdir']
-            if restore_to_workdir:
-                restore_workspace_baseline(envelope.workspace_baseline, workdir)
-            new_gen = self.store.try_advance_lease(task_id, gen, new_status='running', target_executor=target_executor)
-            self.store.update_task_if_lease_matches(task_id, new_gen, workdir=workdir, allow_write=int(write), model=model or t['model'])
-            return self._launch(self._task(task_id), executor, envelope.render_handoff_prompt(), timeout=timeout,
+            updates = dict(workdir=workdir, allow_write=int(write), model=model or t['model'])
+            if ver_hash:
+                updates['harness_version_hash'] = ver_hash
+            self.store.update_task_if_lease_matches(task_id, new_gen, **updates)
+            sys_prompt = self._contexts.get(task_id, {}).get('system_prompt', '')
+            return self._launch(self._task(task_id), executor, envelope.render_handoff_prompt(),
+                                system_prompt=sys_prompt, timeout=timeout,
                                 llm_client=llm_client, background=background)
 
     def export_bundle(self, task_id, *, envelope_id=None):

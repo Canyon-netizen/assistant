@@ -268,9 +268,9 @@
       ['界面密度',w.visual,'density',[['compact','紧凑'],['comfortable','舒适'],['spacious','宽松']]],
       ['圆角风格',w,'radius_scale',[['sharp','利落'],['default','标准'],['rounded','圆润']]]]) field(parent,label,obj[key],v => {obj[key]=v;change();},{choices});
     field(parent,'字号缩放',w.font_scale || 1,v => {w.font_scale=v;change();},{type:'range',min:.85,max:1.3,step:.01});
-    field(parent,'强调色（留空跟随主题）',w.visual.accent_color || '',v => { if (v && !/^#[0-9a-f]{6}$/i.test(v)) throw new Error('请输入六位十六进制色'); w.visual.accent_color=v;change(); });
+    const accentInput = field(parent,'强调色（留空跟随主题）',w.visual.accent_color || '',v => { if (v && !/^#[0-9a-f]{6}$/i.test(v)) throw new Error('请输入六位十六进制色'); w.visual.accent_color=v;change(); });
     const palette = node('div',null,parent,'uh-row');
-    for (const color of ['#5264d9','#087d86','#16765a','#9a522c','#6d48a0']) button(palette,color,() => {w.visual.accent_color=color;change();});
+    for (const color of ['#5264d9','#087d86','#16765a','#9a522c','#6d48a0']) button(palette,color,() => {w.visual.accent_color=color;accentInput.value=color;accentInput.setCustomValidity('');change();});
     field(parent,'组件列数',w.visual.grid_columns || 2,v => {w.visual.grid_columns=v;change();},{min:1,max:3,step:1});
     node('h3','导航与工具（Alt + 方向键重排）',parent);
     w.nav_overrides ||= [];
@@ -354,7 +354,7 @@
     } drawHooks();
     button(parent,'新增 Hook',() => {e.hooks.push({id:'hook-'+Date.now(),stage:'pre_prompt',action:'append_reminder',enabled:false,timeout_ms:1000,config:{text:''}});drawHooks();});
     const output=node('pre',null,parent);
-    button(parent,'差异预览',async () => {output.textContent=JSON.stringify((await request('/preview',{execution_patch:e})).preview,null,2);});
+    button(parent,'差异预览',async () => {output.textContent=JSON.stringify((await request('/preview',{execution:e})).preview,null,2);});
     button(parent,'发布执行规则',() => mutate('/publish',{execution:e}));
   }
   async function versions(parent) {

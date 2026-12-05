@@ -49,7 +49,13 @@ def get_task_coordinator(
             reg.set_direct_llm_factory(_default_direct_llm_factory)
             st = TaskMigrationStore()
             st.recover_interrupted_leases()
-            _COORDINATOR = TaskExecutionCoordinator(reg, st)
+            try:
+                from core.harness import get_unified_harness_store
+
+                harness_store = get_unified_harness_store()
+            except Exception:
+                harness_store = None
+            _COORDINATOR = TaskExecutionCoordinator(reg, st, harness_store=harness_store)
         return _COORDINATOR
 
 
@@ -301,7 +307,9 @@ def register_task_migration_routes(
     @router.post("/envelopes/import", dependencies=[Depends(require_local_origin)])
     async def import_task_bundle(body: ImportBundleRequest) -> Dict[str, Any]:
         validated = validate_agent_workdir(body.target_workdir)
-        target_dir = str(validated) if validated is not None else body.target_workdir
+        if validated is None:
+            raise HTTPException(status_code=422, detail="目标工作区路径不能为空")
+        target_dir = str(validated)
         try:
             task = await asyncio.to_thread(
                 coord().import_bundle,

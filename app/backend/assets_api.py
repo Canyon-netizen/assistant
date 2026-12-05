@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 from dataclasses import asdict
 from pathlib import Path
@@ -11,6 +12,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from app.backend.security import require_local_origin
+from core.paths import data_root
 from core.assets import (
     AssetConflictError,
     AssetSecurityError,
@@ -438,7 +440,18 @@ def register_assets_routes(
             written_paths: List[str] = []
             if req.target_dir:
                 project_root = Path(__file__).resolve().parents[2]
-                allowed = [Path.home() / ".claude", Path.home() / ".codex", Path.home() / ".gemini", project_root]
+                exports_root = data_root() / "exports"
+                candidate_dir = Path(os.path.abspath(Path(req.target_dir).expanduser()))
+                if candidate_dir == exports_root.resolve() or candidate_dir.is_relative_to(exports_root.resolve()):
+                    exports_root.mkdir(parents=True, exist_ok=True)
+                allowed = [
+                    Path.home() / ".claude",
+                    Path.home() / ".codex",
+                    Path.home() / ".gemini",
+                    project_root / ".agents" / "skills",
+                    project_root / "agent_skills",
+                    exports_root,
+                ]
                 if allowed_scan_roots is not None:
                     allowed = list(allowed_scan_roots)
                 written_paths = await asyncio.to_thread(

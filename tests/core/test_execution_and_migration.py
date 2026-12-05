@@ -402,3 +402,120 @@ def test_research_harness_delegates_to_zero_cli_direct_llm_when_configured(tmp_p
     assert ok is True
     assert "latency_p99" in output
     assert "完成" in summary
+
+
+def test_migration_failure_rollback_git_subdir_persistence_and_pre_migration_hooks(tmp_path):
+    """回归：迁移异常不卡死 migrating、Git 子目录任务不被覆写 failed、自定义 CLI 持久化、system_prompt 与 pre_migration Hook。"""
+    from core.harness import PermissionApprovalRequired, UnifiedHarnessStore
+
+    # 1) 自定义 CLI 持久化与重启重载
+    persist_file = tmp_path / "custom_executors.json"
+    cli_script = tmp_path / "echo_cli.py"
+    cli_script.write_text("import sys\nprint('ECHO:' + sys.stdin.read()[:40])\n", encoding="utf-8")
+    iso = IsolationProfile("workdir_sandbox", "restricted", "process_group", "cli_flags")
+
+    reg1 = ExecutorRegistry(persist_path=persist_file)
+    reg1.register_custom_cli("custom:persisted_a", sys.executable, [str(cli_script)], label="Persisted A", isolation=iso, replace=True)
+    assert persist_file.is_file()
+
+    reg2 = ExecutorRegistry(persist_path=persist_file)
+    loaded_adapter = reg2.get("custom:persisted_a")
+    assert loaded_adapter is not None
+    assert loaded_adapter.capabilities().label == "Persisted A"
+    assert reg2.unregister("custom:persisted_a") is not None
+
+    reg3 = ExecutorRegistry(persist_path=persist_file)
+    assert reg3.get("custom:persisted_a") is None
+
+    # 2) Git 子目录执行完成不被自动检查点异常覆写为 failed
+    repo = tmp_path / "sub_repo"
+    repo.mkdir()
+    _init_git_repo(repo)
+    subdir = repo / "nested"
+    subdir.mkdir()
+    (subdir / "data.txt").write_text("ok\n", encoding="utf-8")
+
+    llm_sub = _ScriptedToolLLM([{"text": "子目录任务已完成"}])
+    reg_sub = ExecutorRegistry()
+    reg_sub.set_direct_llm_factory(lambda: llm_sub)
+    store_sub = TaskMigrationStore(db_path=tmp_path / "subdir.db")
+    coord_sub = TaskExecutionCoordinator(reg_sub, store_sub)
+    done_task = coord_sub.start_task("direct_llm", "分析子目录", str(subdir), background=False)
+    assert done_task["status"] == "completed"
+
+    # 3) migrate_task 在恢复基线冲突失败后必须回滚状态（绝不永久卡死在 migrating）
+    src_ws = tmp_path / "mig_src"
+    src_ws.mkdir()
+    (src_ws / "a.txt").write_text("v1\n", encoding="utf-8")
+    conflict_dst = tmp_path / "mig_dst"
+    conflict_dst.mkdir()
+    (conflict_dst / "a.txt").write_text("different\n", encoding="utf-8")
+
+    # 配置 UnifiedHarness + pre_migration Hook
+    harness_store = UnifiedHarnessStore(db_path=tmp_path / "mig_harness.db")
+    h_exec = dict(harness_store.get_active()["execution"])
+    h_exec["hooks"] = [{
+        "id": "h-pre-mig",
+        "stage": "pre_migration",
+        "action": "checkpoint_reminder",
+        "enabled": True,
+        "timeout_ms": 2000,
+        "config": {"text": "PRE_MIGRATION_HOOK_ACTIVE"},
+    }]
+    with pytest.raises(PermissionApprovalRequired) as exc_info:
+        harness_store.publish_version(execution=h_exec, title="启用迁移前 Hook")
+    h_ver = harness_store.publish_version(
+        execution=h_exec,
+        title="启用迁移前 Hook",
+        approval_token=exc_info.value.challenge["approval_token"],
+    )
+
+    llm_mig = _ScriptedToolLLM([
+        {"text": "第一阶段完成"},
+        {"text": "迁移后继续完成"},
+    ])
+    reg_mig = ExecutorRegistry()
+    reg_mig.set_direct_llm_factory(lambda: llm_mig)
+    store_mig = TaskMigrationStore(db_path=tmp_path / "mig_recover.db")
+    coord_mig = TaskExecutionCoordinator(reg_mig, store_mig, harness_store=harness_store)
+
+    t = coord_mig.start_task(
+        "direct_llm",
+        "验证迁移异常回滚与 Hook",
+        str(src_ws),
+        system_prompt="KEEP_THIS_SYSTEM_PROMPT",
+        background=False,
+    )
+    assert t["harness_version_hash"] == h_ver["version_hash"]
+
+    with pytest.raises(MigrationConflictError):
+        coord_mig.migrate_task(t["task_id"], "direct_llm", restore_to_workdir=str(conflict_dst), background=False)
+    after_fail = store_mig.get_task(t["task_id"])
+    assert after_fail["status"] != "migrating"
+
+    # 回滚后应可正常再次迁移，且透传 system_prompt 与 pre_migration Hook 提示
+    clean_dst = tmp_path / "mig_clean_dst"
+    clean_dst.mkdir()
+    t_ok = coord_mig.migrate_task(
+        t["task_id"],
+        "direct_llm",
+        extra_instruction="继续验证",
+        restore_to_workdir=str(clean_dst),
+        background=False,
+    )
+    assert t_ok["status"] == "completed"
+    assert len(llm_mig.calls) == 2
+    assert "KEEP_THIS_SYSTEM_PROMPT" in llm_mig.calls[1][0]
+    assert "PRE_MIGRATION_HOOK_ACTIVE" in llm_mig.calls[1][1]
+
+    # 4) import_task_bundle 拒绝空白 target_workdir
+    app = FastAPI()
+    register_task_migration_routes(app, coordinator=coord_mig)
+    client = TestClient(app, base_url="http://127.0.0.1:7860")
+    bundle = coord_mig.export_bundle(t["task_id"])
+    r_blank = client.post(
+        "/api/execution/envelopes/import",
+        headers={"Origin": "http://127.0.0.1:7860"},
+        json={"bundle": bundle, "target_workdir": "   ", "restore_files": False},
+    )
+    assert r_blank.status_code == 422
