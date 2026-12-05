@@ -20,7 +20,7 @@ python3 -m app.app                 # 桌面应用
 | 签名 | **ad-hoc 自签名** | 没有 Apple 公证，首次打开会被 Gatekeeper 拦 |
 | 体积 | 约 170MB | 含完整 Python 运行时，不需要另装 Python |
 | Bundle ID | `dev.assistant.research` | |
-| 版本 | `1.1.3` | |
+| 版本 | `1.2.0` | |
 
 **确认自己是 Apple Silicon**：左上角  → 关于本机 → 芯片是「Apple M 系列」即是。
 Intel Mac 暂时没有可用的构建（需要另一套 x86_64 的 Python 运行时才能打出来）。
