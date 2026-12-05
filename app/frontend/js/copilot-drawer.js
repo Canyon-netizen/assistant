@@ -433,6 +433,10 @@
       background: transparent;
       box-shadow: none;
     }
+    #main:has(> #workspace-header) > #shell-copilot-toggle.shell-corner-btn--right {
+      inset-block-start: calc((40px - 1px - 28px) / 2);
+      inset-inline: auto 14px;
+    }
     #main > #shell-copilot-toggle.shell-corner-btn--right:hover { background: var(--bg-hover); }
     body.copilot-docked #main > #shell-copilot-toggle.shell-corner-btn--right { display: none; }
     #shell-copilot-toggle[aria-pressed="true"] {
@@ -448,6 +452,11 @@
       stroke-width: 1.4;
       stroke-linejoin: round;
       stroke-linecap: round;
+    }
+    #main:has(> #workspace-header) > #shell-copilot-toggle.shell-corner-btn--right svg {
+      width: 16px;
+      height: 16px;
+      stroke-width: 1.5;
     }
     #shell-copilot-toggle svg [fill="currentColor"] { stroke: none; }
     #shell-copilot-toggle kbd { color: var(--fg-faint); font: inherit; font-size: 11px; }

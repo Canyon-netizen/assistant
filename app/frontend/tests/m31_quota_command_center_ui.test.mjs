@@ -841,3 +841,87 @@ test('启用打分时取消所有评委会阻止保存', async () => {
   assert.equal(h.find('status').dataset.level, 'error');
   assert.ok(h.requests.every(call => call.method !== 'PUT' || call.url !== RUBRIC));
 });
+
+const HARVEST = CENTER + '/harvester';
+function harvestHarness() {
+  return harness({reply(call) {
+    if (call.url === HARVEST + '/status') return response({status: 'ok',
+      profiles: {minimax_code: {name: XSS, transport: 'cli_session', pacing_mode: 'rolling_harvest', work_mode: 'auto', max_units_per_run: 24, enabled: false},
+        'custom/a?': {name: 'Custom', transport: 'http_openai', work_mode: 'project_only', enabled: true}},
+      states: {minimax_code: {phase: 'IDLE', stats: {cache_hit_rate_pct: 93.2, total_tokens: 120000}, last_error: XSS}},
+      stats: {cache_hit_rate_pct: 92.8, total_tokens: 500000, deliverables_written: 12, proposals_created: 2},
+      running: ['minimax_code'], graveyard_count: 3, user_active: true,
+      runs: [{started_at: '2026-12-04', profile_id: XSS, phase: XSS, stopped_reason: XSS, deliverables: [XSS]}]});
+    if (call.url === HARVEST + '/graveyard') return response({status: 'ok', entries: [{title: XSS, reason: XSS, verdict: XSS}]});
+    if (call.url === HARVEST + '/control') return response({status: 'ok', started: true,
+      ...(call.body.action === 'preview_plan' ? {plan: {effective_tier: 'main', reason: XSS, packs: [XSS], units: [XSS], pack_sizes: [420000], expected_cache_reuse_units: 5}} : {})});
+    if (call.url === '/api/scheduled-tasks' && call.method === 'GET') return response({status: 'ok', jobs: [], runs: []});
+  }});
+}
+
+test('自治推进按需加载、安全渲染，预览与控制、定时切换和删除请求准确', async () => {
+  const h = harvestHarness();
+  await h.ui.open();
+  assert.equal(h.requests.filter(call => call.url.startsWith(HARVEST)).length, 0);
+  await h.byData('tab', 'harvester').emit('click');
+  h.assertRequest('GET', HARVEST + '/status', undefined);
+  h.assertRequest('GET', HARVEST + '/graveyard', undefined);
+  assert.match(h.find('panel').textContent, /92.8%/);
+  assert.match(h.find('panel').textContent, /前台活跃·自动让路/);
+  assert.equal(h.find('panel').querySelectorAll('img').length, 0);
+  assert.ok(h.find('panel').textContent.includes(XSS));
+  assert.equal(h.byData('harvester-profile', 'minimax_code').querySelectorAll('[data-qcc-action]').length, 5);
+  for (const [button, action] of [['preview', 'preview_plan'], ['run-once', 'run_once'], ['start', 'start'], ['stop', 'stop']]) {
+    await h.action('harvester-' + button, h.byData('harvester-profile', 'minimax_code')).emit('click');
+    h.assertRequest('POST', HARVEST + '/control', {action, profile_id: 'minimax_code', work_mode: 'auto', max_units: 24, allow_explore: true});
+  }
+  assert.match(h.find('harvester-preview').textContent, /420000/);
+  assert.ok(h.find('harvester-preview').textContent.includes(XSS));
+  assert.equal(h.find('harvester-preview').querySelectorAll('img').length, 0);
+  await h.action('harvester-toggle', h.byData('harvester-profile', 'minimax_code')).emit('click');
+  h.assertRequest('PUT', HARVEST + '/profiles/minimax_code', {enabled: true});
+  await h.action('harvester-delete', h.byData('harvester-profile', 'custom/a?')).emit('click');
+  h.assertRequest('DELETE', HARVEST + '/profiles/custom%2Fa%3F', undefined);
+  await h.action('harvester-clear-graveyard').emit('click');
+  h.assertRequest('POST', HARVEST + '/graveyard/clear', {});
+  const before = h.requests.filter(call => call.url === HARVEST + '/status').length;
+  await h.ui.refresh();
+  assert.equal(h.requests.filter(call => call.url === HARVEST + '/status').length, before + 1);
+  await h.ui.close();
+});
+
+test('API 档案按传输协议白名单提交，环境凭证无明文密钥', async () => {
+  const h = harvestHarness();
+  await h.ui.open({initialTab: 'harvester'});
+  let form = h.form('harvester-profile');
+  for (const [name, val] of Object.entries({profile_id: 'anthropic/a?', name: XSS, transport: 'http_anthropic',
+    base_url: 'https://example.test', api_key_source: 'env', api_key_env: 'ANTHROPIC_API_KEY', model: 'claude'})) h.field(form, name).value = val;
+  await form.emit('submit');
+  const body = {name: XSS, transport: 'http_anthropic', model: 'claude', pacing_mode: 'rolling_harvest', work_mode: 'auto', active_hours: '00-23',
+    base_url: 'https://example.test', api_key_source: 'env', api_key_env: 'ANTHROPIC_API_KEY', workers: 4, cache_ttl_seconds: 270, max_units_per_run: 24,
+    enabled: false, yield_on_user_activity: true};
+  const call = h.assertRequest('PUT', HARVEST + '/profiles/anthropic%2Fa%3F', body);
+  assert.equal(Object.hasOwn(call.body, 'api_key'), false);
+  assert.equal(Object.hasOwn(call.body, 'cli_provider'), false);
+  form = h.form('harvester-profile');
+  h.field(form, 'profile_id').value = 'cli';
+  h.field(form, 'name').value = 'CLI';
+  await form.emit('submit');
+  h.assertRequest('PUT', HARVEST + '/profiles/cli', {name: 'CLI', transport: 'cli_session', model: '', pacing_mode: 'rolling_harvest', work_mode: 'auto',
+    active_hours: '00-23', cli_provider: 'minimax_code', workers: 4, cache_ttl_seconds: 270, max_units_per_run: 24, enabled: false, yield_on_user_activity: true});
+  await h.ui.close();
+});
+
+test('定时任务支持高缓存配额自治推进参数与默认探索开关', async () => {
+  const h = harvestHarness();
+  await h.ui.open({initialTab: 'schedules'});
+  const form = h.form('schedule');
+  h.field(form, 'name').value = '自治定时';
+  h.field(form, 'action_kind').value = 'harvest_provider_quota';
+  await h.field(form, 'action_kind').emit('change');
+  assert.equal(h.field(form, 'harvest_max_units').disabled, false);
+  await form.emit('submit');
+  h.assertRequest('POST', '/api/scheduled-tasks', {name: '自治定时', enabled: true, schedule_kind: 'daily', action_kind: 'harvest_provider_quota', notes: '', time_of_day: '20:00',
+    action_params: {profile_id: 'minimax_code', work_mode: 'auto', max_units: 16, allow_explore: true}});
+  await h.ui.close();
+});

@@ -204,3 +204,14 @@ test('桌面端入口（index.html / 命令面板 / 使用指南）已接入 Git
   assert.match(cmdkSource, /GitHubIssueReporter\?\.open/);
   assert.match(guideSource, /GitHubIssueReporter/);
 });
+
+test('原生模态 dialog 恢复 margin:auto 居中，不被全局 * { margin: 0 } 推到左上角（refs #33）', () => {
+  const cursorCss = read('../css/cursor.css');
+  const paperUiCss = read('../css/paper-ui.css');
+  const squadSource = read('../js/subagent-squad-studio.js');
+  assert.match(cursorCss, /@layer\s+reset\s*\{[\s\S]*?dialog:modal\s*\{\s*margin:\s*auto;\s*\}/);
+  assert.match(reporterSource, /#ra-gh-issue-dialog\{[^}]*position:fixed;inset:0;margin:auto/);
+  assert.match(reporterSource, /#ra-gh-issue-dialog #ra-gh-submit\{/);
+  assert.match(squadSource, /#subagent-squad-modal\s*\{[^}]*margin:\s*auto/);
+  assert.match(paperUiCss, /\.pa-dialog\s*\{[^}]*margin:\s*auto/);
+});

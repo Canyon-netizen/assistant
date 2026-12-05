@@ -22,6 +22,7 @@ SCHEDULE_KINDS = ("daily", "weekly", "interval", "minimax_window")
 ACTION_KINDS = (
     "nightly_paper_ingest", "sync_knowledge_and_audit", "generate_report",
     "enqueue_quota_task", "scan_blogs", "broadcast_reminder", "daily_work_briefing",
+    "harvest_provider_quota",
 )
 WEEKDAY_NAMES = ("一", "二", "三", "四", "五", "六", "日")
 ACTION_CATALOG = [
@@ -48,6 +49,9 @@ ACTION_CATALOG = [
     dict(id="broadcast_reminder", label="发送定时研究提醒",
          description="记录并通过本机通知通道推送一条定时研究提醒",
          default_params=dict(title="", message="")),
+    dict(id="harvest_provider_quota", label="高缓存配额自治推进",
+         description="按项目优先推进、无项目自动发散探索的策略高缓存消耗指定 API 提供商额度",
+         default_params=dict(profile_id="minimax_code", work_mode="auto", max_units=16, allow_explore=True)),
 ]
 _ACTION_DEFAULTS = {action["id"]: action["default_params"] for action in ACTION_CATALOG}
 _ACTION_LABELS = {action["id"]: action["label"] for action in ACTION_CATALOG}
@@ -70,6 +74,9 @@ SCHEDULE_PRESETS = [
             "sync_knowledge_and_audit", dict(top=100), weekdays=[4]),
     _preset("weekly_report", "每周日 20:00 生成科研周报", "每周科研周报", "weekly", "20:00",
             "generate_report", dict(report_kind="weekly"), weekdays=[6]),
+    _preset("quota_harvest_rolling", "每 5 小时高缓存推进课题 / 发散探索（MiniMax）",
+            "MiniMax 5h 高缓存自治推进", "interval", "00:00", "harvest_provider_quota",
+            dict(profile_id="minimax_code", work_mode="auto", max_units=16, allow_explore=True)),
 ]
 _STATE_FILE = "scheduled_tasks.json"
 _SCHEDULE_FIELDS = ("schedule_kind", "time_of_day", "weekdays", "interval_minutes", "window_hours")
@@ -165,6 +172,13 @@ def validate_action_params(action_kind: str, params: dict | None) -> dict:
         for channel in channels:
             _choice(channel, "channels", ("feishu", "telegram"))
         values["channels"] = list(dict.fromkeys(channels))
+    elif action_kind == "harvest_provider_quota":
+        _string(values["profile_id"], "profile_id", 48, required=True)
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", values["profile_id"]):
+            raise ValueError("非法 profile_id")
+        _choice(values["work_mode"], "work_mode", ("auto", "project_only", "explore_only"))
+        _integer(values["max_units"], "max_units", 1, 200)
+        _boolean(values["allow_explore"], "allow_explore")
     return values
 
 
@@ -749,6 +763,17 @@ def _broadcast_reminder(title, message, data_dir=None):
 
 def _run_action(job, data_dir):
     kind, params = job["action_kind"], job["action_params"]
+    if kind == "harvest_provider_quota":
+        from core.quota_harvester import trigger_scheduled_harvest
+
+        try:
+            result = trigger_scheduled_harvest(data_dir=data_dir, **params)
+        except KeyError:
+            return "error", f"未找到提供商档案：{params['profile_id']}"
+        if result.get("started") is False and result.get("reason") == "already_running":
+            return "skipped", f"自治推进已在运行中（{params['profile_id']}）"
+        return "ok", (f"已启动 {params['profile_id']} 高缓存自治推进（模式：{params['work_mode']}，"
+                      f"上限 {params['max_units']} 单元）")
     if kind == "nightly_paper_ingest":
         result = center.trigger_nightly_ingest(data_dir=data_dir, **params)
         if result.get("status") == "unavailable":

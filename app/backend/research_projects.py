@@ -67,7 +67,7 @@ def _workspace_path(value):
 
 
 def fields(body, *, creating=False):
-    allowed = {'title', 'objective', 'stage', 'workspace_dir'} | (
+    allowed = {'title', 'objective', 'stage', 'workspace_dir', 'pinned'} | (
         {'request_id', 'create_folder'} if creating else {'revision', 'status'})
     if set(body) - allowed or (creating and 'request_id' not in body):
         raise ValueError('项目字段不完整或含不支持的字段')
@@ -84,6 +84,8 @@ def fields(body, *, creating=False):
         raise ValueError('未知的科研阶段')
     if 'status' in out and out['status'] not in ('active', 'archived'):
         raise ValueError('项目状态须为 active 或 archived')
+    if 'pinned' in out and type(out['pinned']) is not bool:
+        raise ValueError('pinned 须为布尔值')
     if creating:
         out['request_id'] = identifier(out['request_id'])
         if type(out.get('create_folder', False)) is not bool:
@@ -120,6 +122,9 @@ def _project(row):
     data.pop('request_hash')
     if not _valid_workspace_text(data.get('workspace_dir')):
         data['workspace_dir'] = ''
+    data['pinned'] = bool(data.get('pinned'))
+    pinned_at = data.get('pinned_at')
+    data['pinned_at'] = float(pinned_at) if type(pinned_at) in (int, float) and math.isfinite(pinned_at) and pinned_at > 0 else 0.0
     return data
 
 
@@ -130,7 +135,7 @@ def _request_digest(values):
 def _creation_digest(values):
     # 保留旧请求在没有工作区配置时的回执摘要。
     return _request_digest({key: value for key, value in values.items()
-                            if key not in ('workspace_dir', 'create_folder') or value})
+                            if key not in ('workspace_dir', 'create_folder', 'pinned') or value})
 
 
 def _fork_fields(body, paper_id, max_papers):
@@ -178,12 +183,22 @@ class ProjectStore:
                 id TEXT PRIMARY KEY, title TEXT NOT NULL, objective TEXT NOT NULL,
                 stage TEXT NOT NULL, status TEXT NOT NULL, revision INTEGER NOT NULL,
                 created_at REAL NOT NULL, updated_at REAL NOT NULL, request_hash TEXT NOT NULL,
-                workspace_dir TEXT NOT NULL DEFAULT '')""")
+                workspace_dir TEXT NOT NULL DEFAULT '',
+                pinned INTEGER NOT NULL DEFAULT 0,
+                pinned_at REAL NOT NULL DEFAULT 0)""")
             columns = 'PRAGMA table_info(research_projects)'
-            if not any(row['name'] == 'workspace_dir' for row in conn.execute(columns)):
+            existing_cols = {row['name'] for row in conn.execute(columns)}
+            missing_ddl = [
+                ('workspace_dir', "ALTER TABLE research_projects ADD COLUMN workspace_dir TEXT NOT NULL DEFAULT ''"),
+                ('pinned', "ALTER TABLE research_projects ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0"),
+                ('pinned_at', "ALTER TABLE research_projects ADD COLUMN pinned_at REAL NOT NULL DEFAULT 0"),
+            ]
+            if any(col not in existing_cols for col, _ in missing_ddl):
                 conn.execute('BEGIN IMMEDIATE')
-                if not any(row['name'] == 'workspace_dir' for row in conn.execute(columns)):
-                    conn.execute("ALTER TABLE research_projects ADD COLUMN workspace_dir TEXT NOT NULL DEFAULT ''")
+                existing_cols = {row['name'] for row in conn.execute(columns)}
+                for col, ddl in missing_ddl:
+                    if col not in existing_cols:
+                        conn.execute(ddl)
                 conn.commit()
             conn.execute('CREATE TABLE IF NOT EXISTS project_tasks (project_id TEXT NOT NULL, task_id TEXT NOT NULL, title_at_link TEXT NOT NULL, linked_at REAL NOT NULL, PRIMARY KEY(project_id,task_id))')
             conn.commit()
@@ -209,7 +224,9 @@ class ProjectStore:
 
     def list(self, include_archived=False):
         with self.connection() as conn:
-            rows = conn.execute('SELECT * FROM research_projects ORDER BY updated_at DESC,id').fetchall()
+            rows = conn.execute(
+                'SELECT * FROM research_projects ORDER BY pinned DESC, pinned_at DESC, updated_at DESC, id'
+            ).fetchall()
             # 先核验再过滤：损坏状态不能把记录静默藏掉。
             projects = [_project(row) for row in rows]
             return [p for p in projects if include_archived or p['status'] == 'active']
@@ -259,11 +276,13 @@ class ProjectStore:
         if conn.execute('SELECT count(*) FROM research_projects').fetchone()[0] >= MAX_PROJECTS:
             raise ValueError(f'最多保存 {MAX_PROJECTS} 个项目（含归档）')
         now = time.time()
+        pinned = 1 if values.get('pinned') else 0
+        pinned_at = now if pinned else 0.0
         conn.execute('''INSERT INTO research_projects
-            (id, title, objective, stage, status, revision, created_at, updated_at, request_hash, workspace_dir)
-            VALUES (?,?,?,?,?,?,?,?,?,?)''',
+            (id, title, objective, stage, status, revision, created_at, updated_at, request_hash, workspace_dir, pinned, pinned_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)''',
                      (pid, values['title'], values['objective'], values['stage'], 'active', 1,
-                      now, now, digest, values.get('workspace_dir', '')))
+                      now, now, digest, values.get('workspace_dir', ''), pinned, pinned_at))
         return self.read(conn, pid)
 
     def fork_project(self, source_pid, body):
@@ -293,6 +312,8 @@ class ProjectStore:
                 except (TypeError, ValueError) as exc:
                     raise ProjectStorageError('课题分拆回执损坏') from exc
                 result['project'].setdefault('workspace_dir', '')
+                result['project'].setdefault('pinned', False)
+                result['project'].setdefault('pinned_at', 0.0)
                 return dict(result, replayed=True)
 
             source = self.read(conn, source_pid)
@@ -338,11 +359,38 @@ class ProjectStore:
         with self.connection() as conn:
             conn.execute('BEGIN IMMEDIATE')
             current = self.read(conn, pid); self.check_version(current, expected)
-            updated = {**current, **values, 'revision': current['revision'] + 1, 'updated_at': time.time()}
+            now = time.time()
+            pin_only = set(values) == {'pinned'}
+            pinned = values.get('pinned', current['pinned'])
+            if 'pinned' in values:
+                pinned_at = (current['pinned_at'] or now) if pinned else 0.0
+            else:
+                pinned_at = current['pinned_at']
+            if values.get('status') == 'archived':
+                pinned = False
+                pinned_at = 0.0
+            updated = {
+                **current, **values,
+                'pinned': 1 if pinned else 0,
+                'pinned_at': pinned_at,
+                'revision': current['revision'] + 1,
+                'updated_at': current['updated_at'] if pin_only else now,
+            }
             conn.execute('''UPDATE research_projects SET title=:title, objective=:objective, stage=:stage,
-                status=:status, workspace_dir=:workspace_dir, revision=:revision, updated_at=:updated_at
+                status=:status, workspace_dir=:workspace_dir, pinned=:pinned, pinned_at=:pinned_at,
+                revision=:revision, updated_at=:updated_at
                 WHERE id=:id''', updated)
             return self.read(conn, pid)
+
+    def touch_activity(self, pid, *, now=None):
+        """项目下新建或活跃对话时刷新活跃时间，不递增编辑 revision。"""
+        identifier(pid)
+        stamp = float(time.time() if now is None else now)
+        with self.connection() as conn:
+            conn.execute(
+                "UPDATE research_projects SET updated_at=MAX(updated_at, ?) WHERE id=? AND status='active'",
+                (stamp, pid),
+            )
 
     def delete(self, pid, *, expected_revision=None, allow_active=False):
         identifier(pid)
@@ -353,7 +401,7 @@ class ProjectStore:
                 self.check_version(current, expected_revision)
             if not allow_active and current['status'] != 'archived':
                 raise ProjectConflict('只能永久删除已归档的科研项目，请先归档')
-            for table in ('project_tasks', 'project_directions', 'project_papers'):
+            for table in ('project_tasks', 'project_directions', 'project_papers', 'project_fork_receipts'):
                 if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
                     conn.execute(f'DELETE FROM {table} WHERE project_id=?', (pid,))
             conn.execute('DELETE FROM research_projects WHERE id=?', (pid,))

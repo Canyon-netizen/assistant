@@ -77,7 +77,7 @@
       #shell-subagents-pill:hover { background:var(--bg-hover); color:var(--fg-strong); }
       #shell-subagents-pill:focus-visible, .ss-studio :focus-visible {
         outline:2px solid var(--focus-ring,var(--accent)); outline-offset:2px; }
-      #subagent-squad-modal { box-sizing:border-box; width:min(1080px,calc(100vw - 32px)); height:min(840px,90vh);
+      #subagent-squad-modal { box-sizing:border-box; margin:auto; width:min(1080px,calc(100vw - 32px)); height:min(840px,90vh);
         max-height:90vh; padding:0; overflow:hidden; border:1px solid var(--border); border-radius:12px;
         background:var(--bg); color:var(--fg); }
       #subagent-squad-modal::backdrop { background:#0007; }

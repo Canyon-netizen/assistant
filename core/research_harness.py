@@ -144,13 +144,111 @@ def _validate(value: Any, schema: dict, field: str = "参数") -> None:
                 _validate(item, schema["items"], field)
 
 
+_WRITE_BARRIER_LOCK = threading.Lock()
+_UNCONFIRMED_WRITE_BARRIER: dict[str, list[tuple[str, threading.Thread]]] = {}
+_GLOBAL_BARRIER_SCOPE = "__global__"
+# 仅明确作用于指定目录的文件/编码写工具按目标工作区隔离；个人记忆、待办、定时任务、模板、课题等共享存储工具一律归入全局屏障
+_WORKSPACE_SCOPED_WRITE_TOOLS = frozenset({"delegate_coding_agent", "write_file", "replace_in_file"})
+
+
+def _normalize_barrier_scope(scope: Optional[str]) -> str:
+    raw = str(scope or "").strip()
+    if not raw or raw == _GLOBAL_BARRIER_SCOPE:
+        return _GLOBAL_BARRIER_SCOPE
+    try:
+        return str(Path(raw).expanduser().resolve())
+    except Exception:
+        return raw
+
+
+def _scopes_overlap(scope_a: str, scope_b: str) -> bool:
+    if scope_a == _GLOBAL_BARRIER_SCOPE or scope_b == _GLOBAL_BARRIER_SCOPE:
+        return True
+    if scope_a == scope_b:
+        return True
+    try:
+        pa, pb = Path(scope_a), Path(scope_b)
+        return pa.is_relative_to(pb) or pb.is_relative_to(pa)
+    except Exception:
+        return False
+
+
+def _register_unconfirmed_write_thread(scope: str, tool_name: str, worker: threading.Thread) -> None:
+    """按实际写入资源登记超时或取消后仍未退出的写线程，跨轮次、跨项目与跨 Registry 共享阻断屏障。"""
+    if not worker.is_alive():
+        return
+    key = _normalize_barrier_scope(scope)
+    with _WRITE_BARRIER_LOCK:
+        entries = [item for item in _UNCONFIRMED_WRITE_BARRIER.get(key, []) if item[1].is_alive()]
+        entries.append((tool_name, worker))
+        _UNCONFIRMED_WRITE_BARRIER[key] = entries
+
+
+def _active_unconfirmed_write_threads(scope: str) -> list[tuple[str, threading.Thread]]:
+    key = _normalize_barrier_scope(scope)
+    live: list[tuple[str, threading.Thread]] = []
+    with _WRITE_BARRIER_LOCK:
+        for k in list(_UNCONFIRMED_WRITE_BARRIER.keys()):
+            kept = [item for item in _UNCONFIRMED_WRITE_BARRIER[k] if item[1].is_alive()]
+            if kept:
+                _UNCONFIRMED_WRITE_BARRIER[k] = kept
+            else:
+                _UNCONFIRMED_WRITE_BARRIER.pop(k, None)
+            if _scopes_overlap(key, k):
+                live.extend(kept)
+    return live
+
+
 class ResearchToolRegistry:
-    def __init__(self, tools: Iterable[ResearchTool] = (), *, allow_write: bool = False, cancel_event=None):
+    def __init__(
+        self,
+        tools: Iterable[ResearchTool] = (),
+        *,
+        allow_write: bool = False,
+        cancel_event=None,
+        execution_harness: Any = None,
+        harness_store: Any = None,
+        approved_tools: Optional[Iterable[str]] = None,
+        approval_callback: Optional[Callable[[str, dict], bool]] = None,
+        workspace_scope: str = "",
+    ):
         self._tools: Dict[str, ResearchTool] = {}
         self._allow_write = allow_write is True
         self._cancel_event = cancel_event
+        self._execution_harness = execution_harness
+        self._harness_store = harness_store
+        self._approved_tools: set[str] = {str(t) for t in (approved_tools or ())}
+        self._single_use_approvals: set[tuple[str, str, str]] = set()
+        self._approval_callback = approval_callback
+        self._harness_version_hash = str(getattr(execution_harness, "version_hash", "") or "")
+        self._workspace_scope = _normalize_barrier_scope(workspace_scope)
+        self.policy_audit_log: list[dict[str, Any]] = []
         for tool in tools:
             self.register(tool)
+
+    @property
+    def _unconfirmed_write_threads(self) -> list[tuple[str, threading.Thread]]:
+        return _active_unconfirmed_write_threads(self._workspace_scope)
+
+    def _barrier_scope_for_tool(self, name: str, arguments: Any) -> str:
+        """按实际写入资源选择屏障作用域：共享数据工具统一走全局屏障，工作区文件/编码工具按目标目录归属。"""
+        if name in _WORKSPACE_SCOPED_WRITE_TOOLS:
+            arg_dir = arguments.get("workdir") if isinstance(arguments, dict) else None
+            if isinstance(arg_dir, str) and arg_dir.strip():
+                return _normalize_barrier_scope(arg_dir)
+            return self._workspace_scope
+        return _GLOBAL_BARRIER_SCOPE
+
+    @staticmethod
+    def _approval_fingerprint(name: str, arguments: Any, version_hash: str = "") -> tuple[str, str, str]:
+        import hashlib as _hl
+        canonical = json.dumps(arguments if isinstance(arguments, dict) else {}, sort_keys=True, ensure_ascii=False, default=str)
+        return (str(name), _hl.sha256(canonical.encode("utf-8")).hexdigest(), str(version_hash or ""))
+
+    def approve_once(self, name: str, arguments: dict, *, version_hash: str = "") -> None:
+        """签发绑定工具名、参数哈希与版本哈希的一次性调用授权（执行一次后立即作废）。"""
+        vh = version_hash or self._harness_version_hash
+        self._single_use_approvals.add(self._approval_fingerprint(name, arguments, vh))
 
     def register(self, tool: ResearchTool) -> None:
         if tool.name in self._tools:
@@ -228,36 +326,162 @@ class ResearchToolRegistry:
         return [{"name": spec["name"], "description": spec["description"], "input_schema": spec["inputSchema"]}
                 for spec in self.dynamic_tool_specs()]
 
+    def _policy_for(self, name: str) -> Optional[dict[str, Any]]:
+        cfg = self._execution_harness
+        if cfg is None:
+            return None
+        policies = getattr(cfg, "tool_policies", None)
+        if not policies:
+            return None
+        pol = policies.get(name)
+        return dict(pol) if isinstance(pol, dict) or hasattr(pol, "keys") else None
+
+    def _record_audit(self, name: str, decision: str, reason: str = "", **extra: Any) -> None:
+        self.policy_audit_log.append({
+            "tool": name,
+            "decision": decision,
+            "reason": reason,
+            **extra,
+        })
+
     def execute(self, name: str, arguments: dict, *, cancel_event=None, timeout=None) -> tuple[bool, str, str]:
         if cancel_event is None:
             cancel_event = self._cancel_event
         _check_cancel(cancel_event)
         tool = self._tools.get(name)
         if tool is None:
+            self._record_audit(name, "denied", "unregistered")
             return False, "未注册的科研工具", "未注册的科研工具"
-        if not tool.read_only and not self._allow_write:
-            return False, "本轮未授权写入", "本轮未授权写入"
+
+        # 统一执行策略拦截器：无论上下文原始权限如何，策略拒绝永远优先
+        requests_write = (not tool.read_only) or (
+            name == "delegate_coding_agent" and isinstance(arguments, dict) and arguments.get("allow_write") is True
+        )
+        pol = self._policy_for(name)
+        if pol is not None:
+            if pol.get("enabled") is False:
+                self._record_audit(name, "denied", "policy_disabled")
+                return False, "Harness 策略已禁用该工具", "策略已禁用"
+            if requests_write and pol.get("allow_write") is False:
+                self._record_audit(name, "denied", "policy_write_forbidden")
+                return False, "Harness 策略禁止该工具执行写入操作", "策略禁止写入"
+            if pol.get("require_approval") is True:
+                fp = self._approval_fingerprint(name, arguments, self._harness_version_hash)
+                approved = False
+                if fp in self._single_use_approvals:
+                    self._single_use_approvals.discard(fp)
+                    approved = True
+                elif (not requests_write) and name in self._approved_tools:
+                    # 兼容旧只读工具一次性名授权；写工具必须使用绑定参数与版本哈希的 approve_once 或审批回调
+                    self._approved_tools.discard(name)
+                    approved = True
+                elif callable(self._approval_callback):
+                    approved = bool(self._approval_callback(name, arguments if isinstance(arguments, dict) else {}))
+                if not approved:
+                    self._record_audit(name, "denied", "approval_required")
+                    return False, "Harness 策略要求审批后方可执行该工具", "需要审批"
+            pol_timeout = pol.get("timeout_s")
+            if isinstance(pol_timeout, (int, float)) and pol_timeout > 0:
+                timeout = min(float(timeout), float(pol_timeout)) if timeout is not None else float(pol_timeout)
+
+        barrier_scope = self._barrier_scope_for_tool(name, arguments) if requests_write else self._workspace_scope
+        if requests_write:
+            # 跨轮次、按实际写入资源共享写屏障：共享资源工具（记忆/待办/定时任务等）走全局屏障，文件工具按工作区归属
+            live_dangling = _active_unconfirmed_write_threads(barrier_scope)
+            if live_dangling:
+                dangling = ", ".join(tn for tn, _ in live_dangling)
+                self._record_audit(name, "denied", "unconfirmed_prior_write_active", dangling=dangling, barrier_scope=barrier_scope)
+                return False, f"先前写工具（{dangling}）超时或取消后尚未确认停止，已阻断后续写操作以防并发覆盖", "写超时屏障阻断"
+            if (not tool.read_only) and not self._allow_write:
+                self._record_audit(name, "denied", "context_write_forbidden")
+                return False, "本轮未授权写入", "本轮未授权写入"
         try:
             _validate(arguments, tool.input_schema)
         except (ValueError, RecursionError) as exc:
             message = str(exc) if isinstance(exc, ValueError) else "参数嵌套过深"
+            self._record_audit(name, "denied", "validation_failed")
             return False, _cap(message, tool.max_output_chars), _cap(message, 120)
+        started = time.monotonic()
+        # 使用调用级预授权入口替代 threading.local()，确保外部监督线程内不再重复触发内层审批并继续保留超时/Hooks/落盘；
+        # 先用 is True 校验 _ra_harness_wrapped，避免 Mock 等动态属性代理把 getattr("_ra_preauthorized_handler") 解析成子 Mock
+        call_target = (
+            tool.handler._ra_preauthorized_handler
+            if getattr(tool.handler, "_ra_harness_wrapped", False) is True
+            and callable(getattr(tool.handler, "_ra_preauthorized_handler", None))
+            else tool.handler
+        )
         try:
-            result = _run_handler(tool.handler, arguments, cancel_event=cancel_event, timeout=timeout)
+            result = _run_handler(call_target, arguments, cancel_event=cancel_event, timeout=timeout)
             if not isinstance(result, _ToolResult):
                 result = _ToolResult(result, f"{tool.label}完成")
             output = result.output
             if not isinstance(output, str):
                 output = json.dumps(output, ensure_ascii=False, allow_nan=False)
+            cfg = self._execution_harness
+            already_wrapped = getattr(tool.handler, "_ra_harness_wrapped", False) is True
+            if cfg is not None and not already_wrapped:
+                post_hooks = [
+                    h for h in (getattr(cfg, "hooks", None) or ())
+                    if (isinstance(h, dict) or hasattr(h, "get")) and h.get("enabled") and h.get("stage") == "post_tool"
+                ]
+                if post_hooks:
+                    from core.harness.models import run_safe_hooks
+
+                    hook_payload, _traces = run_safe_hooks(
+                        post_hooks,
+                        "post_tool",
+                        {"tool_name": name, "text": output, "reminders": [], "metadata": {}},
+                    )
+                    if isinstance(hook_payload.get("text"), str):
+                        output = hook_payload["text"]
+                    reminders = hook_payload.get("reminders") or []
+                    if reminders:
+                        output = output + "\n" + "\n".join(f"[Hook] {r}" for r in reminders)
+                effective_cap = tool.max_output_chars
+                if pol is not None and isinstance(pol.get("max_output_chars"), int):
+                    effective_cap = min(effective_cap, pol["max_output_chars"])
+                elif isinstance(getattr(cfg, "context_output_cap", None), int) and 0 < cfg.context_output_cap < 4000:
+                    effective_cap = min(effective_cap, cfg.context_output_cap)
+                if bool(getattr(cfg, "preserve_full_output_artifact", True)) and len(output) > effective_cap:
+                    spill_store = self._harness_store
+                    if spill_store is None:
+                        try:
+                            from core.harness import get_unified_harness_store
+
+                            spill_store = get_unified_harness_store()
+                        except Exception:
+                            spill_store = None
+                    if spill_store is not None:
+                        spilled = spill_store.spill_tool_output_if_needed(output, cap=effective_cap, tool_name=name)
+                        self._record_audit(name, "allowed", "spilled", ok=result.ok, duration_ms=_elapsed_ms(started))
+                        return result.ok, spilled["context_text"], _cap(result.summary + "（输出已落盘截断）", 120)
             limited = len(output) > tool.max_output_chars
             summary = result.summary + ("（输出已截断）" if limited else "")
+            self._record_audit(name, "allowed", "ok", ok=result.ok, duration_ms=_elapsed_ms(started))
             return result.ok, _cap(output, tool.max_output_chars, "\n〔工具输出已截断〕"), _cap(summary, 120)
-        except StreamStopped:
+        except StreamStopped as exc:
+            unconfirmed_worker = getattr(exc, "unconfirmed_worker", None)
+            if requests_write and unconfirmed_worker is not None and unconfirmed_worker.is_alive():
+                _register_unconfirmed_write_thread(barrier_scope, name, unconfirmed_worker)
+            self._record_audit(
+                name, "cancelled", "stream_stopped",
+                cancel_stop_confirmed=(unconfirmed_worker is None or not unconfirmed_worker.is_alive()),
+                duration_ms=_elapsed_ms(started),
+            )
             raise
-        except TimeoutError:
+        except TimeoutError as exc:
+            unconfirmed_worker = getattr(exc, "unconfirmed_worker", None)
+            if requests_write and unconfirmed_worker is not None and unconfirmed_worker.is_alive():
+                _register_unconfirmed_write_thread(barrier_scope, name, unconfirmed_worker)
+            self._record_audit(
+                name, "timeout", "policy_or_handler_timeout",
+                timeout_stop_confirmed=(unconfirmed_worker is None or not unconfirmed_worker.is_alive()),
+                duration_ms=_elapsed_ms(started),
+            )
             message = f"{tool.label}超时"
             return False, _cap(message, tool.max_output_chars), _cap(message, 120)
         except Exception as exc:
+            self._record_audit(name, "error", type(exc).__name__, duration_ms=_elapsed_ms(started))
             logger.debug("科研工具 %s 执行失败：%s", name, type(exc).__name__)
             message = f"{tool.label}失败（{type(exc).__name__}）"
             return False, _cap(message, tool.max_output_chars), _cap(message, 120)
@@ -272,39 +496,63 @@ def _run_handler(handler, arguments, *, cancel_event=None, timeout=None):
     _check_cancel(cancel_event)
     if timeout is not None and timeout <= 0:
         raise TimeoutError
+    force_external = getattr(handler, "_ra_enforce_external_timeout", False) is True and timeout is not None
     runtime = {key: value for key, value in {"cancel_event": cancel_event, "timeout": timeout}.items()
                if value is not None and key not in arguments}
     options = supported_kwargs(handler, runtime) if runtime else {}
-    if options.keys() == runtime.keys():
+    if not force_external and options.keys() == runtime.keys():
         result = handler(**arguments, **options)
         _check_cancel(cancel_event)
         return result
 
-    # 旧的只读 I/O 调用没有取消接口，停止等待后由其自身的 I/O 超时收尾。
+    # 外部硬截止监督：超时立即触发本地取消信号，停止等待并通知合作型 handler 中止后续副作用。
+    local_cancel = threading.Event()
+    if cancel_event is not None and cancel_event.is_set():
+        local_cancel.set()
+    run_options = dict(options)
+    if "cancel_event" in run_options:
+        run_options["cancel_event"] = local_cancel
     reply = Queue(maxsize=1)
 
     def run():
         try:
+            if local_cancel.is_set():
+                return
             _check_cancel(cancel_event)
-            reply.put((handler(**arguments, **options), None))
+            reply.put((handler(**arguments, **run_options), None))
         except BaseException as exc:
             reply.put((None, exc))
 
     deadline = time.monotonic() + timeout if timeout is not None else math.inf
-    threading.Thread(target=run, daemon=True).start()
-    while True:
-        _check_cancel(cancel_event)
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError
-        try:
-            result, error = reply.get(timeout=min(_TOOL_POLL, remaining))
-        except Empty:
-            continue
-        _check_cancel(cancel_event)
-        if error is not None:
-            raise error
-        return result
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    try:
+        while True:
+            _check_cancel(cancel_event)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                local_cancel.set()
+                worker.join(timeout=0.05)
+                err = TimeoutError("工具执行超时（已触发协同取消信号）")
+                if worker.is_alive():
+                    err.unconfirmed_worker = worker
+                raise err
+            try:
+                result, error = reply.get(timeout=min(_TOOL_POLL, remaining))
+            except Empty:
+                continue
+            _check_cancel(cancel_event)
+            if error is not None:
+                raise error
+            return result
+    except StreamStopped as exc:
+        local_cancel.set()
+        worker.join(timeout=0.05)
+        if worker.is_alive():
+            exc.unconfirmed_worker = worker
+        raise
+    finally:
+        local_cancel.set()
 
 
 def _schema(properties: dict, *required: str) -> dict:
@@ -784,6 +1032,9 @@ def _run_skill(context: dict, skill_name: str, text: str, *, cancel_event=None, 
 
     if skill_name not in _SAFE_SKILLS:
         return _unavailable("只允许已列出的科研分析技能")
+    exec_cfg = context.get("execution_harness")
+    if exec_cfg is not None and getattr(exec_cfg, "safe_skills", None) and skill_name not in exec_cfg.safe_skills:
+        return _unavailable("当前 Harness 配置未允许该科研技能")
     if context.get("scoped_paper") and skill_name not in _SCOPED_SKILLS:
         return _unavailable("本轮已限定精读当前论文，不能执行跨库或联网检索技能")
     if skill_name in _NETWORK_SKILLS and not _web_enabled(context):
@@ -809,13 +1060,25 @@ def _run_skill(context: dict, skill_name: str, text: str, *, cancel_event=None, 
     return _ToolResult(result, "科研技能已完成" if ok else "科研技能未通过或不可用", ok)
 
 
+def _resolve_delegate_executors(context: dict) -> tuple[str, ...]:
+    """解析本轮允许委派的执行器列表；未覆写时保持既有安全沙箱默认列表。"""
+    configured = context.get("delegate_executors")
+    if isinstance(configured, (list, tuple)):
+        cleaned = tuple(dict.fromkeys(str(item).strip() for item in configured if str(item).strip()))
+        if cleaned:
+            return cleaned
+    return _CLI_PROVIDERS
+
+
 def _delegate(context: dict, task: str, provider: str = "auto", workdir: str = "",
               allow_write: bool = False, timeout: int = 120, *, cancel_event=None) -> _ToolResult:
     from core.cli_agents import find_agent_binary, run_agent_task
+    from core.execution import ExecutionRequest, get_executor_registry
 
     cancel_event = _context_cancel(context, cancel_event)
     _check_cancel(cancel_event)
-    if provider != "auto" and provider not in _CLI_PROVIDERS:
+    allowed_executors = _resolve_delegate_executors(context)
+    if provider != "auto" and provider not in allowed_executors:
         return _unavailable(_DELEGATE_ISOLATION_REQUIRED)
     if allow_write:
         return _unavailable("本轮未授权编码 Agent 写入")
@@ -823,7 +1086,7 @@ def _delegate(context: dict, task: str, provider: str = "auto", workdir: str = "
     try:
         allowed = [Path(root).expanduser().resolve(strict=True) for root in roots]
         allowed = [root for root in allowed if root.is_dir()
-                   and root not in {Path(root.anchor), Path.home().resolve()}]
+                   and root not in {Path(root.anchor), Path(Path.home()).resolve()}]
         if not allowed:
             return _unavailable("本轮没有可用的编码工作目录")
         requested = Path(workdir).expanduser() if workdir else allowed[0]
@@ -832,16 +1095,47 @@ def _delegate(context: dict, task: str, provider: str = "auto", workdir: str = "
             return _unavailable("工作目录不在允许范围")
     except (OSError, ValueError, RuntimeError):
         return _unavailable("工作目录不存在或不可用")
+    registry = context.get("executor_registry") or get_executor_registry()
     if provider == "auto":
-        provider = next((candidate for candidate in _CLI_PROVIDERS if find_agent_binary(candidate)), "")
+        selected = ""
+        for candidate in allowed_executors:
+            if candidate in _CLI_PROVIDERS:
+                if find_agent_binary(candidate):
+                    selected = candidate
+                    break
+            else:
+                adapter = registry.get(candidate)
+                if adapter is not None and adapter.capabilities().isolation.satisfies(
+                    require_workdir_isolation=True, allow_write=False
+                ) and registry.probe_one(candidate).available:
+                    selected = candidate
+                    break
+        provider = selected
     if not provider:
-        return _unavailable("本机没有可用的编码 CLI")
+        return _unavailable("本机没有可用的编码执行器")
     _check_cancel(cancel_event)
-    kwargs = {"cancel_event": cancel_event} if cancel_event is not None else {}
-    result = run_agent_task(provider, task, workdir=directory, allow_write=False, timeout=min(timeout, 180), **kwargs)
-    if result.get("ok"):
-        return _ToolResult(result.get("output") or "", "编码 Agent 已完成")
-    return _unavailable("编码 Agent 已停止" if result.get("cancelled") else "编码 Agent 未完成任务")
+    if provider in _CLI_PROVIDERS:
+        kwargs = {"cancel_event": cancel_event} if cancel_event is not None else {}
+        result = run_agent_task(provider, task, workdir=directory, allow_write=False, timeout=min(timeout, 180), **kwargs)
+        if result.get("ok"):
+            return _ToolResult(result.get("output") or "", "编码 Agent 已完成")
+        return _unavailable("编码 Agent 已停止" if result.get("cancelled") else "编码 Agent 未完成任务")
+    adapter = registry.get(provider)
+    if adapter is None:
+        return _unavailable(_DELEGATE_ISOLATION_REQUIRED)
+    if not adapter.capabilities().isolation.satisfies(require_workdir_isolation=True, allow_write=False):
+        return _unavailable(_DELEGATE_ISOLATION_REQUIRED)
+    exec_result = adapter.execute(ExecutionRequest(
+        task=task,
+        workdir=str(directory),
+        allow_write=False,
+        timeout=float(min(timeout, 180)),
+        cancel_event=cancel_event,
+        llm_client=context.get("direct_llm_client"),
+    ))
+    if exec_result.ok:
+        return _ToolResult(exec_result.output or "", "编码执行器已完成")
+    return _unavailable("编码执行器已停止" if exec_result.cancelled else "编码执行器未完成任务")
 
 
 def _manage_project(context, action, project_id=None, project_ids=None, *, cancel_event=None, timeout=None, **fields):
@@ -1037,12 +1331,185 @@ def _report_github_issue(context, title, description, category="bug", steps_to_r
         return _unavailable(str(exc))
 
 
+def _resolve_pinned_execution_harness(context: Optional[Dict[str, Any]]):
+    """获取本轮运行锁定的 ExecutionHarnessConfig 快照与对应 store（出厂配置与用户配置统一参与执行）。"""
+    ctx = context or {}
+    if ctx.get("execution_harness") is not None:
+        return ctx.get("harness_version_hash", ""), ctx["execution_harness"], ctx.get("unified_harness_store"), False
+    store = ctx.get("unified_harness_store")
+    if store is not None:
+        active_ver = store.get_active()
+        ver_hash, exec_cfg = store.snapshot_for_run()
+        return ver_hash, exec_cfg, store, bool(active_ver.get("is_factory", False))
+    try:
+        from core.harness import get_unified_harness_store
+
+        active_store = get_unified_harness_store()
+        active_ver = active_store.get_active()
+        ver_hash, exec_cfg = active_store.snapshot_for_run()
+        return ver_hash, exec_cfg, active_store, bool(active_ver.get("is_factory", False))
+    except Exception:
+        pass
+    return "", None, None, True
+
+
+def _apply_execution_harness_to_tools(
+    tools: list[ResearchTool],
+    exec_cfg: Any,
+    *,
+    store: Any = None,
+    approved_tools: Optional[Iterable[str]] = None,
+    approval_callback: Optional[Callable[[str, dict], bool]] = None,
+) -> list[ResearchTool]:
+    """将用户编辑的 ExecutionHarnessConfig（工具启停、写禁止、审批、超时、post_tool Hook、输出上限与产物落盘）应用到工具列表。"""
+    if exec_cfg is None:
+        return tools
+    if store is None and bool(getattr(exec_cfg, "preserve_full_output_artifact", True)):
+        try:
+            from core.harness import get_unified_harness_store
+
+            store = get_unified_harness_store()
+        except Exception:
+            store = None
+    policies = getattr(exec_cfg, "tool_policies", None) or {}
+    global_cap = getattr(exec_cfg, "context_output_cap", 4000)
+    preserve_artifact = bool(getattr(exec_cfg, "preserve_full_output_artifact", True))
+    approved_set = {str(t) for t in (approved_tools or ())}
+    post_hooks = [
+        h for h in (getattr(exec_cfg, "hooks", None) or ())
+        if (isinstance(h, dict) or hasattr(h, "get")) and h.get("enabled") and h.get("stage") == "post_tool"
+    ]
+    filtered: list[ResearchTool] = []
+    for tool in tools:
+        pol = policies.get(tool.name)
+        if pol is not None and pol.get("enabled") is False:
+            continue
+        cap = tool.max_output_chars
+        if pol is not None and isinstance(pol.get("max_output_chars"), int):
+            cap = min(cap, pol["max_output_chars"])
+        elif isinstance(global_cap, int) and 0 < global_cap < 4000:
+            cap = min(cap, global_cap)
+        handler = tool.handler
+        custom_cap_applied = (pol is not None and isinstance(pol.get("max_output_chars"), int)) or (
+            isinstance(global_cap, int) and 0 < global_cap < 4000
+        )
+        needs_wrapper = (
+            pol is not None
+            or (preserve_artifact and store is not None and custom_cap_applied)
+            or bool(post_hooks)
+        )
+        if needs_wrapper:
+            orig_handler = handler
+
+            def _invoke_wrapped(
+                args,
+                kwargs,
+                *,
+                preauthorized: bool,
+                _h=orig_handler,
+                _cap=cap,
+                _name=tool.name,
+                _read_only=tool.read_only,
+                _pol=dict(pol) if pol is not None else None,
+                _store=store,
+                _preserve=preserve_artifact,
+                _post_hooks=post_hooks,
+                _approved=approved_set,
+                _approval_cb=approval_callback,
+            ):
+                kwargs = dict(kwargs)
+                if _pol is not None and not preauthorized:
+                    if _pol.get("enabled") is False:
+                        return _ToolResult("Harness 策略已禁用该工具", "策略已禁用", False)
+                    requests_write = (not _read_only) or (
+                        _name == "delegate_coding_agent" and kwargs.get("allow_write") is True
+                    )
+                    if requests_write and _pol.get("allow_write") is False:
+                        return _ToolResult("Harness 策略禁止该工具执行写入操作", "策略禁止写入", False)
+                    if _pol.get("require_approval") is True:
+                        ok_approved = False
+                        if (not requests_write) and _name in _approved:
+                            _approved.discard(_name)
+                            ok_approved = True
+                        if not ok_approved and callable(_approval_cb):
+                            ok_approved = bool(_approval_cb(_name, dict(kwargs)))
+                        if not ok_approved:
+                            return _ToolResult("Harness 策略要求审批后方可执行该工具", "需要审批", False)
+                    pol_timeout = _pol.get("timeout_s")
+                    if isinstance(pol_timeout, (int, float)) and pol_timeout > 0:
+                        existing_t = kwargs.get("timeout")
+                        eff_t = min(float(existing_t), float(pol_timeout)) if existing_t is not None else float(pol_timeout)
+                        kwargs["timeout"] = eff_t
+                # 过滤底层 handler 不接受的 runtime kwargs（cancel_event / timeout），避免 TypeError
+                runtime_extras = {}
+                for rk in ("cancel_event", "timeout"):
+                    if rk in kwargs:
+                        runtime_extras[rk] = kwargs.pop(rk)
+                if runtime_extras:
+                    kwargs.update(supported_kwargs(_h, runtime_extras))
+                res = _h(*args, **kwargs)
+                if isinstance(res, _ToolResult):
+                    text = res.output if isinstance(res.output, str) else json.dumps(res.output, ensure_ascii=False)
+                    changed = False
+                    if _post_hooks:
+                        from core.harness.models import run_safe_hooks
+
+                        hook_payload, _traces = run_safe_hooks(
+                            _post_hooks,
+                            "post_tool",
+                            {"tool_name": _name, "text": text, "reminders": [], "metadata": {}},
+                        )
+                        if isinstance(hook_payload.get("text"), str) and hook_payload["text"] != text:
+                            text = hook_payload["text"]
+                            changed = True
+                        reminders = hook_payload.get("reminders") or []
+                        if reminders:
+                            text = text + "\n" + "\n".join(f"[Hook] {r}" for r in reminders)
+                            changed = True
+                    if _preserve and _store is not None and len(text) > _cap:
+                        spilled = _store.spill_tool_output_if_needed(text, cap=_cap, tool_name=_name)
+                        return _ToolResult(spilled["context_text"], res.summary, res.ok)
+                    if changed:
+                        return _ToolResult(text, res.summary, res.ok)
+                return res
+
+            def _wrapped_handler(*args, _inv=_invoke_wrapped, **kwargs):
+                return _inv(args, kwargs, preauthorized=False)
+
+            def _preauthorized_handler(*args, _inv=_invoke_wrapped, **kwargs):
+                return _inv(args, kwargs, preauthorized=True)
+
+            _preauthorized_handler._ra_enforce_external_timeout = True
+            _wrapped_handler._ra_harness_wrapped = True
+            _wrapped_handler._ra_enforce_external_timeout = True
+            _wrapped_handler._ra_preauthorized_handler = _preauthorized_handler
+            handler = _wrapped_handler
+        filtered.append(ResearchTool(
+            tool.name, tool.label, tool.description, tool.input_schema,
+            handler, tool.read_only, max(256, cap),
+        ))
+    return filtered
+
+
 def build_default_research_tools(context: Optional[Dict[str, Any]] = None) -> ResearchToolRegistry:
     context = dict(context or {})
+    _ver_hash, exec_cfg, active_store, _is_factory = _resolve_pinned_execution_harness(context)
+    if exec_cfg is not None:
+        if "execution_harness" not in context:
+            context["execution_harness"] = exec_cfg
+        if active_store is not None and "unified_harness_store" not in context:
+            context["unified_harness_store"] = active_store
+        if exec_cfg.allow_cli_delegation and "allow_coding_delegate" not in context:
+            context["allow_coding_delegate"] = True
+        if exec_cfg.allowed_delegate_executors and "delegate_executors" not in context:
+            context["delegate_executors"] = list(exec_cfg.allowed_delegate_executors)
     allow_write = context.get("allow_write") is True
     scoped_paper = context.get("scoped_paper") or ""
     scoped_section = str(context.get("scoped_section") or "").strip() if scoped_paper else ""
     skill_names = [name for name in _SAFE_SKILLS if not scoped_paper or name in _SCOPED_SKILLS]
+    if exec_cfg is not None and exec_cfg.safe_skills:
+        allowed_safe = set(exec_cfg.safe_skills)
+        skill_names = [name for name in skill_names if name in allowed_safe]
     query = _string(500)
     limit = _integer(1, 10)
     tools = []
@@ -1075,21 +1542,25 @@ def build_default_research_tools(context: Optional[Dict[str, Any]] = None) -> Re
     if not scoped_paper:
         skill_description += ("arxiv_search、semantic_scholar（需联网）和 local_literature 接受检索词，"
                               "scoop_audit 接受研究构想。")
-    tools.extend([
+    tools.append(
         ResearchTool("get_research_context", "读取课题与论文库概况",
                      "读取全部已规划的科研课题清单与阶段进展、当前会话绑定课题目标、个人研究记忆及本地论文库篇数"
                      "（即使当前对话未绑定单课题也能查全局项目总数与详情）。",
                      _schema({}), partial(_research_context, context), max_output_chars=_RESEARCH_CONTEXT_MAX_OUTPUT),
-        ResearchTool("run_research_skill", "执行科研技能", skill_description,
-                     _schema({"skill_name": {"type": "string", "enum": skill_names},
-                              "text": _string(12000)}, "skill_name", "text"),
-                     partial(_run_skill, context)),
-    ])
+    )
+    if skill_names:
+        tools.append(
+            ResearchTool("run_research_skill", "执行科研技能", skill_description,
+                         _schema({"skill_name": {"type": "string", "enum": skill_names},
+                                  "text": _string(12000)}, "skill_name", "text"),
+                         partial(_run_skill, context)),
+        )
     if not scoped_paper and context.get("allow_coding_delegate") is True:
+        delegate_providers = _resolve_delegate_executors(context)
         tools.append(ResearchTool("delegate_coding_agent", "委派本地编码 Agent",
                      "委派只读代码分析、脚本草拟或 LaTeX 排查，在允许的工作目录中运行。",
                      _schema({"task": _string(12000),
-                              "provider": {"type": "string", "enum": ["auto", *_CLI_PROVIDERS],
+                              "provider": {"type": "string", "enum": ["auto", *delegate_providers],
                                            "description": _DELEGATE_ISOLATION_REQUIRED},
                               "workdir": _string(1024), "allow_write": {"type": "boolean"},
                               "timeout": _integer(1, 180)}, "task"),
@@ -1119,7 +1590,7 @@ def build_default_research_tools(context: Optional[Dict[str, Any]] = None) -> Re
                              "time_of_day": _string(8),
                              "weekdays": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 6}, "maxItems": 7},
                              "interval_minutes": _integer(15, 10080), "window_hours": _string(16),
-                             "action_kind": {"type": "string", "enum": ["daily_work_briefing", "generate_report", "broadcast_reminder", "nightly_paper_ingest", "sync_knowledge_and_audit", "enqueue_quota_task", "scan_blogs"]},
+                             "action_kind": {"type": "string", "enum": ["daily_work_briefing", "generate_report", "broadcast_reminder", "nightly_paper_ingest", "sync_knowledge_and_audit", "enqueue_quota_task", "scan_blogs", "harvest_provider_quota"]},
                              "action_params": {"type": "object"}, "enabled": {"type": "boolean"}, "notes": {"type": "string", "maxLength": 500},
                          }, "action"), _manage_scheduled_tasks, read_only=False, max_output_chars=12000),
             ResearchTool("report_github_issue", "提交 GitHub Issue", "仅按用户明确要求向开发者反馈问题或建议。",
@@ -1150,7 +1621,26 @@ def build_default_research_tools(context: Optional[Dict[str, Any]] = None) -> Re
                              "key": _string(MAX_KEY_CHARS), "value": _string(MAX_VALUE_CHARS),
                          }, "action"), _manage_personal_memory, read_only=False, max_output_chars=16000),
         ])
-    return ResearchToolRegistry(tools, allow_write=allow_write, cancel_event=_context_cancel(context, None))
+    approved_tools = context.get("approved_tools")
+    approval_callback = context.get("approval_callback")
+    resolved_store = active_store or context.get("unified_harness_store")
+    tools = _apply_execution_harness_to_tools(
+        tools,
+        exec_cfg,
+        store=resolved_store,
+        approved_tools=approved_tools,
+        approval_callback=approval_callback,
+    )
+    return ResearchToolRegistry(
+        tools,
+        allow_write=allow_write,
+        cancel_event=_context_cancel(context, None),
+        execution_harness=exec_cfg,
+        harness_store=resolved_store,
+        approved_tools=approved_tools,
+        approval_callback=approval_callback,
+        workspace_scope=str(context.get("workdir") or ""),
+    )
 
 
 def research_harness_enabled() -> bool:
@@ -1166,12 +1656,24 @@ def _elapsed_ms(started: float) -> int:
     return round((time.monotonic() - started) * 1000)
 
 
-def _dynamic_stream(client, system, user, registry, control, options):
+def _dynamic_stream(client, system, user, registry, control, options, *, max_tool_calls: int = 0, token_budget_limit: int = 0):
     previews = {}
     outcomes = defaultdict(deque)
+    call_count = 0
+    total_usage: dict[str, Any] = {}
 
     def executor(name: str, arguments: dict, *, cancel_event=None, timeout=None) -> tuple[bool, str]:
+        nonlocal call_count
         _check(control)
+        call_count += 1
+        if max_tool_calls > 0 and call_count > max_tool_calls:
+            msg = f"超出动态工具调用上限（{max_tool_calls}）"
+            outcomes[name].append(("工具调用上限", 0, registry.arguments_preview(name, arguments)))
+            return False, msg
+        if token_budget_limit > 0 and _used_tokens(total_usage) >= token_budget_limit:
+            msg = f"已超出 Token 预算上限（{token_budget_limit}）"
+            outcomes[name].append(("Token 预算上限", 0, registry.arguments_preview(name, arguments)))
+            return False, msg
         started = time.monotonic()
         if cancel_event is None:
             cancel_event = getattr(control, "stopped", None)
@@ -1183,6 +1685,8 @@ def _dynamic_stream(client, system, user, registry, control, options):
     for evt in client.iter_chat_full(system, user, **options,
                                     dynamic_tools=registry.dynamic_tool_specs(), tool_executor=executor):
         _check(control)
+        if isinstance(evt, dict) and isinstance(evt.get("usage"), dict):
+            _sum_usage(total_usage, evt["usage"])
         frame = (evt or {}).get("tool_event")
         if not frame:
             yield evt
@@ -1341,7 +1845,31 @@ def _tool_usage_counts(total, usage, confirmed_steps, step):
     return counts, confirmed_steps
 
 
-def _text_tool_stream(client, system, user_text, registry, control, options, max_steps=6):
+def _used_tokens(counts: dict[str, Any]) -> int:
+    if not isinstance(counts, dict):
+        return 0
+    if isinstance(counts.get("total_tokens"), int) and counts["total_tokens"] > 0:
+        return counts["total_tokens"]
+    total = 0
+    for key in ("prompt_tokens", "completion_tokens", "input_tokens", "output_tokens", "reasoning_tokens", "thinking_tokens"):
+        val = counts.get(key)
+        if isinstance(val, int) and val > 0:
+            total += val
+    return total
+
+
+def _text_tool_stream(
+    client,
+    system,
+    user_text,
+    registry,
+    control,
+    options,
+    max_steps=6,
+    *,
+    max_tool_calls_per_step: int = 5,
+    token_budget_limit: int = 0,
+):
     protocol_prompt = registry.text_tool_instructions()
     names = set(registry._tools)
     relay_stream = getattr(client, "_iter_chat_with_text_tools", None)
@@ -1418,10 +1946,15 @@ def _text_tool_stream(client, system, user_text, registry, control, options, max
                 yield {"text": visible, "thinking": "", "done": False}
             yield completion
             return
+        if token_budget_limit > 0 and _used_tokens(counts) >= token_budget_limit:
+            yield {**completion, "stop_reason": "token_budget_exceeded", "truncated": True,
+                   "usage": {**counts, "partial": True, "token_budget_limit": token_budget_limit}}
+            return
 
         yield {"text": "", "thinking": "", "done": False, "usage": {**counts, "partial": True}}
         results = []
-        for index, call in enumerate(calls[:5], 1):
+        step_cap = max(1, min(5, max_tool_calls_per_step)) if max_tool_calls_per_step else 5
+        for index, call in enumerate(calls, 1):
             _check(control)
             name, arguments = call["name"], call["arguments"]
             call_id = f"text_step_{step + 1}_call_{index}"
@@ -1430,7 +1963,9 @@ def _text_tool_stream(client, system, user_text, registry, control, options, max
             yield {"tool_event": {"phase": "start", **event}}
             _check(control)
             started = time.monotonic()
-            if call.get("arguments_valid") is False:
+            if index > step_cap:
+                ok, output, summary = False, f"超出单步工具调用上限（{step_cap}）", "单步调用上限"
+            elif call.get("arguments_valid") is False:
                 ok, output, summary = False, call["error"], call["error"]
             else:
                 ok, output, summary = registry.execute(name, arguments, cancel_event=getattr(control, "stopped", None))
@@ -1509,23 +2044,73 @@ def run_research_harness_stream(
         yield from client.iter_chat_full(system_text, user_text, **legacy_options)
         return
 
+    _pinned_hash, _pinned_exec, _pinned_store, _pinned_factory = _resolve_pinned_execution_harness(context)
+    run_context = {**(context or {}), "stream_control": stream_control}
+    max_calls_per_step = 8
+    token_budget_limit = 0
+    if _pinned_exec is not None:
+        run_context["execution_harness"] = _pinned_exec
+        run_context["harness_version_hash"] = _pinned_hash
+        if _pinned_store is not None and "unified_harness_store" not in run_context:
+            run_context["unified_harness_store"] = _pinned_store
+        if isinstance(_pinned_exec.max_steps, int) and _pinned_exec.max_steps >= 1:
+            if _pinned_factory:
+                max_steps = min(max_steps, _pinned_exec.max_steps)
+            else:
+                max_steps = _pinned_exec.max_steps if max_steps == 6 else min(max_steps, _pinned_exec.max_steps)
+        if isinstance(getattr(_pinned_exec, "max_tool_calls_per_step", None), int) and _pinned_exec.max_tool_calls_per_step >= 1:
+            max_calls_per_step = _pinned_exec.max_tool_calls_per_step
+        if isinstance(getattr(_pinned_exec, "token_budget_limit", None), int) and _pinned_exec.token_budget_limit > 0:
+            token_budget_limit = _pinned_exec.token_budget_limit
     if registry is None:
-        registry = build_default_research_tools({**(context or {}), "stream_control": stream_control})
+        registry = build_default_research_tools(run_context)
+    elif _pinned_exec is not None and registry._execution_harness is None:
+        registry._execution_harness = _pinned_exec
+        registry._harness_store = _pinned_store or run_context.get("unified_harness_store")
+        if run_context.get("approved_tools"):
+            registry._approved_tools.update(str(t) for t in run_context["approved_tools"])
+        if callable(run_context.get("approval_callback")):
+            registry._approval_callback = run_context["approval_callback"]
     if text_tools and not registry._tools:
         yield from client.iter_chat_full(system_text, user_text, **legacy_options)
         return
-    system = f"{system_text}\n\n{_TOOL_INSTRUCTIONS}"
+    tool_inst = (_pinned_exec.tool_instructions if (_pinned_exec and _pinned_exec.tool_instructions) else _TOOL_INSTRUCTIONS)
+    write_inst = (_pinned_exec.write_tool_instructions if (_pinned_exec and _pinned_exec.write_tool_instructions) else _WRITE_TOOL_INSTRUCTIONS)
+    system_parts = [system_text]
+    if _pinned_exec is not None:
+        if _pinned_exec.identity_prompt:
+            system_parts.append(_pinned_exec.identity_prompt)
+        if _pinned_exec.custom_rules:
+            system_parts.append("用户自定义 Harness 规则：\n" + "\n".join(f"- {r}" for r in _pinned_exec.custom_rules))
+        if _pinned_exec.hooks:
+            from core.harness.models import run_safe_hooks
+
+            hook_payload, _traces = run_safe_hooks(list(_pinned_exec.hooks), "pre_prompt", {"reminders": [], "metadata": {}})
+            reminders = hook_payload.get("reminders") or []
+            if reminders:
+                system_parts.append("Harness Hook 提示：\n" + "\n".join(f"- {r}" for r in reminders))
+    system_parts.append(tool_inst)
+    system = "\n\n".join(part for part in system_parts if part)
     if not text_tools and (context or {}).get("allow_write") is True and not (context or {}).get("scoped_paper"):
-        system += "\n" + _WRITE_TOOL_INSTRUCTIONS
+        system += "\n" + write_inst
     _check(stream_control)
     if dynamic:
-        yield from _dynamic_stream(client, system, user_text, registry, stream_control, legacy_options)
+        dyn_max_calls = (max_steps * max_calls_per_step) if (_pinned_exec is not None and not _pinned_factory) else 0
+        yield from _dynamic_stream(
+            client, system, user_text, registry, stream_control, legacy_options,
+            max_tool_calls=dyn_max_calls,
+            token_budget_limit=token_budget_limit,
+        )
         return
 
     if type(max_steps) is not int or max_steps < 1:
         raise ValueError("max_steps 必须为正整数")
     if text_tools:
-        yield from _text_tool_stream(client, system, user_text, registry, stream_control, legacy_options, max_steps)
+        yield from _text_tool_stream(
+            client, system, user_text, registry, stream_control, legacy_options, max_steps,
+            max_tool_calls_per_step=max_calls_per_step,
+            token_budget_limit=token_budget_limit,
+        )
         return
 
     from skills.router import ToolCallingUnavailable
@@ -1582,6 +2167,10 @@ def run_research_harness_stream(
         if not calls or incomplete_turn or truncated:
             yield completion
             return
+        if token_budget_limit > 0 and _used_tokens(counts) >= token_budget_limit:
+            yield {**completion, "stop_reason": "token_budget_exceeded", "truncated": True,
+                   "usage": {**counts, "partial": True, "token_budget_limit": token_budget_limit}}
+            return
 
         yield {"text": "", "thinking": "", "done": False, "usage": {**counts, "partial": True}}
         messages.append(_assistant_message(final, calls, "".join(text), anthropic))
@@ -1602,7 +2191,9 @@ def run_research_harness_stream(
             yield {"tool_event": {"phase": "start", **event}}
             _check(stream_control)
             started = time.monotonic()
-            if call.get("arguments_valid") is False:
+            if index >= max_calls_per_step:
+                ok, output, summary = False, f"超出单步工具调用上限（{max_calls_per_step}）", "单步调用上限"
+            elif call.get("arguments_valid") is False:
                 ok, output, summary = False, "工具参数不是有效的 JSON 对象", "工具参数无效"
             else:
                 ok, output, summary = registry.execute(name, arguments,

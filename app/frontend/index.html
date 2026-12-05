@@ -52,6 +52,7 @@
   <link rel="stylesheet" href="/static/css/reading-workbench.css">
   <link rel="stylesheet" href="/static/css/ideation-workbench.css">
   <link rel="stylesheet" href="/static/css/files-index.css">
+  <link rel="stylesheet" href="/static/css/design-polish.css">
   <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
   <link rel="stylesheet" href="/static/css/submission-rebuttal.css">
   <link rel="stylesheet" href="/static/css/cursor-overhaul.css">
@@ -113,7 +114,8 @@
               <svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
               <span>对话</span>
             </button>
-            <button type="button" class="shell-nav-inline-action" title="新建对话" aria-label="新建对话" onclick="createNewSession()">
+            <button type="button" id="sidebar-auto-classify-btn" class="shell-nav-inline-action" title="按对话内容自动归类到现有项目" aria-label="按内容自动归类对话" onclick="window.WorkspaceOverview?.autoClassifyConversations?.()"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h6l2-3h10v16H3zM8 11v5m-2-2 2 2 2-2M14 11h4m-4 4h4"/></svg></button>
+            <button type="button" class="shell-nav-inline-action" data-new-session-scope="free" title="新建独立对话" aria-label="新建对话" onclick="createNewSession()">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
             </button>
           </div>
@@ -143,6 +145,14 @@
       <header id="workspace-header" class="workspace-header">
         <nav id="workspace-breadcrumb" class="workspace-breadcrumb" aria-label="当前位置">科研工作区 / 今天</nav>
         <div class="workspace-header-actions">
+          <button type="button" class="shell-header-pill" id="workspace-live-edit-btn" title="所见即所得定制当前界面布局、侧栏与卡片（支持实时预览与取消）" aria-label="定制界面" aria-pressed="false" onclick="window.HarnessEditor?.toggleLiveEdit?.()">
+            <svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2.5"/><path d="M3 9h18M9 9v12"/><path d="m14 14 4 4M17.5 13.5l-4 4"/></svg>
+            <span>定制界面</span>
+          </button>
+          <button type="button" class="shell-header-pill" id="workspace-harness-btn" title="打开 Unified Harness 控制面（执行提示词、工具权限矩阵、Hooks 与版本回滚）" aria-label="Harness 控制面" onclick="window.HarnessEditor?.openStudio?.()">
+            <svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></svg>
+            <span>Harness</span>
+          </button>
           <button type="button" class="shell-icon-btn" id="workspace-issue-btn" title="向开发者反馈 / 提交 GitHub Issue" aria-label="向开发者反馈" onclick="window.GitHubIssueReporter?.open?.({trigger: this})">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/></svg>
           </button>
@@ -197,22 +207,22 @@
           </div>
           <div class="empty-stats">
             <div class="stat-card">
-              <div class="stat-icon">💬</div>
+              <div class="stat-icon" aria-hidden="true"><svg class="ra-icon" viewBox="0 0 24 24"><path d="M21 14.5a2.5 2.5 0 0 1-2.5 2.5H8l-4.5 4V5.5A2.5 2.5 0 0 1 6 3h12.5A2.5 2.5 0 0 1 21 5.5Z"/></svg></div>
               <div class="stat-value" id="stat-sessions-today">...</div>
               <div class="stat-label">今日对话</div>
             </div>
             <div class="stat-card">
-              <div class="stat-icon">📅</div>
+              <div class="stat-icon" aria-hidden="true"><svg class="ra-icon" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="16" rx="2"/><path d="M8 2.8v3.4M16 2.8v3.4M3.5 9.5h17"/></svg></div>
               <div class="stat-value" id="stat-sessions-week">...</div>
               <div class="stat-label">本周对话</div>
             </div>
             <div class="stat-card">
-              <div class="stat-icon">📑</div>
+              <div class="stat-icon" aria-hidden="true"><svg class="ra-icon" viewBox="0 0 24 24"><path d="M6 3h8.5L19 7.5V20a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 20V4.5A1.5 1.5 0 0 1 6 3Z"/><path d="M14 3v5h5M8.5 12h7M8.5 16h5"/></svg></div>
               <div class="stat-value" id="stat-docs">...</div>
               <div class="stat-label">已索引文档</div>
             </div>
             <div class="stat-card">
-              <div class="stat-icon">⚡</div>
+              <div class="stat-icon" aria-hidden="true"><svg class="ra-icon" viewBox="0 0 24 24"><path d="M13.2 2.8 4.8 13.2h6.3L10 21.2l9.2-11h-6.4Z"/></svg></div>
               <div class="stat-value" id="stat-skill">...</div>
               <div class="stat-label">可调用 skill</div>
             </div>
@@ -220,27 +230,42 @@
         </div>
       </div>
 
-      <!-- 视图: history -->
+      <!-- 视图: history（主区全量历史管理，不再挤压聊天区） -->
       <aside id="view-history" class="view-panel hidden" data-view-panel="history">
-        <div class="panel-header">
-          <h3>对话历史</h3>
+        <div class="panel-header history-manager-header">
+          <div class="history-manager-title-row">
+            <h3>全部历史对话</h3>
+            <span id="history-total-badge" class="history-total-badge"></span>
+          </div>
           <div class="chat-history-actions">
+            <button type="button" class="panel-btn" id="history-auto-classify-btn" onclick="Chat.previewAutoClassifyInHistory?.()" title="按内容自动归类旧对话到项目"><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7Z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8Z"/></svg><span>自动归类</span></button>
+            <button type="button" class="panel-btn" id="history-cleanup-empty-btn" onclick="Chat.previewCleanupEmpty?.()" title="清理 0 条消息的空白会话"><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 4 20 9.5M4 20c2.2-1.5 3.6-4.2 5.2-6.5l5.3-5.3 1.3 1.3-5.3 5.3c-1.8 1.8-3.8 4-6.5 5.2Z"/><path d="M9.5 13.5 15 19"/></svg><span>清理空会话</span></button>
             <button type="button" class="shell-icon-btn" onclick="createNewSession()" title="新建会话" aria-label="新建会话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
-            <button type="button" class="shell-icon-btn" id="chat-history-collapse-btn" title="收起对话历史" aria-label="收起对话历史" aria-controls="view-history" aria-expanded="true" onclick="Chat.toggleHistoryPane?.()"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M7.5 3.5v13"/></svg></button>
+            <button type="button" class="shell-icon-btn" id="chat-history-collapse-btn" title="返回对话" aria-label="收起对话历史" aria-controls="view-history" aria-expanded="true" onclick="Chat.toggleHistoryPane?.()"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M7.5 3.5v13"/></svg></button>
           </div>
         </div>
-        <div class="chat-history-search">
-          <svg class="chat-history-search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-          <input type="search" id="history-filter" placeholder="筛选对话…" aria-label="筛选历史对话" autocomplete="off">
+        <div class="chat-history-toolbar">
+          <div class="chat-history-search">
+            <svg class="chat-history-search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input type="search" id="history-filter" placeholder="搜索标题或对话正文…" aria-label="筛选历史对话" autocomplete="off">
+          </div>
+          <select id="history-project-filter" class="history-project-filter" aria-label="按项目筛选历史对话">
+            <option value="">全部对话</option>
+            <option value="__unassigned__">仅独立对话（未归类）</option>
+          </select>
         </div>
+        <div id="history-classify-preview" class="history-inline-panel" hidden></div>
+        <div id="history-cleanup-confirm" class="history-inline-panel" hidden></div>
+        <div id="history-batch-bar" class="history-batch-bar" hidden></div>
         <div id="history-list" class="panel-body"></div>
+        <div id="history-pagination" class="history-pagination" hidden></div>
       </aside>
 
       <!-- 视图: skills -->
       <aside id="view-skills" class="view-panel hidden" data-view-panel="skills">
         <div class="panel-header">
-          <h3>⚡ 技能库</h3>
-          <span class="panel-hint">/命令 可在聊天中直接调用</span>
+          <h3><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M13.2 2.8 4.8 13.2h6.3L10 21.2l9.2-11h-6.4Z"/></svg><span>技能库</span></h3>
+          <span class="panel-hint">/命令 可在聊天中直接调用 · 支持多格式导入、提取与跨 CLI 导出</span>
         </div>
         <div id="skills-list" class="panel-body"></div>
       </aside>
@@ -264,9 +289,9 @@
           <h3>研究流程</h3>
           <span class="panel-hint">浏览 / 执行内置 workflow 模板</span>
           <span class="spacer"></span>
-          <input id="wf-search" class="wf-search" placeholder="🔍 搜索..." />
-          <button class="panel-btn" onclick="WorkflowClient.refresh()" title="刷新">🔄 刷新</button>
-          <button class="panel-btn" onclick="WorkflowClient.newDraft()" title="新建">＋ 新建</button>
+          <input id="wf-search" class="wf-search" placeholder="搜索工作流..." />
+          <button class="panel-btn" onclick="WorkflowClient.refresh()" title="刷新"><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v5h-5"/><path d="M4 18v-5h5"/><path d="M19.2 11A7.5 7.5 0 0 0 6.5 6.8L4 9.2M4.8 13a7.5 7.5 0 0 0 12.7 4.2l2.5-2.4"/></svg><span>刷新</span></button>
+          <button class="panel-btn" onclick="WorkflowClient.newDraft()" title="新建"><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>新建</span></button>
         </div>
         <div id="wf-list" class="panel-body wf-list"></div>
       </aside>
@@ -303,10 +328,10 @@
       <!-- Designer 模式横幅(默认隐藏,切到设计模式时显示) -->
       <div id="designer-banner" class="designer-banner hidden">
         <span class="db-dot"></span>
-        <span class="db-label">⚡ 设计模式</span>
-        <span class="db-hint">多 LLM 投票 · CoT 推演 · 可 ⭐ 投票</span>
+        <span class="db-label"><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M13.2 2.8 4.8 13.2h6.3L10 21.2l9.2-11h-6.4Z"/></svg> 设计模式</span>
+        <span class="db-hint">多 LLM 投票 · CoT 推演 · 支持结果投票对比</span>
         <span class="spacer"></span>
-        <button class="db-close" onclick="window.toggleDesignerMode && window.toggleDesignerMode()">✕ 退出</button>
+        <button class="db-close" onclick="window.toggleDesignerMode && window.toggleDesignerMode()"><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg> 退出</button>
       </div>
 
       <!-- Composer 输入区(聊天视图始终可见) -->
@@ -314,32 +339,27 @@
         <div class="composer-wrap">
           <div class="composer-toolbar">
             <div class="left">
-              <button class="composer-btn" id="btn-attach" title="附件(记录文件名,不传内容)"
-                      onclick="attachFiles()">📎</button>
-              <button class="composer-btn" id="btn-mention" title="@ 引用文件 / 技能"
+              <button class="composer-btn" id="btn-attach" title="附件(记录文件名,不传内容)" aria-label="附件"
+                      onclick="attachFiles()"><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m16.5 7.5-7.6 7.6a2.3 2.3 0 0 0 3.3 3.3l8-8a4.2 4.2 0 0 0-6-6l-8.2 8.2a6 6 0 0 0 8.5 8.5l6.5-6.5"></path></svg></button>
+              <button class="composer-btn" id="btn-mention" title="@ 引用文件 / 技能" aria-label="引用文件或技能"
                       onclick="insertMention()">@</button>
               <button class="composer-btn composer-btn--wide" id="btn-mode-designer"
                       title="设计模式: 多 LLM 投票 + CoT 推演 (⌘⇧D)"
-                      onclick="toggleDesignerMode()">⚡ 设计</button>
+                      onclick="toggleDesignerMode()"><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M13.2 2.8 4.8 13.2h6.3L10 21.2l9.2-11h-6.4Z"></path></svg><span>设计</span></button>
               <button class="composer-btn composer-btn--wide" id="btn-multi-option"
                       title="多方案对比：生成 2–4 个差异化方案并支持采纳或融合"
-                      onclick="window.MultiOptionStudio?.open?.()">🔀 多方案</button>
+                      onclick="window.MultiOptionStudio?.open?.()"><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6.5" cy="6" r="2.2"></circle><circle cx="17.5" cy="8" r="2.2"></circle><circle cx="6.5" cy="18" r="2.2"></circle><path d="M6.5 8.2v7.6M17.5 10.2c0 3.2-2.2 5.3-8.8 5.6"></path></svg><span>多方案</span></button>
               <button class="composer-btn composer-btn--wide" id="web-search-toggle"
-                      title="发送前先查一遍资料。只覆盖设置里选的搜索源（出厂仅 arXiv 论文）；点一下可开关">🌐 联网</button>
-              <!-- 🏅 只看 CCF A：2026-10-06 新增。
-                   刻意放在 🌐 联网**右边**：它只在联网开着时才有意义
-                   （syncCcfToggle 会在没联网时把 title 改成解释这一点）。
-                   出厂 `data-on="0"` —— 默认全显示、只打徽章，
-                   因为「识别不出 A 类」≠「不是 A 类」，默认过滤
-                   会把一大批本该给人看的条目无声丢掉。 -->
+                      title="发送前先查一遍资料。只覆盖设置里选的搜索源（出厂仅 arXiv 论文）；点一下可开关"><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3a13 13 0 0 1 0 18M12 3a13 13 0 0 0 0 18"></path></svg><span>联网</span></button>
+              <!-- 只看 CCF A：刻意放在联网右边，仅在联网开启时生效。 -->
               <button class="composer-btn composer-btn--wide" id="ccf-only-toggle"
                       data-on="0"
                       onclick="toggleCcfOnly()"
-                      title="只看 CCF A 类：结果里只保留能识别出 A 类会议/期刊的（未开启）">🏅 只看A</button>
+                      title="只看 CCF A 类：结果里只保留能识别出 A 类会议/期刊的（未开启）"><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.8" r="5.3"></circle><path d="M8.7 13.2 7.5 21l4.5-2.3 4.5 2.3-1.2-7.8"></path></svg><span>只看A</span></button>
               <button class="composer-btn composer-btn--wide composer-btn--ultra" id="btn-ultra"
                       data-on="0"
                       title="⚡ Ultra：最深推理 + 输出上限封顶 32768 + 自动编排工作流（最慢最贵）。
-已开启时再点一次回到默认档。">⚡ Ultra</button>
+已开启时再点一次回到默认档。"><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7Z"></path><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8Z"></path></svg><span>Ultra</span></button>
               <!-- ⚠ #reasoning-select 是**档位的状态真源**，不能删。
                    它被藏起来（hidden + 视觉移除）只是因为档位选择搬进了
                    右侧的配置面板：getReasoningMode() 只认它的 value，
@@ -446,7 +466,7 @@
                   </div>
                 </div>
               </div>
-              <button class="send-btn" id="btn-send" title="发送" onclick="sendMessage()">▶</button>
+              <button class="send-btn" id="btn-send" title="发送" aria-label="发送" onclick="sendMessage()"><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 3.5 10.5 13.5"></path><path d="m20.5 3.5-6.2 17-3.8-7-7-3.8Z"></path></svg></button>
             </div>
           </div>
           <!-- ★ 单篇作用域条（2026-10-03）
@@ -477,8 +497,8 @@
     <aside id="workspace-overview" class="workspace-overview" aria-label="工作区概览">
       <div class="wo-header">
         <span class="wo-title">Overview</span>
-        <button type="button" class="shell-icon-btn" title="刷新概览" aria-label="刷新概览" onclick="window.WorkspaceOverview?.refresh?.()">↻</button>
-        <button type="button" class="shell-icon-btn" title="收起概览" aria-label="收起概览" onclick="window.WorkspaceOverview?.toggle?.(false)">×</button>
+        <button type="button" class="shell-icon-btn" title="刷新概览" aria-label="刷新概览" onclick="window.WorkspaceOverview?.refresh?.()"><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v5h-5"/><path d="M4 18v-5h5"/><path d="M19.2 11A7.5 7.5 0 0 0 6.5 6.8L4 9.2M4.8 13a7.5 7.5 0 0 0 12.7 4.2l2.5-2.4"/></svg></button>
+        <button type="button" class="shell-icon-btn" title="收起概览" aria-label="收起概览" onclick="window.WorkspaceOverview?.toggle?.(false)"><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
       </div>
 
       <section class="wo-section">
@@ -502,6 +522,18 @@
         <button type="button" class="wo-item" data-wo-nav="code" onclick="window.CodeWorkbench?.open?.({trigger: this})">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 17 6-6-6-6"/><path d="M12 19h8"/></svg>
           <span>代码与工作流</span>
+        </button>
+        <button type="button" class="wo-item" data-wo-nav="migration" onclick="window.MigrationHub?.open?.()">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2.5v3.5M15 2.5v3.5M9 18v3.5M15 18v3.5M2.5 9h3.5M2.5 15h3.5M18 9h3.5M18 15h3.5"/><path d="M9.5 12h5m-2-2 2 2-2 2"/></svg>
+          <span>跨 CLI 迁移</span>
+        </button>
+        <button type="button" class="wo-item" data-wo-nav="assets" onclick="window.AssetStudio?.open?.()">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M17.5 14v7M14 17.5h7"/></svg>
+          <span>技能与工作流</span>
+        </button>
+        <button type="button" class="wo-item" data-wo-nav="harness" onclick="window.HarnessEditor?.openStudio?.()">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></svg>
+          <span>Harness 控制面</span>
         </button>
         <button type="button" class="wo-item activity-btn shell-studio-btn" id="nav-studio-gpu" title="实验室 GPU 服务器与防封号" data-studio-view="gpu" onclick="window.GpuClusterPanel?.open?.({trigger: this, initialTab: 'auto'})">
           <svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></svg>
@@ -541,10 +573,10 @@
     <div id="monitor-modal" class="mp-bg">
       <div class="mp-modal">
         <div class="mp-header">
-          <span>📊 运行时监控</span>
+          <span><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6.5L14 18.5 16.5 12H21"/></svg> 运行时监控</span>
           <div>
-            <button class="mp-btn" onclick="refreshMonitor()" title="刷新">↻</button>
-            <button class="mp-close" onclick="closeMonitor()" title="关闭">✕</button>
+            <button class="mp-btn" onclick="refreshMonitor()" title="刷新" aria-label="刷新"><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v5h-5"/><path d="M4 18v-5h5"/><path d="M19.2 11A7.5 7.5 0 0 0 6.5 6.8L4 9.2M4.8 13a7.5 7.5 0 0 0 12.7 4.2l2.5-2.4"/></svg></button>
+            <button class="mp-close" onclick="closeMonitor()" title="关闭" aria-label="关闭"><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
           </div>
         </div>
         <div id="monitor-body" class="mp-body"></div>
@@ -641,7 +673,9 @@
   <script src="/static/js/assembler.js" defer></script>
 
   <script src="/static/js/util.js" defer></script>
+  <script src="/static/js/icon-system.js" defer></script>
   <script src="/static/js/shell-registry.js" defer></script>
+  <script src="/static/js/module-catalog.js" defer></script>
   <script src="/static/js/project-context.js" defer></script>
   <script src="/static/js/error.js" defer></script>
   <script src="/static/js/health.js" defer></script>
@@ -699,6 +733,9 @@
   <script src="/static/js/superagent-console.js" defer></script>
   <script src="/static/js/quota-command-center.js" defer></script>
   <script src="/static/js/subagent-squad-studio.js" defer></script>
+  <script src="/static/js/asset-studio.js" defer></script>
+  <script src="/static/js/migration-hub.js" defer></script>
+  <script src="/static/js/harness-editor.js" defer></script>
   <script src="/static/js/chat-search.js" defer></script>
   <!-- 论文能力层(js/papers.js 独占)。
        ⚠️ 放在 chat.js **之后**：boot() 里要挂 fetch 观察器接 chat.js 那条 SSE，

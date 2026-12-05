@@ -83,7 +83,7 @@
       () => afterClosingSettings(() => window.QuickGuide?.open?.()), undefined, () => typeof window.QuickGuide?.open === 'function'],
     ['actions', 'report-github-issue', '向开发者反馈问题 / 提交 GitHub Issue', 'github issue bug feedback feature 反馈 报错 建议 开发者 提issue fk',
       () => afterClosingSettings(() => window.GitHubIssueReporter?.open?.()), undefined, () => typeof window.GitHubIssueReporter?.open === 'function'],
-    ['actions', 'format-templates', '📄 格式化模板中心', 'format templates 模板 简报 文档', () => afterClosingSettings(() => window.FormatTemplates?.open?.()), undefined, () => typeof window.FormatTemplates?.open === 'function'],
+    ['actions', 'format-templates', '📄 输出模板中心（简报 / 周报 / 汇报 / 解读 / Issue）', 'format templates 输出 格式化 模板 简报 日报 周报 汇报 文档 论文 issue', () => afterClosingSettings(() => window.FormatTemplates?.open?.()), undefined, () => typeof window.FormatTemplates?.open === 'function'],
     ['actions', 'rerun-onboarding', '重新运行首次配置向导（模型与导入论文）', 'onboarding setup wizard import pdf 配置 导入 首次 向导 pz dr',
       () => afterClosingSettings(() => window.openOnboarding?.()), undefined,
       () => typeof window.openOnboarding === 'function' && Boolean(el('onboarding-modal'))],

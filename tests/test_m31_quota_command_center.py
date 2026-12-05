@@ -358,6 +358,8 @@ def test_same_origin_guard(client):
 
 
 def test_frozen_mode_blocks_daemon_spawn_and_missing_script_returns_safe_error(tmp_path, monkeypatch):
+    from core import quota_harvester
+
     missing_script = tmp_path / "missing_minimax_quota_daemon.py"
     monkeypatch.setattr(center, "_daemon_script", lambda: missing_script)
     spawn = Mock()
@@ -366,10 +368,29 @@ def test_frozen_mode_blocks_daemon_spawn_and_missing_script_returns_safe_error(t
     assert center._supported_cache_mode("max_yield") == "max_yield"
 
     monkeypatch.setattr(center.paths, "is_frozen", lambda: True)
-    frozen_res = center.control_minimax_daemon("start", quota_dir=tmp_path, data_dir=tmp_path)
-    assert frozen_res["status"] == "unavailable"
-    assert frozen_res["reason"] == "frozen_runtime"
+    started_calls = []
+    stopped_calls = []
+
+    class FakeMgr:
+        def start_continuous(self, profile_id, *, data_dir=None, work_mode=None):
+            started_calls.append((profile_id, data_dir))
+            return {"started": True, "profile_id": profile_id}
+
+        def stop(self, profile_id, *, data_dir=None):
+            stopped_calls.append((profile_id, data_dir))
+            return True
+
+    monkeypatch.setattr(quota_harvester, "get_manager", lambda: FakeMgr())
+    frozen_res = center.control_minimax_daemon("start", workers=12, quota_dir=tmp_path, data_dir=tmp_path)
+    assert frozen_res["status"] == "ok"
+    assert frozen_res["engine"] == "in_process_harvester"
+    assert frozen_res["workers"] == 6
+    assert started_calls and started_calls[0][0] == "minimax_code"
     spawn.assert_not_called()
+
+    stop_res = center.control_minimax_daemon("stop", quota_dir=tmp_path, data_dir=tmp_path)
+    assert stop_res["status"] == "ok" and stop_res["stopped_harvester"] is True
+    assert stopped_calls
 
     plan = center.build_flush_dispatch_plan("minimax_5h", center.default_state(), [])
     argv = shlex.split(plan["dispatch_command"])

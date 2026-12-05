@@ -75,6 +75,7 @@ function harness() {
     return view ? query('[data-view-panel]').filter(node => node.dataset.viewPanel === view[1]) : query(selector);
   };
   withBrowserState(el('main'));
+  withBrowserState(el('composer'));
 
   const handlers = new Element('window');
   const storage = new Map([['ra_chat_history_open_v1', 'false']]);
@@ -176,21 +177,21 @@ test('折叠侧栏同步两个按钮的 aria-expanded，⌘\\ 可重新展开', 
   assertSidebar(false);
 });
 
-test('history 请求进入对话并展开历史，切回今天时隐藏历史', async () => {
+test('history 请求在主区全宽展示历史管理，隐藏消息区与输入框，切回今天时隐藏历史', async () => {
   const {context, el, load} = harness();
   load('chat');
   const views = [];
   context.addEventListener('activity-changed', event => views.push(event.detail.name));
   assert.equal(context.Chat.isHistoryPaneOpen(), false);
   await context.Chat.setActivity('history');
-  assert.deepEqual(views, ['chat']);
-  assert.ok(el('act-chat').classList.contains('active'));
-  assert.equal(el('messages').classList.contains('hidden'), false);
+  assert.deepEqual(views, ['history']);
+  assert.equal(el('messages').classList.contains('hidden'), true);
+  assert.equal(el('composer').classList.contains('hidden'), true);
   assert.equal(el('view-history').classList.contains('hidden'), false);
   assert.equal(el('chat-history-collapse-btn').getAttribute('aria-expanded'), 'true');
 
   await context.Chat.setActivity('home');
-  assert.deepEqual(views, ['chat', 'home']);
+  assert.deepEqual(views, ['history', 'home']);
   assert.equal(el('view-home').classList.contains('hidden'), false);
   assert.ok(el('view-history').classList.contains('hidden'));
   assert.equal(el('chat-history-expand-btn').getAttribute('aria-expanded'), 'false');

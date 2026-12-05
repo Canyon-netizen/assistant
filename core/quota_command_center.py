@@ -303,6 +303,14 @@ def nightly_policy_fields(*, charter=None, data_dir=None):
     return fields
 
 
+def _probe_harvester_minimax(data_dir=None):
+    try:
+        from core import quota_harvester
+        return quota_harvester.probe_pool_telemetry("minimax_5h", data_dir=data_dir)
+    except Exception:
+        return None
+
+
 def probe_minimax_live(quota_dir=None, *, charter=None, data_dir=None):
     work_dir, state = _minimax_state(quota_dir, data_dir)
     receipt_pid = _read_object(work_dir / "nightly_ingest_ui.json").get("pid")
@@ -321,11 +329,44 @@ def probe_minimax_live(quota_dir=None, *, charter=None, data_dir=None):
     phase = state.get("phase")
     pid = _count(state.get("pid"))
     alive = pid_alive(pid)
+    legacy_running = alive and phase != "STOPPED"
     exhausted = state.get("exhausted_models")
     reached = phase == "WAITING_FOR_RESET" and state.get("completion_reason") == "quota_exhausted"
+
+    harvester = _probe_harvester_minimax(data_dir) if quota_dir is None else None
+    if harvester is not None:
+        h_started = _timestamp(harvester.get("window_started_ts"))
+        prefer_harvester = (
+            not state
+            or (harvester.get("running") and not legacy_running)
+            or (not legacy_running and h_started is not None and (started is None or h_started > started))
+        )
+        if prefer_harvester:
+            h_reset = _timestamp(harvester.get("next_reset_ts"))
+            h_reached = bool(harvester.get("reached"))
+            return dict(
+                source="quota_harvester", available=True, window_id=harvester.get("window_id"),
+                phase=harvester.get("phase"), pid=os.getpid() if harvester.get("running") else None,
+                pid_alive=bool(harvester.get("running")), running=bool(harvester.get("running")),
+                window_started_at=h_started.isoformat() if h_started else None,
+                next_reset_at=h_reset.isoformat() if h_reset else None,
+                seconds_to_reset=_seconds(h_reset, _now()),
+                cache_hit_rate_pct=harvester.get("cache_hit_rate_pct"),
+                window_total_tokens=harvester.get("window_total_tokens"),
+                window_deliverables=harvester.get("window_deliverables"),
+                window_notes_written=0,
+                lifetime_total_tokens=harvester.get("lifetime_total_tokens"),
+                exhausted_models=[_MINIMAX_MODEL] if h_reached else [],
+                used_pct=100.0 if h_reached else None, reached=h_reached,
+                work_dir=harvester.get("work_dir", str(work_dir)),
+                nightly_ingest=_read_object(work_dir / "nightly_ingest_state.json") or None,
+                nightly_ingest_running=ingest_pid is not None, nightly_ingest_pid=ingest_pid,
+                **nightly_policy_fields(charter=charter, data_dir=data_dir),
+            )
+
     return dict(source="minimax_state_json", available=bool(state), window_id=_count(state.get("window_id")),
                 phase=phase if isinstance(phase, str) else None, pid=pid, pid_alive=alive,
-                running=alive and phase != "STOPPED",
+                running=legacy_running,
                 window_started_at=started.isoformat() if started else None,
                 next_reset_at=reset.isoformat() if reset else None, seconds_to_reset=_seconds(reset, _now()),
                 cache_hit_rate_pct=hit_rate, window_total_tokens=_count(stats.get("total_tokens")),
@@ -971,17 +1012,44 @@ def control_minimax_daemon(action: Literal["start", "stop"], *, cache_mode="max_
         pid = next((candidate for candidate in candidates if _daemon_pid(candidate)), None)
         if action == "stop":
             stopped = _stop_daemon(pid)
-            result = dict(status="ok", action="stop", stopped_pid=stopped)
-            if stopped is None:
+            harvester_stopped = False
+            try:
+                from core import quota_harvester
+                harvester_stopped = bool(quota_harvester.get_manager().stop("minimax_code", data_dir=data_dir))
+            except Exception:
+                harvester_stopped = False
+            result = dict(status="ok", action="stop", stopped_pid=stopped, stopped_harvester=harvester_stopped)
+            if stopped is None and not harvester_stopped:
                 result["message"] = "当前没有运行中的 MiniMax 守护进程"
+            elif harvester_stopped and stopped is None:
+                result["message"] = "已停止内置高缓存配额推进引擎"
             return result
         if paths.is_frozen():
-            # 打包态 sys.executable 指向桌面可执行文件，不可用 -u <script> 拉起守护进程，避免撞单实例锁。
+            # 打包态直接转调进程内高缓存自治推进引擎，避免 Popen 外挂脚本撞单实例锁。
+            from core import quota_harvester
+
+            safe_workers = min(workers, 6)
+            resolved_data = _data_dir(data_dir)
+            quota_harvester.upsert_profile(
+                "minimax_code",
+                {"workers": safe_workers, "effort": effort},
+                data_dir=resolved_data,
+            )
+            manager = quota_harvester.get_manager()
+            if restart:
+                manager.stop("minimax_code", data_dir=resolved_data)
+            res = manager.start_continuous("minimax_code", data_dir=resolved_data)
+            already = not res.get("started", False) and res.get("reason") == "already_running"
             return dict(
-                status="unavailable",
+                status="ok",
                 action="start",
-                reason="frozen_runtime",
-                message="当前安装包运行环境不支持通过内置入口启动独立 MiniMax 守护进程。",
+                engine="in_process_harvester",
+                already_running=already,
+                pid=os.getpid(),
+                cache_mode=cache_mode,
+                workers=safe_workers,
+                message=("内置高缓存配额推进引擎已在运行中。"
+                         if already else f"已启动内置高缓存配额推进引擎（{safe_workers} 路并发）。"),
             )
         script = _daemon_script()
         if not script.is_file():

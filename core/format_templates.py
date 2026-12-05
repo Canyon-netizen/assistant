@@ -8,31 +8,127 @@ from core.file_io import atomic_json_write
 
 TEMPLATE_IDS = ('daily_briefing', 'research_report', 'group_meeting', 'paper_digest', 'github_issue')
 _DEFINITIONS = {
-'daily_briefing': ('每日科研简报', '# 每日科研简报 · {date}', '暂无记录', [('progress','一、昨日 / 近期进展'), ('blockers','二、当前阻塞与风险'), ('confirmed_todos','三、已确认待办'), ('recommendations','四、今日推荐事项（AI 建议，待你确认）'), ('reads_and_clues','五、今日必读与线索')], ['recommendations']),
-'research_report': ('科研日报 / 周报导出', '# 科研{kind_label} · {period_start} 至 {period_end}', '没有已记录活动。', [('overview','概览与范围'),('warnings','完整性提示'),('events','已记录活动'),('comparison','与上一完整周比较')], ['events']),
-'group_meeting': ('组会汇报包', '# {title}', '当前材料未定位到可引用要点。', [('agenda','议程 · 25 分钟'),('problem_and_method','问题与方法'),('core_results','核心结果'),('discussion','讨论与课题启发'),('notes','已保存笔记 · 供备课回查'),('action_items','总结与行动项'),('verification_scope','核实范围')], ['problem_and_method','core_results','verification_scope']),
-'paper_digest': ('论文解读导出', '# 论文解读：{title}', '本次摘录未覆盖', [('reading_scope','阅读范围'),('tldr','一句话'),('problem','研究问题'),('method','方法'),('findings','关键发现'),('contributions','贡献'),('limitations','局限'),('reusable','可复用点'),('open_questions','开放问题'),('reading_note','模型自述的阅读注意')], ['reading_scope']),
-'github_issue': ('GitHub Issue 反馈', '{title}', '无', [('description','问题描述'),('steps_to_reproduce','复现步骤'),('expected_behavior','期望行为'),('diagnostics','环境诊断信息（已脱敏）')], ['description']),
+'daily_briefing': (
+    '每日工作简报',
+    '用于定时推送、首页生成与飞书简报的固定结构模板，兼顾日常项目推进与科研工作',
+    '# 每日工作简报 · {date}',
+    '暂无记录',
+    [
+        ('progress', '一、昨日 / 近期进展', '仅写有记录的项目进展、讨论结论或阶段产出'),
+        ('blockers', '二、当前阻塞与风险', '未解决的阻塞、逾期或待确认事项'),
+        ('confirmed_todos', '三、已确认待办', '来自本机待办列表中已确认的未完成事项'),
+        ('recommendations', '四、今日推荐事项（AI 建议，待你确认）', '只提出已确认待办之外的新增建议、拆解步骤或后续跟进'),
+        ('reads_and_clues', '五、重点资料与线索', '高相关文献、资料与活跃项目线索'),
+    ],
+    ['recommendations'],
+),
+'research_report': (
+    '日报 / 周报导出',
+    '按日或按周汇总真实工作记录、项目活动与周期对比',
+    '# 工作{kind_label} · {period_start} 至 {period_end}',
+    '没有已记录活动。',
+    [
+        ('overview', '概览与范围', '总结本周期核心进展、统计范围与数据状态'),
+        ('warnings', '完整性提示', '标明缺失来源或统计边界提醒'),
+        ('events', '已记录活动', '按时间列出真实发生的项目与工作记录'),
+        ('comparison', '与上一完整周比较', '对比周期变化，不编造缺失指标'),
+    ],
+    ['events'],
+),
+'group_meeting': (
+    '汇报材料包',
+    '用于项目评审、团队分享或学术组会的讲稿与幻灯片大纲',
+    '# {title}',
+    '当前材料未定位到可引用要点。',
+    [
+        ('agenda', '议程 · 25 分钟', '时间分配与汇报主线'),
+        ('problem_and_method', '问题与方法', '背景问题、核心方案与关键依据'),
+        ('core_results', '核心结果', '可验证的关键结论与数据证据'),
+        ('discussion', '讨论与项目启发', '延伸思考、争议点与对当前项目的启发'),
+        ('notes', '备忘笔记 · 供回查', '已保存的批注、摘录与来源定位'),
+        ('action_items', '总结与行动项', '会后待验证事项与下一步安排'),
+        ('verification_scope', '核实范围', '标明本次材料覆盖边界与待补核项'),
+    ],
+    ['problem_and_method', 'core_results', 'verification_scope'],
+),
+'paper_digest': (
+    '论文与资料解读',
+    '将论文或深度技术资料整理为带证据核验的结构化解读卡片',
+    '# 资料解读：{title}',
+    '本次摘录未覆盖',
+    [
+        ('reading_scope', '阅读范围', '标明已读范围、引句核验标记与覆盖边界'),
+        ('tldr', '一句话', '高度凝练核心结论'),
+        ('problem', '研究问题', '待解决的核心痛点或研究问题'),
+        ('method', '方法', '核心方案、架构或实验方法'),
+        ('findings', '关键发现', '带核验状态的关键证据与结果'),
+        ('contributions', '贡献', '主要增量价值或创新点'),
+        ('limitations', '局限', '边界条件、缺陷或未覆盖场景'),
+        ('reusable', '可复用点', '可直接迁移到当前项目的思路或组件'),
+        ('open_questions', '开放问题', '尚未解决或值得继续追问的问题'),
+        ('reading_note', '模型自述的阅读注意', '生成过程中的边界与不确定性提示'),
+    ],
+    ['reading_scope'],
+),
+'github_issue': (
+    'GitHub Issue 反馈',
+    '自动脱敏后生成结构化的问题报告或功能提案',
+    '{title}',
+    '无',
+    [
+        ('description', '问题描述', '清晰说明现象、影响与背景'),
+        ('steps_to_reproduce', '复现步骤', '最小可复现操作路径或触发条件'),
+        ('expected_behavior', '期望行为', '预期结果或验收标准'),
+        ('diagnostics', '环境诊断信息（已脱敏）', '自动附带脱敏后的版本与运行环境'),
+    ],
+    ['description'],
+),
 }
 _PRESETS = {
-'daily_briefing': [('standard','标准 5 节版'),('compact_action','极简行动版'),('experiment_review','实验复盘版')],
-'research_report': [('standard','标准归档版'),('advisor_sync','导师同步版')],
-'group_meeting': [('standard','标准 25 分钟讲稿'),('lightning_talk','10 分钟快讲版')],
-'paper_digest': [('standard','完整精读卡'),('quick_tldr','速读摘要卡')],
-'github_issue': [('standard','标准缺陷模板'),('feature_rfc','功能提案版')],
+'daily_briefing': [
+    ('standard', '标准工作版', '覆盖进展、阻塞、已确认待办、AI 推荐与重点线索，兼顾项目推进与科研日常'),
+    ('experiment_review', '科研推进版', '新增「实验指标与结论核对」板块，突出论文线索与基线复现检查，面向科研主场景'),
+    ('compact_action', '极简行动版', '聚焦近期进展、已确认待办与今日推荐行动，适合手机快速扫读'),
+],
+'research_report': [
+    ('standard', '标准归档版', '保留概览、完整性提示、已记录活动与周期对比，适合常规归档'),
+    ('project_sync', '项目同步版', '突出核心进展与交付产出，隐藏内部校验提示，适合站会或团队同步'),
+    ('advisor_sync', '科研导师版', '按科研进展汇报口吻整理核心产出与讨论重点，适合组内或导师同步'),
+],
+'group_meeting': [
+    ('standard', '标准 25 分钟讲稿', '完整覆盖议程、问题与方法、核心结果、讨论启发与行动项'),
+    ('lightning_talk', '10 分钟快讲版', '精简备忘笔记，新增「待拍板决策」板块，适合快节奏评审'),
+    ('academic_seminar', '学术组会版', '面向论文精读与实验组会，突出科研背景、消融复现与备课回查'),
+],
+'paper_digest': [
+    ('standard', '完整精读卡', '涵盖阅读范围、核心方法、关键发现、局限与开放问题，适合论文与深度资料精读'),
+    ('quick_tldr', '速读摘要卡', '聚焦阅读范围、一句话结论、方法要点、关键发现与可复用点，适合快速筛选'),
+],
+'github_issue': [
+    ('standard', '缺陷报告版', '包含问题描述、复现步骤、期望行为与脱敏环境诊断信息'),
+    ('feature_rfc', '功能提案版', '聚焦需求背景与目标、典型使用场景与期望验收标准'),
+],
 }
 
 
 def _default(template_id):
     if template_id not in TEMPLATE_IDS:
         raise KeyError(template_id)
-    name, title, empty, sections, required = _DEFINITIONS[template_id]
-    result = dict(id=template_id, name=name, description='用于' + name + '的固定结构模板', preset_id='standard', customized=False, updated_at=None, title_template=title, empty_placeholder=empty, sections=[dict(key=k,title=t,enabled=True,required=k in required,custom=False,hint='') for k,t in sections], style_instructions='', footer_note='', presets=[dict(id=k,label=t,description=t) for k,t in _PRESETS[template_id]])
-    if template_id == 'daily_briefing':
-        result['description'] = '用于定时简报、桌面端生成与飞书简报的固定结构模板'
-        for section, hint in zip(result['sections'], ['仅写有记录的进展或讨论产出','未解决的阻塞、逾期或待确认事项','来自本机待办列表中已确认的未完成事项','只提出已确认待办之外的新增建议、拆解步骤或后续跟进','高相关论文与活跃课题线索']):
-            section['hint'] = hint
-    return result
+    name, description, title, empty, sections, required = _DEFINITIONS[template_id]
+    return dict(
+        id=template_id,
+        name=name,
+        description=description,
+        preset_id='standard',
+        customized=False,
+        updated_at=None,
+        title_template=title,
+        empty_placeholder=empty,
+        sections=[dict(key=k, title=t, enabled=True, required=k in required, custom=False, hint=h) for k, t, h in sections],
+        style_instructions='',
+        footer_note='',
+        presets=[dict(id=k, label=t, description=d) for k, t, d in _PRESETS[template_id]],
+    )
 
 
 def validate_template_patch(template_id: str, patch: dict) -> dict:
@@ -140,18 +236,36 @@ def _build_preset_template(template_id: str, preset_id: str) -> dict:
     for s in tpl['sections']:
         k = s['key']
         if preset_id == 'compact_action': s['enabled'] = k in ('progress','confirmed_todos','recommendations')
+        if preset_id == 'experiment_review' and k == 'reads_and_clues':
+            s['title'] = '五、今日必读论文与课题线索'
+            s['hint'] = '高相关论文、实验基线与活跃课题线索'
         if preset_id == 'quick_tldr': s['enabled'] = k in ('reading_scope','tldr','method','findings','reusable')
+        if preset_id == 'project_sync':
+            if k == 'warnings': s['enabled'] = False
+            if k == 'events': s['title'] = '核心工作进展与交付产出'
         if preset_id == 'advisor_sync':
             if k == 'warnings': s['enabled'] = False
             if k == 'events': s['title'] = '核心科研活动与产出'
         if preset_id == 'lightning_talk':
             if k == 'agenda': s['title'] = '议程 · 10 分钟速讲'
             if k == 'notes': s['enabled'] = False
+        if preset_id == 'academic_seminar':
+            if k == 'discussion': s['title'] = '讨论与课题启发'
+            if k == 'notes': s['title'] = '已保存笔记 · 供备课回查'
         if preset_id == 'feature_rfc': s['title'] = dict(description='需求背景与目标',steps_to_reproduce='典型使用场景',expected_behavior='期望效果与验收标准',diagnostics='环境诊断信息（已脱敏）')[k]
+    if preset_id == 'project_sync':
+        tpl.update(title_template='# 项目进展同步（{kind_label}）· {period_start} 至 {period_end}',footer_note='以上汇总基于已记录项目活动，供团队同步与后续跟进。')
     if preset_id == 'advisor_sync':
         tpl.update(title_template='# 科研进展汇报（{kind_label}）· {period_start} 至 {period_end}',footer_note='以上汇报基于已记录活动，供导师同步与后续讨论。')
-    if preset_id in ('lightning_talk','experiment_review'):
-        tpl['sections'].append(dict(key='decisions' if preset_id=='lightning_talk' else 'experiment_metrics',title='待拍板决策' if preset_id=='lightning_talk' else '实验指标与结论核对',enabled=True,required=False,custom=True,hint='核对基线、消融与复现检查' if preset_id=='experiment_review' else ''))
+    if preset_id == 'experiment_review':
+        tpl['title_template'] = '# 每日科研简报 · {date}'
+    if preset_id in ('lightning_talk','experiment_review','academic_seminar'):
+        extra = {
+            'lightning_talk': ('decisions', '待拍板决策', '列出需要当场确认的选项与结论'),
+            'experiment_review': ('experiment_metrics', '实验指标与结论核对', '核对基线、消融与复现检查'),
+            'academic_seminar': ('repro_checklist', '实验复现与消融核对', '标注关键基线、评测设置与待复核指标'),
+        }[preset_id]
+        tpl['sections'].append(dict(key=extra[0], title=extra[1], enabled=True, required=False, custom=True, hint=extra[2]))
     tpl.update(preset_id=preset_id,customized=True)
     return tpl
 
@@ -194,18 +308,18 @@ def preview_template(template_id: str, candidate: dict | None = None, *, data_di
         resolved.update(validate_template_patch(template_id,candidate),customized=True)
     if template_id == 'daily_briefing':
         from core.briefing_format import format_fixed_local_briefing
-        rendered = format_fixed_local_briefing({'projects':[{'title':'复现实验','objective':'核对基线'}]},max_tasks=3,focus_prompt='',today_str='2026-12-04',template=resolved)
+        rendered = format_fixed_local_briefing({'projects':[{'title':'核心评测管线','stage':'进行中','objective':'核对基线指标并补齐自动化回归'}],'tasks':{'today':[{'title':'整理本周项目里程碑','due_at':'18:00'}]},'papers':[{'title':'Speculative Decoding Survey','note':'可借鉴草稿树验证思路'}]},max_tasks=3,focus_prompt='',today_str='2026-12-04',template=resolved)
     elif template_id == 'research_report':
         from app.backend.research_reports import _markdown
-        rendered = _markdown(dict(kind='daily',date='2026-12-04',period_start='2026-12-04',period_end='2026-12-04',summary='完成一次基线实验',scope='本机记录',status='ok',finalized=False,warnings=[],events=[dict(date='2026-12-04',text='核对实验指标')]),template=resolved)
+        rendered = _markdown(dict(kind='daily',date='2026-12-04',period_start='2026-12-04',period_end='2026-12-04',summary='完成核心模块联调与一组基线实验验证',scope='本机项目与任务记录',status='ok',finalized=False,warnings=[],events=[dict(date='2026-12-04',text='完成基线对照并记录异常排查结论')]),template=resolved)
     elif template_id == 'paper_digest':
         from app.backend.paper_digest import markdown_record
-        rendered = markdown_record(dict(title='示例论文',paper_id='sample',digest=dict(tldr='研究一种可复现的方法',method='对照实验',findings=[dict(claim='基线得到改善',verified=False)])),template=resolved)
+        rendered = markdown_record(dict(title='示例文献与技术资料',paper_id='sample',digest=dict(tldr='提出一种可复现的高效推理方案',method='对照实验与消融分析',findings=[dict(claim='端到端延迟降低且输出保持一致',verified=False)])),template=resolved)
     elif template_id == 'github_issue':
         from core.github_issues import format_issue_body
-        rendered = format_issue_body('导出报告时标题显示异常',steps_to_reproduce='打开报告并导出',expected_behavior='保留自定义标题',include_diagnostics=False,template=resolved)
+        rendered = format_issue_body('导出报告时自定义标题未生效',steps_to_reproduce='打开模板中心修改标题并导出报告',expected_behavior='导出文件保留自定义标题与板块顺序',include_diagnostics=False,template=resolved)
     else:
         from reading.group_meeting import render_markdown
-        paper = dict(title='示例论文',paper_id='sample',arxiv_id='',venue='',year='2026',reading_depth='abstract_only',version=None,latest_arxiv_version=None,published='',updated='',accepted='',coverage=dict(truncated=False),url='',why_present='对照基线',packet_time_plan={'讲解':8},time_plan={'讲解':8},packet_slot_minutes=8,problem_and_method=[],key_results=[],project_relevance='可复用实验设计',discussion_questions=['是否补充消融？'],notes=[])
-        rendered = render_markdown(dict(title='本周组会',mode='notes_only',papers=[paper],verification_scope=dict(paper_count=1,window='本周',directions_matched=False,gaps=['待核对全文'])),template=resolved)
+        paper = dict(title='核心方案与对照材料',paper_id='sample',arxiv_id='',venue='',year='2026',reading_depth='abstract_only',version=None,latest_arxiv_version=None,published='',updated='',accepted='',coverage=dict(truncated=False),url='',why_present='对照基线与工程可行性',packet_time_plan={'讲解':8},time_plan={'讲解':8},packet_slot_minutes=8,problem_and_method=[],key_results=[],project_relevance='可直接复用到当前项目评测环节',discussion_questions=['是否需要补充边界场景验证？'],notes=[])
+        rendered = render_markdown(dict(title='本周项目与研究汇报',mode='notes_only',papers=[paper],verification_scope=dict(paper_count=1,window='本周',directions_matched=False,gaps=['待核对完整正文与实验表'])),template=resolved)
     return dict(template_id=template_id,markdown=rendered,template=resolved)

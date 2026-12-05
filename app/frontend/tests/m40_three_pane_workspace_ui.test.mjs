@@ -12,13 +12,13 @@ const NOW = Date.parse('2026-12-04T12:00:00Z');
 const sessions = [0, 5, 120, 4320].map((minutes, i) => ({id: 's' + i,
   title: i ? '研究 ' + i : '<img src=x onerror=alert(1)>', updated_at: new Date(NOW - minutes * 60000).toISOString()}));
 const defaults = {
-  '/api/chat/sessions?limit=30': {sessions},
+  '/api/chat/sessions?limit=100': {sessions},
   '/api/daily-todos': {today_todos: [{title: '阅读论文'}, {title: '已完成', status: 'done'}]},
   '/api/superagent/overview': {pending_approval_count: 3},
   '/api/superagent/approvals?status=pending&limit=2': {approvals: [{title: '审批实验'}]},
   '/api/scheduled-tasks': {jobs: [{name: '每日简报', enabled: true, cron: '0 9 * * *'}, {name: '停用任务', enabled: false}]},
 };
-function harness({width = 1200, stored, fail} = {}) {
+export function harness({width = 1200, stored, fail, activeProjects = [], sessionRows = sessions, writeResult, confirm = true} = {}) {
   const document = new Element('document');
   document.innerHTML = `<body>${fragment('aside', 'activity')}${fragment('main', 'main')}${fragment('aside', 'workspace-overview')}</body>`.replace(/<svg\b[\s\S]*?<\/svg>/g, '');
   document.body = document.querySelector('body');
@@ -33,15 +33,17 @@ function harness({width = 1200, stored, fail} = {}) {
   const window = {document, innerWidth: width, Date: FixedDate, AbortController,
     localStorage: {getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value)},
     addEventListener: (type, fn) => events.set(type, [...events.get(type) || [], fn]),
-    ProjectContext: {getActiveProject: () => project},
+    confirm: () => confirm,
+    ProjectContext: {getActiveProject: () => project, getActiveProjects: () => activeProjects, setSessions: () => {}},
     Chat: {loadSession: id => calls.push(['load', id]), deleteSession: id => calls.push(['delete', id])},
     setActivity: view => calls.push(['view', view]),
     SuperAgentConsole: {open: () => calls.push(['approvals'])},
     QuotaCommandCenter: {open: options => calls.push(['schedules', {...options}])},
-    fetch: async url => {
+    fetch: async (url, options = {}) => {
+      if (options.method) { requests.push({url, ...options}); return {ok:true,json:async()=>writeResult || {classified_count:1,assignments:[{session_title:'旧讨论',project_title:'项目'}]}}; }
       requests.push(url);
       assert.ok(Object.hasOwn(defaults, url), url);
-      return {ok: url !== fail, status: url === fail ? 500 : 200, json: async () => structuredClone(defaults[url])};
+      return {ok: url !== fail, status: url === fail ? 500 : 200, json: async () => structuredClone(url.includes('/chat/sessions?') ? {sessions:sessionRows} : defaults[url])};
     },
   };
   window.window = window;
@@ -86,7 +88,7 @@ test('最近对话加载、时间、转义及委托操作', async () => {
   await h.api.refreshConversations();
   assert.ok(rendered.includes('&lt;img src=x onerror=alert(1)&gt;'));
   assert.doesNotMatch(rendered, /<img\b/);
-  assert.ok(h.requests.includes('/api/chat/sessions?limit=30'));
+  assert.ok(h.requests.includes('/api/chat/sessions?limit=100'));
   assert.deepEqual(host.querySelectorAll('time').map(node => node.textContent), ['刚刚', '5m', '2h', '3d']);
   assert.equal(host.querySelector('img'), null);
   assert.ok(host.textContent.includes(sessions[0].title));
@@ -94,11 +96,11 @@ test('最近对话加载、时间、转义及委托操作', async () => {
   await host.querySelectorAll('[data-sid]')[0].querySelector('span').emit('click');
   await host.querySelectorAll('[data-delete]')[0].emit('click');
   await host.querySelector('[data-history]').emit('click');
-  assert.deepEqual(h.calls, [['load', 's0'], ['delete', 's0'], ['view', 'history']]);
+  assert.deepEqual(h.calls, [['view', 'chat'], ['load', 's0'], ['delete', 's0'], ['view', 'history']]);
 });
 
 test('最近对话接口失败时显示降级提示', async () => {
-  const h = harness({fail: '/api/chat/sessions?limit=30'}); await settle();
+  const h = harness({fail: '/api/chat/sessions?limit=100'}); await settle();
   await assert.doesNotReject(h.api.refreshConversations());
   assert.equal(h.el('sidebar-conversations-list').textContent, '暂时无法读取对话');
 });
@@ -168,4 +170,34 @@ test('审批接口故障时待办与后台任务仍独立可用', async () => {
   assert.equal(h.el('overview-bg-count').textContent, '1');
   assert.match(h.el('overview-bg-list').textContent, /每日简报/);
   assert.doesNotMatch(h.el('overview-bg-list').textContent, /无法读取/);
+});
+
+test('三栏顶栏隐藏旧对话历史角标避免遮挡面包屑，并与副驾驶图标等高对齐（refs #27）', () => {
+  const shellCss = read('../css/research-shell.css');
+  const copilotJs = read('../js/copilot-drawer.js');
+
+  assert.match(
+    shellCss,
+    /#main:not\(:has\(> #workspace-header\)\):has\(> #view-history\.hidden\) > #chat-history-expand-btn/,
+  );
+  assert.match(
+    shellCss,
+    /#main:has\(> #workspace-header\) > #chat-history-expand-btn\s*\{\s*display:\s*none;\s*\}/,
+  );
+  assert.match(
+    shellCss,
+    /body:not\(\.copilot-docked\)\s+\.workspace-header-actions\s*\{\s*padding-right:\s*32px;\s*\}/,
+  );
+  assert.match(
+    shellCss,
+    /#main:has\(> #workspace-header\) > #shell-nav-toggle\s*\{[^}]*inset-block-start:\s*calc\(\(40px - 1px - 28px\) \/ 2\);/,
+  );
+  assert.match(
+    copilotJs,
+    /#main:has\(> #workspace-header\) > #shell-copilot-toggle\.shell-corner-btn--right\s*\{[^}]*inset-block-start:\s*calc\(\(40px - 1px - 28px\) \/ 2\);[^}]*inset-inline:\s*auto 14px;/,
+  );
+  assert.match(
+    copilotJs,
+    /#main:has\(> #workspace-header\) > #shell-copilot-toggle\.shell-corner-btn--right svg\s*\{[^}]*width:\s*16px;[^}]*height:\s*16px;/,
+  );
 });

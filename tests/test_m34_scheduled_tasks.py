@@ -140,7 +140,7 @@ def test_api_crud(client, monkeypatch):
     assert blank.status_code == 200
     assert blank.headers["cache-control"] == "no-store"
     assert blank.json()["jobs"] == []
-    assert len(blank.json()["action_catalog"]) == 7
+    assert len(blank.json()["action_catalog"]) == 8
     for preset in blank.json()["presets"]:
         fields = {key: val for key, val in preset.items() if key not in {"id", "label"}}
         assert client.post(BASE, json=fields).status_code == 200

@@ -6022,6 +6022,11 @@ def register_chat_routes(app) -> None:
         body: {session_id?, message, temperature?}
         不带 session_id 时自动开新会话。
         """
+        try:
+            from core.quota_harvester import mark_user_activity
+            mark_user_activity()
+        except Exception:
+            pass
         body = body or {}
         message = str(body.get("message") or "").strip()
         if not message:
@@ -6099,6 +6104,11 @@ def register_chat_routes(app) -> None:
         在这里悄悄丢掉 id 就会退回全库检索，于是用户问的是这一篇、
         拿回的却是全库最相关的四篇 —— 那正是这个功能要消灭的行为。
         """
+        try:
+            from core.quota_harvester import mark_user_activity
+            mark_user_activity()
+        except Exception:
+            pass
         body = body or {}
         retry = body.get("retry")
         if retry is not None:
