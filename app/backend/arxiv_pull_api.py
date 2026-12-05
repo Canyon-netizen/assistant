@@ -39,13 +39,13 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 import logging
 import os
 import threading
 import time
-import traceback
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -54,6 +54,7 @@ from core.paths import data_root
 from core import pull_state
 
 logger = logging.getLogger(__name__)
+_STATE_LOCK = threading.RLock()
 
 
 # ── 任务状态 ──────────────────────────────────────────────────
@@ -62,7 +63,7 @@ class _PullState:
     """一次拉取任务的进度。口径与 `onboarding.IndexJob` 对齐。"""
 
     def __init__(self) -> None:
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.status = "idle"      # idle/running/done/error/cancelled
         self.subscription = ""
         self.done = 0             # 尝试数
@@ -200,7 +201,10 @@ class _PullState:
         try:
             from core.paths import data_path
             import sqlite3
-            con = sqlite3.connect(f"file:{data_path('papers.db')}?mode=ro", uri=True)
+            p = Path(self.db_path) if self.db_path else Path(data_path("papers.db"))
+            if not p.is_file():
+                return 0
+            con = sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True)
             try:
                 con.execute("PRAGMA query_only=ON")
                 # ⚠⚠ 两个时区坑叠在一起，每一个都会让这个数**静默变 0**：
@@ -335,10 +339,11 @@ def save_state(record: Dict[str, Any]) -> bool:
     ⚠ **合并而不是覆盖** —— 见上面那段「为什么是既有的那一个」。
     """
     try:
-        p = state_path()
-        merged = _read_state_file(p)
-        merged.update(record)
-        atomic_json_write(p, merged)
+        with _STATE_LOCK:
+            p = state_path()
+            merged = _read_state_file(p)
+            merged.update(record)
+            atomic_json_write(p, merged)
         return True
     except Exception:                           # noqa: BLE001
         logger.warning("拉取记录落盘失败（不影响本次拉取结果）", exc_info=True)
@@ -699,7 +704,7 @@ def _run(subscriptions: Any, *, fulltext_limit: Optional[int],
             JOB.status = "error"
             JOB.error = "%s: %s" % (type(e).__name__, e)
             JOB.failures.append({"arxiv_id": "-",
-                                 "error": traceback.format_exc(limit=3)})
+                                 "error": f"{type(e).__name__}: {e}"})
             JOB.finished_at = time.time()
         logger.exception("arXiv 拉取任务失败")
     finally:
@@ -912,19 +917,24 @@ def start_many(subscriptions: Any, *, fulltext_limit: Optional[int] = None,
             return {"status": "running",
                     "reason": "已有一个拉取任务在跑（等它结束或先取消）",
                     "started": [], "skipped": names}
-    # ⚠⚠⚠ `JOB.reset()` **必须在锁外面**调：它自己 `with self.lock:`，
-    #   而 `threading.Lock` **不可重入** ⇒ 放进去就是**当场死锁**。
-    # ⚠ 我第一版把它写进了 `with JOB.lock:` 里，整个进程直接挂住，
-    #   而且症状是「安静地不返回」——没有任何报错。
-    #   （原 `start()` 一直是在锁外调的，我挪位置时把它带进去了。）
-    JOB.reset(" → ".join(names))
-    threading.Thread(target=_run, kwargs={
-        "subscriptions": subs,
-        "fulltext_limit": fulltext_limit,
-        "embed": embed,
-        "db_path": db_path or _papers_db(),
-        "seen": seen,
-    }, daemon=True).start()
+        # 可重入锁让检查、重置与线程启动成为同一个临界区。
+        JOB.reset(" → ".join(names))
+        try:
+            threading.Thread(target=_run, kwargs={
+                "subscriptions": subs,
+                "fulltext_limit": fulltext_limit,
+                "embed": embed,
+                "db_path": db_path or _papers_db(),
+                "seen": seen,
+            }, daemon=True).start()
+        except Exception as exc:
+            JOB.status = "error"
+            JOB.error = f"{type(exc).__name__}: {exc}"
+            JOB.finished_at = time.time()
+            JOB.current = ""
+            return {"status": "error",
+                    "reason": f"启动后台拉取线程失败：{type(exc).__name__}: {exc}",
+                    "started": [], "skipped": names}
     return {"status": "started", "started": names, "skipped": []}
 
 
@@ -944,8 +954,30 @@ def start(subscription: Dict[str, Any], *, fulltext_limit: Optional[int] = None,
 
 # ── HTTP ─────────────────────────────────────────────────────
 
+def _resolve_http_path(raw: Any, *, allowed_suffixes: Tuple[str, ...],
+                       field_name: str) -> str:
+    """HTTP 路径必须落在应用数据目录内，解析符号链接后再检查边界。"""
+    if (not isinstance(raw, str) or "\x00" in raw
+            or ".." in raw.replace("\\", "/").split("/")):
+        raise ValueError(f"{field_name} 路径无效")
+    try:
+        resolved = Path(raw).expanduser().resolve()
+        roots = {Path(data_root()).resolve(), Path(_papers_db()).resolve().parent}
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError(f"{field_name} 路径无效") from exc
+    if (resolved.suffix.lower() not in allowed_suffixes
+            or resolved.is_dir()
+            or not any(resolved != root and resolved.is_relative_to(root)
+                       for root in roots)):
+        raise ValueError(f"{field_name} 必须是应用数据目录内的合法文件路径")
+    return str(resolved)
+
+
 def register_arxiv_pull_routes(app) -> None:
     """挂载「拉取 arXiv 论文进库」相关端点。"""
+
+    from fastapi import Depends
+    from app.backend.security import require_local_origin
 
     @app.get("/api/arxiv/pull/status")
     async def pull_status():
@@ -973,6 +1005,9 @@ def register_arxiv_pull_routes(app) -> None:
         ⚠ `last_run` 里那套字段是**映射过**的（`_last_run_view`）
           —— 状态文件原样塞给前端的话，前端就得知道两套键名。
         """
+        return await asyncio.to_thread(_collect_status_payload)
+
+    def _collect_status_payload():
         out = JOB.payload()
         record, state, reason = load_state()
         # ⚠ 状态文件里那套键是**夜间任务的契约** ⇒ 这里**显式映射**，
@@ -996,7 +1031,7 @@ def register_arxiv_pull_routes(app) -> None:
             out["last_run_error"] = reason
         return out
 
-    @app.post("/api/arxiv/pull/start")
+    @app.post("/api/arxiv/pull/start", dependencies=[Depends(require_local_origin)])
     async def pull_start(body: dict):
         """按订阅名启动一次拉取。
 
@@ -1007,11 +1042,30 @@ def register_arxiv_pull_routes(app) -> None:
         """
         from app.backend import daily_papers
 
-        name = str((body or {}).get("name") or "").strip()
+        body = body or {}
+        name = str(body.get("name") or "").strip()
         if not name:
             return {"status": "error", "reason": "缺少订阅名 name"}
 
-        subs = daily_papers.load_subscriptions((body or {}).get("config_path"))
+        paths = {}
+        try:
+            for field, suffixes in (("db_path", (".db", ".sqlite", ".sqlite3")),
+                                    ("config_path", (".json",))):
+                raw_path = body.get(field)
+                if raw_path not in (None, ""):
+                    paths[field] = _resolve_http_path(
+                        raw_path, allowed_suffixes=suffixes, field_name=field)
+        except ValueError as exc:
+            return {"status": "error", "reason": str(exc)}
+
+        limit = body.get("fulltext_limit")
+        if limit == "":
+            limit = None
+        if limit is not None and (isinstance(limit, bool)
+                                  or not isinstance(limit, int) or limit < 0):
+            return {"status": "error", "reason": "fulltext_limit 必须是非负整数"}
+
+        subs = daily_papers.load_subscriptions(paths.get("config_path"))
         hit = next((s for s in subs if s.get("name") == name), None)
         if hit is None:
             # ⚠ 不静默造一个订阅：用户订的是什么就拉什么
@@ -1019,19 +1073,7 @@ def register_arxiv_pull_routes(app) -> None:
                     "reason": "没有名为「%s」的订阅。当前订阅：%s" % (
                         name, "、".join(s.get("name", "?") for s in subs) or "（无）")}
 
-        limit = (body or {}).get("fulltext_limit")
-        try:
-            limit = int(limit) if limit not in (None, "") else None
-        except (TypeError, ValueError):
-            return {"status": "error", "reason": "fulltext_limit 必须是整数"}
-
-        # `db_path` 只给「测试 / 多实例 / 便携模式」用（与 `ASSISTANT_DATA_DIR`
-        # 同一思路）。默认走 `data_path("papers.db")`，也就是论文库面板
-        # 正在用的那一个 —— 两者必须是同一个文件，否则会出现
-        # 「界面显示 786 篇、实际写进另一个库」。
-        db_path = (body or {}).get("db_path") or None
-        if db_path:
-            db_path = str(Path(db_path).expanduser())
+        db_path = paths.get("db_path")
 
         # embed 缺省 = None ⇒ 按嵌入后端可达性自动决定（见 _embed_decision）；
         # 显式 true/false 仍尊重调用方。
@@ -1039,7 +1081,7 @@ def register_arxiv_pull_routes(app) -> None:
                      embed=(body or {}).get("embed"),
                      db_path=db_path)
 
-    @app.post("/api/arxiv/pull/cancel")
+    @app.post("/api/arxiv/pull/cancel", dependencies=[Depends(require_local_origin)])
     async def pull_cancel():
         """请求取消当前任务。
 
