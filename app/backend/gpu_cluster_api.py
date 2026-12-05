@@ -157,10 +157,18 @@ class _ProbeCancelled(Exception):
     pass
 
 
+_SAFE_ALIAS_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"
+
+
 def _alias(value: str) -> str:
     if not SSH_ALIAS.fullmatch(value):
         raise ValueError("节点须使用有效的 SSH 别名。")
     return value
+
+
+def _safe_ssh_alias(value: str) -> str:
+    checked = _alias(value)
+    return "".join(_SAFE_ALIAS_ALPHABET[_SAFE_ALIAS_ALPHABET.index(ch)] for ch in checked)
 
 
 def _remote_path(value: str) -> str:
@@ -389,7 +397,7 @@ def _interruptible_ssh(argv, *, timeout: float, cancel_event: Event):
 
 
 def _ssh_config_target_sync(alias: str) -> tuple[str, str]:
-    argv = ["ssh", "-G", "--", _alias(alias)]
+    argv = ["ssh", "-G", "--", _safe_ssh_alias(alias)]
     result = subprocess.run(argv, shell=False, capture_output=True,
                             encoding="utf-8", errors="replace", timeout=2, check=True)
     fields = {}
@@ -403,7 +411,7 @@ def _ssh_config_target_sync(alias: str) -> tuple[str, str]:
 def _ssh_config_target(alias: str, *, cancel_event: Event | None = None) -> tuple[str, str]:
     if cancel_event is None:
         return _ssh_config_target_sync(alias)
-    argv = ["ssh", "-G", "--", _alias(alias)]
+    argv = ["ssh", "-G", "--", _safe_ssh_alias(alias)]
     result = _interruptible_ssh(argv, timeout=2, cancel_event=cancel_event)
     result.check_returncode()
     fields = {}
@@ -768,10 +776,11 @@ def register_gpu_cluster_routes(
             pass
         return None
 
-    def target_checker(cancel_event: Event | None = None, *, interruptible: bool = False,
-                       strict_host_identity: bool = False):
+    def target_checker(cancel_event: Event | None = None, *, strict_host_identity: bool = False,
+                       resolver=None):
         targets = {}
         resolve_lock = Lock()
+        resolve_fn = target_sync if resolver is None else resolver
 
         def resolve_once(alias: str) -> tuple[str, str] | None:
             # 连核实失败也在本次请求内缓存，并避免并发复核重复解析新别名。
@@ -779,9 +788,7 @@ def register_gpu_cluster_routes(
                 if cancel_event is not None and cancel_event.is_set():
                     raise _ProbeCancelled()
                 if alias not in targets:
-                    targets[alias] = (target_interruptible(alias, cancel_event)
-                                      if interruptible and cancel_event is not None
-                                      else target_sync(alias))
+                    targets[alias] = resolve_fn(alias)
                 return targets[alias]
 
         @cache
@@ -871,7 +878,8 @@ def register_gpu_cluster_routes(
                   partial_after_marker: str | None = None) -> str:
         if cancel_event.is_set():
             raise _ProbeCancelled()
-        check = target_checker(cancel_event, interruptible=True) if check_target is None else check_target
+        check = (target_checker(cancel_event, resolver=lambda a: target_interruptible(a, cancel_event))
+                 if check_target is None else check_target)
         executor = (_run_sync_executor if ssh_runner is not None
                     else (lambda argv: _interruptible_ssh(argv, timeout=12, cancel_event=cancel_event)))
         return _execute_ssh_command(
@@ -951,8 +959,9 @@ def register_gpu_cluster_routes(
     def probe(alias: _Alias) -> dict:
         return _parse_probe_output(alias, ssh_sync(alias, _PROBE_COMMAND, partial_after_marker=_DISK_MARKER))
 
-    def probe_overview(aliases: list[str], cancel_event: Event, *, my_pids_by_alias=None, interruptible=False,
-                       strict_host_identity: bool = False) -> dict:
+    def probe_overview(aliases: list[str], cancel_event: Event, *, my_pids_by_alias=None,
+                       interruptible=False, strict_host_identity: bool = False,
+                       check_target=None, node_runner=None) -> dict:
         unique_aliases = {}
         for alias in aliases:
             unique_aliases.setdefault(alias.casefold(), alias)
@@ -960,14 +969,24 @@ def register_gpu_cluster_routes(
         explicit_pids = {alias.casefold(): set(pids) for alias, pids in (my_pids_by_alias or {}).items()}
         results = {}
         allowed = []
-        check_target = target_checker(cancel_event, interruptible=interruptible, strict_host_identity=strict_host_identity)
+        checker = (check_target if check_target is not None else target_checker(
+            cancel_event,
+            strict_host_identity=strict_host_identity,
+            resolver=(lambda a: target_interruptible(a, cancel_event)) if interruptible else target_sync,
+        ))
+        runner = (node_runner if node_runner is not None else
+                  ((lambda a: _ssh_exec(a, (_PROBE_COMMAND,), check_target=checker, cancel_event=cancel_event,
+                                        partial_after_marker=_DISK_MARKER))
+                   if interruptible else
+                   (lambda a: ssh_sync(a, _PROBE_COMMAND, check_target=checker,
+                                       partial_after_marker=_DISK_MARKER))))
         with probe_lock(cancel_event, interruptible) as path:
             configured = _load_nodes(path)
             for alias in aliases:
                 if cancel_event.is_set():
                     return {"status": "cancelled"}
                 try:
-                    node, banned = check_target(configured, alias)
+                    node, banned = checker(configured, alias)
                 except _UnverifiedTarget:
                     results[alias] = {"node_alias": alias, "status": "unverified", "error": _UNVERIFIED}
                     continue
@@ -983,11 +1002,7 @@ def register_gpu_cluster_routes(
         def probe_node(alias: str) -> dict | None:
             try:
                 # 每个线程用既有 SSH 路径的共享锁复核，避免排队期间配置变化。
-                output = (_ssh_exec(alias, (_PROBE_COMMAND,), check_target=check_target, cancel_event=cancel_event,
-                                    partial_after_marker=_DISK_MARKER)
-                          if interruptible else
-                          ssh_sync(alias, _PROBE_COMMAND, check_target=check_target,
-                                   partial_after_marker=_DISK_MARKER))
+                output = runner(alias)
                 return _parse_probe_output(alias, output, explicit_pids.get(alias.casefold()))
             except _ProbeCancelled:
                 return None
@@ -1053,9 +1068,15 @@ def register_gpu_cluster_routes(
 
     @routes.post("/cluster-overview")
     async def cluster_overview(body: _ClusterOverview, request: Request) -> dict:
-        return await probe_until_disconnect(request, lambda cancel: probe_overview(
-            body.aliases, cancel, my_pids_by_alias=body.my_pids_by_alias,
-        ))
+        def _run_overview(cancel: Event) -> dict:
+            checker = target_checker(cancel, resolver=target_sync)
+            return probe_overview(
+                body.aliases, cancel, my_pids_by_alias=body.my_pids_by_alias,
+                check_target=checker,
+                node_runner=lambda a: ssh_sync(a, _PROBE_COMMAND, check_target=checker,
+                                               partial_after_marker=_DISK_MARKER),
+            )
+        return await probe_until_disconnect(request, _run_overview)
 
     def probe_registered(aliases: list[str], cancel: Event, *, alias: str | None = None, interruptible=False) -> dict:
         with probe_lock(cancel, interruptible) as path:
