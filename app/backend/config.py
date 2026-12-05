@@ -13,11 +13,14 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import os
 from dataclasses import is_dataclass, asdict, dataclass, field
 from pathlib import Path
 import copy
 import threading
+
+logger = logging.getLogger(__name__)
 
 _CONFIG_LOCK = threading.RLock()
 from typing import Any, Dict, Optional
@@ -306,7 +309,8 @@ def load_config() -> AppConfig:
             loaded = AppConfig(general=general, llm=llm)
         _refresh_explicit_llm_keys(loaded)
         return loaded
-    except Exception:
+    except Exception as exc:
+        logger.warning("加载配置文件失败，已回退默认配置 (%s): %s: %s", CONFIG_PATH, type(exc).__name__, exc)
         _refresh_explicit_llm_keys(AppConfig())
         return AppConfig()
 
@@ -460,19 +464,8 @@ def apply_embed_url_env(cfg: Optional[AppConfig] = None) -> str:
     同一条理由，见 `LLMSettings.embed_model` 的注释）。
     ⇒ 于是「配置里那一格」必须变成 `resolve_embed_url` 认得的东西。
 
-    ## ⚠⚠ 为什么用 `setdefault` 而不是赋值
-
-    那条优先级链是**写死的契约**：`setdefault` 保证
-    「用户在终端显式导出的那个值」仍然压过配置文件 ——
-    改了配置文件就临时改一次端点，这是调试时最常做的事，
-    而配置文件是持久的。⇒ 赋值会把那条优先级倒过来，
-    让「临时覆盖」变成「改了配置却没生效」。
-
-    ## 幂等
-
-    重复调用无副作用（第一次之后 `setdefault` 不再动作）。
-    空值一律**不动**环境变量 —— 把已有的 `PAPER_EMBED_URL` 擦成空串
-    比什么都不做更坏：那样会静默退回到默认 11434。
+    非空环境变量优先于配置；已有变量为空串或纯空白时，使用配置值。
+    重复调用保持幂等。配置为空时原样保留环境变量。
     """
     target = cfg or config
     try:
@@ -482,9 +475,11 @@ def apply_embed_url_env(cfg: Optional[AppConfig] = None) -> str:
     if not url:
         # ⚠ 没配就**原样保留**环境变量：擦掉它等于静默退回默认 11434。
         return os.environ.get("PAPER_EMBED_URL", "") or ""
-    os.environ.setdefault("PAPER_EMBED_URL", url)
-    # ⚠ 报实际生效的那个，不是配置里那个 —— 两者不同时才是要看的。
-    return os.environ.get("PAPER_EMBED_URL", "") or ""
+    existing = (os.environ.get("PAPER_EMBED_URL") or "").strip()
+    if existing:
+        return existing
+    os.environ["PAPER_EMBED_URL"] = url
+    return url
 
 
 def mask_secrets(data: Dict[str, Any]) -> Dict[str, Any]:
@@ -737,7 +732,7 @@ def register_config_routes(app):
             return config.general.dict()
         return asdict(config.general)
 
-    @app.put("/api/settings/general")
+    @app.put("/api/settings/general", dependencies=[Depends(require_local_origin)])
     async def update_general_settings(body: dict):
         """更新通用设置。"""
         from fastapi import HTTPException
@@ -762,7 +757,7 @@ def register_config_routes(app):
             return mask_secrets(config.llm.dict())
         return mask_secrets(asdict(config.llm))
 
-    @app.put("/api/settings/llm")
+    @app.put("/api/settings/llm", dependencies=[Depends(require_local_origin)])
     async def update_llm_settings(body: dict):
         """更新 LLM 设置。
 
@@ -841,7 +836,7 @@ def register_config_routes(app):
             headers={"Cache-Control": "no-store"},
         )
 
-    @app.post("/api/settings/import")
+    @app.post("/api/settings/import", dependencies=[Depends(require_local_origin)])
     async def import_settings(request: _Request):
         """导入 JSON 配置（A-025-1）：校验 → 类型纠正 → 立即落盘 → 返回新快照。"""
         from fastapi.responses import JSONResponse
@@ -894,7 +889,7 @@ def register_config_routes(app):
 
     # ────────────────────────── 重置为默认（A-028-1） ──────────────────────────
 
-    @app.post("/api/settings/reset")
+    @app.post("/api/settings/reset", dependencies=[Depends(require_local_origin)])
     async def reset_settings():
         """一键恢复默认设置（A-028-1）。
 
@@ -928,7 +923,7 @@ def register_config_routes(app):
 
     # ────────────────────── 单个设置项实时更新（A-030-1） ──────────────────────
 
-    @app.put("/api/settings/{category}/{key}")
+    @app.put("/api/settings/{category}/{key}", dependencies=[Depends(require_local_origin)])
     async def update_single_setting(category: str, key: str, body: dict = None):
         """更新单个设置项并立刻生效（A-030-1）。
 

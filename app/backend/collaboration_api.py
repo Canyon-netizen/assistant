@@ -6,6 +6,9 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
+from fastapi import Depends
+
+from app.backend.security import require_local_origin
 from agents.collaboration import (
     AuditLog,
     Permission,
@@ -100,7 +103,7 @@ def register_c9_routes(app) -> None:
             "module_status": "ok",
         }
 
-    @app.post("/api/team/permissions")
+    @app.post("/api/team/permissions", dependencies=[Depends(require_local_origin)])
     async def assign_permission(body: Dict[str, Any]):
         """分配权限。body: user_id, role"""
         pm: PermissionManager = _ensure_state()["permission_mgr"]
@@ -110,19 +113,29 @@ def register_c9_routes(app) -> None:
             return {"status": "error", "error": "user_id and role required"}
         try:
             pm.assign(user_id, role)
+            _ensure_state()["audit_log"].log(user_id, "assign_permission", role)
             return {"status": "ok", "user_id": user_id, "role": role}
         except ValueError as e:
             return {"status": "error", "error": str(e)}
 
-    @app.delete("/api/team/permissions/{user_id}/{permission}")
+    @app.delete("/api/team/permissions/{user_id}/{permission}", dependencies=[Depends(require_local_origin)])
     async def revoke_permission(user_id: str, permission: str):
-        """撤销权限(简化为删除用户角色)。"""
-        _ensure_state()
-        # 简化:直接返回成功(实际权限管理更复杂)
-        return {"status": "ok", "user_id": user_id, "permission": permission, "revoked": True}
+        """撤销用户的角色或单个权限，并记录实际发生的变更。"""
+        state = _ensure_state()
+        pm: PermissionManager = state["permission_mgr"]
+        try:
+            revoked = pm.revoke(user_id, permission)
+        except ValueError as e:
+            return {"status": "error", "error": str(e), "user_id": user_id,
+                    "permission": permission, "revoked": False}
+        if revoked:
+            state["audit_log"].log(user_id, "revoke_permission", permission)
+        return {"status": "ok", "user_id": user_id, "permission": permission,
+                "revoked": revoked,
+                "remaining_permissions": sorted(p.value for p in pm.list_user_permissions(user_id))}
 
     # ── 团队 API ──
-    @app.post("/api/team/teams")
+    @app.post("/api/team/teams", dependencies=[Depends(require_local_origin)])
     async def create_team(body: Dict[str, Any]):
         """创建团队。body: name"""
         ts: TeamSpace = _ensure_state()["team_space"]
@@ -135,7 +148,7 @@ def register_c9_routes(app) -> None:
         except ValueError as e:
             return {"status": "error", "error": str(e)}
 
-    @app.post("/api/team/teams/{team_id}/members")
+    @app.post("/api/team/teams/{team_id}/members", dependencies=[Depends(require_local_origin)])
     async def add_team_member(team_id: str, body: Dict[str, Any]):
         """添加成员。body: user_id"""
         ts: TeamSpace = _ensure_state()["team_space"]
@@ -180,7 +193,7 @@ def register_c9_routes(app) -> None:
         }
 
     # ── Skill Share API ──
-    @app.post("/api/team/skills/publish")
+    @app.post("/api/team/skills/publish", dependencies=[Depends(require_local_origin)])
     async def publish_skill(body: Dict[str, Any]):
         """发布技能。body: skill, author, spec"""
         ss: SkillShare = _ensure_state()["skill_share"]

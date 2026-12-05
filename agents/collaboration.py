@@ -9,7 +9,7 @@ import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Union
 import logging
 logger = logging.getLogger(__name__)
 
@@ -36,6 +36,7 @@ class PermissionManager:
     def __init__(self) -> None:
         self._roles: Dict[str, Role] = {}
         self._user_roles: Dict[str, set] = defaultdict(set)
+        self._revoked_permissions: Dict[str, set] = defaultdict(set)
 
     def define_role(self, name: str, permissions: List[Permission]) -> None:
         self._roles[name] = Role(name=name, permissions=set(permissions))
@@ -44,8 +45,11 @@ class PermissionManager:
         if role not in self._roles:
             raise ValueError(f"role '{role}' not defined")
         self._user_roles[user].add(role)
+        self._revoked_permissions[user].difference_update(self._roles[role].permissions)
 
     def has_permission(self, user: str, perm: Permission) -> bool:
+        if perm in self._revoked_permissions.get(user, set()):
+            return False
         for role_name in self._user_roles[user]:
             if perm in self._roles[role_name].permissions:
                 return True
@@ -55,7 +59,30 @@ class PermissionManager:
         perms: set = set()
         for role_name in self._user_roles[user]:
             perms.update(self._roles[role_name].permissions)
-        return perms
+        return perms - self._revoked_permissions.get(user, set())
+
+    def revoke_role(self, user: str, role: str) -> bool:
+        if role in self._user_roles.get(user, set()):
+            self._user_roles[user].remove(role)
+            return True
+        return False
+
+    def revoke_permission(self, user: str, perm: Permission) -> bool:
+        if self.has_permission(user, perm):
+            self._revoked_permissions[user].add(perm)
+            return True
+        return False
+
+    def revoke(self, user: str, target: Union[str, Permission]) -> bool:
+        if isinstance(target, Permission):
+            return self.revoke_permission(user, target)
+        if target in self._roles:
+            return self.revoke_role(user, target)
+        try:
+            perm = Permission(str(target).strip().lower())
+        except ValueError:
+            raise ValueError(f"unknown permission or role: '{target}'") from None
+        return self.revoke_permission(user, perm)
 
 
 # ────────────────────────── C-082 团队空间 ──────────────────────────
