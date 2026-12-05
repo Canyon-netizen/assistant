@@ -56,19 +56,23 @@ def _quota_path(value: str) -> Path | None:
         return None
     try:
         from app.backend.security import validate_agent_workdir
-        path = Path(os.path.normpath(str(value))).expanduser()
-        base = path if path.name != "STATE.json" else path.parent
-        approved = validate_agent_workdir(str(base))
+        raw_str = os.path.normpath(str(value).strip())
+        is_state_file = os.path.basename(raw_str) == "STATE.json"
+        base_raw = os.path.dirname(raw_str) if is_state_file else raw_str
+        approved = validate_agent_workdir(base_raw)
         if approved is None:
             raise ValueError("路径无效")
-        root = str(approved.resolve())
-        candidate = str(path.resolve())
-        if candidate != root and not candidate.startswith(root + os.sep):
-            raise ValueError("路径越界")
-        path = Path(candidate)
-        if path.is_dir() or (path.name == "STATE.json" and path.is_file()):
-            return path
-    except (OSError, ValueError, RuntimeError):
+        if is_state_file:
+            root = os.path.realpath(str(approved))
+            candidate = os.path.normpath(os.path.join(root, "STATE.json"))
+            if not candidate.startswith(root + os.sep):
+                raise ValueError("路径越界")
+            target = Path(candidate)
+            if target.is_file():
+                return target
+        elif approved.is_dir():
+            return approved
+    except (OSError, ValueError, RuntimeError, HTTPException):
         pass
     raise HTTPException(422, "quota_dir 须为已存在的本机目录或 STATE.json 文件。")
 

@@ -1,6 +1,5 @@
 """#46：验证权限、命令参数、指纹和前端不可信输入边界。"""
 import hashlib
-import hmac
 from pathlib import Path
 import shutil
 import sqlite3
@@ -64,7 +63,7 @@ def test_status_fingerprint_is_keyed_and_configuration_sensitive(monkeypatch):
     raw = '\0'.join(args).encode()
     first = llm._status_fingerprint(*args)
     assert first == llm._status_fingerprint(*args)
-    assert first == hmac.new(llm._STATUS_FINGERPRINT_KEY, raw, hashlib.sha256).hexdigest()
+    assert first == hashlib.pbkdf2_hmac('sha256', raw, llm._STATUS_FINGERPRINT_KEY, 100_000).hex()
     assert first != hashlib.sha256(raw).hexdigest()
     for i in range(4):
         changed = list(args)

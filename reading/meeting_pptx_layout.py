@@ -109,18 +109,9 @@ def local_file(value: str | Path, suffixes: set[str], max_size: int) -> Path:
 
 
 def approved_file(value):
-    from app.backend.security import validate_agent_workdir
+    from app.backend.security import resolve_approved_file
 
-    raw = Path(os.path.normpath(str(value))).expanduser()
-    parent = raw.absolute().parent
-    while not parent.exists():
-        parent = parent.parent
-    base = validate_agent_workdir(str(parent))
-    root = str(base.resolve())
-    candidate = str(raw.resolve())
-    if not candidate.startswith(root + os.sep):
-        raise ValueError("路径越界")
-    return Path(candidate)
+    return resolve_approved_file(value, allow_missing_parent=True)
 
 
 def local_path(value: str | Path, suffixes: set[str]) -> Path:

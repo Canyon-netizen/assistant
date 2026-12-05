@@ -671,15 +671,9 @@ def _judge(citation: dict, reference: dict, chunks: list[dict], caller: Caller |
 
 
 def approved_file(value):
-    from app.backend.security import validate_agent_workdir
+    from app.backend.security import resolve_approved_file
 
-    raw = Path(os.path.normpath(str(value))).expanduser()
-    base = validate_agent_workdir(str(raw.absolute().parent))
-    root = str(base.resolve())
-    candidate = str(raw.resolve())
-    if not candidate.startswith(root + os.sep):
-        raise ValueError("路径越界")
-    return Path(candidate)
+    return resolve_approved_file(value)
 
 
 def contained_path(base, name):

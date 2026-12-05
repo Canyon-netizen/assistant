@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import copy
 import hashlib
-import hmac
 import os
 import json
 import threading
@@ -186,7 +185,9 @@ def _status_fingerprint(llm_base_url: str, llm_api_key: str,
     """
     raw = "\x00".join([llm_base_url or "", llm_api_key or "",
                        ollama_base_url or "", (provider or "").lower()])
-    return hmac.new(_STATUS_FINGERPRINT_KEY, raw.encode("utf-8"), hashlib.sha256).hexdigest()
+    return hashlib.pbkdf2_hmac(
+        "sha256", raw.encode("utf-8"), _STATUS_FINGERPRINT_KEY, 100_000,
+    ).hex()
 
 
 def _status_lock() -> asyncio.Lock:

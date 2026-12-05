@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from ipaddress import ip_address
 from pathlib import Path
 from typing import Optional
@@ -147,6 +148,129 @@ def _resolved_if_exists(raw: str) -> Optional[Path]:
         return None
 
 
+def _expand_user_str(raw: str) -> str:
+    """纯字符串路径展开（不触发未校验的路径文件系统访问）。"""
+    cleaned = str(raw or "").strip()
+    if not cleaned or "\x00" in cleaned:
+        raise ValueError("路径无效")
+    if cleaned == "~":
+        return os.path.normpath(str(Path.home().resolve()))
+    if cleaned.startswith("~/") or cleaned.startswith("~\\"):
+        return os.path.normpath(os.path.join(str(Path.home().resolve()), cleaned[2:]))
+    if os.path.isabs(cleaned):
+        return os.path.normpath(cleaned)
+    return os.path.normpath(os.path.join(str(Path.cwd().resolve()), cleaned))
+
+
+def _allowed_workdir_roots() -> tuple[str, ...]:
+    """返回允许作为本地工作目录根前缀的系统常量与用户目录（不接受外部输入）。"""
+    roots: list[str] = []
+    for getter in (Path.home, Path.cwd, lambda: Path(tempfile.gettempdir())):
+        try:
+            base = getter()
+            roots.append(os.path.normpath(str(base)))
+            roots.append(os.path.normpath(str(base.resolve())))
+        except (OSError, RuntimeError):
+            continue
+    try:
+        from core.paths import data_root
+        data_dir = data_root()
+        roots.append(os.path.normpath(str(data_dir)))
+        roots.append(os.path.normpath(str(data_dir.resolve())))
+    except (OSError, RuntimeError):
+        pass
+    if os.name == "nt":
+        for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+            roots.append(f"{ch}:\\")
+    else:
+        roots.extend((
+            "/Users",
+            "/home",
+            "/tmp",
+            "/private/tmp",
+            "/var/folders",
+            "/private/var/folders",
+            "/var/tmp",
+            "/private/var/tmp",
+            "/Volumes",
+            "/mnt",
+            "/media",
+            "/workspace",
+            "/data",
+            "/opt",
+        ))
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for item in roots:
+        if item and item not in seen:
+            seen.add(item)
+            ordered.append(item)
+    return tuple(ordered)
+
+
+def _resolve_under_root(candidate_raw: str, root: str) -> Optional[Path]:
+    """规范化 + 根前缀校验后再做 realpath 解析，满足静态路径边界守卫。"""
+    root_norm = os.path.normpath(root)
+    prefix = root_norm if root_norm.endswith(os.sep) else root_norm + os.sep
+    candidate = os.path.normpath(candidate_raw)
+    if not candidate.startswith(prefix):
+        return None
+    resolved_str = os.path.realpath(candidate)
+    real_root = os.path.realpath(root_norm)
+    real_prefix = real_root if real_root.endswith(os.sep) else real_root + os.sep
+    if not resolved_str.startswith(real_prefix):
+        return None
+    return Path(resolved_str)
+
+
+def resolve_approved_file(
+    value: str | Path,
+    *,
+    allow_missing_parent: bool = False,
+    reject_symlink: bool = False,
+) -> Path:
+    """将用户输入文件路径约束在经 validate_agent_workdir 放行的目录内，防路径穿越与符号链接逃逸。"""
+    raw = str(value or "").strip()
+    if not raw or "\x00" in raw:
+        raise ValueError("路径无效")
+    if ".." in raw.replace("\\", "/").split("/"):
+        raise ValueError("路径不允许包含路径穿越（..）")
+    norm = _expand_user_str(raw)
+    parent_str = os.path.dirname(norm)
+    rel_parts: list[str] = [os.path.basename(norm)]
+    base: Optional[Path] = None
+    if allow_missing_parent:
+        while parent_str and parent_str != os.path.dirname(parent_str):
+            try:
+                base = validate_agent_workdir(parent_str)
+                if base is not None:
+                    break
+            except Exception:
+                base = None
+            rel_parts.append(os.path.basename(parent_str))
+            parent_str = os.path.dirname(parent_str)
+    else:
+        try:
+            base = validate_agent_workdir(parent_str)
+        except Exception as exc:
+            raise ValueError("路径不在允许的工作目录范围内") from exc
+    if base is None:
+        raise ValueError("路径不在允许的工作目录范围内")
+    rel_parts.reverse()
+    if any(not part or part in (".", "..") for part in rel_parts):
+        raise ValueError("路径包含非法分段")
+    root = os.path.realpath(str(base))
+    candidate = os.path.normpath(os.path.join(root, *rel_parts))
+    if not candidate.startswith(root + os.sep):
+        raise ValueError("路径越界")
+    if reject_symlink and os.path.islink(candidate):
+        raise ValueError("文件不能是符号链接")
+    resolved = os.path.realpath(candidate)
+    if not resolved.startswith(root + os.sep):
+        raise ValueError("路径越界")
+    return Path(resolved)
+
+
 def validate_agent_workdir(workdir: Optional[str]) -> Optional[Path]:
     """校验 CLI Agent 工作目录，拒绝根目录、用户主目录、路径穿越与系统敏感目录。"""
     if workdir is None:
@@ -161,10 +285,30 @@ def validate_agent_workdir(workdir: Optional[str]) -> Optional[Path]:
     if ".." in raw_parts:
         raise HTTPException(status_code=422, detail="工作目录不允许包含路径穿越（..）")
 
+    if raw == "~":
+        raise HTTPException(status_code=422, detail="不允许将用户主目录作为 Agent 工作目录")
+
     try:
-        resolved = Path(os.path.normpath(str(raw))).expanduser().resolve()
+        expanded = _expand_user_str(raw)
     except (OSError, RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail="工作目录路径无效") from exc
+
+    if expanded in ("/", "\\") or (len(expanded) <= 3 and expanded.endswith(":\\")):
+        raise HTTPException(status_code=422, detail="不允许将文件系统根目录作为 Agent 工作目录")
+
+    if os.name == "nt":
+        _check_windows_forbidden_dir(expanded)
+
+    resolved: Optional[Path] = None
+    for root in _allowed_workdir_roots():
+        try:
+            resolved = _resolve_under_root(expanded, root)
+        except (OSError, RuntimeError, ValueError):
+            resolved = None
+        if resolved is not None:
+            break
+    if resolved is None:
+        raise HTTPException(status_code=422, detail="工作目录不在允许的本地根目录范围内")
 
     if not resolved.exists() or not resolved.is_dir():
         raise HTTPException(status_code=422, detail=f"工作目录不存在或不是目录：{resolved}")

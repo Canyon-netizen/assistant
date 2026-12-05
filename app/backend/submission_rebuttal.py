@@ -155,23 +155,15 @@ def _errors():
         raise HTTPException(404, str(exc.args[0])) from exc
 
 
-def approved_file(value):
-    from app.backend.security import validate_agent_workdir
+def approved_file(value, *, reject_symlink: bool = False):
+    from app.backend.security import resolve_approved_file
 
-    raw = Path(os.path.normpath(str(value))).expanduser()
-    base = validate_agent_workdir(str(raw.absolute().parent))
-    root = str(base.resolve())
-    candidate = str(raw.resolve())
-    if not candidate.startswith(root + os.sep):
-        raise ValueError("路径越界")
-    return Path(candidate)
+    return resolve_approved_file(value, reject_symlink=reject_symlink)
 
 
 def _read_manuscript(value):
     try:
-        if Path(os.path.normpath(str(value))).expanduser().is_symlink():
-            raise ValueError("稿件不能是符号链接")
-        path = approved_file(value)
+        path = approved_file(value, reject_symlink=True)
         if path.suffix.lower() not in {".txt", ".text", ".tex", ".md", ".markdown"}:
             raise ValueError("稿件须为纯文本、TeX 或 Markdown 文件")
         # 先打开再验证同一文件描述符，避免路径交换为管道后阻塞读取。
