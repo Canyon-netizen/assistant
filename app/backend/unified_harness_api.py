@@ -60,6 +60,11 @@ class ImportBundleRequest(_StrictBody):
     approval_token: Optional[str] = Field(default=None, max_length=128)
 
 
+class ResetHarnessRequest(_StrictBody):
+    approval_token: Optional[str] = Field(default=None, max_length=128)
+    full_reset: bool = False
+
+
 def _handle_harness_error(exc: Exception):
     if isinstance(exc, PermissionApprovalRequired):
         return JSONResponse(
@@ -165,9 +170,14 @@ def register_unified_harness_routes(
         return {"status": "ok", "version": version}
 
     @router.post("/reset", dependencies=[Depends(require_local_origin)])
-    async def reset_factory():
+    async def reset_factory(body: Optional[ResetHarnessRequest] = None):
+        req = body or ResetHarnessRequest()
         try:
-            version = await asyncio.to_thread(get_store().reset_to_factory)
+            version = await asyncio.to_thread(
+                get_store().reset_to_factory,
+                approval_token=req.approval_token,
+                full_reset=req.full_reset,
+            )
         except Exception as exc:
             return _handle_harness_error(exc)
         return {"status": "ok", "version": version}

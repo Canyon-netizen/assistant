@@ -904,6 +904,11 @@
       }
       studioStatus(studio, success);
       notify(success, 'success');
+      if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('ra:harness-updated', {
+          detail: {source: 'domain_evolution', reset, versionId: data.unified_version_id || data.version?.version_id || ''},
+        }));
+      }
       if (studioOpen() && !studio.loading.has('history') && studio.tab === 'history') void loadTab(studio, 'history');
       return data;
     } catch (error) {

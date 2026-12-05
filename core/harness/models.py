@@ -286,6 +286,9 @@ def detect_permission_escalations(old_exec: dict, new_exec: dict) -> list[dict]:
     for key in ("network_skills", "authorized_user_skills", "enabled_executors", "allowed_delegate_executors"):
         if set(new[key]) - set(old[key]):
             add(key, old[key], new[key])
+    # safe_skills 从非空受限集合放宽为空（放行全部）或新增条目均属于权限扩大
+    if old["safe_skills"] and (not new["safe_skills"] or (set(new["safe_skills"]) - set(old["safe_skills"]))):
+        add("safe_skills", old["safe_skills"], new["safe_skills"])
     if new["allow_cli_delegation"] and not old["allow_cli_delegation"]:
         add("allow_cli_delegation", False, True)
     key = "require_isolation_level"
@@ -302,6 +305,15 @@ def detect_permission_escalations(old_exec: dict, new_exec: dict) -> list[dict]:
                 or policy["max_output_chars"] > before.get("max_output_chars", 4000)
                 or policy["timeout_s"] > before.get("timeout_s", 60)):
             add(f"tool_policies.{name}", before, policy)
+    # 删除既有限制性工具策略（如禁用、禁止写入、要求审批、低输出上限/低超时）等同于放宽权限，必须触发审批
+    for name in sorted(set(old["tool_policies"]) - set(new["tool_policies"])):
+        before = old["tool_policies"][name]
+        if (before.get("enabled") is False
+                or before.get("allow_write") is False
+                or before.get("require_approval") is True
+                or before.get("max_output_chars", 4000) < 4000
+                or before.get("timeout_s", 60) < 60):
+            add(f"tool_policies.{name}", before, None)
     previous = {h["id"]: h for h in old["hooks"]}
     for hook in new["hooks"]:
         if hook["id"] not in previous or (hook["enabled"] and hook != previous[hook["id"]]):

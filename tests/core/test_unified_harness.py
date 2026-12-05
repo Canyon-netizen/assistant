@@ -318,3 +318,159 @@ def test_harness_hardening_reset_tool_policies_post_tool_hook_default_store_and_
     assert v_reset["execution"]["tool_policies"]["search_academic_web"]["enabled"] is False
     reg_after_reset = build_default_research_tools({})
     assert "search_academic_web" not in {spec["name"] for spec in reg_after_reset.dynamic_tool_specs()}
+
+
+def test_b1_b2_m2_m3_policy_interceptor_reset_guard_budgets_and_dual_harness_sync(tmp_path, monkeypatch):
+    """Codex 严审红线实测：
+    - B1: allow_write=False / require_approval=True / timeout_s 在原有 allow_write=True 上下文中仍强制拦截；
+    - B2: reset_to_factory 保留 allow_write=False / require_approval=True，full_reset 必须走一次性审批，出厂配置也参与运行态；
+    - M2: max_tool_calls_per_step、token_budget_limit 与单例默认 store 产物落盘真实生效；
+    - M3: 旧领域工作台发布/回滚/重置自动同步至 UnifiedHarnessStore.workspace 且不触及 execution。
+    """
+    import time
+    import core.harness as harness_pkg
+    from app.backend.domain_evolution_api import register_domain_evolution_routes
+    from core.domain_evolution import DomainEvolutionEngine, DomainEvolutionStore
+    from core.research_harness import ResearchTool, ResearchToolRegistry, _ToolResult
+
+    store = UnifiedHarnessStore(db_path=tmp_path / "strict_b1.db", artifacts_dir=tmp_path / "strict_artifacts")
+    monkeypatch.setattr(harness_pkg, "get_unified_harness_store", lambda: store)
+
+    # 发布限制性策略：write_tool 禁止写入 + approval_tool 需要审批 + slow_tool 1s 超时 + 单步 1 次工具 + 50 token 预算
+    exec_cfg = copy.deepcopy(store.get_active()["execution"])
+    exec_cfg["tool_policies"] = {
+        "manage_personal_memory": {
+            "enabled": True, "allow_write": False, "require_approval": False,
+            "max_output_chars": 4000, "timeout_s": 30,
+        },
+        "search_local_papers": {
+            "enabled": True, "allow_write": False, "require_approval": True,
+            "max_output_chars": 4000, "timeout_s": 30,
+        },
+        "slow_tool": {
+            "enabled": True, "allow_write": False, "require_approval": False,
+            "max_output_chars": 4000, "timeout_s": 1,
+        },
+    }
+    exec_cfg["max_tool_calls_per_step"] = 1
+    exec_cfg["token_budget_limit"] = 50
+    exec_cfg["context_output_cap"] = 256
+    with pytest.raises(PermissionApprovalRequired) as exc_pub:
+        store.publish_version(execution=exec_cfg, title="严格策略矩阵")
+    store.publish_version(
+        execution=exec_cfg,
+        title="严格策略矩阵",
+        approval_token=exc_pub.value.challenge["approval_token"],
+    )
+
+    # B1-1: 策略拒绝写入，即使原始上下文 allow_write=True 也不得执行
+    called = []
+    reg_write = build_default_research_tools({"allow_write": True})
+    ok_w, out_w, _ = reg_write.execute("manage_personal_memory", {"action": "list"})
+    assert ok_w is False
+    assert "策略禁止" in out_w and "写入" in out_w
+
+    # B1-2: require_approval=True 无审批时被拒，审批回调返回 True 时放行
+    ok_a, out_a, _ = reg_write.execute("search_local_papers", {"query": "test"})
+    assert ok_a is False
+    assert "要求审批" in out_a
+
+    _, pinned = store.snapshot_for_run()
+    custom_reg = ResearchToolRegistry(
+        [
+            ResearchTool("search_local_papers", "搜索", "desc", {"type": "object", "properties": {"query": {"type": "string"}}},
+                         lambda query="": (called.append(query) or _ToolResult("ok:" + query, "ok")), True, 4000),
+            ResearchTool("slow_tool", "慢工具", "desc", {"type": "object", "properties": {}},
+                         lambda: (time.sleep(1.4) or _ToolResult("late", "ok")), True, 4000),
+        ],
+        allow_write=True,
+        execution_harness=pinned,
+        approval_callback=lambda name, args: name == "search_local_papers",
+    )
+    ok_a2, out_a2, _ = custom_reg.execute("search_local_papers", {"query": "approved"})
+    assert ok_a2 is True and "approved" in out_a2
+
+    # B1-3: timeout_s 强制超时生效
+    ok_t, out_t, _ = custom_reg.execute("slow_tool", {})
+    assert ok_t is False and "超时" in out_t
+
+    # M2: 单例默认 store 产物落盘 + max_tool_calls_per_step + token_budget_limit
+    big_reg = ResearchToolRegistry(
+        [ResearchTool("big_tool", "大输出", "desc", {"type": "object", "properties": {}},
+                      lambda: _ToolResult("Z" * 1200, "ok"), True, 4000)],
+        execution_harness=pinned,  # 不显式传 harness_store，走单例 store
+    )
+    ok_b, out_b, _ = big_reg.execute("big_tool", {})
+    assert ok_b is True and "[完整输出:" in out_b
+
+    class _NativeTwoCallsClient:
+        supports_tool_loop = True
+        tool_protocol = "openai"
+
+        def __init__(self):
+            self.turns = 0
+
+        def iter_turn_with_tools(self, system, messages, tools, **kwargs):
+            self.turns += 1
+            if self.turns == 1:
+                yield {
+                    "text": "", "thinking": "", "done": True, "completion_observed": True,
+                    "stop_reason": "tool_calls", "usage": {"total_tokens": 20},
+                    "tool_calls": [
+                        {"id": "c1", "name": "search_local_papers", "arguments": {"query": "one"}},
+                        {"id": "c2", "name": "search_local_papers", "arguments": {"query": "two"}},
+                    ],
+                }
+            else:
+                yield {
+                    "text": "", "thinking": "", "done": True, "completion_observed": True,
+                    "stop_reason": "tool_calls", "usage": {"total_tokens": 40},
+                    "tool_calls": [
+                        {"id": "c3", "name": "search_local_papers", "arguments": {"query": "three"}},
+                    ],
+                }
+
+    stream_events = list(run_research_harness_stream(
+        _NativeTwoCallsClient(), "SYS", "USER",
+        registry=custom_reg,
+        context={"approved_tools": ["search_local_papers"]},
+    ))
+    tool_ends = [e["tool_event"] for e in stream_events if "tool_event" in e and e["tool_event"]["phase"] == "end"]
+    assert len(tool_ends) == 2
+    assert tool_ends[0]["ok"] is True
+    assert tool_ends[1]["ok"] is False and "上限" in tool_ends[1]["summary"]
+    final_evt = [e for e in stream_events if e.get("done")][-1]
+    assert final_evt["stop_reason"] == "token_budget_exceeded"
+
+    # B2: reset_to_factory 保留 allow_write=False 与 require_approval=True；full_reset 必须走一次性审批令牌
+    v_safe_reset = store.reset_to_factory()
+    assert v_safe_reset["execution"]["tool_policies"]["manage_personal_memory"]["allow_write"] is False
+    assert v_safe_reset["execution"]["tool_policies"]["search_local_papers"]["require_approval"] is True
+    assert v_safe_reset["execution"]["token_budget_limit"] == 50
+
+    with pytest.raises(PermissionApprovalRequired) as exc_full:
+        store.reset_to_factory(full_reset=True)
+    v_full = store.reset_to_factory(full_reset=True, approval_token=exc_full.value.challenge["approval_token"])
+    assert v_full["is_factory"] is True
+    assert v_full["execution"]["tool_policies"] == {}
+
+    # B2: 出厂配置也参与运行态解析（不跳过 is_factory=True）
+    reg_factory = build_default_research_tools({})
+    assert reg_factory._execution_harness is not None
+
+    # M3: 双 Harness 同步：旧领域工作台 apply_preset / reset 自动同步至 UnifiedHarnessStore.workspace，且不改变 execution
+    legacy_store = DomainEvolutionStore(db_path=tmp_path / "legacy_de.db")
+    legacy_engine = DomainEvolutionEngine(store=legacy_store)
+    sync_app = FastAPI()
+    register_domain_evolution_routes(sync_app, engine=legacy_engine, unified_store=store)
+    sync_client = TestClient(sync_app, base_url="http://127.0.0.1:7860", client=("127.0.0.1", 50000))
+    exec_before = copy.deepcopy(store.get_active()["execution"])
+    r_preset = sync_client.post(
+        "/api/harness/presets/ai_ml/apply",
+        headers={"Origin": "http://127.0.0.1:7860", "Sec-Fetch-Site": "same-origin"},
+        json={},
+    )
+    assert r_preset.status_code == 200
+    assert r_preset.json().get("unified_version_id")
+    assert store.get_active()["workspace"]["visual"]["brand_title"] == "AI / 深度学习与大模型研究台"
+    assert store.get_active()["execution"] == exec_before

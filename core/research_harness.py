@@ -145,10 +145,25 @@ def _validate(value: Any, schema: dict, field: str = "参数") -> None:
 
 
 class ResearchToolRegistry:
-    def __init__(self, tools: Iterable[ResearchTool] = (), *, allow_write: bool = False, cancel_event=None):
+    def __init__(
+        self,
+        tools: Iterable[ResearchTool] = (),
+        *,
+        allow_write: bool = False,
+        cancel_event=None,
+        execution_harness: Any = None,
+        harness_store: Any = None,
+        approved_tools: Optional[Iterable[str]] = None,
+        approval_callback: Optional[Callable[[str, dict], bool]] = None,
+    ):
         self._tools: Dict[str, ResearchTool] = {}
         self._allow_write = allow_write is True
         self._cancel_event = cancel_event
+        self._execution_harness = execution_harness
+        self._harness_store = harness_store
+        self._approved_tools: set[str] = {str(t) for t in (approved_tools or ())}
+        self._approval_callback = approval_callback
+        self.policy_audit_log: list[dict[str, Any]] = []
         for tool in tools:
             self.register(tool)
 
@@ -228,20 +243,66 @@ class ResearchToolRegistry:
         return [{"name": spec["name"], "description": spec["description"], "input_schema": spec["inputSchema"]}
                 for spec in self.dynamic_tool_specs()]
 
+    def _policy_for(self, name: str) -> Optional[dict[str, Any]]:
+        cfg = self._execution_harness
+        if cfg is None:
+            return None
+        policies = getattr(cfg, "tool_policies", None)
+        if not policies:
+            return None
+        pol = policies.get(name)
+        return dict(pol) if isinstance(pol, dict) or hasattr(pol, "keys") else None
+
+    def _record_audit(self, name: str, decision: str, reason: str = "", **extra: Any) -> None:
+        self.policy_audit_log.append({
+            "tool": name,
+            "decision": decision,
+            "reason": reason,
+            **extra,
+        })
+
     def execute(self, name: str, arguments: dict, *, cancel_event=None, timeout=None) -> tuple[bool, str, str]:
         if cancel_event is None:
             cancel_event = self._cancel_event
         _check_cancel(cancel_event)
         tool = self._tools.get(name)
         if tool is None:
+            self._record_audit(name, "denied", "unregistered")
             return False, "未注册的科研工具", "未注册的科研工具"
+
+        # 统一执行策略拦截器：无论上下文原始权限如何，策略拒绝永远优先
+        pol = self._policy_for(name)
+        if pol is not None:
+            if pol.get("enabled") is False:
+                self._record_audit(name, "denied", "policy_disabled")
+                return False, "Harness 策略已禁用该工具", "策略已禁用"
+            requests_write = (not tool.read_only) or (
+                name == "delegate_coding_agent" and isinstance(arguments, dict) and arguments.get("allow_write") is True
+            )
+            if requests_write and pol.get("allow_write") is False:
+                self._record_audit(name, "denied", "policy_write_forbidden")
+                return False, "Harness 策略禁止该工具执行写入操作", "策略禁止写入"
+            if pol.get("require_approval") is True:
+                approved = name in self._approved_tools
+                if not approved and callable(self._approval_callback):
+                    approved = bool(self._approval_callback(name, arguments if isinstance(arguments, dict) else {}))
+                if not approved:
+                    self._record_audit(name, "denied", "approval_required")
+                    return False, "Harness 策略要求审批后方可执行该工具", "需要审批"
+            pol_timeout = pol.get("timeout_s")
+            if isinstance(pol_timeout, (int, float)) and pol_timeout > 0:
+                timeout = min(float(timeout), float(pol_timeout)) if timeout is not None else float(pol_timeout)
+
         if not tool.read_only and not self._allow_write:
+            self._record_audit(name, "denied", "context_write_forbidden")
             return False, "本轮未授权写入", "本轮未授权写入"
         try:
             _validate(arguments, tool.input_schema)
         except (ValueError, RecursionError) as exc:
             message = str(exc) if isinstance(exc, ValueError) else "参数嵌套过深"
+            self._record_audit(name, "denied", "validation_failed")
             return False, _cap(message, tool.max_output_chars), _cap(message, 120)
+        started = time.monotonic()
         try:
             result = _run_handler(tool.handler, arguments, cancel_event=cancel_event, timeout=timeout)
             if not isinstance(result, _ToolResult):
@@ -249,15 +310,57 @@ class ResearchToolRegistry:
             output = result.output
             if not isinstance(output, str):
                 output = json.dumps(output, ensure_ascii=False, allow_nan=False)
+            cfg = self._execution_harness
+            already_wrapped = getattr(tool.handler, "_ra_harness_wrapped", False) is True
+            if cfg is not None and not already_wrapped:
+                post_hooks = [
+                    h for h in (getattr(cfg, "hooks", None) or ())
+                    if (isinstance(h, dict) or hasattr(h, "get")) and h.get("enabled") and h.get("stage") == "post_tool"
+                ]
+                if post_hooks:
+                    from core.harness.models import run_safe_hooks
+
+                    hook_payload, _traces = run_safe_hooks(
+                        post_hooks,
+                        "post_tool",
+                        {"tool_name": name, "text": output, "reminders": [], "metadata": {}},
+                    )
+                    if isinstance(hook_payload.get("text"), str):
+                        output = hook_payload["text"]
+                    reminders = hook_payload.get("reminders") or []
+                    if reminders:
+                        output = output + "\n" + "\n".join(f"[Hook] {r}" for r in reminders)
+                effective_cap = tool.max_output_chars
+                if pol is not None and isinstance(pol.get("max_output_chars"), int):
+                    effective_cap = min(effective_cap, pol["max_output_chars"])
+                elif isinstance(getattr(cfg, "context_output_cap", None), int) and 0 < cfg.context_output_cap < 4000:
+                    effective_cap = min(effective_cap, cfg.context_output_cap)
+                if bool(getattr(cfg, "preserve_full_output_artifact", True)) and len(output) > effective_cap:
+                    spill_store = self._harness_store
+                    if spill_store is None:
+                        try:
+                            from core.harness import get_unified_harness_store
+
+                            spill_store = get_unified_harness_store()
+                        except Exception:
+                            spill_store = None
+                    if spill_store is not None:
+                        spilled = spill_store.spill_tool_output_if_needed(output, cap=effective_cap, tool_name=name)
+                        self._record_audit(name, "allowed", "spilled", ok=result.ok, duration_ms=_elapsed_ms(started))
+                        return result.ok, spilled["context_text"], _cap(result.summary + "（输出已落盘截断）", 120)
             limited = len(output) > tool.max_output_chars
             summary = result.summary + ("（输出已截断）" if limited else "")
+            self._record_audit(name, "allowed", "ok", ok=result.ok, duration_ms=_elapsed_ms(started))
             return result.ok, _cap(output, tool.max_output_chars, "\n〔工具输出已截断〕"), _cap(summary, 120)
         except StreamStopped:
+            self._record_audit(name, "cancelled", "stream_stopped", duration_ms=_elapsed_ms(started))
             raise
         except TimeoutError:
+            self._record_audit(name, "timeout", "policy_or_handler_timeout", duration_ms=_elapsed_ms(started))
             message = f"{tool.label}超时"
             return False, _cap(message, tool.max_output_chars), _cap(message, 120)
         except Exception as exc:
+            self._record_audit(name, "error", type(exc).__name__, duration_ms=_elapsed_ms(started))
             logger.debug("科研工具 %s 执行失败：%s", name, type(exc).__name__)
             message = f"{tool.label}失败（{type(exc).__name__}）"
             return False, _cap(message, tool.max_output_chars), _cap(message, 120)
@@ -1084,37 +1187,52 @@ def _report_github_issue(context, title, description, category="bug", steps_to_r
 
 
 def _resolve_pinned_execution_harness(context: Optional[Dict[str, Any]]):
-    """获取本轮运行锁定的 ExecutionHarnessConfig 快照与对应 store（仅在显式提供或已发布非出厂配置时生效）。"""
+    """获取本轮运行锁定的 ExecutionHarnessConfig 快照与对应 store（出厂配置与用户配置统一参与执行）。"""
     ctx = context or {}
     if ctx.get("execution_harness") is not None:
-        return ctx.get("harness_version_hash", ""), ctx["execution_harness"], ctx.get("unified_harness_store")
+        return ctx.get("harness_version_hash", ""), ctx["execution_harness"], ctx.get("unified_harness_store"), False
     store = ctx.get("unified_harness_store")
     if store is not None:
+        active_ver = store.get_active()
         ver_hash, exec_cfg = store.snapshot_for_run()
-        return ver_hash, exec_cfg, store
+        return ver_hash, exec_cfg, store, bool(active_ver.get("is_factory", False))
     try:
         from core.harness import get_unified_harness_store
 
         active_store = get_unified_harness_store()
         active_ver = active_store.get_active()
-        if active_ver and not active_ver.get("is_factory", True):
-            ver_hash, exec_cfg = active_store.snapshot_for_run()
-            return ver_hash, exec_cfg, active_store
+        ver_hash, exec_cfg = active_store.snapshot_for_run()
+        return ver_hash, exec_cfg, active_store, bool(active_ver.get("is_factory", False))
     except Exception:
         pass
-    return "", None, None
+    return "", None, None, True
 
 
-def _apply_execution_harness_to_tools(tools: list[ResearchTool], exec_cfg: Any, *, store: Any = None) -> list[ResearchTool]:
-    """将用户编辑的 ExecutionHarnessConfig（工具启停、post_tool Hook、输出上限与产物落盘）应用到工具列表。"""
+def _apply_execution_harness_to_tools(
+    tools: list[ResearchTool],
+    exec_cfg: Any,
+    *,
+    store: Any = None,
+    approved_tools: Optional[Iterable[str]] = None,
+    approval_callback: Optional[Callable[[str, dict], bool]] = None,
+) -> list[ResearchTool]:
+    """将用户编辑的 ExecutionHarnessConfig（工具启停、写禁止、审批、超时、post_tool Hook、输出上限与产物落盘）应用到工具列表。"""
     if exec_cfg is None:
         return tools
+    if store is None and bool(getattr(exec_cfg, "preserve_full_output_artifact", True)):
+        try:
+            from core.harness import get_unified_harness_store
+
+            store = get_unified_harness_store()
+        except Exception:
+            store = None
     policies = getattr(exec_cfg, "tool_policies", None) or {}
     global_cap = getattr(exec_cfg, "context_output_cap", 4000)
     preserve_artifact = bool(getattr(exec_cfg, "preserve_full_output_artifact", True))
+    approved_set = {str(t) for t in (approved_tools or ())}
     post_hooks = [
         h for h in (getattr(exec_cfg, "hooks", None) or ())
-        if isinstance(h, dict) and h.get("enabled") and h.get("stage") == "post_tool"
+        if (isinstance(h, dict) or hasattr(h, "get")) and h.get("enabled") and h.get("stage") == "post_tool"
     ]
     filtered: list[ResearchTool] = []
     for tool in tools:
@@ -1124,10 +1242,18 @@ def _apply_execution_harness_to_tools(tools: list[ResearchTool], exec_cfg: Any, 
         cap = tool.max_output_chars
         if pol is not None and isinstance(pol.get("max_output_chars"), int):
             cap = min(cap, pol["max_output_chars"])
-        if isinstance(global_cap, int) and global_cap > 0 and pol is None:
-            cap = min(cap, global_cap) if global_cap < cap else cap
+        elif isinstance(global_cap, int) and 0 < global_cap < 4000:
+            cap = min(cap, global_cap)
         handler = tool.handler
-        if (preserve_artifact and store is not None) or post_hooks:
+        custom_cap_applied = (pol is not None and isinstance(pol.get("max_output_chars"), int)) or (
+            isinstance(global_cap, int) and 0 < global_cap < 4000
+        )
+        needs_wrapper = (
+            pol is not None
+            or (preserve_artifact and store is not None and custom_cap_applied)
+            or bool(post_hooks)
+        )
+        if needs_wrapper:
             orig_handler = handler
 
             def _wrapped_handler(
@@ -1135,11 +1261,41 @@ def _apply_execution_harness_to_tools(tools: list[ResearchTool], exec_cfg: Any, 
                 _h=orig_handler,
                 _cap=cap,
                 _name=tool.name,
+                _read_only=tool.read_only,
+                _pol=dict(pol) if pol is not None else None,
                 _store=store,
                 _preserve=preserve_artifact,
                 _post_hooks=post_hooks,
+                _approved=approved_set,
+                _approval_cb=approval_callback,
                 **kwargs,
             ):
+                if _pol is not None:
+                    if _pol.get("enabled") is False:
+                        return _ToolResult("Harness 策略已禁用该工具", "策略已禁用", False)
+                    requests_write = (not _read_only) or (
+                        _name == "delegate_coding_agent" and kwargs.get("allow_write") is True
+                    )
+                    if requests_write and _pol.get("allow_write") is False:
+                        return _ToolResult("Harness 策略禁止该工具执行写入操作", "策略禁止写入", False)
+                    if _pol.get("require_approval") is True:
+                        ok_approved = _name in _approved
+                        if not ok_approved and callable(_approval_cb):
+                            ok_approved = bool(_approval_cb(_name, dict(kwargs)))
+                        if not ok_approved:
+                            return _ToolResult("Harness 策略要求审批后方可执行该工具", "需要审批", False)
+                    pol_timeout = _pol.get("timeout_s")
+                    if isinstance(pol_timeout, (int, float)) and pol_timeout > 0:
+                        existing_t = kwargs.get("timeout")
+                        eff_t = min(float(existing_t), float(pol_timeout)) if existing_t is not None else float(pol_timeout)
+                        kwargs["timeout"] = eff_t
+                # 过滤底层 handler 不接受的 runtime kwargs（cancel_event / timeout），避免 TypeError
+                runtime_extras = {}
+                for rk in ("cancel_event", "timeout"):
+                    if rk in kwargs:
+                        runtime_extras[rk] = kwargs.pop(rk)
+                if runtime_extras:
+                    kwargs.update(supported_kwargs(_h, runtime_extras))
                 res = _h(*args, **kwargs)
                 if isinstance(res, _ToolResult):
                     text = res.output if isinstance(res.output, str) else json.dumps(res.output, ensure_ascii=False)
@@ -1166,6 +1322,7 @@ def _apply_execution_harness_to_tools(tools: list[ResearchTool], exec_cfg: Any, 
                         return _ToolResult(text, res.summary, res.ok)
                 return res
 
+            _wrapped_handler._ra_harness_wrapped = True
             handler = _wrapped_handler
         filtered.append(ResearchTool(
             tool.name, tool.label, tool.description, tool.input_schema,
@@ -1176,7 +1333,7 @@ def _apply_execution_harness_to_tools(tools: list[ResearchTool], exec_cfg: Any, 
 
 def build_default_research_tools(context: Optional[Dict[str, Any]] = None) -> ResearchToolRegistry:
     context = dict(context or {})
-    _ver_hash, exec_cfg, active_store = _resolve_pinned_execution_harness(context)
+    _ver_hash, exec_cfg, active_store, _is_factory = _resolve_pinned_execution_harness(context)
     if exec_cfg is not None:
         if "execution_harness" not in context:
             context["execution_harness"] = exec_cfg
@@ -1304,10 +1461,25 @@ def build_default_research_tools(context: Optional[Dict[str, Any]] = None) -> Re
                              "key": _string(MAX_KEY_CHARS), "value": _string(MAX_VALUE_CHARS),
                          }, "action"), _manage_personal_memory, read_only=False, max_output_chars=16000),
         ])
+    approved_tools = context.get("approved_tools")
+    approval_callback = context.get("approval_callback")
+    resolved_store = active_store or context.get("unified_harness_store")
     tools = _apply_execution_harness_to_tools(
-        tools, exec_cfg, store=active_store or context.get("unified_harness_store")
+        tools,
+        exec_cfg,
+        store=resolved_store,
+        approved_tools=approved_tools,
+        approval_callback=approval_callback,
     )
-    return ResearchToolRegistry(tools, allow_write=allow_write, cancel_event=_context_cancel(context, None))
+    return ResearchToolRegistry(
+        tools,
+        allow_write=allow_write,
+        cancel_event=_context_cancel(context, None),
+        execution_harness=exec_cfg,
+        harness_store=resolved_store,
+        approved_tools=approved_tools,
+        approval_callback=approval_callback,
+    )
 
 
 def research_harness_enabled() -> bool:
@@ -1498,7 +1670,31 @@ def _tool_usage_counts(total, usage, confirmed_steps, step):
     return counts, confirmed_steps
 
 
-def _text_tool_stream(client, system, user_text, registry, control, options, max_steps=6):
+def _used_tokens(counts: dict[str, Any]) -> int:
+    if not isinstance(counts, dict):
+        return 0
+    if isinstance(counts.get("total_tokens"), int) and counts["total_tokens"] > 0:
+        return counts["total_tokens"]
+    total = 0
+    for key in ("prompt_tokens", "completion_tokens", "input_tokens", "output_tokens", "reasoning_tokens", "thinking_tokens"):
+        val = counts.get(key)
+        if isinstance(val, int) and val > 0:
+            total += val
+    return total
+
+
+def _text_tool_stream(
+    client,
+    system,
+    user_text,
+    registry,
+    control,
+    options,
+    max_steps=6,
+    *,
+    max_tool_calls_per_step: int = 5,
+    token_budget_limit: int = 0,
+):
     protocol_prompt = registry.text_tool_instructions()
     names = set(registry._tools)
     relay_stream = getattr(client, "_iter_chat_with_text_tools", None)
@@ -1575,10 +1771,15 @@ def _text_tool_stream(client, system, user_text, registry, control, options, max
                 yield {"text": visible, "thinking": "", "done": False}
             yield completion
             return
+        if token_budget_limit > 0 and _used_tokens(counts) >= token_budget_limit:
+            yield {**completion, "stop_reason": "token_budget_exceeded", "truncated": True,
+                   "usage": {**counts, "partial": True, "token_budget_limit": token_budget_limit}}
+            return
 
         yield {"text": "", "thinking": "", "done": False, "usage": {**counts, "partial": True}}
         results = []
-        for index, call in enumerate(calls[:5], 1):
+        step_cap = max(1, min(5, max_tool_calls_per_step)) if max_tool_calls_per_step else 5
+        for index, call in enumerate(calls, 1):
             _check(control)
             name, arguments = call["name"], call["arguments"]
             call_id = f"text_step_{step + 1}_call_{index}"
@@ -1587,7 +1788,9 @@ def _text_tool_stream(client, system, user_text, registry, control, options, max
             yield {"tool_event": {"phase": "start", **event}}
             _check(control)
             started = time.monotonic()
-            if call.get("arguments_valid") is False:
+            if index > step_cap:
+                ok, output, summary = False, f"超出单步工具调用上限（{step_cap}）", "单步调用上限"
+            elif call.get("arguments_valid") is False:
                 ok, output, summary = False, call["error"], call["error"]
             else:
                 ok, output, summary = registry.execute(name, arguments, cancel_event=getattr(control, "stopped", None))
@@ -1666,17 +1869,33 @@ def run_research_harness_stream(
         yield from client.iter_chat_full(system_text, user_text, **legacy_options)
         return
 
-    _pinned_hash, _pinned_exec, _pinned_store = _resolve_pinned_execution_harness(context)
+    _pinned_hash, _pinned_exec, _pinned_store, _pinned_factory = _resolve_pinned_execution_harness(context)
     run_context = {**(context or {}), "stream_control": stream_control}
+    max_calls_per_step = 8
+    token_budget_limit = 0
     if _pinned_exec is not None:
         run_context["execution_harness"] = _pinned_exec
         run_context["harness_version_hash"] = _pinned_hash
         if _pinned_store is not None and "unified_harness_store" not in run_context:
             run_context["unified_harness_store"] = _pinned_store
         if isinstance(_pinned_exec.max_steps, int) and _pinned_exec.max_steps >= 1:
-            max_steps = _pinned_exec.max_steps
+            if _pinned_factory:
+                max_steps = min(max_steps, _pinned_exec.max_steps)
+            else:
+                max_steps = _pinned_exec.max_steps if max_steps == 6 else min(max_steps, _pinned_exec.max_steps)
+        if isinstance(getattr(_pinned_exec, "max_tool_calls_per_step", None), int) and _pinned_exec.max_tool_calls_per_step >= 1:
+            max_calls_per_step = _pinned_exec.max_tool_calls_per_step
+        if isinstance(getattr(_pinned_exec, "token_budget_limit", None), int) and _pinned_exec.token_budget_limit > 0:
+            token_budget_limit = _pinned_exec.token_budget_limit
     if registry is None:
         registry = build_default_research_tools(run_context)
+    elif _pinned_exec is not None and registry._execution_harness is None:
+        registry._execution_harness = _pinned_exec
+        registry._harness_store = _pinned_store or run_context.get("unified_harness_store")
+        if run_context.get("approved_tools"):
+            registry._approved_tools.update(str(t) for t in run_context["approved_tools"])
+        if callable(run_context.get("approval_callback")):
+            registry._approval_callback = run_context["approval_callback"]
     if text_tools and not registry._tools:
         yield from client.iter_chat_full(system_text, user_text, **legacy_options)
         return
@@ -1707,7 +1926,11 @@ def run_research_harness_stream(
     if type(max_steps) is not int or max_steps < 1:
         raise ValueError("max_steps 必须为正整数")
     if text_tools:
-        yield from _text_tool_stream(client, system, user_text, registry, stream_control, legacy_options, max_steps)
+        yield from _text_tool_stream(
+            client, system, user_text, registry, stream_control, legacy_options, max_steps,
+            max_tool_calls_per_step=max_calls_per_step,
+            token_budget_limit=token_budget_limit,
+        )
         return
 
     from skills.router import ToolCallingUnavailable
@@ -1764,6 +1987,10 @@ def run_research_harness_stream(
         if not calls or incomplete_turn or truncated:
             yield completion
             return
+        if token_budget_limit > 0 and _used_tokens(counts) >= token_budget_limit:
+            yield {**completion, "stop_reason": "token_budget_exceeded", "truncated": True,
+                   "usage": {**counts, "partial": True, "token_budget_limit": token_budget_limit}}
+            return
 
         yield {"text": "", "thinking": "", "done": False, "usage": {**counts, "partial": True}}
         messages.append(_assistant_message(final, calls, "".join(text), anthropic))
@@ -1784,7 +2011,9 @@ def run_research_harness_stream(
             yield {"tool_event": {"phase": "start", **event}}
             _check(stream_control)
             started = time.monotonic()
-            if call.get("arguments_valid") is False:
+            if index >= max_calls_per_step:
+                ok, output, summary = False, f"超出单步工具调用上限（{max_calls_per_step}）", "单步调用上限"
+            elif call.get("arguments_valid") is False:
                 ok, output, summary = False, "工具参数不是有效的 JSON 对象", "工具参数无效"
             else:
                 ok, output, summary = registry.execute(name, arguments,

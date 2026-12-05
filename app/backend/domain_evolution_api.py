@@ -107,8 +107,13 @@ class _Checklist(_Body):
     checked: bool
 
 
-def register_domain_evolution_routes(app: FastAPI, *, engine: Optional[DomainEvolutionEngine] = None) -> None:
-    """注册版本生成、应用、回滚和反馈接口。"""
+def register_domain_evolution_routes(
+    app: FastAPI,
+    *,
+    engine: Optional[DomainEvolutionEngine] = None,
+    unified_store=None,
+) -> None:
+    """注册版本生成、应用、回滚和反馈接口，并与统一 Harness 的 workspace 命名空间保持同步。"""
     router = APIRouter(prefix="/api/harness", tags=["领域工作台"], route_class=_HarnessRoute,
                        dependencies=[Depends(_local_browser)])
 
@@ -116,9 +121,32 @@ def register_domain_evolution_routes(app: FastAPI, *, engine: Optional[DomainEvo
         # 延迟建库，数据目录异常时返回可诊断的 HTTP 状态。
         return engine if engine is not None else DomainEvolutionEngine()
 
-    def version_result(service: DomainEvolutionEngine, version: HarnessVersion) -> dict:
-        return {"status": "ok", "version": version.to_dict(),
-                "checklist_states": service.store.get_checklist_states(version.version_id)}
+    def _sync_unified_workspace(spec_dict: dict, title: str) -> Optional[str]:
+        target_store = unified_store
+        if target_store is None and engine is None:
+            try:
+                from core.harness import get_unified_harness_store
+
+                target_store = get_unified_harness_store()
+            except Exception:
+                return None
+        if target_store is None:
+            return None
+        try:
+            ver = target_store.sync_workspace_spec(spec_dict, title=title)
+            return ver.get("version_id")
+        except Exception as exc:
+            _LOG.warning("同步领域工作台到统一 Harness 失败（%s）", type(exc).__name__)
+            return None
+
+    def version_result(service: DomainEvolutionEngine, version: HarnessVersion, *, sync_title: str = "") -> dict:
+        payload = {"status": "ok", "version": version.to_dict(),
+                   "checklist_states": service.store.get_checklist_states(version.version_id)}
+        if sync_title and version.status == "active":
+            uid = _sync_unified_workspace(version.spec.to_dict(), sync_title)
+            if uid:
+                payload["unified_version_id"] = uid
+        return payload
 
     @router.get("/presets")
     def presets():
@@ -137,30 +165,41 @@ def register_domain_evolution_routes(app: FastAPI, *, engine: Optional[DomainEvo
     @router.post("/presets/{discipline}/apply")
     def apply_preset(discipline: str, body: _Preset | None = None,
                      service: DomainEvolutionEngine = Depends(get_engine)):
-        return version_result(service, service.apply_preset(discipline, body.project_id if body else ""))
+        return version_result(service, service.apply_preset(discipline, body.project_id if body else ""),
+                              sync_title=f"同步学科模板：{discipline}")
 
     @router.post("/evolve/papers")
     def evolve_papers(body: _Papers | None = None, service: DomainEvolutionEngine = Depends(get_engine)):
         version = service.evolve_from_papers(**(body or _Papers()).model_dump())
-        return {**version_result(service, version), "papers_used": version.diff_summary.get("papers_used", 0)}
+        return {**version_result(service, version, sync_title="同步论文自进化工作台"),
+                "papers_used": version.diff_summary.get("papers_used", 0)}
 
     @router.post("/evolve/instruction")
     def evolve_instruction(body: _Instruction, service: DomainEvolutionEngine = Depends(get_engine)):
         candidates = service.evolve_from_instruction(**body.model_dump())
+        for cand in candidates:
+            if cand.status == "active":
+                _sync_unified_workspace(cand.spec.to_dict(), f"同步指令工作台：{cand.title}")
         return {"status": "ok", "versions": [version.to_dict() for version in candidates]}
 
     @router.post("/versions/{version_id}/apply")
     def apply_version(version_id: _VersionId, service: DomainEvolutionEngine = Depends(get_engine)):
-        return version_result(service, service.store.apply_version(version_id))
+        return version_result(service, service.store.apply_version(version_id),
+                              sync_title="同步应用工作台版本")
 
     @router.post("/rollback")
     def rollback(body: _Rollback | None = None, service: DomainEvolutionEngine = Depends(get_engine)):
-        return version_result(service, service.store.rollback(body.version_id if body else None))
+        return version_result(service, service.store.rollback(body.version_id if body else None),
+                              sync_title="同步回滚工作台版本")
 
     @router.post("/reset")
     def reset(service: DomainEvolutionEngine = Depends(get_engine)):
         service.store.reset_to_factory()
-        return {"status": "ok", "active": None, "is_factory": True, "checklist_states": {}}
+        uid = _sync_unified_workspace({}, "同步恢复出厂默认工作台")
+        payload = {"status": "ok", "active": None, "is_factory": True, "checklist_states": {}}
+        if uid:
+            payload["unified_version_id"] = uid
+        return payload
 
     @router.post("/feedback")
     def feedback(body: _Feedback, service: DomainEvolutionEngine = Depends(get_engine)):

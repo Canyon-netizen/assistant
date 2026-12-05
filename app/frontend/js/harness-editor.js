@@ -225,6 +225,11 @@
       if (result.version) {
         state.active = result.version; state.workspace = clone(result.version.workspace); state.execution = clone(result.version.execution);
         snapshot = null; state.preview = false; applyWorkspaceToDOM(state.workspace);
+        if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('ra:harness-updated', {
+            detail: {source: 'harness_editor', versionId: result.version.version_id || ''},
+          }));
+        }
       }
       report('已保存发布');
     } finally { state.busy = false; }
@@ -479,6 +484,13 @@
       const control=button(actions,'Harness',() => openStudio());control.id='uh-studio-entry';control.className='shell-header-pill';
     }
     syncLiveButton();
+    if (typeof window.addEventListener === 'function' && !window.__raHarnessSyncBound) {
+      window.__raHarnessSyncBound = true;
+      window.addEventListener('ra:harness-updated', evt => {
+        if (evt?.detail?.source === 'harness_editor') return;
+        void loadActive().then(() => refreshWorkspaceForms()).catch(() => {});
+      });
+    }
     try {await ensure();} catch { /* 启动静默降级，入口可重试。 */ }
   }
   function getState() {return clone({...state,studioOpen:!!studio});}

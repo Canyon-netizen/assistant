@@ -218,27 +218,61 @@ class UnifiedHarnessStore:
     def rollback(self, version_id: str, *, approval_token=None) -> dict:
         return self._publish(target=version_id, title="恢复历史版本", source="rollback", approval_token=approval_token)
 
-    def reset_to_factory(self) -> dict:
-        # 与当前权限取交集，避免默认预算、隔离或工具策略反而扩大既有权限。
-        with self._transaction() as conn:
-            parent = self._active(conn)
-            factory_exec = asdict(ExecutionHarnessConfig())
-            execution = copy.deepcopy(factory_exec)
-            old = parent["execution"]
-            for key in ("enabled_executors", "allowed_delegate_executors", "fallback_chain"):
-                execution[key] = [x for x in execution[key] if x in old[key]]
-            from .models import ISOLATION_RANK
-            execution["require_isolation_level"] = max((old["require_isolation_level"], execution["require_isolation_level"]), key=ISOLATION_RANK.get)
-            for key in ("max_steps", "max_tool_calls_per_step", "context_output_cap"):
-                execution[key] = min(execution[key], old[key])
-            execution["token_budget_limit"] = old["token_budget_limit"]
-            execution["tool_policies"] = {
-                name: copy.deepcopy(pol)
-                for name, pol in (old.get("tool_policies") or {}).items()
-                if isinstance(pol, dict) and pol.get("enabled") is False
-            }
-            is_pure_factory = execution == factory_exec
-            return self._insert(conn, execution, sanitize_workspace_config({}), parent, "恢复出厂安全基线", "", "factory_reset", is_pure_factory)
+    def reset_to_factory(self, *, approval_token: str | None = None, full_reset: bool = False) -> dict:
+        """恢复出厂基线。
+        - full_reset=True：尝试完全重置为出厂配置；若会放宽任何既有权限/策略限制，严格走一次性审批令牌。
+        - full_reset=False（默认安全基线重置）：保留所有更严格的工具策略、技能白名单、执行器交集、隔离等级与预算上限，
+          并数学校验所得权限绝不超过当前权限。
+        """
+        factory_exec = asdict(ExecutionHarnessConfig())
+        factory_ws = sanitize_workspace_config({})
+        if full_reset:
+            return self._publish(
+                execution=factory_exec,
+                workspace=factory_ws,
+                title="完全恢复出厂默认配置",
+                source="factory_reset",
+                approval_token=approval_token,
+                factory=True,
+            )
+        current = self.get_active()
+        old = current["execution"]
+        execution = copy.deepcopy(factory_exec)
+        for key in ("enabled_executors", "allowed_delegate_executors", "fallback_chain", "network_skills", "authorized_user_skills"):
+            execution[key] = [x for x in execution[key] if x in old[key]]
+        if old.get("safe_skills"):
+            execution["safe_skills"] = list(old["safe_skills"])
+        execution["allow_cli_delegation"] = bool(old.get("allow_cli_delegation")) and bool(factory_exec["allow_cli_delegation"])
+        from .models import ISOLATION_RANK
+        execution["require_isolation_level"] = max(
+            (old["require_isolation_level"], execution["require_isolation_level"]),
+            key=ISOLATION_RANK.get,
+        )
+        for key in ("max_steps", "max_tool_calls_per_step", "context_output_cap"):
+            execution[key] = min(execution[key], old[key])
+        execution["token_budget_limit"] = old["token_budget_limit"]
+        preserved_policies = {}
+        for name, pol in (old.get("tool_policies") or {}).items():
+            if not isinstance(pol, dict):
+                continue
+            # 保留所有限制性工具策略（禁用 / 禁写 / 需审批 / 更低输出上限 / 更短超时）
+            if (pol.get("enabled") is False
+                    or pol.get("allow_write") is False
+                    or pol.get("require_approval") is True
+                    or pol.get("max_output_chars", 4000) < 4000
+                    or pol.get("timeout_s", 60) < 60):
+                preserved_policies[name] = copy.deepcopy(pol)
+        execution["tool_policies"] = preserved_policies
+        is_pure_factory = execution == factory_exec
+        # 无论何时都经过统一 _publish 差异/提权检查，绝不绕过审批门禁
+        return self._publish(
+            execution=execution,
+            workspace=factory_ws,
+            title="恢复出厂安全基线",
+            source="factory_reset",
+            approval_token=approval_token,
+            factory=is_pure_factory,
+        )
 
     def export_bundle(self, version_id=None) -> dict:
         version = self.get_active() if version_id is None else self.get_version(version_id)
