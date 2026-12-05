@@ -69,6 +69,18 @@ def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+def contained_path(base, name):
+    """规范化后验证目录边界，并拒绝符号链接逃逸。"""
+    root = str(Path(base).resolve())
+    candidate = os.path.normpath(os.path.join(root, str(name)))
+    if not candidate.startswith(root + os.sep):
+        raise ValueError("路径越界")
+    candidate = str(Path(candidate).resolve())
+    if not candidate.startswith(root + os.sep):
+        raise ValueError("路径越界")
+    return Path(candidate)
+
+
 def _safe_id(session_id: str) -> Optional[str]:
     """校验 session_id，防止 `../` 之类的路径穿越。"""
     if not session_id or not isinstance(session_id, str):
@@ -126,7 +138,12 @@ class SessionStore:
 
     def _path(self, session_id: str) -> Optional[Path]:
         sid = _safe_id(session_id)
-        return (self.dir / f"{sid}.json") if sid else None
+        if not sid:
+            return None
+        try:
+            return contained_path(self.dir, f"{sid}.json")
+        except ValueError:
+            return None
 
     # ── 读 ──
 
@@ -246,10 +263,11 @@ class SessionStore:
             payload = json.dumps(session, ensure_ascii=False, indent=2, allow_nan=False)
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.dir,
                                              prefix=".session-", delete=False) as handle:
-                tmp = Path(handle.name)
+                tmp = contained_path(self.dir, handle.name)
                 handle.write(payload)
                 handle.flush()
                 os.fsync(handle.fileno())
+            p = contained_path(self.dir, p)
             os.replace(tmp, p)
             return True
         except Exception as e:

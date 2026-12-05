@@ -142,7 +142,7 @@ def require_local_origin(request: Request) -> None:
 
 def _resolved_if_exists(raw: str) -> Optional[Path]:
     try:
-        return Path(raw).resolve()
+        return Path(os.path.normpath(str(raw))).resolve()
     except OSError:
         return None
 
@@ -162,7 +162,7 @@ def validate_agent_workdir(workdir: Optional[str]) -> Optional[Path]:
         raise HTTPException(status_code=422, detail="工作目录不允许包含路径穿越（..）")
 
     try:
-        resolved = Path(raw).expanduser().resolve()
+        resolved = Path(os.path.normpath(str(raw))).expanduser().resolve()
     except (OSError, RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail="工作目录路径无效") from exc
 

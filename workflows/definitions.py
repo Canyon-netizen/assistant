@@ -106,6 +106,18 @@ def validate_source(source, name=None):
     return spec
 
 
+def contained_path(base, name):
+    """规范化后验证目录边界，并拒绝符号链接逃逸。"""
+    root = str(Path(base).resolve())
+    candidate = os.path.normpath(os.path.join(root, str(name)))
+    if not candidate.startswith(root + os.sep):
+        raise ValueError("路径越界")
+    candidate = str(Path(candidate).resolve())
+    if not candidate.startswith(root + os.sep):
+        raise ValueError("路径越界")
+    return Path(candidate)
+
+
 def revision(source):
     return hashlib.sha256(source.encode("utf-8")).hexdigest()
 
@@ -116,15 +128,13 @@ class DefinitionStore:
         self.builtins = Path(builtins) if builtins is not None else None
 
     def _path(self, name):
-        target = self.root / (validate_name(name) + ".yaml")
-        if not target.resolve().is_relative_to(self.root.resolve()):
-            raise ValueError("工作流定义不能指向数据目录之外")
-        return target
+        return contained_path(self.root, validate_name(name) + ".yaml")
 
     def builtin_path(self, name):
         validate_name(name)
         if self.builtins is not None:
             for path in sorted(self.builtins.glob("*.yaml")):
+                path = contained_path(self.builtins, path)
                 if path.stem == name:
                     return path
                 try:

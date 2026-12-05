@@ -88,12 +88,12 @@ def artifact_path(value: str, root: Path | None = None):
     from core.paths import data_root
     if not value:
         raise ValueError("path 不能为空")
-    target = Path(value).expanduser()
+    target = Path(os.path.normpath(str(value))).expanduser()
     if not target.is_absolute():
         raise ValueError("path 必须是绝对路径")
     base = (Path(root) if root is not None else data_root()) / "workflow_runs"
     target, base = target.resolve(), base.resolve()
-    if not target.is_relative_to(base):
+    if not os.path.normpath(str(target)).startswith(str(base) + os.sep):
         raise ValueError(f"只能读 {base} 目录下的产出（越界拒绝）")
     if not target.exists():
         raise FileNotFoundError("产出文件不存在（可能被清理了）")
