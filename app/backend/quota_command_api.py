@@ -90,6 +90,7 @@ class _CharterUpdate(_Input):
     allow_codebase_audit: bool = True
     allow_four_part_backfill: bool = True
     allow_frontier_exploration: bool = True
+    allow_ultra_dossiers: bool = False
     exploration_ratio_pct: Percent = 30
     redlines: list[Annotated[str, Field(min_length=1, max_length=4000)]] = Field(default_factory=list)
     custom_focus: Details = ""
@@ -323,7 +324,8 @@ def register_quota_command_routes(app: FastAPI) -> None:
                     allocation_plan=center.compute_allocation_plan(state, pools=pools),
                     projects=center.list_active_projects(), charter=state["charter"],
                     tasks=[center.task_view(task) for task in state["tasks"]],
-                    proposals=state["proposals"], knowledge_summary=center.read_knowledge_summary())
+                    proposals=state["proposals"], knowledge_summary=center.read_knowledge_summary(),
+                    project_progress=center.read_project_progress())
 
     @routes.put("/pools/{pool_id}")
     def update_pool(pool_id: str, body: _PoolUpdate):

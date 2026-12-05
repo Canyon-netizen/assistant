@@ -5,7 +5,7 @@
   const STAGES = {literature:'文献调研',idea:'形成想法',idea_review:'想法评审',experiment:'实验与复现',writing:'论文写作',paper_review:'论文审稿',rebuttal:'审稿回复 (Rebuttal)',framing:'课题构思'};
   const RUNS = {pending:'等待执行',running:'执行中',ok:'执行完成',partial:'部分完成',failed:'执行失败',interrupted:'运行中断'};
   const TASKS = {pending:'待办',in_progress:'进行中',completed:'用户标记完成'};
-  const SECTIONS = {overview:'研究目标',plans:'行动计划',papers:'文献架',tasks:'科研任务',artifacts:'研究成果',submission:'投稿与 Rebuttal'};
+  const SECTIONS = {overview:'研究目标',plans:'行动计划',papers:'文献架',tasks:'科研任务',artifacts:'研究成果',minimax:'⚡ MiniMax 推进',submission:'投稿与 Rebuttal'};
   let activeSection='overview';
   let host=null, projects=[], selected='', detail=null, choices=[], message='', pending=false, load=0, known=false, explicitNew=false;
   let readInProgress=false;
@@ -353,6 +353,7 @@
           <button type="button" class="shell-button" id="rp-copilot-chat"${disabled?' disabled':''}>💬 带本课题上下文问 AI</button>
           <button type="button" class="shell-button" id="rp-copilot-ideation"${disabled?' disabled':''}>🛡️ 去构思台做红队审计</button>
           <button type="button" class="shell-button" id="rp-copilot-plans"${disabled?' disabled':''}>📋 结合矩阵起草行动计划</button>
+          <button type="button" class="shell-button" id="rp-copilot-minimax"${disabled?' disabled':''}>⚡ 查看 MiniMax 推进</button>
         </div>
       </div>`:''}
       ${detail?'<div id="rp-playbooks" class="rp-playbook-bar" role="group" aria-label="我的科研范式工作流"></div>':''}
@@ -382,6 +383,7 @@
         <select id="rp-task"${pending||archived?' disabled':''}><option value="">选择已有科研任务</option>${choices.filter(t=>!detail.tasks.some(x=>x.task_id===t.id)).map(t=>`<option value="${esc(t.id)}">${esc(t.title)}</option>`).join('')}</select>
         <button type="button" id="rp-link"${pending||archived||!choices.length?' disabled':''}>关联任务</button>
         <div id="rp-tasks">${detail.tasks.map(taskCard).join('')||'<p>尚未关联任务。可在「任务与订阅」中创建，再回到这里关联。</p>'}</div></section><section id="rp-section-artifacts" data-rp-section="artifacts" role="tabpanel" aria-labelledby="rp-tab-artifacts"><section id="rp-artifacts"></section></section>
+        <section id="rp-section-minimax" data-rp-section="minimax" role="tabpanel" aria-labelledby="rp-tab-minimax"><section id="rp-minimax"></section></section>
         <section id="rp-section-submission" data-rp-section="submission" role="tabpanel" aria-labelledby="rp-tab-submission"><section id="rp-submission"></section></section>`:''}`;
     if (detail && window.ProjectPlans) window.ProjectPlans.mount(el('plans'),detail,read);
     if (detail && window.ProjectDirections) window.ProjectDirections.mount(el('directions'),detail);
@@ -391,6 +393,7 @@
       return read();
     });
     if (detail && window.ProjectArtifacts) window.ProjectArtifacts.mount(el('artifacts'),detail);
+    if (detail && window.ProjectMinimax) window.ProjectMinimax.mount(el('minimax'),detail);
     if (detail && window.ProjectSubmissionRebuttal) window.ProjectSubmissionRebuttal.mount(el('submission'), detail, read);
     syncSections();
     syncObjectiveAI();
@@ -530,6 +533,9 @@
     if(id==='rp-copilot-ideation')return window.ResearchShell?.open?.('ideation');
     if(id==='rp-copilot-plans'){
       remember();activeSection='plans';syncSections();el('tab-plans')?.focus?.();return;
+    }
+    if(id==='rp-copilot-minimax'){
+      remember();activeSection='minimax';syncSections();el('tab-minimax')?.focus?.();return;
     }
     if((id==='rp-chat'||id==='rp-copilot-chat')&&detail){
       remember();pending=true;message='正在确认课题会话…';paint();

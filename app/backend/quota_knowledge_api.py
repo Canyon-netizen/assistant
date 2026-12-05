@@ -69,6 +69,20 @@ def register_quota_knowledge_routes(app: FastAPI) -> None:
         return _query(quota_knowledge.list_audit_findings, severity=severity, category=category,
                       file_prefix=file_prefix, deduplicate=deduplicate, limit=limit)
 
+    @routes.get("/recent")
+    def recent(track: str | None = None, project_id: str | None = None,
+               project_hint: str | None = None, limit: _Limit = 30,
+               offset: Annotated[int, Query(ge=0)] = 0) -> dict:
+        return _query(
+            quota_knowledge.list_knowledge_documents,
+            track=track, project_id=project_id, project_hint=project_hint,
+            limit=limit, offset=offset,
+        )
+
+    @routes.get("/project-progress")
+    def project_progress(project_id: str | None = None) -> dict:
+        return _query(quota_knowledge.summarize_project_progress, project_id=project_id)
+
     @routes.post("/sync")
     def sync() -> dict:
         # FastAPI 在线程池执行同步路由，扫描期间事件循环可继续处理查询。

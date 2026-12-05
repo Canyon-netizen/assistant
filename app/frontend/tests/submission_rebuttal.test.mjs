@@ -288,7 +288,7 @@ test('课题工作台挂载第六页，子表单独立提交，创建任务后�
   await projectButton.emit('click');
   await settle();
   const tabs = workbench.querySelectorAll('[data-rp-section-link]');
-  assert.deepEqual(tabs.map(node => node.dataset.rpSectionLink), ['overview', 'plans', 'papers', 'tasks', 'artifacts', 'submission']);
+  assert.deepEqual(tabs.map(node => node.dataset.rpSectionLink), ['overview', 'plans', 'papers', 'tasks', 'artifacts', 'minimax', 'submission']);
   const stage = h.doc.getElementById('rp-stage');
   assert.equal(stage.value, 'rebuttal');
   assert.equal(stage.children[stage.children.findIndex(node => node.value === 'paper_review') + 1].textContent, '审稿回复 (Rebuttal)');
