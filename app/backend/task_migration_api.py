@@ -111,6 +111,9 @@ class MigrateTaskRequest(BaseModel):
     timeout: float = Field(default=240.0, ge=5.0, le=900.0)
     require_isolation: bool = False
     restore_to_workdir: Optional[str] = None
+    require_git_equivalence: bool = False
+    include_untracked: Optional[List[str]] = None
+    artifact_paths: Optional[List[str]] = None
     wait_stop_timeout: float = Field(default=10.0, ge=0.5, le=60.0)
     background: bool = True
 
@@ -120,6 +123,7 @@ class ImportBundleRequest(BaseModel):
     target_workdir: str = Field(..., min_length=1, max_length=1024)
     restore_files: bool = False
     allow_overwrite: bool = False
+    require_git_equivalence: bool = False
 
 
 def _http_error(exc: Exception) -> HTTPException:
@@ -187,9 +191,13 @@ def register_task_migration_routes(
             probe = await asyncio.to_thread(adapter.probe, 3.0)
         except Exception as exc:
             raise _http_error(exc) from exc
+        caps_dict = adapter.capabilities().to_dict()
         return {
             "status": "ok",
-            "adapter": {**adapter.capabilities().to_dict(), "probe": probe.to_dict()},
+            "adapter": {**caps_dict, "probe": probe.to_dict()},
+            "enforced_isolation": caps_dict["isolation"],
+            "declared_isolation": caps_dict.get("declared_isolation"),
+            "isolation_notice": "自定义 CLI 启动器未封装 OS 沙箱，强制隔离恒为 none；自报隔离字段仅作说明，不参与安全授权判定。",
         }
 
     @router.delete("/adapters/custom/{executor_id:path}", dependencies=[Depends(require_local_origin)])
@@ -289,6 +297,9 @@ def register_task_migration_routes(
                 timeout=body.timeout,
                 require_isolation=body.require_isolation,
                 restore_to_workdir=restore_dir,
+                require_git_equivalence=body.require_git_equivalence,
+                include_untracked=body.include_untracked,
+                artifact_paths=body.artifact_paths,
                 wait_stop_timeout=body.wait_stop_timeout,
                 background=body.background,
             )
@@ -317,6 +328,7 @@ def register_task_migration_routes(
                 target_workdir=target_dir,
                 restore_files=body.restore_files,
                 allow_overwrite=body.allow_overwrite,
+                require_git_equivalence=body.require_git_equivalence,
             )
         except Exception as exc:
             raise _http_error(exc) from exc

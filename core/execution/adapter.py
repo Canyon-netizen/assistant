@@ -35,11 +35,12 @@ class IsolationProfile(_Serializable):
     network_boundary: Literal['unrestricted', 'restricted', 'none']
     process_boundary: Literal['none', 'process_group']
     enforcement: Literal['os_sandbox', 'cli_flags', 'in_process_tools', 'none']
+    verified_enforced: bool = True
 
     def satisfies(self, *, require_workdir_isolation: bool = True, allow_write: bool = False) -> bool:
         if not require_workdir_isolation:
             return True
-        if self.enforcement == 'none':
+        if not self.verified_enforced or self.enforcement == 'none':
             return False
         return self.fs_boundary in ('workdir_sandbox', 'container') or (
             not allow_write and self.fs_boundary == 'readonly_tools'
@@ -56,7 +57,8 @@ class ExecutorCapabilities(_Serializable):
     supports_streaming: bool = False
     supports_tools: bool = False
     supports_workspace_files: bool = True
-    isolation: IsolationProfile = IsolationProfile('none', 'unrestricted', 'none', 'none')
+    isolation: IsolationProfile = IsolationProfile('none', 'unrestricted', 'none', 'none', False)
+    declared_isolation: IsolationProfile | None = None
     non_transferable_state: tuple[str, ...] = ()
 
 
@@ -540,20 +542,34 @@ class CustomCLIAdapter(ExecutorAdapter):
         self.config = custom_cli.validate_custom_cli_config(cli_binary, cli_args, cli_input_mode, cli_output_mode)
         self.label = label or executor_id[7:]
         self.description = description
-        self.isolation = isolation or IsolationProfile('none', 'unrestricted', 'process_group', 'none')
+        # 请求者自报隔离等级仅作声明元数据，绝不作为实际强制隔离依据；
+        # custom_cli 启动器当前仅做进程组管理，未部署 OS 沙箱，强制隔离恒为 none。
+        raw_decl = isolation or IsolationProfile('none', 'unrestricted', 'process_group', 'none', False)
+        self.declared_isolation = IsolationProfile(
+            fs_boundary=raw_decl.fs_boundary,
+            network_boundary=raw_decl.network_boundary,
+            process_boundary=raw_decl.process_boundary,
+            enforcement=raw_decl.enforcement,
+            verified_enforced=False,
+        )
+        self.isolation = IsolationProfile('none', 'unrestricted', 'process_group', 'none', verified_enforced=False)
 
     def capabilities(self) -> ExecutorCapabilities:
-        return ExecutorCapabilities(self.executor_id, 'custom_cli', self.label, self.description,
-                                    supports_write=True, supports_tools=True, isolation=self.isolation,
-                                    non_transferable_state=('native_session', 'local_cache'))
+        return ExecutorCapabilities(
+            self.executor_id, 'custom_cli', self.label, self.description,
+            supports_write=True, supports_tools=True,
+            isolation=self.isolation,
+            declared_isolation=self.declared_isolation,
+            non_transferable_state=('native_session', 'local_cache'),
+        )
 
     def probe(self, timeout: float = 5.0) -> ExecutorProbeStatus:
         return _probe(self.executor_id, custom_cli.probe_custom_cli(self.config['cli_binary'], timeout=timeout))
 
     def execute(self, request: ExecutionRequest) -> ExecutionResult:
         def run() -> dict:
-            if not request.allow_write and not self.isolation.satisfies():
-                raise ValueError('自定义 CLI 未声明可落实只读授权的隔离能力')
+            if not request.allow_write and not self.isolation.satisfies(require_workdir_isolation=True, allow_write=False):
+                raise ValueError('自定义 CLI 无宿主强制隔离（enforced_isolation=none），拒绝在只读模式执行')
             raw = custom_cli.run_custom_cli(
                 self.config['cli_binary'], self.config['cli_args'], prompt=_prompt(request),
                 system_prompt=request.system_prompt, model=request.model, workdir=request.workdir,

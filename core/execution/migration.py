@@ -133,6 +133,7 @@ class WorkspaceFileSnapshot:
     sha256: str
     size_bytes: int
     status: str
+    executable: bool = False
 
 
 @dataclass
@@ -240,7 +241,8 @@ def capture_workspace_baseline(workdir: str | Path, *, include_untracked: list[s
             content = base64.b64encode(raw).decode('ascii')
         status = 'binary' if encoding == 'base64' else ('staged' if name in b.staged_files else
                   'modified' if name in b.tracked_modified else 'untracked')
-        b.file_snapshots.append(asdict(WorkspaceFileSnapshot(name, encoding, content, _hash(raw), len(raw), status)))
+        is_exec = bool(p.stat().st_mode & 0o111)
+        b.file_snapshots.append(asdict(WorkspaceFileSnapshot(name, encoding, content, _hash(raw), len(raw), status, is_exec)))
         total += len(raw)
     b.snapshots_truncated = bool(b.omitted_files)
     b.baseline_sha256 = _baseline_hash(asdict(b))
@@ -273,23 +275,28 @@ def _validate_baseline(data):
 
 
 def restore_workspace_baseline(baseline: WorkspaceBaseline | dict, target_dir: str | Path, *,
-                               allow_overwrite=False, verify_git_head=False) -> dict:
+                               allow_overwrite=False, verify_git_head=False,
+                               require_git_equivalence=False) -> dict:
     b = _validate_baseline(asdict(baseline) if isinstance(baseline, WorkspaceBaseline) else baseline)
     if b.patch_truncated or b.snapshots_truncated or b.omitted_files:
         raise MigrationIntegrityError('基线不完整，拒绝恢复')
     root = Path(target_dir).resolve()
     root.mkdir(parents=True, exist_ok=True)
     git = _is_git(root)
-    if git and verify_git_head and _git(root, 'rev-parse', 'HEAD').stdout.decode().strip() != b.git_head:
+    target_head = _git(root, 'rev-parse', '--verify', 'HEAD', check=False).stdout.decode().strip() if git else ''
+    if git and verify_git_head and target_head != b.git_head:
         raise MigrationConflictError('Git HEAD 不匹配')
     contents = {s['path']: _decode(s) for s in b.file_snapshots}
+    exec_flags = {s['path']: bool(s.get('executable', False)) for s in b.file_snapshots}
     paths = {name: _path(root, name) for name in set(contents) | set(b.deleted_files)}
     conflicts = [n for n, p in paths.items() if p.exists() and
                  (not p.is_file() or n not in contents or p.read_bytes() != contents[n])]
-    # 干净且 HEAD 相同的仓库允许用 patch 从原始基线恢复。
+    # 干净且 HEAD 相同的仓库允许用 patch 从原始基线恢复（Git 等价恢复）。
     clean = git and not _git(root, 'status', '--porcelain').stdout
-    same_head = git and _git(root, 'rev-parse', '--verify', 'HEAD', check=False).stdout.decode().strip() == b.git_head
+    same_head = git and bool(b.git_head) and target_head == b.git_head
     use_patch = clean and same_head and bool(b.staged_patch or b.unstaged_patch)
+    if require_git_equivalence and not (clean and same_head):
+        raise MigrationConflictError('目标工作区不是同 HEAD 的干净 Git 仓库，无法保证 Git 工作区等价恢复')
     if conflicts and not allow_overwrite and not use_patch:
         raise MigrationConflictError('目标文件冲突: ' + ', '.join(conflicts))
     # 在隔离副本中先验证 patch，禁止任意 patch 路径/配置影响目标。
@@ -323,31 +330,82 @@ def restore_workspace_baseline(baseline: WorkspaceBaseline | dict, target_dir: s
                 p = _path(tmp, name)
                 if p.exists() and p.read_bytes() != raw:
                     raise MigrationIntegrityError('补丁与快照不一致')
-        if b.staged_patch:
-            _git(root, 'apply', '--index', '--binary', input=b.staged_patch.encode())
-        if b.unstaged_patch:
-            _git(root, 'apply', '--binary', input=b.unstaged_patch.encode())
-    for name, raw in contents.items():
-        p = _path(root, name)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        fd, temporary = tempfile.mkstemp(dir=p.parent, prefix='.migration-')
-        try:
-            with os.fdopen(fd, 'wb') as handle:
-                handle.write(raw)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, p)
-        finally:
-            Path(temporary).unlink(missing_ok=True)
-    deleted = []
-    for name in b.deleted_files:
-        if name in contents:
-            continue
-        p = _path(root, name)
-        if p.exists():
-            p.unlink()
-            deleted.append(name)
-    return dict(restored_files=list(contents), deleted_files=deleted, omitted_files=b.omitted_files, verified_sha256=True)
+
+    # 事务回滚日志：先完整备份原目标中将被修改或删除的文件，任何一步失败则完整回滚目标工作区
+    backups: dict[str, tuple[bytes, int]] = {}
+    created_paths: list[Path] = []
+    for name, p in paths.items():
+        if p.exists() and p.is_file():
+            backups[name] = (p.read_bytes(), p.stat().st_mode & 0o777)
+
+    patch_applied = False
+    try:
+        if use_patch:
+            if b.staged_patch:
+                _git(root, 'apply', '--index', '--binary', input=b.staged_patch.encode())
+                patch_applied = True
+            if b.unstaged_patch:
+                _git(root, 'apply', '--binary', input=b.unstaged_patch.encode())
+                patch_applied = True
+        for name, raw in contents.items():
+            p = _path(root, name)
+            existed = p.exists()
+            p.parent.mkdir(parents=True, exist_ok=True)
+            fd, temporary = tempfile.mkstemp(dir=p.parent, prefix='.migration-')
+            try:
+                with os.fdopen(fd, 'wb') as handle:
+                    handle.write(raw)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                if exec_flags.get(name):
+                    os.chmod(temporary, 0o755)
+                os.replace(temporary, p)
+                if not existed and name not in backups:
+                    created_paths.append(p)
+            finally:
+                Path(temporary).unlink(missing_ok=True)
+        deleted = []
+        for name in b.deleted_files:
+            if name in contents:
+                continue
+            p = _path(root, name)
+            if p.exists():
+                p.unlink()
+                deleted.append(name)
+    except Exception:
+        # 完整回滚：撤销 Git 补丁、删除新写入文件、还原全部备份文件与权限位
+        if patch_applied and git and clean and same_head:
+            _git(root, 'reset', '--hard', 'HEAD', check=False)
+        for p in reversed(created_paths):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+        for name, (orig_bytes, orig_mode) in backups.items():
+            p = _path(root, name)
+            try:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(orig_bytes)
+                os.chmod(p, orig_mode)
+            except OSError:
+                pass
+        raise
+
+    restore_mode = 'git_workspace_equivalent' if (clean and same_head and (use_patch or not b.staged_files)) else 'file_snapshot_restore'
+    equivalence_warnings = []
+    if restore_mode != 'git_workspace_equivalent':
+        equivalence_warnings.append(
+            '目标工作区非同 HEAD 的干净 Git 仓库，已按文件快照模式恢复内容与执行位，Git 暂存区状态未等价还原。'
+        )
+    return dict(
+        restored_files=list(contents),
+        deleted_files=deleted,
+        omitted_files=b.omitted_files,
+        verified_sha256=True,
+        restore_mode=restore_mode,
+        git_head_matched=same_head,
+        equivalence_warnings=equivalence_warnings,
+    )
 
 
 def collect_artifacts(workdir: str | Path, paths: Iterable[str]) -> list[dict]:
@@ -467,7 +525,9 @@ class TaskMigrationStore:
               task_id TEXT PRIMARY KEY, goal TEXT, stage TEXT, workdir TEXT, current_executor TEXT,
               status TEXT, lease_generation INTEGER, idempotency_key TEXT, allow_write INTEGER,
               model TEXT, harness_version_hash TEXT, latest_envelope_id TEXT, result_json TEXT,
-              error TEXT, created_at TEXT, updated_at TEXT);
+              error TEXT, created_at TEXT, updated_at TEXT,
+              selected_untracked_json TEXT NOT NULL DEFAULT '[]',
+              selected_artifacts_json TEXT NOT NULL DEFAULT '[]');
             CREATE UNIQUE INDEX IF NOT EXISTS migration_idempotency ON migration_tasks(idempotency_key)
               WHERE idempotency_key != '';
             CREATE TABLE IF NOT EXISTS migration_envelopes (
@@ -476,6 +536,11 @@ class TaskMigrationStore:
             CREATE TABLE IF NOT EXISTS migration_events (
               event_id INTEGER PRIMARY KEY, task_id TEXT, event TEXT, detail_json TEXT, created_at TEXT);
             ''')
+            cols = {row[1] for row in c.execute('PRAGMA table_info(migration_tasks)')}
+            if 'selected_untracked_json' not in cols:
+                c.execute("ALTER TABLE migration_tasks ADD COLUMN selected_untracked_json TEXT NOT NULL DEFAULT '[]'")
+            if 'selected_artifacts_json' not in cols:
+                c.execute("ALTER TABLE migration_tasks ADD COLUMN selected_artifacts_json TEXT NOT NULL DEFAULT '[]'")
 
     def _connect(self):
         c = sqlite3.connect(self.db_path, timeout=30)
@@ -487,7 +552,8 @@ class TaskMigrationStore:
                   (task_id, event, json.dumps(_safe(detail or {}), ensure_ascii=False), _now()))
 
     def create_task(self, goal='', workdir='', current_executor='', *, executor_id=None, task_id=None,
-                    idempotency_key='', allow_write=False, model='', harness_version_hash='', stage='created') -> dict:
+                    idempotency_key='', allow_write=False, model='', harness_version_hash='', stage='created',
+                    selected_untracked: Iterable[str] = (), selected_artifacts: Iterable[str] = ()) -> dict:
         with self._connect() as c:
             c.execute('BEGIN IMMEDIATE')
             if idempotency_key:
@@ -496,10 +562,18 @@ class TaskMigrationStore:
                     return dict(row)
             tid = task_id or uuid.uuid4().hex
             now = _now()
-            c.execute('INSERT INTO migration_tasks VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                      (tid, _redact(goal), _redact(stage), str(Path(workdir).resolve()),
-                       executor_id or current_executor, 'pending', 0, idempotency_key, int(allow_write),
-                       _redact(model), harness_version_hash, '', '{}', '', now, now))
+            untracked_json = json.dumps(list(dict.fromkeys(str(x) for x in selected_untracked)), ensure_ascii=False)
+            artifacts_json = json.dumps(list(dict.fromkeys(str(x) for x in selected_artifacts)), ensure_ascii=False)
+            c.execute(
+                'INSERT INTO migration_tasks('
+                'task_id,goal,stage,workdir,current_executor,status,lease_generation,idempotency_key,'
+                'allow_write,model,harness_version_hash,latest_envelope_id,result_json,error,'
+                'created_at,updated_at,selected_untracked_json,selected_artifacts_json'
+                ') VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                (tid, _redact(goal), _redact(stage), str(Path(workdir).resolve()),
+                 executor_id or current_executor, 'pending', 0, idempotency_key, int(allow_write),
+                 _redact(model), harness_version_hash, '', '{}', '', now, now, untracked_json, artifacts_json),
+            )
             self._event(c, tid, 'created')
             return dict(c.execute('SELECT * FROM migration_tasks WHERE task_id=?', (tid,)).fetchone())
 
@@ -531,7 +605,8 @@ class TaskMigrationStore:
 
     def update_task_if_lease_matches(self, task_id, expected_generation, **updates):
         allowed = {'goal', 'stage', 'workdir', 'current_executor', 'status', 'allow_write', 'model',
-                   'harness_version_hash', 'latest_envelope_id', 'result_json', 'error'}
+                   'harness_version_hash', 'latest_envelope_id', 'result_json', 'error',
+                   'selected_untracked_json', 'selected_artifacts_json'}
         if not updates or set(updates) - allowed:
             raise MigrationError('不允许更新的字段')
         updates = _safe(updates)
@@ -609,7 +684,18 @@ class TaskExecutionCoordinator:
             raise MigrationError('任务不存在')
         return task
 
-    def _executor(self, executor_id, allow_write=False, isolation=False):
+    def _evaluate_harness_policy(self, exec_cfg, executor_id: str, *, allow_write: bool, require_isolation: bool):
+        """共享策略评估器：任何入口都不得低于已锁定的 Unified Harness 隔离、执行器白名单与预算要求。"""
+        if exec_cfg is None:
+            return require_isolation, 'none'
+        enabled_execs = getattr(exec_cfg, 'enabled_executors', None)
+        if enabled_execs is not None and len(enabled_execs) > 0 and executor_id not in enabled_execs:
+            raise MigrationError(f'Unified Harness 策略禁止使用执行器：{executor_id}')
+        req_level = str(getattr(exec_cfg, 'require_isolation_level', 'none') or 'none')
+        effective_isolation = bool(require_isolation) or (req_level != 'none')
+        return effective_isolation, req_level
+
+    def _executor(self, executor_id, allow_write=False, isolation=False, *, min_isolation_level: str = 'none'):
         executor = self.registry.get(executor_id)
         if executor is None:
             raise MigrationError('执行器不存在')
@@ -624,7 +710,15 @@ class TaskExecutionCoordinator:
         profile = caps.get('isolation') if isinstance(caps, dict) else getattr(caps, 'isolation', None)
         isolated = profile.satisfies(allow_write=allow_write) if hasattr(profile, 'satisfies') else profile is True
         if isolation and not isolated:
-            raise MigrationError('目标执行器未声明隔离能力')
+            raise MigrationError('目标执行器缺少宿主强制实施的隔离能力')
+        if min_isolation_level and min_isolation_level != 'none':
+            rank = {'none': 0, 'cli_flags': 1, 'in_process_tools': 2, 'os_sandbox': 3}
+            enforced = getattr(profile, 'enforcement', 'none') if profile is not None else 'none'
+            verified = getattr(profile, 'verified_enforced', True) if profile is not None else False
+            if not verified or rank.get(enforced, 0) < rank.get(min_isolation_level, 0):
+                raise MigrationError(
+                    f'目标执行器强制隔离等级（{enforced}）低于 Harness 要求（{min_isolation_level}）'
+                )
         return executor
 
     def _launch(self, task, executor, prompt, *, system_prompt='', timeout=240., llm_client=None, background=True):
@@ -702,12 +796,19 @@ class TaskExecutionCoordinator:
 
     def start_task(self, executor_id, goal, workdir, *, allow_write=False, model='', system_prompt='', timeout=240.0,
                    idempotency_key='', active_skills=(), active_workflows=(), decisions=(), constraints=(),
-                   plan_steps=(), llm_client=None, background=True):
+                   plan_steps=(), include_untracked=(), artifact_paths=(), require_isolation=False,
+                   llm_client=None, background=True):
         with self._lock:
-            executor = self._executor(executor_id, allow_write)
-            ver_hash, _exec_cfg = self._active_harness_snapshot()
-            task = self.store.create_task(goal, workdir, executor_id, idempotency_key=idempotency_key,
-                                          allow_write=allow_write, model=model, harness_version_hash=ver_hash)
+            ver_hash, exec_cfg = self._active_harness_snapshot()
+            eff_iso, min_iso_level = self._evaluate_harness_policy(
+                exec_cfg, executor_id, allow_write=allow_write, require_isolation=require_isolation,
+            )
+            executor = self._executor(executor_id, allow_write, eff_iso, min_isolation_level=min_iso_level)
+            task = self.store.create_task(
+                goal, workdir, executor_id, idempotency_key=idempotency_key,
+                allow_write=allow_write, model=model, harness_version_hash=ver_hash,
+                selected_untracked=include_untracked, selected_artifacts=artifact_paths,
+            )
             if task['lease_generation'] != 0:
                 return task
             gen = self.store.try_advance_lease(task['task_id'], 0, new_status='running')
@@ -750,8 +851,47 @@ class TaskExecutionCoordinator:
             if previous:
                 ctx = {k: getattr(previous, k) for k in
                        ('active_skills', 'active_workflows', 'decisions', 'constraints', 'plan_steps')}
-        b = capture_workspace_baseline(t['workdir'], include_untracked=include_untracked)
-        disclosures = ['原生 CLI 会话、内存、进程、工具句柄、凭证及隐藏推理不可迁移；仅恢复显式检查点。']
+        prev_untracked = json.loads(t.get('selected_untracked_json') or '[]')
+        prev_artifacts = json.loads(t.get('selected_artifacts_json') or '[]')
+        if include_untracked is not None:
+            eff_untracked = list(dict.fromkeys(str(x) for x in include_untracked))
+            if eff_untracked != prev_untracked:
+                self.store.update_task_if_lease_matches(
+                    task_id, t['lease_generation'],
+                    selected_untracked_json=json.dumps(eff_untracked, ensure_ascii=False),
+                )
+                with self.store._connect() as c:
+                    self.store._event(c, task_id, 'selection_updated', {
+                        'field': 'include_untracked',
+                        'added': [x for x in eff_untracked if x not in prev_untracked],
+                        'removed': [x for x in prev_untracked if x not in eff_untracked],
+                    })
+        else:
+            eff_untracked = prev_untracked if prev_untracked else None
+        if artifact_paths is not None:
+            eff_artifacts = list(dict.fromkeys(str(x) for x in artifact_paths))
+            if eff_artifacts != prev_artifacts:
+                self.store.update_task_if_lease_matches(
+                    task_id, t['lease_generation'],
+                    selected_artifacts_json=json.dumps(eff_artifacts, ensure_ascii=False),
+                )
+                with self.store._connect() as c:
+                    self.store._event(c, task_id, 'selection_updated', {
+                        'field': 'artifact_paths',
+                        'added': [x for x in eff_artifacts if x not in prev_artifacts],
+                        'removed': [x for x in prev_artifacts if x not in eff_artifacts],
+                    })
+        else:
+            eff_artifacts = [p for p in prev_artifacts if (_path(t['workdir'], p)).is_file()]
+        snapshot_selection = list(dict.fromkeys([*(eff_untracked or []), *eff_artifacts]))
+        b = capture_workspace_baseline(
+            t['workdir'],
+            include_untracked=snapshot_selection if (eff_untracked is not None or eff_artifacts) else None,
+        )
+        disclosures = [
+            '原生 CLI 会话、内存、进程、工具句柄、凭证及隐藏推理不可迁移；仅恢复显式检查点。',
+            '进程清理边界为同一进程组（process_group）；若源任务产生自行脱离进程组的孤儿进程，请使用 restore_to_workdir 切换至隔离工作区交接。',
+        ]
         src_exec = self.registry.get(t['current_executor'])
         if src_exec is not None and callable(getattr(src_exec, 'capabilities', None)):
             caps = src_exec.capabilities()
@@ -763,7 +903,7 @@ class TaskExecutionCoordinator:
                                     list(decisions if decisions is not None else ctx.get('decisions', [])),
                                     list(constraints if constraints is not None else ctx.get('constraints', [])),
                                     list(plan_steps if plan_steps is not None else ctx.get('plan_steps', [])), asdict(b),
-                                    collect_artifacts(t['workdir'], artifact_paths or []),
+                                    collect_artifacts(t['workdir'], eff_artifacts),
                                     [{'kind': 'last_result', 'result': json.loads(t['result_json']), 'error': t['error']}],
                                     ctx.get('active_skills', []), ctx.get('active_workflows', []), verification_state or {},
                                     exact_next_action, disclosures,
@@ -772,11 +912,17 @@ class TaskExecutionCoordinator:
         return env
 
     def migrate_task(self, task_id, target_executor, *, extra_instruction='', allow_write=None, model='', timeout=240.,
-                     require_isolation=False, restore_to_workdir=None, llm_client=None, wait_stop_timeout=10., background=True):
+                     require_isolation=False, restore_to_workdir=None, require_git_equivalence=False,
+                     include_untracked=None, artifact_paths=None,
+                     llm_client=None, wait_stop_timeout=10., background=True):
         with self._lock:
             t = self._task(task_id)
             write = bool(t['allow_write']) if allow_write is None else allow_write
-            executor = self._executor(target_executor, write, require_isolation)
+            ver_hash, exec_cfg = self._active_harness_snapshot()
+            eff_iso, min_iso_level = self._evaluate_harness_policy(
+                exec_cfg, target_executor, allow_write=write, require_isolation=require_isolation,
+            )
+            executor = self._executor(target_executor, write, eff_iso, min_isolation_level=min_iso_level)
             gen = t['lease_generation']
             with self.store._connect() as c:
                 c.execute('BEGIN IMMEDIATE')
@@ -789,7 +935,6 @@ class TaskExecutionCoordinator:
                 if t['status'] == 'running' or task_id in self._active:
                     self.stop_task(task_id, wait_timeout=wait_stop_timeout)
                     stopped_old = True
-                ver_hash, exec_cfg = self._active_harness_snapshot()
                 effective_instruction = extra_instruction or '从计划中第一个未完成步骤继续'
                 if exec_cfg is not None and getattr(exec_cfg, 'hooks', None):
                     from core.harness.models import run_safe_hooks
@@ -815,11 +960,18 @@ class TaskExecutionCoordinator:
                     reminders = hook_payload.get('reminders') or []
                     if reminders:
                         effective_instruction += '\n' + '\n'.join(f'- {r}' for r in reminders)
-                envelope = self.create_checkpoint(task_id, target_executor=target_executor,
-                                                  exact_next_action=effective_instruction)
+                envelope = self.create_checkpoint(
+                    task_id, target_executor=target_executor,
+                    exact_next_action=effective_instruction,
+                    include_untracked=include_untracked,
+                    artifact_paths=artifact_paths,
+                )
                 workdir = str(Path(restore_to_workdir).resolve()) if restore_to_workdir else t['workdir']
                 if restore_to_workdir:
-                    restore_workspace_baseline(envelope.workspace_baseline, workdir)
+                    restore_workspace_baseline(
+                        envelope.workspace_baseline, workdir,
+                        require_git_equivalence=require_git_equivalence,
+                    )
                 new_gen = self.store.try_advance_lease(task_id, gen, new_status='running', target_executor=target_executor)
             except Exception as exc:
                 fallback_status = 'stopped' if stopped_old else (
@@ -847,7 +999,8 @@ class TaskExecutionCoordinator:
             raise MigrationIntegrityError('信封不属于该任务')
         return {'schema_version': 1, 'envelope': env.to_dict()}
 
-    def import_bundle(self, bundle_data, *, target_workdir=None, restore_files=False, allow_overwrite=False):
+    def import_bundle(self, bundle_data, *, target_workdir=None, restore_files=False, allow_overwrite=False,
+                      require_git_equivalence=False):
         if isinstance(bundle_data, str):
             bundle_data = json.loads(bundle_data)
         if bundle_data.get('schema_version') != 1:
@@ -857,10 +1010,31 @@ class TaskExecutionCoordinator:
             raise MigrationConflictError('导入必须明确指定目标工作区')
         if self.store.get_task(env.task_id):
             raise MigrationConflictError('任务已存在，禁止覆盖租约')
+        ver_hash, exec_cfg = self._active_harness_snapshot()
+        initial_exec = env.target_executor or env.source_executor
+        if exec_cfg is not None:
+            eff_iso, min_iso_level = self._evaluate_harness_policy(
+                exec_cfg, initial_exec, allow_write=False, require_isolation=False,
+            )
+            self._executor(initial_exec, False, eff_iso, min_isolation_level=min_iso_level)
         if restore_files:
-            restore_workspace_baseline(env.workspace_baseline, target_workdir, allow_overwrite=allow_overwrite)
-        t = self.store.create_task(env.goal, target_workdir, env.target_executor or env.source_executor,
-                                   task_id=env.task_id, stage=env.stage)
+            restore_workspace_baseline(
+                env.workspace_baseline, target_workdir,
+                allow_overwrite=allow_overwrite,
+                require_git_equivalence=require_git_equivalence,
+            )
+        inherited_untracked = [
+            s['path'] for s in (env.workspace_baseline.get('file_snapshots') or [])
+            if isinstance(s, dict) and s.get('status') == 'untracked'
+        ]
+        inherited_artifacts = [a['path'] for a in (env.artifacts or []) if isinstance(a, dict) and a.get('path')]
+        t = self.store.create_task(
+            env.goal, target_workdir, initial_exec,
+            task_id=env.task_id, stage=env.stage,
+            harness_version_hash=ver_hash,
+            selected_untracked=inherited_untracked,
+            selected_artifacts=inherited_artifacts,
+        )
         # 保留原信封代次；使用原子递增建立本地可恢复租约。
         with self.store._connect() as c:
             c.execute('UPDATE migration_tasks SET lease_generation=?,status=? WHERE task_id=? AND lease_generation=0',

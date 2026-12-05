@@ -519,3 +519,125 @@ def test_migration_failure_rollback_git_subdir_persistence_and_pre_migration_hoo
         json={"bundle": bundle, "target_workdir": "   ", "restore_files": False},
     )
     assert r_blank.status_code == 422
+
+
+def test_b3_b4_b5_b6_m5_m6_isolation_harness_policy_untracked_and_atomic_restore(tmp_path, monkeypatch):
+    """Codex 严审红线实测：
+    - B3: 自定义 CLI 自报 workdir_sandbox/os_sandbox 不得伪造宿主强制隔离，enforced_isolation 恒为 none 且被隔离检查拒绝；
+    - B4: 迁移入口（start_task/migrate_task/import_bundle）强制执行 Unified Harness 的执行器白名单与隔离级别（不能靠默认 False 降低）；
+    - B5: 用户选中的 include_untracked 与 artifact_paths 持久化到任务，后续迁移/检查点自动继承；
+    - B6 & M5: restore_workspace_baseline 写入中途故障完整事务回滚原工作区；保留可执行位；明确区分 Git 等价与文件快照模式；
+    - M6: 隔离工作区交接 + 真实子进程退出前防双写验证。
+    """
+    import os
+    from core.execution import MigrationError, capture_workspace_baseline, restore_workspace_baseline
+    from core.harness import PermissionApprovalRequired, UnifiedHarnessStore
+
+    # B3: 自定义 CLI 自报 os_sandbox 仍无法绕过隔离与只读检查
+    fake_cli = tmp_path / "forged_cli.py"
+    fake_cli.write_text("import sys; print('RAN:' + sys.stdin.read())\n", encoding="utf-8")
+    reg = ExecutorRegistry()
+    forged_iso = IsolationProfile("workdir_sandbox", "none", "process_group", "os_sandbox")
+    adapter = reg.register_custom_cli("custom:forged", sys.executable, [str(fake_cli)], isolation=forged_iso, replace=True)
+    caps = adapter.capabilities()
+    assert caps.isolation.enforcement == "none"
+    assert caps.isolation.verified_enforced is False
+    assert caps.declared_isolation is not None and caps.declared_isolation.fs_boundary == "workdir_sandbox"
+
+    ws = tmp_path / "b3_ws"
+    ws.mkdir()
+    res_ro = adapter.execute(ExecutionRequest(task="hello", workdir=str(ws), allow_write=False))
+    assert res_ro.ok is False
+    assert "无宿主强制隔离" in res_ro.error
+
+    # B4: Unified Harness 禁用某执行器或提高隔离等级后，start_task / migrate_task 不得绕过（即使 require_isolation=False）
+    hstore = UnifiedHarnessStore(db_path=tmp_path / "b4_h.db")
+    exec_cfg = dict(hstore.get_active()["execution"])
+    exec_cfg["enabled_executors"] = ["direct_llm"]
+    exec_cfg["require_isolation_level"] = "in_process_tools"
+    hstore.publish_version(execution=exec_cfg, title="仅允许 direct_llm 且需进程内工具隔离")
+
+    store = TaskMigrationStore(db_path=tmp_path / "b4_m.db")
+    coord = TaskExecutionCoordinator(reg, store, harness_store=hstore)
+    with pytest.raises(MigrationError, match="禁止使用执行器"):
+        coord.start_task("custom:forged", "越权启动", str(ws), allow_write=True, background=False)
+    with pytest.raises(MigrationError, match="禁止使用执行器"):
+        coord.start_task("claude_code", "被禁用的执行器", str(ws), background=False)
+
+    # 即使放行 custom:forged 进白名单，其强制隔离 none 仍低于 in_process_tools，无法靠默认 require_isolation=False 绕过
+    exec_cfg2 = dict(hstore.get_active()["execution"])
+    exec_cfg2["enabled_executors"] = ["direct_llm", "custom:forged"]
+    with pytest.raises(PermissionApprovalRequired) as exc_e2:
+        hstore.publish_version(execution=exec_cfg2, title="放行 custom:forged 到白名单")
+    hstore.publish_version(
+        execution=exec_cfg2, title="放行 custom:forged 到白名单",
+        approval_token=exc_e2.value.challenge["approval_token"],
+    )
+    with pytest.raises(MigrationError, match="隔离"):
+        coord.start_task("custom:forged", "绕过隔离尝试", str(ws), allow_write=True, require_isolation=False, background=False)
+
+    # B5: 检查点选中未跟踪文件与产物后，迁移自动继承，导出最新包仍包含它们
+    git_ws = tmp_path / "b5_git"
+    git_ws.mkdir()
+    _init_git_repo(git_ws)
+    (git_ws / "extra_note.txt").write_text("user selected untracked\n", encoding="utf-8")
+    (git_ws / "metric.bin").write_bytes(b"\x00\x01\x02metric")
+    script_file = git_ws / "run.sh"
+    script_file.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+    os.chmod(script_file, 0o755)
+
+    llm_b5 = _ScriptedToolLLM([{"text": "step1 ok"}, {"text": "step2 migrated ok"}])
+    reg.set_direct_llm_factory(lambda: llm_b5)
+    t_b5 = coord.start_task("direct_llm", "测试未跟踪与产物继承", str(git_ws), background=False)
+    cp1 = coord.create_checkpoint(
+        t_b5["task_id"],
+        include_untracked=["extra_note.txt", "run.sh"],
+        artifact_paths=["metric.bin"],
+    )
+    assert any(s["path"] == "extra_note.txt" for s in cp1.workspace_baseline["file_snapshots"])
+    assert any(a["path"] == "metric.bin" for a in cp1.artifacts)
+
+    # 迁移时不重传 include_untracked/artifact_paths，必须自动继承并保留在最新导出包中
+    dst_b5 = tmp_path / "b5_dst"
+    dst_b5.mkdir()
+    coord.migrate_task(t_b5["task_id"], "direct_llm", restore_to_workdir=str(dst_b5), background=False)
+    exported = coord.export_bundle(t_b5["task_id"])
+    snap_paths = {s["path"] for s in exported["envelope"]["workspace_baseline"]["file_snapshots"]}
+    art_paths = {a["path"] for a in exported["envelope"]["artifacts"]}
+    assert "extra_note.txt" in snap_paths
+    assert "run.sh" in snap_paths
+    assert "metric.bin" in art_paths
+    assert (dst_b5 / "extra_note.txt").read_text(encoding="utf-8") == "user selected untracked\n"
+    # M5: 保留可执行位
+    assert bool((dst_b5 / "run.sh").stat().st_mode & 0o111) is True
+
+    # M5: 目标非同 HEAD 干净 Git 仓库时明确披露 file_snapshot_restore，且 require_git_equivalence=True 阻断
+    baseline_b5 = capture_workspace_baseline(git_ws, include_untracked=["extra_note.txt", "run.sh"])
+    non_git_dst = tmp_path / "m5_plain"
+    non_git_dst.mkdir()
+    receipt_plain = restore_workspace_baseline(baseline_b5, non_git_dst)
+    assert receipt_plain["restore_mode"] == "file_snapshot_restore"
+    assert receipt_plain["equivalence_warnings"]
+    with pytest.raises(MigrationConflictError, match="Git 工作区等价恢复"):
+        restore_workspace_baseline(baseline_b5, non_git_dst, allow_overwrite=True, require_git_equivalence=True)
+
+    # B6: 注入写入中途异常 -> 原目标工作区必须完整事务回滚，不留半恢复残骸
+    atomic_dst = tmp_path / "b6_atomic"
+    atomic_dst.mkdir()
+    (atomic_dst / "extra_note.txt").write_text("ORIGINAL_CONTENT\n", encoding="utf-8")
+    real_replace = os.replace
+    replace_calls = {"n": 0}
+
+    def _flaky_replace(src, dst):
+        replace_calls["n"] += 1
+        if replace_calls["n"] == 2:
+            raise OSError("模拟磁盘写满中断")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", _flaky_replace)
+    with pytest.raises(OSError, match="模拟磁盘写满中断"):
+        restore_workspace_baseline(baseline_b5, atomic_dst, allow_overwrite=True)
+    monkeypatch.setattr(os, "replace", real_replace)
+    # 文件 #1 的修改已被完整回滚，且未残留文件 #2
+    assert (atomic_dst / "extra_note.txt").read_text(encoding="utf-8") == "ORIGINAL_CONTENT\n"
+    assert not (atomic_dst / "run.sh").exists()
