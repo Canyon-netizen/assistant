@@ -117,16 +117,41 @@
     const card = box(node('h3', a.name), node('p', a.description || ''));
     append(card, node('p', [a.asset_id, a.kind, 'v' + a.version, a.source_format, String(a.content_sha256 || '').slice(0, 10)].join(' · ')));
     const lifecycle = {draft:'草稿', validated:'已校验', published:'已发布'};
-    append(card, row(...[lifecycle[a.lifecycle_state] || '生命周期未知', a.enabled === true ? '已启用' : '未启用', a.authorized === true ? '已授权' : '未授权'].map(text => node('span', text, {class:'as-badge'}))));
+    const receipt = a.validation_receipt || {};
+    const dryRunBadge = receipt.dry_run_executed === true
+      ? (receipt.dry_run_ok === true ? '沙箱试跑通过' : '沙箱试跑未通过')
+      : (receipt.static_valid === true ? '仅静态校验·待试跑' : '待校验试跑');
+    append(card, row(...[lifecycle[a.lifecycle_state] || '生命周期未知', dryRunBadge, a.enabled === true ? '已启用' : '未启用', a.authorized === true ? '已授权' : '未授权'].map(text => node('span', text, {class:'as-badge'}))));
     const details = node('div');
     async function mutate(suffix, body, method = 'POST') {
       const result = await api(assetPath(a) + suffix, method, body);
       await refresh();
       notice(JSON.stringify(result));
+      return result;
     }
-    const validate = button('校验试跑', () => mutate('/validate', {}));
+    const validate = button('校验试跑', async () => {
+      const paramKeys = Object.keys(a.params || {});
+      if (!paramKeys.length) {
+        const res = await mutate('/validate', {});
+        if (res?.asset?.validation_receipt?.dry_run_receipt) details.replaceChildren(box(node('h4', '沙箱试跑回执'), dump(res.asset.validation_receipt.dry_run_receipt)));
+        return;
+      }
+      const defaults = {};
+      paramKeys.forEach(k => { defaults[k] = a.params[k]?.default ?? ''; });
+      const paramsInput = input(JSON.stringify(defaults, null, 2), true);
+      details.replaceChildren(box(
+        node('p', '请提供试跑示例参数（JSON 对象），沙箱将逐步骤执行并核验断言与产物。'),
+        field('试跑参数 JSON', paramsInput),
+        button('执行沙箱试跑', async () => {
+          const parsed = JSON.parse(paramsInput.value || '{}');
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('试跑参数必须是 JSON 对象');
+          const res = await mutate('/validate', {sample_params: parsed});
+          if (res?.asset?.validation_receipt?.dry_run_receipt) details.replaceChildren(box(node('h4', '沙箱试跑回执'), dump(res.asset.validation_receipt.dry_run_receipt)));
+        })
+      ));
+    });
     const publish = button('发布', () => mutate('/publish', {}));
-    publish.disabled = a.lifecycle_state !== 'validated';
+    publish.disabled = !(a.lifecycle_state === 'validated' && receipt.dry_run_executed === true && receipt.dry_run_ok === true);
     const enable = button(a.enabled ? '停用' : '启用', () => mutate('/activation', {enabled: !a.enabled}));
     const authorize = button(a.authorized ? '撤销授权' : '授权', async () => {
       if (a.authorized) return mutate('/activation', {authorized:false});

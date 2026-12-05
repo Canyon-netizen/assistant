@@ -1,6 +1,10 @@
 """资产持久化与独立的发布、启用、授权状态机。"""
 import copy
+import hashlib
 import json
+import re
+import time
+import uuid
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -38,7 +42,8 @@ class AssetStore:
                 raise AssetSecurityError('存储路径禁止符号链接')
         return path
 
-    def _validate(self, asset, sample_params=None, registered_skills=None):
+    def _static_validate(self, asset, sample_params=None, registered_skills=None):
+        """纯静态结构、安全、参数与依赖校验；绝不伪造 dry_run_ok=True。"""
         data = asdict(asset)
         if scan_asset_secrets(json.dumps(data, ensure_ascii=False)):
             raise AssetSecurityError('资产包含明文凭证')
@@ -55,6 +60,7 @@ class AssetStore:
             raise AssetValidationError('allowed_tools 须为文本列表')
         if not isinstance(asset.body, str) or not asset.body.strip():
             raise AssetValidationError('正文不能为空')
+        spec = None
         if asset.kind == 'workflow':
             from workflows.definitions import validate_source
             from workflows.parameters import resolve_parameters
@@ -62,7 +68,7 @@ class AssetStore:
             spec = validate_source(asset.body)
             if spec['steps'] != asset.steps or spec.get('params', {}) != asset.params:
                 raise AssetValidationError('正文和结构化步骤或参数不一致')
-            resolve_parameters(asset.params, sample_params or {}, require_values=sample_params is not None)
+            resolve_parameters(asset.params, sample_params or {}, require_values=False)
             skills = [s['skill'] for s in spec['steps'] if 'skill' in s]
             if skills and registered_skills is None:
                 raise AssetValidationError('需要注册技能集合才能验证技能存在性')
@@ -74,9 +80,242 @@ class AssetStore:
         for dep in asset.dependencies:
             if not isinstance(dep, dict) or not dep.get('name') or not dep.get('version') or not isinstance(dep.get('sha256'), str) or len(dep['sha256']) != 64:
                 raise AssetValidationError('依赖必须锁定名称、版本和 SHA256')
-        asset.lifecycle_state = 'validated'
-        asset.validation_receipt = dict(valid=True, checked_at=_now(), errors=[], warnings=['静态试跑未执行工具或模型'], dry_run_ok=True)
+        asset.validation_receipt = dict(
+            valid=True,
+            static_valid=True,
+            dry_run_executed=False,
+            dry_run_ok=False,
+            checked_at=_now(),
+            errors=[],
+            warnings=['仅完成静态结构校验，尚未执行沙箱试跑（需调用试跑接口生成执行回执后方可发布）'],
+        )
+        return asset, spec
+
+    @staticmethod
+    def _render_template(template: str, variables: dict[str, object]) -> tuple[str, list[str]]:
+        rendered = str(template)
+        for k, v in variables.items():
+            val = json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else str(v)
+            rendered = rendered.replace('${' + k + '}', val).replace('{{' + k + '}}', val)
+        unresolved = re.findall(r'(?:\$\{|{{)\s*([a-zA-Z0-9_.-]+)\s*(?:\}|}})', rendered)
+        return rendered, unresolved
+
+    def _topological_steps(self, steps: list[dict]) -> list[dict]:
+        by_id = {s['id']: s for s in steps}
+        ordered, visited, visiting = [], set(), set()
+
+        def visit(sid):
+            if sid in visited:
+                return
+            if sid in visiting:
+                raise AssetValidationError(f'工作流步骤存在环依赖：{sid}')
+            visiting.add(sid)
+            step = by_id[sid]
+            for dep in step.get('depends_on') or ():
+                if dep not in by_id:
+                    raise AssetValidationError(f'步骤 {sid} 依赖不存在的步骤：{dep}')
+                visit(dep)
+            visiting.remove(sid)
+            visited.add(sid)
+            ordered.append(step)
+
+        for step in steps:
+            visit(step['id'])
+        return ordered
+
+    def _execute_dry_run(self, asset, *, sample_params=None, registered_skills=None, step_runner=None):
+        """真实沙箱试跑：解析输入、逐步骤执行并校验断言、落盘试跑产物，绝不用静态校验冒充试跑。"""
+        asset, spec = self._static_validate(asset, sample_params=sample_params, registered_skills=registered_skills)
+        run_id = 'dry-' + uuid.uuid4().hex[:12]
+        run_dir = self._check_path(self.root / '.dry_run_artifacts' / run_id)
+        run_dir.mkdir(parents=True, exist_ok=True)
+        tool_events: list[dict] = []
+        artifacts: list[dict] = []
+        assertions: list[dict] = []
+        errors: list[str] = []
+        warnings: list[str] = []
+
+        def write_artifact(rel_name: str, content: str) -> dict:
+            raw = content.encode('utf-8')
+            target = run_dir / rel_name
+            target.write_bytes(raw)
+            rec = {
+                'path': str(target),
+                'name': rel_name,
+                'sha256': hashlib.sha256(raw).hexdigest(),
+                'size_bytes': len(raw),
+            }
+            artifacts.append(rec)
+            return rec
+
+        resolved_inputs: dict = {}
+        if asset.kind == 'workflow':
+            from workflows.parameters import resolve_parameters
+            try:
+                resolved_inputs = resolve_parameters(asset.params, sample_params or {}, require_values=True)
+            except Exception as exc:
+                errors.append(f'参数解析失败：{exc}')
+                assertions.append({'name': 'params_resolved', 'passed': False, 'detail': str(exc)})
+                resolved_inputs = dict(sample_params or {})
+            else:
+                assertions.append({'name': 'params_resolved', 'passed': True, 'detail': f'已解析 {len(resolved_inputs)} 个参数'})
+
+            ordered_steps = self._topological_steps(spec['steps'])
+            step_outputs: dict[str, str] = {}
+            for step in ordered_steps:
+                sid = step['id']
+                started = time.monotonic()
+                vars_map = dict(resolved_inputs)
+                for prev_id, prev_out in step_outputs.items():
+                    vars_map[f'steps.{prev_id}.output'] = prev_out
+                step_ok = True
+                step_out = ''
+                step_err = ''
+                resolved_step_params: dict = {}
+                if step.get('type') == 'skill' or 'skill' in step:
+                    skill_name = step['skill']
+                    raw_params = step.get('params') or {}
+                    unresolved_all: list[str] = []
+                    for pk, pv in raw_params.items():
+                        if isinstance(pv, str):
+                            rv, unr = self._render_template(pv, vars_map)
+                            resolved_step_params[pk] = rv
+                            unresolved_all.extend(unr)
+                        else:
+                            resolved_step_params[pk] = pv
+                    if unresolved_all:
+                        step_ok = False
+                        step_err = f'存在未解析参数占位符：{", ".join(unresolved_all)}'
+                    elif callable(step_runner):
+                        try:
+                            run_res = step_runner(step, resolved_step_params, {'inputs': resolved_inputs, 'step_outputs': dict(step_outputs)})
+                            step_ok = bool(run_res.get('ok', True)) if isinstance(run_res, dict) else True
+                            step_out = str(run_res.get('output', run_res)) if isinstance(run_res, dict) else str(run_res)
+                            step_err = str(run_res.get('error', '')) if isinstance(run_res, dict) and not step_ok else ''
+                        except Exception as exc:
+                            step_ok = False
+                            step_err = str(exc)
+                    else:
+                        # 离线/只读沙箱核验：确认技能在已注册清单中并完成参数绑定契约验证
+                        if registered_skills is not None and skill_name not in registered_skills:
+                            step_ok = False
+                            step_err = f'技能 {skill_name} 未在运行时注册表中注册'
+                        else:
+                            step_out = json.dumps(
+                                {'mode': 'sandbox_contract_dry_run', 'skill': skill_name, 'bound_params': resolved_step_params},
+                                ensure_ascii=False,
+                            )
+                else:
+                    prompt_tpl = str(step.get('prompt', ''))
+                    rendered_prompt, unresolved = self._render_template(prompt_tpl, vars_map)
+                    resolved_step_params = {'prompt_chars': len(rendered_prompt)}
+                    if unresolved:
+                        step_ok = False
+                        step_err = f'存在未解析占位符：{", ".join(unresolved)}'
+                    elif not rendered_prompt.strip():
+                        step_ok = False
+                        step_err = '渲染后的步骤提示词为空'
+                    elif callable(step_runner):
+                        try:
+                            run_res = step_runner(step, {'prompt': rendered_prompt}, {'inputs': resolved_inputs, 'step_outputs': dict(step_outputs)})
+                            step_ok = bool(run_res.get('ok', True)) if isinstance(run_res, dict) else True
+                            step_out = str(run_res.get('output', rendered_prompt)) if isinstance(run_res, dict) else str(run_res)
+                            step_err = str(run_res.get('error', '')) if isinstance(run_res, dict) and not step_ok else ''
+                        except Exception as exc:
+                            step_ok = False
+                            step_err = str(exc)
+                    else:
+                        step_out = rendered_prompt
+                duration_ms = round((time.monotonic() - started) * 1000, 2)
+                step_outputs[sid] = step_out
+                art = write_artifact(f'{sid}.txt', step_out or step_err or '(empty)')
+                tool_events.append({
+                    'step_id': sid,
+                    'step_type': step.get('type', 'skill' if 'skill' in step else 'prompt'),
+                    'skill': step.get('skill', ''),
+                    'bound_params': resolved_step_params,
+                    'ok': step_ok,
+                    'error': step_err,
+                    'duration_ms': duration_ms,
+                    'artifact': art['name'],
+                    'output_preview': step_out[:240],
+                })
+                assertions.append({
+                    'name': f'step:{sid}',
+                    'passed': step_ok,
+                    'detail': step_err or f'步骤 {sid} 沙箱执行通过（产物 {art["name"]}）',
+                })
+                if not step_ok:
+                    errors.append(f'步骤 {sid} 试跑失败：{step_err}')
+        else:
+            # Skill 资产真实试跑：解析 frontmatter、绑定示例参数、校验声明工具、生成可核验渲染产物
+            resolved_inputs = dict(sample_params or {})
+            for pk, pspec in (asset.params or {}).items():
+                if pk not in resolved_inputs and isinstance(pspec, dict) and 'default' in pspec:
+                    resolved_inputs[pk] = pspec['default']
+            started = time.monotonic()
+            rendered_body, unresolved = self._render_template(asset.body, resolved_inputs)
+            duration_ms = round((time.monotonic() - started) * 1000, 2)
+            art = write_artifact('rendered_skill.md', rendered_body)
+            no_unresolved = len(unresolved) == 0
+            assertions.append({
+                'name': 'skill_render_placeholders',
+                'passed': no_unresolved,
+                'detail': '全部模板参数已解析' if no_unresolved else f'存在未解析占位符：{", ".join(unresolved)}',
+            })
+            if not no_unresolved:
+                errors.append(f'Skill 存在未解析参数占位符：{", ".join(unresolved)}')
+            declared_tools = list(asset.permissions.get('allowed_tools') or [])
+            if declared_tools and registered_skills is not None:
+                missing_tools = [t for t in declared_tools if t not in registered_skills]
+                tools_ok = len(missing_tools) == 0
+                assertions.append({
+                    'name': 'declared_tools_registered',
+                    'passed': tools_ok,
+                    'detail': '全部声明工具已注册' if tools_ok else f'未注册声明工具：{", ".join(missing_tools)}',
+                })
+                if not tools_ok:
+                    errors.append(f'Skill 声明的允许工具未注册：{", ".join(missing_tools)}')
+            tool_events.append({
+                'step_id': 'render_skill_prompt',
+                'step_type': 'skill_render',
+                'bound_params': resolved_inputs,
+                'ok': no_unresolved and bool(rendered_body.strip()),
+                'duration_ms': duration_ms,
+                'artifact': art['name'],
+                'output_preview': rendered_body[:240],
+            })
+
+        dry_run_ok = (len(errors) == 0) and bool(assertions) and all(a['passed'] for a in assertions)
+        dry_run_receipt = {
+            'run_id': run_id,
+            'asset_id': asset.asset_id,
+            'asset_version': asset.version,
+            'content_sha256': canonical_asset_hash(asdict(asset)),
+            'executed_at': _now(),
+            'sample_inputs': resolved_inputs,
+            'tool_events': tool_events,
+            'artifacts': artifacts,
+            'assertions': assertions,
+            'all_passed': dry_run_ok,
+        }
+        asset.validation_receipt = dict(
+            valid=dry_run_ok,
+            static_valid=True,
+            dry_run_executed=True,
+            dry_run_ok=dry_run_ok,
+            checked_at=_now(),
+            errors=errors,
+            warnings=warnings,
+            dry_run_receipt=dry_run_receipt,
+        )
+        asset.lifecycle_state = 'validated' if dry_run_ok else 'draft'
+        if not dry_run_ok:
+            raise AssetValidationError('沙箱试跑未通过：' + '；'.join(errors))
         return asset
+
+    def _validate(self, asset, sample_params=None, registered_skills=None):
+        return self._static_validate(asset, sample_params=sample_params, registered_skills=registered_skills)[0]
 
     def _save(self, asset):
         asset.updated_at = _now()
@@ -151,16 +390,25 @@ class AssetStore:
                         results.append(asdict(asset))
             return results
 
-    def validate_and_dry_run(self, kind, asset_id, *, sample_params=None, registered_skills=None):
+    def validate_and_dry_run(self, kind, asset_id, *, sample_params=None, registered_skills=None, step_runner=None):
         with self._lock:
             asset = self._required(kind, asset_id)
-            return self._save(self._validate(asset, sample_params, registered_skills))
+            return self._save(self._execute_dry_run(
+                asset,
+                sample_params=sample_params,
+                registered_skills=registered_skills,
+                step_runner=step_runner,
+            ))
 
     def publish(self, kind, asset_id):
         with self._lock:
             asset = self._required(kind, asset_id)
-            if asset.lifecycle_state != 'validated' or not asset.validation_receipt.get('valid'):
-                raise AssetValidationError('只能发布已验证资产')
+            receipt = asset.validation_receipt or {}
+            if (asset.lifecycle_state != 'validated'
+                    or not receipt.get('static_valid')
+                    or not receipt.get('dry_run_executed')
+                    or not receipt.get('dry_run_ok')):
+                raise AssetValidationError('只能发布已通过静态校验与真实沙箱试跑的资产')
             asset.lifecycle_state = 'published'
             return self._save(asset)
 

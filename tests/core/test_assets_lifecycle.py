@@ -150,11 +150,24 @@ def test_workflow_formats_lossy_blocking_and_security_gates(tmp_path):
     """覆盖 Nexus YAML、Markdown SOP、Dify 节点阻断与显式有损转换、密钥拦截、YAML alias 炸弹与符号链接拒绝。"""
     store = AssetStore(root=tmp_path / "assets")
 
-    # 1) Nexus YAML（含必填参数与 skill）
+    # 1) Nexus YAML（含必填参数与 skill）：commit_preview 仅做静态校验，未真实试跑前禁止发布
     wf_prev = preview_import_content(NEXUS_WF_YAML, kind="workflow")
     assert wf_prev.can_commit is True
     wf_commit = store.commit_preview(wf_prev, registered_skills={"arxiv_search"})
     wf_id = wf_commit["asset"]["asset_id"]
+    assert wf_commit["asset"]["validation_receipt"]["static_valid"] is True
+    assert wf_commit["asset"]["validation_receipt"]["dry_run_ok"] is False
+    assert wf_commit["asset"]["validation_receipt"]["dry_run_executed"] is False
+    with pytest.raises(AssetValidationError, match="沙箱试跑"):
+        store.publish("workflow", wf_id)
+    wf_validated = store.validate_and_dry_run(
+        "workflow", wf_id, sample_params={"topic": "diffusion"}, registered_skills={"arxiv_search"}
+    )
+    assert wf_validated.validation_receipt["dry_run_executed"] is True
+    assert wf_validated.validation_receipt["dry_run_ok"] is True
+    assert wf_validated.validation_receipt["dry_run_receipt"]["sample_inputs"]["topic"] == "diffusion"
+    assert len(wf_validated.validation_receipt["dry_run_receipt"]["tool_events"]) == 2
+    assert len(wf_validated.validation_receipt["dry_run_receipt"]["artifacts"]) == 2
     wf_pub = store.publish("workflow", wf_id)
     wf_yaml_export = export_workflow(wf_pub, target="nexus_yaml")
     assert "ablation_audit_flow" in wf_yaml_export["content"]
@@ -274,6 +287,12 @@ def test_extraction_from_chat_and_task_envelope_and_http_api(tmp_path):
     assert r_commit.status_code == 200
     aid = r_commit.json()["asset"]["asset_id"]
 
+    # 静态入库后尚未试跑，禁止直接发布；必须先走真实沙箱试跑生成回执
+    assert client.post(f"/api/assets/skill/{aid}/publish", headers=headers).status_code == 422
+    r_val = client.post(f"/api/assets/skill/{aid}/validate", headers=headers, json={})
+    assert r_val.status_code == 200
+    assert r_val.json()["asset"]["validation_receipt"]["dry_run_executed"] is True
+    assert r_val.json()["asset"]["validation_receipt"]["dry_run_ok"] is True
     assert client.post(f"/api/assets/skill/{aid}/publish", headers=headers).status_code == 200
     assert client.post(f"/api/assets/skill/{aid}/activation", headers=headers,
                        json={"authorized": True, "confirm_authorization": False}).status_code == 403
@@ -325,8 +344,11 @@ def test_workflow_patch_syncs_steps_windows_fallback_and_crlf_auto_detection(tmp
     assert edited.permissions["requires_network"] is True
     assert "核对指标" in edited.steps[1]["prompt"]
 
-    validated = store.validate_and_dry_run("workflow", wf_id, registered_skills={"arxiv_search"})
+    validated = store.validate_and_dry_run(
+        "workflow", wf_id, sample_params={"topic": "diffusion"}, registered_skills={"arxiv_search"}
+    )
     assert validated.lifecycle_state == "validated"
+    assert validated.validation_receipt["dry_run_executed"] is True
     published = store.publish("workflow", wf_id)
     assert published.lifecycle_state == "published"
 
@@ -370,3 +392,93 @@ def test_workflow_patch_syncs_steps_windows_fallback_and_crlf_auto_detection(tmp
         json={"target": "skill_md", "target_dir": repo_root, "overwrite": False},
     )
     assert r_denied.status_code == 403
+
+
+def test_b7_m1_true_dry_run_receipt_and_semantic_extraction(tmp_path):
+    """Codex 严审红线实测：
+    - B7: 静态校验与真实沙箱试跑严格分离；缺必填参数或步骤执行失败不得产生 dry_run_ok=True；
+          真实试跑产出含 inputs/version/tool_events/artifacts/assertions 的完整回执。
+    - M1: 识别 DirectLLM 工具（tool + args）并自动参数化绑定，绝不将未注册专有工具隐瞒包装成无损 prompt，且真实调用 llm_client。
+    """
+    from pathlib import Path
+
+    store = AssetStore(root=tmp_path / "b7_assets")
+    wf_prev = preview_import_content(NEXUS_WF_YAML, kind="workflow")
+    wf_id = store.commit_preview(wf_prev, registered_skills={"arxiv_search"})["asset"]["asset_id"]
+
+    # B7-1: 缺少必填参数 topic 时试跑必须失败，不得伪造 dry_run_ok=True
+    with pytest.raises(AssetValidationError, match="沙箱试跑未通过"):
+        store.validate_and_dry_run("workflow", wf_id, sample_params={}, registered_skills={"arxiv_search"})
+    assert store.get("workflow", wf_id).lifecycle_state == "draft"
+
+    # B7-2: 步骤执行器返回失败时试跑必须失败
+    with pytest.raises(AssetValidationError, match="沙箱试跑未通过"):
+        store.validate_and_dry_run(
+            "workflow", wf_id,
+            sample_params={"topic": "kv-cache"},
+            registered_skills={"arxiv_search"},
+            step_runner=lambda step, params, ctx: {"ok": False, "error": "模拟步骤失败"},
+        )
+
+    # B7-3: 真实 step_runner 执行全部步骤并落盘可校验 SHA-256 产物与断言
+    executed = []
+
+    def _runner(step, params, ctx):
+        executed.append((step["id"], params))
+        return {"ok": True, "output": f"ran:{step['id']}:{params}"}
+
+    validated = store.validate_and_dry_run(
+        "workflow", wf_id,
+        sample_params={"topic": "kv-cache"},
+        registered_skills={"arxiv_search"},
+        step_runner=_runner,
+    )
+    assert [eid for eid, _ in executed] == ["search_step", "summarize_step"]
+    assert executed[0][1]["query"] == "kv-cache"
+    receipt = validated.validation_receipt["dry_run_receipt"]
+    assert receipt["all_passed"] is True
+    assert receipt["asset_version"] == validated.version
+    assert len(receipt["tool_events"]) == 2
+    assert all(Path(a["path"]).is_file() for a in receipt["artifacts"])
+
+    # M1-1: 提取识别 DirectLLM 的 tool + args 并绑定参数，且真实调用 llm_client
+    llm_calls = []
+
+    class _FakeLLM:
+        def chat_full(self, system, prompt):
+            llm_calls.append(prompt)
+            return {"text": json.dumps({"description": "LLM整理：读取并核验实验日志", "notes": ["先核对路径"]})}
+
+    env = {
+        "task_id": "t-m1",
+        "goal": "核验实验日志指标",
+        "tool_events": [
+            {"tool": "read_file", "arguments": {"path": "logs/train.log"}},
+            {"skill": "citation_check", "arguments": {"text": "Smith 2024"}},
+            {"tool": "proprietary_unknown_cli_tool", "arguments": {"x": 1}},
+        ],
+    }
+    wf_ext = extract_workflow_from_task_envelope(
+        env, name="m1-wf", registered_skills={"citation_check"}, llm_client=_FakeLLM()
+    )
+    assert wf_ext.can_commit is True
+    assert llm_calls, "传入的 llm_client 必须被真实调用"
+    assert "LLM整理" in wf_ext.asset.description
+    # DirectLLM read_file 和 citation_check 的参数被提取为 params 并绑定，而非空 {}
+    assert "path" in wf_ext.asset.params
+    assert "text" in wf_ext.asset.params
+    skill_step = next(s for s in wf_ext.asset.steps if s.get("skill") == "citation_check")
+    assert skill_step["params"].get("text") == "${text}"
+    # 未注册专有工具未被静默包装成普通步骤，而是显式记录到 unsupported_nodes 与 loss_disclosure
+    assert any(u.get("tool") == "proprietary_unknown_cli_tool" for u in wf_ext.unsupported_nodes)
+    assert any("proprietary_unknown_cli_tool" in d for d in wf_ext.loss_disclosure)
+
+    # M1-2: 仅有不可转换专有工具且未开启有损时，绝不伪造可提交工作流
+    only_unknown = extract_workflow_from_messages(
+        [{"tool_events": [{"tool": "opaque_vendor_only", "args": {"k": "v"}}]}],
+        name="opaque-only",
+        registered_skills=set(),
+        allow_lossy=False,
+    )
+    assert only_unknown.can_commit is False
+    assert only_unknown.unsupported_nodes
