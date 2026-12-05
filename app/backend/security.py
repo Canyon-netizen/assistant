@@ -41,6 +41,46 @@ _FORBIDDEN_SYSTEM_SUBTREES = (
     "/root",
 )
 _FORBIDDEN_HOME_SUBDIRS = (".ssh", ".gnupg", ".aws", ".kube")
+_WINDOWS_FORBIDDEN_EXACT_TOPLEVEL = frozenset({"users"})
+_WINDOWS_FORBIDDEN_SUBTREES = frozenset({
+    "windows",
+    "program files",
+    "program files (x86)",
+    "programdata",
+})
+
+
+def _windows_norm_parts(path_str: str) -> tuple[str, tuple[str, ...]]:
+    """规范化 Windows 路径，返回 (drive_lower, 相对分量小写元组)。"""
+    cleaned = str(path_str or "").strip().replace("/", "\\")
+    drive = ""
+    rest = cleaned
+    if len(cleaned) >= 2 and cleaned[1] == ":" and cleaned[0].isalpha():
+        drive = cleaned[:2].casefold()
+        rest = cleaned[2:]
+    parts = tuple(seg.casefold() for seg in rest.split("\\") if seg and seg != ".")
+    return drive, parts
+
+
+def _check_windows_forbidden_dir(resolved: Path | str) -> None:
+    """在 Windows 下拒绝系统目录（Windows/System32/Program Files/ProgramData）及顶层 Users 目录。"""
+    raw_str = str(resolved)
+    drive, parts = _windows_norm_parts(raw_str)
+    if not parts:
+        raise HTTPException(status_code=422, detail="不允许将文件系统根目录作为 Agent 工作目录")
+    if len(parts) == 1 and parts[0] in _WINDOWS_FORBIDDEN_EXACT_TOPLEVEL:
+        raise HTTPException(status_code=422, detail="不允许将根级目录 Users 作为 Agent 工作目录")
+    if parts[0] in _WINDOWS_FORBIDDEN_SUBTREES:
+        raise HTTPException(status_code=422, detail="不允许将系统目录作为 Agent 工作目录")
+    for env_key in ("SystemRoot", "WINDIR", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"):
+        env_val = (os.environ.get(env_key) or "").strip()
+        if not env_val:
+            continue
+        e_drive, e_parts = _windows_norm_parts(env_val)
+        if not e_parts:
+            continue
+        if (not drive or not e_drive or drive == e_drive) and parts[:len(e_parts)] == e_parts:
+            raise HTTPException(status_code=422, detail="不允许将系统目录作为 Agent 工作目录")
 
 
 def _is_loopback_peer(peer: str) -> bool:
@@ -161,5 +201,7 @@ def validate_agent_workdir(workdir: Optional[str]) -> Optional[Path]:
                 raise HTTPException(status_code=422, detail=f"不允许将系统目录 {prefix} 作为 Agent 工作目录")
             if candidate is not None and (resolved == candidate or resolved.is_relative_to(candidate)):
                 raise HTTPException(status_code=422, detail=f"不允许将系统目录 {prefix} 作为 Agent 工作目录")
+    else:
+        _check_windows_forbidden_dir(resolved)
 
     return resolved
