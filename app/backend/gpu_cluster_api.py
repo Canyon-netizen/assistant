@@ -322,11 +322,52 @@ def _load_nodes(path: Path) -> list[_Node]:
         raise HTTPException(503, "本地 GPU 节点配置无效。") from exc
 
 
+def _terminate_process_tree(process: subprocess.Popen) -> None:
+    """终止进程组（含可能残留的代理子进程）并回收主进程与管道；Windows 使用进程级回退。"""
+    grouped = os.name != "nt" and hasattr(os, "killpg")
+    try:
+        if grouped:
+            # 即使组长已退出，ProxyCommand 等子进程仍可能滞留同进程组并持有管道。
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            except OSError:
+                if process.poll() is None:
+                    with suppress(OSError):
+                        process.terminate()
+            with suppress(subprocess.TimeoutExpired, OSError):
+                process.wait(timeout=0.3)
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except OSError:
+                if process.poll() is None:
+                    with suppress(OSError):
+                        process.kill()
+        elif process.poll() is None:
+            with suppress(OSError):
+                process.terminate()
+            try:
+                process.wait(timeout=0.3)
+            except (subprocess.TimeoutExpired, OSError):
+                with suppress(OSError):
+                    process.kill()
+        with suppress(subprocess.TimeoutExpired, OSError):
+            process.wait(timeout=2.0)
+    finally:
+        for pipe in (process.stdout, process.stderr):
+            if pipe is not None:
+                with suppress(OSError):
+                    pipe.close()
+
+
 def _interruptible_ssh(argv, *, timeout: float, cancel_event: Event):
     if cancel_event.is_set():
         raise _ProbeCancelled()
     deadline = time.monotonic() + timeout
-    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=(os.name != "nt"),
                           encoding="utf-8", errors="replace") as process:
         partial = None
         try:
@@ -343,8 +384,7 @@ def _interruptible_ssh(argv, *, timeout: float, cancel_event: Event):
             raise _ProbeCancelled()
         except BaseException:
             # 代理命令也可能持有管道，取消时一并终止同进程组。
-            with suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
+            _terminate_process_tree(process)
             raise
 
 
