@@ -196,15 +196,12 @@ class AssetStore:
                             step_ok = False
                             step_err = str(exc)
                     else:
-                        # 离线/只读沙箱核验：确认技能在已注册清单中并完成参数绑定契约验证
-                        if registered_skills is not None and skill_name not in registered_skills:
-                            step_ok = False
-                            step_err = f'技能 {skill_name} 未在运行时注册表中注册'
-                        else:
-                            step_out = json.dumps(
-                                {'mode': 'sandbox_contract_dry_run', 'skill': skill_name, 'bound_params': resolved_step_params},
-                                ensure_ascii=False,
-                            )
+                        # 绝不允许缺真实执行器时签发 dry_run_ok=True 冒充技能已执行
+                        step_ok = False
+                        step_err = (
+                            f'含技能步骤（{skill_name}）的试跑必须提供真实 step_runner 执行器；'
+                            '静态契约检查不得冒充执行成功'
+                        )
                 else:
                     prompt_tpl = str(step.get('prompt', ''))
                     rendered_prompt, unresolved = self._render_template(prompt_tpl, vars_map)

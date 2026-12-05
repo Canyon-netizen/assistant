@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import threading
 from dataclasses import asdict
@@ -134,6 +135,39 @@ def _http_err(exc: Exception) -> HTTPException:
     return HTTPException(status_code=500, detail="资产管理服务异常")
 
 
+def _production_readonly_step_runner(step: Dict[str, Any], bound_params: Dict[str, Any], ctx: Dict[str, Any]) -> Dict[str, Any]:
+    """生产受限只读试跑执行器：真实调用运行时技能路由并验证输出，拒绝未知或写操作技能。"""
+    step_type = step.get("type", "skill" if "skill" in step else "prompt")
+    if step_type != "skill" and "skill" not in step:
+        rendered = str(bound_params.get("prompt") or step.get("prompt") or "").strip()
+        if not rendered:
+            return {"ok": False, "error": "渲染后的 prompt 为空"}
+        return {"ok": True, "output": rendered}
+    skill_name = str(step.get("skill") or "").strip()
+    if not skill_name:
+        return {"ok": False, "error": "步骤缺少 skill 名称"}
+    # 写/高风险技能在试跑期拒绝真实写盘，仅允许只读或无副作用计算技能执行
+    blocked_write_prefixes = ("diff_apply", "git_", "email_", "calendar_", "todoist_", "things_", "postgres_", "mysql_")
+    if skill_name.startswith(blocked_write_prefixes):
+        return {"ok": False, "error": f"技能 {skill_name} 属于副作用/写操作技能，只读试跑执行器已拦截"}
+    try:
+        from skills.router_registry import init_router_registry
+
+        registry = init_router_registry()
+        if registry.get(skill_name) is None:
+            return {"ok": False, "error": f"运行时技能路由未注册 {skill_name}"}
+        raw = registry.call(skill_name, **bound_params)
+        if isinstance(raw, dict):
+            if raw.get("ok") is False or raw.get("error"):
+                return {"ok": False, "error": str(raw.get("error") or "技能执行返回 ok=False")}
+        out_text = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False, default=str)
+        if not out_text.strip():
+            return {"ok": False, "error": f"技能 {skill_name} 执行返回空输出"}
+        return {"ok": True, "output": out_text[:4000]}
+    except Exception as exc:
+        return {"ok": False, "error": f"技能 {skill_name} 真实试跑失败：{type(exc).__name__}: {exc}"}
+
+
 def register_assets_routes(
     app: FastAPI,
     *,
@@ -141,6 +175,7 @@ def register_assets_routes(
     allowed_scan_roots: Optional[List[Path]] = None,
     session_loader=None,
     task_envelope_loader=None,
+    dry_run_step_runner=None,
 ) -> None:
     router = APIRouter(prefix="/api/assets", tags=["技能与工作流资产"])
 
@@ -346,12 +381,14 @@ def register_assets_routes(
     ) -> Dict[str, Any]:
         try:
             skills = _registered_skill_names() if kind == "workflow" else None
+            runner = dry_run_step_runner if callable(dry_run_step_runner) else _production_readonly_step_runner
             asset = await asyncio.to_thread(
                 get_store().validate_and_dry_run,
                 kind,
                 asset_id,
                 sample_params=(body.sample_params if body else None),
                 registered_skills=skills,
+                step_runner=runner,
             )
         except Exception as exc:
             raise _http_err(exc) from exc

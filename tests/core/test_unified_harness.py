@@ -458,7 +458,8 @@ def test_b1_b2_m2_m3_policy_interceptor_reset_guard_budgets_and_dual_harness_syn
     reg_factory = build_default_research_tools({})
     assert reg_factory._execution_harness is not None
 
-    # M3: 双 Harness 同步：旧领域工作台 apply_preset / reset 自动同步至 UnifiedHarnessStore.workspace，且不改变 execution
+    # M3: 双 Harness 同步：旧领域工作台 apply_preset 自动同步至 UnifiedHarnessStore.workspace，保留扩展字段，不改变 execution，且同步失败绝不静默返回 200
+    store.apply_workspace_patch({"overview_position": "left", "radius_scale": "sharp", "font_scale": 1.15})
     legacy_store = DomainEvolutionStore(db_path=tmp_path / "legacy_de.db")
     legacy_engine = DomainEvolutionEngine(store=legacy_store)
     sync_app = FastAPI()
@@ -472,5 +473,38 @@ def test_b1_b2_m2_m3_policy_interceptor_reset_guard_budgets_and_dual_harness_syn
     )
     assert r_preset.status_code == 200
     assert r_preset.json().get("unified_version_id")
-    assert store.get_active()["workspace"]["visual"]["brand_title"] == "AI / 深度学习与大模型研究台"
+    ws_after = store.get_active()["workspace"]
+    assert ws_after["visual"]["brand_title"] == "AI / 深度学习与大模型研究台"
+    assert ws_after["overview_position"] == "left"
+    assert ws_after["radius_scale"] == "sharp"
+    assert ws_after["font_scale"] == 1.15
     assert store.get_active()["execution"] == exec_before
+
+    # M3 负控：同步失败不得返回 200 ok
+    class _FailingUnifiedSync:
+        def sync_workspace_spec(self, *args, **kwargs):
+            raise OSError("disk full")
+
+    fail_sync_app = FastAPI()
+    register_domain_evolution_routes(fail_sync_app, engine=legacy_engine, unified_store=_FailingUnifiedSync())
+    fail_client = TestClient(fail_sync_app, base_url="http://127.0.0.1:7860", client=("127.0.0.1", 50000))
+    r_sync_fail = fail_client.post(
+        "/api/harness/presets/ai_ml/apply",
+        headers={"Origin": "http://127.0.0.1:7860", "Sec-Fetch-Site": "same-origin"},
+        json={},
+    )
+    assert r_sync_fail.status_code == 503
+
+    # B1 一次性绑定参数审批：approve_once 仅对匹配参数生效一次，重放或篡改参数均被拒绝
+    once_reg = ResearchToolRegistry(
+        [ResearchTool("search_local_papers", "搜索", "desc", {"type": "object", "properties": {"query": {"type": "string"}}},
+                      lambda query="": _ToolResult("ok:" + query, "ok"), True, 4000)],
+        execution_harness=pinned,
+    )
+    once_reg.approve_once("search_local_papers", {"query": "exact"})
+    ok_bad_arg, _, _ = once_reg.execute("search_local_papers", {"query": "tampered"})
+    assert ok_bad_arg is False
+    ok_exact, _, _ = once_reg.execute("search_local_papers", {"query": "exact"})
+    assert ok_exact is True
+    ok_replay, _, _ = once_reg.execute("search_local_papers", {"query": "exact"})
+    assert ok_replay is False

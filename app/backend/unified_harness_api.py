@@ -9,7 +9,9 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.backend.security import require_local_origin
+from core.domain_evolution import ALLOWED_NAV_IDS
 from core.harness import (
+    ALLOWED_COMPOSER_TOOLBAR_IDS,
     ALLOWED_HOOK_ACTIONS,
     EXTENDED_WIDGET_TYPES,
     ISOLATION_RANK,
@@ -102,6 +104,8 @@ def register_unified_harness_routes(
                 "isolation_levels": list(ISOLATION_RANK.keys()),
                 "allowed_hook_actions": list(ALLOWED_HOOK_ACTIONS),
                 "widget_types": list(EXTENDED_WIDGET_TYPES),
+                "allowed_nav_ids": list(ALLOWED_NAV_IDS),
+                "allowed_toolbar_ids": list(ALLOWED_COMPOSER_TOOLBAR_IDS),
             },
         }
 

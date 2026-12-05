@@ -621,7 +621,7 @@ test('MigrationHub: 真实加载适配器、零 CLI 就绪状态与六大领域�
   }
 });
 
-test('RAModuleCatalog: 投影后端 6 大领域单一真源并动态发现真实 DOM 导航与工具栏', async () => {
+test('RAModuleCatalog: 投影后端 6 大领域单一真源并严格按后端允许集合过滤 DOM 导航', async () => {
   const { ctx, window, document, body } = makeEnv(async url => {
     if (url === '/api/architecture/domains') {
       return okJson({
@@ -634,17 +634,27 @@ test('RAModuleCatalog: 投影后端 6 大领域单一真源并动态发现真实
         fault_domains: {},
       });
     }
+    if (url === '/api/unified-harness/active') {
+      return okJson({
+        status: 'ok',
+        schema_meta: {
+          allowed_nav_ids: ['act-home', 'act-skills'],
+          allowed_toolbar_ids: ['btn-attach', 'btn-ultra'],
+        },
+      });
+    }
     return okJson({ status: 'ok' });
   });
   const activity = document.createElement('aside'); activity.id = 'activity';
-  const navBtn = document.createElement('button'); navBtn.id = 'act-custom-view'; navBtn.className = 'activity-btn';
-  const navSpan = document.createElement('span'); navSpan.textContent = '自定义视图';
-  navBtn.appendChild(navSpan); activity.appendChild(navBtn);
+  const okNav = document.createElement('button'); okNav.id = 'act-home'; okNav.className = 'activity-btn';
+  const okSpan = document.createElement('span'); okSpan.textContent = '今天'; okNav.appendChild(okSpan);
+  const badNav = document.createElement('button'); badNav.id = 'act-unsaveable'; badNav.className = 'activity-btn';
+  activity.appendChild(okNav); activity.appendChild(badNav);
   body.appendChild(activity);
 
   vm.runInNewContext(CATALOG_JS, ctx);
   await settle();
   assert.equal(window.RAModuleCatalog.getDomains().length, 2);
-  assert.deepEqual([...window.RAModuleCatalog.getNavIds()], ['act-custom-view']);
+  assert.deepEqual([...window.RAModuleCatalog.getNavIds()], ['act-home']);
   assert.equal(window.RAModuleCatalog.getModules('execution').length, 1);
 });

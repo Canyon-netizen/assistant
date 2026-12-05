@@ -137,7 +137,11 @@ def register_domain_evolution_routes(
             return ver.get("version_id")
         except Exception as exc:
             _LOG.warning("同步领域工作台到统一 Harness 失败（%s）", type(exc).__name__)
-            return None
+            raise HTTPException(
+                503,
+                "领域工作台变更未能同步至 Unified Harness，已拒绝静默成功，请重试同步",
+                headers=_NO_STORE,
+            ) from exc
 
     def version_result(service: DomainEvolutionEngine, version: HarnessVersion, *, sync_title: str = "") -> dict:
         payload = {"status": "ok", "version": version.to_dict(),

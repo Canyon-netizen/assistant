@@ -641,3 +641,65 @@ def test_b3_b4_b5_b6_m5_m6_isolation_harness_policy_untracked_and_atomic_restore
     # 文件 #1 的修改已被完整回滚，且未残留文件 #2
     assert (atomic_dst / "extra_note.txt").read_text(encoding="utf-8") == "ORIGINAL_CONTENT\n"
     assert not (atomic_dst / "run.sh").exists()
+
+    # Round-2 负控 1 (B4): 空白名单 enabled_executors=[] 必须拒绝全部执行器（含 direct_llm）
+    hstore_empty = UnifiedHarnessStore(db_path=tmp_path / "empty_allow.db")
+    cfg_empty = dict(hstore_empty.get_active()["execution"])
+    cfg_empty["enabled_executors"] = []
+    cfg_empty["fallback_chain"] = []
+    cfg_empty["allowed_delegate_executors"] = []
+    hstore_empty.publish_version(execution=cfg_empty, title="清空执行器白名单")
+    coord_empty = TaskExecutionCoordinator(reg, TaskMigrationStore(db_path=tmp_path / "empty_m.db"), harness_store=hstore_empty)
+    with pytest.raises(MigrationError, match="禁止使用执行器"):
+        coord_empty.start_task("direct_llm", "空名单禁止执行", str(ws), background=False)
+
+    # Round-2 负控 2 (B4): Harness 存储异常必须 fail-closed 拒绝启动/迁移/导入
+    class _BrokenHarnessStore:
+        def snapshot_for_run(self):
+            raise RuntimeError("sqlite corrupted")
+
+    coord_broken = TaskExecutionCoordinator(reg, TaskMigrationStore(db_path=tmp_path / "broken_m.db"), harness_store=_BrokenHarnessStore())
+    with pytest.raises(MigrationError, match="拒绝执行"):
+        coord_broken.start_task("direct_llm", "配置损坏不得放行", str(ws), background=False)
+
+    # Round-2 负控 3 (B4/M2): DirectLLMAdapter 真实执行锁定的 execution_harness 工具禁写策略
+    hstore_nowrite = UnifiedHarnessStore(db_path=tmp_path / "nowrite_h.db")
+    cfg_nw = dict(hstore_nowrite.get_active()["execution"])
+    cfg_nw["tool_policies"] = {
+        "write_file": {"enabled": True, "allow_write": False, "require_approval": False, "max_output_chars": 4000, "timeout_s": 30}
+    }
+    with pytest.raises(PermissionApprovalRequired) as exc_nw:
+        hstore_nowrite.publish_version(execution=cfg_nw, title="禁止 write_file 写入")
+    hstore_nowrite.publish_version(execution=cfg_nw, title="禁止 write_file 写入", approval_token=exc_nw.value.challenge["approval_token"])
+    llm_nw = _ScriptedToolLLM([
+        {"text": '```tool_call\n{"tool": "write_file", "arguments": {"path": "blocked.txt", "content": "bad"}}\n```'},
+        {"text": "写入被拒绝，已停止"},
+    ])
+    reg_nw = ExecutorRegistry()
+    reg_nw.set_direct_llm_factory(lambda: llm_nw)
+    coord_nw = TaskExecutionCoordinator(reg_nw, TaskMigrationStore(db_path=tmp_path / "nw_m.db"), harness_store=hstore_nowrite)
+    ws_nw = tmp_path / "nw_ws"
+    ws_nw.mkdir()
+    coord_nw.start_task("direct_llm", "尝试写入被策略禁止的文件", str(ws_nw), allow_write=True, background=False)
+    assert not (ws_nw / "blocked.txt").exists()
+
+    # Round-2 负控 4 (B6 & M6): 回滚本身失败 -> 抛出 MigrationRecoveryRequiredError，任务锁死在 recovery_required 直到确认恢复；隔离交接拒绝同目录
+    from core.execution import MigrationRecoveryRequiredError
+
+    with pytest.raises(MigrationConflictError, match="隔离工作区交接"):
+        coord.migrate_task(t_b5["task_id"], "direct_llm", require_isolated_handoff=True, background=False)
+
+    def _boom_restore(*args, **kwargs):
+        raise MigrationRecoveryRequiredError("模拟恢复与回滚双失败", rollback_errors=["extra_note.txt 还原失败"])
+
+    import core.execution.migration as mig_mod
+    monkeypatch.setattr(mig_mod, "restore_workspace_baseline", _boom_restore)
+    dst_fail = tmp_path / "b6_rec_dst"
+    dst_fail.mkdir()
+    with pytest.raises(MigrationRecoveryRequiredError):
+        coord.migrate_task(t_b5["task_id"], "direct_llm", restore_to_workdir=str(dst_fail), background=False)
+    assert store.get_task(t_b5["task_id"])["status"] == "recovery_required"
+    with pytest.raises(MigrationRecoveryRequiredError, match="recovery_required"):
+        coord.migrate_task(t_b5["task_id"], "direct_llm", background=False)
+    acked = coord.acknowledge_recovery(t_b5["task_id"], note="人工已核验工作区")
+    assert acked["status"] == "interrupted_recoverable"

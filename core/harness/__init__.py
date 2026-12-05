@@ -1,6 +1,6 @@
 """统一可编辑 Harness 控制面公开接口。"""
 from .models import (
-    ALLOWED_HOOK_ACTIONS, EXTENDED_WIDGET_TYPES, HARNESS_SCHEMA_VERSION,
+    ALLOWED_COMPOSER_TOOLBAR_IDS, ALLOWED_HOOK_ACTIONS, EXTENDED_WIDGET_TYPES, HARNESS_SCHEMA_VERSION,
     ISOLATION_RANK, WorkspaceUIConfig, ExecutionHarnessConfig, HarnessError, HarnessSecurityError,
     HarnessValidationError, PermissionApprovalRequired, compute_harness_hash,
     compute_unified_diff, detect_permission_escalations, run_safe_hooks,
@@ -9,7 +9,7 @@ from .models import (
 from .store import UnifiedHarnessStore, get_unified_harness_store, spill_tool_output_if_needed
 
 __all__ = [
-    "ALLOWED_HOOK_ACTIONS", "EXTENDED_WIDGET_TYPES", "HARNESS_SCHEMA_VERSION",
+    "ALLOWED_COMPOSER_TOOLBAR_IDS", "ALLOWED_HOOK_ACTIONS", "EXTENDED_WIDGET_TYPES", "HARNESS_SCHEMA_VERSION",
     "ISOLATION_RANK", "WorkspaceUIConfig", "ExecutionHarnessConfig", "HarnessError", "HarnessSecurityError",
     "HarnessValidationError", "PermissionApprovalRequired", "compute_harness_hash",
     "compute_unified_diff", "detect_permission_escalations", "run_safe_hooks",

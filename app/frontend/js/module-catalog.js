@@ -16,6 +16,8 @@
     domains: [],
     modules: [],
     faultDomains: {},
+    allowedNavIds: [...FALLBACK_NAV],
+    allowedToolbarIds: [...FALLBACK_TOOLS],
     loaded: false,
     error: '',
     updatedAt: '',
@@ -31,8 +33,9 @@
   }
 
   function getNavItems() {
+    const allowedSet = new Set(state.allowedNavIds);
     if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') {
-      return FALLBACK_NAV.map(id => ({ id, label: id, zone: 'sidebar' }));
+      return state.allowedNavIds.map(id => ({ id, label: id, zone: 'sidebar' }));
     }
     const found = [];
     const seen = new Set();
@@ -43,14 +46,15 @@
     for (const [zone, sel] of selectors) {
       for (const el of document.querySelectorAll(sel)) {
         const id = el.id;
-        if (!id || seen.has(id) || id === 'btn-new' || id === 'btn-settings' || id === 'btn-theme') continue;
+        // 严格与后端允许保存的导航集合取交集，避免前端暴露无法保存的 DOM 节点
+        if (!id || seen.has(id) || !allowedSet.has(id)) continue;
         seen.add(id);
         const span = typeof el.querySelector === 'function' ? el.querySelector('span') : null;
         const label = (span?.textContent || el.textContent || el.getAttribute?.('aria-label') || id).trim();
         found.push({ id, label, zone });
       }
     }
-    return found.length ? found : FALLBACK_NAV.map(id => ({ id, label: id, zone: 'sidebar' }));
+    return found.length ? found : state.allowedNavIds.map(id => ({ id, label: id, zone: 'sidebar' }));
   }
 
   function getNavIds() {
@@ -58,18 +62,19 @@
   }
 
   function getToolbarIds() {
+    const allowedSet = new Set(state.allowedToolbarIds);
     if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') {
-      return [...FALLBACK_TOOLS];
+      return [...state.allowedToolbarIds];
     }
     const found = [];
     const seen = new Set();
     for (const el of document.querySelectorAll('#composer .composer-toolbar .left button')) {
-      if (el.id && !seen.has(el.id)) {
+      if (el.id && !seen.has(el.id) && allowedSet.has(el.id)) {
         seen.add(el.id);
         found.push(el.id);
       }
     }
-    return found.length ? found : [...FALLBACK_TOOLS];
+    return found.length ? found : [...state.allowedToolbarIds];
   }
 
   async function refresh() {
@@ -77,15 +82,32 @@
     if (typeof fetch !== 'function') return getState();
     inflight = (async () => {
       try {
-        const resp = await fetch('/api/architecture/domains', { credentials: 'same-origin' });
-        const data = await resp.json();
-        if (!resp.ok) throw new Error(data?.detail || `HTTP ${resp.status}`);
-        state.domains = Array.isArray(data.domains) ? data.domains : [];
-        state.modules = Array.isArray(data.modules) ? data.modules : [];
-        state.faultDomains = (data.fault_domains && typeof data.fault_domains === 'object') ? data.fault_domains : {};
-        state.loaded = true;
-        state.error = '';
-        state.updatedAt = new Date().toISOString();
+        const [domResp, harnessResp] = await Promise.allSettled([
+          fetch('/api/architecture/domains', { credentials: 'same-origin' }),
+          fetch('/api/unified-harness/active', { credentials: 'same-origin' }),
+        ]);
+        if (domResp.status === 'fulfilled') {
+          const data = await domResp.value.json();
+          if (!domResp.value.ok) throw new Error(data?.detail || `HTTP ${domResp.value.status}`);
+          state.domains = Array.isArray(data.domains) ? data.domains : [];
+          state.modules = Array.isArray(data.modules) ? data.modules : [];
+          state.faultDomains = (data.fault_domains && typeof data.fault_domains === 'object') ? data.fault_domains : {};
+          state.loaded = true;
+          state.error = '';
+          state.updatedAt = new Date().toISOString();
+        } else {
+          throw domResp.reason;
+        }
+        if (harnessResp.status === 'fulfilled' && harnessResp.value.ok) {
+          const hData = await harnessResp.value.json();
+          const meta = hData?.schema_meta || {};
+          if (Array.isArray(meta.allowed_nav_ids) && meta.allowed_nav_ids.length) {
+            state.allowedNavIds = [...meta.allowed_nav_ids];
+          }
+          if (Array.isArray(meta.allowed_toolbar_ids) && meta.allowed_toolbar_ids.length) {
+            state.allowedToolbarIds = [...meta.allowed_toolbar_ids];
+          }
+        }
       } catch (err) {
         state.error = err?.message || '读取领域目录失败';
       } finally {
@@ -106,7 +128,7 @@
     return JSON.parse(JSON.stringify(list));
   }
 
-  function onChange(fn) {
+  function subscribeCatalog(fn) {
     if (typeof fn !== 'function') return () => {};
     listeners.add(fn);
     return () => listeners.delete(fn);
@@ -127,7 +149,7 @@
     getNavIds,
     getNavItems,
     getToolbarIds,
-    onChange,
+    onChange: subscribeCatalog,
     getState,
   });
 

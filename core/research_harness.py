@@ -162,10 +162,23 @@ class ResearchToolRegistry:
         self._execution_harness = execution_harness
         self._harness_store = harness_store
         self._approved_tools: set[str] = {str(t) for t in (approved_tools or ())}
+        self._single_use_approvals: set[tuple[str, str, str]] = set()
         self._approval_callback = approval_callback
+        self._harness_version_hash = str(getattr(execution_harness, "version_hash", "") or "")
         self.policy_audit_log: list[dict[str, Any]] = []
         for tool in tools:
             self.register(tool)
+
+    @staticmethod
+    def _approval_fingerprint(name: str, arguments: Any, version_hash: str = "") -> tuple[str, str, str]:
+        import hashlib as _hl
+        canonical = json.dumps(arguments if isinstance(arguments, dict) else {}, sort_keys=True, ensure_ascii=False, default=str)
+        return (str(name), _hl.sha256(canonical.encode("utf-8")).hexdigest(), str(version_hash or ""))
+
+    def approve_once(self, name: str, arguments: dict, *, version_hash: str = "") -> None:
+        """签发绑定工具名、参数哈希与版本哈希的一次性调用授权（执行一次后立即作废）。"""
+        vh = version_hash or self._harness_version_hash
+        self._single_use_approvals.add(self._approval_fingerprint(name, arguments, vh))
 
     def register(self, tool: ResearchTool) -> None:
         if tool.name in self._tools:
@@ -283,8 +296,16 @@ class ResearchToolRegistry:
                 self._record_audit(name, "denied", "policy_write_forbidden")
                 return False, "Harness 策略禁止该工具执行写入操作", "策略禁止写入"
             if pol.get("require_approval") is True:
-                approved = name in self._approved_tools
-                if not approved and callable(self._approval_callback):
+                fp = self._approval_fingerprint(name, arguments, self._harness_version_hash)
+                approved = False
+                if fp in self._single_use_approvals:
+                    self._single_use_approvals.discard(fp)
+                    approved = True
+                elif name in self._approved_tools:
+                    # 消费一次性工具名授权，避免跨参数无限复用
+                    self._approved_tools.discard(name)
+                    approved = True
+                elif callable(self._approval_callback):
                     approved = bool(self._approval_callback(name, arguments if isinstance(arguments, dict) else {}))
                 if not approved:
                     self._record_audit(name, "denied", "approval_required")
@@ -303,6 +324,10 @@ class ResearchToolRegistry:
             self._record_audit(name, "denied", "validation_failed")
             return False, _cap(message, tool.max_output_chars), _cap(message, 120)
         started = time.monotonic()
+        # 避免已由 Registry.execute 鉴权后的调用在 _wrapped_handler 内重复触发审批回调
+        token_flag = getattr(tool.handler, "_ra_bypass_inner_approval", None)
+        if token_flag is not None:
+            token_flag.active = True
         try:
             result = _run_handler(tool.handler, arguments, cancel_event=cancel_event, timeout=timeout)
             if not isinstance(result, _ToolResult):
@@ -364,6 +389,9 @@ class ResearchToolRegistry:
             logger.debug("科研工具 %s 执行失败：%s", name, type(exc).__name__)
             message = f"{tool.label}失败（{type(exc).__name__}）"
             return False, _cap(message, tool.max_output_chars), _cap(message, 120)
+        finally:
+            if token_flag is not None:
+                token_flag.active = False
 
 
 def _check_cancel(cancel_event) -> None:
@@ -375,30 +403,42 @@ def _run_handler(handler, arguments, *, cancel_event=None, timeout=None):
     _check_cancel(cancel_event)
     if timeout is not None and timeout <= 0:
         raise TimeoutError
+    force_external = getattr(handler, "_ra_enforce_external_timeout", False) is True and timeout is not None
     runtime = {key: value for key, value in {"cancel_event": cancel_event, "timeout": timeout}.items()
                if value is not None and key not in arguments}
     options = supported_kwargs(handler, runtime) if runtime else {}
-    if options.keys() == runtime.keys():
+    if not force_external and options.keys() == runtime.keys():
         result = handler(**arguments, **options)
         _check_cancel(cancel_event)
         return result
 
-    # 旧的只读 I/O 调用没有取消接口，停止等待后由其自身的 I/O 超时收尾。
+    # 外部硬截止监督：超时立即触发本地取消信号，停止等待并通知合作型 handler 中止后续副作用。
+    local_cancel = threading.Event()
+    if cancel_event is not None and cancel_event.is_set():
+        local_cancel.set()
+    run_options = dict(options)
+    if "cancel_event" in run_options:
+        run_options["cancel_event"] = local_cancel
     reply = Queue(maxsize=1)
 
     def run():
         try:
+            if local_cancel.is_set():
+                return
             _check_cancel(cancel_event)
-            reply.put((handler(**arguments, **options), None))
+            reply.put((handler(**arguments, **run_options), None))
         except BaseException as exc:
             reply.put((None, exc))
 
     deadline = time.monotonic() + timeout if timeout is not None else math.inf
-    threading.Thread(target=run, daemon=True).start()
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
     while True:
         _check_cancel(cancel_event)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            local_cancel.set()
+            worker.join(timeout=0.05)
             raise TimeoutError
         try:
             result, error = reply.get(timeout=min(_TOOL_POLL, remaining))
@@ -1255,6 +1295,7 @@ def _apply_execution_harness_to_tools(
         )
         if needs_wrapper:
             orig_handler = handler
+            bypass_flag = threading.local()
 
             def _wrapped_handler(
                 *args,
@@ -1268,9 +1309,10 @@ def _apply_execution_harness_to_tools(
                 _post_hooks=post_hooks,
                 _approved=approved_set,
                 _approval_cb=approval_callback,
+                _bypass=bypass_flag,
                 **kwargs,
             ):
-                if _pol is not None:
+                if _pol is not None and not getattr(_bypass, "active", False):
                     if _pol.get("enabled") is False:
                         return _ToolResult("Harness 策略已禁用该工具", "策略已禁用", False)
                     requests_write = (not _read_only) or (
@@ -1323,6 +1365,8 @@ def _apply_execution_harness_to_tools(
                 return res
 
             _wrapped_handler._ra_harness_wrapped = True
+            _wrapped_handler._ra_enforce_external_timeout = True
+            _wrapped_handler._ra_bypass_inner_approval = bypass_flag
             handler = _wrapped_handler
         filtered.append(ResearchTool(
             tool.name, tool.label, tool.description, tool.input_schema,
@@ -1495,12 +1539,24 @@ def _elapsed_ms(started: float) -> int:
     return round((time.monotonic() - started) * 1000)
 
 
-def _dynamic_stream(client, system, user, registry, control, options):
+def _dynamic_stream(client, system, user, registry, control, options, *, max_tool_calls: int = 0, token_budget_limit: int = 0):
     previews = {}
     outcomes = defaultdict(deque)
+    call_count = 0
+    total_usage: dict[str, Any] = {}
 
     def executor(name: str, arguments: dict, *, cancel_event=None, timeout=None) -> tuple[bool, str]:
+        nonlocal call_count
         _check(control)
+        call_count += 1
+        if max_tool_calls > 0 and call_count > max_tool_calls:
+            msg = f"超出动态工具调用上限（{max_tool_calls}）"
+            outcomes[name].append(("工具调用上限", 0, registry.arguments_preview(name, arguments)))
+            return False, msg
+        if token_budget_limit > 0 and _used_tokens(total_usage) >= token_budget_limit:
+            msg = f"已超出 Token 预算上限（{token_budget_limit}）"
+            outcomes[name].append(("Token 预算上限", 0, registry.arguments_preview(name, arguments)))
+            return False, msg
         started = time.monotonic()
         if cancel_event is None:
             cancel_event = getattr(control, "stopped", None)
@@ -1512,6 +1568,8 @@ def _dynamic_stream(client, system, user, registry, control, options):
     for evt in client.iter_chat_full(system, user, **options,
                                     dynamic_tools=registry.dynamic_tool_specs(), tool_executor=executor):
         _check(control)
+        if isinstance(evt, dict) and isinstance(evt.get("usage"), dict):
+            _sum_usage(total_usage, evt["usage"])
         frame = (evt or {}).get("tool_event")
         if not frame:
             yield evt
@@ -1920,7 +1978,12 @@ def run_research_harness_stream(
         system += "\n" + write_inst
     _check(stream_control)
     if dynamic:
-        yield from _dynamic_stream(client, system, user_text, registry, stream_control, legacy_options)
+        dyn_max_calls = (max_steps * max_calls_per_step) if (_pinned_exec is not None and not _pinned_factory) else 0
+        yield from _dynamic_stream(
+            client, system, user_text, registry, stream_control, legacy_options,
+            max_tool_calls=dyn_max_calls,
+            token_budget_limit=token_budget_limit,
+        )
         return
 
     if type(max_steps) is not int or max_steps < 1:

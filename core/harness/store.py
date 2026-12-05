@@ -292,7 +292,17 @@ class UnifiedHarnessStore:
         return self.publish_version(execution=bundle["execution"], workspace=bundle["workspace"], source="bundle_import", approval_token=approval_token)
 
     def sync_workspace_spec(self, spec, *, title="同步既有工作台") -> dict:
-        workspace = sanitize_workspace_config(spec)
+        """同步旧领域工作台 spec 到统一 Harness 的 workspace 命名空间，保留已有扩展界面字段且绝不触及 execution。"""
+        current_ws = self.get_active()["workspace"]
+        incoming = spec.to_dict() if hasattr(spec, "to_dict") else dict(spec or {})
+        merged = copy.deepcopy(current_ws)
+        for key in ("visual", "nav_overrides", "widgets", "composer", "inject_redlines_into_chat"):
+            if key in incoming:
+                merged[key] = copy.deepcopy(incoming[key])
+            elif not incoming:
+                # 显式空 spec（reset）时仅重置基础工作台配置，保留用户扩展偏好
+                merged.pop(key, None)
+        workspace = sanitize_workspace_config(merged)
         return self._publish(workspace=workspace, title=title, source="legacy_workspace_sync")
 
     def spill_tool_output_if_needed(self, output: str, *, cap: int, tool_name: str) -> dict:

@@ -45,6 +45,14 @@ class MigrationIntegrityError(MigrationError):
     """内容或 schema 无效。"""
 
 
+class MigrationRecoveryRequiredError(MigrationError):
+    """恢复或回滚不完整，工作区需要人工核验与显式恢复确认后方可续跑。"""
+
+    def __init__(self, message: str, *, rollback_errors: list[str] | None = None):
+        super().__init__(message)
+        self.rollback_errors = list(rollback_errors or [])
+
+
 def _now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -372,23 +380,31 @@ def restore_workspace_baseline(baseline: WorkspaceBaseline | dict, target_dir: s
             if p.exists():
                 p.unlink()
                 deleted.append(name)
-    except Exception:
-        # 完整回滚：撤销 Git 补丁、删除新写入文件、还原全部备份文件与权限位
+    except Exception as orig_exc:
+        # 完整回滚并逐项核验每一步补偿结果；任一回滚失败不得吞掉，必须升级为 recovery_required
+        rollback_errors: list[str] = []
         if patch_applied and git and clean and same_head:
-            _git(root, 'reset', '--hard', 'HEAD', check=False)
+            reset_res = _git(root, 'reset', '--hard', 'HEAD', check=False)
+            if reset_res.returncode != 0:
+                rollback_errors.append(f'git reset --hard HEAD 失败（rc={reset_res.returncode}）')
         for p in reversed(created_paths):
             try:
                 p.unlink(missing_ok=True)
-            except OSError:
-                pass
+            except OSError as rb_exc:
+                rollback_errors.append(f'删除新建文件失败 {p.name}: {rb_exc}')
         for name, (orig_bytes, orig_mode) in backups.items():
             p = _path(root, name)
             try:
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(orig_bytes)
                 os.chmod(p, orig_mode)
-            except OSError:
-                pass
+            except OSError as rb_exc:
+                rollback_errors.append(f'还原备份文件失败 {name}: {rb_exc}')
+        if rollback_errors:
+            raise MigrationRecoveryRequiredError(
+                f'恢复失败（{orig_exc}）且事务回滚存在 {len(rollback_errors)} 项未完成，工作区已标记为 recovery_required',
+                rollback_errors=rollback_errors,
+            ) from orig_exc
         raise
 
     restore_mode = 'git_workspace_equivalent' if (clean and same_head and (use_patch or not b.staged_files)) else 'file_snapshot_restore'
@@ -675,8 +691,9 @@ class TaskExecutionCoordinator:
             return '', None
         try:
             return self.harness_store.snapshot_for_run()
-        except Exception:
-            return '', None
+        except Exception as exc:
+            # Fail-closed：配置了 Unified Harness 但读取失败时绝不静默放行
+            raise MigrationError(f'无法读取 Unified Harness 配置，安全起见已拒绝执行：{type(exc).__name__}') from exc
 
     def _task(self, task_id):
         task = self.store.get_task(task_id)
@@ -685,11 +702,11 @@ class TaskExecutionCoordinator:
         return task
 
     def _evaluate_harness_policy(self, exec_cfg, executor_id: str, *, allow_write: bool, require_isolation: bool):
-        """共享策略评估器：任何入口都不得低于已锁定的 Unified Harness 隔离、执行器白名单与预算要求。"""
+        """共享策略评估器：空白名单即拒绝全部执行器；任何入口都不得降低已锁定的 Harness 要求。"""
         if exec_cfg is None:
             return require_isolation, 'none'
         enabled_execs = getattr(exec_cfg, 'enabled_executors', None)
-        if enabled_execs is not None and len(enabled_execs) > 0 and executor_id not in enabled_execs:
+        if enabled_execs is not None and executor_id not in enabled_execs:
             raise MigrationError(f'Unified Harness 策略禁止使用执行器：{executor_id}')
         req_level = str(getattr(exec_cfg, 'require_isolation_level', 'none') or 'none')
         effective_isolation = bool(require_isolation) or (req_level != 'none')
@@ -721,7 +738,8 @@ class TaskExecutionCoordinator:
                 )
         return executor
 
-    def _launch(self, task, executor, prompt, *, system_prompt='', timeout=240., llm_client=None, background=True):
+    def _launch(self, task, executor, prompt, *, system_prompt='', timeout=240., llm_client=None,
+                execution_harness=None, harness_version_hash='', background=True):
         tid, gen = task['task_id'], task['lease_generation']
         cancel, stopped = threading.Event(), threading.Event()
         entry = dict(cancel_event=cancel, stopped_event=stopped, thread=None, lease_generation=gen)
@@ -735,16 +753,21 @@ class TaskExecutionCoordinator:
                     raise MigrationError('执行器没有 execute/run 接口')
                 kwargs = dict(goal=prompt, prompt=prompt, workdir=task['workdir'], allow_write=bool(task['allow_write']),
                               model=task['model'], system_prompt=system_prompt, timeout=timeout, cancel_event=cancel,
-                              llm_client=llm_client, lease_generation=gen, task_id=tid)
+                              llm_client=llm_client, lease_generation=gen, task_id=tid,
+                              execution_harness=execution_harness, harness_version_hash=harness_version_hash)
                 signature = inspect.signature(method)
                 if not any(p.kind == p.VAR_KEYWORD for p in signature.parameters.values()):
                     kwargs = {k: v for k, v in kwargs.items() if k in signature.parameters}
                 if 'request' in signature.parameters:
                     from core.execution.adapter import ExecutionRequest
-                    request = ExecutionRequest(task=prompt, workdir=task['workdir'],
-                                               allow_write=bool(task['allow_write']), model=task['model'],
-                                               system_prompt=system_prompt, timeout=timeout,
-                                               cancel_event=cancel, llm_client=llm_client)
+                    request = ExecutionRequest(
+                        task=prompt, workdir=task['workdir'],
+                        allow_write=bool(task['allow_write']), model=task['model'],
+                        system_prompt=system_prompt, timeout=timeout,
+                        cancel_event=cancel, llm_client=llm_client,
+                        execution_harness=execution_harness,
+                        harness_version_hash=harness_version_hash,
+                    )
                     result = method(request)
                 else:
                     result = method(**kwargs)
@@ -821,8 +844,11 @@ class TaskExecutionCoordinator:
                 system_prompt=system_prompt,
             )
             task['lease_generation'] = gen
-            return self._launch(task, executor, goal, system_prompt=system_prompt, timeout=timeout,
-                                llm_client=llm_client, background=background)
+            return self._launch(
+                task, executor, goal, system_prompt=system_prompt, timeout=timeout,
+                llm_client=llm_client, execution_harness=exec_cfg, harness_version_hash=ver_hash,
+                background=background,
+            )
 
     def stop_task(self, task_id, *, wait_timeout=10.0):
         entry = self._active.get(task_id)
@@ -911,12 +937,29 @@ class TaskExecutionCoordinator:
         self.store.save_envelope(env)
         return env
 
+    def acknowledge_recovery(self, task_id, *, note: str = '') -> dict:
+        """人工核验并确认工作区恢复完成后，解除 recovery_required 阻断状态。"""
+        with self._lock:
+            t = self._task(task_id)
+            if t['status'] != 'recovery_required':
+                return t
+            self.store.update_task_if_lease_matches(task_id, t['lease_generation'], status='interrupted_recoverable', error='')
+            with self.store._connect() as c:
+                self.store._event(c, task_id, 'recovery_acknowledged', {'note': _redact(note)})
+            return self._task(task_id)
+
     def migrate_task(self, task_id, target_executor, *, extra_instruction='', allow_write=None, model='', timeout=240.,
                      require_isolation=False, restore_to_workdir=None, require_git_equivalence=False,
+                     require_isolated_handoff=False,
                      include_untracked=None, artifact_paths=None,
                      llm_client=None, wait_stop_timeout=10., background=True):
         with self._lock:
             t = self._task(task_id)
+            if t['status'] == 'recovery_required':
+                raise MigrationRecoveryRequiredError('任务处于 recovery_required 状态，须先核验工作区并确认恢复后方可继续迁移')
+            if require_isolated_handoff:
+                if not restore_to_workdir or str(Path(restore_to_workdir).resolve()) == t['workdir']:
+                    raise MigrationConflictError('开启隔离工作区交接（require_isolated_handoff）时，必须指定独立的新目标目录')
             write = bool(t['allow_write']) if allow_write is None else allow_write
             ver_hash, exec_cfg = self._active_harness_snapshot()
             eff_iso, min_iso_level = self._evaluate_harness_policy(
@@ -927,9 +970,9 @@ class TaskExecutionCoordinator:
             with self.store._connect() as c:
                 c.execute('BEGIN IMMEDIATE')
                 claimed = c.execute("UPDATE migration_tasks SET status='migrating' WHERE task_id=? "
-                                    "AND lease_generation=? AND status != 'migrating'", (task_id, gen))
+                                    "AND lease_generation=? AND status NOT IN ('migrating','recovery_required')", (task_id, gen))
                 if claimed.rowcount != 1:
-                    raise MigrationLeaseError('并发迁移冲突')
+                    raise MigrationLeaseError('并发迁移冲突或任务需先恢复确认')
             stopped_old = False
             try:
                 if t['status'] == 'running' or task_id in self._active:
@@ -973,6 +1016,16 @@ class TaskExecutionCoordinator:
                         require_git_equivalence=require_git_equivalence,
                     )
                 new_gen = self.store.try_advance_lease(task_id, gen, new_status='running', target_executor=target_executor)
+            except MigrationRecoveryRequiredError as exc:
+                self.store.update_task_if_lease_matches(
+                    task_id, gen, status='recovery_required', error=_redact(str(exc))
+                )
+                with self.store._connect() as c:
+                    self.store._event(c, task_id, 'recovery_required', {
+                        'error': _redact(str(exc)),
+                        'rollback_errors': exc.rollback_errors,
+                    })
+                raise
             except Exception as exc:
                 fallback_status = 'stopped' if stopped_old else (
                     t['status'] if t['status'] != 'migrating' else 'interrupted_recoverable'
@@ -986,9 +1039,12 @@ class TaskExecutionCoordinator:
                 updates['harness_version_hash'] = ver_hash
             self.store.update_task_if_lease_matches(task_id, new_gen, **updates)
             sys_prompt = self._contexts.get(task_id, {}).get('system_prompt', '')
-            return self._launch(self._task(task_id), executor, envelope.render_handoff_prompt(),
-                                system_prompt=sys_prompt, timeout=timeout,
-                                llm_client=llm_client, background=background)
+            return self._launch(
+                self._task(task_id), executor, envelope.render_handoff_prompt(),
+                system_prompt=sys_prompt, timeout=timeout, llm_client=llm_client,
+                execution_harness=exec_cfg, harness_version_hash=ver_hash,
+                background=background,
+            )
 
     def export_bundle(self, task_id, *, envelope_id=None):
         t = self._task(task_id)

@@ -160,8 +160,14 @@ def test_workflow_formats_lossy_blocking_and_security_gates(tmp_path):
     assert wf_commit["asset"]["validation_receipt"]["dry_run_executed"] is False
     with pytest.raises(AssetValidationError, match="沙箱试跑"):
         store.publish("workflow", wf_id)
+    # 含技能步骤且缺少真实 step_runner 时不得签发 dry_run_ok=True，也不可发布
+    with pytest.raises(AssetValidationError, match="step_runner"):
+        store.validate_and_dry_run("workflow", wf_id, sample_params={"topic": "diffusion"}, registered_skills={"arxiv_search"})
     wf_validated = store.validate_and_dry_run(
-        "workflow", wf_id, sample_params={"topic": "diffusion"}, registered_skills={"arxiv_search"}
+        "workflow", wf_id,
+        sample_params={"topic": "diffusion"},
+        registered_skills={"arxiv_search"},
+        step_runner=lambda step, params, ctx: {"ok": True, "output": f"exec:{step['id']}:{params}"},
     )
     assert wf_validated.validation_receipt["dry_run_executed"] is True
     assert wf_validated.validation_receipt["dry_run_ok"] is True
@@ -345,7 +351,10 @@ def test_workflow_patch_syncs_steps_windows_fallback_and_crlf_auto_detection(tmp
     assert "核对指标" in edited.steps[1]["prompt"]
 
     validated = store.validate_and_dry_run(
-        "workflow", wf_id, sample_params={"topic": "diffusion"}, registered_skills={"arxiv_search"}
+        "workflow", wf_id,
+        sample_params={"topic": "diffusion"},
+        registered_skills={"arxiv_search"},
+        step_runner=lambda step, params, ctx: {"ok": True, "output": f"ok:{step['id']}"},
     )
     assert validated.lifecycle_state == "validated"
     assert validated.validation_receipt["dry_run_executed"] is True
@@ -408,8 +417,17 @@ def test_b7_m1_true_dry_run_receipt_and_semantic_extraction(tmp_path):
 
     # B7-1: 缺少必填参数 topic 时试跑必须失败，不得伪造 dry_run_ok=True
     with pytest.raises(AssetValidationError, match="沙箱试跑未通过"):
-        store.validate_and_dry_run("workflow", wf_id, sample_params={}, registered_skills={"arxiv_search"})
+        store.validate_and_dry_run(
+            "workflow", wf_id, sample_params={}, registered_skills={"arxiv_search"},
+            step_runner=lambda step, params, ctx: {"ok": True, "output": "ok"},
+        )
     assert store.get("workflow", wf_id).lifecycle_state == "draft"
+
+    # B7-1b: 无 step_runner 时含技能步骤的 workflow 必须被拒，不得发布
+    with pytest.raises(AssetValidationError, match="step_runner"):
+        store.validate_and_dry_run("workflow", wf_id, sample_params={"topic": "kv-cache"}, registered_skills={"arxiv_search"})
+    with pytest.raises(AssetValidationError, match="沙箱试跑"):
+        store.publish("workflow", wf_id)
 
     # B7-2: 步骤执行器返回失败时试跑必须失败
     with pytest.raises(AssetValidationError, match="沙箱试跑未通过"):
@@ -482,3 +500,42 @@ def test_b7_m1_true_dry_run_receipt_and_semantic_extraction(tmp_path):
     )
     assert only_unknown.can_commit is False
     assert only_unknown.unsupported_nodes
+
+    # B7 生产 API 闭环：不注入任何假 runner，真实走 init_router_registry() 执行 bibtex_manager 技能并通过试跑发布
+    prod_wf_yaml = """name: prod_bibtex_check
+description: 真实生产试跑工作流
+params:
+  bib_text:
+    type: string
+    required: true
+steps:
+  - id: bib_step
+    type: skill
+    skill: bibtex_manager
+    params:
+      input: "${bib_text}"
+"""
+    prod_store = AssetStore(root=tmp_path / "b7_prod_api")
+    prod_app = FastAPI()
+    register_assets_routes(prod_app, store=prod_store)  # 不传 dry_run_step_runner，走真实生产执行器
+    prod_client = TestClient(prod_app, base_url="http://127.0.0.1:7860")
+    hdrs = {"Origin": "http://127.0.0.1:7860"}
+    r_c = prod_client.post("/api/assets/import/commit", headers=hdrs, json={"content": prod_wf_yaml, "kind": "workflow"})
+    assert r_c.status_code == 200, r_c.text
+    prod_id = r_c.json()["asset"]["asset_id"]
+    assert prod_client.post(f"/api/assets/workflow/{prod_id}/publish", headers=hdrs).status_code == 422
+    sample_bib = tmp_path / "sample.bib"
+    sample_bib.write_text(
+        "@article{vaswani2017,\n  title={Attention Is All You Need},\n  author={Vaswani, Ashish},\n  year={2017}\n}\n",
+        encoding="utf-8",
+    )
+    r_v = prod_client.post(
+        f"/api/assets/workflow/{prod_id}/validate",
+        headers=hdrs,
+        json={"sample_params": {"bib_text": str(sample_bib)}},
+    )
+    assert r_v.status_code == 200, r_v.text
+    prod_receipt = r_v.json()["asset"]["validation_receipt"]["dry_run_receipt"]
+    assert prod_receipt["all_passed"] is True
+    assert prod_receipt["tool_events"][0]["skill"] == "bibtex_manager"
+    assert prod_client.post(f"/api/assets/workflow/{prod_id}/publish", headers=hdrs).status_code == 200

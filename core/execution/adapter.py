@@ -89,6 +89,8 @@ class ExecutionRequest:
     on_chunk: Callable[[str, str], None] | None = None
     on_tool_event: Callable[[dict], None] | None = None
     llm_client: Any = None
+    execution_harness: Any = None
+    harness_version_hash: str = ''
 
 
 @dataclass
@@ -352,20 +354,44 @@ class DirectLLMAdapter(ExecutorAdapter):
                 client = _bounded(self.client_factory, check)
             if client is None:
                 raise ValueError('未配置 HTTP LLM 客户端')
+            cfg = request.execution_harness
+            eff_max_steps = request.max_tool_steps
+            token_budget_limit = 0
+            tool_policies = {}
+            extra_sys = []
+            if cfg is not None:
+                if isinstance(getattr(cfg, 'max_steps', None), int) and cfg.max_steps >= 1:
+                    eff_max_steps = min(eff_max_steps, cfg.max_steps)
+                if isinstance(getattr(cfg, 'token_budget_limit', None), int) and cfg.token_budget_limit > 0:
+                    token_budget_limit = cfg.token_budget_limit
+                tool_policies = getattr(cfg, 'tool_policies', None) or {}
+                if getattr(cfg, 'identity_prompt', ''):
+                    extra_sys.append(str(cfg.identity_prompt))
+                if getattr(cfg, 'custom_rules', None):
+                    extra_sys.append('Harness 规则：\n' + '\n'.join(f'- {r}' for r in cfg.custom_rules))
             sandbox = WorkspaceToolSandbox(request.workdir, request.allow_write)
-            system = request.system_prompt + '\n仅使用提供的工作区工具。文本工具协议：```tool_call\n' + (
+            visible_specs = [
+                sp for sp in sandbox.tool_specs()
+                if not (
+                    isinstance(tool_policies.get(sp.get('name') or (sp.get('function') or {}).get('name')), dict)
+                    and tool_policies[sp.get('name') or (sp.get('function') or {}).get('name')].get('enabled') is False
+                )
+            ]
+            sys_prefix = '\n\n'.join(p for p in [request.system_prompt, *extra_sys] if p)
+            system = sys_prefix + '\n仅使用提供的工作区工具。文本工具协议：```tool_call\n' + (
                 '{"tool":"read_file","arguments":{"path":"file.txt"}}\n```\n工具定义：'
-                + json.dumps(sandbox.tool_specs(), ensure_ascii=False)
+                + json.dumps(visible_specs, ensure_ascii=False)
             )
             messages = [{'role': 'user', 'content': _prompt(request)}]
             steps = 0
+            total_tokens_used = 0
             while True:
                 check()
                 method = getattr(client, 'iter_turn_with_tools', None) or getattr(client, 'chat_with_tools', None)
                 native = callable(method)
                 if native:
                     response = _bounded(lambda: _invoke(
-                        method, system=system, messages=messages, tools=sandbox.tool_specs(),
+                        method, system=system, messages=messages, tools=visible_specs,
                         model=request.model, timeout=max(0.01, request.timeout - (time.monotonic() - started)),
                         cancel_event=request.cancel_event,
                     ), check)
@@ -391,7 +417,15 @@ class DirectLLMAdapter(ExecutorAdapter):
                     text += fragment
                     thought = str(part.get('thinking') or '')
                     result.thinking += thought
-                    result.usage.update(part.get('usage') or {})
+                    part_usage = part.get('usage') or {}
+                    result.usage.update(part_usage)
+                    if isinstance(part_usage.get('total_tokens'), int):
+                        total_tokens_used += part_usage['total_tokens']
+                    else:
+                        total_tokens_used += sum(
+                            int(part_usage.get(k, 0)) for k in ('prompt_tokens', 'completion_tokens', 'input_tokens', 'output_tokens')
+                            if isinstance(part_usage.get(k), int)
+                        )
                     result.model = part.get('model') or result.model
                     calls.extend(part.get('tool_calls') or [])
                     if request.on_chunk:
@@ -413,18 +447,28 @@ class DirectLLMAdapter(ExecutorAdapter):
                     result.output = _clean(text, 100000)
                     result.ok, result.status = True, 'ok'
                     break
+                if token_budget_limit > 0 and total_tokens_used >= token_budget_limit:
+                    raise ValueError(f'已超出 Unified Harness Token 预算上限（{token_budget_limit}）')
                 messages.append({'role': 'assistant', 'content': text,
                                  **({'tool_calls': calls} if native else {})})
                 for call in calls:
                     check()
-                    if steps >= request.max_tool_steps:
+                    if steps >= eff_max_steps:
                         raise ValueError('已达到工具调用步数上限')
                     function = call.get('function', call)
                     name = function.get('name') or function.get('tool')
                     arguments = function.get('arguments', {})
                     if isinstance(arguments, str):
                         arguments = json.loads(arguments)
-                    ok, output, error = sandbox.execute(name, arguments)
+                    pol = tool_policies.get(name) if isinstance(tool_policies, dict) else None
+                    if pol is not None and pol.get('enabled') is False:
+                        ok, output, error = False, '', f'Harness 策略已禁用工具：{name}'
+                    elif pol is not None and name == 'write_file' and pol.get('allow_write') is False:
+                        ok, output, error = False, '', 'Harness 策略禁止 write_file 执行写入操作'
+                    elif pol is not None and pol.get('require_approval') is True:
+                        ok, output, error = False, '', f'Harness 策略要求审批后方可执行工具：{name}'
+                    else:
+                        ok, output, error = sandbox.execute(name, arguments)
                     steps += 1
                     event = {'tool': name, 'arguments': _clean(json.dumps(arguments, ensure_ascii=False)),
                              'ok': ok, 'output': output, 'error': error}

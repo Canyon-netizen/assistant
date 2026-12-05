@@ -20,6 +20,7 @@ from .migration import (
     MigrationError,
     MigrationIntegrityError,
     MigrationLeaseError,
+    MigrationRecoveryRequiredError,
     TaskExecutionCoordinator,
     TaskMigrationEnvelope,
     TaskMigrationStore,
