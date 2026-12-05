@@ -19,19 +19,23 @@ def test_repository_consistency():
 
 @pytest.mark.parametrize('dry_run', [True, False])
 def test_bump(tmp_path, dry_run):
+    cur_ver, cur_build = b.read_current_version()
+    major, minor, _ = map(int, cur_ver.split('.'))
+    target_version = f'{major}.{minor + 1}.0'
+    expected_build = b.compute_build_number(target_version, cur_build)
     originals = {}
-    for relative in b._patterns('1.2.0', '120'):
+    for relative in b._patterns(target_version, expected_build):
         source, target = b.ROOT / relative, tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
         originals[relative] = target.read_bytes()
-    result = b.bump_version('1.2.0', root=tmp_path, dry_run=dry_run)
+    result = b.bump_version(target_version, root=tmp_path, dry_run=dry_run)
     assert len(result['files']) == 6
     assert b.check_version_consistency(tmp_path) == []
     if dry_run:
         assert all((tmp_path / p).read_bytes() == data for p, data in originals.items())
     else:
-        assert b.read_current_version(tmp_path) == ('1.2.0', '120')
+        assert b.read_current_version(tmp_path) == (target_version, expected_build)
         assert all((tmp_path / p).read_bytes() != data for p, data in originals.items())
         import re
         assert re.findall(rb'<!--.*?-->', originals['packaging/macos/Info.plist'], re.S) == re.findall(

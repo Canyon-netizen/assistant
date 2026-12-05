@@ -7,6 +7,19 @@ and this project adheres to [Conventional Commits](https://www.conventionalcommi
 
 ---
 
+## [1.2.0] - 2026-12-05 (内置高缓存配额自治推进引擎、安装包全链路闭环与 P1 安全可靠性全面加固)
+
+### Features
+- **M42 内置高缓存配额自治推进引擎（`core/quota_harvester.py` & `core/harvester_planner.py`）**：新增进程内高缓存自治推进与双模式规划器（项目推进优先 → 自动发散探索 + 探索墓地语义去重），在多池配额总控新增「自治推进」标签页，支持 CLI 会话亲和、Anthropic/OpenAI 前缀预热、用户活跃自动让路、定时调度与真实 Token/缓存命中率遥测汇总（#31）。
+- **安装包冻静态全链路闭环（#41）**：macOS/Windows/Linux 打包态点击「启动 MiniMax 守护」自动接管进程内高缓存推进引擎；将 `mcode` 输出解析与夜间论文入库沉入 `core/mcode_result.py` 与 `core/nightly_paper_ingest.py`，打包态点击「立即拉取新论文」改走受控进程内后台线程并彻底消除 `core/paper_scoring.py` 对 `scripts/` 的跨包依赖。
+- **科研效率与自动化升级（M34–M40）**：新增每日 AI 工作简报定时任务与今日待办、飞书日历授权联动、格式化模板中心、软件内 GitHub Issue 反馈入口、PR Gate 自动化合入与三端 Draft 候选发版流水线。
+
+### Security & Reliability
+- **批次 1 安全与并发加固（#36、#37）**：实现权限真实撤销与协作/设置写接口本机同源校验；修复 arXiv 拉取竞态、HTTP 路径边界、状态写锁与异常脱敏；加固模型名校验、子进程取消回收、异步卸载与跨平台 SSH 进程组清理；修复任务线程表内存泄漏、每日扫描重试锁死与并发扫描互斥。
+- **批次 2 安全与可靠性加固（#39、#40）**：修复论文库连接初始化泄漏与删除排他事务 `BEGIN IMMEDIATE` 回滚；加固 Profile 并发原子切换、路径边界与切换日志脱敏；实现监控日志全路径凭据脱敏、原子持久化与阻塞 I/O 异步卸载；补齐 Windows 系统目录拦截、博客 `TLSv1.2` 及 RAG/网页/手稿 `<untrusted_evidence>` 提示注入边界；禁止复用 `partial` 报告、校验矩阵 `paper_ids` 边界，并为 IM 连接器增加永久鉴权错误熔断与抖动退避；全仓 PR CodeQL 零告警清零。
+
+---
+
 ## [1.1.3] - 2026-12-03 (配额总控 UI 视觉重塑、M32 夜间新论文入库与 M34 自定义 CLI 扩展)
 
 ### Features
