@@ -343,6 +343,7 @@ test('手动拉取新论文显示启动、已运行和不可用反馈', async ()
   const started = {status: 'ok', action: 'start', pid: 12345, max_new_papers: 24};
   for (const [result, message, level] of [
     [{...started, already_running: false, log_path: 'ingest.log'}, '已启动新论文拉取（PID 12345，上限 24 篇）。', 'success'],
+    [{...started, already_running: false, engine: 'in_process_nightly_ingest', log_path: 'ingest.log', message: '已在内置引擎启动新论文拉取（上限 24 篇）。'}, '已在内置引擎启动新论文拉取（上限 24 篇）。', 'success'],
     [{...started, already_running: true, message: '新论文拉取已在后台运行中（PID 12345）。'}, '新论文拉取已在后台运行中（PID 12345）。', 'success'],
     [{status: 'unavailable', action: 'start'}, '当前环境不支持该操作。', 'error'],
   ]) {

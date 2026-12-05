@@ -960,7 +960,11 @@ def probe_pool_telemetry(pool_id='minimax_5h', *, data_dir=None) -> dict | None:
     stats = st.get('stats') if isinstance(st.get('stats'), dict) else {}
     lifetime = st.get('lifetime') if isinstance(st.get('lifetime'), dict) else {}
     reset_ts = _timestamp(st.get('next_reset_at'))
-    phase = st.get('phase') if isinstance(st.get('phase'), str) else ('ACTIVE_HARVEST' if is_running else 'IDLE')
+    raw_phase = st.get('phase') if isinstance(st.get('phase'), str) else ''
+    if is_running:
+        phase = raw_phase if raw_phase in ('ACTIVE_HARVEST', 'PAUSED_USER_ACTIVE', 'WAITING_FOR_RESET') else 'ACTIVE_HARVEST'
+    else:
+        phase = raw_phase or 'IDLE'
     reached = bool(st.get('exhausted')) or phase == 'WAITING_FOR_RESET'
     inputs = int(stats.get('input_tokens') or 0)
     cached = int(stats.get('cache_read_tokens') or 0)
@@ -968,7 +972,7 @@ def probe_pool_telemetry(pool_id='minimax_5h', *, data_dir=None) -> dict | None:
     return dict(
         profile_id=pid,
         window_id=st.get('window_id') if type(st.get('window_id')) is int else None,
-        phase='ACTIVE_HARVEST' if is_running else phase,
+        phase=phase,
         running=is_running,
         window_started_ts=started_ts or None,
         next_reset_ts=reset_ts or None,
