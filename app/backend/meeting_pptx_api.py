@@ -1,6 +1,8 @@
 """组会 PPT 的本机模板、版本历史和下载接口。"""
 from __future__ import annotations
 
+from app.backend.config import _safe_client_error
+
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -10,13 +12,17 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
 from app.backend.latex_audit_api import _local_browser
-from app.backend.paper_matrix_api import _desktop_model, _errors
+from app.backend.paper_matrix_api import _desktop_model, _errors as _domain_errors
 from app.backend.research_projects import ProjectStore, identifier
 from core.paths import data_path
 from core.pull_state import current_db_path, same_db
 from mcp_server.state import connect_state
 from reading import matrix, meeting_pptx
 
+
+from app.backend.config import _safe_route_errors
+
+_errors = _safe_route_errors(_domain_errors)
 
 _API = "/api/group-meeting/pptx"
 _MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
@@ -68,7 +74,7 @@ def register_meeting_pptx_routes(app: FastAPI) -> None:
             try:
                 return meeting_pptx.inspect_template(body.template_path)
             except FileNotFoundError as exc:
-                raise LookupError(str(exc)) from exc
+                raise LookupError(_safe_client_error(exc)) from exc
 
     @router.post("/generate")
     def generate(body: GenerateRequest, response: Response) -> dict:
@@ -85,7 +91,7 @@ def register_meeting_pptx_routes(app: FastAPI) -> None:
                         conn, state, **body.model_dump(), client_factory=_model_factory(),
                     ))
             except FileNotFoundError as exc:
-                raise LookupError(str(exc)) from exc
+                raise LookupError(_safe_client_error(exc)) from exc
 
     @router.post("/{deck_id}/revise")
     def revise(deck_id: str, body: ReviseRequest, response: Response) -> dict:
@@ -96,7 +102,7 @@ def register_meeting_pptx_routes(app: FastAPI) -> None:
                     state, deck_id=deck_id, **body.model_dump(), client_factory=_model_factory(),
                 ))
             except FileNotFoundError as exc:
-                raise LookupError(str(exc)) from exc
+                raise LookupError(_safe_client_error(exc)) from exc
 
     @router.get("")
     def history(response: Response, project_id: str | None = None, limit: int = Query(20, ge=1, le=100)) -> dict:

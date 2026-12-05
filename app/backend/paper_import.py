@@ -21,6 +21,8 @@
 """
 from __future__ import annotations
 
+from app.backend.config import _safe_client_error
+
 import hashlib
 import logging
 import os
@@ -135,7 +137,7 @@ def _pdf_title(path: Path, fallback: str) -> Tuple[str, str]:
     try:
         parsed = _parse_pdf(str(path))
     except Exception as exc:  # noqa: BLE001 —— 加密/损坏 PDF 一律显式失败
-        raise UploadError("PDF 解析失败（%s: %s）" % (type(exc).__name__, str(exc)[:160])) from exc
+        raise UploadError(_safe_client_error(exc)) from exc
     title = str(parsed[1] or "").strip() or Path(fallback).stem
     return title, str(parsed[0] or "")
 
@@ -208,7 +210,7 @@ def import_pdf_bytes(data: bytes, filename: str, force: bool = False,
             return {"status": "error",
                     "error": "PDF 没有可抽取的文本层（可能是扫描件），未建立可检索正文。"
                              "请先 OCR 再导入。",
-                    "reason": str(exc)[:300]}
+                    "reason": _safe_client_error(exc)}
         except Exception:
             # 失败要留下可诊断的现场，但不要把半成品当成成功。
             try:
@@ -257,7 +259,7 @@ def register_paper_import_routes(app) -> None:
             result = await run_in_threadpool(import_pdf_bytes, bytes(buffer), filename,
                                             bool(force), bool(embed))
         except UploadError as exc:
-            return {"status": "error", "error": str(exc)}
+            return {"status": "error", "error": _safe_client_error(exc)}
         except Exception as exc:  # noqa: BLE001 —— 导入失败不冒泡成 500
             logger.warning("PDF 导入失败: %s: %s", type(exc).__name__, exc)
             return {"status": "error",

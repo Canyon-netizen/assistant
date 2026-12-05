@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+from app.backend.config import _safe_client_error
+
 import asyncio
 import json
 import logging
@@ -84,7 +86,7 @@ def _load_payload(value):
             raise ValueError("报告结构非法")
         return report
     except (ValueError, TypeError) as exc:
-        raise OSError(f"归档内容损坏：{type(exc).__name__}: {exc}") from exc
+        raise OSError("归档内容损坏") from exc
 
 
 def _sessions(root: Path, lo: float, hi: float):
@@ -95,7 +97,7 @@ def _sessions(root: Path, lo: float, hi: float):
     except FileNotFoundError:
         return events, warnings, "ok"
     except OSError as exc:
-        return events, [f"对话目录读取失败：{type(exc).__name__}: {exc}"], "unavailable"
+        return events, [_safe_client_error(exc)], "unavailable"
     for path in files:
         if path.suffix != ".json":
             continue
@@ -113,7 +115,7 @@ def _sessions(root: Path, lo: float, hi: float):
                 try:
                     ts = _stamp(message.get("ts"))
                 except (ValueError, OverflowError, OSError) as exc:
-                    warnings.append(f"对话 {path.stem} 第 {index + 1} 条消息无法按时间统计：{exc}")
+                    warnings.append(f"对话 {path.stem} 无法读取或统计：" + _safe_client_error(exc))
                     continue
                 if not lo <= ts < hi:
                     continue
@@ -127,7 +129,7 @@ def _sessions(root: Path, lo: float, hi: float):
                 group["text"] = f"{group['title']} · 用户 {group['user_messages']} 条 / 助手 {group['assistant_messages']} 条消息"
                 events.append(group)
         except (OSError, ValueError, UnicodeError) as exc:
-            warnings.append(f"对话 {path.stem} 读取失败：{type(exc).__name__}: {exc}")
+            warnings.append(f"对话 {path.stem} 无法读取或统计：" + _safe_client_error(exc))
     return events, warnings, "partial" if warnings else "ok"
 
 
@@ -147,7 +149,8 @@ def _collect(root: Path, lo: float, hi: float):
                 "date": datetime.fromtimestamp(item["ts"]).date().isoformat(),
                 "text": TASK_LABELS.get(item["kind"], item["kind"]) + "：" + item["title"]})
     except (OSError, sqlite3.Error) as exc:
-        reason = f"任务历史读取失败：{type(exc).__name__}: {exc}"
+        _safe_client_error(exc)
+        reason = "任务历史读取失败，请检查本地数据库"
         warnings.append(reason)
         sources["tasks"] = {"state": "unavailable", "reason": reason}
     from workflows.history import RunHistory
@@ -165,7 +168,8 @@ def _collect(root: Path, lo: float, hi: float):
                 "date": datetime.fromtimestamp(run["ended_ts"]).date().isoformat(),
                 "text": "科研工作流" + labels[run["status"]] + "：" + run["name"]})
     except (OSError, sqlite3.Error) as exc:
-        reason = f"工作流历史读取失败：{type(exc).__name__}: {exc}"
+        _safe_client_error(exc)
+        reason = "工作流历史读取失败，请检查本地账本"
         warnings.append(reason)
         sources["workflows"] = {"state": "unavailable", "reason": reason}
     events.sort(key=lambda item: (item["ts"], item["type"], item["ref"]), reverse=True)
@@ -345,11 +349,12 @@ def register_report_routes(app):
         try:
             return operation(ReportStore())
         except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
+            raise HTTPException(422, _safe_client_error(exc)) from exc
         except KeyError as exc:
             raise HTTPException(404, "报告不存在") from exc
         except (OSError, sqlite3.Error) as exc:
-            raise HTTPException(503, f"报告存储不可用：{type(exc).__name__}: {exc}") from exc
+            _safe_client_error(exc)
+            raise HTTPException(503, "归档内容损坏" if exc.args == ("归档内容损坏",) else "报告存储不可用") from exc
 
     @app.get("/api/proactive/daily-report")
     def get_daily_report(date: str | None = None):

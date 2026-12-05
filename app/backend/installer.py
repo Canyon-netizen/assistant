@@ -13,6 +13,8 @@
 """
 from __future__ import annotations
 
+from app.backend.config import _safe_client_error
+
 import os
 import asyncio
 import inspect
@@ -436,7 +438,7 @@ def _run_install(task: InstallTask) -> None:
             if task.status == "cancelled":
                 return
             task.status = "error"
-            task.error = f"{type(e).__name__}: {e}"
+            task.error = _safe_client_error(e)
             task.finished_at = time.time()
         task._append(f"[exception] {task.error}")
         return
@@ -505,7 +507,7 @@ def _run_pull(task: PullTask) -> None:
         ok = pull_model(task.model, **kwargs)
     except Exception as e:
         with task._lock:
-            task.error = f"{type(e).__name__}: {e}"
+            task.error = _safe_client_error(e)
         task._append(f"[exception] {task.error}")
 
     with task._lock:
@@ -561,7 +563,7 @@ def remove_model(name: str) -> Dict[str, Any]:
     try:
         name = validate_model_name(name)
     except ValueError as exc:
-        return {"ok": False, "output": str(exc)}
+        return {"ok": False, "output": _safe_client_error(exc)}
     try:
         r = subprocess.run(
             [_ollama_exe(), "rm", name],
@@ -570,7 +572,7 @@ def remove_model(name: str) -> Dict[str, Any]:
         ok = r.returncode == 0
         return {"ok": ok, "output": (r.stdout or r.stderr or "").strip()[:500]}
     except Exception as e:
-        return {"ok": False, "output": f"{type(e).__name__}: {e}"}
+        return {"ok": False, "output": _safe_client_error(e)}
 
 
 def list_models() -> List[Dict[str, Any]]:
@@ -614,7 +616,7 @@ def benchmark_model(name: str, prompt: str = "用一句话解释什么是梯度�
     try:
         reply = client.chat("你是基准测试助手。", prompt, temperature=0.0)
     except Exception as e:
-        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        return {"ok": False, "error": _safe_client_error(e)}
     elapsed = max(time.time() - t0, 1e-6)
 
     text = reply or ""
@@ -1091,7 +1093,7 @@ def probe_throughput(base: str = "http://127.0.0.1:11434",
         be = detect_backend(base)
     except Exception as e:      # noqa: BLE001
         return {"state": "other", "model": model, "measured": {}, "unknown": [],
-                "error": f"{type(e).__name__}: {e}"}
+                "error": _safe_client_error(e)}
     if be.kind != "ollama":
         return {"state": be.kind, "model": model, "measured": {}, "unknown": [],
                 "error": be.error,
@@ -1130,7 +1132,7 @@ def probe_throughput(base: str = "http://127.0.0.1:11434",
         measured["declared_context_length"] = _model_context_length(
             show.get("model_info") or {})
     except Exception as e:      # noqa: BLE001 —— 查不到不致命，主测量还能做
-        measured["show_error"] = f"{type(e).__name__}: {e}"
+        measured["show_error"] = _safe_client_error(e)
 
     # ③ 预热：空 messages 数组 = 官方定义的「只加载不生成」。
     #    不做这一步，正式那次请求的 total 里会混进几 GB 权重的加载时间，
@@ -1141,7 +1143,7 @@ def probe_throughput(base: str = "http://127.0.0.1:11434",
         measured["warm"] = True
     except Exception as e:      # noqa: BLE001
         measured["warm"] = False
-        measured["warm_error"] = f"{type(e).__name__}: {e}"
+        measured["warm_error"] = _safe_client_error(e)
 
     # ④ 正式那一次：固定 num_predict，让样本量可控
     payload = {
@@ -1164,10 +1166,10 @@ def probe_throughput(base: str = "http://127.0.0.1:11434",
                     "fix": f"{model} 是嵌入模型，量不了 decode 吞吐。"
                            "换一个生成模型（如 qwen3:4b / qwen3:8b）再测。"}
         return {"state": "load_failed", "model": model, "measured": measured,
-                "unknown": _UNKNOWN_PAYLOAD, "error": body[:300] or str(e)}
+                "unknown": _UNKNOWN_PAYLOAD, "error": _safe_client_error(e)}
     except Exception as e:      # noqa: BLE001
         return {"state": "other", "model": model, "measured": measured,
-                "unknown": _UNKNOWN_PAYLOAD, "error": f"{type(e).__name__}: {e}"}
+                "unknown": _UNKNOWN_PAYLOAD, "error": _safe_client_error(e)}
 
     # ⑤ 官方公式：decode tok/s = eval_count / eval_duration * 1e9
     eval_count = r.get("eval_count")
@@ -1334,7 +1336,7 @@ def register_throughput_routes(app) -> None:
                 probe_throughput, base, model, num_predict, timeout)
         except Exception as e:      # noqa: BLE001
             res = {"state": "other", "model": model, "measured": {}, "unknown": [],
-                   "error": f"{type(e).__name__}: {e}"}
+                   "error": _safe_client_error(e)}
         return {"status": "ok", **res}
 
 
@@ -1348,5 +1350,5 @@ def register_embed_probe_routes(app) -> None:
         try:
             res = await asyncio.to_thread(probe_embed_backend, base, model, timeout)
         except Exception as e:      # noqa: BLE001
-            res = {"state": "other", "dim": None, "error": str(e), "fix": None}
+            res = {"state": "other", "dim": None, "error": _safe_client_error(e), "fix": None}
         return {"status": "ok", **res}

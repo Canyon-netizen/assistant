@@ -1,6 +1,8 @@
 """LaTeX 草稿引用核查的本机生成、历史及导出接口。"""
 from __future__ import annotations
 
+from app.backend.config import _safe_client_error
+
 import json
 from contextlib import ExitStack, closing
 from ipaddress import ip_address
@@ -9,12 +11,16 @@ from typing import Literal
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
 
-from app.backend.paper_matrix_api import _desktop_model, _errors
+from app.backend.paper_matrix_api import _desktop_model, _errors as _domain_errors
 from core.paths import data_path
 from core.pull_state import current_db_path, same_db
 from mcp_server.state import connect_state
 from reading import latex_citation_audit as audit, matrix
 
+
+from app.backend.config import _safe_route_errors
+
+_errors = _safe_route_errors(_domain_errors)
 
 _API = "/api/latex/citation-audit"
 _PRIVATE = {"Cache-Control": "no-store"}
@@ -71,7 +77,7 @@ def register_latex_audit_routes(app: FastAPI) -> None:
         except PermissionError as exc:
             raise HTTPException(403, "当前进程无权读取草稿或 BibTeX 文件") from exc
         except (OSError, ValueError) as exc:
-            raise HTTPException(422, f"无法读取输入：{exc}") from exc
+            raise HTTPException(422, _safe_client_error(exc)) from exc
 
         with _errors(), ExitStack() as stack:
             state_path, papers_path = data_path("assistant_state.db"), current_db_path()

@@ -180,7 +180,8 @@ def test_failed_task_source_stays_unknown_and_does_not_block_sessions(client, tm
     assert report["sources"]["tasks"]["state"] == "unavailable"
     assert report["metrics"]["tasks_completed"] is None
     assert "完成任务 未知" in report["summary"]
-    assert "DatabaseError" in " ".join(report["warnings"])
+    assert "任务历史读取失败" in " ".join(report["warnings"])
+    assert "DatabaseError" not in " ".join(report["warnings"])
 
 
 def test_empty_real_records_have_zero_without_demo(client):
@@ -349,7 +350,8 @@ def test_unavailable_workflow_history_is_unknown_not_zero(client, monkeypatch):
     report = client.get(BASE + "/daily-report").json()
     assert report["sources"]["workflows"]["state"] == "unavailable"
     assert report["metrics"]["workflow_runs"] is None and report["metrics"]["workflow_ok"] is None
-    assert "账本不可读" in str(report["warnings"])
+    assert "工作流历史读取失败" in str(report["warnings"])
+    assert "账本不可读" not in str(report["warnings"])
     assert "科研运行 未知 次" in report["summary"]
 
 

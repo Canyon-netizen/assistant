@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+from app.backend.config import _safe_client_error
+
 import asyncio
 import hashlib
 import json
@@ -73,7 +75,7 @@ def _literature(project_id, literature):
     try:
         value = validate(literature, project_id)
     except (ValueError, TypeError) as exc:
-        raise ValueError('文献材料快照无效：%s' % exc) from exc
+        raise ValueError('文献材料快照无效') from exc
     packet = value['packet']
     papers = [{
         'label': item['label'],
@@ -217,7 +219,7 @@ def _generate_and_save(store, rid, prompt, n, notes=''):
                           stats={'voter_enabled': False, 'confidence_enabled': False}, warnings=[])
             state = 'completed'
     except Exception as exc:
-        error = f'{type(exc).__name__}: {exc}'[:1000]
+        error = _safe_client_error(exc)
         attempts = getattr(exc, 'model_calls_attempted', 0)
     try:
         store.finish(rid, state, result=result, error=error, attempts=attempts)
@@ -269,7 +271,7 @@ def register_designer_routes(app):
             papers = _local_papers(body.get('paper_ids')) if body.get('paper_ids') is not None else None
             background, notes = _background(project, lit, papers)
         except (ValueError, KeyError) as exc:
-            return {'status': 'error', 'error': str(exc)}
+            return {'status': 'error', 'error': _safe_client_error(exc)}
         result = await _run_designer(prompt.strip(), n, project_id or '', background, notes)
         return _annotate(result) if isinstance(result, dict) else result
 
@@ -280,7 +282,7 @@ def register_designer_routes(app):
         try:
             result = _store().list(limit, before)
         except ValueError as exc:
-            return {'status': 'error', 'error': str(exc)}
+            return {'status': 'error', 'error': _safe_client_error(exc)}
         except Exception:
             return {'status': 'error', 'error': '设计历史存储不可用；未确认读取。'}
         runs = []
@@ -365,8 +367,7 @@ def register_designer_routes(app):
                 'content': content,
             })
         except Exception as exc:
-            return {'status': 'error', 'error': '计划草稿未创建：%s: %s'
-                                                 % (type(exc).__name__, exc)}
+            return {'status': 'error', 'error': _safe_client_error(exc)}
         return {'status': 'ok', 'plan': plan, 'source_run_id': run_id,
                 'proposal_id': proposal_id,
                 'note': '已保存为待核对计划草稿；未执行、未创建任务。'}
@@ -384,7 +385,7 @@ def register_designer_routes(app):
         try:
             return _store().rate(rid, pid, rating, comment)
         except ValueError as exc:
-            return {'status': 'error', 'error': str(exc)}
+            return {'status': 'error', 'error': _safe_client_error(exc)}
         except Exception:
             return {'status': 'error', 'error': '评分存储不可用；本次未确认保存。',
                     'persistence': {'saved': False}}

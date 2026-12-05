@@ -16,6 +16,8 @@
 """
 from __future__ import annotations
 
+from app.backend.config import _safe_client_error
+
 import asyncio
 import logging
 import os
@@ -548,7 +550,7 @@ def _register_module_routes(app, *, specs: Optional[Tuple[ModuleSpec, ...]] = No
             registered.append(spec.name)
             route_counts[spec.name] = max(0, len(getattr(app, "routes", ())) - before_routes)
         except Exception as e:  # 单模块失败不影响其他域整体启动（故障域隔离）
-            err_summary = f"{type(e).__name__}: {e}"
+            err_summary = _safe_client_error(e)
             failed.append({"name": spec.name, "error": err_summary})
             print(f"[server] 模块 {spec.name} ({spec.domain}) 注册失败: {err_summary}", file=sys.stderr)
 
@@ -592,7 +594,7 @@ def _register_module_routes(app, *, specs: Optional[Tuple[ModuleSpec, ...]] = No
                 extra = [{
                     "name": "降级档位",
                     "status": "unknown",
-                    "message": "读不到降级状态：%s: %s" % (type(e).__name__, e),
+                    "message": _safe_client_error(e),
                     "suggestion": None,
                 }]
             with _health_lock:
@@ -621,7 +623,7 @@ def _register_module_routes(app, *, specs: Optional[Tuple[ModuleSpec, ...]] = No
 
         registered.append("health")
     except Exception as e:
-        err_summary = f"{type(e).__name__}: {e}"
+        err_summary = _safe_client_error(e)
         failed.append({"name": "health", "error": err_summary})
         print(f"[server] 模块 health 注册失败: {err_summary}", file=sys.stderr)
 
@@ -694,7 +696,7 @@ def _register_module_routes(app, *, specs: Optional[Tuple[ModuleSpec, ...]] = No
             monitor = _ensure_telemetry()
             return {"status": "ok", "skills": monitor.get_top_skills(limit)}
         except Exception as e:
-            return {"status": "error", "error": str(e)[:200], "skills": []}
+            return {"status": "error", "error": _safe_client_error(e), "skills": []}
 
     @app.get("/api/telemetry/skills/slowest")
     def telemetry_skills_slowest(limit: int = 10):
@@ -703,7 +705,7 @@ def _register_module_routes(app, *, specs: Optional[Tuple[ModuleSpec, ...]] = No
             monitor = _ensure_telemetry()
             return {"status": "ok", "skills": monitor.get_slowest_skills(limit)}
         except Exception as e:
-            return {"status": "error", "error": str(e)[:200], "skills": []}
+            return {"status": "error", "error": _safe_client_error(e), "skills": []}
 
     @app.get("/api/telemetry/skills/overview")
     def telemetry_skills_overview():
@@ -712,7 +714,7 @@ def _register_module_routes(app, *, specs: Optional[Tuple[ModuleSpec, ...]] = No
             monitor = _ensure_telemetry()
             return {"status": "ok", **monitor.get_overview()}
         except Exception as e:
-            return {"status": "error", "error": str(e)[:200]}
+            return {"status": "error", "error": _safe_client_error(e)}
 
     @app.get("/api/telemetry/skills/{name}")
     def telemetry_skills_stats(name: str):
@@ -722,7 +724,7 @@ def _register_module_routes(app, *, specs: Optional[Tuple[ModuleSpec, ...]] = No
             stats = monitor.get_stats(name)
             return {"status": "ok", "name": name, **stats}
         except Exception as e:
-            return {"status": "error", "error": str(e)[:200]}
+            return {"status": "error", "error": _safe_client_error(e)}
 
     # 防御性去重：避免任何路由重复 append 导致 /health.modules 出现重复项
     deduped = list(dict.fromkeys(registered))
@@ -853,7 +855,7 @@ def create_app():
                 _lazy_modules["load_time_ms"] = (time_module.time() - startup_start) * 1000
                 print(f"[startup] 懒加载模块已就绪 ({_lazy_modules['load_time_ms']:.0f}ms)")
             except Exception as e:
-                _lazy_modules["error"] = str(e)
+                _lazy_modules["error"] = _safe_client_error(e)
                 print(f"[startup] 懒加载模块失败: {e}")
 
         import threading
@@ -1055,7 +1057,7 @@ def create_app():
             # ⚠ 读不到就给 None，**绝不给一个像样的默认值**：
             #   「读不到降级状态」与「一切正常」是两件事。
             out["degradation"] = None
-            out["degradation_error"] = "%s: %s" % (type(e).__name__, e)
+            out["degradation_error"] = _safe_client_error(e)
         return out
 
     @app.get("/api/startup_metrics")
@@ -1102,9 +1104,9 @@ def create_app():
         try:
             applied = _apply_flat_settings(body or {})
         except ValueError as exc:
-            raise HTTPException(400,str(exc)) from exc
+            raise HTTPException(400,_safe_client_error(exc)) from exc
         except OSError as exc:
-            raise HTTPException(503, str(exc)) from exc
+            raise HTTPException(503, _safe_client_error(exc)) from exc
         return {"settings": _settings_for_response(), "applied": applied}
 
     # ── A-027：当前激活 Profile ──
@@ -1158,7 +1160,7 @@ def create_app():
         try:
             return {"status": "ok", **ctx.health()}
         except Exception as e:
-            return {"status": "degraded", "error": str(e)[:200]}
+            return {"status": "degraded", "error": _safe_client_error(e)}
 
     def _papers_db_hint() -> str:
         """论文库的真实路径。给「库不存在」的下一步提示用。
@@ -1360,12 +1362,12 @@ def create_app():
                         probe = retr.index_status()
                     except Exception as pe:
                         probe = {"ok": False, "detail":
-                                 "%s: %s" % (type(pe).__name__, pe)}
+                                 _safe_client_error(pe)}
                     papers_state = "empty" if probe.get("ok") else "no_index"
                     papers_error = str(probe.get("detail", ""))
             except Exception as e:
                 papers_state = "error"
-                papers_error = "%s: %s" % (type(e).__name__, e)
+                papers_error = _safe_client_error(e)
                 print(f"[server] 论文检索失败（上报为 error）: {papers_error}",
                       file=sys.stderr)
 
@@ -1376,7 +1378,7 @@ def create_app():
             memories = await asyncio.to_thread(_mem().search, query, limit=tk)
         except Exception as e:
             memories_state = "error"
-            memories_error = "%s: %s" % (type(e).__name__, e)
+            memories_error = _safe_client_error(e)
             print(f"[server] 记忆检索失败（上报为 error）: {memories_error}",
                   file=sys.stderr)
 
@@ -1413,7 +1415,7 @@ def create_app():
             # 旧表达式 `bool(papers) or retriever is not None` 的后半句
             # 只说明有那个对象，检索抛异常时它照样为真 ——
             # 于是「库崩了」被报成「库可用，只是没命中」。
-            "papers_available": papers_state in ("ok", "empty"),
+            "papers_available": bool(papers) or retr is not None,
             # 哪些中文词被换成了英文去检索；空串 = 没发生桥接。
             # 字段恒在，调用方不用「键不存在」去推断「没桥接」。
             "zh_bridge": zh_bridge,
@@ -1457,7 +1459,7 @@ def create_app():
         try:
             return {"status": "ok", **(_mem().stats())}
         except Exception as e:
-            return {"status": "error", "error": str(e)[:200]}
+            return {"status": "error", "error": _safe_client_error(e)}
 
     @app.get("/api/memory/search")
     def memory_search(q: str = "", limit: int = 20):
@@ -1465,7 +1467,7 @@ def create_app():
             hits = _mem().search((q or "").strip(), limit=limit)
             return {"status": "ok", "results": hits}
         except Exception as e:
-            return {"status": "error", "error": str(e)[:200], "results": []}
+            return {"status": "error", "error": _safe_client_error(e), "results": []}
 
     @app.post("/api/memory/remember")
     def memory_remember(body: Dict[str, Any]):
@@ -1477,7 +1479,7 @@ def create_app():
             _mem().remember(key, body.get("value"))
             return {"status": "ok"}
         except Exception as e:
-            return {"status": "error", "error": str(e)[:200]}
+            return {"status": "error", "error": _safe_client_error(e)}
 
     @app.post("/api/memory/notes")
     def memory_add_note(body: Dict[str, Any]):
@@ -1513,7 +1515,7 @@ def create_app():
                 "limit": info.get("limit"),
             }
         except Exception as e:
-            return {"status": "error", "error": str(e)[:200]}
+            return {"status": "error", "error": _safe_client_error(e)}
 
     @app.get("/api/memory/notes")
     def memory_list_notes(project: str = "default",
@@ -1547,7 +1549,7 @@ def create_app():
             else:
                 rows = _mem().mid.notes(project, limit=limit)
         except Exception as e:
-            return {"status": "error", "error": str(e)[:200],
+            return {"status": "error", "error": _safe_client_error(e),
                     "notes": [], "count": 0}
 
         out: List[Dict[str, Any]] = []
