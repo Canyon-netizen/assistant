@@ -48,7 +48,10 @@ A-027 的隔离保证：
 from __future__ import annotations
 
 import json
+import os
 import re
+import tempfile
+import threading
 import time
 from copy import deepcopy
 from pathlib import Path
@@ -275,7 +278,26 @@ def _reset_group(target: Any) -> int:
     return reset
 
 
-def _apply_to_current_config(profile: Dict[str, Any], reset: bool = True) -> int:
+def _atomic_write_text(path: Path, text: str) -> None:
+    """同目录临时文件 + fsync + os.replace，避免半截激活标记文件。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _apply_to_current_config(profile: Dict[str, Any], reset: bool = True, *, strict: bool = False) -> int:
     """把 Profile 快照写回当前 config 并落盘，返回写入的键数。
 
     持 ``config._CONFIG_LOCK`` 并以原子引用替换发布 ``config.llm``，
@@ -298,9 +320,8 @@ def _apply_to_current_config(profile: Dict[str, Any], reset: bool = True) -> int
                 if reset:
                     try:
                         candidate_llm = type(old_llm)()
-                    except Exception:
-                        candidate_llm = deepcopy(old_llm)
-                        _reset_group(candidate_llm)
+                    except Exception as exc:
+                        raise RuntimeError("无法复位 LLM 配置默认值") from exc
                     llm_changed = True
                 else:
                     candidate_llm = deepcopy(old_llm)
@@ -331,7 +352,8 @@ def _apply_to_current_config(profile: Dict[str, Any], reset: bool = True) -> int
                 if not isinstance(gen_data, dict):
                     gen_data = {}
                 if reset:
-                    _reset_group(old_general)
+                    if _reset_group(old_general) == 0 and general_snapshot:
+                        raise RuntimeError("无法复位通用配置默认值")
                 for key, value in gen_data.items():
                     if hasattr(old_general, key):
                         try:
@@ -351,12 +373,16 @@ def _apply_to_current_config(profile: Dict[str, Any], reset: bool = True) -> int
                         for key, value in general_snapshot.items():
                             if hasattr(old_general, key):
                                 setattr(old_general, key, value)
+                    if strict:
+                        raise OSError("配置落盘失败")
                     return 0
             return applied
     except ValueError:
         raise
     except Exception as e:
-        print(f"[profile] 应用配置失败（忽略）: {type(e).__name__}: {e}")
+        if strict:
+            raise
+        logger.warning("[profile] 应用配置失败（忽略）: %s", type(e).__name__)
         return 0
 
 
@@ -370,6 +396,7 @@ class ProfileManager:
     """
 
     def __init__(self, root: Optional[Path] = None):
+        self._lock = threading.RLock()
         self.dir: Path = Path(root) if root is not None else PROFILES_DIR
         self.marker: Path = self.dir / ".active_profile"
         self.active_name: str = DEFAULT_PROFILE
@@ -425,26 +452,27 @@ class ProfileManager:
 
     def _read_active(self) -> Optional[str]:
         """读当前激活 Profile 名：.active_profile 优先，其次 memory_store/current_profile。"""
-        for path in (self.marker, CURRENT_MARKER):
-            try:
-                if path.is_file():
-                    name = path.read_text(encoding="utf-8").strip()
-                    if name:
-                        return name
-            except Exception as _exc:
-                logger.debug("Skipped item after error in app/backend/profile.py:373: %s", _exc)
-                continue
-        return None
+        with self._lock:
+            for path in (self.marker, CURRENT_MARKER):
+                try:
+                    if path.is_file():
+                        name = path.read_text(encoding="utf-8").strip()
+                        if name:
+                            return name
+                except Exception as _exc:
+                    logger.debug("Skipped item after error in app/backend/profile.py:373: %s", _exc)
+                    continue
+            return None
 
     def _write_active(self, name: str) -> None:
-        """记录当前激活 Profile（两份纯文本标记，任一失败都不影响切换）。"""
-        self.active_name = name
-        for path in (self.marker, CURRENT_MARKER):
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(name, encoding="utf-8")
-            except Exception as e:
-                print(f"[profile] 记录激活 Profile 失败 {path}（忽略）: {type(e).__name__}: {e}")
+        """原子记录当前激活 Profile（两份纯文本标记，任一失败都不影响切换）。"""
+        with self._lock:
+            self.active_name = name
+            for path in (self.marker, CURRENT_MARKER):
+                try:
+                    _atomic_write_text(path, name)
+                except Exception as e:
+                    logger.warning("[profile] 记录激活 Profile 失败 %s（忽略）: %s", path, type(e).__name__)
 
     # ── 默认 Profile ──
 
@@ -571,43 +599,44 @@ class ProfileManager:
         if not ok:
             return False, msg, {}
         name = name.strip()
-        if not self._ensure_dir():
-            return False, "Profile 目录不可写", {}
+        with self._lock:
+            if not self._ensure_dir():
+                return False, "Profile 目录不可写", {}
 
-        current = self._read_json(self._path(name)) or {}
-        groups = _snapshot_current_settings() if config is None else _normalize_groups(config)
-        key_explicitly_set = False
-        if config is not None:
-            from app.backend import config as cfg_mod
+            current = self._read_json(self._path(name)) or {}
+            groups = _snapshot_current_settings() if config is None else _normalize_groups(config)
+            key_explicitly_set = False
+            if config is not None:
+                from app.backend import config as cfg_mod
 
-            updates = groups.get("llm", {})
-            key = updates.get("llm_api_key")
-            if cfg_mod.is_masked(key):
-                updates.pop("llm_api_key")
-                if not updates:
-                    groups.pop("llm")
-            else:
-                key_explicitly_set = isinstance(key, str)
+                updates = groups.get("llm", {})
+                key = updates.get("llm_api_key")
+                if cfg_mod.is_masked(key):
+                    updates.pop("llm_api_key")
+                    if not updates:
+                        groups.pop("llm")
+                else:
+                    key_explicitly_set = isinstance(key, str)
 
-        merged = deep_merge(current, groups)
-        if config is not None:
-            try:
-                cfg_mod._assert_llm_secret_origin_isolated(
-                    SimpleNamespace(**_as_dict(current.get("llm"))),
-                    SimpleNamespace(**_as_dict(merged.get("llm"))),
-                    key_explicitly_set=key_explicitly_set,
-                )
-            except ValueError as exc:
-                return False, str(exc), {}
+            merged = deep_merge(current, groups)
+            if config is not None:
+                try:
+                    cfg_mod._assert_llm_secret_origin_isolated(
+                        SimpleNamespace(**_as_dict(current.get("llm"))),
+                        SimpleNamespace(**_as_dict(merged.get("llm"))),
+                        key_explicitly_set=key_explicitly_set,
+                    )
+                except ValueError:
+                    return False, "服务地址或来源已改变，请填写新服务的 API Key 或先清除原密钥", {}
 
-        merged["name"] = name
-        merged.setdefault("schema_version", _SCHEMA_VERSION)
-        merged.setdefault("created_at", _now_iso())
-        merged["updated_at"] = _now_iso()
+            merged["name"] = name
+            merged.setdefault("schema_version", _SCHEMA_VERSION)
+            merged.setdefault("created_at", _now_iso())
+            merged["updated_at"] = _now_iso()
 
-        if not self._write_json(self._path(name), merged):
-            return False, "写入失败，请检查磁盘权限", {}
-        return True, "", merged
+            if not self._write_json(self._path(name), merged):
+                return False, "写入失败，请检查磁盘权限", {}
+            return True, "", merged
 
     # A-027：模块级 deep_merge 也挂到类上，两种调用方式都可用
     deep_merge = staticmethod(deep_merge)
@@ -620,21 +649,22 @@ class ProfileManager:
         if not ok:
             return False, msg, {}
         name = name.strip()
-        if not self._ensure_dir():
-            return False, "Profile 目录不可写", {}
-        if self.exists(name):
-            return False, f"Profile「{name}」已存在", {}
+        with self._lock:
+            if not self._ensure_dir():
+                return False, "Profile 目录不可写", {}
+            if self.exists(name):
+                return False, f"Profile「{name}」已存在", {}
 
-        profile = {
-            "name": name,
-            "schema_version": _SCHEMA_VERSION,
-            "created_at": _now_iso(),
-            "updated_at": _now_iso(),
-            **_snapshot_current_settings(),
-        }
-        if not self._write_json(self._path(name), profile):
-            return False, "写入失败，请检查磁盘权限", {}
-        return True, "", profile
+            profile = {
+                "name": name,
+                "schema_version": _SCHEMA_VERSION,
+                "created_at": _now_iso(),
+                "updated_at": _now_iso(),
+                **_snapshot_current_settings(),
+            }
+            if not self._write_json(self._path(name), profile):
+                return False, "写入失败，请检查磁盘权限", {}
+            return True, "", profile
 
     # ── 改 ──
 
@@ -652,24 +682,25 @@ class ProfileManager:
 
         if old == new:
             return True, "", old
-        if not self.exists(old):
-            return False, f"Profile「{old}」不存在", ""
-        if self.exists(new):
-            return False, f"Profile「{new}」已存在", ""
+        with self._lock:
+            if not self.exists(old):
+                return False, f"Profile「{old}」不存在", ""
+            if self.exists(new):
+                return False, f"Profile「{new}」已存在", ""
 
-        data = self._read_json(self._path(old)) or {}
-        data["name"] = new
-        data["updated_at"] = _now_iso()
-        # 先写新文件，成功后再删旧的（避免中间态丢数据）
-        if not self._write_json(self._path(new), data):
-            return False, "写入失败，请检查磁盘权限", ""
-        try:
-            self._path(old).unlink(missing_ok=True)
-        except Exception as e:
-            print(f"[profile] 删除旧文件失败 {old}: {type(e).__name__}: {e}")
-        if self.active_name == old:
-            self._write_active(new)
-        return True, "", new
+            data = self._read_json(self._path(old)) or {}
+            data["name"] = new
+            data["updated_at"] = _now_iso()
+            # 先写新文件，成功后再删旧的（避免中间态丢数据）
+            if not self._write_json(self._path(new), data):
+                return False, "写入失败，请检查磁盘权限", ""
+            try:
+                self._path(old).unlink(missing_ok=True)
+            except Exception as e:
+                print(f"[profile] 删除旧文件失败 {old}: {type(e).__name__}: {e}")
+            if self.active_name == old:
+                self._write_active(new)
+            return True, "", new
 
     # ── 删 ──
 
@@ -681,22 +712,23 @@ class ProfileManager:
 
         if name == DEFAULT_PROFILE:
             return False, "默认 Profile 不能删除"
-        if not self.exists(name):
-            return False, f"Profile「{name}」不存在"
+        with self._lock:
+            if not self.exists(name):
+                return False, f"Profile「{name}」不存在"
 
-        try:
-            self._path(name).unlink(missing_ok=True)
-        except Exception as e:
-            return False, f"删除失败: {type(e).__name__}"
+            try:
+                self._path(name).unlink(missing_ok=True)
+            except Exception as e:
+                return False, f"删除失败: {type(e).__name__}"
 
-        # 删掉的正好是当前激活的 → 回落到 default 并让它生效
-        if self.active_name == name:
-            self._ensure_default()
-            self._write_active(DEFAULT_PROFILE)
-            default_data = self._read_json(self._path(DEFAULT_PROFILE))
-            if default_data:
-                _apply_to_current_config(default_data)
-        return True, ""
+            # 删掉的正好是当前激活的 → 回落到 default 并让它生效
+            if self.active_name == name:
+                self._ensure_default()
+                self._write_active(DEFAULT_PROFILE)
+                default_data = self._read_json(self._path(DEFAULT_PROFILE))
+                if default_data:
+                    _apply_to_current_config(default_data)
+            return True, ""
 
     # ── 切换 ──
 
@@ -731,26 +763,31 @@ class ProfileManager:
             return False, msg, {}
         name = name.strip()
 
-        if not self.exists(name):
-            return False, f"Profile「{name}」不存在", {}
+        with self._lock:
+            if not self.exists(name):
+                return False, f"Profile「{name}」不存在", {}
 
-        data = self._read_json(self._path(name))
-        if data is None:
-            return False, f"Profile「{name}」文件损坏，无法读取", {}
+            data = self._read_json(self._path(name))
+            if data is None:
+                return False, f"Profile「{name}」文件损坏，无法读取", {}
 
-        previous = self.active_name
-        sync = SYNC_OUTGOING_ON_SWITCH if sync_outgoing is None else bool(sync_outgoing)
-        if sync and previous and previous != name:
-            self._sync_outgoing(previous)
+            previous = self.active_name
+            sync = SYNC_OUTGOING_ON_SWITCH if sync_outgoing is None else bool(sync_outgoing)
+            if sync and previous and previous != name:
+                self._sync_outgoing(previous)
 
-        applied = _apply_to_current_config(data)
-        self._write_active(name)
-        return True, "", {
-            "active": name,
-            "previous": previous,
-            "applied": applied,
-            "profile": data,
-        }
+            try:
+                applied = _apply_to_current_config(data, reset=True, strict=True)
+            except Exception as exc:
+                logger.warning("[profile] 切换 Profile「%s」应用配置失败: %s", name, type(exc).__name__)
+                return False, "应用 Profile 配置失败，原配置未变更", {}
+            self._write_active(name)
+            return True, "", {
+                "active": name,
+                "previous": previous,
+                "applied": applied,
+                "profile": data,
+            }
 
 
 # ────────────────────────── 全局单例 ──────────────────────────
@@ -795,6 +832,8 @@ def _pick(body: Optional[Dict[str, Any]], key: str, fallback: Optional[str]) -> 
 
 def register_profile_routes(app):
     """注册 Profile 管理路由（由 server.py 的 _register_module_routes 调用）。"""
+    from fastapi import Depends
+    from app.backend.security import require_local_origin
 
     try:
         mgr = get_manager()
@@ -807,7 +846,7 @@ def register_profile_routes(app):
         """列出全部 Profile（裸数组，A-013 前端直接 map 使用）。"""
         return mgr.list_profiles()
 
-    @app.post("/profile/create")
+    @app.post("/profile/create", dependencies=[Depends(require_local_origin)])
     async def profile_create(
         body: Optional[Dict[str, Any]] = None, name: Optional[str] = None
     ):
@@ -818,7 +857,7 @@ def register_profile_routes(app):
             return _err(msg)
         return _ok(name=profile.get("name"), profile=_mask_profile_secrets(profile))
 
-    @app.post("/profile/save")
+    @app.post("/profile/save", dependencies=[Depends(require_local_origin)])
     async def profile_save(body: Optional[Dict[str, Any]] = None, name: Optional[str] = None):
         """把一套设置保存进指定 Profile（A-027）。
 
@@ -833,7 +872,7 @@ def register_profile_routes(app):
             return _err(msg)
         return _ok(name=profile.get("name"), profile=_mask_profile_secrets(profile), active=mgr.current_profile())
 
-    @app.post("/profile/switch")
+    @app.post("/profile/switch", dependencies=[Depends(require_local_origin)])
     async def profile_switch(
         body: Optional[Dict[str, Any]] = None, name: Optional[str] = None
     ):
@@ -853,7 +892,7 @@ def register_profile_routes(app):
             profile=_mask_profile_secrets(info.get("profile", {})),
         )
 
-    @app.post("/profile/delete")
+    @app.post("/profile/delete", dependencies=[Depends(require_local_origin)])
     async def profile_delete(
         body: Optional[Dict[str, Any]] = None, name: Optional[str] = None
     ):
@@ -864,7 +903,7 @@ def register_profile_routes(app):
             return _err(msg)
         return _ok(active=mgr.active_name)
 
-    @app.post("/profile/rename")
+    @app.post("/profile/rename", dependencies=[Depends(require_local_origin)])
     async def profile_rename(
         body: Optional[Dict[str, Any]] = None,
         name: Optional[str] = None,
