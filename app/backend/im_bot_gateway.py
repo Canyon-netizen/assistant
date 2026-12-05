@@ -7,11 +7,13 @@ import hmac
 import html
 import json
 import logging
+import random
 import re
 import sqlite3
 import sys
 import threading
 import time
+import urllib.error
 from collections import OrderedDict, deque
 from contextlib import asynccontextmanager
 from contextvars import ContextVar, copy_context
@@ -1762,6 +1764,43 @@ _FEISHU_SDK_GUIDANCE = (
     "或使用 /api/im-bot/webhook/feishu 桥接模式"
 )
 _BACKOFF = (2, 5, 15, 30)
+_FEISHU_STABLE_SESSION_SECONDS = 30.0
+_PERMANENT_CONNECTOR_PATTERNS = (
+    "unauthorized",
+    "forbidden",
+    "invalid token",
+    "invalid bot token",
+    "bot was blocked",
+    "app_id",
+    "app_secret",
+    "invalid app",
+    "401",
+    "403",
+)
+
+
+def _is_permanent_connector_error(exc: BaseException) -> bool:
+    """区分永久性鉴权/配置错误（401/403/无效令牌）与可重试的瞬态网络/限流错误。"""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in (401, 403, 404)
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in (401, 403, 404)
+    if isinstance(exc, HTTPException):
+        return exc.status_code in (401, 403)
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, int) and status_code in (401, 403):
+        return True
+    msg = str(exc or "").casefold()
+    return any(pat in msg for pat in _PERMANENT_CONNECTOR_PATTERNS)
+
+
+def _connector_backoff_seconds(failures: int, *, jitter_fn: Callable[[float, float], float] | None = None) -> float:
+    """计算带抖动因子的重连退避时间（秒），防止多连接同步风暴。"""
+    idx = max(0, min(int(failures), len(_BACKOFF) - 1))
+    base = float(_BACKOFF[idx])
+    sampler = jitter_fn or random.uniform
+    factor = float(sampler(0.85, 1.15))
+    return max(0.0, base * factor)
 _FEISHU_LOOP_LOCK = threading.Lock()
 _FEISHU_DISCOVERY_TIMEOUT = 5
 _FEISHU_ORIGINS = {"feishu": "https://open.feishu.cn", "lark": "https://open.larksuite.com"}
@@ -2420,9 +2459,12 @@ class IMConnectorManager:
                     run.next_offset = update_id + 1
                     await self._telegram_reply(endpoint, reply, run)
                 await asyncio.sleep(0)
-            except Exception:
+            except Exception as exc:
+                if _is_permanent_connector_error(exc):
+                    self._poll_error(run, "Telegram 认证或配置无效，已暂停自动重连；请更正 Bot Token 或配置后重启连接")
+                    break
                 self._poll_error(run, "Telegram 长轮询失败，将自动重试。请检查网络、Bot Token 和 Webhook 设置")
-                await asyncio.sleep(_BACKOFF[min(failures, len(_BACKOFF) - 1)])
+                await asyncio.sleep(_connector_backoff_seconds(failures))
                 failures += 1
 
     async def _telegram_reply(self, endpoint, reply, run):
@@ -2461,13 +2503,21 @@ class IMConnectorManager:
             try:
                 failures = 0
                 while not run.stop.is_set():
-                    connected = await self._feishu_session(run, sdk, ws_module)
-                    if connected:
+                    started_at = time.monotonic()
+                    try:
+                        connected = await self._feishu_session(run, sdk, ws_module)
+                    except Exception as exc:
+                        if _is_permanent_connector_error(exc):
+                            self._poll_error(run, "飞书应用凭据或长连接权限无效，已暂停自动重连；请核对配置后重启连接")
+                            break
+                        connected = False
+                    elapsed = time.monotonic() - started_at
+                    if connected and elapsed >= _FEISHU_STABLE_SESSION_SECONDS:
                         failures = 0
                     if run.stop.is_set():
                         break
                     self._poll_error(run, "飞书长连接不可用，将自动重试。请检查网络和应用长连接配置")
-                    await asyncio.sleep(_BACKOFF[min(failures, len(_BACKOFF) - 1)])
+                    await asyncio.sleep(_connector_backoff_seconds(failures))
                     failures += 1
             finally:
                 ws_module.loop = previous

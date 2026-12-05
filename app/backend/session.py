@@ -18,6 +18,7 @@ A4 的十条 spec（历史列表 / 会话管理 / 会话内搜索 / 导出 / 收
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import hashlib
 import os
@@ -801,18 +802,27 @@ def register_session_routes(app) -> None:
         from fastapi import HTTPException
         if not isinstance(body, dict) or not isinstance(body.get("session_ids"), list):
             raise HTTPException(422, "须提供 session_ids 列表")
-        deleted_ids = [sid for sid in body["session_ids"] if isinstance(sid, str) and store.delete(sid)]
+        session_ids = [sid for sid in body["session_ids"] if isinstance(sid, str)]
+
+        def _delete_many() -> List[str]:
+            return [sid for sid in session_ids if store.delete(sid)]
+
+        deleted_ids = await asyncio.to_thread(_delete_many)
         return {"status": "ok", "deleted_count": len(deleted_ids), "deleted_ids": deleted_ids}
 
     @app.post("/api/chat/sessions/cleanup-empty")
     async def cleanup_empty_sessions(body: dict | None = None):
         payload = body if isinstance(body, dict) else {}
         exclude_ids = payload.get("exclude_ids") if isinstance(payload.get("exclude_ids"), list) else []
-        return store.cleanup_empty(dry_run=bool(payload.get("dry_run", False)), exclude_ids=exclude_ids)
+        return await asyncio.to_thread(
+            store.cleanup_empty,
+            dry_run=bool(payload.get("dry_run", False)),
+            exclude_ids=exclude_ids,
+        )
 
     @app.get("/api/chat/sessions/{session_id}")
     async def get_session(session_id: str):
-        session = store.load(session_id)
+        session = await asyncio.to_thread(store.load, session_id)
         if session is None:
             return {"status": "error", "error": "会话不存在"}
         return {"status": "ok", "session": session}
@@ -820,26 +830,27 @@ def register_session_routes(app) -> None:
     @app.post("/api/chat/sessions/{session_id}/rename")
     async def rename_session(session_id: str, body: dict = None):
         title = (body or {}).get("title", "")
-        ok = store.rename(session_id, title)
+        ok = await asyncio.to_thread(store.rename, session_id, title)
         return {"status": "ok" if ok else "error",
                 "error": None if ok else "会话不存在"}
 
     @app.delete("/api/chat/sessions/{session_id}")
     async def delete_session(session_id: str):
-        ok = store.delete(session_id)
+        ok = await asyncio.to_thread(store.delete, session_id)
         return {"status": "ok" if ok else "error",
                 "error": None if ok else "会话不存在"}
 
     @app.get("/api/chat/sessions/{session_id}/search")
     async def search_in_session(session_id: str, q: str = ""):
-        return {"results": store.find_in_session(session_id, q)}
+        return {"results": await asyncio.to_thread(store.find_in_session, session_id, q)}
 
     @app.post("/api/chat/sessions/{session_id}/messages")
     async def append_message(session_id: str, body: dict):
         body = body or {}
         # sources 等附加字段一并透传（G-016 的引用信息靠它落盘）
         extra = {k: v for k, v in body.items() if k not in ("role", "content")}
-        session = store.append_message(
+        session = await asyncio.to_thread(
+            store.append_message,
             session_id,
             role=body.get("role", "user"),
             content=body.get("content", ""),

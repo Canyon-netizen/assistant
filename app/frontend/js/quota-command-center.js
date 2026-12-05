@@ -1169,6 +1169,8 @@
             message = data.message || '当前环境不支持该操作。';
           } else if (data?.already_running && data.max_new_papers !== undefined) {
             message = data.message || '新论文拉取已在后台运行中。';
+          } else if (data?.message) {
+            message = data.message;
           } else if (data?.action === 'start' && data.log_path) {
             message = '已启动新论文拉取（PID ' + data.pid + '，上限 ' + data.max_new_papers + ' 篇）。';
           }

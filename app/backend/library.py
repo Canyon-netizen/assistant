@@ -274,6 +274,7 @@ def _connect(path: Path) -> sqlite3.Connection:
         raise _Degraded("论文库文件不存在（尚未导入或路径不对）",
                          kind="no_db",
                          remedy="点右上角「导入 PDF」，或用「配置」里的库路径指向已导入的 papers.db。")
+    conn = None
     try:
         conn = sqlite3.connect(str(path), timeout=60.0)
         conn.execute("PRAGMA busy_timeout = 60000")
@@ -304,8 +305,20 @@ def _connect(path: Path) -> sqlite3.Connection:
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
     except sqlite3.DatabaseError as e:
+        if conn is not None:
+            try:
+                conn.close()
+            except (sqlite3.Error, OSError):
+                pass
         raise _Degraded("论文库打不开（%s：%s）" % (type(e).__name__, e),
                          kind="unreadable") from e
+    except Exception:
+        if conn is not None:
+            try:
+                conn.close()
+            except (sqlite3.Error, OSError):
+                pass
+        raise
     return conn
 
 
@@ -5247,6 +5260,7 @@ def delete_paper(paper_id: str) -> Any:
         return JSONResponse(status_code=200, content=_degraded_envelope(
             "论文库文件不存在（尚未导入或路径不对）", deleted=False, id=paper_id))
 
+    conn = None
     try:
         conn = sqlite3.connect(str(path), timeout=60.0)
         conn.execute("PRAGMA busy_timeout = 60000")
@@ -5258,12 +5272,15 @@ def delete_paper(paper_id: str) -> Any:
         cols = _columns(conn, "papers")
         if "id" not in cols:
             raise _Degraded("papers 表缺少 id 列")
+
+        # 先开启排他写事务再校验存在性，彻底消除并发删除的 TOCTOU 窗口。
+        conn.execute("BEGIN IMMEDIATE")
         if conn.execute("SELECT 1 FROM papers p WHERE p.id = ? LIMIT 1",
                         (paper_id,)).fetchone() is None:
+            conn.rollback()
             return JSONResponse(status_code=404, content={
                 "status": "error", "error": "论文不存在", "id": paper_id})
 
-        conn.execute("BEGIN")
         # 1) FTS 虚表：外键不认，必须先显式删
         #
         # ⚠⚠ 2026-10-03 补 `papers_fts`：它 2026-10-02 才加进来，
@@ -5302,6 +5319,10 @@ def delete_paper(paper_id: str) -> Any:
         if "paper_authors" in tables:
             conn.execute("DELETE FROM paper_authors WHERE paper_id = ?", (paper_id,))
         cur = conn.execute("DELETE FROM papers WHERE id = ?", (paper_id,))
+        if cur.rowcount <= 0:
+            conn.rollback()
+            return JSONResponse(status_code=404, content={
+                "status": "error", "error": "论文不存在", "id": paper_id})
         conn.commit()
         with _debt_cache["lock"]:
             _debt_cache["payloads"].pop(str(path), None)
@@ -5309,18 +5330,34 @@ def delete_paper(paper_id: str) -> Any:
         return {"status": "ok", "deleted": True, "id": paper_id,
                 "rows": cur.rowcount}
     except _Degraded as d:
+        if conn is not None and conn.in_transaction:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
         return _degraded_envelope(d.reason, d.kind, d.remedy, deleted=False, id=paper_id)
     except sqlite3.DatabaseError as e:
+        if conn is not None and conn.in_transaction:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
         return _degraded_envelope("删除失败（%s）" % type(e).__name__,
                                   deleted=False, id=paper_id)
     except Exception as e:
+        if conn is not None and conn.in_transaction:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
         return _degraded_envelope("删除时出现未预期错误：%s" % type(e).__name__,
                                   deleted=False, id=paper_id)
     finally:
-        try:
-            conn.close()   # type: ignore[has-type]
-        except (sqlite3.Error, OSError):
-            pass
+        if conn is not None:
+            try:
+                conn.close()
+            except (sqlite3.Error, OSError):
+                pass
 
 
 # ── 路由挂载 ──
@@ -5343,6 +5380,9 @@ def register_library_routes(app, db_path_override: Optional[str] = None) -> None
     `db_path_override` 只给测试/多实例用：传了就写进 `PAPERS_DB` 环境变量，
     让所有端点统一走 `db_path()` 这一条解析路径（避免测试和生产两套代码）。
     """
+    from fastapi import Depends
+    from app.backend.security import require_local_origin
+
     if db_path_override:
         os.environ["PAPERS_DB"] = str(db_path_override)
 
@@ -5392,7 +5432,7 @@ def register_library_routes(app, db_path_override: Optional[str] = None) -> None
     def _detail(paper_id: str):
         return get_paper(paper_id)
 
-    @app.delete("/api/papers/{paper_id:path}")
+    @app.delete("/api/papers/{paper_id:path}", dependencies=[Depends(require_local_origin)])
     def _delete(paper_id: str):
         return delete_paper(paper_id)
 

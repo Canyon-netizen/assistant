@@ -15,16 +15,35 @@
 """
 from __future__ import annotations
 
+import asyncio
+import copy
 import json
+import re
 import threading
 import time
 from collections import deque
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional
 
+from core.file_io import atomic_json_write
 from core.paths import data_root
+from core.runtime_relay_client import redact_relay_secrets
 import logging
 logger = logging.getLogger(__name__)
+
+_URL_CREDENTIALS_RE = re.compile(r"(?<=://)[^:\s/@]+:[^\s/@]+(?=@)")
+_QUERY_SECRET_RE = re.compile(
+    r"([?&](?:api[-_]?key|token|access[-_]?token|secret|password|passwd|auth|key)=)([^&\s#]+)",
+    re.IGNORECASE,
+)
+
+
+def _redact_monitor_text(value: Any) -> str:
+    """统一脱敏监控日志、错误聚合与导出文本中的凭据和敏感查询参数。"""
+    text = redact_relay_secrets(str(value or ""))
+    text = _URL_CREDENTIALS_RE.sub("[REDACTED]", text)
+    text = _QUERY_SECRET_RE.sub(r"\1[REDACTED]", text)
+    return text
 
 APP_ROOT = Path(__file__).resolve().parents[2]
 MONITOR_FILE = data_root() / "monitor.json"
@@ -159,7 +178,8 @@ class Monitor:
 
     def __init__(self) -> None:
         self.start_ts = time.time()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._save_lock = threading.Lock()
 
         self._log_id = 0
         self.logs: Deque[Dict[str, Any]] = deque(maxlen=LOG_RING)
@@ -194,13 +214,15 @@ class Monitor:
 
     def _save(self) -> None:
         try:
-            MONITOR_FILE.parent.mkdir(parents=True, exist_ok=True)
-            MONITOR_FILE.write_text(json.dumps({
-                "counters": self.counters,
-                "llm_elapsed_total": round(self.llm_elapsed_total, 1),
-                "skill_stats": self.skill_stats,
-                "saved_at": _now_iso(),
-            }, ensure_ascii=False, indent=2), encoding="utf-8")
+            with self._lock:
+                payload = {
+                    "counters": dict(self.counters),
+                    "llm_elapsed_total": round(self.llm_elapsed_total, 1),
+                    "skill_stats": copy.deepcopy(self.skill_stats),
+                    "saved_at": _now_iso(),
+                }
+            with self._save_lock:
+                atomic_json_write(MONITOR_FILE, payload)
         except Exception as _exc:
             logger.debug("Ignored error in app/backend/monitor.py:202: %s", _exc)
 
@@ -209,16 +231,19 @@ class Monitor:
     def log(self, level: str, message: str, **extra: Any) -> None:
         try:
             level = (level or "INFO").upper()
+            clean_msg = _redact_monitor_text(message)[:500]
+            clean_extra = ({k: _redact_monitor_text(v)[:200] for k, v in extra.items()}
+                           if extra else None)
             with self._lock:
                 self._log_id += 1
                 entry = {
                     "id": self._log_id,
                     "ts": _now_iso(),
                     "level": level if level in LEVELS else "INFO",
-                    "message": str(message)[:500],
+                    "message": clean_msg,
                 }
-                if extra:
-                    entry["extra"] = {k: str(v)[:200] for k, v in extra.items()}
+                if clean_extra:
+                    entry["extra"] = clean_extra
                 self.logs.append(entry)
         except Exception as _exc:
             logger.debug("Ignored error in app/backend/monitor.py:221: %s", _exc)
@@ -291,8 +316,9 @@ class Monitor:
             elif ok:
                 self.log("INFO", f"LLM 调用 {model or '(未配置)'} 完成（{elapsed_ms:.0f}ms）")
             else:
-                self.log("ERROR", f"LLM 调用失败：{error[:200]}")
-                self.record_error("LLMError", error or "调用失败", context=model)
+                safe_error = _redact_monitor_text(error or "调用失败")
+                self.log("ERROR", f"LLM 调用失败：{safe_error[:200]}")
+                self.record_error("LLMError", safe_error, context=model)
         except Exception as _exc:
             logger.debug("Ignored error in app/backend/monitor.py:294: %s", _exc)
 
@@ -342,15 +368,16 @@ class Monitor:
 
     def record_error(self, type_: str, message: str, context: str = "") -> None:
         try:
-            key_msg = str(message)[:160]
+            key_msg = _redact_monitor_text(message)[:160]
+            clean_context = _redact_monitor_text(context)[:120]
             with self._lock:
                 # 已存在同组 → 计数 +1
                 for e in self.errors:
                     if e["type"] == type_ and e["message"] == key_msg:
                         e["count"] += 1
                         e["last_ts"] = _now_iso()
-                        if context:
-                            e["context"] = context[:120]
+                        if clean_context:
+                            e["context"] = clean_context
                         break
                 else:
                     self.errors.append({
@@ -359,7 +386,7 @@ class Monitor:
                         "count": 1,
                         "first_ts": _now_iso(),
                         "last_ts": _now_iso(),
-                        "context": context[:120],
+                        "context": clean_context,
                     })
         except Exception as _exc:
             logger.debug("Ignored error in app/backend/monitor.py:362: %s", _exc)
@@ -470,8 +497,8 @@ class Monitor:
         for x in items:
             extra = ""
             if x.get("extra"):
-                extra = " " + json.dumps(x["extra"], ensure_ascii=False)
-            lines.append(f"[{x['ts']}] [{x['level']}] {x['message']}{extra}")
+                extra = " " + _redact_monitor_text(json.dumps(x["extra"], ensure_ascii=False))
+            lines.append(f"[{x['ts']}] [{x['level']}] {_redact_monitor_text(x['message'])}{extra}")
         return "\n".join(lines)
 
 
@@ -495,7 +522,10 @@ def register_monitor_routes(app) -> None:
 
     中间件记录所有 /api 与 /chat 请求的延迟；静态文件不记（噪音）。
     """
+    from fastapi import Depends
+    from fastapi.responses import JSONResponse
     from starlette.middleware.base import BaseHTTPMiddleware
+    from app.backend.security import require_local_origin
 
     mon = get_monitor()
 
@@ -509,7 +539,8 @@ def register_monitor_routes(app) -> None:
                 resp = await call_next(request)
                 status = resp.status_code
             except Exception as e:
-                mon.record_error(type(e).__name__, str(e), context=f"{request.method} {path}")
+                mon.record_error(type(e).__name__, _redact_monitor_text(e),
+                                 context=f"{request.method} {_redact_monitor_text(path)}")
                 mon.record_request(request.method, path, 500, (time.time() - t0) * 1000)
                 raise
             mon.record_request(request.method, path, status, (time.time() - t0) * 1000)
@@ -519,7 +550,7 @@ def register_monitor_routes(app) -> None:
 
     @app.get("/api/monitor/overview")
     async def monitor_overview():
-        return mon.overview()
+        return await asyncio.to_thread(mon.overview)
 
     @app.get("/api/monitor/logs")
     async def monitor_logs(level: str = "", limit: int = 200, since_id: int = 0):
@@ -530,16 +561,20 @@ def register_monitor_routes(app) -> None:
     async def monitor_errors():
         return {"errors": mon.errors_view()}
 
-    @app.get("/api/monitor/export/logs")
+    @app.get("/api/monitor/export/logs", dependencies=[Depends(require_local_origin)])
     async def monitor_export_logs():
-        return {"status": "ok", "filename": f"assistant-logs-{time.strftime('%Y%m%d-%H%M')}.txt",
-                "content": mon.export_logs_text()}
+        content = await asyncio.to_thread(mon.export_logs_text)
+        return JSONResponse(
+            {"status": "ok", "filename": f"assistant-logs-{time.strftime('%Y%m%d-%H%M')}.txt",
+             "content": content},
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/api/monitor/health")
     async def monitor_health():
-        return mon.health()
+        return await asyncio.to_thread(mon.health)
 
-    @app.post("/api/monitor/save")
+    @app.post("/api/monitor/save", dependencies=[Depends(require_local_origin)])
     async def monitor_save():
-        mon._save()
+        await asyncio.to_thread(mon._save)
         return {"status": "ok"}

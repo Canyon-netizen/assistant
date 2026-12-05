@@ -339,7 +339,7 @@ def grade_for_score(score: float, thresholds: dict) -> str:
 
 
 def _response_array(text: str) -> list:
-    from scripts.minimax_quota_daemon import parse_mcode_result
+    from core.mcode_result import parse_mcode_result
 
     if "{" in text:
         receipt = parse_mcode_result(0, text, "", 0)
@@ -408,7 +408,7 @@ def parse_and_score_response(raw_text: str, papers: list[dict], rubric: dict) ->
 
 
 def invoke_mcode_scoring(prompt: str, *, model: str, timeout_s: int = 90) -> str:
-    from scripts.minimax_quota_daemon import parse_mcode_result
+    from core.mcode_result import parse_mcode_result
 
     binary = cli_agents.find_agent_binary("minimax_code")
     if not binary:

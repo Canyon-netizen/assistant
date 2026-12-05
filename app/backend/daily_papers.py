@@ -41,6 +41,7 @@ import os
 import re
 import tempfile
 import time
+import threading
 import traceback
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -313,127 +314,140 @@ def _merge_direction_seen(name, snapshot, ids, versions):
         ad._save(path, data)
 
 
+_SCAN_LOCKS_GUARD = threading.Lock()
+_SCAN_LOCKS: Dict[str, threading.Lock] = {}
+
+
+def _scan_lock_for(config_path: Optional[str]) -> threading.Lock:
+    """同一配置目标串行扫描；环境变量路径与显式路径共用锁。"""
+    target = config_path or os.environ.get("ARXIV_DAILY_CONFIG")
+    key = str(Path(target).expanduser().resolve()) if target else "__default__"
+    with _SCAN_LOCKS_GUARD:
+        return _SCAN_LOCKS.setdefault(key, threading.Lock())
+
+
 def scan_once(force: bool = False, config_path: Optional[str] = None,
               llm_client: Any = None, *, analyze=True, scan_id=None,
               stop_event=None, progress=None) -> Dict[str, Any]:
     """扫描启用订阅；在途请求完成后停止，先保存结果再推进去重。"""
-    now = time.time()
-    today = time.strftime("%Y-%m-%d", time.localtime(now))
-    if not force:
-        last = load_result()
-        if last.get("date") == today and last.get("status") == "ok":
-            return last
-    papers, per_sub, seen_updates, notes, degraded = [], [], [], {}, []
-    direction_versions = {}
-    total, completed = 0, 0
-    def stopped():
-        return stop_event is not None and stop_event.is_set()
-    def tick(phase, current=""):
-        if progress is not None:
-            progress(phase, current, completed, total)
-    def finish(status, reason="", how_to="", subs=None):
-        tick("persisting")
-        result = {"status": status, "reason": reason, "how_to": how_to,
-                  "date": today, "checked_at": now, "scan_id": scan_id,
-                  "subs": per_sub if subs is None else subs, "papers": papers,
-                  "analysis_status": ("not_requested" if not analyze else "degraded" if degraded and papers else
-                                      "ok" if papers else "not_run"),
-                  "partial": bool(degraded), "source": "arxiv"}
-        if direction_versions:
-            result['direction_versions'] = direction_versions
-        saved = dict(_persist(result))
-        if not saved.get("persist_error"):
-            from skills import arxiv_daily as ad
-            for name, snapshot, ids in seen_updates:
-                try:
-                    if direction_versions:
-                        _merge_direction_seen(name, snapshot, ids, direction_versions)
-                    else:
-                        ad._merge_seen(ad._config_path(config_path), name, snapshot, ids)
-                except Exception as e:
-                    # 结果已保留；去重未更新时下次可能重复，不能说论文没抓到。
-                    saved["partial"] = True
-                    saved["reason"] += "；去重历史保存失败（%s: %s），下次可能重复" % (type(e).__name__, e)
-            if saved != result:
-                saved = _persist(saved)
-        return saved
-    if stopped():
-        return finish("stopped", "开始前已停止，本次没有检索。")
-    try:
-        profiles = []
-        if config_path is None and not os.environ.get('ARXIV_DAILY_CONFIG'):
-            from core.directions import active_profiles, active_versions, to_subscription
-            profiles = active_profiles()
-        if profiles:
-            versions_before = active_versions()
-            all_subs = [to_subscription(p) for p in profiles]
-            versions_after = active_versions()
-            if (versions_before != versions_after
-                    or versions_after != {p['project_id']: p['version'] for p in profiles}):
-                raise ValueError('方向在读取期间已变化，请重试扫描')
-            direction_versions = versions_after
-        else:
-            all_subs = load_subscriptions(config_path)
-        subs = [sub for sub in all_subs if sub.get("enabled", True)]
-        total = len(subs)
-    except Exception as e:
-        return finish("error", "论文订阅读取失败：%s: %s" % (type(e).__name__, e))
-    if not subs:
-        return finish("paused" if all_subs else "no_subscription",
-            "全部论文订阅已暂停，本次没有检索。" if all_subs else "还没有任何论文订阅。界面上「论文提醒」不会凭空给你推荐。",
-            "在上方新增或恢复论文订阅，也可在对话里调用 `/arxiv_daily add`。保存不立即扫描。", all_subs)
-    # 开关关着时不走新推荐代码，下面的旧扫描与 finish 保持原样。
-    if (switch := _recommend_switch(config_path)) is not None:
-        if progress is not None:
-            progress = _RecommendProgress(progress, total)
-        return _scan_with_recommend(switch, config_path=config_path, llm_client=llm_client, today=today, now=now,
-                                    scan_id=scan_id, stop_event=stop_event, progress=progress, tick=tick, finish=finish,
-                                    direction_versions=direction_versions)
-    from skills import arxiv_daily as ad
-    for sub in subs:
-        if stopped():
-            break
-        tick("scanning", sub["name"])
-        one = {"name": sub["name"], "keywords": sub["keywords"], "categories": sub["categories"], "new_count": 0}
-        try:
+    with _scan_lock_for(config_path):
+        now = time.time()
+        today = time.strftime("%Y-%m-%d", time.localtime(now))
+        if not force:
+            last = load_result()
+            if last.get("date") == today and last.get("status") == "ok":
+                return last
+        papers, per_sub, seen_updates, notes, degraded = [], [], [], {}, []
+        direction_versions = {}
+        total, completed = 0, 0
+        def stopped():
+            return stop_event is not None and stop_event.is_set()
+        def tick(phase, current=""):
+            if progress is not None:
+                progress(phase, current, completed, total)
+        def finish(status, reason="", how_to="", subs=None):
+            tick("persisting")
+            result = {"status": status, "reason": reason, "how_to": how_to,
+                      "date": today, "checked_at": now, "scan_id": scan_id,
+                      "subs": per_sub if subs is None else subs, "papers": papers,
+                      "analysis_status": ("not_requested" if not analyze else "degraded" if degraded and papers else
+                                          "ok" if papers else "not_run"),
+                      "partial": bool(degraded), "source": "arxiv"}
             if direction_versions:
-                result = _direction_digest(sub)
+                result['direction_versions'] = direction_versions
+            saved = dict(_persist(result))
+            if not saved.get("persist_error"):
+                from skills import arxiv_daily as ad
+                for name, snapshot, ids in seen_updates:
+                    try:
+                        if direction_versions:
+                            _merge_direction_seen(name, snapshot, ids, direction_versions)
+                        else:
+                            ad._merge_seen(ad._config_path(config_path), name, snapshot, ids)
+                    except Exception as e:
+                        # 结果已保留；去重未更新时下次可能重复，不能说论文没抓到。
+                        saved["partial"] = True
+                        saved["reason"] += "；去重历史保存失败（%s: %s），下次可能重复" % (type(e).__name__, e)
+                if saved != result:
+                    saved = _persist(saved)
+            return saved
+        if stopped():
+            return finish("stopped", "开始前已停止，本次没有检索。")
+        try:
+            profiles = []
+            if config_path is None and not os.environ.get('ARXIV_DAILY_CONFIG'):
+                from core.directions import active_profiles, active_versions, to_subscription
+                profiles = active_profiles()
+            if profiles:
+                versions_before = active_versions()
+                all_subs = [to_subscription(p) for p in profiles]
+                versions_after = active_versions()
+                if (versions_before != versions_after
+                        or versions_after != {p['project_id']: p['version'] for p in profiles}):
+                    raise ValueError('方向在读取期间已变化，请重试扫描')
+                direction_versions = versions_after
             else:
-                result = ad.run(action="digest", name=sub["name"], config_path=config_path,
-                                max_results=sub["max_results"], mark_seen=False)
-            if not isinstance(result, dict) or result.get("error"):
-                raise RuntimeError(str(result.get("error") if isinstance(result, dict) else "扫描响应无法判读"))
-            snapshot = result.get("subscription_snapshot")
-            if isinstance(snapshot, dict):
-                one.update(keywords=snapshot.get("keywords", one["keywords"]), categories=snapshot.get("categories", one["categories"]))
-            got = _digest_papers(result, sub["name"])
-            if int(result.get("new_count") or 0) and not got:
-                raise RuntimeError("扫描报告有新论文，但内容无法判读；未推进去重")
-            papers.extend(got)
-            one.update(status="ok", fetched=int(result.get("fetched_count") or 0), new_count=len(got))
-            if snapshot and got:
-                seen_updates.append((sub["name"], snapshot, [p["id"].removeprefix("arxiv:") for p in got]))
-            if result.get("query_errors"):
-                degraded.append("订阅「%s」部分检索失败：%s" % (sub["name"], result["query_errors"]))
-            if got and analyze and not stopped():
-                tick("analyzing", sub["name"])
-                analysis = _analyze(got, one["keywords"], llm_client)
-                notes.update(analysis.get("notes") or {})
-                if analysis.get("analysis_status") != "ok":
-                    degraded.append("订阅「%s」分析降级：%s" % (sub["name"], analysis.get("reason") or "未知"))
+                all_subs = load_subscriptions(config_path)
+            subs = [sub for sub in all_subs if sub.get("enabled", True)]
+            total = len(subs)
         except Exception as e:
-            why = "%s: %s" % (type(e).__name__, e)
-            one.update(status="error", reason=why)
-            degraded.append("订阅「%s」扫描失败（%s）" % (sub["name"], why))
-        per_sub.append(one)
-        completed += 1
-        tick("scanning", sub["name"])
-    for paper in papers:
-        paper["analysis"] = notes.get(paper["title"])
-    status = "stopped" if stopped() else "ok" if papers else "error" if degraded else "no_new"
-    reason = "；".join(degraded) or ("已停止；保留已抓到的论文，其余订阅没有继续。" if status == "stopped" else
-                                  "今天没有新论文" if status == "no_new" else "")
-    return finish(status, reason)
+            return finish("error", "论文订阅读取失败：%s: %s" % (type(e).__name__, e))
+        if not subs:
+            return finish("paused" if all_subs else "no_subscription",
+                "全部论文订阅已暂停，本次没有检索。" if all_subs else "还没有任何论文订阅。界面上「论文提醒」不会凭空给你推荐。",
+                "在上方新增或恢复论文订阅，也可在对话里调用 `/arxiv_daily add`。保存不立即扫描。", all_subs)
+        # 开关关着时不走新推荐代码，下面的旧扫描与 finish 保持原样。
+        if (switch := _recommend_switch(config_path)) is not None:
+            if progress is not None:
+                progress = _RecommendProgress(progress, total)
+            return _scan_with_recommend(switch, config_path=config_path, llm_client=llm_client, today=today, now=now,
+                                        scan_id=scan_id, stop_event=stop_event, progress=progress, tick=tick, finish=finish,
+                                        direction_versions=direction_versions)
+        from skills import arxiv_daily as ad
+        for sub in subs:
+            if stopped():
+                break
+            tick("scanning", sub["name"])
+            one = {"name": sub["name"], "keywords": sub["keywords"], "categories": sub["categories"], "new_count": 0}
+            try:
+                if direction_versions:
+                    result = _direction_digest(sub)
+                else:
+                    result = ad.run(action="digest", name=sub["name"], config_path=config_path,
+                                    max_results=sub["max_results"], mark_seen=False)
+                if not isinstance(result, dict) or result.get("error"):
+                    raise RuntimeError(str(result.get("error") if isinstance(result, dict) else "扫描响应无法判读"))
+                snapshot = result.get("subscription_snapshot")
+                if isinstance(snapshot, dict):
+                    one.update(keywords=snapshot.get("keywords", one["keywords"]), categories=snapshot.get("categories", one["categories"]))
+                got = _digest_papers(result, sub["name"])
+                if int(result.get("new_count") or 0) and not got:
+                    raise RuntimeError("扫描报告有新论文，但内容无法判读；未推进去重")
+                papers.extend(got)
+                one.update(status="ok", fetched=int(result.get("fetched_count") or 0), new_count=len(got))
+                if snapshot and got:
+                    seen_updates.append((sub["name"], snapshot, [p["id"].removeprefix("arxiv:") for p in got]))
+                if result.get("query_errors"):
+                    degraded.append("订阅「%s」部分检索失败：%s" % (sub["name"], result["query_errors"]))
+                if got and analyze and not stopped():
+                    tick("analyzing", sub["name"])
+                    analysis = _analyze(got, one["keywords"], llm_client)
+                    notes.update(analysis.get("notes") or {})
+                    if analysis.get("analysis_status") != "ok":
+                        degraded.append("订阅「%s」分析降级：%s" % (sub["name"], analysis.get("reason") or "未知"))
+            except Exception as e:
+                why = "%s: %s" % (type(e).__name__, e)
+                one.update(status="error", reason=why)
+                degraded.append("订阅「%s」扫描失败（%s）" % (sub["name"], why))
+            per_sub.append(one)
+            completed += 1
+            tick("scanning", sub["name"])
+        for paper in papers:
+            paper["analysis"] = notes.get(paper["title"])
+        status = "stopped" if stopped() else "ok" if papers else "error" if degraded else "no_new"
+        reason = "；".join(degraded) or ("已停止；保留已抓到的论文，其余订阅没有继续。" if status == "stopped" else
+                                      "今天没有新论文" if status == "no_new" else "")
+        return finish(status, reason)
 
 
 def _persist(result: Dict[str, Any]) -> Dict[str, Any]:

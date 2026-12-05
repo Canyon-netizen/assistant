@@ -51,8 +51,11 @@ def library(tmp_path):
         DirectionStore._prepare(conn)
         for index, direction in enumerate(directions):
             pid = f"pr{index}"
-            conn.execute("INSERT INTO research_projects VALUES (?,?,?,'research','active',1,?,?,?)",
-                         (pid, direction["tag"], direction["description"], index, index, pid))
+            conn.execute(
+                "INSERT INTO research_projects(id,title,objective,stage,status,revision,created_at,updated_at,request_hash) "
+                "VALUES (?,?,?,'research','active',1,?,?,?)",
+                (pid, direction["tag"], direction["description"], index, index, pid),
+            )
             conn.execute(
                 "INSERT INTO project_directions(project_id,version,status,body,source,created_at) "
                 "VALUES (?,1,'active',?,'user',?)",

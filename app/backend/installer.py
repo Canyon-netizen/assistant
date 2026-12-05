@@ -14,6 +14,10 @@
 from __future__ import annotations
 
 import os
+import asyncio
+import inspect
+from urllib.parse import urlsplit
+from app.installer.ollama import validate_model_name
 import platform
 import subprocess
 import threading
@@ -198,6 +202,7 @@ class PullTask:
         self.started_at = time.time()
         self.finished_at: Optional[float] = None
         self.error: Optional[str] = None
+        self._cancel_flag = threading.Event()
         self._proc: Optional[subprocess.Popen] = None
         self._lock = threading.Lock()
 
@@ -225,18 +230,39 @@ class PullTask:
             if len(self.log) > 2000:      # 单任务日志上限
                 self.log = self.log[-1500:]
 
+    def should_cancel(self) -> bool:
+        return self._cancel_flag.is_set()
+
+    @staticmethod
+    def _reap(proc) -> None:
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+            proc.wait(timeout=3)
+        except (OSError, subprocess.TimeoutExpired):
+            try:
+                proc.kill()
+                proc.wait(timeout=3)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+    def attach_process(self, proc) -> None:
+        with self._lock:
+            self._proc = proc
+            cancelled = self.status == "cancelled"
+        if cancelled and proc is not None:
+            self._reap(proc)
+
     def cancel(self) -> bool:
         with self._lock:
             if self.status not in ("queued", "running"):
                 return False
+            self._cancel_flag.set()
             self.status = "cancelled"
             self.finished_at = time.time()
-            proc = self._proc
-        if proc and proc.poll() is None:
-            try:
-                proc.kill()
-            except OSError:
-                pass
+            proc, self._proc = self._proc, None
+        if proc is not None:
+            self._reap(proc)
         return True
 
 
@@ -257,7 +283,7 @@ class TaskRegistry:
                 old = self._order.pop(0)
                 if old in self._tasks:
                     old_task = self._tasks[old]
-                    if old_task.status in ("queued", "running"):
+                    if old_task.snapshot(log_tail=0)["status"] in ("queued", "running"):
                         continue    # 在跑的不清
                     del self._tasks[old]
         return t
@@ -278,7 +304,7 @@ class TaskRegistry:
                 old = self._order.pop(0)
                 if old in self._tasks:
                     old_task = self._tasks[old]
-                    if old_task.status in ("queued", "running"):
+                    if old_task.snapshot(log_tail=0)["status"] in ("queued", "running"):
                         continue
                     del self._tasks[old]
         return task
@@ -336,25 +362,15 @@ class InstallTask(PullTask):
         #   —— 那个 0 在界面上和「卡住了」长得一模一样。
         self.completed = 0
         self.total: Optional[int] = None
-        self._cancel_flag = threading.Event()
-        self._cancel_flag.clear()
 
     def snapshot(self, log_tail: int = 200) -> Dict[str, Any]:
         d = super().snapshot(log_tail=log_tail)
-        d["step"] = self.step
-        d["size_known"] = bool(self.total)
+        with self._lock:
+            d["step"] = self.step
+            d["size_known"] = bool(self.total)
         return d
 
-    def should_cancel(self) -> bool:
-        """给 `install_ollama()` 的取消回调。"""
-        return self._cancel_flag.is_set()
-
-    def cancel(self) -> bool:
-        with self._lock:
-            if self.status not in ("queued", "running"):
-                return False
-            self._cancel_flag.set()
-        return super().cancel()
+_INSTALL_START_LOCK = threading.Lock()
 
 
 def start_install() -> Dict[str, Any]:
@@ -363,14 +379,22 @@ def start_install() -> Dict[str, Any]:
     Returns:
         {"ok": True, "task": …} 或 {"ok": False, "error": …}
     """
-    for t in _install_registry.list():
-        if t.status in ("queued", "running"):
-            return {"ok": False,
-                    "error": "已经有一个安装任务在跑了，别重复下载几百 MB",
-                    "task": t.snapshot(log_tail=0)}
-    task = _install_registry.add(InstallTask("ollama"))
-    threading.Thread(target=_run_install, args=(task,), daemon=True).start()
-    return {"ok": True, "task": task.snapshot(log_tail=0)}
+    with _INSTALL_START_LOCK:
+        for t in _install_registry.list():
+            if t.snapshot(log_tail=0)["status"] in ("queued", "running"):
+                return {"ok": False, "error": "已经有一个安装任务在跑了，别重复下载几百 MB",
+                        "task": t.snapshot(log_tail=0)}
+        task = _install_registry.add(InstallTask("ollama"))
+        try:
+            threading.Thread(target=_run_install, args=(task,), daemon=True).start()
+        except Exception as exc:
+            logger.warning("启动安装线程失败: %s: %s", type(exc).__name__, exc)
+            with task._lock:
+                task.status = "error"
+                task.error = "安装线程启动失败"
+                task.finished_at = time.time()
+            return {"ok": False, "error": "安装线程启动失败", "task": task.snapshot(log_tail=0)}
+        return {"ok": True, "task": task.snapshot(log_tail=0)}
 
 
 def _run_install(task: InstallTask) -> None:
@@ -383,17 +407,23 @@ def _run_install(task: InstallTask) -> None:
     """
     from app.installer.ollama import install_ollama
 
-    task.status = "running"
-    task.step = "checking"
+    with task._lock:
+        if task.status == "cancelled":
+            return
+        task.status = "running"
+        task.step = "checking"
     task._append("$ install ollama"
                  "（macOS 免 sudo 那条：官方 zip → 解压 → 放进 /Applications）")
 
     def on_progress(p) -> None:
-        task.step = p.step
-        task.percent = p.percent
-        task.detail = p.detail
-        task.completed = p.completed
-        task.total = p.total
+        with task._lock:
+            if task.status == "cancelled":
+                return
+            task.step = p.step
+            task.percent = p.percent
+            task.detail = p.detail
+            task.completed = p.completed
+            task.total = p.total
         line = f"[{p.step}] {p.percent:.1f}%"
         if p.detail:
             line += f" {p.detail}"
@@ -403,6 +433,8 @@ def _run_install(task: InstallTask) -> None:
         r = install_ollama(on_progress=on_progress, should_cancel=task.should_cancel)
     except Exception as e:      # noqa: BLE001 —— 装崩了不该把栈喷给前端
         with task._lock:
+            if task.status == "cancelled":
+                return
             task.status = "error"
             task.error = f"{type(e).__name__}: {e}"
             task.finished_at = time.time()
@@ -436,29 +468,44 @@ def _run_pull(task: PullTask) -> None:
     """后台线程：跑 ollama pull，把进度写进任务。"""
     from app.installer.ollama import pull_model
 
-    task.status = "running"
+    with task._lock:
+        if task.status == "cancelled":
+            return
+        task.status = "running"
     task._append(f"$ ollama pull {task.model}")
 
     def on_progress(prog) -> None:
         if prog.status == "log":
             task._append(prog.detail)
             return
-        task.status = "running"
-        task.percent = prog.percent
-        task.completed = prog.completed
-        task.total = prog.total
-        task.detail = prog.status
-        if prog.status == "error":
-            task.error = prog.detail
+        with task._lock:
+            if task.status == "cancelled":
+                return
+            task.status = "running"
+            task.percent = prog.percent
+            task.completed = prog.completed
+            task.total = prog.total
+            task.detail = prog.status
+            if prog.status == "error":
+                task.error = prog.detail
         # 状态行也进日志（保留原始流）
         task._append(f"[{prog.status}] {prog.detail} {prog.percent:.1f}%"
                      if prog.percent else f"[{prog.status}] {prog.detail}")
 
     ok = False
     try:
-        ok = pull_model(task.model, on_progress=on_progress)
+        kwargs = {"on_progress": on_progress}
+        try:
+            inspect.signature(pull_model).bind(task.model, **kwargs,
+                on_process=task.attach_process, should_cancel=task.should_cancel)
+        except (TypeError, ValueError):
+            pass
+        else:
+            kwargs.update(on_process=task.attach_process, should_cancel=task.should_cancel)
+        ok = pull_model(task.model, **kwargs)
     except Exception as e:
-        task.error = f"{type(e).__name__}: {e}"
+        with task._lock:
+            task.error = f"{type(e).__name__}: {e}"
         task._append(f"[exception] {task.error}")
 
     with task._lock:
@@ -476,9 +523,16 @@ def _run_pull(task: PullTask) -> None:
 
 def start_pull(model: str) -> PullTask:
     """创建任务并起线程。"""
-    task = _registry.create(model)
+    task = _registry.create(validate_model_name(model))
     thread = threading.Thread(target=_run_pull, args=(task,), daemon=True)
-    thread.start()
+    try:
+        thread.start()
+    except Exception as exc:
+        logger.warning("启动模型拉取线程失败: %s: %s", type(exc).__name__, exc)
+        with task._lock:
+            task.status = "error"
+            task.error = "后台拉取线程启动失败"
+            task.finished_at = time.time()
     return task
 
 
@@ -504,6 +558,10 @@ def _ollama_exe() -> str:
 
 def remove_model(name: str) -> Dict[str, Any]:
     """ollama rm（A-047）。"""
+    try:
+        name = validate_model_name(name)
+    except ValueError as exc:
+        return {"ok": False, "output": str(exc)}
     try:
         r = subprocess.run(
             [_ollama_exe(), "rm", name],
@@ -597,11 +655,13 @@ def register_installer_routes(app) -> None:
         DELETE /api/llm/models/{name}           删除模型
         POST   /api/llm/benchmark               基准（body: {model}）
     """
+    from fastapi import Depends
+    from app.backend.security import require_local_origin
     from app.installer.ollama import check_status, auto_install_supported
 
     @app.get("/api/llm/ollama/status")
     async def ollama_status():
-        st = check_status()
+        st = await asyncio.to_thread(check_status)
         return {
             "installed": st.installed,
             "running": st.running,
@@ -621,12 +681,12 @@ def register_installer_routes(app) -> None:
             #   第一版只在前端禁按钮，于是**刷新一下页面按钮就又能点了**，
             #   用户点下去必然吃到一句「已经有一个安装在跑了」——
             #   正是「把人指到不存在的控件上」的另一个变体。
-            "install_running": any(t.status in ("queued", "running")
+            "install_running": any(t.snapshot(log_tail=0)["status"] in ("queued", "running")
                                    for t in _install_registry.list()),
         }
 
     # ── 装 ollama 本体 ────────────────────────────────────
-    @app.post("/api/llm/ollama/install")
+    @app.post("/api/llm/ollama/install", dependencies=[Depends(require_local_origin)])
     async def install_ollama_route():
         r = start_install()
         return {"status": "ok" if r["ok"] else "error",
@@ -640,7 +700,7 @@ def register_installer_routes(app) -> None:
             return {"status": "error", "error": "任务不存在"}
         return {"status": "ok", "task": task.snapshot(log_tail=log_tail)}
 
-    @app.post("/api/llm/ollama/install/{task_id}/cancel")
+    @app.post("/api/llm/ollama/install/{task_id}/cancel", dependencies=[Depends(require_local_origin)])
     async def install_cancel(task_id: str):
         task = get_install_registry().get(task_id)
         if task is None:
@@ -711,12 +771,12 @@ def register_installer_routes(app) -> None:
                  if mem_model == "unknown" else None)),
         }
 
-    @app.post("/api/llm/pull")
+    @app.post("/api/llm/pull", dependencies=[Depends(require_local_origin)])
     async def start_pull_route(body: dict):
         model = str((body or {}).get("model") or "").strip()
-        if not model:
-            return {"status": "error", "error": "model 不能为空"}
-        if len(model) > 200 or any(c in model for c in "\n\r\t ;&|"):
+        try:
+            model = validate_model_name(model)
+        except ValueError:
             return {"status": "error", "error": "model 名称不合法"}
         task = start_pull(model)
         return {"status": "ok", "task": task.snapshot(log_tail=0)}
@@ -732,7 +792,7 @@ def register_installer_routes(app) -> None:
             return {"status": "error", "error": "任务不存在"}
         return {"status": "ok", "task": task.snapshot(log_tail=log_tail)}
 
-    @app.post("/api/llm/pulls/{task_id}/cancel")
+    @app.post("/api/llm/pulls/{task_id}/cancel", dependencies=[Depends(require_local_origin)])
     async def cancel_pull(task_id: str):
         task = get_registry().get(task_id)
         if task is None:
@@ -741,7 +801,7 @@ def register_installer_routes(app) -> None:
         return {"status": "ok" if ok else "error",
                 "error": None if ok else "任务已结束，无法取消"}
 
-    @app.post("/api/llm/pulls/{task_id}/resume")
+    @app.post("/api/llm/pulls/{task_id}/resume", dependencies=[Depends(require_local_origin)])
     async def resume_pull(task_id: str):
         """断点续传：ollama pull 原生续传，重开一个同模型任务即可。"""
         task = get_registry().get(task_id)
@@ -752,21 +812,26 @@ def register_installer_routes(app) -> None:
 
     @app.get("/api/llm/models")
     async def installed_models():
-        return {"models": list_models()}
+        return {"models": await asyncio.to_thread(list_models)}
 
-    @app.delete("/api/llm/models/{name:path}")
+    @app.delete("/api/llm/models/{name:path}", dependencies=[Depends(require_local_origin)])
     async def delete_model(name: str):
-        result = remove_model(name)
+        try:
+            name = validate_model_name(name)
+        except ValueError:
+            return {"status": "error", "error": "model 名称不合法"}
+        result = await asyncio.to_thread(remove_model, name)
         return {"status": "ok" if result["ok"] else "error",
                 "output": result["output"],
                 "error": None if result["ok"] else result["output"]}
 
-    @app.post("/api/llm/benchmark")
+    @app.post("/api/llm/benchmark", dependencies=[Depends(require_local_origin)])
     async def benchmark(body: dict):
         model = str((body or {}).get("model") or "").strip()
-        if not model:
-            return {"status": "error", "error": "model 不能为空"}
-        import asyncio
+        try:
+            model = validate_model_name(model)
+        except ValueError:
+            return {"status": "error", "error": "model 名称不合法"}
         result = await asyncio.to_thread(benchmark_model, model)
         if not result.get("ok"):
             return {"status": "error", "error": result.get("error", "基准失败")}
@@ -787,12 +852,30 @@ def register_installer_routes(app) -> None:
 #   load_failed   模型加载失败 —— ⚠ 其中 GPU 那一种要单独点破，
 #                 因为它伪装成 "out of memory"，会让用户去调错的东西
 
+def _probe_error(base, timeout, num_predict=1):
+    try:
+        url = urlsplit(base)
+        if url.scheme not in ("http", "https") or not url.hostname or any(c.isspace() for c in url.netloc):
+            return "base 必须是带有效主机名的 http(s) URL"
+        url.port
+    except (ValueError, TypeError, AttributeError):
+        return "base 必须是带有效主机名的 http(s) URL"
+    for name, value, maximum in (("timeout", timeout, 600), ("num_predict", num_predict, 2048)):
+        if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= maximum:
+            return f"{name} 必须是 1..{maximum} 的整数"
+    return None
+
+
 def probe_embed_backend(base: str = "http://127.0.0.1:11434",
                         model: str = "bge-m3",
                         timeout: int = 180) -> Dict[str, Any]:
     """装置自证：后端是哪种 · 服务通吗 · 模型在吗 · 真的 embed 一条出来了吗。"""
     from core.embed_limits import (classify_error, detect_backend, embed_one,
                                    looks_like_gpu_failure, model_present)
+
+    error = _probe_error(base, timeout)
+    if error:
+        return {"state": "other", "dim": None, "error": error, "fix": None}
 
     # ① 后端是哪一种（这一步会把「连不上」与「不是 ollama」分开）
     be = detect_backend(base)
@@ -997,6 +1080,9 @@ def probe_throughput(base: str = "http://127.0.0.1:11434",
           ``measured`` —— 这一次真的跑出来/真的查到的数
           ``unknown``  —— API 根本不返回、必须由启动参数决定的项
     """
+    error = _probe_error(base, timeout, num_predict)
+    if error:
+        return {"state": "other", "model": model, "measured": {}, "unknown": [], "error": error}
     chat_url = base.rstrip("/") + "/api/chat"
     show_url = base.rstrip("/") + "/api/show"
 

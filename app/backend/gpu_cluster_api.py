@@ -157,10 +157,18 @@ class _ProbeCancelled(Exception):
     pass
 
 
+_SAFE_ALIAS_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"
+
+
 def _alias(value: str) -> str:
     if not SSH_ALIAS.fullmatch(value):
         raise ValueError("节点须使用有效的 SSH 别名。")
     return value
+
+
+def _safe_ssh_alias(value: str) -> str:
+    checked = _alias(value)
+    return "".join(_SAFE_ALIAS_ALPHABET[_SAFE_ALIAS_ALPHABET.index(ch)] for ch in checked)
 
 
 def _remote_path(value: str) -> str:
@@ -322,11 +330,52 @@ def _load_nodes(path: Path) -> list[_Node]:
         raise HTTPException(503, "本地 GPU 节点配置无效。") from exc
 
 
+def _terminate_process_tree(process: subprocess.Popen) -> None:
+    """终止进程组（含可能残留的代理子进程）并回收主进程与管道；Windows 使用进程级回退。"""
+    grouped = os.name != "nt" and hasattr(os, "killpg")
+    try:
+        if grouped:
+            # 即使组长已退出，ProxyCommand 等子进程仍可能滞留同进程组并持有管道。
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            except OSError:
+                if process.poll() is None:
+                    with suppress(OSError):
+                        process.terminate()
+            with suppress(subprocess.TimeoutExpired, OSError):
+                process.wait(timeout=0.3)
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except OSError:
+                if process.poll() is None:
+                    with suppress(OSError):
+                        process.kill()
+        elif process.poll() is None:
+            with suppress(OSError):
+                process.terminate()
+            try:
+                process.wait(timeout=0.3)
+            except (subprocess.TimeoutExpired, OSError):
+                with suppress(OSError):
+                    process.kill()
+        with suppress(subprocess.TimeoutExpired, OSError):
+            process.wait(timeout=2.0)
+    finally:
+        for pipe in (process.stdout, process.stderr):
+            if pipe is not None:
+                with suppress(OSError):
+                    pipe.close()
+
+
 def _interruptible_ssh(argv, *, timeout: float, cancel_event: Event):
     if cancel_event.is_set():
         raise _ProbeCancelled()
     deadline = time.monotonic() + timeout
-    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=(os.name != "nt"),
                           encoding="utf-8", errors="replace") as process:
         partial = None
         try:
@@ -343,19 +392,28 @@ def _interruptible_ssh(argv, *, timeout: float, cancel_event: Event):
             raise _ProbeCancelled()
         except BaseException:
             # 代理命令也可能持有管道，取消时一并终止同进程组。
-            with suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
+            _terminate_process_tree(process)
             raise
 
 
+def _ssh_config_target_sync(alias: str) -> tuple[str, str]:
+    argv = ["ssh", "-G", "--", _safe_ssh_alias(alias)]
+    result = subprocess.run(argv, shell=False, capture_output=True,
+                            encoding="utf-8", errors="replace", timeout=2, check=True)
+    fields = {}
+    for line in result.stdout.splitlines():
+        parts = line.split(maxsplit=1)
+        if len(parts) == 2 and parts[0].casefold() in {"hostname", "port"}:
+            fields[parts[0].casefold()] = parts[1].strip()
+    return fields.get("hostname", ""), fields.get("port", "")
+
+
 def _ssh_config_target(alias: str, *, cancel_event: Event | None = None) -> tuple[str, str]:
-    argv = ["ssh", "-G", "--", alias]
     if cancel_event is None:
-        result = subprocess.run(argv, shell=False, capture_output=True,
-                                encoding="utf-8", errors="replace", timeout=2, check=True)
-    else:
-        result = _interruptible_ssh(argv, timeout=2, cancel_event=cancel_event)
-        result.check_returncode()
+        return _ssh_config_target_sync(alias)
+    argv = ["ssh", "-G", "--", _safe_ssh_alias(alias)]
+    result = _interruptible_ssh(argv, timeout=2, cancel_event=cancel_event)
+    result.check_returncode()
     fields = {}
     for line in result.stdout.splitlines():
         parts = line.split(maxsplit=1)
@@ -690,10 +748,23 @@ def register_gpu_cluster_routes(
         _gpu_cluster_http_exception_handler._gpu_cluster_no_store = True  # type: ignore[attr-defined]
         app.add_exception_handler(StarletteHTTPException, _gpu_cluster_http_exception_handler)
 
-    def target(alias: str, cancel_event: Event | None) -> tuple[str, str] | None:
+    def target_sync(alias: str) -> tuple[str, str] | None:
         try:
-            raw_host, raw_port = (_ssh_config_target(alias, cancel_event=cancel_event)
-                                  if ssh_target_resolver is None else ssh_target_resolver(alias))
+            raw_host, raw_port = (ssh_target_resolver(alias)
+                                  if ssh_target_resolver is not None else _ssh_config_target_sync(alias))
+            hostname = normalize_ssh_hostname(raw_host.strip())
+            port = normalize_ssh_port(str(raw_port).strip())
+            if hostname and port:
+                return hostname, port
+        except Exception:
+            pass
+        return None
+
+    def target_interruptible(alias: str, cancel_event: Event) -> tuple[str, str] | None:
+        try:
+            raw_host, raw_port = (ssh_target_resolver(alias)
+                                  if ssh_target_resolver is not None
+                                  else _ssh_config_target(alias, cancel_event=cancel_event))
             hostname = normalize_ssh_hostname(raw_host.strip())
             port = normalize_ssh_port(str(raw_port).strip())
             if hostname and port:
@@ -705,10 +776,11 @@ def register_gpu_cluster_routes(
             pass
         return None
 
-    def target_checker(cancel_event: Event | None = None, *, interruptible: bool = False,
-                       strict_host_identity: bool = False):
+    def target_checker(cancel_event: Event | None = None, *, strict_host_identity: bool = False,
+                       resolver=None):
         targets = {}
         resolve_lock = Lock()
+        resolve_fn = target_sync if resolver is None else resolver
 
         def resolve_once(alias: str) -> tuple[str, str] | None:
             # 连核实失败也在本次请求内缓存，并避免并发复核重复解析新别名。
@@ -716,7 +788,7 @@ def register_gpu_cluster_routes(
                 if cancel_event is not None and cancel_event.is_set():
                     raise _ProbeCancelled()
                 if alias not in targets:
-                    targets[alias] = target(alias, cancel_event if interruptible else None)
+                    targets[alias] = resolve_fn(alias)
                 return targets[alias]
 
         @cache
@@ -759,38 +831,18 @@ def register_gpu_cluster_routes(
     def probe_lock(cancel_event, interruptible):
         return _config_lock(cancel_event=cancel_event) if interruptible else _config_lock()
 
-    def ssh(alias: str, *command: str, check_target=None, cancel_event: Event | None = None,
-            partial_after_marker: str | None = None, interruptible: bool = False) -> str:
-        if cancel_event is not None and cancel_event.is_set():
-            raise _ProbeCancelled()
-        # 共享锁把封禁检查与本次 SSH 请求放在同一个配置版本内。
-        with probe_lock(cancel_event, interruptible) as path:
-            check = target_checker() if check_target is None else check_target
-            node, banned = check(_load_nodes(path), alias)
-            if banned:
-                raise HTTPException(403, _BANNED)
-            if node is None:
-                raise HTTPException(404, "节点未在本地配置中登记，请先保存节点后再执行只读 SSH 查询。")
-            if cancel_event is not None and cancel_event.is_set():
-                raise _ProbeCancelled()
-            try:
-                argv = [*_SSH, node.alias, *command]
-                if interruptible and ssh_runner is None:
-                    result = _interruptible_ssh(argv, timeout=12, cancel_event=cancel_event)
-                else:
-                    result = run(argv, shell=False, capture_output=True, encoding="utf-8", errors="replace", timeout=12)
-            except subprocess.TimeoutExpired as exc:
-                if partial_after_marker == _DISK_MARKER:
-                    partial = exc.stdout or ""
-                    if isinstance(partial, bytes):
-                        partial = partial.decode("utf-8", errors="replace")
-                    partial = partial.replace("\r\n", "\n")
-                    marker = re.search(rf"^{_DISK_MARKER}\n", partial, re.MULTILINE)
-                    if marker:
-                        return partial[:marker.end()] + f"{_DISK_TIMEOUT}\n"
-                raise HTTPException(504, "SSH 查询超时，请稍后重试。") from exc
-            except OSError as exc:
-                raise HTTPException(502, "本机无法运行 SSH。") from exc
+    def _ssh_timeout_output(exc: subprocess.TimeoutExpired, partial_after_marker: str | None) -> str:
+        if partial_after_marker == _DISK_MARKER:
+            partial = exc.stdout or ""
+            if isinstance(partial, bytes):
+                partial = partial.decode("utf-8", errors="replace")
+            partial = partial.replace("\r\n", "\n")
+            marker = re.search(rf"^{_DISK_MARKER}\n", partial, re.MULTILINE)
+            if marker:
+                return partial[:marker.end()] + f"{_DISK_TIMEOUT}\n"
+        raise HTTPException(504, "SSH 查询超时，请稍后重试。") from exc
+
+    def _finish_ssh_result(result) -> str:
         if result.returncode:
             # SSH 错误可能含远端传入的任意内容，只返回对应的固定诊断。
             stderr = (result.stderr or "").casefold()
@@ -798,6 +850,52 @@ def register_gpu_cluster_routes(
                               "SSH 查询失败，请检查节点网络、认证和远端命令。")
             raise HTTPException(502, diagnostic)
         return result.stdout or ""
+
+    def _execute_ssh_command(alias: str, argv_tail: tuple[str, ...], *, executor, check_target,
+                             lock_cm, cancel_event: Event | None = None,
+                             partial_after_marker: str | None = None) -> str:
+        with lock_cm as path:
+            node, banned = check_target(_load_nodes(path), alias)
+            if banned:
+                raise HTTPException(403, _BANNED)
+            if node is None:
+                raise HTTPException(404, "节点未在本地配置中登记，请先保存节点后再执行只读 SSH 查询。")
+            if cancel_event is not None and cancel_event.is_set():
+                raise _ProbeCancelled()
+            argv = [*_SSH, node.alias, *argv_tail]
+            try:
+                result = executor(argv)
+            except subprocess.TimeoutExpired as exc:
+                return _ssh_timeout_output(exc, partial_after_marker)
+            except OSError as exc:
+                raise HTTPException(502, "本机无法运行 SSH。") from exc
+        return _finish_ssh_result(result)
+
+    def _run_sync_executor(argv: list[str]):
+        return run(argv, shell=False, capture_output=True, encoding="utf-8", errors="replace", timeout=12)
+
+    def _ssh_exec(alias: str, argv_tail: tuple[str, ...], *, check_target=None, cancel_event: Event,
+                  partial_after_marker: str | None = None) -> str:
+        if cancel_event.is_set():
+            raise _ProbeCancelled()
+        check = (target_checker(cancel_event, resolver=lambda a: target_interruptible(a, cancel_event))
+                 if check_target is None else check_target)
+        executor = (_run_sync_executor if ssh_runner is not None
+                    else (lambda argv: _interruptible_ssh(argv, timeout=12, cancel_event=cancel_event)))
+        return _execute_ssh_command(
+            alias, argv_tail, executor=executor, check_target=check,
+            lock_cm=_config_lock(cancel_event=cancel_event), cancel_event=cancel_event,
+            partial_after_marker=partial_after_marker,
+        )
+
+    def ssh_sync(alias: str, *command: str, check_target=None, partial_after_marker: str | None = None) -> str:
+        # 同步路由路径不经过 _interruptible_ssh，避免可中断子进程包装器承接同步调用入口。
+        check = target_checker() if check_target is None else check_target
+        return _execute_ssh_command(
+            alias, command, executor=_run_sync_executor, check_target=check,
+            lock_cm=_config_lock(), cancel_event=None,
+            partial_after_marker=partial_after_marker,
+        )
 
     @routes.get("/nodes")
     def get_nodes(response: Response) -> dict:
@@ -859,10 +957,11 @@ def register_gpu_cluster_routes(
 
     @routes.post("/nodes/{alias}/probe")
     def probe(alias: _Alias) -> dict:
-        return _parse_probe_output(alias, ssh(alias, _PROBE_COMMAND, partial_after_marker=_DISK_MARKER))
+        return _parse_probe_output(alias, ssh_sync(alias, _PROBE_COMMAND, partial_after_marker=_DISK_MARKER))
 
-    def probe_overview(aliases: list[str], cancel_event: Event, *, my_pids_by_alias=None, interruptible=False,
-                       strict_host_identity: bool = False) -> dict:
+    def probe_overview(aliases: list[str], cancel_event: Event, *, my_pids_by_alias=None,
+                       interruptible=False, strict_host_identity: bool = False,
+                       check_target=None, node_runner=None) -> dict:
         unique_aliases = {}
         for alias in aliases:
             unique_aliases.setdefault(alias.casefold(), alias)
@@ -870,14 +969,24 @@ def register_gpu_cluster_routes(
         explicit_pids = {alias.casefold(): set(pids) for alias, pids in (my_pids_by_alias or {}).items()}
         results = {}
         allowed = []
-        check_target = target_checker(cancel_event, interruptible=interruptible, strict_host_identity=strict_host_identity)
+        checker = (check_target if check_target is not None else target_checker(
+            cancel_event,
+            strict_host_identity=strict_host_identity,
+            resolver=(lambda a: target_interruptible(a, cancel_event)) if interruptible else target_sync,
+        ))
+        runner = (node_runner if node_runner is not None else
+                  ((lambda a: _ssh_exec(a, (_PROBE_COMMAND,), check_target=checker, cancel_event=cancel_event,
+                                        partial_after_marker=_DISK_MARKER))
+                   if interruptible else
+                   (lambda a: ssh_sync(a, _PROBE_COMMAND, check_target=checker,
+                                       partial_after_marker=_DISK_MARKER))))
         with probe_lock(cancel_event, interruptible) as path:
             configured = _load_nodes(path)
             for alias in aliases:
                 if cancel_event.is_set():
                     return {"status": "cancelled"}
                 try:
-                    node, banned = check_target(configured, alias)
+                    node, banned = checker(configured, alias)
                 except _UnverifiedTarget:
                     results[alias] = {"node_alias": alias, "status": "unverified", "error": _UNVERIFIED}
                     continue
@@ -893,8 +1002,7 @@ def register_gpu_cluster_routes(
         def probe_node(alias: str) -> dict | None:
             try:
                 # 每个线程用既有 SSH 路径的共享锁复核，避免排队期间配置变化。
-                output = ssh(alias, _PROBE_COMMAND, check_target=check_target, cancel_event=cancel_event,
-                             partial_after_marker=_DISK_MARKER, interruptible=interruptible)
+                output = runner(alias)
                 return _parse_probe_output(alias, output, explicit_pids.get(alias.casefold()))
             except _ProbeCancelled:
                 return None
@@ -960,9 +1068,15 @@ def register_gpu_cluster_routes(
 
     @routes.post("/cluster-overview")
     async def cluster_overview(body: _ClusterOverview, request: Request) -> dict:
-        return await probe_until_disconnect(request, lambda cancel: probe_overview(
-            body.aliases, cancel, my_pids_by_alias=body.my_pids_by_alias,
-        ))
+        def _run_overview(cancel: Event) -> dict:
+            checker = target_checker(cancel, resolver=target_sync)
+            return probe_overview(
+                body.aliases, cancel, my_pids_by_alias=body.my_pids_by_alias,
+                check_target=checker,
+                node_runner=lambda a: ssh_sync(a, _PROBE_COMMAND, check_target=checker,
+                                               partial_after_marker=_DISK_MARKER),
+            )
+        return await probe_until_disconnect(request, _run_overview)
 
     def probe_registered(aliases: list[str], cancel: Event, *, alias: str | None = None, interruptible=False) -> dict:
         with probe_lock(cancel, interruptible) as path:
@@ -1065,7 +1179,7 @@ def register_gpu_cluster_routes(
     def parse_logs(body: _Logs) -> dict:
         truncated = False
         if body.log_text is None:
-            raw = ssh(body.node_alias, "tail", "-n", str(body.tail_lines), "--", body.remote_path)
+            raw = ssh_sync(body.node_alias, "tail", "-n", str(body.tail_lines), "--", body.remote_path)
             redacted = _redact_log(raw)
             encoded = redacted.encode("utf-8")
             truncated = len(encoded) > _LOG_BYTES

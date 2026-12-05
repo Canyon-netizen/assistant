@@ -41,6 +41,8 @@ _MINIMAX_MODEL = "minimax/MiniMax-M3.1-Flash"
 _MINIMAX_DEFAULT_WORKERS = 3 if "m4" in _MINIMAX_MODEL.lower() else 12
 _STATE_FILE = "quota_command_center.json"
 _LOCK = threading.RLock()
+_IN_PROCESS_NIGHTLY_LOCK = threading.RLock()
+_IN_PROCESS_NIGHTLY_THREADS: dict[str, threading.Thread] = {}
 _OPEN = {"queued", "running", "review"}
 _POOL_DEFINITIONS = (
     ("MiniMax Code", _MINIMAX_MODEL, "5 小时滚动窗口", 18000, 0,
@@ -315,6 +317,9 @@ def probe_minimax_live(quota_dir=None, *, charter=None, data_dir=None):
     work_dir, state = _minimax_state(quota_dir, data_dir)
     receipt_pid = _read_object(work_dir / "nightly_ingest_ui.json").get("pid")
     ingest_pid = receipt_pid if _nightly_ingest_pid(receipt_pid) else None
+    in_proc_ingest = _in_process_nightly_running(work_dir)
+    nightly_running = ingest_pid is not None or in_proc_ingest
+    nightly_pid = ingest_pid if ingest_pid is not None else (os.getpid() if in_proc_ingest else None)
     stats = state.get("stats")
     stats = stats if isinstance(stats, dict) else {}
     totals = state.get("lifetime")
@@ -360,7 +365,7 @@ def probe_minimax_live(quota_dir=None, *, charter=None, data_dir=None):
                 used_pct=100.0 if h_reached else None, reached=h_reached,
                 work_dir=harvester.get("work_dir", str(work_dir)),
                 nightly_ingest=_read_object(work_dir / "nightly_ingest_state.json") or None,
-                nightly_ingest_running=ingest_pid is not None, nightly_ingest_pid=ingest_pid,
+                nightly_ingest_running=nightly_running, nightly_ingest_pid=nightly_pid,
                 **nightly_policy_fields(charter=charter, data_dir=data_dir),
             )
 
@@ -376,7 +381,7 @@ def probe_minimax_live(quota_dir=None, *, charter=None, data_dir=None):
                 exhausted_models=[m for m in exhausted if isinstance(m, str)] if isinstance(exhausted, list) else [],
                 used_pct=100.0 if reached else None, reached=reached, work_dir=str(work_dir),
                 nightly_ingest=_read_object(work_dir / "nightly_ingest_state.json") or None,
-                nightly_ingest_running=ingest_pid is not None, nightly_ingest_pid=ingest_pid,
+                nightly_ingest_running=nightly_running, nightly_ingest_pid=nightly_pid,
                 **nightly_policy_fields(charter=charter, data_dir=data_dir))
 
 
@@ -1081,14 +1086,46 @@ def control_minimax_daemon(action: Literal["start", "stop"], *, cache_mode="max_
         return result
 
 
+def _in_process_nightly_running(out_dir: Path) -> bool:
+    key = str(Path(out_dir).expanduser().resolve())
+    with _IN_PROCESS_NIGHTLY_LOCK:
+        thread = _IN_PROCESS_NIGHTLY_THREADS.get(key)
+        if thread is not None and thread.is_alive():
+            return True
+        if thread is not None:
+            _IN_PROCESS_NIGHTLY_THREADS.pop(key, None)
+        return False
+
+
+def _run_in_process_nightly_ingest(resolved_data: Path, out_dir: Path, limit: int, force: bool, log_path: Path) -> None:
+    from core.nightly_paper_ingest import run_nightly_ingest
+
+    try:
+        result = run_nightly_ingest(resolved_data, out_dir, max_new_papers=limit, force=force)
+        summary = json.dumps(
+            dict(
+                at=_now().isoformat(),
+                status=result.get("status"),
+                ingested_count=result.get("ingested_count", 0),
+                fulltext_count=result.get("fulltext_count", 0),
+                rejected_count=result.get("rejected_count", 0),
+            ),
+            ensure_ascii=False,
+        )
+    except Exception as exc:
+        summary = json.dumps(
+            dict(at=_now().isoformat(), status="error", error_type=type(exc).__name__),
+            ensure_ascii=False,
+        )
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8") as stream:
+            stream.write(summary + "\n")
+    except OSError:
+        pass
+
+
 def trigger_nightly_ingest(data_dir=None, quota_dir=None, *, force=True, max_new_papers=None) -> dict:
-    if paths.is_frozen():
-        return dict(status="unavailable", action="start", reason="frozen_runtime",
-                    message="当前安装包运行环境不支持通过内置入口启动夜间拉取脚本。")
-    script = _nightly_ingest_script()
-    if not script.is_file():
-        return dict(status="unavailable", action="start", reason="missing_script", script=str(script),
-                    message=f"未找到夜间拉取脚本：{script}")
     resolved_data = _data_dir(data_dir)
     out_dir, _ = _minimax_state(quota_dir, data_dir)
     limit = max_new_papers
@@ -1096,6 +1133,49 @@ def trigger_nightly_ingest(data_dir=None, quota_dir=None, *, force=True, max_new
         limit = _effective_nightly_policy(data_dir=data_dir)[2]
     elif type(limit) is not int or not 1 <= limit <= 60:
         raise ValueError("max_new_papers 须为 1 到 60 的整数")
+    if paths.is_frozen():
+        # 打包态直接通过进程内受控后台线程执行夜间论文入库，避免依赖外部 scripts/ 路径。
+        key = str(out_dir.expanduser().resolve())
+        log_path = out_dir / "nightly_ingest_ui.log"
+        receipt = out_dir / "nightly_ingest_ui.json"
+        with _IN_PROCESS_NIGHTLY_LOCK:
+            existing = _IN_PROCESS_NIGHTLY_THREADS.get(key)
+            if existing is not None and existing.is_alive():
+                return dict(
+                    status="ok", action="start", engine="in_process_nightly_ingest",
+                    already_running=True, pid=os.getpid(), max_new_papers=limit,
+                    force=bool(force), log_path=str(log_path),
+                    message="内置新论文拉取已在后台运行中。",
+                )
+            out_dir.mkdir(parents=True, exist_ok=True)
+            worker = threading.Thread(
+                target=_run_in_process_nightly_ingest,
+                args=(resolved_data, out_dir, limit, bool(force), log_path),
+                daemon=True,
+                name="in-process-nightly-ingest",
+            )
+            _IN_PROCESS_NIGHTLY_THREADS[key] = worker
+            worker.start()
+        atomic_json_write(
+            receipt,
+            dict(
+                pid=os.getpid(),
+                engine="in_process_nightly_ingest",
+                started_at=_now().isoformat(),
+                max_new_papers=limit,
+                force=bool(force),
+            ),
+        )
+        return dict(
+            status="ok", action="start", engine="in_process_nightly_ingest",
+            already_running=False, pid=os.getpid(), max_new_papers=limit,
+            force=bool(force), log_path=str(log_path),
+            message=f"已在内置引擎启动新论文拉取（上限 {limit} 篇）。",
+        )
+    script = _nightly_ingest_script()
+    if not script.is_file():
+        return dict(status="unavailable", action="start", reason="missing_script", script=str(script),
+                    message=f"未找到夜间拉取脚本：{script}")
     with _file_lock(out_dir / "nightly_ingest_ui.lock"):
         receipt = out_dir / "nightly_ingest_ui.json"
         pid = _read_object(receipt).get("pid")

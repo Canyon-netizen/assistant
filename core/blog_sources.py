@@ -162,7 +162,12 @@ def _http_get(url: str, timeout: int) -> tuple[bytes, dict, str]:
         secure = parts.scheme == "https"
         cls = http.client.HTTPSConnection if secure else http.client.HTTPConnection
         port = parts.port or (443 if secure else 80)
-        options = {'context': ssl.create_default_context()} if secure else {}
+        if secure:
+            ctx = ssl.create_default_context()
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            options = {'context': ctx}
+        else:
+            options = {}
         with closing(cls(parts.hostname, port, timeout=_remaining(deadline), **options)) as conn:
             # 固定连接到已校验的 DNS 结果，同时保留 Host、TLS SNI 和证书验证。
             sock = conn.sock = _connect_public(parts.hostname, port, deadline)

@@ -24,6 +24,8 @@
 from __future__ import annotations
 
 import json
+import re
+from contextlib import suppress
 import os
 import platform
 import shutil
@@ -588,74 +590,93 @@ def _parse_ollama_pull_line(line: str, model: str) -> Optional[PullProgress]:
     )
 
 
+def validate_model_name(name: str) -> str:
+    """只允许模型 tag，阻断 CLI 选项与路径穿越。"""
+    cleaned = name.strip() if isinstance(name, str) else ""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,199}", cleaned) or ".." in cleaned:
+        raise ValueError("model 名称不合法")
+    return cleaned
+
+
 def pull_model(
     model: str,
     on_progress: Optional[ProgressCallback] = None,
     timeout: int = 3600,
+    *,
+    on_process: Optional[Callable[[Optional[subprocess.Popen]], None]] = None,
+    should_cancel: Optional[Callable[[], bool]] = None,
 ) -> bool:
-    """ollama pull 一个模型。
-
-    Args:
-        model: 模型 tag（如 qwen3:8b）
-        on_progress: 进度回调
-        timeout: 秒（默认 1h，大模型可能需要）
-
-    Returns:
-        True 成功 / False 失败
-    """
-    # ⚠ 2026-10-04：原来 `shutil.which("ollama") or "ollama"`。
-    #   那样写的话，按 zip 装的 macOS 用户（.app 里的二进制**不在 PATH 上**）
-    #   在这里会拿到字面量 "ollama" ⇒ FileNotFoundError。
-    #   而 `check_status()` 那时已经报「已安装」了 ——
-    #   典型的「检测说装好了，一去用它就找不到」。
-    exe = find_ollama_exe() or "ollama"
+    """拉取模型，并把子进程生命周期交给任务取消入口。"""
     try:
-        proc = subprocess.Popen(
-            [exe, "pull", model],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-        )
-    except FileNotFoundError:
+        model = validate_model_name(model)
+    except ValueError as exc:
         if on_progress:
-            on_progress(PullProgress(model=model, status="error", detail="ollama 未装"))
+            on_progress(PullProgress(model=model, status="error", detail=str(exc)))
         return False
-
-    last_progress: Optional[PullProgress] = None
-    assert proc.stdout is not None
-    start = time.time()
-    for line in proc.stdout:
-        line = line.strip()
-        if not line:
-            continue
-        prog = _parse_ollama_pull_line(line, model)
-        if prog is None:
-            # 普通日志行
-            if on_progress:
-                on_progress(PullProgress(model=model, status="log", detail=line))
-            continue
-        last_progress = prog
-        if on_progress:
-            on_progress(prog)
-        if time.time() - start > timeout:
-            proc.kill()
-            if on_progress:
-                on_progress(PullProgress(model=model, status="error", detail="timeout"))
+    proc = None
+    try:
+        proc = subprocess.Popen([find_ollama_exe() or "ollama", "pull", model],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, bufsize=1)
+        if on_process:
+            on_process(proc)
+        start = time.monotonic()
+        def interrupted():
+            if should_cancel and should_cancel():
+                return True
+            if time.monotonic() - start > timeout:
+                if on_progress:
+                    on_progress(PullProgress(model=model, status="error", detail="timeout"))
+                return True
             return False
-
-    proc.wait()
-    if proc.returncode != 0:
+        if interrupted():
+            return False
+        last = None
+        for line in proc.stdout:
+            if interrupted():
+                return False
+            line = line.strip()
+            if not line:
+                continue
+            prog = _parse_ollama_pull_line(line, model)
+            if prog is not None:
+                last = prog
+            if on_progress:
+                on_progress(prog or PullProgress(model=model, status="log", detail=line))
+        proc.wait()
+        if interrupted():
+            return False
+        if proc.returncode:
+            if on_progress:
+                on_progress(PullProgress(model=model, status="error", detail=f"exit code {proc.returncode}"))
+            return False
         if on_progress:
-            on_progress(PullProgress(model=model, status="error",
-                                     detail=f"exit code {proc.returncode}"))
+            on_progress(PullProgress(model=model, status="success", percent=100.0,
+                                     completed=last.completed if last else 0,
+                                     total=last.total if last else 0))
+        return True
+    except OSError as exc:
+        if on_progress:
+            detail = "ollama 未装" if isinstance(exc, FileNotFoundError) else str(exc)
+            on_progress(PullProgress(model=model, status="error", detail=detail))
         return False
-    if on_progress:
-        on_progress(PullProgress(model=model, status="success",
-                                 completed=last_progress.completed if last_progress else 0,
-                                 total=last_progress.total if last_progress else 0,
-                                 percent=100.0))
-    return True
+    finally:
+        if proc is not None:
+            if proc.poll() is None:
+                with suppress(OSError):
+                    proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except (subprocess.TimeoutExpired, OSError):
+                    with suppress(OSError):
+                        proc.kill()
+                    with suppress(OSError, subprocess.TimeoutExpired):
+                        proc.wait(timeout=5)
+            if proc.stdout is not None:
+                with suppress(OSError):
+                    proc.stdout.close()
+        if on_process:
+            on_process(None)
 
 
 # ────────────────────────── ModelScope → ollama tag 映射 ──────────────────────────

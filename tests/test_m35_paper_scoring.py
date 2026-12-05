@@ -145,7 +145,10 @@ def library(tmp_path):
                      lanes=[dict(query_en="urban building reconstruction")], exclude=[])
     with ProjectStore(data / "research_projects.db").connection() as conn:
         DirectionStore._prepare(conn)
-        conn.execute("INSERT INTO research_projects VALUES ('pr0','urban','','research','active',1,0,0,'pr0')")
+        conn.execute(
+            "INSERT INTO research_projects(id,title,objective,stage,status,revision,created_at,updated_at,request_hash) "
+            "VALUES ('pr0','urban','','research','active',1,0,0,'pr0')"
+        )
         conn.execute(
             "INSERT INTO project_directions(project_id,version,status,body,source,created_at) "
             "VALUES ('pr0',1,'active',?,'user',0)", (json.dumps({"directions": [direction]}),),
