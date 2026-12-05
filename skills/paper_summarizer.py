@@ -113,9 +113,8 @@ _TITLE_AUTHOR_AFFIL_RE = re.compile(
 # 没有这条，单行标题 'Attention Is All You Need' 下一行的作者行
 # 会被当成续行吞进标题。
 _TITLE_NAME_LIST_RE = re.compile(
-    r"^[A-Z][\w.'’-]*(?:\s+[A-Z]\.)*(?:\s+[A-Z][\w.'’-]*)*"
-    r"(?:\s*,\s*[A-Z][\w.'’-]*(?:\s+[A-Z]\.)*"
-    r"(?:\s+[A-Z][\w.'’-]*)*)+$")
+    r"^[A-Z][\w.'’-]*+(?:\s++[A-Z][\w.'’-]*+)*+"
+    r"(?:\s*+,\s*+[A-Z][\w.'’-]*+(?:\s++[A-Z][\w.'’-]*+)*+)+$")
 # LaTeX \date{...} 抽出来就一行：'Oct 2026' / 'March 26, 2026' / '26 March 2026'。
 # 三种写法都要认 —— 只认 'Month YYYY' 的话，\date{March 26, 2026}
 # 会被当成标题续行吃掉（实测：日期行 13 字，过得了 10..200 的长度门）。

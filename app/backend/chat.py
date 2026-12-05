@@ -4033,7 +4033,7 @@ def _normalize_for_prejudge(message: str) -> str:
             break
         s = s2
     # 尾语气词 / 标点，「干嘛」整体作为疑问词保留。
-    s = re.sub(r"[\s?？!！。\.~～…]+$", "", s)
+    s = re.sub(r"(?<![\s?？!！。\.~～…])[\s?？!！。\.~～…]+$", "", s)
     s = re.sub(r"(?:吗|呢|啊|呀|哦|噢|(?<!干)嘛|哈|呗)$", "", s)
     return s.strip()
 
@@ -6129,9 +6129,9 @@ def register_chat_routes(app) -> None:
                 saved = await asyncio.to_thread(get_store().load, str(body.get("session_id") or ""))
                 params = resolve_retry(saved, retry)
             except LookupError as exc:
-                raise HTTPException(409, str(exc))
+                raise HTTPException(409, "重试状态已失效，请刷新后重试") from exc
             except (ValueError, TypeError) as exc:
-                raise HTTPException(400, str(exc))
+                raise HTTPException(400, "重试参数无效，请检查后重试") from exc
             # 使用已保存范围，客户端本次的输入、附件和其它论文范围不参与重试。
             body = dict(params, session_id=body.get("session_id"))
         message = str(body.get("message") or "").strip()
@@ -6254,8 +6254,8 @@ def register_chat_routes(app) -> None:
             from app.backend import config as cfg_mod
             cfg_mod.config.llm.context_window = value
             cfg_mod.save_config()
-        except Exception as e:
-            return {"status": "error", "error": f"保存失败: {e}"}
+        except Exception:
+            return {"status": "error", "error": "保存失败，请稍后重试"}
         return {"status": "ok", "max_tokens": value}
 
     @app.post("/api/chat/regenerate")

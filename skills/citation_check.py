@@ -198,9 +198,7 @@ def run(
     # ⚠ Python 字符串用**单引号**包：写成 r"...\"\"..." 时那对双引号会
     # 把 raw 字符串提前终止，`""` 那一支根本没进正则（实测该分支静默失效，
     # 而语法上完全合法 —— 拼错和写对长得一模一样）。
-    _stripped = re.sub(
-        r'(?im)^\s*(标题|摘要|年份|作者|正文)\s*[:：]\s*'
-        r"""(None|null|\{\}|\[\]|''|"")?\s*$""", "", text)
+    _stripped = _strip_empty_fields(text)
     # 引擎会把解析不了的 ${...} 替换成 «未解析:path»。
     # 模板变量原样传下来时，下面这段文字长得像正文，
     # 检查器会「什么都没找到」→ 报 valid=True。
@@ -346,6 +344,26 @@ def _dispatch(**kwargs: Any) -> Dict[str, Any]:
 def register(router):
     """注册到路由表。"""
     router.register(SKILL_NAME, _dispatch, METADATA)
+
+def _strip_empty_fields(text):
+    """仅在线首尝试；失败的连续空白不会被后续空行再次扫描。"""
+    field = re.compile(
+        r"(?im)^\s*+(标题|摘要|年份|作者|正文)\s*+[:：]\s*"
+        r"""(?:(None|null|\{\}|\[\]|''|"")\s*)?$""")
+    parts, cursor = [], 0
+    while cursor < len(text):
+        match = field.match(text, cursor)
+        if match:
+            cursor = match.end()
+            continue
+        end = cursor
+        while (cursor == 0 or text[cursor - 1] == "\n") and end < len(text) and text[end].isspace():
+            end += 1
+        newline = text.find("\n", end)
+        end = len(text) if newline < 0 else newline + 1
+        parts.append(text[cursor:end])
+        cursor = end
+    return "".join(parts)
 
 
 if __name__ == "__main__":

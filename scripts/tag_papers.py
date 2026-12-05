@@ -591,7 +591,7 @@ def _compile(d: Dict[str, List[str]]):
 #: 保证「替换正文」对英文语料的匹配结果**逐位不变**。
 _CJK_BOUNDARY_RE = re.compile(
     "[　-〿぀-ゟ゠-ヿ㐀-䶿"
-    "一-鿿豈-﫿＀-￯]")
+    "一-鿿\uf900-\ufaff＀-￯]")
 
 
 _DOMAIN = _compile(DOMAIN_TERMS)

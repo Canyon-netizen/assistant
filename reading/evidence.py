@@ -56,7 +56,9 @@ def number_key(number: str) -> str:
     value = re.sub(r"\s+|\\|,", "", number).casefold().replace("−", "-").replace("％", "%")
     value = value.replace("percent", "%").lstrip("+")
     value = re.sub(r"^(-?)\.", r"\g<1>0.", value)
-    return re.sub(r"(\.\d*?[1-9])0+(?=%?$|e)|\.0+(?=%?$|e)", r"\1", value)
+    return re.sub(r"\.(\d+)(?=%?$|e)",
+                  lambda m: ("." + m[1].rstrip("0") if m[1].rstrip("0")[-1:] in "123456789"
+                             else m[0]) if m[1].rstrip("0") else "", value)
 
 
 def load_sources(conn: sqlite3.Connection, paper_id: str) -> tuple[dict, list[dict], dict]:

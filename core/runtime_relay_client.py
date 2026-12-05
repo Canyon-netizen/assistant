@@ -26,7 +26,7 @@ _LANDING_MAX_TOKENS = 2048
 _LANDING_STOP = "当前候选模型无法限制收尾请求的输出或思考，请保存检查点并整理已有成果。"
 _SECRET_PATTERN = re.compile(
     r"\bsk-[A-Za-z0-9_-]{4,}|\bBearer[ \t]+[A-Za-z0-9._~+/=-]+"
-    r"|(?<![\w-])(?:[\w-]*[_-])?(?:api[ _-]?key|access[ _-]?token|refresh[ _-]?token|"
+    r"|(?<![\w-])(?:[A-Za-z0-9]{1,32}[_-]){0,4}(?:api[ _-]?key|access[ _-]?token|refresh[ _-]?token|"
     r"id[ _-]?token|session[ _-]?token|auth[ _-]?token|token|client[ _-]?secret|secret|password|"
     r"passwd|authorization|(?:secret[ _-]?)?access[ _-]?key|session[ _-]?cookie|cookie)[\"']?[ \t]*[:=][ \t]*"
     r"(?:\"(?:[^\"\\\r\n]|\\.)*\"|'(?:[^'\\\r\n]|\\.)*'|"
