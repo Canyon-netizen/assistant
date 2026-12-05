@@ -31,21 +31,52 @@
 """
 from __future__ import annotations
 
+import asyncio
+import logging
+import os
+import re
 import sys
 import threading
 import time
-import traceback
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from app.installer.ollama import validate_model_name
 from core.paths import data_root
+
+logger = logging.getLogger(__name__)
 
 # 单个任务保留的日志行数上限（和 installer.PullTask 保持一致）
 MAX_LOG = 2000
 
 # 下载目录：放在数据根下，和用户数据同生命周期
 MODELS_DIRNAME = "models"
+
+_MODELSCOPE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_SAFE_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def validate_modelscope_id(model_id: str) -> str:
+    """跨平台严格校验 ModelScope 模型标识（org/name），阻断反斜杠、盘符与路径穿越。"""
+    cleaned = model_id.strip() if isinstance(model_id, str) else ""
+    if (not cleaned or "\\" in cleaned or ":" in cleaned or ".." in cleaned
+            or not _MODELSCOPE_ID_RE.fullmatch(cleaned)):
+        raise ValueError("model_id 格式不合法")
+    return cleaned
+
+
+def _safe_model_target_dir(model_id: str) -> Path:
+    """将已校验的 model_id 映射为受控数据根目录下的单一安全目录。"""
+    safe_id = validate_modelscope_id(model_id)
+    slug = safe_id.replace("/", "__")
+    if not _SAFE_SLUG_RE.fullmatch(slug) or ".." in slug:
+        raise ValueError("model_id 格式不合法")
+    models_root = (data_root() / MODELS_DIRNAME).resolve()
+    target = Path(os.path.normpath(os.path.join(str(models_root), slug))).resolve()
+    if not str(target).startswith(str(models_root) + os.sep):
+        raise ValueError("model_id 目标目录越界")
+    return target
 
 
 # ────────────────────────── 依赖探测 ──────────────────────────
@@ -286,7 +317,12 @@ def _run_install(task: InstallTask) -> None:
     """下载 → 转 GGUF → 导入 ollama。全程写日志，失败写 error。"""
     from app.installer import modelscope as ms
 
-    target_dir = data_root() / MODELS_DIRNAME / task.model_id.replace("/", "__")
+    try:
+        target_dir = _safe_model_target_dir(task.model_id)
+    except ValueError:
+        task._set(status="error", error="model_id 格式不合法", detail="安装异常", finished_at=time.time())
+        task._append("✗ model_id 格式不合法")
+        return
     task._set(status="running", stage="download", detail="准备下载")
     task._append(f"目标目录: {target_dir}")
 
@@ -336,19 +372,25 @@ def _run_install(task: InstallTask) -> None:
         task._set(stage="import", percent=95.0, detail="导入 ollama")
         task._append(f"✓ 已导入 ollama，tag = {task.tag}")
         task._set(status="success", stage="done", percent=100.0,
-                  detail=f"安装完成，模型名 {task.tag}")
-        task.finished_at = time.time()
+                  detail=f"安装完成，模型名 {task.tag}", finished_at=time.time())
     except Exception as e:
-        task._set(status="error", error=f"{type(e).__name__}: {e}",
-                  detail="安装异常")
-        task._append("✗ 异常: " + traceback.format_exc(limit=3))
+        logger.exception("ModelScope 模型安装异常 (%s)", task.model_id)
+        task._set(status="error", error=f"安装异常（{type(e).__name__}）",
+                  detail="安装异常", finished_at=time.time())
+        task._append(f"✗ 异常: {type(e).__name__}")
 
 
 def _start_install(model_id: str, tag: Optional[str] = None) -> InstallTask:
-    task = _registry.create(model_id, tag)
+    safe_id = validate_modelscope_id(model_id)
+    safe_tag = validate_model_name(tag) if tag is not None else None
+    task = _registry.create(safe_id, safe_tag)
     th = threading.Thread(target=_run_install, args=(task,),
                           name=f"ms-install-{task.id}", daemon=True)
-    th.start()
+    try:
+        th.start()
+    except Exception as exc:
+        logger.warning("启动 ModelScope 安装线程失败: %s", type(exc).__name__)
+        task._set(status="error", error="安装线程启动失败", detail="安装异常", finished_at=time.time())
     return task
 
 
@@ -361,10 +403,12 @@ def register_modelscope_routes(app) -> None:
     注册方式与其它模块一致（见 server.py 的 _register_module_routes）。
     所有异常都转成结构化返回值 —— 装模型失败是预期内结果。
     """
+    from fastapi import Depends
+    from app.backend.security import require_local_origin
 
     @app.get("/api/modelscope/status")
     async def modelscope_status():
-        return _modelscope_available()
+        return await asyncio.to_thread(_modelscope_available)
 
     @app.get("/api/modelscope/models")
     async def modelscope_models(q: str = "qwen3", limit: int = 20,
@@ -373,25 +417,37 @@ def register_modelscope_routes(app) -> None:
         if max_gb is not None and max_gb < 0:
             max_gb = 0.0
         try:
-            return _search(query=(q or "qwen3").strip() or "qwen3",
-                           limit=max(1, min(int(limit), 50)),
-                           max_gb=float(max_gb or 0.0))
+            return await asyncio.to_thread(
+                _search,
+                query=(q or "qwen3").strip() or "qwen3",
+                limit=max(1, min(int(limit), 50)),
+                max_gb=float(max_gb or 0.0),
+            )
         except Exception as e:
+            logger.warning("搜索 ModelScope 失败: %s: %s", type(e).__name__, e)
             return {"models": [], "count": 0, "available": False,
-                    "hint": f"{type(e).__name__}: {e}"}
+                    "hint": "搜索 ModelScope 失败，请稍后重试"}
 
-    @app.post("/api/modelscope/install")
+    @app.post("/api/modelscope/install", dependencies=[Depends(require_local_origin)])
     async def modelscope_install(body: dict):
         model_id = str((body or {}).get("model_id") or "").strip()
         tag = str((body or {}).get("tag") or "").strip() or None
         if not model_id:
             return {"error": "model_id 不能为空", "ok": False}
-        if not _modelscope_available()["available"]:
+        try:
+            model_id = validate_modelscope_id(model_id)
+            if tag is not None:
+                tag = validate_model_name(tag)
+        except ValueError:
+            return {"error": "model_id 或 tag 格式不合法", "ok": False}
+        avail = await asyncio.to_thread(_modelscope_available)
+        if not avail["available"]:
             return {"error": "ModelScope 当前不可用（见 /api/modelscope/status）",
                     "ok": False}
         task = _start_install(model_id, tag)
-        return {"ok": True, "task_id": task.id, "model_id": task.model_id,
-                "tag": task.tag, "status": task.status}
+        snap = task.snapshot(log_tail=0)
+        return {"ok": True, "task_id": snap["id"], "model_id": snap["model_id"],
+                "tag": snap["tag"], "status": snap["status"]}
 
     @app.get("/api/modelscope/tasks")
     async def modelscope_tasks():
@@ -404,7 +460,7 @@ def register_modelscope_routes(app) -> None:
             return {"error": "任务不存在", "ok": False}
         return task.snapshot(log_tail=max(0, min(int(log_tail), 2000)))
 
-    @app.post("/api/modelscope/tasks/{task_id}/cancel")
+    @app.post("/api/modelscope/tasks/{task_id}/cancel", dependencies=[Depends(require_local_origin)])
     async def modelscope_task_cancel(task_id: str):
         task = _registry.get(task_id)
         if task is None:

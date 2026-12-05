@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import sqlite3
@@ -30,9 +31,11 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import Query, Request
+from fastapi import Depends, Query, Request
 
 from core.paths import data_path
+
+logger = logging.getLogger(__name__)
 
 MAX_BYTES = 50 * 1024 * 1024
 TITLE_KEY_LEN = 60
@@ -233,8 +236,9 @@ def register_paper_import_routes(app) -> None:
     """
     from fastapi.responses import JSONResponse
     from starlette.concurrency import run_in_threadpool
+    from app.backend.security import require_local_origin
 
-    @app.post("/api/papers/import")
+    @app.post("/api/papers/import", dependencies=[Depends(require_local_origin)])
     async def import_paper(request: Request, filename: str = Query(""),
                            force: bool = Query(False), embed: bool = Query(True)):
         buffer = bytearray()
@@ -255,6 +259,7 @@ def register_paper_import_routes(app) -> None:
         except UploadError as exc:
             return {"status": "error", "error": str(exc)}
         except Exception as exc:  # noqa: BLE001 —— 导入失败不冒泡成 500
+            logger.warning("PDF 导入失败: %s: %s", type(exc).__name__, exc)
             return {"status": "error",
-                    "error": "导入失败：%s: %s" % (type(exc).__name__, str(exc)[:300])}
+                    "error": "导入失败，请检查 PDF 文件格式或服务日志"}
         return result

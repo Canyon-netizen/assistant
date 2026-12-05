@@ -10,7 +10,10 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
+import os
 import threading
 import time
 from pathlib import Path
@@ -19,9 +22,25 @@ from typing import Any, Dict, List, Optional
 from core.cli_agents import is_cli_agent_provider
 from core.paths import data_root
 
+logger = logging.getLogger(__name__)
 APP_ROOT = Path(__file__).resolve().parents[2]
 STATE_FILE = data_root() / "onboarding.json"
 DEFAULT_DB = data_root() / "papers.db"
+_INITIAL_DEFAULT_DB = DEFAULT_DB
+
+
+def _active_db() -> Path:
+    """统一论文库路径：测试覆盖 DEFAULT_DB 优先，其次 PAPERS_DB / current_db_path。"""
+    if DEFAULT_DB != _INITIAL_DEFAULT_DB:
+        return Path(DEFAULT_DB)
+    env_db = (os.environ.get("PAPERS_DB") or "").strip()
+    if env_db:
+        return Path(env_db).expanduser()
+    try:
+        from core.pull_state import current_db_path
+        return Path(current_db_path())
+    except Exception:
+        return Path(DEFAULT_DB)
 
 
 # ────────────────────────── 状态存取 ──────────────────────────
@@ -81,7 +100,7 @@ class IndexJob:
     MAX_FAILURES = 50
 
     def __init__(self) -> None:
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.reset()
 
     def reset(self) -> None:
@@ -247,14 +266,28 @@ def start_index(folder: str, db_path: str = "") -> Dict[str, Any]:
     if scan["count"] == 0:
         return {"status": "error", "error": "这个文件夹里没有 PDF"}
 
-    JOB.reset()
-    set_state(step="indexing", pdf_count=scan["count"], import_folder=scan["folder"])
-    thread = threading.Thread(
-        target=_run_index,
-        args=(scan["folder"], db_path or str(DEFAULT_DB)),
-        daemon=True,
-    )
-    thread.start()
+    target_db = db_path or str(_active_db())
+    with JOB.lock:
+        if JOB.status == "running":
+            return {"status": "error", "error": "已有索引任务在跑（可先取消）"}
+        JOB.reset()
+        JOB.status = "running"
+        JOB.total = scan["count"]
+        JOB.started_at = time.time()
+        set_state(step="indexing", pdf_count=scan["count"], import_folder=scan["folder"])
+        thread = threading.Thread(
+            target=_run_index,
+            args=(scan["folder"], target_db),
+            daemon=True,
+        )
+        try:
+            thread.start()
+        except Exception as exc:
+            logger.warning("启动后台索引线程失败: %s: %s", type(exc).__name__, exc)
+            JOB.status = "error"
+            JOB.error = "后台索引线程启动失败"
+            JOB.finished_at = time.time()
+            return {"status": "error", "error": "后台索引线程启动失败"}
     return {"status": "ok", "total": scan["count"]}
 
 
@@ -291,14 +324,17 @@ def _titles_from_db(limit: int = 5) -> List[str]:
     """
     try:
         from db import connect
-        if not DEFAULT_DB.exists():
+        db_file = _active_db()
+        if not db_file.exists():
             return []
-        conn = connect(str(DEFAULT_DB))
-        rows = conn.execute(
-            "SELECT p.title FROM papers p "
-            "WHERE EXISTS (SELECT 1 FROM chunks c WHERE c.paper_id = p.id) "
-            "ORDER BY p.rowid DESC LIMIT ?", (limit,)).fetchall()
-        conn.close()
+        conn = connect(str(db_file))
+        try:
+            rows = conn.execute(
+                "SELECT p.title FROM papers p "
+                "WHERE EXISTS (SELECT 1 FROM chunks c WHERE c.paper_id = p.id) "
+                "ORDER BY p.rowid DESC LIMIT ?", (limit,)).fetchall()
+        finally:
+            conn.close()
         return [r[0] for r in rows if r and r[0]]
     except Exception:
         return []
@@ -398,14 +434,15 @@ except ImportError:      # pydantic 缺失时退回普通类（FastAPI 自带依
 
 def register_onboarding_routes(app) -> None:
     """注册首启引导端点（G-016）。"""
-
+    from fastapi import Depends
+    from app.backend.security import require_local_origin
     from app.backend.first_use import register_first_use_routes, setup_summary
     register_first_use_routes(app)
 
     @app.get("/onboarding/status")
     async def onboarding_status():
         state = get_state()
-        return {"status": "ok", "state": state, "setup": setup_summary(state, DEFAULT_DB), "index_job": JOB.snapshot(),
+        return {"status": "ok", "state": state, "setup": setup_summary(state, _active_db()), "index_job": JOB.snapshot(),
                 "paper_titles": _titles_from_db(3)}
 
     @app.get("/onboarding/validate-config")
@@ -421,23 +458,23 @@ def register_onboarding_routes(app) -> None:
         issues = _collect_config_issues()
         return {"ok": len(issues) == 0, "issues": issues}
 
-    @app.post("/onboarding/import")
+    @app.post("/onboarding/import", dependencies=[Depends(require_local_origin)])
     async def onboarding_import(body: ImportBody):
-        result = scan_folder(body.folder)
+        result = await asyncio.to_thread(scan_folder, body.folder)
         if result.get("status") == "ok":
             set_state(step="import", folder=result["folder"],
                       pdf_count=result["count"])
         return result
 
-    @app.post("/onboarding/index")
+    @app.post("/onboarding/index", dependencies=[Depends(require_local_origin)])
     async def onboarding_index(body: ImportBody):
-        return start_index(body.folder)
+        return await asyncio.to_thread(start_index, body.folder)
 
     @app.get("/onboarding/index-progress")
     async def onboarding_progress():
         return JOB.snapshot()
 
-    @app.post("/onboarding/index-cancel")
+    @app.post("/onboarding/index-cancel", dependencies=[Depends(require_local_origin)])
     async def onboarding_index_cancel():
         ok = JOB.cancel()
         return {"status": "ok" if ok else "error",
@@ -447,7 +484,7 @@ def register_onboarding_routes(app) -> None:
     async def onboarding_suggest():
         return {"questions": suggest_questions()}
 
-    @app.post("/onboarding/reset")
+    @app.post("/onboarding/reset", dependencies=[Depends(require_local_origin)])
     async def onboarding_reset():
         """重新走一遍引导（调试/重装用）。"""
         JOB.reset()
