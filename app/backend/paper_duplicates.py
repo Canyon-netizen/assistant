@@ -11,6 +11,8 @@
 """
 from __future__ import annotations
 
+from app.backend.config import _safe_client_error
+
 import re
 import sqlite3
 from pathlib import Path
@@ -70,7 +72,7 @@ def find_duplicates(db_path: Optional[str] = None, limit: int = DEFAULT_LIMIT) -
                 "SELECT id,title,source,year,url FROM papers").fetchall()
         except sqlite3.Error as exc:
             return {"status": "error",
-                    "error": "读取论文表失败：%s: %s" % (type(exc).__name__, exc),
+                    "error": _safe_client_error(exc),
                     "groups": [], "total_groups": 0, "scanned_papers": 0,
                     "truncated": False}
     finally:
@@ -140,6 +142,6 @@ def register_duplicate_routes(app) -> None:
             return find_duplicates(limit=limit)
         except Exception as exc:  # noqa: BLE001 —— 检测失败不 500
             return {"status": "error",
-                    "error": "重复检测失败：%s: %s" % (type(exc).__name__, str(exc)[:300]),
+                    "error": _safe_client_error(exc),
                     "groups": [], "total_groups": 0, "scanned_papers": 0,
                     "truncated": False}

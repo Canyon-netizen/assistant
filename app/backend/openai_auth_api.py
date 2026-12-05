@@ -1,6 +1,8 @@
 """Codex 官方登录与云端 API 连接预设。"""
 from __future__ import annotations
 
+from app.backend.config import _safe_client_error
+
 import webbrowser
 from ipaddress import ip_address
 from typing import Literal
@@ -100,7 +102,7 @@ def register_openai_auth_routes(app) -> None:
         try:
             result = codex.start_openai_login(binary, mode=body.mode)
         except codex.CodexAppServerError as exc:
-            return {"status": "error", "message": str(exc)}
+            return {"status": "error", "message": _safe_client_error(exc)}
         except TimeoutError:
             return {"status": "error", "message": "启动 Codex 登录超时"}
         if body.open_browser:

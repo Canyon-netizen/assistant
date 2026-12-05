@@ -1,6 +1,8 @@
 """入库后的速览与归类建议；只有用户确认才写课题文献架。"""
 from __future__ import annotations
 
+from app.backend.config import _safe_client_error
+
 import sqlite3
 import threading
 import time
@@ -309,7 +311,7 @@ def _classify(projects, paper, started, target):
         try:
             body = _classification(result.get('text'), profiles)
         except ValueError as exc:
-            return 'failed', str(exc)
+            return 'failed', _safe_client_error(exc)
         with _guard, connection(projects) as conn:
             if not _owns(conn, paper['id'], 'classify', started):
                 return 'failed', '生成被中断'
@@ -433,7 +435,7 @@ def confirm_proposal(proposal_id, body):
             try:
                 results.append(_confirm_item(shelf, proposal['paper_id'], pid, rid))
             except (ValueError, KeyError, OSError, sqlite3.Error, RuntimeError) as exc:
-                results.append(dict(project_id=pid, status='failed', reason=str(exc)))
+                results.append(dict(project_id=pid, status='failed', reason=_safe_client_error(exc)))
                 code = 409 if isinstance(exc, ProjectConflict) else 503
                 error_status = max(error_status, code)
         # 部分失败保留 proposed，允许用原请求号重放；成功项已有文献架回执。
@@ -461,13 +463,13 @@ def _call(operation, *args):
     try:
         return operation(*args)
     except ProjectConflict as exc:
-        raise HTTPException(409, str(exc)) from exc
+        raise HTTPException(409, _safe_client_error(exc)) from exc
     except (OSError, sqlite3.Error) as exc:
-        raise HTTPException(503, '论文后台任务存储不可用：'+str(exc)) from exc
+        raise HTTPException(503, _safe_client_error(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
+        raise HTTPException(422, _safe_client_error(exc)) from exc
     except KeyError as exc:
-        raise HTTPException(404, str(exc.args[0])) from exc
+        raise HTTPException(404, _safe_client_error(exc)) from exc
 
 
 def start(body: dict):

@@ -244,7 +244,7 @@ class ABFramework:
         exp = self.experiments.get(experiment_name)
         if not exp or exp.status != "running":
             return None
-        bucket = int(hashlib.md5(f"{user_id}:{experiment_name}".encode()).hexdigest(), 16) % 10000
+        bucket = int(hashlib.sha256(f"{user_id}:{experiment_name}".encode()).hexdigest(), 16) % 10000
         bucket_pct = bucket / 10000.0
         cumulative = 0.0
         for variant, weight in zip(exp.variants, exp.traffic_split):

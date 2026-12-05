@@ -937,11 +937,11 @@
     const host = el('pro-paper-history'); if (!host || _activeTab !== 'papers') return;
     const items = _paperHistory.slice();
     if (_selectedHistoryJob && !items.some(j => j.id === _selectedHistoryJob.id)) items.push(_selectedHistoryJob);
-    const options = items.map(j => `<option value="${j.id}"${j.id === _selectedPaperScan ? ' selected' : ''}${j.result_status ? '' : ' disabled'}>${escapeHtml(_formatTime(j.started_at))} · ${escapeHtml(SCAN_STATES[j.state])} · ${j.result_status ? '结果 ' + j.paper_count + ' 篇' : '结果未确认'} · ${j.id.slice(0,8)}</option>`).join('');
+    const options = items.map(j => `<option value="${escapeHtml(String(j.id || ''))}"${j.id === _selectedPaperScan ? ' selected' : ''}${j.result_status ? '' : ' disabled'}>${escapeHtml(_formatTime(j.started_at))} · ${escapeHtml(SCAN_STATES[j.state])} · ${j.result_status ? '结果 ' + escapeHtml(String(j.paper_count)) + ' 篇' : '结果未确认'} · ${escapeHtml(String(j.id || '').slice(0, 8))}</option>`).join('');
     host.innerHTML = `<h4>查看扫描结果</h4><label>扫描快照 <select id="pro-scan-history"><option value=""${!_selectedPaperScan ? ' selected' : ''}>最近保存的结果</option>${options}</select></label>
       <button type="button" data-pro-history-action="refresh"${_historyPending ? ' disabled' : ''}>重读扫描历史</button>
       ${_historyCursor ? `<button type="button" data-pro-history-action="more"${_historyPending ? ' disabled' : ''}>更早的扫描</button>` : ''}
-      ${_selectedPaperScan ? `<a class="pro-scan-download" href="${API.scans}/${_selectedPaperScan}/result" download>下载此快照</a>` : ''}
+      ${_selectedPaperScan ? `<a class="pro-scan-download" href="${API.scans}/${encodeURIComponent(_selectedPaperScan)}/result" download>下载此快照</a>` : ''}
       <div class="pro-meta">选择历史快照只切换下方论文；上方继续显示当前扫描进度。阅读标记在本机按论文 ID 保存。</div>
       <div class="pro-desc">${escapeHtml(_historyPending ? '正在读取历史…' : _historyMessage || (_paperHistory.length ? '' : '尚无扫描任务记录；旧版论文结果可在最近保存的结果中查看。'))}</div>`;
   }

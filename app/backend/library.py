@@ -4832,7 +4832,7 @@ def _figure_resolve(conn, paper_id: str, name: str) -> Optional[str]:
         return None
     try:
         real_base = os.path.realpath(base)
-        real_path = os.path.realpath(os.path.join(base, nm))
+        real_path = os.path.realpath(os.path.normpath(os.path.join(real_base, nm)))
     except (OSError, ValueError):
         # ⚠ ValueError 必须一起接：名字里带 NUL 时 realpath 抛的是
         # `ValueError: embedded null byte`，**不是 OSError 子类**。
@@ -4840,7 +4840,7 @@ def _figure_resolve(conn, paper_id: str, name: str) -> Optional[str]:
         # 而不是 400/404（2026-10-03 变异 F1b 抓到的）。
         return None
     # realpath 之后比，symlink 逃逸一并挡住
-    if os.path.dirname(real_path) != real_base:
+    if not real_path.startswith(real_base + os.sep) or os.path.dirname(real_path) != real_base:
         return None
     if not os.path.isfile(real_path):
         return None
@@ -4857,8 +4857,9 @@ def list_figures(paper_id: str) -> Any:
     try:
         conn = _connect(db_path())
     except _Degraded as d:
+        __import__("logging").getLogger(__name__).warning("论文库不可用：%s", type(d).__name__)
         return JSONResponse(status_code=503,
-                            content={"status": "degraded", "error": str(d)})
+                            content={"status": "degraded", "error": "论文库暂不可用"})
     try:
         base = _figure_dir_of(conn, paper_id)
         if not base:
@@ -4874,7 +4875,8 @@ def list_figures(paper_id: str) -> Any:
                 continue
             item = {"name": nm, "url": None, "bytes": None,
                     "missing": True, "oversized": False}
-            if os.path.isfile(p):
+            p = _figure_resolve(conn, paper_id, nm)
+            if p is not None and os.path.isfile(p):
                 size = os.path.getsize(p)
                 item["bytes"] = size
                 item["missing"] = False
@@ -4896,8 +4898,9 @@ def get_figure(paper_id: str, name: str) -> Any:
     try:
         conn = _connect(db_path())
     except _Degraded as d:
+        __import__("logging").getLogger(__name__).warning("论文库不可用：%s", type(d).__name__)
         return JSONResponse(status_code=503,
-                            content={"status": "degraded", "error": str(d)})
+                            content={"status": "degraded", "error": "论文库暂不可用"})
     try:
         # 名字不合法时**不回显**它：回显等于把探测接口变成目录浏览器
         if not _FIGURE_NAME_OK.match(str(name or "").strip()):

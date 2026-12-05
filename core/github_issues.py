@@ -62,7 +62,22 @@ def resolve_target_repo(data_dir=None, *, repo_root=None) -> str:
 
 def redact_sensitive_text(text: str) -> str:
     text = str(text)
-    text = re.sub(r"-----BEGIN (?:[^-]* )?PRIVATE KEY-----[\s\S]*?-----END (?:[^-]* )?PRIVATE KEY-----", "[REDACTED]", text)
+    header = re.compile(r"-----BEGIN (?:[^-]* )?PRIVATE KEY-----")
+    footer = re.compile(r"-----END (?:[^-]* )?PRIVATE KEY-----")
+    parts, offset = [], 0
+    end_markers = iter(footer.finditer(text))
+    end = next(end_markers, None)
+    for begin in header.finditer(text):
+        if begin.start() < offset:
+            continue
+        while end is not None and end.start() < begin.end():
+            end = next(end_markers, None)
+        if end is None:
+            break
+        parts.extend((text[offset:begin.start()], "[REDACTED]"))
+        offset = end.end()
+    parts.append(text[offset:])
+    text = "".join(parts)
     text = re.sub(r"(?:gh[ophus]_|github_pat_)[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{8,}", "[REDACTED]", text)
     text = re.sub(r"Bearer\s+[A-Za-z0-9._\-]+", "[REDACTED]", text, flags=re.I)
     text = re.sub(

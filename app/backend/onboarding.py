@@ -84,7 +84,13 @@ def set_state(**kw: Any) -> Dict[str, Any]:
 
 def scan_folder(folder: str) -> Dict[str, Any]:
     """扫描文件夹里的 PDF（递归）。不做索引。"""
-    p = Path(str(folder or "")).expanduser()
+    from app.backend.security import validate_agent_workdir
+    try:
+        p = validate_agent_workdir(str(folder or ""))
+    except Exception:
+        return {"status": "error", "error": "文件夹路径无效"}
+    if p is None:
+        return {"status": "error", "error": "文件夹路径不能为空"}
     if not p.exists() or not p.is_dir():
         return {"status": "error", "error": f"文件夹不存在: {folder}"}
     pdfs = sorted(str(x) for x in p.rglob("*.pdf"))
@@ -355,10 +361,12 @@ def _collect_config_issues() -> List[Dict[str, str]]:
         from app.backend import config as cfg_mod
         llm = cfg_mod.config.llm
     except Exception as e:
+        logger = __import__("logging").getLogger(__name__)
+        logger.warning("读取配置失败：%s", type(e).__name__)
         issues.append({
             "severity": "low",
             "code": "config_unreadable",
-            "msg": f"读取当前 LLM 配置失败：{e}",
+            "msg": "读取当前 LLM 配置失败，请检查本机配置",
         })
         return issues
 

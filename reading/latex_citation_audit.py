@@ -1,6 +1,8 @@
 """解析 LaTeX 引用，并在本机论文库中核对元数据与引用声明。"""
 from __future__ import annotations
 
+import os
+
 import argparse
 import json
 import math
@@ -38,14 +40,10 @@ _CITE_NAMES = (
 _TEX_COMMAND = re.compile(
     r"\\(" + "|".join((*_CITE_NAMES, "section", "subsection")) + r")(?![a-zA-Z])\*?"
 )
-_TEX_MASK = re.compile(
-    r"(?P<literal>\\begin\{(verbatim\*?|lstlisting|minted)\}(?s:.*?)\\end\{\2\}|"
-    r"\\verb\*?([^\w\s])[^\r\n]*?\3)|(?P<comment>%[^\r\n]*)|\\."
-)
 _DOCUMENT = re.compile(r"\\(begin|end)\s*\{document\}")
 _TEX_BOUNDARY = re.compile(r"\n[ \t]*\n|[!?。！？]+|\.(?=\s|$)")
 _BIB_ENTRY = re.compile(r"@([a-zA-Z]+)\s*([({])")
-_BIB_FIELD = re.compile(r"\s*([\w-]+)\s*=\s*")
+_BIB_FIELD = re.compile(r"\s*+([\w-]++)\s*+=\s*+")
 _BIB_REFERENCE = re.compile(r"\\(?:bibliography|addbibresource)(?![a-zA-Z])")
 _ACCENTS = {
     "'": "\u0301", '"': "\u0308", "`": "\u0300", "^": "\u0302", "~": "\u0303",
@@ -89,10 +87,42 @@ def _blank(value: str) -> str:
 
 
 def _strip_comments(text: str) -> str:
-    # 以空白覆盖注释，以便行号和宏的字符位置保持不变。
-    return _TEX_MASK.sub(lambda match: (
-        _blank(match.group()) if match["comment"] or match["literal"] else match.group()
-    ), text)
+    # 单次扫描；缓存不存在的结束标记，避免重复起始宏引起平方级回溯。
+    output, offset, missing = [], 0, set()
+    while offset < len(text):
+        char = text[offset]
+        if char == "%":
+            end = text.find("\n", offset)
+            end = len(text) if end < 0 else end
+            output.append(_blank(text[offset:end]))
+            offset = end
+            continue
+        if char == "\\":
+            opener = re.match(r"\\begin\{(verbatim\*?|lstlisting|minted)\}", text[offset:offset + 32])
+            if opener:
+                marker = "\\end{" + opener[1] + "}"
+                end = -1 if marker in missing else text.find(marker, offset + opener.end())
+                if end >= 0:
+                    end += len(marker)
+                    output.append(_blank(text[offset:end]))
+                    offset = end
+                    continue
+                missing.add(marker)
+            verb = re.match(r"\\verb\*?([^\w\s])", text[offset:offset + 8])
+            if verb:
+                start = offset + verb.end()
+                newline = text.find("\n", start)
+                end = text.find(verb[1], start, len(text) if newline < 0 else newline)
+                if end >= 0:
+                    output.append(_blank(text[offset:end + 1]))
+                    offset = end + 1
+                    continue
+            output.append(text[offset:offset + 2])
+            offset += 2
+        else:
+            output.append(char)
+            offset += 1
+    return "".join(output)
 
 
 def _skip_space(text: str, start: int) -> int:
@@ -501,7 +531,7 @@ def _terms(text: str) -> Counter:
 
 
 def _rank_chunks(citation: dict, chunks: list[dict]) -> list[dict]:
-    query = _terms(re.sub(r"\\[a-zA-Z]+(?:\[[^\]]*\])*\{[^{}]*\}", "", citation["sentence"]))
+    query = _terms(re.sub(r"\\[a-zA-Z]++(?:\[[^\]]*+\])*+\{[^{}]*+\}", "", citation["sentence"]))
     numbers = {number_key(number) for number in citation["extracted_numbers"]}
     features = []
     frequency = Counter()
@@ -640,7 +670,26 @@ def _judge(citation: dict, reference: dict, chunks: list[dict], caller: Caller |
     return result
 
 
+def approved_file(value):
+    from app.backend.security import resolve_approved_file
+
+    return resolve_approved_file(value)
+
+
+def contained_path(base, name):
+    """规范化后验证目录边界，并拒绝符号链接逃逸。"""
+    root = str(Path(base).resolve())
+    candidate = os.path.normpath(os.path.join(root, str(name)))
+    if not candidate.startswith(root + os.sep):
+        raise ValueError("路径越界")
+    candidate = str(Path(candidate).resolve())
+    if not candidate.startswith(root + os.sep):
+        raise ValueError("路径越界")
+    return Path(candidate)
+
+
 def _read_source(path: Path, suffix: str) -> str:
+    path = approved_file(path)
     # 仅接收常规文本文件，避免读取设备、管道或过大的输入。
     if path.suffix.casefold() != suffix or path.resolve().suffix.casefold() != suffix:
         raise ValueError(f"请选择 {suffix} 文件")
@@ -665,7 +714,11 @@ def _discover_bibs(tex: str, path: Path) -> tuple[list[Path], list[str]]:
     if names:
         files, gaps = [], []
         for name in dict.fromkeys(names):
-            target = parent / (name if name.casefold().endswith(".bib") else name + ".bib")
+            try:
+                target = contained_path(parent, name if name.casefold().endswith(".bib") else name + ".bib")
+            except ValueError:
+                gaps.append(f"未在草稿目录找到声明的 BibTeX 文件：{name}")
+                continue
             if target.resolve().parent != parent or target.name in (".", "..") or not target.is_file():
                 gaps.append(f"未在草稿目录找到声明的 BibTeX 文件：{name}")
             else:

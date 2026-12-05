@@ -1,6 +1,8 @@
 """论文扫描任务：本机持久化、手动/每日共用、协作式停止。"""
 from __future__ import annotations
 
+import os
+
 import json
 import re
 import sqlite3
@@ -298,6 +300,18 @@ class ScanService:
                 con.close()
 
 
+def contained_path(base, name):
+    """规范化后验证目录边界，并拒绝符号链接逃逸。"""
+    root = str(Path(base).resolve())
+    candidate = os.path.normpath(os.path.join(root, str(name)))
+    if not candidate.startswith(root + os.sep):
+        raise ValueError("路径越界")
+    candidate = str(Path(candidate).resolve())
+    if not candidate.startswith(root + os.sep):
+        raise ValueError("路径越界")
+    return Path(candidate)
+
+
 def interrupt_scans():
     """关服只请求协作式停止；线程未返回时仍保留 stopping，重启再恢复。"""
     with _LOCK:
@@ -361,7 +375,9 @@ def register_scan_routes(app):
         from fastapi.responses import FileResponse
         await run_in_threadpool(handle, lambda: ScanService().read(id))
         from app.backend.daily_papers import store_path
-        path = store_path().parent / "paper_scan_results" / (id + ".json")
+        if not re.fullmatch(r"[0-9a-f]{32}", id):
+            raise HTTPException(422, "扫描编号无效")
+        path = contained_path(store_path().parent / "paper_scan_results", id + ".json")
         if not path.is_file():
             raise HTTPException(404, "本次扫描尚无已保存的结果")
         from app.backend.paper_reading import scan_result

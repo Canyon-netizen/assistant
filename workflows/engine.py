@@ -880,8 +880,16 @@ def _check_file_cond(step: Dict[str, Any], sid: str, key: str, val: Any,
 
 def _accept_refs(path_val: Any) -> List[str]:
     """抽出路径里 `${...}` 的**顶层键**（`${a.b.c}` → `a`）。"""
-    return [m.group(1).strip().split(".")[0]
-            for m in re.finditer(r"\$\{\s*([^}]+?)\s*\}", str(path_val))]
+    text = str(path_val)
+    refs, cursor = [], 0
+    while (start := text.find("${", cursor)) >= 0:
+        end = text.find("}", start + 2)
+        if end < 0:
+            break
+        if end > start + 2:
+            refs.append(text[start + 2:end].strip().split(".")[0])
+        cursor = end + 1
+    return refs
 
 
 def _check_accept_paths(step: Dict[str, Any], sid: str, spec: Dict[str, Any],

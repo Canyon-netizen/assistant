@@ -31,7 +31,7 @@
   /** 这个 src 是否已经在页面里（含装配过程中新加的） */
   function srcPresent(src) {
     if (loadedSrc[src]) return true;
-    return !!document.querySelector('script[src="' + src.replace(/"/g, '\\"') + '"]');
+    return Array.prototype.some.call(document.querySelectorAll('script[src]'), function (s) { return s.getAttribute('src') === src; });
   }
 
   var COMPONENTS = [

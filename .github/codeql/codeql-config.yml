@@ -1,0 +1,10 @@
+name: "Nexus CodeQL Config"
+paths-ignore:
+  - tests
+  - tests/**
+  - "**/tests"
+  - "**/tests/**"
+  - app/frontend/tests
+  - app/frontend/tests/**
+  - benchmarks/results
+  - benchmarks/results/**

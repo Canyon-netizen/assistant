@@ -229,7 +229,7 @@ def _write_plist(path: Path) -> None:
                                          delete=False) as handle:
             temporary = Path(handle.name)
             handle.write(content)
-        os.chmod(temporary, 0o644)
+        os.chmod(temporary, 0o600)
         os.replace(temporary, path)
     finally:
         if temporary is not None:

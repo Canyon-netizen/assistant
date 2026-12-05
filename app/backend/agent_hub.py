@@ -276,14 +276,17 @@ def _workspace_path(root: Path, relative: str) -> Path:
         or (os.name == "nt" and any(":" in part or part.endswith((".", " ")) for part in parts))
     ):
         raise HTTPException(422, "路径必须是工作区内的相对文件路径")
-    path = root.joinpath(*parts)
+    candidate = os.path.normpath(os.path.join(str(root.resolve()), relative))
+    if not candidate.startswith(str(root.resolve()) + os.sep):
+        raise HTTPException(422, "路径越界")
+    path = Path(candidate)
     try:
         parent = root
         for part in parts[:-1]:
             parent = parent / part
             if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
                 raise ValueError
-        if not path.resolve().is_relative_to(root):
+        if not str(path.resolve()).startswith(str(root.resolve()) + os.sep):
             raise ValueError
     except (OSError, RuntimeError, ValueError) as exc:
         raise HTTPException(422, "路径超出工作区或包含无效的目录") from exc
@@ -842,7 +845,8 @@ class _AgentJobManager:
         if not task:
             raise HTTPException(422, "任务内容不能为空")
         try:
-            path = Path(body.workdir).expanduser().resolve() if body.workdir is not None else Path.cwd()
+            from app.backend.security import validate_agent_workdir
+            path = validate_agent_workdir(body.workdir) if body.workdir is not None else Path.cwd()
             if not path.is_dir():
                 raise ValueError
         except (OSError, RuntimeError, ValueError) as exc:

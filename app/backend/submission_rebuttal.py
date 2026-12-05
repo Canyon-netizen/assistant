@@ -150,14 +150,20 @@ def _errors():
     except (OSError, sqlite3.Error, TaskSourceError) as exc:
         raise HTTPException(503, "投稿与审稿回复记录暂不可用") from exc
     except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
+        raise HTTPException(422, "投稿或审稿回复输入无效") from exc
     except KeyError as exc:
         raise HTTPException(404, str(exc.args[0])) from exc
 
 
+def approved_file(value, *, reject_symlink: bool = False):
+    from app.backend.security import resolve_approved_file
+
+    return resolve_approved_file(value, reject_symlink=reject_symlink)
+
+
 def _read_manuscript(value):
     try:
-        path = Path(value).expanduser()
+        path = approved_file(value, reject_symlink=True)
         if path.suffix.lower() not in {".txt", ".text", ".tex", ".md", ".markdown"}:
             raise ValueError("稿件须为纯文本、TeX 或 Markdown 文件")
         # 先打开再验证同一文件描述符，避免路径交换为管道后阻塞读取。
@@ -350,14 +356,14 @@ def _create_submission(project_id, body):
 
 
 _REVIEWER_LINE = re.compile(
-    r"^(?:\*{1,2})?(?:reviewer\s*#?\s*|r\s*#?\s*)(\d+)\b"
-    r"(?:\s*[\(（][^()（）]{0,120}[\)）])?"
-    r"\s*\**\s*(?:[:：.、\-–—]\s*)?\**\s*(.*)$", re.I,
+    r"^(?:\*{1,2})?(?:reviewer\s*+#?\s*+|r\s*+#?\s*+)(\d++)\b"
+    r"(?:\s*+[\(（][^()（）]{0,120}[\)）])?"
+    r"\s*+\**+\s*+(?:[:：.、\-–—]\s*+)?\**+\s*+(.*)$", re.I,
 )
 _POINT_LINE = re.compile(
     r"^(?:[-+*]\s+)?(?:\*{1,2})?"
-    r"(?:(?P<kind>[WQ])\s*\d+\b\s*(?:[.)：:、\-–—]\s*)?|\(?\d+[.)、]\s*|[-+*•]\s+)"
-    r"\**\s*(?P<text>.*)$", re.I,
+    r"(?:(?P<kind>[WQ])\s*+\d++\b\s*+(?:[.)：:、\-–—]\s*+)?|\(?\d++[.)、]\s*+|[-+*•]\s+)"
+    r"\**+\s*+(?P<text>.*)$", re.I,
 )
 _EXPERIMENT = re.compile(
     r"\b(?:experiment\w*|ablation\w*|baseline\w*|eval\w*|dataset\w*|reproduc\w*)\b"
@@ -425,15 +431,15 @@ def _fallback_items(body):
 
 
 # 数值只接受作者材料中的字面量，并允许引用审稿意见/会刊中的非百分比设置参数与定位编号。
-_RANGE_HYPHEN = re.compile(r"(?<=\d)\s*[-–—~]\s*(?=\d)")
-_NUMBERS = re.compile(r"(?<![\w.])[+-]?\d+(?:[.,]\d+)*(?:\s*[%％])?")
+_RANGE_HYPHEN = re.compile(r"(?<=\d)\s*+[-–—~]\s*+(?=\d)")
+_NUMBERS = re.compile(r"(?<![\w.])[+-]?\d++(?:[.,]\d++)*(?:\s*+[%％])?")
 _LOCATORS = re.compile(
-    r"\b(?:reviewer|sec(?:tion)?\.?|fig(?:ure)?\.?|table|appendix|eq(?:uation)?\.?|step|stage)\s*#?\d+(?:\.\d+)*"
-    r"|第\s*\d+(?:\.\d+)*\s*[章节条点步轮版页段]"
-    r"|(?:表|图|附录|公式|意见|问题|审稿人|阶段|步骤)\s*#?\d+(?:\.\d+)*"
-    r"|(?:^|(?<=\s))[\(（]?\d+[\)）\.、](?=\s|$)"
+    r"\b(?:reviewer|sec(?:tion)?\.?|fig(?:ure)?\.?|table|appendix|eq(?:uation)?\.?|step|stage)\s*+#?\d++(?:\.\d++)*"
+    r"|第\s*+\d++(?:\.\d++)*\s*+[章节条点步轮版页段]"
+    r"|(?:表|图|附录|公式|意见|问题|审稿人|阶段|步骤)\s*+#?\d++(?:\.\d++)*"
+    r"|(?:^|(?<=\s))[\(（]?\d++[\)）\.、](?=\s|$)"
     r"|\b(?:19|20)\d{2}\b"
-    r"|\b\d+(?:[dD]|px|p|fps|Hz|GB|MB|KB|ms)\b",
+    r"|\b\d++(?:[dD]|px|p|fps|Hz|GB|MB|KB|ms)\b",
     re.I | re.M,
 )
 

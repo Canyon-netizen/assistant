@@ -31,6 +31,14 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from core.academic_prompts import RESEARCH_ASSISTANT_IDENTITY_PROMPT, build_research_assistant_identity_prompt
 
+def _write_private_text(path: Path, text: str):
+    """完整保留系统提示词；临时副本仅供当前用户读写。"""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        stream.write(text)
+
+
 _PROVIDER_SEMAPHORES: Dict[str, threading.Semaphore] = {
     # mcode exec 启动/收尾会写本地共享 SQLite 会话库，高并发同时拉起易触发 database is locked
     "minimax_code": threading.Semaphore(4),
@@ -1106,7 +1114,7 @@ def _iter_minimax_exec(
                 if _is_cancelled(cancel_event, stream_control):
                     return {"stopReason": "cancelled"}
                 prompt_file = Path(cwd) / "system_prompt.txt"
-                prompt_file.write_text(effective_system, encoding="utf-8", newline="\n")
+                _write_private_text(prompt_file, effective_system)
                 exec_cmd = [*cmd, "--system-prompt-file", str(prompt_file)]
                 if _run_subprocess is not _ORIG_RUN_SUBPROCESS:
                     rc, stdout, stderr, cancelled = _run_subprocess(exec_cmd, **args)
@@ -1281,7 +1289,7 @@ def _iter_antigravity_exec(
     parsed = _AntigravityStreamEvents()
     with tempfile.TemporaryDirectory(prefix="ra_antigravity_cli_") as cwd:
         for filename in ("system_prompt.md", "AGENTS.md"):
-            (Path(cwd) / filename).write_text(effective_system, encoding="utf-8", newline="\n")
+            _write_private_text((Path(cwd) / filename), effective_system)
         cmd = _antigravity_command(
             binary, Path(cwd) / "settings.json", {**_AGY_SESSION_SETTINGS, "toolPermission": "strict"}, timeout,
         )
@@ -1564,8 +1572,8 @@ class CLIAgentClient:
                 use_last_file = False
             else:  # codex_cli
                 prompt_file = Path(tmp_dir) / "system_prompt.md"
-                prompt_file.write_text(effective_system, encoding="utf-8", newline="\n")
-                (Path(tmp_dir) / "AGENTS.md").write_text(effective_system, encoding="utf-8", newline="\n")
+                _write_private_text(prompt_file, effective_system)
+                _write_private_text((Path(tmp_dir) / "AGENTS.md"), effective_system)
                 cmd = [
                     self.binary,
                     "exec",

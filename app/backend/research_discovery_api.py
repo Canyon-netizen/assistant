@@ -1,6 +1,8 @@
 """本机同源的科研发现、快照历史与一键建课题接口。"""
 from __future__ import annotations
 
+from app.backend.config import _safe_client_error
+
 import logging
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
@@ -16,13 +18,17 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator
 
 from app.backend.latex_audit_api import _local_browser
-from app.backend.paper_matrix_api import _errors
+from app.backend.paper_matrix_api import _errors as _domain_errors
 from app.backend.research_projects import ProjectConflict, ProjectStore, identifier
 from core.paths import data_path
 from core.pull_state import current_db_path
 from mcp_server.state import connect_state
 from reading import idea_validator, seed_to_project
 from reading.discovery import clean_text, databases
+
+from app.backend.config import _safe_route_errors
+
+_errors = _safe_route_errors(_domain_errors)
 
 _API = "/api/discovery"
 _IDEA_JOBS = _API + "/idea-validate/jobs"
@@ -82,7 +88,7 @@ def _discovery_errors():
         try:
             yield
         except ProjectConflict as exc:
-            raise HTTPException(409, str(exc)) from exc
+            raise HTTPException(409, _safe_client_error(exc)) from exc
 
 
 def _state_path():
@@ -194,7 +200,7 @@ class _IdeaJobManager:
         except Exception as exc:
             error = "红队审计执行失败"
             if isinstance(exc, HTTPException):
-                error = str(exc.detail)
+                error = _safe_client_error(exc)
             else:
                 _LOG.exception(error)
             with self._lock:

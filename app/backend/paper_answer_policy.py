@@ -9,7 +9,7 @@ _HEADER='本次论文阅读的回答要求（软件生成，不是论文原文�
 def _limit(question):
     from app.backend.citation_audit import _prose
     clean=_prose(question)
-    clean=re.sub(r'“[^”\n]*”|"[^"\n]*"|「[^」\n]*」', ' ', clean)
+    clean=_remove_quotes(clean)
     if re.search(r'不限(?:字数|篇幅|长度)|(?:不要|无需|不必|不)(?:限制|限定)(?:字数|篇幅|长度)?',clean):return None
     found=[]
     for m in re.finditer(r'(?<!\d)([1-9]\d{0,3})\s*(?:个)?字(?:符)?\s*(?:以内|内|以下|为限)',clean):
@@ -66,3 +66,24 @@ def make_prompt(base,question,sources,scoped):
         lines.append('回答完成所问事项后结束，不追加惯例推测、另一个单位分支或未询问的比较。以上是请求要求，不是已核实正确的结论。')
         return base+'\n\n'+'\n'.join(lines)
     except Exception:return base
+
+
+def _remove_quotes(text):
+    """按原交替顺序前向扫描引号；未闭合的一行只检查一次。"""
+    pairs = {"“": "”", '"': '"', "「": "」"}
+    parts = []
+    for line in text.split("\n"):
+        cursor = start = 0
+        missing = set()
+        while cursor < len(line):
+            opener = line[cursor]
+            if opener in pairs and opener not in missing:
+                end = line.find(pairs[opener], cursor + 1)
+                if end >= 0:
+                    parts.extend((line[start:cursor], " "))
+                    cursor = start = end + 1
+                    continue
+                missing.add(opener)
+            cursor += 1
+        parts.append(line[start:] + "\n")
+    return "".join(parts)[:-1]

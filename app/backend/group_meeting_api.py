@@ -7,13 +7,17 @@ from typing import Literal
 from fastapi import FastAPI, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
-from app.backend.paper_matrix_api import _desktop_model, _errors
+from app.backend.paper_matrix_api import _desktop_model, _errors as _domain_errors
 from app.backend.research_projects import ProjectStore, identifier
 from core.paths import data_path
 from core.pull_state import current_db_path, same_db
 from mcp_server.state import connect_state
 from reading import group_meeting, matrix
 
+
+from app.backend.config import _safe_route_errors
+
+_errors = _safe_route_errors(_domain_errors)
 
 _PACKETS = "/api/group-meeting/packets"
 

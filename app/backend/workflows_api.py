@@ -4,6 +4,8 @@
 """
 from __future__ import annotations
 
+from app.backend.config import _safe_client_error
+
 import asyncio
 import hashlib
 import inspect
@@ -416,6 +418,19 @@ def _publish_error(run_id: str, err: BaseException, history_status=None) -> None
         logging.getLogger(__name__).warning("错误上报失败（忽略）: %s", e)
 
 
+def _artifact_client_error(exc):
+    """只映射已知的产物边界错误，路径来自配置而非异常正文。"""
+    from core.paths import data_root
+
+    if isinstance(exc, FileNotFoundError) and exc.args == ("产出文件不存在（可能被清理了）",):
+        return "产出文件不存在（可能被清理了）"
+    if isinstance(exc, ValueError):
+        message = f"只能读 {(data_root() / 'workflow_runs').resolve()} 目录下的产出（越界拒绝）"
+        if exc.args == (message,):
+            return message
+    return _safe_client_error(exc)
+
+
 def register_workflow_routes(app) -> None:
     """注册 /api/workflows 系列路由(stub 层)。"""
     # 装配点：把 LLM 改写能力接进 arxiv_search、把设置里的 LLM 接给 skills
@@ -430,7 +445,7 @@ def register_workflow_routes(app) -> None:
         try:
             converted = canvas_definition(body.get("yaml"), body.get("spec"))
         except (ValueError, TypeError, RecursionError) as exc:
-            raise HTTPException(422, str(exc)) from exc
+            raise HTTPException(422, _safe_client_error(exc)) from exc
         return {"status": "ok", **converted, "message": "画布定义已校验，尚未保存或执行"}
 
     @app.post("/api/workflows/definitions/validate")
@@ -440,7 +455,7 @@ def register_workflow_routes(app) -> None:
         try:
             spec = validate_source(body.get("yaml"))
         except (ValueError, TypeError, RecursionError) as exc:
-            raise HTTPException(422, str(exc)) from exc
+            raise HTTPException(422, _safe_client_error(exc)) from exc
         return {"status": "ok", "name": spec["name"], "node_count": len(spec["steps"]),
                 "message": "定义校验通过，尚未执行节点；技能、模型和文件是否可用在运行时判断"}
 
@@ -452,7 +467,7 @@ def register_workflow_routes(app) -> None:
         except FileNotFoundError as exc:
             raise HTTPException(404, "工作流定义不存在") from exc
         except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
+            raise HTTPException(422, _safe_client_error(exc)) from exc
         except OSError as exc:
             raise HTTPException(503, "本地工作流定义无法读取") from exc
 
@@ -463,9 +478,9 @@ def register_workflow_routes(app) -> None:
         try:
             saved = await asyncio.to_thread(_definition_store().save, name, body.get("yaml"), body.get("revision"))
         except DefinitionConflict as exc:
-            raise HTTPException(409, str(exc)) from exc
+            raise HTTPException(409, _safe_client_error(exc)) from exc
         except (ValueError, TypeError, RecursionError) as exc:
-            raise HTTPException(422, str(exc)) from exc
+            raise HTTPException(422, _safe_client_error(exc)) from exc
         except OSError as exc:
             raise HTTPException(503, "工作流保存失败，原定义未被替换；请检查本地磁盘和目录权限") from exc
         return {"status": "ok", "definition": saved}
@@ -508,7 +523,7 @@ def register_workflow_routes(app) -> None:
             return {"status": "ok", "templates": items,
                     "definition_status": getattr(lib, "definition_status", {"state": "ok", "errors": []})}
         except Exception as e:
-            return {"status": "degraded", "templates": [], "error": str(e)[:200]}
+            return {"status": "degraded", "templates": [], "error": _safe_client_error(e)}
 
     @app.post("/api/workflows/{name}/run")
     async def run_workflow_endpoint(name: str, body: Dict[str, Any]):
@@ -533,7 +548,7 @@ def register_workflow_routes(app) -> None:
             try:
                 budget_policy = parse_budget_policy(body["budget_policy"])
             except ValueError as exc:
-                raise HTTPException(422, str(exc)) from exc
+                raise HTTPException(422, _safe_client_error(exc)) from exc
         capture_values = body.get("capture_values", False)
         if not isinstance(capture_values, bool):
             raise HTTPException(422, "capture_values 须为布尔值")
@@ -546,7 +561,7 @@ def register_workflow_routes(app) -> None:
         try:
             run_id = validate_run_id(body.get("run_id") or uuid.uuid4().hex)
         except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
+            raise HTTPException(422, _safe_client_error(exc)) from exc
         from app.backend import task_workflows
         from app.backend.paper_tasks import TaskSourceError
         try:
@@ -557,19 +572,19 @@ def register_workflow_routes(app) -> None:
                 options = {"role": role, "budget_policy": asdict(budget_policy) if budget_policy else None}
                 task_digest = hashlib.sha256((task_digest + json.dumps(options, sort_keys=True)).encode()).hexdigest()
         except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
+            raise HTTPException(422, _safe_client_error(exc)) from exc
         if task_digest:
             try:
                 previous = await asyncio.to_thread(RunHistory().get, run_id)
             except KeyError:
                 pass
             except (OSError, sqlite3.Error) as exc:
-                raise HTTPException(503, '任务运行记录不可用：' + str(exc)) from exc
+                raise HTTPException(503, _safe_client_error(exc)) from exc
             else:
                 try:
                     return task_workflows.receipt(previous, body['task_id'], task_digest)
                 except RunConflict as exc:
-                    raise HTTPException(409, str(exc)) from exc
+                    raise HTTPException(409, _safe_client_error(exc)) from exc
         if run_id in _RUN_PROGRESS:
             raise HTTPException(409, "运行 ID 已存在，请使用新的运行 ID")
         # 显式要求自动通过 human 步骤时才放行；默认拒绝（理由见 _on_human_step）。
@@ -578,7 +593,7 @@ def register_workflow_routes(app) -> None:
         try:
             custom_path = _definition_store().execution_path(name)
         except (ValueError, TypeError, RecursionError) as exc:
-            raise HTTPException(422, str(exc)) from exc
+            raise HTTPException(422, _safe_client_error(exc)) from exc
         except OSError as exc:
             raise HTTPException(503, "本地工作流定义或运行版本不可读写") from exc
         tpl_path = custom_path or _templates_dir() / f"{name}.yaml"
@@ -622,13 +637,13 @@ def register_workflow_routes(app) -> None:
             except KeyError as exc:
                 raise HTTPException(404, '科研任务不存在') from exc
             except (OSError, sqlite3.Error, TaskSourceError) as exc:
-                raise HTTPException(503, '科研任务无法读取：' + str(exc)) from exc
+                raise HTTPException(503, _safe_client_error(exc)) from exc
 
         from workflows.report_materials import selected
         try:
             selected(name, task_context, body.get('report_literature', False))
         except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
+            raise HTTPException(422, _safe_client_error(exc)) from exc
 
         # 参数有效才组装依赖；各依赖缺哪个就退化成哪个。
         registry = _registry()
@@ -656,20 +671,20 @@ def register_workflow_routes(app) -> None:
                         previous = await asyncio.to_thread(RunHistory().get, run_id)
                         return task_workflows.receipt(previous, body['task_id'], task_digest)
                     except RunConflict as mismatch:
-                        raise HTTPException(409, str(mismatch)) from mismatch
+                        raise HTTPException(409, _safe_client_error(mismatch)) from mismatch
                     except (OSError, sqlite3.Error, KeyError) as unreadable:
-                        raise HTTPException(503, '任务运行回执无法读取：' + str(unreadable)) from unreadable
-                raise HTTPException(409, str(exc)) from exc
+                        raise HTTPException(503, _safe_client_error(unreadable)) from unreadable
+                raise HTTPException(409, _safe_client_error(exc)) from exc
             except (OSError, sqlite3.Error) as exc:
                 if task_context:
-                    raise HTTPException(503, '任务运行未受理：关联记录无法保存：' + str(exc)) from exc
+                    raise HTTPException(503, _safe_client_error(exc)) from exc
                 recorder = RunRecord.unavailable(run_id, name,
-                    f"运行历史不可用：{type(exc).__name__}: {exc}")
+                    _safe_client_error(exc))
             try:
                 run_control = register_run(run_id, interactive_human=True) if interactive_human else register_run(run_id)
             except ValueError as exc:
-                recorder.update(error='运行控制器未建立：' + str(exc))
-                raise HTTPException(409, str(exc)) from exc
+                recorder.update(error=_safe_client_error(exc))
+                raise HTTPException(409, _safe_client_error(exc)) from exc
             _RUN_T0[run_id] = time.time()
             # 提交即有可查句柄；第一步耗时再长，也不会被轮询误报成「未知」。
             _RUN_PROGRESS[run_id] = {"run_id": run_id, "name": name,
@@ -793,11 +808,11 @@ def register_workflow_routes(app) -> None:
             if "run_control" in locals():
                 release_run(run_control)
             if "recorder" in locals():
-                recorder.update(error=f"{type(e).__name__}: {e}")
+                recorder.update(error=_safe_client_error(e))
             _publish_error(run_id, e)
             return {"status": "error",
                     "run_id": run_id,
-                    "error": f"{type(e).__name__}: {e}"[:300]}
+                    "error": _safe_client_error(e)}
 
     @app.get("/api/workflows/output")
     async def read_workflow_output(path: str = ""):
@@ -863,7 +878,7 @@ def register_workflow_routes(app) -> None:
             #    且真超了才掐中间 ⇒ **正常路径下一个字节都不动**。
             from app.backend.chat import _truncate_middle
             return {"status": "error",
-                    "error": _truncate_middle(f"读不出来：{exc}", 1000)}
+                    "error": _truncate_middle(_artifact_client_error(exc), 1000)}
         return {
             "status": "ok",
             "path": str(target),
@@ -881,11 +896,11 @@ def register_workflow_routes(app) -> None:
             target = artifact_path(path)
             return FileResponse(target, filename=target.name, media_type="application/octet-stream")
         except FileNotFoundError as exc:
-            raise HTTPException(404, str(exc)) from exc
+            raise HTTPException(404, _safe_client_error(exc)) from exc
         except (ValueError, RuntimeError) as exc:
-            raise HTTPException(422, str(exc)) from exc
+            raise HTTPException(422, _safe_client_error(exc)) from exc
         except OSError as exc:
-            raise HTTPException(503, str(exc)) from exc
+            raise HTTPException(503, _safe_client_error(exc)) from exc
 
     @app.get("/api/workflows/runs")
     def workflow_runs(name: Optional[str] = None, status: Optional[str] = None, limit: int = 50, offset: int = 0):
@@ -899,13 +914,13 @@ def register_workflow_routes(app) -> None:
                 legacy_status = {"state": "ok", "reason": ""}
             except (OSError, ValueError) as exc:
                 legacy, truncated = [], False
-                legacy_status = {"state": "unavailable", "reason": str(exc)}
+                legacy_status = {"state": "unavailable", "reason": _safe_client_error(exc)}
             return {"status": "ok", **data, "legacy_artifacts": legacy,
                     "legacy_truncated": truncated, "legacy_status": legacy_status}
         except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
+            raise HTTPException(422, _safe_client_error(exc)) from exc
         except (OSError, sqlite3.Error) as exc:
-            raise HTTPException(503, f"运行历史不可用：{type(exc).__name__}: {exc}") from exc
+            raise HTTPException(503, _safe_client_error(exc)) from exc
 
     @app.get("/api/workflows/runs/{run_id}")
     async def workflow_run_status(run_id: str):
@@ -930,7 +945,7 @@ def register_workflow_routes(app) -> None:
                 return {"status": "unknown", "run_id": run_id, "reason": "没有这条运行记录"}
             except (OSError, sqlite3.Error) as exc:
                 return {"status": "unavailable", "run_id": run_id,
-                        "reason": f"运行历史读取失败：{type(exc).__name__}: {exc}"}
+                        "reason": _safe_client_error(exc)}
         # ⚠ 返回**拷贝**：调用方拿到的是快照，
         #   而引擎线程还在往同一个对象上写。
         from workflows.control import control_snapshot
@@ -952,7 +967,7 @@ def register_workflow_routes(app) -> None:
         try:
             validate_run_id(run_id)
         except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
+            raise HTTPException(422, _safe_client_error(exc)) from exc
         if (type(body.get("approved")) is not bool or not isinstance(body.get("step_id"), str)
                 or not body["step_id"] or not isinstance(body.get("request_id"), str)
                 or not body["request_id"]):
@@ -960,7 +975,24 @@ def register_workflow_routes(app) -> None:
         try:
             decision = decide_approval(run_id, body["step_id"], body["request_id"], body["approved"])
         except ApprovalConflict as exc:
-            raise HTTPException(409, str(exc)) from exc
+            _safe_client_error(exc)
+            from workflows.control import control_snapshot
+            snap = control_snapshot(run_id) or {}
+            blocked_reason = (((snap.get("approval") or {}).get("preview") or {}).get("blocked_reason"))
+            static_reasons = (
+                "人工确认须绑定正在执行的交互节点",
+                "approved 须为布尔值",
+                "人工确认已改变或结束，请重新读取运行状态",
+                "人工确认已过期，不能继续执行",
+                "人工确认输入预览不可用，不能同意执行",
+                "这条运行没有活动的人工确认；结束或重启后不能放行",
+            )
+            matched = next((msg for msg in static_reasons if exc.args == (msg,)), None)
+            detail = (
+                blocked_reason if body["approved"] and isinstance(blocked_reason, str) and blocked_reason
+                else (matched or "人工确认状态已变更，请重新读取运行状态")
+            )
+            raise HTTPException(409, detail) from exc
         return {"status": "decision_received", "run_id": run_id, "decision": decision,
                 "message": "确认决定已接收，请读取后续实际运行状态。"}
 
@@ -972,7 +1004,7 @@ def register_workflow_routes(app) -> None:
         try:
             validate_run_id(run_id)
         except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
+            raise HTTPException(422, _safe_client_error(exc)) from exc
         control = request_stop(run_id)
         if control is not None:
             return {"status": "stop_requested", "run_id": run_id,
@@ -1030,7 +1062,7 @@ def register_workflow_routes(app) -> None:
             from workflows.compose import confirm_plan
         except Exception as e:
             return {"status": "error",
-                    "error": f"确认机制不可用: {type(e).__name__}: {e}"[:200]}
+                    "error": _safe_client_error(e)}
 
         plan = confirm_plan(plan_id, overrides)
         if plan is None:

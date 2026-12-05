@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+from app.backend.config import _safe_client_error
+
 import re
 import json
 from datetime import datetime
@@ -508,7 +510,7 @@ def register_export_routes(app) -> None:
         try:
             content, ext, media = export_session(session, format)
         except ValueError as e:
-            return {"status": "error", "error": str(e)}
+            return {"status": "error", "error": _safe_client_error(e)}
 
         filename = safe_filename(session.get("title") or "对话", ext)
         if download:

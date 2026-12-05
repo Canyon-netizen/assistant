@@ -58,6 +58,7 @@ import ssl
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -109,7 +110,7 @@ def _sources(conn: sqlite3.Connection) -> List[Tuple[str, str]]:
       4042 篇 CVPR 论文会一条都抓不到、且**不报任何错**。
 
     ⇒ 取 40 字符（覆盖带路径的形式，ACL 的 `2026.acl-long.1` 前缀也够）。
-      真正的判别在下面的 `in` 判断里，不靠前缀长度。
+      真正的判别使用解析后的主机名精确或子域匹配，不靠 URL 子串。
     """
     rows = conn.execute(
         "SELECT DISTINCT substr(url, 1, 40) FROM papers "
@@ -118,11 +119,15 @@ def _sources(conn: sqlite3.Connection) -> List[Tuple[str, str]]:
     out = []
     for (d,) in rows:
         d = (d or "").rstrip("/")
-        if "aclanthology" in d:
+        try:
+            host = (urllib.parse.urlparse(d if "://" in d else "https://" + d).hostname or "").lower()
+        except ValueError:
+            host = ""
+        if host == "aclanthology.org" or host.endswith(".aclanthology.org"):
             out.append(("aclanthology", d))
-        elif "mlr.press" in d:
+        elif host == "mlr.press" or host.endswith(".mlr.press"):
             out.append(("mlr", d))
-        elif "cvf.com" in d:
+        elif host == "thecvf.com" or host.endswith(".thecvf.com") or host == "cvf.com":
             out.append(("cvf", d))
         else:
             out.append(("unknown", d))

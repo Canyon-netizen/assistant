@@ -1,6 +1,8 @@
 """组会 PPT 的 OOXML 模板、排版及离线质检。"""
 from __future__ import annotations
 
+import os
+
 import math
 import re
 import unicodedata
@@ -106,12 +108,18 @@ def local_file(value: str | Path, suffixes: set[str], max_size: int) -> Path:
     return resolved
 
 
+def approved_file(value):
+    from app.backend.security import resolve_approved_file
+
+    return resolve_approved_file(value, allow_missing_parent=True)
+
+
 def local_path(value: str | Path, suffixes: set[str]) -> Path:
     if not isinstance(value, (str, Path)) or not str(value).strip() or "\0" in str(value):
         raise ValueError("需要有效的本机文件路径")
     if isinstance(value, str) and "://" in value:
         raise ValueError("仅支持本机文件路径")
-    path = Path(value).expanduser()
+    path = approved_file(value)
     if path.suffix.lower() not in suffixes:
         raise ValueError("文件后缀须为 " + "、".join(sorted(suffixes)))
     return path

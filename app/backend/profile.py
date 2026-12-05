@@ -47,6 +47,8 @@ A-027 的隔离保证：
 """
 from __future__ import annotations
 
+from app.backend.config import _safe_client_error
+
 import json
 import os
 import re
@@ -732,7 +734,7 @@ class ProfileManager:
                 if os.path.normpath(str(target_path)).startswith(root + os.sep):
                     target_path.unlink(missing_ok=True)
             except Exception as e:
-                return False, f"删除失败: {type(e).__name__}"
+                return False, _safe_client_error(e)
 
             # 删掉的正好是当前激活的 → 回落到 default 并让它生效
             if self.active_name == name:

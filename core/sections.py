@@ -224,7 +224,7 @@ SECTION_RE = re.compile("|".join(SECTION_PATTERNS), re.MULTILINE | re.IGNORECASE
 # markdown 标题（DPR 导入的 .txt 走这条）。
 # 与 `app/backend/library.py` 原来的 `_SEC_HEAD_RE` **逐字相同**，
 # 换过来零行为变化，但「markdown 标题长什么样」从此只有一处定义。
-MARKDOWN_HEADING_RE = re.compile(r"^#{1,6}[ \t]*(.+?)[ \t]*$", re.M)
+MARKDOWN_HEADING_RE = re.compile(r"^#{1,6}[ \t]*([^\n]*[^\n \t]|[ \t])[ \t]*$", re.M)
 
 # 日期行要单独排掉 —— 编号式模式会吃进 '2026年' 这类行，
 # 而年份/日期永远不是小节标题，放进去会让摘要抽取把小节边界定错。

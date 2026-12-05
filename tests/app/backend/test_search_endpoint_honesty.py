@@ -94,7 +94,7 @@ def test_检索抛异常不许报ok(monkeypatch):
     d = _get(_Retr(boom=True), monkeypatch)
     assert d["status"] != "ok", "检索炸了却报 ok：%r" % d
     assert d["papers_state"] == "error", d
-    assert "disk I/O error" in d["papers_error"], d
+    assert d["papers_error"] and "disk I/O error" not in d["papers_error"], d
     assert d["papers"] == []
 
 

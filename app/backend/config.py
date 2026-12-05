@@ -746,7 +746,7 @@ def register_config_routes(app):
         try:
             apply_flat_updates(updates)
         except OSError as exc:
-            raise HTTPException(503, str(exc)) from exc
+            raise HTTPException(503, _safe_client_error(exc)) from exc
         settings = _model_dict(config.general)
         return {"status": "ok", "settings": settings}
 
@@ -780,7 +780,7 @@ def register_config_routes(app):
         try:
             apply_flat_updates(updates)
         except (ValueError, OSError) as exc:
-            raise HTTPException(400 if isinstance(exc, ValueError) else 503, str(exc)) from exc
+            raise HTTPException(400 if isinstance(exc, ValueError) else 503, _safe_client_error(exc)) from exc
         return {"status": "ok", "settings": mask_secrets(_model_dict(config.llm)), "skipped": skipped}
 
     # ── 本地服务空闲端口探测 ──
@@ -851,14 +851,14 @@ def register_config_routes(app):
         try:
             raw = await request.body()
         except Exception as e:
-            return _bad(f"读取请求体失败：{type(e).__name__}")
+            return _bad(_safe_client_error(e))
 
         try:
             data = json.loads(raw.decode("utf-8")) if raw else None
         except UnicodeDecodeError:
             return _bad("配置文件编码不是 UTF-8，请另存为 UTF-8 后重试")
         except Exception as e:
-            return _bad(f"JSON 解析失败：{e}")
+            return _bad(_safe_client_error(e))
 
         if not isinstance(data, dict):
             return _bad(f"导入数据必须是 JSON 对象（实际是{_type_name(data)}）")
@@ -868,7 +868,7 @@ def register_config_routes(app):
             try:
                 applied, skipped = _apply_import(data, candidate)
             except ValueError as exc:
-                return _bad(str(exc))
+                return _bad(_safe_client_error(exc))
             if applied <= 0:
                 detail = "；".join(str(s) for s in skipped[:3])
                 msg = f"没有可应用的配置项：{detail}" if detail else "没有可应用的配置项（未知键已忽略）"
@@ -903,7 +903,7 @@ def register_config_routes(app):
             from fastapi.responses import JSONResponse
 
             return JSONResponse(
-                {"status": "error", "message": f"重置失败：{type(e).__name__}: {e}"},
+                {"status": "error", "message": _safe_client_error(e)},
                 status_code=500,
             )
 
@@ -985,9 +985,9 @@ def register_config_routes(app):
                 try:
                     apply_flat_updates({key: converted})
                 except ValueError as exc:
-                    return _bad(str(exc))
+                    return _bad(_safe_client_error(exc))
                 except OSError as exc:
-                    return _bad(str(exc), status_code=500)
+                    return _bad(_safe_client_error(exc), status_code=500)
             else:
                 setattr(group, key, converted)
                 if not save_config():
@@ -1004,3 +1004,47 @@ def register_config_routes(app):
             "previous": _public_value(key, old),
             "changed": True,
         }
+
+
+def _safe_client_error(exc: Exception) -> str:
+    """异常只记类型；客户端仅接收固定文案，保留已知领域校验提示。"""
+    logger.warning("请求处理失败：%s", type(exc).__name__)
+    if isinstance(exc, (ValueError, KeyError)):
+        for message in (
+            "科研项目不存在",
+            "课题已归档，请先恢复再生成方案",
+            "课题已归档，请先恢复再确认归类",
+            "只接受 .pdf 文件",
+            "model 名称不合法",
+            "上传内容为空或不是 PDF",
+            "内容不是 PDF（缺少 %PDF- 文件头）",
+            "服务地址或来源已改变，请填写新服务的 API Key 或先清除原密钥",
+            "server_port 必须为 1 到 65535 的整数",
+            "auto_find_free_port 必须为布尔值",
+            "progress 与 progress_path 须二选一",
+            "文献材料快照无效",
+            "模型输出被截断，本次方案或反馈不完整；未当作成功",
+            "path 不能为空",
+            "path 必须是绝对路径",
+            "不是普通文件",
+        ):
+            if exc.args == (message,):
+                return message
+    return "请求处理失败，请稍后重试"
+
+
+def _safe_route_errors(errors):
+    """包装共享领域错误处理器，保留状态码与响应头并隐藏内部诊断。"""
+    from contextlib import contextmanager
+    from fastapi import HTTPException
+
+    @contextmanager
+    def guarded():
+        try:
+            with errors():
+                yield
+        except HTTPException as exc:
+            raise HTTPException(exc.status_code, _safe_client_error(exc.__cause__ or exc),
+                                headers=exc.headers) from exc
+
+    return guarded

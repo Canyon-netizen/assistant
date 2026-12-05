@@ -95,10 +95,10 @@ _SSH_DIAGNOSTICS = (
 )
 _PRIVATE_KEY_MARKER = re.compile(r"-----(BEGIN|END) ([^-\r\n]*PRIVATE KEY)-----")
 _EXTRA_SECRETS = re.compile(
-    r"(?<=://)[^:\s/@]+:[^\s/@]+(?=@)|\b(?:hf_[A-Za-z0-9]{6,}|"
+    r"(?<=://)[^:\s/@]{1,128}:[^\s/@]{1,256}(?=@)|\b(?:hf_[A-Za-z0-9]{6,}|"
     r"gh[pousr]_[A-Za-z0-9_]{6,}|github_pat_[A-Za-z0-9_]{6,}|xox[baprs]-[A-Za-z0-9-]{6,})\b"
     r"|(?<!\S)--(?:api[-_]key|access[-_]token|token|password|passwd|client[-_]secret)[ \t]+"
-    r"""(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s]+)""",
+    r"""(?:"[^"\r\n]{0,512}"|'[^'\r\n]{0,512}'|[^\s]{1,512})""",
     re.IGNORECASE,
 )
 

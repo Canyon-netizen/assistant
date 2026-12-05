@@ -143,7 +143,7 @@ def test_endpoint_never_deletes_on_error(db, monkeypatch):
     app = FastAPI()
     api.register_duplicate_routes(app)
     out = TestClient(app).get("/api/papers/duplicates").json()
-    assert out["status"] == "error" and "boom" in out["error"]
+    assert out["status"] == "error" and out.get("error") and "boom" not in out["error"]
     conn = sqlite3.connect(str(db))
     try:
         assert conn.execute("SELECT count(*) FROM papers").fetchone()[0] == 2

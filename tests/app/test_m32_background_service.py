@@ -148,7 +148,7 @@ def test_enable_launchagent(launchctl):
     path = service.plist_path()
     assert result["status"] == "ok"
     assert result["service"]["installed"] is True
-    assert stat.S_IMODE(path.stat().st_mode) == 0o644
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert path.read_bytes().startswith(b"<?xml")
     assert plistlib.loads(path.read_bytes()) == service.build_launchagent_plist()
     assert service.log_path().parent.is_dir()

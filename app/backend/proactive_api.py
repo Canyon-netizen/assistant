@@ -4,6 +4,8 @@
 """
 from __future__ import annotations
 
+from app.backend.config import _safe_client_error
+
 
 def register_proactive_routes(app) -> None:
     from app.backend.research_reports import register_report_routes
@@ -46,6 +48,6 @@ def register_proactive_routes(app) -> None:
             # 回落的那一刻，界面就又开始说谎了。
             return {
                 "status": "error",
-                "reason": "读每日扫描结果失败：%s: %s" % (type(e).__name__, e),
+                "reason": _safe_client_error(e),
                 "alerts": [], "subscriptions": [], "source": None,
             }
