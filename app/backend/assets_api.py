@@ -135,37 +135,123 @@ def _http_err(exc: Exception) -> HTTPException:
     return HTTPException(status_code=500, detail="资产管理服务异常")
 
 
+# 生产只读试跑严格白名单：显式限定允许调用的无副作用技能及安全参数集合，严禁任何写盘参数或越权文件读取通过
+_READONLY_DRY_RUN_SKILL_ALLOWLIST: Dict[str, Dict[str, Any]] = {
+    "bibtex_manager": {
+        "allowed_args": {"input", "inputs", "dedupe", "merge", "key_style"},
+        "forbidden_args": {"output", "rewrite_tex", "output_path", "write"},
+        "bib_path_args": {"input", "inputs"},
+    },
+    "citation_check": {
+        "allowed_args": {"text", "abstract", "body", "strict"},
+        "forbidden_args": {"output", "output_path", "file_path", "path"},
+    },
+    "paper_review": {
+        "allowed_args": {"review_json", "action"},
+        "forbidden_args": {"output", "output_path", "file_path", "path"},
+    },
+    "paper_evidence_audit": {
+        "allowed_args": {"text", "title", "basis"},
+        "forbidden_args": {"output", "output_path", "file_path", "path"},
+    },
+    "sympy_solve": {
+        "allowed_args": {"equation", "variables", "numeric"},
+        "forbidden_args": {"output"},
+    },
+    "json_format": {
+        "allowed_args": {"data", "action", "indent", "sort_keys", "convert_to"},
+        "forbidden_args": {"output", "output_path", "file_path", "path"},
+    },
+    "yaml_format": {
+        "allowed_args": {"data", "action", "indent", "sort_keys", "convert_to"},
+        "forbidden_args": {"output", "output_path", "file_path", "path"},
+    },
+    "regex_test": {
+        "allowed_args": {"pattern", "test_string", "flags", "replace", "split"},
+        "forbidden_args": {"output"},
+    },
+    "unit_convert": {
+        "allowed_args": {"value", "from_unit", "to_unit", "precision", "expression", "target_expression", "allow_approx"},
+        "forbidden_args": {"output"},
+    },
+    "markdown_render": {
+        "allowed_args": {"markdown_text", "engine", "extensions", "output_format"},
+        "forbidden_args": {"output", "output_path", "file_path"},
+    },
+}
+
+
+def _validate_readonly_bib_paths(bound_params: Dict[str, Any], path_keys: set[str]) -> Optional[str]:
+    for key in path_keys:
+        val = bound_params.get(key)
+        if val is None:
+            continue
+        items = [val] if isinstance(val, str) else (list(val) if isinstance(val, list) else [])
+        for raw_p in items:
+            p = Path(str(raw_p)).expanduser()
+            if p.suffix.lower() != ".bib":
+                return f"只读试跑参数 {key} 仅允许读取 .bib 文件，已拒绝：{p.name}"
+            if p.is_symlink():
+                return f"只读试跑参数 {key} 禁止符号链接文件：{p.name}"
+    return None
+
+
 def _production_readonly_step_runner(step: Dict[str, Any], bound_params: Dict[str, Any], ctx: Dict[str, Any]) -> Dict[str, Any]:
-    """生产受限只读试跑执行器：真实调用运行时技能路由并验证输出，拒绝未知或写操作技能。"""
+    """生产受限只读试跑执行器：仅允许白名单内只读技能且按参数白名单拦截任何写盘参数。"""
     step_type = step.get("type", "skill" if "skill" in step else "prompt")
     if step_type != "skill" and "skill" not in step:
         rendered = str(bound_params.get("prompt") or step.get("prompt") or "").strip()
         if not rendered:
-            return {"ok": False, "error": "渲染后的 prompt 为空"}
-        return {"ok": True, "output": rendered}
+            return {"ok": False, "error": "渲染后的 prompt 为空", "execution_mode": "template_render_validation"}
+        return {"ok": True, "output": rendered, "execution_mode": "template_render_validation"}
     skill_name = str(step.get("skill") or "").strip()
     if not skill_name:
-        return {"ok": False, "error": "步骤缺少 skill 名称"}
-    # 写/高风险技能在试跑期拒绝真实写盘，仅允许只读或无副作用计算技能执行
-    blocked_write_prefixes = ("diff_apply", "git_", "email_", "calendar_", "todoist_", "things_", "postgres_", "mysql_")
-    if skill_name.startswith(blocked_write_prefixes):
-        return {"ok": False, "error": f"技能 {skill_name} 属于副作用/写操作技能，只读试跑执行器已拦截"}
+        return {"ok": False, "error": "步骤缺少 skill 名称", "execution_mode": "real_skill_execution"}
+    spec = _READONLY_DRY_RUN_SKILL_ALLOWLIST.get(skill_name)
+    if spec is None:
+        return {
+            "ok": False,
+            "error": f"技能 {skill_name} 不在只读试跑安全白名单中，拒绝在试跑阶段执行未验证副作用的技能",
+            "execution_mode": "real_skill_execution",
+        }
+    forbidden_hit = [k for k in bound_params if k in spec["forbidden_args"]]
+    if forbidden_hit:
+        return {
+            "ok": False,
+            "error": f"技能 {skill_name} 含禁止的写盘/副作用参数（{', '.join(sorted(forbidden_hit))}），只读试跑已拒绝",
+            "execution_mode": "real_skill_execution",
+        }
+    disallowed_args = [k for k in bound_params if k not in spec["allowed_args"]]
+    if disallowed_args:
+        return {
+            "ok": False,
+            "error": f"技能 {skill_name} 含未在只读参数白名单声明的参数（{', '.join(sorted(disallowed_args))}），已拒绝",
+            "execution_mode": "real_skill_execution",
+        }
+    if spec.get("bib_path_args"):
+        path_err = _validate_readonly_bib_paths(bound_params, spec["bib_path_args"])
+        if path_err:
+            return {"ok": False, "error": path_err, "execution_mode": "real_skill_execution"}
     try:
         from skills.router_registry import init_router_registry
 
         registry = init_router_registry()
         if registry.get(skill_name) is None:
-            return {"ok": False, "error": f"运行时技能路由未注册 {skill_name}"}
+            return {"ok": False, "error": f"运行时技能路由未注册 {skill_name}", "execution_mode": "real_skill_execution"}
         raw = registry.call(skill_name, **bound_params)
         if isinstance(raw, dict):
             if raw.get("ok") is False or raw.get("error"):
-                return {"ok": False, "error": str(raw.get("error") or "技能执行返回 ok=False")}
+                return {
+                    "ok": False,
+                    "error": str(raw.get("error") or "技能执行返回 ok=False"),
+                    "execution_mode": "real_skill_execution",
+                }
         out_text = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False, default=str)
         if not out_text.strip():
-            return {"ok": False, "error": f"技能 {skill_name} 执行返回空输出"}
-        return {"ok": True, "output": out_text[:4000]}
+            return {"ok": False, "error": f"技能 {skill_name} 执行返回空输出", "execution_mode": "real_skill_execution"}
+        return {"ok": True, "output": out_text[:4000], "execution_mode": "real_skill_execution"}
     except Exception as exc:
-        return {"ok": False, "error": f"技能 {skill_name} 真实试跑失败：{type(exc).__name__}: {exc}"}
+        return {"ok": False, "error": f"技能 {skill_name} 真实试跑失败：{type(exc).__name__}: {exc}", "execution_mode": "real_skill_execution"}
 
 
 def register_assets_routes(

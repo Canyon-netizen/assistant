@@ -53,8 +53,9 @@ def get_task_coordinator(
                 from core.harness import get_unified_harness_store
 
                 harness_store = get_unified_harness_store()
-            except Exception:
-                harness_store = None
+            except Exception as exc:
+                # 生产协调器初始化 Unified Harness 失败必须 fail-closed 拒绝服务，绝不降级为无策略放行
+                raise RuntimeError(f"Unified Harness 初始化失败，拒绝启动无策略执行协调器：{type(exc).__name__}") from exc
             _COORDINATOR = TaskExecutionCoordinator(reg, st, harness_store=harness_store)
         return _COORDINATOR
 
@@ -112,6 +113,7 @@ class MigrateTaskRequest(BaseModel):
     require_isolation: bool = False
     restore_to_workdir: Optional[str] = None
     require_git_equivalence: bool = False
+    require_isolated_handoff: bool = False
     include_untracked: Optional[List[str]] = None
     artifact_paths: Optional[List[str]] = None
     wait_stop_timeout: float = Field(default=10.0, ge=0.5, le=60.0)
@@ -146,7 +148,12 @@ def register_task_migration_routes(
     router = APIRouter(prefix="/api/execution", tags=["执行与跨CLI迁移"])
 
     def coord() -> TaskExecutionCoordinator:
-        return coordinator if coordinator is not None else get_task_coordinator()
+        if coordinator is not None:
+            return coordinator
+        try:
+            return get_task_coordinator()
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     @router.get("/adapters")
     async def list_adapters(probe: bool = Query(True)) -> Dict[str, Any]:
@@ -280,6 +287,14 @@ def register_task_migration_routes(
             raise _http_error(exc) from exc
         return {"status": "ok", "envelope": env.to_dict()}
 
+    @router.post("/tasks/{task_id}/acknowledge-recovery", dependencies=[Depends(require_local_origin)])
+    async def acknowledge_task_recovery(task_id: str, note: str = Query(default="", max_length=400)) -> Dict[str, Any]:
+        try:
+            task = await asyncio.to_thread(coord().acknowledge_recovery, task_id, note=note)
+        except Exception as exc:
+            raise _http_error(exc) from exc
+        return {"status": "ok", "task": task}
+
     @router.post("/tasks/{task_id}/migrate", dependencies=[Depends(require_local_origin)])
     async def migrate_task(task_id: str, body: MigrateTaskRequest) -> Dict[str, Any]:
         restore_dir = None
@@ -298,6 +313,7 @@ def register_task_migration_routes(
                 require_isolation=body.require_isolation,
                 restore_to_workdir=restore_dir,
                 require_git_equivalence=body.require_git_equivalence,
+                require_isolated_handoff=body.require_isolated_handoff,
                 include_untracked=body.include_untracked,
                 artifact_paths=body.artifact_paths,
                 wait_stop_timeout=body.wait_stop_timeout,

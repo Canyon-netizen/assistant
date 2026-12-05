@@ -508,3 +508,108 @@ def test_b1_b2_m2_m3_policy_interceptor_reset_guard_budgets_and_dual_harness_syn
     assert ok_exact is True
     ok_replay, _, _ = once_reg.execute("search_local_papers", {"query": "exact"})
     assert ok_replay is False
+
+
+def test_round3_write_timeout_barrier_legacy_approval_and_compensating_sync(tmp_path):
+    """Codex 三轮严审负控：
+    1) 写工具超时后线程未退出时，审计如实记录 timeout_stop_confirmed=False，并启用写超时屏障阻断后续写调用直至线程退出；
+    2) 旧工具名 approved_tools 不能放行需要审批的写工具，写工具必须经参数绑定的 approve_once 或回调审批；
+    3) domain_evolution_api 同步 Unified Harness 失败时，不仅报 503 且把旧库精准补偿回滚到上一激活版本（消除双库分裂）。
+    """
+    import threading
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.backend.domain_evolution_api import register_domain_evolution_routes
+    from core.domain_evolution import DISCIPLINE_PRESETS, DomainEvolutionEngine, DomainEvolutionStore as LegacyStore
+    from core.research_harness import ResearchTool, ResearchToolRegistry, _ToolResult
+
+    # 1) 写超时屏障：忽略取消信号的写工具超时后，后续写调用被阻断；线程真正退出后恢复
+    release = threading.Event()
+    started = threading.Event()
+    next_write_ran = {"count": 0}
+
+    def _dangling_writer(content=""):
+        started.set()
+        release.wait(timeout=2.0)
+        return _ToolResult("late_write", "late")
+
+    def _next_writer(content=""):
+        next_write_ran["count"] += 1
+        return _ToolResult("next_ok", "ok")
+
+    store = UnifiedHarnessStore(db_path=tmp_path / "r3_barrier.db")
+    cfg = dict(store.get_active()["execution"])
+    cfg["tool_policies"] = {
+        "dangling_write": {"enabled": True, "allow_write": True, "require_approval": False, "max_output_chars": 4000, "timeout_s": 1},
+        "next_write": {"enabled": True, "allow_write": True, "require_approval": True, "max_output_chars": 4000, "timeout_s": 10},
+    }
+    with pytest.raises(PermissionApprovalRequired) as exc_b:
+        store.publish_version(execution=cfg, title="配置写超时屏障测试策略")
+    store.publish_version(execution=cfg, title="配置写超时屏障测试策略", approval_token=exc_b.value.challenge["approval_token"])
+    _ver_hash, pinned = store.snapshot_for_run()
+
+    reg = ResearchToolRegistry(
+        [
+            ResearchTool("dangling_write", "挂起写工具", "desc", {"type": "object", "properties": {"content": {"type": "string"}}}, _dangling_writer, False, 4000),
+            ResearchTool("next_write", "后续写工具", "desc", {"type": "object", "properties": {"content": {"type": "string"}}}, _next_writer, False, 4000),
+        ],
+        allow_write=True,
+        execution_harness=pinned,
+        approved_tools=["next_write"],  # 旧工具名授权：对写工具必须无效！
+    )
+    ok_t, _, _ = reg.execute("dangling_write", {"content": "a"}, timeout=0.06)
+    assert ok_t is False
+    assert started.is_set()
+    timeout_entry = [e for e in reg.policy_audit_log if e["decision"] == "timeout"][-1]
+    assert timeout_entry["timeout_stop_confirmed"] is False
+
+    # 挂起写线程尚在运行，即使给 next_write 参数审批也必须被写超时屏障阻断
+    reg.approve_once("next_write", {"content": "b"})
+    ok_blocked, msg_blocked, summary_blocked = reg.execute("next_write", {"content": "b"})
+    assert ok_blocked is False
+    assert "写超时屏障阻断" in summary_blocked or "尚未确认停止" in msg_blocked
+    assert next_write_ran["count"] == 0
+
+    # 释放挂起线程并等待其真正退出
+    release.set()
+    for _, th in list(reg._unconfirmed_write_threads):
+        th.join(timeout=2.0)
+
+    # 2) 挂起线程已退出，但仅靠旧工具名 approved_tools=["next_write"] 不得放行需要审批的写工具
+    ok_legacy_bypass, _, summary_legacy = reg.execute("next_write", {"content": "tampered"})
+    assert ok_legacy_bypass is False
+    assert "需要审批" in summary_legacy
+    assert next_write_ran["count"] == 0
+
+    # 使用参数绑定的 approve_once 后可精准放行一次
+    reg.approve_once("next_write", {"content": "safe"})
+    ok_approved, _, _ = reg.execute("next_write", {"content": "safe"})
+    assert ok_approved is True
+    assert next_write_ran["count"] == 1
+
+    # 3) domain_evolution_api 同步 Unified Harness 失败时，返回 503 且旧库精准补偿回滚到上一激活版本
+    preset_keys = list(DISCIPLINE_PRESETS.keys())
+    first_preset, second_preset = preset_keys[0], preset_keys[1]
+    legacy_engine = DomainEvolutionEngine(store=LegacyStore(db_path=tmp_path / "r3_legacy.db"))
+    ok_app = FastAPI()
+    register_domain_evolution_routes(ok_app, engine=legacy_engine, unified_store=store)
+    ok_client = TestClient(ok_app, base_url="http://127.0.0.1:7860", client=("127.0.0.1", 50000))
+    hdrs = {"Origin": "http://127.0.0.1:7860", "Sec-Fetch-Site": "same-origin"}
+    r_first = ok_client.post(f"/api/harness/presets/{first_preset}/apply", headers=hdrs, json={})
+    assert r_first.status_code == 200
+    first_ver_id = r_first.json()["version"]["version_id"]
+    assert legacy_engine.store.get_active().version_id == first_ver_id
+
+    class _FailingSync:
+        def sync_workspace_spec(self, *args, **kwargs):
+            raise OSError("simulated sync failure")
+
+    fail_app = FastAPI()
+    register_domain_evolution_routes(fail_app, engine=legacy_engine, unified_store=_FailingSync())
+    fail_client = TestClient(fail_app, base_url="http://127.0.0.1:7860", client=("127.0.0.1", 50000))
+    r_fail = fail_client.post(f"/api/harness/presets/{second_preset}/apply", headers=hdrs, json={})
+    assert r_fail.status_code == 503
+    # 旧库必须已被补偿恢复回 first_preset，而非停留在未同步的 second_preset 或被清空
+    assert legacy_engine.store.get_active() is not None
+    assert legacy_engine.store.get_active().version_id == first_ver_id

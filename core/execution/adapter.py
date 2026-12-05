@@ -121,6 +121,7 @@ def _clean(text: str, limit: int = 16000) -> str:
 
 class WorkspaceToolSandbox:
     """只开放文件工具；不提供 shell、进程或网络工具。拒绝所有符号链接。"""
+    WRITE_TOOLS = frozenset({'write_file', 'replace_in_file'})
 
     _skip = {'.git', '.venv', 'node_modules'}
     _limit = 1_000_000
@@ -370,13 +371,15 @@ class DirectLLMAdapter(ExecutorAdapter):
                 if getattr(cfg, 'custom_rules', None):
                     extra_sys.append('Harness 规则：\n' + '\n'.join(f'- {r}' for r in cfg.custom_rules))
             sandbox = WorkspaceToolSandbox(request.workdir, request.allow_write)
-            visible_specs = [
-                sp for sp in sandbox.tool_specs()
-                if not (
-                    isinstance(tool_policies.get(sp.get('name') or (sp.get('function') or {}).get('name')), dict)
-                    and tool_policies[sp.get('name') or (sp.get('function') or {}).get('name')].get('enabled') is False
-                )
-            ]
+            visible_specs = []
+            for sp in sandbox.tool_specs():
+                sp_name = sp.get('name') or (sp.get('function') or {}).get('name')
+                pol = tool_policies.get(sp_name) if isinstance(tool_policies, dict) else None
+                if isinstance(pol, dict) and pol.get('enabled') is False:
+                    continue
+                if isinstance(pol, dict) and sp_name in WorkspaceToolSandbox.WRITE_TOOLS and pol.get('allow_write') is False:
+                    continue
+                visible_specs.append(sp)
             sys_prefix = '\n\n'.join(p for p in [request.system_prompt, *extra_sys] if p)
             system = sys_prefix + '\n仅使用提供的工作区工具。文本工具协议：```tool_call\n' + (
                 '{"tool":"read_file","arguments":{"path":"file.txt"}}\n```\n工具定义：'
@@ -461,10 +464,11 @@ class DirectLLMAdapter(ExecutorAdapter):
                     if isinstance(arguments, str):
                         arguments = json.loads(arguments)
                     pol = tool_policies.get(name) if isinstance(tool_policies, dict) else None
+                    is_write_tool = name in WorkspaceToolSandbox.WRITE_TOOLS
                     if pol is not None and pol.get('enabled') is False:
                         ok, output, error = False, '', f'Harness 策略已禁用工具：{name}'
-                    elif pol is not None and name == 'write_file' and pol.get('allow_write') is False:
-                        ok, output, error = False, '', 'Harness 策略禁止 write_file 执行写入操作'
+                    elif pol is not None and is_write_tool and pol.get('allow_write') is False:
+                        ok, output, error = False, '', f'Harness 策略禁止写工具 {name} 执行写入操作'
                     elif pol is not None and pol.get('require_approval') is True:
                         ok, output, error = False, '', f'Harness 策略要求审批后方可执行工具：{name}'
                     else:

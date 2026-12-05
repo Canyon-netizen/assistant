@@ -958,8 +958,12 @@ class TaskExecutionCoordinator:
             if t['status'] == 'recovery_required':
                 raise MigrationRecoveryRequiredError('任务处于 recovery_required 状态，须先核验工作区并确认恢复后方可继续迁移')
             if require_isolated_handoff:
-                if not restore_to_workdir or str(Path(restore_to_workdir).resolve()) == t['workdir']:
+                if not restore_to_workdir:
                     raise MigrationConflictError('开启隔离工作区交接（require_isolated_handoff）时，必须指定独立的新目标目录')
+                old_dir = Path(t['workdir']).resolve()
+                new_dir = Path(restore_to_workdir).resolve()
+                if new_dir == old_dir or new_dir.is_relative_to(old_dir) or old_dir.is_relative_to(new_dir):
+                    raise MigrationConflictError('开启隔离工作区交接时，目标目录不得与原目录相同或存在祖先/子目录重叠')
             write = bool(t['allow_write']) if allow_write is None else allow_write
             ver_hash, exec_cfg = self._active_harness_snapshot()
             eff_iso, min_iso_level = self._evaluate_harness_policy(

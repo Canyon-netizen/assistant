@@ -226,9 +226,11 @@ class AssetStore:
                 duration_ms = round((time.monotonic() - started) * 1000, 2)
                 step_outputs[sid] = step_out
                 art = write_artifact(f'{sid}.txt', step_out or step_err or '(empty)')
+                step_exec_mode = 'real_skill_execution' if (step.get('type') == 'skill' or 'skill' in step) else 'template_render_validation'
                 tool_events.append({
                     'step_id': sid,
                     'step_type': step.get('type', 'skill' if 'skill' in step else 'prompt'),
+                    'execution_mode': step_exec_mode,
                     'skill': step.get('skill', ''),
                     'bound_params': resolved_step_params,
                     'ok': step_ok,

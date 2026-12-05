@@ -165,6 +165,7 @@ class ResearchToolRegistry:
         self._single_use_approvals: set[tuple[str, str, str]] = set()
         self._approval_callback = approval_callback
         self._harness_version_hash = str(getattr(execution_harness, "version_hash", "") or "")
+        self._unconfirmed_write_threads: list[tuple[str, threading.Thread]] = []
         self.policy_audit_log: list[dict[str, Any]] = []
         for tool in tools:
             self.register(tool)
@@ -301,8 +302,8 @@ class ResearchToolRegistry:
                 if fp in self._single_use_approvals:
                     self._single_use_approvals.discard(fp)
                     approved = True
-                elif name in self._approved_tools:
-                    # 消费一次性工具名授权，避免跨参数无限复用
+                elif (not requests_write) and name in self._approved_tools:
+                    # 兼容旧只读工具一次性名授权；写工具必须使用绑定参数与版本哈希的 approve_once 或审批回调
                     self._approved_tools.discard(name)
                     approved = True
                 elif callable(self._approval_callback):
@@ -314,9 +315,16 @@ class ResearchToolRegistry:
             if isinstance(pol_timeout, (int, float)) and pol_timeout > 0:
                 timeout = min(float(timeout), float(pol_timeout)) if timeout is not None else float(pol_timeout)
 
-        if not tool.read_only and not self._allow_write:
-            self._record_audit(name, "denied", "context_write_forbidden")
-            return False, "本轮未授权写入", "本轮未授权写入"
+        if not tool.read_only:
+            # 写超时屏障：若先前的写工具超时后工作线程尚未退出，阻断后续写调用以防并发迟到写入竞争
+            self._unconfirmed_write_threads = [(tn, th) for tn, th in self._unconfirmed_write_threads if th.is_alive()]
+            if self._unconfirmed_write_threads:
+                dangling = ", ".join(tn for tn, _ in self._unconfirmed_write_threads)
+                self._record_audit(name, "denied", "unconfirmed_prior_write_timeout", dangling=dangling)
+                return False, f"先前写工具（{dangling}）超时后尚未确认停止，已阻断后续写操作以防并发覆盖", "写超时屏障阻断"
+            if not self._allow_write:
+                self._record_audit(name, "denied", "context_write_forbidden")
+                return False, "本轮未授权写入", "本轮未授权写入"
         try:
             _validate(arguments, tool.input_schema)
         except (ValueError, RecursionError) as exc:
@@ -380,8 +388,15 @@ class ResearchToolRegistry:
         except StreamStopped:
             self._record_audit(name, "cancelled", "stream_stopped", duration_ms=_elapsed_ms(started))
             raise
-        except TimeoutError:
-            self._record_audit(name, "timeout", "policy_or_handler_timeout", duration_ms=_elapsed_ms(started))
+        except TimeoutError as exc:
+            unconfirmed_worker = getattr(exc, "unconfirmed_worker", None)
+            if not tool.read_only and unconfirmed_worker is not None and unconfirmed_worker.is_alive():
+                self._unconfirmed_write_threads.append((name, unconfirmed_worker))
+            self._record_audit(
+                name, "timeout", "policy_or_handler_timeout",
+                timeout_stop_confirmed=(unconfirmed_worker is None or not unconfirmed_worker.is_alive()),
+                duration_ms=_elapsed_ms(started),
+            )
             message = f"{tool.label}超时"
             return False, _cap(message, tool.max_output_chars), _cap(message, 120)
         except Exception as exc:
@@ -433,21 +448,27 @@ def _run_handler(handler, arguments, *, cancel_event=None, timeout=None):
     deadline = time.monotonic() + timeout if timeout is not None else math.inf
     worker = threading.Thread(target=run, daemon=True)
     worker.start()
-    while True:
-        _check_cancel(cancel_event)
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            local_cancel.set()
-            worker.join(timeout=0.05)
-            raise TimeoutError
-        try:
-            result, error = reply.get(timeout=min(_TOOL_POLL, remaining))
-        except Empty:
-            continue
-        _check_cancel(cancel_event)
-        if error is not None:
-            raise error
-        return result
+    try:
+        while True:
+            _check_cancel(cancel_event)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                local_cancel.set()
+                worker.join(timeout=0.05)
+                err = TimeoutError("工具执行超时（已触发协同取消信号）")
+                if worker.is_alive():
+                    err.unconfirmed_worker = worker
+                raise err
+            try:
+                result, error = reply.get(timeout=min(_TOOL_POLL, remaining))
+            except Empty:
+                continue
+            _check_cancel(cancel_event)
+            if error is not None:
+                raise error
+            return result
+    finally:
+        local_cancel.set()
 
 
 def _schema(properties: dict, *required: str) -> dict:
@@ -1321,7 +1342,10 @@ def _apply_execution_harness_to_tools(
                     if requests_write and _pol.get("allow_write") is False:
                         return _ToolResult("Harness 策略禁止该工具执行写入操作", "策略禁止写入", False)
                     if _pol.get("require_approval") is True:
-                        ok_approved = _name in _approved
+                        ok_approved = False
+                        if (not requests_write) and _name in _approved:
+                            _approved.discard(_name)
+                            ok_approved = True
                         if not ok_approved and callable(_approval_cb):
                             ok_approved = bool(_approval_cb(_name, dict(kwargs)))
                         if not ok_approved:

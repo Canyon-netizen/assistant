@@ -121,33 +121,57 @@ def register_domain_evolution_routes(
         # 延迟建库，数据目录异常时返回可诊断的 HTTP 状态。
         return engine if engine is not None else DomainEvolutionEngine()
 
-    def _sync_unified_workspace(spec_dict: dict, title: str) -> Optional[str]:
+    def _compensate_legacy(compensate_service: Optional[DomainEvolutionEngine], prev_version_id: Optional[str]) -> None:
+        if compensate_service is None:
+            return
+        try:
+            if prev_version_id:
+                compensate_service.store.apply_version(prev_version_id)
+            else:
+                compensate_service.store.reset_to_factory()
+        except Exception:
+            _LOG.warning("旧库补偿回滚同样失败，请检查工作台一致性")
+
+    def _sync_unified_workspace(spec_dict: dict, title: str, *, compensate_service: Optional[DomainEvolutionEngine] = None, prev_version_id: Optional[str] = None) -> Optional[str]:
         target_store = unified_store
         if target_store is None and engine is None:
             try:
                 from core.harness import get_unified_harness_store
 
                 target_store = get_unified_harness_store()
-            except Exception:
-                return None
+            except Exception as exc:
+                _compensate_legacy(compensate_service, prev_version_id)
+                raise HTTPException(
+                    503,
+                    "Unified Harness 存储不可用，已补偿回滚旧库并拒绝写入以防双库分裂",
+                    headers=_NO_STORE,
+                ) from exc
         if target_store is None:
             return None
         try:
             ver = target_store.sync_workspace_spec(spec_dict, title=title)
             return ver.get("version_id")
         except Exception as exc:
-            _LOG.warning("同步领域工作台到统一 Harness 失败（%s）", type(exc).__name__)
+            _LOG.warning("同步领域工作台到统一 Harness 失败（%s），执行旧库补偿回滚", type(exc).__name__)
+            _compensate_legacy(compensate_service, prev_version_id)
             raise HTTPException(
                 503,
-                "领域工作台变更未能同步至 Unified Harness，已拒绝静默成功，请重试同步",
+                "领域工作台变更未能同步至 Unified Harness，已补偿回滚旧库并拒绝静默成功",
                 headers=_NO_STORE,
             ) from exc
 
-    def version_result(service: DomainEvolutionEngine, version: HarnessVersion, *, sync_title: str = "") -> dict:
+    def _active_id(service: DomainEvolutionEngine) -> Optional[str]:
+        cur = service.store.get_active()
+        return cur.version_id if cur is not None else None
+
+    def version_result(service: DomainEvolutionEngine, version: HarnessVersion, *, sync_title: str = "", prev_version_id: Optional[str] = None) -> dict:
         payload = {"status": "ok", "version": version.to_dict(),
                    "checklist_states": service.store.get_checklist_states(version.version_id)}
         if sync_title and version.status == "active":
-            uid = _sync_unified_workspace(version.spec.to_dict(), sync_title)
+            uid = _sync_unified_workspace(
+                version.spec.to_dict(), sync_title,
+                compensate_service=service, prev_version_id=prev_version_id,
+            )
             if uid:
                 payload["unified_version_id"] = uid
         return payload
@@ -169,37 +193,49 @@ def register_domain_evolution_routes(
     @router.post("/presets/{discipline}/apply")
     def apply_preset(discipline: str, body: _Preset | None = None,
                      service: DomainEvolutionEngine = Depends(get_engine)):
+        prev_id = _active_id(service)
         return version_result(service, service.apply_preset(discipline, body.project_id if body else ""),
-                              sync_title=f"同步学科模板：{discipline}")
+                              sync_title=f"同步学科模板：{discipline}", prev_version_id=prev_id)
 
     @router.post("/evolve/papers")
     def evolve_papers(body: _Papers | None = None, service: DomainEvolutionEngine = Depends(get_engine)):
+        prev_id = _active_id(service)
         version = service.evolve_from_papers(**(body or _Papers()).model_dump())
-        return {**version_result(service, version, sync_title="同步论文自进化工作台"),
+        return {**version_result(service, version, sync_title="同步论文自进化工作台", prev_version_id=prev_id),
                 "papers_used": version.diff_summary.get("papers_used", 0)}
 
     @router.post("/evolve/instruction")
     def evolve_instruction(body: _Instruction, service: DomainEvolutionEngine = Depends(get_engine)):
+        prev_id = _active_id(service)
         candidates = service.evolve_from_instruction(**body.model_dump())
         for cand in candidates:
             if cand.status == "active":
-                _sync_unified_workspace(cand.spec.to_dict(), f"同步指令工作台：{cand.title}")
+                _sync_unified_workspace(
+                    cand.spec.to_dict(), f"同步指令工作台：{cand.title}",
+                    compensate_service=service, prev_version_id=prev_id,
+                )
         return {"status": "ok", "versions": [version.to_dict() for version in candidates]}
 
     @router.post("/versions/{version_id}/apply")
     def apply_version(version_id: _VersionId, service: DomainEvolutionEngine = Depends(get_engine)):
+        prev_id = _active_id(service)
         return version_result(service, service.store.apply_version(version_id),
-                              sync_title="同步应用工作台版本")
+                              sync_title="同步应用工作台版本", prev_version_id=prev_id)
 
     @router.post("/rollback")
     def rollback(body: _Rollback | None = None, service: DomainEvolutionEngine = Depends(get_engine)):
+        prev_id = _active_id(service)
         return version_result(service, service.store.rollback(body.version_id if body else None),
-                              sync_title="同步回滚工作台版本")
+                              sync_title="同步回滚工作台版本", prev_version_id=prev_id)
 
     @router.post("/reset")
     def reset(service: DomainEvolutionEngine = Depends(get_engine)):
+        prev_id = _active_id(service)
         service.store.reset_to_factory()
-        uid = _sync_unified_workspace({}, "同步恢复出厂默认工作台")
+        uid = _sync_unified_workspace(
+            {}, "同步恢复出厂默认工作台",
+            compensate_service=service, prev_version_id=prev_id,
+        )
         payload = {"status": "ok", "active": None, "is_factory": True, "checklist_states": {}}
         if uid:
             payload["unified_version_id"] = uid

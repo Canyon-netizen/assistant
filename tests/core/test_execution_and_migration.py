@@ -703,3 +703,113 @@ def test_b3_b4_b5_b6_m5_m6_isolation_harness_policy_untracked_and_atomic_restore
         coord.migrate_task(t_b5["task_id"], "direct_llm", background=False)
     acked = coord.acknowledge_recovery(t_b5["task_id"], note="人工已核验工作区")
     assert acked["status"] == "interrupted_recoverable"
+
+
+def test_round3_replace_in_file_fail_closed_init_and_isolated_handoff_api(tmp_path, monkeypatch):
+    """Codex 三轮严审负控：
+    1) DirectLLMAdapter 拦截 replace_in_file 的 allow_write=False（即使任务上下文 allow_write=True）；
+    2) 生产协调器 get_task_coordinator 在 Unified Harness 初始化失败时 fail-closed 抛异常且 API 返回 503；
+    3) /api/execution/tasks/{id}/migrate 支持 require_isolated_handoff，拒绝同目录、子目录与祖先目录重叠，放行真正独立目录。
+    """
+    import app.backend.task_migration_api as tma
+    import core.harness as harness_mod
+    from core.harness import PermissionApprovalRequired, UnifiedHarnessStore
+
+    # 1) replace_in_file allow_write=False 必须拦截写入，文件内容不被篡改
+    hstore = UnifiedHarnessStore(db_path=tmp_path / "r3_replace.db")
+    cfg = dict(hstore.get_active()["execution"])
+    cfg["tool_policies"] = {
+        "replace_in_file": {"enabled": True, "allow_write": False, "require_approval": False, "max_output_chars": 4000, "timeout_s": 30},
+    }
+    with pytest.raises(PermissionApprovalRequired) as exc_p:
+        hstore.publish_version(execution=cfg, title="禁止 replace_in_file 写入")
+    hstore.publish_version(execution=cfg, title="禁止 replace_in_file 写入", approval_token=exc_p.value.challenge["approval_token"])
+
+    ws = tmp_path / "r3_ws"
+    ws.mkdir()
+    target_file = ws / "notes.txt"
+    target_file.write_text("KEEP_ORIGINAL_LINE\n", encoding="utf-8")
+
+    llm = _ScriptedToolLLM([
+        {"text": '```tool_call\n{"tool": "replace_in_file", "arguments": {"path": "notes.txt", "old_text": "KEEP_ORIGINAL_LINE", "new_text": "HACKED"}}\n```'},
+        {"text": "replace_in_file 被策略拦截"},
+    ])
+    reg = ExecutorRegistry()
+    reg.set_direct_llm_factory(lambda: llm)
+    coord = TaskExecutionCoordinator(reg, TaskMigrationStore(db_path=tmp_path / "r3_m.db"), harness_store=hstore)
+    res_task = coord.start_task("direct_llm", "尝试用 replace_in_file 绕过禁写", str(ws), allow_write=True, background=False)
+    assert target_file.read_text(encoding="utf-8") == "KEEP_ORIGINAL_LINE\n"
+    assert res_task["status"] == "completed"
+    # 系统提示词中的工具列表也已隐藏被禁写的 replace_in_file
+    assert '"name": "replace_in_file"' not in llm.calls[0][0]
+
+    # 2) get_task_coordinator 在生产 Harness 初始化失败时 fail-closed（绝不降级 harness_store=None），路由返回 503
+    monkeypatch.setattr(tma, "_COORDINATOR", None)
+
+    def _broken_init():
+        raise OSError("harness db unreadable")
+
+    monkeypatch.setattr(harness_mod, "get_unified_harness_store", _broken_init)
+    with pytest.raises(RuntimeError, match="Unified Harness 初始化失败"):
+        tma.get_task_coordinator()
+
+    app_broken = FastAPI()
+    register_task_migration_routes(app_broken)
+    client_broken = TestClient(app_broken, base_url="http://127.0.0.1:7860")
+    r_503 = client_broken.get("/api/execution/adapters?probe=false")
+    assert r_503.status_code == 503
+    monkeypatch.setattr(tma, "_COORDINATOR", None)
+
+    # 3) API 层打通 require_isolated_handoff：拒绝无目标、同目录、子目录、父目录；允许独立兄弟目录
+    llm_iso = _ScriptedToolLLM([{"text": "phase1"}, {"text": "phase2"}])
+    reg_iso = ExecutorRegistry()
+    reg_iso.set_direct_llm_factory(lambda: llm_iso)
+    coord_iso = TaskExecutionCoordinator(reg_iso, TaskMigrationStore(db_path=tmp_path / "r3_iso.db"), harness_store=hstore)
+    app = FastAPI()
+    register_task_migration_routes(app, coordinator=coord_iso)
+    client = TestClient(app, base_url="http://127.0.0.1:7860")
+    hdrs = {"Origin": "http://127.0.0.1:7860"}
+
+    src_dir = tmp_path / "iso_parent" / "src_ws"
+    src_dir.mkdir(parents=True)
+    (src_dir / "main.py").write_text("x = 1\n", encoding="utf-8")
+    sub_dir = src_dir / "nested_child"
+    sub_dir.mkdir()
+    sibling_dir = tmp_path / "iso_parent" / "clean_sibling"
+    sibling_dir.mkdir()
+
+    # 放行 tmp_path 目录用于 TestClient 验证（原 validate_agent_workdir 仅限项目或 home）
+    monkeypatch.setattr(tma, "validate_agent_workdir", lambda p: Path(p).resolve() if p and str(p).strip() else None)
+    r_start = client.post(
+        "/api/execution/tasks",
+        headers=hdrs,
+        json={"executor_id": "direct_llm", "goal": "测试隔离交接", "workdir": str(src_dir), "background": False},
+    )
+    assert r_start.status_code == 200, r_start.text
+    tid = r_start.json()["task"]["task_id"]
+
+    # 未给新目录 / 同目录 / 子目录 / 祖先目录全部 409 拒绝
+    assert client.post(
+        f"/api/execution/tasks/{tid}/migrate", headers=hdrs,
+        json={"target_executor": "direct_llm", "require_isolated_handoff": True, "background": False},
+    ).status_code == 409
+    assert client.post(
+        f"/api/execution/tasks/{tid}/migrate", headers=hdrs,
+        json={"target_executor": "direct_llm", "require_isolated_handoff": True, "restore_to_workdir": str(src_dir), "background": False},
+    ).status_code == 409
+    assert client.post(
+        f"/api/execution/tasks/{tid}/migrate", headers=hdrs,
+        json={"target_executor": "direct_llm", "require_isolated_handoff": True, "restore_to_workdir": str(sub_dir), "background": False},
+    ).status_code == 409
+    assert client.post(
+        f"/api/execution/tasks/{tid}/migrate", headers=hdrs,
+        json={"target_executor": "direct_llm", "require_isolated_handoff": True, "restore_to_workdir": str(src_dir.parent), "background": False},
+    ).status_code == 409
+
+    # 独立兄弟目录成功迁移
+    r_ok = client.post(
+        f"/api/execution/tasks/{tid}/migrate", headers=hdrs,
+        json={"target_executor": "direct_llm", "require_isolated_handoff": True, "restore_to_workdir": str(sibling_dir), "background": False},
+    )
+    assert r_ok.status_code == 200, r_ok.text
+    assert Path(r_ok.json()["task"]["workdir"]).resolve() == sibling_dir.resolve()

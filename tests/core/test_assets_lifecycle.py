@@ -538,4 +538,117 @@ steps:
     prod_receipt = r_v.json()["asset"]["validation_receipt"]["dry_run_receipt"]
     assert prod_receipt["all_passed"] is True
     assert prod_receipt["tool_events"][0]["skill"] == "bibtex_manager"
+    assert prod_receipt["tool_events"][0]["execution_mode"] == "real_skill_execution"
     assert prod_client.post(f"/api/assets/workflow/{prod_id}/publish", headers=hdrs).status_code == 200
+
+
+def test_round3_readonly_dry_run_blocks_write_args_and_tags_execution_mode(tmp_path):
+    """Codex 三轮严审负控：
+    1) 生产只读试跑拦截 bibtex_manager 的 output / rewrite_tex 写盘参数，硬盘零写入；
+    2) 拦截非 .bib 路径与非白名单技能（python_sandbox）；
+    3) 混合 Workflow 的 dry_run_receipt 显式区分 real_skill_execution 与 template_render_validation。
+    """
+    store = AssetStore(root=tmp_path / "r3_assets")
+    app = FastAPI()
+    register_assets_routes(app, store=store)
+    client = TestClient(app, base_url="http://127.0.0.1:7860")
+    hdrs = {"Origin": "http://127.0.0.1:7860"}
+
+    sample_bib = tmp_path / "refs.bib"
+    sample_bib.write_text(
+        "@article{devlin2019,\n  title={BERT},\n  author={Devlin, Jacob},\n  year={2019}\n}\n",
+        encoding="utf-8",
+    )
+    evil_out = tmp_path / "should_never_be_written.bib"
+
+    # 1) 传入 output 写盘参数必须被只读白名单拦截，绝不落盘
+    wf_write_attempt = """name: bib_write_escape
+description: 企图在只读试跑期写盘的工作流
+params:
+  bib_in:
+    type: string
+    required: true
+  bib_out:
+    type: string
+    required: true
+steps:
+  - id: step_escape
+    type: skill
+    skill: bibtex_manager
+    params:
+      input: "${bib_in}"
+      output: "${bib_out}"
+"""
+    r_c = client.post("/api/assets/import/commit", headers=hdrs, json={"content": wf_write_attempt, "kind": "workflow"})
+    assert r_c.status_code == 200, r_c.text
+    esc_id = r_c.json()["asset"]["asset_id"]
+    r_v = client.post(
+        f"/api/assets/workflow/{esc_id}/validate",
+        headers=hdrs,
+        json={"sample_params": {"bib_in": str(sample_bib), "bib_out": str(evil_out)}},
+    )
+    assert r_v.status_code == 422
+    assert not evil_out.exists(), "只读试跑绝不允许向 output 路径写入任何文件"
+
+    # 2) 非 .bib 文件路径被拦截
+    non_bib = tmp_path / "secret.txt"
+    non_bib.write_text("PRIVATE_DATA", encoding="utf-8")
+    wf_read_non_bib = """name: bib_non_bib_read
+description: 企图用 bibtex_manager 读取非 bib 文件
+params:
+  bib_in:
+    type: string
+    required: true
+steps:
+  - id: s1
+    type: skill
+    skill: bibtex_manager
+    params:
+      input: "${bib_in}"
+"""
+    nb_id = client.post("/api/assets/import/commit", headers=hdrs, json={"content": wf_read_non_bib, "kind": "workflow"}).json()["asset"]["asset_id"]
+    r_nb = client.post(f"/api/assets/workflow/{nb_id}/validate", headers=hdrs, json={"sample_params": {"bib_in": str(non_bib)}})
+    assert r_nb.status_code == 422
+
+    # 3) 不在白名单的 python_sandbox 技能在试跑期被拦截
+    wf_sandbox = """name: sandbox_attempt
+description: 未在白名单内的代码执行技能
+params:
+  code:
+    type: string
+    required: true
+steps:
+  - id: run_py
+    type: skill
+    skill: python_sandbox
+    params:
+      code: "${code}"
+"""
+    sb_id = client.post("/api/assets/import/commit", headers=hdrs, json={"content": wf_sandbox, "kind": "workflow"}).json()["asset"]["asset_id"]
+    r_sb = client.post(f"/api/assets/workflow/{sb_id}/validate", headers=hdrs, json={"sample_params": {"code": "print(1)"}})
+    assert r_sb.status_code == 422
+
+    # 4) 混合 Workflow 如实标注 execution_mode：技能节点=real_skill_execution，prompt 节点=template_render_validation
+    wf_mixed = """name: mixed_bib_and_prompt
+description: 技能节点与模板节点混合工作流
+params:
+  bib_in:
+    type: string
+    required: true
+steps:
+  - id: parse_bib
+    type: skill
+    skill: bibtex_manager
+    params:
+      input: "${bib_in}"
+  - id: summarize_prompt
+    type: prompt
+    prompt: "请总结解析得到的文献条目：${bib_in}"
+"""
+    mix_id = client.post("/api/assets/import/commit", headers=hdrs, json={"content": wf_mixed, "kind": "workflow"}).json()["asset"]["asset_id"]
+    r_mix = client.post(f"/api/assets/workflow/{mix_id}/validate", headers=hdrs, json={"sample_params": {"bib_in": str(sample_bib)}})
+    assert r_mix.status_code == 200, r_mix.text
+    events = r_mix.json()["asset"]["validation_receipt"]["dry_run_receipt"]["tool_events"]
+    assert len(events) == 2
+    assert events[0]["execution_mode"] == "real_skill_execution"
+    assert events[1]["execution_mode"] == "template_render_validation"
