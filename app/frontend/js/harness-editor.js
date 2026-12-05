@@ -2,8 +2,10 @@
 (() => {
   'use strict';
   const BASE = '/api/unified-harness';
-  const NAV = ['act-home', 'act-discovery', 'act-papers', 'act-chat', 'act-projects', 'nav-studio-gpu', 'nav-studio-control', 'btn-monitor-side', 'act-skills'];
-  const TOOLS = ['btn-attach', 'btn-mention', 'btn-mode-designer', 'btn-multi-option', 'web-search-toggle', 'ccf-only-toggle', 'btn-ultra'];
+  const FALLBACK_NAV = ['act-home', 'act-discovery', 'act-papers', 'act-chat', 'act-projects', 'nav-studio-gpu', 'nav-studio-control', 'btn-monitor-side', 'act-skills'];
+  const FALLBACK_TOOLS = ['btn-attach', 'btn-mention', 'btn-mode-designer', 'btn-multi-option', 'web-search-toggle', 'ccf-only-toggle', 'btn-ultra'];
+  const getNavIds = () => (typeof window.RAModuleCatalog?.getNavIds === 'function' ? window.RAModuleCatalog.getNavIds() : FALLBACK_NAV);
+  const getToolIds = () => (typeof window.RAModuleCatalog?.getToolbarIds === 'function' ? window.RAModuleCatalog.getToolbarIds() : FALLBACK_TOOLS);
   const TYPES = ['idea_blueprints', 'domain_redlines', 'benchmark_matrix', 'checklist_board', 'quick_launch_dock', 'workflow_stage_bar', 'prompt_shortcuts', 'cli_task_board', 'asset_quick_dock', 'custom_markdown'];
   const clone = v => JSON.parse(JSON.stringify(v));
   const el = id => document.getElementById(id);
@@ -112,7 +114,7 @@
       root.style.setProperty('--accent-ink', v.accent_color);
     } else { root.style.removeProperty('--accent'); root.style.removeProperty('--accent-ink'); }
     restoreOverrides();
-    for (const [items, ids, nav] of [[w.nav_overrides,NAV,true],[w.toolbar_items,TOOLS,false]]) {
+    for (const [items, ids, nav] of [[w.nav_overrides,getNavIds(),true],[w.toolbar_items,getToolIds(),false]]) {
       for (const item of items || []) {
         if (!ids.includes(item.id)) continue;
         const n = el(item.id); if (!n) continue;
@@ -279,7 +281,7 @@
     field(parent,'组件列数',w.visual.grid_columns || 2,v => {w.visual.grid_columns=v;change();},{min:1,max:3,step:1});
     node('h3','导航与工具（Alt + 方向键重排）',parent);
     w.nav_overrides ||= [];
-    for (const id of NAV) if (!w.nav_overrides.some(x => x.id === id)) w.nav_overrides.push({id,label:el(id)?.querySelector('span')?.textContent || '',hidden:el(id)?.hidden || false,order:w.nav_overrides.length});
+    for (const id of getNavIds()) if (!w.nav_overrides.some(x => x.id === id)) w.nav_overrides.push({id,label:el(id)?.querySelector('span')?.textContent || '',hidden:el(id)?.hidden || false,order:w.nav_overrides.length});
     w.nav_overrides.sort((a,b) => (a.order || 0)-(b.order || 0));
     const nav = node('div',null,parent);
     function drawNav(focus) {
@@ -293,7 +295,7 @@
       if (focus != null) nav.children[focus]?.querySelector('input')?.focus();
     } drawNav();
     node('h3','Composer 工具栏',parent); w.toolbar_items ||= [];
-    TOOLS.forEach(id => {
+    getToolIds().forEach(id => {
       let item = w.toolbar_items.find(x => x.id === id);
       if (!item) { item={id,hidden:el(id)?.hidden || false,order:w.toolbar_items.length}; w.toolbar_items.push(item); }
       field(parent,id + ' 显示',!item.hidden,v => {item.hidden=!v;change();});
@@ -449,7 +451,7 @@
     dock.querySelector('button')?.focus();
   }
   function inlineRename(event) {
-    const target=event.target.closest('button');if (!target || !NAV.includes(target.id)) return;
+    const target=event.target.closest('button');if (!target || !getNavIds().includes(target.id)) return;
     const span=target.querySelector('span');if (!span) return;event.preventDefault();event.stopPropagation();
     const item=state.workspace.nav_overrides.find(x => x.id===target.id);if (!item) return;
     const input=node('input');input.value=span.textContent;input.setAttribute('aria-label','重命名 '+target.id);
@@ -460,7 +462,7 @@
   }
   function inlineMove(event) {
     if (!event.altKey || !['ArrowUp','ArrowDown'].includes(event.key)) return;
-    const target=event.target.closest('button');if (!target || !NAV.includes(target.id)) return;
+    const target=event.target.closest('button');if (!target || !getNavIds().includes(target.id)) return;
     const list=state.workspace.nav_overrides;const i=list.findIndex(x => x.id===target.id),j=i+(event.key==='ArrowUp'?-1:1);
     if(i<0 || j<0 || j>=list.length)return;event.preventDefault();[list[i],list[j]]=[list[j],list[i]];list.forEach((x,k) => {x.order=k;});previewWorkspace(state.workspace);refreshWorkspaceForms();
   }

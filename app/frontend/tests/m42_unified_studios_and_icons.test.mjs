@@ -7,6 +7,7 @@ const read = rel => readFileSync(new URL(rel, import.meta.url), 'utf8');
 const INDEX_HTML = read('../index.html');
 const DESIGN_CSS = read('../css/design-polish.css');
 const ICON_JS = read('../js/icon-system.js');
+const CATALOG_JS = read('../js/module-catalog.js');
 const ASSET_JS = read('../js/asset-studio.js');
 const MIGRATION_JS = read('../js/migration-hub.js');
 const HARNESS_JS = read('../js/harness-editor.js');
@@ -311,7 +312,7 @@ test('icon-system.js 提供 6 大领域与核心操作 24x24 几何 SVG，且 in
 
   // index.html 接入验证
   assert.match(INDEX_HTML, /<link rel="stylesheet" href="\/static\/css\/design-polish\.css">/);
-  for (const script of ['icon-system.js', 'asset-studio.js', 'migration-hub.js', 'harness-editor.js']) {
+  for (const script of ['icon-system.js', 'module-catalog.js', 'asset-studio.js', 'migration-hub.js', 'harness-editor.js']) {
     assert.match(INDEX_HTML, new RegExp(`<script src="/static/js/${script}" defer></script>`));
   }
   assert.match(INDEX_HTML, /id="workspace-live-edit-btn"/);
@@ -618,4 +619,32 @@ test('MigrationHub: 真实加载适配器、零 CLI 就绪状态与六大领域�
   } finally {
     window.MigrationHub?.close?.();
   }
+});
+
+test('RAModuleCatalog: 投影后端 6 大领域单一真源并动态发现真实 DOM 导航与工具栏', async () => {
+  const { ctx, window, document, body } = makeEnv(async url => {
+    if (url === '/api/architecture/domains') {
+      return okJson({
+        status: 'ok',
+        domains: [
+          { id: 'execution', label: '执行与迁移', icon_name: 'cpu-exchange', health: 'ok' },
+          { id: 'assets', label: '技能与工作流', icon_name: 'blocks', health: 'ok' },
+        ],
+        modules: [{ name: 'task_migration', domain: 'execution' }],
+        fault_domains: {},
+      });
+    }
+    return okJson({ status: 'ok' });
+  });
+  const activity = document.createElement('aside'); activity.id = 'activity';
+  const navBtn = document.createElement('button'); navBtn.id = 'act-custom-view'; navBtn.className = 'activity-btn';
+  const navSpan = document.createElement('span'); navSpan.textContent = '自定义视图';
+  navBtn.appendChild(navSpan); activity.appendChild(navBtn);
+  body.appendChild(activity);
+
+  vm.runInNewContext(CATALOG_JS, ctx);
+  await settle();
+  assert.equal(window.RAModuleCatalog.getDomains().length, 2);
+  assert.deepEqual([...window.RAModuleCatalog.getNavIds()], ['act-custom-view']);
+  assert.equal(window.RAModuleCatalog.getModules('execution').length, 1);
 });
