@@ -389,6 +389,7 @@ test('保存边界宪章，创建两级任务，导入审计并更新和删除�
   await scope.emit('submit');
   h.assertRequest('PUT', CENTER + '/charter', {
     ...charter, allowed_project_ids: ['archived', 'p1'], allow_codebase_audit: false,
+    allow_ultra_dossiers: false,
     nightly_ingest_enabled: false, nightly_ingest_window: '20-22', nightly_ingest_max_papers: 36,
     exploration_ratio_pct: 42, redlines: ['先验证', '第二条'], custom_focus: '做对照实验',
   });
@@ -497,7 +498,7 @@ test('挂起与关闭中止在途读写，恢复重新读取当前页且丢弃�
   }});
   const opening = h.ui.open({initialTab: 'knowledge'});
   const syncing = h.action('sync').emit('click');
-  assert.equal(h.requests.length, 3);
+  assert.equal(h.requests.length, 4);
   h.suspend();
   assert.ok(h.requests.every(call => call.signal.aborted));
   assert.equal(h.ui.getState().open, true);
@@ -924,5 +925,65 @@ test('定时任务支持高缓存配额自治推进参数与默认探索开关',
   await form.emit('submit');
   h.assertRequest('POST', '/api/scheduled-tasks', {name: '自治定时', enabled: true, schedule_kind: 'daily', action_kind: 'harvest_provider_quota', notes: '', time_of_day: '20:00',
     action_params: {profile_id: 'minimax_code', work_mode: 'auto', max_units: 16, allow_explore: true}});
+  await h.ui.close();
+});
+
+test('总览展示三课题 MiniMax 推进看板，知识库免关键词直览，新课题提案支持筛选与一键立项', async () => {
+  const docPath = 'nightly_ingests/2026-12-05_p1/06_nightly_exec_brief.md';
+  const divPath = 'divergent/W28_abcd/08_redteam_tournament.md';
+  const h = harness({reply(call, data) {
+    if (call.url === CENTER + '/overview') {
+      return response({
+        ...data,
+        proposals: [
+          {...data.proposals[0], project_id: 'p1'},
+          {id: 'qp_new_topic', title: '跨视角程序化评测新课题', source_pool: IDS[0], project_id: '',
+            summary: '新方向摘要', evidence_paths: [divPath], min_verification_cost: '2 天', expected_gain: '新基准', status: 'pending'},
+        ],
+        project_progress: {
+          indexed: true,
+          projects: [{
+            project_id: 'p1', title: '主线课题', stage: 'experiment',
+            papers_total: 71, deep_dive_count: 71, four_part_count: 71,
+            mega_dossier_count: 840, nightly_brief_count: 18,
+            latest_exec_brief: {rel_path: docPath, title: '夜间执行简报', excerpt: '捕获新竞品需收缩边界'},
+            latest_scoop_alert: {rel_path: 'nightly_ingests/2026-12-05_p1/01_scoop_alert.md', title: '抢先预警', excerpt: '核心风险'},
+          }],
+          divergent: {total_docs: 8, recent: [{rel_path: divPath, title: '新课题红队精选', excerpt: '推荐 3 个新方向'}]},
+        },
+      });
+    }
+    if (call.url.startsWith(KNOWLEDGE + '/audit-findings')) return response({indexed: true, findings: []});
+    if (call.url.startsWith(KNOWLEDGE + '/recent')) {
+      return response({indexed: true, total: 1, items: [{rel_path: docPath, track: 'nightly_ingest', track_label: '夜间新论文简报', title: '夜间执行简报', excerpt: '最新结论'}]});
+    }
+    if (call.url.startsWith(KNOWLEDGE + '/doc')) {
+      return response({indexed: true, document: {rel_path: docPath, title: '夜间执行简报', body: '# 夜间执行简报正文'}});
+    }
+    if (call.url === '/api/research-projects' && call.method === 'POST') {
+      return response({status: 'ok', project: {id: call.body.request_id, title: call.body.title}}, 201);
+    }
+  }});
+  await h.ui.open();
+  const progress = h.modal().querySelector('#qcc-project-progress');
+  assert.ok(progress);
+  assert.match(progress.textContent, /主线课题/);
+  assert.match(progress.textContent, /840/);
+  assert.match(progress.textContent, /捕获新竞品需收缩边界/);
+
+  await h.action('browse-project', progress).emit('click');
+  assert.equal(h.ui.getState().tab, 'knowledge');
+  h.assertRequest('GET', KNOWLEDGE + '/recent?limit=30&project_id=p1');
+  assert.match(h.find('results').textContent, /夜间新论文简报/);
+
+  await h.byData('tab', 'proposals').emit('click');
+  await h.byData('proposal-filter', 'new_topic').emit('click');
+  assert.equal(h.modal().querySelectorAll('[data-qcc-proposal]').length, 1);
+  const newCard = h.byData('proposal', 'qp_new_topic');
+  await h.action('create-project', newCard).emit('click');
+  const created = h.requests.find(call => call.url === '/api/research-projects' && call.method === 'POST');
+  assert.ok(created);
+  assert.equal(created.body.title, '跨视角程序化评测新课题');
+  assert.equal(created.body.stage, 'idea');
   await h.ui.close();
 });

@@ -104,6 +104,7 @@ def default_state():
         "allow_codebase_audit": True,
         "allow_four_part_backfill": True,
         "allow_frontier_exploration": True,
+        "allow_ultra_dossiers": False,
         "exploration_ratio_pct": 30,
         "redlines": [
             "探索性代码改动仅限隔离 git worktree，不得直接修改 main 分支",
@@ -712,6 +713,16 @@ def read_knowledge_summary():
     return dict(status="unavailable", indexed=False)
 
 
+def read_project_progress():
+    knowledge = _quota_knowledge()
+    if knowledge is not None and hasattr(knowledge, "summarize_project_progress"):
+        try:
+            return knowledge.summarize_project_progress()
+        except (OSError, sqlite3.Error, ValueError):
+            pass
+    return dict(status="unavailable", indexed=False, projects=[], divergent={"total_docs": 0, "recent": []})
+
+
 def list_active_projects():
     try:
         with _readonly_db(paths.data_root() / "research_projects.db") as conn:
@@ -938,6 +949,9 @@ def _nightly_ingest_pid(pid) -> bool:
 
 
 def _terminate_windows_pid(pid):
+    if type(pid) is not int or not 0 < pid <= 2**31 - 1:
+        return False
+    pid_arg = f"{int(pid):d}"
     if hasattr(ctypes, "WinDLL"):
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         handle = kernel32.OpenProcess(0x0001, False, pid)
@@ -950,7 +964,8 @@ def _terminate_windows_pid(pid):
             return False
     try:
         result = subprocess.run(
-            ["taskkill", "/PID", str(pid), "/T", "/F"],
+            ["taskkill", "/PID", pid_arg, "/T", "/F"],
+            shell=False,
             capture_output=True, text=True, timeout=5, check=False,
         )
         return result.returncode == 0
@@ -1198,7 +1213,10 @@ def minimax_autostart_in_scope(state):
     """守护进程独立排队。仅在内置范围与默认授权一致时允许从清仓自动启动。"""
     charter = state["charter"]
     baseline = default_state()["charter"]
-    ignored = {"updated_at", "nightly_ingest_enabled", "nightly_ingest_window", "nightly_ingest_max_papers"}
+    ignored = {
+        "updated_at", "nightly_ingest_enabled", "nightly_ingest_window",
+        "nightly_ingest_max_papers", "allow_ultra_dossiers",
+    }
     return (all(charter[key] == value for key, value in baseline.items() if key not in ignored)
             and state["pools"]["minimax_5h"]["grant_tokens"] is None
             and not any(task["status"] in _OPEN for task in state["tasks"]))

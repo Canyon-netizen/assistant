@@ -34,6 +34,21 @@ SUBDIR_TRACKS = {
     "nightly_ingests": "nightly_ingest",
 }
 
+TRACK_LABELS = {
+    "project_mega_dossier": "课题 30 视角档案",
+    "nightly_ingest": "夜间新论文简报",
+    "divergent_ideation": "新课题发散推荐",
+    "project_advance": "课题自治推进",
+    "project_synthesis": "课题专题综合",
+    "frontier_sweep": "前沿抢先核查",
+    "deep_dive": "论文全文精读",
+    "four_part_backfill": "论文四段速览",
+    "codebase_mega_audit": "代码库深度审计",
+    "code_audit": "代码审计（旧版）",
+    "ultra_dossier": "全库兜底综述（#4）",
+    "library_cluster": "文献聚类综述",
+}
+
 _AUDIT_TRACKS = {"codebase_mega_audit", "code_audit"}
 _IGNORED_FILES = {
     "STATE.json", "TASK_LEDGER.jsonl", "WINDOW_LEDGER.jsonl",
@@ -730,8 +745,9 @@ def knowledge_summary(*, db_path=None, quota_dir=None) -> dict:
     with _reader(db_path) as conn:
         status = "unavailable" if (conn is None and root is None) else "ok"
         result = dict(status=status, indexed=conn is not None, db_exists=db_exists,
-                      total_docs=0, by_track={}, total_audit_findings=0,
-                      deduplicated_audit_findings=0, by_severity=dict.fromkeys(_SEVERITIES, 0),
+                      total_docs=0, by_track={}, track_labels=dict(TRACK_LABELS),
+                      total_audit_findings=0, deduplicated_audit_findings=0,
+                      by_severity=dict.fromkeys(_SEVERITIES, 0),
                       last_sync_ts=None, work_dir=str(root) if root else None)
         if conn is None:
             return result
@@ -801,6 +817,258 @@ def list_audit_findings(
                 item["source_docs"] = [item["doc_rel_path"]]
             result["findings"].append(item)
         return result
+
+
+def _body_excerpt(body: str, limit: int = 220) -> str:
+    lines = []
+    for raw in str(body or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith("---"):
+            continue
+        lines.append(line)
+        if sum(len(item) for item in lines) >= limit:
+            break
+    text = " ".join(lines) or str(body or "").strip()
+    return (text[:limit - 1].rstrip() + "…") if len(text) > limit else text
+
+
+def list_knowledge_documents(
+    *, track: str | None = None, project_hint: str | None = None,
+    project_id: str | None = None, limit: int = 30, offset: int = 0, db_path=None,
+) -> dict:
+    """按最新修改时间免关键词浏览本地配额产物，支持按赛道或课题 ID 筛选。"""
+    if limit < 1:
+        raise ValueError("limit 须为正整数。")
+    if offset < 0:
+        raise ValueError("offset 须为非负整数。")
+    clean_pid = project_id.strip() if isinstance(project_id, str) and project_id.strip() else None
+    pid_like = f"%{_escape_like(clean_pid)}%" if clean_pid else None
+    with _reader(db_path) as conn:
+        result = {
+            "status": "ok",
+            "indexed": conn is not None,
+            "total": 0,
+            "items": [],
+            "track_labels": dict(TRACK_LABELS),
+        }
+        if conn is None:
+            return result
+        where = (
+            "WHERE (? IS NULL OR d.track = ?) "
+            "AND (? IS NULL OR d.project_hint = ?) "
+            "AND (? IS NULL OR d.rel_path LIKE ? ESCAPE '\\' OR d.project_hint LIKE ? ESCAPE '\\')"
+        )
+        params = (track, track, project_hint, project_hint, pid_like, pid_like, pid_like)
+        result["total"] = conn.execute(f"SELECT COUNT(*) FROM knowledge_docs d {where}", params).fetchone()[0]
+        rows = conn.execute(
+            f"""
+            SELECT d.rel_path, d.track, d.title, d.project_hint, d.mtime_ns, d.size_bytes, d.body
+            FROM knowledge_docs d
+            {where}
+            ORDER BY d.mtime_ns DESC, d.rel_path DESC
+            LIMIT ? OFFSET ?
+            """,
+            (*params, limit, offset),
+        ).fetchall()
+        items = []
+        for row in rows:
+            item = dict(row)
+            body = item.pop("body", "")
+            item["track_label"] = TRACK_LABELS.get(item["track"], item["track"])
+            item["excerpt"] = _body_excerpt(body)
+            items.append(item)
+        result["items"] = items
+        return result
+
+
+def _readonly_sqlite_rows(db_file: Path, sql: str, params=()) -> list[dict]:
+    if not db_file.is_file():
+        return []
+    conn = _open_reader_connection(db_file)
+    if conn is None:
+        return []
+    try:
+        with closing(conn):
+            conn.row_factory = sqlite3.Row
+            return [dict(row) for row in conn.execute(sql, params).fetchall()]
+    except (OSError, sqlite3.Error):
+        return []
+
+
+def summarize_project_progress(
+    *, project_id: str | None = None, db_path=None, data_dir=None,
+) -> dict:
+    """聚合各活跃科研课题的 MiniMax 文献消化、深度档案、夜间简报与发散新课题进度。"""
+    root = Path(data_dir).expanduser().resolve() if data_dir is not None else paths.data_root()
+    clean_pid = project_id.strip() if isinstance(project_id, str) and project_id.strip() else None
+    projects_db = root / "research_projects.db"
+    state_db = root / "assistant_state.db"
+
+    if clean_pid:
+        raw_projects = _readonly_sqlite_rows(
+            projects_db,
+            "SELECT id, title, stage, status, updated_at FROM research_projects WHERE id = ?",
+            (clean_pid,),
+        )
+    else:
+        raw_projects = _readonly_sqlite_rows(
+            projects_db,
+            "SELECT id, title, stage, status, updated_at FROM research_projects "
+            "WHERE status = 'active' ORDER BY updated_at DESC, id",
+        )
+
+    attached: dict[str, list[str]] = {}
+    for row in _readonly_sqlite_rows(
+        projects_db,
+        "SELECT project_id, paper_id FROM project_papers WHERE state = 'active' OR state IS NULL",
+    ):
+        attached.setdefault(str(row["project_id"]), []).append(str(row["paper_id"]))
+
+    deep_noted = {
+        str(r["paper_id"])
+        for r in _readonly_sqlite_rows(
+            state_db, "SELECT DISTINCT paper_id FROM paper_notes WHERE kind = 'deep-dive'",
+        )
+    }
+    four_noted = {
+        str(r["paper_id"])
+        for r in _readonly_sqlite_rows(
+            state_db, "SELECT DISTINCT paper_id FROM paper_notes WHERE kind = 'four-part'",
+        )
+    }
+
+    result = {
+        "status": "ok",
+        "indexed": False,
+        "last_sync_ts": None,
+        "projects": [],
+        "divergent": {"total_docs": 0, "recent": []},
+        "track_labels": dict(TRACK_LABELS),
+    }
+
+    with _reader(db_path) as conn:
+        result["indexed"] = conn is not None
+        if conn is not None:
+            meta = dict(conn.execute("SELECT key, value FROM meta"))
+            result["last_sync_ts"] = float(meta["last_sync_ts"]) if "last_sync_ts" in meta else None
+
+            div_count = conn.execute(
+                "SELECT COUNT(*) FROM knowledge_docs WHERE track = 'divergent_ideation'"
+            ).fetchone()[0]
+            div_rows = conn.execute(
+                """
+                SELECT rel_path, track, title, mtime_ns, body
+                FROM knowledge_docs
+                WHERE track = 'divergent_ideation'
+                ORDER BY mtime_ns DESC, rel_path DESC
+                LIMIT 8
+                """
+            ).fetchall()
+            result["divergent"] = {
+                "total_docs": div_count,
+                "recent": [
+                    {
+                        "rel_path": r["rel_path"],
+                        "track": r["track"],
+                        "track_label": TRACK_LABELS.get(r["track"], r["track"]),
+                        "title": r["title"],
+                        "mtime_ns": r["mtime_ns"],
+                        "excerpt": _body_excerpt(r["body"]),
+                    }
+                    for r in div_rows
+                ],
+            }
+
+        for proj in raw_projects:
+            pid = str(proj["id"])
+            pids = attached.get(pid, [])
+            pid_set = set(pids)
+            entry = {
+                "project_id": pid,
+                "title": proj["title"],
+                "stage": proj.get("stage") or "",
+                "status": proj.get("status") or "active",
+                "papers_total": len(pid_set),
+                "deep_dive_count": len(pid_set & deep_noted),
+                "four_part_count": len(pid_set & four_noted),
+                "mega_dossier_count": 0,
+                "nightly_brief_count": 0,
+                "total_project_docs": 0,
+                "by_track": {},
+                "latest_mtime_ns": None,
+                "latest_exec_brief": None,
+                "latest_scoop_alert": None,
+                "recent_docs": [],
+            }
+            if conn is not None:
+                like_pat = f"%{_escape_like(pid)}%"
+                track_rows = conn.execute(
+                    """
+                    SELECT track, COUNT(*) AS cnt, MAX(mtime_ns) AS mx
+                    FROM knowledge_docs
+                    WHERE rel_path LIKE ? ESCAPE '\\' OR project_hint LIKE ? ESCAPE '\\'
+                    GROUP BY track
+                    """,
+                    (like_pat, like_pat),
+                ).fetchall()
+                max_mtime = None
+                for trow in track_rows:
+                    tname, cnt, mx = trow["track"], int(trow["cnt"]), trow["mx"]
+                    entry["by_track"][tname] = cnt
+                    entry["total_project_docs"] += cnt
+                    if mx is not None and (max_mtime is None or mx > max_mtime):
+                        max_mtime = mx
+                entry["mega_dossier_count"] = entry["by_track"].get("project_mega_dossier", 0)
+                entry["nightly_brief_count"] = entry["by_track"].get("nightly_ingest", 0)
+                entry["latest_mtime_ns"] = max_mtime
+
+                for field_name, suffix in (
+                    ("latest_exec_brief", "%/06_nightly_exec_brief.md"),
+                    ("latest_scoop_alert", "%/01_scoop_alert.md"),
+                ):
+                    hit = conn.execute(
+                        """
+                        SELECT rel_path, title, mtime_ns, body
+                        FROM knowledge_docs
+                        WHERE track = 'nightly_ingest'
+                          AND (rel_path LIKE ? ESCAPE '\\' OR project_hint LIKE ? ESCAPE '\\')
+                          AND rel_path LIKE ?
+                        ORDER BY rel_path DESC, mtime_ns DESC
+                        LIMIT 1
+                        """,
+                        (like_pat, like_pat, suffix),
+                    ).fetchone()
+                    if hit is not None:
+                        entry[field_name] = {
+                            "rel_path": hit["rel_path"],
+                            "title": hit["title"],
+                            "mtime_ns": hit["mtime_ns"],
+                            "excerpt": _body_excerpt(hit["body"], 260),
+                        }
+
+                recent_rows = conn.execute(
+                    """
+                    SELECT rel_path, track, title, mtime_ns, body
+                    FROM knowledge_docs
+                    WHERE rel_path LIKE ? ESCAPE '\\' OR project_hint LIKE ? ESCAPE '\\'
+                    ORDER BY mtime_ns DESC, rel_path DESC
+                    LIMIT 6
+                    """,
+                    (like_pat, like_pat),
+                ).fetchall()
+                entry["recent_docs"] = [
+                    {
+                        "rel_path": r["rel_path"],
+                        "track": r["track"],
+                        "track_label": TRACK_LABELS.get(r["track"], r["track"]),
+                        "title": r["title"],
+                        "mtime_ns": r["mtime_ns"],
+                        "excerpt": _body_excerpt(r["body"], 160),
+                    }
+                    for r in recent_rows
+                ]
+            result["projects"].append(entry)
+    return result
 
 
 def build_knowledge_context_snippet(query: str, *, project_hint: str | None = None,

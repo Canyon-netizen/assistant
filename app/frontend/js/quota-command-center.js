@@ -19,6 +19,21 @@
   const MODES = [['reserve', '留余保护'], ['granted', '定量授权'], ['flush', '全额清仓']];
   const PRIORITIES = ['P0', 'P1', 'P2'];
   const SEVERITIES = [...PRIORITIES, 'P3'];
+  const TRACK_LABELS = {
+    project_mega_dossier: '课题 30 视角档案',
+    nightly_ingest: '夜间新论文简报',
+    divergent_ideation: '新课题发散推荐',
+    project_advance: '课题自治推进',
+    project_synthesis: '课题专题综合',
+    frontier_sweep: '前沿抢先核查',
+    deep_dive: '论文全文精读',
+    four_part_backfill: '论文四段速览',
+    codebase_mega_audit: '代码库深度审计',
+    code_audit: '代码审计（旧版）',
+    ultra_dossier: '全库兜底综述（#4）',
+    library_cluster: '文献聚类综述',
+  };
+  const trackLabel = (key, data) => data?.knowledge_summary?.track_labels?.[key] || TRACK_LABELS[key] || key;
   const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   })[char]);
@@ -377,6 +392,47 @@
     </article>`;
   }
 
+  function projectProgressSection(data) {
+    const progress = data?.project_progress;
+    const items = list(progress?.projects);
+    const divergent = progress?.divergent || null;
+    if (!items.length && !divergent?.total_docs) return '';
+    return `<section class="qcc-card" id="qcc-project-progress">
+      <div class="qcc-row qcc-between">
+        <div>
+          <h3>🎯 活跃课题 MiniMax 推进与新课题发散</h3>
+          <p class="qcc-muted">主线优先推进活跃课题深度档案与夜间抢先预警；主线清空后自动进入新课题发散推荐（#4 全库兜底默认关闭）。</p>
+        </div>
+        <div class="qcc-row">
+          ${button('💡 查看新课题发散 (' + metric(divergent?.total_docs ?? 0) + ')', 'browse-track', dataAttr('track', 'divergent_ideation'))}
+          ${button('📂 浏览全部产出', 'browse-track', dataAttr('track', ''))}
+        </div>
+      </div>
+      ${items.length ? `<div class="qcc-grid">${items.map(item => `
+        <article class="qcc-card" ${dataAttr('progress-project', item.project_id)}>
+          <div class="qcc-row qcc-between">
+            <h4>${escapeHtml(item.title)}</h4>
+            ${item.stage ? badge(item.stage) : ''}
+          </div>
+          <p class="qcc-muted">论文 ${metric(item.papers_total)} 篇（精读 ${metric(item.deep_dive_count)} · 四段 ${metric(item.four_part_count)}） · 30 视角档案 ${metric(item.mega_dossier_count)} 份 · 夜间简报 ${metric(item.nightly_brief_count)} 份</p>
+          ${item.latest_exec_brief?.excerpt ? `<p class="qcc-desc"><strong>最新简报：</strong>${escapeHtml(item.latest_exec_brief.excerpt)}</p>` : ''}
+          <div class="qcc-row">
+            ${item.latest_exec_brief?.rel_path ? button('📄 最新执行简报', 'open-doc', dataAttr('path', item.latest_exec_brief.rel_path)) : ''}
+            ${item.latest_scoop_alert?.rel_path ? button('⚠️ 抢先预警', 'open-doc', dataAttr('path', item.latest_scoop_alert.rel_path)) : ''}
+            ${button('📂 浏览本课题产出', 'browse-project', dataAttr('project', item.project_id))}
+          </div>
+        </article>`).join('')}</div>` : ''}
+      ${list(divergent?.recent).length ? `<div class="qcc-stack">
+        <h4>💡 最新发散新课题产出</h4>
+        <ul class="qcc-results">${list(divergent.recent).slice(0, 4).map(doc => `
+          <li><button type="button" data-qcc-action="open-doc" ${dataAttr('path', doc.rel_path)}>
+            <strong>${escapeHtml(doc.title || doc.rel_path)}</strong>
+            ${doc.excerpt ? `<br><span class="qcc-muted">${escapeHtml(doc.excerpt)}</span>` : ''}
+          </button></li>`).join('')}</ul>
+      </div>` : ''}
+    </section>`;
+  }
+
   function poolsView(data) {
     const pools = list(data.pools);
     const mini = pools.find(pool => pool.id === 'minimax_5h')?.live || {};
@@ -390,6 +446,7 @@
     return `<div class="qcc-kpis">${kpis.map(([label, value]) =>
       `<div class="qcc-card"><span class="qcc-muted">${label}</span><strong>${value}</strong></div>`).join('')}</div>
       <section id="qcc-dispatch" class="qcc-card qcc-dispatch" hidden aria-label="清仓调度方案"></section>
+      ${projectProgressSection(data)}
       <div class="qcc-grid">${pools.map(poolCard).join('') || empty('暂无配额池。')}</div>
       <section class="qcc-card qcc-table"><h3>EDF 调度建议</h3>
         ${plan.length ? `<table><thead><tr><th>池</th><th>后台可用</th><th>排队</th><th>建议</th><th>原因</th></tr></thead>
@@ -469,7 +526,8 @@
 
   const CHARTER_FLAGS = [
     ['allow_codebase_audit', '代码库审计'], ['allow_four_part_backfill', '四件套回填'],
-    ['allow_frontier_exploration', '前沿探索'],
+    ['allow_frontier_exploration', '新课题发散推荐（主线完成后自动发散）'],
+    ['allow_ultra_dossiers', '全库兜底综述（#4 兜底池，默认关闭）'],
     ['nightly_ingest_enabled', '每日夜间 5h 专窗自动拉取并精读新论文'],
   ];
 
@@ -529,8 +587,18 @@
     </article>`;
   }
 
-  function proposalsView(data) {
+  function proposalsView(data, state) {
     const states = {pending: '待决策', accepted: '已采纳', deferred: '已延后', rejected: '已驳回'};
+    const filter = state?.proposalFilter || 'all';
+    const allProposals = list(data.proposals);
+    const projectMap = new Map(list(data.projects).map(p => [p.id, p.title]));
+    const filtered = allProposals.filter(item => {
+      if (filter === 'new_topic') return !item.project_id;
+      if (filter === 'project') return Boolean(item.project_id);
+      return true;
+    });
+    const newTopicCount = allProposals.filter(item => !item.project_id).length;
+    const projectPropCount = allProposals.length - newTopicCount;
     return `<details class="qcc-card"><summary>+ 记录探索提案</summary>
       <form class="qcc-fields" data-qcc-form="proposal">
         ${field('标题', 'title', '', 'maxlength="200" required')}
@@ -541,35 +609,43 @@
         <label class="qcc-span">摘要<textarea name="summary"></textarea></label>
         ${submit('保存提案', 'add-proposal', 'class="qcc-primary"')}
       </form></details>
-      ${list(data.proposals).map(proposal => `<article class="qcc-card" ${dataAttr('proposal', proposal.id)}>
+      <div class="qcc-row">
+        ${[['all', `全部 (${allProposals.length})`], ['new_topic', `💡 新课题发散推荐 (${newTopicCount})`], ['project', `🎯 在研课题提案 (${projectPropCount})`]].map(([key, label]) =>
+          button(label, 'proposal-filter', `${dataAttr('proposal-filter', key)}${filter === key ? ' class="qcc-primary"' : ''}`)).join('')}
+      </div>
+      ${filtered.map(proposal => `<article class="qcc-card" ${dataAttr('proposal', proposal.id)}>
         <div class="qcc-row qcc-between"><h3>${escapeHtml(proposal.title)}</h3>${badge(states[proposal.status] || proposal.status)}</div>
-        <div class="qcc-row">${badge(poolName(data, proposal.source_pool))}</div>
+        <div class="qcc-row">${badge(poolName(data, proposal.source_pool))}${proposal.project_id
+          ? badge('🎯 ' + (projectMap.get(proposal.project_id) || proposal.project_id))
+          : badge('💡 新课题发散推荐', 'priority')}</div>
         <p>${escapeHtml(proposal.summary)}</p>
         <p>最小验证成本 ${escapeHtml(proposal.min_verification_cost || '—')} · 预期收益 ${escapeHtml(proposal.expected_gain || '—')}</p>
         ${list(proposal.evidence_paths).length ? `<ul class="qcc-results qcc-muted">${proposal.evidence_paths.map(path =>
-          `<li>${escapeHtml(path)}</li>`).join('')}</ul>` : ''}
+          `<li><button type="button" data-qcc-action="open-doc" ${dataAttr('path', path)}>📄 ${escapeHtml(path)}</button></li>`).join('')}</ul>` : ''}
         ${proposal.decision_note ? empty(proposal.decision_note) : ''}
         ${proposal.promoted_task_id ? empty('主线任务 ' + proposal.promoted_task_id) : ''}
         ${['pending', 'deferred'].includes(proposal.status) ? `
           ${field('决策备注（可选）', 'decision_note', proposal.decision_note)}
           <div class="qcc-row">
             ${button('✅ 采纳并转主线任务', 'decide', 'class="qcc-primary" ' + dataAttr('decision', 'accepted'))}
+            ${!proposal.project_id ? button('✨ 一键立项为新课题', 'create-project') : ''}
             ${proposal.status === 'pending' ? button('⏸ 延后', 'decide', dataAttr('decision', 'deferred')) : ''}
             ${button('✕ 驳回', 'decide', dataAttr('decision', 'rejected'))}
           </div>` : ''}
-      </article>`).join('') || empty('暂无探索提案。')}`;
+      </article>`).join('') || empty('当前筛选下暂无探索提案。')}`;
   }
 
   function knowledgeView(state) {
-    return `<section class="qcc-card"><h3>知识索引</h3>
+    return `<section class="qcc-card"><h3>知识索引与课题产出直览</h3>
       <form class="qcc-fields" data-qcc-form="search">
-        ${field('全文关键词', 'q', state.query.q, 'type="search" required')}
-        <label>资料类别<select name="track" id="qcc-track">${options([['', '全部'], ...(state.query.track ? [[state.query.track, state.query.track]] : [])], state.query.track)}</select></label>
-        <div class="qcc-row">${submit('🔍 搜索', 'search', 'class="qcc-primary"')}
+        ${field('全文关键词（留空直接浏览最新产出）', 'q', state.query.q, 'type="search" placeholder="留空浏览最新，或输入关键词全文检索…"')}
+        <label>按课题筛选<select name="project_id" id="qcc-project-filter">${options([['', '全部课题'], ...(state.query.project_id ? [[state.query.project_id, state.query.project_id]] : [])], state.query.project_id)}</select></label>
+        <label>资料类别<select name="track" id="qcc-track">${options([['', '全部'], ...(state.query.track ? [[state.query.track, trackLabel(state.query.track, state.overview)]] : [])], state.query.track)}</select></label>
+        <div class="qcc-row">${submit('🔍 搜索 / 浏览', 'search', 'class="qcc-primary"')}
           ${button('🔄 增量同步索引', 'sync')}</div>
       </form></section>
       <div class="qcc-grid">
-        <section class="qcc-card"><h3>检索结果</h3><div id="qcc-results"></div></section>
+        <section class="qcc-card"><h3 id="qcc-results-title">最新产出 / 检索结果</h3><div id="qcc-results"></div></section>
         <section class="qcc-card qcc-reader"><h3>文档预览</h3><div id="qcc-reader"></div></section>
       </div>
       <section class="qcc-card">
@@ -583,12 +659,24 @@
   function renderKnowledgeSummary(state) {
     const track = find(state, '#qcc-track');
     if (!track) return;
-    const selected = track.value;
+    const selected = state.query.track || track.value;
     const summary = state.overview?.knowledge_summary;
-    const tracks = Object.keys(summary?.by_track || {});
+    const byTrack = summary?.by_track || {};
+    const tracks = Object.keys(byTrack);
     if (selected && !tracks.includes(selected)) tracks.push(selected);
-    track.innerHTML = options([['', '全部'], ...tracks.map(key => [key, key])], selected);
+    track.innerHTML = options([
+      ['', '全部'],
+      ...tracks.map(key => [key, `${trackLabel(key, state.overview)}${Number.isFinite(byTrack[key]) ? ` (${byTrack[key]})` : ''}`]),
+    ], selected);
     track.value = selected;
+    const projectFilter = find(state, '#qcc-project-filter');
+    if (projectFilter) {
+      const selectedProj = state.query.project_id || projectFilter.value;
+      const projOpts = [['', '全部课题'], ...list(state.overview?.projects).map(p => [p.id, p.title])];
+      if (selectedProj && !projOpts.some(([id]) => id === selectedProj)) projOpts.push([selectedProj, selectedProj]);
+      projectFilter.innerHTML = options(projOpts, selectedProj);
+      projectFilter.value = selectedProj;
+    }
     find(state, '#qcc-audit-summary').textContent = summary?.indexed === false ? '本地索引尚未建立。'
       : summary ? ['去重问题 ' + metric(summary.deduplicated_audit_findings),
         ...SEVERITIES.map(p => p + ' ' + metric(summary.by_severity?.[p]))].join(' · ')
@@ -604,14 +692,20 @@
   function renderSearchResults(state) {
     const results = find(state, '#qcc-results');
     if (!results) return;
+    const heading = find(state, '#qcc-results-title');
+    if (heading) {
+      heading.textContent = state.query.q
+        ? `检索结果（${metric(state.results?.length ?? 0)} 条）`
+        : `最新产出（共 ${metric(state.recentTotal ?? state.results?.length ?? 0)} 份）`;
+    }
     results.innerHTML = state.results?.length ? `<ul class="qcc-results">${state.results.map(doc => `
       <li><button type="button" data-qcc-action="preview" ${dataAttr('path', doc.rel_path)}>
         <strong>${escapeHtml(doc.title || doc.rel_path)}</strong><br>
-        <span class="qcc-muted">${escapeHtml(doc.track)} · ${escapeHtml(doc.rel_path)}</span>
-        ${doc.snippet ? `<br><span>${escapeHtml(doc.snippet)}</span>` : ''}
+        <span class="qcc-muted">${escapeHtml(doc.track_label || trackLabel(doc.track, state.overview))} · ${escapeHtml(doc.rel_path)}</span>
+        ${(doc.snippet || doc.excerpt) ? `<br><span>${escapeHtml(doc.snippet || doc.excerpt)}</span>` : ''}
       </button></li>`).join('')}</ul>`
       : empty(state.searchIndexed === false ? '本地索引尚未建立，请先同步。'
-        : state.results ? '没有匹配文档。' : '输入关键词检索本地文档。');
+        : state.results ? '当前筛选下没有匹配文档。' : '正在读取最新本地产出…');
   }
 
   function renderReader(state) {
@@ -1083,14 +1177,37 @@
     });
   }
 
+  function loadRecentDocs(state) {
+    const {track, project_id: projectId} = state.query;
+    const params = {limit: 30};
+    if (track) params.track = track;
+    if (projectId) params.project_id = projectId;
+    return request(state, 'search', KNOWLEDGE + '/recent' + query(params), {
+      label: '读取最新产出',
+      quiet: true,
+      receive(data) {
+        if (!Array.isArray(data?.items)) return;
+        state.results = data.items;
+        state.recentTotal = Number.isFinite(data.total) ? data.total : data.items.length;
+        state.searchIndexed = data.indexed;
+        renderSearchResults(state);
+      },
+    });
+  }
+
   function search(state) {
-    const {q, track} = state.query;
-    const params = track ? {q, track, limit: 20} : {q, limit: 20};
+    const {q, track, project_id: projectId} = state.query;
+    if (!q) return loadRecentDocs(state);
+    const params = {q};
+    if (track) params.track = track;
+    if (projectId) params.project_hint = projectId;
+    params.limit = 20;
     return request(state, 'search', KNOWLEDGE + '/search' + query(params), {
       label: '检索知识索引',
       receive(data) {
         if (!Array.isArray(data?.results)) throw new Error('响应缺少搜索结果');
         state.results = data.results;
+        state.recentTotal = data.results.length;
         state.searchIndexed = data.indexed;
         renderSearchResults(state);
       },
@@ -1115,10 +1232,13 @@
     status(state, '正在刷新本地数据…');
     const jobs = [loadOverview(state)];
     if (state.tab === 'tasks') jobs.push(loadRubric(state));
-    if (state.tab === 'knowledge') jobs.push(loadAudit(state));
+    if (state.tab === 'knowledge') {
+      jobs.push(loadAudit(state));
+      jobs.push(state.query.q ? search(state) : loadRecentDocs(state));
+    }
     if (state.tab === 'harvester') jobs.push(loadHarvester(state));
     if (state.tab === 'schedules') jobs.push(loadSchedules(state));
-    if (state.query.q) jobs.push(search(state));
+    if (state.tab !== 'knowledge' && state.query.q) jobs.push(search(state));
     if (state.docPath) jobs.push(preview(state));
     const results = await Promise.all(jobs);
     if (results.every(Boolean) && find(state, '#qcc-status').textContent === '正在刷新本地数据…') status(state);
@@ -1255,8 +1375,7 @@
     if (type === 'schedule') return submitSchedule(state, form, control);
     if (type === 'search') {
       const q = value(form, 'q').trim();
-      if (!q) return status(state, '请输入检索关键词。', 'error');
-      state.query = {q, track: value(form, 'track')};
+      state.query = {q, track: value(form, 'track'), project_id: value(form, 'project_id')};
       status(state);
       return search(state);
     }
@@ -1309,7 +1428,7 @@
     render(state);
     find(state, '.qcc-body').scrollTop = 0;
     if (tab === 'tasks') return loadRubric(state);
-    if (tab === 'knowledge') return loadAudit(state);
+    if (tab === 'knowledge') return Promise.all([loadAudit(state), state.query.q ? search(state) : loadRecentDocs(state)]);
     if (tab === 'harvester') return loadHarvester(state);
     if (tab === 'schedules') return loadSchedules(state);
   }
@@ -1415,6 +1534,45 @@
           promote_to_task: data.qccDecision === 'accepted',
         }, '保存提案决策', control);
       }
+      case 'proposal-filter':
+        state.proposalFilter = data.qccProposalFilter || 'all';
+        render(state);
+        return;
+      case 'create-project': {
+        const card = control.closest('[data-qcc-proposal]');
+        const prop = list(state.overview?.proposals).find(item => item.id === card?.dataset.qccProposal);
+        if (!prop) return;
+        const reqId = (window.crypto?.randomUUID?.() || (Date.now().toString(16) + Math.random().toString(16).slice(2))).replaceAll('-', '').padEnd(32, '0').slice(0, 32);
+        return mutate(state, '/api/research-projects', 'POST', {
+          request_id: reqId,
+          title: String(prop.title || '').slice(0, 120),
+          objective: String(prop.summary || prop.title || '').slice(0, 3000),
+          stage: 'idea',
+        }, '立项为新课题', control, {
+          after: async () => {
+            await loadOverview(state);
+            window.ProjectContext?.refresh?.();
+            window.ProjectWorkbench?.refreshList?.();
+          },
+        });
+      }
+      case 'browse-project':
+      case 'browse-track': {
+        state.query = {
+          q: '',
+          track: data.qccAction === 'browse-track' ? (data.qccTrack || '') : '',
+          project_id: data.qccAction === 'browse-project' ? (data.qccProject || '') : '',
+        };
+        if (state.tab !== 'knowledge') {
+          state.tab = 'knowledge';
+          render(state);
+          find(state, '.qcc-body').scrollTop = 0;
+        } else {
+          renderKnowledgeSummary(state);
+        }
+        status(state);
+        return Promise.all([loadAudit(state), loadRecentDocs(state)]);
+      }
       case 'nightly-ingest': return mutate(state, CENTER + '/nightly-ingest/run', 'POST',
         {force: true}, '启动新论文拉取', control);
       case 'open-doc': {
@@ -1427,14 +1585,14 @@
           find(state, '.qcc-body').scrollTop = 0;
         }
         status(state);
-        return Promise.all([loadAudit(state), preview(state)]);
+        return Promise.all([loadAudit(state), loadRecentDocs(state), preview(state)]);
       }
       case 'preview':
         state.docPath = data.qccPath;
         status(state);
         return preview(state);
       case 'sync': return mutate(state, KNOWLEDGE + '/sync', 'POST', undefined, '同步知识索引', control, {
-        after: () => Promise.all([loadOverview(state), loadAudit(state), ...(state.query.q ? [search(state)] : [])]),
+        after: () => Promise.all([loadOverview(state), loadAudit(state), state.query.q ? search(state) : loadRecentDocs(state)]),
       });
       case 'audit-task': {
         const finding = state.findings?.[Number(data.qccFinding)];
@@ -1520,7 +1678,7 @@
     const state = {
       modal, host, trigger, embedded, tab: tab || 'pools', overview: null, schedules: null, harvester: null, harvesterPreview: null, graveyard: null, lastDispatch: null, requests: new Map(),
       rubric: null, rubricPresets: [], rubricPreview: '', availableProviders: {},
-      query: {q: '', track: ''}, severity: '',
+      query: {q: '', track: '', project_id: ''}, proposalFilter: 'all', severity: '',
     };
     session = state;
     modal.addEventListener('click', event => click(state, event));
@@ -1530,6 +1688,12 @@
         const form = event.target.closest('form');
         if (form?.dataset.qccForm === 'schedule') updateScheduleGroups(form);
         return;
+      }
+      if (['track', 'project_id'].includes(event.target.name) && event.target.closest('[data-qcc-form="search"]')) {
+        const form = event.target.closest('form');
+        state.query = {q: value(form, 'q').trim(), track: value(form, 'track'), project_id: value(form, 'project_id')};
+        status(state);
+        return search(state);
       }
       if (event.target.name !== 'severity') return;
       state.severity = event.target.value;

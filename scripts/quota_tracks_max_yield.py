@@ -9,6 +9,7 @@ from reading.four_part import FIELDS, PLACEHOLDERS, REQUIRED
 from reading.llm import clean_output
 
 NIGHTLY_SYNTHESIS = "nightly_new_paper_synthesis"
+DIVERGENT_IDEATION = "divergent_ideation"
 MAX_YIELD_TRACKS = {
     "four_part_backfill": "Four-Part Note Backfill",
     "project_mega_dossier": "Project Mega Dossiers",
@@ -17,7 +18,33 @@ MAX_YIELD_TRACKS = {
 MAX_YIELD_ALL_TRACKS = {
     **MAX_YIELD_TRACKS,
     NIGHTLY_SYNTHESIS: "Nightly New-Paper Syntheses",
+    DIVERGENT_IDEATION: "Divergent Topic Recommendations",
 }
+
+_DIVERGENT_CARD_SPEC = (
+    "除中文分析外，文末必须附一个 ```json 围栏的候选新课题数组（2–3 条），"
+    "每条含 title, core_insight, evidence_ids, why_unsolved, kill_test, "
+    "min_verification_cost, expected_gain, novelty_score, impact_score, feasibility_score"
+    "（评分为 0–1；严禁与已有在研课题或墓地标题重复；证据不足处明确标注待核实）。"
+)
+DIVERGENT_LENSES = (
+    ("seed_landscape_map", "跨领域灵感谱系索引", "literature_survey",
+     "梳理本批主域+跨域论文的核心机制、共同盲区与未结合的交叉点，输出 450–700 中文字紧凑表格，为后续发散奠基。"),
+    ("constraint_inversion", "限制反转 · 新课题发散", "hypothesis_ideation",
+     "找出本批论文默认不变的隐含前提或约束并反转之，提出 2–3 个独立可投稿的新研究课题。" + _DIVERGENT_CARD_SPEC),
+    ("analogical_transfer", "跨域机制嫁接 · 新课题发散", "hypothesis_ideation",
+     "把远缘跨域论文的关键机制嫁接到当前主域尚未解决的瓶颈上，提出 2–3 个高辨识度新课题。" + _DIVERGENT_CARD_SPEC),
+    ("contradiction_mining", "矛盾证据掘金 · 新课题发散", "hypothesis_ideation",
+     "定位论文间的实验结论冲突、反直觉失败或评测盲区，提炼 2–3 个可证伪的新课题。" + _DIVERGENT_CARD_SPEC),
+    ("failure_first_ideation", "失败模式逆向立项 · 新课题发散", "hypothesis_ideation",
+     "从既有方法高频失败的边界场景逆向定义问题与基准，提出 2–3 个低撞车风险的新课题。" + _DIVERGENT_CARD_SPEC),
+    ("regime_shift_extrapolation", "算力与范式外推 · 新课题发散", "hypothesis_ideation",
+     "推演模型能力/上下文/成本变化 10× 后哪些旧假设失效、哪些新问题刚进入可解区间，提出 2–3 个新课题。" + _DIVERGENT_CARD_SPEC),
+    ("practice_to_theory", "工程痛点反推科学问题 · 新课题发散", "hypothesis_ideation",
+     "从真实系统部署、数据闭环与评测失真痛点反推可发表的方法/基准新课题（2–3 个）。" + _DIVERGENT_CARD_SPEC),
+    ("redteam_tournament", "新课题红队淘汰赛 · Top 3 精选", "peer_review",
+     "以顶会 Reviewer #2 视角对本批前面发散出的所有候选新课题做残酷淘汰与去重，排除与现有在研课题撞车或缺乏可证伪性的想法，仅保留最值得立项的 Top 3 新课题推荐。" + _DIVERGENT_CARD_SPEC),
+)
 
 NIGHTLY_LENSES = (
     ("scoop_alert", "抢先风险", "peer_review", "定位与课题重叠的贡献，按紧迫性给出差异证据及待核查的优先权。"),
@@ -208,11 +235,14 @@ def _project_packs(ids, paper_chars, budget, count):
 
 
 def build_project_mega_groups(library, projects, attached, paper_chars, bundle_chars, bundle_papers,
-                              fingerprint_fn, file_key_fn, *, task_type):
+                              fingerprint_fn, file_key_fn, *, task_type, allowed_project_ids=None):
     papers = {row["id"]: row for row in library}
+    allowed = set(allowed_project_ids) if allowed_project_ids else None
     groups = []
     for project in sorted(projects.values(), key=lambda project: project.id):
         if not project.active:
+            continue
+        if allowed is not None and project.id not in allowed:
             continue
         ids = sorted(papers.keys() & set(attached.get(project.id, ())), key=lambda p: paper_order(papers[p]))
         if not ids:
@@ -227,6 +257,75 @@ def build_project_mega_groups(library, projects, attached, paper_chars, bundle_c
                           project=project, cache_group=group, bundle_char_budget=bundle_chars)
                 for idx, (lens, title, profile, instructions) in enumerate(PROJECT_MEGA_LENSES, 1)
             ])
+    return groups
+
+
+def _title_tokens(text: str) -> set[str]:
+    lowered = str(text or "").casefold()
+    tokens = {tok for tok in "".join(ch if ch.isalnum() else " " for ch in lowered).split() if len(tok) >= 3}
+    return tokens
+
+
+def build_divergent_ideation_groups(
+    library, projects, attached, window_id, bundle_chars, bundle_papers, fingerprint_fn, *,
+    task_type, graveyard_titles=(), custom_focus="", max_seeds=2,
+):
+    """基于 70% 主域近期论文 + 30% 远缘跨域论文构造新课题发散组。"""
+    eligible = sorted((row for row in library if row["chunk_count"]), key=paper_order)
+    if len(eligible) < 4:
+        return []
+    active_projects = [p for p in sorted(projects.values(), key=lambda item: item.id) if p.active]
+    active_summary = "\n".join(
+        f"- 《{p.title}》：{p.objective[:180].replace(chr(10), ' ')}"
+        for p in active_projects[:6]
+    ) or "（当前无活跃课题）"
+    avoid_titles = [str(t).strip()[:120] for t in graveyard_titles if str(t).strip()][:25]
+    avoid_block = ("\n已有提案/墓地标题（严禁重复）：\n" + "\n".join(f"- {t}" for t in avoid_titles)) if avoid_titles else ""
+    focus_block = f"\n用户补充方向偏好：{custom_focus[:400]}" if custom_focus else ""
+    context_note = (
+        "\n\n[现有在研课题（请避开重复，重点发散新的交叉/空白可独立投稿课题）]\n"
+        f"{active_summary}{focus_block}{avoid_block}"
+    )
+
+    pack_size = max(4, min(bundle_papers, len(eligible), 14))
+    main_count = max(2, int(round(pack_size * 0.7)))
+    cross_count = max(1, pack_size - main_count)
+    n = len(eligible)
+    groups = []
+    seen_keys = set()
+    for seed_idx in range(max(1, int(max_seeds))):
+        offset = ((max(1, int(window_id)) - 1) * max_seeds + seed_idx) * max(2, main_count // 2) % n
+        rotated = eligible[offset:] + eligible[:offset]
+        main_rows = rotated[:main_count]
+        main_tokens = set().union(*(_title_tokens(row["title"]) for row in main_rows)) if main_rows else set()
+        remaining = rotated[main_count:]
+        remaining.sort(key=lambda row: (len(_title_tokens(row["title"]) & main_tokens), paper_order(row)))
+        cross_rows = remaining[:cross_count]
+        pack = tuple(row["id"] for row in (*main_rows, *cross_rows))
+        if len(pack) < 4:
+            continue
+        key = fingerprint_fn(f"W{window_id}", *pack)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        directory = f"divergent/W{window_id}_{key[:8]}"
+        group = f"divergent:W{window_id}:{key}"
+        anchor_title = f"新课题发散 #{seed_idx + 1} · {main_rows[0]['title'][:80]}"
+        groups.append([
+            task_type(
+                f"divergent:{fingerprint_fn(str(window_id), key, lens)}",
+                DIVERGENT_IDEATION,
+                title,
+                f"{directory}/{idx:02d}_{lens}.md",
+                profile,
+                instructions + context_note,
+                pack,
+                cache_group=group,
+                bundle_char_budget=min(bundle_chars, 500_000),
+                anchor_title=anchor_title,
+            )
+            for idx, (lens, title, profile, instructions) in enumerate(DIVERGENT_LENSES, 1)
+        ])
     return groups
 
 

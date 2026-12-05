@@ -257,16 +257,67 @@ def test_code_bundle_chars_tighter_cap_splits_m4_code_packs(queue):
         assert len(material) <= 6_000
 
 
-def test_round_robin_then_fallback_and_next_window(queue):
+def test_project_first_divergent_then_codebase_and_opt_in_ultra(queue):
+    D = tracks.DIVERGENT_IDEATION
     groups = grouped(queue)
-    assert [group[0].track for group in groups[:12]] == [B, C, A] * 4
-    assert groups[12:] and all(group[0].path.startswith("ultra_dossiers/") for group in groups[12:])
-    completed = {task.task_id: {} for group in groups[:12] for task in group}
-    assert grouped(queue, completed=completed) == groups[12:]
-    completed.update({task.task_id: {} for group in groups[12:] for task in group})
+    track_seq = [group[0].track for group in groups]
+    # 默认停用 #4 ultra_dossiers，顺序为：四段回填 -> 课题 30 视角档案 -> 新课题发散推荐 -> 代码库审计。
+    assert not any(group[0].path.startswith("ultra_dossiers/") for group in groups)
+    assert track_seq == [B] * 4 + [C] * 4 + [D] * 2 + [A] * 4
+    assert all(group[0].path.startswith("divergent/W1_") and len(group) == 8 for group in groups[8:10])
+    completed = {task.task_id: {} for group in groups for task in group}
     assert not grouped(queue, completed=completed)
+    # 下一窗口产生新一轮不重复的发散新课题种子。
     next_groups = grouped(queue, window=2, completed=completed)
-    assert next_groups and all(group[0].path.startswith("ultra_dossiers/W2_") for group in next_groups)
+    assert len(next_groups) == 2 and all(g[0].track == D and g[0].path.startswith("divergent/W2_") for g in next_groups)
+
+    # 在宪章显式开启 allow_ultra_dossiers 后才重新启用 #4 兜底池；并遵守 allowed_project_ids 与开关。
+    (queue.data_dir / "quota_command_center.json").write_text(json.dumps({
+        "charter": {
+            "allowed_project_ids": ["pr0"],
+            "allow_four_part_backfill": False,
+            "allow_frontier_exploration": False,
+            "allow_codebase_audit": False,
+            "allow_ultra_dossiers": True,
+        },
+        "proposals": [],
+    }), encoding="utf-8")
+    scoped = grouped(queue)
+    assert scoped[0][0].track == C and scoped[0][0].project.id == "pr0"
+    assert sum(1 for g in scoped if g[0].track == C) == 1
+    assert not any(g[0].track in (B, D, A) for g in scoped)
+    assert any(g[0].path.startswith("ultra_dossiers/W1_") for g in scoped)
+
+
+def test_divergent_delivery_persists_proposals_and_syncs_knowledge(queue, tmp_path):
+    D = tracks.DIVERGENT_IDEATION
+    div_groups = [g for g in grouped(queue) if g[0].track == D]
+    assert div_groups
+    task = div_groups[0][-1]  # 08_redteam_tournament
+    out = tmp_path / "out"
+    store = daemon.RunStore(out, 18_000)
+    cards_payload = json.dumps([{
+        "title": "跨视角动态物理语义编译基准",
+        "core_insight": "融合程序化建筑与时序验证",
+        "evidence_ids": ["p00", "p01"],
+        "why_unsolved": "缺乏统一评测协议",
+        "kill_test": "2 天小样本对照",
+        "min_verification_cost": "2 days",
+        "expected_gain": "验证跨视角泛化增益",
+        "novelty_score": 0.85,
+        "impact_score": 0.8,
+        "feasibility_score": 0.9,
+    }], ensure_ascii=False)
+    raw = f"# 红队精选\n\n{FENCE}json\n{cards_payload}\n{FENCE}\n"
+    store.deliver(task, queue.prepare(task), daemon.MODELS[0], daemon.CallResult("ok", raw), queue, True)
+    saved = json.loads((queue.data_dir / "quota_command_center.json").read_text(encoding="utf-8"))
+    assert len(saved["proposals"]) == 1
+    prop = saved["proposals"][0]
+    assert prop["title"] == "跨视角动态物理语义编译基准"
+    assert prop["project_id"] == ""
+    assert prop["source_pool"] == "minimax_5h"
+    assert task.path in prop["evidence_paths"]
+    assert (queue.data_dir / "quota_knowledge.db").is_file()
 
 
 def test_drained_fallback_finishes_window(queue, tmp_path, monkeypatch):
@@ -281,6 +332,7 @@ def test_drained_fallback_finishes_window(queue, tmp_path, monkeypatch):
 
 
 def test_daemon_run_uses_all_slots_and_sticky_sessions(queue, tmp_path):
+    D = tracks.DIVERGENT_IDEATION
     out = tmp_path / "out"
     args = daemon.parse_args(["--cache-mode", "max_yield", "--workers", "12",
                               "--max-tasks-per-window", "24", "--max-windows", "1"])
@@ -304,30 +356,43 @@ def test_daemon_run_uses_all_slots_and_sticky_sessions(queue, tmp_path):
                 if track == C:
                     assert project_id and "课题：" in prompt and "目标：" in prompt
             barrier.wait(timeout=10)
-            body = {A: f"{FENCE}json\n[]\n{FENCE}", B: json.dumps(VALID), C: "## 有证据的综合 [p00]"}[track]
+            body = {
+                A: f"{FENCE}json\n[]\n{FENCE}",
+                B: json.dumps(VALID),
+                C: "## 有证据的综合 [p00]",
+                D: f"## 跨领域新课题\n{FENCE}json\n[]\n{FENCE}",
+            }[track]
             usage = daemon.TokenUsage(200 if session_id else 245_000, 600, 245_000 if session_id else 0, exact=True)
             return daemon.CallResult("ok", body, usage, session_id=cwd)
 
     store = daemon.RunStore(out, 18_000)
     daemon.QuotaDaemon(args, Runner(), store, queue).run()
-    assert cold_tracks == {B: 4, C: 4, A: 4}
+    # 12 路槽位按新优先级认领：4 组四段 + 4 组课题深度档案 + 2 组发散新课题 + 2 组代码审计。
+    assert cold_tracks == {B: 4, C: 4, D: 2, A: 2}
     assert len(turns) == 12 and set(turns.values()) == {2}
     assert store.state.stats.notes_written == 8 and store.state.stats.deliverables_written == 24
     assert store.state.stats.cache_read_tokens == 12 * 245_000
     dashboard = (out / "DASHBOARD.md").read_text()
-    for label in tracks.MAX_YIELD_TRACKS.values():
-        assert f"| {label} | 8 | 0 |" in dashboard
+    assert f"| {tracks.MAX_YIELD_ALL_TRACKS[B]} | 8 | 0 |" in dashboard
+    assert f"| {tracks.MAX_YIELD_ALL_TRACKS[C]} | 8 | 0 |" in dashboard
+    assert f"| {tracks.MAX_YIELD_ALL_TRACKS[D]} | 4 | 0 |" in dashboard
+    assert f"| {tracks.MAX_YIELD_ALL_TRACKS[A]} | 4 | 0 |" in dashboard
     assert len(list((out / "project_mega_dossiers").glob("*/*.md"))) == 8
-    assert len(list((out / "mega_code_audits").glob("*/*.md"))) == 8
+    assert len(list((out / "divergent").glob("*/*.md"))) == 4
+    assert len(list((out / "mega_code_audits").glob("*/*.md"))) == 4
     with closing(sqlite3.connect(queue.state_db)) as conn:
         rows = conn.execute("SELECT provenance_json FROM paper_notes WHERE kind='four-part' AND paper_id!='p16'").fetchall()
     assert len(rows) == 8 and all("chunks=1" in json.loads(row[0])["note"] for row in rows)
 
 
 def test_fallback_runs_after_primary_delivery(queue, tmp_path, monkeypatch):
+    (queue.data_dir / "quota_command_center.json").write_text(
+        json.dumps({"charter": {"allow_ultra_dossiers": True}, "proposals": []}),
+        encoding="utf-8",
+    )
     groups = grouped(queue)
     primary = [groups[index][0] for index in range(3)]
-    fallback = groups[12][0]
+    fallback = next(g[0] for g in groups if g[0].path.startswith("ultra_dossiers/"))
     tasks = (*primary, fallback)
     monkeypatch.setattr(queue, "tasks", lambda *args: iter(tasks))
     args = daemon.parse_args(["--cache-mode", "max_yield", "--max-windows", "1"])

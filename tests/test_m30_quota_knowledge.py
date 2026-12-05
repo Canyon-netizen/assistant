@@ -391,3 +391,59 @@ def test_reader_handles_wal_db_without_shm_in_readonly_dir(store, tmp_path):
     finally:
         ro_dir.chmod(0o755)
         copied.chmod(0o644)
+
+
+def test_list_recent_and_project_progress_endpoints(store, tmp_path, monkeypatch):
+    """验证免关键词浏览 /recent 与课题进度聚合 /project-progress。"""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.backend.quota_knowledge_api import register_quota_knowledge_routes
+
+    root, db = store
+    data_dir = db.parent
+    data_dir.mkdir(parents=True, exist_ok=True)
+    pid = "a" * 32
+    with closing(sqlite3.connect(data_dir / "research_projects.db")) as conn, conn:
+        conn.executescript("""
+            CREATE TABLE research_projects(id TEXT PRIMARY KEY,title,objective,stage,status,updated_at);
+            CREATE TABLE project_papers(project_id,paper_id,state);
+        """)
+        conn.execute("INSERT INTO research_projects VALUES (?,?,?,?,?,?)",
+                     (pid, "实验课题 Alpha", "验证目标", "experiment", "active", 100.0))
+        conn.executemany("INSERT INTO project_papers VALUES (?,?,'active')",
+                         [(pid, "2612.00001"), (pid, "2612.00002")])
+    with closing(sqlite3.connect(data_dir / "assistant_state.db")) as conn, conn:
+        conn.execute("CREATE TABLE paper_notes(paper_id TEXT, kind TEXT, content TEXT)")
+        conn.executemany("INSERT INTO paper_notes VALUES (?, ?, 'note')",
+                         [("2612.00001", "deep-dive"), ("2612.00001", "four-part"), ("2612.00002", "deep-dive")])
+
+    _write(root, f"project_mega_dossiers/{pid}-aaaa_1111/01_objective_gap.md", "# 目标对齐\n核心证据摘要内容。")
+    _write(root, f"nightly_ingests/2026-12-05_{pid}-aaaa/06_nightly_exec_brief.md", "# 夜间执行简报\n高优先级行动项。")
+    _write(root, f"nightly_ingests/2026-12-05_{pid}-aaaa/01_scoop_alert.md", "# 抢先风险\n发现强竞品需要收缩边界。")
+    _write(root, "divergent/W28_abcd1234/08_redteam_tournament.md", "# 新课题红队精选\n推荐跨领域新课题。")
+    knowledge.sync_knowledge_index()
+
+    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(data_dir))
+    app = FastAPI()
+    register_quota_knowledge_routes(app)
+    with TestClient(app) as client:
+        recent_all = client.get("/api/quota-knowledge/recent?limit=10").json()
+        assert recent_all["indexed"] is True and recent_all["total"] == 4
+        assert all("track_label" in item and "excerpt" in item for item in recent_all["items"])
+
+        recent_proj = client.get(f"/api/quota-knowledge/recent?project_id={pid}&track=nightly_ingest").json()
+        assert recent_proj["total"] == 2
+        assert all(item["track"] == "nightly_ingest" for item in recent_proj["items"])
+
+        recent_div = client.get("/api/quota-knowledge/recent?track=divergent_ideation").json()
+        assert recent_div["total"] == 1
+        assert recent_div["items"][0]["track_label"] == "新课题发散推荐"
+
+        prog = client.get(f"/api/quota-knowledge/project-progress?project_id={pid}").json()
+        assert prog["indexed"] is True and len(prog["projects"]) == 1
+        p = prog["projects"][0]
+        assert p["papers_total"] == 2 and p["deep_dive_count"] == 2 and p["four_part_count"] == 1
+        assert p["mega_dossier_count"] == 1 and p["nightly_brief_count"] == 2
+        assert p["latest_exec_brief"]["rel_path"].endswith("06_nightly_exec_brief.md")
+        assert p["latest_scoop_alert"]["rel_path"].endswith("01_scoop_alert.md")
+        assert prog["divergent"]["total_docs"] == 1
