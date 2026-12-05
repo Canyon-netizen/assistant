@@ -1368,6 +1368,8 @@ def create_app():
             except Exception as e:
                 papers_state = "error"
                 papers_error = _safe_client_error(e)
+                if isinstance(e, TypeError) and mpp > 0 and "max_per_paper" in str(e):
+                    papers_error = "当前检索器不支持 max_per_paper 参数"
                 print(f"[server] 论文检索失败（上报为 error）: {papers_error}",
                       file=sys.stderr)
 
@@ -1415,7 +1417,7 @@ def create_app():
             # 旧表达式 `bool(papers) or retriever is not None` 的后半句
             # 只说明有那个对象，检索抛异常时它照样为真 ——
             # 于是「库崩了」被报成「库可用，只是没命中」。
-            "papers_available": bool(papers) or retr is not None,
+            "papers_available": papers_state in ("ok", "empty"),
             # 哪些中文词被换成了英文去检索；空串 = 没发生桥接。
             # 字段恒在，调用方不用「键不存在」去推断「没桥接」。
             "zh_bridge": zh_bridge,

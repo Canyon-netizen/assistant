@@ -294,7 +294,12 @@ def test_failed_modules_recorded_and_exposed_in_health(monkeypatch):
     assert health["status"] == "ok"
     assert "playbook_presets" not in health["modules"]
     failed = health["failed_modules"]
-    assert any(item["name"] == "playbook_presets" and "ImportError" in item["error"] for item in failed)
+    assert any(
+        item["name"] == "playbook_presets"
+        and item.get("error")
+        and "simulated playbook_presets failure" not in item["error"]
+        for item in failed
+    )
 
 
 def test_global_exception_handler_emits_trace_id_and_redacts_secrets(caplog):
