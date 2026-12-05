@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import copy
 import hashlib
+import hmac
+import os
 import json
 import threading
 import time
@@ -168,6 +170,9 @@ _status_locks: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 _status_locks_guard = threading.Lock()
 
 
+_STATUS_FINGERPRINT_KEY = os.urandom(32)
+
+
 def _status_fingerprint(llm_base_url: str, llm_api_key: str,
                         ollama_base_url: str, provider: str = "") -> str:
     """探测配置的指纹。
@@ -181,7 +186,7 @@ def _status_fingerprint(llm_base_url: str, llm_api_key: str,
     """
     raw = "\x00".join([llm_base_url or "", llm_api_key or "",
                        ollama_base_url or "", (provider or "").lower()])
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return hmac.new(_STATUS_FINGERPRINT_KEY, raw.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def _status_lock() -> asyncio.Lock:
