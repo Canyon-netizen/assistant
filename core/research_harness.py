@@ -146,20 +146,35 @@ def _validate(value: Any, schema: dict, field: str = "参数") -> None:
 
 _WRITE_BARRIER_LOCK = threading.Lock()
 _UNCONFIRMED_WRITE_BARRIER: dict[str, list[tuple[str, threading.Thread]]] = {}
+_GLOBAL_BARRIER_SCOPE = "__global__"
+# 仅明确作用于指定目录的文件/编码写工具按目标工作区隔离；个人记忆、待办、定时任务、模板、课题等共享存储工具一律归入全局屏障
+_WORKSPACE_SCOPED_WRITE_TOOLS = frozenset({"delegate_coding_agent", "write_file", "replace_in_file"})
 
 
 def _normalize_barrier_scope(scope: Optional[str]) -> str:
     raw = str(scope or "").strip()
-    if not raw:
-        return "__global__"
+    if not raw or raw == _GLOBAL_BARRIER_SCOPE:
+        return _GLOBAL_BARRIER_SCOPE
     try:
         return str(Path(raw).expanduser().resolve())
     except Exception:
         return raw
 
 
+def _scopes_overlap(scope_a: str, scope_b: str) -> bool:
+    if scope_a == _GLOBAL_BARRIER_SCOPE or scope_b == _GLOBAL_BARRIER_SCOPE:
+        return True
+    if scope_a == scope_b:
+        return True
+    try:
+        pa, pb = Path(scope_a), Path(scope_b)
+        return pa.is_relative_to(pb) or pb.is_relative_to(pa)
+    except Exception:
+        return False
+
+
 def _register_unconfirmed_write_thread(scope: str, tool_name: str, worker: threading.Thread) -> None:
-    """按工作区登记超时或取消后仍未退出的写线程，跨轮次、跨 Registry 实例共享阻断屏障。"""
+    """按实际写入资源登记超时或取消后仍未退出的写线程，跨轮次、跨项目与跨 Registry 共享阻断屏障。"""
     if not worker.is_alive():
         return
     key = _normalize_barrier_scope(scope)
@@ -171,7 +186,6 @@ def _register_unconfirmed_write_thread(scope: str, tool_name: str, worker: threa
 
 def _active_unconfirmed_write_threads(scope: str) -> list[tuple[str, threading.Thread]]:
     key = _normalize_barrier_scope(scope)
-    check_keys = {key, "__global__"}
     live: list[tuple[str, threading.Thread]] = []
     with _WRITE_BARRIER_LOCK:
         for k in list(_UNCONFIRMED_WRITE_BARRIER.keys()):
@@ -180,7 +194,7 @@ def _active_unconfirmed_write_threads(scope: str) -> list[tuple[str, threading.T
                 _UNCONFIRMED_WRITE_BARRIER[k] = kept
             else:
                 _UNCONFIRMED_WRITE_BARRIER.pop(k, None)
-            if k in check_keys or key == "__global__":
+            if _scopes_overlap(key, k):
                 live.extend(kept)
     return live
 
@@ -215,6 +229,15 @@ class ResearchToolRegistry:
     @property
     def _unconfirmed_write_threads(self) -> list[tuple[str, threading.Thread]]:
         return _active_unconfirmed_write_threads(self._workspace_scope)
+
+    def _barrier_scope_for_tool(self, name: str, arguments: Any) -> str:
+        """按实际写入资源选择屏障作用域：共享数据工具统一走全局屏障，工作区文件/编码工具按目标目录归属。"""
+        if name in _WORKSPACE_SCOPED_WRITE_TOOLS:
+            arg_dir = arguments.get("workdir") if isinstance(arguments, dict) else None
+            if isinstance(arg_dir, str) and arg_dir.strip():
+                return _normalize_barrier_scope(arg_dir)
+            return self._workspace_scope
+        return _GLOBAL_BARRIER_SCOPE
 
     @staticmethod
     def _approval_fingerprint(name: str, arguments: Any, version_hash: str = "") -> tuple[str, str, str]:
@@ -361,12 +384,13 @@ class ResearchToolRegistry:
             if isinstance(pol_timeout, (int, float)) and pol_timeout > 0:
                 timeout = min(float(timeout), float(pol_timeout)) if timeout is not None else float(pol_timeout)
 
+        barrier_scope = self._barrier_scope_for_tool(name, arguments) if requests_write else self._workspace_scope
         if requests_write:
-            # 跨轮次、按工作区共享写屏障：先前写工具超时或取消后线程尚未退出时，阻断后续一切写调用
-            live_dangling = _active_unconfirmed_write_threads(self._workspace_scope)
+            # 跨轮次、按实际写入资源共享写屏障：共享资源工具（记忆/待办/定时任务等）走全局屏障，文件工具按工作区归属
+            live_dangling = _active_unconfirmed_write_threads(barrier_scope)
             if live_dangling:
                 dangling = ", ".join(tn for tn, _ in live_dangling)
-                self._record_audit(name, "denied", "unconfirmed_prior_write_active", dangling=dangling)
+                self._record_audit(name, "denied", "unconfirmed_prior_write_active", dangling=dangling, barrier_scope=barrier_scope)
                 return False, f"先前写工具（{dangling}）超时或取消后尚未确认停止，已阻断后续写操作以防并发覆盖", "写超时屏障阻断"
             if (not tool.read_only) and not self._allow_write:
                 self._record_audit(name, "denied", "context_write_forbidden")
@@ -432,7 +456,7 @@ class ResearchToolRegistry:
         except StreamStopped as exc:
             unconfirmed_worker = getattr(exc, "unconfirmed_worker", None)
             if requests_write and unconfirmed_worker is not None and unconfirmed_worker.is_alive():
-                _register_unconfirmed_write_thread(self._workspace_scope, name, unconfirmed_worker)
+                _register_unconfirmed_write_thread(barrier_scope, name, unconfirmed_worker)
             self._record_audit(
                 name, "cancelled", "stream_stopped",
                 cancel_stop_confirmed=(unconfirmed_worker is None or not unconfirmed_worker.is_alive()),
@@ -442,7 +466,7 @@ class ResearchToolRegistry:
         except TimeoutError as exc:
             unconfirmed_worker = getattr(exc, "unconfirmed_worker", None)
             if requests_write and unconfirmed_worker is not None and unconfirmed_worker.is_alive():
-                _register_unconfirmed_write_thread(self._workspace_scope, name, unconfirmed_worker)
+                _register_unconfirmed_write_thread(barrier_scope, name, unconfirmed_worker)
             self._record_audit(
                 name, "timeout", "policy_or_handler_timeout",
                 timeout_stop_confirmed=(unconfirmed_worker is None or not unconfirmed_worker.is_alive()),
@@ -1609,7 +1633,7 @@ def build_default_research_tools(context: Optional[Dict[str, Any]] = None) -> Re
         harness_store=resolved_store,
         approved_tools=approved_tools,
         approval_callback=approval_callback,
-        workspace_scope=str(context.get("workdir") or context.get("project_id") or ""),
+        workspace_scope=str(context.get("workdir") or ""),
     )
 
 

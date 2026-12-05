@@ -768,3 +768,70 @@ def test_round4_cross_registry_barrier_cancel_path_wrapped_approve_once_and_cons
     r_active = fault_client.get("/api/harness/active", headers=hdrs)
     assert r_active.status_code == 200
     assert r_active.json()["consistency_fault"]["faulted"] is True
+
+    # 5) Codex 五轮补充负控：项目 A 共享资源写工具（manage_personal_memory）超时未退出 -> 项目 B 写同一共享资源必须被全局屏障阻断；
+    #    而工作区文件工具（write_file）按目标目录隔离，不相交目录 B 不受目录 A 阻塞、同目录/子目录受阻。
+    proj_a = str(tmp_path / "proj_A")
+    proj_b = str(tmp_path / "proj_B")
+    rel_mem = threading.Event()
+    started_mem = threading.Event()
+    mem_b_ran = {"n": 0}
+
+    def _slow_mem(action="save", key="k", value="v"):
+        started_mem.set()
+        rel_mem.wait(timeout=2.0)
+        return _ToolResult("late_mem", "late")
+
+    def _mem_b(action="save", key="k", value="v"):
+        mem_b_ran["n"] += 1
+        return _ToolResult("mem_b_ok", "ok")
+
+    mem_schema = {"type": "object", "properties": {"action": {"type": "string"}, "key": {"type": "string"}, "value": {"type": "string"}}}
+    reg_proj_a = ResearchToolRegistry(
+        [ResearchTool("manage_personal_memory", "记忆A", "desc", mem_schema, _slow_mem, False, 4000)],
+        allow_write=True, workspace_scope=proj_a,
+    )
+    reg_proj_b = ResearchToolRegistry(
+        [ResearchTool("manage_personal_memory", "记忆B", "desc", mem_schema, _mem_b, False, 4000)],
+        allow_write=True, workspace_scope=proj_b,
+    )
+    ok_ma, _, _ = reg_proj_a.execute("manage_personal_memory", {"action": "save", "key": "pref", "value": "A"}, timeout=0.06)
+    assert ok_ma is False and started_mem.is_set()
+    # 不同项目 B 写入共享个人记忆必须被全局屏障拦截
+    ok_mb, _, sum_mb = reg_proj_b.execute("manage_personal_memory", {"action": "save", "key": "pref", "value": "B"})
+    assert ok_mb is False and "写超时屏障阻断" in sum_mb
+    assert mem_b_ran["n"] == 0
+    rel_mem.set()
+    for _, th in list(reg_proj_b._unconfirmed_write_threads):
+        th.join(timeout=2.0)
+
+    # 工作区文件工具 write_file：项目 A 超时仅阻断项目 A（及其子目录），放行独立项目 B
+    rel_fa = threading.Event()
+    started_fa = threading.Event()
+    fb_ran = {"n": 0}
+
+    def _slow_file_a(path="a.txt"):
+        started_fa.set()
+        rel_fa.wait(timeout=2.0)
+        return _ToolResult("late_fa", "late")
+
+    def _fast_file_b(path="b.txt"):
+        fb_ran["n"] += 1
+        return _ToolResult("fb_ok", "ok")
+
+    f_schema = {"type": "object", "properties": {"path": {"type": "string"}}}
+    reg_fa = ResearchToolRegistry([ResearchTool("write_file", "写A", "desc", f_schema, _slow_file_a, False, 4000)], allow_write=True, workspace_scope=proj_a)
+    reg_fa_sub = ResearchToolRegistry([ResearchTool("write_file", "写A子", "desc", f_schema, _fast_file_b, False, 4000)], allow_write=True, workspace_scope=str(tmp_path / "proj_A" / "sub"))
+    reg_fb = ResearchToolRegistry([ResearchTool("write_file", "写B", "desc", f_schema, _fast_file_b, False, 4000)], allow_write=True, workspace_scope=proj_b)
+
+    ok_fa, _, _ = reg_fa.execute("write_file", {"path": "a.txt"}, timeout=0.06)
+    assert ok_fa is False and started_fa.is_set()
+    # 子目录重叠被阻断
+    ok_sub, _, sum_sub = reg_fa_sub.execute("write_file", {"path": "x.txt"})
+    assert ok_sub is False and "写超时屏障阻断" in sum_sub
+    # 不相交目录 B 放行
+    ok_fb, _, _ = reg_fb.execute("write_file", {"path": "b.txt"})
+    assert ok_fb is True and fb_ran["n"] == 1
+    rel_fa.set()
+    for _, th in list(reg_fa._unconfirmed_write_threads):
+        th.join(timeout=2.0)
