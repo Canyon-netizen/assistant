@@ -954,23 +954,31 @@ def start(subscription: Dict[str, Any], *, fulltext_limit: Optional[int] = None,
 
 # ── HTTP ─────────────────────────────────────────────────────
 
-def _resolve_http_path(raw: Any, *, allowed_suffixes: Tuple[str, ...],
-                       field_name: str) -> str:
+def _validate_http_path(raw: Any, *, allowed_suffixes: Tuple[str, ...],
+                        field_name: str) -> Tuple[Optional[str], Optional[str]]:
     """HTTP 路径必须落在应用数据目录内，解析符号链接后再检查边界。"""
     if (not isinstance(raw, str) or "\x00" in raw
             or ".." in raw.replace("\\", "/").split("/")):
-        raise ValueError(f"{field_name} 路径无效")
+        return None, f"{field_name} 路径无效"
     try:
         resolved = Path(raw).expanduser().resolve()
         roots = {Path(data_root()).resolve(), Path(_papers_db()).resolve().parent}
-    except (OSError, RuntimeError, ValueError) as exc:
-        raise ValueError(f"{field_name} 路径无效") from exc
+    except (OSError, RuntimeError, ValueError):
+        return None, f"{field_name} 路径无效"
     if (resolved.suffix.lower() not in allowed_suffixes
             or resolved.is_dir()
             or not any(resolved != root and resolved.is_relative_to(root)
                        for root in roots)):
-        raise ValueError(f"{field_name} 必须是应用数据目录内的合法文件路径")
-    return str(resolved)
+        return None, f"{field_name} 必须是应用数据目录内的合法文件路径"
+    return str(resolved), None
+
+
+def _resolve_http_path(raw: Any, *, allowed_suffixes: Tuple[str, ...],
+                       field_name: str) -> str:
+    resolved, err = _validate_http_path(raw, allowed_suffixes=allowed_suffixes, field_name=field_name)
+    if err is not None or resolved is None:
+        raise ValueError(err or f"{field_name} 路径无效")
+    return resolved
 
 
 def register_arxiv_pull_routes(app) -> None:
@@ -1048,15 +1056,15 @@ def register_arxiv_pull_routes(app) -> None:
             return {"status": "error", "reason": "缺少订阅名 name"}
 
         paths = {}
-        try:
-            for field, suffixes in (("db_path", (".db", ".sqlite", ".sqlite3")),
-                                    ("config_path", (".json",))):
-                raw_path = body.get(field)
-                if raw_path not in (None, ""):
-                    paths[field] = _resolve_http_path(
-                        raw_path, allowed_suffixes=suffixes, field_name=field)
-        except ValueError as exc:
-            return {"status": "error", "reason": str(exc)}
+        for field, suffixes in (("db_path", (".db", ".sqlite", ".sqlite3")),
+                                ("config_path", (".json",))):
+            raw_path = body.get(field)
+            if raw_path not in (None, ""):
+                resolved, err = _validate_http_path(
+                    raw_path, allowed_suffixes=suffixes, field_name=field)
+                if err is not None or resolved is None:
+                    return {"status": "error", "reason": err}
+                paths[field] = resolved
 
         limit = body.get("fulltext_limit")
         if limit == "":

@@ -123,10 +123,9 @@ def register_c9_routes(app) -> None:
         """撤销用户的角色或单个权限，并记录实际发生的变更。"""
         state = _ensure_state()
         pm: PermissionManager = state["permission_mgr"]
-        try:
-            revoked = pm.revoke(user_id, permission)
-        except ValueError as e:
-            return {"status": "error", "error": str(e), "user_id": user_id,
+        revoked, err = pm.revoke_checked(user_id, permission)
+        if err is not None:
+            return {"status": "error", "error": err, "user_id": user_id,
                     "permission": permission, "revoked": False}
         if revoked:
             state["audit_log"].log(user_id, "revoke_permission", permission)

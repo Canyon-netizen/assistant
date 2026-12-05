@@ -388,11 +388,12 @@ def start_install() -> Dict[str, Any]:
         try:
             threading.Thread(target=_run_install, args=(task,), daemon=True).start()
         except Exception as exc:
+            logger.warning("启动安装线程失败: %s: %s", type(exc).__name__, exc)
             with task._lock:
                 task.status = "error"
-                task.error = str(exc)
+                task.error = "安装线程启动失败"
                 task.finished_at = time.time()
-            return {"ok": False, "error": str(exc), "task": task.snapshot(log_tail=0)}
+            return {"ok": False, "error": "安装线程启动失败", "task": task.snapshot(log_tail=0)}
         return {"ok": True, "task": task.snapshot(log_tail=0)}
 
 
@@ -527,9 +528,10 @@ def start_pull(model: str) -> PullTask:
     try:
         thread.start()
     except Exception as exc:
+        logger.warning("启动模型拉取线程失败: %s: %s", type(exc).__name__, exc)
         with task._lock:
             task.status = "error"
-            task.error = str(exc)
+            task.error = "后台拉取线程启动失败"
             task.finished_at = time.time()
     return task
 
@@ -774,8 +776,8 @@ def register_installer_routes(app) -> None:
         model = str((body or {}).get("model") or "").strip()
         try:
             model = validate_model_name(model)
-        except ValueError as exc:
-            return {"status": "error", "error": str(exc)}
+        except ValueError:
+            return {"status": "error", "error": "model 名称不合法"}
         task = start_pull(model)
         return {"status": "ok", "task": task.snapshot(log_tail=0)}
 
@@ -816,8 +818,8 @@ def register_installer_routes(app) -> None:
     async def delete_model(name: str):
         try:
             name = validate_model_name(name)
-        except ValueError as exc:
-            return {"status": "error", "error": str(exc)}
+        except ValueError:
+            return {"status": "error", "error": "model 名称不合法"}
         result = await asyncio.to_thread(remove_model, name)
         return {"status": "ok" if result["ok"] else "error",
                 "output": result["output"],
@@ -828,8 +830,8 @@ def register_installer_routes(app) -> None:
         model = str((body or {}).get("model") or "").strip()
         try:
             model = validate_model_name(model)
-        except ValueError as exc:
-            return {"status": "error", "error": str(exc)}
+        except ValueError:
+            return {"status": "error", "error": "model 名称不合法"}
         result = await asyncio.to_thread(benchmark_model, model)
         if not result.get("ok"):
             return {"status": "error", "error": result.get("error", "基准失败")}

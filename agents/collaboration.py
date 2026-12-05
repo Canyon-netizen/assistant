@@ -73,16 +73,22 @@ class PermissionManager:
             return True
         return False
 
-    def revoke(self, user: str, target: Union[str, Permission]) -> bool:
+    def revoke_checked(self, user: str, target: Union[str, Permission]) -> tuple[bool, Optional[str]]:
         if isinstance(target, Permission):
-            return self.revoke_permission(user, target)
+            return self.revoke_permission(user, target), None
         if target in self._roles:
-            return self.revoke_role(user, target)
+            return self.revoke_role(user, target), None
         try:
             perm = Permission(str(target).strip().lower())
         except ValueError:
-            raise ValueError(f"unknown permission or role: '{target}'") from None
-        return self.revoke_permission(user, perm)
+            return False, f"unknown permission or role: '{target}'"
+        return self.revoke_permission(user, perm), None
+
+    def revoke(self, user: str, target: Union[str, Permission]) -> bool:
+        revoked, err = self.revoke_checked(user, target)
+        if err is not None:
+            raise ValueError(err)
+        return revoked
 
 
 # ────────────────────────── C-082 团队空间 ──────────────────────────
