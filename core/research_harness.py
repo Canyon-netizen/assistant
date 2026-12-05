@@ -402,8 +402,14 @@ class ResearchToolRegistry:
             self._record_audit(name, "denied", "validation_failed")
             return False, _cap(message, tool.max_output_chars), _cap(message, 120)
         started = time.monotonic()
-        # 使用调用级预授权入口替代 threading.local()，确保外部监督线程内不再重复触发内层审批并继续保留超时/Hooks/落盘
-        call_target = getattr(tool.handler, "_ra_preauthorized_handler", tool.handler)
+        # 使用调用级预授权入口替代 threading.local()，确保外部监督线程内不再重复触发内层审批并继续保留超时/Hooks/落盘；
+        # 先用 is True 校验 _ra_harness_wrapped，避免 Mock 等动态属性代理把 getattr("_ra_preauthorized_handler") 解析成子 Mock
+        call_target = (
+            tool.handler._ra_preauthorized_handler
+            if getattr(tool.handler, "_ra_harness_wrapped", False) is True
+            and callable(getattr(tool.handler, "_ra_preauthorized_handler", None))
+            else tool.handler
+        )
         try:
             result = _run_handler(call_target, arguments, cancel_event=cancel_event, timeout=timeout)
             if not isinstance(result, _ToolResult):
