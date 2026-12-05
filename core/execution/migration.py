@@ -366,7 +366,7 @@ def restore_workspace_baseline(baseline: WorkspaceBaseline | dict, target_dir: s
                     handle.flush()
                     os.fsync(handle.fileno())
                 if exec_flags.get(name):
-                    os.chmod(temporary, 0o755)
+                    os.chmod(temporary, 0o700)
                 os.replace(temporary, p)
                 if not existed and name not in backups:
                     created_paths.append(p)

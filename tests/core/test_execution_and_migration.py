@@ -584,7 +584,7 @@ def test_b3_b4_b5_b6_m5_m6_isolation_harness_policy_untracked_and_atomic_restore
     (git_ws / "metric.bin").write_bytes(b"\x00\x01\x02metric")
     script_file = git_ws / "run.sh"
     script_file.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
-    os.chmod(script_file, 0o755)
+    os.chmod(script_file, 0o700)
 
     llm_b5 = _ScriptedToolLLM([{"text": "step1 ok"}, {"text": "step2 migrated ok"}])
     reg.set_direct_llm_factory(lambda: llm_b5)

@@ -319,7 +319,15 @@ test('icon-system.js 提供 6 大领域与核心操作 24x24 几何 SVG，且 in
   assert.match(INDEX_HTML, /id="workspace-harness-btn"/);
 
   // 主界面关键区域清除原始 emoji（忽略 HTML 注释与 title 属性文本，只校验可见渲染内容）
-  const stripCommentsAndTitles = s => s.replace(/<!--[\s\S]*?-->/g, '').replace(/\btitle="[^"]*"/g, '');
+  const stripCommentsAndTitles = s => {
+    let out = String(s);
+    let prev;
+    do {
+      prev = out;
+      out = out.replace(/<!--[\s\S]*?-->/g, '');
+    } while (out !== prev);
+    return out.replace(/\btitle="[^"]*"/g, '');
+  };
   const stats = stripCommentsAndTitles(INDEX_HTML.match(/<div class="empty-stats">[\s\S]*?<\/div>\s*<\/div>/)?.[0] || '');
   assert.doesNotMatch(stats, /[💬📅📑⚡]/u);
   const composerLeft = stripCommentsAndTitles(INDEX_HTML.match(/<div class="composer-toolbar">[\s\S]*?<\/div>\s*<span class="spacer">/)?.[0] || '');

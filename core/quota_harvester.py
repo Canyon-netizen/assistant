@@ -630,7 +630,14 @@ def run_harvest_once(profile_id, *, data_dir=None, work_mode=None, max_units=Non
 
 
 def _run(pid, root, mode, max_units, allow_explore, dry_run, runner, event, planner, *, respect_pacing=True):
+    if not isinstance(pid, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,47}', pid):
+        raise ValueError('非法 profile_id')
     p = load_profiles(root)[pid]
+    safe_pid = p['profile_id']
+    deliverables_parent = (root / 'harvester' / 'deliverables').resolve()
+    deliverables_base = Path(os.path.normpath(os.path.join(str(deliverables_parent), safe_pid))).resolve()
+    if not str(deliverables_base).startswith(str(deliverables_parent) + os.sep):
+        raise ValueError('非法 profile_id 路径')
     mode = mode or p['work_mode']
     if mode not in ('auto', 'project_only', 'explore_only'):
         raise ValueError('work_mode')
@@ -718,9 +725,8 @@ def _run(pid, root, mode, max_units, allow_explore, dry_run, runner, event, plan
                         break
                     continue
                 relative = unit.deliverable_rel_path or (unit.unit_id + '.md')
-                base = (root / 'harvester/deliverables' / pid).resolve()
-                target = (base / relative).resolve()
-                if not target.is_relative_to(base) or target == base:
+                target = Path(os.path.normpath(os.path.join(str(deliverables_base), relative))).resolve()
+                if not str(target).startswith(str(deliverables_base) + os.sep):
                     raise ValueError('产物路径越界')
                 _atomic_text(target, result.output)
                 deliverables.append(str(target))
@@ -797,11 +803,10 @@ def _run(pid, root, mode, max_units, allow_explore, dry_run, runner, event, plan
         for bucket in (s['stats'], s['lifetime']):
             bucket['proposals_created'] = bucket.get('proposals_created', 0)+proposals_created
         _save_state(root, pid, s)
-        deliverables_root = root / 'harvester/deliverables' / pid
-        if deliverables and deliverables_root.is_dir():
+        if deliverables and deliverables_base.is_dir():
             try:
                 from core.quota_knowledge import sync_knowledge_index
-                sync_knowledge_index(deliverables_root, root / 'quota_knowledge.db')
+                sync_knowledge_index(deliverables_base, root / 'quota_knowledge.db')
             except Exception:
                 pass
     result = dict(profile_id=pid, started_at=datetime.fromtimestamp(now).astimezone().isoformat(),

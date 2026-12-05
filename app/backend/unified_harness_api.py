@@ -73,7 +73,7 @@ def _handle_harness_error(exc: Exception):
             status_code=409,
             content={
                 "status": "approval_required",
-                "detail": str(exc),
+                "detail": "权限扩大需要一次性审批令牌",
                 "challenge": exc.challenge,
             },
         )
