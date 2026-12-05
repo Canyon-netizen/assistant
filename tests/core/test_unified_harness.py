@@ -613,3 +613,158 @@ def test_round3_write_timeout_barrier_legacy_approval_and_compensating_sync(tmp_
     # 旧库必须已被补偿恢复回 first_preset，而非停留在未同步的 second_preset 或被清空
     assert legacy_engine.store.get_active() is not None
     assert legacy_engine.store.get_active().version_id == first_ver_id
+
+
+def test_round4_cross_registry_barrier_cancel_path_wrapped_approve_once_and_consistency_fault(tmp_path, monkeypatch):
+    """Codex 四轮严审精确复现与负控：
+    1) 跨轮次/跨 Registry 实例共享工作区写屏障：Turn1 超时未退出 -> Turn2 新 Registry 仍阻断写入；
+    2) 取消路径（StreamStopped）同样登记存活写线程并阻断后续新 Registry 写入；
+    3) 经 _apply_execution_harness_to_tools 包装且在外部监督线程执行的工具，approve_once 消费一次后工作线程内正常放行且不可重放；
+    4) 双库同步失败且旧库补偿本身也失败时，绝不谎报已补偿，返回 consistency_fault 并在 /active 暴露故障态。
+    """
+    import threading
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.backend.domain_evolution_api import register_domain_evolution_routes
+    from core.domain_evolution import DISCIPLINE_PRESETS, DomainEvolutionEngine, DomainEvolutionStore as LegacyStore
+    from core.research_harness import (
+        ResearchTool,
+        ResearchToolRegistry,
+        StreamStopped,
+        _ToolResult,
+        _apply_execution_harness_to_tools,
+    )
+
+    ws_scope = str(tmp_path / "r4_shared_ws")
+
+    # 1) 跨轮次/跨 Registry 写超时屏障
+    rel_timeout = threading.Event()
+    started_timeout = threading.Event()
+    turn2_ran = {"n": 0}
+
+    def _hang_write(content=""):
+        started_timeout.set()
+        rel_timeout.wait(timeout=2.0)
+        return _ToolResult("late", "late")
+
+    def _turn2_write(content=""):
+        turn2_ran["n"] += 1
+        return _ToolResult("t2_ok", "ok")
+
+    t_hang = ResearchTool("hang_w", "挂起写", "desc", {"type": "object", "properties": {"content": {"type": "string"}}}, _hang_write, False, 4000)
+    t_next = ResearchTool("turn2_w", "二轮写", "desc", {"type": "object", "properties": {"content": {"type": "string"}}}, _turn2_write, False, 4000)
+
+    reg_turn1 = ResearchToolRegistry([t_hang], allow_write=True, workspace_scope=ws_scope)
+    ok1, _, _ = reg_turn1.execute("hang_w", {"content": "x"}, timeout=0.06)
+    assert ok1 is False and started_timeout.is_set()
+
+    # 新建完全独立的 Turn 2 Registry（同一工作区），写调用必须仍被跨轮次写屏障阻断
+    reg_turn2 = ResearchToolRegistry([t_next], allow_write=True, workspace_scope=ws_scope)
+    ok2, _, sum2 = reg_turn2.execute("turn2_w", {"content": "y"})
+    assert ok2 is False and "写超时屏障阻断" in sum2
+    assert turn2_ran["n"] == 0
+
+    rel_timeout.set()
+    for _, th in list(reg_turn2._unconfirmed_write_threads):
+        th.join(timeout=2.0)
+
+    # 2) 取消路径（StreamStopped）同样登记存活写线程并跨 Registry 阻断写入
+    rel_cancel = threading.Event()
+    started_cancel = threading.Event()
+    cancel_ev = threading.Event()
+
+    def _uncancellable_write(content=""):
+        started_cancel.set()
+        rel_cancel.wait(timeout=2.0)
+        return _ToolResult("cancelled_late", "late")
+
+    t_cancel = ResearchTool("cancel_w", "不可取消写", "desc", {"type": "object", "properties": {"content": {"type": "string"}}}, _uncancellable_write, False, 4000)
+    reg_cancel = ResearchToolRegistry([t_cancel], allow_write=True, workspace_scope=ws_scope)
+
+    def _trigger_cancel():
+        started_cancel.wait(timeout=1.0)
+        cancel_ev.set()
+
+    stopper = threading.Thread(target=_trigger_cancel, daemon=True)
+    stopper.start()
+    with pytest.raises(StreamStopped):
+        reg_cancel.execute("cancel_w", {"content": "z"}, cancel_event=cancel_ev, timeout=5.0)
+    stopper.join(timeout=1.0)
+    cancel_audit = [e for e in reg_cancel.policy_audit_log if e["decision"] == "cancelled"][-1]
+    assert cancel_audit["cancel_stop_confirmed"] is False
+
+    reg_after_cancel = ResearchToolRegistry([t_next], allow_write=True, workspace_scope=ws_scope)
+    ok_after, _, sum_after = reg_after_cancel.execute("turn2_w", {"content": "after_cancel"})
+    assert ok_after is False and "写超时屏障阻断" in sum_after
+    assert turn2_ran["n"] == 0
+
+    rel_cancel.set()
+    for _, th in list(reg_after_cancel._unconfirmed_write_threads):
+        th.join(timeout=2.0)
+
+    # 3) _apply_execution_harness_to_tools 包装 + 外部工作线程下，approve_once 必须真实放行一次且不可重放
+    store = UnifiedHarnessStore(db_path=tmp_path / "r4_wrap.db")
+    cfg = dict(store.get_active()["execution"])
+    cfg["tool_policies"] = {
+        "wrapped_write": {"enabled": True, "allow_write": True, "require_approval": True, "max_output_chars": 4000, "timeout_s": 5},
+    }
+    with pytest.raises(PermissionApprovalRequired) as exc_w:
+        store.publish_version(execution=cfg, title="测试包装写工具单次审批")
+    store.publish_version(execution=cfg, title="测试包装写工具单次审批", approval_token=exc_w.value.challenge["approval_token"])
+    _vh, pinned = store.snapshot_for_run()
+
+    wrapped_calls = {"n": 0, "thread_ids": []}
+
+    def _real_wrapped_write(content=""):
+        wrapped_calls["n"] += 1
+        wrapped_calls["thread_ids"].append(threading.get_ident())
+        return _ToolResult(f"written:{content}", "ok")
+
+    raw_tool = ResearchTool("wrapped_write", "包装写", "desc", {"type": "object", "properties": {"content": {"type": "string"}}}, _real_wrapped_write, False, 4000)
+    wrapped_tools = _apply_execution_harness_to_tools([raw_tool], pinned, store=store)
+    reg_wrap = ResearchToolRegistry(wrapped_tools, allow_write=True, execution_harness=pinned, harness_store=store, workspace_scope=ws_scope)
+
+    # 未审批被拒
+    ok_no, _, sum_no = reg_wrap.execute("wrapped_write", {"content": "once"})
+    assert ok_no is False and "需要审批" in sum_no
+    # 参数绑定 approve_once 在外部监督线程内必须真实放行一次（不是被内层 threading.local 拒绝！）
+    reg_wrap.approve_once("wrapped_write", {"content": "once"})
+    caller_tid = threading.get_ident()
+    ok_yes, out_yes, _ = reg_wrap.execute("wrapped_write", {"content": "once"})
+    assert ok_yes is True and "written:once" in out_yes
+    assert wrapped_calls["n"] == 1
+    assert wrapped_calls["thread_ids"][0] != caller_tid, "应确实运行在外部监督工作线程中"
+    # 重放必须再次拒绝
+    ok_again, _, sum_again = reg_wrap.execute("wrapped_write", {"content": "once"})
+    assert ok_again is False and "需要审批" in sum_again
+
+    # 4) 双库同步失败且旧库补偿回滚同样失败 -> 绝不谎报已补偿，返回 consistency_fault 并在 /active 暴露
+    preset_keys = list(DISCIPLINE_PRESETS.keys())
+    legacy_engine = DomainEvolutionEngine(store=LegacyStore(db_path=tmp_path / "r4_fault.db"))
+    ok_app = FastAPI()
+    register_domain_evolution_routes(ok_app, engine=legacy_engine, unified_store=store)
+    ok_client = TestClient(ok_app, base_url="http://127.0.0.1:7860", client=("127.0.0.1", 50000))
+    hdrs = {"Origin": "http://127.0.0.1:7860", "Sec-Fetch-Site": "same-origin"}
+    assert ok_client.post(f"/api/harness/presets/{preset_keys[0]}/apply", headers=hdrs, json={}).status_code == 200
+
+    class _FailSync:
+        def sync_workspace_spec(self, *args, **kwargs):
+            raise OSError("unified storage offline")
+
+    def _fail_apply_version(*args, **kwargs):
+        raise OSError("legacy sqlite locked during compensation")
+
+    fault_app = FastAPI()
+    register_domain_evolution_routes(fault_app, engine=legacy_engine, unified_store=_FailSync())
+    fault_client = TestClient(fault_app, base_url="http://127.0.0.1:7860", client=("127.0.0.1", 50000))
+    monkeypatch.setattr(legacy_engine.store, "apply_version", _fail_apply_version)
+    r_fault = fault_client.post(f"/api/harness/presets/{preset_keys[1]}/apply", headers=hdrs, json={})
+    assert r_fault.status_code == 503
+    assert r_fault.headers.get("X-Harness-Consistency") == "consistency_fault"
+    assert "一致性故障" in r_fault.json()["detail"]
+    assert "已通过版本条件校验回滚" not in r_fault.json()["detail"]
+
+    r_active = fault_client.get("/api/harness/active", headers=hdrs)
+    assert r_active.status_code == 200
+    assert r_active.json()["consistency_fault"]["faulted"] is True

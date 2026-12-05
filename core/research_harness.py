@@ -144,6 +144,47 @@ def _validate(value: Any, schema: dict, field: str = "参数") -> None:
                 _validate(item, schema["items"], field)
 
 
+_WRITE_BARRIER_LOCK = threading.Lock()
+_UNCONFIRMED_WRITE_BARRIER: dict[str, list[tuple[str, threading.Thread]]] = {}
+
+
+def _normalize_barrier_scope(scope: Optional[str]) -> str:
+    raw = str(scope or "").strip()
+    if not raw:
+        return "__global__"
+    try:
+        return str(Path(raw).expanduser().resolve())
+    except Exception:
+        return raw
+
+
+def _register_unconfirmed_write_thread(scope: str, tool_name: str, worker: threading.Thread) -> None:
+    """按工作区登记超时或取消后仍未退出的写线程，跨轮次、跨 Registry 实例共享阻断屏障。"""
+    if not worker.is_alive():
+        return
+    key = _normalize_barrier_scope(scope)
+    with _WRITE_BARRIER_LOCK:
+        entries = [item for item in _UNCONFIRMED_WRITE_BARRIER.get(key, []) if item[1].is_alive()]
+        entries.append((tool_name, worker))
+        _UNCONFIRMED_WRITE_BARRIER[key] = entries
+
+
+def _active_unconfirmed_write_threads(scope: str) -> list[tuple[str, threading.Thread]]:
+    key = _normalize_barrier_scope(scope)
+    check_keys = {key, "__global__"}
+    live: list[tuple[str, threading.Thread]] = []
+    with _WRITE_BARRIER_LOCK:
+        for k in list(_UNCONFIRMED_WRITE_BARRIER.keys()):
+            kept = [item for item in _UNCONFIRMED_WRITE_BARRIER[k] if item[1].is_alive()]
+            if kept:
+                _UNCONFIRMED_WRITE_BARRIER[k] = kept
+            else:
+                _UNCONFIRMED_WRITE_BARRIER.pop(k, None)
+            if k in check_keys or key == "__global__":
+                live.extend(kept)
+    return live
+
+
 class ResearchToolRegistry:
     def __init__(
         self,
@@ -155,6 +196,7 @@ class ResearchToolRegistry:
         harness_store: Any = None,
         approved_tools: Optional[Iterable[str]] = None,
         approval_callback: Optional[Callable[[str, dict], bool]] = None,
+        workspace_scope: str = "",
     ):
         self._tools: Dict[str, ResearchTool] = {}
         self._allow_write = allow_write is True
@@ -165,10 +207,14 @@ class ResearchToolRegistry:
         self._single_use_approvals: set[tuple[str, str, str]] = set()
         self._approval_callback = approval_callback
         self._harness_version_hash = str(getattr(execution_harness, "version_hash", "") or "")
-        self._unconfirmed_write_threads: list[tuple[str, threading.Thread]] = []
+        self._workspace_scope = _normalize_barrier_scope(workspace_scope)
         self.policy_audit_log: list[dict[str, Any]] = []
         for tool in tools:
             self.register(tool)
+
+    @property
+    def _unconfirmed_write_threads(self) -> list[tuple[str, threading.Thread]]:
+        return _active_unconfirmed_write_threads(self._workspace_scope)
 
     @staticmethod
     def _approval_fingerprint(name: str, arguments: Any, version_hash: str = "") -> tuple[str, str, str]:
@@ -285,14 +331,14 @@ class ResearchToolRegistry:
             return False, "未注册的科研工具", "未注册的科研工具"
 
         # 统一执行策略拦截器：无论上下文原始权限如何，策略拒绝永远优先
+        requests_write = (not tool.read_only) or (
+            name == "delegate_coding_agent" and isinstance(arguments, dict) and arguments.get("allow_write") is True
+        )
         pol = self._policy_for(name)
         if pol is not None:
             if pol.get("enabled") is False:
                 self._record_audit(name, "denied", "policy_disabled")
                 return False, "Harness 策略已禁用该工具", "策略已禁用"
-            requests_write = (not tool.read_only) or (
-                name == "delegate_coding_agent" and isinstance(arguments, dict) and arguments.get("allow_write") is True
-            )
             if requests_write and pol.get("allow_write") is False:
                 self._record_audit(name, "denied", "policy_write_forbidden")
                 return False, "Harness 策略禁止该工具执行写入操作", "策略禁止写入"
@@ -315,14 +361,14 @@ class ResearchToolRegistry:
             if isinstance(pol_timeout, (int, float)) and pol_timeout > 0:
                 timeout = min(float(timeout), float(pol_timeout)) if timeout is not None else float(pol_timeout)
 
-        if not tool.read_only:
-            # 写超时屏障：若先前的写工具超时后工作线程尚未退出，阻断后续写调用以防并发迟到写入竞争
-            self._unconfirmed_write_threads = [(tn, th) for tn, th in self._unconfirmed_write_threads if th.is_alive()]
-            if self._unconfirmed_write_threads:
-                dangling = ", ".join(tn for tn, _ in self._unconfirmed_write_threads)
-                self._record_audit(name, "denied", "unconfirmed_prior_write_timeout", dangling=dangling)
-                return False, f"先前写工具（{dangling}）超时后尚未确认停止，已阻断后续写操作以防并发覆盖", "写超时屏障阻断"
-            if not self._allow_write:
+        if requests_write:
+            # 跨轮次、按工作区共享写屏障：先前写工具超时或取消后线程尚未退出时，阻断后续一切写调用
+            live_dangling = _active_unconfirmed_write_threads(self._workspace_scope)
+            if live_dangling:
+                dangling = ", ".join(tn for tn, _ in live_dangling)
+                self._record_audit(name, "denied", "unconfirmed_prior_write_active", dangling=dangling)
+                return False, f"先前写工具（{dangling}）超时或取消后尚未确认停止，已阻断后续写操作以防并发覆盖", "写超时屏障阻断"
+            if (not tool.read_only) and not self._allow_write:
                 self._record_audit(name, "denied", "context_write_forbidden")
                 return False, "本轮未授权写入", "本轮未授权写入"
         try:
@@ -332,12 +378,10 @@ class ResearchToolRegistry:
             self._record_audit(name, "denied", "validation_failed")
             return False, _cap(message, tool.max_output_chars), _cap(message, 120)
         started = time.monotonic()
-        # 避免已由 Registry.execute 鉴权后的调用在 _wrapped_handler 内重复触发审批回调
-        token_flag = getattr(tool.handler, "_ra_bypass_inner_approval", None)
-        if token_flag is not None:
-            token_flag.active = True
+        # 使用调用级预授权入口替代 threading.local()，确保外部监督线程内不再重复触发内层审批并继续保留超时/Hooks/落盘
+        call_target = getattr(tool.handler, "_ra_preauthorized_handler", tool.handler)
         try:
-            result = _run_handler(tool.handler, arguments, cancel_event=cancel_event, timeout=timeout)
+            result = _run_handler(call_target, arguments, cancel_event=cancel_event, timeout=timeout)
             if not isinstance(result, _ToolResult):
                 result = _ToolResult(result, f"{tool.label}完成")
             output = result.output
@@ -385,13 +429,20 @@ class ResearchToolRegistry:
             summary = result.summary + ("（输出已截断）" if limited else "")
             self._record_audit(name, "allowed", "ok", ok=result.ok, duration_ms=_elapsed_ms(started))
             return result.ok, _cap(output, tool.max_output_chars, "\n〔工具输出已截断〕"), _cap(summary, 120)
-        except StreamStopped:
-            self._record_audit(name, "cancelled", "stream_stopped", duration_ms=_elapsed_ms(started))
+        except StreamStopped as exc:
+            unconfirmed_worker = getattr(exc, "unconfirmed_worker", None)
+            if requests_write and unconfirmed_worker is not None and unconfirmed_worker.is_alive():
+                _register_unconfirmed_write_thread(self._workspace_scope, name, unconfirmed_worker)
+            self._record_audit(
+                name, "cancelled", "stream_stopped",
+                cancel_stop_confirmed=(unconfirmed_worker is None or not unconfirmed_worker.is_alive()),
+                duration_ms=_elapsed_ms(started),
+            )
             raise
         except TimeoutError as exc:
             unconfirmed_worker = getattr(exc, "unconfirmed_worker", None)
-            if not tool.read_only and unconfirmed_worker is not None and unconfirmed_worker.is_alive():
-                self._unconfirmed_write_threads.append((name, unconfirmed_worker))
+            if requests_write and unconfirmed_worker is not None and unconfirmed_worker.is_alive():
+                _register_unconfirmed_write_thread(self._workspace_scope, name, unconfirmed_worker)
             self._record_audit(
                 name, "timeout", "policy_or_handler_timeout",
                 timeout_stop_confirmed=(unconfirmed_worker is None or not unconfirmed_worker.is_alive()),
@@ -404,9 +455,6 @@ class ResearchToolRegistry:
             logger.debug("科研工具 %s 执行失败：%s", name, type(exc).__name__)
             message = f"{tool.label}失败（{type(exc).__name__}）"
             return False, _cap(message, tool.max_output_chars), _cap(message, 120)
-        finally:
-            if token_flag is not None:
-                token_flag.active = False
 
 
 def _check_cancel(cancel_event) -> None:
@@ -467,6 +515,12 @@ def _run_handler(handler, arguments, *, cancel_event=None, timeout=None):
             if error is not None:
                 raise error
             return result
+    except StreamStopped as exc:
+        local_cancel.set()
+        worker.join(timeout=0.05)
+        if worker.is_alive():
+            exc.unconfirmed_worker = worker
+        raise
     finally:
         local_cancel.set()
 
@@ -1316,10 +1370,12 @@ def _apply_execution_harness_to_tools(
         )
         if needs_wrapper:
             orig_handler = handler
-            bypass_flag = threading.local()
 
-            def _wrapped_handler(
-                *args,
+            def _invoke_wrapped(
+                args,
+                kwargs,
+                *,
+                preauthorized: bool,
                 _h=orig_handler,
                 _cap=cap,
                 _name=tool.name,
@@ -1330,10 +1386,9 @@ def _apply_execution_harness_to_tools(
                 _post_hooks=post_hooks,
                 _approved=approved_set,
                 _approval_cb=approval_callback,
-                _bypass=bypass_flag,
-                **kwargs,
             ):
-                if _pol is not None and not getattr(_bypass, "active", False):
+                kwargs = dict(kwargs)
+                if _pol is not None and not preauthorized:
                     if _pol.get("enabled") is False:
                         return _ToolResult("Harness 策略已禁用该工具", "策略已禁用", False)
                     requests_write = (not _read_only) or (
@@ -1388,9 +1443,16 @@ def _apply_execution_harness_to_tools(
                         return _ToolResult(text, res.summary, res.ok)
                 return res
 
+            def _wrapped_handler(*args, _inv=_invoke_wrapped, **kwargs):
+                return _inv(args, kwargs, preauthorized=False)
+
+            def _preauthorized_handler(*args, _inv=_invoke_wrapped, **kwargs):
+                return _inv(args, kwargs, preauthorized=True)
+
+            _preauthorized_handler._ra_enforce_external_timeout = True
             _wrapped_handler._ra_harness_wrapped = True
             _wrapped_handler._ra_enforce_external_timeout = True
-            _wrapped_handler._ra_bypass_inner_approval = bypass_flag
+            _wrapped_handler._ra_preauthorized_handler = _preauthorized_handler
             handler = _wrapped_handler
         filtered.append(ResearchTool(
             tool.name, tool.label, tool.description, tool.input_schema,
@@ -1547,6 +1609,7 @@ def build_default_research_tools(context: Optional[Dict[str, Any]] = None) -> Re
         harness_store=resolved_store,
         approved_tools=approved_tools,
         approval_callback=approval_callback,
+        workspace_scope=str(context.get("workdir") or context.get("project_id") or ""),
     )
 
 
