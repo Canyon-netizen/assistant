@@ -415,7 +415,14 @@ class ProfileManager:
             return False
 
     def _path(self, name: str) -> Path:
-        return self.dir / f"{name}.json"
+        ok, msg = validate_profile_name(name)
+        if not ok:
+            raise ValueError(msg)
+        root = str(self.dir.resolve())
+        candidate = os.path.normpath(os.path.join(root, f"{name.strip()}.json"))
+        if not candidate.startswith(root + os.sep):
+            raise ValueError("Profile 路径越界")
+        return Path(candidate)
 
     def exists(self, name: str) -> bool:
         try:
@@ -695,9 +702,12 @@ class ProfileManager:
             if not self._write_json(self._path(new), data):
                 return False, "写入失败，请检查磁盘权限", ""
             try:
-                self._path(old).unlink(missing_ok=True)
+                old_path = self._path(old)
+                root = str(self.dir.resolve())
+                if os.path.normpath(str(old_path)).startswith(root + os.sep):
+                    old_path.unlink(missing_ok=True)
             except Exception as e:
-                print(f"[profile] 删除旧文件失败 {old}: {type(e).__name__}: {e}")
+                logger.warning("[profile] 删除旧 Profile 文件失败: %s", type(e).__name__)
             if self.active_name == old:
                 self._write_active(new)
             return True, "", new
@@ -717,7 +727,10 @@ class ProfileManager:
                 return False, f"Profile「{name}」不存在"
 
             try:
-                self._path(name).unlink(missing_ok=True)
+                target_path = self._path(name)
+                root = str(self.dir.resolve())
+                if os.path.normpath(str(target_path)).startswith(root + os.sep):
+                    target_path.unlink(missing_ok=True)
             except Exception as e:
                 return False, f"删除失败: {type(e).__name__}"
 
@@ -779,7 +792,7 @@ class ProfileManager:
             try:
                 applied = _apply_to_current_config(data, reset=True, strict=True)
             except Exception as exc:
-                logger.warning("[profile] 切换 Profile「%s」应用配置失败: %s", name, type(exc).__name__)
+                logger.warning("[profile] 切换 Profile 应用配置失败: %s", type(exc).__name__)
                 return False, "应用 Profile 配置失败，原配置未变更", {}
             self._write_active(name)
             return True, "", {
