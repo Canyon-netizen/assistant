@@ -60,23 +60,29 @@ _announced_ids: set = set()
 # 进程内的每日扫描去重。跨进程的幂等由 daily_papers 落盘的 date 负责；
 # 这一道是为了**不每 60 秒去读一次盘**，不是为了替代它。
 _last_daily_scan_date: Optional[str] = None
+_daily_scan_in_flight = False
+_paper_retry_counts: Dict[str, int] = {}
 _last_daily_blog_scan_ts: Optional[float] = None
 
 
 async def _maybe_run_daily_papers() -> None:
     """每天只受理一次后台任务；循环不等待扫描的网络或模型。"""
-    global _last_daily_scan_date
+    global _last_daily_scan_date, _daily_scan_in_flight
     today = time.strftime("%Y-%m-%d", time.localtime())
-    if _last_daily_scan_date == today:
+    if _last_daily_scan_date == today or _daily_scan_in_flight:
         return
-    _last_daily_scan_date = today
+    _daily_scan_in_flight = True
     try:
         from app.backend.paper_scans import ScanService
         # 预算只约束本地受理。网络/模型在任务线程里，协作式预算由服务负责。
         await asyncio.wait_for(asyncio.to_thread(ScanService().start,
             request_id=uuid.uuid4().hex, force=False, analyze=True, source="automatic"), timeout=10.0)
+        _last_daily_scan_date = today
     except Exception as e:
         logger.warning("每日论文扫描受理失败: %s: %s", type(e).__name__, e)
+
+    finally:
+        _daily_scan_in_flight = False
 
 
 async def _maybe_run_daily_blogs() -> None:
@@ -289,6 +295,21 @@ def _pop_announced_papers() -> List[Dict[str, Any]]:
     return out
 
 
+def _requeue_failed_paper(paper: Dict[str, Any], max_retries: int = 3) -> bool:
+    """失败论文最多重新入队三次；保留去重标记，避免重新扫描绕过上限。"""
+    key = _paper_key(paper)
+    if not key:
+        return False
+    retries = _paper_retry_counts.get(key, 0)
+    if retries >= max_retries:
+        logger.warning("论文推送达到重试上限，放弃: %s", key)
+        return False
+    _paper_retry_counts[key] = retries + 1
+    if not any(_paper_key(item) == key for item in _scanned_papers):
+        _scanned_papers.append(paper)
+    return True
+
+
 # ────────────────────────── 核心调度循环 ──────────────────────────
 
 
@@ -369,6 +390,9 @@ async def run_c8_scheduler():
                     await bridge_hub.broadcast(bridge_msg)
                 except Exception as e:
                     logger.warning("Failed to broadcast scanned paper: %s", e)
+                    _requeue_failed_paper(paper)
+                else:
+                    _paper_retry_counts.pop(_paper_key(paper), None)
 
             # 3b. PaperAlert 关键词匹配（`_simulated_papers` 驱动）
             #     ⚠ `_simulated_papers` 生产恒空 —— 真数据走 3a。
@@ -410,7 +434,7 @@ def reset_c8_singletons():
     """重置所有单例（测试用）。"""
     global _idle_detector, _task_reminder, _paper_alert, _bridge_hub
     global _simulated_papers, _scanned_papers, _announced_ids
-    global _last_daily_scan_date, _last_daily_blog_scan_ts
+    global _last_daily_scan_date, _last_daily_blog_scan_ts, _daily_scan_in_flight
     _idle_detector = None
     _task_reminder = None
     _paper_alert = None
@@ -421,6 +445,8 @@ def reset_c8_singletons():
     _scanned_papers = []
     _announced_ids = set()
     _last_daily_scan_date = None
+    _daily_scan_in_flight = False
+    _paper_retry_counts.clear()
     _last_daily_blog_scan_ts = None
 
 

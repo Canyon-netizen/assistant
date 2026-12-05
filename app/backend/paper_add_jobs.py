@@ -145,8 +145,9 @@ def start_jobs(key, stage=None):
         _workers[_key(projects, key)] = (started, thread)
         try:
             thread.start()
-        except RuntimeError:
-            _workers.pop(_key(projects, key), None)
+        except Exception:
+            if _workers.get(_key(projects, key)) == (started, thread):
+                _workers.pop(_key(projects, key), None)
             conn.execute("UPDATE paper_add_jobs SET status='failed',reason='模型生成线程无法启动',"
                          "finished_at=? WHERE paper_id=? AND status='running' AND started_at=?",
                          (time.time(), key, started))
@@ -166,21 +167,27 @@ def _finish(projects, key, stage, started, status, reason=''):
 
 
 def _generate(projects, path, paper, stages, started, target, state_path, run_id):
-    for stage in stages:
-        try:
-            with _guard, connection(projects) as conn:
-                if not _owns(conn, paper['id'], stage, started):
-                    continue
-            if stage == 'notes':
-                status, reason = _notes(projects, path, paper, started, target, state_path, run_id)
-            else:
-                status, reason = _classify(projects, paper, started, target)
-            _finish(projects, paper['id'], stage, started, status, reason)
-        except Exception as exc:
+    worker_key = _key(projects, paper['id'])
+    try:
+        for stage in stages:
             try:
-                _finish(projects, paper['id'], stage, started, 'failed', str(public_failure(exc)))
-            except (OSError, sqlite3.Error):
-                pass  # 读状态时恢复；这一阶段的失败不能挡住后一阶段。
+                with _guard, connection(projects) as conn:
+                    if not _owns(conn, paper['id'], stage, started):
+                        continue
+                if stage == 'notes':
+                    status, reason = _notes(projects, path, paper, started, target, state_path, run_id)
+                else:
+                    status, reason = _classify(projects, paper, started, target)
+                _finish(projects, paper['id'], stage, started, status, reason)
+            except Exception as exc:
+                try:
+                    _finish(projects, paper['id'], stage, started, 'failed', str(public_failure(exc)))
+                except (OSError, sqlite3.Error):
+                    pass  # 读状态时恢复；这一阶段的失败不能挡住后一阶段。
+    finally:
+        with _guard:
+            if _workers.get(worker_key) == (started, threading.current_thread()):
+                _workers.pop(worker_key, None)
 
 
 def _notes(projects, path, paper, started, target, state_path, run_id):
@@ -306,6 +313,11 @@ def _classify(projects, paper, started, target):
         with _guard, connection(projects) as conn:
             if not _owns(conn, paper['id'], 'classify', started):
                 return 'failed', '生成被中断'
+            for row in conn.execute("SELECT direction_versions FROM paper_add_proposals "
+                                    "WHERE paper_id=? AND status='proposed'", (paper['id'],)):
+                if decode(row['direction_versions']) == versions:
+                    ok = True
+                    return 'skipped', '已有建议'
             conn.execute("INSERT INTO paper_add_proposals VALUES (?,?,'proposed',?,?,?,?,NULL)",
                          (uuid4().hex, paper['id'], encode(versions), encode(body), client.model, time.time()))
         ok = True
