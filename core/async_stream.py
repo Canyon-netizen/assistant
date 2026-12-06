@@ -28,6 +28,18 @@ class StreamControl:
         self._guard = threading.Lock()
         self._socket = None
         self._stop_callbacks = set()
+        self._side_event_sink = None
+
+    def bind_side_event_sink(self, sink):
+        with self._guard:
+            self._side_event_sink = sink
+
+    def emit_side_event(self, item):
+        with self._guard:
+            sink = self._side_event_sink
+        if callable(sink):
+            return bool(sink(item))
+        return False
 
     def check(self):
         if self.stopped.is_set():
@@ -149,6 +161,7 @@ async def stream_in_thread(factory, *, capacity=32, control=None):
             finally:
                 put(("done", None))
 
+    control.bind_side_event_sink(lambda item: put(("item", item)))
     control._add_stop_callback(notify_stopped)
     worker = asyncio.create_task(asyncio.to_thread(produce))
     _WORKERS.add(worker)
@@ -167,6 +180,7 @@ async def stream_in_thread(factory, *, capacity=32, control=None):
                 raise value
             yield value
     finally:
+        control.bind_side_event_sink(None)
         control._remove_stop_callback(notify_stopped)
         control.stop()
         if terminal:

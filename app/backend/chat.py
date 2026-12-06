@@ -5088,6 +5088,7 @@ async def stream_chat_response(
     section: str = "",
     ccf_only: bool = False,
     retry: Optional[dict] = None,
+    permission_mode: Optional[str] = None,
 ) -> AsyncGenerator[bytes, None]:
     """SSE 生成器,被 /api/chat/stream 端点包装成 StreamingResponse。
 
@@ -5556,14 +5557,72 @@ async def stream_chat_response(
     tools_active = (research_harness_enabled() and slash is None
                     and need_search and bool(message.strip()))
     effective_scoped_paper = scoped_paper or (str(rstat.get("scoped_paper") or "").strip() if query_scoped else "")
-    tool_context = {
-        "allow_write": True, "source_channel": "desktop",
-        "web_search_enabled": web_search, "ccf_only": ccf_only,
-        "project_text": project_text, "project_status": project_status,
-        "memory_text": memory_text, "memory_status": memory_status,
-        "scoped_paper": effective_scoped_paper,
-        "scoped_section": str(section or "").strip() if scoped_paper else "",
-    }
+    from core.agent_permissions import (
+        get_approval_broker,
+        load_policy as _load_perm_policy,
+        normalize_permission_mode as _norm_perm_mode,
+    )
+
+    _perm_policy = await asyncio.to_thread(_load_perm_policy)
+    resolved_permission_mode = _norm_perm_mode(
+        permission_mode,
+        fallback=str(_perm_policy.get("default_mode") or "smart"),
+    )
+    bound_workspace_dir = ""
+    _proj_id = str(project_status.get("project_id") or "").strip()
+    if _proj_id:
+        try:
+            from app.backend.research_projects import ProjectStore as _PermProjectStore
+
+            _proj_row = await asyncio.to_thread(_PermProjectStore().get, _proj_id)
+            if isinstance(_proj_row, dict):
+                bound_workspace_dir = str(_proj_row.get("workspace_dir") or "").strip()
+        except Exception:
+            bound_workspace_dir = ""
+    yield _sse({
+        "type": "permission_context",
+        "mode": resolved_permission_mode,
+        "workspace_dir": bound_workspace_dir,
+    })
+
+    def _build_tool_context(control):
+        broker = get_approval_broker()
+
+        def _inline_approval(tool_name: str, args: dict) -> bool:
+            preview = json.dumps(args or {}, ensure_ascii=False, default=str)[:260]
+            approved, _decision, _rec = broker.wait_for_decision(
+                session_id=session_id,
+                tool=tool_name,
+                label=tool_name,
+                arguments_preview=preview,
+                reason=f"当前为「{resolved_permission_mode}」模式，操作 {tool_name} 需要你的确认",
+                risk_level="high" if tool_name in ("report_github_issue", "manage_scheduled_tasks", "delegate_coding_agent") else "medium",
+                mode=resolved_permission_mode,
+                workspace_dir=bound_workspace_dir,
+                emit_event=lambda ev: control.emit_side_event({"permission_event": ev}),
+                cancel_event=getattr(control, "stopped", None),
+            )
+            return approved
+
+        ctx = {
+            "allow_write": resolved_permission_mode != "plan",
+            "permission_mode": resolved_permission_mode,
+            "workspace_dir": bound_workspace_dir,
+            "workdir": bound_workspace_dir,
+            "session_id": session_id,
+            "approval_callback": _inline_approval,
+            "source_channel": "desktop",
+            "web_search_enabled": web_search, "ccf_only": ccf_only,
+            "project_text": project_text, "project_status": project_status,
+            "memory_text": memory_text, "memory_status": memory_status,
+            "scoped_paper": effective_scoped_paper,
+            "scoped_section": str(section or "").strip() if scoped_paper else "",
+        }
+        if bound_workspace_dir and os.path.isdir(bound_workspace_dir):
+            ctx["allowed_workdirs"] = (bound_workspace_dir,)
+            ctx["allow_coding_delegate"] = True
+        return ctx
+
     sent_provenance = None
     try:
         t_llm_req = time.time()
@@ -5574,10 +5633,14 @@ async def stream_chat_response(
                 system_prompt=system_prompt, thinking=thinking, stream_control=control, provenance=provenance,
                 project_id=project_status.get("project_id", ""),
                 skill_catalog_prompt=catalog,
-                enable_tools=tools_active, tool_context=tool_context,
+                enable_tools=tools_active, tool_context=_build_tool_context(control),
                 session_handoff=user_session.get("handoff_summary"),
                 paper_reasoning_budget_tokens=reading_options.get("paper_reasoning_budget_tokens")))) as stream:
             async for evt in stream:
+                perm_ev = (evt or {}).get("permission_event")
+                if isinstance(perm_ev, dict) and perm_ev.get("type"):
+                    yield _sse(perm_ev)
+                    continue
                 snapshot = provenance.snapshot()
                 if snapshot != sent_provenance:
                     yield _sse({"type": "generation_provenance", "generation_provenance": snapshot})
@@ -6156,10 +6219,12 @@ def register_chat_routes(app) -> None:
         section = (str(body.get("section") or "").strip()
                    if body.get("paper_id") else "")
 
+        permission_mode = body.get("permission_mode")
         return StreamingResponse(
             stream_chat_response(session_id, message, temperature, web_search,
                                  thinking, paper_id, section,
-                                 bool(body.get("ccf_only")), retry=retry),
+                                 bool(body.get("ccf_only")), retry=retry,
+                                 permission_mode=permission_mode),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",

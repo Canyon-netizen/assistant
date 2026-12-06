@@ -5904,6 +5904,9 @@ const Chat = (() => {
     body.ccf_only = ccfOnlyEnabled();
     // 推理档位：总是显式下发（两条协议对"省略"的默认行为相反）
     body.thinking = getReasoningMode();
+    if (window.AgentPermissions?.getMode) {
+      body.permission_mode = window.AgentPermissions.getMode();
+    }
     // ★ 单篇作用域。**只在有作用域时下发**：后端把"缺这个键"当全库检索，
     //   发了空串也是同一个意思，但显式带一个空值会让"到底有没有作用域"
     //   在日志里看不出来。
@@ -6012,6 +6015,11 @@ const Chat = (() => {
             if (window.GenerationProvenance) window.GenerationProvenance.mount(currentAiMsg, msg.generation_provenance);
           } else if (msg.type === 'tool_event') {
             renderToolEvent(msg);
+          } else if (msg.type === 'permission_approval_required') {
+            window.AgentPermissions?.mountApprovalCard?.(currentAiMsg, msg);
+            scrollToBottom();
+          } else if (msg.type === 'permission_approval_resolved') {
+            window.AgentPermissions?.updateApprovalCard?.(msg);
           } else if (msg.type === 'web_search') {
             // 联网搜索命中：先把参考资料渲染出来，模型正文随后到达
             streamWeb = msg;
