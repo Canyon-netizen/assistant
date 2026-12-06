@@ -1803,7 +1803,7 @@ body.shell-sidebar-collapsed #workspace-header { padding-left: 44px; }
 .shell-conversation { display: flex; align-items: center; border-radius: 6px; }
 .shell-conversation > button { border: 0; background: transparent; color: var(--fg); cursor: pointer; padding: 6px 6px; font-size: 12.5px; }
 .shell-conversation > button:first-child { display: flex; gap: 8px; align-items: center; min-width: 0; flex: 1; text-align: left; }
-.shell-conversation span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.shell-conversation > button > span:not(.shell-autoresearch-badge):not(.shell-pin-mark) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
 .shell-conversation .shell-autoresearch-badge, .history-autoresearch-badge { flex: 0 0 auto; overflow: visible; text-overflow: clip; padding: 1px 5px; border-radius: 4px; background: var(--bg-hover); color: var(--fg-dim); font-size: 10px; font-weight: 600; letter-spacing: 0.02em; line-height: 1.4; }
 .history-autoresearch-badge { margin-inline-end: 6px; }
 .shell-conversation time { color: var(--fg-dim); font-size: 10px; flex-shrink: 0; }

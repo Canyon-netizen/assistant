@@ -1078,11 +1078,15 @@
   line-height: 1.35;
   color: var(--fg);
 }
-#activity .shell-conversation > button:first-child > span {
+#activity .shell-conversation > button:first-child > span:not(.shell-autoresearch-badge):not(.shell-pin-mark) {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#activity .shell-conversation > button:first-child > .shell-autoresearch-badge {
+  flex: 0 0 auto;
   white-space: nowrap;
 }
 #activity .shell-conversation.is-active {
