@@ -1168,6 +1168,52 @@ dialog.ah-dialog::backdrop { opacity: 1; }
   50% { opacity: 0.45; transform: scale(0.8); }
 }
 
+.agent-todo-card {
+  margin: 0 0 8px;
+  border: 1px solid var(--cursor-hairline);
+  border-radius: 8px;
+  background: var(--bg-elevated, var(--bg));
+  padding: 6px 10px;
+}
+.agent-todo-summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+.agent-todo-list {
+  margin: 6px 0 2px;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+.agent-todo-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.agent-todo-status {
+  flex: none;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--cursor-hairline);
+  color: var(--fg-dim);
+}
+.agent-todo-item[data-status="in_progress"] .agent-todo-status {
+  color: var(--accent, var(--fg-strong));
+  border-color: var(--accent, var(--border-strong));
+}
+.agent-todo-item[data-status="completed"] .agent-todo-status {
+  color: var(--success);
+}
+.agent-todo-item[data-status="completed"] .agent-todo-text {
+  text-decoration: line-through;
+  opacity: 0.72;
+}
+
 /* 专业工作台保活条：返回按钮、标签槽与多工作台快速切换器 */
 @layer overrides {
   #studio-keepalive-bar {

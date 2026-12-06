@@ -1654,6 +1654,50 @@ const Chat = (() => {
     updateToolTraceSummary(trace);
   }
 
+  function renderAgentTodos(payload, host = currentAiMsg) {
+    if (!host || !Array.isArray(payload?.todos)) return;
+    const todos = payload.todos;
+    let card = host.querySelector('.agent-todo-card');
+    if (!todos.length) {
+      card?.remove();
+      return;
+    }
+    if (!card) {
+      card = document.createElement('details');
+      card.className = 'agent-todo-card';
+      card.open = true;
+      const summary = document.createElement('summary');
+      summary.className = 'agent-todo-summary';
+      const list = document.createElement('ul');
+      list.className = 'agent-todo-list';
+      card.append(summary, list);
+      const content = host.querySelector('.message-content');
+      host.insertBefore(card, content?.parentNode === host ? content : host.firstChild);
+    }
+    const doneCount = todos.filter(item => item?.status === 'completed').length;
+    const summary = card.querySelector('.agent-todo-summary');
+    if (summary) summary.textContent = `执行计划 · 已完成 ${doneCount} / 共 ${todos.length} 项`;
+    const list = card.querySelector('.agent-todo-list');
+    if (!list) return;
+    list.textContent = '';
+    const statusLabels = { pending: '待处理', in_progress: '进行中', completed: '已完成' };
+    for (const item of todos) {
+      if (!item || typeof item.content !== 'string') continue;
+      const status = statusLabels[item.status] ? item.status : 'pending';
+      const row = document.createElement('li');
+      row.className = 'agent-todo-item';
+      row.dataset.status = status;
+      const badge = document.createElement('span');
+      badge.className = 'agent-todo-status';
+      badge.textContent = statusLabels[status];
+      const text = document.createElement('span');
+      text.className = 'agent-todo-text';
+      text.textContent = item.content;
+      row.append(badge, text);
+      list.appendChild(row);
+    }
+  }
+
   function renderCitationAudit(host, audit, sources, replyText = '') {
     if (!host) return;
     const prior = host.querySelector('.citation-audit');
@@ -5167,6 +5211,9 @@ const Chat = (() => {
     if (m.role === 'assistant' && Array.isArray(m.tool_trace) && m.tool_trace.length) {
       renderToolTrace(m.tool_trace, node);
     }
+    if (m.role === 'assistant' && Array.isArray(m.agent_todos) && m.agent_todos.length) {
+      renderAgentTodos({ todos: m.agent_todos }, node);
+    }
     if (m.role === 'assistant' && window.GenerationFailure) {
       window.GenerationFailure.mount(node, {sessionId: currentSessionId, index, message: m,
         isLatest: index === _viewMessages.length - 1, onRetry: sendMessage});
@@ -6016,6 +6063,8 @@ const Chat = (() => {
             scrollToBottom();
           } else if (msg.type === 'permission_approval_resolved') {
             window.AgentPermissions?.updateApprovalCard?.(msg);
+          } else if (msg.type === 'agent_todos') {
+            renderAgentTodos(msg);
           } else if (msg.type === 'web_search') {
             // 联网搜索命中：先把参考资料渲染出来，模型正文随后到达
             streamWeb = msg;
@@ -6490,6 +6539,8 @@ const Chat = (() => {
     restoreScopeFromMessages,
     // 工作区运行统计
     loadWorkspaceStats,
+    // 执行清单
+    renderAgentTodos,
     // 上下文用量
     renderContextUsage, refreshContextUsage,
     // 联网搜索

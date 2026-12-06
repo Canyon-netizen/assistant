@@ -492,11 +492,13 @@ def evaluate_tool_call(
     )
 
     # 命令类参数检查硬红线
+    cmd_eval: Optional[Dict[str, Any]] = None
     for cmd_key in ("command", "cmd", "shell", "script"):
         if isinstance(args.get(cmd_key), str) and args[cmd_key].strip():
             cmd_eval = evaluate_command(args[cmd_key], mode=resolved_mode, workspace_dir=workspace_dir, policy=pol)
             if cmd_eval["decision"] == "deny":
                 return {**cmd_eval, "risk_level": "high"}
+            break
 
     # 工作区路径越界检查
     enforce_boundary = bool(pol.get("enforce_workspace_boundary", True))
@@ -515,6 +517,13 @@ def evaluate_tool_call(
             "decision": "ask",
             "reason": "目标路径超出当前项目工作区边界，需要人工审批",
             "risk_level": "high",
+        }
+
+    # 终端命令工具直接沿用 evaluate_command 决策（白名单安全命令在 smart/plan 模式自动放行）
+    if name == "run_command" and cmd_eval is not None:
+        return {
+            **cmd_eval,
+            "risk_level": "low" if cmd_eval["decision"] == "allow" else "high",
         }
 
     # 只读工具默认自动放行
