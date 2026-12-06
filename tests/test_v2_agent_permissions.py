@@ -61,8 +61,12 @@ def test_workspace_boundary_and_symlink_escape_blocked(isolated_data_dir, tmp_pa
     escape_link.symlink_to(outside, target_is_directory=True)
 
     assert ap.is_path_within_workspace(str(ws / "src" / "main.py"), str(ws)) is True
+    assert ap.is_path_within_workspace("src/main.py", str(ws)) is True
+    assert ap.is_path_within_workspace(str(ws), str(ws)) is True
+    assert ap.is_path_within_workspace("../outside_secret/secret.txt", str(ws)) is False
     assert ap.is_path_within_workspace(str(outside / "secret.txt"), str(ws)) is False
     assert ap.is_path_within_workspace(str(escape_link / "secret.txt"), str(ws)) is False
+    assert ap.is_path_within_workspace("/etc/passwd", "/etc") is False
 
     eval_out = ap.evaluate_tool_call(
         "write_file",

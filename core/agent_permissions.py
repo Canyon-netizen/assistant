@@ -295,20 +295,100 @@ def add_always_allowed_tool(tool_name: str, *, path: Optional[Path] = None) -> D
     return pol
 
 
+def _expand_str_path(raw: str, *, base: Optional[str] = None) -> str:
+    """纯字符串路径展开与规范化（不直接对未校验路径做文件系统解析）。"""
+    cleaned = str(raw or "").strip()
+    if not cleaned or "\x00" in cleaned:
+        raise ValueError("路径无效")
+    if cleaned == "~":
+        return os.path.normpath(str(Path.home().resolve()))
+    if cleaned.startswith("~/") or cleaned.startswith("~\\"):
+        return os.path.normpath(os.path.join(str(Path.home().resolve()), cleaned[2:]))
+    if os.path.isabs(cleaned):
+        return os.path.normpath(cleaned)
+    anchor = base if base is not None else str(Path.cwd().resolve())
+    return os.path.normpath(os.path.join(anchor, cleaned))
+
+
+def _allowed_workspace_roots() -> Tuple[str, ...]:
+    """返回允许作为项目工作区根前缀的受信任根目录列表。"""
+    roots: List[str] = []
+    for getter in (Path.home, Path.cwd, lambda: Path(tempfile.gettempdir()), paths.data_root):
+        try:
+            base = getter()
+            roots.append(os.path.normpath(str(base)))
+            roots.append(os.path.normpath(str(base.resolve())))
+        except (OSError, RuntimeError):
+            continue
+    if os.name == "nt":
+        for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+            roots.append(f"{ch}:\\")
+    else:
+        roots.extend((
+            "/Users",
+            "/home",
+            "/tmp",
+            "/private/tmp",
+            "/var/folders",
+            "/private/var/folders",
+            "/var/tmp",
+            "/private/var/tmp",
+            "/Volumes",
+            "/mnt",
+            "/media",
+            "/workspace",
+            "/data",
+            "/opt",
+        ))
+    seen: set[str] = set()
+    ordered: List[str] = []
+    for item in roots:
+        if item and item not in seen:
+            seen.add(item)
+            ordered.append(item)
+    return tuple(ordered)
+
+
+def _resolve_under_root(candidate_raw: str, root: str) -> Optional[str]:
+    """先做规范化根前缀校验，再通过 realpath 解析验证无符号链接逃逸。"""
+    root_norm = os.path.normpath(root)
+    prefix = root_norm if root_norm.endswith(os.sep) else root_norm + os.sep
+    candidate = os.path.normpath(candidate_raw)
+    if candidate != root_norm and not candidate.startswith(prefix):
+        return None
+    resolved_str = os.path.realpath(candidate)
+    real_root = os.path.realpath(root_norm)
+    real_prefix = real_root if real_root.endswith(os.sep) else real_root + os.sep
+    if resolved_str != real_root and not resolved_str.startswith(real_prefix):
+        return None
+    return resolved_str
+
+
 def is_path_within_workspace(target_path: str, workspace_dir: str) -> bool:
-    """严格判定目标路径是否在项目工作区内（解析符号链接防止目录穿越）。"""
+    """严格判定目标路径是否在项目工作区内（先做根前缀边界守卫，再解析符号链接防逃逸）。"""
     raw_target = str(target_path or "").strip()
     raw_root = str(workspace_dir or "").strip()
-    if not raw_target or not raw_root:
+    if not raw_target or not raw_root or "\x00" in raw_target or "\x00" in raw_root:
+        return False
+    if ".." in raw_root.replace("\\", "/").split("/") or ".." in raw_target.replace("\\", "/").split("/"):
         return False
     try:
-        root = Path(raw_root).expanduser().resolve()
-        candidate = Path(raw_target).expanduser()
-        if not candidate.is_absolute():
-            candidate = root / candidate
-        resolved = candidate.resolve()
-        return resolved == root or resolved.is_relative_to(root)
-    except (OSError, ValueError):
+        expanded_root = _expand_str_path(raw_root)
+        if expanded_root in ("/", "\\") or (len(expanded_root) <= 3 and expanded_root.endswith(":\\")):
+            return False
+        real_root: Optional[str] = None
+        for allowed_root in _allowed_workspace_roots():
+            real_root = _resolve_under_root(expanded_root, allowed_root)
+            if real_root is not None:
+                break
+        if real_root is None:
+            return False
+        expanded_target = _expand_str_path(raw_target, base=real_root)
+        for root_candidate in (expanded_root, real_root):
+            if _resolve_under_root(expanded_target, root_candidate) is not None:
+                return True
+        return False
+    except (OSError, RuntimeError, ValueError):
         return False
 
 
