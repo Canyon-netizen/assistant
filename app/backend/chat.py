@@ -54,7 +54,7 @@ from app.backend.citation_audit import audit_for_reply as _citation_audit, is_ti
 
 from app.backend.session import get_store, message_fingerprint
 from app.backend.generation_attempts import (FAILED_TEXT, GenerationError, StreamUnavailable, ModelGenerationFailed,
-                                              public_failure, prompt_messages, resolve_retry, INCOMPLETE, failure_state, TRUNCATED_NOTICE)
+                                              public_exception_failure, public_failure, prompt_messages, resolve_retry, INCOMPLETE, failure_state, TRUNCATED_NOTICE)
 import logging
 logger = logging.getLogger(__name__)
 
@@ -4353,10 +4353,16 @@ def _friendly_llm_failure(e: BaseException, mode: str = "") -> str:
     """
     from core.runtime_relay_client import BudgetHardStopError, SutFailClosedError
     if isinstance(e, BudgetHardStopError):
-        return GenerationError(str(e), "budget_hard_stop")
+        return GenerationError(
+            "触发预算硬停止保护，本轮生成已中止；请保存检查点并调整预算策略后重试。",
+            "budget_hard_stop",
+        )
     if isinstance(e, SutFailClosedError):
-        return GenerationError(str(e), "sut_fail_closed")
-    failure = public_failure(e)
+        return GenerationError(
+            "SUT 受测模型触发安全闭环保护（fail-closed），已拒绝自动切换模型。",
+            "sut_fail_closed",
+        )
+    failure = public_exception_failure(e)
     if mode == "ultra" and failure.summary["code"] == "timeout":
         return GenerationError("Ultra 档输出上限较大，本次没在时限内答完。可调低输出上限，或改用思考档手动重试。", "timeout")
     if failure.summary["code"] in _CONFIG_HINT_CODES:
@@ -5385,9 +5391,10 @@ async def stream_chat_response(
                     workflow_ran = True
                 except Exception as e:
                     # 编排跑挂 → 退回普通对话，不让用户卡住
+                    logger.warning("对话编排工作流执行失败 (%s): %s", decision.name, type(e).__name__)
                     yield _sse({"type": "workflow_result",
                                 "name": decision.name, "status": "failed",
-                                "steps": [], "error": f"{type(e).__name__}: {e}"[:200]})
+                                "steps": [], "error": "工作流执行失败，已自动回退普通对话"})
         except Exception as e:
             # 路由判断本身炸了也只发一条事件，不影响后续回答
             yield _sse({"type": "workflow_routing", "use_workflow": False,

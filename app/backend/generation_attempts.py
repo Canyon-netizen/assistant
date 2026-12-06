@@ -33,11 +33,7 @@ class ModelGenerationFailed(RuntimeError):
         self.failure = failure
 
 
-def public_failure(error):
-    if isinstance(error, ModelGenerationFailed):
-        return error.failure
-    if isinstance(error, GenerationError):
-        return error
+def _classify_failure_detail(error) -> GenerationError:
     status, current, seen = None, error, set()
     for _ in range(4):
         if not isinstance(current, BaseException) or id(current) in seen:
@@ -80,6 +76,21 @@ def public_failure(error):
     if detail == "empty_reply":
         return GenerationError("模型未返回有效正文，请检查模型后手动重试。", "empty_reply")
     return GenerationError("本轮生成失败，未取得完整回答；请检查当前模型后手动重试。")
+
+
+def public_exception_failure(error: BaseException) -> GenerationError:
+    """专用于异常对象的脱敏分类，不回传原始异常文本。"""
+    if isinstance(error, ModelGenerationFailed):
+        return error.failure
+    return _classify_failure_detail(error)
+
+
+def public_failure(error):
+    if isinstance(error, ModelGenerationFailed):
+        return error.failure
+    if isinstance(error, GenerationError):
+        return error
+    return _classify_failure_detail(error)
 
 
 def prompt_messages(messages):

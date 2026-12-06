@@ -60,8 +60,67 @@ def _model_factory():
     return None if matrix.has_model_environment() else _desktop_model
 
 
+def _sanitize_model_note(note: Any) -> str:
+    """将模型降级原因收敛为受控静态文案，避免向 HTTP 客户端暴露原始异常文本。"""
+    text = str(note or "")
+    if "已关闭模型" in text:
+        return "已关闭模型"
+    if "离线" in text:
+        return "模型当前不可用，已使用离线确定性版式。"
+    if "模板顺序" in text:
+        return "模型输出未保持模板顺序，已使用离线确定性版式。"
+    if "论文 ID" in text:
+        return "模型输出包含未知论文 ID，已使用离线确定性版式。"
+    if "未出现的实验数字" in text:
+        return "模型输出包含未在原文出现的实验数字，已使用离线确定性版式。"
+    return "模型计划未通过校验或暂不可用，已自动使用离线确定性版式。"
+
+
+def _sanitize_plan(plan: Any) -> Any:
+    if not isinstance(plan, dict):
+        return plan
+    clean: dict[str, Any] = {
+        "cover": plan.get("cover"),
+        "slides": plan.get("slides"),
+        "template_outline": plan.get("template_outline"),
+        "progress_context": plan.get("progress_context"),
+    }
+    if "progress_order" in plan:
+        clean["progress_order"] = plan["progress_order"]
+    if "instruction_note" in plan:
+        clean["instruction_note"] = plan["instruction_note"]
+    if "evidence_numbers" in plan:
+        clean["evidence_numbers"] = plan["evidence_numbers"]
+    if "model_note" in plan:
+        clean["model_note"] = _sanitize_model_note(plan.get("model_note"))
+    return clean
+
+
+def _sanitize_deck(deck: dict) -> dict:
+    return {
+        "deck_id": deck.get("deck_id"),
+        "parent_deck_id": deck.get("parent_deck_id"),
+        "revision": deck.get("revision"),
+        "project_id": deck.get("project_id"),
+        "title": deck.get("title"),
+        "presenter": deck.get("presenter"),
+        "date_str": deck.get("date_str"),
+        "paper_ids": deck.get("paper_ids"),
+        "mode": deck.get("mode"),
+        "model": deck.get("model"),
+        "template_path": deck.get("template_path"),
+        "output_path": deck.get("output_path"),
+        "created_at": deck.get("created_at"),
+        "slide_count": deck.get("slide_count"),
+        "slides_summary": deck.get("slides_summary"),
+        "deck_plan": _sanitize_plan(deck.get("deck_plan")),
+        "qa_report": deck.get("qa_report"),
+    }
+
+
 def _result(deck: dict) -> dict:
-    return {"deck": deck, "qa_report": deck["qa_report"]}
+    clean = _sanitize_deck(deck)
+    return {"deck": clean, "qa_report": clean["qa_report"]}
 
 
 def register_meeting_pptx_routes(app: FastAPI) -> None:
@@ -114,7 +173,7 @@ def register_meeting_pptx_routes(app: FastAPI) -> None:
     def detail(deck_id: str, response: Response) -> dict:
         response.headers.update(_PRIVATE)
         with _errors(), closing(connect_state()) as state:
-            return meeting_pptx.get_deck(state, deck_id)
+            return _sanitize_deck(meeting_pptx.get_deck(state, deck_id))
 
     @router.get("/{deck_id}/download")
     def download(deck_id: str) -> FileResponse:
