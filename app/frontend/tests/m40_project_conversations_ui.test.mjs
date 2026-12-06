@@ -64,10 +64,11 @@ test('项目树对话转义、时间、打开与项目新建入口',async()=>{
  h.context.ProjectChat={start:p=>calls.push(p.id)};
  await h.action('new-chat').emit('click');assert.equal(calls.at(-1),'chat');
 });
-test('对话区默认展示工作区活跃对话，归档对话收进已归档折叠区并支持恢复',async()=>{
+test('项目对话不重复出现在独立对话区，未归类对话在对话下，已归档对话收进已归档折叠区并支持恢复',async()=>{
  const h=overviewHarness({activeProjects:[{id:A,title:'项目A'}],sessionRows:[{id:'bound',project_id:A,title:'项目内'},{id:'free',title:'独立'},{id:'arch1',project_id:A,title:'旧记录',archived:true}]});await settle();
  const text=h.el('sidebar-conversations-list').textContent;
- assert.match(text,/项目内/);assert.match(text,/独立/);assert.match(text,/已归档对话 \(1\)/);assert.match(text,/旧记录/);
+ assert.ok(!text.includes('项目内'),'活跃项目对话不应重复出现在下方独立对话区');
+ assert.match(text,/独立/);assert.match(text,/已归档对话 \(1\)/);assert.match(text,/旧记录/);
  await h.api.archiveSession('bound',true);
  const archReq=h.requests.find(r=>r.url==='/api/chat/sessions/bound/archive');
  assert.ok(archReq && archReq.method==='PATCH' && JSON.parse(archReq.body).archived===true);

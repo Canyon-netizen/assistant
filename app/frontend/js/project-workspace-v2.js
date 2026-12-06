@@ -185,8 +185,8 @@
       btn.className = 'activity-btn shell-product';
       btn.dataset.featureModule = 'brainstorm_mindmap';
       btn.title = '跨项目自由思维风暴与交互式思维脑图';
-      btn.style.margin = '0 0 8px';
-      btn.innerHTML = `<span class="shell-nav-icon" aria-hidden="true" style="display:inline-flex;align-items:center;justify-content:center;font-size:15px;">🧠</span><span>自由思维风暴</span>`;
+      btn.style.margin = '0 0 6px';
+      btn.innerHTML = `<svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="2.5"/><circle cx="5.5" cy="7" r="2"/><circle cx="18.5" cy="7" r="2"/><circle cx="5.5" cy="17" r="2"/><circle cx="18.5" cy="17" r="2"/><path d="M10 10.6 7.2 8.2M14 10.6l2.8-2.4M10 13.4l-2.8 2.4M14 13.4l2.8 2.4"/></svg><span>自由思维风暴</span>`;
       btn.addEventListener('click', () => {
         if (window.BrainstormStudio?.open) {
           window.BrainstormStudio.open({ projectId: '', freeMode: true });

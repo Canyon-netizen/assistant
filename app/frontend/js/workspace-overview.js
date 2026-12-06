@@ -3,10 +3,9 @@
   'use strict';
   const el = id => document.getElementById(id);
   const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const state = {open:false, activity:'home', sessionId:null, title:'新对话', sessions:[], convScope:'workspace'};
+  const state = {open:false, activity:'home', sessionId:null, title:'新对话', sessions:[]};
   let initialized = false, overviewRequest, conversationRequest;
   const key = 'ra_overview_open_v1';
-  const scopeKey = 'ra_conv_scope_v1';
   async function read(url, signal) {
     const response = await fetch(url, {signal});
     if (!response.ok) throw Error(`HTTP ${response.status}`);
@@ -60,9 +59,10 @@
       if (current) state.title = current.title || '新对话';
       window.ProjectContext?.setSessions?.(state.sessions, state.sessionId);
       if (typeof CustomEvent === 'function') window.dispatchEvent(new CustomEvent('ra:sessions-updated', {detail:{sessions:state.sessions, sessionId:state.sessionId}}));
-      const allProjects = window.ProjectContext?.getProjects?.() || window.ProjectContext?.getActiveProjects?.() || [];
+      const activeProjects = window.ProjectContext?.getActiveProjects?.() || [];
+      const activeIds = new Set(activeProjects.map(p => p.id));
+      const allProjects = window.ProjectContext?.getProjects?.() || activeProjects;
       const projectTitles = new Map(allProjects.map(p => [p.id, p.title || p.name || '']));
-      const activeProject = window.ProjectContext?.getActiveProject?.();
       const sortRows = list => list.sort((a,b) => {
         const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
         if (pinDiff) return pinDiff;
@@ -72,44 +72,28 @@
         }
         return new Date(b.updated_at || b.created_at || 0) - new Date(a.updated_at || a.created_at || 0);
       });
-      const activeList = state.sessions.filter(row => row && !row.archived);
+      // 项目对话只放在上方对应项目下；下方「对话」只展示没有归属活跃项目的独立对话（已归档统一收进折叠区）
+      const rows = sortRows(
+        state.sessions.filter(row => row && !row.archived && (!row.project_id || !activeIds.has(row.project_id)))
+      );
       const archivedList = sortRows(state.sessions.filter(row => row && row.archived));
-      const scope = state.convScope || 'workspace';
-      let scopedRows = activeList;
-      if (scope === 'current' && activeProject?.id) {
-        scopedRows = activeList.filter(row => row.project_id === activeProject.id);
-      } else if (scope === 'free') {
-        scopedRows = activeList.filter(row => !row.project_id);
-      }
-      const rows = sortRows([...scopedRows]);
       const host = el('sidebar-conversations-list');
       if (!host) return;
       const archivedOpen = Boolean(host.querySelector?.('.shell-archived-convs')?.open);
       const moreLabel = totalCount > 0 ? `查看全部历史（${totalCount}）` : '查看全部历史';
-      const scopeTabs = `<div class="shell-conv-scope" role="tablist" aria-label="对话范围">`
-        + `<button type="button" class="shell-conv-scope-btn${scope === 'workspace' ? ' is-active' : ''}" data-conv-scope="workspace">工作区</button>`
-        + (activeProject?.id ? `<button type="button" class="shell-conv-scope-btn${scope === 'current' ? ' is-active' : ''}" data-conv-scope="current" title="${escapeHtml(activeProject.title || '当前项目')}">当前项目</button>` : '')
-        + `<button type="button" class="shell-conv-scope-btn${scope === 'free' ? ' is-active' : ''}" data-conv-scope="free">独立</button>`
-        + `</div>`;
       const renderRow = (row, isArchived) => {
         const isPinned = Boolean(row.pinned);
-        const projTitle = row.project_id ? (projectTitles.get(row.project_id) || '') : '';
+        const projTitle = isArchived && row.project_id ? (projectTitles.get(row.project_id) || '') : '';
         const tag = projTitle ? `<span class="shell-conv-proj-tag" title="${escapeHtml(projTitle)}">${escapeHtml(projTitle)}</span>` : '';
-        return `<div role="listitem" class="shell-conversation${row.id === state.sessionId ? ' is-active' : ''}${isPinned ? ' is-pinned' : ''}${isArchived ? ' is-archived' : ''}"><button type="button" data-sid="${escapeHtml(row.id)}" ${row.id === state.sessionId ? 'aria-current="true"' : ''} title="${escapeHtml(row.title)}">${isPinned && !isArchived ? '<span class="shell-pin-mark" aria-hidden="true">📌</span>' : ''}<span>${escapeHtml(row.title || '新对话')}${tag}</span><time>${relative(row.updated_at || row.created_at)}</time></button>${isArchived ? '' : `<button type="button" class="shell-conversation-pin${isPinned ? ' is-pinned' : ''}" data-pin="true" data-pinned="${isPinned}" data-sid="${escapeHtml(row.id)}" title="${isPinned ? '取消置顶' : '置顶对话'}" aria-label="${isPinned ? '取消置顶' : '置顶对话'}">📌</button>`}<button type="button" class="shell-conversation-archive" data-archive="true" data-archived="${isArchived}" data-sid="${escapeHtml(row.id)}" title="${isArchived ? '取消归档（恢复对话）' : '归档对话'}" aria-label="${isArchived ? '取消归档对话' : '归档对话'}">${isArchived ? '↶' : '📦'}</button>${isArchived ? '' : `<button type="button" class="shell-conversation-assign" data-assign="true" data-sid="${escapeHtml(row.id)}" title="归类到项目" aria-label="归类到项目">↗</button>`}<button type="button" class="shell-conversation-delete" data-sid="${escapeHtml(row.id)}" data-delete="true" aria-label="删除对话">×</button></div>`;
+        return `<div role="listitem" class="shell-conversation${row.id === state.sessionId ? ' is-active' : ''}${isPinned ? ' is-pinned' : ''}${isArchived ? ' is-archived' : ''}"><button type="button" data-sid="${escapeHtml(row.id)}" ${row.id === state.sessionId ? 'aria-current="true"' : ''} title="${escapeHtml(row.title)}">${isPinned && !isArchived ? '<span class="shell-pin-mark" aria-hidden="true">📌</span>' : ''}<span>${escapeHtml(row.title || '新对话')}${tag}</span><time>${relative(row.updated_at || row.created_at)}</time></button><div class="shell-conv-actions">${isArchived ? '' : `<button type="button" class="shell-conversation-pin${isPinned ? ' is-pinned' : ''}" data-pin="true" data-pinned="${isPinned}" data-sid="${escapeHtml(row.id)}" title="${isPinned ? '取消置顶' : '置顶对话'}" aria-label="${isPinned ? '取消置顶' : '置顶对话'}">📌</button>`}<button type="button" class="shell-conversation-archive" data-archive="true" data-archived="${isArchived}" data-sid="${escapeHtml(row.id)}" title="${isArchived ? '取消归档（恢复对话）' : '归档对话'}" aria-label="${isArchived ? '取消归档对话' : '归档对话'}">${isArchived ? '↶' : '📦'}</button>${isArchived ? '' : `<button type="button" class="shell-conversation-assign" data-assign="true" data-sid="${escapeHtml(row.id)}" title="归类到项目" aria-label="归类到项目">↗</button>`}<button type="button" class="shell-conversation-delete" data-sid="${escapeHtml(row.id)}" data-delete="true" aria-label="删除对话">×</button></div></div>`;
       };
-      const emptyText = scope === 'current'
-        ? '当前项目暂无活跃对话'
-        : scope === 'free'
-          ? '暂无独立对话'
-          : '当前工作区暂无活跃对话';
       const archivedSection = archivedList.length
         ? `<details class="shell-archived-convs"${archivedOpen ? ' open' : ''}><summary>📦 已归档对话 (${archivedList.length})</summary>${archivedList.slice(0, 12).map(row => renderRow(row, true)).join('')}</details>`
         : '';
-      host.innerHTML = scopeTabs
-        + (!rows.length ? `<p class="shell-conv-empty">${emptyText}</p>` : '')
+      host.innerHTML = (!rows.length ? '<p class="shell-conv-empty">暂无独立对话（项目对话位于上方对应项目下）</p>' : '')
         + rows.slice(0, 10).map(row => renderRow(row, false)).join('')
         + archivedSection
-        + `<button type="button" data-history="true" class="wo-item">${moreLabel}</button>`;
+        + `<button type="button" data-history="true" class="wo-item shell-conv-more-btn">${moreLabel}</button>`;
       updateBreadcrumb();
     } catch (error) {
       if (error.name !== 'AbortError' && el('sidebar-conversations-list')) el('sidebar-conversations-list').textContent = '暂时无法读取对话';
@@ -166,14 +150,8 @@
     try {
       await write('/api/chat/sessions/' + encodeURIComponent(sessionId) + '/archive', 'PATCH', {archived: Boolean(archived)});
       await refreshConversations();
-      toast(archived ? '已归档对话（可在「已归档对话」中随时恢复）' : '已恢复对话到工作区');
+      toast(archived ? '已归档对话（可在「已归档对话」中随时恢复）' : '已恢复对话');
     } catch (error) { toast((archived ? '归档' : '恢复') + '对话失败：' + error.message); }
-  }
-  function setConvScope(scope) {
-    if (!['workspace', 'current', 'free'].includes(scope)) return;
-    state.convScope = scope;
-    try { localStorage.setItem(scopeKey, scope); } catch {}
-    refreshConversations();
   }
   let classifying = false;
   async function autoClassifyConversations() {
@@ -225,15 +203,10 @@
     initialized = true;
     let stored; try { stored = localStorage.getItem(key); } catch {}
     setOpen(stored === 'true' || stored === 'false' ? stored === 'true' : window.innerWidth >= 1024);
-    try {
-      const savedScope = localStorage.getItem(scopeKey);
-      if (['workspace', 'current', 'free'].includes(savedScope)) state.convScope = savedScope;
-    } catch {}
     state.activity = document.body.dataset.activeView || 'home';
     el('sidebar-conversations-list')?.addEventListener('click', event => {
       const button = event.target.closest('button');
       if (!button) return;
-      if (button.dataset.convScope) return setConvScope(button.dataset.convScope);
       if (button.dataset.history) return window.Chat?.openHistoryManager ? window.Chat.openHistoryManager() : window.setActivity?.('history');
       const id = button.dataset.sid;
       if (!id) return;
@@ -255,6 +228,6 @@
     window.addEventListener('ra:session-changed', event => { state.sessionId = event.detail?.sessionId ?? null; state.title = event.detail?.title || (state.sessionId ? state.title : '新对话'); updateBreadcrumb(); refreshConversations(); });
     updateBreadcrumb(); refreshConversations(); refresh();
   }
-  window.WorkspaceOverview = {assignSessionToProject,pinSession,archiveSession,setConvScope,openAssignPicker,promptAssignSession:openAssignPicker,autoClassifyConversations,init,refresh,refreshConversations,toggle,setOpen,updateBreadcrumb,getState:() => ({...state,sessions:[...state.sessions]})};
+  window.WorkspaceOverview = {assignSessionToProject,pinSession,archiveSession,openAssignPicker,promptAssignSession:openAssignPicker,autoClassifyConversations,init,refresh,refreshConversations,toggle,setOpen,updateBreadcrumb,getState:() => ({...state,sessions:[...state.sessions]})};
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded',init,{once:true}); else init();
 })();

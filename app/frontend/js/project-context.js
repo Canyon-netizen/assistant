@@ -48,6 +48,7 @@
   const storedExpanded = readExpanded();
   let activeProjectId = validId(storedId) ? storedId : '';
   let expanded = storedExpanded || new Set();
+  let userToggledExpand = Boolean(storedExpanded);
   let activePhase = 'overview';
   let highlightedPhase = activePhase;
   let projects = [];
@@ -55,6 +56,13 @@
   function setSessions(list, currentSessionId) {
     sessions = Array.isArray(list) ? list.filter(Boolean) : [];
     activeSessionId = currentSessionId ?? null;
+    if (!userToggledExpand) {
+      for (const row of sessions) {
+        if (row.project_id && !row.archived && validId(row.project_id)) {
+          expanded.add(row.project_id);
+        }
+      }
+    }
     render();
   }
   function relative(value) {
@@ -102,16 +110,17 @@
     const stageLabel = Object.prototype.hasOwnProperty.call(STAGES, stage) ? STAGES[stage] : stage;
     const rows = projectSessions(id);
     const visibleLimit = 6;
+    const folderIcon = '<svg class="shell-folder-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4H10l2 2h6.5A2.5 2.5 0 0 1 21 8.5v9A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/></svg>';
     const conversations = rows.slice(0, visibleLimit).map(row => {
       const sid = escapeHtml(String(row.id));
       const isPinned = Boolean(row.pinned);
-      return `<div class="shell-conversation shell-project-conv${row.id === activeSessionId ? ' is-active' : ''}${isPinned ? ' is-pinned' : ''}"><button type="button" data-pc-action="open-session" data-session-id="${sid}" data-project-id="${id}">${isPinned ? '<span class="shell-pin-mark" aria-hidden="true">📌</span>' : ''}<span>${escapeHtml(String(row.title || '新对话'))}</span><time>${relative(row.updated_at || row.created_at)}</time></button><button type="button" class="shell-conversation-pin${isPinned ? ' is-pinned' : ''}" data-pc-action="pin-session" data-session-id="${sid}" data-pinned="${isPinned}" title="${isPinned ? '取消置顶对话' : '置顶对话'}" aria-label="${isPinned ? '取消置顶对话' : '置顶对话'}">📌</button><button type="button" class="shell-conversation-archive" data-pc-action="archive-session" data-session-id="${sid}" title="归档对话" aria-label="归档对话">📦</button><button type="button" class="shell-conversation-assign" data-pc-action="move-session" data-session-id="${sid}" data-project-id="${id}" title="调整归属项目 / 移出项目" aria-label="调整归属项目 / 移出项目">↗</button><button type="button" class="shell-conversation-delete" data-pc-action="delete-session" data-session-id="${sid}" aria-label="删除对话">×</button></div>`;
+      return `<div class="shell-conversation shell-project-conv${row.id === activeSessionId ? ' is-active' : ''}${isPinned ? ' is-pinned' : ''}"><button type="button" data-pc-action="open-session" data-session-id="${sid}" data-project-id="${id}">${isPinned ? '<span class="shell-pin-mark" aria-hidden="true">📌</span>' : ''}<span>${escapeHtml(String(row.title || '新对话'))}</span><time>${relative(row.updated_at || row.created_at)}</time></button><div class="shell-conv-actions"><button type="button" class="shell-conversation-pin${isPinned ? ' is-pinned' : ''}" data-pc-action="pin-session" data-session-id="${sid}" data-pinned="${isPinned}" title="${isPinned ? '取消置顶对话' : '置顶对话'}" aria-label="${isPinned ? '取消置顶对话' : '置顶对话'}">📌</button><button type="button" class="shell-conversation-archive" data-pc-action="archive-session" data-session-id="${sid}" title="归档对话" aria-label="归档对话">📦</button><button type="button" class="shell-conversation-assign" data-pc-action="move-session" data-session-id="${sid}" data-project-id="${id}" title="调整归属项目 / 移出项目" aria-label="调整归属项目 / 移出项目">↗</button><button type="button" class="shell-conversation-delete" data-pc-action="delete-session" data-session-id="${sid}" aria-label="删除对话">×</button></div></div>`;
     }).join('') + (rows.length > visibleLimit ? `<button type="button" class="shell-project-more" data-pc-action="project-history" data-project-id="${id}">查看本项目全部 ${rows.length} 条 →</button>` : '') || `<button type="button" class="shell-project-empty-chat" data-pc-action="new-chat" data-project-id="${id}">＋ 在此项目下开始对话</button>`;
     return `<div class="shell-project-node${pinned ? ' is-pinned' : ''}" role="none" data-project-id="${id}" data-expanded="${isExpanded}" data-active-project="${isActive}" data-pinned="${pinned}">
       <div class="shell-project-row-head" role="none">
         <button type="button" class="shell-project-caret" data-pc-action="toggle" data-project-id="${id}" aria-label="${isExpanded ? '折叠' : '展开'}项目：${title}" aria-controls="pc-conversations-${id}" aria-expanded="${isExpanded}">${isExpanded ? '▾' : '▸'}</button>
         <button type="button" class="shell-project-trigger" role="treeitem" data-pc-action="select" data-project-id="${id}" aria-expanded="${isExpanded}" aria-selected="${isActive}" aria-owns="pc-conversations-${id}" title="${tooltip}" style="min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">
-          ${pinned ? '<span class="shell-pin-mark" aria-hidden="true" title="已置顶">📌</span>' : ''}<span class="shell-stage-pill">${escapeHtml(stageLabel)}</span> ${title}
+          ${folderIcon}${pinned ? '<span class="shell-pin-mark" aria-hidden="true" title="已置顶">📌</span>' : ''}<span class="shell-project-name">${title}</span><span class="shell-stage-pill">${escapeHtml(stageLabel)}</span>
         </button>
         <div class="shell-project-row-actions"><button type="button" class="shell-project-inline-btn shell-project-pin-btn${pinned ? ' is-pinned' : ''}" data-pc-action="toggle-pin" data-project-id="${id}" aria-pressed="${pinned}" title="${pinned ? '取消置顶项目' : '置顶项目'}" aria-label="${pinned ? '取消置顶项目' : '置顶项目'}">📌</button><button type="button" class="shell-project-inline-btn" data-pc-action="new-chat" data-project-id="${id}" title="在该项目下新建对话" aria-label="在该项目下新建对话">+</button><button type="button" class="shell-project-inline-btn" data-pc-action="open-workbench" data-project-id="${id}" title="打开项目概览与计划" aria-label="打开项目概览与计划">⋯</button></div>
       </div>
@@ -235,6 +244,7 @@
 
   function toggleExpand(projectId) {
     if (!getActiveProjects().some(project => project.id === projectId)) return;
+    userToggledExpand = true;
     if (!expanded.delete(projectId)) expanded.add(projectId);
     persistExpanded();
     render();

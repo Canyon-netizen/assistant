@@ -879,34 +879,158 @@
   flex-shrink: 0;
 }
 
-/* ── 左侧工作区对话筛选与归档样式 ── */
-.shell-conv-scope {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 4px 6px;
+/* ── 左侧栏 Antigravity 风格视觉对齐：项目文件夹树 + 独立对话 + 归档区 ── */
+#activity .shell-new-chat-btn {
+  border-radius: 9px;
+  font-weight: 500;
 }
-.shell-conv-scope-btn {
-  flex: 1 1 auto;
-  border: 1px solid var(--border);
-  background: transparent;
+#activity .shell-nav-section-head {
+  margin-top: 14px;
+  margin-bottom: 4px;
+  padding-inline: 4px;
+}
+#activity .shell-nav-section-title,
+#activity .shell-nav-section-title.activity-btn {
+  font-size: 11.5px;
+  font-weight: 500;
   color: var(--fg-dim);
-  border-radius: 6px;
-  padding: 2px 6px;
-  font-size: 11px;
-  font-family: inherit;
-  cursor: pointer;
-  white-space: nowrap;
+  letter-spacing: 0.01em;
 }
-.shell-conv-scope-btn:hover {
-  color: var(--fg-strong, var(--fg));
+#activity .shell-project-node {
+  margin-bottom: 8px;
+}
+#activity .shell-project-row-head {
+  padding-inline: 2px;
+  border-radius: 8px;
+}
+#activity .shell-project-row-head:hover {
   background: var(--bg-hover);
 }
-.shell-conv-scope-btn.is-active {
-  background: var(--bg-input);
-  border-color: var(--accent, #4a9eff);
-  color: var(--accent-ink, var(--accent, #4a9eff));
-  font-weight: 600;
+#activity .shell-project-caret {
+  width: 16px;
+  min-width: 16px;
+  padding: 0;
+  opacity: 0.55;
+  font-size: 10px;
+}
+#activity .shell-project-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 4px;
+  color: var(--fg-dim);
+  font-size: 13px;
+  font-weight: 500;
+  background: transparent;
+}
+#activity .shell-project-trigger:hover,
+#activity .shell-project-node[data-active-project="true"] .shell-project-trigger {
+  color: var(--fg-strong, var(--fg));
+  background: transparent;
+}
+#activity .shell-folder-icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.78;
+}
+#activity .shell-project-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#activity .shell-projects-tree .shell-stage-pill {
+  display: none;
+}
+#activity .shell-project-conversations {
+  margin-left: 0;
+  padding-left: 22px;
+  border-left: 0;
+  display: grid;
+  gap: 1px;
+  margin-top: 2px;
+}
+#activity .shell-conversation {
+  position: relative;
+  border-radius: 8px;
+  padding-right: 4px;
+}
+#activity .shell-conversation > button:first-child {
+  padding: 6px 8px;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--fg);
+}
+#activity .shell-conversation.is-active {
+  background: var(--bg-active, var(--bg-hover));
+  font-weight: 500;
+}
+#activity .shell-conversation time {
+  font-size: 11px;
+  color: var(--fg-dim);
+  margin-left: 6px;
+}
+#activity .shell-conv-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: 0;
+  pointer-events: none;
+  padding-left: 8px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, transparent, var(--bg-sidebar, var(--bg)) 22%);
+  transition: opacity 0.12s ease;
+}
+#activity .shell-conversation:hover .shell-conv-actions,
+#activity .shell-conversation:focus-within .shell-conv-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+#activity .shell-conversation:hover time,
+#activity .shell-conversation:focus-within time {
+  opacity: 0;
+}
+#activity .shell-conv-actions button {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fg-dim);
+  cursor: pointer;
+  font-size: 11px;
+  opacity: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+#activity .shell-conv-actions button:hover {
+  background: var(--bg-hover);
+  color: var(--fg-strong, var(--fg));
+}
+#activity .shell-conversations-section {
+  margin-top: 10px;
+}
+#activity .shell-conv-empty {
+  padding: 6px 8px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+#activity .shell-conv-more-btn {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--fg-dim);
 }
 .shell-conv-proj-tag {
   display: inline-block;
@@ -917,41 +1041,22 @@
   border: 1px solid var(--border);
   color: var(--fg-dim);
   font-size: 10px;
-  max-width: 82px;
+  max-width: 78px;
   overflow: hidden;
   text-overflow: ellipsis;
   vertical-align: middle;
 }
-.shell-conversation-archive {
-  border: 0;
-  background: transparent;
-  color: var(--fg-dim);
-  cursor: pointer;
-  padding: 2px 4px;
-  border-radius: 4px;
-  font-size: 11px;
-  opacity: 0;
-  transition: opacity 0.12s ease, background 0.12s ease;
-}
-.shell-conversation:hover .shell-conversation-archive,
-.shell-conversation:focus-within .shell-conversation-archive {
-  opacity: 1;
-}
-.shell-conversation-archive:hover {
-  background: var(--bg-hover);
-  color: var(--fg-strong, var(--fg));
-}
 .shell-archived-convs {
-  margin-top: 6px;
+  margin-top: 8px;
   padding-top: 6px;
   border-top: 1px dashed var(--border);
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--fg-dim);
 }
 .shell-archived-convs summary {
   cursor: pointer;
-  padding: 4px 6px;
-  border-radius: 6px;
+  padding: 4px 8px;
+  border-radius: 7px;
   user-select: none;
 }
 .shell-archived-convs summary:hover {
