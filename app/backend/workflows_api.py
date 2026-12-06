@@ -548,7 +548,12 @@ def register_workflow_routes(app) -> None:
             try:
                 budget_policy = parse_budget_policy(body["budget_policy"])
             except ValueError as exc:
-                raise HTTPException(422, _safe_client_error(exc)) from exc
+                detail = (
+                    "budget_policy 日期字段须为有效的 ISO-8601 时间格式"
+                    if "须为有效的 ISO-8601" in str(exc)
+                    else "budget_policy 参数无效"
+                )
+                raise HTTPException(422, detail) from exc
         capture_values = body.get("capture_values", False)
         if not isinstance(capture_values, bool):
             raise HTTPException(422, "capture_values 须为布尔值")

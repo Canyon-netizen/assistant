@@ -173,9 +173,11 @@ class SessionStore:
         offset: int = 0,
         project_id: Optional[str] = None,
         unassigned: bool = False,
+        include_archived: bool = True,
+        archived_only: bool = False,
         include_total: bool = False,
     ) -> Any:
-        """列出会话（置顶优先，其后按更新时间倒序），支持按项目/未归类筛选与分页。"""
+        """列出会话（置顶优先，其后按更新时间倒序），支持按项目/未归类/归档状态筛选与分页。"""
         if not self.dir.exists():
             return ([], 0, 0) if include_total else []
 
@@ -190,6 +192,11 @@ class SessionStore:
         for f in files:
             s = self.load(f.stem)
             if not s:
+                continue
+            is_archived = bool(s.get("archived"))
+            if archived_only and not is_archived:
+                continue
+            if not include_archived and is_archived:
                 continue
             msgs = s.get("messages") or []
             if len(msgs) == 0:
@@ -212,6 +219,8 @@ class SessionStore:
                 "project_id": pid,
                 "pinned": bool(s.get("pinned")),
                 "pinned_at": str(s.get("pinned_at") or ""),
+                "archived": is_archived,
+                "archived_at": str(s.get("archived_at") or ""),
             })
 
         out.sort(
@@ -314,6 +323,17 @@ class SessionStore:
         flag = bool(pinned)
         session["pinned"] = flag
         session["pinned_at"] = (session.get("pinned_at") or _now()) if flag else ""
+        return session if self._write_session(session, touch=False) else None
+
+    @_locked
+    def set_archived(self, session_id: str, archived: bool) -> Optional[Dict[str, Any]]:
+        """切换会话归档状态，保留原更新时间与消息正文。"""
+        session = self.load(session_id)
+        if session is None:
+            return None
+        flag = bool(archived)
+        session["archived"] = flag
+        session["archived_at"] = (session.get("archived_at") or _now()) if flag else ""
         return session if self._write_session(session, touch=False) else None
 
     @_locked
@@ -665,6 +685,8 @@ def register_session_routes(app) -> None:
         offset: int = 0,
         project_id: str = "",
         unassigned: bool = False,
+        include_archived: bool = True,
+        archived_only: bool = False,
     ):
         page, total, empty_count = store.list(
             search=search,
@@ -672,6 +694,8 @@ def register_session_routes(app) -> None:
             offset=offset,
             project_id=project_id,
             unassigned=unassigned,
+            include_archived=include_archived,
+            archived_only=archived_only,
             include_total=True,
         )
         safe_offset = max(0, int(offset or 0))
@@ -764,6 +788,16 @@ def register_session_routes(app) -> None:
         if not isinstance(body, dict) or type(body.get("pinned")) is not bool:
             raise HTTPException(422, "pinned 须为布尔值")
         updated = store.set_pinned(session_id, body["pinned"])
+        if updated is None:
+            raise HTTPException(404, "会话不存在")
+        return {"status": "ok", "session": updated}
+
+    @app.patch("/api/chat/sessions/{session_id}/archive")
+    async def archive_session(session_id: str, body: dict):
+        from fastapi import HTTPException
+        if not isinstance(body, dict) or type(body.get("archived")) is not bool:
+            raise HTTPException(422, "archived 须为布尔值")
+        updated = store.set_archived(session_id, body["archived"])
         if updated is None:
             raise HTTPException(404, "会话不存在")
         return {"status": "ok", "session": updated}

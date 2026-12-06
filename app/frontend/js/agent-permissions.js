@@ -9,21 +9,27 @@
   const DEFAULT_MODES = [
     {
       id: 'plan',
-      icon: '🔍',
-      label: '规划只读',
-      description: '仅读文件、论文库 MCP、联网搜索与思维脑图；禁止修改文件与执行有副作用的命令。',
+      icon: '📖',
+      label: '只读不改',
+      description: '只能看资料、查论文、聊思路，绝不改文件也不跑命令。',
+    },
+    {
+      id: 'ask',
+      icon: '✋',
+      label: '每次都问我',
+      description: '任何改文件或跑终端命令前，都先弹窗等你点头。',
     },
     {
       id: 'smart',
       icon: '🛡️',
-      label: '智能审批',
-      description: '读操作与白名单命令自动执行；改文件、越界路径与外部写操作弹出内联审批卡。',
+      label: '自动处理安全的',
+      description: '只读和常规安全检查自动完成；改文件、高风险或项目外操作先问你（推荐）。',
     },
     {
       id: 'auto',
       icon: '⚡',
-      label: '自主推进',
-      description: '在当前项目工作区内自动读写与验证；硬红线（删库/强推 main/碰凭证）永不放行。',
+      label: '工作区内全自动',
+      description: '当前项目文件夹内自动改代码和跑测试；危险命令（删库/强推 main）仍会拦住。',
     },
   ];
 
@@ -48,13 +54,13 @@
   let userPickedMode = false;
 
   function validMode(mode) {
-    return ['plan', 'smart', 'auto'].includes(String(mode || '').trim().toLowerCase())
-      ? String(mode).trim().toLowerCase()
-      : '';
+    const clean = String(mode || '').trim().toLowerCase();
+    if (clean === 'readonly') return 'plan';
+    return ['plan', 'ask', 'smart', 'auto'].includes(clean) ? clean : '';
   }
 
   function modeSpec(mode) {
-    return modes.find(m => m.id === mode) || DEFAULT_MODES.find(m => m.id === mode) || DEFAULT_MODES[1];
+    return modes.find(m => m.id === mode) || DEFAULT_MODES.find(m => m.id === mode) || DEFAULT_MODES[2];
   }
 
   function readCachedMode() {
@@ -329,18 +335,18 @@
     panel.innerHTML = `
       <div class="v2-settings-head">
         <div>
-          <h3>Antigravity 式 Agent 权限与安全</h3>
-          <p>默认档位与黑白名单统一约束软件内置工具和底层 CLI（mcode / codex / claude / agy），硬红线在任何模式下均不可绕过。</p>
+          <h3>Agent 权限设置（4 档简化模式）</h3>
+          <p>按你的放心程度选择 AI 在当前项目里的操作权限；无论哪一档，删库、强推主分支和读取私密凭证等危险底线都绝不放行。</p>
         </div>
         <div class="v2-settings-head-actions">
-          <button type="button" class="shell-button" data-perm-action="save">保存策略</button>
+          <button type="button" class="shell-button" data-perm-action="save">保存设置</button>
           <button type="button" class="shell-button" data-perm-action="reset">恢复默认</button>
         </div>
       </div>
 
       <div class="v2-perm-settings-grid">
         <div>
-          <div class="setting-section-title">新会话默认权限档位</div>
+          <div class="setting-section-title">新对话默认权限档位</div>
           <div class="v2-perm-mode-cards">
             ${modes.map(item => `
               <button type="button" class="v2-perm-mode-card${policy.default_mode === item.id ? ' is-active' : ''}" data-perm-default="${esc(item.id)}">
@@ -353,32 +359,32 @@
 
         <div class="setting-row ra-toggle-row">
           <div>
-            <strong>严格锁定项目工作区边界</strong>
-            <p>访问当前项目 <code>workspace_dir</code> 以外的路径一律拦截或要求人工审批</p>
+            <strong>只允许在当前项目文件夹内操作</strong>
+            <p>访问或修改当前项目 <code>workspace_dir</code> 以外的文件时，一律拦截或先问你</p>
           </div>
           <label class="ra-switch"><input type="checkbox" id="v2-perm-boundary" ${policy.enforce_workspace_boundary ? 'checked' : ''}><span class="ra-switch-track" aria-hidden="true"></span></label>
         </div>
 
         <div class="setting-row ra-toggle-row">
           <div>
-            <strong>后台自治任务锁定只读</strong>
-            <p>MiniMax 闲时推进与夜间发散仅产出结构化提案，不直接改写你的本地实验代码</p>
+            <strong>后台自动任务只看不改</strong>
+            <p>后台自动运行的文献调研与发散任务只输出建议，不改动你的本地实验代码</p>
           </div>
           <label class="ra-switch"><input type="checkbox" id="v2-perm-bg-ro" ${policy.background_readonly ? 'checked' : ''}><span class="ra-switch-track" aria-hidden="true"></span></label>
         </div>
 
         <div class="setting-row">
-          <label for="v2-perm-allow-list">终端命令安全白名单 Allow List（每行一条前缀）</label>
+          <label for="v2-perm-allow-list">不用问、可直接执行的安全命令（每行一条）</label>
           <textarea id="v2-perm-allow-list" class="v2-perm-textarea" spellcheck="false">${esc(allowText)}</textarea>
         </div>
 
         <div class="setting-row">
-          <label for="v2-perm-deny-list">用户禁止命令 Deny List（每行一条匹配词）</label>
+          <label for="v2-perm-deny-list">一律禁止执行的命令（每行一条）</label>
           <textarea id="v2-perm-deny-list" class="v2-perm-textarea" spellcheck="false">${esc(denyText)}</textarea>
         </div>
 
         <div>
-          <div class="setting-section-title">不可绕过的硬红线（Hard Redlines）</div>
+          <div class="setting-section-title">绝不放行的安全底线</div>
           <div class="v2-module-controls">
             ${(hardRedlines.length ? hardRedlines : [
               { reason: '禁止 rm -rf / ~ * 等破坏性删除' },
@@ -390,18 +396,19 @@
         </div>
 
         <div>
-          <div class="setting-section-title">底层本地 CLI 原生权限映射</div>
+          <div class="setting-section-title">各本地 CLI 实际生效方式</div>
           <table class="v2-cli-map-table">
             <thead>
-              <tr><th>CLI 引擎</th><th>🔍 规划只读</th><th>🛡️ 智能审批</th><th>⚡ 自主推进</th></tr>
+              <tr><th>CLI 引擎</th><th>📖 只读不改</th><th>✋ 每次都问我</th><th>🛡️ 自动处理安全的</th><th>⚡ 工作区内全自动</th></tr>
             </thead>
             <tbody>
               ${providers.map(([id, label]) => `
                 <tr>
                   <td>${esc(label)}</td>
-                  <td><code>${esc(cliMappings?.plan?.[id]?.summary || 'read-only')}</code></td>
-                  <td><code>${esc(cliMappings?.smart?.[id]?.summary || 'smart / on-request')}</code></td>
-                  <td><code>${esc(cliMappings?.auto?.[id]?.summary || 'workspace auto')}</code></td>
+                  <td><code>${esc(cliMappings?.plan?.[id]?.summary || '只读')}</code></td>
+                  <td><code>${esc(cliMappings?.ask?.[id]?.summary || '每次确认')}</code></td>
+                  <td><code>${esc(cliMappings?.smart?.[id]?.summary || '安全自动+写入确认')}</code></td>
+                  <td><code>${esc(cliMappings?.auto?.[id]?.summary || '工作区内自动')}</code></td>
                 </tr>
               `).join('')}
             </tbody>

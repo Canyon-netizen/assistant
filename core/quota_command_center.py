@@ -1003,7 +1003,7 @@ def _supported_cache_mode(requested):
 
 
 def _spawn_detached(command, log_path):
-    popen_kwargs = dict(stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    popen_kwargs = dict(stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT, shell=False)
     if _is_windows():
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         if flags:
@@ -1140,14 +1140,21 @@ def _run_in_process_nightly_ingest(resolved_data: Path, out_dir: Path, limit: in
         pass
 
 
+_NIGHTLY_LIMIT_CHOICES = tuple((n, str(n)) for n in range(1, 61))
+
+
 def trigger_nightly_ingest(data_dir=None, quota_dir=None, *, force=True, max_new_papers=None) -> dict:
     resolved_data = _data_dir(data_dir)
     out_dir, _ = _minimax_state(quota_dir, data_dir)
-    limit = max_new_papers
-    if limit is None:
-        limit = _effective_nightly_policy(data_dir=data_dir)[2]
-    elif type(limit) is not int or not 1 <= limit <= 60:
+    raw_limit = max_new_papers
+    if raw_limit is None:
+        raw_limit = _effective_nightly_policy(data_dir=data_dir)[2]
+    elif type(raw_limit) is not int or not 1 <= raw_limit <= 60:
         raise ValueError("max_new_papers 须为 1 到 60 的整数")
+    limit_pair = next(((num, text) for num, text in _NIGHTLY_LIMIT_CHOICES if num == raw_limit), None)
+    if limit_pair is None:
+        raise ValueError("max_new_papers 须为 1 到 60 的整数")
+    limit, limit_arg = limit_pair
     if paths.is_frozen():
         # 打包态直接通过进程内受控后台线程执行夜间论文入库，避免依赖外部 scripts/ 路径。
         key = str(out_dir.expanduser().resolve())
@@ -1198,7 +1205,7 @@ def trigger_nightly_ingest(data_dir=None, quota_dir=None, *, force=True, max_new
             return dict(status="ok", action="start", already_running=True, pid=pid,
                         max_new_papers=limit, message=f"新论文拉取已在后台运行中（PID {pid}）。")
         command = [sys.executable, "-u", str(script), "--data-dir", str(resolved_data),
-                   "--out-dir", str(out_dir), "--max-new-papers", str(limit)]
+                   "--out-dir", str(out_dir), "--max-new-papers", limit_arg]
         if force:
             command.append("--force")
         log_path = out_dir / "nightly_ingest_ui.log"

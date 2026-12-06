@@ -276,17 +276,21 @@ def _workspace_path(root: Path, relative: str) -> Path:
         or (os.name == "nt" and any(":" in part or part.endswith((".", " ")) for part in parts))
     ):
         raise HTTPException(422, "路径必须是工作区内的相对文件路径")
-    candidate = os.path.normpath(os.path.join(str(root.resolve()), relative))
-    if not candidate.startswith(str(root.resolve()) + os.sep):
+    root_str = str(root.resolve())
+    candidate = os.path.normpath(os.path.join(root_str, relative))
+    if not candidate.startswith(root_str + os.sep):
         raise HTTPException(422, "路径越界")
     path = Path(candidate)
     try:
-        parent = root
+        parent = root_str
         for part in parts[:-1]:
-            parent = parent / part
-            if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
+            parent = os.path.normpath(os.path.join(parent, part))
+            if not parent.startswith(root_str + os.sep):
                 raise ValueError
-        if not str(path.resolve()).startswith(str(root.resolve()) + os.sep):
+            step = Path(parent)
+            if step.is_symlink() or (step.exists() and not step.is_dir()):
+                raise ValueError
+        if not str(path.resolve()).startswith(root_str + os.sep):
             raise ValueError
     except (OSError, RuntimeError, ValueError) as exc:
         raise HTTPException(422, "路径超出工作区或包含无效的目录") from exc

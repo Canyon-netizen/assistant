@@ -40,10 +40,10 @@ FEATURE_MODULE_SPECS: Tuple[Dict[str, Any], ...] = (
         "name": "多池配额总控与后台自治",
         "category": "automation",
         "category_label": "后台自治",
-        "description": "MiniMax / Codex / Antigravity 多池配额监控、定时任务与夜间自动新论文入库调度。",
+        "description": "多池配额调度总控台、后台自动推进视图与夜间新论文自动入库策略（左侧「定时任务」始终默认可见）。",
         "default_enabled": False,
         "controls": [
-            "左侧「定时任务」入口",
+            "项目顶栏可选「后台推进」视图",
             "多池配额总控与后台调度台",
         ],
     },

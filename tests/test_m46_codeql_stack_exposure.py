@@ -81,3 +81,90 @@ def test_meeting_input_errors_preserve_status_without_internal_text(monkeypatch,
                                     json={"template_path": "template.pptx"})
     assert response.status_code == (422 if error is ValueError else 503)
     assert SECRET not in response.text
+
+
+def test_meeting_pptx_result_sanitizes_model_note_without_dropping_fields():
+    from app.backend import meeting_pptx_api
+
+    deck = {
+        "deck_id": "d1",
+        "parent_deck_id": None,
+        "revision": 1,
+        "project_id": "p1",
+        "title": "组会",
+        "presenter": "研究者",
+        "date_str": "2026-12-06",
+        "paper_ids": ["p-1"],
+        "mode": "deterministic",
+        "model": "",
+        "template_path": "/tmp/t.pptx",
+        "output_path": "/tmp/o.pptx",
+        "created_at": "2026-12-06T00:00:00Z",
+        "slide_count": 2,
+        "slides_summary": [],
+        "deck_plan": {
+            "cover": {"title": "组会"},
+            "slides": [],
+            "template_outline": {},
+            "progress_context": {},
+            "evidence_numbers": ["91.5%"],
+            "model_note": f"生成计划使用离线版式：{SECRET}",
+        },
+        "qa_report": {"passed": True},
+    }
+    res = meeting_pptx_api._result(deck)
+    assert res["qa_report"] == {"passed": True}
+    assert res["deck"]["deck_plan"]["evidence_numbers"] == ["91.5%"]
+    note = res["deck"]["deck_plan"]["model_note"]
+    assert SECRET not in note
+    assert "离线" in note
+
+
+def test_chat_friendly_failure_never_echoes_raw_exception():
+    from app.backend import chat
+    from app.backend.generation_attempts import public_exception_failure
+    from core.runtime_relay_client import BudgetHardStopError, SutFailClosedError
+
+    assert SECRET not in str(public_exception_failure(RuntimeError(SECRET)))
+    budget_err = chat._friendly_llm_failure(BudgetHardStopError({"reason": SECRET}))
+    sut_err = chat._friendly_llm_failure(SutFailClosedError({"reason": SECRET}))
+    assert budget_err.summary["code"] == "budget_hard_stop" and SECRET not in str(budget_err)
+    assert sut_err.summary["code"] == "sut_fail_closed" and SECRET not in str(sut_err)
+
+
+def test_agent_hub_workspace_path_blocks_symlink_intermediate_dir(tmp_path):
+    from fastapi import HTTPException
+    from app.backend.agent_hub import _workspace_path
+
+    root = tmp_path / "repo"
+    (root / "a" / "b").mkdir(parents=True)
+    assert _workspace_path(root, "a/b/file.py") == root / "a" / "b" / "file.py"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (root / "link").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(HTTPException):
+        _workspace_path(root, "link/escape.py")
+
+
+def test_nightly_ingest_uses_constant_limit_arg_and_shell_false(tmp_path, monkeypatch):
+    from core import quota_command_center as qcc
+
+    script = tmp_path / "nightly_paper_ingest.py"
+    script.write_text("# stub\n", encoding="utf-8")
+    monkeypatch.setattr(qcc.paths, "is_frozen", lambda: False)
+    monkeypatch.setattr(qcc, "_nightly_ingest_script", lambda: script)
+    monkeypatch.setattr(qcc, "_nightly_ingest_pid", lambda _pid: False)
+    captured = {}
+
+    def fake_popen(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["kwargs"] = kwargs
+        return Mock(pid=43210)
+
+    monkeypatch.setattr(qcc.subprocess, "Popen", fake_popen)
+    with pytest.raises(ValueError):
+        qcc.trigger_nightly_ingest(data_dir=tmp_path, quota_dir=tmp_path, max_new_papers=True)
+    res = qcc.trigger_nightly_ingest(data_dir=tmp_path, quota_dir=tmp_path, max_new_papers=12)
+    assert res["status"] == "ok" and res["max_new_papers"] == 12
+    assert captured["cmd"][captured["cmd"].index("--max-new-papers") + 1] == "12"
+    assert captured["kwargs"]["shell"] is False

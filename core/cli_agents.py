@@ -1969,7 +1969,9 @@ def run_agent_task(
     prompt = task_text
 
     resolved_perm_mode = str(permission_mode or "").strip().lower()
-    if resolved_perm_mode in ("plan", "smart", "auto"):
+    if resolved_perm_mode == "readonly":
+        resolved_perm_mode = "plan"
+    if resolved_perm_mode in ("plan", "ask", "smart", "auto"):
         allow_write = resolved_perm_mode != "plan"
     else:
         resolved_perm_mode = ""
@@ -1985,7 +1987,7 @@ def run_agent_task(
             ]
             if resolved_perm_mode == "plan":
                 cmd += ["--permission-mode", "plan", "--tools", "Read,Grep,Glob"]
-            elif resolved_perm_mode == "smart":
+            elif resolved_perm_mode in ("ask", "smart"):
                 cmd += ["--permission-mode", "default"]
             elif resolved_perm_mode == "auto" or allow_write:
                 cmd += ["--permission-mode", "acceptEdits"]
@@ -1996,7 +1998,7 @@ def run_agent_task(
             use_last_file = False
         elif key == "minimax_code":
             mcode_perm = (
-                {"plan": "off", "smart": "smart", "auto": "full"}[resolved_perm_mode]
+                {"plan": "off", "ask": "smart", "smart": "smart", "auto": "full"}[resolved_perm_mode]
                 if resolved_perm_mode
                 else ("smart" if allow_write else "off")
             )
@@ -2017,7 +2019,7 @@ def run_agent_task(
             settings = dict(_AGY_SESSION_SETTINGS)
             if resolved_perm_mode == "auto" or (not resolved_perm_mode and allow_write):
                 settings.update(agentMode="auto", toolPermission="proceed-in-sandbox", enableTerminalSandbox=True)
-            elif resolved_perm_mode == "smart":
+            elif resolved_perm_mode in ("ask", "smart"):
                 settings.update(toolPermission="request-review", enableTerminalSandbox=True)
             else:
                 settings.update(toolPermission="request-review", permissions={
@@ -2031,7 +2033,7 @@ def run_agent_task(
             cmd = _antigravity_command(binary, Path(tmp_dir) / "task_settings.json", settings, timeout)
             if resolved_perm_mode == "auto" or (not resolved_perm_mode and allow_write):
                 cmd += ["--mode", "auto", "--sandbox"]
-            elif resolved_perm_mode == "smart":
+            elif resolved_perm_mode in ("ask", "smart"):
                 cmd += ["--sandbox"]
             if cleaned_model:
                 cmd += ["--model", cleaned_model]
