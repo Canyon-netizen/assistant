@@ -1934,6 +1934,7 @@ def run_agent_task(
     *,
     workdir: str | Path | None = None,
     allow_write: bool = False,
+    permission_mode: str = "",
     timeout: int = 300,
     model: str = "",
     cancel_event: Optional[threading.Event] = None,
@@ -1967,6 +1968,12 @@ def run_agent_task(
     chunk_args = {} if on_chunk is None else {"on_chunk": on_chunk}
     prompt = task_text
 
+    resolved_perm_mode = str(permission_mode or "").strip().lower()
+    if resolved_perm_mode in ("plan", "smart", "auto"):
+        allow_write = resolved_perm_mode != "plan"
+    else:
+        resolved_perm_mode = ""
+
     with tempfile.TemporaryDirectory(prefix=f"ra_task_{key}_") as tmp_dir:
         last_msg_path = os.path.join(tmp_dir, "last_message.txt")
         if key == "claude_code":
@@ -1976,7 +1983,11 @@ def run_agent_task(
                 "--output-format", "text",
                 "--no-session-persistence",
             ]
-            if allow_write:
+            if resolved_perm_mode == "plan":
+                cmd += ["--permission-mode", "plan", "--tools", "Read,Grep,Glob"]
+            elif resolved_perm_mode == "smart":
+                cmd += ["--permission-mode", "default"]
+            elif resolved_perm_mode == "auto" or allow_write:
                 cmd += ["--permission-mode", "acceptEdits"]
             else:
                 cmd += ["--tools", "Read,Grep,Glob"]
@@ -1984,12 +1995,17 @@ def run_agent_task(
                 cmd += ["--model", cleaned_model]
             use_last_file = False
         elif key == "minimax_code":
+            mcode_perm = (
+                {"plan": "off", "smart": "smart", "auto": "full"}[resolved_perm_mode]
+                if resolved_perm_mode
+                else ("smart" if allow_write else "off")
+            )
             cmd = [
                 binary,
                 "exec",
                 "--input", "-",
                 "--cwd", str(cwd_path),
-                "--permission", "smart" if allow_write else "off",
+                "--permission", mcode_perm,
                 "--output-format", "text",
                 "--timeout", f"{int(timeout)}s",
                 "-o", last_msg_path,
@@ -1999,8 +2015,10 @@ def run_agent_task(
             use_last_file = True
         elif key == "antigravity_cli":
             settings = dict(_AGY_SESSION_SETTINGS)
-            if allow_write:
+            if resolved_perm_mode == "auto" or (not resolved_perm_mode and allow_write):
                 settings.update(agentMode="auto", toolPermission="proceed-in-sandbox", enableTerminalSandbox=True)
+            elif resolved_perm_mode == "smart":
+                settings.update(toolPermission="request-review", enableTerminalSandbox=True)
             else:
                 settings.update(toolPermission="request-review", permissions={
                     "allow": ["view_file(*)", "list_dir(*)", "find_by_name(*)", "grep_search(*)"],
@@ -2011,8 +2029,10 @@ def run_agent_task(
                     ],
                 })
             cmd = _antigravity_command(binary, Path(tmp_dir) / "task_settings.json", settings, timeout)
-            if allow_write:
+            if resolved_perm_mode == "auto" or (not resolved_perm_mode and allow_write):
                 cmd += ["--mode", "auto", "--sandbox"]
+            elif resolved_perm_mode == "smart":
+                cmd += ["--sandbox"]
             if cleaned_model:
                 cmd += ["--model", cleaned_model]
             use_last_file = False
@@ -2151,6 +2171,7 @@ def run_agent_task(
         "elapsed_s": elapsed_s,
         "workdir": str(cwd_path),
         "allow_write": bool(allow_write),
+        "permission_mode": resolved_perm_mode or ("auto" if allow_write else "plan"),
         "output": text,
         "thinking": thinking,
         "stderr": stderr_tail,

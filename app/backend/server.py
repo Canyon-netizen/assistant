@@ -217,6 +217,12 @@ MODULE_SPECS: Tuple[ModuleSpec, ...] = (
                domain="platform", capabilities=("platform.feedback",)),
     ModuleSpec("github_issues", "app.backend.github_issues_api", "register_github_issues_routes", priority=100,
                domain="platform", capabilities=("platform.github_issues",)),
+    ModuleSpec("feature_modules", "app.backend.feature_modules_api", "register_feature_modules_routes", priority=25,
+               domain="platform", capabilities=("platform.feature_modules",)),
+    ModuleSpec("agent_permissions", "app.backend.permissions_api", "register_permissions_routes", priority=25,
+               domain="execution", capabilities=("execution.permissions",)),
+    ModuleSpec("brainstorm", "app.backend.brainstorm_api", "register_brainstorm_routes", priority=30,
+               domain="workspace", capabilities=("workspace.brainstorm",)),
     # ── 2. Execution 执行与跨 CLI 迁移域 ──
     ModuleSpec("cli_agents", "app.backend.cli_agents_api", "register_cli_agent_routes", priority=20,
                domain="execution", capabilities=("execution.cli_agents",)),
