@@ -78,6 +78,7 @@ test('项目对话不重复出现在独立对话区，归档对话移出侧栏�
  const hEmpty=overviewHarness({activeProjects:[{id:A,title:'项目A'}],sessionRows:[{id:'bound',project_id:A,title:'项目内'}]});await settle();
  const emptyText=hEmpty.el('sidebar-conversations-list').textContent;
  assert.ok(!emptyText.includes('暂无独立对话'),'无独立对话时不应出现空占位噪音');
+ assert.ok(!emptyText.includes('查看全部历史'),'侧栏不应常驻查看全部历史按钮');
 });
 test('归档删除取消不请求、确认带版本 DELETE，恢复使用 PATCH',async()=>{
  const h=treeHarness({projects:[{id:Z,title:'归档项目',stage:'writing',status:'archived'}]});await h.ready();const p=h.api.getArchivedProjects()[0];h.response.projects=h.response.projects.map(x=>({...x,revision:3}));await h.api.refresh();

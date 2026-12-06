@@ -95,7 +95,8 @@ test('最近对话加载、时间、转义及委托操作', async () => {
   assert.ok(host.textContent.includes('研究 1'));
   await host.querySelectorAll('[data-sid]')[0].querySelector('span').emit('click');
   await host.querySelectorAll('[data-delete]')[0].emit('click');
-  await host.querySelector('[data-history]').emit('click');
+  assert.equal(host.querySelector('[data-history]'), null, '侧栏对话区不再常驻「查看全部历史」按钮');
+  h.api.openArchivedConversations();
   assert.deepEqual(h.calls, [['view', 'chat'], ['load', 's0'], ['delete', 's0'], ['view', 'history']]);
 });
 
