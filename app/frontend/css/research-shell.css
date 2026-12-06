@@ -1762,11 +1762,13 @@ button.shell-status-card:hover { background:var(--bg-input); }
 .shell-home-note { font-size:12px; color:var(--fg-dim); line-height:1.7; }
 
 /* 主工作区与按需展开的右侧工作区。 */
-:root { --overview-width: 264px; }
-#app { background: var(--bg-sidebar); grid-template-columns: var(--cursor-sidebar-width, 244px) minmax(0, 1fr) var(--overview-width, 264px); grid-template-areas: "activity main overview"; grid-template-rows: minmax(0, 1fr); }
+:root { --overview-width: 340px; }
+#app { background: var(--bg-sidebar); grid-template-columns: var(--cursor-sidebar-width, 244px) minmax(0, 1fr) var(--overview-width, 340px); grid-template-areas: "activity main overview"; grid-template-rows: minmax(0, 1fr); }
 #main { margin: 0; border-inline-start: 1px solid var(--border); background: var(--bg); }
-#workspace-overview { grid-area: overview; border-inline-start: 1px solid var(--border); background: var(--bg-elevated); padding: 14px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; min-height: 0; min-width: 0; }
-body.shell-sidebar-collapsed #app { grid-template-columns: 0px minmax(0, 1fr) var(--overview-width, 264px); }
+#workspace-overview { grid-area: overview; position: relative; border-inline-start: 1px solid var(--border); background: var(--bg-elevated); padding: 14px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; overflow-x: hidden; min-height: 0; min-width: 0; }
+.wo-resize-handle { position: absolute; inset-block: 0; inset-inline-start: 0; width: 6px; cursor: col-resize; z-index: 2; background: transparent; }
+.wo-resize-handle:hover, .wo-resize-handle.is-resizing { box-shadow: inset 2px 0 0 var(--accent); }
+body.shell-sidebar-collapsed #app { grid-template-columns: 0px minmax(0, 1fr) var(--overview-width, 340px); }
 body.shell-sidebar-collapsed #activity { display: none; }
 body:is(.overview-collapsed, .copilot-docked) #app { grid-template-columns: var(--cursor-sidebar-width, 244px) minmax(0, 1fr) 0px; }
 body:is(.overview-collapsed, .copilot-docked) #workspace-overview, #workspace-overview[hidden] { display: none; }
@@ -1796,11 +1798,13 @@ body.shell-sidebar-collapsed #workspace-header { padding-left: 44px; }
 #activity .shell-nav-section-title.activity-btn { width: auto; height: 24px; min-height: 24px; padding: 0 6px; gap: 6px; font-size: 11px; font-weight: 600; color: var(--fg-dim); border-radius: 5px; }
 #activity .shell-nav-section-title.activity-btn svg { width: 13px; height: 13px; }
 #activity .shell-nav-section-title.activity-btn::before { display: none; }
+#activity .shell-conversations-head .shell-nav-section-title.activity-btn.active { background: transparent; color: var(--fg-dim); font-weight: 600; }
+#activity .shell-conversations-head .shell-nav-section-title.activity-btn:hover { background: var(--bg-hover); color: var(--fg-strong); }
 .shell-conversation { display: flex; align-items: center; border-radius: 6px; }
 .shell-conversation > button { border: 0; background: transparent; color: var(--fg); cursor: pointer; padding: 6px 6px; font-size: 12.5px; }
 .shell-conversation > button:first-child { display: flex; gap: 8px; align-items: center; min-width: 0; flex: 1; text-align: left; }
 .shell-conversation span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
-.shell-conversation .shell-autoresearch-badge, .history-autoresearch-badge { flex: none; padding: 1px 4px; border-radius: 4px; background: var(--bg-hover); color: var(--fg-dim); font-size: 10px; }
+.shell-conversation .shell-autoresearch-badge, .history-autoresearch-badge { flex: 0 0 auto; overflow: visible; text-overflow: clip; padding: 1px 5px; border-radius: 4px; background: var(--bg-hover); color: var(--fg-dim); font-size: 10px; font-weight: 600; letter-spacing: 0.02em; line-height: 1.4; }
 .history-autoresearch-badge { margin-inline-end: 6px; }
 .shell-conversation time { color: var(--fg-dim); font-size: 10px; flex-shrink: 0; }
 .shell-conversation .shell-conversation-delete { opacity: 0; color: var(--fg-dim); }
@@ -1833,7 +1837,8 @@ body[data-active-view="chat"]:not(.copilot-docked) #main:has(> #view-history:not
 body[data-active-view="chat"]:not(.copilot-docked) #main:has(> #view-history:not(.hidden)) > #composer { grid-row: 4; }
 @media (max-width: 1024px) {
   #app, body:is(.overview-collapsed, .copilot-docked) #app { grid-template-columns: var(--cursor-sidebar-width, 244px) minmax(0, 1fr) 0px; }
-  #workspace-overview { position: fixed; inset: 46px 7px 7px auto; width: min(var(--overview-width), calc(100vw - 14px)); margin: 0; border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow-md); z-index: var(--z-drawer); }
+  #workspace-overview { position: fixed; inset: 46px 7px 7px auto; width: min(var(--overview-width, 340px), calc(100vw - 24px)); margin: 0; border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow-md); z-index: var(--z-drawer); }
+  .wo-resize-handle { display: none; }
   body.shell-sidebar-collapsed #app { grid-template-columns: 0px minmax(0, 1fr) 0px; }
 }
 @media (max-width: 768px) {

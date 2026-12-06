@@ -117,23 +117,33 @@
   border-bottom: 1px solid var(--border);
   padding-bottom: 12px;
   margin-bottom: 10px;
+  min-width: 0;
 }
 .wo-inspector-card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
-  padding: 10px;
+  padding: 12px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 14px;
   background: var(--bg-input);
   font-size: 12px;
+  min-width: 0;
+  overflow: hidden;
+}
+.wo-inspector-card > * {
+  min-width: 0;
 }
 .wo-inspector-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  min-width: 0;
 }
 .wo-inspector-head strong {
+  flex: 1 1 auto;
+  min-width: 0;
   color: var(--fg-strong, var(--fg));
   font-size: 13px;
   overflow: hidden;
@@ -142,12 +152,15 @@
 }
 .wo-inspector-obj {
   margin: 0;
+  min-width: 0;
   color: var(--fg-dim);
   line-height: 1.45;
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .wo-inspector-meta {
   display: flex;
@@ -156,6 +169,7 @@
   align-items: center;
   font-size: 11px;
   color: var(--fg-dim);
+  min-width: 0;
 }
 .wo-inspector-workdir {
   display: flex;
@@ -163,31 +177,42 @@
   justify-content: space-between;
   gap: 6px;
   padding: 5px 8px;
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--bg-elevated, var(--bg));
   border: 1px solid var(--border);
   font-size: 11px;
+  min-width: 0;
+  overflow: hidden;
 }
 .wo-inspector-workdir code {
+  flex: 1 1 0;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg);
   font-size: 11px;
 }
+.wo-inspector-workdir button {
+  flex: 0 0 auto;
+}
 .wo-inspector-actions {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
+  min-width: 0;
 }
 .wo-inspector-actions button {
-  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   border: 1px solid var(--border);
   background: var(--bg-elevated, var(--bg));
   color: var(--fg);
   font-size: 11px;
-  padding: 5px 8px;
-  border-radius: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
   cursor: pointer;
 }
 .wo-inspector-actions button:hover {
@@ -202,11 +227,19 @@
   font-size: 11px;
   color: var(--fg-dim);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
+  min-width: 0;
+  overflow: hidden;
 }
 .wo-inspector-minimax strong {
   color: var(--fg-strong, var(--fg));
   font-size: 12px;
+}
+.wo-inspector-minimax span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .wo-manage-modules-btn {
   border: 1px dashed var(--border);

@@ -1562,3 +1562,55 @@ dialog.ah-dialog::backdrop { opacity: 1; }
 }
 #workspace-overview .shell-studio-badge { flex: none; padding-inline: 5px; border-radius: 999px; background: var(--bg-hover); color: var(--fg-strong); font-size: 11px; }
 
+/* DeepSeek Harness 统一圆角、阴影层级与三栏细节打磨 */
+:root {
+  --dsw-radius-xs: 4px;
+  --dsw-radius-sm: 8px;
+  --dsw-radius-md: 12px;
+  --dsw-radius-lg: 16px;
+  --dsw-radius-xl: 20px;
+  --dsw-radius-panel: 24px;
+  --dsw-elevation-soft: 0 4px 24px -6px light-dark(rgba(15, 23, 42, 0.08), rgba(0, 0, 0, 0.45)), 0 0 0 0.5px var(--cursor-hairline);
+  --dsw-elevation-panel: 0 12px 32px -12px light-dark(rgba(15, 23, 42, 0.14), rgba(0, 0, 0, 0.55)), 0 0 0 0.5px var(--cursor-hairline);
+}
+#sidebar-search-slot #shell-cmdk-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--dsw-radius-sm);
+}
+#sidebar-search-slot #shell-cmdk-trigger .ra-cmdk-trigger-label {
+  flex: 1 1 auto;
+  text-align: left;
+}
+#sidebar-search-slot #shell-cmdk-trigger kbd {
+  margin-inline-start: auto;
+}
+#activity .shell-nav-section-head.shell-conversations-head .activity-btn:is(.active, [aria-current="page"]) {
+  background: transparent;
+  color: var(--fg-dim);
+}
+#activity .shell-nav-section-head.shell-conversations-head .activity-btn:is(.active, [aria-current="page"])::before {
+  display: none;
+}
+#workspace-overview .wo-header,
+#workspace-overview .wo-section,
+#workspace-overview .wo-runtime-slot {
+  min-width: 0;
+  max-width: 100%;
+}
+#workspace-overview .wo-runtime-slot > * {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#composer .composer-wrap {
+  border-radius: var(--dsw-radius-xl);
+  box-shadow: var(--dsw-elevation-soft);
+}
+
