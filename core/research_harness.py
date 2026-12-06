@@ -216,7 +216,9 @@ class ResearchToolRegistry:
     ):
         self._tools: Dict[str, ResearchTool] = {}
         self._permission_mode = str(permission_mode or "").strip().lower()
-        if self._permission_mode not in ("plan", "smart", "auto"):
+        if self._permission_mode == "readonly":
+            self._permission_mode = "plan"
+        if self._permission_mode not in ("plan", "ask", "smart", "auto"):
             self._permission_mode = ""
         self._workspace_dir = str(workspace_dir or "").strip()
         self._allow_write = (allow_write is True) and (self._permission_mode != "plan")
@@ -1111,7 +1113,9 @@ def _delegate(context: dict, task: str, provider: str = "auto", workdir: str = "
     if provider != "auto" and provider not in allowed_executors:
         return _unavailable(_DELEGATE_ISOLATION_REQUIRED)
     perm_mode = str(context.get("permission_mode") or "").strip().lower()
-    if allow_write and not (perm_mode in ("smart", "auto") and context.get("allow_write") is True):
+    if perm_mode == "readonly":
+        perm_mode = "plan"
+    if allow_write and not (perm_mode in ("ask", "smart", "auto") and context.get("allow_write") is True):
         return _unavailable("本轮未授权编码 Agent 写入")
     roots = context.get("allowed_workdirs", (Path.cwd(),))
     try:
@@ -1147,9 +1151,9 @@ def _delegate(context: dict, task: str, provider: str = "auto", workdir: str = "
     _check_cancel(cancel_event)
     if provider in _CLI_PROVIDERS:
         kwargs = {"cancel_event": cancel_event} if cancel_event is not None else {}
-        if perm_mode in ("plan", "smart", "auto"):
+        if perm_mode in ("plan", "ask", "smart", "auto"):
             kwargs["permission_mode"] = perm_mode
-        effective_allow_write = bool(allow_write and perm_mode in ("smart", "auto") and context.get("allow_write") is True)
+        effective_allow_write = bool(allow_write and perm_mode in ("ask", "smart", "auto") and context.get("allow_write") is True)
         result = run_agent_task(provider, task, workdir=directory, allow_write=effective_allow_write, timeout=min(timeout, 180), **kwargs)
         if result.get("ok"):
             return _ToolResult(result.get("output") or "", "编码 Agent 已完成")
@@ -1538,7 +1542,9 @@ def build_default_research_tools(context: Optional[Dict[str, Any]] = None) -> Re
         if exec_cfg.allowed_delegate_executors and "delegate_executors" not in context:
             context["delegate_executors"] = list(exec_cfg.allowed_delegate_executors)
     perm_mode = str(context.get("permission_mode") or "").strip().lower()
-    if perm_mode not in ("plan", "smart", "auto"):
+    if perm_mode == "readonly":
+        perm_mode = "plan"
+    if perm_mode not in ("plan", "ask", "smart", "auto"):
         perm_mode = ""
     allow_write = (context.get("allow_write") is True) and (perm_mode != "plan")
     scoped_paper = context.get("scoped_paper") or ""

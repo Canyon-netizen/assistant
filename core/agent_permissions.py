@@ -22,32 +22,40 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 
 from core import paths
 
-PERMISSION_MODES: Tuple[str, ...] = ("plan", "smart", "auto")
+PERMISSION_MODES: Tuple[str, ...] = ("plan", "ask", "smart", "auto")
 APPROVAL_DECISIONS: Tuple[str, ...] = ("allow_once", "allow_session", "allow_always", "deny")
 
 MODE_SPECS: Tuple[Dict[str, Any], ...] = (
     {
         "id": "plan",
-        "label": "规划只读",
-        "short_label": "规划只读",
-        "icon": "🔍",
-        "description": "仅允许读文件、论文库检索、联网搜索与脑图生成；禁止修改文件与执行有副作用的命令。",
+        "label": "只读不改",
+        "short_label": "只读不改",
+        "icon": "📖",
+        "description": "只能看资料、查论文、聊思路，绝不改文件也不跑命令。",
         "allow_write": False,
     },
     {
+        "id": "ask",
+        "label": "每次都问我",
+        "short_label": "每次都问我",
+        "icon": "✋",
+        "description": "任何改文件或跑终端命令前，都先弹窗等你点头。",
+        "allow_write": True,
+    },
+    {
         "id": "smart",
-        "label": "智能审批",
-        "short_label": "智能审批",
+        "label": "自动处理安全的",
+        "short_label": "自动处理安全的",
         "icon": "🛡️",
-        "description": "读操作与安全白名单命令自动执行；写入文件、白名单外命令、越界路径与外部写操作弹出内联审批卡。",
+        "description": "只读和常规安全检查自动完成；改文件、高风险或项目外操作先问你（推荐）。",
         "allow_write": True,
     },
     {
         "id": "auto",
-        "label": "自主推进",
-        "short_label": "自主推进",
+        "label": "工作区内全自动",
+        "short_label": "工作区内全自动",
         "icon": "⚡",
-        "description": "在当前项目工作区内自动读写与跑验证；硬红线（删库/强推 main/碰凭证/擅占 GPU）仍永不放行。",
+        "description": "当前项目文件夹内自动改代码和跑测试；危险命令（删库/强推 main）仍会拦住。",
         "allow_write": True,
     },
 )
@@ -140,6 +148,8 @@ def audit_log_path() -> Path:
 
 def normalize_permission_mode(mode: Any, *, fallback: str = "smart") -> str:
     cleaned = str(mode or "").strip().lower()
+    if cleaned == "readonly":
+        return "plan"
     if cleaned in PERMISSION_MODES:
         return cleaned
     return fallback if fallback in PERMISSION_MODES else "smart"
@@ -245,8 +255,10 @@ def update_policy(patch: Mapping[str, Any], *, path: Optional[Path] = None) -> D
                 pass
         if "default_mode" in patch:
             raw_mode = str(patch["default_mode"] or "").strip().lower()
+            if raw_mode == "readonly":
+                raw_mode = "plan"
             if raw_mode not in PERMISSION_MODES:
-                raise ValueError(f"无效的权限档位：{patch['default_mode']}（仅支持 plan / smart / auto）")
+                raise ValueError(f"无效的权限档位：{patch['default_mode']}（仅支持 plan / ask / smart / auto）")
             current["default_mode"] = raw_mode
         if "enforce_workspace_boundary" in patch:
             if type(patch["enforce_workspace_boundary"]) is not bool:
@@ -443,18 +455,21 @@ def evaluate_command(
 
     if resolved_mode == "plan":
         if in_allow and not has_shell_chain:
-            return {"decision": "allow", "reason": "规划只读模式：命中安全只读白名单", "matched_rule": "allow_list", "hard_redline": False}
-        return {"decision": "deny", "reason": "规划只读模式（Plan）禁止执行该终端命令", "matched_rule": "mode:plan", "hard_redline": False}
+            return {"decision": "allow", "reason": "只读不改档位：仅放行安全只读命令", "matched_rule": "allow_list", "hard_redline": False}
+        return {"decision": "deny", "reason": "当前是「📖 只读不改」档位，已禁止执行该命令", "matched_rule": "mode:plan", "hard_redline": False}
+
+    if resolved_mode == "ask":
+        return {"decision": "ask", "reason": "当前是「✋ 每次都问我」档位，执行任何命令前都需要你点头", "matched_rule": "mode:ask", "hard_redline": False}
 
     if resolved_mode == "auto":
         if workspace_dir:
-            return {"decision": "allow", "reason": "自主推进模式（Auto）：工作区内自动放行", "matched_rule": "mode:auto", "hard_redline": False}
-        return {"decision": "ask", "reason": "未绑定项目工作区目录，需要确认后执行", "matched_rule": "workspace_unbound", "hard_redline": False}
+            return {"decision": "allow", "reason": "工作区内全自动档位：项目目录内自动执行", "matched_rule": "mode:auto", "hard_redline": False}
+        return {"decision": "ask", "reason": "未绑定项目文件夹，执行前需你确认", "matched_rule": "workspace_unbound", "hard_redline": False}
 
     # smart 模式
     if in_allow and not has_shell_chain:
-        return {"decision": "allow", "reason": "智能审批模式：命中安全命令白名单", "matched_rule": "allow_list", "hard_redline": False}
-    return {"decision": "ask", "reason": "智能审批模式：白名单外命令需用户内联审批", "matched_rule": "mode:smart", "hard_redline": False}
+        return {"decision": "allow", "reason": "自动处理安全的档位：命中安全命令列表直接执行", "matched_rule": "allow_list", "hard_redline": False}
+    return {"decision": "ask", "reason": "该命令不在安全列表内，执行前先问你", "matched_rule": "mode:smart", "hard_redline": False}
 
 
 def evaluate_tool_call(
@@ -506,38 +521,45 @@ def evaluate_tool_call(
     if not requests_write:
         return {"decision": "allow", "reason": "只读操作自动放行", "risk_level": "low"}
 
-    # 写操作分 3 档处理
+    # 写操作分 4 档处理
     if resolved_mode == "plan":
         return {
             "decision": "deny",
-            "reason": f"当前处于「🔍 规划只读」模式，已阻止写入工具 {name}；请切至「🛡️ 智能审批」或「⚡ 自主推进」后再执行",
+            "reason": f"当前是「📖 只读不改」档位，已拦住写入操作 {name}；请切到其他档位后再试",
             "risk_level": "medium",
+        }
+
+    if resolved_mode == "ask":
+        return {
+            "decision": "ask",
+            "reason": f"当前是「✋ 每次都问我」档位，执行 {name} 前需要先由你确认",
+            "risk_level": "high" if name in _ALWAYS_CONFIRM_WRITE_TOOLS else "medium",
         }
 
     if name in _ALWAYS_CONFIRM_WRITE_TOOLS:
         return {
             "decision": "ask",
-            "reason": f"工具 {name} 涉及外部或持久化副作用，需要用户确认",
+            "reason": f"操作 {name} 会影响外部系统或长期任务，需要先问你",
             "risk_level": "high",
         }
 
     if name == "manage_research_project" and args.get("action") == "request_delete_archived":
         return {
             "decision": "ask",
-            "reason": "涉及项目删除确认流程，需要人工审批",
+            "reason": "涉及删除项目，需要你先确认",
             "risk_level": "high",
         }
 
     if resolved_mode == "auto":
-        return {"decision": "allow", "reason": "自主推进模式（Auto）：项目工作区内自动放行", "risk_level": "medium"}
+        return {"decision": "allow", "reason": "工作区内全自动档位：项目目录内自动放行", "risk_level": "medium"}
 
-    # smart 模式：如在用户永久白名单内直接放行，否则弹内联审批卡
+    # smart 模式：如在用户永久允许列表内直接放行，否则弹内联审批卡
     if name in set(pol.get("always_allowed_tools") or ()):
-        return {"decision": "allow", "reason": f"工具 {name} 已加入永久允许列表", "risk_level": "low"}
+        return {"decision": "allow", "reason": f"操作 {name} 已设为始终允许", "risk_level": "low"}
 
     return {
         "decision": "ask",
-        "reason": f"智能审批模式：写入工具 {name} 需要本次确认",
+        "reason": f"当前是「🛡️ 自动处理安全的」档位，写入操作 {name} 需要你点头",
         "risk_level": "medium",
     }
 
@@ -554,10 +576,10 @@ def cli_permission_flags(
     key = str(provider or "").strip().lower()
     resolved_mode = normalize_permission_mode(mode)
     effective_cwd = str(worktree_dir or workspace_dir or "").strip()
-    allow_write = resolved_mode in ("smart", "auto")
+    allow_write = resolved_mode in ("ask", "smart", "auto")
 
     if key == "minimax_code":
-        perm = {"plan": "off", "smart": "smart", "auto": "full"}[resolved_mode]
+        perm = {"plan": "off", "ask": "smart", "smart": "smart", "auto": "full"}[resolved_mode]
         flags = ["--permission", perm]
         if effective_cwd:
             flags = ["--cwd", effective_cwd, *flags]
@@ -567,12 +589,16 @@ def cli_permission_flags(
             "allow_write": allow_write,
             "sandbox": "worktree" if (resolved_mode == "auto" and worktree_dir) else "workspace",
             "flags": flags,
-            "summary": f"mcode exec --permission {perm}",
+            "summary": (
+                "mcode --permission off（只读）" if resolved_mode == "plan"
+                else "mcode acp（每次确认）" if resolved_mode == "ask"
+                else f"mcode exec --permission {perm}"
+            ),
         }
 
     if key == "codex_cli":
         sandbox = "read-only" if resolved_mode == "plan" else "workspace-write"
-        approval = "on-request" if resolved_mode == "smart" else "never"
+        approval = "on-request" if resolved_mode in ("ask", "smart") else "never"
         flags = ["-s", sandbox]
         if effective_cwd:
             flags = ["-C", effective_cwd, *flags]
@@ -583,19 +609,26 @@ def cli_permission_flags(
             "sandbox": sandbox,
             "approval_policy": approval,
             "flags": flags,
-            "summary": f"codex -s {sandbox} (approval={approval})",
+            "summary": (
+                "codex -s read-only" if resolved_mode == "plan"
+                else "codex -s workspace-write（每次确认）" if resolved_mode == "ask"
+                else f"codex -s {sandbox} (approval={approval})"
+            ),
         }
 
     if key == "claude_code":
         if resolved_mode == "plan":
             flags = ["--permission-mode", "plan", "--tools", "Read,Grep,Glob"]
-            summary = "claude --permission-mode plan --tools Read,Grep,Glob"
+            summary = "claude --permission-mode plan"
+        elif resolved_mode == "ask":
+            flags = ["--permission-mode", "default"]
+            summary = "claude --permission-mode default（每次确认）"
         elif resolved_mode == "smart":
             flags = ["--permission-mode", "default"]
             if allow_commands:
                 allowed = ",".join(f"Bash({c}:*)" for c in list(allow_commands)[:12])
                 flags += ["--allowedTools", f"Read,Grep,Glob,{allowed}"]
-            summary = "claude --permission-mode default (+ allowedTools)"
+            summary = "claude --permission-mode default (+ 安全命令)"
         else:
             flags = ["--permission-mode", "acceptEdits"]
             summary = "claude --permission-mode acceptEdits"
@@ -612,15 +645,19 @@ def cli_permission_flags(
         if resolved_mode == "plan":
             flags: List[str] = []
             tool_perm = "request-review"
-            summary = "agy (read-only allowlist + request-review)"
+            summary = "agy 只读模式"
+        elif resolved_mode == "ask":
+            flags = ["--sandbox"]
+            tool_perm = "request-review"
+            summary = "agy --sandbox（每次确认）"
         elif resolved_mode == "smart":
             flags = ["--sandbox"]
             tool_perm = "request-review"
-            summary = "agy --sandbox (request-review)"
+            summary = "agy --sandbox（安全自动+写入确认）"
         else:
             flags = ["--mode", "auto", "--sandbox"]
             tool_perm = "proceed-in-sandbox"
-            summary = "agy --mode auto --sandbox (proceed-in-sandbox)"
+            summary = "agy --mode auto --sandbox"
         return {
             "provider": key,
             "mode": resolved_mode,

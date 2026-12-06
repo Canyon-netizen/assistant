@@ -38,18 +38,59 @@ def test_hard_redlines_never_bypassed_in_auto_mode(isolated_data_dir, tmp_path):
         assert res["hard_redline"] is True
 
 
-def test_command_evaluation_across_three_modes(isolated_data_dir, tmp_path):
+def test_command_evaluation_across_four_modes(isolated_data_dir, tmp_path):
     pol = ap.load_policy()
-    # 安全白名单在 plan 与 smart 下放行
+    # 4 档位列表与 readonly 别名
+    assert ap.PERMISSION_MODES == ("plan", "ask", "smart", "auto")
+    assert len(ap.MODE_SPECS) == 4
+    assert ap.normalize_permission_mode("readonly") == "plan"
+    assert ap.normalize_permission_mode("ask") == "ask"
+    # 安全白名单在 plan 与 smart 下放行，但在 ask（每次都问我）下也先询问用户
     assert ap.evaluate_command("git status", mode="plan", workspace_dir=str(tmp_path), policy=pol)["decision"] == "allow"
+    assert ap.evaluate_command("git status", mode="ask", workspace_dir=str(tmp_path), policy=pol)["decision"] == "ask"
     assert ap.evaluate_command("pytest tests/test_a.py", mode="smart", workspace_dir=str(tmp_path), policy=pol)["decision"] == "allow"
     # 命令拼接在 smart 下需审批、plan 下拦截
     assert ap.evaluate_command("git status && rm a.txt", mode="plan", workspace_dir=str(tmp_path), policy=pol)["decision"] == "deny"
     assert ap.evaluate_command("git status && echo hi", mode="smart", workspace_dir=str(tmp_path), policy=pol)["decision"] == "ask"
-    # 白名单外普通命令：plan 拦截，smart 询问，auto 在工作区内放行
+    # 白名单外普通命令：plan 拦截，ask/smart 询问，auto 在工作区内放行
     assert ap.evaluate_command("python train.py", mode="plan", workspace_dir=str(tmp_path), policy=pol)["decision"] == "deny"
+    assert ap.evaluate_command("python train.py", mode="ask", workspace_dir=str(tmp_path), policy=pol)["decision"] == "ask"
     assert ap.evaluate_command("python train.py", mode="smart", workspace_dir=str(tmp_path), policy=pol)["decision"] == "ask"
     assert ap.evaluate_command("python train.py", mode="auto", workspace_dir=str(tmp_path), policy=pol)["decision"] == "allow"
+
+
+def test_session_archive_and_unarchive_api(isolated_data_dir, monkeypatch):
+    from app.backend import session as session_mod
+
+    store = session_mod.SessionStore(isolated_data_dir / "sessions")
+    monkeypatch.setattr(session_mod, "_store", store)
+    app = FastAPI()
+    session_mod.register_session_routes(app)
+    client = TestClient(app, base_url="http://127.0.0.1:7860")
+
+    s = store.create(title="待归档实验讨论")
+    assert s is not None
+    sid = s["id"]
+
+    # 归档
+    r1 = client.patch(f"/api/chat/sessions/{sid}/archive", json={"archived": True})
+    assert r1.status_code == 200
+    assert r1.json()["session"]["archived"] is True
+
+    # 列表按 include_archived=false 过滤、archived_only=true 返回
+    r_active = client.get("/api/chat/sessions?include_archived=false")
+    assert all(row["id"] != sid for row in r_active.json()["sessions"])
+    r_arch = client.get("/api/chat/sessions?archived_only=true")
+    assert any(row["id"] == sid and row["archived"] is True for row in r_arch.json()["sessions"])
+
+    # 取消归档
+    r2 = client.patch(f"/api/chat/sessions/{sid}/archive", json={"archived": False})
+    assert r2.status_code == 200
+    assert r2.json()["session"]["archived"] is False
+
+    # 非布尔值返回 422
+    r_bad = client.patch(f"/api/chat/sessions/{sid}/archive", json={"archived": "yes"})
+    assert r_bad.status_code == 422
 
 
 def test_workspace_boundary_and_symlink_escape_blocked(isolated_data_dir, tmp_path):
@@ -123,7 +164,22 @@ def test_harness_registry_respects_plan_smart_auto(isolated_data_dir, tmp_path):
     reg_plan = ResearchToolRegistry([write_tool], allow_write=True, permission_mode="plan", workspace_dir=str(tmp_path))
     ok, msg, _ = reg_plan.execute("write_note", {"text": "hello"})
     assert ok is False
-    assert "规划只读" in msg
+    assert "只读不改" in msg
+
+    # ask 模式：即使工具已加入 always_allowed_tools 也必须每次询问
+    ap.add_always_allowed_tool("write_note")
+    ask_approvals = []
+    reg_ask = ResearchToolRegistry(
+        [write_tool],
+        allow_write=True,
+        permission_mode="ask",
+        workspace_dir=str(tmp_path),
+        approval_callback=lambda name, args: ask_approvals.append((name, args)) or True,
+    )
+    ok_ask, _, _ = reg_ask.execute("write_note", {"text": "ask_ok"})
+    assert ok_ask is True
+    assert len(ask_approvals) == 1
+    ap.reset_policy()
 
     # smart 模式：触发审批回调
     approvals = []
@@ -142,7 +198,7 @@ def test_harness_registry_respects_plan_smart_auto(isolated_data_dir, tmp_path):
     reg_auto = ResearchToolRegistry([write_tool], allow_write=True, permission_mode="auto", workspace_dir=str(tmp_path))
     ok3, _, _ = reg_auto.execute("write_note", {"text": "auto_ok"})
     assert ok3 is True
-    assert called == ["approved", "auto_ok"]
+    assert called == ["ask_ok", "approved", "auto_ok"]
 
 
 def test_approval_broker_inline_wait_and_session_memory(isolated_data_dir):

@@ -269,6 +269,9 @@
 .v2-perm-pill[data-mode="plan"] {
   border-color: rgba(59, 130, 246, 0.45);
 }
+.v2-perm-pill[data-mode="ask"] {
+  border-color: rgba(168, 85, 247, 0.5);
+}
 .v2-perm-pill[data-mode="smart"] {
   border-color: rgba(16, 185, 129, 0.45);
 }
@@ -874,4 +877,87 @@
   justify-content: space-between;
   gap: 8px;
   flex-shrink: 0;
+}
+
+/* ── 左侧工作区对话筛选与归档样式 ── */
+.shell-conv-scope {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 6px;
+}
+.shell-conv-scope-btn {
+  flex: 1 1 auto;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--fg-dim);
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-size: 11px;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.shell-conv-scope-btn:hover {
+  color: var(--fg-strong, var(--fg));
+  background: var(--bg-hover);
+}
+.shell-conv-scope-btn.is-active {
+  background: var(--bg-input);
+  border-color: var(--accent, #4a9eff);
+  color: var(--accent-ink, var(--accent, #4a9eff));
+  font-weight: 600;
+}
+.shell-conv-proj-tag {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  color: var(--fg-dim);
+  font-size: 10px;
+  max-width: 82px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+}
+.shell-conversation-archive {
+  border: 0;
+  background: transparent;
+  color: var(--fg-dim);
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+  font-size: 11px;
+  opacity: 0;
+  transition: opacity 0.12s ease, background 0.12s ease;
+}
+.shell-conversation:hover .shell-conversation-archive,
+.shell-conversation:focus-within .shell-conversation-archive {
+  opacity: 1;
+}
+.shell-conversation-archive:hover {
+  background: var(--bg-hover);
+  color: var(--fg-strong, var(--fg));
+}
+.shell-archived-convs {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+.shell-archived-convs summary {
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 6px;
+  user-select: none;
+}
+.shell-archived-convs summary:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.shell-conversation.is-archived {
+  opacity: 0.72;
 }

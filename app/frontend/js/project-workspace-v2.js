@@ -49,6 +49,10 @@
     return window.FeatureModules ? window.FeatureModules.isEnabled('brainstorm_mindmap') : true;
   }
 
+  function isQuotaAutomationEnabled() {
+    return window.FeatureModules ? window.FeatureModules.isEnabled('quota_automation') : false;
+  }
+
   function detectActiveTabFromView() {
     const view = document.body?.dataset?.activeView || '';
     if (view === 'brainstorm') return 'brainstorm';
@@ -142,11 +146,12 @@
 
     const activeKey = detectActiveTabFromView();
     const brainstormOn = isBrainstormEnabled();
+    const automationOn = isQuotaAutomationEnabled();
     const tabs = [
       { key: 'chat', label: '💬 对话' },
       ...(brainstormOn ? [{ key: 'brainstorm', label: '🧠 思维风暴' }] : []),
       { key: 'papers', label: '📚 文献架' },
-      { key: 'minimax', label: '⚡ MiniMax 推进' },
+      ...(automationOn ? [{ key: 'minimax', label: '⚡ 后台推进' }] : []),
       { key: 'overview', label: '📋 目标与任务' },
     ];
     const stageText = STAGES[project.stage] || project.stage || '进行中';
@@ -289,7 +294,13 @@
     const mmCount = Number(mm?.doc_count || 0);
     const mmLatest = mm?.latest_docs?.[0]?.title || mm?.latest_title || '';
     const permMode = window.AgentPermissions?.getMode?.() || 'smart';
-    const permLabel = { plan: '🔍 规划只读', smart: '🛡️ 智能审批', auto: '⚡ 自主推进' }[permMode] || '🛡️ 智能审批';
+    const permLabel = {
+      plan: '📖 只读不改',
+      ask: '✋ 每次都问我',
+      smart: '🛡️ 自动处理安全的',
+      auto: '⚡ 工作区内全自动',
+    }[permMode] || '🛡️ 自动处理安全的';
+    const showAutomationCard = isQuotaAutomationEnabled() && mmCount > 0;
 
     sec.innerHTML = `
       <h2>当前项目上下文</h2>
@@ -306,9 +317,9 @@
         <div class="wo-inspector-meta">
           <span>权限：${permLabel}</span>
         </div>
-        ${mmCount > 0 ? `
+        ${showAutomationCard ? `
           <div class="wo-inspector-minimax">
-            <strong>⚡ MiniMax 产出：${mmCount} 份文档</strong>
+            <strong>⚡ 后台自动推进：${mmCount} 份产出</strong>
             ${mmLatest ? `<span>最新：${esc(mmLatest)}</span>` : ''}
             <button type="button" class="v2-quick-btn" data-inspector-action="open-minimax">查看推进详情 →</button>
           </div>

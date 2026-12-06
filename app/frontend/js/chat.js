@@ -4414,11 +4414,12 @@ const Chat = (() => {
       const ts = escapeHtml(formatTime(s.updated_at || s.created_at));
       const isCurrent = s.id === currentSessionId;
       const isPinned = Boolean(s.pinned);
+      const isArchived = Boolean(s.archived);
       const isChecked = _historySelected ? _historySelected.has(s.id) : false;
       const projLabel = s.project_id ? (projectMap.get(s.project_id) || '所属项目') : '独立对话';
       const count = Number(s.message_count) || 0;
       return `
-        <div class="history-item${isCurrent ? ' current' : ''}${isPinned ? ' is-pinned' : ''}"
+        <div class="history-item${isCurrent ? ' current' : ''}${isPinned ? ' is-pinned' : ''}${isArchived ? ' is-archived' : ''}"
              data-sid="${sid}" title="${escapeHtml(title)}"
              onclick="Chat.loadSession('${sid}')">
           <input type="checkbox" class="history-select-cb" aria-label="选择对话：${escapeHtml(title)}"
@@ -4428,6 +4429,7 @@ const Chat = (() => {
             <div class="history-title">${isPinned ? '<span class="shell-pin-mark" aria-hidden="true">📌</span>' : ''}${escapeHtml(title)}</div>
             <div class="history-meta">
               <span class="history-proj-pill${s.project_id ? ' is-project' : ''}">${escapeHtml(projLabel)}</span>
+              ${isArchived ? '<span class="history-proj-pill">📦 已归档</span>' : ''}
               <span class="dot" aria-hidden="true">·</span>
               <span class="history-count">${count} 条</span>
               <span class="dot" aria-hidden="true">·</span>
@@ -4437,6 +4439,8 @@ const Chat = (() => {
           <div class="history-actions">
             <button type="button" class="history-act${isPinned ? ' is-pinned' : ''}" title="${isPinned ? '取消置顶' : '置顶对话'}"
               onclick="event.stopPropagation(); Chat.toggleHistoryPin('${sid}', ${!isPinned})">📌</button>
+            <button type="button" class="history-act" title="${isArchived ? '取消归档（恢复对话）' : '归档对话'}"
+              onclick="event.stopPropagation(); Chat.toggleHistoryArchive('${sid}', ${!isArchived})">${isArchived ? '↶' : '📦'}</button>
             <button type="button" class="history-act" title="归类到项目"
               onclick="event.stopPropagation(); window.WorkspaceOverview?.openAssignPicker?.('${sid}', '${escapeHtml(s.project_id || '')}', this)">↗</button>
             <button type="button" class="history-act" title="导出为 Markdown"
@@ -4493,6 +4497,21 @@ const Chat = (() => {
       await window.WorkspaceOverview?.refreshConversations?.();
     } catch (e) {
       toast('置顶操作失败：' + e.message, 'warn');
+    }
+  }
+
+  async function toggleHistoryArchive(sid, archived) {
+    try {
+      const resp = await fetch(`/api/chat/sessions/${encodeURIComponent(sid)}/archive`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ archived: Boolean(archived) }),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      toast(archived ? '已归档对话' : '已取消归档', 'success');
+      await loadHistoryPanel({ reset: true });
+      await window.WorkspaceOverview?.refreshConversations?.();
+    } catch (e) {
+      toast('归档操作失败：' + e.message, 'warn');
     }
   }
 
@@ -6542,7 +6561,7 @@ const Chat = (() => {
     // C8 任务提醒等模块复用非阻塞提示，不能回落到阻塞的 alert。
     toast,
     toggleContextPopover: _toggleCtxPop, closeContextPopover: _hideCtxPop,
-    exportSession, enterProjectEmptyState, openHistoryManager, loadMoreHistory, toggleHistoryPin,
+    exportSession, enterProjectEmptyState, openHistoryManager, loadMoreHistory, toggleHistoryPin, toggleHistoryArchive,
     toggleHistorySelect, toggleHistorySelectAll, clearHistorySelection, cancelBatchDelete,
     batchAssignHistory, batchDeleteHistory, previewAutoClassifyInHistory,
     cancelAutoClassifyPreview, applyAutoClassifySelection, previewCleanupEmpty,

@@ -22,9 +22,9 @@
       name: '多池配额总控与后台自治',
       category: 'automation',
       category_label: '后台自治',
-      description: 'MiniMax / Codex / Antigravity 多池配额监控、定时任务与夜间自动新论文入库调度。',
+      description: '多池配额调度总控台、后台自动推进视图与夜间新论文自动入库策略（左侧「定时任务」始终默认可见）。',
       default_enabled: false,
-      controls: ['左侧「定时任务」入口', '多池配额总控与后台调度台'],
+      controls: ['项目顶栏可选「后台推进」视图', '多池配额总控与后台调度台'],
     },
     {
       id: 'paper_writing',
@@ -75,7 +75,7 @@
 
   const MODULE_SELECTORS = Object.freeze({
     brainstorm_mindmap: ['[data-v2-tab="brainstorm"]', '#v2-nav-brainstorm', '[data-feature-module="brainstorm_mindmap"]'],
-    quota_automation: ['#act-automations', '[data-feature-module="quota_automation"]'],
+    quota_automation: ['[data-v2-tab="minimax"]', '[data-feature-module="quota_automation"]'],
     paper_writing: ['[data-wo-nav="paper"]', 'details.p0-audit', '[data-feature-module="paper_writing"]'],
     code_workflows: ['[data-wo-nav="code"]', '[data-feature-module="code_workflows"]'],
     gpu_cluster: ['#nav-studio-gpu', '[data-feature-module="gpu_cluster"]'],
@@ -154,6 +154,8 @@
   }
 
   function apply() {
+    // 「定时任务」默认始终保留在左侧主导航中
+    setHidden(document.getElementById('act-automations'), false);
     for (const [modId, selectors] of Object.entries(MODULE_SELECTORS)) {
       const enabled = Boolean(states[modId]);
       for (const sel of selectors) {

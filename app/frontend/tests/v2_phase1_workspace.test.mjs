@@ -116,11 +116,11 @@ test('FeatureModules 默认隐藏传统工作台与顶栏高阶按钮，热开�
   await flush();
 
   const hasHidden = el => String(el.className || '').split(/\s+/).includes('fm-module-hidden');
-  // 默认态隐藏 Live Edit、Harness、GPU、定时任务、技能与旧工作台区块，且 DOM 节点仍保留
+  // 默认态隐藏 Live Edit、Harness、GPU、技能与旧工作台区块，但「定时任务」默认保持显示
   assert.ok(hasHidden(nodes.liveBtn));
   assert.ok(hasHidden(nodes.harnessBtn));
   assert.ok(hasHidden(nodes.woGpu));
-  assert.ok(hasHidden(nodes.actAuto));
+  assert.equal(hasHidden(nodes.actAuto), false, '定时任务入口应默认可见');
   assert.ok(hasHidden(nodes.woLegacy));
   assert.ok(
     nodes.modal.querySelectorAll('[data-tab]').some(n => n.dataset.tab === 'modules'),
@@ -179,12 +179,16 @@ test('AgentPermissions 渲染 3 档权限胶囊、切换模式并处理内联审
   const pill = doc.getElementById('v2-perm-pill');
   assert.ok(pill, '输入框底部应挂载权限胶囊');
   assert.equal(win.AgentPermissions.getMode(), 'smart');
-  assert.match(pill.innerHTML, /智能审批/);
+  assert.match(pill.innerHTML, /自动处理安全的/);
   assert.match(pill.innerHTML, /paper1/);
+
+  win.AgentPermissions.setMode('ask');
+  assert.equal(win.AgentPermissions.getMode(), 'ask');
+  assert.match(pill.innerHTML, /每次都问我/);
 
   win.AgentPermissions.setMode('plan');
   assert.equal(win.AgentPermissions.getMode(), 'plan');
-  assert.match(pill.innerHTML, /规划只读/);
+  assert.match(pill.innerHTML, /只读不改/);
 
   // 渲染内联审批卡片并点击「允许一次」
   const msgHost = new Element('div');
@@ -239,7 +243,7 @@ test('ProjectWorkspaceV2 渲染项目顶栏切换条、右侧检查器并检测 
       refresh: async () => {},
     },
     ProjectWorkbench: { openSection: (id, sec) => switched.push([sec, id]) },
-    FeatureModules: { isEnabled: () => true, apply() {} },
+    FeatureModules: { isEnabled: id => id === 'brainstorm_mindmap', apply() {} },
     AgentPermissions: { getMode: () => 'smart', openSettingsPanel() {} },
     ResearchShell: { toast() {} },
     fetch: async (url, opt = {}) => {
@@ -266,15 +270,15 @@ test('ProjectWorkspaceV2 渲染项目顶栏切换条、右侧检查器并检测 
   assert.match(bar.innerHTML, /coding world model/);
   assert.match(bar.innerHTML, /💬 对话/);
   assert.match(bar.innerHTML, /🧠 思维风暴/);
-  assert.match(bar.innerHTML, /⚡ MiniMax 推进/);
+  assert.doesNotMatch(bar.innerHTML, /MiniMax 推进/, '不应硬编码 MiniMax 推进按钮');
 
   const inspector = doc.getElementById('wo-project-inspector');
   assert.ok(inspector);
-  assert.match(inspector.innerHTML, /EnterCity 防撞车分析/);
   assert.match(inspector.innerHTML, /\/tmp\/cwm/);
+  assert.match(inspector.innerHTML, /自动处理安全的/);
 
-  await win.ProjectWorkspaceV2.switchProjectTab('minimax');
-  assert.deepEqual(switched[0], ['minimax', activeProj.id]);
+  await win.ProjectWorkspaceV2.switchProjectTab('papers');
+  assert.deepEqual(switched[0], ['papers', activeProj.id]);
 
   assert.equal(win.ProjectWorkspaceV2.detectArxivId('看下这篇 https://arxiv.org/abs/2501.12345v2'), '2501.12345v2');
   await win.ProjectWorkspaceV2.importArxivId('2501.12345');

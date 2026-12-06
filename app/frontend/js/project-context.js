@@ -79,7 +79,7 @@
 
   function projectSessions(projectId) {
     return sessions
-      .filter(row => row.project_id === projectId)
+      .filter(row => row.project_id === projectId && !row.archived)
       .sort((a, b) => {
         const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
         if (pinDiff) return pinDiff;
@@ -105,7 +105,7 @@
     const conversations = rows.slice(0, visibleLimit).map(row => {
       const sid = escapeHtml(String(row.id));
       const isPinned = Boolean(row.pinned);
-      return `<div class="shell-conversation shell-project-conv${row.id === activeSessionId ? ' is-active' : ''}${isPinned ? ' is-pinned' : ''}"><button type="button" data-pc-action="open-session" data-session-id="${sid}" data-project-id="${id}">${isPinned ? '<span class="shell-pin-mark" aria-hidden="true">📌</span>' : ''}<span>${escapeHtml(String(row.title || '新对话'))}</span><time>${relative(row.updated_at || row.created_at)}</time></button><button type="button" class="shell-conversation-pin${isPinned ? ' is-pinned' : ''}" data-pc-action="pin-session" data-session-id="${sid}" data-pinned="${isPinned}" title="${isPinned ? '取消置顶对话' : '置顶对话'}" aria-label="${isPinned ? '取消置顶对话' : '置顶对话'}">📌</button><button type="button" class="shell-conversation-assign" data-pc-action="move-session" data-session-id="${sid}" data-project-id="${id}" title="调整归属项目 / 移出项目" aria-label="调整归属项目 / 移出项目">↗</button><button type="button" class="shell-conversation-delete" data-pc-action="delete-session" data-session-id="${sid}" aria-label="删除对话">×</button></div>`;
+      return `<div class="shell-conversation shell-project-conv${row.id === activeSessionId ? ' is-active' : ''}${isPinned ? ' is-pinned' : ''}"><button type="button" data-pc-action="open-session" data-session-id="${sid}" data-project-id="${id}">${isPinned ? '<span class="shell-pin-mark" aria-hidden="true">📌</span>' : ''}<span>${escapeHtml(String(row.title || '新对话'))}</span><time>${relative(row.updated_at || row.created_at)}</time></button><button type="button" class="shell-conversation-pin${isPinned ? ' is-pinned' : ''}" data-pc-action="pin-session" data-session-id="${sid}" data-pinned="${isPinned}" title="${isPinned ? '取消置顶对话' : '置顶对话'}" aria-label="${isPinned ? '取消置顶对话' : '置顶对话'}">📌</button><button type="button" class="shell-conversation-archive" data-pc-action="archive-session" data-session-id="${sid}" title="归档对话" aria-label="归档对话">📦</button><button type="button" class="shell-conversation-assign" data-pc-action="move-session" data-session-id="${sid}" data-project-id="${id}" title="调整归属项目 / 移出项目" aria-label="调整归属项目 / 移出项目">↗</button><button type="button" class="shell-conversation-delete" data-pc-action="delete-session" data-session-id="${sid}" aria-label="删除对话">×</button></div>`;
     }).join('') + (rows.length > visibleLimit ? `<button type="button" class="shell-project-more" data-pc-action="project-history" data-project-id="${id}">查看本项目全部 ${rows.length} 条 →</button>` : '') || `<button type="button" class="shell-project-empty-chat" data-pc-action="new-chat" data-project-id="${id}">＋ 在此项目下开始对话</button>`;
     return `<div class="shell-project-node${pinned ? ' is-pinned' : ''}" role="none" data-project-id="${id}" data-expanded="${isExpanded}" data-active-project="${isActive}" data-pinned="${pinned}">
       <div class="shell-project-row-head" role="none">
@@ -711,6 +711,7 @@
     switch (pcAction) {
       case 'toggle-pin': return togglePinProject(projectId);
       case 'pin-session': return togglePinSession(target.dataset.sessionId, target.dataset.pinned !== 'true');
+      case 'archive-session': return window.WorkspaceOverview?.archiveSession?.(target.dataset.sessionId, true);
       case 'new-chat': return startProjectChat(projectId);
       case 'open-workbench': return openPhase(projectId);
       case 'restore-project': return restoreArchivedProject(projectId);
