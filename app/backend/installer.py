@@ -26,6 +26,7 @@ import threading
 import time
 import urllib.error
 import uuid
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from core.embed_limits import detect_backend, model_present
@@ -598,6 +599,27 @@ def list_models() -> List[Dict[str, Any]]:
         return []
 
 
+def list_local_model_records() -> List[str]:
+    """读取本机 Ollama 的模型清单文件名。"""
+    model_dir = os.environ.get("OLLAMA_MODELS")
+    root = (Path(model_dir).expanduser() if model_dir else Path.home() / ".ollama" / "models") / "manifests"
+    try:
+        root.stat()
+    except FileNotFoundError:
+        return []
+    if not root.is_dir():
+        raise NotADirectoryError(root)
+    models = []
+    for manifest in root.glob("*/*/*/*"):
+        registry, namespace, model, tag = manifest.relative_to(root).parts
+        if not manifest.is_file() or any(part.startswith(".") for part in (registry, namespace, model, tag)):
+            continue
+        prefix = "" if registry == "registry.ollama.ai" else registry + "/"
+        scope = "" if not prefix and namespace == "library" else namespace + "/"
+        models.append(f"{prefix}{scope}{model}:{tag}")
+    return sorted(models, key=str.casefold)
+
+
 def benchmark_model(name: str, prompt: str = "用一句话解释什么是梯度下降。") -> Dict[str, Any]:
     """跑一次小生成量 tok/s（A-049）。需要模型已在 ollama 里。"""
     from app.backend.chat import build_llm_client
@@ -657,7 +679,7 @@ def register_installer_routes(app) -> None:
         DELETE /api/llm/models/{name}           删除模型
         POST   /api/llm/benchmark               基准（body: {model}）
     """
-    from fastapi import Depends
+    from fastapi import Depends, HTTPException
     from app.backend.security import require_local_origin
     from app.installer.ollama import check_status, auto_install_supported
 
@@ -815,6 +837,14 @@ def register_installer_routes(app) -> None:
     @app.get("/api/llm/models")
     async def installed_models():
         return {"models": await asyncio.to_thread(list_models)}
+
+    @app.get("/api/llm/models/local")
+    async def local_model_records():
+        try:
+            models = await asyncio.to_thread(list_local_model_records)
+        except OSError as exc:
+            raise HTTPException(503, "无法读取本机的 Ollama 模型清单") from exc
+        return {"models": models}
 
     @app.delete("/api/llm/models/{name:path}", dependencies=[Depends(require_local_origin)])
     async def delete_model(name: str):

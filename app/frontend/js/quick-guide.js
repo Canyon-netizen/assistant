@@ -59,13 +59,15 @@
       ['⚡ 多模型配额调度总控 (QuotaCommandCenter)', '管理 MiniMax 5h / Codex 7d / Antigravity 4 池配额、清仓调度、边界宪章与知识库审计，顶部可一键切换 Token 效率分析与接力策略。'],
       ['👥 子智能体与小队 (SubagentSquadStudio)', '配置独立模型引擎的子智能体，组建并行分工/流水线/圆桌小队，追踪互动时间线并获取合并组队建议。'],
     ]],
-    ['侧栏与画布入口', [
-      ['侧栏顶部搜索', '按 ' + shortcut('K') + ' 搜索命令、项目和论文。'],
+    ['导航与工具', [
+      ['侧栏搜索', '按 ' + shortcut('K') + ' 搜索命令、项目和论文。'],
       ['我的项目树', '展开项目，直达当前研究阶段。'],
-      ['右上角副驾驶', '点击 ◨ 或按 ' + shortcut('L') + '，在当前页面旁打开对话。'],
+      ['更多', '打开对话历史、定时任务和 AI 副驾驶。也可以按 ' + shortcut('L') + ' 在当前页面旁打开对话。'],
+      ['工作区', '展开右栏查看项目上下文、待办和专业工作台。'],
+      ['输入区工具', '上传附件、联网搜索或切换研究模式。'],
       ['GPU', '看服务器显卡的占用和可用算力。'],
       ['SuperAgent', '看协作任务与需要你拍板的审批。'],
-      ['左下角运行引擎状态条', '查看当前模型，并展开引擎切换与专业工作台入口。'],
+      ['运行详情', '在「更多」中进入，查看索引、会话统计和服务状态。'],
       ['预算', '看 Token 预算与模型接力，管理用量并进入 4 池配额调度总控。'],
     ]],
   ];
@@ -108,8 +110,6 @@
     ['btn-settings', '配置模型、检索、快捷键和界面偏好。'],
   ]);
 
-  // 聊天重建空态时复用静态示例文案，保留学科模板定义的示例。
-  const examples = Array.from(el('empty-state')?.querySelectorAll('.suggestion-chip') || [], chip => chip.textContent);
   let dialog, tabs, panels, resetStatus, previousFocus, nativeModal;
   let tooltip, hoveredNav, focusedNav;
   let currentView;
@@ -513,56 +513,16 @@
     showViewGuide(currentView);
   }
 
-  function mountChatTips() {
-    const empty = el('empty-state');
-    if (!empty || empty.querySelector('.ra-chat-tips')) return;
-    const chips = Array.from(empty.querySelectorAll('.suggestion-chip'));
-    if (examples.length === chips.length && chips.every(chip => chip.getAttribute('onclick')?.startsWith("useSuggestion('"))) {
-      chips.forEach((chip, index) => {
-        chip.textContent = examples[index];
-        chip.setAttribute('onclick', 'useSuggestion(this.textContent)');
-      });
-    }
-    const tips = element('div', '', 'ra-chat-tips');
-    tips.setAttribute('role', 'group');
-    tips.setAttribute('aria-label', '聊天快捷技巧');
-    tips.appendChild(button('/ 调用技能', () => {
-      const input = el('input');
-      if (!input) return;
-      if (input.value.trim() !== '') {
-        input.focus();
-        toast('当前输入框已有草稿，清空后输入 / 可按名称搜索技能');
-        return;
-      }
-      input.value = '/';
-      input.focus();
-      input.setSelectionRange(input.value.length, input.value.length);
-      input.dispatchEvent(new Event('input', {bubbles: true}));
-    }));
-    tips.appendChild(button('@ 插入标记', () => window.insertMention?.()));
-    tips.appendChild(button('+ 研究模式', () => el('ag-composer-plus')?.click()));
-    tips.appendChild(button('? 使用指南', open));
-    empty.appendChild(tips);
-  }
-
   function init() {
     ensureStyles();
     mountTopbar();
     bindNav();
-    mountChatTips();
-    const messages = el('messages');
-    // 新对话和历史载入会替换空态根节点。只观察消息区的直接子节点。
-    if (messages && typeof MutationObserver === 'function') {
-      new MutationObserver(mountChatTips).observe(messages, {childList: true});
-    }
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('activity-changed', event => {
       currentView = event.detail?.name;
       if (tooltip) tooltip.hidden = true;
-      showViewGuide(currentView);
     });
     currentView = window.Chat?.currentView || document.body.dataset.activeView;
-    showViewGuide(currentView);
   }
 
   const STYLES = `

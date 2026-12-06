@@ -310,6 +310,25 @@ def _render_skill_markdown_impl(name: str, result: Any, max_chars: int = 3000) -
     if result is None:
         return "（无输出）"
 
+    if name.startswith("clawsgo_") and isinstance(result, dict) and "tables" in result:
+        def cell(value):
+            return _md_escape(value).replace("<", "&lt;").replace(">", "&gt;")
+
+        sections = [cell(result.get("summary", ""))]
+        for table in result["tables"]:
+            columns = table["columns"]
+            rows = table["rows"]
+            lines = [f"**{cell(table['title'])}**", "",
+                     "| " + " | ".join(map(cell, columns)) + " |",
+                     "| " + " | ".join(["---"] * len(columns)) + " |"]
+            lines.extend("| " + " | ".join(map(cell, row)) + " |" for row in rows[:8])
+            if len(rows) > 8:
+                lines.append(f"\n共 {len(rows)} 行，可在能力中心运行并导出完整结果。")
+            sections.append("\n".join(lines))
+        if result.get("details"):
+            sections.append("\n".join(f"- {cell(step)}" for step in result["details"]))
+        return "\n\n".join(sections)[:max_chars]
+
     # ── 列表：优先渲染成表格（论文列表天然是二维的）──
     if isinstance(result, list):
         if not result:
@@ -455,6 +474,8 @@ def _skill_summary(name: str, result: Any) -> str:
         if isinstance(result, list):
             return f"{len(result)} 条结果" if result else "无结果"
         if isinstance(result, dict):
+            if name.startswith("clawsgo_") and isinstance(result.get("summary"), str):
+                return result["summary"][:120]
             for k in ("count", "total", "valid", "title"):
                 if k in result:
                     return f"{_SKILL_FIELD_LABELS.get(k, k)}={_md_escape(result[k])[:60]}"
@@ -4529,6 +4550,14 @@ def send_message(
     """
     store = get_store()
     t0 = time.time()
+    from app.backend.skill_chat import AssetError, chat_skill
+    try:
+        selected_skill = chat_skill(message)
+    except AssetError as exc:
+        return {"session": None, "reply": "", "error": str(exc), "sources": [], "elapsed_ms": 0}
+    except OSError:
+        return {"session": None, "reply": "", "error": "无法读取技能文件，请在能力中心检查", "sources": [], "elapsed_ms": 0}
+    question = selected_skill.question if selected_skill else message
 
     session = store.append_message(session_id, role="user", content=message)
     if session is None:
@@ -4542,9 +4571,9 @@ def send_message(
     # ⚠ 2026-10-03：用 `_detailed` 而不是列表视图。原来这里调
     # `retrieve_sources()`，`rstat` 整个被丢掉 ⇒ 库不可检索与
     # 「库里确实没有」在返回体上完全一样，而界面照常显示成功。
-    search_query=build_search_query(message,prior_user_messages(session.get("messages"),exclude_last_user=True))
-    sources, rstat = retrieve_sources_detailed(search_query,**_current_request_options(message,search_query))
-    context_text = build_context_text(sources, scoped=_query_reading_scope(rstat), local_status=rstat, question=message)
+    search_query=build_search_query(question,prior_user_messages(session.get("messages"),exclude_last_user=True))
+    sources, rstat = retrieve_sources_detailed(search_query,**_current_request_options(question,search_query))
+    context_text = build_context_text(sources, scoped=_query_reading_scope(rstat), local_status=rstat, question=question)
 
     from app.backend.personal_memory import personal_context
     memory_text, memory_status = personal_context()
@@ -4555,11 +4584,12 @@ def send_message(
 
     temperature, reasoning = _generation_parameters(temperature, thinking)
     provenance = GenerationTrace()
+    messages = session.get("messages") or []
     reply, error, thinking = generate_reply_full(
-        session.get("messages") or [], temperature=temperature,
+        selected_skill.model_messages(messages) if selected_skill else messages, temperature=temperature,
         context_text=context_text, thinking=reasoning, provenance=provenance,
         project_id=project_status.get("project_id", ""),
-        **_paper_reply_options(message, sources, _query_reading_scope(rstat)))
+        **_paper_reply_options(question, sources, _query_reading_scope(rstat)))
 
     request = {"message": message, "temperature": temperature, "thinking": reasoning,
                "web_search": False, "paper_id": "", "section": "", "ccf_only": False,
@@ -4633,6 +4663,14 @@ def edit_and_regenerate(
     new_text = str(new_content or "").strip()
     if not new_text:
         return {"session": None, "reply": "", "error": "内容不能为空", "elapsed_ms": 0}
+    from app.backend.skill_chat import AssetError, chat_skill
+    try:
+        selected_skill = chat_skill(new_text)
+    except AssetError as exc:
+        return {"session": None, "reply": "", "error": str(exc), "elapsed_ms": 0}
+    except OSError:
+        return {"session": None, "reply": "", "error": "无法读取技能文件，请在能力中心检查", "sources": [], "elapsed_ms": 0}
+    question = selected_skill.question if selected_skill else new_text
 
     # 改内容 + 丢掉这条之后的全部消息（编辑即分叉，旧回复不再成立）
     session = store.edit_user_message(session_id, index, new_text)
@@ -4647,9 +4685,9 @@ def edit_and_regenerate(
     # ⚠ 2026-10-03：同 send_message —— 用 `_detailed`，别用列表视图。
     #   这一支是聊天页 ✏️「保存并重新生成」按钮走的那条路
     #   （app/frontend/js/message-edit.js 实测调的就是它）。
-    search_query=build_search_query(new_text,prior_user_messages(msgs[:index]))
-    sources, rstat = retrieve_sources_detailed(search_query,**_current_request_options(new_text,search_query))
-    context_text = build_context_text(sources, scoped=_query_reading_scope(rstat), local_status=rstat, question=new_text)
+    search_query=build_search_query(question,prior_user_messages(msgs[:index]))
+    sources, rstat = retrieve_sources_detailed(search_query,**_current_request_options(question,search_query))
+    context_text = build_context_text(sources, scoped=_query_reading_scope(rstat), local_status=rstat, question=question)
 
     from app.backend.personal_memory import personal_context
     memory_text, memory_status = personal_context()
@@ -4661,10 +4699,10 @@ def edit_and_regenerate(
     temperature, reasoning = _generation_parameters(temperature, None)
     provenance = GenerationTrace()
     reply, error, thinking = generate_reply_full(
-        session.get("messages") or [], temperature=temperature,
+        selected_skill.model_messages(msgs) if selected_skill else msgs, temperature=temperature,
         context_text=context_text, thinking=reasoning, provenance=provenance,
         project_id=project_status.get("project_id", ""),
-        **_paper_reply_options(new_text, sources, _query_reading_scope(rstat)))
+        **_paper_reply_options(question, sources, _query_reading_scope(rstat)))
 
     request = {"message": new_text, "temperature": temperature, "thinking": reasoning,
                "web_search": False, "paper_id": "", "section": "", "ccf_only": False,
@@ -5135,6 +5173,16 @@ async def stream_chat_response(
         yield _sse({"type": "error", "error": "会话写入失败"})
         return
 
+    from app.backend.skill_chat import AssetError, chat_skill
+    try:
+        selected_skill = await asyncio.to_thread(chat_skill, message) if message.lstrip().startswith("/skill") else None
+    except AssetError as exc:
+        yield _sse({"type": "error", "error": str(exc)})
+        return
+    except OSError:
+        yield _sse({"type": "error", "error": "无法读取技能文件，请在能力中心检查"})
+        return
+    question = selected_skill.question if selected_skill else message
     yield _sse({"type": "start", "session_id": session_id})
     temperature, thinking = _generation_parameters(temperature, thinking)
     generation_request = {"message": message, "temperature": temperature, "web_search": web_search,
@@ -5151,18 +5199,18 @@ async def stream_chat_response(
     # ⚠ 只改检索词怎么构造 —— 状态判定、事件时序、_papers_db_path 一个没动，
     # 下面 local_search_status 的四态上报行为与改造前完全一致。
     search_query = build_search_query(
-        message,
+        question,
         prior_user_messages(user_session.get("messages"),
                             exclude_last_user=True))
     scoped_paper = str(paper_id or "").strip()
     # 明确续读才跳过已展示块；解释或核对追问允许重看同一段原文。
     seen_chunks = (prior_shown_chunks(user_session.get("messages"), scoped_paper)
-                   if scoped_paper and wants_unseen_reading_chunks(message) else [])
+                   if scoped_paper and wants_unseen_reading_chunks(question) else [])
     sources, rstat = await asyncio.to_thread(retrieve_sources_detailed,
         search_query, paper_id=scoped_paper, section=section,
-        exclude_chunks=seen_chunks,**_current_request_options(message,search_query))
+        exclude_chunks=seen_chunks,**_current_request_options(question,search_query))
     query_scoped = _query_reading_scope(rstat)
-    context_text = build_context_text(sources, scoped=bool(scoped_paper) or query_scoped, local_status=rstat, question=message)
+    context_text = build_context_text(sources, scoped=bool(scoped_paper) or query_scoped, local_status=rstat, question=question)
     # 检索没命中时要**说出来**。
     #
     # 以前四种情况（库不存在 / 库空的 / 检索炸了 / 没命中）全部塌成
@@ -5205,7 +5253,7 @@ async def stream_chat_response(
     # 那是明确指定了工具，再额外走一遍 web_search 是浪费（还多等好几秒），
     # 而且两边的结果会打架，模型不知道以哪个为准。
     system_prompt: Optional[str] = None
-    slash = parse_slash_command(message)
+    slash = None if selected_skill else parse_slash_command(message)
     if slash is not None:
         cmd_name, cmd_args = slash
         yield _sse({"type": "skill_invoked", "name": cmd_name,
@@ -5249,7 +5297,7 @@ async def stream_chat_response(
         message_for_llm = (f"（用户运行了 /{outcome['name']} {outcome['args']}）。"
                            "请基于上面的技能结果回答。")
     else:
-        message_for_llm = message
+        message_for_llm = selected_skill.instruction if selected_skill else message
 
     # 2.45) Ultra 档：自动路由到工作流编排。
     #
@@ -5273,7 +5321,7 @@ async def stream_chat_response(
     # 以为它在某个地方起作用。
     workflow_ran = False
     workflow_refs = []
-    if slash is None and resolve_reasoning(
+    if selected_skill is None and slash is None and resolve_reasoning(
             thinking if thinking is not None else _config_reasoning_mode()) == "max":
         try:
             decision = await asyncio.to_thread(
@@ -5412,7 +5460,7 @@ async def stream_chat_response(
     #   于是「你能做什么内容呢?」这种纯元问题也被原样丢进 arXiv，
     #   实测代价 7870ms 捞回 5 条无关论文，或 8005ms 超时 0 条。
     #   判不准一律放行（见 judge_web_search_need 的代价不对称说明）。
-    need_search, need_reason = judge_web_search_need(message)
+    need_search, need_reason = judge_web_search_need(question)
 
     # 「这次没联网」的原因逐条累积，顺序固定（开关 → 工具 → 预判）。
     # 改成累积而不是 elif 链，是因为预判是**叠加**在原有三道之上的：
@@ -5442,15 +5490,15 @@ async def stream_chat_response(
         #   查下来大头不是 LLM（首条增量实测 0.89s），是这一步：arxiv 源对长
         #   中文查询会撞满超时（实测 8.01s 后返回 error）。
         #   静默的等待和卡死在界面上长得一模一样，而这一句就把它区分开了。
-        effective_query, query_note = message, ""
+        effective_query, query_note = question, ""
         if project_status.get("state") == "used":
             effective_query, query_note = await asyncio.to_thread(
-                _build_effective_web_query, message,
+                _build_effective_web_query, question,
                 project_status.get("project_id", ""), project_status.get("title", ""))
         query_details = {"query_note": query_note} if query_note else {}
         yield _sse({
             "type": "web_search_started", "query": effective_query,
-            **({"original_query": message, **query_details} if query_note else {}),
+            **({"original_query": question, **query_details} if query_note else {}),
         })
         web_payload, blog_hits = await asyncio.gather(
             asyncio.to_thread(search_web, effective_query, provider="", ccf_only=ccf_only),
@@ -5515,7 +5563,7 @@ async def stream_chat_response(
     paper_system_prompt = DEFAULT_SYSTEM_PROMPT + "\n\n" + catalog if catalog else system_prompt
 
     # 同一个明确单篇政策传给真流式和未开始输出时的兼容回退。
-    reading_options = _paper_reply_options(message, sources, bool(scoped_paper) or query_scoped, paper_system_prompt)
+    reading_options = _paper_reply_options(question, sources, bool(scoped_paper) or query_scoped, paper_system_prompt)
     if reading_options:
         system_prompt = reading_options["system_prompt"]
 
@@ -5745,7 +5793,7 @@ async def stream_chat_response(
         extra["local_search"] = notice
     if workflow_refs:
         extra["workflows"] = workflow_refs
-    extra["citation_audit"] = _citation_audit("".join(pieces) if error else reply, sources, question=message, scoped=bool(scoped_paper) or query_scoped)
+    extra["citation_audit"] = _citation_audit("".join(pieces) if error else reply, sources, question=question, scoped=bool(scoped_paper) or query_scoped)
     if error:
         extra.update(generation_status=failure_state(error, bool("".join(pieces).strip() or thinking_out)),
                      generation_error=public_failure(error).summary, generation_request=generation_request)

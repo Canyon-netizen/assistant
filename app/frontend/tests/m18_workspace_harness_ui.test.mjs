@@ -11,7 +11,7 @@ const index = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const factoryNav = index.match(/<aside id="activity"[\s\S]*?<\/aside>/)[0]
   .replace(/<([a-z]+)([^<>]*?)\/>/g, '<$1$2></$1>');
 const factoryOverview = index.match(/<aside id="workspace-overview"[\s\S]*?<\/aside>/)[0].replace(/<([a-z]+)([^<>]*?)\/>/g, '<$1$2></$1>');
-const factoryEmpty = index.match(/<div class="empty-state" id="empty-state">[\s\S]*?(?=<div class="empty-stats">)/)[0] + '</div>';
+const factoryEmpty = index.match(/<div class="empty-state" id="empty-state">[\s\S]*?\n {8}<\/div>/)[0];
 const factoryInput = index.match(/<textarea\s+id="input"[\s\S]*?<\/textarea>/)[0];
 
 // 为共享 DOM 装置补上混合文本子节点、样式优先级和原生对话框操作。

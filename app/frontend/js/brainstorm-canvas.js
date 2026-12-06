@@ -303,7 +303,7 @@
     if (sel && sel.id !== state.selectedNodeId) state.selectedNodeId = sel.id;
     const scopeLabel = state.scopeProjectId
       ? `📌 项目风暴：${state.scopeProjectTitle || '当前课题'}`
-      : '🌌 跨项目自由风暴';
+      : '思维风暴';
 
     sec.innerHTML = `
       <div class="v2-bs-root">
@@ -349,7 +349,7 @@
         ` : `
           <div class="v2-bs-empty">
             <h3>尚未建立思维风暴画布</h3>
-            <p>你可以围绕当前课题某个卡点（如防撞车策略、核心消融）展开思维脑图，或一键导入 MiniMax 后台发散出的候选新课题进行筛选、拍砖和立项。</p>
+            <p>选一个想探索的问题，展开分支、记录证据，再把成熟的方向立为课题。</p>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button type="button" class="v2-quick-btn" data-bs-act="toggle-create">＋ 创建首张思维脑图</button>
               <button type="button" class="v2-quick-btn" data-bs-act="import-minimax">⚡ 从 MiniMax 提案生成脑图</button>
@@ -454,15 +454,18 @@
     const node = (state.activeMap?.nodes || []).find(n => n.id === nodeId);
     if (!node) return;
     const prompt = `请围绕思维脑图「${state.activeMap.title}」中的节点「${node.title}」继续深入讨论并给出可执行推进方案。\n节点摘要：${node.summary || '（无）'}`;
-    hideBrainstormPanel();
     const proj = state.scopeProjectId
       ? (window.ProjectContext?.getActiveProjects?.() || []).find(p => p.id === state.scopeProjectId)
-      : window.ProjectContext?.getActiveProject?.();
+      : null;
     if (proj && window.ProjectChat?.prepare) {
       window.ProjectChat.prepare(proj);
+    } else if (typeof window.createNewSession === 'function') {
+      const sessionId = await window.createNewSession({free: true, title: '思维风暴 · ' + node.title});
+      if (!sessionId) return;
     } else {
       window.setActivity?.('chat');
     }
+    hideBrainstormPanel();
     const input = document.getElementById('input');
     if (input) {
       input.value = prompt;

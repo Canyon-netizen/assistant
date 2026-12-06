@@ -320,6 +320,30 @@ def test_create_project_from_existing_directory(setup):
     assert project['workspace_dir'] == str(path.resolve())
 
 
+def test_open_folder_reuses_the_project_and_its_canonical_directory(setup):
+    client, root = setup
+    path = root / 'workspace'
+    url = API + '/open-folder'
+    payload = {'request_id': PID, 'workspace_dir': str(path)}
+    assert client.post(url, json=payload).status_code == 422
+    assert not path.exists()
+    path.mkdir()
+    first = client.post(url, json=payload)
+    assert first.status_code == 200 and first.json()['project']['reopened'] is False
+
+    alias = root / 'workspace-alias'
+    alias.symlink_to(path, target_is_directory=True)
+    reopened = client.post(url, json={'request_id': 'b' * 32, 'workspace_dir': str(alias)})
+    assert reopened.status_code == 200
+    assert reopened.json()['project']['reopened'] is True
+    assert reopened.json()['project']['id'] == PID
+    assert reopened.json()['project']['title'] == path.name
+    assert reopened.json()['project']['workspace_dir'] == str(path.resolve())
+    assert len(client.get(API).json()['projects']) == 1
+    with projects.ProjectStore().connection() as conn:
+        assert conn.execute('SELECT COUNT(*) FROM research_projects').fetchone()[0] == 1
+
+
 @pytest.mark.parametrize('invalid', [
     {'workspace_dir': None}, {'workspace_dir': 'a' * 1025},
     {'workspace_dir': 'bad\x00path'}, {'workspace_dir': 'bad\npath'},

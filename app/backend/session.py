@@ -69,6 +69,13 @@ def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+def _task_links(session: Dict[str, Any]) -> set[str]:
+    values = session.get("research_task_ids")
+    if not isinstance(values, list):
+        return set()
+    return {value for value in values if isinstance(value, str) and re.fullmatch(r"[a-f0-9]{32}", value)}
+
+
 def contained_path(base, name):
     """规范化后验证目录边界，并拒绝符号链接逃逸。"""
     root = str(Path(base).resolve())
@@ -177,6 +184,7 @@ class SessionStore:
         archived_only: bool = False,
         include_total: bool = False,
         origin: str = "",
+        task_id: str = "",
     ) -> Any:
         """列出会话（置顶优先，其后按更新时间倒序），支持按项目/未归类/归档状态筛选与分页。"""
         if not self.dir.exists():
@@ -193,6 +201,8 @@ class SessionStore:
         for f in files:
             s = self.load(f.stem)
             if not s:
+                continue
+            if task_id and task_id not in _task_links(s):
                 continue
             session_origin = "autoresearch" if isinstance(s.get("autoresearch"), dict) else "chat"
             if origin and origin != session_origin:
@@ -321,6 +331,22 @@ class SessionStore:
         return session if self._write_session(session, touch=touch) else None
 
     @_locked
+    def set_task_link(self, session_id: str, task_id: str, linked: bool) -> None:
+        session = self.load(session_id)
+        if session is None:
+            raise KeyError("会话不存在")
+        previous = _task_links(session)
+        updated = previous | {task_id} if linked else previous - {task_id}
+        if updated == previous:
+            return
+        if updated:
+            session["research_task_ids"] = sorted(updated)
+        else:
+            session.pop("research_task_ids", None)
+        if not self._write_session(session, touch=False):
+            raise OSError("会话关联写入失败")
+
+    @_locked
     def set_pinned(self, session_id: str, pinned: bool) -> Optional[Dict[str, Any]]:
         """切换会话置顶状态，保留原更新时间。"""
         session = self.load(session_id)
@@ -435,7 +461,15 @@ class SessionStore:
         return result
 
     @_locked
-    def create(self, title: str = "", session_id: Optional[str] = None, *, research_project=None, autoresearch: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    def create(
+        self,
+        title: str = "",
+        session_id: Optional[str] = None,
+        *,
+        research_project=None,
+        autoresearch: Optional[Dict[str, Any]] = None,
+        task_origin: str = "",
+    ) -> Optional[Dict[str, Any]]:
         """新建会话。不带 title 时先留空，等首条消息再定标题。"""
         sid = _safe_id(session_id) if session_id else uuid.uuid4().hex[:16]
         if sid is None:
@@ -452,6 +486,9 @@ class SessionStore:
             session["autoresearch"] = dict(autoresearch)
         if research_project is not None:
             session['research_project'] = dict(research_project)
+        if task_origin:
+            session["task_chat_origin"] = task_origin
+            session["research_task_ids"] = [task_origin]
         return session if self.save(session) else None
 
     @_locked

@@ -5,7 +5,7 @@
  *
  * 背景（2026-10-03 源码复现 + 4 个真后端实测）
  * -------------------------------------------
- * `app/frontend/js/chat.js` 的 `loadEmptyStats()` 原来这么填这个格子：
+ * `app/frontend/js/chat.js` 的 `loadWorkspaceStats()` 原来这么填这个格子：
  *
  *     const resp = await fetch('/api/memory/stats');
  *     const longFacts = (data.long && data.long.facts) || 0;

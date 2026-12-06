@@ -4,6 +4,7 @@
   const attempts = new Map();
   let busy = false;
   let pendingProject = null;
+  let boundProjectId = '';
   const STAGE_PROMPTS = {
     literature:'请基于当前课题目标，列出最该补查的文献空白、可用检索词和筛选标准。',
     idea:'请基于当前课题目标，比较可行的研究假说，选出最值得先验证的一条。',
@@ -34,7 +35,7 @@
     if(!project){bar.hidden=true;return;}
     bar.hidden=false;
     const label=document.createElement('span');
-    label.textContent=`🧭 当前项目对话：${project.title || '未命名项目'} · 发送首条消息即自动归属本项目`;
+    label.textContent=`首条消息将归入「${project.title || '未命名项目'}」`;
     bar.appendChild(label);
     if(window.ProjectContext?.openPhase){
       const wbBtn=document.createElement('button');wbBtn.type='button';wbBtn.className='paper-scope-clear';wbBtn.textContent='项目概览';
@@ -50,6 +51,7 @@
     bar.appendChild(freeBtn);
   }
   function getPendingProject() { return pendingProject; }
+  function getProjectId() { return pendingProject?.id || boundProjectId; }
   function clearPending() {
     if(!pendingProject)return;
     pendingProject=null;
@@ -88,6 +90,9 @@
     return data.session;
   }
   function showScope(session, state='ready') {
+    const scope=session?.research_project;
+    const valid=state==='ready'&&scope&&typeof scope==='object'&&/^[a-f0-9]{32}$/.test(scope.id)&&typeof scope.title_at_bind==='string';
+    boundProjectId=valid?scope.id:'';
     const bar=scopeBar();if(!bar)return;
     if(state==='ready'&&(!session||!Object.hasOwn(session,'research_project'))&&pendingProject){
       showPendingScope(pendingProject);
@@ -99,8 +104,6 @@
     bar.textContent='';bar.hidden=state==='ready'&&(!session||!Object.hasOwn(session,'research_project'));
     if(bar.hidden)return;
     if(state!=='ready'){bar.textContent=state==='loading'?'正在确认会话的课题范围…':'会话范围尚未确认，暂不能发送；请重新打开会话。';return;}
-    const scope=session.research_project;
-    const valid=scope&&typeof scope==='object'&&/^[a-f0-9]{32}$/.test(scope.id)&&typeof scope.title_at_bind==='string';
     const label=document.createElement('span');label.textContent=valid?'🧭 课题会话：'+scope.title_at_bind+' · 每轮读取最新目标':'课题会话身份无法判读 · 本轮目标可能不可用';bar.appendChild(label);
     if(valid&&scope.literature){
       const note=document.createElement('span');
@@ -171,5 +174,5 @@
       await window.Chat.loadSessions();
     } finally {clearTimeout(timer);busy=false;}
   }
-  window.ProjectChat={start,prepare,clearPending,getPendingProject,materializePending,promptForStage,showScope,mountStatus};
+  window.ProjectChat={start,prepare,clearPending,getPendingProject,getProjectId,materializePending,promptForStage,showScope,mountStatus};
 })();

@@ -272,6 +272,25 @@ class ProjectStore:
                     raise ValueError('工作区文件夹不存在，请先选择已有目录或勾选自动创建文件夹')
             return dict(result, replayed=False)
 
+    def open_folder(self, body):
+        values = fields(body, creating=True)
+        folder = values.get('workspace_dir')
+        if values.get('create_folder') or not folder or not Path(folder).is_dir():
+            raise ValueError('请选择已经存在的本地文件夹')
+        with self.connection() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            row = conn.execute(
+                """SELECT * FROM research_projects WHERE workspace_dir=?
+                   ORDER BY (status='active') DESC, updated_at DESC, id LIMIT 1""",
+                (folder,),
+            ).fetchone()
+            if row is None:
+                return dict(self.create(body, connection=conn), reopened=False)
+            project = _project(row)
+            if project['status'] != 'active':
+                raise ProjectConflict('这个文件夹已关联归档项目，请在「我的项目」中恢复后打开')
+            return dict(project, reopened=True)
+
     def _insert(self, conn, pid, values, digest):
         if conn.execute('SELECT count(*) FROM research_projects').fetchone()[0] >= MAX_PROJECTS:
             raise ValueError(f'最多保存 {MAX_PROJECTS} 个项目（含归档）')
@@ -745,6 +764,10 @@ def register_research_project_routes(app, *, folder_picker=None):
             return dict(cancelled=not path, path=path, name=Path(path).name if path else '')
 
         return call(pick)
+
+    @app.post('/api/research-projects/open-folder', dependencies=[Depends(require_local_origin)])
+    def open_folder(body: dict):
+        return call(lambda: {'project': ProjectStore().open_folder(body)})
 
     @app.get('/api/research-projects/{project_id}')
     def read_project(project_id: str):

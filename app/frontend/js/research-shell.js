@@ -311,7 +311,9 @@
       body=(showNote?`<p class="shell-today-note">${esc(note)}</p>`:'')
         +(key==='must_read' && section.data_date?`<p class="shell-today-note">数据日期 ${esc(section.data_date)}</p>`:'')
         +(section.items.length?render(section.items):hint(emptyText));
-      if(key==='must_read' && !section.items.length)body=`<div class="shell-today-compact">${body}</div>`;
+      if(!section.items.length && (key==='must_read' || section.status==='ok')) {
+        body=`<div class="shell-today-compact">${body}</div>`;
+      }
     }
     const browse=key==='must_read'?'去看全部':key==='blog_picks'?'全部博客 →':'';
     return `<section class="shell-card shell-today-section" data-today-section="${key}"><div class="shell-card-head"><h2>${title}${size}</h2>${browse?button('discovery',browse):''}</div>${body}</section>`;
@@ -389,7 +391,10 @@
   }
   function paintToday() {
     const host=el('shell-today');if(!host)return;
-    if(!el('shell-today-copilot'))host.innerHTML='<div id="shell-today-copilot"></div><div id="shell-today-sections"></div>';
+    if(!el('shell-today-copilot'))host.innerHTML=`
+      <div id="shell-today-sections"></div>
+      <details class="shell-home-fold"><summary>阅读推荐</summary><div id="shell-today-reading"></div></details>
+      <details class="shell-home-fold"><summary>研究建议</summary><div id="shell-today-copilot"></div></details>`;
     const copilot=el('shell-today-copilot');
     if(host.todayState!==state.today || host.projectState!==state.projects || host.activeProjectId!==currentFocusProject()?.id ||
       (state.today?.sections?.in_progress?.status!=='ok' && copilot.taskState!==state.tasks)){
@@ -401,12 +406,14 @@
     if(host.todayState===state.today && host.projectState===state.projects)return;
     host.todayState=state.today;host.projectState=state.projects;
     const columns=el('shell-today-sections');
-    columns.innerHTML=(state.today?.sections?.daily_todos?dailyTodosSection(state.today.sections.daily_todos):'')+todaySection('must_read','今日必读',items=>`<div class="shell-today-papers">${items.slice(0,5).map(p=>`<div>${window.PaperCard.html({...p,analysis:p.analysis||{why:p.why}},{compact:true,feedback:true})}${p.id?`<div class="shell-today-paper-actions">${button('read-paper','📖 精读',`data-paper-id="${esc(p.id)}"`)}${button('paper','在库里打开',`data-paper-id="${esc(p.id)}"`)}</div>`:''}</div>`).join('')}</div>`,'今天没有要先看的论文')
-      +(state.today?.sections?.blog_picks?todaySection('blog_picks','📰 今日精选博客',blogCards,'今天没有精选博客'):'')
+    columns.innerHTML=(state.today?.sections?.daily_todos?dailyTodosSection(state.today.sections.daily_todos):'')
       +`<div class="shell-home-grid">${todaySection('waiting','在等你决定',items=>items.map(item=>`<button type="button" class="shell-status-card" data-home-action="tasks"><strong>${esc(item.title)}</strong><span>来自：${esc(item.from)}</span><span>要你做什么：${esc(item.ask)}</span>${item.since?`<span>从 ${esc(sinceDate(item.since))} 起</span>`:''}</button>`).join(''),'当前没有待决定事项')}
       ${todaySection('in_progress','进行中',items=>items.map(item=>`<article class="shell-status-card"><strong>${esc(item.title)}</strong><p>在哪：${esc(item.where)}</p><p>状态：${esc(item.state)}</p></article>`).join(''),'当前没有进行中的事项')}</div>`;
+    const reading=el('shell-today-reading');
+    reading.innerHTML=todaySection('must_read','今日必读',items=>`<div class="shell-today-papers">${items.slice(0,5).map(p=>`<div>${window.PaperCard.html({...p,analysis:p.analysis||{why:p.why}},{compact:true,feedback:true})}${p.id?`<div class="shell-today-paper-actions">${button('read-paper','精读',`data-paper-id="${esc(p.id)}"`)}${button('paper','在库里打开',`data-paper-id="${esc(p.id)}"`)}</div>`:''}</div>`).join('')}</div>`,'今天没有要先看的论文')
+      +(state.today?.sections?.blog_picks?todaySection('blog_picks','今日精选博客',blogCards,'今天没有精选博客'):'');
     const projects=(state.projects?.rows||[]).map(({id,title})=>({id,title}));
-    columns.querySelectorAll('.pf-host').forEach(node=>window.PaperFeedback.mount(node,{paperId:node.dataset.pfPaper,projects}));
+    reading.querySelectorAll('.pf-host').forEach(node=>window.PaperFeedback.mount(node,{paperId:node.dataset.pfPaper,projects}));
   }
   function coveredTodayTasks() {
     const ids=new Set(), titles=new Set();
@@ -430,23 +437,25 @@
   function paint() {
     const host=el('research-home');if(!host)return;
     if(!el('shell-home-saved'))host.innerHTML=`
-      <div class="shell-page-head"><div><div class="shell-eyebrow">个人研究空间</div><div class="shell-today-title"><h1>今天</h1><span class="shell-today-date">${todayDateLabel()}</span></div><p>先定下今天要推进的事，再处理文献、博客与课题进展。</p></div><div class="shell-head-actions">${button('new-project','＋ 新项目')}${button('chat','打开对话')}${button('refresh','刷新')}${button('onboarding', '✨ 新手配置','aria-label="新手引导"')}${button('quick-guide','? 使用指南','aria-label="? 指南"')}</div></div>
+      <div class="shell-page-head"><div class="shell-today-title"><h1>今天</h1><span class="shell-today-date">${todayDateLabel()}</span></div><div class="shell-head-actions">${button('refresh','刷新')}${button('quick-guide','使用指南','aria-label="使用指南"')}</div></div>
       <div id="shell-today"></div>
-      <section id="shell-capabilities" class="shell-capabilities" aria-label="当前能力">
-        <details class="shell-cap-drawer">
-          <summary class="shell-cap-summary">
-            <span class="shell-cap-title">系统能力</span>
-            <span class="shell-cap-pills"></span>
-            <span class="shell-cap-toggle"><span class="shell-cap-expand">展开详情</span><span class="shell-cap-collapse">收起详情</span></span>
-          </summary>
-          <div class="shell-capabilities-grid"></div>
-        </details>
-      </section>
-      <div id="shell-home-saved"></div>`;
+      <details class="shell-home-fold">
+        <summary>项目进展与运行记录</summary>
+        <div id="shell-home-saved"></div>
+        <section id="shell-capabilities" class="shell-capabilities" aria-label="当前能力">
+          <details class="shell-cap-drawer">
+            <summary class="shell-cap-summary">
+              <span class="shell-cap-title">系统能力</span>
+              <span class="shell-cap-pills"></span>
+              <span class="shell-cap-toggle"><span class="shell-cap-expand">展开详情</span><span class="shell-cap-collapse">收起详情</span></span>
+            </summary>
+            <div class="shell-capabilities-grid"></div>
+          </details>
+        </section>
+      </details>`;
     paintToday();
     paintCapabilities();
-    const hasActivity=Boolean((state.projects?.rows?.length>0)||(state.runs?.rows?.length>0));
-    const quickstartOpen=quickstartChoice ?? !hasActivity;
+    const quickstartOpen=quickstartChoice === true;
     let coveredTasks=0;
     const tasksMarkup=content('tasks',rows=>{
       const {remaining,covered}=filterPendingTasks(rows);
@@ -478,7 +487,7 @@
       <section class="shell-card"><div class="shell-card-head"><div><h2>最近研究产物</h2><p>已保存的论文、报告与复核产物</p></div></div>${content('artifacts',rows=>window.ProjectArtifacts.cards(rows,true),'还没有登记的研究产物')}</section>
       <section class="shell-card shell-runs"><div class="shell-card-head"><div><h2>最近执行记录</h2><p>查看执行记录与产物，再核对科研证据。</p></div>${button('runs','全部运行 →')}</div>
         ${content('runs',rows=>rows.map(r=>`<button class="shell-run-row" data-home-action="run" data-run-id="${esc(r.run_id)}"><strong>${esc(r.name)}</strong><span class="shell-pill${['failed','interrupted','partial'].includes(r.status)?' shell-pill--warn':''}">${esc(RUNS[r.status])}</span><span>${r.steps.filter(s=>s.output_path).length} 个产物引用</span><time>${esc(date(r.started_at))}</time><span aria-hidden="true">→</span></button>`).join(''),'还没有工作流运行记录，运行后可在这里回看产物（尚无保存的运行）')}
-      </section><p class="shell-home-note">按自己的节奏推进，研究进展会保存在这里。</p>`;
+      </section>`;
   }
   async function request(url, envelope=true) {
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
@@ -590,9 +599,6 @@
         case 'quick-guide':
           if(typeof window.QuickGuide?.open==='function')return await window.QuickGuide.open();
           return toast('使用指南模块未加载，可按 ⌘K 搜索功能或前往设置。');
-        case 'onboarding':
-          if(document.getElementById('onboarding-modal') && typeof window.openOnboarding==='function')return await window.openOnboarding?.();
-          return toast('新手配置向导暂未就绪，可前往设置配置模型和飞书机器人。');
         case 'new-project':
           if(typeof window.ProjectContext?.openNewProject==='function')return await window.ProjectContext.openNewProject();
           return await window.ProjectWorkbench?.open?.();
@@ -665,6 +671,9 @@
     const focusInSidebar = el('activity')?.contains?.(document.activeElement);
     const focusOnToggle = document.activeElement === el('shell-nav-toggle');
     if (narrowSidebar?.matches) {
+      if (opening && el('workspace-overview-toggle')?.getAttribute('aria-expanded') === 'true') {
+        window.WorkspaceOverview?.setOpen?.(false);
+      }
       document.body?.classList?.toggle?.('shell-nav-open', opening);
     } else {
       sidebarCollapsed = !opening;
@@ -715,6 +724,26 @@
   function composerIcon(path) {
     return `<svg class="ag-composer-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
   }
+  function setupWorkspaceMenu() {
+    const menu = el('workspace-more');
+    const trigger = el('workspace-more-toggle');
+    if (!menu || !trigger) return;
+    menu.addEventListener('click', event => {
+      if (!event.target.closest?.('#workspace-more-actions button')) return;
+      menu.open = false;
+      trigger.focus();
+    }, true);
+    menu.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || event.isComposing || !menu.open) return;
+      event.preventDefault();
+      menu.open = false;
+      trigger.focus();
+    });
+    document.addEventListener('click', event => {
+      if (menu.open && !menu.contains(event.target)) menu.open = false;
+    }, true);
+    window.addEventListener('activity-changed', () => { menu.open = false; });
+  }
   function setupAntigravityComposer() {
     const wrap = el('composer')?.querySelector('.composer-wrap');
     const toolbar = wrap?.querySelector('.composer-toolbar');
@@ -734,7 +763,7 @@
     plus.setAttribute('aria-haspopup', 'menu');
     plus.setAttribute('aria-expanded', 'false');
     plus.setAttribute('aria-controls', 'ag-plus-menu');
-    plus.innerHTML = composerIcon('M12 5v14 M5 12h14');
+    plus.innerHTML = composerIcon('M12 5v14 M5 12h14') + '<span>工具</span>';
 
     const menu = document.createElement('div');
     menu.id = 'ag-plus-menu';
@@ -746,6 +775,10 @@
     academic.type = 'button';
     academic.dataset.agAction = 'academic-plugins';
     academic.setAttribute('aria-controls', 'chat-academic-plugins');
+    const localSkills = document.createElement('button');
+    localSkills.type = 'button';
+    localSkills.dataset.agAction = 'local-skills';
+    localSkills.addEventListener('click', () => window.AssetStudio?.open?.({tab:'catalog', filter:'enabled'}));
 
     const badges = document.createElement('div');
     badges.className = 'ag-active-modes';
@@ -756,8 +789,10 @@
         [el('btn-attach'), '附件', '记录本地文件名作为对话参考', 'M9 12l5-5a3 3 0 014 4l-8 8a4 4 0 01-6-6l8-8'],
         [el('btn-mention'), '引用文件或技能', '在输入框插入 @ 标记（调技能请直接输入 /）', 'M16 12a4 4 0 11-8 0 4 4 0 018 0v2a2 2 0 004 0v-2a8 8 0 10-3 6'],
         [academic, '学术插件', '审稿、引用核查、润色等一键指令', 'M9 3h6 M10 3v6l-5 9a2 2 0 002 3h10a2 2 0 002-3l-5-9V3 M8 14h8'],
+        [localSkills, '本机技能', '为这轮对话选一个已启用的技能', 'M12 3L4 14h7l-1 7 10-12h-7z'],
       ]],
       ['研究模式', [
+        [web, '联网搜索', '发送前检索设置中选择的资料源', 'M21 12a9 9 0 11-18 0 9 9 0 0118 0Z M3 12h18 M12 3a15 15 0 010 18 15 15 0 010-18Z', '联网搜索'],
         [el('btn-mode-designer'), '方案生成', '生成多套候选方案并手动评分对比（⌘⇧D）', 'M12 5H5v14h14v-7 M10 14l1-4 7-7 3 3-7 7-4 1Z', '方案生成'],
         [el('btn-multi-option'), '多方案对比', '生成 2–4 套思路并排比较或融合', 'M4 5h6v14H4z M14 5h6v14h-6z'],
         [el('ccf-only-toggle'), '只看 CCF A 类', '联网查资料时仅保留顶会顶刊', 'M4 6h16l-6 7v5l-4 2v-7L4 6Z', '只看 A'],
@@ -790,12 +825,6 @@
       }
       menu.appendChild(group);
     }
-    const foot = document.createElement('div');
-    foot.className = 'ag-menu-foot';
-    foot.textContent = '提示：在输入框开头键入 / 可按名称搜索技能';
-    menu.appendChild(foot);
-
-    web.innerHTML = composerIcon('M21 12a9 9 0 11-18 0 9 9 0 0118 0Z M3 12h18 M12 3a15 15 0 010 18 15 15 0 010-18Z') + '<span>联网</span>';
     const caret = document.createElement('span');
     caret.className = 'ag-config-caret';
     caret.setAttribute('aria-hidden', 'true');
@@ -805,7 +834,7 @@
     send.setAttribute('aria-label', send.title);
 
     // 直接移动节点，保留聊天模块已绑定的监听器和状态。
-    controls.insertBefore(plus, web);
+    controls.insertBefore(plus, controls.firstChild);
     controls.append(config, configPanel, menu);
     bar.querySelector('.left').replaceWith(controls);
     wrap.insertBefore(badges, bar);
@@ -815,16 +844,17 @@
 
     function syncModes() {
       for (const {control, badge} of modes) {
-        const on = control.classList.contains('mode-active') || control.dataset.on === '1';
+        const on = control === web ? Boolean(web.checked) : control.classList.contains('mode-active') || control.dataset.on === '1';
         control.setAttribute('aria-checked', String(on));
         if (!on && document.activeElement === badge) plus.focus();
         badge.hidden = !on;
+        if (control === web) badge.title = web.title;
       }
       badges.hidden = modes.every(({badge}) => badge.hidden);
     }
     if (typeof MutationObserver === 'function') {
       new MutationObserver(syncModes).observe(menu, {
-        subtree: true, attributes: true, attributeFilter: ['class', 'data-on'],
+        subtree: true, attributes: true, attributeFilter: ['class', 'data-on', 'title'],
       });
     }
     syncModes();
@@ -920,6 +950,7 @@
       event.preventDefault();
       if (!event.repeat) toggleSidebar();
     });
+    setupWorkspaceMenu();
     setupAntigravityComposer();
     // 配置模块会写入全名；头像只显示首字，完整名称继续在其 title 内。
     const avatar=el('activity-profile');
@@ -927,6 +958,6 @@
       const syncAvatar=()=>{if(avatar.textContent.length>1)avatar.textContent=avatar.textContent.slice(0,1).toUpperCase();};
       new MutationObserver(syncAvatar).observe(avatar,{childList:true,characterData:true,subtree:true});syncAvatar();
     }
-    window.Chat.setActivity('home');
+    window.Chat.setActivity(window.Chat.currentView || 'chat');
   });
 })();

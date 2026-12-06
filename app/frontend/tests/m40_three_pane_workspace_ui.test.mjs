@@ -26,7 +26,7 @@ export function harness({width = 1200, stored, fail, activeProjects = [], sessio
   const el = document.getElementById = id => document.querySelector('#' + id);
   document.body.classList.toggle = (name, force) => document.body.classList[force ? 'add' : 'remove'](name);
   Element.prototype.getAttribute = function (name) { return this[name] ?? null; };
-  const events = new Map(), storage = new Map(stored === undefined ? [] : [['ra_overview_open_v1', stored]]);
+  const events = new Map(), storage = new Map(stored === undefined ? [['ra_overview_open_v1', 'true']] : [['ra_overview_open_v2', stored]]);
   const calls = [], requests = [];
   let project;
   class FixedDate extends Date { static now() { return NOW; } }
@@ -58,6 +58,8 @@ export function harness({width = 1200, stored, fail, activeProjects = [], sessio
 test('三栏静态结构、分层 CSS 与标准断点契约', () => {
   const main = fragment('main', 'main');
   for (const id of ['workspace-header', 'workspace-breadcrumb', 'workspace-issue-btn', 'workspace-overview-toggle']) assert.ok(main.includes(`id="${id}"`));
+  assert.match(main, /id="act-autoresearch"[^>]*onclick="window\.QuotaCommandCenter\?\.open\?\.\(\{initialTab:'harvester'\}\)"/);
+  assert.match(main, /id="act-feature-modules"[^>]*onclick="window\.FeatureModules\?\.openSettingsPanel\?\.\(\)"/);
   assert.ok(fragment('aside', 'activity'));
   assert.ok(fragment('aside', 'workspace-overview'));
   assert.doesNotMatch(html, /\bid="tabbar"/);
@@ -109,25 +111,27 @@ test('最近对话接口失败时显示降级提示', async () => {
 test('面包屑随视图、项目和会话事件更新', async () => {
   const h = harness(); await settle();
   const text = () => h.el('workspace-breadcrumb').textContent;
-  assert.equal(text(), '科研工作区 / 今天');
+  assert.equal(text(), '新对话');
   h.emit('activity-changed', {name: 'papers'});
-  assert.equal(text(), '科研工作区 / 知识库');
+  assert.equal(text(), '知识库');
   h.project({name: '量子课题'}); h.emit('ra:project-changed');
-  assert.equal(text(), '量子课题 / 知识库');
+  assert.equal(text(), '知识库');
+  h.emit('activity-changed', {name: 'reading'});
+  assert.equal(text(), '量子课题 / 文献与精读');
   h.emit('activity-changed', {name: 'chat'});
   h.emit('ra:session-changed', {sessionId: 'new', title: '推导讨论'});
-  assert.equal(text(), '量子课题 / 推导讨论');
+  assert.equal(text(), '推导讨论');
   await settle();
   h.project(null); h.emit('ra:project-changed');
-  assert.equal(text(), '科研工作区 / 推导讨论');
+  assert.equal(text(), '推导讨论');
   h.emit('ra:session-changed', {});
-  assert.equal(text(), '科研工作区 / 新对话');
+  assert.equal(text(), '新对话');
   h.api.updateBreadcrumb();
-  assert.equal(text(), '科研工作区 / 新对话');
+  assert.equal(text(), '新对话');
   await settle();
 });
 
-for (const [width, stored, initial] of [[1200, undefined, true], [1023, undefined, false], [1024, undefined, true], [1200, 'false', false], [800, 'true', true]]) {
+for (const [width, stored, initial] of [[1200, undefined, false], [1023, undefined, false], [1024, undefined, false], [1200, 'false', false], [800, 'true', true]]) {
   test(`Overview 折叠同步与持久化 width=${width} stored=${stored}`, async () => {
     const h = harness({width, stored}); await settle();
     const check = open => {
@@ -135,19 +139,23 @@ for (const [width, stored, initial] of [[1200, undefined, true], [1023, undefine
       assert.equal(h.document.body.className.split(' ').includes('overview-collapsed'), !open);
       assert.equal(h.el('workspace-overview').hidden, !open);
       assert.equal(h.el('workspace-overview-toggle').getAttribute('aria-expanded'), String(open));
-      assert.equal(h.storage.get('ra_overview_open_v1'), String(open));
+      assert.equal(h.storage.get('ra_overview_open_v2'), String(open));
     };
     check(initial); h.api.toggle(); check(!initial);
     h.api.setOpen(initial); check(initial);
     h.api.toggle(false); check(false);
     h.api.setOpen(false); check(false);
-    const restored = harness({width, stored: h.storage.get('ra_overview_open_v1')});
+    const restored = harness({width, stored: h.storage.get('ra_overview_open_v2')});
     await settle(); assert.equal(restored.api.getState().open, false);
   });
 }
 
-test('Overview 独立数据源渲染、过滤和点击跳转', async () => {
-  const h = harness(); await settle(); await h.api.refresh();
+test('工作区收起时只读对话，打开后加载三组状态并可跳转', async () => {
+  const h = harness(); await settle();
+  assert.deepEqual(h.requests, ['/api/chat/sessions?limit=100']);
+  h.api.openDiagnostics();
+  await settle();
+  assert.equal(h.el('workspace-diagnostics').open, true);
   for (const url of Object.keys(defaults)) assert.ok(h.requests.includes(url), url);
   assert.equal(h.el('overview-todos-count').textContent, '4');
   assert.equal(h.el('overview-bg-count').textContent, '1');
@@ -173,7 +181,7 @@ test('审批接口故障时待办与后台任务仍独立可用', async () => {
   assert.doesNotMatch(h.el('overview-bg-list').textContent, /无法读取/);
 });
 
-test('三栏顶栏隐藏旧对话历史角标避免遮挡面包屑，并与副驾驶图标等高对齐（refs #27）', () => {
+test('顶栏避免重复入口，副驾驶收纳在更多操作', () => {
   const shellCss = read('../css/research-shell.css');
   const copilotJs = read('../js/copilot-drawer.js');
 
@@ -187,7 +195,7 @@ test('三栏顶栏隐藏旧对话历史角标避免遮挡面包屑，并与副�
   );
   assert.match(
     shellCss,
-    /body:not\(\.copilot-docked\)\s+\.workspace-header-actions\s*\{\s*padding-right:\s*32px;\s*\}/,
+    /\.workspace-more:not\(\[open\]\) > \.workspace-more-actions\s*\{\s*display:\s*none;/,
   );
   assert.match(
     shellCss,
@@ -195,10 +203,10 @@ test('三栏顶栏隐藏旧对话历史角标避免遮挡面包屑，并与副�
   );
   assert.match(
     copilotJs,
-    /#main:has\(> #workspace-header\) > #shell-copilot-toggle\.shell-corner-btn--right\s*\{[^}]*inset-block-start:\s*calc\(\(40px - 1px - 28px\) \/ 2\);[^}]*inset-inline:\s*auto 14px;/,
+    /const moreTools = el\('workspace-more-tools'\)[\s\S]*moreTools\.appendChild\(toggleButton\)/,
   );
   assert.match(
     copilotJs,
-    /#main:has\(> #workspace-header\) > #shell-copilot-toggle\.shell-corner-btn--right svg\s*\{[^}]*width:\s*16px;[^}]*height:\s*16px;/,
+    /closedMenu \? el\('workspace-more-toggle'\) : toggleButton/,
   );
 });

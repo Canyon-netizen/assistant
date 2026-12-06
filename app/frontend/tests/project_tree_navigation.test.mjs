@@ -94,9 +94,11 @@ export function harness({ storage = new Map(), projects = activeProjects, early 
       if (dialog && url === '/api/research-projects/pick-folder') {
         return { ok: true, json: async () => ({ status: 'ok', path: '/work/chosen/', name: 'chosen' }) };
       }
-      if (dialog && url === '/api/research-projects' && options.method === 'POST') {
+      if (dialog && ['/api/research-projects','/api/research-projects/open-folder'].includes(url) && options.method === 'POST') {
         if (response.createError) return { ok: false, status: 422, json: async () => ({ detail: response.createError }) };
         const { request_id, title, workspace_dir, objective, stage } = JSON.parse(options.body);
+        const reused = url.endsWith('/open-folder') && response.projects.find(project=>project.workspace_dir===workspace_dir);
+        if(reused)return {ok:true,json:async()=>({status:'ok',project:{...reused,reopened:true}})};
         const project = { id: request_id, title, workspace_dir, objective, stage, status: 'active' };
         response.projects = [...response.projects, project];
         return { ok: true, json: async () => ({ status: 'ok', project }) };
@@ -139,7 +141,7 @@ export function harness({ storage = new Map(), projects = activeProjects, early 
   };
 }
 
-test('立即显示骨架，初始化只拉取一次，校验项目并默认展开首个活跃项目', async () => {
+test('立即显示骨架，初始化只拉取一次，默认选择首个项目并收起项目树', async () => {
   const h = harness({ projects: [
     { ...activeProjects[0], id: FIRST + '\n' },
     { ...activeProjects[0], id: 'z'.repeat(32) },
@@ -161,7 +163,7 @@ test('立即显示骨架，初始化只拉取一次，校验项目并默认展�
   assert.equal(h.api.getActiveId(), FIRST);
   assert.equal(h.storage.get(ACTIVE_KEY), FIRST);
   assert.equal(h.node(FIRST).dataset.activeProject, 'true');
-  assert.equal(h.node(FIRST).dataset.expanded, 'true');
+  assert.equal(h.node(FIRST).dataset.expanded, 'false');
   assert.equal(h.node(SECOND).dataset.expanded, 'false');
   assert.equal(h.node(FIRST).querySelector('.shell-stage-pill').textContent, '调研');
   assert.equal(h.node(SECOND).querySelector('.shell-stage-pill').textContent, '评审');
@@ -173,7 +175,7 @@ test('立即显示骨架，初始化只拉取一次，校验项目并默认展�
 });
 
 test('等待 DOMContentLoaded 并恢复上次选择，已删除项目回退到首个活跃项目', async () => {
-  const h = harness({ early: true, storage: new Map([[ACTIVE_KEY, SECOND]]) });
+  const h = harness({ early: true, storage: new Map([[ACTIVE_KEY, SECOND], [EXPANDED_KEY, JSON.stringify([SECOND])]]) });
   assert.equal(h.requests.length, 0);
   await h.ready();
   assert.equal(h.api.getActiveId(), SECOND);
@@ -187,6 +189,7 @@ test('等待 DOMContentLoaded 并恢复上次选择，已删除项目回退到�
 test('展开按钮只切换展开状态并持久化，重载后保留手动折叠', async () => {
   const h = harness();
   await h.ready();
+  await h.node(FIRST).querySelector('.shell-project-caret').emit('click');
   await h.node(SECOND).querySelector('.shell-project-caret').emit('click');
   assert.equal(h.api.getActiveId(), FIRST);
   assert.equal(h.node(SECOND).querySelector('.shell-project-trigger').getAttribute('aria-expanded'), 'true');
@@ -418,7 +421,7 @@ test('单表单打开已有文件夹支持历史目录组合框下拉筛选与�
   const el = id => modal.querySelector('#pc-' + id);
   await setImmediate();
   assert.equal(el('create-folder').checked, false);
-  assert.equal(el('project-submit').textContent, '打开为项目');
+  assert.equal(el('project-submit').textContent, '打开工作区');
   assert.equal(el('dir-menu').hidden, true);
 
   // 点击下拉箭头展开历史/候选目录菜单（不再平铺胶囊）
@@ -451,13 +454,20 @@ test('单表单打开已有文件夹支持历史目录组合框下拉筛选与�
   assert.equal(el('project-dir').value, '/work/chosen/');
   assert.equal(el('project-title').value, 'chosen');
   await el('project-form').emit('submit');
-  const body = JSON.parse(h.requests.find(r => r.url === '/api/research-projects' && r.method === 'POST').body);
+  const body = JSON.parse(h.requests.find(r => r.url === '/api/research-projects/open-folder' && r.method === 'POST').body);
   assert.deepEqual(body, { request_id: body.request_id, title: 'chosen', workspace_dir: '/work/chosen/',
     create_folder: false, objective: '', stage: 'literature' });
   assert.equal(h.document.getElementById('ra-new-project-modal'), null);
   assert.equal(h.api.getActiveProject().id, body.request_id);
   assert.equal(h.storage.get('ra_project_workdir_' + body.request_id), body.workspace_dir);
   assert.deepEqual(h.calls, [['projects', body.request_id]]);
+
+  const reopened = await h.api.openNewProject({ mode: 'open' });
+  const pick = reopened.querySelector('#pc-pick-dir-btn');
+  await pick.emit('click', { target: pick });
+  await reopened.querySelector('#pc-project-form').emit('submit');
+  assert.equal(h.api.getActiveProject().id, body.request_id);
+  assert.deepEqual(h.calls, [['projects', body.request_id], ['projects', body.request_id]]);
 });
 
 test('项目置顶切换调用 PATCH 并刷新排序，点击项目直接进入项目对话', async () => {

@@ -148,6 +148,22 @@ def test_skill_info_missing_returns_404_json_response(monkeypatch):
     assert ok.json() == {"name": "known_skill", "description": "ok"}
 
 
+def test_skill_list_details_are_opt_in(monkeypatch):
+    from skills import router_registry
+
+    registry = router_registry.SkillRouterRegistry()
+    registry.register("json_format", lambda: {}, {"description": "格式化 JSON"})
+    monkeypatch.setattr(router_registry, "init_router_registry", lambda: registry)
+    client = TestClient(server.create_app())
+    item = {"name": "json_format", "category": "data"}
+
+    assert client.get("/api/skills/list").json() == {"count": 1, "skills": [item]}
+    assert client.get("/api/skills/list?details=true").json() == {
+        "count": 1,
+        "skills": [{**item, "description": "格式化 JSON"}],
+    }
+
+
 def test_locales_reads_real_language_from_settings(monkeypatch):
     cfg = cfg_mod.default_config()
     cfg.general.language = "en-US"

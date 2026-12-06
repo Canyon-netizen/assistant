@@ -108,7 +108,8 @@
       pill.dataset.mode = currentMode;
       pill.setAttribute('aria-expanded', String(menuOpen));
       pill.title = `Agent 权限档位：${spec.label}${ws ? ` · 工作区：${ws}` : ''}`;
-      pill.innerHTML = `<span aria-hidden="true">${spec.icon}</span><span>${esc(spec.label)}</span>${ws ? `<span class="v2-perm-ws" title="${esc(ws)}">· 📁 ${esc(ws)}</span>` : ''}<span aria-hidden="true">▾</span>`;
+      pill.setAttribute('aria-label', pill.title);
+      pill.innerHTML = `<span aria-hidden="true">${spec.icon}</span><span>${esc(currentMode === 'smart' ? '权限' : spec.label)}</span><span aria-hidden="true">▾</span>`;
     }
     const menu = wrap.querySelector('#v2-perm-menu');
     if (menu) {

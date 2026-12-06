@@ -202,14 +202,16 @@ test('底部 GPU 与 Agent 控制台直达对应工作台，工具坞紧接引�
   assert.match(read('../css/cursor-overhaul.css'), /\.shell-utility-dock\s*\{[^}]*grid-auto-columns:\s*minmax\(0, 1fr\)/);
 });
 
-test('全局对话入口与新建按钮同行，保留 DOM 的键盘顺序', () => {
+test('左栏只保留一个新建入口，独立对话和归类可在更多菜单打开', () => {
   const document = new Element('document');
   document.innerHTML = expandSvg(sidebar + overview);
   const global = document.querySelector('.shell-nav-global');
   const row = document.querySelector('.shell-conversations-head');
   assert.equal(document.querySelector('#btn-new').parentNode.className, 'shell-new-chat-wrap');
-  assert.deepEqual(row.children.map(child => child.id), ['act-chat', 'sidebar-auto-classify-btn', '']);
-  assert.equal(row.children[2].onclick, 'createNewSession()');
+  assert.deepEqual(row.children.map(child => child.id), ['act-chat']);
+  const menu = read('../index.html').match(/<details id="workspace-more"[\s\S]*?<\/details>/)[0];
+  assert.match(menu, /data-new-session-scope="free" onclick="createNewSession\(\{free:true\}\)"/);
+  assert.match(menu, /id="sidebar-auto-classify-btn"/);
   assert.equal(global.querySelector('#act-chat'), null);
   assert.equal(row.children[0].id, 'act-chat');
   assert.doesNotMatch(sidebar, /id="shell-copilot-toggle"/);
@@ -261,8 +263,7 @@ test('学科模板按整行重排全局导航，恢复后各区顺序和样式�
   const pinned = order('#activity .shell-nav-bottom > :is(#sidebar-runtime-slot,#sidebar-utility-dock,.shell-account)');
   assert.ok(Number(pinned) > Number(h.find('nav-studio-gpu').style.order));
   assert.equal(h.find('act-chat').parentNode.className, 'shell-nav-section-head shell-conversations-head');
-  assert.equal(h.find('act-chat').nextSibling.id, 'sidebar-auto-classify-btn');
-  assert.equal(h.find('act-chat').nextSibling.nextSibling.onclick, 'createNewSession()');
+  assert.equal(h.find('act-chat').nextSibling, null);
   assert.equal(h.find('nav-studio-gpu').style.order, '2');
   assert.equal(h.restore(), true);
   assert.equal(h.find('wh-runtime-style'), null);

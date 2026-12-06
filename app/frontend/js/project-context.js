@@ -207,7 +207,6 @@
   }
 
   async function loadProjects() {
-    const firstLoad = !loaded;
     let timeout;
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     try {
@@ -236,12 +235,8 @@
     }
 
     if (!getActiveProject()) {
-      setActive(getActiveProjects()[0]?.id || '');
+      setActive(getActiveProjects()[0]?.id || '', {expand:false});
     } else {
-      if (firstLoad && !storedExpanded && getActiveProject().status === 'active') {
-        expanded.add(activeProjectId);
-        persistExpanded();
-      }
       render();
     }
     if (typeof CustomEvent === "function") window.dispatchEvent(new CustomEvent("ra:projects-updated", {detail:{}}));
@@ -334,10 +329,11 @@
     const modal = document.createElement('dialog');
     if (typeof modal?.querySelector !== 'function') return null;
     const opener = document.activeElement;
+    const openFolderMode = options.mode === 'open';
     modal.id = 'ra-new-project-modal';
     modal.setAttribute('aria-labelledby', 'pc-modal-title');
     modal.innerHTML = `
-      <header><h2 id="pc-modal-title">新建 / 打开项目</h2><button type="button" id="pc-modal-close" aria-label="关闭">×</button></header>
+      <header><h2 id="pc-modal-title">${openFolderMode ? '打开本地文件夹' : '新建 / 打开项目'}</h2><button type="button" id="pc-modal-close" aria-label="关闭">×</button></header>
       <form id="pc-project-form">
         <label for="pc-project-dir">工作区文件夹</label>
         <div class="pc-dir-combo">
@@ -382,7 +378,7 @@
     let retry;
 
     function syncSubmitLabel() {
-      submitBtn.textContent = createFolderBox.checked ? '创建项目' : '打开为项目';
+      submitBtn.textContent = createFolderBox.checked ? '创建项目' : '打开工作区';
     }
 
     function updatePathFromTitle() {
@@ -494,10 +490,13 @@
       status.textContent = '正在保存项目…';
       let project;
       try {
-        const key = JSON.stringify(payload);
+        const opensExisting = openFolderMode && !payload.create_folder;
+        const endpoint = opensExisting ? '/open-folder' : '';
+        const key = JSON.stringify([endpoint, payload]);
         if (retry?.key !== key) retry = { key, id: crypto.randomUUID().replaceAll('-', '') };
-        const result = await workspaceRequest('', 'POST', { request_id: retry.id, ...payload });
-        if (!validProject(result.project) || result.project.id !== retry.id || result.project.status !== 'active') {
+        const result = await workspaceRequest(endpoint, 'POST', { request_id: retry.id, ...payload });
+        const reopened = opensExisting && result.project?.reopened === true;
+        if (!validProject(result.project) || (!reopened && result.project.id !== retry.id) || result.project.status !== 'active') {
           throw new Error('服务没有确认本次项目的保存');
         }
         project = result.project;
@@ -515,6 +514,7 @@
       close();
       await refresh();
       if (!projects.some(item => item.id === project.id)) projects.push(Object.freeze({ ...project }));
+      if (openFolderMode) return await enterProjectChat(project.id);
       setActive(project.id, { phase: 'overview', expand: true });
       if (document.body.dataset.activeView === 'projects' && window.ProjectWorkbench?.open) {
         try { return await window.ProjectWorkbench.open(project.id); }
@@ -594,7 +594,7 @@
       return null;
     }
     newProjectModal = modal;
-    if (options.mode === 'open') {
+    if (openFolderMode) {
       createFolderBox.checked = false;
       syncSubmitLabel();
       dirInput.focus();

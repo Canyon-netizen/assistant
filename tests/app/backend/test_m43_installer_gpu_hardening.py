@@ -49,6 +49,31 @@ def test_good_names(monkeypatch, name):
     assert run.call_args.args[0][-1] == name
 
 
+def test_local_models_read_disk_without_starting_ollama(client, monkeypatch, tmp_path):
+    monkeypatch.setenv("OLLAMA_MODELS", str(tmp_path))
+    unexpected = Mock(side_effect=AssertionError("只读磁盘清单"))
+    monkeypatch.setattr(subprocess, "run", unexpected)
+    monkeypatch.setattr(subprocess, "check_output", unexpected)
+    monkeypatch.setattr(api, "list_models", unexpected)
+    assert client.get("/api/llm/models/local").json() == {"models": []}
+
+    manifests = tmp_path / "manifests"
+    for name in (
+        "registry.ollama.ai/library/qwen3/8b",
+        "registry.ollama.ai/thirdparty/research/latest",
+        "registry.example/dev/sandbox/staging",
+        "registry.ollama.ai/library/qwen3/.temporary",
+    ):
+        record = manifests / name
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text("{}", encoding="utf-8")
+
+    response = client.get("/api/llm/models/local")
+    assert response.status_code == 200
+    assert response.json() == {"models": ["qwen3:8b", "registry.example/dev/sandbox:staging", "thirdparty/research:latest"]}
+    unexpected.assert_not_called()
+
+
 def fake_process():
     p = Mock()
     p.poll.return_value = None

@@ -44,26 +44,30 @@ test('延迟脚本按相邻依赖顺序装配', () => {
 
 test('全局导航保留入口顺序、标题、点击绑定和独立线性图标', () => {
   const products = [
-    ['home', '今天', '今天', "setActivity('home')"],
-    ['automations', '定时任务与简报', '定时任务', "window.QuotaCommandCenter?.open?.({initialTab: 'schedules'})"],
-    ['papers', '论文库与知识库', '知识库', 'Papers.openPanel()'],
-    ['skills', '技能库', '技能与插件', "setActivity('skills')"],
+    ['act-home', '今天', "setActivity('home')", '今天'],
+    ['act-papers', '知识库', 'Papers.openPanel()', '论文库与知识库'],
+    ['act-explore', '自由探索', 'window.Chat?.openExploration?.()'],
+    ['v2-nav-brainstorm', '思维风暴', 'window.BrainstormStudio?.open?.()'],
+    ['act-skills', '能力中心', "setActivity('skills')", '能力中心'],
   ];
   const global = html.match(/<div class="shell-nav-global"[^>]*>([\s\S]*?)<div class="shell-nav-section-head"/)?.[1];
   assert.ok(global);
-  const buttons = [...global.matchAll(/<button([^>]*id="act-[^"]+"[^>]*)>([\s\S]*?)<\/button>/g)];
+  const navButtons = /<button([^>]*id="(?:act-[^"]+|v2-nav-brainstorm)"[^>]*)>([\s\S]*?)<\/button>/g;
+  const buttons = [...global.matchAll(navButtons)];
   assert.equal(buttons.length, products.length);
   for (const [region, id, title, handler] of [
     [html.match(/<aside id="workspace-overview"[\s\S]*?<\/aside>/)[0], 'discovery', '每日发现', "ResearchShell.open('discovery')"],
     [html.match(/<div class="shell-nav-section-head shell-conversations-head">[\s\S]*?<\/div>/)[0], 'chat', '对话', "setActivity('chat')"],
   ]) {
-    buttons.push([...region.matchAll(/<button([^>]*id="act-[^"]+"[^>]*)>([\s\S]*?)<\/button>/g)][0]);
-    products.push([id, title, title, handler]);
+    buttons.push([...region.matchAll(navButtons)][0]);
+    products.push([`act-${id}`, id === 'chat' ? '最近对话' : title, handler, title]);
   }
   const shapes = new Set();
   for (const [i, [, attributes, children]] of buttons.entries()) {
-    const [id, title, label, handler] = products[i];
-    for (const attribute of [`id="act-${id}"`, `title="${title}"`, `onclick="${handler}"`]) assert.ok(attributes.includes(attribute), id);
+    const [id, label, handler, title] = products[i];
+    assert.ok(attributes.includes(`id="${id}"`), id);
+    assert.ok(attributes.includes(`onclick="${handler}"`), id);
+    if (title) assert.ok(attributes.includes(`title="${title}"`), id);
     const icon = children.match(/^\s*<svg(?: class="shell-nav-icon")? viewBox="0 0 24 24" aria-hidden="true">((?:<(?:path|rect|circle) [^>]+\/>)+)<\/svg>\s*/);
     assert.ok(icon, id);
     assert.doesNotMatch(icon[1], /\b(?:fill|stroke|style|on\w+)\s*=/);
@@ -71,6 +75,7 @@ test('全局导航保留入口顺序、标题、点击绑定和独立线性图�
     shapes.add(icon[1]);
   }
   assert.equal(shapes.size, products.length);
+  assert.match(html.match(/<details id="workspace-more"[\s\S]*?<\/details>/)[0], /id="act-automations"/);
 });
 
 test('侧栏使用紧凑尺寸，窄屏抽屉从无顶栏画布顶边展开', () => {

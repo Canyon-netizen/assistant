@@ -26,6 +26,15 @@
   gap: 8px;
   min-width: 0;
 }
+.v2-project-folder {
+  min-width: 0;
+  max-width: 120px;
+  font-size: 12px;
+  color: var(--fg-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .v2-project-dot {
   width: 8px;
   height: 8px;
@@ -975,6 +984,9 @@
 #activity .shell-project-row-head:hover .shell-project-row-actions,
 #activity .shell-project-row-head:focus-within .shell-project-row-actions {
   opacity: 1;
+}
+#activity .shell-project-row-head:hover .shell-project-row-actions > button,
+#activity .shell-project-row-head:focus-within .shell-project-row-actions > button {
   pointer-events: auto;
 }
 #activity .shell-folder-icon {
@@ -1067,6 +1079,9 @@
 #activity .shell-conversation:hover .shell-conv-actions,
 #activity .shell-conversation:focus-within .shell-conv-actions {
   opacity: 1;
+}
+#activity .shell-conversation:hover .shell-conv-actions > button,
+#activity .shell-conversation:focus-within .shell-conv-actions > button {
   pointer-events: auto;
 }
 #activity .shell-conversation:hover time,
@@ -1074,8 +1089,8 @@
   opacity: 0;
 }
 #activity .shell-conv-actions button {
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 24px;
   padding: 0;
   border: 0;
   border-radius: 5px;

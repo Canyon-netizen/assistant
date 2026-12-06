@@ -7,8 +7,23 @@ const component = readFileSync(new URL('../js/generation-failure.js', import.met
 const chat = readFileSync(new URL('../js/chat.js', import.meta.url), 'utf8');
 class Element {
   constructor(tag) { this.tagName=tag; this.children=[]; this.listeners={}; this.textContent=''; this.classList={remove(){}}; this.style={}; }
-  appendChild(child) { this.children.push(child); return child; }
-  insertBefore(child, before) { this.children.splice(this.children.indexOf(before),0,child); }
+  appendChild(child) { return this.insertBefore(child, null); }
+  insertBefore(child, before) {
+    child.remove();
+    this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, child);
+    child.parentNode = this;
+    return child;
+  }
+  remove() {
+    if (!this.parentNode) return;
+    const siblings = this.parentNode.children;
+    siblings.splice(siblings.indexOf(this), 1);
+    this.parentNode = null;
+  }
+  matches(selector) {
+    const classes = (this.className || '').split(' ');
+    return selector.split(',').some(part => classes.includes(part.trim().slice(1)));
+  }
   addEventListener(name,fn) { this.listeners[name]=fn; }
   querySelector(selector) { return this.children.find(c=>'.'+c.className===selector) || null; }
   click() { return this.listeners.click?.(); }
@@ -33,6 +48,24 @@ test('恢复失败记录只显示范围和说明，重复挂载不增加按钮',
   s.window.GenerationFailure.mount(s.host,s.target);
   assert.equal(s.host.children.length,1);
 });
+test('失败提示取代占位正文，检索和模型状态留在收起的详情中', () => {
+  const {window, target, message} = setup();
+  const host = new Element('div');
+  const content = host.appendChild(new Element('span'));
+  content.className = 'message-content';
+  const status = host.appendChild(new Element('div'));
+  status.className = 'web-search-skip local-status-broken';
+  const provenance = host.appendChild(new Element('details'));
+  provenance.className = 'generation-provenance';
+  message.content = '本次未生成回答。问题和检索资料已保存，请检查当前模型后手动重试。';
+  const panel = window.GenerationFailure.mount(host, target);
+  assert.deepEqual(host.children, [panel]);
+  const details = panel.children.find(child => child.tagName === 'details');
+  assert.equal(details.open, undefined);
+  assert.deepEqual(details.children.slice(1), [status, provenance]);
+  assert.match(text(panel), /未生成回复/);
+});
+
 test('点击绑定挂载时的原问题、来源和范围，不借后续对象修改',async()=>{
   const calls=[];const s=setup(async body=>{calls.push(JSON.parse(JSON.stringify(body)));return true;});
   s.message.sources[0].chunk_id=99;s.message.generation_request.paper_id='changed';
@@ -56,7 +89,10 @@ test('老失败记录或已有后续消息显示局限，不提供重发',()=>{
 });
 test('未完成状态及服务说明使用文本节点，不执行 HTML',()=>{
   const s=setup();s.message.generation_status='interrupted';s.message.generation_error.message='<img onerror=bad()>';
-  const host=new Element('div');const panel=s.window.GenerationFailure.mount(host,s.target);
+  const host=new Element('div');
+  const content=host.appendChild(new Element('span'));content.className='message-content';
+  const panel=s.window.GenerationFailure.mount(host,s.target);
+  assert.equal(host.querySelector('.message-content'),content);
   assert.match(text(panel),/内容未完成/);assert.match(text(panel),/<img onerror/);
   assert.equal(panel.children.some(n=>n.tagName==='img'),false);
 });
