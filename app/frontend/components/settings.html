@@ -409,13 +409,44 @@
   gap: 8px;
 }
 #settings-modal .provider-scan-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   margin: 0;
-  padding: 10px 12px;
-  border: 1px dashed var(--border);
+  padding: 12px 14px;
+  border: 1px dashed var(--border-strong, var(--border));
   border-radius: var(--radius-md, 8px);
   background: var(--bg-input);
   color: var(--fg-dim);
   font-size: var(--fs-sm, 12px);
+}
+#settings-modal .provider-scan-empty-title {
+  font-weight: 600;
+  color: var(--fg-strong, var(--fg));
+}
+#settings-modal .provider-scan-empty-desc,
+#settings-modal .provider-scan-empty-note {
+  margin: 0;
+  line-height: 1.55;
+}
+#settings-modal .provider-scan-empty-note {
+  font-size: var(--fs-xs, 11px);
+}
+#settings-modal .provider-scan-cmd-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 6px);
+  background: var(--bg-elevated);
+}
+#settings-modal .provider-scan-cmd-row code {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--fs-xs, 11px);
+  color: var(--fg-strong, var(--fg));
+  overflow-wrap: anywhere;
 }
 #settings-modal .provider-picker .provider-seg {
   min-width: 0;
@@ -1194,7 +1225,6 @@
                 <span class="provider-group-label">本机 CLI Agent（免 API Key）</span>
                 <span class="provider-scan-meta" id="settings-cli-scan-summary"></span>
                 <span class="provider-group-actions">
-                  <button type="button" class="link-btn" id="settings-cli-toggle-uninstalled" data-llm-action="toggle-uninstalled-cli" hidden></button>
                   <button type="button" class="link-btn" id="settings-cli-rescan" data-llm-action="scan-cli-agents">重新扫描</button>
                 </span>
               </div>
@@ -1206,7 +1236,15 @@
                 <button type="button" class="provider-seg" data-provider="pi_cli" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">Pi Agent</button>
                 <button type="button" class="provider-seg" data-provider="hermes_cli" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">Hermes Agent</button>
               </div>
-              <p class="provider-scan-empty" id="settings-cli-scan-empty" hidden>未在本机 PATH 扫描到已安装的 CLI Agent，可安装后点「重新扫描」或直接使用下方本地服务 / 云端 API。</p>
+              <div class="provider-scan-empty" id="settings-cli-scan-empty" hidden>
+                <div class="provider-scan-empty-title">未在本机扫描到已安装的 CLI Agent</div>
+                <p class="provider-scan-empty-desc">推荐安装开源的 <strong>Pi Agent（pi）</strong>，开箱支持多模型且免配端点：</p>
+                <div class="provider-scan-cmd-row">
+                  <code id="settings-pi-install-cmd">npm install -g @earendil-works/pi-coding-agent</code>
+                  <button type="button" class="link-btn" id="settings-pi-install-copy" data-llm-action="copy-pi-install">复制命令</button>
+                </div>
+                <p class="provider-scan-empty-note">安装完成后点击右上角「重新扫描」即可自动识别，或直接使用下方本地服务 / 云端 API。</p>
+              </div>
             </div>
             <div class="provider-group" id="settings-api-provider-group">
               <div class="provider-group-head">

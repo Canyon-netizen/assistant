@@ -1067,7 +1067,6 @@ let _cliModelsVersion = 0;
 let _cliModelsProvider = '';
 const _cliModelsByProvider = Object.create(null);
 let _detectedCliAgents = null; // { [provider]: { installed: boolean, binary: string } } | null
-let _showUninstalledCli = false;
 let _cliScanPending = false;
 let _openAIAccount = null;
 let _openAIStatusVersion = 0;
@@ -1397,50 +1396,43 @@ function applyDetectedCliAgents(agents) {
 function syncCliProviderVisibility() {
   const picker = document.getElementById('settings-provider-picker');
   if (!picker) return;
+  const grid = document.getElementById('settings-cli-provider-grid');
   const summaryEl = document.getElementById('settings-cli-scan-summary');
-  const toggleBtn = document.getElementById('settings-cli-toggle-uninstalled');
   const emptyEl = document.getElementById('settings-cli-scan-empty');
   const buttons = Array.from(picker.querySelectorAll('.provider-seg[data-provider]'));
 
   if (!_detectedCliAgents) {
+    if (grid) grid.hidden = false;
     for (const btn of buttons) {
       if (LLM_CLI_PROVIDERS.includes(btn.dataset.provider)) btn.hidden = false;
     }
     if (summaryEl) summaryEl.textContent = '';
-    if (toggleBtn) toggleBtn.hidden = true;
     if (emptyEl) emptyEl.hidden = true;
     return;
   }
 
   let installedCount = 0;
-  let uninstalledCount = 0;
+  let visibleCount = 0;
   for (const btn of buttons) {
     const provider = btn.dataset.provider;
     if (!LLM_CLI_PROVIDERS.includes(provider)) continue;
     const info = _detectedCliAgents[provider];
     if (!info) continue;
     if (info.installed) installedCount += 1;
-    else uninstalledCount += 1;
     btn.dataset.cliInstalled = info.installed ? 'true' : 'false';
-    btn.hidden = !info.installed && !_showUninstalledCli && provider !== _llmProvider;
+    btn.hidden = !info.installed && provider !== _llmProvider;
+    if (!btn.hidden) visibleCount += 1;
     const binLabel = info.binary || provider;
     btn.title = info.installed
       ? `本机已安装（${binLabel}）· 免 API Key`
-      : `本机未检测到 ${binLabel}，安装后可点「重新扫描」`;
+      : `本机未检测到 ${binLabel}`;
   }
 
+  if (grid) grid.hidden = visibleCount === 0;
   if (summaryEl) {
-    summaryEl.textContent = installedCount > 0 ? `已检测到 ${installedCount} 个本机 CLI` : '未检测到已安装的 CLI';
+    summaryEl.textContent = installedCount > 0 ? `已检测到 ${installedCount} 个本机 CLI` : '未检测到本机 CLI';
   }
-  if (emptyEl) emptyEl.hidden = installedCount > 0 || _showUninstalledCli;
-  if (toggleBtn) {
-    if (uninstalledCount > 0) {
-      toggleBtn.hidden = false;
-      toggleBtn.textContent = _showUninstalledCli ? '隐藏未安装' : `展开未安装（${uninstalledCount}）`;
-    } else {
-      toggleBtn.hidden = true;
-    }
-  }
+  if (emptyEl) emptyEl.hidden = installedCount > 0;
 }
 
 async function scanLocalCliAgents() {
@@ -2185,9 +2177,16 @@ function initLLMProvider() {
       testWebSearchConfig();
     } else if (kind === 'scan-cli-agents') {
       scanLocalCliAgents();
-    } else if (kind === 'toggle-uninstalled-cli') {
-      _showUninstalledCli = !_showUninstalledCli;
-      syncCliProviderVisibility();
+    } else if (kind === 'copy-pi-install') {
+      const cmd = document.getElementById('settings-pi-install-cmd')?.textContent?.trim();
+      const copyBtn = document.getElementById('settings-pi-install-copy');
+      if (cmd && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(cmd).catch(() => {});
+      }
+      if (copyBtn) {
+        copyBtn.textContent = '已复制';
+        setTimeout(() => { copyBtn.textContent = '复制命令'; }, 1500);
+      }
     } else if (kind === 'clear-cli-model') {
       const cliModelEl = document.getElementById('settings-cli-model');
       if (cliModelEl) cliModelEl.value = '';

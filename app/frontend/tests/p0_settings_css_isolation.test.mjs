@@ -172,7 +172,8 @@ test('settings component retains the search, preference and tab IDs', () => {
     'settings-modal', 'settings-search', 'settings-search-bar', 'settings-search-clear', 'settings-font-size',
     'settings-font-family', 'settings-reasoning', 'settings-paper-budget', 'settings-cli-model-picker',
     'settings-cli-model-chips', 'settings-cli-model-clear', 'settings-cli-provider-group',
-    'settings-cli-rescan', 'settings-cli-toggle-uninstalled', 'tab-general', 'tab-llm',
+    'settings-cli-rescan', 'settings-cli-scan-empty', 'settings-pi-install-cmd', 'settings-pi-install-copy',
+    'tab-general', 'tab-llm',
     'tab-models', 'tab-memory', 'tab-im-bot', 'tab-shortcuts', 'tab-about',
   ]) {
     assert.ok(document.getElementById(id), `Missing #${id}`);

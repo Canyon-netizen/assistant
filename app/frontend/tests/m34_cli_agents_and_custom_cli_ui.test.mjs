@@ -277,7 +277,7 @@ test('兼容后端嵌套 probe 对象返回格式', async () => {
   window.SubagentSquadStudio.close();
 });
 
-test('设置页按扫描结果只显示已安装的本机 CLI，支持展开未安装与重新扫描', async () => {
+test('设置页按扫描结果只显示已安装的本机 CLI，未检测到时推荐安装 Pi Agent', async () => {
   const document = new Element('document');
   const markup = read('components/settings.html');
   document.innerHTML = markup.slice(markup.indexOf('<div class="settings-bg"')).replace(/<!--[^]*?-->/g, '');
@@ -303,7 +303,7 @@ test('设置页按扫描结果只显示已安装的本机 CLI，支持展开未�
     };
   }
 
-  let rescanAgents = [
+  const rescanAgents = [
     { provider: 'claude_code', binary: 'claude', installed: false },
     { provider: 'minimax_code', binary: 'mcode', installed: true, model_names: ['minimax/MiniMax-M4'] },
     { provider: 'codex_cli', binary: 'codex', installed: true },
@@ -312,8 +312,10 @@ test('设置页按扫描结果只显示已安装的本机 CLI，支持展开未�
     { provider: 'hermes_cli', binary: 'hermes', installed: false },
   ];
   const calls = [];
+  const copied = [];
   const ctx = vm.createContext({
     document, console, setTimeout, clearTimeout, AbortController,
+    navigator: { clipboard: { writeText: async value => { copied.push(value); } } },
     async fetch(url) {
       calls.push(url);
       if (url === '/settings') return reply({ settings: { provider: 'ollama' } });
@@ -322,8 +324,8 @@ test('设置页按扫描结果只显示已安装的本机 CLI，支持展开未�
           provider: 'ollama',
           detected_cli_agents: [
             { provider: 'claude_code', binary: 'claude', installed: false },
-            { provider: 'minimax_code', binary: 'mcode', installed: true },
-            { provider: 'codex_cli', binary: 'codex', installed: true },
+            { provider: 'minimax_code', binary: 'mcode', installed: false },
+            { provider: 'codex_cli', binary: 'codex', installed: false },
             { provider: 'antigravity_cli', binary: 'agy', installed: false },
             { provider: 'pi_cli', binary: 'pi', installed: false },
             { provider: 'hermes_cli', binary: 'hermes', installed: false },
@@ -343,28 +345,27 @@ test('设置页按扫描结果只显示已安装的本机 CLI，支持展开未�
 
   const btnOf = p => el('settings-provider-picker').querySelectorAll('[data-provider]')
     .find(n => n.dataset.provider === p);
-  assert.equal(btnOf('minimax_code').hidden, false);
-  assert.equal(btnOf('minimax_code').dataset.cliInstalled, 'true');
-  assert.equal(btnOf('codex_cli').hidden, false);
+  assert.equal(el('settings-cli-provider-grid').hidden, true);
+  assert.equal(el('settings-cli-scan-empty').hidden, false);
+  assert.match(el('settings-cli-scan-empty').textContent, /Pi Agent/);
+  assert.match(el('settings-pi-install-cmd').textContent, /@earendil-works\/pi-coding-agent/);
+  assert.equal(el('settings-cli-scan-summary').textContent, '未检测到本机 CLI');
+  assert.equal(btnOf('minimax_code').hidden, true);
   assert.equal(btnOf('claude_code').hidden, true);
-  assert.equal(btnOf('antigravity_cli').hidden, true);
-  assert.equal(el('settings-cli-scan-summary').textContent, '已检测到 2 个本机 CLI');
-  assert.equal(el('settings-cli-toggle-uninstalled').hidden, false);
-  assert.equal(el('settings-cli-toggle-uninstalled').textContent, '展开未安装（4）');
 
-  await el('settings-cli-toggle-uninstalled').emit('click');
-  assert.equal(btnOf('claude_code').hidden, false);
-  assert.equal(btnOf('claude_code').dataset.cliInstalled, 'false');
-  assert.equal(el('settings-cli-toggle-uninstalled').textContent, '隐藏未安装');
-
-  await el('settings-cli-toggle-uninstalled').emit('click');
-  assert.equal(btnOf('claude_code').hidden, true);
+  await el('settings-pi-install-copy').emit('click');
+  assert.deepEqual(copied, [el('settings-pi-install-cmd').textContent]);
+  assert.equal(el('settings-pi-install-copy').textContent, '已复制');
 
   await el('settings-cli-rescan').emit('click');
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(calls.includes('/api/cli-agents/status'));
+  assert.equal(el('settings-cli-scan-empty').hidden, true);
+  assert.equal(el('settings-cli-provider-grid').hidden, false);
+  assert.equal(btnOf('minimax_code').hidden, false);
+  assert.equal(btnOf('minimax_code').dataset.cliInstalled, 'true');
+  assert.equal(btnOf('codex_cli').hidden, false);
   assert.equal(btnOf('antigravity_cli').hidden, false);
-  assert.equal(btnOf('antigravity_cli').dataset.cliInstalled, 'true');
+  assert.equal(btnOf('claude_code').hidden, true);
   assert.equal(el('settings-cli-scan-summary').textContent, '已检测到 3 个本机 CLI');
-  assert.equal(el('settings-cli-toggle-uninstalled').textContent, '展开未安装（3）');
 });
