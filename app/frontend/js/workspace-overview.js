@@ -9,7 +9,7 @@
   const widthKey = 'ra_overview_width_v1';
   const DEFAULT_OVERVIEW_WIDTH = 340;
   const MIN_OVERVIEW_WIDTH = 280;
-  const MAX_OVERVIEW_WIDTH = 520;
+  const MAX_OVERVIEW_WIDTH = 640;
   async function read(url, signal) {
     const response = await fetch(url, {signal});
     if (!response.ok) throw Error(`HTTP ${response.status}`);

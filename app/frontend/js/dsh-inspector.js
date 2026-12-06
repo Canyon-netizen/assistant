@@ -1,0 +1,554 @@
+/* DeepSeek Harness 风格右侧多标签检查器：概览 / 产物预览（并排 Markdown 渲染） / 快捷工作台 */
+(() => {
+  'use strict';
+
+  const TABS = [
+    { id: 'overview', label: '概览' },
+    { id: 'deliverables', label: '产物预览' },
+    { id: 'workbench', label: '工作台' },
+  ];
+
+  const TRACK_FILTERS = [
+    { id: 'all', label: '全部' },
+    { id: 'project_advance', label: '课题推进' },
+    { id: 'codebase_mega_audit', label: '代码审计' },
+    { id: 'project_mega_dossier', label: '30视角档案' },
+    { id: 'divergent_ideation', label: '发散探索' },
+  ];
+
+  const WORKBENCH_TILES = [
+    {
+      id: 'reading',
+      title: '文献与精读',
+      subtitle: '速览与全文',
+      icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H10a2 2 0 0 1 2 2v14a1.5 1.5 0 0 0-1.5-1.5H4.5A2.5 2.5 0 0 1 2 15z"/><path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H14a2 2 0 0 0-2 2v14a1.5 1.5 0 0 1 1.5-1.5h6A2.5 2.5 0 0 0 22 15z"/></svg>',
+      run: () => window.ResearchShell?.open?.('reading'),
+    },
+    {
+      id: 'paper',
+      title: '构思与论文',
+      subtitle: '写作与润色',
+      icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
+      run: () => window.PaperStudio?.open?.(),
+    },
+    {
+      id: 'code',
+      title: '代码与工作流',
+      subtitle: '编排与执行',
+      icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 17 6-6-6-6"/><path d="M12 19h8"/></svg>',
+      run: () => window.CodeWorkbench?.open?.(),
+    },
+    {
+      id: 'discovery',
+      title: '每日发现',
+      subtitle: '前沿文献',
+      icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m16 8-2.5 5.5L8 16l2.5-5.5z"/></svg>',
+      run: () => window.ResearchShell?.open?.('discovery'),
+    },
+    {
+      id: 'brainstorm',
+      title: '思维风暴',
+      subtitle: '灵感画布',
+      icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="7" cy="12" r="2"/><circle cx="17" cy="6" r="2"/><circle cx="17" cy="18" r="2"/><path d="m9 11 6-4m-6 6 6 4"/></svg>',
+      run: () => window.BrainstormStudio?.open?.(),
+    },
+    {
+      id: 'assets',
+      title: '技能与资产',
+      subtitle: '模板管理',
+      icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M17.5 14v7M14 17.5h7"/></svg>',
+      run: () => window.AssetStudio?.open?.(),
+    },
+    {
+      id: 'quota',
+      title: '配额与自治',
+      subtitle: '后台烧额',
+      icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>',
+      run: () => window.QuotaCommandCenter?.open?.({ initialTab: 'harvester' }),
+    },
+    {
+      id: 'gpu',
+      title: '算力集群 GPU',
+      subtitle: '节点监控',
+      icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></svg>',
+      run: () => window.GpuClusterPanel?.open?.({ initialTab: 'auto' }),
+    },
+  ];
+
+  let activeTab = 'overview';
+  let activeTrack = 'all';
+  let searchQuery = '';
+  let items = [];
+  let loadingList = false;
+  let listError = '';
+  let loadedOnce = false;
+  let previewDoc = null;
+  let loadingDoc = false;
+  let docError = '';
+  let lastFailedPath = '';
+  let searchTimer = null;
+  let listRequest = null;
+  let docRequest = null;
+  let initialized = false;
+
+  const el = id => document.getElementById(id);
+  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[c]);
+
+  function formatBytes(bytes) {
+    const num = Number(bytes);
+    if (!Number.isFinite(num) || num <= 0) return '';
+    if (num < 1024) return `${num} B`;
+    if (num < 1024 * 1024) return `${(num / 1024).toFixed(1)} KB`;
+    return `${(num / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function renderInline(escapedText) {
+    return escapedText
+      .replace(/`([^`\n]+)`/g, '<code class="dsh-doc-inline-code">$1</code>')
+      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  }
+
+  function renderSafeMarkdown(rawText) {
+    const text = String(rawText ?? '').replace(/\r\n?/g, '\n');
+    if (!text.trim()) return '<p class="dsh-doc-empty">（文档内容为空）</p>';
+    const blocks = [];
+    const fenceRe = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
+    let cursor = 0;
+    let match;
+    while ((match = fenceRe.exec(text)) !== null) {
+      if (match.index > cursor) {
+        blocks.push({ type: 'md', text: text.slice(cursor, match.index) });
+      }
+      blocks.push({ type: 'code', lang: match[1] || '', text: match[2] });
+      cursor = fenceRe.lastIndex;
+    }
+    if (cursor < text.length) {
+      blocks.push({ type: 'md', text: text.slice(cursor) });
+    }
+
+    const htmlParts = [];
+    for (const block of blocks) {
+      if (block.type === 'code') {
+        htmlParts.push(`<pre class="dsh-doc-code"><code>${escapeHtml(block.text.replace(/\n+$/, ''))}</code></pre>`);
+        continue;
+      }
+      const lines = block.text.split('\n');
+      let listItems = [];
+      const flushList = () => {
+        if (!listItems.length) return;
+        htmlParts.push(`<ul class="dsh-doc-list">${listItems.join('')}</ul>`);
+        listItems = [];
+      };
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) {
+          flushList();
+          continue;
+        }
+        const heading = trimmed.match(/^(#{1,3})\s+(.+)$/);
+        if (heading) {
+          flushList();
+          const level = heading[1].length + 2;
+          htmlParts.push(`<h${level} class="dsh-doc-h">${renderInline(escapeHtml(heading[2]))}</h${level}>`);
+          continue;
+        }
+        const bullet = trimmed.match(/^(?:[-*]|\d+\.)\s+(.+)$/);
+        if (bullet) {
+          listItems.push(`<li>${renderInline(escapeHtml(bullet[1]))}</li>`);
+          continue;
+        }
+        flushList();
+        htmlParts.push(`<p class="dsh-doc-p">${renderInline(escapeHtml(trimmed))}</p>`);
+      }
+      flushList();
+    }
+    return htmlParts.join('');
+  }
+
+  function renderTabs() {
+    const bar = el('dsh-inspector-tabs');
+    if (!bar) return;
+    const buttons = bar.querySelectorAll?.('[data-dsh-inspector-tab]') || [];
+    for (const btn of buttons) {
+      const selected = btn.dataset.dshInspectorTab === activeTab;
+      btn.setAttribute('aria-selected', selected ? 'true' : 'false');
+    }
+  }
+
+  function renderDeliverablesPane() {
+    const pane = el('dsh-pane-deliverables');
+    if (!pane) return;
+
+    if (previewDoc || loadingDoc || docError) {
+      const title = previewDoc?.title || previewDoc?.rel_path || '文档预览';
+      const trackLabel = previewDoc?.track_label || previewDoc?.trackLabel || previewDoc?.track || '';
+      const relPath = previewDoc?.rel_path || previewDoc?.relPath || '';
+      pane.innerHTML = `
+        <div class="dsh-doc-preview">
+          <div class="dsh-doc-topbar">
+            <button type="button" class="dsh-doc-back" data-dsh-doc-act="back">← 返回列表</button>
+            ${trackLabel ? `<span class="dsh-deliv-badge">${escapeHtml(trackLabel)}</span>` : ''}
+          </div>
+          <div class="dsh-doc-header">
+            <strong class="dsh-doc-title" title="${escapeHtml(relPath || title)}">${escapeHtml(title)}</strong>
+            ${relPath ? `<span class="dsh-doc-path">${escapeHtml(relPath)}</span>` : ''}
+          </div>
+          <div class="dsh-doc-toolbar">
+            <button type="button" class="v2-quick-btn" data-dsh-doc-act="copy">复制</button>
+            <button type="button" class="v2-quick-btn" data-dsh-doc-act="quote">引用到对话</button>
+            <button type="button" class="v2-quick-btn" data-dsh-doc-act="download">下载 .md</button>
+          </div>
+          <div class="dsh-doc-body">
+            ${loadingDoc
+              ? '<p class="dsh-doc-empty">正在加载产物内容…</p>'
+              : docError
+                ? `<div class="dsh-doc-error"><p>${escapeHtml(docError)}</p>${lastFailedPath ? '<button type="button" class="v2-quick-btn" data-dsh-doc-act="retry">重试</button>' : ''}</div>`
+                : renderSafeMarkdown(previewDoc?.body || '')}
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    const listMarkup = loadingList
+      ? '<p class="dsh-deliv-empty">正在加载产物索引…</p>'
+      : listError
+        ? `<div class="dsh-doc-error"><p>${escapeHtml(listError)}</p><button type="button" class="v2-quick-btn" data-dsh-deliv-retry="true">重试</button></div>`
+        : !items.length
+          ? '<p class="dsh-deliv-empty">暂无匹配的产物记录</p>'
+          : items.map(doc => {
+              const rel = doc.rel_path || '';
+              const title = doc.title || rel || '未命名产物';
+              const badge = doc.track_label || doc.track || '';
+              const size = formatBytes(doc.size_bytes);
+              const excerpt = String(doc.excerpt || '').replace(/\s+/g, ' ').trim();
+              return `
+                <button type="button" class="dsh-deliv-row" data-dsh-doc-path="${escapeHtml(rel)}">
+                  <div class="dsh-deliv-row-head">
+                    <strong title="${escapeHtml(title)}">${escapeHtml(title)}</strong>
+                    ${badge ? `<span class="dsh-deliv-badge">${escapeHtml(badge)}</span>` : ''}
+                  </div>
+                  ${excerpt ? `<span class="dsh-deliv-excerpt">${escapeHtml(excerpt)}</span>` : ''}
+                  ${size ? `<span class="dsh-deliv-meta">${escapeHtml(size)}</span>` : ''}
+                </button>
+              `;
+            }).join('');
+
+    pane.innerHTML = `
+      <div class="dsh-deliv-controls">
+        <input type="search" id="dsh-deliv-search" class="dsh-deliv-search" placeholder="搜索研究报告、代码审计或正文…" aria-label="搜索产物" value="${escapeHtml(searchQuery)}">
+        <div class="dsh-deliv-filters" role="group" aria-label="产物分类">
+          ${TRACK_FILTERS.map(f => `
+            <button type="button" class="dsh-deliv-chip${activeTrack === f.id ? ' is-active' : ''}" data-dsh-track="${f.id}">${escapeHtml(f.label)}</button>
+          `).join('')}
+        </div>
+      </div>
+      <div class="dsh-deliv-list">
+        ${listMarkup}
+      </div>
+    `;
+  }
+
+  function renderWorkbenchPane() {
+    const pane = el('dsh-pane-workbench');
+    if (!pane) return;
+    pane.innerHTML = `
+      <div class="dsh-wb-grid">
+        ${WORKBENCH_TILES.map(t => `
+          <button type="button" class="dsh-wb-tile" data-dsh-wb="${t.id}">
+            <span class="dsh-wb-icon">${t.icon}</span>
+            <span class="dsh-wb-copy">
+              <strong>${escapeHtml(t.title)}</strong>
+              <span>${escapeHtml(t.subtitle)}</span>
+            </span>
+          </button>
+        `).join('')}
+      </div>
+    `;
+  }
+
+  function syncVisibility() {
+    const overview = el('workspace-overview');
+    if (overview) overview.dataset.dshInspectorTab = activeTab;
+    const deliv = el('dsh-pane-deliverables');
+    const wb = el('dsh-pane-workbench');
+    if (deliv) deliv.hidden = activeTab !== 'deliverables';
+    if (wb) wb.hidden = activeTab !== 'workbench';
+    renderTabs();
+  }
+
+  async function refreshDeliverables() {
+    listRequest?.abort?.();
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    listRequest = controller;
+    loadingList = true;
+    listError = '';
+    if (activeTab === 'deliverables' && !previewDoc) renderDeliverablesPane();
+
+    const q = searchQuery.trim();
+    const params = new URLSearchParams();
+    params.set('limit', q ? '25' : '30');
+    if (activeTrack !== 'all') params.set('track', activeTrack);
+    let url = '/api/quota-knowledge/recent?' + params.toString();
+    if (q) {
+      params.set('q', q);
+      url = '/api/quota-knowledge/search?' + params.toString();
+    }
+
+    try {
+      const resp = await fetch(url, controller ? { signal: controller.signal } : undefined);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      if (controller?.signal?.aborted) return;
+      items = Array.isArray(data?.items) ? data.items : [];
+      loadedOnce = true;
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      listError = '暂时无法读取产物列表：' + (err?.message || err);
+    } finally {
+      if (!controller?.signal?.aborted) {
+        loadingList = false;
+        if (activeTab === 'deliverables' && !previewDoc) renderDeliverablesPane();
+      }
+    }
+  }
+
+  async function openDocument(relPath) {
+    if (!relPath) return;
+    setTab('deliverables');
+    docRequest?.abort?.();
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    docRequest = controller;
+    lastFailedPath = relPath;
+    loadingDoc = true;
+    docError = '';
+    previewDoc = { rel_path: relPath, title: relPath.split('/').pop() || relPath, body: '' };
+    renderDeliverablesPane();
+
+    try {
+      const url = `/api/quota-knowledge/doc?path=${encodeURIComponent(relPath)}`;
+      const resp = await fetch(url, controller ? { signal: controller.signal } : undefined);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      if (controller?.signal?.aborted) return;
+      const doc = data?.document || data;
+      const matched = items.find(i => i.rel_path === relPath);
+      previewDoc = {
+        ...doc,
+        track_label: doc?.track_label || matched?.track_label || doc?.track || '',
+      };
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      docError = '加载产物失败：' + (err?.message || err);
+    } finally {
+      if (!controller?.signal?.aborted) {
+        loadingDoc = false;
+        renderDeliverablesPane();
+      }
+    }
+  }
+
+  function openPreview(doc) {
+    if (!doc) return;
+    window.WorkspaceOverview?.toggle?.(true);
+    activeTab = 'deliverables';
+    syncVisibility();
+    if (doc.body !== undefined) {
+      previewDoc = {
+        title: doc.title || doc.relPath || doc.rel_path || '文档预览',
+        rel_path: doc.relPath || doc.rel_path || '',
+        track_label: doc.trackLabel || doc.track_label || '',
+        body: String(doc.body || ''),
+      };
+      loadingDoc = false;
+      docError = '';
+      renderDeliverablesPane();
+    } else if (doc.relPath || doc.rel_path) {
+      openDocument(doc.relPath || doc.rel_path);
+    }
+  }
+
+  function quoteToChat() {
+    if (!previewDoc) return;
+    const title = previewDoc.title || previewDoc.rel_path || '产物';
+    const body = String(previewDoc.body || '').trim();
+    const excerpt = body.length > 1200 ? body.slice(0, 1200) + '\n…' : body;
+    const snippet = `[参考产物: ${title}]\n\n${excerpt}`;
+    const input = el('input');
+    if (input) {
+      const cur = String(input.value || '').trim();
+      const next = cur ? `${cur}\n\n${snippet}` : snippet;
+      if (window.Chat && window.Chat.currentView !== 'chat' && typeof window.setActivity === 'function') {
+        window.setActivity('chat');
+      }
+      input.value = next;
+      input.dispatchEvent?.(new Event('input', { bubbles: true }));
+      input.focus?.();
+    } else {
+      window.useSuggestion?.(snippet);
+    }
+    window.ResearchShell?.toast?.('已引用产物到对话输入框', 'success');
+  }
+
+  function downloadMarkdown() {
+    if (!previewDoc) return;
+    const title = String(previewDoc.title || 'deliverable').replace(/[^a-zA-Z0-9\u4e00-\u9fff._-]+/g, '_');
+    const filename = title.endsWith('.md') ? title : `${title}.md`;
+    const body = String(previewDoc.body || '');
+    if (typeof Blob === 'function' && typeof URL?.createObjectURL === 'function') {
+      const blob = new Blob([body], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body?.appendChild?.(a);
+      a.click?.();
+      a.remove?.();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  }
+
+  function setTab(tabId) {
+    if (!TABS.some(t => t.id === tabId)) return false;
+    activeTab = tabId;
+    syncVisibility();
+    if (tabId === 'deliverables') {
+      renderDeliverablesPane();
+      if (!loadedOnce && !loadingList && !previewDoc) {
+        refreshDeliverables();
+      }
+    } else if (tabId === 'workbench') {
+      renderWorkbenchPane();
+    }
+    return true;
+  }
+
+  function mount() {
+    const overview = el('workspace-overview');
+    if (!overview || typeof document.createElement !== 'function') return null;
+
+    if (!el('dsh-inspector-tabs')) {
+      const tabs = document.createElement('div');
+      tabs.id = 'dsh-inspector-tabs';
+      tabs.className = 'dsh-inspector-tabs';
+      tabs.setAttribute('role', 'tablist');
+      tabs.setAttribute('aria-label', '工作区视图');
+      tabs.innerHTML = TABS.map(t => `
+        <button type="button" role="tab" class="dsh-inspector-tab" data-dsh-inspector-tab="${t.id}" aria-selected="${activeTab === t.id ? 'true' : 'false'}">${escapeHtml(t.label)}</button>
+      `).join('');
+      tabs.addEventListener('click', event => {
+        const btn = event.target?.closest?.('[data-dsh-inspector-tab]');
+        if (btn) setTab(btn.dataset.dshInspectorTab);
+      });
+      const header = overview.querySelector?.('.wo-header');
+      if (header && header.nextSibling && overview.insertBefore) {
+        overview.insertBefore(tabs, header.nextSibling);
+      } else {
+        overview.appendChild?.(tabs);
+      }
+    }
+
+    if (!el('dsh-pane-deliverables')) {
+      const pane = document.createElement('section');
+      pane.id = 'dsh-pane-deliverables';
+      pane.className = 'dsh-inspector-pane';
+      pane.dataset.dshPane = 'deliverables';
+      pane.hidden = true;
+      pane.addEventListener('input', event => {
+        const search = event.target?.closest?.('#dsh-deliv-search');
+        if (!search) return;
+        searchQuery = search.value || '';
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(refreshDeliverables, 250);
+      });
+      pane.addEventListener('click', event => {
+        const trackBtn = event.target?.closest?.('[data-dsh-track]');
+        if (trackBtn) {
+          activeTrack = trackBtn.dataset.dshTrack;
+          previewDoc = null;
+          refreshDeliverables();
+          return;
+        }
+        const retryList = event.target?.closest?.('[data-dsh-deliv-retry]');
+        if (retryList) {
+          refreshDeliverables();
+          return;
+        }
+        const row = event.target?.closest?.('[data-dsh-doc-path]');
+        if (row) {
+          openDocument(row.dataset.dshDocPath);
+          return;
+        }
+        const docAct = event.target?.closest?.('[data-dsh-doc-act]');
+        if (docAct) {
+          const act = docAct.dataset.dshDocAct;
+          if (act === 'back') {
+            docRequest?.abort?.();
+            previewDoc = null;
+            loadingDoc = false;
+            docError = '';
+            renderDeliverablesPane();
+          } else if (act === 'retry' && lastFailedPath) {
+            openDocument(lastFailedPath);
+          } else if (act === 'copy' && previewDoc?.body !== undefined) {
+            navigator.clipboard?.writeText?.(String(previewDoc.body || ''))?.then?.(
+              () => window.ResearchShell?.toast?.('已复制产物内容', 'success'),
+              () => window.ResearchShell?.toast?.('复制失败', 'warn'),
+            );
+          } else if (act === 'quote') {
+            quoteToChat();
+          } else if (act === 'download') {
+            downloadMarkdown();
+          }
+        }
+      });
+      overview.appendChild?.(pane);
+    }
+
+    if (!el('dsh-pane-workbench')) {
+      const pane = document.createElement('section');
+      pane.id = 'dsh-pane-workbench';
+      pane.className = 'dsh-inspector-pane';
+      pane.dataset.dshPane = 'workbench';
+      pane.hidden = true;
+      pane.addEventListener('click', event => {
+        const tile = event.target?.closest?.('[data-dsh-wb]');
+        if (!tile) return;
+        const found = WORKBENCH_TILES.find(t => t.id === tile.dataset.dshWb);
+        found?.run?.();
+      });
+      overview.appendChild?.(pane);
+    }
+
+    syncVisibility();
+    return overview;
+  }
+
+  function init() {
+    if (initialized) return;
+    initialized = true;
+    mount();
+    el('workspace-diagnostics')?.addEventListener?.('toggle', event => {
+      if (event.target?.open) setTab('overview');
+    });
+    document.addEventListener?.('ra:assembled', mount);
+  }
+
+  window.DshInspector = Object.freeze({
+    init,
+    mount,
+    setTab,
+    openDocument,
+    openPreview,
+    refreshDeliverables,
+    getState: () => ({ activeTab, activeTrack, searchQuery, items: [...items], previewDoc }),
+  });
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init, { once: true });
+  } else {
+    init();
+  }
+})();
