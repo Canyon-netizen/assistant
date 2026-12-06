@@ -176,6 +176,7 @@ class SessionStore:
         include_archived: bool = True,
         archived_only: bool = False,
         include_total: bool = False,
+        origin: str = "",
     ) -> Any:
         """列出会话（置顶优先，其后按更新时间倒序），支持按项目/未归类/归档状态筛选与分页。"""
         if not self.dir.exists():
@@ -192,6 +193,9 @@ class SessionStore:
         for f in files:
             s = self.load(f.stem)
             if not s:
+                continue
+            session_origin = "autoresearch" if isinstance(s.get("autoresearch"), dict) else "chat"
+            if origin and origin != session_origin:
                 continue
             is_archived = bool(s.get("archived"))
             if archived_only and not is_archived:
@@ -210,6 +214,8 @@ class SessionStore:
                 continue
             # 列表不需要整份消息，只给数量和预览
             out.append({
+                "origin": session_origin,
+                "autoresearch": s.get("autoresearch") if session_origin == "autoresearch" else None,
                 "id": s.get("id"),
                 "title": s.get("title") or "新对话",
                 "message_count": len(msgs),
@@ -429,7 +435,7 @@ class SessionStore:
         return result
 
     @_locked
-    def create(self, title: str = "", session_id: Optional[str] = None, *, research_project=None) -> Optional[Dict[str, Any]]:
+    def create(self, title: str = "", session_id: Optional[str] = None, *, research_project=None, autoresearch: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
         """新建会话。不带 title 时先留空，等首条消息再定标题。"""
         sid = _safe_id(session_id) if session_id else uuid.uuid4().hex[:16]
         if sid is None:
@@ -442,6 +448,8 @@ class SessionStore:
             "created_at": _now(),
             "updated_at": _now(),
         }
+        if isinstance(autoresearch, dict):
+            session["autoresearch"] = dict(autoresearch)
         if research_project is not None:
             session['research_project'] = dict(research_project)
         return session if self.save(session) else None
@@ -687,6 +695,7 @@ def register_session_routes(app) -> None:
         unassigned: bool = False,
         include_archived: bool = True,
         archived_only: bool = False,
+        origin: str = "",
     ):
         page, total, empty_count = store.list(
             search=search,
@@ -697,6 +706,7 @@ def register_session_routes(app) -> None:
             include_archived=include_archived,
             archived_only=archived_only,
             include_total=True,
+            origin=origin,
         )
         safe_offset = max(0, int(offset or 0))
         safe_limit = max(1, min(int(limit or 200), 1000))

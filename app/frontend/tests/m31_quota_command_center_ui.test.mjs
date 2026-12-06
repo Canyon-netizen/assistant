@@ -166,7 +166,7 @@ function harness({embedded = false, reply, hostRejects = false} = {}) {
     return call;
   };
   return {ui: window.QuotaCommandCenter, modal, find, byData, action, form, field, assertRequest,
-    copies, crossLinks, requests, overview, document, trigger, suspend, host: window.StudioHost, lifecycle: () => lifecycle};
+    window, copies, crossLinks, requests, overview, document, trigger, suspend, host: window.StudioHost, lifecycle: () => lifecycle};
 }
 
 test('嵌入 StudioHost，展示四池的真实用量与待校准状态，并转义动态文本和属性', async () => {
@@ -845,7 +845,7 @@ test('启用打分时取消所有评委会阻止保存', async () => {
 });
 
 const HARVEST = CENTER + '/harvester';
-function harvestHarness() {
+function harvestHarness(extra = {}) {
   return harness({reply(call) {
     if (call.url === HARVEST + '/status') return response({status: 'ok',
       profiles: {minimax_code: {name: XSS, transport: 'cli_session', pacing_mode: 'rolling_harvest', work_mode: 'auto', max_units_per_run: 24, enabled: false},
@@ -853,7 +853,7 @@ function harvestHarness() {
       states: {minimax_code: {phase: 'IDLE', stats: {cache_hit_rate_pct: 93.2, total_tokens: 120000}, last_error: XSS}},
       stats: {cache_hit_rate_pct: 92.8, total_tokens: 500000, deliverables_written: 12, proposals_created: 2},
       running: ['minimax_code'], graveyard_count: 3, user_active: true,
-      runs: [{started_at: '2026-12-04', profile_id: XSS, phase: XSS, stopped_reason: XSS, deliverables: [XSS]}]});
+      runs: [{started_at: '2026-12-04', profile_id: XSS, phase: XSS, stopped_reason: XSS, deliverables: [XSS]}], ...extra});
     if (call.url === HARVEST + '/graveyard') return response({status: 'ok', entries: [{title: XSS, reason: XSS, verdict: XSS}]});
     if (call.url === HARVEST + '/control') return response({status: 'ok', started: true,
       ...(call.body.action === 'preview_plan' ? {plan: {effective_tier: 'main', reason: XSS, packs: [XSS], units: [XSS], pack_sizes: [420000], expected_cache_reuse_units: 5}} : {})});
@@ -901,7 +901,7 @@ test('API 档案按传输协议白名单提交，环境凭证无明文密钥', a
   await form.emit('submit');
   const body = {name: XSS, transport: 'http_anthropic', model: 'claude', pacing_mode: 'rolling_harvest', work_mode: 'auto', active_hours: '00-23',
     base_url: 'https://example.test', api_key_source: 'env', api_key_env: 'ANTHROPIC_API_KEY', workers: 4, cache_ttl_seconds: 270, max_units_per_run: 24,
-    enabled: false, yield_on_user_activity: true};
+    enabled: false, yield_on_user_activity: true, allow_web_paper_search: true, session_mode: 'new_thread', user_reserve_pct: 10, pre_reset_flush_minutes: 45, weekly_flush_buffer_minutes: 60};
   const call = h.assertRequest('PUT', HARVEST + '/profiles/anthropic%2Fa%3F', body);
   assert.equal(Object.hasOwn(call.body, 'api_key'), false);
   assert.equal(Object.hasOwn(call.body, 'cli_provider'), false);
@@ -910,7 +910,7 @@ test('API 档案按传输协议白名单提交，环境凭证无明文密钥', a
   h.field(form, 'name').value = 'CLI';
   await form.emit('submit');
   h.assertRequest('PUT', HARVEST + '/profiles/cli', {name: 'CLI', transport: 'cli_session', model: '', pacing_mode: 'rolling_harvest', work_mode: 'auto',
-    active_hours: '00-23', cli_provider: 'minimax_code', workers: 4, cache_ttl_seconds: 270, max_units_per_run: 24, enabled: false, yield_on_user_activity: true});
+    active_hours: '00-23', cli_provider: 'minimax_code', workers: 4, cache_ttl_seconds: 270, max_units_per_run: 24, enabled: false, yield_on_user_activity: true, allow_web_paper_search: true, session_mode: 'new_thread', user_reserve_pct: 10, pre_reset_flush_minutes: 45, weekly_flush_buffer_minutes: 60});
   await h.ui.close();
 });
 
@@ -986,4 +986,76 @@ test('总览展示三课题 MiniMax 推进看板，知识库免关键词直览�
   assert.equal(created.body.title, '跨视角程序化评测新课题');
   assert.equal(created.body.stage, 'idea');
   await h.ui.close();
+});
+
+test('双层限额和 AutoResearch 策略按白名单提交，空值不进入载荷', async () => {
+  const h = harvestHarness();
+  await h.ui.open({initialTab: 'harvester'});
+  const form = h.form('harvester-profile');
+  const values = {profile_id: 'dual', name: '双层', pacing_mode: 'dual_window_flush', work_mode: 'new_problem_first',
+    max_tokens_per_window: '50000', weekly_max_tokens: '300000', weekly_reset_at: '2026-12-13T00:00:00+08:00',
+    weekly_flush_buffer_minutes: '90', user_reserve_pct: '0', pre_reset_flush_minutes: '0', session_mode: 'append_session', target_session_id: 'session/a?'};
+  for (const [name, val] of Object.entries(values)) h.field(form, name).value = val;
+  h.field(form, 'allow_web_paper_search').checked = false;
+  await form.emit('submit');
+  h.assertRequest('PUT', HARVEST + '/profiles/dual', {name: '双层', transport: 'cli_session', model: '',
+    pacing_mode: 'dual_window_flush', work_mode: 'new_problem_first', active_hours: '00-23', cli_provider: 'minimax_code',
+    workers: 4, cache_ttl_seconds: 270, max_units_per_run: 24, enabled: false, yield_on_user_activity: true,
+    allow_web_paper_search: false, session_mode: 'append_session', target_session_id: 'session/a?',
+    max_tokens_per_window: 50000, weekly_max_tokens: 300000, weekly_reset_at: values.weekly_reset_at,
+    weekly_flush_buffer_minutes: 90, user_reserve_pct: 0, pre_reset_flush_minutes: 0});
+  await h.ui.close();
+});
+
+test('档案安全显示双层限额、防撞线预测并保持按钮契约', async () => {
+  const h = harvestHarness({profiles: {minimax_code: {name: '双层', max_tokens_per_window: 50000, weekly_max_tokens: 300000}},
+    pacing_preview: {minimax_code: {should_run: true, reason: 'weekly_flush_multi_window', run_token_cap: 40000,
+      five_hour_safe_remaining: 41000, weekly_remaining: 160000, weekly_windows_needed: 4, safe_from_5h_trip: true},
+      'unused': {reason: XSS}}});
+  await h.ui.open({initialTab: 'harvester'});
+  const card = h.byData('harvester-profile', 'minimax_code');
+  for (const text of ['50000', '300000', '41000', '160000', '预计所需 5h 窗数 4', '不触 5h 限额', '周临期跨窗清仓']) assert.ok(card.textContent.includes(text));
+  assert.equal(card.querySelectorAll('[data-qcc-action]').length, 5);
+  await h.ui.close();
+
+  const unsafe = harvestHarness({pacing_preview: {minimax_code: {reason: XSS, five_hour_safe_remaining: XSS, weekly_remaining: XSS, weekly_windows_needed: XSS}}});
+  await unsafe.ui.open({initialTab: 'harvester'});
+  assert.ok(unsafe.byData('harvester-profile', 'minimax_code').textContent.includes(XSS));
+  assert.equal(unsafe.find('panel').querySelectorAll('img').length, 0);
+  await unsafe.ui.close();
+});
+
+test('三要素总结完整、安全且仅显示最近五条', async () => {
+  const h = harvestHarness({runs: Array.from({length: 7}, (_, i) => ({profile_id: 'profile-' + i,
+    session_title: XSS, started_at: '2026-12-04', session_id: XSS,
+    autoresearch_summary: {what: '任务' + XSS, how: '方法' + XSS, result: '结果' + XSS}}))});
+  await h.ui.open({initialTab: 'harvester'});
+  const panel = h.find('panel');
+  for (const label of ['推进的任务 / 问题：任务', '如何推进：方法', '推进结果：结果']) {
+    assert.equal(panel.textContent.split(label + XSS).length - 1, 5);
+  }
+  assert.equal(panel.querySelectorAll('img').length, 0);
+  assert.equal(panel.querySelectorAll('[data-qcc-action]').filter(node => node.dataset.qccAction === 'harvester-open-session').length, 12);
+  assert.equal(h.action('harvester-open-session').dataset.qccSessionId, XSS);
+  await h.ui.close();
+});
+
+test('查看对话与总结入口关闭弹窗、清理待处理状态并加载对话，兼容旧入口', async () => {
+  for (const [index, legacy] of [[0, false], [1, false], [1, true]]) {
+    const sid = 'session/a?';
+    const h = harvestHarness({runs: [{session_id: sid, autoresearch_summary: {what: '任务', how: '方法', result: '结果'}}]});
+    const calls = [];
+    h.window.ProjectChat = {clearPending: () => calls.push('clear')};
+    h.window.setActivity = value => calls.push(value);
+    const load = value => { assert.equal(h.ui.getState().open, false); calls.push(value); };
+    if (legacy) h.window.loadSession = load;
+    else h.window.Chat = {loadSession: load};
+    await h.ui.open({initialTab: 'harvester'});
+    const buttons = h.find('panel').querySelectorAll('[data-qcc-action]').filter(node => node.dataset.qccAction === 'harvester-open-session');
+    assert.match(buttons[0].textContent, /打开推进对话/);
+    assert.match(buttons[1].textContent, /查看对话/);
+    await buttons[index].emit('click');
+    assert.deepEqual(calls, ['clear', 'chat', sid]);
+    assert.equal(h.modal(), null);
+  }
 });

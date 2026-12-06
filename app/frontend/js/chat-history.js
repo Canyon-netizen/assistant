@@ -68,7 +68,7 @@ function _buildHistoryItem(session) {
   const count = session.message_count || 0;
 
   el.innerHTML = `
-    <div class="history-item-title">${_escapeHtml(session.title || '新对话')}</div>
+    <div class="history-item-title">${session.origin === 'autoresearch' || session.autoresearch ? '<span class="history-autoresearch-badge">AutoResearch</span>' : ''}${_escapeHtml(session.title || '新对话')}</div>
     <div class="history-item-meta">
       <span>${time}</span>
       <span>${count} 条</span>

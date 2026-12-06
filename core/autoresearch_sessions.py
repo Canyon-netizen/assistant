@@ -1,0 +1,115 @@
+"""将自动推进的交付物发布为可续聊的独立会话。"""
+from __future__ import annotations
+
+import re
+import sqlite3
+import time
+from datetime import datetime
+from pathlib import Path
+
+
+def build_structured_summary(*, profile, executed_units, deliverables, proposals_created,
+                             plan_summary, pacing_reason, tokens_used, cache_hit_rate_pct,
+                             stopped_reason):
+    papers = []
+    for paper in plan_summary.get('web_papers', []):
+        if isinstance(paper, dict):
+            papers.append({key: paper.get(key, '') for key in ('id', 'title', 'year', 'url')})
+    papers = papers[:8]
+    tracks = list(dict.fromkeys(u.get('track', '') for u in executed_units if u.get('track')))
+    what = '；'.join(u.get('title', u.get('unit_id', '研究问题')) for u in executed_units)
+    papers_desc = (f"联网新论文 {len(papers)} 篇：" + '、'.join(str(p['title']) for p in papers)
+                   if papers else '联网新论文 0 篇（基于本地论文库）')
+    how = (f"触发：{profile.get('pacing_mode', 'auto')} / {pacing_reason}；"
+           f"API 档案：{profile.get('profile_id', '')}；模型：{profile.get('model', '')}；"
+           f"{papers_desc}；阶段/算子：" + '、'.join(u.get('operator_id', '') for u in executed_units) +
+           f"；缓存命中率 {cache_hit_rate_pct}%；消耗 Token {tokens_used}。")
+    result = '\n\n'.join(f"{u.get('title', '')}：{u.get('output', '')[:800]}" for u in executed_units)
+    result += (f"\n\n交付物 {len(deliverables)} 个，新增提案 {proposals_created} 个；"
+               f"停止原因：{stopped_reason or '本轮完成'}。下一步：审阅交付物，选择最小实验并继续追问。")
+    markdown = (f"## 📌 AutoResearch 推进总结\n\n### 1. 推进的任务 / 问题是什么\n\n{what}"
+                f"\n\n### 2. 如何推进的\n\n{how}\n\n### 3. 推进结果是什么\n\n{result}")
+    return dict(what=what, how=how, result=result, web_papers=papers, tracks=tracks, markdown=markdown)
+
+
+def publish_run_to_session(data_dir, *, profile, executed_units, deliverables, proposals_created,
+                           plan_summary, pacing_reason, tokens_used, cache_hit_rate_pct,
+                           stopped_reason, now_ts=None):
+    from app.backend.session import SessionStore
+
+    now = time.time() if now_ts is None else now_ts
+    store = SessionStore(Path(data_dir) / 'sessions')
+    summary = build_structured_summary(
+        profile=profile, executed_units=executed_units, deliverables=deliverables,
+        proposals_created=proposals_created, plan_summary=plan_summary, pacing_reason=pacing_reason,
+        tokens_used=tokens_used, cache_hit_rate_pct=cache_hit_rate_pct, stopped_reason=stopped_reason)
+    project_ids = {u.get('project_id', '') for u in executed_units}
+    project_id = next(iter(project_ids)) if len(project_ids) == 1 else ''
+    binding = None
+    if project_id and re.fullmatch(r'[a-fA-F0-9]{32}', project_id):
+        db = Path(data_dir) / 'research_projects.db'
+        try:
+            with sqlite3.connect(db.resolve().as_uri() + '?mode=ro', uri=True) as conn:
+                row = conn.execute("SELECT title FROM research_projects WHERE id=? AND status='active'",
+                                   (project_id,)).fetchone()
+            if row:
+                binding = dict(id=project_id, title_at_bind=row[0])
+        except sqlite3.Error:
+            pass
+    kind = 'new_problem_plan' if 'new_problem_plan' in summary['tracks'] or any(
+        u.get('operator_id') in ('problem_discovery', 'plan_redteam_finalize') for u in executed_units) else 'project_advance'
+    mode = profile.get('session_mode', 'new_thread')
+    fallback = ''
+    # 同一存储锁覆盖空闲检查和追加，避免检查后用户消息插入。
+    with store._lock:
+        session = None
+        if mode == 'append_session':
+            session = store.load(profile.get('target_session_id', ''))
+            if not session:
+                fallback = 'target_session_missing'
+            elif session.get('archived'):
+                fallback = 'target_session_archived'
+            else:
+                try:
+                    updated = session.get('updated_at', '')
+                    stamp = datetime.fromisoformat(updated).timestamp() if isinstance(updated, str) else float(updated)
+                    if now - stamp <= profile.get('yield_cooldown_seconds', 180):
+                        fallback = 'target_session_active'
+                except (ValueError, TypeError):
+                    fallback = 'target_session_active'
+            if fallback:
+                session = None
+        elif mode == 'reuse_project_thread':
+            candidates = store.list(origin='autoresearch', include_archived=False, limit=1000)
+            candidates.sort(key=lambda s: s.get('updated_at') or '', reverse=True)
+            for candidate in candidates:
+                meta = candidate.get('autoresearch') or {}
+                if (meta.get('project_id') == project_id if project_id else meta.get('kind') == kind):
+                    session = store.load(candidate['id'])
+                    break
+        created = session is None
+        metadata = dict(origin='autoresearch', profile_id=profile.get('profile_id', ''),
+                        project_id=project_id, kind=kind, tokens_used=tokens_used, updated_at=now,
+                        **{k: summary[k] for k in ('what', 'how', 'result', 'web_papers')})
+        if created:
+            topic = binding['title_at_bind'] if binding else summary['what'][:60]
+            title = '[AutoResearch] ' + ('新问题实验方案' if kind == 'new_problem_plan' else '课题推进') + ' · ' + topic
+            session = store.create(title=title, research_project=binding, autoresearch=metadata)
+            if session is None:
+                raise OSError('创建推进会话失败')
+            if store.append_message(session['id'], 'user', f"自动触发：{pacing_reason}。目标：{summary['what']}") is None:
+                raise OSError('写入推进背景失败')
+        else:
+            session['autoresearch'] = metadata
+            if not store.save(session):
+                raise OSError('更新推进元数据失败')
+        content = summary['markdown'] + '\n\n---\n\n' + '\n\n'.join(
+            f"### {u.get('title', '')} · {u.get('operator_id', '')}\n\n{u.get('output', '')}"
+            for u in executed_units)
+        saved = store.append_message(session['id'], 'assistant', content, autoresearch=True,
+                                     model=profile.get('model', ''))
+        if saved is None:
+            raise OSError('写入推进正文失败')
+        return dict(session_id=saved['id'], session_title=saved['title'],
+                    session_mode_used='new_thread' if created else mode, created_new=created,
+                    fallback_reason=fallback, summary=summary)

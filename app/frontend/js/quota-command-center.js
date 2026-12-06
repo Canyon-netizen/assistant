@@ -785,9 +785,37 @@
     }
   }
 
-  const HARVEST_MODES = [['auto', '项目优先→自动发散'], ['project_only', '仅推进项目'], ['explore_only', '仅发散探索']];
+  const HARVEST_MODES = [['new_problem_first', '新问题实验方案优先→现有任务'], ['auto', '项目优先→自动发散'], ['project_only', '仅推进项目'], ['explore_only', '仅发散探索']];
   const HARVEST_TRANSPORTS = [['cli_session', 'CLI 会话亲和'], ['http_anthropic', 'Anthropic 双断点预热'], ['http_openai', 'OpenAI 前缀预热']];
-  const HARVEST_PACING = [['rolling_harvest', '5h 滚动抢跑'], ['pre_reset_flush', '重置前清仓'], ['budget_capped_idle', '闲时预算帽']];
+  const HARVEST_PACING = [['rolling_harvest', '5h 滚动抢跑'], ['pre_reset_flush', '重置前清仓'], ['budget_capped_idle', '闲时预算帽'], ['dual_window_flush', '双层限额·周清仓不触5h']];
+  const HARVEST_SESSION_MODES = [['new_thread', '新建独立推进对话（默认）'], ['reuse_project_thread', '复用课题推进对话'], ['append_session', '沿用指定已有对话（空闲时）']];
+  const HARVEST_PACING_REASONS = {
+    weekly_flush_safe_single_window: '周临期单窗清仓（不触5h）',
+    weekly_flush_multi_window: '周临期跨窗清仓（严守5h安全线）',
+    weekly_pacing_wait: '等待周清仓窗口',
+    five_hour_safety_cap: '已达5h安全帽·暂缓',
+    weekly_budget_cap: '周额度已用尽',
+  };
+  const harvestSessionButton = (run, label) => run.session_id
+    ? button(label, 'harvester-open-session', dataAttr('session-id', run.session_id)) : '—';
+
+  function harvestPacing(profile, preview) {
+    if (profile.weekly_max_tokens == null && profile.max_tokens_per_window == null && !preview) return '';
+    const parts = [
+      '5h 上限 ' + (profile.max_tokens_per_window ?? '不限'),
+      '周上限 ' + (profile.weekly_max_tokens ?? '不限'),
+    ];
+    if (preview) parts.push(
+      '5h 安全余量 ' + (preview.five_hour_safe_remaining ?? '未知'),
+      '周剩余 ' + (preview.weekly_remaining ?? '未知'),
+      '预计所需 5h 窗数 ' + (preview.weekly_windows_needed ?? '未知'),
+      '本轮 Tokens 上限 ' + (preview.run_token_cap ?? '不限'),
+      preview.should_run ? '可运行' : '暂缓运行',
+      HARVEST_PACING_REASONS[preview.reason] || preview.reason || '预测原因未知',
+      preview.safe_from_5h_trip === true ? '不触 5h 限额' : '5h 安全状态未确认',
+    );
+    return '<p>' + parts.map(escapeHtml).join(' · ') + '</p>';
+  }
   const harvestLabel = (items, id) => items.find(([key]) => key === id)?.[1] || id;
 
   function harvesterView(state) {
@@ -808,6 +836,7 @@
           <div class="qcc-row">${badge(running ? '运行中' : current.phase || 'IDLE')}${badge(harvestLabel(HARVEST_TRANSPORTS, profile.transport))}
           ${badge(harvestLabel(HARVEST_PACING, profile.pacing_mode))}${badge(harvestLabel(HARVEST_MODES, profile.work_mode))}</div>
           <p>当前窗口 ${metric(current.stats?.cache_hit_rate_pct, '%')} · ${metric(current.stats?.total_tokens)} Tokens</p>
+          ${harvestPacing(profile, data.pacing_preview?.[id])}
           ${current.last_error ? `<p>${escapeHtml(current.last_error)}</p>` : ''}
           <div class="qcc-row">${[['预览计划', 'preview'], ['单轮试跑', 'run-once'], ['开启常驻', 'start'], ['停止', 'stop'],
             [profile.enabled ? '暂停定时' : '启用定时', 'toggle'], ...(id === 'minimax_code' ? [] : [['删除', 'delete']])]
@@ -824,14 +853,32 @@
         ${field('密钥环境变量名', 'api_key_env')}${field('模型', 'model')}
         ${select('节奏策略', 'pacing_mode', HARVEST_PACING, 'rolling_harvest')}${select('工作策略', 'work_mode', HARVEST_MODES, 'auto')}
         ${field('活跃时段', 'active_hours', '00-23')}
+        ${field('5h 前台预留 %', 'user_reserve_pct', 10, 'type="number" min="0" max="100"')}
+        ${field('重置前清仓提前分钟', 'pre_reset_flush_minutes', 45, 'type="number" min="0" max="1440"')}
+        ${field('5h 窗口上限 Tokens（留空不限）', 'max_tokens_per_window', '', 'type="number" min="1"')}
+        ${field('周限额上限 Tokens（留空不限）', 'weekly_max_tokens', '', 'type="number" min="1"')}
+        ${field('周重置时间 ISO（可选）', 'weekly_reset_at', '', 'placeholder="如 2026-12-13T00:00:00+08:00"')}
+        ${field('周清仓安全缓冲分钟', 'weekly_flush_buffer_minutes', 60, 'type="number" min="0" max="1440"')}
+        ${select('推进对话策略', 'session_mode', HARVEST_SESSION_MODES, 'new_thread')}
+        ${field('沿用已有对话 ID（仅沿用指定已有对话时使用）', 'target_session_id')}
+        ${checkbox('允许联网搜索新论文', 'allow_web_paper_search', true)}
         ${[['并发数', 'workers', 4], ['缓存 TTL 秒', 'cache_ttl_seconds', 270], ['单轮单元上限', 'max_units_per_run', 24]].map(([label, name, initial]) => field(label, name, initial, 'type="number" min="1" required')).join('')}
         ${checkbox('启用定时', 'enabled', false)}${checkbox('用户活跃时让路', 'yield_on_user_activity', true)}</div>
         <div>${submit('保存档案', 'harvester-save')}</div></form></section>
+      <section class="qcc-card"><h3>最近 AutoResearch 推进总结</h3>
+        ${list(data.runs).filter(run => run.autoresearch_summary).slice(0, 5).map(run => {
+          const summary = run.autoresearch_summary;
+          return `<article><h4>${escapeHtml(run.session_title || run.profile_id)}</h4>
+            <p>${escapeHtml(formatResetAt(run.started_at))} ${harvestSessionButton(run, '打开推进对话')}</p>
+            <p>推进的任务 / 问题：${escapeHtml(summary.what)}</p>
+            <p>如何推进：${escapeHtml(summary.how)}</p>
+            <p>推进结果：${escapeHtml(summary.result)}</p></article>`;
+        }).join('') || empty('尚无 AutoResearch 推进总结记录。')}</section>
       <section class="qcc-card"><h3>最近自治运行记录</h3><div class="qcc-table"><table><thead><tr>
-        ${['时间', '档案', '阶段', 'Tokens', '缓存命中率', '交付数', '提案数', '停止原因'].map(text => `<th>${text}</th>`).join('')}</tr></thead><tbody>
+        ${['时间', '档案', '阶段', 'Tokens', '缓存命中率', '交付数', '提案数', '停止原因', '推进对话'].map(text => `<th>${text}</th>`).join('')}</tr></thead><tbody>
         ${list(data.runs).slice(0, 20).map(run => `<tr>${[formatResetAt(run.started_at), run.profile_id, run.phase, run.tokens,
           run.cache_hit_rate_pct == null ? '—' : run.cache_hit_rate_pct + '%', list(run.deliverables).length, run.proposals_created, run.stopped_reason]
-          .map(text => `<td>${escapeHtml(text)}</td>`).join('')}</tr>`).join('')}</tbody></table></div></section>
+          .map(text => `<td>${escapeHtml(text)}</td>`).join('')}<td>${harvestSessionButton(run, '查看对话')}</td></tr>`).join('')}</tbody></table></div></section>
       <section class="qcc-card"><h3>探索墓地</h3>${list(state.graveyard?.entries).slice(0, 20).map(entry =>
         `<article><strong>${escapeHtml(entry.title)}</strong> ${badge(entry.verdict)}<p>${escapeHtml(entry.reason)}</p>
         <p class="qcc-muted">${escapeHtml(entry.operator_id)} · ${escapeHtml(entry.updated_at)}</p></article>`).join('') || empty('暂无去重条目。')}
@@ -859,12 +906,29 @@
     if (body.transport === 'cli_session') body.cli_provider = value(form, 'cli_provider').trim();
     else Object.assign(body, fields(form, ['base_url', 'api_key_source', 'api_key_env']));
     for (const name of ['workers', 'cache_ttl_seconds', 'max_units_per_run']) body[name] = digit(form, name);
+    body.session_mode = value(form, 'session_mode') || 'new_thread';
+    body.allow_web_paper_search = input(form, 'allow_web_paper_search').checked;
+    for (const name of ['user_reserve_pct', 'pre_reset_flush_minutes', 'weekly_flush_buffer_minutes', 'max_tokens_per_window', 'weekly_max_tokens']) {
+      if (value(form, name).trim() !== '') body[name] = digit(form, name);
+    }
+    for (const name of ['weekly_reset_at', 'target_session_id']) {
+      if (value(form, name).trim() && (name !== 'target_session_id' || body.session_mode === 'append_session')) body[name] = value(form, name).trim();
+    }
     for (const name of ['enabled', 'yield_on_user_activity']) body[name] = input(form, name).checked;
     return mutate(state, CENTER + '/harvester/profiles/' + encodeURIComponent(id), 'PUT', body, '保存档案', control, {after: () => loadHarvester(state)});
   }
 
   function harvestAction(state, control) {
     const action = control.dataset.qccAction.slice('harvester-'.length);
+    if (action === 'open-session') {
+      const sid = control.dataset.qccSessionId;
+      if (!sid) return;
+      close();
+      window.ProjectChat?.clearPending?.();
+      window.setActivity?.('chat');
+      if (window.Chat?.loadSession) return window.Chat.loadSession(sid);
+      return window.loadSession?.(sid);
+    }
     const id = control.closest('[data-qcc-harvester-profile]')?.dataset.qccHarvesterProfile;
     const after = () => loadHarvester(state);
     if (action === 'clear-graveyard') return mutate(state, CENTER + '/harvester/graveyard/clear', 'POST', {}, '清空墓地', control, {after});

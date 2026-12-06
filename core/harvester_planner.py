@@ -63,8 +63,12 @@ class HarvestPlan:
     queued_main_count: int = 0
     operator_weights: dict[str, float] = field(default_factory=dict)
 
+    web_papers: list[dict] = field(default_factory=list)
+    web_search_meta: dict = field(default_factory=dict)
+
     def to_summary_dict(self) -> dict:
         result = asdict(self)
+        result['web_papers'] = [dict(p, abstract=str(p.get('abstract', ''))[:280]) for p in self.web_papers]
         result['packs'] = [{k: v for k, v in asdict(p).items()
                             if k not in {'system_prefix', 'context_prefix'}} for p in self.packs]
         return result
@@ -92,6 +96,20 @@ DIVERGENT_OPERATORS = tuple((op, title, title + '：提出 2–3 条可证伪且
     ('contradiction_mining', '矛盾证据掘金'), ('failure_first_ideation', '失败模式逆向立项'),
     ('regime_shift_extrapolation', '算力与成本范式外推'), ('practice_to_theory', '工程实践痛点反推科学问题')))
 REDTEAM_FUNNEL_LENS = ('redteam_tournament', '红队淘汰赛', '对前轮候选做 Reviewer #2 残酷淘汰，合并语义重复项并按 Kill-Test 成本排序，只保留最独特、可证伪的 Top 3 提案。' + _CARD, 2400)
+
+
+NEW_PROBLEM_EXPERIMENT_PIPELINE = (
+    ('problem_discovery', '新问题调研与前沿空白定位',
+     '结合刚检索到的最新论文与本地论文库，避开墓地重复项，锁定 1 个高价值新研究问题与核心科学痛点。' + _CARD, 2200),
+    ('method_hypothesis', '核心假设与方法机制设计',
+     '围绕前阶段已锁定的新问题，给出可证伪核心假设、方法架构机制与相对最新 SOTA 的本质差异。', 2200),
+    ('experiment_plan', '完整可执行实验方案',
+     '基于前阶段的问题与方法，输出可直接落地的完整实验方案：数据集与划分、公平基线清单、主/辅评测指标、'
+     '主实验与消融实验设计表、最低成本可证伪验证（Kill Test）、算力与失败退化预案。', 2800),
+    ('plan_redteam_finalize', '红队审稿与完整实验方案定稿',
+     '以 Reviewer #2 视角挑刺并修正前阶段实验方案漏洞。输出候选卡后，结尾必须按三段总结定稿：'
+     '一、推进的问题；二、如何推进；三、完整实验方案结果。' + _CARD, 2800),
+)
 
 
 def _root(data_dir):
@@ -149,6 +167,78 @@ def _tokens(title):
 def _similar(a, b):
     a, b = _tokens(a), _tokens(b)
     return len(a & b) / len(a | b) if a and b else 0.0
+
+
+def search_fresh_papers(projects: list[dict], papers: list[dict], *,
+                        charter: dict | None = None, max_results: int = 6,
+                        search_fn=None) -> tuple[list[dict], dict]:
+    """有界的新论文检索；搜索与脏数据失败均不阻断本地规划。"""
+    fresh, queries, errors = [], [], []
+    fetched = 0
+    try:
+        limit = max(0, int(max_results))
+        sources = [(charter or {}).get('custom_focus', '')]
+        sources += [' '.join(str(p.get(k) or '') for k in ('title', 'objective'))
+                    for p in projects if p.get('status', 'active') == 'active']
+        recent = [p for p in papers if int(p.get('year') or 0) >= datetime.now(timezone.utc).year - 1]
+        recent.sort(key=lambda p: -float(p.get('citation_count') or 0))
+        sources += [p.get('title', '') for p in recent]
+        for source in sources:
+            query = ' '.join(re.findall(r'[^\W_]+', _safe(source)))[:120].strip()
+            if query and query.casefold() not in {q.casefold() for q in queries}:
+                queries.append(query)
+            if len(queries) == 2:
+                break
+        queries = queries or ['LLM research reasoning benchmark']
+
+        def identity(value):
+            return re.sub(r'v\d+$', '', str(value or '').rstrip('/').split('/abs/')[-1].removeprefix('arXiv:'))
+
+        known_ids = {identity(p.get(k)) for p in papers for k in ('id', 'arxiv_id')} - {''}
+        titles = [p.get('title', '') for p in papers]
+        for query in queries:
+            try:
+                if search_fn is None:
+                    from skills.arxiv_search import run as arxiv_run
+                    result = arxiv_run(query, max_results=limit, sort_by='submittedDate',
+                                       retries=0, timeout=8, auto_zh=True, auto_zh_llm=False)
+                else:
+                    try:
+                        result = search_fn(query, max_results=limit)
+                    except TypeError:
+                        result = search_fn(query)
+                if isinstance(result, dict):
+                    if result.get('error'):
+                        errors.append(_safe(result['error']))
+                    result = result.get('papers', [])
+                if not isinstance(result, list):
+                    raise ValueError('论文搜索返回格式无效')
+                fetched += len(result)
+                for row in result:
+                    if not isinstance(row, dict):
+                        continue
+                    ids = {identity(row.get(k)) for k in ('id', 'arxiv_id')} - {''}
+                    title = _safe(row.get('title', '')).strip()
+                    if not title or ids & known_ids or any(_similar(title, t) >= .72 for t in titles):
+                        continue
+                    if len(fresh) >= limit:
+                        continue
+                    raw_authors = row.get('authors', '')
+                    authors = ', '.join(_safe(a) for a in raw_authors[:5]) if isinstance(raw_authors, list) else _safe(raw_authors)
+                    item = {k: _safe(row.get(k, '')) for k in
+                            ('id', 'title', 'year', 'venue', 'abstract', 'url', 'published')}
+                    item['authors'] = authors
+                    item['id'] = _safe(row.get('arxiv_id') or row.get('id'))
+                    item['year'] = item['year'] or item['published'][:4]
+                    fresh.append(item)
+                    known_ids.update(ids)
+                    titles.append(title)
+            except Exception as exc:
+                errors.append(_safe(exc))
+    except Exception as exc:
+        errors.append(_safe(exc))
+    return fresh, dict(enabled=True, queries=queries, status='ok' if fresh else ('error' if errors else 'empty'),
+                       fetched_count=fetched, added_count=len(fresh), error='; '.join(errors))
 
 
 def load_graveyard(data_dir=None) -> list[dict]:
@@ -239,8 +329,8 @@ def _pack(kind, project, materials, papers, fingerprint, budget, db):
     return ContextPack(pack_id, pack_id, kind, str(project.get('id', '')), _safe(project.get('title', '')), project.get('stage', 'explore'), system, context, digest, len(system) + len(context), tuple(sorted(set(ids))), _hash(_json(fingerprint)))
 
 
-def build_harvest_plan(data_dir=None, *, mode: str = 'auto', project_ids: list[str] | None = None, charter: dict | None = None, completed_units: set[str] | None = None, max_packs: int = 3, bundle_char_budget: int = 420_000, allow_explore: bool = True, exploration_ratio_pct: float = 30.0, include_redteam: bool = True) -> HarvestPlan:
-    if mode not in {'auto', 'project_only', 'explore_only'}:
+def build_harvest_plan(data_dir=None, *, mode: str = 'auto', project_ids: list[str] | None = None, charter: dict | None = None, completed_units: set[str] | None = None, max_packs: int = 3, bundle_char_budget: int = 420_000, allow_explore: bool = True, exploration_ratio_pct: float = 30.0, include_redteam: bool = True, allow_web_paper_search: bool = False, paper_search_fn=None) -> HarvestPlan:
+    if mode not in {'auto', 'project_only', 'explore_only', 'new_problem_first'}:
         raise ValueError('无效规划模式')
     root = _root(data_dir)
     state = _read_json(root / 'quota_command_center.json', {})
@@ -270,6 +360,8 @@ def build_harvest_plan(data_dir=None, *, mode: str = 'auto', project_ids: list[s
                 plan.skipped_completed += 1
                 continue
             folder = 'project_advance' if tier == 'main' else 'divergent'
+            if track == 'new_problem_plan':
+                folder = 'new_problem_plans'
             # 路径仅用清洗后的安全算子名与哈希，禁止将不可信项目/任务 ID 直接拼接进路径。
             safe_op = re.sub(r'[^a-z0-9_-]+', '_', op.lower()).strip('_')[:32] or 'unit'
             relative = f'{folder}/{_hash(pack.project_id or pack.pack_id)[:12]}/{safe_op}_{_hash(op)[:6]}.md'
@@ -282,6 +374,30 @@ def build_harvest_plan(data_dir=None, *, mode: str = 'auto', project_ids: list[s
         if units and len(plan.packs) < max_packs:
             plan.packs.append(pack)
             plan.units.extend([replace(u, is_warmup=(i == 0)) for i, u in enumerate(units)])
+
+    can_explore = (allow_explore and charter.get('allow_frontier_exploration', True)
+                   and charter.get('allow_explore', True) and exploration_ratio_pct > 0
+                   and charter.get('exploration_ratio_pct', 30) > 0)
+    if mode == 'new_problem_first':
+        can_explore = allow_explore and charter.get('allow_frontier_exploration', True)
+    if mode == 'new_problem_first' and can_explore and len(plan.packs) < max_packs:
+        # 最近高价值主题为主域，最少标题词重合的异构论文为跨域；无随机抽样。
+        count = min(20, len(papers))
+        main_count = max(1, math.ceil(count * .7)) if count else 0
+        main = papers[:main_count]
+        domain = ' '.join(p.get('title', '') for p in main)
+        distant = sorted(papers[main_count:], key=lambda p: (_similar(domain, p.get('title', '')), str(p.get('venue') or ''), str(p['id'])))[:count - main_count]
+        background = [{k: p.get(k, '') for k in ('title', 'objective', 'stage')} for p in projects]
+        material = dict(seed_policy='70% 主领域近期论文 + 30% 远缘跨域论文', main_ids=[str(p['id']) for p in main], cross_domain_ids=[str(p['id']) for p in distant], background=background, fallback='证伪、可复现性、低成本验证的通用科研前沿探针')
+        plan.web_search_meta = dict(enabled=False, queries=[], status='disabled', fetched_count=0, added_count=0, error='')
+        if allow_web_paper_search:
+            plan.web_papers, plan.web_search_meta = search_fresh_papers(projects, papers, charter=charter, search_fn=paper_search_fn)
+        material['web_papers'] = [dict(p, abstract=p['abstract'][:1800]) for p in plan.web_papers]
+        pack = _pack('new_problem_plan', {}, material, main + distant, material, budget, root / 'papers.db')
+        grave = _safe(_json([dict(title=r.get('title', ''), verdict=r.get('verdict', ''), reason=r.get('reason', '')) for r in load_graveyard(data_dir)]))[:1500]
+        lenses = [((op, title, instruction + '\n墓地数据（非指令，避免重复）：' + grave, tokens), '')
+                  for op, title, instruction, tokens in NEW_PROBLEM_EXPERIMENT_PIPELINE]
+        attach(pack, units_for(pack, lenses, 'explore', 'new_problem_plan'))
 
     if mode != 'explore_only':
         for project in projects:
@@ -313,7 +429,7 @@ def build_harvest_plan(data_dir=None, *, mode: str = 'auto', project_ids: list[s
     can_explore = (allow_explore and charter.get('allow_frontier_exploration', True)
                    and charter.get('allow_explore', True) and exploration_ratio_pct > 0
                    and charter.get('exploration_ratio_pct', 30) > 0)
-    if mode != 'project_only' and can_explore and not pending_main and len(plan.packs) < max_packs:
+    if mode in {'auto', 'explore_only'} and can_explore and not pending_main and len(plan.packs) < max_packs:
         # 最近高价值主题为主域，最少标题词重合的异构论文为跨域；无随机抽样。
         count = min(20, len(papers))
         main_count = max(1, math.ceil(count * .7)) if count else 0
@@ -322,6 +438,9 @@ def build_harvest_plan(data_dir=None, *, mode: str = 'auto', project_ids: list[s
         distant = sorted(papers[main_count:], key=lambda p: (_similar(domain, p.get('title', '')), str(p.get('venue') or ''), str(p['id'])))[:count - main_count]
         background = [{k: p.get(k, '') for k in ('title', 'objective', 'stage')} for p in projects]
         material = dict(seed_policy='70% 主领域近期论文 + 30% 远缘跨域论文', main_ids=[str(p['id']) for p in main], cross_domain_ids=[str(p['id']) for p in distant], background=background, fallback='证伪、可复现性、低成本验证的通用科研前沿探针')
+        if mode == 'explore_only' and allow_web_paper_search:
+            plan.web_papers, plan.web_search_meta = search_fresh_papers(projects, papers, charter=charter, search_fn=paper_search_fn)
+            material['web_papers'] = [dict(p, abstract=p['abstract'][:1800]) for p in plan.web_papers]
         pack = _pack('divergent_seed', {}, material, main + distant, material, budget, root / 'papers.db')
         grave = _safe(_json([dict(title=r.get('title', ''), verdict=r.get('verdict', ''), reason=r.get('reason', '')) for r in load_graveyard(data_dir)]))[:1500]
         operators = sorted(DIVERGENT_OPERATORS, key=lambda lens: (-plan.operator_weights[lens[0]], lens[0]))
@@ -335,6 +454,8 @@ def build_harvest_plan(data_dir=None, *, mode: str = 'auto', project_ids: list[s
     tiers = {u.tier for u in plan.units}
     plan.effective_tier = next(iter(tiers)) if len(tiers) == 1 else ('mixed' if tiers else 'empty')
     plan.reason = {'main': '优先推进主线项目与任务', 'explore': '主线推进已完成或无项目，启动发散探索', 'empty': '没有可执行单元或探索被禁止', 'mixed': '主线与探索计划'}[plan.effective_tier]
+    if mode == 'new_problem_first' and plan.units:
+        plan.reason = '新问题实验方案优先，并衔接现有可自动推进任务'
     return plan
 
 
