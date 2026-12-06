@@ -88,15 +88,12 @@
         }
       };
       setEmptyClass(sectionHead, rows.length === 0);
-      setEmptyClass(section, rows.length === 0 && totalCount === 0);
-      const activeTotal = state.sessions.filter(row => row && !row.archived).length;
-      const moreLabel = totalCount > 0 ? `查看全部历史（${totalCount}）` : activeTotal > 0 ? `查看全部历史（${activeTotal}）` : '';
+      setEmptyClass(section, rows.length === 0);
       const renderRow = row => {
         const isPinned = Boolean(row.pinned);
         return `<div role="listitem" class="shell-conversation${row.id === state.sessionId ? ' is-active' : ''}${isPinned ? ' is-pinned' : ''}"><button type="button" data-sid="${escapeHtml(row.id)}" ${row.id === state.sessionId ? 'aria-current="true"' : ''} title="${escapeHtml(row.title)}">${isPinned ? '<span class="shell-pin-mark" aria-hidden="true">📌</span>' : ''}<span>${escapeHtml(row.title || '新对话')}</span><time>${relative(row.updated_at || row.created_at)}</time></button><div class="shell-conv-actions"><button type="button" class="shell-conversation-pin${isPinned ? ' is-pinned' : ''}" data-pin="true" data-pinned="${isPinned}" data-sid="${escapeHtml(row.id)}" title="${isPinned ? '取消置顶' : '置顶对话'}" aria-label="${isPinned ? '取消置顶' : '置顶对话'}">📌</button><button type="button" class="shell-conversation-archive" data-archive="true" data-archived="false" data-sid="${escapeHtml(row.id)}" title="归档对话" aria-label="归档对话">📦</button><button type="button" class="shell-conversation-assign" data-assign="true" data-sid="${escapeHtml(row.id)}" title="归类到项目" aria-label="归类到项目">↗</button><button type="button" class="shell-conversation-delete" data-sid="${escapeHtml(row.id)}" data-delete="true" aria-label="删除对话">×</button></div></div>`;
       };
-      host.innerHTML = rows.slice(0, 10).map(renderRow).join('')
-        + (moreLabel ? `<button type="button" data-history="true" class="wo-item shell-conv-more-btn">${moreLabel}</button>` : '');
+      host.innerHTML = rows.slice(0, 10).map(renderRow).join('');
       updateBreadcrumb();
     } catch (error) {
       if (error.name !== 'AbortError' && el('sidebar-conversations-list')) el('sidebar-conversations-list').textContent = '暂时无法读取对话';
@@ -149,11 +146,107 @@
       toast(pinned ? '已置顶对话' : '已取消置顶');
     } catch (error) { toast('置顶对话失败：' + error.message); }
   }
+  let archiveToastTimer = null;
+  function openArchivedConversations() {
+    if (typeof window.closeSettings === 'function') window.closeSettings();
+    if (window.Chat?.openHistoryManager) {
+      return window.Chat.openHistoryManager({ archivedOnly: true });
+    }
+    return window.setActivity?.('history');
+  }
+  function hideArchiveToast() {
+    if (archiveToastTimer) { clearTimeout(archiveToastTimer); archiveToastTimer = null; }
+    const existing = el('v2-archive-toast');
+    if (existing) existing.remove?.();
+  }
+  function showArchiveToast(sessionId) {
+    hideArchiveToast();
+    if (typeof document.createElement !== 'function' || !document.body?.appendChild) return null;
+    const card = document.createElement('div');
+    card.id = 'v2-archive-toast';
+    card.className = 'v2-archive-toast';
+    card.setAttribute('role', 'status');
+    card.setAttribute('aria-live', 'polite');
+    const iconSvg = '<svg class="v2-archive-inline-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M7 12h10M10 17h4"/></svg>';
+    card.innerHTML = `
+      <div class="v2-archive-toast-head">
+        <strong>对话已归档</strong>
+        <button type="button" class="v2-archive-toast-close" data-archive-toast-act="close" aria-label="关闭提示">×</button>
+      </div>
+      <p class="v2-archive-toast-body">可在侧栏「我的项目」右侧 ${iconSvg} 按钮或「设置 → 通用 → 已归档对话」中随时查看与恢复。</p>
+      <div class="v2-archive-toast-actions">
+        <button type="button" class="v2-archive-toast-undo" data-archive-toast-act="undo">撤销</button>
+        <button type="button" class="v2-archive-toast-view" data-archive-toast-act="view">查看已归档</button>
+      </div>
+    `;
+    card.addEventListener('click', event => {
+      const btn = event.target?.closest?.('[data-archive-toast-act]');
+      if (!btn) return;
+      const act = btn.dataset.archiveToastAct;
+      hideArchiveToast();
+      if (act === 'undo') archiveSession(sessionId, false);
+      else if (act === 'view') openArchivedConversations();
+    });
+    card.addEventListener('mouseenter', () => {
+      if (archiveToastTimer) { clearTimeout(archiveToastTimer); archiveToastTimer = null; }
+    });
+    card.addEventListener('mouseleave', () => {
+      archiveToastTimer = setTimeout(hideArchiveToast, 5000);
+    });
+    document.body.appendChild(card);
+    archiveToastTimer = setTimeout(hideArchiveToast, 8000);
+    return card;
+  }
+  function mountArchivedEntries() {
+    if (typeof document.createElement !== 'function') return;
+    // 1) 在「我的项目」右侧挂载轻量筛选/已归档按钮（对齐参考图 Customize Sidebar 图标位）
+    const projHead = el('act-projects')?.closest?.('.shell-nav-section-head');
+    if (projHead && !el('sidebar-archived-convs-btn')) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'sidebar-archived-convs-btn';
+      btn.className = 'shell-nav-inline-action';
+      btn.title = '查看已归档对话与历史记录';
+      btn.setAttribute('aria-label', '查看已归档对话');
+      btn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M7 12h10M10 17h4"/></svg>';
+      btn.addEventListener('click', () => openArchivedConversations());
+      const newProjBtn = el('sidebar-new-project-btn');
+      if (newProjBtn && typeof projHead.insertBefore === 'function') {
+        projHead.insertBefore(btn, newProjBtn);
+      } else {
+        projHead.appendChild(btn);
+      }
+    }
+    // 2) 在「设置 → 通用」补充「已归档对话」入口，确保无项目或折叠侧栏时同样可达
+    const tabGeneral = el('tab-general');
+    if (tabGeneral && !el('settings-archived-convs-row')) {
+      const row = document.createElement('div');
+      row.id = 'settings-archived-convs-row';
+      row.className = 'setting-row settings-onboarding-row';
+      row.dataset.keywords = '归档 对话 历史 恢复 archived conversations history';
+      row.innerHTML = `
+        <div>
+          <strong>已归档对话与全部历史</strong>
+          <p>查看已从侧栏隐藏的历史对话，支持搜索与一键恢复</p>
+        </div>
+        <button type="button" class="shell-button" data-open-archived="true">查看已归档对话</button>
+      `;
+      row.addEventListener('click', event => {
+        if (event.target?.closest?.('[data-open-archived]')) openArchivedConversations();
+      });
+      tabGeneral.appendChild(row);
+    }
+  }
   async function archiveSession(sessionId, archived) {
     try {
       await write('/api/chat/sessions/' + encodeURIComponent(sessionId) + '/archive', 'PATCH', {archived: Boolean(archived)});
       await refreshConversations();
-      toast(archived ? '已归档对话（可在「查看全部历史 → 已归档对话」中查看或恢复）' : '已恢复对话');
+      if (archived) {
+        showArchiveToast(sessionId);
+      } else {
+        hideArchiveToast();
+        toast('已恢复对话');
+      }
     } catch (error) { toast((archived ? '归档' : '恢复') + '对话失败：' + error.message); }
   }
   let classifying = false;
@@ -229,8 +322,10 @@
     window.addEventListener('ra:project-changed', () => { updateBreadcrumb(); refreshConversations(); });
     window.addEventListener('ra:projects-updated', refreshConversations);
     window.addEventListener('ra:session-changed', event => { state.sessionId = event.detail?.sessionId ?? null; state.title = event.detail?.title || (state.sessionId ? state.title : '新对话'); updateBreadcrumb(); refreshConversations(); });
+    document.addEventListener?.('ra:assembled', () => mountArchivedEntries());
+    mountArchivedEntries();
     updateBreadcrumb(); refreshConversations(); refresh();
   }
-  window.WorkspaceOverview = {assignSessionToProject,pinSession,archiveSession,openAssignPicker,promptAssignSession:openAssignPicker,autoClassifyConversations,init,refresh,refreshConversations,toggle,setOpen,updateBreadcrumb,getState:() => ({...state,sessions:[...state.sessions]})};
+  window.WorkspaceOverview = {assignSessionToProject,pinSession,archiveSession,openArchivedConversations,showArchiveToast,hideArchiveToast,openAssignPicker,promptAssignSession:openAssignPicker,autoClassifyConversations,init,refresh,refreshConversations,toggle,setOpen,updateBreadcrumb,getState:() => ({...state,sessions:[...state.sessions]})};
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded',init,{once:true}); else init();
 })();

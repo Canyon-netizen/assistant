@@ -4322,8 +4322,8 @@ const Chat = (() => {
       <button type="button" class="panel-btn" onclick="Chat.loadMoreHistory()">加载更多</button>`;
   }
 
-  async function openHistoryManager({ projectId = '', autoClassify = false } = {}) {
-    _historyProjectFilter = String(projectId || '');
+  async function openHistoryManager({ projectId = '', autoClassify = false, archivedOnly = false } = {}) {
+    _historyProjectFilter = archivedOnly ? '__archived__' : String(projectId || '');
     _historySelected?.clear();
     _historyBatchDeleteConfirm = false;
     _syncHistoryProjectSelect();
