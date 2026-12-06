@@ -1104,5 +1104,18 @@ test('档案表单按连接、双层限额和会话策略动态显隐，并支�
   const put = h.requests.find(call => call.method === 'PUT' && call.url === HARVEST + '/profiles/minimax_code');
   assert.ok(put);
   assert.match(put.body.weekly_reset_at, /^2026-12-13T18:30:00[+-]\d{2}:\d{2}$/);
+
+  const form2 = h.form('harvester-profile');
+  h.field(form2, 'profile_id').value = 'codex_cli';
+  h.field(form2, 'name').value = 'Codex CLI';
+  h.field(form2, 'cli_provider').value = 'codex_cli';
+  h.field(form2, 'model').value = 'gpt-6.2-sol';
+  h.field(form2, 'effort').value = 'high';
+  h.field(form2, 'pool_id').value = 'codex_weekly';
+  await form2.emit('submit');
+  const putCodex = h.requests.find(call => call.method === 'PUT' && call.url === HARVEST + '/profiles/codex_cli');
+  assert.ok(putCodex);
+  assert.equal(putCodex.body.effort, 'high');
+  assert.equal(putCodex.body.pool_id, 'codex_weekly');
   await h.ui.close();
 });

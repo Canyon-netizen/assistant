@@ -806,6 +806,8 @@
   const HARVEST_TRANSPORTS = [['cli_session', 'CLI 会话亲和'], ['http_anthropic', 'Anthropic 双断点预热'], ['http_openai', 'OpenAI 前缀预热']];
   const HARVEST_PACING = [['rolling_harvest', '5h 滚动抢跑'], ['pre_reset_flush', '重置前清仓'], ['budget_capped_idle', '闲时预算帽'], ['dual_window_flush', '双层限额·周清仓不触5h']];
   const HARVEST_SESSION_MODES = [['new_thread', '新建独立推进对话（默认）'], ['reuse_project_thread', '复用课题推进对话'], ['append_session', '沿用指定已有对话（空闲时）']];
+  const HARVEST_EFFORTS = [['', '沿用默认'], ['low', 'low（低）'], ['medium', 'medium（中）'], ['high', 'high（高）']];
+  const HARVEST_POOLS = [['', '自动匹配'], ['minimax_5h', 'MiniMax 5h 池'], ['codex_weekly', 'Codex 周池'], ['antigravity_gemini', 'Antigravity Gemini'], ['antigravity_other', 'Antigravity Other'], ['custom', '自定义']];
   const HARVEST_PACING_REASONS = {
     weekly_flush_safe_single_window: '周临期单窗清仓（不触5h）',
     weekly_flush_multi_window: '周临期跨窗清仓（严守5h安全线）',
@@ -877,7 +879,7 @@
     if (!form) return;
     const defaults = {
       profile_id: '', name: '', transport: 'cli_session', cli_provider: 'minimax_code',
-      base_url: '', api_key_source: 'none', api_key_env: '', model: '',
+      base_url: '', api_key_source: 'none', api_key_env: '', model: '', effort: '', pool_id: '',
       pacing_mode: 'rolling_harvest', work_mode: 'auto', active_hours: '00-23',
       user_reserve_pct: 10, pre_reset_flush_minutes: 45, max_tokens_per_window: '',
       weekly_max_tokens: '', weekly_reset_at: '', weekly_flush_buffer_minutes: 60,
@@ -887,7 +889,7 @@
     };
     const merged = profile ? {...defaults, ...profile, profile_id: profileId} : defaults;
     for (const key of ['profile_id', 'name', 'transport', 'cli_provider', 'base_url', 'api_key_source', 'api_key_env',
-      'model', 'pacing_mode', 'work_mode', 'active_hours', 'user_reserve_pct', 'pre_reset_flush_minutes',
+      'model', 'effort', 'pool_id', 'pacing_mode', 'work_mode', 'active_hours', 'user_reserve_pct', 'pre_reset_flush_minutes',
       'max_tokens_per_window', 'weekly_max_tokens', 'weekly_flush_buffer_minutes', 'session_mode',
       'target_session_id', 'workers', 'cache_ttl_seconds', 'max_units_per_run']) {
       const node = input(form, key);
@@ -920,7 +922,7 @@
         const running = list(data.running).some(item => (typeof item === 'string' ? item : item?.profile_id) === id);
         return `<article class="qcc-card" ${dataAttr('harvester-profile', id)}><h3>${escapeHtml(profile.name)}</h3>
           <div class="qcc-row">${badge(running ? '运行中' : current.phase || 'IDLE')}${badge(harvestLabel(HARVEST_TRANSPORTS, profile.transport))}
-          ${badge(harvestLabel(HARVEST_PACING, profile.pacing_mode))}${badge(harvestLabel(HARVEST_MODES, profile.work_mode))}</div>
+          ${badge(harvestLabel(HARVEST_PACING, profile.pacing_mode))}${badge(harvestLabel(HARVEST_MODES, profile.work_mode))}${profile.model ? badge(profile.model) : ''}${profile.effort ? badge('effort: ' + profile.effort) : ''}</div>
           <p>当前窗口 ${metric(current.stats?.cache_hit_rate_pct, '%')} · ${metric(current.stats?.total_tokens)} Tokens</p>
           ${harvestPacing(profile, data.pacing_preview?.[id])}
           ${current.last_error ? `<p>${escapeHtml(current.last_error)}</p>` : ''}
@@ -954,6 +956,8 @@
             </div>
             <div class="qcc-fields-wide" data-qcc-harv-group="cli">
               ${field('CLI 提供商', 'cli_provider', 'minimax_code')}
+              ${select('思考强度', 'effort', HARVEST_EFFORTS, '')}
+              ${select('关联配额池', 'pool_id', HARVEST_POOLS, '')}
             </div>
             <div class="qcc-fields-wide" data-qcc-harv-group="http" hidden>
               ${field('API 地址', 'base_url', '', 'placeholder="https://api.example.com/v1"')}
@@ -1044,6 +1048,8 @@
     const id = value(form, 'profile_id').trim();
     if (!id) return status(state, '请输入档案 ID。', 'error');
     const body = fields(form, ['name', 'transport', 'model', 'pacing_mode', 'work_mode', 'active_hours']);
+    if (value(form, 'effort').trim() !== '') body.effort = value(form, 'effort').trim();
+    if (value(form, 'pool_id').trim() !== '') body.pool_id = value(form, 'pool_id').trim();
     if (body.transport === 'cli_session') body.cli_provider = value(form, 'cli_provider').trim();
     else Object.assign(body, fields(form, ['base_url', 'api_key_source', 'api_key_env']));
     for (const name of ['workers', 'cache_ttl_seconds', 'max_units_per_run']) body[name] = digit(form, name);

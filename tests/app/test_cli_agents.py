@@ -449,3 +449,15 @@ def test_prune_and_sanitize_subprocess_env_cleans_dead_loopback_and_missing_ca(t
 
         removed = prune_stale_proxy_env(raw)
         assert removed == ["CURL_CA_BUNDLE", "HTTP_PROXY", "NODE_EXTRA_CA_CERTS"]
+
+
+def test_codex_exec_passes_reasoning_effort(monkeypatch):
+    monkeypatch.setenv("RA_CODEX_TRANSPORT", "exec")
+    monkeypatch.setattr("core.cli_agents.find_agent_binary", lambda _: "/fixtures/codex")
+    client = CLIAgentClient("codex_cli", model="gpt-6.2-sol")
+    with patch("core.cli_agents._run_subprocess", return_value=(0, "OK", "", False)) as run:
+        res = client.chat_full("系统", "用户", reasoning_effort="high", track_usage=False)
+    assert res["text"] == "OK"
+    cmd = run.call_args.args[0]
+    assert "-m" in cmd and "gpt-6.2-sol" in cmd
+    assert 'model_reasoning_effort="high"' in cmd

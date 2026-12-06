@@ -1636,6 +1636,7 @@ class CLIAgentClient:
         user: str,
         *,
         max_tokens: Optional[int] = None,
+        reasoning_effort: Optional[str] = None,
         stream_control: Any = None,
         cancel_event: Optional[threading.Event] = None,
         track_usage: bool = True,
@@ -1677,6 +1678,9 @@ class CLIAgentClient:
                 ]
                 if self.custom_model:
                     cmd += ["-m", self.custom_model]
+                eff = str(reasoning_effort or "").strip().lower()
+                if eff in ("low", "medium", "high", "xhigh", "max"):
+                    cmd += ["-c", f'model_reasoning_effort="{eff}"']
                 cmd.append("-")
                 use_last_file = True
 
@@ -1862,8 +1866,9 @@ class CLIAgentClient:
                     raise
                 # exec 生成自己的完整回复和用量，只在本轮尚未交付任何片段时切换。
                 try:
+                    effort_args = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
                     yield from self._iter_invoke(system, user, max_tokens=max_tokens, track_usage=track_usage,
-                                                 stream_control=stream_control, cancel_event=cancel_event)
+                                                 stream_control=stream_control, cancel_event=cancel_event, **effort_args)
                     return
                 except RuntimeError as exec_exc:
                     exec_category, _ = _classify_codex_failure(str(exec_exc))
@@ -1930,7 +1935,8 @@ class CLIAgentClient:
                 thought.append(event["thinking"])
         usage_args = {} if track_usage else {"track_usage": False}
         cancel_args = {} if cancel_event is None else {"cancel_event": cancel_event}
-        return self._invoke(system, user, max_tokens=max_tokens, **usage_args, **cancel_args)
+        effort_args = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
+        return self._invoke(system, user, max_tokens=max_tokens, **usage_args, **cancel_args, **effort_args)
 
     def iter_chat_full(
         self,
@@ -1983,14 +1989,19 @@ class CLIAgentClient:
                 dynamic_tools=dynamic_tools, tool_executor=tool_executor,
             )
             return
+        effort_args = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
         yield from self._iter_invoke(system, user, max_tokens=max_tokens, track_usage=track_usage,
-                                     stream_control=stream_control, cancel_event=cancel_event)
+                                     stream_control=stream_control, cancel_event=cancel_event, **effort_args)
 
-    def _iter_invoke(self, system, user, *, max_tokens, track_usage, stream_control, cancel_event):
+    def _iter_invoke(
+        self, system, user, *, max_tokens, track_usage, stream_control, cancel_event, reasoning_effort=None,
+    ):
         usage_args = {} if track_usage else {"track_usage": False}
         cancel_args = {} if cancel_event is None else {"cancel_event": cancel_event}
+        effort_args = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
         result = self._invoke(
-            system, user, max_tokens=max_tokens, stream_control=stream_control, **usage_args, **cancel_args,
+            system, user, max_tokens=max_tokens, stream_control=stream_control,
+            **usage_args, **cancel_args, **effort_args,
         )
         if result.get("stop_reason") == "cancelled":
             yield {
