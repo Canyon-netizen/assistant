@@ -569,7 +569,8 @@ def embed_one(
                 # 不是「太长」⇒ 再截也没用，立刻放弃，
                 # 免得把「GPU 崩了」重试四次之后报成「文本太长」。
                 # ⚠ 且这是**后端级**故障（连不上 / 加载失败 / 找不到模型），
-                #   值得记进 base 级记忆，让后续调用短路。
-                note_backend_failure(base, "%s: %s" % (kind, last_err))
+                #   但 `unknown_model` 仅代表当前模型缺失，不应短路同地址其他有效模型。
+                if kind != "unknown_model":
+                    note_backend_failure(base, "%s: %s" % (kind, last_err))
                 break
     return None, last_limit, last_err

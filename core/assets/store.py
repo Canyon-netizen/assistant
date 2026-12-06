@@ -321,7 +321,7 @@ class AssetStore:
         asset.created_at = asset.created_at or asset.updated_at
         asset.content_sha256 = canonical_asset_hash(asdict(asset))
         data = asdict(asset)
-        if asset.files and len(json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8')) > MAX_ASSET_BYTES:
+        if len(json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8')) > MAX_ASSET_BYTES:
             raise AssetValidationError('技能包的存储内容超过 512 KiB')
         path = self._check_path(self._path(asset.kind, asset.asset_id))
         revision = self._check_path(self.root / '.revisions' / asset.asset_id / (asset.content_sha256 + '.json'))

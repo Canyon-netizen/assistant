@@ -297,14 +297,26 @@ def reset_policy(*, path: Optional[Path] = None) -> Dict[str, Any]:
 
 def add_always_allowed_tool(tool_name: str, *, path: Optional[Path] = None) -> Dict[str, Any]:
     name = str(tool_name or "").strip()
+    target = path or policy_path()
     if not name or name in _ALWAYS_CONFIRM_WRITE_TOOLS:
-        return load_policy(path=path)
-    pol = load_policy(path=path)
-    tools = list(pol.get("always_allowed_tools") or [])
-    if name not in tools:
-        tools.append(name)
-        return update_policy({"always_allowed_tools": tools}, path=path)
-    return pol
+        return load_policy(path=target)
+    with _POLICY_LOCK:
+        current = default_policy()
+        if target.is_file():
+            try:
+                loaded = json.loads(target.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    current.update(loaded)
+            except (OSError, ValueError):
+                pass
+        tools = _clean_string_list(current.get("always_allowed_tools") or [], max_items=64, max_len=80)
+        if name not in tools:
+            tools.append(name)
+            current["always_allowed_tools"] = _clean_string_list(tools, max_items=64, max_len=80)
+            current["version"] = _SCHEMA_VERSION
+            current["updated_at"] = _now_iso()
+            _atomic_write_json(target, current)
+    return load_policy(path=target)
 
 
 def _expand_str_path(raw: str, *, base: Optional[str] = None) -> str:

@@ -220,7 +220,11 @@ def commit(body: dict = Body(...)):
 
 
 def register_paper_add_routes(app):
+    from fastapi import Depends
     from app.backend.paper_add_jobs import register_paper_add_job_routes
-    app.add_api_route("/api/paper-add/resolve", resolve, methods=["POST"])
-    app.add_api_route("/api/paper-add/commit", commit, methods=["POST"])
+    from app.backend.security import require_local_origin
+
+    guard = [Depends(require_local_origin)]
+    app.add_api_route("/api/paper-add/resolve", resolve, methods=["POST"], dependencies=guard)
+    app.add_api_route("/api/paper-add/commit", commit, methods=["POST"], dependencies=guard)
     register_paper_add_job_routes(app)

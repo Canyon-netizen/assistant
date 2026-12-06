@@ -236,8 +236,10 @@ def capture_workspace_baseline(workdir: str | Path, *, include_untracked: list[s
         if not p.is_file():
             b.omitted_files.append(name)
             continue
-        raw = p.read_bytes()
-        if total + len(raw) > max_snapshot_bytes or _redact(raw.decode('utf-8', errors='replace')) != raw.decode('utf-8', errors='replace'):
+        remaining = max(0, max_snapshot_bytes - total)
+        with p.open('rb') as handle:
+            raw = handle.read(remaining + 1)
+        if len(raw) > remaining or _redact(raw.decode('utf-8', errors='replace')) != raw.decode('utf-8', errors='replace'):
             b.omitted_files.append(name)
             continue
         try:
@@ -384,9 +386,12 @@ def restore_workspace_baseline(baseline: WorkspaceBaseline | dict, target_dir: s
         # 完整回滚并逐项核验每一步补偿结果；任一回滚失败不得吞掉，必须升级为 recovery_required
         rollback_errors: list[str] = []
         if patch_applied and git and clean and same_head:
-            reset_res = _git(root, 'reset', '--hard', 'HEAD', check=False)
-            if reset_res.returncode != 0:
-                rollback_errors.append(f'git reset --hard HEAD 失败（rc={reset_res.returncode}）')
+            try:
+                reset_res = _git(root, 'reset', '--hard', 'HEAD', check=False)
+                if reset_res.returncode != 0:
+                    rollback_errors.append(f'git reset --hard HEAD 失败（rc={reset_res.returncode}）')
+            except Exception as rb_exc:
+                rollback_errors.append(f'git reset --hard HEAD 异常: {rb_exc}')
         for p in reversed(created_paths):
             try:
                 p.unlink(missing_ok=True)

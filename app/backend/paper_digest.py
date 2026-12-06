@@ -674,9 +674,11 @@ def register_digest_routes(app, store_path: Optional[str] = None) -> None:
     /api/papers/{paper_id:path}，晚注册的 /digest 会被它整条吞成 paper_id
     （本项目已吃过「端点写好了、请求到不了」的亏）。
     """
-    from fastapi import HTTPException
+    from fastapi import Depends, HTTPException
     from fastapi.responses import PlainTextResponse
     from starlette.concurrency import run_in_threadpool
+
+    from app.backend.security import require_local_origin
 
     def handle(action):
         try:
@@ -704,6 +706,6 @@ def register_digest_routes(app, store_path: Optional[str] = None) -> None:
     async def get_digest(paper_id: str):
         return await run_in_threadpool(handle, lambda: load_digest(paper_id, store_path))
 
-    @app.post("/api/papers/{paper_id:path}/digest")
+    @app.post("/api/papers/{paper_id:path}/digest", dependencies=[Depends(require_local_origin)])
     async def post_digest(paper_id: str):
         return await run_in_threadpool(handle, lambda: generate_digest(paper_id, store_path))
