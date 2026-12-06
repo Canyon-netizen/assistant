@@ -4267,7 +4267,7 @@ const Chat = (() => {
     const sel = _historyOptEl('history-project-filter');
     if (!sel) return;
     const active = _historyWin()?.ProjectContext?.getActiveProjects?.() || [];
-    sel.innerHTML = '<option value="">全部对话</option><option value="__unassigned__">仅独立对话（未归类）</option>'
+    sel.innerHTML = '<option value="">全部活跃对话</option><option value="__unassigned__">仅独立对话（未归类）</option><option value="__archived__">📦 已归档对话</option>'
       + active.map(p => `<option value="${escapeHtml(p.id)}">${p.pinned ? '📌 ' : ''}${escapeHtml(p.title)}</option>`).join('');
     sel.value = _historyProjectFilter;
   }
@@ -4368,8 +4368,13 @@ const Chat = (() => {
     ];
     const q = (filter?.value || '').trim();
     if (q) qsParts.push(`search=${encodeURIComponent(q)}`);
-    if (_historyProjectFilter === '__unassigned__') qsParts.push('unassigned=true');
-    else if (_historyProjectFilter) qsParts.push(`project_id=${encodeURIComponent(_historyProjectFilter)}`);
+    if (_historyProjectFilter === '__archived__') {
+      qsParts.push('archived_only=true');
+    } else {
+      qsParts.push('include_archived=false');
+      if (_historyProjectFilter === '__unassigned__') qsParts.push('unassigned=true');
+      else if (_historyProjectFilter) qsParts.push(`project_id=${encodeURIComponent(_historyProjectFilter)}`);
+    }
     try {
       const resp = await fetch(`/api/chat/sessions?${qsParts.join('&')}`);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
