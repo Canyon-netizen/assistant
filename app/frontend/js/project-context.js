@@ -155,6 +155,16 @@
       : !loaded ? '<p role="status">正在读取项目…</p>' : '';
     tree.innerHTML = status + list + archive;
 
+    // 有项目才显示「我的项目」词条，零项目时自动隐藏区块标题避免常驻空位
+    const noProjects = loaded && !failed && active.length === 0 && archived.length === 0;
+    const projHead = document.getElementById('act-projects')?.closest?.('.shell-nav-section-head');
+    for (const node of [projHead, tree]) {
+      if (node?.classList?.add && node?.classList?.remove) {
+        if (noProjects) node.classList.add('is-section-empty');
+        else node.classList.remove('is-section-empty');
+      }
+    }
+
     if (focusedAction?.pcAction) {
       Array.from(tree.querySelectorAll('[data-pc-action]')).find(button =>
         button.dataset.pcAction === focusedAction.pcAction &&

@@ -879,13 +879,20 @@
   flex-shrink: 0;
 }
 
-/* ── 左侧栏 Antigravity 风格视觉对齐：项目文件夹树 + 独立对话 + 归档区 ── */
+/* ── 左侧栏 Antigravity 风格视觉对齐：按需显隐区块 + 单一清晰箭头 + 零横向溢出 ── */
+.is-section-empty {
+  display: none !important;
+}
+#activity .shell-sidebar-scroll {
+  overflow-x: hidden;
+  min-width: 0;
+}
 #activity .shell-new-chat-btn {
   border-radius: 9px;
   font-weight: 500;
 }
 #activity .shell-nav-section-head {
-  margin-top: 14px;
+  margin-top: 12px;
   margin-bottom: 4px;
   padding-inline: 4px;
 }
@@ -896,28 +903,53 @@
   color: var(--fg-dim);
   letter-spacing: 0.01em;
 }
+#activity .shell-projects-tree,
+#activity .shell-conversations-list {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+}
 #activity .shell-project-node {
-  margin-bottom: 8px;
+  margin-bottom: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 #activity .shell-project-row-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
   padding-inline: 2px;
   border-radius: 8px;
 }
 #activity .shell-project-row-head:hover {
   background: var(--bg-hover);
 }
-#activity .shell-project-caret {
+#activity .shell-projects-tree .shell-project-caret {
   width: 16px;
   min-width: 16px;
+  height: 24px;
   padding: 0;
-  opacity: 0.55;
-  font-size: 10px;
-}
-#activity .shell-project-trigger {
+  flex: 0 0 16px;
+  opacity: 0.6;
+  font-size: 11px;
+  line-height: 1;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 5px 4px;
+  justify-content: center;
+}
+#activity .shell-projects-tree .shell-project-caret::before {
+  display: none !important;
+  content: none !important;
+}
+#activity .shell-project-trigger {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px 5px 2px;
   color: var(--fg-dim);
   font-size: 13px;
   font-weight: 500;
@@ -927,6 +959,23 @@
 #activity .shell-project-node[data-active-project="true"] .shell-project-trigger {
   color: var(--fg-strong, var(--fg));
   background: transparent;
+}
+#activity .shell-project-row-actions {
+  position: absolute;
+  right: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: 0;
+  pointer-events: none;
+  padding-left: 10px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, transparent, var(--bg-sidebar, var(--bg)) 22%);
+  transition: opacity 0.12s ease;
+}
+#activity .shell-project-row-head:hover .shell-project-row-actions,
+#activity .shell-project-row-head:focus-within .shell-project-row-actions {
+  opacity: 1;
+  pointer-events: auto;
 }
 #activity .shell-folder-icon {
   width: 15px;
@@ -940,6 +989,8 @@
   opacity: 0.78;
 }
 #activity .shell-project-name {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -949,22 +1000,45 @@
 }
 #activity .shell-project-conversations {
   margin-left: 0;
-  padding-left: 22px;
+  padding-left: 18px;
   border-left: 0;
   display: grid;
   gap: 1px;
   margin-top: 2px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 #activity .shell-conversation {
   position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+  box-sizing: border-box;
   border-radius: 8px;
-  padding-right: 4px;
+  overflow: hidden;
 }
 #activity .shell-conversation > button:first-child {
-  padding: 6px 8px;
-  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 5px 8px;
+  font-size: 12.5px;
   line-height: 1.35;
   color: var(--fg);
+}
+#activity .shell-conversation > button:first-child > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 #activity .shell-conversation.is-active {
   background: var(--bg-active, var(--bg-hover));
@@ -973,7 +1047,7 @@
 #activity .shell-conversation time {
   font-size: 11px;
   color: var(--fg-dim);
-  margin-left: 6px;
+  flex-shrink: 0;
 }
 #activity .shell-conv-actions {
   display: inline-flex;
@@ -985,7 +1059,7 @@
   transform: translateY(-50%);
   opacity: 0;
   pointer-events: none;
-  padding-left: 8px;
+  padding-left: 10px;
   border-radius: 6px;
   background: linear-gradient(90deg, transparent, var(--bg-sidebar, var(--bg)) 22%);
   transition: opacity 0.12s ease;
@@ -1019,50 +1093,12 @@
   color: var(--fg-strong, var(--fg));
 }
 #activity .shell-conversations-section {
-  margin-top: 10px;
-}
-#activity .shell-conv-empty {
-  padding: 6px 8px;
-  margin: 0;
-  font-size: 12px;
-  color: var(--fg-dim);
+  margin-top: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 #activity .shell-conv-more-btn {
   margin-top: 4px;
   font-size: 11.5px;
   color: var(--fg-dim);
-}
-.shell-conv-proj-tag {
-  display: inline-block;
-  margin-left: 5px;
-  padding: 0 5px;
-  border-radius: 4px;
-  background: var(--bg-input);
-  border: 1px solid var(--border);
-  color: var(--fg-dim);
-  font-size: 10px;
-  max-width: 78px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  vertical-align: middle;
-}
-.shell-archived-convs {
-  margin-top: 8px;
-  padding-top: 6px;
-  border-top: 1px dashed var(--border);
-  font-size: 11.5px;
-  color: var(--fg-dim);
-}
-.shell-archived-convs summary {
-  cursor: pointer;
-  padding: 4px 8px;
-  border-radius: 7px;
-  user-select: none;
-}
-.shell-archived-convs summary:hover {
-  background: var(--bg-hover);
-  color: var(--fg);
-}
-.shell-conversation.is-archived {
-  opacity: 0.72;
 }

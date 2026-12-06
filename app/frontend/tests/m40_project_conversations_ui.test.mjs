@@ -64,7 +64,7 @@ test('项目树对话转义、时间、打开与项目新建入口',async()=>{
  h.context.ProjectChat={start:p=>calls.push(p.id)};
  await h.action('new-chat').emit('click');assert.equal(calls.at(-1),'chat');
 });
-test('项目对话不重复出现在独立对话区，归档对话完全移出侧栏并在需要时通过全部历史恢复',async()=>{
+test('项目对话不重复出现在独立对话区，归档对话移出侧栏，无独立对话时不渲染空占位文案',async()=>{
  const h=overviewHarness({activeProjects:[{id:A,title:'项目A'}],sessionRows:[{id:'bound',project_id:A,title:'项目内'},{id:'free',title:'独立'},{id:'arch1',project_id:A,title:'旧记录',archived:true}]});await settle();
  const text=h.el('sidebar-conversations-list').textContent;
  assert.ok(!text.includes('项目内'),'活跃项目对话不应重复出现在下方独立对话区');
@@ -74,6 +74,10 @@ test('项目对话不重复出现在独立对话区，归档对话完全移出�
  await h.api.archiveSession('bound',true);
  const archReq=h.requests.find(r=>r.url==='/api/chat/sessions/bound/archive');
  assert.ok(archReq && archReq.method==='PATCH' && JSON.parse(archReq.body).archived===true);
+
+ const hEmpty=overviewHarness({activeProjects:[{id:A,title:'项目A'}],sessionRows:[{id:'bound',project_id:A,title:'项目内'}]});await settle();
+ const emptyText=hEmpty.el('sidebar-conversations-list').textContent;
+ assert.ok(!emptyText.includes('暂无独立对话'),'无独立对话时不应出现空占位噪音');
 });
 test('归档删除取消不请求、确认带版本 DELETE，恢复使用 PATCH',async()=>{
  const h=treeHarness({projects:[{id:Z,title:'归档项目',stage:'writing',status:'archived'}]});await h.ready();const p=h.api.getArchivedProjects()[0];h.response.projects=h.response.projects.map(x=>({...x,revision:3}));await h.api.refresh();
