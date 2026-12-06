@@ -36,8 +36,8 @@ class _HarvesterProfileUpsert(_Input):
     api_key_env: Annotated[str, Field(max_length=64)] = None
     model: Annotated[str, Field(max_length=200)] = None
     effort: Literal["low", "medium", "high"] = None
-    pacing_mode: Literal["rolling_harvest", "pre_reset_flush", "budget_capped_idle"] = None
-    work_mode: Literal["auto", "project_only", "explore_only"] = None
+    pacing_mode: Literal["rolling_harvest", "pre_reset_flush", "budget_capped_idle", "dual_window_flush"] = None
+    work_mode: Literal["auto", "project_only", "explore_only", "new_problem_first"] = None
     window_seconds: Annotated[int, Field(ge=300, le=2592000)] = None
     active_hours: Annotated[str, Field(max_length=5)] = None
     user_reserve_pct: Percent = None
@@ -51,12 +51,19 @@ class _HarvesterProfileUpsert(_Input):
     bundle_char_budget: Annotated[int, Field(ge=20000, le=950000)] = None
     enabled: bool = None
     notes: Annotated[str, Field(max_length=1000)] = None
+    weekly_window_seconds: Annotated[int, Field(ge=3600, le=2592000)] = None
+    weekly_max_tokens: Tokens | None = None
+    weekly_reset_at: Annotated[str, Field(max_length=64)] = None
+    weekly_flush_buffer_minutes: Annotated[int, Field(ge=0, le=1440)] = None
+    allow_web_paper_search: bool = None
+    session_mode: Literal["new_thread", "reuse_project_thread", "append_session"] = None
+    target_session_id: Annotated[str, Field(pattern=r"^([A-Za-z0-9_-]{1,64})?$")] = None
 
 
 class _HarvesterControl(_Input):
     action: Literal["preview_plan", "run_once", "start", "stop"]
     profile_id: str = "minimax_code"
-    work_mode: Literal["auto", "project_only", "explore_only"] | None = None
+    work_mode: Literal["auto", "project_only", "explore_only", "new_problem_first"] | None = None
     max_units: Annotated[int, Field(ge=1, le=200)] | None = None
     allow_explore: bool = True
 

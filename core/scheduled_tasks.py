@@ -176,7 +176,7 @@ def validate_action_params(action_kind: str, params: dict | None) -> dict:
         _string(values["profile_id"], "profile_id", 48, required=True)
         if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", values["profile_id"]):
             raise ValueError("非法 profile_id")
-        _choice(values["work_mode"], "work_mode", ("auto", "project_only", "explore_only"))
+        _choice(values["work_mode"], "work_mode", ("auto", "project_only", "explore_only", "new_problem_first"))
         _integer(values["max_units"], "max_units", 1, 200)
         _boolean(values["allow_explore"], "allow_explore")
     return values
