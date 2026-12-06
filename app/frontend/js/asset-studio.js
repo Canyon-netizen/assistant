@@ -1,8 +1,11 @@
-/* 技能与工作流资产工作室；所有后端文本均通过文本节点呈现。 */
+/* 能力中心和本地技能与工作流资产管理。 */
 (() => {
   'use strict';
   if (window.AssetStudio) return;
   const state = { tab: 'catalog', kind: 'auto', assets: [], skills: [], assetsError: '', skillsError: '', loading: false, preselectTaskId: '', preselectSessionId: '' };
+  const catalogFilters = {type:'all', category:'all', query:''};
+  const diagramDraft = {text:'', direction:'TD'};
+  const expandedAssets = new Set();
   let root, panel, inline, registered = false, refreshSequence = 0;
   // 动态文本统一写入 textContent；输入框使用 value，图标仅来自可信提供器。
   function node(tag, text, attrs = {}) {
@@ -71,8 +74,24 @@
       .ra-asset-studio * { box-sizing:border-box; }
       .ra-asset-studio .as-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:8px 0; }
       .ra-asset-studio .as-box { padding:14px; border:1px solid var(--border); border-radius:10px; margin:12px 0; background:var(--bg-elevated); overflow-wrap:anywhere; }
-      .ra-asset-studio button { display:inline-flex; align-items:center; gap:6px; padding:7px 11px; border:1px solid var(--border-strong); border-radius:6px; background:var(--bg-input); color:var(--fg); cursor:pointer; }
-      .ra-asset-studio button:hover { background:var(--bg-hover); }
+      .ra-asset-studio .as-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)); gap:12px; margin:12px 0; }
+      .ra-asset-studio .as-grid > .as-box { margin:0; }
+      .ra-asset-studio .as-skill { padding:10px 0; border-top:1px solid var(--border); }
+      .ra-asset-studio .as-skill p { margin:0 0 8px; }
+      .ra-asset-studio details > summary { cursor:pointer; color:var(--fg-strong); font-weight:550; }
+      .ra-asset-studio .as-skill-group { margin-block:6px; padding:9px 10px; border-bottom:1px solid var(--border); }
+      .ra-asset-studio .as-skill-group[open] > summary { margin-block-end:6px; }
+      .ra-asset-studio .as-filters { padding:5px 0; }
+      .ra-asset-studio .as-manage { margin-block-start:10px; }
+      .ra-asset-studio .as-tool-list { list-style:none; padding:0; margin:0; }
+      .ra-asset-studio .as-tool-list li { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; border-block-end:1px solid var(--border); padding:7px 0; }
+      .ra-asset-studio .as-tool-list li > div { display:flex; flex-wrap:wrap; gap:8px; align-items:center; min-width:0; }
+      .ra-asset-studio .as-tool-list .as-row { margin:0; }
+      .ra-asset-studio .as-box :is(input[type="file"], select, textarea) { min-width:0; }
+      .ra-asset-studio .as-notice:empty { display:none; }
+      .ra-asset-studio .as-diagram { display:block; max-width:100%; max-height:480px; margin:12px auto; background:white; border:1px solid var(--border); border-radius:6px; }
+      .ra-asset-studio :is(button, .as-link) { display:inline-flex; align-items:center; gap:6px; padding:7px 11px; border:1px solid var(--border-strong); border-radius:6px; background:var(--bg-input); color:var(--fg); cursor:pointer; text-decoration:none; }
+      .ra-asset-studio :is(button, .as-link):hover { background:var(--bg-hover); }
       .ra-asset-studio button:disabled { opacity:.5; cursor:default; }
       .ra-asset-studio button[aria-selected="true"] { background:var(--accent-soft); color:var(--accent-ink); border-color:var(--accent); }
       .ra-asset-studio :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
@@ -87,6 +106,7 @@
       .ra-asset-studio .as-success { color:var(--success); }
       .ra-asset-studio .as-warning { color:var(--warning); }
       .as-floating { position:fixed; inset:4vh 4vw; z-index:1000; overflow:auto; border:1px solid var(--border-strong); box-shadow:0 0 0 100vmax var(--bg); }
+      #view-skills details.panel-body[hidden] { display:none; }
       @media (max-width:768px) { .ra-asset-studio {padding:8px;} .ra-asset-studio .as-row {align-items:stretch;} .ra-asset-studio .as-row > label {width:100%;} .as-floating {inset:0;} }
     }`, {id: 'ra-asset-studio-styles'});
     document.head.appendChild(style);
@@ -103,7 +123,7 @@
   async function refresh() {
     const seq = ++refreshSequence;
     state.loading = true;
-    const results = await Promise.allSettled([api('/api/assets/list'), api('/api/skills/list')]);
+    const results = await Promise.allSettled([api('/api/assets/list'), api('/api/skills/list?details=true')]);
     if (seq !== refreshSequence) return;
     ['assets', 'skills'].forEach((key, i) => {
       const result = results[i];
@@ -113,27 +133,51 @@
     state.loading = false;
     if (state.tab === 'catalog') render();
   }
+  function useSkill(a) {
+    const composer = document.getElementById('input');
+    if (!composer) throw new Error('对话输入框未就绪');
+    const draft = composer.value.trim().replace(/^\/skill\s+[a-zA-Z][\w-]*(?:\s+|$)/, '');
+    if (panel) close();
+    openExisting(window, 'useSuggestion', '/skill ' + a.asset_id + (draft ? ' ' + draft : ''));
+    if (!draft) {
+      composer.value += ' ';
+      composer.setSelectionRange(composer.value.length, composer.value.length);
+    }
+  }
   function assetCard(a) {
     const card = box(node('h3', a.name), node('p', a.description || ''));
-    append(card, node('p', [a.asset_id, a.kind, 'v' + a.version, a.source_format, String(a.content_sha256 || '').slice(0, 10)].join(' · ')));
     const lifecycle = {draft:'草稿', validated:'已校验', published:'已发布'};
     const receipt = a.validation_receipt || {};
     const dryRunBadge = receipt.dry_run_executed === true
       ? (receipt.dry_run_ok === true ? '沙箱试跑通过' : '沙箱试跑未通过')
       : (receipt.static_valid === true ? '仅静态校验·待试跑' : '待校验试跑');
-    append(card, row(...[lifecycle[a.lifecycle_state] || '生命周期未知', dryRunBadge, a.enabled === true ? '已启用' : '未启用', a.authorized === true ? '已授权' : '未授权'].map(text => node('span', text, {class:'as-badge'}))));
-    const details = node('div');
+    const ready = a.kind === 'skill' && a.lifecycle_state === 'published' && a.enabled === true && a.authorized === true;
+    append(card, row(node('span', lifecycle[a.lifecycle_state] || '生命周期未知', {class:'as-muted'}),
+      ready ? button('在对话中使用', () => useSkill(a)) : null));
+    const details = node('div'), key = a.kind + '/' + a.asset_id;
+    const manage = append(node('details', null, {class:'as-manage'}), node('summary', '详情与管理'));
+    manage.open = expandedAssets.has(key);
+    manage.addEventListener('toggle', () => manage.open ? expandedAssets.add(key) : expandedAssets.delete(key));
+    const files = Object.keys(a.files || {});
+    append(manage, node('p', [a.asset_id, a.kind, 'v' + a.version, a.source_format].join(' · '), {class:'as-muted'}),
+      row(...[dryRunBadge, a.enabled === true ? '已启用' : '未启用', a.authorized === true ? '已授权' : '未授权']
+        .map(text => node('span', text, {class:'as-badge'}))));
+    if (receipt.dry_run_receipt) append(manage, append(node('details'), node('summary','试跑回执'), dump(receipt.dry_run_receipt)));
+    if (a.kind === 'skill') {
+      const contents = append(node('details'), node('summary', '技能正文与配套文件'), dump(a.body || ''));
+      if (files.length) append(contents, append(node('ul'), ...files.map(path => node('li', path))));
+      append(manage, contents);
+    }
     async function mutate(suffix, body, method = 'POST') {
       const result = await api(assetPath(a) + suffix, method, body);
       await refresh();
-      notice(JSON.stringify(result));
+      notice(result.deleted ? '资产已删除。' : '已保存资产「' + a.name + '」。');
       return result;
     }
     const validate = button('校验试跑', async () => {
       const paramKeys = Object.keys(a.params || {});
       if (!paramKeys.length) {
-        const res = await mutate('/validate', {});
-        if (res?.asset?.validation_receipt?.dry_run_receipt) details.replaceChildren(box(node('h4', '沙箱试跑回执'), dump(res.asset.validation_receipt.dry_run_receipt)));
+        await mutate('/validate', {});
         return;
       }
       const defaults = {};
@@ -145,8 +189,7 @@
         button('执行沙箱试跑', async () => {
           const parsed = JSON.parse(paramsInput.value || '{}');
           if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('试跑参数必须是 JSON 对象');
-          const res = await mutate('/validate', {sample_params: parsed});
-          if (res?.asset?.validation_receipt?.dry_run_receipt) details.replaceChildren(box(node('h4', '沙箱试跑回执'), dump(res.asset.validation_receipt.dry_run_receipt)));
+          await mutate('/validate', {sample_params: parsed});
         })
       ));
     });
@@ -174,6 +217,13 @@
       const bundle = result.export;
       details.replaceChildren(node('h4', '转换损失披露'), dump(bundle.loss_disclosure || []));
       (bundle.files || [{relpath:bundle.filename, content:bundle.content}]).forEach(file => {
+        if (typeof file.content_base64 === 'string') {
+          append(details, box(node('h4', file.relpath), node('a', '下载文件', {
+            class:'as-link', href:'data:application/octet-stream;base64,' + file.content_base64,
+            download:file.relpath.split('/').pop(),
+          })));
+          return;
+        }
         const text = input(file.content || '', true); text.readOnly = true;
         append(details, box(node('h4', file.relpath), text, button('复制内容', async () => {
           if (!navigator.clipboard?.writeText) { text.focus(); text.select(); notice('请复制已选中的内容'); return; }
@@ -181,45 +231,276 @@
         })));
       });
     });
-    append(card, row(validate, publish, enable, authorize, edit, field('目标格式', target), exporting, button('删除', () => {
+    const archive = a.kind === 'skill'
+      ? node('a', '下载技能 ZIP', {class:'as-link', href:assetPath(a) + '/archive', download:a.asset_id + '.zip'}) : null;
+    append(manage, row(validate, publish, enable, authorize, edit, field('目标格式', target), exporting, archive, button('删除', () => {
       details.replaceChildren(box(node('p', '确认删除资产「' + a.name + '」？此操作无法撤销。'), button('确认删除', () => mutate('', undefined, 'DELETE')), button('取消', () => details.replaceChildren())));
     })), details);
+    append(card, manage);
     return card;
   }
+  const categoryLabels = {
+    research:'科研', code:'编程', data:'数据', math:'数学', office:'办公',
+    media:'媒体与文档', network:'联网检索', finance:'金融',
+  };
+  const categoryName = key => categoryLabels[key] || key;
   function catalog(area) {
-    const filter = select([['all','全部'], ...kinds, ['builtin','内置运行时技能']], 'all');
-    const search = input(); search.placeholder = '搜索名称、摘要或 ID';
+    const filter = select([['all','全部'], ['builtin','内置技能'], ['skill','导入的技能'], ['workflow','工作流'], ['enabled','已启用资产']], catalogFilters.type);
+    const categories = [...new Set([...state.assets, ...state.skills].map(item => item.category).filter(Boolean))].sort();
+    const category = select([['all','全部领域'], ...categories.map(key => [key, categoryName(key)])],
+      categories.includes(catalogFilters.category) ? catalogFilters.category : 'all');
+    const search = input(catalogFilters.query);
+    search.type = 'search';
+    search.placeholder = '搜索名称、说明或命令';
     const list = node('div');
     function draw() {
       list.replaceChildren();
+      Object.assign(catalogFilters, {type:filter.value, category:category.value, query:search.value});
       const query = search.value.trim().toLowerCase();
-      const matches = a => [a.name, a.description, a.asset_id, a.category].join(' ').toLowerCase().includes(query);
+      const matches = item => {
+        if (category.value !== 'all' && item.category !== category.value) return false;
+        return [item.name, item.description, item.asset_id, item.category, categoryName(item.category)]
+          .join(' ').toLowerCase().includes(query);
+      };
       if (filter.value !== 'builtin') {
-        append(list, node('h3', '已导入 / 提取资产'));
+        append(list, node('h3', '本地资产'));
         if (state.assetsError) append(list, node('p', '资产读取失败：' + state.assetsError, {class:'as-error'}));
-        const assets = state.assets.filter(a => (filter.value === 'all' || a.kind === filter.value) && matches(a));
+        const assets = state.assets.filter(a => {
+          const typeMatches = filter.value === 'enabled' ? a.enabled === true : filter.value === 'all' || a.kind === filter.value;
+          return typeMatches && matches(a);
+        });
         assets.forEach(a => list.appendChild(assetCard(a)));
-        if (!assets.length) append(list, node('p', state.loading ? '读取中…' : '暂无匹配资产'));
+        if (!assets.length && !state.assetsError) append(list, node('p', state.loading ? '读取中…' : '暂无匹配资产'));
       }
       if (['all', 'builtin'].includes(filter.value)) {
-        append(list, node('h3', '内置运行技能 · 全量注册目录'));
+        append(list, node('h3', '内置技能'));
         if (state.skillsError) append(list, node('p', '状态未知 · 读取失败：' + state.skillsError, {class:'as-warning'}));
         const groups = new Map();
-        state.skills.filter(matches).forEach(s => { const category = s.category || '未分类'; if (!groups.has(category)) groups.set(category, []); groups.get(category).push(s); });
-        groups.forEach((skills, category) => {
-          const group = box(node('h4', category));
+        state.skills.filter(matches).forEach(skill => {
+          const key = skill.category || '未分类';
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push(skill);
+        });
+        groups.forEach((skills, key) => {
+          const group = node('details', null, {class:'as-skill-group'});
+          group.open = Boolean(query) || category.value !== 'all';
+          group.appendChild(node('summary', categoryName(key) + ' · ' + skills.length));
           skills.forEach(s => {
-            const availLabel = s.available === false ? '不可用' : '已注册 · 可用';
-            const availCls = s.available === false ? 'as-warning' : 'as-success';
-            append(group, row(node('strong', s.name), node('span', availLabel, {class:availCls}), button('填入对话', () => window.useSuggestion?.('/' + s.name + ' '))));
+            const use = button('填入对话', () => window.useSuggestion?.('/' + s.name + ' '));
+            use.disabled = s.available === false;
+            append(group, append(node('div', null, {class:'as-skill'}),
+              row(node('code', '/' + s.name), s.available === false ? node('span', '不可用', {class:'as-warning'}) : null, use),
+              s.description ? node('p', s.description, {class:'as-muted'}) : null));
           });
           list.appendChild(group);
         });
-        if (!groups.size && !state.skillsError) append(list, node('p', state.loading ? '读取中…' : '暂无注册技能'));
+        if (!groups.size && !state.skillsError) append(list, node('p', state.loading ? '读取中…' : '暂无匹配技能'));
       }
     }
-    filter.addEventListener('change', draw); search.addEventListener('input', draw);
-    append(area, row(field('类型', filter), field('搜索', search), button('刷新', refresh, 'refresh')), list); draw();
+    filter.addEventListener('change', draw);
+    category.addEventListener('change', draw);
+    search.addEventListener('input', draw);
+    const filters = append(node('details', null, {class:'as-filters'}), node('summary','筛选与刷新'),
+      row(field('类型', filter), field('领域', category), button('刷新', refresh, 'refresh')));
+    filters.open = filter.value !== 'all' || category.value !== 'all';
+    append(area, row(
+      field('搜索', search),
+      window.ClawsgoSkills ? button('运行 ClawsGO 技能', () => selectTab('clawsgo')) : null,
+      button('导入', () => selectTab('import')),
+      button('从对话与任务提取', () => selectTab('extract')),
+    ), filters, list);
+    draw();
+  }
+  function openExisting(target, key, ...args) {
+    if (typeof target?.[key] !== 'function') throw new Error('入口暂未加载。');
+    return target[key](...args);
+  }
+  function linkCard(title, description, action, open) {
+    return box(node('h3', title), node('p', description), button(action, open));
+  }
+  function researchTools() {
+    const search = input(), type = select([['all','全部'], ['software','软件'], ['data','数据'], ['local','本机已检测']], 'all');
+    search.type = 'search';
+    search.placeholder = '搜索软件或数据名称';
+    const status = node('p', '', {role:'status', class:'as-muted'}), list = node('ul', null, {class:'as-tool-list'});
+    const body = node('div'), directory = append(node('details', null, {class:'as-box'}), node('summary','科研工具与数据目录'), body);
+    const entrances = {
+      code: ['打开代码工作台', el => openExisting(window.CodeWorkbench, 'open', {trigger:el})],
+      figure: ['打开科研绘图', el => openExisting(window.PaperFigureStudio, 'open', {trigger:el})],
+    };
+    let items, requested = false, limit = 24;
+    const more = button('加载更多', () => { limit += 24; draw(); });
+    function draw() {
+      if (!items) return;
+      const query = search.value.trim().toLowerCase();
+      const matches = items.filter(item => item.id.toLowerCase().includes(query) &&
+        (type.value === 'all' || type.value === item.kind || (type.value === 'local' && item.detected)));
+      status.textContent = matches.length ? '找到 ' + matches.length + ' 项' : '没有匹配条目';
+      list.replaceChildren(...matches.slice(0, limit).map(item => {
+        const entry = entrances[item.entry];
+        const meaning = item.kind === 'data' ? '数据参考' : item.detected ? '本机已检测' : '软件参考';
+        return append(node('li'), append(node('div'), node('strong', item.id), node('span', meaning, {class:'as-muted'})),
+          entry ? button(...entry) : null);
+      }));
+      more.hidden = matches.length <= limit;
+      more.style.display = more.hidden ? 'none' : '';
+    }
+    function filter() { limit = 24; draw(); }
+    search.addEventListener('input', filter);
+    type.addEventListener('change', filter);
+    const load = async () => {
+      if (requested || items) return;
+      requested = true;
+      status.textContent = '正在读取本机目录…';
+      try {
+        const result = await api('/api/assets/research-tools');
+        if (!Array.isArray(result.items)) throw new Error('目录格式无效');
+        items = result.items;
+        body.replaceChildren(row(field('搜索', search), field('范围', type)), status, list, more);
+        draw();
+      } catch (error) {
+        status.textContent = '目录读取失败。' + error.message;
+        body.replaceChildren(status, button('重试', load));
+      } finally { requested = false; }
+    };
+    append(body, status);
+    directory.addEventListener('toggle', () => { if (directory.open) void load(); });
+    return directory;
+  }
+  function toolsTab(area) {
+    const steps = input(diagramDraft.text, true);
+    steps.maxLength = 4000;
+    steps.placeholder = '收集数据 → 清洗 → 分析\n清洗 → 质量复核';
+    steps.setAttribute('aria-describedby', 'as-vector-help');
+    const direction = select([['TD','从上到下'], ['LR','从左到右']], diagramDraft.direction);
+    const feedback = node('p', '', {role:'status', 'aria-live':'polite'});
+    const output = node('div');
+    function invalidate() {
+      Object.assign(diagramDraft, {text:steps.value, direction:direction.value});
+      feedback.textContent = '';
+      output.replaceChildren();
+    }
+    steps.addEventListener('input', invalidate);
+    direction.addEventListener('change', invalidate);
+    const generate = button('生成流程图', () => {
+      invalidate();
+      try {
+        const svg = openExisting(window.VectorDiagram, 'render', steps.value, direction.value);
+        const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+        append(output,
+          node('img', null, {class:'as-diagram', src:url, alt:'流程图预览'}),
+          node('a', '下载 SVG', {class:'as-link', href:url, download:'nexus-flowchart.svg'}));
+        feedback.textContent = '已生成流程图。';
+      } catch (error) {
+        feedback.textContent = error.message;
+      }
+    });
+    append(area,
+      researchTools(),
+      append(node('details', null, {class:'as-box'}), node('summary', '矢量流程图'),
+        node('p', '每行填写一个步骤。使用 → 描述分支或指定无循环的连线。', {id:'as-vector-help'}),
+        field('流程步骤', steps), row(field('布局', direction), generate), feedback, output),
+      append(node('div', null, {class:'as-grid'}),
+        linkCard('科研绘图', '从表格数据生成论文图，导出 SVG、PDF 和绘图脚本。', '打开绘图', el => openExisting(window.PaperFigureStudio, 'open', {trigger:el})),
+        linkCard('代码与工作流', '编辑研究代码和工作流。', '打开工作台', el => openExisting(window.CodeWorkbench, 'open', {trigger:el})),
+        linkCard('智能体与配额', '查看智能体、任务和可用配额。', '打开控制台', el => openExisting(window.SuperAgentConsole, 'open', {trigger:el})),
+        linkCard('运行监控', '查看 Nexus 进程和运行指标。', '打开监控', () => openExisting(window, 'openMonitor'))));
+  }
+  function dataTab(area) {
+    append(area, append(node('div', null, {class:'as-grid'}),
+      linkCard('本地文献库', '查找已入库的论文、全文和精读笔记。', '打开文献库', () => openExisting(window.Papers, 'openPanel')),
+      linkCard('本地文件索引', '检索已收录的本机文档。', '打开文件索引', () => openExisting(window.Chat, 'setActivity', 'files')),
+      linkCard('项目资料', '按研究项目查看资料和结果。', '打开项目', () => openExisting(window.Chat, 'setActivity', 'projects'))));
+  }
+  function modelsTab(area) {
+    const search = input();
+    search.type = 'search';
+    search.placeholder = '按模型名筛选';
+    const status = node('p', '', {role:'status', 'aria-live':'polite'});
+    const list = node('ul');
+    let models = [];
+    let request = 0;
+    function draw() {
+      const query = search.value.trim().toLowerCase();
+      const visible = models.filter(name => name.toLowerCase().includes(query));
+      list.replaceChildren(...visible.map(name => node('li', name)));
+      status.textContent = visible.length ? visible.length + ' 个模型' : models.length ? '暂无匹配模型' : '本机未发现 Ollama 模型登记。';
+    }
+    async function load() {
+      const ticket = ++request;
+      search.disabled = true;
+      status.textContent = '正在读取本机模型清单…';
+      try {
+        const data = await api('/api/llm/models/local');
+        if (ticket !== request) return;
+        models = data.models;
+        draw();
+        search.disabled = false;
+      } catch (error) {
+        if (ticket !== request) return;
+        list.replaceChildren();
+        status.textContent = '模型清单读取失败：' + error.message;
+      }
+    }
+    search.addEventListener('input', draw);
+    append(area, box(node('h3', '本机 Ollama 模型'),
+      row(field('搜索', search), button('刷新', load, 'refresh'), button('管理模型', () => openExisting(window, 'openSettings', 'models'))),
+      status, list));
+    load();
+  }
+  function archiveImport(policy) {
+    const upload = node('input', null, {type:'file', accept:'.zip,application/zip'});
+    const result = node('div'), status = node('p', '', {role:'status', class:'as-muted'});
+    let revision = 0;
+    upload.addEventListener('change', () => {
+      revision++;
+      result.replaceChildren();
+      status.textContent = '';
+    });
+    async function readArchive(file, params = new URLSearchParams()) {
+      const response = await fetch('/api/assets/import/skill-archive?' + params, {
+        method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/zip'}, body:file,
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || '技能包读取失败');
+      return data;
+    }
+    const preview = button('预览技能包', async () => {
+      const file = upload.files?.[0], ticket = revision;
+      if (!file || !/\.zip$/i.test(file.name) || file.size > 262144) throw new Error('请选择不超过 256 KiB 的技能 ZIP');
+      status.textContent = '正在读取技能包…';
+      try {
+        const data = await readArchive(file);
+        if (ticket !== revision) return;
+        result.replaceChildren();
+        for (const item of data.items) {
+          const view = append(node('details', null, {class:'as-skill-group'}), node('summary', item.name),
+            node('p', item.description || item.asset_id, {class:'as-muted'}));
+          if (item.body) append(view, dump(item.body));
+          if (item.files.length) append(view, node('p', '配套文件 · ' + item.files.join('、'), {class:'as-muted'}));
+          for (const warning of [...item.warnings, ...item.secret_findings]) append(view, node('p', warning, {class:'as-warning'}));
+          const install = button('导入此技能', async el => {
+            const params = new URLSearchParams({selection:item.selection, expected_hash:item.hash, conflict_policy:policy.value});
+            const saved = await readArchive(file, params);
+            await refresh();
+            if (ticket === revision) {
+              install.disabled = true;
+              el.querySelector('span:last-child').textContent = saved.status === 'skipped' ? '已存在' : '已导入';
+            }
+          });
+          install.disabled = item.can_commit !== true;
+          append(view, install);
+          view.open = data.items.length === 1;
+          append(result, view);
+        }
+        status.textContent = '找到 ' + data.items.length + ' 个技能';
+      } catch (error) {
+        if (ticket === revision) status.textContent = error.message;
+      }
+    });
+    return append(node('details', null, {class:'as-box'}), node('summary','导入技能 ZIP'),
+      node('p','选择含有 SKILL.md 与配套文件的 ZIP，逐项预览和导入。', {class:'as-muted'}),
+      row(field('技能压缩包', upload), preview), status, result);
   }
   function importTab(area) {
     const content = input('', true), kind = select([['auto','自动识别'], ...kinds], state.kind), policy = select(policies, 'reject');
@@ -249,6 +530,7 @@
       output.replaceChildren(previewView(result.preview));
       if (result.preview.can_commit === true) { approved = snapshot; save.disabled = false; }
     }), save), output));
+    append(area, archiveImport(policy));
     const scanned = node('div');
     append(area, box(node('h3', '本机 CLI 技能目录'), node('p', '扫描后端允许的 Claude、Codex、Gemini、.agents/skills 与 agent_skills 目录。'), button('扫描本机 CLI 技能', async () => {
       const result = await api('/api/assets/discover/local-cli');
@@ -309,37 +591,72 @@
       load();
     });
   }
+  const tabs = [
+    ['catalog','技能与工作流',catalog], ['tools','工具',toolsTab], ['data','本地数据',dataTab],
+    ['models','模型',modelsTab], ['import','导入',importTab], ['extract','从对话与任务提取',extractTab],
+    ['clawsgo','运行 ClawsGO 技能', area => window.ClawsgoSkills?.mount(area, {
+      onImport: () => selectTab('import'),
+      onUse: text => {
+        if (panel) close();
+        window.useSuggestion?.(text);
+      },
+    })],
+  ];
+  const mainTabs = tabs.slice(0, 4);
+  function focusCurrent() {
+    (root.querySelector('[aria-selected="true"]') || root.querySelector('.as-back'))?.focus();
+  }
+  function selectTab(id) {
+    state.tab = id;
+    render();
+    focusCurrent();
+  }
   function render() {
     if (!root) return;
+    const commonSkills = document.getElementById('skills-list')?.closest?.('details');
+    if (commonSkills) commonSkills.hidden = Boolean(panel) || state.tab !== 'catalog';
     root.replaceChildren();
-    const tabs = [['catalog','资产与技能目录'], ['import','导入与本机 CLI 扫描'], ['extract','从对话与任务提取']];
-    append(root, row(node('h2', '技能与工作流资产'), panel ? button('关闭', close, 'x') : null));
-    const nav = node('div', null, {class:'as-row', role:'tablist', 'aria-label':'资产工作室'});
-    tabs.forEach(([id, label], i) => {
-      const tab = button(label, () => { state.tab = id; render(); root.querySelector('[aria-selected="true"]')?.focus(); });
+    if (panel) append(root, row(node('h2', '能力中心'), button('关闭', close, 'x')));
+    const current = tabs.find(([id]) => id === state.tab);
+    const isMain = mainTabs.includes(current);
+    const nav = node('div', null, {class:'as-row', role:'tablist', 'aria-label':'能力中心'});
+    mainTabs.forEach(([id, label], i) => {
+      const tab = button(label, () => selectTab(id));
       tab.setAttribute('role', 'tab'); tab.setAttribute('aria-selected', String(state.tab === id)); tab.tabIndex = state.tab === id ? 0 : -1;
       tab.id = 'as-tab-' + id; tab.setAttribute('aria-controls', 'as-tabpanel');
       tab.addEventListener('keydown', event => {
         let index;
-        if (event.key === 'ArrowRight') index = (i + 1) % tabs.length;
-        else if (event.key === 'ArrowLeft') index = (i + tabs.length - 1) % tabs.length;
+        if (event.key === 'ArrowRight') index = (i + 1) % mainTabs.length;
+        else if (event.key === 'ArrowLeft') index = (i + mainTabs.length - 1) % mainTabs.length;
         else if (event.key === 'Home') index = 0;
-        else if (event.key === 'End') index = tabs.length - 1;
+        else if (event.key === 'End') index = mainTabs.length - 1;
         else return;
-        event.preventDefault(); state.tab = tabs[index][0]; render(); root.querySelector('[aria-selected="true"]')?.focus();
+        event.preventDefault();
+        selectTab(mainTabs[index][0]);
       });
       nav.appendChild(tab);
     });
-    const area = node('div', null, {id:'as-tabpanel', role:'tabpanel', 'aria-labelledby':'as-tab-' + state.tab});
-    append(root, nav, node('p', '', {class:'as-notice', role:'status', 'aria-live':'polite'}), area);
-    ({catalog, import:importTab, extract:extractTab})[state.tab](area);
+    const area = node('div', null, {id:'as-tabpanel'});
+    if (isMain) {
+      area.setAttribute('role','tabpanel');
+      area.setAttribute('aria-labelledby','as-tab-' + state.tab);
+      append(root, nav);
+    } else {
+      const back = button('返回技能与工作流', () => selectTab('catalog'));
+      back.classList.add('as-back');
+      append(root, row(back, node('h3', current[1])));
+    }
+    append(root, node('p', '', {class:'as-notice', role:'status', 'aria-live':'polite'}), area);
+    current[2](area);
   }
   function mountInline() {
     styles();
     const skills = document.querySelector('#view-skills #skills-list');
     if (skills && !inline) {
-      inline = node('section', null, {id:'ra-asset-studio-host', class:'ra-asset-studio', 'aria-label':'技能与工作流资产'});
-      skills.parentNode.insertBefore(inline, skills);
+      inline = node('section', null, {id:'ra-asset-studio-host', class:'ra-asset-studio', 'aria-label':'能力中心'});
+      const slot = document.getElementById('capabilities-slot');
+      if (slot) slot.appendChild(inline);
+      else skills.parentNode.insertBefore(inline, skills);
       if (!panel) { root = inline; render(); refresh(); }
     }
     const toolbar = document.querySelector('#view-workflows .wf-toolbar');
@@ -352,21 +669,22 @@
   }
   function open(options = {}) {
     styles();
-    if (['catalog','import','extract'].includes(options.tab)) state.tab = options.tab;
+    if (tabs.some(([id]) => id === options.tab)) state.tab = options.tab;
     if (['auto','skill','workflow'].includes(options.kind)) state.kind = options.kind;
+    if (options.filter === 'enabled') Object.assign(catalogFilters, {type:'enabled', category:'all', query:''});
     if (options.taskId) state.preselectTaskId = String(options.taskId);
     if (options.sessionId) state.preselectSessionId = String(options.sessionId);
-    if (!panel) panel = node('section', null, {class:'ra-asset-studio', 'aria-label':'技能与工作流资产'});
+    if (!panel) panel = node('section', null, {class:'ra-asset-studio', 'aria-label':'能力中心'});
     if (inline) inline.hidden = true;
     root = panel;
     panel.classList.remove('as-floating');
-    const embedded = window.StudioHost?.canEmbed?.() && window.StudioHost.mount(panel, {id:'asset-studio', title:'技能与工作流资产', onClose:close});
+    const embedded = window.StudioHost?.canEmbed?.() && window.StudioHost.mount(panel, {id:'asset-studio', title:'能力中心', onClose:close});
     if (!embedded) {
       panel.classList.add('as-floating'); panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-modal', 'true'); document.body.appendChild(panel);
     }
     panel.onkeydown = event => { if (event.key === 'Escape') { event.preventDefault(); close(); } };
     render(); refresh();
-    panel.querySelector('[aria-selected="true"]')?.focus();
+    focusCurrent();
     return panel;
   }
   function close() {
@@ -377,7 +695,7 @@
   }
   function register() {
     if (registered || !window.RAShellRegistry?.registerStudio) return;
-    window.RAShellRegistry.registerStudio({id:'asset-studio', title:'技能与工作流资产', popoverId:'asset-studio', popoverLabel:'技能与工作流导入/提取', popoverGroup:'core', order:28, open});
+    window.RAShellRegistry.registerStudio({id:'asset-studio', title:'能力中心', popoverId:'asset-studio', popoverLabel:'能力中心', popoverGroup:'core', order:28, open});
     registered = true;
   }
   const getState = () => JSON.parse(JSON.stringify({...state, open:Boolean(panel)}));

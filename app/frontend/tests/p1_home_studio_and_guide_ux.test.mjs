@@ -141,6 +141,7 @@ async function home({ today = {}, tasks = [], projects = [], runs = [] } = {}) {
   });
   h.load('paper-card', 'project-artifacts', 'research-shell');
   await document.emit('DOMContentLoaded');
+  context.Chat.setActivity('home');
   assert.ok(initialRefresh);
   await initialRefresh;
   return { ...h, host, actions };
@@ -183,10 +184,10 @@ test('首页全部任务已展示时只显示紧凑提示，聚合失败后恢�
 });
 
 const quickstart = host => required(host, '.shell-quickstart-fold');
-test('首页冷启动默认展开三步指南', async () => {
+test('首页冷启动默认折叠三步指南', async () => {
   const { host } = await home();
   assert.equal(quickstart(host).tag, 'details');
-  assert.equal(quickstart(host).open, true);
+  assert.equal(quickstart(host).open, false);
 });
 
 for (const [name, activity] of [
@@ -218,7 +219,7 @@ test('今日必读可一键精读，工作台缺失时礼貌提示，点击不�
   });
   const card = required(host, '.shell-today-paper-actions');
   const readButton = required(card, '[data-home-action="read-paper"]');
-  assert.equal(readButton.textContent, '📖 精读');
+  assert.equal(readButton.textContent, '精读');
   assert.equal(required(card, '[data-home-action="paper"]').textContent, '在库里打开');
   assert.equal(requests.length, 7);
   assert.ok(requests.every(({ method }) => method === 'GET'));
@@ -226,7 +227,7 @@ test('今日必读可一键精读，工作台缺失时礼貌提示，点击不�
   context.ReadingWorkbench = { openPaper: id => actions.push(['paper', id]) };
   await readButton.emit('click');
   assert.equal(document.body.dataset.activeView, 'reading');
-  assert.deepEqual(actions, [['view', 'home'], ['view', 'reading'], ['paper', paperId]]);
+  assert.deepEqual(actions, [['view', 'chat'], ['view', 'home'], ['view', 'reading'], ['paper', paperId]]);
   assert.equal(requests.length, 7);
 
   delete context.ReadingWorkbench;
@@ -234,7 +235,7 @@ test('今日必读可一键精读，工作台缺失时礼貌提示，点击不�
   const toast = required(document, '#shell-toast');
   assert.equal(toast.getAttribute('aria-live'), 'polite');
   assert.match(toast.textContent, /阅读工作台暂未就绪.*论文库/);
-  assert.equal(actions.length, 3);
+  assert.equal(actions.length, 4);
   assert.equal(requests.length, 7);
 });
 

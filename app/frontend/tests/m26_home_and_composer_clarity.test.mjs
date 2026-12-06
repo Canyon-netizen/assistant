@@ -197,7 +197,7 @@ test('页头指南优先由 QuickGuide 打开，模块缺失时提示搜索或�
   await h.start();
   const guide = h.el('research-home').querySelector('.shell-head-actions')
     .querySelectorAll('[data-home-action]').find(button => button.dataset.homeAction === 'quick-guide');
-  assert.equal(guide.textContent, '? 使用指南');
+  assert.equal(guide.textContent, '使用指南');
   const opened = [];
   h.context.QuickGuide = {open() { assert.equal(this, h.context.QuickGuide); opened.push('guide'); }};
   h.context.openOnboarding = () => opened.push('onboarding');
@@ -236,6 +236,10 @@ function composerHarness() {
   const contains = (root, node) => node === root || walk(root).includes(node);
   const observe = node => {
     node.classList.contains = name => node.className.trim().split(/\s+/).includes(name);
+    node.classList.toggle = (name, force = !node.classList.contains(name)) => {
+      node.classList[force ? 'add' : 'remove'](name);
+      return force;
+    };
     for (const [target, key, attribute] of [[node, 'className', 'class'], [node.dataset, 'on', 'data-on']]) {
       let value = target[key];
       Object.defineProperty(target, key, {get: () => value, set(next) {
@@ -294,7 +298,7 @@ function composerHarness() {
   });
   for (const name of ['util', 'chat', 'designer-client', 'research-shell']) h.load(name);
   context.showToast = () => {};
-  for (const fn of ['loadSessions', 'refreshHealth', 'loadEmptyStats', 'setActivity']) context.Chat[fn] = () => {};
+  for (const fn of ['loadSessions', 'refreshHealth', 'loadWorkspaceStats', 'setActivity']) context.Chat[fn] = () => {};
   const shortcutStart = page.indexOf('function showShortcutHint(text)');
   const shortcutEnd = page.indexOf('// 注意:setActivity / sendMessage', shortcutStart);
   assert.ok(shortcutStart > 0 && shortcutEnd > shortcutStart);
@@ -302,13 +306,15 @@ function composerHarness() {
   return {...h, dispatch, boot: () => dispatch(document, 'DOMContentLoaded')};
 }
 
-test('加号菜单七项显示两行说明，点击副标题与键盘操作沿用原控件', async () => {
+test('工具菜单可打开本机技能，点击说明与使用键盘仍调用原控件', async () => {
   const h = composerHarness();
   const {document, context, el, dispatch} = h;
   const entries = [
     ['btn-attach', '附件', '记录本地文件名作为对话参考'],
     ['btn-mention', '引用文件或技能', '在输入框插入 @ 标记（调技能请直接输入 /）'],
     [null, '学术插件', '审稿、引用核查、润色等一键指令'],
+    [null, '本机技能', '为这轮对话选一个已启用的技能'],
+    ['web-search-toggle', '联网搜索', '发送前检索设置中选择的资料源'],
     ['btn-mode-designer', '方案生成', '生成多套候选方案并手动评分对比（⌘⇧D）'],
     ['btn-multi-option', '多方案对比', '生成 2–4 套思路并排比较或融合'],
     ['ccf-only-toggle', '只看 CCF A 类', '联网查资料时仅保留顶会顶刊'],
@@ -318,17 +324,17 @@ test('加号菜单七项显示两行说明，点击副标题与键盘操作沿�
   const actions = [];
   el('composer-file-input').addEventListener('click', () => actions.push('file'));
   context.MultiOptionStudio = {open: () => actions.push('multi')};
+  context.AssetStudio = {open: ({tab, filter}) => actions.push(tab + '/' + filter)};
   await h.boot();
   const plus = el('ag-composer-plus'), menu = el('ag-plus-menu');
   const items = menu.querySelectorAll('.ag-menu-item');
-  assert.equal(items.length, 7);
-  assert.equal(menu.children.at(-1).className, 'ag-menu-foot');
-  assert.equal(menu.children.at(-1).textContent, '提示：在输入框开头键入 / 可按名称搜索技能');
+  assert.equal(items.length, entries.length);
+  const checkboxes = [4, 5, 7, 8];
   for (const [index, [id, title, desc]] of entries.entries()) {
     const item = items[index], copy = item.querySelector('.ag-menu-copy');
     assert.equal(copy.querySelector('.ag-menu-title').textContent, title);
     assert.equal(copy.querySelector('.ag-menu-desc').textContent, desc);
-    const checkbox = [3, 5, 6].includes(index);
+    const checkbox = checkboxes.includes(index);
     assert.equal(item.role, checkbox ? 'menuitemcheckbox' : 'menuitem');
     if (checkbox) assert.equal(item['aria-checked'], 'false');
     if (id) {
@@ -340,8 +346,8 @@ test('加号菜单七项显示两行说明，点击副标题与键盘操作沿�
   await dispatch(plus, 'keydown', {key: 'ArrowDown'});
   assert.equal(document.activeElement, items[0]);
   await dispatch(items[0], 'keydown', {key: 'End'});
-  assert.equal(document.activeElement, items[6]);
-  await dispatch(items[6], 'keydown', {key: 'Escape'});
+  assert.equal(document.activeElement, items.at(-1));
+  await dispatch(items.at(-1), 'keydown', {key: 'Escape'});
   assert.equal(menu.hidden, true);
   assert.equal(document.activeElement, plus);
 
@@ -351,21 +357,21 @@ test('加号菜单七项显示两行说明，点击副标题与键盘操作沿�
     assert.equal(menu.hidden, true);
     if (item.dataset.agAction === 'academic-plugins') assert.equal(el('chat-academic-plugins').open, true);
   }
-  assert.deepEqual(actions, ['file', 'multi']);
+  assert.deepEqual(actions, ['file', 'catalog/enabled', 'multi']);
   assert.equal(el('input').value, '@');
   assert.equal(context.Designer.active, true);
   assert.equal(context.Chat.ccfOnlyEnabled(), true);
   assert.equal(context.Chat.getReasoningMode(), 'max');
   const badges = document.querySelector('.ag-active-modes');
-  assert.deepEqual(badges.children.filter(badge => !badge.hidden).map(badge => badge.textContent), ['方案生成 ×', '只看 A ×', 'Ultra ×']);
-  for (const index of [3, 5, 6]) assert.equal(items[index]['aria-checked'], 'true');
-  for (const badge of badges.children) await badge.click();
+  assert.deepEqual(badges.children.filter(badge => !badge.hidden).map(badge => badge.textContent), ['联网搜索 ×', '方案生成 ×', '只看 A ×', 'Ultra ×']);
+  for (const index of checkboxes) assert.equal(items[index]['aria-checked'], 'true');
+  for (const badge of badges.children.filter(node => !node.hidden).reverse()) await badge.click();
   assert.equal(badges.hidden, true);
-  for (const index of [3, 5, 6]) assert.equal(items[index]['aria-checked'], 'false');
+  for (const index of checkboxes) assert.equal(items[index]['aria-checked'], 'false');
   const shortcut = await dispatch(el('input'), 'keydown', {metaKey: true, shiftKey: true, key: 'D'});
   assert.equal(shortcut.defaultPrevented, true);
   assert.equal(context.Designer.active, true);
-  assert.equal(items[3]['aria-checked'], 'true');
+  assert.equal(items[5]['aria-checked'], 'true');
   assert.deepEqual(badges.children.filter(badge => !badge.hidden).map(badge => badge.textContent), ['方案生成 ×']);
 });
 

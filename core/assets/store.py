@@ -14,7 +14,7 @@ from core.file_io import atomic_json_write
 from core.paths import data_root
 from .importers import read_safe
 from .schema import (AssetPackage, AssetConflictError, AssetSecurityError,
-                     AssetValidationError, canonical_asset_hash, preflight_yaml_safe,
+                     AssetValidationError, MAX_ASSET_BYTES, canonical_asset_hash, preflight_yaml_safe,
                      scan_asset_secrets, validate_asset_id)
 
 _LOCK = RLock()
@@ -320,12 +320,15 @@ class AssetStore:
         asset.updated_at = _now()
         asset.created_at = asset.created_at or asset.updated_at
         asset.content_sha256 = canonical_asset_hash(asdict(asset))
+        data = asdict(asset)
+        if asset.files and len(json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8')) > MAX_ASSET_BYTES:
+            raise AssetValidationError('技能包的存储内容超过 512 KiB')
         path = self._check_path(self._path(asset.kind, asset.asset_id))
         revision = self._check_path(self.root / '.revisions' / asset.asset_id / (asset.content_sha256 + '.json'))
         # 所有校验均在任何落盘之前完成。
         if not revision.exists():
-            atomic_json_write(revision, asdict(asset))
-        atomic_json_write(path, asdict(asset))
+            atomic_json_write(revision, data)
+        atomic_json_write(path, data)
         return asset
 
     def get(self, kind, asset_id):

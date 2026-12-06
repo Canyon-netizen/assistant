@@ -117,7 +117,7 @@ function createHarness() {
   vm.runInContext(source, context, {filename: 'chat.js'});
   vm.runInContext(read('js/designer-client.js'), context, {filename: 'designer-client.js'});
   vm.runInContext(read('js/research-shell.js'), context, {filename: 'research-shell.js'});
-  for (const fn of ['loadSessions', 'refreshHealth', 'loadEmptyStats', 'setActivity']) context.Chat[fn] = () => {};
+  for (const fn of ['loadSessions', 'refreshHealth', 'loadWorkspaceStats', 'setActivity']) context.Chat[fn] = () => {};
   context.showToast = () => {};
   return {document, el, calls, context, dispatch, boot: () => dispatch(document, 'DOMContentLoaded')};
 }
@@ -138,7 +138,8 @@ test('启动后移动原按钮和配置面板，附件、引用、多方案、�
   assert.equal(plus['aria-haspopup'], 'menu');
   assert.equal(menu.hidden, true);
   assert.deepEqual(footer.querySelector('.left').children.filter(node => !node.hidden).map(node => node.id),
-    ['ag-composer-plus', 'web-search-toggle', 'config-pill']);
+    ['ag-composer-plus', 'config-pill']);
+  assert.ok(menu.contains(h.el('web-search-toggle')));
   assert.ok(footer.querySelector('.right').contains(h.el('token-counter')));
   for (const [id, node, onclick] of original) {
     assert.equal(h.el(id), node);
@@ -153,8 +154,11 @@ test('启动后移动原按钮和配置面板，附件、引用、多方案、�
   assert.equal(h.el('input').value, '@');
   await send.click();
   assert.deepEqual(actions, ['file', 'ag-composer-plus', 'send']);
+  await plus.click();
   await h.el('web-search-toggle').click();
   assert.equal(h.el('web-search-toggle').ariaPressed, 'true');
+  assert.equal(h.el('web-search-toggle')['aria-checked'], 'true');
+  assert.ok(h.document.querySelector('.ag-active-modes').children.some(node => !node.hidden && node.textContent.includes('联网搜索')));
   await plus.click();
   await h.el('config-pill').click();
   assert.equal(menu.hidden, true);
@@ -179,7 +183,7 @@ test('模式胶囊跟随原始状态，同步菜单选中态，并调用原开�
   assert.equal(badges.hidden, false);
   assert.deepEqual(badges.children.filter(node => !node.hidden).map(node => node.textContent), ['方案生成 ×', '只看 A ×', 'Ultra ×']);
   for (const id of ['btn-mode-designer', 'btn-ultra', 'ccf-only-toggle']) assert.equal(h.el(id)['aria-checked'], 'true');
-  for (const badge of badges.children) await badge.click();
+  for (const badge of badges.children.filter(node => !node.hidden)) await badge.click();
   assert.equal(h.context.Designer.active, false);
   assert.equal(h.context.Chat.getReasoningMode(), 'default');
   assert.equal(h.context.Chat.ccfOnlyEnabled(), false);

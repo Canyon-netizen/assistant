@@ -42,8 +42,9 @@ function buildShellDom(doc) {
   const aside = new Element('aside'); aside.id = 'activity';
   const actAuto = new Element('button'); actAuto.id = 'act-automations';
   const actSkills = new Element('button'); actSkills.id = 'act-skills';
+  const actBrainstorm = new Element('button'); actBrainstorm.id = 'v2-nav-brainstorm';
   const scroll = new Element('div'); scroll.className = 'shell-sidebar-scroll';
-  aside.appendChild(actAuto); aside.appendChild(actSkills); aside.appendChild(scroll);
+  aside.appendChild(actAuto); aside.appendChild(actSkills); aside.appendChild(actBrainstorm); aside.appendChild(scroll);
 
   const overview = new Element('aside'); overview.id = 'workspace-overview';
   const woHead = new Element('div'); woHead.className = 'wo-header';
@@ -67,7 +68,7 @@ function buildShellDom(doc) {
   doc.body.appendChild(main);
   doc.body.appendChild(overview);
   doc.body.appendChild(modal);
-  return { main, header, liveBtn, harnessBtn, actAuto, actSkills, woGpu, woCtrl, woLegacy, modal, input, wrap };
+  return { main, header, liveBtn, harnessBtn, actAuto, actSkills, actBrainstorm, woGpu, woCtrl, woLegacy, modal, input, wrap };
 }
 
 test('FeatureModules 默认隐藏传统工作台与顶栏高阶按钮，热开关实时切换并持久化', async () => {
@@ -116,12 +117,13 @@ test('FeatureModules 默认隐藏传统工作台与顶栏高阶按钮，热开�
   await flush();
 
   const hasHidden = el => String(el.className || '').split(/\s+/).includes('fm-module-hidden');
-  // 默认态隐藏 Live Edit、Harness、GPU、技能与旧工作台区块，但「定时任务」默认保持显示
+  // 定时任务常驻在更多菜单，思维风暴在全局导航。
   assert.ok(hasHidden(nodes.liveBtn));
   assert.ok(hasHidden(nodes.harnessBtn));
   assert.ok(hasHidden(nodes.woGpu));
   assert.equal(hasHidden(nodes.actAuto), false, '定时任务入口应默认可见');
-  assert.ok(hasHidden(nodes.woLegacy));
+  assert.equal(hasHidden(nodes.woLegacy), true);
+  assert.equal(hasHidden(nodes.actBrainstorm), false);
   assert.ok(
     nodes.modal.querySelectorAll('[data-tab]').some(n => n.dataset.tab === 'modules'),
     '设置页应挂载功能模块 Tab',
@@ -179,8 +181,8 @@ test('AgentPermissions 渲染 3 档权限胶囊、切换模式并处理内联审
   const pill = doc.getElementById('v2-perm-pill');
   assert.ok(pill, '输入框底部应挂载权限胶囊');
   assert.equal(win.AgentPermissions.getMode(), 'smart');
-  assert.match(pill.innerHTML, /自动处理安全的/);
-  assert.match(pill.innerHTML, /paper1/);
+  assert.match(pill.textContent, /权限/);
+  assert.match(pill['aria-label'], /自动处理安全的.*paper1/);
 
   win.AgentPermissions.setMode('ask');
   assert.equal(win.AgentPermissions.getMode(), 'ask');
@@ -229,6 +231,7 @@ test('ProjectWorkspaceV2 渲染项目顶栏切换条、右侧检查器并检测 
     status: 'active',
     workspace_dir: '/tmp/cwm',
   };
+  let chatProjectId = '';
   const win = {
     document: doc,
     console,
@@ -242,6 +245,7 @@ test('ProjectWorkspaceV2 渲染项目顶栏切换条、右侧检查器并检测 
       startProjectChat: id => switched.push(['new-chat', id]),
       refresh: async () => {},
     },
+    ProjectChat: { getProjectId: () => chatProjectId },
     ProjectWorkbench: { openSection: (id, sec) => switched.push([sec, id]) },
     FeatureModules: { isEnabled: id => id === 'brainstorm_mindmap', apply() {} },
     AgentPermissions: { getMode: () => 'smart', openSettingsPanel() {} },
@@ -266,11 +270,12 @@ test('ProjectWorkspaceV2 渲染项目顶栏切换条、右侧检查器并检测 
   await flush();
 
   const bar = doc.getElementById('v2-project-bar');
+  assert.ok(bar?.hidden, '独立对话没有项目导航条');
+  chatProjectId = activeProj.id;
+  win.dispatchEvent(new win.CustomEvent('ra:session-changed'));
   assert.ok(bar && !bar.hidden);
-  assert.match(bar.innerHTML, /coding world model/);
-  assert.match(bar.innerHTML, /💬 对话/);
-  assert.match(bar.innerHTML, /🧠 思维风暴/);
-  assert.doesNotMatch(bar.innerHTML, /MiniMax 推进/, '不应硬编码 MiniMax 推进按钮');
+  assert.doesNotMatch(bar.innerHTML, /coding world model/, '项目名已在会话标题中显示');
+  assert.deepEqual(bar.querySelectorAll('[data-v2-tab]').map(tab => tab.textContent), ['对话', '文献架', '目标与任务']);
 
   const inspector = doc.getElementById('wo-project-inspector');
   assert.ok(inspector);

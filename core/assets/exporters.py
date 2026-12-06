@@ -9,7 +9,10 @@ import yaml
 
 from . import importers as _importers
 from .importers import _resolve_safe_path, safe_parent
-from .schema import AssetSecurityError, AssetValidationError, canonical_asset_hash, scan_asset_secrets, validate_asset_id
+from .schema import (
+    AssetSecurityError, AssetValidationError, canonical_asset_hash,
+    scan_asset_secrets, skill_file_bytes, validate_asset_id, validate_skill_files,
+)
 
 
 def _bundle(asset, target, filename, content, losses):
@@ -38,9 +41,16 @@ def export_skill(asset, target='skill_md'):
     meta['allowed-tools'] = asset.permissions.get('allowed_tools', [])
     content = '---\n' + yaml.safe_dump(meta, allow_unicode=True, sort_keys=False) + '---\n\n' + asset.body
     filename = prefixes[target] + asset.asset_id + '/SKILL.md' if prefixes[target] else 'SKILL.md'
-    losses = ['Markdown 未保留扩展字段：' + ', '.join(k for k in data if k not in keys and k not in ('body', 'params')),
+    losses = ['Markdown 未保留扩展字段：' + ', '.join(k for k in data if k not in keys and k not in ('body', 'params', 'files')),
               'allowed-tools 仅为声明；导出不授予执行权限']
-    return _bundle(asset, target, filename, content, losses)
+    bundle = _bundle(asset, target, filename, content, losses)
+    validate_skill_files(asset.files)
+    for path, content in asset.files.items():
+        record = {'content_base64': content['base64']} if isinstance(content, dict) else {'content': content}
+        if 'content' in record and scan_asset_secrets(record['content']):
+            raise AssetSecurityError('技能配套文件包含明文凭证')
+        bundle['files'].append(dict(relpath=(Path(filename).parent / path).as_posix(), **record))
+    return bundle
 
 
 def export_workflow(asset, target='nexus_yaml'):
@@ -63,17 +73,27 @@ def export_workflow(asset, target='nexus_yaml'):
                    ['自动依赖图、参数类型校验和审批状态不再由引擎执行；所有步骤须人工确认'])
 
 
+def export_file_bytes(entry):
+    if 'content_base64' in entry:
+        return skill_file_bytes({'base64': entry['content_base64']})
+    content = entry['content']
+    if scan_asset_secrets(content):
+        raise AssetSecurityError('导出包含凭证')
+    return content.encode('utf-8')
+
+
 def write_exported_files(export_bundle, target_dir, *, allowed_roots, overwrite=False):
     if not _importers._POSIX_DIRFD:
         prepared_paths = []
         for entry in export_bundle['files']:
-            if scan_asset_secrets(entry['content']):
-                raise AssetSecurityError('导出包含凭证')
+            data = export_file_bytes(entry)
             rel = Path(entry['relpath'])
             if rel.is_absolute() or '..' in rel.parts or not rel.parts:
                 raise AssetSecurityError('导出相对路径无效')
             dest = _resolve_safe_path(Path(target_dir) / rel, allowed_roots, create_parents=True)
-            prepared_paths.append((dest, entry['content'], entry['relpath']))
+            if not overwrite and dest.exists():
+                raise FileExistsError(f'目标文件已存在：{rel}')
+            prepared_paths.append((dest, data, entry['relpath']))
         written = []
         for dest, content, relpath in prepared_paths:
             if dest.is_symlink():
@@ -81,7 +101,7 @@ def write_exported_files(export_bundle, target_dir, *, allowed_roots, overwrite=
             tmp_path = dest.parent / ('.asset-' + uuid.uuid4().hex)
             try:
                 fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+                with os.fdopen(fd, 'wb') as handle:
                     handle.write(content)
                     handle.flush()
                     os.fsync(handle.fileno())
@@ -111,19 +131,25 @@ def write_exported_files(export_bundle, target_dir, *, allowed_roots, overwrite=
     prepared = []
     try:
         for entry in export_bundle['files']:
-            if scan_asset_secrets(entry['content']):
-                raise AssetSecurityError('导出包含凭证')
+            data = export_file_bytes(entry)
             rel = Path(entry['relpath'])
             if rel.is_absolute() or '..' in rel.parts or not rel.parts:
                 raise AssetSecurityError('导出相对路径无效')
             parent, name = safe_parent(Path(target_dir) / rel, allowed_roots, create=True)
-            prepared.append((parent, name, entry['content']))
+            prepared.append((parent, name, data))
+            if not overwrite:
+                try:
+                    os.stat(name, dir_fd=parent, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise FileExistsError(f'目标文件已存在：{rel}')
         written = []
         for parent, name, content in prepared:
             tmp = '.asset-' + uuid.uuid4().hex
             try:
                 fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
-                with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+                with os.fdopen(fd, 'wb') as handle:
                     handle.write(content)
                     handle.flush()
                     os.fsync(handle.fileno())

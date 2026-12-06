@@ -33,6 +33,37 @@ def test_empty_store_has_no_demo_tasks(client):
     assert client.get(BASE + "/due").json()["tasks"] == []
 
 
+def test_task_conversations_allow_explicit_history_and_new_independent_sessions(client, tmp_path, monkeypatch):
+    from app.backend import session
+
+    store = session.SessionStore(tmp_path / "sessions")
+    monkeypatch.setattr(session, "_store", store)
+    task = create(client, title="核对实验")
+    other = create(client, title="另一任务")
+    url = f"{BASE}/{task['id']}/conversations"
+    legacy = store.create(title="之前的讨论")
+    assert store.append_message(legacy["id"], "user", "先核对哪组实验？")
+    assert client.get(url).json()["sessions"] == []
+
+    link = f"{url}/{legacy['id']}"
+    assert client.put(link).status_code == 200
+    assert client.put(link).status_code == 200
+    payload = {"request_id": "a" * 32}
+    response = client.post(url, json=payload)
+    assert response.status_code == 200
+    new = response.json()["session"]
+    assert new["research_task_ids"] == [task["id"]]
+    assert "research_project" not in new
+    assert client.post(url, json=payload).json()["session"]["id"] == new["id"]
+    assert client.post(f"{BASE}/{other['id']}/conversations", json=payload).status_code == 409
+    assert sorted(row["id"] for row in client.get(url).json()["sessions"]) == sorted([new["id"], legacy["id"]])
+    assert client.get(url + "?limit=1").json()["next_offset"] == 1
+
+    assert client.delete(link).status_code == 200
+    assert [row["id"] for row in client.get(url).json()["sessions"]] == [new["id"]]
+    assert store.load(legacy["id"])["messages"][0]["content"] == "先核对哪组实验？"
+
+
 def test_full_user_task_lifecycle_survives_recreated_app(client, tmp_path):
     task = create(client, title="  复现注意力实验  ")
     tid = task["id"]

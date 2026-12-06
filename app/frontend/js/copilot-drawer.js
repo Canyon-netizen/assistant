@@ -208,7 +208,7 @@
         }
       } else {
         close();
-        toggleButton.focus();
+        focusToggle();
       }
       event.preventDefault();
       event.stopPropagation();
@@ -237,7 +237,7 @@
     const newChat = button('＋', () => window.createNewSession?.());
     newChat.setAttribute('aria-label', '新建对话');
     newChat.title = '新建对话';
-    const dismiss = button('✕', () => { close(); toggleButton.focus(); });
+    const dismiss = button('✕', () => { close(); focusToggle(); });
     dismiss.setAttribute('aria-label', '关闭副驾驶');
     dismiss.title = '关闭副驾驶';
     actions.append(full, newChat, dismiss);
@@ -284,6 +284,7 @@
     const main = el('main');
     const nodes = CHAT_IDS.map(el);
     if (!main || nodes.some(node => !node?.parentNode)) return;
+    if (window.WorkspaceOverview?.getState?.().open) window.WorkspaceOverview.setOpen(false);
     if (!dock) createDock(main);
     placements = nodes.map(node => {
       const anchor = document.createComment(node.id + ' 原位');
@@ -315,9 +316,13 @@
     document.body.classList.remove('copilot-docked');
     toggleButton.setAttribute('aria-pressed', 'false');
     showChat(activeView === 'chat');
-    if (restoreFocus) toggleButton.focus();
+    if (restoreFocus) focusToggle();
   }
 
+  function focusToggle() {
+    const closedMenu = toggleButton?.closest?.('#workspace-more:not([open])');
+    (closedMenu ? el('workspace-more-toggle') : toggleButton)?.focus();
+  }
   function toggle() {
     if (isOpen()) close();
     else open();
@@ -343,6 +348,7 @@
     if (toggleButton) return true;
     const tabbar = el('tabbar');
     const main = el('main');
+    const moreTools = el('workspace-more-tools');
     if (!tabbar && !main) return false;
     const platform = window.navigator?.platform || window.navigator?.userAgent || '';
     const isMac = /mac|iphone|ipad|ipod/i.test(platform);
@@ -354,7 +360,7 @@
 
     toggleButton = button('', toggle);
     toggleButton.id = 'shell-copilot-toggle';
-    toggleButton.className = tabbar ? 'shell-button' : 'shell-corner-btn shell-corner-btn--right';
+    if (!moreTools) toggleButton.className = tabbar ? 'shell-button' : 'shell-corner-btn shell-corner-btn--right';
     toggleButton.setAttribute('aria-pressed', 'false');
     toggleButton.setAttribute('aria-controls', 'copilot-dock-shell');
     const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -363,7 +369,10 @@
     const path = document.createElementNS(icon.namespaceURI, 'path');
     path.setAttribute('d', tabbar ? 'M3 4h14v12H3z M12 4v12 M7.5 7.5v5 M5 10h5' : 'M3 4h14v12H3z M12 4v12');
     icon.appendChild(path);
-    if (tabbar) {
+    if (moreTools) {
+      toggleButton.textContent = 'AI 副驾驶';
+      moreTools.appendChild(toggleButton);
+    } else if (tabbar) {
       const shortcut = document.createElement('kbd');
       shortcut.textContent = isMac ? '⌘L' : 'Ctrl L';
       toggleButton.append(icon, '副驾驶', shortcut);

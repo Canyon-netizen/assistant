@@ -34,13 +34,15 @@ function harness(answer=async url=>response(fixtures(url)),artifactAnswer=async(
   vm.runInContext(artifactSource,ctx);
   vm.runInContext(source,ctx);
   const host=doc.getElementById('research-home');host.addEventListener('click',event=>{});
-  return {doc,host,window,events,calls,actions,errors,timers,async start(){await doc.emit('DOMContentLoaded');await new Promise(r=>setTimeout(r,0));},async click(action){const node=host.querySelectorAll('[data-home-action]').find(n=>n.dataset.homeAction===action);assert.ok(node,action);await node.emit('click');}};
+  return {doc,host,window,events,calls,actions,errors,timers,async start(openToday=true){await doc.emit('DOMContentLoaded');if(openToday)window.Chat.setActivity('home');await new Promise(r=>setTimeout(r,0));},async click(action){const node=host.querySelectorAll('[data-home-action]').find(n=>n.dataset.homeAction===action);assert.ok(node,action);await node.emit('click');}};
 }
-test('启动只读真实对象及能力状态，首页导航不触发生成或执行',async()=>{
-  const h=harness();await h.start();assert.deepEqual(h.actions,[['view','home']]);assert.equal(h.calls.length,7);assert.ok(h.calls.every(c=>c.method==='GET'));
+test('启动进入对话，打开今天才读取看板且不触发执行',async()=>{
+  const h=harness();await h.start(false);assert.deepEqual(h.actions,[['view','chat']]);assert.equal(h.calls.length,0);
+  await h.window.Chat.setActivity('home');assert.equal(h.calls.length,7);assert.ok(h.calls.every(c=>c.method==='GET'));
+  assert.ok(h.host.querySelectorAll('.shell-home-fold').every(panel=>!panel.open));
   assert.match(h.host.textContent,/真实保存的课题/);assert.match(h.host.textContent,/已逾期/);assert.match(h.host.textContent,/部分完成/);assert.match(h.host.textContent,/1 个产物引用/);
   await h.click('project');await h.click('tasks');await h.click('run');await h.click('design');await h.click('runs');
-  assert.deepEqual(h.actions.slice(1),[['project',PID],['proactive','tasks'],['run','saved_run_1'],['design',true],['view','workflows'],['workflow','history']]);
+  assert.deepEqual(h.actions.slice(2),[['project',PID],['proactive','tasks'],['run','saved_run_1'],['design',true],['view','workflows'],['workflow','history']]);
   assert.equal(h.calls.length,7);
 });
 test('单项存储失败保留另两项，错误不能冒充空库或计数零',async()=>{
@@ -63,7 +65,7 @@ test('迟到的旧刷新不能抹掉较新的课题与失败状态',async()=>{
 test('空库与读取失败分别解释，归档课题和已完成任务不充当待推进',async()=>{
   const h=harness(async url=>response(url.startsWith('/api/research-projects')?{status:'ok',projects:[{...project,status:'archived'}]}:url.startsWith('/api/proactive')?{status:'ok',tasks:[{...task,task_status:'completed'}]}:{status:'ok',runs:[]}));await h.start();
   assert.match(h.host.textContent,/还没有课题/);assert.match(h.host.textContent,/没有待推进/);assert.match(h.host.textContent,/尚无保存的运行/);assert.doesNotMatch(h.host.textContent,/读取未完成/);
-  await h.click('new-project');assert.deepEqual(h.actions.at(-1),['project',undefined]);
+  await h.click('copilot-project');assert.deepEqual(h.actions.at(-1),['project',undefined]);
 });
 test('无顶栏标题时，内部视图切换同步导航语义并关闭移动菜单', () => {
   const h = harness();

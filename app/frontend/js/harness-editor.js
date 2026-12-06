@@ -432,7 +432,11 @@
     node('div',null,studio,'uh-content');const status=node('p',null,studio,'uh-status');status.setAttribute('role','status');
     studio.addEventListener('cancel',e => {e.preventDefault();closeStudio();});renderTab();showDialog(studio);
   }
-  function closeStudio() {if (studio) {closeDialog(studio);studio.remove();studio=null;}(el('workspace-harness-btn') || el('uh-studio-entry'))?.focus();}
+  function closeStudio() {
+    if (studio) { closeDialog(studio); studio.remove(); studio=null; }
+    const trigger=el('workspace-harness-btn') || el('uh-studio-entry');
+    (trigger?.closest?.('#workspace-more:not([open])') ? el('workspace-more-toggle') : trigger)?.focus();
+  }
   function syncLiveButton() {
     document.body?.classList?.toggle('uh-live-edit-active', state.live);
     const btn = el('workspace-live-edit-btn') || el('uh-live-entry');

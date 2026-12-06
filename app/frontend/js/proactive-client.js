@@ -1353,6 +1353,7 @@
             <button class="pro-ack-btn" data-task-action="delete" data-tid="${escapeHtml(t.id)}">删除</button>
             <button type="button" class="pro-ack-btn" data-task-action="workflow" data-tid="${escapeHtml(t.id)}">配置科研工作流</button>
             <button type="button" class="pro-ack-btn" data-task-review="${escapeHtml(t.id)}">查看/记录科研验收</button>
+            <button type="button" class="pro-ack-btn" data-task-action="conversation-map" data-tid="${escapeHtml(t.id)}">对话脑图</button>
             <button type="button" class="pro-ack-btn" data-task-action="runs" data-tid="${escapeHtml(t.id)}">${_taskRunsCache.has(t.id) ? '重读科研运行' : '查看科研运行'}</button>
           </div>
         </div>
@@ -1529,6 +1530,7 @@
       return;
     }
     if (!task) return;
+    if (action === 'conversation-map') return window.ConversationMap?.openTask?.(task.id);
     if (action === 'workflow') {
       _rememberTaskDraft();
       try {

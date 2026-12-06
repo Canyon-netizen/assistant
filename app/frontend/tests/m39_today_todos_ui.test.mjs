@@ -40,7 +40,7 @@ function harness(handler=()=>null) {
   window.PaperFeedback.mount=(node,options)=>{mounts.push({node,options});return mount(node,options);};
   const host=doc.getElementById('research-home');
   return {doc,host,window,calls,mounts,actions,toasts,timers,
-    async start(){await doc.emit('DOMContentLoaded');await settle();},
+    async start(){await doc.emit('DOMContentLoaded');await window.Chat.setActivity('home');await settle();},
     async click(action){const node=host.querySelectorAll('[data-home-action]').find(n=>n.dataset.homeAction===action);assert.ok(node,action);await node.emit('click');await settle();},
     column(key){return host.querySelectorAll('[data-today-section]').find(n=>n.dataset.todaySection===key);}};
 }
@@ -55,13 +55,13 @@ const form=(h,type)=>h.host.querySelectorAll('[data-todo-form]').find(n=>n.datas
 const input=(f,name)=>f.querySelectorAll('input,select').find(n=>n.name===name);
 const snapshot=(items=[],recs=[],extra={})=>({date:'2026-12-04',today_todos:items,pending_recommendations:recs,settings:initial().settings,latest_briefing:initial().latest_briefing,...extra});
 const writes=h=>h.calls.filter(c=>c.options.method && c.options.method!=='GET');
-test('可选待办置于三栏前，动态文本安全转义，refresh 保持七次 GET',async()=>{
+test('可选待办先于待决定和进行中，动态文本安全转义，refresh 保持七次 GET',async()=>{
   const h=setup();await h.start();assert.equal(h.calls.filter(c=>!c.url.startsWith('/api/paper-feedback')).length,7);
   const cols=h.doc.getElementById('shell-today-sections').querySelectorAll('[data-today-section]');
   assert.equal(cols[0].dataset.todaySection,'daily_todos');
   assert.match(cols[0].textContent,/已有任务 <img src=x>.*推荐事项/s);assert.equal(h.host.querySelector('img'),null);
   const old=setup(null,null);await old.start();assert.equal(old.calls.filter(c=>!c.url.startsWith('/api/paper-feedback')).length,7);
-  assert.deepEqual(old.doc.getElementById('shell-today-sections').querySelectorAll('[data-today-section]').map(n=>n.dataset.todaySection),['must_read','waiting','in_progress']);
+  assert.deepEqual(old.doc.getElementById('shell-today-sections').querySelectorAll('[data-today-section]').map(n=>n.dataset.todaySection),['waiting','in_progress']);
 });
 test('手动添加传递标题与时间，即时更新任务与下方卡片，不重挂反馈',async()=>{
   const h=setup((url,o)=>{assert.equal(url,'/api/daily-todos');assert.deepEqual(JSON.parse(o.body),{title:'新增任务',due_time:'17:00'});return response({status:'ok',state:snapshot([{...task,title:'新增任务'}])});});

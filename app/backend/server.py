@@ -662,13 +662,16 @@ def _register_module_routes(app, *, specs: Optional[Tuple[ModuleSpec, ...]] = No
         return _telemetry_loaded["monitor"]
 
     @app.get("/api/skills/list")
-    def list_skills():
+    def list_skills(details: bool = False):
         """列出所有已注册的 skills。"""
         reg = _ensure_skills()
-        skills = [
-            {"name": name, "category": reg.category_for(name)}
-            for name in reg.list_skills()
-        ]
+        skills = []
+        for name in reg.list_skills():
+            item = {"name": name, "category": reg.category_for(name)}
+            if details:
+                description = reg.get_metadata(name).get("description")
+                item["description"] = description.strip() if isinstance(description, str) else ""
+            skills.append(item)
         return {"skills": skills, "count": len(skills)}
 
     @app.get("/api/skills/info/{name}")

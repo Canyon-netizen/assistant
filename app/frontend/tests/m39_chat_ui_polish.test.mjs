@@ -7,19 +7,20 @@ const index = read('index.html');
 const chat = read('js/chat.js');
 const css = read('css/cursor-overhaul.css');
 
-test('版本入口位于侧栏和状态栏，更新脚本紧随健康脚本', () => {
+test('版本入口收纳在运行详情，更新脚本仍位于健康脚本之后', () => {
   assert.match(index, /health\.js" defer><\/script>\s*<script src="\/static\/js\/update\.js" defer>/);
-  assert.match(index, /class="shell-account"[^\n]*id="shell-app-version"[^\n]*openSettings\('about'\)/);
+  assert.doesNotMatch(index, /id="shell-app-version"/);
   assert.match(index, /<footer id="statusbar">[\s\S]*id="status-version"[\s\S]*?<\/footer>/);
 });
 
-test('首页与重建空态模板完全一致，包含品牌与四张建议卡', () => {
+test('首屏和新对话共用精简空态，统计不在对话区显示', () => {
   const empty = src => src.match(/<div class="empty-state" id="empty-state">[\s\S]*?\n {8}<\/div>/)?.[0];
   assert.ok(empty(index));
-  assert.equal(empty(chat), empty(index));
-  assert.equal((empty(chat).match(/onclick="useSuggestion\(this.textContent\)"/g) || []).length, 4);
-  assert.match(empty(chat), /empty-brand-mark/);
-  assert.doesNotMatch(empty(chat), /有什么需要帮忙的/);
+  assert.match(chat, /const defaultEmptyState = document\.getElementById\?\.\('empty-state'\)\?\.outerHTML/);
+  assert.match(chat, /container\.innerHTML = defaultEmptyState/);
+  assert.equal((empty(index).match(/onclick="useSuggestion\(this.dataset.prompt\)"/g) || []).length, 2);
+  assert.doesNotMatch(empty(index), /stat-|empty-brand-mark/);
+  assert.match(chat, /diagnostics\?\.addEventListener\('toggle',[\s\S]{0,110}if \(diagnostics\.open\) Chat\.loadWorkspaceStats\(\)/);
 });
 
 test('历史缓存按日期分组，筛选标题与预览，重复加载只绑定一次', async () => {

@@ -426,6 +426,7 @@ test('Today 按钮准确描述打开的服务端推荐，离线时打开当前�
   }};
   h.load('research-projects', 'research-shell');
   await h.document.emit('DOMContentLoaded');
+  await h.window.Chat.setActivity('home');
   await settle();
   const quickButton = () => h.el('research-home').querySelectorAll('[data-home-action]')
     .find(node => node.dataset.homeAction === 'copilot-playbook');

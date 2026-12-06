@@ -16,7 +16,7 @@ const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {
 const settle=async()=>{for(let i=0;i<3;i++)await new Promise(r=>setImmediate(r));};
 const paper=(id,state='active')=>({paper_id:id,title:'论文 '+id,state});
 
-async function harness(initial=[],{override=()=>null,archived=false,papers=[],full=false}={}){
+async function harness(initial=[],{override=()=>null,archived=false,papers=[],full=false,conversation=false}={}){
   const doc=new Element('document'),container=new Element();container.id=full?'projects-list':'rp-directions';doc.appendChild(container);
   doc.getElementById=id=>[doc,...walk(doc)].find(n=>n.id===id)||null;
   const projects=new Map([[PID,project()],[OTHER,project(OTHER)]]);if(archived)projects.get(PID).status='archived';
@@ -60,7 +60,7 @@ async function harness(initial=[],{override=()=>null,archived=false,papers=[],fu
     }});
   vm.runInContext(source,ctx);
   if(full){vm.runInContext(workbench,ctx);await window.ProjectWorkbench.refresh(container);}
-  else await window.ProjectDirections.mount(container,projects.get(PID));
+  else await window.ProjectDirections.mount(container,projects.get(PID),{conversation});
   const host=()=>doc.getElementById('rp-directions');
   const all=selector=>Array.from(host().querySelectorAll(selector));
   const button=a=>all('[data-pd-action]').find(n=>n.dataset.pdAction===a);
@@ -133,6 +133,35 @@ test('AI 请求号合法，材料仅含 active 文献，不把移出论文混入
   await h.submit('pd-ai-form');const post=h.calls.find(c=>c.method==='POST');
   assert.equal(post.url,BASE+'/draft');assert.equal(post.body.mode,'ai');assert.match(post.body.request_id,/^[a-f0-9]{32}$/);assert.deepEqual(post.body.materials,['active-a','active-c']);assert.equal(post.body.text,text.value);
   assert.match(h.host().textContent,/助手正在起草/);assert.equal([...h.timers.values()].filter(t=>t.delay===3000).length,1);
+});
+
+test('知识库关注设置能沿当前草稿继续对话，并显式确认最后一版',async()=>{
+  const empty=await harness([],{conversation:true});
+  assert.ok(empty.host().querySelector('#pd-text'));
+  assert.match(empty.host().textContent,/告诉助手你关心什么/);
+  const h=await harness([version({version:1,status:'active',confirmed_at:1})],{conversation:true});
+  const send=async text=>{
+    const input=h.host().querySelector('#pd-text');
+    input.value=text;
+    await h.submit('pd-ai-form');
+    return h.calls.filter(call=>call.url===BASE+'/draft').at(-1).body;
+  };
+  const complete=async tag=>{
+    const last=h.versions.get(PID).at(-1);
+    Object.assign(last,{status:'draft',body:body(tag),origin:{...last.origin,rationale:'按本轮关注内容更新'}});
+    await h.tick();
+  };
+  assert.equal((await send('关注视觉模型评估')).basis_version,1);
+  await complete('visual_eval');
+  assert.match(h.host().querySelector('.kb-focus-question').textContent,/关注视觉模型评估/);
+  assert.match(h.host().textContent,/助手 · 草稿 v2/);
+  assert.equal(h.host().querySelector('#pd-text').value,'');
+  assert.equal((await send('优先收录有开放代码的研究')).basis_version,2);
+  await complete('reproducible');
+  assert.equal(h.versions.get(PID)[0].status,'active');
+  await h.click('confirm');
+  await h.click('confirm-send');
+  assert.equal(h.versions.get(PID).find(item=>item.status==='active').version,3);
 });
 
 test('AI 非空、三千字与十篇上限在前端生效；材料失败仍能无材料起草',async()=>{

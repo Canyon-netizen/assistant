@@ -36,18 +36,21 @@ test('无顶栏壳层依次呈现品牌、全局导航、项目树和底部控�
   const sidebar=html.match(/<aside id="activity"[^>]*>[\s\S]*?<\/aside>/)[0];
   assert.doesNotMatch(html, /<[^>]+\bid="tabbar"/);
   assert.match(html, /<main id="main">\s*<button[^>]+id="shell-nav-toggle"[^>]+aria-controls="activity"/);
-  const landmarks=['class="shell-brand"','id="sidebar-search-slot"','class="shell-new-chat-wrap"','class="shell-nav-global"',
+  const landmarks=['class="shell-brand"','class="shell-new-chat-wrap"','id="sidebar-search-slot"','class="shell-nav-global"',
     'class="shell-nav-section-head"','id="sidebar-projects-tree"','id="sidebar-conversations-list"','class="shell-nav-bottom"','id="sidebar-utility-dock"','class="shell-account"'];
   const indexes=landmarks.map(marker=>sidebar.indexOf(marker));
   assert.ok(indexes.every((index,i)=>index>=0 && (!i || index>indexes[i-1])));
-  assert.match(sidebar, /Nexus<small>AI PROJECT WORKSPACE<\/small>/);
+  assert.match(sidebar, /class="shell-brand-copy">Nexus<\/div>/);
   assert.match(button('sidebar-collapse-btn'), /title="折叠侧栏 \(⌘\\\)"[^>]*aria-controls="activity"/);
   assert.match(sidebar, /id="sidebar-projects-tree"[^>]*role="tree"/);
   assert.match(button('act-projects'), />我的项目<\/button>/);
   assert.match(button('sidebar-new-project-btn'), /ProjectContext\?\.openNewProject/);
   const global=sidebar.slice(indexes[3],indexes[4]);
   assert.deepEqual([...global.matchAll(/<button[^>]*id="([^"]+)"/g)].map(match=>match[1]),
-    ['act-home','act-automations','act-papers','act-skills']);
+    ['act-home','act-papers','act-explore','v2-nav-brainstorm','act-skills']);
+  assert.match(global, /id="v2-nav-brainstorm"[^>]*onclick="window\.BrainstormStudio\?\.open\?\.\(\)"/);
+  assert.match(html, /id="act-model-config"[^>]*onclick="openSettings\('llm'\)"/);
+  assert.match(html.match(/<details id="workspace-more"[^>]*>[\s\S]*?<\/details>/)[0], /id="act-automations"/);
   assert.match(button('act-papers'), /title="论文库与知识库" onclick="Papers\.openPanel\(\)"/);
   const overview = html.match(/<aside id="workspace-overview"[^>]*>[\s\S]*?<\/aside>/)[0];
   for(const id of ['act-discovery','nav-studio-gpu','nav-studio-control','sidebar-runtime-slot']) assert.ok(overview.includes('id="'+id+'"'));

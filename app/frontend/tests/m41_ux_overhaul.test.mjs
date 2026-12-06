@@ -238,7 +238,7 @@ test('面包屑诚实区分独立对话、绑定项目对话与待发送项目�
   // 打开独立对话：不再假装前缀「世界模型」
   ctx.dispatchEvent(new ctx.CustomEvent('activity-changed', { detail: { name: 'chat' } }));
   ctx.dispatchEvent(new ctx.CustomEvent('ra:session-changed', { detail: { sessionId: 'free-1', title: '飞书科研对话' } }));
-  assert.equal(doc.getElementById('workspace-breadcrumb').textContent, '独立对话 / 飞书科研对话');
+  assert.equal(doc.getElementById('workspace-breadcrumb').textContent, '飞书科研对话');
 
   // 打开项目对话：显示真实所属项目
   ctx.dispatchEvent(new ctx.CustomEvent('ra:session-changed', { detail: { sessionId: 'proj-1', title: '实验消融讨论' } }));
@@ -372,6 +372,5 @@ test('我的项目工作台默认同步选中侧栏活跃项目、折叠已归�
   assert.ok(pinBtn);
   assert.match(pinBtn.textContent, /📌 置顶项目/);
 
-  // 确认入口 HTML 的独立对话 "+" 带有独立会话标记
-  assert.match(indexHtml, /data-new-session-scope="free"[^>]*onclick="createNewSession\(\)"/);
+  assert.match(indexHtml, /data-new-session-scope="free"[^>]*onclick="createNewSession\(\{free:true\}\)">新建独立对话/);
 });

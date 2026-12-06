@@ -9,6 +9,7 @@ const DESIGN_CSS = read('../css/design-polish.css');
 const ICON_JS = read('../js/icon-system.js');
 const CATALOG_JS = read('../js/module-catalog.js');
 const ASSET_JS = read('../js/asset-studio.js');
+const VECTOR_JS = read('../js/vector-diagram.js');
 const MIGRATION_JS = read('../js/migration-hub.js');
 const HARNESS_JS = read('../js/harness-editor.js');
 
@@ -312,7 +313,7 @@ test('icon-system.js 提供 6 大领域与核心操作 24x24 几何 SVG，且 in
 
   // index.html 接入验证
   assert.match(INDEX_HTML, /<link rel="stylesheet" href="\/static\/css\/design-polish\.css">/);
-  for (const script of ['icon-system.js', 'module-catalog.js', 'asset-studio.js', 'migration-hub.js', 'harness-editor.js']) {
+  for (const script of ['icon-system.js', 'module-catalog.js', 'vector-diagram.js', 'asset-studio.js', 'migration-hub.js', 'harness-editor.js']) {
     assert.match(INDEX_HTML, new RegExp(`<script src="/static/js/${script}" defer></script>`));
   }
   assert.match(INDEX_HTML, /id="workspace-live-edit-btn"/);
@@ -504,9 +505,12 @@ test('AssetStudio: 展示全量技能诚实状态、三态授权确认与任务�
     const bodyObj = opts.body ? JSON.parse(opts.body) : undefined;
     requests.push({ url, method: opts.method || 'GET', body: bodyObj });
     if (url === '/api/assets/list') return okJson({ status: 'ok', assets: [sampleAsset] });
-    if (url === '/api/skills/list') {
+    if (url === '/api/skills/list?details=true') {
       if (failSkills) return okJson({ detail: 'registry offline' }, 503);
-      return okJson({ status: 'ok', skills: [{ name: 'arxiv_search', category: 'search' }] });
+      return okJson({ status: 'ok', skills: [
+        {name: 'arxiv_search', category: 'research', description: '检索预印本'},
+        {name: 'json_format', category: 'data', description: '格式化结构化数据'},
+      ] });
     }
     if (url === '/api/assets/skill/skill-demo/activation') {
       assert.equal(bodyObj.authorized, true);
@@ -538,7 +542,10 @@ test('AssetStudio: 展示全量技能诚实状态、三态授权确认与任务�
   assert.ok(host, '应在 #view-skills 自动挂载 AssetStudio');
   assert.ok(document.getElementById('wf-asset-import-btn'), '应在工作流工具栏注入导入/提取入口');
   assert.match(host.textContent, /arxiv_search/);
-  assert.match(host.textContent, /已注册 · 可用/);
+  assert.match(host.textContent, /检索预印本/);
+  assert.match(host.textContent, /内置技能/);
+  assert.ok(host.querySelectorAll('.as-skill-group').every(group => !group.open));
+  assert.equal(host.querySelectorAll('[role="tab"]').length, 4);
   assert.match(host.textContent, /未授权/);
 
   // 触发授权确认门禁：未勾选前确认按钮禁用，勾选后提交 confirm_authorization=true
@@ -556,6 +563,19 @@ test('AssetStudio: 展示全量技能诚实状态、三态授权确认与任务�
   await settle();
   assert.equal(requests.some(r => r.url === '/api/assets/skill/skill-demo/activation'), true);
 
+  const category = host.querySelectorAll('select').find(el => el.options.some(option => option.value === 'research'));
+  category.value = 'research';
+  await category.trigger('change');
+  assert.match(host.textContent, /arxiv_search/);
+  assert.ok(host.querySelector('.as-skill-group').open);
+  assert.doesNotMatch(host.textContent, /json_format/);
+  const search = host.querySelectorAll('input').find(el => el.type === 'search');
+  search.value = '预印本';
+  await search.trigger('input');
+  await window.AssetStudio.refresh();
+  assert.equal(host.querySelectorAll('input').find(el => el.type === 'search').value, '预印本');
+  assert.match(host.textContent, /arxiv_search/);
+
   // 当 /api/skills/list 失败时诚实显示状态未知
   failSkills = true;
   await window.AssetStudio.refresh();
@@ -566,6 +586,66 @@ test('AssetStudio: 展示全量技能诚实状态、三态授权确认与任务�
   await settle();
   const selects = body.querySelectorAll('select');
   assert.equal(selects.some(s => s.value === 'task-xyz'), true);
+});
+
+test('能力中心：流程图导出、内置资料入口和本机模型筛选', async () => {
+  const requested = [];
+  const {ctx, window, document} = makeEnv(async url => {
+    requested.push(url);
+    if (url === '/api/llm/models/local') return okJson({models:['qwen3:8b', 'gemma3:12b']});
+    return okJson({assets:[], skills:[]});
+  });
+  let destination;
+  window.Chat = {setActivity: activity => { destination = activity; }};
+  vm.runInNewContext(VECTOR_JS, ctx);
+  vm.runInNewContext(ASSET_JS, ctx);
+  const panel = window.AssetStudio.open({tab:'tools'});
+  const steps = panel.querySelector('textarea');
+  steps.closest('details').open = true;
+  steps.value = '样本 → 分析\n样本 → 复核';
+  await steps.trigger('input');
+  await panel.querySelectorAll('button').find(el => el.textContent === '生成流程图').trigger('click');
+  const download = panel.querySelector('a');
+  assert.equal(download.getAttribute('download'), 'nexus-flowchart.svg');
+  const exportUrl = decodeURIComponent(download.getAttribute('href'));
+  assert.match(exportUrl, /^data:image\/svg\+xml;charset=utf-8,<svg /);
+  assert.equal([...exportUrl.matchAll(/class="diagram-edge"/g)].length, 2);
+  assert.match(exportUrl, />样本<\/tspan>/);
+  assert.match(exportUrl, />分析<\/tspan>/);
+  assert.match(exportUrl, />复核<\/tspan>/);
+  steps.value = '新步骤';
+  await steps.trigger('input');
+  assert.equal(panel.querySelector('a'), null);
+
+  await panel.querySelector('#as-tab-data').trigger('click');
+  await panel.querySelectorAll('button').find(el => el.textContent === '打开文件索引').trigger('click');
+  assert.equal(destination, 'files');
+  assert.ok(!requested.some(url => url.startsWith('/api/llm/')));
+
+  await panel.querySelector('#as-tab-models').trigger('click');
+  await settle();
+  assert.ok(requested.includes('/api/llm/models/local'));
+  const search = panel.querySelector('input');
+  search.value = 'gemma';
+  await search.trigger('input');
+  assert.match(panel.textContent, /gemma3:12b/);
+  assert.doesNotMatch(panel.textContent, /qwen3:8b/);
+  assert.ok(document.getElementById('as-tabpanel'));
+});
+
+test('流程图导出：步骤列表、标签转义和错误输入', () => {
+  const {ctx, window} = makeEnv(async () => okJson({}));
+  vm.runInNewContext(VECTOR_JS, ctx);
+  const input = '步骤一\r\nA["标签"] < B\r\n步骤三';
+  const horizontal = window.VectorDiagram.render(input, 'LR');
+  const vertical = window.VectorDiagram.render(input, 'TD');
+  assert.notEqual(horizontal.match(/viewBox="([^"]+)/)[1], vertical.match(/viewBox="([^"]+)/)[1]);
+  assert.match(horizontal, />A\["标签"\] &lt; B<\/tspan>/);
+  assert.equal([...horizontal.matchAll(/class="diagram-edge"/g)].length, 2);
+  assert.doesNotMatch(window.VectorDiagram.render('<script>ok</script>', 'TD'), /<script>/);
+  assert.throws(() => window.VectorDiagram.render('样本 →', 'TD'), /箭头两侧/);
+  assert.throws(() => window.VectorDiagram.render('   ', 'TD'), /输入流程步骤/);
+  assert.throws(() => window.VectorDiagram.render('步骤一→步骤二→步骤一', 'TD'), /流程包含循环/);
 });
 
 test('MigrationHub: 真实加载适配器、零 CLI 就绪状态与六大领域架构健康单一真源', async () => {

@@ -257,7 +257,7 @@ test('点击和 ? 打开三个指南章节，方向键循环，Esc 和遮罩恢�
   selected(1);
   assert.match(h.el('ra-guide-panel-1').textContent, /每日发现.*论文库与笔记.*阅读.*文件索引/);
   assert.match(h.el('ra-guide-panel-1').textContent, /科研对话.*AI 副驾驶.*构思.*研究执行/);
-  assert.match(h.el('ra-guide-panel-1').textContent, /侧栏顶部搜索.*我的项目树.*右上角副驾驶.*◨.*GPU.*SuperAgent.*运行引擎状态条.*预算/);
+  assert.match(h.el('ra-guide-panel-1').textContent, /侧栏搜索.*我的项目树.*更多.*AI 副驾驶.*工作区.*输入区工具.*GPU.*SuperAgent.*运行详情.*预算/);
   await h.dialog().querySelector('.ra-guide-card').click();
   assert.equal(h.dialog().open, true);
   await h.key('Escape', {isComposing: true});
@@ -484,13 +484,15 @@ test('外观按钮动态挂载后，悬停和聚焦均展示外观说明', async
   assert.equal(tooltip.hidden, true);
 });
 
-test('八个页面分别显示提示，关闭按视图持久化，重置后恢复', async () => {
+test('页面提示按需打开，关闭按视图持久化，重置后恢复', async () => {
   const storage = new Map();
   const h = harness({storage});
   await start(h);
   for (const view of views) {
     h.activity(view);
     const panel = viewPanel(h, view);
+    assert.equal(panel.querySelector('.ra-view-guide-strip'), null, view);
+    h.guide.showViewGuide(view);
     const strip = panel.querySelector('.ra-view-guide-strip');
     assert.equal(panel.querySelector('.shell-content').firstChild, strip, view);
     assert.match(strip.textContent, /先/);
@@ -549,65 +551,20 @@ test('每日发现、汇报和任务共用主动面板提示与关闭记录', as
   }
 });
 
-test('空态末尾的四个技巧调用真实控件，并在聊天重建后恢复', async () => {
+test('对话首屏只显示两个研究起点，使用指南不会覆盖输入草稿', async () => {
   const h = harness();
-  const root = h.el('empty-state');
-  const before = [...root.children];
-  assert.equal(before.at(-1).className, 'empty-stats');
-  await start(h);
-  const tips = root.querySelector('.ra-chat-tips');
-  assert.deepEqual(root.children, [...before, tips]);
+  const empty = h.el('empty-state');
   const input = h.el('input');
-  input.addEventListener('input', event => h.calls.push(['input', event.bubbles, input.value]));
-  h.el('ag-composer-plus').addEventListener('click', () => h.calls.push(['plus']));
-  input.value = ' \n\t ';
-  await byText(tips, '/ 调用技能').click();
-  assert.equal(input.value, '/');
-  assert.equal(h.document.activeElement, input);
-  assert.equal(input.selectionStart, 1);
-  assert.equal(input.selectionEnd, 1);
-  await byText(tips, '@ 插入标记').click();
-  await byText(tips, '+ 研究模式').click();
-  assert.deepEqual(h.calls, [['input', true, '/'], ['mention'], ['plus']]);
-  await byText(tips, '? 使用指南').click();
-  assert.equal(h.dialog().open, true);
+  input.value = '实验草稿';
+  await start(h);
+  assert.equal(empty.querySelector('.ra-chat-tips'), null);
+  assert.equal(empty.querySelectorAll('.suggestion-chip').length, 2);
+  assert.match(empty.querySelector('.suggestion-chip').getAttribute('onclick'), /this\.dataset\.prompt/);
+  await h.el('shell-guide-trigger').click();
+  assert.equal(h.guide.isOpen(), true);
   h.guide.close();
-  assert.equal(h.document.activeElement, byText(tips, '? 使用指南'));
-
-  const examples = root.querySelectorAll('.suggestion-chip').map(chip => chip.textContent);
-  const messages = h.el('messages');
-  messages.innerHTML = `<div id="empty-state"><div class="suggestion-chips">${examples.map(() =>
-    '<button class="suggestion-chip" onclick="useSuggestion(\'旧文案\')">旧文案</button>').join('')}</div>
-    <div class="empty-stats"></div></div>`;
-  const {callback, options} = h.observed.get(messages);
-  assert.equal(options.childList, true);
-  assert.equal(options.subtree, undefined);
-  callback();
-  callback();
-  const rebuilt = h.el('empty-state');
-  assert.equal(rebuilt.querySelectorAll('.ra-chat-tips').length, 1);
-  assert.equal(rebuilt.children.at(-1).className, 'ra-chat-tips');
-  assert.deepEqual(rebuilt.querySelectorAll('.suggestion-chip').map(chip => chip.textContent), examples);
-  assert.ok(rebuilt.querySelectorAll('.suggestion-chip').every(chip => chip.getAttribute('onclick') === 'useSuggestion(this.textContent)'));
-});
-
-test('聊天已有草稿时点击调用技能，保留原文及选区且不派发 input', async () => {
-  const h = harness();
-  await start(h);
-  const skillTip = byText(h.el('empty-state'), '/ 调用技能');
-  const input = h.el('input');
-  input.addEventListener('input', () => h.calls.push(['input']));
-  for (const draft of ['实验草稿', '  第一行\n第二行  \n']) {
-    input.value = draft;
-    input.setSelectionRange(1, 3);
-    skillTip.focus();
-    await skillTip.click();
-    assert.equal(h.document.activeElement, input);
-    assert.equal(input.value, draft);
-    assert.equal(input.selectionStart, 1);
-    assert.equal(input.selectionEnd, 3);
-    assert.deepEqual(h.calls.splice(0), [['toast', '当前输入框已有草稿，清空后输入 / 可按名称搜索技能']]);
-  }
+  assert.equal(input.value, '实验草稿');
+  assert.equal(h.document.activeElement, h.el('shell-guide-trigger'));
 });
 
 test('命令面板可搜索并执行指南和首次配置向导的中英文命令', async () => {
@@ -706,7 +663,7 @@ test('每次打开指南时读取并格式化新建科研对话的生效快捷�
 
 test('确认静态接入、语义样式与 LF 换行契约', async () => {
   assert.match(html, /src="\/static\/js\/settings-search\.js" defer><\/script>\s*<script src="\/static\/js\/quick-guide\.js" defer><\/script>\s*<script src="\/static\/js\/app\.js" defer>/);
-  assert.match(html, /id="input"\s+placeholder="输入科研问题，或输入 \/ 搜技能 · 点 \+ 切模式"/);
+  assert.match(html, /id="input"\s+placeholder="输入你的问题，或用 \/ 查找技能"/);
   const h = harness();
   await start(h);
   const css = h.el('ra-guide-styles').textContent;

@@ -1,5 +1,5 @@
 /* Nexus v2.0 Project-First 工作区：
- * 1. 项目内一体化顶部视图切换条（💬 对话 | 🧠 思维风暴 | 📚 文献架 | ⚡ MiniMax 推进 | 📋 目标与任务），零跳转保状态；
+ * 1. 项目对话、文献架、后台进展和目标与任务的导航；
  * 2. 右侧栏上下文感知项目检查器（简介、workspace_dir 一键绑定、MiniMax 最新进展摘要）；
  * 3. 零摩擦导入：在项目/输入框直接拖拽 PDF 或粘贴 arXiv URL 一键导入并归属当前项目。
  */
@@ -45,17 +45,12 @@
     return window.ProjectContext?.getActiveProject?.() || null;
   }
 
-  function isBrainstormEnabled() {
-    return window.FeatureModules ? window.FeatureModules.isEnabled('brainstorm_mindmap') : true;
-  }
-
   function isQuotaAutomationEnabled() {
     return window.FeatureModules ? window.FeatureModules.isEnabled('quota_automation') : false;
   }
 
   function detectActiveTabFromView() {
     const view = document.body?.dataset?.activeView || '';
-    if (view === 'brainstorm') return 'brainstorm';
     if (view === 'chat') return 'chat';
     if (view === 'reading') return 'papers';
     if (view === 'projects') return currentTab === 'papers' || currentTab === 'minimax' ? currentTab : 'overview';
@@ -63,26 +58,14 @@
   }
 
   async function switchProjectTab(tabKey) {
+    if (tabKey === 'brainstorm') return window.BrainstormStudio?.open?.();
     const project = activeProject();
-    if (!project) {
-      if (tabKey === 'brainstorm' && window.BrainstormStudio?.open) {
-        currentTab = 'brainstorm';
-        window.BrainstormStudio.open({ projectId: '' });
-        renderProjectBar();
-      }
-      return;
-    }
+    if (!project) return;
     currentTab = tabKey;
     renderProjectBar();
     try {
       if (tabKey === 'chat') {
         await window.ProjectContext?.enterProjectChat?.(project.id);
-      } else if (tabKey === 'brainstorm') {
-        if (window.BrainstormStudio?.open) {
-          await window.BrainstormStudio.open({ projectId: project.id, projectTitle: project.title });
-        } else {
-          window.ResearchShell?.toast?.('思维风暴画布正在加载，请稍候…', 'info');
-        }
       } else if (tabKey === 'papers') {
         await window.ProjectWorkbench?.openSection?.(project.id, 'papers');
       } else if (tabKey === 'minimax') {
@@ -140,26 +123,29 @@
       return;
     }
     const view = document.body?.dataset?.activeView || '';
-    const hideOnGlobal = ['papers', 'files', 'skills', 'history'].includes(view);
-    bar.hidden = hideOnGlobal;
+    const hideOnGlobal = ['home', 'papers', 'files', 'skills', 'history', 'proactive', 'discovery', 'brainstorm'].includes(view);
+    bar.hidden = hideOnGlobal || (view === 'chat' && window.ProjectChat?.getProjectId?.() !== project.id);
     if (bar.hidden) return;
 
     const activeKey = detectActiveTabFromView();
-    const brainstormOn = isBrainstormEnabled();
     const automationOn = isQuotaAutomationEnabled();
     const tabs = [
-      { key: 'chat', label: '💬 对话' },
-      ...(brainstormOn ? [{ key: 'brainstorm', label: '🧠 思维风暴' }] : []),
-      { key: 'papers', label: '📚 文献架' },
-      ...(automationOn ? [{ key: 'minimax', label: '⚡ 后台推进' }] : []),
-      { key: 'overview', label: '📋 目标与任务' },
+      { key: 'chat', label: '对话' },
+      { key: 'papers', label: '文献架' },
+      ...(automationOn ? [{ key: 'minimax', label: '后台推进' }] : []),
+      { key: 'overview', label: '目标与任务' },
     ];
     const stageText = STAGES[project.stage] || project.stage || '进行中';
+    const workdir = String(project.workspace_dir || '').trim();
+    const folderName = workdir.replace(/[/\\]+$/, '').split(/[/\\]/).pop() || workdir;
+    const folderLabel = view === 'chat' && folderName
+      ? `<span class="v2-project-folder" title="${esc(workdir)}">${esc(folderName)}</span>` : '';
     bar.innerHTML = `
       <div class="v2-project-bar-left">
         <span class="v2-project-dot" aria-hidden="true"></span>
-        <span class="v2-project-name" title="${esc(project.title)}">${esc(project.title)}</span>
+        ${view === 'chat' ? '' : '<span class="v2-project-name">' + esc(project.title) + '</span>'}
         <span class="v2-project-stage-tag">${esc(stageText)}</span>
+        ${folderLabel}
       </div>
       <div class="v2-project-tabs" role="tablist" aria-label="项目内视图切换">
         ${tabs.map(t => `
@@ -168,36 +154,10 @@
         `).join('')}
       </div>
       <div class="v2-project-bar-right">
-        <button type="button" class="v2-quick-btn" data-v2-bar-action="new-chat" title="在当前项目内新开对话">＋ 新对话</button>
-        <button type="button" class="v2-quick-btn" data-v2-bar-action="quick-import" title="选择 PDF 文件直接导入并归属当前项目">📥 导入 PDF</button>
+        <button type="button" class="v2-quick-btn" data-v2-bar-action="new-chat" title="在当前项目内新开对话">新对话</button>
+        <button type="button" class="v2-quick-btn" data-v2-bar-action="quick-import" title="选择 PDF 文件直接导入并归属当前项目">导入 PDF</button>
       </div>
     `;
-  }
-
-  function ensureSidebarBrainstormEntry() {
-    const scrollHost = document.querySelector('#activity .shell-sidebar-scroll');
-    if (!scrollHost || typeof document.createElement !== 'function') return;
-    let btn = document.getElementById('v2-nav-brainstorm');
-    if (!btn) {
-      btn = document.createElement('button');
-      btn.type = 'button';
-      btn.id = 'v2-nav-brainstorm';
-      btn.className = 'activity-btn shell-product';
-      btn.dataset.featureModule = 'brainstorm_mindmap';
-      btn.title = '跨项目自由思维风暴与交互式思维脑图';
-      btn.style.margin = '0 0 6px';
-      btn.innerHTML = `<svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="2.5"/><circle cx="5.5" cy="7" r="2"/><circle cx="18.5" cy="7" r="2"/><circle cx="5.5" cy="17" r="2"/><circle cx="18.5" cy="17" r="2"/><path d="M10 10.6 7.2 8.2M14 10.6l2.8-2.4M10 13.4l-2.8 2.4M14 13.4l2.8 2.4"/></svg><span>自由思维风暴</span>`;
-      btn.addEventListener('click', () => {
-        if (window.BrainstormStudio?.open) {
-          window.BrainstormStudio.open({ projectId: '', freeMode: true });
-        } else {
-          window.ResearchShell?.toast?.('思维风暴模块正在初始化…', 'info');
-        }
-      });
-      if (typeof scrollHost.insertBefore === 'function') scrollHost.insertBefore(btn, scrollHost.firstChild || null);
-      else scrollHost.appendChild(btn);
-    }
-    window.FeatureModules?.apply?.();
   }
 
   async function refreshMinimaxProgress() {
@@ -262,7 +222,6 @@
         const act = btn.dataset.inspectorAction;
         if (act === 'bind-dir' && proj) bindWorkspaceFolder(proj);
         else if (act === 'open-chat') switchProjectTab('chat');
-        else if (act === 'open-brainstorm') switchProjectTab('brainstorm');
         else if (act === 'open-minimax') switchProjectTab('minimax');
         else if (act === 'open-permissions') window.AgentPermissions?.openSettingsPanel?.();
         else if (act === 'open-modules') window.FeatureModules?.openSettingsPanel?.();
@@ -311,7 +270,7 @@
         </div>
         ${project.objective ? `<p class="wo-inspector-obj">${esc(project.objective)}</p>` : ''}
         <div class="wo-inspector-workdir">
-          <code title="${esc(workdir || '未绑定本地代码目录')}">${workdir ? '📁 ' + esc(workdir) : '📁 未绑定本地代码目录'}</code>
+          <code title="${esc(workdir || '未关联本地文件夹')}">${workdir ? '📁 ' + esc(workdir) : '📁 未关联本地文件夹'}</code>
           <button type="button" class="v2-quick-btn" data-inspector-action="bind-dir">${workdir ? '更换' : '绑定'}</button>
         </div>
         <div class="wo-inspector-meta">
@@ -326,7 +285,6 @@
         ` : ''}
         <div class="wo-inspector-actions">
           <button type="button" data-inspector-action="open-chat">💬 对话</button>
-          ${isBrainstormEnabled() ? '<button type="button" data-inspector-action="open-brainstorm">🧠 脑图风暴</button>' : ''}
           <button type="button" data-inspector-action="open-permissions">🛡️ 权限</button>
         </div>
       </div>
@@ -533,7 +491,6 @@
   function refreshAll() {
     renderProjectBar();
     renderProjectInspector();
-    ensureSidebarBrainstormEntry();
     bindZeroFrictionImport();
   }
 
@@ -546,6 +503,7 @@
     });
     window.addEventListener('ra:projects-updated', () => refreshAll());
     window.addEventListener('activity-changed', () => renderProjectBar());
+    window.addEventListener('ra:session-changed', () => renderProjectBar());
     window.addEventListener('ra:feature-modules-changed', () => refreshAll());
     window.addEventListener('ra:permission-mode-changed', () => renderProjectInspector());
     document.addEventListener('ra:assembled', () => refreshAll());

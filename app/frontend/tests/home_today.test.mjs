@@ -39,14 +39,17 @@ function harness(handler=()=>null) {
   window.PaperFeedback.mount=(node,options)=>{mounts.push({node,options});return mount(node,options);};
   const host=doc.getElementById('research-home');
   return {doc,host,window,calls,mounts,actions,toasts,timers,
-    async start(){await doc.emit('DOMContentLoaded');await settle();},
+    async start(){await doc.emit('DOMContentLoaded');await window.Chat.setActivity('home');await settle();},
     async click(action){const node=host.querySelectorAll('[data-home-action]').find(n=>n.dataset.homeAction===action);assert.ok(node,action);await node.emit('click');await settle();},
     column(key){return host.querySelectorAll('[data-today-section]').find(n=>n.dataset.todaySection===key);}};
 }
-test('三栏置顶，最多五篇真卡片与反馈；数据日期不冒充今天，原首页内容保留',async()=>{
+test('今日重点优先显示任务，阅读推荐收起且保留真实卡片与反馈',async()=>{
   const data=payload();data.must_read.items=Array.from({length:7},(_,i)=>({...paper,id:paper.id+i}));
   const h=harness(url=>url==='/api/home/today'?response(data):null);await h.start();
-  assert.deepEqual(h.doc.getElementById('shell-today-sections').querySelectorAll('[data-today-section]').map(n=>n.dataset.todaySection),['must_read','waiting','in_progress']);
+  assert.deepEqual(h.doc.getElementById('shell-today-sections').querySelectorAll('[data-today-section]').map(n=>n.dataset.todaySection),['waiting','in_progress']);
+  const reading=h.doc.getElementById('shell-today-reading');
+  assert.equal(reading.querySelector('[data-today-section]'),h.column('must_read'));
+  assert.equal(reading.parentNode.open,false);
   assert.equal(h.host.querySelectorAll('.pc-card').length,5);
   assert.equal(h.host.querySelectorAll('.pc-compact').length,5);
   const picks=h.column('must_read');assert.match(picks.textContent,/数据日期 2026-11-21/);assert.match(picks.textContent,/未按反馈过滤/);assert.match(picks.textContent,/依据：与课题相关/);
@@ -61,14 +64,16 @@ test('三栏置顶，最多五篇真卡片与反馈；数据日期不冒充今�
   assert.ok(hosts.every(node=>JSON.stringify(h.mounts.findLast(m=>m.node===node).options.projects)===JSON.stringify([{id:PID,title:'课题甲'}])));
   assert.ok(h.calls.every(c=>!c.options.method || c.options.method==='GET'));
 });
-test('AI 参谋置顶，读取现有阶段和计数，通过三个动作进入原有界面',async()=>{
+test('研究建议按需展开，AI 参谋读取现有阶段和计数并提供三个动作',async()=>{
   const h=harness(url=>url==='/api/research-projects'?response({status:'ok',projects:[
     {...project,id:'b'.repeat(32),title:'已归档课题',status:'archived'},
     {...project,title:'实验课题 <img src=x>',stage:'experiment'}, {...project,id:'c'.repeat(32),title:'次要课题'}
   ]}):null);
   await h.start();
   const card=h.column('ai_copilot');
-  assert.equal(h.host.querySelectorAll('[data-today-section]')[0],card);
+  const copilot=h.doc.getElementById('shell-today-copilot');
+  assert.equal(copilot.querySelector('[data-today-section]'),card);
+  assert.equal(copilot.parentNode.open,false);
   assert.match(card.textContent,/AI 今日科研参谋.*实验课题 <img src=x>.*实验与复现.*1 项在等决定、1 项进行中.*消融实验/s);
   assert.equal(card.querySelector('img'),null);
   assert.equal(card.querySelectorAll('button').length,3);
@@ -156,9 +161,9 @@ test('精选博客排在必读后，最多四张，显示出处和匹配依据�
     {...blog,url:'https://example.test/fifth',title:'第五篇博客'}
   ])};
   const h=harness(url=>url==='/api/home/today'?response(data):null);await h.start();
-  assert.deepEqual(h.doc.getElementById('shell-today-sections').querySelectorAll('[data-today-section]').map(n=>n.dataset.todaySection),['must_read','blog_picks','waiting','in_progress']);
+  assert.deepEqual(h.doc.getElementById('shell-today-reading').querySelectorAll('[data-today-section]').map(n=>n.dataset.todaySection),['must_read','blog_picks']);
   const column=h.column('blog_picks');
-  assert.match(column.querySelector('h2').textContent,/📰 今日精选博客 5/);
+  assert.equal(column.querySelector('h2').textContent,'今日精选博客 5');
   const browse=homeAction(column,'discovery');assert.equal(browse.textContent,'全部博客 →');
   await browse.emit('click');assert.deepEqual(h.actions.at(-1),['tab','papers']);
   const cards=column.querySelectorAll('.shell-blog-card');assert.equal(cards.length,4);
@@ -246,13 +251,13 @@ test('精选博客不可读时独立降级，其他三栏保留',async()=>{
   }
 });
 
-test('旧接口省略精选博客时，加载期间和完成后只显示原三栏',async()=>{
+test('旧接口省略精选博客时，加载期间和完成后阅读推荐保留必读',async()=>{
   let resolve;const pending=new Promise(r=>resolve=r);
   const h=harness(url=>url==='/api/home/today'?pending:null);
   const start=h.start();await settle();
   assert.equal(h.column('blog_picks'),undefined);
   resolve(response(payload()));await start;
   const today=h.doc.getElementById('shell-today');
-  assert.deepEqual(h.doc.getElementById('shell-today-sections').querySelectorAll('[data-today-section]').map(n=>n.dataset.todaySection),['must_read','waiting','in_progress']);
+  assert.deepEqual(h.doc.getElementById('shell-today-reading').querySelectorAll('[data-today-section]').map(n=>n.dataset.todaySection),['must_read']);
   assert.doesNotMatch(today.textContent,/今日精选博客|没读到|无法判读/);
 });
