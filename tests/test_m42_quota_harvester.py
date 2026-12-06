@@ -404,3 +404,90 @@ def test_probe_pool_telemetry_and_stagger_lock(tmp_path, monkeypatch):
         runner.close()
     assert r1.ok and r2.ok and len(stamps) == 2
     assert stamps[1] - stamps[0] >= 0.07
+
+
+def test_codex_cli_runner_flags_and_live_weekly_pacing(tmp_path, monkeypatch):
+    monkeypatch.setattr(h.cli_agents, 'find_agent_binary', lambda p: '/fake/codex')
+    commands = []
+
+    class FakeCodexProc:
+        def __init__(self, args, **kw):
+            commands.append(args)
+            self.returncode = 0
+
+        def communicate(self, input=None, timeout=None):
+            lines = [
+                json.dumps({'type': 'thread.started', 'thread_id': 'th_1'}),
+                json.dumps({'type': 'item.completed', 'item': {'type': 'reasoning', 'text': 'internal'}}),
+                json.dumps({'type': 'item.completed', 'item': {'type': 'command_execution', 'command': 'ls'}}),
+                json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': '最终结论'}}),
+                json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 120, 'cached_input_tokens': 100, 'output_tokens': 10}}),
+            ]
+            return '\n'.join(lines), ''
+
+    profile = h.upsert_profile(
+        'codex_cli',
+        dict(
+            name='Codex CLI',
+            pool_id='codex_weekly',
+            transport='cli_session',
+            cli_provider='codex_cli',
+            model='gpt-6.2-sol',
+            effort='high',
+            pacing_mode='pre_reset_flush',
+            user_reserve_pct=40,
+            pre_reset_flush_minutes=720,
+        ),
+        tmp_path,
+    )
+    runner = h.CliSessionAffinityRunner(profile, popen_fn=FakeCodexProc)
+    try:
+        r1 = runner.call_unit(pack(), unit(0))
+        r2 = runner.call_unit(pack(), unit(1))
+    finally:
+        runner.close()
+
+    assert r1.ok and r1.output == '最终结论'
+    assert r2.ok and r2.output == '最终结论'
+    assert 'internal' not in r1.output
+    assert commands[0][:2] == ['/fake/codex', 'exec']
+    assert 'resume' not in commands[0]
+    assert 'approval_policy="never"' in commands[0]
+    assert 'model_reasoning_effort="high"' in commands[0]
+    assert '--skip-git-repo-check' in commands[0]
+    assert '-s' in commands[0] and 'read-only' in commands[0]
+    assert '--model' in commands[0] and 'gpt-6.2-sol' in commands[0]
+    assert commands[0][-1] == '-'
+
+    assert commands[1][:3] == ['/fake/codex', 'exec', 'resume']
+    assert 'model_reasoning_effort="high"' in commands[1]
+    assert '--skip-git-repo-check' in commands[1]
+    assert '-s' not in commands[1]
+    assert commands[1][-2:] == ['th_1', '-']
+
+    now = 1800000000
+    monkeypatch.setattr(
+        h.center,
+        'probe_codex_live',
+        lambda: {'available': True, 'remaining_pct': 95.0, 'reached': False,
+                 'next_reset_at': h.datetime.fromtimestamp(now + 3600 * 96).astimezone().isoformat()},
+    )
+    enriched = h._enriched_pool_state('codex_weekly', {})
+    assert h.evaluate_pacing(profile, {}, now=now, pool_state=enriched)['should_run'] is True
+
+    monkeypatch.setattr(
+        h.center,
+        'probe_codex_live',
+        lambda: {'available': True, 'remaining_pct': 40.0, 'reached': False,
+                 'next_reset_at': h.datetime.fromtimestamp(now + 3600 * 96).astimezone().isoformat()},
+    )
+    assert h.evaluate_pacing(profile, {}, now=now, pool_state=h._enriched_pool_state('codex_weekly', {}))['should_run'] is False
+
+    monkeypatch.setattr(
+        h.center,
+        'probe_codex_live',
+        lambda: {'available': True, 'remaining_pct': 20.0, 'reached': False,
+                 'next_reset_at': h.datetime.fromtimestamp(now + 1800).astimezone().isoformat()},
+    )
+    res_flush = h.evaluate_pacing(profile, {}, now=now, pool_state=h._enriched_pool_state('codex_weekly', {}))
+    assert res_flush['should_run'] is True and res_flush['reason'] == 'flush'

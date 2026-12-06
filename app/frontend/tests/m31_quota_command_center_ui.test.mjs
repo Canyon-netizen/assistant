@@ -1059,3 +1059,63 @@ test('查看对话与总结入口关闭弹窗、清理待处理状态并加载�
     assert.equal(h.modal(), null);
   }
 });
+
+test('档案表单按连接、双层限额和会话策略动态显隐，并支持载入编辑与本地时间转换', async () => {
+  const h = harvestHarness({profiles: {
+    minimax_code: {name: 'MiniMax 5h', transport: 'cli_session', cli_provider: 'minimax_code', model: 'minimax/MiniMax-M3.1-Flash',
+      pacing_mode: 'dual_window_flush', work_mode: 'new_problem_first', max_tokens_per_window: 100000,
+      weekly_max_tokens: 500000, weekly_reset_at: '2026-12-13T18:30:00+08:00', session_mode: 'new_thread'},
+    claude_api: {name: 'Claude API', transport: 'http_anthropic', base_url: 'https://api.example.test/v1',
+      api_key_source: 'env', api_key_env: 'ANTHROPIC_API_KEY', model: 'claude', pacing_mode: 'dual_window_flush',
+      work_mode: 'new_problem_first', session_mode: 'append_session', target_session_id: 'sid_1'},
+  }});
+  await h.ui.open({initialTab: 'harvester'});
+  const form = h.form('harvester-profile');
+  const group = name => h.byData('harv-group', name, form);
+  assert.equal(group('cli').hidden, false);
+  assert.equal(group('http').hidden, true);
+  assert.equal(group('weekly').hidden, true);
+  assert.equal(group('target_session').hidden, true);
+
+  h.field(form, 'transport').value = 'http_anthropic';
+  await h.field(form, 'transport').emit('change');
+  assert.equal(group('cli').hidden, true);
+  assert.equal(group('http').hidden, false);
+
+  h.field(form, 'pacing_mode').value = 'dual_window_flush';
+  await h.field(form, 'pacing_mode').emit('change');
+  assert.equal(group('weekly').hidden, false);
+
+  h.field(form, 'session_mode').value = 'append_session';
+  await h.field(form, 'session_mode').emit('change');
+  assert.equal(group('target_session').hidden, false);
+
+  const picker = h.find('panel').querySelector('[data-qcc-harvester-edit-picker]');
+  picker.value = 'minimax_code';
+  await picker.emit('change');
+  assert.equal(h.field(form, 'profile_id').value, 'minimax_code');
+  assert.equal(h.field(form, 'model').value, 'minimax/MiniMax-M3.1-Flash');
+  assert.equal(h.field(form, 'weekly_reset_at').value, '2026-12-13T18:30');
+  assert.equal(group('cli').hidden, false);
+  assert.equal(group('http').hidden, true);
+  assert.equal(group('weekly').hidden, false);
+
+  await form.emit('submit');
+  const put = h.requests.find(call => call.method === 'PUT' && call.url === HARVEST + '/profiles/minimax_code');
+  assert.ok(put);
+  assert.match(put.body.weekly_reset_at, /^2026-12-13T18:30:00[+-]\d{2}:\d{2}$/);
+
+  const form2 = h.form('harvester-profile');
+  h.field(form2, 'profile_id').value = 'codex_cli';
+  h.field(form2, 'name').value = 'Codex CLI';
+  h.field(form2, 'cli_provider').value = 'codex_cli';
+  h.field(form2, 'model').value = 'gpt-6.2-sol';
+  h.field(form2, 'effort').value = 'high';
+  h.field(form2, 'pool_id').value = 'codex_weekly';
+  await form2.emit('submit');
+  const putCodex = h.requests.find(call => call.method === 'PUT' && call.url === HARVEST + '/profiles/codex_cli');
+  assert.ok(putCodex);
+  assert.equal(putCodex.body.effort, 'high');
+  assert.equal(putCodex.body.pool_id, 'codex_weekly');
+  await h.ui.close();
+});

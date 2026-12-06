@@ -328,6 +328,7 @@
       <div class="pro-actions">${item.state==='available'?`<button type="button" class="pro-ack-btn" data-rp-action="prepare" data-tid="${esc(item.task_id)}">配置工作流</button><button type="button" class="pro-ack-btn" data-rp-action="runs" data-tid="${esc(item.task_id)}">查看全部运行</button>`:''}
       ${validRun?`<button type="button" class="pro-ack-btn" data-rp-action="run" data-tid="${esc(item.task_id)}">打开最新运行与产物</button>`:''}
       ${item.state==='available'?`<button type="button" class="pro-ack-btn" data-task-review="${esc(item.task_id)}">验收科研证据</button>`:''}
+      ${item.state==='available'?`<button type="button" class="pro-ack-btn" data-rp-action="conversation-map" data-tid="${esc(item.task_id)}">对话脑图</button>`:''}
       <button type="button" class="pro-ack-btn" data-rp-action="unlink" data-tid="${esc(item.task_id)}"${pending||detail.status==='archived'?' disabled':''}>移出项目</button></div></article>`;
   }
   function paint() {
@@ -563,6 +564,9 @@
     if(!target)return;
     if(target.dataset.rpAction==='select'){remember();explicitNew=false;activeSection='overview';selected=target.dataset.pid;detail=null;message='';window.ProjectContext?.setActive?.(selected,{phase:'overview',silent:true});return read();}
     const item=detail?.tasks.find(t=>t.task_id===target.dataset.tid);if(!item)return;
+    if(target.dataset.rpAction==='conversation-map'&&item.state==='available'){
+      return window.ConversationMap?.openTask?.(item.task_id, {projectId:detail.status==='active'?detail.id:''});
+    }
     try {
       if(target.dataset.rpAction==='unlink') return mutate(()=>request(API+'/'+selected+'/tasks','DELETE',{task_id:item.task_id,revision:detail.revision}),p=>{if(drafts.has(selected))drafts.get(selected).revision=p.revision;return read();});
       if(target.dataset.rpAction==='prepare') await window.WorkflowClient.prepareTask(item.task);

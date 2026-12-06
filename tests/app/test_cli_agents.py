@@ -387,3 +387,77 @@ def test_codex_app_server_quota_skips_exec_fallback_for_fast_relay(monkeypatch):
         with pytest.raises(codex.CodexAppServerError, match="quota_exceeded"):
             list(client.iter_chat_full("系统", "用户", track_usage=False))
         run.assert_not_called()
+
+
+def _closed_loopback_port() -> int:
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def test_build_agent_env_drops_dead_loopback_proxy_and_keeps_live_or_remote(monkeypatch):
+    import socket
+
+    dead_port = _closed_loopback_port()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as live_sock:
+        live_sock.bind(("127.0.0.1", 0))
+        live_sock.listen(1)
+        live_port = live_sock.getsockname()[1]
+
+        monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{dead_port}")
+        monkeypatch.setenv("HTTPS_PROXY", f"http://localhost:{live_port}")
+        monkeypatch.setenv("http_proxy", "http://proxy.example:8080")
+        monkeypatch.setenv("https_proxy", f"http://127.0.0.1:{dead_port}")
+
+        env = build_agent_env("minimax_code")
+        assert "HTTP_PROXY" not in env
+        assert "https_proxy" not in env
+        assert env["HTTPS_PROXY"] == f"http://localhost:{live_port}"
+        assert env["http_proxy"] == "http://proxy.example:8080"
+
+
+def test_prune_and_sanitize_subprocess_env_cleans_dead_loopback_and_missing_ca(tmp_path, monkeypatch):
+    import socket
+    from core.cli_agents import prune_stale_proxy_env, sanitize_subprocess_env
+
+    dead_port = _closed_loopback_port()
+    valid_ca = tmp_path / "valid.pem"
+    valid_ca.write_text("-----BEGIN CERTIFICATE-----\nOK\n-----END CERTIFICATE-----\n", encoding="utf-8")
+    missing_ca = tmp_path / "missing.pem"
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as live_sock:
+        live_sock.bind(("127.0.0.1", 0))
+        live_sock.listen(1)
+        live_port = live_sock.getsockname()[1]
+
+        raw = {
+            "PATH": "/usr/bin",
+            "HTTP_PROXY": f"http://127.0.0.1:{dead_port}",
+            "HTTPS_PROXY": f"http://127.0.0.1:{live_port}",
+            "CURL_CA_BUNDLE": str(missing_ca),
+            "NODE_EXTRA_CA_CERTS": str(missing_ca),
+            "SSL_CERT_FILE": str(valid_ca),
+        }
+        cleaned = sanitize_subprocess_env(raw)
+        assert "HTTP_PROXY" not in cleaned
+        assert "CURL_CA_BUNDLE" not in cleaned
+        assert "NODE_EXTRA_CA_CERTS" not in cleaned
+        assert cleaned["HTTPS_PROXY"] == f"http://127.0.0.1:{live_port}"
+        assert cleaned["SSL_CERT_FILE"] == str(valid_ca)
+
+        removed = prune_stale_proxy_env(raw)
+        assert removed == ["CURL_CA_BUNDLE", "HTTP_PROXY", "NODE_EXTRA_CA_CERTS"]
+
+
+def test_codex_exec_passes_reasoning_effort(monkeypatch):
+    monkeypatch.setenv("RA_CODEX_TRANSPORT", "exec")
+    monkeypatch.setattr("core.cli_agents.find_agent_binary", lambda _: "/fixtures/codex")
+    client = CLIAgentClient("codex_cli", model="gpt-6.2-sol")
+    with patch("core.cli_agents._run_subprocess", return_value=(0, "OK", "", False)) as run:
+        res = client.chat_full("系统", "用户", reasoning_effort="high", track_usage=False)
+    assert res["text"] == "OK"
+    cmd = run.call_args.args[0]
+    assert "-m" in cmd and "gpt-6.2-sol" in cmd
+    assert 'model_reasoning_effort="high"' in cmd

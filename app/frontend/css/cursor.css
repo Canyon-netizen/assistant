@@ -1767,8 +1767,11 @@ textarea.wf-param-input { min-height: 72px; resize: vertical; }
   background: var(--bg-elevated);
   overflow-wrap: anywhere;
 }
-.generation-failure p { margin: 0 0 8px; font-size: var(--fs-sm); }
-.generation-failure p:first-child { font-weight: 600; }
+.generation-failure > p { margin: 0 0 8px; font-size: var(--fs-sm); }
+.generation-failure > p:first-child { font-weight: 600; }
+.generation-failure-details { margin-top: 8px; font-size: var(--fs-sm); }
+.generation-failure-details > summary { color: var(--fg-dim); cursor: pointer; width: fit-content; }
+.generation-failure-details[open] > summary { margin-bottom: 8px; }
 .generation-failure button {
   padding: 6px 10px;
   font: inherit;

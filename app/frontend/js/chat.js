@@ -14,6 +14,7 @@ const Chat = (() => {
   let abortController = null;
   let currentAiMsg = null;
   let currentView = 'chat';
+  const defaultEmptyState = document.getElementById?.('empty-state')?.outerHTML || '';
   let sessionScopeReady = true, sessionLoad = 0;
 
   // ★ 单篇作用域（2026-10-03）。用户在论文详情点「问这一篇」之后，
@@ -1302,7 +1303,7 @@ const Chat = (() => {
     if (pop && !pop.hasAttribute('hidden')) _hideCtxPop();
   });
 
-  // ============ 空态页快捷统计 ============
+  // ============ 工作区运行统计 ============
   // 数据源:
   //   - 今日/本周会话数 ← /api/chat/sessions?limit=1000 (按 created_at 计)
   //   - 已索引文档 ← /api/papers/stats 的 papers（真实论文篇数）
@@ -1325,8 +1326,8 @@ const Chat = (() => {
     if (node) node.textContent = val;
   }
 
-  async function loadEmptyStats() {
-    // 先置 "..." 中段,空态可能初次出现或被清空重建
+  async function loadWorkspaceStats() {
+    // 展开运行详情时先显示读取状态。
     ['stat-sessions-today', 'stat-sessions-week', 'stat-docs', 'stat-skill']
       .forEach(id => _setStat(id, '...'));
 
@@ -5112,43 +5113,7 @@ const Chat = (() => {
     //   slice() 是必要的：调用方可能复用/改写原数组。
     _viewMessages = Array.isArray(messages) ? messages.slice() : [];
     if (!_viewMessages.length) {
-      container.innerHTML = `
-        <div class="empty-state" id="empty-state">
-          <span class="empty-brand-mark" aria-hidden="true"><svg width="34" height="34" viewBox="0 0 34 34"><image href="/static/icon.svg" width="34" height="34"></image></svg></span>
-          <h2>开始一段智能协作</h2>
-          <p>检索文献、梳理思路，或结合课题讨论下一步。</p>
-          <div class="suggestion-chips">
-            <button class="suggestion-chip" onclick="useSuggestion(this.textContent)">/arxiv_search 查找近期 diffusion model 加速综述</button>
-            <button class="suggestion-chip" onclick="useSuggestion(this.textContent)">总结这篇论文的核心方法，并列出 3 个实验隐患</button>
-            <button class="suggestion-chip" onclick="useSuggestion(this.textContent)">设计一组同预算公平对比与消融实验方案</button>
-            <button class="suggestion-chip" onclick="useSuggestion(this.textContent)">按顶会风格精简润色下面这段论文摘要</button>
-          </div>
-          <div class="empty-stats">
-            <div class="stat-card">
-              <div class="stat-icon" aria-hidden="true"><svg class="ra-icon" viewBox="0 0 24 24"><path d="M21 14.5a2.5 2.5 0 0 1-2.5 2.5H8l-4.5 4V5.5A2.5 2.5 0 0 1 6 3h12.5A2.5 2.5 0 0 1 21 5.5Z"/></svg></div>
-              <div class="stat-value" id="stat-sessions-today">...</div>
-              <div class="stat-label">今日对话</div>
-            </div>
-            <div class="stat-card">
-              <div class="stat-icon" aria-hidden="true"><svg class="ra-icon" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="16" rx="2"/><path d="M8 2.8v3.4M16 2.8v3.4M3.5 9.5h17"/></svg></div>
-              <div class="stat-value" id="stat-sessions-week">...</div>
-              <div class="stat-label">本周对话</div>
-            </div>
-            <div class="stat-card">
-              <div class="stat-icon" aria-hidden="true"><svg class="ra-icon" viewBox="0 0 24 24"><path d="M6 3h8.5L19 7.5V20a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 20V4.5A1.5 1.5 0 0 1 6 3Z"/><path d="M14 3v5h5M8.5 12h7M8.5 16h5"/></svg></div>
-              <div class="stat-value" id="stat-docs">...</div>
-              <div class="stat-label">已索引文档</div>
-            </div>
-            <div class="stat-card">
-              <div class="stat-icon" aria-hidden="true"><svg class="ra-icon" viewBox="0 0 24 24"><path d="M13.2 2.8 4.8 13.2h6.3L10 21.2l9.2-11h-6.4Z"/></svg></div>
-              <div class="stat-value" id="stat-skill">...</div>
-              <div class="stat-label">可调用 skill</div>
-            </div>
-          </div>
-        </div>
-      `;
-      // 触发快捷统计刷新
-      loadEmptyStats();
+      container.innerHTML = defaultEmptyState;
       return;
     }
     for (let i = 0; i < _viewMessages.length; i++) {
@@ -5184,10 +5149,6 @@ const Chat = (() => {
     if (m.role === 'assistant' && window.GenerationProvenance) window.GenerationProvenance.mount(node, m.generation_provenance);
     if (m.role === 'assistant' && window.PersonalMemory) window.PersonalMemory.mountStatus(node, m.personal_memory);
     if (m.role === 'assistant' && window.ProjectChat) window.ProjectChat.mountStatus(node, m.research_project);
-    if (m.role === 'assistant' && window.GenerationFailure) {
-      window.GenerationFailure.mount(node, {sessionId: currentSessionId, index, message: m,
-        isLatest: index === _viewMessages.length - 1, onRetry: sendMessage});
-    }
     if (m.role === 'assistant' && m.workflows) restoreChatWorkflows(m.workflows, node);
     if (m.role === 'assistant' && window.ClaimReview) {
       window.ClaimReview.mount(node, { sessionId: currentSessionId, index, message: m });
@@ -5205,6 +5166,10 @@ const Chat = (() => {
     }
     if (m.role === 'assistant' && Array.isArray(m.tool_trace) && m.tool_trace.length) {
       renderToolTrace(m.tool_trace, node);
+    }
+    if (m.role === 'assistant' && window.GenerationFailure) {
+      window.GenerationFailure.mount(node, {sessionId: currentSessionId, index, message: m,
+        isLatest: index === _viewMessages.length - 1, onRetry: sendMessage});
     }
   }
 
@@ -5605,12 +5570,11 @@ const Chat = (() => {
       const obj = String(project.objective || '').trim();
       const summary = obj ? obj.slice(0, 140) + (obj.length > 140 ? '…' : '') : '直接在下方输入消息，首条提问将自动归属到本项目。';
       empty.innerHTML = `
-        <span class="empty-brand-mark" aria-hidden="true"><svg width="34" height="34" viewBox="0 0 34 34"><image href="/static/icon.svg" width="34" height="34"></image></svg></span>
-        <h2>${escapeHtml(project.title || '项目对话')}</h2>
+        <h2>这个项目下一步做什么？</h2>
         <p>${escapeHtml(summary)}</p>
         <div class="suggestion-chips">
-          <button type="button" class="suggestion-chip" onclick="useSuggestion(this.textContent)">${escapeHtml(stagePrompt)}</button>
-          <button type="button" class="suggestion-chip" onclick="useSuggestion(this.textContent)">结合本项目当前进展，列出今天最值得优先完成的 3 件事</button>
+          <button type="button" class="suggestion-chip" data-prompt="${escapeHtml(stagePrompt)}" onclick="useSuggestion(this.dataset.prompt)">梳理项目下一步</button>
+          <button type="button" class="suggestion-chip" data-prompt="结合本项目当前进展，列出今天最值得优先完成的 3 件事" onclick="useSuggestion(this.dataset.prompt)">列出今日优先事项</button>
         </div>`;
     }
     scheduleContextUsage();
@@ -5641,11 +5605,13 @@ const Chat = (() => {
 
   async function createNewSession() {
     if (typeof _maybePrepareProjectNewSession === 'function' && _maybePrepareProjectNewSession(arguments[0])) return null;
+    const preferredTitle = arguments[0]?.title;
+    const title = typeof preferredTitle === 'string' && preferredTitle.trim() ? preferredTitle.trim() : '新会话';
     try {
       const resp = await fetch('/api/chat/sessions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: '新会话' }),
+        body: JSON.stringify({ title }),
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
@@ -5678,6 +5644,12 @@ const Chat = (() => {
       console.error('[createNewSession]', e);
       toast(`✕ 新建会话失败: ${e.message || e}`, 'error');
     }
+  }
+
+  async function openExploration() {
+    const sessionId = await createNewSession({free: true, title: '自由探索'});
+    if (sessionId) window.useSuggestion?.('我想探索下面这个问题，请提出可验证的假设和备选方向：\n');
+    return sessionId;
   }
 
   // 兼容旧历史入口。
@@ -5880,7 +5852,7 @@ const Chat = (() => {
     _pushInputHistory(raw);   // 存的是用户原文，不含附件提示行
     // 附件提示行拼在正文前面:消息气泡里能看到"这次到底带上了什么"
     const attachLine = retryRequest ? '' : attachmentContext();
-    const text = attachLine ? `${attachLine}\n${raw}` : raw;
+    const text = !attachLine ? raw : /^\/skill\s/.test(raw) ? `${raw}\n${attachLine}` : `${attachLine}\n${raw}`;
 
     if (currentView !== 'chat' && !globalThis.window?.CopilotDrawer?.isOpen?.()) setActivity('chat');
 
@@ -6476,7 +6448,7 @@ const Chat = (() => {
     // chat
     loadSessions, loadSession, loadMessages: renderMessages,
     sendMessage, stopMessage, refreshHealth, invalidateConfigState,
-    createNewSession, toggleHistory,
+    createNewSession, openExploration, toggleHistory,
     deleteSession, appendMessage, renderMessages,
     // A-036 消息编辑。导出而不是只留内部：papers.js 与 chat.js 是两个 IIFE，
     // 跨文件只能走 window（与 setPaperScope 同一个理由）。
@@ -6516,8 +6488,8 @@ const Chat = (() => {
     // 从落盘消息重建作用域 —— 导出来是为了可测（外部读历史会话后
     // 想知道「界面认为在问哪篇」时也能问，不必去抠 DOM）。
     restoreScopeFromMessages,
-    // empty state
-    loadEmptyStats,
+    // 工作区运行统计
+    loadWorkspaceStats,
     // 上下文用量
     renderContextUsage, refreshContextUsage,
     // 联网搜索
@@ -6828,7 +6800,10 @@ document.addEventListener('DOMContentLoaded', () => {
   Chat.mountAcademicPlugins();
   Chat.loadSessions();
   Chat.refreshHealth();
-  Chat.loadEmptyStats();
+  const diagnostics = document.getElementById('workspace-diagnostics');
+  diagnostics?.addEventListener('toggle', () => {
+    if (diagnostics.open) Chat.loadWorkspaceStats();
+  });
   setInterval(() => Chat.refreshHealth(), 15000);
 
   // 联网开关

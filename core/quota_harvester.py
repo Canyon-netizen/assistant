@@ -233,11 +233,31 @@ def _timestamp(value):
     return float(value or 0)
 
 
+def _enriched_pool_state(pool_id: str, pool_state: dict | None = None) -> dict:
+    """注入配额池的实时余量与重置时间（当前支持 codex_weekly 本地快照探测）。"""
+    enriched = dict(pool_state or {})
+    if pool_id == 'codex_weekly':
+        try:
+            live = center.probe_codex_live()
+        except Exception:
+            live = None
+        if isinstance(live, dict) and live.get('available'):
+            if enriched.get('manual_used_pct') is None:
+                if live.get('reached'):
+                    enriched['remaining_pct'] = 0.0
+                elif live.get('remaining_pct') is not None:
+                    enriched['remaining_pct'] = float(live['remaining_pct'])
+            if not enriched.get('manual_reset_at') and live.get('next_reset_at'):
+                enriched['live_next_reset_at'] = str(live['next_reset_at'])
+    return enriched
+
+
 def evaluate_pacing(profile, runtime_state, *, now=None, user_active=False, pool_state=None):
     p = asdict(HarvesterProfile()) | profile
     s, pool = runtime_state, pool_state or {}
     now = time.time() if now is None else now
-    reset = _timestamp(s.get('next_reset_ts', s.get('next_reset_at')))
+    pool_reset = _timestamp(pool.get('manual_reset_at') or pool.get('live_next_reset_at') or pool.get('next_reset_at'))
+    reset = pool_reset or _timestamp(s.get('next_reset_ts', s.get('next_reset_at')))
     cap = p['max_tokens_per_window']
     used = s.get('stats', {}).get('total_tokens', 0) if now < reset else 0
     if cap is not None and pool.get('manual_used_pct') is not None:
@@ -478,8 +498,17 @@ class CliSessionAffinityRunner:
                     records.append(item)
             if not records:
                 return None
+            messages = [
+                r.get('item', {}).get('text', '')
+                for r in records
+                if r.get('type') == 'item.completed'
+                and isinstance(r.get('item'), dict)
+                and r['item'].get('type') in (None, '', 'agent_message')
+                and isinstance(r['item'].get('text'), str)
+                and r['item'].get('text', '').strip()
+            ]
             return dict(
-                output=''.join(r.get('item', {}).get('text', '') for r in records if r.get('type') == 'item.completed'),
+                output='\n\n'.join(messages),
                 session_id=next((r.get('thread_id', '') for r in records if r.get('type') == 'thread.started'), sid),
                 usage=next((r.get('usage', {}) for r in reversed(records) if r.get('type') == 'turn.completed'), {}),
             )
@@ -530,7 +559,7 @@ class CliSessionAffinityRunner:
         sid = session.get('id', '')
         prompt = ('基于本会话已加载的材料包回答，不复述背景。\n' + unit.prompt if sid else
                   pack.system_prefix + '\n\n' + pack.context_prefix + '\n\n---\n\n' + unit.prompt)
-        timeout = 180
+        timeout = 360 if provider == 'codex_cli' else 180
         if provider == 'minimax_code':
             args = [binary, 'exec', '--input', '-', '--model', p['model']]
             args += ['--session', sid] if sid else ['--mode', 'lightweight']
@@ -538,7 +567,16 @@ class CliSessionAffinityRunner:
             if p.get('effort') and any(v in p['model'].lower() for v in ('m3.1', 'm4')):
                 args += ['--effort', p['effort']]
         elif provider == 'codex_cli':
-            args = [binary, 'exec', *(['resume', sid] if sid else []), '--json', '--model', p['model'], '-']
+            effort = str(p.get('effort') or '').strip().lower()
+            config_args = ['-c', 'approval_policy="never"']
+            if effort in ('low', 'medium', 'high', 'xhigh', 'max'):
+                config_args += ['-c', f'model_reasoning_effort="{effort}"']
+            model_name = str(p.get('model') or '').strip()
+            model_args = ['--model', model_name] if model_name else []
+            if sid:
+                args = [binary, 'exec', 'resume', *config_args, '--skip-git-repo-check', '--json', *model_args, sid, '-']
+            else:
+                args = [binary, 'exec', *config_args, '--skip-git-repo-check', '-s', 'read-only', '--json', *model_args, '-']
         else:
             args = [binary, '-p', '--output-format', 'json', '--model', p['model']]
             if sid:
@@ -774,10 +812,11 @@ def _run(pid, root, mode, max_units, allow_explore, dry_run, runner, event, plan
                    expected_cache_reuse_units=max(0, len(plan.units)-len(plan.packs)))
     if dry_run:
         return dict(dry_run=True, plan=summary)
-    gate = evaluate_pacing(p, s, pool_state=command['pools'].get(p['pool_id'], {}))
+    pool_state = _enriched_pool_state(p['pool_id'], command['pools'].get(p['pool_id'], {}))
+    gate = evaluate_pacing(p, s, pool_state=pool_state)
     if respect_pacing:
         gate = evaluate_pacing(p, s, user_active=is_user_active(p['yield_cooldown_seconds']),
-                               pool_state=command['pools'].get(p['pool_id'], {}))
+                               pool_state=pool_state)
         if not gate['should_run']:
             if gate['reason'] == 'user_active_yield':
                 s['phase'] = 'PAUSED_USER_ACTIVE'
@@ -1072,9 +1111,10 @@ class HarvesterManager:
                 count = len(load_graveyard(root))
             except ImportError:
                 count = 0
+            pools = center.load_state(root)['pools']
             return dict(pacing_preview={pid: evaluate_pacing(p, states.get(pid, {}),
                         user_active=is_user_active(p['yield_cooldown_seconds']),
-                        pool_state=center.load_state(root)['pools'].get(p['pool_id'], {}))
+                        pool_state=_enriched_pool_state(p['pool_id'], pools.get(p['pool_id'], {})))
                         for pid, p in load_profiles(root).items()}, profiles=load_profiles(root), states=states, stats=totals, runs=runs,
                         running=[pid for (directory, pid), (t, _) in self.jobs.items() if directory == str(root) and t.is_alive()],
                         graveyard_count=count, user_active=is_user_active())
@@ -1093,7 +1133,7 @@ class HarvesterManager:
         for pid, p in enabled_profiles:
             if evaluate_pacing(
                     p, status['states'].get(pid, {}), user_active=is_user_active(p['yield_cooldown_seconds']),
-                    pool_state=pools.get(p['pool_id'], {}))['should_run']:
+                    pool_state=_enriched_pool_state(p['pool_id'], pools.get(p['pool_id'], {})))['should_run']:
                 triggered.append(self.start_once_async(pid, data_dir=root, respect_pacing=True))
         return triggered
 

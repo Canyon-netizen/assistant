@@ -1160,3 +1160,38 @@ def test_m172_main_runs_audits_after_bundle_delivery(ultra_queue, out, monkeypat
     assert 99_000 < len(ultra_materials(calls[0])) <= 100_000
     assert all("[本次透镜任务]" in prompt for prompt in calls[1:25])
     assert "AUDIT_AFTER_BUNDLE" in calls[25]
+
+
+def test_await_reset_prunes_dead_proxy_and_logs_timeout_evidence(library, out, monkeypatch):
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        dead_port = sock.getsockname()[1]
+
+    monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{dead_port}")
+    monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{dead_port}")
+
+    daemon = daemon_for(library, out, "--probe-near-s", "0.001", "--probe-far-s", "0.001")
+    daemon.state.phase = m13.WAITING
+    daemon.state.completion_reason = "quota_exhausted"
+
+    results = iter([
+        m13.CallResult("timeout", duration_ms=30000, evidence="timeout"),
+        m13.CallResult("error", duration_ms=1200, evidence="rc=1 | error"),
+        m13.CallResult("ok", output="OK", duration_ms=500),
+    ])
+
+    def fake_call(model, prompt, effort, *, track):
+        assert track == m13.PROBE
+        assert "HTTPS_PROXY" not in m13.os.environ
+        assert "HTTP_PROXY" not in m13.os.environ
+        return next(results)
+
+    monkeypatch.setattr(daemon.runner, "call", fake_call)
+    daemon._await_reset()
+    assert daemon.state.window_id == 2
+    kinds = [item["kind"] for item in daemon.state.evidence]
+    assert "timeout" in kinds and "error" in kinds
+    dashboard = (out / "DASHBOARD.md").read_text(encoding="utf-8")
+    assert "timeout" in dashboard and "error" in dashboard

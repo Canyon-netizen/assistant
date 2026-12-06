@@ -13,16 +13,16 @@
       name: '思维风暴与交互式思维脑图',
       category: 'ideation',
       category_label: '灵感与发散',
-      description: '在项目内与自由空间开展科研发散，支持大纲列表 ⇄ 交互式思维脑图画布自由切换及一键立项。',
+      description: '在独立的思维风暴空间开展科研发散，支持大纲、交互式脑图和一键立项。',
       default_enabled: true,
-      controls: ['项目顶栏「思维风暴」视图', '左侧「自由头脑风暴」快捷入口', '脑图节点发散 / 红队拍砖 / 一键立项'],
+      controls: ['侧栏「思维风暴」', '脑图与大纲切换', '脑图节点发散 / 红队拍砖 / 一键立项'],
     },
     {
       id: 'quota_automation',
       name: '多池配额总控与后台自治',
       category: 'automation',
       category_label: '后台自治',
-      description: '多池配额调度总控台、后台自动推进视图与夜间新论文自动入库策略（左侧「定时任务」始终默认可见）。',
+      description: '多池配额调度、后台自动推进与夜间论文入库。定时任务可从顶栏「更多」进入。',
       default_enabled: false,
       controls: ['项目顶栏可选「后台推进」视图', '多池配额总控与后台调度台'],
     },
@@ -58,29 +58,28 @@
       name: '高级多 Agent 与技能生态',
       category: 'agents',
       category_label: '多智能体与插件',
-      description: 'SuperAgent 控制台、子智能体小队、技能与插件库、每日发现、设计模式与多方案推演。',
+      description: 'SuperAgent 控制台、子智能体小队、每日发现、设计模式与多方案推演。',
       default_enabled: false,
-      controls: ['左侧「技能与插件」入口', '右侧「Agent 与配额」「每日发现」入口', '输入框「设计」「多方案」高阶按钮'],
+      controls: ['工作区的「Agent 与配额」和「每日发现」', '对话工具中的方案生成与对比'],
     },
     {
       id: 'developer_harness',
       name: '开发者 Harness 与界面定制',
       category: 'developer',
       category_label: '开发者与高级定制',
-      description: '顶栏所见即所得「定制界面 (Live Edit)」、Unified Harness 控制面、跨 CLI 迁移、资产提取与运行监控。',
+      description: '实时定制界面、配置执行策略、跨 CLI 迁移、资产提取与运行监控。',
       default_enabled: false,
-      controls: ['顶栏「定制界面」「Harness」按钮', '右侧「跨 CLI 迁移」「技能与工作流」「Harness 控制面」「运行监控」入口'],
+      controls: ['「更多」中的定制界面和执行权限', '工作区的跨 CLI 迁移、技能与工作流和运行监控入口'],
     },
   ];
 
   const MODULE_SELECTORS = Object.freeze({
-    brainstorm_mindmap: ['[data-v2-tab="brainstorm"]', '#v2-nav-brainstorm', '[data-feature-module="brainstorm_mindmap"]'],
+    brainstorm_mindmap: ['#v2-nav-brainstorm', '[data-feature-module="brainstorm_mindmap"]'],
     quota_automation: ['[data-v2-tab="minimax"]', '[data-feature-module="quota_automation"]'],
     paper_writing: ['[data-wo-nav="paper"]', 'details.p0-audit', '[data-feature-module="paper_writing"]'],
     code_workflows: ['[data-wo-nav="code"]', '[data-feature-module="code_workflows"]'],
     gpu_cluster: ['#nav-studio-gpu', '[data-feature-module="gpu_cluster"]'],
     advanced_agents: [
-      '#act-skills',
       '#act-discovery',
       '#nav-studio-control',
       '#btn-mode-designer',
@@ -154,7 +153,7 @@
   }
 
   function apply() {
-    // 「定时任务」默认始终保留在左侧主导航中
+    // 定时任务入口不受专业工作台的开关影响。
     setHidden(document.getElementById('act-automations'), false);
     for (const [modId, selectors] of Object.entries(MODULE_SELECTORS)) {
       const enabled = Boolean(states[modId]);
@@ -178,7 +177,6 @@
         setHidden(legacyFiles, !anyStudio);
         setHidden(legacySection, !anyStudio);
       }
-      // 左侧「全局导航」中如果有新增的自由思维风暴按钮，已通过 #v2-nav-brainstorm 控制
       let manageLink = overview.querySelector('#wo-manage-modules-btn');
       if (!manageLink && typeof document.createElement === 'function') {
         const footerLinks = overview.querySelector('.wo-footer-links');

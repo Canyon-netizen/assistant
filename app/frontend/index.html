@@ -55,23 +55,23 @@
   <link rel="stylesheet" href="/static/css/design-polish.css">
   <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
   <link rel="stylesheet" href="/static/css/v2-workspace.css">
+  <link rel="stylesheet" href="/static/css/conversation-map.css">
   <link rel="stylesheet" href="/static/css/submission-rebuttal.css">
   <link rel="stylesheet" href="/static/css/cursor-overhaul.css">
   <script src="/static/vendor/highlight/highlight.min.js"></script>
   <script src="/static/vendor/katex/katex.min.js"></script>
   <script src="/static/vendor/mermaid/mermaid.min.js"></script>
 </head>
-<body>
+<body class="overview-collapsed" data-active-view="chat">
   <div id="app">
 
     <aside id="activity" aria-label="主导航">
       <div class="shell-brand">
         <span class="shell-brand-mark" aria-hidden="true"><svg class="shell-brand-icon" viewBox="0 0 28 28" width="28" height="28"><image href="/static/icon.svg" width="28" height="28"></image></svg></span>
-        <div class="shell-brand-copy">Nexus<small>AI PROJECT WORKSPACE</small></div>
+        <div class="shell-brand-copy">Nexus</div>
         <button type="button" class="shell-icon-btn shell-sidebar-toggle" id="sidebar-collapse-btn" title="折叠侧栏 (⌘\)" aria-label="折叠侧栏" aria-controls="activity" aria-expanded="true">
           <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M7.5 3.5v13"/></svg>
         </button>
-        <div id="sidebar-search-slot" class="shell-search-slot"></div>
       </div>
 
       <div class="shell-new-chat-wrap">
@@ -81,22 +81,28 @@
         </button>
       </div>
 
+      <div id="sidebar-search-slot" class="shell-search-slot"></div>
+
       <div class="shell-nav-global" role="group" aria-label="全局导航">
         <button class="activity-btn shell-product" id="act-home" data-activity="home" title="今天" onclick="setActivity('home')">
           <svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"/></svg>
           <span>今天</span>
         </button>
-        <button type="button" class="activity-btn shell-utility" id="act-automations" title="定时任务与简报" aria-label="定时任务" onclick="window.QuotaCommandCenter?.open?.({initialTab: 'schedules'})">
-          <svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-          <span>定时任务</span>
-        </button>
         <button class="activity-btn shell-product" id="act-papers" data-activity="papers" title="论文库与知识库" onclick="Papers.openPanel()">
           <svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="3" width="13" height="15" rx="2"/><path d="M4 7v12a2 2 0 0 0 2 2h10M11 8h5m-5 4h5"/></svg>
           <span>知识库</span>
         </button>
-        <button class="activity-btn shell-utility" id="act-skills" data-activity="skills" title="技能库" onclick="setActivity('skills')" aria-label="技能库">
+        <button type="button" class="activity-btn shell-product" id="act-explore" onclick="window.Chat?.openExploration?.()">
+          <svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/></svg>
+          <span>自由探索</span>
+        </button>
+        <button type="button" class="activity-btn shell-product" id="v2-nav-brainstorm" data-activity="brainstorm" onclick="window.BrainstormStudio?.open?.()">
+          <svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="7" cy="12" r="2"/><circle cx="17" cy="6" r="2"/><circle cx="17" cy="18" r="2"/><path d="m9 11 6-4m-6 6 6 4"/></svg>
+          <span>思维风暴</span>
+        </button>
+        <button class="activity-btn shell-utility" id="act-skills" data-activity="skills" title="能力中心" onclick="setActivity('skills')" aria-label="能力中心">
           <svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3L4 14h7l-1 7 10-12h-7z"/></svg>
-          <span>技能与插件</span>
+          <span>能力中心</span>
         </button>
       </div>
 
@@ -107,17 +113,17 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
           </button>
         </div>
+        <button type="button" class="activity-btn shell-open-folder" id="sidebar-open-folder-btn" onclick="window.ProjectContext?.openNewProject?.({mode:'open'})">
+          <svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18"/></svg>
+          <span>打开文件夹</span>
+        </button>
         <div id="sidebar-projects-tree" class="shell-projects-tree" role="tree" aria-label="项目导航"></div>
 
         <section class="shell-conversations-section">
           <div class="shell-nav-section-head shell-conversations-head">
             <button type="button" class="shell-nav-section-title activity-btn" id="act-chat" data-activity="chat" title="对话" aria-label="对话" onclick="setActivity('chat')">
               <svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-              <span>对话</span>
-            </button>
-            <button type="button" id="sidebar-auto-classify-btn" class="shell-nav-inline-action" title="按对话内容自动归类到现有项目" aria-label="按内容自动归类对话" onclick="window.WorkspaceOverview?.autoClassifyConversations?.()"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h6l2-3h10v16H3zM8 11v5m-2-2 2 2 2-2M14 11h4m-4 4h4"/></svg></button>
-            <button type="button" class="shell-nav-inline-action" data-new-session-scope="free" title="新建独立对话" aria-label="新建对话" onclick="createNewSession()">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+              <span>最近对话</span>
             </button>
           </div>
           <div id="sidebar-conversations-list" class="shell-conversations-list" role="list" aria-label="最近对话"></div>
@@ -135,7 +141,9 @@
             <span>切换主题</span>
           </button>
         </div>
-        <div class="shell-account"><div class="activity-profile" id="activity-profile" role="button" tabindex="0" data-profile-current title="切换配置档案" onclick="typeof openProfileModal === 'function' ? openProfileModal() : (window.Chat &amp;&amp; Chat.toast('配置档案尚未就绪', 'warn'))" onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); this.click(); }">D</div><span>个人工作区<small>配置档案</small></span><button type="button" class="shell-version-pill" id="shell-app-version" title="软件版本与更新设置" aria-label="软件版本与更新设置" onclick="openSettings('about')">v1.2.0</button></div>
+        <div class="shell-account">
+          <button type="button" class="activity-profile" id="activity-profile" data-profile-current aria-label="切换配置档案" title="切换配置档案" onclick="typeof openProfileModal === 'function' ? openProfileModal() : (window.Chat &amp;&amp; Chat.toast('配置档案尚未就绪', 'warn'))">D</button>
+        </div>
       </div>
     </aside>
 
@@ -144,22 +152,35 @@
         <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M7.5 3.5v13"/></svg>
       </button>
       <header id="workspace-header" class="workspace-header">
-        <nav id="workspace-breadcrumb" class="workspace-breadcrumb" aria-label="当前位置">科研工作区 / 今天</nav>
+        <nav id="workspace-breadcrumb" class="workspace-breadcrumb" aria-label="当前位置">新对话</nav>
         <div class="workspace-header-actions">
-          <button type="button" class="shell-header-pill" id="workspace-live-edit-btn" title="所见即所得定制当前界面布局、侧栏与卡片（支持实时预览与取消）" aria-label="定制界面" aria-pressed="false" onclick="window.HarnessEditor?.toggleLiveEdit?.()">
-            <svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2.5"/><path d="M3 9h18M9 9v12"/><path d="m14 14 4 4M17.5 13.5l-4 4"/></svg>
-            <span>定制界面</span>
+          <button type="button" class="shell-header-pill" id="workspace-overview-toggle" title="展开或收起工作区" aria-controls="workspace-overview" aria-expanded="false" onclick="window.WorkspaceOverview?.toggle?.()">
+            <svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
+            <span>工作区</span>
           </button>
-          <button type="button" class="shell-header-pill" id="workspace-harness-btn" title="打开 Unified Harness 控制面（执行提示词、工具权限矩阵、Hooks 与版本回滚）" aria-label="Harness 控制面" onclick="window.HarnessEditor?.openStudio?.()">
-            <svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></svg>
-            <span>Harness</span>
-          </button>
-          <button type="button" class="shell-icon-btn" id="workspace-issue-btn" title="向开发者反馈 / 提交 GitHub Issue" aria-label="向开发者反馈" onclick="window.GitHubIssueReporter?.open?.({trigger: this})">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/></svg>
-          </button>
-          <button type="button" class="shell-icon-btn" id="workspace-overview-toggle" title="展开/收起右侧概览栏" aria-label="展开/收起右侧概览栏" aria-controls="workspace-overview" aria-expanded="true" onclick="window.WorkspaceOverview?.toggle?.()">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
-          </button>
+          <details id="workspace-more" class="workspace-more">
+            <summary id="workspace-more-toggle" class="shell-header-pill">更多</summary>
+            <div id="workspace-more-actions" class="workspace-more-actions">
+              <div class="workspace-more-group" role="group" aria-label="对话">
+                <button type="button" onclick="window.CommandPalette?.open?.()">搜索</button>
+                <button type="button" data-new-session-scope="free" onclick="createNewSession({free:true})">新建独立对话</button>
+                <button type="button" onclick="window.Chat?.openHistoryManager?.()">对话历史</button>
+                <button type="button" id="act-conversation-map" onclick="window.ConversationMap?.openSession?.()">对话脑图</button>
+                <button type="button" id="sidebar-archived-convs-btn" onclick="window.WorkspaceOverview?.openArchivedConversations?.()">已归档对话</button>
+                <button type="button" id="sidebar-auto-classify-btn" onclick="window.WorkspaceOverview?.autoClassifyConversations?.()">自动归类对话</button>
+              </div>
+              <div class="workspace-more-group" id="workspace-more-tools" role="group" aria-label="工作区工具">
+                <button type="button" id="act-model-config" onclick="openSettings('llm')">模型配置</button>
+                <button type="button" id="act-automations" onclick="window.QuotaCommandCenter?.open?.({initialTab:'schedules'})">定时任务</button>
+                <button type="button" id="act-autoresearch" onclick="window.QuotaCommandCenter?.open?.({initialTab:'harvester'})">API 自治与 AutoResearch</button>
+                <button type="button" id="act-feature-modules" onclick="window.FeatureModules?.openSettingsPanel?.()">功能模块</button>
+                <button type="button" onclick="window.WorkspaceOverview?.openDiagnostics?.()">运行详情</button>
+                <button type="button" id="workspace-live-edit-btn" aria-pressed="false" onclick="window.HarnessEditor?.toggleLiveEdit?.()">定制界面</button>
+                <button type="button" id="workspace-harness-btn" onclick="window.HarnessEditor?.openStudio?.('execution')">执行与权限</button>
+                <button type="button" id="workspace-issue-btn" onclick="window.GitHubIssueReporter?.open?.({trigger:document.getElementById('workspace-more-toggle')})">向开发者反馈</button>
+              </div>
+            </div>
+          </details>
         </div>
       </header>
 
@@ -197,36 +218,11 @@
       </button>
       <div id="messages" data-view-panel="chat">
         <div class="empty-state" id="empty-state">
-          <span class="empty-brand-mark" aria-hidden="true"><svg width="34" height="34" viewBox="0 0 34 34"><image href="/static/icon.svg" width="34" height="34"></image></svg></span>
-          <h2>开始一段智能协作</h2>
-          <p>检索文献、梳理思路，或结合课题讨论下一步。</p>
-          <div class="suggestion-chips">
-            <button class="suggestion-chip" onclick="useSuggestion(this.textContent)">/arxiv_search 查找近期 diffusion model 加速综述</button>
-            <button class="suggestion-chip" onclick="useSuggestion(this.textContent)">总结这篇论文的核心方法，并列出 3 个实验隐患</button>
-            <button class="suggestion-chip" onclick="useSuggestion(this.textContent)">设计一组同预算公平对比与消融实验方案</button>
-            <button class="suggestion-chip" onclick="useSuggestion(this.textContent)">按顶会风格精简润色下面这段论文摘要</button>
-          </div>
-          <div class="empty-stats">
-            <div class="stat-card">
-              <div class="stat-icon" aria-hidden="true"><svg class="ra-icon" viewBox="0 0 24 24"><path d="M21 14.5a2.5 2.5 0 0 1-2.5 2.5H8l-4.5 4V5.5A2.5 2.5 0 0 1 6 3h12.5A2.5 2.5 0 0 1 21 5.5Z"/></svg></div>
-              <div class="stat-value" id="stat-sessions-today">...</div>
-              <div class="stat-label">今日对话</div>
-            </div>
-            <div class="stat-card">
-              <div class="stat-icon" aria-hidden="true"><svg class="ra-icon" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="16" rx="2"/><path d="M8 2.8v3.4M16 2.8v3.4M3.5 9.5h17"/></svg></div>
-              <div class="stat-value" id="stat-sessions-week">...</div>
-              <div class="stat-label">本周对话</div>
-            </div>
-            <div class="stat-card">
-              <div class="stat-icon" aria-hidden="true"><svg class="ra-icon" viewBox="0 0 24 24"><path d="M6 3h8.5L19 7.5V20a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 20V4.5A1.5 1.5 0 0 1 6 3Z"/><path d="M14 3v5h5M8.5 12h7M8.5 16h5"/></svg></div>
-              <div class="stat-value" id="stat-docs">...</div>
-              <div class="stat-label">已索引文档</div>
-            </div>
-            <div class="stat-card">
-              <div class="stat-icon" aria-hidden="true"><svg class="ra-icon" viewBox="0 0 24 24"><path d="M13.2 2.8 4.8 13.2h6.3L10 21.2l9.2-11h-6.4Z"/></svg></div>
-              <div class="stat-value" id="stat-skill">...</div>
-              <div class="stat-label">可调用 skill</div>
-            </div>
+          <h2>你想研究什么？</h2>
+          <p class="empty-subtitle"></p>
+          <div class="suggestion-chips" aria-label="研究起点">
+            <button type="button" class="suggestion-chip" data-prompt="请在本地文献库里帮我查找与这个问题相关的研究：" onclick="useSuggestion(this.dataset.prompt)">查找文献</button>
+            <button type="button" class="suggestion-chip" data-prompt="请把这个研究问题拆成可以逐步验证的计划：" onclick="useSuggestion(this.dataset.prompt)">梳理研究思路</button>
           </div>
         </div>
       </div>
@@ -266,10 +262,13 @@
       <!-- 视图: skills -->
       <aside id="view-skills" class="view-panel hidden" data-view-panel="skills">
         <div class="panel-header">
-          <h3><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M13.2 2.8 4.8 13.2h6.3L10 21.2l9.2-11h-6.4Z"/></svg><span>技能库</span></h3>
-          <span class="panel-hint">/命令 可在聊天中直接调用 · 支持多格式导入、提取与跨 CLI 导出</span>
+          <h3><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M13.2 2.8 4.8 13.2h6.3L10 21.2l9.2-11h-6.4Z"/></svg><span>能力中心</span></h3>
         </div>
-        <div id="skills-list" class="panel-body"></div>
+        <div id="capabilities-slot"></div>
+        <details class="panel-body">
+          <summary>常用技能</summary>
+          <div id="skills-list"></div>
+        </details>
       </aside>
 
       <!-- 视图: files -->
@@ -280,6 +279,7 @@
             <button type="button" onclick="Papers.openPanel()">文档与笔记</button>
             <button type="button" aria-current="page" onclick="setActivity('files')">本地索引</button>
           </nav>
+          <button type="button" class="shell-header-pill" onclick="window.ProjectDirections?.openKnowledgeSetup?.()">设置关注内容</button>
           <span class="panel-hint">浏览、筛选本地已索引的论文与博客全文及向量状态</span>
         </div>
         <div id="files-list" class="panel-body"></div>
@@ -322,7 +322,7 @@
             <button type="button" aria-current="page" onclick="Papers.openPanel()">文档与笔记</button>
             <button type="button" onclick="setActivity('files')">本地索引</button>
           </nav>
-          <span class="panel-hint">搜索 / 筛选 / 看全文</span>
+          <button type="button" class="shell-header-pill" onclick="window.ProjectDirections?.openKnowledgeSetup?.()">设置关注内容</button>
         </div>
         <div id="papers-list" class="panel-body"></div>
       </aside>
@@ -385,7 +385,7 @@
                       aria-haspopup="dialog" aria-expanded="false"
                       title="模型与推理档位">
                 <span class="config-pill-model" id="config-pill-model">● 加载中</span>
-                <span class="config-pill-tier" id="config-pill-tier">默认</span>
+                <span class="config-pill-tier" id="config-pill-tier" data-level="default">默认</span>
               </button>
 
               <div class="config-panel" id="config-panel" role="dialog"
@@ -419,12 +419,10 @@
           </div>
           <textarea
             id="input"
-            placeholder="输入科研问题，或输入 / 搜技能 · 点 + 切模式"
+            placeholder="输入你的问题，或用 / 查找技能"
             rows="1"></textarea>
           <div class="composer-footer">
-            <div class="left">
-              <span class="composer-hint">↑ 历史 · / 技能 · # 文件</span>
-            </div>
+            <div class="left"></div>
             <span class="spacer"></span>
             <div class="right">
               <!-- 上下文用量:点这行弹出浮层(Claude Code 样式)。
@@ -495,16 +493,22 @@
           </div>
         </div>
       </div>
+      <dialog id="kb-focus-dialog" class="kb-focus-dialog" aria-labelledby="kb-focus-title">
+        <header><h2 id="kb-focus-title">知识库关注内容</h2><button type="button" class="shell-header-pill" id="kb-focus-close">关闭</button></header>
+        <label class="kb-focus-project">工作区 <select id="kb-focus-project"></select></label>
+        <div id="kb-project-directions"></div>
+        <button type="button" class="shell-header-pill" id="kb-focus-open-folder" hidden>打开文件夹</button>
+      </dialog>
     </main>
-    <aside id="workspace-overview" class="workspace-overview" aria-label="工作区概览">
+    <aside id="workspace-overview" class="workspace-overview" aria-label="工作区" tabindex="-1" hidden>
       <div class="wo-header">
-        <span class="wo-title">Overview</span>
+        <span class="wo-title">工作区</span>
         <button type="button" class="shell-icon-btn" title="刷新概览" aria-label="刷新概览" onclick="window.WorkspaceOverview?.refresh?.()"><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v5h-5"/><path d="M4 18v-5h5"/><path d="M19.2 11A7.5 7.5 0 0 0 6.5 6.8L4 9.2M4.8 13a7.5 7.5 0 0 0 12.7 4.2l2.5-2.4"/></svg></button>
         <button type="button" class="shell-icon-btn" title="收起概览" aria-label="收起概览" onclick="window.WorkspaceOverview?.toggle?.(false)"><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
       </div>
 
-      <section class="wo-section">
-        <h2>工作台与工具</h2>
+      <details class="wo-section wo-tools">
+        <summary>专业工作台</summary>
         <button class="wo-item activity-btn shell-product" id="act-discovery" data-activity="discovery" title="每日发现" onclick="ResearchShell.open('discovery')">
           <svg class="shell-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m16 8-2.5 5.5L8 16l2.5-5.5z"/></svg>
           <span>每日发现</span>
@@ -547,7 +551,7 @@
           <span>Agent 与配额</span>
           <span class="shell-studio-badge-cluster" id="nav-control-badges"><span class="shell-studio-badge" id="nav-sa-badge" aria-hidden="true" hidden></span><span class="shell-studio-badge" id="nav-quota-badge" aria-hidden="true" hidden></span><span class="shell-studio-badge" id="nav-squads-badge" aria-hidden="true" hidden></span></span>
         </button>
-      </section>
+      </details>
 
       <section class="wo-section">
         <h2>待办与审批 <span class="wo-count" id="overview-todos-count">0</span></h2>
@@ -566,6 +570,32 @@
           <button type="button" onclick="window.GitHubIssueReporter?.open?.({trigger: this})">反馈 Issue</button>
         </div>
       </section>
+
+      <details class="wo-section workspace-diagnostics" id="workspace-diagnostics">
+        <summary>运行详情</summary>
+        <footer id="statusbar">
+          <span class="status-item"><span class="status-dot" id="status-dot"></span> <span id="status-llm">检测中…</span></span>
+          <span class="status-item" id="status-provider">provider: -</span>
+          <span class="status-item" id="status-model">model: -</span>
+          <span class="cu-ctx status-item" id="status-tokens" data-state="unknown" data-tip="">
+            <span class="cu-ctx-bar"><i class="cu-ctx-fill"></i></span>
+            <span class="cu-ctx-text">上下文 —</span>
+          </span>
+          <details class="health-panel" id="health-panel">
+            <summary class="health-badge unknown" id="health-badge" title="点击展开逐项检查结果">… 环境检查中</summary>
+            <div class="health-results" id="health-results"></div>
+          </details>
+          <span class="status-item" id="status-uptime">uptime: -</span>
+          <span class="status-item" id="status-theme">theme: light</span>
+          <dl class="workspace-statistics">
+            <div><dt>今日对话</dt><dd id="stat-sessions-today">—</dd></div>
+            <div><dt>本周对话</dt><dd id="stat-sessions-week">—</dd></div>
+            <div><dt>已索引文档</dt><dd id="stat-docs">—</dd></div>
+            <div><dt>可调用技能</dt><dd id="stat-skill">—</dd></div>
+          </dl>
+          <button type="button" class="status-item status-version" id="status-version" title="软件版本与自动更新设置" onclick="openSettings('about')">v1.3.0</button>
+        </footer>
+      </details>
     </aside>
 
     <!-- 监控面板(模态)
@@ -585,50 +615,7 @@
       </div>
     </div>
 
-    <!-- 状态栏 -->
-    <footer id="statusbar">
-      <!-- ⚠ 这一格说的是「LLM 到底通不通」，是**探测出来的**，不是声明的。
-           所以初始文案不许是肯定结论：refreshHealth() 跑完之前显示中性的
-           「检测中…」。旁边 20 行的 #health-badge 就是这么做的
-           （「未知 ≠ 正常：…在 showHealthBadge() 跑完之前界面上就是这一态」，
-           见 css/cursor.css 里那段注释）—— 两格汇报的是同一批运行时状态，
-           不能一个先测再说、另一个先把结论写死在 HTML 里。
-           真机实测（2026-10-03）：后端起来但启动链卡住时，这一格长期显示
-           绿色的「connected」+ provider/model 都是 `-`，而 /api/llm/status
-           其实连一次都没被调到 —— 一个从没被测量过的肯定结论。
-           圆点同理：默认色是中性灰，拿到探测结果才上色。 -->
-      <span class="status-item">
-        <span class="status-dot" id="status-dot"></span>
-        <span id="status-llm">检测中…</span>
-      </span>
-      <span class="status-item" id="status-provider">provider: -</span>
-      <span class="status-item" id="status-model">model: -</span>
-      <span class="cu-ctx status-item" id="status-tokens" data-state="unknown" data-tip="">
-        <span class="cu-ctx-bar"><i class="cu-ctx-fill"></i></span>
-        <span class="cu-ctx-text">上下文 —</span>
-      </span>
-      <!-- 环境健康徽章 + 逐项明细（A-014-1 接出，2026-10-02）
-           为什么放状态栏这一格：这一条本来就是「运行时环境状态」的横向汇总位 ——
-           紧邻的 #status-llm / #status-provider / #status-model / #status-uptime
-           说的都是同一批东西，而 /api/health 查的正是 Ollama 安装 / Python / 模型 /
-           论文库。放在聊天区或设置面板里都会让「环境是否可用」离开它该在的位置。
-           更硬的一条理由：它必须是**静态节点**。assembler.js:188 在装配时就调
-           showHealthBadge()，若把它塞进 components/*.html，注入完成之前界面上仍然
-           是「算好了但什么都没有」；留在 index.html 里则首屏就在。
-           结构用 <details>：没有 open 属性就是默认收起，点 summary 才展开，不需要 JS。
-           ⚠️ #health-results 必须是 summary 的**兄弟**而不是子节点 ——
-              checkHealth() 会整块替换容器的 innerHTML，放进 summary 里会把徽章自己抹掉。 -->
-      <details class="health-panel" id="health-panel">
-        <!-- 初始文案不宣称任何环境状态：showHealthBadge() 跑完之前，
-             这里显示的就是中性灰的「检查中」，不是绿色。 -->
-        <summary class="health-badge unknown" id="health-badge" title="点击展开逐项检查结果">… 环境检查中</summary>
-        <div class="health-results" id="health-results"></div>
-      </details>
-      <span class="status-spacer"></span>
-      <span class="status-item" id="status-uptime">uptime: -</span>
-      <span class="status-item" id="status-theme">theme: light</span>
-      <button type="button" class="status-item status-version" id="status-version" title="软件版本与自动更新设置" onclick="openSettings('about')">v1.2.0</button>
-    </footer>
+
   </div>
 
   <!-- JS 模块 (只引用真实存在的脚本,404 引用已清理) -->
@@ -736,6 +723,8 @@
   <script src="/static/js/superagent-console.js" defer></script>
   <script src="/static/js/quota-command-center.js" defer></script>
   <script src="/static/js/subagent-squad-studio.js" defer></script>
+  <script src="/static/js/vector-diagram.js" defer></script>
+  <script src="/static/js/clawsgo-skills.js" defer></script>
   <script src="/static/js/asset-studio.js" defer></script>
   <script src="/static/js/migration-hub.js" defer></script>
   <script src="/static/js/harness-editor.js" defer></script>
@@ -761,6 +750,7 @@
   <script src="/static/js/agent-permissions.js" defer></script>
   <script src="/static/js/project-workspace-v2.js" defer></script>
   <script src="/static/js/brainstorm-canvas.js" defer></script>
+  <script src="/static/js/conversation-map.js" defer></script>
   <script src="/static/js/onboarding.js" defer></script>
   <script src="/static/js/settings-search.js" defer></script>
   <script src="/static/js/quick-guide.js" defer></script>

@@ -1,6 +1,6 @@
 # Nexus · Research Assistant — 科研人的本地第二大脑
 
-[![Release](https://img.shields.io/badge/release-v1.2.0-163A6B.svg)](https://github.com/Canyon-netizen/assistant/releases)
+[![Release](https://img.shields.io/badge/release-v1.3.0-163A6B.svg)](https://github.com/Canyon-netizen/assistant/releases)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
 [![Website](https://img.shields.io/badge/website-GitHub%20Pages-0EA5E9.svg)](https://canyon-netizen.github.io/assistant/)
@@ -161,7 +161,7 @@ make test-frontend
 
 | 文档 | 说明 |
 |------|------|
-| [CHANGELOG.md](./CHANGELOG.md) | 各版本完整变更记录（当前最新 `v1.2.0`） |
+| [CHANGELOG.md](./CHANGELOG.md) | 各版本完整变更记录（当前最新 `v1.3.0`） |
 | [ROADMAP.md](./ROADMAP.md) | 项目阶段里程碑与长期路线图 |
 | [packaging/macos/INSTALL.md](./packaging/macos/INSTALL.md) | macOS 安装包使用与排障说明 |
 | [docs/knowledge/ledger.md](./docs/knowledge/ledger.md) | **项目账本**：现状、实测结论、已知技术债与演进记录 |

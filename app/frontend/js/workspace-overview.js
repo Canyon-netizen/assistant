@@ -3,9 +3,9 @@
   'use strict';
   const el = id => document.getElementById(id);
   const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const state = {open:false, activity:'home', sessionId:null, title:'新对话', sessions:[]};
+  const state = {open:false, activity:'chat', sessionId:null, title:'新对话', sessions:[]};
   let initialized = false, overviewRequest, conversationRequest;
-  const key = 'ra_overview_open_v1';
+  const key = 'ra_overview_open_v2';
   async function read(url, signal) {
     const response = await fetch(url, {signal});
     if (!response.ok) throw Error(`HTTP ${response.status}`);
@@ -18,7 +18,7 @@
   }
   function updateBreadcrumb() {
     const project = window.ProjectContext?.getActiveProject?.();
-    const names = {home:'今天',projects:'我的项目',history:'全部历史对话',reading:'文献与精读',papers:'知识库',skills:'技能与插件',files:'本地文件',discovery:'每日发现',ideas:'构思',studio:'工作台',workflows:'工作流',proactive:'主动助手'};
+    const names = {home:'今天',projects:'我的项目',history:'对话历史',reading:'文献与精读',papers:'知识库',skills:'能力中心',files:'本地文件',discovery:'每日发现',ideas:'构思',studio:'工作台',workflows:'工作流',proactive:'主动助手',brainstorm:'思维风暴'};
     const node = el('workspace-breadcrumb');
     if (!node) return;
     if (state.activity === 'chat') {
@@ -31,21 +31,19 @@
       if (current) {
         if (current.project_id) {
           const allProjects = window.ProjectContext?.getProjects?.() || window.ProjectContext?.getActiveProjects?.() || [];
-          const bound = allProjects.find(p => p.id === current.project_id);
-          node.textContent = `${bound?.title || bound?.name || project?.name || project?.title || '科研工作区'} / ${state.title}`;
-        } else {
-          node.textContent = `独立对话 / ${state.title}`;
-        }
+          const bound = allProjects.find(p => p.id === current.project_id) || (project?.id === current.project_id ? project : null);
+          const projectTitle = bound?.title || bound?.name;
+          node.textContent = projectTitle ? projectTitle + ' / ' + state.title : state.title;
+        } else node.textContent = state.title;
         return;
       }
-      node.textContent = `${project?.name || project?.title || '科研工作区'} / ${state.title}`;
+      node.textContent = state.title;
       return;
     }
-    if (state.activity === 'history') {
-      node.textContent = `科研工作区 / ${names.history}`;
-      return;
-    }
-    node.textContent = `${project?.name || project?.title || '科研工作区'} / ${names[state.activity] || '工作区'}`;
+    const projectName = project?.name || project?.title;
+    const title = names[state.activity] || '工作区';
+    node.textContent = projectName && ['reading','ideas','studio','workflows'].includes(state.activity)
+      ? `${projectName} / ${title}` : title;
   }
   async function refreshConversations() {
     conversationRequest?.abort();
@@ -93,7 +91,7 @@
         const isPinned = Boolean(row.pinned);
         return `<div role="listitem" class="shell-conversation${row.id === state.sessionId ? ' is-active' : ''}${isPinned ? ' is-pinned' : ''}"><button type="button" data-sid="${escapeHtml(row.id)}" ${row.id === state.sessionId ? 'aria-current="true"' : ''} title="${escapeHtml(row.title)}">${isPinned ? '<span class="shell-pin-mark" aria-hidden="true">📌</span>' : ''}${row.origin === 'autoresearch' || row.autoresearch ? '<span class="shell-autoresearch-badge">AutoResearch</span>' : ''}<span>${escapeHtml(row.title || '新对话')}</span><time>${relative(row.updated_at || row.created_at)}</time></button><div class="shell-conv-actions"><button type="button" class="shell-conversation-pin${isPinned ? ' is-pinned' : ''}" data-pin="true" data-pinned="${isPinned}" data-sid="${escapeHtml(row.id)}" title="${isPinned ? '取消置顶' : '置顶对话'}" aria-label="${isPinned ? '取消置顶' : '置顶对话'}">📌</button><button type="button" class="shell-conversation-archive" data-archive="true" data-archived="false" data-sid="${escapeHtml(row.id)}" title="归档对话" aria-label="归档对话">📦</button><button type="button" class="shell-conversation-assign" data-assign="true" data-sid="${escapeHtml(row.id)}" title="归类到项目" aria-label="归类到项目">↗</button><button type="button" class="shell-conversation-delete" data-sid="${escapeHtml(row.id)}" data-delete="true" aria-label="删除对话">×</button></div></div>`;
       };
-      host.innerHTML = rows.slice(0, 10).map(renderRow).join('');
+      host.innerHTML = rows.slice(0, 6).map(renderRow).join('');
       updateBreadcrumb();
     } catch (error) {
       if (error.name !== 'AbortError' && el('sidebar-conversations-list')) el('sidebar-conversations-list').textContent = '暂时无法读取对话';
@@ -199,25 +197,7 @@
   }
   function mountArchivedEntries() {
     if (typeof document.createElement !== 'function') return;
-    // 1) 在「我的项目」右侧挂载轻量筛选/已归档按钮（对齐参考图 Customize Sidebar 图标位）
-    const projHead = el('act-projects')?.closest?.('.shell-nav-section-head');
-    if (projHead && !el('sidebar-archived-convs-btn')) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.id = 'sidebar-archived-convs-btn';
-      btn.className = 'shell-nav-inline-action';
-      btn.title = '查看已归档对话与历史记录';
-      btn.setAttribute('aria-label', '查看已归档对话');
-      btn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M7 12h10M10 17h4"/></svg>';
-      btn.addEventListener('click', () => openArchivedConversations());
-      const newProjBtn = el('sidebar-new-project-btn');
-      if (newProjBtn && typeof projHead.insertBefore === 'function') {
-        projHead.insertBefore(btn, newProjBtn);
-      } else {
-        projHead.appendChild(btn);
-      }
-    }
-    // 2) 在「设置 → 通用」补充「已归档对话」入口，确保无项目或折叠侧栏时同样可达
+    // 保留设置搜索里的归档入口，主界面入口位于「更多」。
     const tabGeneral = el('tab-general');
     if (tabGeneral && !el('settings-archived-convs-row')) {
       const row = document.createElement('div');
@@ -269,13 +249,34 @@
     finally { classifying = false; }
   }
   function setOpen(open) {
+    const wasOpen = state.open;
     state.open = !!open;
     document.body.classList.toggle('overview-collapsed', !state.open);
     if (el('workspace-overview')) el('workspace-overview').hidden = !state.open;
     el('workspace-overview-toggle')?.setAttribute('aria-expanded', String(state.open));
     try { localStorage.setItem(key, String(state.open)); } catch {}
+    if (state.open && !wasOpen) refresh();
+    if (!state.open) overviewRequest?.abort();
   }
-  function toggle(open) { setOpen(typeof open === 'boolean' ? open : !state.open); }
+  function toggle(open = !state.open) {
+    const overview = el('workspace-overview');
+    const focusInPanel = overview?.contains?.(document.activeElement);
+    if (open && window.CopilotDrawer?.isOpen?.()) window.CopilotDrawer.close();
+    if (open && window.matchMedia?.('(max-width: 768px)')?.matches
+        && window.ResearchShell?.isSidebarCollapsed?.() === false) {
+      window.ResearchShell.toggleSidebar();
+    }
+    setOpen(open);
+    if (open) overview?.focus?.();
+    else if (focusInPanel) el('workspace-overview-toggle')?.focus?.();
+  }
+  function openDiagnostics() {
+    toggle(true);
+    const diagnostics = el('workspace-diagnostics');
+    if (!diagnostics) return;
+    diagnostics.open = true;
+    diagnostics.querySelector('summary')?.focus?.();
+  }
   function item(title, action, subtitle='') {
     return `<button type="button" class="wo-item" data-overview-action="${action}"><span>${escapeHtml(title)}${subtitle ? `<small>${escapeHtml(subtitle)}</small>` : ''}</span></button>`;
   }
@@ -298,8 +299,8 @@
     if (initialized) return;
     initialized = true;
     let stored; try { stored = localStorage.getItem(key); } catch {}
-    setOpen(stored === 'true' || stored === 'false' ? stored === 'true' : window.innerWidth >= 1024);
-    state.activity = document.body.dataset.activeView || 'home';
+    setOpen(stored === 'true');
+    state.activity = document.body.dataset.activeView || window.Chat?.currentView || 'chat';
     el('sidebar-conversations-list')?.addEventListener('click', event => {
       const button = event.target.closest('button');
       if (!button) return;
@@ -318,14 +319,19 @@
       if (action === 'approvals') window.SuperAgentConsole?.open?.();
       if (action === 'schedules') window.QuotaCommandCenter?.open?.({initialTab:'schedules'});
     });
-    window.addEventListener('activity-changed', event => { state.activity = event.detail?.name || 'home'; updateBreadcrumb(); });
+    el('workspace-overview')?.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      toggle(false);
+    });
+    window.addEventListener('activity-changed', event => { state.activity = event.detail?.name || 'chat'; updateBreadcrumb(); });
     window.addEventListener('ra:project-changed', () => { updateBreadcrumb(); refreshConversations(); });
     window.addEventListener('ra:projects-updated', refreshConversations);
     window.addEventListener('ra:session-changed', event => { state.sessionId = event.detail?.sessionId ?? null; state.title = event.detail?.title || (state.sessionId ? state.title : '新对话'); updateBreadcrumb(); refreshConversations(); });
     document.addEventListener?.('ra:assembled', () => mountArchivedEntries());
     mountArchivedEntries();
-    updateBreadcrumb(); refreshConversations(); refresh();
+    updateBreadcrumb(); refreshConversations();
   }
-  window.WorkspaceOverview = {assignSessionToProject,pinSession,archiveSession,openArchivedConversations,showArchiveToast,hideArchiveToast,openAssignPicker,promptAssignSession:openAssignPicker,autoClassifyConversations,init,refresh,refreshConversations,toggle,setOpen,updateBreadcrumb,getState:() => ({...state,sessions:[...state.sessions]})};
+  window.WorkspaceOverview = {assignSessionToProject,pinSession,archiveSession,openArchivedConversations,showArchiveToast,hideArchiveToast,openAssignPicker,promptAssignSession:openAssignPicker,autoClassifyConversations,init,refresh,refreshConversations,toggle,setOpen,openDiagnostics,updateBreadcrumb,getState:() => ({...state,sessions:[...state.sessions]})};
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded',init,{once:true}); else init();
 })();

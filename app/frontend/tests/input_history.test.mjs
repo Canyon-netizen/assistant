@@ -171,9 +171,8 @@ test('切会话会清空历史（范围限定为本会话）', () => {
   const li = SRC.indexOf('async function loadSession(id) {');
   const ls = SRC.slice(li, li + 400);
   assert.match(ls, /_resetInputHistory\(true\)/, 'loadSession 没有清空历史');
-  const ci = SRC.indexOf('async function createNewSession() {');
-  const cs = SRC.slice(ci, ci + 900);
-  assert.match(cs, /_resetInputHistory\(true\)/,
+  const cs = SRC.match(/^  async function createNewSession\(\) \{\n([\s\S]*?)^  \}/m)?.[1];
+  assert.match(cs ?? '', /\} else \{\s*(?:\/\/[^\n]*\n\s*)*_resetInputHistory\(true\)/,
     'createNewSession 的 else 分支没清空（loadSession 分支会顺带清，但 else 不经过它）');
 });
 

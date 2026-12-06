@@ -137,7 +137,7 @@ function wizard(overrides) {
   };
 }
 
-test('今天页头打开向导和使用指南，指南按钮切到 IM 机器人设置', async () => {
+test('今天页头打开使用指南，指南可启动首次配置和 IM 机器人设置', async () => {
   const h = makePage(`<div id="research-home"></div><div id="onboarding-modal"></div>
     <div class="settings-tabs"><button data-tab="im-bot">IM 机器人</button></div>`);
   const calls = [];
@@ -153,22 +153,23 @@ test('今天页头打开向导和使用指南，指南按钮切到 IM 机器人�
   await h.context.ResearchShell.refresh();
   const actions = h.el('research-home').querySelector('.shell-head-actions').querySelectorAll('[data-home-action]');
   const homeButton = name => actions.find(node => node.dataset.homeAction === name);
-  assert.equal(homeButton('onboarding').textContent, '✨ 新手配置');
-  await h.click(homeButton('onboarding'));
-  assert.deepEqual(calls, ['onboarding']);
-  h.el('onboarding-modal').remove();
-  await h.click(homeButton('onboarding'));
-  assert.match(h.el('shell-toast').textContent, /前往设置/);
-  assert.deepEqual(calls, ['onboarding']);
-
-  assert.equal(homeButton('quick-guide').textContent, '? 使用指南');
+  assert.equal(homeButton('onboarding'), undefined);
+  assert.equal(homeButton('quick-guide').textContent, '使用指南');
   await h.click(homeButton('quick-guide'));
   assert.equal(h.context.QuickGuide.isOpen(), true);
-  const card = h.el('ra-guide-panel-0').querySelector('.ra-guide-task-card');
-  const buttons = card.querySelectorAll('button');
-  assert.deepEqual(buttons.map(node => node.textContent),
+  const buttons = () => h.el('ra-guide-panel-0').querySelector('.ra-guide-task-card').querySelectorAll('button');
+  assert.deepEqual(buttons().map(node => node.textContent),
     ['运行首次配置向导', '打开模型设置', '文件索引', '飞书扫码一键配置']);
-  await h.click(buttons[3]);
+  await h.click(buttons()[0]);
+  assert.equal(h.context.QuickGuide.isOpen(), false);
+  assert.deepEqual(calls, ['onboarding']);
+  h.el('onboarding-modal').remove();
+  await h.click(homeButton('quick-guide'));
+  await h.click(buttons()[0]);
+  assert.match(h.el('shell-toast').textContent, /打开模型设置/);
+  assert.deepEqual(calls, ['onboarding']);
+  await h.click(homeButton('quick-guide'));
+  await h.click(buttons()[3]);
   assert.equal(h.context.QuickGuide.isOpen(), false);
   assert.deepEqual(calls, ['onboarding', 'settings', 'im-bot']);
 });

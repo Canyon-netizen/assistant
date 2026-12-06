@@ -45,7 +45,7 @@ def _patterns(version, build):
         'packaging/windows/app.iss': [(r'(^#define MyAppVersion ")([^"\n]*)(")', version)],
         'app/frontend/index.html': [
             (rf'(<button\b[^>]*\bid="{element}"[^>]*>v)([^<]*)(</button>)', version)
-            for element in ('shell-app-version', 'status-version')],
+            for element in ('status-version',)],
         'packaging/macos/INSTALL.md': [(r'(\| 版本 \| `)([^`]*)(` \|)', version)],
     }
 

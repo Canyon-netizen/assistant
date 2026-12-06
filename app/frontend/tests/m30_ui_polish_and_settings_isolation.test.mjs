@@ -88,15 +88,14 @@ test('设置关闭按钮独立于标签切换，通用页保留有样式的配�
   assert.equal(onboarding.onclick, 'closeSettings(); openOnboarding();');
 });
 
-test('博客卡片底部动作齐平，状态栏有全宽顶边框和独立层级', () => {
+test('博客卡片底部动作齐平，运行详情使用右栏的可换行布局', () => {
   const css = read('css/research-shell.css');
   const actions = css.match(/^\.shell-blog-actions\s*\{([^}]+)\}/m)[1];
   assert.match(actions, /margin-top:\s*auto;/);
   assert.match(actions, /padding-top:\s*6px;/);
   const statusbar = css.match(/#statusbar\s*\{([^}]+)\}/)[1];
-  assert.match(statusbar, /grid-column:\s*1\s*\/\s*-1;/);
-  assert.match(statusbar, /border-top:\s*1px solid var\(--border\);/);
-  assert.match(statusbar, /background:\s*var\(--bg-surface, var\(--bg-elevated\)\);/);
-  assert.match(statusbar, /position:\s*relative;/);
-  assert.match(statusbar, /z-index:\s*var\(--z-sticky\);/);
+  assert.match(statusbar, /display:\s*grid;/);
+  assert.match(statusbar, /overflow-wrap:\s*anywhere;/);
+  assert.match(statusbar, /white-space:\s*normal;/);
+  assert.match(read('index.html'), /<details[^>]+id="workspace-diagnostics"[^>]*>\s*<summary>运行详情<\/summary>\s*<footer id="statusbar">/);
 });

@@ -20,14 +20,17 @@ import random
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import tempfile
 import threading
 import time
+from collections.abc import Mapping, MutableMapping
 from contextlib import closing, suppress
 from pathlib import Path
 from queue import Empty, Queue
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from core.academic_prompts import RESEARCH_ASSISTANT_IDENTITY_PROMPT, build_research_assistant_identity_prompt
 
@@ -306,6 +309,91 @@ _SAFE_ENV_KEYS = frozenset({
 
 
 _EXISTING_FILE_ENV_KEYS = frozenset({"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"})
+_PROXY_ENV_KEYS = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"})
+_DETACHED_EXISTING_FILE_ENV_KEYS = frozenset({
+    "SSL_CERT_FILE",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "NODE_EXTRA_CA_CERTS",
+    "AWS_CA_BUNDLE",
+    "PIP_CERT",
+    "GIT_SSL_CAINFO",
+    "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
+    "npm_config_cafile",
+})
+_LOOPBACK_HOST_MAP = {"127.0.0.1": "127.0.0.1", "localhost": "localhost", "::1": "::1"}
+_DEFAULT_PROXY_PORTS = {"http": 80, "https": 443, "socks4": 1080, "socks4a": 1080, "socks5": 1080, "socks5h": 1080}
+
+
+def _parse_loopback_proxy(raw_value: Any) -> Optional[Tuple[str, int]]:
+    """仅解析指向本机回环地址的代理端点；外部代理返回 None 以免发起额外探测。"""
+    text = str(raw_value or "").strip()
+    if not text:
+        return None
+    normalized = text if "://" in text else f"http://{text}"
+    try:
+        parts = urlsplit(normalized)
+    except ValueError:
+        return None
+    canonical_host = _LOOPBACK_HOST_MAP.get((parts.hostname or "").strip().lower())
+    if canonical_host is None:
+        return None
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    if port is None:
+        port = _DEFAULT_PROXY_PORTS.get((parts.scheme or "").strip().lower())
+    if type(port) is not int or not 1 <= port <= 65535:
+        return None
+    return canonical_host, port
+
+
+def _is_dead_loopback_proxy(
+    raw_value: Any,
+    *,
+    timeout_s: float = 0.15,
+    cache: Optional[Dict[Tuple[str, int], bool]] = None,
+) -> bool:
+    """判断本机回环代理端口是否已关闭；非回环代理返回 False。"""
+    endpoint = _parse_loopback_proxy(raw_value)
+    if endpoint is None:
+        return False
+    if cache is not None and endpoint in cache:
+        return cache[endpoint]
+    dead = False
+    try:
+        with closing(socket.create_connection(endpoint, timeout=timeout_s)):
+            dead = False
+    except OSError:
+        dead = True
+    if cache is not None:
+        cache[endpoint] = dead
+    return dead
+
+
+def prune_stale_proxy_env(env: MutableMapping[str, str], *, timeout_s: float = 0.15) -> List[str]:
+    """清理已失效的本机回环代理与不存在的临时 CA 证书环境变量，返回被清理的变量名列表。"""
+    removed: List[str] = []
+    probe_cache: Dict[Tuple[str, int], bool] = {}
+    for key in list(env.keys()):
+        if key in _DETACHED_EXISTING_FILE_ENV_KEYS:
+            candidate = str(env.get(key) or "").strip()
+            if not candidate or not os.path.isfile(candidate):
+                env.pop(key, None)
+                removed.append(key)
+        elif key in _PROXY_ENV_KEYS:
+            if _is_dead_loopback_proxy(env.get(key), timeout_s=timeout_s, cache=probe_cache):
+                env.pop(key, None)
+                removed.append(key)
+    return sorted(removed)
+
+
+def sanitize_subprocess_env(base_env: Optional[Mapping[str, str]] = None, *, timeout_s: float = 0.15) -> Dict[str, str]:
+    """构造脱离会话子进程使用的环境副本，剔除失效的本机回环代理与缺失 CA 证书路径。"""
+    cleaned = dict(os.environ if base_env is None else base_env)
+    prune_stale_proxy_env(cleaned, timeout_s=timeout_s)
+    return cleaned
 
 
 def build_agent_env(provider: str = "") -> Dict[str, str]:
@@ -317,12 +405,15 @@ def build_agent_env(provider: str = "") -> Dict[str, str]:
         allowed_creds = frozenset(name for names in _PROVIDER_CREDENTIALS.values() for name in names)
 
     env: Dict[str, str] = {}
+    proxy_cache: Dict[Tuple[str, int], bool] = {}
     for name, value in os.environ.items():
         if name in _SAFE_ENV_KEYS or name.startswith("LC_") or name in allowed_creds:
             if name in _EXISTING_FILE_ENV_KEYS:
                 candidate = str(value or "").strip()
                 if not candidate or not os.path.isfile(candidate):
                     continue
+            if name in _PROXY_ENV_KEYS and _is_dead_loopback_proxy(value, cache=proxy_cache):
+                continue
             env[name] = value
 
     current = env.get("PATH", "")
@@ -1545,6 +1636,7 @@ class CLIAgentClient:
         user: str,
         *,
         max_tokens: Optional[int] = None,
+        reasoning_effort: Optional[str] = None,
         stream_control: Any = None,
         cancel_event: Optional[threading.Event] = None,
         track_usage: bool = True,
@@ -1586,6 +1678,9 @@ class CLIAgentClient:
                 ]
                 if self.custom_model:
                     cmd += ["-m", self.custom_model]
+                eff = str(reasoning_effort or "").strip().lower()
+                if eff in ("low", "medium", "high", "xhigh", "max"):
+                    cmd += ["-c", f'model_reasoning_effort="{eff}"']
                 cmd.append("-")
                 use_last_file = True
 
@@ -1771,8 +1866,9 @@ class CLIAgentClient:
                     raise
                 # exec 生成自己的完整回复和用量，只在本轮尚未交付任何片段时切换。
                 try:
+                    effort_args = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
                     yield from self._iter_invoke(system, user, max_tokens=max_tokens, track_usage=track_usage,
-                                                 stream_control=stream_control, cancel_event=cancel_event)
+                                                 stream_control=stream_control, cancel_event=cancel_event, **effort_args)
                     return
                 except RuntimeError as exec_exc:
                     exec_category, _ = _classify_codex_failure(str(exec_exc))
@@ -1839,7 +1935,8 @@ class CLIAgentClient:
                 thought.append(event["thinking"])
         usage_args = {} if track_usage else {"track_usage": False}
         cancel_args = {} if cancel_event is None else {"cancel_event": cancel_event}
-        return self._invoke(system, user, max_tokens=max_tokens, **usage_args, **cancel_args)
+        effort_args = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
+        return self._invoke(system, user, max_tokens=max_tokens, **usage_args, **cancel_args, **effort_args)
 
     def iter_chat_full(
         self,
@@ -1892,14 +1989,19 @@ class CLIAgentClient:
                 dynamic_tools=dynamic_tools, tool_executor=tool_executor,
             )
             return
+        effort_args = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
         yield from self._iter_invoke(system, user, max_tokens=max_tokens, track_usage=track_usage,
-                                     stream_control=stream_control, cancel_event=cancel_event)
+                                     stream_control=stream_control, cancel_event=cancel_event, **effort_args)
 
-    def _iter_invoke(self, system, user, *, max_tokens, track_usage, stream_control, cancel_event):
+    def _iter_invoke(
+        self, system, user, *, max_tokens, track_usage, stream_control, cancel_event, reasoning_effort=None,
+    ):
         usage_args = {} if track_usage else {"track_usage": False}
         cancel_args = {} if cancel_event is None else {"cancel_event": cancel_event}
+        effort_args = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
         result = self._invoke(
-            system, user, max_tokens=max_tokens, stream_control=stream_control, **usage_args, **cancel_args,
+            system, user, max_tokens=max_tokens, stream_control=stream_control,
+            **usage_args, **cancel_args, **effort_args,
         )
         if result.get("stop_reason") == "cancelled":
             yield {

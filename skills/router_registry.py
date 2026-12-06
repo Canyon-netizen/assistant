@@ -568,6 +568,12 @@ class SkillRouterRegistry:
                 print(f"[router_registry] No runnable entry: {module_name}",
                       file=sys.stderr)
 
+        if skills_path.resolve() == Path(__file__).resolve().parent:
+            # 研究示例的界面说明与运行函数使用同一份定义。
+            from core.assets.clawsgo_local import register_workflows
+
+            if register_workflows(self):
+                count += 1
         return count
 
     # ────────── 持久化 ──────────
@@ -649,7 +655,7 @@ def init_router_registry(force: bool = False) -> SkillRouterRegistry:
     reg = get_router_registry()
 
     # 尝试从 JSON 加载
-    if not force:
+    if not force and not reg.list_skills():
         if reg.load():
             print("[router_registry] Loaded from registry.json")
 

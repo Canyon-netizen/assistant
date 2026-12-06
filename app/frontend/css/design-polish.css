@@ -273,12 +273,12 @@
 
     :root[data-uh-overview="left"] body:not(.overview-collapsed):not(.copilot-docked) #app {
       grid-template-columns: var(--cursor-sidebar-width, 244px) var(--overview-width, 264px) minmax(0, 1fr);
-      grid-template-areas: "activity overview main" "status status status";
+      grid-template-areas: "activity overview main";
     }
 
     :root[data-uh-overview="left"] body.shell-sidebar-collapsed:not(.overview-collapsed):not(.copilot-docked) #app {
       grid-template-columns: 0px var(--overview-width, 264px) minmax(0, 1fr);
-      grid-template-areas: "activity overview main" "status status status";
+      grid-template-areas: "activity overview main";
     }
 
     :root[data-uh-overview="left"] #workspace-overview {

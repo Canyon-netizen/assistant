@@ -1003,7 +1003,9 @@ def _supported_cache_mode(requested):
 
 
 def _spawn_detached(command, log_path):
-    popen_kwargs = dict(stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT, shell=False)
+    from core.cli_agents import sanitize_subprocess_env
+
+    popen_kwargs = dict(stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT, shell=False, env=sanitize_subprocess_env())
     if _is_windows():
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         if flags:

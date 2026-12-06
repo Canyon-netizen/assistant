@@ -112,13 +112,11 @@ test('★ 两处空态标签都不许说「常用」', () => {
   }
 });
 
-test('★ 两处空态标签必须都叫「可调用 skill」', () => {
-  // ⚠ 两份副本：index.html 的静态空态 + chat.js 运行时生成的那份。
-  //   只改一处 ⇒ 「首次打开」与「清空会话后」界面不一致。
-  assert.equal((INDEX_CODE.match(/stat-label">可调用 skill</g) || []).length, 1,
-    'index.html 里的空态标签不是「可调用 skill」');
-  assert.equal((CHAT_CODE.match(/stat-label">可调用 skill</g) || []).length, 1,
-    'chat.js 生成的空态标签不是「可调用 skill」');
+test('技能总数只在工作区运行详情显示一次', () => {
+  const diagnostics = INDEX_CODE.match(/id="workspace-diagnostics"[\s\S]*?<\/footer>/)?.[0];
+  assert.match(diagnostics, /<dt>可调用技能<\/dt><dd id="stat-skill">/);
+  assert.equal((INDEX_CODE.match(/id="stat-skill"/g) || []).length, 1);
+  assert.doesNotMatch(CHAT_CODE, /id="stat-skill"/);
 });
 
 test('★ 统计卡不再用 KNOWN_SKILLS.length 当总数', () => {
@@ -132,9 +130,9 @@ test('★ 统计卡不再用 KNOWN_SKILLS.length 当总数', () => {
 
 // ═════════════ ② 数字来自注册表，不是常量 ═════════════
 
-const STATS_FN = cutFn(CHAT, 'async function loadEmptyStats');
+const STATS_FN = cutFn(CHAT, 'async function loadWorkspaceStats');
 
-/** 真跑 loadEmptyStats，喂假的 fetch；返回 stat-skill 最后被设成什么。 */
+/** 真跑 loadWorkspaceStats，喂假的 fetch；返回 stat-skill 最后被设成什么。 */
 async function runStats(responses) {
   const calls = [];
   const fetchStub = async (url) => {
@@ -149,7 +147,7 @@ async function runStats(responses) {
   const setStat = (id, val) => { els[id] = els[id] || { textContent: '' }; els[id].textContent = val; };
   const quietConsole = { warn() {}, log() {}, error() {} };
   const DateStub = Date;
-  // 注入自由变量：loadEmptyStats 引用了模块级 el / _setStat / _fmtCount /
+  // 注入自由变量：loadWorkspaceStats 引用了模块级 el / _setStat / _fmtCount /
   // fetch / console / Date。不注入就是 ReferenceError，表现为「所有用例一起红」。
   const fn = new Function('fetch', 'el', '_setStat', '_fmtCount', 'console', 'Date',
     'return ' + STATS_FN)(fetchStub, elStub, setStat, cutFn(CHAT, 'function _fmtCount').includes('return')

@@ -4,12 +4,13 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import threading
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
 from app.backend.security import require_local_origin
@@ -30,6 +31,8 @@ from core.assets import (
     preview_import_file,
     write_exported_files,
 )
+from core.assets.archives import export_skill_archive, preview_skill_archive
+from core.assets.schema import MAX_SKILL_FILES_BYTES
 
 _STORE_LOCK = threading.Lock()
 _STORE: Optional[AssetStore] = None
@@ -126,7 +129,7 @@ class ExportWriteRequest(BaseModel):
 
 
 def _http_err(exc: Exception) -> HTTPException:
-    if isinstance(exc, AssetConflictError):
+    if isinstance(exc, (AssetConflictError, FileExistsError)):
         return HTTPException(status_code=409, detail=str(exc))
     if isinstance(exc, AssetSecurityError):
         return HTTPException(status_code=403, detail=str(exc))
@@ -276,7 +279,7 @@ def register_assets_routes(
             return list(session_loader(session_id))
         from app.backend.session import get_store as get_session_store
 
-        session = get_session_store().get_session(session_id)
+        session = get_session_store().load(session_id)
         if not session:
             raise HTTPException(status_code=404, detail="对话会话不存在")
         return list(session.get("messages") or [])
@@ -314,6 +317,66 @@ def register_assets_routes(
             "items": found,
             "count": len(found),
         }
+
+    @router.get("/research-tools")
+    async def research_tools() -> Dict[str, Any]:
+        from core.assets.research_tools import list_research_tools
+
+        return {"status": "ok", "items": await asyncio.to_thread(list_research_tools)}
+
+    @router.get("/clawsgo-skills")
+    async def clawsgo_skills() -> Dict[str, Any]:
+        from core.assets.clawsgo_local import workflow_catalog
+
+        return {"status": "ok", **await asyncio.to_thread(workflow_catalog)}
+
+    @router.post("/import/skill-archive", dependencies=[Depends(require_local_origin)])
+    async def import_skill_archive(
+        request: Request,
+        selection: str = Query("", max_length=240),
+        expected_hash: str = Query("", max_length=64),
+        conflict_policy: Literal["reject", "rename", "overwrite", "skip"] = Query("reject"),
+    ) -> Dict[str, Any]:
+        data = bytearray()
+        async for chunk in request.stream():
+            if len(data) + len(chunk) > MAX_SKILL_FILES_BYTES:
+                raise HTTPException(413, "技能 ZIP 超过 256 KiB")
+            data.extend(chunk)
+        try:
+            previews = await asyncio.to_thread(preview_skill_archive, bytes(data))
+            if not selection:
+                return {"status": "ok", "items": [
+                    {"selection": path, "asset_id": preview.asset.asset_id,
+                     "name": preview.asset.name, "description": preview.asset.description,
+                     "body": preview.asset.body if preview.can_commit else "",
+                     "files": sorted(preview.asset.files), "can_commit": preview.can_commit,
+                     "warnings": preview.warnings, "secret_findings": preview.secret_findings,
+                     "hash": preview.asset.content_sha256}
+                    for path, preview in previews.items()
+                ]}
+            preview = previews.get(selection)
+            if preview is None or preview.asset.content_sha256 != expected_hash:
+                raise AssetConflictError("技能包已变更，请重新预览")
+            result = await asyncio.to_thread(get_store().commit_preview, preview, conflict_policy=conflict_policy)
+            return {"status": "ok", **result}
+        except Exception as exc:
+            raise _http_err(exc) from exc
+
+    @router.get("/skill/{asset_id}/archive", dependencies=[Depends(require_local_origin)])
+    async def download_skill_archive(asset_id: str):
+        try:
+            asset = await asyncio.to_thread(get_store().get, "skill", asset_id)
+            archive = await asyncio.to_thread(export_skill_archive, asset) if asset is not None else None
+        except Exception as exc:
+            raise _http_err(exc) from exc
+        if asset is None or archive is None:
+            raise HTTPException(404, "技能不存在")
+        safe_filename = re.sub(r"[^A-Za-z0-9._-]", "_", asset.asset_id) or "skill"
+        return Response(
+            archive,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{safe_filename}.zip"'},
+        )
 
     @router.post("/import/preview", dependencies=[Depends(require_local_origin)])
     async def import_preview(body: PreviewImportRequest) -> Dict[str, Any]:

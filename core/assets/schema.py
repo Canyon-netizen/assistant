@@ -1,6 +1,8 @@
 """统一资产契约与有界、安全的内容解析。"""
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import re
@@ -11,6 +13,8 @@ import yaml
 
 ASSET_SCHEMA_VERSION = 1
 MAX_ASSET_BYTES = 512 * 1024
+MAX_SKILL_FILES_BYTES = 256 * 1024
+MAX_SKILL_FILES = 100
 
 
 class AssetError(ValueError):
@@ -64,11 +68,15 @@ class AssetPackage:
     content_sha256: str = ''
     created_at: str = ''
     updated_at: str = ''
+    files: dict[str, str | dict[str, str]] = field(default_factory=dict)
 
     def __post_init__(self):
         validate_asset_id(self.asset_id)
         if self.kind not in ('skill', 'workflow') or self.schema_version != 1:
             raise AssetValidationError('资产类型或版本无效')
+        if self.kind == 'workflow' and self.files:
+            raise AssetValidationError('只有技能可包含配套文件')
+        validate_skill_files(self.files)
         if not self.permissions:
             self.permissions = asdict(AssetPermissions(
                 'prompt_instruction' if self.kind == 'skill' else 'workflow_dag'))
@@ -83,12 +91,48 @@ def validate_asset_id(value: str) -> str:
 def canonical_asset_hash(data: dict) -> str:
     excluded = {'content_sha256', 'created_at', 'updated_at', 'lifecycle_state',
                 'enabled', 'authorized', 'validation_receipt'}
+    if not data.get('files'):
+        excluded.add('files')
     try:
         raw = json.dumps({k: v for k, v in data.items() if k not in excluded},
                          sort_keys=True, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
     except (ValueError, TypeError) as exc:
         raise AssetValidationError('资产不是有效 JSON') from exc
     return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def validate_skill_file_path(path: str) -> str:
+    if (not isinstance(path, str) or not path or len(path) > 240
+            or re.search(r'[:\\\x00-\x1f\x7f]', path)
+            or any(part in ('', '.', '..') for part in path.split('/'))):
+        raise AssetSecurityError('技能配套文件的相对路径无效')
+    return path
+
+
+def skill_file_bytes(content: str | dict[str, str]) -> bytes:
+    if isinstance(content, str) and '\x00' not in content:
+        return content.encode('utf-8')
+    if isinstance(content, dict) and set(content) == {'base64'}:
+        try:
+            return base64.b64decode(content['base64'], validate=True)
+        except (ValueError, TypeError, binascii.Error):
+            pass
+    raise AssetValidationError('技能配套文件编码无效')
+
+
+def validate_skill_files(files: dict[str, str | dict[str, str]]) -> None:
+    if not isinstance(files, dict) or len(files) > MAX_SKILL_FILES:
+        raise AssetValidationError('技能配套文件清单无效或过大')
+    paths = {'skill.md'}
+    total = 0
+    for path, content in files.items():
+        folded = validate_skill_file_path(path).casefold()
+        if folded in paths or any(p.startswith(folded + '/') or folded.startswith(p + '/') for p in paths):
+            raise AssetSecurityError('技能配套路径存在冲突')
+        paths.add(folded)
+        total += len(skill_file_bytes(content))
+        if total > MAX_SKILL_FILES_BYTES:
+            raise AssetValidationError('技能配套文本超过 256 KiB')
 
 
 SECRET_PATTERNS = {

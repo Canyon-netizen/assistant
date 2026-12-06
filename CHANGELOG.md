@@ -7,6 +7,19 @@ and this project adheres to [Conventional Commits](https://www.conventionalcommi
 
 ---
 
+## [1.3.0] - 2026-12-06 (Nexus v2 工作区与 7860 改版整合、能力中心生态、双层配额调度与安全清零)
+
+### Features
+- **Nexus v2 工作区与 7860 改版整合（#52、#55、#62/#63）**：Project-First 工作区与本机文件夹直连打开（`/api/research-projects/open-folder`）、精简侧栏与对话归档、独立自由思维风暴与双视图交互式脑图画布、任务关联对话与问答主题脑图（`conversation-map.js`）、4 档简明执行权限与可选功能模块开关、对话生成失败统一重试卡与「本轮详情」。
+- **能力中心与本机科研技能生态（#62/#63）**：技能 ZIP 预览/导入/导出与配套文件留存、显式 `/skill` 单轮授权调用、5 项可本机运行的 ClawsGO 科研示例（稳健 OLS、合作网络中心性、Louvain/Leiden 对比、社区交互 HTML、立方和推导）、SVG 矢量流程图与 624 项科研工具/数据目录及本机 Ollama 模型清单。
+- **双层防撞线配额调度与独立 AutoResearch（#49、#59）**：停用全库兜底池改为聚焦课题与新课题发散、支持每 API 5h + 周双层限额调度、三分区 API 自治档案表单与独立对话式 AutoResearch 会话筛选。
+
+### Security & Reliability
+- **批次 3 CodeQL 安全清零（#50、#57）**：前端 XSS/清洗、12 模块路径边界守卫、17 模块正则防回溯、17 路由异常栈脱敏、弱哈希与文件权限收敛，全仓 CodeQL 告警清零（0 Open）。
+- **失效回环代理清理与探测证据加固（#60/#61）**：`core/cli_agents.py` 仅针对本机回环地址快速连通探测并清理失效代理与缺失 CA 变量；`server.py` 启动异步清理、`_spawn_detached` 传入清理后环境、`minimax_quota_daemon.py` 记录超时/错误探测证据；加固技能 ZIP 实际解压字节上限、响应头文件名净化与 `/skill` 路由正则/异常边界。
+
+---
+
 ## [1.2.0] - 2026-12-05 (内置高缓存配额自治推进引擎、安装包全链路闭环与 P1 安全可靠性全面加固)
 
 ### Features

@@ -8,9 +8,9 @@
   const size=s=>Array.from(s).length;
   const url=pid=>'/api/research-projects/'+pid+'/directions';
   const blank=()=>({tag:'',description:'',categories:'',lanes:[''],exclude:''});
-  const fresh=()=>({data:null,working:null,editor:null,baseline:'',editingVersion:null,editRevision:null,ai:false,text:'',materials:new Set(),papers:[],paperMessage:'',message:'',busy:false,ready:false,confirm:false,history:false,historyItem:null,historyMessage:'',create:null});
+  const fresh=()=>({data:null,working:null,editor:null,baseline:'',editingVersion:null,editRevision:null,ai:false,text:'',lastTurn:null,materials:new Set(),papers:[],paperMessage:'',message:'',busy:false,ready:false,confirm:false,history:false,historyItem:null,historyMessage:'',create:null});
   const state=pid=>{if(!stores.has(pid))stores.set(pid,fresh());return stores.get(pid);};
-  const live=c=>current===c&&!c.disposed&&document.getElementById('rp-directions')===c.host;
+  const live=c=>current===c&&!c.disposed&&document.getElementById(c.host.id||'rp-directions')===c.host;
   function time(value){if(!value)return '未确认';const d=new Date(typeof value==='number'?value*1000:value);return Number.isNaN(d.getTime())?'时间不可读':d.toLocaleString();}
   function bodyOK(body){return body&&Array.isArray(body.directions)&&body.directions.every(d=>d&&typeof d.tag==='string'&&typeof d.description==='string'
     &&Array.isArray(d.categories)&&d.categories.every(x=>typeof x==='string')&&Array.isArray(d.exclude)&&d.exclude.every(x=>typeof x==='string')
@@ -54,12 +54,18 @@
   }
   function paint(c){
     if(!live(c))return;const s=c.s,archived=c.project.status==='archived',d=s.working,blocked=s.busy||!s.ready;
+    const conversation=c.conversation;
     c.host.classList.add('pd-host');
-    let html='<h3>关注方向</h3><p class="pro-desc">关注方向决定每天扫描和推荐看什么。助手只起草，<strong>你确认之后才生效</strong>；每次修改都会留下版本。</p>';
-    html+=`<p id="pd-message" role="status">${esc(s.message)}</p>${archived?'<p>课题已归档，关注方向只读；恢复课题后才能修改。</p>':''}<div class="pro-actions">${button('refresh','重新读取方向',s.busy)}</div>`;
-    html+=`<section class="pd-card"><h4>当前生效版本${s.data?.active?' v'+s.data.active.version:''}</h4>${s.data?.active?`<p class="pro-desc">${esc(SOURCES[s.data.active.source])} · 确认时间：${esc(time(s.data.active.confirmed_at))}</p>${bodyHTML(s.data.active.body)}`:s.ready?'<p>还没有已确认的方向。</p>':'<p>生效方向尚未读取。</p>'}</section>`;
+    let html=conversation?'<p class="pro-desc">告诉助手希望收录什么。确认草稿后，此工作区的扫描和推荐会按新方向运行。</p>':'<h3>关注方向</h3><p class="pro-desc">关注方向决定每天扫描和推荐看什么。助手只起草，<strong>你确认之后才生效</strong>；每次修改都会留下版本。</p>';
+    html+=`<p id="pd-message" role="status">${esc(s.message)}</p>${archived?'<p>课题已归档，关注方向只读；恢复课题后才能修改。</p>':''}`;
+    if(!conversation||(!s.ready&&!s.busy&&s.message))html+=`<div class="pro-actions">${button('refresh','重新读取方向',s.busy)}</div>`;
+    const active=s.data?.active;
+    const activeContent=active?`<p class="pro-desc">${esc(SOURCES[active.source])} · 确认时间：${esc(time(active.confirmed_at))}</p>${bodyHTML(active.body)}`:s.ready?'<p>还没有已确认的方向。</p>':'<p>生效方向尚未读取。</p>';
+    html+=conversation?`<details class="pd-card"><summary>已生效的关注内容${active?' · v'+active.version:''}</summary>${activeContent}</details>`:
+      `<section class="pd-card"><h4>当前生效版本${active?' v'+active.version:''}</h4>${activeContent}</section>`;
+    if(conversation&&s.lastTurn&&s.lastTurn.version===(d||active)?.version)html+=`<p class="kb-focus-question"><strong>你</strong> ${esc(s.lastTurn.text)}</p>`;
     if(d){
-      html+=`<section class="pd-card"><h4>${d.status==='draft'?'草稿 v'+d.version+'（'+esc(SOURCES[d.source])+'）':esc(STATES[d.status])+' v'+d.version}</h4>`;
+      html+=`<section class="pd-card"><h4>${conversation&&d.source==='ai'?'助手 · ':''}${d.status==='draft'?'草稿 v'+d.version+'（'+esc(SOURCES[d.source])+'）':esc(STATES[d.status])+' v'+d.version}</h4>`;
       if(d.status==='generating')html+='<p>助手正在起草…</p>';
       if(d.reason)html+=`<p>${esc(d.reason)}</p>`;
       if(d.status==='draft'){
@@ -68,14 +74,17 @@
         if(!archived)html+=`<div class="pro-actions">${button('edit','编辑草稿',blocked||!!s.editor)}${button('confirm','确认生效',blocked||!!s.editor)}</div>`;
       }
       if(!archived&&['draft','generating'].includes(d.status))html+=button('cancel','取消',blocked);
-      if(!archived&&d.status==='failed')html+=button('ai','重新起草',blocked);
+      if(!archived&&d.status==='failed'){
+        if(!conversation)html+=button('ai','重新起草',blocked);
+        if(conversation&&s.data?.draft)html+=button('previous-draft','使用之前的草稿',blocked);
+      }
       html+='</section>';
     }
     if(!archived){
-      html+=`<div class="pro-actions">${button('ai','让助手起草',blocked||d?.status==='generating'||!!s.editor)}${button('manual','手动编写方向',blocked||['generating','draft'].includes(d?.status)||!!s.editor)}</div>`;
-      if(s.ai)html+=`<form id="pd-ai-form" class="pd-card" novalidate><label for="pd-text">写一段话：你在做什么、关心什么、不想看什么</label><textarea id="pd-text" rows="4" maxlength="3000" required${s.busy?' disabled':''}>${esc(s.text)}</textarea><p id="pd-remaining" aria-live="polite">剩余 ${3000-size(s.text)} 字</p>
+      html+=`<div class="pro-actions">${conversation?'':button('ai','让助手起草',blocked||d?.status==='generating'||!!s.editor)}${button('manual','手动编写方向',blocked||['generating','draft'].includes(d?.status)||!!s.editor)}</div>`;
+      if((conversation||s.ai)&&!s.editor)html+=`<form id="pd-ai-form" class="pd-card" novalidate><label for="pd-text">${conversation?(d?.status==='draft'||active?'告诉助手还要调整什么':'告诉助手你关心什么'):'写一段话：你在做什么、关心什么、不想看什么'}</label><textarea id="pd-text" rows="${conversation?3:4}" maxlength="3000" required${conversation?' placeholder="例如：关注视觉模型评估，优先看有公开代码的研究"':''}${s.busy?' disabled':''}>${esc(s.text)}</textarea><p id="pd-remaining" aria-live="polite">剩余 ${3000-size(s.text)} 字</p>
         <details${s.materials.size?' open':''}><summary>附上课题文献架里的论文作材料（可选，最多 10 篇）</summary><p>${esc(s.paperMessage)}</p>${s.papers.map((p,i)=>`<label class="pd-material"><input type="checkbox" data-pd-paper="${i}"${s.materials.has(p.paper_id)?' checked':''}${s.busy?' disabled':''}>${esc(p.title||p.title_at_add||p.paper_id)}</label>`).join('')}</details>
-        <div class="pro-actions"><button type="submit"${blocked||d?.status==='generating'?' disabled':''}>开始起草</button>${button('close-ai','收起',s.busy)}</div></form>`;
+        <div class="pro-actions"><button type="submit"${blocked||d?.status==='generating'?' disabled':''}>${conversation?'发送':'开始起草'}</button>${conversation?'':button('close-ai','收起',s.busy)}</div></form>`;
       if(s.editor)html+=editorHTML(s);
       if(s.confirm&&d?.status==='draft'&&!s.editor)html+=`<div class="pd-confirm-overlay"><section class="pd-confirm pd-card" role="dialog" aria-modal="true" aria-labelledby="pd-confirm-title" tabindex="-1"><h4 id="pd-confirm-title">确认生效 v${d.version}</h4><p>确认后，每日扫描、推荐和入库会按这一版方向进行；旧版本保留。</p><h5>与当前生效版本的差异摘要</h5>${diffHTML(s.data.active,d)}<div class="pro-actions">${button('confirm-send','确认',blocked)}${button('confirm-close','返回',s.busy)}</div></section></div>`;
     }
@@ -154,12 +163,19 @@
       s.working=['draft','generating','failed'].includes(data.direction.status)?data.direction:null;
       if(kind==='save'){s.editor=null;s.editError='';s.create=null;}
       if(kind==='cancel')s.editor=null;
-      if(kind==='create'){s.create=null;s.ai=false;}
+      if(kind==='create'){
+        s.create=null;s.ai=false;
+        if(c.conversation){
+          s.lastTurn={version:data.direction.version,text:body.text};s.text='';
+          const input=c.host.querySelector('#pd-text');if(input)input.value='';
+        }
+      }
       if(kind==='confirm'){
         const previous=s.data.revision;
         // 已知的本窗口 revision 增量交给工作台同步目标草稿，避免确认方向后目标误冲突。
         c.project.revision=data.direction.revision;
         window.dispatchEvent?.(new CustomEvent('project-directions-confirmed',{detail:{project_id:c.project.id,previous_revision:previous,revision:data.direction.revision}}));
+        if(c.conversation)void window.ProjectContext?.refresh?.();
       }
       s.message='confirm'===kind?'关注方向已确认生效。':'草稿操作已确认。';await load(c);
     }catch(error){
@@ -175,6 +191,13 @@
     const materials=[...s.materials].filter(id=>s.papers.some(p=>p.paper_id===id&&p.state==='active'));
     if(materials.length>10){s.message='材料最多选择 10 篇';paint(c);return;}
     const content={mode:'ai',text:s.text,materials};
+    if(c.conversation){
+      const basis=s.working?.status==='draft'?s.working:s.data?.draft||s.data?.active;
+      const retry=s.create?.content;
+      if(retry?.text===content.text&&JSON.stringify(retry.materials)===JSON.stringify(materials)){
+        if(retry.basis_version!==undefined)content.basis_version=retry.basis_version;
+      }else if(basis)content.basis_version=basis.version;
+    }
     if(!s.create||JSON.stringify(s.create.content)!==JSON.stringify(content))s.create={content,body:{...content,request_id:crypto.randomUUID().replaceAll('-','')}};
     return mutate(c,url(c.project.id)+'/draft','POST',s.create.body,'create');
   }
@@ -197,6 +220,7 @@
     if(a==='history')return history(c,Number(node.dataset.version));if(s.busy)return;
     if(a==='refresh')return load(c);if(c.project.status==='archived'||!s.ready)return;
     if(a==='ai'){s.ai=true;s.confirm=false;return readPapers(c);}
+    if(a==='previous-draft'&&c.conversation&&s.data?.draft){s.working=s.data.draft;return paint(c);}
     if(a==='close-ai'){s.ai=false;return paint(c);}
     if(a==='manual'&&!['draft','generating'].includes(s.working?.status))return openEditor(c,s.data.active?.body,null);
     if(a==='edit'&&s.working?.status==='draft')return openEditor(c,s.working.body,s.working.version);
@@ -226,7 +250,7 @@
   function closeConfirm(c){c.s.confirm=false;paint(c);Array.from(c.host.querySelectorAll('[data-pd-action]')).find(n=>n.dataset.pdAction==='confirm')?.focus?.();}
   function keydown(c,e){
     if(!c.s.confirm)return;
-    if(e.key==='Escape'){e.stopPropagation();closeConfirm(c);}
+    if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeConfirm(c);}
     if(e.key==='Tab'){
       const buttons=Array.from(c.host.querySelector('.pd-confirm')?.querySelectorAll('button')||[]).filter(n=>!n.disabled);
       if(!buttons.length)return;e.preventDefault();e.stopPropagation();
@@ -240,8 +264,8 @@
     window.removeEventListener?.('pagehide',c.close);window.removeEventListener?.('activity-changed',c.leaveActivity);if(current===c)current=null;
   }
   function unmount(){dispose(current);}
-  function mount(host,project){
-    unmount();const c={host,project,s:state(project.id),disposed:false,timer:null,requests:new Set(),load:0,paperLoad:0,historyLoad:0};current=c;c.s.busy=false;c.s.ready=false;c.s.confirm=false;
+  function mount(host,project,{conversation=false,view}={}){
+    unmount();const c={host,project,conversation,s:state(project.id),disposed:false,timer:null,requests:new Set(),load:0,paperLoad:0,historyLoad:0};current=c;c.s.busy=false;c.s.ready=false;c.s.confirm=false;
     c.handlers={click:e=>action(c,e),input:e=>input(c,e),change:e=>input(c,e),submit:e=>{
       if(!['pd-ai-form','pd-editor'].includes(e.target.id))return;e.preventDefault();e.stopPropagation();if(c.s.busy||!c.s.ready||project.status==='archived')return;
       return e.target.id==='pd-ai-form'?submitAI(c):save(c);
@@ -249,7 +273,7 @@
     for(const [name,handler] of Object.entries(c.handlers))host.addEventListener(name,handler);
     c.close=()=>dispose(c);window.addEventListener?.('pagehide',c.close);
     c.panel=host.closest('[data-view-panel]');
-    c.leaveActivity=event=>{if(event.detail?.name!==(c.panel?.dataset.viewPanel||'projects'))dispose(c);};
+    c.leaveActivity=event=>{if(event.detail?.name!==(view||c.panel?.dataset.viewPanel||'projects'))dispose(c);};
     window.addEventListener?.('activity-changed',c.leaveActivity);
     // 外层活动切换可能直接移除 DOM，没有显式 unmount；此时也立即清除计时器与请求。
     if(typeof MutationObserver!=='undefined'){
@@ -257,7 +281,7 @@
       c.observer.observe(document.body||document,{childList:true,subtree:true});
       if(c.panel)c.observer.observe(c.panel,{attributes:true,attributeFilter:['class','hidden']});
     }
-    paint(c);const loaded=load(c);if(c.s.ai&&project.status!=='archived')readPapers(c);return loaded;
+    paint(c);const loaded=load(c);if((c.s.ai||conversation)&&project.status!=='archived')readPapers(c);return loaded;
   }
   async function startDraft(project,text){
     const s=state(project.id);if(project.status==='archived')return;s.text=text;
@@ -265,5 +289,49 @@
       if(!versionOK(result.direction,project.id))throw Error('服务没有确认起草版本');s.working=result.direction;s.message=result.direction.reason||'';
     }catch(error){s.message='课题已创建，方向起草失败：'+error.message;s.ai=true;}
   }
-  window.ProjectDirections={mount,remember,unmount,startDraft};
+  function openKnowledgeSetup(){
+    const dialog=document.getElementById('kb-focus-dialog');
+    if(!dialog||dialog.open)return;
+    const opener=document.activeElement;
+    const select=dialog.querySelector('#kb-focus-project');
+    const host=dialog.querySelector('#kb-project-directions');
+    const close=dialog.querySelector('#kb-focus-close');
+    const openFolder=dialog.querySelector('#kb-focus-open-folder');
+    const view=document.body.dataset.activeView;
+    const projects=window.ProjectContext?.getActiveProjects?.()||[];
+    const active=window.ProjectContext?.getActiveId?.();
+    select.innerHTML=projects.map(project=>`<option value="${esc(project.id)}">${esc(project.title)}</option>`).join('');
+    select.parentElement.hidden=!projects.length;
+    openFolder.hidden=Boolean(projects.length);
+    select.value=projects.find(project=>project.id===active)?.id||projects[0]?.id||'';
+    const render=()=>{
+      const project=projects.find(row=>row.id===select.value);
+      if(project){
+        window.ProjectContext?.setActive?.(project.id,{expand:false});
+        return mount(host,{...project},{conversation:true,view});
+      }
+      host.textContent='先打开一个工作区，再设置该工作区的知识库关注内容。';
+    };
+    const closeDialog=()=>dialog.close();
+    const leaveActivity=event=>{if(event.detail?.name!==view&&dialog.open)closeDialog();};
+    const afterClose=()=>{
+      if(current?.host===host)unmount();
+      select.removeEventListener('change',render);
+      close.removeEventListener('click',closeDialog);
+      openFolder.removeEventListener('click',chooseFolder);
+      window.removeEventListener('activity-changed',leaveActivity);
+      opener?.focus?.();
+    };
+    const chooseFolder=()=>{
+      closeDialog();window.ProjectContext?.openNewProject?.({mode:'open'});
+    };
+    dialog.addEventListener('close',afterClose,{once:true});
+    select.addEventListener('change',render);
+    close.addEventListener('click',closeDialog);
+    openFolder.addEventListener('click',chooseFolder);
+    window.addEventListener('activity-changed',leaveActivity);
+    dialog.showModal();
+    render();
+  }
+  window.ProjectDirections={mount,remember,unmount,startDraft,openKnowledgeSetup};
 })();

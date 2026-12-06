@@ -358,9 +358,49 @@ class TaskStore:
         return events, since
 
 
+def _create_task_conversation(task, body):
+    from app.backend.research_projects import ProjectStore, identifier
+    from app.backend.session import get_store
+
+    if set(body) - {"request_id", "project_id"}:
+        raise ValueError("新建任务对话仅支持 request_id 和可选的 project_id")
+    request_id = identifier(body.get("request_id"))
+    binding = None
+    if "project_id" in body:
+        pid = identifier(body["project_id"])
+        project = ProjectStore().get(pid)
+        if project["status"] != "active" or not any(link["task_id"] == task["id"] for link in project["tasks"]):
+            raise TaskConflict("任务与当前项目的关联已变更")
+        binding = {"id": pid, "title_at_bind": project["title"]}
+
+    sessions = get_store()
+    with sessions._lock:
+        path = sessions._path(request_id)
+        if path is None or path.is_symlink():
+            raise OSError("会话路径不可用")
+        if path.exists():
+            existing = sessions.load(request_id)
+            if existing is None or existing.get("id") != request_id or not isinstance(existing.get("messages"), list):
+                raise OSError("已有会话无法读取")
+            previous = existing.get("research_project")
+            previous_id = previous.get("id", "") if isinstance(previous, dict) else ""
+            if (existing.get("task_chat_origin") != task["id"]
+                    or previous_id != (binding or {}).get("id", "")):
+                raise TaskConflict("请求号已用于其他对话")
+            return existing
+        session = sessions.create(
+            title="任务 · " + task["title"], session_id=request_id,
+            research_project=binding, task_origin=task["id"],
+        )
+        if session is None:
+            raise OSError("任务对话保存失败")
+        return session
+
+
 def register_task_routes(app) -> None:
     """保留 C8 任务端点；所有读写失败明确报错，无演示数据兜底。"""
-    from fastapi import HTTPException
+    from fastapi import Depends, HTTPException
+    from app.backend.security import require_local_origin
 
     def run(operation):
         try:
@@ -404,6 +444,43 @@ def register_task_routes(app) -> None:
             store.get(task_id)
             return {'status':'ok','task_id':task_id, **RunHistory().for_task(task_id, limit=limit, offset=offset)}
         return run(read)
+
+    conversations = '/api/proactive/task-reminders/{task_id}/conversations'
+
+    @app.get(conversations)
+    def task_conversations(task_id: str, limit: int = 100, offset: int = 0):
+        from app.backend.session import get_store
+
+        def read(store):
+            task = store.get(task_id)
+            start = max(0, offset)
+            rows, total, _ = get_store().list(task_id=task_id, limit=limit, offset=start, include_total=True)
+            return {"status": "ok", "task_id": task_id, "title": task["title"],
+                    "sessions": rows, "next_offset": start + len(rows) if start + len(rows) < total else None}
+
+        return run(read)
+
+    @app.post(conversations, dependencies=[Depends(require_local_origin)])
+    def create_task_conversation(task_id: str, body: Dict[str, Any]):
+        return run(lambda store: {"status": "ok", "session": _create_task_conversation(store.get(task_id), body)})
+
+    @app.put(conversations + '/{session_id}', dependencies=[Depends(require_local_origin)])
+    def link_task_conversation(task_id: str, session_id: str):
+        return change_task_link(task_id, session_id, True)
+
+    @app.delete(conversations + '/{session_id}', dependencies=[Depends(require_local_origin)])
+    def unlink_task_conversation(task_id: str, session_id: str):
+        return change_task_link(task_id, session_id, False)
+
+    def change_task_link(task_id, session_id, linked):
+        from app.backend.session import get_store
+
+        def change(store):
+            store.get(task_id)
+            get_store().set_task_link(session_id, task_id, linked)
+            return {"status": "ok", "task_id": task_id, "session_id": session_id, "linked": linked}
+
+        return run(change)
 
     @app.get('/api/proactive/task-reminders/{task_id}')
     def read_task(task_id: str):

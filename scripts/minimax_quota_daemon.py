@@ -34,7 +34,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(REPO_ROOT))
 
 from core.academic_prompts import build_academic_system_prompt, recommended_effort
-from core.cli_agents import _kill_process_group, build_agent_env, find_agent_binary
+from core.cli_agents import _kill_process_group, build_agent_env, find_agent_binary, prune_stale_proxy_env
 from core.mcode_result import (
     CANCELLED_STATUSES,
     CallResult,
@@ -1602,6 +1602,11 @@ class QuotaDaemon:
         self.publish()
         _sync_quota_knowledge(self.queue.data_dir, self.store.out_dir)
 
+    def _prune_stale_proxy_env(self) -> None:
+        removed = prune_stale_proxy_env(os.environ)
+        if removed:
+            LOG.warning("已清理失效的本地代理/CA 环境变量: %s", ", ".join(removed))
+
     def _maybe_run_nightly_ingest(self) -> None:
         window_spec = getattr(self.args, "nightly_ingest_window", "off")
         max_papers = getattr(self.args, "nightly_ingest_max_papers", 24)
@@ -1630,6 +1635,7 @@ class QuotaDaemon:
             LOG.warning("夜间新论文入库失败（%s），继续处理科研队列", type(exc).__name__)
 
     def _drain(self, pool: ThreadPoolExecutor) -> None:
+        self._prune_stale_proxy_env()
         self._maybe_run_nightly_ingest()
         slots: list[deque[Work]] = [deque() for _ in self.worker_sessions]
         active = {}
@@ -1753,6 +1759,7 @@ class QuotaDaemon:
                 interval = min(self.args.probe_far_s, estimate - now)
             if STOP_EVENT.wait(interval):
                 return
+            self._prune_stale_proxy_env()
             if self.state.completion_reason == "task_limit" and time.time() < estimate:
                 continue
             for model in self.models:
@@ -1776,13 +1783,15 @@ class QuotaDaemon:
                     self.publish()
                     return
                 self.state.account(Stats.from_call(result), PROBE, waiting_probe=True)
+                if result.kind != "cancelled":
+                    self.state.log_evidence(model, result.kind, result.evidence or result.kind)
                 if result.kind in ("quota_exhausted", "rate_limited"):
-                    self.state.log_evidence(model, result.kind, result.evidence)
                     if result.reset_at is not None and result.reset_at > time.time():
                         self.state.next_reset_estimate = iso(result.reset_at)
                 self.publish()
 
     def run(self) -> None:
+        self._prune_stale_proxy_env()
         self.store.recover_delivery(self.queue)
         self.state.pid = os.getpid()
         self.state.phase = WAITING if self.state.completion_reason else ACTIVE

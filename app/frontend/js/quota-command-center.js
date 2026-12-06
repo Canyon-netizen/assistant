@@ -291,6 +291,23 @@
         display: grid; gap: 10px 12px; align-items: end;
         grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr));
       }
+      .qcc-fields-wide {
+        display: grid; gap: 12px 16px; align-items: end;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+      }
+      .qcc-form-section {
+        border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px;
+        background: var(--bg); display: grid; gap: 12px; margin: 0; min-width: 0;
+      }
+      .qcc-form-section-head {
+        display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      }
+      .qcc-form-section-title { font-size: 13px; font-weight: 600; color: var(--fg-strong); margin: 0; }
+      .qcc-form-section-hint { font-size: 11.5px; color: var(--fg-dim); }
+      .qcc-checks-bar {
+        display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center;
+        padding: 10px 12px; border-radius: 8px; background: var(--bg-input);
+      }
       .qcc-policy-fold .qcc-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .qcc-form-actions {
         grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 8px;
@@ -789,6 +806,8 @@
   const HARVEST_TRANSPORTS = [['cli_session', 'CLI 会话亲和'], ['http_anthropic', 'Anthropic 双断点预热'], ['http_openai', 'OpenAI 前缀预热']];
   const HARVEST_PACING = [['rolling_harvest', '5h 滚动抢跑'], ['pre_reset_flush', '重置前清仓'], ['budget_capped_idle', '闲时预算帽'], ['dual_window_flush', '双层限额·周清仓不触5h']];
   const HARVEST_SESSION_MODES = [['new_thread', '新建独立推进对话（默认）'], ['reuse_project_thread', '复用课题推进对话'], ['append_session', '沿用指定已有对话（空闲时）']];
+  const HARVEST_EFFORTS = [['', '沿用默认'], ['low', 'low（低）'], ['medium', 'medium（中）'], ['high', 'high（高）']];
+  const HARVEST_POOLS = [['', '自动匹配'], ['minimax_5h', 'MiniMax 5h 池'], ['codex_weekly', 'Codex 周池'], ['antigravity_gemini', 'Antigravity Gemini'], ['antigravity_other', 'Antigravity Other'], ['custom', '自定义']];
   const HARVEST_PACING_REASONS = {
     weekly_flush_safe_single_window: '周临期单窗清仓（不触5h）',
     weekly_flush_multi_window: '周临期跨窗清仓（严守5h安全线）',
@@ -818,10 +837,79 @@
   }
   const harvestLabel = (items, id) => items.find(([key]) => key === id)?.[1] || id;
 
+  function toDateTimeLocal(iso) {
+    if (!iso || typeof iso !== 'string') return '';
+    const m = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/.exec(iso.trim());
+    return m ? m[1] : '';
+  }
+
+  function normalizeIsoDateTime(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return '';
+    if (/(?:[Zz]|[+-]\d{2}:?\d{2})$/.test(text)) return text;
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(text)) {
+      const offsetMin = -new Date().getTimezoneOffset();
+      const sign = offsetMin >= 0 ? '+' : '-';
+      const abs = Math.abs(offsetMin);
+      const hh = String(Math.floor(abs / 60)).padStart(2, '0');
+      const mm = String(abs % 60).padStart(2, '0');
+      return (text.length === 16 ? text + ':00' : text) + sign + hh + ':' + mm;
+    }
+    return text;
+  }
+
+  function updateHarvesterGroups(form) {
+    if (!form) return;
+    const transport = value(form, 'transport') || 'cli_session';
+    const pacing = value(form, 'pacing_mode') || 'rolling_harvest';
+    const sessionMode = value(form, 'session_mode') || 'new_thread';
+    const hasWeekly = value(form, 'weekly_max_tokens').trim() !== '' || value(form, 'weekly_reset_at').trim() !== '';
+    const visible = {
+      cli: transport === 'cli_session',
+      http: transport !== 'cli_session',
+      weekly: pacing === 'dual_window_flush' || hasWeekly,
+      target_session: sessionMode === 'append_session',
+    };
+    for (const group of form.querySelectorAll('[data-qcc-harv-group]')) {
+      group.hidden = !visible[group.dataset.qccHarvGroup];
+    }
+  }
+
+  function fillHarvesterForm(form, profileId, profile) {
+    if (!form) return;
+    const defaults = {
+      profile_id: '', name: '', transport: 'cli_session', cli_provider: 'minimax_code',
+      base_url: '', api_key_source: 'none', api_key_env: '', model: '', effort: '', pool_id: '',
+      pacing_mode: 'rolling_harvest', work_mode: 'auto', active_hours: '00-23',
+      user_reserve_pct: 10, pre_reset_flush_minutes: 45, max_tokens_per_window: '',
+      weekly_max_tokens: '', weekly_reset_at: '', weekly_flush_buffer_minutes: 60,
+      session_mode: 'new_thread', target_session_id: '', allow_web_paper_search: true,
+      workers: 4, cache_ttl_seconds: 270, max_units_per_run: 24,
+      enabled: false, yield_on_user_activity: true,
+    };
+    const merged = profile ? {...defaults, ...profile, profile_id: profileId} : defaults;
+    for (const key of ['profile_id', 'name', 'transport', 'cli_provider', 'base_url', 'api_key_source', 'api_key_env',
+      'model', 'effort', 'pool_id', 'pacing_mode', 'work_mode', 'active_hours', 'user_reserve_pct', 'pre_reset_flush_minutes',
+      'max_tokens_per_window', 'weekly_max_tokens', 'weekly_flush_buffer_minutes', 'session_mode',
+      'target_session_id', 'workers', 'cache_ttl_seconds', 'max_units_per_run']) {
+      const node = input(form, key);
+      if (node) node.value = merged[key] == null ? '' : String(merged[key]);
+    }
+    const resetNode = input(form, 'weekly_reset_at');
+    if (resetNode) resetNode.value = toDateTimeLocal(merged.weekly_reset_at);
+    for (const key of ['allow_web_paper_search', 'enabled', 'yield_on_user_activity']) {
+      const node = input(form, key);
+      if (node) node.checked = Boolean(merged[key]);
+    }
+    updateHarvesterGroups(form);
+  }
+
   function harvesterView(state) {
     const data = state.harvester || {};
     const stats = data.stats || {};
     const plan = state.harvesterPreview;
+    const profiles = data.profiles || {};
+    const editOptions = [['', '＋ 新建档案'], ...Object.entries(profiles).map(([id, p]) => [id, `${id} · ${p.name || id}`])];
     const cards = [
       ['运行中档案', list(data.running).length], ['累计缓存命中率', metric(stats.cache_hit_rate_pct, '%')],
       ['累计消耗 Tokens', metric(stats.total_tokens)], ['累计交付物 / 生成提案', `${metric(stats.deliverables_written)} / ${metric(stats.proposals_created)}`],
@@ -829,12 +917,12 @@
     ];
     return `<div class="qcc-stack"><div class="qcc-kpis">${cards.map(([label, text]) =>
       `<article class="qcc-card"><span>${label}</span><strong>${text}</strong></article>`).join('')}</div>
-      <section class="qcc-grid">${Object.entries(data.profiles || {}).map(([id, profile]) => {
+      <section class="qcc-grid">${Object.entries(profiles).map(([id, profile]) => {
         const current = data.states?.[id] || {};
         const running = list(data.running).some(item => (typeof item === 'string' ? item : item?.profile_id) === id);
         return `<article class="qcc-card" ${dataAttr('harvester-profile', id)}><h3>${escapeHtml(profile.name)}</h3>
           <div class="qcc-row">${badge(running ? '运行中' : current.phase || 'IDLE')}${badge(harvestLabel(HARVEST_TRANSPORTS, profile.transport))}
-          ${badge(harvestLabel(HARVEST_PACING, profile.pacing_mode))}${badge(harvestLabel(HARVEST_MODES, profile.work_mode))}</div>
+          ${badge(harvestLabel(HARVEST_PACING, profile.pacing_mode))}${badge(harvestLabel(HARVEST_MODES, profile.work_mode))}${profile.model ? badge(profile.model) : ''}${profile.effort ? badge('effort: ' + profile.effort) : ''}</div>
           <p>当前窗口 ${metric(current.stats?.cache_hit_rate_pct, '%')} · ${metric(current.stats?.total_tokens)} Tokens</p>
           ${harvestPacing(profile, data.pacing_preview?.[id])}
           ${current.last_error ? `<p>${escapeHtml(current.last_error)}</p>` : ''}
@@ -846,25 +934,82 @@
         <p>命中层级 ${escapeHtml(plan.effective_tier)} · ${escapeHtml(plan.reason)}</p>
         <p>缓存包 ${list(plan.packs).length} · 字符规模 ${escapeHtml(JSON.stringify(plan.pack_sizes || []))} · 预计缓存复用单元 ${metric(plan.expected_cache_reuse_units)}</p>
         <pre>${escapeHtml(JSON.stringify({packs: plan.packs, units: plan.units}, null, 2))}</pre>` : empty('选择档案预览计划。')}</section>
-      <section class="qcc-card"><h3>添加 / 更新 API 提供商档案</h3><form class="qcc-stack" data-qcc-form="harvester-profile"><div class="qcc-fields">
-        ${field('档案 ID', 'profile_id', '', 'required')}${field('名称', 'name', '', 'required')}
-        ${select('传输协议', 'transport', HARVEST_TRANSPORTS, 'cli_session')}${field('CLI 提供商', 'cli_provider', 'minimax_code')}
-        ${field('API 地址', 'base_url')}${select('凭证来源', 'api_key_source', [['none', '无'], ['app_config', '应用配置'], ['env', '环境变量']], 'none')}
-        ${field('密钥环境变量名', 'api_key_env')}${field('模型', 'model')}
-        ${select('节奏策略', 'pacing_mode', HARVEST_PACING, 'rolling_harvest')}${select('工作策略', 'work_mode', HARVEST_MODES, 'auto')}
-        ${field('活跃时段', 'active_hours', '00-23')}
-        ${field('5h 前台预留 %', 'user_reserve_pct', 10, 'type="number" min="0" max="100"')}
-        ${field('重置前清仓提前分钟', 'pre_reset_flush_minutes', 45, 'type="number" min="0" max="1440"')}
-        ${field('5h 窗口上限 Tokens（留空不限）', 'max_tokens_per_window', '', 'type="number" min="1"')}
-        ${field('周限额上限 Tokens（留空不限）', 'weekly_max_tokens', '', 'type="number" min="1"')}
-        ${field('周重置时间 ISO（可选）', 'weekly_reset_at', '', 'placeholder="如 2026-12-13T00:00:00+08:00"')}
-        ${field('周清仓安全缓冲分钟', 'weekly_flush_buffer_minutes', 60, 'type="number" min="0" max="1440"')}
-        ${select('推进对话策略', 'session_mode', HARVEST_SESSION_MODES, 'new_thread')}
-        ${field('沿用已有对话 ID（仅沿用指定已有对话时使用）', 'target_session_id')}
-        ${checkbox('允许联网搜索新论文', 'allow_web_paper_search', true)}
-        ${[['并发数', 'workers', 4], ['缓存 TTL 秒', 'cache_ttl_seconds', 270], ['单轮单元上限', 'max_units_per_run', 24]].map(([label, name, initial]) => field(label, name, initial, 'type="number" min="1" required')).join('')}
-        ${checkbox('启用定时', 'enabled', false)}${checkbox('用户活跃时让路', 'yield_on_user_activity', true)}</div>
-        <div>${submit('保存档案', 'harvester-save')}</div></form></section>
+      <section class="qcc-card">
+        <div class="qcc-row qcc-between">
+          <h3>添加 / 更新 API 提供商档案</h3>
+          <label class="qcc-row" style="font-size:12px;color:var(--fg-dim);"><span>载入已有档案编辑</span>
+            <select data-qcc-harvester-edit-picker style="width:auto;min-width:180px;">${editOptions.map(([val, text]) =>
+              `<option value="${escapeHtml(val)}">${escapeHtml(text)}</option>`).join('')}</select>
+          </label>
+        </div>
+        <form class="qcc-stack" id="qcc-harvester-form" data-qcc-form="harvester-profile">
+          <div class="qcc-form-section">
+            <div class="qcc-form-section-head">
+              <h4 class="qcc-form-section-title">1. 基础与连接</h4>
+              <span class="qcc-form-section-hint">编辑内置 MiniMax 请在上方选择 minimax_code，避免新建重复档案</span>
+            </div>
+            <div class="qcc-fields-wide">
+              ${field('档案 ID', 'profile_id', '', 'required placeholder="如 minimax_code / claude_work"')}
+              ${field('名称', 'name', '', 'required placeholder="如 MiniMax 5h / Claude Max"')}
+              ${select('传输协议', 'transport', HARVEST_TRANSPORTS, 'cli_session')}
+              ${field('模型', 'model', '', 'placeholder="如 minimax/MiniMax-M3.1-Flash"')}
+            </div>
+            <div class="qcc-fields-wide" data-qcc-harv-group="cli">
+              ${field('CLI 提供商', 'cli_provider', 'minimax_code')}
+              ${select('思考强度', 'effort', HARVEST_EFFORTS, '')}
+              ${select('关联配额池', 'pool_id', HARVEST_POOLS, '')}
+            </div>
+            <div class="qcc-fields-wide" data-qcc-harv-group="http" hidden>
+              ${field('API 地址', 'base_url', '', 'placeholder="https://api.example.com/v1"')}
+              ${select('凭证来源', 'api_key_source', [['none', '无'], ['app_config', '应用配置'], ['env', '环境变量']], 'none')}
+              ${field('密钥环境变量名', 'api_key_env', '', 'placeholder="如 ANTHROPIC_API_KEY"')}
+            </div>
+          </div>
+          <div class="qcc-form-section">
+            <div class="qcc-form-section-head">
+              <h4 class="qcc-form-section-title">2. 5h 与周双层限额策略</h4>
+              <span class="qcc-form-section-hint">选「双层限额·周清仓不触5h」将在周重置前按 5h 安全容量自动提前分窗清仓</span>
+            </div>
+            <div class="qcc-fields-wide">
+              ${select('节奏策略', 'pacing_mode', HARVEST_PACING, 'rolling_harvest')}
+              ${field('5h 窗口上限 Tokens（留空不限）', 'max_tokens_per_window', '', 'type="number" min="1" placeholder="留空不限，如 100000"')}
+              ${field('5h 前台预留 %', 'user_reserve_pct', 10, 'type="number" min="0" max="100"')}
+              ${field('重置前清仓提前分钟', 'pre_reset_flush_minutes', 45, 'type="number" min="0" max="1440"')}
+            </div>
+            <div class="qcc-fields-wide" data-qcc-harv-group="weekly" hidden>
+              ${field('周限额上限 Tokens（留空不限）', 'weekly_max_tokens', '', 'type="number" min="1" placeholder="留空不限，如 500000"')}
+              ${field('周重置时间（可选）', 'weekly_reset_at', '', 'type="datetime-local"')}
+              ${field('周清仓安全缓冲分钟', 'weekly_flush_buffer_minutes', 60, 'type="number" min="0" max="1440"')}
+            </div>
+          </div>
+          <div class="qcc-form-section">
+            <div class="qcc-form-section-head">
+              <h4 class="qcc-form-section-title">3. AutoResearch 任务与对话窗口</h4>
+              <span class="qcc-form-section-hint">默认新建独立推进对话并输出三要素总结，不打扰你当前主对话</span>
+            </div>
+            <div class="qcc-fields-wide">
+              ${select('工作策略', 'work_mode', HARVEST_MODES, 'auto')}
+              ${select('推进对话策略', 'session_mode', HARVEST_SESSION_MODES, 'new_thread')}
+              <div data-qcc-harv-group="target_session" hidden>
+                ${field('沿用已有对话 ID', 'target_session_id', '', 'placeholder="填写已有对话 ID"')}
+              </div>
+            </div>
+            <div class="qcc-checks-bar">
+              ${checkbox('允许联网搜索新论文', 'allow_web_paper_search', true)}
+              ${checkbox('用户活跃时让路', 'yield_on_user_activity', true)}
+              ${checkbox('启用定时', 'enabled', false)}
+            </div>
+          </div>
+          <details class="qcc-policy-fold">
+            <summary><span class="qcc-policy-summary"><strong>高级执行参数</strong><span class="qcc-policy-chip">活跃时段 · 并发 · 缓存 TTL · 单元上限</span></span><span class="qcc-policy-toggle">展开</span></summary>
+            <div class="qcc-fields-wide" style="padding:12px 16px;">
+              ${field('活跃时段', 'active_hours', '00-23')}
+              ${[['并发数', 'workers', 4], ['缓存 TTL 秒', 'cache_ttl_seconds', 270], ['单轮单元上限', 'max_units_per_run', 24]].map(([label, name, initial]) => field(label, name, initial, 'type="number" min="1" required')).join('')}
+            </div>
+          </details>
+          <div class="qcc-form-actions">${submit('保存档案', 'harvester-save', 'class="qcc-primary"')}</div>
+        </form>
+      </section>
       <section class="qcc-card"><h3>最近 AutoResearch 推进总结</h3>
         ${list(data.runs).filter(run => run.autoresearch_summary).slice(0, 5).map(run => {
           const summary = run.autoresearch_summary;
@@ -903,6 +1048,8 @@
     const id = value(form, 'profile_id').trim();
     if (!id) return status(state, '请输入档案 ID。', 'error');
     const body = fields(form, ['name', 'transport', 'model', 'pacing_mode', 'work_mode', 'active_hours']);
+    if (value(form, 'effort').trim() !== '') body.effort = value(form, 'effort').trim();
+    if (value(form, 'pool_id').trim() !== '') body.pool_id = value(form, 'pool_id').trim();
     if (body.transport === 'cli_session') body.cli_provider = value(form, 'cli_provider').trim();
     else Object.assign(body, fields(form, ['base_url', 'api_key_source', 'api_key_env']));
     for (const name of ['workers', 'cache_ttl_seconds', 'max_units_per_run']) body[name] = digit(form, name);
@@ -911,9 +1058,10 @@
     for (const name of ['user_reserve_pct', 'pre_reset_flush_minutes', 'weekly_flush_buffer_minutes', 'max_tokens_per_window', 'weekly_max_tokens']) {
       if (value(form, name).trim() !== '') body[name] = digit(form, name);
     }
-    for (const name of ['weekly_reset_at', 'target_session_id']) {
-      if (value(form, name).trim() && (name !== 'target_session_id' || body.session_mode === 'append_session')) body[name] = value(form, name).trim();
-    }
+    const resetRaw = value(form, 'weekly_reset_at').trim();
+    if (resetRaw) body.weekly_reset_at = normalizeIsoDateTime(resetRaw);
+    const targetSid = value(form, 'target_session_id').trim();
+    if (targetSid && body.session_mode === 'append_session') body.target_session_id = targetSid;
     for (const name of ['enabled', 'yield_on_user_activity']) body[name] = input(form, name).checked;
     return mutate(state, CENTER + '/harvester/profiles/' + encodeURIComponent(id), 'PUT', body, '保存档案', control, {after: () => loadHarvester(state)});
   }
@@ -1068,6 +1216,7 @@
       renderKnowledgeSummary(state);
     } else if (state.tab === 'harvester') {
       panel.innerHTML = harvesterView(state);
+      updateHarvesterGroups(find(state, '#qcc-harvester-form'));
     } else if (state.tab === 'schedules') {
       renderSchedules(state);
     } else if (state.overview) {
@@ -1748,6 +1897,19 @@
     modal.addEventListener('click', event => click(state, event));
     modal.addEventListener('submit', event => submitForm(state, event));
     modal.addEventListener('change', event => {
+      if (event.target.dataset?.qccHarvesterEditPicker !== undefined) {
+        const pid = event.target.value;
+        const form = find(state, '#qcc-harvester-form');
+        fillHarvesterForm(form, pid, pid ? state.harvester?.profiles?.[pid] : null);
+        return;
+      }
+      if (['transport', 'pacing_mode', 'session_mode'].includes(event.target.name)) {
+        const form = event.target.closest('form');
+        if (form?.dataset.qccForm === 'harvester-profile') {
+          updateHarvesterGroups(form);
+          return;
+        }
+      }
       if (['schedule_kind', 'action_kind'].includes(event.target.name)) {
         const form = event.target.closest('form');
         if (form?.dataset.qccForm === 'schedule') updateScheduleGroups(form);
