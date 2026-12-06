@@ -76,9 +76,9 @@ def _sanitize_model_note(note: Any) -> str:
     return "模型计划未通过校验或暂不可用，已自动使用离线确定性版式。"
 
 
-def _sanitize_plan(plan: Any) -> Any:
+def _sanitize_plan(plan: Any) -> dict[str, Any]:
     if not isinstance(plan, dict):
-        return plan
+        return {}
     clean: dict[str, Any] = {
         "cover": plan.get("cover"),
         "slides": plan.get("slides"),
