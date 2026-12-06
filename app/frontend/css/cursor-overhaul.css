@@ -901,9 +901,12 @@ dialog.ah-dialog::backdrop { opacity: 1; }
   grid-column: 1 / -1;
 }
 .ah-dialog .ah-header, .br-dialog .br-header, .mp-modal .mp-header,
-#settings-modal :is(.settings-tabs, .settings-footer) {
+#settings-modal .settings-footer {
   border-color: var(--cursor-hairline);
   background: var(--bg-elevated);
+}
+#settings-modal .settings-tabs {
+  border-color: var(--cursor-hairline);
 }
 .ah-dialog :is(.ah-job, .ah-kpi), .br-dialog :is(.br-panel, .br-item), .mp-modal .mp-card {
   border-color: var(--cursor-hairline);
@@ -976,30 +979,30 @@ dialog.ah-dialog::backdrop { opacity: 1; }
   font-size: 14px;
   font-weight: 600;
 }
-:is(#settings-openai-auth-card, #settings-api-presets) .llm-chip-row {
+:is(#settings-openai-auth-card, #settings-api-presets, #settings-cli-model-picker) .llm-chip-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
 }
-:is(#settings-openai-auth-card, #settings-api-presets) .llm-chip {
+:is(#settings-openai-auth-card, #settings-api-presets, #settings-cli-model-picker) .llm-chip {
   max-width: 100%;
-  padding: 4px 10px;
+  padding: 5px 12px;
   border: 1px solid var(--cursor-hairline);
   border-radius: 999px;
-  background: var(--bg-input);
+  background: var(--bg-elevated);
   color: var(--fg);
   font: inherit;
   font-size: 12px;
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-:is(#settings-openai-auth-card, #settings-api-presets) .llm-chip:hover:not(:disabled) {
+:is(#settings-openai-auth-card, #settings-api-presets, #settings-cli-model-picker) .llm-chip:hover:not(:disabled) {
   background: var(--bg-hover);
 }
-:is(#settings-openai-auth-card, #settings-api-presets) .llm-chip:is([aria-pressed="true"], .openai-auth-primary) {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-  background: color-mix(in srgb, var(--accent) 12%, var(--bg-input));
-  color: var(--fg-strong);
+:is(#settings-openai-auth-card, #settings-api-presets, #settings-cli-model-picker) .llm-chip:is([aria-pressed="true"], .openai-auth-primary) {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
 }
 #settings-openai-auth-card .llm-chip:disabled {
   opacity: 0.6;
@@ -1163,6 +1166,52 @@ dialog.ah-dialog::backdrop { opacity: 1; }
 }
 @keyframes harness-trace-pulse {
   50% { opacity: 0.45; transform: scale(0.8); }
+}
+
+.agent-todo-card {
+  margin: 0 0 8px;
+  border: 1px solid var(--cursor-hairline);
+  border-radius: 8px;
+  background: var(--bg-elevated, var(--bg));
+  padding: 6px 10px;
+}
+.agent-todo-summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+.agent-todo-list {
+  margin: 6px 0 2px;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+.agent-todo-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.agent-todo-status {
+  flex: none;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--cursor-hairline);
+  color: var(--fg-dim);
+}
+.agent-todo-item[data-status="in_progress"] .agent-todo-status {
+  color: var(--accent, var(--fg-strong));
+  border-color: var(--accent, var(--border-strong));
+}
+.agent-todo-item[data-status="completed"] .agent-todo-status {
+  color: var(--success);
+}
+.agent-todo-item[data-status="completed"] .agent-todo-text {
+  text-decoration: line-through;
+  opacity: 0.72;
 }
 
 /* 专业工作台保活条：返回按钮、标签槽与多工作台快速切换器 */
@@ -1339,9 +1388,79 @@ dialog.ah-dialog::backdrop { opacity: 1; }
 #empty-state .suggestion-chip:hover::after { translate: 2px 0; opacity: 1; }
 #empty-state .empty-stats { padding: 8px 12px; border: 1px solid var(--cursor-hairline); border-radius: 12px; background: var(--bg-input); gap: 6px 12px; }
 #empty-state .empty-stats .stat-card + .stat-card { border-inline-start: 1px solid var(--cursor-hairline); padding-inline-start: 12px; }
-.message-container.user { border-radius: 18px 18px 5px 18px; border: 1px solid var(--cursor-hairline); padding: 11px 16px; }
-.message-container.user :is(.message-meta, .message-actions) { opacity: .45; transition: opacity var(--cursor-motion); }
-.message-container.user:is(:hover, :focus-within) :is(.message-meta, .message-actions) { opacity: 1; }
+/* 用户消息：气泡只包裹正文，时间戳与操作按钮留在气泡外下方、悬停显现 */
+.message-container.user {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.message-container.user > .message-content {
+  display: block;
+  max-width: 100%;
+  padding: 10px 16px;
+  border: 1px solid var(--cursor-hairline);
+  border-radius: 18px 18px 5px 18px;
+  background: var(--user-bubble);
+}
+.message-container.user:has(.cm-edit-textarea) {
+  align-items: stretch;
+}
+.message-container.user > .message-meta {
+  margin-top: 0;
+  padding-inline-end: 4px;
+}
+.message-container.user > .message-actions {
+  margin-top: 0;
+}
+.message-container.user :is(.message-meta, .message-actions) {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--cursor-motion);
+}
+.message-container.user:is(:hover, :focus-within) :is(.message-meta, .message-actions) {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* 助手消息：屏蔽默认关闭功能的被动提示（未联网 / 个人记忆未启用或为空）；
+   元信息与核查胶囊在阅读时保持静默，悬停或展开后平滑显现（保留真实错误与停止提示） */
+.message-container.assistant {
+  margin-bottom: 16px;
+  padding-bottom: 6px;
+  row-gap: 4px;
+}
+.message-container.assistant > .web-search-skip:has(.web-search-skip-btn),
+.message-container.assistant > .personal-memory-status:is([data-state="disabled"], [data-state="empty"]),
+.message-container.assistant.thinking > :is(.message-meta:not(.message-stopped), .perf-line) {
+  display: none;
+}
+.message-container.assistant > .personal-memory-status {
+  font-size: 11.5px;
+  color: var(--fg-dim);
+}
+.message-container.assistant > .message-meta {
+  order: 90;
+}
+.message-container.assistant > :is(.generation-provenance, .claim-review, .source-verification) {
+  order: 91;
+}
+.message-container.assistant > .perf-line {
+  order: 92;
+}
+.message-container.assistant > :is(.message-meta:not(.message-stopped), .perf-line, .generation-provenance:not([open]), .claim-review:not([open]), .source-verification:not([open])) {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--cursor-motion);
+}
+.message-container.assistant:is(:hover, :focus-within) > :is(.message-meta:not(.message-stopped), .perf-line, .generation-provenance:not([open]), .claim-review:not([open]), .source-verification:not([open])) {
+  opacity: 1;
+  pointer-events: auto;
+}
 .message-avatar.assistant { display: grid; place-items: center; width: 30px; height: 30px; flex: 0 0 30px; border-radius: 9px; background: var(--bg-elevated); border: 1px solid var(--cursor-hairline); box-shadow: var(--cursor-shadow); }
 .message-avatar.assistant img { display: block; }
 .message-container.assistant .message-content :not(pre) > code { background: var(--bg-input); border: 1px solid var(--cursor-hairline); color: var(--fg-strong); border-radius: 4px; padding: .1em .3em; }
@@ -1366,7 +1485,7 @@ dialog.ah-dialog::backdrop { opacity: 1; }
 .update-toast button:first-of-type { background: var(--btn-primary-bg); color: var(--btn-primary-fg); }
 .update-toast button:hover { filter: brightness(.96); }
 @media (max-width: 640px) { .update-toast { inset-inline-start: 50%; width: calc(100vw - 32px); } }
-@media (hover: none) { #view-history .history-actions { opacity: 1; pointer-events: auto; } #view-history .history-item { padding-bottom: 36px; } #view-history .history-actions { inset-block: auto 4px; } }
+@media (hover: none) { #view-history .history-actions { opacity: 1; pointer-events: auto; } #view-history .history-item { padding-bottom: 36px; } #view-history .history-actions { inset-block: auto 4px; } .message-container:is(.user, .assistant) :is(.message-meta, .message-actions) { opacity: .75; pointer-events: auto; } }
 @media (prefers-reduced-motion: reduce) { #empty-state .suggestion-chip:hover, .ag-composer #btn-send.send-btn:hover:not(:disabled) { transform: none; } #empty-state .suggestion-chip:hover::after { translate: none; } }
 
 /* 今日安排的交互：焦点、完成与次要操作。 */

@@ -13,56 +13,107 @@
 #settings-modal.settings-bg.open { display: flex; }
 
 #settings-modal .settings-modal {
+  position: relative;
   background: var(--bg-elevated, #1a1f26);
   border: 1px solid var(--border, #2a3038);
   border-radius: var(--radius-lg, 12px);
-  width: 720px;
-  max-width: 92vw;
-  max-height: 85vh;
-  display: flex;
-  flex-direction: column;
+  width: min(940px, 94vw);
+  max-width: 94vw;
+  height: min(720px, 86vh);
+  max-height: 86vh;
+  display: grid;
+  grid-template-columns: 192px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "nav search"
+    "nav content"
+    "nav feedback"
+    "nav footer";
   overflow: hidden;
 }
 
-/* Tab 栏 */
-#settings-modal .settings-tabs {
+/* 左侧垂直导航栏 */
+#settings-modal .settings-modal > .settings-tabs {
+  grid-area: nav;
   display: flex;
+  flex-direction: column;
   align-items: stretch;
-  gap: 2px;
-  border-bottom: 1px solid var(--border, #2a3038);
-  padding: 0 14px;
-  overflow-x: auto;
+  gap: 3px;
+  padding: 16px 10px 14px;
+  border-bottom: none;
+  border-right: 1px solid var(--cursor-hairline, var(--border));
+  background: var(--bg-sidebar, var(--bg-elevated));
+  overflow-y: auto;
+  overflow-x: hidden;
   flex-shrink: 0;
 }
+#settings-modal .settings-tabs::before {
+  content: '设置';
+  display: block;
+  padding: 2px 12px 10px;
+  font-size: var(--fs-md, 14px);
+  font-weight: 600;
+  color: var(--fg-strong, var(--fg));
+  letter-spacing: -0.01em;
+}
 #settings-modal .settings-tabs .tab {
-  padding: 13px 10px;
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  text-align: left;
+  padding: 8px 12px;
   border: none;
-  background: none;
+  border-bottom: none;
+  border-radius: var(--radius-md, 8px);
+  background: transparent;
   cursor: pointer;
-  border-bottom: 2px solid transparent;
   color: var(--fg-dim, #9aa0a6);
   font-size: var(--fs-base, 13px);
+  font-weight: 450;
   font-family: inherit;
   white-space: nowrap;
   flex-shrink: 0;
-  transition: all 0.2s;
+  transition: background 0.15s, color 0.15s;
 }
-#settings-modal .settings-tabs .tab:hover { color: var(--fg, #e8eaed); }
+#settings-modal .settings-tabs .tab:hover {
+  background: var(--bg-hover);
+  color: var(--fg-strong, var(--fg));
+}
 #settings-modal .settings-tabs .tab.active {
-  border-bottom-color: var(--accent, #4a9eff);
-  color: var(--accent-ink, var(--accent, #4a9eff));
+  background: var(--bg-active);
+  color: var(--fg-strong, var(--fg));
+  font-weight: 600;
+  border-bottom-color: transparent;
+}
+#settings-modal .settings-tabs .tab.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
 }
 #settings-modal .settings-tabs .settings-close-btn {
-  align-self: center;
-  flex: 0 0 28px;
-  margin-left: auto;
-  height: 28px;
+  position: absolute;
+  top: 12px;
+  right: 16px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  margin: 0;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-md, 8px);
   background: transparent;
   color: var(--fg-dim);
   font: 20px/1 var(--font-ui);
   cursor: pointer;
+  transition: background 0.15s, color 0.15s;
 }
 #settings-modal .settings-tabs .settings-close-btn:hover {
   background: var(--bg-hover);
@@ -71,14 +122,20 @@
 
 /* 设置搜索（A-029-1） */
 #settings-modal .settings-search {
+  grid-area: search;
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 20px;
-  border-bottom: 1px solid var(--border, #2a3038);
+  padding: 12px 58px 12px 24px;
+  border-bottom: 1px solid var(--cursor-hairline, var(--border));
+  background: var(--bg-elevated, #1a1f26);
   flex-shrink: 0;
 }
 #settings-modal .settings-search .search-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-size: var(--fs-base, 13px);
   color: var(--fg-dim, #9aa0a6);
   line-height: 1;
@@ -89,13 +146,15 @@
   border: 1px solid var(--border, #2a3038);
   color: var(--fg, #e8eaed);
   padding: 8px 12px;
-  border-radius: var(--radius, 6px);
+  border-radius: var(--radius-md, 8px);
   font-size: var(--fs-base, 13px);
   font-family: inherit;
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
 #settings-modal .settings-search input[type="text"]:focus {
   outline: none;
   border-color: var(--accent, #4a9eff);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 #settings-modal .settings-search .search-clear {
   display: none;
@@ -149,9 +208,10 @@
 
 /* 内容区 */
 #settings-modal .settings-content {
-  flex: 1;
+  grid-area: content;
+  min-width: 0;
   overflow-y: auto;
-  padding: 24px;
+  padding: 22px 26px 26px;
 }
 #settings-modal .tab-panel {
   display: none;
@@ -160,7 +220,33 @@
 
 /* 表单行 */
 #settings-modal .setting-row {
-  margin-bottom: 20px;
+  margin-bottom: 18px;
+}
+#settings-modal .setting-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+#settings-modal .setting-version-row {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg-input);
+}
+#settings-modal .setting-version-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+#settings-modal .setting-version-head p {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-base, 13px);
+  color: var(--fg);
 }
 #settings-modal .settings-onboarding-row {
   display: flex;
@@ -192,8 +278,9 @@
 #settings-modal .setting-row > label {
   display: block;
   font-size: var(--fs-base, 13px);
-  color: var(--fg-dim, #9aa0a6);
-  margin-bottom: 8px;
+  font-weight: 500;
+  color: var(--fg, #e8eaed);
+  margin-bottom: 7px;
 }
 #settings-modal .setting-row input[type="text"],
 #settings-modal .setting-row input[type="password"],
@@ -204,9 +291,10 @@
   border: 1px solid var(--border, #2a3038);
   color: var(--fg, #e8eaed);
   padding: 9px 12px;
-  border-radius: var(--radius, 6px);
+  border-radius: var(--radius-md, 8px);
   font-size: var(--fs-base, 13px);
   font-family: inherit;
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
 #settings-modal #settings-reasoning.reasoning-select {
   width: 100%;
@@ -220,6 +308,7 @@
 #settings-modal .setting-row select:focus {
   outline: none;
   border-color: var(--accent, #4a9eff);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 #settings-modal .setting-port-controls {
   display: flex;
@@ -240,20 +329,37 @@
 #settings-modal .setting-port-status[data-state="ok"] { color: var(--success, #22c55e); }
 #settings-modal .setting-port-status[data-state="error"] { color: var(--error, #ef4444); }
 
-/* 单选组 */
+/* 单选组（分段胶囊） */
 #settings-modal .radio-group {
-  display: flex;
-  gap: 16px;
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 8px);
   align-items: center;
   flex-wrap: wrap;
 }
 #settings-modal .radio-group label {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
+  padding: 6px 12px;
+  border-radius: var(--radius, 6px);
   font-size: var(--fs-base, 13px);
-  color: var(--fg, #e8eaed);
+  color: var(--fg-dim);
   cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+#settings-modal .radio-group label:hover {
+  color: var(--fg);
+  background: var(--bg-hover);
+}
+#settings-modal .radio-group label:has(input:checked) {
+  background: var(--bg-elevated);
+  color: var(--fg-strong);
+  font-weight: 500;
+  box-shadow: var(--cursor-shadow);
 }
 #settings-modal .radio-group input[type="radio"] {
   width: auto;
@@ -263,36 +369,198 @@
 /* ── LLM 提供方切换 ── */
 #settings-modal .provider-picker {
   display: flex;
-  gap: 6px;
+  flex-direction: column;
+  gap: 14px;
+}
+#settings-modal .provider-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+#settings-modal .provider-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   flex-wrap: wrap;
 }
+#settings-modal .provider-group-label {
+  font-size: var(--fs-xs, 11px);
+  font-weight: 600;
+  color: var(--fg-dim);
+}
+#settings-modal .provider-scan-meta {
+  font-size: var(--fs-xs, 11px);
+  color: var(--fg-dim);
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+}
+#settings-modal .provider-scan-meta:empty { display: none; }
+#settings-modal .provider-group-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+#settings-modal .provider-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: 8px;
+}
+#settings-modal .provider-scan-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px dashed var(--border-strong, var(--border));
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg-input);
+  color: var(--fg-dim);
+  font-size: var(--fs-sm, 12px);
+}
+#settings-modal .provider-scan-empty-title {
+  font-weight: 600;
+  color: var(--fg-strong, var(--fg));
+}
+#settings-modal .provider-scan-empty-desc,
+#settings-modal .provider-scan-empty-note {
+  margin: 0;
+  line-height: 1.55;
+}
+#settings-modal .provider-scan-empty-note {
+  font-size: var(--fs-xs, 11px);
+}
+#settings-modal .provider-scan-cmd-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 6px);
+  background: var(--bg-elevated);
+}
+#settings-modal .provider-scan-cmd-row code {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--fs-xs, 11px);
+  color: var(--fg-strong, var(--fg));
+  overflow-wrap: anywhere;
+}
 #settings-modal .provider-picker .provider-seg {
-  flex: 1 1 auto;
-  min-width: 118px;
+  min-width: 0;
   padding: 9px 10px;
   background: var(--bg-input, #232830);
   border: 1px solid var(--border, #2a3038);
-  border-radius: var(--radius-sm, 4px);
-  color: var(--fg-dim, #9aa0a6);
+  border-radius: var(--radius-md, 8px);
+  color: var(--fg, #e8eaed);
   font-size: var(--fs-sm, 12px);
+  font-weight: 500;
   font-family: inherit;
+  text-align: center;
   cursor: pointer;
-  transition: all 0.2s;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+#settings-modal .provider-picker .provider-seg[data-cli-installed="true"]::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--success);
+  vertical-align: middle;
+}
+#settings-modal .provider-picker .provider-seg[data-cli-installed="false"] {
+  border-style: dashed;
+  color: var(--fg-dim);
+  opacity: 0.78;
+}
+#settings-modal .provider-picker .provider-seg[data-cli-installed="false"]::after {
+  content: ' · 未安装';
+  font-size: var(--fs-xs, 11px);
+  opacity: 0.85;
 }
 #settings-modal .provider-picker .provider-seg:hover {
-  color: var(--fg, #e8eaed);
-  border-color: var(--accent, #4a9eff);
+  background: var(--bg-hover);
+  color: var(--fg-strong, #e8eaed);
+  border-color: var(--border-strong, var(--accent));
 }
 #settings-modal .provider-picker .provider-seg.active {
   background: var(--accent, #4a9eff);
   border-color: var(--accent, #4a9eff);
   color: var(--on-accent, #fff);
+  font-weight: 600;
+}
+#settings-modal .provider-picker .provider-seg.active[data-cli-installed="false"] {
+  color: var(--on-accent, #fff);
+  opacity: 1;
+}
+
+/* 模型选择芯片（CLI / OpenAI / API 预设共用） */
+#settings-modal .openai-auth-model-picker {
+  margin-top: 10px;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg-input);
+}
+#settings-modal #settings-cli-model-picker-label,
+#settings-modal #settings-openai-auth-model-label {
+  margin: 0 0 8px;
+  font-size: var(--fs-xs, 11px);
+  font-weight: 500;
+  color: var(--fg-dim);
+}
+#settings-modal .llm-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+#settings-modal .llm-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--fs-sm, 12px);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+#settings-modal #settings-cli-model-chips .llm-chip,
+#settings-modal #settings-openai-auth-models .llm-chip {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--fs-xs, 11px);
+  padding: 5px 11px;
+}
+#settings-modal .llm-chip:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--fg-strong);
+}
+#settings-modal .llm-chip:is([aria-pressed="true"], .openai-auth-primary) {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 500;
+}
+#settings-modal .llm-chip:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 /* 字段下方的说明 / 状态 */
 #settings-modal .field-hint {
   margin-top: 6px;
-  font-size: var(--fs-xs, 11px);
+  font-size: var(--fs-sm, 12px);
   line-height: 1.6;
   color: var(--fg-dim, #9aa0a6);
 }
@@ -305,12 +573,25 @@
   gap: 10px;
   flex-wrap: wrap;
 }
+#settings-modal .llm-provider-toolbar {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg-input);
+  align-items: center;
+  gap: 10px 12px;
+}
+#settings-modal #settings-cli-note,
+#settings-modal #settings-cloud-note {
+  margin: -4px 0 14px;
+}
 #settings-modal #settings-provider-hint { flex: 1 1 240px; }
 #settings-modal .llm-hint-actions {
   display: inline-flex;
   align-items: center;
   flex: none;
-  gap: 10px;
+  gap: 8px;
   white-space: nowrap;
 }
 /* 上下文窗口：预设下拉 + 自定义输入并排（两个都常驻可编辑，不做显隐切换） */
@@ -328,16 +609,66 @@
 }
 #settings-modal .link-btn:hover { color: var(--fg, #e8eaed); }
 #settings-modal .link-btn[data-llm-action="test-current"] {
-  padding: 3px 10px;
-  border: 1px solid var(--accent, #4a9eff);
-  border-radius: 5px;
-  background: var(--accent-soft, rgba(74, 158, 255, 0.12));
+  padding: 5px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius, 6px);
+  background: var(--bg-elevated);
+  color: var(--fg-strong);
+  font-size: var(--fs-sm, 12px);
   font-weight: 500;
   text-decoration: none;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
 #settings-modal .link-btn[data-llm-action="test-current"]:hover:not(:disabled) {
   background: var(--accent, #4a9eff);
+  border-color: var(--accent, #4a9eff);
   color: var(--on-accent, #ffffff);
+}
+#settings-modal .link-btn[data-llm-action="refresh-status"] {
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 6px);
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: var(--fs-sm, 12px);
+  text-decoration: none;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+#settings-modal .link-btn[data-llm-action="refresh-status"]:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--fg-strong);
+}
+#settings-modal .ws-test-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#settings-modal .ws-test-row input[type="text"] {
+  flex: 1;
+  min-width: 0;
+}
+#settings-modal .llm-btn {
+  flex: 0 0 auto;
+  padding: 9px 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg-elevated);
+  color: var(--fg-strong);
+  font: inherit;
+  font-size: var(--fs-base, 13px);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+#settings-modal .llm-btn:hover:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+#settings-modal .llm-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 #settings-modal #settings-test-result {
   flex-direction: column;
@@ -349,29 +680,50 @@
 #settings-modal .llm-status {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
+  gap: 10px;
   margin: 0 0 18px;
-  padding: 9px 12px;
+  padding: 11px 14px;
   background: var(--bg-input, #232830);
   border: 1px solid var(--border, #2a3038);
   border-left-width: 3px;
-  border-radius: var(--radius-sm, 4px);
-  font-size: var(--fs-xs, 11px);
+  border-radius: var(--radius-md, 8px);
+  font-size: var(--fs-sm, 12px);
   line-height: 1.6;
   color: var(--fg-dim, #9aa0a6);
 }
 #settings-modal .llm-status[hidden],
 #settings-modal [hidden] { display: none !important; }
 #settings-modal .llm-status .llm-dot {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   margin-top: 5px;
   border-radius: 50%;
   background: var(--fg-dim, #9aa0a6);
   flex-shrink: 0;
 }
-#settings-modal .llm-status .llm-suggestion { color: var(--warning); }
-#settings-modal .llm-status .llm-note { color: var(--fg-dim, #9aa0a6); }
+#settings-modal .llm-status-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+#settings-modal .llm-status-text > span:first-child {
+  font-weight: 600;
+  color: var(--fg-strong, var(--fg));
+}
+#settings-modal .llm-status .llm-suggestion { color: var(--warning); font-size: var(--fs-sm, 12px); }
+#settings-modal .llm-status .llm-note {
+  color: var(--fg-dim, #9aa0a6);
+  font-size: var(--fs-xs, 11px);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  overflow-wrap: anywhere;
+}
+#settings-modal .llm-status-hint {
+  font-size: var(--fs-xs, 11px);
+  color: var(--fg-dim, #9aa0a6);
+  overflow-wrap: anywhere;
+}
 #settings-modal .llm-status.ok { border-left-color: var(--success); }
 #settings-modal .llm-status.ok .llm-dot { background: var(--success); }
 /* warn：路径可达、只差鉴权 / 部分可用 —— 不该和 error 一样标红，
@@ -437,20 +789,21 @@
 
 /* 设置分组标题 */
 #settings-modal .setting-section-title {
-  font-size: var(--fs-sm, 12px);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  color: var(--fg-dim, #9aa0a6);
-  margin: 24px 0 12px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--border, #2a3038);
+  font-size: var(--fs-base, 13px);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--fg-strong, var(--fg));
+  margin: 22px 0 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--cursor-hairline, var(--border));
 }
 #settings-modal .setting-section-title:first-child { margin-top: 0; }
 
 /* 内联反馈条（取代原生阻塞 alert） */
 #settings-modal .settings-inline-feedback {
+  grid-area: feedback;
   margin: 0;
-  padding: 10px 24px;
+  padding: 10px 26px;
   border-top: 1px solid var(--border, #2a3038);
   border-left: 3px solid var(--accent, #4a9eff);
   background: var(--bg-input, #232830);
@@ -475,12 +828,14 @@
 
 /* 底部按钮栏 */
 #settings-modal .settings-footer {
+  grid-area: footer;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 10px;
-  padding: 16px 24px;
-  border-top: 1px solid var(--border, #2a3038);
+  padding: 13px 26px;
+  background: var(--bg-elevated, #1a1f26);
+  border-top: 1px solid var(--cursor-hairline, var(--border));
   flex-shrink: 0;
 }
 #settings-modal .settings-footer .settings-footer-note {
@@ -489,12 +844,13 @@
   margin-right: 4px;
 }
 #settings-modal .settings-footer button {
-  padding: 9px 22px;
-  border-radius: var(--radius, 6px);
+  padding: 8px 20px;
+  border-radius: var(--radius-md, 8px);
   cursor: pointer;
   font-size: var(--fs-base, 13px);
+  font-weight: 500;
   font-family: inherit;
-  transition: all 0.2s;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
 #settings-modal .settings-footer .btn-save {
   background: var(--accent, #4a9eff);
@@ -694,13 +1050,42 @@
 #settings-modal #im-bot-settings-root .im-events { max-height: 240px; overflow: auto; }
 #settings-modal #im-bot-settings-root table { width: 100%; border-collapse: collapse; text-align: left; }
 #settings-modal #im-bot-settings-root :is(th, td) { padding: 6px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
-@media (max-width: 560px) {
-  #settings-modal .settings-tabs { flex-wrap: wrap; padding-inline: 10px; }
-  #settings-modal .settings-tabs .tab { padding: 8px 10px; }
+@media (max-width: 720px) {
+  #settings-modal .settings-modal {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      "nav"
+      "search"
+      "content"
+      "feedback"
+      "footer";
+    width: 96vw;
+    height: min(88vh, 760px);
+  }
+  #settings-modal .settings-modal > .settings-tabs {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 8px 48px 8px 12px;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+  #settings-modal .settings-tabs::before { display: none; }
+  #settings-modal .settings-tabs .tab {
+    width: auto;
+    padding: 7px 11px;
+  }
+  #settings-modal .settings-tabs .tab.active::before { display: none; }
+  #settings-modal .settings-search { padding: 10px 16px; }
+  #settings-modal .settings-content { padding: 16px 18px; }
+  #settings-modal .setting-grid-2 { grid-template-columns: 1fr; }
+  #settings-modal .settings-footer { padding: 12px 16px; }
 }
 
-#settings-modal .ra-toggle-row { display:flex; align-items:center; justify-content:space-between; gap:20px; }
+#settings-modal .ra-toggle-row { display:flex; align-items:center; justify-content:space-between; gap:20px; padding:12px 14px; border:1px solid var(--border); border-radius:var(--radius-md, 8px); background:var(--bg-input); }
 #settings-modal .ra-toggle-row p { margin:4px 0 0; font-size:var(--fs-sm, 12px); color:var(--fg-dim, #9aa0a6); }
+#settings-modal .ra-toggle-row strong { color:var(--fg-strong, var(--fg)); font-size:var(--fs-base, 13px); font-weight:600; }
 #settings-modal .ra-switch { position:relative; display:inline-flex; flex-shrink:0; width:40px; height:24px; }
 #settings-modal .ra-switch input { position:absolute; opacity:0; width:100%; height:100%; margin:0; z-index:1; cursor:pointer; }
 #settings-modal .ra-switch-track { width:100%; border-radius:20px; background:var(--border, #888); transition:background .2s; }
@@ -739,7 +1124,7 @@
 
     <!-- 设置搜索（A-029-1）：跨 Tab 过滤设置项 -->
     <div class="settings-search" id="settings-search-bar">
-      <span class="search-icon" aria-hidden="true">🔍</span>
+      <span class="search-icon" aria-hidden="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg></span>
       <input type="text" id="settings-search" placeholder="搜索设置..." autocomplete="off" spellcheck="false" aria-label="搜索设置">
       <button type="button" class="search-clear" id="settings-search-clear" title="清空搜索" aria-label="清空搜索">×</button>
     </div>
@@ -777,22 +1162,24 @@
             <option value="yellow">黄色</option>
           </select>
         </div>
-        <div class="setting-row" data-keywords="字号 缩放 文字大小 界面缩放 font size zoom">
-          <label>字体大小</label>
-          <select id="settings-font-size">
-            <option value="small">小</option>
-            <option value="medium" selected>中</option>
-            <option value="large">大</option>
-            <option value="xlarge">特大</option>
-          </select>
-        </div>
-        <div class="setting-row">
-          <label>字体</label>
-          <select id="settings-font-family">
-            <option value="system">系统默认</option>
-            <option value="monospace">等宽</option>
-            <option value="chinese">中文优化</option>
-          </select>
+        <div class="setting-grid-2">
+          <div class="setting-row" data-keywords="字号 缩放 文字大小 界面缩放 font size zoom">
+            <label>字体大小</label>
+            <select id="settings-font-size">
+              <option value="small">小</option>
+              <option value="medium" selected>中</option>
+              <option value="large">大</option>
+              <option value="xlarge">特大</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <label>字体</label>
+            <select id="settings-font-family">
+              <option value="system">系统默认</option>
+              <option value="monospace">等宽</option>
+              <option value="chinese">中文优化</option>
+            </select>
+          </div>
         </div>
 
         <div class="setting-section-title">本地服务</div>
@@ -819,9 +1206,11 @@
           <div><strong>自动检查更新</strong><p>启动 Nexus 时自动检查 GitHub 新版本并提醒（关闭后仅手动检查）</p></div>
           <label class="ra-switch"><input type="checkbox" id="settings-auto-update" checked aria-label="自动检查更新"><span class="ra-switch-track" aria-hidden="true"></span></label>
         </div>
-        <div class="setting-row" data-keywords="当前版本 软件版本 检查更新 version check update">
-          <p>当前版本 <span class="about-version-badge" id="settings-general-version">读取中…</span></p>
-          <button type="button" class="shell-button" id="btn-check-update-general" onclick="checkForUpdate({ manual: true })">立即检查更新</button>
+        <div class="setting-row setting-version-row" data-keywords="当前版本 软件版本 检查更新 version check update">
+          <div class="setting-version-head">
+            <p>当前版本 <span class="about-version-badge" id="settings-general-version">读取中…</span></p>
+            <button type="button" class="shell-button" id="btn-check-update-general" onclick="checkForUpdate({ manual: true })">立即检查更新</button>
+          </div>
           <div class="update-status-msg" id="settings-update-status" role="status" aria-live="polite"></div>
         </div>
       </div>
@@ -831,18 +1220,45 @@
         <div class="setting-row" data-keywords="provider 提供方 切换 本地 云端 ollama openai 兼容 anthropic claude 大模型">
           <label>提供方</label>
           <div class="provider-picker" id="settings-provider-picker" role="radiogroup" aria-label="LLM 提供方">
-            <button type="button" class="provider-seg" data-provider="claude_code" role="radio" aria-checked="false">Claude Code</button>
-            <button type="button" class="provider-seg" data-provider="minimax_code" role="radio" aria-checked="false">MiniMax Code</button>
-            <button type="button" class="provider-seg" data-provider="codex_cli" role="radio" aria-checked="false">OpenAI 账号登录</button>
-            <button type="button" class="provider-seg" data-provider="antigravity_cli" role="radio" aria-checked="false">Antigravity CLI</button>
-            <button type="button" class="provider-seg" data-provider="pi_cli" role="radio" aria-checked="false">Pi Agent</button>
-            <button type="button" class="provider-seg" data-provider="hermes_cli" role="radio" aria-checked="false">Hermes Agent</button>
-            <button type="button" class="provider-seg active" data-provider="ollama" role="radio" aria-checked="true">本地 ollama</button>
-            <button type="button" class="provider-seg" data-provider="llama_cpp" role="radio" aria-checked="false">服务器 llama.cpp</button>
-            <button type="button" class="provider-seg" data-provider="openai" role="radio" aria-checked="false">OpenAI 兼容 API</button>
-            <button type="button" class="provider-seg" data-provider="anthropic" role="radio" aria-checked="false">Anthropic</button>
+            <div class="provider-group" id="settings-cli-provider-group">
+              <div class="provider-group-head">
+                <span class="provider-group-label">本机 CLI Agent（免 API Key）</span>
+                <span class="provider-scan-meta" id="settings-cli-scan-summary"></span>
+                <span class="provider-group-actions">
+                  <button type="button" class="link-btn" id="settings-cli-rescan" data-llm-action="scan-cli-agents">重新扫描</button>
+                </span>
+              </div>
+              <div class="provider-grid" id="settings-cli-provider-grid">
+                <button type="button" class="provider-seg" data-provider="claude_code" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">Claude Code</button>
+                <button type="button" class="provider-seg" data-provider="minimax_code" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">mcode CLI</button>
+                <button type="button" class="provider-seg" data-provider="codex_cli" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">Codex CLI</button>
+                <button type="button" class="provider-seg" data-provider="antigravity_cli" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">Antigravity CLI</button>
+                <button type="button" class="provider-seg" data-provider="pi_cli" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">Pi Agent</button>
+                <button type="button" class="provider-seg" data-provider="hermes_cli" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">Hermes Agent</button>
+              </div>
+              <div class="provider-scan-empty" id="settings-cli-scan-empty" hidden>
+                <div class="provider-scan-empty-title">未在本机扫描到已安装的 CLI Agent</div>
+                <p class="provider-scan-empty-desc">推荐安装开源的 <strong>Pi Agent（pi）</strong>，开箱支持多模型且免配端点：</p>
+                <div class="provider-scan-cmd-row">
+                  <code id="settings-pi-install-cmd">npm install -g @earendil-works/pi-coding-agent</code>
+                  <button type="button" class="link-btn" id="settings-pi-install-copy" data-llm-action="copy-pi-install">复制命令</button>
+                </div>
+                <p class="provider-scan-empty-note">安装完成后点击右上角「重新扫描」即可自动识别，或直接使用下方本地服务 / 云端 API。</p>
+              </div>
+            </div>
+            <div class="provider-group" id="settings-api-provider-group">
+              <div class="provider-group-head">
+                <span class="provider-group-label">本地服务与云端 API</span>
+              </div>
+              <div class="provider-grid">
+                <button type="button" class="provider-seg active" data-provider="ollama" role="radio" aria-checked="true" title="本地/服务器推理服务">本地 ollama</button>
+                <button type="button" class="provider-seg" data-provider="llama_cpp" role="radio" aria-checked="false" title="本地/服务器推理服务">服务器 llama.cpp</button>
+                <button type="button" class="provider-seg" data-provider="openai" role="radio" aria-checked="false" title="云端 API 端点">OpenAI 兼容 API</button>
+                <button type="button" class="provider-seg" data-provider="anthropic" role="radio" aria-checked="false" title="云端 API 端点">Anthropic</button>
+              </div>
+            </div>
           </div>
-          <div class="field-hint hint-row">
+          <div class="field-hint hint-row llm-provider-toolbar">
             <span id="settings-provider-hint"></span>
             <span class="llm-hint-actions">
               <button type="button" class="link-btn" data-llm-action="test-current">测试当前填写</button>
@@ -856,7 +1272,7 @@
         <div class="field-hint llm-hidden" id="settings-cli-note" data-llm-provider="claude_code,minimax_code,codex_cli,antigravity_cli,pi_cli,hermes_cli">直接调用本机已登录的 CLI Agent 执行对话、论文对比、组会 PPT 与课题验证，无需配置 Base URL 或 API Key。</div>
         <section id="settings-openai-auth-card" class="setting-row llm-hidden" data-llm-provider="codex_cli"
                  aria-labelledby="settings-openai-auth-title" data-keywords="chatgpt codex openai 订阅 官方账号 登录 授权">
-          <h3 id="settings-openai-auth-title">OpenAI 官方账号登录</h3>
+          <h3 id="settings-openai-auth-title">Codex CLI 本机账号状态</h3>
           <div class="openai-auth-status">
             <span class="openai-auth-dot" aria-hidden="true"></span>
             <span id="settings-openai-auth-status" role="status">等待读取账号状态…</span>
@@ -882,9 +1298,12 @@
         <div class="setting-row llm-hidden" data-llm-provider="claude_code,minimax_code,codex_cli,antigravity_cli,pi_cli,hermes_cli" data-keywords="cli agent claude minimax codex antigravity agy pi hermes 模型覆写 model">
           <label>模型覆写（可选）</label>
           <input type="text" id="settings-cli-model" placeholder="留空使用该 CLI 默认模型" autocomplete="off" spellcheck="false">
-          <div class="field-hint">通常留空即可，直接沿用本机 CLI 已登录的默认模型。</div>
+          <div class="field-hint hint-row">
+            <span>留空即沿用本机 CLI 已登录的默认模型；也可点击下方可用模型一键填入。</span>
+            <button type="button" class="link-btn llm-hidden" id="settings-cli-model-clear" data-llm-action="clear-cli-model">清空覆写</button>
+          </div>
           <div id="settings-cli-model-picker" class="openai-auth-model-picker" hidden>
-            <p id="settings-cli-model-picker-label">可用模型 · 点击填入模型覆写</p>
+            <p id="settings-cli-model-picker-label">可用模型（点击一键填入）</p>
             <div id="settings-cli-model-chips" class="llm-chip-row" role="group" aria-labelledby="settings-cli-model-picker-label"></div>
           </div>
         </div>
@@ -918,7 +1337,7 @@
             <button type="button" class="llm-chip" data-api-preset="openrouter" aria-pressed="false">OpenRouter</button>
           </div>
           <p id="settings-api-preset-note" class="field-hint" role="status"></p>
-          <p class="field-hint">科研助手自有 Harness 直连所选 API 端点。使用 ChatGPT 订阅免填 API Key，请切换到「OpenAI 账号登录」。</p>
+          <p class="field-hint">科研助手自有 Harness 直连所选 API 端点。使用 ChatGPT 订阅免填 API Key，请切换到「Codex CLI」。</p>
         </div>
         <div class="setting-row llm-hidden" data-llm-provider="llama_cpp,openai,anthropic" data-keywords="base url 接口地址 api 地址 endpoint openai anthropic">
           <label>Base URL</label>
@@ -961,7 +1380,7 @@
               <input type="number" id="settings-context-window" min="1024" max="1048576" step="1024"
                      inputmode="numeric" placeholder="32768">
             </div>
-            <div class="field-hint">状态栏「已用 X / Y」里的 Y 就是这个值。程序会**先向服务商接口探测**模型真实上限，探不到才用这里填的；<code>32768</code> 只是保守默认值，可能小于模型真实上限。允许 1024 ~ 1048576。</div>
+            <div class="field-hint">状态栏「已用 X / Y」里的 Y 就是这个值。程序会<b>先向服务商接口探测</b>模型真实上限，探不到才用这里填的；<code>32768</code> 只是保守默认值，可能小于模型真实上限。允许 1024 ~ 1048576。</div>
           </div>
 
           <!-- 推理档位（标准 / 🧠 思考 / ⚡ Ultra）。与 provider 无关，三条协议都用得上。 -->
@@ -1012,12 +1431,12 @@
       <!-- ── 独立「联网检索」Tab ── -->
       <div id="tab-web-search" class="tab-panel">
         <div class="setting-section-title" id="web-search-title">联网搜索</div>
-        <div class="setting-row form-group" data-keywords="联网 搜索 web search 检索 查资料">
-          <label>对话前先搜索</label>
-          <input type="checkbox" id="settings-web-search-enabled">
-          <div class="field-hint">打开后，发送消息前会先查一遍资料，把结果作为参考资料一起交给模型。
-            <b>查的是哪一片由下面的「搜索源」决定</b>；出厂默认只有 arXiv 一条腿（只覆盖论文）。
-            寒暄和「你能做什么」这类不需要查资料的问题会直接跳过，不会白等。</div>
+        <div class="setting-row form-group ra-toggle-row" data-keywords="联网 搜索 web search 检索 查资料">
+          <div>
+            <strong>对话前先搜索</strong>
+            <p class="field-hint">打开后，发送消息前会先查一遍资料，把结果作为参考资料一起交给模型。<b>查的是哪一片由下面的「搜索源」决定</b>；出厂默认只有 arXiv 一条腿（只覆盖论文）。寒暄和「你能做什么」这类不需要查资料的问题会直接跳过，不会白等。</p>
+          </div>
+          <label class="ra-switch"><input type="checkbox" id="settings-web-search-enabled" aria-label="对话前先搜索"><span class="ra-switch-track" aria-hidden="true"></span></label>
         </div>
         <div class="setting-row form-group" data-keywords="搜索源 provider 搜索引擎 searxng bing duckduckgo 博查 bocha arxiv 论文">
           <label>搜索源</label>
@@ -1077,9 +1496,11 @@
 
         <div class="setting-row form-group" data-keywords="测试 搜索 试试">
           <label>测试搜索</label>
-          <button type="button" class="llm-btn" id="settings-web-search-test"
-                  data-llm-action="test-web-search">试一下</button>
-          <input type="text" id="settings-web-search-test-q" placeholder="测试关键词" autocomplete="off">
+          <div class="ws-test-row">
+            <input type="text" id="settings-web-search-test-q" placeholder="输入测试关键词（留空默认测试学术词）" autocomplete="off">
+            <button type="button" class="llm-btn" id="settings-web-search-test"
+                    data-llm-action="test-web-search">试一下</button>
+          </div>
         </div>
         <div id="settings-web-search-result" class="llm-status" hidden></div>
       </div>

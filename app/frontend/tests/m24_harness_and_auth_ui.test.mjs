@@ -111,7 +111,8 @@ test('浏览器授权保留可点击及可复制链接，完成后刷新状态�
   await h.open();
   const authStatus = h.el('settings-openai-auth-status');
   assert.match(authStatus.textContent, /未登录/);
-  assert.match(h.provider('codex_cli').textContent, /OpenAI 账号登录/);
+  assert.match(h.provider('codex_cli').textContent, /Codex CLI/);
+  assert.match(h.provider('minimax_code').textContent, /mcode CLI/);
   assert.equal(h.el('settings-openai-auth-card').classList.contains('llm-hidden'), false);
   assert.equal(h.el('settings-api-presets').classList.contains('llm-hidden'), true);
   await h.auth('login-browser').emit('click');

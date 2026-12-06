@@ -461,3 +461,19 @@ def test_codex_exec_passes_reasoning_effort(monkeypatch):
     cmd = run.call_args.args[0]
     assert "-m" in cmd and "gpt-6.2-sol" in cmd
     assert 'model_reasoning_effort="high"' in cmd
+
+
+def test_scan_installed_cli_agents_only_reports_binary_and_installed(monkeypatch):
+    from core.cli_agents import CLI_AGENT_PROVIDERS, scan_installed_cli_agents
+
+    monkeypatch.setattr(
+        "core.cli_agents.find_agent_binary",
+        lambda p: "/secret/home/bin/mcode" if p in ("minimax_code", "codex_cli") else None,
+    )
+    items = scan_installed_cli_agents()
+    assert [item["provider"] for item in items] == list(CLI_AGENT_PROVIDERS)
+    by_provider = {item["provider"]: item for item in items}
+    assert by_provider["minimax_code"]["installed"] is True
+    assert by_provider["codex_cli"]["installed"] is True
+    assert by_provider["claude_code"]["installed"] is False
+    assert all("path" not in item and "/secret/" not in str(item) for item in items)

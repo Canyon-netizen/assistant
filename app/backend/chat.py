@@ -5609,6 +5609,7 @@ async def stream_chat_response(
     usage: Optional[Dict[str, Any]] = None
     tool_trace: Dict[str, Dict[str, Any]] = {}
     tool_fallback = None
+    latest_agent_todos: Optional[List[Dict[str, str]]] = None
     tools_active = (research_harness_enabled() and slash is None
                     and need_search and bool(message.strip()))
     effective_scoped_paper = scoped_paper or (str(rstat.get("scoped_paper") or "").strip() if query_scoped else "")
@@ -5644,14 +5645,22 @@ async def stream_chat_response(
         broker = get_approval_broker()
 
         def _inline_approval(tool_name: str, args: dict) -> bool:
+            tool_labels = {
+                "write_file": "写入文件",
+                "edit_file": "精确编辑文件",
+                "run_command": "执行终端命令",
+                "delegate_coding_agent": "委派本地编码 Agent",
+                "report_github_issue": "提交 GitHub Issue",
+                "manage_scheduled_tasks": "管理定时任务",
+            }
             preview = json.dumps(args or {}, ensure_ascii=False, default=str)[:260]
             approved, _decision, _rec = broker.wait_for_decision(
                 session_id=session_id,
                 tool=tool_name,
-                label=tool_name,
+                label=tool_labels.get(tool_name, tool_name),
                 arguments_preview=preview,
                 reason=f"当前为「{resolved_permission_mode}」模式，操作 {tool_name} 需要你的确认",
-                risk_level="high" if tool_name in ("report_github_issue", "manage_scheduled_tasks", "delegate_coding_agent") else "medium",
+                risk_level="high" if tool_name in ("report_github_issue", "manage_scheduled_tasks", "delegate_coding_agent", "run_command") else "medium",
                 mode=resolved_permission_mode,
                 workspace_dir=bound_workspace_dir,
                 emit_event=lambda ev: control.emit_side_event({"permission_event": ev}),
@@ -5660,12 +5669,14 @@ async def stream_chat_response(
             return approved
 
         ctx = {
+            "enable_agent_tools": True,
             "allow_write": resolved_permission_mode != "plan",
             "permission_mode": resolved_permission_mode,
             "workspace_dir": bound_workspace_dir,
             "workdir": bound_workspace_dir,
             "session_id": session_id,
             "approval_callback": _inline_approval,
+            "emit_side_event": lambda ev: control.emit_side_event({"agent_event": ev}),
             "source_channel": "desktop",
             "web_search_enabled": web_search, "ccf_only": ccf_only,
             "project_text": project_text, "project_status": project_status,
@@ -5695,6 +5706,12 @@ async def stream_chat_response(
                 perm_ev = (evt or {}).get("permission_event")
                 if isinstance(perm_ev, dict) and perm_ev.get("type"):
                     yield _sse(perm_ev)
+                    continue
+                agent_ev = (evt or {}).get("agent_event")
+                if isinstance(agent_ev, dict) and agent_ev.get("type"):
+                    if agent_ev.get("type") == "agent_todos" and isinstance(agent_ev.get("todos"), list):
+                        latest_agent_todos = agent_ev["todos"]
+                    yield _sse(agent_ev)
                     continue
                 snapshot = provenance.snapshot()
                 if snapshot != sent_provenance:
@@ -5786,6 +5803,8 @@ async def stream_chat_response(
     extra['research_project'] = project_status
     if tool_trace:
         extra["tool_trace"] = list(tool_trace.values())
+    if latest_agent_todos is not None:
+        extra["agent_todos"] = latest_agent_todos
     if tool_fallback:
         extra["tool_fallback"] = tool_fallback
     notice = local_search_notice(rstat)

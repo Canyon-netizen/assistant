@@ -165,6 +165,14 @@ test('滚动条、焦点、模态和减少动效都有明确样式，组件仍�
   }
 });
 
+test('用户气泡将时间戳移至气泡外并屏蔽默认关闭的联网与记忆噪声提示', () => {
+  assert.match(css, /\.message-container\.user\s*\{[^}]*background:\s*transparent/);
+  assert.match(rule('.message-container.user > .message-content'), /background:\s*var\(--user-bubble\)/);
+  assert.match(css, /\.message-container\.assistant > \.web-search-skip:has\(\.web-search-skip-btn\)/);
+  assert.match(css, /\.message-container\.assistant > \.personal-memory-status:is\(\[data-state="disabled"\],\s*\[data-state="empty"\]\)/);
+  assert.match(css, /\.message-container\.assistant\.thinking > :is\(\.message-meta:not\(\.message-stopped\),\s*\.perf-line\)\s*\{\s*display:\s*none;\s*\}/);
+});
+
 test('三个交付文件只使用 LF 换行', () => {
   for (const file of ['../index.html', '../css/cursor-overhaul.css', './m12_cursor_design_system.test.mjs']) {
     assert.ok(!readFileSync(new URL(file, import.meta.url)).includes(0x0d), file);

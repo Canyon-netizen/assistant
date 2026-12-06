@@ -975,8 +975,8 @@ const LLM_PROVIDERS = [...LLM_CLI_PROVIDERS, 'ollama', 'llama_cpp', 'openai', 'a
 const LLM_CLOUD_PROVIDERS = ['llama_cpp', 'openai', 'anthropic'];
 const LLM_PROVIDER_LABEL = {
   claude_code: 'Claude Code（本机 Agent）',
-  minimax_code: 'MiniMax Code（本机 Agent）',
-  codex_cli: 'OpenAI 账号登录（Codex App Server）',
+  minimax_code: 'mcode CLI（MiniMax 本机 Agent）',
+  codex_cli: 'Codex CLI（本机 codex）',
   antigravity_cli: 'Antigravity CLI（本机 agy）',
   pi_cli: 'Pi Agent（本机 pi）',
   hermes_cli: 'Hermes Agent（本机 hermes）',
@@ -991,12 +991,12 @@ const LLM_CLI_PRESET = {
     note: '调用本机已登录的 claude -p，无需填写 Base URL 或 API Key，直接驱动对话、论文对比、组会 PPT 与课题验证。',
   },
   minimax_code: {
-    title: 'MiniMax Code（本机 CLI Agent）',
+    title: 'mcode CLI（MiniMax 本机 CLI Agent）',
     note: '调用本机已登录的 mcode exec，无需填写 Base URL 或 API Key，直接驱动对话、论文对比、组会 PPT 与课题验证。',
   },
   codex_cli: {
-    title: 'OpenAI 账号登录（Codex App Server）',
-    note: '通过本机 Codex App Server 使用 ChatGPT 账号，无需填写 Base URL 或 API Key。',
+    title: 'Codex CLI（本机 codex）',
+    note: '直接复用本机已登录的 codex CLI（Codex App Server），无需填写 Base URL 或 API Key；如本机尚未登录，也可直接在下方完成授权。',
   },
   antigravity_cli: {
     title: 'Antigravity CLI（本机 agy）',
@@ -1066,6 +1066,8 @@ let _llmSettingsObservedModal = null;
 let _cliModelsVersion = 0;
 let _cliModelsProvider = '';
 const _cliModelsByProvider = Object.create(null);
+let _detectedCliAgents = null; // { [provider]: { installed: boolean, binary: string } } | null
+let _cliScanPending = false;
 let _openAIAccount = null;
 let _openAIStatusVersion = 0;
 let _openAIStatusError = '';
@@ -1341,6 +1343,10 @@ function renderCliModelPicker() {
   if (!picker || !chips) return;
 
   const input = document.getElementById('settings-cli-model');
+  const selected = input ? input.value.trim() : '';
+  const clearBtn = document.getElementById('settings-cli-model-clear');
+  if (clearBtn) clearBtn.classList.toggle('llm-hidden', !selected);
+
   const models = LLM_CLI_DISCOVERY_PROVIDERS.includes(_llmProvider)
     ? _cliModelsByProvider[_llmProvider] || [] : [];
   const names = [...new Set(models.filter(name => typeof name === 'string')
@@ -1367,9 +1373,92 @@ function renderCliModelPicker() {
       chips.appendChild(button);
     }
   }
-  const selected = input.value.trim();
   for (const button of chips.children) {
     button.setAttribute('aria-pressed', String(button.textContent === selected));
+  }
+}
+
+function applyDetectedCliAgents(agents) {
+  if (!Array.isArray(agents)) return;
+  const valid = agents.filter(entry => entry && typeof entry.provider === 'string' && typeof entry.installed === 'boolean');
+  if (!valid.length) return;
+  const next = { ...(_detectedCliAgents || {}) };
+  for (const entry of valid) {
+    next[entry.provider] = {
+      installed: entry.installed,
+      binary: typeof entry.binary === 'string' ? entry.binary : '',
+    };
+  }
+  _detectedCliAgents = next;
+  syncCliProviderVisibility();
+}
+
+function syncCliProviderVisibility() {
+  const picker = document.getElementById('settings-provider-picker');
+  if (!picker) return;
+  const grid = document.getElementById('settings-cli-provider-grid');
+  const summaryEl = document.getElementById('settings-cli-scan-summary');
+  const emptyEl = document.getElementById('settings-cli-scan-empty');
+  const buttons = Array.from(picker.querySelectorAll('.provider-seg[data-provider]'));
+
+  if (!_detectedCliAgents) {
+    if (grid) grid.hidden = false;
+    for (const btn of buttons) {
+      if (LLM_CLI_PROVIDERS.includes(btn.dataset.provider)) btn.hidden = false;
+    }
+    if (summaryEl) summaryEl.textContent = '';
+    if (emptyEl) emptyEl.hidden = true;
+    return;
+  }
+
+  let installedCount = 0;
+  let visibleCount = 0;
+  for (const btn of buttons) {
+    const provider = btn.dataset.provider;
+    if (!LLM_CLI_PROVIDERS.includes(provider)) continue;
+    const info = _detectedCliAgents[provider];
+    if (!info) continue;
+    if (info.installed) installedCount += 1;
+    btn.dataset.cliInstalled = info.installed ? 'true' : 'false';
+    btn.hidden = !info.installed && provider !== _llmProvider;
+    if (!btn.hidden) visibleCount += 1;
+    const binLabel = info.binary || provider;
+    btn.title = info.installed
+      ? `本机已安装（${binLabel}）· 免 API Key`
+      : `本机未检测到 ${binLabel}`;
+  }
+
+  if (grid) grid.hidden = visibleCount === 0;
+  if (summaryEl) {
+    summaryEl.textContent = installedCount > 0 ? `已检测到 ${installedCount} 个本机 CLI` : '未检测到本机 CLI';
+  }
+  if (emptyEl) emptyEl.hidden = installedCount > 0;
+}
+
+async function scanLocalCliAgents() {
+  if (_cliScanPending || typeof fetch !== 'function') return;
+  _cliScanPending = true;
+  const btn = document.getElementById('settings-cli-rescan');
+  const summaryEl = document.getElementById('settings-cli-scan-summary');
+  if (btn) { btn.disabled = true; btn.textContent = '扫描中…'; }
+  try {
+    const response = await fetch('/api/cli-agents/status');
+    if (response.ok === false) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    if (Array.isArray(data?.agents)) {
+      for (const entry of data.agents) {
+        if (entry && typeof entry.provider === 'string' && Array.isArray(entry.model_names)) {
+          _cliModelsByProvider[entry.provider] = entry.model_names;
+        }
+      }
+      applyDetectedCliAgents(data.agents);
+      renderCliModelPicker();
+    }
+  } catch (_) {
+    if (summaryEl) summaryEl.textContent = '扫描失败，请稍后重试';
+  } finally {
+    _cliScanPending = false;
+    if (btn) { btn.disabled = false; btn.textContent = '重新扫描'; }
   }
 }
 
@@ -1386,6 +1475,7 @@ async function loadCliModels(provider) {
         _cliModelsByProvider[entry.provider] = entry.model_names;
       }
     }
+    applyDetectedCliAgents(data.agents);
     renderCliModelPicker();
   } catch (_) { /* 模型清单不可用时仍可手动填写覆写。 */ }
 }
@@ -1501,6 +1591,7 @@ function syncLLMProviderUI() {
   }
   syncAPIPresetUI();
   renderCliModelPicker();
+  syncCliProviderVisibility();
   syncLLMSettingsSection();
 }
 
@@ -1612,13 +1703,13 @@ function setLLMStatus(el, state, text, suggestion, note) {
   if (suggestion) {
     const s = document.createElement('span');
     s.className = 'llm-suggestion';
-    s.textContent = `　建议：${suggestion}`;
+    s.textContent = `建议：${suggestion}`;
     box.appendChild(s);
   }
   if (note) {
     const n = document.createElement('span');
     n.className = 'llm-note';
-    n.textContent = `　${note}`;
+    n.textContent = note;
     box.appendChild(n);
   }
 }
@@ -1663,7 +1754,7 @@ function renderLLMStatus() {
           ? `本机 CLI 已安装（${directory.message || '已检测到可执行文件'}），但最近生成失败`
           : v.state === 'unconfigured'
             ? `本机 CLI 已安装（${directory.message || '已检测到可执行文件'}），尚未完成配置`
-            : `本机 CLI 已安装（${directory.message || '已检测到可执行文件'}），但生成尚未验证；请点击「测试连接」验证回复`)
+            : `本机 CLI 已安装（${directory.message || '已检测到可执行文件'}），但生成尚未验证；请点击「测试当前填写」验证回复`)
       : `${kind === 'cli' ? '本机 Agent' : '模型目录'}：${directory.message || '尚未确认'}`;
     setLLMStatus(node, mark, `已保存配置：${v.label}`, detailText, v.title);
   }
@@ -1784,6 +1875,9 @@ async function refreshLLMStatus(force) {
     const resp = await fetch(force ? '/api/llm/status?refresh=1' : '/api/llm/status');
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     _llmStatusCache = await resp.json();
+    if (Array.isArray(_llmStatusCache?.detected_cli_agents)) {
+      applyDetectedCliAgents(_llmStatusCache.detected_cli_agents);
+    }
     if (typeof window.applyLLMStatus === 'function') {
       try { window.applyLLMStatus(_llmStatusCache); } catch (_) {}
     }
@@ -2062,6 +2156,7 @@ function initLLMProvider() {
     const model = t.closest('[data-openai-model]');
     if (model) {
       document.getElementById('settings-cli-model').value = model.dataset.openaiModel;
+      renderCliModelPicker();
       return;
     }
     const preset = t.closest('[data-api-preset]');
@@ -2080,6 +2175,22 @@ function initLLMProvider() {
       testCurrentLLMConfig();
     } else if (kind === 'test-web-search') {
       testWebSearchConfig();
+    } else if (kind === 'scan-cli-agents') {
+      scanLocalCliAgents();
+    } else if (kind === 'copy-pi-install') {
+      const cmd = document.getElementById('settings-pi-install-cmd')?.textContent?.trim();
+      const copyBtn = document.getElementById('settings-pi-install-copy');
+      if (cmd && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(cmd).catch(() => {});
+      }
+      if (copyBtn) {
+        copyBtn.textContent = '已复制';
+        setTimeout(() => { copyBtn.textContent = '复制命令'; }, 1500);
+      }
+    } else if (kind === 'clear-cli-model') {
+      const cliModelEl = document.getElementById('settings-cli-model');
+      if (cliModelEl) cliModelEl.value = '';
+      renderCliModelPicker();
     } else if (kind === 'clear-key') {
       const keyEl = document.getElementById('settings-llm-key');
       if (keyEl) keyEl.value = '';

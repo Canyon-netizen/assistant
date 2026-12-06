@@ -695,6 +695,20 @@ def detect_local_agents() -> List[Dict[str, Any]]:
     return [probe_agent(provider) for provider in CLI_AGENT_PROVIDERS]
 
 
+def scan_installed_cli_agents() -> List[Dict[str, Any]]:
+    """轻量扫描本机已安装的受支持 CLI Agent（仅查可执行文件，不启动子进程，不暴露完整路径）。"""
+    results: List[Dict[str, Any]] = []
+    for provider, spec in CLI_AGENT_SPECS.items():
+        binary_path = find_agent_binary(provider)
+        results.append({
+            "provider": provider,
+            "binary": spec["binary"],
+            "label": spec["label"],
+            "installed": bool(binary_path),
+        })
+    return results
+
+
 def _kill_process_group(proc: subprocess.Popen, *, grace_period: float = 0.25) -> None:
     """先给进程退出机会，再清理仍留在同一进程组的后代。"""
     try:
