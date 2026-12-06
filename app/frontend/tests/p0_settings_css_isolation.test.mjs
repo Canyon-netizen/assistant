@@ -83,6 +83,18 @@ test('settings CSS is scoped, has one warning rule per selector, and preserves l
   const reasoning = bodies('#settings-reasoning.reasoning-select').join(';');
   assert.match(reasoning, /(?:^|;)\s*width\s*:\s*100%\s*(?=;|$)/);
   assert.match(reasoning, /(?:^|;)\s*max-width\s*:\s*none\s*(?=;|$)/);
+
+  const modalGrid = bodies('.settings-modal').join(';');
+  assert.match(modalGrid, /(?:^|;)\s*display\s*:\s*grid\s*(?=;|$)/);
+  assert.match(modalGrid, /grid-template-areas\s*:/);
+
+  const chipRow = bodies('.llm-chip-row').join(';');
+  assert.match(chipRow, /(?:^|;)\s*display\s*:\s*flex\s*(?=;|$)/);
+  assert.match(chipRow, /(?:^|;)\s*gap\s*:\s*8px\s*(?=;|$)/);
+  assert.ok(bodies('.llm-chip').length >= 1, '#settings-modal .llm-chip rule must exist');
+
+  const statusText = bodies('.llm-status-text').join(';');
+  assert.match(statusText, /(?:^|;)\s*flex-direction\s*:\s*column\s*(?=;|$)/);
 });
 
 function hasClass(element, name) {
@@ -157,7 +169,8 @@ test('settings component retains the search, preference and tab IDs', () => {
   const document = makeDocument();
   for (const id of [
     'settings-modal', 'settings-search', 'settings-search-bar', 'settings-search-clear', 'settings-font-size',
-    'settings-font-family', 'settings-reasoning', 'settings-paper-budget', 'tab-general', 'tab-llm',
+    'settings-font-family', 'settings-reasoning', 'settings-paper-budget', 'settings-cli-model-picker',
+    'settings-cli-model-chips', 'settings-cli-model-clear', 'tab-general', 'tab-llm',
     'tab-models', 'tab-memory', 'tab-im-bot', 'tab-shortcuts', 'tab-about',
   ]) {
     assert.ok(document.getElementById(id), `Missing #${id}`);

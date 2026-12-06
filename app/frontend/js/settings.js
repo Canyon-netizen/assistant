@@ -1341,6 +1341,10 @@ function renderCliModelPicker() {
   if (!picker || !chips) return;
 
   const input = document.getElementById('settings-cli-model');
+  const selected = input ? input.value.trim() : '';
+  const clearBtn = document.getElementById('settings-cli-model-clear');
+  if (clearBtn) clearBtn.classList.toggle('llm-hidden', !selected);
+
   const models = LLM_CLI_DISCOVERY_PROVIDERS.includes(_llmProvider)
     ? _cliModelsByProvider[_llmProvider] || [] : [];
   const names = [...new Set(models.filter(name => typeof name === 'string')
@@ -1367,7 +1371,6 @@ function renderCliModelPicker() {
       chips.appendChild(button);
     }
   }
-  const selected = input.value.trim();
   for (const button of chips.children) {
     button.setAttribute('aria-pressed', String(button.textContent === selected));
   }
@@ -1612,13 +1615,13 @@ function setLLMStatus(el, state, text, suggestion, note) {
   if (suggestion) {
     const s = document.createElement('span');
     s.className = 'llm-suggestion';
-    s.textContent = `　建议：${suggestion}`;
+    s.textContent = `建议：${suggestion}`;
     box.appendChild(s);
   }
   if (note) {
     const n = document.createElement('span');
     n.className = 'llm-note';
-    n.textContent = `　${note}`;
+    n.textContent = note;
     box.appendChild(n);
   }
 }
@@ -1663,7 +1666,7 @@ function renderLLMStatus() {
           ? `本机 CLI 已安装（${directory.message || '已检测到可执行文件'}），但最近生成失败`
           : v.state === 'unconfigured'
             ? `本机 CLI 已安装（${directory.message || '已检测到可执行文件'}），尚未完成配置`
-            : `本机 CLI 已安装（${directory.message || '已检测到可执行文件'}），但生成尚未验证；请点击「测试连接」验证回复`)
+            : `本机 CLI 已安装（${directory.message || '已检测到可执行文件'}），但生成尚未验证；请点击「测试当前填写」验证回复`)
       : `${kind === 'cli' ? '本机 Agent' : '模型目录'}：${directory.message || '尚未确认'}`;
     setLLMStatus(node, mark, `已保存配置：${v.label}`, detailText, v.title);
   }
@@ -2062,6 +2065,7 @@ function initLLMProvider() {
     const model = t.closest('[data-openai-model]');
     if (model) {
       document.getElementById('settings-cli-model').value = model.dataset.openaiModel;
+      renderCliModelPicker();
       return;
     }
     const preset = t.closest('[data-api-preset]');
@@ -2080,6 +2084,10 @@ function initLLMProvider() {
       testCurrentLLMConfig();
     } else if (kind === 'test-web-search') {
       testWebSearchConfig();
+    } else if (kind === 'clear-cli-model') {
+      const cliModelEl = document.getElementById('settings-cli-model');
+      if (cliModelEl) cliModelEl.value = '';
+      renderCliModelPicker();
     } else if (kind === 'clear-key') {
       const keyEl = document.getElementById('settings-llm-key');
       if (keyEl) keyEl.value = '';

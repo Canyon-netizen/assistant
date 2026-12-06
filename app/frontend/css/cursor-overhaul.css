@@ -901,9 +901,12 @@ dialog.ah-dialog::backdrop { opacity: 1; }
   grid-column: 1 / -1;
 }
 .ah-dialog .ah-header, .br-dialog .br-header, .mp-modal .mp-header,
-#settings-modal :is(.settings-tabs, .settings-footer) {
+#settings-modal .settings-footer {
   border-color: var(--cursor-hairline);
   background: var(--bg-elevated);
+}
+#settings-modal .settings-tabs {
+  border-color: var(--cursor-hairline);
 }
 .ah-dialog :is(.ah-job, .ah-kpi), .br-dialog :is(.br-panel, .br-item), .mp-modal .mp-card {
   border-color: var(--cursor-hairline);
@@ -976,30 +979,30 @@ dialog.ah-dialog::backdrop { opacity: 1; }
   font-size: 14px;
   font-weight: 600;
 }
-:is(#settings-openai-auth-card, #settings-api-presets) .llm-chip-row {
+:is(#settings-openai-auth-card, #settings-api-presets, #settings-cli-model-picker) .llm-chip-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
 }
-:is(#settings-openai-auth-card, #settings-api-presets) .llm-chip {
+:is(#settings-openai-auth-card, #settings-api-presets, #settings-cli-model-picker) .llm-chip {
   max-width: 100%;
-  padding: 4px 10px;
+  padding: 5px 12px;
   border: 1px solid var(--cursor-hairline);
   border-radius: 999px;
-  background: var(--bg-input);
+  background: var(--bg-elevated);
   color: var(--fg);
   font: inherit;
   font-size: 12px;
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-:is(#settings-openai-auth-card, #settings-api-presets) .llm-chip:hover:not(:disabled) {
+:is(#settings-openai-auth-card, #settings-api-presets, #settings-cli-model-picker) .llm-chip:hover:not(:disabled) {
   background: var(--bg-hover);
 }
-:is(#settings-openai-auth-card, #settings-api-presets) .llm-chip:is([aria-pressed="true"], .openai-auth-primary) {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-  background: color-mix(in srgb, var(--accent) 12%, var(--bg-input));
-  color: var(--fg-strong);
+:is(#settings-openai-auth-card, #settings-api-presets, #settings-cli-model-picker) .llm-chip:is([aria-pressed="true"], .openai-auth-primary) {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
 }
 #settings-openai-auth-card .llm-chip:disabled {
   opacity: 0.6;
