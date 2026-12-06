@@ -491,3 +491,89 @@ def test_codex_cli_runner_flags_and_live_weekly_pacing(tmp_path, monkeypatch):
     )
     res_flush = h.evaluate_pacing(profile, {}, now=now, pool_state=h._enriched_pool_state('codex_weekly', {}))
     assert res_flush['should_run'] is True and res_flush['reason'] == 'flush'
+
+
+def test_codex_zero_reserve_rolling_and_transient_429_backoff(tmp_path, monkeypatch):
+    now = 1800000000
+    reset_iso = h.datetime.fromtimestamp(now + 86400 * 3).astimezone().isoformat()
+    profile = h.upsert_profile(
+        'codex_cli',
+        dict(
+            name='Codex CLI',
+            pool_id='codex_weekly',
+            transport='cli_session',
+            cli_provider='codex_cli',
+            model='gpt-6.2-sol',
+            effort='high',
+            pacing_mode='rolling_harvest',
+            user_reserve_pct=0,
+            yield_on_user_activity=False,
+            workers=4,
+            max_units_per_run=16,
+        ),
+        tmp_path,
+    )
+    # 1. user_reserve_pct=0 + rolling_harvest 在仅剩 5% 时仍应放行
+    monkeypatch.setattr(
+        h.center,
+        'probe_codex_live',
+        lambda: {'available': True, 'remaining_pct': 5.0, 'reached': False, 'next_reset_at': reset_iso},
+    )
+    gate = h.evaluate_pacing(profile, {}, now=now, pool_state=h._enriched_pool_state('codex_weekly', {}))
+    assert gate['should_run'] is True and gate['reason'] == 'rolling_harvest'
+
+    # 2. 捕获传入 build_harvest_plan 的 max_packs == max(3, workers) 并测试瞬时 429 不误置 7 天 exhausted
+    seen_kwargs = {}
+
+    def fake_build(root, **kw):
+        seen_kwargs.update(kw)
+        return NS(packs=[pack()], units=[unit(0)], to_summary_dict=lambda: dict(effective_tier='main'))
+
+    fake = NS(
+        build_harvest_plan=fake_build,
+        extract_proposal_cards=lambda *a, **kw: [],
+        record_graveyard_entry=lambda *a, **kw: None,
+        load_graveyard=lambda *a: [],
+    )
+    monkeypatch.setitem(sys.modules, 'core.harvester_planner', fake)
+    import core
+    monkeypatch.setattr(core, 'harvester_planner', fake, raising=False)
+    monkeypatch.setattr(
+        h.center,
+        'probe_codex_live',
+        lambda: {'available': True, 'remaining_pct': 80.0, 'reached': False, 'next_reset_at': reset_iso},
+    )
+
+    class InstantEvent:
+        def is_set(self):
+            return False
+        def wait(self, seconds):
+            return False
+
+    class RateLimitRunner:
+        def execute_pack(self, *args):
+            yield unit(0), h.UnitCallResult(False, 'rate_limited', evidence='429 too many requests')
+        def call_unit(self, *args):
+            return h.UnitCallResult(False, 'rate_limited', evidence='429 too many requests')
+
+    res_rl = h.run_harvest_once('codex_cli', data_dir=tmp_path, runner=RateLimitRunner(), stop_event=InstantEvent())
+    assert seen_kwargs['max_packs'] == 4
+    assert res_rl['exhausted'] is False
+    assert res_rl['stopped_reason'] == 'rate_limited'
+    st = json.loads((tmp_path / 'harvester/state.json').read_text(encoding='utf-8'))['codex_cli']
+    assert st['exhausted'] is False
+    assert st['backoff_until'] > h.time.time()
+
+    # 3. 明确 quota_exhausted 时应置 exhausted=True 并写入 live_next_reset_at
+    st.pop('backoff_until', None)
+    (tmp_path / 'harvester/state.json').write_text(json.dumps({'codex_cli': st}), encoding='utf-8')
+
+    class ExhaustedRunner:
+        def execute_pack(self, *args):
+            yield unit(0), h.UnitCallResult(False, 'quota_exhausted', evidence='hit your usage limit')
+
+    res_ex = h.run_harvest_once('codex_cli', data_dir=tmp_path, runner=ExhaustedRunner(), stop_event=InstantEvent())
+    assert res_ex['exhausted'] is True
+    assert res_ex['phase'] == 'WAITING_FOR_RESET'
+    st_after = json.loads((tmp_path / 'harvester/state.json').read_text(encoding='utf-8'))['codex_cli']
+    assert abs(st_after['next_reset_at'] - h._timestamp(reset_iso)) < 2.0

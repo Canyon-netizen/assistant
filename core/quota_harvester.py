@@ -802,8 +802,11 @@ def _run(pid, root, mode, max_units, allow_explore, dry_run, runner, event, plan
     completed_set = set(s['completed_units'])
     plan_options = {}
     signature = inspect.signature(planner.build_harvest_plan)
-    if 'allow_web_paper_search' in signature.parameters or any(v.kind == inspect.Parameter.VAR_KEYWORD for v in signature.parameters.values()):
+    has_var_kw = any(v.kind == inspect.Parameter.VAR_KEYWORD for v in signature.parameters.values())
+    if 'allow_web_paper_search' in signature.parameters or has_var_kw:
         plan_options['allow_web_paper_search'] = p['allow_web_paper_search']
+    if 'max_packs' in signature.parameters or has_var_kw:
+        plan_options['max_packs'] = max(3, int(p['workers']))
     plan = planner.build_harvest_plan(root, **plan_options, mode=mode, completed_units=completed_set,
                                       charter=command['charter'], bundle_char_budget=p['bundle_char_budget'],
                                       allow_explore=allow_explore)
@@ -813,6 +816,10 @@ def _run(pid, root, mode, max_units, allow_explore, dry_run, runner, event, plan
     if dry_run:
         return dict(dry_run=True, plan=summary)
     pool_state = _enriched_pool_state(p['pool_id'], command['pools'].get(p['pool_id'], {}))
+    live_reset = _timestamp(pool_state.get('live_next_reset_at'))
+    if live_reset > now:
+        s['next_reset_at'] = live_reset
+        s['weekly_next_reset_at'] = live_reset
     gate = evaluate_pacing(p, s, pool_state=pool_state)
     if respect_pacing:
         gate = evaluate_pacing(p, s, user_active=is_user_active(p['yield_cooldown_seconds']),
@@ -914,6 +921,21 @@ def _run(pid, root, mode, max_units, allow_explore, dry_run, runner, event, plan
                         break
                     result = runner.call_unit(pack, unit, run_event)
                 if result.kind == 'rate_limited':
+                    codex_still_has_quota = False
+                    if p['pool_id'] == 'codex_weekly':
+                        try:
+                            live = center.probe_codex_live()
+                        except Exception:
+                            live = None
+                        if isinstance(live, dict) and live.get('available') and not live.get('reached') and (live.get('remaining_pct') or 0) > 1.0:
+                            codex_still_has_quota = True
+                    if codex_still_has_quota:
+                        account(result)
+                        s['backoff_until'] = time.time() + 180
+                        s['last_error'] = redact_relay_secrets(result.evidence)
+                        stopped = 'rate_limited'
+                        _save_state(root, pid, s)
+                        break
                     result.kind = 'quota_exhausted'
                 account(result)
                 if effective_run_cap is not None and run_tokens_used >= effective_run_cap:
@@ -921,7 +943,7 @@ def _run(pid, root, mode, max_units, allow_explore, dry_run, runner, event, plan
                 if not result.ok:
                     s['last_error'] = redact_relay_secrets(result.evidence)
                     if result.kind == 'quota_exhausted':
-                        s.update(exhausted=True, next_reset_at=result.reset_at or s['next_reset_at'])
+                        s.update(exhausted=True, next_reset_at=result.reset_at or (live_reset if live_reset > now else 0) or s['next_reset_at'])
                         stopped = 'quota_exhausted'
                     elif result.kind == 'cancelled' and not stopped:
                         stopped = 'stopped' if event.is_set() else 'user_active_yield'
@@ -1058,8 +1080,9 @@ class HarvesterManager:
             def work():
                 try:
                     while not event.is_set():
-                        run_harvest_once(profile_id, data_dir=root, stop_event=event, **kwargs)
-                        if not continuous or event.wait(60):
+                        res = run_harvest_once(profile_id, data_dir=root, stop_event=event, **kwargs)
+                        wait_s = 10 if (isinstance(res, dict) and res.get('deliverables') and not res.get('exhausted') and not res.get('stopped_reason')) else 60
+                        if not continuous or event.wait(wait_s):
                             break
                 except Exception as exc:
                     with _LOCK:

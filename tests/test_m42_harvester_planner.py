@@ -238,3 +238,70 @@ def test_existing_proposals_and_ranked_dedup(tmp_path):
     deduped = hp.extract_proposal_cards(near_dups, data_dir=tmp_path, max_cards=3)
     assert len(deduped) == 2
     assert deduped[0]['operator_id'] == 'redteam_tournament'
+
+
+def test_codebase_audit_opt_in_packs_and_knowledge_folder(tmp_path):
+    from core import quota_knowledge
+
+    data_dir = tmp_path / 'data'
+    data_dir.mkdir()
+    seed(data_dir, project=False)
+    repo = tmp_path / 'repo'
+    (repo / 'core').mkdir(parents=True)
+    (repo / 'app' / 'backend').mkdir(parents=True)
+    (repo / 'app' / 'frontend' / 'js').mkdir(parents=True)
+    (repo / 'core' / 'a.py').write_text('def alpha():\n    return 1\n', encoding='utf-8')
+    (repo / 'app' / 'backend' / 'b.py').write_text('def beta():\n    return 2\n', encoding='utf-8')
+    (repo / 'app' / 'frontend' / 'js' / 'c.js').write_text(
+        'const token = "sk-1234567890abcdef";\nfunction gamma() { return 3; }\n', encoding='utf-8'
+    )
+
+    state(data_dir, charter=dict(allow_codebase_audit=False))
+    off_plan = hp.build_harvest_plan(data_dir, repo_root=repo)
+    assert not any(p.kind == 'codebase_audit' for p in off_plan.packs)
+
+    state(data_dir, charter=dict(allow_codebase_audit=True))
+    on_plan = hp.build_harvest_plan(data_dir, max_packs=4, bundle_char_budget=50_000, repo_root=repo)
+    audit_packs = [p for p in on_plan.packs if p.kind == 'codebase_audit']
+    assert audit_packs
+    assert all('sk-1234567890abcdef' not in p.context_prefix for p in audit_packs)
+    assert any('[凭证已隐藏]' in p.context_prefix for p in audit_packs)
+    audit_units = [u for u in on_plan.units if u.track == 'codebase_mega_audit']
+    assert len(audit_units) == len(audit_packs) * len(hp.CODEBASE_OPTIMIZATION_LENSES)
+    assert all(u.deliverable_rel_path.startswith('mega_code_audits/') for u in audit_units)
+    assert_grouped(on_plan)
+
+    # 源码修改后 fingerprint 变化
+    (repo / 'core' / 'a.py').write_text('def alpha():\n    return 99\n', encoding='utf-8')
+    changed_plan = hp.build_harvest_plan(data_dir, max_packs=4, bundle_char_budget=50_000, repo_root=repo)
+    assert changed_plan.packs[0].source_fingerprint != on_plan.packs[0].source_fingerprint
+
+    # 验证 deliverables 写入 mega_code_audits/ 后能被 quota_knowledge 自动索引进 audit_findings
+    deliv_root = data_dir / 'harvester' / 'deliverables' / 'codex_cli'
+    sample_file = deliv_root / audit_units[1].deliverable_rel_path
+    sample_file.parent.mkdir(parents=True, exist_ok=True)
+    sample_file.write_text(
+        '```json\n'
+        '[{"severity":"P1","category":"perf_latency","file":"core/a.py","lines":"1-2",'
+        '"symbol":"alpha","issue":"同步阻塞","impact":"延迟升高","fix":"异步化","regression_test":"test_alpha"}]\n'
+        '```\n',
+        encoding='utf-8',
+    )
+    sync_res = quota_knowledge.sync_knowledge_index(deliv_root, data_dir / 'quota_knowledge.db')
+    assert sync_res['added'] == 1
+    with sqlite3.connect(data_dir / 'quota_knowledge.db') as conn:
+        rows = conn.execute('SELECT severity, category, file_path FROM audit_findings').fetchall()
+        assert rows == [('P1', 'perf_latency', 'core/a.py')]
+
+
+def test_rotating_divergent_seeds_after_first_seed_exhausted(tmp_path):
+    seed(tmp_path, project=False)
+    first = hp.build_harvest_plan(tmp_path, mode='explore_only')
+    assert first.effective_tier == 'explore'
+    first_completed = {u.unit_id for u in first.units}
+    rotated = hp.build_harvest_plan(tmp_path, mode='explore_only', completed_units=first_completed)
+    assert rotated.effective_tier == 'explore'
+    assert rotated.units
+    assert rotated.packs[0].pack_id != first.packs[0].pack_id
+    material = json.loads(rotated.packs[0].context_prefix.split('\n论文数据')[0])
+    assert material['seed_rotation'] == 1
