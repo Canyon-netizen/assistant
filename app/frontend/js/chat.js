@@ -1548,6 +1548,7 @@ const Chat = (() => {
     // 渲染完成后触发 hljs 高亮(<pre><code> 由 md() 注入)
     _highlightCodeBlocks(div);
     if (!placeholder) renderCitationAudit(div, citationAudit, sources, text);
+    if (!placeholder && text) injectAssistantActions(div, text);
     return div;
   }
 
@@ -5290,6 +5291,46 @@ const Chat = (() => {
    */
   const REGEN_TIMEOUT_MS = 180000;
 
+  function _deriveDocTitle(rawText) {
+    const text = String(rawText || '').trim();
+    if (!text) return '对话回复';
+    const heading = text.match(/^#{1,3}\s+(.+)$/m);
+    const raw = heading ? heading[1] : (text.split(/\r?\n/).find(l => l.trim()) || '对话回复');
+    const clean = raw.replace(/[`*_#>\[\]]/g, '').trim();
+    return (clean || '对话回复').slice(0, 48);
+  }
+
+  /** 给助手回复挂载紧凑的「预览 / Word / LaTeX / PPT」快捷操作。 */
+  function injectAssistantActions(node, rawText) {
+    if (!node || !String(rawText || '').trim()) return;
+    node.querySelectorAll?.('.dsh-assistant-actions')?.forEach?.(el => el.remove?.());
+    const text = String(rawText || '');
+    const title = _deriveDocTitle(text);
+    const bar = document.createElement('div');
+    bar.className = 'message-actions dsh-assistant-actions';
+    bar.setAttribute?.('role', 'group');
+    bar.setAttribute?.('aria-label', '回复快捷操作');
+    const buttons = [
+      ['预览', '在右侧栏并排预览', () => window.DshInspector?.openPreview?.({ title, trackLabel: '对话产物', body: text })],
+      ['Word', '导出为 Word (.docx)', () => window.DshInspector?.exportDocument?.(title, text, 'docx', '对话导出')],
+      ['LaTeX', '导出为 LaTeX (.tex)', () => window.DshInspector?.exportDocument?.(title, text, 'tex', '对话导出')],
+      ['PPT', '导出为汇报 PPT (.pptx)', () => window.DshInspector?.exportDocument?.(title, text, 'pptx', '对话导出')],
+    ];
+    for (const [label, tip, handler] of buttons) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'msg-action-btn';
+      btn.title = tip;
+      btn.textContent = label;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        handler();
+      });
+      bar.appendChild(btn);
+    }
+    node.appendChild(bar);
+  }
+
   /** 给用户消息注入 ✏️ 按钮。 */
   function injectEditAction(node, index) {
     const content = node.querySelector('.message-content');
@@ -6199,6 +6240,7 @@ const Chat = (() => {
         currentAiMsg.appendChild(renderToolBlockNotice(parsed.tools));
       }
       if (currentAiMsg) _highlightCodeBlocks(currentAiMsg);
+      if (currentAiMsg && fullText) injectAssistantActions(currentAiMsg, fullText);
       // 深度思考块（插正文最前）。思考不在正文里，正则那条路看不到它。
       if (streamThinking && currentAiMsg) renderThinking(currentAiMsg, streamThinking);
       // G-016 来源卡。

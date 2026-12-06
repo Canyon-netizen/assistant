@@ -199,6 +199,9 @@
             <button type="button" class="v2-quick-btn" data-dsh-doc-act="copy">复制</button>
             <button type="button" class="v2-quick-btn" data-dsh-doc-act="quote">引用到对话</button>
             <button type="button" class="v2-quick-btn" data-dsh-doc-act="download">下载 .md</button>
+            <button type="button" class="v2-quick-btn" data-dsh-doc-act="export-docx">Word</button>
+            <button type="button" class="v2-quick-btn" data-dsh-doc-act="export-tex">LaTeX</button>
+            <button type="button" class="v2-quick-btn" data-dsh-doc-act="export-pptx">PPT</button>
           </div>
           <div class="dsh-doc-body">
             ${loadingDoc
@@ -392,6 +395,78 @@
     window.ResearchShell?.toast?.('已引用产物到对话输入框', 'success');
   }
 
+  function _triggerDownloadFromPayload(payload, fallbackName) {
+    if (!payload || payload.status !== 'ok' || typeof payload.content !== 'string') {
+      window.ResearchShell?.toast?.('导出失败：' + (payload?.error || '接口未返回内容'), 'warn');
+      return false;
+    }
+    const name = String(payload.filename || fallbackName || 'document.md');
+    let bytesOrText = payload.content;
+    if (payload.encoding === 'base64') {
+      const bin = atob(payload.content);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      bytesOrText = arr;
+    }
+    if (typeof Blob === 'function' && typeof URL?.createObjectURL === 'function') {
+      const blob = new Blob([bytesOrText], { type: payload.media_type || 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = name;
+      document.body?.appendChild?.(a);
+      a.click?.();
+      a.remove?.();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      window.ResearchShell?.toast?.('已交给浏览器处理（存到哪由浏览器决定）', 'success');
+      return true;
+    }
+    return false;
+  }
+
+  async function exportDocument(title, body, fmt = 'docx', meta = '') {
+    const allowed = ['md', 'html', 'tex', 'docx', 'pptx'];
+    const format = allowed.includes(String(fmt || '').toLowerCase()) ? String(fmt).toLowerCase() : 'docx';
+    const cleanTitle = String(title || '研究文档').trim() || '研究文档';
+    const content = String(body || '');
+    if (!content.trim()) {
+      window.ResearchShell?.toast?.('暂无可导出的正文内容', 'warn');
+      return false;
+    }
+    try {
+      const resp = await fetch('/api/export/document', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: cleanTitle, content, format, meta: String(meta || '') }),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const payload = await resp.json();
+      return _triggerDownloadFromPayload(payload, `${cleanTitle}.${format}`);
+    } catch (err) {
+      window.ResearchShell?.toast?.('导出失败：' + (err?.message || err), 'warn');
+      return false;
+    }
+  }
+
+  async function exportSessionAs(sid, fmt = 'docx') {
+    const sessionId = sid || window.Chat?.currentSessionId;
+    if (!sessionId) {
+      window.ResearchShell?.toast?.('当前没有可导出的对话', 'warn');
+      return false;
+    }
+    const allowed = ['md', 'html', 'tex', 'docx', 'pptx'];
+    const format = allowed.includes(String(fmt || '').toLowerCase()) ? String(fmt).toLowerCase() : 'docx';
+    try {
+      const resp = await fetch(`/api/chat/sessions/${encodeURIComponent(sessionId)}/export?format=${format}`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const payload = await resp.json();
+      return _triggerDownloadFromPayload(payload, `对话.${format}`);
+    } catch (err) {
+      window.ResearchShell?.toast?.('导出失败：' + (err?.message || err), 'warn');
+      return false;
+    }
+  }
+
   function downloadMarkdown() {
     if (!previewDoc) return;
     const title = String(previewDoc.title || 'deliverable').replace(/[^a-zA-Z0-9\u4e00-\u9fff._-]+/g, '_');
@@ -501,6 +576,14 @@
             quoteToChat();
           } else if (act === 'download') {
             downloadMarkdown();
+          } else if (act === 'export-docx' || act === 'export-tex' || act === 'export-pptx') {
+            const fmt = act.replace('export-', '');
+            exportDocument(
+              previewDoc?.title || previewDoc?.rel_path || '研究产物',
+              previewDoc?.body || '',
+              fmt,
+              previewDoc?.track_label || '',
+            );
           }
         }
       });
@@ -542,6 +625,8 @@
     setTab,
     openDocument,
     openPreview,
+    exportDocument,
+    exportSessionAs,
     refreshDeliverables,
     getState: () => ({ activeTab, activeTrack, searchQuery, items: [...items], previewDoc }),
   });

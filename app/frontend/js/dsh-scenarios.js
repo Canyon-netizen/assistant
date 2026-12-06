@@ -99,6 +99,7 @@
   })[c]);
 
   function getScenarios(category = activeCategory) {
+    if (category === 'all') return SCENARIOS.slice();
     if (category === 'featured') return SCENARIOS.filter(s => s.featured);
     return SCENARIOS.filter(s => s.category === category);
   }

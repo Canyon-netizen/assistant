@@ -1983,6 +1983,8 @@ dialog.ah-dialog::backdrop { opacity: 1; }
   background: var(--bg-elevated);
   border: 0.5px solid var(--cursor-hairline);
   font: 11.5px/1.55 var(--font-mono);
+  white-space: pre-wrap;
+  word-break: break-word;
   overflow-x: auto;
   max-width: 100%;
 }
@@ -2060,5 +2062,37 @@ dialog.ah-dialog::backdrop { opacity: 1; }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.message-container.assistant > .dsh-assistant-actions {
+  order: 89;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--cursor-motion);
+}
+.message-container.assistant:is(:hover, :focus-within) > .dsh-assistant-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.dsh-assistant-actions .msg-action-btn {
+  font-size: 11px;
+  line-height: 1.3;
+  padding: 2px 7px;
+  border-radius: var(--dsw-radius-xs);
+  border: 0.5px solid var(--cursor-hairline);
+  background: var(--bg-input);
+  color: var(--fg-dim);
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .dsh-assistant-actions .msg-action-btn:hover {
+    color: var(--fg-strong);
+    border-color: var(--border-strong);
+    background: var(--bg-hover);
+  }
 }
 
