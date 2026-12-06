@@ -292,11 +292,14 @@ def _target_for_status(base, key, model, provider):
 def _build_all_result(probes: Dict[str, Any], llm_model: str, *,
                       checked_at: Optional[float], cached: bool, target=None) -> Dict[str, Any]:
     """目录与真实回复独立；active 不表示自动挑选一个碰巧可达的服务。"""
+    from core.cli_agents import scan_installed_cli_agents
+
     target = target or _target_for_status('','',llm_model,'')
     directory = probes.get('ollama' if target.provider == 'ollama' else 'openai') or {}
     runtime = runtime_status(target,directory)
     return {'ollama':copy.deepcopy(probes.get('ollama') or {}),
         'openai':copy.deepcopy(probes.get('openai') or {}),
+        'detected_cli_agents':scan_installed_cli_agents(),
         'active':target.provider if runtime['status'] == 'ok' else None,
         'configured_provider':target.provider,'model':llm_model,'runtime':runtime,
         'cached':cached,'age_seconds':round(max(0,time.time()-checked_at),3) if checked_at is not None else None,

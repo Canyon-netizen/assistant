@@ -247,6 +247,24 @@ def test_monitor未探过时说未探测而不是ok(monkeypatch):
     assert "尚未观测" in checks["llm"]["detail"], checks["llm"]
 
 
+def test_llm_status_includes_detected_cli_agents(monkeypatch):
+    import asyncio
+    from app.backend.llm import LLMStatus
+
+    monkeypatch.setattr(
+        "core.cli_agents.find_agent_binary",
+        lambda p: f"/usr/local/bin/{p}" if p == "codex_cli" else None,
+    )
+    _probe(monkeypatch, ollama_ok=False, openai_ok=False)
+    res = asyncio.run(LLMStatus.check_all(use_cache=False, provider="ollama"))
+    detected = res.get("detected_cli_agents")
+    assert isinstance(detected, list) and len(detected) >= 6
+    by_p = {item["provider"]: item for item in detected}
+    assert by_p["codex_cli"]["installed"] is True
+    assert by_p["minimax_code"]["installed"] is False
+    assert all(isinstance(item["installed"], bool) for item in detected)
+
+
 def test_monitor的llm结论不许和自己的ollama检查矛盾(monkeypatch):
     """本缺陷最刺眼的表现：同一份 JSON 里 `llm.ok` 与 `ollama.ok` 打架。
 

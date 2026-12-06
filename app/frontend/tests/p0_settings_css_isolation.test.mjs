@@ -95,6 +95,7 @@ test('settings CSS is scoped, has one warning rule per selector, and preserves l
 
   const statusText = bodies('.llm-status-text').join(';');
   assert.match(statusText, /(?:^|;)\s*flex-direction\s*:\s*column\s*(?=;|$)/);
+  assert.ok(bodies('.provider-grid').length >= 1, '#settings-modal .provider-grid rule must exist');
 });
 
 function hasClass(element, name) {
@@ -170,7 +171,8 @@ test('settings component retains the search, preference and tab IDs', () => {
   for (const id of [
     'settings-modal', 'settings-search', 'settings-search-bar', 'settings-search-clear', 'settings-font-size',
     'settings-font-family', 'settings-reasoning', 'settings-paper-budget', 'settings-cli-model-picker',
-    'settings-cli-model-chips', 'settings-cli-model-clear', 'tab-general', 'tab-llm',
+    'settings-cli-model-chips', 'settings-cli-model-clear', 'settings-cli-provider-group',
+    'settings-cli-rescan', 'settings-cli-toggle-uninstalled', 'tab-general', 'tab-llm',
     'tab-models', 'tab-memory', 'tab-im-bot', 'tab-shortcuts', 'tab-about',
   ]) {
     assert.ok(document.getElementById(id), `Missing #${id}`);

@@ -368,9 +368,54 @@
 
 /* ── LLM 提供方切换 ── */
 #settings-modal .provider-picker {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+#settings-modal .provider-group {
+  display: flex;
+  flex-direction: column;
   gap: 8px;
+}
+#settings-modal .provider-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#settings-modal .provider-group-label {
+  font-size: var(--fs-xs, 11px);
+  font-weight: 600;
+  color: var(--fg-dim);
+}
+#settings-modal .provider-scan-meta {
+  font-size: var(--fs-xs, 11px);
+  color: var(--fg-dim);
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+}
+#settings-modal .provider-scan-meta:empty { display: none; }
+#settings-modal .provider-group-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+#settings-modal .provider-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: 8px;
+}
+#settings-modal .provider-scan-empty {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg-input);
+  color: var(--fg-dim);
+  font-size: var(--fs-sm, 12px);
 }
 #settings-modal .provider-picker .provider-seg {
   min-width: 0;
@@ -386,6 +431,26 @@
   cursor: pointer;
   transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
+#settings-modal .provider-picker .provider-seg[data-cli-installed="true"]::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--success);
+  vertical-align: middle;
+}
+#settings-modal .provider-picker .provider-seg[data-cli-installed="false"] {
+  border-style: dashed;
+  color: var(--fg-dim);
+  opacity: 0.78;
+}
+#settings-modal .provider-picker .provider-seg[data-cli-installed="false"]::after {
+  content: ' · 未安装';
+  font-size: var(--fs-xs, 11px);
+  opacity: 0.85;
+}
 #settings-modal .provider-picker .provider-seg:hover {
   background: var(--bg-hover);
   color: var(--fg-strong, #e8eaed);
@@ -396,6 +461,10 @@
   border-color: var(--accent, #4a9eff);
   color: var(--on-accent, #fff);
   font-weight: 600;
+}
+#settings-modal .provider-picker .provider-seg.active[data-cli-installed="false"] {
+  color: var(--on-accent, #fff);
+  opacity: 1;
 }
 
 /* 模型选择芯片（CLI / OpenAI / API 预设共用） */
@@ -1120,16 +1189,36 @@
         <div class="setting-row" data-keywords="provider 提供方 切换 本地 云端 ollama openai 兼容 anthropic claude 大模型">
           <label>提供方</label>
           <div class="provider-picker" id="settings-provider-picker" role="radiogroup" aria-label="LLM 提供方">
-            <button type="button" class="provider-seg" data-provider="claude_code" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">Claude Code</button>
-            <button type="button" class="provider-seg" data-provider="minimax_code" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">mcode CLI</button>
-            <button type="button" class="provider-seg" data-provider="codex_cli" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">Codex CLI</button>
-            <button type="button" class="provider-seg" data-provider="antigravity_cli" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">Antigravity CLI</button>
-            <button type="button" class="provider-seg" data-provider="pi_cli" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">Pi Agent</button>
-            <button type="button" class="provider-seg" data-provider="hermes_cli" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">Hermes Agent</button>
-            <button type="button" class="provider-seg active" data-provider="ollama" role="radio" aria-checked="true" title="本地/服务器推理服务">本地 ollama</button>
-            <button type="button" class="provider-seg" data-provider="llama_cpp" role="radio" aria-checked="false" title="本地/服务器推理服务">服务器 llama.cpp</button>
-            <button type="button" class="provider-seg" data-provider="openai" role="radio" aria-checked="false" title="云端 API 端点">OpenAI 兼容 API</button>
-            <button type="button" class="provider-seg" data-provider="anthropic" role="radio" aria-checked="false" title="云端 API 端点">Anthropic</button>
+            <div class="provider-group" id="settings-cli-provider-group">
+              <div class="provider-group-head">
+                <span class="provider-group-label">本机 CLI Agent（免 API Key）</span>
+                <span class="provider-scan-meta" id="settings-cli-scan-summary"></span>
+                <span class="provider-group-actions">
+                  <button type="button" class="link-btn" id="settings-cli-toggle-uninstalled" data-llm-action="toggle-uninstalled-cli" hidden></button>
+                  <button type="button" class="link-btn" id="settings-cli-rescan" data-llm-action="scan-cli-agents">重新扫描</button>
+                </span>
+              </div>
+              <div class="provider-grid" id="settings-cli-provider-grid">
+                <button type="button" class="provider-seg" data-provider="claude_code" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">Claude Code</button>
+                <button type="button" class="provider-seg" data-provider="minimax_code" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">mcode CLI</button>
+                <button type="button" class="provider-seg" data-provider="codex_cli" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">Codex CLI</button>
+                <button type="button" class="provider-seg" data-provider="antigravity_cli" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">Antigravity CLI</button>
+                <button type="button" class="provider-seg" data-provider="pi_cli" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">Pi Agent</button>
+                <button type="button" class="provider-seg" data-provider="hermes_cli" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">Hermes Agent</button>
+              </div>
+              <p class="provider-scan-empty" id="settings-cli-scan-empty" hidden>未在本机 PATH 扫描到已安装的 CLI Agent，可安装后点「重新扫描」或直接使用下方本地服务 / 云端 API。</p>
+            </div>
+            <div class="provider-group" id="settings-api-provider-group">
+              <div class="provider-group-head">
+                <span class="provider-group-label">本地服务与云端 API</span>
+              </div>
+              <div class="provider-grid">
+                <button type="button" class="provider-seg active" data-provider="ollama" role="radio" aria-checked="true" title="本地/服务器推理服务">本地 ollama</button>
+                <button type="button" class="provider-seg" data-provider="llama_cpp" role="radio" aria-checked="false" title="本地/服务器推理服务">服务器 llama.cpp</button>
+                <button type="button" class="provider-seg" data-provider="openai" role="radio" aria-checked="false" title="云端 API 端点">OpenAI 兼容 API</button>
+                <button type="button" class="provider-seg" data-provider="anthropic" role="radio" aria-checked="false" title="云端 API 端点">Anthropic</button>
+              </div>
+            </div>
           </div>
           <div class="field-hint hint-row llm-provider-toolbar">
             <span id="settings-provider-hint"></span>
