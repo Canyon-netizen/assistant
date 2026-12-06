@@ -1121,8 +1121,8 @@
           <label>提供方</label>
           <div class="provider-picker" id="settings-provider-picker" role="radiogroup" aria-label="LLM 提供方">
             <button type="button" class="provider-seg" data-provider="claude_code" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">Claude Code</button>
-            <button type="button" class="provider-seg" data-provider="minimax_code" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">MiniMax Code</button>
-            <button type="button" class="provider-seg" data-provider="codex_cli" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">OpenAI 账号登录</button>
+            <button type="button" class="provider-seg" data-provider="minimax_code" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">mcode CLI</button>
+            <button type="button" class="provider-seg" data-provider="codex_cli" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">Codex CLI</button>
             <button type="button" class="provider-seg" data-provider="antigravity_cli" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">Antigravity CLI</button>
             <button type="button" class="provider-seg" data-provider="pi_cli" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">Pi Agent</button>
             <button type="button" class="provider-seg" data-provider="hermes_cli" role="radio" aria-checked="false" title="本机 CLI Agent · 免 API Key">Hermes Agent</button>
@@ -1145,7 +1145,7 @@
         <div class="field-hint llm-hidden" id="settings-cli-note" data-llm-provider="claude_code,minimax_code,codex_cli,antigravity_cli,pi_cli,hermes_cli">直接调用本机已登录的 CLI Agent 执行对话、论文对比、组会 PPT 与课题验证，无需配置 Base URL 或 API Key。</div>
         <section id="settings-openai-auth-card" class="setting-row llm-hidden" data-llm-provider="codex_cli"
                  aria-labelledby="settings-openai-auth-title" data-keywords="chatgpt codex openai 订阅 官方账号 登录 授权">
-          <h3 id="settings-openai-auth-title">OpenAI 官方账号登录</h3>
+          <h3 id="settings-openai-auth-title">Codex CLI 本机账号状态</h3>
           <div class="openai-auth-status">
             <span class="openai-auth-dot" aria-hidden="true"></span>
             <span id="settings-openai-auth-status" role="status">等待读取账号状态…</span>
@@ -1210,7 +1210,7 @@
             <button type="button" class="llm-chip" data-api-preset="openrouter" aria-pressed="false">OpenRouter</button>
           </div>
           <p id="settings-api-preset-note" class="field-hint" role="status"></p>
-          <p class="field-hint">科研助手自有 Harness 直连所选 API 端点。使用 ChatGPT 订阅免填 API Key，请切换到「OpenAI 账号登录」。</p>
+          <p class="field-hint">科研助手自有 Harness 直连所选 API 端点。使用 ChatGPT 订阅免填 API Key，请切换到「Codex CLI」。</p>
         </div>
         <div class="setting-row llm-hidden" data-llm-provider="llama_cpp,openai,anthropic" data-keywords="base url 接口地址 api 地址 endpoint openai anthropic">
           <label>Base URL</label>
