@@ -29,6 +29,7 @@ def preview_skill_archive(data: bytes):
         raise AssetValidationError('技能 ZIP 须小于或等于 256 KiB')
     files = {}
     paths = set()
+    total_read = 0
     try:
         with ZipFile(BytesIO(data)) as archive:
             entries = archive.infolist()
@@ -45,7 +46,13 @@ def preview_skill_archive(data: bytes):
                     raise AssetSecurityError('技能 ZIP 须使用普通文件及目录')
                 if item.is_dir() or path.startswith('__MACOSX/') or path.rsplit('/', 1)[-1] == '.DS_Store':
                     continue
-                files[path] = archive.read(item)
+                remaining = MAX_SKILL_FILES_BYTES - total_read
+                with archive.open(item) as stream:
+                    chunk = stream.read(remaining + 1)
+                if len(chunk) > remaining:
+                    raise AssetSecurityError('技能 ZIP 展开后超过 100 项或 256 KiB')
+                total_read += len(chunk)
+                files[path] = chunk
     except (BadZipFile, RuntimeError, NotImplementedError, OSError) as exc:
         raise AssetValidationError('技能 ZIP 无法读取，请使用标准的未加密 ZIP') from exc
 

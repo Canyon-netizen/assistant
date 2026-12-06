@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import threading
 from dataclasses import asdict
 from pathlib import Path
@@ -368,10 +369,14 @@ def register_assets_routes(
             archive = await asyncio.to_thread(export_skill_archive, asset) if asset is not None else None
         except Exception as exc:
             raise _http_err(exc) from exc
-        if archive is None:
+        if asset is None or archive is None:
             raise HTTPException(404, "技能不存在")
-        return Response(archive, media_type="application/zip",
-                        headers={"Content-Disposition": f'attachment; filename="{asset_id}.zip"'})
+        safe_filename = re.sub(r"[^A-Za-z0-9._-]", "_", asset.asset_id) or "skill"
+        return Response(
+            archive,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{safe_filename}.zip"'},
+        )
 
     @router.post("/import/preview", dependencies=[Depends(require_local_origin)])
     async def import_preview(body: PreviewImportRequest) -> Dict[str, Any]:

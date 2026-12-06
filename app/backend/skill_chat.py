@@ -6,7 +6,7 @@ import re
 
 from core.assets.schema import AssetError
 
-_COMMAND = re.compile(r'^/skill(?:\s+([A-Za-z][A-Za-z0-9_-]{0,79})(?:\s+([\s\S]+))?)?\s*$')
+_COMMAND = re.compile(r'^/skill(?:\s+([A-Za-z][A-Za-z0-9_-]{0,79})(?:\s+([\s\S]+))?)?$')
 
 
 @dataclass(frozen=True)
