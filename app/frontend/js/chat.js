@@ -2314,7 +2314,7 @@ const Chat = (() => {
     const mine = box.dataset.touched === '1';
     box.classList.toggle('from-settings', !!box.checked && !mine);
     box.title = !box.checked
-      ? '已关闭：不联网（点一下开启，出厂默认关）'
+      ? '已关闭：不联网（点一下开启，默认开启）'
       : (mine
         ? '你本次开启了搜索：发送前先查一遍资料（只覆盖下面「搜索源」里选的那个源）'
         : '搜索已被【设置里的默认】打开，不是你这次点的。点一下可关掉，'
@@ -2322,6 +2322,17 @@ const Chat = (() => {
     box.title += '。课题会话中的中文追问若缺少具体检索词，会自动参考生效关注方向。';
     box.ariaLabel = '联网。' + box.title;
     box.ariaPressed = String(!!box.checked);
+  }
+
+  function syncWebSearchFromSettings(enabled) {
+    _webSearchDefaultCache = !!enabled;
+    const box = document.getElementById('web-search-toggle');
+    if (box) {
+      delete box.dataset.touched;
+      box.checked = !!enabled;
+    }
+    syncWebSearchToggle();
+    syncCcfToggle();
   }
 
   /**
@@ -3150,8 +3161,8 @@ const Chat = (() => {
   }
 
   /** 在助手气泡上方插入联网搜索结果块 */
-  function renderWebSearchBlock(payload) {
-    const host = currentAiMsg;
+  function renderWebSearchBlock(payload, targetHost) {
+    const host = targetHost || currentAiMsg;
     if (!host) return;
     const list = payload.results || [];
     if (!list.length) return;
@@ -3188,7 +3199,7 @@ const Chat = (() => {
       `</div>` +
       `</details>`;
     host.insertBefore(box, host.firstChild);
-    scrollToBottom();
+    if (!targetHost) scrollToBottom();
   }
 
   /** 搜索失败：如实告诉用户，不静默 */
@@ -5203,6 +5214,9 @@ const Chat = (() => {
     //   走的是同一条 SSE 路径的渲染函数，所以两种入口看到的措辞一致。
     //
     //   ⚠ 必须真的执行：只改后端就收工 = 又一次「载荷算对了但从没被投递」。
+    if (m.role === 'assistant' && m.web_search && Array.isArray(m.web_search.results) && m.web_search.results.length) {
+      renderWebSearchBlock(m.web_search, node);
+    }
     if (m.role === 'assistant' && m.local_search) {
       try {
         renderLocalSearchStatus(m.local_search, node);
@@ -6544,7 +6558,7 @@ const Chat = (() => {
     // 上下文用量
     renderContextUsage, refreshContextUsage,
     // 联网搜索
-    syncWebSearchToggle, toggleWebSearch, renderWebSearchSkipped,
+    syncWebSearchToggle, syncWebSearchFromSettings, toggleWebSearch, renderWebSearchSkipped,
     // ⚠ 2026-10-06 新增导出：formatPerf 是**纯函数**，node 能直接测它输出什么，
     //   不必依赖那个点不动的浏览器装置；renderPerfLine 供真 DOM 断言。
     formatPerf, renderPerfLine,

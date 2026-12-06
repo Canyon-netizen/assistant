@@ -239,9 +239,15 @@ async function loadSettingsToUI() {
     const paperBudget = document.getElementById('settings-paper-budget');
     if (paperBudget) paperBudget.value = s.paper_reasoning_budget_tokens == null ? '' : String(s.paper_reasoning_budget_tokens);
 
-    // 联网搜索
+    // 联网搜索与外部内容/文件记录
     const _wsOn = document.getElementById('settings-web-search-enabled');
-    if (_wsOn) _wsOn.checked = !!s.web_search_enabled;
+    if (_wsOn) _wsOn.checked = s.web_search_enabled !== false;
+    const _wsBlogs = document.getElementById('settings-web-search-include-blogs');
+    if (_wsBlogs) _wsBlogs.checked = s.web_search_include_blogs !== false;
+    const _wsRecExt = document.getElementById('settings-web-search-record-external');
+    if (_wsRecExt) _wsRecExt.checked = s.record_external_sources !== false;
+    const _wsRecFiles = document.getElementById('settings-web-search-record-files');
+    if (_wsRecFiles) _wsRecFiles.checked = s.record_file_context !== false;
     const _wsProv = document.getElementById('settings-web-search-provider');
     if (_wsProv) _wsProv.value = s.web_search_provider || 'auto';
     const _wsSearx = document.getElementById('settings-web-search-searxng-url');
@@ -417,7 +423,10 @@ async function saveSettings() {
   // ── 联网检索 Tab 独立保存：不触发 LLM 必填项校验 ──
   if (activeTab === 'web-search') {
     const wsPayload = {
-      web_search_enabled: (document.getElementById('settings-web-search-enabled')?.checked) || false,
+      web_search_enabled: document.getElementById('settings-web-search-enabled')?.checked !== false,
+      web_search_include_blogs: document.getElementById('settings-web-search-include-blogs')?.checked !== false,
+      record_external_sources: document.getElementById('settings-web-search-record-external')?.checked !== false,
+      record_file_context: document.getElementById('settings-web-search-record-files')?.checked !== false,
       web_search_provider: (document.getElementById('settings-web-search-provider')?.value) || 'auto',
       web_search_searxng_url: (document.getElementById('settings-web-search-searxng-url')?.value || '').trim(),
       web_search_cse_cx: (document.getElementById('settings-web-search-cse-cx')?.value || '').trim(),
@@ -457,6 +466,9 @@ async function saveSettings() {
       }
       if (typeof _wsKeyLoaded !== 'undefined') _wsKeyLoaded = true;
       if (typeof renderWebSearchConfigNote === 'function') renderWebSearchConfigNote();
+      if (typeof window !== 'undefined' && window.Chat && typeof window.Chat.syncWebSearchFromSettings === 'function') {
+        window.Chat.syncWebSearchFromSettings(wsPayload.web_search_enabled);
+      }
 
       closeSettings();
       if (typeof showToast === 'function') {

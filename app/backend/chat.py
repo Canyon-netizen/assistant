@@ -3960,9 +3960,112 @@ def resolve_web_search(flag: Any) -> bool:
         # 本文件的 config 一律**函数内**局部导入（模块级没有 cfg_mod 这个名字，
         # 之前在外面直接写会被 NameError 静默吞掉，永远返回 False）
         from app.backend import config as cfg_mod
-        return bool(getattr(cfg_mod.config.llm, "web_search_enabled", False))
+        return bool(getattr(cfg_mod.config.llm, "web_search_enabled", True))
     except Exception:
-        return False
+        return True
+
+
+def _llm_flag(name: str, default: bool = True) -> bool:
+    """安全读取 LLMSettings 布尔配置，缺失或异常时回退 default。"""
+    try:
+        from app.backend import config as cfg_mod
+        val = getattr(cfg_mod.config.llm, name, default)
+        return bool(default if val is None else val)
+    except Exception:
+        return default
+
+
+_RECORDED_FILE_TOOLS = frozenset({
+    "read_file",
+    "write_file",
+    "edit_file",
+    "glob_files",
+    "grep_search",
+    "web_fetch",
+    "search_academic_web",
+    "search_local_papers",
+    "read_paper_section",
+})
+
+
+def _build_recorded_web_search(
+    web_payload: Dict[str, Any],
+    results: List[Dict[str, Any]],
+    query: str,
+    query_note: str = "",
+) -> Optional[Dict[str, Any]]:
+    """构造可随会话持久化与回放的外部检索来源快照（仅保留可核实公开字段）。"""
+    if not results:
+        return None
+    compact_results: List[Dict[str, Any]] = []
+    for row in results[:10]:
+        if not isinstance(row, dict):
+            continue
+        url = str(row.get("url") or "").strip()
+        if not url:
+            continue
+        compact_results.append({
+            "title": str(row.get("title") or url)[:300],
+            "url": url[:1000],
+            "source": str(row.get("source") or "")[:120],
+            "snippet": str(row.get("snippet") or "")[:WEB_SNIPPET_CHARS],
+            **({"ccf": row["ccf"]} if row.get("ccf") else {}),
+        })
+    if not compact_results:
+        return None
+    provider = str(web_payload.get("provider") or "").strip() or "blog_cache"
+    return {
+        "status": "ok",
+        "query": str(query or "")[:400],
+        "provider": provider,
+        "total_ms": int(web_payload.get("total_ms") or 0),
+        "ccf_filtered_out": int(web_payload.get("ccf_filtered_out") or 0),
+        "ccf_note": str(web_payload.get("ccf_note") or "")[:200],
+        "query_note": str(query_note or "")[:200],
+        "results": compact_results,
+    }
+
+
+def _build_file_records(
+    tool_trace: Optional[List[Dict[str, Any]]],
+    sources: Optional[List[Dict[str, Any]]] = None,
+) -> Optional[Dict[str, Any]]:
+    """从本轮工具轨迹与引用来源提取脱敏的文件/外部内容访问记录。"""
+    tool_records: List[Dict[str, Any]] = []
+    for item in (tool_trace or ()):
+        if not isinstance(item, dict):
+            continue
+        tool_name = str(item.get("tool") or "").strip()
+        if tool_name not in _RECORDED_FILE_TOOLS:
+            continue
+        tool_records.append({
+            "tool": tool_name,
+            "label": str(item.get("label") or tool_name)[:80],
+            "summary": str(item.get("summary") or "")[:200],
+            "ok": item.get("ok"),
+            "duration_ms": item.get("duration_ms"),
+        })
+    paper_refs: List[Dict[str, Any]] = []
+    seen_papers: set[str] = set()
+    for src in (sources or ()):
+        if not isinstance(src, dict):
+            continue
+        pid = str(src.get("paper_id") or "").strip()
+        if not pid or pid in seen_papers:
+            continue
+        seen_papers.add(pid)
+        paper_refs.append({
+            "paper_id": pid[:120],
+            "title": str(src.get("title") or pid)[:240],
+        })
+        if len(paper_refs) >= 20:
+            break
+    if not tool_records and not paper_refs:
+        return None
+    return {
+        "tools": tool_records[:30],
+        "papers": paper_refs,
+    }
 
 
 # ── 检索必要性预判（2026-10-06）──────────────────────────────────────
@@ -4575,7 +4678,9 @@ def send_message(
     sources, rstat = retrieve_sources_detailed(search_query,**_current_request_options(question,search_query))
     context_text = build_context_text(sources, scoped=_query_reading_scope(rstat), local_status=rstat, question=question)
 
-    from app.backend.personal_memory import personal_context
+    from app.backend.personal_memory import auto_record_from_message, personal_context
+    if selected_skill is None and question.strip():
+        auto_record_from_message(question)
     memory_text, memory_status = personal_context()
     from app.backend.project_chat import project_context
     project_text, project_status = project_context(session)
@@ -4689,7 +4794,9 @@ def edit_and_regenerate(
     sources, rstat = retrieve_sources_detailed(search_query,**_current_request_options(question,search_query))
     context_text = build_context_text(sources, scoped=_query_reading_scope(rstat), local_status=rstat, question=question)
 
-    from app.backend.personal_memory import personal_context
+    from app.backend.personal_memory import auto_record_from_message, personal_context
+    if selected_skill is None and question.strip():
+        auto_record_from_message(question)
     memory_text, memory_status = personal_context()
     from app.backend.project_chat import project_context
     project_text, project_status = project_context(session)
@@ -5079,7 +5186,7 @@ def compute_perf(
 _INTERRUPTED_SAVES = set()
 
 
-def _save_stopped_reply(store, session_id, pieces, thoughts, sources, scoped_paper, workflows, user_fingerprint="", memory_status=None, project_status=None, retrieval_status=None, provenance=None, question="", tool_trace=None, tool_fallback=None):
+def _save_stopped_reply(store, session_id, pieces, thoughts, sources, scoped_paper, workflows, user_fingerprint="", memory_status=None, project_status=None, retrieval_status=None, provenance=None, question="", tool_trace=None, tool_fallback=None, web_search_record=None):
     """连接断开后保留已产生的片段；标记未完成，不重发模型请求。"""
     text, thinking = "".join(pieces).strip(), "".join(thoughts).strip()
     if not text and not thinking and not tool_trace:
@@ -5104,6 +5211,12 @@ def _save_stopped_reply(store, session_id, pieces, thoughts, sources, scoped_pap
         extra["tool_trace"] = list(tool_trace)
     if tool_fallback:
         extra["tool_fallback"] = tool_fallback
+    if web_search_record and _llm_flag("record_external_sources", True):
+        extra["web_search"] = web_search_record
+    if _llm_flag("record_file_context", True):
+        file_records = _build_file_records(tool_trace, sources)
+        if file_records:
+            extra["file_records"] = file_records
     # 不在已经被取消的请求任务中 await；仍保留 Future，直至写盘结束。
     def save():
         if user_fingerprint:
@@ -5482,6 +5595,9 @@ async def stream_chat_response(
 
     from app.backend.project_chat import project_context
     project_text, project_status = await asyncio.to_thread(project_context, user_session)
+    recorded_web_search: Optional[Dict[str, Any]] = None
+    include_blogs = _llm_flag("web_search_include_blogs", True)
+    record_external = _llm_flag("record_external_sources", True)
 
     if not _blocked:
         # ⚠ 2026-10-03 加：**先说「要联网了」再进那个阻塞步骤**。
@@ -5500,10 +5616,14 @@ async def stream_chat_response(
             "type": "web_search_started", "query": effective_query,
             **({"original_query": question, **query_details} if query_note else {}),
         })
-        web_payload, blog_hits = await asyncio.gather(
-            asyncio.to_thread(search_web, effective_query, provider="", ccf_only=ccf_only),
-            asyncio.to_thread(_search_local_blog_posts, effective_query, max_results=2),
-        )
+        if include_blogs:
+            web_payload, blog_hits = await asyncio.gather(
+                asyncio.to_thread(search_web, effective_query, provider="", ccf_only=ccf_only),
+                asyncio.to_thread(_search_local_blog_posts, effective_query, max_results=2),
+            )
+        else:
+            web_payload = await asyncio.to_thread(search_web, effective_query, provider="", ccf_only=ccf_only)
+            blog_hits = []
         if web_payload.get("status") == "ok":
             results = list(web_payload.get("results") or [])
             seen_urls = {result["url"] for result in results}
@@ -5512,6 +5632,8 @@ async def stream_chat_response(
                     results.append(post)
                     seen_urls.add(post["url"])
             yield _sse({"type": "web_search", **web_payload, "results": results, **query_details})
+            if record_external:
+                recorded_web_search = _build_recorded_web_search(web_payload, results, effective_query, query_note)
         else:
             # hint 里是**可操作的修复指引**（「bocha 需要在设置里填 API Key」
             # 「searxng 需要设 SEARXNG_URL」），丢掉它等于只说「失败了」而不说怎么修。
@@ -5526,10 +5648,13 @@ async def stream_chat_response(
             })
             results = blog_hits
             if results:
-                yield _sse({
+                blog_payload = {
                     "type": "web_search", "status": "ok", "provider": "blog_cache",
                     "query": effective_query, "results": results, "query_note": query_note,
-                })
+                }
+                yield _sse(blog_payload)
+                if record_external:
+                    recorded_web_search = _build_recorded_web_search(blog_payload, results, effective_query, query_note)
         web_text = build_web_context_text(results)
         if web_text:
             context_text = (context_text + "\n\n" + web_text).strip()
@@ -5568,7 +5693,9 @@ async def stream_chat_response(
         system_prompt = reading_options["system_prompt"]
 
     # 同一快照传给流式与兼容回退；不把个人背景冒充文献来源。
-    from app.backend.personal_memory import personal_context
+    from app.backend.personal_memory import auto_record_from_message, personal_context
+    if retry is None and slash is None and selected_skill is None and question.strip():
+        await asyncio.to_thread(auto_record_from_message, question)
     memory_text, memory_status = await asyncio.to_thread(personal_context)
     memory_text = await asyncio.to_thread(
         _append_domain_evolution_context, memory_text, project_status.get("project_id", ""),
@@ -5749,7 +5876,8 @@ async def stream_chat_response(
     except (asyncio.CancelledError, GeneratorExit):
         _save_stopped_reply(store, session_id, pieces, think_pieces, sources, scoped_paper, workflow_refs,
                             generation_request["user_fingerprint"], memory_status, project_status, rstat, provenance,
-                            question=message, tool_trace=list(tool_trace.values()), tool_fallback=tool_fallback)
+                            question=message, tool_trace=list(tool_trace.values()), tool_fallback=tool_fallback,
+                            web_search_record=recorded_web_search)
         raise
     except StreamUnavailable:
         pass  # 未调用模型前发现客户端不支持流式，允许非流式兼容路径。
@@ -5792,7 +5920,8 @@ async def stream_chat_response(
         except (asyncio.CancelledError, GeneratorExit):
             _save_stopped_reply(store, session_id, pieces, [thinking_out], sources, scoped_paper, workflow_refs,
                                 generation_request["user_fingerprint"], memory_status, project_status, rstat, provenance,
-                                question=message, tool_trace=list(tool_trace.values()), tool_fallback=tool_fallback)
+                                question=message, tool_trace=list(tool_trace.values()), tool_fallback=tool_fallback,
+                                web_search_record=recorded_web_search)
             raise
     thinking = thinking_out
 
@@ -5803,6 +5932,12 @@ async def stream_chat_response(
     extra['research_project'] = project_status
     if tool_trace:
         extra["tool_trace"] = list(tool_trace.values())
+    if recorded_web_search and record_external:
+        extra["web_search"] = recorded_web_search
+    if _llm_flag("record_file_context", True):
+        file_records = _build_file_records(list(tool_trace.values()), sources)
+        if file_records:
+            extra["file_records"] = file_records
     if latest_agent_todos is not None:
         extra["agent_todos"] = latest_agent_todos
     if tool_fallback:

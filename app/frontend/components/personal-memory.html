@@ -1,28 +1,44 @@
-<!-- C-005-2：用户手动管理跨会话事实，独立于模型 Profile。 -->
+<!-- C-005-2：用户手动与规则辅助管理跨会话事实，独立于模型 Profile。 -->
 <style>
 .personal-memory-card .setting-desc { line-height: 1.65; }
 .personal-memory-card input[type="text"], .personal-memory-card textarea {
-  box-sizing: border-box; width: 100%; padding: 9px; font: inherit;
-  color: var(--fg, #e8eaed); background: var(--bg-input, #232830);
-  border: 1px solid var(--border, #2a3038); border-radius: 6px;
+  box-sizing: border-box; width: 100%; padding: 9px 11px; font: inherit;
+  color: var(--fg); background: var(--bg-input);
+  border: 1px solid var(--border); border-radius: var(--radius-md, 8px);
 }
 .personal-memory-card textarea { min-height: 88px; resize: vertical; }
-.personal-memory-card button { cursor: pointer; padding: 6px 11px; border-radius: 5px;
-  color: var(--fg, #e8eaed); background: var(--bg-input, #232830); border: 1px solid var(--border, #2a3038); }
+.personal-memory-card button {
+  cursor: pointer; padding: 6px 12px; border-radius: var(--radius-sm, 6px);
+  color: var(--fg); background: var(--bg-elevated, var(--bg-input)); border: 1px solid var(--border);
+}
+.personal-memory-card button:hover:not(:disabled) { background: var(--bg-hover); }
 .personal-memory-card button:disabled { opacity: .5; cursor: default; }
+.personal-memory-toggles { display: grid; gap: 10px; margin: 12px 0; }
 .personal-memory-actions { display: flex; gap: 8px; margin: 10px 0; }
-.personal-memory-item { border-top: 1px solid var(--border, #2a3038); padding: 13px 0; }
+.personal-memory-item { border-top: 1px solid var(--border); padding: 13px 0; }
 .personal-memory-item pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.6; margin: 6px 0; }
 .personal-memory-error { color: var(--warning, #f59e0b); }
-.personal-memory-status { font-size: 12px; color: var(--fg-dim, #9aa0a6); margin: 7px 0; }
+.personal-memory-status { font-size: 12px; color: var(--fg-dim); margin: 7px 0; }
 .personal-memory-status[data-state="unavailable"] { color: var(--warning, #f59e0b); }
 </style>
-<section class="personal-memory-card" id="personal-memory-card" data-keywords="个人 记忆 研究方向 偏好 长期 背景 memory personal">
+<section class="personal-memory-card" id="personal-memory-card" data-keywords="个人 记忆 研究方向 偏好 长期 背景 自动记录 memory personal">
   <div class="setting-section-title">跨会话的个人记忆</div>
-  <p class="setting-desc">手动保存研究方向、回答偏好与长期约定。关闭使用后记录仍保留；切换模型不会切换个人记忆。</p>
-  <div class="setting-row">
-    <label><input type="checkbox" id="personal-memory-enabled" disabled> 在新生成中使用个人记忆</label>
-    <p class="setting-desc">默认关闭。开启后，有限量的记忆会随提问发送给当前所选模型；云端模型也会收到这些背景。关闭或删除影响之后的新生成，已有对话保留。</p>
+  <p class="setting-desc">保存研究方向、回答偏好与长期约定。关闭使用后记录仍保留；切换模型不会切换个人记忆。</p>
+  <div class="personal-memory-toggles">
+    <div class="setting-row ra-toggle-row" data-keywords="个人 记忆 启用 在新生成中使用">
+      <div>
+        <strong>在新生成中使用个人记忆</strong>
+        <p>默认开启。开启后，有限量的记忆会随提问发送给当前所选模型；云端模型也会收到这些背景。关闭或删除影响之后的新生成，已有对话保留。</p>
+      </div>
+      <label class="ra-switch"><input type="checkbox" id="personal-memory-enabled" checked disabled aria-label="在新生成中使用个人记忆"><span class="ra-switch-track" aria-hidden="true"></span></label>
+    </div>
+    <div class="setting-row ra-toggle-row" data-keywords="自动记录 对话 提取 个人背景 研究方向 机构 称呼 auto record">
+      <div>
+        <strong>自动从对话记录个人背景</strong>
+        <p>默认开启。仅从你主动陈述的称呼、研究方向与所属机构中提取并保存；绝不从论文或外部网页等不可信内容自动写入。</p>
+      </div>
+      <label class="ra-switch"><input type="checkbox" id="personal-memory-auto-record" checked disabled aria-label="自动从对话记录个人背景"><span class="ra-switch-track" aria-hidden="true"></span></label>
+    </div>
   </div>
   <p id="personal-memory-notice" role="status" aria-live="polite">正在读取个人记忆…</p>
   <div class="setting-row">
@@ -32,7 +48,7 @@
   <div class="setting-row">
     <label for="personal-memory-value">记忆内容</label>
     <textarea id="personal-memory-value" maxlength="800" placeholder="例如：我研究可复现的多智能体推理，回答先给证据和适用范围。" disabled></textarea>
-    <p class="setting-desc">同名保存会更新已有记录；每项最多 800 字符，每轮背景总长最多 2000 字符。记忆不作为论文证据，不自动从聊天提取。</p>
+    <p class="setting-desc">同名保存会更新已有记录；每项最多 800 字符，每轮背景总长最多 2000 字符。记忆不作为论文证据，可随时修改或删除。</p>
   </div>
   <div class="personal-memory-actions">
     <button type="button" id="personal-memory-save" disabled>保存记忆</button>

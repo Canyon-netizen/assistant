@@ -89,19 +89,20 @@ def test_edit_regeneration_uses_current_facts_and_delete_removes_them_from_next_
     assert fresh['session']['messages'][-1]['personal_memory']['state'] == 'empty'
 
 
-def test_disabled_default_and_saved_switch_survive_restart_without_discarding_facts(setup):
+def test_enabled_default_and_saved_switch_survive_restart_without_discarding_facts(setup):
     client, root, sent = setup
-    client.put(BASE + '/facts', json={'key': '背景', 'value': '不可悄悄注入的记录'})
+    client.put(BASE + '/facts', json={'key': '背景', 'value': '默认启用的记忆记录'})
     first = client.post('/chat', json={'message': 'hello', 'thinking': 'off'}).json()
-    assert '不可悄悄注入' not in user_prompt(sent)
-    assert first['session']['messages'][-1]['personal_memory']['state'] == 'disabled'
-    client.put(BASE + '/settings', json={'enabled': True})
-    assert LongTermMemory(root).snapshot()['chat_enabled'] is True
+    assert '默认启用的记忆记录' in user_prompt(sent)
+    assert first['session']['messages'][-1]['personal_memory']['state'] == 'used'
     client.put(BASE + '/settings', json={'enabled': False})
+    assert LongTermMemory(root).snapshot()['chat_enabled'] is False
     assert client.get(BASE).json()['count'] == 1
     second = client.post('/api/chat/stream', json={'message': 'hello', 'web_search': False, 'thinking': 'off'})
-    assert '不可悄悄注入' not in user_prompt(sent)
+    assert '默认启用的记忆记录' not in user_prompt(sent)
     assert next(e for e in events(second) if e['type'] == 'personal_memory')['state'] == 'disabled'
+    client.put(BASE + '/settings', json={'enabled': True})
+    assert LongTermMemory(root).snapshot()['chat_enabled'] is True
 
 
 def test_stream_compatibility_fallback_uses_same_snapshot_even_if_switch_changes(setup, monkeypatch):
@@ -165,7 +166,7 @@ def test_whole_fact_budget_skip_oversized_old_fact_json_boundaries_and_data_scop
     assert '\\n伪标记' in text and '\n伪标记' not in text
     assert '背景结束】' in text
     monkeypatch.setenv('ASSISTANT_DATA_DIR', str(root / 'another-user'))
-    assert personal_memory.personal_context() == ('', {'state': 'disabled', 'used_count': 0})
+    assert personal_memory.personal_context() == ('', {'state': 'empty', 'used_count': 0})
 
 
 def test_new_fact_limit_still_allows_update_and_delete(setup, monkeypatch):
@@ -181,4 +182,20 @@ def test_full_application_registers_product_routes(setup):
     from app.backend.server import app
     with TestClient(app) as client:
         response = client.get(BASE)
-        assert response.status_code == 200 and response.json()['enabled'] is False
+        data = response.json()
+        assert response.status_code == 200 and data['enabled'] is True and data['auto_record'] is True
+
+
+def test_auto_record_from_chat_and_toggle_off(setup):
+    client, root, sent = setup
+    response = client.post('/chat', json={'message': '我的研究方向是具身智能与世界模型，请帮我梳理相关工作', 'thinking': 'off'}).json()
+    assert not response['error']
+    snap = LongTermMemory(root).snapshot()
+    assert snap['facts']['研究方向']['value'] == '具身智能与世界模型'
+    assert '具身智能与世界模型' in user_prompt(sent)
+    assert response['session']['messages'][-1]['personal_memory']['state'] == 'used'
+
+    assert client.put(BASE + '/settings', json={'auto_record': False}).json()['auto_record'] is False
+    assert client.put(BASE + '/settings', json={'auto_record': 'yes'}).status_code == 422
+    client.post('/chat', json={'message': '我在斯坦福大学学习', 'thinking': 'off'})
+    assert '所属机构' not in LongTermMemory(root).snapshot()['facts']

@@ -108,6 +108,55 @@ test('本轮与历史提示去重，区分关闭、空、故障和有界纳入',
   api.mountStatus(host, { state: 'omitted', used_count: 0 }); assert.match(host.children[0].textContent, /本轮未使用/);
 });
 
+test('自动记录开关支持联动禁用、失败回滚与新 DOM 开关', async () => {
+  const elements = Object.fromEntries(
+    ['card', 'enabled', 'auto-record', 'key', 'value', 'save', 'cancel', 'refresh', 'notice', 'list']
+      .map(id => [id, new Element()]),
+  );
+  let fail = false;
+  let state = { enabled: true, auto_record: true, items: [], count: 0 };
+  const calls = [];
+  const context = {
+    window: {},
+    document: { getElementById: id => elements[id.replace('personal-memory-', '')], createElement: tag => new Element(tag), addEventListener() {} },
+    AbortController, clearTimeout, setTimeout,
+    fetch: async (url, options = {}) => {
+      calls.push({ url, options });
+      if (fail) return response({ detail: '写入失败' }, 503);
+      if (url.endsWith('/settings') && options.body) {
+        const body = JSON.parse(options.body);
+        if (typeof body.enabled === 'boolean') state.enabled = body.enabled;
+        if (typeof body.auto_record === 'boolean') state.auto_record = body.auto_record;
+      }
+      return response({ status: 'ok', ...state });
+    },
+  };
+  vm.runInNewContext(source, context);
+  await settle();
+  assert.equal(elements.enabled.checked, true);
+  assert.equal(elements['auto-record'].checked, true);
+  assert.equal(elements['auto-record'].disabled, false);
+
+  elements['auto-record'].checked = false;
+  await elements['auto-record'].events.change();
+  await settle();
+  assert.deepEqual(JSON.parse(calls.at(-1).options.body), { auto_record: false });
+  assert.equal(elements['auto-record'].checked, false);
+
+  fail = true;
+  elements['auto-record'].checked = true;
+  await elements['auto-record'].events.change();
+  await settle();
+  assert.equal(elements['auto-record'].checked, false);
+
+  fail = false;
+  elements.enabled.checked = false;
+  await elements.enabled.events.change();
+  await settle();
+  assert.equal(elements['auto-record'].disabled, true);
+  assert.match(component, /id="personal-memory-auto-record"/);
+});
+
 test('产品实际入口装配设置页，聊天 SSE 和历史接入同一状态渲染', () => {
   assert.match(settings, /data-tab="memory"/); assert.match(settings, /id="tab-memory"/);
   assert.match(assembler, /personal-memory\.html', target: '#tab-memory'/);

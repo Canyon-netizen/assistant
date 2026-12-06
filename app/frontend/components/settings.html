@@ -1086,11 +1086,12 @@
 #settings-modal .ra-toggle-row { display:flex; align-items:center; justify-content:space-between; gap:20px; padding:12px 14px; border:1px solid var(--border); border-radius:var(--radius-md, 8px); background:var(--bg-input); }
 #settings-modal .ra-toggle-row p { margin:4px 0 0; font-size:var(--fs-sm, 12px); color:var(--fg-dim, #9aa0a6); }
 #settings-modal .ra-toggle-row strong { color:var(--fg-strong, var(--fg)); font-size:var(--fs-base, 13px); font-weight:600; }
-#settings-modal .ra-switch { position:relative; display:inline-flex; flex-shrink:0; width:40px; height:24px; }
+#settings-modal .setting-row > label.ra-switch,
+#settings-modal .ra-switch { position:relative; display:inline-flex; flex-shrink:0; width:40px; height:24px; margin:0; }
 #settings-modal .ra-switch input { position:absolute; opacity:0; width:100%; height:100%; margin:0; z-index:1; cursor:pointer; }
-#settings-modal .ra-switch-track { width:100%; border-radius:20px; background:var(--border, #888); transition:background .2s; }
+#settings-modal .ra-switch-track { display:block; width:100%; height:100%; border-radius:20px; background:var(--border, #888); transition:background .2s; }
 #settings-modal .ra-switch-track::after { content:''; display:block; width:18px; height:18px; margin:3px; border-radius:50%; background:var(--bg-elevated, #fff); transition:transform .2s; }
-#settings-modal .ra-switch input:checked + .ra-switch-track { background:var(--accent); }
+#settings-modal .ra-switch input:checked + .ra-switch-track { background:var(--fg-strong, var(--accent, #18181b)); }
 #settings-modal .ra-switch input:checked + .ra-switch-track::after { transform:translateX(16px); }
 #settings-modal .ra-switch input:focus-visible + .ra-switch-track { outline:2px solid var(--accent); outline-offset:3px; }
 #settings-modal .about-hero { text-align:center; padding:24px 12px 18px; }
@@ -1434,9 +1435,9 @@
         <div class="setting-row form-group ra-toggle-row" data-keywords="联网 搜索 web search 检索 查资料">
           <div>
             <strong>对话前先搜索</strong>
-            <p class="field-hint">打开后，发送消息前会先查一遍资料，把结果作为参考资料一起交给模型。<b>查的是哪一片由下面的「搜索源」决定</b>；出厂默认只有 arXiv 一条腿（只覆盖论文）。寒暄和「你能做什么」这类不需要查资料的问题会直接跳过，不会白等。</p>
+            <p class="field-hint">默认开启。打开后，发送消息前会先查一遍资料，并开放模型的联网核验与网页抓取能力。<b>查的是哪一片由下面的「搜索源」决定</b>；出厂默认只有 arXiv 一条腿（只覆盖论文）。寒暄和「你能做什么」这类不需要查资料的问题会自动跳过，不会白等。</p>
           </div>
-          <label class="ra-switch"><input type="checkbox" id="settings-web-search-enabled" aria-label="对话前先搜索"><span class="ra-switch-track" aria-hidden="true"></span></label>
+          <label class="ra-switch"><input type="checkbox" id="settings-web-search-enabled" checked aria-label="对话前先搜索"><span class="ra-switch-track" aria-hidden="true"></span></label>
         </div>
         <div class="setting-row form-group" data-keywords="搜索源 provider 搜索引擎 searxng bing duckduckgo 博查 bocha arxiv 论文">
           <label>搜索源</label>
@@ -1492,6 +1493,29 @@
         <div class="llm-status" id="settings-web-search-status">
           <span class="llm-dot" aria-hidden="true"></span>
           <span class="llm-status-text">联网搜索状态未检测</span>
+        </div>
+
+        <div class="setting-section-title" id="settings-web-search-recording-title">外部内容与文件记录</div>
+        <div class="setting-row form-group ra-toggle-row" data-keywords="博客 外部内容 缓存 blog 订阅 联网">
+          <div>
+            <strong>纳入本地科研博客缓存</strong>
+            <p class="field-hint">默认开启。联网检索时同步匹配已订阅的本地科研博客摘要缓存，作为补充参考来源。</p>
+          </div>
+          <label class="ra-switch"><input type="checkbox" id="settings-web-search-include-blogs" checked aria-label="纳入本地科研博客缓存"><span class="ra-switch-track" aria-hidden="true"></span></label>
+        </div>
+        <div class="setting-row form-group ra-toggle-row" data-keywords="外部内容 联网 来源 持久化 记录 external web">
+          <div>
+            <strong>会话持久记录外部参考来源</strong>
+            <p class="field-hint">默认开启。将每轮联网与博客外部参考来源随对话历史保存，重开历史会话仍可展开核对（外部内容仅作不可信参考数据）。</p>
+          </div>
+          <label class="ra-switch"><input type="checkbox" id="settings-web-search-record-external" checked aria-label="会话持久记录外部参考来源"><span class="ra-switch-track" aria-hidden="true"></span></label>
+        </div>
+        <div class="setting-row form-group ra-toggle-row" data-keywords="文件 记录 留痕 产物 workspace file">
+          <div>
+            <strong>记录模型文件访问与工具产物留痕</strong>
+            <p class="field-hint">默认开启。在会话中记录模型读取/修改工作区文件、精读论文与网页抓取的脱敏留痕（不保存本机敏感路径）。</p>
+          </div>
+          <label class="ra-switch"><input type="checkbox" id="settings-web-search-record-files" checked aria-label="记录模型文件访问与工具产物留痕"><span class="ra-switch-track" aria-hidden="true"></span></label>
         </div>
 
         <div class="setting-row form-group" data-keywords="测试 搜索 试试">

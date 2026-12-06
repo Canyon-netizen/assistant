@@ -9,6 +9,8 @@
   }
   function controls() {
     for (const id of ['enabled', 'key', 'value', 'save', 'cancel']) el(id).disabled = busy || !snapshot;
+    const autoEl = el('auto-record');
+    if (autoEl) autoEl.disabled = busy || !snapshot || snapshot.enabled !== true;
     el('key').disabled = busy || !snapshot || editing;
     el('refresh').disabled = busy;
     el('list').querySelectorAll('button').forEach(button => { button.disabled = busy; });
@@ -18,6 +20,8 @@
   }
   function render(data) {
     snapshot = data; el('enabled').checked = data.enabled === true;
+    const autoEl = el('auto-record');
+    if (autoEl) autoEl.checked = data.auto_record !== false;
     const list = el('list'); list.replaceChildren();
     for (const item of data.items) {
       const row = document.createElement('div'); row.className = 'personal-memory-item';
@@ -37,7 +41,8 @@
       }));
       actions.append(edit, remove); row.append(name, value, actions); list.append(row);
     }
-    notice((data.enabled ? '已启用' : '未启用') + ' · 已保存 ' + data.count + ' 条个人记忆', false);
+    const autoPart = autoEl ? ' · 自动记录' + (data.auto_record !== false ? '已开启' : '已关闭') : '';
+    notice((data.enabled ? '已启用' : '未启用') + autoPart + ' · 已保存 ' + data.count + ' 条个人记忆', false);
   }
   async function request(path = '', method = 'GET', body, afterSuccess) {
     if (busy) return;
@@ -59,6 +64,8 @@
       render(data);
     } catch (error) {
       el('enabled').checked = !!(snapshot && snapshot.enabled);
+      const autoEl = el('auto-record');
+      if (autoEl) autoEl.checked = !!(snapshot && snapshot.auto_record !== false);
       notice(error.name === 'AbortError' ? '个人记忆请求超时；保存情况未确认，请重新读取。' : error.message, true);
     } finally {
       clearTimeout(timer); busy = false; controls();
@@ -81,6 +88,9 @@
   window.PersonalMemory = { load: request, mountStatus };
   if (!el('card')) return;
   el('enabled').addEventListener('change', () => request('/settings', 'PUT', { enabled: el('enabled').checked }));
+  if (el('auto-record')) {
+    el('auto-record').addEventListener('change', () => request('/settings', 'PUT', { auto_record: el('auto-record').checked }));
+  }
   el('save').addEventListener('click', () => request('/facts', 'PUT', { key: el('key').value, value: el('value').value }, clearForm));
   el('cancel').addEventListener('click', () => { clearForm(); controls(); });
   el('refresh').addEventListener('click', () => request());

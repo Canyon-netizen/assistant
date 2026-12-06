@@ -182,7 +182,7 @@ test('状态必须记在 JS 变量里（而不是 DOM）', () => {
 test('加载时仍不许回显 Key 明文', () => {
   /* 这次改动只换了状态**怎么记**，没换「明文不落 DOM」这条底线。 */
   const seg = SRC.slice(SRC.indexOf('async function loadSettingsToUI'),
-    SRC.indexOf('async function loadSettingsToUI') + 6000);
+    SRC.indexOf('async function loadSettingsToUI') + 8000);
   assert.match(seg, /n\.value\s*=\s*''/, 'Key 输入框不再被清空了');
   assert.doesNotMatch(seg, /\.value\s*=\s*s\.web_search_(bocha|bing|cse)_key/,
     'Key 明文被回显进 input 了');
