@@ -851,6 +851,26 @@ def create_app():
         from app.backend.research_reports import run_report_scheduler
         report_task = asyncio.create_task(run_report_scheduler())
 
+        async def _prune_stale_proxy_loop():
+            try:
+                from core.cli_agents import _DETACHED_EXISTING_FILE_ENV_KEYS, _PROXY_ENV_KEYS, prune_stale_proxy_env
+
+                watch_keys = _PROXY_ENV_KEYS | _DETACHED_EXISTING_FILE_ENV_KEYS
+                for delay in (0, 5, 15, 45):
+                    if delay:
+                        await asyncio.sleep(delay)
+                    if not (watch_keys & os.environ.keys()):
+                        return
+                    removed = await asyncio.to_thread(prune_stale_proxy_env, os.environ)
+                    if removed:
+                        logger.warning("已清理失效的本地代理/CA 环境变量: %s", ", ".join(removed))
+            except asyncio.CancelledError:
+                raise
+            except Exception as _exc:
+                logger.debug("清理失效代理环境变量跳过: %s", type(_exc).__name__)
+
+        proxy_prune_task = asyncio.create_task(_prune_stale_proxy_loop())
+
         # 后台线程懒加载 skills 和 agents（不阻塞启动响应）
         def _load_lazy_modules():
             try:
@@ -959,6 +979,11 @@ def create_app():
         report_task.cancel()
         try:
             await report_task
+        except asyncio.CancelledError:
+            pass
+        proxy_prune_task.cancel()
+        try:
+            await proxy_prune_task
         except asyncio.CancelledError:
             pass
         # 关闭已初始化的 CLI 常驻进程池（仅处理已导入且已初始化的池）

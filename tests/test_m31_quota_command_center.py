@@ -301,6 +301,35 @@ def test_daemon_pid_guard_and_detached_spawn(tmp_path, monkeypatch):
     assert (tmp_path / "daemon_ui_control.log").is_file()
 
 
+def test_spawn_detached_strips_dead_loopback_proxy_and_missing_ca(tmp_path, monkeypatch):
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as dead_sock:
+        dead_sock.bind(("127.0.0.1", 0))
+        dead_port = dead_sock.getsockname()[1]
+
+    valid_ca = tmp_path / "valid.pem"
+    valid_ca.write_text("-----BEGIN CERTIFICATE-----\nOK\n-----END CERTIFICATE-----\n", encoding="utf-8")
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as live_sock:
+        live_sock.bind(("127.0.0.1", 0))
+        live_sock.listen(1)
+        live_port = live_sock.getsockname()[1]
+
+        monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{dead_port}")
+        monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{live_port}")
+        monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "missing.pem"))
+        monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(valid_ca))
+
+        spawn = Mock(return_value=SimpleNamespace(pid=777))
+        monkeypatch.setattr(center.subprocess, "Popen", spawn)
+        center._spawn_detached(["python3", "-V"], tmp_path / "spawn.log")
+        passed_env = spawn.call_args.kwargs["env"]
+        assert "HTTPS_PROXY" not in passed_env
+        assert "SSL_CERT_FILE" not in passed_env
+        assert passed_env["HTTP_PROXY"] == f"http://127.0.0.1:{live_port}"
+        assert passed_env["REQUESTS_CA_BUNDLE"] == str(valid_ca)
+
+
 def test_daemon_restart_waits_for_verified_process_and_uses_supported_mode(tmp_path, monkeypatch):
     script = tmp_path / "minimax_quota_daemon.py"
     script.write_text('parser.add_argument("--cache-mode", choices=("standard", "ultra", "max_yield"))\n')
