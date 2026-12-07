@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {Element,walk} from './helpers/workflow-dom.mjs';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const SUB='/api/proactive/paper-subscriptions',PROJECTS='/api/research-projects';
 const paper={id:'arxiv:1706.03762v1',title:'每日论文',url:'https://arxiv.org/abs/1706.03762v1',score:0.987654,published:'2026-11-20',version:1,reading_depth:'abstract_only'};
 const result=()=>({status:'ok',alerts:[paper],date:'2026-11-21',analysis_status:'ok',reason:'',subscriptions:[]});
@@ -24,7 +25,7 @@ async function harness(handler=()=>null) {
     if(url.endsWith('/due'))return response({status:'ok',tasks:[]});
     throw Error('未提供响应 '+url);
   };
-  const ctx=vm.createContext({window,document:doc,fetch,AbortController,console,setTimeout,clearTimeout});
+  const ctx=ensureUtilInContext(vm.createContext({window,document:doc,fetch,AbortController,console,setTimeout,clearTimeout}));
   for(const name of ['paper-card','paper-feedback'])vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),ctx);
   const card=window.PaperCard.html,mount=window.PaperFeedback.mount;
   window.PaperCard.html=(p,options)=>{cards.push({p,options});return card(p,options);};

@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {Element} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source = readFileSync(new URL('../js/quota-command-center.js', import.meta.url), 'utf8');
 const CENTER = '/api/quota-center';
 const KNOWLEDGE = '/api/quota-knowledge';
@@ -126,7 +127,7 @@ function harness({embedded = false, reply, hostRejects = false} = {}) {
       return lifecycle.onResume();
     },
   };
-  vm.runInNewContext(source, {
+  vm.runInContext(source, ensureUtilInContext({
     window, document, AbortController, URLSearchParams,
     fetch(url, init) {
       assert.equal(init.credentials, 'same-origin');
@@ -139,7 +140,7 @@ function harness({embedded = false, reply, hostRejects = false} = {}) {
       if (url === RUBRIC && call.method === 'GET') return response(rubricResponse);
       return response(url === CENTER + '/overview' ? overview : success);
     },
-  });
+  }));
   const modal = () => document.getElementById('quota-command-modal');
   const find = id => document.getElementById('qcc-' + id);
   const byData = (key, value, root = modal()) => {

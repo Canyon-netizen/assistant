@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { Element, walk } from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source = readFileSync(new URL('../js/proactive-client.js', import.meta.url), 'utf8');
 const matrixSource = readFileSync(new URL('../js/paper-matrix.js', import.meta.url), 'utf8');
 const workflowSource = readFileSync(new URL('../js/workflow-client.js', import.meta.url), 'utf8');
@@ -79,7 +80,7 @@ async function harness(handler = () => undefined, { withWorkflow = false } = {})
   let inputEvents = 0;
   input.focus = () => { document.activeElement = input; };
   input.dispatchEvent = event => { if (event.type === 'input' && event.bubbles) inputEvents++; };
-  const context = vm.createContext({
+  const context = ensureUtilInContext(vm.createContext({
     document, window, navigator, Event, console,
     setTimeout: callback => timers.push(callback),
     fetch: async (url, options) => {
@@ -97,7 +98,7 @@ async function harness(handler = () => undefined, { withWorkflow = false } = {})
       }
       throw new Error('未提供测试响应：' + url);
     },
-  });
+  }));
   vm.runInContext(matrixSource, context);
   vm.runInContext(source, context);
   if (withWorkflow) {

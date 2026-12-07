@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { Element } from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 const html = read('../index.html');
 const overviewJs = read('../js/workspace-overview.js');
@@ -78,7 +79,7 @@ test('DshInspector 启动零请求，默认产物预览并在展开后懒加载�
   };
   window.window = window;
 
-  vm.runInNewContext(read('../js/dsh-inspector.js'), window);
+  vm.runInContext(read('../js/dsh-inspector.js'), ensureUtilInContext(window));
   const api = window.DshInspector;
   assert.ok(api);
 

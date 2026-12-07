@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {Element,walk} from './helpers/workflow-dom.mjs';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const PID='a'.repeat(32),OTHER='b'.repeat(32),PAPER='fixture:paper/1';
 const sources=Object.fromEntries(['project-papers','project-chat','project-plans'].map(n=>[n,readFileSync(process.env[n.toUpperCase().replaceAll('-','_')+'_SOURCE']||new URL('../js/'+n+'.js',import.meta.url),'utf8')]));
 const project={id:PID,title:'软件验证课题',objective:'固定材料核对',stage:'literature',status:'active',revision:4,tasks:[]};
@@ -21,7 +22,7 @@ async function harness(override=()=>null) {
   doc.getElementById=id=>[doc,...walk(doc)].find(n=>n.id===id)||null;doc.createElement=tag=>new Element(tag);
   const calls=[],opened=[],savedPlans=[];let savedSession=null,counter=10;
   const window={Chat:{isStreaming:false,loadSession:async id=>{opened.push(id);window.ProjectChat.showScope(savedSession);return true;},loadSessions:async()=>{},createNewSession(){}},Papers:{}};
-  const ctx=vm.createContext({window,document:doc,console,AbortController,structuredClone,Date,
+  const ctx=ensureUtilInContext(vm.createContext({window,document:doc,console,AbortController,structuredClone,Date,
     setTimeout,clearTimeout,crypto:{randomUUID:()=>String(counter++).padStart(32,'0')},
     fetch:async(url,options={})=>{
       const method=options.method||'GET',body=options.body?JSON.parse(options.body):null;calls.push({url,method,body});
@@ -38,7 +39,7 @@ async function harness(override=()=>null) {
         return response(method==='POST'?{status:'ok',plan:savedPlans.at(-1)}:{status:'ok',plans:savedPlans});
       }
       throw Error('unexpected '+url);
-    }});
+    }}));
   for(const source of Object.values(sources))vm.runInContext(source,ctx);
   await window.ProjectPlans.mount(plans,project,async()=>{});await window.ProjectPapers.mount(shelf,project,async()=>{});
   const click=async(action,host=shelf)=>{const node=Array.from(host.querySelectorAll(host===plans?'[data-plan-action]':'[data-pp-action]')).find(n=>(n.dataset.ppAction||n.dataset.planAction)===action);assert.ok(node,action);await node.emit('click');await settle();};

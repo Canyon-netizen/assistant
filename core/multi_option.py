@@ -15,6 +15,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from core import paths, usage_analytics
+from core.time_utils import utc_now_iso_microseconds as _now
 
 PROPOSAL_PRESETS = {
     "general": ["稳健保守方案", "创新突破方案", "最小成本快速验证", "综合折中方案"],
@@ -49,10 +50,6 @@ _NUMBERED_HEADING = re.compile(
     r"[：:、.．)） \t]*(?P<title>[^\n]*)$", re.IGNORECASE | re.MULTILINE,
 )
 _MARKDOWN_HEADING = re.compile(r"^[ \t]*(?P<level>#{1,6})[ \t]+(?P<title>[^\n]+)$", re.MULTILINE)
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
 @dataclass

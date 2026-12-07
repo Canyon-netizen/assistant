@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { Element } from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 const html = read('../index.html');
 const shellCss = read('../css/research-shell.css');
@@ -66,7 +67,7 @@ test('AutoResearch 会话剥离重复前缀并显示紧凑 AR 徽章，支持 Cm
     }),
   };
   window.window = window;
-  vm.runInNewContext(read('../js/workspace-overview.js'), window);
+  vm.runInContext(read('../js/workspace-overview.js'), ensureUtilInContext(window));
   window.WorkspaceOverview.init();
   await new Promise(resolve => setImmediate(resolve));
 

@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import './helpers/mini-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const read = file => readFileSync(new URL(file, import.meta.url), 'utf8');
 const script = read('../js/im-bot-settings.js');
 const api = '/api/im-bot';
@@ -107,7 +108,7 @@ function harness(fetcher, { pushControls = false, watchVisibility = false } = {}
     },
   };
   window.window = window;
-  vm.runInNewContext(script, window);
+  vm.runInContext(script, ensureUtilInContext(window));
   const emit = (handlers, target, fields = {}) => handlers.forEach(handler => handler({ target, preventDefault() {}, ...fields }));
   return {
     ui: window.IMBotSettings, calls, host, form, byId,
@@ -231,7 +232,7 @@ test('用设置搜索重算实际挂载的卡片，组合查询保持飞书命�
   const { document } = MiniDom.makeDocument([content, panel]);
   const window = { document, console };
   window.window = window;
-  vm.runInNewContext(read('../js/settings-search.js'), window);
+  vm.runInContext(read('../js/settings-search.js'), ensureUtilInContext(window));
   window.applySettingsSearch('IM 机器人 App Secret');
   assert.ok(panel.classList.contains('active'));
   assert.notEqual(panel.getAttribute('data-search-hidden'), 'true');

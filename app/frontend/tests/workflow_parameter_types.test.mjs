@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source = fs.readFileSync(new URL('../js/workflow-client.js', import.meta.url), 'utf8');
 
 function harness(inputs = [], status = 200, detail = null) {
@@ -16,14 +17,14 @@ function harness(inputs = [], status = 200, detail = null) {
     : selector === '.wf-progress-text' ? text : null;
   card.querySelectorAll = selector => selector === '.wf-param-input' ? inputs : [];
   const calls = [];
-  const context = vm.createContext({ window: {}, console, Date, Math,
+  const context = ensureUtilInContext(vm.createContext({ window: {}, console, Date, Math,
     CSS: { escape: x => x }, setTimeout() {}, clearTimeout() {}, setInterval() {}, clearInterval() {},
     document: { addEventListener() {}, getElementById: id => elements[id],
       querySelector: () => card, querySelectorAll: () => [], createElement: element },
     fetch: async (url, options) => { calls.push({url, body: JSON.parse(options.body)});
       return {ok: status < 400, status, json: async () => detail || {status:'ok',
         result:{status:'ok', steps:[], elapsed_ms:1}}}; }
-  });
+  }));
   vm.runInContext(source, context);
   return {api:context.window.WorkflowClient, calls, text, log:elements['wf-log-probe']};
 }

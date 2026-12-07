@@ -99,10 +99,7 @@
 
   const STUDIO_MODULES = ['quota_automation', 'paper_writing', 'code_workflows', 'gpu_cluster', 'advanced_agents', 'developer_harness'];
 
-  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[c]);
-
+  const esc = value => escapeHtml(value);
   let modules = DEFAULT_SPECS.map(spec => ({ ...spec, enabled: Boolean(spec.default_enabled) }));
   let states = Object.fromEntries(modules.map(m => [m.id, m.enabled]));
   let loaded = false;

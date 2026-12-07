@@ -34,6 +34,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import vm from 'node:vm';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PAPERS_JS = readFileSync(join(HERE, '..', 'js', 'papers.js'), 'utf8');
 
@@ -182,7 +183,7 @@ function makeHarness(statsResponse, opts) {
     Event: function () {}, CustomEvent: function () {}, KeyboardEvent: function () {},
   };
   win.window = win; win.self = win; win.globalThis = win;
-  vm.runInContext(PAPERS_JS, vm.createContext(win), { filename: 'papers.js' });
+  vm.runInContext(PAPERS_JS, ensureUtilInContext(vm.createContext(win)), { filename: 'papers.js' });
   return { win, calls, optLog, statsHtml: () => getEl('papers-stats').innerHTML };
 }
 

@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from core import paths
+from core.io_utils import atomic_json_write
+from core.time_utils import utc_now_iso_seconds as _now_iso
 
 PERMISSION_MODES: Tuple[str, ...] = ("plan", "ask", "smart", "auto")
 APPROVAL_DECISIONS: Tuple[str, ...] = ("allow_once", "allow_session", "allow_always", "deny")
@@ -134,10 +136,6 @@ _MAX_COMMAND_ENTRIES = 80
 _MAX_COMMAND_LEN = 160
 
 
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
 def policy_path() -> Path:
     return paths.data_root() / "agent_permissions.json"
 
@@ -186,19 +184,7 @@ def _clean_string_list(items: Any, *, max_items: int = _MAX_COMMAND_ENTRIES, max
 
 
 def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".agent_permissions_", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            json.dump(payload, fh, ensure_ascii=False, indent=2)
-            fh.write("\n")
-        os.replace(tmp_name, path)
-    except Exception:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
+    atomic_json_write(path, payload, trailing_newline=True)
 
 
 def load_policy(*, path: Optional[Path] = None) -> Dict[str, Any]:

@@ -39,6 +39,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert';
+import { getUtilExports } from './helpers/load-util.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FRONT = join(HERE, '..');
@@ -68,9 +69,8 @@ function sliceBetween(src, startMarker, endMarker) {
 const STATUS_SRC =
   sliceBetween(CHAT_JS, '  function renderLocalSearchStatus(', '\n  }\n') + '\n  }';
 
-// escapeHtml 也从产品源码里抽（它上面是空两行 + 收尾 '  }'，同样补回收尾括号）
-const ESCAPE_HTML_SRC =
-  sliceBetween(CHAT_JS, '  function escapeHtml(s) {', '\n  }\n') + '\n  }';
+// escapeHtml 来自共享工具 util.js 单一真源
+const { escapeHtml } = getUtilExports();
 
 /**
  * 真跑 renderLocalSearchStatus 的产品源码。
@@ -104,7 +104,6 @@ function runStatus(payload, { host = USE_STUB_HOST } = {}) {
   //      正确写法：字符串拼接（'return (' + SRC + ');'），源码只当普通数据传。
   //   ② `new Function` 的函数体是**声明**不是返回值。要写成
   //      `return (…);` 把函数取回来，否则函数声明被当语句丢掉，拿到 undefined。
-  const escapeHtml = new Function('return (' + ESCAPE_HTML_SRC + ');')();
   // ④ 坑（第一版栽在这里，症状最阴）：`new Function(...)` 返回的是**工厂**。
   //    形参列表里**只放外部依赖**（currentAiMsg / document / escapeHtml），
   //    被测函数的 `payload` 是它自己的形参，**不能**当第 4 个参数传给工厂 ——

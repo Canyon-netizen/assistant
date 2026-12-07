@@ -34,6 +34,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { getUtilExports } from './helpers/load-util.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -91,9 +92,10 @@ function loadChat() {
     documentElement: mkEl('html'),
   };
   const w = { document: fakeDocument, addEventListener() {}, location: { hash: '', href: 'http://x/', search: '' } };
-  const factory = new Function('window', 'document', 'fetch', 'console', 'localStorage',
+  const { escapeHtml, formatRelativeTime } = getUtilExports();
+  const factory = new Function('window', 'document', 'fetch', 'console', 'localStorage', 'escapeHtml', 'formatRelativeTime',
     `${src}\n;return window.Chat;`);
-  const Chat = factory(w, fakeDocument, undefined, console, undefined);
+  const Chat = factory(w, fakeDocument, undefined, console, undefined, escapeHtml, formatRelativeTime);
   if (!Chat) throw new Error('chat.js 没有挂出 window.Chat —— 判据装置失效');
   return { Chat, messages, allText };
 }

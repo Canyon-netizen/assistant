@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from core import paths, usage_analytics
+from core.time_utils import parse_timestamp as _timestamp
 
 _LOG = logging.getLogger(__name__)
 _KINDS = ("proposal_selected", "answer_accepted", "answer_rejected")
@@ -215,17 +216,6 @@ class _QuotaStats:
 
     def reported(self) -> dict:
         return {key: value for key, value in asdict(self).items() if value is not None}
-
-
-def _timestamp(value) -> float | None:
-    try:
-        if isinstance(value, str):
-            value = datetime.fromisoformat(value).timestamp()
-        if type(value) in (float, int) and math.isfinite(value):
-            return float(value)
-    except (ValueError, OverflowError, OSError):
-        pass
-    return None
 
 
 def _quota_metrics(state: dict, stats: _QuotaStats) -> dict:

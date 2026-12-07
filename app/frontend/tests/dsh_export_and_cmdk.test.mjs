@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
 import { Element } from './helpers/workflow-dom.mjs';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 
 const read = rel => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
@@ -100,6 +101,7 @@ function setupEnv({ sessionId = 'sess-42' } = {}) {
   });
   context.window = context;
   Object.assign(context, windowObj);
+  ensureUtilInContext(context);
 
   runInContext(read('../js/dsh-scenarios.js'), context, { filename: 'dsh-scenarios.js' });
   runInContext(read('../js/dsh-inspector.js'), context, { filename: 'dsh-inspector.js' });

@@ -24,6 +24,7 @@ from typing import Iterable, Literal
 
 from core.paths import data_root
 from core.runtime_relay_client import redact_relay_secrets
+from core.time_utils import utc_now_iso as _now
 
 ENVELOPE_SCHEMA_VERSION = 1
 INTEGRITY_NOTE = "SHA-256 仅校验传输完整性，不代表来源可信；导入与恢复前须由用户确认目标工作区路径与写权限。"
@@ -51,10 +52,6 @@ class MigrationRecoveryRequiredError(MigrationError):
     def __init__(self, message: str, *, rollback_errors: list[str] | None = None):
         super().__init__(message)
         self.rollback_errors = list(rollback_errors or [])
-
-
-def _now():
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _hash(data):

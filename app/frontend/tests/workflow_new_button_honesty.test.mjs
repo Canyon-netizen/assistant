@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { Element, walk } from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source=fs.readFileSync(process.env.WORKFLOW_DEFINITION_SOURCE||new URL('../js/workflow-client.js',import.meta.url),'utf8');
 const yaml='# 原文注释\nname: paper_deep_read\nparams:\n  paper: {type: string, default: "0704.0001"}\nsteps:\n  - id: review\n    skill: paper_review\n    accept: {output_contains: evidence}\n';
 function harness(responder) {
@@ -13,7 +14,7 @@ function harness(responder) {
   doc.body.appendChild(list);doc.body.appendChild(search);
   doc.getElementById=id=>walk(doc).find(n=>n.id===id)||null;doc.createElement=tag=>new Element(tag);
   const calls=[],alerts=[];
-  const context=vm.createContext({document:doc,window:{},console,Date,Math,CSS:{escape:x=>x},
+  const context=ensureUtilInContext(vm.createContext({document:doc,window:{},console,Date,Math,CSS:{escape:x=>x},
     alert:message=>alerts.push(message),setTimeout,clearTimeout,setInterval,clearInterval,
     fetch:async(url,options={})=>{
       calls.push({url,options});const data=responder?await responder(url,options):null;
@@ -22,7 +23,7 @@ function harness(responder) {
         :url.endsWith('/validate')?{status:'ok',message:'定义校验通过，尚未执行节点'}
         :options.method==='PUT'?{status:'ok',definition:{name:'mine',revision:'new'}}
         :{status:'ok',definition:{yaml,editable:false,revision:'old'}}};
-    }});
+    }}));
   vm.runInContext(source,context);
   return {api:context.window.WorkflowClient,doc,calls,alerts,field:id=>doc.getElementById('wf-definition-'+id)};
 }

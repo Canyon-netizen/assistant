@@ -19,10 +19,7 @@
     kill_test: { icon: '🧪', label: 'Kill-Test' },
   };
 
-  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[c]);
-
+  const esc = value => escapeHtml(value);
   let viewMode = 'mindmap'; // 'mindmap' | 'outline'
   try {
     const saved = window.localStorage?.getItem(VIEW_MODE_KEY);

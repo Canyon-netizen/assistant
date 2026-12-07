@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {Element,walk} from './helpers/workflow-dom.mjs';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source=readFileSync(new URL('../js/project-artifacts.js',import.meta.url),'utf8');
 const PID='a'.repeat(32),OTHER='b'.repeat(32),TID='c'.repeat(32);
 const p={id:PID,revision:2};
@@ -16,7 +17,7 @@ function harness(answer=async()=>response(payload())){
   doc.getElementById=id=>[doc,...walk(doc)].find(n=>n.id===id)||null;
   const calls=[],opened=[],errors=[];
   const window={WorkflowClient:{openRun:async id=>opened.push(id)},Chat:{toast:s=>errors.push(s)}};
-  const ctx=vm.createContext({window,document:doc,console,AbortController,setTimeout,clearTimeout,Date,fetch:async(url,init)=>{calls.push({url,init});return answer(url,init);}});
+  const ctx=ensureUtilInContext(vm.createContext({window,document:doc,console,AbortController,setTimeout,clearTimeout,Date,fetch:async(url,init)=>{calls.push({url,init});return answer(url,init);}}));
   vm.runInContext(source,ctx);
   return{window,doc,container,calls,opened,errors,async mount(project=p){window.ProjectArtifacts.mount(container,project);await settle();},async click(kind){const b=container.querySelectorAll('[data-artifacts-action]').find(n=>n.dataset.artifactsAction===kind);assert.ok(b);await b.emit('click');await settle();}};
 }

@@ -21,10 +21,7 @@
 
   const ARXIV_RE = /(?:https?:\/\/(?:www\.)?arxiv\.org\/(?:abs|pdf|html)\/|arxiv:\s*)(\d{4}\.\d{4,5}(?:v\d+)?)/i;
 
-  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[c]);
-
+  const esc = value => escapeHtml(value);
   let currentTab = 'chat';
   let allProjectsRequested = false;
   let minimaxSummaryByProject = {};

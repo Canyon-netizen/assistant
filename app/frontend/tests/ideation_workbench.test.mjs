@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {Element} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source = readFileSync(new URL('../js/ideation-workbench.js', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../css/ideation-workbench.css', import.meta.url), 'utf8');
 const projectsPath = '/api/research-projects';
@@ -101,7 +102,7 @@ function harness(custom = () => null, timers = {setTimeout, clearTimeout}) {
     missing.push(url);
     throw new Error('未提供响应 ' + url);
   };
-  vm.runInNewContext(source, {window, document: doc, fetch, URL, AbortController, ...timers});
+  vm.runInContext(source, ensureUtilInContext({window, document: doc, fetch, URL, AbortController, ...timers}));
   const api = window.IdeationWorkbench;
   const el = name => doc.getElementById('iw-' + name);
   const start = api.refresh();

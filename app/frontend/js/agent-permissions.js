@@ -33,10 +33,7 @@
     },
   ];
 
-  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[c]);
-
+  const esc = value => escapeHtml(value);
   let currentMode = 'smart';
   let policy = {
     default_mode: 'smart',

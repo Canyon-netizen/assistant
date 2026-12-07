@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {Element, walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 const html = read('../index.html');
 const sidebar = html.match(/<aside id="activity"[^>]*>[\s\S]*?<\/aside>/)[0];
@@ -79,7 +80,7 @@ function harness({nodes = [], answer, hasTopbar = true, readyState = 'loading', 
     if (url === '/api/runtime/budget/status') return reply({});
     throw new Error(`意外请求 ${method} ${url}`);
   };
-  const context = vm.createContext({window, document, fetch, AbortController, setTimeout, clearTimeout});
+  const context = ensureUtilInContext(vm.createContext({window, document, fetch, AbortController, setTimeout, clearTimeout}));
   for (const name of scripts) vm.runInContext(read(`../js/${name}.js`), context);
   const gpuPill = () => find('shell-gpu-pill');
   const badges = () => [gpuPill().querySelector('.shell-gpu-badge'), find('nav-gpu-badge')];
@@ -153,7 +154,7 @@ function workspaceHarness() {
     });
   }
   const window = {};
-  vm.runInNewContext(read('../js/workspace-harness.js'), {window, document});
+  vm.runInContext(read('../js/workspace-harness.js'), ensureUtilInContext({window, document}));
   const api = window.WorkspaceHarness;
   const apply = nav_overrides => assert.equal(api.applyVersionData({version_id: 'template', spec: {nav_overrides}}), true);
   return {nav, find, apply, restore: api.restoreFactory};
@@ -187,7 +188,7 @@ test('底部 GPU 与 Agent 控制台直达对应工作台，工具坞紧接引�
     assert.equal(trigger.getAttribute('aria-haspopup'), null);
     const calls = [];
     const window = {[panel]: {open: args => calls.push({...args})}};
-    vm.runInNewContext(`(function () { ${trigger.onclick}; }).call(trigger)`, {window, trigger});
+    vm.runInContext(`(function () { ${trigger.onclick}; }).call(trigger)`, ensureUtilInContext({window, trigger}));
     assert.deepEqual(calls, [{trigger, ...options}]);
   }
   assert.deepEqual(right.querySelector('#nav-studio-control').querySelectorAll('.shell-studio-badge').map(badge => badge.id),

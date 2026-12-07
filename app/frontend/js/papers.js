@@ -184,12 +184,7 @@
   // ==================================================================
 
   /** HTML 转义。本地实现，**不碰 window.escapeHtml**（避免同名覆盖事故）。 */
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
-    });
-  }
-
+  const esc = value => escapeHtml(value);
   /**
    * 模糊打分。分档互不重叠，保证排序语义稳定：
    *   1000  完全相等
@@ -7799,12 +7794,7 @@ if (m.state === 'busy') {
     }, true);
   }
 
-  function toast(msg, kind) {
-    if (global.Chat && typeof global.Chat.toast === 'function') {
-      try { global.Chat.toast(msg, kind || 'info'); return; } catch (e) { /* 降级 */ }
-    }
-    if (typeof console !== 'undefined') console.warn('[Papers]', msg);
-  }
+  const toast = (msg, kind) => notifyToast(msg, { type: kind || 'info', prefer: 'chat', logPrefix: '[Papers]' });
 
   /**
    * 处理一个 skill_* SSE 事件（**公开 API**，可直接被别的模块调用）。

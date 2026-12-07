@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from core import paths, token_efficiency
-from core.file_io import atomic_json_write
+from core.io_utils import atomic_json_write, read_json as _read_json
 
 
 @dataclass(frozen=True)
@@ -287,13 +287,6 @@ def _safe(value):
     text = str(value or '')
     text = re.sub(r'(?:[A-Za-z]:\\|/(?:Users|home|private|tmp|var|etc)/)[^\s"<>]+', '[路径已隐藏]', text)
     return re.sub(r'(?i)(?:\bbearer\s+\S+|\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|password|secret)\s*[:=]\s*[^\s,;]+|\bsk-[A-Za-z0-9_-]{8,})', '[凭证已隐藏]', text)
-
-
-def _read_json(path, default):
-    try:
-        return json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return default
 
 
 def _rows(path, table, sql=None, args=()):

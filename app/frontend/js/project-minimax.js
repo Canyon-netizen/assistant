@@ -14,10 +14,7 @@
   ];
   const TRACK_LABELS = Object.fromEntries(TRACK_FILTERS.filter(([k]) => k));
 
-  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[c]);
-
+  const esc = value => escapeHtml(value);
   function fmtMtime(ns) {
     if (!Number.isFinite(ns) || ns <= 0) return '—';
     const d = new Date(ns / 1e6);

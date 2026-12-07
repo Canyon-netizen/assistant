@@ -30,6 +30,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { getUtilExports } from './helpers/load-util.mjs';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -64,12 +65,11 @@ function fnBody(src, name) {
 }
 
 const SRC = fnBody(code, 'function renderSourcesHtml(');
-const ESC_SRC = fnBody(code, 'function esc(');
+const { escapeHtml } = getUtilExports();
+const esc = escapeHtml;
 
 /** 自由变量：esc、Array/String/Number（全局）。 */
-const render = new Function('esc', 'return (' + SRC + ');')(
-  new Function('return (' + ESC_SRC + ');')(),
-);
+const render = new Function('esc', 'return (' + SRC + ');')(esc);
 
 /** 一条落盘的来源（字段名照 `extra["sources"]` 的真实形态）。 */
 function src(i, paperId, over = {}) {

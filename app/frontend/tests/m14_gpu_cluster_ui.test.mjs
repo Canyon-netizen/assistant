@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {Element, walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source = readFileSync(new URL('../js/gpu-cluster.js', import.meta.url), 'utf8');
 const API = '/api/gpu-cluster';
 const XSS = '<img src=x onerror="alert(1)">';
@@ -79,7 +80,7 @@ function harness(answer) {
   });
   const timers = new Map(), calls = [], clipboard = [];
   const window = {navigator: {clipboard: {writeText: async text => { clipboard.push(text); }}}};
-  vm.runInNewContext(source, {
+  vm.runInContext(source, ensureUtilInContext({
     AbortController, document, window,
     fetch: (url, init) => {
       const path = url.slice(API.length);
@@ -97,7 +98,7 @@ function harness(answer) {
       return timer;
     },
     clearTimeout: key => timers.delete(key),
-  });
+  }));
 
   const panel = window.GpuClusterPanel;
   const trigger = document.querySelector('#trigger');

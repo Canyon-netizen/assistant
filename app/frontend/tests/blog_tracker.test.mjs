@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Element, walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const client = name => readFileSync(new URL(`../js/${name}.js`, import.meta.url), 'utf8');
 const source = client('blog-tracker');
 const SOURCES = '/api/proactive/blog-sources';
@@ -42,10 +43,10 @@ async function harness(handler = () => undefined, integration = false) {
     throw new Error('测试未提供响应 ' + path);
   };
   const window = {setInterval: () => 1};
-  const ctx = vm.createContext({
+  const ctx = ensureUtilInContext(vm.createContext({
     window, document: doc, fetch, URL, AbortController, clearTimeout,
     setTimeout(fn, ms) { timeouts.push(ms); return setTimeout(fn, ms); }
-  });
+  }));
   vm.runInContext(source, ctx);
   if (integration) {
     vm.runInContext(client('proactive-client'), ctx);

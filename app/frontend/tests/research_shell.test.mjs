@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {Element,walk} from './helpers/workflow-dom.mjs';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source=readFileSync(process.env.RESEARCH_SHELL_SOURCE||new URL('../js/research-shell.js',import.meta.url),'utf8');
 const PID='a'.repeat(32),TID='b'.repeat(32);
 const project={id:PID,title:'真实保存的课题',objective:'核对实际证据',stage:'literature',status:'active'};
@@ -30,7 +31,7 @@ function harness(answer=async url=>response(fixtures(url)),artifactAnswer=async(
     ProactiveClient:{openTab:key=>actions.push(['proactive',key])},Designer:{setMode:value=>actions.push(['design',value])},
     WorkflowClient:{switchView:key=>actions.push(['workflow',key]),openRun:id=>actions.push(['run',id])},
     openSettings:()=>actions.push(['settings']),addEventListener:(key,fn)=>events[key]=fn};
-  const ctx=vm.createContext({window,document:doc,console,AbortController,setTimeout:(fn,delay)=>{const timer={};timers.set(timer,{fn,delay});return timer;},clearTimeout:timer=>timers.delete(timer),Date,fetch:async(url,init)=>{calls.push({url,method:init?.method||'GET'});return url.startsWith('/api/research-artifacts')?artifactAnswer(url,init):answer(url,init);}});
+  const ctx=ensureUtilInContext(vm.createContext({window,document:doc,console,AbortController,setTimeout:(fn,delay)=>{const timer={};timers.set(timer,{fn,delay});return timer;},clearTimeout:timer=>timers.delete(timer),Date,fetch:async(url,init)=>{calls.push({url,method:init?.method||'GET'});return url.startsWith('/api/research-artifacts')?artifactAnswer(url,init):answer(url,init);}}));
   vm.runInContext(artifactSource,ctx);
   vm.runInContext(source,ctx);
   const host=doc.getElementById('research-home');host.addEventListener('click',event=>{});

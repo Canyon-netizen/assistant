@@ -31,9 +31,6 @@
   const el = id => document.getElementById(id);
   const list = value => Array.isArray(value) ? value : [];
   const str = value => typeof value === 'string' ? value : '';
-  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[char]);
   const bounded = (value, min, max, fallback) =>
     Number.isInteger(value) && value >= min && value <= max ? value : fallback;
   const segment = value => encodeURIComponent(value);

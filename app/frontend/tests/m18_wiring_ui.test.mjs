@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {Element, walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 
 Element.prototype.contains = function (node) { return this === node || walk(this).includes(node); };
@@ -36,7 +37,7 @@ function harness() {
   const calls = [];
   const window = new Element('window');
   window.navigator = {userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)'};
-  const context = vm.createContext({
+  const context = ensureUtilInContext(vm.createContext({
     window, document, AbortController, setTimeout, clearTimeout,
     async fetch(url) {
       calls.push(url);
@@ -46,7 +47,7 @@ function harness() {
         '/api/harness/presets': {status: 'ok', presets: []},
       })[url] || {}};
     },
-  });
+  }));
   for (const name of ['agent-hub', 'command-palette', 'workspace-harness']) {
     const filename = 'js/' + name + '.js';
     vm.runInContext(read(filename), context, {filename});

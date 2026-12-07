@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { Element, walk } from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const settingsMarkup = read('components/settings.html');
 const settingsPanel = settingsMarkup.slice(settingsMarkup.indexOf('<div class="settings-bg"'));
@@ -51,10 +52,10 @@ function boot(markup, scripts, env) {
       return force;
     };
   }
-  const ctx = vm.createContext({
+  const ctx = ensureUtilInContext(vm.createContext({
     document, console, URL, localStorage: { setItem() {} },
     addEventListener() {}, setTimeout() {}, clearTimeout() {}, ...env,
-  });
+  }));
   ctx.window = ctx;
   for (const path of ['js/util.js', 'js/llm-runtime.js', ...scripts]) vm.runInContext(read(path), ctx);
   return { ctx, document, el: document.getElementById };

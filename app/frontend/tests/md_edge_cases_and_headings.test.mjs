@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
 import { Element } from './helpers/workflow-dom.mjs';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 import { loadMd } from './md_escaped_star_truth.test.mjs';
 
 const md = loadMd();
@@ -78,6 +79,7 @@ test('DshInspector renders h4 headings, tables, blockquotes, and task lists safe
     fetch: async () => ({ ok: true, json: async () => ({ items: [] }) }),
   });
   context.window = context;
+  ensureUtilInContext(context);
   runInContext(read('../js/dsh-inspector.js'), context, { filename: 'dsh-inspector.js' });
 
   const sample = [

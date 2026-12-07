@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {Element, walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 
 Element.prototype.contains = function (node) { return this === node || walk(this).includes(node); };
@@ -36,12 +37,12 @@ function harness() {
   const calls = [];
   const window = new Element('window');
   window.navigator = {userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)'};
-  const context = vm.createContext({
+  const context = ensureUtilInContext(vm.createContext({
     window, document, AbortController, setTimeout, clearTimeout,
     async fetch(url) {
       return {ok: true, json: async () => url === '/api/cli-agents/status' ? {agents: []} : {}};
     },
-  });
+  }));
   for (const name of ['agent-hub', 'command-palette']) {
     const filename = 'js/' + name + '.js';
     vm.runInContext(read(filename), context, {filename});
@@ -78,7 +79,7 @@ test('对话工具栏的多方案按钮紧随设计模式，且组件没有重�
   const shortcut = buttons[index + 1];
   assert.equal(shortcut.id, 'btn-multi-option');
   const {window, calls} = harness();
-  vm.runInNewContext(shortcut.onclick, {window});
+  vm.runInContext(shortcut.onclick, ensureUtilInContext({window}));
   assert.deepEqual(calls, [['multi-option']]);
 });
 

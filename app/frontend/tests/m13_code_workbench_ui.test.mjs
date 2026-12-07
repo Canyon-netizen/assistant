@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {Element, walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const CLI = '/api/cli-agents';
 const JOBS = CLI + '/jobs';
 const LIST = JOBS + '?project_id=&limit=20';
@@ -84,7 +85,7 @@ function harness(answer, {sse = true} = {}) {
     navigator: {clipboard: {writeText: async value => copied.push(value)}},
     localStorage: {getItem: () => null, setItem() {}},
   };
-  const context = vm.createContext({
+  const context = ensureUtilInContext(vm.createContext({
     window, document, AbortController,
     setTimeout: (fn, delay) => {
       const id = Symbol();
@@ -107,7 +108,7 @@ function harness(answer, {sse = true} = {}) {
       if (url === '/api/chat/status') return response({provider: 'ollama'});
       throw new Error('Unexpected request: ' + url);
     },
-  });
+  }));
   const load = name => vm.runInContext(readFileSync(new URL('../js/' + name + '.js', import.meta.url), 'utf8'), context);
   load('code-workbench');
   return {api: window.CodeWorkbench, window, document, el: document.getElementById, load,

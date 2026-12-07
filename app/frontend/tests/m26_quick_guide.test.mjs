@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {Element, walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 const guideSource = read('../js/quick-guide.js');
 const paletteSource = read('../js/command-palette.js');
@@ -154,7 +155,7 @@ function harness({native = true, userAgent = 'Macintosh; Mac OS X', storage = ne
     CodeWorkbench: {open: record('code')},
     insertMention: record('mention'),
   };
-  const context = vm.createContext({
+  const context = ensureUtilInContext(vm.createContext({
     window, document, Event,
     MutationObserver: class {
       constructor(callback) { this.callback = callback; }
@@ -162,7 +163,7 @@ function harness({native = true, userAgent = 'Macintosh; Mac OS X', storage = ne
     },
     setTimeout: () => 1,
     clearTimeout: () => {},
-  });
+  }));
   if (palette) vm.runInContext(paletteSource, context, {filename: 'command-palette.js'});
   vm.runInContext(guideSource, context, {filename: 'quick-guide.js'});
   async function key(value, options = {}) {

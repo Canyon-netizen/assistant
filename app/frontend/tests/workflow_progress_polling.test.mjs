@@ -32,6 +32,7 @@ import vm from 'node:vm';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const JS = path.join(DIR, '..', 'js', 'workflow-client.js');
 const SRC = fs.readFileSync(JS, 'utf8');
@@ -118,7 +119,7 @@ test('收到 accepted 后真实入口读取运行状态，终态前不显示完�
   const card={querySelector:sel=>sel==='.wf-progress-fill'?bar:sel==='.wf-progress-text'?text:button,
     querySelectorAll:()=>[]};
   const calls=[]; let polls=0;
-  const context=vm.createContext({window:{},Date,Math,console,CSS:{escape:x=>x},
+  const context=ensureUtilInContext(vm.createContext({window:{},Date,Math,console,CSS:{escape:x=>x},
     setInterval(){return 1;},clearInterval(){},clearTimeout(){},setTimeout(fn){queueMicrotask(fn);return 1;},
     document:{addEventListener(){},createElement:node,querySelector:()=>card,querySelectorAll:()=>[],
       getElementById:id=>id==='wf-runner-probe'?runner:id==='wf-log-probe'?log:null},
@@ -129,7 +130,7 @@ test('收到 accepted 后真实入口读取运行状态，终态前不显示完�
       assert.notEqual(bar.style.width,'100%','终态返回前不能画完成条');
       const status=++polls===1?'running':'partial';
       return {ok:true,json:async()=>({status,steps:[],elapsed_ms:12})};
-    }});
+    }}));
   vm.runInContext(SRC,context);
   await context.window.WorkflowClient.run('probe');
   assert.equal(polls,2);

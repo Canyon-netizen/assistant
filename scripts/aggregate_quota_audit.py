@@ -15,6 +15,7 @@ from urllib.parse import quote
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from core.io_utils import atomic_text_write as _atomic_write
 from core.quota_knowledge import (
     index_db_path, knowledge_summary, list_audit_findings,
     resolve_quota_work_dir, sync_knowledge_index,
@@ -62,20 +63,6 @@ def _render_markdown(report: dict, root: Path, out_dir: Path) -> str:
                 sources.append(f"[{_markdown_text(source)}]({href})")
             lines.extend([f'- **来源（{item["occurrences"]} 条记录）** ' + "、".join(sources), ""])
     return "\n".join(lines).rstrip() + "\n"
-
-
-def _atomic_write(path: Path, content: str) -> None:
-    stream = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
-                                         prefix=f".{path.name}.", delete=False)
-    temp = Path(stream.name)
-    try:
-        with stream:
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temp, path)
-    finally:
-        temp.unlink(missing_ok=True)
 
 
 def main(argv: list[str] | None = None) -> int:

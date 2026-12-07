@@ -27,6 +27,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { getUtilExports } from './helpers/load-util.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PAPERS_JS = join(HERE, '..', 'js', 'papers.js');
@@ -231,10 +232,11 @@ const INFOS = {
 // ============================================================
 
 function loadPapers(fakeWindow = {}, fakeDocument = undefined) {
-  const factory = new Function('window', 'document', 'fetch', 'console',
+  const { escapeHtml, notifyToast } = getUtilExports();
+  const factory = new Function('window', 'document', 'fetch', 'console', 'escapeHtml', 'notifyToast',
     `${PAPERS_SRC}\n;return window.Papers;`);
   const w = fakeWindow;
-  const P = factory(w, fakeDocument, w.fetch, w.console || console);
+  const P = factory(w, fakeDocument, w.fetch, w.console || console, escapeHtml, notifyToast);
   if (!P) throw new Error('papers.js 没有挂出 window.Papers');
   return { Papers: P, win: w };
 }
@@ -805,10 +807,11 @@ function makeWorld({ skills = REGISTRY, infos = INFOS, listFails = false } = {})
 
 function bootWorld(opts = {}) {
   const w = makeWorld(opts);
-  const factory = new Function('window', 'document', 'fetch', 'console',
+  const { escapeHtml, notifyToast } = getUtilExports();
+  const factory = new Function('window', 'document', 'fetch', 'console', 'escapeHtml', 'notifyToast',
     `${PAPERS_SRC}\n;return window.Papers;`);
   w.win.document = w.doc;
-  const Papers = factory(w.win, w.doc, w.win.fetch, console);
+  const Papers = factory(w.win, w.doc, w.win.fetch, console, escapeHtml, notifyToast);
   w.doc.domReady.forEach((f) => f());
   return Object.assign(w, { Papers });   // 同一个对象：改 w.listFails 闭包才看得到
 }

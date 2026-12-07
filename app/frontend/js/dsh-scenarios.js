@@ -94,10 +94,6 @@
     if (CATEGORIES.some(c => c.id === saved)) activeCategory = saved;
   } catch {}
 
-  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[c]);
-
   function getScenarios(category = activeCategory) {
     if (category === 'all') return SCENARIOS.slice();
     if (category === 'featured') return SCENARIOS.filter(s => s.featured);

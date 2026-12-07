@@ -33,6 +33,7 @@ from typing import Any, Dict, List, Optional
 from functools import wraps
 
 from core.paths import data_root
+from core.time_utils import local_now_iso_seconds as _now
 
 APP_ROOT = Path(__file__).resolve().parents[2]
 SESSIONS_DIR = data_root() / "sessions"
@@ -63,10 +64,6 @@ def _locked(method):
         with self._lock:
             return method(self, *args, **kwargs)
     return call
-
-
-def _now() -> str:
-    return datetime.now().isoformat(timespec="seconds")
 
 
 def _task_links(session: Dict[str, Any]) -> set[str]:

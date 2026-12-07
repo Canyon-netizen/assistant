@@ -70,6 +70,7 @@ function env(k) {
 }
 
 const FRONT_ROOT = env('RA_FRONT_ROOT') || '.';
+const P_UTIL = FRONT_ROOT + '/app/frontend/js/util.js';
 const P_CHAT = FRONT_ROOT + '/app/frontend/js/chat.js';
 const P_PAPERS = FRONT_ROOT + '/app/frontend/js/papers.js';
 const P_PROJECT_CONTEXT = FRONT_ROOT + '/app/frontend/js/project-context.js';
@@ -190,9 +191,10 @@ function buildWindow(doc, events) {
 /** 装真 chat.js，取回它挂到 window 上的东西。 */
 function loadChat(win, doc) {
   const src = readText(P_CHAT);
+  const utilSrc = readText(P_UTIL);
   const factory = new Function(
     'window', 'document', 'fetch', 'console', 'navigator', 'localStorage',
-    src + '\n;return { setActivity: window.setActivity, Chat: window.Chat };',
+    utilSrc + '\n;' + src + '\n;return { setActivity: window.setActivity, Chat: window.Chat };',
   );
   return factory(win, doc, win.fetch, win.console, win.navigator, win.localStorage);
 }
@@ -210,6 +212,8 @@ function loadPapers(win, doc) {
   globalThis.document = doc;
   globalThis.fetch = win.fetch;
   globalThis.CustomEvent = makeCustomEvent();
+  const utilSrc = readText(P_UTIL);
+  (0, eval)(utilSrc);
   const src = readText(P_PAPERS);
   (0, eval)(src);
   // ⚠ papers.js 的 IIFE 形参叫 `global`，实参是 `window`（**我们这个假 window**）

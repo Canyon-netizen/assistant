@@ -22,12 +22,8 @@ from typing import Literal
 from uuid import uuid4
 
 from core import paper_scoring, paths
-from core.file_io import atomic_json_write
-
-try:
-    import fcntl
-except ImportError:
-    fcntl = None
+from core.io_utils import atomic_json_write, file_lock, read_json_object as _read_object
+from core.time_utils import parse_utc_datetime as _timestamp, utc_now as _now
 
 POOL_IDS = ("minimax_5h", "codex_weekly", "antigravity_gemini", "antigravity_other")
 POOL_PROVIDER_MAP: dict[str, str] = {
@@ -60,23 +56,6 @@ _POOL_DEFINITIONS = (
      "严苛审稿人 / 精修把关", "与 Gemini 池左右互搏：Reviewer #2 红队挑刺、证伪筛查、压出 1 页决策提案卡、复杂代码精雕",
      40, 30, 60),
 )
-
-
-def _timestamp(value):
-    try:
-        if type(value) in (int, float) and math.isfinite(value):
-            return datetime.fromtimestamp(value, timezone.utc)
-        if isinstance(value, str):
-            dt = datetime.fromisoformat(value)
-            if dt.tzinfo is not None:
-                return dt.astimezone(timezone.utc)
-    except (ValueError, OSError, OverflowError):
-        pass
-    return None
-
-
-def _now():
-    return datetime.now(timezone.utc)
 
 
 def _seconds(reset, now):
@@ -131,10 +110,7 @@ def _data_dir(data_dir):
 
 @contextmanager
 def _file_lock(path):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with _LOCK, path.open("a+b") as lock:
-        if fcntl is not None:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+    with file_lock(path, thread_lock=_LOCK):
         yield
 
 
@@ -209,14 +185,6 @@ def _quota_locations(quota_dir=None, data_dir=None):
     for location in locations:
         path = Path(location).expanduser()
         yield path.parent if path.name == "STATE.json" and not path.is_dir() else path
-
-
-def _read_object(path):
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-        return value if isinstance(value, dict) else {}
-    except (OSError, ValueError, RecursionError):
-        return {}
 
 
 def _minimax_state(quota_dir=None, data_dir=None):

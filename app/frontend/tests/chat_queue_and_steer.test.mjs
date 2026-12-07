@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { Element } from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const read = rel => readFileSync(new URL(rel, import.meta.url), 'utf8');
 const chatJs = read('../js/chat.js');
 const settingsHtml = read('../components/settings.html');
@@ -52,7 +53,7 @@ function createChatHarness() {
   const toasts = [];
   let streamIdx = 0;
 
-  const ctx = vm.createContext({
+  const ctx = ensureUtilInContext(vm.createContext({
     document,
     Element,
     console,
@@ -120,7 +121,7 @@ function createChatHarness() {
       }
       return { ok: true, status: 200, json: async () => ({ status: 'ok', sessions: [] }) };
     },
-  });
+  }));
   ctx.window = ctx;
   ctx.globalThis = ctx;
   ctx.el = id => document.getElementById(id);
@@ -297,7 +298,7 @@ test('research-projects.js 渲染当前课题专属目标与任务卡片，并�
     ProjectContext: { getActiveProject: () => project, enterProjectChat: async () => {} },
     useSuggestion: () => {},
   };
-  const ctx = vm.createContext({
+  const ctx = ensureUtilInContext(vm.createContext({
     window: win, document: doc, console, AbortController, setTimeout, clearTimeout, Date,
     fetch: async url => {
       if (url.endsWith('?include_archived=true')) {
@@ -311,7 +312,7 @@ test('research-projects.js 渲染当前课题专属目标与任务卡片，并�
       }
       return { ok: true, json: async () => ({ status: 'ok' }) };
     },
-  });
+  }));
   vm.runInContext(projectsJs, ctx);
   await win.ProjectWorkbench.refresh(container);
   await container.querySelectorAll('[data-rp-action]').find(n => n.dataset.pid === PID).emit('click');
@@ -344,7 +345,7 @@ test('AgentPermissions 优先挂载到 .composer-footer .right，与左侧模型
     fetch: async () => ({ ok: true, json: async () => ({ status: 'ok', policy: { default_mode: 'smart' }, cli_mappings: {}, hard_redlines: [], recent_audit: [] }) }),
   };
   win.window = win;
-  vm.runInNewContext(read('../js/agent-permissions.js'), win);
+  vm.runInContext(read('../js/agent-permissions.js'), ensureUtilInContext(win));
   await new Promise(r => setImmediate(r));
   const right = doc.querySelector('.right');
   const left = doc.querySelector('.left');
@@ -371,14 +372,14 @@ test('papers.js 斜杠菜单为快捷工具与技能渲染 SVG 图标并支持�
     },
   };
   win.window = win;
-  const ctx = vm.createContext({
+  const ctx = ensureUtilInContext(vm.createContext({
     ...win,
     document: doc,
     setTimeout,
     clearTimeout,
     URLSearchParams,
     AbortController,
-  });
+  }));
   ctx.window = ctx;
   vm.runInContext(read('../js/papers.js'), ctx);
   const input = doc.getElementById('input');

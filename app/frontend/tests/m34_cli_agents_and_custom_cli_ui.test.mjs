@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {Element, walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const cliAgents = [
   {provider: 'pi_cli', label: 'Pi Agent', model_names: ['pi-model']},
@@ -48,7 +49,7 @@ test('设置页可选中 Pi 和 Hermes 并点选发现模型', async () => {
     };
   }
   const calls = [];
-  const context = vm.createContext({document, console, setTimeout, clearTimeout, AbortController,
+  const context = ensureUtilInContext(vm.createContext({document, console, setTimeout, clearTimeout, AbortController,
     async fetch(url) {
       calls.push(url);
       if (url === '/settings') return reply({settings: {provider: 'ollama'}});
@@ -56,7 +57,7 @@ test('设置页可选中 Pi 和 Hermes 并点选发现模型', async () => {
       if (url === '/api/cli-agents/status') return reply({agents: cliAgents});
       assert.fail('意外请求 ' + url);
     },
-  });
+  }));
   context.window = context;
   for (const script of ['llm-runtime', 'settings']) vm.runInContext(read('js/' + script + '.js'), context);
   const el = document.getElementById;
@@ -102,8 +103,8 @@ test('聊天切换器显示 Pi 与 Hermes 的管理入口并保存所选模型',
       if (url === '/settings') return reply({applied: 2});
       assert.fail('意外请求 ' + url);
     };
-    const {renderConfigPanel, onConfigPanelClick} = vm.runInNewContext(source.slice(start, end)
-      + '\n({renderConfigPanel, onConfigPanelClick})', {document, el, fetch, window: {fetch}, escapeHtml: String});
+    const {renderConfigPanel, onConfigPanelClick} = vm.runInContext(source.slice(start, end)
+      + '\n({renderConfigPanel, onConfigPanelClick})', ensureUtilInContext({document, el, fetch, window: {fetch}, escapeHtml: String}));
     await renderConfigPanel();
     const host = el('config-model-list');
     assert.equal(host.querySelector('[data-act]').querySelector('span').textContent, '管理 ' + label + '…');
@@ -123,7 +124,7 @@ async function studio(presets) {
   const window = {StudioHost: {open: config => document.body.appendChild(config.renderBody())}};
   const requests = [];
   const agents = [];
-  vm.runInNewContext(read('js/subagent-squad-studio.js'), {window, document, AbortController, clearTimeout,
+  vm.runInContext(read('js/subagent-squad-studio.js'), ensureUtilInContext({window, document, AbortController, clearTimeout,
     async fetch(url, init) {
       const body = init.body && JSON.parse(init.body);
       requests.push({url, method: init.method, body});
@@ -142,7 +143,7 @@ async function studio(presets) {
         default: assert.fail('意外请求 ' + url);
       }
     },
-  });
+  }));
   await window.SubagentSquadStudio.open();
   const el = document.getElementById;
   const form = () => el('ss-main').querySelector('form');
@@ -253,7 +254,7 @@ test('兼容后端嵌套 probe 对象返回格式', async () => {
     confirm: () => true,
     StudioHost: {open(cfg) { document.body.appendChild(cfg.renderBody()); return true; }, closeStudio() {}},
   };
-  vm.runInNewContext(read('js/subagent-squad-studio.js'), {
+  vm.runInContext(read('js/subagent-squad-studio.js'), ensureUtilInContext({
     window, document, AbortController, setTimeout, clearTimeout,
     async fetch(url) {
       if (url === '/api/subagents/overview') return reply({status: 'ok', agents: [], squads: [], runs: [], providers: []});
@@ -264,7 +265,7 @@ test('兼容后端嵌套 probe 对象返回格式', async () => {
       }
       assert.fail('意外请求 ' + url);
     },
-  });
+  }));
   await window.SubagentSquadStudio.open();
   const form = document.getElementById('ss-main').querySelector('form');
   const field = name => form.querySelectorAll('input,select,textarea').find(n => n.name === name);
@@ -313,7 +314,7 @@ test('设置页按扫描结果只显示已安装的本机 CLI，未检测到时�
   ];
   const calls = [];
   const copied = [];
-  const ctx = vm.createContext({
+  const ctx = ensureUtilInContext(vm.createContext({
     document, console, setTimeout, clearTimeout, AbortController,
     navigator: { clipboard: { writeText: async value => { copied.push(value); } } },
     async fetch(url) {
@@ -335,7 +336,7 @@ test('设置页按扫描结果只显示已安装的本机 CLI，未检测到时�
       if (url === '/api/cli-agents/status') return reply({ agents: rescanAgents });
       assert.fail('意外请求 ' + url);
     },
-  });
+  }));
   ctx.window = ctx;
   for (const script of ['llm-runtime', 'settings']) vm.runInContext(read('js/' + script + '.js'), ctx);
   const el = document.getElementById;

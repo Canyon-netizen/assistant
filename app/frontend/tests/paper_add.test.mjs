@@ -5,6 +5,7 @@ import {readFileSync} from 'node:fs';
 import {Element, walk} from './helpers/workflow-dom.mjs';
 import {loadPapersDom} from './_load_papers_dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source = readFileSync(new URL('../js/paper-add.js', import.meta.url), 'utf8');
 const response = (data, status=200) => ({ok:status>=200 && status<300, status, json:async()=>structuredClone(data)});
 const deferred = () => { let resolve; const promise=new Promise(r=>{resolve=r;}); return {promise,resolve}; };
@@ -48,8 +49,8 @@ function harness(override=()=>null, options={}) {
   };
   const window={crypto:options.crypto || {randomUUID:()=> '01234567-89ab-4cde-8fab-0123456789ab'},
     Papers:{openPaper:id=>opened.push(id)}};
-  vm.runInNewContext(source,{window,document:doc,fetch,AbortController,Uint8Array,
-    setTimeout:(fn,ms)=>{const id=++timerId;timers.set(id,{fn,ms});return id;},clearTimeout:id=>timers.delete(id)});
+  vm.runInContext(source, ensureUtilInContext({window,document:doc,fetch,AbortController,Uint8Array,
+    setTimeout:(fn,ms)=>{const id=++timerId;timers.set(id,{fn,ms});return id;},clearTimeout:id=>timers.delete(id)}));
   const nodes=()=>walk(body), get=action=>nodes().find(n=>n.dataset.paAction===action);
   const h={doc,body,window,calls,timers,opened,trigger,get,
     input:()=>doc.querySelector('#pa-input'),text:()=>body.textContent,

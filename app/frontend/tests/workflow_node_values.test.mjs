@@ -4,14 +4,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {Element,walk} from './helpers/workflow-dom.mjs';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source=fs.readFileSync(process.env.WORKFLOW_VALUES_CLIENT_SOURCE || new URL('../js/workflow-client.js',import.meta.url),'utf8');
 const value=(v)=>({state:'recorded',value:v,redacted:false,reasons:[]});
 const run={run_id:'stored',name:'probe',status:'ok',elapsed_ms:2,steps:[{id:'convert',status:'ok',accept:'passed',values:{state:'recorded',inputs:value({params:{value:25,from_unit:'cm',to_unit:'m'},paper:'0704.0001',flag:false}),output:value({value:.25,unit:'m',text:'<img src=x onerror=alert(1)>'})}}]};
 function harness(saved=run){
  const doc=new Element('document'),list=new Element(),search=new Element('input');list.id='wf-list';search.id='wf-search';doc.appendChild(list);doc.appendChild(search);
  doc.getElementById=id=>walk(doc).find(n=>n.id===id)||null;doc.createElement=tag=>new Element(tag);
- const calls=[],context=vm.createContext({window:{},document:doc,Date,Math,console,CSS:{escape:x=>x},setTimeout:fn=>{queueMicrotask(fn);return 1;},clearTimeout(){},setInterval:()=>1,clearInterval(){},
- fetch:async(url,options={})=>{calls.push({url,options});const data=options.method==='POST'?{status:'accepted',run_id:'stored'}:url==='/api/workflows'?{templates:[{name:'probe',params:[],steps:[{id:'convert'}]}]}:url.startsWith('/api/workflows/runs?')?{status:'ok',runs:[saved],names:['probe'],total:1,legacy_artifacts:[]}:saved;return {ok:true,json:async()=>data};}});
+ const calls=[],context=ensureUtilInContext(vm.createContext({window:{},document:doc,Date,Math,console,CSS:{escape:x=>x},setTimeout:fn=>{queueMicrotask(fn);return 1;},clearTimeout(){},setInterval:()=>1,clearInterval(){},
+ fetch:async(url,options={})=>{calls.push({url,options});const data=options.method==='POST'?{status:'accepted',run_id:'stored'}:url==='/api/workflows'?{templates:[{name:'probe',params:[],steps:[{id:'convert'}]}]}:url.startsWith('/api/workflows/runs?')?{status:'ok',runs:[saved],names:['probe'],total:1,legacy_artifacts:[]}:saved;return {ok:true,json:async()=>data};}}));
  vm.runInContext(source,context);for(const fn of doc.events.DOMContentLoaded||[])fn();
  return {api:context.window.WorkflowClient,doc,calls,card:()=>doc.querySelector('.wf-card'),async open(){await this.api.refresh();await this.card().querySelector('.wf-card-head').emit('click');},checkbox(){return this.card().querySelector('.wf-capture-values');}};
 }

@@ -1,7 +1,7 @@
 /* 速览与精读共用呈现；输入范围与提示词版本只依据 provenance。 */
 (function () {
   'use strict';
-  const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const esc = value => escapeHtml(value);
   const object=x=>x&&typeof x==='object'&&!Array.isArray(x);
   const unavailable=()=>'<p class="pn-unavailable">这条笔记无法显示</p>';
   const KINDS={author:'作者',judgment:'判断',suggestion:'建议'};

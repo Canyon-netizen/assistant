@@ -10,9 +10,6 @@
     rebuttal: '审稿回复', architecture: '代码架构'};
   const PROVIDERS = {minimax_code: 'MiniMax Code', claude_code: 'Claude Code', codex_cli: 'Codex CLI', antigravity_cli: 'Antigravity CLI', pi_cli: 'Pi Agent', hermes_cli: 'Hermes Agent', ollama: 'Ollama'};
   const EFFORT = new Map([['low', '低'], ['medium', '中'], ['high', '高']]);
-  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[char]);
   let studio = null;
 
   function ensureStyles() {

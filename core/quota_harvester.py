@@ -22,9 +22,10 @@ from urllib import request, error
 from urllib.parse import urlsplit
 
 from core import paths, cli_agents, quota_command_center as center
-from core.file_io import atomic_json_write
+from core.io_utils import atomic_json_write, atomic_text_write
 from core.model_relay import classify_relay_error, parse_reset_time
 from core.runtime_relay_client import redact_relay_secrets
+from core.time_utils import parse_timestamp
 
 _LOCK = threading.RLock()
 _LAUNCH_LOCK = threading.Lock()
@@ -228,9 +229,7 @@ def is_user_active(cooldown_seconds=180.0, *, now=None):
 
 
 def _timestamp(value):
-    if isinstance(value, str):
-        return datetime.fromisoformat(value).timestamp() if value else 0
-    return float(value or 0)
+    return parse_timestamp(value, default=0.0)
 
 
 def _enriched_pool_state(pool_id: str, pool_state: dict | None = None) -> dict:
@@ -748,13 +747,7 @@ def _save_state(root, pid, state):
 
 
 def _atomic_text(path, text):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name('.' + uuid.uuid4().hex + '.tmp')
-    try:
-        temporary.write_text(text, encoding='utf-8')
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    atomic_text_write(path, text, mode=None)
 
 
 def run_harvest_once(profile_id, *, data_dir=None, work_mode=None, max_units=None,

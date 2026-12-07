@@ -4,7 +4,7 @@
   const RUN={ok:'执行完成',partial:'部分完成',failed:'执行失败',interrupted:'运行中断'};
   const STEP={pending:'步骤待执行',running:'步骤执行中',ok:'步骤执行完成',failed:'步骤执行失败',skipped:'步骤被跳过'};
   const FILE={available:'文件可用',empty:'空文件',missing:'文件缺失',unavailable:'不可读取'};
-  const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const esc = value => escapeHtml(value);
   const id=x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x);
   let host=null,project=null,serial=0;
   const cache=new Map();

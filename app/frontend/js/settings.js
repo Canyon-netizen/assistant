@@ -1890,14 +1890,12 @@ function showTestResult(state, text, suggestion, probedUrl, detail) {  const box
   if (!box) return;
   box.hidden = false;
   box.className = 'llm-status ' + state;
-  const esc = (s) => String(s == null ? '' : s)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  box.innerHTML = esc(text) +
-    (probedUrl ? `<div class="llm-status-hint">实际探测地址：${esc(probedUrl)}</div>` : '') +
+  box.innerHTML = escapeHtml(text) +
+    (probedUrl ? `<div class="llm-status-hint">实际探测地址：${escapeHtml(probedUrl)}</div>` : '') +
     // 服务端返回的原始正文往往直接点明原因（如 "Please carry the API secret
     // key in the 'X-Api-Key' field"），比我们的二次翻译更有用
-    (detail ? `<div class="llm-status-hint">服务端原文：${esc(detail)}</div>` : '') +
-    (suggestion ? `<div class="llm-status-hint">${esc(suggestion)}</div>` : '');
+    (detail ? `<div class="llm-status-hint">服务端原文：${escapeHtml(detail)}</div>` : '') +
+    (suggestion ? `<div class="llm-status-hint">${escapeHtml(suggestion)}</div>` : '');
 }
 
 /** 拉一次后端探测结果（后端不通就降级，不影响面板其它功能） */

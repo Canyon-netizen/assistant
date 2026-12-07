@@ -6,7 +6,7 @@
   const LABELS={title:'行动名称',instructions:'执行说明',output:'预期产物',acceptance:'验收要求'};
   const LIMITS={title:300,instructions:1200,output:400,acceptance:600};
   const stores=new Map();let host=null,project=null,onChange=null,epoch=0,timer=null;
-  const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const esc = value => escapeHtml(value);
   const id=value=>typeof value==='string'&&/^[a-f0-9]{32}$/.test(value);
   const blank=()=>({rationale:'',steps:[{title:'',instructions:'',output:'',acceptance:'',workflow:'manual'}]});
   const live=()=>host&&document.getElementById('rp-plans')===host;

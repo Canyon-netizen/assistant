@@ -7,6 +7,7 @@ import vm from 'node:vm';
 
 const source = fs.readFileSync(process.env.WORKFLOW_PANEL_SOURCE || new URL('../js/workflow-client.js', import.meta.url), 'utf8');
 import { Element, walk } from './helpers/workflow-dom.mjs';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const response = data => ({ok:true,json:async()=>data});
 const defaults=[{name:'arxiv_id',type:'string',default:'1706.03762'},
   {name:'focus',type:'string',default:'全部'},{name:'flag',type:'boolean',default:true},
@@ -21,7 +22,7 @@ function harness(status=async()=>finished,submit=async()=>response({status:'acce
   doc.getElementById=id=>walk(doc).find(n=>n.id===id)||null;
   doc.createElement=tag=>new Element(tag);
   let listed=templates;
-  const calls=[],context=vm.createContext({window:{},document:doc,console,Date,Math,
+  const calls=[],context=ensureUtilInContext(vm.createContext({window:{},document:doc,console,Date,Math,
     CSS:{escape:x=>x},setTimeout:fn=>{queueMicrotask(fn);return 1;},clearTimeout(){},setInterval(){return 1;},clearInterval(){},
     fetch:async(url,options={})=>{
       calls.push({url,options});
@@ -31,7 +32,7 @@ function harness(status=async()=>finished,submit=async()=>response({status:'acce
       if(url==='/api/workflows/runs/saved')return response(await status());
       if(url.startsWith('/api/workflows/output?'))return response({status:'ok',content:'已保存的产物原文'});
       throw new Error('未提供测试响应 '+url);
-    }});
+    }}));
   vm.runInContext(source,context);
   for(const fn of doc.events.DOMContentLoaded||[])fn();
   const card=name=>doc.querySelector(`.wf-card[data-name="${name}"]`);

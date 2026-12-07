@@ -38,9 +38,6 @@
     synthesis: '最终汇总', synthesize: '最终汇总', final: '最终汇总',
   };
   const list = value => Array.isArray(value) ? value : [];
-  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, ch => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[ch]);
   const e = escapeHtml;
   const label = (labels, key) => Object.hasOwn(labels, key) ? labels[key] : (key || '');
   const agentId = agent => String(agent.agent_id ?? agent.id ?? '');
@@ -384,12 +381,7 @@
       ${group.messages.map(messageMarkup).join('')}</section>`).join('') || empty('正在等待互动记录。');
   }
 
-  function formatTime(value) {
-    if (typeof value === 'number' && Number.isFinite(value)) {
-      return new Date(value * 1000).toLocaleString('zh-CN', {hour12: false});
-    }
-    return value ?? '';
-  }
+  const formatTime = value => formatTimestamp(value, { locale: 'zh-CN', hour12: false, passthroughString: true });
 
   function byAgent(groups) {
     return groups.map(group => `<section class="ss-card">

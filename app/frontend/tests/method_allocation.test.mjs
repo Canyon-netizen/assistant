@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
+import {getUtilExports} from './helpers/load-util.mjs';
 function element(){return {children:[],style:{},classList:{add(){},remove(){}},textContent:'',appendChild(c){this.children.push(c);},querySelector(){return null;}};}
 const document={addEventListener(){},getElementById(){return null;},querySelector(){return null;},querySelectorAll(){return [];},createElement:element,body:element()};
 const window={document,addEventListener(){}};
 const path=fileURLToPath(new URL('../js/chat.js',import.meta.url));
-const Chat=new Function('window','document','fetch','console','localStorage',readFileSync(path,'utf8')+'\nreturn window.Chat;')(window,document,undefined,console,undefined);
+const {escapeHtml,formatRelativeTime}=getUtilExports();
+const Chat=new Function('window','document','fetch','console','localStorage','escapeHtml','formatRelativeTime',readFileSync(path,'utf8')+'\nreturn window.Chat;')(window,document,undefined,console,undefined,escapeHtml,formatRelativeTime);
 const text=e=>(e.textContent||'')+(e.innerHTML||'')+(e.children||[]).map(text).join('');
 let host=element();
 Chat.renderLocalSearchStatus({state:'ok',method_lookup:{state:'used',candidate_roles:['procedure','input','training'],missing_roles:['conditions']}},host);

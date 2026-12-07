@@ -1,7 +1,7 @@
 /* 添加论文只负责交互；入库、笔记和归类的结果以服务端为准。 */
 (function () {
   'use strict';
-  const esc = x => String(x ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const esc = value => escapeHtml(value);
   const path = x => String(x).split('/').map(encodeURIComponent).join('/');
   const list = x => Array.isArray(x) ? x : [];
   const labels = {none:'等待中', running:'进行中', ok:'已完成', failed:'失败', skipped:'已跳过'};

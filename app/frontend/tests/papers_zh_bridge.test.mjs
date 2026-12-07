@@ -41,6 +41,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { getUtilExports } from './helpers/load-util.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PAPERS = join(HERE, '..', 'js', 'papers.js');
@@ -104,11 +105,11 @@ function extractLibLiteral(src) {
 // ⚠ 工厂形参里**只放外部依赖**，被测函数的 payload 是它自己的形参。
 const APPLY_SRC = fnBody(code, 'function applyListData(');
 const RENDER_SRC = fnBody(code, 'function renderCountHtml(');
-const ESC_SRC = fnBody(code, 'function esc(');
 const LIB_LITERAL = extractLibLiteral(code);
 
-/** 产品里那个 esc，原文。 */
-const esc = new Function('return (' + ESC_SRC + ');')();
+/** 产品里那个 esc，来自 util.js 单一真源。 */
+const { escapeHtml } = getUtilExports();
+const esc = escapeHtml;
 /**
  * 产品里那个 _lib 状态对象，原文。
  *
@@ -272,9 +273,10 @@ test('后端仍在导出响应里下发 zh_bridge 与 match', () => {
 // ── 判据自检：确保这个文件抽到的确实是产品源码，不是空壳 ─────────
 
 test('判据自检：三个被测函数都抽到了非空源码', () => {
-  for (const [name, src] of [['applyListData', APPLY_SRC], ['renderCountHtml', RENDER_SRC], ['esc', ESC_SRC]]) {
+  for (const [name, src] of [['applyListData', APPLY_SRC], ['renderCountHtml', RENDER_SRC]]) {
     assert.ok(src.length > 20 && src.includes('{'), `${name} 没抽到源码（判据会恒绿）`);
   }
+  assert.equal(typeof esc, 'function', 'esc 未从 util.js 拿到');
   assert.ok(LIB_LITERAL.includes('match'), '_lib 字面量没抽到');
 });
 

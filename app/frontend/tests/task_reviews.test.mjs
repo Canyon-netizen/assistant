@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {Element,walk} from './helpers/workflow-dom.mjs';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const code=readFileSync(process.env.TASK_REVIEWS_CLIENT_SOURCE||new URL('../js/task-reviews.js',import.meta.url),'utf8');
 const TID='a'.repeat(32),OTHER='b'.repeat(32),RID='c'.repeat(32),HASH='d'.repeat(64);
 const task=t=>({id:t,title:t===TID?'原始实验核对':'另一个课题',source_status:'none',plan_status:'none',plan_context:null});
@@ -18,7 +19,7 @@ async function harness(override=()=>{}){
   const realQuery=function(selector){const exact=selector.match(/^\[data-([\w-]+)="([^"]+)"\]$/);const values=exact?query.call(this,'[data-'+exact[1]+']').filter(n=>n.dataset[exact[1].replace(/-([a-z])/g,(_,c)=>c.toUpperCase())]===exact[2]):query.call(this,selector);return Object.assign({length:values.length,[Symbol.iterator]:()=>values[Symbol.iterator]()},values);};
   const requests=[],records=new Map(),timers=new Map();let counter=0;
   const events=[];const window={dispatchEvent:e=>events.push(e)};
-  const ctx=vm.createContext({window,document:doc,console,AbortController,structuredClone,Date,CustomEvent:class{constructor(type,options){this.type=type;this.detail=options.detail;}},crypto:{randomUUID:()=>RID},
+  const ctx=ensureUtilInContext(vm.createContext({window,document:doc,console,AbortController,structuredClone,Date,CustomEvent:class{constructor(type,options){this.type=type;this.detail=options.detail;}},crypto:{randomUUID:()=>RID},
     setTimeout:(fn,ms)=>{const i=++counter;timers.set(i,{fn,ms});return i;},clearTimeout:i=>timers.delete(i),
     fetch:async(path,options={})=>{const method=options.method||'GET',body=options.body?JSON.parse(options.body):null;requests.push({path,method,body});const custom=await override(path,method,body);if(custom)return custom;
       const t=path.includes(OTHER)?OTHER:TID;
@@ -28,7 +29,7 @@ async function harness(override=()=>{}){
       if(path.endsWith('/reviews')&&method==='GET')return resp({status:'ok',task_id:t,reviews:records.has(t)?[records.get(t)]:[],current:null});
       if(path.endsWith('/reviews')&&method==='POST'){const r={task_id:t,request_id:body.request_id,run:run(t),author:'human',decision:body.decision,notes:body.notes,criteria:body.criteria,created_at:10,evidence:[prepared(t).evidence[0]],complete_task:body.complete_task};records.set(t,r);return resp({status:'ok',review:r});}
       return resp({status:'ok',task:task(t)});
-    }});
+    }}));
   vm.runInContext(code,ctx);
   const host=()=>doc.getElementById('task-review-dialog');
   const nodes=selector=>query.call(host(),selector);

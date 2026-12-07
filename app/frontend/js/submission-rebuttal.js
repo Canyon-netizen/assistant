@@ -50,21 +50,9 @@
   const bound = new WeakSet();
   let active;
 
-  const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-  })[c]);
+  const esc = value => escapeHtml(value);
   const string = value => typeof value === 'string' ? value : '';
-  const formatTime = value => {
-    if (typeof value === 'string') return value;
-    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-      const d = new Date(value * 1000);
-      if (!Number.isNaN(d.getTime())) {
-        const pad = n => String(n).padStart(2, '0');
-        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-      }
-    }
-    return '';
-  };
+  const formatTime = value => formatTimestamp(value, { format: 'ymdhm', passthroughString: true, requirePositive: true });
   const validId = value => Boolean(string(value).trim());
   const endpoint = (state, key) => '/api/research-projects/' + encodeURIComponent(state.id) + '/' + PANELS[key].endpoint;
   const isMounted = state => active?.state === state && active.container.isConnected !== false;

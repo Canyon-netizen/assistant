@@ -2,7 +2,6 @@
 (() => {
   'use strict';
   const el = id => document.getElementById(id);
-  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const state = {open:false, activity:'chat', sessionId:null, title:'新对话', sessions:[]};
   let initialized = false, overviewRequest, conversationRequest;
   const key = 'ra_overview_open_v2';
@@ -104,7 +103,7 @@
       if (error.name !== 'AbortError' && el('sidebar-conversations-list')) el('sidebar-conversations-list').textContent = '暂时无法读取对话';
     }
   }
-  const toast = message => window.ResearchShell?.toast?.(message);
+  const toast = message => notifyToast(message);
   async function write(url, method, body) {
     const response = await fetch(url, {method, headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
     const data = await response.json();

@@ -41,12 +41,8 @@
   const lookup = (map, key) => map && Object.hasOwn(map, key) ? map[key] : undefined;
   const providerKey = value => clean(value).toLowerCase();
   const byId = id => document.getElementById(id);
-  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[char]);
   const tokenCount = value => Number.isFinite(value) ? value.toLocaleString('zh-CN') : '—';
   const clock = value => value.toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit', hour12: false});
-
   function readNumber(value, label, {min = 0, max = Infinity, integer = true, optional = false} = {}) {
     if (value == null || (typeof value === 'string' && !value.trim())) {
       if (optional) return null;

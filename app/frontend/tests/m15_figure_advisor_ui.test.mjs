@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {Element} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const API = '/api/paper-studio/figures';
 const source = readFileSync(new URL('../js/paper-figure-studio.js', import.meta.url), 'utf8');
 const LATEX = String.raw`\begin{figure}[t]\includegraphics{fig_test.pdf}\end{figure}`;
@@ -66,7 +67,7 @@ function harness(answer = () => undefined, {clipboard = true} = {}) {
   trigger.focus();
   const calls = [], blobs = [], revoked = [], copied = [];
   const window = {};
-  vm.runInContext(source, vm.createContext({
+  vm.runInContext(source, ensureUtilInContext(vm.createContext({
     window, document, AbortController, Blob,
     navigator: clipboard ? {clipboard: {writeText: async value => { copied.push(value); }}} : {},
     URL: {
@@ -88,7 +89,7 @@ function harness(answer = () => undefined, {clipboard = true} = {}) {
       }
       throw new Error('Unexpected request ' + url);
     },
-  }));
+  })));
   const api = window.PaperFigureStudio;
   const el = id => document.getElementById('pfs-' + id);
   return {api, calls, blobs, revoked, copied, document, trigger, el,

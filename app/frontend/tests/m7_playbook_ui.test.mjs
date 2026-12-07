@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {Element, walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 Element.prototype.dispatchEvent = () => {};
 
 const response = (data, status = 200) => ({ok: status < 400, status, json: async () => data});
@@ -33,13 +34,13 @@ function harness(html = '', fetch = async url => { throw new Error(url); }) {
   document.getElementById = id => walk(document).find(node => node.id === id) || null;
   const calls = [];
   const window = {addEventListener() {}};
-  const context = vm.createContext({
+  const context = ensureUtilInContext(vm.createContext({
     document, window, AbortController, Event, console, setTimeout, clearTimeout,
     fetch: (url, init) => {
       calls.push({url, method: init?.method || 'GET'});
       return fetch(url, init);
     },
-  });
+  }));
   const load = (...names) => names.forEach(name =>
     vm.runInContext(readFileSync(new URL(`../js/${name}.js`, import.meta.url), 'utf8'), context, {filename: name}));
   return {window, document, load, calls, el: document.getElementById};

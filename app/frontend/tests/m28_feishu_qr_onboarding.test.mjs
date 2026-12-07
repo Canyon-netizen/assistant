@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import './helpers/mini-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const read = file => readFileSync(new URL(file, import.meta.url), 'utf8');
 const script = read('../js/im-bot-settings.js');
 const api = '/api/im-bot';
@@ -120,7 +121,7 @@ function harness(onQr, { writeText, openExternal } = {}) {
     },
   };
   window.window = window;
-  vm.runInNewContext(script, window);
+  vm.runInContext(script, ensureUtilInContext(window));
 
   const ui = window.IMBotSettings;
   const node = name => host.querySelector(`[data-feishu-qr-${name}]`);

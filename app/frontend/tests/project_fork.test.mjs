@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {Element, walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const workbench = readFileSync(new URL('../js/research-projects.js', import.meta.url), 'utf8');
 const plans = readFileSync(new URL('../js/project-plans.js', import.meta.url), 'utf8');
 const projectChat = readFileSync(new URL('../js/project-chat.js', import.meta.url), 'utf8');
@@ -26,7 +27,7 @@ async function harness({archived=false, loseReply=false, activeDirectionCount=2,
   const source={...project,status:archived?'archived':'active'};
   const calls=[];
   let child=null,sequence=0;
-  const ctx=vm.createContext({window,document,AbortController,setTimeout,clearTimeout,structuredClone,
+  const ctx=ensureUtilInContext(vm.createContext({window,document,AbortController,setTimeout,clearTimeout,structuredClone,
     crypto:{randomUUID:()=>++sequence===1?NEW:'d'.repeat(32)},
     fetch:async (url,options)=>{
       const body=options.body?JSON.parse(options.body):null;
@@ -44,7 +45,7 @@ async function harness({archived=false, loseReply=false, activeDirectionCount=2,
       }
       if(child&&url===API+'/'+child.id)return response({status:'ok',project:child});
       throw Error('未知请求 '+url);
-    }});
+    }}));
   vm.runInContext(workbench,ctx);
   vm.runInContext(projectChat,ctx);
   window.ProjectChat.start=(...args)=>chats.push(args);
@@ -242,9 +243,9 @@ test('计划来源副标题显示两类证据徽章，转义标题并兼容旧�
     {kind:'compare_matrix',id:'matrix-1',title:'竞品矩阵 <img onerror="bad()">',points:2},
     {kind:'idea_validation',id:'validation-1',title:'审计报告',points:3}
   ];
-  const ctx=vm.createContext({window,document,AbortController,setTimeout,clearTimeout,structuredClone,
+  const ctx=ensureUtilInContext(vm.createContext({window,document,AbortController,setTimeout,clearTimeout,structuredClone,
     fetch:async()=>response({status:'ok',plans:[{...plan,origin:{...origin,intelligence_sources:evidence}},
-      {...plan,id:'e'.repeat(32),origin}]})});
+      {...plan,id:'e'.repeat(32),origin}]})}));
   vm.runInContext(plans,ctx);
   await window.ProjectPlans.mount(container,project);
   const labels=container.querySelectorAll('small');

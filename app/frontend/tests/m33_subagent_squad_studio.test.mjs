@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {Element} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const source = read('js/subagent-squad-studio.js');
 const api = '/api/subagents';
@@ -75,7 +76,7 @@ function harness({hostType, reply} = {}) {
     if (hostType === 'open') host.open = config => mount(config.renderBody(), config);
     else Object.assign(host, {canEmbed: () => true, mount});
   }
-  vm.runInNewContext(source, {
+  vm.runInContext(source, ensureUtilInContext({
     window, document, AbortController,
     setTimeout(callback, delay) {
       assert.equal(delay, 2000);
@@ -96,7 +97,7 @@ function harness({hostType, reply} = {}) {
       assert.ok(payload, `未处理的请求 ${init.method} ${url}`);
       return {ok: true, json: async () => structuredClone({status: 'ok', ...payload})};
     },
-  });
+  }));
   const byData = (key, val, root = document) => {
     const prop = 'ss' + key[0].toUpperCase() + key.slice(1);
     return root.querySelectorAll('[data-ss-' + key + ']').find(node => node.dataset[prop] === val);
@@ -129,7 +130,7 @@ test('在配额脚本后注册小队入口，无顶栏壳层保留两个固定�
   let opened = 0;
   const window = {navigator: {userAgent: ''}, addEventListener() {}};
   const document = {getElementById: () => null, querySelector: () => null};
-  vm.runInNewContext(palette, {window, document});
+  vm.runInContext(palette, ensureUtilInContext({window, document}));
   assert.equal(window.CommandPalette.filterCommands('subagent squad').length, 0);
   window.SubagentSquadStudio = {open() { opened++; }};
   const [command] = window.CommandPalette.filterCommands('subagent squad');
@@ -151,7 +152,7 @@ test('命令面板打开嵌入工作台，模型芯片可填入，任意手写�
     return {agent};
   }});
   assert.equal(h.find('shell-subagents-pill'), null);
-  vm.runInNewContext(read('js/command-palette.js'), {window: h.window, document: h.document});
+  vm.runInContext(read('js/command-palette.js'), ensureUtilInContext({window: h.window, document: h.document}));
   const [command] = h.window.CommandPalette.filterCommands('subagent squad');
   assert.equal(command.id, 'subagent-squads');
   await command.run();

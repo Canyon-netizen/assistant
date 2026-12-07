@@ -4,9 +4,10 @@ import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {Element,walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source=readFileSync(new URL('../js/paper-notes.js',import.meta.url),'utf8');
 function harness(window={}) {
-  vm.runInNewContext(source,{window});return window.PaperNotes;
+  vm.runInContext(source, ensureUtilInContext({window}));return window.PaperNotes;
 }
 const dom=html=>{const root=new Element();root.innerHTML=html;return root;};
 const provenance={note:'input_chars=9000; input_used=6000; chunks=1; merged=0; truncated=0; source=jina',version:'quick@v2'};

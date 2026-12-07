@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {Element, walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const component = read('components/onboarding.html');
 const qrApi = '/api/im-bot/feishu/qr-setup';
@@ -75,7 +76,7 @@ function makePage(markup, routes = {}) {
   document.readyState = 'loading';
   const requests = [], timers = new Map(), copied = [];
   let nextTimer = 0, reloads = 0;
-  const context = vm.createContext({
+  const context = ensureUtilInContext(vm.createContext({
     document, console, URL, AbortController,
     navigator: {userAgent: 'Macintosh', clipboard: {writeText: async value => copied.push(value)}},
     location: {reload: () => reloads++},
@@ -87,7 +88,7 @@ function makePage(markup, routes = {}) {
       const route = routes[url];
       return typeof route === 'function' ? route(options) : reply(route ?? {}, url in routes);
     },
-  });
+  }));
   context.window = context;
   return {
     document, context, el: document.getElementById, requests, timers, copied, reloads: () => reloads,

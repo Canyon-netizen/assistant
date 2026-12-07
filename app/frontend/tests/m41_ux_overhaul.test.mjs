@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { setImmediate } from 'node:timers/promises';
 import { Element, walk } from './helpers/workflow-dom.mjs';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 
 const read = rel => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
 const chatSource = read('js/chat.js');
@@ -232,6 +233,7 @@ test('面包屑诚实区分独立对话、绑定项目对话与待发送项目�
     }),
   });
   ctx.window = ctx;
+  ensureUtilInContext(ctx);
   vm.runInContext(overviewSource, ctx);
   await ctx.WorkspaceOverview.refreshConversations();
 
@@ -298,6 +300,7 @@ test('Today 页 AI 今日科研参谋同步侧栏活跃项目并在切换项目�
     },
   });
   ctx.window = ctx;
+  ensureUtilInContext(ctx);
   vm.runInContext(shellSource, ctx);
   await ctx.ResearchShell.refresh();
   await setImmediate();
@@ -359,6 +362,7 @@ test('我的项目工作台默认同步选中侧栏活跃项目、折叠已归�
     },
   });
   ctx.window = ctx;
+  ensureUtilInContext(ctx);
   vm.runInContext(projectsSource, ctx);
   await ctx.ProjectWorkbench.refresh(doc.getElementById('research-project-workbench'));
   await setImmediate();

@@ -34,6 +34,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { getUtilExports } from './helpers/load-util.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MM_JS = join(HERE, '..', 'js', 'model-manager.js');
@@ -86,15 +87,16 @@ function boot(payload, { fail = null, model = 'qwen3:4b' } = {}) {
                              json: () => Promise.resolve(body) });
   };
 
+  const { escapeHtml } = getUtilExports();
   const factory = new Function(
-    'document', 'fetch', 'encodeURIComponent',
+    'document', 'fetch', 'encodeURIComponent', 'escapeHtml',
     `${cut('function _mmFmtNum(')}
      ${cut('function _pct(')}
      ${cut('function _mmRenderThroughput(')}
      ${cut('async function mmCheckThroughput()')}
      return { run: mmCheckThroughput, render: _mmRenderThroughput };`,
   );
-  const api = factory(doc, fetchStub, encodeURIComponent);
+  const api = factory(doc, fetchStub, encodeURIComponent, escapeHtml);
   return { els, calls, run: api.run, render: api.render };
 }
 

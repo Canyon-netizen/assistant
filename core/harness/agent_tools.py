@@ -25,6 +25,7 @@ from urllib.parse import urljoin, urlsplit
 from core import paths
 from core.agent_permissions import _allowed_workspace_roots, _resolve_under_root, is_path_within_workspace
 from core.cli_agents import _kill_process_group, sanitize_subprocess_env
+from core.io_utils import atomic_text_write
 
 _MAX_READ_BYTES = 2 * 1024 * 1024
 _MAX_WRITE_BYTES = 512 * 1024
@@ -106,20 +107,7 @@ def _resolve_agent_path(
 
 
 def _atomic_write_text(target: Path, content: str) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".agent_write_", suffix=".tmp", dir=str(target.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
-            fh.write(content)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_name, target)
-    except Exception:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
+    atomic_text_write(target, content, newline="")
 
 
 class FileObservationTracker:

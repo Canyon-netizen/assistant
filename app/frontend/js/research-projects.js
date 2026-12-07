@@ -21,7 +21,7 @@
     {workflow:'metric_freeze_and_human_eval',short_label:'指标冻结与盲评包',icon:'📏'},
     {workflow:'workspace_handoff_pack',short_label:'生成交接包',icon:'📦'},
   ];
-  const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const esc = value => escapeHtml(value);
   const el=id=>document.getElementById('rp-'+id);
   const live=()=>host && document.getElementById('research-project-workbench')===host;
   const validId=id=>typeof id==='string'&&/^[a-f0-9]{32}$/.test(id);

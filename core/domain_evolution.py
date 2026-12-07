@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from core import multi_option, paths, token_efficiency, usage_analytics
 from core.academic_prompts import ACADEMIC_TASK_PROFILES
+from core.time_utils import utc_now_iso_microseconds as _now
 
 ALLOWED_NAV_IDS = (
     "act-home", "act-discovery", "act-papers", "act-chat", "act-projects",
@@ -584,10 +585,6 @@ _DEFAULT_WIDGETS = [
 
 def _factory_spec() -> WorkspaceHarnessSpec:
     return sanitize_harness_spec({"widgets": _DEFAULT_WIDGETS})
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
 @dataclass

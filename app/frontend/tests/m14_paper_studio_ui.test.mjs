@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {Element} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const API = '/api/paper-studio/manuscripts';
 const PROJECT = 'pr-1';
 const FIRST = API + '/ms_one';
@@ -84,7 +85,7 @@ function harness(answer = () => undefined) {
     confirms.push(message);
     return window.acceptDiscard;
   }, acceptDiscard: false};
-  const context = vm.createContext({
+  const context = ensureUtilInContext(vm.createContext({
     window, document, AbortController,
     URL: {
       createObjectURL: blob => {
@@ -112,7 +113,7 @@ function harness(answer = () => undefined) {
       if (url.endsWith('/audit')) return ok({audit: resultAudit()});
       throw new Error('Unexpected request: ' + url);
     },
-  });
+  }));
   vm.runInContext(source, context);
   const api = window.PaperStudio;
   const el = id => document.getElementById('ps-' + id);

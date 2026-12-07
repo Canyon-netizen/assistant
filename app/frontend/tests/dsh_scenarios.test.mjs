@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { Element } from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 const html = read('../index.html');
 const shellCss = read('../css/research-shell.css');
@@ -41,7 +42,7 @@ test('DshScenarios 挂载精选/科研/办公分类，持久化选择并保留�
   };
   window.window = window;
 
-  vm.runInNewContext(read('../js/dsh-scenarios.js'), window);
+  vm.runInContext(read('../js/dsh-scenarios.js'), ensureUtilInContext(window));
   const api = window.DshScenarios;
   assert.ok(api);
 

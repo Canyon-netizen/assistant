@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import ast
 import re
 import subprocess
 from pathlib import Path
@@ -130,3 +131,100 @@ def test_feedback_stores_do_not_collide() -> None:
 
     assert ob_fb.STATE_FILE.name != msg_fb.FEEDBACK_FILE.name
     assert ob_fb.STATE_FILE.resolve() != msg_fb.FEEDBACK_FILE.resolve()
+
+
+def _tracked_files_under(prefix: str, suffixes: tuple[str, ...]) -> list[str]:
+    out = subprocess.check_output(["git", "-C", str(ROOT), "ls-files"], text=True)
+    return [
+        rel
+        for rel in out.splitlines()
+        if rel.startswith(prefix) and rel.endswith(suffixes) and (ROOT / rel).is_file()
+    ]
+
+
+def test_frontend_escape_html_is_single_source() -> None:
+    """除 util.js 外，禁止在前端 JS/HTML 中重复定义 escapeHtml 或手写 esc 转义。"""
+    dup_escape_html_re = re.compile(
+        r"^\s*(?:function\s+escapeHtml\s*\(|(?:const|let|var)\s+escapeHtml\s*=)",
+        re.M,
+    )
+    dup_esc_entity_re = re.compile(
+        r"^\s*(?:function\s+esc\s*\(|(?:const|let|var)\s+esc\s*=)[^\n]*(?:\n[^\n]*){0,4}&amp;",
+        re.M,
+    )
+    bad: list[str] = []
+    for rel in _tracked_files_under("app/frontend/", (".js", ".html")):
+        if rel == "app/frontend/js/util.js" or rel.startswith(("app/frontend/tests/", "app/frontend/vendor/")):
+            continue
+        txt = (ROOT / rel).read_text(encoding="utf-8", errors="replace")
+        if dup_escape_html_re.search(txt) or dup_esc_entity_re.search(txt):
+            bad.append(rel)
+    assert not bad, f"发现重复定义 escapeHtml/esc HTML 转义实现（请复用 util.js）: {bad}"
+
+
+def test_frontend_toast_dispatcher_is_single_source() -> None:
+    """除宿主组件外，禁止各前端模块重复手写 ResearchShell/Chat toast 分发器。"""
+    skip = {
+        "app/frontend/js/util.js",
+        "app/frontend/js/chat.js",
+        "app/frontend/js/research-shell.js",
+        "app/frontend/js/error.js",
+    }
+    dup_toast_re = re.compile(
+        r"^\s*(?:function\s+(?:toast|_showToast)\s*\(|(?:const|let|var)\s+(?:toast|_showToast)\s*=)[^\n]*(?:\n[^\n]*){0,4}(?:ResearchShell\?\.\s*toast|Chat\s*(?:\?\.)?\.\s*toast)",
+        re.M,
+    )
+    bad: list[str] = []
+    for rel in _tracked_files_under("app/frontend/js/", (".js",)):
+        if rel in skip:
+            continue
+        txt = (ROOT / rel).read_text(encoding="utf-8", errors="replace")
+        if dup_toast_re.search(txt):
+            bad.append(rel)
+    assert not bad, f"发现重复手写 toast 分发器（请复用 util.js::notifyToast）: {bad}"
+
+
+def test_util_js_is_first_script_in_index_html() -> None:
+    """index.html 的第一个 /static/js/ 外部脚本必须是 /static/js/util.js。"""
+    index_html = (ROOT / "app/frontend/index.html").read_text(encoding="utf-8")
+    srcs = [s for s in re.findall(r'<script[^>]+src="([^"]+)"', index_html) if s.startswith("/static/js/")]
+    assert srcs, "index.html 未找到 /static/js/ 外部脚本"
+    assert srcs[0] == "/static/js/util.js", (
+        f"index.html 首个 /static/js/ 脚本应为 /static/js/util.js，实际为 {srcs[0]!r}"
+    )
+
+
+def test_backend_atomic_io_is_single_source() -> None:
+    """除 core/io_utils.py 与 core/file_io.py 外，禁止在生产代码重新实现原子临时文件写入。"""
+    target_names = {
+        "atomic_json_write",
+        "_atomic_write_json",
+        "_atomic_write_text",
+        "_atomic_text",
+        "_atomic_write",
+    }
+    bad: list[str] = []
+    for rel in _tracked_prod_files():
+        if not rel.endswith(".py") or rel in {"core/io_utils.py", "core/file_io.py"}:
+            continue
+        txt = (ROOT / rel).read_text(encoding="utf-8", errors="replace")
+        try:
+            tree = ast.parse(txt, filename=rel)
+        except SyntaxError:
+            continue
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name in target_names:
+                has_raw_io = False
+                for c in ast.walk(node):
+                    if not isinstance(c, ast.Call):
+                        continue
+                    if isinstance(c.func, ast.Name) and c.func.id in {"mkstemp", "NamedTemporaryFile"}:
+                        has_raw_io = True
+                    elif isinstance(c.func, ast.Attribute):
+                        if c.func.attr in {"mkstemp", "NamedTemporaryFile"}:
+                            has_raw_io = True
+                        elif c.func.attr == "replace" and isinstance(c.func.value, ast.Name) and c.func.value.id == "os":
+                            has_raw_io = True
+                if has_raw_io:
+                    bad.append(f"{rel}:{node.name}")
+    assert not bad, f"发现重复实现原子文件写入（请复用 core.io_utils）: {bad}"

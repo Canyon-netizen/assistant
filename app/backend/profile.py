@@ -48,6 +48,8 @@ A-027 的隔离保证：
 from __future__ import annotations
 
 from app.backend.config import _safe_client_error
+from core.io_utils import atomic_text_write as _atomic_write_text
+from core.time_utils import local_now_iso_seconds as _now_iso
 
 import json
 import os
@@ -220,10 +222,6 @@ def _as_dict(model: Any) -> Dict[str, Any]:
         return {}
 
 
-def _now_iso() -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())
-
-
 def _snapshot_current_settings() -> Dict[str, Any]:
     """把当前 config 拍成快照（general + llm 两组）。失败则返回空组。"""
     try:
@@ -279,25 +277,6 @@ def _reset_group(target: Any) -> int:
         except Exception as _exc:
             logger.debug("Ignored error in %s: %s", __name__, _exc)
     return reset
-
-
-def _atomic_write_text(path: Path, text: str) -> None:
-    """同目录临时文件 + fsync + os.replace，避免半截激活标记文件。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_path, path)
-    except Exception:
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
 
 
 def _apply_to_current_config(profile: Dict[str, Any], reset: bool = True, *, strict: bool = False) -> int:

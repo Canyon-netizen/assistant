@@ -133,11 +133,7 @@
     return node;
   }
 
-  function toast(message) {
-    if (typeof window.ResearchShell?.toast === 'function') window.ResearchShell.toast(message);
-    else if (typeof window.Chat?.toast === 'function') window.Chat.toast(message, 'warn');
-    else window.showToast?.(message);
-  }
+  const toast = message => notifyToast(message, { chatTone: 'warn' });
 
   function runTask(target, method, ...args) {
     if (typeof target?.[method] !== 'function') throw new Error('模块暂未就绪');

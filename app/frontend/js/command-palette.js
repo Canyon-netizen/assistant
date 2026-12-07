@@ -10,9 +10,6 @@
   const isMac = /Macintosh|Mac OS X/.test(userAgent) && !/iPhone|iPad|iPod/.test(userAgent);
   const shortcut = key => isMac ? '⌘' + key : 'Ctrl ' + key;
   const el = id => document.getElementById(id);
-  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[char]);
   const searchIcon = '<svg class="ra-cmdk-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
     'stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.2"/>' +
     '<path d="m15.4 15.4 4.2 4.2"/></svg>';

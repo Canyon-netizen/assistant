@@ -35,10 +35,6 @@
   const DIRECTIONS = new Map([
     ['inbound', '接收'], ['outbound', '回复'], ['delivery', '发送'], ['push', '主动推送'], ['catchup', '离线补收'],
   ]);
-  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[char]);
-
   let root;
   let loaded = false;
   let dirty = false;
@@ -256,10 +252,7 @@
     return { channels };
   }
 
-  function formatTime(value) {
-    const date = new Date(typeof value === 'number' ? value * 1000 : value);
-    return value != null && Number.isFinite(date.getTime()) ? date.toLocaleString() : '—';
-  }
+  const formatTime = value => formatTimestamp(value, { fallback: '—' });
 
   function writeConnectors() {
     for (const { id } of CHANNELS) {

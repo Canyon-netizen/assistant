@@ -6,7 +6,7 @@ import logging
 import threading
 import time
 
-from core.file_io import atomic_json_write
+from core.io_utils import atomic_json_write, read_json_object
 from core.paths import data_root
 
 DEFAULT_CATCHUP_WINDOW_SEC = 86400
@@ -17,14 +17,10 @@ logger = logging.getLogger(__name__)
 
 
 def _read_object(path):
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError, RecursionError):
-        logger.warning("无法读取飞书补拉状态文件 %s", path.name)
-        return {}
-    return value if isinstance(value, dict) else {}
+    return read_json_object(
+        path,
+        on_error=lambda _exc: logger.warning("无法读取飞书补拉状态文件 %s", path.name),
+    )
 
 
 def parse_create_time_ms(value) -> int:

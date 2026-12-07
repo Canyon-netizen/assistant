@@ -21,7 +21,7 @@
     rebuttal:'先整理最影响结论的审稿意见和补证据顺序',
     framing:'先写清一个可验证的问题和研究边界'
   };
-  const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const esc = value => escapeHtml(value);
   const id = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
   const BLOG_INGEST_LABEL = '＋ 抓取全文并建向量';
   const BLOG_INGEST_PENDING = '正在抓取并建向量…';

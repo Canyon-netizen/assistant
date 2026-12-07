@@ -28,6 +28,7 @@ import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -78,7 +79,8 @@ export function loadPapers() {
     Event: function () {}, CustomEvent: function () {}, KeyboardEvent: function () {},
   };
   win.window = win; win.self = win; win.globalThis = win;
-  vm.runInContext(PAPERS_JS, vm.createContext(win), { filename: 'papers.js' });
+  const ctx = ensureUtilInContext(win);
+  vm.runInContext(PAPERS_JS, ctx, { filename: 'papers.js' });
   return win;
 }
 

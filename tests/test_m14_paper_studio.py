@@ -470,8 +470,9 @@ def test_windows_lock_uses_fixed_byte_and_releases_after_failed_transaction(clie
         assert os.fstat(fd).st_size >= 1
         calls.append((mode, count))
 
-    monkeypatch.setattr(studio, "fcntl", None)
-    monkeypatch.setattr(studio, "msvcrt", SimpleNamespace(LK_LOCK=1, LK_UNLCK=2, locking=locking))
+    from core import io_utils
+    monkeypatch.setattr(io_utils, "fcntl", None)
+    monkeypatch.setattr(io_utils, "msvcrt", SimpleNamespace(LK_LOCK=1, LK_UNLCK=2, locking=locking))
     url, row = create(client)
     assert (tmp_path / "paper_studio" / "manuscripts.lock").read_bytes() == b"\0"
     assert client.delete(url, params={"expected_revision": 2}).status_code == 409

@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {Element} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 const reporterSource = read('../js/github-issue-reporter.js');
 const qccSource = read('../js/quota-command-center.js');
@@ -75,7 +76,7 @@ test('GitHubIssueReporter 展示提交模式、支持直连创建与降级草稿
   const window = {};
   const navigator = {clipboard: {async writeText(text) { copies.push(text); }}};
 
-  vm.runInNewContext(reporterSource, {
+  vm.runInContext(reporterSource, ensureUtilInContext({
     window, document, navigator, FormData: FakeFormData, URL,
     async fetch(url, init = {}) {
       requests.push({url, method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null, init});
@@ -108,7 +109,7 @@ test('GitHubIssueReporter 展示提交模式、支持直连创建与降级草稿
       }
       throw new Error('意外请求: ' + url);
     },
-  });
+  }));
 
   await window.GitHubIssueReporter.open({trigger, title: '飞书定时任务异常', description: '早上 9 点未触发推送'});
   assert.equal(window.GitHubIssueReporter.getState().open, true);
@@ -155,7 +156,7 @@ test('QuotaCommandCenter 定时任务表单支持 daily_work_briefing 并提交�
   const window = {navigator: {clipboard: {async writeText() {}}}};
   const requests = [];
 
-  vm.runInNewContext(qccSource, {
+  vm.runInContext(qccSource, ensureUtilInContext({
     window, document, AbortController, URLSearchParams,
     async fetch(url, init = {}) {
       const body = init.body ? JSON.parse(init.body) : null;
@@ -168,7 +169,7 @@ test('QuotaCommandCenter 定时任务表单支持 daily_work_briefing 并提交�
       }
       return okJson({status: 'ok'});
     },
-  });
+  }));
 
   await window.QuotaCommandCenter.open({initialTab: 'schedules'});
   const modal = document.getElementById('quota-command-modal');

@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {Element, walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const graphSource = readFileSync(new URL('../js/workflow-graph.js', import.meta.url), 'utf8');
 const clientSource = readFileSync(new URL('../js/workflow-client.js', import.meta.url), 'utf8');
 const definitions = '/api/workflows/definitions/';
@@ -34,7 +35,7 @@ async function harness({withGraph = true, respond, confirm, timers = {setTimeout
   document.createElementNS = (_, tag) => new Element(tag);
   const activity = new Element(), window = {confirm, addEventListener:(type, handler) => activity.addEventListener(type, handler)};
   const calls = [];
-  const context = vm.createContext({
+  const context = ensureUtilInContext(vm.createContext({
     window, document, console, Event, AbortController, ...timers,
     async fetch(url, options = {}) {
       const method = options.method || 'GET', body = options.body ? JSON.parse(options.body) : null;
@@ -55,7 +56,7 @@ async function harness({withGraph = true, respond, confirm, timers = {setTimeout
       if (url === '/api/workflows/runs/saved') return response({name:custom, status:'ok', steps:[]});
       throw new Error('意外请求 ' + url);
     },
-  });
+  }));
   if (withGraph) vm.runInContext(graphSource, context);
   vm.runInContext(clientSource, context);
   await document.emit('DOMContentLoaded');

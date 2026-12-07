@@ -29,6 +29,7 @@ import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const PAPERS_JS = readFileSync(join(HERE, '..', 'js', 'papers.js'), 'utf8');
@@ -259,7 +260,8 @@ export function loadPapersDom(routes, opts) {
     AbortController,
   };
   win.window = win; win.self = win; win.globalThis = win;
-  vm.runInContext(PAPERS_JS, vm.createContext(win), { filename: 'papers.js' });
+  const ctx = ensureUtilInContext(win);
+  vm.runInContext(PAPERS_JS, ctx, { filename: 'papers.js' });
   if (!win.Papers) throw new Error('papers.js 没有挂出 window.Papers —— 判据装置失效');
 
   return {

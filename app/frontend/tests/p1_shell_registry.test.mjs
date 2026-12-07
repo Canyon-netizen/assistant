@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
 import { Element, walk } from './helpers/workflow-dom.mjs';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 const ids = items => Array.from(items, item => item.id);
@@ -76,6 +77,7 @@ function sandbox() {
     },
   });
   context.window = context;
+  ensureUtilInContext(context);
 
   function add(id, tag = 'div') {
     const node = document.createElement(tag);

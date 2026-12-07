@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {Element,walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source=readFileSync(process.env.PROJECT_PAPERS_SOURCE||new URL('../js/project-papers.js',import.meta.url),'utf8');
 const matrixSource=readFileSync(new URL('../js/paper-matrix.js',import.meta.url),'utf8');
 const meetingSource=readFileSync(new URL('../js/group-meeting.js',import.meta.url),'utf8');
@@ -32,7 +33,7 @@ async function harness(initial=[item()],override=()=>null,full=false,withMatrix=
   const receipts=new Map(),calls=[],changes=[],opens=[],panels=[],clipboard=[];
   let sequence=0;
   const window={ProjectPlans:{remember(){},mount(){}},Papers:{openPanel:async()=>panels.push(true),openPaper:async key=>opens.push(key)},addEventListener(){}};
-  const ctx=vm.createContext({window,document:doc,console,AbortController,...timers,Date,
+  const ctx=ensureUtilInContext(vm.createContext({window,document:doc,console,AbortController,...timers,Date,
     URL, navigator:{clipboard:{writeText:async text=>clipboard.push(text)}},
     crypto:{randomUUID:()=>String(++sequence).padStart(32,'0')},
     fetch:async(url,options={})=>{
@@ -59,7 +60,7 @@ async function harness(initial=[item()],override=()=>null,full=false,withMatrix=
       if(url.startsWith('/api/proactive'))return response({status:'ok',tasks:[]});
       if(url.startsWith('/api/research-projects/'))return response({status:'ok',project:projects.get(url.split('/')[3])});
       throw Error('unexpected '+url);
-    }});
+    }}));
   if (withMatrix) {
     doc.createElement = tag => new Element(tag);
     doc.createTextNode = text => {
@@ -933,13 +934,13 @@ function discoveryHarness(respond) {
   const window={
     ProjectWorkbench:{refreshList:async()=>refreshes.push(true),open:async id=>opened.push(id)},
   };
-  vm.runInContext(discoverySource, vm.createContext({
+  vm.runInContext(discoverySource, ensureUtilInContext(vm.createContext({
     document:doc, window, URL, navigator:{clipboard:{writeText:async text=>copies.push(text)}},
     fetch:async(url,options)=>{
       calls.push([url, JSON.parse(options.body)]);
       return respond(url);
     },
-  }));
+  })));
   const byId=id=>doc.getElementById('discovery-'+id);
   const actions=()=>walk(host).filter(node=>node.dataset.discoveryAction);
   return {host,window,calls,copies,refreshes,opened,byId,actions};

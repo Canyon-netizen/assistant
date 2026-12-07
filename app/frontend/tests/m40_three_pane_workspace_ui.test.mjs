@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {Element, walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 const html = read('../index.html');
 const fragment = (tag, id) => html.match(new RegExp(`<${tag} id="${id}"[^>]*>[\\s\\S]*?</${tag}>`))[0];
@@ -47,7 +48,7 @@ export function harness({width = 1200, stored, fail, activeProjects = [], sessio
     },
   };
   window.window = window;
-  vm.runInNewContext(read('../js/workspace-overview.js'), window);
+  vm.runInContext(read('../js/workspace-overview.js'), ensureUtilInContext(window));
   window.WorkspaceOverview.init();
   return {api: window.WorkspaceOverview, document, el, calls, requests, storage,
     project(value) { project = value; },

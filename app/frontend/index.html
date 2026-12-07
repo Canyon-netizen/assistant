@@ -661,9 +661,9 @@
   <script>
     window.RA_MOUNT_ONLY = ['onboarding', 'settings', 'settings-shortcuts', 'model-manager', 'personal-memory', 'profile-select'];
   </script>
+  <script src="/static/js/util.js" defer></script>
   <script src="/static/js/assembler.js" defer></script>
 
-  <script src="/static/js/util.js" defer></script>
   <script src="/static/js/icon-system.js" defer></script>
   <script src="/static/js/shell-registry.js" defer></script>
   <script src="/static/js/module-catalog.js" defer></script>
@@ -760,13 +760,6 @@
   <script src="/static/js/quick-guide.js" defer></script>
   <script src="/static/js/app.js" defer></script>
   <script>
-    // 工具
-    function escapeHtml(s) {
-      return String(s || '').replace(/[&<>"']/g, c => ({
-        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-      }[c]));
-    }
-
     // 快捷切换在白天与黑夜间往返。
     function cycleTheme() {
       if (window.Appearance?.toggleDayNight) return window.Appearance.toggleDayNight();

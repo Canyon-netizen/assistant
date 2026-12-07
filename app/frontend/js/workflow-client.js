@@ -299,12 +299,6 @@
   let _detailRequest = 0;
   const RUN_LABEL = { pending: '等待执行', running: '执行中', ok: '执行完成', partial: '部分完成', failed: '执行失败', interrupted: '运行中断' };
 
-  function escapeHtml(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
-      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-    }[c]));
-  }
-
   function el(id) { return document.getElementById(id); }
 
   const FLOW_NODE_TYPE = {skill:'🧪 插件', prompt:'✨ AI 推理', human:'🛑 人工拍板', agent:'🤖 代理', bridge:'📤 投递'};
@@ -1611,11 +1605,7 @@
     return ({ ok: '✅', failed: '❌', skipped: '⏭️', pending: '⏳', running: '▶' })[s] || '·';
   }
 
-  function _showToast(msg, kind) {
-    // 复用 chat.js 已有 toast(若在);否则最简 inline
-    if (window.Chat && Chat.toast) return Chat.toast(msg, kind);
-    if (typeof alert === 'function') alert(msg);
-  }
+  const _showToast = (msg, kind) => notifyToast(msg, { type: kind, prefer: 'chat', fallbackAlert: true });
 
   const NEW_DEFINITION = `name: custom_workflow
 description: 实验单位换算示例，可改成自己的科研流程

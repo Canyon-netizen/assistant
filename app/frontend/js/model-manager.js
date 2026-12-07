@@ -551,8 +551,6 @@ function _mmRenderThroughput(data) {
   const box = document.getElementById('mm-throughput-box');
   if (!box) return;
   const m = data.measured || {};
-  const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g,
-    c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
   const rows = [];
   if (m.decode_tps !== null && m.decode_tps !== undefined) {
@@ -605,7 +603,7 @@ function _mmRenderThroughput(data) {
   h += '<div style="display:grid;grid-template-columns:auto 1fr;gap:3px 12px;'
     + 'font-size:12px;margin-bottom:8px">';
   rows.forEach(([k, v]) => {
-    h += '<div style="opacity:.7">' + esc(k) + '</div><div>' + esc(v) + '</div>';
+    h += '<div style="opacity:.7">' + escapeHtml(k) + '</div><div>' + escapeHtml(v) + '</div>';
   });
   h += '</div>';
 
@@ -615,9 +613,9 @@ function _mmRenderThroughput(data) {
     h += '<div class="mm-note">⚠ API 读不到（不是「没有」，是查不到）</div>';
     h += '<div style="font-size:12px;opacity:.85;margin-bottom:8px">';
     unk.forEach(u => {
-      h += '<div style="margin-bottom:3px">· <b>' + esc(u.label) + '</b>'
-        + '：只能在 <code>' + esc(u.env) + '</code> 启动时定 —— '
-        + esc(u.why) + '</div>';
+      h += '<div style="margin-bottom:3px">· <b>' + escapeHtml(u.label) + '</b>'
+        + '：只能在 <code>' + escapeHtml(u.env) + '</code> 启动时定 —— '
+        + escapeHtml(u.why) + '</div>';
     });
     h += '</div>';
   }
@@ -626,9 +624,9 @@ function _mmRenderThroughput(data) {
   if (adv.length) {
     h += '<div class="mm-note">建议</div><div style="font-size:12px">';
     adv.forEach(a => {
-      h += '<div style="margin-bottom:5px">· <b>' + esc(a.title) + '</b>'
-        + '<br><span style="opacity:.8">　' + esc(a.why) + '</span>'
-        + (a.how ? '<br><span style="opacity:.8">　怎么做：' + esc(a.how) + '</span>' : '')
+      h += '<div style="margin-bottom:5px">· <b>' + escapeHtml(a.title) + '</b>'
+        + '<br><span style="opacity:.8">　' + escapeHtml(a.why) + '</span>'
+        + (a.how ? '<br><span style="opacity:.8">　怎么做：' + escapeHtml(a.how) + '</span>' : '')
         + '</div>';
     });
     h += '</div>';

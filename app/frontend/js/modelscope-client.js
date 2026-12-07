@@ -674,15 +674,9 @@
 
   // ── 工具 ──
 
-  function toast(msg, type) {
-    if (typeof showToast === 'function') showToast(msg, { type: type || 'info' });
-  }
+  const toast = (msg, type) => showToast(msg, { type: type || 'info' });
 
-  function esc(s) {
-    return String(s == null ? '' : s)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-  }
+  const esc = value => escapeHtml(value);
 
   function fmtNum(n) {
     const v = Number(n) || 0;

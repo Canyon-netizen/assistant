@@ -28,7 +28,9 @@ if __package__ in (None, ""):
 
 from core import cli_agents, paper_scoring, paths, quota_command_center as center, usage_analytics
 from core.file_io import atomic_json_write
+from core.io_utils import atomic_text_write
 from core.runtime_relay_client import redact_relay_secrets
+from core.time_utils import local_aware_now_iso as _now
 from db.arxiv_source import base_arxiv_id
 
 POOL = "antigravity_other"
@@ -75,10 +77,6 @@ PAPER_LENSES = (
     ("evaluation_audit", "审计对照、指标和可复现性，提出最省成本的评价补充。"),
     ("project_transfer", "分析适用边界和与项目的迁移条件，设计可证伪的迁移假设。"),
 )
-
-
-def _now():
-    return datetime.now().astimezone().isoformat()
 
 
 def _reset_at(value):
@@ -636,18 +634,8 @@ class AntigravityTaskQueue:
 
 
 def _atomic_text(path, text):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, encoding="utf-8", newline="\n", mode="w",
-                                     delete=False) as handle:
-        temporary = Path(handle.name)
-        try:
-            handle.write(text.replace("\r\n", "\n").replace("\r", "\n").rstrip() + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-            handle.close()
-            os.replace(temporary, path)
-        finally:
-            temporary.unlink(missing_ok=True)
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n").rstrip() + "\n"
+    atomic_text_write(path, normalized, newline="\n")
 
 
 @contextmanager

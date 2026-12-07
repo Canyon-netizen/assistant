@@ -34,9 +34,6 @@
     library_cluster: '文献聚类综述',
   };
   const trackLabel = (key, data) => data?.knowledge_summary?.track_labels?.[key] || TRACK_LABELS[key] || key;
-  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[char]);
   const list = value => Array.isArray(value) ? value : [];
   const metric = (value, suffix = '') => Number.isFinite(value)
     ? escapeHtml(value.toLocaleString('zh-CN', {maximumFractionDigits: 1})) + suffix : '—';

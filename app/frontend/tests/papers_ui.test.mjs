@@ -19,6 +19,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { getUtilExports } from './helpers/load-util.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PAPERS_JS = join(HERE, '..', 'js', 'papers.js');
@@ -31,13 +32,14 @@ const PAPERS_SRC = readFileSync(PAPERS_JS, 'utf8');
 
 function loadPapers(fakeWindow = {}, fakeDocument = undefined) {
   const src = readFileSync(PAPERS_JS, 'utf8');
+  const { escapeHtml, notifyToast } = getUtilExports();
   // 传 window/document/fetch/globalThisLike 名字;IIFE 末尾会挂到我们给的 window 上
   const factory = new Function(
-    'window', 'document', 'fetch', 'console',
+    'window', 'document', 'fetch', 'console', 'escapeHtml', 'notifyToast',
     `${src}\n;return window.Papers;`
   );
   const w = fakeWindow;
-  const P = factory(w, fakeDocument, w.fetch, w.console || console);
+  const P = factory(w, fakeDocument, w.fetch, w.console || console, escapeHtml, notifyToast);
   if (!P) throw new Error('papers.js 没有挂出 window.Papers');
   return { Papers: P, win: w };
 }
@@ -744,11 +746,12 @@ function makeWorld({ skills = [], infos = {}, streamChunks = null, papers = null
 function bootWorld(opts) {
   const w = makeWorld(opts);
   const src = readFileSync(PAPERS_JS, 'utf8');
-  const factory = new Function('window', 'document', 'fetch', 'console',
+  const { escapeHtml, notifyToast } = getUtilExports();
+  const factory = new Function('window', 'document', 'fetch', 'console', 'escapeHtml', 'notifyToast',
     `${src}\n;return window.Papers;`);
   w.win.document = w.doc;
   w.win.Event = w.win.Event;
-  const Papers = factory(w.win, w.doc, w.win.fetch, console);
+  const Papers = factory(w.win, w.doc, w.win.fetch, console, escapeHtml, notifyToast);
   w.doc.domReady.forEach((f) => f());          // 触发 boot()
   return { ...w, Papers };
 }
@@ -1010,10 +1013,11 @@ test('DOM 接线', '★ 顺序陷阱:keydown 必须在 DOMContentLoaded 之前�
   //   语义是"回车按普通消息发送"（候选列表文案里就写着这句）。
   //   本用例要钉的是**注册顺序**，不是"空注册表"这个边角，所以给真实注册表。
   const w = makeWorld({ skills: [{ name: 'arxiv_search', category: 'research' }] });
-  const factory = new Function('window', 'document', 'fetch', 'console',
+  const { escapeHtml, notifyToast } = getUtilExports();
+  const factory = new Function('window', 'document', 'fetch', 'console', 'escapeHtml', 'notifyToast',
     `${PAPERS_SRC}\n;return window.Papers;`);
   w.win.document = w.doc;
-  const Papers = factory(w.win, w.doc, w.win.fetch, console);
+  const Papers = factory(w.win, w.doc, w.win.fetch, console, escapeHtml, notifyToast);
   const input = w.doc.els.input;
   ok(input.listeners.keydown && input.listeners.keydown.length === 1,
     '脚本执行完（还没跑 DOMContentLoaded）就该已绑上 keydown');

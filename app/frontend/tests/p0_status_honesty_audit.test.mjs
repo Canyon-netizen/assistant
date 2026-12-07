@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {Element} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source = name => readFileSync(new URL('../js/' + name + '.js', import.meta.url), 'utf8');
 const json = (data, status = 200) => ({ok: status >= 200 && status < 300, status, json: async () => data});
 const timing = {checked_at: 1700000000, age_seconds: 2, ttl_seconds: 90};
@@ -28,10 +29,10 @@ function browser(markup, fetch = url => assert.fail('意外请求 ' + url)) {
   document.getElementById = id => document.querySelector('#' + id);
   document.createElement = tag => new Element(tag);
   const window = {addEventListener() {}};
-  const context = vm.createContext({
+  const context = ensureUtilInContext(vm.createContext({
     window, document, fetch, AbortController, URLSearchParams, console,
     setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {},
-  });
+  }));
   return {
     document, window,
     run: (name, code = source(name)) => vm.runInContext(code, context, {filename: name + '.js'}),

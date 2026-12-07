@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { Element } from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const readJs = name => readFileSync(new URL('../js/' + name + '.js', import.meta.url), 'utf8');
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
@@ -90,7 +91,7 @@ test('BrainstormStudio 支持思维脑图 ⇄ 大纲列表双视图切换及发�
     },
   };
   win.window = win;
-  const ctx = vm.createContext(win);
+  const ctx = ensureUtilInContext(vm.createContext(win));
   vm.runInContext(readJs('brainstorm-canvas'), ctx);
 
   const opened = await win.BrainstormStudio.open({ projectId: 'a'.repeat(32), projectTitle: 'coding world model' });
@@ -143,7 +144,7 @@ test('当功能模块开关关闭 brainstorm_mindmap 时拒绝打开并友好提
     fetch: async () => ({ ok: true, json: async () => ({ status: 'ok', maps: [] }) }),
   };
   win.window = win;
-  const ctx = vm.createContext(win);
+  const ctx = ensureUtilInContext(vm.createContext(win));
   vm.runInContext(readJs('brainstorm-canvas'), ctx);
 
   const ok = await win.BrainstormStudio.open({ projectId: '' });

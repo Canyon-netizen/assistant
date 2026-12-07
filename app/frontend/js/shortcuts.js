@@ -120,16 +120,6 @@
     return isMac() ? 'mac' : 'other';
   }
 
-  /** HTML 转义（所有插入 innerHTML 的用户数据都必须过这里） */
-  function escapeHtml(str) {
-    return String(str === undefined || str === null ? '' : str)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
-
   /** 元素是否为可输入区域（在里面应放行打字） */
   function isEditable(el) {
     if (!el || !el.tagName) return false;
@@ -586,7 +576,7 @@
     defaults: DEFAULT_SHORTCUTS,
     isMac: isMac,
     getPlatform: getPlatform,
-    escapeHtml: escapeHtml,
+    escapeHtml: value => escapeHtml(value),
     isEditable: isEditable,
     normalizeKeyName: normalizeKeyName,
     eventToShortcut: eventToShortcut,

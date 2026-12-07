@@ -105,10 +105,6 @@
   let initialized = false;
 
   const el = id => document.getElementById(id);
-  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[c]);
-
   function formatBytes(bytes) {
     const num = Number(bytes);
     if (!Number.isFinite(num) || num <= 0) return '';

@@ -1,7 +1,6 @@
 /* 输出模板中心：左右分栏原生弹窗，零外部依赖，兼容明暗主题。 */
 (() => {
   'use strict';
-  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const copy = value => JSON.parse(JSON.stringify(value));
   const names = ['title_template', 'empty_placeholder', 'style_instructions', 'footer_note'];
 

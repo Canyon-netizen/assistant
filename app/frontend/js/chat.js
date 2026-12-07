@@ -184,18 +184,6 @@ const Chat = (() => {
     return list.length;
   }
 
-  // HTML escape(模块自含,不再依赖 inline <script> 的全局定义)
-  function escapeHtml(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
-      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-    }[c]));
-  }
-
-  // 暴露给 inline <script> 复用(避免重复定义)
-  if (typeof window !== 'undefined' && typeof window.escapeHtml !== 'function') {
-    window.escapeHtml = escapeHtml;
-  }
-
   // ============ Markdown 渲染 ============
   // 注意: <thinking>...</thinking> 块会自动折叠(Cursor 风格)
 
@@ -2284,14 +2272,7 @@ const Chat = (() => {
   }
 
   function formatTime(ts) {
-    if (!ts) return '';
-    const d = new Date(ts);
-    const diff = (new Date() - d) / 1000;
-    if (diff < 60) return '刚刚';
-    if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
-    if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
-    if (diff < 86400 * 7) return `${Math.floor(diff / 86400)} 天前`;
-    return d.toLocaleDateString();
+    return formatRelativeTime(ts);
   }
 
   // ── 联网搜索 ──

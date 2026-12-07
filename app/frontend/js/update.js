@@ -4,9 +4,7 @@ const AppUpdater = {
   release_url: '', latestInfo: null, lastCheckedAt: null,
 };
 (function () {
-  AppUpdater._esc = value => typeof window.escapeHtml === 'function'
-    ? window.escapeHtml(String(value ?? ''))
-    : String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  AppUpdater._esc = value => escapeHtml(value);
 })();
 function syncUpdateSwitches(enabled) {
   ['settings-auto-update', 'about-auto-update'].forEach(id => {

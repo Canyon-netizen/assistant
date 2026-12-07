@@ -4,9 +4,10 @@ import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {Element,walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source=readFileSync(new URL('../js/paper-card.js',import.meta.url),'utf8');
 function render(paper,opts) {
-  const window={};vm.runInNewContext(source,{window});
+  const window={};vm.runInContext(source, ensureUtilInContext({window}));
   const html=window.PaperCard.html(paper,opts),dom=new Element();dom.innerHTML=html;
   return {html,dom,text:dom.textContent};
 }

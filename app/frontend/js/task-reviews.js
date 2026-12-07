@@ -6,7 +6,7 @@
   const CURRENT={unchanged:'未变化',changed:'已变化',missing:'已不存在',unavailable:'不可读取'};
   const FILE={ready:'可读非空',empty:'空文件',missing:'缺失',oversize:'超出读取上限',unstable:'读取时变化',unavailable:'不可读',unchanged:'内容未变化',changed:'内容已变化'};
   const stores=new Map();let host=null,tid='',epoch=0;
-  const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const esc = value => escapeHtml(value);
   const id=x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x);
   const live=()=>host&&document.getElementById('task-review-dialog')===host;
   const el=k=>host?.querySelector('[data-review-field="'+k+'"]');

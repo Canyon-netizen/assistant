@@ -42,9 +42,6 @@
     ['reject', ['✕ 拒绝并回收', '已拒绝并请求回收工作区。']],
   ]);
   const CANCELLABLE = new Set(['queued', 'running', 'waiting_approval', 'needs_attention']);
-  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[char]);
   const string = value => typeof value === 'string' ? value : '';
   const list = value => Array.isArray(value) ? value : [];
   const count = value => Number.isFinite(value) ? value.toLocaleString('zh-CN') : '—';
