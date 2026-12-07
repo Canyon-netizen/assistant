@@ -61,7 +61,9 @@ test('cursor tab rules are confined to the workbench tab bar', () => {
 });
 
 test('settings CSS is scoped, has one warning rule per selector, and preserves layout contracts', () => {
-  const style = settings.match(/<style\b[^>]*>([\s\S]*?)<\/style>/i)?.[1];
+  assert.doesNotMatch(settings, /<style\b/i, 'settings.html should not inline <style>');
+  assert.match(read('index.html'), /<link\s+rel="stylesheet"\s+href="\/static\/css\/settings\.css">/);
+  const style = read('css/settings.css');
   assert.ok(style, 'Missing settings styles');
   const rules = styleRules(style);
   const selectors = rules.flatMap(rule => rule.selectors);

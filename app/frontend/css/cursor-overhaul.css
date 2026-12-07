@@ -1,4 +1,5 @@
 /* 现有配色与按钮令牌之上的工作台视觉层。 */
+@layer overrides {
 :root {
   --cursor-hairline: color-mix(in srgb, var(--border) 68%, transparent);
   --cursor-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
@@ -1215,7 +1216,6 @@ dialog.ah-dialog::backdrop { opacity: 1; }
 }
 
 /* 专业工作台保活条：返回按钮、标签槽与多工作台快速切换器 */
-@layer overrides {
   #studio-keepalive-bar {
     overflow: visible;
     gap: 6px;
@@ -1355,7 +1355,6 @@ dialog.ah-dialog::backdrop { opacity: 1; }
     #studio-keepalive-bar { padding-inline: 8px; gap: 4px; }
     .ra-studio-switcher-btn { max-width: 44vw; overflow: hidden; text-overflow: ellipsis; }
   }
-}
 
 /* 对话视觉精修：操作浮层不参与历史元信息的宽度分配。 */
 #view-history { background: var(--bg-sidebar); border-inline-end: 1px solid var(--cursor-hairline); }
@@ -2474,8 +2473,4 @@ body.overview-collapsed #workspace-overview-toggle {
 #view-skills:has(#ra-asset-studio-host) > details.panel-body {
   display: none;
 }
-
-
-
-
-
+}

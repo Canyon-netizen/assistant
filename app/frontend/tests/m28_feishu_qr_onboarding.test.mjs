@@ -200,12 +200,13 @@ test('只在飞书卡片展示扫码入口，核对设置页结构与默认隐�
   assert.equal(h.node('status').getAttribute('role'), 'status');
   assert.equal(h.host.querySelectorAll('[data-im-action="feishu-qr-start"]').length, 1);
   const settings = read('../components/settings.html');
+  const settingsCss = read('../css/settings.css');
   assert.match(settings, /data-tab="im-bot">IM 机器人<\/button>\s*<button class="tab" data-tab="shortcuts"/);
   assert.match(settings, /class="settings-pane tab-panel" id="tab-im-bot">\s*<div id="im-bot-settings-root">/);
-  assert.match(settings, /--focus-ring/);
-  assert.match(settings, /\.im-qr-panel\[hidden\]\s*\{\s*display:\s*none\s*!important\s*;/);
-  assert.match(settings, /\.im-qr-frame\s*\{[^}]*background:\s*#fff;/);
-  for (const source of [settings, script, read('./m28_feishu_qr_onboarding.test.mjs')]) assert.ok(!source.includes('\r'));
+  assert.match(settingsCss, /--focus-ring/);
+  assert.match(settingsCss, /\.im-qr-panel\[hidden\]\s*\{\s*display:\s*none\s*!important\s*;/);
+  assert.match(settingsCss, /\.im-qr-frame\s*\{[^}]*background:\s*#fff;/);
+  for (const source of [settings, settingsCss, script, read('./m28_feishu_qr_onboarding.test.mjs')]) assert.ok(!source.includes('\r'));
 });
 
 test('加载后发起扫码，展示并复制官方授权链接，在途禁止重复发起', async () => {

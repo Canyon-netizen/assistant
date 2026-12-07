@@ -159,11 +159,12 @@ const readResponse = (path, { state = initial, configuration = config, events = 
 
 test('设置标签、可搜索面板和延迟脚本按要求装配，交付文件使用 LF', () => {
   const settings = read('../components/settings.html');
+  const settingsCss = read('../css/settings.css');
   assert.match(settings, /data-tab="im-bot">IM 机器人<\/button>\s*<button class="tab" data-tab="shortcuts"/);
   assert.match(settings, /class="settings-pane tab-panel" id="tab-im-bot">\s*<div id="im-bot-settings-root">/);
-  assert.match(settings, /--focus-ring/);
+  assert.match(settingsCss, /--focus-ring/);
   assert.match(read('../index.html'), /code-workbench\.js" defer><\/script>\s*<script src="\/static\/js\/im-bot-settings\.js" defer><\/script>/);
-  for (const name of ['../components/settings.html', '../index.html', '../js/im-bot-settings.js', './m13_im_bot_settings.test.mjs']) {
+  for (const name of ['../components/settings.html', '../css/settings.css', '../index.html', '../js/im-bot-settings.js', './m13_im_bot_settings.test.mjs']) {
     assert.ok(!readFileSync(new URL(name, import.meta.url)).includes(0x0d), name);
   }
 });

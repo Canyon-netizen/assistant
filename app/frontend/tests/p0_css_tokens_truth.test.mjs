@@ -26,7 +26,7 @@ const fontSizes = ['xs', 'sm', 'base', 'md', 'lg'].map(size => '--fs-' + size);
 const rootTokens = declarations(ruleBodies(theme, ':root').join(';'));
 
 test('theme.css owns dark, light, system-light and shared UI tokens', () => {
-  assert.match(theme, /(?:^|\})\s*:root\s*,\s*\[data-theme="dark"\]\s*\{/);
+  assert.match(theme, /(?:^|[{}])\s*:root\s*,\s*\[data-theme="dark"\]\s*\{/);
   assert.ok(ruleBodies(theme, '[data-theme="light"]').length, 'Explicit light theme');
   assert.match(theme, /@media\s*\(\s*prefers-color-scheme\s*:\s*light\s*\)\s*\{[^{}]*\[data-theme="system"\][^{}]*\{/);
 
@@ -76,7 +76,7 @@ test('font preferences update the root scale and the UI font used by html', () =
 });
 
 const auditedPaths = [
-  'theme.css', 'css/cursor.css', 'css/papers.css', 'components/settings.html',
+  'theme.css', 'css/cursor.css', 'css/papers.css', 'css/settings.css', 'components/settings.html',
   'components/model-manager.html', 'components/settings-shortcuts.html',
   'js/designer-client.js', 'js/workflow-client.js', 'js/paper-figure-studio.js', 'js/settings-search.js',
 ];

@@ -1,4 +1,5 @@
 /* 经典黑白、系统跟随与全局配色令牌。 */
+@layer tokens {
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
@@ -525,7 +526,9 @@
   --font-family: "Source Han Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-ui: var(--font-family);
 }
+}
 
+@layer base {
 html {
   font-family: var(--font-ui);
   font-size: var(--fs-base);
@@ -911,4 +914,5 @@ html {
 @keyframes shimmer {
   0% { background-position: 200% 0; }
   100% { background-position: -200% 0; }
+}
 }

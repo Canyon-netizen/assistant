@@ -10,7 +10,7 @@ const workbenches = [
   'submission-rebuttal', 'task-reviews',
 ];
 const auditedCss = [
-  'chat-blocks', 'studio-host', 'cursor-overhaul', 'research-shell', ...workbenches,
+  'chat-blocks', 'studio-host', 'settings', 'cursor-overhaul', 'research-shell', 'v2-workspace', ...workbenches,
 ];
 const layerOrder = 'reset, tokens, base, components, workbenches, overrides';
 
@@ -87,7 +87,7 @@ test('index.html preserves the cascade order and keeps styles external', () => {
     .filter(({ rel }) => rel?.toLowerCase().split(/\s+/).includes('stylesheet'))
     .map(({ href }) => href);
   assert.equal(stylesheets[0], '/static/css/layers.css');
-  for (const name of ['chat-blocks', 'studio-host']) {
+  for (const name of ['chat-blocks', 'studio-host', 'settings']) {
     const href = '/static/css/' + name + '.css';
     assert.equal(stylesheets.filter(link => link === href).length, 1, href);
   }
@@ -95,6 +95,7 @@ test('index.html preserves the cascade order and keeps styles external', () => {
     '/static/css/submission-rebuttal.css', '/static/css/cursor-overhaul.css',
   ]);
   assert.doesNotMatch(html, /<style\b/i);
+  assert.doesNotMatch(read('../components/settings.html'), /<style\b/i);
 });
 
 test('chat-blocks.css owns the component rules without duplicate search headers or errors', () => {
@@ -161,11 +162,20 @@ test('base and legacy sheets stay layered so universal reset never crushes @laye
     ['@layer reset', '@layer base'],
     'cursor.css must wrap universal reset in @layer reset and base rules in @layer base',
   );
-  for (const name of ['papers', 'claim-review', 'source-verification']) {
+  const themeBlocks = cssBlocks(stripComments(read('../theme.css')), 'theme.css');
+  assert.deepEqual(
+    themeBlocks.filter(block => block.depth === 0).map(block => block.head),
+    ['@layer tokens', '@layer base'],
+    'theme.css must wrap tokens in @layer tokens and base rules in @layer base',
+  );
+  for (const name of ['papers', 'claim-review', 'source-verification', 'settings']) {
     wrappedInLayer(css(name), name + '.css', 'components');
   }
-  for (const name of ['project-papers', 'research-shell']) {
+  for (const name of ['project-papers', 'research-shell', 'v2-workspace']) {
     wrappedInLayer(css(name), name + '.css', 'workbenches');
+  }
+  for (const name of ['cursor-overhaul', 'design-polish']) {
+    wrappedInLayer(css(name), name + '.css', 'overrides');
   }
 });
 

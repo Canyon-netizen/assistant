@@ -1,4 +1,5 @@
 /* Nexus v2.0 极简工作区、项目一体顶栏、Antigravity 权限胶囊与思维脑图样式 */
+@layer workbenches {
 
 .fm-module-hidden {
   display: none !important;
@@ -330,7 +331,7 @@
   border-radius: 10px;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
   padding: 6px;
-  z-index: 60;
+  z-index: var(--z-dropdown);
   display: grid;
   gap: 4px;
 }
@@ -1168,7 +1169,7 @@
   border: 1px solid var(--border);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.06);
   color: var(--fg);
-  z-index: 1200;
+  z-index: var(--z-toast);
   display: grid;
   gap: 8px;
   animation: v2ToastSlideIn 0.18s ease-out;
@@ -1254,4 +1255,5 @@
 }
 .v2-archive-toast-view:hover {
   background: var(--bg-hover);
+}
 }

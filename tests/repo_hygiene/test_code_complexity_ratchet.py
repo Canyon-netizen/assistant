@@ -275,3 +275,49 @@ def test_quota_time_window_is_single_source() -> None:
                 if isinstance(node.target, ast.Name) and node.target.id in const_names:
                     bad.append(f"{rel}:{node.target.id}")
     assert not bad, f"发现重复实现配额时间窗逻辑（请复用 core.quota.schedule）: {bad}"
+
+
+def _css_top_level_layer_blocks(rel: str) -> list[str]:
+    """提取 CSS 文件顶层块头（跳过注释与字符串），并校验花括号严格配对。"""
+    src = re.sub(r"/\*[\s\S]*?\*/", " ", (ROOT / rel).read_text(encoding="utf-8"))
+    stack: list[str] = []
+    top_heads: list[str] = []
+    start = 0
+    for m in re.finditer(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[{}]', src):
+        tok = m.group(0)
+        if tok == "{":
+            head = re.sub(r"\s+", " ", src[start:m.start()].strip())
+            if not stack:
+                top_heads.append(head)
+            stack.append(head)
+            start = m.end()
+        elif tok == "}":
+            assert stack, f"{rel} 存在多余右花括号"
+            stack.pop()
+            start = m.end()
+    assert not stack, f"{rel} 存在未闭合的 CSS 花括号"
+    return top_heads
+
+
+def test_settings_html_has_no_inline_style_and_css_layers_hold() -> None:
+    """settings.html 不得回流内联 <style>，且核心历史样式表必须严格归位 layers.css 声明层。"""
+    settings_html = (ROOT / "app/frontend/components/settings.html").read_text(encoding="utf-8")
+    assert not re.search(r"<style\b", settings_html, re.I), "settings.html 不允许内联 <style>（请写入 css/settings.css）"
+
+    settings_css = ROOT / "app/frontend/css/settings.css"
+    assert settings_css.is_file(), "缺少抽离后的 app/frontend/css/settings.css"
+
+    index_html = (ROOT / "app/frontend/index.html").read_text(encoding="utf-8")
+    links = re.findall(r'<link[^>]+href="(/static/css/settings\.css)"', index_html)
+    assert links == ["/static/css/settings.css"], f"index.html 应恰好外链一次 /static/css/settings.css，实际: {links}"
+
+    expected_layers = {
+        "app/frontend/theme.css": ["@layer tokens", "@layer base"],
+        "app/frontend/css/settings.css": ["@layer components"],
+        "app/frontend/css/v2-workspace.css": ["@layer workbenches"],
+        "app/frontend/css/cursor-overhaul.css": ["@layer overrides"],
+        "app/frontend/css/design-polish.css": ["@layer overrides"],
+    }
+    for rel, expected in expected_layers.items():
+        got = _css_top_level_layer_blocks(rel)
+        assert got == expected, f"{rel} 顶层 @layer 结构应为 {expected}，实际为 {got}"

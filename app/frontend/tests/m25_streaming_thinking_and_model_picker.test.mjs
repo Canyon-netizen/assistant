@@ -342,13 +342,14 @@ test('每次开启读取最新 provider，Anthropic 和 Ollama 保留原行为',
 
 test('设置的 hidden 规则覆盖 flex，检测按钮保持一个分组', () => {
   const html = read('components/settings.html');
-  assert.match(html, /\.llm-status\[hidden\],\s*#settings-modal \[hidden\]\s*\{\s*display: none !important;/);
-  assert.match(html, /\.llm-hidden\s*\{\s*display: none !important;/);
+  const css = read('css/settings.css');
+  assert.match(css, /\.llm-status\[hidden\],\s*#settings-modal \[hidden\]\s*\{\s*display: none !important;/);
+  assert.match(css, /\.llm-hidden\s*\{\s*display: none !important;/);
   assert.match(html, /<span class="llm-hint-actions">\s*<button[^>]+data-llm-action="test-current"[^>]*>[^<]*<\/button>\s*<button[^>]+data-llm-action="refresh-status"[^>]*>[^<]*<\/button>\s*<\/span>/);
 });
 
 test('M25 交付文件统一使用 LF', () => {
-  for (const path of ['components/settings.html', 'js/chat.js', 'css/cursor-overhaul.css',
+  for (const path of ['components/settings.html', 'css/settings.css', 'js/chat.js', 'css/cursor-overhaul.css',
     'tests/m25_streaming_thinking_and_model_picker.test.mjs']) {
     assert.doesNotMatch(read(path), /\r/, path);
   }
