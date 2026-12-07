@@ -319,7 +319,7 @@
       .qcc-table :is(th,td) { padding: 9px 10px; border-bottom: 1px solid var(--border); text-align: start; }
       .qcc-table th { color: var(--fg-dim); font-weight: 600; font-size: 11.5px; }
       .qcc-results { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
-      .qcc-results button { display: block; width: 100%; text-align: start; overflow-wrap: anywhere; }
+      #quota-command-modal .qcc-results button { display: block; width: 100%; text-align: start; overflow-wrap: anywhere; }
       .qcc-reader pre, .qcc-dispatch pre { max-height: 360px; overflow: auto; }
       #quota-command-modal summary { cursor: pointer; color: var(--fg-strong); }
       #quota-command-modal details:not(.qcc-policy-fold)[open] summary { margin-bottom: 10px; }
