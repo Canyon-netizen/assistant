@@ -5,7 +5,7 @@
   const STAGES = {literature:'文献调研',idea:'形成想法',idea_review:'想法评审',experiment:'实验与复现',writing:'论文写作',paper_review:'论文审稿',rebuttal:'审稿回复 (Rebuttal)',framing:'课题构思'};
   const RUNS = {pending:'等待执行',running:'执行中',ok:'执行完成',partial:'部分完成',failed:'执行失败',interrupted:'运行中断'};
   const TASKS = {pending:'待办',in_progress:'进行中',completed:'用户标记完成'};
-  const SECTIONS = {overview:'研究目标',plans:'行动计划',papers:'文献架',tasks:'科研任务',artifacts:'研究成果',minimax:'⚡ MiniMax 推进',submission:'投稿与 Rebuttal'};
+  const SECTIONS = {overview:'研究目标',plans:'行动计划',papers:'文献架',tasks:'科研任务',artifacts:'研究成果',minimax:'产物与推进',submission:'投稿与 Rebuttal'};
   let activeSection='overview';
   let host=null, projects=[], selected='', detail=null, choices=[], message='', pending=false, load=0, known=false, explicitNew=false;
   let readInProgress=false;
@@ -408,6 +408,7 @@
       node.setAttribute('aria-selected',String(active));node.setAttribute('tabindex',active?'0':'-1');
     });
     paintPlaybooks();
+    window.ProjectWorkspaceV2?.renderProjectBar?.();
   }
   async function read() {
     const token=++load;
@@ -617,6 +618,7 @@
     detail.revision=change.revision;
     if(drafts.get(selected)?.revision===change.previous_revision)drafts.get(selected).revision=change.revision;
     paintPlaybooks();
+    window.ProjectWorkspaceV2?.renderProjectBar?.();
   });
   window.addEventListener?.('task-review-saved',event=>{if(live()&&detail?.tasks.some(t=>t.task_id===event.detail?.taskId))read();});
 })();

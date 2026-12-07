@@ -262,7 +262,10 @@
     if (el('workspace-overview')) el('workspace-overview').hidden = !state.open;
     el('workspace-overview-toggle')?.setAttribute('aria-expanded', String(state.open));
     try { localStorage.setItem(key, String(state.open)); } catch {}
-    if (state.open && !wasOpen) refresh();
+    if (state.open && !wasOpen) {
+      refresh();
+      window.DshInspector?.onDrawerOpen?.();
+    }
     if (!state.open) overviewRequest?.abort();
   }
   function toggle(open = !state.open) {
@@ -279,6 +282,7 @@
   }
   function openDiagnostics() {
     toggle(true);
+    window.DshInspector?.setTab?.('overview');
     const diagnostics = el('workspace-diagnostics');
     if (!diagnostics) return;
     diagnostics.open = true;
@@ -318,7 +322,7 @@
     handle.className = 'wo-resize-handle';
     handle.setAttribute('role', 'separator');
     handle.setAttribute('aria-orientation', 'vertical');
-    handle.setAttribute('aria-label', '调整工作区宽度');
+    handle.setAttribute('aria-label', '调整预览栏宽度');
     handle.setAttribute('title', '拖动调整宽度（双击还原）');
     overview.insertBefore ? overview.insertBefore(handle, overview.firstChild || null) : overview.appendChild?.(handle);
     handle.addEventListener?.('dblclick', () => applyOverviewWidth(DEFAULT_OVERVIEW_WIDTH, true));

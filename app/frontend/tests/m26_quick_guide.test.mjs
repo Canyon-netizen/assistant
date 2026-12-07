@@ -257,7 +257,7 @@ test('点击和 ? 打开三个指南章节，方向键循环，Esc 和遮罩恢�
   selected(1);
   assert.match(h.el('ra-guide-panel-1').textContent, /每日发现.*论文库与笔记.*阅读.*文件索引/);
   assert.match(h.el('ra-guide-panel-1').textContent, /科研对话.*AI 副驾驶.*构思.*研究执行/);
-  assert.match(h.el('ra-guide-panel-1').textContent, /侧栏搜索.*我的项目树.*更多.*AI 副驾驶.*工作区.*输入区工具.*GPU.*SuperAgent.*运行详情.*预算/);
+  assert.match(h.el('ra-guide-panel-1').textContent, /侧栏搜索.*我的项目树.*更多.*AI 副驾驶.*预览.*输入区工具.*GPU.*SuperAgent.*运行详情.*预算/);
   await h.dialog().querySelector('.ra-guide-card').click();
   assert.equal(h.dialog().open, true);
   await h.key('Escape', {isComposing: true});

@@ -17,12 +17,15 @@ test('index.html 挂载 dsh-inspector.js，右侧宽度上限扩至 640px 且零
   assert.doesNotMatch(overhaulCss, /!important/);
 });
 
-test('DshInspector 启动零请求，切换产物预览懒加载并安全渲染 Markdown 与引用到对话', async () => {
+test('DshInspector 启动零请求，默认产物预览并在展开后懒加载、安全渲染 Markdown 与引用到对话', async () => {
   const document = new Element('document');
-  document.innerHTML = `<body>${fragment('aside', 'workspace-overview')}<textarea id="input"></textarea></body>`.replace(/<svg\b[\s\S]*?<\/svg>/g, '');
+  document.innerHTML = `<body>${fragment('header', 'workspace-header')}${fragment('aside', 'workspace-overview')}<textarea id="input"></textarea></body>`.replace(/<svg\b[\s\S]*?<\/svg>/g, '');
   document.readyState = 'complete';
   document.createElement = tag => new Element(tag);
   document.getElementById = id => document.querySelector('#' + id);
+
+  assert.equal(document.getElementById('workspace-overview-toggle').textContent.trim(), '预览');
+  assert.equal(document.querySelector('.wo-title').textContent.trim(), '预览');
 
   const fetchCalls = [];
   const openedCalls = [];
@@ -79,18 +82,23 @@ test('DshInspector 启动零请求，切换产物预览懒加载并安全渲染 
   const api = window.DshInspector;
   assert.ok(api);
 
-  // 1. 启动时零 fetch，挂载 3 个 tab，默认 overview
+  // 1. 启动时零 fetch，挂载 3 个 tab，默认 deliverables
   assert.equal(fetchCalls.length, 0);
-  assert.equal(api.getState().activeTab, 'overview');
+  assert.equal(api.getState().activeTab, 'deliverables');
   assert.equal(document.querySelectorAll('.dsh-inspector-tab').length, 3);
 
-  // 2. 切到产物预览 -> 触发 /api/quota-knowledge/recent
-  api.setTab('deliverables');
+  // 2. 展开预览栏 -> 触发 /api/quota-knowledge/recent
+  api.onDrawerOpen();
   await settle();
   assert.equal(fetchCalls.length, 1);
   assert.ok(fetchCalls[0].startsWith('/api/quota-knowledge/recent?limit=30'));
   const rows = document.querySelectorAll('.dsh-deliv-row');
   assert.equal(rows.length, 1);
+
+  // 2b. 可切换到状态与待办
+  assert.equal(api.setTab('overview'), true);
+  assert.equal(api.getState().activeTab, 'overview');
+  assert.equal(api.setTab('deliverables'), true);
 
   // 3. 打开文档 -> 触发 /api/quota-knowledge/doc，XSS 转义，引用到对话保留草稿
   await api.openDocument('mega_code_audits/core/01_perf.md');

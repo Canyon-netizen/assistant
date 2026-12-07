@@ -275,7 +275,7 @@ test('ProjectWorkspaceV2 渲染项目顶栏切换条、右侧检查器并检测 
   win.dispatchEvent(new win.CustomEvent('ra:session-changed'));
   assert.ok(bar && !bar.hidden);
   assert.doesNotMatch(bar.innerHTML, /coding world model/, '项目名已在会话标题中显示');
-  assert.deepEqual(bar.querySelectorAll('[data-v2-tab]').map(tab => tab.textContent), ['对话', '文献架', '目标与任务']);
+  assert.deepEqual(bar.querySelectorAll('[data-v2-tab]').map(tab => tab.textContent), ['对话', '文献架', '产物与推进', '目标与任务']);
 
   const inspector = doc.getElementById('wo-project-inspector');
   assert.ok(inspector);
@@ -284,6 +284,8 @@ test('ProjectWorkspaceV2 渲染项目顶栏切换条、右侧检查器并检测 
 
   await win.ProjectWorkspaceV2.switchProjectTab('papers');
   assert.deepEqual(switched[0], ['papers', activeProj.id]);
+  await win.ProjectWorkspaceV2.switchProjectTab('minimax');
+  assert.deepEqual(switched[1], ['minimax', activeProj.id]);
 
   assert.equal(win.ProjectWorkspaceV2.detectArxivId('看下这篇 https://arxiv.org/abs/2501.12345v2'), '2501.12345v2');
   await win.ProjectWorkspaceV2.importArxivId('2501.12345');

@@ -24,7 +24,7 @@
       category_label: '后台自治',
       description: '多池配额调度、后台自动推进与夜间论文入库。定时任务可从顶栏「更多」进入。',
       default_enabled: false,
-      controls: ['项目顶栏可选「后台推进」视图', '多池配额总控与后台调度台'],
+      controls: ['多池配额总控与后台调度台'],
     },
     {
       id: 'paper_writing',
@@ -75,7 +75,7 @@
 
   const MODULE_SELECTORS = Object.freeze({
     brainstorm_mindmap: ['#v2-nav-brainstorm', '[data-feature-module="brainstorm_mindmap"]'],
-    quota_automation: ['[data-v2-tab="minimax"]', '[data-feature-module="quota_automation"]'],
+    quota_automation: ['[data-feature-module="quota_automation"]'],
     paper_writing: ['[data-wo-nav="paper"]', 'details.p0-audit', '[data-feature-module="paper_writing"]'],
     code_workflows: ['[data-wo-nav="code"]', '[data-feature-module="code_workflows"]'],
     gpu_cluster: ['#nav-studio-gpu', '[data-feature-module="gpu_cluster"]'],

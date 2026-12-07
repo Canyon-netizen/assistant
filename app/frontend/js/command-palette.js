@@ -100,7 +100,7 @@
     ['actions', 'rerun-onboarding', '重新运行首次配置向导（模型与导入论文）', 'onboarding setup wizard import pdf 配置 导入 首次 向导 pz dr',
       () => afterClosingSettings(() => window.openOnboarding?.()), undefined,
       () => typeof window.openOnboarding === 'function' && Boolean(el('onboarding-modal'))],
-    ['actions', 'toggle-workspace-overview', '打开 / 收起右侧工作区', 'workspace overview right inspector sidebar 右侧 工作区 面板 概览',
+    ['actions', 'toggle-workspace-overview', '打开 / 收起右侧预览栏', 'workspace overview right inspector sidebar preview 右侧 预览 工作区 面板 概览',
       () => afterClosingSettings(() => window.WorkspaceOverview?.toggle?.()), '.',
       () => typeof window.WorkspaceOverview?.toggle === 'function'],
     ['actions', 'open-inspector-deliverables', '打开右侧产物与文档预览', 'deliverables preview markdown report audit 产物 预览 报告 审计 文档',

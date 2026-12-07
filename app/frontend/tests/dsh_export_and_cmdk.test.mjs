@@ -150,6 +150,9 @@ test('DshScenarios exposes all 8 scenarios and CommandPalette integrates workspa
   await inspectorCmd.run();
   assert.equal(overviewToggles.at(-1), true);
   assert.equal(context.DshInspector.getState().activeTab, 'deliverables');
+
+  const previewToggleCmd = palette.filterCommands('预览').find(c => c.id === 'toggle-workspace-overview');
+  assert.ok(previewToggleCmd);
 });
 
 test('chat.js adds subtle assistant hover preview/export actions without breaking exportSession contract', () => {
@@ -169,7 +172,7 @@ test('cursor-overhaul.css wraps long code blocks in preview pane and has zero !i
 });
 
 test('DshInspector supports MiniMax/Codex source filtering, ultra_dossier chip, sync button, and fullscreen QCC', async () => {
-  const { context, document, fetchCalls, toasts } = setupEnv();
+  const { context, document, fetchCalls, toasts, overviewToggles } = setupEnv();
   const qccCalls = [];
   context.QuotaCommandCenter = { open: opts => qccCalls.push(opts) };
 
@@ -195,5 +198,6 @@ test('DshInspector supports MiniMax/Codex source filtering, ultra_dossier chip, 
   const fullBtn = pane.querySelector('[data-dsh-deliv-full]');
   assert.ok(fullBtn);
   await fullBtn.emit('click');
+  assert.equal(overviewToggles.at(-1), false);
   assert.deepEqual(qccCalls.map(o => ({ ...o })), [{ initialTab: 'knowledge' }]);
 });

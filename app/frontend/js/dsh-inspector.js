@@ -3,8 +3,8 @@
   'use strict';
 
   const TABS = [
-    { id: 'overview', label: '概览' },
     { id: 'deliverables', label: '产物预览' },
+    { id: 'overview', label: '状态与待办' },
     { id: 'workbench', label: '工作台' },
   ];
 
@@ -85,7 +85,7 @@
     },
   ];
 
-  let activeTab = 'overview';
+  let activeTab = 'deliverables';
   let activeSource = 'all';
   let activeTrack = 'all';
   let searchQuery = '';
@@ -455,9 +455,7 @@
 
   function openPreview(doc) {
     if (!doc) return;
-    window.WorkspaceOverview?.toggle?.(true);
     activeTab = 'deliverables';
-    syncVisibility();
     if (doc.body !== undefined) {
       previewDoc = {
         title: doc.title || doc.relPath || doc.rel_path || '文档预览',
@@ -467,8 +465,11 @@
       };
       loadingDoc = false;
       docError = '';
+      window.WorkspaceOverview?.toggle?.(true);
+      syncVisibility();
       renderDeliverablesPane();
     } else if (doc.relPath || doc.rel_path) {
+      window.WorkspaceOverview?.toggle?.(true);
       openDocument(doc.relPath || doc.rel_path);
     }
   }
@@ -609,7 +610,7 @@
       tabs.id = 'dsh-inspector-tabs';
       tabs.className = 'dsh-inspector-tabs';
       tabs.setAttribute('role', 'tablist');
-      tabs.setAttribute('aria-label', '工作区视图');
+      tabs.setAttribute('aria-label', '右侧预览视图');
       tabs.innerHTML = TABS.map(t => `
         <button type="button" role="tab" class="dsh-inspector-tab" data-dsh-inspector-tab="${t.id}" aria-selected="${activeTab === t.id ? 'true' : 'false'}">${escapeHtml(t.label)}</button>
       `).join('');
@@ -653,6 +654,7 @@
         }
         const fullBtn = event.target?.closest?.('[data-dsh-deliv-full]');
         if (fullBtn) {
+          window.WorkspaceOverview?.toggle?.(false);
           window.QuotaCommandCenter?.open?.({ initialTab: 'knowledge' });
           return;
         }
@@ -747,10 +749,24 @@
     }
   }
 
+  function onDrawerOpen() {
+    if (activeTab === 'deliverables') {
+      renderDeliverablesPane();
+      if (!loadedOnce && !loadingList && !previewDoc) {
+        refreshDeliverables();
+      }
+    } else if (activeTab === 'workbench') {
+      renderWorkbenchPane();
+    }
+  }
+
   function init() {
     if (initialized) return;
     initialized = true;
     mount();
+    if (window.WorkspaceOverview?.getState?.()?.open === true) {
+      onDrawerOpen();
+    }
     el('workspace-diagnostics')?.addEventListener?.('toggle', event => {
       if (event.target?.open) setTab('overview');
     });
@@ -761,6 +777,7 @@
     init,
     mount,
     setTab,
+    onDrawerOpen,
     openDocument,
     openPreview,
     exportDocument,
