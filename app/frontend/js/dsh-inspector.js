@@ -105,16 +105,35 @@
   }
 
   function renderInline(escapedText) {
-    return escapedText
-      .replace(/`([^`\n]+)`/g, '<code class="dsh-doc-inline-code">$1</code>')
-      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+    const icode = [];
+    let s = String(escapedText ?? '').replace(/`([^`\n]+)`/g, (_m, code) => {
+      icode.push(code);
+      return `\u0000DIC${icode.length - 1}\u0000`;
+    });
+    s = s
+      .replace(/\*\*\*([^*\n]+?)\*\*\*/g, '<strong><em>$1</em></strong>')
+      .replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>')
+      .replace(/\*([^*\n]+?)\*/g, '<em>$1</em>')
+      .replace(/~~([^~\n]+?)~~/g, '<del>$1</del>');
+    return s.replace(/\u0000DIC(\d+)\u0000/g, (_m, idx) => `<code class="dsh-doc-inline-code">${icode[Number(idx)]}</code>`);
+  }
+
+  function _isDocTableSep(line) {
+    const s = String(line || '').trim();
+    if (!s.includes('|') || !s.includes('-')) return false;
+    const cells = s.replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+    return cells.length > 0 && cells.every(c => /^:?-{1,}:?$/.test(c));
+  }
+
+  function _splitDocTableRow(line) {
+    return String(line || '').trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
   }
 
   function renderSafeMarkdown(rawText) {
     const text = String(rawText ?? '').replace(/\r\n?/g, '\n');
     if (!text.trim()) return '<p class="dsh-doc-empty">（文档内容为空）</p>';
     const blocks = [];
-    const fenceRe = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
+    const fenceRe = /```([a-zA-Z0-9_+#.-]*)[ \t]*\n([\s\S]*?)(?:```|$)/g;
     let cursor = 0;
     let match;
     while ((match = fenceRe.exec(text)) !== null) {
@@ -136,33 +155,76 @@
       }
       const lines = block.text.split('\n');
       let listItems = [];
+      let quoteLines = [];
       const flushList = () => {
         if (!listItems.length) return;
         htmlParts.push(`<ul class="dsh-doc-list">${listItems.join('')}</ul>`);
         listItems = [];
       };
-      for (const line of lines) {
-        const trimmed = line.trim();
+      const flushQuote = () => {
+        if (!quoteLines.length) return;
+        htmlParts.push(`<blockquote class="dsh-doc-quote">${quoteLines.map(q => renderInline(escapeHtml(q))).join('<br>')}</blockquote>`);
+        quoteLines = [];
+      };
+      for (let i = 0; i < lines.length; i++) {
+        const trimmed = lines[i].trim();
         if (!trimmed) {
           flushList();
+          flushQuote();
           continue;
         }
-        const heading = trimmed.match(/^(#{1,3})\s+(.+)$/);
+        if (/^([-*_])(?:\s*\1){2,}\s*$/.test(trimmed)) {
+          flushList();
+          flushQuote();
+          htmlParts.push('<hr class="dsh-doc-hr">');
+          continue;
+        }
+        const heading = trimmed.match(/^(#{1,6})\s+(.+?)(?:\s+#+)?$/);
         if (heading) {
           flushList();
-          const level = heading[1].length + 2;
+          flushQuote();
+          const level = Math.min(6, heading[1].length + 2);
           htmlParts.push(`<h${level} class="dsh-doc-h">${renderInline(escapeHtml(heading[2]))}</h${level}>`);
           continue;
         }
-        const bullet = trimmed.match(/^(?:[-*]|\d+\.)\s+(.+)$/);
+        if (trimmed.includes('|') && i + 1 < lines.length && _isDocTableSep(lines[i + 1])) {
+          flushList();
+          flushQuote();
+          const headers = _splitDocTableRow(trimmed);
+          const rows = [];
+          let j = i + 2;
+          while (j < lines.length && lines[j].trim() && lines[j].includes('|') && !_isDocTableSep(lines[j])) {
+            rows.push(_splitDocTableRow(lines[j]));
+            j++;
+          }
+          const ths = headers.map(h => `<th>${renderInline(escapeHtml(h))}</th>`).join('');
+          const trs = rows.map(row => `<tr>${headers.map((_, k) => `<td>${renderInline(escapeHtml(row[k] ?? ''))}</td>`).join('')}</tr>`).join('');
+          htmlParts.push(`<div class="dsh-doc-table-wrap"><table class="dsh-doc-table"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`);
+          i = j - 1;
+          continue;
+        }
+        if (trimmed.startsWith('>')) {
+          flushList();
+          quoteLines.push(trimmed.slice(1).trim());
+          continue;
+        }
+        flushQuote();
+        const bullet = trimmed.match(/^(?:[-*+]|\d+[.)])\s+(.+)$/);
         if (bullet) {
-          listItems.push(`<li>${renderInline(escapeHtml(bullet[1]))}</li>`);
+          const task = bullet[1].match(/^\[([ xX])\]\s+(.*)$/);
+          if (task) {
+            const checked = task[1].toLowerCase() === 'x';
+            listItems.push(`<li class="md-task-item"><span class="md-task-box${checked ? ' is-checked' : ''}" aria-hidden="true">${checked ? '☑' : '☐'}</span>${renderInline(escapeHtml(task[2]))}</li>`);
+          } else {
+            listItems.push(`<li>${renderInline(escapeHtml(bullet[1]))}</li>`);
+          }
           continue;
         }
         flushList();
         htmlParts.push(`<p class="dsh-doc-p">${renderInline(escapeHtml(trimmed))}</p>`);
       }
       flushList();
+      flushQuote();
     }
     return htmlParts.join('');
   }

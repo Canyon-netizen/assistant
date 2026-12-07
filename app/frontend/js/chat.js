@@ -883,7 +883,15 @@ const Chat = (() => {
           stack.push({ indent, type });
         }
       }
-      out.push('<li>' + m[3]);
+      let itemBody = m[3];
+      const taskMatch = /^\[([ xX])\][ \t]+(.*)$/.exec(itemBody);
+      if (taskMatch) {
+        const checked = taskMatch[1].toLowerCase() === 'x';
+        itemBody = `<span class="md-task-box${checked ? ' is-checked' : ''}" aria-hidden="true">${checked ? '☑' : '☐'}</span>${taskMatch[2]}`;
+        out.push('<li class="md-task-item">' + itemBody);
+      } else {
+        out.push('<li>' + itemBody);
+      }
       prevIndent = indent;
     }
     closeAll();
@@ -915,6 +923,7 @@ const Chat = (() => {
   function md(text, opts) {
     const o = opts || {};
     if (!text) return '';
+    text = String(text).replace(/\r\n?/g, '\n');
 
     // ── 数学：先摘成占位符，最后用 KaTeX 渲染 ────────────────────────
     // ⚠⚠ 必须在 `escapeHtml` **之前**摘。原因有两条，缺一条就会坏：
@@ -961,7 +970,7 @@ const Chat = (() => {
     // 代码块(包一层 .code-block,加语言标签 + 复制按钮)
     // 先摘成占位符再处理块级语法,最后还原 —— 理由见上方 _renderTables 的注释。
     const _code = [];
-    h = h.replace(/```(\w*)\n([\s\S]*?)```/g, (m, lang, code) => {
+    h = h.replace(/```([a-zA-Z0-9_+#.-]*)[ \t]*\n([\s\S]*?)(?:```|$)/g, (m, lang, code) => {
       const safeLang = escapeHtml(lang) || 'text';
       _code.push(`<div class="code-block">
         <div class="code-block-header">
@@ -1024,22 +1033,32 @@ const Chat = (() => {
     //   这里负责**认这个标记**：先摘成占位符走完全流程，最后还原成字面星号。
     //   （摘占位符而不是就地改写：占位符不含 `*`，才不会被下面两条正则扫到。）
     const _esc = [];
-    h = h.replace(/\\([*_`\\])/g, (_m, c) => {
+    h = h.replace(/\\([*_`~\\])/g, (_m, c) => {
       _esc.push(c);
       return '\u0000ESC' + (_esc.length - 1) + '\u0000';
     });
-    h = h.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-    h = h.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+    // 按块级标签和换行切分后再匹配行内强调，防止未闭合的 `**` / `*` 跨行或跨 <li>/<h4> 倒置加粗
+    const _segRe = /(<\/?(?:ul|ol|li|p|div|table|thead|tbody|tr|th|td|h[1-6]|blockquote|hr|details|summary|pre)\b[^>]*>|\n)/gi;
+    h = h.split(_segRe).map((seg, idx) => {
+      if (idx % 2 === 1 || !seg) return seg;
+      let s = seg;
+      s = s.replace(/\*\*\*([^*\n]+?)\*\*\*/g, '<strong><em>$1</em></strong>');
+      s = s.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>');
+      s = s.replace(/\*([^*\n]+?)\*/g, '<em>$1</em>');
+      s = s.replace(/~~([^~\n]+?)~~/g, '<del>$1</del>');
+      return s;
+    }).join('');
     h = h.replace(/\u0000ESC(\d+)\u0000/g, (_m, i) => escapeHtml(_esc[Number(i)]));
-    // 标题
-    h = h.replace(/^### (.+)$/gm, '<h3>$1</h3>');
-    h = h.replace(/^## (.+)$/gm, '<h2>$1</h2>');
-    h = h.replace(/^# (.+)$/gm, '<h1>$1</h1>');
-    // 引用
-    h = h.replace(/^&gt; (.+)$/gm, '<blockquote>$1</blockquote>');
+    // 标题 h1–h6（要求闭合 # 前有空白，避免把 C# 等词尾 # 误吞）
+    h = h.replace(/^(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/gm, (_m, hashes, title) => `<h${hashes.length}>${title}</h${hashes.length}>`);
+    // 引用（合并连续 blockquote 行）
+    h = h.replace(/^&gt; (.+)$/gm, '<blockquote>$1</blockquote>')
+         .replace(/<\/blockquote>\n<blockquote>/g, '<br>');
     // 段落
     h = h.split(/\n\n+/).map(p =>
-      p.startsWith('<') ? p : `<p>${p.replace(/\n/g, '<br>')}</p>`
+      (/^<(?:h[1-6]|ul|ol|div|table|blockquote|hr|details|pre)\b/i.test(p) || /^\u0000CODE\d+\u0000$/.test(p.trim()))
+        ? p
+        : `<p>${p.replace(/\n/g, '<br>')}</p>`
     ).join('\n');
     // ⚠ 还原代码块**必须放在最后一步**（2026-10-01 修）。
     // 它原来排在 citations 之前，于是代码里的数组下标被当成引用角标：

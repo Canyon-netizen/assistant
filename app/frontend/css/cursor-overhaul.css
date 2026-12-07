@@ -2095,4 +2095,60 @@ dialog.ah-dialog::backdrop { opacity: 1; }
     background: var(--bg-hover);
   }
 }
+.assistant > .message-content :is(h5, h6) {
+  margin: 0.9em 0 0.4em;
+  font-size: 1em;
+  font-weight: 600;
+  color: var(--fg-strong);
+  line-height: 1.4;
+}
+.md-task-item {
+  list-style: none;
+  margin-inline-start: -1.1em;
+}
+.md-task-box {
+  display: inline-block;
+  margin-inline-end: 6px;
+  color: var(--fg-dim);
+  font-size: 0.95em;
+}
+.md-task-box.is-checked {
+  color: var(--accent);
+}
+.dsh-doc-quote {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border-inline-start: 2px solid var(--border-strong);
+  border-radius: 0 var(--dsw-radius-xs) var(--dsw-radius-xs) 0;
+  background: var(--bg-elevated);
+  color: var(--fg-dim);
+}
+.dsh-doc-hr {
+  border: 0;
+  border-top: 0.5px solid var(--cursor-hairline);
+  margin: 10px 0;
+}
+.dsh-doc-table-wrap {
+  margin: 0 0 8px;
+  overflow-x: auto;
+  border: 0.5px solid var(--cursor-hairline);
+  border-radius: var(--dsw-radius-sm);
+}
+.dsh-doc-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+.dsh-doc-table :is(th, td) {
+  padding: 5px 8px;
+  border-bottom: 0.5px solid var(--cursor-hairline);
+  text-align: left;
+  vertical-align: top;
+}
+.dsh-doc-table th {
+  background: var(--bg-elevated);
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
 
