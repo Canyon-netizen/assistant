@@ -1157,3 +1157,42 @@ test('MiniMax 闲时待机状态与 2x 窗口说明正确渲染', async () => {
   assert.ok(daytime.byData('pool', IDS[0]).textContent.includes('当前白天 1× 运行 · 20:00–23:00 自动留给 23:00 2×'));
   await daytime.ui.close();
 });
+
+test('设置 LLM 页内嵌额度卡片支持渲染、预设切换与白名单保存错峰策略', async () => {
+  const h = harness();
+  Object.assign(h.overview.charter, {
+    minimax_off_peak_only: true,
+    minimax_active_hours: '23-19',
+    nightly_ingest_window: '0-4',
+    updated_at: '2026-12-07T00:00:00+00:00',
+  });
+  Object.assign(h.overview.pools[0].live, {
+    phase: 'WAITING_FOR_RESET',
+    minimax_off_peak_only: true,
+    minimax_active_hours: '23:00–20:00',
+    minimax_active_hours_raw: '23-19',
+    nightly_ingest_window_raw: '0-4',
+    minimax_in_off_peak: false,
+    minimax_in_active_window: true,
+  });
+  const slot = new TestElement('div');
+  await h.ui.mountSettingsCard(slot);
+  assert.ok(slot.textContent.includes('MiniMax Code'));
+  assert.ok(slot.textContent.includes('Codex CLI'));
+  assert.ok(slot.textContent.includes('23:00–20:00'));
+
+  const presetBtn = slot.querySelectorAll('button').find(b => b.dataset?.qccPresetHours === '23-8');
+  await presetBtn.emit('click');
+  const findInput = name => slot.querySelectorAll('input').find(i => i.name === name);
+  assert.equal(findInput('minimax_active_hours').value, '23-8');
+  assert.equal(findInput('nightly_ingest_window').value, '23-8');
+
+  const saveBtn = slot.querySelectorAll('button').find(b => b.dataset?.qccSettingsAction === 'save-schedule');
+  await saveBtn.emit('click');
+  const putCall = h.requests.find(call => call.method === 'PUT' && call.url === CENTER + '/charter');
+  assert.ok(putCall);
+  assert.equal(Object.hasOwn(putCall.body, 'updated_at'), false);
+  assert.equal(putCall.body.minimax_off_peak_only, true);
+  assert.equal(putCall.body.minimax_active_hours, '23-8');
+  assert.equal(putCall.body.nightly_ingest_window, '23-8');
+});

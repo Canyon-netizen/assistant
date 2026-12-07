@@ -67,6 +67,14 @@ if (typeof window !== 'undefined') {
   window.setSettingsFeedback = setSettingsFeedback;
 }
 
+function mountLLMQuotaCard() {
+  if (getActiveSettingsTab() !== 'llm') return;
+  const slot = document.getElementById('settings-llm-quota-slot');
+  if (slot && typeof window !== 'undefined' && typeof window.QuotaCommandCenter?.mountSettingsCard === 'function') {
+    window.QuotaCommandCenter.mountSettingsCard(slot);
+  }
+}
+
 /**
  * 打开设置面板
  */
@@ -100,6 +108,7 @@ function openSettings(initialTab) {
   syncLLMSettingsSection();
   loadSettingsToUI();
   refreshLLMStatus();
+  mountLLMQuotaCard();
 }
 
 /**
@@ -141,6 +150,7 @@ function initSettingsTabs() {
     setSettingsFeedback('');
     syncSettingsFooter();
     syncLLMSettingsSection();
+    mountLLMQuotaCard();
   });
 }
 

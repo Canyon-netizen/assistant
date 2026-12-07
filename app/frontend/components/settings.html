@@ -1106,6 +1106,120 @@
 #settings-modal .update-status-msg[data-state="available"] { color:var(--accent-ink, var(--accent)); }
 #settings-modal .update-status-msg[data-state="ok"] { color:var(--success, var(--fg-dim)); }
 #settings-modal .update-status-msg[data-state="error"] { color:var(--warning); }
+#settings-modal .settings-quota-card {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg-input);
+}
+#settings-modal .settings-quota-slot {
+  display: grid;
+  gap: 10px;
+}
+#settings-modal .settings-quota-pools {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 10px;
+}
+#settings-modal .settings-quota-tile {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+}
+#settings-modal .settings-quota-tile-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+#settings-modal .settings-quota-tile-head strong {
+  font-size: var(--fs-base, 13px);
+  color: var(--fg-strong, var(--fg));
+}
+#settings-modal .settings-quota-meta {
+  font-size: var(--fs-sm, 12px);
+  color: var(--fg-dim);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+#settings-modal .settings-quota-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-input);
+  color: var(--fg-dim);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+#settings-modal .settings-quota-badge[data-tone="safe"] {
+  border-color: color-mix(in srgb, var(--success) 40%, var(--border));
+  color: var(--success);
+}
+#settings-modal .settings-quota-badge[data-tone="warn"] {
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
+  color: var(--warning);
+}
+#settings-modal .settings-quota-badge[data-tone="granted"] {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--accent);
+}
+#settings-modal .settings-quota-inline-form {
+  display: grid;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+#settings-modal .settings-quota-inline-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  gap: 8px 12px;
+  align-items: end;
+}
+#settings-modal .settings-quota-inline-fields label {
+  display: grid;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--fg-dim);
+}
+#settings-modal .settings-quota-inline-fields input {
+  width: 100%;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--fg);
+  font-size: 12.5px;
+}
+#settings-modal .settings-quota-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--fg);
+  cursor: pointer;
+}
+#settings-modal .settings-quota-check input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+}
+#settings-modal .settings-quota-feedback {
+  font-size: var(--fs-sm, 12px);
+  color: var(--fg-dim);
+}
+#settings-modal .settings-quota-feedback[data-state="ok"] { color: var(--success); }
+#settings-modal .settings-quota-feedback[data-state="error"] { color: var(--error); }
+#settings-modal .settings-quota-actions {
+  margin-top: 2px;
+}
 </style>
 
 <div class="settings-bg" id="settings-modal">
@@ -1370,6 +1484,25 @@
           <span class="llm-dot" aria-hidden="true"></span>
           <span class="llm-status-text">等待检测云端接口…</span>
         </div>
+
+        <div class="setting-section-title" id="settings-llm-quota-title">额度管理与错峰调度</div>
+        <section id="settings-llm-quota-card" class="setting-row settings-quota-card"
+                 aria-labelledby="settings-llm-quota-title"
+                 data-keywords="额度 配额 额度管理中心 配额指挥中心 闲时 2x 错峰 minimax codex quota 调度 清仓 自治">
+          <div id="settings-llm-quota-slot" class="settings-quota-slot">
+            <p class="field-hint">查看 MiniMax / Codex / Antigravity 多池实时额度，并直接在设置中调整 MiniMax 错峰运行窗口。</p>
+          </div>
+          <div class="llm-chip-row settings-quota-actions">
+            <button type="button" class="llm-chip openai-auth-primary" id="settings-open-quota-center"
+                    onclick="closeSettings(); window.QuotaCommandCenter?.open?.({initialTab:'pools'});">⚡ 打开完整额度管理中心</button>
+            <button type="button" class="llm-chip" id="settings-open-quota-harvester"
+                    onclick="closeSettings(); window.QuotaCommandCenter?.open?.({initialTab:'harvester'});">🤖 API 自治与 AutoResearch</button>
+            <button type="button" class="llm-chip" id="settings-open-budget-relay"
+                    onclick="closeSettings(); window.BudgetRelayUI?.openStudio?.();">🔁 接力与预算策略</button>
+            <button type="button" class="llm-chip" id="settings-open-token-efficiency"
+                    onclick="closeSettings(); window.TokenEfficiencyPanel?.open?.();">📊 Token 效率分析</button>
+          </div>
+        </section>
 
         <!-- 高级上下文与推理参数（与 provider 无关，默认折叠降噪） -->
         <details class="settings-advanced" id="settings-llm-advanced">

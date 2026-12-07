@@ -88,7 +88,7 @@
     ['actions', 'superagent', '打开 SuperAgent 总控与审批收件箱', 'superagent router worker watchdog approval inbox 总控 审批 收件箱 sa', () => window.SuperAgentConsole?.open?.()],
     ['actions', 'subagent-squads', '打开子智能体与小队', 'subagent squad transcript 子智能体 小队 合并 组队 互动',
       () => afterClosingSettings(() => window.SubagentSquadStudio?.open?.()), undefined, () => typeof window.SubagentSquadStudio?.open === 'function'],
-    ['actions', 'quota-command', '打开多模型配额调度与探索总控', 'quota drain flush pool minimax codex gemini antigravity 配额 调度 清仓 探索 算力 pq qc',
+    ['actions', 'quota-command', '打开额度管理中心（多模型配额调度总控）', 'quota drain flush pool minimax codex gemini antigravity 额度 额度管理中心 配额 调度 清仓 探索 算力 pq qc',
       () => afterClosingSettings(() => window.QuotaCommandCenter?.open?.()), undefined, () => typeof window.QuotaCommandCenter?.open === 'function'],
     ['actions', 'quota-schedules', '打开自定义定时任务管理', 'schedule cron timer recurring 定时 定时任务 周期 计划任务 ds',
       () => afterClosingSettings(() => window.QuotaCommandCenter?.open?.({initialTab: 'schedules'})), undefined, () => typeof window.QuotaCommandCenter?.open === 'function'],

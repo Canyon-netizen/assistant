@@ -328,6 +328,8 @@ test('设置页拆分独立「联网检索」Tab、重命名本地模型与向�
   ]) {
     assert.ok(adv.querySelector('#' + id), `高级参数缺少 #${id}`);
   }
+  assert.ok(llmPanel.querySelector('#settings-llm-quota-card'), '缺少 #settings-llm-quota-card');
+  assert.ok(llmPanel.querySelector('#settings-open-quota-center'), '缺少 #settings-open-quota-center');
 
   // 联网检索全部迁出 #tab-llm 至 #tab-web-search
   const wsPanel = doc.getElementById('tab-web-search');
