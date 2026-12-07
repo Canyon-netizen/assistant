@@ -349,11 +349,15 @@
     const statusTone = (pool.mode === 'flush' || /WAIT|LIMIT|EXHAUST/i.test(String(rawStatus))) ? (rawStatus === 'WAITING_OFF_PEAK' ? 'granted' : 'warn')
       : pool.mode === 'granted' ? 'granted' : 'safe';
     const offPeakOnly = live.minimax_off_peak_only !== false;
-    const activeWindowLabel = live.minimax_active_hours || (offPeakOnly ? '23:00–09:00' : '全天不限（含高峰 1×）');
+    const activeWindowLabel = live.minimax_active_hours || (offPeakOnly ? '23:00–20:00' : '全天不限（含 20:00–23:00 高峰 1×）');
     const showOffPeakLine = isMiniMax && (live.minimax_active_hours !== undefined || live.minimax_off_peak_only !== undefined);
     const offPeakNote = !offPeakOnly
-      ? '⚡ 运行时段：全天不限（含高峰 1×）'
-      : `🌙 闲时 2× 时段：${activeWindowLabel}（${live.minimax_in_off_peak ? '当前 2× 生效中' : '当前高峰 · 零探测待机'}）${live.next_active_at && live.phase === 'WAITING_OFF_PEAK' ? ` · 下次恢复 ${formatResetAt(live.next_active_at)}` : ''}`;
+      ? '⚡ 运行时段：全天不限（含 20:00–23:00 高峰 1×）'
+      : live.phase === 'WAITING_OFF_PEAK'
+        ? `🌙 错峰窗口：${activeWindowLabel}（当前蓄力避峰 · 零探测待机${live.next_active_at ? ` · 下次恢复 ${formatResetAt(live.next_active_at)}` : ''}）`
+        : live.minimax_in_off_peak
+          ? `🌙 错峰窗口：${activeWindowLabel}（当前 23:00–09:00 闲时 2× 生效中）`
+          : `🌙 错峰窗口：${activeWindowLabel}（当前白天 1× 运行 · 20:00–23:00 自动留给 23:00 2×）`;
     const priorityTone = pool.priority_label === 'P0' ? 'priority' : '';
     const barTone = known ? (pool.effective_used_pct >= 85 ? 'high' : pool.effective_used_pct >= 65 ? 'warn' : '') : '';
     const reset = live.next_reset_at || pool.next_reset_at || pool.manual_reset_at;
@@ -556,7 +560,7 @@
     ['allow_frontier_exploration', '新课题发散推荐（主线完成后自动发散）'],
     ['allow_ultra_dossiers', '全库兜底综述（#4 兜底池，默认关闭）'],
     ['nightly_ingest_enabled', '每日夜间 5h 专窗自动拉取并精读新论文'],
-    ['minimax_off_peak_only', 'MiniMax 仅在闲时 2× 时段运行（23:00–09:00，避免白天 1× 消耗）'],
+    ['minimax_off_peak_only', 'MiniMax 启用错峰时段门控（默认 23-19 避开 20:00–23:00 留给 23:00 2×；仅跑闲时可填 23-8）'],
   ];
 
   function tasksView(data, state) {
@@ -571,7 +575,7 @@
         </div></fieldset>
         <div class="qcc-row">${CHARTER_FLAGS.map(([key, label]) => checkbox(label, key, charter[key] ?? (key === 'nightly_ingest_enabled' || key === 'minimax_off_peak_only'))).join('')}</div>
         <div class="qcc-fields">
-          ${field('MiniMax 闲时运行小时（24h，如 23-8 表示 23:00–09:00）', 'minimax_active_hours', charter.minimax_active_hours ?? '23-8', 'pattern="([01]?[0-9]|2[0-3])-([01]?[0-9]|2[0-3])" placeholder="23-8" required')}
+          ${field('MiniMax 运行小时（24h，23-19=避开20-23点，23-8=仅闲时）', 'minimax_active_hours', charter.minimax_active_hours ?? '23-19', 'pattern="([01]?[0-9]|2[0-3])-([01]?[0-9]|2[0-3])" placeholder="23-19" required')}
           ${field('夜间专窗时段（24h，如 19-23）', 'nightly_ingest_window', charter.nightly_ingest_window ?? '19-23', 'pattern="([01]?[0-9]|2[0-3])-([01]?[0-9]|2[0-3])" placeholder="19-23" required')}
           ${field('每晚最多拉取篇数', 'nightly_ingest_max_papers', charter.nightly_ingest_max_papers ?? 24, 'type="number" min="1" max="60" step="1" required')}
           ${percent('探索额度 %', 'exploration_ratio_pct', charter.exploration_ratio_pct, true)}
@@ -1018,7 +1022,7 @@
           <details class="qcc-policy-fold">
             <summary><span class="qcc-policy-summary"><strong>高级执行参数</strong><span class="qcc-policy-chip">活跃时段 · 并发 · 缓存 TTL · 单元上限</span></span><span class="qcc-policy-toggle">展开</span></summary>
             <div class="qcc-fields-wide" style="padding:12px 16px;">
-              ${field('活跃时段（含端点，MiniMax 闲时 2× 填 23-8）', 'active_hours', '00-23')}
+              ${field('活跃时段（含端点，23-19=避开20-23点，23-8=仅闲时 2×）', 'active_hours', '00-23')}
               ${[['并发数', 'workers', 4], ['缓存 TTL 秒', 'cache_ttl_seconds', 270], ['单轮单元上限', 'max_units_per_run', 24]].map(([label, name, initial]) => field(label, name, initial, 'type="number" min="1" required')).join('')}
             </div>
           </details>

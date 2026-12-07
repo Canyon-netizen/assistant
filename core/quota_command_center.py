@@ -39,7 +39,8 @@ _CODEX_RUNNER_ENV_KEYS = ("RA_CODEX_RUNNER", "CODEX_RUN_SCRIPT")
 _DEFAULT_CODEX_RUNNER = "codex-run.sh"
 _MINIMAX_MODEL = "minimax/MiniMax-M3.1-Flash"
 _MINIMAX_DEFAULT_WORKERS = 3 if "m4" in _MINIMAX_MODEL.lower() else 12
-MINIMAX_OFF_PEAK_WINDOW = "23-8"
+MINIMAX_OFF_PEAK_DISCOUNT_WINDOW = "23-8"
+MINIMAX_OFF_PEAK_WINDOW = "23-19"
 _STATE_FILE = "quota_command_center.json"
 _LOCK = threading.RLock()
 _IN_PROCESS_NIGHTLY_LOCK = threading.RLock()
@@ -284,7 +285,7 @@ def format_active_window(window: str | None, enabled: bool = True) -> str:
     try:
         start, end = map(int, validate_nightly_window(window or MINIMAX_OFF_PEAK_WINDOW).split("-"))
     except ValueError:
-        return "23:00–09:00"
+        return "23:00–20:00"
     return f"{start:02d}:00–{(end + 1) % 24:02d}:00"
 
 
@@ -316,7 +317,8 @@ def minimax_schedule_fields(*, charter=None, data_dir=None):
         minimax_off_peak_only=enabled,
         minimax_active_hours_raw=window,
         minimax_active_hours=format_active_window(window, enabled),
-        minimax_in_off_peak=is_in_hour_window(window),
+        minimax_in_off_peak=is_in_hour_window(MINIMAX_OFF_PEAK_DISCOUNT_WINDOW),
+        minimax_in_active_window=True if not enabled else is_in_hour_window(window),
     )
 
 

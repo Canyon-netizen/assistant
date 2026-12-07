@@ -72,7 +72,8 @@ LOG = logging.getLogger("minimax_quota_daemon")
 STOP_EVENT = Event()
 MODELS = ("minimax/MiniMax-M3.1-Flash", "minimax/MiniMax-M3")
 ACTIVE, WAITING, WAITING_OFF_PEAK, STOPPED = "ACTIVE_DRAIN", "WAITING_FOR_RESET", "WAITING_OFF_PEAK", "STOPPED"
-OFF_PEAK_DEFAULT_WINDOW = "23-8"
+# 默认避开 20:00–23:00，让 20–24 档位留到 23:00–24:00 吃 2× 闲时，同时保留白天 10:00–20:00 档位；有周限额用户可设 23-8
+OFF_PEAK_DEFAULT_WINDOW = "23-19"
 OFF_PEAK_START_GUARD_S = 600
 PROBE = "quota_probe"
 PROBE_PROMPT = "Reply ONLY: OK"
@@ -1324,7 +1325,7 @@ class RunStore:
             active_ts = parse_timestamp(state.next_active_at) if state.next_active_at else None
             if active_ts is not None:
                 active_clock = datetime.fromtimestamp(active_ts).strftime("%H:%M")
-            lines += ["", f"🌙 当前处于高峰时段，守护进程零探测待机；将于 {active_clock}（闲时 2× 窗口 {state.active_hours}）自动恢复"]
+            lines += ["", f"🌙 当前处于避峰蓄力时段，守护进程零探测待机；将于 {active_clock}（运行窗口 {state.active_hours}）自动恢复"]
         elif state.phase == WAITING:
             if state.completion_reason == "quota_exhausted":
                 lines += ["", f"⏳ Window #{state.window_id} 额度已跑满，等待 5 小时重置（预计 {reset_clock}）"]
@@ -2156,7 +2157,7 @@ def parse_args(argv=None):
     parser.add_argument("--effort", choices=("low", "medium", "high"), help="覆盖科研任务的推理档位")
     parser.add_argument("--call-timeout-s", type=nonnegative_int, default=180)
     parser.add_argument("--cache-mode", choices=("standard", "ultra", "max_yield"), default="standard")
-    parser.add_argument("--active-hours", help="允许运行 MiniMax 的本地小时范围（含端点，如 23-8 表示 23:00–09:00 闲时 2×），或 off / 00-23 表示全天不限")
+    parser.add_argument("--active-hours", help="允许运行 MiniMax 的本地小时范围（含端点，如 23-19 表示避开 20:00–23:00 兼顾白天与 3 轮 2×，23-8 表示仅 23:00–09:00 闲时 2×，off / 00-23 表示全天不限）")
     parser.add_argument("--nightly-ingest-window", help="本地窗口开始小时范围（如 19-23），或 off")
     parser.add_argument("--nightly-ingest-max-papers", type=nonnegative_int, default=24)
     parser.add_argument("--ultra-bundle-papers", type=int, choices=range(4, 21), metavar="4..20")

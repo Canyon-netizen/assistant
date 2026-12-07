@@ -381,7 +381,7 @@ test('保存边界宪章，创建两级任务，导入审计并更新和删除�
   assert.equal(window.value, '19-23');
   assert.equal(maxPapers.value, '24');
   assert.equal(offPeakOnly.checked, true);
-  assert.equal(activeHours.value, '23-8');
+  assert.equal(activeHours.value, '23-19');
   enabled.checked = false;
   window.value = '20-22';
   maxPapers.value = '36';
@@ -1132,15 +1132,28 @@ test('MiniMax 闲时待机状态与 2x 窗口说明正确渲染', async () => {
   Object.assign(h.overview.pools[0].live, {
     phase: 'WAITING_OFF_PEAK',
     minimax_off_peak_only: true,
-    minimax_active_hours: '23:00–09:00',
-    minimax_active_hours_raw: '23-8',
+    minimax_active_hours: '23:00–20:00',
+    minimax_active_hours_raw: '23-19',
     minimax_in_off_peak: false,
+    minimax_in_active_window: false,
     next_active_at: '2026-12-07T23:00:00+08:00',
   });
   await h.ui.open();
   const card = h.byData('pool', IDS[0]);
   assert.ok(card.textContent.includes('🌙 闲时待机'));
-  assert.ok(card.textContent.includes('🌙 闲时 2× 时段：23:00–09:00（当前高峰 · 零探测待机）'));
-  assert.ok(card.textContent.includes('2026-12-07 23:00'));
+  assert.ok(card.textContent.includes('🌙 错峰窗口：23:00–20:00（当前蓄力避峰 · 零探测待机 · 下次恢复 2026-12-07 23:00）'));
   await h.ui.close();
+
+  const daytime = harness();
+  Object.assign(daytime.overview.pools[0].live, {
+    phase: 'ACTIVE_DRAIN',
+    minimax_off_peak_only: true,
+    minimax_active_hours: '23:00–20:00',
+    minimax_active_hours_raw: '23-19',
+    minimax_in_off_peak: false,
+    minimax_in_active_window: true,
+  });
+  await daytime.ui.open();
+  assert.ok(daytime.byData('pool', IDS[0]).textContent.includes('当前白天 1× 运行 · 20:00–23:00 自动留给 23:00 2×'));
+  await daytime.ui.close();
 });

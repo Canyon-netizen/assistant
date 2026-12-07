@@ -588,26 +588,34 @@ def test_manual_nightly_ingest_reports_verified_process(client, tmp_path, monkey
 def test_minimax_off_peak_charter_overview_and_daemon_command(client, tmp_path, monkeypatch):
     defaults = center.default_state()["charter"]
     assert defaults["minimax_off_peak_only"] is True
-    assert defaults["minimax_active_hours"] == "23-8"
+    assert defaults["minimax_active_hours"] == "23-19"
+    assert center.format_active_window("23-19", True) == "23:00–20:00"
     assert center.format_active_window("23-8", True) == "23:00–09:00"
-    assert center.format_active_window("23-8", False) == "全天不限（含高峰 1×）"
+    assert center.format_active_window("23-19", False) == "全天不限（含高峰 1×）"
 
     assert client.put(BASE + "/charter", json={"minimax_active_hours": "25-26"}).status_code == 422
 
-    response = client.put(BASE + "/charter", json=dict(minimax_off_peak_only=True, minimax_active_hours="23-8"))
+    response = client.put(BASE + "/charter", json=dict(minimax_off_peak_only=True, minimax_active_hours="23-19"))
     assert response.status_code == 200
     overview = client.get(BASE + "/overview").json()
     live = next(pool["live"] for pool in overview["pools"] if pool["pool_id"] == "minimax_5h")
     assert live["minimax_off_peak_only"] is True
-    assert live["minimax_active_hours_raw"] == "23-8"
-    assert live["minimax_active_hours"] == "23:00–09:00"
+    assert live["minimax_active_hours_raw"] == "23-19"
+    assert live["minimax_active_hours"] == "23:00–20:00"
+    assert isinstance(live["minimax_in_off_peak"], bool)
+    assert isinstance(live["minimax_in_active_window"], bool)
     assert center.minimax_autostart_in_scope(center.load_state(tmp_path))
 
     spawn = Mock(return_value=SimpleNamespace(pid=666))
     monkeypatch.setattr(center.subprocess, "Popen", spawn)
     assert center.control_minimax_daemon("start", data_dir=tmp_path)["pid"] == 666
     cmd = spawn.call_args.args[0]
-    assert cmd[cmd.index("--active-hours") + 1] == "23-8"
+    assert cmd[cmd.index("--active-hours") + 1] == "23-19"
+
+    client.put(BASE + "/charter", json=dict(minimax_off_peak_only=True, minimax_active_hours="23-8"))
+    dispatch_8 = center.build_flush_dispatch_plan("minimax_5h", center.load_state(tmp_path), [])
+    tokens_8 = shlex.split(dispatch_8["dispatch_command"])
+    assert tokens_8[tokens_8.index("--active-hours") + 1] == "23-8"
 
     client.put(BASE + "/charter", json=dict(minimax_off_peak_only=False))
     dispatch = center.build_flush_dispatch_plan("minimax_5h", center.load_state(tmp_path), [])

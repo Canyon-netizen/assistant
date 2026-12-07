@@ -1222,6 +1222,15 @@ def test_off_peak_window_helpers():
     assert m13.seconds_until_active_hours(ts(12, 0), "23-8") == pytest.approx(11 * 3600)
     assert m13.seconds_until_active_hours(ts(8, 55), "23-8", guard_s=600) == pytest.approx(14 * 3600 + 5 * 60)
 
+    # 23-19：仅避开 20:00–23:00，保留白天 10:00–20:00 与夜间 23:00–09:00
+    assert m13.in_active_hours(ts(15, 0), "23-19") is True
+    assert m13.can_open_new_window(ts(19, 49), "23-19") is True
+    assert m13.can_open_new_window(ts(19, 50), "23-19") is False
+    assert m13.in_active_hours(ts(20, 0), "23-19") is False
+    assert m13.in_active_hours(ts(22, 59), "23-19") is False
+    assert m13.in_active_hours(ts(23, 0), "23-19") is True
+    assert m13.seconds_until_active_hours(ts(20, 0), "23-19") == pytest.approx(3 * 3600)
+
 
 def test_daemon_zero_probes_during_peak_and_wakes_at_off_peak(library, out, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
