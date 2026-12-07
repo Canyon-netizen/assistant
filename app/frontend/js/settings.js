@@ -1841,7 +1841,6 @@ async function testCurrentLLMConfig() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         provider,
-    chat_send_during_stream: sendDuringStream,
         base_url: baseUrl,
         api_key: keyToTest,
         model,
