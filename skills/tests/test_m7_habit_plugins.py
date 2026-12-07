@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from skills import human_eval_kit, metric_freeze, scoop_audit, workspace_handoff
+from skills.research import human_eval_kit, metric_freeze, scoop_audit, workspace_handoff
 from skills.router_registry import CATEGORY_MAP, SkillRouterRegistry
 
 

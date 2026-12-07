@@ -34,7 +34,7 @@
 
 ## 对照：skill 侧是有守卫的
 
-`skills/citation_check.py:93` 显式检测 `«未解析:` 并返回
+`skills/research/citation_check.py:93` 显式检测 `«未解析:` 并返回
 `_not_checked(...)` —— 那一侧**会**拒绝跑。引擎的 prompt 步骤没有
 同样的检查，所以 `rule_check` 拒绝、`report` 不拒绝。
 

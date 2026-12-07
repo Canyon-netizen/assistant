@@ -20,7 +20,7 @@ from app.backend import config as cfg
 from app.backend import logging as backend_logging
 from app.backend import profile, research_reports, server
 from core import lifecycle
-from skills import web_search
+from skills.network import web_search
 from workflows import control, history
 
 CREDENTIAL_FIELDS = {

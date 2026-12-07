@@ -1,6 +1,6 @@
 """Test bibtex_manager skill — parsing, dedup, merge, key renaming."""
 import pytest
-from skills.bibtex_manager import (
+from skills.research.bibtex_manager import (
     parse_bib,
     render_entry,
     title_similarity,

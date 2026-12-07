@@ -24,7 +24,7 @@ r"""skills/tests/test_not_pdf_not_scanned.py —— 下载到 HTML 限流页不�
   ② **还产出了 `text` 字段**（全是 `--- Page N ---` 空页标记），
      下游 prompt 会拿到一段垃圾当论文正文。
 
-同族：`skills/code_reproduce.py::_friendly_git_error` 里那条
+同族：`skills/research/code_reproduce.py::_friendly_git_error` 里那条
 「`git clone not-a-url` 报 does not exist，而 "does not exist"
 正是 GitHub 分支的关键词 ⇒ 排错顺序错了会说出「GitHub 返回…」，
 而对方压根不是 GitHub」。
@@ -53,7 +53,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from skills.pdf_parser import _dispatch, _sniff_not_pdf  # noqa: E402
+from skills.research.pdf_parser import _dispatch, _sniff_not_pdf  # noqa: E402
 from workflows.engine import _classify_result  # noqa: E402
 
 HTML_LIMIT = (b"<!DOCTYPE html><html><head><title>Rate limit</title></head>"

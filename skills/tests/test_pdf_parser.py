@@ -5,7 +5,7 @@ import pytest
 from unittest.mock import patch, MagicMock
 from pathlib import Path
 
-from skills.pdf_parser import (
+from skills.research.pdf_parser import (
     run,
     _ensure_pdf,
     _detect_scanned,
@@ -147,7 +147,7 @@ class TestRunIntegration:
         import sys
         with patch.dict(sys.modules, {"fitz": mock_fitx}):
             import importlib
-            import skills.pdf_parser as pp
+            import skills.research.pdf_parser as pp
             importlib.reload(pp)
             result = pp.run(source="file_path", source_value=str(pdf_path), extract=["metadata"])
             assert isinstance(result, dict)

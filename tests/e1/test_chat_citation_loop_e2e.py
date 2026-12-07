@@ -189,7 +189,7 @@ REAL_DB_MD5 = "a26e119355570fd97524b720ea72858b"
   5. 谁干的：`db.connect()` 默认 `ensure_schema=True`，连库就
      `executescript(整份 schema)`。拿 10-01 的旧备份当样本实测，调一次
      `db.connect()` 恰好多出这 6 张表、md5 变化（`.cache/probe/probe_connect_writes.py`）。
-     产品上的破口是 `skills/paper_indexer.py::_connect(db, create)` ——
+     产品上的破口是 `skills/research/paper_indexer.py::_connect(db, create)` ——
      它**收了 `create` 却没用**，而 `action="stats"` 走的是 `create=False`
      （纯读）。已修，判据在 `skills/tests/test_paper_indexer.py::Test只读不许建表`。
 

@@ -767,7 +767,7 @@ def test_research_skill_dispatch_matches_real_signature_and_respects_network_sco
 
 
 def test_bibtex_skill_deduplicates_text_without_using_file_handler(monkeypatch, tmp_path):
-    from skills import bibtex_manager
+    from skills.research import bibtex_manager
 
     monkeypatch.setattr(bibtex_manager, "run", lambda **_: pytest.fail("文件入口不接受 BibTeX 原文"))
     registry = build_default_research_tools({"web_search_enabled": False})

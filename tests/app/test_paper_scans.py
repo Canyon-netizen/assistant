@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from app.backend.proactive_api import register_proactive_routes
 from app.backend.paper_subscriptions import SubscriptionStore
 from app.backend import paper_scans as jobs, daily_papers as dp, proactive_scheduler
-from skills import arxiv_search, arxiv_daily as ad
+from skills.research import arxiv_search, arxiv_daily as ad
 
 URL='/api/proactive/paper-scans'
 

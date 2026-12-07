@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from skills import paper_review
+from skills.research import paper_review
 from workflows import engine
 from workflows.history import RunHistory, artifact_path
 

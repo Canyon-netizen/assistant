@@ -645,7 +645,7 @@ def _http_get(url: str, timeout: int, retries: int,
               backoff: float) -> bytes:
     """GET 一个 URL，失败时按 ``backoff * 2**n`` 退避重试。
 
-    为什么不直接用 `skills.arxiv_search._fetch_with_retry`：那个的退避预算
+    为什么不直接用 `skills.research.arxiv_search._fetch_with_retry`：那个的退避预算
     是 ``timeout * 2``（默认 15s 超时 → 30s 预算、累计退避 21s），是为
     **对话链路里同步等**设计的——那里多等几十秒就该报错了。
     夜间批量拉取没有人在等，2026-10-01 实测 arXiv 被限流后要**约 3 分钟**

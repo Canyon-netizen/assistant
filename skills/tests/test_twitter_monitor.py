@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from skills.twitter_monitor import (
+from skills.network.twitter_monitor import (
     _normalize, score_tweet, filter_tweets,
     TwitterMonitorInput, TwitterMonitorOutput,
     run, to_dict, from_dict,

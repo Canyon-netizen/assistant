@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from core import report_delivery
-from skills.report_generator import run
+from skills.research.report_generator import run
 
 
 @pytest.fixture
@@ -130,8 +130,8 @@ def test_discovery_cache_exposes_generate_with_same_actual_schema(tmp_path):
     from skills.registry import SkillRegistry
     from skills.router_registry import SkillRouterRegistry
     skills=Path(__file__).resolve().parents[1]
-    definition=yaml.safe_load((skills/'report_generator.yaml').read_text())
-    for name in ('report_generator.py','report_generator.yaml'):shutil.copyfile(skills/name,tmp_path/name)
+    definition=yaml.safe_load((skills/'research'/'report_generator.yaml').read_text())
+    for name in ('report_generator.py','report_generator.yaml'):shutil.copyfile(skills/'research'/name,tmp_path/name)
     router=SkillRouterRegistry(str(tmp_path))
     assert router.scan()==1
     router.save(str(tmp_path/'registry.json'))

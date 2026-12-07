@@ -6,7 +6,7 @@
 
     result = test_runner.run(target=".", auto_detect=True)
 
-⚖ `target="."` 就是**本仓根** ⇒ ⇒ `skills/test_runner.py` 会**再起一个 pytest**
+⚖ `target="."` 就是**本仓根** ⇒ ⇒ `skills/code/test_runner.py` 会**再起一个 pytest**
 ⇒ ⇒ 子 pytest 收集到 **16,829 条**判据 ⇒ ⇒ 其中**又包含这条用例**
 ⇒ ⇒ 再起一个 ⇒ ⇒ **指数级展开**。
 
@@ -28,7 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from skills import test_runner
+from skills.code import test_runner
 
 
 class TestTestRunner:

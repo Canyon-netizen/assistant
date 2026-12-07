@@ -15,7 +15,7 @@ from __future__ import annotations
 import pytest
 
 import agents.explainer as explainer_mod
-from skills.citation_check import _explanation_for, run
+from skills.research.citation_check import _explanation_for, run
 
 # 一段同时踩中 warning（引用编号过大）和 error（URL 缺 domain）的文本。
 # 实测 FactChecker 对它报 2 条 issue：citation_format/warning +

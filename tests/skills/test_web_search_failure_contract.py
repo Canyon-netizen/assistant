@@ -3,7 +3,7 @@
 为什么单独一个文件：现有 skills/tests/test_web_search.py 主要盯 provider 内部的
 解析逻辑（HTML 清洗、arXiv 闸门），**完全没测失败路径的形状**。而失败路径恰恰是
 这个模块最危险的地方 —— 它曾经把错误字符串塞进 results 当搜索结果返回
-（见 skills/web_search.py 里 ERROR_KEY 处的说明），是典型的假绿灯。
+（见 skills/network/web_search.py 里 ERROR_KEY 处的说明），是典型的假绿灯。
 
 这里钉住三件事：
   1. 失败**一定**能被调用方从 ok / error / errors 里读出来，不靠嗅探 results
@@ -17,8 +17,8 @@ from __future__ import annotations
 
 import pytest
 
-from skills import web_search as ws
-from skills.web_search import (
+from skills.network import web_search as ws
+from skills.network.web_search import (
     PROVIDERS, WebSearchInput, WebSearchOutput, ERROR_KEY,
     _bing, _bocha, _duckduckgo, _google_cse, _searxng,
     from_dict, is_error_item, real_results, resolve_order, run, to_dict,
@@ -117,7 +117,7 @@ class TestMissingCredentials:
 
     def test_duckduckgo_needs_no_credentials(self, monkeypatch):
         """DDG 是唯一免 Key 的网页源 —— 这一点必须保持，不能哪天被误加上凭据要求。"""
-        import skills.web_search as m
+        import skills.network.web_search as m
         monkeypatch.setattr(
             m.urllib.request, "urlopen",
             lambda *a, **kw: __import__("io").BytesIO(b"<html></html>"))
@@ -371,7 +371,7 @@ class TestDegradation:
             out = run(WebSearchInput(query="q", provider="auto"))
         elif provider == "arxiv":
             # arxiv 免 Key，只有"不相关"和"检索失败"两种失败
-            import skills.arxiv_search as ax
+            import skills.research.arxiv_search as ax
             monkeypatch.setattr(ax, "run", lambda **kw: {"papers": [], "error": "限流"})
             ws._ARXIV_CACHE.clear()
             out = run(WebSearchInput(query="q", provider="arxiv"))
@@ -412,7 +412,7 @@ class TestDegradation:
 class TestRejectionReasonIsAccurate:
 
     def test_纯中文_理由是_没有英文词元(self):
-        from skills.web_search import _arxiv_relevance
+        from skills.network.web_search import _arxiv_relevance
         state, why = _arxiv_relevance("扩散模型可控生成有哪些代表工作",
                                       [{"title": "Controllable Generation",
                                         "abstract": "diffusion model"}])
@@ -423,7 +423,7 @@ class TestRejectionReasonIsAccurate:
         assert "英文检索式" in why or "搜索源" in why
 
     def test_有词元但没命中_理由是_不相关(self):
-        from skills.web_search import _arxiv_relevance
+        from skills.network.web_search import _arxiv_relevance
         state, why = _arxiv_relevance("RAG 检索增强",
                                       [{"title": "Scaling Laws", "abstract": "x"}])
         assert state == "no_match"
@@ -432,14 +432,14 @@ class TestRejectionReasonIsAccurate:
     def test_只有一个词元_必须说清闸门没有判别力(self):
         """覆盖率 = 1/1 = 100%，阈值在这里完全没起作用。
         不说 = 把一个碰运气说成有依据。"""
-        from skills.web_search import _arxiv_relevance
+        from skills.network.web_search import _arxiv_relevance
         state, why = _arxiv_relevance("RAG 检索增强有哪些代表论文",
                                       [{"title": "RAG systems", "abstract": "rag"}])
         assert state == "weak"
         assert "没有判别力" in why or "恒为" in why
 
     def test_多词元命中_正常通过(self):
-        from skills.web_search import _arxiv_relevance
+        from skills.network.web_search import _arxiv_relevance
         state, why = _arxiv_relevance(
             "diffusion controllable generation survey",
             [{"title": "diffusion controllable generation",
@@ -448,7 +448,7 @@ class TestRejectionReasonIsAccurate:
         assert why == ""
 
     def test_布尔视图保持向后兼容(self):
-        from skills.web_search import _arxiv_looks_relevant
+        from skills.network.web_search import _arxiv_looks_relevant
         papers = [{"title": "RAG systems", "abstract": "retrieval"}]
         # 1 词元命中：以前放行，现在也必须放行（误伤主用例是不可接受的）
         assert _arxiv_looks_relevant("RAG 检索增强", papers) is True
@@ -456,7 +456,7 @@ class TestRejectionReasonIsAccurate:
 
     def test_放行但会附上说明(self):
         """不改是否返回结果（那是产品取舍），但要说清证据薄。"""
-        from skills.web_search import _relevance_note
+        from skills.network.web_search import _relevance_note
         hits = [{"title": "RAG systems", "snippet": "retrieval augmented"}]
         note = _relevance_note("arxiv", "RAG 检索增强", hits)
         assert "判别力" in note or "恒为" in note
@@ -471,6 +471,6 @@ class TestRejectionReasonIsAccurate:
         """并发下会串味，而且会一直涨。用模块全局传提示是错的做法。"""
         from pathlib import Path
         src = (Path(__file__).resolve().parents[2]
-               / "skills" / "web_search.py").read_text(encoding="utf-8")
+               / "skills" / "network" / "web_search.py").read_text(encoding="utf-8")
         assert "_WEAK_NOTES" not in src
         assert "_relevance_note" in src

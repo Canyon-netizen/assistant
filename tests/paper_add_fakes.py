@@ -52,7 +52,7 @@ class FakeLookup:
 
 def install_lookup(monkeypatch):
     from unittest.mock import Mock
-    from skills import arxiv_search, semantic_scholar
+    from skills.research import arxiv_search, semantic_scholar
     from app.backend import paper_add
 
     fake = FakeLookup()

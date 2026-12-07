@@ -18,7 +18,7 @@
 （那时 elapsed 由那次赋值决定，微秒级漂移不改变结果）。
 
 ⚠⚠⚠ **本文件是 D2 十二个 per-spec 里「主覆盖不存在」的两个之一**
-（另一个是 D-024 的 `skills/code_metrics.py`）：
+（另一个是 D-024 的 `skills/code/code_metrics.py`）：
 `agents/tests/` 下**没有** `test_c6_phase.py`
 ⇒ **C6 桥接模块 10 个类（Feishu/Slack/Discord/Telegram/MultiBridge/RateLimiter/
 Webhook/凭证/OAuth）目前整个没有模块级测试**。

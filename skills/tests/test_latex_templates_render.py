@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from skills.latex_templates import (
+from skills.research.latex_templates import (
     _substitute,
     render_template,
     run,

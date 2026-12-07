@@ -6,7 +6,7 @@
 #
 # 缺陷（2026-10-01，6 个真实模板端到端实跑时抓出来的）：
 #
-# `skills/paper_review.py` 两次 schema 校验都失败时返回
+# `skills/research/paper_review.py` 两次 schema 校验都失败时返回
 #     {"valid": False, "errors": [...], "markdown": None, "review": None,
 #      "attempts": 2, "raw": "<LLM 原始输出>", ...}
 #

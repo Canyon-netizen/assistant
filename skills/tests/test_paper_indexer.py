@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # skills/tests/test_paper_indexer.py
 #
-# 被测对象：skills/paper_indexer.py（把本地 PDF 切块入库）
+# 被测对象：skills/research/paper_indexer.py（把本地 PDF 切块入库）
 #
 # 为什么新建这个 skill：`indexer/pipeline.py` 一直有真索引能力
 # （index_pdf / needs_index / stats），但调用方只有首次启动向导，
@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from skills.paper_indexer import run  # noqa: E402
+from skills.research.paper_indexer import run  # noqa: E402
 from workflows.engine import _classify_result  # noqa: E402
 
 

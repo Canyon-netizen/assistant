@@ -58,7 +58,7 @@ def patched(monkeypatch):
     """打桩三个 IO 点，记录入库了哪些论文。"""
     ingested: list = []
 
-    import skills.arxiv_daily as ad
+    import skills.research.arxiv_daily as ad
     import db.arxiv_source as src
 
     def fake_fetch(subscription, seen, arxiv_runner=None):
@@ -181,7 +181,7 @@ def test_R7_全被拒时不得去下全文(conn, monkeypatch):
     反过来的话，一个「全都不相关」的夜晚会白下几十个 PDF，
     而它们的正文永远不会被用（也不会入库）。
     """
-    import skills.arxiv_daily as ad
+    import skills.research.arxiv_daily as ad
     import db.arxiv_source as src
 
     called = []

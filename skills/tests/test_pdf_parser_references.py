@@ -56,7 +56,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from skills import pdf_parser as pp  # noqa: E402
+from skills.research import pdf_parser as pp  # noqa: E402
 
 
 # ── 造 PDF 的小工具（现造，不往仓库里塞二进制夹具）──────────────────
@@ -359,8 +359,8 @@ class TestEveryBranchCuts:
 
 class TestTheGuardItself:
     def test_被测函数是生产实现不是副本(self):
-        assert pp._split_references.__module__ == "skills.pdf_parser"
-        assert pp.run.__module__ == "skills.pdf_parser"
+        assert pp._split_references.__module__ == "skills.research.pdf_parser"
+        assert pp.run.__module__ == "skills.research.pdf_parser"
 
     def test_判据真的造出了PDF(self, with_refs, no_refs):
         """夹具自己坏掉时，上面所有「没切」都会假绿。"""
@@ -392,7 +392,7 @@ class TestTheGuardItself:
 
 
 class TestDeclaredMatchesImpl:
-    """`skills/pdf_parser.yaml` 的 `output_schema` 以前**一个正文字段都没声明**。
+    """`skills/research/pdf_parser.yaml` 的 `output_schema` 以前**一个正文字段都没声明**。
 
     漏的还不止这次的四个：`text` / `char_count` / `text_source` /
     `pages_total` / `pages_parsed` 全部没写，而 `paper_deep_read` 的 prompt
@@ -401,7 +401,7 @@ class TestDeclaredMatchesImpl:
 
     def _schema(self):
         import yaml
-        y = ROOT / "skills" / "pdf_parser.yaml"
+        y = ROOT / "skills" / "research" / "pdf_parser.yaml"
         return yaml.safe_load(y.read_text(encoding="utf-8"))
 
     def test_模板插值的字段必须在output_schema里声明(self):

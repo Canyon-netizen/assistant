@@ -96,7 +96,7 @@ steps:
   #      `pdf_url` 取自 Atom feed 的 `<link title="pdf">`，无 `.pdf` 后缀，
   #      能否直接下载**未验证**。
   #   ② 真实论文的解析质量 —— 只用仓内 pytest 夹具 PDF 验过机制
-  #      （`skills/pdf_parser.py::_ensure_pdf` 认 url/file_path/base64，
+  #      （`skills/research/pdf_parser.py::_ensure_pdf` 认 url/file_path/base64，
   #      页码越界会返回 warning 并被引擎判 partial，这一侧是诚实的）。
   #   ③ 体积 —— 引擎**只有输出侧**的 max_tokens 截断，**没有输入侧截断**
   #      （见 workflows/tests/test_prompt_truncation.py，那份只测输出）。

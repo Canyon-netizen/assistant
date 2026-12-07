@@ -44,7 +44,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from skills import experiment_compare as EC  # noqa: E402
+from skills.research import experiment_compare as EC  # noqa: E402
 
 
 @pytest.fixture
@@ -128,7 +128,7 @@ def test_run把url透给pdf_parser(paperlib, monkeypatch):
         seen.update(kw)
         return {"tables": []}
 
-    import skills.pdf_parser as PP
+    import skills.research.pdf_parser as PP
     monkeypatch.setattr(PP, "run", fake_run)
     EC.run(papers=["2305.16291v1"])
     assert seen.get("source") == "url", seen
@@ -142,7 +142,7 @@ def test_run把本地路径按file_path传(paperlib, tmp_path, monkeypatch):
     p = tmp_path / "b.pdf"
     p.write_bytes(b"%PDF-1.4")
     seen = {}
-    import skills.pdf_parser as PP
+    import skills.research.pdf_parser as PP
     monkeypatch.setattr(PP, "run", lambda **kw: (seen.update(kw), {"tables": []})[1])
     EC.run(papers=[str(p)])
     assert seen.get("source") == "file_path", seen
@@ -159,7 +159,7 @@ def test_run把论文id标成显示名(paperlib, monkeypatch):
                                      ["Base", "88.2", "85.1"],
                                      ["Ref", "80.0", "79.9"]]}]}
 
-    import skills.pdf_parser as PP
+    import skills.research.pdf_parser as PP
     monkeypatch.setattr(PP, "run", fake_run)
     r = EC.run(papers=["2305.16291v1"])
     # 论文名存在矩阵里（渲染时可能因为「只有一篇」而省掉这一列，

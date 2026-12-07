@@ -11,7 +11,7 @@ import time
 from app.backend.project_directions import DirectionStore
 from app.backend.research_projects import ProjectStore, ProjectConflict
 from core.directions import validate_body
-from skills import arxiv_daily as ad
+from skills.research import arxiv_daily as ad
 
 
 class CountMismatch(ValueError):

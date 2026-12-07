@@ -31,7 +31,7 @@ def offline(monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("测试不可访问网络或启动 MiniMax")
 
-    monkeypatch.setattr("skills.arxiv_search.run", unexpected)
+    monkeypatch.setattr("skills.research.arxiv_search.run", unexpected)
     monkeypatch.setattr(arxiv_source, "_http_get", unexpected)
     monkeypatch.setattr(daemon.subprocess, "Popen", unexpected)
     daemon.STOP_EVENT.clear()

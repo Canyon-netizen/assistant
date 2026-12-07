@@ -128,7 +128,7 @@ def test_有rows时仍然算产出():
 
 
 def test_ledger记账成功仍算产出():
-    """skills/ledger.py 的 add() 返回里有 date。
+    """skills/finance/ledger.py 的 add() 返回里有 date。
 
     白名单跳过 date 之后，全靠同一行的 category（非空串）撑住判定 ——
     这条用例就是在钉那个 category 不会被顺手改掉。
@@ -190,7 +190,7 @@ def test_stdout是真产出不能入白名单():
 
 
 def test_violations策略拦截报告不算产出():
-    """skills/python_sandbox.py:249 的 AST 导入守卫报告。
+    """skills/code/python_sandbox.py:249 的 AST 导入守卫报告。
 
     实测它让「import os 被拦截」判 partial，可那时 stdout 为空、
     什么都没产出，语义上应该是 failed。

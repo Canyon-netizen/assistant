@@ -92,7 +92,7 @@ class TestCallingConvention:
     """打平 kwargs 是生产约定；`{"inp": dataclass}` 不是。"""
 
     def test_打平kwargs能调通dataclass型skill(self, registry):
-        from skills.email_template import EmailTemplateInput
+        from skills.office.email_template import EmailTemplateInput
         from dataclasses import asdict
         inp = EmailTemplateInput(
             template="followup", to="zhang@example.edu",
@@ -106,7 +106,7 @@ class TestCallingConvention:
 
         静默成功才危险 —— 那会让人以为 `{"inp": ...}` 是合法写法。
         """
-        from skills.email_template import EmailTemplateInput
+        from skills.office.email_template import EmailTemplateInput
         inp = EmailTemplateInput(template="followup", to="a@b.c",
                                  variables={"recipient": "李四"})
         out = registry.dispatch("email_template", {"inp": inp})
@@ -132,7 +132,7 @@ class TestAdapterNegativeControl:
     """守卫本身必须能失败。"""
 
     def test_未适配的skill会被特征签名抓住(self, registry):
-        from skills.email_template import EmailTemplateInput
+        from skills.office.email_template import EmailTemplateInput
 
         @dataclass
         class _In:

@@ -4,7 +4,7 @@ import json
 import tempfile
 from datetime import datetime
 from pathlib import Path
-from skills.calendar_event import (
+from skills.office.calendar_event import (
     CalendarEventInput,
     CalendarEventOutput,
     parse_when,
@@ -77,7 +77,7 @@ class TestCalendarEventRun:
     def _isolate_store(self, tmp_path, monkeypatch):
         """把日历存储重定向到临时目录。
 
-        skills/calendar_event.py:17 把路径算成了**模块级常量**：
+        skills/office/calendar_event.py:17 把路径算成了**模块级常量**：
             STORE_PATH = Path(os.environ.get("CALENDAR_STORE")
                               or Path.home()/".research-assistant"/"calendar.json")
         所以 import 之后再 monkeypatch.setenv 是没用的（求值早就发生了），
@@ -87,7 +87,7 @@ class TestCalendarEventRun:
         却从没接上 —— run() 一直写真实家目录。后果：测试之间共享/污染用户数据；
         受限环境（沙箱、CI、只读 $HOME）下直接 PermissionError。
         """
-        import skills.calendar_event as ce
+        import skills.office.calendar_event as ce
         monkeypatch.setattr(ce, "STORE_PATH", tmp_path / "test_calendar.json")
 
     def test_run_add(self):

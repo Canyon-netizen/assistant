@@ -16,7 +16,7 @@ from recommend import pipeline, rank
 from recommend.__main__ import cli
 from recommend.profiles import migrate
 from recommend.state import get_run, open_state, previous_runs, start_run, update_run
-from skills.arxiv_search import NS
+from skills.research.arxiv_search import NS
 from tests.recommend.fakes import StreamClient
 
 

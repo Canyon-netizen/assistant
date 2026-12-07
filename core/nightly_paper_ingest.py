@@ -137,7 +137,7 @@ def _select(profiles, ids, titles, max_new_papers, arxiv_runner):
 
 def _collect_candidates(profiles, ids, titles, max_new_papers, arxiv_runner):
     if arxiv_runner is None:
-        from skills.arxiv_search import run
+        from skills.research.arxiv_search import run
 
         def runner(query, **kwargs):
             return run(query, sort_by="submittedDate", auto_zh=False, auto_zh_llm=False, **kwargs)

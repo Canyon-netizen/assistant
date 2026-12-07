@@ -75,7 +75,7 @@ class TestRlimitIntegration:
     """End-to-end via run() — quotas flow through env and get reported back."""
 
     def test_applied_limits_reported(self):
-        from skills.python_sandbox import run
+        from skills.code.python_sandbox import run
         result = run(code="print('ok')", max_memory_mb=256, cpu_seconds=10)
         assert result["success"] is True
         applied = result.get("applied_limits") or {}
@@ -83,13 +83,13 @@ class TestRlimitIntegration:
         assert applied.get("cpu_seconds") == 10
 
     def test_sandbox_type_includes_rlimit(self):
-        from skills.python_sandbox import run
+        from skills.code.python_sandbox import run
         result = run(code="print(1)")
         assert result["sandbox"] == "ast-import-guard+runtime-guard+rlimit+output-limit"
 
     def test_memory_watchdog_active_on_macos(self):
         """macOS has no kernel memory cap, so the watchdog must be reported."""
-        from skills.python_sandbox import run
+        from skills.code.python_sandbox import run
         result = run(code="print('ok')", max_memory_mb=256)
         applied = result.get("applied_limits") or {}
         if sys.platform == "darwin":
@@ -103,7 +103,7 @@ class TestRlimitIntegration:
         Chunked (not one giant allocation) so a polling watchdog gets a chance
         to run between allocations — that is the accident shape it defends.
         """
-        from skills.python_sandbox import run
+        from skills.code.python_sandbox import run
         result = run(
             code=(
                 "chunks = []\n"
@@ -120,7 +120,7 @@ class TestRlimitIntegration:
     def test_single_big_allocation_caught_at_exit(self):
         """Single huge allocation finishing before a poll tick is caught by
         the exit-time peak check (macOS has no kernel memory cap)."""
-        from skills.python_sandbox import run
+        from skills.code.python_sandbox import run
         result = run(
             code="x = 'a' * (200 * 1024 * 1024)\nprint('done', len(x))\n",
             max_memory_mb=64,
@@ -132,13 +132,13 @@ class TestRlimitIntegration:
 
     def test_small_script_survives_limit(self):
         """A normal small script must NOT be killed by the watchdog."""
-        from skills.python_sandbox import run
+        from skills.code.python_sandbox import run
         result = run(code="print(sum(range(1000)))", max_memory_mb=64)
         assert result["success"] is True
         assert "499500" in result["stdout"]
 
     def test_cpu_limit_kills_infinite_loop(self):
-        from skills.python_sandbox import run
+        from skills.code.python_sandbox import run
         result = run(
             code="while True:\n    pass",
             cpu_seconds=3,
@@ -149,13 +149,13 @@ class TestRlimitIntegration:
         assert result["returncode"] in (-24, -1)
 
     def test_memory_limit_clamped(self):
-        from skills.python_sandbox import run
+        from skills.code.python_sandbox import run
         result = run(code="print('ok')", max_memory_mb=8)
         applied = result.get("applied_limits") or {}
         assert applied.get("memory_mb") == 32
 
     def test_cpu_seconds_defaults_to_timeout(self):
-        from skills.python_sandbox import run
+        from skills.code.python_sandbox import run
         result = run(code="print('ok')", timeout=15)
         applied = result.get("applied_limits") or {}
         assert applied.get("cpu_seconds") == 15

@@ -22,7 +22,7 @@ import os
 
 import pytest
 
-from skills.image_resize import (
+from skills.research.image_resize import (
     ImageResizeInput,
     ImageResizeOutput,
     _mock_resize,

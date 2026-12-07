@@ -61,13 +61,25 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, List
+from typing import Any, Dict, List, Optional
 
 #: 仓库根目录（`tests/` 的上一级）。
 ROOT = Path(__file__).resolve().parents[1]
 
 #: 技能目录。
 SKILLS_DIR = ROOT / "skills"
+
+#: 8 大规范技能领域子包。
+SKILL_DOMAINS = (
+    "code",
+    "data",
+    "finance",
+    "math",
+    "media",
+    "network",
+    "office",
+    "research",
+)
 
 #: `skills/` 下**不是技能**的模块 —— 每一行都要写清「为什么它不是技能」。
 #:
@@ -112,6 +124,44 @@ def is_skill_metadata(path: Path) -> bool:
     return all(data.get(field) for field in REQUIRED_FIELDS)
 
 
+def get_skill_module_map() -> Dict[str, str]:
+    """返回 `{skill_name: dotted_module_path}`（覆盖根目录与 8 大领域子包）。"""
+    excluded = set(NON_SKILL_MODULES)
+    mapping: Dict[str, str] = {}
+    for f in SKILLS_DIR.glob("*.py"):
+        name = f.stem
+        if name not in excluded and not name.startswith("_"):
+            mapping[name] = f"skills.{name}"
+    for dom in SKILL_DOMAINS:
+        dom_dir = SKILLS_DIR / dom
+        if not dom_dir.is_dir():
+            continue
+        for f in dom_dir.glob("*.py"):
+            name = f.stem
+            if not name.startswith("_"):
+                mapping[name] = f"skills.{dom}.{name}"
+    return dict(sorted(mapping.items()))
+
+
+def get_skill_file_path(skill_name: str, suffix: str = ".py") -> Optional[Path]:
+    """查找技能对应的 `.py` 或 `.yaml` 文件路径（兼容根目录与领域子包）。"""
+    root_path = SKILLS_DIR / f"{skill_name}{suffix}"
+    if root_path.is_file():
+        return root_path
+    for dom in SKILL_DOMAINS:
+        cand = SKILLS_DIR / dom / f"{skill_name}{suffix}"
+        if cand.is_file():
+            return cand
+    return None
+
+
+def import_skill_module(skill_name: str) -> Any:
+    """按唯一发现映射导入技能模块。"""
+    import importlib
+    dotted = get_skill_module_map().get(skill_name, f"skills.{skill_name}")
+    return importlib.import_module(dotted)
+
+
 def get_skill_modules() -> List[str]:
     """自动发现 `skills/` 下所有**技能**模块（不含非技能模块）。
 
@@ -120,10 +170,4 @@ def get_skill_modules() -> List[str]:
     ⚖ 这就是那道「每个模块都要有 `run` + yaml」的判据所用的集合 ——
     改了这里，四道判据（auto / metadata / cli / serialization）**一起**变。
     """
-    excluded = set(NON_SKILL_MODULES)
-    modules = []
-    for f in SKILLS_DIR.glob("*.py"):
-        name = f.stem
-        if name not in excluded and not name.startswith("_"):
-            modules.append(name)
-    return sorted(modules)
+    return list(get_skill_module_map())

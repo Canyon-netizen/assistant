@@ -1,6 +1,6 @@
 """Tests for tone_adjust skill."""
 import pytest
-from skills.tone_adjust import (
+from skills.media.tone_adjust import (
     ToneAdjustInput,
     ToneAdjustOutput,
     TONE_PRESETS,

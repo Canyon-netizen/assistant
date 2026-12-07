@@ -17,7 +17,7 @@
 
 ## 零件其实早就有了，只没被接上（实测）
 
-`skills/arxiv_daily.py` 真能跑：`add` 落盘订阅、`digest` 真查 arXiv、
+`skills/research/arxiv_daily.py` 真能跑：`add` 落盘订阅、`digest` 真查 arXiv、
 按 seen 去重、再跑一次 `fetched_count=0`。
 所以缺的不是零件，是**每天调它的那一下**和**分析那一层**。
 
@@ -69,14 +69,14 @@ def _isolated_store(tmp_path, monkeypatch):
 
 @pytest.fixture()
 def fake_arxiv(monkeypatch):
-    """把 `skills.arxiv_daily.run` 换成可控假件。
+    """把 `skills.research.arxiv_daily.run` 换成可控假件。
 
     ⚠ **为什么是 `monkeypatch.setattr(ad, "run", ...)` 而不是
-      `monkeypatch.setitem(sys.modules, "skills.arxiv_daily", fake)`** ——
+      `monkeypatch.setitem(sys.modules, "skills.research.arxiv_daily", fake)`** ——
       两种写法我都试过，前者稳定、后者会**单跑绿、全跑红**：
 
       `sys.modules` 那条路上，`scan_once` 内部的
-      `import skills.arxiv_daily as ad` 拿的是**缓存里的那一项**。
+      `import skills.research.arxiv_daily as ad` 拿的是**缓存里的那一项**。
       第一条用例把真模块换成假件、teardown 时「还原」——
       但还原的到底是真件还是上一个假件，取决于执行顺序；
       一旦顺序不利，后一条用例拿到的就是**上一个用例的残留**。
@@ -87,7 +87,7 @@ def fake_arxiv(monkeypatch):
       没有「还原成谁」这个问题。
     """
     import importlib
-    ad = importlib.import_module("skills.arxiv_daily")
+    ad = importlib.import_module("skills.research.arxiv_daily")
     holder = {"ad": ad, "calls": []}
 
     def _set_run(fn):

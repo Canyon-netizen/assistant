@@ -15,7 +15,7 @@ from app.backend.proactive_api import register_proactive_routes
 from app.backend import paper_scans as scans, daily_papers as daily
 from app.backend.paper_reading import ReadingStore
 from app.backend.paper_subscriptions import SubscriptionStore
-from skills import arxiv_search
+from skills.research import arxiv_search
 
 URL = '/api/proactive/paper-scans'
 READ = '/api/proactive/paper-reading'

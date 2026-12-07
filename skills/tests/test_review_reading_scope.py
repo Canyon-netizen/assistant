@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from skills import paper_review as pr
+from skills.research import paper_review as pr
 
 
 def review_json():
@@ -88,7 +88,7 @@ def test_missing_pdf_falls_back_to_declared_abstract(calls):
 
 
 def test_pdf_warning_survives_generated_result(calls, monkeypatch, tmp_path):
-    from skills import pdf_parser
+    from skills.research import pdf_parser
     doc = document()
     doc["warning"] = "PAGE_OCR_OMITTED"
     monkeypatch.setattr(pdf_parser, "run", lambda **kw: doc)

@@ -175,7 +175,7 @@ def test_paper_review_不再直接构造_LLMClient():
     的注释里也出现，直接子串匹配会误判（这条用例第一次跑就是这么红的 ——
     红的是断言，不是代码）。
     """
-    src = (ROOT / "skills" / "paper_review.py").read_text(encoding="utf-8")
+    src = (ROOT / "skills" / "research" / "paper_review.py").read_text(encoding="utf-8")
     code = "\n".join(
         ln for ln in src.splitlines() if not ln.lstrip().startswith("#"))
     assert "get_default_client" in code, "paper_review 没用注入客户端"

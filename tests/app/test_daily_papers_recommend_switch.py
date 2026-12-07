@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from app.backend import daily_papers as dp
-from skills import arxiv_daily as ad
+from skills.research import arxiv_daily as ad
 
 
 SCAN_ID = "a" * 32

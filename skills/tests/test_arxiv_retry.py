@@ -19,8 +19,8 @@ from unittest.mock import patch
 
 import pytest
 
-from skills import arxiv_search as mod
-from skills.arxiv_search import (
+from skills.research import arxiv_search as mod
+from skills.research.arxiv_search import (
     DEFAULT_RETRIES,
     DEFAULT_TIMEOUT,
     RETRY_BASE_DELAY,

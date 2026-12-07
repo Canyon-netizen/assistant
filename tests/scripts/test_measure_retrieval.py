@@ -41,7 +41,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "probes" / "measure_retrieval.py"
 sys.path.insert(0, str(ROOT))
 from scripts.probes.measure_retrieval import DEGRADED_COMPOUNDS
-from skills.arxiv_search import _ZH_EN_TERMS as _TERMS
+from skills.research.arxiv_search import _ZH_EN_TERMS as _TERMS
 from indexer.search import _rewrite_with_hits
 
 # 升序 60 篇那一栏要求池子里有 ≥60 篇 ⇒ 池内给 70 篇

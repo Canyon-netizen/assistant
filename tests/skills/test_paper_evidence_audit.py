@@ -41,10 +41,10 @@ from pathlib import Path
 
 import pytest
 
-from skills import paper_evidence_audit as P
+from skills.research import paper_evidence_audit as P
 
 ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / "skills" / "paper_evidence_audit.py"
+SRC = ROOT / "skills" / "research" / "paper_evidence_audit.py"
 
 
 # ── 合成文本：只用于路由性质，不用于阈值 ────────────────────────────────

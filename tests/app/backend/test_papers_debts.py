@@ -439,11 +439,12 @@ def test_补救命令指向真存在的脚本(db, monkeypatch):
     assert remedy, "向量缺口给了可执行的下一步吗"
     # 命令里提到的脚本必须在仓库里真的存在
     import re as _re
-    names = _re.findall(r"scripts[./]([A-Za-z0-9_]+)", remedy)
+    names = _re.findall(r"scripts[./]([A-Za-z0-9_]+(?:[./][A-Za-z0-9_]+)*)", remedy)
     assert names, "补救命令里没解析出脚本名：%s" % remedy
     for name in names:
-        assert (ROOT / "scripts" / (name if name.endswith(".py") else name + ".py")).exists(), (
-            "补救命令提到的脚本不存在：scripts/%s" % name)
+        rel = name.replace(".", "/")
+        assert (ROOT / "scripts" / (rel if rel.endswith(".py") else rel + ".py")).exists(), (
+            "补救命令提到的脚本不存在：scripts/%s" % rel)
 
 
 # ── 6. 路由顺序：不能被 {paper_id} 吃掉 ────────────────────────────

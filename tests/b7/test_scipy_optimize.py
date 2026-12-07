@@ -9,13 +9,13 @@ class TestScipyOptimize:
 
     def test_minimize_simple(self):
         """Test simple minimization."""
-        from skills.scipy_optimize import run
+        from skills.math.scipy_optimize import run
         result = run(objective="x**2 - 4*x + 1", variables=["x"])
         assert result["success"] is True
 
     def test_minimize_bounded(self):
         """Test bounded minimization."""
-        from skills.scipy_optimize import run
+        from skills.math.scipy_optimize import run
         result = run(
             objective="x**2 + y**2",
             variables=["x", "y"],
@@ -25,7 +25,7 @@ class TestScipyOptimize:
 
     def test_maximize(self):
         """Test maximization via sign flip."""
-        from skills.scipy_optimize import run
+        from skills.math.scipy_optimize import run
         result = run(
             objective="-(x-3)**2 + 10",
             variables=["x"],
@@ -39,7 +39,7 @@ class TestScipyOptimizeFit:
 
     def test_fit_linear(self):
         """Test linear curve fitting."""
-        from skills.scipy_optimize import run
+        from skills.math.scipy_optimize import run
         result = run(
             mode="fit",
             model="linear",
@@ -55,7 +55,7 @@ class TestScipyOptimizeRoot:
 
     def test_root_bracket(self):
         """Test root finding with bracket."""
-        from skills.scipy_optimize import run
+        from skills.math.scipy_optimize import run
         result = run(
             mode="root",
             objective="x**2 - 2",
@@ -69,7 +69,7 @@ class TestScipyOptimizeGracefulDegradation:
 
     def test_no_scipy_returns_error(self):
         """When scipy is not available, should return error."""
-        from skills import scipy_optimize
+        from skills.math import scipy_optimize
         orig = scipy_optimize._SCIPY_AVAILABLE
         try:
             scipy_optimize._SCIPY_AVAILABLE = False

@@ -1,7 +1,7 @@
 """Test paper_review skill — schema validation."""
 import pytest
 import pydantic
-from skills.paper_review import parse_review, PaperReview, ReviewPoint
+from skills.research.paper_review import parse_review, PaperReview, ReviewPoint
 
 
 class TestReviewPoint:

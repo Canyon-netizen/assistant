@@ -12,7 +12,7 @@
    作者行被别的规则拦下」的路径，另外 5 处压根没被那条输入走到。
    变异输入必须逐个对号入座。
 3. **绝不改生产源码。** 变异体写到临时目录，用 importlib 以
-   另一个模块名加载，不碰 skills/paper_summarizer.py 本体。
+   另一个模块名加载，不碰 skills/research/paper_summarizer.py 本体。
    上一轮踩过「.bak 崩溃保护把变异永久固化」的坑：task_stop 是 SIGKILL，
    还原逻辑不执行，下次运行把**已变异的源码**当原文备份，
    每条锚点校验还照常通过，一份带 bug 的源码从此无人看守。
@@ -26,7 +26,7 @@ import sys
 import pytest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-SRC = os.path.join(ROOT, "skills", "paper_summarizer.py")
+SRC = os.path.join(ROOT, "skills", "research", "paper_summarizer.py")
 TMP = os.path.join(ROOT, ".cache", "probe", "mutant")
 
 # ── 变异输入：逐个对号入座，理由见模块 docstring 第 2 条 ──────────────
@@ -176,6 +176,6 @@ def test_no_residual_backup_files():
         shutil.rmtree(TMP)
         pytest.fail(
             "变异目录有残留备份 %s：上一次运行被 SIGKILL 打断，没能还原。"
-            "已清空该目录，请手动确认 skills/paper_summarizer.py 是否正常 "
+            "已清空该目录，请手动确认 skills/research/paper_summarizer.py 是否正常 "
             "（git diff 即可）后重跑。" % stale
         )

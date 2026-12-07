@@ -12,7 +12,7 @@ try:
 except Exception:
     HAS_MATPLOTLIB = False
 
-from skills.experiment_viz import load_rows, build_series, render_chart
+from skills.research.experiment_viz import load_rows, build_series, render_chart
 
 
 class TestLoadRows:

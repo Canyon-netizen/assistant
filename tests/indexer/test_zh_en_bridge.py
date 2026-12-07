@@ -32,7 +32,7 @@
 
 ## 与联网那条路的关系
 
-`skills/arxiv_search.py` 的 `_rewrite_zh_to_en` 早就在做同一件事，
+`skills/research/arxiv_search.py` 的 `_rewrite_zh_to_en` 早就在做同一件事，
 但它面向 arXiv API：要剥虚词、判残留中文、膨胀超限就整个拒绝重查。
 本模块面向本地 FTS 表达式，只需要「哪些词换成了英文短语」，
 所以另起一份实现，但**术语表是同一个符号**（不复制第二份）。
@@ -165,7 +165,7 @@ def test_否定句不产生检索式_但正向召回一条都不许丢():
     但「把词删掉」这个手段**更差**：`监督学习` 本身是个正当查询，
     删了它正向的 101 篇召回一起没了 —— 用一个坏结果换另一个坏结果。
 
-    改用**否定前缀守卫**（`skills/arxiv_search.py::negation_precedes`）：
+    改用**否定前缀守卫**（`skills/research/arxiv_search.py::negation_precedes`）：
     前面紧挨着 非/无/未 的命中不发。两条性质都成立，且互不牺牲。
 
     ⇒ 断言必须**成对**，缺一条都会让某个实现蒙混过关：
@@ -177,7 +177,7 @@ def test_否定句不产生检索式_但正向召回一条都不许丢():
     下面的正控/负控就是这两条。
     """
     # 负控：否定句式一条检索式都不许发（这条同时是 arXiv 闸门的要求）
-    from skills.arxiv_search import _rewrite_zh_to_en
+    from skills.research.arxiv_search import _rewrite_zh_to_en
     for q in ("是非监督学习的方法", "非监督学习"):
         assert _rewrite_zh_to_en(q) == ("", []), \
             "%r 产出了检索式：%r —— 用户说的是相反的概念" % (
@@ -202,7 +202,7 @@ def test_守卫是通用的_不只对监督学习生效():
     ⚠ 上一条只钉了「监督学习」一例，**那不够**：守卫若写成
     `if zh == "监督学习"` 的特判也能让它全绿。逐条量一遍词表才钉得住。
     """
-    from skills.arxiv_search import _ZH_EN_TERMS, negation_precedes
+    from skills.research.arxiv_search import _ZH_EN_TERMS, negation_precedes
     blocked = [zh for zh in _ZH_EN_TERMS
                if negation_precedes("非" + zh, 1)]
     assert len(blocked) == len(_ZH_EN_TERMS), \
@@ -216,7 +216,7 @@ def test_守卫是通用的_不只对监督学习生效():
 
 def test_守卫只看紧挨着那一个字_不误伤别的词():
     """「非常训练」里「训练」前面是「常」——不误伤。"""
-    from skills.arxiv_search import negation_precedes
+    from skills.research.arxiv_search import negation_precedes
     assert not negation_precedes("非常训练", 2), \
         "「非常训练」被当成「非」+「常训练」"
     assert not negation_precedes("训练", 0), "句首的词被当成被否定"
@@ -235,7 +235,7 @@ def test_不_刻意不在守卫集合里():
       于是「把守卫扩到『不』」的变异体照样全绿。是变异台把它抓出来的：
       `mut_negation_guard.py` 的 M5 判「没被抓住（判据没牙）」。
     """
-    from skills.arxiv_search import negation_precedes
+    from skills.research.arxiv_search import negation_precedes
     # 「不训练」：不 在 0，训练 在 1 ⇒ 紧挨着，守卫真的会被问到
     assert not negation_precedes("不训练", 1), \
         "「不」被收进守卫了 —— 「不训练」这类会丢掉训练相关的召回"
@@ -261,14 +261,14 @@ def test_词表取不到时_退化成原查询而不是抛异常(monkeypatch):
 def test_skills_包真的导入不了时_取词表返回空而不是抛异常(monkeypatch):
     """上一条是**替换整个函数**，压根走不到 `_zh_en_terms` 的 except。
 
-    把 `sys.modules['skills.arxiv_search']` 置成 None 再 import，
+    把 `sys.modules['skills.research.arxiv_search']` 置成 None 再 import，
     Python 会抛 ImportError —— 这才真的踩到那句 except。
     （只测「函数返回 None 时怎么办」和「导入失败时怎么办」是两件事。）
     """
     import sys
 
     import indexer.search as S
-    monkeypatch.setitem(sys.modules, "skills.arxiv_search", None)
+    monkeypatch.setitem(sys.modules, "skills.research.arxiv_search", None)
     assert S._zh_en_terms() is None, "skills 不可用时应当安静地返回 None"
     # 桥接随之退化成「没有桥接」，而不是把整个检索打挂
     q = "注意力机制"

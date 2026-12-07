@@ -52,8 +52,8 @@ COMPONENTS = ("llm", "embedding", "network", "disk_ok", "memory_ok")
 #: **设计上不会被后台线程主动探测**的腿（2026-10-07）。
 #:
 #: `network` 为什么不主动探：
-#:   · 实测全仓有 **58 个文件**会出网（`skills/web_search.py`、
-#:     `db/arxiv_source.py`、`skills/arxiv_search.py` …），
+#:   · 实测全仓有 **58 个文件**会出网（`skills/network/web_search.py`、
+#:     `db/arxiv_source.py`、`skills/research/arxiv_search.py` …），
 #:     **没有单一入口**可以挂一个统一的「成功/失败」上报；
 #:   · 每 30 秒主动往外打一次，等于替用户消耗网络与对方的限流额度。
 #: ⇒ 所以它只能**被动**测：哪条出网操作真的成功了 / 失败了，

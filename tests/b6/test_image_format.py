@@ -20,7 +20,7 @@ import os
 
 import pytest
 
-from skills.image_format import (
+from skills.research.image_format import (
     ImageFormatInput,
     ImageFormatOutput,
     PIL_FORMAT,

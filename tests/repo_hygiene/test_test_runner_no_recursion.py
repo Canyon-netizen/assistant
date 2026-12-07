@@ -8,7 +8,7 @@
     === tests/b4 ===
     ...............................................................Timeout
     ...
-    File "skills/test_runner.py", line 46, in _run_pytest
+    File "skills/code/test_runner.py", line 46, in _run_pytest
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
 
 ⚖ 而**单独跑** `tests/b4` 是 **0.58 秒 / 84 passed** ⇒ ⇒ 看着像「偶发慢」。
@@ -17,11 +17,11 @@
 
 ⚖ **① 判据侧**：`tests/b4/test_test_runner.py::test_test_runner_auto_detect`
 拿 `target="."` 当目标 ⇒ ⇒ 那是**本仓根**
-⇒ ⇒ `skills/test_runner.py` 会**再起一个 pytest**
+⇒ ⇒ `skills/code/test_runner.py` 会**再起一个 pytest**
 ⇒ ⇒ 子 pytest 收集到 **16,829 条**判据 ⇒ ⇒ 其中**又包含这条用例**
 ⇒ ⇒ 再起一个 ⇒ ⇒ **指数级展开**。
 
-⚖ **② 产品侧**：`skills/test_runner.py::_run_pytest` 取 JSON 报告的那次调用
+⚖ **② 产品侧**：`skills/code/test_runner.py::_run_pytest` 取 JSON 报告的那次调用
 **没带 target** ⇒ ⇒ pytest 按**当前目录**跑
 ⇒ ⇒ **无论传哪个目录，它都会顺手把当前目录整跑一遍**。
 

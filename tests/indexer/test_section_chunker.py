@@ -404,7 +404,7 @@ class TestControlCharSectionName:
 
 class TestConvergence:
     def test_paper_summarizer用同一份正则(self):
-        import skills.paper_summarizer as PS
+        import skills.research.paper_summarizer as PS
         assert PS.SECTION_RE is S.SECTION_RE, "paper_summarizer 拷贝了一份正则"
         assert PS.SECTION_PATTERNS is S.SECTION_PATTERNS
         assert PS._split_sections is S.split_sections

@@ -14,7 +14,7 @@ from db import connect
 from db.arxiv_source import ARXIV_MIN_INTERVAL, base_arxiv_id, ingest_arxiv
 from recommend import pool
 from recommend.state import get_pool, open_state, save_pool
-from skills.arxiv_search import NS
+from skills.research.arxiv_search import NS
 
 
 SAMPLE = Path(__file__).with_name("samples") / "atom_sample.xml"

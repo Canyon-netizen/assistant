@@ -9,7 +9,7 @@
   mysql_query, mysql_schema, duckdb_query, duckdb_export, parquet_ops, parquet_meta
 """
 from .router_registry import SkillRouterRegistry, get_router_registry, init_router_registry
-from .semantic import SemanticRouter
+from .research.semantic import SemanticRouter
 from .executor import ChainExecutor, ChainStep, ChainResult
 from .router_extensions import (
     # C-033 依赖图
@@ -31,30 +31,27 @@ from .router_extensions import (
 )
 
 # B3 数据场景 skills
-from . import sqlite_query
-from . import sqlite_schema
-from . import postgres_query
-from . import postgres_inspect
-from . import mysql_query
-from . import mysql_schema
-from . import duckdb_query
-from . import duckdb_export
-from . import parquet_ops
-from . import parquet_meta
+from .data import (
+    sqlite_query,
+    sqlite_schema,
+    postgres_query,
+    postgres_inspect,
+    mysql_query,
+    mysql_schema,
+    duckdb_query,
+    duckdb_export,
+    parquet_ops,
+    parquet_meta,
+    json_format,
+    yaml_format,
+    toml_format,
+)
 
 # B4 编程 skills
-from . import git_log
-from . import git_diff
-from . import regex_test
-from . import json_format
-from . import yaml_format
-from . import toml_format
-from . import diff_apply
-from . import lint_runner
-from . import test_runner
-from . import code_metrics
+from .code import git_log, git_diff, regex_test, diff_apply, test_runner, code_metrics
+from .research import lint_runner
 from core.report_compose import compose_report
-from .arxiv_lookup import fetch_by_id, search_title, semantic_candidates
+from .research.arxiv_lookup import fetch_by_id, search_title, semantic_candidates
 
 __all__ = [
     "SkillRouterRegistry", "get_router_registry", "init_router_registry",

@@ -590,7 +590,9 @@ def test_web_exec_fallback_degrades_safely_without_full_permission(monkeypatch):
 
 def test_skills_router_and_orchestrator_use_injected_client(monkeypatch):
     from agents.orchestrator import Orchestrator
-    from skills import email_draft, router, translate
+    from skills import router
+    from skills.office import email_draft
+    from skills.media import translate
 
     calls = []
 

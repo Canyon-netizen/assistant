@@ -9,7 +9,7 @@ class TestNumericIntegrate:
 
     def test_integrate_gaussian(self):
         """Test integrating Gaussian from 0 to inf."""
-        from skills.numeric_integrate import run
+        from skills.math.numeric_integrate import run
         result = run(
             expression="exp(-x**2)",
             lower="0",
@@ -20,7 +20,7 @@ class TestNumericIntegrate:
 
     def test_integrate_sinc(self):
         """Test integrating sin(x)/x from 0 to 1."""
-        from skills.numeric_integrate import run
+        from skills.math.numeric_integrate import run
         result = run(
             expression="sin(x)/x",
             lower="0",
@@ -34,7 +34,7 @@ class TestNumericIntegrateSamples:
 
     def test_trapezoid(self):
         """Test trapezoid integration on samples."""
-        from skills.numeric_integrate import run
+        from skills.math.numeric_integrate import run
         result = run(
             mode="samples",
             x=[0, 1, 2, 3],
@@ -49,7 +49,7 @@ class TestNumericIntegrateDouble:
 
     def test_double_integral(self):
         """Test double integral over unit square."""
-        from skills.numeric_integrate import run
+        from skills.math.numeric_integrate import run
         result = run(
             mode="double",
             expression="x*y",
@@ -64,7 +64,7 @@ class TestNumericIntegrateGracefulDegradation:
 
     def test_no_scipy_returns_error(self):
         """When scipy is not available, should return error."""
-        from skills import numeric_integrate
+        from skills.math import numeric_integrate
         orig = numeric_integrate._SCIPY_AVAILABLE
         try:
             numeric_integrate._SCIPY_AVAILABLE = False

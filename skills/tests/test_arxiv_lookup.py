@@ -3,7 +3,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from skills import arxiv_lookup
+from skills.research import arxiv_lookup
 from tests.paper_add_fakes import atom, paper
 
 

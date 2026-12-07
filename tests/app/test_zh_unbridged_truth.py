@@ -210,7 +210,7 @@ def test_文案点名的术语都在词表里():
     assert named, \
         "文案里一个「」都没解析到 —— 正则或文案改了，守卫会静默失效"
 
-    from skills.arxiv_search import _ZH_EN_TERMS
+    from skills.research.arxiv_search import _ZH_EN_TERMS
     missing = sorted(t for t in named if t not in _ZH_EN_TERMS)
     assert not missing, \
         "文案点名了词表里没有的术语 %s —— 用户照着改写还是搜不到" % missing

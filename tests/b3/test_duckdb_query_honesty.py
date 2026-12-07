@@ -20,7 +20,7 @@
 """
 import pytest
 
-from skills import duckdb_query                      
+from skills.data import duckdb_query
 from workflows.engine import _classify_result        
 
 _FABRICATED = "sample_1"

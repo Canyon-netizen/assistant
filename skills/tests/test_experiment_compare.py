@@ -1,6 +1,6 @@
 """Test experiment_compare skill — table normalization and rendering."""
 import pytest
-from skills.experiment_compare import (
+from skills.research.experiment_compare import (
     _parse_value,
     _canonical_metric,
     _best_value,

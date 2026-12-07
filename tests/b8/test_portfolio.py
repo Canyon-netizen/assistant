@@ -1,6 +1,6 @@
 """Tests for portfolio skill."""
 import pytest
-from skills import portfolio
+from skills.finance import portfolio
 
 
 class TestPortfolio:

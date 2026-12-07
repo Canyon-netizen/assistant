@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from skills.report_generator import (
+from skills.research.report_generator import (
     build_outline,
     render_outline_markdown,
     scan_results,

@@ -1,6 +1,6 @@
 """D-024-1-verifier-code-quality 测试用例。
 
-测试目标：skills/code_metrics.py（代码质量指标分析器）
+测试目标：skills/code/code_metrics.py（代码质量指标分析器）
 
 ⚠⚠ **为什么它算「Verifier · Code Quality」**：
 规格名是「verifier · code quality」= **评估代码质量的组件**。
@@ -33,7 +33,7 @@ import pytest
 # ⚠ **直接导入**：import 失败要**响**（收集期报错），⛔ 不能静默 skip
 # ⇒ 否则「模块改名 / 依赖缺失」会让整个文件**绿着但一条没跑**
 # （本仓 `agents/tests/`、`tests/d5_per_spec/` 都是直接导入 —— 照它）
-from skills.code_metrics import (
+from skills.code.code_metrics import (
     FileMetrics,
     _analyze_file,
     _analyze_js_file,
@@ -50,7 +50,7 @@ _HAS_CM = True  # 保留标记：各用例里的 `_skip()` 分支读起来统一
 
 
 def _skip():
-    pytest.skip("skills.code_metrics not available")
+    pytest.skip("skills.code.code_metrics not available")
 
 
 class TestFileMetrics:

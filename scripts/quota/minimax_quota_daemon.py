@@ -1132,7 +1132,7 @@ class ResearchTaskQueue:
 
     @staticmethod
     def _frontier(project: Project) -> tuple[str, str]:
-        from skills import web_search
+        from skills.network import web_search
 
         day = datetime.now().astimezone().date().isoformat()
         query = redact(f"{project.title} {project.objective[:260]}".strip())

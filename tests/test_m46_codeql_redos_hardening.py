@@ -24,15 +24,15 @@ def pattern(path, needle):
 
 
 @pytest.mark.parametrize('path,needle,good,bad', [
-    ('skills/calendar_parse.py', '?P<params>', 'SUMMARY;LANGUAGE=en:Meeting', 'SUMMARY' + ';' * 20000),
-    ('skills/paper_summarizer.py', '^[A-Z]', 'Jane Doe, John Roe', 'A ' * 10000 + '!'),
+    ('skills/office/calendar_parse.py', '?P<params>', 'SUMMARY;LANGUAGE=en:Meeting', 'SUMMARY' + ';' * 20000),
+    ('skills/research/paper_summarizer.py', '^[A-Z]', 'Jane Doe, John Roe', 'A ' * 10000 + '!'),
     ('indexer/search.py', '这(?:篇|个)|本|this', '介绍一下这篇论文', '介绍' + 'this ' * 4000 + '!x'),
     ('app/backend/chat.py', '(?<![\\s?', '你好？？', ' ' * 20000 + 'x'),
     ('app/backend/citation_audit.py', '`++', '`“原文”`', '`' * 20000 + 'x'),
     ('app/backend/citation_audit.py', '(?<!\\\\)', '\\[', '\\' * 20000),
     ('core/sections.py', '^#{1,6}', '## Method', '## ' + ' ' * 20000 + 'x'),
     ('core/session_handoff.py', '/confirm', '/confirm del_123456', '/confirm ' + ' ' * 20000 + '\nx'),
-    ('skills/citation_check.py', '(?im)', '标题: None', '\n' * 20000 + '!'),
+    ('skills/research/citation_check.py', '(?im)', '标题: None', '\n' * 20000 + '!'),
     ('core/runtime_relay_client.py', '\\bsk-', 'api_key=secret', '-' * 20000 + '!'),
     ('app/backend/gpu_cluster_api.py', '-----(BEGIN|END)', '-----BEGIN RSA PRIVATE KEY-----', '-' * 20000),
     ('indexer/validation_scope_evidence.py', 'system\\s+', 'system prompt', 'system' + ' ' * 20000 + '!'),
@@ -42,7 +42,7 @@ def test_patterns_function_and_runtime(path, needle, good, bad):
     regex = pattern(path, needle)
     assert regex.search(good)
     start = time.perf_counter()
-    (regex.match if path == 'skills/citation_check.py' else regex.search)(bad)
+    (regex.match if path == 'skills/research/citation_check.py' else regex.search)(bad)
     assert time.perf_counter() - start < .05
 
 
@@ -64,7 +64,7 @@ def test_scanners_and_normalization():
         assert time.perf_counter() - start < .05
 
 
-@pytest.mark.parametrize('path,needle', [('scripts/papers/tag_papers.py', '　-〿'), ('skills/arxiv_search.py', '㐀-䶿')])
+@pytest.mark.parametrize('path,needle', [('scripts/papers/tag_papers.py', '　-〿'), ('skills/research/arxiv_search.py', '㐀-䶿')])
 def test_cjk_ranges(path, needle):
     regex = pattern(path, needle)
     assert regex.search('豈')
@@ -85,7 +85,7 @@ def test_chat_public_errors_are_static():
 
 
 def test_empty_fields_scanner_equivalence():
-    from skills.citation_check import _strip_empty_fields
+    from skills.research.citation_check import _strip_empty_fields
     legacy = re.compile(r'''(?im)^\s*(标题|摘要|年份|作者|正文)\s*[:：]\s*(None|null|\{\}|\[\]|''|"")?\s*$''')
     for text in ['标题: None', 'x\n\n 标题: None\n正文:', '!\n正文:\n标题: None\n x',
                  '\t\nabc正文:\n\t正文:\n[', '标题: ""', '标题: null\n实际内容']:

@@ -35,7 +35,7 @@ class TestBibtexExport:
             def __exit__(self, *a): pass
 
         with patch("urllib.request.urlopen", return_value=FakeResp()):
-            from skills.arxiv_search import run
+            from skills.research.arxiv_search import run
             result = run(query="test", export_bibtex=True, bibtex_out=out_path, max_results=5)
 
         assert isinstance(result, dict)
@@ -57,7 +57,7 @@ class TestBibtexExport:
             def __exit__(self, *a): pass
 
         with patch("urllib.request.urlopen", return_value=FakeResp()):
-            from skills.arxiv_search import run
+            from skills.research.arxiv_search import run
             result = run(query="test", export_bibtex=False, max_results=5)
 
         assert isinstance(result, list)
@@ -72,7 +72,7 @@ class TestBibtexExport:
             def __exit__(self, *a): pass
 
         with patch("urllib.request.urlopen", return_value=FakeResp()):
-            from skills.arxiv_search import run
+            from skills.research.arxiv_search import run
             # /proc is not writable on most systems
             result = run(query="test", export_bibtex=True, bibtex_out="/proc/test.bib", max_results=5)
 
@@ -92,7 +92,7 @@ class TestBibtexExport:
             def __exit__(self, *a): pass
 
         with patch("urllib.request.urlopen", return_value=FakeResp()):
-            from skills.arxiv_search import run
+            from skills.research.arxiv_search import run
             result = run(query="test", export_bibtex=True, bibtex_out=out_path, max_results=5)
 
         content = open(out_path).read()
@@ -116,7 +116,7 @@ class TestBibtexExport:
             def __exit__(self, *a): pass
 
         with patch("urllib.request.urlopen", return_value=FakeResp()):
-            from skills.arxiv_search import run
+            from skills.research.arxiv_search import run
             # Use ~ path
             result = run(query="test", export_bibtex=True, bibtex_out="~/papers.bib", max_results=5)
 

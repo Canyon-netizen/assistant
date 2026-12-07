@@ -156,12 +156,12 @@ def index_single_pdf(conn: sqlite3.Connection, pdf_path: str,
     #   科研用户从 arXiv 批量下 PDF，文件名是 2301.12345.pdf 之类，
     #   于是整个论文列表全是《2301.12345》，按标题找论文根本没法用。
     #
-    #   抽取器早就存在（skills/paper_summarizer.py:_extract_authors_title，
+    #   抽取器早就存在（skills/research/paper_summarizer.py:_extract_authors_title，
     #   「从首 2000 字里抽 title + authors」）—— 只是没人调用它。
     #   这就是「消费者写好了不代表字段通电」：函数有、测试有、没人用。
     meta = {}
     try:
-        from skills.paper_summarizer import (
+        from skills.research.paper_summarizer import (
             _extract_abstract, _extract_authors_title, _split_sections,
         )
         meta = _extract_authors_title(text) or {}

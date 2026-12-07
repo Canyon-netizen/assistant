@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from skills import parquet_ops
+from skills.data import parquet_ops
 
 
 @pytest.fixture

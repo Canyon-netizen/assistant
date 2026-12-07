@@ -1,6 +1,6 @@
 """Tests for tax_cn skill."""
 import pytest
-from skills import tax_cn
+from skills.finance import tax_cn
 
 
 class TestSalaryTax:

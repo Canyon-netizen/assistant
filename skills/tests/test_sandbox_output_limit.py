@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from skills.python_sandbox import _truncate, _run_limited, run
+from skills.code.python_sandbox import _truncate, _run_limited, run
 
 
 class TestTruncate:

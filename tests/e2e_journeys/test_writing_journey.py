@@ -35,7 +35,7 @@ def temp_root(tmp_path):
 @pytest.fixture
 def email_request():
     """「帮我起草一封感谢邮件」对应的真实 EmailTemplateInput。"""
-    from skills.email_template import EmailTemplateInput
+    from skills.office.email_template import EmailTemplateInput
 
     return EmailTemplateInput(
         template="followup",
@@ -89,7 +89,7 @@ class TestWritingJourney:
     def test_tone_adjust_skill_invoked(self, temp_root, casual_email_text):
         """验证 tone_adjust skill 被真实调用（casual → formal）"""
         from skills.router_registry import SkillRouterRegistry
-        from skills.tone_adjust import ToneAdjustInput
+        from skills.media.tone_adjust import ToneAdjustInput
 
         registry = SkillRouterRegistry()
         registry.scan()
@@ -116,9 +116,9 @@ class TestWritingJourney:
     @pytest.mark.e2e_journey
     def test_writing_journey_full_flow(self, temp_root, email_request):
         """完整写作旅程：从起草到调整语气"""
-        from skills.email_template import run, to_dict
+        from skills.office.email_template import run, to_dict
         from skills.router_registry import SkillRouterRegistry
-        from skills.tone_adjust import ToneAdjustInput
+        from skills.media.tone_adjust import ToneAdjustInput
         from memory.short_term import ShortTermMemory
 
         session_id = "test_writing_session"

@@ -2,8 +2,8 @@
 
 ## 起因（2026-10-02，skills/paper_review）
 
-    skills/paper_review.yaml:30    action: default: generate
-    skills/paper_review.py:282     def run(action: str = "schema", …)
+    skills/research/paper_review.yaml:30    action: default: generate
+    skills/research/paper_review.py:282     def run(action: str = "schema", …)
 
     def run(action="schema", text=…)  →  {"error": "schema 动作需要 review_json 参数"}
 
@@ -42,6 +42,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.skill_discovery import SKILL_DOMAINS, get_skill_file_path
+
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -52,7 +54,14 @@ SKILLS = ROOT / "skills"
 def _yaml_defaults() -> dict:
     """{skill_name: {参数名: 声明的默认值}}"""
     out = {}
-    for y in sorted(SKILLS.glob("*.yaml")):
+    yaml_files = list(sorted(SKILLS.glob("*.yaml")))
+    for dom in SKILL_DOMAINS:
+        dom_dir = SKILLS / dom
+        if dom_dir.is_dir():
+            yaml_files.extend(sorted(dom_dir.glob("*.yaml")))
+    for y in yaml_files:
+        if y.name == "registry.yaml":
+            continue
         try:
             doc = yaml.safe_load(y.read_text(encoding="utf-8")) or {}
         except yaml.YAMLError:
@@ -75,8 +84,8 @@ def _yaml_defaults() -> dict:
 
 def _py_defaults(module_name: str) -> dict:
     """{参数名: 默认值的字面量}，只取能静态读出来的。"""
-    py = SKILLS / ("%s.py" % module_name)
-    if not py.is_file():
+    py = get_skill_file_path(module_name, ".py")
+    if py is None or not py.is_file():
         return {}
     try:
         tree = ast.parse(py.read_text(encoding="utf-8"))
@@ -108,8 +117,8 @@ def _py_defaults(module_name: str) -> dict:
 
 
 def _module_of(doc_name: str) -> str:
-    y = SKILLS / ("%s.yaml" % doc_name)
-    if y.is_file():
+    y = get_skill_file_path(doc_name, ".yaml")
+    if y is not None and y.is_file():
         try:
             doc = yaml.safe_load(y.read_text(encoding="utf-8")) or {}
             return str(doc.get("module") or doc.get("name") or doc_name)
@@ -181,7 +190,7 @@ class TestDeclaredDefaultsMatchCode:
         py = _py_defaults("paper_review")
         assert py.get("action") == "schema", py.get("action")
         doc = yaml.safe_load(
-            (SKILLS / "paper_review.yaml").read_text(encoding="utf-8"))
+            (SKILLS / "research" / "paper_review.yaml").read_text(encoding="utf-8"))
         got = ((doc.get("input_schema") or {}).get("properties") or {}) \
             .get("action", {}).get("default")
         assert got == "schema", \
@@ -199,7 +208,7 @@ class TestNoSilentNoOutput:
         那是 schema 模式的正常语义（它要 review_json）；所以这里只钉
         「有 error、且没有假装成功的字段」。
         """
-        from skills import paper_review
+        from skills.research import paper_review
         out = paper_review.run(text="some paper text")
         assert isinstance(out, dict), out
         assert out.get("error"), \

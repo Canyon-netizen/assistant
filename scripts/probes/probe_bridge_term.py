@@ -40,7 +40,7 @@
 ## 怎么切那一臂（为什么不改产品代码）
 
 `indexer/search.py::_zh_en_terms()` **每次调用都惰性 import**
-`skills.arxiv_search._ZH_EN_TERMS`（**没有缓存**）⇒ ⇒ 换那张表的**副本**
+`skills.research.arxiv_search._ZH_EN_TERMS`（**没有缓存**）⇒ ⇒ 换那张表的**副本**
 就等于切臂 ⇒ ⇒ **产品代码一个字节都不用改** ⇒ ⇒ 探针是纯只读的。
 
 ⚖ 「无桥接」那一臂 = **把这个词从词表里摘掉**
@@ -107,7 +107,7 @@ retrieve_ids = HARNESS.retrieve_ids
 
 def _base_terms() -> Dict[str, str]:
     """产品当前那张中英词表（**副本**）。"""
-    from skills.arxiv_search import _ZH_EN_TERMS
+    from skills.research.arxiv_search import _ZH_EN_TERMS
     return dict(_ZH_EN_TERMS)
 
 
@@ -127,8 +127,8 @@ def arm_terms(base: Dict[str, str], zh: str, en: Optional[str]) -> Dict[str, str
 
 @contextlib.contextmanager
 def with_terms(terms: Dict[str, str]):
-    """临时把 `skills.arxiv_search._ZH_EN_TERMS` 换成给定的副本（**用完还原**）。"""
-    import skills.arxiv_search as sa
+    """临时把 `skills.research.arxiv_search._ZH_EN_TERMS` 换成给定的副本（**用完还原**）。"""
+    import skills.research.arxiv_search as sa
     old = getattr(sa, "_ZH_EN_TERMS", None)
     sa._ZH_EN_TERMS = terms
     try:

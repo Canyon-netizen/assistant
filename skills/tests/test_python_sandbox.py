@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from skills.python_sandbox import (
+from skills.code.python_sandbox import (
     scan_imports,
     run,
     SAFE_IMPORTS,

@@ -7,7 +7,7 @@ import pytest
 
 from app.backend.daily_papers import load_subscriptions
 from recommend import profiles
-from skills.arxiv_daily import ConfigCorruptError
+from skills.research.arxiv_daily import ConfigCorruptError
 
 
 TAGS = ["RL", "MAS", "game ai", "self distillation", "intervention"]

@@ -764,7 +764,7 @@ def _local_citation_candidates(arxiv_id: str, title: str) -> list[dict]:
 
 def _verify_citation(context: dict, doi: str = "", arxiv_id: str = "", title: str = "") -> _ToolResult:
     from agents.citation_graph import CitationIdentityVerifier
-    from skills import citation_check
+    from skills.research import citation_check
 
     if not (doi or arxiv_id or title):
         return _unavailable("请提供 DOI、arXiv ID 或论文题名")
@@ -1003,7 +1003,7 @@ def _research_context(context: dict) -> _ToolResult:
 
 
 def _dedupe_bibtex_text(text: str) -> dict:
-    from skills.bibtex_manager import _has_real_content, find_duplicates, parse_bib
+    from skills.research.bibtex_manager import _has_real_content, find_duplicates, parse_bib
 
     # bibtex_manager.run 的 input 是文件路径。这里复用纯文本操作。
     entries = parse_bib(text)
@@ -1040,7 +1040,7 @@ def _solve_math(text: str, *, cancel_event=None, timeout=None) -> dict:
     script = (
         "import json, sys\n"
         "sys.path.insert(0, sys.argv[1])\n"
-        "from skills.sympy_solve import run\n"
+        "from skills.math.sympy_solve import run\n"
         "json.dump(run(sys.stdin.read()), sys.stdout)\n"
     )
     deadline = time.monotonic() + min(_SYMPY_TIMEOUT, timeout if timeout is not None else _SYMPY_TIMEOUT)

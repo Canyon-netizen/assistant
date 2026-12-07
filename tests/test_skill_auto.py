@@ -45,7 +45,11 @@ if str(SKILLS_DIR) not in sys.path:
 # ⚠ 技能发现是**全仓唯一一份**（`tests/skill_discovery.py`）——
 #   这里曾经有第二份抄本（第三十三轮收拢：四份逐字相同的排除集 ⇒ 抄本之间必然漂）。
 #   ⛔ 别再往回抄；改那份唯一的地方。
-from tests.skill_discovery import get_skill_modules  # noqa: E402
+from tests.skill_discovery import (  # noqa: E402
+    get_skill_file_path,
+    get_skill_modules,
+    import_skill_module as _discover_import_skill,
+)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -200,13 +204,12 @@ def mock_all() -> Iterator[None]:
 
 def get_yaml_path(skill_name: str) -> Optional[Path]:
     """获取 skill 的 YAML 元数据文件路径。"""
-    yaml_path = SKILLS_DIR / f"{skill_name}.yaml"
-    return yaml_path if yaml_path.exists() else None
+    return get_skill_file_path(skill_name, ".yaml")
 
 
 def import_skill_module(skill_name: str) -> Any:
     """导入 skill 模块。"""
-    return importlib.import_module(f"skills.{skill_name}")
+    return _discover_import_skill(skill_name)
 
 
 def has_register_function(module: Any) -> bool:
@@ -356,7 +359,7 @@ EXPECTED_INPUT_ERRORS: Dict[str, Tuple[Any, str]] = {
 #
 #   ⚖ 它**曾经**在这张表里（`(FileNotFoundError, "配置不存在")`）⇒ ⇒ 那条登记
 #   **过期了**：技能早就**故意**改成「配置读不出来也**返回**可读错误，不能抛穿」
-#   （`skills/benchmark_runner.py`：`except FileNotFoundError: return
+#   （`skills/research/benchmark_runner.py`：`except FileNotFoundError: return
 #   {"valid": False, "errors": [str(e)], "warnings": []}`）——
 #   理由写在源码注释里：抛出去的话，CLI 是一段栈，工作流步骤是 on_error=skip
 #   之后「这一步什么都没跑」⇒ ⇒ 用户拿不到「你的配置文件有问题」这句话。

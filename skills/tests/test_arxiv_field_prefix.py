@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""`skills/arxiv_search.py` 的**字段前缀**判据。
+"""`skills/research/arxiv_search.py` 的**字段前缀**判据。
 
 ## 为什么要有这个文件（2026-10-07 真库试跑实测）
 
@@ -38,7 +38,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import skills.arxiv_search as m   # noqa: E402
+import skills.research.arxiv_search as m   # noqa: E402
 
 ATOM = "http://www.w3.org/2005/Atom"
 
@@ -212,7 +212,7 @@ def test_A10_空query依旧一次请求都不发():
 
 # ─────────────── 规则表里唯一那条 AND 写法（2026-10-14 逐条改）───────────────
 #
-# ⚠⚠ **为什么只有一条**：`skills/arxiv_search.py:1962` 的
+# ⚠⚠ **为什么只有一条**：`skills/research/arxiv_search.py:1962` 的
 #   `if err or papers: break` 在短语返回 ≥1 条时就停 ⇒ AND 档跑不到。
 #   `value_alignment` 恰好卡在这个缺口上：
 #

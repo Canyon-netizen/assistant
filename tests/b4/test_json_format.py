@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from skills import json_format
+from skills.data import json_format
 
 
 class TestJsonFormat:

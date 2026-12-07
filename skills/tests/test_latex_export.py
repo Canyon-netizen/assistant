@@ -1,6 +1,6 @@
 r"""Test experiment_viz LaTeX export functionality."""
 import pytest
-from skills.experiment_viz import escape_latex, to_booktabs, to_pgfplots, _is_number
+from skills.research.experiment_viz import escape_latex, to_booktabs, to_pgfplots, _is_number
 
 
 class TestEscapeLatex:

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import pytest
 
-from skills.python_sandbox import _ERROR_TEXT_LIMIT, _failure_error, run
+from skills.code.python_sandbox import _ERROR_TEXT_LIMIT, _failure_error, run
 from workflows.engine import _classify_result
 
 

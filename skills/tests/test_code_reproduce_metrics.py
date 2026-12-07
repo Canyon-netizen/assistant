@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from skills.code_reproduce import build_steps, run_reproduce, run_steps
+from skills.research.code_reproduce import build_steps, run_reproduce, run_steps
 
 
 PAYLOAD = {"schema_version": 1, "conditions": {"dataset": "fixture", "split": "test"},

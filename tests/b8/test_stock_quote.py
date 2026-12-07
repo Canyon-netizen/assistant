@@ -1,6 +1,6 @@
 """Tests for stock_quote skill."""
 import pytest
-from skills import stock_quote
+from skills.finance import stock_quote
 
 
 class TestStockQuote:

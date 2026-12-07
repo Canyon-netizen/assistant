@@ -222,7 +222,7 @@ _META_KEYS = frozenset({
     "valid_params", "valid_actions", "available", "available_skills",
     "missing_params", "ignored_params",
     "repo_dir", "target", "mode", "method", "engine",
-    # verdict / checks_run（skills/citation_check.py:45 与 agents/fact_checker.py:61）。
+    # verdict / checks_run（skills/research/citation_check.py:45 与 agents/fact_checker.py:61）。
     # 加这两个是为了 citation_check 的 _not_checked()：
     #   {"valid": False, "verdict": "not_checked", "checks_run": [], "issues": [], "error": ...}
     # verdict 是非空字符串、且不在白名单里 → _has_substantive_output 判 True
@@ -231,7 +231,7 @@ _META_KEYS = frozenset({
     "verdict", "checks_run",
     # raw（2026-10-01，6 个真实模板端到端实跑时抓出来的）。
     #
-    # `skills/paper_review.py` 两次 schema 校验都失败时返回：
+    # `skills/research/paper_review.py` 两次 schema 校验都失败时返回：
     #     {"valid": False, "errors": [...], "markdown": None, "review": None,
     #      "attempts": 2, "raw": "<LLM 的原始输出>", ...}
     # 也就是说**一个可用产出都没有**（markdown/review 都是 None，
@@ -264,8 +264,8 @@ _META_KEYS = frozenset({
     # partial 不触发 on_error，下游 prompt 步骤照样拿错误文本当论文列表。
     #
     # 加之前逐键审过全仓库的顶层返回，确认没有 skill 靠这几个键当唯一产出：
-    #   · skills/ledger.py 的 add() 里有 date，但旁边还有 category（非空串）
-    #   · skills/hf_dataset_loader.py 成功路径里 dataset/split 与 rows 并存
+    #   · skills/finance/ledger.py 的 add() 里有 date，但旁边还有 category（非空串）
+    #   · skills/research/hf_dataset_loader.py 成功路径里 dataset/split 与 rows 并存
     #   · skills/router_extensions.py 的路由候选里有 name，但还有 description
     #   · 多数技能的 `"name": SKILL_NAME` 在 METADATA 里，不在 run() 返回里
     # ⚠ _META_KEYS 的作用范围（2026-10-01 实测澄清，写错过一次）：
@@ -292,7 +292,7 @@ _META_KEYS = frozenset({
     "source", "output_dir",
     "sandbox", "blocked_events", "applied_limits",
     "dependencies_requested", "killed_process_group",
-    # violations：只有 skills/python_sandbox.py:249 一处产生，是 AST 导入
+    # violations：只有 skills/code/python_sandbox.py:249 一处产生，是 AST 导入
     # 守卫拦下哪些 import 的报告。实测它让「策略拦截 import os」判 partial，
     # 而 stdout 为空、什么都没产出，语义上应该是 failed。
     "violations",

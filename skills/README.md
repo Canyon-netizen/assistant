@@ -73,9 +73,9 @@ for paper in result:
 ### 3. 直接调用某个 skill
 
 ```bash
-python3 -m skills.arxiv_search --query transformer --max-results 3
-python3 -m skills.python_sandbox --code "print(1+2)"
-python3 -m skills.pdf_parser --source url --source-value https://arxiv.org/pdf/1706.03762
+python3 -m skills.research.arxiv_search --query transformer --max-results 3
+python3 -m skills.code.python_sandbox --code "print(1+2)"
+python3 -m skills.research.pdf_parser --source url --source-value https://arxiv.org/pdf/1706.03762
 ```
 
 ---

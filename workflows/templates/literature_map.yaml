@@ -25,8 +25,8 @@
 # 「至少有一条 entry」用 `file_contains: ["@"]` 表达，而不是 `file_min_bytes`：
 # 前者无阈值要校准，后者得凭空定一个字节数（这正是本项目踩过的坑 ——
 # 判据数据量/阈值没对齐时，守卫会在健康路径上误红或永远绿）。
-# `skills/bibtex_manager.py:123` 的 `render_entry` 恒以 `@` 开头，
-# `skills/arxiv_search.py:1105` 的 `papers_to_bibtex` 走的是同一条路。
+# `skills/research/bibtex_manager.py:123` 的 `render_entry` 恒以 `@` 开头，
+# `skills/research/arxiv_search.py:1105` 的 `papers_to_bibtex` 走的是同一条路。
 name: literature_map
 description: 领域全貌扫描：经典线+前沿线双路检索 → BibTeX 去重合并 → 研究脉络综述骨架
 category: literature

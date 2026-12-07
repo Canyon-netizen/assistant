@@ -3,7 +3,7 @@
 **为什么整份文件都显式打桩网络：**
 
 2026-10-02 实测，这 4 个用例原本要 **约 200 秒**（单文件跑满 45 秒墙钟仍未结束）。
-拆开是 `skills/crypto_quote.py:22` 的 `_get_json`：
+拆开是 `skills/finance/crypto_quote.py:22` 的 `_get_json`：
 **3 次重试 × 15 秒超时 + 1.5s/3.0s 退避 ≈ 50 秒一次调用**，4 次调用就是 200 秒。
 
 更要紧的不是慢，是**这些用例只有断网时才绿**。它们断言 `result["source"] == "mock"`，
@@ -25,7 +25,7 @@ import urllib.error
 
 import pytest
 
-from skills import crypto_quote
+from skills.finance import crypto_quote
 
 
 # CoinGecko /simple/price 的真实返回形状（只留本仓解析器会读的字段）

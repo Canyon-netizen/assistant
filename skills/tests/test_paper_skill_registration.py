@@ -44,7 +44,8 @@ def registry():
 
 
 def _mod(name: str):
-    return importlib.import_module(f"skills.{name}")
+    from tests.skill_discovery import import_skill_module
+    return import_skill_module(name)
 
 
 class TestRegistration:
@@ -129,7 +130,7 @@ class TestAdapterSignature:
 
     def test_real_run_is_reachable_through_adapter(self, monkeypatch):
         """不打网络：patch 掉 arxiv 的 HTTP 层，验证适配器真的能驱动 run() 的成功路径。"""
-        from skills import arxiv_search as mod
+        from skills.research import arxiv_search as mod
 
         raw = (
             b'<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -194,7 +195,7 @@ class TestGracefulDegradation:
 
     def test_paper_review_generate_without_llm_degrades(self, registry, monkeypatch):
         """LLM 不可用时 paper_review 必须优雅降级，不能抛。"""
-        from skills import paper_review as mod
+        from skills.research import paper_review as mod
 
         def boom():
             raise RuntimeError("未配置 LLM_BASE_URL / LLM_API_KEY / LLM_MODEL")
@@ -210,7 +211,7 @@ class TestGracefulDegradation:
 
     def test_run_raising_becomes_error_dict(self, registry, monkeypatch):
         """run() 内部抛异常时，适配器翻成可读 error dict，而不是 TypeError。"""
-        from skills import arxiv_search as mod
+        from skills.research import arxiv_search as mod
 
         def boom(**_kw):
             raise RuntimeError("arxiv 挂了")
@@ -223,7 +224,7 @@ class TestGracefulDegradation:
 
     def test_arxiv_search_contract_preserved(self, registry, monkeypatch):
         """两态返回契约不能被适配器改掉：成功 list / 失败 dict 原样转发。"""
-        from skills import arxiv_search as mod
+        from skills.research import arxiv_search as mod
 
         reg_list: List[Dict[str, Any]] = [{"arxiv_id": "1706.03762"}]
         err_dict = {"papers": [], "error": "arXiv API 返回了 HTML 错误页"}

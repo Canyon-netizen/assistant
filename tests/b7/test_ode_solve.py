@@ -9,13 +9,13 @@ class TestOdeSolveSymbolic:
 
     def test_simple_ode(self):
         """Test solving simple ODE."""
-        from skills.ode_solve import solve_symbolic
+        from skills.math.ode_solve import solve_symbolic
         result = solve_symbolic(equation="y' = y", func_name="y", independent="x")
         assert "solution" in result
 
     def test_ode_order(self):
         """Test ODE order detection."""
-        from skills.ode_solve import solve_symbolic
+        from skills.math.ode_solve import solve_symbolic
         # Test with a first-order ODE that we know the order of
         result = solve_symbolic(equation="y' = x + y", func_name="y", independent="x")
         assert "order" in result
@@ -26,7 +26,7 @@ class TestOdeSolveNumeric:
 
     def test_exponential_decay(self):
         """Test exponential decay ODE."""
-        from skills.ode_solve import solve_numeric
+        from skills.math.ode_solve import solve_numeric
         result = solve_numeric(
             system={"y": "-y"},
             t_span=(0, 5),
@@ -37,7 +37,7 @@ class TestOdeSolveNumeric:
 
     def test_oscillator(self):
         """Test harmonic oscillator."""
-        from skills.ode_solve import solve_numeric
+        from skills.math.ode_solve import solve_numeric
         # y'' = -y => y0' = y1, y1' = -y0
         result = solve_numeric(
             system={"y0": "y1", "y1": "-y0"},
@@ -54,7 +54,7 @@ class TestOdeSolveGracefulDegradation:
 
     def test_no_scipy_returns_error(self):
         """When scipy is not available, should return error."""
-        from skills import ode_solve
+        from skills.math import ode_solve
         orig = ode_solve._SCIPY_AVAILABLE
         try:
             ode_solve._SCIPY_AVAILABLE = False

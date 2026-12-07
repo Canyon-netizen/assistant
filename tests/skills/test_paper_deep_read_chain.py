@@ -35,8 +35,8 @@ from unittest import mock
 
 import pytest
 
-from skills import paper_review as pr
-from skills import paper_summarizer as ps
+from skills.research import paper_review as pr
+from skills.research import paper_summarizer as ps
 from workflows.engine import _classify_result
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

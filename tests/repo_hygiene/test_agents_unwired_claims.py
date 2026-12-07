@@ -130,7 +130,7 @@ EXPECTED_REEXPORT_ONLY = {
     "agents/threshold_config.py",
 }
 # ⚠ 2026-10-03 移出：`agents/explainer.py`
-#   它**真的**接上了 —— `skills/citation_check.py:165` 是
+#   它**真的**接上了 —— `skills/research/citation_check.py:165` 是
 #   `return CheckExplainer().explain_simple(results)`（裸 `ast.Name`）。
 #   来历：`4214483`「explainer 的 verdict 是算了、传了、然后丢掉的 —— 假绿」。
 #   ⇒ 那笔接上了它却没有回来更新这份期望，于是这条守卫在 main 上一直红

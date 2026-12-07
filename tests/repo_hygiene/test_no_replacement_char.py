@@ -38,7 +38,7 @@ KNOWN_FFFD = {
     #   ⇒ ⇒ 文件现在 **0 处** ⇒ ⇒ 按 D3「修好了要移出清单」**移出**。
     #   ⚖ 顺带：那条判据的**期望没变**（筛了 venue=Nature 必须导成 @article），
     #   变的只是**夹具与注释**⇒ ⇒ 不是「把判据删了让它变绿」。
-    'skills/web_search.py': (9, "同事未提交改动里，本会话不碰"),
+    'skills/network/web_search.py': (9, "同事未提交改动里，本会话不碰"),
     'tests/scripts/test_score_papers_ranking.py': (7, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),
     'tests/e1/test_meta_leg_retrieval.py': (4, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),
     'app/desktop_bridge.py': (3, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),

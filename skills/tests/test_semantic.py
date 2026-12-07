@@ -1,9 +1,9 @@
-r"""Tests for skills.semantic — C-031 semantic routing via TF-IDF cosine."""
+r"""Tests for skills.research.semantic — C-031 semantic routing via TF-IDF cosine."""
 from __future__ import annotations
 
 import pytest
 
-from skills.semantic import SemanticRouter, run
+from skills.research.semantic import SemanticRouter, run
 
 
 # ⚠⚠ 2026-10-22 修：这里原来写的是
@@ -127,7 +127,7 @@ class TestRoute:
 
     def test_zero_score_filtered(self):
         """score=0 的不应返回——即使 min_score=0.0。"""
-        from skills.semantic import SemanticRouter
+        from skills.research.semantic import SemanticRouter
         r = SemanticRouter(skills=[
             {"name": "x", "description": "alphabetic skill"},
         ])

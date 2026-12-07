@@ -1,7 +1,7 @@
 """Tests for audio_transcribe skill."""
 import pytest
 
-from skills.audio_transcribe import (
+from skills.media.audio_transcribe import (
     AudioTranscribeInput,
     AudioTranscribeOutput,
     transcribe,

@@ -14,7 +14,7 @@ from app.backend.paper_import import _norm_title
 from core.paper_ids import parse_arxiv_id
 from core.pull_state import current_db_path
 from db.arxiv_source import _year_of, fetch_fulltext, ingest_arxiv
-from skills.arxiv_lookup import fetch_by_id, search_title, semantic_candidates
+from skills.research.arxiv_lookup import fetch_by_id, search_title, semantic_candidates
 
 
 @contextmanager

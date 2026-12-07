@@ -5,8 +5,8 @@ import types
 
 import pytest
 
-import skills.video_thumbnail as vt
-from skills.video_thumbnail import (
+import skills.media.video_thumbnail as vt
+from skills.media.video_thumbnail import (
     VideoThumbnailInput,
     VideoThumbnailOutput,
     generate_thumbnail,

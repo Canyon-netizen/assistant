@@ -330,7 +330,7 @@ class Test接线:
         逐字照抄，只有正文换成最短形式）。
         """
         import xml.etree.ElementTree as ET
-        from skills.arxiv_search import NS, _parse_entry
+        from skills.research.arxiv_search import NS, _parse_entry
         feed = """<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom"
       xmlns:arxiv="http://arxiv.org/schemas/atom">
@@ -356,7 +356,7 @@ class Test接线:
     def test_parse_entry_缺这两个字段时给空串而非_报错(self):
         """arXiv 上约 10% 的条目没有 comment —— 不能因此整条解析失败。"""
         import xml.etree.ElementTree as ET
-        from skills.arxiv_search import NS, _parse_entry
+        from skills.research.arxiv_search import NS, _parse_entry
         feed = """<feed xmlns="http://www.w3.org/2005/Atom"
       xmlns:arxiv="http://arxiv.org/schemas/atom">
   <entry>
@@ -376,7 +376,7 @@ class Test接线:
         「CCF 徽章」的改动不该顺带改掉别的语义。
         """
         import xml.etree.ElementTree as ET
-        from skills.arxiv_search import NS, _parse_entry, paper_to_bibtex
+        from skills.research.arxiv_search import NS, _parse_entry, paper_to_bibtex
         feed = """<feed xmlns="http://www.w3.org/2005/Atom"
       xmlns:arxiv="http://arxiv.org/schemas/atom">
   <entry><id>http://arxiv.org/abs/2601.00002v1</id><title>T</title>
@@ -391,7 +391,7 @@ class Test接线:
 
     def test_arxiv_provider_把_comment_透出来(self, monkeypatch):
         """默认源就是 arxiv。它不带 comment ⇒ 整个功能对默认用户恒为空。"""
-        from skills import web_search as W
+        from skills.network import web_search as W
 
         def fake_run(query, max_results, **kw):
             # title/abstract 必须带上 query 的词元 —— `_arxiv` 里有
@@ -402,7 +402,7 @@ class Test接线:
                      "abstract": "we study transformer models",
                      "comment": "NeurIPS 2024", "journal_ref": ""}]
 
-        import skills.arxiv_search as ar
+        import skills.research.arxiv_search as ar
         monkeypatch.setattr(ar, "run", fake_run)
         rows = W._arxiv("transformer", 5)
         assert rows[0]["comment"] == "NeurIPS 2024"
@@ -412,7 +412,7 @@ class Test接线:
         assert rows[0]["ccf"]["from_field"] == "comment"
 
     def test_run_关掉过滤时也照常打徽章(self, monkeypatch):
-        from skills import web_search as W
+        from skills.network import web_search as W
 
         def fake(query, max_results, **kw):
             return [{"title": "T", "url": "https://arxiv.org/abs/2601.00002",
@@ -426,7 +426,7 @@ class Test接线:
         assert out.ccf_filtered_out == 0
 
     def test_run_打开过滤时只留_a_类并报出丢了多少(self, monkeypatch):
-        from skills import web_search as W
+        from skills.network import web_search as W
 
         def fake(query, max_results, **kw):
             return [
@@ -454,7 +454,7 @@ class Test接线:
 
         说成「没有匹配到结果」会把排查方向整个带偏（去查网络 / API key）。
         """
-        from skills import web_search as W
+        from skills.network import web_search as W
 
         def fake(query, max_results, **kw):
             return [{"title": f"x{i}", "url": f"https://arxiv.org/abs/{i}",
@@ -478,7 +478,7 @@ class Test接线:
             seen["provider"] = inp.provider
             return W_ok()
 
-        import skills.web_search as W
+        import skills.network.web_search as W
         monkeypatch.setattr(W, "run", fake_run)
         C.search_web("x", provider="arxiv", ccf_only=True)
         assert seen["ccf_only"] is True
@@ -487,7 +487,7 @@ class Test接线:
 
     def test_search_web_把徽章与过滤数原样带出来(self, monkeypatch):
         from app.backend import chat as C
-        import skills.web_search as W
+        import skills.network.web_search as W
         monkeypatch.setattr(W, "run", lambda inp: W_ok(ccf={"venue": "CVPR",
                                                            "kind": "会议",
                                                            "from_field": "source",
@@ -505,7 +505,7 @@ class Test接线:
           那近乎同义反复：两个分支几乎必有一个成立，判据永远绿。
           真断言只能落在**下游收到什么**，也就是 skill 收到的 ccf_only。
         """
-        import skills.web_search as W
+        import skills.network.web_search as W
         from fastapi.testclient import TestClient
         from app.backend.server import create_app
         seen = []
@@ -527,7 +527,7 @@ class Test接线:
     def test_api_search_端点确实把开关接进去了(self, monkeypatch):
         from fastapi.testclient import TestClient
         from app.backend.server import create_app
-        import skills.web_search as W
+        import skills.network.web_search as W
         seen = {}
 
         def fake_run(inp):
@@ -541,7 +541,7 @@ class Test接线:
 
 
 def W_ok(ccf=None, dropped=0, note="CCF 判定依据：x"):
-    from skills.web_search import WebSearchOutput
+    from skills.network.web_search import WebSearchOutput
     return WebSearchOutput(
         results=[{"title": "T", "url": "https://arxiv.org/abs/2601.1",
                   "snippet": "s", "source": "arXiv", "ccf": ccf}],

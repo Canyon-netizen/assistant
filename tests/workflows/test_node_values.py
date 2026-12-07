@@ -20,7 +20,7 @@ def execute(tmp_path, monkeypatch, registry, capture=True, **options):
 
 class Units:
     def call(self, name, **kwargs):
-        from skills.unit_convert import run
+        from skills.math.unit_convert import run
         return run(**kwargs)
 
 

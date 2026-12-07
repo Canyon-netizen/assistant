@@ -1,7 +1,7 @@
 """Tests for markdown_render skill."""
 import pytest
 
-from skills.markdown_render import (
+from skills.research.markdown_render import (
     MarkdownRenderInput,
     MarkdownRenderOutput,
     render,

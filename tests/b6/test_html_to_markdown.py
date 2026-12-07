@@ -1,7 +1,7 @@
 """Tests for html_to_markdown skill."""
 import pytest
 
-from skills.html_to_markdown import (
+from skills.research.html_to_markdown import (
     HtmlToMarkdownInput,
     HtmlToMarkdownOutput,
     convert,

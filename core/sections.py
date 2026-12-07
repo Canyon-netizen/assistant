@@ -7,7 +7,7 @@ r"""core.sections — 论文小节标题识别（**单一来源**）。
 | 位置 | 覆盖范围 | 后果 |
 |---|---|---|
 | `indexer/chunker.py` 的 `_SECTION_RE` | 只有 11 个英文词 | 中文论文 section 恒空；`?section=` 过滤对 PDF 全程失效 |
-| `skills/paper_summarizer.py` 的 `SECTION_PATTERNS` | 英文 + 中文 | （2026-10-02 才补上中文） |
+| `skills/research/paper_summarizer.py` 的 `SECTION_PATTERNS` | 英文 + 中文 | （2026-10-02 才补上中文） |
 | `app/backend/library.py` 的 `_SEC_HEAD_RE` | 只认 markdown `##` | 对 PDF 抽出的正文一节都命中不了 |
 
 三份都写着「章节标题判定」，于是修一份不会传导到另一份 ——

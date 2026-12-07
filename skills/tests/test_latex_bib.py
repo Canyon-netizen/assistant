@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from skills.latex_compile import (
+from skills.research.latex_compile import (
     _parse_aux,
     _read_bib_keys,
     audit_bib,
@@ -202,8 +202,8 @@ class TestSkillVersionConsistency:
 
     def test_latex_compile_versions_match(self):
         import yaml
-        from skills.latex_compile import SKILL_VERSION
-        yaml_path = Path(__file__).resolve().parents[1] / "latex_compile.yaml"
+        from skills.research.latex_compile import SKILL_VERSION
+        yaml_path = Path(__file__).resolve().parents[1] / "research" / "latex_compile.yaml"
         declared = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))["version"]
         assert declared == SKILL_VERSION
 
@@ -218,7 +218,7 @@ class TestAuditOnRealCompilerOutput:
     how latexmk records \\citation or \\bibdata would invalidate every fixture."""
 
     def _compile_with_bib(self, tmp_path):
-        from skills.latex_compile import compile_project
+        from skills.research.latex_compile import compile_project
         (tmp_path / "refs.bib").write_text(
             "@article{he2016,\n  title = {Deep Residual Learning},\n  author = {He, K},\n}\n"
             "@misc{never_cited,\n  title = {Nobody cites this},\n}\n",

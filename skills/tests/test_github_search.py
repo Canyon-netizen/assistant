@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from skills.github_search import _http_get, _normalize_repo, _rewrite_query, run
+from skills.research.github_search import _http_get, _normalize_repo, _rewrite_query, run
 
 
 # ─── Query Rewriting ────────────────────────────────────────────────────────────
@@ -74,7 +74,7 @@ class TestNormalizeRepo:
 
 
 class TestHttpGet:
-    @patch("skills.github_search.urllib.request.urlopen")
+    @patch("skills.research.github_search.urllib.request.urlopen")
     def test_success_returns_json(self, mock_urlopen):
         mock_resp = Mock()
         mock_resp.read.return_value = b'{"items": [], "total_count": 0}'
@@ -84,7 +84,7 @@ class TestHttpGet:
         result = _http_get("https://api.github.com/search/repositories?q=test")
         assert "items" in result
 
-    @patch("skills.github_search.urllib.request.urlopen")
+    @patch("skills.research.github_search.urllib.request.urlopen")
     def test_rate_limit_raises_runtime_error(self, mock_urlopen):
         headers = HTTPMessage()
         headers["X-RateLimit-Remaining"] = "0"
@@ -103,7 +103,7 @@ class TestHttpGet:
             _http_get("https://api.github.com/search/repositories?q=test")
         assert "限流" in str(exc_info.value)
 
-    @patch("skills.github_search.urllib.request.urlopen")
+    @patch("skills.research.github_search.urllib.request.urlopen")
     def test_other_http_error_raises(self, mock_urlopen):
         headers = HTTPMessage()
         mock_error = urllib.error.HTTPError(
@@ -130,7 +130,7 @@ class TestRun:
         assert result["data"] == []
 
     def test_rewrite_paper_title_to_query(self):
-        with patch("skills.github_search._http_get") as mock_get:
+        with patch("skills.research.github_search._http_get") as mock_get:
             mock_get.return_value = {"items": [], "total_count": 0}
             result = run(paper_title="Attention Is All You Need")
             # Query should not contain punctuation or short words
@@ -138,21 +138,21 @@ class TestRun:
             assert "!" not in result["query"]
 
     def test_limit_clamped_to_30(self):
-        with patch("skills.github_search._http_get") as mock_get:
+        with patch("skills.research.github_search._http_get") as mock_get:
             mock_get.return_value = {"items": [], "total_count": 0}
             result = run(query="test", limit=999)
             # Should call with per_page <= 30
             call_args = mock_get.call_args[0][0]
             assert "per_page=30" in call_args
 
-    @patch("skills.github_search._http_get")
+    @patch("skills.research.github_search._http_get")
     def test_rate_limit_error_returned(self, mock_get):
         mock_get.side_effect = RuntimeError("GitHub 限流")
         result = run(query="test")
         assert "error" in result
         assert "限流" in result["error"]
 
-    @patch("skills.github_search._http_get")
+    @patch("skills.research.github_search._http_get")
     def test_language_filter_appended(self, mock_get):
         mock_get.return_value = {"items": [], "total_count": 0}
         run(query="test", language="python")

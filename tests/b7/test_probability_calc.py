@@ -9,7 +9,7 @@ class TestProbabilityCalcDistribution:
 
     def test_normal_cdf(self):
         """Test normal CDF."""
-        from skills.probability_calc import run
+        from skills.math.probability_calc import run
         result = run(
             distribution="normal",
             params={"mu": 0, "sigma": 1},
@@ -20,7 +20,7 @@ class TestProbabilityCalcDistribution:
 
     def test_normal_stats(self):
         """Test normal distribution statistics."""
-        from skills.probability_calc import run
+        from skills.math.probability_calc import run
         result = run(
             distribution="normal",
             params={"mu": 0, "sigma": 1},
@@ -31,7 +31,7 @@ class TestProbabilityCalcDistribution:
 
     def test_t_ppf(self):
         """Test t-distribution ppf."""
-        from skills.probability_calc import run
+        from skills.math.probability_calc import run
         result = run(
             distribution="t",
             params={"df": 10},
@@ -46,7 +46,7 @@ class TestProbabilityCalcCombinatorics:
 
     def test_factorial(self):
         """Test factorial."""
-        from skills.probability_calc import run
+        from skills.math.probability_calc import run
         result = run(
             mode="combinatorics",
             count_op="factorial",
@@ -56,7 +56,7 @@ class TestProbabilityCalcCombinatorics:
 
     def test_combination(self):
         """Test combination."""
-        from skills.probability_calc import run
+        from skills.math.probability_calc import run
         result = run(
             mode="combinatorics",
             count_op="combination",
@@ -71,7 +71,7 @@ class TestProbabilityCalcBayes:
 
     def test_bayes_update(self):
         """Test Bayes update."""
-        from skills.probability_calc import run
+        from skills.math.probability_calc import run
         result = run(
             mode="bayes",
             priors={"sick": 0.01, "healthy": 0.99},
@@ -86,7 +86,7 @@ class TestProbabilityCalcGracefulDegradation:
 
     def test_no_scipy_returns_error(self):
         """When scipy is not available, should return error."""
-        from skills import probability_calc
+        from skills.math import probability_calc
         orig = probability_calc._SCIPY_AVAILABLE
         try:
             probability_calc._SCIPY_AVAILABLE = False

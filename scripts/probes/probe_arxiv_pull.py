@@ -39,7 +39,7 @@ def main() -> int:
                          "而 doctor 只逐篇核对 papers 行，孤儿文件查不出来）")
     args = ap.parse_args()
 
-    from skills.arxiv_search import run as arxiv_run
+    from skills.research.arxiv_search import run as arxiv_run
 
     t0 = time.time()
     print("① 检索：%r  categories=%s" % (args.query, args.categories))

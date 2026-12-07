@@ -1418,7 +1418,7 @@ def bibtex_entry_gaps(row: Dict[str, Any], authors: List[str] | None = None) -> 
     里钉着这个约定；`tests/e1/test_library_bibtex_export.py` 里有一条
     判据专门对着**真实 `row_to_bibtex_entry` 的输出**核对本函数。
     """
-    from skills.arxiv_search import _bibtex_escape  # noqa: F401  （同源校验用）
+    from skills.research.arxiv_search import _bibtex_escape  # noqa: F401  （同源校验用）
 
     meta = row.get("meta_json")
     names = list(authors) if authors is not None else _meta_authors(meta)
@@ -1503,7 +1503,7 @@ def row_to_bibtex_entry(row: Dict[str, Any], authors: List[str] | None = None) -
     `authors` 由调用方给（可以来自 `paper_authors` 表，也可以来自
     `meta_json`）；不给就从 row 里的 `meta_json` 取。
     """
-    from skills.arxiv_search import _bibtex_escape, _bibtex_surname
+    from skills.research.arxiv_search import _bibtex_escape, _bibtex_surname
 
     meta = row.get("meta_json")
     names = list(authors) if authors is not None else _meta_authors(meta)

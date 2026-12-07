@@ -2,7 +2,7 @@
 import sqlite3
 import pytest
 
-from skills import sqlite_schema
+from skills.data import sqlite_schema
 
 
 @pytest.fixture

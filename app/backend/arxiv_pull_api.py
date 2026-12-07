@@ -748,7 +748,7 @@ def _seen_history_excluding(targets: Any) -> Optional[List[str]]:
     —— 那正是原 bug 的方向。失败不抛：调用方是扫描线程，抛出去会连累扫描。
     """
     try:
-        from skills import arxiv_daily as ad
+        from skills.research import arxiv_daily as ad
         data = ad._load(ad._config_path())
         hist = data.get("seen")
         if not isinstance(hist, dict):

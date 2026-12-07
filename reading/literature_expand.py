@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 
 from core.paper_ids import parse_arxiv_id
 from db.arxiv_source import _year_of
-from skills import arxiv_lookup, arxiv_search
+from skills.research import arxiv_lookup, arxiv_search
 
 logger = logging.getLogger(__name__)
 _OPENALEX = "https://api.openalex.org/works"

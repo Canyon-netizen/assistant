@@ -1,0 +1,1 @@
+"""Office domain skills subpackage."""

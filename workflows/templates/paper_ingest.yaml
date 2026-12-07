@@ -44,7 +44,7 @@ steps:
     on_error: fail
     # 刻意**不加**验收（2026-10-03 实测后决定）。
     # 草案里试过 `output_contains: '"chunks"'`，看着能兜住「索引了 0 块」，
-    # 实测走不通：`skills/paper_indexer.py:400-408` 的全失败分支返回
+    # 实测走不通：`skills/research/paper_indexer.py:400-408` 的全失败分支返回
     # `_failure(...)`（带 error 键 ⇒ 步骤 failed），部分失败分支带
     # `error`/`errors`（⇒ 步骤 partial）。而引擎**只在 status=="ok" 时求值验收**
     # —— 也就是说，能落进验收的只有「一个 PDF 都成功索引」这一条路径，

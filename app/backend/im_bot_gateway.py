@@ -719,7 +719,7 @@ def _decision(command, argument, request_id, *, is_card_action, simulate):
 
 
 def _metrics(argument):
-    from skills.metric_freeze import run
+    from skills.research.metric_freeze import run
 
     result = run(text=argument)
     findings = sorted(result["findings"], key=lambda item: {"fail": 0, "warn": 1}.get(item["severity"], 2))
@@ -729,7 +729,7 @@ def _metrics(argument):
 
 
 def _scoop(argument, project_id):
-    from skills.scoop_audit import run
+    from skills.research.scoop_audit import run
 
     result = run(idea=argument, project_id=project_id)
     counts = f"红 {result['red_count']} / 黄 {result['yellow_count']} / 绿 {result['green_count']}"

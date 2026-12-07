@@ -110,7 +110,7 @@ FIELD_RULES: List[Dict[str, Any]] = [
      "categories": ["cs.LG", "cs.CL"], "min_count": 10},
     # ⚠⚠⚠ **全表唯一一条用 AND 写法的规则**（2026-10-14 实测后逐条改，不是全局改）
     #
-    # 为什么不写裸短语：`skills/arxiv_search.py:1962` 的
+    # 为什么不写裸短语：`skills/research/arxiv_search.py:1962` 的
     #   `if err or papers: break` 会在短语侧返回 ≥1 条时**直接停**，
     #   AND 那一档**永远跑不到**。而这条规则恰好卡在这个缺口上。
     #
@@ -151,7 +151,7 @@ FIELD_RULES: List[Dict[str, Any]] = [
     #   `language model reasoning` 55%→35%
     #   ⇒ **为了修好 1 条而弄坏 8 条现在正确的**。
     #
-    # ⚠⚠⚴ **也别拿「省一次请求」当理由**（`skills/arxiv_search.py` 那段
+    # ⚠⚠⚴ **也别拿「省一次请求」当理由**（`skills/research/arxiv_search.py` 那段
     #   「不要改写成 AND 形式来省配额」的警告依然有效）：
     #   写死 AND 确实只发 1 次请求，但那是**代理指标** —— 它保证的是配额，
     #   不是相关性。此处**唯一的理由是实测精度**：短语侧 0/1 相关。
@@ -422,7 +422,7 @@ def queries_from_library(conn: sqlite3.Connection,
             #
             #   原注释写「统一加一个 categories 等于用最小公倍数去筛，
             #   会把绝大多数论文滤掉」。
-            #   ⚗ **在 `skills/arxiv_search.py:1848` 的实际拼法下这句不成立**：
+            #   ⚗ **在 `skills/research/arxiv_search.py:1848` 的实际拼法下这句不成立**：
             #   cat_query 是 `" OR ".join("cat:%s")`，最终查询是
             #   `(原检索式) AND (cat:A OR cat:B)` ⇒ **并集只会更宽、不会更窄**。
             #   ⇒ 「会滤掉绝大多数」这个理由是**假的**。
@@ -433,7 +433,7 @@ def queries_from_library(conn: sqlite3.Connection,
             #
             # ⚠⚠ 而**真正的障碍是粒度**：`FIELD_RULES` 的 `categories` 是**逐条**的，
             #   而订阅只有一个 subscription 级 `categories`；
-            #   `skills/arxiv_daily.py::fetch_new_detailed` 只读
+            #   `skills/research/arxiv_daily.py::fetch_new_detailed` 只读
             #   `subscription.get("categories")` ⇒ 逐条分类**没有下游消费者**，
             #   于是它们在 `derived` 里带着、在订阅里丢掉（**死配置**）。
             #   ⇒ 要用上得改抓取链路的粒度，是架构决策，不是这里补一行。
@@ -514,7 +514,7 @@ def run_pull(conn: sqlite3.Connection, subscription: Dict[str, Any],
     """
     from db.arxiv_source import (ARXIV_MIN_INTERVAL, fetch_fulltexts,
                                  ingest_arxiv)
-    from skills.arxiv_daily import fetch_new_detailed
+    from skills.research.arxiv_daily import fetch_new_detailed
 
     report: Dict[str, Any] = {
         "subscription": subscription.get("name"),

@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 from unittest.mock import patch, MagicMock
 
-from skills.citation_check import run
+from skills.research.citation_check import run
 
 
 class TestRun:
@@ -149,7 +149,7 @@ def test_计数用的是FactChecker自己的正则():
     于是又会出现「我们说查了 N 项、它其实一项没查」。
     """
     import inspect
-    from skills import citation_check as mod
+    from skills.research import citation_check as mod
     src = inspect.getsource(mod)
     assert "from agents.fact_checker import" in src, \
         "必须从 agents.fact_checker 导入正则，不要在本地重抄"

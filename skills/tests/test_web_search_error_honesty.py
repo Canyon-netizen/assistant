@@ -11,7 +11,7 @@
 直接带偏 —— 用户会去查网络、查 API key、查服务挂了，而问题在查询词本身。
 
 两层成因，都得堵住：
-  1. `skills/web_search.py` 的 arxiv provider 把「零结果」**抛成异常**，
+  1. `skills/network/web_search.py` 的 arxiv provider 把「零结果」**抛成异常**，
      于是被上层的 `except Exception` 当成 provider 失败收走。
   2. `app/backend/chat.py` 又在已经准确的说明前面套了一句
      「搜索源全部失败 → 」，把刚纠正过来的信息又推翻了 ——
@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import skills.web_search as ws  # noqa: E402
+import skills.network.web_search as ws  # noqa: E402
 import app.backend.chat as chat  # noqa: E402
 
 
@@ -139,7 +139,7 @@ def test_真arxiv_provider零结果返回空列表而不是抛异常(monkeypatch
     抛了就会被上层 `except Exception` 当成 provider 失败，
     信息又变回「源出错」—— 那正是这次要修的东西。
     """
-    import skills.arxiv_search as ax
+    import skills.research.arxiv_search as ax
 
     monkeypatch.setattr(ax, "run", lambda **kw: [])      # 零匹配
     monkeypatch.setattr(ws, "_ARXIV_CACHE", {})          # 绕开结果缓存
@@ -150,7 +150,7 @@ def test_真arxiv_provider零结果返回空列表而不是抛异常(monkeypatch
 
 def test_真arxiv_provider零结果不会走到except分支(monkeypatch):
     """同一个零结果，跑完整 run()，errors 里不该出现异常串。"""
-    import skills.arxiv_search as ax
+    import skills.research.arxiv_search as ax
 
     monkeypatch.setattr(ax, "run", lambda **kw: [])
     monkeypatch.setattr(ws, "_ARXIV_CACHE", {})

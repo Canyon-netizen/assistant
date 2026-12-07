@@ -58,7 +58,7 @@ from db.fts_shape import fts_index_count, fts_is_external  # noqa: E402
 # 实测：paper_indexer 写进 .cache/probe/data_run/papers.db，
 # 这里读到的却是项目根 memory_store/papers.db 里的另一批论文。
 #
-# 权威取法见 core/app.py:AppContext._init_retriever 与 skills/paper_indexer.py
+# 权威取法见 core/app.py:AppContext._init_retriever 与 skills/research/paper_indexer.py
 # 顶部的说明：「用户可写的数据一律走 data_path()」。
 _DEFAULT_DB = str(data_path("papers.db"))
 
@@ -295,7 +295,7 @@ def is_word_level_or(expr: str) -> bool:
 #
 # ## 为什么复用 arXiv 那张表
 #
-# 联网检索这条路**早就有**中→英桥接：`skills/arxiv_search.py` 的
+# 联网检索这条路**早就有**中→英桥接：`skills/research/arxiv_search.py` 的
 # `_rewrite_zh_to_en` + `_ZH_EN_TERMS`（**149 条** · 2026-10-18 实测）。
 # 复制一份到 indexer 是典型的双份漂移源，所以这里惰性引用同一个符号，不复制。
 #
@@ -335,7 +335,7 @@ def _zh_en_terms() -> Optional[Dict[str, str]]:
     都不该让整个检索模块炸掉 —— 退化到「没有桥接」即可。
     """
     try:
-        from skills.arxiv_search import _ZH_EN_TERMS
+        from skills.research.arxiv_search import _ZH_EN_TERMS
         return _ZH_EN_TERMS
     except Exception:      # noqa: BLE001 —— 任何导入问题都只降级，不外抛
         return None
@@ -349,7 +349,7 @@ def _negation_precedes(text: str, pos: int) -> bool:
     与 `_zh_en_terms` 同一套降级纪律。
     """
     try:
-        from skills.arxiv_search import negation_precedes
+        from skills.research.arxiv_search import negation_precedes
     except Exception:      # noqa: BLE001
         return False
     return bool(negation_precedes(text, pos))

@@ -24,7 +24,7 @@ LEGACY_LARGE_FILE_MAX_LINES: dict[str, int] = {
     "app/backend/im_bot_gateway.py": 3092,
     "app/frontend/js/workflow-client.js": 2818,
     "core/research_harness.py": 2482,
-    "skills/arxiv_search.py": 2362,
+    "skills/research/arxiv_search.py": 2362,
     "scripts/quota/minimax_quota_daemon.py": 2211,
     "core/cli_agents.py": 2298,
     "app/frontend/js/settings.js": 2277,
@@ -42,9 +42,9 @@ LEGACY_LARGE_FILE_MAX_LINES: dict[str, int] = {
     "app/frontend/js/onboarding.js": 1497,
     "app/frontend/js/workspace-harness.js": 1458,
     "core/superagent.py": 1456,
-    "skills/web_search.py": 1425,
+    "skills/network/web_search.py": 1425,
     "app/backend/installer.py": 1384,
-    "skills/paper_evidence_audit.py": 1369,
+    "skills/research/paper_evidence_audit.py": 1369,
     "core/quota_command_center.py": 1241,
     "app/frontend/js/paper-studio.js": 1289,
     "app/backend/agent_hub.py": 1251,
@@ -349,3 +349,25 @@ def test_scripts_root_stays_organized() -> None:
     found = {p.name for p in (ROOT / "scripts").iterdir() if p.is_file()}
     extra = sorted(found - allowed_root)
     assert not extra, f"scripts/ 根目录出现未归类扁平脚本（请移入对应子包）: {extra}"
+
+
+def test_skills_root_has_no_flat_skill_files() -> None:
+    """skills/ 根目录仅保留包入口与路由框架文件，技能实现与元数据必须归入 8 大领域子包。"""
+    allowed_root = {
+        "__init__.py",
+        "cli.py",
+        "registry.py",
+        "router.py",
+        "router_registry.py",
+        "router_extensions.py",
+        "executor.py",
+        "_sandbox_runtime.py",
+        "_research_habits.py",
+        "registry.yaml",
+        "registry.json",
+        "README.md",
+        "glossary.example.json",
+    }
+    found = {p.name for p in (ROOT / "skills").iterdir() if p.is_file()}
+    extra = sorted(found - allowed_root)
+    assert not extra, f"skills/ 根目录出现未归类扁平技能文件（请放入 8 大领域子包）: {extra}"

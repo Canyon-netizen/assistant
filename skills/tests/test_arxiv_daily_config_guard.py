@@ -19,8 +19,8 @@ import json
 
 import pytest
 
-from skills import arxiv_daily
-from skills.arxiv_daily import ConfigCorruptError, _load, run
+from skills.research import arxiv_daily
+from skills.research.arxiv_daily import ConfigCorruptError, _load, run
 
 # 真实内容被截断一半（模拟 _save 崩溃 / 断电残留）
 _INTACT = json.dumps(

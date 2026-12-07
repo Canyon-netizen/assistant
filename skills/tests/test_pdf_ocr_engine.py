@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 from unittest.mock import patch
-from skills.pdf_parser import _detect_ocr_engines, _OCR_INSTALL_HINT
+from skills.research.pdf_parser import _detect_ocr_engines, _OCR_INSTALL_HINT
 
 
 class TestDetectOcrEngines:
@@ -68,7 +68,7 @@ class TestDetectOcrEngines:
 
 class TestOcrPageTextsError:
     def test_raises_with_install_hint_when_no_engine(self):
-        from skills.pdf_parser import _ocr_page_texts
+        from skills.research.pdf_parser import _ocr_page_texts
         engines_no_engine = {
             "ocrmypdf": False,
             "tesseract": False,
@@ -80,7 +80,7 @@ class TestOcrPageTextsError:
         assert "ocrmypdf" in str(exc_info.value) or "tesseract" in str(exc_info.value)
 
     def test_raises_when_wrong_engine(self):
-        from skills.pdf_parser import _ocr_page_texts
+        from skills.research.pdf_parser import _ocr_page_texts
         engines_wrong = {
             "preferred": "ocrmypdf",  # We only support pytesseract in this step
             "ocrmypdf": True,

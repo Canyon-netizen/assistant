@@ -1,7 +1,7 @@
 """Tests for video_metadata skill."""
 import pytest
 
-from skills.video_metadata import (
+from skills.media.video_metadata import (
     VideoMetadataInput,
     VideoMetadataOutput,
     get_metadata,

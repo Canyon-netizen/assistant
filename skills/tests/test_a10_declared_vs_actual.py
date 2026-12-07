@@ -3,15 +3,15 @@ r"""「声明的产物 == 实际写出的产物」：三处谎报/静默跳过�
 三处都属同一类缺陷：**返回值说的是一回事，磁盘上/实际发生的是另一回事，
 而引擎 _classify_result 只看返回值 → 判 ok → 前端画绿灯**。
 
-1. skills/hf_dataset_loader.py `export_rows`
+1. skills/research/hf_dataset_loader.py `export_rows`
    旧写法 `if fmt == "jsonl": ... else: json.dumps(rows, ...)` 的 else 吞掉了
    **所有**非 jsonl 的值，返回值却原样回显 fmt。实测 export_format="csv" →
    {"format": "csv", ...} + 引擎 ok，文件里却是 JSON 数组，
    csv.DictReader 读出一堆垃圾行且零报错（2026-10-01 实测）。
-2. skills/bibtex_manager.py `rewrite_tex`
+2. skills/research/bibtex_manager.py `rewrite_tex`
    旧写法 `if tex_path.exists():` 为假就整段跳过：不写、不报错、无提示。
    「\cite{} 已改写」和「路径写错了」返回的 dict 长得一模一样。
-3. skills/report_generator.py `run(action="outline")`
+3. skills/research/report_generator.py `run(action="outline")`
    root 指向空目录 / 一个普通文件时，照样交一份结构完整的大纲 + markdown，
    assets_total=0、3 个章节 missing，引擎照样判 ok。
 
@@ -29,9 +29,9 @@ import types
 
 import pytest
 
-from skills import bibtex_manager as bm
-from skills import hf_dataset_loader as hf
-from skills import report_generator as rg
+from skills.research import bibtex_manager as bm
+from skills.research import hf_dataset_loader as hf
+from skills.research import report_generator as rg
 from workflows.engine import _classify_result
 
 # 逗号 / 引号 / 换行 / 中文 —— CSV 转义的四个经典坑

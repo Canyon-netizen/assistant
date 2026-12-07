@@ -1,7 +1,7 @@
 """Tests for translate skill."""
 import pytest
 from unittest.mock import MagicMock
-from skills.translate import (
+from skills.media.translate import (
     TranslateInput,
     TranslateOutput,
     _mask,

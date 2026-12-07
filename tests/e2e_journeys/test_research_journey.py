@@ -13,7 +13,7 @@
 `run(...)`，由 `registry.yaml` 驱动 `SkillRegistry` 加载（不在
 `SkillRouterRegistry` 里）。本文件不再 patch `arxiv_search.search_papers` /
 `paper_summarizer.summarize`（这两个函数从来不存在）：
-- arxiv：patch 真正存在的网络层 `skills.arxiv_search._http_get`，返回真实
+- arxiv：patch 真正存在的网络层 `skills.research.arxiv_search._http_get`，返回真实
   arXiv Atom XML，让 skill 自己的 `_parse_entry` / 过滤逻辑跑起来；
 - summarizer：直接喂真实文本走 `run(text=...)`（它本来就是 rule-based，
   不需要 mock）。
@@ -106,7 +106,7 @@ def search_papers(arxiv_atom_xml):
     registry = SkillRegistry.from_dir(SKILLS_DIR)
     assert "arxiv_search" in {s.name for s in registry.list()}
 
-    with patch("skills.arxiv_search._http_get", return_value=arxiv_atom_xml) as mocked:
+    with patch("skills.research.arxiv_search._http_get", return_value=arxiv_atom_xml) as mocked:
         papers = registry.call("arxiv_search", query="retrieval-augmented generation",
                                max_results=5)
 
@@ -156,7 +156,7 @@ class TestResearchJourney:
         from skills.registry import SkillRegistry
 
         registry = SkillRegistry.from_dir(SKILLS_DIR)
-        with patch("skills.arxiv_search._http_get", return_value=arxiv_atom_xml):
+        with patch("skills.research.arxiv_search._http_get", return_value=arxiv_atom_xml):
             papers = registry.call("arxiv_search", query="rag", max_results=2)
 
         assert len(papers) == 2

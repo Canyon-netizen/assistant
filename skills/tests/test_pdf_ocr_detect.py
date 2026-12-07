@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import pytest
-from skills.pdf_parser import _detect_scanned
+from skills.research.pdf_parser import _detect_scanned
 
 
 class TestDetectScanned:

@@ -10,7 +10,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from db.arxiv_source import ARXIV_MIN_INTERVAL, base_arxiv_id, ingest_arxiv
-from skills import arxiv_search
+from skills.research import arxiv_search
 
 from .state import get_pool, save_pool
 

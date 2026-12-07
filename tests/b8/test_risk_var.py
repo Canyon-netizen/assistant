@@ -1,6 +1,6 @@
 """Tests for risk_var skill."""
 import pytest
-from skills import risk_var
+from skills.finance import risk_var
 
 
 class TestVaR:

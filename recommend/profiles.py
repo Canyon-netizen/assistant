@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 
-from skills import arxiv_daily
+from skills.research import arxiv_daily
 
 
 def _d_data() -> dict:

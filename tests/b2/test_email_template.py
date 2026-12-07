@@ -1,6 +1,6 @@
 """Tests for email_template skill."""
 import pytest
-from skills.email_template import (
+from skills.office.email_template import (
     EmailTemplateInput,
     EmailTemplateOutput,
     render,

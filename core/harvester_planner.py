@@ -350,7 +350,7 @@ def search_fresh_papers(projects: list[dict], papers: list[dict], *,
         for query in queries:
             try:
                 if search_fn is None:
-                    from skills.arxiv_search import run as arxiv_run
+                    from skills.research.arxiv_search import run as arxiv_run
                     result = arxiv_run(query, max_results=limit, sort_by='submittedDate',
                                        retries=0, timeout=8, auto_zh=True, auto_zh_llm=False)
                 else:

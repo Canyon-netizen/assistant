@@ -85,7 +85,7 @@ class TestIngestIds:
 
 class TestPostIngestHook:
     def test_run_pull_calls_post_ingest_with_ids(self, tmp_path, monkeypatch):
-        import skills.arxiv_daily as daily
+        import skills.research.arxiv_daily as daily
         monkeypatch.setattr(daily, "fetch_new_detailed",
                             lambda sub, seen, arxiv_runner=None: ([_paper()], []))
         conn = _conn(tmp_path)
@@ -100,7 +100,7 @@ class TestPostIngestHook:
         assert report["post_ingest"]["state"] == "ok"
 
     def test_hook_exception_does_not_fail_ingest(self, tmp_path, monkeypatch):
-        import skills.arxiv_daily as daily
+        import skills.research.arxiv_daily as daily
         monkeypatch.setattr(daily, "fetch_new_detailed",
                             lambda sub, seen, arxiv_runner=None: ([_paper()], []))
         conn = _conn(tmp_path)
@@ -113,7 +113,7 @@ class TestPostIngestHook:
         assert "boom" in report["post_ingest"]["reason"]
 
     def test_auto_tag_hook_really_tags_new_paper(self, tmp_path, monkeypatch):
-        import skills.arxiv_daily as daily
+        import skills.research.arxiv_daily as daily
         monkeypatch.setattr(daily, "fetch_new_detailed",
                             lambda sub, seen, arxiv_runner=None: ([_paper()], []))
         conn = _conn(tmp_path)

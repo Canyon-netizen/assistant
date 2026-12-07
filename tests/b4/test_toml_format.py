@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from skills import toml_format
+from skills.data import toml_format
 
 
 class TestTomlFormat:

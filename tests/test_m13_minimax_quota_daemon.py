@@ -15,7 +15,7 @@ import pytest
 
 from mcp_server.state import add_note, connect_state
 from scripts.quota import minimax_quota_daemon as m13
-from skills import web_search
+from skills.network import web_search
 
 A, B = "minimax/MiniMax-M3.1-Flash", "minimax/MiniMax-M3"
 

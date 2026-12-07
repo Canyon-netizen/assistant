@@ -344,7 +344,7 @@ def _render_skill_markdown_impl(name: str, result: Any, max_chars: int = 3000) -
         # 于是 skill 明明算好了原因（「S2 被限流，没按引用数过滤」），
         # 界面上一个字都没有。
         # 实测：这条链上 `grep -rn enrichment_warning` 只有
-        #   写入点 `skills/arxiv_search.py` + 一条测试，**产品零消费方**。
+        #   写入点 `skills/research/arxiv_search.py` + 一条测试，**产品零消费方**。
         #
         # 为什么做成**通用**规则而不是给 arxiv_search 开特例：
         # 只要规则是「键名以 `_warning` 结尾」，任何 skill 挂上来的
@@ -715,9 +715,9 @@ def run_slash_command(name: str, args: str, reg: Any = None) -> Dict[str, Any]:
             #   另外三条分别有 `str(inner)[:300]` / `_friendly_llm_failure`（内部 [:200]）
             #   / 手写短句；而 skill 自己塞进 `{"error": …}` 的东西长度不受控。
             #   逐个读过的例子：
-            #     · `skills/audio_extract.py:122` f"ffmpeg 失败: {result.stderr}"
+            #     · `skills/media/audio_extract.py:122` f"ffmpeg 失败: {result.stderr}"
             #       —— ffmpeg 的 stderr 没有长度上限
-            #     · `skills/arxiv_search.py:1243` f"…执行失败：{type(e).__name__}: {e}"
+            #     · `skills/research/arxiv_search.py:1243` f"…执行失败：{type(e).__name__}: {e}"
             #       —— 裸异常原文，无上限
             #   它现在要**显示在界面上**（`papers.js` 的 `.papers-skill-error`），
             #   没上界就等于把一段任意长度的外部文本塞进气泡。
@@ -1102,7 +1102,7 @@ _SCOPED_SECTIONS_CAP = 12
 #     · 拿它给菜单排序 ⇒ 排错 = 那一节排在列表靠后，用户仍能看到
 #   ⇒ 所以这张表可以存在，但**边界写死在这里**。
 #
-#   为什么上一轮不加这张表（`skills/arxiv_search.py:182-193` 拒过一批）：
+#   为什么上一轮不加这张表（`skills/research/arxiv_search.py:182-193` 拒过一批）：
 #   那里是把词桥接进 **FTS 检索**，匹配的是**正文**——
 #   `conclusion` 出现在引言里讲别人工作的段落，就被召回来了。
 #   这里匹配的是**小节标题**，是一组短标题，不撞车。
@@ -2514,7 +2514,7 @@ def retrieve_sources_detailed(query: str, top_k: Optional[int] = None,
             #       基线    10/12 命中 精度 0.00
             #   ⇒ 统一加进去会让「作者承认的局限」命中引言里讲**别人**
             #     局限的段落 —— **看起来有依据、实则答非所问**，
-            #     比老实退回开篇坏得多（`skills/arxiv_search.py:191-193`
+            #     比老实退回开篇坏得多（`skills/research/arxiv_search.py:191-193`
             #     当初拒绝「方法/贡献」就是同一个理由）。
             #
             #   ⇒ 所以这里**不做自动定位**，只把可选的小节名如实列出来，
@@ -3256,7 +3256,7 @@ def _build_effective_web_query(message: str, project_id: str = "",
         return query, ""
 
     try:
-        from skills.arxiv_search import _rewrite_zh_to_en
+        from skills.research.arxiv_search import _rewrite_zh_to_en
         translated, _ = _rewrite_zh_to_en(query)
         if _web_english_terms(translated):
             return query, ""
@@ -3353,9 +3353,9 @@ def _search_local_blog_posts(query: str, max_results: int = 2) -> List[Dict[str,
 
 
 def _web_search_config() -> Dict[str, str]:
-    """从应用配置读出联网搜索的凭据，映射成 skills.web_search 认识的环境变量。
+    """从应用配置读出联网搜索的凭据，映射成 skills.network.web_search 认识的环境变量。
 
-    skills/web_search.py 内部是读 os.environ 的，而打包成 .app 之后用户没法方便地
+    skills/network/web_search.py 内部是读 os.environ 的，而打包成 .app 之后用户没法方便地
     设 env —— 所以这里从配置注入，调用完再还原（try/finally），不污染全局。
     """
     out: Dict[str, str] = {}
@@ -3427,7 +3427,7 @@ def _web_search_actionable_hint(provider: str) -> str:
     判据：tests/app/backend/test_web_search_hint.py
     """
     try:
-        from skills.web_search import DEFAULT_ORDER, resolve_order
+        from skills.network.web_search import DEFAULT_ORDER, resolve_order
         # ⚠ Bing 必须从「已尝试」里剔掉：它 2025-08-11 已退役、设置面板里是
         #   disabled 状态，但 DEFAULT_ORDER 里还留着它。照抄会印出
         #   「已依次尝试 arxiv、bocha、duckduckgo、searxng、google_cse、bing
@@ -3501,7 +3501,7 @@ def search_web(
     provider = (provider or "").strip() or _configured_provider()
 
     try:
-        from skills.web_search import WebSearchInput, run as ws_run
+        from skills.network.web_search import WebSearchInput, run as ws_run
     except Exception as e:
         return {"status": "error", "query": query, "results": [],
                 "provider": provider,
@@ -3530,7 +3530,7 @@ def search_web(
                 "provider": provider,
                 "error": f"搜索失败：{type(e).__name__}: {e}"}
 
-    # skills.web_search.run() 返回的是 **WebSearchOutput 数据类对象**，不是 dict。
+    # skills.network.web_search.run() 返回的是 **WebSearchOutput 数据类对象**，不是 dict。
     # 早期版本一律按 dict 取值（isinstance(out, dict) 恒为 False），
     # 于是两个分支都进不去，真实失败原因被吞、最终只报「没搜到结果」。
     # 这里两种表示都兼容。
@@ -3557,7 +3557,7 @@ def search_web(
     if err_items and not [r for r in raw_results if isinstance(r, dict) and r.get("url")]:
         detail = "; ".join(str(r["error"]) for r in err_items)
         # ⚠ 不要再套一层「搜索源全部失败」（2026-10-02）。
-        #   下面 detail 已经是 skills/web_search.py 生成的**准确**说明
+        #   下面 detail 已经是 skills/network/web_search.py 生成的**准确**说明
         #   （「搜索源可用，但没有匹配到结果」/「搜索源出错」/「没有可用的搜索源」），
         #   在它前面再加一句「全部失败」就把刚纠正过来的信息又推翻了 ——
         #   实测输出曾长这样：

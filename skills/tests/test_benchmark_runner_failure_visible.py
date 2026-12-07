@@ -1,7 +1,7 @@
 """Test benchmark_runner 结果收集的失败可见性（2026-10-01 修复的假绿灯）。
 
 缺陷：collect_results 把失败记在**每格**的 status / error 上
-（skills/benchmark_runner.py:173），而 run() 返回的顶层 errors 只装
+（skills/research/benchmark_runner.py:173），而 run() 返回的顶层 errors 只装
 validate_config 的校验错误（此时为空）。workflows/engine.py 的
 _ERROR_KEYS 只看返回值**顶层**的错误信号键，嵌套在 results[i] 里的
 失败一律看不见，而 _has_substantive_output 却看得见 results 里的
@@ -21,7 +21,7 @@ import json
 
 import pytest
 
-from skills.benchmark_runner import run
+from skills.research.benchmark_runner import run
 from workflows.engine import _classify_result
 
 #: ⚠ 2026-10-07 契约变更（`{model}__{task}.json` → `{task}__{model}__{mode}.jsonl`）。
@@ -218,7 +218,7 @@ def _cfg_and_runs(tmp_path, broken: bool, n_runs: int = 4):
 
 def test_validate_only为真时不报结果问题(tmp_path):
     """只校验配置，就不该因为 runs/ 没跑过而报 ⚠️。"""
-    from skills.benchmark_runner import run
+    from skills.research.benchmark_runner import run
     from workflows.engine import _result_error_signals
     cfg, runs = _cfg_and_runs(tmp_path, broken=True)
     r = run(config=str(cfg), validate_only=True, results_dir=str(runs))
@@ -230,7 +230,7 @@ def test_validate_only为真时不报结果问题(tmp_path):
 
 def test_validate_only为假时照报结果问题(tmp_path):
     """反向自证：守卫不能变成永远不报。"""
-    from skills.benchmark_runner import run
+    from skills.research.benchmark_runner import run
     from workflows.engine import _result_error_signals
     cfg, runs = _cfg_and_runs(tmp_path, broken=True)
     r = run(config=str(cfg), validate_only=False, results_dir=str(runs))
@@ -246,7 +246,7 @@ def test_结果完好且收集了时判ok(tmp_path):
     现在判 partial —— 但这不是守卫被改坏，是**那一半从来就没在测它声称的东西**：
 
         docstring 说「结果完好时」，
-        而 vo=True 时 `results = []`（`skills/benchmark_runner.py`
+        而 vo=True 时 `results = []`（`skills/research/benchmark_runner.py`
         里的 `results = [] if validate_only else collect_results(...)`）
         ⇒ **一个结果都没收集**，谈不上「结果完好」。
 
@@ -254,7 +254,7 @@ def test_结果完好且收集了时判ok(tmp_path):
       **一字不改**地保留在这里；`vo=True` 那一半挪到下面的
       `test_只校验时报出未运行而不是静默判ok` —— 那里才说清它的新语义。
     """
-    from skills.benchmark_runner import run
+    from skills.research.benchmark_runner import run
     from workflows.engine import _classify_result
     cfg, runs = _cfg_and_runs(tmp_path, broken=False)
     r = run(config=str(cfg), validate_only=False, results_dir=str(runs))
@@ -273,7 +273,7 @@ def test_只校验时报出未运行而不是静默判ok(tmp_path):
     字符串 ⇒ 判 **ok** ⇒ 步骤行画 `[OK] bench`。
     而 `total_runs=4` 恰恰是最像「跑过了」的字段。
     """
-    from skills.benchmark_runner import run
+    from skills.research.benchmark_runner import run
     from workflows.engine import _classify_result, _result_error_signals
     cfg, runs = _cfg_and_runs(tmp_path, broken=False)
     r = run(config=str(cfg), validate_only=True, results_dir=str(runs))
@@ -308,7 +308,7 @@ def test_真跑过时不得再声称未运行(tmp_path, monkeypatch):
     变成「跑一次实验」，慢且不确定，失败时还会把人引到错误的方向。
     拦掉只保留「调用了几次、参数是什么」这个可判的事实。
     """
-    from skills.benchmark_runner import run
+    from skills.research.benchmark_runner import run
     calls = []
 
     class _FakeProc:
@@ -346,7 +346,7 @@ def test_真跑过时不得再声称未运行(tmp_path, monkeypatch):
 
 def test_干跑不算执行(tmp_path):
     """`dry_run=True` 只打印命令 —— 不许算成「跑过了」。"""
-    from skills.benchmark_runner import run
+    from skills.research.benchmark_runner import run
     cfg, runs = _cfg_and_runs(tmp_path, broken=False)
     r = run(config=str(cfg), validate_only=False, execute=True,
             dry_run=True, results_dir=str(runs))

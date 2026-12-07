@@ -84,7 +84,7 @@ def test_auto_模式要数对且不含_bing(no_keys):
 
     ⚠ 仍然要单独钉住 bing 不许被算进去（那是它的原意，别在修漂移时丢掉）。
     """
-    from skills.web_search import resolve_order   # chat.py:2573 用的同一个
+    from skills.network.web_search import resolve_order   # chat.py:2573 用的同一个
     expected = [s for s in resolve_order("auto") if s != "bing"]
 
     hint = _web_search_actionable_hint("auto")
@@ -108,7 +108,7 @@ def test_没搜到结果的路径必须带_hint(monkeypatch, no_keys):
     两条失败路径待遇不一致 ⇒ 走这条的用户只看到「没搜到」，
     既不知道源是什么，也不知道下一步做什么。
     """
-    from skills.web_search import WebSearchOutput
+    from skills.network.web_search import WebSearchOutput
 
     class _Out:
         results = [{"title": "无 url 的噪声", "error": "arxiv: empty"}]
@@ -120,7 +120,7 @@ def test_没搜到结果的路径必须带_hint(monkeypatch, no_keys):
     assert out, "sanity：指引函数本身应能产出内容"
 
     # 直接驱动 search_web 的「有 error 但没结果」分支
-    import skills.web_search as ws
+    import skills.network.web_search as ws
     monkeypatch.setattr(ws, "run", lambda i: _Out())
     r = chat_mod.search_web("任意 query")
     assert r["status"] == "error"
@@ -130,7 +130,7 @@ def test_没搜到结果的路径必须带_hint(monkeypatch, no_keys):
 
 def test_没搜到的措辞不得提所有源(monkeypatch, no_keys):
     """「所有搜索源都不可用」在单源配置下是假的，且不给下一步。"""
-    import skills.web_search as ws
+    import skills.network.web_search as ws
 
     class _Out:
         results = []          # 空 → 走「没搜到结果」那条分支
@@ -162,10 +162,10 @@ def test_变异_bing_回到列表会判红(monkeypatch, no_keys):
     """把 bing 过滤去掉，提示里就会重新出现「共 6 个源」。
 
     这是本文件最容易悄悄回归的一处：Bing 已退役这件事只写在
-    skills/web_search.py 的注释里，DEFAULT_ORDER 里那个 "bing"
+    skills/network/web_search.py 的注释里，DEFAULT_ORDER 里那个 "bing"
     看起来仍然像活的。没有任何其它判据会红。
     """
-    import skills.web_search as ws
+    import skills.network.web_search as ws
     real = ws.DEFAULT_ORDER
     monkeypatch.setattr(ws, "DEFAULT_ORDER",
                         real[:5] + ["bing"] + real[5:])   # 顺序变一下，确保真的被重新读到

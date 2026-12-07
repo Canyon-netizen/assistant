@@ -190,7 +190,7 @@ def _parse_pdf(pdf_path: str) -> Tuple[str, str, Optional[str], str, str, List[s
     Dense Retrieval…」明明就在正文第一行。科研用户从 arXiv 批量下的 PDF
     文件名是 2301.12345.pdf 之类，于是整个论文列表全是《2301.12345》。
 
-    抽取器早就存在（skills/paper_summarizer.py:_extract_authors_title
+    抽取器早就存在（skills/research/paper_summarizer.py:_extract_authors_title
     / _extract_abstract），只是没人调用 —— 典型的「写好了没通电」。
     """
     import fitz  # PyMuPDF
@@ -200,7 +200,7 @@ def _parse_pdf(pdf_path: str) -> Tuple[str, str, Optional[str], str, str, List[s
     meta_title = (doc.metadata or {}).get("title")
     fields, abstract, abstract_source = {}, None, "none"
     try:
-        from skills.paper_summarizer import (
+        from skills.research.paper_summarizer import (
             _extract_abstract, _extract_authors_title, _split_sections,
         )
         fields = _extract_authors_title(text) or {}

@@ -404,7 +404,7 @@ def main() -> int:
     ap.add_argument("--max-results", type=int, default=20,
                     help="**每条检索式**取几篇（默认 20）"
                          "——⚠⚠ **不是「整轮多少篇」**"
-                         "（`skills/arxiv_daily.py:491` 在每条检索式的循环里"
+                         "（`skills/research/arxiv_daily.py:491` 在每条检索式的循环里"
                          "把它当单条上限用）。"
                          "⇒ 整轮上限 = `--max-results` × `--max-subs`："
                          "默认 20 × 8 = **最多 160 篇**（去重后可能更少）。"

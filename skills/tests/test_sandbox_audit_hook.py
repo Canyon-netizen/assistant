@@ -46,31 +46,31 @@ class TestRuntimeGuardIntegration:
     """Integration tests that run code in a subprocess (safe — hook dies with child)."""
 
     def test_eval_blocked_in_subprocess(self):
-        from skills.python_sandbox import run
+        from skills.code.python_sandbox import run
         result = run(code="print(eval('1+1'))", runtime_guard=True)
         assert result["success"] is False
         assert "blocked" in result["stderr"]
 
     def test_exec_blocked_in_subprocess(self):
-        from skills.python_sandbox import run
+        from skills.code.python_sandbox import run
         result = run(code="exec('x = 1')", runtime_guard=True)
         assert result["success"] is False
         assert "blocked" in result["stderr"]
 
     def test_compile_blocked_in_subprocess(self):
-        from skills.python_sandbox import run
+        from skills.code.python_sandbox import run
         result = run(code="compile('1+1', '<s>', 'eval')", runtime_guard=True)
         assert result["success"] is False
         assert "blocked" in result["stderr"]
 
     def test_safe_code_runs_with_guard(self):
-        from skills.python_sandbox import run
+        from skills.code.python_sandbox import run
         result = run(code="print('hello world')", runtime_guard=True)
         assert result["success"] is True
         assert "hello world" in result["stdout"]
 
     def test_math_still_works_under_guard(self):
-        from skills.python_sandbox import run
+        from skills.code.python_sandbox import run
         result = run(code="import math\nprint(math.factorial(5))", runtime_guard=True)
         assert result["success"] is True
         assert "120" in result["stdout"]
@@ -78,7 +78,7 @@ class TestRuntimeGuardIntegration:
     def test_pure_python_imports_work_under_guard(self):
         """REGRESSION: importlib uses exec internally — pure-Python module
         imports (json/collections/re) must keep working."""
-        from skills.python_sandbox import run
+        from skills.code.python_sandbox import run
         result = run(
             code=(
                 "import json, collections, re\n"
@@ -93,7 +93,7 @@ class TestRuntimeGuardIntegration:
 
     def test_dataclass_works_under_guard(self):
         """dataclasses uses eval internally — must not be blocked."""
-        from skills.python_sandbox import run
+        from skills.code.python_sandbox import run
         result = run(
             code=(
                 "from dataclasses import dataclass\n"
@@ -108,18 +108,18 @@ class TestRuntimeGuardIntegration:
         assert "42" in result["stdout"]
 
     def test_runtime_guard_false_allows_eval(self):
-        from skills.python_sandbox import run
+        from skills.code.python_sandbox import run
         result = run(code="print(eval('1+1'))", runtime_guard=False)
         assert result["success"] is True
         assert "2" in result["stdout"]
 
     def test_sandbox_type_reported(self):
-        from skills.python_sandbox import run
+        from skills.code.python_sandbox import run
         result = run(code="print(1)", runtime_guard=True)
         assert result["sandbox"] == "ast-import-guard+runtime-guard+rlimit+output-limit"
 
     def test_runtime_guard_false_reports_plain_type(self):
-        from skills.python_sandbox import run
+        from skills.code.python_sandbox import run
         result = run(code="print('hello')", runtime_guard=False)
         # output-limit applies regardless of the runtime guard
         assert result["sandbox"] == "ast-import-guard+output-limit"
@@ -127,7 +127,7 @@ class TestRuntimeGuardIntegration:
 
     def test_subprocess_blocked_at_runtime(self):
         """Dynamic use of a denied operation is caught by the audit hook."""
-        from skills.python_sandbox import run
+        from skills.code.python_sandbox import run
         result = run(
             code="import shutil\nshutil.rmtree('/tmp/definitely-not-exist-xyz')",
             allow_imports=["shutil"],
@@ -136,7 +136,7 @@ class TestRuntimeGuardIntegration:
         assert result["success"] is False
 
     def test_strict_builtins_blocks_open(self):
-        from skills.python_sandbox import run
+        from skills.code.python_sandbox import run
         result = run(code="open('/etc/hosts')", runtime_guard=True, strict_builtins=True)
         assert result["success"] is False
         assert "blocked" in result["stderr"]

@@ -18,7 +18,7 @@
 
 ## 真实能力其实早就有了，只没被接上
 
-`skills/arxiv_daily.py`（21.5KB）**实测能跑**（2026-10-06）：
+`skills/research/arxiv_daily.py`（21.5KB）**实测能跑**（2026-10-06）：
 
     add    → 真查 arXiv，订阅落盘
     digest → 真查 arXiv，按 seen 去重，写 markdown
@@ -78,7 +78,7 @@ def load_subscriptions(config_path: Optional[str] = None) -> List[Dict[str, Any]
     刻意**不自己存一份**：两份订阅必然会漂，而漂了之后
     「你订阅的」和「系统扫的」就不是同一件事了。
     """
-    import skills.arxiv_daily as ad
+    import skills.research.arxiv_daily as ad
     if config_path is None and not os.environ.get("ARXIV_DAILY_CONFIG"):
         from core.directions import active_profiles, to_subscription
         profiles = active_profiles()
@@ -235,7 +235,7 @@ def _digest_papers(result, sub):
 def _recommend_switch(config_path) -> dict | None:
     """开关关着时不加载新推荐代码；只认 JSON 布尔值 true。"""
     try:
-        from skills import arxiv_daily as ad
+        from skills.research import arxiv_daily as ad
         config = ad._load(ad._config_path(config_path))
         switch = config.get("recommend")
         return switch if isinstance(switch, dict) and switch.get("enabled") is True else None
@@ -271,7 +271,7 @@ def _scan_with_recommend(switch, *, config_path, llm_client, today, now, scan_id
         return finish("error", "新推荐流水线需要模型打分，但没有可用的模型客户端（未配置或探测不通过）")
     try:
         from datetime import date, timedelta
-        from skills import arxiv_daily as ad
+        from skills.research import arxiv_daily as ad
         from recommend import pipeline
         day = date.fromisoformat(today) - timedelta(days=1)
         profile_path = None if direction_versions else ad._config_path(config_path)
@@ -287,7 +287,7 @@ def _scan_with_recommend(switch, *, config_path, llm_client, today, now, scan_id
 
 
 def _direction_digest(subscription):
-    from skills import arxiv_daily as ad
+    from skills.research import arxiv_daily as ad
     with ad._CONFIG_LOCK:
         data = ad._load(ad._config_path())
     fresh, problems = ad.fetch_new_detailed(subscription, data['seen'].get(subscription['name'], []))
@@ -299,7 +299,7 @@ def _direction_digest(subscription):
 
 def _merge_direction_seen(name, snapshot, ids, versions):
     from core.directions import active_profiles, to_subscription
-    from skills import arxiv_daily as ad
+    from skills.research import arxiv_daily as ad
     with ad._CONFIG_LOCK:
         profiles = active_profiles()
         if {p['project_id']: p['version'] for p in profiles} != versions:
@@ -357,7 +357,7 @@ def scan_once(force: bool = False, config_path: Optional[str] = None,
                 result['direction_versions'] = direction_versions
             saved = dict(_persist(result))
             if not saved.get("persist_error"):
-                from skills import arxiv_daily as ad
+                from skills.research import arxiv_daily as ad
                 for name, snapshot, ids in seen_updates:
                     try:
                         if direction_versions:
@@ -403,7 +403,7 @@ def scan_once(force: bool = False, config_path: Optional[str] = None,
             return _scan_with_recommend(switch, config_path=config_path, llm_client=llm_client, today=today, now=now,
                                         scan_id=scan_id, stop_event=stop_event, progress=progress, tick=tick, finish=finish,
                                         direction_versions=direction_versions)
-        from skills import arxiv_daily as ad
+        from skills.research import arxiv_daily as ad
         for sub in subs:
             if stopped():
                 break

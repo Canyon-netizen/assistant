@@ -2,7 +2,7 @@
 import pytest
 import tempfile
 import os
-from skills import ledger
+from skills.finance import ledger
 
 
 class TestLedger:

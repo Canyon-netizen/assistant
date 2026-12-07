@@ -150,9 +150,9 @@ def test_skill塞进来的error要截断(monkeypatch):
     """`{"error": ...}` 是 skill 自填的，长度不受控。
 
     实测两个真的例子（读源码，不是猜的）：
-      · `skills/audio_extract.py:122` f"ffmpeg 失败: {result.stderr}"
+      · `skills/media/audio_extract.py:122` f"ffmpeg 失败: {result.stderr}"
         —— ffmpeg 的 stderr 没有长度上限
-      · `skills/arxiv_search.py:1243` f"…执行失败：{type(e).__name__}: {e}"
+      · `skills/research/arxiv_search.py:1243` f"…执行失败：{type(e).__name__}: {e}"
         —— 裸异常原文
 
     它现在要显示在界面上（`.papers-skill-error`），没上界就等于把一段

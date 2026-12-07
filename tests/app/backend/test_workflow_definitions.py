@@ -82,7 +82,7 @@ def client(tmp_path, monkeypatch):
     calls = []
     class Registry:
         def call(self, skill, **params):
-            from skills.unit_convert import run
+            from skills.math.unit_convert import run
             assert skill == 'unit_convert'
             result = run(**params); calls.append((params, result))
             return result

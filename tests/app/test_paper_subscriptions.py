@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from app.backend.proactive_api import register_proactive_routes
 from app.backend.paper_subscriptions import SubscriptionStore
 from app.backend import daily_papers
-from skills import arxiv_daily as ad
+from skills.research import arxiv_daily as ad
 
 URL = '/api/proactive/paper-subscriptions'
 

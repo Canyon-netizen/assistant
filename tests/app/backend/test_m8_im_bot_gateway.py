@@ -225,7 +225,7 @@ def test_metrics_executes_real_skill_and_surfaces_pixel_proxy_trap(client):
     assert result.status_code == 200
     reply = result.json()
     markdown = card_plain_text(reply["card"])
-    from skills.metric_freeze import run
+    from skills.research.metric_freeze import run
 
     assert "FAIL" in markdown
     assert "SINGLE_PIXEL_PROXY_TRAP" in markdown
@@ -234,7 +234,7 @@ def test_metrics_executes_real_skill_and_surfaces_pixel_proxy_trap(client):
 
 
 def test_scoop_executes_real_skill_using_project_binding(client, monkeypatch):
-    from skills import scoop_audit
+    from skills.research import scoop_audit
 
     project_id = "b" * 32
     looked_up = []

@@ -7,7 +7,7 @@ try:
 except ImportError:
     HAS_NUMPY = False
 
-from skills.hf_dataset_loader import _jsonable
+from skills.research.hf_dataset_loader import _jsonable
 
 
 class TestJsonable:
@@ -49,7 +49,7 @@ class TestJsonable:
 class TestLoadDatasetRows:
     def test_missing_datasets_package(self):
         """When datasets is not installed, should return error gracefully"""
-        from skills.hf_dataset_loader import load_dataset_rows
+        from skills.research.hf_dataset_loader import load_dataset_rows
         import sys
 
         # Temporarily remove datasets from sys.modules
@@ -69,7 +69,7 @@ class TestLoadDatasetRows:
 
 class TestColumnStats:
     def test_basic_stats(self):
-        from skills.hf_dataset_loader import _column_stats
+        from skills.research.hf_dataset_loader import _column_stats
         rows = [
             {"name": "Alice", "age": 30},
             {"name": "Bob", "age": 25},
@@ -84,7 +84,7 @@ class TestColumnStats:
         assert stats["age"]["max"] == 35
 
     def test_null_handling(self):
-        from skills.hf_dataset_loader import _column_stats
+        from skills.research.hf_dataset_loader import _column_stats
         rows = [
             {"name": "Alice", "score": 90},
             {"name": "Bob", "score": None},
@@ -94,13 +94,13 @@ class TestColumnStats:
         assert stats["score"]["null_count"] == 1
 
     def test_empty_rows(self):
-        from skills.hf_dataset_loader import _column_stats
+        from skills.research.hf_dataset_loader import _column_stats
         assert _column_stats([]) == {}
 
 
 class TestPreviewDataset:
     def test_preview_with_data(self):
-        from skills.hf_dataset_loader import preview_dataset
+        from skills.research.hf_dataset_loader import preview_dataset
         rows = [{"a": 1, "b": "x"}, {"a": 2, "b": "y"}]
         result = preview_dataset(rows)
         assert result["row_count"] == 2
@@ -109,7 +109,7 @@ class TestPreviewDataset:
         assert len(result["sample"]) == 2
 
     def test_preview_empty(self):
-        from skills.hf_dataset_loader import preview_dataset
+        from skills.research.hf_dataset_loader import preview_dataset
         result = preview_dataset([])
         assert "warnings" in result
         assert any("0 行" in w for w in result["warnings"])

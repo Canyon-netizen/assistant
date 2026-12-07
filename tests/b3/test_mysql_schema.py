@@ -1,7 +1,7 @@
 """Tests for mysql_schema skill."""
 import pytest
 
-from skills import mysql_schema
+from skills.data import mysql_schema
 
 
 def test_mock_result():

@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from skills import regex_test
+from skills.code import regex_test
 
 
 class TestRegexTest:

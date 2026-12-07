@@ -38,9 +38,9 @@ D44 处方①：「要按**打包脚本实际拷了什么**来定，不要拍脑
 ⚖⚠⚠⚠ **而 spec 里 `hidden_imports` 的过滤规则不是真相** ——
 实测这三个文件**都在 PYZ 里**：
 
-    skills/test_runner.py                （test_ 前缀）
+    skills/code/test_runner.py                （test_ 前缀）
     skills/skill_builder/test_runner.py
-    skills/regex_test.py                 （_test 后缀）
+    skills/code/regex_test.py                 （_test 后缀）
 
 ⇒ 原因：`hidden_imports` 只是**补充**，PyInstaller 的**静态 import 分析**
 照样会把它们收进来 ⇒ ⇒ 所以口径里**不抄**这两条过滤。

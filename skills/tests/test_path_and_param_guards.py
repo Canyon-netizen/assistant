@@ -3,11 +3,11 @@
 三个真缺陷，2026-10-03 `repro_bench` 真跑（MiniMax-M3）暴露，
 本文件用**复现出来的同一批 traceback** 钉住根因：
 
-    ① skills/benchmark_runner.py  load_config("")
+    ① skills/research/benchmark_runner.py  load_config("")
        IsADirectoryError: [Errno 21] Is a directory: '.'
-    ② skills/experiment_viz.py     load_rows("")
+    ② skills/research/experiment_viz.py     load_rows("")
        IsADirectoryError: [Errno 21] Is a directory: '.'
-    ③ skills/code_reproduce.py:353 run_reproduce(env="«未解析:...»")
+    ③ skills/research/code_reproduce.py:353 run_reproduce(env="«未解析:...»")
        AttributeError: 'str' object has no attribute 'get'
 
 为什么这三个是同一族
@@ -38,9 +38,9 @@
 """
 import pytest
 
-from skills.benchmark_runner import load_config, run as bench_run
-from skills.code_reproduce import detect_env, run_reproduce
-from skills.experiment_viz import load_rows
+from skills.research.benchmark_runner import load_config, run as bench_run
+from skills.research.code_reproduce import detect_env, run_reproduce
+from skills.research.experiment_viz import load_rows
 
 # 引擎的未解析标记，原样照抄（workflows/engine.py: UNRESOLVED_MARK）
 UNRESOLVED_MARK = "«未解析:steps.prepare.result.env»"
@@ -122,7 +122,7 @@ class Test未解析标记流进env不再崩:
         #   那是**比本守卫意图宽**的断言 —— 它的意图是「**env 相关的**警告
         #   不该出现」，而 `dry_run=True` 时 `run_steps` 会另加一条
         #   「本次为干跑：只生成了 N 条命令清单，未执行任何命令」
-        #   （`skills/code_reproduce.py`，与 benchmark_runner 那笔同构）。
+        #   （`skills/research/code_reproduce.py`，与 benchmark_runner 那笔同构）。
         #   那条与 env 无关，却把它判红了。
         #
         # ⇒ 收窄成「没有一条警告提到 env」，**与同类的正向判据

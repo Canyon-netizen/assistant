@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 from unittest.mock import patch
-from skills.arxiv_search import (
+from skills.research.arxiv_search import (
     _filter_by_venue,
     _filter_by_citations,
     _enrich_citations,
@@ -73,7 +73,7 @@ class TestEnrichCitations:
     def test_empty_list(self):
         assert _enrich_citations([]) == {"enriched": 0, "requested": 0}
 
-    @patch("skills.arxiv_search._post_json")
+    @patch("skills.research.arxiv_search._post_json")
     def test_enrich_success(self, mock_post):
         mock_post.return_value = [
             {"citationCount": 100, "venue": "NeurIPS", "year": 2024},
@@ -87,7 +87,7 @@ class TestEnrichCitations:
         assert papers[1]["citation_count"] == 50
         assert papers[1]["venue"] == "ICML"
 
-    @patch("skills.arxiv_search._post_json")
+    @patch("skills.research.arxiv_search._post_json")
     def test_version_stripped_from_arxiv_id(self, mock_post):
         mock_post.return_value = [{"citationCount": 10, "venue": "", "year": 2024}]
         papers = [self._paper("2301.00001v2")]
@@ -97,7 +97,7 @@ class TestEnrichCitations:
         assert "v2" not in called_ids[0]
         assert called_ids[0] == "arXiv:2301.00001"
 
-    @patch("skills.arxiv_search._post_json")
+    @patch("skills.research.arxiv_search._post_json")
     def test_fields_goes_in_query_string_not_body(self, mock_post):
         """REGRESSION: S2's `fields` is a URL-level projection parameter.
 
@@ -115,7 +115,7 @@ class TestEnrichCitations:
         assert "fields" not in body, "fields must NOT be in the POST body"
         assert body == {"ids": ["arXiv:2301.00001"]}
 
-    @patch("skills.arxiv_search._post_json")
+    @patch("skills.research.arxiv_search._post_json")
     def test_enrichment_writes_back_real_values(self, mock_post):
         """Guard against the silent-default-projection failure mode end to end."""
         mock_post.return_value = [{"citationCount": 193208, "venue": "NeurIPS", "year": 2017}]
@@ -124,7 +124,7 @@ class TestEnrichCitations:
         assert papers[0]["citation_count"] == 193208
         assert papers[0]["venue"] == "NeurIPS"
 
-    @patch("skills.arxiv_search._post_json")
+    @patch("skills.research.arxiv_search._post_json")
     def test_network_error_degrades_gracefully(self, mock_post):
         mock_post.side_effect = RuntimeError("network error")
         papers = [self._paper("2301.00001")]
@@ -133,7 +133,7 @@ class TestEnrichCitations:
         assert "error" in result
         assert papers[0].get("citation_count") is None
 
-    @patch("skills.arxiv_search._post_json")
+    @patch("skills.research.arxiv_search._post_json")
     def test_non_list_response_degrades(self, mock_post):
         mock_post.return_value = {"error": "bad request"}
         papers = [self._paper("2301.00001")]
@@ -141,7 +141,7 @@ class TestEnrichCitations:
         assert result["enriched"] == 0
         assert "error" in result
 
-    @patch("skills.arxiv_search._post_json")
+    @patch("skills.research.arxiv_search._post_json")
     def test_null_item_in_batch(self, mock_post):
         mock_post.return_value = [{"citationCount": 10, "venue": "", "year": 2024}, None]
         papers = [self._paper("2301.00001"), self._paper("2301.00002")]
@@ -169,7 +169,7 @@ class TestEnrichCitations:
 #   探针当场没复现出缺陷 —— 我差点据此写下「子 agent 说错了」。
 #   夹具必须照真实形状造。
 
-from skills.arxiv_search import run as arxiv_run  # noqa: E402
+from skills.research.arxiv_search import run as arxiv_run  # noqa: E402
 
 _ARXIV_RAW = [
     {"arxiv_id": "2301.00001v1", "title": "Paper A"},
@@ -185,7 +185,7 @@ def _patched_search(papers=None):
     def _fake(query, categories, limit, sort_by, timeout, retries):
         return raw[:limit], None
 
-    return patch("skills.arxiv_search._search_once", _fake)
+    return patch("skills.research.arxiv_search._search_once", _fake)
 
 
 class TestEnrichDegradation:
@@ -193,7 +193,7 @@ class TestEnrichDegradation:
 
     def test_S2失败时不得因为引用数过滤而清空结果(self):
         with _patched_search(), \
-             patch("skills.arxiv_search._post_json",
+             patch("skills.research.arxiv_search._post_json",
                    side_effect=RuntimeError("429 rate limit")):
             out = arxiv_run(query="transformer", max_results=10, min_citations=100)
         assert out, (
@@ -203,7 +203,7 @@ class TestEnrichDegradation:
 
     def test_S2失败时每篇都挂上告警且说清没过滤(self):
         with _patched_search(), \
-             patch("skills.arxiv_search._post_json",
+             patch("skills.research.arxiv_search._post_json",
                    side_effect=RuntimeError("429 rate limit")):
             out = arxiv_run(query="transformer", max_results=10, min_citations=100)
         for p in out:
@@ -216,7 +216,7 @@ class TestEnrichDegradation:
     def test_S2失败时venue过滤同样不该清空(self):
         # venue 也只由 S2 补（arXiv 侧没有），所以是同一个坑
         with _patched_search(), \
-             patch("skills.arxiv_search._post_json",
+             patch("skills.research.arxiv_search._post_json",
                    side_effect=RuntimeError("429 rate limit")):
             out = arxiv_run(query="transformer", max_results=10, venue="NeurIPS")
         assert len(out) == 3, "S2 限流导致 venue 过滤清空了结果"
@@ -228,7 +228,7 @@ class TestEnrichDegradation:
         #   而真值是「这次压根没拿到引用数」。这正是本项目反复治的那族。
         # ⇒ 断的是**键是否存在**，不是值真不真。
         with _patched_search(), \
-             patch("skills.arxiv_search._post_json",
+             patch("skills.research.arxiv_search._post_json",
                    side_effect=RuntimeError("429 rate limit")):
             out = arxiv_run(query="transformer", max_results=10, min_citations=100)
         for p in out:
@@ -242,7 +242,7 @@ class TestEnrichDegradation:
                    {"citationCount": 900, "venue": "ICML", "year": 2023},
                    {"citationCount": 3, "venue": "ICML", "year": 2022}]
         with _patched_search(), \
-             patch("skills.arxiv_search._post_json", return_value=payload):
+             patch("skills.research.arxiv_search._post_json", return_value=payload):
             out = arxiv_run(query="transformer", max_results=10, min_citations=100)
         # 5000 与 900 都 ≥100 ⇒ 活 2 篇；被丢掉的是 3 那篇。
         # （第一版这里写 len==1，被 900 那个数打脸了 —— 阈值是 >= 不是 >，
@@ -263,7 +263,7 @@ class TestEnrichDegradation:
                    {"citationCount": 900, "venue": "ICML", "year": 2023},
                    {"citationCount": 3, "venue": "ICML", "year": 2022}]
         with _patched_search(), \
-             patch("skills.arxiv_search._post_json", return_value=payload):
+             patch("skills.research.arxiv_search._post_json", return_value=payload):
             out = arxiv_run(query="transformer", max_results=10, venue="neurips")
         assert len(out) == 1, "S2 正常时 venue 过滤应当照常生效"
         assert out[0]["venue"] == "NeurIPS"
@@ -272,7 +272,7 @@ class TestEnrichDegradation:
         """S2 回了非 list 载荷时算失败；这里测「成功但有 null 项」不算失败。"""
         payload = [{"citationCount": 5000, "venue": "NeurIPS", "year": 2024}, None, None]
         with _patched_search(), \
-             patch("skills.arxiv_search._post_json", return_value=payload):
+             patch("skills.research.arxiv_search._post_json", return_value=payload):
             out = arxiv_run(query="transformer", max_results=10, min_citations=100)
         # 两篇没补到 ⇒ 按 0 处理 ⇒ 被阈值丢掉。这是**如实**的：
         # S2 确实没给它们的引用数。

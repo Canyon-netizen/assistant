@@ -1,6 +1,6 @@
 """Tests for financial_report skill."""
 import pytest
-from skills import financial_report
+from skills.finance import financial_report
 
 
 class TestExtract:
