@@ -92,3 +92,22 @@ test('历史回放合并 thinking、execution_trace 与 tool_trace', () => {
   assert.equal(h.querySelectorAll('.chat-trace-step').length, 2);
   assert.match(h.querySelector('.chat-trace-summary-text').textContent, /已完成思考与 2 项调用 · 1\.5s/);
 });
+
+test('CLI 多步骤类型与多行命令输出安全渲染并自动折叠', () => {
+  const { ChatTrace, host } = boot();
+  const h = host();
+  ChatTrace.upsertStep(h, { id: 'cli_process', kind: 'cli_stage', label: 'Codex CLI 处理', detail: 'gpt-6.2-sol', status: 'running' });
+  ChatTrace.upsertStep(h, { id: 'cli_mcp', kind: 'mcp', label: '启动 MCP · zotero', status: 'ok', summary: 'ready' });
+  ChatTrace.upsertStep(h, { id: 'cli_cmd', kind: 'command', label: '执行命令', detail: 'pytest -q', status: 'ok', summary: 'line1\n<script>bad()</script>', duration_ms: 42 });
+  ChatTrace.upsertStep(h, { id: 'cli_plan', kind: 'plan', label: '更新执行计划', status: 'ok', summary: '• 步骤一\n✓ 步骤二' });
+  ChatTrace.upsertStep(h, { id: 'cli_process', kind: 'cli_stage', label: 'Codex CLI 处理', status: 'ok', summary: '已完成（160 tok）', duration_ms: 1200 });
+
+  assert.equal(h.querySelectorAll('.chat-trace-step').length, 4);
+  const outputs = h.querySelectorAll('.chat-trace-output');
+  assert.equal(outputs.length, 2);
+  assert.equal(h.querySelector('script'), null);
+
+  ChatTrace.settle(h, { durationMs: 1250 });
+  assert.equal(h.querySelector('.chat-trace-root').open, false);
+  assert.match(h.querySelector('.chat-trace-summary-text').textContent, /已完成 4 项调用 · 1\.3s/);
+});

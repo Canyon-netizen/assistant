@@ -25,6 +25,12 @@
     skill: '⚡',
     workflow: '⚙',
     tool: '›',
+    cli_stage: '◈',
+    command: '$',
+    file_change: '✎',
+    mcp: '🔌',
+    plan: '☰',
+    subagent: '↳',
   };
 
   function _formatDuration(ms) {
@@ -195,9 +201,11 @@
       step.detailBox.appendChild(p);
     }
     if (step.summary) {
-      const p = document.createElement('p');
-      p.textContent = step.summary;
-      step.detailBox.appendChild(p);
+      const isPre = String(step.summary).includes('\n');
+      const node = document.createElement(isPre ? 'pre' : 'p');
+      if (isPre) node.className = 'chat-trace-output';
+      node.textContent = step.summary;
+      step.detailBox.appendChild(node);
     }
     if (step.hint) {
       const p = document.createElement('p');

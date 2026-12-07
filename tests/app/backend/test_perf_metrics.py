@@ -128,6 +128,28 @@ def test_负的时间差被夹到_0_而不是负速度():
     assert p["gen_ms"] == 0.0
 
 
+def test_单块整包返回时不算失真_gen_tok_s_并标记_burst_delivery():
+    """复现 36.32s 首字 + 12ms 尾包 160 tok：绝不能算出 3232 tok/s。"""
+    p = compute_perf(
+        t_send=0.0, t_llm_req=0.02, t_first=36.32, t_end=36.37,
+        usage={"available": True, "completion_tokens": 160}, chars=150, text_chunks=1,
+    )
+    assert p["burst_delivery"] is True
+    assert p["gen_tok_s"] is None
+    assert p["e2e_tok_s"] == pytest.approx(4.4)
+    assert p["why"] == ""
+
+
+def test_长首字极短尾包即使未传_text_chunks_也拦截失真_gen_tok_s():
+    p = compute_perf(
+        t_send=0.0, t_llm_req=0.02, t_first=36.32, t_end=36.37,
+        usage={"available": True, "completion_tokens": 160}, chars=150,
+    )
+    assert p["burst_delivery"] is True
+    assert p["gen_tok_s"] is None
+    assert p["e2e_tok_s"] == pytest.approx(4.4)
+
+
 # ── router 的 usage 透出（那条真 bug 的回归） ───────────────────────
 
 def _resp_with(lines):

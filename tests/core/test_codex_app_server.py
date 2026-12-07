@@ -564,3 +564,58 @@ def test_turn_error_classifies_safely_without_leaking_diagnostics(pool, stdio, r
     assert forbidden not in text
     if expected_fragment == "Codex 对话生成失败":
         assert text == "Codex 对话生成失败"
+
+
+def test_app_server_maps_cli_lifecycle_items_and_reasoning_fallbacks(pool, stdio):
+    handlers, _ = stdio
+
+    def on_turn(proc, msg):
+        proc.start_turn(msg)
+        proc.turn_event("mcpServer/startupStatus/updated", name="zotero", status="starting")
+        proc.turn_event("turn/started", turn={"id": proc.turn_id})
+        proc.turn_event("model/safetyBuffering/updated", model="gpt-6.2-sol", showBufferingUi=True, reasons=["safety_check"])
+        proc.turn_event("model/rerouted", fromModel="gpt-6.2-sol", toModel="gpt-6.2-fast")
+        proc.turn_event("turn/plan/updated", plan=[{"step": "检查日志", "status": "in_progress"}])
+        proc.turn_event("item/started", item={"id": "cmd-1", "type": "commandExecution", "command": "pytest -q Bearer secret_tok_123456"})
+        proc.turn_event("item/commandExecution/outputDelta", itemId="cmd-1", delta="1 passed\n")
+        proc.turn_event("item/completed", item={"id": "cmd-1", "type": "commandExecution", "command": "pytest -q", "exitCode": 0, "durationMs": 45, "aggregatedOutput": "1 passed"})
+        proc.turn_event("item/completed", item={"id": "mcp-1", "type": "mcpToolCall", "server": "arxiv", "tool": "search", "status": "completed", "result": "ok", "durationMs": 18})
+        proc.turn_event("item/completed", item={"id": "fc-1", "type": "fileChange", "status": "completed", "changes": [{"path": "a.py"}]})
+        proc.turn_event("item/completed", item={"id": "ws-1", "type": "webSearch", "query": "KV cache", "results": [{"url": "https://a"}]})
+        proc.turn_event("item/completed", item={"id": "sa-1", "type": "collabAgentToolCall", "tool": "research", "model": "sonnet", "status": "completed"})
+        proc.complete(items=[{"id": "r-1", "type": "reasoning", "summary": ["先查配置", "再给结论"]}, {"type": "agentMessage", "text": "完成"}])
+
+    handlers["turn/start"] = on_turn
+    chunks = list(_turn(pool))
+    steps = [c["execution_step"] for c in chunks if c.get("execution_step")]
+    ids = [s["id"] for s in steps]
+    assert "cli_mcp_start:zotero" in ids
+    assert "cli_turn:turn-1" in ids
+    assert "cli_safety_buffering" in ids
+    assert "cli_model_reroute" in ids
+    assert "cli_plan" in ids
+    assert "cli_item:cmd-1" in ids
+    assert "cli_item:mcp-1" in ids
+    assert "cli_item:fc-1" in ids
+    assert "cli_item:ws-1" in ids
+    assert "cli_item:sa-1" in ids
+    cmd_start = next(s for s in steps if s["id"] == "cli_item:cmd-1" and s["status"] == "running")
+    assert "secret_tok_123456" not in cmd_start["detail"]
+    assert "Bearer [REDACTED]" in cmd_start["detail"]
+    assert "".join(c["thinking"] for c in chunks) == "先查配置\n再给结论"
+    assert "".join(c["text"] for c in chunks) == "完成"
+
+
+def test_app_server_summary_part_added_separates_streamed_reasoning(pool, stdio):
+    handlers, _ = stdio
+
+    def on_turn(proc, msg):
+        proc.start_turn(msg)
+        proc.turn_event("item/reasoning/summaryTextDelta", itemId="r1", delta="第一段")
+        proc.turn_event("item/reasoning/summaryPartAdded", itemId="r1")
+        proc.turn_event("item/reasoning/summaryTextDelta", itemId="r1", delta="第二段")
+        proc.complete(items=[{"id": "r1", "type": "reasoning", "summary": ["第一段", "第二段"]}])
+
+    handlers["turn/start"] = on_turn
+    chunks = list(_turn(pool))
+    assert "".join(c["thinking"] for c in chunks) == "第一段\n\n第二段"

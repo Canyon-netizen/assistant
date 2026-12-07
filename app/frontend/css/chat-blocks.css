@@ -548,6 +548,19 @@
   overflow-wrap: anywhere;
 }
 .chat-trace-detail p { margin: 2px 0; }
+.chat-trace-output {
+  margin: 4px 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-input);
+  color: var(--fg-dim);
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .chat-trace-hint { color: var(--fg); }
 .citation-audit.citation-audit-passive { display: none; }
 }

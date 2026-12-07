@@ -2352,19 +2352,7 @@ const Chat = (() => {
    * 这次没联网** —— 而那时答案已经生成，回不去了。所以在结果块旁边
    * 挂一行可点的提示，把发现问题的时机提前到还能挽回的时候。
    */
-  /**
-   * 把后端 perf 载荷格式化成一行字。**纯函数**：不碰 DOM、不读全局。
-   *
-   * 为什么要抽出来：不抽的话这段逻辑只能在真浏览器里验，而本项目的
-   * 点击层在真机上是坏的（见 CLAUDE.md 里 2026-10-04 那段复现）——
-   * 抽成纯函数后 node 能直接测它「输出了什么」，不必依赖那个坏掉的装置。
-   *
-   * 三条硬规矩：
-   *   1. **缺一个数就显示「—」，不拿别的顶上。** 未知 ≠ 0。
-   *   2. `char_s` 绝不能写成 `tok/s` —— 中文一个字能是一个 token 也能是
-   *      三个，两个量纲混名就是造假。
-   *   3. usage 缺失时要把**原因**说出来，不能只留一个空档。
-   */
+  /** 把后端 perf 载荷格式化成一行字（纯函数）。 */
   function formatPerf(p) {
     p = p || {};
     if (p.live) {
@@ -2383,8 +2371,6 @@ const Chat = (() => {
     const parts = [];
     const u = p.ttft_user_ms;
     const l = p.ttft_llm_ms;
-    // 首字：两个口径都报。用户等的那段与模型那段能差出「检索花了多久」
-    // （2026-10-03 实测 10.9s vs 0.89s），只报一个就分不出是谁慢。
     if (u != null && l != null && u - l >= 50) {
       parts.push('首字 ' + (u / 1000).toFixed(2) + 's'
                  + '（其中检索 ' + ((u - l) / 1000).toFixed(2) + 's）');
@@ -2397,6 +2383,9 @@ const Chat = (() => {
     let degraded = false;
     if (p.gen_tok_s != null) {
       parts.unshift(p.gen_tok_s.toFixed(1) + ' tok/s');
+      if (p.output_tokens != null) parts.push(p.output_tokens + ' tok');
+    } else if (p.burst_delivery && p.e2e_tok_s != null) {
+      parts.unshift(p.e2e_tok_s.toFixed(1) + ' tok/s（整包）');
       if (p.output_tokens != null) parts.push(p.output_tokens + ' tok');
     } else {
       // ⚠ 绝不用 char_s 冒充 tok/s。降级时明确说清「这是字符不是 token」。
@@ -2413,7 +2402,9 @@ const Chat = (() => {
       text: parts.join(' · ') + why,
       title: p.gen_tok_s != null
         ? 'tok/s = 输出 token ÷ 生成耗时（不含首字）。首字含检索，括号里是与模型无关的那部分。'
-        : '这一轮没有拿到真实 token 计数，所以不显示 tok/s。' + (p.why || ''),
+        : (p.burst_delivery && p.e2e_tok_s != null
+          ? '本次正文为整包/突发返回，无法单独测流式吐字速度，这里显示端到端速度（输出 token ÷ 总耗时）。'
+          : '这一轮没有拿到真实 token 计数，所以不显示 tok/s。' + (p.why || '')),
     };
   }
 

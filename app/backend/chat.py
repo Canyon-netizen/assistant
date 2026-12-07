@@ -4327,6 +4327,8 @@ def iter_reply_deltas(
                 yield {"tool_fallback": evt["tool_fallback"]}
             if tools_active and (evt or {}).get("tool_event"):
                 yield {"tool_event": evt["tool_event"]}
+            if (evt or {}).get("execution_step"):
+                yield {"execution_step": evt["execution_step"]}
             if piece or think:
                 yield {"text": piece, "thinking": think}
             if (evt or {}).get("done"):
@@ -5008,6 +5010,7 @@ def compute_perf(
     t_end: Optional[float],
     usage: Optional[Dict[str, Any]],
     chars: int = 0,
+    text_chunks: Optional[int] = None,
 ) -> Dict[str, Any]:
     """把四个时间点和一份 usage 换算成可显示的性能数字。
 
@@ -5046,7 +5049,7 @@ def compute_perf(
         "char_s": None,
         "total_ms": None, "gen_ms": None,
         "output_tokens": None, "chars": int(chars or 0),
-        "usage_available": False, "why": "",
+        "usage_available": False, "burst_delivery": False, "why": "",
     }
 
     def ms(a: Optional[float], b: Optional[float]) -> Optional[float]:
@@ -5088,7 +5091,12 @@ def compute_perf(
     out["usage_available"] = True
     out["output_tokens"] = tok
     out["why"] = usage.get("why", "")
-    if out["gen_ms"] and out["gen_ms"] > 0:
+    ttft = out["ttft_llm_ms"] if out["ttft_llm_ms"] is not None else (out["ttft_user_ms"] or 0.0)
+    is_burst = (text_chunks is not None and text_chunks <= 1) or (
+        out["gen_ms"] is not None and tok > 1 and out["gen_ms"] < 100.0 and ttft >= 1000.0
+    )
+    out["burst_delivery"] = bool(is_burst)
+    if out["gen_ms"] and out["gen_ms"] > 0 and not is_burst:
         out["gen_tok_s"] = round(tok / (out["gen_ms"] / 1000.0), 1)
     if out["total_ms"] and out["total_ms"] > 0:
         out["e2e_tok_s"] = round(tok / (out["total_ms"] / 1000.0), 1)
@@ -5684,6 +5692,8 @@ async def stream_chat_response(
     #   大头是联网检索，只报一个首字数字会把它算成模型慢。
     t_llm_req: Optional[float] = None
     t_first: Optional[float] = None
+    t_stream_end: Optional[float] = None
+    text_chunks = 0
     usage: Optional[Dict[str, Any]] = None
     tool_trace: Dict[str, Dict[str, Any]] = {}
     tool_fallback = None
@@ -5768,6 +5778,12 @@ async def stream_chat_response(
         return ctx
 
     sent_provenance = None
+    from app.backend.chat_trace import cli_stage_label as _cli_stage_label
+    from app.backend import config as _cfg_live
+    _cfg_llm = getattr(_cfg_live.config, "llm", None)
+    if _cli_lbl := _cli_stage_label(getattr(_cfg_llm, "provider", "")):
+        _cli_mdl = str(getattr(_cfg_llm, "model", "") or getattr(_cfg_llm, "llm_model", "") or "")
+        yield _sse(trace_recorder.start("cli_process", "cli_stage", _cli_lbl, _cli_mdl))
     try:
         t_llm_req = time.time()
         from core.async_stream import stream_in_thread
@@ -5795,6 +5811,15 @@ async def stream_chat_response(
                 if snapshot != sent_provenance:
                     yield _sse({"type": "generation_provenance", "generation_provenance": snapshot})
                     sent_provenance = snapshot
+                    if trace_recorder.has("cli_process"):
+                        _att = (snapshot.get("attempts") or [{}])[-1]
+                        _mdl = (_att.get("reported_models") or [_att.get("requested_model") or ""])[-1]
+                        if _mdl:
+                            yield _sse(trace_recorder.upsert({"id": "cli_process", "detail": _mdl, "status": "running"}))
+                if isinstance((evt or {}).get("execution_step"), dict):
+                    if _step_ev := trace_recorder.upsert(evt["execution_step"]):
+                        yield _sse(_step_ev)
+                    continue
                 piece = (evt or {}).get("text") or ""
                 th = (evt or {}).get("thinking") or ""
                 if fallback := (evt or {}).get("tool_fallback"):
@@ -5818,6 +5843,7 @@ async def stream_chat_response(
                 if piece:
                     if t_first is None:
                         t_first = time.time()
+                    text_chunks += 1
                     pieces.append(piece)
                     yield _sse({"type": "delta", "text": piece})
                 elif (evt or {}).get("usage"):
@@ -5875,6 +5901,13 @@ async def stream_chat_response(
                                 web_search_record=recorded_web_search)
             raise
     thinking = thinking_out
+    t_stream_end = time.time()
+    if trace_recorder.has("cli_process"):
+        _tok = (usage or {}).get("output_tokens") if (usage or {}).get("available") is not False else None
+        _cli_sum = error or (f"已完成（{_tok} tok）" if _tok is not None else "已完成")
+        yield _sse(trace_recorder.finish("cli_process", status="error" if error else "ok", summary=_cli_sum))
+    for _rem_ev in trace_recorder.finish_running(status="error" if error else "ok"):
+        yield _sse(_rem_ev)
 
     # 5) 先保存完整回复；客户端若在 perf 后断开，历史仍保留已完成正文。
     extra = {"sources": sources} if sources else {}
@@ -5935,7 +5968,8 @@ async def stream_chat_response(
         if not error or "".join(pieces).strip():
             yield _sse({"type": "perf", **compute_perf(
                 t_send=t0, t_llm_req=t_llm_req, t_first=t_first,
-                t_end=time.time(), usage=usage, chars=len("".join(pieces) if error else reply))})
+                t_end=t_stream_end or time.time(), usage=usage,
+                chars=len("".join(pieces) if error else reply), text_chunks=text_chunks)})
     except Exception as e:  # noqa: BLE001
         # 计时出不了问题就不该让整条回答挂掉
         print(f"[chat] 性能数字生成失败（忽略）: {type(e).__name__}: {e}")

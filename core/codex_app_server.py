@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 from core import cli_agents as cli
 from core.async_stream import supported_kwargs
+from core.codex_trace import CodexTurnTracer
 
 _POLL = 0.05
 _RPC_TIMEOUT = 8.0
@@ -344,6 +345,7 @@ def _iter_turn(worker, *, system_prompt, user_prompt, model, effort, dynamic_too
             raise CodexAppServerError("Codex 未返回回合编号")
         early_events = iter(deferred)
         streamed_text = False
+        tracer = CodexTurnTracer(thread_id=thread_id, turn_id=turn_id, model=receipt["reported_model"])
         while not cancelled():
             message = next(early_events, None)
             if message is None:
@@ -364,11 +366,15 @@ def _iter_turn(worker, *, system_prompt, user_prompt, model, effort, dynamic_too
             elif method in _DELTAS and (delta := _string(params.get("delta"))):
                 field = _DELTAS[method]
                 streamed_text |= field == "text"
+                if field == "thinking":
+                    tracer.note_reasoning_delta(params.get("itemId"))
                 yield _chunk(**{field: delta})
             elif method == "thread/tokenUsage/updated":
                 receipt["usage"] = _usage(params.get("tokenUsage")) or receipt["usage"]
             elif method == "model/rerouted":
                 receipt["reported_model"] = _string(params.get("toModel")) or receipt["reported_model"]
+                if ev := tracer.handle(method, params):
+                    yield _chunk(**ev)
             elif method == "turn/completed":
                 turn = _object(params.get("turn"))
                 if turn.get("id", turn_id) != turn_id:
@@ -379,12 +385,17 @@ def _iter_turn(worker, *, system_prompt, user_prompt, model, effort, dynamic_too
                 elif turn.get("status") != "completed" or turn.get("error"):
                     detail, _ = cli._format_codex_failure("Codex 对话生成失败", turn.get("error"))
                     raise CodexAppServerError(detail)
-                elif not streamed_text:
-                    for item in turn.get("items") or []:
-                        if isinstance(item, dict) and item.get("type") == "agentMessage":
-                            if text := _string(item.get("text")):
-                                yield _chunk(text=text)
+                else:
+                    if reasoning_fallback := tracer.extract_turn_reasoning(turn.get("items")):
+                        yield _chunk(thinking=reasoning_fallback)
+                    if not streamed_text:
+                        for item in turn.get("items") or []:
+                            if isinstance(item, dict) and item.get("type") == "agentMessage":
+                                if text := _string(item.get("text")):
+                                    yield _chunk(text=text)
                 return receipt
+            elif ev := tracer.handle(method, params):
+                yield _chunk(**ev)
         raise _Cancelled
     except _Cancelled:
         return dict(receipt, stopReason="cancelled")

@@ -2160,10 +2160,9 @@ def _text_tool_stream(
                 if evt.get("reported_model"):
                     model = evt["reported_model"]
                     yield {"reported_model": model, "text": "", "thinking": "", "done": False}
-                if evt.get("thinking"):
-                    yield {"text": "", "thinking": evt["thinking"], "done": False}
-                if evt.get("tool_event"):
-                    yield {"tool_event": evt["tool_event"]}
+                if evt.get("thinking"): yield {"text": "", "thinking": evt["thinking"], "done": False}
+                if evt.get("tool_event"): yield {"tool_event": evt["tool_event"]}
+                if evt.get("execution_step"): yield {"execution_step": evt["execution_step"]}
                 if piece := evt.get("text"):
                     if use_text_protocol:
                         chunks.append(piece)
@@ -2405,6 +2404,7 @@ def run_research_harness_stream(
                     yield {"reported_model": model, "text": "", "thinking": "", "done": False}
                 if evt.get("text"):
                     text.append(evt["text"])
+                if evt.get("execution_step"): yield {"execution_step": evt["execution_step"]}
                 if evt.get("text") or evt.get("thinking"):
                     emitted = True
                     yield {"text": evt.get("text", ""), "thinking": evt.get("thinking", ""), "done": False}
