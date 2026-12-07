@@ -21,8 +21,8 @@ ICON_PATH = os.path.join(ROOT_DIR, "app", "assets", "icon.png")
 
 PROJECT_PACKAGES = [
     "app", "core", "skills", "agents", "memory", "workflows",
-    "db", "indexer", "telemetry", "training", "sandbox", "plugin_sdk", "prompts",
-    "reading", "mcp_server", "recommend", "router", "executors", "workflow_editor",
+    "db", "indexer", "telemetry", "training", "sandbox", "prompts",
+    "reading", "mcp_server", "recommend", "router", "executors",
 ]
 
 

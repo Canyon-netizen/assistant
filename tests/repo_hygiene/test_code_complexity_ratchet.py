@@ -321,3 +321,9 @@ def test_settings_html_has_no_inline_style_and_css_layers_hold() -> None:
     for rel, expected in expected_layers.items():
         got = _css_top_level_layer_blocks(rel)
         assert got == expected, f"{rel} 顶层 @layer 结构应为 {expected}，实际为 {got}"
+
+
+def test_removed_zero_ref_subpackages_stay_absent() -> None:
+    """已清理的零引用历史子包与根软链不得回流。"""
+    for rel in ("sdk", "plugin_sdk", "workflow_editor"):
+        assert not (ROOT / rel).exists(), f"零引用目录/软链 {rel} 不应存在"

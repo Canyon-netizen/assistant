@@ -92,8 +92,8 @@ APP_NAME = str(INFO_PLIST_DATA.get("CFBundleName") or "Nexus")
 # ── 项目内包：运行时动态 import 的重灾区，全部兜底收集 ──
 PROJECT_PACKAGES = [
     "app", "core", "skills", "agents", "memory", "workflows",
-    "db", "indexer", "telemetry", "training", "sandbox", "plugin_sdk", "prompts",
-    "reading", "mcp_server", "recommend", "router", "executors", "workflow_editor",
+    "db", "indexer", "telemetry", "training", "sandbox", "prompts",
+    "reading", "mcp_server", "recommend", "router", "executors",
 ]
 
 hidden_imports = []

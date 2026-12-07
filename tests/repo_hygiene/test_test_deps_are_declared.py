@@ -119,9 +119,9 @@ LOCAL_NAMES = {
     "arxiv_pull", "backup", "benchmarks", "changelog", "check_license",
     "config_migrate", "dependency_check", "distro_detect", "gray_release",
     "install_arxiv_pull", "install_log", "papers_stats_mutant_plugin",
-    "plugin_sdk", "prompts", "pull_state_mutant_plugin", "release",
-    "replay_mutant_plugin", "rollback", "sandbox", "score_papers",
-    "training", "version_check", "workflow_editor",
+    "prompts", "pull_state_mutant_plugin", "release",
+    "rollback", "sandbox", "score_papers",
+    "training", "version_check",
 }
 
 SKIP_DIRS = {

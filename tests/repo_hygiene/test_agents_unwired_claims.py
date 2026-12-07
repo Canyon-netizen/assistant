@@ -472,19 +472,27 @@ def test_零引用与再导出的分类不许靠撞名():
             "「追 import 来源」不能只认一跳。" % mod)
 
 
-def test_判定不许退化成什么都不算引用():
+def test_判定不许退化成什么都不算引用(tmp_path):
     """负控：判据整体失效时这条必须红。
 
-    手法很土但有效 —— 临时把「扣本地定义」关掉（等价于退回 2026-10-03
-    那版），`agents/retry.py` 应当立刻从 A 溜回「已接线」。
-    跑完必须复原。
+    在临时夹具里定义同名自有类 `RetryConfig` / `RetryStrategy` 并使用之；
+    正常情况下「扣本地定义」会排除它，`agents/retry.py` 保持零引用；
+    关闭「扣本地定义」后，`agents/retry.py` 应当立刻溜回「已接线」。
     """
     import ast as _ast
 
-    zero_ok, _ = _measure()
-    assert "agents/retry.py" in zero_ok, "前置条件不成立，跳过本条"
+    fixture = tmp_path / "local_retry.py"
+    fixture.write_text(
+        "class RetryConfig:\n    pass\n\n"
+        "class RetryStrategy:\n    pass\n\n"
+        "def _use() -> RetryStrategy:\n    return RetryStrategy()\n",
+        encoding="utf-8",
+    )
+    orig_iter = _iter_production_py
+    orig_refs = _referenced_symbols
 
-    原始 = _referenced_symbols
+    def iter_with_fixture():
+        return [*orig_iter(), fixture]
 
     def 退化(path):
         """不扣本地定义 —— 复现旧版行为。"""
@@ -504,11 +512,15 @@ def test_判定不许退化成什么都不算引用():
                     out.add(a.name.split(".")[-1])
         return out
 
-    globals()["_referenced_symbols"] = 退化
+    globals()["_iter_production_py"] = iter_with_fixture
     try:
+        zero_ok, _ = _measure()
+        assert "agents/retry.py" in zero_ok, "前置条件不成立，跳过本条"
+        globals()["_referenced_symbols"] = 退化
         退化后, _ = _measure()
     finally:
-        globals()["_referenced_symbols"] = 原始
+        globals()["_iter_production_py"] = orig_iter
+        globals()["_referenced_symbols"] = orig_refs
 
     assert "agents/retry.py" not in 退化后, (
         "把「扣本地定义」关掉后，agents/retry.py 仍然判成零引用 —— "

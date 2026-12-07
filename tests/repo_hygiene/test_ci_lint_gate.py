@@ -190,8 +190,8 @@ def _仓库需要的最低_python() -> tuple:
 
     证据: dict = {}
     扫描根 = ["app", "agents", "core", "db", "indexer", "memory", "skills",
-              "workflows", "workflow_editor", "scripts", "tests", "sdk",
-              "plugin_sdk", "installer", "sandbox", "telemetry"]
+              "workflows", "scripts", "tests",
+              "installer", "sandbox", "telemetry"]
     跳过 = {".venv", "dist", "build", "node_modules", "__pycache__", ".git"}
 
     def _记(档, 路径):

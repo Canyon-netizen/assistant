@@ -96,9 +96,6 @@ KNOWN_ABSENT = {
     "app.config.migrations": (
         "scripts/migrate_config.py 里是 try/except 保护的可选依赖，"
         "这个模块在仓里从来没有过"),
-    "plugin_sdk.scaffold": (
-        "sdk/plugin/plugin_sdk/cli.py 里 `cmd_new` 的懒加载可选依赖，"
-        "仓里没有这个模块（调用那条命令时才会失败，与 import 无关）"),
 }
 
 
