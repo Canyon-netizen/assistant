@@ -96,7 +96,7 @@ class DeepLink:
                     try:
                         existing = json.loads(self._file.read_text(encoding="utf-8"))
                     except Exception as _exc:
-                        logger.debug("Ignored error in app/integration/deep_link.py:96: %s", _exc)
+                        logger.debug("Ignored error in %s: %s", __name__, _exc)
                 existing.append(link_data)
                 # 只保留最近 50 条
                 existing = existing[-50:]

@@ -102,7 +102,7 @@ class SemanticRouter:
                             "description": skill_data.get("description", ""),
                         })
             except Exception as _exc:
-                logger.debug("Ignored error in skills/semantic.py:102: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
 
         # 如果 registry.yaml 为空，扫描所有 yaml 文件
         if not skills:

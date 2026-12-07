@@ -367,7 +367,7 @@ def get_default_client() -> Any:
                 return scoped_client(c)
         except Exception as _exc:
             # 注入方自己坏了不能让 skill 整体崩，退回旧路径
-            logger.debug("Ignored error in skills/router.py:364: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
     return scoped_client(LLMClient())
 
 
@@ -794,7 +794,7 @@ class LLMClient:
             try:
                 body = e.read().decode("utf-8", "replace")[:400]
             except Exception as _exc:
-                logger.debug("Ignored error in skills/router.py:687: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
             if _stream_options_rejected(e.code, body):
                 payload.pop("stream_options", None)
                 try:

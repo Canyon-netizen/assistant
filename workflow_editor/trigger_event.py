@@ -84,7 +84,7 @@ class EventTrigger:
             else:
                 func(*args, **kwargs)
         except Exception as _exc:
-            logger.debug("Ignored error in workflow_editor/trigger_event.py:84: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     def list_subscriptions(self) -> Dict[str, int]:
         """列出所有订阅。"""

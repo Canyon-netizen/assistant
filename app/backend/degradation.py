@@ -527,7 +527,7 @@ def background_probe(interval: float = 30.0) -> threading.Thread:
                 except Exception as _exc:
                     # ⚠ 探测线程**绝不能**因为一轮异常而死掉：
                     #   它死了就退回「什么都没测过」，而没人会发现。
-                    logger.debug("Ignored error in app/backend/degradation.py:525: %s", _exc)
+                    logger.debug("Ignored error in %s: %s", __name__, _exc)
                 # ⚠ 用 `stop.wait()` 而不是 `time.sleep()`：
                 #   sleep 让停止请求最多白等一个 interval（默认 30 秒）。
                 stop.wait(interval)

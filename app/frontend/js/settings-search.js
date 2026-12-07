@@ -27,8 +27,8 @@
 
   // 可搜索单元：覆盖 通用 / LLM / 联网检索 / 本地模型与向量 / 个人记忆 / IM 机器人 / 快捷键 / 关于
   // .setting-row          —— settings.html 内联的设置行
-  // .sg-*                 —— 通用设置组件（settings-general.html）
-  // .sl-*                 —— LLM 设置组件（settings-llm.html）
+  // .sg-*                 —— 通用设置历史类名（保留选择器兼容）
+  // .sl-*                 —— LLM 设置历史类名（保留选择器兼容）
   // .mm-*                 —— 本地模型与向量管理（model-manager.html）
   // .personal-memory-card —— 个人记忆卡片（personal-memory.html）
   // .im-card              —— IM 机器人频道卡（im-bot-settings.js）
@@ -494,7 +494,7 @@
     }).observe(modal, { attributes: true, attributeFilter: ['class'] });
   }
 
-  /** 面板内容被动态注入（如 settings-general / settings-llm 组件）时，用当前关键词重算命中 */
+  /** 面板内容被动态注入时，用当前关键词重算命中 */
   function observeContent() {
     if (typeof MutationObserver === 'undefined') return;
     const content = queryScoped('.settings-content');

@@ -57,7 +57,7 @@ class MidTermMemory:
         try:
             p.mkdir(parents=True, exist_ok=True)
         except OSError as _exc:
-            logger.debug("Ignored error in memory/mid_term.py:57: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
         return p
 
     # ── 笔记 ──

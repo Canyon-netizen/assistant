@@ -90,7 +90,7 @@ def get_papers_db_info() -> Dict[str, Any]:
         try:
             paper_count = conn.execute("SELECT COUNT(*) FROM papers").fetchone()[0]
         except sqlite3.Error as _exc:
-            logger.debug("Ignored error in core/diagnostics.py:88: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
 
         conn.close()
 

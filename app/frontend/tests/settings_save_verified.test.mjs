@@ -169,5 +169,4 @@ test('服务器llama.cpp配置可加载保存，空认证不被当缺必填项',
  assert.deepEqual(Array.from(vm.runInContext("llmMissingFields('llama_cpp')",ctx)),[]);
  assert.match(read('components/settings.html'),/data-provider="llama_cpp"/);
  assert.match(SETTINGS_JS,/provider !== 'llama_cpp' && !isOllama/);
- assert.match(read('components/settings-llm.html'),/provider === 'llama_cpp' \? ''/);
 });

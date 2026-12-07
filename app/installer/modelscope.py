@@ -112,7 +112,7 @@ def _check_dependency() -> str:
             resp.read(1)
         return "http"
     except Exception as _exc:
-        logger.debug("Ignored error in app/installer/modelscope.py:112: %s", _exc)
+        logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     return None
 

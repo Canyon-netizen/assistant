@@ -851,7 +851,7 @@ def _classify_orphans(orphans, db):
                 if len(result["keep_sample"]) < 12:
                     result["keep_sample"].append(f.name)
     except Exception as _exc:  # noqa: BLE001 - 体检脚本不能自己炸
-        logger.debug("Ignored error in scripts/doctor_papers.py:845: %s", _exc)
+        logger.debug("Ignored error in %s: %s", __name__, _exc)
     finally:
         conn.close()
     return result
@@ -1491,7 +1491,7 @@ def main() -> int:
         apply_embed_url_env()
     except Exception as _exc:
         # ⚠ 体检不该因为读配置失败而起不来
-        logger.debug("Ignored error in scripts/doctor_papers.py:1484: %s", _exc)
+        logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     try:
         r = check(args.db)

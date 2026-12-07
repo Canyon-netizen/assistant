@@ -148,7 +148,7 @@ def _serve_pid_on_lock_port(sock: socket.socket) -> None:
             if data.strip() == b"PID":
                 conn.sendall(f"PID {os.getpid()}\n".encode("utf-8"))
         except Exception as _exc:
-            logger.debug("Ignored error in app/app.py:151: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
         finally:
             try:
                 conn.close()
@@ -537,7 +537,7 @@ def _setup_runtime_logging() -> None:
               f"(pid={os.getpid()}) =====")
     except Exception as e:
         # 落不了盘就算了，不能因为日志失败把 app 搞挂
-        logger.debug("Ignored error in app/app.py:457: %s", e)
+        logger.debug("Ignored error in %s: %s", __name__, e)
 
 
 def _on_loaded(window, callback) -> None:
@@ -803,7 +803,7 @@ def _run_gui(port: int, webview, start_time: float) -> int:
                         }
                     """ % port)
                 except Exception as _exc:
-                    logger.debug("Ignored error in app/app.py:681: %s", _exc)
+                    logger.debug("Ignored error in %s: %s", __name__, _exc)
                 return
             elapsed = time.time() - start_time
             print(f"✓ 后端已启动: {main_url} (耗时: {elapsed:.1f}s)")
@@ -937,7 +937,7 @@ def _show_simple_dialog(title: str, message: str) -> None:
                               width=500, height=300)
         return  # 让主循环弹；这里简单点直接用 alerting
     except Exception as _exc:
-        logger.debug("Ignored error in app/app.py:745: %s", _exc)
+        logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     # 2. 平台原生
     plat = sys.platform

@@ -273,7 +273,7 @@ def _probe_ubatch_hint(base: str) -> str:
         if slots is not None:
             return "端点 total_slots=%s（/props 不暴露 batch 值）" % slots
     except Exception as _exc:                                        # noqa: BLE001
-        logger.debug("Ignored error in scripts/backfill_embeddings.py:273: %s", _exc)
+        logger.debug("Ignored error in %s: %s", __name__, _exc)
     return "?（/props 不可用）"
 
 

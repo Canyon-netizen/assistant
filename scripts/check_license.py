@@ -78,7 +78,7 @@ def get_package_license(package: str) -> str:
             if line.startswith("License:"):
                 return line.split(":", 1)[1].strip()
     except Exception as _exc:
-        logger.debug("Ignored error in scripts/check_license.py:78: %s", _exc)
+        logger.debug("Ignored error in %s: %s", __name__, _exc)
     return "Unknown"
 
 

@@ -503,7 +503,7 @@ response:
         try:
             filenames = os.listdir(self.template_dir)
         except OSError as _exc:
-            logger.debug("Ignored error in skills/skill_builder/templates.py:523: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
             return
 
         for filename in filenames:
@@ -526,7 +526,7 @@ response:
                         )
                         self.templates[template.id] = template
                 except (OSError, UnicodeError, yaml.YAMLError, AttributeError, TypeError, ValueError) as _exc:
-                    logger.debug("Ignored error in skills/skill_builder/templates.py:521: %s", _exc)
+                    logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     def get_all(self, category: Optional[str] = None) -> List[SkillTemplate]:
         """获取所有模板"""

@@ -3770,14 +3770,14 @@ def _record_llm_call(client: Any, t0: float, ok: bool, error: str = "", *,
         from app.backend.llm_runtime import record_client_result
         record_client_result(client,ok,code)
     except Exception as _exc:
-        logger.debug("Ignored error in app/backend/chat.py:3452: %s", _exc)
+        logger.debug("Ignored error in %s: %s", __name__, _exc)
     try:
         from app.backend.monitor import get_monitor
         elapsed_ms = (time.time() - t0) * 1000
         get_monitor().record_llm_call(
             getattr(client, "model", "") or "", elapsed_ms, ok, error=code if not ok else "")
     except Exception as _exc:
-        logger.debug("Ignored error in app/backend/chat.py:3459: %s", _exc)
+        logger.debug("Ignored error in %s: %s", __name__, _exc)
     try:
         if getattr(client, "records_usage", False) is True or os.environ.get("RA_DISABLE_USAGE_ANALYTICS") == "1":
             return
@@ -4366,7 +4366,7 @@ def iter_reply_deltas(
             try:
                 client.timeout = tof(req_max_tokens)
             except Exception as _exc:
-                logger.debug("Ignored error in app/backend/chat.py:3835: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     from core.async_stream import StreamStopped
     stream_args = {}
@@ -4555,7 +4555,7 @@ def generate_reply_full(
                 if getattr(cfg_mod.config.llm, "thinking_enabled", False):
                     thinking = "high"
             except Exception as _exc:
-                logger.debug("Ignored error in app/backend/chat.py:3977: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
     mode = resolve_reasoning(thinking)
 
     system_text, task_type = _resolve_chat_system_prompt(system_prompt, messages, context_text)
@@ -4576,7 +4576,7 @@ def generate_reply_full(
             try:
                 client.timeout = tof(req_max_tokens)
             except Exception as _exc:
-                logger.debug("Ignored error in app/backend/chat.py:3995: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     truncated = False
     thinking_text = ""

@@ -17,7 +17,7 @@ def forward(src: socket.socket, dst: socket.socket) -> None:
                 break
             dst.sendall(data)
     except Exception as _exc:
-        logger.debug("Ignored error in scripts/port_forward.py:17: %s", _exc)
+        logger.debug("Ignored error in %s: %s", __name__, _exc)
     finally:
         try:
             src.shutdown(socket.SHUT_RD)

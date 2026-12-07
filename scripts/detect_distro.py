@@ -72,7 +72,7 @@ def get_glibc_version() -> str:
         if match:
             return match.group(1)
     except Exception as _exc:
-        logger.debug("Ignored error in scripts/detect_distro.py:72: %s", _exc)
+        logger.debug("Ignored error in %s: %s", __name__, _exc)
     return "0.0"
 
 

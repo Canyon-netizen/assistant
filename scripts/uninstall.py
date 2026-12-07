@@ -57,14 +57,14 @@ def stop_services():
         try:
             subprocess.run(["sc", "stop", "AssistantService"], capture_output=True)
         except Exception as _exc:
-            logger.debug("Ignored error in scripts/uninstall.py:57: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
     else:
         # 停止 systemd 服务
         try:
             subprocess.run(["systemctl", "--user", "stop", "assistant.service"], capture_output=True)
             subprocess.run(["systemctl", "--user", "disable", "assistant.service"], capture_output=True)
         except Exception as _exc:
-            logger.debug("Ignored error in scripts/uninstall.py:64: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
 
 
 def kill_processes():
@@ -74,13 +74,13 @@ def kill_processes():
         try:
             subprocess.run(["taskkill", "/F", "/IM", "Assistant.exe"], capture_output=True)
         except Exception as _exc:
-            logger.debug("Ignored error in scripts/uninstall.py:74: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
     else:
         try:
             # 使用 pkill
             subprocess.run(["pkill", "-f", "assistant"], capture_output=True)
         except Exception as _exc:
-            logger.debug("Ignored error in scripts/uninstall.py:80: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
 
 
 def uninstall(purge: bool = False, dry_run: bool = False, yes: bool = False):

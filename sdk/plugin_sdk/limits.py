@@ -64,7 +64,7 @@ class ResourceMonitor:
                     "maxrss": usage.ru_maxrss,
                 }
             except Exception as _exc:
-                logger.debug("Ignored error in sdk/plugin_sdk/limits.py:64: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     def get_current_usage(self) -> Dict[str, int]:
         """获取当前资源使用情况。"""
@@ -77,7 +77,7 @@ class ResourceMonitor:
                     "maxrss": usage.ru_maxrss,
                 }
             except Exception as _exc:
-                logger.debug("Ignored error in sdk/plugin_sdk/limits.py:77: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
         return {}
 
 

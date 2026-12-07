@@ -157,7 +157,7 @@ class AppContext:
             try:
                 snap["skills"] = len(self.registry.list())
             except Exception as _exc:
-                logger.debug("Ignored error in core/app.py:157: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
         if self.retriever is not None:
             snap["retriever"] = "ready"
         if self.telemetry is not None:

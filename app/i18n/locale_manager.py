@@ -71,7 +71,7 @@ class LocaleManager:
                     if line and not line.startswith("(") and not line.endswith(")"):
                         return self._normalize_locale(line)
             except Exception as _exc:
-                logger.debug("Ignored error in app/i18n/locale_manager.py:71: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
 
         # 3. Windows
         if sys.platform == "win32":
@@ -80,7 +80,7 @@ class LocaleManager:
                 lang_id = ctypes.windll.kernel32.GetUserDefaultUILanguage()
                 return pylocale.windows_locale.get(lang_id, FALLBACK_LOCALE)
             except Exception as _exc:
-                logger.debug("Ignored error in app/i18n/locale_manager.py:80: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
 
         # 4. 通用兜底
         try:
@@ -88,7 +88,7 @@ class LocaleManager:
             if detected:
                 return self._normalize_locale(detected)
         except Exception as _exc:
-            logger.debug("Ignored error in app/i18n/locale_manager.py:88: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
 
         return FALLBACK_LOCALE
 

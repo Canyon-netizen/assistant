@@ -210,7 +210,7 @@ def llm_judge(question: str, reference: str, answer: str) -> float:
         from prompts import get_prompt
         template = get_prompt("judge.judge").template
     except Exception as _exc:
-        logger.debug("Ignored error in benchmarks/harness/judge.py:210: %s", _exc)
+        logger.debug("Ignored error in %s: %s", __name__, _exc)
     prompt = template.format(
         question=question[:800], reference=reference[:1200], answer=answer[:2000])
     try:

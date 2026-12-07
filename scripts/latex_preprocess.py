@@ -1,4 +1,4 @@
-"""LaTeX(e-print) → markdown 的**预处理**。
+r"""LaTeX(e-print) → markdown 的**预处理**。
 
 ## 为什么需要它
 
@@ -202,7 +202,7 @@ def _newcommand_bodies(text: str) -> list[str]:
 
 
 def _math_spans(tex: str) -> list[tuple[int, int]]:
-    """列出所有**数学区**的 `(start, end)`。
+    r"""列出所有**数学区**的 `(start, end)`。
 
     ⚠ 为什么要先划出来：未知宏的剥离会**静默损坏数学**。实测
     `\langle … \rangle` 被当成「非标准命令」删掉，于是

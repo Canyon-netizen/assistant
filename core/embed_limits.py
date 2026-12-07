@@ -226,7 +226,7 @@ def _body_of(exc: BaseException) -> str:
     try:
         setattr(exc, "_embed_limits_body", body)
     except Exception as _exc:                          # noqa: BLE001 —— 缓存失败无害
-        logger.debug("Ignored error in core/embed_limits.py:226: %s", _exc)
+        logger.debug("Ignored error in %s: %s", __name__, _exc)
     return body
 
 
@@ -373,7 +373,7 @@ def detect_backend(base: str, timeout: int = 8) -> Backend:
         mm = _get("/v1/models")
         models = [m.get("name", "") for m in mm.get("models", [])]
     except Exception as _exc:                          # noqa: BLE001 —— 拿不到清单不致命
-        logger.debug("Ignored error in core/embed_limits.py:373: %s", _exc)
+        logger.debug("Ignored error in %s: %s", __name__, _exc)
     return Backend("llama-server", "/v1/embeddings", True, models, "paths")
 
 

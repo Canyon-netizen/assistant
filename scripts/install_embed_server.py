@@ -255,7 +255,7 @@ def _probe_long_chunk(url: str, chars: int = 8000) -> list:
         try:
             body = e.read().decode("utf-8", "replace")[:120]
         except Exception as _exc:                               # noqa: BLE001
-            logger.debug("Ignored error in scripts/install_embed_server.py:255: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
         return [
             "  · 长块自证：%d 字符 **被拒** ⇒ 物理批太小" % chars,
             "     后端原话：%s" % (body or "%s: %s" % (type(e).__name__, e)),

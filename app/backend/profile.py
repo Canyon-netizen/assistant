@@ -277,7 +277,7 @@ def _reset_group(target: Any) -> int:
             setattr(target, key, value)
             reset += 1
         except Exception as _exc:
-            logger.debug("Ignored error in app/backend/profile.py:259: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
     return reset
 
 
@@ -342,7 +342,7 @@ def _apply_to_current_config(profile: Dict[str, Any], reset: bool = True, *, str
                         applied += 1
                         llm_changed = True
                     except Exception as _exc:
-                        logger.debug("Ignored error in app/backend/profile.py:292: %s", _exc)
+                        logger.debug("Ignored error in %s: %s", __name__, _exc)
                 if not reset:
                     cfg_mod._assert_llm_secret_origin_isolated(
                         old_llm, candidate_llm, key_explicitly_set=key_explicitly_set,
@@ -363,7 +363,7 @@ def _apply_to_current_config(profile: Dict[str, Any], reset: bool = True, *, str
                             setattr(old_general, key, value)
                             applied += 1
                         except Exception as _exc:
-                            logger.debug("Ignored error in app/backend/profile.py:292: %s", _exc)
+                            logger.debug("Ignored error in %s: %s", __name__, _exc)
 
             if candidate_llm is not None and llm_changed:
                 cfg.llm = candidate_llm

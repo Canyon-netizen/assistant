@@ -135,7 +135,7 @@ class GlobalHotkeyManager:
             if key_name:
                 self._pressed_keys.discard(key_name)
         except Exception as _exc:
-            logger.debug("Ignored error in app/shortcuts/global_hotkey.py:135: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     def _get_key_name(self, key) -> Optional[str]:
         """获取按键名称。"""

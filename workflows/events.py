@@ -76,7 +76,7 @@ class EventBus:
             try:
                 handler(event)
             except Exception as _exc:
-                logger.debug("Ignored error in workflows/events.py:76: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     def get_history(self, event_type: Optional[EventType] = None) -> List[WorkflowEvent]:
         if event_type is None:

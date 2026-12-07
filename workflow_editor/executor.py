@@ -112,7 +112,7 @@ class WorkflowExecutor:
             else:
                 func(*args, **kwargs)
         except Exception as _exc:
-            logger.debug("Ignored error in workflow_editor/executor.py:112: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     def get_status(self) -> Dict[str, Any]:
         """获取执行状态。"""

@@ -178,6 +178,27 @@ class TestFeedback:
                 assert stats["total_count"] == 3
                 assert stats["average_rating"] == 4.0
 
+    def test_feedback_store_isolated_from_message_feedback(self):
+        """onboarding 反馈与消息反馈不得共用同一个 JSON 文件，且互不覆盖。"""
+        import app.backend.feedback as msg_fb
+        import app.onboarding.feedback as ob_fb
+
+        assert ob_fb.STATE_FILE.name == "onboarding_feedback.json"
+        assert ob_fb.STATE_FILE != msg_fb.FEEDBACK_FILE
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_dir = Path(tmpdir)
+            ob_path = tmp_dir / ob_fb.STATE_FILE.name
+            msg_path = tmp_dir / msg_fb.FEEDBACK_FILE.name
+            with patch("app.onboarding.feedback.STATE_FILE", ob_path):
+                collector = ob_fb.FeedbackCollector()
+                collector.add(ob_fb.FeedbackType.ONBOARDING_COMPLETE, rating=5)
+                mgr = msg_fb.FeedbackManager(path=msg_path)
+                mgr.submit("sess-1", 0, "up", "helpful")
+
+                assert ob_fb.FeedbackCollector().get_stats()["total_count"] == 1
+                assert mgr.stats()["total"] == 1
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

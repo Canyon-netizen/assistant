@@ -37,7 +37,7 @@ class MemoryManager:
         try:
             self.root.mkdir(parents=True, exist_ok=True)
         except OSError as _exc:
-            logger.debug("Ignored error in memory/manager.py:37: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
         self.session_id = session_id or "default"
         self.user_id = user_id or "default"
 

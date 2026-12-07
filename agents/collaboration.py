@@ -249,7 +249,7 @@ class AsyncQueue:
                 result = await processor(item) if asyncio.iscoroutinefunction(processor) else processor(item)
                 # 简化:不存结果
             except Exception as _exc:
-                logger.debug("Ignored error in agents/collaboration.py:216: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     def size(self) -> int:
         return len(self._items)

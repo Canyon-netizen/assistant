@@ -156,7 +156,7 @@ def _get_audio_info(audio_path: str) -> Dict[str, Any]:
                         "duration": float(data.get("format", {}).get("duration", 0)),
                     }
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError, ValueError, TypeError) as _exc:
-        logger.debug("Ignored error in skills/audio_extract.py:156: %s", _exc)
+        logger.debug("Ignored error in %s: %s", __name__, _exc)
     return {}
 
 

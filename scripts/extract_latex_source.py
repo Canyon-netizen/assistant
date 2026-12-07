@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""从 arXiv 的 **LaTeX 源**（e-print）抽全文，转成 markdown（公式保持 `$…$`）。
+r"""从 arXiv 的 **LaTeX 源**（e-print）抽全文，转成 markdown（公式保持 `$…$`）。
 
 ## 为什么优先于 PDF
 
@@ -153,7 +153,7 @@ def fetch_eprint(aid: str, timeout: int = 40,
 
 
 def _tex_index(blob: bytes) -> Optional[Dict[str, str]]:
-    """把包内所有 `.tex` 读成 `{成员名: 内容}`，顺带建一张「裸名」索引。
+    r"""把包内所有 `.tex` 读成 `{成员名: 内容}`，顺带建一张「裸名」索引。
 
     为什么要索引而不是每次现找：`\input{intro}` 在 LaTeX 里是按
     **当前文件所在目录**解析的，所以同一个名字在不同子目录可能指不同文件。
@@ -211,7 +211,7 @@ _MAX_INPUT_DEPTH = 8
 
 def expand_inputs(tex: str, idx: Dict, cur_dir: str = "",
                   _depth: int = 0, _seen: Optional[Set[str]] = None) -> str:
-    """展开 `\input` / `\include`，只返回文本。要计数用 `expand_inputs_counted`."""
+    r"""展开 `\input` / `\include`，只返回文本。要计数用 `expand_inputs_counted`."""
     return expand_inputs_counted(tex, idx, cur_dir, _depth, _seen)[0]
 
 
@@ -285,7 +285,7 @@ def expand_inputs_counted(tex: str, idx: Dict, cur_dir: str = "",
 
 
 def extract_main_source(blob: bytes) -> Optional[Tuple[str, str, int]]:
-    """挑主 .tex 并**展开 `\input`**。返回 `(展开后的 LaTeX, 主文件名, 展开的文件数)`。
+    r"""挑主 .tex 并**展开 `\input`**。返回 `(展开后的 LaTeX, 主文件名, 展开的文件数)`。
 
     与 `extract_main_tex` 的区别就是这一层展开；保留后者是因为
     「选哪个文件当主文件」这件事本身值得单独被测。

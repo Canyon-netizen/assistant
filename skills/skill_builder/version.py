@@ -66,7 +66,7 @@ class VersionManager:
                         data = json.load(f)
                         versions.append((data.get('version', ''), version_id))
                 except (OSError, UnicodeError, json.JSONDecodeError, AttributeError) as _exc:
-                    logger.debug("Ignored error in skills/skill_builder/version.py:66: %s", _exc)
+                    logger.debug("Ignored error in %s: %s", __name__, _exc)
 
         if not versions:
             return None
@@ -99,7 +99,7 @@ class VersionManager:
                             message=latest_data.get('message', '')
                         )
             except (OSError, UnicodeError, json.JSONDecodeError, AttributeError, TypeError, ValueError) as _exc:
-                logger.debug("Ignored error in skills/skill_builder/version.py:99: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
 
         # 生成新版本号
         if latest_version_id:
@@ -148,7 +148,7 @@ class VersionManager:
                 with open(index_file, 'r') as f:
                     versions = json.load(f)
             except (OSError, UnicodeError, json.JSONDecodeError) as _exc:
-                logger.debug("Ignored error in skills/skill_builder/version.py:148: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
 
         versions.append({
             "version_id": version.version_id,

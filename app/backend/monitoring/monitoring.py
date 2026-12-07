@@ -389,7 +389,7 @@ class AlertManager:
             try:
                 cb(alert)
             except Exception as _exc:
-                logger.debug("Ignored error in app/backend/monitoring/monitoring.py:389: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     def active(self, severity: AlertSeverity | None = None) -> list[Alert]:
         items = [a for a in self._alerts if not a.resolved]

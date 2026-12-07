@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`STANDARD_WORDS` 收放宏的判据（2026-10-06 新增）。
+r"""`STANDARD_WORDS` 收放宏的判据（2026-10-06 新增）。
 
 ## 守的是哪个失败
 

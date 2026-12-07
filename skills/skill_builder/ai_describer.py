@@ -109,7 +109,7 @@ class AIDescriber:
             try:
                 return self._generate_with_llm(user_query)
             except Exception as _exc:
-                logger.debug("Ignored error in skills/skill_builder/ai_describer.py:109: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
 
         # Fallback 到模板
         return self._generate_with_template(user_query)
@@ -261,7 +261,7 @@ response:
                     response_template=data.get("response", {}).get("template", "")
                 )
             except Exception as _exc:
-                logger.debug("Ignored error in skills/skill_builder/ai_describer.py:261: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
 
         # Fallback
         return self._generate_with_template("从对话生成")

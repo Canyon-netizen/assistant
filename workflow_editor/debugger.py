@@ -110,7 +110,7 @@ class WorkflowDebugger:
                 else:
                     self._on_event(event_data)
             except Exception as _exc:
-                logger.debug("Ignored error in workflow_editor/debugger.py:110: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     async def debug_execute(self, context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """调试模式执行。"""

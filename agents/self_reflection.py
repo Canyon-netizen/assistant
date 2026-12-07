@@ -305,7 +305,7 @@ class SelfReflector:
                     return result
                 # 返回空 → fallback
             except Exception as _exc:
-                logger.debug("Ignored error in agents/self_reflection.py:303: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
         return self._default_apply(task, output, improvements)
 
     @staticmethod

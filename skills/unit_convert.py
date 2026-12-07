@@ -141,7 +141,7 @@ def convert_expression(
                 "dimension_match": True,
             }
         except Exception as _exc:
-            logger.debug("Ignored error in skills/unit_convert.py:141: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     if not allow_approx:
         raise RuntimeError("pint is not installed and allow_approx=False")

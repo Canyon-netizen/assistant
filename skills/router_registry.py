@@ -232,7 +232,7 @@ class SkillRouterRegistry:
             from telemetry.skill_monitor import get_skill_monitor
             monitor = get_skill_monitor()
         except Exception as _exc:
-            logger.debug("Ignored error in skills/router_registry.py:230: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
 
         start_time = time.time()
         error_msg = None

@@ -290,7 +290,7 @@ def run(
             total_classes += metrics.classes
             total_complexity += metrics.complexity
         except Exception as _exc:
-            logger.debug("Ignored error in skills/code_metrics.py:290: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     return {
         "success": True,

@@ -224,7 +224,7 @@ class Monitor:
             with self._save_lock:
                 atomic_json_write(MONITOR_FILE, payload)
         except Exception as _exc:
-            logger.debug("Ignored error in app/backend/monitor.py:202: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     # ── 日志（A-051） ──
 
@@ -246,7 +246,7 @@ class Monitor:
                     entry["extra"] = clean_extra
                 self.logs.append(entry)
         except Exception as _exc:
-            logger.debug("Ignored error in app/backend/monitor.py:221: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     def get_logs(self, level: str = "", limit: int = 200, since_id: int = 0) -> List[Dict[str, Any]]:
         with self._lock:
@@ -281,7 +281,7 @@ class Monitor:
                 self.log("WARN" if status < 500 else "ERROR",
                          f"{method} {path} → {status}（{elapsed_ms:.0f}ms）")
         except Exception as _exc:
-            logger.debug("Ignored error in app/backend/monitor.py:256: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     def request_stats(self) -> Dict[str, Any]:
         with self._lock:
@@ -320,7 +320,7 @@ class Monitor:
                 self.log("ERROR", f"LLM 调用失败：{safe_error[:200]}")
                 self.record_error("LLMError", safe_error, context=model)
         except Exception as _exc:
-            logger.debug("Ignored error in app/backend/monitor.py:294: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     def llm_stats(self) -> Dict[str, Any]:
         with self._lock:
@@ -348,7 +348,7 @@ class Monitor:
                     s["errors"] += 1
                 s["total_ms"] += elapsed_ms
         except Exception as _exc:
-            logger.debug("Ignored error in app/backend/monitor.py:322: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     def skill_stats_view(self) -> List[Dict[str, Any]]:
         with self._lock:
@@ -389,7 +389,7 @@ class Monitor:
                         "context": clean_context,
                     })
         except Exception as _exc:
-            logger.debug("Ignored error in app/backend/monitor.py:362: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     def errors_view(self) -> List[Dict[str, Any]]:
         with self._lock:

@@ -154,7 +154,7 @@ class ChordManager:
                 with self._lock:
                     self._pressed_keys.discard(key_name)
         except Exception as _exc:
-            logger.debug("Ignored error in app/shortcuts/chord.py:154: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     def _check_chord(self) -> None:
         """检查是否匹配组合键。"""

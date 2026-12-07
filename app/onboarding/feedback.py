@@ -12,8 +12,8 @@ from typing import Any, Dict, List, Optional
 
 from core.paths import data_root
 
-APP_ROOT = Path(__file__).resolve().parents[3]
-STATE_FILE = data_root() / "feedback.json"
+APP_ROOT = Path(__file__).resolve().parents[2]
+STATE_FILE = data_root() / "onboarding_feedback.json"
 
 
 class FeedbackType(str):
@@ -44,7 +44,9 @@ class FeedbackCollector:
         """加载历史反馈。"""
         try:
             if STATE_FILE.exists():
-                return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+                data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and isinstance(data.get("feedbacks"), list):
+                    return data
         except (OSError, json.JSONDecodeError, ValueError):
             pass
         return {"feedbacks": []}

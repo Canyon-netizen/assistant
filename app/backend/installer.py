@@ -136,7 +136,7 @@ def memory_model() -> str:
         if "Apple" in out:
             return "unified"
     except Exception as _exc:                         # noqa: BLE001
-        logger.debug("Ignored error in app/backend/installer.py:129: %s", _exc)
+        logger.debug("Ignored error in %s: %s", __name__, _exc)
     return "unknown"
 
 
@@ -632,7 +632,7 @@ def benchmark_model(name: str, prompt: str = "用一句话解释什么是梯度�
     try:
         client.model = name
     except Exception as _exc:
-        logger.debug("Ignored error in app/backend/installer.py:550: %s", _exc)
+        logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     t0 = time.time()
     try:

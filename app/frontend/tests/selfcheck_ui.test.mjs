@@ -111,9 +111,9 @@ test('⚠ 文档不能说工作流有 UI 入口（客户端在、挂载点没有
 });
 
 test('文档提到的设置子项都在（LLM 提供方等）', () => {
-  const llmHtml = read(join(FE, 'components', 'settings-llm.html'));
-  for (const label of ['LLM 提供商', 'API Key']) {
-    assert.ok(llmHtml.includes(label), `settings-llm.html 里没有「${label}」字段`);
+  const settingsHtml = read(join(FE, 'components', 'settings.html'));
+  for (const label of ['LLM 提供方', 'API Key']) {
+    assert.ok(settingsHtml.includes(label), `settings.html 里没有「${label}」字段`);
   }
 });
 

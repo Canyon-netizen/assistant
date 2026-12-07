@@ -41,7 +41,7 @@ async def run_report_scheduler():
             try:
                 await work
             except Exception as _exc:
-                logger.debug("Ignored error in app/backend/research_reports.py:40: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
             raise
         except (OSError, sqlite3.Error, ValueError) as exc:
             logging.getLogger(__name__).warning("科研报告自动归档失败：%s: %s", type(exc).__name__, exc)

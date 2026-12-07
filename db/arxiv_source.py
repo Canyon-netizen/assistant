@@ -379,7 +379,7 @@ def _replace_chunks(conn, pid: str, text: str, embed: bool) -> int:
         _mark_vector_loss(conn, pid, lost=_lost_total,
                           rebuilt=(vecs is not None))
     except Exception as _exc:
-        logger.debug("Ignored error in db/arxiv_source.py:378: %s", _exc)
+        logger.debug("Ignored error in %s: %s", __name__, _exc)
     return n
 
 
@@ -436,7 +436,7 @@ def _mark_vector_loss(conn, pid: str, *, lost: int, rebuilt: bool) -> None:
     except Exception as _exc:
         # ⚠ 记痕迹失败**不许**让入库失败 —— 正文块已经写好了，
         #   为一条告警把整篇的入库回滚是本末倒置。
-        logger.debug("Ignored error in db/arxiv_source.py:433: %s", _exc)
+        logger.debug("Ignored error in %s: %s", __name__, _exc)
 
 
 def _write_authors(conn, pid: str, authors: Iterable[str]) -> None:

@@ -814,7 +814,7 @@ class HookRegistry:
             try:
                 results.append(h.callback(**kwargs))
             except Exception as _exc:
-                logger.debug("Ignored error in app/backend/user_extensions/user_extensions.py:814: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
         return results
 
     def list_hooks(self, event: str) -> int:

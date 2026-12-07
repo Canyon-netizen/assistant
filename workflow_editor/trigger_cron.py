@@ -108,7 +108,7 @@ class CronTrigger:
                 else:
                     self.on_trigger(self)
         except Exception as _exc:
-            logger.debug("Ignored error in workflow_editor/trigger_cron.py:108: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     def to_dict(self) -> Dict[str, Any]:
         """转换为字典。"""
