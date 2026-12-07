@@ -13,6 +13,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.backend.token_efficiency_api import _local
 from core import harvester_planner, quota_harvester, paper_scoring
 from core import quota_command_center as center
+from core.quota.schedule import (
+    DEFAULT_NIGHTLY_WINDOW,
+    MINIMAX_OFF_PEAK_WINDOW,
+    resolve_active_hours,
+    validate_nightly_window as _validate_nightly_window,
+)
 
 PoolId = Literal["minimax_5h", "codex_weekly", "antigravity_gemini", "antigravity_other"]
 Priority = Literal["P0", "P1", "P2"]
@@ -102,15 +108,15 @@ class _CharterUpdate(_Input):
     redlines: list[Annotated[str, Field(min_length=1, max_length=4000)]] = Field(default_factory=list)
     custom_focus: Details = ""
     nightly_ingest_enabled: bool = True
-    nightly_ingest_window: str = "19-23"
+    nightly_ingest_window: str = DEFAULT_NIGHTLY_WINDOW
     nightly_ingest_max_papers: Annotated[int, Field(ge=1, le=60)] = 24
     minimax_off_peak_only: bool = True
-    minimax_active_hours: str = center.MINIMAX_OFF_PEAK_WINDOW
+    minimax_active_hours: str = MINIMAX_OFF_PEAK_WINDOW
 
     @field_validator("nightly_ingest_window", "minimax_active_hours")
     @classmethod
     def validate_nightly_window(cls, value):
-        return center.validate_nightly_window(value)
+        return _validate_nightly_window(value)
 
 
 class _TaskFields(_Input):
@@ -389,7 +395,7 @@ def register_quota_command_routes(app: FastAPI) -> None:
                     off_peak_only, active_hours = center._effective_minimax_active_policy(charter=charter)
                     quota_harvester.upsert_profile(
                         "minimax_code",
-                        {"active_hours": active_hours if off_peak_only else "00-23"},
+                        {"active_hours": resolve_active_hours(off_peak_only, active_hours)},
                     )
                 except Exception:
                     pass

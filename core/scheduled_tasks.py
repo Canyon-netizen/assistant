@@ -16,6 +16,12 @@ from uuid import uuid4
 
 from core import quota_command_center as center
 from core.file_io import atomic_json_write
+from core.quota.schedule import (
+    DEFAULT_NIGHTLY_WINDOW,
+    format_nightly_window,
+    is_in_hour_window,
+    validate_nightly_window,
+)
 from core.quota_command_center import _data_dir, _file_lock, _now, _timestamp as _ts
 
 SCHEDULE_KINDS = ("daily", "weekly", "interval", "minimax_window")
@@ -60,7 +66,7 @@ _ACTION_LABELS = {action["id"]: action["label"] for action in ACTION_CATALOG}
 def _preset(preset_id, label, name, schedule_kind, time_of_day, action_kind, action_params, *, weekdays=None):
     return dict(id=preset_id, label=label, name=name, schedule_kind=schedule_kind,
                 time_of_day=time_of_day, weekdays=weekdays or [], interval_minutes=300,
-                window_hours="19-23", action_kind=action_kind, action_params=action_params, notes="")
+                window_hours=DEFAULT_NIGHTLY_WINDOW, action_kind=action_kind, action_params=action_params, notes="")
 
 
 SCHEDULE_PRESETS = [
@@ -109,7 +115,7 @@ def validate_interval_minutes(value: int) -> int:
 
 
 def validate_window_hours(value: str) -> str:
-    return center.validate_nightly_window(value)
+    return validate_nightly_window(value)
 
 
 def _boolean(value, field):
@@ -222,9 +228,7 @@ def is_job_due(job: dict, *, now: datetime | None = None, minimax_live: dict | N
     started = _ts(live.get("window_started_at"))
     if started is None:
         return False
-    hour = started.astimezone().hour
-    start, end = map(int, job["window_hours"].split("-"))
-    return start <= hour <= end if start <= end else hour >= start or hour <= end
+    return is_in_hour_window(job["window_hours"], now=started)
 
 
 def format_schedule_summary(job: dict) -> str:
@@ -237,7 +241,7 @@ def format_schedule_summary(job: dict) -> str:
     if kind == "interval":
         minutes = job["interval_minutes"]
         return f"每 {minutes} 分钟" if minutes % 60 else f"每 {minutes // 60} 小时"
-    window = center.format_nightly_window(job["window_hours"], True)
+    window = format_nightly_window(job["window_hours"], True)
     return f"MiniMax 5h 窗口（{window}）"
 
 
@@ -292,7 +296,7 @@ def list_state(data_dir=None, *, now=None) -> dict:
 
 
 def create_job(data_dir=None, *, name, schedule_kind, action_kind, enabled=True, time_of_day="20:00",
-               weekdays=None, interval_minutes=300, window_hours="19-23", action_params=None, notes="") -> dict:
+               weekdays=None, interval_minutes=300, window_hours=DEFAULT_NIGHTLY_WINDOW, action_params=None, notes="") -> dict:
     job = _normalize_job(dict(name=name, schedule_kind=schedule_kind, action_kind=action_kind,
                               enabled=enabled, time_of_day=time_of_day, weekdays=weekdays,
                               interval_minutes=interval_minutes, window_hours=window_hours,

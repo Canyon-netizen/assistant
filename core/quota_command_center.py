@@ -23,6 +23,16 @@ from uuid import uuid4
 
 from core import paper_scoring, paths
 from core.io_utils import atomic_json_write, file_lock, read_json_object as _read_object
+from core.quota.schedule import (
+    DEFAULT_NIGHTLY_WINDOW,
+    MINIMAX_OFF_PEAK_DISCOUNT_WINDOW,
+    MINIMAX_OFF_PEAK_WINDOW,
+    format_active_window,
+    format_nightly_window,
+    is_in_hour_window,
+    resolve_active_hours,
+    validate_nightly_window,
+)
 from core.time_utils import parse_utc_datetime as _timestamp, utc_now as _now
 
 POOL_IDS = ("minimax_5h", "codex_weekly", "antigravity_gemini", "antigravity_other")
@@ -35,8 +45,6 @@ _CODEX_RUNNER_ENV_KEYS = ("RA_CODEX_RUNNER", "CODEX_RUN_SCRIPT")
 _DEFAULT_CODEX_RUNNER = "codex-run.sh"
 _MINIMAX_MODEL = "minimax/MiniMax-M3.1-Flash"
 _MINIMAX_DEFAULT_WORKERS = 3 if "m4" in _MINIMAX_MODEL.lower() else 12
-MINIMAX_OFF_PEAK_DISCOUNT_WINDOW = "23-8"
-MINIMAX_OFF_PEAK_WINDOW = "23-19"
 _STATE_FILE = "quota_command_center.json"
 _LOCK = threading.RLock()
 _IN_PROCESS_NIGHTLY_LOCK = threading.RLock()
@@ -95,7 +103,7 @@ def default_state():
         ],
         "custom_focus": "",
         "nightly_ingest_enabled": True,
-        "nightly_ingest_window": "19-23",
+        "nightly_ingest_window": DEFAULT_NIGHTLY_WINDOW,
         "nightly_ingest_max_papers": 24,
         "minimax_off_peak_only": True,
         "minimax_active_hours": MINIMAX_OFF_PEAK_WINDOW,
@@ -228,46 +236,6 @@ def pid_alive(pid):
         return False
 
 
-def validate_nightly_window(value: str) -> str:
-    if not isinstance(value, str) or not re.fullmatch(
-        r"(?:[01]?[0-9]|2[0-3])-(?:[01]?[0-9]|2[0-3])", value.strip(),
-    ):
-        raise ValueError("夜间专窗时段须为 0-23 小时范围，例如 19-23")
-    start, end = map(int, value.strip().split("-"))
-    return f"{start}-{end}"
-
-
-def format_nightly_window(window: str | None, enabled: bool = True) -> str:
-    if not enabled:
-        return "已关闭"
-    try:
-        start, end = map(int, validate_nightly_window(window or "19-23").split("-"))
-    except ValueError:
-        return "19:00–23:59"
-    return f"{start:02d}:00–{end:02d}:59"
-
-
-def format_active_window(window: str | None, enabled: bool = True) -> str:
-    if not enabled:
-        return "全天不限（含高峰 1×）"
-    try:
-        start, end = map(int, validate_nightly_window(window or MINIMAX_OFF_PEAK_WINDOW).split("-"))
-    except ValueError:
-        return "23:00–20:00"
-    return f"{start:02d}:00–{(end + 1) % 24:02d}:00"
-
-
-def is_in_hour_window(window: str, *, now=None) -> bool:
-    try:
-        start, end = map(int, validate_nightly_window(window).split("-"))
-    except ValueError:
-        return True
-    if (start == 0 and end == 23) or start == (end + 1) % 24:
-        return True
-    hour = (datetime.fromtimestamp(now) if now is not None else datetime.now()).hour
-    return start <= hour <= end if start <= end else hour >= start or hour <= end
-
-
 def _effective_minimax_active_policy(charter=None, data_dir=None) -> tuple[bool, str]:
     if charter is None:
         charter = _read_state(_data_dir(data_dir) / _STATE_FILE)["charter"]
@@ -295,9 +263,9 @@ def _effective_nightly_policy(charter=None, data_dir=None) -> tuple[bool, str, i
         charter = _read_state(_data_dir(data_dir) / _STATE_FILE)["charter"]
     enabled = bool(charter.get("nightly_ingest_enabled", True))
     try:
-        window = validate_nightly_window(charter.get("nightly_ingest_window", "19-23"))
+        window = validate_nightly_window(charter.get("nightly_ingest_window", DEFAULT_NIGHTLY_WINDOW))
     except ValueError:
-        window = "19-23"
+        window = DEFAULT_NIGHTLY_WINDOW
     limit = charter.get("nightly_ingest_max_papers", 24)
     if type(limit) is not int or not 1 <= limit <= 60:
         limit = 24
@@ -916,7 +884,7 @@ def _daemon_command(out_dir, data_dir, cache_mode, workers, effort, *, charter=N
                "--models", _MINIMAX_MODEL, "--effort", effort, "--probe-near-s", "60", "--probe-far-s", "300"]
     if _daemon_script_supports_active_hours():
         off_peak_only, active_hours = _effective_minimax_active_policy(charter, data_dir)
-        command.extend(["--active-hours", active_hours if off_peak_only else "00-23"])
+        command.extend(["--active-hours", resolve_active_hours(off_peak_only, active_hours)])
     if _daemon_script_supports_nightly():
         enabled, window, limit = _effective_nightly_policy(charter, data_dir)
         command.extend(["--nightly-ingest-window", window if enabled else "off",
@@ -1094,7 +1062,7 @@ def control_minimax_daemon(action: Literal["start", "stop"], *, cache_mode="max_
                 {
                     "workers": safe_workers,
                     "effort": effort,
-                    "active_hours": active_hours if off_peak_only else "00-23",
+                    "active_hours": resolve_active_hours(off_peak_only, active_hours),
                 },
                 data_dir=resolved_data,
             )

@@ -62,6 +62,20 @@ from core.mcode_result import (
     redact,
     sync_directory,
 )
+from core.quota.schedule import (
+    DEFAULT_NIGHTLY_WINDOW,
+    FULL_DAY_WINDOW,
+    OFF_PEAK_DEFAULT_WINDOW,
+    OFF_PEAK_START_GUARD_S,
+    can_open_new_window,
+    in_active_hours,
+    in_nightly_ingest_window,
+    is_full_day_window,
+    parse_hour_window as _nightly_hours,
+    read_charter_active_policy,
+    read_charter_nightly_policy,
+    seconds_until_active_hours,
+)
 from core.usage_analytics import record_usage
 from mcp_server.state import _SCHEMA as STATE_DB_SCHEMA
 from reading import notes
@@ -72,9 +86,6 @@ LOG = logging.getLogger("minimax_quota_daemon")
 STOP_EVENT = Event()
 MODELS = ("minimax/MiniMax-M3.1-Flash", "minimax/MiniMax-M3")
 ACTIVE, WAITING, WAITING_OFF_PEAK, STOPPED = "ACTIVE_DRAIN", "WAITING_FOR_RESET", "WAITING_OFF_PEAK", "STOPPED"
-# 默认避开 20:00–23:00，让 20–24 档位留到 23:00–24:00 吃 2× 闲时，同时保留白天 10:00–20:00 档位；有周限额用户可设 23-8
-OFF_PEAK_DEFAULT_WINDOW = "23-19"
-OFF_PEAK_START_GUARD_S = 600
 PROBE = "quota_probe"
 PROBE_PROMPT = "Reply ONLY: OK"
 RATE_DELAYS = (15, 30, 60, 120)
@@ -375,7 +386,7 @@ class QuotaWindowState:
     reset_event: dict | None = None
     completion_reason: str | None = None
     pid: int = 0
-    active_hours: str = "00-23"
+    active_hours: str = FULL_DAY_WINDOW
     next_active_at: str | None = None
 
     def __post_init__(self) -> None:
@@ -1607,7 +1618,7 @@ class QuotaDaemon:
         return retry
 
     def _effective_active_hours(self) -> tuple[str, bool]:
-        spec = getattr(self.args, "active_hours", "00-23") or "00-23"
+        spec = getattr(self.args, "active_hours", FULL_DAY_WINDOW) or FULL_DAY_WINDOW
         flush_override = False
         if not getattr(self.args, "active_hours_explicit_off", False):
             charter_spec, flush_override = read_charter_active_policy(self.queue.data_dir)
@@ -1946,13 +1957,6 @@ def positive_float(value: str) -> float:
     return number
 
 
-def _nightly_hours(spec: str) -> tuple[int, int]:
-    if not re.fullmatch(r"(?:[01]?[0-9]|2[0-3])-(?:[01]?[0-9]|2[0-3])", spec):
-        raise ValueError("夜间窗口须为 off 或 0–23 小时范围，例如 19-23")
-    start, end = spec.split("-")
-    return int(start), int(end)
-
-
 def _sync_quota_knowledge(data_dir: Path, out_dir: Path) -> None:
     try:
         from core import quota_knowledge
@@ -2050,100 +2054,6 @@ def read_charter_policy(data_dir: Path) -> dict:
     return policy
 
 
-def read_charter_nightly_policy(data_dir: Path) -> tuple[str | None, int | None]:
-    try:
-        saved = json.loads((data_dir / "quota_command_center.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
-        return None, None
-    charter = saved.get("charter") if isinstance(saved, dict) else None
-    if not isinstance(charter, dict):
-        return None, None
-    raw_max = charter.get("nightly_ingest_max_papers")
-    max_papers = raw_max if type(raw_max) is int and 1 <= raw_max <= 60 else None
-    if charter.get("nightly_ingest_enabled") is False:
-        return "off", max_papers
-    window = charter.get("nightly_ingest_window")
-    if isinstance(window, str):
-        window = window.strip()
-        try:
-            _nightly_hours(window)
-        except ValueError:
-            pass
-        else:
-            return window, max_papers
-    return None, max_papers
-
-
-def is_full_day_window(spec: str) -> bool:
-    if spec in ("", "off"):
-        return True
-    start, end = _nightly_hours(spec)
-    return (start == 0 and end == 23) or start == (end + 1) % 24
-
-
-def in_active_hours(ts: float, spec: str) -> bool:
-    if is_full_day_window(spec):
-        return True
-    return in_nightly_ingest_window(ts, spec)
-
-
-def can_open_new_window(ts: float, spec: str, *, guard_s: float = OFF_PEAK_START_GUARD_S) -> bool:
-    if is_full_day_window(spec):
-        return True
-    return in_active_hours(ts, spec) and in_active_hours(ts + guard_s, spec)
-
-
-def seconds_until_active_hours(ts: float, spec: str, *, guard_s: float = 0.0) -> float:
-    if guard_s > 0:
-        if can_open_new_window(ts, spec, guard_s=guard_s):
-            return 0.0
-    elif in_active_hours(ts, spec):
-        return 0.0
-    start, _ = _nightly_hours(spec)
-    dt = datetime.fromtimestamp(ts)
-    candidate = dt.replace(hour=start, minute=0, second=0, microsecond=0)
-    if candidate.timestamp() <= ts:
-        candidate = (candidate + timedelta(days=1)).replace(hour=start, minute=0, second=0, microsecond=0)
-    return max(0.0, candidate.timestamp() - ts)
-
-
-def read_charter_active_policy(data_dir: Path) -> tuple[str | None, bool]:
-    try:
-        saved = json.loads((data_dir / "quota_command_center.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
-        return None, False
-    if not isinstance(saved, dict):
-        return None, False
-    pools = saved.get("pools")
-    minimax_pool = pools.get("minimax_5h") if isinstance(pools, dict) else None
-    flush_override = isinstance(minimax_pool, dict) and minimax_pool.get("mode") == "flush"
-    charter = saved.get("charter")
-    if not isinstance(charter, dict):
-        return None, flush_override
-    off_peak_only = charter.get("minimax_off_peak_only")
-    if off_peak_only is False:
-        return "00-23", flush_override
-    if off_peak_only is True:
-        raw = charter.get("minimax_active_hours", OFF_PEAK_DEFAULT_WINDOW)
-        if isinstance(raw, str):
-            raw = raw.strip()
-            try:
-                _nightly_hours(raw)
-                return raw, flush_override
-            except ValueError:
-                pass
-        return OFF_PEAK_DEFAULT_WINDOW, flush_override
-    return None, flush_override
-
-
-def in_nightly_ingest_window(ts: float, spec: str) -> bool:
-    if spec == "off":
-        return False
-    start, end = _nightly_hours(spec)
-    hour = datetime.fromtimestamp(ts).hour
-    return start <= hour <= end if start <= end else hour >= start or hour <= end
-
-
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", nargs="?", default="run", choices=("run", "status", "probe"))
@@ -2180,7 +2090,7 @@ def parse_args(argv=None):
     maximum = args.cache_mode == "max_yield"
     args.active_hours_explicit_off = args.active_hours == "off"
     if args.active_hours is None:
-        args.active_hours = "00-23"
+        args.active_hours = FULL_DAY_WINDOW
     if args.active_hours != "off":
         try:
             _nightly_hours(args.active_hours)
@@ -2188,7 +2098,7 @@ def parse_args(argv=None):
             parser.error(str(exc))
     args.nightly_ingest_explicit_off = args.nightly_ingest_window == "off"
     if args.nightly_ingest_window is None:
-        args.nightly_ingest_window = "19-23" if maximum else "off"
+        args.nightly_ingest_window = DEFAULT_NIGHTLY_WINDOW if maximum else "off"
     if args.nightly_ingest_window != "off":
         try:
             _nightly_hours(args.nightly_ingest_window)

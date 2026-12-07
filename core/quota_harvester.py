@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 from core import paths, cli_agents, quota_command_center as center
 from core.io_utils import atomic_json_write, atomic_text_write
 from core.model_relay import classify_relay_error, parse_reset_time
+from core.quota.schedule import FULL_DAY_WINDOW, is_in_hour_window, validate_nightly_window
 from core.runtime_relay_client import redact_relay_secrets
 from core.time_utils import parse_timestamp
 
@@ -96,7 +97,7 @@ class HarvesterProfile:
     pacing_mode: str = 'rolling_harvest'
     work_mode: str = 'auto'
     window_seconds: int = 18000
-    active_hours: str = '00-23'
+    active_hours: str = FULL_DAY_WINDOW
     user_reserve_pct: float = 10
     pre_reset_flush_minutes: int = 45
     workers: int = 4
@@ -144,7 +145,7 @@ def _validate(p):
         raise ValueError('非法 api_key_env')
     if p['api_key_source'] != 'env':
         p['api_key_env'] = ''
-    center.validate_nightly_window(p['active_hours'])
+    validate_nightly_window(p['active_hours'])
     ranges = dict(weekly_window_seconds=(3600, 2592000), weekly_flush_buffer_minutes=(0, 1440), window_seconds=(300, 2592000), pre_reset_flush_minutes=(0, 1440), workers=(1, 12),
                   cache_ttl_seconds=(30, 3600), max_units_per_run=(1, 200), yield_cooldown_seconds=(10, 3600),
                   bundle_char_budget=(20000, 950000))
@@ -252,11 +253,7 @@ def _enriched_pool_state(pool_id: str, pool_state: dict | None = None) -> dict:
 
 
 def _in_active_hours(active_hours: str, *, now=None) -> bool:
-    start, end = map(int, active_hours.split('-'))
-    if (start == 0 and end == 23) or start == (end + 1) % 24:
-        return True
-    hour = datetime.fromtimestamp(time.time() if now is None else now).hour
-    return start <= hour <= end if start <= end else hour >= start or hour <= end
+    return is_in_hour_window(active_hours, now=time.time() if now is None else now)
 
 
 def evaluate_pacing(profile, runtime_state, *, now=None, user_active=False, pool_state=None):

@@ -25,9 +25,9 @@ LEGACY_LARGE_FILE_MAX_LINES: dict[str, int] = {
     "app/frontend/js/workflow-client.js": 2818,
     "core/research_harness.py": 2482,
     "skills/arxiv_search.py": 2362,
-    "scripts/minimax_quota_daemon.py": 2301,
+    "scripts/minimax_quota_daemon.py": 2211,
     "core/cli_agents.py": 2298,
-    "app/frontend/js/settings.js": 2280,
+    "app/frontend/js/settings.js": 2277,
     "workflows/engine.py": 2231,
     "app/frontend/js/quota-command-center.js": 2209,
     "app/frontend/js/gpu-cluster.js": 1876,
@@ -45,10 +45,10 @@ LEGACY_LARGE_FILE_MAX_LINES: dict[str, int] = {
     "skills/web_search.py": 1425,
     "app/backend/installer.py": 1384,
     "skills/paper_evidence_audit.py": 1369,
-    "core/quota_command_center.py": 1305,
+    "core/quota_command_center.py": 1241,
     "app/frontend/js/paper-studio.js": 1289,
     "app/backend/agent_hub.py": 1251,
-    "core/quota_harvester.py": 1248,
+    "core/quota_harvester.py": 1238,
     "app/frontend/js/workflow-graph.js": 1242,
     "core/quota_knowledge.py": 1216,
     "app/frontend/js/code-workbench.js": 1213,
@@ -228,3 +228,50 @@ def test_backend_atomic_io_is_single_source() -> None:
                 if has_raw_io:
                     bad.append(f"{rel}:{node.name}")
     assert not bad, f"发现重复实现原子文件写入（请复用 core.io_utils）: {bad}"
+
+
+def test_quota_time_window_is_single_source() -> None:
+    """除 core/quota/schedule.py 外，禁止在生产代码重复定义配额时间窗常量、函数或小时判定逻辑。"""
+    const_names = {
+        "MINIMAX_OFF_PEAK_WINDOW",
+        "MINIMAX_OFF_PEAK_DISCOUNT_WINDOW",
+        "OFF_PEAK_DEFAULT_WINDOW",
+        "OFF_PEAK_START_GUARD_S",
+    }
+    func_names = {
+        "validate_nightly_window",
+        "format_nightly_window",
+        "format_active_window",
+        "is_in_hour_window",
+        "is_full_day_window",
+        "in_active_hours",
+        "can_open_new_window",
+        "seconds_until_active_hours",
+        "in_nightly_ingest_window",
+        "_nightly_hours",
+        "read_charter_active_policy",
+        "read_charter_nightly_policy",
+    }
+    hour_regex_literal = r"(?:[01]?[0-9]|2[0-3])-(?:[01]?[0-9]|2[0-3])"
+    bad: list[str] = []
+    for rel in _tracked_prod_files():
+        if not rel.endswith(".py") or rel == "core/quota/schedule.py":
+            continue
+        txt = (ROOT / rel).read_text(encoding="utf-8", errors="replace")
+        if hour_regex_literal in txt or "start <= hour <= end" in txt:
+            bad.append(f"{rel}:hour_window_logic")
+        try:
+            tree = ast.parse(txt, filename=rel)
+        except SyntaxError:
+            continue
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name in func_names:
+                bad.append(f"{rel}:def {node.name}")
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id in const_names:
+                        bad.append(f"{rel}:{target.id}")
+            elif isinstance(node, ast.AnnAssign):
+                if isinstance(node.target, ast.Name) and node.target.id in const_names:
+                    bad.append(f"{rel}:{node.target.id}")
+    assert not bad, f"发现重复实现配额时间窗逻辑（请复用 core.quota.schedule）: {bad}"
