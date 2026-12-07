@@ -325,6 +325,8 @@ def _iter_turn(worker, *, system_prompt, user_prompt, model, effort, dynamic_too
         effort = "xhigh" if effort == "max" else effort
         if effort in ("low", "medium", "high", "xhigh"):
             params.update(effort=effort, summary="auto")
+        elif effort not in ("off", "none"):
+            params["summary"] = "auto"
         deferred = []
         cancel_deadline = None
 

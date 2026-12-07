@@ -177,6 +177,7 @@ def test_handshake_live_deltas_usage_and_reuse(pool, stdio):
     handlers.pop("turn/start")
     assert list(_turn(pool, effort="medium")) == []
     assert list(_turn(pool)) == []
+    assert list(_turn(pool, effort="off")) == []
     assert processes == [proc]
     init, initialized = proc.messages[:2]
     assert init == {
@@ -198,7 +199,8 @@ def test_handshake_live_deltas_usage_and_reuse(pool, stdio):
         "threadId": "thread-1", "input": [{"type": "text", "text": "分析"}], "effort": "xhigh", "summary": "auto",
     }
     assert turns[1]["effort"] == "medium" and turns[1]["summary"] == "auto"
-    assert not {"effort", "summary"} & turns[2].keys()
+    assert turns[2] == {"threadId": "thread-3", "input": [{"type": "text", "text": "分析"}], "summary": "auto"}
+    assert not {"effort", "summary"} & turns[3].keys()
     assert proc.messages[-1]["method"] == "thread/unsubscribe"
 
 

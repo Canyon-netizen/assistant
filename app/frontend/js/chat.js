@@ -1725,7 +1725,7 @@ const Chat = (() => {
     const hasMarker = host.querySelector('a.citation');
     if (!hasQuotes && !hasSources && !hasMarker && (!audit || (audit.status === 'not_checked' && audit.checked === 0))) return;
     const box = document.createElement('details');
-    box.className = 'citation-audit';
+    box.className = 'citation-audit' + (audit && audit.status === 'not_checked' && audit.checked === 0 && !audit.unresolved && !hasQuotes && !hasMarker ? ' citation-audit-passive' : '');
     box.style.cssText = 'margin:8px 0 0;font-size:12px;color:var(--fg-dim);';
     const heading = document.createElement('summary');
     const valid = audit && [1, 2].includes(audit.version) && Number.isInteger(audit.checked) && Number.isInteger(audit.resolved)
@@ -5208,7 +5208,7 @@ const Chat = (() => {
       if (typeof index === 'number') injectEditAction(node, index);
     } else if (m.role === 'tool_edit') node = renderEditTool(m);
     else if (m.role === 'tool_bash') node = renderBashTool(m);
-    else node = renderAssistantMessage(m.content, m.ts, false, m.sources, m.thinking, m.citation_audit);
+    else node = renderAssistantMessage(m.content, m.ts, false, m.sources, window.ChatTrace ? '' : m.thinking, m.citation_audit);
     container.appendChild(node);
     if (m.role === 'assistant') renderGenerationState(node, m.generation_status);
     if (m.role === 'assistant' && window.GenerationProvenance) window.GenerationProvenance.mount(node, m.generation_provenance);
@@ -5224,16 +5224,18 @@ const Chat = (() => {
     //   走的是同一条 SSE 路径的渲染函数，所以两种入口看到的措辞一致。
     //
     //   ⚠ 必须真的执行：只改后端就收工 = 又一次「载荷算对了但从没被投递」。
-    if (m.role === 'assistant' && m.web_search && Array.isArray(m.web_search.results) && m.web_search.results.length) {
-      renderWebSearchBlock(m.web_search, node);
-    }
-    if (m.role === 'assistant' && m.local_search) {
-      try {
-        renderLocalSearchStatus(m.local_search, node);
-      } catch (e) { console.warn('渲染检索状态失败', e); }
-    }
-    if (m.role === 'assistant' && Array.isArray(m.tool_trace) && m.tool_trace.length) {
-      renderToolTrace(m.tool_trace, node);
+    if (m.role === 'assistant' && window.ChatTrace) {
+      window.ChatTrace.restore(node, m);
+    } else {
+      if (m.role === 'assistant' && m.web_search && Array.isArray(m.web_search.results) && m.web_search.results.length) {
+        renderWebSearchBlock(m.web_search, node);
+      }
+      if (m.role === 'assistant' && m.local_search) {
+        try { renderLocalSearchStatus(m.local_search, node); } catch (e) { console.warn('渲染检索状态失败', e); }
+      }
+      if (m.role === 'assistant' && Array.isArray(m.tool_trace) && m.tool_trace.length) {
+        renderToolTrace(m.tool_trace, node);
+      }
     }
     if (m.role === 'assistant' && Array.isArray(m.agent_todos) && m.agent_todos.length) {
       renderAgentTodos({ todos: m.agent_todos }, node);
@@ -6330,8 +6332,11 @@ const Chat = (() => {
             }
           } else if (msg.type === 'generation_provenance') {
             if (window.GenerationProvenance) window.GenerationProvenance.mount(currentAiMsg, msg.generation_provenance);
+          } else if (msg.type === 'execution_step') {
+            window.ChatTrace?.upsertStep(currentAiMsg, msg);
           } else if (msg.type === 'tool_event') {
-            renderToolEvent(msg);
+            if (window.ChatTrace) window.ChatTrace.upsertStep(currentAiMsg, { id: msg.call_id, kind: 'tool', label: msg.label || msg.tool, detail: msg.arguments_preview, summary: msg.summary, duration_ms: msg.duration_ms, status: msg.phase === 'start' ? 'running' : (msg.ok === true ? 'ok' : 'error') });
+            else renderToolEvent(msg);
           } else if (msg.type === 'permission_approval_required') {
             window.AgentPermissions?.mountApprovalCard?.(currentAiMsg, msg);
             scrollToBottom();
@@ -6344,7 +6349,8 @@ const Chat = (() => {
             streamWeb = msg;
             renderWebSearchBlock(msg);
           } else if (msg.type === 'web_search_warning') {
-            renderWebSearchWarning(msg);
+            if (window.ChatTrace) window.ChatTrace.upsertStep(currentAiMsg, { id: 'web_search', kind: 'web_search', label: '联网检索', status: 'error', summary: msg.error || '联网搜索未成功', hint: msg.hint || '' });
+            else renderWebSearchWarning(msg);
           } else if (msg.type === 'local_search_status') {
             renderLocalSearchStatus(msg);
           } else if (msg.type === 'personal_memory') {
@@ -6384,14 +6390,21 @@ const Chat = (() => {
             }
           } else if (msg.type === 'thinking_delta') {
             streamThinking += String(msg.text || '');
-            // 思考块和流式正文用独立节点，每次刷新正文时保留折叠状态。
-            if (contentEl && contentEl === messageContentEl && streamThinking.trim()) {
-              contentEl.innerHTML = '<span class="stream-reply">' + contentEl.innerHTML + '</span>';
-              contentEl = messageContentEl.querySelector('.stream-reply');
-            }
-            if (renderLiveThinking(currentAiMsg, streamThinking, { live: !liveTtftShown }) && !liveTtftShown && streamStage) {
-              if (contentEl) contentEl.innerHTML = '<span class="typing-cursor"></span>';
-              streamStage = '';
+            if (window.ChatTrace) {
+              if (window.ChatTrace.updateThinking(currentAiMsg, streamThinking, { live: !liveTtftShown }) && !liveTtftShown && streamStage) {
+                if (contentEl) contentEl.innerHTML = '<span class="typing-cursor"></span>';
+                streamStage = '';
+              }
+            } else {
+              // 思考块和流式正文用独立节点，每次刷新正文时保留折叠状态。
+              if (contentEl && contentEl === messageContentEl && streamThinking.trim()) {
+                contentEl.innerHTML = '<span class="stream-reply">' + contentEl.innerHTML + '</span>';
+                contentEl = messageContentEl.querySelector('.stream-reply');
+              }
+              if (renderLiveThinking(currentAiMsg, streamThinking, { live: !liveTtftShown }) && !liveTtftShown && streamStage) {
+                if (contentEl) contentEl.innerHTML = '<span class="typing-cursor"></span>';
+                streamStage = '';
+              }
             }
           } else if (msg.type === 'delta') {
             const piece = String(msg.text || '');
@@ -6402,7 +6415,8 @@ const Chat = (() => {
             if (!liveTtftShown) {
               const firstChunkAt = performance.now();
               liveTtftShown = true;
-              if (currentAiMsg?.querySelector('.thinking-live')) {
+              if (window.ChatTrace) window.ChatTrace.updateThinking(currentAiMsg, streamThinking, { live: false });
+              else if (currentAiMsg?.querySelector('.thinking-live')) {
                 renderLiveThinking(currentAiMsg, streamThinking, { live: false });
               }
               renderPerfLine({
@@ -6461,7 +6475,10 @@ const Chat = (() => {
       if (currentAiMsg) _highlightCodeBlocks(currentAiMsg);
       if (currentAiMsg && fullText && typeof injectAssistantActions === 'function') injectAssistantActions(currentAiMsg, fullText);
       // 深度思考块（插正文最前）。思考不在正文里，正则那条路看不到它。
-      if (streamThinking && currentAiMsg) renderThinking(currentAiMsg, streamThinking);
+      if (window.ChatTrace && currentAiMsg) {
+        if (streamThinking) window.ChatTrace.updateThinking(currentAiMsg, streamThinking, { live: false });
+        window.ChatTrace.settle(currentAiMsg, { durationMs: streamFinalMessage?.duration_ms ?? (performance.now() - streamStartAt) });
+      } else if (streamThinking && currentAiMsg) renderThinking(currentAiMsg, streamThinking);
       // G-016 来源卡。
       // ⚠ 2026-09-30 修：原来只认 `window.ChatRenderSources`，而那个符号
       // **全项目从未被定义过** —— 正文里的 [1][2] 底下从来没有任何出处卡，
@@ -6481,7 +6498,7 @@ const Chat = (() => {
       }
       renderCitationAudit(currentAiMsg, streamCitationAudit, streamSources, fullText);
       if (streamFinalMessage) {
-        if (streamFinalMessage.tool_trace?.length) renderToolTrace(streamFinalMessage.tool_trace, currentAiMsg);
+        if (!window.ChatTrace && streamFinalMessage.tool_trace?.length) renderToolTrace(streamFinalMessage.tool_trace, currentAiMsg);
         renderGenerationState(currentAiMsg, streamFinalMessage.generation_status);
         if (window.GenerationProvenance) window.GenerationProvenance.mount(currentAiMsg, streamFinalMessage.generation_provenance);
         if (window.GenerationFailure) window.GenerationFailure.mount(currentAiMsg,

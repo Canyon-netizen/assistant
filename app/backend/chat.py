@@ -4068,126 +4068,38 @@ def _build_file_records(
     }
 
 
-# ── 检索必要性预判（2026-10-06）──────────────────────────────────────
-#
-# 起因：用户问「你能做什么内容呢?」——一个纯元问题——照样被原样丢给
-# arXiv。实测同一句：
-#     一次 7870ms 捞回 5 条无关论文（塞进提示词，模型没用上）
-#     一次 8005ms 超时 0 条（同一个问题，代价 8 秒）
-#
-# 根因不在搜索层，在触发层。`if web_search and ...` 三个条件全是
-# **过程性**的（开关开 / 非斜杠命令 / 工作流没跑），没有一个在问
-# 「这个问题值不值得查资料」。arXiv 侧那个相关性闸门也管不了这件事：
-# 它判的是「这批论文是不是在答这个词元」，不是「这个词元该不该问 arXiv」。
-#
-# ── 代价不对称，这是本函数的全部设计依据 ──
-#   误跳过（真研究问题被判成元问题）→ 模型凭参数知识编，用户拿到假引用
-#   误搜索（真元问题被判成研究问题）→ 白等 8 秒 + 一堆噪声
-# 后者便宜得多。**所以判不准一律放行。**
-#
-# 未覆盖的具体能力问法（如「你会写代码吗」）继续放行。常见自我介绍
-# 用短整句枚举，避免把任务请求一起拦截。
-
-# 寒暄 / 致谢 / 确认：整句就是这些，没有研究对象。
-_WS_SKIP_SMALLTALK = frozenset({
-    "你好", "您好", "hi", "hello", "hey", "在吗", "在不在",
-    "谢谢", "多谢", "感谢", "thanks", "thank you", "3q",
-    "好的", "好", "行", "ok", "okay", "收到", "明白", "知道了",
-    "再见", "拜拜", "bye", "晚安",
-})
-
-# 语气词剥离会把「在吗」变成「在」—— 上表存的是**带语气词**的写法，
-# 而送进判定的 core 已经没有了。所以每个成员再存一份剥掉语气词的形态。
-# （实测踩出来的：不加这一份，「在吗」判成 need=True，去联网搜一个「在吗」，
-#  而它明明是「我在线吗」——两个字的判据也得出不了正确答案。）
-_WS_SKIP_SMALLTALK_BARE = frozenset(
-    re.sub(r"(?:吗|呢|啊|呀|哦|噢|嘛|哈|呗)$", "", w)
-    for w in _WS_SKIP_SMALLTALK
+from app.backend.chat_prejudge import (  # noqa: E402,F401
+    _WS_META_QUESTION_RE,
+    _WS_SKIP_META_EXACT,
+    _WS_SKIP_SMALLTALK,
+    _WS_SKIP_SMALLTALK_BARE,
+    _normalize_for_prejudge,
+    judge_web_search_need,
 )
-
-# 问助手自己是谁 / 有哪些能力：主语是「你」，宾语是「你自己」。
-# 逐条审过的短核心句，不做通配。
-_WS_SKIP_META_EXACT = frozenset({
-    "你是谁", "你叫什么", "你叫什么名字", "你是什么", "你是什么模型",
-    "你是什么助手", "你是机器人吗", "你是ai吗", "你是chatgpt吗",
-    "你有哪些功能", "你有什么功能", "你有什么能力", "你有哪些能力",
-    "你能干什么", "你都能做什么", "你会做什么", "你可以做什么",
-    "你有什么技能", "你有哪些技能", "你能帮我做什么",
-    "你现在有哪些功能", "你现在有什么功能", "你现在有哪些能力", "你现在有什么能力",
-    "你现在能做什么", "你目前有哪些功能", "你目前有什么功能", "你都有哪些功能",
-    "你都有什么功能", "介绍一下你自己", "自我介绍一下", "你有什么用", "你能干嘛",
-    "who are you", "what are you", "what can you do", "what can you help me with",
-    "what are your capabilities", "what features do you have", "what tools do you have",
-    "introduce yourself",
-})
-
-# 结构化兜底：主语是「你/您/咱」+ 疑问收尾（什么/哪些/哪/多少…），
-# 中间只允许时间、范围和通用动作词，末尾允许「内容/东西/事/功能/能力」等补语。
-# 「有/支持/提供」类问法须明确提及能力，避免拦截「你现在有多少」等省略对象的追问。
-#
-# 整句锚定（^…$）是刻意的：不锚定的话「你能帮我分析这篇论文的什么方法」
-# 也会被当成元问题跳过 —— 那是一次真研究提问，误杀它比多搜一次糟得多。
-_WS_META_QUESTION_RE = re.compile(
-    r"^(?:那|那么|所以|然后)?"
-    r"(?:你|您|咱)(?:现在|目前|当前|如今)?(?:都|还|一共)?"
-    r"(?:能不能|会不会|能|会|可以|给我)?(?:帮|给)?(?:我)?"
-    r"(?:"
-    r"(?:有|拥有|具备|支持|提供)(?:什么|啥|哪些|哪个|哪一些|哪一种|多少)(?:功能|能力|技能|服务|用|用途)"
-    r"|(?:做|干|搞)?(?:什么|啥|哪些|哪个|哪一些|哪一种|多少)(?:内容|东西|事|事情|功能|能力|技能|服务)?"
-    r"|干嘛)$"
-)
+from app.backend.chat_trace import ExecutionTraceRecorder  # noqa: E402
 
 
-def _normalize_for_prejudge(message: str) -> str:
-    """把客套壳和语气词剥掉，只留问题的核心。
-
-    刻意**不**做分词、不做同义词归一 —— 那些会引入「看起来更聪明
-    但更可能盖住真问题」的匹配。规则全部可枚举、可逐条审。
-    """
-    s = (message or "").strip().lower()
-    # 前缀客套：可以有若干层（「你好，请问」）。
-    # ⚠ 同一组里**长词必须排在短词前面**（实测踩出来的）：
-    #   写成 `那|那么` 时，「那么你能干什么」会先被 `那` 吃掉，
-    #   剩下「么你能干什么」再也匹配不上任何主语，静默判成 need=True。
-    #   交替是**顺序敏感**的，短的在前会长寿地吃掉长的。
-    for _ in range(3):
-        s2 = re.sub(r"^(?:那么|然后|所以|你好|您好|哈喽|请问|麻烦|嗯|诶|喂|那|我)"
-                    r"[，,、。.\s]*", "", s)
-        if s2 == s:
-            break
-        s = s2
-    # 尾语气词 / 标点，「干嘛」整体作为疑问词保留。
-    s = re.sub(r"(?<![\s?？!！。\.~～…])[\s?？!！。\.~～…]+$", "", s)
-    s = re.sub(r"(?:吗|呢|啊|呀|哦|噢|(?<!干)嘛|哈|呗)$", "", s)
-    return s.strip()
-
-
-def judge_web_search_need(message: str) -> Tuple[bool, str]:
-    """这条提问需不需要联网检索。返回 `(要不要搜, 理由)`。
-
-    刻意返回**理由**而不是 bool：跳过的理由要跟着 `web_search_skipped`
-    一起发到界面上，否则用户看到「没联网」却不知道是它自己判断的，
-    还是会当成故障 —— 静默的少做一件好事和静默的坏掉，在界面上一样。
-
-    判据：tests/app/backend/test_web_search_prejudge.py
-    """
-    raw = (message or "").strip()
-    core = _normalize_for_prejudge(raw)
-    if not raw:
-        # 空消息交给上游处理，这里不代替它做「不该搜」的判断
-        return True, ""
-    if not core:
-        # 剥完客套就没了 ⇒ 整句本来就是客套（「你好」「你好，请问」）。
-        # ⚠ 必须和「raw 为空」分成两条：两者归一化后都是空串，
-        # 但前者该跳过、后者不该管。混起来会让「你好」去联网搜一遍。
-        return False, "寒暄/致谢，无需检索"
-    if core in _WS_SKIP_SMALLTALK or core in _WS_SKIP_SMALLTALK_BARE:
-        return False, "寒暄/致谢，无需检索"
-    if core in _WS_SKIP_META_EXACT:
-        return False, "问的是助手自身能力，无需检索"
-    if _WS_META_QUESTION_RE.match(core):
-        return False, "问的是助手自身能力，无需检索"
-    return True, ""
+def _retrieve_for_question(
+    question: str,
+    search_query: str,
+    *,
+    paper_id: str = "",
+    section: str = "",
+    exclude_chunks: Optional[Iterable[int]] = None,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """元问题/寒暄在未锁定具体论文时同步跳过本地论文库检索。"""
+    scoped = str(paper_id or "").strip()
+    if not scoped:
+        need, reason = judge_web_search_need(question)
+        if not need:
+            return [], {"state": RETR_SKIPPED, "reason": reason or "本轮无需检索"}
+    return retrieve_sources_detailed(
+        search_query,
+        paper_id=scoped,
+        section=section,
+        exclude_chunks=exclude_chunks,
+        **_current_request_options(question, search_query),
+    )
 
 
 def _query_reading_scope(status):
@@ -4675,7 +4587,7 @@ def send_message(
     # `retrieve_sources()`，`rstat` 整个被丢掉 ⇒ 库不可检索与
     # 「库里确实没有」在返回体上完全一样，而界面照常显示成功。
     search_query=build_search_query(question,prior_user_messages(session.get("messages"),exclude_last_user=True))
-    sources, rstat = retrieve_sources_detailed(search_query,**_current_request_options(question,search_query))
+    sources, rstat = _retrieve_for_question(question, search_query)
     context_text = build_context_text(sources, scoped=_query_reading_scope(rstat), local_status=rstat, question=question)
 
     from app.backend.personal_memory import auto_record_from_message, personal_context
@@ -4791,7 +4703,7 @@ def edit_and_regenerate(
     #   这一支是聊天页 ✏️「保存并重新生成」按钮走的那条路
     #   （app/frontend/js/message-edit.js 实测调的就是它）。
     search_query=build_search_query(question,prior_user_messages(msgs[:index]))
-    sources, rstat = retrieve_sources_detailed(search_query,**_current_request_options(question,search_query))
+    sources, rstat = _retrieve_for_question(question, search_query)
     context_text = build_context_text(sources, scoped=_query_reading_scope(rstat), local_status=rstat, question=question)
 
     from app.backend.personal_memory import auto_record_from_message, personal_context
@@ -5311,6 +5223,7 @@ async def stream_chat_response(
     # 判据与实测数字见 build_search_query 上方注释。
     # ⚠ 只改检索词怎么构造 —— 状态判定、事件时序、_papers_db_path 一个没动，
     # 下面 local_search_status 的四态上报行为与改造前完全一致。
+    trace_recorder = ExecutionTraceRecorder()
     search_query = build_search_query(
         question,
         prior_user_messages(user_session.get("messages"),
@@ -5319,9 +5232,20 @@ async def stream_chat_response(
     # 明确续读才跳过已展示块；解释或核对追问允许重看同一段原文。
     seen_chunks = (prior_shown_chunks(user_session.get("messages"), scoped_paper)
                    if scoped_paper and wants_unseen_reading_chunks(question) else [])
-    sources, rstat = await asyncio.to_thread(retrieve_sources_detailed,
-        search_query, paper_id=scoped_paper, section=section,
-        exclude_chunks=seen_chunks,**_current_request_options(question,search_query))
+    need_search, need_reason = judge_web_search_need(question)
+    if not scoped_paper and not need_search:
+        sources, rstat = [], {"state": RETR_SKIPPED, "reason": need_reason or "本轮无需检索"}
+    else:
+        yield _sse(trace_recorder.start("local_retrieval", "retrieval", "检索本地论文库", search_query))
+        sources, rstat = await asyncio.to_thread(retrieve_sources_detailed,
+            search_query, paper_id=scoped_paper, section=section,
+            exclude_chunks=seen_chunks,**_current_request_options(question,search_query))
+        _r_state = rstat.get("state")
+        _r_status = "ok" if sources else ("error" if _r_state == RETR_ERROR else "empty")
+        _r_summary = f"命中 {len(sources)} 篇相关论文" if sources else str(rstat.get("reason") or "未命中相关文献")
+        yield _sse(trace_recorder.finish(
+            "local_retrieval", status=_r_status, summary=_r_summary, hint=str(rstat.get("hint") or "")
+        ))
     query_scoped = _query_reading_scope(rstat)
     context_text = build_context_text(sources, scoped=bool(scoped_paper) or query_scoped, local_status=rstat, question=question)
     # 检索没命中时要**说出来**。
@@ -5369,9 +5293,16 @@ async def stream_chat_response(
     slash = None if selected_skill else parse_slash_command(message)
     if slash is not None:
         cmd_name, cmd_args = slash
+        yield _sse(trace_recorder.start(f"skill_{cmd_name}", "skill", f"运行技能 /{cmd_name}", cmd_args))
         yield _sse({"type": "skill_invoked", "name": cmd_name,
                     "args": cmd_args, "ms": 0, "status": "running"})
         outcome = await asyncio.to_thread(run_slash_command, cmd_name, cmd_args)
+        yield _sse(trace_recorder.finish(
+            f"skill_{cmd_name}",
+            status="ok" if outcome["ok"] else "error",
+            summary=outcome["summary"] or outcome["error"] or ("完成" if outcome["ok"] else "执行失败"),
+            duration_ms=outcome["ms"],
+        ))
         yield _sse({
             "type": "skill_result",
             "name": outcome["name"],
@@ -5489,6 +5420,10 @@ async def stream_chat_response(
                     # 用 _plan.template 而不是 decision.name —— 低置信度时
                     # route() 判准不放行，decision.name 是 None，事件里
                     # 就会显示「待确认 · undefined」。
+                    yield _sse(trace_recorder.finish(
+                        f"workflow_{_plan.template}", kind="workflow", label=f"工作流 {_plan.template}",
+                        status="running", summary="等待用户确认参数",
+                    ))
                     yield _sse({
                         "type": "workflow_hold",
                         "plan_id": pid,
@@ -5550,6 +5485,10 @@ async def stream_chat_response(
                         "如果有步骤没跑成，必须如实说明是哪一步、为什么，"
                         "不要假装全部成功。")
                     workflow_ran = True
+                    yield _sse(trace_recorder.finish(
+                        f"workflow_{decision.name}", kind="workflow", label=f"工作流 {decision.name}",
+                        status="ok", summary=decision.reason or "已完成编排执行",
+                    ))
                 except Exception as e:
                     # 编排跑挂 → 退回普通对话，不让用户卡住
                     logger.warning("对话编排工作流执行失败 (%s): %s", decision.name, type(e).__name__)
@@ -5612,6 +5551,7 @@ async def stream_chat_response(
                 _build_effective_web_query, question,
                 project_status.get("project_id", ""), project_status.get("title", ""))
         query_details = {"query_note": query_note} if query_note else {}
+        yield _sse(trace_recorder.start("web_search", "web_search", "联网检索", effective_query))
         yield _sse({
             "type": "web_search_started", "query": effective_query,
             **({"original_query": question, **query_details} if query_note else {}),
@@ -5632,6 +5572,11 @@ async def stream_chat_response(
                     results.append(post)
                     seen_urls.add(post["url"])
             yield _sse({"type": "web_search", **web_payload, "results": results, **query_details})
+            yield _sse(trace_recorder.finish(
+                "web_search",
+                status="ok",
+                summary=f"命中 {len(results)} 条结果" + (f" · {web_payload.get('provider')}" if web_payload.get("provider") else ""),
+            ))
             if record_external:
                 recorded_web_search = _build_recorded_web_search(web_payload, results, effective_query, query_note)
         else:
@@ -5639,6 +5584,12 @@ async def stream_chat_response(
             # 「searxng 需要设 SEARXNG_URL」），丢掉它等于只说「失败了」而不说怎么修。
             # 同一个文件的 web_search_skipped 路径是带 hint 且前端真的渲染了它，
             # 两条失败路径待遇不一致。
+            yield _sse(trace_recorder.finish(
+                "web_search",
+                status="error",
+                summary=web_payload.get("error", "联网搜索失败"),
+                hint=web_payload.get("hint", ""),
+            ))
             yield _sse({
                 "type": "web_search_warning",
                 "query": effective_query,
@@ -5947,6 +5898,11 @@ async def stream_chat_response(
         extra["local_search"] = notice
     if workflow_refs:
         extra["workflows"] = workflow_refs
+    exec_trace = trace_recorder.to_list()
+    if exec_trace:
+        extra["execution_trace"] = exec_trace
+    elapsed_ms = int((time.time() - t0) * 1000)
+    extra["duration_ms"] = elapsed_ms
     extra["citation_audit"] = _citation_audit("".join(pieces) if error else reply, sources, question=question, scoped=bool(scoped_paper) or query_scoped)
     if error:
         extra.update(generation_status=failure_state(error, bool("".join(pieces).strip() or thinking_out)),
@@ -5993,7 +5949,9 @@ async def stream_chat_response(
         "session": final_session,
         "generation_provenance": provenance.snapshot(),
         **({"tool_fallback": tool_fallback} if tool_fallback else {}),
-        "elapsed_ms": int((time.time() - t0) * 1000),
+        **({"execution_trace": exec_trace} if exec_trace else {}),
+        "elapsed_ms": elapsed_ms,
+        "duration_ms": elapsed_ms,
     })
 
 
