@@ -1038,7 +1038,7 @@ def _run(pid, root, mode, max_units, allow_explore, dry_run, runner, event, plan
         if deliverables and deliverables_base.is_dir():
             try:
                 from core.quota_knowledge import sync_knowledge_index
-                sync_knowledge_index(deliverables_base, root / 'quota_knowledge.db')
+                sync_knowledge_index(deliverables_base, root / 'quota_knowledge.db', source_id=f'harvester:{pid}')
             except Exception:
                 pass
     result = dict(profile_id=pid, started_at=datetime.fromtimestamp(now).astimezone().isoformat(),

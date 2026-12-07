@@ -167,3 +167,33 @@ test('cursor-overhaul.css wraps long code blocks in preview pane and has zero !i
   assert.match(css, /\.dsh-doc-code\s*\{[^}]*white-space:\s*pre-wrap;\s*word-break:\s*break-word/);
   assert.match(css, /\.message-container\.assistant\s*>\s*\.dsh-assistant-actions\s*\{/);
 });
+
+test('DshInspector supports MiniMax/Codex source filtering, ultra_dossier chip, sync button, and fullscreen QCC', async () => {
+  const { context, document, fetchCalls, toasts } = setupEnv();
+  const qccCalls = [];
+  context.QuotaCommandCenter = { open: opts => qccCalls.push(opts) };
+
+  await context.DshInspector.setTab('deliverables');
+  const pane = document.getElementById('dsh-pane-deliverables');
+  const mmBtn = pane.querySelectorAll('[data-dsh-source]').find(n => n.dataset.dshSource === 'minimax');
+  assert.ok(mmBtn);
+  await mmBtn.emit('click');
+  assert.ok(fetchCalls.some(c => c.url.includes('/api/quota-knowledge/recent?') && c.url.includes('source=minimax')));
+
+  const ultraBtn = pane.querySelectorAll('[data-dsh-track]').find(n => n.dataset.dshTrack === 'ultra_dossier');
+  assert.ok(ultraBtn);
+  await ultraBtn.emit('click');
+  assert.ok(fetchCalls.some(c => c.url.includes('track=ultra_dossier')));
+
+  const syncBtn = pane.querySelector('[data-dsh-deliv-sync]');
+  assert.ok(syncBtn);
+  await syncBtn.emit('click');
+  await new Promise(r => setImmediate(r));
+  assert.ok(fetchCalls.some(c => c.url === '/api/quota-knowledge/sync' && c.init?.method === 'POST'));
+  assert.match(toasts.at(-1).msg, /索引同步完成/);
+
+  const fullBtn = pane.querySelector('[data-dsh-deliv-full]');
+  assert.ok(fullBtn);
+  await fullBtn.emit('click');
+  assert.deepEqual(qccCalls.map(o => ({ ...o })), [{ initialTab: 'knowledge' }]);
+});

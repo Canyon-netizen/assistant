@@ -8,11 +8,21 @@
     { id: 'workbench', label: '工作台' },
   ];
 
+  const SOURCE_FILTERS = [
+    { id: 'all', label: '全部来源' },
+    { id: 'minimax', label: 'MiniMax' },
+    { id: 'codex', label: 'Codex' },
+  ];
+
   const TRACK_FILTERS = [
     { id: 'all', label: '全部' },
-    { id: 'project_advance', label: '课题推进' },
-    { id: 'codebase_mega_audit', label: '代码审计' },
+    { id: 'ultra_dossier', label: '专题综述' },
     { id: 'project_mega_dossier', label: '30视角档案' },
+    { id: 'codebase_mega_audit', label: '代码审计' },
+    { id: 'project_advance', label: '课题推进' },
+    { id: 'deep_dive', label: '论文精读' },
+    { id: 'library_cluster', label: '文献聚类' },
+    { id: 'nightly_ingest', label: '夜间简报' },
     { id: 'divergent_ideation', label: '发散探索' },
   ];
 
@@ -76,9 +86,12 @@
   ];
 
   let activeTab = 'overview';
+  let activeSource = 'all';
   let activeTrack = 'all';
   let searchQuery = '';
   let items = [];
+  let totalCount = null;
+  let syncingIndex = false;
   let loadingList = false;
   let listError = '';
   let loadedOnce = false;
@@ -245,13 +258,17 @@
 
     if (previewDoc || loadingDoc || docError) {
       const title = previewDoc?.title || previewDoc?.rel_path || '文档预览';
+      const sourceLabel = previewDoc?.source_label || previewDoc?.sourceLabel || '';
       const trackLabel = previewDoc?.track_label || previewDoc?.trackLabel || previewDoc?.track || '';
       const relPath = previewDoc?.rel_path || previewDoc?.relPath || '';
       pane.innerHTML = `
         <div class="dsh-doc-preview">
           <div class="dsh-doc-topbar">
             <button type="button" class="dsh-doc-back" data-dsh-doc-act="back">← 返回列表</button>
-            ${trackLabel ? `<span class="dsh-deliv-badge">${escapeHtml(trackLabel)}</span>` : ''}
+            <div class="dsh-doc-badges">
+              ${sourceLabel ? `<span class="dsh-source-tag" data-source="${escapeHtml((previewDoc?.source || sourceLabel).toLowerCase())}">${escapeHtml(sourceLabel)}</span>` : ''}
+              ${trackLabel ? `<span class="dsh-deliv-badge">${escapeHtml(trackLabel)}</span>` : ''}
+            </div>
           </div>
           <div class="dsh-doc-header">
             <strong class="dsh-doc-title" title="${escapeHtml(relPath || title)}">${escapeHtml(title)}</strong>
@@ -286,6 +303,8 @@
           : items.map(doc => {
               const rel = doc.rel_path || '';
               const title = doc.title || rel || '未命名产物';
+              const sourceLabel = doc.source_label || '';
+              const sourceKey = (doc.source || sourceLabel).toLowerCase();
               const badge = doc.track_label || doc.track || '';
               const size = formatBytes(doc.size_bytes);
               const excerpt = String(doc.excerpt || '').replace(/\s+/g, ' ').trim();
@@ -293,7 +312,10 @@
                 <button type="button" class="dsh-deliv-row" data-dsh-doc-path="${escapeHtml(rel)}">
                   <div class="dsh-deliv-row-head">
                     <strong title="${escapeHtml(title)}">${escapeHtml(title)}</strong>
-                    ${badge ? `<span class="dsh-deliv-badge">${escapeHtml(badge)}</span>` : ''}
+                    <span class="dsh-doc-badges">
+                      ${sourceLabel ? `<span class="dsh-source-tag" data-source="${escapeHtml(sourceKey)}">${escapeHtml(sourceLabel)}</span>` : ''}
+                      ${badge ? `<span class="dsh-deliv-badge">${escapeHtml(badge)}</span>` : ''}
+                    </span>
                   </div>
                   ${excerpt ? `<span class="dsh-deliv-excerpt">${escapeHtml(excerpt)}</span>` : ''}
                   ${size ? `<span class="dsh-deliv-meta">${escapeHtml(size)}</span>` : ''}
@@ -301,9 +323,22 @@
               `;
             }).join('');
 
+    const countText = Number.isFinite(totalCount) ? `共 ${totalCount.toLocaleString()} 篇` : '';
     pane.innerHTML = `
       <div class="dsh-deliv-controls">
-        <input type="search" id="dsh-deliv-search" class="dsh-deliv-search" placeholder="搜索研究报告、代码审计或正文…" aria-label="搜索产物" value="${escapeHtml(searchQuery)}">
+        <input type="search" id="dsh-deliv-search" class="dsh-deliv-search" placeholder="搜索 MiniMax / Codex 研究报告、审计或正文…" aria-label="搜索产物" value="${escapeHtml(searchQuery)}">
+        <div class="dsh-deliv-bar">
+          <div class="dsh-deliv-sources" role="group" aria-label="产物来源">
+            ${SOURCE_FILTERS.map(f => `
+              <button type="button" class="dsh-deliv-chip${activeSource === f.id ? ' is-active' : ''}" data-dsh-source="${f.id}">${escapeHtml(f.label)}</button>
+            `).join('')}
+          </div>
+          <div class="dsh-deliv-bar-actions">
+            ${countText ? `<span class="dsh-deliv-count">${escapeHtml(countText)}</span>` : ''}
+            <button type="button" class="v2-quick-btn" data-dsh-deliv-sync="true"${syncingIndex ? ' disabled' : ''}>${syncingIndex ? '同步中…' : '同步'}</button>
+            <button type="button" class="v2-quick-btn" data-dsh-deliv-full="true">全屏</button>
+          </div>
+        </div>
         <div class="dsh-deliv-filters" role="group" aria-label="产物分类">
           ${TRACK_FILTERS.map(f => `
             <button type="button" class="dsh-deliv-chip${activeTrack === f.id ? ' is-active' : ''}" data-dsh-track="${f.id}">${escapeHtml(f.label)}</button>
@@ -355,6 +390,7 @@
     const q = searchQuery.trim();
     const params = new URLSearchParams();
     params.set('limit', q ? '25' : '30');
+    if (activeSource !== 'all') params.set('source', activeSource);
     if (activeTrack !== 'all') params.set('track', activeTrack);
     let url = '/api/quota-knowledge/recent?' + params.toString();
     if (q) {
@@ -367,7 +403,9 @@
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
       if (controller?.signal?.aborted) return;
-      items = Array.isArray(data?.items) ? data.items : [];
+      const list = Array.isArray(data?.items) ? data.items : (Array.isArray(data?.results) ? data.results : []);
+      items = list;
+      totalCount = Number.isFinite(data?.total) ? data.total : (q ? list.length : totalCount);
       loadedOnce = true;
     } catch (err) {
       if (err?.name === 'AbortError') return;
@@ -601,6 +639,23 @@
         searchTimer = setTimeout(refreshDeliverables, 250);
       });
       pane.addEventListener('click', event => {
+        const sourceBtn = event.target?.closest?.('[data-dsh-source]');
+        if (sourceBtn) {
+          activeSource = sourceBtn.dataset.dshSource;
+          previewDoc = null;
+          refreshDeliverables();
+          return;
+        }
+        const syncBtn = event.target?.closest?.('[data-dsh-deliv-sync]');
+        if (syncBtn) {
+          syncDeliverablesIndex();
+          return;
+        }
+        const fullBtn = event.target?.closest?.('[data-dsh-deliv-full]');
+        if (fullBtn) {
+          window.QuotaCommandCenter?.open?.({ initialTab: 'knowledge' });
+          return;
+        }
         const trackBtn = event.target?.closest?.('[data-dsh-track]');
         if (trackBtn) {
           activeTrack = trackBtn.dataset.dshTrack;
@@ -671,6 +726,27 @@
     return overview;
   }
 
+  async function syncDeliverablesIndex() {
+    if (syncingIndex) return;
+    syncingIndex = true;
+    if (activeTab === 'deliverables' && !previewDoc) renderDeliverablesPane();
+    try {
+      const resp = await fetch('/api/quota-knowledge/sync', { method: 'POST' });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      window.ResearchShell?.toast?.(
+        `索引同步完成（新增 ${data?.added ?? 0}，更新 ${data?.updated ?? 0}）`,
+        'success',
+      );
+      await refreshDeliverables();
+    } catch (err) {
+      window.ResearchShell?.toast?.('同步索引失败：' + (err?.message || err), 'warn');
+    } finally {
+      syncingIndex = false;
+      if (activeTab === 'deliverables' && !previewDoc) renderDeliverablesPane();
+    }
+  }
+
   function init() {
     if (initialized) return;
     initialized = true;
@@ -690,7 +766,8 @@
     exportDocument,
     exportSessionAs,
     refreshDeliverables,
-    getState: () => ({ activeTab, activeTrack, searchQuery, items: [...items], previewDoc }),
+    syncDeliverablesIndex,
+    getState: () => ({ activeTab, activeSource, activeTrack, totalCount, searchQuery, items: [...items], previewDoc }),
   });
 
   if (document.readyState === 'loading') {

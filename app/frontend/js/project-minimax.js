@@ -110,7 +110,16 @@
             ${s.doc ? `
               <div class="pro-title">${esc(s.doc.title || s.docPath)}</div>
               <p class="pro-desc">${esc(s.doc.rel_path || s.docPath)}</p>
-              <pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:460px;overflow:auto;margin-top:8px;font-size:12.5px;line-height:1.55;">${esc(s.doc.body)}</pre>
+              ${typeof window.DshInspector?.exportDocument === 'function' ? `
+                <div class="pro-actions" style="margin:6px 0;">
+                  <button type="button" class="pro-ack-btn" data-pm-export="docx">Word</button>
+                  <button type="button" class="pro-ack-btn" data-pm-export="tex">LaTeX</button>
+                  <button type="button" class="pro-ack-btn" data-pm-export="pptx">PPT</button>
+                </div>
+              ` : ''}
+              ${typeof window.Chat?.md === 'function'
+                ? `<div class="rp-minimax-md message-content">${window.Chat.md(s.doc.body)}</div>`
+                : `<pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:460px;overflow:auto;margin-top:8px;font-size:12.5px;line-height:1.55;">${esc(s.doc.body)}</pre>`}
             ` : `<p class="pro-desc">${s.docLoading ? '正在读取文档正文…' : '点击左侧任意简报或档案即可在此阅读全文。'}</p>`}
           </section>
         </div>
@@ -207,6 +216,19 @@
     if (!container.dataset.minimaxBound) {
       container.dataset.minimaxBound = '1';
       container.addEventListener('click', event => {
+        const expBtn = event.target.closest('[data-pm-export]');
+        if (expBtn) {
+          const st = getState();
+          if (st?.doc) {
+            window.DshInspector?.exportDocument?.(
+              st.doc.title || st.docPath || 'MiniMax产物',
+              st.doc.body || '',
+              expBtn.dataset.pmExport,
+              'MiniMax 课题推进',
+            );
+          }
+          return;
+        }
         const docBtn = event.target.closest('[data-pm-doc]');
         if (docBtn) return openDoc(docBtn.dataset.pmDoc);
         const btn = event.target.closest('[data-pm-action]');
