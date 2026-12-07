@@ -6005,7 +6005,7 @@ const Chat = (() => {
     if (persist && typeof fetch === 'function') {
       try {
         fetch('/settings', {
-          method: 'PUT',
+          method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ chat_send_during_stream: next }),
         }).catch(() => {});
