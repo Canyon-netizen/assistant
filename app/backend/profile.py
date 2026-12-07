@@ -96,6 +96,7 @@ _GENERAL_FIELDS = frozenset(
         "language",
         "auto_start",
         "minimize_to_tray",
+        "chat_send_during_stream",
     }
 )
 _LLM_FIELDS = frozenset(

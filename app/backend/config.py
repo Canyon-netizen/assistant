@@ -65,6 +65,7 @@ if HAS_PYDANTIC:
         skip_update_version: str = ""
         server_port: int = 7860
         auto_find_free_port: bool = False
+        chat_send_during_stream: str = "queue"   # queue / steer
 
     class LLMSettings(_BM):
         """LLM 设置 (A-023-1)。"""
@@ -167,6 +168,7 @@ else:
         skip_update_version: str = ""
         server_port: int = 7860
         auto_find_free_port: bool = False
+        chat_send_during_stream: str = "queue"
 
     @dataclass
     class LLMSettings:  # type: ignore
@@ -369,6 +371,11 @@ def apply_flat_updates(payload):
             if not ok_auto:
                 raise ValueError("auto_find_free_port 必须为布尔值")
             payload = {**payload, "auto_find_free_port": coerced_auto}
+        if "chat_send_during_stream" in payload:
+            raw_send_mode = str(payload["chat_send_during_stream"] or "").strip().lower()
+            if raw_send_mode not in {"queue", "steer"}:
+                raise ValueError("chat_send_during_stream 必须为 queue 或 steer")
+            payload = {**payload, "chat_send_during_stream": raw_send_mode}
         candidate = copy.deepcopy(config)
         changes = []
         for key, value in payload.items():

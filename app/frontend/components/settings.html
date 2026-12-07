@@ -1183,6 +1183,15 @@
           </div>
         </div>
 
+        <div class="setting-section-title">对话交互</div>
+        <div class="setting-row" data-keywords="发送 排队 引导 中断 队列 对话 queue steer">
+          <label>回复生成中发送消息</label>
+          <div class="radio-group">
+            <label><input type="radio" name="settings-send-during-stream" value="queue" checked> 排队（等当前回复完成后自动发送）</label>
+            <label><input type="radio" name="settings-send-during-stream" value="steer"> 引导（立即中断当前回复并按新指令继续）</label>
+          </div>
+        </div>
+
         <div class="setting-section-title">本地服务</div>
         <div class="setting-row" data-keywords="本地服务 端口 port 7860 空闲端口 监听端口 server port">
           <label for="settings-server-port">本地网站端口</label>

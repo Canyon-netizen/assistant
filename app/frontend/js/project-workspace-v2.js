@@ -26,6 +26,7 @@
   })[c]);
 
   let currentTab = 'chat';
+  let allProjectsRequested = false;
   let minimaxSummaryByProject = {};
   let minimaxFetchedAt = 0;
   let pendingArxivId = '';
@@ -67,7 +68,9 @@
     if (tabKey === 'brainstorm') return window.BrainstormStudio?.open?.();
     const project = activeProject();
     if (!project) return;
+    allProjectsRequested = false;
     currentTab = tabKey;
+    document.getElementById('view-projects')?.classList?.remove?.('is-project-advanced');
     renderProjectBar();
     try {
       if (tabKey === 'chat') {
@@ -120,15 +123,24 @@
     return bar;
   }
 
+  function syncFocusedProjectView(view, project) {
+    const viewEl = document.getElementById('view-projects');
+    if (!viewEl?.classList) return;
+    const focused = view === 'projects' && Boolean(project) && !allProjectsRequested;
+    if (focused) viewEl.classList.add('is-project-focused');
+    else viewEl.classList.remove('is-project-focused');
+  }
+
   function renderProjectBar() {
     const bar = ensureProjectBar();
     if (!bar) return;
     const project = activeProject();
+    const view = document.body?.dataset?.activeView || '';
+    syncFocusedProjectView(view, project);
     if (!project) {
       bar.hidden = true;
       return;
     }
-    const view = document.body?.dataset?.activeView || '';
     const hideOnGlobal = ['home', 'papers', 'files', 'skills', 'history', 'proactive', 'discovery', 'brainstorm'].includes(view);
     bar.hidden = hideOnGlobal || (view === 'chat' && window.ProjectChat?.getProjectId?.() !== project.id);
     if (bar.hidden) return;
@@ -507,7 +519,16 @@
   function init() {
     refreshAll();
     refreshMinimaxProgress();
+    const allProjectsBtn = document.getElementById('act-projects');
+    if (allProjectsBtn && !allProjectsBtn._v2AllBound) {
+      allProjectsBtn._v2AllBound = true;
+      allProjectsBtn.addEventListener('click', () => {
+        allProjectsRequested = true;
+        document.getElementById('view-projects')?.classList?.remove?.('is-project-focused');
+      });
+    }
     window.addEventListener('ra:project-changed', () => {
+      allProjectsRequested = false;
       refreshAll();
       refreshMinimaxProgress();
     });

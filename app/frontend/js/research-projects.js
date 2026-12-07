@@ -341,13 +341,45 @@
     const activeProjects=projects.filter(p=>p.status==='active');
     const archivedProjects=projects.filter(p=>p.status==='archived');
     const pill=p=>`<button type="button" data-rp-action="select" data-pid="${esc(p.id)}" aria-pressed="${p.id===selected}"${pending?' disabled':''}>${p.pinned?'📌 ':''}${esc(p.title)}${p.status==='archived'?'（已归档）':''}${p.id===selected?' · 当前':''}</button>`;
-    host.innerHTML=`<div class="pro-desc">保存研究目标，安排计划，关联文献与任务。</div>
+    const focusedTasksHtml = detail ? (detail.tasks?.length
+      ? detail.tasks.map(t => {
+          const title = t.task?.title || t.title_at_link || '未命名任务';
+          const status = t.state === 'available' ? (TASKS[t.task?.task_status] || '待办') : '待确认';
+          return `<div class="rp-focused-task"><span>${esc(title)}</span><span class="rp-focused-task-status">${esc(status)}</span></div>`;
+        }).join('')
+      : '<p class="pro-desc">暂无关联任务 — 可直接让 AI 拆解下一步研究任务。</p>') : '';
+    const focusedOverviewHtml = detail ? `
+      <div id="rp-focused-overview" class="rp-focused-overview">
+        <div class="rp-focused-head">
+          <div>
+            <h3>研究目标与任务</h3>
+            ${detail.workspace_dir ? `<p class="pro-desc">工作目录：<code>${esc(detail.workspace_dir)}</code></p>` : ''}
+          </div>
+          <div class="pro-actions">
+            <button type="button" class="shell-button" data-rp-focused-ai="goals"${disabled ? ' disabled' : ''}>让 AI 梳理目标与任务</button>
+            <button type="button" class="v2-quick-btn" data-rp-focused-toggle="advanced">手动编辑</button>
+          </div>
+        </div>
+        <div class="rp-focused-card">
+          <div class="rp-focused-label">当前目标</div>
+          <p class="rp-focused-objective">${detail.objective ? esc(detail.objective) : '尚未设置研究目标，可直接让 AI 帮你梳理。'}</p>
+        </div>
+        <div class="rp-focused-card">
+          <div class="rp-focused-label">本课题任务（${detail.tasks?.length || 0}）</div>
+          <div class="rp-focused-tasks">${focusedTasksHtml}</div>
+        </div>
+      </div>
+    ` : '';
+    host.innerHTML=`<div class="rp-workbench-chrome">
+      <div class="pro-desc">保存研究目标，安排计划，关联文献与任务。</div>
       <div class="pro-actions"><button type="button" id="rp-new"${pending?' disabled':''}>＋ 新建项目</button><button type="button" id="rp-refresh"${pending?' disabled':''}>重新读取</button></div>
       <div role="status" id="rp-message" class="pro-desc">${esc(message)}</div>
       <div class="pro-actions">${activeProjects.map(pill).join('')||(known&&!archivedProjects.length?'<p>尚未创建科研项目。</p>':known?'':'<p>项目列表尚未确认。</p>')}</div>
       ${archivedProjects.length?`<details class="rp-archived-fold"${archived?' open':''}><summary>已归档项目 (${archivedProjects.length})</summary><div class="pro-actions">${archivedProjects.map(pill).join('')}</div></details>`:''}
+      </div>
       ${detail?`<div class="rp-section-tabs" role="tablist" aria-label="课题内容">${Object.entries(SECTIONS).map(([key,label])=>`<button type="button" role="tab" id="rp-tab-${key}" aria-controls="rp-section-${key}" data-rp-section-link="${key}">${label}</button>`).join('')}</div>`:''}
       <section id="rp-section-overview" data-rp-section="overview" role="tabpanel" aria-labelledby="rp-tab-overview">
+      ${focusedOverviewHtml}
       ${detail?.status==='active'?`<div class="rp-ai-copilot-bar" role="group" aria-label="AI 课题参谋">
         <strong>✨ AI 课题参谋</strong>
         <div class="shell-ai-actions">
@@ -372,13 +404,13 @@
         ${detail?.status==='active'?`<button type="button" class="pro-ack-btn" id="rp-fork-btn" aria-controls="rp-fork-form" aria-expanded="${!!fork?.open}"${pending?' disabled':''}>分拆新课题</button>`:''}
         </div></form>`:selected?'<p>项目详情不可用，请重新读取；不会用空目标覆盖。</p>':''}
       ${detail?.status==='active'?forkPanel(fork):''}
-      ${detail?`<div class="pro-actions"><button type="button" id="rp-chat"${pending||archived?' disabled':''}>开始课题会话</button><button type="button" id="rp-design"${pending||archived?' disabled':''}>用课题背景生成方案</button></div>
-        <p class="pro-desc">使用已保存的目标创建独立会话，每轮读取最新目标。目标会随请求发送给当前配置的模型；云端模型也会收到。任务仍需单独确认执行。</p>
+      ${detail?`<div class="rp-legacy-footer"><div class="pro-actions"><button type="button" id="rp-chat"${pending||archived?' disabled':''}>开始课题会话</button><button type="button" id="rp-design"${pending||archived?' disabled':''}>用课题背景生成方案</button></div>
+        <p class="pro-desc">使用已保存的目标创建独立会话，每轮读取最新目标。目标会随请求发送给当前配置的模型；云端模型也会收到。任务仍需单独确认执行。</p></div>
 `:''}
       ${detail?'<section id="rp-directions"></section>':''}
       </section>
       ${detail?`        <section id="rp-section-plans" data-rp-section="plans" role="tabpanel" aria-labelledby="rp-tab-plans"><section id="rp-plans"></section></section>
-        <section id="rp-section-papers" data-rp-section="papers" role="tabpanel" aria-labelledby="rp-tab-papers"><section id="rp-papers"></section></section>
+        <section id="rp-section-papers" data-rp-section="papers" role="tabpanel" aria-labelledby="rp-tab-papers"><div class="rp-focused-papers-bar"><h3>本课题文献架</h3><div class="pro-actions"><button type="button" class="shell-button" data-rp-focused-ai="papers">让 AI 整理与检索文献</button><button type="button" class="v2-quick-btn" data-rp-focused-toggle="advanced">高级文献操作</button></div></div><section id="rp-papers"></section></section>
         <section id="rp-section-tasks" data-rp-section="tasks" role="tabpanel" aria-labelledby="rp-tab-tasks">
         <h3>关联的科研任务 · ${detail.tasks.length} 项</h3><p class="pro-desc">可关联已有任务，也可确认行动计划创建任务；执行前仍需核对参数，产物沿运行详情读取。归档保留所有关联。</p>
         <select id="rp-task"${pending||archived?' disabled':''}><option value="">选择已有科研任务</option>${choices.filter(t=>!detail.tasks.some(x=>x.task_id===t.id)).map(t=>`<option value="${esc(t.id)}">${esc(t.title)}</option>`).join('')}</select>
@@ -561,6 +593,21 @@
     if(id==='rp-link'&&detail) {
       const tid=el('task').value;if(!validId(tid)){message='请先选择实际任务。';return paint();}
       return mutate(()=>request(API+'/'+selected+'/tasks','PUT',{task_id:tid,revision:detail.revision}),p=>{if(drafts.has(selected))drafts.get(selected).revision=p.revision;return read();});
+    }
+    const focusedToggle = event.target?.closest?.('[data-rp-focused-toggle]');
+    if (focusedToggle) {
+      document.getElementById('view-projects')?.classList?.toggle?.('is-project-advanced');
+      return;
+    }
+    const focusedAi = event.target?.closest?.('[data-rp-focused-ai]');
+    if (focusedAi && detail) {
+      const kind = focusedAi.dataset.rpFocusedAi;
+      const prompt = kind === 'papers'
+        ? `请基于课题「${detail.title}」的当前文献架与研究目标，帮我梳理已有文献空白、推荐值得补入的论文并给出阅读优先级。`
+        : `请帮我梳理课题「${detail.title}」的研究目标、关键里程碑和下一步可执行任务清单。`;
+      await window.ProjectContext?.enterProjectChat?.(detail.id);
+      window.useSuggestion?.(prompt);
+      return;
     }
     if(!target)return;
     if(target.dataset.rpAction==='select'){remember();explicitNew=false;activeSection='overview';selected=target.dataset.pid;detail=null;message='';window.ProjectContext?.setActive?.(selected,{phase:'overview',silent:true});return read();}

@@ -14,6 +14,15 @@ const Chat = (() => {
   let abortController = null;
   let currentAiMsg = null;
   let currentView = 'chat';
+  const SEND_MODE_KEY = 'ra_send_during_stream_v1';
+  let _sendDuringStreamMode = (() => {
+    try { return localStorage.getItem(SEND_MODE_KEY) === 'steer' ? 'steer' : 'queue'; }
+    catch (_) { return 'queue'; }
+  })();
+  let _pendingSendQueue = [];
+  let _streamRunSeq = 0;
+  let _manualStopFlag = false;
+  const _steeredRunTokens = new Set();
   const defaultEmptyState = document.getElementById?.('empty-state')?.outerHTML || '';
   let sessionScopeReady = true, sessionLoad = 0;
 
@@ -5596,6 +5605,7 @@ const Chat = (() => {
       window.ProjectChat.showScope(null,'loading');
     }
     currentSessionId = id;
+    clearSendQueue();
     _resetInputHistory(true);   // 换会话 → 输入历史跟着换（范围限定为本会话）
     // 新建会话可以保留停靠的工作区，历史入口仍切到聊天视图。
     const keepWorkspace = arguments[1] === true;
@@ -5739,6 +5749,7 @@ const Chat = (() => {
       const sessionId = data.session?.id || data.id || null;
       const keepWorkspace = !!globalThis.window?.CopilotDrawer?.isOpen?.();
       currentSessionId = sessionId;
+      clearSendQueue();
       if (sessionId) {
         if (!await loadSession(sessionId, keepWorkspace)) return;   // loadSession 里会清空输入历史
       } else {
@@ -5960,7 +5971,202 @@ const Chat = (() => {
     finally { _suppressNavReset = false; }
   }
 
-  async function sendMessage(retryRequest = null) {
+  function getSendDuringStreamMode() {
+    return _sendDuringStreamMode === 'steer' ? 'steer' : 'queue';
+  }
+
+  function _syncStreamSubmitVisibility() {
+    const sub = el('btn-stream-submit');
+    if (!sub) return;
+    const hasText = Boolean((el('input')?.value || '').trim());
+    sub.hidden = !(isStreaming && hasText);
+    const steer = getSendDuringStreamMode() === 'steer';
+    sub.textContent = steer ? '引导 ↪' : '排队 ↑';
+    sub.title = steer ? '立即中断当前回复并按新指令继续' : '加入发送队列，等当前回复完成后自动发送';
+  }
+
+  function setSendDuringStreamMode(mode, { persist = true } = {}) {
+    const next = mode === 'steer' ? 'steer' : 'queue';
+    _sendDuringStreamMode = next;
+    try { localStorage.setItem(SEND_MODE_KEY, next); } catch (_) {}
+    const pill = el('composer-stream-mode-btn');
+    if (pill) {
+      pill.dataset.mode = next;
+      pill.textContent = next === 'steer' ? '引导' : '排队';
+      pill.title = next === 'steer'
+        ? '生成中发送：引导模式（点击切换为排队）'
+        : '生成中发送：排队模式（点击切换为引导）';
+      pill.setAttribute('aria-pressed', String(next === 'steer'));
+    }
+    _syncStreamSubmitVisibility();
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('ra:send-mode-changed', { detail: { mode: next } }));
+    }
+    if (persist && typeof fetch === 'function') {
+      try {
+        fetch('/settings', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chat_send_during_stream: next }),
+        }).catch(() => {});
+      } catch (_) {}
+    }
+    return next;
+  }
+
+  function renderSendQueue() {
+    const wrap = el('composer')?.querySelector?.('.composer-wrap')
+      || document.querySelector?.('#composer .composer-wrap');
+    const input = el('input');
+    if (!wrap || !input || typeof document.createElement !== 'function') return;
+    let host = el('chat-send-queue');
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'chat-send-queue';
+      host.className = 'chat-send-queue';
+      host.setAttribute('aria-live', 'polite');
+      if (wrap.insertBefore) wrap.insertBefore(host, input);
+      else wrap.appendChild?.(host);
+      host.addEventListener('click', (e) => {
+        const steerBtn = e.target?.closest?.('[data-queue-steer]');
+        if (steerBtn) {
+          steerNow(steerBtn.dataset.queueSteer);
+          return;
+        }
+        const rmBtn = e.target?.closest?.('[data-queue-remove]');
+        if (rmBtn) {
+          const rmId = rmBtn.dataset.queueRemove;
+          _pendingSendQueue = _pendingSendQueue.filter(item => item.id !== rmId);
+          renderSendQueue();
+        }
+      });
+    }
+    if (!_pendingSendQueue.length) {
+      host.hidden = true;
+      host.innerHTML = '';
+      return;
+    }
+    host.hidden = false;
+    host.innerHTML = `
+      <div class="chat-send-queue-head">排队中 (${_pendingSendQueue.length})</div>
+      <div class="chat-send-queue-list">
+        ${_pendingSendQueue.map(item => `
+          <div class="chat-send-queue-item" data-queue-id="${escapeHtml(item.id)}">
+            <span class="chat-send-queue-text" title="${escapeHtml(item.raw)}">${escapeHtml(item.raw)}</span>
+            <button type="button" class="chat-send-queue-act" data-queue-steer="${escapeHtml(item.id)}" title="立即中断当前回复并发送此消息">立即引导</button>
+            <button type="button" class="chat-send-queue-rm" data-queue-remove="${escapeHtml(item.id)}" aria-label="移出队列" title="移出队列">×</button>
+          </div>
+        `).join('')}
+      </div>
+    `;
+  }
+
+  function clearSendQueue() {
+    if (!_pendingSendQueue.length && !el('chat-send-queue')) return;
+    _pendingSendQueue = [];
+    renderSendQueue();
+  }
+
+  function _abortForSteer() {
+    if (!isStreaming) return;
+    _steeredRunTokens.add(_streamRunSeq);
+    if (abortController) abortController.abort();
+    isStreaming = false;
+    if (currentAiMsg) {
+      currentAiMsg.classList.remove('thinking');
+      if (!currentAiMsg.querySelector?.('.message-steered')) {
+        const meta = document.createElement('div');
+        meta.className = 'message-meta message-steered';
+        meta.textContent = '↪ 已中途引导 · 转向新指令';
+        currentAiMsg.appendChild(meta);
+      }
+    }
+  }
+
+  function _handleInStreamSend(raw) {
+    const attachLine = attachmentContext();
+    const text = !attachLine ? raw : /^\/skill\s/.test(raw) ? `${raw}\n${attachLine}` : `${attachLine}\n${raw}`;
+    const mode = getSendDuringStreamMode();
+    if (mode === 'steer') {
+      _abortForSteer();
+      return { proceed: true, text };
+    }
+    const item = {
+      id: 'q_' + Date.now() + '_' + Math.random().toString(16).slice(2, 8),
+      raw,
+      text,
+      attachLine,
+      sessionId: currentSessionId || null,
+    };
+    _pendingSendQueue.push(item);
+    const input = el('input');
+    if (input) { input.value = ''; input.style.height = 'auto'; }
+    if (_attachments.length) { _attachments.length = 0; _renderAttachments(); }
+    renderSendQueue();
+    _syncStreamSubmitVisibility();
+    toast(`已加入发送队列（第 ${_pendingSendQueue.length} 条）`, 'info');
+    return { proceed: false };
+  }
+
+  function _drainPendingQueue() {
+    if (_manualStopFlag || !_pendingSendQueue.length) return;
+    const next = _pendingSendQueue[0];
+    if (next.sessionId && currentSessionId && next.sessionId !== currentSessionId) return;
+    _pendingSendQueue.shift();
+    renderSendQueue();
+    setTimeout(() => sendMessage(null, next), 0);
+  }
+
+  function steerNow(itemIdOrText) {
+    if (!itemIdOrText) return false;
+    let payload = null;
+    const idx = _pendingSendQueue.findIndex(item => item.id === itemIdOrText);
+    if (idx >= 0) {
+      payload = _pendingSendQueue.splice(idx, 1)[0];
+      renderSendQueue();
+    } else if (typeof itemIdOrText === 'string' && itemIdOrText.trim()) {
+      const raw = itemIdOrText.trim();
+      payload = { id: 'steer_now', raw, text: raw, attachLine: '', sessionId: currentSessionId || null };
+    }
+    if (!payload) return false;
+    if (isStreaming) _abortForSteer();
+    return sendMessage(null, payload);
+  }
+
+  function mountStreamModeControls() {
+    if (typeof document.createElement !== 'function') return;
+    const footerLeft = el('composer')?.querySelector?.('.composer-footer')?.querySelector?.('.left')
+      || document.querySelector?.('#composer .composer-footer .left');
+    if (footerLeft && !el('composer-stream-mode-btn')) {
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      pill.id = 'composer-stream-mode-btn';
+      pill.className = 'composer-stream-mode-btn';
+      pill.addEventListener('click', () => {
+        setSendDuringStreamMode(getSendDuringStreamMode() === 'steer' ? 'queue' : 'steer');
+      });
+      footerLeft.appendChild(pill);
+    }
+    const sendBtn = el('btn-send');
+    if (sendBtn?.parentNode && !el('btn-stream-submit')) {
+      const sub = document.createElement('button');
+      sub.type = 'button';
+      sub.id = 'btn-stream-submit';
+      sub.className = 'composer-stream-submit';
+      sub.hidden = true;
+      sub.addEventListener('click', () => sendMessage());
+      if (sendBtn.parentNode.insertBefore) sendBtn.parentNode.insertBefore(sub, sendBtn);
+      else sendBtn.parentNode.appendChild?.(sub);
+    }
+    const input = el('input');
+    if (input && !input._streamSubmitBound) {
+      input._streamSubmitBound = true;
+      input.addEventListener('input', _syncStreamSubmitVisibility);
+    }
+    setSendDuringStreamMode(getSendDuringStreamMode(), { persist: false });
+  }
+
+  async function sendMessage(retryRequest = null, queuedPayload = null) {
     const input = el('input');
     if (!input) { toast('输入框未就绪', 'error'); return; }
     if(!sessionScopeReady){toast('会话范围尚未确认，请重新打开会话。','error');return false;}
@@ -5968,12 +6174,27 @@ const Chat = (() => {
         || retryRequest.retry.index !== _viewMessages.length - 1)) {
       toast('会话已改变，请重新打开最新回复', 'error'); return false;
     }
-    const raw = retryRequest ? retryRequest.message : (input.value || '').trim();
-    if (!raw || isStreaming) return;
+    if (retryRequest && isStreaming) return false;
+    const raw = retryRequest
+      ? retryRequest.message
+      : queuedPayload
+        ? queuedPayload.raw
+        : (input.value || '').trim();
+    if (!raw) return;
+    if (!retryRequest && !queuedPayload && isStreaming) {
+      if (typeof _handleInStreamSend === 'function') {
+        const res = _handleInStreamSend(raw);
+        if (!res?.proceed) return false;
+      } else {
+        return;
+      }
+    }
     _pushInputHistory(raw);   // 存的是用户原文，不含附件提示行
     // 附件提示行拼在正文前面:消息气泡里能看到"这次到底带上了什么"
-    const attachLine = retryRequest ? '' : attachmentContext();
-    const text = !attachLine ? raw : /^\/skill\s/.test(raw) ? `${raw}\n${attachLine}` : `${attachLine}\n${raw}`;
+    const attachLine = retryRequest ? '' : (queuedPayload ? (queuedPayload.attachLine || '') : attachmentContext());
+    const text = queuedPayload
+      ? queuedPayload.text
+      : (!attachLine ? raw : /^\/skill\s/.test(raw) ? `${raw}\n${attachLine}` : `${attachLine}\n${raw}`);
 
     if (currentView !== 'chat' && !globalThis.window?.CopilotDrawer?.isOpen?.()) setActivity('chat');
 
@@ -5996,15 +6217,20 @@ const Chat = (() => {
 
     if (!retryRequest) {
       appendMessage({ role: 'user', content: text, ts: new Date() });
-      input.value = ''; input.style.height = 'auto';
-      if (_attachments.length) { _attachments.length = 0; _renderAttachments(); }
+      if (!queuedPayload) {
+        input.value = ''; input.style.height = 'auto';
+        if (_attachments.length) { _attachments.length = 0; _renderAttachments(); }
+      }
     }
 
+    const myRunToken = (typeof _streamRunSeq === 'number') ? (++_streamRunSeq) : 0;
+    if (typeof _manualStopFlag === 'boolean') _manualStopFlag = false;
     currentAiMsg = renderAssistantMessage('', new Date(), true);
     el('messages').appendChild(currentAiMsg);
     scrollToBottom();
     isStreaming = true;
     showStopButton();
+    if (typeof _syncStreamSubmitVisibility === 'function') _syncStreamSubmitVisibility();
 
     // 选路由:统一走 /api/chat/stream(SSE) — 流式逐段渲染,体验是 ChatGPT 那种打字机
     // 不再使用旧的 /api/chat/sessions/{id}/messages(那个端点现在只追加消息,不会生成回复)
@@ -6259,7 +6485,7 @@ const Chat = (() => {
         currentAiMsg.appendChild(renderToolBlockNotice(parsed.tools));
       }
       if (currentAiMsg) _highlightCodeBlocks(currentAiMsg);
-      if (currentAiMsg && fullText) injectAssistantActions(currentAiMsg, fullText);
+      if (currentAiMsg && fullText && typeof injectAssistantActions === 'function') injectAssistantActions(currentAiMsg, fullText);
       // 深度思考块（插正文最前）。思考不在正文里，正则那条路看不到它。
       if (streamThinking && currentAiMsg) renderThinking(currentAiMsg, streamThinking);
       // G-016 来源卡。
@@ -6311,6 +6537,10 @@ const Chat = (() => {
       }
       return retryAccepted;
     } catch (e) {
+      if (typeof _steeredRunTokens !== 'undefined' && _steeredRunTokens.has(myRunToken)) {
+        _steeredRunTokens.delete(myRunToken);
+        return typeof retryAccepted !== 'undefined' && retryAccepted;
+      }
       if (isUserAbort(e)) {
         // ⚠ 用户**主动**停止，不是故障。三件事一件都不做：
         //   ① **不覆写 `.message-content`** —— 已经流出来的正文是用户
@@ -6338,15 +6568,19 @@ const Chat = (() => {
       }
       return typeof retryAccepted !== 'undefined' && retryAccepted;
     } finally {
-      if (currentAiMsg?.querySelector('.thinking-live')) {
-        renderLiveThinking(currentAiMsg, streamThinking, { live: false });
+      if (typeof _streamRunSeq !== 'number' || myRunToken === _streamRunSeq) {
+        if (currentAiMsg?.querySelector('.thinking-live')) {
+          renderLiveThinking(currentAiMsg, streamThinking, { live: false });
+        }
+        if (currentAiMsg?.querySelector('.harness-trace')) settleInterruptedToolTrace(currentAiMsg);
+        isStreaming = false;
+        currentAiMsg = null;
+        abortController = null;
+        showSendButton();
+        if (typeof _syncStreamSubmitVisibility === 'function') _syncStreamSubmitVisibility();
+        refreshHealth();  // 回复结束后立即读取生成观测，不等下一次轮询。
+        if (typeof _drainPendingQueue === 'function') _drainPendingQueue();
       }
-      if (currentAiMsg?.querySelector('.harness-trace')) settleInterruptedToolTrace(currentAiMsg);
-      isStreaming = false;
-      currentAiMsg = null;
-      abortController = null;
-      showSendButton();
-      refreshHealth();  // 回复结束后立即读取生成观测，不等下一次轮询。
     }
   }
 
@@ -6489,6 +6723,7 @@ const Chat = (() => {
   }
 
   function stopMessage() {
+    _manualStopFlag = true;
     if (abortController) abortController.abort();
     isStreaming = false;
     if (currentAiMsg) {
@@ -6501,6 +6736,7 @@ const Chat = (() => {
       currentAiMsg.appendChild(meta);
     }
     showSendButton();
+    _syncStreamSubmitVisibility();
   }
 
   // ============ 状态栏 ============
@@ -6572,6 +6808,9 @@ const Chat = (() => {
     // chat
     loadSessions, loadSession, loadMessages: renderMessages,
     sendMessage, stopMessage, refreshHealth, invalidateConfigState,
+    getSendDuringStreamMode, setSendDuringStreamMode,
+    getSendQueue: () => _pendingSendQueue.slice(),
+    clearSendQueue, steerNow, mountStreamModeControls,
     createNewSession, openExploration, toggleHistory,
     deleteSession, appendMessage, renderMessages,
     // A-036 消息编辑。导出而不是只留内部：papers.js 与 chat.js 是两个 IIFE，
@@ -6997,6 +7236,8 @@ document.addEventListener('DOMContentLoaded', () => {
   Chat.syncReasoningSeg();
   Chat.syncUltraBtn();
   Chat.syncConfigPill();
+  Chat.mountStreamModeControls?.();
+  document.addEventListener?.('ra:assembled', () => Chat.mountStreamModeControls?.());
 
   // 输入历史 ↑/↓
   // 同样必须带 Chat. 前缀（理由见上面那段注释）。

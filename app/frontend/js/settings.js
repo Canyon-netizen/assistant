@@ -188,6 +188,12 @@ async function loadSettingsToUI() {
     if (fontSizeEl) fontSizeEl.value = s.font_size || 'medium';
     const fontFamilyEl = document.getElementById('settings-font-family');
     if (fontFamilyEl) fontFamilyEl.value = s.font_family || 'system';
+    const sendMode = s.chat_send_during_stream === 'steer' ? 'steer' : 'queue';
+    document.querySelectorAll('input[name="settings-send-during-stream"]').forEach(r => {
+      r.checked = (r.value === sendMode);
+    });
+    try { localStorage.setItem('ra_send_during_stream_v1', sendMode); } catch (_) {}
+    window.Chat?.setSendDuringStreamMode?.(sendMode, { persist: false });
 
     // 本地服务端口
     const serverPortEl = document.getElementById('settings-server-port');
@@ -485,6 +491,7 @@ async function saveSettings() {
   const accent = document.getElementById('settings-accent')?.value || 'blue';
   const fontSize = document.getElementById('settings-font-size')?.value || 'medium';
   const fontFamily = document.getElementById('settings-font-family')?.value || 'system';
+  const sendDuringStream = document.querySelector('input[name="settings-send-during-stream"]:checked')?.value === 'steer' ? 'steer' : 'queue';
   const ollamaModel = document.getElementById('settings-ollama-model')?.value || '';
   const llmUrl = document.getElementById('settings-llm-url')?.value || '';
   const llmKey = readTypedLLMKey();
@@ -533,6 +540,7 @@ async function saveSettings() {
     llm_model: llmModel,
     context_window: contextWindow,
     provider,
+    chat_send_during_stream: sendDuringStream,
     // ── 推理档位 ──
     reasoning_mode: getReasoningSegValue(),
     effort_base_max_tokens: (function () {
@@ -929,6 +937,12 @@ function initRealtimeSettings() {
           setServerPortStatus(next ? '已开启：端口被占用时启动将自动寻找空闲端口' : '已关闭：启动将固定使用上方设置的端口', 'ok');
         }
       });
+      return;
+    }
+    if (el.name === 'settings-send-during-stream' && el.checked) {
+      const next = el.value === 'steer' ? 'steer' : 'queue';
+      updateSetting('general', 'chat_send_during_stream', next);
+      window.Chat?.setSendDuringStreamMode?.(next, { persist: false });
       return;
     }
     // 主题单选
@@ -1817,6 +1831,7 @@ async function testCurrentLLMConfig() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         provider,
+    chat_send_during_stream: sendDuringStream,
         base_url: baseUrl,
         api_key: keyToTest,
         model,

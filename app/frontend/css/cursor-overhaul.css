@@ -2195,5 +2195,213 @@ dialog.ah-dialog::backdrop { opacity: 1; }
   line-height: 1.6;
 }
 
+/* 单侧栏极简：未展开预览时不在顶栏常驻右侧开关 */
+body.overview-collapsed #workspace-overview-toggle {
+  display: none;
+}
+
+/* 生成中发送模式：排队 / 引导 切换胶囊、队列条与中途发送按钮 */
+.composer-stream-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 0.5px solid var(--cursor-hairline);
+  background: var(--bg-input);
+  color: var(--fg-dim);
+  font: 500 11.5px/1 var(--font-ui);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color var(--cursor-motion), color var(--cursor-motion), background var(--cursor-motion);
+}
+.composer-stream-mode-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--fg-strong);
+}
+.composer-stream-mode-btn[data-mode="steer"] {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.composer-stream-submit {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 0.5px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font: 600 11.5px/1 var(--font-ui);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.composer-stream-submit[hidden] {
+  display: none;
+}
+.chat-send-queue {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 10px;
+  margin-bottom: 4px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--bg-input);
+  border: 0.5px solid var(--cursor-hairline);
+  font-size: 12px;
+}
+.chat-send-queue[hidden] {
+  display: none;
+}
+.chat-send-queue-head {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg-dim);
+}
+.chat-send-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.chat-send-queue-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.chat-send-queue-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+}
+.chat-send-queue-act,
+.chat-send-queue-rm {
+  flex: 0 0 auto;
+  border: 0.5px solid var(--cursor-hairline);
+  background: var(--bg-elevated);
+  color: var(--fg-dim);
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.chat-send-queue-act:hover {
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.chat-send-queue-rm:hover {
+  color: var(--error);
+}
+
+/* 聚焦单项目视图：只展示当前项目，隐藏其他项目和冗余表单 */
+.rp-focused-overview,
+.rp-focused-papers-bar {
+  display: none;
+}
+#view-projects.is-project-focused .shell-page-head,
+#view-projects.is-project-focused #research-discovery-workbench,
+#view-projects.is-project-focused .p0-audit,
+#view-projects.is-project-focused .rp-workbench-chrome,
+#view-projects.is-project-focused .rp-section-tabs {
+  display: none;
+}
+#view-projects.is-project-focused .rp-focused-overview {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+#view-projects.is-project-focused .rp-focused-papers-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+#view-projects.is-project-focused .rp-focused-papers-bar h3 {
+  margin: 0;
+  font-size: 15px;
+  color: var(--fg-strong);
+}
+#view-projects.is-project-focused:not(.is-project-advanced) #rp-section-overview > :is(.rp-ai-copilot-bar, #rp-playbooks, #rp-form, #rp-fork-form, #rp-directions, .rp-legacy-footer) {
+  display: none;
+}
+#view-projects.is-project-focused:not(.is-project-advanced) #rp-papers > :is(h3, .pp-material-selection, .pp-meeting-bridge, #pp-meeting, #pp-matrix),
+#view-projects.is-project-focused:not(.is-project-advanced) #rp-papers > p.pro-desc:first-of-type {
+  display: none;
+}
+.rp-focused-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.rp-focused-head h3 {
+  margin: 0;
+  font-size: 16px;
+  color: var(--fg-strong);
+}
+.rp-focused-card {
+  padding: 12px 14px;
+  border-radius: var(--dsw-radius-md);
+  border: 0.5px solid var(--cursor-hairline);
+  background: var(--bg-elevated);
+}
+.rp-focused-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg-dim);
+  margin-bottom: 6px;
+}
+.rp-focused-objective {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--fg);
+  white-space: pre-wrap;
+}
+.rp-focused-tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rp-focused-task {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--bg-input);
+  font-size: 12.5px;
+}
+.rp-focused-task-status {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+
+/* 修复课题产物与任务卡片的 .pro-item 横向挤压问题 */
+#research-project-workbench .pro-item {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#rp-minimax-reader {
+  overflow-x: auto;
+  min-width: 0;
+}
+#rp-minimax-reader table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+}
+
+
 
 
