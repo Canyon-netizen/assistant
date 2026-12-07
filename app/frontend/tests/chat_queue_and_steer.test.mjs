@@ -18,6 +18,11 @@ test('settings.html 与 cursor-overhaul.css 包含单侧栏、队列/引导与�
   assert.match(overhaulCss, /body\.overview-collapsed\s+#workspace-overview-toggle\s*\{\s*display:\s*none;/);
   assert.match(overhaulCss, /#view-projects\.is-project-focused\s+\.rp-workbench-chrome/);
   assert.match(overhaulCss, /#research-project-workbench\s+\.pro-item\s*\{[^}]*display:\s*block/);
+  assert.match(overhaulCss, /#composer\s+\.ag-composer-bar\s+#ag-composer-plus\s*\{\s*display:\s*none;/);
+  assert.match(overhaulCss, /\.composer-footer\s*>\s*\.right\s+#v2-perm-wrap/);
+  assert.match(overhaulCss, /\.composer-footer\s*>\s*\.right\s+\.v2-perm-menu\s*\{[^}]*right:\s*0/);
+  assert.match(overhaulCss, /\.papers-cmd-icon\s+svg/);
+  assert.match(overhaulCss, /#view-skills:has\(#ra-asset-studio-host\)\s*>\s*details\.panel-body\s*\{\s*display:\s*none;/);
 });
 
 function createChatHarness() {
@@ -191,12 +196,11 @@ function createChatHarness() {
   return { ctx, document, storage, requests, sseResolvers, toasts };
 }
 
-test('Chat 排队模式：生成中发送进队列并在完成后自动发送；手动停止不自动续发', async () => {
+test('Chat 排队模式：底栏不额外塞入排队按钮，生成中发送进队列并在完成后自动发送；手动停止不自动续发', async () => {
   const h = createChatHarness();
   const input = h.document.getElementById('input');
-  const pill = h.document.getElementById('composer-stream-mode-btn');
-  assert.ok(pill);
-  assert.equal(pill.textContent, '排队');
+  assert.equal(h.document.getElementById('composer-stream-mode-btn'), null, '排队设置放在设置页，底栏不重复占位');
+  assert.equal(h.ctx.Chat.getSendDuringStreamMode(), 'queue');
 
   // 第 1 条消息进入流式生成
   input.value = '第一个问题';
@@ -237,13 +241,11 @@ test('Chat 排队模式：生成中发送进队列并在完成后自动发送；
   assert.equal(h.ctx.Chat.getSendQueue().length, 0);
 });
 
-test('Chat 引导模式：生成中发送立即中断当前回复并发送新指令，且旧流 finally 不覆盖新流状态', async () => {
+test('Chat 引导模式：通过 setSendDuringStreamMode 切到引导后立即中断当前回复并发送新指令，且旧流 finally 不覆盖新流状态', async () => {
   const h = createChatHarness();
   const input = h.document.getElementById('input');
-  const pill = h.document.getElementById('composer-stream-mode-btn');
-  await pill.emit('click');
+  h.ctx.Chat.setSendDuringStreamMode('steer', { persist: false });
   assert.equal(h.ctx.Chat.getSendDuringStreamMode(), 'steer');
-  assert.equal(pill.textContent, '引导');
 
   input.value = '初始问题';
   const p1 = h.ctx.Chat.sendMessage();
@@ -325,4 +327,76 @@ test('research-projects.js 渲染当前课题专属目标与任务卡片，并�
   assert.ok(toggleBtn);
   await toggleBtn.emit('click');
   assert.ok(viewProjects.className.includes('is-project-advanced'));
+});
+
+test('AgentPermissions 优先挂载到 .composer-footer .right，与左侧模型选择分离', async () => {
+  const doc = new Element('document');
+  doc.readyState = 'complete';
+  doc.body = new Element('body');
+  doc.innerHTML = '<body><div id="composer"><div class="composer-wrap"><div class="composer-footer"><div class="left"><button id="config-pill"></button></div><div class="right"><button id="token-counter"></button><button id="btn-send"></button></div></div></div></div></body>';
+  doc.createElement = tag => new Element(tag);
+  doc.getElementById = id => doc.querySelector('#' + id);
+  const win = {
+    document: doc,
+    console,
+    addEventListener() {},
+    localStorage: { getItem: () => null, setItem() {} },
+    fetch: async () => ({ ok: true, json: async () => ({ status: 'ok', policy: { default_mode: 'smart' }, cli_mappings: {}, hard_redlines: [], recent_audit: [] }) }),
+  };
+  win.window = win;
+  vm.runInNewContext(read('../js/agent-permissions.js'), win);
+  await new Promise(r => setImmediate(r));
+  const right = doc.querySelector('.right');
+  const left = doc.querySelector('.left');
+  assert.ok(right.querySelector('#v2-perm-wrap'), '权限胶囊应挂载在输入框右侧');
+  assert.equal(left.querySelector('#v2-perm-wrap'), null, '权限胶囊不应和左侧模型放在一起');
+});
+
+test('papers.js 斜杠菜单为快捷工具与技能渲染 SVG 图标并支持执行快捷工具', async () => {
+  const doc = new Element('document');
+  doc.readyState = 'complete';
+  doc.innerHTML = '<body><textarea id="input"></textarea><div id="papers-cmd"><ul id="papers-cmd-list"></ul></div><button id="web-search-toggle"></button><button id="btn-attach"></button></body>';
+  doc.getElementById = id => doc.querySelector('#' + id);
+  let webClicks = 0;
+  const webToggle = doc.getElementById('web-search-toggle');
+  webToggle.addEventListener('click', () => { webClicks += 1; });
+  webToggle.click = () => webToggle.emit('click');
+  const win = {
+    document: doc,
+    console,
+    Event: class { constructor(type, opt = {}) { this.type = type; this.bubbles = !!opt.bubbles; } },
+    fetch: async url => {
+      if (url.startsWith('/api/skills/list')) return { ok: true, json: async () => ({ skills: [{ name: 'arxiv_search', category: 'research' }] }) };
+      return { ok: true, json: async () => ({}) };
+    },
+  };
+  win.window = win;
+  const ctx = vm.createContext({
+    ...win,
+    document: doc,
+    setTimeout,
+    clearTimeout,
+    URLSearchParams,
+    AbortController,
+  });
+  ctx.window = ctx;
+  vm.runInContext(read('../js/papers.js'), ctx);
+  const input = doc.getElementById('input');
+  input.focus = () => {};
+  input.dispatchEvent = e => input.emit(e.type, e);
+  input.value = '/';
+  input.dispatchEvent(new ctx.Event('input'));
+  await new Promise(r => setTimeout(r, 20));
+  const cmdList = doc.getElementById('papers-cmd-list');
+  const html = cmdList.innerHTML;
+  assert.ok(cmdList.querySelector('.papers-cmd-svg'));
+  assert.match(html, /\/web/);
+  assert.match(html, /\/attach/);
+
+  input.value = '/web';
+  input.dispatchEvent(new ctx.Event('input'));
+  const enterEv = { type: 'keydown', key: 'Enter', preventDefault() {}, stopImmediatePropagation() {}, stopPropagation() {} };
+  input.dispatchEvent(enterEv);
+  assert.equal(webClicks, 1);
+  assert.equal(input.value, '');
 });

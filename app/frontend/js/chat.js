@@ -5605,8 +5605,8 @@ const Chat = (() => {
       window.ProjectChat.showScope(null,'loading');
     }
     currentSessionId = id;
-    clearSendQueue();
     _resetInputHistory(true);   // 换会话 → 输入历史跟着换（范围限定为本会话）
+    if (typeof clearSendQueue === 'function') clearSendQueue();
     // 新建会话可以保留停靠的工作区，历史入口仍切到聊天视图。
     const keepWorkspace = arguments[1] === true;
     if (!keepWorkspace) setActivity('chat');
@@ -5749,7 +5749,12 @@ const Chat = (() => {
       const sessionId = data.session?.id || data.id || null;
       const keepWorkspace = !!globalThis.window?.CopilotDrawer?.isOpen?.();
       currentSessionId = sessionId;
-      clearSendQueue();
+      if (typeof clearSendQueue === 'function') clearSendQueue();
+      const inputEl = typeof el === 'function' ? el('input') : null;
+      if (inputEl && String(inputEl.value || '').trim() === '我想探索下面这个问题，请提出可验证的假设和备选方向：') {
+        inputEl.value = '';
+        if (inputEl.style) inputEl.style.height = 'auto';
+      }
       if (sessionId) {
         if (!await loadSession(sessionId, keepWorkspace)) return;   // loadSession 里会清空输入历史
       } else {
@@ -6135,18 +6140,6 @@ const Chat = (() => {
 
   function mountStreamModeControls() {
     if (typeof document.createElement !== 'function') return;
-    const footerLeft = el('composer')?.querySelector?.('.composer-footer')?.querySelector?.('.left')
-      || document.querySelector?.('#composer .composer-footer .left');
-    if (footerLeft && !el('composer-stream-mode-btn')) {
-      const pill = document.createElement('button');
-      pill.type = 'button';
-      pill.id = 'composer-stream-mode-btn';
-      pill.className = 'composer-stream-mode-btn';
-      pill.addEventListener('click', () => {
-        setSendDuringStreamMode(getSendDuringStreamMode() === 'steer' ? 'queue' : 'steer');
-      });
-      footerLeft.appendChild(pill);
-    }
     const sendBtn = el('btn-send');
     if (sendBtn?.parentNode && !el('btn-stream-submit')) {
       const sub = document.createElement('button');
@@ -6181,6 +6174,7 @@ const Chat = (() => {
         ? queuedPayload.raw
         : (input.value || '').trim();
     if (!raw) return;
+    _pushInputHistory(raw);   // 存的是用户原文，不含附件提示行
     if (!retryRequest && !queuedPayload && isStreaming) {
       if (typeof _handleInStreamSend === 'function') {
         const res = _handleInStreamSend(raw);
@@ -6189,7 +6183,6 @@ const Chat = (() => {
         return;
       }
     }
-    _pushInputHistory(raw);   // 存的是用户原文，不含附件提示行
     // 附件提示行拼在正文前面:消息气泡里能看到"这次到底带上了什么"
     const attachLine = retryRequest ? '' : (queuedPayload ? (queuedPayload.attachLine || '') : attachmentContext());
     const text = queuedPayload

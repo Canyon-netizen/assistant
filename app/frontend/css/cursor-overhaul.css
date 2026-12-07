@@ -2402,6 +2402,80 @@ body.overview-collapsed #workspace-overview-toggle {
   border-collapse: collapse;
 }
 
+/* 隐藏「+ 工具」按钮：改由输入 / 直接调出带图标工具与技能菜单 */
+#composer .ag-composer-bar #ag-composer-plus {
+  display: none;
+}
+
+/* 权限胶囊放在输入框右下区域，与左侧模型选择彻底分离 */
+.composer-footer > .right #v2-perm-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.composer-footer > .right .v2-perm-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 0.5px solid var(--cursor-hairline);
+  background: var(--bg-input);
+  color: var(--fg-dim);
+  font: 500 11.5px/1 var(--font-ui);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.composer-footer > .right .v2-perm-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--fg-strong);
+}
+.composer-footer > .right .v2-perm-menu {
+  left: auto;
+  right: 0;
+}
+
+/* 斜杠菜单图标与紧凑行排版 */
+#papers-cmd-list .papers-cmd-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 10px;
+  border-radius: var(--dsw-radius-sm);
+}
+.papers-cmd-icon {
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  border: 0.5px solid var(--cursor-hairline);
+  color: var(--fg-dim);
+}
+.papers-cmd-icon svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.papers-cmd-item.sel .papers-cmd-icon {
+  color: var(--accent-ink);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  background: var(--accent-soft);
+}
+
+/* 能力中心去重：AssetStudio 已接管时隐藏底部重复的常用技能折叠区 */
+#view-skills:has(#ra-asset-studio-host) > details.panel-body {
+  display: none;
+}
+
+
 
 
 

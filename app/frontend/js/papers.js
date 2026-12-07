@@ -160,6 +160,7 @@
   //   renderSkillCatsHtml 的 tooltip 现算，写死过一次（见那里）。
   var CATEGORY_ORDER = ['research', 'code', 'data', 'math', 'office', 'finance', 'media', 'network'];
   var CATEGORY_LABEL = {
+    tool: '快捷工具', local_skill: '本地技能',
     research: '科研', code: '代码', data: '数据', math: '数学',
     office: '办公', finance: '金融', media: '影音', network: '网络'
   };
@@ -784,8 +785,130 @@
     query: '',
     ready: false,        // skills/list 是否已拿到
     error: '',           // skills/list 拉取失败时的真实原因（不静默转圈）
-    catalog: null        // 合并后的候选池（= 后端注册表，说明懒加载）
+    catalog: null,       // 合并后的候选池（= 后端注册表，说明懒加载）
+    localSkills: [],     // 已发布并授权的本地 /skill 资产
+    localLoaded: false
   };
+
+  var SLASH_ICON_PATHS = {
+    attach: '<path d="m16.5 7.5-7.6 7.6a2.3 2.3 0 0 0 3.3 3.3l8-8a4.2 4.2 0 0 0-6-6l-8.2 8.2a6 6 0 0 0 8.5 8.5l6.5-6.5"/>',
+    web: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a13 13 0 0 1 0 18M12 3a13 13 0 0 0 0 18"/>',
+    ccf: '<circle cx="12" cy="8.8" r="5.3"/><path d="M8.7 13.2 7.5 21l4.5-2.3 4.5 2.3-1.2-7.8"/>',
+    ultra: '<path d="M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7Z"/>',
+    academic: '<path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3M8 14h8"/>',
+    multi: '<circle cx="6.5" cy="6" r="2.2"/><circle cx="17.5" cy="8" r="2.2"/><circle cx="6.5" cy="18" r="2.2"/><path d="M6.5 8.2v7.6M17.5 10.2c0 3.2-2.2 5.3-8.8 5.6"/>',
+    skills: '<path d="M13.2 2.8 4.8 13.2h6.3L10 21.2l9.2-11h-6.4Z"/>',
+    research: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/>',
+    code: '<path d="m8 9-4 3 4 3M16 9l4 3-4 3M13 6l-2 12"/>',
+    data: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+    math: '<path d="M4 12h4l3 7 4-14h5"/>',
+    office: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
+    media: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-5-5L5 20"/>',
+    network: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/>',
+    finance: '<path d="M3 17l6-6 4 4 8-8M17 7h4v4"/>',
+    local_skill: '<path d="M13.2 2.8 4.8 13.2h6.3L10 21.2l9.2-11h-6.4Z"/>',
+    tool: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4l-5.6 5.6a1.5 1.5 0 1 0 2.1 2.1l5.6-5.6a4 4 0 0 0 5.4-5.4l-2.3 2.3-2.1-2.1z"/>'
+  };
+
+  function slashIconSvg(item) {
+    var key = (item && item.icon) || (item && item.kind === 'composer_tool' && item.name) || (item && item.category) || 'research';
+    var paths = SLASH_ICON_PATHS[key] || SLASH_ICON_PATHS.research;
+    return '<svg class="papers-cmd-svg" viewBox="0 0 24 24" aria-hidden="true">' + paths + '</svg>';
+  }
+
+  function buildComposerTools() {
+    if (typeof document === 'undefined' || !document || !document.getElementById) return [];
+    var tools = [];
+    var attachBtn = document.getElementById('btn-attach');
+    if (attachBtn) {
+      tools.push({
+        name: 'attach', category: 'tool', kind: 'composer_tool', icon: 'attach',
+        desc: '上传本地附件（PDF / 代码 / 文档）', infoState: 'ok', infoDesc: '上传本地附件（PDF / 代码 / 文档）',
+        run: function () { if (typeof window.attachFiles === 'function') window.attachFiles(); else attachBtn.click(); }
+      });
+    }
+    var webBtn = document.getElementById('web-search-toggle');
+    if (webBtn) {
+      var webOn = Boolean(webBtn.checked) || webBtn.getAttribute?.('aria-checked') === 'true' || webBtn.classList?.contains?.('mode-active');
+      var webDesc = '开关联网检索（当前：' + (webOn ? '已开启' : '未开启') + '）';
+      tools.push({
+        name: 'web', category: 'tool', kind: 'composer_tool', icon: 'web',
+        desc: webDesc, infoState: 'ok', infoDesc: webDesc,
+        run: function () { webBtn.click(); }
+      });
+    }
+    var ccfBtn = document.getElementById('ccf-only-toggle');
+    if (ccfBtn) {
+      var ccfOn = ccfBtn.dataset?.on === '1' || ccfBtn.getAttribute?.('aria-checked') === 'true';
+      var ccfDesc = '开关只看 CCF A 类顶会顶刊（当前：' + (ccfOn ? '已开启' : '未开启') + '）';
+      tools.push({
+        name: 'ccf', category: 'tool', kind: 'composer_tool', icon: 'ccf',
+        desc: ccfDesc, infoState: 'ok', infoDesc: ccfDesc,
+        run: function () { if (typeof window.toggleCcfOnly === 'function') window.toggleCcfOnly(); else ccfBtn.click(); }
+      });
+    }
+    var ultraBtn = document.getElementById('btn-ultra');
+    if (ultraBtn) {
+      var ultraOn = ultraBtn.dataset?.on === '1' || ultraBtn.getAttribute?.('aria-checked') === 'true';
+      var ultraDesc = '开关 Ultra 深度推理模式（当前：' + (ultraOn ? '已开启' : '未开启') + '）';
+      tools.push({
+        name: 'ultra', category: 'tool', kind: 'composer_tool', icon: 'ultra',
+        desc: ultraDesc, infoState: 'ok', infoDesc: ultraDesc,
+        run: function () { ultraBtn.click(); }
+      });
+    }
+    var acadEl = document.getElementById('chat-academic-plugins');
+    if (acadEl) {
+      tools.push({
+        name: 'academic', category: 'tool', kind: 'composer_tool', icon: 'academic',
+        desc: '打开学术插件指令集（审稿 / 引用 / 润色）', infoState: 'ok', infoDesc: '打开学术插件指令集（审稿 / 引用 / 润色）',
+        run: function () { acadEl.open = true; }
+      });
+    }
+    var multiBtn = document.getElementById('btn-multi-option');
+    if (multiBtn && typeof window.MultiOptionStudio?.open === 'function') {
+      tools.push({
+        name: 'multi', category: 'tool', kind: 'composer_tool', icon: 'multi',
+        desc: '打开多方案生成与对比选择工作台', infoState: 'ok', infoDesc: '打开多方案生成与对比选择工作台',
+        run: function () { window.MultiOptionStudio.open(); }
+      });
+    }
+    var skillsBtn = document.getElementById('act-skills');
+    if (skillsBtn && typeof window.setActivity === 'function') {
+      tools.push({
+        name: 'skills', category: 'tool', kind: 'composer_tool', icon: 'skills',
+        desc: '打开能力中心查看全部技能与资产', infoState: 'ok', infoDesc: '打开能力中心查看全部技能与资产',
+        run: function () { window.setActivity('skills'); }
+      });
+    }
+    return tools;
+  }
+
+  function loadLocalSkillAssets() {
+    if (typeof window === 'undefined') return;
+    try {
+      var assets = window.AssetStudio?.getState?.()?.assets;
+      if (!Array.isArray(assets)) return;
+      _state.localSkills = assets
+        .filter(function (a) {
+          return a && a.kind === 'skill' && a.lifecycle_state === 'published' && a.enabled === true && a.authorized === true;
+        })
+        .map(function (a) {
+          var desc = String(a.description || a.name || a.asset_id);
+          return {
+            name: 'skill ' + a.asset_id,
+            category: 'local_skill',
+            kind: 'local_skill',
+            icon: 'local_skill',
+            desc: desc,
+            infoDesc: desc,
+            infoState: 'ok',
+            inputs: null,
+            requiredParams: null
+          };
+        });
+    } catch (_) {}
+  }
 
   function dom() {
     if (_el.ready) return _el;
@@ -879,7 +1002,16 @@
       loadCatalogIntoState();
       return;
     }
-    var hits = filterSkills(catalog(), _state.query, MAX_SUGGESTIONS);
+    var tools = buildComposerTools();
+    var local = Array.isArray(_state.localSkills) ? _state.localSkills : [];
+    var hits;
+    if (!String(_state.query || '').trim()) {
+      var remain = Math.max(0, MAX_SUGGESTIONS - tools.length - local.length);
+      var skillHits = remain > 0 ? filterSkills(catalog(), '', remain) : [];
+      hits = tools.concat(local).map(function (it) { return { item: it, score: 900 }; }).concat(skillHits);
+    } else {
+      hits = filterSkills(tools.concat(local, catalog()), _state.query, MAX_SUGGESTIONS);
+    }
     _state.items = hits.map(function (h) { return h.item; });
     if (_state.index >= _state.items.length) _state.index = 0;
     paint();
@@ -891,6 +1023,7 @@
    * 统一走 loadSkills()，避免两处各拉一次、各自算一遍 catalog。
    */
   function loadCatalogIntoState() {
+    loadLocalSkillAssets();
     loadSkills(false);
   }
 
@@ -919,6 +1052,7 @@
         ? ' · 必填 ' + it.requiredParams.join(' / ') : '';
       html += '<li class="papers-cmd-item' + (i === _state.index ? ' sel' : '') + '"' +
         ' data-i="' + i + '" role="option" aria-selected="' + (i === _state.index ? 'true' : 'false') + '">' +
+        '<span class="papers-cmd-icon" aria-hidden="true">' + slashIconSvg(it) + '</span>' +
         '<span class="papers-cmd-name">/' + esc(it.name) + '</span>' +
         '<span class="papers-cmd-desc">' + esc(desc) + esc(rp) + '</span>' +
         '<span class="papers-cmd-cat">' + esc(categoryLabel(it.category)) + '</span>' +
@@ -983,7 +1117,7 @@
     }
   }
 
-  /** Enter / Tab：把 `/partial` 换成 `/name `，光标停在末尾。 */
+  /** Enter / Tab / 点击：执行快捷工具或把 `/partial` 换成 `/name `，光标停在末尾。 */
   function applySelection() {
     var d = dom();
     var it = _state.items[_state.index];
@@ -991,11 +1125,29 @@
     var v = d.input.value;
     var at = v.indexOf('/');
     if (at === -1) return false;
+    if (it.kind === 'composer_tool' && typeof it.run === 'function') {
+      d.input.value = v.slice(0, at).trimEnd();
+      d.input.dispatchEvent(new Event('input', { bubbles: true }));
+      closePalette();
+      try { it.run(); } catch (_) {}
+      d.input.focus();
+      return true;
+    }
     d.input.value = v.slice(0, at) + '/' + it.name + ' ';
     d.input.dispatchEvent(new Event('input', { bubbles: true }));
     d.input.focus();
     closePalette();
     return true;
+  }
+
+  function onListMousedown(e) {
+    var li = e.target && e.target.closest ? e.target.closest('.papers-cmd-item') : null;
+    if (!li) return;
+    var i = Number(li.getAttribute('data-i'));
+    if (!isFinite(i)) return;
+    e.preventDefault();
+    _state.index = i;
+    applySelection();
   }
 
   /**
@@ -7830,7 +7982,10 @@ if (m.state === 'busy') {
     // 覆盖"本文件被挪到 head 且没有 defer"这种不合规的引用方式。
     bindComposer();
     var d = dom();
-    if (d.list) d.list.addEventListener('mouseover', onListMouseover);
+    if (d.list) {
+      d.list.addEventListener('mouseover', onListMouseover);
+      d.list.addEventListener('mousedown', onListMousedown);
+    }
     if (d.palette) {
       // 显隐一律走行内 style（首帧显式写死 none，不依赖任何 CSS 规则）
       d.palette.style.display = 'none';

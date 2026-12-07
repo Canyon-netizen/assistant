@@ -131,10 +131,20 @@
 
   function mountComposerControl() {
     const composer = document.getElementById('composer');
+    const footerRight = composer?.querySelector?.('.composer-footer')?.querySelector?.('.right')
+      || document.querySelector?.('#composer .composer-footer .right');
     const footerLeft = composer?.querySelector?.('.composer-footer')?.querySelector?.('.left')
       || document.querySelector?.('#composer .composer-footer .left');
-    if (!footerLeft || typeof document.createElement !== 'function') return false;
+    const targetHost = footerRight || footerLeft;
+    if (!targetHost || typeof document.createElement !== 'function') return false;
     let wrap = document.getElementById('v2-perm-wrap');
+    const attach = node => {
+      if (typeof targetHost.insertBefore === 'function') {
+        targetHost.insertBefore(node, targetHost.firstChild || null);
+      } else {
+        targetHost.appendChild(node);
+      }
+    };
     if (!wrap) {
       wrap = document.createElement('div');
       wrap.id = 'v2-perm-wrap';
@@ -143,11 +153,7 @@
         <button type="button" id="v2-perm-pill" class="v2-perm-pill" aria-haspopup="menu" aria-expanded="false"></button>
         <div id="v2-perm-menu" class="v2-perm-menu" role="menu" hidden></div>
       `;
-      if (typeof footerLeft.insertBefore === 'function') {
-        footerLeft.insertBefore(wrap, footerLeft.firstChild || null);
-      } else {
-        footerLeft.appendChild(wrap);
-      }
+      attach(wrap);
 
       wrap.addEventListener('click', event => {
         const pill = event.target?.closest?.('#v2-perm-pill');
@@ -181,6 +187,8 @@
           renderComposerControl();
         }
       });
+    } else if (wrap.parentNode !== targetHost) {
+      attach(wrap);
     }
     renderComposerControl();
     return true;

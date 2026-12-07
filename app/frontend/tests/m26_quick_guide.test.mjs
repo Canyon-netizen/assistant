@@ -663,7 +663,7 @@ test('每次打开指南时读取并格式化新建科研对话的生效快捷�
 
 test('确认静态接入、语义样式与 LF 换行契约', async () => {
   assert.match(html, /src="\/static\/js\/settings-search\.js" defer><\/script>\s*<script src="\/static\/js\/quick-guide\.js" defer><\/script>\s*<script src="\/static\/js\/app\.js" defer>/);
-  assert.match(html, /id="input"\s+placeholder="输入你的问题，或用 \/ 查找技能"/);
+  assert.match(html, /id="input"\s+placeholder="输入你的问题，或输入 \/ 调出工具与技能"/);
   const h = harness();
   await start(h);
   const css = h.el('ra-guide-styles').textContent;

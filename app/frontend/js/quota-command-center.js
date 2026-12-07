@@ -321,6 +321,8 @@
       .qcc-results { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
       #quota-command-modal .qcc-results button { display: block; width: 100%; text-align: start; overflow-wrap: anywhere; }
       .qcc-reader pre, .qcc-dispatch pre { max-height: 360px; overflow: auto; }
+      .qcc-md { max-height: 440px; overflow: auto; font-size: 12.5px; line-height: 1.6; padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-input); }
+      .qcc-md table { width: max-content; min-width: 100%; border-collapse: collapse; }
       #quota-command-modal summary { cursor: pointer; color: var(--fg-strong); }
       #quota-command-modal details:not(.qcc-policy-fold)[open] summary { margin-bottom: 10px; }
       @container qcc (max-width: 760px) {
@@ -732,7 +734,9 @@
     reader.innerHTML = doc ? `<div class="qcc-stack">
       <strong>${escapeHtml(doc.title || state.docPath)}</strong>
       ${empty(doc.rel_path || state.docPath)}
-      <pre tabindex="0">${escapeHtml(doc.body)}</pre>
+      ${typeof window.Chat?.md === 'function'
+        ? `<div class="qcc-md message-content">${window.Chat.md(doc.body || '')}</div>`
+        : `<pre tabindex="0">${escapeHtml(doc.body)}</pre>`}
       </div>` : empty('选择检索结果打开文档。');
   }
 

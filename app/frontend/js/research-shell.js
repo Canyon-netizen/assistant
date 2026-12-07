@@ -837,7 +837,7 @@
     controls.insertBefore(plus, controls.firstChild);
     controls.append(config, configPanel, menu);
     bar.querySelector('.left').replaceWith(controls);
-    window.Chat?.mountStreamModeControls?.();
+    window.AgentPermissions?.mountComposerControl?.();
     wrap.insertBefore(badges, bar);
     toolbar.hidden = true;
     bar.classList.add('ag-composer-bar');
