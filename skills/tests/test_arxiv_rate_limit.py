@@ -3,7 +3,7 @@
 
 ## 抓到的现场
 
-`scripts/arxiv_pull.py` 在 22:53 与 22:57 两次报：
+`scripts/papers/arxiv_pull.py` 在 22:53 与 22:57 两次报：
 
     ⚠ 检索式 'retrieval augmented generation' 失败：RuntimeError:
       arXiv 请求失败：共尝试 3 次…最后一次错误 **TimeoutError**:

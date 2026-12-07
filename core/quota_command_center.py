@@ -860,7 +860,7 @@ def build_flush_dispatch_plan(pool_id, state, projects):
 
 
 def _daemon_script():
-    return paths.resource_root() / "scripts" / "minimax_quota_daemon.py"
+    return paths.resource_root() / "scripts" / "quota" / "minimax_quota_daemon.py"
 
 
 def _daemon_script_supports_nightly() -> bool:
@@ -945,7 +945,7 @@ def _daemon_pid(pid):
 
 
 def _nightly_ingest_script() -> Path:
-    return paths.resource_root() / "scripts" / "nightly_paper_ingest.py"
+    return paths.resource_root() / "scripts" / "quota" / "nightly_paper_ingest.py"
 
 
 def _nightly_ingest_pid(pid) -> bool:

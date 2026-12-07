@@ -171,7 +171,7 @@ def _verdict(node: str, timeout: int = 60) -> str:
 
     ⚖⚠ **超时不是判决** ⇒ ⇒ 「超时」与「跳过」一样表示**判不了**
     ⇒ ⇒ 守卫 D3 把它们判红（因为「没检查」与「检查了、没有」必须长得不一样）
-    ⇒ ⇒ ⚖ 但探针（`scripts/probe_ledger_debt_criteria.py`）会把超时**放宽**：
+    ⇒ ⇒ ⚖ 但探针（`scripts/probes/probe_ledger_debt_criteria.py`）会把超时**放宽**：
     那条前端判据要 **110 s**（172 条 .mjs）⇒ ⇒ 60 s 的默认预算会把它误判成「超时」。
     """
     env = dict(os.environ)

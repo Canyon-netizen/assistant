@@ -24,13 +24,13 @@
 ## 本守卫的纪律
 
 ⚖⚖ **① 尺子住在产品之外**：
-   测量走 `scripts/structure_snapshot.py` —— 它住在**工具区**，
+   测量走 `scripts/release/structure_snapshot.py` —— 它住在**工具区**，
    **不在** `app/` / `core/` / `indexer/` / `db/` 的产品路径上
    ⇒ **产品的 bug 不会连带改坏这把尺子**。
    ⚖ 那个模块里**不调** `db/fts_shape.py`（产品那份）—— 形状由它自己读 DDL 判。
 
 ⚖⚖ **② 同一个量只有一个测量点**：
-   守卫与刷新脚本 `scripts/update_structure_snapshot.py` **共用**上面那一个模块
+   守卫与刷新脚本 `scripts/release/update_structure_snapshot.py` **共用**上面那一个模块
    ⇒ 两边不会各算一份而分叉。
 
 ⚖⚖ **③ 判据的两端要来自不同来源**：
@@ -58,7 +58,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 #: ⚖ **尺子**（住在产品之外；守卫与刷新脚本共用这一份 ⇒ 不会各算一份而分叉）
-from scripts.structure_snapshot import (  # noqa: E402
+from scripts.release.structure_snapshot import (  # noqa: E402
     FIELDS,
     KNOWN_SHAPES,
     libraries,
@@ -245,14 +245,14 @@ def test_现状记录里有脚下那一份库(measured, record) -> None:
     """⚖⚠ **脚下那一份还没被量过 ⇒ 跳过并说清楚**（⛔ 不是「绿」）。
 
     ⚖ 这是**有意**的：新机器 / 新库上，守卫不会假装自己知道
-    ⇒ 它会告诉你「去跑 `scripts/update_structure_snapshot.py --db <路径>`」。
+    ⇒ 它会告诉你「去跑 `scripts/release/update_structure_snapshot.py --db <路径>`」。
     """
     key = snapshot_key(measured["_key"])
     libs = libraries(record)
     if key not in libs:
         pytest.skip(
             "这一份库**还没被量过**（%s）⇒ 现状记录里没有它 ⇒ 跳过。\n"
-            "⚠ 要量它：.venv/bin/python scripts/update_structure_snapshot.py --db %s"
+            "⚠ 要量它：.venv/bin/python scripts/release/update_structure_snapshot.py --db %s"
             % (key, key))
     assert set(libs[key]) == set(FIELDS), (
         "记录里这一份库的字段不全：%s（要 %s）" % (sorted(libs[key]), sorted(FIELDS)))
@@ -272,7 +272,7 @@ def test_现状记录与真库现测逐项一致(measured, record) -> None:
     for field in FIELDS:
         assert measured[field] == want[field], (
             "「%s」：真库现测 %r，账本记着 %r ⇒ **账本过期了**（库被迁过 / 被重建过？）\n"
-            "⇒ 刷新：.venv/bin/python scripts/update_structure_snapshot.py --db %s"
+            "⇒ 刷新：.venv/bin/python scripts/release/update_structure_snapshot.py --db %s"
             % (field, measured[field], want[field], key))
 
 

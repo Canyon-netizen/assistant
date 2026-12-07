@@ -7,7 +7,7 @@
  *     之前整个界面没有任何导入入口：唯一能填论文目录的输入框
  *     `#ob-papers-folder` 在首启引导里，而 `openOnboarding()` 的唯一触发条件是
  *     「库里 0 篇」（js/assembler.js:229 `if (!total) openOnboarding()`）。
- *     库里一旦有论文那个入口就永远不出现 ⇒ 只能开终端跑 scripts/ingest_dpr.py，
+ *     库里一旦有论文那个入口就永远不出现 ⇒ 只能开终端跑 scripts/papers/ingest_dpr.py，
  *     而后端其实早就有 POST /onboarding/index + GET /onboarding/index-progress。
  *
  *  B. 统计行如实显示**检索模式**

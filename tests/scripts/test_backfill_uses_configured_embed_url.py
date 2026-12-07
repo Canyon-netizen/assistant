@@ -3,7 +3,7 @@
 
 ## 这是等待期里靠 dry-run 逮到的真 bug（会直接挡住阶段2）
 
-    $ python3 scripts/backfill_embeddings.py --backup ... --receipt ...
+    $ python3 scripts/papers/backfill_embeddings.py --backup ... --receipt ...
     [embed] 端点：http://10.130.138.46:11434（配置 llm.embed_url 或已有环境变量）
     装置自证：装置不通过：连不上 http://127.0.0.1:11434：[Errno 61] Connection refused
 
@@ -48,7 +48,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "scripts" / "backfill_embeddings.py"
+SCRIPT = ROOT / "scripts" / "papers" / "backfill_embeddings.py"
 DIM = 8
 
 

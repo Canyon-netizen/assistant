@@ -31,10 +31,10 @@
 
 ## 危害为什么不是「少个功能」而是「谎报」
 
-`scripts/doctor_papers.py` 是**体检**。它不读配置时会探默认 11434
+`scripts/papers/doctor_papers.py` 是**体检**。它不读配置时会探默认 11434
 ⇒ 报「⚠ 向量腿端点不可达」⇒ 用户去排查**明明已经配好**的端点。
 
-`scripts/backfill_embeddings.py` 更严重：它是论文掉向量时
+`scripts/papers/backfill_embeddings.py` 更严重：它是论文掉向量时
 `papers.meta_json` 里 `vector_lost_how` **叫用户去跑的那条补救命令**
 ⇒ 补救命令自己找不到端点 ⇒ **照做也修不好** ⇒ 用户查两次就不信这条告警了。
 """
@@ -48,7 +48,7 @@ import sys
 import pytest
 
 _ROOT = pathlib.Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(_ROOT / "scripts"))     # tests/scripts 是 sys.path 的例外
+sys.path.insert(0, str(_ROOT / "scripts" / "papers"))     # tests/scripts 是 sys.path 的例外
 
 BRIDGE = "apply_embed_url_env"
 
@@ -57,11 +57,11 @@ BRIDGE = "apply_embed_url_env"
 ENTRY_POINTS = {
     "core/app.py": "AppContext.__init__（桌面 app）",
     "app/backend/server.py": "lifespan（开发服务器）",
-    "scripts/arxiv_pull.py": "夜间抓取本体",
-    "scripts/install_arxiv_pull.py": "launchd plist 生成（决定凌晨那次的环境）",
-    "scripts/doctor_papers.py": "体检（不读配置会**谎报**端点不可达）",
-    "scripts/backfill_embeddings.py": "补回向量（= 掉向量告警里写的补救命令）",
-    "scripts/score_papers.py": "打分（--tiebreak-vector 用）",
+    "scripts/papers/arxiv_pull.py": "夜间抓取本体",
+    "scripts/papers/install_arxiv_pull.py": "launchd plist 生成（决定凌晨那次的环境）",
+    "scripts/papers/doctor_papers.py": "体检（不读配置会**谎报**端点不可达）",
+    "scripts/papers/backfill_embeddings.py": "补回向量（= 掉向量告警里写的补救命令）",
+    "scripts/papers/score_papers.py": "打分（--tiebreak-vector 用）",
 }
 
 
@@ -244,7 +244,7 @@ def test_打分脚本_不传参数时用的是配置而不是环境变量(monkey
     ⇒ **结构判据看不出可达性** —— 这是它的固有上限。
 
     第三版（现在）：按本项目自己的先例
-    （`scripts/arxiv_pull.py::_propagate_embed_url` 的注释写着
+    （`scripts/papers/arxiv_pull.py::_propagate_embed_url` 的注释写着
     「抽成命名函数是为了**可测**」）把回落抽成 `_resolve_embed_url`，
     这里**直接测它的行为**。
     """

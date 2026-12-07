@@ -62,14 +62,14 @@ sympy>=1.12
 #   而且是**收集期**就红 —— 整个模块直接报错）。
 Pillow>=10.0.0
 
-# LaTeX → Markdown 的那条路（scripts/extract_latex_source.py 与
+# LaTeX → Markdown 的那条路（scripts/papers/extract_latex_source.py 与
 # tests/app/test_latex_citations.py）
 # ⚠⚠ **必须是 `pypandoc_binary`，不是 `pypandoc`** ——
 #   `pypandoc` 只是个壳，它要找**系统里的 pandoc 可执行文件**；
 #   而本机**没有** pandoc（实测 `which pandoc` ⇒ not found）⇒ ⇒ 装了
 #   `pypandoc` 那两条判据**照样红**。
 #   `pypandoc_binary` 自带静态二进制 ⇒ ⇒ 装上就真跑。
-#   （本仓的 `scripts/extract_latex_source.py:52` 早就写对了，只是没人照着装。）
+#   （本仓的 `scripts/papers/extract_latex_source.py:52` 早就写对了，只是没人照着装。）
 pypandoc_binary>=1.13
 
 # ──────────────────────────────────────

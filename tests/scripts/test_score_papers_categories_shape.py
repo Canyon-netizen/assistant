@@ -38,11 +38,11 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from scripts.score_papers import (  # noqa: E402
+from scripts.papers.score_papers import (  # noqa: E402
     _categories_dict, _categories_of, score_paper,
 )
 
-_SRC = _ROOT / "scripts" / "score_papers.py"
+_SRC = _ROOT / "scripts" / "papers" / "score_papers.py"
 #: ⚠ 2026-10-19：公式与判据搬进了这里（CLI 与论文库排序档共用一份）
 _CORE_SRC = _ROOT / "core" / "research_rank.py"
 ARRAY_META = json.dumps({"categories": ["cs.LG", "cs.RO"]})

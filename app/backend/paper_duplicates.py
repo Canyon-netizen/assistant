@@ -3,7 +3,7 @@
 背景（审计 .runtime/audit-collection.md §2.2，2026-10-17 实测）：
 - 13 组同基 arXiv id 重复（如 2305.16291 与 2305.16291v2 各占一行）；
 - 717 组 arxiv ↔ official_proceedings 同题两行；
-- scripts/dedupe_arxiv.py 默认 dry-run，且全仓没有「让用户看见重复」的入口。
+- scripts/papers/dedupe_arxiv.py 默认 dry-run，且全仓没有「让用户看见重复」的入口。
 
 本模块只做**检测与展示**，绝不删除/合并：
 数据库以 SQLite read-only URI 打开，查询只有 SELECT，不建表、不写台账。

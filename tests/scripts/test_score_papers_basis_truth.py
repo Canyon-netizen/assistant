@@ -29,7 +29,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from scripts.score_papers import _basis_of, score_db, score_paper  # noqa: E402
+from scripts.papers.score_papers import _basis_of, score_db, score_paper  # noqa: E402
 
 
 def _meta(**kw):

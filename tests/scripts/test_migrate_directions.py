@@ -8,7 +8,7 @@ import pytest
 from app.backend.project_directions import DirectionStore
 from app.backend.research_projects import ProjectStore
 from core.directions import active_profiles
-from scripts import migrate_directions as migration
+from scripts.ops import migrate_directions as migration
 
 
 @pytest.fixture

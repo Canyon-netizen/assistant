@@ -50,7 +50,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "scripts" / "dedupe_arxiv.py"
+SCRIPT = ROOT / "scripts" / "papers" / "dedupe_arxiv.py"
 
 
 def _mkdb(path: Path):
@@ -231,7 +231,7 @@ def test_N8_no_groups_left(db):
 
 # ── N9：赢家选取规则 ─────────────────────────────────────────────
 def test_N9_winner_is_the_one_with_chunks(db, tmp_path):
-    from scripts.dedupe_arxiv import find_duplicate_groups, pick_winner
+    from scripts.papers.dedupe_arxiv import find_duplicate_groups, pick_winner
     conn = sqlite3.connect(str(db))
     g = find_duplicate_groups(conn)
     assert set(g) == {"2601.00001", "2601.00002"}, g
@@ -247,7 +247,7 @@ def test_N9_winner_is_the_one_with_chunks(db, tmp_path):
 
 def test_N9b_tie_prefers_versioned(tmp_path):
     """两边块一样多时，取带版本号的 —— 下次拉取更新的是那一行。"""
-    from scripts.dedupe_arxiv import pick_winner
+    from scripts.papers.dedupe_arxiv import pick_winner
     p = tmp_path / "tie.db"
     _seed(p, both_have_chunks=True)
     conn = sqlite3.connect(str(p))

@@ -8,7 +8,7 @@
 `rl_agents` / `llm_reasoning` / `rlhf_finetuning` / `interpretability` … ——
 **零交集**。
 
-实测后果（`scripts/arxiv_pull.py --dry-run`）：
+实测后果（`scripts/papers/arxiv_pull.py --dry-run`）：
 
     订阅：default（3 条检索式）
        · reinforcement learning
@@ -228,7 +228,7 @@ def test_V5b_steering_rule_reads_method_axis(ro, monkeypatch):
 # ── V6 / V7：CLI 与结构 ──────────────────────────────────────────
 def test_V6_max_subs_flag_reaches_the_derivation():
     p = subprocess.run(
-        [sys.executable, "scripts/arxiv_pull.py", "--dry-run",
+        [sys.executable, "scripts/papers/arxiv_pull.py", "--dry-run",
          "--max-subs", "3"], cwd=ROOT, capture_output=True, text=True, timeout=300)
     assert p.returncode == 0, p.stdout + p.stderr
     assert "（3 条检索式）" in p.stdout, \

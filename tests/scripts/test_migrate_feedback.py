@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 import pytest
 
 from mcp_server import state
-from scripts import migrate_feedback as migration
+from scripts.ops import migrate_feedback as migration
 
 PID, OTHER = 'a' * 32, 'b' * 32
 OLD_SCHEMA = """CREATE TABLE paper_feedback (

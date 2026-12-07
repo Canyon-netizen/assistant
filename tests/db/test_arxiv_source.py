@@ -379,7 +379,7 @@ class TestCategoriesMerge:
 
     ## 病因
 
-    `scripts/tag_papers.py:657` 明确处理过这个形状：
+    `scripts/papers/tag_papers.py:657` 明确处理过这个形状：
 
         if isinstance(cats, list):
             # ⚠ arXiv API 抓进来的出版方分类，**绝不能丢**

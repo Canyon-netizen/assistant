@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""`scripts/fetch_proceedings_volume.py` 的判据。
+"""`scripts/papers/fetch_proceedings_volume.py` 的判据。
 
 ## 为什么这个工具要有判据
 
@@ -29,7 +29,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-SCRIPT = ROOT / "scripts" / "fetch_proceedings_volume.py"
+SCRIPT = ROOT / "scripts" / "papers" / "fetch_proceedings_volume.py"
 
 
 def _mod():

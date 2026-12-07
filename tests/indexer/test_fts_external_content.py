@@ -78,10 +78,10 @@ WRITE_PATHS = [
     "db/arxiv_source.py",
     "db/indexer/incremental.py",
     "db/dpr_source.py",
-    "scripts/rechunk_fulltext.py",
-    "scripts/rechunk_sections.py",
-    "scripts/rebuild_sections.py",
-    "scripts/import_zotero_pdfs.py",
+    "scripts/papers/rechunk_fulltext.py",
+    "scripts/papers/rechunk_sections.py",
+    "scripts/papers/rebuild_sections.py",
+    "scripts/papers/import_zotero_pdfs.py",
 ]
 
 #: 「删 `chunks`」与「删 FTS 索引」两种动作在源码里的形状。
@@ -662,7 +662,7 @@ def test_D10c_VACUUM不许报没拿到的页大小(tmp_path):
     """
     import sqlite3 as _s3
 
-    script = _ROOT / "scripts" / "align_fts_rowids.py"
+    script = _ROOT / "scripts" / "papers" / "align_fts_rowids.py"
     path = _建库(tmp_path / "vac.db", "regular", _样本行(3))
     conn = _s3.connect(path)
     conn.execute("PRAGMA journal_mode = WAL")          # ⚠ 复现 WAL 模式
@@ -694,7 +694,7 @@ def test_D10_迁移脚本带external_content开关():
     ⚖ 用户只肯停一次后端 ⇒ **一次命令**要同时做完
     「对齐 + 换 external content」。
     """
-    src = (_ROOT / "scripts" / "align_fts_rowids.py").read_text(encoding="utf-8")
+    src = (_ROOT / "scripts" / "papers" / "align_fts_rowids.py").read_text(encoding="utf-8")
     assert "--external-content" in src, "迁移脚本没有 --external-content 开关"
     assert "--vacuum" in src, "迁移脚本没有 --vacuum 开关（一次维护窗口要一起做）"
     assert str(EXTERNAL_CONTENT_VERSION) in src, "迁移脚本没写 user_version=2"
@@ -702,7 +702,7 @@ def test_D10_迁移脚本带external_content开关():
 
 def test_D10b_迁移后对齐率100且命中集合不变(tmp_path):
     """迁移：对齐率 100% / 命中集合逐条一致 / 文本指纹一致 / user_version=2。"""
-    script = _ROOT / "scripts" / "align_fts_rowids.py"
+    script = _ROOT / "scripts" / "papers" / "align_fts_rowids.py"
     rows = [
         ("pA", "1 Intro", "attention transformer body alpha"),
         ("pA", "2 Method", "diffusion model body beta"),
@@ -884,7 +884,7 @@ def test_D10d_WAL模式下也要真把页大小改掉_且把journal模式还回�
     """
     import sqlite3 as _s3
 
-    script = _ROOT / "scripts" / "align_fts_rowids.py"
+    script = _ROOT / "scripts" / "papers" / "align_fts_rowids.py"
     path = _建库(tmp_path / "pg.db", "regular", _样本行(3))
     conn = _s3.connect(path)
     conn.execute("PRAGMA journal_mode = WAL")
@@ -933,7 +933,7 @@ def test_D10e_页大小没改成时必须报实测值_不许报目标值(tmp_pat
     import importlib.util
     import sqlite3 as _s3
 
-    script = _ROOT / "scripts" / "align_fts_rowids.py"
+    script = _ROOT / "scripts" / "papers" / "align_fts_rowids.py"
     spec = importlib.util.spec_from_file_location("_mig_under_test", str(script))
     mig = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mig)

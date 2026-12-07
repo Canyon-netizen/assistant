@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""`scripts/backfill_fulltext.py` 的**选篇口径**（第四十五轮加）。
+"""`scripts/papers/backfill_fulltext.py` 的**选篇口径**（第四十五轮加）。
 
 ## 为什么要有这个文件
 
@@ -49,7 +49,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "scripts" / "backfill_fulltext.py"
+SCRIPT = ROOT / "scripts" / "papers" / "backfill_fulltext.py"
 
 
 def _load_script():

@@ -5,7 +5,7 @@
 
 已实测的三条里，第 3 条的**源头就是它**：
 
-    `scripts/backfill_proceedings.py` 的 `COMMIT_EVERY = 20` + 0.9 秒/篇
+    `scripts/papers/backfill_proceedings.py` 的 `COMMIT_EVERY = 20` + 0.9 秒/篇
     ⇒ 每个写事务持锁 ~18 秒
     ⇒ **写 vs 写互斥**（⚠⚠ 2026-10-18 更正：原来这里接着写的是
       「而真库 `journal_mode=delete` ⇒ 写者拿排他锁，真的挡读者（WAL 不会）」——
@@ -44,7 +44,7 @@ import threading
 import time
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "backfill_proceedings.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "papers" / "backfill_proceedings.py"
 LOCK_HOLD_S = 7.0
 
 

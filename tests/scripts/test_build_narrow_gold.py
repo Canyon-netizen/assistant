@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # tests/scripts/test_build_narrow_gold.py
 #
-# 被测对象：`scripts/build_narrow_gold.py`（窄金标检索评测集的自动构造）
+# 被测对象：`scripts/probes/build_narrow_gold.py`（窄金标检索评测集的自动构造）
 #
 # ## 为什么这个文件存在
 #
@@ -32,7 +32,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from db.indexer.paper_schema import init_db, rebuild_papers_fts  # noqa: E402
-from scripts import build_narrow_gold as BNG  # noqa: E402
+from scripts.probes import build_narrow_gold as BNG  # noqa: E402
 
 
 @pytest.fixture()

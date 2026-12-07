@@ -594,7 +594,7 @@ def test_doctor与debts在编号参考文献小节口径一致(tmp_path, monkeyp
 
     from db import connect
     from db.indexer import paper_schema
-    from scripts.doctor_papers import _db_stats
+    from scripts.papers.doctor_papers import _db_stats
 
     path = tmp_path / "parity.db"
     with closing(connect(str(path))) as conn:

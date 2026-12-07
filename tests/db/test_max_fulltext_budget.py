@@ -23,7 +23,7 @@
 下载预算用（`db/arxiv_pull.py: fulltext_limit=...`）。承诺是 N 次**下载**，
 实现却是 N 次**检查**。
 
-这条正卡在待办清单上：`python3 scripts/arxiv_pull.py --max-fulltext 2`
+这条正卡在待办清单上：`python3 scripts/papers/arxiv_pull.py --max-fulltext 2`
 ——真实库里 834 篇中大量已有缓存，正是最容易踩中的场景。
 """
 from __future__ import annotations

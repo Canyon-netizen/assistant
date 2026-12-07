@@ -11,7 +11,7 @@
 而它们所在的两个会场 PDF 都是**公开可下**的。
 所以这不是数据不可得，是**管线缺口**。
 
-## 查出来的三个错（`scripts/backfill_proceedings.py`）
+## 查出来的三个错（`scripts/papers/backfill_proceedings.py`）
 
 `SOURCES` 里 `cvf` 的生成器是：
 
@@ -54,7 +54,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "scripts" / "backfill_proceedings.py"
+SCRIPT = ROOT / "scripts" / "papers" / "backfill_proceedings.py"
 
 
 @pytest.fixture()

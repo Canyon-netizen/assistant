@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""判据：`scripts/measure_retrieval.py`（论文库检索能力测量工具）。
+"""判据：`scripts/probes/measure_retrieval.py`（论文库检索能力测量工具）。
 
 ## 测什么、不测什么
 
@@ -38,9 +38,9 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "scripts" / "measure_retrieval.py"
+SCRIPT = ROOT / "scripts" / "probes" / "measure_retrieval.py"
 sys.path.insert(0, str(ROOT))
-from scripts.measure_retrieval import DEGRADED_COMPOUNDS
+from scripts.probes.measure_retrieval import DEGRADED_COMPOUNDS
 from skills.arxiv_search import _ZH_EN_TERMS as _TERMS
 from indexer.search import _rewrite_with_hits
 
@@ -267,7 +267,7 @@ def test_库在测量期间被改会报装置故障(lib, monkeypatch):
     """`verify_unchanged` 必须真的能红。"""
     # 直接调函数验逻辑：把 md5 换掉，verify_unchanged 必须抛
     sys.path.insert(0, str(ROOT))
-    from scripts.measure_retrieval import Device, DeviceFault
+    from scripts.probes.measure_retrieval import Device, DeviceFault
     dev = Device(str(lib))
     try:
         dev.md5_before = "0" * 32

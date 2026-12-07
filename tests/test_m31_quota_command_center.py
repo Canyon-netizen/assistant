@@ -286,7 +286,7 @@ def test_daemon_pid_guard_and_detached_spawn(tmp_path, monkeypatch):
     monkeypatch.setattr(center.os, "kill", kill)
     assert center.control_minimax_daemon("stop", quota_dir=tmp_path)["stopped_pid"] is None
     assert all(call.args[1] == 0 for call in kill.call_args_list)
-    ps.return_value.stdout = "python3 -u /repo/scripts/minimax_quota_daemon.py run --workers 2"
+    ps.return_value.stdout = "python3 -u /repo/scripts/quota/minimax_quota_daemon.py run --workers 2"
     assert center.control_minimax_daemon("stop", quota_dir=tmp_path)["stopped_pid"] == 123
     kill.assert_any_call(123, signal.SIGTERM)
     assert center.control_minimax_daemon("start", quota_dir=tmp_path)["already_running"]

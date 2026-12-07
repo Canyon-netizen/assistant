@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""`scripts/install_arxiv_pull.py` 的**凌晨契约**判据。
+"""`scripts/papers/install_arxiv_pull.py` 的**凌晨契约**判据。
 
 ## 为什么要有这个文件（2026-10-07 实测）
 
@@ -42,7 +42,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-SCRIPT = ROOT / "scripts" / "install_arxiv_pull.py"
+SCRIPT = ROOT / "scripts" / "papers" / "install_arxiv_pull.py"
 
 
 def _mod():
@@ -177,9 +177,9 @@ SAME_DB = object()          # 哨兵：状态里的 db 就是要比较的那个�
 
 
 def _ap_mod():
-    """加载 `scripts/arxiv_pull.py`（`_due` 的家）。"""
+    """加载 `scripts/papers/arxiv_pull.py`（`_due` 的家）。"""
     spec = importlib.util.spec_from_file_location(
-        "_ap_mod_d", str(ROOT / "scripts" / "arxiv_pull.py"))
+        "_ap_mod_d", str(ROOT / "scripts" / "papers" / "arxiv_pull.py"))
     m = importlib.util.module_from_spec(spec)
     sys.modules["_ap_mod_d"] = m
     spec.loader.exec_module(m)
@@ -776,7 +776,7 @@ def test_J8_缺键的畸形汇总仍要报异常_别把兜底写成一刀切(cap
 
 def _arxiv_pull_mod(tag="_ap_j9"):
     spec = importlib.util.spec_from_file_location(
-        tag, str(ROOT / "scripts" / "arxiv_pull.py"))
+        tag, str(ROOT / "scripts" / "papers" / "arxiv_pull.py"))
     mod = importlib.util.module_from_spec(spec)
     sys.modules[tag] = mod
     spec.loader.exec_module(mod)

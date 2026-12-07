@@ -72,7 +72,7 @@ def test_真实库存在_否则本文件的前置不成立():
     ⇒ ⇒ **一个 0 字节的空文件就能让它变绿** ⇒ ⇒ 那就是**假绿灯**：
     「真库存在」变绿了，而下面那条行为级守卫只能靠「读不出条数」来报红。
 
-    ⚖ **现场（2026-10-22）**：`scripts/probe_leg_quality.py` 默认连
+    ⚖ **现场（2026-10-22）**：`scripts/probes/probe_leg_quality.py` 默认连
     `resource_root()/memory_store/papers.db` ⇒ **sqlite 连一个不存在的路径会把它创建出来**
     ⇒ ⇒ 当天就在仓库根造出了一个 **0 字节**的 `memory_store/papers.db`
     ⇒ ⇒ 而 `memory_store/` 正是本文件眼里「真库」的所在 ⇒ ⇒ 负控被喂饱了。

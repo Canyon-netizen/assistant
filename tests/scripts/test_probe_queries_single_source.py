@@ -18,14 +18,14 @@
 
 ⚖ 本仓的规矩是「**口径只留唯一一份**」（账本 §1.2）⇒ ⇒ 所以：
 
-- ✅ 唯一来源 = `scripts/probe_queries.py`
+- ✅ 唯一来源 = `scripts/probes/probe_queries.py`
 - ✅ 同族的探针**只许 import**，不许自带字面量
 - ✅ 子集（泄漏探针那 2 条）**必须从那一份里挑**，不许另写
 
 ## 判据不覆盖的（边界是**故意**划的）
 
-⚖ `scripts/probe_local_retrieval.py`（5 条**中文**查询）与
-`scripts/align_fts_rowids.py`（FTS rowid 对齐用的采样词）
+⚖ `scripts/probes/probe_local_retrieval.py`（5 条**中文**查询）与
+`scripts/papers/align_fts_rowids.py`（FTS rowid 对齐用的采样词）
 **自带查询集是合理的** ⇒ ⇒ 它们量的不是同一件事
 ⇒ ⇒ 本守卫**故意不碰它们** ⇒ ⇒ 边界写在这里，免得后人以为漏了。
 """
@@ -41,23 +41,23 @@ if str(ROOT) not in sys.path:
 
 #: 盯「同族」的那几个探针（⚠ 边界是**故意**划的，见文件末尾）
 SAME_FAMILY = [
-    "scripts/probe_leg_quality.py",
-    "scripts/probe_vector_leg.py",
-    "scripts/probe_readable_exposure.py",
-    "scripts/probe_leak_blocks.py",
+    "scripts/probes/probe_leg_quality.py",
+    "scripts/probes/probe_vector_leg.py",
+    "scripts/probes/probe_readable_exposure.py",
+    "scripts/probes/probe_leak_blocks.py",
     # ⚖⚖ **第四十二轮加**：账本 §2.1 的两行 **B 级**结论（分数分得开 · 短块占席位）
     #   原来的探针**不在仓里**（在 `.runtime/` ⇒ gitignore 外）⇒ ⇒ **谁也复算不了**
     #   ⇒ ⇒ 这两个入仓的探针**就是那两行的复核入口** ⇒ ⇒ ⇒ 必须被本守卫盯着
     #   ⇒ ⇒ 否则它们哪天自带一份查询集抄本，又会变成「三个探针三个数」。
-    "scripts/probe_score_separation.py",
-    "scripts/probe_slot_composition.py",
+    "scripts/probes/probe_score_separation.py",
+    "scripts/probes/probe_slot_composition.py",
 ]
 
 #: 模块顶层赋值成**字面量列表** ⇒ 就是一份抄本
 QUERY_LIST_NAMES = {"QUERIES", "DEFAULT_QUERIES", "SAMPLE_QUERIES"}
 
 #: 唯一来源的模块名（`scripts.probe_queries` 或直接 `probe_queries`）
-SOURCE_MODULES = {"scripts.probe_queries", "probe_queries"}
+SOURCE_MODULES = {"scripts.probes.probe_queries", "probe_queries"}
 
 
 def _literal_query_lists(src: str) -> list:
@@ -102,14 +102,14 @@ def _probe(rel: str) -> str:
 
 def test_唯一来源必须存在() -> None:
     """⚖ 没有唯一来源 ⇒ 「口径只留一份」这条规矩无处落地。"""
-    src = ROOT / "scripts" / "probe_queries.py"
-    assert src.is_file(), "scripts/probe_queries.py 不存在 ⇒ 查询集没有唯一来源"
+    src = ROOT / "scripts" / "probes" / "probe_queries.py"
+    assert src.is_file(), "scripts/probes/probe_queries.py 不存在 ⇒ 查询集没有唯一来源"
 
 
 def test_唯一来源必须导出查询集() -> None:
     """⚖ 唯一来源必须给出**一批**查询（15 条这一档是账本 §6.11 用的那批）。"""
     sys.path.insert(0, str(ROOT))
-    from scripts.probe_queries import PROBE_QUERIES  # noqa: PLC0415
+    from scripts.probes.probe_queries import PROBE_QUERIES  # noqa: PLC0415
 
     assert isinstance(PROBE_QUERIES, list), type(PROBE_QUERIES)
     assert len(PROBE_QUERIES) >= 10, (
@@ -135,7 +135,7 @@ def test_同族探针不许自带查询集抄本() -> None:
             bad[rel] = names
     assert not bad, (
         "这些探针自带了一份查询集抄本（%r）⇒ ⇒ 同一份事实散在多处 ⇒ ⇒ "
-        "抄本之间必然漂 ⇒ ⇒ 唯一来源是 scripts/probe_queries.py" % bad)
+        "抄本之间必然漂 ⇒ ⇒ 唯一来源是 scripts/probes/probe_queries.py" % bad)
 
 
 def test_同族探针必须从唯一来源取() -> None:
@@ -146,12 +146,12 @@ def test_同族探针必须从唯一来源取() -> None:
         if not (names & {"PROBE_QUERIES", "LEAK_PROBE_QUERIES"}):
             missing.append(rel)
     assert not missing, (
-        "这些探针没有从 scripts/probe_queries.py 取查询：%r" % missing)
+        "这些探针没有从 scripts/probes/probe_queries.py 取查询：%r" % missing)
 
 
 def test_子集必须从那一份里挑() -> None:
     """⚖ 泄漏探针那 2 条是那 15 条的**子集** ⇒ ⇒ 不许另写一份。"""
-    from scripts.probe_queries import (LEAK_PROBE_QUERIES,  # noqa: PLC0415
+    from scripts.probes.probe_queries import (LEAK_PROBE_QUERIES,  # noqa: PLC0415
                                        PROBE_QUERIES)
 
     assert LEAK_PROBE_QUERIES, "泄漏探针的子集空了"
@@ -170,7 +170,7 @@ def test_守卫自己必须能判红() -> None:
     ⇒ ⇒ 带字面量列表的 ⇒ 必须被抓出来；只 import 的 ⇒ 必须放过。
     """
     bad_src = "QUERIES = ['a', 'b']\n"
-    good_src = "from scripts.probe_queries import PROBE_QUERIES\n"
+    good_src = "from scripts.probes.probe_queries import PROBE_QUERIES\n"
 
     assert _literal_query_lists(bad_src), "守卫对「自带抄本」的源码没反应"
     assert not _literal_query_lists(good_src), "守卫把「只 import」误判成抄本"

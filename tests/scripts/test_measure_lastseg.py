@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""判据：`scripts/measure_lastseg.py`（末段词块级精度）。
+"""判据：`scripts/probes/measure_lastseg.py`（末段词块级精度）。
 
 ## 为什么这个工具值得单独立判据
 
@@ -36,7 +36,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "scripts" / "measure_lastseg.py"
+SCRIPT = ROOT / "scripts" / "probes" / "measure_lastseg.py"
 
 N_PAPERS = 60          # 池子（块数 31~95）里要够 POOL_N
 N_CHUNKS = 35

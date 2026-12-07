@@ -2,8 +2,8 @@
 
 ## 缺口
 
-`scripts/score_papers.py` 原来**只有 `score_db()`，没有 `main()`**。
-实测 `python3 scripts/score_papers.py` 输出 **0 字节**，
+`scripts/papers/score_papers.py` 原来**只有 `score_db()`，没有 `main()`**。
+实测 `python3 scripts/papers/score_papers.py` 输出 **0 字节**，
 而 `tests/scripts/test_score_papers.py` 直接调函数 —— **全绿**。
 
 判据证明的是「函数对」，**没有任何一条证明「人拿得到结果」**。
@@ -49,7 +49,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "scripts" / "score_papers.py"
+SCRIPT = ROOT / "scripts" / "papers" / "score_papers.py"
 
 
 def _seed_db(tmp_path: Path) -> Path:

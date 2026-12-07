@@ -313,7 +313,7 @@ def test_公式只住在core一份():
     """⚠ 抄一份必然漂移（本项目记过不止一次「同一个概念散在两处」）。"""
     import ast
     core = ROOT / "core" / "research_rank.py"
-    cli = ROOT / "scripts" / "score_papers.py"
+    cli = ROOT / "scripts" / "papers" / "score_papers.py"
     backend = ROOT / "app" / "backend" / "library.py"
     defs = []
     for f in (core, cli, backend):

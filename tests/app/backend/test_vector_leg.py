@@ -437,7 +437,7 @@ def test_busy_的处方既不是配URL也不是补回填():
     #   写成子串会把一条真信息判成错；写成「不许提到回填」又太宽，
     #   会放过「直接叫用户去补回填」那种真的渲染错误。
     #   ⇒ 守那句原文，才是「busy 不许被渲染成 partial 的处方」。
-    partial_remedy = ("运行 `python3 -m scripts.backfill_embeddings` "
+    partial_remedy = ("运行 `python3 -m scripts.papers.backfill_embeddings` "
                       "把剩下的块补齐")
     assert partial_remedy not in remedy, \
         "busy 的处方不能是 partial 那句（补回填治不了「慢」）：%r" % (v,)

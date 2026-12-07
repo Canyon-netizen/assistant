@@ -41,7 +41,7 @@ from core.chunk_quality import (  # noqa: E402
     CITATION_PREFILTER_GLOB, is_unquotable, looks_like_pure_citation,
     strip_extraction_marks)
 # ⚠ 2026-10-09：向量 blob 的**唯一**编解码入口（fp32/fp16 靠长度区分）。
-#   放在 core/ 是因为本模块与 `scripts/score_papers.py` 都已依赖 core，
+#   放在 core/ 是因为本模块与 `scripts/papers/score_papers.py` 都已依赖 core，
 #   而后者刻意**不**在模块级 import 本包（避免拉起整条检索栈）。
 import core.embed_codec as _embed_codec  # noqa: E402
 # ⚠⚠ 2026-10-20 加：`chunks_fts` 的**形状**助手。
@@ -817,7 +817,7 @@ _SQL_ID_BATCH = 500
 #   ⚖ 真库现状（2026-10-20 实测）：1,091,555 行里只有 **80 行** rowid==chunk_id
 #   ⇒ 未迁移的库上这条捷径**取回的是别人的块**。
 #
-# ⚖ 谁写这个标记：`scripts/align_fts_rowids.py`（重建 + 校验通过后才写）。
+# ⚖ 谁写这个标记：`scripts/papers/align_fts_rowids.py`（重建 + 校验通过后才写）。
 # ⚖ 谁保证「迁移之后新写入的块仍然对齐」：**8 个写入路径**全部显式给 rowid
 #   （`tests/indexer/test_fts_rowid_alignment.py` 钉住那 8 处）。
 # ⚖ 测试夹具**不写**这个标记 ⇒ 走慢路 ⇒ **不假设**。
@@ -1752,7 +1752,7 @@ def _embed_url_is_loopback(url: str) -> bool:
 def _embed_endpoint_alive(url: str, timeout: float = 1.5) -> bool:
     """这个端点上真有个嵌入后端在听吗？
 
-    ⚠ 口径与 `scripts/doctor_papers.py::_embed_leg_probe` 一致：打
+    ⚠ 口径与 `scripts/papers/doctor_papers.py::_embed_leg_probe` 一致：打
     `/health`，`200 <= status < 500` 就算通（ollama 与 llama-server 都返 200）。
     """
     import urllib.request
@@ -2692,7 +2692,7 @@ class PaperRetriever:
                     detail += ("；⚠ 标题/摘要索引未建（%s）——"
                                "「哪篇论文讲这个主题」这条腿是关的，"
                                "检索会退化成只查正文。重建："
-                               "python3 -m scripts.rebuild_meta_fts"
+                               "python3 -m scripts.papers.rebuild_meta_fts"
                                % ("表不存在" if meta["state"] == "missing"
                                   else "行数对不上"))
                 # ⚠ 向量腿：**表里有向量** 与 **当前这个地址召得回** 是两件事。
@@ -3253,7 +3253,7 @@ class PaperRetriever:
         `WHERE rowid IN (...)` 实测 **20 个里只命中 7 个** ⇒ 静默漏判。
 
         ⚖ **现在的前提修好了**：写入路径 8 处全部显式给 `rowid = chunk_id`，
-        存量库用 `scripts/align_fts_rowids.py` 重建一次
+        存量库用 `scripts/papers/align_fts_rowids.py` 重建一次
         ⇒ 真库实测（96 个候选）：
 
             AND chunk_id IN (96)（慢路）  0.392 s
@@ -3521,7 +3521,7 @@ class PaperRetriever:
             conn = self._connect()
             try:
                 # ⚖⚠ 粗筛模式**只有一份**（`core/sections.py::REFERENCE_SECTION_LIKE`）
-                #   ⇒ 以前这里抄过一份、`scripts/backfill_embeddings.py` 又抄过一份
+                #   ⇒ 以前这里抄过一份、`scripts/papers/backfill_embeddings.py` 又抄过一份
                 #   ⇒ 而「两处各写一套段名判据必然漂 —— 实测正是这么漂的」
                 #   ⇒ ⇒ 现在三处（检索腿 · 回填脚本 · 欠账面板）都读同一份。
                 rows = conn.execute(
@@ -3702,7 +3702,7 @@ class PaperRetriever:
         ⚖ 面板腿（`app/backend/library.py`）那道闸一直都在（`core/chunk_quality`），
           而**聊天腿**（本文件）只剔了两种：参考段（按小节名）+ 纯引文块（按正文内容）
           ⇒ **小节标题碎片与公式区标记仍会进用户看到的段**。
-        ⚖ 真库实测（`scripts/probe_readable_exposure.py`，账本 D13 第一轮）：
+        ⚖ 真库实测（`scripts/probes/probe_readable_exposure.py`，账本 D13 第一轮）：
           展示面 6/162 = 3.70% 的段不可读 —— 其中 **5 条是公式区标记**、1 条是标题碎片。
 
         ## 判据是**同一把尺子**（`core/chunk_quality.py::is_unquotable`）

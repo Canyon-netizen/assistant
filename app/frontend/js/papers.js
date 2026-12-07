@@ -74,7 +74,7 @@
  *      POST /api/arxiv/pull/cancel
  *      ⚠ 走 `db.arxiv_pull.run_pull` → `db.arxiv_source.ingest_arxiv`，
  *        写 `source='arxiv'`。**这条链路早就实现**（784 篇实证），
- *        此前只有 CLI (`scripts/arxiv_pull.py`) 能调，本轮才补上面板入口。
+ *        此前只有 CLI (`scripts/papers/arxiv_pull.py`) 能调，本轮才补上面板入口。
  *      ⚠ B **刻意没有**改去调 `index_pdf`：那技术上也走得通，但会变成
  *        第二套写入路径（`source='manual'` + `chunk_by_section`），
  *        同一份库两套口径。能力已存在时正确答案是加触发口，不是重写。
@@ -1399,9 +1399,9 @@
   var SOURCE_LABEL = {           // 来源徽标：arxiv / biorxiv 必须能一眼分开
     arxiv: 'arXiv', biorxiv: 'bioRxiv', dpr: 'DPR', manual: '手动'
   };
-  var INGEST_CMD = 'python3 scripts/ingest_dpr.py';
-  var INGEST_DRY_CMD = 'python3 scripts/ingest_dpr.py --dry-run';
-  // 导入规模来自 `python3 scripts/ingest_dpr.py --dry-run` 的本机实测
+  var INGEST_CMD = 'python3 scripts/papers/ingest_dpr.py';
+  var INGEST_DRY_CMD = 'python3 scripts/papers/ingest_dpr.py --dry-run';
+  // 导入规模来自 `python3 scripts/papers/ingest_dpr.py --dry-run` 的本机实测
   // （1152 个 .md → 去重后 834 篇，1 篇 1 个 chunk）。**只是提示，不是承诺**，
   // 所以句子里同时给出 --dry-run 让用户自己核。
   var INGEST_SCALE = '本机实测：1152 个 .md 去重后约 834 篇（1 篇 1 个 chunk），确切数量以 --dry-run 为准';
@@ -2041,17 +2041,17 @@
     if (kind === 'no-db' || kind === 'empty-library') {
       // 命令必须带 --db 指向**后端实际在读的那个文件**。
       //
-      // 为什么不能只写 `python3 scripts/ingest_dpr.py`：那个命令在项目根跑，
+      // 为什么不能只写 `python3 scripts/papers/ingest_dpr.py`：那个命令在项目根跑，
       // 默认写 memory_store/papers.db；而打包成 .app 后 data_root() 变成
       // ~/Library/Application Support/ResearchAssistant/ —— **不是同一个文件**。
       // 不带 --db 的话，打包版用户导入完会看到"已入库 834 篇"，app 却依然
       // 显示空库，然后开始怀疑是不是自己操作错了。
       var target = String((o.data && o.data.db_path) || '').trim();
       var cmd = target
-        ? 'python3 scripts/ingest_dpr.py --db "' + target + '"'
+        ? 'python3 scripts/papers/ingest_dpr.py --db "' + target + '"'
         : INGEST_CMD;
       var dry = target
-        ? 'python3 scripts/ingest_dpr.py --dry-run --db "' + target + '"'
+        ? 'python3 scripts/papers/ingest_dpr.py --dry-run --db "' + target + '"'
         : INGEST_DRY_CMD;
       return {
         cls: 'papers-empty-warn',
@@ -2221,10 +2221,10 @@
       //   ⇒ 用户知道「现在搜不到概念」，却不知道**怎么才能搜到**。
       //
       //   与同屏的 `index_legs` 是同一个形状的洞，但**只有那条腿有补救命令**
-      //   （`python3 -m scripts.rebuild_meta_fts`）。同一块面板里
+      //   （`python3 -m scripts.papers.rebuild_meta_fts`）。同一块面板里
       //   一条腿给路径、另一条不给 ⇒ 用户会以为整个面板都坏了。
       //
-      //   补救脚本**确实存在**（`scripts/backfill_embeddings.py`，
+      //   补救脚本**确实存在**（`scripts/papers/backfill_embeddings.py`，
       //   默认 dry-run、装置自检不通过就拒写），实测会如实报：
       //       ✗ 装置不通过，**没有写入任何字节**
       //       块 46881 · 已有 bge-m3 向量 0 条 · 待补 46881 条
@@ -2234,7 +2234,7 @@
       modeTxt = '<span class="papers-stats-mode warn" title="库里没有任何向量索引，' +
         '检索走 BM25 全文关键词：同义改写、概念级检索都不行">🔍 关键词检索</span>'
         + '<span class="papers-stats-hint">同义改写搜不到 · 补向量：'
-        + '<code>python3 -m scripts.backfill_embeddings</code>'
+        + '<code>python3 -m scripts.papers.backfill_embeddings</code>'
         + '（需本地 ollama 跑着 bge-m3；默认 dry-run，加 --apply 才写库）</span>';
     } else {
       // 库存与本次检索不同；默认BM25，用户显式选择语义排序才请求向量打分。
@@ -2462,8 +2462,8 @@
    * 真执行生产纯函数实测（`node:vm`）：
    *
    *     ok       | （空 — 一个字都不显示）
-   *     missing  | ⚠ 标题/摘要索引未建 重建：python3 -m scripts.rebuild_meta_fts
-   *     stale    | ⚠ 标题/摘要索引未建 重建：python3 -m scripts.rebuild_meta_fts
+   *     missing  | ⚠ 标题/摘要索引未建 重建：python3 -m scripts.papers.rebuild_meta_fts
+   *     stale    | ⚠ 标题/摘要索引未建 重建：python3 -m scripts.papers.rebuild_meta_fts
    *
    * `stale` 的正确诊断**本来就算出来了**（下面 `why` 那个分支），
    * 却只塞进 hover 的 `title`，可见文案不区分 ——
@@ -2476,13 +2476,13 @@
     name: '标题/摘要索引',
     // 它决定「哪篇论文讲这个主题」——关着时 top1 就会是错的那篇
     impact: '这条腿决定「哪篇论文讲这个主题」，关着时检索会退化成只查正文。',
-    fixCmd: 'python3 -m scripts.rebuild_meta_fts',
+    fixCmd: 'python3 -m scripts.papers.rebuild_meta_fts',
   };
   var LEG_BODY = {
     key: 'body',
     name: '全文索引',
     impact: '这条腿是关键词检索**唯一**的入口，坏掉时每一次搜索都返回 0 条。',
-    // ⚠ **故意不给命令**。项目里只有 `scripts/rebuild_meta_fts.py`，
+    // ⚠ **故意不给命令**。项目里只有 `scripts/papers/rebuild_meta_fts.py`，
     //   而它只重建 `papers_fts`（`paper_schema.py` 里也只有
     //   `rebuild_papers_fts`，没有 chunks_fts 的对应物）。
     //   ⇒ 没有能修 `chunks_fts` 的命令，就不给命令。
@@ -2638,7 +2638,7 @@ if (m.state === 'busy') {
         esc(why + '。' + spec.impact) + '">' + esc(visible) + '</span>' +
         '<span class="papers-note papers-index-leg-fix">补齐：' +
         '<code>' + esc(m.remedy ||
-          'python3 -m scripts.backfill_embeddings') + '</code>' +
+          'python3 -m scripts.papers.backfill_embeddings') + '</code>' +
         '（可续跑，已算过的块会跳过）—— ' +
         '补齐前，「换个说法也能搜到」对没向量的块<b>不成立</b>，' +
         '重新导入论文治不了这个</span>';
@@ -2692,7 +2692,7 @@ if (m.state === 'busy') {
         '<code>' + esc(spec.fixCmd) + '</code></span>'
       : '<span class="papers-note">恢复方式：重新导入论文（右上角「导入 PDF」）；' +
         '本项目**没有**重建这条索引的命令，' +
-        '只有 <code>' + esc('scripts/rebuild_meta_fts.py') + '</code>，它只管标题/摘要那条腿</span>';
+        '只有 <code>' + esc('scripts/papers/rebuild_meta_fts.py') + '</code>，它只管标题/摘要那条腿</span>';
     return '<span class="papers-stats-mode warn" title="' +
       esc(why + '。' + spec.impact) + '">' + esc(visible) + '</span>' + fix;
   }
@@ -6027,7 +6027,7 @@ if (m.state === 'busy') {
       //   而 openOnboarding() 的唯一触发条件是「库里 0 篇」
       //   （js/assembler.js:229 `if (!total) openOnboarding()`）。
       //   库里一旦有论文，那个入口就永远不出现 ⇒ 用户只能开终端跑
-      //   scripts/ingest_dpr.py，而后端其实早就有
+      //   scripts/papers/ingest_dpr.py，而后端其实早就有
       //   POST /onboarding/index + GET /onboarding/index-progress。
       '<button class="papers-btn" id="papers-import-toggle" data-act="import-toggle" type="button"' +
       ' aria-expanded="false" aria-controls="papers-import">导入 PDF</button>' +
@@ -6096,7 +6096,7 @@ if (m.state === 'busy') {
       // 两条是**不同的写入路径**，塞进一个面板会让人以为是一回事。
       //
       // 这个入口必须存在：在此之前，「拉 arXiv 新论文进库」这件事
-      // 只能开终端跑 scripts/arxiv_pull.py，而后端能力（784 篇实证）早就在了。
+      // 只能开终端跑 scripts/papers/arxiv_pull.py，而后端能力（784 篇实证）早就在了。
       '<div id="papers-pull" class="papers-import" hidden>' +
       '<div class="papers-import-row">' +
       '<input id="papers-pull-sub" class="papers-import-input" type="text"' +

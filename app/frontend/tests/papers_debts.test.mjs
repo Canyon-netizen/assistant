@@ -183,7 +183,7 @@ ok('正文残缺的口径原样显示（粗口径 + 与空块互斥）',
 ok('向量缺口的口径原样显示（LEFT JOIN 那句）',
   has(html, 'chunks LEFT JOIN embeddings ON chunk_id'), txt.slice(0, 460));
 ok('补救命令原样显示（可直接复制）',
-  has(html, 'python3 -m scripts.backfill_embeddings'), txt.slice(0, 500));
+  has(html, 'python3 -m scripts.papers.backfill_embeddings'), txt.slice(0, 500));
 
 // 空间：分组**用后端给的**（前端不自己归类）
 const groupLabels = (realDebts.space.groups || []).map(function (g) { return String(g.label); });

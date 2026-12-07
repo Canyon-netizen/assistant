@@ -7,9 +7,9 @@
 和 `db/indexer/incremental.py` 写进 `papers.meta_json` 的，
 内容明明白白指向**同一个脚本**当补救入口：
 
-    "起好嵌入后端后跑 scripts/backfill_embeddings.py --rebuild"
+    "起好嵌入后端后跑 scripts/papers/backfill_embeddings.py --rebuild"
 
-⚠⚠⚠ 而 `scripts/backfill_embeddings.py` **从头到尾没碰过这三个键**
+⚠⚠⚠ 而 `scripts/papers/backfill_embeddings.py` **从头到尾没碰过这三个键**
 （实测：全仓 grep `vector_lost`，那个脚本里只有一段注释提到它）。
 
 ⇒ 用户照着告警跑完补救，**告警原样挂着**。
@@ -52,7 +52,7 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "backfill_embeddings.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "papers" / "backfill_embeddings.py"
 MARKER_KEYS = ("vector_lost_at", "vector_lost_n", "vector_lost_how")
 
 
@@ -94,7 +94,7 @@ def _meta(conn, pid):
 
 
 def _clear(conn, model="bge-m3"):
-    from scripts.backfill_embeddings import clear_healed_vector_lost_markers
+    from scripts.papers.backfill_embeddings import clear_healed_vector_lost_markers
     return clear_healed_vector_lost_markers(conn, model=model)
 
 

@@ -30,7 +30,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from scripts.backfill_embeddings import _unpack, embed_batch  # noqa: E402
+from scripts.papers.backfill_embeddings import _unpack, embed_batch  # noqa: E402
 
 
 # ────────────────────────────────────────────────────────── _unpack

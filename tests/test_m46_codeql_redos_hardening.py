@@ -64,7 +64,7 @@ def test_scanners_and_normalization():
         assert time.perf_counter() - start < .05
 
 
-@pytest.mark.parametrize('path,needle', [('scripts/tag_papers.py', '　-〿'), ('skills/arxiv_search.py', '㐀-䶿')])
+@pytest.mark.parametrize('path,needle', [('scripts/papers/tag_papers.py', '　-〿'), ('skills/arxiv_search.py', '㐀-䶿')])
 def test_cjk_ranges(path, needle):
     regex = pattern(path, needle)
     assert regex.search('豈')

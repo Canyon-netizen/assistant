@@ -8,7 +8,7 @@ from threading import Event
 
 import pytest
 
-from scripts import antigravity_other_flush as flush
+from scripts.quota import antigravity_other_flush as flush
 
 
 QUOTA = """Quota:

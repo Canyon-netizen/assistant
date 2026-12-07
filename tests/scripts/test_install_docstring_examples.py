@@ -1,4 +1,4 @@
-"""`scripts/install_arxiv_pull.py` 的 docstring 里列的命令，用户会**照抄**。
+"""`scripts/papers/install_arxiv_pull.py` 的 docstring 里列的命令，用户会**照抄**。
 
 2026-10-10 实测：上一版写的是 `install_arxiv_pull.py --print`，而 `print`
 是**位置参数**。照抄 ⇒ argparse 把 `--print` 当未知选项，然后报
@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "install_arxiv_pull.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "papers" / "install_arxiv_pull.py"
 
 
 def _module_docstring() -> str:
@@ -78,7 +78,7 @@ def test_docstring_里的示例命令都存在():
 def test_docstring_示例的_action是合法子命令(cmd):
     legal = _legal_actions()
     argv = shlex.split(cmd)
-    # ⚠⚠ 路径是 `scripts/install_arxiv_pull.py`，**带前缀**。
+    # ⚠⚠ 路径是 `scripts/papers/install_arxiv_pull.py`，**带前缀**。
     #   第一版写的是 `assert "install_arxiv_pull.py" in argv` ——
     #   那是**精确成员判断**，对带前缀的 token 恒假 ⇒ 四条示例全红，
     #   而红的原因与 docstring 毫无关系（判据自己的 bug，2026-10-10 实测）。

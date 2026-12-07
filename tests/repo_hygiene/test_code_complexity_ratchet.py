@@ -25,7 +25,7 @@ LEGACY_LARGE_FILE_MAX_LINES: dict[str, int] = {
     "app/frontend/js/workflow-client.js": 2818,
     "core/research_harness.py": 2482,
     "skills/arxiv_search.py": 2362,
-    "scripts/minimax_quota_daemon.py": 2211,
+    "scripts/quota/minimax_quota_daemon.py": 2211,
     "core/cli_agents.py": 2298,
     "app/frontend/js/settings.js": 2277,
     "workflows/engine.py": 2231,
@@ -33,12 +33,12 @@ LEGACY_LARGE_FILE_MAX_LINES: dict[str, int] = {
     "app/frontend/js/gpu-cluster.js": 1876,
     "app/backend/server.py": 1831,
     "app/frontend/js/proactive-client.js": 1728,
-    "scripts/backfill_embeddings.py": 1664,
+    "scripts/papers/backfill_embeddings.py": 1664,
     "skills/router.py": 1592,
     "app/backend/export.py": 1587,
     "core/domain_evolution.py": 1528,
     "core/figure_advisor.py": 1519,
-    "scripts/doctor_papers.py": 1517,
+    "scripts/papers/doctor_papers.py": 1517,
     "app/frontend/js/onboarding.js": 1497,
     "app/frontend/js/workspace-harness.js": 1458,
     "core/superagent.py": 1456,
@@ -327,3 +327,25 @@ def test_removed_zero_ref_subpackages_stay_absent() -> None:
     """已清理的零引用历史子包与根软链不得回流。"""
     for rel in ("sdk", "plugin_sdk", "workflow_editor"):
         assert not (ROOT / rel).exists(), f"零引用目录/软链 {rel} 不应存在"
+
+
+def test_scripts_root_stays_organized() -> None:
+    """scripts/ 根目录仅保留包入口与 CI/Makefile 硬编码脚本，新增脚本须归入职能子包。"""
+    allowed_root = {
+        "__init__.py",
+        "changelog.py",
+        "ci_auto_release_on_bump.py",
+        "ci_pr_auto_approve_merge.py",
+        "ci_publish_draft_release.py",
+        "ci_release_gate.py",
+        "ci_secret_scan.py",
+        "gate_smoke.py",
+        "gen_test_dirs.py",
+        "make_icon.py",
+        "test_entry_report.py",
+        "tree_fingerprint.py",
+        "write_source_manifest.py",
+    }
+    found = {p.name for p in (ROOT / "scripts").iterdir() if p.is_file()}
+    extra = sorted(found - allowed_root)
+    assert not extra, f"scripts/ 根目录出现未归类扁平脚本（请移入对应子包）: {extra}"

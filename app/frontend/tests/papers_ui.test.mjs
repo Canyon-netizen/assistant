@@ -948,7 +948,7 @@ test('DOM 接线', '★ 论文面板:技能卡按注册表渲染,点一下填入
   // （POST /onboarding/index + GET /onboarding/index-progress +
   // POST /onboarding/index-cancel）是**早就存在**的，首启引导一直用它。
   // 此前面板没有任何导入入口，唯一入口被 `if (!total) openOnboarding()`
-  // 挡着，库里一有论文就永远进不去 ⇒ 用户只能开终端跑 scripts/ingest_dpr.py。
+  // 挡着，库里一有论文就永远进不去 ⇒ 用户只能开终端跑 scripts/papers/ingest_dpr.py。
   //
   // 这里是**显式扩白名单**而不是关掉守卫：端点集合变了就该被看见，
   // 悄悄把断言删掉等于让下一次契约漂移无人报警。
@@ -961,7 +961,7 @@ test('DOM 接线', '★ 论文面板:技能卡按注册表渲染,点一下填入
   // 后端那条「按订阅把 arXiv 新论文拉进库并下载全文」的链路
   // （`db/arxiv_pull.run_pull`）**早就完整实现了**，784 篇论文是它的实证，
   // 而 `grep -rn run_pull app/` 显示它**零生产调用方** ——
-  // 只有 `scripts/arxiv_pull.py` 这个 CLI 和一个 launchd 任务。
+  // 只有 `scripts/papers/arxiv_pull.py` 这个 CLI 和一个 launchd 任务。
   // ⇒ 面板上「拉 arXiv 新论文」这个入口是**能力早已存在、只缺触发口**，
   //   不是新造了一条平行链路。
   //
@@ -1411,7 +1411,7 @@ test('空态', '★ db_exists=false → no-db（导入指引，含真实命令�
   const kind = Papers.emptyStateKind({ degraded: true, degraded_reason: '论文库文件不存在（尚未导入或路径不对）', db_exists: false }, { q: '' });
   ok(kind === 'no-db', `实际 ${kind}`);
   const html = Papers.renderEmptyStateHtml(kind, { state: { q: '' } });
-  has(html, 'python3 scripts/ingest_dpr.py', '必须给出可执行的导入命令');
+  has(html, 'python3 scripts/papers/ingest_dpr.py', '必须给出可执行的导入命令');
   has(html, '834', '应说明会导入多少篇');
   lacks(html, '库打不开', '没导入 ≠ 库坏了，不能吓人');
 });
@@ -1419,7 +1419,7 @@ test('空态', '★ db_exists=false → no-db（导入指引，含真实命令�
 test('空态', '★ 导入命令必须带 --db 指向后端报的 db_path（打包版两处不是同一文件）', () => {
   // 背景：打包成 .app 后 data_root() 变成
   // ~/Library/Application Support/ResearchAssistant/papers.db，而
-  // `python3 scripts/ingest_dpr.py` 在项目根跑默认写 memory_store/papers.db。
+  // `python3 scripts/papers/ingest_dpr.py` 在项目根跑默认写 memory_store/papers.db。
   // 不带 --db 的话打包版用户导入完，app 依然显示空库，还会以为是自己错了。
   const { Papers } = loadPapers();
   const kind = Papers.emptyStateKind(
@@ -1433,7 +1433,7 @@ test('空态', '★ 导入命令必须带 --db 指向后端报的 db_path（打�
   });
   has(html, '--db', '导入命令必须显式指定目标库');
   has(html, 'Application Support/ResearchAssistant/papers.db', '应回显后端实际在读的路径');
-  lacks(html, '>python3 scripts/ingest_dpr.py<', '不能只给不带 --db 的裸命令');
+  lacks(html, '>python3 scripts/papers/ingest_dpr.py<', '不能只给不带 --db 的裸命令');
   // --dry-run 那条也要指向同一个库
   has(html, '--dry-run', '预览命令也要给');
   ok(html.includes('--dry-run') && html.includes(real), '预览命令也必须带同一个 --db 路径');
@@ -1443,7 +1443,7 @@ test('空态', '★ 后端没报 db_path 时退回裸命令（不能因此崩掉
   const { Papers } = loadPapers();
   const kind = Papers.emptyStateKind({ degraded: true, db_exists: false }, { q: '' });
   const html = Papers.renderEmptyStateHtml(kind, { state: { q: '' } });
-  has(html, 'python3 scripts/ingest_dpr.py', '老后端没这个字段也不能给不出命令');
+  has(html, 'python3 scripts/papers/ingest_dpr.py', '老后端没这个字段也不能给不出命令');
 });
 
 test('空态', '★ 库文件在但 0 篇 → empty-library（同样是导入指引，措辞区分）', () => {
@@ -1451,7 +1451,7 @@ test('空态', '★ 库文件在但 0 篇 → empty-library（同样是导入指
   const kind = Papers.emptyStateKind({ degraded: false, db_exists: true, total: 0, papers: [] }, { q: '' });
   ok(kind === 'empty-library', `实际 ${kind}`);
   const html = Papers.renderEmptyStateHtml(kind, { state: { q: '' } });
-  has(html, 'python3 scripts/ingest_dpr.py', '仍要给出命令');
+  has(html, 'python3 scripts/papers/ingest_dpr.py', '仍要给出命令');
   has(html, '没有论文', `文案要说明"库里没论文"，实际 ${clip(html)}`);
 });
 
@@ -2317,7 +2317,7 @@ test('接线', '★ 全流程：库里没数据 → 导入指引；重试后有�
     '/api/papers/stats': () => okJson(statsPayload({ papers: 0, degraded: true, degraded_reason: '论文库文件不存在（尚未导入或路径不对）' })),
   });
   await tick(); await tick();
-  has(resultsOf(w), 'python3 scripts/ingest_dpr.py', '没数据要给导入命令');
+  has(resultsOf(w), 'python3 scripts/papers/ingest_dpr.py', '没数据要给导入命令');
   lacks(resultsOf(w), '论文库打不开', '没导入 ≠ 库坏了');
   has(w.doc.els['papers-stats'].innerHTML, '论文库文件不存在', '统计行也要说原因');
   fire(w, 'click')(clickAct('retry'));

@@ -38,7 +38,7 @@
    （「我们复现了 CVPR 2023 的方法」），不是发表在它。
    只有真正承载 venue 语义的字段参与判定。
 
-数据来源见 `core/ccf_data.py`（由 `scripts/gen_ccf_venues.py` 从 CCF
+数据来源见 `core/ccf_data.py`（由 `scripts/release/gen_ccf_venues.py` 从 CCF
 官方 PDF 生成，带完整性自证）。**不要在这里手写名单。**
 
 判据：tests/app/backend/test_ccf_rank.py

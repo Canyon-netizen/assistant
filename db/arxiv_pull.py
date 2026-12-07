@@ -57,7 +57,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 #: `rl_agents` / `llm_reasoning` / `rlhf_finetuning` / `interpretability` … ——
 #: **零交集**。
 #:
-#: 实测后果（`scripts/arxiv_pull.py --dry-run`）：12 条规则**全部** 0 命中、
+#: 实测后果（`scripts/papers/arxiv_pull.py --dry-run`）：12 条规则**全部** 0 命中、
 #: 全部不过阈值 ⇒ `derived` 为空 ⇒ **永久走 `FALLBACK_SUBSCRIPTION`**，
 #: 也就是每晚去拉 `reinforcement learning` / `multi-agent LLM` / `LLM agent`
 #: —— 和用户真正订阅的 steering / controllability / agent_rl **毫无关系**。
@@ -395,7 +395,7 @@ def queries_from_library(conn: sqlite3.Connection,
         if lb in rank:
             # ⚠⚠⚠ 2026-10-15 更正：这里原来写的是 **「%d 轮前」**，
             #   而 `rank[lb] + 1` 是**服务次数**（`hist` 里的下标），**不是轮数**
-            #   —— `scripts/arxiv_pull.py::_state_update` 每轮把本轮那
+            #   —— `scripts/papers/arxiv_pull.py::_state_update` 每轮把本轮那
             #   `max_subs` 条 label **一次性追加**进 `served_labels`（上限 64 条），
             #   所以它混着好几轮。
             #   ⇒ 真库 `--dry-run` 实测：消息说「21 轮前」，真值 **约 3.5 轮前**
@@ -565,7 +565,7 @@ def run_pull(conn: sqlite3.Connection, subscription: Dict[str, Any],
     else:
         report["relevance_checked"] = False
         # ⚠ 放 `notes` 不放 `errors`：`errors` 会进 `last_errors`
-        #   （`scripts/arxiv_pull.py:_state_update` 取前 10 条），
+        #   （`scripts/papers/arxiv_pull.py:_state_update` 取前 10 条），
         #   而它同时装「真失败」⇒ 塞进提醒会**淹没真错误**，
         #   让「一条都没入库」被「本次没把关」顶掉。
         report.setdefault("notes", []).append(

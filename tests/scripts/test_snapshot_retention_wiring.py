@@ -31,7 +31,7 @@
 
 ⚠⚠ 本仓栽过：**「函数定义了但没导出」/「接线写了但没生效」**
 ⇒ 源码里搜到 `prune_snapshots` **不等于**它会被调用。
-⚗⇒ 本文件**直接调用** `scripts/align_fts_rowids.py::_apply_retention`
+⚗⇒ 本文件**直接调用** `scripts/papers/align_fts_rowids.py::_apply_retention`
 ⇒ ⇒ 它真跑、真删、真留。
 """
 from __future__ import annotations
@@ -47,8 +47,8 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.align_fts_rowids import _apply_retention  # noqa: E402
-from scripts.rebuild_meta_fts import _apply_retention as _apply_retention_meta  # noqa: E402
+from scripts.papers.align_fts_rowids import _apply_retention  # noqa: E402
+from scripts.papers.rebuild_meta_fts import _apply_retention as _apply_retention_meta  # noqa: E402
 
 
 def _mk(root: Path, name: str, size: int = 4096, age_days: float = 0.0) -> Path:

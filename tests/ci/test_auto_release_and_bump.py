@@ -5,7 +5,7 @@ import shutil
 
 import pytest
 
-from scripts import bump_version as b
+from scripts.release.release import bump_version as b
 from scripts import ci_auto_release_on_bump as m
 from scripts.ci_pr_auto_approve_merge import GitHubApiError
 

@@ -109,7 +109,7 @@ def test_old_schema_get_stays_four_keys_and_post_instructs_migration(setup):
         response = client.post(URL, json={'paper_id': 'p', 'state': state})
         # 新接口始终写 source='app'，旧结构连旧状态也须先迁移；兼容阅读接口仍能写 read。
         assert response.status_code == 409
-        assert 'python -m scripts.migrate_feedback --apply' in response.json()['detail']
+        assert 'python -m scripts.ops.migrate_feedback --apply' in response.json()['detail']
     with sqlite3.connect(root / 'assistant_state.db') as conn:
         assert conn.execute('SELECT count(*) FROM paper_feedback').fetchone()[0] == 0
 

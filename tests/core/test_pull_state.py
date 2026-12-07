@@ -8,9 +8,9 @@
 
 | 消费方 | 位置 | 判据写在哪儿 |
 |---|---|---|
-| **调度**（该不该跑） | `scripts/arxiv_pull.py::_due_verdict` | `core/pull_state.same_db` |
+| **调度**（该不该跑） | `scripts/papers/arxiv_pull.py::_due_verdict` | `core/pull_state.same_db` |
 | **面板 ③**（上次拉取） | `app/backend/arxiv_pull_api.py::_last_run_view` | `core/pull_state.matches_db` |
-| **体检**（日更跑没跑） | `scripts/doctor_papers.py::_pull_state` | `core/pull_state.matches_db` |
+| **体检**（日更跑没跑） | `scripts/papers/doctor_papers.py::_pull_state` | `core/pull_state.matches_db` |
 
 ⇒ 三处各写一份 ⇒ 各自漂 ⇒ 面板说的与体检说的能对不上
 ⇒ ⇒ 收成**一份**（`core/pull_state.py`），本文件钉住它。
@@ -30,7 +30,7 @@
    ⇒ ⇒ 面板回落读夜间任务那份时**说不出「有全文几篇」**
    ⇒ ⇒ 而「有全文 / 只有摘要」正是界面四件事第 ① 件要的那一档
 4. **「哪个库是当前库」只有一份规则** —— 面板（`app/backend/library.py::db_path`）
-   与体检（`scripts/doctor_papers.py`）原先**各推一份**
+   与体检（`scripts/papers/doctor_papers.py`）原先**各推一份**
    ⇒ ⇒ **面板看的库与体检看的库可能不是同一个** ⇒ ⇒ 现在两边都走 `core/pull_state`
 
 ## 跑法
@@ -171,7 +171,7 @@ def test_调度_状态记的是另一个库时该跑() -> None:
     ⇒ `--if-due` 让真库整整 20 小时不拉任何东西
     ⇒ ⇒ 状态记的库与当前库**不同** ⇒ 一律**该跑**。
     """
-    from scripts import arxiv_pull as ap
+    from scripts.papers import arxiv_pull as ap
 
     st = {"db": "/other/papers.db", "last_ok": time.time(), "last_result": "ok"}
     due, _age, kind, _reason = ap._due_verdict(st, "/x/papers.db", 20.0)
@@ -193,7 +193,7 @@ def test_调度_软链接算同一个库(tmp_path: Path) -> None:
       ⚖ 改完实测：**直接绿了** ⇒ 说明 `realpath` 那段逻辑本来就是对的，
         之前红着是因为**根本没跑到**。
     """
-    from scripts import arxiv_pull as ap
+    from scripts.papers import arxiv_pull as ap
 
     real = tmp_path / ("_pull_state_real_%d.db" % os.getpid())
     link = tmp_path / ("_pull_state_link_%d.db" % os.getpid())
@@ -270,7 +270,7 @@ def test_体检_另一个库时明说且不判漏跑(tmp_path: Path, monkeypatch
 
     ⇒ 现在的契约：**绑定不对 ⇒ 照常报漏跑，并额外说清「这条记录说的不是当前这个库」**。
     """
-    import scripts.doctor_papers as dp
+    import scripts.papers.doctor_papers as dp
 
     cur = tmp_path / "papers.db"
     cur.write_text("x", encoding="utf-8")
@@ -299,7 +299,7 @@ def test_体检_状态没记库时不能说是另一个库(tmp_path: Path, monke
     ⇒ ⇒ 体检必须照常判「从来没成功过」，
     ⛔ 不许说成「说的是另一个库」（那是**编造**了一个事实）。
     """
-    import scripts.doctor_papers as dp
+    import scripts.papers.doctor_papers as dp
 
     cur = tmp_path / "papers.db"
     cur.write_text("x", encoding="utf-8")
@@ -319,7 +319,7 @@ def test_体检_同一个库时照常判漏跑(tmp_path: Path, monkeypatch) -> N
     """⚖ 同一个库 ⇒ 体检照常算「距上次成功多少小时」。"""
     import datetime as _dt
 
-    import scripts.doctor_papers as dp
+    import scripts.papers.doctor_papers as dp
 
     cur = tmp_path / "papers.db"
     cur.write_text("x", encoding="utf-8")

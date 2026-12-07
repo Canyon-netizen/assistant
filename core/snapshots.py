@@ -18,10 +18,10 @@
 
 | 造副本的地方 | 命名 | 回收？ |
 |---|---|---|
-| `scripts/align_fts_rowids.py` | `<db>.pre-align-<时间戳>` | ⛔ 无 |
-| `scripts/backfill_embeddings.py` | `<db>.pre-embed*` | ⛔ 无 |
-| `scripts/rebuild_meta_fts.py` | `.bak-<时间戳>-<db>` | ⛔ 无 |
-| `scripts/rechunk_fulltext.py` 等 6 个 | 各自不同 | ⛔ 无 |
+| `scripts/papers/align_fts_rowids.py` | `<db>.pre-align-<时间戳>` | ⛔ 无 |
+| `scripts/papers/backfill_embeddings.py` | `<db>.pre-embed*` | ⛔ 无 |
+| `scripts/papers/rebuild_meta_fts.py` | `.bak-<时间戳>-<db>` | ⛔ 无 |
+| `scripts/papers/rechunk_fulltext.py` 等 6 个 | 各自不同 | ⛔ 无 |
 
 ⇒ 每跑一次迁移就多一份 **4~10 GB** ⇒ ⇒ **磁盘被吃光只是时间问题**。
 
@@ -320,8 +320,8 @@ def apply_retention(db_path: Path,
       ② **至少留一份**（`keep < 1` ⇒ `prune_snapshots` 会报错 ⇒ 这里吞掉并说明）；
       ③ **清不掉不算迁移失败**（空间是次要的，数据迁移已经成功了）。
 
-    ⚖⚠ **仓里唯一一份实现** —— `scripts/align_fts_rowids.py` 与
-      `scripts/rebuild_meta_fts.py` 都调它 ⇒ ⇒ 两处不会分家
+    ⚖⚠ **仓里唯一一份实现** —— `scripts/papers/align_fts_rowids.py` 与
+      `scripts/papers/rebuild_meta_fts.py` 都调它 ⇒ ⇒ 两处不会分家
       （抄一份必然漂 —— 本仓记过不止一次「同一个概念散在两处」）。
     """
     if not enabled:

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""`scripts/probe_pmlr_readiness.py` 的判据（2026-10-13）
+"""`scripts/probes/probe_pmlr_readiness.py` 的判据（2026-10-13）
 
 ## 这个脚本要防的，是**开跑前判断错**的那种错误
 
@@ -36,7 +36,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from scripts.probe_pmlr_readiness import (          # noqa: E402
+from scripts.probes.probe_pmlr_readiness import (          # noqa: E402
     SCRIPT_EFFICIENCY, check_candidates, estimate_hours, http_probe_ok,
     network_verdict, verdict,
 )
@@ -174,7 +174,7 @@ def test_x6_默认prefix能匹配到真库的pmlr():
 #
 #   ⇒ 闸门必须**整条换成 check_local**，不是跳过、不是记个警告。
 
-from scripts.probe_pmlr_readiness import check_local as _check_local  # noqa: E402
+from scripts.probes.probe_pmlr_readiness import check_local as _check_local  # noqa: E402
 
 
 def _lib_local(tmp_path, pid="pmlr:aaa26a",
@@ -260,7 +260,7 @@ def test_x8_给了pdf_dir就不许再探网络(monkeypatch):
     「能不能拿到 PMLR 正文」**无关**（codeload 通就是反例）。
     探它等于把一个无关信号混进闸门。
     """
-    import scripts.probe_pmlr_readiness as P
+    import scripts.probes.probe_pmlr_readiness as P
 
     def boom(*a, **k):
         raise AssertionError("本地模式不该探网络闸")

@@ -24,7 +24,7 @@ import pytest
 
 from db import connect
 from db.arxiv_pull import run_pull
-from scripts.tag_papers import apply_tags
+from scripts.papers.tag_papers import apply_tags
 from app.backend import arxiv_pull_api as api
 
 

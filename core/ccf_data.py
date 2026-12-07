@@ -3,7 +3,7 @@
 # 版本：第七版（2026 年），2026-03-31 发布，2026-04-09 勘误更新
 # 官方页面：https://www.ccf.org.cn/Academic_Evaluation/By_category/
 # 官方 PDF：https://www.ccf.org.cn/ccf/contentcore/resource/download?ID=112CF3BF7E1140ACEB271ADAED12A67ADFABB8FF099E40C2759502A85C8A281F
-# 生成器：scripts/gen_ccf_venues.py（带完整性自证，解析不全会直接失败）
+# 生成器：scripts/release/gen_ccf_venues.py（带完整性自证，解析不全会直接失败）
 # 条目数：A 类会议 58 个 / A 类期刊 36 个
 #
 # 为什么要自动生成（2026-10-06）

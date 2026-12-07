@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""「库的结构」那把尺子（`scripts/structure_snapshot.py`）的**合成库**判据。
+"""「库的结构」那把尺子（`scripts/release/structure_snapshot.py`）的**合成库**判据。
 
 ## 为什么要有这一条（2026-10-21 实测，第十六轮）
 
@@ -37,7 +37,7 @@ _ROOT = Path(__file__).resolve().parents[3]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from scripts.structure_snapshot import measure, shape_from_ddl  # noqa: E402
+from scripts.release.structure_snapshot import measure, shape_from_ddl  # noqa: E402
 
 #: 合成库的最小内容（⚠ **照抄真库的 `chunks` 形状** ——
 #:  `chunk_id INTEGER GENERATED ALWAYS AS (id) VIRTUAL` 是 2026-10-20 迁移加的
@@ -265,7 +265,7 @@ def test_变异_把尺子的索引侧换成chunks_fts就量不到孤儿(
     ⇒ ⇒ 那个坑就**量不到了**（上面那条已实测：`chunks_fts` 数的是内容表）
     ⇒ ⇒ 上面那条判据（`test_索引里指着已被删掉的内容行_量得出来`）必须因此变红。
     """
-    import scripts.structure_snapshot as ss
+    import scripts.release.structure_snapshot as ss
 
     db = _build(tmp_path, external=True)
     con = sqlite3.connect(str(db))

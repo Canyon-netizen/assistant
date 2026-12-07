@@ -130,8 +130,8 @@ def test_probe_pool_telemetry_preserves_waiting_and_paused_phases_while_running(
 
 
 def test_scripts_reexport_backward_compatibility():
-    from scripts import minimax_quota_daemon as daemon
-    from scripts import nightly_paper_ingest as script_nightly
+    from scripts.quota import minimax_quota_daemon as daemon
+    from scripts.quota import nightly_paper_ingest as script_nightly
 
     assert daemon.parse_mcode_result is mcode_result.parse_mcode_result
     assert daemon.atomic_text is mcode_result.atomic_text

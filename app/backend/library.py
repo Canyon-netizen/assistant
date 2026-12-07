@@ -6,7 +6,7 @@
 端点一个都没有，只有 `POST /onboarding/import` 与 `POST /onboarding/index` 两个
 一次性入口。`memory_store/papers.db` 的 schema（FTS5 全文索引 + 向量表 + 外键级联）
 其实早就写好了，只是没有任何读路径。本模块补的就是这条读路径（写路径由
-`scripts/ingest_dpr.py` / `db/dpr_source.py` 负责，本模块只读 + 一条 DELETE）。
+`scripts/papers/ingest_dpr.py` / `db/dpr_source.py` 负责，本模块只读 + 一条 DELETE）。
 
 路由
 ----
@@ -122,7 +122,7 @@ from core import directions  # noqa: E402  一次排名复用同一份 active �
 #   **读同一份** ⇒ 不可能分家。
 from core import snapshots as _snapshots  # noqa: E402
 # ⚠⚠ 2026-10-19：「研究相关名次」的公式**不在本文件另写一份** ——
-#   它与 `scripts/score_papers.py`（CLI 打分榜）共用 `core/research_rank.py`
+#   它与 `scripts/papers/score_papers.py`（CLI 打分榜）共用 `core/research_rank.py`
 #   那**唯一一份**定义。
 #   ⚖ 抄一份必然漂移（本项目记过不止一次「同一个概念散在两处」的真实事故）。
 from core.research_rank import (  # noqa: E402
@@ -251,7 +251,7 @@ def db_path() -> Path:
 
     ⚖⚠ **2026-10-21 第十七轮：规则搬到 `core/pull_state.current_db_path()`** ——
       这条「哪个库是当前库」的规则原先在本文件里写了一份，
-      `scripts/doctor_papers.py` 又按 `core.paths` 推了**另一份**
+      `scripts/papers/doctor_papers.py` 又按 `core.paths` 推了**另一份**
       ⇒ ⇒ **面板看的库与体检看的库可能不是同一个** ⇒
       「这份拉取记录说的是不是这个库」这种判断就没有统一的口径。
       ⇒ 现在**两边都走那一份**。
@@ -562,7 +562,7 @@ def _body_grade_counts(conn, n_papers: int) -> Optional[Dict[str, int]]:
     （两句话各自都真，但读者只会记住打架的那一对）。
 
     ⚖⚠ **上面那几个数是 2026-10-21 第十九轮的**当时**实测，已经过期**
-    （正文回填一直在跑）⇒ ⇒ **当前值**用 `scripts/probe_body_coverage.py` 量
+    （正文回填一直在跑）⇒ ⇒ **当前值**用 `scripts/probes/probe_body_coverage.py` 量
     ⇒ ⇒ ⛔ **别抄这里的数**，⛔ 引用前重跑那个探针。
 
     ⚖ 档位判定走 `core.research_rank.body_grade_of`（**只有一份**）
@@ -2758,7 +2758,7 @@ def _degraded_envelope(reason: str, kind: str = "unknown",
         #
         # 为什么必须给：打包成 .app 后 data_root() 变成
         # ~/Library/Application Support/ResearchAssistant/，而
-        # `python3 scripts/ingest_dpr.py` 在项目根跑时写的是 memory_store/papers.db
+        # `python3 scripts/papers/ingest_dpr.py` 在项目根跑时写的是 memory_store/papers.db
         # —— **两处不是同一个文件**。不给路径的话，用户照着空态提示导入完，
         # app 依然显示空库，而且会以为是自己操作错了。
         "db_path": str(db_path()),
@@ -3490,7 +3490,7 @@ def _unsearchable_papers(conn: Any, tables: Set[str],
         （`meta_json` 里有 `venue_status` 收录证据，那是**元数据**、
           不是论文内容。）
 
-    ⇒ 界面上 `⚠ 标题/摘要索引未建，重建：python3 -m scripts.rebuild_meta_fts`
+    ⇒ 界面上 `⚠ 标题/摘要索引未建，重建：python3 -m scripts.papers.rebuild_meta_fts`
       这句话对那 15207 篇是**假的**：重建完它们照样搜不到。
       而用户会以为重建能解决全部问题 ⇒ **指了一条治不好病的路**。
 
@@ -3789,7 +3789,7 @@ def _index_legs(conn: Any, tables: Set[str],
                                                      else "unreachable"))),
                        "backend_detail": backend_detail}
             if state == "partial":
-                payload["remedy"] = ("运行 `python3 -m scripts.backfill_embeddings` "
+                payload["remedy"] = ("运行 `python3 -m scripts.papers.backfill_embeddings` "
                                      "把剩下的块补齐")
             elif state == "busy":
                 # ⚠⚠ 处方**不能**是「配 PAPER_EMBED_URL」：那个已经配对了，
@@ -4391,7 +4391,7 @@ def _debts_payload(conn: sqlite3.Connection, tables: Set[str], cols: Set[str],
                          "⚖⚠ 缺口两档的**精判**是 `core.sections.is_reference_section`"
                          "（与回填脚本 `non_semantic_chunk_ids` **同一份**）⇒ "
                          "「按策略不补」= 落在参考文献小节 ⇒ **不是欠账**",
-                "remedy": "python3 -m scripts.backfill_embeddings"
+                "remedy": "python3 -m scripts.papers.backfill_embeddings"
                           "（默认 dry-run，加 --apply 才写库；需本地 ollama 跑着）",
             },
             "space": {

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""`scripts/probe_readable_exposure.py` 的**量具契约**（第四十三轮加）。
+"""`scripts/probes/probe_readable_exposure.py` 的**量具契约**（第四十三轮加）。
 
 ## 为什么要有这个文件
 
@@ -43,12 +43,11 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-PROBE = ROOT / "scripts" / "probe_readable_exposure.py"
+PROBE = ROOT / "scripts" / "probes" / "probe_readable_exposure.py"
 
 
 def _mod():
-    sys.path.insert(0, str(ROOT / "scripts"))
-    import probe_readable_exposure as P  # noqa: PLC0415
+    from scripts.probes import probe_readable_exposure as P  # noqa: PLC0415
 
     return P
 
@@ -77,7 +76,7 @@ def test_默认查询数必须等于唯一那一份() -> None:
     ⚖⚠ 原来的默认是 **6 条**（`probe_readable_exposure.py` 自带的一套）
     ⇒ ⇒ 跑出来的数**不是**处方要的那个数 ⇒ ⇒ 处方等于没兑现。
     """
-    from scripts.probe_queries import PROBE_QUERIES  # noqa: PLC0415
+    from scripts.probes.probe_queries import PROBE_QUERIES  # noqa: PLC0415
 
     P = _mod()
     assert hasattr(P, "DEFAULT_QUERIES"), (

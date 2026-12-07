@@ -49,7 +49,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-SCRIPT = ROOT / "scripts" / "backfill_embeddings.py"
+SCRIPT = ROOT / "scripts" / "papers" / "backfill_embeddings.py"
 
 # ⚠ 假 ollama **复用** `test_backfill_embeddings.py` 里那一个，不另写一份。
 #   理由：复现装置与被判据一旦分成两套，它们就会各自漂移 ——
@@ -264,7 +264,7 @@ def test_R4d_正常退出不算崩溃且不许改receipt(tmp_path, monkeypatch, 
     `run_cli` 的兜底是 `except BaseException`，而 **`--help` 的正常路径
     就是 `argparse` 打完 usage 后 `sys.exit(0)`** ⇒ `SystemExit` 被吃掉：
 
-        $ python -m scripts.backfill_embeddings --help
+        $ python -m scripts.papers.backfill_embeddings --help
         usage: backfill_embeddings.py [-h] ...
         ✗ 回填崩了（已落 receipt state=crashed）：SystemExit: 0
 

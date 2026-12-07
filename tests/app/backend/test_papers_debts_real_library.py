@@ -475,7 +475,7 @@ def test_SQLite的长度语义仍是遇NUL即停() -> None:
 
 # ── ⑥ 账本里的「现在是什么状况」不许静默过期 ────────────────────────
 
-#: 账本里那一行的字段（与 `scripts/update_debts_snapshot.py` 的 FIELDS 一致）
+#: 账本里那一行的字段（与 `scripts/release/update_debts_snapshot.py` 的 FIELDS 一致）
 LEDGER_FIELDS = ("papers", "blocks", "citations_unverified", "short_blocks",
                  "empty_blocks", "no_section_blocks", "miss_blocks", "miss_papers")
 
@@ -513,5 +513,5 @@ def test_账本里的现状快照_与真库一致(recount) -> None:
         assert field in snap, "账本快照里缺字段 %r" % field
         assert snap[field] == recount[field], (
             "账本里的「%s」是 %s，真库现在是 %s ⇒ **账本过期了**\n"
-            "⇒ 刷新：.venv/bin/python scripts/update_debts_snapshot.py"
+            "⇒ 刷新：.venv/bin/python scripts/release/update_debts_snapshot.py"
             % (field, snap[field], recount[field]))

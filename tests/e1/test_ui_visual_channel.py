@@ -26,12 +26,12 @@ jsdom **没有排版**（`getBoundingClientRect()` 恒为 0）⇒ ⇒
 
 | 判据 | 钉的是 |
 |---|---|
-| **T1** | **配方在仓里**（`scripts/probe_ui_visual.py` + `scripts/browser_env.py`）⇒ ⇒ **D37 那一族**（「探针不在仓里 ⇒ 那个数谁也复算不了」） |
+| **T1** | **配方在仓里**（`scripts/probes/probe_ui_visual.py` + `scripts/probes/browser_env.py`）⇒ ⇒ **D37 那一族**（「探针不在仓里 ⇒ 那个数谁也复算不了」） |
 | **T2** | 探针的 `--self-check` **必须绿** ⇒ ⇒ CI **没有浏览器也能验**它最脆的那部分（WebSocket 帧编解码） |
 | **T3** | `--self-check` **不许谎报**「跑过浏览器」⇒ ⇒ 「没检查」与「检查了、没有」必须长得不一样 |
 | **T4** | **找不到浏览器必须判红**（不许悄悄退出 0）⇒ ⇒ 照 D21 的纪律（「找不到 node 一律判红」） |
 | **T5** | 探针**不许退化成数据层**：必须**真截屏**（CDP `captureScreenshot`）**且真量可见性**（`getBoundingClientRect`）⇒ ⇒ 只读 `innerText` 的探针**不算**视觉层 |
-| **T6** | 「**浏览器在哪**」**全仓只有一份规则**（`scripts/browser_env.py`）⇒ ⇒ 照 D21 的先例（node 的规则散在三处 ⇒ 找得到就绿、找不到就静默 skip） |
+| **T6** | 「**浏览器在哪**」**全仓只有一份规则**（`scripts/probes/browser_env.py`）⇒ ⇒ 照 D21 的先例（node 的规则散在三处 ⇒ 找得到就绿、找不到就静默 skip） |
 
 ## 三条纪律
 
@@ -57,10 +57,10 @@ import pytest
 _ROOT = Path(__file__).resolve().parents[2]
 
 #: 视觉层探针（配方必须在仓里）
-_PROBE = _ROOT / "scripts" / "probe_ui_visual.py"
+_PROBE = _ROOT / "scripts" / "probes" / "probe_ui_visual.py"
 
 #: 「浏览器在哪」的唯一一份规则
-_BROWSER_ENV = _ROOT / "scripts" / "browser_env.py"
+_BROWSER_ENV = _ROOT / "scripts" / "probes" / "browser_env.py"
 
 #: ⚠ **本文件自己**（见下面「自指」那节：扫描型守卫必须把自己排除）
 _SELF = Path(__file__).resolve()
@@ -225,7 +225,7 @@ def test_T6_找浏览器只有一份规则() -> None:
             offenders.append(str(path.relative_to(_ROOT)))
     assert not offenders, (
         "「浏览器在哪」被抄到了别处 ⇒ ⇒ 找得到就绿、找不到就静默 skip"
-        "（**D21** 那一族）⇒ ⇒ 只许 `scripts/browser_env.py` 一份：\n  "
+        "（**D21** 那一族）⇒ ⇒ 只许 `scripts/probes/browser_env.py` 一份：\n  "
         + "\n  ".join(offenders))
 
 

@@ -953,12 +953,12 @@ def probe_embed_backend(base: str = "http://127.0.0.1:11434",
     return {"state": "ok", "dim": len(vec), "backend": be.kind,
             "installed": names, "error": None, "fix": None,
             "note": "这条只是证明后端可用；库里的向量仍然是空的，"
-                    "要用语义检索还得跑 scripts/backfill_embeddings.py 回填"}
+                    "要用语义检索还得跑 scripts/papers/backfill_embeddings.py 回填"}
 
 
 _FIX_BY_STATE: Dict[str, str] = {
     "unavailable": "先起服务：装了 Ollama 就双击它，"
-                   "或用 `bash scripts/ollama_local.sh start`",
+                   "或用 `bash scripts/ops/ollama_local.sh start`",
     "unknown_model": "先 `ollama pull <模型名>`",
     "too_large": "连装置自证这一条短文本都超长，请报给项目（上限口径可能变了）",
     "load_failed": "模型加载失败 —— 看上面后端的原话",

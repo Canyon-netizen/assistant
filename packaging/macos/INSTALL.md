@@ -89,7 +89,7 @@ codesign -dv "dist/Nexus.app"
 版本号），并验单文件没有超过 GitHub 的 100MB 硬限制：
 
 ```bash
-python3 scripts/check_release_artifact.py
+python3 scripts/release/check_release_artifact.py
 ```
 
 > 这道闸门不是形式。修复之前，PyInstaller 收到的是 Info.plist 的**路径字符串**
@@ -137,7 +137,7 @@ python3 scripts/check_release_artifact.py
 
 ```bash
 ./packaging/macos/build_app.sh --clean    # 约 2-5 分钟
-python3 scripts/check_release_artifact.py  # 必须通过
+python3 scripts/release/check_release_artifact.py  # 必须通过
 ```
 
 要求 Python 3.11：
@@ -173,6 +173,6 @@ make dmg
 ~/Library/Application Support/ResearchAssistant/
 ```
 
-所以如果你之前在项目根用 `python3 scripts/ingest_dpr.py` 导过论文，
+所以如果你之前在项目根用 `python3 scripts/papers/ingest_dpr.py` 导过论文，
 **那个库和 .app 读的不是同一个文件**。论文库为空时，界面会直接告诉你
 该往哪个确切路径导入（`/api/papers/stats` 的 `db_path` 字段就是干这个的）。

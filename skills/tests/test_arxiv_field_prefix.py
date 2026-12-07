@@ -12,7 +12,7 @@ arXiv 的 `search_query` 要的是 `字段:值`。**裸词发过去不报错**�
     all:"…"   → Enhancing Diffusion Language Models with …
                 Hybrid Latent Attention for Looped Language Models  ← 5/5 相关
 
-而 `scripts/arxiv_pull.py` 会照实报「✅ 完成 · 新增 3」并把那 3 篇入库
+而 `scripts/papers/arxiv_pull.py` 会照实报「✅ 完成 · 新增 3」并把那 3 篇入库
 —— **每晚一批无关论文，配一个绿灯**。
 
 真实库实测：2929 条 arXiv 行**全都**没有 `pulled_via=arxiv_api`，

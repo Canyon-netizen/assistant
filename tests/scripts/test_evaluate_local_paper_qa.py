@@ -6,7 +6,7 @@ import sqlite3
 
 import pytest
 
-from scripts.evaluate_local_paper_qa import collect_stream, fingerprint, read_cases, snapshot_db
+from scripts.probes.evaluate_local_paper_qa import collect_stream, fingerprint, read_cases, snapshot_db
 
 
 def test_snapshot_source_is_readonly_and_independent(tmp_path):
@@ -119,7 +119,7 @@ def test_saved_stopped_message_is_not_complete_even_with_nonempty_done():
 
 
 def test_case_expected_never_reaches_chat_and_each_case_gets_own_session(tmp_path, monkeypatch):
-    from scripts.evaluate_local_paper_qa import run
+    from scripts.probes.evaluate_local_paper_qa import run
     from app.backend import chat
     from app.backend import session
     class Store:
@@ -169,7 +169,7 @@ def test_fulltext_timeout_keeps_the_started_request_trace(tmp_path,monkeypatch):
     import threading
     from types import SimpleNamespace
     from app.backend import chat
-    from scripts.evaluate_local_paper_qa import run
+    from scripts.probes.evaluate_local_paper_qa import run
     release=threading.Event();paper=tmp_path/'paper.txt';paper.write_text('original paper')
     def blocked(*args,provenance=None,**kwargs):
         provenance.start(SimpleNamespace(_runtime_provider='openai',model='fixture-A',base_url='http://127.0.0.1:9',api_key='fixture-secret'))

@@ -2,7 +2,7 @@
 
 ## 为什么要有这条判据
 
-`scripts/backfill_embeddings.py --store-dtype` 只管**回填**那一条路。
+`scripts/papers/backfill_embeddings.py --store-dtype` 只管**回填**那一条路。
 两条**实时入库**路都调 `indexer.pipeline._vec_blob`
 （`indexer/pipeline.py::index_pdf` 与 `db/arxiv_source.py::_replace_chunks`），
 而它此前是 `struct.pack("%df" % len(vec), *vec)` ——

@@ -102,7 +102,7 @@ def test_入库产物与源码逐字节一致(rel):
         f"  源码 {src}\n"
         f"  产物 {art}\n"
         f"⇒ 产物是**旧的**。重建：./packaging/macos/build_app.sh --clean\n"
-        f"  然后必须过闸门：python3 scripts/check_release_artifact.py"
+        f"  然后必须过闸门：python3 scripts/release/check_release_artifact.py"
     )
 
 

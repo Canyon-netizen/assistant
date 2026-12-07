@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""`scripts/backfill_proceedings.py --pdf-dir`（本地取源）的判据。
+"""`scripts/papers/backfill_proceedings.py --pdf-dir`（本地取源）的判据。
 
 ## 这个功能为什么要有
 
@@ -46,7 +46,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-SCRIPT = ROOT / "scripts" / "backfill_proceedings.py"
+SCRIPT = ROOT / "scripts" / "papers" / "backfill_proceedings.py"
 
 #: 生产代码（`preflight` / `_fetch_one`）判的就是这 **5 字节**，
 #: 不是完整的 `%PDF-1.4`。第一版这里写成了 9 字节 ⇒ 夹具自证恒红 ——

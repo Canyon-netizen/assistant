@@ -36,7 +36,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from scripts.latex_preprocess import _math_spans, preprocess  # noqa: E402
+from scripts.papers.latex_preprocess import _math_spans, preprocess  # noqa: E402
 
 #: `\author{Aaa}` 会被 `_strip_braced` 整段删掉 ⇒ **位移恰好 −12**。
 #: 第一版这里用的是 `\cite{b1}`，实测位移 **0**（无 `\bibitem` 时
@@ -58,7 +58,7 @@ TEX = SHIFT_SRC + TAIL
 
 def _最终文本(tex: str) -> str:
     """照抄 `preprocess` 前半段的改写顺序，只为重算出**正确**的偏移。"""
-    import scripts.latex_preprocess as lp
+    import scripts.papers.latex_preprocess as lp
     s = tex.replace(r"\makeatletter", "").replace(r"\makeatother", "")
     s, _a, _b = lp._resolve_citations(s)
     s, _c = lp._rewrite_bibliography(s)

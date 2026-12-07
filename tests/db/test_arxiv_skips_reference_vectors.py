@@ -7,7 +7,7 @@
 References 段（装的是「1. 作者, 题名, 刊名, 年份」这类引用串）也被向量化
 ⇒ 换来的只是「这里引用了 [12]」这种召回噪声。
 
-⚠ `scripts/backfill_embeddings.py::NON_SEMANTIC_SECTIONS`（`360dbaa0` 加的）
+⚠ `scripts/papers/backfill_embeddings.py::NON_SEMANTIC_SECTIONS`（`360dbaa0` 加的）
 **只管回填脚本**，管不到入库路径 ⇒ 实测库里这类噪声向量从 6,252 条
 一路涨到 **64,691 条（占全部向量 12.2%）**，涨的来源就是每次 arXiv pull。
 

@@ -1697,7 +1697,7 @@ def retrieve_sources_detailed(query: str, top_k: Optional[int] = None,
         return [], {
             "state": RETR_NO_DB,
             "reason": "本地论文库不存在（%s）" % db,
-            "hint": "导入：python3 scripts/ingest_dpr.py --db \"%s\"" % db,
+            "hint": "导入：python3 scripts/papers/ingest_dpr.py --db \"%s\"" % db,
         }
     try:
         from indexer.search import PaperRetriever
@@ -1934,7 +1934,7 @@ def retrieve_sources_detailed(query: str, top_k: Optional[int] = None,
             return [], {
                 "state": RETR_NO_INDEX,
                 "reason": "本地论文库不可检索：%s" % probe.get("detail", ""),
-                "hint": "重建索引：python3 scripts/ingest_dpr.py --db \"%s\"" % db,
+                "hint": "重建索引：python3 scripts/papers/ingest_dpr.py --db \"%s\"" % db,
             }
         if scoped_paper:
             # ⚠⚠ 2026-10-04 小节作用域：**先**试用户正在读的那一节。
@@ -2113,7 +2113,7 @@ def retrieve_sources_detailed(query: str, top_k: Optional[int] = None,
                     "state": RETR_ERROR,
                     "reason": "没能确认这一篇在库里的状态：%s"
                               % (diag.get("detail") or "未知原因"),
-                    "hint": "重建索引：python3 -m scripts.ingest_dpr --help",
+                    "hint": "重建索引：python3 -m scripts.papers.ingest_dpr --help",
                     "scoped": True,
                     "scoped_paper": scoped_paper,
                 }

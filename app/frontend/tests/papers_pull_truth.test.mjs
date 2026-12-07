@@ -138,7 +138,7 @@ test('notice 里的「未算向量」这一层必须能被前端拿到', () => {
 });
 
 test('工具栏有「拉 arXiv 新论文」入口', () => {
-  // 这个入口必须存在：在此之前只能开终端跑 scripts/arxiv_pull.py，
+  // 这个入口必须存在：在此之前只能开终端跑 scripts/papers/arxiv_pull.py，
   // 而后端能力早就在了（784 篇实证）。
   assert.ok(PAPERS_JS.includes('papers-pull-toggle'), '工具栏缺拉取入口');
   assert.ok(PAPERS_JS.includes('data-act="pull-start"'), '缺「开始拉取」按钮');

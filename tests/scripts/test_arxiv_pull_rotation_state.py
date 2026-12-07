@@ -34,7 +34,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "scripts" / "arxiv_pull.py"
+SCRIPT = ROOT / "scripts" / "papers" / "arxiv_pull.py"
 
 # ⚠ 标签直接从真 `FIELD_RULES` 取，不手打 ——
 #   手打词表的判据测的是一个**不存在的库**（见 test_arxiv_pull.py 的教训）。
@@ -171,7 +171,7 @@ def test_T5_排除对照_状态无游标时让位条数恰好为零(tmp_path):
 #   原来它无条件写当前时间 ⇒ 一次完全失败的运行（限流 → 0 篇）
 #   会把「上次成功」说成「刚刚」。
 #
-# 危害不是抽象的：`scripts/doctor_papers.py::_pull_state_health`
+# 危害不是抽象的：`scripts/papers/doctor_papers.py::_pull_state_health`
 # 读 `last_ok_at` 算 `hours_since` 并判 `stale = hours > 20`
 # ⇒ **失败运行把漏跑检测的时钟拨回零**，而漏跑检测正是那个函数
 # 被加进来要抓的东西（它自己 :360 就写了「实测这一项本该报警」）。
@@ -184,7 +184,7 @@ def _mod4(tag):
     """按 tag 单独加载 `scripts.arxiv_pull`，避免模块缓存串味。"""
     import importlib.util
     spec = importlib.util.spec_from_file_location(
-        "ap_" + tag, str(ROOT / "scripts" / "arxiv_pull.py"))
+        "ap_" + tag, str(ROOT / "scripts" / "papers" / "arxiv_pull.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -230,7 +230,7 @@ def test_T7_端到端_失败运行不能把漏跑检测变绿(tmp_path):
     场景：真成功发生在 48 小时前，之后连着 3 次运行全被限流打掉。
     期望：doctor 仍判 stale。修复前会判「3 小时前刚跑过」⇒ 绿。"""
     import datetime as dt
-    import scripts.doctor_papers as dp
+    import scripts.papers.doctor_papers as dp
 
     state = tmp_path / "arxiv_pull_state.json"
     good = dt.datetime.now() - dt.timedelta(hours=48)

@@ -44,7 +44,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-SCRIPT = ROOT / "scripts" / "backfill_proceedings.py"
+SCRIPT = ROOT / "scripts" / "papers" / "backfill_proceedings.py"
 
 
 def _src() -> str:

@@ -37,7 +37,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "scripts" / "backfill_proceedings.py"
+SCRIPT = ROOT / "scripts" / "papers" / "backfill_proceedings.py"
 
 # ⚠ 行首就是 `python3 ` 的才是命令；文件标题行与正文里的中文引号片段不是。
 _CMD_LINE = re.compile(r"^\s*python3\s")

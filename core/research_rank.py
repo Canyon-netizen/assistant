@@ -3,7 +3,7 @@
 ## 为什么放在 `core/`（2026-10-19）
 
 ⚖ 这个模块的公式要**同时**被两个地方用：
-⚖ ① `scripts/score_papers.py`（CLI 打分榜）；
+⚖ ① `scripts/papers/score_papers.py`（CLI 打分榜）；
 ⚖ ② `app/backend/library.py`（论文库列表新增的「研究相关名次」排序档）。
 
 ⚠⚠ **抄一份必然漂移** —— 本项目记过不止一次「同一个概念散在两处、
@@ -85,7 +85,7 @@ W_BASIS = 0.15
 #: （4~19 块只有 24 篇），而 1~3 块共 2,999 篇、≥20 块共 15,939 篇。
 #: ⇒ 改它必须**重新量**（口径见 `app/backend/library.py::_summary` 的 `body_grade`）。
 #:
-#: ⚖⚠ **2026-10-23 重测**（`scripts/probe_body_coverage.py` · 真库 · 1,188,047 块）：
+#: ⚖⚠ **2026-10-23 重测**（`scripts/probes/probe_body_coverage.py` · 真库 · 1,188,047 块）：
 #:   1~3 块 **1,387** 篇 · 4~19 块 **60** 篇 · ≥20 块 **17,515** 篇
 #:   ⇒ ⇒ **谷底仍然极清晰**（60 / 18,962 = 0.3%）⇒ ⇒ **阈值 4 不变**
 #:   ⇒ ⚠⚠ **这几个数会随正文回填漂**（回填把「只有摘要」变成「读了正文」）
@@ -556,7 +556,7 @@ def _categories_dict(m: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
     ⚠⚠⚠ **array 归零 ≠ 这个分支死了 —— 恰恰相反，它还是活的**（2026-10-18 记）
 
         归零是**本轮补标的结果**，不是「数组形态从此绝迹」：
-        `scripts/tag_papers.py::merge_categories` 把数组折成
+        `scripts/papers/tag_papers.py::merge_categories` 把数组折成
         `{"arxiv": [...]}` 存回，才让这 727 篇不再是数组。
         ⚠ 其中 727 篇**全带 `arxiv` 键**（原生学科码没丢，这是设计）。
 
@@ -592,7 +592,7 @@ def _categories_dict(m: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
                     "不是 task/method 分类 ⇒ 视为无标签信号，不参与相关性打分" % sample)
     return {}, "categories 形态未知（%s）⇒ 不参与相关性打分" % type(cats).__name__
 
-#: 公开别名（`scripts/score_papers.py` 与 `app/backend/library.py` 都用这些）。
+#: 公开别名（`scripts/papers/score_papers.py` 与 `app/backend/library.py` 都用这些）。
 basis_of = _basis_of
 categories_dict = _categories_dict
 

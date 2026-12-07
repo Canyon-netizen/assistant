@@ -319,9 +319,9 @@ def test_插图路由声明在贪婪的详情路由之前():
 #
 # ⚠⚠ **为什么 `official_proceedings` 一张图都没有 —— 不是坏了，是从未做过**：
 #     `grep -ciE 'figure|image|img|fig-'` 在全部 6 个相关文件上命中 **0**：
-#         db/arxiv_source.py · scripts/backfill_proceedings.py
-#         scripts/backfill_abstracts.py · scripts/doctor_papers.py
-#         scripts/probe_abstract_sources.py · scripts/relevance_gate.py
+#         db/arxiv_source.py · scripts/papers/backfill_proceedings.py
+#         scripts/papers/backfill_abstracts.py · scripts/papers/doctor_papers.py
+#         scripts/probes/probe_abstract_sources.py · scripts/papers/relevance_gate.py
 #     ⇒ 那条导入路径上**根本没有图提取代码**。
 #     登记图的 778 篇全部来自 DPR 导入（`db/dpr_source.py:594` 是唯一写入点）。
 #

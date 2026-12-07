@@ -45,7 +45,7 @@ def test_oldest_first_repeated_labels_and_rotation_progress(tmp_path, monkeypatc
 @pytest.mark.parametrize('mode', ['directions','legacy','manual'])
 def test_nightly_dispatch_history_and_version_state(tmp_path, monkeypatch, mode):
     from core import directions
-    from scripts import arxiv_pull
+    from scripts.papers import arxiv_pull
     monkeypatch.setenv('ASSISTANT_DATA_DIR', str(tmp_path))
     db_path = tmp_path/'papers.db'
     db_path.touch()

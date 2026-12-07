@@ -10,7 +10,7 @@
 
 那个连接原来**没有 busy_timeout** ⇒ 库里正被写时
 （夜间任务、抓取、另一次回填……）**默认 5 秒等不住**
-`scripts/backfill_proceedings.py` 的 `COMMIT_EVERY=20` 造成的 ~18 秒写锁
+`scripts/papers/backfill_proceedings.py` 的 `COMMIT_EVERY=20` 造成的 ~18 秒写锁
 ⇒ 直接 `sqlite3.OperationalError: database is locked` 抛出去，
 **连「装置自证」都到不了，更不会给一行有用的提示**。
 
@@ -46,7 +46,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "scripts" / "backfill_embeddings.py"
+SCRIPT = ROOT / "scripts" / "papers" / "backfill_embeddings.py"
 # 必须长于 Python 默认的 5 秒，否则判据自己就是恒绿。
 LOCK_HOLD_S = 7.0
 

@@ -202,7 +202,7 @@ def _mixed_db(tmp_path, n=6, dim=2):
 
 
 def test_打分器的余弦在混存库上读全(tmp_path, monkeypatch):
-    from scripts.score_papers import vector_scores_for
+    from scripts.papers.score_papers import vector_scores_for
 
     class _R:
         def __init__(self, *a, **k):

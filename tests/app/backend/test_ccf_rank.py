@@ -198,7 +198,7 @@ def test_每个方向都有代表_否则自证抓不住整类丢失():
 
     这里把「每个 CCF 分类至少有一个 A 类条目在场」钉住。
     """
-    from scripts.gen_ccf_venues import MUST_INCLUDE_PER_CATEGORY
+    from scripts.release.gen_ccf_venues import MUST_INCLUDE_PER_CATEGORY
     got = {e["abbr"] for e in CCF_A_CONF} | {e["abbr"] for e in CCF_A_JOURNAL}
     missing = {cat: a for cat, a in MUST_INCLUDE_PER_CATEGORY.items() if a not in got}
     assert not missing, f"这些方向在名单里一个代表都没有：{missing}"
@@ -223,7 +223,7 @@ def test_自证能识破缺条目的假名单():
 
     只断言「名单里都有 MUST_INCLUDE 的条目」是同义反复，永远为真。
     """
-    from scripts import gen_ccf_venues as G
+    from scripts.release.release import gen_ccf_venues as G
     text = _ccf_text()
     # 掐掉人机交互那个方向（CHI 那一节整节删掉）
     crippled = re.sub(r"（人机交互与普适计算）\s*一、A 类.*?"

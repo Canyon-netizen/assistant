@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""`scripts/relevance_gate.py` 的判据。
+"""`scripts/papers/relevance_gate.py` 的判据。
 
 ## 盯什么
 
@@ -39,7 +39,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-SCRIPT = ROOT / "scripts" / "relevance_gate.py"
+SCRIPT = ROOT / "scripts" / "papers" / "relevance_gate.py"
 
 
 def _mod():

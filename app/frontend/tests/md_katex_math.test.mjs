@@ -12,7 +12,7 @@
  *   ③ **根因**：一直在从 PDF 抽。arXiv 的 LaTeX 源里同一批公式是完好的
  *      `r^i_t = \alpha \cdot \bar{v}^i_t - \beta \cdot \sigma^2(v^i_t) …`。
  *
- * 本文件只钉第 ① 层（前端）。第 ③ 层由 `scripts/latex_preprocess.py`
+ * 本文件只钉第 ① 层（前端）。第 ③ 层由 `scripts/papers/latex_preprocess.py`
  * 与 pandoc 产出真 `$…$`，见 `latex_to_md_roundtrip` 那条。
  *
  * ## 四条判据

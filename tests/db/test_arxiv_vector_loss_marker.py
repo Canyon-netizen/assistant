@@ -8,7 +8,7 @@
 `embeddings.chunk_id REFERENCES chunks(id) ON DELETE CASCADE`
 ⇒ 这篇**原有**的向量当场被连带删掉。
 
-接着若 `embed=False`（`scripts/arxiv_pull.py --no-embed`）或 `_embed` 抛错，
+接着若 `embed=False`（`scripts/papers/arxiv_pull.py --no-embed`）或 `_embed` 抛错，
 新块一条向量都没有 ⇒ 这篇**永久**退出语义检索。
 
 ⚠ 原来这里只 `print` 一行「embedding 不可用，降级为纯全文索引」。

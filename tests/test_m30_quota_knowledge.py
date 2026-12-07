@@ -294,7 +294,7 @@ def test_cli_writes_full_counts_ranked_items_and_relative_links(store, tmp_path)
     root, db = store
     first, second = _seed_audits(root)
     out = tmp_path / "reports"
-    script = Path(__file__).resolve().parents[1] / "scripts" / "aggregate_quota_audit.py"
+    script = Path(__file__).resolve().parents[1] / "scripts" / "quota" / "aggregate_quota_audit.py"
     command = [sys.executable, str(script), "--quota-dir", str(root), "--db-path", str(db)]
     subprocess.run([*command, "--out-dir", str(out), "--top", "2"], cwd=tmp_path, check=True,
                    capture_output=True, text=True, timeout=20)

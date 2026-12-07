@@ -35,8 +35,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-DOCTOR = ROOT / "scripts" / "doctor_papers.py"
-BACKFILL = ROOT / "scripts" / "backfill_proceedings.py"
+DOCTOR = ROOT / "scripts" / "papers" / "doctor_papers.py"
+BACKFILL = ROOT / "scripts" / "papers" / "backfill_proceedings.py"
 
 
 @pytest.fixture()

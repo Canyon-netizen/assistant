@@ -119,7 +119,7 @@ def _vec_blob(vec: List[float], dtype: Optional[str] = None) -> bytes:
     ## ⚠⚠ 2026-10-15：原来是 `struct.pack("%df" % len(vec), *vec)`
 
     ⇒ **硬编码 fp32、无参数、无开关**。而
-    `scripts/backfill_embeddings.py --store-dtype` 只管**回填**那一条路
+    `scripts/papers/backfill_embeddings.py --store-dtype` 只管**回填**那一条路
     ⇒ 夜间抓取写入的向量永远是 fp32，
       **只迁存量的话，每晚都会把新的 fp32 灌回来。**
 
@@ -381,7 +381,7 @@ def index_pdf(conn, pdf_path: str, paper_id: Optional[str] = None,
     if 掉的向量 and vecs is None:
         print("  ⚠️⚠️ 这篇原有 %d 条向量，随重切块被 CASCADE 删掉且**不会补回**"
               "（embedding 不可用）。该篇已退出向量检索，只剩 FTS。"
-              " 补回：起好嵌入后跑 scripts/backfill_embeddings.py" % 掉的向量)
+              " 补回：起好嵌入后跑 scripts/papers/backfill_embeddings.py" % 掉的向量)
         meta["vector_lost_at"] = "index_pdf:no-embed-on-rechunk"
         meta["vector_lost_n"] = 掉的向量
         conn.execute("UPDATE papers SET meta_json=? WHERE id=?",

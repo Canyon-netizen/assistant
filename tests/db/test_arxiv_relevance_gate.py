@@ -9,7 +9,7 @@
     Impact of Correlated Test-Mass Noise on Stochastic …
     The neutrino magnetic moment and supernovae …        ← 3/5 无关
 
-`scripts/arxiv_pull.py` 照实报「✅ 完成 · 新增 3」并把它们入库
+`scripts/papers/arxiv_pull.py` 照实报「✅ 完成 · 新增 3」并把它们入库
 —— **每晚一批无关论文，配一个绿灯**。
 
 `b05cafc` 修的是**检索式**（裸词必须补 `all:` 前缀）。

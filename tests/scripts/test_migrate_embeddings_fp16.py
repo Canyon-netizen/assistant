@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # tests/scripts/test_migrate_embeddings_fp16.py
 #
-# 判据：`scripts/migrate_embeddings_fp16.py` 的四条性质
+# 判据：`scripts/papers/migrate_embeddings_fp16.py` 的四条性质
 #   ① 真的转：fp32 行变 fp16，别的行一个都不许动
 #   ② 幂等：再跑一次是 no-op（**中断续跑靠的就是这条**）
 #   ③ 预演真的什么都没写
@@ -42,7 +42,7 @@ if str(ROOT) not in sys.path:
 import core.embed_codec as codec  # noqa: E402
 from db.indexer.paper_schema import init_db  # noqa: E402
 
-_SCRIPT = ROOT / "scripts" / "migrate_embeddings_fp16.py"
+_SCRIPT = ROOT / "scripts" / "papers" / "migrate_embeddings_fp16.py"
 
 
 def _load():

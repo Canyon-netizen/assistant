@@ -139,7 +139,7 @@ assistant/
 .venv/bin/python scripts/ci_secret_scan.py
 
 # 校验全平台 6 处版本号一致性
-.venv/bin/python -m scripts.bump_version --check
+.venv/bin/python -m scripts.release.bump_version --check
 
 # 运行前端全部单测
 make test-frontend
@@ -153,7 +153,7 @@ make test-frontend
 
 ### 协作与自动化门禁
 - **分支策略**：日常开发与版本递增统一在 `dev` 分支进行，禁止直推受保护分支 `main`；通过 `dev -> main` PR 经 **PR Gate（4 项必检：`Lint & Hygiene`、`Frontend Tests`、`Backend Smoke & Route Guard`、`Secret & Security Guard`）** 与 **CodeQL** 扫描后合并。
-- **版本发版**：在 `dev` 执行 `.venv/bin/python -m scripts.bump_version <X.Y.Z>` 并更新 [CHANGELOG.md](./CHANGELOG.md)，合入 `main` 后通过 `Auto Release on Version Bump` 自动打 tag 并触发三端 `Release` 构建生成 Draft 候选版，验收完成后通过 `Publish Draft Release` 一键转正为 `Latest`。
+- **版本发版**：在 `dev` 执行 `.venv/bin/python -m scripts.release.bump_version <X.Y.Z>` 并更新 [CHANGELOG.md](./CHANGELOG.md)，合入 `main` 后通过 `Auto Release on Version Bump` 自动打 tag 并触发三端 `Release` 构建生成 Draft 候选版，验收完成后通过 `Publish Draft Release` 一键转正为 `Latest`。
 
 ---
 

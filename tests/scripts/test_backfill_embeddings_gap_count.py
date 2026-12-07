@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""`scripts/backfill_embeddings.py` 的**缺口口径**（第四十五轮加）。
+"""`scripts/papers/backfill_embeddings.py` 的**缺口口径**（第四十五轮加）。
 
 ## 为什么要有这个文件
 
@@ -29,7 +29,7 @@
 
 ## 同款病，第二次
 
-⚖⚠⚖ **同一年、同一轮（第四十五轮）**，`scripts/backfill_fulltext.py`
+⚖⚠⚖ **同一年、同一轮（第四十五轮）**，`scripts/papers/backfill_fulltext.py`
 报「已有正文 3749 篇（**100.0%**）· 待补 **0** 篇」
 ⇒ ⇒ 真值是 **2,512 篇待补**（那个文件已修，见 `test_backfill_fulltext_selection.py`）。
 ⚖⚠⚖ **两条腿、两个脚本、同一个病**：**报出来的数不是它要干的活**
@@ -63,7 +63,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "scripts" / "backfill_embeddings.py"
+SCRIPT = ROOT / "scripts" / "papers" / "backfill_embeddings.py"
 
 #: ⚠ 装置**故意**不通的端点 ⇒ ⇒ dry-run 会在**打印完缺口数之后**才失败
 #:   ⇒ ⇒ 判据照样能读到那两行数，而不必依赖本机有没有 ollama。

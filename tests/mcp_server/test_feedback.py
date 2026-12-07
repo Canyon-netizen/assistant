@@ -51,7 +51,7 @@ def test_connect_does_not_upgrade_old_table_and_old_serialization_is_identical(o
 ])
 def test_old_schema_new_writes_give_migration_instruction(old_path, values):
     with closing(state.connect_state(old_path)) as conn:
-        with pytest.raises(RuntimeError, match='反馈表还是旧结构，请先运行 python -m scripts.migrate_feedback --apply'):
+        with pytest.raises(RuntimeError, match='反馈表还是旧结构，请先运行 python -m scripts.ops.migrate_feedback --apply'):
             state.add_feedback(conn, 'p', **values)
         assert conn.execute('SELECT count(*) FROM paper_feedback').fetchone()[0] == 1
 
@@ -188,5 +188,5 @@ def test_papers_mark_old_schema_is_still_usable_and_new_states_explain_migration
             assert set(result['user_state']) == set(BASE)
         for values in ({'state': 'meeting'}, {'state': 'not_interested', 'reason': 'other'},
                        {'state': 'project', 'project_id': PID}):
-            with pytest.raises(ToolError, match='scripts.migrate_feedback --apply'):
+            with pytest.raises(ToolError, match='scripts.ops.migrate_feedback --apply'):
                 tools.papers_mark(conn, state_conn, library['ids'][0], **values)

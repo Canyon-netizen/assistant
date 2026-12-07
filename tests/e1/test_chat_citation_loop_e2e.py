@@ -55,7 +55,7 @@ REAL_DB_MD5 = "a26e119355570fd97524b720ea72858b"
      （aclanthology 4613 / mlr.press 6552 / openaccess.thecvf 4042）。
      ⇒ `papers` 786 → **18142**。这一步**不是本会话做的**。
 
-  ② `python3 -m scripts.backfill_abstracts --source … --apply --skip-filled`
+  ② `python3 -m scripts.papers.backfill_abstracts --source … --apply --skip-filled`
      给那 15207 篇补摘要（分四轮：PMLR / CVF / ACL / 补缺口）。
      实测成功 **15199 / 15207 = 99.95%**：
         ACL  4606/4613   PMLR 6552/6552   CVF 4041/4042
@@ -63,7 +63,7 @@ REAL_DB_MD5 = "a26e119355570fd97524b720ea72858b"
      ⇒ 「有标题、既无正文块又无摘要」（界面上那个 `unsearchable`）
         **15202 → 8（−99.9%）**；有摘要的论文 2939 → **18133**。
 
-  ③ `python3 -m scripts.rebuild_meta_fts` 重建 `papers_fts`（本会话共 5 次）。
+  ③ `python3 -m scripts.papers.rebuild_meta_fts` 重建 `papers_fts`（本会话共 5 次）。
      ⚠ 中间那次**打印过「重建前：已是最新」而索引其实是 12 小时前的**
        —— `papers_fts_is_stale` 只比行数（18142==18142）而内容旧。
        已修（加「`abstract` 非空篇数」这一项内容证据），见 `9323d10`。
@@ -161,7 +161,7 @@ REAL_DB_MD5 = "a26e119355570fd97524b720ea72858b"
 
 ⚠ 上一条基线 `b64b24a793f40cb5c8dabe9415e803a0` 当天被改了 —— 这次是
   **经用户明确同意的合法变更**，不是测试写库：
-  跑 `python3 -m scripts.rebuild_meta_fts` 补建 `papers_fts`（标题/摘要腿）。
+  跑 `python3 -m scripts.papers.rebuild_meta_fts` 补建 `papers_fts`（标题/摘要腿）。
   安全性先在**库副本**上实测过（`.cache/probe/verify_meta_fts_safe.py`）：
   `papers` 837→837、`chunks` 51958→51958、表集合与 schema 全未变，
   只有 `papers_fts` 0→837。备份留在 `.cache/papers_backup_before_meta_fts.db`

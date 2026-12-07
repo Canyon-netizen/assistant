@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""`scripts/probe_vector_leg.py` 的判据。
+"""`scripts/probes/probe_vector_leg.py` 的判据。
 
 ## 为什么一个「只读测量工具」也要判据
 
@@ -31,7 +31,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-SCRIPT = ROOT / "scripts" / "probe_vector_leg.py"
+SCRIPT = ROOT / "scripts" / "probes" / "probe_vector_leg.py"
 
 
 def _mod():

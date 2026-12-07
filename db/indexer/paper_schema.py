@@ -214,7 +214,7 @@ def upsert_paper_meta_fts(conn: sqlite3.Connection, paper_id: str,
         if "no such table" not in str(e):
             raise
         print("⚠️ papers_fts 不存在（%s）：这篇的标题/摘要没进索引，"
-              "检索会退化成只查正文。重建：python3 -m scripts.rebuild_meta_fts" % e)
+              "检索会退化成只查正文。重建：python3 -m scripts.papers.rebuild_meta_fts" % e)
         return False
     for (rid,) in stale:
         conn.execute("DELETE FROM papers_fts WHERE rowid = ?", (rid,))

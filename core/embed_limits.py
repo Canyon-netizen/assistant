@@ -8,7 +8,7 @@ embedding 这条路上，**截断上限原本散在三个地方、三个数**：
 |---|---|---|
 | `indexer/pipeline.py:41` | `t[:6000]` | 6000 ≫ 实际上限，超出的一律 500 |
 | `indexer/search.py:1350` | `query[:2000]` | 查询一般够短，但上限比 2000 低 |
-| `scripts/backfill_embeddings.py:118` | **根本没有截断** | 长块直接 500 |
+| `scripts/papers/backfill_embeddings.py:118` | **根本没有截断** | 长块直接 500 |
 
 ⇒ 同一个值三处各写一份，其中一处压根没写。这是本项目反复治的那族
 （「同一个问题几个地方各说各话」），而它的代价不是难看，是**回填静默失败**。
@@ -137,7 +137,7 @@ def store_dtype(default: str = "fp32") -> str:
 
     `indexer/pipeline.py::_vec_blob` 原来是
     `struct.pack("%df" % len(vec), *vec)` —— 没有参数、没有开关。
-    而 `scripts/backfill_embeddings.py --store-dtype` **只管回填那一条路**。
+    而 `scripts/papers/backfill_embeddings.py --store-dtype` **只管回填那一条路**。
 
     ⇒ 后果：**只迁存量、不接写入路径，收益会被每晚写回来。**
     ⚠ 实测印证：2026-10-15 05:46 那一轮抓取新增 **7,274 条**向量，

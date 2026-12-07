@@ -15,7 +15,7 @@
 | `scipy` | `skills/scipy_optimize.py` 等 8 个数值技能 | 20 |
 | `sympy` | `skills/sympy_*.py` · `skills/tests/test_runstyle_audit.py` | 28 |
 | `Pillow` | `skills/image_format.py` 等 6 处 | 6 |
-| `pypandoc_binary` | `scripts/extract_latex_source.py` · `tests/app/test_latex_citations.py` | 2 |
+| `pypandoc_binary` | `scripts/papers/extract_latex_source.py` · `tests/app/test_latex_citations.py` | 2 |
 
 ⚖ **装上这四个（并写进清单）之后 ⇒ 那 56 条红一次全绿**（实测 262 passed / 0 failed）。
 
@@ -100,7 +100,7 @@ OPTIONAL_SKILL_DEPS = {
     "mistune": "skills/markdown_render.py",
     "pint": "skills/unit_convert.py",
     "playwright": "skills/web_scrape.py",
-    "pypdf": "scripts/gen_ccf_venues.py",
+    "pypdf": "scripts/release/gen_ccf_venues.py",
     "pytesseract": "skills/pdf_parser.py",
     "sklearn": "skills/semantic.py",
     "trafilatura": "skills/web_scrape.py",

@@ -19,7 +19,7 @@
 1. ⚠⚠⚴ **2026-10-18 更正**：这条原来写的是
    「真库 `PRAGMA journal_mode` = **delete，不是 WAL** ⇒ 写者拿排他锁，
    **真的挡读者**」。**那句说错了** —— 当天实测返回 **`wal`**
-   （`db/__init__.py` / `scripts/doctor_papers.py` 的同类说法已先后订正，
+   （`db/__init__.py` / `scripts/papers/doctor_papers.py` 的同类说法已先后订正，
    **本文件漏了**）⇒ **读者被写者挡住这个机制在 WAL 下不成立**。
    ⚖ 留 `busy_timeout` 的理由随之改成：**写 vs 写照样互斥**（WAL 只放开读 vs 写），
    ⚖ 而第 2 条那个 ~18 秒的写事务正是写者 ⇒ 默认 5 秒照样等不住。
@@ -27,7 +27,7 @@
    ⚖ 它是唯一能复现「读者被写者挡住」的日志模式，
    ⚖ 而真库是 WAL ⇒ 不落回 delete 就**复现不出这个现象**（本判据会变恒绿）。
    ⚗⇒ **模式要保留，理由要改**：它是「造出被测条件」，**不是「与真库一致」**。
-2. `scripts/backfill_proceedings.py` 的 `COMMIT_EVERY = 20` + 0.9 秒/篇
+2. `scripts/papers/backfill_proceedings.py` 的 `COMMIT_EVERY = 20` + 0.9 秒/篇
    ⇒ 每个写事务持锁 **~18 秒**。
 3. 默认 5 秒 < 18 秒 ⇒ **间歇性 `database is locked`**，不是每次都犯
    （实测 `doctor.check()` 60 次里失败 5 次 = 8.3%）。

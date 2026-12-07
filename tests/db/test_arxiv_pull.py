@@ -273,7 +273,7 @@ class TestQueriesFromLibrary:
     def test_让位理由报的是服务次数_不是轮数(self, tmp_path):
         """`reason` 原来写「%d 轮前」，而那个数是**服务次数**，不是轮数。
 
-        `scripts/arxiv_pull.py::_state_update` 每轮把本轮那 `max_subs` 条
+        `scripts/papers/arxiv_pull.py::_state_update` 每轮把本轮那 `max_subs` 条
         label **一次性追加**进 `served_labels`（上限 64 条，最新在前），
         ⇒ `hist` 混着好几轮，`rank[lb] + 1` 量的是**服务次数**。
 

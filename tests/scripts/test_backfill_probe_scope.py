@@ -54,7 +54,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-import scripts.backfill_embeddings as bf  # noqa: E402
+import scripts.papers.backfill_embeddings as bf  # noqa: E402
 
 
 def _lib(tmp_path, name, n_long, long_len, n_short, short_len, n_with_vec=0):

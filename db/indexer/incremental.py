@@ -329,7 +329,7 @@ def index_single_pdf(conn: sqlite3.Connection, pdf_path: str,
         meta["vector_lost_at"] = "incremental:no-embed-on-reindex"
         meta["vector_lost_n"] = int(lost_before)
         meta["vector_lost_how"] = (
-            "起好嵌入后端后跑 scripts/backfill_embeddings.py --rebuild")
+            "起好嵌入后端后跑 scripts/papers/backfill_embeddings.py --rebuild")
 
     # 用 ON CONFLICT DO UPDATE 避免 INSERT OR REPLACE 级联抹掉 paper_authors 及已有元数据列
     conn.execute("""

@@ -91,10 +91,10 @@ KNOWN_UNTRACKED_CLOSED = (
 #: 仓里**从来没有过**的可选依赖（⛔ 不是漏提交）。
 KNOWN_ABSENT = {
     "app.utils.resources": (
-        "scripts/check_deps.py 里是 try/except 保护的可选依赖，"
+        "scripts/ops/check_deps.py 里是 try/except 保护的可选依赖，"
         "这个模块在仓里从来没有过"),
     "app.config.migrations": (
-        "scripts/migrate_config.py 里是 try/except 保护的可选依赖，"
+        "scripts/ops/migrate_config.py 里是 try/except 保护的可选依赖，"
         "这个模块在仓里从来没有过"),
 }
 

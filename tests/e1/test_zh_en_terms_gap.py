@@ -260,9 +260,9 @@ DELIBERATELY_ABSENT = {
     #   **仓里没有这两个文件** ⇒ ⇒ 「桥接零收益」这个结论**现在无法复算**
     #   ⇒ ⇒ 已登记为债 ⇒ ⚠ **别把它当成「已复核」的结论继续引用**。
     # ✅ **2026-10-23（第三十六轮 · 债 D54 已还）：配方进仓了** ——
-    #   `scripts/probe_bridge_term.py`（**真库只读**）⇒ ⇒ 「桥接有没有收益」
+    #   `scripts/probes/probe_bridge_term.py`（**真库只读**）⇒ ⇒ 「桥接有没有收益」
     #   **现在可复算** ⇒ ⇒ 下面引的那几个数从「传闻」变成「可复核的结论」。
-    #   重算：`.venv/bin/python scripts/probe_bridge_term.py --term 世界模型
+    #   重算：`.venv/bin/python scripts/probes/probe_bridge_term.py --term 世界模型
     #   --gold-regex 'world model' --candidates 'world model' 'world models' 'world modelling'`
     #   ⚖ 它**直接用**评测 harness 的金标与检索 ⇒ ⇒ **同一把尺子不许分家**
     #   ⇒ ⇒ 守卫生成它是「配方在仓里」（`tests/e1/test_bridge_probe_recipe.py`）。
@@ -294,7 +294,7 @@ DELIBERATELY_ABSENT = {
     #   ⚠⚠ **量它的配方不在仓里**（`probe_world_model.py` 仓里没有）
     #   ⇒ ⇒ 「零收益」这个结论**无法复算** ⇒ 已登记为债。
     #   ✅ **2026-10-23：债 D54 已还** —— 配方进了仓
-    #   （`scripts/probe_bridge_term.py`）⇒ ⇒ 「零收益」**可复算**了
+    #   （`scripts/probes/probe_bridge_term.py`）⇒ ⇒ 「零收益」**可复算**了
     #   ⇒ ⇒ 重算命令见上面那段。
     # ⚠⚠⚠ **2026-10-23 重测（配方第一次跑起来）：上面那组数「世界模型」那一段
     #   **已经不复现**了** ——

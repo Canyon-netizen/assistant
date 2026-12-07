@@ -117,7 +117,7 @@ test('★ 落盘的 local_search 必须渲染出来（不是只存在数据里�
     local_search: {
       state: 'no_index',
       reason: '库是空的（0 个 chunk）',
-      hint: '重建索引：python3 scripts/ingest_dpr.py',
+      hint: '重建索引：python3 scripts/papers/ingest_dpr.py',
     },
   });
   has(out, '库是空的（0 个 chunk）',

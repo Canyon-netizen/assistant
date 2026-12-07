@@ -32,7 +32,7 @@
     ⇒ `WHERE rowid IN (...)` 实测 **20 个里只命中 7 个** ⇒ 静默漏判
 
 ⇒ **第七轮把前提修好了**：写入路径 8 处全部显式给 `rowid = chunk_id`，
-存量库用 `scripts/align_fts_rowids.py` 重建一次
+存量库用 `scripts/papers/align_fts_rowids.py` 重建一次
 ⇒ 真库实测（96 个候选，`.runtime/probe_fts_rowid.py`）：
 
     AND chunk_id IN (96)（慢路）  0.392 s

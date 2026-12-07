@@ -36,7 +36,7 @@
 现有 837 篇的 `local_txt` 全部来自 `dpr_source`（DPR 导入路径），不是
 `ingest_arxiv`；而 arXiv 拉取**一次都还没跑过**（库里 `pulled_via` 无
 `arxiv_api`）。所以这条是**引信已装、还没点**——而
-`python3 scripts/arxiv_pull.py --max-fulltext 2` 就是点火的那一步。
+`python3 scripts/papers/arxiv_pull.py --max-fulltext 2` 就是点火的那一步。
 """
 from __future__ import annotations
 

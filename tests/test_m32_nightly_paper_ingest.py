@@ -11,9 +11,9 @@ from app.backend.research_projects import ProjectStore
 from core import quota_knowledge
 from core.quota_command_center import probe_minimax_live
 from db import arxiv_source, connect
-from scripts import minimax_quota_daemon as daemon
-from scripts import nightly_paper_ingest as nightly
-from scripts.quota_tracks_max_yield import NIGHTLY_LENSES, NIGHTLY_SYNTHESIS
+from scripts.quota import minimax_quota_daemon as daemon
+from scripts.quota import nightly_paper_ingest as nightly
+from scripts.quota.quota_tracks_max_yield import NIGHTLY_LENSES, NIGHTLY_SYNTHESIS
 
 
 def profile(tag, query, *, description="", exclude=()):

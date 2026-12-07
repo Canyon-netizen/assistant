@@ -1435,7 +1435,7 @@ def create_app():
             "memories_state": memories_state,
             # 非空即有话要说：故障给原因，no_db 给可执行的下一步。
             "papers_error": papers_error or (
-                "本地论文库不存在（%s），先导入：python3 scripts/ingest_dpr.py "
+                "本地论文库不存在（%s），先导入：python3 scripts/papers/ingest_dpr.py "
                 "--db \"%s\"" % (_papers_db_hint(), _papers_db_hint())
                 if papers_state == "no_db" else ""),
             "memories_error": memories_error,

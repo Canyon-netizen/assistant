@@ -43,11 +43,11 @@ from typing import Any, Dict, Optional, Tuple
 import pytest
 
 _ROOT = Path(__file__).resolve().parents[2]
-_PROBE = _ROOT / "scripts" / "probe_ui_visual.py"
+_PROBE = _ROOT / "scripts" / "probes" / "probe_ui_visual.py"
 
 sys.path.insert(0, str(_ROOT))
 
-from scripts.browser_env import find_chromium  # noqa: E402
+from scripts.probes.browser_env import find_chromium  # noqa: E402
 
 
 def _corpus_db() -> Optional[Path]:

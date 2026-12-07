@@ -4,7 +4,7 @@
 1. `parse_frontmatter` 新增的一层嵌套解析（categories.task/method/type/venue）
    以及它对既有行为（标量折行仍被截断、无子项仍为空串）的向后兼容；
 2. `ingest_dpr` 真正写进 papers 表的列（abstract/year/venue/source/…）；
-3. `scripts/ingest_dpr.py` 的 dry-run / 导入 / 幂等 / 不清库。
+3. `scripts/papers/ingest_dpr.py` 的 dry-run / 导入 / 幂等 / 不清库。
 
 所有用例都用临时目录里造的 DPR 版式，不依赖真实语料。
 """
@@ -29,7 +29,7 @@ from db.dpr_source import (
     parse_frontmatter,
     to_record,
 )
-from scripts import ingest_dpr as cli
+from scripts.papers import ingest_dpr as cli
 
 _ROOT = Path(__file__).resolve().parents[2]
 _ZH = "这是一段用于测试的中文内容，长度接近真实论文的分析字段，以便卡片超过最小长度阈值。"
@@ -467,7 +467,7 @@ class TestCliEntryPoint:
 
     def _run(self, *args):
         return subprocess.run(
-            [sys.executable, str(_ROOT / "scripts" / "ingest_dpr.py"), *args],
+            [sys.executable, str(_ROOT / "scripts" / "papers" / "ingest_dpr.py"), *args],
             capture_output=True, text=True, timeout=180)
 
     def test_help(self):

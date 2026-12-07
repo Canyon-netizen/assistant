@@ -334,7 +334,7 @@ def delete_job(data_dir=None, job_id: str = "") -> str:
 
 def _sync_knowledge_and_audit(top, data_dir):
     from core import quota_knowledge
-    from scripts import aggregate_quota_audit
+    from scripts.quota import aggregate_quota_audit
 
     root = _data_dir(data_dir)
     db = root / "quota_knowledge.db"
