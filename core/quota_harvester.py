@@ -252,6 +252,14 @@ def _enriched_pool_state(pool_id: str, pool_state: dict | None = None) -> dict:
     return enriched
 
 
+def _in_active_hours(active_hours: str, *, now=None) -> bool:
+    start, end = map(int, active_hours.split('-'))
+    if (start == 0 and end == 23) or start == (end + 1) % 24:
+        return True
+    hour = datetime.fromtimestamp(time.time() if now is None else now).hour
+    return start <= hour <= end if start <= end else hour >= start or hour <= end
+
+
 def evaluate_pacing(profile, runtime_state, *, now=None, user_active=False, pool_state=None):
     p = asdict(HarvesterProfile()) | profile
     s, pool = runtime_state, pool_state or {}
@@ -277,9 +285,7 @@ def evaluate_pacing(profile, runtime_state, *, now=None, user_active=False, pool
                     weekly_drain_starts_in_seconds=starts, safe_from_5h_trip=True)
     if (s.get('exhausted') or s.get('phase') in ('quota_exhausted', 'WAITING_FOR_RESET')) and now < reset - 120:
         return answer(False, 'quota_exhausted')
-    start, end = map(int, p['active_hours'].split('-'))
-    hour = datetime.fromtimestamp(now).hour
-    active = start <= hour <= end if start <= end else hour >= start or hour <= end
+    active = _in_active_hours(p['active_hours'], now=now)
     if not active and pool.get('mode') != 'flush':
         return answer(False, 'outside_active_hours')
     if p['yield_on_user_activity'] and user_active:
@@ -827,6 +833,8 @@ def _run(pid, root, mode, max_units, allow_explore, dry_run, runner, event, plan
         if not gate['should_run']:
             if gate['reason'] == 'user_active_yield':
                 s['phase'] = 'PAUSED_USER_ACTIVE'
+            elif gate['reason'] == 'outside_active_hours':
+                s['phase'] = 'WAITING_OFF_PEAK'
             elif gate['reason'] in ('quota_exhausted', 'budget_cap', 'five_hour_safety_cap', 'weekly_budget_cap'):
                 s['phase'] = 'WAITING_FOR_RESET'
             else:
@@ -872,6 +880,9 @@ def _run(pid, root, mode, max_units, allow_explore, dry_run, runner, event, plan
             if _yielding(effective_profile, run_event):
                 stopped = 'stopped' if run_event.is_set() else 'user_active_yield'
                 return
+            if respect_pacing and pool_state.get('mode') != 'flush' and not _in_active_hours(p['active_hours']):
+                stopped = 'outside_active_hours'
+                return
             unit = _with_prior_stage_context(raw_unit, stage_outputs, deliverables_base)
             if effective_run_cap is not None:
                 if run_tokens_used >= effective_run_cap:
@@ -905,6 +916,9 @@ def _run(pid, root, mode, max_units, allow_explore, dry_run, runner, event, plan
                 continue
             if _yielding(effective_profile, run_event):
                 stopped = 'stopped' if run_event.is_set() else 'user_active_yield'
+                break
+            if respect_pacing and pool_state.get('mode') != 'flush' and not _in_active_hours(p['active_hours']):
+                stopped = 'outside_active_hours'
                 break
             use_sequential = effective_run_cap is not None or any(getattr(u, 'track', '') == 'new_problem_plan' for u in units)
             for unit, result in ([pair] if parallel else sequential_results(pack, units) if use_sequential else runner.execute_pack(pack, units, run_event)):
@@ -1030,7 +1044,8 @@ def _run(pid, root, mode, max_units, allow_explore, dry_run, runner, event, plan
                 runner.close()
             except Exception:
                 pass
-        s['phase'] = ('WAITING_FOR_RESET' if s.get('exhausted') else 'PAUSED_USER_ACTIVE' if stopped == 'user_active_yield'
+        s['phase'] = ('WAITING_FOR_RESET' if s.get('exhausted') else 'WAITING_OFF_PEAK' if stopped == 'outside_active_hours'
+                      else 'PAUSED_USER_ACTIVE' if stopped == 'user_active_yield'
                       else 'STOPPED' if event.is_set() else 'IDLE')
         for bucket in (s['stats'], s['lifetime']):
             bucket['proposals_created'] = bucket.get('proposals_created', 0)+proposals_created
@@ -1210,7 +1225,7 @@ def probe_pool_telemetry(pool_id='minimax_5h', *, data_dir=None) -> dict | None:
     reset_ts = _timestamp(st.get('next_reset_at'))
     raw_phase = st.get('phase') if isinstance(st.get('phase'), str) else ''
     if is_running:
-        phase = raw_phase if raw_phase in ('ACTIVE_HARVEST', 'PAUSED_USER_ACTIVE', 'WAITING_FOR_RESET') else 'ACTIVE_HARVEST'
+        phase = raw_phase if raw_phase in ('ACTIVE_HARVEST', 'PAUSED_USER_ACTIVE', 'WAITING_FOR_RESET', 'WAITING_OFF_PEAK') else 'ACTIVE_HARVEST'
     else:
         phase = raw_phase or 'IDLE'
     reached = bool(st.get('exhausted')) or phase == 'WAITING_FOR_RESET'

@@ -343,10 +343,17 @@
     const nightly = live.nightly_ingest || null;
     const reportPath = typeof nightly?.report_path === 'string' ? nightly.report_path.trim() : '';
     const isAntigravity = pool.id.startsWith('antigravity_');
-    const status = pool.mode === 'flush' ? 'FLUSH 清仓中' : live.phase
+    const rawStatus = pool.mode === 'flush' ? 'FLUSH 清仓中' : live.phase
       || (pool.mode === 'granted' ? '定量态' : '保护态');
-    const statusTone = (pool.mode === 'flush' || /WAIT|LIMIT|EXHAUST/i.test(String(status))) ? 'warn'
+    const status = rawStatus === 'WAITING_OFF_PEAK' ? '🌙 闲时待机' : rawStatus;
+    const statusTone = (pool.mode === 'flush' || /WAIT|LIMIT|EXHAUST/i.test(String(rawStatus))) ? (rawStatus === 'WAITING_OFF_PEAK' ? 'granted' : 'warn')
       : pool.mode === 'granted' ? 'granted' : 'safe';
+    const offPeakOnly = live.minimax_off_peak_only !== false;
+    const activeWindowLabel = live.minimax_active_hours || (offPeakOnly ? '23:00–09:00' : '全天不限（含高峰 1×）');
+    const showOffPeakLine = isMiniMax && (live.minimax_active_hours !== undefined || live.minimax_off_peak_only !== undefined);
+    const offPeakNote = !offPeakOnly
+      ? '⚡ 运行时段：全天不限（含高峰 1×）'
+      : `🌙 闲时 2× 时段：${activeWindowLabel}（${live.minimax_in_off_peak ? '当前 2× 生效中' : '当前高峰 · 零探测待机'}）${live.next_active_at && live.phase === 'WAITING_OFF_PEAK' ? ` · 下次恢复 ${formatResetAt(live.next_active_at)}` : ''}`;
     const priorityTone = pool.priority_label === 'P0' ? 'priority' : '';
     const barTone = known ? (pool.effective_used_pct >= 85 ? 'high' : pool.effective_used_pct >= 65 ? 'warn' : '') : '';
     const reset = live.next_reset_at || pool.next_reset_at || pool.manual_reset_at;
@@ -368,6 +375,7 @@
         <div class="qcc-meter-foot">
           <p title="${escapeHtml(reset || '')}">重置 ${escapeHtml(formatResetAt(reset))} <span data-qcc-reset></span></p>
           ${isMiniMax ? `<p class="qcc-meter-live">本窗口 ${metric(live.window_total_tokens)} Token · 缓存命中 ${metric(live.cache_hit_rate_pct, '%')}</p>
+            ${showOffPeakLine ? `<p class="qcc-meter-live">${escapeHtml(offPeakNote)}</p>` : ''}
             <p class="qcc-meter-live">🌙 夜间新论文专窗：${escapeHtml(nightlyWindow)}${nightlyEnabled ? `（每晚最多 ${metric(nightlyMax)} 篇）` : ''}${live.nightly_ingest_running ? ' · 拉取中' : ''}${live.paper_scoring_enabled === true && Number.isFinite(live.paper_scoring_min_score)
               ? ` · AI 门槛 ≥ ${metric(live.paper_scoring_min_score)} 分${live.paper_scoring_judges_count > 1
                 ? `（${metric(live.paper_scoring_judges_count)} 模型评审团）` : ''}` : ''}</p>
@@ -548,6 +556,7 @@
     ['allow_frontier_exploration', '新课题发散推荐（主线完成后自动发散）'],
     ['allow_ultra_dossiers', '全库兜底综述（#4 兜底池，默认关闭）'],
     ['nightly_ingest_enabled', '每日夜间 5h 专窗自动拉取并精读新论文'],
+    ['minimax_off_peak_only', 'MiniMax 仅在闲时 2× 时段运行（23:00–09:00，避免白天 1× 消耗）'],
   ];
 
   function tasksView(data, state) {
@@ -560,8 +569,9 @@
           ${projects.map(project => checkbox(project.title, 'allowed_project_ids', allowed.includes(project.id), project.id)).join('')
             || empty('暂无活跃项目。')}
         </div></fieldset>
-        <div class="qcc-row">${CHARTER_FLAGS.map(([key, label]) => checkbox(label, key, charter[key] ?? (key === 'nightly_ingest_enabled'))).join('')}</div>
+        <div class="qcc-row">${CHARTER_FLAGS.map(([key, label]) => checkbox(label, key, charter[key] ?? (key === 'nightly_ingest_enabled' || key === 'minimax_off_peak_only'))).join('')}</div>
         <div class="qcc-fields">
+          ${field('MiniMax 闲时运行小时（24h，如 23-8 表示 23:00–09:00）', 'minimax_active_hours', charter.minimax_active_hours ?? '23-8', 'pattern="([01]?[0-9]|2[0-3])-([01]?[0-9]|2[0-3])" placeholder="23-8" required')}
           ${field('夜间专窗时段（24h，如 19-23）', 'nightly_ingest_window', charter.nightly_ingest_window ?? '19-23', 'pattern="([01]?[0-9]|2[0-3])-([01]?[0-9]|2[0-3])" placeholder="19-23" required')}
           ${field('每晚最多拉取篇数', 'nightly_ingest_max_papers', charter.nightly_ingest_max_papers ?? 24, 'type="number" min="1" max="60" step="1" required')}
           ${percent('探索额度 %', 'exploration_ratio_pct', charter.exploration_ratio_pct, true)}
@@ -818,6 +828,7 @@
     weekly_pacing_wait: '等待周清仓窗口',
     five_hour_safety_cap: '已达5h安全帽·暂缓',
     weekly_budget_cap: '周额度已用尽',
+    outside_active_hours: '非活跃时段·等待闲时 2× 窗口',
   };
   const harvestSessionButton = (run, label) => run.session_id
     ? button(label, 'harvester-open-session', dataAttr('session-id', run.session_id)) : '—';
@@ -926,7 +937,7 @@
         const running = list(data.running).some(item => (typeof item === 'string' ? item : item?.profile_id) === id);
         return `<article class="qcc-card" ${dataAttr('harvester-profile', id)}><h3>${escapeHtml(profile.name)}</h3>
           <div class="qcc-row">${badge(running ? '运行中' : current.phase || 'IDLE')}${badge(harvestLabel(HARVEST_TRANSPORTS, profile.transport))}
-          ${badge(harvestLabel(HARVEST_PACING, profile.pacing_mode))}${badge(harvestLabel(HARVEST_MODES, profile.work_mode))}${profile.model ? badge(profile.model) : ''}${profile.effort ? badge('effort: ' + profile.effort) : ''}</div>
+          ${badge(harvestLabel(HARVEST_PACING, profile.pacing_mode))}${badge(harvestLabel(HARVEST_MODES, profile.work_mode))}${profile.model ? badge(profile.model) : ''}${profile.effort ? badge('effort: ' + profile.effort) : ''}${profile.active_hours && profile.active_hours !== '00-23' ? badge('🌙 时段 ' + profile.active_hours) : ''}</div>
           <p>当前窗口 ${metric(current.stats?.cache_hit_rate_pct, '%')} · ${metric(current.stats?.total_tokens)} Tokens</p>
           ${harvestPacing(profile, data.pacing_preview?.[id])}
           ${current.last_error ? `<p>${escapeHtml(current.last_error)}</p>` : ''}
@@ -1007,7 +1018,7 @@
           <details class="qcc-policy-fold">
             <summary><span class="qcc-policy-summary"><strong>高级执行参数</strong><span class="qcc-policy-chip">活跃时段 · 并发 · 缓存 TTL · 单元上限</span></span><span class="qcc-policy-toggle">展开</span></summary>
             <div class="qcc-fields-wide" style="padding:12px 16px;">
-              ${field('活跃时段', 'active_hours', '00-23')}
+              ${field('活跃时段（含端点，MiniMax 闲时 2× 填 23-8）', 'active_hours', '00-23')}
               ${[['并发数', 'workers', 4], ['缓存 TTL 秒', 'cache_ttl_seconds', 270], ['单轮单元上限', 'max_units_per_run', 24]].map(([label, name, initial]) => field(label, name, initial, 'type="number" min="1" required')).join('')}
             </div>
           </details>
@@ -1622,6 +1633,7 @@
       return mutate(state, CENTER + '/charter', 'PUT', {
         allowed_project_ids: [...retainedIds, ...allowed.map(node => node.value)],
         ...Object.fromEntries(CHARTER_FLAGS.map(([key]) => [key, input(form, key).checked])),
+        minimax_active_hours: value(form, 'minimax_active_hours').trim(),
         nightly_ingest_window: value(form, 'nightly_ingest_window').trim(),
         nightly_ingest_max_papers: digit(form, 'nightly_ingest_max_papers'),
         exploration_ratio_pct: digit(form, 'exploration_ratio_pct'),

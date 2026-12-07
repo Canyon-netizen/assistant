@@ -375,12 +375,18 @@ test('保存边界宪章，创建两级任务，导入审计并更新和删除�
   const enabled = h.field(scope, 'nightly_ingest_enabled');
   const window = h.field(scope, 'nightly_ingest_window');
   const maxPapers = h.field(scope, 'nightly_ingest_max_papers');
+  const offPeakOnly = h.field(scope, 'minimax_off_peak_only');
+  const activeHours = h.field(scope, 'minimax_active_hours');
   assert.equal(enabled.checked, true);
   assert.equal(window.value, '19-23');
   assert.equal(maxPapers.value, '24');
+  assert.equal(offPeakOnly.checked, true);
+  assert.equal(activeHours.value, '23-8');
   enabled.checked = false;
   window.value = '20-22';
   maxPapers.value = '36';
+  offPeakOnly.checked = false;
+  activeHours.value = '22-7';
   h.field(scope, 'allowed_project_ids').checked = true;
   h.field(scope, 'allow_codebase_audit').checked = false;
   h.field(scope, 'exploration_ratio_pct').value = '42';
@@ -391,6 +397,7 @@ test('保存边界宪章，创建两级任务，导入审计并更新和删除�
     ...charter, allowed_project_ids: ['archived', 'p1'], allow_codebase_audit: false,
     allow_ultra_dossiers: false,
     nightly_ingest_enabled: false, nightly_ingest_window: '20-22', nightly_ingest_max_papers: 36,
+    minimax_off_peak_only: false, minimax_active_hours: '22-7',
     exploration_ratio_pct: 42, redlines: ['先验证', '第二条'], custom_focus: '做对照实验',
   });
   for (const tier of ['main', 'explore']) {
@@ -1117,5 +1124,23 @@ test('档案表单按连接、双层限额和会话策略动态显隐，并支�
   assert.ok(putCodex);
   assert.equal(putCodex.body.effort, 'high');
   assert.equal(putCodex.body.pool_id, 'codex_weekly');
+  await h.ui.close();
+});
+
+test('MiniMax 闲时待机状态与 2x 窗口说明正确渲染', async () => {
+  const h = harness();
+  Object.assign(h.overview.pools[0].live, {
+    phase: 'WAITING_OFF_PEAK',
+    minimax_off_peak_only: true,
+    minimax_active_hours: '23:00–09:00',
+    minimax_active_hours_raw: '23-8',
+    minimax_in_off_peak: false,
+    next_active_at: '2026-12-07T23:00:00+08:00',
+  });
+  await h.ui.open();
+  const card = h.byData('pool', IDS[0]);
+  assert.ok(card.textContent.includes('🌙 闲时待机'));
+  assert.ok(card.textContent.includes('🌙 闲时 2× 时段：23:00–09:00（当前高峰 · 零探测待机）'));
+  assert.ok(card.textContent.includes('2026-12-07 23:00'));
   await h.ui.close();
 });

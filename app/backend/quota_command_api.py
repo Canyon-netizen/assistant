@@ -104,8 +104,10 @@ class _CharterUpdate(_Input):
     nightly_ingest_enabled: bool = True
     nightly_ingest_window: str = "19-23"
     nightly_ingest_max_papers: Annotated[int, Field(ge=1, le=60)] = 24
+    minimax_off_peak_only: bool = True
+    minimax_active_hours: str = center.MINIMAX_OFF_PEAK_WINDOW
 
-    @field_validator("nightly_ingest_window")
+    @field_validator("nightly_ingest_window", "minimax_active_hours")
     @classmethod
     def validate_nightly_window(cls, value):
         return center.validate_nightly_window(value)
@@ -325,6 +327,7 @@ def register_quota_command_routes(app: FastAPI) -> None:
         telemetry["minimax_5h"] = {
             **telemetry["minimax_5h"],
             **center.nightly_policy_fields(charter=state["charter"]),
+            **center.minimax_schedule_fields(charter=state["charter"]),
         }
         pools = center.effective_pools(state, telemetry)
         return dict(status="ok", generated_at=center._now().isoformat(), pools=pools,
@@ -376,9 +379,20 @@ def register_quota_command_routes(app: FastAPI) -> None:
 
     @routes.put("/charter")
     def update_charter(body: _CharterUpdate):
+        updates = body.model_dump(exclude_unset=True)
         with center.edit_state() as state:
             charter = state["charter"]
-            charter.update(body.model_dump(exclude_unset=True), updated_at=center._now().isoformat())
+            charter.update(updates, updated_at=center._now().isoformat())
+        if updates.keys() & {"minimax_off_peak_only", "minimax_active_hours"}:
+            if (center._data_dir(None) / "harvester/profiles.json").is_file():
+                try:
+                    off_peak_only, active_hours = center._effective_minimax_active_policy(charter=charter)
+                    quota_harvester.upsert_profile(
+                        "minimax_code",
+                        {"active_hours": active_hours if off_peak_only else "00-23"},
+                    )
+                except Exception:
+                    pass
         return dict(status="ok", charter=charter)
 
     @routes.post("/tasks")

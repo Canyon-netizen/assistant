@@ -583,3 +583,54 @@ def test_manual_nightly_ingest_reports_verified_process(client, tmp_path, monkey
     monkeypatch.setattr(center, "_process_command_line", lambda pid: "python -c nightly_paper_ingest.py")
     assert center.probe_minimax_live(data_dir=tmp_path)["nightly_ingest_pid"] is None
     assert not (tmp_path / "quota_command_center.json").exists()
+
+
+def test_minimax_off_peak_charter_overview_and_daemon_command(client, tmp_path, monkeypatch):
+    defaults = center.default_state()["charter"]
+    assert defaults["minimax_off_peak_only"] is True
+    assert defaults["minimax_active_hours"] == "23-8"
+    assert center.format_active_window("23-8", True) == "23:00–09:00"
+    assert center.format_active_window("23-8", False) == "全天不限（含高峰 1×）"
+
+    assert client.put(BASE + "/charter", json={"minimax_active_hours": "25-26"}).status_code == 422
+
+    response = client.put(BASE + "/charter", json=dict(minimax_off_peak_only=True, minimax_active_hours="23-8"))
+    assert response.status_code == 200
+    overview = client.get(BASE + "/overview").json()
+    live = next(pool["live"] for pool in overview["pools"] if pool["pool_id"] == "minimax_5h")
+    assert live["minimax_off_peak_only"] is True
+    assert live["minimax_active_hours_raw"] == "23-8"
+    assert live["minimax_active_hours"] == "23:00–09:00"
+    assert center.minimax_autostart_in_scope(center.load_state(tmp_path))
+
+    spawn = Mock(return_value=SimpleNamespace(pid=666))
+    monkeypatch.setattr(center.subprocess, "Popen", spawn)
+    assert center.control_minimax_daemon("start", data_dir=tmp_path)["pid"] == 666
+    cmd = spawn.call_args.args[0]
+    assert cmd[cmd.index("--active-hours") + 1] == "23-8"
+
+    client.put(BASE + "/charter", json=dict(minimax_off_peak_only=False))
+    dispatch = center.build_flush_dispatch_plan("minimax_5h", center.load_state(tmp_path), [])
+    tokens = shlex.split(dispatch["dispatch_command"])
+    assert tokens[tokens.index("--active-hours") + 1] == "00-23"
+
+
+def test_probe_minimax_live_waiting_off_peak_reached_respects_reset(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    future = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+    past = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    state_file = tmp_path / "minimax_quota_daemon" / "STATE.json"
+    state_file.parent.mkdir(parents=True)
+
+    state_file.write_text(json.dumps({
+        "window_id": 10, "phase": "WAITING_OFF_PEAK", "completion_reason": "quota_exhausted",
+        "next_reset_estimate": future, "next_active_at": future,
+    }), encoding="utf-8")
+    assert center.probe_minimax_live(quota_dir=state_file.parent, data_dir=tmp_path)["reached"] is True
+
+    state_file.write_text(json.dumps({
+        "window_id": 10, "phase": "WAITING_OFF_PEAK", "completion_reason": "quota_exhausted",
+        "next_reset_estimate": past, "next_active_at": future,
+    }), encoding="utf-8")
+    assert center.probe_minimax_live(quota_dir=state_file.parent, data_dir=tmp_path)["reached"] is False

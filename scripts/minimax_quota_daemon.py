@@ -71,7 +71,9 @@ from scripts import quota_tracks_max_yield as max_yield
 LOG = logging.getLogger("minimax_quota_daemon")
 STOP_EVENT = Event()
 MODELS = ("minimax/MiniMax-M3.1-Flash", "minimax/MiniMax-M3")
-ACTIVE, WAITING, STOPPED = "ACTIVE_DRAIN", "WAITING_FOR_RESET", "STOPPED"
+ACTIVE, WAITING, WAITING_OFF_PEAK, STOPPED = "ACTIVE_DRAIN", "WAITING_FOR_RESET", "WAITING_OFF_PEAK", "STOPPED"
+OFF_PEAK_DEFAULT_WINDOW = "23-8"
+OFF_PEAK_START_GUARD_S = 600
 PROBE = "quota_probe"
 PROBE_PROMPT = "Reply ONLY: OK"
 RATE_DELAYS = (15, 30, 60, 120)
@@ -372,6 +374,8 @@ class QuotaWindowState:
     reset_event: dict | None = None
     completion_reason: str | None = None
     pid: int = 0
+    active_hours: str = "00-23"
+    next_active_at: str | None = None
 
     def __post_init__(self) -> None:
         self.window_started_at = iso(self.window_started_ts)
@@ -1315,7 +1319,13 @@ class RunStore:
         if nightly:
             lines.append(f"- 夜间新论文专窗：{nightly.get('last_ingest_date', '')} "
                          f"新增 {nightly.get('ingested_count', 0)} 篇（全文 {nightly.get('fulltext_count', 0)} 篇）")
-        if state.phase == WAITING:
+        if state.phase == WAITING_OFF_PEAK:
+            active_clock = "未知"
+            active_ts = parse_timestamp(state.next_active_at) if state.next_active_at else None
+            if active_ts is not None:
+                active_clock = datetime.fromtimestamp(active_ts).strftime("%H:%M")
+            lines += ["", f"🌙 当前处于高峰时段，守护进程零探测待机；将于 {active_clock}（闲时 2× 窗口 {state.active_hours}）自动恢复"]
+        elif state.phase == WAITING:
             if state.completion_reason == "quota_exhausted":
                 lines += ["", f"⏳ Window #{state.window_id} 额度已跑满，等待 5 小时重置（预计 {reset_clock}）"]
             else:
@@ -1595,6 +1605,46 @@ class QuotaDaemon:
         self.publish()
         return retry
 
+    def _effective_active_hours(self) -> tuple[str, bool]:
+        spec = getattr(self.args, "active_hours", "00-23") or "00-23"
+        flush_override = False
+        if not getattr(self.args, "active_hours_explicit_off", False):
+            charter_spec, flush_override = read_charter_active_policy(self.queue.data_dir)
+            if charter_spec is not None:
+                spec = charter_spec
+        else:
+            _, flush_override = read_charter_active_policy(self.queue.data_dir)
+        return spec, flush_override
+
+    def _is_active_for_drain(self, now: float | None = None) -> tuple[bool, str]:
+        spec, flush_override = self._effective_active_hours()
+        if flush_override or is_full_day_window(spec):
+            return True, spec
+        ts = time.time() if now is None else now
+        return in_active_hours(ts, spec), spec
+
+    def _can_probe_reset(self, now: float | None = None) -> tuple[bool, str]:
+        spec, flush_override = self._effective_active_hours()
+        if flush_override or is_full_day_window(spec):
+            return True, spec
+        ts = time.time() if now is None else now
+        return can_open_new_window(ts, spec, guard_s=OFF_PEAK_START_GUARD_S), spec
+
+    def _enter_off_peak_wait(self, now: float, spec: str, *, guard_s: float = 0.0) -> float:
+        until = seconds_until_active_hours(now, spec, guard_s=guard_s)
+        next_active = iso(now + until)
+        changed = (
+            self.state.phase != WAITING_OFF_PEAK
+            or self.state.active_hours != spec
+            or self.state.next_active_at != next_active
+        )
+        self.state.phase = WAITING_OFF_PEAK
+        self.state.active_hours = spec
+        self.state.next_active_at = next_active
+        if changed:
+            self.publish()
+        return until
+
     def _finish_window(self, reason: str) -> None:
         self.state.completion_reason = reason
         self.state.exhausted_at = iso()
@@ -1636,6 +1686,12 @@ class QuotaDaemon:
 
     def _drain(self, pool: ThreadPoolExecutor) -> None:
         self._prune_stale_proxy_env()
+        allowed, spec = self._is_active_for_drain()
+        if not allowed:
+            self._enter_off_peak_wait(time.time(), spec)
+            return
+        self.state.active_hours = spec
+        self.state.next_active_at = None
         self._maybe_run_nightly_ingest()
         slots: list[deque[Work]] = [deque() for _ in self.worker_sessions]
         active = {}
@@ -1675,6 +1731,13 @@ class QuotaDaemon:
                 return
 
             now = time.time()
+            allowed, spec = self._is_active_for_drain(now)
+            if not allowed:
+                if active:
+                    wait(active, timeout=0.25, return_when=FIRST_COMPLETED)
+                    continue
+                self._enter_off_peak_wait(now, spec)
+                return
             if model is not None:
                 rate = self.state.rate_backoffs.get(model)
                 if rate is None or not rate.deadline:
@@ -1751,14 +1814,45 @@ class QuotaDaemon:
         active[future] = (work, model, generation)
 
     def _await_reset(self) -> None:
+        woke_from_off_peak = False
         while not STOP_EVENT.is_set():
             now = time.time()
+            can_probe, spec = self._can_probe_reset(now)
+            if not can_probe:
+                until = self._enter_off_peak_wait(now, spec, guard_s=OFF_PEAK_START_GUARD_S)
+                woke_from_off_peak = True
+                if STOP_EVENT.wait(min(60.0, max(1.0, until))):
+                    return
+                continue
+            if self.state.phase == WAITING_OFF_PEAK:
+                self.state.next_active_at = None
+                self.state.active_hours = spec
+                if self.state.completion_reason is None:
+                    estimate = parse_timestamp(self.state.next_reset_estimate) or 0
+                    if now < estimate:
+                        self.state.phase = ACTIVE
+                        self.publish()
+                        return
+                    woke_from_off_peak = True
+                else:
+                    self.state.phase = WAITING
+                    self.publish()
             estimate = parse_timestamp(self.state.next_reset_estimate) or now
-            interval = self.args.probe_near_s if now >= estimate - 1200 else self.args.probe_far_s
-            if self.state.completion_reason in ("task_limit", "queue_exhausted") and now < estimate:
-                interval = min(self.args.probe_far_s, estimate - now)
-            if STOP_EVENT.wait(interval):
+            if woke_from_off_peak and now >= estimate:
+                interval = 0.0
+                woke_from_off_peak = False
+            else:
+                interval = self.args.probe_near_s if now >= estimate - 1200 else self.args.probe_far_s
+                if self.state.completion_reason in ("task_limit", "queue_exhausted") and now < estimate:
+                    interval = min(self.args.probe_far_s, estimate - now)
+                if not is_full_day_window(spec):
+                    interval = min(interval, 60.0)
+            if interval > 0 and STOP_EVENT.wait(interval):
                 return
+            can_probe_after, spec = self._can_probe_reset(time.time())
+            if not can_probe_after:
+                woke_from_off_peak = True
+                continue
             self._prune_stale_proxy_env()
             if self.state.completion_reason == "task_limit" and time.time() < estimate:
                 continue
@@ -1778,6 +1872,7 @@ class QuotaDaemon:
                         window_id=previous.window_id + 1, window_started_ts=now,
                         window_duration_s=previous.window_duration_s, lifetime=previous.lifetime,
                         evidence=previous.evidence, pid=previous.pid, reset_event=event,
+                        active_hours=spec,
                     )
                     self.state.account(Stats.from_call(result), PROBE)
                     self.publish()
@@ -1806,8 +1901,9 @@ class QuotaDaemon:
                         break
                     if self.state.phase == ACTIVE:
                         self._drain(pool)
-                    if self.state.phase == WAITING:
-                        if self.args.max_windows and self.state.window_id >= self.args.max_windows:
+                    if self.state.phase in (WAITING, WAITING_OFF_PEAK):
+                        if (self.args.max_windows and self.state.window_id >= self.args.max_windows
+                                and self.state.phase == WAITING):
                             break
                         self._await_reset()
         finally:
@@ -1977,6 +2073,68 @@ def read_charter_nightly_policy(data_dir: Path) -> tuple[str | None, int | None]
     return None, max_papers
 
 
+def is_full_day_window(spec: str) -> bool:
+    if spec in ("", "off"):
+        return True
+    start, end = _nightly_hours(spec)
+    return (start == 0 and end == 23) or start == (end + 1) % 24
+
+
+def in_active_hours(ts: float, spec: str) -> bool:
+    if is_full_day_window(spec):
+        return True
+    return in_nightly_ingest_window(ts, spec)
+
+
+def can_open_new_window(ts: float, spec: str, *, guard_s: float = OFF_PEAK_START_GUARD_S) -> bool:
+    if is_full_day_window(spec):
+        return True
+    return in_active_hours(ts, spec) and in_active_hours(ts + guard_s, spec)
+
+
+def seconds_until_active_hours(ts: float, spec: str, *, guard_s: float = 0.0) -> float:
+    if guard_s > 0:
+        if can_open_new_window(ts, spec, guard_s=guard_s):
+            return 0.0
+    elif in_active_hours(ts, spec):
+        return 0.0
+    start, _ = _nightly_hours(spec)
+    dt = datetime.fromtimestamp(ts)
+    candidate = dt.replace(hour=start, minute=0, second=0, microsecond=0)
+    if candidate.timestamp() <= ts:
+        candidate = (candidate + timedelta(days=1)).replace(hour=start, minute=0, second=0, microsecond=0)
+    return max(0.0, candidate.timestamp() - ts)
+
+
+def read_charter_active_policy(data_dir: Path) -> tuple[str | None, bool]:
+    try:
+        saved = json.loads((data_dir / "quota_command_center.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None, False
+    if not isinstance(saved, dict):
+        return None, False
+    pools = saved.get("pools")
+    minimax_pool = pools.get("minimax_5h") if isinstance(pools, dict) else None
+    flush_override = isinstance(minimax_pool, dict) and minimax_pool.get("mode") == "flush"
+    charter = saved.get("charter")
+    if not isinstance(charter, dict):
+        return None, flush_override
+    off_peak_only = charter.get("minimax_off_peak_only")
+    if off_peak_only is False:
+        return "00-23", flush_override
+    if off_peak_only is True:
+        raw = charter.get("minimax_active_hours", OFF_PEAK_DEFAULT_WINDOW)
+        if isinstance(raw, str):
+            raw = raw.strip()
+            try:
+                _nightly_hours(raw)
+                return raw, flush_override
+            except ValueError:
+                pass
+        return OFF_PEAK_DEFAULT_WINDOW, flush_override
+    return None, flush_override
+
+
 def in_nightly_ingest_window(ts: float, spec: str) -> bool:
     if spec == "off":
         return False
@@ -1998,6 +2156,7 @@ def parse_args(argv=None):
     parser.add_argument("--effort", choices=("low", "medium", "high"), help="覆盖科研任务的推理档位")
     parser.add_argument("--call-timeout-s", type=nonnegative_int, default=180)
     parser.add_argument("--cache-mode", choices=("standard", "ultra", "max_yield"), default="standard")
+    parser.add_argument("--active-hours", help="允许运行 MiniMax 的本地小时范围（含端点，如 23-8 表示 23:00–09:00 闲时 2×），或 off / 00-23 表示全天不限")
     parser.add_argument("--nightly-ingest-window", help="本地窗口开始小时范围（如 19-23），或 off")
     parser.add_argument("--nightly-ingest-max-papers", type=nonnegative_int, default=24)
     parser.add_argument("--ultra-bundle-papers", type=int, choices=range(4, 21), metavar="4..20")
@@ -2018,6 +2177,14 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     ultra = args.cache_mode == "ultra"
     maximum = args.cache_mode == "max_yield"
+    args.active_hours_explicit_off = args.active_hours == "off"
+    if args.active_hours is None:
+        args.active_hours = "00-23"
+    if args.active_hours != "off":
+        try:
+            _nightly_hours(args.active_hours)
+        except ValueError as exc:
+            parser.error(str(exc))
     args.nightly_ingest_explicit_off = args.nightly_ingest_window == "off"
     if args.nightly_ingest_window is None:
         args.nightly_ingest_window = "19-23" if maximum else "off"

@@ -577,3 +577,21 @@ def test_codex_zero_reserve_rolling_and_transient_429_backoff(tmp_path, monkeypa
     assert res_ex['phase'] == 'WAITING_FOR_RESET'
     st_after = json.loads((tmp_path / 'harvester/state.json').read_text(encoding='utf-8'))['codex_cli']
     assert abs(st_after['next_reset_at'] - h._timestamp(reset_iso)) < 2.0
+
+
+def test_off_peak_active_hours_sets_waiting_off_peak_phase(tmp_path, monkeypatch):
+    from datetime import datetime
+
+    planner(monkeypatch, [unit(0)])
+    h.upsert_profile('minimax_code', {'active_hours': '23-8'}, tmp_path)
+    peak_ts = datetime(2026, 12, 7, 14, 0, 0).timestamp()
+    monkeypatch.setattr(h.time, 'time', lambda: peak_ts)
+
+    res = h.run_harvest_once('minimax_code', data_dir=tmp_path, respect_pacing=True)
+    assert res['stopped_reason'] == 'outside_active_hours'
+    st = json.loads((tmp_path / 'harvester/state.json').read_text(encoding='utf-8'))['minimax_code']
+    assert st['phase'] == 'WAITING_OFF_PEAK'
+
+    telem = h.probe_pool_telemetry('minimax_5h', data_dir=tmp_path)
+    assert telem is not None
+    assert telem['phase'] == 'WAITING_OFF_PEAK'
