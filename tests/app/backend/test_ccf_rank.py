@@ -223,7 +223,7 @@ def test_自证能识破缺条目的假名单():
 
     只断言「名单里都有 MUST_INCLUDE 的条目」是同义反复，永远为真。
     """
-    from scripts.release.release import gen_ccf_venues as G
+    from scripts.release import gen_ccf_venues as G
     text = _ccf_text()
     # 掐掉人机交互那个方向（CHI 那一节整节删掉）
     crippled = re.sub(r"（人机交互与普适计算）\s*一、A 类.*?"

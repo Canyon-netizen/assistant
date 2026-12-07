@@ -251,7 +251,7 @@ test('⚠ 标题腿警示与重建命令必须真的出现在 DOM 里', async ()
     /class="papers-stats-mode warn"[^>]*title="[^"]*标题\/摘要索引/,
     '标题腿的警示没送到用户面前：' + html);
   // ② 可照抄的重建命令同样进了 DOM
-  assert.match(html, /python3 -m scripts\.rebuild_meta_fts/,
+  assert.match(html, /python3 -m scripts\.papers\.rebuild_meta_fts/,
     '可照抄的重建命令没送到用户面前：' + html);
   // ③ 加强：警告状态下不许停在占位符上（①③ 绿了但一行没渲染出来也算投递失败）
   assert.doesNotMatch(html, /库统计：—/, html);
