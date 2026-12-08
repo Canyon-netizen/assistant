@@ -7,10 +7,18 @@ import {
   type NexusGpuClusterOverviewResponse,
   type NexusGpuNodesResponse,
   type NexusGpuWatchdogResponse,
+  type NexusGroupMeetingPacketsResponse,
+  type NexusImConnectorsStatusResponse,
+  type NexusManuscriptAuditResponse,
+  type NexusManuscriptsResponse,
   type NexusMcpStatus,
+  type NexusMeetingDecksResponse,
   type NexusPaperAlertsResponse,
+  type NexusPaperDigestResponse,
+  type NexusPaperItem,
   type NexusPapersResponse,
   type NexusPaperStatsResponse,
+  type NexusProactiveReportsResponse,
   type NexusQuotaOverviewResponse,
 } from '@nexus/dsh-host-nexus-bridge/shared'
 
@@ -73,11 +81,78 @@ export async function fetchPaperStats(fetcher: Fetcher = fetch): Promise<NexusPa
   return readJson<NexusPaperStatsResponse>(res)
 }
 
+export async function fetchPaperDetail(paperId: string, fetcher: Fetcher = fetch): Promise<NexusPaperItem> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/papers/${encodeURIComponent(paperId)}`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusPaperItem>(res)
+}
+
+export async function fetchPaperDigest(
+  paperId: string,
+  fetcher: Fetcher = fetch,
+): Promise<NexusPaperDigestResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/papers/${encodeURIComponent(paperId)}/digest`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusPaperDigestResponse>(res)
+}
+
 export async function fetchPaperAlerts(fetcher: Fetcher = fetch): Promise<NexusPaperAlertsResponse> {
   const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/proactive/paper-alerts`, {
     headers: { accept: 'application/json' },
   })
   return readJson<NexusPaperAlertsResponse>(res)
+}
+
+export async function fetchManuscripts(fetcher: Fetcher = fetch): Promise<NexusManuscriptsResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/paper-studio/manuscripts`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusManuscriptsResponse>(res)
+}
+
+export async function auditManuscript(
+  msId: string,
+  fetcher: Fetcher = fetch,
+): Promise<NexusManuscriptAuditResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/paper-studio/manuscripts/${encodeURIComponent(msId)}/audit`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({}),
+  })
+  return readJson<NexusManuscriptAuditResponse>(res)
+}
+
+export async function fetchGroupMeetingPackets(fetcher: Fetcher = fetch): Promise<NexusGroupMeetingPacketsResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/group-meeting/packets`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusGroupMeetingPacketsResponse>(res)
+}
+
+export async function fetchMeetingDecks(fetcher: Fetcher = fetch): Promise<NexusMeetingDecksResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/group-meeting/pptx`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusMeetingDecksResponse>(res)
+}
+
+export async function fetchProactiveReports(fetcher: Fetcher = fetch): Promise<NexusProactiveReportsResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/proactive/reports`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusProactiveReportsResponse>(res)
+}
+
+export async function fetchImConnectorsStatus(fetcher: Fetcher = fetch): Promise<NexusImConnectorsStatusResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/im-bot/connectors/status`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusImConnectorsStatusResponse>(res)
 }
 
 export async function fetchGpuNodes(fetcher: Fetcher = fetch): Promise<NexusGpuNodesResponse> {

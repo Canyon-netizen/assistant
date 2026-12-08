@@ -110,7 +110,20 @@ describe('ui-nexus-workbench plugin', () => {
         })
       }
       if (url.startsWith('nexus/api/papers/stats')) {
-        return jsonResponse({ status: 'ok', papers: 200, chunks: 14493, with_fulltext: 12 })
+        return jsonResponse({ status: 'ok', papers: 200, chunks: 14493, with_fulltext: 0, body_grades: { body: 199 } })
+      }
+      if (url === 'nexus/api/papers/2612.06726v1/digest') {
+        return jsonResponse({ status: 'ok', paper_id: '2612.06726v1', record: { summary: 'ok' } })
+      }
+      if (url === 'nexus/api/papers/2612.06726v1') {
+        return jsonResponse({
+          id: '2612.06726v1',
+          title: 'AWE-bench',
+          year: 2026,
+          authors: ['Chi Liu'],
+          categories: ['cs.AI'],
+          abstract: 'Full detailed abstract.',
+        })
       }
       if (url.startsWith('nexus/api/papers')) {
         return jsonResponse({
@@ -118,19 +131,51 @@ describe('ui-nexus-workbench plugin', () => {
           papers: [{ id: '2612.06726v1', title: 'AWE-bench', year: 2026, authors: ['Chi Liu'], abstract: 'Benchmark abstract.' }],
         })
       }
+      if (url === 'nexus/api/paper-studio/manuscripts') {
+        return jsonResponse({
+          status: 'ok',
+          manuscripts: [{ id: 'ms_1', title: 'Paper 3 · FLE → DSP', venue: 'NeurIPS', revision: 21, sections: { abstract: 'x', method: 'y' } }],
+        })
+      }
+      if (url === 'nexus/api/paper-studio/manuscripts/ms_1/audit') {
+        return jsonResponse({
+          status: 'ok',
+          audit: {
+            citations: { defined_keys: ['a'], used_keys: ['a'], missing_keys: ['b'], unused_keys: [], duplicate_keys: [] },
+            placeholders: ['TBD'],
+            numerical_consistency: [],
+            unsupported_claims: [],
+          },
+        })
+      }
+      if (url === 'nexus/api/group-meeting/packets') {
+        return jsonResponse({ items: [{ packet_id: 'pkt_1', title: 'Weekly' }] })
+      }
+      if (url === 'nexus/api/group-meeting/pptx') {
+        return jsonResponse({ items: [] })
+      }
+      if (url === 'nexus/api/proactive/reports') {
+        return jsonResponse({ status: 'ok', reports: [{ id: 'daily:2026-12-08', date: '2026-12-08', summary: '已记录对话 2 个' }] })
+      }
+      if (url === 'nexus/api/im-bot/connectors/status') {
+        return jsonResponse({ status: 'ok', connectors: { feishu: { state: 'stopped', mode: 'websocket', active: false, messages_handled: 0 } } })
+      }
       if (url === 'nexus/api/gpu-cluster/nodes') {
-        return jsonResponse({ status: 'ok', nodes: [{ alias: 'zju-18', label: 'ZJU-18', banned: false, notes: 'fast' }] })
+        return jsonResponse({ status: 'ok', nodes: [{ alias: 'zju-18', label: 'ZJU-18', banned: false, notes: 'fast', role_hint: 'fast' }] })
       }
       if (url === 'nexus/api/gpu-cluster/watchdog') {
         return jsonResponse({ status: 'ok', config: { enabled: false }, runtime: { running: false } })
       }
       if (url === 'nexus/api/gpu-cluster/cluster-overview') {
-        return jsonResponse({ status: 'ok', nodes: [{ alias: 'zju-18', free_gpus: 2 }] })
+        return jsonResponse({ status: 'ok', generated_at: '2026-12-08T06:00:00Z', nodes: [{ alias: 'zju-18', free_gpus: 2 }] })
       }
       if (url === 'nexus/api/quota-center/overview') {
         return jsonResponse({
           status: 'ok',
-          pools: [{ id: 'codex_weekly', name: 'Codex CLI', priority_label: 'P1', mode: 'reserve', live: { used_pct: 19, remaining_pct: 81 } }],
+          pools: [
+            { pool_id: 'minimax_5h', name: 'MiniMax Code', priority_label: 'P0', mode: 'reserve', live: { phase: 'STOPPED', cache_hit_rate_pct: 94.5, window_total_tokens: 230184501, window_deliverables: 1418 } },
+            { id: 'codex_weekly', name: 'Codex CLI', priority_label: 'P1', mode: 'reserve', live: { used_pct: 19, remaining_pct: 81 } },
+          ],
         })
       }
       return jsonResponse({}, 404)
@@ -147,11 +192,31 @@ describe('ui-nexus-workbench plugin', () => {
 
     await waitFor(() => {
       expect(view.getByText('AWE-bench')).toBeTruthy()
+      expect(view.getByText(/199 篇正文已索引/)).toBeTruthy()
+    })
+
+    // Expand paper detail drawer
+    fireEvent.click(view.getByText('展开详情与摘要'))
+    await waitFor(() => {
+      expect(view.getByText('Full detailed abstract.')).toBeTruthy()
+      expect(view.getByText('已缓存精读摘要')).toBeTruthy()
     })
 
     fireEvent.click(view.getByText('在对话中精读'))
     expect(onStartChat).toHaveBeenCalledTimes(1)
     expect(onStartChat.mock.calls[0]?.[0]).toContain('2612.06726v1')
+
+    // Switch to Studio tab: manuscripts, deterministic audit, daily reports, IM status
+    fireEvent.click(view.getByText('深度科研工坊'))
+    await waitFor(() => {
+      expect(view.getByText('Paper 3 · FLE → DSP')).toBeTruthy()
+      expect(view.getByText('FEISHU')).toBeTruthy()
+      expect(view.getByText('已记录对话 2 个')).toBeTruthy()
+    })
+    fireEvent.click(view.getByText('确定性体检'))
+    await waitFor(() => {
+      expect(view.getByText(/缺少引用 1 · 未使用文献 0 · 占位符 1/)).toBeTruthy()
+    })
 
     // Switch to GPU tab: MUST NOT trigger cluster-overview probe automatically
     fireEvent.click(view.getByText('GPU 集群监控'))
@@ -170,6 +235,7 @@ describe('ui-nexus-workbench plugin', () => {
     fireEvent.click(view.getByText('配额指挥中心'))
     await waitFor(() => {
       expect(view.getByText('Codex CLI')).toBeTruthy()
+      expect(view.getByText(/缓存命中 94\.5%/)).toBeTruthy()
     })
   })
 })

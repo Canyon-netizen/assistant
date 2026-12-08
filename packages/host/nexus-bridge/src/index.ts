@@ -111,7 +111,11 @@ async function probeBackendHealth(backendUrl: URL): Promise<NexusBackendHealth> 
         const stats = JSON.parse(statsRes.value.body.toString('utf8')) as NexusPaperStatsResponse
         if (typeof stats.papers === 'number') papersCount = stats.papers
         if (typeof stats.chunks === 'number') chunksCount = stats.chunks
-        if (typeof stats.with_fulltext === 'number') fulltextCount = stats.with_fulltext
+        if (typeof stats.body_grades?.body === 'number') {
+          fulltextCount = stats.body_grades.body
+        } else if (typeof stats.with_fulltext === 'number') {
+          fulltextCount = stats.with_fulltext
+        }
       } catch { /* ignore */ }
     }
     return {

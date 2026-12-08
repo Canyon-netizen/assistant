@@ -130,11 +130,43 @@ describe('nexus-bridge security and proxy routes', () => {
       ok: true,
       targetPath: '/api/papers/2612.06726v1',
     })
+    expect(resolveAllowedBackendPath('GET', '/papers/2612.06726v1/digest')).toEqual({
+      ok: true,
+      targetPath: '/api/papers/2612.06726v1/digest',
+    })
+    expect(resolveAllowedBackendPath('GET', '/paper-studio/manuscripts')).toEqual({
+      ok: true,
+      targetPath: '/api/paper-studio/manuscripts',
+    })
+    expect(resolveAllowedBackendPath('POST', '/paper-studio/manuscripts/ms_abc123/audit')).toEqual({
+      ok: true,
+      targetPath: '/api/paper-studio/manuscripts/ms_abc123/audit',
+    })
+    expect(resolveAllowedBackendPath('GET', '/group-meeting/packets')).toEqual({
+      ok: true,
+      targetPath: '/api/group-meeting/packets',
+    })
+    expect(resolveAllowedBackendPath('GET', '/group-meeting/pptx')).toEqual({
+      ok: true,
+      targetPath: '/api/group-meeting/pptx',
+    })
+    expect(resolveAllowedBackendPath('GET', '/proactive/reports')).toEqual({
+      ok: true,
+      targetPath: '/api/proactive/reports',
+    })
+    expect(resolveAllowedBackendPath('GET', '/im-bot/connectors/status')).toEqual({
+      ok: true,
+      targetPath: '/api/im-bot/connectors/status',
+    })
     expect(resolveAllowedBackendPath('POST', '/gpu-cluster/cluster-overview')).toEqual({
       ok: true,
       targetPath: '/api/gpu-cluster/cluster-overview',
     })
 
+    expect(resolveAllowedBackendPath('GET', '/im-bots/config').ok).toBe(false)
+    expect(resolveAllowedBackendPath('GET', '/im-bot/config').ok).toBe(false)
+    expect(resolveAllowedBackendPath('GET', '/paper-studio/manuscripts/ms_1/audit').ok).toBe(false)
+    expect(resolveAllowedBackendPath('DELETE', '/paper-studio/manuscripts/ms_1').ok).toBe(false)
     expect(resolveAllowedBackendPath('GET', '/app/quit').ok).toBe(false)
     expect(resolveAllowedBackendPath('GET', '/settings').ok).toBe(false)
     expect(resolveAllowedBackendPath('POST', '/papers').ok).toBe(false)

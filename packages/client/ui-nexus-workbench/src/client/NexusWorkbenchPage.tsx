@@ -7,18 +7,33 @@ import type {
   NexusGpuClusterOverviewResponse,
   NexusGpuNodeItem,
   NexusGpuWatchdogResponse,
+  NexusGroupMeetingPacketItem,
+  NexusImConnectorState,
+  NexusManuscriptAuditResult,
+  NexusManuscriptItem,
+  NexusMeetingDeckItem,
   NexusPaperAlertItem,
+  NexusPaperDigestResponse,
   NexusPaperItem,
   NexusPaperStatsResponse,
+  NexusProactiveReportItem,
   NexusQuotaPoolItem,
 } from '@nexus/dsh-host-nexus-bridge/shared'
 import {
+  auditManuscript,
   fetchBridgeStatus,
   fetchGpuNodes,
   fetchGpuWatchdog,
+  fetchGroupMeetingPackets,
+  fetchImConnectorsStatus,
+  fetchManuscripts,
+  fetchMeetingDecks,
   fetchPaperAlerts,
+  fetchPaperDetail,
+  fetchPaperDigest,
   fetchPapers,
   fetchPaperStats,
+  fetchProactiveReports,
   fetchQuotaOverview,
   probeGpuClusterOnce,
   reconnectMcp,
@@ -34,8 +49,15 @@ export interface NexusWorkbenchInjected {
 export type NexusWorkbenchPageProps = InjectFace<NexusWorkbenchInjected>
   & PropsLocale<'nexus.workbench'>
 
-type WorkbenchTab = 'papers' | 'gpu' | 'quota' | 'bridge'
+type WorkbenchTab = 'papers' | 'studio' | 'gpu' | 'quota' | 'bridge'
 type PapersSubView = 'library' | 'alerts'
+
+interface PaperDetailState {
+  readonly loading: boolean
+  readonly detail?: NexusPaperItem | undefined
+  readonly digest?: NexusPaperDigestResponse | undefined
+  readonly error?: string | undefined
+}
 
 function getBeijingWindowInfo(): { time: string; kind: 'offpeak' | 'avoid' | 'daytime' } {
   const now = new Date()
@@ -49,6 +71,21 @@ function getBeijingWindowInfo(): { time: string; kind: 'offpeak' | 'avoid' | 'da
   return { time, kind: 'daytime' }
 }
 
+function formatCompactTokens(tokens: number | null | undefined): string {
+  if (typeof tokens !== 'number' || !Number.isFinite(tokens)) return '0'
+  if (tokens >= 1_000_000_000) return `${(tokens / 1_000_000_000).toFixed(2)}B`
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`
+  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}K`
+  return String(tokens)
+}
+
+function formatResetTime(iso: string | null | undefined): string {
+  if (!iso) return ''
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  return date.toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+}
+
 export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWorkbenchPageProps) {
   const [tab, setTab] = useState<WorkbenchTab>('papers')
   const [bridgeStatus, setBridgeStatus] = useState<NexusBridgeStatus | null>(null)
@@ -57,10 +94,24 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
   // Papers state
   const [papersSub, setPapersSub] = useState<PapersSubView>('library')
   const [paperQuery, setPaperQuery] = useState('')
+  const [arxivImport, setArxivImport] = useState('')
   const [papers, setPapers] = useState<readonly NexusPaperItem[]>([])
   const [paperStats, setPaperStats] = useState<NexusPaperStatsResponse | null>(null)
   const [alerts, setAlerts] = useState<readonly NexusPaperAlertItem[]>([])
   const [papersLoading, setPapersLoading] = useState(false)
+  const [expandedPaperId, setExpandedPaperId] = useState<string | null>(null)
+  const [paperDetailsById, setPaperDetailsById] = useState<Readonly<Record<string, PaperDetailState>>>({})
+
+  // Studio state (Paper Studio + Meeting/Reports + IM Connectors)
+  const [studioLoaded, setStudioLoaded] = useState(false)
+  const [studioLoading, setStudioLoading] = useState(false)
+  const [manuscripts, setManuscripts] = useState<readonly NexusManuscriptItem[]>([])
+  const [auditingIds, setAuditingIds] = useState<Readonly<Record<string, boolean>>>({})
+  const [auditsById, setAuditsById] = useState<Readonly<Record<string, NexusManuscriptAuditResult>>>({})
+  const [packets, setPackets] = useState<readonly NexusGroupMeetingPacketItem[]>([])
+  const [decks, setDecks] = useState<readonly NexusMeetingDeckItem[]>([])
+  const [reports, setReports] = useState<readonly NexusProactiveReportItem[]>([])
+  const [connectors, setConnectors] = useState<Readonly<Record<string, NexusImConnectorState>>>({})
 
   // GPU state (strictly read-only on open; probe only on explicit button click)
   const [gpuNodes, setGpuNodes] = useState<readonly NexusGpuNodeItem[]>([])
@@ -71,6 +122,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
 
   // Quota state
   const [quotaPools, setQuotaPools] = useState<readonly NexusQuotaPoolItem[]>([])
+  const [quotaLoading, setQuotaLoading] = useState(false)
   const [quotaError, setQuotaError] = useState<string | null>(null)
 
   // MCP reconnect state
@@ -116,6 +168,40 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
     }
   }, [fetcher])
 
+  const loadStudio = useCallback(async () => {
+    setStudioLoading(true)
+    try {
+      const [msRes, pktRes, deckRes, repRes, imRes] = await Promise.allSettled([
+        fetchManuscripts(fetcher),
+        fetchGroupMeetingPackets(fetcher),
+        fetchMeetingDecks(fetcher),
+        fetchProactiveReports(fetcher),
+        fetchImConnectorsStatus(fetcher),
+      ])
+      if (msRes.status === 'fulfilled') setManuscripts(msRes.value.manuscripts ?? [])
+      if (pktRes.status === 'fulfilled') setPackets(pktRes.value.items ?? [])
+      if (deckRes.status === 'fulfilled') setDecks(deckRes.value.items ?? [])
+      if (repRes.status === 'fulfilled') setReports(repRes.value.reports ?? [])
+      if (imRes.status === 'fulfilled') setConnectors(imRes.value.connectors ?? {})
+      setStudioLoaded(true)
+    } finally {
+      setStudioLoading(false)
+    }
+  }, [fetcher])
+
+  const loadQuota = useCallback(async () => {
+    setQuotaLoading(true)
+    try {
+      const res = await fetchQuotaOverview(fetcher)
+      setQuotaPools(res.pools ?? [])
+      setQuotaError(null)
+    } catch (err) {
+      setQuotaError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setQuotaLoading(false)
+    }
+  }, [fetcher])
+
   useEffect(() => {
     void refreshStatus()
     void loadPapers('')
@@ -124,6 +210,8 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
   useEffect(() => {
     if (tab === 'papers' && papersSub === 'alerts' && alerts.length === 0) {
       void loadAlerts()
+    } else if (tab === 'studio' && !studioLoaded) {
+      void loadStudio()
     } else if (tab === 'gpu' && gpuNodes.length === 0) {
       void Promise.all([
         fetchGpuNodes(fetcher).then(res => setGpuNodes(res.nodes ?? [])),
@@ -132,20 +220,67 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
         setGpuError(err instanceof Error ? err.message : String(err))
       })
     } else if (tab === 'quota' && quotaPools.length === 0) {
-      void fetchQuotaOverview(fetcher)
-        .then((res) => {
-          setQuotaPools(res.pools ?? [])
-          setQuotaError(null)
-        })
-        .catch((err: unknown) => {
-          setQuotaError(err instanceof Error ? err.message : String(err))
-        })
+      void loadQuota()
     }
-  }, [tab, papersSub, alerts.length, gpuNodes.length, quotaPools.length, fetcher, loadAlerts])
+  }, [
+    tab,
+    papersSub,
+    alerts.length,
+    studioLoaded,
+    gpuNodes.length,
+    quotaPools.length,
+    fetcher,
+    loadAlerts,
+    loadStudio,
+    loadQuota,
+  ])
 
   const handlePaperSearch = (e: FormEvent): void => {
     e.preventDefault()
     void loadPapers(paperQuery)
+  }
+
+  const handleArxivImport = (e: FormEvent): void => {
+    e.preventDefault()
+    const target = arxivImport.trim()
+    if (!target) return
+    onStartChat(t('papers.importPromptTemplate', { arxiv: target }))
+    setArxivImport('')
+  }
+
+  const handleTogglePaperDetail = async (paperId: string): Promise<void> => {
+    if (expandedPaperId === paperId) {
+      setExpandedPaperId(null)
+      return
+    }
+    setExpandedPaperId(paperId)
+    const existing = paperDetailsById[paperId]
+    if (existing && (existing.loading || existing.detail !== undefined)) return
+
+    setPaperDetailsById(prev => ({ ...prev, [paperId]: { loading: true } }))
+    try {
+      const [detail, digest] = await Promise.all([
+        fetchPaperDetail(paperId, fetcher),
+        fetchPaperDigest(paperId, fetcher).catch(() => undefined),
+      ])
+      setPaperDetailsById(prev => ({ ...prev, [paperId]: { loading: false, detail, digest } }))
+    } catch (err) {
+      setPaperDetailsById(prev => ({
+        ...prev,
+        [paperId]: { loading: false, error: err instanceof Error ? err.message : String(err) },
+      }))
+    }
+  }
+
+  const handleAuditManuscript = async (msId: string): Promise<void> => {
+    if (auditingIds[msId]) return
+    setAuditingIds(prev => ({ ...prev, [msId]: true }))
+    try {
+      const res = await auditManuscript(msId, fetcher)
+      setAuditsById(prev => ({ ...prev, [msId]: res.audit }))
+    } finally {
+      setAuditingIds(prev => ({ ...prev, [msId]: false }))
+    }
   }
 
   const handleManualGpuProbe = async (): Promise<void> => {
@@ -177,11 +312,12 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
   const mcpState = bridgeStatus?.mcp.state ?? 'unavailable'
   const mcpLabel = mcpState === 'connected'
     ? t('status.mcpConnected', { count: String(bridgeStatus?.mcp.toolsCount ?? 0) })
-    : mcpState === 'connecting' || mcpState === 'reconnecting'
+    : (mcpState === 'connecting' || mcpState === 'reconnecting')
       ? t('status.mcpConnecting')
       : t('status.mcpUnavailable')
   const bjWindow = getBeijingWindowInfo()
   const backendUrl = bridgeStatus?.backend.url ?? 'http://127.0.0.1:7860'
+  const indexedFulltext = paperStats?.body_grades?.body ?? paperStats?.with_fulltext ?? 0
 
   return (
     <div className={css.page}>
@@ -232,7 +368,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
               {t('papers.stats', {
                 papers: String(paperStats.papers),
                 chunks: String(paperStats.chunks),
-                fulltext: String(paperStats.with_fulltext ?? 0),
+                fulltext: String(indexedFulltext),
               })}
             </span>
           )}
@@ -246,7 +382,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
         )}
 
         <nav className={css.tabs} aria-label={t('title')}>
-          {(['papers', 'gpu', 'quota', 'bridge'] as const).map(id => (
+          {(['papers', 'studio', 'gpu', 'quota', 'bridge'] as const).map(id => (
             <button
               key={id}
               type="button"
@@ -277,7 +413,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
                   {t('papers.sub.alerts')}
                 </button>
               </div>
-              {papersSub === 'library' && (
+              {papersSub === 'library' ? (
                 <form className={css.searchBar} onSubmit={handlePaperSearch} style={{ flex: 1 }}>
                   <input
                     className={css.searchInput}
@@ -290,34 +426,92 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
                     {t('papers.searchButton')}
                   </button>
                 </form>
+              ) : (
+                <button
+                  type="button"
+                  className={css.btn}
+                  disabled={papersLoading}
+                  onClick={() => { void loadAlerts() }}
+                >
+                  {t('papers.alertsRefresh')}
+                </button>
               )}
             </div>
 
             {papersSub === 'library' && (
+              <form className={css.searchBar} onSubmit={handleArxivImport}>
+                <input
+                  className={css.searchInput}
+                  type="text"
+                  value={arxivImport}
+                  onChange={e => setArxivImport(e.target.value)}
+                  placeholder={t('papers.importPlaceholder')}
+                />
+                <button type="submit" className={css.btn} disabled={!arxivImport.trim()}>
+                  {t('papers.importButton')}
+                </button>
+              </form>
+            )}
+
+            {papersSub === 'library' && (
               papers.length === 0
                 ? <div className={css.card}><span className={css.meta}>{t('papers.empty')}</span></div>
-                : papers.map(paper => (
-                  <article key={paper.id} className={css.card}>
-                    <div className={css.cardHeader}>
-                      <div>
-                        <h3 className={css.cardTitle}>{paper.title}</h3>
-                        <div className={css.meta}>
-                          {paper.id}
-                          {paper.year ? ` · ${String(paper.year)}` : ''}
-                          {paper.authors?.length ? ` · ${paper.authors.slice(0, 3).join(', ')}` : ''}
+                : papers.map((paper) => {
+                  const isOpen = expandedPaperId === paper.id
+                  const detailState = paperDetailsById[paper.id]
+                  const detailPaper = detailState?.detail ?? paper
+                  return (
+                    <article key={paper.id} className={css.card}>
+                      <div className={css.cardHeader}>
+                        <div>
+                          <h3 className={css.cardTitle}>{paper.title}</h3>
+                          <div className={css.meta}>
+                            {paper.id}
+                            {paper.year ? ` · ${String(paper.year)}` : ''}
+                            {paper.authors?.length ? ` · ${paper.authors.slice(0, 3).join(', ')}` : ''}
+                          </div>
+                        </div>
+                        <div className={css.headerActions}>
+                          <button
+                            type="button"
+                            className={css.btn}
+                            onClick={() => { void handleTogglePaperDetail(paper.id) }}
+                          >
+                            {isOpen ? t('papers.detailHide') : t('papers.detailShow')}
+                          </button>
+                          <button
+                            type="button"
+                            className={clsx(css.btn, css.btnPrimary)}
+                            onClick={() => onStartChat(t('papers.promptTemplate', { title: paper.title, id: paper.id }))}
+                          >
+                            {t('papers.askInChat')}
+                          </button>
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        className={clsx(css.btn, css.btnPrimary)}
-                        onClick={() => onStartChat(t('papers.promptTemplate', { title: paper.title, id: paper.id }))}
-                      >
-                        {t('papers.askInChat')}
-                      </button>
-                    </div>
-                    {paper.abstract && <p className={css.excerpt}>{paper.abstract}</p>}
-                  </article>
-                ))
+                      {paper.abstract && !isOpen && <p className={css.excerpt}>{paper.abstract}</p>}
+                      {isOpen && (
+                        <div className={css.detailDrawer}>
+                          {detailState?.loading && <span className={css.meta}>{t('papers.detailLoading')}</span>}
+                          {detailState?.error && <span className={css.meta}>{detailState.error}</span>}
+                          {detailPaper.abstract && <p className={css.fullAbstract}>{detailPaper.abstract}</p>}
+                          <div className={css.badgeRow}>
+                            {detailPaper.categories?.slice(0, 5).map(cat => (
+                              <span key={cat} className={css.toolTag}>{cat}</span>
+                            ))}
+                            <span className={clsx(css.pill, detailState?.digest?.record ? css.pillOk : '')}>
+                              {detailState?.digest?.record ? t('papers.digestReady') : t('papers.digestNone')}
+                            </span>
+                            {detailPaper.url && (
+                              <a className={css.btn} href={detailPaper.url} target="_blank" rel="noreferrer">
+                                {t('papers.openArxiv')}
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </article>
+                  )
+                })
             )}
 
             {papersSub === 'alerts' && (
@@ -346,6 +540,148 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
                   </article>
                 ))
             )}
+          </section>
+        )}
+
+        {tab === 'studio' && (
+          <section className={css.cardList}>
+            <div className={css.headerActions}>
+              <h2 className={css.sectionHeading} style={{ flex: 1 }}>{t('studio.manuscriptsTitle')}</h2>
+              <button
+                type="button"
+                className={css.btn}
+                disabled={studioLoading}
+                onClick={() => { void loadStudio() }}
+              >
+                {t('studio.refresh')}
+              </button>
+            </div>
+
+            {manuscripts.length === 0
+              ? <div className={css.card}><span className={css.meta}>{t('studio.manuscriptsEmpty')}</span></div>
+              : manuscripts.map((ms) => {
+                const audit = auditsById[ms.id]
+                const isAuditing = Boolean(auditingIds[ms.id])
+                const sectionCount = ms.sections ? Object.keys(ms.sections).length : 0
+                const auditSummary = audit
+                  ? t('studio.auditSummary', {
+                    missing: String(audit.citations.missing_keys.length),
+                    unused: String(audit.citations.unused_keys.length),
+                    placeholders: String(audit.placeholders.length),
+                    numeric: String(audit.numerical_consistency.length),
+                    claims: String(audit.unsupported_claims.length),
+                  })
+                  : ''
+                return (
+                  <article key={ms.id} className={css.card}>
+                    <div className={css.cardHeader}>
+                      <div>
+                        <h3 className={css.cardTitle}>{ms.title}</h3>
+                        <span className={css.meta}>
+                          {t('studio.manuscriptMeta', {
+                            venue: ms.venue || 'Research Manuscript',
+                            revision: String(ms.revision ?? 1),
+                            sections: String(sectionCount),
+                          })}
+                        </span>
+                      </div>
+                      <div className={css.headerActions}>
+                        <button
+                          type="button"
+                          className={css.btn}
+                          disabled={isAuditing}
+                          onClick={() => { void handleAuditManuscript(ms.id) }}
+                        >
+                          {isAuditing ? t('studio.auditing') : t('studio.auditBtn')}
+                        </button>
+                        <button
+                          type="button"
+                          className={clsx(css.btn, css.btnPrimary)}
+                          onClick={() => onStartChat(t('studio.redteamPrompt', {
+                            title: ms.title,
+                            venue: ms.venue || 'Manuscript',
+                            id: ms.id,
+                            auditNote: auditSummary ? `最近体检结果：${auditSummary}` : '',
+                          }))}
+                        >
+                          {t('studio.redteamBtn')}
+                        </button>
+                      </div>
+                    </div>
+                    {audit && <span className={css.meta}>{auditSummary}</span>}
+                  </article>
+                )
+              })}
+
+            <h2 className={css.sectionHeading}>{t('studio.meetingTitle')}</h2>
+            <article className={css.card}>
+              <div className={css.cardHeader}>
+                <span className={css.meta}>
+                  {t('studio.meetingStats', {
+                    packets: String(packets.length),
+                    decks: String(decks.length),
+                  })}
+                </span>
+                <div className={css.headerActions}>
+                  <button
+                    type="button"
+                    className={clsx(css.btn, css.btnPrimary)}
+                    onClick={() => onStartChat(t('studio.genPacketPrompt'))}
+                  >
+                    {t('studio.genPacketBtn')}
+                  </button>
+                  <button
+                    type="button"
+                    className={css.btn}
+                    onClick={() => onStartChat(t('studio.genPptxPrompt'))}
+                  >
+                    {t('studio.genPptxBtn')}
+                  </button>
+                </div>
+              </div>
+              {reports.length === 0
+                ? <span className={css.meta}>{t('studio.reportsEmpty')}</span>
+                : reports.slice(0, 3).map(rep => (
+                  <div key={rep.id} className={css.badgeRow}>
+                    <span className={css.toolTag}>{rep.date || rep.id}</span>
+                    <span className={css.meta}>{rep.summary || rep.status || ''}</span>
+                  </div>
+                ))}
+            </article>
+
+            <h2 className={css.sectionHeading}>{t('studio.imTitle')}</h2>
+            <article className={css.card}>
+              <div className={css.headerActions}>
+                <button
+                  type="button"
+                  className={clsx(css.btn, css.btnPrimary)}
+                  onClick={() => onStartChat(t('studio.imBriefingPrompt'))}
+                >
+                  {t('studio.imBriefingBtn')}
+                </button>
+                <a className={css.btn} href={backendUrl} target="_blank" rel="noreferrer">
+                  {t('studio.imConfigBtn')}
+                </a>
+              </div>
+              <div className={css.cardGrid}>
+                {Object.entries(connectors).map(([channel, info]) => (
+                  <div key={channel} className={css.card}>
+                    <div className={css.cardHeader}>
+                      <strong className={css.cardTitle}>{channel.toUpperCase()}</strong>
+                      <span className={clsx(css.pill, info.active ? css.pillOk : '')}>{info.state}</span>
+                    </div>
+                    <span className={css.meta}>
+                      {t('studio.imState', {
+                        state: info.state,
+                        mode: info.mode || 'default',
+                        count: String(info.messages_handled ?? 0),
+                      })}
+                    </span>
+                    {info.last_error && <span className={css.meta}>{info.last_error}</span>}
+                  </div>
+                ))}
+              </div>
+            </article>
           </section>
         )}
 
@@ -378,9 +714,16 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
             )}
             {gpuProbeResult !== null && (
               <div className={css.card}>
-                <pre style={{ margin: 0, fontSize: 12, overflowX: 'auto' }}>
-                  {JSON.stringify(gpuProbeResult, null, 2)}
-                </pre>
+                {gpuProbeResult.generated_at && (
+                  <span className={css.meta}>
+                    {t('gpu.probeSummary', { time: formatResetTime(gpuProbeResult.generated_at) })}
+                  </span>
+                )}
+                {gpuProbeResult.error && <span className={css.meta}>{gpuProbeResult.error}</span>}
+                <details className={css.rawDetails}>
+                  <summary>{t('gpu.rawJsonToggle')}</summary>
+                  <pre>{JSON.stringify(gpuProbeResult, null, 2)}</pre>
+                </details>
               </div>
             )}
             <div className={css.cardGrid}>
@@ -388,9 +731,16 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
                 <article key={node.alias} className={css.card}>
                   <div className={css.cardHeader}>
                     <h3 className={css.cardTitle}>{node.label || node.alias}</h3>
-                    <span className={clsx(css.pill, node.banned ? css.pillOff : css.pillOk)}>
-                      {node.banned ? t('gpu.banned') : t('gpu.ready')}
-                    </span>
+                    <div className={css.badgeRow}>
+                      {node.role_hint && (
+                        <span className={css.toolTag}>
+                          {node.role_hint === 'fast' ? t('gpu.roleFast') : t('gpu.roleShared')}
+                        </span>
+                      )}
+                      <span className={clsx(css.pill, node.banned ? css.pillOff : css.pillOk)}>
+                        {node.banned ? t('gpu.banned') : t('gpu.ready')}
+                      </span>
+                    </div>
                   </div>
                   <span className={css.meta}>{node.notes || node.alias}</span>
                 </article>
@@ -408,26 +758,39 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
                 })}
               </span>
             </div>
+            <div className={css.headerActions}>
+              <button
+                type="button"
+                className={css.btn}
+                disabled={quotaLoading}
+                onClick={() => { void loadQuota() }}
+              >
+                {t('quota.refresh')}
+              </button>
+            </div>
             {quotaError && <div className={css.card}><span className={css.meta}>{quotaError}</span></div>}
             <div className={css.cardGrid}>
               {quotaPools.map((pool) => {
+                const poolKey = pool.id ?? pool.pool_id ?? pool.name
                 const used = pool.live?.used_pct
                 const remaining = pool.live?.remaining_pct
                 const hasPct = typeof used === 'number' && typeof remaining === 'number'
+                const hasMinimaxStats = typeof pool.live?.cache_hit_rate_pct === 'number' || typeof pool.live?.window_total_tokens === 'number'
+                const hasAgStats = typeof pool.live?.calls_7d === 'number' || typeof pool.live?.tokens_7d === 'number'
                 return (
-                  <article key={pool.id} className={css.card}>
+                  <article key={poolKey} className={css.card}>
                     <div className={css.cardHeader}>
                       <div>
                         <h3 className={css.cardTitle}>{pool.name}</h3>
                         <span className={css.meta}>
                           {pool.priority_label ? `${pool.priority_label} · ` : ''}
-                          {pool.role_label || pool.model_hint || pool.id}
+                          {pool.role_label || pool.model_hint || poolKey}
                         </span>
                       </div>
                       {pool.mode && <span className={css.pill}>{pool.mode}</span>}
                     </div>
                     {pool.role_description && <p className={css.excerpt}>{pool.role_description}</p>}
-                    {hasPct ? (
+                    {hasPct && (
                       <>
                         <div className={css.progressTrack}>
                           <div className={css.progressFill} style={{ width: `${Math.min(100, Math.max(0, used))}%` }} />
@@ -436,8 +799,32 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
                           {t('quota.usedPct', { used: String(used), remaining: String(remaining) })}
                         </span>
                       </>
-                    ) : (
+                    )}
+                    {hasMinimaxStats && (
+                      <span className={css.meta}>
+                        {t('quota.minimaxLive', {
+                          phase: pool.live?.phase || 'IDLE',
+                          cache: String(pool.live?.cache_hit_rate_pct ?? 0),
+                          tokens: formatCompactTokens(pool.live?.window_total_tokens),
+                          deliverables: String(pool.live?.window_deliverables ?? 0),
+                        })}
+                      </span>
+                    )}
+                    {hasAgStats && (
+                      <span className={css.meta}>
+                        {t('quota.agLive', {
+                          calls: String(pool.live?.calls_7d ?? 0),
+                          tokens: formatCompactTokens(pool.live?.tokens_7d),
+                        })}
+                      </span>
+                    )}
+                    {!hasPct && !hasMinimaxStats && !hasAgStats && (
                       <span className={css.meta}>{t('quota.noLive')}</span>
+                    )}
+                    {pool.live?.next_reset_at && (
+                      <span className={css.meta}>
+                        {t('quota.resetAt', { time: formatResetTime(pool.live.next_reset_at) })}
+                      </span>
                     )}
                   </article>
                 )
@@ -448,6 +835,11 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
 
         {tab === 'bridge' && (
           <section className={css.cardList}>
+            <article className={css.card}>
+              <h3 className={css.cardTitle}>{t('bridge.tracksTitle')}</h3>
+              <p className={css.meta} style={{ margin: 0 }}>{t('bridge.tracksDesc')}</p>
+            </article>
+
             <div className={css.cardGrid}>
               <article className={css.card}>
                 <h3 className={css.cardTitle}>{t('bridge.backendCard')}</h3>
@@ -491,6 +883,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
                       </span>
                     </div>
                     {item.accountSummary && <span className={css.meta}>{item.accountSummary}</span>}
+                    <span className={css.meta}>{t('cli.defaultModel', { model: item.defaultModel })}</span>
                     {item.note && <span className={css.meta}>{item.note}</span>}
                   </div>
                 ))}

@@ -47,6 +47,7 @@ export function CliModelsFooter({ fetcher = fetch, t }: CliModelsFooterProps) {
                 </span>
               </div>
               {item.accountSummary && <span className={css.meta}>{item.accountSummary}</span>}
+              <span className={css.meta}>{t('cli.defaultModel', { model: item.defaultModel })}</span>
               {item.note && <span className={css.meta}>{item.note}</span>}
             </div>
           ))}

@@ -9,11 +9,17 @@ const ALLOWED_GET_EXACT = new Set([
   '/papers/stats',
   '/proactive/paper-alerts',
   '/proactive/daily-report',
+  '/proactive/reports',
   '/research-projects',
   '/gpu-cluster/nodes',
   '/gpu-cluster/watchdog',
   '/quota-center/overview',
   '/quota-center/harvester/status',
+  '/paper-studio/manuscripts',
+  '/group-meeting/packets',
+  '/group-meeting/pptx',
+  '/im-bot/connectors/status',
+  '/im-bot/events',
 ])
 
 const ALLOWED_POST_EXACT = new Set([
@@ -21,6 +27,8 @@ const ALLOWED_POST_EXACT = new Set([
 ])
 
 const SAFE_PAPER_ID_PATH = /^\/papers\/([A-Za-z0-9._:-]+)$/
+const SAFE_PAPER_DIGEST_PATH = /^\/papers\/([A-Za-z0-9._:-]+)\/digest$/
+const SAFE_MANUSCRIPT_AUDIT_PATH = /^\/paper-studio\/manuscripts\/([A-Za-z0-9_-]{1,64})\/audit$/
 
 /** Typed error thrown when the local Python backend cannot be reached. */
 export class NexusBackendOfflineError extends Error {
@@ -77,8 +85,13 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     return { ok: false, status: 403, reason: 'path traversal is not allowed' }
   }
   const normalized = decoded.startsWith('/') ? decoded : `/${decoded}`
-  const isKnownGet = ALLOWED_GET_EXACT.has(normalized) || SAFE_PAPER_ID_PATH.test(normalized)
-  const isKnownPost = ALLOWED_POST_EXACT.has(normalized)
+  const isKnownGet =
+    ALLOWED_GET_EXACT.has(normalized) ||
+    SAFE_PAPER_ID_PATH.test(normalized) ||
+    SAFE_PAPER_DIGEST_PATH.test(normalized)
+  const isKnownPost =
+    ALLOWED_POST_EXACT.has(normalized) ||
+    SAFE_MANUSCRIPT_AUDIT_PATH.test(normalized)
 
   if (upperMethod === 'GET') {
     if (isKnownGet) return { ok: true, targetPath: `/api${normalized}` }

@@ -193,7 +193,8 @@ export interface NexusGpuClusterOverviewResponse {
 }
 
 export interface NexusQuotaPoolItem {
-  readonly id: string
+  readonly id?: string
+  readonly pool_id?: string
   readonly name: string
   readonly model_hint?: string
   readonly cycle_label?: string
@@ -202,11 +203,19 @@ export interface NexusQuotaPoolItem {
   readonly role_description?: string
   readonly mode?: string
   readonly live?: {
-    readonly available?: boolean
-    readonly phase?: string
+    readonly available?: boolean | null
+    readonly phase?: string | null
+    readonly running?: boolean | null
     readonly used_pct?: number | null
     readonly remaining_pct?: number | null
-    readonly pid_alive?: boolean
+    readonly pid_alive?: boolean | null
+    readonly cache_hit_rate_pct?: number | null
+    readonly window_total_tokens?: number | null
+    readonly window_deliverables?: number | null
+    readonly next_reset_at?: string | null
+    readonly calls_7d?: number | null
+    readonly tokens_7d?: number | null
+    readonly plan_type?: string | null
   }
 }
 
@@ -226,4 +235,95 @@ export interface NexusResearchProjectItem {
 export interface NexusResearchProjectsResponse {
   readonly status: string
   readonly projects: readonly NexusResearchProjectItem[]
+}
+
+export interface NexusPaperDigestResponse {
+  readonly status: string
+  readonly paper_id: string
+  readonly record: Readonly<Record<string, unknown>> | null
+  readonly stale?: boolean
+  readonly reason?: string
+}
+
+export interface NexusManuscriptItem {
+  readonly id: string
+  readonly title: string
+  readonly venue?: string
+  readonly project_id?: string
+  readonly updated_at?: string
+  readonly revision?: number
+  readonly sections?: Readonly<Record<string, string>>
+}
+
+export interface NexusManuscriptsResponse {
+  readonly status: string
+  readonly manuscripts: readonly NexusManuscriptItem[]
+}
+
+export interface NexusManuscriptAuditResult {
+  readonly citations: {
+    readonly defined_keys: readonly string[]
+    readonly used_keys: readonly string[]
+    readonly missing_keys: readonly string[]
+    readonly unused_keys: readonly string[]
+    readonly duplicate_keys: readonly string[]
+  }
+  readonly placeholders: readonly unknown[]
+  readonly numerical_consistency: readonly unknown[]
+  readonly unsupported_claims: readonly unknown[]
+  readonly section_summary?: Readonly<Record<string, unknown>>
+}
+
+export interface NexusManuscriptAuditResponse {
+  readonly status: string
+  readonly audit: NexusManuscriptAuditResult
+}
+
+export interface NexusGroupMeetingPacketItem {
+  readonly packet_id: string
+  readonly title?: string
+  readonly created_at?: string
+  readonly paper_count?: number
+}
+
+export interface NexusGroupMeetingPacketsResponse {
+  readonly items: readonly NexusGroupMeetingPacketItem[]
+}
+
+export interface NexusMeetingDeckItem {
+  readonly deck_id: string
+  readonly title?: string
+  readonly created_at?: string
+  readonly slide_count?: number
+}
+
+export interface NexusMeetingDecksResponse {
+  readonly items: readonly NexusMeetingDeckItem[]
+}
+
+export interface NexusProactiveReportItem {
+  readonly id: string
+  readonly date?: string
+  readonly period_end?: string
+  readonly status?: string
+  readonly finalized?: boolean
+  readonly summary?: string
+}
+
+export interface NexusProactiveReportsResponse {
+  readonly status: string
+  readonly reports: readonly NexusProactiveReportItem[]
+}
+
+export interface NexusImConnectorState {
+  readonly state: string
+  readonly mode?: string
+  readonly active?: boolean
+  readonly messages_handled?: number
+  readonly last_error?: string | null
+}
+
+export interface NexusImConnectorsStatusResponse {
+  readonly status: string
+  readonly connectors: Readonly<Record<string, NexusImConnectorState>>
 }
