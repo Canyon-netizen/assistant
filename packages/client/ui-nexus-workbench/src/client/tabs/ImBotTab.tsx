@@ -295,21 +295,21 @@ export function ImBotTab({ fetcher, t }: ImBotTabProps) {
               <span>{t('im.pushAlertsLabel')}</span>
             </label>
             <input
-              className={css.searchInput}
+              className={css.formInput}
               type="text"
               value={feishuAppId}
               onChange={e => setFeishuAppId(e.target.value)}
               placeholder={t('im.feishuAppId')}
             />
             <input
-              className={css.searchInput}
+              className={css.formInput}
               type="password"
               value={feishuSecret}
               onChange={e => setFeishuSecret(e.target.value)}
               placeholder={t('im.feishuAppSecret')}
             />
             <input
-              className={css.searchInput}
+              className={css.formInput}
               type="text"
               value={feishuAlertChat}
               onChange={e => setFeishuAlertChat(e.target.value)}
@@ -324,14 +324,14 @@ export function ImBotTab({ fetcher, t }: ImBotTabProps) {
               <span>{t('im.enabledLabel')}</span>
             </label>
             <input
-              className={css.searchInput}
+              className={css.formInput}
               type="password"
               value={telegramToken}
               onChange={e => setTelegramToken(e.target.value)}
               placeholder={t('im.telegramToken')}
             />
             <input
-              className={css.searchInput}
+              className={css.formInput}
               type="text"
               value={telegramAlertChat}
               onChange={e => setTelegramAlertChat(e.target.value)}

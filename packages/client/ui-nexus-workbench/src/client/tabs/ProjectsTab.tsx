@@ -88,7 +88,7 @@ export function ProjectsTab({ fetcher, onStartChat, t }: ProjectsTabProps) {
           </button>
         </div>
         <input
-          className={css.searchInput}
+          className={css.formInput}
           type="text"
           value={objective}
           onChange={e => setObjective(e.target.value)}

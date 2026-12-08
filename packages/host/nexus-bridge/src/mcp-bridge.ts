@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { accessSync, constants, existsSync } from 'node:fs'
 import net from 'node:net'
+import os from 'node:os'
 import path from 'node:path'
 import type McpServerManager from '@deepseek-ai/dsh-mcp-manager'
 import {
@@ -16,11 +17,45 @@ export type AssistantEnvironment =
   | {
     readonly ok: true
     readonly assistantDir: string
+    readonly dataDir: string
     readonly pythonBin: string
     readonly papersDb: string
     readonly stateDb: string
   }
   | { readonly ok: false; readonly reason: string }
+
+function defaultResearchAssistantDataDir(): string {
+  if (process.platform === 'darwin') {
+    return path.join(os.homedir(), 'Library', 'Application Support', 'ResearchAssistant')
+  }
+  if (process.platform === 'win32') {
+    const base = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming')
+    return path.join(base, 'ResearchAssistant')
+  }
+  const base = process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share')
+  return path.join(base, 'ResearchAssistant')
+}
+
+/**
+ * Resolve the active ResearchAssistant data directory, matching `assistant/core/paths.py`:
+ * 1. Explicit `ASSISTANT_DATA_DIR` env override
+ * 2. Platform user data dir (`~/Library/Application Support/ResearchAssistant` on macOS) if populated
+ * 3. Fallback `<assistantDir>/memory_store`
+ */
+export function resolveAssistantDataDir(assistantDir: string): string {
+  const envDataDir = process.env.ASSISTANT_DATA_DIR?.trim()
+  if (envDataDir) return path.resolve(envDataDir)
+
+  const userDataDir = defaultResearchAssistantDataDir()
+  if (
+    existsSync(path.join(userDataDir, 'papers.db')) ||
+    existsSync(path.join(userDataDir, 'im_bot_config.json')) ||
+    existsSync(path.join(userDataDir, 'research_projects.db'))
+  ) {
+    return userDataDir
+  }
+  return path.join(assistantDir, 'memory_store')
+}
 
 function isExecutable(filePath: string): boolean {
   try {
@@ -45,8 +80,12 @@ export function resolveAssistantEnvironment(configuredDir?: string): AssistantEn
 
   for (const dir of candidates) {
     const serverPy = path.join(dir, 'mcp_server', 'server.py')
-    const papersDb = path.join(dir, 'memory_store', 'papers.db')
-    if (!existsSync(serverPy) || !existsSync(papersDb)) continue
+    if (!existsSync(serverPy)) continue
+    const candidateDataDir = resolveAssistantDataDir(dir)
+    const devDataDir = path.join(dir, 'memory_store')
+    const dataDir = existsSync(path.join(candidateDataDir, 'papers.db')) ? candidateDataDir : devDataDir
+    const papersDb = path.join(dataDir, 'papers.db')
+    if (!existsSync(papersDb)) continue
     const venvPython = path.join(dir, '.venv', 'bin', 'python')
     const winPython = path.join(dir, '.venv', 'Scripts', 'python.exe')
     let pythonBin = 'python3'
@@ -55,9 +94,10 @@ export function resolveAssistantEnvironment(configuredDir?: string): AssistantEn
     return {
       ok: true,
       assistantDir: dir,
+      dataDir,
       pythonBin,
       papersDb,
-      stateDb: path.join(dir, 'memory_store', 'assistant_state.db'),
+      stateDb: path.join(dataDir, 'assistant_state.db'),
     }
   }
   return {
@@ -191,6 +231,7 @@ export class NexusMcpBridge {
           cwd: resolved.assistantDir,
           env: {
             ...process.env,
+            ASSISTANT_DATA_DIR: resolved.dataDir,
             RA_MCP_TOKEN: token,
             PYTHONPATH: resolved.assistantDir,
             NO_PROXY: appendLoopbackNoProxy(process.env.NO_PROXY),

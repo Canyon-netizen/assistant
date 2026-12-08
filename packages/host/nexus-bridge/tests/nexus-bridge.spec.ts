@@ -9,6 +9,7 @@ import {
   Config,
   readZhCacheEntries,
   resolveAllowedBackendPath,
+  resolveAssistantDataDir,
   translatePapersToZh,
   validateLoopbackBackendUrl,
   type HostLlmLike,
@@ -304,5 +305,16 @@ describe('nexus-bridge security and proxy routes', () => {
 
     const diskRead = readZhCacheEntries(['2612.06788v1'], cacheFile)
     expect(diskRead['2612.06788v1']?.abstractZh).toContain('气候变化正在引发')
+  })
+
+  it('honors ASSISTANT_DATA_DIR override when resolving assistant data dir', () => {
+    const prev = process.env.ASSISTANT_DATA_DIR
+    process.env.ASSISTANT_DATA_DIR = '/tmp/custom-ra-data'
+    try {
+      expect(resolveAssistantDataDir('/tmp/assistant-repo')).toBe('/tmp/custom-ra-data')
+    } finally {
+      if (prev === undefined) delete process.env.ASSISTANT_DATA_DIR
+      else process.env.ASSISTANT_DATA_DIR = prev
+    }
   })
 })

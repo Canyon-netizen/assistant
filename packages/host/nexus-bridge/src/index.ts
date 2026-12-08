@@ -41,7 +41,7 @@ import {
 
 export * from './shared.ts'
 export { validateLoopbackBackendUrl, resolveAllowedBackendPath, forwardLoopbackRequest, NexusBackendOfflineError } from './proxy.ts'
-export { NexusMcpBridge, resolveAssistantEnvironment, NEXUS_MCP_SERVER_NAME } from './mcp-bridge.ts'
+export { NexusMcpBridge, resolveAssistantDataDir, resolveAssistantEnvironment, NEXUS_MCP_SERVER_NAME } from './mcp-bridge.ts'
 export {
   computeSourceHash,
   isAlreadyChinese,
