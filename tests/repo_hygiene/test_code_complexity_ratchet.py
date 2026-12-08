@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 NEW_FILE_MAX_LINES = 1000
-_SKIP_PREFIXES = ("tests/", "docs/", "plans/", "website/", "app/frontend/vendor/", "benchmarks/")
+_SKIP_PREFIXES = ("tests/", "docs/", "plans/", "website/", "app/frontend/vendor/", "benchmarks/", "harness/")
 _STALE_IGNORED_LOG_RE = re.compile(r'Ignored error in [^\n"]+:\d+:')
 
 # 历史超 1000 行的生产代码文件基线（只减不增；拆小后请同步下调对应上限或移出清单）

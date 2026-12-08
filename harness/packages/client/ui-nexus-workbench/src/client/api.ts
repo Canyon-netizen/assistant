@@ -1,0 +1,788 @@
+/** Typed HTTP client helpers over `@nexus/dsh-host-nexus-bridge` document-relative routes. */
+import {
+  NEXUS_API_PREFIX_ROUTE,
+  NEXUS_MCP_RECONNECT_ROUTE,
+  NEXUS_PAPERS_TRANSLATE_ROUTE,
+  NEXUS_PAPERS_ZH_CACHE_ROUTE,
+  NEXUS_STATUS_ROUTE,
+  type NexusArxivPullStatusResponse,
+  type NexusBrainstormMapDetailResponse,
+  type NexusBrainstormMapsResponse,
+  type NexusBridgeStatus,
+  type NexusCompareMatrixItem,
+  type NexusCompareMatrixListResponse,
+  type NexusDailyTodosResponse,
+  type NexusFeishuQrPollResponse,
+  type NexusFeishuQrStartResponse,
+  type NexusGpuClusterOverviewResponse,
+  type NexusGpuNodesResponse,
+  type NexusGpuWatchdogResponse,
+  type NexusGroupMeetingPacketsResponse,
+  type NexusImChannelConfig,
+  type NexusImConfigResponse,
+  type NexusImConnectorsStatusResponse,
+  type NexusImEventsResponse,
+  type NexusLatexAuditListResponse,
+  type NexusManuscriptAuditResponse,
+  type NexusManuscriptItem,
+  type NexusManuscriptsResponse,
+  type NexusMcpStatus,
+  type NexusMeetingDecksResponse,
+  type NexusPaperAlertsResponse,
+  type NexusPaperDigestResponse,
+  type NexusPaperItem,
+  type NexusPapersResponse,
+  type NexusPaperStatsResponse,
+  type NexusPaperSubscriptionsResponse,
+  type NexusPaperTranslateItem,
+  type NexusPaperZhCacheResponse,
+  type NexusProactiveReportsResponse,
+  type NexusQuotaOverviewResponse,
+  type NexusResearchProjectItem,
+  type NexusResearchProjectsResponse,
+  type NexusScheduledTasksResponse,
+} from '@nexus/dsh-host-nexus-bridge/shared'
+
+export type Fetcher = (input: string | URL, init?: RequestInit) => Promise<Response>
+
+export class NexusApiError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    message: string,
+  ) {
+    super(message)
+    this.name = 'NexusApiError'
+  }
+}
+
+async function readJson<T>(response: Response): Promise<T> {
+  const text = await response.text()
+  let parsed: unknown
+  try {
+    parsed = text ? JSON.parse(text) : {}
+  } catch {
+    throw new NexusApiError(response.status, 'invalid-json', `HTTP ${String(response.status)}`)
+  }
+  if (!response.ok) {
+    const obj = typeof parsed === 'object' && parsed !== null ? parsed as { code?: unknown; message?: unknown; detail?: unknown } : {}
+    const code = typeof obj.code === 'string' ? obj.code : `http-${String(response.status)}`
+    const msg = typeof obj.message === 'string'
+      ? obj.message
+      : typeof obj.detail === 'string'
+        ? obj.detail
+        : `HTTP ${String(response.status)}`
+    throw new NexusApiError(response.status, code, msg)
+  }
+  return parsed as T
+}
+
+export async function fetchBridgeStatus(fetcher: Fetcher = fetch): Promise<NexusBridgeStatus> {
+  const res = await fetcher(NEXUS_STATUS_ROUTE, { headers: { accept: 'application/json' } })
+  return readJson<NexusBridgeStatus>(res)
+}
+
+export async function fetchPapers(
+  fetcher: Fetcher = fetch,
+  query = '',
+  limit = 20,
+): Promise<NexusPapersResponse> {
+  const params = new URLSearchParams({ limit: String(limit) })
+  if (query.trim().length > 0) params.set('q', query.trim())
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/papers?${params.toString()}`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusPapersResponse>(res)
+}
+
+export async function fetchPaperStats(fetcher: Fetcher = fetch): Promise<NexusPaperStatsResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/papers/stats`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusPaperStatsResponse>(res)
+}
+
+export async function fetchPaperDetail(paperId: string, fetcher: Fetcher = fetch): Promise<NexusPaperItem> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/papers/${encodeURIComponent(paperId)}`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusPaperItem>(res)
+}
+
+export async function fetchPaperDigest(
+  paperId: string,
+  fetcher: Fetcher = fetch,
+): Promise<NexusPaperDigestResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/papers/${encodeURIComponent(paperId)}/digest`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusPaperDigestResponse>(res)
+}
+
+export async function fetchPaperAlerts(fetcher: Fetcher = fetch): Promise<NexusPaperAlertsResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/proactive/paper-alerts`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusPaperAlertsResponse>(res)
+}
+
+export async function fetchManuscripts(fetcher: Fetcher = fetch): Promise<NexusManuscriptsResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/paper-studio/manuscripts`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusManuscriptsResponse>(res)
+}
+
+export async function auditManuscript(
+  msId: string,
+  fetcher: Fetcher = fetch,
+): Promise<NexusManuscriptAuditResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/paper-studio/manuscripts/${encodeURIComponent(msId)}/audit`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({}),
+  })
+  return readJson<NexusManuscriptAuditResponse>(res)
+}
+
+export async function fetchGroupMeetingPackets(fetcher: Fetcher = fetch): Promise<NexusGroupMeetingPacketsResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/group-meeting/packets`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusGroupMeetingPacketsResponse>(res)
+}
+
+export async function fetchMeetingDecks(fetcher: Fetcher = fetch): Promise<NexusMeetingDecksResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/group-meeting/pptx`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusMeetingDecksResponse>(res)
+}
+
+export async function fetchProactiveReports(fetcher: Fetcher = fetch): Promise<NexusProactiveReportsResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/proactive/reports`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusProactiveReportsResponse>(res)
+}
+
+export async function fetchImConnectorsStatus(fetcher: Fetcher = fetch): Promise<NexusImConnectorsStatusResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/im-bot/connectors/status`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusImConnectorsStatusResponse>(res)
+}
+
+export async function fetchGpuNodes(fetcher: Fetcher = fetch): Promise<NexusGpuNodesResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/gpu-cluster/nodes`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusGpuNodesResponse>(res)
+}
+
+export async function fetchGpuWatchdog(fetcher: Fetcher = fetch): Promise<NexusGpuWatchdogResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/gpu-cluster/watchdog`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusGpuWatchdogResponse>(res)
+}
+
+export async function probeGpuClusterOnce(fetcher: Fetcher = fetch): Promise<NexusGpuClusterOverviewResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/gpu-cluster/cluster-overview`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({}),
+  })
+  return readJson<NexusGpuClusterOverviewResponse>(res)
+}
+
+export async function fetchQuotaOverview(fetcher: Fetcher = fetch): Promise<NexusQuotaOverviewResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/quota-center/overview`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusQuotaOverviewResponse>(res)
+}
+
+export async function reconnectMcp(fetcher: Fetcher = fetch): Promise<NexusMcpStatus> {
+  const res = await fetcher(NEXUS_MCP_RECONNECT_ROUTE, {
+    method: 'POST',
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusMcpStatus>(res)
+}
+
+export async function fetchPaperZhCache(
+  ids: readonly string[],
+  fetcher: Fetcher = fetch,
+): Promise<NexusPaperZhCacheResponse> {
+  if (ids.length === 0) return { translations: {} }
+  const params = new URLSearchParams({ ids: ids.join(',') })
+  const res = await fetcher(`${NEXUS_PAPERS_ZH_CACHE_ROUTE}?${params.toString()}`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusPaperZhCacheResponse>(res)
+}
+
+export async function translatePapersToZh(
+  items: readonly NexusPaperTranslateItem[],
+  fetcher: Fetcher = fetch,
+): Promise<NexusPaperZhCacheResponse> {
+  if (items.length === 0) return { translations: {} }
+  const res = await fetcher(NEXUS_PAPERS_TRANSLATE_ROUTE, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ items }),
+  })
+  return readJson<NexusPaperZhCacheResponse>(res)
+}
+
+export async function generatePaperDigest(
+  paperId: string,
+  fetcher: Fetcher = fetch,
+): Promise<NexusPaperDigestResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/papers/${encodeURIComponent(paperId)}/digest`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({}),
+  })
+  return readJson<NexusPaperDigestResponse>(res)
+}
+
+export async function fetchImConfig(fetcher: Fetcher = fetch): Promise<NexusImConfigResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/im-bot/config`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusImConfigResponse>(res)
+}
+
+export async function saveImConfig(
+  channels: Readonly<Record<string, NexusImChannelConfig>>,
+  fetcher: Fetcher = fetch,
+): Promise<NexusImConfigResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/im-bot/config`, {
+    method: 'PUT',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ channels }),
+  })
+  return readJson<NexusImConfigResponse>(res)
+}
+
+export async function startFeishuQrSetup(
+  brand: 'feishu' | 'lark',
+  autoStart = true,
+  fetcher: Fetcher = fetch,
+): Promise<NexusFeishuQrStartResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/im-bot/feishu/qr-setup/start`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ brand, auto_start: autoStart }),
+  })
+  return readJson<NexusFeishuQrStartResponse>(res)
+}
+
+export async function pollFeishuQrSetup(
+  sessionId: string,
+  fetcher: Fetcher = fetch,
+): Promise<NexusFeishuQrPollResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/im-bot/feishu/qr-setup/poll/${encodeURIComponent(sessionId)}`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusFeishuQrPollResponse>(res)
+}
+
+export async function cancelFeishuQrSetup(
+  sessionId: string,
+  fetcher: Fetcher = fetch,
+): Promise<Record<string, unknown>> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/im-bot/feishu/qr-setup/cancel`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ session_id: sessionId }),
+  })
+  return readJson<Record<string, unknown>>(res)
+}
+
+export async function controlImConnector(
+  channel: 'feishu' | 'telegram' | 'wecom',
+  action: 'start' | 'stop',
+  fetcher: Fetcher = fetch,
+): Promise<Record<string, unknown>> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/im-bot/connectors/${channel}/${action}`, {
+    method: 'POST',
+    headers: { accept: 'application/json' },
+  })
+  return readJson<Record<string, unknown>>(res)
+}
+
+export async function catchupFeishuMessages(fetcher: Fetcher = fetch): Promise<Record<string, unknown>> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/im-bot/connectors/feishu/catchup`, {
+    method: 'POST',
+    headers: { accept: 'application/json' },
+  })
+  return readJson<Record<string, unknown>>(res)
+}
+
+export async function sendImPushTest(
+  channel: 'feishu' | 'telegram',
+  fetcher: Fetcher = fetch,
+): Promise<Record<string, unknown>> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/im-bot/push-test`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ channel }),
+  })
+  return readJson<Record<string, unknown>>(res)
+}
+
+export async function fetchImEvents(fetcher: Fetcher = fetch): Promise<NexusImEventsResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/im-bot/events`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusImEventsResponse>(res)
+}
+
+export async function fetchDailyTodos(fetcher: Fetcher = fetch): Promise<NexusDailyTodosResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/daily-todos`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusDailyTodosResponse>(res)
+}
+
+export async function createDailyTodo(
+  title: string,
+  dueTime?: string,
+  fetcher: Fetcher = fetch,
+): Promise<Record<string, unknown>> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/daily-todos`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify(dueTime ? { title, due_time: dueTime } : { title }),
+  })
+  return readJson<Record<string, unknown>>(res)
+}
+
+export async function actOnTodoRecommendation(
+  recId: string,
+  action: 'accept' | 'dismiss',
+  fetcher: Fetcher = fetch,
+): Promise<Record<string, unknown>> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/daily-todos/recommendations/${encodeURIComponent(recId)}/${action}`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({}),
+  })
+  return readJson<Record<string, unknown>>(res)
+}
+
+export async function generateDailyBriefing(fetcher: Fetcher = fetch): Promise<Record<string, unknown>> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/daily-todos/briefing/generate`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({}),
+  })
+  return readJson<Record<string, unknown>>(res)
+}
+
+export async function fetchScheduledTasks(fetcher: Fetcher = fetch): Promise<NexusScheduledTasksResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/scheduled-tasks`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusScheduledTasksResponse>(res)
+}
+
+export async function createScheduledTask(
+  payload: { name: string; action_id: string; cron?: string; enabled?: boolean },
+  fetcher: Fetcher = fetch,
+): Promise<Record<string, unknown>> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/scheduled-tasks`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  })
+  return readJson<Record<string, unknown>>(res)
+}
+
+export async function updateScheduledTask(
+  jobId: string,
+  patch: { enabled?: boolean },
+  fetcher: Fetcher = fetch,
+): Promise<Record<string, unknown>> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/scheduled-tasks/${encodeURIComponent(jobId)}`, {
+    method: 'PATCH',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify(patch),
+  })
+  return readJson<Record<string, unknown>>(res)
+}
+
+export async function deleteScheduledTask(
+  jobId: string,
+  fetcher: Fetcher = fetch,
+): Promise<Record<string, unknown>> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/scheduled-tasks/${encodeURIComponent(jobId)}`, {
+    method: 'DELETE',
+    headers: { accept: 'application/json' },
+  })
+  return readJson<Record<string, unknown>>(res)
+}
+
+export async function runScheduledTaskNow(
+  jobId: string,
+  fetcher: Fetcher = fetch,
+): Promise<Record<string, unknown>> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/scheduled-tasks/${encodeURIComponent(jobId)}/run`, {
+    method: 'POST',
+    headers: { accept: 'application/json' },
+  })
+  return readJson<Record<string, unknown>>(res)
+}
+
+export async function fetchResearchProjects(fetcher: Fetcher = fetch): Promise<NexusResearchProjectsResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/research-projects`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusResearchProjectsResponse>(res)
+}
+
+export async function createResearchProject(
+  payload: { title: string; stage: string; objective?: string },
+  fetcher: Fetcher = fetch,
+): Promise<{ project: NexusResearchProjectItem }> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/research-projects`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  })
+  return readJson<{ project: NexusResearchProjectItem }>(res)
+}
+
+export async function updateResearchProject(
+  projectId: string,
+  patch: { stage?: string; status?: string },
+  fetcher: Fetcher = fetch,
+): Promise<Record<string, unknown>> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/research-projects/${encodeURIComponent(projectId)}`, {
+    method: 'PATCH',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify(patch),
+  })
+  return readJson<Record<string, unknown>>(res)
+}
+
+export async function deleteResearchProject(
+  projectId: string,
+  fetcher: Fetcher = fetch,
+): Promise<Record<string, unknown>> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/research-projects/${encodeURIComponent(projectId)}`, {
+    method: 'DELETE',
+    headers: { accept: 'application/json' },
+  })
+  return readJson<Record<string, unknown>>(res)
+}
+
+export async function createManuscript(
+  payload: { title: string; venue?: string },
+  fetcher: Fetcher = fetch,
+): Promise<{ manuscript: NexusManuscriptItem }> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/paper-studio/manuscripts`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  })
+  return readJson<{ manuscript: NexusManuscriptItem }>(res)
+}
+
+export async function fetchManuscriptDetail(
+  msId: string,
+  fetcher: Fetcher = fetch,
+): Promise<{ manuscript: NexusManuscriptItem }> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/paper-studio/manuscripts/${encodeURIComponent(msId)}`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<{ manuscript: NexusManuscriptItem }>(res)
+}
+
+export async function updateManuscript(
+  msId: string,
+  payload: {
+    expected_revision: number
+    title?: string
+    venue?: string
+    sections?: Readonly<Record<string, string>>
+    bibtex?: string
+  },
+  fetcher: Fetcher = fetch,
+): Promise<{ manuscript: NexusManuscriptItem }> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/paper-studio/manuscripts/${encodeURIComponent(msId)}`, {
+    method: 'PUT',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  })
+  return readJson<{ manuscript: NexusManuscriptItem }>(res)
+}
+
+export async function deleteManuscript(
+  msId: string,
+  fetcher: Fetcher = fetch,
+): Promise<Record<string, unknown>> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/paper-studio/manuscripts/${encodeURIComponent(msId)}`, {
+    method: 'DELETE',
+    headers: { accept: 'application/json' },
+  })
+  return readJson<Record<string, unknown>>(res)
+}
+
+export async function redteamManuscript(
+  msId: string,
+  section: string,
+  persona: 'strict_geometry' | 'benchmark_auditor' | 'method_novelty',
+  fetcher: Fetcher = fetch,
+): Promise<Record<string, unknown>> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/paper-studio/manuscripts/${encodeURIComponent(msId)}/redteam`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ section, reviewer_persona: persona, use_llm: false }),
+  })
+  return readJson<Record<string, unknown>>(res)
+}
+
+export async function undoManuscript(
+  msId: string,
+  expectedRevision: number,
+  fetcher: Fetcher = fetch,
+): Promise<{ manuscript: NexusManuscriptItem }> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/paper-studio/manuscripts/${encodeURIComponent(msId)}/undo`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ expected_revision: expectedRevision }),
+  })
+  return readJson<{ manuscript: NexusManuscriptItem }>(res)
+}
+
+export function manuscriptExportUrl(msId: string): string {
+  return `${NEXUS_API_PREFIX_ROUTE}/paper-studio/manuscripts/${encodeURIComponent(msId)}/export`
+}
+
+export function packetExportUrl(packetId: string, format: 'md' | 'slides' = 'md'): string {
+  return `${NEXUS_API_PREFIX_ROUTE}/group-meeting/packets/${encodeURIComponent(packetId)}/export?format=${format}`
+}
+
+export function deckDownloadUrl(deckId: string): string {
+  return `${NEXUS_API_PREFIX_ROUTE}/group-meeting/pptx/${encodeURIComponent(deckId)}/download`
+}
+
+export async function fetchLatexAudits(fetcher: Fetcher = fetch): Promise<NexusLatexAuditListResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/latex/citation-audit`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusLatexAuditListResponse>(res)
+}
+
+export async function runLatexCitationAudit(
+  payload: { tex_content: string; bib_content?: string; title?: string },
+  fetcher: Fetcher = fetch,
+): Promise<Record<string, unknown>> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/latex/citation-audit`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  })
+  return readJson<Record<string, unknown>>(res)
+}
+
+export function latexAuditExportUrl(auditId: string): string {
+  return `${NEXUS_API_PREFIX_ROUTE}/latex/citation-audit/${encodeURIComponent(auditId)}/export`
+}
+
+export async function fetchBrainstormMaps(fetcher: Fetcher = fetch): Promise<NexusBrainstormMapsResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/brainstorm/maps`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusBrainstormMapsResponse>(res)
+}
+
+export async function createBrainstormMap(
+  payload: { title: string; topic?: string },
+  fetcher: Fetcher = fetch,
+): Promise<NexusBrainstormMapDetailResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/brainstorm/maps`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  })
+  return readJson<NexusBrainstormMapDetailResponse>(res)
+}
+
+export async function fetchBrainstormMapDetail(
+  mapId: string,
+  fetcher: Fetcher = fetch,
+): Promise<NexusBrainstormMapDetailResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/brainstorm/maps/${encodeURIComponent(mapId)}`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusBrainstormMapDetailResponse>(res)
+}
+
+export async function addBrainstormNode(
+  mapId: string,
+  payload: { parent_id: string; title: string; summary?: string; kind?: string },
+  fetcher: Fetcher = fetch,
+): Promise<Record<string, unknown>> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/brainstorm/maps/${encodeURIComponent(mapId)}/nodes`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  })
+  return readJson<Record<string, unknown>>(res)
+}
+
+export async function deleteBrainstormNode(
+  mapId: string,
+  nodeId: string,
+  fetcher: Fetcher = fetch,
+): Promise<Record<string, unknown>> {
+  const res = await fetcher(
+    `${NEXUS_API_PREFIX_ROUTE}/brainstorm/maps/${encodeURIComponent(mapId)}/nodes/${encodeURIComponent(nodeId)}`,
+    { method: 'DELETE', headers: { accept: 'application/json' } },
+  )
+  return readJson<Record<string, unknown>>(res)
+}
+
+export async function promoteBrainstormNode(
+  mapId: string,
+  nodeId: string,
+  stage = 'framing',
+  fetcher: Fetcher = fetch,
+): Promise<Record<string, unknown>> {
+  const res = await fetcher(
+    `${NEXUS_API_PREFIX_ROUTE}/brainstorm/maps/${encodeURIComponent(mapId)}/nodes/${encodeURIComponent(nodeId)}/promote`,
+    {
+      method: 'POST',
+      headers: {
+        accept: 'application/json',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ stage }),
+    },
+  )
+  return readJson<Record<string, unknown>>(res)
+}
+
+export async function fetchCompareMatrices(fetcher: Fetcher = fetch): Promise<NexusCompareMatrixListResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/papers/compare-matrix`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusCompareMatrixListResponse>(res)
+}
+
+export async function fetchCompareMatrixDetail(
+  matrixId: string,
+  fetcher: Fetcher = fetch,
+): Promise<NexusCompareMatrixItem> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/papers/compare-matrix/${encodeURIComponent(matrixId)}`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusCompareMatrixItem>(res)
+}
+
+export function compareMatrixExportUrl(matrixId: string): string {
+  return `${NEXUS_API_PREFIX_ROUTE}/papers/compare-matrix/${encodeURIComponent(matrixId)}/export`
+}
+
+export async function fetchArxivPullStatus(fetcher: Fetcher = fetch): Promise<NexusArxivPullStatusResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/arxiv/pull/status`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusArxivPullStatusResponse>(res)
+}
+
+export async function startArxivPull(fetcher: Fetcher = fetch): Promise<Record<string, unknown>> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/arxiv/pull/start`, {
+    method: 'POST',
+    headers: { accept: 'application/json', 'content-type': 'application/json' },
+    body: JSON.stringify({}),
+  })
+  return readJson<Record<string, unknown>>(res)
+}
+
+export async function cancelArxivPull(fetcher: Fetcher = fetch): Promise<Record<string, unknown>> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/arxiv/pull/cancel`, {
+    method: 'POST',
+    headers: { accept: 'application/json', 'content-type': 'application/json' },
+    body: JSON.stringify({}),
+  })
+  return readJson<Record<string, unknown>>(res)
+}
+
+export async function fetchPaperSubscriptions(fetcher: Fetcher = fetch): Promise<NexusPaperSubscriptionsResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/proactive/paper-subscriptions`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusPaperSubscriptionsResponse>(res)
+}

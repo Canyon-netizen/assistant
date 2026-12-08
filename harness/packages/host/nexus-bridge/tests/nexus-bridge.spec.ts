@@ -1,0 +1,365 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import http, { type IncomingMessage, type ServerResponse } from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  apply,
+  Config,
+  readZhCacheEntries,
+  resolveAllowedBackendPath,
+  resolveAssistantDataDir,
+  resolveAssistantRepo,
+  translatePapersToZh,
+  validateLoopbackBackendUrl,
+  type HostLlmLike,
+} from '../src/index.ts'
+import {
+  NEXUS_API_PREFIX_PATH,
+  NEXUS_STATUS_PATH,
+  type NexusBridgeStatus,
+} from '../src/shared.ts'
+
+interface RegisteredRoute {
+  readonly kind: 'exact' | 'prefix'
+  readonly auth?: string
+  readonly path: string
+  readonly handler: (
+    req: IncomingMessage,
+    res: ServerResponse,
+    peer?: { principal: { kind: string } },
+  ) => Promise<void> | void
+}
+
+function startMockBackend(): Promise<{
+  port: number
+  close: () => Promise<void>
+}> {
+  return new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      res.setHeader('content-type', 'application/json; charset=utf-8')
+      if (req.url === '/api/health') {
+        res.end(JSON.stringify({ summary: 'all ok', checks: [{ name: 'LLM 服务', message: 'codex_cli · gpt-6.2-sol' }] }))
+        return
+      }
+      if (req.url === '/api/papers/stats') {
+        res.end(JSON.stringify({ status: 'ok', papers: 200, chunks: 14493, with_fulltext: 12 }))
+        return
+      }
+      if (req.url?.startsWith('/api/papers')) {
+        res.end(JSON.stringify({ status: 'ok', papers: [{ id: '2612.06726v1', title: 'AWE-bench' }] }))
+        return
+      }
+      res.statusCode = 404
+      res.end(JSON.stringify({ error: 'not found' }))
+    })
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address()
+      const port = typeof addr === 'object' && addr !== null ? addr.port : 0
+      resolve({
+        port,
+        close: () => new Promise<void>(done => server.close(() => done())),
+      })
+    })
+  })
+}
+
+async function mountTestBridge(backendUrl: string, assistantDir: string) {
+  const routes: RegisteredRoute[] = []
+  const ctx = new Context()
+  ctx.provide('webServer', {
+    register(route: RegisteredRoute) {
+      routes.push(route)
+      return () => {
+        const idx = routes.indexOf(route)
+        if (idx >= 0) routes.splice(idx, 1)
+      }
+    },
+  })
+  const plugin = ctx.plugin({ apply, inject: ['webServer'] }, Config({
+    backendUrl,
+    assistantDir,
+    mcpAutoStart: false,
+    requestTimeoutMs: 3000,
+  }))
+  await plugin.await()
+  return { ctx, routes, plugin }
+}
+
+async function invokeRoute(
+  route: RegisteredRoute,
+  url: string,
+  method: string,
+  principalKind: 'owner' | 'guest',
+): Promise<{ status: number; body: string }> {
+  return new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      void Promise.resolve(route.handler(req, res, { principal: { kind: principalKind } }))
+    })
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address()
+      const port = typeof addr === 'object' && addr !== null ? addr.port : 0
+      const req = http.request({ hostname: '127.0.0.1', port, path: url, method }, (res) => {
+        const chunks: Buffer[] = []
+        res.on('data', (c: Buffer) => chunks.push(c))
+        res.on('end', () => {
+          const status = res.statusCode ?? 500
+          const body = Buffer.concat(chunks).toString('utf8')
+          server.close(() => resolve({ status, body }))
+        })
+      })
+      req.end()
+    })
+  })
+}
+
+const cleanups: Array<() => Promise<void>> = []
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    const fn = cleanups.pop()
+    if (fn) await fn()
+  }
+})
+
+describe('nexus-bridge security and proxy routes', () => {
+  it('accepts loopback URLs and rejects remote or credentialed URLs', () => {
+    expect(validateLoopbackBackendUrl('http://127.0.0.1:7860').origin).toBe('http://127.0.0.1:7860')
+    expect(validateLoopbackBackendUrl('http://localhost:7860').hostname).toBe('localhost')
+    expect(() => validateLoopbackBackendUrl('https://example.com')).toThrow()
+    expect(() => validateLoopbackBackendUrl('http://10.0.0.5:7860')).toThrow()
+    expect(() => validateLoopbackBackendUrl('http://user:pass@127.0.0.1:7860')).toThrow()
+  })
+
+  it('enforces strict method and path allowlists', () => {
+    expect(resolveAllowedBackendPath('GET', '/papers')).toEqual({ ok: true, targetPath: '/api/papers' })
+    expect(resolveAllowedBackendPath('GET', '/papers/2612.06726v1')).toEqual({
+      ok: true,
+      targetPath: '/api/papers/2612.06726v1',
+    })
+    expect(resolveAllowedBackendPath('GET', '/papers/2612.06726v1/digest')).toEqual({
+      ok: true,
+      targetPath: '/api/papers/2612.06726v1/digest',
+    })
+    expect(resolveAllowedBackendPath('POST', '/papers/2612.06726v1/digest')).toEqual({
+      ok: true,
+      targetPath: '/api/papers/2612.06726v1/digest',
+    })
+    expect(resolveAllowedBackendPath('GET', '/paper-studio/manuscripts')).toEqual({
+      ok: true,
+      targetPath: '/api/paper-studio/manuscripts',
+    })
+    expect(resolveAllowedBackendPath('POST', '/paper-studio/manuscripts/ms_abc123/audit')).toEqual({
+      ok: true,
+      targetPath: '/api/paper-studio/manuscripts/ms_abc123/audit',
+    })
+    expect(resolveAllowedBackendPath('GET', '/group-meeting/packets')).toEqual({
+      ok: true,
+      targetPath: '/api/group-meeting/packets',
+    })
+    expect(resolveAllowedBackendPath('GET', '/group-meeting/pptx')).toEqual({
+      ok: true,
+      targetPath: '/api/group-meeting/pptx',
+    })
+    expect(resolveAllowedBackendPath('GET', '/proactive/reports')).toEqual({
+      ok: true,
+      targetPath: '/api/proactive/reports',
+    })
+    expect(resolveAllowedBackendPath('GET', '/im-bot/connectors/status')).toEqual({
+      ok: true,
+      targetPath: '/api/im-bot/connectors/status',
+    })
+    expect(resolveAllowedBackendPath('GET', '/im-bot/config')).toEqual({
+      ok: true,
+      targetPath: '/api/im-bot/config',
+    })
+    expect(resolveAllowedBackendPath('PUT', '/im-bot/config')).toEqual({
+      ok: true,
+      targetPath: '/api/im-bot/config',
+    })
+    expect(resolveAllowedBackendPath('POST', '/im-bot/feishu/qr-setup/start')).toEqual({
+      ok: true,
+      targetPath: '/api/im-bot/feishu/qr-setup/start',
+    })
+    expect(resolveAllowedBackendPath('GET', '/im-bot/feishu/qr-setup/poll/sess_123456')).toEqual({
+      ok: true,
+      targetPath: '/api/im-bot/feishu/qr-setup/poll/sess_123456',
+    })
+    expect(resolveAllowedBackendPath('POST', '/im-bot/connectors/feishu/start')).toEqual({
+      ok: true,
+      targetPath: '/api/im-bot/connectors/feishu/start',
+    })
+    expect(resolveAllowedBackendPath('POST', '/im-bot/push-test')).toEqual({
+      ok: true,
+      targetPath: '/api/im-bot/push-test',
+    })
+    expect(resolveAllowedBackendPath('GET', '/daily-todos')).toEqual({
+      ok: true,
+      targetPath: '/api/daily-todos',
+    })
+    expect(resolveAllowedBackendPath('POST', '/daily-todos')).toEqual({
+      ok: true,
+      targetPath: '/api/daily-todos',
+    })
+    expect(resolveAllowedBackendPath('GET', '/scheduled-tasks')).toEqual({
+      ok: true,
+      targetPath: '/api/scheduled-tasks',
+    })
+    expect(resolveAllowedBackendPath('PATCH', '/scheduled-tasks/job_1')).toEqual({
+      ok: true,
+      targetPath: '/api/scheduled-tasks/job_1',
+    })
+    expect(resolveAllowedBackendPath('DELETE', '/research-projects/proj_1')).toEqual({
+      ok: true,
+      targetPath: '/api/research-projects/proj_1',
+    })
+    expect(resolveAllowedBackendPath('POST', '/gpu-cluster/cluster-overview')).toEqual({
+      ok: true,
+      targetPath: '/api/gpu-cluster/cluster-overview',
+    })
+    expect(resolveAllowedBackendPath('PUT', '/paper-studio/manuscripts/ms_1')).toEqual({
+      ok: true,
+      targetPath: '/api/paper-studio/manuscripts/ms_1',
+    })
+    expect(resolveAllowedBackendPath('GET', '/paper-studio/manuscripts/ms_1/export')).toEqual({
+      ok: true,
+      targetPath: '/api/paper-studio/manuscripts/ms_1/export',
+    })
+    expect(resolveAllowedBackendPath('GET', '/group-meeting/pptx/deck_1/download')).toEqual({
+      ok: true,
+      targetPath: '/api/group-meeting/pptx/deck_1/download',
+    })
+    expect(resolveAllowedBackendPath('POST', '/brainstorm/maps/map_1/nodes/nd_1/promote')).toEqual({
+      ok: true,
+      targetPath: '/api/brainstorm/maps/map_1/nodes/nd_1/promote',
+    })
+    expect(resolveAllowedBackendPath('GET', '/papers/compare-matrix')).toEqual({
+      ok: true,
+      targetPath: '/api/papers/compare-matrix',
+    })
+    expect(resolveAllowedBackendPath('POST', '/latex/citation-audit')).toEqual({
+      ok: true,
+      targetPath: '/api/latex/citation-audit',
+    })
+    expect(resolveAllowedBackendPath('GET', '/arxiv/pull/status')).toEqual({
+      ok: true,
+      targetPath: '/api/arxiv/pull/status',
+    })
+    expect(resolveAllowedBackendPath('GET', '/proactive/paper-subscriptions')).toEqual({
+      ok: true,
+      targetPath: '/api/proactive/paper-subscriptions',
+    })
+
+    expect(resolveAllowedBackendPath('GET', '/im-bots/config').ok).toBe(false)
+    expect(resolveAllowedBackendPath('POST', '/im-bot/connectors/evil/start').ok).toBe(false)
+    expect(resolveAllowedBackendPath('GET', '/paper-studio/manuscripts/ms_1/audit').ok).toBe(false)
+    expect(resolveAllowedBackendPath('DELETE', '/app/quit').ok).toBe(false)
+    expect(resolveAllowedBackendPath('GET', '/app/quit').ok).toBe(false)
+    expect(resolveAllowedBackendPath('GET', '/settings').ok).toBe(false)
+    expect(resolveAllowedBackendPath('POST', '/papers').ok).toBe(false)
+    expect(resolveAllowedBackendPath('GET', '/../etc/passwd').ok).toBe(false)
+    expect(resolveAllowedBackendPath('GET', '/%2e%2e/secrets').ok).toBe(false)
+  })
+
+  it('requires owner access, proxies allowlisted routes, and degrades cleanly when backend is offline', async () => {
+    const backend = await startMockBackend()
+    cleanups.push(backend.close)
+
+    const { plugin, routes } = await mountTestBridge(`http://127.0.0.1:${String(backend.port)}`, '/nonexistent-nexus-dir')
+    cleanups.push(async () => { await plugin.dispose() })
+
+    const statusRoute = routes.find(r => r.path === NEXUS_STATUS_PATH)!
+    const proxyRoute = routes.find(r => r.path === NEXUS_API_PREFIX_PATH)!
+    expect(statusRoute).toBeDefined()
+    expect(proxyRoute).toBeDefined()
+
+    const forbidden = await invokeRoute(statusRoute, NEXUS_STATUS_PATH, 'GET', 'guest')
+    expect(forbidden.status).toBe(403)
+
+    const statusRes = await invokeRoute(statusRoute, NEXUS_STATUS_PATH, 'GET', 'owner')
+    expect(statusRes.status).toBe(200)
+    const statusJson = JSON.parse(statusRes.body) as NexusBridgeStatus
+    expect(statusJson.backend.reachable).toBe(true)
+    expect(statusJson.backend.papersCount).toBe(200)
+    expect(statusJson.mcp.state).toBe('disabled')
+
+    const papersRes = await invokeRoute(proxyRoute, `${NEXUS_API_PREFIX_PATH}/papers?limit=1`, 'GET', 'owner')
+    expect(papersRes.status).toBe(200)
+    expect(JSON.parse(papersRes.body)).toEqual({
+      status: 'ok',
+      papers: [{ id: '2612.06726v1', title: 'AWE-bench' }],
+    })
+
+    const blockedRes = await invokeRoute(proxyRoute, `${NEXUS_API_PREFIX_PATH}/app/quit`, 'POST', 'owner')
+    expect(blockedRes.status).toBe(403)
+
+    await backend.close()
+    const offlineProxy = await invokeRoute(proxyRoute, `${NEXUS_API_PREFIX_PATH}/papers`, 'GET', 'owner')
+    expect(offlineProxy.status).toBe(503)
+    expect(JSON.parse(offlineProxy.body)).toMatchObject({ code: 'backend-offline' })
+  })
+
+  it('translates English abstracts once, persists to disk cache, and skips already-Chinese entries', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'nexus-zh-cache-test-'))
+    cleanups.push(async () => rmSync(dir, { recursive: true, force: true }))
+    const cacheFile = path.join(dir, 'zh-cache.json')
+
+    let llmCalls = 0
+    const mockLlm: HostLlmLike = {
+      async *stream() {
+        llmCalls += 1
+        yield {
+          type: 'text-delta',
+          text: JSON.stringify([
+            {
+              id: '2612.06788v1',
+              title_zh: 'RESPOND：基于大语言模型智能体的人口与自然灾害仿真平台',
+              abstract_zh: '气候变化正在引发更频繁且更严重的灾害，使人口与基础设施面临风险。',
+            },
+          ]),
+        }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    }
+
+    const items = [
+      { id: '2612.06788v1', title: 'RESPOND', abstract: 'Climate change is driving more frequent and severe disasters.' },
+      { id: 'zh-native', title: '中文论文', abstract: '本文提出一种面向科研场景的高效多智能体推理与知识检索方法。' },
+    ]
+    const first = await translatePapersToZh(mockLlm, { provider: 'codex-cli', model: 'gpt-6.2-sol' }, items, cacheFile)
+    expect(llmCalls).toBe(1)
+    expect(first['2612.06788v1']?.abstractZh).toContain('气候变化正在引发')
+    expect(first['zh-native']?.abstractZh).toContain('本文提出一种')
+
+    const second = await translatePapersToZh(mockLlm, { provider: 'codex-cli', model: 'gpt-6.2-sol' }, items.slice(0, 1), cacheFile)
+    expect(llmCalls).toBe(1)
+    expect(second['2612.06788v1']?.titleZh).toContain('RESPOND')
+
+    const diskRead = readZhCacheEntries(['2612.06788v1'], cacheFile)
+    expect(diskRead['2612.06788v1']?.abstractZh).toContain('气候变化正在引发')
+  })
+
+  it('honors ASSISTANT_DATA_DIR override when resolving assistant data dir', () => {
+    const prev = process.env.ASSISTANT_DATA_DIR
+    process.env.ASSISTANT_DATA_DIR = '/tmp/custom-ra-data'
+    try {
+      expect(resolveAssistantDataDir('/tmp/assistant-repo')).toBe('/tmp/custom-ra-data')
+    } finally {
+      if (prev === undefined) delete process.env.ASSISTANT_DATA_DIR
+      else process.env.ASSISTANT_DATA_DIR = prev
+    }
+  })
+
+  it('resolves the monorepo parent assistant root directly without cross-folder config', () => {
+    const prevDir = process.env.NEXUS_ASSISTANT_DIR
+    delete process.env.NEXUS_ASSISTANT_DIR
+    try {
+      const repo = resolveAssistantRepo()
+      expect(repo).toBeDefined()
+      expect(repo?.assistantDir).toBe(path.resolve(import.meta.dirname, '../../../../..'))
+    } finally {
+      if (prevDir !== undefined) process.env.NEXUS_ASSISTANT_DIR = prevDir
+    }
+  })
+})

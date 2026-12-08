@@ -135,6 +135,7 @@ EXCLUDE = ()
 SKIP_DIRS = frozenset({
     ".git", "dist", "build", ".runtime", ".cache", ".venv", "venv",
     "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache",
+    "harness",
 })
 
 #: pytest 的 `python_files`（照 `pytest.ini`）：`test_*.py` 与 `D-*.py`。

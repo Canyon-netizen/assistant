@@ -90,6 +90,7 @@ extend-exclude = [
     "plans",         # 规划文档（不进 git）
     "node_modules",  # 前端依赖
     ".cache",
+    "harness",       # DeepSeek Harness TS/JS 子工作区及上游 SDK
 ]
 
 [lint]

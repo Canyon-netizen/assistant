@@ -105,3 +105,20 @@ docs/master_packs/
 docs/minimax_deep_burn/
 docs/minimax_quota_work/
 docs/refined_papers/
+
+# DeepSeek Harness (harness/) 依赖与构建产物（不入 git）
+harness/node_modules/
+harness/**/node_modules/
+harness/**/lib/
+harness/**/*.tsbuildinfo
+harness/.dsh-build/
+harness/.dsh-report/
+harness/apps/web/dist/
+harness/apps/desktop/.desktop-build/
+harness/apps/desktop/.desktop-dev/
+harness/.cache/
+harness/.storages/
+harness/.sessions/
+harness/coverage/
+harness/dist/
+harness/dist-exe/

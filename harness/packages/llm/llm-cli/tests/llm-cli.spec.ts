@@ -1,0 +1,324 @@
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, type AddressInfo } from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import {
+  createToolResultMessage,
+  createUserMessage,
+  type ReasoningEffortId,
+  type StreamChunk,
+  type ToolCallId,
+} from '@deepseek-ai/dsh-llm'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  CodexLiveSessionManager,
+  extractSystemAndTranscript,
+  extractTrailingToolResults,
+  readCodexAccountAndModels,
+  sanitizeCliSubprocessEnv,
+  streamMinimaxAcpTurn,
+  toCodexDynamicToolsWithMap,
+} from '../src/index.ts'
+
+const tempDirs: string[] = []
+
+function makeFakeExecutable(scriptBody: string): string {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'nexus-llm-cli-test-'))
+  tempDirs.push(dir)
+  const file = path.join(dir, 'fake-cli.mjs')
+  writeFileSync(file, `#!/usr/bin/env node\n${scriptBody}`, 'utf8')
+  chmodSync(file, 0o755)
+  return file
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const d = tempDirs.pop()
+    if (d) rmSync(d, { recursive: true, force: true })
+  }
+})
+
+describe('llm-cli transcript helpers', () => {
+  it('extracts system prompt and direct single-turn user prompt', () => {
+    const msg = createUserMessage({ content: [{ type: 'text', text: 'Summarize AWE-bench' }], source: { kind: 'user' } })
+    const res = extractSystemAndTranscript({
+      provider: 'codex-cli',
+      model: 'gpt-6.2-sol',
+      system: 'Be concise.',
+      messages: [msg],
+    })
+    expect(res.systemPrompt).toBe('Be concise.')
+    expect(res.userPrompt).toBe('Summarize AWE-bench')
+  })
+
+  it('collects trailing tool results in order', () => {
+    const user = createUserMessage({ content: [{ type: 'text', text: 'Search' }], source: { kind: 'user' } })
+    const t1 = createToolResultMessage({
+      callId: brandString<ToolCallId>('call-1'),
+      content: [{ type: 'text', text: 'paper-1' }],
+      isError: false,
+    })
+    const t2 = createToolResultMessage({
+      callId: brandString<ToolCallId>('call-2'),
+      content: [{ type: 'text', text: 'err' }],
+      isError: true,
+    })
+    expect(extractTrailingToolResults([user, t1, t2])).toEqual([
+      { callId: 'call-1', text: 'paper-1', isError: false },
+      { callId: 'call-2', text: 'err', isError: true },
+    ])
+  })
+
+  it('aliases reserved mcp__ tool names and preserves lossless reverse lookup', () => {
+    const { dynamicTools, codexToDsh } = toCodexDynamicToolsWithMap([
+      { name: 'bash', description: 'shell', parameters: { type: 'object', properties: {} } },
+      { name: 'mcp__nexus_research__directions_get', description: 'dirs', parameters: { type: 'object', properties: {} } },
+    ])
+    expect(dynamicTools.map(t => t.name)).toEqual([
+      'bash',
+      'dsh_mcp__nexus_research__directions_get',
+    ])
+    expect(codexToDsh.get('dsh_mcp__nexus_research__directions_get')).toBe('mcp__nexus_research__directions_get')
+  })
+})
+
+describe('codex app-server adapter', () => {
+  it('syncs reasoning efforts/config, passes effort verbatim, and reverse-maps mcp__ tool calls', async () => {
+    const fakeCodex = makeFakeExecutable(`
+      import readline from 'node:readline'
+      const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
+      const send = (obj) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...obj }) + '\\n')
+      let seenEffort = null
+      rl.on('line', (line) => {
+        if (!line.trim()) return
+        const msg = JSON.parse(line)
+        if (msg.method === 'initialize') {
+          send({ id: msg.id, result: { serverInfo: { name: 'fake-codex' } } })
+        } else if (msg.method === 'account/read') {
+          send({ id: msg.id, result: { account: { type: 'chatgpt', planType: 'pro', email: 'hidden@example.com' } } })
+        } else if (msg.method === 'config/read') {
+          send({ id: msg.id, result: { config: { model: 'gpt-6.2-sol', model_reasoning_effort: 'max' } } })
+        } else if (msg.method === 'model/list') {
+          send({
+            id: msg.id,
+            result: {
+              data: [
+                {
+                  id: 'gpt-6.2-sol',
+                  displayName: 'GPT-6.2-Sol',
+                  defaultReasoningEffort: 'low',
+                  supportedReasoningEfforts: [
+                    { reasoningEffort: 'low', description: 'Fast' },
+                    { reasoningEffort: 'medium', description: 'Balanced' },
+                    { reasoningEffort: 'high', description: 'Deep' },
+                    { reasoningEffort: 'xhigh', description: 'Extra high' },
+                    { reasoningEffort: 'max', description: 'Maximum' },
+                    { reasoningEffort: 'ultra', description: 'Ultra' },
+                  ],
+                  isDefault: true,
+                },
+              ],
+            },
+          })
+        } else if (msg.method === 'thread/start') {
+          const names = (msg.params?.dynamicTools ?? []).map(t => t.name)
+          if (names.some(n => n.startsWith('mcp__'))) {
+            send({ id: msg.id, error: { code: -32600, message: 'dynamic tool name is reserved' } })
+            return
+          }
+          send({ id: msg.id, result: { thread: { id: 'thr-1' } } })
+        } else if (msg.method === 'turn/start') {
+          seenEffort = msg.params?.effort ?? null
+          send({ id: msg.id, result: { turn: { id: 'turn-1' } } })
+          send({ method: 'item/reasoning/summaryTextDelta', params: { delta: 'Thinking...' } })
+          send({ id: 77, method: 'item/tool/call', params: { callId: 'call-dir', tool: 'dsh_mcp__nexus_research__directions_get', arguments: {} } })
+        } else if (msg.id === 77 && msg.result) {
+          const textItem = msg.result.contentItems?.[0]?.text ?? ''
+          send({ method: 'item/agentMessage/delta', params: { delta: 'Effort=' + seenEffort + ' Tool=' + textItem } })
+          send({ method: 'thread/tokenUsage/updated', params: { tokenUsage: { total: { inputTokens: 120, cachedInputTokens: 20, outputTokens: 15, reasoningOutputTokens: 5, totalTokens: 135 } } } })
+          send({ method: 'turn/completed', params: { turn: { id: 'turn-1', status: 'completed' } } })
+        }
+      })
+    `)
+
+    const probe = await readCodexAccountAndModels(fakeCodex, 5000)
+    expect(probe.accountType).toBe('chatgpt')
+    expect(probe.planType).toBe('pro')
+    expect(probe.configuredModel).toBe('gpt-6.2-sol')
+    expect(probe.configuredReasoningEffort).toBe('max')
+    expect(probe.modelDetails[0]?.supportedReasoningEfforts.map(e => e.id)).toEqual([
+      'low', 'medium', 'high', 'xhigh', 'max', 'ultra',
+    ])
+    expect(JSON.stringify(probe)).not.toContain('hidden@example.com')
+
+    const sessions = new CodexLiveSessionManager()
+    const userMsg = createUserMessage({ content: [{ type: 'text', text: 'Get directions' }], source: { kind: 'user' } })
+
+    const step1Chunks: StreamChunk[] = []
+    for await (const chunk of sessions.streamTurn(fakeCodex, {
+      provider: 'codex-cli',
+      model: 'gpt-6.2-sol',
+      reasoningEffort: brandString<ReasoningEffortId>('max'),
+      messages: [userMsg],
+      tools: [{ name: 'mcp__nexus_research__directions_get', description: 'dirs', parameters: { type: 'object', properties: {} } }],
+    }, 5000)) {
+      step1Chunks.push(chunk)
+    }
+
+    const toolCallEnd = step1Chunks.find(c => c.type === 'block-end' && c.block.type === 'tool-call')
+    expect(toolCallEnd).toMatchObject({
+      type: 'block-end',
+      block: { type: 'tool-call', name: 'mcp__nexus_research__directions_get' },
+    })
+    expect(step1Chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'tool-calls' } })
+
+    const toolResult = createToolResultMessage({
+      callId: brandString<ToolCallId>('call-dir'),
+      content: [{ type: 'text', text: 'dirs-ok' }],
+      isError: false,
+    })
+
+    const step2Chunks: StreamChunk[] = []
+    for await (const chunk of sessions.streamTurn(fakeCodex, {
+      provider: 'codex-cli',
+      model: 'gpt-6.2-sol',
+      messages: [userMsg, toolResult],
+    }, 5000)) {
+      step2Chunks.push(chunk)
+    }
+
+    const textChunk = step2Chunks.find(c => c.type === 'text-delta')
+    expect(textChunk).toMatchObject({ type: 'text-delta', text: 'Effort=max Tool=dirs-ok' })
+    expect(step2Chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'stop' } })
+    sessions.disposeAll()
+  })
+})
+
+describe('minimax acp adapter', () => {
+  it('streams reasoning and text deltas on-demand', async () => {
+    const fakeMcode = makeFakeExecutable(`
+      import readline from 'node:readline'
+      const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
+      const send = (obj) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...obj }) + '\\n')
+      rl.on('line', (line) => {
+        if (!line.trim()) return
+        const msg = JSON.parse(line)
+        if (msg.method === 'initialize') {
+          send({ id: msg.id, result: { protocolVersion: 1 } })
+        } else if (msg.method === 'session/new') {
+          send({ id: msg.id, result: { sessionId: 'mm-1', configOptions: [] } })
+        } else if (msg.method === 'session/set_config_option') {
+          send({ id: msg.id, result: {} })
+        } else if (msg.method === 'session/prompt') {
+          send({ method: 'session/update', params: { sessionId: 'mm-1', update: { sessionUpdate: 'agent_thought_chunk', content: { text: 'Plan' } } } })
+          send({ method: 'session/update', params: { sessionId: 'mm-1', update: { sessionUpdate: 'agent_message_chunk', content: { text: 'Hello MiniMax' } } } })
+          send({ id: msg.id, result: { stopReason: 'end_turn' } })
+        }
+      })
+    `)
+
+    const chunks: StreamChunk[] = []
+    const userMsg = createUserMessage({ content: [{ type: 'text', text: 'Hi' }], source: { kind: 'user' } })
+    for await (const chunk of streamMinimaxAcpTurn(fakeMcode, {
+      provider: 'minimax-cli',
+      model: 'minimax/MiniMax-M3.1-Flash',
+      messages: [userMsg],
+    }, 5000)) {
+      chunks.push(chunk)
+    }
+    expect(chunks.some(c => c.type === 'reasoning-delta' && c.text === 'Plan')).toBe(true)
+    expect(chunks.some(c => c.type === 'text-delta' && c.text === 'Hello MiniMax')).toBe(true)
+    expect(chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'stop' } })
+  })
+})
+
+async function reserveClosedLoopbackPort(): Promise<number> {
+  const server = createServer()
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+  const port = (server.address() as AddressInfo).port
+  await new Promise<void>(resolve => server.close(() => resolve()))
+  return port
+}
+
+describe('sanitizeCliSubprocessEnv', () => {
+  it('strips dead loopback proxies and nonexistent TLS cert files while keeping live ones', async () => {
+    const closedPort = await reserveClosedLoopbackPort()
+    const liveServer = createServer()
+    await new Promise<void>(resolve => liveServer.listen(0, '127.0.0.1', () => resolve()))
+    const livePort = (liveServer.address() as AddressInfo).port
+
+    const certDir = mkdtempSync(path.join(os.tmpdir(), 'nexus-cert-test-'))
+    tempDirs.push(certDir)
+    const validCert = path.join(certDir, 'ca.pem')
+    writeFileSync(validCert, 'dummy-pem', 'utf8')
+
+    try {
+      const sanitized = await sanitizeCliSubprocessEnv({
+        PATH: process.env.PATH,
+        HTTP_PROXY: `http://127.0.0.1:${closedPort}`,
+        https_proxy: `http://127.0.0.1:${livePort}`,
+        ALL_PROXY: 'http://proxy.corp.example:8080',
+        SSL_CERT_FILE: path.join(certDir, 'missing.pem'),
+        NODE_EXTRA_CA_CERTS: validCert,
+        NO_PROXY: 'internal.example',
+      })
+
+      expect(sanitized.HTTP_PROXY).toBeUndefined()
+      expect(sanitized.https_proxy).toBe(`http://127.0.0.1:${livePort}`)
+      expect(sanitized.ALL_PROXY).toBe('http://proxy.corp.example:8080')
+      expect(sanitized.SSL_CERT_FILE).toBeUndefined()
+      expect(sanitized.NODE_EXTRA_CA_CERTS).toBe(validCert)
+      expect(sanitized.NO_PROXY).toContain('127.0.0.1')
+      expect(sanitized.NO_PROXY).toContain('localhost')
+    } finally {
+      await new Promise<void>(resolve => liveServer.close(() => resolve()))
+    }
+  })
+
+  it('does not pass dead loopback proxy or missing SSL_CERT_FILE to codex subprocess', async () => {
+    const closedPort = await reserveClosedLoopbackPort()
+    const fakeCodex = makeFakeExecutable(`
+      import readline from 'node:readline'
+      const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
+      const send = (obj) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...obj }) + '\\n')
+      rl.on('line', (line) => {
+        if (!line.trim()) return
+        const msg = JSON.parse(line)
+        if (msg.method === 'initialize') send({ id: msg.id, result: {} })
+        else if (msg.method === 'thread/start') send({ id: msg.id, result: { thread: { id: 't-env' } } })
+        else if (msg.method === 'turn/start') {
+          send({ id: msg.id, result: { turn: { id: 'turn-env' } } })
+          const seen = 'proxy=' + (process.env.HTTPS_PROXY ?? 'none') + ',cert=' + (process.env.SSL_CERT_FILE ?? 'none')
+          send({ method: 'turn/completed', params: { turn: { status: 'completed', items: [{ type: 'agentMessage', text: seen }] } } })
+        }
+      })
+    `)
+
+    const prevProxy = process.env.HTTPS_PROXY
+    const prevCert = process.env.SSL_CERT_FILE
+    process.env.HTTPS_PROXY = `http://127.0.0.1:${closedPort}`
+    process.env.SSL_CERT_FILE = '/tmp/nexus-nonexistent-proxy-cert.pem'
+
+    const sessions = new CodexLiveSessionManager()
+    try {
+      const chunks: StreamChunk[] = []
+      const userMsg = createUserMessage({ content: [{ type: 'text', text: 'env' }], source: { kind: 'user' } })
+      for await (const chunk of sessions.streamTurn(fakeCodex, {
+        provider: 'codex-cli',
+        model: 'gpt-6.2-sol',
+        messages: [userMsg],
+      }, 5000)) {
+        chunks.push(chunk)
+      }
+      const textChunk = chunks.find(c => c.type === 'text-delta')
+      expect(textChunk).toMatchObject({ type: 'text-delta', text: 'proxy=none,cert=none' })
+    } finally {
+      sessions.disposeAll()
+      if (prevProxy === undefined) delete process.env.HTTPS_PROXY
+      else process.env.HTTPS_PROXY = prevProxy
+      if (prevCert === undefined) delete process.env.SSL_CERT_FILE
+      else process.env.SSL_CERT_FILE = prevCert
+    }
+  })
+})
