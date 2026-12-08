@@ -1,3 +1,9 @@
+# Nexus 科研工作台（Nexus Research Workspace）
+
+> 本项目基于开源框架 [DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness)（MIT 协议）二次开发，集成了本机 CLI 模型接入（`codex-cli` / `minimax-cli`）、Nexus MCP 科研工具链、文献库、实验室 GPU 防封号监控与配额指挥中心。
+
+---
+
 # DeepSeek Harness
 
 [English](README.md) | 中文

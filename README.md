@@ -1,3 +1,9 @@
+# Nexus Research Workspace
+
+> Built on top of [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) (MIT License) with native local CLI model adapters (`codex-cli` / `minimax-cli`), Nexus Research MCP tools, Paper Library, GPU Anti-Ban Monitor, and Quota Center.
+
+---
+
 # DeepSeek Harness
 
 English | [中文](README.zh.md)
