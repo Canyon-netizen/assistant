@@ -70,7 +70,7 @@ Pillow>=10.0.0
 #   `pypandoc` 那两条判据**照样红**。
 #   `pypandoc_binary` 自带静态二进制 ⇒ ⇒ 装上就真跑。
 #   （本仓的 `scripts/papers/extract_latex_source.py:52` 早就写对了，只是没人照着装。）
-pypandoc_binary>=1.13
+pypandoc_binary>=1.17
 
 # ──────────────────────────────────────
 # [2] 可选（判据自己会跳；装了能多跑一层）
