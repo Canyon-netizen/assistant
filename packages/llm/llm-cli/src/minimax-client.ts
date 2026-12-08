@@ -1,8 +1,9 @@
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { JsonRpcLineProcess } from './codex-client.ts'
+import { sanitizeCliSubprocessEnv } from './detect.ts'
 import { extractSystemAndTranscript } from './transcript.ts'
 
 function resolveMinimaxModelOption(
@@ -34,13 +35,12 @@ export async function* streamMinimaxAcpTurn(
   timeoutMs: number,
 ): AsyncGenerator<StreamChunk> {
   const { systemPrompt, userPrompt } = extractSystemAndTranscript(options)
-  const proc = new JsonRpcLineProcess(binary, ['acp'])
-  const promptFile = path.join(proc.tempDir, 'system_prompt.txt')
+  const promptDir = mkdtempSync(path.join(os.tmpdir(), 'nexus-mcode-prompt-'))
+  const promptFile = path.join(promptDir, 'system.txt')
   writeFileSync(promptFile, systemPrompt || 'You are a helpful research assistant.', 'utf8')
-  proc.close()
 
-  // Re-spawn cleanly with --system-prompt-file using the new process
-  const acp = new JsonRpcLineProcess(binary, ['acp', '--system-prompt-file', promptFileWithTemp(systemPrompt)])
+  const cleanEnv = await sanitizeCliSubprocessEnv()
+  const acp = new JsonRpcLineProcess(binary, ['acp', '--system-prompt-file', promptFile], cleanEnv)
   const deadlineMs = Date.now() + timeoutMs
 
   let openKind: 'reasoning' | 'text' | null = null
@@ -175,12 +175,6 @@ export async function* streamMinimaxAcpTurn(
     }
   } finally {
     acp.close()
+    try { rmSync(promptDir, { recursive: true, force: true }) } catch { /* ignore */ }
   }
-}
-
-function promptFileWithTemp(systemPrompt: string): string {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'nexus-mcode-prompt-'))
-  const file = path.join(dir, 'system.txt')
-  writeFileSync(file, systemPrompt || 'You are a helpful research assistant.', 'utf8')
-  return file
 }

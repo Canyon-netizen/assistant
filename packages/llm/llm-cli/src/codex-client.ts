@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { GenerateOptions, StreamChunk, TokenUsage, ToolCallId } from '@deepseek-ai/dsh-llm'
-import { appendLoopbackNoProxy } from './detect.ts'
+import { appendLoopbackNoProxy, sanitizeCliSubprocessEnv } from './detect.ts'
 import {
   extractSystemAndTranscript,
   extractTrailingToolResults,
@@ -19,6 +19,12 @@ export interface JsonRpcMessage {
   readonly error?: { readonly code?: number; readonly message?: string }
 }
 
+function redactStderrLine(line: string): string {
+  return line
+    .replace(/Bearer\s+[a-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, 'sk-[REDACTED]')
+}
+
 /**
  * Newline-delimited JSON-RPC 2.0 subprocess wrapper for `codex app-server`.
  * Uses an isolated temp working directory and an async message queue.
@@ -28,20 +34,22 @@ export class JsonRpcLineProcess {
   private readonly child: ChildProcess
   private readonly queue: Array<JsonRpcMessage | null> = []
   private readonly waiters: Array<(msg: JsonRpcMessage | null) => void> = []
+  private readonly stderrLines: string[] = []
+  private stderrTotalChars = 0
   private closed = false
   private nextId = 0
 
-  constructor(binary: string, args: readonly string[], envOverrides?: Record<string, string>) {
+  constructor(binary: string, args: readonly string[], env?: Record<string, string>) {
     this.tempDir = mkdtempSync(path.join(os.tmpdir(), 'nexus-cli-'))
+    const baseEnv = env ?? process.env
     this.child = spawn(binary, [...args], {
       cwd: this.tempDir,
       env: {
-        ...process.env,
-        NO_PROXY: appendLoopbackNoProxy(process.env.NO_PROXY),
-        no_proxy: appendLoopbackNoProxy(process.env.no_proxy),
-        ...envOverrides,
+        ...baseEnv,
+        NO_PROXY: appendLoopbackNoProxy(baseEnv.NO_PROXY),
+        no_proxy: appendLoopbackNoProxy(baseEnv.no_proxy),
       },
-      stdio: ['pipe', 'pipe', 'ignore'],
+      stdio: ['pipe', 'pipe', 'pipe'],
     })
     let buffer = ''
     this.child.stdout?.on('data', (chunk: Buffer) => {
@@ -59,8 +67,41 @@ export class JsonRpcLineProcess {
         newlineIdx = buffer.indexOf('\n')
       }
     })
+    let stderrBuffer = ''
+    this.child.stderr?.on('data', (chunk: Buffer) => {
+      stderrBuffer += chunk.toString('utf8')
+      let newlineIdx = stderrBuffer.indexOf('\n')
+      while (newlineIdx !== -1) {
+        this.pushStderrLine(stderrBuffer.slice(0, newlineIdx))
+        stderrBuffer = stderrBuffer.slice(newlineIdx + 1)
+        newlineIdx = stderrBuffer.indexOf('\n')
+      }
+    })
+    this.child.stderr?.on('end', () => {
+      if (stderrBuffer.trim().length > 0) {
+        this.pushStderrLine(stderrBuffer)
+        stderrBuffer = ''
+      }
+    })
     this.child.on('exit', () => this.push(null))
     this.child.on('error', () => this.push(null))
+  }
+
+  private pushStderrLine(rawLine: string): void {
+    const trimmed = redactStderrLine(rawLine.trim())
+    if (trimmed.length === 0) return
+    const bounded = trimmed.length > 256 ? `${trimmed.slice(0, 253)}...` : trimmed
+    this.stderrLines.push(bounded)
+    this.stderrTotalChars += bounded.length
+    while (this.stderrLines.length > 8 || this.stderrTotalChars > 1024) {
+      const removed = this.stderrLines.shift()
+      if (removed === undefined) break
+      this.stderrTotalChars -= removed.length
+    }
+  }
+
+  getStderrTail(): string {
+    return this.stderrLines.join(' | ')
   }
 
   private push(msg: JsonRpcMessage | null): void {
@@ -129,7 +170,9 @@ export class JsonRpcLineProcess {
         this.denyServerRequest(msg)
       }
     }
-    throw new Error(`Codex ${method} timed out or disconnected`)
+    const tail = this.getStderrTail()
+    const suffix = tail.length > 0 ? ` (${tail})` : ''
+    throw new Error(`Codex ${method} timed out or disconnected${suffix}`)
   }
 
   denyServerRequest(msg: JsonRpcMessage): void {
@@ -236,7 +279,8 @@ export async function readCodexAccountAndModels(
   binary: string,
   timeoutMs = 8000,
 ): Promise<CodexProbeResult> {
-  const proc = new JsonRpcLineProcess(binary, ['app-server', '--listen', 'stdio://'])
+  const cleanEnv = await sanitizeCliSubprocessEnv()
+  const proc = new JsonRpcLineProcess(binary, ['app-server', '--listen', 'stdio://'], cleanEnv)
   const deadline = Date.now() + timeoutMs
   try {
     await proc.request('initialize', {
@@ -437,7 +481,8 @@ export class CodexLiveSessionManager {
       }
     } else {
       const deadlineMs = Date.now() + timeoutMs
-      const proc = new JsonRpcLineProcess(binary, ['app-server', '--listen', 'stdio://'])
+      const cleanEnv = await sanitizeCliSubprocessEnv()
+      const proc = new JsonRpcLineProcess(binary, ['app-server', '--listen', 'stdio://'], cleanEnv)
       const { systemPrompt, userPrompt } = extractSystemAndTranscript(options)
       const { dynamicTools, codexToDsh } = toCodexDynamicToolsWithMap(options.tools)
       const threadParams: Record<string, unknown> = {
@@ -535,9 +580,11 @@ export class CodexLiveSessionManager {
           }
           const closed = closeOpenBlock()
           if (closed) yield closed
+          const tail = turn.proc.getStderrTail()
+          const suffix = tail.length > 0 ? ` (${tail})` : ''
           yield {
             type: 'finish',
-            reason: { kind: 'error', failure: { code: 'PROVIDER_ERROR', message: 'Codex App Server disconnected' } },
+            reason: { kind: 'error', failure: { code: 'PROVIDER_ERROR', message: `Codex App Server disconnected${suffix}` } },
           }
           return
         }

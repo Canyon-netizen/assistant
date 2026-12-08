@@ -30,7 +30,12 @@ import {
 import { findCliBinary, type CliProviderSnapshot } from './detect.ts'
 import { streamMinimaxAcpTurn } from './minimax-client.ts'
 
-export { findCliBinary, type CliProviderSnapshot } from './detect.ts'
+export {
+  findCliBinary,
+  parseLoopbackProxyEndpoint,
+  sanitizeCliSubprocessEnv,
+  type CliProviderSnapshot,
+} from './detect.ts'
 export {
   CodexLiveSessionManager,
   formatEffortLabel,

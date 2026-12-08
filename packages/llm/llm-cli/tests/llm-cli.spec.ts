@@ -1,4 +1,5 @@
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, type AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -15,6 +16,7 @@ import {
   extractSystemAndTranscript,
   extractTrailingToolResults,
   readCodexAccountAndModels,
+  sanitizeCliSubprocessEnv,
   streamMinimaxAcpTurn,
   toCodexDynamicToolsWithMap,
 } from '../src/index.ts'
@@ -228,5 +230,95 @@ describe('minimax acp adapter', () => {
     expect(chunks.some(c => c.type === 'reasoning-delta' && c.text === 'Plan')).toBe(true)
     expect(chunks.some(c => c.type === 'text-delta' && c.text === 'Hello MiniMax')).toBe(true)
     expect(chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'stop' } })
+  })
+})
+
+async function reserveClosedLoopbackPort(): Promise<number> {
+  const server = createServer()
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+  const port = (server.address() as AddressInfo).port
+  await new Promise<void>(resolve => server.close(() => resolve()))
+  return port
+}
+
+describe('sanitizeCliSubprocessEnv', () => {
+  it('strips dead loopback proxies and nonexistent TLS cert files while keeping live ones', async () => {
+    const closedPort = await reserveClosedLoopbackPort()
+    const liveServer = createServer()
+    await new Promise<void>(resolve => liveServer.listen(0, '127.0.0.1', () => resolve()))
+    const livePort = (liveServer.address() as AddressInfo).port
+
+    const certDir = mkdtempSync(path.join(os.tmpdir(), 'nexus-cert-test-'))
+    tempDirs.push(certDir)
+    const validCert = path.join(certDir, 'ca.pem')
+    writeFileSync(validCert, 'dummy-pem', 'utf8')
+
+    try {
+      const sanitized = await sanitizeCliSubprocessEnv({
+        PATH: process.env.PATH,
+        HTTP_PROXY: `http://127.0.0.1:${closedPort}`,
+        https_proxy: `http://127.0.0.1:${livePort}`,
+        ALL_PROXY: 'http://proxy.corp.example:8080',
+        SSL_CERT_FILE: path.join(certDir, 'missing.pem'),
+        NODE_EXTRA_CA_CERTS: validCert,
+        NO_PROXY: 'internal.example',
+      })
+
+      expect(sanitized.HTTP_PROXY).toBeUndefined()
+      expect(sanitized.https_proxy).toBe(`http://127.0.0.1:${livePort}`)
+      expect(sanitized.ALL_PROXY).toBe('http://proxy.corp.example:8080')
+      expect(sanitized.SSL_CERT_FILE).toBeUndefined()
+      expect(sanitized.NODE_EXTRA_CA_CERTS).toBe(validCert)
+      expect(sanitized.NO_PROXY).toContain('127.0.0.1')
+      expect(sanitized.NO_PROXY).toContain('localhost')
+    } finally {
+      await new Promise<void>(resolve => liveServer.close(() => resolve()))
+    }
+  })
+
+  it('does not pass dead loopback proxy or missing SSL_CERT_FILE to codex subprocess', async () => {
+    const closedPort = await reserveClosedLoopbackPort()
+    const fakeCodex = makeFakeExecutable(`
+      import readline from 'node:readline'
+      const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
+      const send = (obj) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...obj }) + '\\n')
+      rl.on('line', (line) => {
+        if (!line.trim()) return
+        const msg = JSON.parse(line)
+        if (msg.method === 'initialize') send({ id: msg.id, result: {} })
+        else if (msg.method === 'thread/start') send({ id: msg.id, result: { thread: { id: 't-env' } } })
+        else if (msg.method === 'turn/start') {
+          send({ id: msg.id, result: { turn: { id: 'turn-env' } } })
+          const seen = 'proxy=' + (process.env.HTTPS_PROXY ?? 'none') + ',cert=' + (process.env.SSL_CERT_FILE ?? 'none')
+          send({ method: 'turn/completed', params: { turn: { status: 'completed', items: [{ type: 'agentMessage', text: seen }] } } })
+        }
+      })
+    `)
+
+    const prevProxy = process.env.HTTPS_PROXY
+    const prevCert = process.env.SSL_CERT_FILE
+    process.env.HTTPS_PROXY = `http://127.0.0.1:${closedPort}`
+    process.env.SSL_CERT_FILE = '/tmp/nexus-nonexistent-proxy-cert.pem'
+
+    const sessions = new CodexLiveSessionManager()
+    try {
+      const chunks: StreamChunk[] = []
+      const userMsg = createUserMessage({ content: [{ type: 'text', text: 'env' }], source: { kind: 'user' } })
+      for await (const chunk of sessions.streamTurn(fakeCodex, {
+        provider: 'codex-cli',
+        model: 'gpt-6.2-sol',
+        messages: [userMsg],
+      }, 5000)) {
+        chunks.push(chunk)
+      }
+      const textChunk = chunks.find(c => c.type === 'text-delta')
+      expect(textChunk).toMatchObject({ type: 'text-delta', text: 'proxy=none,cert=none' })
+    } finally {
+      sessions.disposeAll()
+      if (prevProxy === undefined) delete process.env.HTTPS_PROXY
+      else process.env.HTTPS_PROXY = prevProxy
+      if (prevCert === undefined) delete process.env.SSL_CERT_FILE
+      else process.env.SSL_CERT_FILE = prevCert
+    }
   })
 })
