@@ -390,3 +390,30 @@
   margin: 0;
   color: var(--dsw-alias-label-secondary);
 }
+
+.qrBox {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  padding: 12px;
+  border-radius: var(--dsw-radius-md, 8px);
+  border: 1px dashed var(--dsw-alias-border-primary);
+  background: var(--dsw-alias-bg-base);
+}
+
+.qrImg {
+  width: 148px;
+  height: 148px;
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 6px;
+}
+
+.toggleRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}

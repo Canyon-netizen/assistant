@@ -44,6 +44,9 @@ import {
   translatePapersToZh,
   type Fetcher,
 } from './api.ts'
+import { HomeTasksTab } from './tabs/HomeTasksTab.tsx'
+import { ImBotTab } from './tabs/ImBotTab.tsx'
+import { ProjectsTab } from './tabs/ProjectsTab.tsx'
 import css from './NexusWorkbenchPage.module.css'
 
 export interface NexusWorkbenchInjected {
@@ -54,7 +57,7 @@ export interface NexusWorkbenchInjected {
 export type NexusWorkbenchPageProps = InjectFace<NexusWorkbenchInjected>
   & PropsLocale<'nexus.workbench'>
 
-type WorkbenchTab = 'papers' | 'studio' | 'gpu' | 'quota' | 'bridge'
+type WorkbenchTab = 'home' | 'projects' | 'papers' | 'studio' | 'im' | 'gpu' | 'quota' | 'bridge'
 type PapersSubView = 'library' | 'alerts'
 
 interface PaperDetailState {
@@ -461,7 +464,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
         )}
 
         <nav className={css.tabs} aria-label={t('title')}>
-          {(['papers', 'studio', 'gpu', 'quota', 'bridge'] as const).map(id => (
+          {(['home', 'projects', 'papers', 'studio', 'im', 'gpu', 'quota', 'bridge'] as const).map(id => (
             <button
               key={id}
               type="button"
@@ -472,6 +475,12 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
             </button>
           ))}
         </nav>
+
+        {tab === 'home' && <HomeTasksTab fetcher={fetcher} t={t} />}
+
+        {tab === 'projects' && <ProjectsTab fetcher={fetcher} onStartChat={onStartChat} t={t} />}
+
+        {tab === 'im' && <ImBotTab fetcher={fetcher} t={t} />}
 
         {tab === 'papers' && (
           <section className={css.cardList}>
@@ -806,9 +815,13 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
                 >
                   {t('studio.imBriefingBtn')}
                 </button>
-                <a className={css.btn} href={backendUrl} target="_blank" rel="noreferrer">
-                  {t('studio.imConfigBtn')}
-                </a>
+                <button
+                  type="button"
+                  className={css.btn}
+                  onClick={() => setTab('im')}
+                >
+                  {t('studio.imOpenTabBtn')}
+                </button>
               </div>
               <div className={css.cardGrid}>
                 {Object.entries(connectors).map(([channel, info]) => (

@@ -168,13 +168,57 @@ describe('nexus-bridge security and proxy routes', () => {
       ok: true,
       targetPath: '/api/im-bot/connectors/status',
     })
+    expect(resolveAllowedBackendPath('GET', '/im-bot/config')).toEqual({
+      ok: true,
+      targetPath: '/api/im-bot/config',
+    })
+    expect(resolveAllowedBackendPath('PUT', '/im-bot/config')).toEqual({
+      ok: true,
+      targetPath: '/api/im-bot/config',
+    })
+    expect(resolveAllowedBackendPath('POST', '/im-bot/feishu/qr-setup/start')).toEqual({
+      ok: true,
+      targetPath: '/api/im-bot/feishu/qr-setup/start',
+    })
+    expect(resolveAllowedBackendPath('GET', '/im-bot/feishu/qr-setup/poll/sess_123456')).toEqual({
+      ok: true,
+      targetPath: '/api/im-bot/feishu/qr-setup/poll/sess_123456',
+    })
+    expect(resolveAllowedBackendPath('POST', '/im-bot/connectors/feishu/start')).toEqual({
+      ok: true,
+      targetPath: '/api/im-bot/connectors/feishu/start',
+    })
+    expect(resolveAllowedBackendPath('POST', '/im-bot/push-test')).toEqual({
+      ok: true,
+      targetPath: '/api/im-bot/push-test',
+    })
+    expect(resolveAllowedBackendPath('GET', '/daily-todos')).toEqual({
+      ok: true,
+      targetPath: '/api/daily-todos',
+    })
+    expect(resolveAllowedBackendPath('POST', '/daily-todos')).toEqual({
+      ok: true,
+      targetPath: '/api/daily-todos',
+    })
+    expect(resolveAllowedBackendPath('GET', '/scheduled-tasks')).toEqual({
+      ok: true,
+      targetPath: '/api/scheduled-tasks',
+    })
+    expect(resolveAllowedBackendPath('PATCH', '/scheduled-tasks/job_1')).toEqual({
+      ok: true,
+      targetPath: '/api/scheduled-tasks/job_1',
+    })
+    expect(resolveAllowedBackendPath('DELETE', '/research-projects/proj_1')).toEqual({
+      ok: true,
+      targetPath: '/api/research-projects/proj_1',
+    })
     expect(resolveAllowedBackendPath('POST', '/gpu-cluster/cluster-overview')).toEqual({
       ok: true,
       targetPath: '/api/gpu-cluster/cluster-overview',
     })
 
     expect(resolveAllowedBackendPath('GET', '/im-bots/config').ok).toBe(false)
-    expect(resolveAllowedBackendPath('GET', '/im-bot/config').ok).toBe(false)
+    expect(resolveAllowedBackendPath('POST', '/im-bot/connectors/evil/start').ok).toBe(false)
     expect(resolveAllowedBackendPath('GET', '/paper-studio/manuscripts/ms_1/audit').ok).toBe(false)
     expect(resolveAllowedBackendPath('DELETE', '/paper-studio/manuscripts/ms_1').ok).toBe(false)
     expect(resolveAllowedBackendPath('GET', '/app/quit').ok).toBe(false)

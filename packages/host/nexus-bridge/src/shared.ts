@@ -240,11 +240,120 @@ export interface NexusResearchProjectItem {
   readonly title: string
   readonly stage?: string
   readonly objective?: string
+  readonly status?: string
+  readonly created_at?: string
+  readonly updated_at?: string
 }
 
 export interface NexusResearchProjectsResponse {
   readonly status: string
   readonly projects: readonly NexusResearchProjectItem[]
+  readonly stages?: readonly string[]
+}
+
+export interface NexusImChannelConfig {
+  readonly enabled?: boolean
+  readonly verification_token?: string
+  readonly allowed_senders?: readonly string[]
+  readonly default_project_id?: string
+  readonly push_human_gates?: boolean
+  readonly push_failover_alerts?: boolean
+  readonly push_gpu_alerts?: boolean
+  readonly alert_chat_id?: string
+  readonly app_id?: string
+  readonly app_secret?: string
+  readonly brand?: string
+  readonly catchup_missed_messages?: boolean
+  readonly bot_username?: string
+  readonly bot_token?: string
+  readonly webhook_secret?: string
+  readonly bridge_token?: string
+}
+
+export interface NexusImConfigResponse {
+  readonly channels: Readonly<Record<string, NexusImChannelConfig>>
+}
+
+export interface NexusFeishuQrStartResponse {
+  readonly status: string
+  readonly session_id: string
+  readonly brand?: string
+  readonly user_code?: string
+  readonly verification_uri?: string
+  readonly verification_uri_complete?: string
+  readonly qr_svg_data_uri?: string
+  readonly interval?: number
+  readonly expires_in?: number
+  readonly message?: string
+}
+
+export interface NexusFeishuQrPollResponse {
+  readonly status: string
+  readonly session_id: string
+  readonly interval?: number
+  readonly message?: string
+  readonly app_id?: string
+  readonly open_id?: string
+}
+
+export interface NexusImEventItem {
+  readonly id?: string
+  readonly channel?: string
+  readonly kind?: string
+  readonly summary?: string
+  readonly text?: string
+  readonly created_at?: string
+}
+
+export interface NexusImEventsResponse {
+  readonly events: readonly NexusImEventItem[]
+}
+
+export interface NexusDailyTodoItem {
+  readonly id?: string
+  readonly title: string
+  readonly due_time?: string | null
+  readonly status?: string
+  readonly source?: string
+}
+
+export interface NexusDailyTodoRecommendation {
+  readonly id: string
+  readonly title: string
+  readonly reason?: string
+  readonly due_time?: string | null
+}
+
+export interface NexusDailyTodosResponse {
+  readonly status: string
+  readonly date?: string
+  readonly latest_briefing?: string | null
+  readonly recommendations?: readonly NexusDailyTodoRecommendation[]
+  readonly pending_recommendations?: readonly NexusDailyTodoRecommendation[]
+  readonly today_todos?: readonly NexusDailyTodoItem[]
+}
+
+export interface NexusScheduledJobItem {
+  readonly id: string
+  readonly name: string
+  readonly action_id: string
+  readonly enabled: boolean
+  readonly cron?: string
+  readonly schedule_text?: string
+  readonly last_run_at?: string | null
+  readonly last_status?: string | null
+}
+
+export interface NexusScheduledActionSpec {
+  readonly id: string
+  readonly label: string
+  readonly description?: string
+}
+
+export interface NexusScheduledTasksResponse {
+  readonly status: string
+  readonly jobs: readonly NexusScheduledJobItem[]
+  readonly action_catalog?: readonly NexusScheduledActionSpec[]
 }
 
 export interface NexusPaperZhTranslation {

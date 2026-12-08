@@ -182,6 +182,58 @@ describe('ui-nexus-workbench plugin', () => {
       if (url === 'nexus/api/im-bot/connectors/status') {
         return jsonResponse({ status: 'ok', connectors: { feishu: { state: 'stopped', mode: 'websocket', active: false, messages_handled: 0 } } })
       }
+      if (url === 'nexus/api/im-bot/config') {
+        return jsonResponse({
+          channels: {
+            feishu: { enabled: false, app_id: 'cli_test', app_secret: '***', push_gpu_alerts: true },
+            telegram: { enabled: false, bot_token: '***' },
+          },
+        })
+      }
+      if (url === 'nexus/api/im-bot/events') {
+        return jsonResponse({ events: [] })
+      }
+      if (url === 'nexus/api/im-bot/feishu/qr-setup/start') {
+        return jsonResponse({
+          status: 'pending',
+          session_id: 'sess_qr_1',
+          user_code: 'CODE-123',
+          qr_svg_data_uri: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+          verification_uri_complete: 'https://open.feishu.cn/verify',
+          interval: 60,
+          message: '请扫码',
+        })
+      }
+      if (url === 'nexus/api/im-bot/feishu/qr-setup/cancel') {
+        return jsonResponse({ status: 'cancelled' })
+      }
+      if (url === 'nexus/api/im-bot/connectors/feishu/start' || url === 'nexus/api/im-bot/push-test') {
+        return jsonResponse({ status: 'ok', message: 'ok' })
+      }
+      if (url === 'nexus/api/daily-todos') {
+        return jsonResponse({
+          status: 'ok',
+          today_todos: [{ id: 't1', title: '阅读 AWE-bench', due_time: '18:00' }],
+          pending_recommendations: [],
+        })
+      }
+      if (url === 'nexus/api/scheduled-tasks') {
+        return jsonResponse({
+          status: 'ok',
+          jobs: [{ id: 'job_1', name: '每日论文同步', action_id: 'nightly_paper_ingest', enabled: true, cron: '0 9 * * *' }],
+          action_catalog: [{ id: 'nightly_paper_ingest', label: '拉取新论文入库' }],
+        })
+      }
+      if (url === 'nexus/api/scheduled-tasks/job_1/run') {
+        return jsonResponse({ status: 'ok' })
+      }
+      if (url === 'nexus/api/research-projects') {
+        return jsonResponse({
+          status: 'ok',
+          projects: [{ id: 'proj_1', title: '3D 世界模型', stage: 'experiment', objective: '提升长时程一致性' }],
+          stages: ['literature', 'experiment', 'writing'],
+        })
+      }
       if (url === 'nexus/api/gpu-cluster/nodes') {
         return jsonResponse({ status: 'ok', nodes: [{ alias: 'zju-18', label: 'ZJU-18', banned: false, notes: 'fast', role_hint: 'fast' }] })
       }
@@ -234,15 +286,45 @@ describe('ui-nexus-workbench plugin', () => {
     expect(onStartChat.mock.calls[0]?.[0]).toContain('2612.06726v1')
 
     // Switch to Studio tab: manuscripts, deterministic audit, daily reports, IM status
-    fireEvent.click(view.getByText('深度科研工坊'))
+    fireEvent.click(view.getByText('手稿与组会'))
     await waitFor(() => {
       expect(view.getByText('Paper 3 · FLE → DSP')).toBeTruthy()
       expect(view.getByText('FEISHU')).toBeTruthy()
       expect(view.getByText('已记录对话 2 个')).toBeTruthy()
+      expect(view.queryByText('前往经典工作台配置 IM')).toBeNull()
     })
     fireEvent.click(view.getByText('确定性体检'))
     await waitFor(() => {
       expect(view.getByText(/缺少引用 1 · 未使用文献 0 · 占位符 1/)).toBeTruthy()
+    })
+
+    // Switch to native Feishu & IM Bots tab: QR setup + save config + start connector + push test
+    fireEvent.click(view.getByText('飞书与 IM 机器人'))
+    await waitFor(() => {
+      expect(view.getByText('生成飞书二维码（国内版）')).toBeTruthy()
+    })
+    fireEvent.click(view.getByText('生成飞书二维码（国内版）'))
+    await waitFor(() => {
+      expect(view.getByAltText('Feishu QR')).toBeTruthy()
+      expect(view.getByText('确认码：CODE-123')).toBeTruthy()
+    })
+    fireEvent.click(view.getByText('取消扫码'))
+    fireEvent.click(view.getByText('保存 IM 配置'))
+    await waitFor(() => {
+      expect(calls.some(c => c.url === 'nexus/api/im-bot/config' && c.method === 'PUT')).toBe(true)
+    })
+
+    // Switch to Today & Todos tab
+    fireEvent.click(view.getByText('今日与待办'))
+    await waitFor(() => {
+      expect(view.getByText('阅读 AWE-bench')).toBeTruthy()
+      expect(view.getByText('每日论文同步')).toBeTruthy()
+    })
+
+    // Switch to Projects tab
+    fireEvent.click(view.getByText('课题与方向'))
+    await waitFor(() => {
+      expect(view.getByText('3D 世界模型')).toBeTruthy()
     })
 
     // Switch to GPU tab: MUST NOT trigger cluster-overview probe automatically

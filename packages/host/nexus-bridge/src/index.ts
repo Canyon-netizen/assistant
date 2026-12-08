@@ -19,6 +19,7 @@ import {
   NexusBackendOfflineError,
   resolveAllowedBackendPath,
   validateLoopbackBackendUrl,
+  type ProxyHttpMethod,
 } from './proxy.ts'
 import {
   NEXUS_API_PREFIX_PATH,
@@ -331,7 +332,7 @@ export function apply(ctx: Context, config: Config): void {
         return
       }
       let bodyText: string | undefined
-      if (method === 'POST') {
+      if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
         const read = await readBoundedBody(req)
         if (read === null) {
           sendJson(res, 413, { code: 'payload-too-large', message: 'request body exceeded 64 KiB' })
@@ -343,7 +344,7 @@ export function apply(ctx: Context, config: Config): void {
         const proxied = await forwardLoopbackRequest(
           backendUrl,
           `${resolved.targetPath}${parsedUrl.search}`,
-          method as 'GET' | 'POST',
+          method as ProxyHttpMethod,
           bodyText,
           config.requestTimeoutMs,
         )

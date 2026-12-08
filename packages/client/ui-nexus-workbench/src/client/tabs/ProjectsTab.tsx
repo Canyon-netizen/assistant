@@ -1,0 +1,146 @@
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import clsx from 'clsx'
+import type { NexusResearchProjectItem } from '@nexus/dsh-host-nexus-bridge/shared'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
+import {
+  createResearchProject,
+  deleteResearchProject,
+  fetchResearchProjects,
+  updateResearchProject,
+  type Fetcher,
+} from '../api.ts'
+import css from '../NexusWorkbenchPage.module.css'
+
+export interface ProjectsTabProps {
+  readonly fetcher: Fetcher
+  readonly onStartChat: (prompt: string) => void
+  readonly t: PropsLocale<'nexus.workbench'>['t']
+}
+
+const DEFAULT_STAGES = [
+  'literature',
+  'idea',
+  'idea_review',
+  'experiment',
+  'writing',
+  'paper_review',
+  'rebuttal',
+  'framing',
+] as const
+
+export function ProjectsTab({ fetcher, onStartChat, t }: ProjectsTabProps) {
+  const [projects, setProjects] = useState<readonly NexusResearchProjectItem[]>([])
+  const [stages, setStages] = useState<readonly string[]>(DEFAULT_STAGES)
+  const [title, setTitle] = useState('')
+  const [stage, setStage] = useState('literature')
+  const [objective, setObjective] = useState('')
+
+  const loadAll = useCallback(async () => {
+    try {
+      const res = await fetchResearchProjects(fetcher)
+      setProjects(res.projects ?? [])
+      if (res.stages && res.stages.length > 0) setStages(res.stages)
+    } catch {
+      setProjects([])
+    }
+  }, [fetcher])
+
+  useEffect(() => {
+    void loadAll()
+  }, [loadAll])
+
+  const handleCreate = async (e: FormEvent): Promise<void> => {
+    e.preventDefault()
+    const cleanTitle = title.trim()
+    if (!cleanTitle) return
+    await createResearchProject({
+      title: cleanTitle,
+      stage,
+      ...(objective.trim() ? { objective: objective.trim() } : {}),
+    }, fetcher)
+    setTitle('')
+    setObjective('')
+    await loadAll()
+  }
+
+  return (
+    <section className={css.cardList}>
+      <form className={css.card} onSubmit={(e) => { void handleCreate(e) }}>
+        <h3 className={css.cardTitle}>{t('projects.title')}</h3>
+        <div className={css.searchBar}>
+          <input
+            className={css.searchInput}
+            type="text"
+            value={title}
+            onChange={e => setTitle(e.target.value)}
+            placeholder={t('projects.newTitlePlaceholder')}
+          />
+          <select
+            className={css.searchInput}
+            style={{ flex: '0 0 150px' }}
+            value={stage}
+            onChange={e => setStage(e.target.value)}
+          >
+            {stages.map(s => <option key={s} value={s}>{s}</option>)}
+          </select>
+          <button type="submit" className={clsx(css.btn, css.btnPrimary)} disabled={!title.trim()}>
+            {t('projects.createBtn')}
+          </button>
+        </div>
+        <input
+          className={css.searchInput}
+          type="text"
+          value={objective}
+          onChange={e => setObjective(e.target.value)}
+          placeholder={t('projects.newObjectivePlaceholder')}
+        />
+      </form>
+
+      {projects.length === 0
+        ? <div className={css.card}><span className={css.meta}>{t('projects.empty')}</span></div>
+        : projects.map(proj => (
+          <article key={proj.id} className={css.card}>
+            <div className={css.cardHeader}>
+              <div className={css.cardMain}>
+                <h3 className={css.cardTitle}>{proj.title}</h3>
+                <div className={css.badgeRow}>
+                  <select
+                    className={css.toolTag}
+                    value={proj.stage || 'literature'}
+                    onChange={(e) => { void updateResearchProject(proj.id, { stage: e.target.value }, fetcher).then(() => loadAll()) }}
+                  >
+                    {stages.map(s => <option key={s} value={s}>{s}</option>)}
+                  </select>
+                  {proj.status && <span className={css.meta}>{proj.status}</span>}
+                </div>
+                {proj.objective && <p className={css.excerpt}>{proj.objective}</p>}
+              </div>
+              <div className={css.cardActions}>
+                <button
+                  type="button"
+                  className={css.btn}
+                  onClick={() => onStartChat(t('projects.draftDirectionPrompt', { title: proj.title, id: proj.id }))}
+                >
+                  {t('projects.draftDirectionBtn')}
+                </button>
+                <button
+                  type="button"
+                  className={clsx(css.btn, css.btnPrimary)}
+                  onClick={() => onStartChat(t('projects.searchPapersPrompt', { title: proj.title }))}
+                >
+                  {t('projects.searchPapersBtn')}
+                </button>
+                <button
+                  type="button"
+                  className={css.btn}
+                  onClick={() => { void deleteResearchProject(proj.id, fetcher).then(() => loadAll()) }}
+                >
+                  {t('projects.deleteBtn')}
+                </button>
+              </div>
+            </div>
+          </article>
+        ))}
+    </section>
+  )
+}
