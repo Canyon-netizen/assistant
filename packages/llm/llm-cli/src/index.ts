@@ -1,8 +1,8 @@
 /**
  * Local CLI LLM Adapter (`@nexus/dsh-llm-cli`):
  * - `codex-cli`: Official `codex app-server --listen stdio://` with live
- *   `model/list`, reasoning/text streaming, real token usage, and suspend-resume
- *   `dynamicTools` bridging.
+ *   `model/list`, `config/read` reasoning effort sync, reasoning/text streaming,
+ *   real token usage, and suspend-resume `dynamicTools` bridging.
  * - `minimax-cli`: Official `mcode acp` detected via binary presence only (zero
  *   startup or background probing, honoring off-peak rules) and invoked strictly
  *   on-demand.
@@ -20,19 +20,70 @@ import {
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
 import z from '@deepseek-ai/schemastery'
-import { CodexLiveSessionManager, readCodexAccountAndModels } from './codex-client.ts'
+import {
+  CodexLiveSessionManager,
+  formatEffortLabel,
+  readCodexAccountAndModels,
+  type CodexModelMetadata,
+  type CodexReasoningEffortSpec,
+} from './codex-client.ts'
 import { findCliBinary, type CliProviderSnapshot } from './detect.ts'
 import { streamMinimaxAcpTurn } from './minimax-client.ts'
 
 export { findCliBinary, type CliProviderSnapshot } from './detect.ts'
-export { CodexLiveSessionManager, readCodexAccountAndModels } from './codex-client.ts'
+export {
+  CodexLiveSessionManager,
+  formatEffortLabel,
+  readCodexAccountAndModels,
+  type CodexModelMetadata,
+  type CodexProbeResult,
+  type CodexReasoningEffortSpec,
+} from './codex-client.ts'
 export { streamMinimaxAcpTurn } from './minimax-client.ts'
-export { extractSystemAndTranscript, extractTrailingToolResults, toCodexDynamicTools } from './transcript.ts'
+export {
+  extractSystemAndTranscript,
+  extractTrailingToolResults,
+  toCodexDynamicTools,
+  toCodexDynamicToolsWithMap,
+} from './transcript.ts'
 
 export const CODEX_CLI_PROVIDER = 'codex-cli'
 export const MINIMAX_CLI_PROVIDER = 'minimax-cli'
 
-const CODEX_FALLBACK_MODELS = ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-sol'] as const
+const CODEX_FALLBACK_EFFORTS: readonly CodexReasoningEffortSpec[] = [
+  { id: 'low', name: 'Low', description: 'Fast responses with lighter reasoning' },
+  { id: 'medium', name: 'Medium', description: 'Balances speed and reasoning depth for everyday tasks' },
+  { id: 'high', name: 'High', description: 'Greater reasoning depth for complex problems' },
+  { id: 'xhigh', name: 'Extra High', description: 'Extra high reasoning depth for complex problems' },
+  { id: 'max', name: 'Max', description: 'Maximum reasoning depth for the hardest problems' },
+  { id: 'ultra', name: 'Ultra', description: 'Maximum reasoning with automatic task delegation' },
+]
+
+const CODEX_FALLBACK_CATALOG: readonly CodexModelMetadata[] = [
+  {
+    id: 'gpt-6.2-sol',
+    displayName: 'GPT-6.2-Sol',
+    supportedReasoningEfforts: CODEX_FALLBACK_EFFORTS,
+    defaultReasoningEffort: 'low',
+    inputModalities: ['text', 'image'],
+    isDefault: true,
+  },
+  {
+    id: 'gpt-6.2-astra',
+    displayName: 'GPT-6.2-Astra',
+    supportedReasoningEfforts: CODEX_FALLBACK_EFFORTS,
+    defaultReasoningEffort: 'low',
+    inputModalities: ['text', 'image'],
+  },
+  {
+    id: 'gpt-6.1-sol',
+    displayName: 'GPT-6.1-Sol',
+    supportedReasoningEfforts: CODEX_FALLBACK_EFFORTS,
+    defaultReasoningEffort: 'low',
+    inputModalities: ['text', 'image'],
+  },
+]
+
 const MINIMAX_STATIC_MODELS = ['minimax/MiniMax-M3.1-Flash', 'minimax/MiniMax-M4'] as const
 
 export interface NexusCliLlmService {
@@ -65,15 +116,31 @@ export const Config: z<Config> = z.object({
   timeoutMs: z.number().step(1).min(5_000).max(600_000).default(240_000),
 })
 
+interface CliAdapterState {
+  codexBin?: string | undefined
+  minimaxBin?: string | undefined
+  codexCatalog: readonly CodexModelMetadata[]
+  codexPlan?: string | undefined
+  codexConfiguredModel?: string | undefined
+  codexConfiguredEffort?: string | undefined
+  codexLastProbeAt: number
+}
+
+function orderCodexCatalog(
+  catalog: readonly CodexModelMetadata[],
+  configuredModel: string | undefined,
+): CodexModelMetadata[] {
+  if (!configuredModel) return [...catalog]
+  return [...catalog].sort((a, b) => {
+    const aRank = a.id === configuredModel ? 0 : (a.isDefault ? 1 : 2)
+    const bRank = b.id === configuredModel ? 0 : (b.isDefault ? 1 : 2)
+    return aRank - bRank
+  })
+}
+
 class CliLlmAdapter extends LlmAdapter {
   constructor(
-    private readonly state: {
-      codexBin?: string | undefined
-      minimaxBin?: string | undefined
-      codexModels: readonly string[]
-      codexPlan?: string | undefined
-      codexLastProbeAt: number
-    },
+    private readonly state: CliAdapterState,
     private readonly codexSessions: CodexLiveSessionManager,
     private readonly refreshCodexFn: () => Promise<void>,
     private readonly timeoutMs: number,
@@ -91,15 +158,22 @@ class CliLlmAdapter extends LlmAdapter {
     return { id: provider, name: provider }
   }
 
+  private async ensureCodexCatalogFresh(): Promise<void> {
+    if (this.state.codexBin && Date.now() - this.state.codexLastProbeAt > 5 * 60_000) {
+      await this.refreshCodexFn()
+    }
+  }
+
   override async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
     if (provider === CODEX_CLI_PROVIDER) {
-      if (this.state.codexBin && Date.now() - this.state.codexLastProbeAt > 5 * 60_000) {
-        await this.refreshCodexFn()
-      }
-      return this.state.codexModels.map((id, idx) => ({
+      await this.ensureCodexCatalogFresh()
+      const ordered = orderCodexCatalog(this.state.codexCatalog, this.state.codexConfiguredModel)
+      return ordered.map((entry, idx) => ({
         provider: CODEX_CLI_PROVIDER,
-        id,
-        name: id,
+        id: entry.id,
+        name: entry.displayName || entry.id,
+        ...(entry.description === undefined ? {} : { description: entry.description }),
+        ...(entry.inputModalities === undefined ? {} : { inputModalities: entry.inputModalities }),
         ...(idx === 0 ? { badge: { text: { en: 'CLI', zh: '本机 CLI' }, tone: 'success' as const } } : {}),
       }))
     }
@@ -117,19 +191,38 @@ class CliLlmAdapter extends LlmAdapter {
 
   override async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
     if (provider === CODEX_CLI_PROVIDER) {
+      await this.ensureCodexCatalogFresh()
+      const meta = this.state.codexCatalog.find(entry => entry.id === model)
+      const effortSpecs = meta && meta.supportedReasoningEfforts.length > 0
+        ? meta.supportedReasoningEfforts
+        : CODEX_FALLBACK_EFFORTS
+      const efforts = effortSpecs.map(item => ({
+        id: brandString<ReasoningEffortId>(item.id),
+        name: item.name || formatEffortLabel(item.id),
+        ...(item.description === undefined ? {} : { description: item.description }),
+      }))
+
+      const configured = this.state.codexConfiguredEffort
+      const modelDefault = meta?.defaultReasoningEffort
+      let defaultId: string | undefined
+      if (configured && effortSpecs.some(e => e.id === configured)) {
+        defaultId = configured
+      } else if (modelDefault && effortSpecs.some(e => e.id === modelDefault)) {
+        defaultId = modelDefault
+      } else {
+        defaultId = effortSpecs[0]?.id
+      }
+
       return {
         provider,
         id: model,
-        name: model,
+        name: meta?.displayName ?? model,
+        ...(meta?.description === undefined ? {} : { description: meta.description }),
+        ...(meta?.inputModalities === undefined ? {} : { inputModalities: meta.inputModalities }),
         context: { contextWindow: 272_000 },
         reasoning: {
-          efforts: [
-            { id: brandString<ReasoningEffortId>('low'), name: 'Low' },
-            { id: brandString<ReasoningEffortId>('medium'), name: 'Medium' },
-            { id: brandString<ReasoningEffortId>('high'), name: 'High' },
-            { id: brandString<ReasoningEffortId>('xhigh'), name: 'Extra High' },
-          ],
-          defaultEffort: brandString<ReasoningEffortId>('medium'),
+          efforts,
+          ...(defaultId === undefined ? {} : { defaultEffort: brandString<ReasoningEffortId>(defaultId) }),
         },
       }
     }
@@ -175,16 +268,10 @@ export function apply(ctx: Context, config: Config): void {
   const codexBin = config.enableCodex ? findCliBinary(config.codexBinary, 'CODEX_CLI_BIN', ['codex']) : undefined
   const minimaxBin = config.enableMinimax ? findCliBinary(config.minimaxBinary, 'MINIMAX_CLI_BIN', ['mcode']) : undefined
 
-  const state: {
-    codexBin?: string | undefined
-    minimaxBin?: string | undefined
-    codexModels: readonly string[]
-    codexPlan?: string | undefined
-    codexLastProbeAt: number
-  } = {
+  const state: CliAdapterState = {
     codexBin,
     minimaxBin,
-    codexModels: CODEX_FALLBACK_MODELS,
+    codexCatalog: CODEX_FALLBACK_CATALOG,
     codexLastProbeAt: 0,
   }
 
@@ -198,10 +285,12 @@ export function apply(ctx: Context, config: Config): void {
     const task = (async () => {
       try {
         const res = await readCodexAccountAndModels(bin)
-        if (res.models.length > 0) state.codexModels = res.models
+        if (res.modelDetails.length > 0) state.codexCatalog = res.modelDetails
         if (res.planType || res.accountType) {
           state.codexPlan = [res.accountType, res.planType].filter(Boolean).join(' · ')
         }
+        if (res.configuredModel) state.codexConfiguredModel = res.configuredModel
+        if (res.configuredReasoningEffort) state.codexConfiguredEffort = res.configuredReasoningEffort
         state.codexLastProbeAt = Date.now()
         ctx.emit('llm/models-updated', CODEX_CLI_PROVIDER)
       } catch {
@@ -233,29 +322,35 @@ export function apply(ctx: Context, config: Config): void {
 
   const service: NexusCliLlmService = {
     refreshCodex,
-    getSnapshot: (): readonly CliProviderSnapshot[] => [
-      {
-        id: CODEX_CLI_PROVIDER,
-        displayName: 'Codex CLI (本机订阅)',
-        installed: codexBin !== undefined,
-        binary: codexBin,
-        ready: codexBin !== undefined,
-        accountSummary: state.codexPlan,
-        modelsCount: codexBin ? state.codexModels.length : 0,
-        defaultModel: state.codexModels[0] ?? 'gpt-6.2-sol',
-        note: codexBin ? '官方 codex app-server 直连（支持流式与工具调用）' : '未检测到 codex 命令',
-      },
-      {
-        id: MINIMAX_CLI_PROVIDER,
-        displayName: 'MiniMax Code CLI (mcode)',
-        installed: minimaxBin !== undefined,
-        binary: minimaxBin,
-        ready: minimaxBin !== undefined,
-        modelsCount: minimaxBin ? MINIMAX_STATIC_MODELS.length : 0,
-        defaultModel: MINIMAX_STATIC_MODELS[0],
-        note: minimaxBin ? '按需 ACP 调用（20:00–23:00 零探测避峰）' : '未检测到 mcode 命令',
-      },
-    ],
+    getSnapshot: (): readonly CliProviderSnapshot[] => {
+      const codexDefault = state.codexConfiguredModel ?? state.codexCatalog[0]?.id ?? 'gpt-6.2-sol'
+      const effortSuffix = state.codexConfiguredEffort
+        ? `（默认推理：${state.codexConfiguredEffort}）`
+        : ''
+      return [
+        {
+          id: CODEX_CLI_PROVIDER,
+          displayName: 'Codex CLI (本机订阅)',
+          installed: codexBin !== undefined,
+          binary: codexBin,
+          ready: codexBin !== undefined,
+          accountSummary: state.codexPlan,
+          modelsCount: codexBin ? state.codexCatalog.length : 0,
+          defaultModel: codexDefault,
+          note: codexBin ? `官方 codex app-server 直连${effortSuffix}` : '未检测到 codex 命令',
+        },
+        {
+          id: MINIMAX_CLI_PROVIDER,
+          displayName: 'MiniMax Code CLI (mcode)',
+          installed: minimaxBin !== undefined,
+          binary: minimaxBin,
+          ready: minimaxBin !== undefined,
+          modelsCount: minimaxBin ? MINIMAX_STATIC_MODELS.length : 0,
+          defaultModel: MINIMAX_STATIC_MODELS[0],
+          note: minimaxBin ? '按需 ACP 调用（20:00–23:00 零探测避峰）' : '未检测到 mcode 命令',
+        },
+      ]
+    },
   }
 
   const disposeProvider = ctx.provide('nexusCliLlm', service)

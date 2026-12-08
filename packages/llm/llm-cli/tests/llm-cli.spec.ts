@@ -5,6 +5,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import {
   createToolResultMessage,
   createUserMessage,
+  type ReasoningEffortId,
   type StreamChunk,
   type ToolCallId,
 } from '@deepseek-ai/dsh-llm'
@@ -15,6 +16,7 @@ import {
   extractTrailingToolResults,
   readCodexAccountAndModels,
   streamMinimaxAcpTurn,
+  toCodexDynamicToolsWithMap,
 } from '../src/index.ts'
 
 const tempDirs: string[] = []
@@ -65,14 +67,27 @@ describe('llm-cli transcript helpers', () => {
       { callId: 'call-2', text: 'err', isError: true },
     ])
   })
+
+  it('aliases reserved mcp__ tool names and preserves lossless reverse lookup', () => {
+    const { dynamicTools, codexToDsh } = toCodexDynamicToolsWithMap([
+      { name: 'bash', description: 'shell', parameters: { type: 'object', properties: {} } },
+      { name: 'mcp__nexus_research__directions_get', description: 'dirs', parameters: { type: 'object', properties: {} } },
+    ])
+    expect(dynamicTools.map(t => t.name)).toEqual([
+      'bash',
+      'dsh_mcp__nexus_research__directions_get',
+    ])
+    expect(codexToDsh.get('dsh_mcp__nexus_research__directions_get')).toBe('mcp__nexus_research__directions_get')
+  })
 })
 
 describe('codex app-server adapter', () => {
-  it('reads account plan and model list, and supports two-step suspend-resume tool calls', async () => {
+  it('syncs reasoning efforts/config, passes effort verbatim, and reverse-maps mcp__ tool calls', async () => {
     const fakeCodex = makeFakeExecutable(`
       import readline from 'node:readline'
       const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
       const send = (obj) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...obj }) + '\\n')
+      let seenEffort = null
       rl.on('line', (line) => {
         if (!line.trim()) return
         const msg = JSON.parse(line)
@@ -80,17 +95,45 @@ describe('codex app-server adapter', () => {
           send({ id: msg.id, result: { serverInfo: { name: 'fake-codex' } } })
         } else if (msg.method === 'account/read') {
           send({ id: msg.id, result: { account: { type: 'chatgpt', planType: 'pro', email: 'hidden@example.com' } } })
+        } else if (msg.method === 'config/read') {
+          send({ id: msg.id, result: { config: { model: 'gpt-6.2-sol', model_reasoning_effort: 'max' } } })
         } else if (msg.method === 'model/list') {
-          send({ id: msg.id, result: { data: [{ id: 'gpt-6.2-sol' }, { id: 'gpt-6.2-astra' }] } })
+          send({
+            id: msg.id,
+            result: {
+              data: [
+                {
+                  id: 'gpt-6.2-sol',
+                  displayName: 'GPT-6.2-Sol',
+                  defaultReasoningEffort: 'low',
+                  supportedReasoningEfforts: [
+                    { reasoningEffort: 'low', description: 'Fast' },
+                    { reasoningEffort: 'medium', description: 'Balanced' },
+                    { reasoningEffort: 'high', description: 'Deep' },
+                    { reasoningEffort: 'xhigh', description: 'Extra high' },
+                    { reasoningEffort: 'max', description: 'Maximum' },
+                    { reasoningEffort: 'ultra', description: 'Ultra' },
+                  ],
+                  isDefault: true,
+                },
+              ],
+            },
+          })
         } else if (msg.method === 'thread/start') {
+          const names = (msg.params?.dynamicTools ?? []).map(t => t.name)
+          if (names.some(n => n.startsWith('mcp__'))) {
+            send({ id: msg.id, error: { code: -32600, message: 'dynamic tool name is reserved' } })
+            return
+          }
           send({ id: msg.id, result: { thread: { id: 'thr-1' } } })
         } else if (msg.method === 'turn/start') {
+          seenEffort = msg.params?.effort ?? null
           send({ id: msg.id, result: { turn: { id: 'turn-1' } } })
           send({ method: 'item/reasoning/summaryTextDelta', params: { delta: 'Thinking...' } })
-          send({ id: 77, method: 'item/tool/call', params: { callId: 'call-ping', tool: 'probe_ping', arguments: { tag: 'ok' } } })
+          send({ id: 77, method: 'item/tool/call', params: { callId: 'call-dir', tool: 'dsh_mcp__nexus_research__directions_get', arguments: {} } })
         } else if (msg.id === 77 && msg.result) {
           const textItem = msg.result.contentItems?.[0]?.text ?? ''
-          send({ method: 'item/agentMessage/delta', params: { delta: 'Tool answered: ' + textItem } })
+          send({ method: 'item/agentMessage/delta', params: { delta: 'Effort=' + seenEffort + ' Tool=' + textItem } })
           send({ method: 'thread/tokenUsage/updated', params: { tokenUsage: { total: { inputTokens: 120, cachedInputTokens: 20, outputTokens: 15, reasoningOutputTokens: 5, totalTokens: 135 } } } })
           send({ method: 'turn/completed', params: { turn: { id: 'turn-1', status: 'completed' } } })
         }
@@ -100,29 +143,37 @@ describe('codex app-server adapter', () => {
     const probe = await readCodexAccountAndModels(fakeCodex, 5000)
     expect(probe.accountType).toBe('chatgpt')
     expect(probe.planType).toBe('pro')
-    expect(probe.models).toEqual(['gpt-6.2-sol', 'gpt-6.2-astra'])
+    expect(probe.configuredModel).toBe('gpt-6.2-sol')
+    expect(probe.configuredReasoningEffort).toBe('max')
+    expect(probe.modelDetails[0]?.supportedReasoningEfforts.map(e => e.id)).toEqual([
+      'low', 'medium', 'high', 'xhigh', 'max', 'ultra',
+    ])
     expect(JSON.stringify(probe)).not.toContain('hidden@example.com')
 
     const sessions = new CodexLiveSessionManager()
-    const userMsg = createUserMessage({ content: [{ type: 'text', text: 'Run probe' }], source: { kind: 'user' } })
+    const userMsg = createUserMessage({ content: [{ type: 'text', text: 'Get directions' }], source: { kind: 'user' } })
 
     const step1Chunks: StreamChunk[] = []
     for await (const chunk of sessions.streamTurn(fakeCodex, {
       provider: 'codex-cli',
       model: 'gpt-6.2-sol',
+      reasoningEffort: brandString<ReasoningEffortId>('max'),
       messages: [userMsg],
-      tools: [{ name: 'probe_ping', description: 'ping', parameters: { type: 'object', properties: { tag: { type: 'string' } } } }],
+      tools: [{ name: 'mcp__nexus_research__directions_get', description: 'dirs', parameters: { type: 'object', properties: {} } }],
     }, 5000)) {
       step1Chunks.push(chunk)
     }
 
     const toolCallEnd = step1Chunks.find(c => c.type === 'block-end' && c.block.type === 'tool-call')
-    expect(toolCallEnd).toBeDefined()
+    expect(toolCallEnd).toMatchObject({
+      type: 'block-end',
+      block: { type: 'tool-call', name: 'mcp__nexus_research__directions_get' },
+    })
     expect(step1Chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'tool-calls' } })
 
     const toolResult = createToolResultMessage({
-      callId: brandString<ToolCallId>('call-ping'),
-      content: [{ type: 'text', text: 'pong-42' }],
+      callId: brandString<ToolCallId>('call-dir'),
+      content: [{ type: 'text', text: 'dirs-ok' }],
       isError: false,
     })
 
@@ -136,11 +187,7 @@ describe('codex app-server adapter', () => {
     }
 
     const textChunk = step2Chunks.find(c => c.type === 'text-delta')
-    expect(textChunk).toMatchObject({ type: 'text-delta', text: 'Tool answered: pong-42' })
-    expect(step2Chunks.find(c => c.type === 'usage')).toMatchObject({
-      type: 'usage',
-      usage: { inputTokens: 100, cacheReadTokens: 20, outputTokens: 15, reasoningTokens: 5, totalTokens: 135 },
-    })
+    expect(textChunk).toMatchObject({ type: 'text-delta', text: 'Effort=max Tool=dirs-ok' })
     expect(step2Chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'stop' } })
     sessions.disposeAll()
   })

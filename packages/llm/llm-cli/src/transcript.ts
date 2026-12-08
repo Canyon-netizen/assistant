@@ -113,20 +113,57 @@ export function extractTrailingToolResults(messages: readonly RequestMessage[]):
   return trailing
 }
 
+function sanitizeCodexToolName(rawName: string, usedNames: Set<string>): string {
+  let candidate = rawName.startsWith('mcp__') ? `dsh_${rawName}` : rawName
+  candidate = candidate.replace(/[^A-Za-z0-9_-]/g, '_')
+  if (candidate.length === 0) candidate = 'dsh_tool'
+  if (candidate.length > 64) candidate = candidate.slice(0, 64)
+  if (!usedNames.has(candidate)) {
+    usedNames.add(candidate)
+    return candidate
+  }
+  for (let i = 2; i < 10_000; i++) {
+    const suffix = `_${String(i)}`
+    const next = `${candidate.slice(0, 64 - suffix.length)}${suffix}`
+    if (!usedNames.has(next)) {
+      usedNames.add(next)
+      return next
+    }
+  }
+  return candidate
+}
+
 /**
- * Map DSH `ToolSchema[]` to Codex App Server `dynamicTools` declarations.
+ * Map DSH `ToolSchema[]` to Codex App Server `dynamicTools` declarations,
+ * aliasing `mcp__*` (reserved by Codex App Server) to `dsh_mcp__*` and
+ * returning a reverse map so incoming `item/tool/call` invokes the exact DSH tool.
  */
-export function toCodexDynamicTools(tools: readonly ToolSchema[] | undefined): CodexDynamicToolSpec[] {
-  if (!tools || tools.length === 0) return []
-  return tools.map((tool) => {
+export function toCodexDynamicToolsWithMap(tools: readonly ToolSchema[] | undefined): {
+  readonly dynamicTools: CodexDynamicToolSpec[]
+  readonly codexToDsh: ReadonlyMap<string, string>
+} {
+  const codexToDsh = new Map<string, string>()
+  if (!tools || tools.length === 0) return { dynamicTools: [], codexToDsh }
+  const usedNames = new Set<string>()
+  const dynamicTools = tools.map((tool) => {
+    const codexName = sanitizeCodexToolName(tool.name, usedNames)
+    codexToDsh.set(codexName, tool.name)
     const params = tool.parameters
     const normalized: Record<string, unknown> = params && typeof params === 'object'
       ? { type: 'object', ...params }
       : { type: 'object', properties: {} }
     return {
-      name: tool.name,
+      name: codexName,
       description: tool.description || tool.name,
       inputSchema: normalized,
     }
   })
+  return { dynamicTools, codexToDsh }
+}
+
+/**
+ * Map DSH `ToolSchema[]` to Codex App Server `dynamicTools` declarations.
+ */
+export function toCodexDynamicTools(tools: readonly ToolSchema[] | undefined): CodexDynamicToolSpec[] {
+  return toCodexDynamicToolsWithMap(tools).dynamicTools
 }

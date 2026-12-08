@@ -8,7 +8,7 @@ import { appendLoopbackNoProxy } from './detect.ts'
 import {
   extractSystemAndTranscript,
   extractTrailingToolResults,
-  toCodexDynamicTools,
+  toCodexDynamicToolsWithMap,
 } from './transcript.ts'
 
 export interface JsonRpcMessage {
@@ -160,15 +160,77 @@ export class JsonRpcLineProcess {
   }
 }
 
+export interface CodexReasoningEffortSpec {
+  readonly id: string
+  readonly name: string
+  readonly description?: string | undefined
+}
+
+export interface CodexModelMetadata {
+  readonly id: string
+  readonly displayName: string
+  readonly description?: string | undefined
+  readonly supportedReasoningEfforts: readonly CodexReasoningEffortSpec[]
+  readonly defaultReasoningEffort?: string | undefined
+  readonly inputModalities?: readonly ('text' | 'image')[] | undefined
+  readonly isDefault?: boolean | undefined
+}
+
 export interface CodexProbeResult {
   readonly accountType?: string | undefined
   readonly planType?: string | undefined
   readonly models: readonly string[]
+  readonly modelDetails: readonly CodexModelMetadata[]
+  readonly configuredModel?: string | undefined
+  readonly configuredReasoningEffort?: string | undefined
+}
+
+const EFFORT_LABELS: Readonly<Record<string, string>> = {
+  none: 'None',
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra High',
+  max: 'Max',
+  ultra: 'Ultra',
+}
+
+export function formatEffortLabel(id: string): string {
+  const known = EFFORT_LABELS[id]
+  if (known !== undefined) return known
+  return id.length > 0 ? `${id.slice(0, 1).toUpperCase()}${id.slice(1)}` : id
+}
+
+function parseEffortSpecs(raw: unknown): CodexReasoningEffortSpec[] {
+  if (!Array.isArray(raw)) return []
+  const efforts: CodexReasoningEffortSpec[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as { reasoningEffort?: unknown; description?: unknown }
+    const id = typeof rec.reasoningEffort === 'string' ? rec.reasoningEffort.trim() : ''
+    if (!id) continue
+    const description = typeof rec.description === 'string' && rec.description.length > 0
+      ? rec.description
+      : undefined
+    efforts.push({ id, name: formatEffortLabel(id), description })
+  }
+  return efforts
+}
+
+function parseModalities(raw: unknown): readonly ('text' | 'image')[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: Array<'text' | 'image'> = []
+  for (const m of raw) {
+    if (m === 'text' || m === 'image') out.push(m)
+  }
+  return out.length > 0 ? out : undefined
 }
 
 /**
- * Query local `codex app-server` for account plan type (never email/token)
- * and available model IDs via `model/list`.
+ * Query local `codex app-server` for account plan type (never email/token),
+ * available models + reasoning capabilities via `model/list`, and non-secret
+ * active CLI defaults via `config/read`.
  */
 export async function readCodexAccountAndModels(
   binary: string,
@@ -183,16 +245,21 @@ export async function readCodexAccountAndModels(
     }, deadline)
     proc.send({ method: 'initialized' })
 
-    let accountType: string | undefined
-    let planType: string | undefined
+    let configuredModel: string | undefined
+    let configuredReasoningEffort: string | undefined
     try {
-      const acctRes = await proc.request('account/read', { refreshToken: false }, deadline)
-      const acct = acctRes.account as { type?: unknown; planType?: unknown } | undefined
-      if (acct && typeof acct.type === 'string') accountType = acct.type
-      if (acct && typeof acct.planType === 'string') planType = acct.planType
-    } catch { /* account/read optional */ }
+      const cfgRes = await proc.request('config/read', {}, Math.min(deadline, Date.now() + 3000))
+      const cfg = (cfgRes.config ?? {}) as { model?: unknown; model_reasoning_effort?: unknown }
+      if (typeof cfg.model === 'string' && cfg.model.trim().length > 0) {
+        configuredModel = cfg.model.trim()
+      }
+      if (typeof cfg.model_reasoning_effort === 'string' && cfg.model_reasoning_effort.trim().length > 0) {
+        configuredReasoningEffort = cfg.model_reasoning_effort.trim()
+      }
+    } catch { /* config/read optional */ }
 
     const models: string[] = []
+    const modelDetails: CodexModelMetadata[] = []
     const seenCursors = new Set<string>()
     let cursor: string | undefined
     while (Date.now() < deadline) {
@@ -200,9 +267,31 @@ export async function readCodexAccountAndModels(
       const data = Array.isArray(listRes.data) ? listRes.data : []
       for (const entry of data) {
         if (entry && typeof entry === 'object') {
-          const item = entry as { id?: unknown; model?: unknown }
+          const item = entry as {
+            id?: unknown
+            model?: unknown
+            displayName?: unknown
+            description?: unknown
+            supportedReasoningEfforts?: unknown
+            defaultReasoningEffort?: unknown
+            inputModalities?: unknown
+            isDefault?: unknown
+          }
           const id = typeof item.id === 'string' ? item.id : (typeof item.model === 'string' ? item.model : '')
-          if (id.length > 0 && !models.includes(id)) models.push(id)
+          if (id.length > 0 && !models.includes(id)) {
+            models.push(id)
+            modelDetails.push({
+              id,
+              displayName: typeof item.displayName === 'string' && item.displayName.length > 0 ? item.displayName : id,
+              description: typeof item.description === 'string' && item.description.length > 0 ? item.description : undefined,
+              supportedReasoningEfforts: parseEffortSpecs(item.supportedReasoningEfforts),
+              defaultReasoningEffort: typeof item.defaultReasoningEffort === 'string' && item.defaultReasoningEffort.length > 0
+                ? item.defaultReasoningEffort
+                : undefined,
+              inputModalities: parseModalities(item.inputModalities),
+              isDefault: item.isDefault === true ? true : undefined,
+            })
+          }
         }
       }
       const nextCursor = typeof listRes.nextCursor === 'string' ? listRes.nextCursor : ''
@@ -210,7 +299,23 @@ export async function readCodexAccountAndModels(
       seenCursors.add(nextCursor)
       cursor = nextCursor
     }
-    return { accountType, planType, models }
+
+    let accountType: string | undefined
+    let planType: string | undefined
+    try {
+      const acctRes = await proc.request('account/read', { refreshToken: false }, Math.min(deadline, Date.now() + 2500))
+      const acct = acctRes.account as { type?: unknown; planType?: unknown } | undefined
+      if (acct && typeof acct.type === 'string') accountType = acct.type
+      if (acct && typeof acct.planType === 'string') planType = acct.planType
+    } catch { /* account/read optional */ }
+    return {
+      accountType,
+      planType,
+      models,
+      modelDetails,
+      configuredModel,
+      configuredReasoningEffort,
+    }
   } finally {
     proc.close()
   }
@@ -227,6 +332,7 @@ interface SuspendedCodexTurn {
   readonly turnId: string
   readonly deadlineMs: number
   readonly pendingRequests: Map<string, PendingToolCall>
+  readonly codexToDsh: ReadonlyMap<string, string>
   readonly deferred: JsonRpcMessage[]
   blockIndex: number
   lastActivityAt: number
@@ -251,11 +357,12 @@ function parseTokenUsage(payload: unknown): TokenUsage | undefined {
   }
 }
 
+const VALID_CODEX_EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+
 function mapEffort(effort: string | undefined): string | undefined {
   if (!effort) return undefined
-  if (effort === 'max') return 'xhigh'
-  if (effort === 'low' || effort === 'medium' || effort === 'high' || effort === 'xhigh') return effort
-  return undefined
+  const trimmed = effort.trim().toLowerCase()
+  return VALID_CODEX_EFFORTS.has(trimmed) ? trimmed : undefined
 }
 
 /**
@@ -332,7 +439,7 @@ export class CodexLiveSessionManager {
       const deadlineMs = Date.now() + timeoutMs
       const proc = new JsonRpcLineProcess(binary, ['app-server', '--listen', 'stdio://'])
       const { systemPrompt, userPrompt } = extractSystemAndTranscript(options)
-      const dynamicTools = toCodexDynamicTools(options.tools)
+      const { dynamicTools, codexToDsh } = toCodexDynamicToolsWithMap(options.tools)
       const threadParams: Record<string, unknown> = {
         ephemeral: true,
         approvalPolicy: 'never',
@@ -374,6 +481,7 @@ export class CodexLiveSessionManager {
           turnId,
           deadlineMs,
           pendingRequests: new Map(),
+          codexToDsh,
           deferred,
           blockIndex: 0,
           lastActivityAt: Date.now(),
@@ -443,7 +551,8 @@ export class CodexLiveSessionManager {
             const callId = typeof params.callId === 'string' && params.callId.length > 0
               ? params.callId
               : `codex_call_${String(msg.id)}`
-            const toolName = typeof params.tool === 'string' ? params.tool : 'unknown'
+            const rawToolName = typeof params.tool === 'string' ? params.tool : 'unknown'
+            const toolName = turn.codexToDsh.get(rawToolName) ?? rawToolName
             const argsStr = typeof params.arguments === 'string'
               ? params.arguments
               : JSON.stringify(params.arguments ?? {})
