@@ -63,7 +63,7 @@ python-dateutil>=2.9.0.post0
 # macOS 使用 Cocoa/WKWebView，Windows 使用 Edge WebView2。
 pywebview>=4.4.0; sys_platform != "linux"
 pywebview[qt]>=4.4.0; sys_platform == "linux"
-PyQt5>=5.15.0; sys_platform == "linux"
+PyQt5>=5.15.11; sys_platform == "linux"
 
 # ──────────────────────────────────────
 # [3] 可选（功能降级）
