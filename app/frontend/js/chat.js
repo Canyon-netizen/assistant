@@ -5383,6 +5383,9 @@ const Chat = (() => {
     if (m.role === 'assistant' && Array.isArray(m.agent_todos) && m.agent_todos.length) {
       renderAgentTodos({ todos: m.agent_todos }, node);
     }
+    if (m.role === 'assistant' && Array.isArray(m.agent_todos) && m.agent_todos.length) {
+      renderAgentTodos({ todos: m.agent_todos }, node);
+    }
     if (m.role === 'assistant' && window.GenerationFailure) {
       window.GenerationFailure.mount(node, {sessionId: currentSessionId, index, message: m,
         isLatest: index === _viewMessages.length - 1, onRetry: sendMessage});
