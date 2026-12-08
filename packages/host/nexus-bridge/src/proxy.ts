@@ -91,7 +91,8 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_PAPER_DIGEST_PATH.test(normalized)
   const isKnownPost =
     ALLOWED_POST_EXACT.has(normalized) ||
-    SAFE_MANUSCRIPT_AUDIT_PATH.test(normalized)
+    SAFE_MANUSCRIPT_AUDIT_PATH.test(normalized) ||
+    SAFE_PAPER_DIGEST_PATH.test(normalized)
 
   if (upperMethod === 'GET') {
     if (isKnownGet) return { ok: true, targetPath: `/api${normalized}` }

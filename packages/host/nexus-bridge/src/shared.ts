@@ -21,6 +21,16 @@ export const NEXUS_MCP_RECONNECT_PATH = '/nexus/mcp/reconnect'
 /** Browser-relative form of {@link NEXUS_MCP_RECONNECT_PATH}. */
 export const NEXUS_MCP_RECONNECT_ROUTE = NEXUS_MCP_RECONNECT_PATH.slice(1)
 
+/** GET route path returning cached Chinese paper title/abstract translations. */
+export const NEXUS_PAPERS_ZH_CACHE_PATH = '/nexus/papers/zh-cache'
+/** Browser-relative form of {@link NEXUS_PAPERS_ZH_CACHE_PATH}. */
+export const NEXUS_PAPERS_ZH_CACHE_ROUTE = NEXUS_PAPERS_ZH_CACHE_PATH.slice(1)
+
+/** POST route path translating a bounded batch of paper abstracts into Chinese. */
+export const NEXUS_PAPERS_TRANSLATE_PATH = '/nexus/papers/translate'
+/** Browser-relative form of {@link NEXUS_PAPERS_TRANSLATE_PATH}. */
+export const NEXUS_PAPERS_TRANSLATE_ROUTE = NEXUS_PAPERS_TRANSLATE_PATH.slice(1)
+
 /** Known tools registered by `assistant/mcp_server/server.py`. */
 export const NEXUS_MCP_KNOWN_TOOLS = [
   'papers_search',
@@ -237,10 +247,50 @@ export interface NexusResearchProjectsResponse {
   readonly projects: readonly NexusResearchProjectItem[]
 }
 
+export interface NexusPaperZhTranslation {
+  readonly id: string
+  readonly titleZh: string
+  readonly abstractZh: string
+  readonly translatedAt: string
+}
+
+export interface NexusPaperZhCacheResponse {
+  readonly translations: Readonly<Record<string, NexusPaperZhTranslation>>
+}
+
+export interface NexusPaperTranslateItem {
+  readonly id: string
+  readonly title: string
+  readonly abstract: string
+}
+
+export interface NexusPaperDigestContent {
+  readonly tldr?: string
+  readonly problem?: string
+  readonly method?: string
+  readonly findings?: ReadonlyArray<{
+    readonly claim?: string
+    readonly quote?: string
+    readonly section?: string
+    readonly verified?: boolean
+  }>
+  readonly contributions?: readonly string[]
+  readonly limitations?: readonly string[]
+}
+
+export interface NexusPaperDigestRecord {
+  readonly paper_id?: string
+  readonly title?: string
+  readonly created_at?: string
+  readonly model?: string
+  readonly state?: string
+  readonly digest?: NexusPaperDigestContent
+}
+
 export interface NexusPaperDigestResponse {
   readonly status: string
   readonly paper_id: string
-  readonly record: Readonly<Record<string, unknown>> | null
+  readonly record: NexusPaperDigestRecord | null
   readonly stale?: boolean
   readonly reason?: string
 }

@@ -1,5 +1,5 @@
 /** Main panel for the Nexus Research Workbench sidebar entry. */
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import clsx from 'clsx'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {
@@ -16,6 +16,8 @@ import type {
   NexusPaperDigestResponse,
   NexusPaperItem,
   NexusPaperStatsResponse,
+  NexusPaperZhCacheResponse,
+  NexusPaperZhTranslation,
   NexusProactiveReportItem,
   NexusQuotaPoolItem,
 } from '@nexus/dsh-host-nexus-bridge/shared'
@@ -33,10 +35,13 @@ import {
   fetchPaperDigest,
   fetchPapers,
   fetchPaperStats,
+  fetchPaperZhCache,
   fetchProactiveReports,
   fetchQuotaOverview,
+  generatePaperDigest,
   probeGpuClusterOnce,
   reconnectMcp,
+  translatePapersToZh,
   type Fetcher,
 } from './api.ts'
 import css from './NexusWorkbenchPage.module.css'
@@ -54,9 +59,16 @@ type PapersSubView = 'library' | 'alerts'
 
 interface PaperDetailState {
   readonly loading: boolean
+  readonly generatingDigest?: boolean | undefined
   readonly detail?: NexusPaperItem | undefined
   readonly digest?: NexusPaperDigestResponse | undefined
   readonly error?: string | undefined
+}
+
+function hasCjkText(text: string | undefined): boolean {
+  if (!text) return false
+  const matches = text.match(/[\u4e00-\u9fff]/g)
+  return Boolean(matches && matches.length >= 12)
 }
 
 function getBeijingWindowInfo(): { time: string; kind: 'offpeak' | 'avoid' | 'daytime' } {
@@ -101,6 +113,10 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
   const [papersLoading, setPapersLoading] = useState(false)
   const [expandedPaperId, setExpandedPaperId] = useState<string | null>(null)
   const [paperDetailsById, setPaperDetailsById] = useState<Readonly<Record<string, PaperDetailState>>>({})
+  const [zhById, setZhById] = useState<Readonly<Record<string, NexusPaperZhTranslation>>>({})
+  const [showOriginalById, setShowOriginalById] = useState<Readonly<Record<string, boolean>>>({})
+  const [translatingBatch, setTranslatingBatch] = useState(false)
+  const attemptedTranslateRef = useRef<Set<string>>(new Set())
 
   // Studio state (Paper Studio + Meeting/Reports + IM Connectors)
   const [studioLoaded, setStudioLoaded] = useState(false)
@@ -140,6 +156,28 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
     }
   }, [fetcher])
 
+  const translateBatch = useCallback(async (items: readonly NexusPaperItem[]) => {
+    const candidates = items
+      .filter(p => Boolean(p.abstract || p.title) && !hasCjkText(p.abstract))
+      .slice(0, 6)
+    if (candidates.length === 0) return
+    for (const item of candidates) attemptedTranslateRef.current.add(item.id)
+    setTranslatingBatch(true)
+    try {
+      const res = await translatePapersToZh(
+        candidates.map(p => ({ id: p.id, title: p.title, abstract: p.abstract ?? '' })),
+        fetcher,
+      )
+      if (Object.keys(res.translations).length > 0) {
+        setZhById(prev => ({ ...prev, ...res.translations }))
+      }
+    } catch {
+      // Keep original English abstract if translation fails or backend route unavailable
+    } finally {
+      setTranslatingBatch(false)
+    }
+  }, [fetcher])
+
   const loadPapers = useCallback(async (queryText: string) => {
     setPapersLoading(true)
     try {
@@ -147,14 +185,30 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
         fetchPapers(fetcher, queryText, 24),
         fetchPaperStats(fetcher).catch(() => null),
       ])
-      setPapers(listRes.papers ?? [])
+      const loadedPapers = listRes.papers ?? []
+      setPapers(loadedPapers)
       if (statsRes) setPaperStats(statsRes)
+
+      if (loadedPapers.length > 0) {
+        const ids = loadedPapers.map(p => p.id)
+        const cached = await fetchPaperZhCache(ids, fetcher)
+          .catch((): NexusPaperZhCacheResponse => ({ translations: {} }))
+        if (Object.keys(cached.translations).length > 0) {
+          setZhById(prev => ({ ...prev, ...cached.translations }))
+        }
+        const uncached = loadedPapers.filter(
+          p => !cached.translations[p.id] && !hasCjkText(p.abstract) && !attemptedTranslateRef.current.has(p.id),
+        )
+        if (uncached.length > 0) {
+          void translateBatch(uncached)
+        }
+      }
     } catch {
       setPapers([])
     } finally {
       setPapersLoading(false)
     }
-  }, [fetcher])
+  }, [fetcher, translateBatch])
 
   const loadAlerts = useCallback(async () => {
     setPapersLoading(true)
@@ -268,6 +322,31 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
       setPaperDetailsById(prev => ({
         ...prev,
         [paperId]: { loading: false, error: err instanceof Error ? err.message : String(err) },
+      }))
+    }
+  }
+
+  const handleGenerateDigest = async (paperId: string): Promise<void> => {
+    const current = paperDetailsById[paperId]
+    if (current?.generatingDigest) return
+    setPaperDetailsById(prev => ({
+      ...prev,
+      [paperId]: { ...(prev[paperId] ?? { loading: false }), generatingDigest: true },
+    }))
+    try {
+      const digest = await generatePaperDigest(paperId, fetcher)
+      setPaperDetailsById(prev => ({
+        ...prev,
+        [paperId]: { ...(prev[paperId] ?? { loading: false }), generatingDigest: false, digest },
+      }))
+    } catch (err) {
+      setPaperDetailsById(prev => ({
+        ...prev,
+        [paperId]: {
+          ...(prev[paperId] ?? { loading: false }),
+          generatingDigest: false,
+          error: err instanceof Error ? err.message : String(err),
+        },
       }))
     }
   }
@@ -450,6 +529,17 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
                 <button type="submit" className={css.btn} disabled={!arxivImport.trim()}>
                   {t('papers.importButton')}
                 </button>
+                <button
+                  type="button"
+                  className={css.btn}
+                  disabled={translatingBatch || papers.length === 0}
+                  onClick={() => {
+                    const next = papers.filter(p => !zhById[p.id] && !hasCjkText(p.abstract))
+                    void translateBatch(next)
+                  }}
+                >
+                  {translatingBatch ? t('papers.translating') : t('papers.translatePage')}
+                </button>
               </form>
             )}
 
@@ -460,18 +550,28 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
                   const isOpen = expandedPaperId === paper.id
                   const detailState = paperDetailsById[paper.id]
                   const detailPaper = detailState?.detail ?? paper
+                  const zhEntry = zhById[paper.id]
+                  const showOriginal = Boolean(showOriginalById[paper.id])
+                  const displayTitle = (!showOriginal && (zhEntry?.titleZh || paper.title_zh)) || paper.title
+                  const displayAbstract = (!showOriginal && zhEntry?.abstractZh) || detailPaper.abstract || paper.abstract
+                  const hasZh = Boolean(zhEntry?.abstractZh)
+                  const digestContent = detailState?.digest?.record?.digest
+
                   return (
                     <article key={paper.id} className={css.card}>
                       <div className={css.cardHeader}>
-                        <div>
-                          <h3 className={css.cardTitle}>{paper.title}</h3>
+                        <div className={css.cardMain}>
+                          <h3 className={css.cardTitle}>{displayTitle}</h3>
+                          {!showOriginal && (zhEntry?.titleZh || paper.title_zh) && displayTitle !== paper.title && (
+                            <div className={css.meta}>{paper.title}</div>
+                          )}
                           <div className={css.meta}>
                             {paper.id}
                             {paper.year ? ` · ${String(paper.year)}` : ''}
                             {paper.authors?.length ? ` · ${paper.authors.slice(0, 3).join(', ')}` : ''}
                           </div>
                         </div>
-                        <div className={css.headerActions}>
+                        <div className={css.cardActions}>
                           <button
                             type="button"
                             className={css.btn}
@@ -488,25 +588,70 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
                           </button>
                         </div>
                       </div>
-                      {paper.abstract && !isOpen && <p className={css.excerpt}>{paper.abstract}</p>}
+                      {displayAbstract && !isOpen && <p className={css.excerpt}>{displayAbstract}</p>}
                       {isOpen && (
                         <div className={css.detailDrawer}>
                           {detailState?.loading && <span className={css.meta}>{t('papers.detailLoading')}</span>}
                           {detailState?.error && <span className={css.meta}>{detailState.error}</span>}
-                          {detailPaper.abstract && <p className={css.fullAbstract}>{detailPaper.abstract}</p>}
+                          {displayAbstract && <p className={css.fullAbstract}>{displayAbstract}</p>}
                           <div className={css.badgeRow}>
+                            {hasZh && (
+                              <span className={clsx(css.pill, css.pillOk)}>{t('papers.zhBadge')}</span>
+                            )}
+                            {hasZh ? (
+                              <button
+                                type="button"
+                                className={css.btn}
+                                onClick={() => setShowOriginalById(prev => ({ ...prev, [paper.id]: !showOriginal }))}
+                              >
+                                {showOriginal ? t('papers.showChinese') : t('papers.showOriginal')}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className={css.btn}
+                                disabled={translatingBatch}
+                                onClick={() => { void translateBatch([detailPaper]) }}
+                              >
+                                {translatingBatch ? t('papers.translating') : t('papers.translateOne')}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className={css.btn}
+                              disabled={Boolean(detailState?.generatingDigest)}
+                              onClick={() => { void handleGenerateDigest(paper.id) }}
+                            >
+                              {detailState?.generatingDigest ? t('papers.genDigestLoading') : t('papers.genDigestBtn')}
+                            </button>
                             {detailPaper.categories?.slice(0, 5).map(cat => (
                               <span key={cat} className={css.toolTag}>{cat}</span>
                             ))}
-                            <span className={clsx(css.pill, detailState?.digest?.record ? css.pillOk : '')}>
-                              {detailState?.digest?.record ? t('papers.digestReady') : t('papers.digestNone')}
-                            </span>
                             {detailPaper.url && (
                               <a className={css.btn} href={detailPaper.url} target="_blank" rel="noreferrer">
                                 {t('papers.openArxiv')}
                               </a>
                             )}
                           </div>
+                          {digestContent && (
+                            <div className={css.digestBox}>
+                              {digestContent.tldr && (
+                                <p><strong>{t('papers.digestTldr')}：</strong>{digestContent.tldr}</p>
+                              )}
+                              {digestContent.problem && (
+                                <p><strong>{t('papers.digestProblem')}：</strong>{digestContent.problem}</p>
+                              )}
+                              {digestContent.method && (
+                                <p><strong>{t('papers.digestMethod')}：</strong>{digestContent.method}</p>
+                              )}
+                              {digestContent.findings && digestContent.findings.length > 0 && (
+                                <p>
+                                  <strong>{t('papers.digestFindings')}：</strong>
+                                  {digestContent.findings.slice(0, 3).map(f => f.claim).filter(Boolean).join('；')}
+                                </p>
+                              )}
+                            </div>
+                          )}
                         </div>
                       )}
                     </article>
@@ -520,7 +665,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
                 : alerts.map(alert => (
                   <article key={alert.id} className={css.card}>
                     <div className={css.cardHeader}>
-                      <div>
+                      <div className={css.cardMain}>
                         <h3 className={css.cardTitle}>{alert.title}</h3>
                         <div className={css.meta}>
                           {alert.id}
@@ -528,13 +673,15 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
                           {alert.analysis?.relevance ? ` · ${alert.analysis.relevance}` : ''}
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        className={clsx(css.btn, css.btnPrimary)}
-                        onClick={() => onStartChat(t('papers.promptTemplate', { title: alert.title, id: alert.id }))}
-                      >
-                        {t('papers.askInChat')}
-                      </button>
+                      <div className={css.cardActions}>
+                        <button
+                          type="button"
+                          className={clsx(css.btn, css.btnPrimary)}
+                          onClick={() => onStartChat(t('papers.promptTemplate', { title: alert.title, id: alert.id }))}
+                        >
+                          {t('papers.askInChat')}
+                        </button>
+                      </div>
                     </div>
                     {alert.analysis?.note && <p className={css.excerpt}>{alert.analysis.note}</p>}
                   </article>
@@ -575,7 +722,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
                 return (
                   <article key={ms.id} className={css.card}>
                     <div className={css.cardHeader}>
-                      <div>
+                      <div className={css.cardMain}>
                         <h3 className={css.cardTitle}>{ms.title}</h3>
                         <span className={css.meta}>
                           {t('studio.manuscriptMeta', {
@@ -585,7 +732,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
                           })}
                         </span>
                       </div>
-                      <div className={css.headerActions}>
+                      <div className={css.cardActions}>
                         <button
                           type="button"
                           className={css.btn}

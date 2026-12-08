@@ -2,6 +2,8 @@
 import {
   NEXUS_API_PREFIX_ROUTE,
   NEXUS_MCP_RECONNECT_ROUTE,
+  NEXUS_PAPERS_TRANSLATE_ROUTE,
+  NEXUS_PAPERS_ZH_CACHE_ROUTE,
   NEXUS_STATUS_ROUTE,
   type NexusBridgeStatus,
   type NexusGpuClusterOverviewResponse,
@@ -18,6 +20,8 @@ import {
   type NexusPaperItem,
   type NexusPapersResponse,
   type NexusPaperStatsResponse,
+  type NexusPaperTranslateItem,
+  type NexusPaperZhCacheResponse,
   type NexusProactiveReportsResponse,
   type NexusQuotaOverviewResponse,
 } from '@nexus/dsh-host-nexus-bridge/shared'
@@ -194,4 +198,47 @@ export async function reconnectMcp(fetcher: Fetcher = fetch): Promise<NexusMcpSt
     headers: { accept: 'application/json' },
   })
   return readJson<NexusMcpStatus>(res)
+}
+
+export async function fetchPaperZhCache(
+  ids: readonly string[],
+  fetcher: Fetcher = fetch,
+): Promise<NexusPaperZhCacheResponse> {
+  if (ids.length === 0) return { translations: {} }
+  const params = new URLSearchParams({ ids: ids.join(',') })
+  const res = await fetcher(`${NEXUS_PAPERS_ZH_CACHE_ROUTE}?${params.toString()}`, {
+    headers: { accept: 'application/json' },
+  })
+  return readJson<NexusPaperZhCacheResponse>(res)
+}
+
+export async function translatePapersToZh(
+  items: readonly NexusPaperTranslateItem[],
+  fetcher: Fetcher = fetch,
+): Promise<NexusPaperZhCacheResponse> {
+  if (items.length === 0) return { translations: {} }
+  const res = await fetcher(NEXUS_PAPERS_TRANSLATE_ROUTE, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ items }),
+  })
+  return readJson<NexusPaperZhCacheResponse>(res)
+}
+
+export async function generatePaperDigest(
+  paperId: string,
+  fetcher: Fetcher = fetch,
+): Promise<NexusPaperDigestResponse> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/papers/${encodeURIComponent(paperId)}/digest`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({}),
+  })
+  return readJson<NexusPaperDigestResponse>(res)
 }

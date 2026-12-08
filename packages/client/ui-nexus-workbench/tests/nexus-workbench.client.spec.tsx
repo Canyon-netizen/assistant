@@ -112,8 +112,30 @@ describe('ui-nexus-workbench plugin', () => {
       if (url.startsWith('nexus/api/papers/stats')) {
         return jsonResponse({ status: 'ok', papers: 200, chunks: 14493, with_fulltext: 0, body_grades: { body: 199 } })
       }
+      if (url.startsWith('nexus/papers/zh-cache')) {
+        return jsonResponse({
+          translations: {
+            '2612.06726v1': {
+              id: '2612.06726v1',
+              titleZh: 'AWE-bench：评测智能体修改模型权重可靠性',
+              abstractZh: '中文摘要：本文提出面向权重编辑的评测基准。',
+              translatedAt: '2026-12-08T07:00:00Z',
+            },
+          },
+        })
+      }
       if (url === 'nexus/api/papers/2612.06726v1/digest') {
-        return jsonResponse({ status: 'ok', paper_id: '2612.06726v1', record: { summary: 'ok' } })
+        return jsonResponse({
+          status: 'ok',
+          paper_id: '2612.06726v1',
+          record: {
+            digest: {
+              tldr: '一句话：验证权重编辑稳定性。',
+              problem: '现有评测缺少严格数值门禁。',
+              method: '在沙盒内核中进行无梯度权重编辑。',
+            },
+          },
+        })
       }
       if (url === 'nexus/api/papers/2612.06726v1') {
         return jsonResponse({
@@ -191,15 +213,20 @@ describe('ui-nexus-workbench plugin', () => {
     )
 
     await waitFor(() => {
-      expect(view.getByText('AWE-bench')).toBeTruthy()
+      expect(view.getByText('AWE-bench：评测智能体修改模型权重可靠性')).toBeTruthy()
       expect(view.getByText(/199 篇正文已索引/)).toBeTruthy()
+      expect(view.getByText('中文摘要：本文提出面向权重编辑的评测基准。')).toBeTruthy()
     })
 
-    // Expand paper detail drawer
+    // Expand paper detail drawer: shows Chinese digest and allows toggling to English original
     fireEvent.click(view.getByText('展开详情与摘要'))
     await waitFor(() => {
+      expect(view.getByText('一句话：验证权重编辑稳定性。')).toBeTruthy()
+      expect(view.getByText('查看英文原文')).toBeTruthy()
+    })
+    fireEvent.click(view.getByText('查看英文原文'))
+    await waitFor(() => {
       expect(view.getByText('Full detailed abstract.')).toBeTruthy()
-      expect(view.getByText('已缓存精读摘要')).toBeTruthy()
     })
 
     fireEvent.click(view.getByText('在对话中精读'))

@@ -23,15 +23,33 @@ import {
 import {
   NEXUS_API_PREFIX_PATH,
   NEXUS_MCP_RECONNECT_PATH,
+  NEXUS_PAPERS_TRANSLATE_PATH,
+  NEXUS_PAPERS_ZH_CACHE_PATH,
   NEXUS_STATUS_PATH,
   type NexusBackendHealth,
   type NexusBridgeStatus,
   type NexusPaperStatsResponse,
+  type NexusPaperTranslateItem,
 } from './shared.ts'
+import {
+  readZhCacheEntries,
+  translatePapersToZh,
+  type HostLlmLike,
+  type ZhTranslateRoute,
+} from './zh-cache.ts'
 
 export * from './shared.ts'
 export { validateLoopbackBackendUrl, resolveAllowedBackendPath, forwardLoopbackRequest, NexusBackendOfflineError } from './proxy.ts'
 export { NexusMcpBridge, resolveAssistantEnvironment, NEXUS_MCP_SERVER_NAME } from './mcp-bridge.ts'
+export {
+  computeSourceHash,
+  isAlreadyChinese,
+  readZhCacheEntries,
+  translatePapersToZh,
+  writeZhCacheEntries,
+  type HostLlmLike,
+  type ZhTranslateRoute,
+} from './zh-cache.ts'
 
 /** Cordis function-plugin name. */
 export const name = 'nexus-bridge'
@@ -136,6 +154,22 @@ async function probeBackendHealth(backendUrl: URL): Promise<NexusBackendHealth> 
   }
 }
 
+function resolveTranslationRoute(ctx: Context): ZhTranslateRoute | undefined {
+  const cliProviders = ctx.get('nexusCliLlm')?.getSnapshot() ?? []
+  const codex = cliProviders.find(p => p.id === 'codex-cli' && p.ready)
+  if (codex) {
+    return { provider: 'codex-cli', model: codex.defaultModel || 'gpt-6.2-sol' }
+  }
+  const llm = ctx.get('llm') as { hasProvider?: (provider: string) => boolean } | undefined
+  if (llm?.hasProvider?.('deepseek-official')) {
+    return { provider: 'deepseek-official', model: 'deepseek-chat' }
+  }
+  if (llm?.hasProvider?.('deepseek-account')) {
+    return { provider: 'deepseek-account', model: 'deepseek-chat' }
+  }
+  return undefined
+}
+
 /** Register owner-only loopback proxy routes and optional managed MCP bridge. */
 export function apply(ctx: Context, config: Config): void {
   const backendUrl = validateLoopbackBackendUrl(config.backendUrl)
@@ -195,6 +229,89 @@ export function apply(ctx: Context, config: Config): void {
       sendJson(res, 200, status)
     },
   }), `nexus-bridge: POST ${NEXUS_MCP_RECONNECT_PATH}`)
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    auth: 'required',
+    path: NEXUS_PAPERS_ZH_CACHE_PATH,
+    handler: (req, res, peer) => {
+      if (peer?.principal.kind !== 'owner') {
+        sendJson(res, 403, { code: 'forbidden', message: 'owner access required' })
+        return
+      }
+      if (req.method !== 'GET') {
+        res.statusCode = 405
+        res.setHeader('allow', 'GET')
+        res.end()
+        return
+      }
+      const parsedUrl = new URL(String(req.url ?? '/'), 'http://localhost')
+      const idsParam = parsedUrl.searchParams.get('ids') ?? ''
+      const ids = idsParam.split(',').map(s => s.trim()).filter(Boolean).slice(0, 64)
+      sendJson(res, 200, { translations: readZhCacheEntries(ids) })
+    },
+  }), `nexus-bridge: GET ${NEXUS_PAPERS_ZH_CACHE_PATH}`)
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    auth: 'required',
+    path: NEXUS_PAPERS_TRANSLATE_PATH,
+    handler: async (req, res, peer) => {
+      if (peer?.principal.kind !== 'owner') {
+        sendJson(res, 403, { code: 'forbidden', message: 'owner access required' })
+        return
+      }
+      if (req.method !== 'POST') {
+        res.statusCode = 405
+        res.setHeader('allow', 'POST')
+        res.end()
+        return
+      }
+      const bodyText = await readBoundedBody(req)
+      if (bodyText === null) {
+        sendJson(res, 413, { code: 'payload-too-large', message: 'request body exceeded 64 KiB' })
+        return
+      }
+      let parsed: { items?: unknown }
+      try {
+        parsed = (bodyText ? JSON.parse(bodyText) : {}) as { items?: unknown }
+      } catch {
+        sendJson(res, 400, { code: 'invalid-json', message: 'invalid JSON body' })
+        return
+      }
+      const rawItems = Array.isArray(parsed.items) ? parsed.items : []
+      const items: NexusPaperTranslateItem[] = []
+      for (const entry of rawItems.slice(0, 8)) {
+        if (!entry || typeof entry !== 'object') continue
+        const rec = entry as { id?: unknown; title?: unknown; abstract?: unknown }
+        const id = typeof rec.id === 'string' ? rec.id.trim() : ''
+        const title = typeof rec.title === 'string' ? rec.title.trim() : ''
+        const abstract = typeof rec.abstract === 'string' ? rec.abstract.trim() : ''
+        if (id && (title || abstract)) {
+          items.push({ id, title, abstract })
+        }
+      }
+      if (items.length === 0) {
+        sendJson(res, 200, { translations: {} })
+        return
+      }
+      const llm = ctx.get('llm') as HostLlmLike | undefined
+      const route = resolveTranslationRoute(ctx)
+      if (!llm || !route) {
+        sendJson(res, 503, { code: 'llm-unavailable', message: 'no translation model route available' })
+        return
+      }
+      try {
+        const translations = await translatePapersToZh(llm, route, items)
+        sendJson(res, 200, { translations })
+      } catch (error) {
+        sendJson(res, 502, {
+          code: 'translate-failed',
+          message: error instanceof Error ? error.message : String(error),
+        })
+      }
+    },
+  }), `nexus-bridge: POST ${NEXUS_PAPERS_TRANSLATE_PATH}`)
 
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',

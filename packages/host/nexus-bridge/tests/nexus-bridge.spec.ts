@@ -1,11 +1,17 @@
+import { mkdtempSync, rmSync } from 'node:fs'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   apply,
   Config,
+  readZhCacheEntries,
   resolveAllowedBackendPath,
+  translatePapersToZh,
   validateLoopbackBackendUrl,
+  type HostLlmLike,
 } from '../src/index.ts'
 import {
   NEXUS_API_PREFIX_PATH,
@@ -134,6 +140,10 @@ describe('nexus-bridge security and proxy routes', () => {
       ok: true,
       targetPath: '/api/papers/2612.06726v1/digest',
     })
+    expect(resolveAllowedBackendPath('POST', '/papers/2612.06726v1/digest')).toEqual({
+      ok: true,
+      targetPath: '/api/papers/2612.06726v1/digest',
+    })
     expect(resolveAllowedBackendPath('GET', '/paper-studio/manuscripts')).toEqual({
       ok: true,
       targetPath: '/api/paper-studio/manuscripts',
@@ -210,5 +220,45 @@ describe('nexus-bridge security and proxy routes', () => {
     const offlineProxy = await invokeRoute(proxyRoute, `${NEXUS_API_PREFIX_PATH}/papers`, 'GET', 'owner')
     expect(offlineProxy.status).toBe(503)
     expect(JSON.parse(offlineProxy.body)).toMatchObject({ code: 'backend-offline' })
+  })
+
+  it('translates English abstracts once, persists to disk cache, and skips already-Chinese entries', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'nexus-zh-cache-test-'))
+    cleanups.push(async () => rmSync(dir, { recursive: true, force: true }))
+    const cacheFile = path.join(dir, 'zh-cache.json')
+
+    let llmCalls = 0
+    const mockLlm: HostLlmLike = {
+      async *stream() {
+        llmCalls += 1
+        yield {
+          type: 'text-delta',
+          text: JSON.stringify([
+            {
+              id: '2612.06788v1',
+              title_zh: 'RESPOND：基于大语言模型智能体的人口与自然灾害仿真平台',
+              abstract_zh: '气候变化正在引发更频繁且更严重的灾害，使人口与基础设施面临风险。',
+            },
+          ]),
+        }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    }
+
+    const items = [
+      { id: '2612.06788v1', title: 'RESPOND', abstract: 'Climate change is driving more frequent and severe disasters.' },
+      { id: 'zh-native', title: '中文论文', abstract: '本文提出一种面向科研场景的高效多智能体推理与知识检索方法。' },
+    ]
+    const first = await translatePapersToZh(mockLlm, { provider: 'codex-cli', model: 'gpt-6.2-sol' }, items, cacheFile)
+    expect(llmCalls).toBe(1)
+    expect(first['2612.06788v1']?.abstractZh).toContain('气候变化正在引发')
+    expect(first['zh-native']?.abstractZh).toContain('本文提出一种')
+
+    const second = await translatePapersToZh(mockLlm, { provider: 'codex-cli', model: 'gpt-6.2-sol' }, items.slice(0, 1), cacheFile)
+    expect(llmCalls).toBe(1)
+    expect(second['2612.06788v1']?.titleZh).toContain('RESPOND')
+
+    const diskRead = readZhCacheEntries(['2612.06788v1'], cacheFile)
+    expect(diskRead['2612.06788v1']?.abstractZh).toContain('气候变化正在引发')
   })
 })
