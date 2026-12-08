@@ -477,6 +477,27 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
             </div>
 
             <article className={css.card}>
+              <h3 className={css.cardTitle}>{t('cli.title')}</h3>
+              <p className={css.meta} style={{ margin: 0 }}>{t('cli.desc')}</p>
+              <div className={css.cardGrid}>
+                {(bridgeStatus?.cliProviders ?? []).map(item => (
+                  <div key={item.id} className={css.card}>
+                    <div className={css.cardHeader}>
+                      <strong className={css.cardTitle}>{item.displayName}</strong>
+                      <span className={clsx(css.pill, item.ready ? css.pillOk : css.pillOff)}>
+                        {item.ready
+                          ? t('cli.ready', { count: String(item.modelsCount) })
+                          : t('cli.notInstalled')}
+                      </span>
+                    </div>
+                    {item.accountSummary && <span className={css.meta}>{item.accountSummary}</span>}
+                    {item.note && <span className={css.meta}>{item.note}</span>}
+                  </div>
+                ))}
+              </div>
+            </article>
+
+            <article className={css.card}>
               <h3 className={css.cardTitle}>{t('bridge.toolsTitle')}</h3>
               <div className={css.toolTags}>
                 {(bridgeStatus?.mcp.toolNames ?? []).map(tool => (

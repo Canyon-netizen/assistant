@@ -719,6 +719,7 @@
     { "path": "./packages/host/authentication-desktop" },
     { "path": "./packages/host/open-in-app" },
     { "path": "./packages/host/nexus-bridge" },
+    { "path": "./packages/llm/llm-cli" },
     { "path": "./packages/host/plugin-inventory" },
     { "path": "./packages/boot/plugin-manager" },
     { "path": "./packages/boot/plugin-market" },

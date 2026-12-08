@@ -71,9 +71,22 @@ export interface NexusMcpStatus {
   readonly detail?: string | undefined
 }
 
+export interface NexusCliProviderInfo {
+  readonly id: string
+  readonly displayName: string
+  readonly installed: boolean
+  readonly binary?: string | undefined
+  readonly ready: boolean
+  readonly accountSummary?: string | undefined
+  readonly modelsCount: number
+  readonly defaultModel: string
+  readonly note?: string | undefined
+}
+
 export interface NexusBridgeStatus {
   readonly backend: NexusBackendHealth
   readonly mcp: NexusMcpStatus
+  readonly cliProviders?: readonly NexusCliProviderInfo[] | undefined
   readonly checkedAt: string
 }
 

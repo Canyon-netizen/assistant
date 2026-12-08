@@ -14,6 +14,11 @@
 
 # ── surface-specific values the base deliberately omits ─────────────────────
 
+- id: agent-default-model
+  config:
+    provider: !!js "process.env.NEXUS_DEFAULT_PROVIDER || ((process.getBuiltinModule('node:fs').existsSync('/opt/homebrew/bin/codex') || process.getBuiltinModule('node:fs').existsSync('/usr/local/bin/codex')) ? 'codex-cli' : 'deepseek-official')"
+    model: !!js "process.env.NEXUS_DEFAULT_MODEL || ((process.getBuiltinModule('node:fs').existsSync('/opt/homebrew/bin/codex') || process.getBuiltinModule('node:fs').existsSync('/usr/local/bin/codex')) ? 'gpt-6.2-sol' : 'deepseek-flash')"
+
 - id: system-prompt
   config:
     personaPrefix: >-
@@ -84,6 +89,9 @@
 
     - id: nexus-bridge
       name: '@nexus/dsh-host-nexus-bridge'
+
+    - id: llm-cli
+      name: '@nexus/dsh-llm-cli'
 
     - id: ui-file-actions
       name: '@deepseek-ai/dsh-client-ui-file-actions'

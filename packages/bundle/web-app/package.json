@@ -90,6 +90,7 @@
     "@nexus/dsh-client-ui-brand": "workspace:*",
     "@nexus/dsh-client-ui-nexus-workbench": "workspace:*",
     "@nexus/dsh-host-nexus-bridge": "workspace:*",
+    "@nexus/dsh-llm-cli": "workspace:*",
     "@deepseek-ai/dsh-client-ui-chat": "workspace:*",
     "@deepseek-ai/dsh-client-ui-commands": "workspace:*",
     "@deepseek-ai/dsh-client-ui-connector-account": "workspace:*",

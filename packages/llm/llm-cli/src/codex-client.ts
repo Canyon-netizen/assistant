@@ -1,0 +1,557 @@
+import { spawn, type ChildProcess } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { GenerateOptions, StreamChunk, TokenUsage, ToolCallId } from '@deepseek-ai/dsh-llm'
+import { appendLoopbackNoProxy } from './detect.ts'
+import {
+  extractSystemAndTranscript,
+  extractTrailingToolResults,
+  toCodexDynamicTools,
+} from './transcript.ts'
+
+export interface JsonRpcMessage {
+  readonly id?: number | string
+  readonly method?: string
+  readonly params?: Record<string, unknown>
+  readonly result?: Record<string, unknown>
+  readonly error?: { readonly code?: number; readonly message?: string }
+}
+
+/**
+ * Newline-delimited JSON-RPC 2.0 subprocess wrapper for `codex app-server`.
+ * Uses an isolated temp working directory and an async message queue.
+ */
+export class JsonRpcLineProcess {
+  readonly tempDir: string
+  private readonly child: ChildProcess
+  private readonly queue: Array<JsonRpcMessage | null> = []
+  private readonly waiters: Array<(msg: JsonRpcMessage | null) => void> = []
+  private closed = false
+  private nextId = 0
+
+  constructor(binary: string, args: readonly string[], envOverrides?: Record<string, string>) {
+    this.tempDir = mkdtempSync(path.join(os.tmpdir(), 'nexus-cli-'))
+    this.child = spawn(binary, [...args], {
+      cwd: this.tempDir,
+      env: {
+        ...process.env,
+        NO_PROXY: appendLoopbackNoProxy(process.env.NO_PROXY),
+        no_proxy: appendLoopbackNoProxy(process.env.no_proxy),
+        ...envOverrides,
+      },
+      stdio: ['pipe', 'pipe', 'ignore'],
+    })
+    let buffer = ''
+    this.child.stdout?.on('data', (chunk: Buffer) => {
+      buffer += chunk.toString('utf8')
+      let newlineIdx = buffer.indexOf('\n')
+      while (newlineIdx !== -1) {
+        const line = buffer.slice(0, newlineIdx).trim()
+        buffer = buffer.slice(newlineIdx + 1)
+        if (line.length > 0) {
+          try {
+            const parsed = JSON.parse(line) as JsonRpcMessage
+            if (typeof parsed === 'object' && parsed !== null) this.push(parsed)
+          } catch { /* ignore malformed stdout lines */ }
+        }
+        newlineIdx = buffer.indexOf('\n')
+      }
+    })
+    this.child.on('exit', () => this.push(null))
+    this.child.on('error', () => this.push(null))
+  }
+
+  private push(msg: JsonRpcMessage | null): void {
+    const waiter = this.waiters.shift()
+    if (waiter !== undefined) {
+      waiter(msg)
+      return
+    }
+    this.queue.push(msg)
+  }
+
+  send(payload: Record<string, unknown>): void {
+    if (this.closed || !this.child.stdin || this.child.stdin.destroyed) return
+    this.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...payload })}\n`)
+  }
+
+  nextMessage(deadlineMs: number, signal?: AbortSignal): Promise<JsonRpcMessage | null> {
+    if (this.queue.length > 0) {
+      return Promise.resolve(this.queue.shift() ?? null)
+    }
+    if (this.closed) return Promise.resolve(null)
+    if (signal?.aborted) return Promise.resolve(null)
+
+    return new Promise((resolve) => {
+      const remaining = Math.max(1, deadlineMs - Date.now())
+      let settled = false
+      const finish = (msg: JsonRpcMessage | null): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', onAbort)
+        const idx = this.waiters.indexOf(onMessage)
+        if (idx >= 0) this.waiters.splice(idx, 1)
+        resolve(msg)
+      }
+      const onMessage = (msg: JsonRpcMessage | null): void => finish(msg)
+      const onAbort = (): void => finish(null)
+      const timer = setTimeout(() => finish(null), remaining)
+      this.waiters.push(onMessage)
+      signal?.addEventListener('abort', onAbort, { once: true })
+    })
+  }
+
+  async request(
+    method: string,
+    params: Record<string, unknown>,
+    deadlineMs: number,
+    signal?: AbortSignal,
+    deferred?: JsonRpcMessage[],
+  ): Promise<Record<string, unknown>> {
+    this.nextId += 1
+    const id = this.nextId
+    this.send({ id, method, params })
+    while (Date.now() < deadlineMs && !signal?.aborted) {
+      const msg = await this.nextMessage(deadlineMs, signal)
+      if (msg === null) break
+      if (msg.method === undefined && msg.id === id) {
+        if (msg.error) {
+          throw new Error(msg.error.message || `Codex ${method} failed`)
+        }
+        return msg.result ?? {}
+      }
+      if (deferred !== undefined && msg.method !== undefined && (msg.id === undefined || msg.method === 'item/tool/call')) {
+        deferred.push(msg)
+      } else if (msg.method !== undefined && msg.id !== undefined) {
+        this.denyServerRequest(msg)
+      }
+    }
+    throw new Error(`Codex ${method} timed out or disconnected`)
+  }
+
+  denyServerRequest(msg: JsonRpcMessage): void {
+    if (msg.id === undefined) return
+    if (msg.method === 'item/commandExecution/requestApproval' || msg.method === 'item/fileChange/requestApproval') {
+      this.send({ id: msg.id, result: { decision: 'decline' } })
+      return
+    }
+    this.send({ id: msg.id, error: { code: -32601, message: 'unauthorized' } })
+  }
+
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    while (this.waiters.length > 0) {
+      this.waiters.shift()?.(null)
+    }
+    if (this.child.exitCode === null && this.child.signalCode === null) {
+      try { this.child.kill('SIGTERM') } catch { /* ignore */ }
+      const forceTimer = setTimeout(() => {
+        if (this.child.exitCode === null && this.child.signalCode === null) {
+          try { this.child.kill('SIGKILL') } catch { /* ignore */ }
+        }
+      }, 1000)
+      forceTimer.unref()
+    }
+    try { rmSync(this.tempDir, { recursive: true, force: true }) } catch { /* ignore */ }
+  }
+}
+
+export interface CodexProbeResult {
+  readonly accountType?: string | undefined
+  readonly planType?: string | undefined
+  readonly models: readonly string[]
+}
+
+/**
+ * Query local `codex app-server` for account plan type (never email/token)
+ * and available model IDs via `model/list`.
+ */
+export async function readCodexAccountAndModels(
+  binary: string,
+  timeoutMs = 8000,
+): Promise<CodexProbeResult> {
+  const proc = new JsonRpcLineProcess(binary, ['app-server', '--listen', 'stdio://'])
+  const deadline = Date.now() + timeoutMs
+  try {
+    await proc.request('initialize', {
+      clientInfo: { name: 'nexus-dsh', version: '1.0' },
+      capabilities: { experimentalApi: true },
+    }, deadline)
+    proc.send({ method: 'initialized' })
+
+    let accountType: string | undefined
+    let planType: string | undefined
+    try {
+      const acctRes = await proc.request('account/read', { refreshToken: false }, deadline)
+      const acct = acctRes.account as { type?: unknown; planType?: unknown } | undefined
+      if (acct && typeof acct.type === 'string') accountType = acct.type
+      if (acct && typeof acct.planType === 'string') planType = acct.planType
+    } catch { /* account/read optional */ }
+
+    const models: string[] = []
+    const seenCursors = new Set<string>()
+    let cursor: string | undefined
+    while (Date.now() < deadline) {
+      const listRes = await proc.request('model/list', cursor ? { cursor } : {}, deadline)
+      const data = Array.isArray(listRes.data) ? listRes.data : []
+      for (const entry of data) {
+        if (entry && typeof entry === 'object') {
+          const item = entry as { id?: unknown; model?: unknown }
+          const id = typeof item.id === 'string' ? item.id : (typeof item.model === 'string' ? item.model : '')
+          if (id.length > 0 && !models.includes(id)) models.push(id)
+        }
+      }
+      const nextCursor = typeof listRes.nextCursor === 'string' ? listRes.nextCursor : ''
+      if (!nextCursor || seenCursors.has(nextCursor)) break
+      seenCursors.add(nextCursor)
+      cursor = nextCursor
+    }
+    return { accountType, planType, models }
+  } finally {
+    proc.close()
+  }
+}
+
+interface PendingToolCall {
+  readonly requestId: number | string
+  readonly callId: string
+}
+
+interface SuspendedCodexTurn {
+  readonly proc: JsonRpcLineProcess
+  readonly threadId: string
+  readonly turnId: string
+  readonly deadlineMs: number
+  readonly pendingRequests: Map<string, PendingToolCall>
+  readonly deferred: JsonRpcMessage[]
+  blockIndex: number
+  lastActivityAt: number
+}
+
+function parseTokenUsage(payload: unknown): TokenUsage | undefined {
+  if (!payload || typeof payload !== 'object') return undefined
+  const stats = payload as { total?: Record<string, unknown>; last?: Record<string, unknown> }
+  const counts = stats.total ?? stats.last
+  if (!counts || typeof counts !== 'object') return undefined
+  const rawInput = typeof counts.inputTokens === 'number' ? counts.inputTokens : 0
+  const cached = typeof counts.cachedInputTokens === 'number' ? counts.cachedInputTokens : 0
+  const outputTokens = typeof counts.outputTokens === 'number' ? counts.outputTokens : 0
+  const reasoningTokens = typeof counts.reasoningOutputTokens === 'number' ? counts.reasoningOutputTokens : 0
+  const totalTokens = typeof counts.totalTokens === 'number' ? counts.totalTokens : rawInput + outputTokens
+  return {
+    inputTokens: Math.max(0, rawInput - cached),
+    outputTokens,
+    totalTokens,
+    ...(cached > 0 ? { cacheReadTokens: cached } : {}),
+    ...(reasoningTokens > 0 ? { reasoningTokens } : {}),
+  }
+}
+
+function mapEffort(effort: string | undefined): string | undefined {
+  if (!effort) return undefined
+  if (effort === 'max') return 'xhigh'
+  if (effort === 'low' || effort === 'medium' || effort === 'high' || effort === 'xhigh') return effort
+  return undefined
+}
+
+/**
+ * Manages live `codex app-server` turns, including suspending on `item/tool/call`
+ * so DSH can run tools (including Nexus MCP tools) and resuming the exact turn
+ * when DSH calls `stream()` back with the trailing `ToolResultMessage`s.
+ */
+export class CodexLiveSessionManager {
+  private readonly pendingByCallId = new Map<string, SuspendedCodexTurn>()
+  private readonly reapTimer: ReturnType<typeof setInterval>
+
+  constructor() {
+    this.reapTimer = setInterval(() => this.reapExpired(), 60_000)
+    this.reapTimer.unref()
+  }
+
+  private reapExpired(): void {
+    const cutoff = Date.now() - 5 * 60_000
+    for (const [callId, turn] of this.pendingByCallId) {
+      if (turn.lastActivityAt < cutoff) {
+        this.cleanupTurn(turn)
+        this.pendingByCallId.delete(callId)
+      }
+    }
+  }
+
+  private cleanupTurn(turn: SuspendedCodexTurn): void {
+    for (const id of turn.pendingRequests.keys()) {
+      this.pendingByCallId.delete(id)
+    }
+    turn.pendingRequests.clear()
+    turn.proc.close()
+  }
+
+  disposeAll(): void {
+    clearInterval(this.reapTimer)
+    const turns = new Set(this.pendingByCallId.values())
+    this.pendingByCallId.clear()
+    for (const turn of turns) turn.proc.close()
+  }
+
+  async *streamTurn(
+    binary: string,
+    options: GenerateOptions,
+    timeoutMs: number,
+  ): AsyncGenerator<StreamChunk> {
+    const trailingTools = extractTrailingToolResults(options.messages)
+    let turn: SuspendedCodexTurn | undefined
+
+    for (const item of trailingTools) {
+      const found = this.pendingByCallId.get(item.callId)
+      if (found) {
+        turn = found
+        break
+      }
+    }
+
+    if (turn !== undefined) {
+      turn.lastActivityAt = Date.now()
+      for (const item of trailingTools) {
+        const req = turn.pendingRequests.get(item.callId)
+        if (!req) continue
+        turn.pendingRequests.delete(item.callId)
+        this.pendingByCallId.delete(item.callId)
+        turn.proc.send({
+          id: req.requestId,
+          result: {
+            success: !item.isError,
+            contentItems: [{ type: 'inputText', text: item.text || '(empty)' }],
+          },
+        })
+      }
+    } else {
+      const deadlineMs = Date.now() + timeoutMs
+      const proc = new JsonRpcLineProcess(binary, ['app-server', '--listen', 'stdio://'])
+      const { systemPrompt, userPrompt } = extractSystemAndTranscript(options)
+      const dynamicTools = toCodexDynamicTools(options.tools)
+      const threadParams: Record<string, unknown> = {
+        ephemeral: true,
+        approvalPolicy: 'never',
+        sandbox: 'read-only',
+        baseInstructions: systemPrompt,
+      }
+      if (options.model) threadParams.model = options.model
+      if (dynamicTools.length > 0) threadParams.dynamicTools = dynamicTools
+
+      try {
+        await proc.request('initialize', {
+          clientInfo: { name: 'nexus-dsh', version: '1.0' },
+          capabilities: { experimentalApi: true },
+        }, deadlineMs, options.signal)
+        proc.send({ method: 'initialized' })
+
+        const threadRes = await proc.request('thread/start', threadParams, deadlineMs, options.signal)
+        const threadObj = threadRes.thread as { id?: unknown } | undefined
+        const threadId = typeof threadObj?.id === 'string' ? threadObj.id : ''
+        if (!threadId) throw new Error('Codex did not return thread id')
+
+        const turnParams: Record<string, unknown> = {
+          threadId,
+          input: [{ type: 'text', text: userPrompt }],
+          summary: 'auto',
+        }
+        const effort = mapEffort(options.reasoningEffort ? String(options.reasoningEffort) : undefined)
+        if (effort) turnParams.effort = effort
+
+        const deferred: JsonRpcMessage[] = []
+        const turnRes = await proc.request('turn/start', turnParams, deadlineMs, options.signal, deferred)
+        const turnObj = turnRes.turn as { id?: unknown } | undefined
+        const turnId = typeof turnObj?.id === 'string' ? turnObj.id : ''
+        if (!turnId) throw new Error('Codex did not return turn id')
+
+        turn = {
+          proc,
+          threadId,
+          turnId,
+          deadlineMs,
+          pendingRequests: new Map(),
+          deferred,
+          blockIndex: 0,
+          lastActivityAt: Date.now(),
+        }
+      } catch (err) {
+        proc.close()
+        yield {
+          type: 'finish',
+          reason: {
+            kind: 'error',
+            failure: { code: 'PROVIDER_ERROR', message: err instanceof Error ? err.message : String(err) },
+          },
+        }
+        return
+      }
+    }
+
+    let openKind: 'reasoning' | 'text' | null = null
+    let openIndex = -1
+    let openText = ''
+    let emittedText = false
+    let latestUsage: TokenUsage | undefined
+    let suspended = false
+
+    const closeOpenBlock = (): StreamChunk | null => {
+      if (openKind === null) return null
+      const block = openKind === 'reasoning'
+        ? { type: 'reasoning' as const, text: openText }
+        : { type: 'text' as const, text: openText }
+      const chunk: StreamChunk = { type: 'block-end', index: openIndex, block }
+      openKind = null
+      openText = ''
+      return chunk
+    }
+
+    try {
+      while (!options.signal?.aborted) {
+        const msg = turn.deferred.length > 0
+          ? (turn.deferred.shift() ?? null)
+          : await turn.proc.nextMessage(turn.deadlineMs, options.signal)
+        if (msg === null) {
+          if (options.signal?.aborted) {
+            turn.proc.send({ id: 999_999, method: 'turn/interrupt', params: { threadId: turn.threadId, turnId: turn.turnId } })
+            const closed = closeOpenBlock()
+            if (closed) yield closed
+            yield {
+              type: 'finish',
+              reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'Codex request aborted' } },
+            }
+            return
+          }
+          const closed = closeOpenBlock()
+          if (closed) yield closed
+          yield {
+            type: 'finish',
+            reason: { kind: 'error', failure: { code: 'PROVIDER_ERROR', message: 'Codex App Server disconnected' } },
+          }
+          return
+        }
+
+        const method = msg.method
+        const params = msg.params ?? {}
+        if (msg.id !== undefined && method !== undefined) {
+          if (method === 'item/tool/call') {
+            const closed = closeOpenBlock()
+            if (closed) yield closed
+            const callId = typeof params.callId === 'string' && params.callId.length > 0
+              ? params.callId
+              : `codex_call_${String(msg.id)}`
+            const toolName = typeof params.tool === 'string' ? params.tool : 'unknown'
+            const argsStr = typeof params.arguments === 'string'
+              ? params.arguments
+              : JSON.stringify(params.arguments ?? {})
+            const toolIdx = turn.blockIndex++
+            const brandedId = brandString<ToolCallId>(callId)
+            yield { type: 'block-start', index: toolIdx, blockType: 'tool-call' }
+            yield { type: 'tool-call-delta', index: toolIdx, id: brandedId, name: toolName, argumentsDelta: argsStr }
+            yield {
+              type: 'block-end',
+              index: toolIdx,
+              block: { type: 'tool-call', id: brandedId, name: toolName, arguments: argsStr },
+            }
+            turn.pendingRequests.set(callId, { requestId: msg.id, callId })
+            this.pendingByCallId.set(callId, turn)
+            turn.lastActivityAt = Date.now()
+            suspended = true
+            if (latestUsage) yield { type: 'usage', usage: latestUsage }
+            yield { type: 'finish', reason: { kind: 'tool-calls' } }
+            return
+          }
+          turn.proc.denyServerRequest(msg)
+          continue
+        }
+
+        if (method === 'item/reasoning/summaryTextDelta' || method === 'item/reasoning/textDelta') {
+          const delta = typeof params.delta === 'string' ? params.delta : ''
+          if (delta.length === 0) continue
+          if (openKind !== 'reasoning') {
+            const closed = closeOpenBlock()
+            if (closed) yield closed
+            openKind = 'reasoning'
+            openIndex = turn.blockIndex++
+            openText = ''
+            yield { type: 'block-start', index: openIndex, blockType: 'reasoning' }
+          }
+          openText += delta
+          yield { type: 'reasoning-delta', index: openIndex, text: delta }
+          continue
+        }
+
+        if (method === 'item/agentMessage/delta') {
+          const delta = typeof params.delta === 'string' ? params.delta : ''
+          if (delta.length === 0) continue
+          if (openKind !== 'text') {
+            const closed = closeOpenBlock()
+            if (closed) yield closed
+            openKind = 'text'
+            openIndex = turn.blockIndex++
+            openText = ''
+            yield { type: 'block-start', index: openIndex, blockType: 'text' }
+          }
+          emittedText = true
+          openText += delta
+          yield { type: 'text-delta', index: openIndex, text: delta }
+          continue
+        }
+
+        if (method === 'thread/tokenUsage/updated') {
+          latestUsage = parseTokenUsage(params.tokenUsage) ?? latestUsage
+          continue
+        }
+
+        if (method === 'turn/completed') {
+          const turnObj = (params.turn ?? {}) as { status?: unknown; error?: { message?: unknown }; items?: unknown[] }
+          const status = typeof turnObj.status === 'string' ? turnObj.status : ''
+          if (status === 'interrupted' || status === 'cancelled') {
+            const closed = closeOpenBlock()
+            if (closed) yield closed
+            yield {
+              type: 'finish',
+              reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'Codex turn interrupted' } },
+            }
+            return
+          }
+          if (status !== 'completed' || turnObj.error) {
+            const closed = closeOpenBlock()
+            if (closed) yield closed
+            const errMsg = typeof turnObj.error?.message === 'string' ? turnObj.error.message : 'Codex turn failed'
+            yield {
+              type: 'finish',
+              reason: { kind: 'error', failure: { code: 'PROVIDER_ERROR', message: errMsg } },
+            }
+            return
+          }
+          if (!emittedText && Array.isArray(turnObj.items)) {
+            for (const item of turnObj.items) {
+              if (item && typeof item === 'object' && (item as { type?: unknown }).type === 'agentMessage') {
+                const txt = (item as { text?: unknown }).text
+                if (typeof txt === 'string' && txt.length > 0) {
+                  const idx = turn.blockIndex++
+                  yield { type: 'block-start', index: idx, blockType: 'text' }
+                  yield { type: 'text-delta', index: idx, text: txt }
+                  yield { type: 'block-end', index: idx, block: { type: 'text', text: txt } }
+                }
+              }
+            }
+          }
+          const closed = closeOpenBlock()
+          if (closed) yield closed
+          if (latestUsage) yield { type: 'usage', usage: latestUsage }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+          return
+        }
+      }
+    } finally {
+      if (!suspended) {
+        this.cleanupTurn(turn)
+      }
+    }
+  }
+}

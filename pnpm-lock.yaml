@@ -3888,6 +3888,9 @@ importers:
       '@nexus/dsh-host-nexus-bridge':
         specifier: workspace:*
         version: link:../../host/nexus-bridge
+      '@nexus/dsh-llm-cli':
+        specifier: workspace:*
+        version: link:../../llm/llm-cli
       commander:
         specifier: ^15.0.0
         version: 15.0.0
@@ -6017,6 +6020,9 @@ importers:
       '@deepseek-ai/dsh-client-ui-renderer':
         specifier: workspace:*
         version: link:../ui-renderer
+      '@deepseek-ai/dsh-client-ui-settings-models':
+        specifier: workspace:*
+        version: link:../ui-settings-models
       '@deepseek-ai/dsh-client-ui-sidebar':
         specifier: workspace:*
         version: link:../ui-sidebar
@@ -17180,6 +17186,9 @@ importers:
       '@deepseek-ai/dsh-typert-protocol':
         specifier: workspace:*
         version: link:../../typert/protocol
+      '@nexus/dsh-llm-cli':
+        specifier: workspace:*
+        version: link:../../llm/llm-cli
 
   packages/host/open-in-app:
     dependencies:
@@ -17757,6 +17766,22 @@ importers:
       '@deepseek-ai/dsh-package-manifest':
         specifier: workspace:*
         version: link:../../util/package-manifest
+
+  packages/llm/llm-cli:
+    dependencies:
+      '@deepseek-ai/dsh-brand':
+        specifier: workspace:*
+        version: link:../../util/brand
+      '@deepseek-ai/dsh-llm':
+        specifier: workspace:*
+        version: link:../llm
+      '@deepseek-ai/schemastery':
+        specifier: link:../../../vendor/schemastery
+        version: link:../../../vendor/schemastery
+    devDependencies:
+      '@deepseek-ai/cordis':
+        specifier: workspace:~
+        version: link:../../../vendor/cordis
 
   packages/llm/llm-deepseek:
     dependencies:

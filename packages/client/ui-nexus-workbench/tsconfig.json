@@ -27,6 +27,9 @@
       "path": "../ui-renderer"
     },
     {
+      "path": "../ui-settings-models"
+    },
+    {
       "path": "../ui-sidebar"
     },
     {

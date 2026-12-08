@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apply, inject, NEXUS_WORKBENCH_PANEL_ID } from '../src/client/index.ts'
+import { CliModelsFooter } from '../src/client/CliModelsFooter.tsx'
 import { NexusWorkbenchPage } from '../src/client/NexusWorkbenchPage.tsx'
 import { en, zh } from '../src/client/locales.ts'
 import { apply as hostApply } from '../src/index.ts'
@@ -40,6 +41,7 @@ describe('ui-nexus-workbench plugin', () => {
       children: {
         main: { kind: 'keyed', scope: 'root' },
         'sidebar.panellist': { kind: 'list', scope: 'root' },
+        'settings.models.footer': { kind: 'list', scope: 'root' },
       },
     } as never, () => null)
 
@@ -69,9 +71,29 @@ describe('ui-nexus-workbench plugin', () => {
     expect(mainEntries).toHaveLength(1)
     expect(mainEntries[0]?.options.key).toBe(NEXUS_WORKBENCH_PANEL_ID)
 
+    const footerEntries = slots.entries('settings.models.footer')
+    expect(footerEntries).toHaveLength(1)
+    expect(footerEntries[0]?.options.id).toBe('nexus-cli-providers')
+
+    const footerView = render(
+      <CliModelsFooter
+        fetcher={vi.fn(async () => jsonResponse({
+          backend: { reachable: true, url: 'http://127.0.0.1:7860' },
+          mcp: { serverName: 'nexus_research', state: 'connected', toolsCount: 17, toolNames: [] },
+          cliProviders: [{ id: 'codex-cli', displayName: 'Codex CLI (本机订阅)', installed: true, ready: true, modelsCount: 8, defaultModel: 'gpt-6.2-sol' }],
+          checkedAt: '2026-12-08T00:00:00Z',
+        }))}
+        t={t as never}
+      />,
+    )
+    await waitFor(() => {
+      expect(footerView.getByText('Codex CLI (本机订阅)')).toBeTruthy()
+    })
+
     await plugin.dispose()
     expect(slots.entries('sidebar.panellist')).toHaveLength(0)
     expect(slots.entries('main')).toHaveLength(0)
+    expect(slots.entries('settings.models.footer')).toHaveLength(0)
   })
 
   it('renders papers, supports chat handoff, and never auto-probes GPU on tab switch', async () => {

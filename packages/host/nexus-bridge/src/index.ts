@@ -11,6 +11,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type McpServerManager from '@deepseek-ai/dsh-mcp-manager'
+import type {} from '@nexus/dsh-llm-cli'
 import z from '@deepseek-ai/schemastery'
 import { NexusMcpBridge } from './mcp-bridge.ts'
 import {
@@ -160,9 +161,11 @@ export function apply(ctx: Context, config: Config): void {
         return
       }
       const backend = await probeBackendHealth(backendUrl)
+      const cliProviders = ctx.get('nexusCliLlm')?.getSnapshot()
       const payload: NexusBridgeStatus = {
         backend,
         mcp: mcpBridge.getStatus(),
+        ...(cliProviders === undefined ? {} : { cliProviders }),
         checkedAt: new Date().toISOString(),
       }
       sendJson(res, 200, payload)

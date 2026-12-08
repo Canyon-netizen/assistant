@@ -9,8 +9,10 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
+import type {} from '@deepseek-ai/dsh-client-ui-settings-models/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
+import { CliModelsFooter, type CliModelsFooterInjected } from './CliModelsFooter.tsx'
 import { NexusWorkbenchIcon } from './NexusWorkbenchIcon.tsx'
 import { NexusWorkbenchPage, type NexusWorkbenchInjected } from './NexusWorkbenchPage.tsx'
 import { en, NS, zh, type NexusWorkbenchKey } from './locales.ts'
@@ -49,4 +51,12 @@ export function apply(ctx: ClientContext): void {
     locale: NS,
     label: () => t('panel'),
   }, NexusWorkbenchIcon))
+
+  ctx.slots.inject('settings.models.footer', () => ctx.slots.register({
+    name: 'settings.models.footer',
+    id: 'nexus-cli-providers',
+    order: 0,
+    locale: NS,
+    inject: (): CliModelsFooterInjected => ({}),
+  }, CliModelsFooter))
 }

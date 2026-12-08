@@ -25,6 +25,9 @@
     },
     {
       "path": "../../mcp/mcp-client"
+    },
+    {
+      "path": "../../llm/llm-cli"
     }
   ]
 }
