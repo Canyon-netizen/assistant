@@ -435,4 +435,95 @@ describe('ui-nexus-workbench plugin', () => {
     expect(normalizeEscapedMarkdownParens('PartPO \\(2611.29213v1\\)')).toBe('PartPO (2611.29213v1)')
     expect(normalizeEscapedMarkdownParens('keep \\\\(escaped\\\\) slash')).toBe('keep \\\\(escaped\\\\) slash')
   })
+
+  it('keeps zh and en locale dictionaries in strict 1:1 key parity', () => {
+    expect(Object.keys(zh).sort()).toEqual(Object.keys(en).sort())
+  })
+
+  it('renders Phase 3 orchestration, knowledge assets, budget/efficiency, and studio extras', async () => {
+    const calls: Array<{ url: string; method: string; body?: string | undefined }> = []
+    const fetcher = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      calls.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined })
+
+      if (url === 'nexus/status') {
+        return jsonResponse({
+          backend: { reachable: true, url: 'http://127.0.0.1:7860', papersCount: 430 },
+          mcp: { serverName: 'nexus_research', state: 'connected', toolsCount: 17, toolNames: [] },
+          checkedAt: '2026-12-08T12:00:00Z',
+        })
+      }
+      if (url.startsWith('nexus/api/papers/stats')) return jsonResponse({ status: 'ok', papers: 430, chunks: 1000, with_fulltext: 50 })
+      if (url.startsWith('nexus/api/papers/duplicates')) return jsonResponse({ status: 'ok', groups: [], total_groups: 0, scanned_papers: 430 })
+      if (url.startsWith('nexus/api/papers?')) return jsonResponse({ status: 'ok', papers: [] })
+      if (url === 'nexus/api/superagent/overview') {
+        return jsonResponse({
+          status: 'ok',
+          tasks: [{ id: 't1', title: 'Audit World Model', status: 'running' }],
+          approvals: [{ id: 'ap1', tool: 'run_command', reason: 'Approve benchmark run' }],
+        })
+      }
+      if (url === 'nexus/api/academic/prompts') {
+        return jsonResponse({
+          status: 'ok',
+          profiles: [{ id: 'neurips_reviewer', title: 'NeurIPS Reviewer', prompt: 'Review this paper critically.' }],
+        })
+      }
+      if (url === 'nexus/api/personal-memory' && method === 'GET') {
+        return jsonResponse({ status: 'ok', enabled: true, auto_record: true, facts: { target_venue: 'NeurIPS 2026' } })
+      }
+      if (url === 'nexus/api/personal-memory/facts' && method === 'DELETE') {
+        return jsonResponse({ status: 'ok', enabled: true, auto_record: true, facts: {} })
+      }
+      if (url === 'nexus/api/runtime/budget/status') {
+        return jsonResponse({
+          provider_chain: [{ provider: 'codex-cli', model: 'gpt-6.2-sol' }],
+          circuit_states: {},
+          health: { 'codex-cli': { quota_state: 'available', circuit_open: false } },
+        })
+      }
+      if (url.startsWith('nexus/api/efficiency/summary')) {
+        return jsonResponse({ status: 'ok', efficiency_score: 92, total_tokens: 12000, recommendations: [] })
+      }
+      if (url === 'nexus/api/quota-center/overview') return jsonResponse({ status: 'ok', pools: [] })
+      return jsonResponse({ status: 'ok', items: [], templates: [], manuscripts: [], reports: [], connectors: {}, projects: [] })
+    })
+
+    const view = render(
+      <NexusWorkbenchPage
+        onStartChat={vi.fn()}
+        fetcher={fetcher}
+        t={t as never}
+      />,
+    )
+
+    // Orchestration tab
+    fireEvent.click(view.getByText('编排与审批'))
+    await waitFor(() => {
+      expect(view.getByText('Audit World Model')).toBeTruthy()
+      expect(view.getByText('Approve benchmark run')).toBeTruthy()
+    })
+
+    // Knowledge Assets tab + Personal Memory DELETE with JSON body
+    fireEvent.click(view.getByText('知识资产库'))
+    await waitFor(() => {
+      expect(view.getByText('NeurIPS Reviewer')).toBeTruthy()
+    })
+    fireEvent.click(view.getByText('个人长期记忆'))
+    await waitFor(() => {
+      expect(view.getByText('target_venue')).toBeTruthy()
+    })
+    fireEvent.click(view.getByText('删除'))
+    await waitFor(() => {
+      expect(calls.some(c => c.url === 'nexus/api/personal-memory/facts' && c.method === 'DELETE' && c.body === '{"key":"target_venue"}')).toBe(true)
+    })
+
+    // Quota tab renders BudgetEfficiencySection
+    fireEvent.click(view.getByText('配额指挥中心'))
+    await waitFor(() => {
+      expect(view.getByText('预算接力链与 Token 效率')).toBeTruthy()
+      expect(view.getByText(/Token 效率评分：92/)).toBeTruthy()
+    })
+  })
 })

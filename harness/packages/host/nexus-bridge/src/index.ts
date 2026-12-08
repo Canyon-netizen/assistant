@@ -339,10 +339,10 @@ export function apply(ctx: Context, config: Config): void {
         return
       }
       let bodyText: string | undefined
-      if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
+      if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
         const read = await readBoundedBody(req)
         if (read === null) {
-          sendJson(res, 413, { code: 'payload-too-large', message: 'request body exceeded 64 KiB' })
+          sendJson(res, 413, { code: 'payload-too-large', message: 'request body exceeded 512 KiB' })
           return
         }
         bodyText = read

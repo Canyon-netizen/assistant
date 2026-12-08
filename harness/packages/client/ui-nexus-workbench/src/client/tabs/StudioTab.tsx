@@ -31,6 +31,7 @@ import {
   updateManuscript,
   type Fetcher,
 } from '../api.ts'
+import { StudioWritingExtras } from './StudioWritingExtras.tsx'
 import css from '../NexusWorkbenchPage.module.css'
 
 export interface StudioTabProps {
@@ -442,6 +443,8 @@ export function StudioTab({ fetcher, onStartChat, onOpenImTab, t }: StudioTabPro
           ))}
         </div>
       </article>
+
+      <StudioWritingExtras fetcher={fetcher} t={t} />
     </section>
   )
 }

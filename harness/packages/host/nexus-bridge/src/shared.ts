@@ -587,3 +587,217 @@ export interface NexusImConnectorsStatusResponse {
   readonly status: string
   readonly connectors: Readonly<Record<string, NexusImConnectorState>>
 }
+
+// ── Phase 3: Orchestration, Knowledge Assets, Budget/Efficiency & Writing Extras ──
+
+export interface NexusSuperAgentTaskItem {
+  readonly id: string
+  readonly title?: string
+  readonly status?: string
+  readonly channel?: string
+  readonly project_id?: string
+  readonly thread_id?: string
+  readonly created_at?: string
+  readonly updated_at?: string
+  readonly summary?: string
+}
+
+export interface NexusSuperAgentApprovalItem {
+  readonly id: string
+  readonly task_id?: string
+  readonly reason?: string
+  readonly status?: string
+  readonly created_at?: string
+  readonly tool?: string
+  readonly command?: string
+}
+
+export interface NexusSuperAgentOverviewResponse {
+  readonly status: string
+  readonly active_tasks?: number
+  readonly pending_approvals?: number
+  readonly completed_tasks?: number
+  readonly tasks?: readonly NexusSuperAgentTaskItem[]
+  readonly approvals?: readonly NexusSuperAgentApprovalItem[]
+}
+
+export interface NexusPermissionsPolicy {
+  readonly default_mode: string
+  readonly enforce_workspace_boundary: boolean
+  readonly background_readonly: boolean
+  readonly allow_commands?: readonly string[]
+  readonly deny_commands?: readonly string[]
+  readonly always_allowed_tools?: readonly string[]
+}
+
+export interface NexusPermissionsPolicyResponse {
+  readonly status: string
+  readonly policy: NexusPermissionsPolicy
+  readonly modes: readonly string[]
+  readonly hard_redlines?: readonly { readonly id: string; readonly reason: string }[]
+  readonly pending_approvals?: readonly unknown[]
+  readonly recent_audit?: readonly { readonly ts?: string; readonly action?: string; readonly decision?: string; readonly detail?: string }[]
+}
+
+export interface NexusSubagentItem {
+  readonly id: string
+  readonly name: string
+  readonly role?: string
+  readonly provider?: string
+  readonly model?: string
+  readonly execution_mode?: string
+  readonly archived?: boolean
+}
+
+export interface NexusSubagentSquadItem {
+  readonly id: string
+  readonly name: string
+  readonly description?: string
+  readonly member_ids?: readonly string[]
+}
+
+export interface NexusSubagentRunItem {
+  readonly id: string
+  readonly target_id?: string
+  readonly target_name?: string
+  readonly kind?: string
+  readonly status?: string
+  readonly created_at?: string
+}
+
+export interface NexusSubagentsOverviewResponse {
+  readonly status: string
+  readonly agents: readonly NexusSubagentItem[]
+  readonly squads: readonly NexusSubagentSquadItem[]
+  readonly runs: readonly NexusSubagentRunItem[]
+  readonly providers?: readonly string[]
+}
+
+export interface NexusWorkflowSummaryItem {
+  readonly name: string
+  readonly title?: string
+  readonly description?: string
+  readonly steps?: number
+}
+
+export interface NexusWorkflowRunItem {
+  readonly run_id: string
+  readonly workflow?: string
+  readonly status?: string
+  readonly created_at?: string
+  readonly awaiting_approval?: boolean
+}
+
+export interface NexusAcademicProfileItem {
+  readonly id: string
+  readonly name?: string
+  readonly title?: string
+  readonly description?: string
+  readonly prompt?: string
+  readonly tags?: readonly string[]
+}
+
+export interface NexusAcademicPromptsResponse {
+  readonly status: string
+  readonly profiles: readonly NexusAcademicProfileItem[]
+  readonly agent_skills?: readonly {
+    readonly name: string
+    readonly installed_in_mcode?: boolean
+    readonly installed_in_claude?: boolean
+    readonly installed_in_codex?: boolean
+  }[]
+}
+
+export interface NexusFormatTemplateItem {
+  readonly id: string
+  readonly name?: string
+  readonly title?: string
+  readonly description?: string
+  readonly venue?: string
+  readonly presets?: readonly string[]
+}
+
+export interface NexusPersonalMemoryResponse {
+  readonly status: string
+  readonly enabled: boolean
+  readonly auto_record: boolean
+  readonly facts: Readonly<Record<string, string>>
+  readonly count?: number
+}
+
+export interface NexusBudgetStatusResponse {
+  readonly provider_chain: readonly { readonly provider: string; readonly model?: string }[]
+  readonly circuit_states: Readonly<Record<string, { readonly tripped_until_iso?: string; readonly remaining_s?: number; readonly failures?: number }>>
+  readonly provider_quotas?: readonly { readonly provider: string; readonly remaining_tokens?: number; readonly reset_due?: boolean }[]
+  readonly health?: Readonly<Record<string, { readonly quota_state: string; readonly circuit_open: boolean }>>
+  readonly active_budget_policy?: Readonly<Record<string, unknown>>
+}
+
+export interface NexusEfficiencySummaryResponse {
+  readonly status?: string
+  readonly days?: number
+  readonly efficiency_score?: number
+  readonly total_tokens?: number
+  readonly recommendations?: readonly { readonly id?: string; readonly title?: string; readonly detail?: string; readonly savings_hint?: string }[]
+}
+
+export interface NexusSubmissionCheckItem {
+  readonly id: string
+  readonly venue?: string
+  readonly created_at?: string
+  readonly report?: string
+  readonly summary?: string
+}
+
+export interface NexusRebuttalEntryItem {
+  readonly id: string
+  readonly reviewer?: string
+  readonly comment?: string
+  readonly response?: string
+  readonly status?: string
+  readonly linked_task_id?: string
+}
+
+export interface NexusRebuttalDocItem {
+  readonly id: string
+  readonly title?: string
+  readonly venue?: string
+  readonly created_at?: string
+  readonly items?: readonly NexusRebuttalEntryItem[]
+}
+
+export interface NexusPaperDuplicateGroup {
+  readonly kind: string
+  readonly key: string
+  readonly evidence: string
+  readonly papers: readonly {
+    readonly paper_id: string
+    readonly title: string
+    readonly source?: string
+    readonly year?: number | string | null
+  }[]
+}
+
+export interface NexusPaperDuplicatesResponse {
+  readonly status: string
+  readonly groups: readonly NexusPaperDuplicateGroup[]
+  readonly total_groups: number
+  readonly scanned_papers: number
+  readonly truncated?: boolean
+  readonly note?: string
+}
+
+export interface NexusFigureAdviseResponse {
+  readonly recommended_chart?: string
+  readonly chart_options?: readonly string[]
+  readonly warnings?: readonly string[]
+  readonly rationale?: string
+  readonly width_in?: number
+}
+
+export interface NexusFigureRenderResponse {
+  readonly figure_id: string
+  readonly download_urls: { readonly svg?: string; readonly pdf?: string; readonly py?: string }
+  readonly svg?: string
+  readonly caption?: string
+}

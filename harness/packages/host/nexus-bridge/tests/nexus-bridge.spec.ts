@@ -92,6 +92,7 @@ async function invokeRoute(
   url: string,
   method: string,
   principalKind: 'owner' | 'guest',
+  bodyText?: string,
 ): Promise<{ status: number; body: string }> {
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
@@ -100,7 +101,12 @@ async function invokeRoute(
     server.listen(0, '127.0.0.1', () => {
       const addr = server.address()
       const port = typeof addr === 'object' && addr !== null ? addr.port : 0
-      const req = http.request({ hostname: '127.0.0.1', port, path: url, method }, (res) => {
+      const headers: Record<string, string> = {}
+      if (bodyText !== undefined) {
+        headers['content-type'] = 'application/json'
+        headers['content-length'] = String(Buffer.byteLength(bodyText))
+      }
+      const req = http.request({ hostname: '127.0.0.1', port, path: url, method, headers }, (res) => {
         const chunks: Buffer[] = []
         res.on('data', (c: Buffer) => chunks.push(c))
         res.on('end', () => {
@@ -109,6 +115,7 @@ async function invokeRoute(
           server.close(() => resolve({ status, body }))
         })
       })
+      if (bodyText !== undefined) req.write(bodyText)
       req.end()
     })
   })
@@ -361,5 +368,69 @@ describe('nexus-bridge security and proxy routes', () => {
     } finally {
       if (prevDir !== undefined) process.env.NEXUS_ASSISTANT_DIR = prevDir
     }
+  })
+
+  it('allows Phase 3 orchestration, assets, budget, and figure routes while forwarding DELETE JSON body', async () => {
+    const allowed: Array<[string, string, string]> = [
+      ['GET', '/superagent/overview', '/api/superagent/overview'],
+      ['POST', '/superagent/dispatch', '/api/superagent/dispatch'],
+      ['POST', '/superagent/approvals/ap-1/decide', '/api/superagent/approvals/ap-1/decide'],
+      ['GET', '/permissions/policy', '/api/permissions/policy'],
+      ['PUT', '/permissions/policy', '/api/permissions/policy'],
+      ['POST', '/permissions/evaluate', '/api/permissions/evaluate'],
+      ['GET', '/subagents/overview', '/api/subagents/overview'],
+      ['POST', '/subagents/agents/ag-1/run', '/api/subagents/agents/ag-1/run'],
+      ['DELETE', '/subagents/agents/ag-1', '/api/subagents/agents/ag-1'],
+      ['GET', '/workflows', '/api/workflows'],
+      ['POST', '/workflows/literature_review/run', '/api/workflows/literature_review/run'],
+      ['GET', '/academic/prompts', '/api/academic/prompts'],
+      ['GET', '/format-templates', '/api/format-templates'],
+      ['POST', '/format-templates/neurips/preview', '/api/format-templates/neurips/preview'],
+      ['GET', '/personal-memory', '/api/personal-memory'],
+      ['PUT', '/personal-memory/facts', '/api/personal-memory/facts'],
+      ['DELETE', '/personal-memory/facts', '/api/personal-memory/facts'],
+      ['GET', '/runtime/budget/status', '/api/runtime/budget/status'],
+      ['POST', '/runtime/relay/simulate', '/api/runtime/relay/simulate'],
+      ['GET', '/efficiency/summary', '/api/efficiency/summary'],
+      ['GET', '/research-projects/p1/submission-checks', '/api/research-projects/p1/submission-checks'],
+      ['PATCH', '/research-projects/p1/rebuttals/r1/items/i1', '/api/research-projects/p1/rebuttals/r1/items/i1'],
+      ['POST', '/paper-studio/figures/render', '/api/paper-studio/figures/render'],
+      ['GET', '/paper-studio/figures/fig123.svg', '/api/paper-studio/figures/fig123.svg'],
+      ['GET', '/papers/duplicates', '/api/papers/duplicates'],
+      ['GET', '/papers/export.bib', '/api/papers/export.bib'],
+    ]
+    for (const [method, subPath, expected] of allowed) {
+      expect(resolveAllowedBackendPath(method, subPath)).toEqual({ ok: true, targetPath: expected })
+    }
+    expect(resolveAllowedBackendPath('DELETE', '/papers/stats').ok).toBe(false)
+    expect(resolveAllowedBackendPath('GET', '/paper-studio/figures/fig123.exe').ok).toBe(false)
+
+    // Verify DELETE JSON body forwarding through mounted proxy route
+    let receivedDeleteBody = ''
+    const deleteServer = http.createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', (c: Buffer) => chunks.push(c))
+      req.on('end', () => {
+        receivedDeleteBody = Buffer.concat(chunks).toString('utf8')
+        res.setHeader('content-type', 'application/json; charset=utf-8')
+        res.end(JSON.stringify({ status: 'ok', facts: {} }))
+      })
+    })
+    await new Promise<void>(resolve => deleteServer.listen(0, '127.0.0.1', () => resolve()))
+    cleanups.push(async () => new Promise<void>(resolve => deleteServer.close(() => resolve())))
+    const addr = deleteServer.address()
+    const port = typeof addr === 'object' && addr !== null ? addr.port : 0
+    const { routes, plugin } = await mountTestBridge(`http://127.0.0.1:${String(port)}`, '')
+    cleanups.push(async () => { await plugin.dispose() })
+    const proxyRoute = routes.find(r => r.path === NEXUS_API_PREFIX_PATH)!
+    const delRes = await invokeRoute(
+      proxyRoute,
+      `${NEXUS_API_PREFIX_PATH}/personal-memory/facts`,
+      'DELETE',
+      'owner',
+      JSON.stringify({ key: 'target_venue' }),
+    )
+    expect(delRes.status).toBe(200)
+    expect(JSON.parse(receivedDeleteBody)).toEqual({ key: 'target_venue' })
   })
 })
