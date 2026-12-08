@@ -11,6 +11,22 @@ from .agent_tools import (
     web_fetch,
     write_file,
 )
+from .compaction import (
+    COMPACTION_SCHEMA_VERSION,
+    DEFAULT_AUTO_COMPACT_RATIO,
+    DEFAULT_KEEP_RECENT_MESSAGES,
+    MIN_MESSAGES_TO_COMPACT,
+    build_compaction_summary,
+    estimate_tokens,
+    extract_last_turn_usage,
+    invalidate_compaction_if_needed,
+    invalidate_compaction_on_edit,
+    is_lock_active,
+    measure_session_context,
+    normalize_compaction_state,
+    project_messages_with_compaction,
+    select_compaction_split,
+)
 from .models import (
     ALLOWED_COMPOSER_TOOLBAR_IDS, ALLOWED_HOOK_ACTIONS, EXTENDED_WIDGET_TYPES, HARNESS_SCHEMA_VERSION,
     ISOLATION_RANK, WorkspaceUIConfig, ExecutionHarnessConfig, HarnessError, HarnessSecurityError,
@@ -36,4 +52,10 @@ __all__ = [
     "build_workspace_context_prompt", "prune_tool_results_in_messages",
     "read_file", "write_file", "edit_file", "glob_files", "grep_search",
     "run_command", "web_fetch", "todo_write",
+    "COMPACTION_SCHEMA_VERSION", "DEFAULT_AUTO_COMPACT_RATIO",
+    "DEFAULT_KEEP_RECENT_MESSAGES", "MIN_MESSAGES_TO_COMPACT",
+    "build_compaction_summary", "estimate_tokens", "extract_last_turn_usage",
+    "invalidate_compaction_if_needed", "invalidate_compaction_on_edit",
+    "is_lock_active", "measure_session_context", "normalize_compaction_state",
+    "project_messages_with_compaction", "select_compaction_split",
 ]

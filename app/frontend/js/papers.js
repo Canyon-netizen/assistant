@@ -811,9 +811,23 @@
     return '<svg class="papers-cmd-svg" viewBox="0 0 24 24" aria-hidden="true">' + paths + '</svg>';
   }
 
+  function buildBuiltinCommands() {
+    return [
+      {
+        kind: 'builtin_cmd',
+        name: 'compact',
+        category: 'tool',
+        desc: '非破坏性压缩前序上下文（可附聚焦说明）',
+        infoDesc: '非破坏性压缩前序上下文（可附聚焦说明，如 /compact 聚焦实验结论）',
+        infoState: 'ok',
+        icon: 'research',
+      },
+    ];
+  }
+
   function buildComposerTools() {
-    if (typeof document === 'undefined' || !document || !document.getElementById) return [];
-    var tools = [];
+    if (typeof document === 'undefined' || !document || !document.getElementById) return buildBuiltinCommands();
+    var tools = buildBuiltinCommands();
     var attachBtn = document.getElementById('btn-attach');
     if (attachBtn) {
       tools.push({

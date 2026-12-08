@@ -42,6 +42,7 @@
 /* ≥80%:整条转警示色 */
 .cu-ctx[data-state="tight"] { --cu-fill: var(--cu-alert); color: var(--cu-alert); }
 /* 满了:更重的警示(用 --error,深浅两套主题都有定义) */
+.cu-ctx[data-state="warn"]  { --cu-fill: #d97706; }
 .cu-ctx[data-state="full"] { --cu-fill: var(--error); color: var(--error); }
 .cu-ctx[data-state="full"] .cu-ctx-text { font-weight: 600; }
 /* 拿不到窗口大小 → 整条弱化,不假装有进度 */
@@ -202,9 +203,109 @@
   line-height: 1.55;
   color: var(--fg-dim);
 }
+.cu-pop[data-state="warn"]  { --cu-fill: #d97706; }
 .cu-pop[data-state="tight"] { --cu-fill: var(--cu-alert); }
 .cu-pop[data-state="full"] { --cu-fill: var(--error); }
 .cu-pop[data-state="full"] .cu-pop-pct { color: var(--error); }
+
+.cu-pop-actions {
+  border-top: 1px solid var(--border);
+  padding-top: 9px;
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cu-pop-focus-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: var(--fs-2xs);
+}
+.cu-pop-btn-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.cu-pop-btn {
+  flex: 1 1 auto;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: var(--fs-2xs);
+  cursor: pointer;
+}
+.cu-pop-btn:hover { background: var(--bg-hover); }
+.cu-pop-btn:disabled { opacity: 0.6; cursor: wait; }
+.cu-pop-btn--primary {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 500;
+}
+.cu-pop-action-status {
+  font-size: var(--fs-2xs);
+  color: var(--fg-dim);
+  min-height: 1em;
+}
+
+.compaction-banner {
+  margin: 10px 0 14px;
+  padding: 8px 12px;
+  border: 1px dashed var(--border-strong, var(--border));
+  border-radius: 8px;
+  background: var(--bg-subtle, rgba(128, 128, 128, 0.06));
+  font-size: var(--fs-xs);
+  color: var(--fg-dim);
+}
+.compaction-banner-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.compaction-banner-title {
+  flex: 1 1 auto;
+  font-weight: 500;
+  color: var(--fg);
+}
+.compaction-banner-restore {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: var(--fs-2xs);
+  cursor: pointer;
+}
+.compaction-banner-restore:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.compaction-banner-details {
+  margin-top: 6px;
+}
+.compaction-banner-details summary {
+  cursor: pointer;
+  color: var(--fg-faint);
+  font-size: var(--fs-2xs);
+}
+.compaction-banner-summary {
+  margin-top: 6px;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: var(--fs-2xs);
+  line-height: 1.5;
+}
 
 /* ── 联网搜索：composer 开关 + 结果块 ── */
 .composer-btn#web-search-toggle.on {

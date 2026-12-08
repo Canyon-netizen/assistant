@@ -453,9 +453,32 @@
                   <div class="cu-pop-group">
                     <div class="cu-pop-gtitle">会话信息</div>
                     <div class="cu-pop-row"><span>本次会话消息数</span><b id="ctx-pop-msgs">—</b></div>
+                    <div class="cu-pop-row" id="ctx-pop-compacted-row" hidden><span>已折叠历史消息</span><b id="ctx-pop-compacted">—</b></div>
                     <div class="cu-pop-row"><span>已用 tokens</span><b id="ctx-pop-used">—</b></div>
+                    <div class="cu-pop-row" id="ctx-pop-saved-row" hidden><span>压缩节省</span><b id="ctx-pop-saved">—</b></div>
                     <div class="cu-pop-row"><span>剩余 tokens</span><b id="ctx-pop-left">—</b></div>
                     <div class="cu-pop-row"><span>上下文窗口来源</span><b id="ctx-pop-src">—</b></div>
+                  </div>
+
+                  <div class="cu-pop-group" id="ctx-pop-usage-group" hidden>
+                    <div class="cu-pop-gtitle">上轮模型用量</div>
+                    <div class="cu-pop-row"><span>输入 / 输出</span><b id="ctx-pop-last-io">—</b></div>
+                    <div class="cu-pop-row"><span>缓存命中 / 推理</span><b id="ctx-pop-last-cache">—</b></div>
+                  </div>
+
+                  <div class="cu-pop-actions">
+                    <input type="text" class="cu-pop-focus-input" id="ctx-pop-compact-focus"
+                           placeholder="可选：聚焦保留内容（如代码改动/结论）"
+                           aria-label="压缩聚焦说明">
+                    <div class="cu-pop-btn-row">
+                      <button type="button" class="cu-pop-btn cu-pop-btn--primary" id="ctx-pop-compact-btn">
+                        压缩上下文 (/compact)
+                      </button>
+                      <button type="button" class="cu-pop-btn" id="ctx-pop-clear-compact-btn" hidden>
+                        恢复完整上下文
+                      </button>
+                    </div>
+                    <div class="cu-pop-action-status" id="ctx-pop-compact-status" aria-live="polite"></div>
                   </div>
 
                   <div class="cu-pop-group">

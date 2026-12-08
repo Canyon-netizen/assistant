@@ -235,6 +235,144 @@ def parse_slash_command(message: str) -> Optional[Tuple[str, str]]:
     return m.group(1), m.group(2).strip()
 
 
+def parse_compact_command(message: str) -> Optional[str]:
+    """解析 `/compact [focus]`；不是 `/compact` 命令时返回 None。"""
+    parsed = parse_slash_command(message)
+    if parsed is None:
+        return None
+    cmd_name, cmd_args = parsed
+    if cmd_name.lower() != "compact":
+        return None
+    return cmd_args
+
+
+def _invalidate_cli_sticky_session(session_id: str) -> None:
+    """在上下文压缩或恢复后重置对应的 CLI 粘性会话，防止旧上下文残留。"""
+    try:
+        from core.minimax_acp import invalidate_minimax_acp_session
+        invalidate_minimax_acp_session(str(session_id or ""))
+    except Exception:
+        pass
+
+
+def _build_compaction_reply_markdown(result: Dict[str, Any]) -> str:
+    if not result.get("compacted"):
+        reason = result.get("reason") or "当前会话消息较少，暂无需压缩"
+        return f"ℹ️ **上下文未压缩**：{reason}。"
+    cp = result.get("checkpoint") or {}
+    saved = int(cp.get("saved_tokens") or 0)
+    shadowed = int(cp.get("shadowed_count") or 0)
+    summary_tok = int(cp.get("summary_tokens") or 0)
+    mode_lbl = "模型摘要" if cp.get("mode") == "llm" else "结构化交接摘要"
+    preview = str(cp.get("summary") or "").strip()
+    if len(preview) > 800:
+        preview = preview[:799] + "…"
+    return (
+        f"✅ **已完成上下文压缩**（{mode_lbl}）：已将前 **{shadowed}** 条历史消息折叠为检查点"
+        f"（摘要约 `{summary_tok}` tokens，净节省约 `{saved}` tokens）。\n\n"
+        f"> 原始对话记录仍完整保存在本地，可随时在「上下文窗口」浮层点击「恢复完整上下文」撤销。\n\n"
+        f"{preview}"
+    )
+
+
+def compact_session_context(
+    session_id: str,
+    *,
+    focus: str = "",
+    trigger: str = "manual",
+    keep_recent: int = 4,
+) -> Dict[str, Any]:
+    """对指定会话执行非破坏性上下文压缩，并同步重置粘性 CLI 会话。"""
+    from datetime import datetime, timezone
+    from app.backend import config as cfg_mod
+    from core.harness.compaction import (
+        build_compaction_summary,
+        invalidate_compaction_if_needed,
+        project_messages_with_compaction,
+        select_compaction_split,
+    )
+
+    store = get_store()
+    acquired, session, err = store.acquire_compaction_lock(session_id)
+    if not acquired:
+        return {"status": "error" if session is None else "busy", "compacted": False,
+                "error": err or "无法获取压缩锁", "session": session}
+
+    committed = False
+    try:
+        invalidate_compaction_if_needed(session)
+        msgs = [m for m in (session.get("messages") or []) if isinstance(m, dict)]
+        if len(msgs) < 2:
+            return {
+                "status": "ok",
+                "compacted": False,
+                "reason": "当前会话不足 2 条消息，暂无需压缩",
+                "session": store.release_compaction_lock(session_id) or session,
+            }
+
+        settings = getattr(cfg_mod.config, "llm", None)
+        secrets = tuple(s for s in (getattr(settings, "llm_api_key", ""),) if s)
+        proj = project_messages_with_compaction(msgs, session.get("compaction"), known_secrets=secrets)
+        prior_summary = proj["summary_text"] if proj["compacted"] else ""
+        active_msgs = proj["active_messages"]
+        to_compact_rel, _recent, rel_split = select_compaction_split(active_msgs, keep_recent=keep_recent)
+        if not to_compact_rel:
+            return {
+                "status": "ok",
+                "compacted": False,
+                "reason": "未压缩窗口内消息过少，暂无需继续压缩",
+                "session": store.release_compaction_lock(session_id) or session,
+            }
+
+        shadowed_count = proj["shadowed_count"] + rel_split
+        client = None
+        try:
+            client, _ = build_governed_llm_client()
+        except Exception:
+            client = None
+
+        built = build_compaction_summary(
+            to_compact_rel,
+            client=client,
+            prior_summary=prior_summary,
+            focus=focus,
+            known_secrets=secrets,
+        )
+        checkpoint = {
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "shadowed_count": shadowed_count,
+            "summary": built["summary"],
+            "summary_tokens": built["summary_tokens"],
+            "shadowed_tokens": built["shadowed_tokens"],
+            "saved_tokens": built["saved_tokens"],
+            "mode": built["mode"],
+            "provider": built["provider"],
+            "model": built["model"],
+            "focus": built["focus"],
+            "trigger": trigger,
+        }
+        updated = store.commit_compaction(session_id, checkpoint)
+        if updated is None:
+            return {"status": "error", "compacted": False, "error": "保存压缩检查点失败", "session": session}
+        committed = True
+        _invalidate_cli_sticky_session(session_id)
+        return {
+            "status": "ok",
+            "compacted": True,
+            "checkpoint": checkpoint,
+            "session": updated,
+        }
+    except Exception as exc:
+        store.release_compaction_lock(session_id, error=str(exc))
+        return {"status": "error", "compacted": False, "error": f"上下文压缩失败: {type(exc).__name__}"}
+    finally:
+        if not committed:
+            try:
+                store.release_compaction_lock(session_id)
+            except Exception:
+                pass
+
+
 def _md_escape(text: Any) -> str:
     """转义会破坏 Markdown 表格/结构的字符。"""
     s = _flatten(text)
@@ -4183,6 +4321,7 @@ def iter_reply_deltas(
     enable_tools: bool = False,
     tool_context: Optional[Dict[str, Any]] = None,
     session_handoff: Optional[dict] = None,
+    session_compaction: Optional[dict] = None,
 ) -> Iterator[Dict[str, Any]]:
     """真流式：模型吐一段 yield 一段，**不等整段生成完**。
 
@@ -4226,7 +4365,8 @@ def iter_reply_deltas(
         "known_secrets": (getattr(settings, "llm_api_key", ""),),
     }
     composed = compose_chat_history_context(history, current_provider=configured_provider,
-                                            current_model=configured_model, **history_options)
+                                            current_model=configured_model, compaction=session_compaction,
+                                            **history_options)
     client, reason = build_governed_llm_client(
         handoff_context=_chat_relay_context(project_id, handoff_context=composed["relay_handoff"]),
     )
@@ -4243,7 +4383,8 @@ def iter_reply_deltas(
     actual_model = getattr(client, "active_model", "") or getattr(client, "model", "") or configured_model
     if (actual_provider, actual_model) != (configured_provider, configured_model):
         composed = compose_chat_history_context(history, current_provider=actual_provider,
-                                                current_model=actual_model, **history_options)
+                                                current_model=actual_model, compaction=session_compaction,
+                                                **history_options)
     lines = []
     for m in composed["recent_messages"]:
         role = m.get("role", "user")
@@ -4422,6 +4563,7 @@ def generate_reply_full(
     project_id: str = "",
     *,
     skill_catalog_prompt: str = "",
+    session_compaction: Optional[dict] = None,
 ) -> Tuple[str, Optional[str], str]:
     """同 generate_reply，但多返回思考内容：`(reply_text, error, thinking)`。
 
@@ -4438,18 +4580,26 @@ def generate_reply_full(
         return FAILED_TEXT, GenerationError(reason or "未配置可用模型", "unconfigured"), ""
 
     # 取最近若干轮，拼接成单条 user 文本（client 只接 system+user）
-    recent = prompt_messages(messages)[-max_messages:]
+    from app.backend import config as cfg_mod
+    from core.harness.compaction import project_messages_with_compaction
+
+    proj = project_messages_with_compaction(
+        prompt_messages(messages),
+        session_compaction,
+        known_secrets=(getattr(cfg_mod.config.llm, "llm_api_key", ""),),
+    )
+    recent = proj["active_messages"][-max_messages:]
     lines = []
     for m in recent:
         role = m.get("role", "user")
         who = "用户" if role == "user" else "助手"
         lines.append(f"{who}：{m.get('content', '')}")
     user_text = "\n\n".join(lines)
+    if proj["compacted"] and proj["summary_block"]:
+        user_text = proj["summary_block"] + ("\n\n" + user_text if user_text else "")
 
     if context_text:
         user_text = context_text + user_text
-
-    from app.backend import config as cfg_mod
 
     if temperature is None:
         try:
@@ -4567,6 +4717,20 @@ def send_message(
     """
     store = get_store()
     t0 = time.time()
+    compact_focus = parse_compact_command(message)
+    if compact_focus is not None:
+        result = compact_session_context(session_id, focus=compact_focus, trigger="manual")
+        if result.get("status") == "error":
+            return {"session": result.get("session"), "reply": "", "error": result.get("error") or "压缩失败",
+                    "sources": [], "elapsed_ms": int((time.time() - t0) * 1000)}
+        return {
+            "session": result.get("session") or store.load(session_id),
+            "reply": _build_compaction_reply_markdown(result),
+            "error": None,
+            "sources": [],
+            "compaction": (result.get("session") or {}).get("compaction"),
+            "elapsed_ms": int((time.time() - t0) * 1000),
+        }
     from app.backend.skill_chat import AssetError, chat_skill
     try:
         selected_skill = chat_skill(message)
@@ -4608,6 +4772,7 @@ def send_message(
         selected_skill.model_messages(messages) if selected_skill else messages, temperature=temperature,
         context_text=context_text, thinking=reasoning, provenance=provenance,
         project_id=project_status.get("project_id", ""),
+        session_compaction=session.get("compaction"),
         **_paper_reply_options(question, sources, _query_reading_scope(rstat)))
 
     request = {"message": message, "temperature": temperature, "thinking": reasoning,
@@ -4723,6 +4888,7 @@ def edit_and_regenerate(
         selected_skill.model_messages(msgs) if selected_skill else msgs, temperature=temperature,
         context_text=context_text, thinking=reasoning, provenance=provenance,
         project_id=project_status.get("project_id", ""),
+        session_compaction=session.get("compaction"),
         **_paper_reply_options(question, sources, _query_reading_scope(rstat)))
 
     request = {"message": new_text, "temperature": temperature, "thinking": reasoning,
@@ -5187,6 +5353,54 @@ async def stream_chat_response(
     """
     store = get_store()
     t0 = time.time()
+
+    # 1) `/compact [focus]` 在用户消息落盘前拦截：直接生成压缩检查点，不污染对话历史
+    compact_focus = parse_compact_command(message) if retry is None else None
+    if compact_focus is not None:
+        yield _sse({"type": "start", "session_id": session_id})
+        compact_recorder = ExecutionTraceRecorder()
+        yield _sse(compact_recorder.start(
+            "compact_context", "tool", "压缩对话上下文",
+            compact_focus or "手动压缩检查点",
+        ))
+        compact_res = await asyncio.to_thread(
+            compact_session_context, session_id, focus=compact_focus, trigger="manual",
+        )
+        ok = compact_res.get("status") == "ok"
+        cp = compact_res.get("checkpoint") or {}
+        if ok and compact_res.get("compacted"):
+            sum_text = f"折叠前 {cp.get('shadowed_count', 0)} 条，节省约 {cp.get('saved_tokens', 0)} tokens"
+        elif ok:
+            sum_text = compact_res.get("reason") or "无需压缩"
+        else:
+            sum_text = compact_res.get("error") or "压缩失败"
+        yield _sse(compact_recorder.finish(
+            "compact_context", status="ok" if ok else "error", summary=sum_text,
+        ))
+        if ok and compact_res.get("compacted"):
+            yield _sse({
+                "type": "compaction_done",
+                "trigger": "manual",
+                "checkpoint": cp,
+                "session": compact_res.get("session"),
+            })
+        reply_text = (
+            _build_compaction_reply_markdown(compact_res)
+            if ok else f"⚠️ {compact_res.get('error') or '上下文压缩失败'}"
+        )
+        yield _sse({"type": "delta", "text": reply_text})
+        yield _sse({
+            "type": "done",
+            "reply": reply_text,
+            "error": None if ok else (compact_res.get("error") or "上下文压缩失败"),
+            "sources": [],
+            "thinking": "",
+            "session": compact_res.get("session") or store.load(session_id),
+            "execution_trace": compact_recorder.to_list(),
+            "elapsed_ms": int((time.time() - t0) * 1000),
+            "duration_ms": int((time.time() - t0) * 1000),
+        })
+        return
 
     # 1) 用户消息落盘（先持久化,即使后面流式中断了也有用户消息）
     if retry is not None:
@@ -5778,6 +5992,51 @@ async def stream_chat_response(
         return ctx
 
     sent_provenance = None
+    # 4.5) 高水位自动压缩检查（失败不阻塞正常回复）
+    if retry is None:
+        try:
+            from app.backend import config as _cfg_compact
+            from core.harness.compaction import measure_session_context
+            _llm_cfg = getattr(_cfg_compact.config, "llm", None)
+            _configured_win = int(getattr(_llm_cfg, "context_window", 0) or 0) if _llm_cfg else 0
+            _user_cfg_win = "context_window" in _cfg_compact.loaded_llm_keys()
+            _limit_info = resolve_context_limit(None, _configured_win, _user_cfg_win)
+            _meter = measure_session_context(
+                user_session,
+                max_tokens=_limit_info["max_tokens"],
+                max_tokens_source=_limit_info["max_tokens_source"],
+                max_tokens_note=_limit_info["max_tokens_note"],
+            )
+            if _meter.get("should_auto_compact"):
+                yield _sse(trace_recorder.start(
+                    "auto_compact", "tool", "自动压缩上下文",
+                    f"已达 {_meter.get('percent', 0)}%",
+                ))
+                _auto_res = await asyncio.to_thread(
+                    compact_session_context, session_id, trigger="auto",
+                )
+                if _auto_res.get("status") == "ok" and _auto_res.get("compacted"):
+                    _cp = _auto_res.get("checkpoint") or {}
+                    user_session = _auto_res.get("session") or user_session
+                    msgs = [m for m in user_session.get("messages") or [] if isinstance(m, dict)]
+                    yield _sse(trace_recorder.finish(
+                        "auto_compact", status="ok",
+                        summary=f"折叠前 {_cp.get('shadowed_count', 0)} 条，节省 {_cp.get('saved_tokens', 0)} tok",
+                    ))
+                    yield _sse({
+                        "type": "compaction_done",
+                        "trigger": "auto",
+                        "checkpoint": _cp,
+                        "session": user_session,
+                    })
+                else:
+                    yield _sse(trace_recorder.finish(
+                        "auto_compact", status="ok",
+                        summary=_auto_res.get("reason") or "跳过",
+                    ))
+        except Exception:
+            pass
+
     from app.backend.chat_trace import cli_stage_label as _cli_stage_label
     from app.backend import config as _cfg_live
     _cfg_llm = getattr(_cfg_live.config, "llm", None)
@@ -5795,6 +6054,7 @@ async def stream_chat_response(
                 skill_catalog_prompt=catalog,
                 enable_tools=tools_active, tool_context=_build_tool_context(control),
                 session_handoff=user_session.get("handoff_summary"),
+                session_compaction=user_session.get("compaction"),
                 paper_reasoning_budget_tokens=reading_options.get("paper_reasoning_budget_tokens")))) as stream:
             async for evt in stream:
                 perm_ev = (evt or {}).get("permission_event")
@@ -5882,6 +6142,7 @@ async def stream_chat_response(
                 system_prompt=system_prompt, thinking=thinking, provenance=provenance,
                 project_id=project_status.get("project_id", ""),
                 skill_catalog_prompt=catalog,
+                session_compaction=user_session.get("compaction"),
                 paper_reasoning_budget_tokens=reading_options.get("paper_reasoning_budget_tokens"))
 
             yield _sse({"type": "generation_provenance", "generation_provenance": provenance.snapshot()})
@@ -5924,6 +6185,9 @@ async def stream_chat_response(
             extra["file_records"] = file_records
     if latest_agent_todos is not None:
         extra["agent_todos"] = latest_agent_todos
+    if isinstance(usage, dict) and usage.get("available") is not False:
+        if any(int(usage.get(k) or 0) > 0 for k in ("input_tokens", "output_tokens", "total_tokens")):
+            extra["usage"] = dict(usage)
     if tool_fallback:
         extra["tool_fallback"] = tool_fallback
     notice = local_search_notice(rstat)
@@ -6456,12 +6720,9 @@ def register_chat_routes(app) -> None:
             return {"status": "error", "error": "会话不存在"}
 
         try:
-            from agents.context_budget import count_tokens
+            from core.harness.compaction import measure_session_context
         except Exception:
-            count_tokens = lambda t: max(1, len(str(t)) // 4)  # noqa: E731
-
-        msgs = session.get("messages") or []
-        total = sum(count_tokens(str(m.get("content") or "")) for m in msgs)
+            measure_session_context = None  # type: ignore[assignment]
 
         llm = None
         configured = 0
@@ -6495,6 +6756,23 @@ def register_chat_routes(app) -> None:
         limit = resolve_context_limit(probed, configured, user_configured, model_name)
         max_tokens = limit["max_tokens"]
 
+        if measure_session_context is not None:
+            secrets = (getattr(llm, "llm_api_key", ""),) if llm is not None else ()
+            meter = measure_session_context(
+                session,
+                max_tokens=max_tokens,
+                max_tokens_source=limit["max_tokens_source"],
+                max_tokens_note=limit["max_tokens_note"],
+                known_secrets=secrets,
+            )
+            return {"status": "ok", **meter}
+
+        try:
+            from agents.context_budget import count_tokens
+        except Exception:
+            count_tokens = lambda t: max(1, len(str(t)) // 4)  # noqa: E731
+        msgs = session.get("messages") or []
+        total = sum(count_tokens(str(m.get("content") or "")) for m in msgs)
         return {
             "status": "ok",
             "token_count": total,
@@ -6504,6 +6782,35 @@ def register_chat_routes(app) -> None:
             "max_tokens_source": limit["max_tokens_source"],
             "max_tokens_note": limit["max_tokens_note"],
         }
+
+    from fastapi import Depends, HTTPException
+    from app.backend.security import require_local_origin
+
+    @app.post("/api/chat/sessions/{session_id}/compact", dependencies=[Depends(require_local_origin)])
+    async def compact_session_endpoint(session_id: str, body: dict = None):
+        """手动触发会话非破坏性上下文压缩（保留原始消息，生成检查点）。"""
+        payload = body or {}
+        focus = str(payload.get("focus") or "").strip()[:300]
+        try:
+            keep_recent = max(1, min(20, int(payload.get("keep_recent") or 4)))
+        except (TypeError, ValueError):
+            keep_recent = 4
+        res = await asyncio.to_thread(
+            compact_session_context, session_id,
+            focus=focus, trigger="manual", keep_recent=keep_recent,
+        )
+        if res.get("status") == "error" and res.get("session") is None:
+            raise HTTPException(404, res.get("error") or "会话不存在")
+        return res
+
+    @app.delete("/api/chat/sessions/{session_id}/compact", dependencies=[Depends(require_local_origin)])
+    async def clear_session_compaction_endpoint(session_id: str):
+        """恢复完整上下文视图（仅移除激活压缩检查点，不删历史消息）。"""
+        updated = await asyncio.to_thread(get_store().clear_compaction, session_id)
+        if updated is None:
+            raise HTTPException(404, "会话不存在")
+        _invalidate_cli_sticky_session(session_id)
+        return {"status": "ok", "session": updated}
 
     @app.post("/api/chat/context")
     async def set_chat_context(body: dict):

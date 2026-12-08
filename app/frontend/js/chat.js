@@ -1117,6 +1117,7 @@ const Chat = (() => {
   // 浮层内容直接读这份缓存(而不是每次重新拉接口),打开即显示;收到新数据再刷新
   let _ctxLast = {
     used: 0, max: 0, msgCount: null, source: '', note: '', state: 'unknown',
+    compaction: null, lastUsage: null, rawUsed: 0, activeMsgCount: null,
   };
 
   // 窗口大小「从哪来」是人话标签。诚实性要求:32768 可能只是配置里的默认值,
@@ -1163,10 +1164,43 @@ const Chat = (() => {
 
     // 说明文字优先用后端给的人话版本,没有就用自己兜底的诚实版本
     set('ctx-pop-note', String(d.note || '').trim() || CTX_SRC_FALLBACK_NOTE);
-    set('ctx-pop-msgs', d.msgCount == null ? '—' : d.msgCount + ' 条');
+    const cp = d.compaction && typeof d.compaction === 'object' ? d.compaction : null;
+    const isCompacted = Boolean(cp && cp.active && Number(cp.shadowed_count) > 0);
+    if (d.msgCount == null) {
+      set('ctx-pop-msgs', '—');
+    } else if (isCompacted && d.activeMsgCount != null) {
+      set('ctx-pop-msgs', `${d.activeMsgCount} 条活跃 / 共 ${d.msgCount} 条`);
+    } else {
+      set('ctx-pop-msgs', d.msgCount + ' 条');
+    }
+    const compRow = el('ctx-pop-compacted-row');
+    if (compRow) compRow.hidden = !isCompacted;
+    if (isCompacted) {
+      set('ctx-pop-compacted', `前 ${cp.shadowed_count} 条已折叠`);
+    }
+    const savedRow = el('ctx-pop-saved-row');
+    if (savedRow) savedRow.hidden = !(isCompacted && Number(cp.saved_tokens) > 0);
+    if (isCompacted && Number(cp.saved_tokens) > 0) {
+      set('ctx-pop-saved', fmtCtxTokens(cp.saved_tokens) + ' tokens');
+    }
+
     set('ctx-pop-used', d.max > 0 ? fmtCtxTokens(d.used) : '—');
     set('ctx-pop-left', d.max > 0 ? fmtCtxTokens(Math.max(0, d.max - d.used)) : '—');
     set('ctx-pop-src', _ctxSrcLabel(d.source));
+
+    const usageGroup = el('ctx-pop-usage-group');
+    const lu = d.lastUsage && typeof d.lastUsage === 'object' ? d.lastUsage : null;
+    if (usageGroup) usageGroup.hidden = !lu;
+    if (lu) {
+      set('ctx-pop-last-io', `${fmtCtxTokens(lu.input_tokens || 0)} / ${fmtCtxTokens(lu.output_tokens || 0)}`);
+      const cacheParts = [];
+      if (Number(lu.cache_read_tokens) > 0) cacheParts.push(`缓存 ${fmtCtxTokens(lu.cache_read_tokens)}`);
+      if (Number(lu.reasoning_tokens) > 0) cacheParts.push(`推理 ${fmtCtxTokens(lu.reasoning_tokens)}`);
+      set('ctx-pop-last-cache', cacheParts.length ? cacheParts.join(' · ') : '—');
+    }
+
+    const clearBtn = el('ctx-pop-clear-compact-btn');
+    if (clearBtn) clearBtn.hidden = !isCompacted;
   }
 
   // 已用 used / 窗口 maxTokens → 同时驱动两处的文案、进度条、tooltip、状态色
@@ -1193,16 +1227,21 @@ const Chat = (() => {
       tip = `上下文窗口 = ${wTxt} tokens,已用 ${uTxt},还剩 ${fmtCtxTokens(remain)}`
           + `(剩余 ${remainPct}%);满了会自动压缩历史消息。`;
 
-      if (use >= win) {
+      const cp = m.compaction && typeof m.compaction === 'object' ? m.compaction : null;
+      const compactedTag = (cp && cp.active && Number(cp.shadowed_count) > 0) ? ' · 已压缩' : '';
+      if (use >= win || m.pressureState === 'full') {
         state = 'full';
         text = '已满 · 将压缩';
-      } else if (use / win >= CTX_TIGHT_RATIO) {
+      } else if (m.pressureState === 'tight' || use / win >= CTX_TIGHT_RATIO) {
         state = 'tight';
         // 触发器只留百分比(明细在浮层里),状态色由 data-state 承担
-        text = `已用 ${usePct}%`;
+        text = `已用 ${usePct}%${compactedTag}`;
+      } else if (m.pressureState === 'warn' || use / win >= 0.7) {
+        state = 'warn';
+        text = `已用 ${usePct}%${compactedTag}`;
       } else {
         state = 'normal';
-        text = `已用 ${usePct}%`;
+        text = `已用 ${usePct}%${compactedTag}`;
       }
     }
 
@@ -1210,9 +1249,13 @@ const Chat = (() => {
       used: use,
       max: win,
       msgCount: m.messageCount == null ? null : Number(m.messageCount),
+      activeMsgCount: m.activeMessageCount == null ? null : Number(m.activeMessageCount),
+      rawUsed: Number(m.rawTokenCount) || use,
       source: m.maxTokensSource || '',
       note: m.maxTokensNote || '',
       state,
+      compaction: m.compaction || null,
+      lastUsage: m.lastUsage || null,
     };
 
     CTX_IDS.forEach((id) => {
@@ -1245,8 +1288,13 @@ const Chat = (() => {
       // 下面三个字段后端可能还没上线,取不到就是 undefined,交给 renderContextUsage 容错
       renderContextUsage(data.token_count, data.max_tokens, {
         messageCount: data.message_count,
+        activeMessageCount: data.active_message_count,
+        rawTokenCount: data.raw_token_count,
         maxTokensSource: data.max_tokens_source,
         maxTokensNote: data.max_tokens_note,
+        pressureState: data.pressure_state,
+        compaction: data.compaction || null,
+        lastUsage: data.last_usage || null,
       });
     } catch (e) {
       // 拉不到就退化成 unknown,不要停在上一轮的旧数字上骗人
@@ -1290,6 +1338,104 @@ const Chat = (() => {
     if (p.hasAttribute('hidden')) _openCtxPop(); else _hideCtxPop();
   }
 
+  function renderCompactionBanner(compaction) {
+    const container = el('messages');
+    if (!container) return;
+    const existing = container.querySelectorAll?.('.compaction-banner');
+    if (existing && existing.length) existing.forEach((n) => n.remove());
+    const cp = compaction && compaction.active ? compaction.active : (compaction && compaction.shadowed_count ? compaction : null);
+    if (!cp || !Number(cp.shadowed_count)) return;
+
+    const banner = document.createElement('div');
+    banner.className = 'compaction-banner';
+    const saved = Number(cp.saved_tokens) || 0;
+    const modeLabel = cp.mode === 'llm' ? '模型摘要' : '结构化摘要';
+    const summaryText = String(cp.summary || '').trim();
+    banner.innerHTML =
+      `<div class="compaction-banner-head">`
+      + `<span class="compaction-banner-title">已非破坏性压缩前 ${Number(cp.shadowed_count)} 条历史（${modeLabel}${saved > 0 ? ` · 节省约 ${fmtCtxTokens(saved)} tokens` : ''}）</span>`
+      + `<button type="button" class="compaction-banner-restore">恢复完整上下文</button>`
+      + `</div>`
+      + (summaryText ? `<details class="compaction-banner-details"><summary>查看压缩摘要检查点</summary><div class="compaction-banner-summary">${escapeHtml(summaryText)}</div></details>` : '');
+
+    const restoreBtn = banner.querySelector('.compaction-banner-restore');
+    if (restoreBtn) restoreBtn.addEventListener('click', () => clearCurrentCompaction());
+
+    const msgNodes = container.querySelectorAll('.message-container');
+    const idx = Number(cp.shadowed_count);
+    if (msgNodes && idx > 0 && idx < msgNodes.length) {
+      container.insertBefore(banner, msgNodes[idx]);
+    } else {
+      container.appendChild(banner);
+    }
+  }
+
+  async function compactCurrentSession(focusOverride) {
+    const sid = currentSessionId;
+    const statusEl = el('ctx-pop-compact-status');
+    const btn = el('ctx-pop-compact-btn');
+    if (!sid) {
+      if (statusEl) statusEl.textContent = '请先打开或创建会话';
+      return null;
+    }
+    const focusInput = el('ctx-pop-compact-focus');
+    const focus = typeof focusOverride === 'string' ? focusOverride : (focusInput ? focusInput.value.trim() : '');
+    if (btn) btn.disabled = true;
+    if (statusEl) statusEl.textContent = '正在压缩上下文…';
+    try {
+      const resp = await fetch(`/api/chat/sessions/${encodeURIComponent(sid)}/compact`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ focus }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || data.status === 'error') {
+        throw new Error(data.error || data.detail || '压缩失败');
+      }
+      if (data.compacted) {
+        if (focusInput) focusInput.value = '';
+        if (statusEl) statusEl.textContent = `已折叠前 ${data.checkpoint?.shadowed_count || 0} 条，节省 ${fmtCtxTokens(data.checkpoint?.saved_tokens || 0)} tokens`;
+        if (data.session?.compaction) renderCompactionBanner(data.session.compaction);
+      } else {
+        if (statusEl) statusEl.textContent = data.reason || '当前暂无需压缩';
+      }
+      await refreshContextUsage();
+      return data;
+    } catch (e) {
+      if (statusEl) statusEl.textContent = e.message || '压缩失败';
+      return null;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function clearCurrentCompaction() {
+    const sid = currentSessionId;
+    const statusEl = el('ctx-pop-compact-status');
+    const btn = el('ctx-pop-clear-compact-btn');
+    if (!sid) return null;
+    if (btn) btn.disabled = true;
+    if (statusEl) statusEl.textContent = '正在恢复完整上下文…';
+    try {
+      const resp = await fetch(`/api/chat/sessions/${encodeURIComponent(sid)}/compact`, {
+        method: 'DELETE',
+      });
+      const data = await resp.json();
+      if (!resp.ok || data.status !== 'ok') {
+        throw new Error(data.error || data.detail || '恢复失败');
+      }
+      renderCompactionBanner(null);
+      if (statusEl) statusEl.textContent = '已恢复完整上下文视图';
+      await refreshContextUsage();
+      return data;
+    } catch (e) {
+      if (statusEl) statusEl.textContent = e.message || '恢复失败';
+      return null;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   function _onCtxPopClick(e) {
     const t = e.target;
     if (!t || !t.closest) return;
@@ -1301,6 +1447,12 @@ const Chat = (() => {
       if (t.closest('#ctx-pop-close')) {
         e.stopPropagation();
         _hideCtxPop();
+      } else if (t.closest('#ctx-pop-compact-btn')) {
+        e.stopPropagation();
+        compactCurrentSession();
+      } else if (t.closest('#ctx-pop-clear-compact-btn')) {
+        e.stopPropagation();
+        clearCurrentCompaction();
       }
       return;   // 面板内其它点击一概不关
     }
@@ -5600,6 +5752,7 @@ const Chat = (() => {
         console.warn('[loadSession] 会话没有消息可渲染:', id, data);
       }
       renderMessages(msgs);
+      if (typeof renderCompactionBanner === 'function') renderCompactionBanner(sess.compaction);
       restoreScopeFromMessages(msgs);
       sessionScopeReady=true;
       if(window.ProjectChat)window.ProjectChat.showScope(sess);
@@ -6149,6 +6302,24 @@ const Chat = (() => {
         : (input.value || '').trim();
     if (!raw) return;
     _pushInputHistory(raw);   // 存的是用户原文，不含附件提示行
+    const compactMatch = !retryRequest && !queuedPayload && !isStreaming
+      ? raw.match(/^\/compact(?:\s+([^\n]*))?$/i)
+      : null;
+    if (compactMatch) {
+      input.value = '';
+      input.style.height = 'auto';
+      if (!currentSessionId) {
+        toast('请先打开或创建会话后再压缩上下文', 'info');
+        return false;
+      }
+      const res = await compactCurrentSession((compactMatch[1] || '').trim());
+      if (res?.compacted) {
+        toast(`已折叠前 ${res.checkpoint?.shadowed_count || 0} 条历史（节省约 ${fmtCtxTokens(res.checkpoint?.saved_tokens || 0)} tokens）`, 'info');
+      } else if (res) {
+        toast(res.reason || res.error || '当前暂无需压缩', 'info');
+      }
+      return false;
+    }
     if (!retryRequest && !queuedPayload && isStreaming) {
       if (typeof _handleInStreamSend === 'function') {
         const res = _handleInStreamSend(raw);
@@ -6424,6 +6595,10 @@ const Chat = (() => {
                 + '<span class="typing-cursor"></span>';
             }
             scrollToBottom();
+          } else if (msg.type === 'compaction_done') {
+            if (msg.session && msg.session.compaction) renderCompactionBanner(msg.session.compaction);
+            else if (msg.checkpoint) renderCompactionBanner(msg.checkpoint);
+            scheduleContextUsage();
           } else if (msg.type === 'perf') {
             renderPerfLine(msg);
           } else if (msg.type === 'done') {
@@ -6885,6 +7060,7 @@ const Chat = (() => {
     // C8 任务提醒等模块复用非阻塞提示，不能回落到阻塞的 alert。
     toast,
     toggleContextPopover: _toggleCtxPop, closeContextPopover: _hideCtxPop,
+    refreshContextUsage, compactCurrentSession, clearCurrentCompaction, renderCompactionBanner,
     exportSession, enterProjectEmptyState, openHistoryManager, loadMoreHistory, toggleHistoryPin, toggleHistoryArchive,
     toggleHistorySelect, toggleHistorySelectAll, clearHistorySelection, cancelBatchDelete,
     batchAssignHistory, batchDeleteHistory, previewAutoClassifyInHistory,
