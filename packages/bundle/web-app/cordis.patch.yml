@@ -415,9 +415,9 @@
     - id: ui-chat
       name: '@deepseek-ai/dsh-client-ui-chat'
 
-    # Official occupants for the sidebar brand slots and the home whale frame layer.
-    - id: ui-brand-official
-      name: '@deepseek-ai/dsh-client-ui-brand-official'
+    # Nexus brand occupants for sidebar mark/name and home hero mark.
+    - id: ui-brand-nexus
+      name: '@nexus/dsh-client-ui-brand'
 
     - id: ui-attachment
       name: '@deepseek-ai/dsh-client-ui-attachment'

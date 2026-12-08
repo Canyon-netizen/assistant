@@ -406,6 +406,8 @@
       "@deepseek-ai/dsh-client-ui-responsive": ["./packages/client/ui-responsive/src"],
       "@deepseek-ai/dsh-client-ui-sidebar": ["./packages/client/ui-sidebar/src"],
       "@deepseek-ai/dsh-client-ui-brand-official": ["./packages/client/ui-brand-official/src"],
+      "@nexus/dsh-client-ui-brand": ["./packages/client/ui-brand-nexus/src"],
+      "@nexus/dsh-client-ui-brand/client": ["./packages/client/ui-brand-nexus/src/client/index.ts"],
       "@deepseek-ai/dsh-client-ui-approval": ["./packages/client/ui-approval/src"],
       "@deepseek-ai/dsh-client-ui-approval/client": ["./packages/client/ui-approval/src/client/index.ts"],
       "@deepseek-ai/dsh-client-ui-chat": ["./packages/client/ui-chat/src"],
