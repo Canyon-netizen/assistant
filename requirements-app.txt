@@ -104,7 +104,7 @@ pypdf>=4.0.0
 #   （`tests/b7/*`）⇒ ⇒ 所以它们在 `requirements-dev.txt` 里是**必需**。
 # ⚠ 装不装由你：装 ⇒ 数值技能可用；不装 ⇒ 它们会**自己说清缺什么**。
 scipy>=1.10
-sympy>=1.12
+sympy>=1.14.0
 
 # PyInstaller 打包
 pyinstaller>=6.0.0

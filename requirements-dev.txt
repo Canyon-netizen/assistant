@@ -53,7 +53,7 @@ ruff>=0.17,<0.18
 #   ⇒ 但**判据要的是成功路径** ⇒ ⇒ 这里必须装。
 # ⚖ 实测 2026-10-22：缺它们 ⇒ 真全量里 **20 条**判据红（tests/b7/*）。
 scipy>=1.10
-sympy>=1.12
+sympy>=1.14.0
 
 # 图片技能的依赖（skills/image_format.py · skills/pdf_to_image.py ·
 # skills/image_resize.py · skills/pdf_parser.py · skills/latex_render.py ·
