@@ -1,0 +1,153 @@
+// @vitest-environment jsdom
+import { Context } from '@deepseek-ai/cordis'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { apply, inject, NEXUS_WORKBENCH_PANEL_ID } from '../src/client/index.ts'
+import { NexusWorkbenchPage } from '../src/client/NexusWorkbenchPage.tsx'
+import { en, zh } from '../src/client/locales.ts'
+import { apply as hostApply } from '../src/index.ts'
+
+afterEach(() => {
+  cleanup()
+})
+
+function t(key: string, params?: Record<string, string>): string {
+  const raw = (zh as Record<string, string>)[key] ?? (en as Record<string, string>)[key] ?? key
+  if (!params) return raw
+  return Object.entries(params).reduce((acc, [k, v]) => acc.replaceAll(`{${k}}`, v), raw)
+}
+
+function jsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })
+}
+
+describe('ui-nexus-workbench plugin', () => {
+  it('keeps the host Loader entry inert and declares required services', () => {
+    expect(hostApply).not.toThrow()
+    expect(inject).toEqual(['slots', 'locale', 'uiWorkspace'])
+  })
+
+  it('registers sidebar.panellist and main panel slots cleanly', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SlotRegistry).await()
+    const slots = ctx.get('slots') as SlotRegistry
+    slots.register({
+      name: 'root',
+      children: {
+        main: { kind: 'keyed', scope: 'root' },
+        'sidebar.panellist': { kind: 'list', scope: 'root' },
+      },
+    } as never, () => null)
+
+    const dictStore = new Map<string, Record<string, string>>()
+    ctx.provide('locale', {
+      register(ns: string, dicts: { zh: Record<string, string> }) {
+        dictStore.set(ns, dicts.zh)
+        return () => dictStore.delete(ns)
+      },
+      bind(ns: string) {
+        return (key: string) => dictStore.get(ns)?.[key] ?? key
+      },
+    })
+    ctx.provide('uiWorkspace', {
+      startSession: vi.fn(),
+    })
+
+    const plugin = ctx.plugin({ apply, inject })
+    await plugin.await()
+
+    const panelEntries = slots.entries('sidebar.panellist')
+    expect(panelEntries).toHaveLength(1)
+    expect(panelEntries[0]?.options.id).toBe(NEXUS_WORKBENCH_PANEL_ID)
+    expect(panelEntries[0]?.options.order).toBe(-10)
+
+    const mainEntries = slots.entries('main')
+    expect(mainEntries).toHaveLength(1)
+    expect(mainEntries[0]?.options.key).toBe(NEXUS_WORKBENCH_PANEL_ID)
+
+    await plugin.dispose()
+    expect(slots.entries('sidebar.panellist')).toHaveLength(0)
+    expect(slots.entries('main')).toHaveLength(0)
+  })
+
+  it('renders papers, supports chat handoff, and never auto-probes GPU on tab switch', async () => {
+    const calls: Array<{ url: string; method: string }> = []
+    const fetcher = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      calls.push({ url, method })
+      if (url === 'nexus/status') {
+        return jsonResponse({
+          backend: { reachable: true, url: 'http://127.0.0.1:7860', papersCount: 200, chunksCount: 14493 },
+          mcp: { serverName: 'nexus_research', state: 'connected', toolsCount: 17, toolNames: ['papers_search'] },
+          checkedAt: '2026-12-08T00:00:00Z',
+        })
+      }
+      if (url.startsWith('nexus/api/papers/stats')) {
+        return jsonResponse({ status: 'ok', papers: 200, chunks: 14493, with_fulltext: 12 })
+      }
+      if (url.startsWith('nexus/api/papers')) {
+        return jsonResponse({
+          status: 'ok',
+          papers: [{ id: '2612.06726v1', title: 'AWE-bench', year: 2026, authors: ['Chi Liu'], abstract: 'Benchmark abstract.' }],
+        })
+      }
+      if (url === 'nexus/api/gpu-cluster/nodes') {
+        return jsonResponse({ status: 'ok', nodes: [{ alias: 'zju-18', label: 'ZJU-18', banned: false, notes: 'fast' }] })
+      }
+      if (url === 'nexus/api/gpu-cluster/watchdog') {
+        return jsonResponse({ status: 'ok', config: { enabled: false }, runtime: { running: false } })
+      }
+      if (url === 'nexus/api/gpu-cluster/cluster-overview') {
+        return jsonResponse({ status: 'ok', nodes: [{ alias: 'zju-18', free_gpus: 2 }] })
+      }
+      if (url === 'nexus/api/quota-center/overview') {
+        return jsonResponse({
+          status: 'ok',
+          pools: [{ id: 'codex_weekly', name: 'Codex CLI', priority_label: 'P1', mode: 'reserve', live: { used_pct: 19, remaining_pct: 81 } }],
+        })
+      }
+      return jsonResponse({}, 404)
+    })
+
+    const onStartChat = vi.fn()
+    const view = render(
+      <NexusWorkbenchPage
+        onStartChat={onStartChat}
+        fetcher={fetcher}
+        t={t as never}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(view.getByText('AWE-bench')).toBeTruthy()
+    })
+
+    fireEvent.click(view.getByText('在对话中精读'))
+    expect(onStartChat).toHaveBeenCalledTimes(1)
+    expect(onStartChat.mock.calls[0]?.[0]).toContain('2612.06726v1')
+
+    // Switch to GPU tab: MUST NOT trigger cluster-overview probe automatically
+    fireEvent.click(view.getByText('GPU 集群监控'))
+    await waitFor(() => {
+      expect(view.getByText('ZJU-18')).toBeTruthy()
+    })
+    expect(calls.some(c => c.url.includes('cluster-overview'))).toBe(false)
+
+    // Explicit manual button click triggers exactly one POST probe
+    fireEvent.click(view.getByText('手动单次刷新集群状态'))
+    await waitFor(() => {
+      expect(calls.some(c => c.url === 'nexus/api/gpu-cluster/cluster-overview' && c.method === 'POST')).toBe(true)
+    })
+
+    // Switch to Quota tab
+    fireEvent.click(view.getByText('配额指挥中心'))
+    await waitFor(() => {
+      expect(view.getByText('Codex CLI')).toBeTruthy()
+    })
+  })
+})

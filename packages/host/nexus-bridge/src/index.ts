@@ -1,0 +1,242 @@
+/**
+ * Host half of the Nexus Research Bridge:
+ * 1. Exposes owner-only, SSRF-safe loopback HTTP routes on `ctx.webServer`
+ *    (`/nexus/status`, `/nexus/api/*`, `/nexus/mcp/reconnect`) proxying
+ *    allowlisted endpoints to the local `assistant` FastAPI server (`127.0.0.1:7860`).
+ * 2. Spawns and registers the local `assistant` Streamable HTTP MCP server
+ *    (`nexus_research`) into `ctx.mcpManager` when `mcpManager` is mounted.
+ */
+
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-host-webserver'
+import type McpServerManager from '@deepseek-ai/dsh-mcp-manager'
+import z from '@deepseek-ai/schemastery'
+import { NexusMcpBridge } from './mcp-bridge.ts'
+import {
+  forwardLoopbackRequest,
+  NexusBackendOfflineError,
+  resolveAllowedBackendPath,
+  validateLoopbackBackendUrl,
+} from './proxy.ts'
+import {
+  NEXUS_API_PREFIX_PATH,
+  NEXUS_MCP_RECONNECT_PATH,
+  NEXUS_STATUS_PATH,
+  type NexusBackendHealth,
+  type NexusBridgeStatus,
+  type NexusPaperStatsResponse,
+} from './shared.ts'
+
+export * from './shared.ts'
+export { validateLoopbackBackendUrl, resolveAllowedBackendPath, forwardLoopbackRequest, NexusBackendOfflineError } from './proxy.ts'
+export { NexusMcpBridge, resolveAssistantEnvironment, NEXUS_MCP_SERVER_NAME } from './mcp-bridge.ts'
+
+/** Cordis function-plugin name. */
+export const name = 'nexus-bridge'
+/** Require webServer unconditionally; mcpManager is attached optionally when mounted. */
+export const inject = ['webServer']
+
+/** Host bridge configuration. */
+export interface Config {
+  /** Loopback URL of the local assistant Python backend (default `http://127.0.0.1:7860`). */
+  readonly backendUrl: string
+  /** Optional path to the `assistant` repository directory. */
+  readonly assistantDir: string
+  /** Whether to auto-spawn and register `assistant/mcp_server` into `ctx.mcpManager`. */
+  readonly mcpAutoStart: boolean
+  /** Timeout in milliseconds for proxied loopback HTTP requests. */
+  readonly requestTimeoutMs: number
+}
+
+export const Config: z<Config> = z.object({
+  backendUrl: z.string().default(process.env.NEXUS_BACKEND_URL || 'http://127.0.0.1:7860'),
+  assistantDir: z.string().default(process.env.NEXUS_ASSISTANT_DIR || ''),
+  mcpAutoStart: z.boolean().default(process.env.NEXUS_MCP_AUTOSTART !== '0'),
+  requestTimeoutMs: z.number().step(1).min(500).max(60_000).default(10_000),
+})
+
+const MAX_POST_BODY_BYTES = 64 * 1024
+
+function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+  res.statusCode = status
+  res.setHeader('content-type', 'application/json; charset=utf-8')
+  res.setHeader('cache-control', 'no-store')
+  res.end(JSON.stringify(payload))
+}
+
+async function readBoundedBody(req: IncomingMessage): Promise<string | null> {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of req as AsyncIterable<Buffer>) {
+    size += chunk.byteLength
+    if (size > MAX_POST_BODY_BYTES) {
+      req.resume()
+      return null
+    }
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks, size).toString('utf8')
+}
+
+async function probeBackendHealth(backendUrl: URL): Promise<NexusBackendHealth> {
+  const timeout = 2500
+  try {
+    const [healthRes, statsRes] = await Promise.allSettled([
+      forwardLoopbackRequest(backendUrl, '/api/health', 'GET', undefined, timeout),
+      forwardLoopbackRequest(backendUrl, '/api/papers/stats', 'GET', undefined, timeout),
+    ])
+    if (healthRes.status !== 'fulfilled') {
+      const reason = healthRes.reason instanceof Error ? healthRes.reason.message : String(healthRes.reason)
+      return { reachable: false, url: backendUrl.origin, error: reason }
+    }
+    let summary: string | undefined
+    let modelSummary: string | undefined
+    try {
+      const parsed = JSON.parse(healthRes.value.body.toString('utf8')) as {
+        summary?: string
+        checks?: Array<{ name?: string; message?: string }>
+      }
+      summary = typeof parsed.summary === 'string' ? parsed.summary : undefined
+      const llmCheck = parsed.checks?.find(c => c.name === 'LLM 服务')
+      if (llmCheck?.message) modelSummary = llmCheck.message
+    } catch { /* ignore partial JSON */ }
+
+    let papersCount: number | undefined
+    let chunksCount: number | undefined
+    let fulltextCount: number | undefined
+    if (statsRes.status === 'fulfilled' && statsRes.value.status >= 200 && statsRes.value.status < 300) {
+      try {
+        const stats = JSON.parse(statsRes.value.body.toString('utf8')) as NexusPaperStatsResponse
+        if (typeof stats.papers === 'number') papersCount = stats.papers
+        if (typeof stats.chunks === 'number') chunksCount = stats.chunks
+        if (typeof stats.with_fulltext === 'number') fulltextCount = stats.with_fulltext
+      } catch { /* ignore */ }
+    }
+    return {
+      reachable: true,
+      url: backendUrl.origin,
+      summary,
+      modelSummary,
+      papersCount,
+      chunksCount,
+      fulltextCount,
+    }
+  } catch (error) {
+    return {
+      reachable: false,
+      url: backendUrl.origin,
+      error: error instanceof Error ? error.message : String(error),
+    }
+  }
+}
+
+/** Register owner-only loopback proxy routes and optional managed MCP bridge. */
+export function apply(ctx: Context, config: Config): void {
+  const backendUrl = validateLoopbackBackendUrl(config.backendUrl)
+  let mcpBridge = new NexusMcpBridge(undefined, config.assistantDir, config.mcpAutoStart)
+
+  ctx.inject(['mcpManager'], (innerCtx) => {
+    const manager = innerCtx.get('mcpManager') as McpServerManager | undefined
+    const activeBridge = new NexusMcpBridge(manager, config.assistantDir, config.mcpAutoStart)
+    mcpBridge = activeBridge
+    void activeBridge.start()
+    innerCtx.effect(() => () => { void activeBridge.dispose() }, 'nexus-bridge: mcp lifecycle')
+  })
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    auth: 'required',
+    path: NEXUS_STATUS_PATH,
+    handler: async (req, res, peer) => {
+      if (peer?.principal.kind !== 'owner') {
+        sendJson(res, 403, { code: 'forbidden', message: 'owner access required' })
+        return
+      }
+      if (req.method !== 'GET') {
+        res.statusCode = 405
+        res.setHeader('allow', 'GET')
+        res.end()
+        return
+      }
+      const backend = await probeBackendHealth(backendUrl)
+      const payload: NexusBridgeStatus = {
+        backend,
+        mcp: mcpBridge.getStatus(),
+        checkedAt: new Date().toISOString(),
+      }
+      sendJson(res, 200, payload)
+    },
+  }), `nexus-bridge: GET ${NEXUS_STATUS_PATH}`)
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    auth: 'required',
+    path: NEXUS_MCP_RECONNECT_PATH,
+    handler: async (req, res, peer) => {
+      if (peer?.principal.kind !== 'owner') {
+        sendJson(res, 403, { code: 'forbidden', message: 'owner access required' })
+        return
+      }
+      if (req.method !== 'POST') {
+        res.statusCode = 405
+        res.setHeader('allow', 'POST')
+        res.end()
+        return
+      }
+      const status = await mcpBridge.reconnect()
+      sendJson(res, 200, status)
+    },
+  }), `nexus-bridge: POST ${NEXUS_MCP_RECONNECT_PATH}`)
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'prefix',
+    auth: 'required',
+    path: NEXUS_API_PREFIX_PATH,
+    handler: async (req, res, peer) => {
+      if (peer?.principal.kind !== 'owner') {
+        sendJson(res, 403, { code: 'forbidden', message: 'owner access required' })
+        return
+      }
+      const method = (req.method ?? 'GET').toUpperCase()
+      const parsedUrl = new URL(String(req.url ?? '/'), 'http://localhost')
+      const subPath = parsedUrl.pathname.slice(NEXUS_API_PREFIX_PATH.length) || '/'
+      const resolved = resolveAllowedBackendPath(method, subPath)
+      if (!resolved.ok) {
+        sendJson(res, resolved.status, { code: 'proxy-denied', message: resolved.reason })
+        return
+      }
+      let bodyText: string | undefined
+      if (method === 'POST') {
+        const read = await readBoundedBody(req)
+        if (read === null) {
+          sendJson(res, 413, { code: 'payload-too-large', message: 'request body exceeded 64 KiB' })
+          return
+        }
+        bodyText = read
+      }
+      try {
+        const proxied = await forwardLoopbackRequest(
+          backendUrl,
+          `${resolved.targetPath}${parsedUrl.search}`,
+          method as 'GET' | 'POST',
+          bodyText,
+          config.requestTimeoutMs,
+        )
+        res.statusCode = proxied.status
+        res.setHeader('content-type', proxied.contentType)
+        res.setHeader('cache-control', 'no-store')
+        res.end(proxied.body)
+      } catch (error) {
+        if (error instanceof NexusBackendOfflineError) {
+          sendJson(res, 503, { code: 'backend-offline', message: error.message })
+          return
+        }
+        sendJson(res, 502, {
+          code: 'proxy-error',
+          message: error instanceof Error ? error.message : String(error),
+        })
+      }
+    },
+  }), `nexus-bridge: ${NEXUS_API_PREFIX_PATH}/*`)
+}
