@@ -268,3 +268,32 @@ def test_real_sqlite_row_and_daemon_queue_integration(tmp_path: Path, monkeypatc
     for task in tasks[:2]:
         prep, _, _ = queue.prepare_for_session(task, loaded_sources=set(), loaded_papers=set())
         assert prep is not None and prep.prompt
+
+
+def test_hashed_dir_slug_delivery_advances_round_and_dashboard(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    out_dir = tmp_path / "out"
+    data_dir.mkdir()
+    with center.edit_state(data_dir) as st:
+        st["charter"]["allow_iterative_research"] = True
+
+    ir.upsert_direction(out_dir, {"id": "dir_01_hybrid", "title": "Hybrid Code x GS", "thesis": "init"})
+    ir.upsert_direction(out_dir, {"id": "dir_02_rlvr", "title": "Part RLVR", "thesis": "init2"})
+    ir.upsert_direction(out_dir, {"id": "dir_03_ttt", "title": "TTT Urban", "thesis": "init3"})
+
+    lib, attached = _sample_library()
+    tasks = ir.build_iterative_research_tasks(
+        lib, {}, attached, 58, 400_000, 4, _fp, lambda x: f"{x}-abcdef123456",
+        task_type=_DummyTask, data_dir=data_dir, out_dir=out_dir, disable_web_sweep=True,
+    )
+    t1 = next(t for t in tasks if t.task_id.startswith("iter:dir_01_hybrid:"))
+    assert "dir_01_hybrid-abcdef123456/R01_keypoint_synthesis.md" in t1.path
+
+    body = '## R1\n```json\n{"updated_thesis": "hashed_thesis", "open_questions": ["q_hash"], "rejected_hype": ["h1"]}\n```'
+    ir.handle_iterative_delivery(data_dir, out_dir, "legacy_task_id", t1.track, t1.path, t1.title, body, t1.paper_ids)
+
+    d = next(x for x in ir.load_directions_state(out_dir)["directions"] if x["id"] == "dir_01_hybrid")
+    assert d["current_round"] == 1
+    assert d["next_stage_idx"] == 1
+    assert d["thesis"] == "hashed_thesis"
+    assert "hashed_thesis" in (ir.directions_dir(out_dir) / ir.DASHBOARD_FILE).read_text(encoding="utf-8")

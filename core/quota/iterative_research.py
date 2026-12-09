@@ -642,22 +642,25 @@ def handle_iterative_delivery(
                     active_cnt += 1
         return
 
-    match = _ROUND_PATH_RE.search(rel_path.replace("\\", "/"))
     dir_id = ""
     round_num = 0
     stage = ""
-    if match:
-        dir_id, r_str, stage = match.group(1), match.group(2), match.group(3)
-        round_num = int(r_str)
-    elif task_id.startswith("iter:"):
+    if task_id.startswith("iter:"):
         parts = task_id.split(":", 3)
         if len(parts) == 4:
             dir_id, round_num, stage = parts[1], int(parts[2].lstrip("R") or 0), parts[3]
+    if not dir_id:
+        match = _ROUND_PATH_RE.search(rel_path.replace("\\", "/"))
+        if match:
+            dir_id, r_str, stage = match.group(1), match.group(2), match.group(3)
+            round_num = int(r_str)
     if not dir_id:
         return
 
     state = load_directions_state(out_dir)
     target = next((d for d in state["directions"] if d.get("id") == dir_id), None)
+    if target is None:
+        target = next((d for d in state["directions"] if dir_id.startswith(f"{d.get('id')}-")), None)
     if target is None:
         return
 
