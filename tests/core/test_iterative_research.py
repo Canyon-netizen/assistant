@@ -297,3 +297,193 @@ def test_hashed_dir_slug_delivery_advances_round_and_dashboard(tmp_path: Path) -
     assert d["next_stage_idx"] == 1
     assert d["thesis"] == "hashed_thesis"
     assert "hashed_thesis" in (ir.directions_dir(out_dir) / ir.DASHBOARD_FILE).read_text(encoding="utf-8")
+
+
+def test_cycle_cache_group_session_reuse_and_hard_round_cap(tmp_path: Path) -> None:
+    from scripts.quota import minimax_quota_daemon as daemon
+
+    data_dir = tmp_path / "data"
+    out_dir = tmp_path / "out"
+    data_dir.mkdir()
+    with center.edit_state(data_dir) as st:
+        st["charter"]["allow_iterative_research"] = True
+        st["charter"]["allowed_project_ids"] = ["proj_1"]
+
+    with sqlite3.connect(data_dir / "papers.db") as conn:
+        conn.execute("CREATE TABLE papers (id TEXT PRIMARY KEY, title TEXT, abstract TEXT, year INT, venue TEXT, url TEXT)")
+        conn.execute("CREATE TABLE chunks (id INTEGER PRIMARY KEY, paper_id TEXT, seq INT, text TEXT)")
+        for idx in range(8):
+            pid = f"p_{idx}"
+            title = f"Urban Building Code Paper {idx}" if idx < 4 else f"Cross Formal Verification {idx}"
+            conn.execute("INSERT INTO papers VALUES (?, ?, ?, ?, ?, ?)", (pid, title, "abs", 2026, "arXiv", f"https://arxiv.org/abs/{pid}"))
+            conn.execute("INSERT INTO chunks (paper_id, seq, text) VALUES (?, ?, ?)", (pid, 0, f"chunk {title}"))
+
+    with sqlite3.connect(data_dir / "research_projects.db") as conn:
+        conn.execute("CREATE TABLE research_projects (id TEXT PRIMARY KEY, title TEXT, objective TEXT, status TEXT)")
+        conn.execute("CREATE TABLE project_papers (project_id TEXT, paper_id TEXT, state TEXT)")
+        conn.execute("INSERT INTO research_projects VALUES ('proj_1', 'urban world model', 'obj', 'active')")
+        for idx in range(4):
+            conn.execute("INSERT INTO project_papers VALUES ('proj_1', ?, 'active')", (f"p_{idx}",))
+
+    for i in range(1, 9):
+        ir.upsert_direction(out_dir, {"id": f"dir_{i:02d}", "title": f"Direction {i}", "thesis": f"t{i}"})
+
+    queue = daemon.ResearchTaskQueue(
+        data_dir, cache_mode="max_yield", ultra_bundle_papers=4, ultra_bundle_chars=120_000, out_dir=out_dir,
+    )
+    lib, attached = _sample_library()
+    tasks1 = ir.build_iterative_research_tasks(
+        lib, {}, attached, 58, 400_000, 4, _fp, lambda x: x,
+        task_type=_DummyTask, data_dir=data_dir, out_dir=out_dir, disable_web_sweep=True,
+    )
+    t1 = next(t for t in tasks1 if t.task_id.startswith("iter:dir_01:"))
+    assert t1.cache_group == "iter:dir_01:C1"
+    ir.handle_iterative_delivery(data_dir, out_dir, t1.task_id, t1.track, t1.path, t1.title, "## R1", t1.paper_ids)
+
+    tasks2 = ir.build_iterative_research_tasks(
+        lib, {}, attached, 58, 400_000, 4, _fp, lambda x: x,
+        task_type=_DummyTask, data_dir=data_dir, out_dir=out_dir, disable_web_sweep=True,
+    )
+    t2 = next(t for t in tasks2 if t.task_id.startswith("iter:dir_01:"))
+    assert t2.cache_group == "iter:dir_01:C1"
+    assert set(t2.paper_ids).isdisjoint({"p_urban_1", "p_urban_2", "p_urban_3", "p_urban_4"})
+    ir.handle_iterative_delivery(data_dir, out_dir, t2.task_id, t2.track, t2.path, t2.title, "## R2", t2.paper_ids)
+
+    tasks3 = ir.build_iterative_research_tasks(
+        lib, {}, attached, 58, 400_000, 4, _fp, lambda x: x,
+        task_type=_DummyTask, data_dir=data_dir, out_dir=out_dir, disable_web_sweep=True,
+    )
+    t3 = next(t for t in tasks3 if t.task_id.startswith("iter:dir_01:"))
+    assert t3.cache_group == "iter:dir_01:C1"
+    assert set(t3.paper_ids).issubset(set(t1.paper_ids) | set(t2.paper_ids))
+
+    # Session reuse in prepare_for_session skips full-paper retransmission
+    real_task = next(t for t in queue.tasks(58, set(), set()) if t.task_id.startswith("iter:dir_01:"))
+    prep, _, _ = queue.prepare_for_session(real_task, loaded_sources=set(), loaded_papers=set(real_task.paper_ids))
+    assert prep is not None
+    assert "复用本周期会话内已加载的论文原文" in prep.prompt
+    assert len(prep.prompt) < 4000
+
+    # Hard round cap at MAX_ROUNDS_PER_DIRECTION forces ready_for_experiment even if LLM returns deepening
+    cap_body = '## R10\n```json\n{"updated_thesis": "capped_thesis", "verdict": "deepening", "proposal": null}\n```'
+    ir.handle_iterative_delivery(
+        data_dir, out_dir,
+        f"iter:dir_01:R{ir.MAX_ROUNDS_PER_DIRECTION}:redteam_and_evolve",
+        ir.ITERATIVE_RESEARCH_TRACK,
+        f"{ir.ITERATIVE_SUBDIR}/dir_01/R{ir.MAX_ROUNDS_PER_DIRECTION:02d}_redteam_and_evolve.md",
+        "dir_01 · R10",
+        cap_body,
+        t1.paper_ids,
+    )
+    d1 = next(x for x in ir.load_directions_state(out_dir)["directions"] if x["id"] == "dir_01")
+    assert d1["status"] == "ready_for_experiment"
+    assert any("Kill Test 决策案" in p["title"] for p in center.load_state(data_dir)["proposals"])
+
+
+def test_hype_dedup_seed_collision_and_divergent_top3_gate(tmp_path: Path) -> None:
+    from scripts.quota import minimax_quota_daemon as daemon
+
+    data_dir = tmp_path / "data"
+    out_dir = tmp_path / "out"
+    data_dir.mkdir()
+    ir.upsert_direction(out_dir, {"id": "dir_001", "title": "规则编译型城市生成", "thesis": "t1"})
+
+    # Duplicate rejected_hype & overlapping/colliding seed_discovery
+    ir.handle_iterative_delivery(
+        data_dir, out_dir, "iter:dir_001:R1:keypoint_synthesis", ir.ITERATIVE_RESEARCH_TRACK,
+        f"{ir.ITERATIVE_SUBDIR}/dir_001/R01_keypoint_synthesis.md", "t",
+        '```json\n{"rejected_hype": ["把MCP工具调用视为规范合规", "将MCP工具调用视为建筑规范合规", "用4DGS替代骨架"]}\n```',
+    )
+    d001 = next(x for x in ir.load_directions_state(out_dir)["directions"] if x["id"] == "dir_001")
+    assert len(d001["rejected_hype"]) == 2
+
+    seed_body = '```json\n{"directions": [{"id": "dir_001", "title": "规则编译型城市生成方法", "thesis": "dup"}, {"id": "dir_001", "title": "跨平台异步城市状态融合", "thesis": "new"}]}\n```'
+    ir.handle_iterative_delivery(
+        data_dir, out_dir, "seed_discovery:W58:n1:abc", ir.ITERATIVE_RESEARCH_TRACK,
+        f"{ir.ITERATIVE_SUBDIR}/seed_discovery_W58_n1.md", "seed", seed_body,
+    )
+    dirs = ir.load_directions_state(out_dir)["directions"]
+    assert len(dirs) == 2
+    assert any(d["id"] == "dir_002" and d["title"] == "跨平台异步城市状态融合" for d in dirs)
+
+    # Divergent intermediate steps (02_*) must NOT write proposals to QCC; only 08_* does
+    with sqlite3.connect(data_dir / "papers.db") as conn:
+        conn.execute("CREATE TABLE papers (id TEXT PRIMARY KEY, title TEXT, abstract TEXT, year INT, venue TEXT, url TEXT)")
+        conn.execute("CREATE TABLE chunks (id INTEGER PRIMARY KEY, paper_id TEXT, seq INT, text TEXT)")
+        for idx in range(5):
+            pid = f"dp_{idx}"
+            conn.execute("INSERT INTO papers VALUES (?, ?, ?, ?, ?, ?)", (pid, f"Urban {idx}", "abs", 2026, "arXiv", f"https://arxiv.org/abs/{pid}"))
+            conn.execute("INSERT INTO chunks (paper_id, seq, text) VALUES (?, ?, ?)", (pid, 0, f"text {idx}"))
+    with sqlite3.connect(data_dir / "research_projects.db") as conn:
+        conn.execute("CREATE TABLE research_projects (id TEXT PRIMARY KEY, title TEXT, objective TEXT, status TEXT)")
+        conn.execute("CREATE TABLE project_papers (project_id TEXT, paper_id TEXT, state TEXT)")
+
+    queue = daemon.ResearchTaskQueue(data_dir, cache_mode="max_yield", ultra_bundle_papers=4, ultra_bundle_chars=120_000, out_dir=out_dir)
+    store = daemon.RunStore(out_dir, 18_000)
+    div_tasks = [t for t in queue.tasks(58, set(), set()) if t.track == "divergent_ideation"]
+    mid_task = next(t for t in div_tasks if "02_" in t.path)
+    cards = json.dumps([
+        {
+            "title": f"Distinct Proposal {i} on {topic}",
+            "core_insight": f"unique insight {i} about {topic}",
+            "evidence_ids": ["dp_0"],
+            "why_unsolved": f"gap {i} in {topic}",
+            "kill_test": f"test {i}",
+            "min_verification_cost": "1d",
+            "expected_gain": f"gain {i}",
+        }
+        for i, topic in enumerate(("Topology", "Verification", "Localization", "Simulation"))
+    ])
+    store.deliver(mid_task, queue.prepare(mid_task), daemon.MODELS[0], daemon.CallResult("ok", f"```json\n{cards}\n```"), queue, True)
+    assert center.load_state(data_dir)["proposals"] == []
+
+    top_task = next(t for t in div_tasks if "08_" in t.path)
+    store.deliver(top_task, queue.prepare(top_task), daemon.MODELS[0], daemon.CallResult("ok", f"```json\n{cards}\n```"), queue, True)
+    saved_props = center.load_state(data_dir)["proposals"]
+    assert 1 <= len(saved_props) <= 3
+
+
+def test_drain_session_affinity_and_immediate_refresh(tmp_path: Path, monkeypatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from scripts.quota import minimax_quota_daemon as daemon
+
+    data_dir = tmp_path / "data"
+    out_dir = tmp_path / "out"
+    data_dir.mkdir()
+    with center.edit_state(data_dir) as st:
+        st["charter"]["allow_iterative_research"] = True
+        st["charter"]["allow_codebase_audit"] = False
+        st["charter"]["allow_four_part_backfill"] = False
+        st["charter"]["allow_frontier_exploration"] = False
+    with sqlite3.connect(data_dir / "papers.db") as conn:
+        conn.execute("CREATE TABLE papers (id TEXT PRIMARY KEY, title TEXT, abstract TEXT, year INT, venue TEXT, url TEXT)")
+        conn.execute("CREATE TABLE chunks (id INTEGER PRIMARY KEY, paper_id TEXT, seq INT, text TEXT)")
+        for idx in range(4):
+            pid = f"sp_{idx}"
+            conn.execute("INSERT INTO papers VALUES (?, ?, ?, ?, ?, ?)", (pid, f"City World Model {idx}", "abs", 2026, "arXiv", f"https://arxiv.org/abs/{pid}"))
+            conn.execute("INSERT INTO chunks (paper_id, seq, text) VALUES (?, ?, ?)", (pid, 0, f"text {idx}"))
+    with sqlite3.connect(data_dir / "research_projects.db") as conn:
+        conn.execute("CREATE TABLE research_projects (id TEXT PRIMARY KEY, title TEXT, objective TEXT, status TEXT)")
+        conn.execute("CREATE TABLE project_papers (project_id TEXT, paper_id TEXT, state TEXT)")
+
+    for i in range(1, 9):
+        ir.upsert_direction(out_dir, {"id": f"dir_aff_{i}", "title": f"Affinity {i}", "thesis": f"t{i}"})
+
+    queue = daemon.ResearchTaskQueue(data_dir, cache_mode="max_yield", ultra_bundle_papers=4, ultra_bundle_chars=120_000, out_dir=out_dir, disable_web_sweep=True)
+    store = daemon.RunStore(out_dir, 18_000)
+    args = daemon.parse_args(["--cache-mode", "max_yield", "--workers", "2", "--max-tasks-per-window", "2"])
+
+    class _FakeRunner:
+        def call(self, model, prompt, effort, **opts):
+            if len(store.completed) == 0:
+                return daemon.CallResult("ok", '## R1\n```json\n{"updated_thesis":"t1"}\n```', session_id="sess_hot_1")
+            return daemon.CallResult("ok", '## R2\n```json\n{"updated_thesis":"t2"}\n```', session_id=opts.get("session_id") or "sess_hot_2")
+
+    d = daemon.QuotaDaemon(args, _FakeRunner(), store, queue)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        d._drain(pool)
+    assert store.state.tasks_finished == 2
+    assert any(
+        any(s.session_id == "sess_hot_1" for s in mgr.sessions.values())
+        for mgr in d.worker_sessions
+    )

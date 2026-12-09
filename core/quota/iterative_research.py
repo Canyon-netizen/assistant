@@ -21,6 +21,8 @@ ACTIVE_STATUSES = {"exploring", "deepening", "redteamed"}
 VALID_STATUSES = {"exploring", "deepening", "redteamed", "ready_for_experiment", "paused", "dropped"}
 RADAR_REFRESH_SECONDS = 24 * 3600
 MAX_ACTIVE_DIRECTIONS = 12
+MIN_ACTIVE_DIRECTIONS = 8
+MAX_ROUNDS_PER_DIRECTION = 10
 
 DEFAULT_TRENDING_CONCEPTS: tuple[str, ...] = (
     "Test-Time Scaling / 推理时搜索",
@@ -66,8 +68,9 @@ ITERATIVE_STAGES: tuple[tuple[str, str, str, str], ...] = (
         "红队审稿挑刺与下轮演进决策",
         "peer_review",
         "以顶会 Reviewer #2 视角对当前方向与方案做残酷挑刺：核查新颖性、抢先风险、捷径与循环论证。"
-        "在 verdict 中判定继续深化（deepening）、可立即做实验（ready_for_experiment）或证伪止损（dropped）。"
-        "若未止损，必须在 open_questions 中给出下一轮最值得深挖的子问题；仅当 verdict=ready_for_experiment 时附带 proposal 对象。",
+        "注意：本系统仅负责文献综合与实验设计，无法自行执行实验代码；只要核心问题、差异化贡献与最小可证伪 Kill Test 及 Go/No-Go 门槛已收敛，"
+        "就应判定 verdict=ready_for_experiment 并给出完整 proposal，禁止以『尚未实跑实验或缺少未公开项目源码』为由无限 deepening。"
+        "若仍需补充关键设计再判定 deepening 或止损 dropped，且在 open_questions 中给出下一轮子问题。",
     ),
 )
 
@@ -130,6 +133,42 @@ def save_trending_radar(out_dir: str | Path, radar: dict[str, Any]) -> dict[str,
 def _slugify(value: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
     return slug[:36] or "dir"
+
+
+def _cycle_num(round_num: int) -> int:
+    return (max(1, int(round_num)) - 1) // len(ITERATIVE_STAGES) + 1
+
+
+def _norm_sim_text(text: str) -> str:
+    cleaned = re.sub(r"^(?:把|将|用|对|直接|单纯|仅|把没有|仅靠)\s*", "", str(text or "").strip().lower())
+    return re.sub(r"[\s\W_]+", "", cleaned)
+
+
+def _bigram_jaccard(a: str, b: str) -> float:
+    na, nb = _norm_sim_text(a), _norm_sim_text(b)
+    if not na or not nb:
+        return 0.0
+    if na == nb or (min(len(na), len(nb)) >= 6 and (na in nb or nb in na)):
+        return 1.0
+    sa = {na[i : i + 2] for i in range(max(1, len(na) - 1))}
+    sb = {nb[i : i + 2] for i in range(max(1, len(nb) - 1))}
+    return len(sa & sb) / max(1, len(sa | sb))
+
+
+def _dedup_similar_strings(values: Any, *, limit: int = 12, threshold: float = 0.62) -> list[str]:
+    if not isinstance(values, list):
+        return []
+    kept: list[str] = []
+    for item in values:
+        text = str(item).strip()[:300]
+        if not text:
+            continue
+        if any(_bigram_jaccard(text, prev) >= threshold for prev in kept):
+            continue
+        kept.append(text)
+        if len(kept) >= limit:
+            break
+    return kept
 
 
 def _normalize_str_list(values: Any, *, limit: int = 12) -> list[str]:
@@ -292,11 +331,20 @@ def _select_papers_for_stage(
     allowed_ids: list[str],
     bundle_papers: int,
     trending_concepts: list[str],
+    *,
+    round_num: int | None = None,
 ) -> tuple[str, ...]:
     library = [_as_paper_dict(r) for r in library]
     eligible = sorted((r for r in library if r.get("chunk_count")), key=_paper_sort_key)
     if not eligible:
         return ()
+    eligible_ids = {r["id"] for r in eligible}
+    cur_round = int(round_num) if round_num is not None else int(direction.get("current_round") or 0) + 1
+    cycle = _cycle_num(cur_round)
+    saved = ((direction.get("cycle_packs") or {}).get(str(cycle)) or {})
+    saved_main = tuple(p for p in (saved.get("main") or []) if p in eligible_ids)
+    saved_cross = tuple(p for p in (saved.get("cross") or []) if p in eligible_ids)
+
     target_n = max(4, min(bundle_papers, len(eligible), 12))
     allowed_set = set(allowed_ids)
     main_attached_ids: set[str] = set()
@@ -304,7 +352,12 @@ def _select_papers_for_stage(
         if not allowed_set or proj_id in allowed_set:
             main_attached_ids.update(pids)
 
-    seen_recent = _seen_paper_ids(direction)
+    seen_prev = {
+        str(pid)
+        for rnd in (direction.get("rounds") or [])
+        if _cycle_num(int(rnd.get("round") or 1)) < cycle
+        for pid in (rnd.get("paper_ids") or [])
+    }
     dir_tokens = {tok for tok in re.findall(r"[a-z0-9]{3,}", (direction.get("title", "") + " " + direction.get("thesis", "")).lower())}
 
     def is_main(row: dict[str, Any]) -> bool:
@@ -317,24 +370,37 @@ def _select_papers_for_stage(
     def relevance_key(row: dict[str, Any], *, prefer_unseen: bool = True) -> tuple[int, int, int, int, str]:
         title_l = row.get("title", "").lower()
         overlap = sum(1 for t in dir_tokens if t in title_l)
-        unseen = 0 if (prefer_unseen and row["id"] in seen_recent) else 1
+        unseen = 0 if (prefer_unseen and row["id"] in seen_prev) else 1
         return (-unseen, -overlap, -(row.get("year") or 0), -(row.get("chunk_count") or 0), row["id"])
 
-    main_pool = [r for r in eligible if is_main(r)]
-    cross_pool = [r for r in eligible if not is_main(r)]
-    if not main_pool:
-        main_pool = eligible
-    if not cross_pool:
-        cross_pool = eligible
+    main_pool = [r for r in eligible if is_main(r)] or eligible
+    cross_pool = [r for r in eligible if not is_main(r)] or eligible
+
+    if stage == "keypoint_synthesis":
+        if saved_main:
+            return saved_main
+        ordered_main = sorted(main_pool, key=lambda r: relevance_key(r))
+        anchors = set(direction.get("key_evidence_ids") or [])
+        anchor_rows = [r for r in ordered_main if r["id"] in anchors][:3]
+        anchor_ids = {r["id"] for r in anchor_rows}
+        main_cap = min(8, target_n, len(ordered_main))
+        rest_rows = [r for r in ordered_main if r["id"] not in anchor_ids][: max(0, main_cap - len(anchor_rows))]
+        return tuple(r["id"] for r in (*anchor_rows, *rest_rows))
 
     if stage == "cross_domain_transfer":
-        round_num = int(direction.get("current_round") or 0)
+        if saved_cross:
+            return saved_cross
         ordered = sorted(cross_pool, key=lambda r: relevance_key(r, prefer_unseen=True))
-        shift = (round_num * 3) % len(ordered)
+        shift = ((cycle - 1) * 3) % len(ordered)
         rotated = ordered[shift:] + ordered[:shift]
-        return tuple(r["id"] for r in rotated[:target_n])
+        cross_cap = min(6, max(3, bundle_papers), len(rotated))
+        return tuple(r["id"] for r in rotated[:cross_cap])
 
     if stage == "trending_concept_transfer":
+        if saved_main and saved_cross:
+            head = list(saved_main[:5])
+            tail = [p for p in saved_cross if p not in set(head)][:4]
+            return tuple(head + tail)
         trend_tokens = {tok for c in trending_concepts for tok in re.findall(r"[a-z0-9]{3,}", c.lower())}
         main_n = max(2, int(round(target_n * 0.6)))
         cross_n = max(1, target_n - main_n)
@@ -342,13 +408,12 @@ def _select_papers_for_stage(
         picked_ids = {r["id"] for r in main_pick}
         cross_scored = sorted(
             (r for r in cross_pool if r["id"] not in picked_ids),
-            key=lambda r: (
-                -sum(1 for t in trend_tokens if t in r.get("title", "").lower()),
-                *relevance_key(r),
-            ),
+            key=lambda r: (-sum(1 for t in trend_tokens if t in r.get("title", "").lower()), *relevance_key(r)),
         )[:cross_n]
         return tuple(r["id"] for r in (*main_pick, *cross_scored))
 
+    if saved_main:
+        return saved_main
     ordered_main = sorted(main_pool, key=lambda r: relevance_key(r))
     anchors = set(direction.get("key_evidence_ids") or [])
     anchor_rows = [r for r in ordered_main if r["id"] in anchors][:3]
@@ -453,10 +518,15 @@ def _build_stage_instructions(
         '"rejected_hype": ["经评估为硬蹭/不适用的热点"]'
     )
     if stage == "redteam_and_evolve":
+        cap_hint = (
+            f"\n⚠️ 注意：本方向已达第 {round_num} 轮上限，本轮必须做最终裁决（ready_for_experiment 或 dropped），"
+            "不得继续输出 deepening。"
+            if round_num >= MAX_ROUNDS_PER_DIRECTION else ""
+        )
         extra_json += (
             ', "verdict": "deepening|ready_for_experiment|dropped", '
             '"proposal": {"title": "...", "summary": "...", "min_verification_cost": "...", "expected_gain": "..."}'
-            '（注意：仅当 verdict 为 ready_for_experiment 时才填 proposal，否则设为 null）}'
+            f'（注意：仅当 verdict 为 ready_for_experiment 时才填 proposal，否则设为 null）}}{cap_hint}'
         )
     else:
         extra_json += "}"
@@ -519,24 +589,25 @@ def build_iterative_research_tasks(
     state = load_directions_state(out_dir)
     active_dirs = [d for d in state["directions"] if d.get("status") in ACTIVE_STATUSES]
 
-    if len(active_dirs) < 3:
+    if len(active_dirs) < MIN_ACTIVE_DIRECTIONS:
         seed_pack = tuple(r["id"] for r in eligible[: min(len(eligible), max(6, bundle_papers))])
         existing_titles = [str(d.get("title") or "") for d in state["directions"]]
-        seed_key = fingerprint_fn("seed", str(window_id), *seed_pack)
+        n_dirs = len(state["directions"])
+        seed_key = fingerprint_fn("seed", str(window_id), str(n_dirs), *seed_pack)
         seed_inst = (
             f"请综合全部待分析论文，围绕「{policy['custom_focus'] or '城市建模与 Coding World Model'}」找出 3–5 个"
-            "高价值、互不重复的新研究方向种子（避免与已有方向重复：" + "；".join(existing_titles[:8]) + "）。\n"
+            "高价值、互不重复的新研究方向种子（严禁与以下已有方向重复或同义改写：" + "；".join(existing_titles[:25]) + "）。\n"
             '文末附 ```json 围栏：{"directions": [{"id": "dir_xxx", "title": "...", "thesis": "...", "key_evidence_ids": ["..."], "open_questions": ["..."]}]}。'
         )
         tasks.append(task_type(
-            f"seed_discovery:W{window_id}:{seed_key[:8]}",
+            f"seed_discovery:W{window_id}:n{n_dirs}:{seed_key[:8]}",
             ITERATIVE_RESEARCH_TRACK,
             f"方向种子发现 · W{window_id}",
-            f"{ITERATIVE_SUBDIR}/seed_discovery_W{window_id}.md",
+            f"{ITERATIVE_SUBDIR}/seed_discovery_W{window_id}_n{n_dirs}.md",
             "literature_survey",
             seed_inst,
             seed_pack,
-            cache_group=f"iter_seed:W{window_id}:{seed_key[:8]}",
+            cache_group=f"iter_seed:W{window_id}:n{n_dirs}:{seed_key[:8]}",
             bundle_char_budget=min(bundle_chars, 480_000),
             nightly_priority=0,
         ))
@@ -545,8 +616,10 @@ def build_iterative_research_tasks(
         stage_idx = int(d.get("next_stage_idx") or 0) % len(ITERATIVE_STAGES)
         stage, stage_title, profile, stage_desc = ITERATIVE_STAGES[stage_idx]
         round_num = int(d.get("current_round") or 0) + 1
+        cycle = _cycle_num(round_num)
         pack = _select_papers_for_stage(
             stage, d, library, attached, policy["allowed_project_ids"], bundle_papers, policy["trending_concepts"],
+            round_num=round_num,
         )
         if not pack:
             continue
@@ -555,6 +628,7 @@ def build_iterative_research_tasks(
         dir_slug = file_key_fn(d["id"])
         rel_path = f"{ITERATIVE_SUBDIR}/{dir_slug}/R{round_num:02d}_{stage}.md"
         task_id = f"iter:{d['id']}:R{round_num}:{stage}"
+        stage_budget = 260_000 if stage == "keypoint_synthesis" else 200_000 if stage == "cross_domain_transfer" else 360_000
         tasks.append(task_type(
             task_id,
             ITERATIVE_RESEARCH_TRACK,
@@ -563,8 +637,8 @@ def build_iterative_research_tasks(
             profile,
             instructions,
             pack,
-            cache_group=f"iter:{d['id']}:R{round_num}",
-            bundle_char_budget=min(bundle_chars, 460_000),
+            cache_group=f"iter:{d['id']}:C{cycle}",
+            bundle_char_budget=min(bundle_chars, stage_budget),
             nightly_priority=0,
         ))
 
@@ -633,13 +707,28 @@ def handle_iterative_delivery(
     if task_id.startswith("seed_discovery:") or "seed_discovery_" in rel_path:
         if isinstance(parsed, dict) and isinstance(parsed.get("directions"), list):
             state = load_directions_state(out_dir)
+            existing_ids = {str(d.get("id")) for d in state["directions"]}
+            existing_titles = [str(d.get("title") or "") for d in state["directions"]]
             active_cnt = sum(1 for d in state["directions"] if d.get("status") in ACTIVE_STATUSES)
+            next_seq = 1
             for item in parsed["directions"]:
                 if active_cnt >= MAX_ACTIVE_DIRECTIONS:
                     break
-                if isinstance(item, dict) and item.get("title"):
-                    upsert_direction(out_dir, item)
-                    active_cnt += 1
+                if not isinstance(item, dict) or not item.get("title"):
+                    continue
+                new_title = str(item.get("title") or "").strip()
+                if any(_bigram_jaccard(new_title, old_t) >= 0.55 for old_t in existing_titles):
+                    continue
+                cand = dict(item)
+                cand_id = str(cand.get("id") or "").strip()
+                if not cand_id or cand_id in existing_ids:
+                    while f"dir_{next_seq:03d}" in existing_ids:
+                        next_seq += 1
+                    cand["id"] = f"dir_{next_seq:03d}"
+                existing_ids.add(cand["id"])
+                existing_titles.append(new_title)
+                upsert_direction(out_dir, cand)
+                active_cnt += 1
         return
 
     dir_id = ""
@@ -676,25 +765,54 @@ def handle_iterative_delivery(
     target["current_round"] = max(int(target.get("current_round") or 0), round_num)
     if stage in _STAGE_INDEX:
         target["next_stage_idx"] = (_STAGE_INDEX[stage] + 1) % len(ITERATIVE_STAGES)
+    if paper_ids and stage in ("keypoint_synthesis", "cross_domain_transfer"):
+        c_key = str(_cycle_num(round_num))
+        c_packs = target.setdefault("cycle_packs", {})
+        c_entry = c_packs.setdefault(c_key, {})
+        c_entry["main" if stage == "keypoint_synthesis" else "cross"] = list(paper_ids)[:12]
+        for old_k in sorted(c_packs, key=lambda x: int(x) if x.isdigit() else 0)[:-3]:
+            c_packs.pop(old_k, None)
 
     if isinstance(parsed, dict):
         if isinstance(parsed.get("updated_thesis"), str) and parsed["updated_thesis"].strip():
             target["thesis"] = parsed["updated_thesis"].strip()[:2000]
-        for key, limit in (("open_questions", 10), ("rejected_hype", 12), ("key_evidence_ids", 20)):
+        for key, limit in (("open_questions", 10), ("key_evidence_ids", 20)):
             merged = _normalize_str_list(
                 (parsed.get(key) if isinstance(parsed.get(key), list) else []) + list(target.get(key) or []),
                 limit=limit,
             )
             if merged:
                 target[key] = merged
+        raw_hype = (parsed.get("rejected_hype") if isinstance(parsed.get("rejected_hype"), list) else []) + list(
+            target.get("rejected_hype") or []
+        )
+        merged_hype = _dedup_similar_strings(raw_hype, limit=10)
+        if merged_hype:
+            target["rejected_hype"] = merged_hype
         if stage == "redteam_and_evolve":
             verdict = str(parsed.get("verdict") or "").strip()
+            if round_num >= MAX_ROUNDS_PER_DIRECTION and verdict not in ("ready_for_experiment", "dropped"):
+                verdict = "ready_for_experiment"
             if verdict in ("deepening", "ready_for_experiment", "dropped"):
                 target["status"] = verdict
-            if verdict == "ready_for_experiment" and isinstance(parsed.get("proposal"), dict):
-                _persist_ready_proposal(data_path, target, parsed["proposal"], rel_path)
+            if verdict == "ready_for_experiment":
+                proposal = parsed.get("proposal") if isinstance(parsed.get("proposal"), dict) else {
+                    "title": f"{target.get('title', dir_id)} · Kill Test 决策案",
+                    "summary": target.get("thesis") or "",
+                    "min_verification_cost": "见最终红队稿 Kill Test",
+                    "expected_gain": "达到最大迭代轮次自动收口待人工立项裁决",
+                }
+                _persist_ready_proposal(data_path, target, proposal, rel_path)
         elif target.get("status") == "exploring":
             target["status"] = "deepening"
+    elif stage == "redteam_and_evolve" and round_num >= MAX_ROUNDS_PER_DIRECTION:
+        target["status"] = "ready_for_experiment"
+        _persist_ready_proposal(data_path, target, {
+            "title": f"{target.get('title', dir_id)} · Kill Test 决策案",
+            "summary": target.get("thesis") or "",
+            "min_verification_cost": "见最终红队稿 Kill Test",
+            "expected_gain": "达到最大迭代轮次自动收口待人工立项裁决",
+        }, rel_path)
 
     target["updated_at"] = _now_iso()
     save_directions_state(out_dir, state)
