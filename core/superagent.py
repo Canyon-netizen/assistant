@@ -28,8 +28,13 @@ from core.model_relay import classify_relay_error
 from core.runtime_relay_client import redact_relay_secrets
 
 _LOG = logging.getLogger(__name__)
-PROVIDERS = ("minimax_code", "claude_code", "codex_cli", "antigravity_cli", "pi_cli", "hermes_cli", "ollama")
-_LEGACY_PROVIDER_CHECK = "CHECK(provider IN ('minimax_code', 'claude_code', 'codex_cli', 'ollama'))"
+_DEFAULT_PROVIDER_ORDER = ("minimax_code", "claude_code", "codex_cli", "antigravity_cli", "pi_cli", "hermes_cli", "ollama")
+_API_PROVIDERS = ("openai", "anthropic", "llama_cpp")
+PROVIDERS = (*_DEFAULT_PROVIDER_ORDER, *_API_PROVIDERS)
+_LEGACY_PROVIDER_CHECKS = (
+    "CHECK(provider IN ('minimax_code', 'claude_code', 'codex_cli', 'ollama'))",
+    f"CHECK(provider IN {_DEFAULT_PROVIDER_ORDER})",
+)
 CHANNELS = ("web_ui", "feishu", "wecom", "telegram", "github", "api")
 KINDS = ("literature_research", "code_experiment", "paper_writing", "data_analysis", "gpu_ops", "general")
 TASK_STATUSES = ("queued", "running", "waiting_approval", "completed", "rejected", "failed", "cancelled", "needs_attention")
@@ -158,14 +163,15 @@ class SuperAgentStore:
                 schema, = db.execute(
                     "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'worker_tasks'"
                 ).fetchone()
-                if _LEGACY_PROVIDER_CHECK not in schema:
+                previous_check = next((check for check in _LEGACY_PROVIDER_CHECKS if check in schema), None)
+                if previous_check is None:
                     return
                 dependent_sql = db.execute(
                     "SELECT sql FROM sqlite_schema WHERE tbl_name = 'worker_tasks' "
                     "AND type IN ('index', 'trigger') AND sql IS NOT NULL"
                 ).fetchall()
                 new_schema = schema.replace("CREATE TABLE worker_tasks", "CREATE TABLE worker_tasks_new", 1)
-                db.execute(new_schema.replace(_LEGACY_PROVIDER_CHECK, f"CHECK(provider IN {PROVIDERS})", 1))
+                db.execute(new_schema.replace(previous_check, f"CHECK(provider IN {PROVIDERS})", 1))
                 db.execute("INSERT INTO worker_tasks_new SELECT * FROM worker_tasks")
                 db.execute("DROP TABLE worker_tasks")
                 db.execute("ALTER TABLE worker_tasks_new RENAME TO worker_tasks")
@@ -1225,8 +1231,20 @@ class SuperAgentKernel:
                 router = None
         return governor, router
 
-    def _load_relay_state(self) -> tuple[list[str], set[str]]:
-        """读取已配置接力链（限定在 SuperAgent 支持的 PROVIDERS 内）以及熔断/耗尽集合。"""
+    @staticmethod
+    def _default_provider_order() -> tuple[str, ...]:
+        from app.backend.config import config
+        from app.backend.llm_runtime import LLMTarget
+
+        settings = config.llm
+        if settings.provider.strip().lower() in _API_PROVIDERS:
+            target = LLMTarget.from_settings(settings)
+            if not target.reason:
+                return (target.provider, *_DEFAULT_PROVIDER_ORDER)
+        return _DEFAULT_PROVIDER_ORDER
+
+    def _load_relay_state(self, providers: tuple[str, ...]) -> tuple[list[str], set[str]]:
+        """读取当前可配置的接力顺序与已耗尽或熔断的提供方。"""
         governor, router = self._relay_control_plane()
         configured_chain: list[str] = []
         blocked: set[str] = set()
@@ -1234,7 +1252,7 @@ class SuperAgentKernel:
         try:
             chain, quotas = governor.load_relay_settings()
             configured_chain = [
-                entry["provider"] for entry in chain if entry.get("provider") in PROVIDERS
+                entry["provider"] for entry in chain if entry.get("provider") in providers
             ]
             for quota in quotas:
                 if quota.provider in PROVIDERS and not quota.reset_due(now) and quota.remaining_tokens == 0:
@@ -1252,8 +1270,9 @@ class SuperAgentKernel:
 
     def _initial_provider(self) -> str:
         """为新派发任务挑选首个未熔断的提供方（优先接力链，未配置时回落默认顺序）。"""
-        configured_chain, blocked = self._load_relay_state()
-        order = configured_chain if configured_chain else list(PROVIDERS)
+        default_order = self._default_provider_order()
+        configured_chain, blocked = self._load_relay_state(default_order)
+        order = configured_chain or default_order
         for candidate in order:
             if candidate not in blocked:
                 return candidate
@@ -1264,7 +1283,8 @@ class SuperAgentKernel:
         if task["attempt"] >= task["max_recoveries"]:
             return None
         current = task["provider"]
-        configured_chain, blocked = self._load_relay_state()
+        default_order = self._default_provider_order()
+        configured_chain, blocked = self._load_relay_state(default_order)
         if configured_chain:
             if current in configured_chain:
                 if task["attempt"] == 0 and current != configured_chain[0]:
@@ -1275,8 +1295,7 @@ class SuperAgentKernel:
                 candidates = [p for p in configured_chain if p != current]
         else:
             candidates = (
-                list(PROVIDERS[PROVIDERS.index(current) + 1:])
-                if current in PROVIDERS else list(PROVIDERS)
+                default_order[default_order.index(current) + 1:] if current in default_order else default_order
             )
 
         candidates = [p for p in candidates if p not in blocked and p != current]
@@ -1285,7 +1304,7 @@ class SuperAgentKernel:
 
             candidates = [
                 candidate for candidate in candidates
-                if candidate == "ollama" or find_agent_binary(candidate)
+                if candidate == "ollama" or candidate in _API_PROVIDERS or find_agent_binary(candidate)
             ]
         return next(iter(candidates), None)
 
