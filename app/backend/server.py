@@ -92,9 +92,6 @@ def _graceful_self_terminate(delay: float = 0.2, fallback_timeout: float = 5.0) 
     os._exit(0)
 
 
-FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
-
-
 # ────────────────────────── 设置存取（对接 config.py） ──────────────────────────
 
 
@@ -1020,28 +1017,16 @@ def create_app():
 
     modules = _register_module_routes(app)
 
-    # ── 前端静态文件 ──
-    if FRONTEND_DIR.exists():
-        app.mount("/static", _NoHeuristicCache(  # type: ignore[arg-type]
-            directory=str(FRONTEND_DIR)), name="frontend")
-
-        def _page(name: str):
-            path = FRONTEND_DIR / name
-            if path.exists():
-                return FileResponse(str(path))
-            return JSONResponse({"error": f"{name} 不存在"}, status_code=404)
-
-        @app.get("/")
-        async def serve_index():
-            return _page("index.html")
-
-        @app.get("/splash")
-        async def serve_splash():
-            return _page("splash.html")
-
-        @app.get("/welcome")
-        async def serve_welcome():
-            return _page("welcome.html")
+    # ── 纯 API 后端根路由（旧版 7860 前端已由 Nexus 工作台替代） ──
+    @app.get("/")
+    async def serve_api_root():
+        return {
+            "service": "Nexus Research API",
+            "mode": "api-only",
+            "version": _current_version(),
+            "health": "/api/health",
+            "workbench": "Use the Nexus desktop app or http://127.0.0.1:3080",
+        }
 
     # ── 基础端点 ──
     started_at = time.time()

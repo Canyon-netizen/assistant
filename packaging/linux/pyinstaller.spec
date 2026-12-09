@@ -117,7 +117,6 @@ for pkg in PROJECT_PACKAGES:
     hidden_imports += collect_submodules(pkg, filter=_is_runtime_module)
 
 DATA_DIRS = [
-    "app/frontend",
     "app/assets",
     "app/i18n",
     "app/backend/data",

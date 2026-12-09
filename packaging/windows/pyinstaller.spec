@@ -64,7 +64,7 @@ for pkg in PROJECT_PACKAGES:
 
 # 这些资源按真实路径访问。技能路由还需要扫描 skills 下的 .py 文件。
 DATA_DIRS = [
-    "app/frontend", "app/assets", "app/i18n", "app/backend/data", "app/shortcuts",
+    "app/assets", "app/i18n", "app/backend/data", "app/shortcuts",
     "app/windows", "app/accessibility", "app/integration", "app/onboarding",
     "app/skills", "skills", "prompts/data", "workflows/templates", "config",
     "agents/designer",
