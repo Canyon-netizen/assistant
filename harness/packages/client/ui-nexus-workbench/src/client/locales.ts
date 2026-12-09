@@ -1,5 +1,6 @@
 /** Dictionaries for the Nexus Research Workbench panel (`nexus.workbench`). */
 
+import { modelEn, modelZh } from './model-locales.ts'
 import { proposalsEn, proposalsZh } from './proposals-locales.ts'
 import { radarEn, radarZh } from './radar-locales.ts'
 import { readingEn, readingZh } from './reading-locales.ts'
@@ -7,6 +8,7 @@ import { readingEn, readingZh } from './reading-locales.ts'
 export const NS = 'nexus.workbench'
 
 export const zh = {
+  ...modelZh,
   ...radarZh,
   ...readingZh,
   ...proposalsZh,
@@ -314,6 +316,7 @@ export const en: Record<NexusWorkbenchKey, string> = {
   ...proposalsEn,
   'panel': 'Research',
   'title': 'Nexus Research Workbench',
+  ...modelEn,
   'subtitle': 'Direct bridge to Paper Library, Paper Studio, Meeting/IM Briefings, GPU Anti-Ban Monitor & Quota Center',
   'action.refresh': 'Refresh',
   'action.openClassic': 'Open Classic UI',

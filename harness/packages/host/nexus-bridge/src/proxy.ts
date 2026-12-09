@@ -44,6 +44,15 @@ const ALLOWED_GET_EXACT = new Set([
   '/im-bot/connectors/status',
   '/im-bot/events',
   '/settings/export',
+  '/llm/models/local',
+  '/llm/ollama/status',
+  '/llm/pulls',
+  '/modelscope/status',
+  '/modelscope/models',
+  '/modelscope/tasks',
+  '/cli-agents/status',
+  '/feature-modules',
+  '/skills/list',
   // Phase 3: Orchestration, Knowledge Assets, Budget & Efficiency
   '/superagent/overview',
   '/superagent/tasks',
@@ -95,6 +104,8 @@ const ALLOWED_POST_EXACT = new Set([
   '/arxiv/pull/cancel',
   '/proactive/paper-scans',
   '/export/document',
+  '/llm/pull',
+  '/modelscope/install',
   // Phase 3
   '/superagent/dispatch',
   '/superagent/watchdog/sweep',
@@ -117,6 +128,7 @@ const ALLOWED_POST_EXACT = new Set([
 
 const ALLOWED_PUT_EXACT = new Set([
   '/im-bot/config',
+  '/feature-modules',
   '/permissions/policy',
   '/personal-memory/settings',
   '/personal-memory/facts',
@@ -176,6 +188,7 @@ const SAFE_WORKFLOW_RUN_ID_PATH = /^\/workflows\/runs\/([A-Za-z0-9_.:-]{1,128})$
 const SAFE_WORKFLOW_RUN_ACTION_PATH = /^\/workflows\/runs\/([A-Za-z0-9_.:-]{1,128})\/(approval|stop)$/
 const SAFE_FORMAT_TEMPLATE_ID_PATH = /^\/format-templates\/([A-Za-z0-9_.:-]{1,64})$/
 const SAFE_FORMAT_TEMPLATE_ACTION_PATH = /^\/format-templates\/([A-Za-z0-9_.:-]{1,64})\/(preset|reset|preview)$/
+const SAFE_MODEL_DOWNLOAD_CANCEL_PATH = /^\/(llm\/pulls|modelscope\/tasks)\/[a-f0-9]{12}\/cancel$/
 
 /** Typed error thrown when the local Python backend cannot be reached. */
 export class NexusBackendOfflineError extends Error {
@@ -261,6 +274,7 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_FORMAT_TEMPLATE_ID_PATH.test(normalized)
   const isKnownPost =
     ALLOWED_POST_EXACT.has(normalized) ||
+    SAFE_MODEL_DOWNLOAD_CANCEL_PATH.test(normalized) ||
     SAFE_MANUSCRIPT_ACTION_PATH.test(normalized) ||
     SAFE_PAPER_DIGEST_PATH.test(normalized) ||
     SAFE_DECK_REVISE_PATH.test(normalized) ||

@@ -44,6 +44,7 @@ import { BudgetEfficiencySection } from './tabs/BudgetEfficiencySection.tsx'
 import { HomeTasksTab } from './tabs/HomeTasksTab.tsx'
 import { IdeasTab } from './tabs/IdeasTab.tsx'
 import { ImBotTab } from './tabs/ImBotTab.tsx'
+import { ModelSkillsTab } from './tabs/ModelSkillsTab.tsx'
 import { OrchestrationTab } from './tabs/OrchestrationTab.tsx'
 import { PaperReadingPanel } from './tabs/PaperReadingPanel.tsx'
 import { ProjectsTab } from './tabs/ProjectsTab.tsx'
@@ -59,7 +60,7 @@ export interface NexusWorkbenchInjected {
 export type NexusWorkbenchPageProps = InjectFace<NexusWorkbenchInjected>
   & PropsLocale<'nexus.workbench'>
 
-const WORKBENCH_TABS = ['home', 'projects', 'papers', 'radar', 'ideas', 'studio', 'orchestration', 'assets', 'im', 'gpu', 'quota', 'bridge'] as const
+const WORKBENCH_TABS = ['home', 'projects', 'papers', 'radar', 'ideas', 'studio', 'orchestration', 'assets', 'models', 'im', 'gpu', 'quota', 'bridge'] as const
 type WorkbenchTab = typeof WORKBENCH_TABS[number]
 type PapersSubView = 'library' | 'alerts' | 'subscriptions'
 
@@ -491,6 +492,8 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
                   type="button"
                   className={clsx(css.subSwitchBtn, papersSub === 'alerts' && css.subSwitchBtnActive)}
                   onClick={() => setPapersSub('alerts')}
+        {tab === 'models' && <ModelSkillsTab fetcher={fetcher} t={t} />}
+
                 >
                   {t('papers.sub.alerts')}
                 </button>
