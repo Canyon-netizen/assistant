@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { NexusApiError, type Fetcher } from '../api.ts'
 import {
-  evidenceDownloadKinds, evidenceDownloadUrl, listEvidenceExports, listEvidenceManuscripts,
+  downloadTemplateMeeting, evidenceDownloadKinds, evidenceDownloadUrl, listEvidenceExports, listEvidenceManuscripts,
   previewEvidence, saveEvidence, type EvidenceManuscript, type EvidencePreview, type EvidenceSelection, type SavedEvidence,
 } from '../evidence-api.ts'
 import type { ExperimentCard, ExperimentRunReceipt } from '../experiment-api.ts'
@@ -201,6 +201,7 @@ function EvidencePanel({ fetcher, card, runs, readOnly, t }: Props) {
                   </a>
                 ))}
               </div>
+              <TemplateMeetingDownload fetcher={fetcher} projectId={projectId} snapshotId={item.id} t={t} />
             </div>
           ))}
         </section>
@@ -241,5 +242,54 @@ function Preview({ preview, t }: PropsLocale<'nexus.workbench'> & {
         </>
       ) : <p>{t('evidence.noIssues')}</p>}
     </section>
+  )
+}
+
+function TemplateMeetingDownload({ fetcher, projectId, snapshotId, t }: PropsLocale<'nexus.workbench'> & {
+  readonly fetcher: Fetcher
+  readonly projectId: string
+  readonly snapshotId: string
+}) {
+  const [path, setPath] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+
+  async function download(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (busy || !path.trim()) return
+    setBusy(true)
+    setFailed(false)
+    try {
+      const file = await downloadTemplateMeeting(fetcher, projectId, snapshotId, path.trim())
+      const url = URL.createObjectURL(file)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'evidence-' + snapshotId + '-meeting.pptx'
+      document.body.append(link)
+      link.click()
+      link.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch {
+      setFailed(true)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <details>
+      <summary>{t('evidence.template.title')}</summary>
+      <form className={css.cardList} onSubmit={event => { void download(event) }}>
+        <label>{t('evidence.template.path')}
+          <input className={css.formInput} value={path} maxLength={4096} required disabled={busy}
+            onChange={event => { setPath(event.target.value); setFailed(false) }} />
+        </label>
+        <button className={css.btn} type="submit" disabled={busy || !path.trim()}>
+          {t('evidence.template.download')}
+        </button>
+        {busy && <p role="status">{t('evidence.template.loading')}</p>}
+        {failed && <p role="alert">{t('evidence.template.failed')}</p>}
+      </form>
+    </details>
   )
 }

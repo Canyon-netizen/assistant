@@ -89,3 +89,14 @@ export async function saveEvidence(
 export function evidenceDownloadUrl(projectId: string, id: string, kind: typeof evidenceDownloadKinds[number]): string {
   return evidencePath(projectId) + '/' + encodeURIComponent(id) + '/' + kind
 }
+
+export async function downloadTemplateMeeting(fetcher: Fetcher, projectId: string, id: string, templatePath: string) {
+  const path = evidencePath(projectId) + '/' + encodeURIComponent(id) + '/meeting-template'
+  const response = await fetcher(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ template_path: templatePath }),
+  })
+  if (!response.ok) await readJson(response)
+  return response.blob()
+}

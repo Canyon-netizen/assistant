@@ -12,6 +12,8 @@ The user selects run receipts under a confirmed experiment card and may include 
 
 The meeting chart pairs verified baseline and variant receipts by recorded repetition, data digest, complete measurement conditions, code commit, execution mode, metric and unit. Failed runs and missing attachments remain visible in the evidence report.
 
+A selected local PPTX can supply the cover and slide layouts for the meeting download. The template renderer uses the saved evidence and its comparison chart.
+
 ## Alternatives considered
 
 **Resolve the sources for every download.** That would update the report automatically as runs finish and citations change. Comparing materials from a meeting and a later manuscript draft would then require reconstructing each set of source revisions.

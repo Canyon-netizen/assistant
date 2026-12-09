@@ -29,6 +29,7 @@ _SCHEMA = """CREATE TABLE IF NOT EXISTS project_evidence_exports (
 _REVISION = Annotated[int, Field(strict=True, ge=1, le=2**53 - 1)]
 _DIGEST = Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{64}$')]
 _NO_STORE = {'Cache-Control': 'no-store'}
+_PPTX_MEDIA = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
 _RUN_STATES = {
     'pending': '等待运行', 'running': '运行中', 'interrupted': '运行中断',
     'failed': '运行失败', 'missing': '缺少结构化指标', 'measured': '已测得',
@@ -58,6 +59,12 @@ class SaveEvidence(BaseModel):
     id: Id
     selection: EvidenceSelection
     expected_digest: _DIGEST
+
+
+class MeetingTemplate(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    template_path: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4096)]
 
 
 def _json(value):
@@ -277,28 +284,31 @@ class EvidenceExportStore:
             return self._saved(row), json.loads(row['manifest']), json.loads(row['writing'])
 
 
-def _meeting_deck(rendered, manifest):
+def _add_comparison_chart(deck, manifest, slide_layout):
     if not manifest['comparison']:
-        return rendered
+        return
     runs = {run['run_id']: run for run in manifest['runs']}
     pairs = [{arm: runs[run_id] for arm, run_id in pair.items()} for pair in manifest['comparison']]
 
-    from pptx import Presentation
     from pptx.chart.data import CategoryChartData
     from pptx.enum.chart import XL_CHART_TYPE, XL_DATA_LABEL_POSITION, XL_LEGEND_POSITION
-    from pptx.util import Inches
-
-    deck = Presentation(io.BytesIO(rendered))
-    slide = deck.slides.add_slide(deck.slide_layouts[5])
+    slide = deck.slides.add_slide(slide_layout)
+    title = slide.shapes.title
+    for placeholder in list(slide.placeholders):
+        if title is None or placeholder.shape_id != title.shape_id:
+            placeholder._element.getparent().remove(placeholder._element)
+    if title is None:
+        title = slide.shapes.add_textbox(deck.slide_width // 12, deck.slide_height // 20,
+                                         deck.slide_width * 5 // 6, deck.slide_height // 8)
     metric = pairs[0]['baseline']['metric']
-    slide.shapes.title.text = f"{_line(metric['name'])} ({_line(metric['unit'])})"
+    title.text = f"{_line(metric['name'])} ({_line(metric['unit'])})"
     chart_data = CategoryChartData()
     chart_data.categories = [str(pair['baseline']['repetition']) for pair in pairs]
     for arm, name in (('baseline', 'Baseline'), ('variant', 'Variant')):
         chart_data.add_series(name, [pair[arm]['metric']['value'] for pair in pairs])
     chart = slide.shapes.add_chart(
-        XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(0.9), Inches(1.6),
-        deck.slide_width - Inches(1.8), deck.slide_height - Inches(2.35), chart_data,
+        XL_CHART_TYPE.COLUMN_CLUSTERED, deck.slide_width // 15, deck.slide_height * 3 // 14,
+        deck.slide_width * 13 // 15, deck.slide_height * 7 // 10, chart_data,
     ).chart
     chart.has_legend = True
     chart.legend.position = XL_LEGEND_POSITION.BOTTOM
@@ -307,14 +317,63 @@ def _meeting_deck(rendered, manifest):
     plot.has_data_labels = True
     plot.data_labels.position = XL_DATA_LABEL_POSITION.OUTSIDE_END
     plot.data_labels.number_format = 'General'
+
+
+def _deck_bytes(deck):
     output = io.BytesIO()
     deck.save(output)
     return output.getvalue()
 
 
+def _meeting_deck(rendered, manifest):
+    if not manifest['comparison']:
+        return rendered
+    from pptx import Presentation
+
+    deck = Presentation(io.BytesIO(rendered))
+    _add_comparison_chart(deck, manifest, deck.slide_layouts[5])
+    return _deck_bytes(deck)
+
+
+def _stamp(saved):
+    return f"证据 {saved['id']} · {saved['created_at']} · SHA-256 {saved['digest']}"
+
+
+def _meeting_from_template(path, saved, manifest):
+    from reading import meeting_pptx_layout as layout
+
+    try:
+        source = layout.local_file(path, {'.pptx'}, layout.MAX_PPTX)
+        deck = layout.open_pptx(source)
+    except FileNotFoundError as exc:
+        raise KeyError('所选 PPTX 模板不存在') from exc
+
+    _, _, content_layout = layout.infer_layouts(deck)
+    sources, issues = _report(manifest)
+    stamp = _stamp(saved)
+    slides = []
+    for title, lines in (
+        ('来源与测量', sources), ('待核查项', issues), ('导出记录', [stamp]),
+    ):
+        for start in range(0, len(lines), 4):
+            slides.append({
+                'title': title if start == 0 else f'{title}（{start // 4 + 1}）',
+                'layout': 'title_bullets', 'section': 'progress',
+                'bullets': lines[start:start + 4], 'speaker_notes': stamp,
+            })
+
+    layout.render(deck, {
+        'cover': {'title': _line(manifest['project']['title']) + ' · 课题证据',
+                  'date_str': saved['created_at'][:10]},
+        'slides': slides,
+    })
+    _add_comparison_chart(deck, manifest, content_layout)
+    return _deck_bytes(deck)
+
+
 def _render(kind, saved, manifest, writing):
     sources, issues = _report(manifest)
-    stamp = f"证据 {saved['id']} · {saved['created_at']} · SHA-256 {saved['digest']}"
+    stamp = _stamp(saved)
     body = '## 来源与测量\n\n' + '\n'.join('- ' + line for line in sources)
     if issues:
         body += '\n\n## 待核查项\n\n' + '\n'.join('- ' + line for line in issues)
@@ -361,6 +420,15 @@ def register_project_evidence_export_routes(app):
         response.headers.update(_NO_STORE)
         with _route_errors():
             return EvidenceExportStore().save(project_id, body)
+
+    @app.post(prefix + '/{export_id}/meeting-template', dependencies=local)
+    def download_template_meeting(project_id: Id, export_id: Id, body: MeetingTemplate):
+        with _route_errors():
+            saved, manifest, _ = EvidenceExportStore().read(project_id, export_id)
+            content = _meeting_from_template(body.template_path, saved, manifest)
+        return Response(content, media_type=_PPTX_MEDIA, headers={
+            **_NO_STORE, 'Content-Disposition': f'attachment; filename="evidence-{export_id}-meeting.pptx"',
+        })
 
     @app.get(prefix + '/{export_id}/{kind}', dependencies=local)
     def download_export(project_id: Id, export_id: Id, kind: Literal['meeting', 'writing', 'progress']):

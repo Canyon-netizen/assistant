@@ -198,11 +198,12 @@ print('RESEARCH_METRICS: ' + json.dumps({
     assert next(row for row in rows if row['run_id'] == pending.id)['state'] == 'interrupted'
     assert len({row['run_id'] for row in rows}) == 6
     assert client.get(path(BETA) + '/' + CARD + '/runs').status_code == 404
-    _check_evidence_downloads(client, rows)
+    _check_evidence_downloads(client, rows, tmp_path)
 
 
-def _check_evidence_downloads(client, rows):
+def _check_evidence_downloads(client, rows, tmp_path):
     from pptx import Presentation
+    from pptx.util import Inches
 
     path = '/api/research-projects/' + ALPHA + '/evidence-exports'
     studio = '/api/paper-studio/manuscripts'
@@ -286,3 +287,31 @@ def _check_evidence_downloads(client, rows):
     slide_text = '\n'.join(shape.text for slide in deck.slides for shape in slide.shapes if shape.has_text_frame)
     assert all(row['run_id'] in slide_text for row in valid)
     assert failed['run_id'] in slide_text and 'missing' in slide_text
+
+    template_path = tmp_path / 'lab-meeting-template.pptx'
+    template = Presentation()
+    template.slide_width = Inches(10)
+    template.slide_height = Inches(7.5)
+    cover = template.slides.add_slide(template.slide_layouts[0])
+    cover.shapes.title.text = 'Original cover'
+    cover.shapes.add_textbox(Inches(1), Inches(7), Inches(4), Inches(.3)).text = 'Lab brand'
+    template.slides.add_slide(template.slide_layouts[1]).shapes.title.text = 'Old template example'
+    template.save(template_path)
+    original = template_path.read_bytes()
+    themed_path = path + '/' + export_id + '/meeting-template'
+    payload = {'template_path': str(template_path)}
+    assert client.post(themed_path.replace(ALPHA, BETA), json=payload).status_code == 404
+    assert client.post(themed_path, json=payload, headers={'Origin': 'https://example.com'}).status_code == 403
+    assert client.post(themed_path, json={'template_path': str(tmp_path / 'missing.pptx')}).status_code == 404
+    themed = client.post(themed_path, json=payload)
+    assert themed.status_code == 200, themed.text[:500]
+    assert themed.headers['content-disposition'].endswith('-meeting.pptx"')
+    assert template_path.read_bytes() == original
+    custom = Presentation(io.BytesIO(themed.content))
+    assert (custom.slide_width, custom.slide_height) == (template.slide_width, template.slide_height)
+    assert custom.slides[0].shapes.title.text == 'Alpha · 课题证据'
+    custom_text = '\n'.join(sh.text for slide in custom.slides for sh in slide.shapes if sh.has_text_frame)
+    assert 'Lab brand' in custom_text and 'Old template example' not in custom_text
+    assert failed['run_id'] in custom_text and 'missing' in custom_text
+    chart, = [shape.chart for slide in custom.slides for shape in slide.shapes if shape.has_chart]
+    assert [series.values for series in chart.series] == [(100.0,), (0.0,)]
