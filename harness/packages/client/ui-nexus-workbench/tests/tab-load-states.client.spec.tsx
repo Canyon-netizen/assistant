@@ -35,15 +35,16 @@ describe('workbench loading and empty states', () => {
     expect(await view.findByText(en['tabLoad.failed'])).toBeTruthy()
     expect(view.queryByText(empty)).toBeNull()
     if (name === 'IM') {
-      expect(view.getByRole<HTMLButtonElement>('button', { name: en['im.saveBtn'] }).disabled).toBe(true)
+      expect(view.getByRole('button', { name: en['im.saveBtn'] }).hasAttribute('disabled')).toBe(true)
     }
 
     failing = false
-    fireEvent.click(view.getByRole('button', { name: name === 'studio' ? en['studio.refresh'] : en['action.refresh'], exact: true }))
+    const refreshLabel = name === 'studio' ? en['studio.refresh'] : en['action.refresh']
+    fireEvent.click(view.getByRole('button', { name: refreshLabel }))
     expect(await view.findByText(empty)).toBeTruthy()
     expect(view.queryByText(en['tabLoad.failed'])).toBeNull()
     if (name === 'IM') {
-      expect(view.getByRole<HTMLButtonElement>('button', { name: en['im.saveBtn'] }).disabled).toBe(false)
+      expect(view.getByRole('button', { name: en['im.saveBtn'] }).hasAttribute('disabled')).toBe(false)
     }
   })
 })
