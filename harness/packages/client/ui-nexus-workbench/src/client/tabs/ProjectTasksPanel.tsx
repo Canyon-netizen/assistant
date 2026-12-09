@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { Fetcher } from '../api.ts'
-import { listProjectTaskLinks, type ProjectTaskLink } from '../project-tasks-api.ts'
+import { fetchProjectTaskOutput, listProjectTaskLinks, type ProjectTaskLink, type ProjectTaskOutput } from '../project-tasks-api.ts'
 import { ProjectTaskResources } from './ProjectTaskResources.tsx'
 import { TabLoadNotice } from '../TabLoadNotice.tsx'
 import css from '../NexusWorkbenchPage.module.css'
@@ -45,6 +45,7 @@ export function ProjectTasksPanel({ projectId, targetTaskId, fetcher, showGpu, t
       {links && links.length > 0 && <ul className={css.cardList}>
         {links.map(link => {
           const selected = targetTaskId === link.task_id
+          const outputPath = link.latest_run?.steps.findLast(step => Boolean(step.output_path))?.output_path
           return (
             <li key={link.task_id} ref={selected ? focused : undefined} tabIndex={selected ? -1 : undefined}
               className={css.card}>
@@ -58,11 +59,46 @@ export function ProjectTasksPanel({ projectId, targetTaskId, fetcher, showGpu, t
                 </p>
               ) : <p className={css.meta}>{t(link.state === 'missing'
                 ? 'projectTasks.sourceMissing' : 'projectTasks.sourceUnavailable')}</p>}
+              {link.task && outputPath && <TaskOutput key={outputPath} fetcher={fetcher} outputPath={outputPath} t={t} />}
             </li>
           )
         })}
       </ul>}
       {links?.some(link => link.task !== null) && <ProjectTaskResources fetcher={fetcher} showGpu={showGpu} t={t} />}
     </section>
+  )
+}
+
+function TaskOutput({ fetcher, outputPath, t }: PropsLocale<'nexus.workbench'> & {
+  readonly fetcher: Fetcher
+  readonly outputPath: string
+}) {
+  const [open, setOpen] = useState(false)
+  const [output, setOutput] = useState<ProjectTaskOutput | null>()
+
+  useEffect(() => {
+    if (!open) return
+    const request = new AbortController()
+    void fetchProjectTaskOutput(fetcher, outputPath, request.signal).then(result => {
+      if (!request.signal.aborted) setOutput(result)
+    }).catch(() => {
+      if (!request.signal.aborted) setOutput(null)
+    })
+    return () => request.abort()
+  }, [fetcher, open, outputPath])
+
+  return (
+    <details className={css.rawDetails} onToggle={event => {
+      setOpen(event.currentTarget.open)
+      if (!event.currentTarget.open) setOutput(undefined)
+    }}>
+      <summary>{t('projectTasks.output.open')}</summary>
+      {open && output === undefined && <p className={css.meta}>{t('projectTasks.output.loading')}</p>}
+      {open && output === null && <p className={css.meta}>{t('projectTasks.output.unavailable')}</p>}
+      {open && output && <div className={css.taskOutput}>
+        <p className={css.meta}>{output.name}</p>
+        <pre>{output.content}</pre>
+      </div>}
+    </details>
   )
 }
