@@ -1,7 +1,10 @@
 """找到并入库：假 Atom、假 S2、临时库；只读查找与写入边界分开验证。"""
 import json
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -11,6 +14,18 @@ from fastapi.testclient import TestClient
 import db
 from app.backend import paper_add, paper_import
 from tests.paper_add_fakes import install_lookup, paper
+
+
+def test_paper_add_imports_before_skills(tmp_path, monkeypatch):
+    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(tmp_path))
+    proc = subprocess.run(
+        [sys.executable, "-c", "import app.backend.paper_add"],
+        cwd=Path(__file__).resolve().parents[2],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc.returncode == 0, proc.stderr
 
 
 @pytest.fixture

@@ -6,13 +6,15 @@ from urllib.parse import urlencode
 
 from core.paper_ids import parse_arxiv_id
 from db.arxiv_source import _year_of
-from skills.research import arxiv_search, semantic_scholar
 
 
 def fetch_by_id(arxiv_id, *, http_get=None) -> dict | None:
     parsed = parse_arxiv_id(arxiv_id)
     if parsed is None:
         raise ValueError("请提供一个有效的 arXiv 编号")
+    # The skills package re-exports these lookup functions.
+    from skills.research import arxiv_search
+
     getter = arxiv_search._fetch_with_retry if http_get is None else http_get
     url = arxiv_search.ARXIV_API + "?" + urlencode({"id_list": parsed["normalized"]})
     try:
@@ -43,7 +45,10 @@ def fetch_by_id(arxiv_id, *, http_get=None) -> dict | None:
 
 def search_title(title, n=8, *, runner=None) -> dict:
     query = 'ti:"' + title.replace('"', '').strip() + '"'
-    runner = arxiv_search.run if runner is None else runner
+    if runner is None:
+        from skills.research import arxiv_search
+
+        runner = arxiv_search.run
     try:
         result = runner(query, max_results=n, sort_by="relevance")
         if isinstance(result, dict):
@@ -65,7 +70,10 @@ def search_title(title, n=8, *, runner=None) -> dict:
 
 
 def semantic_candidates(title, n=5, *, search=None) -> list[dict]:
-    search = semantic_scholar.search if search is None else search
+    if search is None:
+        from skills.research import semantic_scholar
+
+        search = semantic_scholar.search
     try:
         result = search(title, limit=n)
         if result.get("error"):
