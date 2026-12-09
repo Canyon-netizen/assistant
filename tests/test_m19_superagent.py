@@ -642,3 +642,76 @@ def test_old_worker_store_migrates_pause_field_and_preserves_receipts(build):
     after, = migrated.project_runtime(project_id)
     assert after == before
     assert migrated.get_task(task_id)["pause_reason"] == ""
+
+
+@pytest.mark.parametrize("damage", [None, "modified", "missing"])
+def test_archived_delivery_recovers_after_worker_process_exits(build, tmp_path, damage):
+    import json
+    import sys
+
+    project_id = "a" * 32
+    marker = tmp_path / "provider-called"
+    child = r"""
+import os
+import sys
+from pathlib import Path
+from threading import Event
+
+from core.superagent import SuperAgentKernel, WorkerRunOutput
+
+project_id, marker = sys.argv[1:]
+
+def worker(*args):
+    with Path(marker).open("a", encoding="utf-8") as stream:
+        stream.write("model called\n")
+    return WorkerRunOutput(
+        "Report saved", "# Verified output from the original model",
+        model_name="observed-model", actual_provider="minimax_code", execution_source="api",
+    )
+
+kernel = SuperAgentKernel(worker_executor=worker)
+kernel._complete = lambda *args, **kwargs: os._exit(23)
+kernel.dispatch("Summarize benchmark measurements", project_id=project_id, auto_split=False)
+Event().wait(15)
+raise RuntimeError("Worker did not reach the saved delivery")
+"""
+    process = run([sys.executable, "-c", child, project_id, str(marker)], capture_output=True, timeout=25)
+    assert process.returncode == 23, process.stderr.decode(errors="replace")
+    store = SuperAgentStore()
+    task, = store.list_tasks(project_id=project_id)
+    original_run_id = store.project_runtime(project_id)[0]["runs"][0]["run_id"]
+    assert task["status"] == "running"
+    with closing(store._connect()) as db:
+        saved = db.execute(
+            "SELECT output_json FROM worker_delivery_checkpoints WHERE run_id = ?", (original_run_id,),
+        ).fetchone()
+    path = Path(json.loads(saved[0])["artifacts"][0])
+    assert path.read_text(encoding="utf-8") == "# Verified output from the original model"
+    if damage == "modified":
+        path.write_text("Changed archived bytes", encoding="utf-8")
+    if damage == "missing":
+        path.unlink()
+
+    calls = []
+    kernel = build(lambda *args: calls.append(args))
+    result = kernel.get_task(task["task_id"])
+    runtime, = kernel.store.project_runtime(project_id)
+    receipt, = runtime["runs"]
+    assert calls == []
+    assert marker.read_text(encoding="utf-8").splitlines() == ["model called"]
+    assert receipt["run_id"] == original_run_id
+    with closing(kernel.store._connect()) as db:
+        assert db.execute("SELECT count(*) FROM worker_delivery_checkpoints").fetchone()[0] == 0
+
+    if damage is None:
+        assert result["status"] == "completed"
+        assert result["artifacts"] == [str(path)] and result["workspace_reclaimed"]
+        assert receipt["status"] == "completed" and receipt["actual_model"] == "observed-model"
+        assert receipt["source"] == "api" and kernel.list_approvals() == []
+        assert any("核对上次保存的交付物" in row["content"]
+                   for row in kernel.store.list_messages(task["task_id"]))
+    else:
+        assert result["status"] == "needs_attention" and receipt["status"] == "interrupted"
+        assert "无法核对" in receipt["reason"]
+        approval, = kernel.list_approvals()
+        assert approval["task_id"] == task["task_id"]
