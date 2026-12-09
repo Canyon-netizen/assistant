@@ -3,6 +3,7 @@ import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { NEXUS_API_PREFIX_ROUTE } from '@nexus/dsh-host-nexus-bridge/shared'
 import type { Fetcher } from '../api.ts'
 import { linkExperimentRun, listExperimentRuns, type ExperimentCard, type ExperimentRunReceipt } from '../experiment-api.ts'
+import { ProjectEvidencePanel } from './ProjectEvidencePanel.tsx'
 import css from '../NexusWorkbenchPage.module.css'
 
 interface Props extends PropsLocale<'nexus.workbench'> {
@@ -81,6 +82,9 @@ export function ExperimentRunPanel({ fetcher, card, readOnly, t }: Props) {
             )}
           </section>
         ))}
+        {result && <ProjectEvidencePanel
+          fetcher={fetcher} card={card} runs={result.runs} readOnly={result.read_only || readOnly} t={t}
+        />}
         {result && !result.read_only && !readOnly && (
           <form className={css.cardList} onSubmit={event => { event.preventDefault(); void save() }}>
             <p className={css.meta}>{t('experiment.runHelp')}</p>

@@ -421,7 +421,8 @@ class ProjectStore:
             if not allow_active and current['status'] != 'archived':
                 raise ProjectConflict('只能永久删除已归档的科研项目，请先归档')
             for table in ('project_tasks', 'project_directions', 'project_papers',
-                          'project_experiments', 'project_experiment_runs', 'project_fork_receipts'):
+                          'project_experiments', 'project_experiment_runs', 'project_evidence_exports',
+                          'project_fork_receipts'):
                 if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
                     conn.execute(f'DELETE FROM {table} WHERE project_id=?', (pid,))
             conn.execute('DELETE FROM research_projects WHERE id=?', (pid,))

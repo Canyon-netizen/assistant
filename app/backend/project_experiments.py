@@ -192,7 +192,7 @@ def _route_errors():
         raise HTTPException(409, str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(404, str(exc.args[0])) from exc
-    except (OSError, sqlite3.Error) as exc:
+    except (ProjectStorageError, OSError, sqlite3.Error) as exc:
         raise HTTPException(503, '课题实验卡存储暂不可用') from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc

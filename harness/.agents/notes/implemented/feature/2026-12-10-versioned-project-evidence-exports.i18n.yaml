@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for 2026-12-10-versioned-project-evidence-exports.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-12-10-versioned-project-evidence-exports.md
+/agent-note-versioned-project-evidence-exports:
+  en: 951635fe2b340e9e
+  zh: 05c69d9712708c27
+/agent-note-versioned-project-evidence-exports/problem:
+  en: b859a7b7adb72e23
+  zh: 83722ad08b9ba275
+/agent-note-versioned-project-evidence-exports/decision:
+  en: 08173eaa0d2c4021
+  zh: 8ab9e425dcb2e9f4
+/agent-note-versioned-project-evidence-exports/alternatives-considered:
+  en: 3752fa63701845a1
+  zh: 47312204f596b202
+/agent-note-versioned-project-evidence-exports/consequences:
+  en: 7bb808e01e3efbd5
+  zh: 054bf556c3644688
