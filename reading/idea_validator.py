@@ -6,7 +6,6 @@ import json
 import re
 import sqlite3
 import threading
-from functools import partial
 from math import floor, isfinite
 from typing import Callable
 from uuid import uuid4
@@ -19,7 +18,7 @@ from reading.matrix import MatrixModelError
 HISTORY = shared.Snapshots("idea_validations", "validation_id", ("title", "verdict", "mode", "prior_art_count"))
 
 
-class IdeaCancelledError(RuntimeError):
+class IdeaCancelledError(shared.DiscoveryCancelledError):
     """红队审计已取消。"""
 
 
@@ -443,12 +442,6 @@ def validate_idea(conn, state, *, idea, target_venue="", compute_budget="", cons
         _emit_progress(on_progress, dict(stage=stage, stage_label=label, progress=percent, **extra))
         check_cancelled()
 
-    def cancellable(request):
-        def send(*args, **kwargs):
-            check_cancelled()
-            return request(*args, **kwargs)
-        return send
-
     idea = shared.clean_text(idea, 8000, required=True)
     target_venue = shared.clean_text(target_venue, 200)
     compute_budget = shared.clean_text(compute_budget, 400)
@@ -481,10 +474,7 @@ def validate_idea(conn, state, *, idea, target_venue="", compute_budget="", cons
     fragments = [part.strip()[:180] for part in re.split(r"[，。；！？;!?\n]", idea) if part.strip()][:3]
     local_queries = [original_terms, *fragments]
     if cancel_event is not None and online_search:
-        http_get = cancellable(http_get or literature._http_get)
-        if arxiv_runner is None:
-            arxiv_runner = partial(literature.arxiv_search.run, timeout=8, retries=0, auto_zh=False, auto_zh_llm=False)
-        arxiv_runner = cancellable(arxiv_runner)
+        http_get, arxiv_runner = shared.cancellable_search(cancel_event, http_get, arxiv_runner)
     result = literature.expand_and_rank(conn, queries=structure["queries"], local_queries=local_queries,
                                         max_related=max_prior_art, online_search=online_search,
                                         http_get=http_get, arxiv_runner=arxiv_runner, source_warnings=warnings,

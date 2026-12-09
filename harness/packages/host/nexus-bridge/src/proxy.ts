@@ -35,6 +35,8 @@ const ALLOWED_GET_EXACT = new Set([
   '/harness/versions',
   '/discovery/seed-expansions',
   '/discovery/idea-validations',
+  '/discovery/topic-explore/jobs',
+  '/discovery/topic-explorations',
   '/proactive/blog-recommendations',
   '/quota-center/harvester/status',
   '/paper-studio/manuscripts',
@@ -81,6 +83,7 @@ const ALLOWED_GET_EXACT = new Set([
 ])
 
 const ALLOWED_POST_EXACT = new Set([
+  '/discovery/topic-explore/jobs',
   '/github-issues/preview',
   '/github-issues/confirm',
   '/paper-reading/notes',
@@ -164,6 +167,9 @@ const SAFE_MATRIX_ID_PATH = /^\/papers\/compare-matrix\/([A-Za-z0-9_-]{1,64})$/
 const SAFE_MATRIX_EXPORT_PATH = /^\/papers\/compare-matrix\/([A-Za-z0-9_-]{1,64})\/export$/
 const SAFE_LATEX_AUDIT_ID_PATH = /^\/latex\/citation-audit\/([A-Za-z0-9_-]{1,64})$/
 const SAFE_LATEX_AUDIT_EXPORT_PATH = /^\/latex\/citation-audit\/([A-Za-z0-9_-]{1,64})\/export$/
+const SAFE_TOPIC_JOB_PATH = /^\/discovery\/topic-explore\/jobs\/[a-f0-9]{32}$/
+const SAFE_TOPIC_CANCEL_PATH = /^\/discovery\/topic-explore\/jobs\/[a-f0-9]{32}\/cancel$/
+const SAFE_TOPIC_REPORT_PATH = /^\/discovery\/topic-explorations\/[a-f0-9]{32}$/
 const SAFE_FEISHU_QR_POLL_PATH = /^\/im-bot\/feishu\/qr-setup\/poll\/([A-Za-z0-9_-]{6,128})$/
 const SAFE_IM_CONNECTOR_CTRL_PATH = /^\/im-bot\/connectors\/(feishu|telegram|wecom)\/(start|stop)$/
 const SAFE_TODO_REC_ACTION_PATH = /^\/daily-todos\/recommendations\/([A-Za-z0-9_.:-]{1,128})\/(accept|dismiss)$/
@@ -265,6 +271,8 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_MATRIX_EXPORT_PATH.test(normalized) ||
     SAFE_LATEX_AUDIT_ID_PATH.test(normalized) ||
     SAFE_LATEX_AUDIT_EXPORT_PATH.test(normalized) ||
+    SAFE_TOPIC_JOB_PATH.test(normalized) ||
+    SAFE_TOPIC_REPORT_PATH.test(normalized) ||
     SAFE_FEISHU_QR_POLL_PATH.test(normalized) ||
     SAFE_PROJECT_ID_PATH.test(normalized) ||
     SAFE_PROJECT_SUBMISSION_CHECKS_PATH.test(normalized) ||
@@ -278,6 +286,7 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_FORMAT_TEMPLATE_ID_PATH.test(normalized)
   const isKnownPost =
     ALLOWED_POST_EXACT.has(normalized) ||
+    SAFE_TOPIC_CANCEL_PATH.test(normalized) ||
     SAFE_MODEL_DOWNLOAD_CANCEL_PATH.test(normalized) ||
     SAFE_MANUSCRIPT_ACTION_PATH.test(normalized) ||
     SAFE_PAPER_DIGEST_PATH.test(normalized) ||

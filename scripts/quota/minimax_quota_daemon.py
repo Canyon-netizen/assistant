@@ -135,7 +135,7 @@ class McodeRunner:
             with directory as call_cwd:
                 env = build_agent_env("minimax_code")
                 with LAUNCH_LOCK:
-                    delay = max(0, 0.35 - (time.monotonic() - LAST_LAUNCH))
+                    delay = max(0, 0.15 - (time.monotonic() - LAST_LAUNCH))
                     if self.stop.wait(delay):
                         return CallResult("cancelled", attempted=False)
                     if track != PROBE and not self.model_available(model):
@@ -660,7 +660,7 @@ class ResearchTaskQueue:
                 if self.out_dir is not None:
                     yield from self._missing_deep_dives(background, projects, attached)
                 if policy["allow_frontier_exploration"]:
-                    div_seeds = 10 if (iter_tasks or (not policy["allow_ultra_dossiers"] and not policy["allow_codebase_audit"])) else 2
+                    div_seeds = 48 if (iter_tasks or (not policy["allow_ultra_dossiers"] and not policy["allow_codebase_audit"])) else 2
                     for group in max_yield.build_divergent_ideation_groups(
                         library, projects, attached, window_id, budget, count, fingerprint,
                         task_type=ResearchTask,
@@ -2053,7 +2053,7 @@ def parse_args(argv=None):
     parser.add_argument("--data-dir", type=Path, default=Path(
         os.environ.get("ASSISTANT_DATA_DIR") or Path.home() / "Library/Application Support/ResearchAssistant",
     ))
-    parser.add_argument("--workers", type=int, choices=range(1, 13))
+    parser.add_argument("--workers", type=int, choices=range(1, 33))
     parser.add_argument("--models", nargs="+", default=MODELS, metavar="MODEL",
                         help="按顺序尝试，支持以逗号或空格分隔模型")
     parser.add_argument("--effort", choices=("low", "medium", "high"), help="覆盖科研任务的推理档位")

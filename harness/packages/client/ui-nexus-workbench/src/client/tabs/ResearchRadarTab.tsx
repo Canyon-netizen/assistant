@@ -3,6 +3,7 @@ import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { Fetcher } from '../api.ts'
 import { decideRadarProposal, loadResearchRadar, type RadarDecision, type RadarProposal, type RadarSnapshot } from '../radar-api.ts'
 import { WorkbenchMarkdown } from '../WorkbenchMarkdown.tsx'
+import { TopicExplorationPanel } from './TopicExplorationPanel.tsx'
 import css from '../NexusWorkbenchPage.module.css'
 
 interface Props extends PropsLocale<'nexus.workbench'> {
@@ -100,6 +101,7 @@ export function ResearchRadarTab({ fetcher, t }: Props) {
         <h2 className={css.cardTitle}>{t('tab.radar')}</h2>
         <button type="button" className={css.btn} onClick={refresh} disabled={loading}>{t('radar.refresh')}</button>
       </div>
+      <TopicExplorationPanel fetcher={fetcher} t={t} />
       {loading && <p role="status">{t('radar.loading')}</p>}
       {failed && <p role="alert">{t('radar.error')}</p>}
       {snapshot && (

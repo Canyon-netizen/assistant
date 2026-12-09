@@ -49,8 +49,13 @@ class Caller:
         with self._lock:
             return self._calls
 
-    def call(self, name, system, user, *, max_tokens, temperature=0.2) -> dict:
-        for attempt in range(1, 4):
+    def call(self, name, system, user, *, max_tokens, temperature=0.2, codex_effort=None,
+             retry_transient=True) -> dict:
+        max_attempts = 3 if retry_transient else 1
+        options = dict(temperature=temperature, thinking=False, max_tokens=max_tokens)
+        if codex_effort is not None and getattr(self.client, "provider", "") == "codex_cli":
+            options["reasoning_effort"] = codex_effort
+        for attempt in range(1, max_attempts + 1):
             with self._lock:
                 if self._used_tokens >= self.budget_tokens:
                     raise BudgetExceeded(f"模型调用预算已用完：{self._used_tokens}/{self.budget_tokens} token")
@@ -61,9 +66,7 @@ class Caller:
             error = None
             try:
                 if hasattr(self.client, "iter_chat_full"):
-                    for event in self.client.iter_chat_full(
-                            system, user, temperature=temperature,
-                            thinking=False, max_tokens=max_tokens):
+                    for event in self.client.iter_chat_full(system, user, **options):
                         if event.get("text"):
                             pieces.append(event["text"])
                         if event.get("done"):
@@ -71,9 +74,7 @@ class Caller:
                             usage = event.get("usage") or {}
                     text = "".join(pieces)
                 else:
-                    result = self.client.chat_full(
-                        system, user, temperature=temperature,
-                        thinking=False, max_tokens=max_tokens)
+                    result = self.client.chat_full(system, user, **options)
                     text = result.get("text") or ""
                     truncated = bool(result.get("truncated", False))
             except Exception as exc:
@@ -117,7 +118,7 @@ class Caller:
             if error is None:
                 return {"text": text, "truncated": truncated,
                         "tokens_in": tokens_in, "tokens_out": tokens_out}
-            if not retryable or attempt == 3:
+            if not retryable or attempt == max_attempts:
                 if retryable:
                     # 基础设施错误已用尽重试，供上层识别，避免重复重试或拆批。
                     error.infra_error = True

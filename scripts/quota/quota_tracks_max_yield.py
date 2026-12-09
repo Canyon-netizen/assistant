@@ -349,14 +349,18 @@ def build_divergent_ideation_groups(
         f"{active_summary}{focus_block}{avoid_block}"
     )
 
-    pack_size = max(4, min(bundle_papers, len(eligible), 14))
+    high_scale = max_seeds > 2
+    pack_size = max(4, min(bundle_papers, len(eligible), 18 if high_scale else 14))
     main_count = max(2, int(round(pack_size * 0.7)))
     cross_count = max(1, pack_size - main_count)
     n = len(eligible)
     groups = []
     seen_keys = set()
     for seed_idx in range(max(1, int(max_seeds))):
-        offset = ((max(1, int(window_id)) - 1) * max_seeds + seed_idx) * max(2, main_count // 2) % n
+        if high_scale:
+            offset = ((max(1, int(window_id)) - 1) * 19 + seed_idx * 9) % n
+        else:
+            offset = ((max(1, int(window_id)) - 1) * max_seeds + seed_idx) * max(2, main_count // 2) % n
         rotated = eligible[offset:] + eligible[:offset]
         main_rows = rotated[:main_count]
         main_tokens = set().union(*(_title_tokens(row["title"]) for row in main_rows)) if main_rows else set()
@@ -383,7 +387,7 @@ def build_divergent_ideation_groups(
                 instructions + context_note,
                 pack,
                 cache_group=group,
-                bundle_char_budget=min(bundle_chars, 500_000),
+                bundle_char_budget=min(bundle_chars, 750_000 if high_scale else 500_000),
                 anchor_title=anchor_title,
             )
             for idx, (lens, title, profile, instructions) in enumerate(DIVERGENT_LENSES, 1)
