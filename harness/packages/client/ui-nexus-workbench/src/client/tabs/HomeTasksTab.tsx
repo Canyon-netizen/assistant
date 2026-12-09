@@ -152,6 +152,10 @@ export function HomeTasksTab({ fetcher, onOpenProject, t }: HomeTasksTabProps) {
               {item.task_status && <span className={css.meta}>{t(`projectTasks.state.${item.task_status}`)}</span>}
               {!item.task_status && item.status && <span className={css.meta}>{item.status}</span>}
               {item.status === 'overdue' && item.task_status && <span className={css.meta}>{t('home.overdue')}</span>}
+              {item.mobile_reminder && <span className={css.meta}>
+                {t(`home.mobileReminder.${item.mobile_reminder.state}`)} · {t(`home.mobileReminder.${item.mobile_reminder.stage}`)}
+                {' · '}{new Date((item.mobile_reminder.finished_at ?? item.mobile_reminder.started_at) * 1000).toLocaleString()}
+              </span>}
               {item.projects?.map(project => (
                 <button key={project.id} type="button" className={css.btn} disabled={!item.id || !onOpenProject}
                   onClick={() => { if (item.id) onOpenProject?.(project.id, item.id) }}>

@@ -162,8 +162,11 @@ def get_today_todo_state(data_dir=None, *, include_completed=True, now=None):
     recs = _active(state)
     today_todos = list_today_todos(data_dir, include_completed=include_completed, now=now)
     references = project_task_references(today_todos, data_dir)
+    notices = TaskStore(_data_dir(data_dir) / 'tasks.db', read_only=True).latest_mobile_reminders(
+        task['id'] for task in today_todos)
     for task in today_todos:
         task['projects'] = references.get(task['id'], []) if references is not None else []
+        task['mobile_reminder'] = notices.get(task['id'])
     norm = lambda title: ''.join(title.casefold().split())
     open_todo_keys = {norm(t['title']) for t in today_todos if t['task_status'] != 'completed'}
     return dict(date=(now or _now()).astimezone().date().isoformat(), settings=state['settings'], latest_briefing=state.get('latest_briefing'), recommendations=recs, pending_recommendations=[r for r in recs if r['status'] == 'pending' and norm(r['title']) not in open_todo_keys], today_todos=today_todos, project_links_available=references is not None)
