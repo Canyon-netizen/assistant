@@ -42,6 +42,10 @@ function startMockBackend(): Promise<{
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
       res.setHeader('content-type', 'application/json; charset=utf-8')
+      if (req.url === '/') {
+        res.end(JSON.stringify({ service: 'Nexus Research API', mode: 'api-only' }))
+        return
+      }
       if (req.url === '/api/health') {
         res.end(JSON.stringify({ summary: 'all ok', checks: [{ name: 'LLM 服务', message: 'codex_cli · gpt-6.2-sol' }] }))
         return

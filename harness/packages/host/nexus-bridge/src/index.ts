@@ -16,6 +16,7 @@ import z from '@deepseek-ai/schemastery'
 import {
   DEFAULT_BACKEND_URL,
   NexusBackendSupervisor,
+  probeNexusBackend,
   resolveEffectiveBackendUrl,
 } from './backend-supervisor.ts'
 import { NexusMcpBridge } from './mcp-bridge.ts'
@@ -27,6 +28,7 @@ import {
 } from './proxy.ts'
 import {
   NEXUS_API_PREFIX_PATH,
+  NEXUS_BACKEND_RESTART_PATH,
   NEXUS_MCP_RECONNECT_PATH,
   NEXUS_PAPERS_TRANSLATE_PATH,
   NEXUS_PAPERS_ZH_CACHE_PATH,
@@ -124,12 +126,16 @@ async function readBoundedBody(req: IncomingMessage): Promise<string | null> {
 async function probeBackendHealth(backendUrl: URL): Promise<NexusBackendHealth> {
   const timeout = 2500
   try {
+    const identity = await probeNexusBackend(backendUrl, timeout)
+    if (identity !== 'nexus') {
+      return { reachable: false, url: backendUrl.origin, error: identity === 'occupied' ? 'backend-port-occupied' : 'backend-unavailable' }
+    }
     const [healthRes, statsRes] = await Promise.allSettled([
       forwardLoopbackRequest(backendUrl, '/api/health', 'GET', undefined, timeout),
       forwardLoopbackRequest(backendUrl, '/api/papers/stats', 'GET', undefined, timeout),
     ])
-    if (healthRes.status !== 'fulfilled') {
-      const reason = healthRes.reason instanceof Error ? healthRes.reason.message : String(healthRes.reason)
+    if (healthRes.status !== 'fulfilled' || healthRes.value.status !== 200) {
+      const reason = healthRes.status === 'fulfilled' ? `HTTP ${healthRes.value.status}` : 'health request failed'
       return { reachable: false, url: backendUrl.origin, error: reason }
     }
     let summary: string | undefined
@@ -239,6 +245,24 @@ export function apply(ctx: Context, config: Config): void {
       sendJson(res, 200, payload)
     },
   }), `nexus-bridge: GET ${NEXUS_STATUS_PATH}`)
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    auth: 'required',
+    path: NEXUS_BACKEND_RESTART_PATH,
+    handler: async (req, res, peer) => {
+      if (peer?.principal.kind !== 'owner') {
+        sendJson(res, 403, { code: 'forbidden', message: 'owner access required' })
+        return
+      }
+      if (req.method !== 'POST') {
+        res.setHeader('allow', 'POST')
+        sendJson(res, 405, { code: 'method-not-allowed', message: 'POST required' })
+        return
+      }
+      sendJson(res, 200, await supervisor.restart())
+    },
+  }), `nexus-bridge: POST ${NEXUS_BACKEND_RESTART_PATH}`)
 
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',

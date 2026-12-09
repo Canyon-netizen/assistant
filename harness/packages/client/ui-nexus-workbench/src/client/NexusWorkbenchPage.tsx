@@ -38,6 +38,7 @@ import {
   translatePapersToZh,
   type Fetcher,
 } from './api.ts'
+import { BackendSupervisorCard } from './BackendSupervisorCard.tsx'
 import { AssetsTab } from './tabs/AssetsTab.tsx'
 import { BudgetEfficiencySection } from './tabs/BudgetEfficiencySection.tsx'
 import { HomeTasksTab } from './tabs/HomeTasksTab.tsx'
@@ -901,22 +902,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
             </article>
 
             <div className={css.cardGrid}>
-              <article className={css.card}>
-                <h3 className={css.cardTitle}>{t('bridge.backendCard')}</h3>
-                <span className={css.meta}>{bridgeStatus?.backend.summary || bridgeStatus?.backend.error || backendUrl}</span>
-                {bridgeStatus?.backend.supervisor && (
-                  <span className={css.meta}>
-                    {bridgeStatus.backend.supervisor.mode === 'spawned'
-                      ? t('bridge.supervisorSpawned', { pid: String(bridgeStatus.backend.supervisor.pid ?? '?') })
-                      : bridgeStatus.backend.supervisor.mode === 'reused'
-                        ? t('bridge.supervisorReused')
-                        : (bridgeStatus.backend.supervisor.detail ?? bridgeStatus.backend.supervisor.mode)}
-                  </span>
-                )}
-                {bridgeStatus?.backend.modelSummary && (
-                  <span className={css.meta}>{bridgeStatus.backend.modelSummary}</span>
-                )}
-              </article>
+              <BackendSupervisorCard backend={bridgeStatus?.backend} fetcher={fetcher} onRefresh={refreshStatus} t={t} />
               <article className={css.card}>
                 <div className={css.cardHeader}>
                   <h3 className={css.cardTitle}>{t('bridge.mcpCard')}</h3>

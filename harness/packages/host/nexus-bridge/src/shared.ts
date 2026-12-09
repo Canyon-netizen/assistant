@@ -52,7 +52,10 @@ export const NEXUS_MCP_KNOWN_TOOLS = [
   'papers_add',
 ] as const
 
-export type NexusBackendSupervisorMode = 'reused' | 'spawned' | 'offline' | 'disabled'
+export const NEXUS_BACKEND_RESTART_PATH = '/nexus/backend/restart'
+export const NEXUS_BACKEND_RESTART_ROUTE = NEXUS_BACKEND_RESTART_PATH.slice(1)
+
+export type NexusBackendSupervisorMode = 'reused' | 'spawned' | 'recovering' | 'occupied' | 'offline' | 'disabled'
 
 export interface NexusBackendSupervisorStatus {
   readonly mode: NexusBackendSupervisorMode

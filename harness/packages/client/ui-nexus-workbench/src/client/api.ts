@@ -1,11 +1,13 @@
 /** Typed HTTP client helpers over `@nexus/dsh-host-nexus-bridge` document-relative routes. */
 import {
   NEXUS_API_PREFIX_ROUTE,
+  NEXUS_BACKEND_RESTART_ROUTE,
   NEXUS_MCP_RECONNECT_ROUTE,
   NEXUS_PAPERS_TRANSLATE_ROUTE,
   NEXUS_PAPERS_ZH_CACHE_ROUTE,
   NEXUS_STATUS_ROUTE,
   type NexusArxivPullStatusResponse,
+  type NexusBackendSupervisorStatus,
   type NexusBrainstormMapDetailResponse,
   type NexusBrainstormMapsResponse,
   type NexusBridgeStatus,
@@ -95,6 +97,12 @@ async function readJson<T>(response: Response): Promise<T> {
 export async function fetchBridgeStatus(fetcher: Fetcher = fetch): Promise<NexusBridgeStatus> {
   const res = await fetcher(NEXUS_STATUS_ROUTE, { headers: { accept: 'application/json' } })
   return readJson<NexusBridgeStatus>(res)
+}
+
+/** Restart the owned backend, or report the state of the configured port. */
+export async function restartResearchBackend(fetcher: Fetcher = fetch): Promise<NexusBackendSupervisorStatus> {
+  const res = await fetcher(NEXUS_BACKEND_RESTART_ROUTE, { method: 'POST', headers: { accept: 'application/json' } })
+  return readJson<NexusBackendSupervisorStatus>(res)
 }
 
 export async function fetchPapers(
