@@ -302,6 +302,14 @@
   gap: 12px;
 }
 
+.projectCardHeader {
+  flex-wrap: wrap;
+}
+
+.projectCardHeader > .cardMain {
+  min-inline-size: min(11rem, 100%);
+}
+
 .cardMain {
   flex: 1 1 0;
   min-width: 0;
