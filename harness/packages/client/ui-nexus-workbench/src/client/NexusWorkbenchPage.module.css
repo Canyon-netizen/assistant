@@ -83,18 +83,23 @@
 }
 
 .pillOk {
-  border-color: color-mix(in srgb, #10b981 45%, transparent);
-  color: #059669;
+  border-color: var(--dsw-alias-state-success-primary);
+  color: var(--dsw-alias-label-primary);
 }
 
 .pillWarn {
-  border-color: color-mix(in srgb, #f59e0b 45%, transparent);
-  color: #d97706;
+  border-color: var(--dsw-alias-state-warn-primary);
+  color: var(--dsw-alias-label-primary);
 }
 
 .pillOff {
-  border-color: color-mix(in srgb, #ef4444 45%, transparent);
-  color: #dc2626;
+  border-color: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-label-primary);
+}
+
+:is(.tab, .btn, .subSwitchBtn):focus-visible {
+  outline: 2px solid var(--dsw-alias-label-primary);
+  outline-offset: 2px;
 }
 
 .tabs {
@@ -221,7 +226,7 @@
 
 .cardGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
   gap: 12px;
 }
 
@@ -239,6 +244,8 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .cardHeader {
@@ -258,8 +265,8 @@
 
 .cardActions {
   display: inline-flex;
-  flex-wrap: nowrap;
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  flex-shrink: 1;
   align-items: center;
   gap: 8px;
 }
