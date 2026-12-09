@@ -174,3 +174,54 @@ def test_api_generation_metadata_and_duplicate_accept(monkeypatch):
     result = c.post('/api/daily-todos/recommendations/' + rec['id'] + '/accept').json()
     assert result['status'] == 'ok' and result['accept_status'] == 'already_in_todos'
     assert result['task']['id'] == task['id'] and len(result['state']['today_todos']) == 1
+
+
+def test_project_task_state_stays_consistent_in_today_details_and_briefing(monkeypatch, tmp_path):
+    from app.backend.research_projects import ProjectStore, register_research_project_routes
+    from app.backend.tasks import register_task_routes
+
+    alpha, archived = 'a' * 32, 'b' * 32
+    projects = ProjectStore()
+    projects.create({'request_id': alpha, 'title': '同行复现实验'})
+    projects.create({'request_id': archived, 'title': '已归档专题'})
+    task = todos.add_today_todo('核查测量值', due_time='18:00')
+    projects.link(alpha, {'task_id': task['id'], 'revision': 1})
+    projects.link(archived, {'task_id': task['id'], 'revision': 1})
+    projects.update(archived, {'status': 'archived', 'revision': 2})
+
+    app = FastAPI()
+    register_daily_todos_routes(app)
+    register_research_project_routes(app)
+    register_task_routes(app)
+    client = TestClient(app)
+    url = '/api/daily-todos'
+    detail = f'/api/research-projects/{alpha}'
+    today, = client.get(url).json()['today_todos']
+    assert today['task_status'] == 'pending'
+    assert today['projects'] == [{'id': alpha, 'title': '同行复现实验'}]
+    assert client.get(detail).json()['project']['tasks'][0]['task']['id'] == today['id']
+
+    completed = client.patch(f"/api/proactive/task-reminders/{task['id']}", json={'status': 'completed'})
+    assert completed.status_code == 200, completed.text
+    today, = client.get(url).json()['today_todos']
+    saved, = client.get(detail).json()['project']['tasks']
+    assert today['task_status'] == saved['task']['task_status'] == 'completed'
+
+    original = '\n'.join('**' + section + '**\n- 暂无记录' for section in BRIEFING_SECTIONS)
+    monkeypatch.setattr(scheduled_tasks, '_generate_briefing_with_llm', lambda *args, **kwargs: (original, 'llm'))
+    report = client.post(url + '/briefing/generate').json()
+    assert '同行复现实验 · 核查测量值 · 已完成' in report['markdown']
+    assert '已归档专题' not in report['markdown']
+    assert '同行复现实验 · 核查测量值 · 已完成' in client.get(url).json()['latest_briefing']['markdown']
+    assert not report['recommendations']
+    assert (tmp_path / 'briefings').is_dir()
+
+
+def test_today_still_shows_task_when_project_database_is_unavailable(tmp_path):
+    todo = todos.add_today_todo('本机科研任务', due_time='21:00')
+    (tmp_path / 'research_projects.db').write_text('unavailable')
+    state = todos.get_today_todo_state()
+    assert state['project_links_available'] is False
+    item, = state['today_todos']
+    assert item['id'] == todo['id'] and item['projects'] == []
+    assert '课题关联暂不可用' in todos.project_task_briefing()
