@@ -103,7 +103,7 @@ class StartupLogger:
             # 截断也放进同一个 try：它是可选的维护动作，
             # 万一它自己炸了，不该把「写日志」这件事整个变成会抛异常的调用。
             self._truncate_if_oversized()
-        except OSError:
+        except (OSError, ValueError):
             pass
 
     def _truncate_if_oversized(self) -> None:
