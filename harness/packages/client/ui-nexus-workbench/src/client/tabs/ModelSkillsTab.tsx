@@ -87,7 +87,7 @@ function TaskList({ tasks, busy, onCancel, t }: {
       <h3 className={css.cardTitle}>{t('models.tasks')}</h3>
       {tasks.length === 0 && <p className={css.meta}>{t('models.tasksEmpty')}</p>}
       {tasks.map(task => (
-        <div key={task.id} className={css.cardHeaderRow}>
+        <div key={task.id} className={css.cardActions}>
           <span>{task.label}</span>
           <span className={css.meta}>{t(`models.task.${task.status}`)}</span>
           {task.status === 'running' && (
@@ -135,7 +135,7 @@ function OllamaPane({ fetcher, t }: Props) {
   return (
     <div className={css.cardList}>
       <article className={css.card}>
-        <div className={css.cardHeaderRow}>
+        <div className={css.cardHeader}>
           <h3 className={css.cardTitle}>{t('models.ollama.title')}</h3>
           <button className={css.btn} type="button" disabled={busy} onClick={() => {
             void run(async signal => {
@@ -152,7 +152,7 @@ function OllamaPane({ fetcher, t }: Props) {
       </article>
       <OperationStatus busy={busy} error={error} t={t} />
       <article className={css.card}>
-        <div className={css.cardHeaderRow}>
+        <div className={css.cardHeader}>
           <h3 className={css.cardTitle}>{t('models.installed')}</h3>
           <button className={css.btn} type="button" disabled={busy} onClick={() => { void run(refresh) }}>{t('models.refresh')}</button>
         </div>
@@ -220,7 +220,7 @@ function ModelScopePane({ fetcher, t }: Props) {
           <div className={css.cardActions}>
             <span className={css.meta}>{model.model_id}</span>
             {model.size_gb !== null && <span className={css.meta}>{t('models.scope.size', { size: String(model.size_gb) })}</span>}
-            {model.is_gguf ? <span className={css.tag}>GGUF</span> : <span className={css.tag}>{t('models.scope.conversion')}</span>}
+            <span className={css.pill}>{model.is_gguf ? 'GGUF' : t('models.scope.conversion')}</span>
           </div>
           {model.description && <WorkbenchMarkdown text={model.description} t={t} />}
           <div className={css.cardActions}>
@@ -261,9 +261,9 @@ function LocalCliPane({ fetcher, t }: Props) {
       <OperationStatus busy={busy} error={error} t={t} />
       {agents?.length === 0 && <p className={css.meta}>{t('models.cli.empty')}</p>}
       {agents?.map(agent => (
-        <div key={agent.provider} className={css.cardHeaderRow}>
+        <div key={agent.provider} className={css.badgeRow}>
           <span className={css.cardTitle}>{agent.label}</span>
-          <span className={css.tag}>{t(agent.status === 'warn' ? 'models.cli.warning' : agent.installed ? 'models.cli.installed' : 'models.cli.missing')}</span>
+          <span className={css.pill}>{t(agent.status === 'warn' ? 'models.cli.warning' : agent.installed ? 'models.cli.installed' : 'models.cli.missing')}</span>
           {agent.version && <span className={css.meta}>{agent.version}</span>}
         </div>
       ))}
@@ -288,7 +288,7 @@ function ResearchSkillsPane({ fetcher, t }: Props) {
     <div className={css.cardList}>
       <OperationStatus busy={busy} error={error} t={t} />
       <article className={css.card}>
-        <div className={css.cardHeaderRow}>
+        <div className={css.cardHeader}>
           <h3 className={css.cardTitle}>{t('models.modules')}</h3>
           <button className={css.btn} type="button" disabled={busy} onClick={() => { void run(refresh) }}>{t('models.refresh')}</button>
         </div>
@@ -315,7 +315,7 @@ function ResearchSkillsPane({ fetcher, t }: Props) {
         {visibleSkills?.length === 0 && <p className={css.meta}>{t('models.skillsEmpty')}</p>}
         {visibleSkills?.map(skill => (
           <details key={skill.name}>
-            <summary>{skill.name} <span className={css.tag}>{skill.category}</span></summary>
+            <summary>{skill.name} <span className={css.pill}>{skill.category}</span></summary>
             {skill.description && <WorkbenchMarkdown text={skill.description} t={t} />}
           </details>
         ))}
