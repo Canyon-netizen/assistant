@@ -176,6 +176,7 @@ const SAFE_TODO_REC_ACTION_PATH = /^\/daily-todos\/recommendations\/([A-Za-z0-9_
 const SAFE_SCHEDULED_ID_PATH = /^\/scheduled-tasks\/([A-Za-z0-9_.:-]{1,128})$/
 const SAFE_SCHEDULED_RUN_PATH = /^\/scheduled-tasks\/([A-Za-z0-9_.:-]{1,128})\/run$/
 const SAFE_PROJECT_EXPERIMENTS_PATH = /^\/research-projects\/[a-f0-9]{32}\/experiments$/
+const SAFE_PROJECT_EXPERIMENT_RUNS_PATH = /^\/research-projects\/[a-f0-9]{32}\/experiments\/[a-f0-9]{32}\/runs$/
 const SAFE_PROJECT_EXPERIMENT_ITEM_PATH = /^\/research-projects\/[a-f0-9]{32}\/experiments\/[a-f0-9]{32}$/
 const SAFE_PROJECT_ID_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})$/
 const SAFE_PROJECT_SUBMISSION_CHECKS_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})\/submission-checks$/
@@ -278,6 +279,7 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_FEISHU_QR_POLL_PATH.test(normalized) ||
     SAFE_PROJECT_ID_PATH.test(normalized) ||
     SAFE_PROJECT_EXPERIMENTS_PATH.test(normalized) ||
+    SAFE_PROJECT_EXPERIMENT_RUNS_PATH.test(normalized) ||
     SAFE_PROJECT_SUBMISSION_CHECKS_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTALS_PATH.test(normalized) ||
     SAFE_FIGURE_DOWNLOAD_PATH.test(normalized) ||
@@ -301,6 +303,7 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_TODO_REC_ACTION_PATH.test(normalized) ||
     SAFE_SCHEDULED_RUN_PATH.test(normalized) ||
     SAFE_PROJECT_EXPERIMENTS_PATH.test(normalized) ||
+    SAFE_PROJECT_EXPERIMENT_RUNS_PATH.test(normalized) ||
     SAFE_PROJECT_SUBMISSION_CHECKS_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTALS_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTAL_CREATE_TASK_PATH.test(normalized) ||

@@ -61,3 +61,37 @@ export async function updateExperiment(
   })
   return readJson(response)
 }
+
+export interface ExperimentRunReceipt {
+  readonly run_id: string
+  readonly arm: 'baseline' | 'variant'
+  readonly repetition: number
+  readonly state: 'pending' | 'running' | 'interrupted' | 'failed' | 'missing' | 'measured'
+    | 'unverified' | 'unavailable' | 'dry_run'
+  readonly workflow_status: string | null
+  readonly metric?: { readonly name: string; readonly unit: string; readonly value: number }
+  readonly conditions?: { readonly dataset: string; readonly split: string }
+  readonly artifact_path?: string | null
+  readonly execution_environment?: string | null
+  readonly code_commit?: string | null
+}
+
+function runsPath(card: ExperimentCard): string {
+  return projectPath(card.project_id) + '/' + encodeURIComponent(card.id) + '/runs'
+}
+
+export async function listExperimentRuns(fetcher: Fetcher, card: ExperimentCard, signal: AbortSignal) {
+  return readJson<{ readonly runs: readonly ExperimentRunReceipt[]; readonly read_only: boolean }>(
+    await fetcher(runsPath(card), { signal }),
+  )
+}
+
+export async function linkExperimentRun(
+  fetcher: Fetcher, card: ExperimentCard, runId: string, arm: ExperimentRunReceipt['arm'], repetition: number,
+): Promise<void> {
+  await readJson(await fetcher(runsPath(card), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ run_id: runId, revision: card.revision, arm, repetition }),
+  }))
+}

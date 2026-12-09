@@ -42,7 +42,7 @@ class ExperimentProtocol(BaseModel):
     code_version: str = Field(default='', max_length=300)
     baseline_command: str = Field(default='', max_length=1200)
     variant_command: str = Field(default='', max_length=1200)
-    metric_name: str = Field(default='', max_length=120)
+    metric_name: str = Field(default='', max_length=100)
     metric_unit: str = Field(default='', max_length=80)
     repetitions: int | None = Field(default=None, strict=True, ge=1, le=2**31 - 1)
 
@@ -199,6 +199,9 @@ def _route_errors():
 
 
 def register_project_experiment_routes(app):
+    from app.backend.project_experiment_runs import register_experiment_run_routes
+
+    register_experiment_run_routes(app)
     prefix = '/api/research-projects/{project_id}/experiments'
     local = [Depends(require_local_origin)]
 

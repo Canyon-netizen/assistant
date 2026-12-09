@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { NexusApiError, type Fetcher } from '../api.ts'
 import { confirmationFields, experimentFields, listExperiments, updateExperiment, type ExperimentCard } from '../experiment-api.ts'
+import { ExperimentRunPanel } from './ExperimentRunPanel.tsx'
 import css from '../NexusWorkbenchPage.module.css'
 
 interface Props extends PropsLocale<'nexus.workbench'> {
@@ -99,7 +100,7 @@ function ExperimentEditor({ fetcher, initial, readOnly, t }: EditorProps) {
           {confirmationFields.map(field => (
             <label key={field}>{t(`experiment.${field}`)}
               <input className={css.formInput} value={draft[field]}
-                readOnly={!editable} maxLength={field.endsWith('_command') ? 1200 : field === 'metric_name' ? 120 : field === 'metric_unit' ? 80 : 300}
+                readOnly={!editable} maxLength={field.endsWith('_command') ? 1200 : field === 'metric_name' ? 100 : field === 'metric_unit' ? 80 : 300}
                 onChange={event => setDraft(previous => ({ ...previous, [field]: event.target.value }))} />
             </label>
           ))}
@@ -138,6 +139,7 @@ function ExperimentEditor({ fetcher, initial, readOnly, t }: EditorProps) {
         {editable && !confirmable && <p className={css.meta}>{t('experiment.confirmFields')}</p>}
         {message && <p role={message === 'saved' ? 'status' : 'alert'}>{t(`experiment.${message}`)}</p>}
       </form>
+      {card.state === 'confirmed' && <ExperimentRunPanel fetcher={fetcher} card={card} readOnly={readOnly} t={t} />}
     </details>
   )
 }
