@@ -408,8 +408,8 @@ def test_missing_dependency_degrades_with_install_hint(name, blocked, call):
     直接 NameError —— 整个 skill 静默注册不上，连降级提示都执行不到。
     """
     script = f"""
-import builtins, json, importlib
-real = builtings_import = builtins.__import__
+import builtins, json
+real = builtins.__import__
 BLOCKED = {blocked!r}
 def fake(name, *a, **k):
     if any(name == b or name.startswith(b + ".") for b in BLOCKED):
@@ -417,7 +417,8 @@ def fake(name, *a, **k):
     return real(name, *a, **k)
 builtins.__import__ = fake
 try:
-    mod = importlib.import_module("skills.{name}")
+    from tests.skill_discovery import import_skill_module
+    mod = import_skill_module({name!r})
 except BaseException as exc:
     print(json.dumps({{"stage": "import", "error": f"{{type(exc).__name__}}: {{exc}}"}}))
     raise SystemExit(0)
