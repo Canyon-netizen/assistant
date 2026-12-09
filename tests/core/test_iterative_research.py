@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -221,3 +222,49 @@ def test_api_iterative_directions_endpoints(tmp_path: Path, monkeypatch) -> None
     body = resp_get.json()
     assert len(body["directions"]) == 1
     assert body["policy"]["trending_concepts"] == ["Test-Time Compute", "RLVR"]
+
+
+def test_real_sqlite_row_and_daemon_queue_integration(tmp_path: Path, monkeypatch) -> None:
+    from scripts.quota import minimax_quota_daemon as daemon
+
+    data_dir = tmp_path / "data"
+    out_dir = tmp_path / "out"
+    data_dir.mkdir()
+    out_dir.mkdir()
+    with center.edit_state(data_dir) as st:
+        st["charter"]["allow_iterative_research"] = True
+        st["charter"]["allow_trending_web_radar"] = True
+        st["charter"]["allow_codebase_audit"] = False
+        st["charter"]["allow_four_part_backfill"] = False
+        st["charter"]["allowed_project_ids"] = ["proj_1"]
+
+    with sqlite3.connect(data_dir / "papers.db") as conn:
+        conn.execute("CREATE TABLE papers (id TEXT PRIMARY KEY, title TEXT, abstract TEXT, year INT, venue TEXT, url TEXT)")
+        conn.execute("CREATE TABLE chunks (id INTEGER PRIMARY KEY, paper_id TEXT, seq INT, text TEXT)")
+        for idx in range(6):
+            pid = f"2612.0000{idx}v1"
+            title = f"Urban World Model Paper {idx}" if idx < 3 else f"Cross Domain RLVR Paper {idx}"
+            conn.execute("INSERT INTO papers VALUES (?, ?, ?, ?, ?, ?)", (pid, title, "abstract text", 2026, "arXiv", f"https://arxiv.org/abs/{pid}"))
+            conn.execute("INSERT INTO chunks (paper_id, seq, text) VALUES (?, ?, ?)", (pid, 0, f"Fulltext chunk for {title}"))
+
+    with sqlite3.connect(data_dir / "research_projects.db") as conn:
+        conn.execute("CREATE TABLE research_projects (id TEXT PRIMARY KEY, title TEXT, objective TEXT, status TEXT)")
+        conn.execute("CREATE TABLE project_papers (project_id TEXT, paper_id TEXT, state TEXT)")
+        conn.execute("INSERT INTO research_projects VALUES ('proj_1', 'coding world model', 'urban 3d', 'active')")
+        for idx in range(3):
+            conn.execute("INSERT INTO project_papers VALUES ('proj_1', ?, 'active')", (f"2612.0000{idx}v1",))
+
+    ir.upsert_direction(out_dir, {"id": "dir_sqlite_test", "title": "Urban Code x GS", "thesis": "t"})
+    monkeypatch.setattr(ir, "fetch_trending_web_snippets", lambda *a, **kw: ("mock radar", ""))
+
+    queue = daemon.ResearchTaskQueue(
+        data_dir, cache_mode="max_yield", ultra_bundle_papers=4, ultra_bundle_chars=120_000, out_dir=out_dir,
+    )
+    tasks = list(queue.tasks(58, set(), set()))
+    tracks = {t.track for t in tasks}
+    assert ir.TRENDING_RADAR_TRACK in tracks
+    assert ir.ITERATIVE_RESEARCH_TRACK in tracks
+
+    for task in tasks[:2]:
+        prep, _, _ = queue.prepare_for_session(task, loaded_sources=set(), loaded_papers=set())
+        assert prep is not None and prep.prompt

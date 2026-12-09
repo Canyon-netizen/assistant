@@ -268,6 +268,10 @@ def render_directions_dashboard(state: dict[str, Any]) -> str:
     return "\n".join(lines).strip() + "\n"
 
 
+def _as_paper_dict(row: Any) -> dict[str, Any]:
+    return row if isinstance(row, dict) else dict(row)
+
+
 def _paper_sort_key(row: dict[str, Any]) -> tuple[int, int, str]:
     return -(row.get("year") or 0), -(row.get("chunk_count") or 0), str(row.get("id") or "")
 
@@ -283,12 +287,13 @@ def _seen_paper_ids(direction: dict[str, Any]) -> set[str]:
 def _select_papers_for_stage(
     stage: str,
     direction: dict[str, Any],
-    library: list[dict[str, Any]],
+    library: list[Any],
     attached: dict[str, tuple[str, ...]],
     allowed_ids: list[str],
     bundle_papers: int,
     trending_concepts: list[str],
 ) -> tuple[str, ...]:
+    library = [_as_paper_dict(r) for r in library]
     eligible = sorted((r for r in library if r.get("chunk_count")), key=_paper_sort_key)
     if not eligible:
         return ()
@@ -467,7 +472,7 @@ def _build_stage_instructions(
 
 
 def build_iterative_research_tasks(
-    library: list[dict[str, Any]],
+    library: list[Any],
     projects: dict[str, Any],
     attached: dict[str, tuple[str, ...]],
     window_id: int,
@@ -484,6 +489,7 @@ def build_iterative_research_tasks(
     policy = read_charter_iterative_policy(data_dir, out_dir)
     if not policy["enabled"]:
         return []
+    library = [_as_paper_dict(r) for r in library]
     eligible = sorted((r for r in library if r.get("chunk_count")), key=_paper_sort_key)
     if len(eligible) < 4:
         return []
@@ -507,7 +513,7 @@ def build_iterative_research_tasks(
             tuple(r["id"] for r in eligible[:6]),
             cache_group=f"radar:W{window_id}",
             bundle_char_budget=min(bundle_chars, 260_000),
-            nightly_priority=1,
+            nightly_priority=0,
         ))
 
     state = load_directions_state(out_dir)
@@ -532,7 +538,7 @@ def build_iterative_research_tasks(
             seed_pack,
             cache_group=f"iter_seed:W{window_id}:{seed_key[:8]}",
             bundle_char_budget=min(bundle_chars, 480_000),
-            nightly_priority=2,
+            nightly_priority=0,
         ))
 
     for d in active_dirs:
@@ -559,7 +565,7 @@ def build_iterative_research_tasks(
             pack,
             cache_group=f"iter:{d['id']}:R{round_num}",
             bundle_char_budget=min(bundle_chars, 460_000),
-            nightly_priority=2,
+            nightly_priority=0,
         ))
 
     return tasks
