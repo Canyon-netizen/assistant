@@ -218,3 +218,102 @@ def test_briefing_captures_relay_provider_and_preserves_three_tuple_unpacking(tm
     assert latest['provider_label'] == 'Codex CLI'
     assert latest['primary_provider_label'] == 'MiniMax Code'
     assert latest['model'] == 'gpt-6.2-sol'
+
+
+def test_project_reminder_replay_and_live_task_details(tmp_path, monkeypatch):
+    from app.backend.im_bot_gateway import _project_task_status
+    from app.backend.research_projects import ProjectStore
+    from app.backend.tasks import TaskStore
+
+    monkeypatch.setenv('ASSISTANT_DATA_DIR', str(tmp_path))
+    project_id = 'a' * 32
+    projects = ProjectStore()
+    projects.create({'request_id': project_id, 'title': '验证课题'})
+    due = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    task = todos.add_today_todo('核对结果', due_at=due.timestamp(), data_dir=tmp_path)
+    projects.link(project_id, {'task_id': task['id'], 'revision': 1})
+    job = {'action_kind': 'project_task_reminders', 'action_params': {'max_reminders': 20}}
+    calls = []
+    ready = False
+
+    def readiness(data_dir=None):
+        assert data_dir == tmp_path
+        return dict(ready=ready, channels=['feishu'] if ready else [], detail='尚未配置 IM')
+
+    def push(title, body, **options):
+        calls.append((title, body, options))
+        return dict(sent=1, failed=0)
+
+    monkeypatch.setattr(scheduled, 'im_push_readiness', readiness)
+    monkeypatch.setattr(scheduled, '_push_to_im', push)
+    assert scheduled._run_action(job, tmp_path) == ('skipped', '尚未配置 IM')
+    assert not calls and todos.get_today_todo_state(tmp_path)['today_todos'][0]['mobile_reminder'] is None
+
+    ready = True
+    assert scheduled._run_action(job, tmp_path)[0] == 'ok'
+    assert scheduled._run_action(job, tmp_path) == ('skipped', '当前课题提醒已处理')
+    assert len(calls) == 1
+    title, body, options = calls[0]
+    assert '已逾期' in title and '验证课题 · 核对结果' in body
+    assert options['channels'] == ['feishu']
+    card, = options['feishu_extra_elements']
+    command = card['behaviors'][0]['value']['command']
+    assert command == f"/project-task {project_id} {task['id']}" and command in body
+    arguments = command.removeprefix('/project-task ')
+    assert '待办' in _project_task_status(arguments, '')[1]
+    assert _project_task_status(arguments, 'b' * 32)[0] == 'not_found'
+    assert _project_task_status(f"{project_id} {'b' * 32}", '')[0] == 'not_found'
+
+    store = TaskStore(tmp_path / 'tasks.db')
+    store.update(task['id'], {'status': 'completed'})
+    assert '已完成' in _project_task_status(arguments, '')[1]
+    item, = todos.get_today_todo_state(tmp_path)['today_todos']
+    assert item['task_status'] == 'completed' and item['mobile_reminder']['state'] == 'delivered'
+    assert item['mobile_reminder']['sent'] == 1 and item['mobile_reminder']['finished_at']
+    assert scheduled._run_action(job, tmp_path)[0] == 'skipped'
+    assert len(calls) == 1
+    store.update(task['id'], {'status': 'pending'})
+    assert scheduled._run_action(job, tmp_path)[0] == 'ok'
+    assert scheduled._run_action(job, tmp_path)[0] == 'skipped'
+    assert len(calls) == 2
+
+
+def test_concurrent_notification_passes_and_failed_delivery_keep_single_claim(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from app.backend.research_projects import ProjectStore
+    from app.backend.tasks import TaskStore
+
+    monkeypatch.setenv('ASSISTANT_DATA_DIR', str(tmp_path))
+    project = ProjectStore(tmp_path / 'research_projects.db')
+    project.create({'request_id': 'c' * 32, 'title': '并发验证'})
+    task = todos.add_today_todo('检查一次推送', due_at=(datetime.now().astimezone() + timedelta(minutes=20)).timestamp(),
+                               data_dir=tmp_path)
+    project.link('c' * 32, {'task_id': task['id'], 'revision': 1})
+
+    both = Barrier(2)
+    calls = []
+
+    def readiness(_data_dir):
+        both.wait(timeout=3)
+        return dict(ready=True, channels=['telegram'], detail='就绪')
+
+    def push(*args, **kwargs):
+        calls.append(args)
+        return {'sent': 0, 'failed': 1}
+
+    monkeypatch.setattr(scheduled, 'im_push_readiness', readiness)
+    monkeypatch.setattr(scheduled, '_push_to_im', push)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(scheduled._send_project_task_reminders, max_reminders=20, data_dir=tmp_path)
+                   for _ in range(2)]
+        outcomes = [future.result(timeout=8) for future in futures]
+    assert sorted(outcome[0] for outcome in outcomes) == ['error', 'skipped']
+    assert len(calls) == 1
+    store = TaskStore(tmp_path / 'tasks.db', read_only=True)
+    row = store.latest_mobile_reminders([task['id']])[task['id']]
+    assert row['state'] == 'unconfirmed' and row['sent'] == 0
+
+    monkeypatch.setattr(scheduled, 'im_push_readiness', lambda *_: dict(ready=True, channels=['telegram'], detail='就绪'))
+    assert scheduled._send_project_task_reminders(max_reminders=20, data_dir=tmp_path)[0] == 'skipped'
+    assert len(calls) == 1

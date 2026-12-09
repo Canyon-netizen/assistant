@@ -327,6 +327,13 @@ export interface NexusDailyTodoItem {
   readonly task_status?: 'pending' | 'in_progress' | 'completed'
   readonly due_display_local?: string
   readonly projects?: readonly { readonly id: string; readonly title: string }[]
+  readonly mobile_reminder?: {
+    readonly state: 'sending' | 'delivered' | 'unconfirmed'
+    readonly stage: 'upcoming' | 'overdue'
+    readonly started_at: number
+    readonly finished_at: number | null
+    readonly sent: number
+  } | null
   readonly title: string
   readonly due_time?: string | null
   readonly status?: string
