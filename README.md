@@ -1,6 +1,6 @@
 # Nexus · Research Assistant — 科研人的本地第二大脑
 
-[![Release](https://img.shields.io/badge/release-v2.1.0-163A6B.svg)](https://github.com/Canyon-netizen/assistant/releases)
+[![Release](https://img.shields.io/badge/release-v2.2.0-163A6B.svg)](https://github.com/Canyon-netizen/assistant/releases)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
 [![Website](https://img.shields.io/badge/website-GitHub%20Pages-0EA5E9.svg)](https://canyon-netizen.github.io/assistant/)
@@ -55,7 +55,7 @@ bash scripts/dev/start_nexus.sh
 ### 一体化架构、后端托管与模型三轨接入
 
 - **单仓一体化结构**：`harness/` 目录集成了基于 DeepSeek Harness (MIT) 演进的 Nexus 工作台前端与桥接层（`@nexus/dsh-host-nexus-bridge`、`@nexus/dsh-client-ui-nexus-workbench`、`@nexus/dsh-llm-cli`），与 Python 科研后端（`app/`、`core/`、`mcp_server/`、`reading/`）同仓协同。
-- **7860 后端自动托管（`NexusBackendSupervisor`）**：启动 Nexus 工作台时自动探测 `127.0.0.1:7860/api/health`（尊重 `APP_PORT` 与 `general.server_port`）；若后端已运行则直接复用，若离线则自动剥离代理环境变量并以生产数据目录拉起本仓 Python 后端，退出时仅回收自身拉起的子进程。
+- **7860 后端自动托管（`NexusBackendSupervisor`）**：使用本机 API 根端点识别后端，尊重 `APP_PORT` 和 `general.server_port`。已运行的后端可直接复用。托管进程意外退出后按退避策略恢复，工作台的「桥接与 MCP 工具」提供状态和手动重启。
 - **三轨模型接入并存**：① 本机 CLI 订阅（`codex-cli` / `minimax-cli`，免 API Key） · ② API Key / OpenAI 兼容接口（设置 → 模型） · ③ DeepSeek 官网账号登录（设置 → 账号）。
 - **从 `v1.3.0` / `v2.0.0` 平滑升级**：`v2.1.0` 已完全移除旧版 7860 网页界面并将桌面端升级为原生 Electron `Nexus.app`（内嵌无头 7860 纯 API 后端与 17 工具 MCP Server）；继续使用 `~/Library/Application Support/ResearchAssistant`（或 `ASSISTANT_DATA_DIR`）既有论文库、课题方向、飞书机器人配置与配额状态，无需迁移数据。
 
@@ -80,7 +80,7 @@ bash packaging/linux/build_appimage.sh
 
 ---
 
-## 3. 核心能力一览（v2.1.0）
+## 3. 核心能力一览（v2.2.0）
 
 ### 3.1 科研 7 阶段全链路工作台（`StudioHost`）
 围绕研究项目生命周期打通跨工作台上下文联动，10+ 专业工作台可一键切换：

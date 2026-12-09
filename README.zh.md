@@ -1,6 +1,6 @@
-# Nexus · Research Assistant（v2.1.0）
+# Nexus · Research Assistant（v2.2.0）
 
-[![Release](https://img.shields.io/badge/release-v2.1.0-163A6B.svg)](https://github.com/Canyon-netizen/assistant/releases)
+[![Release](https://img.shields.io/badge/release-v2.2.0-163A6B.svg)](https://github.com/Canyon-netizen/assistant/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
 
 > **本地优先（Local-First）跨学科科研 AI 项目工作台** — 单仓一体化融合 DeepSeek Harness (MIT) 工作台与 Python 科研后端。
@@ -33,7 +33,7 @@ bash scripts/dev/start_nexus.sh
 .venv/bin/python -m app.app --mcp-server --port 18765
 ```
 
-## 核心特性（v2.1.0）
+## 核心特性（v2.2.0）
 
 - **全量科研工作台**：今日待办与定时任务、课题与研究方向、430+ 篇文献库与中文摘要缓存、灵感脑图与多篇对比矩阵、Paper Studio 7 章节编辑/体检/红队/导出、组会汇报包与 PPTX 导出、LaTeX 引文审计、飞书扫码与 IM 机器人、GPU 集群防封号监控、配额指挥中心。
 - **Phase 3 执行编排与知识资产**：SuperAgent 总控与审批、权限策略与审计、子智能体与小队、科研工作流、学术提示词库、期刊格式模板、个人长期记忆、预算接力与 Token 效率、投稿自检与 Rebuttal、科研配图顾问与渲染、跨源文献去重与 BibTeX/配置导出。

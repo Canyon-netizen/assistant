@@ -17,7 +17,7 @@ assert os.path.isfile(os.path.join(ROOT_DIR, "app", "app.py")), (
 )
 
 APP_NAME = "Assistant"
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 NEXUS_BACKEND = os.environ.get("NEXUS_WINDOWS_BACKEND_BUILD") == "1"
 OUTPUT_NAME = "Nexus" if NEXUS_BACKEND else APP_NAME
 ICON_PATH = os.path.join(SPEC_DIR, "icon.ico")
