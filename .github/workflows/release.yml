@@ -78,6 +78,25 @@ jobs:
         with:
           node-version: "24"
 
+      - name: Resolve pnpm store (macOS)
+        if: matrix.platform == 'macos'
+        id: macos-pnpm
+        shell: bash
+        working-directory: harness
+        run: |
+          set -euo pipefail
+          npm install -g pnpm@11.28.5
+          store_path="$(pnpm store path --silent)"
+          printf 'path=%s\n' "$store_path" >> "$GITHUB_OUTPUT"
+
+      - name: Cache pnpm store (macOS)
+        if: matrix.platform == 'macos'
+        uses: actions/cache@v6.1.0
+        with:
+          path: ${{ steps.macos-pnpm.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-pnpm-11-${{ hashFiles('harness/pnpm-lock.yaml') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-pnpm-11-
+
       - name: Build (macOS)
         if: matrix.platform == 'macos'
         shell: bash
@@ -86,7 +105,6 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          npm install -g pnpm@11.28.5
           (cd harness && pnpm install --frozen-lockfile)
           python -m venv .venv
           .venv/bin/pip install -q --upgrade pip
