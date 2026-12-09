@@ -97,9 +97,9 @@ class HealthChecker:
         """执行所有健康检查。"""
         return {name: self.check(name) for name in self._checks}
 
-    def get_aggregate_status(self) -> str:
+    def get_aggregate_status(self, results: Optional[Dict[str, ComponentHealth]] = None) -> str:
         """获取聚合健康状态。"""
-        results = self.check_all()
+        results = self.check_all() if results is None else results
         if not results:
             return HealthStatus.UNKNOWN
 
@@ -291,7 +291,7 @@ def get_health_summary() -> Dict[str, Any]:
     """获取健康状态摘要（用于 /health 端点）。"""
     checker = get_checker()
     results = checker.check_all()
-    aggregate = checker.get_aggregate_status()
+    aggregate = checker.get_aggregate_status(results)
 
     return {
         "status": aggregate,

@@ -32,7 +32,7 @@ steps:
 class Registry:
     def __init__(self): self.calls = []
     def call(self, name, **kwargs):
-        from skills.unit_convert import run
+        from skills.math.unit_convert import run
         self.calls.append(kwargs)
         return run(**kwargs)
 

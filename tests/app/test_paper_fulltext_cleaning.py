@@ -865,7 +865,7 @@ class TestArxivStamp:
     def test_卡在词中间的页戳(self):
         """真库现场。判据只要求「页戳消失」，
         **不**要求 communication 被接回去——那是熔行损伤，
-        逐行修复原理上看不见（见 `scripts/reextract_pdfs.py` 的说明）。"""
+        逐行修复原理上看不见（见 `scripts/papers/reextract_pdfs.py` 的说明）。"""
         got = _clean(self.REAL_SPLICE)["body"]
         assert "arXiv:2607.23792v2" not in got, got
         assert "[cs.NI]" not in got, got
@@ -901,7 +901,7 @@ class TestArxivStamp:
 #
 # `_unwrap` 是为**硬换行散文**设计的（上一行无句末标点 + 下一行大写 ⇒ 另起一块）。
 # markdown 表格的每一行都满足那个条件 ⇒ 每行成一段 ⇒ 行间全插空行 ⇒ 表格散架。
-# 起因：pandoc 从 LaTeX 转出来的参数表（`scripts/extract_latex_source.py` 产出）。
+# 起因：pandoc 从 LaTeX 转出来的参数表（`scripts/papers/extract_latex_source.py` 产出）。
 
 
 class TestMarkdownStructureKept:

@@ -22,7 +22,7 @@ async function workbenchHarness(initial=[],override=()=>{},full=false,sharedSumm
     WorkflowClient:{prepareTask:async t=>prepared.push(t),openRun:async id=>opened.push(id)},
     ProactiveClient:{switchTab:async key=>tabs.push(key),taskRunsAction:async id=>history.push(id)}};
   let ids=0;
-  const ctx=vm.createContext({window,document:doc,console,AbortController,setTimeout,clearTimeout,Date,
+  const ctx=ensureUtilInContext(vm.createContext({window,document:doc,console,AbortController,setTimeout,clearTimeout,Date,
     crypto:{randomUUID:()=>ids++?OTHER:PID},fetch:async(url,options={})=>{
       const body=options.body?JSON.parse(options.body):null;calls.push({url,method:options.method||'GET',body});
       const custom=await override(url,options.method||'GET',body,data);if(custom)return custom;
@@ -33,7 +33,7 @@ async function workbenchHarness(initial=[],override=()=>{},full=false,sharedSumm
       if(!p)return response({detail:'不存在'},404);
       if(options.method==='PATCH'){Object.assign(p,body,{revision:p.revision+1});return response({status:'ok',project:p});}
       return response({status:'ok',project:p});
-    }});
+    }}));
   doc.getElementById=id=>[doc,...walk(doc)].find(n=>n.id===id)||null;
   if(sharedSummary){
     const workflow=readFileSync(new URL('../js/workflow-client.js',import.meta.url),'utf8');
@@ -54,6 +54,7 @@ async function workbenchHarness(initial=[],override=()=>{},full=false,sharedSumm
 
 import {harness as treeHarness} from './project_tree_navigation.test.mjs';
 import {harness as overviewHarness} from './m40_three_pane_workspace_ui.test.mjs';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const A='a'.repeat(32), Z='c'.repeat(32);
 test('项目树对话转义、时间、打开与项目新建入口',async()=>{
  const h=treeHarness();await h.ready();

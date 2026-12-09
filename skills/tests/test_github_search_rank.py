@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from skills.github_search import (
+from skills.research.github_search import (
     _recency_score,
     _readme_hit_rate,
     _star_score,
@@ -75,7 +75,7 @@ class TestReadmeHitRate:
 
 
 class TestScoreRepo:
-    @patch("skills.github_search._fetch_readme")
+    @patch("skills.research.github_search._fetch_readme")
     def test_includes_parts_and_reasons(self, mock_fetch):
         mock_fetch.return_value = "official implementation released with paper"
         repo = {
@@ -91,7 +91,7 @@ class TestScoreRepo:
         assert "reasons" in result
         assert 0 <= result["score"] <= 1
 
-    @patch("skills.github_search._fetch_readme")
+    @patch("skills.research.github_search._fetch_readme")
     def test_official_owner_flag(self, mock_fetch):
         mock_fetch.return_value = ""
         repo = {
@@ -108,7 +108,7 @@ class TestScoreRepo:
         assert result["parts"]["official"] == 1.0
         assert "owner looks official" in result["reasons"]
 
-    @patch("skills.github_search._fetch_readme")
+    @patch("skills.research.github_search._fetch_readme")
     def test_archived_flag_not_halved_here(self, mock_fetch):
         """Archived halving happens in rank_repos, not score_repo."""
         mock_fetch.return_value = ""
@@ -128,7 +128,7 @@ class TestScoreRepo:
 
 
 class TestRankRepos:
-    @patch("skills.github_search._fetch_readme")
+    @patch("skills.research.github_search._fetch_readme")
     def test_archived_halved(self, mock_fetch):
         mock_fetch.return_value = ""
         repos = [
@@ -140,7 +140,7 @@ class TestRankRepos:
         archived_score = next(r for r in ranked if "archived" in r["full_name"])["score"]
         assert archived_score == pytest.approx(active_score * 0.5)
 
-    @patch("skills.github_search._fetch_readme")
+    @patch("skills.research.github_search._fetch_readme")
     def test_sorted_by_score_descending(self, mock_fetch):
         mock_fetch.return_value = ""
         repos = [
@@ -151,7 +151,7 @@ class TestRankRepos:
         scores = [r["score"] for r in ranked]
         assert scores == sorted(scores, reverse=True)
 
-    @patch("skills.github_search._fetch_readme")
+    @patch("skills.research.github_search._fetch_readme")
     def test_respects_top_n(self, mock_fetch):
         mock_fetch.return_value = ""
         repos = [
@@ -161,7 +161,7 @@ class TestRankRepos:
         ranked = rank_repos(repos, top_n=3, fetch_readme=False)
         assert len(ranked) == 3
 
-    @patch("skills.github_search._fetch_readme")
+    @patch("skills.research.github_search._fetch_readme")
     def test_no_fetch_readme_when_disabled(self, mock_fetch):
         mock_fetch.return_value = ""
         repo = {"full_name": "test/repo", "owner": "x", "stars": 100, "pushed_at": None, "archived": False}

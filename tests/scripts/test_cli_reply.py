@@ -1,6 +1,6 @@
 """CLI固定封套可分离，失败不能偷取思考作为正文。"""
 import pytest
-from scripts.cli_reply import parse_output,decoded_tokens,START,END
+from scripts.dev.cli_reply import parse_output,decoded_tokens,START,END
 USER='原问题\n原文 [1]\n'
 PREFIX='User:\n'+USER[:-1]+'\n\nAssistant:\n'
 
@@ -24,7 +24,7 @@ def test_decoded_token_count_does_not_borrow_prompt_tokens_or_certify_completion
  with pytest.raises(ValueError):decoded_tokens('truncated = 0',4096)
 
 
-from scripts.cli_reply import validate_observation
+from scripts.dev.cli_reply import validate_observation
 
 
 def test_native_finish_reason_and_byte_boundaries_are_required_for_completion():

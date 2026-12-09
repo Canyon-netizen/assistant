@@ -41,7 +41,7 @@ ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from skills import web_search as ws  # noqa: E402
+from skills.network import web_search as ws  # noqa: E402
 from app.backend import chat as chat_mod  # noqa: E402
 
 SETTINGS = (ROOT / "app" / "frontend" / "components" / "settings.html").read_text(

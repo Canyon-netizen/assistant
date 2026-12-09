@@ -5,7 +5,7 @@ import shutil
 
 import pytest
 
-from scripts import bump_version as b
+from scripts.release import bump_version as b
 from scripts import ci_auto_release_on_bump as m
 from scripts.ci_pr_auto_approve_merge import GitHubApiError
 
@@ -125,6 +125,6 @@ def test_workflow():
         'ref': '${{ github.event.repository.default_branch }}', 'persist-credentials': False}}
     assert run['run'] == 'python3 -m scripts.ci_auto_release_on_bump'
     assert '${{' not in run['run']
-    for name in ('bump_version', 'ci_auto_release_on_bump'):
-        text = (b.ROOT / f'scripts/{name}.py').read_text()
+    for rel in ('scripts/release/bump_version.py', 'scripts/ci_auto_release_on_bump.py'):
+        text = (b.ROOT / rel).read_text()
         assert 'subprocess' not in text and 'urlopen' not in text

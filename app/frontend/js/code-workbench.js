@@ -27,9 +27,6 @@
     if (className) node.className = className;
     return node;
   };
-  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  }[char]));
 
   function renderUnifiedDiffHtml(diff) {
     if (typeof diff !== 'string' || !diff) return '';

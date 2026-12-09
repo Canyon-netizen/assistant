@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {Element, walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 const guideSource = read('../js/quick-guide.js');
 const paletteSource = read('../js/command-palette.js');
@@ -154,7 +155,7 @@ function harness({native = true, userAgent = 'Macintosh; Mac OS X', storage = ne
     CodeWorkbench: {open: record('code')},
     insertMention: record('mention'),
   };
-  const context = vm.createContext({
+  const context = ensureUtilInContext(vm.createContext({
     window, document, Event,
     MutationObserver: class {
       constructor(callback) { this.callback = callback; }
@@ -162,7 +163,7 @@ function harness({native = true, userAgent = 'Macintosh; Mac OS X', storage = ne
     },
     setTimeout: () => 1,
     clearTimeout: () => {},
-  });
+  }));
   if (palette) vm.runInContext(paletteSource, context, {filename: 'command-palette.js'});
   vm.runInContext(guideSource, context, {filename: 'quick-guide.js'});
   async function key(value, options = {}) {
@@ -257,7 +258,7 @@ test('点击和 ? 打开三个指南章节，方向键循环，Esc 和遮罩恢�
   selected(1);
   assert.match(h.el('ra-guide-panel-1').textContent, /每日发现.*论文库与笔记.*阅读.*文件索引/);
   assert.match(h.el('ra-guide-panel-1').textContent, /科研对话.*AI 副驾驶.*构思.*研究执行/);
-  assert.match(h.el('ra-guide-panel-1').textContent, /侧栏搜索.*我的项目树.*更多.*AI 副驾驶.*工作区.*输入区工具.*GPU.*SuperAgent.*运行详情.*预算/);
+  assert.match(h.el('ra-guide-panel-1').textContent, /侧栏搜索.*我的项目树.*更多.*AI 副驾驶.*预览.*输入区工具.*GPU.*SuperAgent.*运行详情.*预算/);
   await h.dialog().querySelector('.ra-guide-card').click();
   assert.equal(h.dialog().open, true);
   await h.key('Escape', {isComposing: true});
@@ -663,7 +664,7 @@ test('每次打开指南时读取并格式化新建科研对话的生效快捷�
 
 test('确认静态接入、语义样式与 LF 换行契约', async () => {
   assert.match(html, /src="\/static\/js\/settings-search\.js" defer><\/script>\s*<script src="\/static\/js\/quick-guide\.js" defer><\/script>\s*<script src="\/static\/js\/app\.js" defer>/);
-  assert.match(html, /id="input"\s+placeholder="输入你的问题，或用 \/ 查找技能"/);
+  assert.match(html, /id="input"\s+placeholder="输入你的问题，或输入 \/ 调出工具与技能"/);
   const h = harness();
   await start(h);
   const css = h.el('ra-guide-styles').textContent;

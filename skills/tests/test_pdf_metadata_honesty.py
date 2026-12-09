@@ -22,8 +22,8 @@ import types
 
 import pytest
 
-from skills import pdf_metadata
-from skills.pdf_metadata import (
+from skills.media import pdf_metadata
+from skills.media.pdf_metadata import (
     PdfMetadataInput,
     get_metadata,
     register,

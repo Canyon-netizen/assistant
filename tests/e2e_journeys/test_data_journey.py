@@ -209,8 +209,8 @@ class TestDataJourney:
 
     def test_sqlite_integration_with_real_db(self, temp_root):
         """直接调 skill 模块的 run()，绕开 registry，验证真实返回结构"""
-        import skills.sqlite_query as sqlite_query_mod
-        import skills.sqlite_schema as sqlite_schema_mod
+        import skills.data.sqlite_query as sqlite_query_mod
+        import skills.data.sqlite_schema as sqlite_schema_mod
 
         db_path = temp_root / "integration.db"
         conn = sqlite3.connect(str(db_path))

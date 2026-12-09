@@ -10,7 +10,7 @@
 """
 import pytest
 
-from skills.paper_summarizer import (
+from skills.research.paper_summarizer import (
     _TITLE_NAME_LIST_RE,
     _extract_authors_title,
     _title_continuation,

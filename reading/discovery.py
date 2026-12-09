@@ -17,7 +17,7 @@ from mcp_server.state import connect_state
 from reading.evidence import _NUMBERS, extract_numbers, number_key, workflow_caller
 from reading.matrix import has_model_environment, open_papers_db
 from reading.literature_expand import Library, _same_paper, ingest_candidates, refresh_ingested
-from skills.arxiv_search import _ZH_EN_TERMS, _rewrite_zh_to_en, negation_precedes
+from skills.research.arxiv_search import _ZH_EN_TERMS, _rewrite_zh_to_en, negation_precedes
 
 _CJK = re.compile(r"[\u3400-\u9fff]")
 _QUERY = re.compile(r"[A-Za-z0-9][A-Za-z0-9 +.-]{0,119}")

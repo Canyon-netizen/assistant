@@ -25,7 +25,7 @@ from typing import List
 
 import pytest
 
-from skills.paper_review import (
+from skills.research.paper_review import (
     DEFAULT_RENDER_LANG,
     REVIEW_SYSTEM_PROMPT,
     generate_review,

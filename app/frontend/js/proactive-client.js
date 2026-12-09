@@ -112,18 +112,9 @@
   let _pollTimer = null;
   const _shownReminders = new Set();
 
-  function escapeHtml(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
-      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-    }[c]));
-  }
-
   function el(id) { return document.getElementById(id); }
 
-  function _showToast(msg, kind) {
-    if (window.Chat?.toast) return window.Chat.toast(msg, kind);
-    if (typeof alert === 'function') alert(msg);
-  }
+  const _showToast = (msg, kind) => notifyToast(msg, { type: kind, prefer: 'chat', fallbackAlert: true });
 
   function _formatTime(ts) {
     if (!ts) return '';

@@ -1,6 +1,6 @@
 """Tests for calendar_parse skill."""
 import pytest
-from skills.calendar_parse import (
+from skills.office.calendar_parse import (
     CalendarParseInput,
     CalendarParseOutput,
     _unfold,

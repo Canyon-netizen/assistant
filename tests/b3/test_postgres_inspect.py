@@ -1,7 +1,7 @@
 """Tests for postgres_inspect skill."""
 import pytest
 
-from skills import postgres_inspect
+from skills.data import postgres_inspect
 
 
 def test_mock_tables_result():

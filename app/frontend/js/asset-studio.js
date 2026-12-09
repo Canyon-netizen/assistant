@@ -70,18 +70,37 @@
   function styles() {
     if (document.getElementById('ra-asset-studio-styles')) return;
     const style = node('style', `@layer components {
-      .ra-asset-studio { color:var(--fg); background:var(--bg); padding:16px; min-width:0; }
+      .ra-asset-studio { color:var(--fg); background:var(--bg); padding:18px 20px; min-width:0; max-width:1080px; margin:0 auto; }
       .ra-asset-studio * { box-sizing:border-box; }
       .ra-asset-studio .as-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:8px 0; }
-      .ra-asset-studio .as-box { padding:14px; border:1px solid var(--border); border-radius:10px; margin:12px 0; background:var(--bg-elevated); overflow-wrap:anywhere; }
+      .ra-asset-studio .as-nav { display:inline-flex; flex-wrap:wrap; align-items:center; gap:3px; padding:3px; margin:0 0 12px; border-radius:10px; background:var(--bg-input); border:1px solid var(--border); }
+      .ra-asset-studio .as-nav button { border:0; border-radius:7px; background:transparent; padding:6px 12px; font-size:12.5px; color:var(--fg-dim); }
+      .ra-asset-studio .as-nav button:hover { color:var(--fg-strong); background:var(--bg-hover); }
+      .ra-asset-studio .as-nav button[aria-selected="true"] { background:var(--bg-elevated); color:var(--fg-strong); font-weight:600; box-shadow:0 1px 2px rgba(0,0,0,0.08); }
+      .ra-asset-studio .as-hero { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:10px 14px; margin:0 0 12px; border-radius:10px; background:var(--bg-elevated); border:1px solid var(--border); font-size:12.5px; color:var(--fg-dim); }
+      .ra-asset-studio .as-hero strong { color:var(--fg-strong); }
+      .ra-asset-studio .as-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:0 0 14px; }
+      .ra-asset-studio .as-toolbar input[type="search"] { flex:1 1 240px; min-width:180px; border-radius:8px; height:34px; }
+      .ra-asset-studio .as-toolbar select { border-radius:8px; height:34px; }
+      .ra-asset-studio .as-box { padding:14px 16px; border:1px solid var(--border); border-radius:12px; margin:10px 0; background:var(--bg-elevated); overflow-wrap:anywhere; }
       .ra-asset-studio .as-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)); gap:12px; margin:12px 0; }
       .ra-asset-studio .as-grid > .as-box { margin:0; }
-      .ra-asset-studio .as-skill { padding:10px 0; border-top:1px solid var(--border); }
-      .ra-asset-studio .as-skill p { margin:0 0 8px; }
+      .ra-asset-studio .as-skill-group { margin-block:10px; padding:0; border:1px solid var(--border); border-radius:12px; background:var(--bg-elevated); overflow:hidden; }
+      .ra-asset-studio .as-skill-group > summary { display:flex; align-items:center; gap:8px; padding:11px 14px; list-style:none; cursor:pointer; color:var(--fg-strong); font-weight:600; font-size:13px; }
+      .ra-asset-studio .as-skill-group > summary::-webkit-details-marker { display:none; }
+      .ra-asset-studio .as-skill-group > summary:hover { background:var(--bg-hover); }
+      .ra-asset-studio .as-group-icon { display:inline-grid; place-items:center; width:22px; height:22px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border); color:var(--fg-dim); flex:none; }
+      .ra-asset-studio .as-group-icon svg { width:13px; height:13px; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; }
+      .ra-asset-studio .as-group-count { margin-inline-start:auto; padding:1px 8px; border-radius:999px; background:var(--bg-input); border:1px solid var(--border); font-size:11px; font-weight:500; color:var(--fg-dim); }
+      .ra-asset-studio .as-skill-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,290px),1fr)); gap:10px; padding:12px; border-top:1px solid var(--border); }
+      .ra-asset-studio .as-skill { display:flex; flex-direction:column; gap:6px; padding:11px 12px; border:1px solid var(--border); border-radius:10px; background:var(--bg-input); transition:border-color 0.14s ease, background 0.14s ease; }
+      .ra-asset-studio .as-skill:hover { border-color:var(--border-strong); background:var(--bg-hover); }
+      .ra-asset-studio .as-skill .as-row { margin:0; justify-content:space-between; }
+      .ra-asset-studio .as-skill code { font-size:12.5px; font-weight:600; color:var(--fg-strong); }
+      .ra-asset-studio .as-skill p { margin:0; font-size:12px; line-height:1.5; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+      .ra-asset-studio .as-empty-banner { padding:10px 14px; border-radius:10px; border:1px dashed var(--border); color:var(--fg-dim); font-size:12px; margin:6px 0 12px; }
       .ra-asset-studio details > summary { cursor:pointer; color:var(--fg-strong); font-weight:550; }
-      .ra-asset-studio .as-skill-group { margin-block:6px; padding:9px 10px; border-bottom:1px solid var(--border); }
-      .ra-asset-studio .as-skill-group[open] > summary { margin-block-end:6px; }
-      .ra-asset-studio .as-filters { padding:5px 0; }
+      .ra-asset-studio .as-filters { padding:4px 0; }
       .ra-asset-studio .as-manage { margin-block-start:10px; }
       .ra-asset-studio .as-tool-list { list-style:none; padding:0; margin:0; }
       .ra-asset-studio .as-tool-list li { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; border-block-end:1px solid var(--border); padding:7px 0; }
@@ -243,6 +262,16 @@
     research:'科研', code:'编程', data:'数据', math:'数学', office:'办公',
     media:'媒体与文档', network:'联网检索', finance:'金融',
   };
+  const categoryIcons = {
+    research: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/></svg>',
+    code: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 9-4 3 4 3M16 9l4 3-4 3M13 6l-2 12"/></svg>',
+    data: '<svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>',
+    math: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h4l3 7 4-14h5"/></svg>',
+    office: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>',
+    media: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-5-5L5 20"/></svg>',
+    network: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/></svg>',
+    finance: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8M17 7h4v4"/></svg>',
+  };
   const categoryName = key => categoryLabels[key] || key;
   function catalog(area) {
     const filter = select([['all','全部'], ['builtin','内置技能'], ['skill','导入的技能'], ['workflow','工作流'], ['enabled','已启用资产']], catalogFilters.type);
@@ -262,6 +291,10 @@
         return [item.name, item.description, item.asset_id, item.category, categoryName(item.category)]
           .join(' ').toLowerCase().includes(query);
       };
+      const hero = node('div', null, {class: 'as-hero'});
+      hero.appendChild(node('span', '全部内置技能与已授权资产均可在对话中通过输入 / 直接调用'));
+      hero.appendChild(node('strong', `内置技能 ${state.skills.length} 个 · 本地资产 ${state.assets.length} 项`));
+      list.appendChild(hero);
       if (filter.value !== 'builtin') {
         append(list, node('h3', '本地资产'));
         if (state.assetsError) append(list, node('p', '资产读取失败：' + state.assetsError, {class:'as-error'}));
@@ -270,7 +303,9 @@
           return typeMatches && matches(a);
         });
         assets.forEach(a => list.appendChild(assetCard(a)));
-        if (!assets.length && !state.assetsError) append(list, node('p', state.loading ? '读取中…' : '暂无匹配资产'));
+        if (!assets.length && !state.assetsError) {
+          append(list, node('p', state.loading ? '读取中…' : '暂无匹配资产（可在上方「导入」接入外部技能包，发布授权后用 /skill 名称 调用）', {class:'as-empty-banner'}));
+        }
       }
       if (['all', 'builtin'].includes(filter.value)) {
         append(list, node('h3', '内置技能'));
@@ -284,14 +319,22 @@
         groups.forEach((skills, key) => {
           const group = node('details', null, {class:'as-skill-group'});
           group.open = Boolean(query) || category.value !== 'all';
-          group.appendChild(node('summary', categoryName(key) + ' · ' + skills.length));
+          const summary = node('summary');
+          const iconSpan = node('span', null, {class:'as-group-icon', 'aria-hidden':'true'});
+          iconSpan.innerHTML = categoryIcons[key] || categoryIcons.research;
+          summary.appendChild(iconSpan);
+          summary.appendChild(node('span', categoryName(key)));
+          summary.appendChild(node('span', String(skills.length), {class:'as-group-count'}));
+          group.appendChild(summary);
+          const grid = node('div', null, {class:'as-skill-grid'});
           skills.forEach(s => {
             const use = button('填入对话', () => window.useSuggestion?.('/' + s.name + ' '));
             use.disabled = s.available === false;
-            append(group, append(node('div', null, {class:'as-skill'}),
-              row(node('code', '/' + s.name), s.available === false ? node('span', '不可用', {class:'as-warning'}) : null, use),
+            append(grid, append(node('div', null, {class:'as-skill'}),
+              row(node('code', '/' + s.name), s.available === false ? node('span', '不可用', {class:'as-warning'}) : use),
               s.description ? node('p', s.description, {class:'as-muted'}) : null));
           });
+          group.appendChild(grid);
           list.appendChild(group);
         });
         if (!groups.size && !state.skillsError) append(list, node('p', state.loading ? '读取中…' : '暂无匹配技能'));
@@ -619,7 +662,7 @@
     if (panel) append(root, row(node('h2', '能力中心'), button('关闭', close, 'x')));
     const current = tabs.find(([id]) => id === state.tab);
     const isMain = mainTabs.includes(current);
-    const nav = node('div', null, {class:'as-row', role:'tablist', 'aria-label':'能力中心'});
+    const nav = node('div', null, {class:'as-row as-nav', role:'tablist', 'aria-label':'能力中心'});
     mainTabs.forEach(([id, label], i) => {
       const tab = button(label, () => selectTab(id));
       tab.setAttribute('role', 'tab'); tab.setAttribute('aria-selected', String(state.tab === id)); tab.tabIndex = state.tab === id ? 0 : -1;

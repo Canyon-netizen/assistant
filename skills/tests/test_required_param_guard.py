@@ -3,7 +3,7 @@ r"""必填参数守卫必须在 run() 里，不能只写在 _dispatch()（2026-1
 缺陷（实测复现，修复前）：
 
     skills 有两条调用路径
-      · chat / router  →  _dispatch(**kwargs)          （skills/citation_network.py:377）
+      · chat / router  →  _dispatch(**kwargs)          （skills/research/citation_network.py:377）
       · 工作流引擎     →  registry.call() → run(**kwargs)（skills/registry.py:168-171）
 
     守卫只写在 _dispatch 上时，引擎路径完全看不到它：
@@ -53,7 +53,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from skills import arxiv_search, citation_network           # noqa: E402
+from skills.research import arxiv_search, citation_network  # noqa: E402
 from skills.registry import SkillRegistry                   # noqa: E402
 # 用真的引擎判定，不自己另写一套（与 test_citation_network.py 同约定）
 from workflows.engine import _classify_result, run_workflow  # noqa: E402
@@ -73,7 +73,7 @@ def registry() -> SkillRegistry:
 
 def _no_network(fn, *args, **kwargs):
     """跑 fn 并断言「一个网络请求都没发出去」。"""
-    with patch("skills.arxiv_search._http_get",
+    with patch("skills.research.arxiv_search._http_get",
                side_effect=AssertionError("空 query 也发了请求")) as m:
         r = fn(*args, **kwargs)
     assert not m.called, "请求已发出：%s" % m.call_args_list
@@ -103,7 +103,7 @@ class TestRunLevelGuard:
         format="all" 是最狠的形态 —— 修前会额外产出 "mermaid": "graph LR\\n"，
         非空字符串会被引擎的 _has_substantive_output 当成实质产出。
         """
-        with patch("skills.citation_network.build_network",
+        with patch("skills.research.citation_network.build_network",
                    side_effect=AssertionError("空 seeds 也建图了")) as m:
             r = citation_network.run(seeds=[], format="all")
         assert not m.called, "空 seeds 也建图了：%r" % m.call_args_list
@@ -127,7 +127,7 @@ class TestRunLevelGuard:
         去查 Semantic Scholar，既让结果依赖外网/限流，又让本该红的用例
         因为「请求碰巧失败 → 返回 error」而假绿。
         """
-        with patch("skills.semantic_scholar.get_paper",
+        with patch("skills.research.semantic_scholar.get_paper",
                    side_effect=AssertionError("空 seeds 也去查了 S2")) as mp:
             r = citation_network.run(seeds=seeds, format="all")
         assert not mp.called, "seeds=%r 也发了请求：%r" % (seeds, mp.call_args_list)
@@ -137,8 +137,8 @@ class TestRunLevelGuard:
     def test_citation_run规整逗号分隔字符串(self):
         """seeds 原样传字符串时，build_network 会逐字符当论文 ID 去查。
         规整（_as_seeds）原先也只在 _dispatch 上，引擎路径同样看不到。"""
-        with patch("skills.semantic_scholar.get_paper") as mp, \
-             patch("skills.semantic_scholar.get_references", return_value={"data": []}):
+        with patch("skills.research.semantic_scholar.get_paper") as mp, \
+             patch("skills.research.semantic_scholar.get_references", return_value={"data": []}):
             mp.side_effect = lambda pid: {"paperId": pid, "title": pid, "year": 2024}
             r = citation_network.run(seeds=" a , b ")
         assert [c.args[0] for c in mp.call_args_list] == ["a", "b"], \
@@ -185,7 +185,7 @@ class TestRunLevelGuard:
             seen["url"] = url
             return (b'<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"></feed>')
 
-        with patch("skills.arxiv_search._http_get", side_effect=capture):
+        with patch("skills.research.arxiv_search._http_get", side_effect=capture):
             r = arxiv_search.run(query="  transformer  ")
         assert isinstance(r, list), r
         from urllib.parse import parse_qs, urlparse
@@ -205,7 +205,7 @@ class TestRunLevelGuard:
 
 class TestWiringViaRegistry:
     def test_citation_registry_call_空seeds判failed(self, registry):
-        with patch("skills.semantic_scholar.get_paper",
+        with patch("skills.research.semantic_scholar.get_paper",
                    side_effect=AssertionError("发了请求")) as m:
             r = registry.call("citation_network", seeds=[], format="all")
         assert not m.called, "空 seeds 也去请求 Semantic Scholar 了"
@@ -251,7 +251,7 @@ class TestWiringViaEngine:
             "    params:\n"
             "      seeds: []\n"
             "      format: all\n"))
-        with patch("skills.semantic_scholar.get_paper",
+        with patch("skills.research.semantic_scholar.get_paper",
                    side_effect=AssertionError("发了请求")) as m:
             r = run_workflow(path, registry=registry, outputs_dir="")
         assert not m.called, "空 seeds 也去请求 Semantic Scholar 了"
@@ -268,7 +268,7 @@ class TestWiringViaEngine:
             "    skill: arxiv_search\n"
             "    params:\n"
             '      query: ""\n'))
-        with patch("skills.arxiv_search._http_get", side_effect=_arxiv_http_400) as m:
+        with patch("skills.research.arxiv_search._http_get", side_effect=_arxiv_http_400) as m:
             r = run_workflow(path, registry=registry, outputs_dir="")
         assert not m.called, "空 query 也真发了一次请求：%r" % m.call_args_list
         assert r.steps[0].status == "failed"
@@ -296,7 +296,7 @@ class TestWiringViaEngine:
             "    params:\n"
             '      query: "transformer"\n'
             "      max_results: 1\n"))
-        with patch("skills.arxiv_search._http_get", return_value=feed) as m:
+        with patch("skills.research.arxiv_search._http_get", return_value=feed) as m:
             r = run_workflow(path, registry=registry, outputs_dir="")
         assert m.called, "正常 query 根本没发请求"
         assert r.steps[0].status == "ok", r.steps[0].status
@@ -347,8 +347,8 @@ class TestWiringViaEngine:
 
 class TestControls:
     def test_citation_正常seeds判ok(self):
-        with patch("skills.semantic_scholar.get_paper") as mp, \
-             patch("skills.semantic_scholar.get_references", return_value={"data": []}):
+        with patch("skills.research.semantic_scholar.get_paper") as mp, \
+             patch("skills.research.semantic_scholar.get_references", return_value={"data": []}):
             mp.return_value = {"paperId": "a", "title": "A", "year": 2024}
             r = citation_network.run(seeds=["a"], format="all")
         assert "error" not in r and r["ok_count"] == 1
@@ -363,7 +363,7 @@ class TestControls:
                 b'<published>2024-01-01T00:00:00Z</published>'
                 b'<link title="pdf" href="https://arxiv.org/pdf/2401.00001"/>'
                 b'</entry></feed>')
-        with patch("skills.arxiv_search._http_get", return_value=feed):
+        with patch("skills.research.arxiv_search._http_get", return_value=feed):
             r = arxiv_search.run(query="transformer")
         assert isinstance(r, list) and len(r) == 1
         assert r[0]["arxiv_id"] == "2401.00001"
@@ -388,8 +388,8 @@ class TestDispatchAgreesWithRun:
         assert _classify_result(a)[0] == _classify_result(b)[0] == "failed"
 
     def test_citation_dispatch与run对合法参数判定一致(self):
-        with patch("skills.semantic_scholar.get_paper") as mp, \
-             patch("skills.semantic_scholar.get_references", return_value={"data": []}):
+        with patch("skills.research.semantic_scholar.get_paper") as mp, \
+             patch("skills.research.semantic_scholar.get_references", return_value={"data": []}):
             mp.return_value = {"paperId": "a", "title": "A", "year": 2024}
             a = citation_network._dispatch(seeds="a", format="json")
             b = citation_network.run(seeds=["a"], format="json")
@@ -411,7 +411,7 @@ class TestDispatchAgreesWithRun:
                 b'<published>2024-01-01T00:00:00Z</published>'
                 b'<link title="pdf" href="https://arxiv.org/pdf/2401.00001"/>'
                 b'</entry></feed>')
-        with patch("skills.arxiv_search._http_get", return_value=feed):
+        with patch("skills.research.arxiv_search._http_get", return_value=feed):
             a = arxiv_search._dispatch(query="transformer")
             b = arxiv_search.run(query="transformer")
         assert a == b

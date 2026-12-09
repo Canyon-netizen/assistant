@@ -125,7 +125,7 @@ def test_default_search_adapter_and_recent_queries(monkeypatch):
         calls.append((query, kwargs))
         return []
 
-    monkeypatch.setitem(sys.modules, 'skills.arxiv_search', SimpleNamespace(run=run))
+    monkeypatch.setitem(sys.modules, 'skills.research.arxiv_search', SimpleNamespace(run=run))
     year = hp.datetime.now(hp.timezone.utc).year
     _, meta = hp.search_fresh_papers([], [
         dict(title='Old highly cited', year=year - 3, citation_count=10000),

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {Element,walk} from './helpers/workflow-dom.mjs';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const client=fs.readFileSync(process.env.WORKFLOW_CANVAS_CLIENT_SOURCE || new URL('../js/workflow-client.js',import.meta.url),'utf8');
 const graph=fs.readFileSync(process.env.WORKFLOW_GRAPH_SOURCE || new URL('../js/workflow-graph.js',import.meta.url),'utf8');
 const spec={name:'custom_workflow',params:{paper:{type:'string',default:'0704.0001'}},steps:[{id:'convert',skill:'unit_convert',params:{value:25,from_unit:'cm',to_unit:'m'}}]};
@@ -11,12 +12,12 @@ function harness(responder) {
   const doc=new Element('document');doc.body=new Element('body');doc.appendChild(doc.body);
   const list=new Element();list.id='wf-list';doc.body.appendChild(list);
   doc.getElementById=id=>walk(doc).find(n=>n.id===id);doc.createElement=tag=>new Element(tag);doc.createElementNS=(_,tag)=>new Element(tag);
-  const calls=[];const context=vm.createContext({window:{},document:doc,console,Date,Math,CSS:{escape:x=>x},setTimeout,clearTimeout,setInterval,clearInterval,
+  const calls=[];const context=ensureUtilInContext(vm.createContext({window:{},document:doc,console,Date,Math,CSS:{escape:x=>x},setTimeout,clearTimeout,setInterval,clearInterval,
     fetch:async(url,options={})=>{const body=options.body?JSON.parse(options.body):null;calls.push({url,options,body});
       const override=responder?await responder(url,options,body):null;if(override)return override;
       const data=url.endsWith('/canvas')?{spec:body.spec || spec,yaml:body.spec?JSON.stringify(body.spec):body.yaml}:
         url==='/api/workflows'?{templates:[]} : options.method==='PUT'?{definition:{name:'custom_workflow',revision:'saved'}}:{message:'已校验，尚未执行'};
-      return {ok:true,json:async()=>data};}});
+      return {ok:true,json:async()=>data};}}));
   vm.runInContext(graph,context);vm.runInContext(client,context);
   const h={api:context.window.WorkflowClient,doc,calls,field:id=>doc.getElementById('wf-definition-'+id)};h.api.newDraft();return h;
 }

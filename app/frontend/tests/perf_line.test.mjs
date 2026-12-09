@@ -100,6 +100,21 @@ test('有 usage 时显示 tok/s 与 token 数', () => {
   assert.ok(!/degraded/.test(f.cls), '有 usage 不该降级');
 });
 
+test('整包/突发返回时显示端到端速度并标注整包，不算失真 gen_tok_s', () => {
+  const f = fmt({
+    ttft_user_ms: 36320, ttft_llm_ms: 36300,
+    gen_tok_s: null, e2e_tok_s: 4.4, burst_delivery: true,
+    output_tokens: 160, chars: 150, total_ms: 36370,
+    usage_available: true, why: '',
+  });
+  assert.match(f.text, /4\.4 tok\/s（整包）/, f.text);
+  assert.match(f.text, /首字 36\.32s/, f.text);
+  assert.match(f.text, /160 tok/, f.text);
+  assert.match(f.text, /共 36\.37s/, f.text);
+  assert.ok(!/degraded/.test(f.cls), '整包展示端到端 tok/s 不属于缺 usage 降级');
+  assert.match(f.title, /整包|端到端/, f.title);
+});
+
 test('首字两个口径都在，差得多时点出检索花了多久', () => {
   // 实测 10.9s vs 0.89s 就是这一类：只报一个数字分不出是谁慢
   const f = fmt({

@@ -11,7 +11,7 @@ import sqlite3
 
 import pytest
 
-from scripts import import_zotero_pdfs as z
+from scripts.papers import import_zotero_pdfs as z
 
 
 @pytest.fixture

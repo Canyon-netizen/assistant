@@ -1,6 +1,6 @@
 """tests/benchmarks/test_probe_abstract_sources.py
 
-守卫：会议源摘要探测脚本（`scripts/probe_abstract_sources.py`）。
+守卫：会议源摘要探测脚本（`scripts/probes/probe_abstract_sources.py`）。
 
 ## 为什么需要它
 
@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import scripts.probe_abstract_sources as P  # noqa: E402
+import scripts.probes.probe_abstract_sources as P  # noqa: E402
 
 
 def _make_db(path: Path, rows) -> None:

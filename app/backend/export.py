@@ -12,17 +12,40 @@ from __future__ import annotations
 
 from app.backend.config import _safe_client_error
 
+import base64
+import io
 import re
 import json
+import zipfile
 from datetime import datetime
 from html import escape
 from typing import Any, Dict, List, Tuple
+
+from fastapi import Depends, Request
 
 # 支持导出的格式 → (扩展名, MIME)
 EXPORT_FORMATS: Dict[str, tuple] = {
     "md": (".md", "text/markdown; charset=utf-8"),
     "markdown": (".md", "text/markdown; charset=utf-8"),
     "html": (".html", "text/html; charset=utf-8"),
+    "tex": (".tex", "application/x-tex; charset=utf-8"),
+    "latex": (".tex", "application/x-tex; charset=utf-8"),
+    "docx": (
+        ".docx",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ),
+    "word": (
+        ".docx",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ),
+    "pptx": (
+        ".pptx",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ),
+    "slides": (
+        ".pptx",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ),
 }
 
 
@@ -458,24 +481,719 @@ def to_html(session: Dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
+# ────────────────── 轻量 Markdown 解析 & 专业文档导出 ──────────────────
+
+_XML_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F]")
+_BOLD_SPLIT_RE = re.compile(r"(\*\*[^*\n]+\*\*)")
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
+
+
+def _xml_safe(value: Any) -> str:
+    """过滤 XML 1.0 非法控制字符。"""
+    return _XML_ILLEGAL_RE.sub("", str("" if value is None else value))
+
+
+def _strip_md_inline(value: Any) -> str:
+    """将常见 Markdown 行内标记转为纯文本，保留可读内容。"""
+    s = _xml_safe(value)
+    s = _MD_LINK_RE.sub(r"\1 (\2)", s)
+    s = re.sub(r"`([^`\n]+)`", r"\1", s)
+    s = re.sub(r"\*\*([^*\n]+)\*\*", r"\1", s)
+    s = re.sub(r"__([^_\n]+)__", r"\1", s)
+    return s
+
+
+def _split_inline_bold(value: Any) -> List[Tuple[str, bool]]:
+    """按 **bold** 拆分成 [(text, is_bold), ...] 供 Word runs 使用。"""
+    s = _xml_safe(value)
+    s = _MD_LINK_RE.sub(r"\1 (\2)", s)
+    s = re.sub(r"`([^`\n]+)`", r"\1", s)
+    parts: List[Tuple[str, bool]] = []
+    for chunk in _BOLD_SPLIT_RE.split(s):
+        if not chunk:
+            continue
+        if chunk.startswith("**") and chunk.endswith("**") and len(chunk) > 4:
+            parts.append((chunk[2:-2], True))
+        else:
+            parts.append((chunk, False))
+    return parts or [("", False)]
+
+
+def _is_table_sep(line: str) -> bool:
+    s = line.strip()
+    if "|" not in s:
+        return False
+    cells = [c.strip() for c in s.strip("|").split("|")]
+    return bool(cells) and all(re.match(r"^:?-{2,}:?$", c) for c in cells if c or len(cells) == 1)
+
+
+def _split_table_row(line: str) -> List[str]:
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+def _parse_markdown_blocks(text: str) -> List[Dict[str, Any]]:
+    """轻量解析 Markdown 块：heading / code / table / list / quote / hr / paragraph。"""
+    lines = str("" if text is None else text).replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    blocks: List[Dict[str, Any]] = []
+    i = 0
+    n = len(lines)
+
+    while i < n:
+        raw = lines[i]
+        stripped = raw.strip()
+        if not stripped:
+            i += 1
+            continue
+
+        # 1. Fenced code block
+        if stripped.startswith("```"):
+            lang = stripped[3:].strip()
+            code_lines: List[str] = []
+            i += 1
+            while i < n and not lines[i].strip().startswith("```"):
+                code_lines.append(lines[i])
+                i += 1
+            if i < n:
+                i += 1
+            blocks.append({"type": "code", "lang": lang, "text": "\n".join(code_lines)})
+            continue
+
+        # 2. Horizontal rule
+        if re.match(r"^([-*_])(?:\s*\1){2,}\s*$", stripped):
+            blocks.append({"type": "hr"})
+            i += 1
+            continue
+
+        # 3. Heading (# .. ####)
+        hm = re.match(r"^(#{1,4})\s+(.+)$", stripped)
+        if hm:
+            blocks.append({"type": "heading", "level": len(hm.group(1)), "text": hm.group(2).strip()})
+            i += 1
+            continue
+
+        # 4. Markdown pipe table
+        if "|" in stripped and i + 1 < n and _is_table_sep(lines[i + 1]):
+            headers = _split_table_row(stripped)
+            rows: List[List[str]] = []
+            i += 2
+            while i < n and lines[i].strip() and "|" in lines[i]:
+                row = _split_table_row(lines[i])
+                if len(row) < len(headers):
+                    row.extend([""] * (len(headers) - len(row)))
+                rows.append(row[:len(headers)])
+                i += 1
+            blocks.append({"type": "table", "headers": headers, "rows": rows})
+            continue
+
+        # 5. Blockquote
+        if stripped.startswith(">"):
+            q_lines: List[str] = []
+            while i < n and lines[i].strip().startswith(">"):
+                q_lines.append(lines[i].strip()[1:].lstrip())
+                i += 1
+            blocks.append({"type": "quote", "text": "\n".join(q_lines)})
+            continue
+
+        # 6. List (unordered or ordered)
+        lm = re.match(r"^(?:[-*+]|\d+\.)\s+(.+)$", stripped)
+        if lm:
+            items: List[str] = []
+            ordered = bool(re.match(r"^\d+\.\s+", stripped))
+            while i < n:
+                cur = lines[i].strip()
+                m_item = re.match(r"^(?:[-*+]|\d+\.)\s+(.+)$", cur)
+                if not m_item:
+                    break
+                items.append(m_item.group(1).strip())
+                i += 1
+            blocks.append({"type": "list", "ordered": ordered, "items": items})
+            continue
+
+        # 7. Paragraph
+        p_lines: List[str] = [stripped]
+        i += 1
+        while i < n:
+            nxt = lines[i].strip()
+            if (
+                not nxt
+                or nxt.startswith("```")
+                or nxt.startswith(">")
+                or re.match(r"^(#{1,4})\s+", nxt)
+                or re.match(r"^(?:[-*+]|\d+\.)\s+", nxt)
+                or re.match(r"^([-*_])(?:\s*\1){2,}\s*$", nxt)
+                or ("|" in nxt and i + 1 < n and _is_table_sep(lines[i + 1]))
+            ):
+                break
+            p_lines.append(nxt)
+            i += 1
+        blocks.append({"type": "paragraph", "text": " ".join(p_lines)})
+
+    return blocks
+
+
+def _session_to_clean_markdown_body(session: Dict[str, Any]) -> Tuple[str, str, str]:
+    """把 session 转为供 Word / LaTeX / PPT 复用的 (title, meta_line, body_markdown)。"""
+    title = (session.get("title") or "对话").strip() or "对话"
+    messages = session.get("messages") or []
+    meta_line = f"导出时间：{datetime.now().strftime('%Y-%m-%d %H:%M')} · 消息数：{len(messages)}"
+    lines: List[str] = []
+    for idx, msg in enumerate(messages, start=1):
+        role = _role_label(str(msg.get("role") or ""))
+        ts = str(msg.get("ts") or "").replace("T", " ")[:16]
+        content = str(msg.get("content") or "").strip()
+        heading = f"## {idx}. {role}" + (f" ({ts})" if ts else "")
+        lines.append(heading)
+        lines.append("")
+        if content:
+            lines.append(content)
+            lines.append("")
+        entries = _source_entries(msg.get("sources"))
+        if entries:
+            lines.append("### 参考文献 / 出处")
+            lines.append("")
+            for n_str, src in entries:
+                if src is None:
+                    lines.append(f"- [{n_str}] 来源结构异常（保留编号）")
+                    continue
+                head_parts: List[str] = []
+                if src.get("title"):
+                    head_parts.append(f"《{_one_line(src.get('title'))}》")
+                if src.get("section"):
+                    head_parts.append(f"（{_one_line(src.get('section'))}）")
+                if src.get("paper_id"):
+                    head_parts.append(f"ID: {_one_line(src.get('paper_id'))}")
+                line_text = f"- [{n_str}] " + ("".join(head_parts) if head_parts else "（无标题）")
+                lines.append(line_text)
+            lines.append("")
+    return title, meta_line, "\n".join(lines)
+
+
+# ────────────────────────── LaTeX (.tex) 导出 ──────────────────────────
+
+_LATEX_ESCAPES = {
+    "\\": r"\textbackslash{}",
+    "{": r"\{",
+    "}": r"\}",
+    "$": r"\$",
+    "&": r"\&",
+    "%": r"\%",
+    "#": r"\#",
+    "_": r"\_",
+    "^": r"\textasciicircum{}",
+    "~": r"\textasciitilde{}",
+}
+_LATEX_ESCAPE_RE = re.compile(r"[\\{}$&%#_^~]")
+
+
+def _latex_escape(value: Any) -> str:
+    """单遍转义 LaTeX 特殊字符，避免 \\textbackslash{} 的花括号被二次转义。"""
+    s = _xml_safe(value)
+    return _LATEX_ESCAPE_RE.sub(lambda m: _LATEX_ESCAPES[m.group(0)], s)
+
+
+def to_latex_document(title: str, body: str, meta_line: str = "") -> str:
+    """将任意 Markdown 正文渲染为可编译的学术 LaTeX (.tex) 文档。"""
+    clean_title = (title or "研究文档").strip() or "研究文档"
+    blocks = _parse_markdown_blocks(body)
+    out: List[str] = [
+        r"\documentclass[11pt,a4paper]{article}",
+        r"\usepackage[UTF8]{ctex}",
+        r"\usepackage{geometry}",
+        r"\geometry{margin=2.4cm}",
+        r"\usepackage{booktabs}",
+        r"\usepackage{hyperref}",
+        r"\usepackage{listings}",
+        r"\usepackage{xcolor}",
+        r"\lstset{basicstyle=\ttfamily\small,breaklines=true,frame=single,backgroundcolor=\color{black!3}}",
+        "",
+        rf"\title{{{_latex_escape(_strip_md_inline(clean_title))}}}",
+        rf"\date{{{_latex_escape(meta_line or datetime.now().strftime('%Y-%m-%d %H:%M'))}}}",
+        r"\begin{document}",
+        r"\maketitle",
+        "",
+    ]
+
+    for blk in blocks:
+        btype = blk["type"]
+        if btype == "heading":
+            lvl = blk["level"]
+            txt = _latex_escape(_strip_md_inline(blk["text"]))
+            cmd = {1: "section", 2: "subsection", 3: "subsubsection"}.get(lvl, "paragraph")
+            out.append(rf"\{cmd}{{{txt}}}")
+            out.append("")
+        elif btype == "paragraph":
+            out.append(_latex_escape(_strip_md_inline(blk["text"])))
+            out.append("")
+        elif btype == "quote":
+            out.append(r"\begin{quote}")
+            out.append(_latex_escape(_strip_md_inline(blk["text"])))
+            out.append(r"\end{quote}")
+            out.append("")
+        elif btype == "list":
+            env = "enumerate" if blk.get("ordered") else "itemize"
+            out.append(rf"\begin{{{env}}}")
+            for item in blk["items"]:
+                out.append(rf"  \item {_latex_escape(_strip_md_inline(item))}")
+            out.append(rf"\end{{{env}}}")
+            out.append("")
+        elif btype == "code":
+            out.append(r"\begin{lstlisting}")
+            out.append(_xml_safe(blk["text"]).replace(r"\end{lstlisting}", r"\end {lstlisting}"))
+            out.append(r"\end{lstlisting}")
+            out.append("")
+        elif btype == "table":
+            headers = blk["headers"]
+            cols = "l" * max(1, len(headers))
+            out.append(r"\begin{table}[h]")
+            out.append(r"\centering")
+            out.append(rf"\begin{{tabular}}{{{cols}}}")
+            out.append(r"\toprule")
+            out.append(" & ".join(_latex_escape(_strip_md_inline(h)) for h in headers) + r" \\")
+            out.append(r"\midrule")
+            for row in blk["rows"]:
+                out.append(" & ".join(_latex_escape(_strip_md_inline(c)) for c in row) + r" \\")
+            out.append(r"\bottomrule")
+            out.append(r"\end{tabular}")
+            out.append(r"\end{table}")
+            out.append("")
+        elif btype == "hr":
+            out.append(r"\medskip\hrule\medskip")
+            out.append("")
+
+    out.append(r"\end{document}")
+    return "\n".join(out)
+
+
+def to_latex(session: Dict[str, Any]) -> str:
+    """会话 → 学术 LaTeX (.tex) 文本。"""
+    title, meta_line, body = _session_to_clean_markdown_body(session)
+    return to_latex_document(title, body, meta_line=meta_line)
+
+
+# ────────────────────── Word (.docx) 纯标准库 OOXML 导出 ──────────────────────
+
+_DOCX_CONTENT_TYPES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+</Types>"""
+
+_DOCX_RELS = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"""
+
+_DOCX_DOC_RELS = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>"""
+
+_DOCX_STYLES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:docDefaults>
+    <w:rPrDefault><w:rPr>
+      <w:rFonts w:ascii="Calibri" w:eastAsia="PingFang SC" w:hAnsi="Calibri"/>
+      <w:sz w:val="22"/><w:szCs w:val="22"/>
+      <w:color w:val="1F2328"/>
+    </w:rPr></w:rPrDefault>
+    <w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="300" w:lineRule="auto"/></w:pPr></w:pPrDefault>
+  </w:docDefaults>
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+  <w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/>
+    <w:pPr><w:spacing w:before="0" w:after="120"/></w:pPr>
+    <w:rPr><w:b/><w:sz w:val="40"/><w:szCs w:val="40"/><w:color w:val="111827"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/>
+    <w:pPr><w:spacing w:before="240" w:after="100"/></w:pPr>
+    <w:rPr><w:b/><w:sz w:val="30"/><w:szCs w:val="30"/><w:color w:val="111827"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/>
+    <w:pPr><w:spacing w:before="200" w:after="80"/></w:pPr>
+    <w:rPr><w:b/><w:sz w:val="26"/><w:szCs w:val="26"/><w:color w:val="1F2937"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/>
+    <w:pPr><w:spacing w:before="160" w:after="60"/></w:pPr>
+    <w:rPr><w:b/><w:sz w:val="23"/><w:szCs w:val="23"/><w:color w:val="374151"/></w:rPr>
+  </w:style>
+</w:styles>"""
+
+
+def _w_runs_from_inline(text: str, *, color: str = "", mono: bool = False, size: int = 0) -> str:
+    runs: List[str] = []
+    for seg, is_bold in _split_inline_bold(text):
+        rpr_parts: List[str] = []
+        if is_bold:
+            rpr_parts.append("<w:b/>")
+        if mono:
+            rpr_parts.append('<w:rFonts w:ascii="Consolas" w:eastAsia="PingFang SC" w:hAnsi="Consolas"/>')
+        if color:
+            rpr_parts.append(f'<w:color w:val="{color}"/>')
+        if size:
+            rpr_parts.append(f'<w:sz w:val="{size}"/><w:szCs w:val="{size}"/>')
+        rpr = f"<w:rPr>{''.join(rpr_parts)}</w:rPr>" if rpr_parts else ""
+        runs.append(f'<w:r>{rpr}<w:t xml:space="preserve">{escape(_xml_safe(seg))}</w:t></w:r>')
+    return "".join(runs)
+
+
+def _w_paragraph(text: str, *, style: str = "", color: str = "", mono: bool = False,
+                 size: int = 0, shade: str = "", indent_left: int = 0) -> str:
+    ppr_parts: List[str] = []
+    if style:
+        ppr_parts.append(f'<w:pStyle w:val="{style}"/>')
+    if indent_left:
+        ppr_parts.append(f'<w:ind w:left="{indent_left}"/>')
+    if shade:
+        ppr_parts.append(f'<w:shd w:val="clear" w:color="auto" w:fill="{shade}"/>')
+    ppr = f"<w:pPr>{''.join(ppr_parts)}</w:pPr>" if ppr_parts else ""
+    return f"<w:p>{ppr}{_w_runs_from_inline(text, color=color, mono=mono, size=size)}</w:p>"
+
+
+def _w_table(headers: List[str], rows: List[List[str]]) -> str:
+    ncols = max(1, len(headers))
+    col_w = max(1200, 9000 // ncols)
+    grid = "".join(f'<w:gridCol w:w="{col_w}"/>' for _ in range(ncols))
+    tbl_pr = (
+        '<w:tblPr><w:tblW w:w="9000" w:type="dxa"/>'
+        '<w:tblBorders>'
+        '<w:top w:val="single" w:sz="4" w:space="0" w:color="D0D7DE"/>'
+        '<w:bottom w:val="single" w:sz="4" w:space="0" w:color="D0D7DE"/>'
+        '<w:insideH w:val="single" w:sz="4" w:space="0" w:color="E5E7EB"/>'
+        '<w:left w:val="none"/><w:right w:val="none"/><w:insideV w:val="none"/>'
+        "</w:tblBorders></w:tblPr>"
+    )
+
+    def _row_xml(cells: List[str], header: bool = False) -> str:
+        tcs: List[str] = []
+        for idx in range(ncols):
+            val = cells[idx] if idx < len(cells) else ""
+            shd = '<w:shd w:val="clear" w:color="auto" w:fill="F3F4F6"/>' if header else ""
+            txt = f"**{_strip_md_inline(val)}**" if header else val
+            tcs.append(
+                f'<w:tc><w:tcPr><w:tcW w:w="{col_w}" w:type="dxa"/>{shd}</w:tcPr>'
+                f"{_w_paragraph(txt, size=20)}</w:tc>"
+            )
+        return f"<w:tr>{''.join(tcs)}</w:tr>"
+
+    row_xmls = [_row_xml(headers, header=True)] + [_row_xml(r, header=False) for r in rows]
+    return f"<w:tbl>{tbl_pr}<w:tblGrid>{grid}</w:tblGrid>{''.join(row_xmls)}</w:tbl>"
+
+
+def to_docx_bytes_from_markdown(title: str, body: str, meta_line: str = "") -> bytes:
+    """用纯 Python 标准库生成标准 OOXML Word (.docx) 字节流（零额外依赖）。"""
+    clean_title = (title or "研究文档").strip() or "研究文档"
+    meta = meta_line or f"导出时间：{datetime.now().strftime('%Y-%m-%d %H:%M')}"
+    blocks = _parse_markdown_blocks(body)
+
+    body_xml: List[str] = [
+        _w_paragraph(_strip_md_inline(clean_title), style="Title"),
+        _w_paragraph(meta, color="6B7280", size=19),
+    ]
+    for blk in blocks:
+        btype = blk["type"]
+        if btype == "heading":
+            style = {1: "Heading1", 2: "Heading2"}.get(blk["level"], "Heading3")
+            body_xml.append(_w_paragraph(_strip_md_inline(blk["text"]), style=style))
+        elif btype == "paragraph":
+            body_xml.append(_w_paragraph(blk["text"]))
+        elif btype == "quote":
+            body_xml.append(_w_paragraph(blk["text"], color="4B5563", shade="F9FAFB", indent_left=360))
+        elif btype == "list":
+            for idx, item in enumerate(blk["items"], start=1):
+                prefix = f"{idx}. " if blk.get("ordered") else "• "
+                body_xml.append(_w_paragraph(prefix + item, indent_left=360))
+        elif btype == "code":
+            for cline in (blk["text"] or "").split("\n"):
+                body_xml.append(_w_paragraph(cline or " ", mono=True, size=18, shade="F3F4F6", indent_left=240))
+        elif btype == "table":
+            body_xml.append(_w_table(blk["headers"], blk["rows"]))
+        elif btype == "hr":
+            body_xml.append(_w_paragraph("────────────────────────────────────", color="9CA3AF", size=18))
+
+    body_xml.append(
+        '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'
+        '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>'
+    )
+    document_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        f"<w:body>{''.join(body_xml)}</w:body></w:document>"
+    )
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", _DOCX_CONTENT_TYPES.encode("utf-8"))
+        zf.writestr("_rels/.rels", _DOCX_RELS.encode("utf-8"))
+        zf.writestr("word/_rels/document.xml.rels", _DOCX_DOC_RELS.encode("utf-8"))
+        zf.writestr("word/styles.xml", _DOCX_STYLES.encode("utf-8"))
+        zf.writestr("word/document.xml", document_xml.encode("utf-8"))
+    return buf.getvalue()
+
+
+def to_docx_bytes(session: Dict[str, Any]) -> bytes:
+    """会话 → Word (.docx) 字节流。"""
+    title, meta_line, body = _session_to_clean_markdown_body(session)
+    return to_docx_bytes_from_markdown(title, body, meta_line=meta_line)
+
+
+# ──────────────────── PowerPoint (.pptx) 16:9 汇报导出 ────────────────────
+
+
+def _pptx_style_slide(slide, prs, page_num: int, accent_rgb, bg_rgb, muted_rgb) -> None:
+    from pptx.util import Inches, Pt
+
+    bg = slide.background
+    fill = bg.fill
+    fill.solid()
+    fill.fore_color.rgb = bg_rgb
+
+    bar = slide.shapes.add_shape(1, Inches(0), Inches(0), prs.slide_width, Inches(0.08))
+    bar.fill.solid()
+    bar.fill.fore_color.rgb = accent_rgb
+    bar.line.fill.background()
+
+    footer = slide.shapes.add_textbox(Inches(11.6), Inches(7.05), Inches(1.2), Inches(0.3))
+    tf = footer.text_frame
+    p = tf.paragraphs[0]
+    p.text = str(page_num)
+    p.font.size = Pt(10)
+    p.font.color.rgb = muted_rgb
+
+
+def _pptx_add_bullets_slide(prs, slide_title: str, lines: List[str], page_num: int,
+                            *, accent_rgb, bg_rgb, fg_rgb, body_rgb, muted_rgb) -> None:
+    from pptx.util import Inches, Pt
+
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    _pptx_style_slide(slide, prs, page_num, accent_rgb, bg_rgb, muted_rgb)
+
+    title_box = slide.shapes.add_textbox(Inches(0.8), Inches(0.45), Inches(11.7), Inches(0.75))
+    ttf = title_box.text_frame
+    ttf.word_wrap = True
+    tp = ttf.paragraphs[0]
+    tp.text = _strip_md_inline(slide_title)[:90]
+    tp.font.size = Pt(24)
+    tp.font.bold = True
+    tp.font.color.rgb = fg_rgb
+
+    body_box = slide.shapes.add_textbox(Inches(0.85), Inches(1.3), Inches(11.6), Inches(5.5))
+    btf = body_box.text_frame
+    btf.word_wrap = True
+    for idx, line in enumerate(lines):
+        p = btf.paragraphs[0] if idx == 0 else btf.add_paragraph()
+        p.text = _strip_md_inline(line)
+        p.space_after = Pt(10)
+        p.font.size = Pt(15)
+        p.font.color.rgb = body_rgb
+
+
+def to_pptx_bytes_from_markdown(title: str, body: str, meta_line: str = "") -> bytes:
+    """将 Markdown 正文渲染为 16:9 学术/专业汇报幻灯片 (.pptx)。"""
+    from pptx import Presentation
+    from pptx.dml.color import RGBColor
+    from pptx.util import Inches, Pt
+
+    prs = Presentation()
+    prs.slide_width = Inches(13.333)
+    prs.slide_height = Inches(7.5)
+
+    bg_rgb = RGBColor(0xFA, 0xFA, 0xF9)
+    fg_rgb = RGBColor(0x18, 0x18, 0x1B)
+    body_rgb = RGBColor(0x3F, 0x3F, 0x46)
+    muted_rgb = RGBColor(0x71, 0x71, 0x7A)
+    accent_rgb = RGBColor(0x25, 0x63, 0xEB)
+
+    clean_title = (title or "研究汇报").strip() or "研究汇报"
+    meta = meta_line or f"导出时间：{datetime.now().strftime('%Y-%m-%d %H:%M')}"
+
+    # Cover slide
+    cover = prs.slides.add_slide(prs.slide_layouts[6])
+    _pptx_style_slide(cover, prs, 1, accent_rgb, bg_rgb, muted_rgb)
+    cbox = cover.shapes.add_textbox(Inches(1.0), Inches(2.2), Inches(11.3), Inches(2.2))
+    ctf = cbox.text_frame
+    ctf.word_wrap = True
+    cp = ctf.paragraphs[0]
+    cp.text = _strip_md_inline(clean_title)[:100]
+    cp.font.size = Pt(36)
+    cp.font.bold = True
+    cp.font.color.rgb = fg_rgb
+
+    mbox = cover.shapes.add_textbox(Inches(1.0), Inches(4.5), Inches(11.3), Inches(0.8))
+    mtf = mbox.text_frame
+    mp = mtf.paragraphs[0]
+    mp.text = _strip_md_inline(meta)
+    mp.font.size = Pt(15)
+    mp.font.color.rgb = muted_rgb
+
+    blocks = _parse_markdown_blocks(body)
+    sections: List[Dict[str, Any]] = []
+    current_sec: Dict[str, Any] = {"title": clean_title, "blocks": []}
+    for blk in blocks:
+        if blk["type"] == "heading" and blk["level"] <= 3:
+            if current_sec["blocks"]:
+                sections.append(current_sec)
+            current_sec = {"title": blk["text"], "blocks": []}
+        else:
+            current_sec["blocks"].append(blk)
+    if current_sec["blocks"]:
+        sections.append(current_sec)
+
+    page_num = 1
+    for sec in sections:
+        sec_title = sec["title"] or clean_title
+        bullets: List[str] = []
+
+        def _flush_bullets() -> None:
+            nonlocal page_num, bullets
+            if not bullets:
+                return
+            chunk: List[str] = []
+            char_count = 0
+            part_idx = 0
+            for item in bullets:
+                if chunk and (len(chunk) >= 7 or char_count + len(item) > 650):
+                    page_num += 1
+                    suffix = f" ({part_idx + 1})" if part_idx > 0 else ""
+                    _pptx_add_bullets_slide(
+                        prs, sec_title + suffix, chunk, page_num,
+                        accent_rgb=accent_rgb, bg_rgb=bg_rgb, fg_rgb=fg_rgb,
+                        body_rgb=body_rgb, muted_rgb=muted_rgb,
+                    )
+                    part_idx += 1
+                    chunk = []
+                    char_count = 0
+                chunk.append(item)
+                char_count += len(item)
+            if chunk:
+                page_num += 1
+                suffix = f" ({part_idx + 1})" if part_idx > 0 else ""
+                _pptx_add_bullets_slide(
+                    prs, sec_title + suffix, chunk, page_num,
+                    accent_rgb=accent_rgb, bg_rgb=bg_rgb, fg_rgb=fg_rgb,
+                    body_rgb=body_rgb, muted_rgb=muted_rgb,
+                )
+            bullets = []
+
+        for blk in sec["blocks"]:
+            btype = blk["type"]
+            if btype == "paragraph":
+                bullets.append(blk["text"])
+            elif btype == "quote":
+                bullets.append("“" + blk["text"].replace("\n", " ") + "”")
+            elif btype == "list":
+                for item in blk["items"]:
+                    bullets.append("• " + item)
+            elif btype == "code":
+                first_lines = "\n".join((blk["text"] or "").splitlines()[:8])
+                bullets.append("[代码片段]\n" + first_lines)
+            elif btype == "table":
+                _flush_bullets()
+                page_num += 1
+                tslide = prs.slides.add_slide(prs.slide_layouts[6])
+                _pptx_style_slide(tslide, prs, page_num, accent_rgb, bg_rgb, muted_rgb)
+                tbox = tslide.shapes.add_textbox(Inches(0.8), Inches(0.45), Inches(11.7), Inches(0.7))
+                ttf = tbox.text_frame
+                tp = ttf.paragraphs[0]
+                tp.text = _strip_md_inline(sec_title)[:90]
+                tp.font.size = Pt(22)
+                tp.font.bold = True
+                tp.font.color.rgb = fg_rgb
+
+                headers = blk["headers"][:6]
+                rows = blk["rows"][:10]
+                nrows = 1 + len(rows)
+                ncols = max(1, len(headers))
+                tbl_shape = tslide.shapes.add_table(
+                    nrows, ncols, Inches(0.8), Inches(1.35), Inches(11.7), Inches(min(5.4, 0.55 * nrows))
+                )
+                tbl = tbl_shape.table
+                for c_idx, h_val in enumerate(headers):
+                    cell = tbl.cell(0, c_idx)
+                    cell.text = _strip_md_inline(h_val)
+                    for p in cell.text_frame.paragraphs:
+                        p.font.size = Pt(12)
+                        p.font.bold = True
+                        p.font.color.rgb = fg_rgb
+                for r_idx, row in enumerate(rows, start=1):
+                    for c_idx in range(ncols):
+                        val = row[c_idx] if c_idx < len(row) else ""
+                        cell = tbl.cell(r_idx, c_idx)
+                        cell.text = _strip_md_inline(val)
+                        for p in cell.text_frame.paragraphs:
+                            p.font.size = Pt(11)
+                            p.font.color.rgb = body_rgb
+
+        _flush_bullets()
+
+    out = io.BytesIO()
+    prs.save(out)
+    return out.getvalue()
+
+
+def to_pptx_bytes(session: Dict[str, Any]) -> bytes:
+    """会话 → 16:9 汇报 PPT (.pptx) 字节流。"""
+    title, meta_line, body = _session_to_clean_markdown_body(session)
+    return to_pptx_bytes_from_markdown(title, body, meta_line=meta_line)
+
+
+def export_markdown_artifact(title: str, content: str, fmt: str, meta_line: str = "") -> Tuple[str | bytes, str, str]:
+    """将单篇 Markdown 产物或单条回复导出为 md / html / tex / docx / pptx。"""
+    key = (fmt or "md").lower().strip()
+    if key not in EXPORT_FORMATS:
+        raise ValueError(f"不支持的导出格式: {fmt}（可选 md / html / tex / docx / pptx）")
+    ext, media = EXPORT_FORMATS[key]
+    clean_title = (title or "研究文档").strip() or "研究文档"
+    body = str("" if content is None else content)
+    if ext == ".md":
+        if body.lstrip().startswith("# "):
+            return body, ext, media
+        return f"# {clean_title}\n\n{body}", ext, media
+    if ext == ".html":
+        html_doc = (
+            "<!DOCTYPE html>\n<html lang=\"zh\"><head><meta charset=\"utf-8\">"
+            f"<title>{escape(clean_title)}</title>"
+            "<style>body{max-width:780px;margin:40px auto;padding:0 16px;"
+            "font-family:-apple-system,'PingFang SC',sans-serif;line-height:1.7;color:#222}"
+            "pre{background:#f6f6f7;padding:12px;border-radius:8px;white-space:pre-wrap}</style>"
+            f"</head><body><h1>{escape(clean_title)}</h1>"
+            f"<pre>{escape(body)}</pre></body></html>"
+        )
+        return html_doc, ext, media
+    if ext == ".tex":
+        return to_latex_document(clean_title, body, meta_line=meta_line), ext, media
+    if ext == ".docx":
+        return to_docx_bytes_from_markdown(clean_title, body, meta_line=meta_line), ext, media
+    return to_pptx_bytes_from_markdown(clean_title, body, meta_line=meta_line), ext, media
+
+
 def export_session(session: Dict[str, Any], fmt: str) -> tuple:
     """按格式导出。
 
     Args:
         session: 会话 dict
-        fmt: md / markdown / html
+        fmt: md / markdown / html / tex / latex / docx / word / pptx / slides
 
     Returns:
-        (content, extension, media_type)
+        (content: str | bytes, extension: str, media_type: str)
 
     Raises:
         ValueError: 不支持的格式
     """
     key = (fmt or "md").lower().strip()
     if key not in EXPORT_FORMATS:
-        raise ValueError(f"不支持的导出格式: {fmt}（可选 md / html）")
+        raise ValueError(f"不支持的导出格式: {fmt}（可选 md / html / tex / docx / pptx）")
     ext, media = EXPORT_FORMATS[key]
-    content = to_markdown(session) if ext == ".md" else to_html(session)
+    if ext == ".md":
+        content: str | bytes = to_markdown(session)
+    elif ext == ".html":
+        content = to_html(session)
+    elif ext == ".tex":
+        content = to_latex(session)
+    elif ext == ".docx":
+        content = to_docx_bytes(session)
+    else:
+        content = to_pptx_bytes(session)
     return content, ext, media
 
 
@@ -493,14 +1211,28 @@ def safe_filename(title: str, ext: str) -> str:
 def register_export_routes(app) -> None:
     """注册导出端点。
 
-        GET /api/chat/sessions/{sid}/export?format=md|html
-        → JSON {"status", "filename", "content", "media_type"}（前端用 blob 下载）
+        GET /api/chat/sessions/{sid}/export?format=md|html|tex|docx|pptx
+        → JSON {"status", "filename", "content", "media_type"}（二进制附带 "encoding": "base64"）
 
-    也可以加 `&download=1` 直接返回文件流（便于 curl / 浏览器直接访问）。
+        POST /api/export/document
+        → 将单篇 Markdown 产物导出为 md / html / tex / docx / pptx
     """
     from fastapi.responses import Response
 
+    from app.backend.security import require_local_origin
     from app.backend.session import get_store
+
+    def _attachment_headers(filename: str, fallback_stem: str, ext: str) -> Dict[str, str]:
+        from urllib.parse import quote
+
+        ascii_fallback = f"{fallback_stem}{ext}"
+        encoded = quote(filename, safe="")
+        return {
+            "Content-Disposition": (
+                f'attachment; filename="{ascii_fallback}"; '
+                f"filename*=UTF-8''{encoded}"
+            )
+        }
 
     @app.get("/api/chat/sessions/{session_id}/export")
     async def export_session_route(session_id: str, format: str = "md", download: int = 0):
@@ -513,26 +1245,72 @@ def register_export_routes(app) -> None:
             return {"status": "error", "error": _safe_client_error(e)}
 
         filename = safe_filename(session.get("title") or "对话", ext)
+        raw_bytes = content if isinstance(content, bytes) else content.encode("utf-8")
         if download:
-            from urllib.parse import quote
-
-            # HTTP 头只能 latin-1：RFC 5987 的 filename* 用 URL 编码承载中文
-            ascii_fallback = f"chat-{session_id[:8]}{ext}"
-            encoded = quote(filename, safe="")
             return Response(
-                content=content.encode("utf-8"),
+                content=raw_bytes,
                 media_type=media,
-                headers={
-                    "Content-Disposition": (
-                        f"attachment; filename=\"{ascii_fallback}\"; "
-                        f"filename*=UTF-8''{encoded}"
-                    )
-                },
+                headers=_attachment_headers(filename, f"chat-{session_id[:8]}", ext),
             )
+        if isinstance(content, bytes):
+            return {
+                "status": "ok",
+                "filename": filename,
+                "content": base64.b64encode(content).decode("ascii"),
+                "encoding": "base64",
+                "media_type": media,
+            }
         return {
             "status": "ok",
             "filename": filename,
             "content": content,
+            "media_type": media,
+        }
+
+    @app.post("/api/export/document", dependencies=[Depends(require_local_origin)])
+    async def export_document_route(request: Request):
+        try:
+            payload = await request.json()
+        except Exception:
+            return {"status": "error", "error": "请求体必须是合法 JSON"}
+        if not isinstance(payload, dict):
+            return {"status": "error", "error": "请求体必须是 JSON 对象"}
+
+        title = str(payload.get("title") or "研究文档")
+        body = str(payload.get("content") or "")
+        fmt = str(payload.get("format") or "docx")
+        meta = str(payload.get("meta") or "")
+        download = bool(payload.get("download"))
+
+        if len(body) > 2_000_000:
+            return {"status": "error", "error": "导出内容过长"}
+
+        try:
+            content, ext, media = export_markdown_artifact(title, body, fmt, meta_line=meta)
+        except ValueError as e:
+            return {"status": "error", "error": _safe_client_error(e)}
+
+        filename = safe_filename(title, ext)
+        raw_bytes = content if isinstance(content, bytes) else content.encode("utf-8")
+        if download:
+            return Response(
+                content=raw_bytes,
+                media_type=media,
+                headers=_attachment_headers(filename, "document", ext),
+            )
+        if isinstance(content, bytes):
+            return {
+                "status": "ok",
+                "filename": filename,
+                "content": base64.b64encode(content).decode("ascii"),
+                "encoding": "base64",
+                "media_type": media,
+            }
+        return {
+            "status": "ok",
+            "filename": filename,
+            "content": content,
+            "encoding": "utf-8",
             "media_type": media,
         }
 
@@ -640,7 +1418,7 @@ def bibtex_entry_gaps(row: Dict[str, Any], authors: List[str] | None = None) -> 
     里钉着这个约定；`tests/e1/test_library_bibtex_export.py` 里有一条
     判据专门对着**真实 `row_to_bibtex_entry` 的输出**核对本函数。
     """
-    from skills.arxiv_search import _bibtex_escape  # noqa: F401  （同源校验用）
+    from skills.research.arxiv_search import _bibtex_escape  # noqa: F401  （同源校验用）
 
     meta = row.get("meta_json")
     names = list(authors) if authors is not None else _meta_authors(meta)
@@ -725,7 +1503,7 @@ def row_to_bibtex_entry(row: Dict[str, Any], authors: List[str] | None = None) -
     `authors` 由调用方给（可以来自 `paper_authors` 表，也可以来自
     `meta_json`）；不给就从 row 里的 `meta_json` 取。
     """
-    from skills.arxiv_search import _bibtex_escape, _bibtex_surname
+    from skills.research.arxiv_search import _bibtex_escape, _bibtex_surname
 
     meta = row.get("meta_json")
     names = list(authors) if authors is not None else _meta_authors(meta)

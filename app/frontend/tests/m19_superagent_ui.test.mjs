@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {Element} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source = readFileSync(new URL('../js/superagent-console.js', import.meta.url), 'utf8');
 const API = '/api/superagent';
 const XSS = `<script>alert(1)</script><img src=x onerror="alert(2)">&'`;
@@ -154,7 +155,7 @@ function harness(overrides = {}) {
     assert.fail(`意外请求 ${method} ${path}`);
   }
 
-  vm.runInNewContext(source, {
+  vm.runInContext(source, ensureUtilInContext({
     window, document, AbortController,
     fetch(url, init) {
       assert.ok(url.startsWith(API));
@@ -172,7 +173,7 @@ function harness(overrides = {}) {
     },
     setInterval(fn, milliseconds) { timers.set(++timerId, {fn, milliseconds}); return timerId; },
     clearInterval(id) { cleared.push(id); timers.delete(id); },
-  });
+  }));
 
   const modal = () => document.getElementById('superagent-modal');
   const find = id => document.getElementById('sa-' + id);

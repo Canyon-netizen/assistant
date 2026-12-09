@@ -164,7 +164,7 @@ def test_end_to_end_new_problem_web_search_dual_window_session(tmp_path, monkeyp
         db.execute('INSERT INTO papers_fts VALUES (?,?,?)', ('Test-time reasoning scaling', 'Local abstract', 'p0'))
 
     monkeypatch.setattr(
-        'skills.arxiv_search.run',
+        'skills.research.arxiv_search.run',
         lambda query, **kw: [dict(
             arxiv_id='2612.00042',
             title='Adaptive Budgeted Tree Search for Reasoning',

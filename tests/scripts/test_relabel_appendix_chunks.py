@@ -1,11 +1,11 @@
-"""`scripts/relabel_appendix_chunks.py` 的判据。
+"""`scripts/papers/relabel_appendix_chunks.py` 的判据。
 
 ## 这个工具要解决什么
 
 2026-10-18 `core/sections.py` 修好了根因（字母前缀的附录标题不切界），
 但**存量块仍带着错段名**，于是仍然对检索不可见：既被
 `indexer/search.py::_reference_chunk_ids` 从融合排名里删掉，
-又被 `scripts/backfill_embeddings.py::NON_SEMANTIC_SECTIONS` 排除在向量之外。
+又被 `scripts/papers/backfill_embeddings.py::NON_SEMANTIC_SECTIONS` 排除在向量之外。
 
 ## 为什么必须逐篇对照
 
@@ -38,7 +38,7 @@ if str(SCRIPTS) not in sys.path:
 
 def _load():
     spec = importlib.util.spec_from_file_location(
-        "relabel_appendix_chunks", SCRIPTS / "relabel_appendix_chunks.py")
+        "relabel_appendix_chunks", SCRIPTS / "papers" / "relabel_appendix_chunks.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod

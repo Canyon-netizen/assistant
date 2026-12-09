@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import pytest
 
-from skills import code_metrics
+from skills.code import code_metrics
 
 
 def _write(path: Path, text: str = "x = 1\n") -> Path:

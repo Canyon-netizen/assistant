@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {Element, walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source = name => readFileSync(new URL(`../js/${name}.js`, import.meta.url), 'utf8');
 const settle = () => new Promise(resolve => setImmediate(resolve));
 function deferred() {
@@ -66,7 +67,7 @@ function harness(html = '', answer = async url => { throw new Error(url); }) {
     ResearchShell: {toast: (...message) => toasts.push(message)},
     localStorage: {getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value)},
   };
-  const context = vm.createContext({
+  const context = ensureUtilInContext(vm.createContext({
     window, document, console, AbortController,
     setTimeout: (fn, delay) => { const id = Symbol(); timers.set(id, {fn, delay}); return id; },
     clearTimeout: id => timers.delete(id),
@@ -77,7 +78,7 @@ function harness(html = '', answer = async url => { throw new Error(url); }) {
       calls.push(call);
       return answer(url, call);
     },
-  });
+  }));
   const load = name => vm.runInContext(source(name), context, {filename: name + '.js'});
   load('agent-hub');
   return {document, window, hub: window.AgentHub, el: document.getElementById, calls, intervals, timers, toasts, storage, load};

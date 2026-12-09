@@ -1030,7 +1030,7 @@ def test_register_routes_on_real_app(tmp_path, monkeypatch):
 # ═══════════════════════════════════════════════════════════════════
 #
 # 打包成 .app 后 data_root() 变成 ~/Library/Application Support/ResearchAssistant/，
-# 而 `python3 scripts/ingest_dpr.py` 在项目根跑默认写 memory_store/papers.db。
+# 而 `python3 scripts/papers/ingest_dpr.py` 在项目根跑默认写 memory_store/papers.db。
 # 不是同一个文件 —— 前端不给准确路径的话，导入完 app 依然空库，
 # 用户会以为是自己操作错了。
 

@@ -5,7 +5,7 @@
 
 `db/venue_status.py::classify` 是**生产方**：它把 arXiv comment 判成
 L1/L2/L3，并把结论落在 `venue_status.level` / `venue_status.pending`。
-`scripts/score_papers.py::venue_evidence_level` 是**消费方**。
+`scripts/papers/score_papers.py::venue_evidence_level` 是**消费方**。
 
 ⚠⚠ 2026-10-19 真库实测：消费方**根本不读** `level`，
 而是从 `evidence` 字符串里找官方标记来**重新推断**档位。
@@ -43,7 +43,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from scripts.score_papers import (  # noqa: E402
+from scripts.papers.score_papers import (  # noqa: E402
     VENUE_WEIGHT, score_paper, venue_evidence_level,
 )
 

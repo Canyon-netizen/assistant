@@ -181,13 +181,13 @@ def _install_arxiv_rewrite_hook() -> None:
     """把「中文检索式 → 英文」的 LLM 改写能力注入 arxiv_search。
 
     为什么放在 app 侧而不是 skill 里自己 import：见
-    `skills/arxiv_search.py` 里 `set_rewrite_hook` 的注释 ——
+    `skills/research/arxiv_search.py` 里 `set_rewrite_hook` 的注释 ——
     `skills/` 刻意不依赖 `app.*`，反向 import 会形成双向依赖。
 
     每次调用都现取 client（不缓存）：用户随时可能在设置里换模型/换 provider，
     缓存下来的 client 会拿着旧配置继续用。
     """
-    from skills import arxiv_search
+    from skills.research import arxiv_search
 
     def _rewrite(query: str) -> str:
         try:

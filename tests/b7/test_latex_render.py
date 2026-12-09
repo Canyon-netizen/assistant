@@ -9,13 +9,13 @@ class TestLatexRender:
 
     def test_simple_formula(self):
         """Test rendering a simple formula."""
-        from skills.latex_render import run
+        from skills.research.latex_render import run
         result = run(latex=r"\int_0^\infty e^{-x^2} dx")
         assert "path" in result or "error" in result
 
     def test_batch_formula(self):
         """Test batch rendering."""
-        from skills.latex_render import run
+        from skills.research.latex_render import run
         formulas = [r"x^2", r"y^2", r"z^2"]
         result = run(formulas=formulas)
         assert "rendered" in result or "error" in result
@@ -26,7 +26,7 @@ class TestLatexRenderGracefulDegradation:
 
     def test_no_matplotlib_returns_error(self):
         """When matplotlib is not available, should return error."""
-        from skills import latex_render
+        from skills.research import latex_render
         orig = latex_render._MATPLOTLIB_AVAILABLE
         try:
             latex_render._MATPLOTLIB_AVAILABLE = False

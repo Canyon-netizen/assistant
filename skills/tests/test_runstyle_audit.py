@@ -30,7 +30,8 @@ ALL_22 = [
 
 
 def _mod(name: str):
-    return pytest.importorskip(f"skills.{name}")
+    from tests.skill_discovery import import_skill_module
+    return import_skill_module(name)
 
 
 # ─────────────────────────── 0. 约定 3 全体可调用 ───────────────────────────
@@ -39,9 +40,7 @@ def _mod(name: str):
 @pytest.mark.parametrize("name", ALL_22)
 def test_run_style_skill_exposes_callable_run(name):
     """约定 3 的定义：没有 register()，但必须有模块级 run()。"""
-    import importlib
-
-    mod = importlib.import_module(f"skills.{name}")
+    mod = _mod(name)
     assert callable(getattr(mod, "run", None)), f"{name} 缺少模块级 run()"
     assert not callable(getattr(mod, "register", None)), (
         f"{name} 已有 register()，不该再被当约定 3 审计"
@@ -78,7 +77,7 @@ class TestSympyCaret:
 
     def test_caret_does_not_corrupt_string_literals(self):
         """token 级 convert_xor 不动字符串；朴素的 str.replace("^","**") 会。"""
-        from skills.sympy_solve import _parse
+        from skills.math.sympy_solve import _parse
         import sympy as sp
 
         x = sp.Symbol("x", real=True)

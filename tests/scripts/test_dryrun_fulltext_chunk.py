@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""scripts/dryrun_fulltext_chunk.py 的测试。
+"""scripts/papers/dryrun_fulltext_chunk.py 的测试。
 
 这个脚本是**只读**分析工具，唯一不能出错的地方就是「它绝不写库」——
 一个标称 dry-run 的脚本偷偷改了用户真实论文库，比没有这个脚本糟糕得多。
@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "scripts" / "dryrun_fulltext_chunk.py"
+SCRIPT = ROOT / "scripts" / "papers" / "dryrun_fulltext_chunk.py"
 
 
 @pytest.fixture
@@ -58,7 +58,7 @@ def _md5(p: Path) -> str:
 
 class TestScriptExists:
     def test_脚本存在(self):
-        assert SCRIPT.is_file(), "scripts/dryrun_fulltext_chunk.py 不存在"
+        assert SCRIPT.is_file(), "scripts/papers/dryrun_fulltext_chunk.py 不存在"
 
     def test_能当模块导入(self):
         """import 而不执行 —— 确认没有把逻辑写在 import 期。"""

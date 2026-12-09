@@ -37,7 +37,7 @@
 """
 import pytest
 
-from skills import mysql_query, postgres_query  
+from skills.data import mysql_query, postgres_query
 from workflows.engine import _classify_result    
 
 _FABRICATED = "sample_1"   # 编造行里的特征值，任何一条真数据都不会长这样

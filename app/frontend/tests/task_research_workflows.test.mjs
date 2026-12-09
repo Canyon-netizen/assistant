@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Element,walk} from './helpers/workflow-dom.mjs';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const wfSource=readFileSync(process.env.TASK_WORKFLOW_CLIENT_SOURCE||new URL('../js/workflow-client.js',import.meta.url),'utf8');
 const taskSource=readFileSync(process.env.TASK_RUN_CLIENT_SOURCE||new URL('../js/proactive-client.js',import.meta.url),'utf8');
 const TASKS='/api/proactive/task-reminders',TID='a'.repeat(32);
@@ -38,8 +39,8 @@ async function harness(handler=()=>{}){
     if(url.includes('daily-report'))return response({status:'ok',items:[]});
     throw Error('未提供测试响应 '+url);
   };
-  const context=vm.createContext({window:win,Chat:win.Chat,document:doc,console,fetch,crypto:win.crypto,AbortController,
-    CSS:{escape:s=>s},setTimeout:fn=>{queueMicrotask(fn);return 1;},clearTimeout(){},setInterval:()=>1,clearInterval(){}});
+  const context=ensureUtilInContext(vm.createContext({window:win,Chat:win.Chat,document:doc,console,fetch,crypto:win.crypto,AbortController,
+    CSS:{escape:s=>s},setTimeout:fn=>{queueMicrotask(fn);return 1;},clearTimeout(){},setInterval:()=>1,clearInterval(){}}));
   vm.runInContext(wfSource,context);vm.runInContext(taskSource,context);await doc.emit('DOMContentLoaded');await settle();
   await win.WorkflowClient.refresh();
   await win.ProactiveClient.switchTab('tasks');await settle();

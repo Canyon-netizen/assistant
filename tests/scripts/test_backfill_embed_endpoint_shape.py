@@ -48,7 +48,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-SCRIPT = ROOT / "scripts" / "backfill_embeddings.py"
+SCRIPT = ROOT / "scripts" / "papers" / "backfill_embeddings.py"
 
 
 def _src() -> str:
@@ -163,7 +163,7 @@ def test_A5_单条兜底仍用对端点():
     它把 `core/embed_limits.embed_one` 内部的
     `base + ("/v1/embeddings" if oai else "/api/embeddings")` 也算进来了 ——
     那是**带三元回退的合法默认值**，且本文件只该管
-    `scripts/backfill_embeddings.py` 自己。
+    `scripts/papers/backfill_embeddings.py` 自己。
 
     ⇒ 收窄到「本脚本里、且是不带 path 回退的裸 `/api/embed...`」。
     """

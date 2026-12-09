@@ -49,11 +49,11 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from scripts.score_papers import (  # noqa: E402
+from scripts.papers.score_papers import (  # noqa: E402
     main, score_paper, vector_scores_for,
 )
 
-_SRC = _ROOT / "scripts" / "score_papers.py"
+_SRC = _ROOT / "scripts" / "papers" / "score_papers.py"
 
 # ⚠⚠ venue 的官方标记是**正向列举**（OFFICIAL_MARKERS），写
 #   `{"evidence": "official"}` **一个都匹配不上** ⇒ 落到 self_reported
@@ -220,7 +220,7 @@ def test_真实CLI并列内按余弦降序且同值保原序(tmp_path, monkeypat
     assert order == ["A", "B", "C", "D"], (
         "并列块内必须**余弦降序**；余弦相同处保原序。\n"
         "  实测 order=%r\n  实测 cos  =%r\n"
-        "  ⚠ 若这里是升序，看 scripts/score_papers.py 里 sorted() 的 reverse —— "
+        "  ⚠ 若这里是升序，看 scripts/papers/score_papers.py 里 sorted() 的 reverse —— "
         "单个 reverse 会把键里已经取负的余弦再反转一次。"
         % (order, {k: round(v, 4) for k, v in cos.items()}))
     # ⚠ 2026-10-19 数值随口径变了（本 fixture 无正文 ⇒ 证据档权重 0）：
@@ -388,7 +388,7 @@ def test_json带覆盖范围且tie_reason不自称无差异(tmp_path, monkeypatc
 def test_json加向量开关时stdout必须是纯JSON(tmp_path, monkeypatch):
     """⚠⚠ 这条钉的是「`--json` 的产物能不能直接给机器解析」。
 
-    修前：`scripts/score_papers.py:828` 那句生效说明用 `print(...)`
+    修前：`scripts/papers/score_papers.py:828` 那句生效说明用 `print(...)`
     走 **stdout**，而 `--json` 分支也用 `print(json.dumps(...))` 走 stdout
     ⇒ 两段首尾相接 ⇒ `json.loads(整个文件)` 在 **char 0** 就炸：
 

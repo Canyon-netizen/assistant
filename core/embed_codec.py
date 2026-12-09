@@ -5,9 +5,9 @@
 
 改存储精度（fp32 → fp16）时必须同时看清三处，而它们原本各写各的：
 
-    写  scripts/backfill_embeddings.py::pack   struct.pack("%df", *vec)
+    写  scripts/papers/backfill_embeddings.py::pack   struct.pack("%df", *vec)
                                               ⚠ 没有字节序前缀 ⇒ 隐含**本机**字节序
-    读1 scripts/score_papers.py               struct.unpack("<%df", blob)   显式小端
+    读1 scripts/papers/score_papers.py               struct.unpack("<%df", blob)   显式小端
     读2 indexer/search.py                     np.frombuffer(blob, float32)  原生
 
 本机上三者一致，于是看不出问题；但只要有一台机器字节序不同，或有人改了其中

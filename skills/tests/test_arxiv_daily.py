@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from skills.arxiv_daily import (
+from skills.research.arxiv_daily import (
     ConfigCorruptError,
     _config_path,
     _load,
@@ -204,29 +204,29 @@ class TestTruncateAbstract:
     """摘要清理 + 截断是 digest 唯一涉及文本处理的小函数。"""
 
     def test_collapse_whitespace(self):
-        from skills.arxiv_daily import _truncate_abstract
+        from skills.research.arxiv_daily import _truncate_abstract
         out = _truncate_abstract("a\nb\n\nc  d", 100)
         assert out == "a b c d"
 
     def test_truncate_with_ellipsis(self):
-        from skills.arxiv_daily import _truncate_abstract
+        from skills.research.arxiv_daily import _truncate_abstract
         out = _truncate_abstract("abcdef" * 50, 20)
         assert len(out) == 23  # 20 + "..."
         assert out.endswith("...")
 
     def test_no_truncate_when_short(self):
-        from skills.arxiv_daily import _truncate_abstract
+        from skills.research.arxiv_daily import _truncate_abstract
         out = _truncate_abstract("short", 100)
         assert out == "short"
         assert "..." not in out
 
     def test_zero_chars_returns_empty(self):
-        from skills.arxiv_daily import _truncate_abstract
+        from skills.research.arxiv_daily import _truncate_abstract
         out = _truncate_abstract("anything", 0)
         assert out == ""
 
     def test_empty_input_returns_empty(self):
-        from skills.arxiv_daily import _truncate_abstract
+        from skills.research.arxiv_daily import _truncate_abstract
         assert _truncate_abstract("", 100) == ""
 
 
@@ -234,13 +234,13 @@ class TestBuildDigest:
     """Markdown 渲染结构。"""
 
     def test_includes_title_and_count(self):
-        from skills.arxiv_daily import build_digest
+        from skills.research.arxiv_daily import build_digest
         md = build_digest("rlhf", _FAKE_PAPERS, "2024-05-03", abstract_chars=300)
         assert "# arXiv digest · rlhf · 2024-05-03" in md
         assert "共 2 篇新论文" in md
 
     def test_each_paper_has_heading_and_authors(self):
-        from skills.arxiv_daily import build_digest
+        from skills.research.arxiv_daily import build_digest
         md = build_digest("rlhf", _FAKE_PAPERS, "2024-05-03")
         assert "## [Paper A](https://arxiv.org/abs/2401.00001)" in md
         assert "- Authors: Alice, Bob" in md
@@ -248,13 +248,13 @@ class TestBuildDigest:
         assert "- Published: 2024-05-01T00:00:00Z" in md
 
     def test_abstract_truncated(self):
-        from skills.arxiv_daily import build_digest
+        from skills.research.arxiv_daily import build_digest
         md = build_digest("rlhf", _FAKE_PAPERS, "2024-05-03", abstract_chars=20)
         # 多余的空白被合并后截断；"abstract" 自身 8 字符 = 12 + 8 = 20
         assert "Abstract: This is the abstract..." in md
 
     def test_abstract_omitted_when_zero(self):
-        from skills.arxiv_daily import build_digest
+        from skills.research.arxiv_daily import build_digest
         md = build_digest("rlhf", _FAKE_PAPERS, "2024-05-03", abstract_chars=0)
         assert "Abstract:" not in md
 
@@ -263,20 +263,20 @@ class TestFetchNew:
     """fetch_new 通过注入的 runner 避免真实网络。"""
 
     def test_drops_seen_papers(self):
-        from skills.arxiv_daily import fetch_new
+        from skills.research.arxiv_daily import fetch_new
         sub = {"keywords": "x", "max_results": 10, "categories": []}
         fresh = fetch_new(sub, ["2401.00001"], arxiv_runner=_fake_runner)
         assert [p["arxiv_id"] for p in fresh] == ["2401.00002"]
 
     def test_no_seen_returns_all(self):
-        from skills.arxiv_daily import fetch_new
+        from skills.research.arxiv_daily import fetch_new
         sub = {"keywords": "x", "max_results": 10, "categories": ["cs.LG"]}
         fresh = fetch_new(sub, [], arxiv_runner=_fake_runner)
         assert len(fresh) == 2
 
     def test_passes_categories_and_sort(self):
         """确保 submittedDate 与 categories 透传给 runner。"""
-        from skills.arxiv_daily import fetch_new
+        from skills.research.arxiv_daily import fetch_new
         captured = {}
 
         def runner(query, max_results, categories=None, sort_by="relevance", **_kw):
@@ -303,7 +303,7 @@ class TestMaxResultsIsPerQuery:
     一路下到 **54 篇仍在涨**，而当时 `--max-results` 在 `--help` 里
     **连 help 文案都没有** —— 读起来像「整轮 20 篇」。
 
-    真因在 `skills/arxiv_daily.py:491`：`max_results` 是**在每条检索式的
+    真因在 `skills/research/arxiv_daily.py:491`：`max_results` 是**在每条检索式的
     循环里**当单条上限传给 runner 的。
 
     ## 为什么这条必须钉住
@@ -318,7 +318,7 @@ class TestMaxResultsIsPerQuery:
     """
 
     def test_runner_called_once_per_query_with_full_max_results(self):
-        from skills.arxiv_daily import fetch_new_detailed
+        from skills.research.arxiv_daily import fetch_new_detailed
         calls = []
         seq = [0]
 
@@ -357,7 +357,7 @@ class TestMaxResultsIsPerQuery:
 
     def test_single_query_still_gets_max_results(self):
         """对照组：只有一条检索式时，它就是整轮上限（不缩水的边界）。"""
-        from skills.arxiv_daily import fetch_new_detailed
+        from skills.research.arxiv_daily import fetch_new_detailed
         got = {}
 
         def runner(query, max_results, categories=None, sort_by="relevance", **_kw):
@@ -450,7 +450,7 @@ class TestRunDigest:
 
     def test_digest_seen_cap_truncates_tail(self, tmp_config, tmp_path, monkeypatch):
         """seen 超过 SEEN_CAP 时只保留尾部。"""
-        from skills import arxiv_daily as mod
+        from skills.research import arxiv_daily as mod
         monkeypatch.setattr(mod, "SEEN_CAP", 3)
 
         run(action="add", name="rlhf", keywords="RLHF", max_results=5)
@@ -518,31 +518,31 @@ class TestNormalizeRunnerResult:
     """`arxiv_search.run` 的返回类型不一致，成功 list / 失败 dict。"""
 
     def test_成功返回list(self):
-        from skills.arxiv_daily import _normalize_runner_result
+        from skills.research.arxiv_daily import _normalize_runner_result
         ps, err = _normalize_runner_result([{"arxiv_id": "2305.16291v1"}])
         assert err == "" and len(ps) == 1
 
     def test_失败返回dict要取出error(self):
-        from skills.arxiv_daily import _normalize_runner_result
+        from skills.research.arxiv_daily import _normalize_runner_result
         ps, err = _normalize_runner_result(
             {"papers": [], "error": "arXiv 请求失败：共尝试 3 次"})
         assert ps == []
         assert "共尝试 3 次" in err, "限流原因被吃掉了"
 
     def test_bibtex导出形态也能收(self):
-        from skills.arxiv_daily import _normalize_runner_result
+        from skills.research.arxiv_daily import _normalize_runner_result
         ps, err = _normalize_runner_result(
             {"papers": [{"arxiv_id": "x"}], "bibtex_path": "/tmp/b.bib"})
         assert err == "" and len(ps) == 1
 
     def test_无法识别的类型不当成论文(self):
-        from skills.arxiv_daily import _normalize_runner_result
+        from skills.research.arxiv_daily import _normalize_runner_result
         ps, err = _normalize_runner_result("boom")
         assert ps == [] and "无法识别" in err
 
     def test_原实现会崩的地方现在不崩(self):
         """回归：旧代码直接迭代返回值，失败 dict 的键是字符串。"""
-        from skills.arxiv_daily import _normalize_runner_result
+        from skills.research.arxiv_daily import _normalize_runner_result
         ps, _ = _normalize_runner_result({"papers": [], "error": "429"})
         for p in ps:                      # 旧实现在这里 AttributeError
             assert p.get("arxiv_id") is not None
@@ -550,20 +550,20 @@ class TestNormalizeRunnerResult:
 
 class TestQueriesOf:
     def test_字符串包成单元素列表(self):
-        from skills.arxiv_daily import queries_of
+        from skills.research.arxiv_daily import queries_of
         assert queries_of({"keywords": "RLHF"}) == ["RLHF"]
 
     def test_列表原样(self):
-        from skills.arxiv_daily import queries_of
+        from skills.research.arxiv_daily import queries_of
         assert queries_of({"keywords": ["rl", "mas"]}) == ["rl", "mas"]
 
     def test_空值给空列表(self):
-        from skills.arxiv_daily import queries_of
+        from skills.research.arxiv_daily import queries_of
         for kw in ("", None, [], "   "):
             assert queries_of({"keywords": kw}) == [], kw
 
     def test_缺keywords键不炸(self):
-        from skills.arxiv_daily import queries_of
+        from skills.research.arxiv_daily import queries_of
         assert queries_of({}) == []
 
 
@@ -581,7 +581,7 @@ class TestMultiQuery:
         return run_it
 
     def test_多条检索式逐条执行并合并(self):
-        from skills.arxiv_daily import fetch_new_detailed
+        from skills.research.arxiv_daily import fetch_new_detailed
         calls = []
         runner = self._runner({
             "rl": [{"arxiv_id": "1v1", "published": "2026-01-01"}],
@@ -595,7 +595,7 @@ class TestMultiQuery:
 
     def test_一条失败不拖累其余(self):
         """这是拆成多条的唯一理由：一条坏词不能拖垮全部。"""
-        from skills.arxiv_daily import fetch_new_detailed
+        from skills.research.arxiv_daily import fetch_new_detailed
         calls = []
         runner = self._runner({
             "rl": [{"arxiv_id": "1v1", "published": "2026-01-01"}],
@@ -609,7 +609,7 @@ class TestMultiQuery:
         assert "429" in problems[0]["error"]
 
     def test_抛异常也算该条失败而非整轮崩(self):
-        from skills.arxiv_daily import fetch_new_detailed
+        from skills.research.arxiv_daily import fetch_new_detailed
         runner = self._runner({"rl": RuntimeError("boom")}, [])
         papers, problems = fetch_new_detailed(
             {"keywords": ["rl"]}, [], arxiv_runner=runner)
@@ -617,7 +617,7 @@ class TestMultiQuery:
         assert "RuntimeError" in problems[0]["error"]
 
     def test_同篇被两条命中只留一份但记下来源(self):
-        from skills.arxiv_daily import fetch_new_detailed
+        from skills.research.arxiv_daily import fetch_new_detailed
         dup = {"arxiv_id": "9v1", "published": "2026-01-01", "title": "T"}
         runner = self._runner({"rl": [dict(dup)], "mas": [dict(dup)]}, [])
         papers, _ = fetch_new_detailed(
@@ -627,7 +627,7 @@ class TestMultiQuery:
         assert papers[0]["matched_queries"] == ["rl", "mas"]
 
     def test_按published倒序(self):
-        from skills.arxiv_daily import fetch_new_detailed
+        from skills.research.arxiv_daily import fetch_new_detailed
         runner = self._runner({"rl": [
             {"arxiv_id": "a", "published": "2026-01-01"},
             {"arxiv_id": "b", "published": "2026-06-01"},
@@ -637,7 +637,7 @@ class TestMultiQuery:
         assert [p["arxiv_id"] for p in papers] == ["b", "a"]
 
     def test_已seen的过滤掉(self):
-        from skills.arxiv_daily import fetch_new_detailed
+        from skills.research.arxiv_daily import fetch_new_detailed
         runner = self._runner({"rl": [
             {"arxiv_id": "1v1", "published": "2026-01-01"},
             {"arxiv_id": "2v1", "published": "2026-01-02"},
@@ -647,7 +647,7 @@ class TestMultiQuery:
         assert [p["arxiv_id"] for p in papers] == ["2v1"]
 
     def test_无keywords给出一条问题而不是静默返回空(self):
-        from skills.arxiv_daily import fetch_new_detailed
+        from skills.research.arxiv_daily import fetch_new_detailed
         papers, problems = fetch_new_detailed(
             {"keywords": ""}, [], arxiv_runner=self._runner({}, []))
         assert papers == [] and len(problems) == 1
@@ -656,7 +656,7 @@ class TestMultiQuery:
 class TestDigestFailureSemantics:
     def test_全失败返回error且不推进seen(self, tmp_config, tmp_path):
         """回归：旧实现把限流当「今天没新论文」，seen 照推 → 论文永久丢失。"""
-        from skills.arxiv_daily import _load as _load_cfg
+        from skills.research.arxiv_daily import _load as _load_cfg
         run(action="add", name="x", keywords=["rl"], max_results=5)
         result = run(
             action="digest", name="x", out=str(tmp_path / "d.md"),
@@ -668,7 +668,7 @@ class TestDigestFailureSemantics:
             "抓取失败却推进了 seen —— 这批论文下次不会再被拉"
 
     def test_部分失败仍返回论文但显式带出失败条目(self, tmp_config, tmp_path):
-        from skills.arxiv_daily import _load as _load_cfg
+        from skills.research.arxiv_daily import _load as _load_cfg
         run(action="add", name="x", keywords=["rl", "bad"], max_results=5)
 
         def runner(**kw):

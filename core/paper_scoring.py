@@ -15,13 +15,9 @@ from datetime import datetime
 from pathlib import Path
 
 from core import cli_agents, paths
-from core.file_io import atomic_json_write
+from core.io_utils import atomic_json_write, file_lock
+from core.time_utils import local_aware_now_iso as _timestamp
 from db.arxiv_source import base_arxiv_id
-
-try:
-    import fcntl
-except ImportError:
-    fcntl = None
 
 _RUBRIC_FILE = "paper_scoring_rubric.json"
 _LOCK = threading.Lock()
@@ -87,10 +83,6 @@ dimensions 必须包含且仅包含这些键：{{dimension_keys}}。
 
 待评论文 JSON
 {{papers_json}}"""
-
-
-def _timestamp() -> str:
-    return datetime.now().astimezone().isoformat()
 
 
 def _preset_fields(preset: dict) -> dict:
@@ -257,10 +249,7 @@ def load_rubric(data_dir=None) -> dict:
 
 @contextmanager
 def _file_lock(path):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with _LOCK, path.with_suffix(".lock").open("a+b") as lock:
-        if fcntl is not None:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+    with file_lock(path.with_suffix(".lock"), thread_lock=_LOCK):
         yield
 
 

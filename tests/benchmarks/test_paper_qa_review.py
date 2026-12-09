@@ -7,8 +7,8 @@ import pytest
 
 from benchmarks.paper_qa_review import (build_review_template, build_review_report,
     generation_state, render_review_report, write_review_package)
-from scripts.evaluate_local_paper_qa import fingerprint
-from scripts.review_local_paper_qa import main
+from scripts.probes.evaluate_local_paper_qa import fingerprint
+from scripts.probes.review_local_paper_qa import main
 
 
 @pytest.fixture

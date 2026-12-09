@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {Element, walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const js = new URL('../js/reading-workbench.js', import.meta.url);
 const css = new URL('../css/reading-workbench.css', import.meta.url);
 const source = readFileSync(js, 'utf8');
@@ -109,7 +110,7 @@ function harness({override, active = true, helpers = true} = {}) {
       toast: text => toasts.push(text)},
     Papers: {openPaper: id => opened.push(id)}
   };
-  const context = vm.createContext({
+  const context = ensureUtilInContext(vm.createContext({
     document, window, URL, console, crypto: {randomUUID: () => REQUEST_ID},
     navigator: {clipboard: {writeText: async text => clipboard.push(text)}},
     fetch: async (url, options = {}) => {
@@ -166,7 +167,7 @@ function harness({override, active = true, helpers = true} = {}) {
       if (url.startsWith(NOTES + '?paper_id=')) return ok({notes, count: notes.length});
       throw Error('未预期的请求 ' + call.method + ' ' + url);
     }
-  });
+  }));
   if (helpers) {
     vm.runInContext(paperNotesSource, context);
     for (const key of ['deepHtml', 'quickHtml']) {

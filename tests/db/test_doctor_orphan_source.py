@@ -23,7 +23,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from db.dpr_source import _safe_local_name          # noqa: E402
-from scripts import doctor_papers                    # noqa: E402
+from scripts.papers import doctor_papers                    # noqa: E402
 
 
 @pytest.fixture

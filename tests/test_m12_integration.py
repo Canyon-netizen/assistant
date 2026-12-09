@@ -9,7 +9,8 @@ from fastapi.testclient import TestClient
 from app.backend import chat, workflows_api
 from app.backend.session import SessionStore
 from core import academic_prompts, cli_agents, minimax_acp
-from skills import arxiv_search, web_search
+from skills.research import arxiv_search
+from skills.network import web_search
 
 
 def _messages(text):

@@ -14,7 +14,7 @@ from app.backend.research_projects import ProjectStore
 from core import paper_scoring as scoring
 from core.quota_command_center import probe_minimax_live
 from db import arxiv_source, connect
-from scripts.nightly_paper_ingest import STATE_FILE, run_nightly_ingest
+from scripts.quota.nightly_paper_ingest import STATE_FILE, run_nightly_ingest
 
 
 def test_defaults_presets_and_read_only_load(tmp_path):

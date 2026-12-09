@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import './helpers/mini-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const script = readFileSync(new URL('../js/im-bot-settings.js', import.meta.url), 'utf8');
 const api = '/api/im-bot';
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -77,7 +78,7 @@ function harness({ service, onPost } = {}) {
     },
   };
   window.window = window;
-  vm.runInNewContext(script, window);
+  vm.runInContext(script, ensureUtilInContext(window));
   const query = selector => host.querySelector(selector);
   const action = name => query(`[data-im-action="${name}"]`);
   const emit = (type, target) => host._evts[type].forEach(listener => listener({ target }));

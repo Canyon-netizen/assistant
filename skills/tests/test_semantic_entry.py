@@ -1,10 +1,10 @@
-"""`skills.semantic` 的**入口契约** —— 与 sklearn 装没装**无关**。
+"""`skills.research.semantic` 的**入口契约** —— 与 sklearn 装没装**无关**。
 
 ## 为什么这一份判据不许被跳过
 
 第三十三轮把 `semantic` 从「非技能排除集」里放出来时，查出来一件事：
 
-⚖ `skills/semantic.py` 里有**三处**同一个根因的受害者：
+⚖ `skills/research/semantic.py` 里有**三处**同一个根因的受害者：
 
 | 位置 | 原来的写法 | 后果 |
 |---|---|---|
@@ -48,7 +48,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import skills.semantic as S
+import skills.research.semantic as S
 
 ROOT = Path(__file__).resolve().parents[2]
 

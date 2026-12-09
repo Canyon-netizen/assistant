@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 from unittest.mock import patch
 
-from skills.hf_hub_search import (
+from skills.research.hf_hub_search import (
     run,
     search_models,
     search_datasets,
@@ -58,7 +58,7 @@ class TestNormalizeModel:
 
 
 class TestSearchModels:
-    @patch("skills.hf_hub_search._http_get")
+    @patch("skills.research.hf_hub_search._http_get")
     def test_search_returns_list(self, mock_get):
         mock_get.return_value = [
             {"id": "gpt2", "downloads": 500, "likes": 10, "tags": []},
@@ -69,7 +69,7 @@ class TestSearchModels:
         assert result["total"] == 2
         assert len(result["data"]) == 2
 
-    @patch("skills.hf_hub_search._http_get")
+    @patch("skills.research.hf_hub_search._http_get")
     def test_limit_clamped(self, mock_get):
         mock_get.return_value = []
         search_models("test", limit=200)  # over 100 max
@@ -77,7 +77,7 @@ class TestSearchModels:
         call_args = mock_get.call_args[0][0]
         assert "limit=100" in call_args
 
-    @patch("skills.hf_hub_search._http_get")
+    @patch("skills.research.hf_hub_search._http_get")
     def test_query_in_result(self, mock_get):
         mock_get.return_value = []
         result = search_models("bert")
@@ -88,7 +88,7 @@ class TestSearchModels:
 
 
 class TestSearchDatasets:
-    @patch("skills.hf_hub_search._http_get")
+    @patch("skills.research.hf_hub_search._http_get")
     def test_search_datasets_returns_list(self, mock_get):
         mock_get.return_value = [
             {"id": "squad", "downloads": 100, "likes": 5, "tags": ["qa"]},
@@ -98,7 +98,7 @@ class TestSearchDatasets:
         assert result["total"] == 1
         assert result["data"][0]["id"] == "squad"
 
-    @patch("skills.hf_hub_search._http_get")
+    @patch("skills.research.hf_hub_search._http_get")
     def test_dataset_fields(self, mock_get):
         mock_get.return_value = [
             {"id": "mmlu", "downloads": 50, "likes": 3, "lastModified": "2024-01-01", "private": False, "tags": ["exam"]},
@@ -113,7 +113,7 @@ class TestSearchDatasets:
 
 
 class TestGetModel:
-    @patch("skills.hf_hub_search._http_get")
+    @patch("skills.research.hf_hub_search._http_get")
     def test_get_model_by_id(self, mock_get):
         mock_get.return_value = {"id": "gpt2", "downloads": 500}
         result = get_model("gpt2")
@@ -125,14 +125,14 @@ class TestGetModel:
 
 
 class TestRun:
-    @patch("skills.hf_hub_search.search_models")
+    @patch("skills.research.hf_hub_search.search_models")
     def test_run_models_action(self, mock_search):
         mock_search.return_value = {"total": 0, "data": [], "query": "test"}
         result = run(query="test", action="models")
         assert "total" in result
         mock_search.assert_called_once()
 
-    @patch("skills.hf_hub_search.search_datasets")
+    @patch("skills.research.hf_hub_search.search_datasets")
     def test_run_datasets_action(self, mock_search):
         mock_search.return_value = {"total": 0, "data": [], "query": "test"}
         result = run(query="test", action="datasets")

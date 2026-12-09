@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {Element, walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const clientSource = readFileSync(new URL('../js/workflow-client.js', import.meta.url), 'utf8');
 const graphSource = readFileSync(new URL('../js/workflow-graph.js', import.meta.url), 'utf8');
 const styles = readFileSync(new URL('../css/cursor.css', import.meta.url), 'utf8');
@@ -43,7 +44,7 @@ async function harness({spec = {}, templates, respond, builtin = false} = {}) {
   const listings = templates || [name, other].map(item => ({
     name:item, source:builtin ? 'builtin' : 'custom', editable:!builtin, steps,
   }));
-  const context = vm.createContext({
+  const context = ensureUtilInContext(vm.createContext({
     window, document, console, Event, AbortController, CSS:{escape:value => value},
     setTimeout(fn, ms) { const key = Symbol(); timers.set(key,{fn,ms}); return key; },
     clearTimeout(key) { timers.delete(key); },
@@ -65,7 +66,7 @@ async function harness({spec = {}, templates, respond, builtin = false} = {}) {
       if (url.startsWith(runs + '?')) return response({status:'ok',runs:[],names:[],total:0});
       throw new Error('意外请求 ' + url);
     },
-  });
+  }));
   vm.runInContext(graphSource,context);
   vm.runInContext(clientSource,context);
   await document.emit('DOMContentLoaded');

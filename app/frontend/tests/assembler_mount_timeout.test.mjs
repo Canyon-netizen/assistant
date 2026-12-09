@@ -42,6 +42,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import vm from 'node:vm';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = readFileSync(join(HERE, '..', 'js', 'assembler.js'), 'utf8');
 
@@ -111,7 +112,7 @@ function loadAssemblerWith({ fetch: fetchImpl, only = ['settings'] }) {
   win.window = win; win.self = win; win.globalThis = win;
   // 白名单压到 1 个：判据要快，而白名单越短越不容易被别的组件掩盖
   win.RA_MOUNT_ONLY = only;
-  vm.runInContext(SRC, vm.createContext(win), { filename: 'assembler.js' });
+  vm.runInContext(SRC, ensureUtilInContext(vm.createContext(win)), { filename: 'assembler.js' });
   return { win, warns, logs };
 }
 

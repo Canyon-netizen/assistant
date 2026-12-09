@@ -1,7 +1,6 @@
 /* 本机 GitHub Issue 弹窗，可由桌面任意入口调用。 */
 (() => {
   'use strict';
-  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const safeUrl = value => {
     try { const u = new URL(value); return u.protocol === 'https:' && u.hostname === 'github.com' && !u.username && !u.password && !u.port ? u.href : ''; } catch (_) { return ''; }
   };

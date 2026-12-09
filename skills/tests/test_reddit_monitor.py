@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from skills.reddit_monitor import (
+from skills.network.reddit_monitor import (
     _normalize, _get_json,
     RedditMonitorInput, RedditMonitorOutput,
     run, to_dict, from_dict,

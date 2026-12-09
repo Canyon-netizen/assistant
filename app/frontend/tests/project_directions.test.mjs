@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {Element,walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source=readFileSync(process.env.PROJECT_DIRECTIONS_SOURCE||new URL('../js/project-directions.js',import.meta.url),'utf8');
 const workbench=readFileSync(new URL('../js/research-projects.js',import.meta.url),'utf8');
 const PID='a'.repeat(32),OTHER='b'.repeat(32),BASE='/api/research-projects/'+PID+'/directions';
@@ -28,7 +29,7 @@ async function harness(initial=[],{override=()=>null,archived=false,papers=[],fu
   }
   class CustomEvent {constructor(type,options){this.type=type;this.detail=options.detail;}}
   const window={addEventListener(type,fn){if(!events.has(type))events.set(type,new Set());events.get(type).add(fn);},removeEventListener(type,fn){events.get(type)?.delete(fn);},dispatchEvent(e){for(const fn of events.get(e.type)||[])fn(e);},Chat:{setActivity(){}}};
-  const ctx=vm.createContext({window,document:doc,console,AbortController,MutationObserver,CustomEvent,Date,
+  const ctx=ensureUtilInContext(vm.createContext({window,document:doc,console,AbortController,MutationObserver,CustomEvent,Date,
     crypto:{randomUUID:()=>String(++sequence).padStart(32,'0')},
     setTimeout:(fn,delay)=>{const id=++timerId;timers.set(id,{fn,delay});return id;},clearTimeout:id=>timers.delete(id),
     fetch:async(url,options={})=>{
@@ -57,7 +58,7 @@ async function harness(initial=[],{override=()=>null,archived=false,papers=[],fu
       if(ending.endsWith('/confirm')){assert.equal(payload.revision,p.revision);list.filter(x=>x.status==='active').forEach(x=>x.status='superseded');v.status='active';v.confirmed_at=1700001000;p.revision++;}
       if(ending.endsWith('/cancel'))v.status='cancelled';
       return response({status:'ok',direction:{...v,revision:p.revision}});
-    }});
+    }}));
   vm.runInContext(source,ctx);
   if(full){vm.runInContext(workbench,ctx);await window.ProjectWorkbench.refresh(container);}
   else await window.ProjectDirections.mount(container,projects.get(PID),{conversation});

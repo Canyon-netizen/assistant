@@ -73,7 +73,7 @@ def test_非字符串status不算信号():
 
 def test_真实空表场景_判partial并带原因():
     """这是本条判据**真实的触发点**，不是构造出来的。"""
-    from skills.experiment_compare import run as compare_run
+    from skills.research.experiment_compare import run as compare_run
     pdf = ROOT / ".runtime" / "tpl_check" / "article-basic" / "main.pdf"
     if not pdf.exists():
         pytest.skip("没有可用 PDF 样本")

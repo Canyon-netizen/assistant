@@ -3,7 +3,7 @@ import pytest
 import json
 import tempfile
 from pathlib import Path
-from skills.translation_glossary import (
+from skills.media.translation_glossary import (
     TranslationGlossaryInput,
     TranslationGlossaryOutput,
     _load_glossary,

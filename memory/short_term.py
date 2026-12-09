@@ -68,7 +68,7 @@ class ShortTermMemory:
                 "data": self._cache,
             }, ensure_ascii=False, default=str), encoding="utf-8")
         except (OSError, TypeError, ValueError) as _exc:
-            logger.debug("Ignored error in memory/short_term.py:68: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     # ── API ──
 

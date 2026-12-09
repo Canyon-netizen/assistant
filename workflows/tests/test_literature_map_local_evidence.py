@@ -52,9 +52,9 @@ def test_prompt_requires_honest_degradation():
 
 
 def test_skill_registered_and_importable():
-    from skills import local_literature
+    from skills.research import local_literature
     assert callable(local_literature.run)
     assert local_literature.SKILL_NAME == "local_literature"
     meta = yaml.safe_load(
-        (ROOT / "skills" / "local_literature.yaml").read_text(encoding="utf-8"))
+        (ROOT / "skills" / "research" / "local_literature.yaml").read_text(encoding="utf-8"))
     assert meta["name"] == "local_literature"

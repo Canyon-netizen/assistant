@@ -17,6 +17,7 @@ from indexer.search import PaperRetriever
 from reading import deep_dive, four_part, fulltext, notes as reading_notes
 from reading.llm import BudgetExceeded, Caller
 from reading.prompts import PROMPT_VERSIONS
+from core.time_utils import utc_now_iso as _utc_now
 
 from . import rank
 from .pool import get_or_build_pool
@@ -27,10 +28,6 @@ from .state import get_run, open_state, previous_runs, start_run, update_run
 
 
 TOKEN_NAMES = ("rank", "four-part", "deep-dive", "merge")
-
-
-def _utc_now():
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _tick(progress, phase, current, completed=0, total=0):

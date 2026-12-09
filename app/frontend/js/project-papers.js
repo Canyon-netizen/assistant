@@ -8,7 +8,7 @@
   const states=new Map(),bound=new WeakSet();
   const idOK=id=>typeof id==='string'&&/^[a-f0-9]{32}$/.test(id);
   const pidOK=id=>typeof id==='string'&&id.length>0&&id.length<=300&&id===id.trim()&&!/[\u0000-\u001f\u007f]/.test(id);
-  const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const esc = value => escapeHtml(value);
   const live=()=>host&&document.getElementById('rp-papers')===host;
   const state=()=>states.get(project.id);
   const url=pid=>API+'/'+pid+'/papers';

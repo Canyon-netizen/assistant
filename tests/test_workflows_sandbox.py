@@ -51,11 +51,11 @@ class ScriptedRegistry:
         return out
 
 
-# 真实 arxiv_search._dispatch 的降级形状（skills/arxiv_search.py:468/476）
+# 真实 arxiv_search._dispatch 的降级形状（skills/research/arxiv_search.py:468/476）
 ARXIV_DISPATCH_FAILED = {
     "error": "arxiv_search 执行失败：URLError: <urlopen error timed out>",
 }
-# arxiv_search 正常但 BibTeX 写盘失败（skills/arxiv_search.py:362）
+# arxiv_search 正常但 BibTeX 写盘失败（skills/research/arxiv_search.py:362）
 ARXIV_BIBTEX_WRITE_FAILED = {
     "papers": [{"title": "Attention Is All You Need"},
                {"title": "DPR: Dense Passage Retrieval"}],
@@ -63,7 +63,7 @@ ARXIV_BIBTEX_WRITE_FAILED = {
     "bibtex_entries": 0,
     "write_error": "cannot write papers.bib: Read-only file system",
 }
-# arxiv_search 命中限流，论文一张没拿到（skills/arxiv_search.py:337）
+# arxiv_search 命中限流，论文一张没拿到（skills/research/arxiv_search.py:337）
 ARXIV_RATE_LIMITED = {
     "papers": [],
     "error": "arXiv API 返回空响应：多半是触发限流",

@@ -82,7 +82,7 @@ cairosvg>=2.9.1
 # PDF 解析（2026-10-23 补声明）
 #
 # ⚠⚠ **此前 `pypdf` 根本没被声明**，而**两个生产技能**都在 import 它：
-#   skills/pdf_metadata.py · skills/pdf_to_image.py（另有 scripts/gen_ccf_venues.py）
+#   skills/pdf_metadata.py · skills/pdf_to_image.py（另有 scripts/release/gen_ccf_venues.py）
 #   ⇒ ⇒ 缺它 ⇒ 那两条技能**在干净环境里直接走失败分支**
 #   ⇒ ⇒ 而 `pdf_metadata` 当年是**装得上才正常**（本机碰巧装了 pypdf）
 #   ⇒ ⇒ 属于「**依赖真相源漏了一条**」，不是产品决策 ⇒ 该补。

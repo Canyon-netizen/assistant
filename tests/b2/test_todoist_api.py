@@ -2,7 +2,7 @@
 import pytest
 import os
 from unittest.mock import MagicMock, patch
-from skills.todoist_api import (
+from skills.office.todoist_api import (
     TodoistApiInput,
     TodoistApiOutput,
     _token,

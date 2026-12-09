@@ -8,8 +8,8 @@
 # ## 为什么必须单独一份（而不是并进 tests/indexer 那份）
 #
 # 那一份守的是 `indexer/search.py` + `db/indexer/incremental.py` + `db/migrate.py`，
-# 各自原地改自己的源码。这里守的是 `scripts/arxiv_pull.py` +
-# `scripts/install_arxiv_pull.py`，同样是原地改。合成一份的话一次运行要同时动
+# 各自原地改自己的源码。这里守的是 `scripts/papers/arxiv_pull.py` +
+# `scripts/papers/install_arxiv_pull.py`，同样是原地改。合成一份的话一次运行要同时动
 # 5 个文件，还原顺序一错就是半个仓库停在变异态 —— 而 scripts/ 是**生产入口**
 # （launchd 每天凌晨就跑 arxiv_pull.py），停在变异态的代价比 indexer 高。
 #
@@ -29,8 +29,8 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-_AP = ROOT / "scripts" / "install_arxiv_pull.py"
-_PULL = ROOT / "scripts" / "arxiv_pull.py"
+_AP = ROOT / "scripts" / "papers" / "install_arxiv_pull.py"
+_PULL = ROOT / "scripts" / "papers" / "arxiv_pull.py"
 
 TARGETS = {
     _AP: _AP.with_suffix(".py.mutationbak"),

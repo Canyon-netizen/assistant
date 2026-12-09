@@ -214,7 +214,7 @@ def _meta_json_for(paper: Dict[str, Any], pid: str, basis: str,
         "arxiv_version_seen": version_of(paper.get("arxiv_id")),
     })
     # ⚠⚠ `categories` **故意不在**上面那个 update 里——它是唯一语义会打架的键：
-    # `scripts/tag_papers.py:657` 遇到 arXiv 抓进来的 list 会包成
+    # `scripts/papers/tag_papers.py:657` 遇到 arXiv 抓进来的 list 会包成
     # `{"arxiv": [...], "task": [...], "method": [...]}`（受控词表 + 原生学科码**并存**），
     # 而这里原写法无条件用 `list(...)` 盖上去 ⇒ 受控词表整片被抹。
     # docstring 本身就写着「合并而不是重写」「冲掉它等于把人工的劳动擦干净」。
@@ -235,7 +235,7 @@ def _replace_chunks(conn, pid: str, text: str, embed: bool) -> int:
 
     `DELETE FROM chunks` 带着 `embeddings.chunk_id REFERENCES chunks(id)
     ON DELETE CASCADE` ⇒ 下面那两行一执行，这篇**原有**的向量就被连带删了。
-    而 `embed=False`（`scripts/arxiv_pull.py --no-embed`）或 `_embed` 抛错时，
+    而 `embed=False`（`scripts/papers/arxiv_pull.py --no-embed`）或 `_embed` 抛错时，
     新块一条向量都没有 ⇒ 这篇**永久**退出语义检索（只能跑 `backfill_embeddings.py` 补）。
 
     ⚠ 原来这里只 `print` 一行降级说明。**日志会滚走、库不会**：
@@ -286,7 +286,7 @@ def _replace_chunks(conn, pid: str, text: str, embed: bool) -> int:
     # 病：这条路径原来对 `pieces` **逐块**调 `_embed` 并逐块 INSERT，
     #     参考文献段（装的是「1. 作者, 题名, 刊名, 年份」这类引用串）
     #     也一起被向量化 ⇒ 换来的只是「这里引用了 [12]」这种召回噪声。
-    # ⚠ 而 `scripts/backfill_embeddings.py::NON_SEMANTIC_SECTIONS`
+    # ⚠ 而 `scripts/papers/backfill_embeddings.py::NON_SEMANTIC_SECTIONS`
     #   （`360dbaa0` 加的）**只管回填脚本**，管不到这里。
     # 实测库里这类噪声向量从 6,252 条一路涨到 **64,767 条**（占全部向量 12.2%），
     # 涨的来源就是每次 arXiv pull / 正文回填。
@@ -294,7 +294,7 @@ def _replace_chunks(conn, pid: str, text: str, embed: bool) -> int:
     #     official_proceedings 97,228 个 references 块 → 59,404 条带向量
     #     arxiv                7,458 个 →  5,298 条
     #     manual / biorxiv         65 个 →     65 条
-    #   ⇒ **本函数一处修好就覆盖了 100%**：`scripts/backfill_proceedings.py`
+    #   ⇒ **本函数一处修好就覆盖了 100%**：`scripts/papers/backfill_proceedings.py`
     #   与 `backfill_fulltext.py`、`backfill_abstract_chunks.py` 调的
     #   都是它（`ingest_arxiv` 也走它）。
     #
@@ -379,7 +379,7 @@ def _replace_chunks(conn, pid: str, text: str, embed: bool) -> int:
         _mark_vector_loss(conn, pid, lost=_lost_total,
                           rebuilt=(vecs is not None))
     except Exception as _exc:
-        logger.debug("Ignored error in db/arxiv_source.py:378: %s", _exc)
+        logger.debug("Ignored error in %s: %s", __name__, _exc)
     return n
 
 
@@ -430,13 +430,13 @@ def _mark_vector_loss(conn, pid: str, *, lost: int, rebuilt: bool) -> None:
             meta["vector_lost_n"] = int(lost)
             # 补回的入口写进库里：用户不必猜该跑哪个脚本
             meta["vector_lost_how"] = (
-                "起好嵌入后端后跑 scripts/backfill_embeddings.py --rebuild")
+                "起好嵌入后端后跑 scripts/papers/backfill_embeddings.py --rebuild")
         conn.execute("UPDATE papers SET meta_json=? WHERE id=?",
                      (json.dumps(meta, ensure_ascii=False), pid))
     except Exception as _exc:
         # ⚠ 记痕迹失败**不许**让入库失败 —— 正文块已经写好了，
         #   为一条告警把整篇的入库回滚是本末倒置。
-        logger.debug("Ignored error in db/arxiv_source.py:433: %s", _exc)
+        logger.debug("Ignored error in %s: %s", __name__, _exc)
 
 
 def _write_authors(conn, pid: str, authors: Iterable[str]) -> None:
@@ -553,7 +553,7 @@ def ingest_arxiv(conn, papers: List[Dict[str, Any]], *,
         #   抽成文本塞进这个 dict 就把 `r["path"]` 丢了，于是整篇英文原文被写进了
         #   `local_txt`（那是全文**文件路径**字段）→ `os.path.isfile()` 恒 False
         #   → 全文视图 404。引信一直在，只是 arXiv 拉取一次都还没跑过 ——
-        #   而 `scripts/arxiv_pull.py --max-fulltext N` 就是点火的那一步。
+        #   而 `scripts/papers/arxiv_pull.py --max-fulltext N` 就是点火的那一步。
         #
         #   为什么是删参数而不是加个「像不像路径」的守卫：**只加守卫的话，
         #   把参数原样传回去这个变异照样全绿**（守卫会把它默默丢掉）——
@@ -562,7 +562,7 @@ def ingest_arxiv(conn, papers: List[Dict[str, Any]], *,
         #   【没做·别记成已做】让 arXiv 论文也能有真正的 `local_txt`：需要
         #   `fetch_fulltexts` 一并返回路径（如改成 `{基id: (path, text)}` 或
         #   多返回一个 `paths` dict），再由 `ingest_arxiv` 接收。它有 2 个生产
-        #   调用方（`db/arxiv_pull.py`、`scripts/probe_arxiv_pull.py`）加 6 处测试
+        #   调用方（`db/arxiv_pull.py`、`scripts/probes/probe_arxiv_pull.py`）加 6 处测试
         #   调用点，且这条路径**在沙箱里跑不了**（要联网），所以本轮没动。
         #   在那之前 arXiv 论文的全文走 chunks 重建，内容不缺，只是没有文件路径。
         meta_json = _meta_json_for(paper, pid, basis, existing_meta)
@@ -645,7 +645,7 @@ def _http_get(url: str, timeout: int, retries: int,
               backoff: float) -> bytes:
     """GET 一个 URL，失败时按 ``backoff * 2**n`` 退避重试。
 
-    为什么不直接用 `skills.arxiv_search._fetch_with_retry`：那个的退避预算
+    为什么不直接用 `skills.research.arxiv_search._fetch_with_retry`：那个的退避预算
     是 ``timeout * 2``（默认 15s 超时 → 30s 预算、累计退避 21s），是为
     **对话链路里同步等**设计的——那里多等几十秒就该报错了。
     夜间批量拉取没有人在等，2026-10-01 实测 arXiv 被限流后要**约 3 分钟**

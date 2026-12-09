@@ -27,8 +27,7 @@
     duration_estimate: '预计用时', pass_criterion: '通过条件', kill_criterion: '终止条件',
   };
 
-  const esc = value => String(value ?? '').replace(/[&<>"']/g, char =>
-    ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[char]));
+  const esc = value => escapeHtml(value);
   const ideaLimit = 8000;
   const rows = value => Array.isArray(value) ? value : [];
   const detailPath = (path, id) => path + '/' + encodeURIComponent(id);

@@ -17,7 +17,7 @@ total/kept/entries 全是 0 —— 两种完全不同的输入在引擎眼里毫
 下面每条用例都打在 run() 的返回值和引擎判定上，不打 _has_real_content
 本身 —— 私有函数改名或被绕过，用例仍然抓得住回退。
 """
-from skills.bibtex_manager import run
+from skills.research.bibtex_manager import run
 from workflows.engine import _classify_result
 
 JUNK = "this is not bibtex at all {{{"

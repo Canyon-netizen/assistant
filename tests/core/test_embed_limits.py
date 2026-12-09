@@ -12,7 +12,7 @@
    |---|---|---|
    | `indexer/pipeline.py` | `t[:6000]` | 6000 ≫ 实际上限 |
    | `indexer/search.py` | `query[:2000]` | 靠查询短才没炸 |
-   | `scripts/backfill_embeddings.py` | **没有截断** | 9.8% 的块直接 500 |
+   | `scripts/papers/backfill_embeddings.py` | **没有截断** | 9.8% 的块直接 500 |
 
 ⇒ 而 `backfill_embeddings.py` 的批处理是 `except: n_err += len(part); continue`
 —— **长块被计入「失败」然后继续下一批**，跑完打印得像成功了。
@@ -227,7 +227,7 @@ def test_no_call_site_keeps_its_own_truncation_number():
     import pathlib
     root = pathlib.Path(__file__).resolve().parents[2]
     for rel in ("indexer/pipeline.py", "indexer/search.py",
-                "scripts/backfill_embeddings.py"):
+                "scripts/papers/backfill_embeddings.py"):
         path = root / rel
         src = path.read_text()
         assert "from core.embed_limits import" in src, \
@@ -299,7 +299,7 @@ def test_backfill_reports_truncation_instead_of_silently_dropping():
     截断了必须说出来。"""
     import pathlib
     root = pathlib.Path(__file__).resolve().parents[2]
-    src = (root / "scripts/backfill_embeddings.py").read_text()
+    src = (root / "scripts/papers/backfill_embeddings.py").read_text()
     assert "被截到" in src, "backfill 截断了却不说 —— 那就是静默丢内容"
     assert "TRUNCATION_LADDER" in src, "批量路径没走阶梯降级"
 

@@ -17,13 +17,13 @@ assert os.path.isfile(os.path.join(ROOT_DIR, "app", "app.py")), (
 )
 
 APP_NAME = "Assistant"
-APP_VERSION = "1.3.0"
+APP_VERSION = "2.0.0"
 ICON_PATH = os.path.join(SPEC_DIR, "icon.ico")
 
 PROJECT_PACKAGES = [
     "app", "core", "skills", "agents", "memory", "workflows",
-    "db", "indexer", "telemetry", "training", "sandbox", "plugin_sdk", "prompts",
-    "reading", "mcp_server", "recommend", "router", "executors", "workflow_editor",
+    "db", "indexer", "telemetry", "training", "sandbox", "prompts",
+    "reading", "mcp_server", "recommend", "router", "executors",
 ]
 
 

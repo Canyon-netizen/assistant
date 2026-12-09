@@ -259,7 +259,7 @@ class PlanExecutor:
                 if steps:
                     return ExecutionPlan(goal=task, steps=steps)
             except Exception as _exc:
-                logger.debug("Ignored error in agents/plan_execute.py:259: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
 
         # 默认规则规划器
         return self._default_plan(task)

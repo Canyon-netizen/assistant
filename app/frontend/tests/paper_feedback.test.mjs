@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {Element,walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source=readFileSync(new URL('../js/paper-feedback.js',import.meta.url),'utf8');
 const PAPER='arxiv:cs/0501001v1',projects=[{id:'project-a',title:'实际课题 A'},{id:'project-b',title:'实际课题 B'}];
 const response=(data,status=200)=>({ok:status>=200&&status<300,status,json:async()=>structuredClone(data)});
@@ -26,7 +27,7 @@ function harness(override=()=>null,options={}) {
       return response({status:'ok',user_state:state});}
     return response({status:'ok',feedback:{[decodeURIComponent(url.split('ids=')[1])]:state}});
   };
-  vm.runInNewContext(source,{window,fetch,AbortController,setTimeout,clearTimeout});
+  vm.runInContext(source, ensureUtilInContext({window,fetch,AbortController,setTimeout,clearTimeout}));
   const mount=extra=>window.PaperFeedback.mount(host,{paperId:PAPER,projects,onChange:s=>changes.push(structuredClone(s)),...options,...extra});
   const all=()=>walk(host).filter(n=>n.dataset.pfAction);
   const get=action=>all().find(n=>n.dataset.pfAction===action);

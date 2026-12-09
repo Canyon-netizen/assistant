@@ -1,6 +1,6 @@
 """Tests for polish skill."""
 import pytest
-from skills.polish import (
+from skills.media.polish import (
     PolishInput,
     PolishOutput,
     _scan,

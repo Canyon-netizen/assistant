@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from skills import latex_render as LR  # noqa: E402
+from skills.research import latex_render as LR  # noqa: E402
 
 needs_pil = pytest.mark.skipif(not LR._PIL_AVAILABLE, reason="PIL 不可用，无法测着墨率")
 needs_mpl = pytest.mark.skipif(not LR._MATPLOTLIB_AVAILABLE, reason="matplotlib 不可用")
@@ -189,7 +189,7 @@ def test_batch把空白算进failed(tmp_path):
 
 # ────────── 变异自测：把空白检查拿掉，缺陷必须复活 ──────────
 
-_SRC = ROOT / "skills" / "latex_render.py"
+_SRC = ROOT / "skills" / "research" / "latex_render.py"
 
 
 def _load_mutant(tag):

@@ -27,6 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { getUtilExports } from './helpers/load-util.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CHAT_JS = readFileSync(join(HERE, '..', 'js', 'chat.js'), 'utf8');
@@ -54,12 +55,11 @@ function fnBody(src, name) {
 }
 
 const STATUS_SRC = fnBody(code, 'function renderLocalSearchStatus(');
-const ESC_SRC = fnBody(code, 'function escapeHtml(');
+const { escapeHtml } = getUtilExports();
 
 function render(payload) {
   const appended = [];
   const docStub = { createElement: () => ({ className: '', innerHTML: '' }) };
-  const escapeHtml = new Function('return (' + ESC_SRC + ');')();
   const fn = new Function(
     'currentAiMsg', 'document', 'escapeHtml',
     'return (' + STATUS_SRC + ');',
@@ -205,5 +205,5 @@ test('判据自检：抽到的确实是产品源码', () => {
   assert.ok(STATUS_SRC.length > 500,
     `renderLocalSearchStatus 没抽到源码（判据会恒绿）：${STATUS_SRC.length}`);
   assert.ok(STATUS_SRC.includes('scoped_fallback'), '抽到的不是这个函数');
-  assert.ok(ESC_SRC.includes('replace'), 'escapeHtml 没抽到');
+  assert.equal(typeof escapeHtml, 'function', 'escapeHtml 没拿到');
 });

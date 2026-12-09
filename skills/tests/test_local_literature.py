@@ -11,7 +11,7 @@ import pytest
 
 from db import connect
 from indexer.search import cjk_segment
-from skills import local_literature as ll
+from skills.research import local_literature as ll
 
 
 def _db(tmp_path):
@@ -128,10 +128,10 @@ def test_topic_is_required():
 def test_registry_auto_discovers_skill(tmp_path):
     import yaml
     from skills.registry import SkillRegistry
-    meta = yaml.safe_load(open("skills/local_literature.yaml", encoding="utf-8"))
+    meta = yaml.safe_load(open("skills/research/local_literature.yaml", encoding="utf-8"))
     assert meta["name"] == "local_literature"
     assert meta["input_schema"]["required"] == ["topic"]
     reg = SkillRegistry.from_dir("skills")
     assert "local_literature" in reg._skills
-    assert reg._skills["local_literature"].module == "local_literature"
+    assert reg._skills["local_literature"].module == "research.local_literature"
     assert callable(ll.run)

@@ -173,7 +173,7 @@ class AnomalyDetector:
             try:
                 handler(alert)
             except Exception as _exc:
-                logger.debug("Ignored error in telemetry/anomaly_detector.py:173: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     # ------------------------------------------------------------------
     # 统计查询（供 exporter / dashboard 使用）

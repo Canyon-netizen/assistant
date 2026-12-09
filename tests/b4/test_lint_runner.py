@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from skills import lint_runner
+from skills.research import lint_runner
 
 
 class TestLintRunner:

@@ -6,7 +6,7 @@
 chunk**（4.4%）。那 17343 行只有 title/abstract/venue ——
 没有全文、没有 chunk、没有向量，**向量检索召不回**。
 
-而 `scripts/doctor_papers.py` 与 `indexer/pipeline.py::stats` 当时都把
+而 `scripts/papers/doctor_papers.py` 与 `indexer/pipeline.py::stats` 当时都把
 两个数**并排打印**：
 
     18142 篇 / 47867 chunk / 583.7MB
@@ -86,7 +86,7 @@ def _load(name, relpath):
     return mod
 
 
-doctor = _load("doctor_papers_cov", "scripts/doctor_papers.py")
+doctor = _load("doctor_papers_cov", "scripts/papers/doctor_papers.py")
 
 
 # ---------------------------------------------------------------- fixture
@@ -857,7 +857,7 @@ def test_覆盖率告警必须真的触发(tmp_path):
 # ⚠ 真库实测两者差一个数量级：api 基 3,016 vs fulltext 基 **14,871**
 # ⇒ 混报成「尚无本地源 17887」会让那个 14,871 **淹没在正常项里**。
 #
-# ⚠ 成因已查实：`scripts/backfill_proceedings.py` 走「现场下 PDF →
+# ⚠ 成因已查实：`scripts/papers/backfill_proceedings.py` 走「现场下 PDF →
 #   `extract_pdf_text` → 直接切块」，⚠ 从不把正文写成 .txt；
 #   对照 `db/arxiv_source.fetch_fulltext` **会**写（所以盘上有 1071 个 .txt）。
 

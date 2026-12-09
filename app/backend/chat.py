@@ -235,6 +235,144 @@ def parse_slash_command(message: str) -> Optional[Tuple[str, str]]:
     return m.group(1), m.group(2).strip()
 
 
+def parse_compact_command(message: str) -> Optional[str]:
+    """解析 `/compact [focus]`；不是 `/compact` 命令时返回 None。"""
+    parsed = parse_slash_command(message)
+    if parsed is None:
+        return None
+    cmd_name, cmd_args = parsed
+    if cmd_name.lower() != "compact":
+        return None
+    return cmd_args
+
+
+def _invalidate_cli_sticky_session(session_id: str) -> None:
+    """在上下文压缩或恢复后重置对应的 CLI 粘性会话，防止旧上下文残留。"""
+    try:
+        from core.minimax_acp import invalidate_minimax_acp_session
+        invalidate_minimax_acp_session(str(session_id or ""))
+    except Exception:
+        pass
+
+
+def _build_compaction_reply_markdown(result: Dict[str, Any]) -> str:
+    if not result.get("compacted"):
+        reason = result.get("reason") or "当前会话消息较少，暂无需压缩"
+        return f"ℹ️ **上下文未压缩**：{reason}。"
+    cp = result.get("checkpoint") or {}
+    saved = int(cp.get("saved_tokens") or 0)
+    shadowed = int(cp.get("shadowed_count") or 0)
+    summary_tok = int(cp.get("summary_tokens") or 0)
+    mode_lbl = "模型摘要" if cp.get("mode") == "llm" else "结构化交接摘要"
+    preview = str(cp.get("summary") or "").strip()
+    if len(preview) > 800:
+        preview = preview[:799] + "…"
+    return (
+        f"✅ **已完成上下文压缩**（{mode_lbl}）：已将前 **{shadowed}** 条历史消息折叠为检查点"
+        f"（摘要约 `{summary_tok}` tokens，净节省约 `{saved}` tokens）。\n\n"
+        f"> 原始对话记录仍完整保存在本地，可随时在「上下文窗口」浮层点击「恢复完整上下文」撤销。\n\n"
+        f"{preview}"
+    )
+
+
+def compact_session_context(
+    session_id: str,
+    *,
+    focus: str = "",
+    trigger: str = "manual",
+    keep_recent: int = 4,
+) -> Dict[str, Any]:
+    """对指定会话执行非破坏性上下文压缩，并同步重置粘性 CLI 会话。"""
+    from datetime import datetime, timezone
+    from app.backend import config as cfg_mod
+    from core.harness.compaction import (
+        build_compaction_summary,
+        invalidate_compaction_if_needed,
+        project_messages_with_compaction,
+        select_compaction_split,
+    )
+
+    store = get_store()
+    acquired, session, err = store.acquire_compaction_lock(session_id)
+    if not acquired:
+        return {"status": "error" if session is None else "busy", "compacted": False,
+                "error": err or "无法获取压缩锁", "session": session}
+
+    committed = False
+    try:
+        invalidate_compaction_if_needed(session)
+        msgs = [m for m in (session.get("messages") or []) if isinstance(m, dict)]
+        if len(msgs) < 2:
+            return {
+                "status": "ok",
+                "compacted": False,
+                "reason": "当前会话不足 2 条消息，暂无需压缩",
+                "session": store.release_compaction_lock(session_id) or session,
+            }
+
+        settings = getattr(cfg_mod.config, "llm", None)
+        secrets = tuple(s for s in (getattr(settings, "llm_api_key", ""),) if s)
+        proj = project_messages_with_compaction(msgs, session.get("compaction"), known_secrets=secrets)
+        prior_summary = proj["summary_text"] if proj["compacted"] else ""
+        active_msgs = proj["active_messages"]
+        to_compact_rel, _recent, rel_split = select_compaction_split(active_msgs, keep_recent=keep_recent)
+        if not to_compact_rel:
+            return {
+                "status": "ok",
+                "compacted": False,
+                "reason": "未压缩窗口内消息过少，暂无需继续压缩",
+                "session": store.release_compaction_lock(session_id) or session,
+            }
+
+        shadowed_count = proj["shadowed_count"] + rel_split
+        client = None
+        try:
+            client, _ = build_governed_llm_client()
+        except Exception:
+            client = None
+
+        built = build_compaction_summary(
+            to_compact_rel,
+            client=client,
+            prior_summary=prior_summary,
+            focus=focus,
+            known_secrets=secrets,
+        )
+        checkpoint = {
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "shadowed_count": shadowed_count,
+            "summary": built["summary"],
+            "summary_tokens": built["summary_tokens"],
+            "shadowed_tokens": built["shadowed_tokens"],
+            "saved_tokens": built["saved_tokens"],
+            "mode": built["mode"],
+            "provider": built["provider"],
+            "model": built["model"],
+            "focus": built["focus"],
+            "trigger": trigger,
+        }
+        updated = store.commit_compaction(session_id, checkpoint)
+        if updated is None:
+            return {"status": "error", "compacted": False, "error": "保存压缩检查点失败", "session": session}
+        committed = True
+        _invalidate_cli_sticky_session(session_id)
+        return {
+            "status": "ok",
+            "compacted": True,
+            "checkpoint": checkpoint,
+            "session": updated,
+        }
+    except Exception as exc:
+        store.release_compaction_lock(session_id, error=str(exc))
+        return {"status": "error", "compacted": False, "error": f"上下文压缩失败: {type(exc).__name__}"}
+    finally:
+        if not committed:
+            try:
+                store.release_compaction_lock(session_id)
+            except Exception:
+                pass
+
+
 def _md_escape(text: Any) -> str:
     """转义会破坏 Markdown 表格/结构的字符。"""
     s = _flatten(text)
@@ -344,7 +482,7 @@ def _render_skill_markdown_impl(name: str, result: Any, max_chars: int = 3000) -
         # 于是 skill 明明算好了原因（「S2 被限流，没按引用数过滤」），
         # 界面上一个字都没有。
         # 实测：这条链上 `grep -rn enrichment_warning` 只有
-        #   写入点 `skills/arxiv_search.py` + 一条测试，**产品零消费方**。
+        #   写入点 `skills/research/arxiv_search.py` + 一条测试，**产品零消费方**。
         #
         # 为什么做成**通用**规则而不是给 arxiv_search 开特例：
         # 只要规则是「键名以 `_warning` 结尾」，任何 skill 挂上来的
@@ -715,9 +853,9 @@ def run_slash_command(name: str, args: str, reg: Any = None) -> Dict[str, Any]:
             #   另外三条分别有 `str(inner)[:300]` / `_friendly_llm_failure`（内部 [:200]）
             #   / 手写短句；而 skill 自己塞进 `{"error": …}` 的东西长度不受控。
             #   逐个读过的例子：
-            #     · `skills/audio_extract.py:122` f"ffmpeg 失败: {result.stderr}"
+            #     · `skills/media/audio_extract.py:122` f"ffmpeg 失败: {result.stderr}"
             #       —— ffmpeg 的 stderr 没有长度上限
-            #     · `skills/arxiv_search.py:1243` f"…执行失败：{type(e).__name__}: {e}"
+            #     · `skills/research/arxiv_search.py:1243` f"…执行失败：{type(e).__name__}: {e}"
             #       —— 裸异常原文，无上限
             #   它现在要**显示在界面上**（`papers.js` 的 `.papers-skill-error`），
             #   没上界就等于把一段任意长度的外部文本塞进气泡。
@@ -1102,7 +1240,7 @@ _SCOPED_SECTIONS_CAP = 12
 #     · 拿它给菜单排序 ⇒ 排错 = 那一节排在列表靠后，用户仍能看到
 #   ⇒ 所以这张表可以存在，但**边界写死在这里**。
 #
-#   为什么上一轮不加这张表（`skills/arxiv_search.py:182-193` 拒过一批）：
+#   为什么上一轮不加这张表（`skills/research/arxiv_search.py:182-193` 拒过一批）：
 #   那里是把词桥接进 **FTS 检索**，匹配的是**正文**——
 #   `conclusion` 出现在引言里讲别人工作的段落，就被召回来了。
 #   这里匹配的是**小节标题**，是一组短标题，不撞车。
@@ -1697,7 +1835,7 @@ def retrieve_sources_detailed(query: str, top_k: Optional[int] = None,
         return [], {
             "state": RETR_NO_DB,
             "reason": "本地论文库不存在（%s）" % db,
-            "hint": "导入：python3 scripts/ingest_dpr.py --db \"%s\"" % db,
+            "hint": "导入：python3 scripts/papers/ingest_dpr.py --db \"%s\"" % db,
         }
     try:
         from indexer.search import PaperRetriever
@@ -1934,7 +2072,7 @@ def retrieve_sources_detailed(query: str, top_k: Optional[int] = None,
             return [], {
                 "state": RETR_NO_INDEX,
                 "reason": "本地论文库不可检索：%s" % probe.get("detail", ""),
-                "hint": "重建索引：python3 scripts/ingest_dpr.py --db \"%s\"" % db,
+                "hint": "重建索引：python3 scripts/papers/ingest_dpr.py --db \"%s\"" % db,
             }
         if scoped_paper:
             # ⚠⚠ 2026-10-04 小节作用域：**先**试用户正在读的那一节。
@@ -2113,7 +2251,7 @@ def retrieve_sources_detailed(query: str, top_k: Optional[int] = None,
                     "state": RETR_ERROR,
                     "reason": "没能确认这一篇在库里的状态：%s"
                               % (diag.get("detail") or "未知原因"),
-                    "hint": "重建索引：python3 -m scripts.ingest_dpr --help",
+                    "hint": "重建索引：python3 -m scripts.papers.ingest_dpr --help",
                     "scoped": True,
                     "scoped_paper": scoped_paper,
                 }
@@ -2514,7 +2652,7 @@ def retrieve_sources_detailed(query: str, top_k: Optional[int] = None,
             #       基线    10/12 命中 精度 0.00
             #   ⇒ 统一加进去会让「作者承认的局限」命中引言里讲**别人**
             #     局限的段落 —— **看起来有依据、实则答非所问**，
-            #     比老实退回开篇坏得多（`skills/arxiv_search.py:191-193`
+            #     比老实退回开篇坏得多（`skills/research/arxiv_search.py:191-193`
             #     当初拒绝「方法/贡献」就是同一个理由）。
             #
             #   ⇒ 所以这里**不做自动定位**，只把可选的小节名如实列出来，
@@ -3256,7 +3394,7 @@ def _build_effective_web_query(message: str, project_id: str = "",
         return query, ""
 
     try:
-        from skills.arxiv_search import _rewrite_zh_to_en
+        from skills.research.arxiv_search import _rewrite_zh_to_en
         translated, _ = _rewrite_zh_to_en(query)
         if _web_english_terms(translated):
             return query, ""
@@ -3353,9 +3491,9 @@ def _search_local_blog_posts(query: str, max_results: int = 2) -> List[Dict[str,
 
 
 def _web_search_config() -> Dict[str, str]:
-    """从应用配置读出联网搜索的凭据，映射成 skills.web_search 认识的环境变量。
+    """从应用配置读出联网搜索的凭据，映射成 skills.network.web_search 认识的环境变量。
 
-    skills/web_search.py 内部是读 os.environ 的，而打包成 .app 之后用户没法方便地
+    skills/network/web_search.py 内部是读 os.environ 的，而打包成 .app 之后用户没法方便地
     设 env —— 所以这里从配置注入，调用完再还原（try/finally），不污染全局。
     """
     out: Dict[str, str] = {}
@@ -3427,7 +3565,7 @@ def _web_search_actionable_hint(provider: str) -> str:
     判据：tests/app/backend/test_web_search_hint.py
     """
     try:
-        from skills.web_search import DEFAULT_ORDER, resolve_order
+        from skills.network.web_search import DEFAULT_ORDER, resolve_order
         # ⚠ Bing 必须从「已尝试」里剔掉：它 2025-08-11 已退役、设置面板里是
         #   disabled 状态，但 DEFAULT_ORDER 里还留着它。照抄会印出
         #   「已依次尝试 arxiv、bocha、duckduckgo、searxng、google_cse、bing
@@ -3501,7 +3639,7 @@ def search_web(
     provider = (provider or "").strip() or _configured_provider()
 
     try:
-        from skills.web_search import WebSearchInput, run as ws_run
+        from skills.network.web_search import WebSearchInput, run as ws_run
     except Exception as e:
         return {"status": "error", "query": query, "results": [],
                 "provider": provider,
@@ -3530,7 +3668,7 @@ def search_web(
                 "provider": provider,
                 "error": f"搜索失败：{type(e).__name__}: {e}"}
 
-    # skills.web_search.run() 返回的是 **WebSearchOutput 数据类对象**，不是 dict。
+    # skills.network.web_search.run() 返回的是 **WebSearchOutput 数据类对象**，不是 dict。
     # 早期版本一律按 dict 取值（isinstance(out, dict) 恒为 False），
     # 于是两个分支都进不去，真实失败原因被吞、最终只报「没搜到结果」。
     # 这里两种表示都兼容。
@@ -3557,7 +3695,7 @@ def search_web(
     if err_items and not [r for r in raw_results if isinstance(r, dict) and r.get("url")]:
         detail = "; ".join(str(r["error"]) for r in err_items)
         # ⚠ 不要再套一层「搜索源全部失败」（2026-10-02）。
-        #   下面 detail 已经是 skills/web_search.py 生成的**准确**说明
+        #   下面 detail 已经是 skills/network/web_search.py 生成的**准确**说明
         #   （「搜索源可用，但没有匹配到结果」/「搜索源出错」/「没有可用的搜索源」），
         #   在它前面再加一句「全部失败」就把刚纠正过来的信息又推翻了 ——
         #   实测输出曾长这样：
@@ -3770,14 +3908,14 @@ def _record_llm_call(client: Any, t0: float, ok: bool, error: str = "", *,
         from app.backend.llm_runtime import record_client_result
         record_client_result(client,ok,code)
     except Exception as _exc:
-        logger.debug("Ignored error in app/backend/chat.py:3452: %s", _exc)
+        logger.debug("Ignored error in %s: %s", __name__, _exc)
     try:
         from app.backend.monitor import get_monitor
         elapsed_ms = (time.time() - t0) * 1000
         get_monitor().record_llm_call(
             getattr(client, "model", "") or "", elapsed_ms, ok, error=code if not ok else "")
     except Exception as _exc:
-        logger.debug("Ignored error in app/backend/chat.py:3459: %s", _exc)
+        logger.debug("Ignored error in %s: %s", __name__, _exc)
     try:
         if getattr(client, "records_usage", False) is True or os.environ.get("RA_DISABLE_USAGE_ANALYTICS") == "1":
             return
@@ -3960,131 +4098,146 @@ def resolve_web_search(flag: Any) -> bool:
         # 本文件的 config 一律**函数内**局部导入（模块级没有 cfg_mod 这个名字，
         # 之前在外面直接写会被 NameError 静默吞掉，永远返回 False）
         from app.backend import config as cfg_mod
-        return bool(getattr(cfg_mod.config.llm, "web_search_enabled", False))
+        return bool(getattr(cfg_mod.config.llm, "web_search_enabled", True))
     except Exception:
-        return False
+        return True
 
 
-# ── 检索必要性预判（2026-10-06）──────────────────────────────────────
-#
-# 起因：用户问「你能做什么内容呢?」——一个纯元问题——照样被原样丢给
-# arXiv。实测同一句：
-#     一次 7870ms 捞回 5 条无关论文（塞进提示词，模型没用上）
-#     一次 8005ms 超时 0 条（同一个问题，代价 8 秒）
-#
-# 根因不在搜索层，在触发层。`if web_search and ...` 三个条件全是
-# **过程性**的（开关开 / 非斜杠命令 / 工作流没跑），没有一个在问
-# 「这个问题值不值得查资料」。arXiv 侧那个相关性闸门也管不了这件事：
-# 它判的是「这批论文是不是在答这个词元」，不是「这个词元该不该问 arXiv」。
-#
-# ── 代价不对称，这是本函数的全部设计依据 ──
-#   误跳过（真研究问题被判成元问题）→ 模型凭参数知识编，用户拿到假引用
-#   误搜索（真元问题被判成研究问题）→ 白等 8 秒 + 一堆噪声
-# 后者便宜得多。**所以判不准一律放行。**
-#
-# 未覆盖的具体能力问法（如「你会写代码吗」）继续放行。常见自我介绍
-# 用短整句枚举，避免把任务请求一起拦截。
+def _llm_flag(name: str, default: bool = True) -> bool:
+    """安全读取 LLMSettings 布尔配置，缺失或异常时回退 default。"""
+    try:
+        from app.backend import config as cfg_mod
+        val = getattr(cfg_mod.config.llm, name, default)
+        return bool(default if val is None else val)
+    except Exception:
+        return default
 
-# 寒暄 / 致谢 / 确认：整句就是这些，没有研究对象。
-_WS_SKIP_SMALLTALK = frozenset({
-    "你好", "您好", "hi", "hello", "hey", "在吗", "在不在",
-    "谢谢", "多谢", "感谢", "thanks", "thank you", "3q",
-    "好的", "好", "行", "ok", "okay", "收到", "明白", "知道了",
-    "再见", "拜拜", "bye", "晚安",
+
+_RECORDED_FILE_TOOLS = frozenset({
+    "read_file",
+    "write_file",
+    "edit_file",
+    "glob_files",
+    "grep_search",
+    "web_fetch",
+    "search_academic_web",
+    "search_local_papers",
+    "read_paper_section",
 })
 
-# 语气词剥离会把「在吗」变成「在」—— 上表存的是**带语气词**的写法，
-# 而送进判定的 core 已经没有了。所以每个成员再存一份剥掉语气词的形态。
-# （实测踩出来的：不加这一份，「在吗」判成 need=True，去联网搜一个「在吗」，
-#  而它明明是「我在线吗」——两个字的判据也得出不了正确答案。）
-_WS_SKIP_SMALLTALK_BARE = frozenset(
-    re.sub(r"(?:吗|呢|啊|呀|哦|噢|嘛|哈|呗)$", "", w)
-    for w in _WS_SKIP_SMALLTALK
-)
 
-# 问助手自己是谁 / 有哪些能力：主语是「你」，宾语是「你自己」。
-# 逐条审过的短核心句，不做通配。
-_WS_SKIP_META_EXACT = frozenset({
-    "你是谁", "你叫什么", "你叫什么名字", "你是什么", "你是什么模型",
-    "你是什么助手", "你是机器人吗", "你是ai吗", "你是chatgpt吗",
-    "你有哪些功能", "你有什么功能", "你有什么能力", "你有哪些能力",
-    "你能干什么", "你都能做什么", "你会做什么", "你可以做什么",
-    "你有什么技能", "你有哪些技能", "你能帮我做什么",
-    "你现在有哪些功能", "你现在有什么功能", "你现在有哪些能力", "你现在有什么能力",
-    "你现在能做什么", "你目前有哪些功能", "你目前有什么功能", "你都有哪些功能",
-    "你都有什么功能", "介绍一下你自己", "自我介绍一下", "你有什么用", "你能干嘛",
-    "who are you", "what are you", "what can you do", "what can you help me with",
-    "what are your capabilities", "what features do you have", "what tools do you have",
-    "introduce yourself",
-})
-
-# 结构化兜底：主语是「你/您/咱」+ 疑问收尾（什么/哪些/哪/多少…），
-# 中间只允许时间、范围和通用动作词，末尾允许「内容/东西/事/功能/能力」等补语。
-# 「有/支持/提供」类问法须明确提及能力，避免拦截「你现在有多少」等省略对象的追问。
-#
-# 整句锚定（^…$）是刻意的：不锚定的话「你能帮我分析这篇论文的什么方法」
-# 也会被当成元问题跳过 —— 那是一次真研究提问，误杀它比多搜一次糟得多。
-_WS_META_QUESTION_RE = re.compile(
-    r"^(?:那|那么|所以|然后)?"
-    r"(?:你|您|咱)(?:现在|目前|当前|如今)?(?:都|还|一共)?"
-    r"(?:能不能|会不会|能|会|可以|给我)?(?:帮|给)?(?:我)?"
-    r"(?:"
-    r"(?:有|拥有|具备|支持|提供)(?:什么|啥|哪些|哪个|哪一些|哪一种|多少)(?:功能|能力|技能|服务|用|用途)"
-    r"|(?:做|干|搞)?(?:什么|啥|哪些|哪个|哪一些|哪一种|多少)(?:内容|东西|事|事情|功能|能力|技能|服务)?"
-    r"|干嘛)$"
-)
+def _build_recorded_web_search(
+    web_payload: Dict[str, Any],
+    results: List[Dict[str, Any]],
+    query: str,
+    query_note: str = "",
+) -> Optional[Dict[str, Any]]:
+    """构造可随会话持久化与回放的外部检索来源快照（仅保留可核实公开字段）。"""
+    if not results:
+        return None
+    compact_results: List[Dict[str, Any]] = []
+    for row in results[:10]:
+        if not isinstance(row, dict):
+            continue
+        url = str(row.get("url") or "").strip()
+        if not url:
+            continue
+        compact_results.append({
+            "title": str(row.get("title") or url)[:300],
+            "url": url[:1000],
+            "source": str(row.get("source") or "")[:120],
+            "snippet": str(row.get("snippet") or "")[:WEB_SNIPPET_CHARS],
+            **({"ccf": row["ccf"]} if row.get("ccf") else {}),
+        })
+    if not compact_results:
+        return None
+    provider = str(web_payload.get("provider") or "").strip() or "blog_cache"
+    return {
+        "status": "ok",
+        "query": str(query or "")[:400],
+        "provider": provider,
+        "total_ms": int(web_payload.get("total_ms") or 0),
+        "ccf_filtered_out": int(web_payload.get("ccf_filtered_out") or 0),
+        "ccf_note": str(web_payload.get("ccf_note") or "")[:200],
+        "query_note": str(query_note or "")[:200],
+        "results": compact_results,
+    }
 
 
-def _normalize_for_prejudge(message: str) -> str:
-    """把客套壳和语气词剥掉，只留问题的核心。
-
-    刻意**不**做分词、不做同义词归一 —— 那些会引入「看起来更聪明
-    但更可能盖住真问题」的匹配。规则全部可枚举、可逐条审。
-    """
-    s = (message or "").strip().lower()
-    # 前缀客套：可以有若干层（「你好，请问」）。
-    # ⚠ 同一组里**长词必须排在短词前面**（实测踩出来的）：
-    #   写成 `那|那么` 时，「那么你能干什么」会先被 `那` 吃掉，
-    #   剩下「么你能干什么」再也匹配不上任何主语，静默判成 need=True。
-    #   交替是**顺序敏感**的，短的在前会长寿地吃掉长的。
-    for _ in range(3):
-        s2 = re.sub(r"^(?:那么|然后|所以|你好|您好|哈喽|请问|麻烦|嗯|诶|喂|那|我)"
-                    r"[，,、。.\s]*", "", s)
-        if s2 == s:
+def _build_file_records(
+    tool_trace: Optional[List[Dict[str, Any]]],
+    sources: Optional[List[Dict[str, Any]]] = None,
+) -> Optional[Dict[str, Any]]:
+    """从本轮工具轨迹与引用来源提取脱敏的文件/外部内容访问记录。"""
+    tool_records: List[Dict[str, Any]] = []
+    for item in (tool_trace or ()):
+        if not isinstance(item, dict):
+            continue
+        tool_name = str(item.get("tool") or "").strip()
+        if tool_name not in _RECORDED_FILE_TOOLS:
+            continue
+        tool_records.append({
+            "tool": tool_name,
+            "label": str(item.get("label") or tool_name)[:80],
+            "summary": str(item.get("summary") or "")[:200],
+            "ok": item.get("ok"),
+            "duration_ms": item.get("duration_ms"),
+        })
+    paper_refs: List[Dict[str, Any]] = []
+    seen_papers: set[str] = set()
+    for src in (sources or ()):
+        if not isinstance(src, dict):
+            continue
+        pid = str(src.get("paper_id") or "").strip()
+        if not pid or pid in seen_papers:
+            continue
+        seen_papers.add(pid)
+        paper_refs.append({
+            "paper_id": pid[:120],
+            "title": str(src.get("title") or pid)[:240],
+        })
+        if len(paper_refs) >= 20:
             break
-        s = s2
-    # 尾语气词 / 标点，「干嘛」整体作为疑问词保留。
-    s = re.sub(r"(?<![\s?？!！。\.~～…])[\s?？!！。\.~～…]+$", "", s)
-    s = re.sub(r"(?:吗|呢|啊|呀|哦|噢|(?<!干)嘛|哈|呗)$", "", s)
-    return s.strip()
+    if not tool_records and not paper_refs:
+        return None
+    return {
+        "tools": tool_records[:30],
+        "papers": paper_refs,
+    }
 
 
-def judge_web_search_need(message: str) -> Tuple[bool, str]:
-    """这条提问需不需要联网检索。返回 `(要不要搜, 理由)`。
+from app.backend.chat_prejudge import (  # noqa: E402,F401
+    _WS_META_QUESTION_RE,
+    _WS_SKIP_META_EXACT,
+    _WS_SKIP_SMALLTALK,
+    _WS_SKIP_SMALLTALK_BARE,
+    _normalize_for_prejudge,
+    judge_web_search_need,
+)
+from app.backend.chat_trace import ExecutionTraceRecorder  # noqa: E402
 
-    刻意返回**理由**而不是 bool：跳过的理由要跟着 `web_search_skipped`
-    一起发到界面上，否则用户看到「没联网」却不知道是它自己判断的，
-    还是会当成故障 —— 静默的少做一件好事和静默的坏掉，在界面上一样。
 
-    判据：tests/app/backend/test_web_search_prejudge.py
-    """
-    raw = (message or "").strip()
-    core = _normalize_for_prejudge(raw)
-    if not raw:
-        # 空消息交给上游处理，这里不代替它做「不该搜」的判断
-        return True, ""
-    if not core:
-        # 剥完客套就没了 ⇒ 整句本来就是客套（「你好」「你好，请问」）。
-        # ⚠ 必须和「raw 为空」分成两条：两者归一化后都是空串，
-        # 但前者该跳过、后者不该管。混起来会让「你好」去联网搜一遍。
-        return False, "寒暄/致谢，无需检索"
-    if core in _WS_SKIP_SMALLTALK or core in _WS_SKIP_SMALLTALK_BARE:
-        return False, "寒暄/致谢，无需检索"
-    if core in _WS_SKIP_META_EXACT:
-        return False, "问的是助手自身能力，无需检索"
-    if _WS_META_QUESTION_RE.match(core):
-        return False, "问的是助手自身能力，无需检索"
-    return True, ""
+def _retrieve_for_question(
+    question: str,
+    search_query: str,
+    *,
+    paper_id: str = "",
+    section: str = "",
+    exclude_chunks: Optional[Iterable[int]] = None,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """元问题/寒暄在未锁定具体论文时同步跳过本地论文库检索。"""
+    scoped = str(paper_id or "").strip()
+    if not scoped:
+        need, reason = judge_web_search_need(question)
+        if not need:
+            return [], {"state": RETR_SKIPPED, "reason": reason or "本轮无需检索"}
+    return retrieve_sources_detailed(
+        search_query,
+        paper_id=scoped,
+        section=section,
+        exclude_chunks=exclude_chunks,
+        **_current_request_options(question, search_query),
+    )
 
 
 def _query_reading_scope(status):
@@ -4168,6 +4321,7 @@ def iter_reply_deltas(
     enable_tools: bool = False,
     tool_context: Optional[Dict[str, Any]] = None,
     session_handoff: Optional[dict] = None,
+    session_compaction: Optional[dict] = None,
 ) -> Iterator[Dict[str, Any]]:
     """真流式：模型吐一段 yield 一段，**不等整段生成完**。
 
@@ -4211,7 +4365,8 @@ def iter_reply_deltas(
         "known_secrets": (getattr(settings, "llm_api_key", ""),),
     }
     composed = compose_chat_history_context(history, current_provider=configured_provider,
-                                            current_model=configured_model, **history_options)
+                                            current_model=configured_model, compaction=session_compaction,
+                                            **history_options)
     client, reason = build_governed_llm_client(
         handoff_context=_chat_relay_context(project_id, handoff_context=composed["relay_handoff"]),
     )
@@ -4228,7 +4383,8 @@ def iter_reply_deltas(
     actual_model = getattr(client, "active_model", "") or getattr(client, "model", "") or configured_model
     if (actual_provider, actual_model) != (configured_provider, configured_model):
         composed = compose_chat_history_context(history, current_provider=actual_provider,
-                                                current_model=actual_model, **history_options)
+                                                current_model=actual_model, compaction=session_compaction,
+                                                **history_options)
     lines = []
     for m in composed["recent_messages"]:
         role = m.get("role", "user")
@@ -4263,7 +4419,7 @@ def iter_reply_deltas(
             try:
                 client.timeout = tof(req_max_tokens)
             except Exception as _exc:
-                logger.debug("Ignored error in app/backend/chat.py:3835: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     from core.async_stream import StreamStopped
     stream_args = {}
@@ -4312,6 +4468,8 @@ def iter_reply_deltas(
                 yield {"tool_fallback": evt["tool_fallback"]}
             if tools_active and (evt or {}).get("tool_event"):
                 yield {"tool_event": evt["tool_event"]}
+            if (evt or {}).get("execution_step"):
+                yield {"execution_step": evt["execution_step"]}
             if piece or think:
                 yield {"text": piece, "thinking": think}
             if (evt or {}).get("done"):
@@ -4405,6 +4563,7 @@ def generate_reply_full(
     project_id: str = "",
     *,
     skill_catalog_prompt: str = "",
+    session_compaction: Optional[dict] = None,
 ) -> Tuple[str, Optional[str], str]:
     """同 generate_reply，但多返回思考内容：`(reply_text, error, thinking)`。
 
@@ -4421,18 +4580,26 @@ def generate_reply_full(
         return FAILED_TEXT, GenerationError(reason or "未配置可用模型", "unconfigured"), ""
 
     # 取最近若干轮，拼接成单条 user 文本（client 只接 system+user）
-    recent = prompt_messages(messages)[-max_messages:]
+    from app.backend import config as cfg_mod
+    from core.harness.compaction import project_messages_with_compaction
+
+    proj = project_messages_with_compaction(
+        prompt_messages(messages),
+        session_compaction,
+        known_secrets=(getattr(cfg_mod.config.llm, "llm_api_key", ""),),
+    )
+    recent = proj["active_messages"][-max_messages:]
     lines = []
     for m in recent:
         role = m.get("role", "user")
         who = "用户" if role == "user" else "助手"
         lines.append(f"{who}：{m.get('content', '')}")
     user_text = "\n\n".join(lines)
+    if proj["compacted"] and proj["summary_block"]:
+        user_text = proj["summary_block"] + ("\n\n" + user_text if user_text else "")
 
     if context_text:
         user_text = context_text + user_text
-
-    from app.backend import config as cfg_mod
 
     if temperature is None:
         try:
@@ -4452,7 +4619,7 @@ def generate_reply_full(
                 if getattr(cfg_mod.config.llm, "thinking_enabled", False):
                     thinking = "high"
             except Exception as _exc:
-                logger.debug("Ignored error in app/backend/chat.py:3977: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
     mode = resolve_reasoning(thinking)
 
     system_text, task_type = _resolve_chat_system_prompt(system_prompt, messages, context_text)
@@ -4473,7 +4640,7 @@ def generate_reply_full(
             try:
                 client.timeout = tof(req_max_tokens)
             except Exception as _exc:
-                logger.debug("Ignored error in app/backend/chat.py:3995: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     truncated = False
     thinking_text = ""
@@ -4550,6 +4717,20 @@ def send_message(
     """
     store = get_store()
     t0 = time.time()
+    compact_focus = parse_compact_command(message)
+    if compact_focus is not None:
+        result = compact_session_context(session_id, focus=compact_focus, trigger="manual")
+        if result.get("status") == "error":
+            return {"session": result.get("session"), "reply": "", "error": result.get("error") or "压缩失败",
+                    "sources": [], "elapsed_ms": int((time.time() - t0) * 1000)}
+        return {
+            "session": result.get("session") or store.load(session_id),
+            "reply": _build_compaction_reply_markdown(result),
+            "error": None,
+            "sources": [],
+            "compaction": (result.get("session") or {}).get("compaction"),
+            "elapsed_ms": int((time.time() - t0) * 1000),
+        }
     from app.backend.skill_chat import AssetError, chat_skill
     try:
         selected_skill = chat_skill(message)
@@ -4572,10 +4753,12 @@ def send_message(
     # `retrieve_sources()`，`rstat` 整个被丢掉 ⇒ 库不可检索与
     # 「库里确实没有」在返回体上完全一样，而界面照常显示成功。
     search_query=build_search_query(question,prior_user_messages(session.get("messages"),exclude_last_user=True))
-    sources, rstat = retrieve_sources_detailed(search_query,**_current_request_options(question,search_query))
+    sources, rstat = _retrieve_for_question(question, search_query)
     context_text = build_context_text(sources, scoped=_query_reading_scope(rstat), local_status=rstat, question=question)
 
-    from app.backend.personal_memory import personal_context
+    from app.backend.personal_memory import auto_record_from_message, personal_context
+    if selected_skill is None and question.strip():
+        auto_record_from_message(question)
     memory_text, memory_status = personal_context()
     from app.backend.project_chat import project_context
     project_text, project_status = project_context(session)
@@ -4589,6 +4772,7 @@ def send_message(
         selected_skill.model_messages(messages) if selected_skill else messages, temperature=temperature,
         context_text=context_text, thinking=reasoning, provenance=provenance,
         project_id=project_status.get("project_id", ""),
+        session_compaction=session.get("compaction"),
         **_paper_reply_options(question, sources, _query_reading_scope(rstat)))
 
     request = {"message": message, "temperature": temperature, "thinking": reasoning,
@@ -4686,10 +4870,12 @@ def edit_and_regenerate(
     #   这一支是聊天页 ✏️「保存并重新生成」按钮走的那条路
     #   （app/frontend/js/message-edit.js 实测调的就是它）。
     search_query=build_search_query(question,prior_user_messages(msgs[:index]))
-    sources, rstat = retrieve_sources_detailed(search_query,**_current_request_options(question,search_query))
+    sources, rstat = _retrieve_for_question(question, search_query)
     context_text = build_context_text(sources, scoped=_query_reading_scope(rstat), local_status=rstat, question=question)
 
-    from app.backend.personal_memory import personal_context
+    from app.backend.personal_memory import auto_record_from_message, personal_context
+    if selected_skill is None and question.strip():
+        auto_record_from_message(question)
     memory_text, memory_status = personal_context()
     from app.backend.project_chat import project_context
     project_text, project_status = project_context(session)
@@ -4702,6 +4888,7 @@ def edit_and_regenerate(
         selected_skill.model_messages(msgs) if selected_skill else msgs, temperature=temperature,
         context_text=context_text, thinking=reasoning, provenance=provenance,
         project_id=project_status.get("project_id", ""),
+        session_compaction=session.get("compaction"),
         **_paper_reply_options(question, sources, _query_reading_scope(rstat)))
 
     request = {"message": new_text, "temperature": temperature, "thinking": reasoning,
@@ -4989,6 +5176,7 @@ def compute_perf(
     t_end: Optional[float],
     usage: Optional[Dict[str, Any]],
     chars: int = 0,
+    text_chunks: Optional[int] = None,
 ) -> Dict[str, Any]:
     """把四个时间点和一份 usage 换算成可显示的性能数字。
 
@@ -5027,7 +5215,7 @@ def compute_perf(
         "char_s": None,
         "total_ms": None, "gen_ms": None,
         "output_tokens": None, "chars": int(chars or 0),
-        "usage_available": False, "why": "",
+        "usage_available": False, "burst_delivery": False, "why": "",
     }
 
     def ms(a: Optional[float], b: Optional[float]) -> Optional[float]:
@@ -5069,7 +5257,12 @@ def compute_perf(
     out["usage_available"] = True
     out["output_tokens"] = tok
     out["why"] = usage.get("why", "")
-    if out["gen_ms"] and out["gen_ms"] > 0:
+    ttft = out["ttft_llm_ms"] if out["ttft_llm_ms"] is not None else (out["ttft_user_ms"] or 0.0)
+    is_burst = (text_chunks is not None and text_chunks <= 1) or (
+        out["gen_ms"] is not None and tok > 1 and out["gen_ms"] < 100.0 and ttft >= 1000.0
+    )
+    out["burst_delivery"] = bool(is_burst)
+    if out["gen_ms"] and out["gen_ms"] > 0 and not is_burst:
         out["gen_tok_s"] = round(tok / (out["gen_ms"] / 1000.0), 1)
     if out["total_ms"] and out["total_ms"] > 0:
         out["e2e_tok_s"] = round(tok / (out["total_ms"] / 1000.0), 1)
@@ -5079,7 +5272,7 @@ def compute_perf(
 _INTERRUPTED_SAVES = set()
 
 
-def _save_stopped_reply(store, session_id, pieces, thoughts, sources, scoped_paper, workflows, user_fingerprint="", memory_status=None, project_status=None, retrieval_status=None, provenance=None, question="", tool_trace=None, tool_fallback=None):
+def _save_stopped_reply(store, session_id, pieces, thoughts, sources, scoped_paper, workflows, user_fingerprint="", memory_status=None, project_status=None, retrieval_status=None, provenance=None, question="", tool_trace=None, tool_fallback=None, web_search_record=None):
     """连接断开后保留已产生的片段；标记未完成，不重发模型请求。"""
     text, thinking = "".join(pieces).strip(), "".join(thoughts).strip()
     if not text and not thinking and not tool_trace:
@@ -5104,6 +5297,12 @@ def _save_stopped_reply(store, session_id, pieces, thoughts, sources, scoped_pap
         extra["tool_trace"] = list(tool_trace)
     if tool_fallback:
         extra["tool_fallback"] = tool_fallback
+    if web_search_record and _llm_flag("record_external_sources", True):
+        extra["web_search"] = web_search_record
+    if _llm_flag("record_file_context", True):
+        file_records = _build_file_records(tool_trace, sources)
+        if file_records:
+            extra["file_records"] = file_records
     # 不在已经被取消的请求任务中 await；仍保留 Future，直至写盘结束。
     def save():
         if user_fingerprint:
@@ -5155,6 +5354,54 @@ async def stream_chat_response(
     store = get_store()
     t0 = time.time()
 
+    # 1) `/compact [focus]` 在用户消息落盘前拦截：直接生成压缩检查点，不污染对话历史
+    compact_focus = parse_compact_command(message) if retry is None else None
+    if compact_focus is not None:
+        yield _sse({"type": "start", "session_id": session_id})
+        compact_recorder = ExecutionTraceRecorder()
+        yield _sse(compact_recorder.start(
+            "compact_context", "tool", "压缩对话上下文",
+            compact_focus or "手动压缩检查点",
+        ))
+        compact_res = await asyncio.to_thread(
+            compact_session_context, session_id, focus=compact_focus, trigger="manual",
+        )
+        ok = compact_res.get("status") == "ok"
+        cp = compact_res.get("checkpoint") or {}
+        if ok and compact_res.get("compacted"):
+            sum_text = f"折叠前 {cp.get('shadowed_count', 0)} 条，节省约 {cp.get('saved_tokens', 0)} tokens"
+        elif ok:
+            sum_text = compact_res.get("reason") or "无需压缩"
+        else:
+            sum_text = compact_res.get("error") or "压缩失败"
+        yield _sse(compact_recorder.finish(
+            "compact_context", status="ok" if ok else "error", summary=sum_text,
+        ))
+        if ok and compact_res.get("compacted"):
+            yield _sse({
+                "type": "compaction_done",
+                "trigger": "manual",
+                "checkpoint": cp,
+                "session": compact_res.get("session"),
+            })
+        reply_text = (
+            _build_compaction_reply_markdown(compact_res)
+            if ok else f"⚠️ {compact_res.get('error') or '上下文压缩失败'}"
+        )
+        yield _sse({"type": "delta", "text": reply_text})
+        yield _sse({
+            "type": "done",
+            "reply": reply_text,
+            "error": None if ok else (compact_res.get("error") or "上下文压缩失败"),
+            "sources": [],
+            "thinking": "",
+            "session": compact_res.get("session") or store.load(session_id),
+            "execution_trace": compact_recorder.to_list(),
+            "elapsed_ms": int((time.time() - t0) * 1000),
+            "duration_ms": int((time.time() - t0) * 1000),
+        })
+        return
+
     # 1) 用户消息落盘（先持久化,即使后面流式中断了也有用户消息）
     if retry is not None:
         try:
@@ -5198,6 +5445,7 @@ async def stream_chat_response(
     # 判据与实测数字见 build_search_query 上方注释。
     # ⚠ 只改检索词怎么构造 —— 状态判定、事件时序、_papers_db_path 一个没动，
     # 下面 local_search_status 的四态上报行为与改造前完全一致。
+    trace_recorder = ExecutionTraceRecorder()
     search_query = build_search_query(
         question,
         prior_user_messages(user_session.get("messages"),
@@ -5206,9 +5454,20 @@ async def stream_chat_response(
     # 明确续读才跳过已展示块；解释或核对追问允许重看同一段原文。
     seen_chunks = (prior_shown_chunks(user_session.get("messages"), scoped_paper)
                    if scoped_paper and wants_unseen_reading_chunks(question) else [])
-    sources, rstat = await asyncio.to_thread(retrieve_sources_detailed,
-        search_query, paper_id=scoped_paper, section=section,
-        exclude_chunks=seen_chunks,**_current_request_options(question,search_query))
+    need_search, need_reason = judge_web_search_need(question)
+    if not scoped_paper and not need_search:
+        sources, rstat = [], {"state": RETR_SKIPPED, "reason": need_reason or "本轮无需检索"}
+    else:
+        yield _sse(trace_recorder.start("local_retrieval", "retrieval", "检索本地论文库", search_query))
+        sources, rstat = await asyncio.to_thread(retrieve_sources_detailed,
+            search_query, paper_id=scoped_paper, section=section,
+            exclude_chunks=seen_chunks,**_current_request_options(question,search_query))
+        _r_state = rstat.get("state")
+        _r_status = "ok" if sources else ("error" if _r_state == RETR_ERROR else "empty")
+        _r_summary = f"命中 {len(sources)} 篇相关论文" if sources else str(rstat.get("reason") or "未命中相关文献")
+        yield _sse(trace_recorder.finish(
+            "local_retrieval", status=_r_status, summary=_r_summary, hint=str(rstat.get("hint") or "")
+        ))
     query_scoped = _query_reading_scope(rstat)
     context_text = build_context_text(sources, scoped=bool(scoped_paper) or query_scoped, local_status=rstat, question=question)
     # 检索没命中时要**说出来**。
@@ -5256,9 +5515,16 @@ async def stream_chat_response(
     slash = None if selected_skill else parse_slash_command(message)
     if slash is not None:
         cmd_name, cmd_args = slash
+        yield _sse(trace_recorder.start(f"skill_{cmd_name}", "skill", f"运行技能 /{cmd_name}", cmd_args))
         yield _sse({"type": "skill_invoked", "name": cmd_name,
                     "args": cmd_args, "ms": 0, "status": "running"})
         outcome = await asyncio.to_thread(run_slash_command, cmd_name, cmd_args)
+        yield _sse(trace_recorder.finish(
+            f"skill_{cmd_name}",
+            status="ok" if outcome["ok"] else "error",
+            summary=outcome["summary"] or outcome["error"] or ("完成" if outcome["ok"] else "执行失败"),
+            duration_ms=outcome["ms"],
+        ))
         yield _sse({
             "type": "skill_result",
             "name": outcome["name"],
@@ -5376,6 +5642,10 @@ async def stream_chat_response(
                     # 用 _plan.template 而不是 decision.name —— 低置信度时
                     # route() 判准不放行，decision.name 是 None，事件里
                     # 就会显示「待确认 · undefined」。
+                    yield _sse(trace_recorder.finish(
+                        f"workflow_{_plan.template}", kind="workflow", label=f"工作流 {_plan.template}",
+                        status="running", summary="等待用户确认参数",
+                    ))
                     yield _sse({
                         "type": "workflow_hold",
                         "plan_id": pid,
@@ -5437,6 +5707,10 @@ async def stream_chat_response(
                         "如果有步骤没跑成，必须如实说明是哪一步、为什么，"
                         "不要假装全部成功。")
                     workflow_ran = True
+                    yield _sse(trace_recorder.finish(
+                        f"workflow_{decision.name}", kind="workflow", label=f"工作流 {decision.name}",
+                        status="ok", summary=decision.reason or "已完成编排执行",
+                    ))
                 except Exception as e:
                     # 编排跑挂 → 退回普通对话，不让用户卡住
                     logger.warning("对话编排工作流执行失败 (%s): %s", decision.name, type(e).__name__)
@@ -5482,6 +5756,9 @@ async def stream_chat_response(
 
     from app.backend.project_chat import project_context
     project_text, project_status = await asyncio.to_thread(project_context, user_session)
+    recorded_web_search: Optional[Dict[str, Any]] = None
+    include_blogs = _llm_flag("web_search_include_blogs", True)
+    record_external = _llm_flag("record_external_sources", True)
 
     if not _blocked:
         # ⚠ 2026-10-03 加：**先说「要联网了」再进那个阻塞步骤**。
@@ -5496,14 +5773,19 @@ async def stream_chat_response(
                 _build_effective_web_query, question,
                 project_status.get("project_id", ""), project_status.get("title", ""))
         query_details = {"query_note": query_note} if query_note else {}
+        yield _sse(trace_recorder.start("web_search", "web_search", "联网检索", effective_query))
         yield _sse({
             "type": "web_search_started", "query": effective_query,
             **({"original_query": question, **query_details} if query_note else {}),
         })
-        web_payload, blog_hits = await asyncio.gather(
-            asyncio.to_thread(search_web, effective_query, provider="", ccf_only=ccf_only),
-            asyncio.to_thread(_search_local_blog_posts, effective_query, max_results=2),
-        )
+        if include_blogs:
+            web_payload, blog_hits = await asyncio.gather(
+                asyncio.to_thread(search_web, effective_query, provider="", ccf_only=ccf_only),
+                asyncio.to_thread(_search_local_blog_posts, effective_query, max_results=2),
+            )
+        else:
+            web_payload = await asyncio.to_thread(search_web, effective_query, provider="", ccf_only=ccf_only)
+            blog_hits = []
         if web_payload.get("status") == "ok":
             results = list(web_payload.get("results") or [])
             seen_urls = {result["url"] for result in results}
@@ -5512,11 +5794,24 @@ async def stream_chat_response(
                     results.append(post)
                     seen_urls.add(post["url"])
             yield _sse({"type": "web_search", **web_payload, "results": results, **query_details})
+            yield _sse(trace_recorder.finish(
+                "web_search",
+                status="ok",
+                summary=f"命中 {len(results)} 条结果" + (f" · {web_payload.get('provider')}" if web_payload.get("provider") else ""),
+            ))
+            if record_external:
+                recorded_web_search = _build_recorded_web_search(web_payload, results, effective_query, query_note)
         else:
             # hint 里是**可操作的修复指引**（「bocha 需要在设置里填 API Key」
             # 「searxng 需要设 SEARXNG_URL」），丢掉它等于只说「失败了」而不说怎么修。
             # 同一个文件的 web_search_skipped 路径是带 hint 且前端真的渲染了它，
             # 两条失败路径待遇不一致。
+            yield _sse(trace_recorder.finish(
+                "web_search",
+                status="error",
+                summary=web_payload.get("error", "联网搜索失败"),
+                hint=web_payload.get("hint", ""),
+            ))
             yield _sse({
                 "type": "web_search_warning",
                 "query": effective_query,
@@ -5526,10 +5821,13 @@ async def stream_chat_response(
             })
             results = blog_hits
             if results:
-                yield _sse({
+                blog_payload = {
                     "type": "web_search", "status": "ok", "provider": "blog_cache",
                     "query": effective_query, "results": results, "query_note": query_note,
-                })
+                }
+                yield _sse(blog_payload)
+                if record_external:
+                    recorded_web_search = _build_recorded_web_search(blog_payload, results, effective_query, query_note)
         web_text = build_web_context_text(results)
         if web_text:
             context_text = (context_text + "\n\n" + web_text).strip()
@@ -5568,7 +5866,9 @@ async def stream_chat_response(
         system_prompt = reading_options["system_prompt"]
 
     # 同一快照传给流式与兼容回退；不把个人背景冒充文献来源。
-    from app.backend.personal_memory import personal_context
+    from app.backend.personal_memory import auto_record_from_message, personal_context
+    if retry is None and slash is None and selected_skill is None and question.strip():
+        await asyncio.to_thread(auto_record_from_message, question)
     memory_text, memory_status = await asyncio.to_thread(personal_context)
     memory_text = await asyncio.to_thread(
         _append_domain_evolution_context, memory_text, project_status.get("project_id", ""),
@@ -5606,6 +5906,8 @@ async def stream_chat_response(
     #   大头是联网检索，只报一个首字数字会把它算成模型慢。
     t_llm_req: Optional[float] = None
     t_first: Optional[float] = None
+    t_stream_end: Optional[float] = None
+    text_chunks = 0
     usage: Optional[Dict[str, Any]] = None
     tool_trace: Dict[str, Dict[str, Any]] = {}
     tool_fallback = None
@@ -5690,6 +5992,57 @@ async def stream_chat_response(
         return ctx
 
     sent_provenance = None
+    # 4.5) 高水位自动压缩检查（失败不阻塞正常回复）
+    if retry is None:
+        try:
+            from app.backend import config as _cfg_compact
+            from core.harness.compaction import measure_session_context
+            _llm_cfg = getattr(_cfg_compact.config, "llm", None)
+            _configured_win = int(getattr(_llm_cfg, "context_window", 0) or 0) if _llm_cfg else 0
+            _user_cfg_win = "context_window" in _cfg_compact.loaded_llm_keys()
+            _limit_info = resolve_context_limit(None, _configured_win, _user_cfg_win)
+            _meter = measure_session_context(
+                user_session,
+                max_tokens=_limit_info["max_tokens"],
+                max_tokens_source=_limit_info["max_tokens_source"],
+                max_tokens_note=_limit_info["max_tokens_note"],
+            )
+            if _meter.get("should_auto_compact"):
+                yield _sse(trace_recorder.start(
+                    "auto_compact", "tool", "自动压缩上下文",
+                    f"已达 {_meter.get('percent', 0)}%",
+                ))
+                _auto_res = await asyncio.to_thread(
+                    compact_session_context, session_id, trigger="auto",
+                )
+                if _auto_res.get("status") == "ok" and _auto_res.get("compacted"):
+                    _cp = _auto_res.get("checkpoint") or {}
+                    user_session = _auto_res.get("session") or user_session
+                    msgs = [m for m in user_session.get("messages") or [] if isinstance(m, dict)]
+                    yield _sse(trace_recorder.finish(
+                        "auto_compact", status="ok",
+                        summary=f"折叠前 {_cp.get('shadowed_count', 0)} 条，节省 {_cp.get('saved_tokens', 0)} tok",
+                    ))
+                    yield _sse({
+                        "type": "compaction_done",
+                        "trigger": "auto",
+                        "checkpoint": _cp,
+                        "session": user_session,
+                    })
+                else:
+                    yield _sse(trace_recorder.finish(
+                        "auto_compact", status="ok",
+                        summary=_auto_res.get("reason") or "跳过",
+                    ))
+        except Exception:
+            pass
+
+    from app.backend.chat_trace import cli_stage_label as _cli_stage_label
+    from app.backend import config as _cfg_live
+    _cfg_llm = getattr(_cfg_live.config, "llm", None)
+    if _cli_lbl := _cli_stage_label(getattr(_cfg_llm, "provider", "")):
+        _cli_mdl = str(getattr(_cfg_llm, "model", "") or getattr(_cfg_llm, "llm_model", "") or "")
+        yield _sse(trace_recorder.start("cli_process", "cli_stage", _cli_lbl, _cli_mdl))
     try:
         t_llm_req = time.time()
         from core.async_stream import stream_in_thread
@@ -5701,6 +6054,7 @@ async def stream_chat_response(
                 skill_catalog_prompt=catalog,
                 enable_tools=tools_active, tool_context=_build_tool_context(control),
                 session_handoff=user_session.get("handoff_summary"),
+                session_compaction=user_session.get("compaction"),
                 paper_reasoning_budget_tokens=reading_options.get("paper_reasoning_budget_tokens")))) as stream:
             async for evt in stream:
                 perm_ev = (evt or {}).get("permission_event")
@@ -5717,6 +6071,15 @@ async def stream_chat_response(
                 if snapshot != sent_provenance:
                     yield _sse({"type": "generation_provenance", "generation_provenance": snapshot})
                     sent_provenance = snapshot
+                    if trace_recorder.has("cli_process"):
+                        _att = (snapshot.get("attempts") or [{}])[-1]
+                        _mdl = (_att.get("reported_models") or [_att.get("requested_model") or ""])[-1]
+                        if _mdl:
+                            yield _sse(trace_recorder.upsert({"id": "cli_process", "detail": _mdl, "status": "running"}))
+                if isinstance((evt or {}).get("execution_step"), dict):
+                    if _step_ev := trace_recorder.upsert(evt["execution_step"]):
+                        yield _sse(_step_ev)
+                    continue
                 piece = (evt or {}).get("text") or ""
                 th = (evt or {}).get("thinking") or ""
                 if fallback := (evt or {}).get("tool_fallback"):
@@ -5740,6 +6103,7 @@ async def stream_chat_response(
                 if piece:
                     if t_first is None:
                         t_first = time.time()
+                    text_chunks += 1
                     pieces.append(piece)
                     yield _sse({"type": "delta", "text": piece})
                 elif (evt or {}).get("usage"):
@@ -5749,7 +6113,8 @@ async def stream_chat_response(
     except (asyncio.CancelledError, GeneratorExit):
         _save_stopped_reply(store, session_id, pieces, think_pieces, sources, scoped_paper, workflow_refs,
                             generation_request["user_fingerprint"], memory_status, project_status, rstat, provenance,
-                            question=message, tool_trace=list(tool_trace.values()), tool_fallback=tool_fallback)
+                            question=message, tool_trace=list(tool_trace.values()), tool_fallback=tool_fallback,
+                            web_search_record=recorded_web_search)
         raise
     except StreamUnavailable:
         pass  # 未调用模型前发现客户端不支持流式，允许非流式兼容路径。
@@ -5777,6 +6142,7 @@ async def stream_chat_response(
                 system_prompt=system_prompt, thinking=thinking, provenance=provenance,
                 project_id=project_status.get("project_id", ""),
                 skill_catalog_prompt=catalog,
+                session_compaction=user_session.get("compaction"),
                 paper_reasoning_budget_tokens=reading_options.get("paper_reasoning_budget_tokens"))
 
             yield _sse({"type": "generation_provenance", "generation_provenance": provenance.snapshot()})
@@ -5792,9 +6158,17 @@ async def stream_chat_response(
         except (asyncio.CancelledError, GeneratorExit):
             _save_stopped_reply(store, session_id, pieces, [thinking_out], sources, scoped_paper, workflow_refs,
                                 generation_request["user_fingerprint"], memory_status, project_status, rstat, provenance,
-                                question=message, tool_trace=list(tool_trace.values()), tool_fallback=tool_fallback)
+                                question=message, tool_trace=list(tool_trace.values()), tool_fallback=tool_fallback,
+                                web_search_record=recorded_web_search)
             raise
     thinking = thinking_out
+    t_stream_end = time.time()
+    if trace_recorder.has("cli_process"):
+        _tok = (usage or {}).get("output_tokens") if (usage or {}).get("available") is not False else None
+        _cli_sum = error or (f"已完成（{_tok} tok）" if _tok is not None else "已完成")
+        yield _sse(trace_recorder.finish("cli_process", status="error" if error else "ok", summary=_cli_sum))
+    for _rem_ev in trace_recorder.finish_running(status="error" if error else "ok"):
+        yield _sse(_rem_ev)
 
     # 5) 先保存完整回复；客户端若在 perf 后断开，历史仍保留已完成正文。
     extra = {"sources": sources} if sources else {}
@@ -5803,8 +6177,17 @@ async def stream_chat_response(
     extra['research_project'] = project_status
     if tool_trace:
         extra["tool_trace"] = list(tool_trace.values())
+    if recorded_web_search and record_external:
+        extra["web_search"] = recorded_web_search
+    if _llm_flag("record_file_context", True):
+        file_records = _build_file_records(list(tool_trace.values()), sources)
+        if file_records:
+            extra["file_records"] = file_records
     if latest_agent_todos is not None:
         extra["agent_todos"] = latest_agent_todos
+    if isinstance(usage, dict) and usage.get("available") is not False:
+        if any(int(usage.get(k) or 0) > 0 for k in ("input_tokens", "output_tokens", "total_tokens")):
+            extra["usage"] = dict(usage)
     if tool_fallback:
         extra["tool_fallback"] = tool_fallback
     notice = local_search_notice(rstat)
@@ -5812,6 +6195,11 @@ async def stream_chat_response(
         extra["local_search"] = notice
     if workflow_refs:
         extra["workflows"] = workflow_refs
+    exec_trace = trace_recorder.to_list()
+    if exec_trace:
+        extra["execution_trace"] = exec_trace
+    elapsed_ms = int((time.time() - t0) * 1000)
+    extra["duration_ms"] = elapsed_ms
     extra["citation_audit"] = _citation_audit("".join(pieces) if error else reply, sources, question=question, scoped=bool(scoped_paper) or query_scoped)
     if error:
         extra.update(generation_status=failure_state(error, bool("".join(pieces).strip() or thinking_out)),
@@ -5844,7 +6232,8 @@ async def stream_chat_response(
         if not error or "".join(pieces).strip():
             yield _sse({"type": "perf", **compute_perf(
                 t_send=t0, t_llm_req=t_llm_req, t_first=t_first,
-                t_end=time.time(), usage=usage, chars=len("".join(pieces) if error else reply))})
+                t_end=t_stream_end or time.time(), usage=usage,
+                chars=len("".join(pieces) if error else reply), text_chunks=text_chunks)})
     except Exception as e:  # noqa: BLE001
         # 计时出不了问题就不该让整条回答挂掉
         print(f"[chat] 性能数字生成失败（忽略）: {type(e).__name__}: {e}")
@@ -5858,7 +6247,9 @@ async def stream_chat_response(
         "session": final_session,
         "generation_provenance": provenance.snapshot(),
         **({"tool_fallback": tool_fallback} if tool_fallback else {}),
-        "elapsed_ms": int((time.time() - t0) * 1000),
+        **({"execution_trace": exec_trace} if exec_trace else {}),
+        "elapsed_ms": elapsed_ms,
+        "duration_ms": elapsed_ms,
     })
 
 
@@ -6329,12 +6720,9 @@ def register_chat_routes(app) -> None:
             return {"status": "error", "error": "会话不存在"}
 
         try:
-            from agents.context_budget import count_tokens
+            from core.harness.compaction import measure_session_context
         except Exception:
-            count_tokens = lambda t: max(1, len(str(t)) // 4)  # noqa: E731
-
-        msgs = session.get("messages") or []
-        total = sum(count_tokens(str(m.get("content") or "")) for m in msgs)
+            measure_session_context = None  # type: ignore[assignment]
 
         llm = None
         configured = 0
@@ -6368,6 +6756,23 @@ def register_chat_routes(app) -> None:
         limit = resolve_context_limit(probed, configured, user_configured, model_name)
         max_tokens = limit["max_tokens"]
 
+        if measure_session_context is not None:
+            secrets = (getattr(llm, "llm_api_key", ""),) if llm is not None else ()
+            meter = measure_session_context(
+                session,
+                max_tokens=max_tokens,
+                max_tokens_source=limit["max_tokens_source"],
+                max_tokens_note=limit["max_tokens_note"],
+                known_secrets=secrets,
+            )
+            return {"status": "ok", **meter}
+
+        try:
+            from agents.context_budget import count_tokens
+        except Exception:
+            count_tokens = lambda t: max(1, len(str(t)) // 4)  # noqa: E731
+        msgs = session.get("messages") or []
+        total = sum(count_tokens(str(m.get("content") or "")) for m in msgs)
         return {
             "status": "ok",
             "token_count": total,
@@ -6377,6 +6782,35 @@ def register_chat_routes(app) -> None:
             "max_tokens_source": limit["max_tokens_source"],
             "max_tokens_note": limit["max_tokens_note"],
         }
+
+    from fastapi import Depends, HTTPException
+    from app.backend.security import require_local_origin
+
+    @app.post("/api/chat/sessions/{session_id}/compact", dependencies=[Depends(require_local_origin)])
+    async def compact_session_endpoint(session_id: str, body: dict = None):
+        """手动触发会话非破坏性上下文压缩（保留原始消息，生成检查点）。"""
+        payload = body or {}
+        focus = str(payload.get("focus") or "").strip()[:300]
+        try:
+            keep_recent = max(1, min(20, int(payload.get("keep_recent") or 4)))
+        except (TypeError, ValueError):
+            keep_recent = 4
+        res = await asyncio.to_thread(
+            compact_session_context, session_id,
+            focus=focus, trigger="manual", keep_recent=keep_recent,
+        )
+        if res.get("status") == "error" and res.get("session") is None:
+            raise HTTPException(404, res.get("error") or "会话不存在")
+        return res
+
+    @app.delete("/api/chat/sessions/{session_id}/compact", dependencies=[Depends(require_local_origin)])
+    async def clear_session_compaction_endpoint(session_id: str):
+        """恢复完整上下文视图（仅移除激活压缩检查点，不删历史消息）。"""
+        updated = await asyncio.to_thread(get_store().clear_compaction, session_id)
+        if updated is None:
+            raise HTTPException(404, "会话不存在")
+        _invalidate_cli_sticky_session(session_id)
+        return {"status": "ok", "session": updated}
 
     @app.post("/api/chat/context")
     async def set_chat_context(body: dict):

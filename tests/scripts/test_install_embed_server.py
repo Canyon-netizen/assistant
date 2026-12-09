@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""`scripts/install_embed_server.py` 的判据。
+"""`scripts/ops/install_embed_server.py` 的判据。
 
 ## 盯什么
 
@@ -35,7 +35,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-SCRIPT = ROOT / "scripts" / "install_embed_server.py"
+SCRIPT = ROOT / "scripts" / "ops" / "install_embed_server.py"
 
 
 def _mod():

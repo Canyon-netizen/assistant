@@ -22,12 +22,19 @@ from typing import Literal
 from uuid import uuid4
 
 from core import paper_scoring, paths
-from core.file_io import atomic_json_write
-
-try:
-    import fcntl
-except ImportError:
-    fcntl = None
+from core.io_utils import atomic_json_write, file_lock, read_json_object as _read_object
+from core.quota.iterative_research import DEFAULT_TRENDING_CONCEPTS
+from core.quota.schedule import (
+    DEFAULT_NIGHTLY_WINDOW,
+    MINIMAX_OFF_PEAK_DISCOUNT_WINDOW,
+    MINIMAX_OFF_PEAK_WINDOW,
+    format_active_window,
+    format_nightly_window,
+    is_in_hour_window,
+    resolve_active_hours,
+    validate_nightly_window,
+)
+from core.time_utils import parse_utc_datetime as _timestamp, utc_now as _now
 
 POOL_IDS = ("minimax_5h", "codex_weekly", "antigravity_gemini", "antigravity_other")
 POOL_PROVIDER_MAP: dict[str, str] = {
@@ -60,23 +67,6 @@ _POOL_DEFINITIONS = (
 )
 
 
-def _timestamp(value):
-    try:
-        if type(value) in (int, float) and math.isfinite(value):
-            return datetime.fromtimestamp(value, timezone.utc)
-        if isinstance(value, str):
-            dt = datetime.fromisoformat(value)
-            if dt.tzinfo is not None:
-                return dt.astimezone(timezone.utc)
-    except (ValueError, OSError, OverflowError):
-        pass
-    return None
-
-
-def _now():
-    return datetime.now(timezone.utc)
-
-
 def _seconds(reset, now):
     return (reset - now).total_seconds() if reset is not None else None
 
@@ -101,10 +91,10 @@ def default_state():
     }
     charter = {
         "allowed_project_ids": [],
-        "allow_codebase_audit": True,
-        "allow_four_part_backfill": True,
-        "allow_frontier_exploration": True,
-        "allow_ultra_dossiers": False,
+        "allow_codebase_audit": True, "allow_four_part_backfill": True,
+        "allow_frontier_exploration": True, "allow_ultra_dossiers": False,
+        "allow_iterative_research": True, "allow_trending_web_radar": True,
+        "trending_concepts": list(DEFAULT_TRENDING_CONCEPTS),
         "exploration_ratio_pct": 30,
         "redlines": [
             "探索性代码改动仅限隔离 git worktree，不得直接修改 main 分支",
@@ -113,10 +103,9 @@ def default_state():
             "所有探索产出必须收束为高信噪比决策提案卡，等待人工采纳",
         ],
         "custom_focus": "",
-        "nightly_ingest_enabled": True,
-        "nightly_ingest_window": "19-23",
-        "nightly_ingest_max_papers": 24,
-        "updated_at": _now().isoformat(),
+        "nightly_ingest_enabled": True, "nightly_ingest_window": DEFAULT_NIGHTLY_WINDOW,
+        "nightly_ingest_max_papers": 24, "minimax_off_peak_only": True,
+        "minimax_active_hours": MINIMAX_OFF_PEAK_WINDOW, "updated_at": _now().isoformat(),
     }
     return dict(pools=pools, charter=charter, tasks=[], proposals=[])
 
@@ -127,10 +116,7 @@ def _data_dir(data_dir):
 
 @contextmanager
 def _file_lock(path):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with _LOCK, path.open("a+b") as lock:
-        if fcntl is not None:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+    with file_lock(path, thread_lock=_LOCK):
         yield
 
 
@@ -207,14 +193,6 @@ def _quota_locations(quota_dir=None, data_dir=None):
         yield path.parent if path.name == "STATE.json" and not path.is_dir() else path
 
 
-def _read_object(path):
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-        return value if isinstance(value, dict) else {}
-    except (OSError, ValueError, RecursionError):
-        return {}
-
-
 def _minimax_state(quota_dir=None, data_dir=None):
     locations = list(_quota_locations(quota_dir, data_dir))
     for work_dir in locations:
@@ -256,23 +234,26 @@ def pid_alive(pid):
         return False
 
 
-def validate_nightly_window(value: str) -> str:
-    if not isinstance(value, str) or not re.fullmatch(
-        r"(?:[01]?[0-9]|2[0-3])-(?:[01]?[0-9]|2[0-3])", value.strip(),
-    ):
-        raise ValueError("夜间专窗时段须为 0-23 小时范围，例如 19-23")
-    start, end = map(int, value.strip().split("-"))
-    return f"{start}-{end}"
-
-
-def format_nightly_window(window: str | None, enabled: bool = True) -> str:
-    if not enabled:
-        return "已关闭"
+def _effective_minimax_active_policy(charter=None, data_dir=None) -> tuple[bool, str]:
+    if charter is None:
+        charter = _read_state(_data_dir(data_dir) / _STATE_FILE)["charter"]
+    enabled = bool(charter.get("minimax_off_peak_only", True))
     try:
-        start, end = map(int, validate_nightly_window(window or "19-23").split("-"))
+        window = validate_nightly_window(charter.get("minimax_active_hours", MINIMAX_OFF_PEAK_WINDOW))
     except ValueError:
-        return "19:00–23:59"
-    return f"{start:02d}:00–{end:02d}:59"
+        window = MINIMAX_OFF_PEAK_WINDOW
+    return enabled, window
+
+
+def minimax_schedule_fields(*, charter=None, data_dir=None):
+    enabled, window = _effective_minimax_active_policy(charter, data_dir)
+    return dict(
+        minimax_off_peak_only=enabled,
+        minimax_active_hours_raw=window,
+        minimax_active_hours=format_active_window(window, enabled),
+        minimax_in_off_peak=is_in_hour_window(MINIMAX_OFF_PEAK_DISCOUNT_WINDOW),
+        minimax_in_active_window=True if not enabled else is_in_hour_window(window),
+    )
 
 
 def _effective_nightly_policy(charter=None, data_dir=None) -> tuple[bool, str, int]:
@@ -280,9 +261,9 @@ def _effective_nightly_policy(charter=None, data_dir=None) -> tuple[bool, str, i
         charter = _read_state(_data_dir(data_dir) / _STATE_FILE)["charter"]
     enabled = bool(charter.get("nightly_ingest_enabled", True))
     try:
-        window = validate_nightly_window(charter.get("nightly_ingest_window", "19-23"))
+        window = validate_nightly_window(charter.get("nightly_ingest_window", DEFAULT_NIGHTLY_WINDOW))
     except ValueError:
-        window = "19-23"
+        window = DEFAULT_NIGHTLY_WINDOW
     limit = charter.get("nightly_ingest_max_papers", 24)
     if type(limit) is not int or not 1 <= limit <= 60:
         limit = 24
@@ -337,7 +318,14 @@ def probe_minimax_live(quota_dir=None, *, charter=None, data_dir=None):
     alive = pid_alive(pid)
     legacy_running = alive and phase != "STOPPED"
     exhausted = state.get("exhausted_models")
-    reached = phase == "WAITING_FOR_RESET" and state.get("completion_reason") == "quota_exhausted"
+    now_utc = _now()
+    reached = (
+        state.get("completion_reason") == "quota_exhausted"
+        and (
+            phase == "WAITING_FOR_RESET"
+            or (phase == "WAITING_OFF_PEAK" and reset is not None and now_utc < reset)
+        )
+    )
 
     harvester = _probe_harvester_minimax(data_dir) if quota_dir is None else None
     if harvester is not None:
@@ -367,7 +355,9 @@ def probe_minimax_live(quota_dir=None, *, charter=None, data_dir=None):
                 work_dir=harvester.get("work_dir", str(work_dir)),
                 nightly_ingest=_read_object(work_dir / "nightly_ingest_state.json") or None,
                 nightly_ingest_running=nightly_running, nightly_ingest_pid=nightly_pid,
+                next_active_at=None,
                 **nightly_policy_fields(charter=charter, data_dir=data_dir),
+                **minimax_schedule_fields(charter=charter, data_dir=data_dir),
             )
 
     return dict(source="minimax_state_json", available=bool(state), window_id=_count(state.get("window_id")),
@@ -375,6 +365,7 @@ def probe_minimax_live(quota_dir=None, *, charter=None, data_dir=None):
                 running=legacy_running,
                 window_started_at=started.isoformat() if started else None,
                 next_reset_at=reset.isoformat() if reset else None, seconds_to_reset=_seconds(reset, _now()),
+                next_active_at=state.get("next_active_at") if isinstance(state.get("next_active_at"), str) else None,
                 cache_hit_rate_pct=hit_rate, window_total_tokens=_count(stats.get("total_tokens")),
                 window_deliverables=_count(stats.get("deliverables_written")),
                 window_notes_written=_count(stats.get("notes_written")),
@@ -383,7 +374,8 @@ def probe_minimax_live(quota_dir=None, *, charter=None, data_dir=None):
                 used_pct=100.0 if reached else None, reached=reached, work_dir=str(work_dir),
                 nightly_ingest=_read_object(work_dir / "nightly_ingest_state.json") or None,
                 nightly_ingest_running=nightly_running, nightly_ingest_pid=nightly_pid,
-                **nightly_policy_fields(charter=charter, data_dir=data_dir))
+                **nightly_policy_fields(charter=charter, data_dir=data_dir),
+                **minimax_schedule_fields(charter=charter, data_dir=data_dir))
 
 
 def _readonly_db(path):
@@ -866,7 +858,7 @@ def build_flush_dispatch_plan(pool_id, state, projects):
 
 
 def _daemon_script():
-    return paths.resource_root() / "scripts" / "minimax_quota_daemon.py"
+    return paths.resource_root() / "scripts" / "quota" / "minimax_quota_daemon.py"
 
 
 def _daemon_script_supports_nightly() -> bool:
@@ -876,11 +868,21 @@ def _daemon_script_supports_nightly() -> bool:
         return True
 
 
+def _daemon_script_supports_active_hours() -> bool:
+    try:
+        return "--active-hours" in _daemon_script().read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return True
+
+
 def _daemon_command(out_dir, data_dir, cache_mode, workers, effort, *, charter=None):
     executable = "python3" if paths.is_frozen() else sys.executable
     command = [executable, "-u", str(_daemon_script()), "run", "--out-dir", str(out_dir),
                "--data-dir", str(data_dir), "--cache-mode", cache_mode, "--workers", str(workers),
                "--models", _MINIMAX_MODEL, "--effort", effort, "--probe-near-s", "60", "--probe-far-s", "300"]
+    if _daemon_script_supports_active_hours():
+        off_peak_only, active_hours = _effective_minimax_active_policy(charter, data_dir)
+        command.extend(["--active-hours", resolve_active_hours(off_peak_only, active_hours)])
     if _daemon_script_supports_nightly():
         enabled, window, limit = _effective_nightly_policy(charter, data_dir)
         command.extend(["--nightly-ingest-window", window if enabled else "off",
@@ -941,7 +943,7 @@ def _daemon_pid(pid):
 
 
 def _nightly_ingest_script() -> Path:
-    return paths.resource_root() / "scripts" / "nightly_paper_ingest.py"
+    return paths.resource_root() / "scripts" / "quota" / "nightly_paper_ingest.py"
 
 
 def _nightly_ingest_pid(pid) -> bool:
@@ -1052,9 +1054,14 @@ def control_minimax_daemon(action: Literal["start", "stop"], *, cache_mode="max_
 
             safe_workers = min(workers, 6)
             resolved_data = _data_dir(data_dir)
+            off_peak_only, active_hours = _effective_minimax_active_policy(data_dir=resolved_data)
             quota_harvester.upsert_profile(
                 "minimax_code",
-                {"workers": safe_workers, "effort": effort},
+                {
+                    "workers": safe_workers,
+                    "effort": effort,
+                    "active_hours": resolve_active_hours(off_peak_only, active_hours),
+                },
                 data_dir=resolved_data,
             )
             manager = quota_harvester.get_manager()
@@ -1225,6 +1232,8 @@ def minimax_autostart_in_scope(state):
     ignored = {
         "updated_at", "nightly_ingest_enabled", "nightly_ingest_window",
         "nightly_ingest_max_papers", "allow_ultra_dossiers",
+        "allow_iterative_research", "allow_trending_web_radar", "trending_concepts",
+        "minimax_off_peak_only", "minimax_active_hours",
     }
     return (all(charter[key] == value for key, value in baseline.items() if key not in ignored)
             and state["pools"]["minimax_5h"]["grant_tokens"] is None

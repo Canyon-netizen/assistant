@@ -75,10 +75,10 @@ WRITE_PATHS = [
     "db/arxiv_source.py",
     "db/indexer/incremental.py",
     "db/dpr_source.py",
-    "scripts/rechunk_fulltext.py",
-    "scripts/rechunk_sections.py",
-    "scripts/rebuild_sections.py",
-    "scripts/import_zotero_pdfs.py",
+    "scripts/papers/rechunk_fulltext.py",
+    "scripts/papers/rechunk_sections.py",
+    "scripts/papers/rebuild_sections.py",
+    "scripts/papers/import_zotero_pdfs.py",
 ]
 
 #: 写进 FTS 的那条 INSERT（`rowid` 可省 ⇒ 这就是没对齐的原因）。
@@ -353,10 +353,10 @@ def test_迁移脚本存在():
     ⚖ 「进了提交」由提交后的 `git show --name-only HEAD` 回读来验。
     """
     import subprocess
-    p = _ROOT / "scripts" / "align_fts_rowids.py"
-    assert p.exists(), "迁移脚本不在 scripts/align_fts_rowids.py"
+    p = _ROOT / "scripts" / "papers" / "align_fts_rowids.py"
+    assert p.exists(), "迁移脚本不在 scripts/papers/align_fts_rowids.py"
     r = subprocess.run(["git", "check-ignore", "-v",
-                        "scripts/align_fts_rowids.py"],
+                        "scripts/papers/align_fts_rowids.py"],
                        cwd=str(_ROOT), capture_output=True, text=True)
     assert r.returncode != 0, (
         "迁移脚本被 .gitignore 挡掉了 ⇒ 提交不了 ⇒ 用户拿不到：%s"
@@ -379,7 +379,7 @@ def test_迁移后对齐率百分之百(未对齐库):
         conn.close()
     assert bad0 > 0, "装置不成立：这个库本来就对齐了 ⇒ 测不到迁移"
     r = subprocess.run(
-        [sys.executable, str(_ROOT / "scripts" / "align_fts_rowids.py"),
+        [sys.executable, str(_ROOT / "scripts" / "papers" / "align_fts_rowids.py"),
          "--db", 未对齐库, "--no-backup"],
         cwd=str(_ROOT), capture_output=True, text=True)
     assert r.returncode == 0, "迁移脚本失败：%s%s" % (r.stdout[-2000:], r.stderr[-2000:])
@@ -407,7 +407,7 @@ def test_迁移后命中集合不变(未对齐库):
     assert bad0 > 0, "装置不成立：这个库本来就对齐了 ⇒ 测不到迁移"
     before = _全部命中(未对齐库, "attention")
     r = subprocess.run(
-        [sys.executable, str(_ROOT / "scripts" / "align_fts_rowids.py"),
+        [sys.executable, str(_ROOT / "scripts" / "papers" / "align_fts_rowids.py"),
          "--db", 未对齐库, "--no-backup"],
         cwd=str(_ROOT), capture_output=True, text=True)
     assert r.returncode == 0, r.stderr[-2000:]
@@ -428,7 +428,7 @@ def test_迁移后标记被写入(未对齐库):
         conn.close()
     assert bad0 > 0, "装置不成立：这个库本来就对齐了 ⇒ 测不到迁移"
     r = subprocess.run(
-        [sys.executable, str(_ROOT / "scripts" / "align_fts_rowids.py"),
+        [sys.executable, str(_ROOT / "scripts" / "papers" / "align_fts_rowids.py"),
          "--db", 未对齐库, "--no-backup"],
         cwd=str(_ROOT), capture_output=True, text=True)
     assert r.returncode == 0, r.stderr[-2000:]
@@ -447,7 +447,7 @@ def test_迁移脚本的dry_run不改库(未对齐库):
         conn.close()
     assert before > 0, "装置不成立：这个库本来就不对齐"
     r = subprocess.run(
-        [sys.executable, str(_ROOT / "scripts" / "align_fts_rowids.py"),
+        [sys.executable, str(_ROOT / "scripts" / "papers" / "align_fts_rowids.py"),
          "--db", 未对齐库, "--dry-run"],
         cwd=str(_ROOT), capture_output=True, text=True)
     assert r.returncode == 0, r.stderr[-2000:]

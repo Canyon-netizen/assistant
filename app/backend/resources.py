@@ -72,7 +72,7 @@ class ResourceScheduler:
                 headers={"Content-Type": "application/json"})
             urllib.request.urlopen(req, timeout=5)
         except Exception as _exc:
-            logger.debug("Ignored error in app/backend/resources.py:72: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
 
 
 SCHEDULER = ResourceScheduler()

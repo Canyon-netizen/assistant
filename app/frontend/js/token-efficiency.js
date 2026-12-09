@@ -14,9 +14,6 @@
     ['total_tokens', '总消耗'],
   ];
   const EMPTY_SUMMARY = '暂无调用数据，完成对话或任务后自动生成 Token 使用效率评估。';
-  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[char]);
   const list = value => Array.isArray(value) ? value : [];
   const number = (value, digits = 2) => value.toLocaleString('zh-CN', {maximumFractionDigits: digits});
   const metric = (value, unit = '', digits = 2) => Number.isFinite(value)

@@ -34,6 +34,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { getUtilExports } from './helpers/load-util.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -91,9 +92,10 @@ function loadChat() {
     documentElement: mkEl('html'),
   };
   const w = { document: fakeDocument, addEventListener() {}, location: { hash: '', href: 'http://x/', search: '' } };
-  const factory = new Function('window', 'document', 'fetch', 'console', 'localStorage',
+  const { escapeHtml, formatRelativeTime } = getUtilExports();
+  const factory = new Function('window', 'document', 'fetch', 'console', 'localStorage', 'escapeHtml', 'formatRelativeTime',
     `${src}\n;return window.Chat;`);
-  const Chat = factory(w, fakeDocument, undefined, console, undefined);
+  const Chat = factory(w, fakeDocument, undefined, console, undefined, escapeHtml, formatRelativeTime);
   if (!Chat) throw new Error('chat.js 没有挂出 window.Chat —— 判据装置失效');
   return { Chat, messages, allText };
 }
@@ -115,7 +117,7 @@ test('★ 落盘的 local_search 必须渲染出来（不是只存在数据里�
     local_search: {
       state: 'no_index',
       reason: '库是空的（0 个 chunk）',
-      hint: '重建索引：python3 scripts/ingest_dpr.py',
+      hint: '重建索引：python3 scripts/papers/ingest_dpr.py',
     },
   });
   has(out, '库是空的（0 个 chunk）',

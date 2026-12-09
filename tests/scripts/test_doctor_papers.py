@@ -1,4 +1,4 @@
-"""scripts/doctor_papers.py 的体检逻辑。
+"""scripts/papers/doctor_papers.py 的体检逻辑。
 
 锁住两个真实踩过的坑：
 
@@ -24,7 +24,7 @@ if str(_ROOT) not in sys.path:
 import importlib.util  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location(
-    "doctor_papers", _ROOT / "scripts" / "doctor_papers.py")
+    "doctor_papers", _ROOT / "scripts" / "papers" / "doctor_papers.py")
 doctor = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(doctor)
 
@@ -35,7 +35,7 @@ def test_db_stats_on_real_library():
     """真实库必须读得出规模（守卫：别把库改坏了）。
 
     ⚠ 2026-10-05 下限从 800 降到 700，**不是**为了让判据转绿 ——
-    是 `scripts/dedupe_versions.py` 经用户确认删掉了 48 篇**同论文旧版本**
+    是 `scripts/papers/dedupe_versions.py` 经用户确认删掉了 48 篇**同论文旧版本**
     （`2607.18597v1/v2/v3` 各存一份、检索时同一篇出现三遍），
     834 → 786 是**期望状态**。剩下的 700 仍比实际值高 86 篇，
     留的是「灾难性丢失」那部分余量（这条的意图从来不是钉具体值）。

@@ -9,7 +9,7 @@ class TestStatsmodelsOLS:
 
     def test_simple_ols(self):
         """Test simple linear regression."""
-        from skills import statsmodels_analysis
+        from skills.research import statsmodels_analysis
         if not statsmodels_analysis._STATSMODELS_AVAILABLE:
             pytest.skip("statsmodels not installed")
         result = statsmodels_analysis.run(
@@ -25,7 +25,7 @@ class TestStatsmodelsADF:
 
     def test_adf_white_noise(self):
         """White noise should be stationary."""
-        from skills import statsmodels_analysis
+        from skills.research import statsmodels_analysis
         if not statsmodels_analysis._STATSMODELS_AVAILABLE:
             pytest.skip("statsmodels not installed")
         import numpy as np
@@ -40,7 +40,7 @@ class TestStatsmodelsARIMA:
 
     def test_arima_forecast(self):
         """Test ARIMA forecasting."""
-        from skills import statsmodels_analysis
+        from skills.research import statsmodels_analysis
         if not statsmodels_analysis._STATSMODELS_AVAILABLE:
             pytest.skip("statsmodels not installed")
         import numpy as np
@@ -56,7 +56,7 @@ class TestStatsmodelsGracefulDegradation:
 
     def test_no_statsmodels_returns_error(self):
         """When statsmodels is not available, should return error."""
-        from skills import statsmodels_analysis
+        from skills.research import statsmodels_analysis
         orig = statsmodels_analysis._STATSMODELS_AVAILABLE
         try:
             statsmodels_analysis._STATSMODELS_AVAILABLE = False

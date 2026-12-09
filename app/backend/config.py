@@ -65,6 +65,7 @@ if HAS_PYDANTIC:
         skip_update_version: str = ""
         server_port: int = 7860
         auto_find_free_port: bool = False
+        chat_send_during_stream: str = "queue"   # queue / steer
 
     class LLMSettings(_BM):
         """LLM 设置 (A-023-1)。"""
@@ -106,12 +107,15 @@ if HAS_PYDANTIC:
         # ── 联网搜索（A-0xx）──────────────────────────────
         # 为什么不只靠环境变量：打包成 .app 之后用户没法方便地设 env，
         # 搜索源就会永远处于「没配置」状态。放进配置才能在设置面板里改。
-        web_search_enabled: bool = False   # 对话前是否先联网搜
+        web_search_enabled: bool = True    # 对话前是否先联网搜（默认开启）
         # 默认走 arXiv：唯一一个免 Key 且本机可达的源，装完就能用，不用先去注册。
         # 想搜网页再改成 auto / bocha（auto 也会先试 arXiv）。
         # auto / arxiv / openalex / crossref / academic_fusion / minimax_web /
         # bocha / duckduckgo / searxng / google_cse / bing
         web_search_provider: str = "arxiv"
+        web_search_include_blogs: bool = True   # 对话检索是否纳入本地已订阅科研博客缓存
+        record_external_sources: bool = True    # 是否将每轮联网/博客/外部网页来源随会话持久记录
+        record_file_context: bool = True        # 是否在会话中记录模型文件访问与资料引用留痕
         web_search_bocha_key: str = ""     # BOCHA_API_KEY（博查，国内可达）
         web_search_bing_key: str = ""      # BING_SEARCH_KEY（Bing 搜索 API 已于 2025-08-11 退役）
         web_search_cse_key: str = ""       # GOOGLE_CSE_KEY
@@ -164,6 +168,7 @@ else:
         skip_update_version: str = ""
         server_port: int = 7860
         auto_find_free_port: bool = False
+        chat_send_during_stream: str = "queue"
 
     @dataclass
     class LLMSettings:  # type: ignore
@@ -205,12 +210,15 @@ else:
         # ── 联网搜索（A-0xx）──────────────────────────────
         # 为什么不只靠环境变量：打包成 .app 之后用户没法方便地设 env，
         # 搜索源就会永远处于「没配置」状态。放进配置才能在设置面板里改。
-        web_search_enabled: bool = False   # 对话前是否先联网搜
+        web_search_enabled: bool = True    # 对话前是否先联网搜（默认开启）
         # 默认走 arXiv：唯一一个免 Key 且本机可达的源，装完就能用，不用先去注册。
         # 想搜网页再改成 auto / bocha（auto 也会先试 arXiv）。
         # auto / arxiv / openalex / crossref / academic_fusion / minimax_web /
         # bocha / duckduckgo / searxng / google_cse / bing
         web_search_provider: str = "arxiv"
+        web_search_include_blogs: bool = True   # 对话检索是否纳入本地已订阅科研博客缓存
+        record_external_sources: bool = True    # 是否将每轮联网/博客/外部网页来源随会话持久记录
+        record_file_context: bool = True        # 是否在会话中记录模型文件访问与资料引用留痕
         web_search_bocha_key: str = ""     # BOCHA_API_KEY（博查，国内可达）
         web_search_bing_key: str = ""      # BING_SEARCH_KEY（Bing 搜索 API 已于 2025-08-11 退役）
         web_search_cse_key: str = ""       # GOOGLE_CSE_KEY
@@ -363,6 +371,11 @@ def apply_flat_updates(payload):
             if not ok_auto:
                 raise ValueError("auto_find_free_port 必须为布尔值")
             payload = {**payload, "auto_find_free_port": coerced_auto}
+        if "chat_send_during_stream" in payload:
+            raw_send_mode = str(payload["chat_send_during_stream"] or "").strip().lower()
+            if raw_send_mode not in {"queue", "steer"}:
+                raise ValueError("chat_send_during_stream 必须为 queue 或 steer")
+            payload = {**payload, "chat_send_during_stream": raw_send_mode}
         candidate = copy.deepcopy(config)
         changes = []
         for key, value in payload.items():
@@ -438,7 +451,17 @@ MASKED_SECRET = "***"           # API Key 打码后的占位符
 # 导入时的类型语义表：类型不对但"可救"的值按此转换，救不回来的跳过
 _INT_FIELDS = frozenset({"max_tokens", "context_window", "server_port"})
 _FLOAT_FIELDS = frozenset({"temperature", "top_p"})
-_BOOL_FIELDS = frozenset({"auto_start", "minimize_to_tray", "auto_check_update", "auto_find_free_port"})
+_BOOL_FIELDS = frozenset({
+    "auto_start",
+    "minimize_to_tray",
+    "auto_check_update",
+    "auto_find_free_port",
+    "web_search_enabled",
+    "web_search_include_blogs",
+    "record_external_sources",
+    "record_file_context",
+    "thinking_enabled",
+})
 _SECRET_FIELDS = frozenset({
     "llm_api_key",
     "web_search_bocha_key",

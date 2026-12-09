@@ -7,8 +7,8 @@
 
 | | 做法 | 后果 |
 |---|---|---|
-| `scripts/doctor_papers.py::backup()` | `shutil.copy2(主文件)` → compact → `integrity_check` | **静悄悄丢数据** |
-| `scripts/align_fts_rowids.py` | 拷主文件 + `-wal` + `-shm`（三个文件、非原子） | 同上，且**从不自检** |
+| `scripts/papers/doctor_papers.py::backup()` | `shutil.copy2(主文件)` → compact → `integrity_check` | **静悄悄丢数据** |
+| `scripts/papers/align_fts_rowids.py` | 拷主文件 + `-wal` + `-shm`（三个文件、非原子） | 同上，且**从不自检** |
 
 ⚖⚖ **实测**：源库 5 行，其中 **2 行只在 `-wal` 里**（未 checkpoint）
 ⇒ 只拷主文件得到的备份 **只有 3 行**
@@ -55,8 +55,8 @@ if str(_ROOT) not in sys.path:
 
 from db.backup import make_verified_backup  # noqa: E402
 
-_MIG = _ROOT / "scripts" / "align_fts_rowids.py"
-_DOCTOR = _ROOT / "scripts" / "doctor_papers.py"
+_MIG = _ROOT / "scripts" / "papers" / "align_fts_rowids.py"
+_DOCTOR = _ROOT / "scripts" / "papers" / "doctor_papers.py"
 
 
 def _真调用了(path: Path, 函数名: str) -> bool:

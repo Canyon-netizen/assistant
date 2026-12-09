@@ -15,7 +15,7 @@
 """
 import pytest
 
-from scripts import tag_papers as t
+from scripts.papers import tag_papers as t
 
 
 def test_domain_maps_to_task_key():
@@ -253,7 +253,7 @@ def test_arxiv_bucket_is_not_a_backend_facet_dimension():
     """
     import re
     path = t.__file__
-    lib = (path.replace("scripts/tag_papers.py", "app/backend/library.py"))
+    lib = (path.replace("scripts/papers/tag_papers.py", "app/backend/library.py"))
     try:
         src = open(lib, encoding="utf-8").read()
     except OSError as e:                              # noqa: BLE001

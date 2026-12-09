@@ -1,7 +1,7 @@
 """Test latex_templates skill — index loading and listing."""
 import pytest
 from pathlib import Path
-from skills.latex_templates import load_index, find_templates, get_template, list_templates
+from skills.research.latex_templates import load_index, find_templates, get_template, list_templates
 
 
 class TestLoadIndex:

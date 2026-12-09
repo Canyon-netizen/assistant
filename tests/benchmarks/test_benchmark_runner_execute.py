@@ -6,7 +6,7 @@
 
 ## 缺陷（2026-10-07 实测）
 
-`skills/benchmark_runner.py` 的 execute 分支是：
+`skills/research/benchmark_runner.py` 的 execute 分支是：
 
     cmd = [python, "-m", "benchmarks.run_one",
            "--model", ..., "--task", ..., "--metrics", ...]
@@ -70,7 +70,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from skills import benchmark_runner as br  # noqa: E402
+from skills.research import benchmark_runner as br  # noqa: E402
 
 CONFIG = """\
 name: t

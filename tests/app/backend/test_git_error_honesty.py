@@ -2,7 +2,7 @@
 """`git clone` 失败不得把原始 stderr 直接给用户。
 
 ## 缺陷（2026-10-03，子 agent 报）
-`skills/code_reproduce.py::clone_repo` 原来：
+`skills/research/code_reproduce.py::clone_repo` 原来：
 
     return {"error": proc.stderr.strip()[-500:], ...}
 
@@ -62,7 +62,7 @@ UNKNOWN = ("Cloning into '/Users/someone/secret/place'...\n"
 
 
 def _f():
-    from skills.code_reproduce import _friendly_git_error
+    from skills.research.code_reproduce import _friendly_git_error
     return _friendly_git_error
 
 
@@ -169,7 +169,7 @@ def test_空stderr要给出可读说法而不是空串():
 
 def test_clone_repo必须调用映射器而不是原样返回stderr():
     import inspect
-    from skills.code_reproduce import clone_repo
+    from skills.research.code_reproduce import clone_repo
     src = inspect.getsource(clone_repo)
     assert "_friendly_git_error" in src, \
         "clone_repo 仍在原样返回 git 的 stderr"

@@ -10,7 +10,7 @@ import pytest
 
 from app.backend import library
 from core import directions
-from scripts import measure_direction_switch as measure
+from scripts.probes import measure_direction_switch as measure
 
 
 PROFILES = [

@@ -12,7 +12,7 @@
 
 ## 为什么必须钉住**真脚本**
 
-判据最后一条读 `scripts/backfill_embeddings.py` 的 **AST**，
+判据最后一条读 `scripts/papers/backfill_embeddings.py` 的 **AST**，
 断言备份调用是 `_snapshot_backup` 而不是 `shutil.copy2`。
 ⚠ 在测试里复刻一遍判据 = 常绿：把生产代码整个删掉，测试照样过。
 """
@@ -27,7 +27,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "scripts" / "backfill_embeddings.py"
+SCRIPT = ROOT / "scripts" / "papers" / "backfill_embeddings.py"
 
 
 def md5(p: Path) -> str:
@@ -100,7 +100,7 @@ def test_负对照_checkpoint后copy2不丢数据(tmp_path):
 
 
 def test_修好的_snapshot_backup_含WAL内容(tmp_path):
-    from scripts.backfill_embeddings import _snapshot_backup
+    from scripts.papers.backfill_embeddings import _snapshot_backup
     db, conn, n = make_wal_db(tmp_path)
     try:
         bk = tmp_path / "api.db"
@@ -111,7 +111,7 @@ def test_修好的_snapshot_backup_含WAL内容(tmp_path):
 
 
 def test_自证能拦空壳也能放过好备份(tmp_path):
-    from scripts.backfill_embeddings import _snapshot_backup, verify_backup_snapshot
+    from scripts.papers.backfill_embeddings import _snapshot_backup, verify_backup_snapshot
     db, conn, n = make_wal_db(tmp_path)
     try:
         bad = tmp_path / "bad.db"
@@ -135,7 +135,7 @@ def test_自证能抓行数比源少的备份(tmp_path):
     ⇒ **第三条是装饰品**，它坏掉没人知道。
     判别式：守卫有几道，判据就得有几道 —— 数一遍。
     """
-    from scripts.backfill_embeddings import _snapshot_backup, verify_backup_snapshot
+    from scripts.papers.backfill_embeddings import _snapshot_backup, verify_backup_snapshot
     db, conn, n = make_wal_db(tmp_path)
     try:
         bk = tmp_path / "good.db"
@@ -172,7 +172,7 @@ def test_死开关守卫_备份调用已不是copy2():
 @pytest.mark.parametrize("script", ["backfill_embeddings.py", "backfill_proceedings.py"])
 def test_两个回填脚本都不再用裸copy2(script):
     """⚠ 这是**变异守卫**：把任一脚本改回 `shutil.copy2`，本条必须转红。"""
-    tree = ast.parse((ROOT / "scripts" / script).read_text(encoding="utf-8"))
+    tree = ast.parse((ROOT / "scripts" / "papers" / script).read_text(encoding="utf-8"))
     bad = [ast.dump(n.func) for n in ast.walk(tree)
            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
            and n.func.attr in ("copy2", "copyfile")]
@@ -221,7 +221,7 @@ def test_这些脚本的备份不许再是裸copy2(script):
     ⚖ 顺带钉住**走的是哪条路** ⇒ 只说「不许 copy2」不够
     （可以换成 `copyfile` / `copy` / `os.link` ⇒ 病一模一样）。
     """
-    path = ROOT / "scripts" / script
+    path = ROOT / "scripts" / "papers" / script
     tree = ast.parse(path.read_text(encoding="utf-8"))
     bad = []
     for n in ast.walk(tree):
@@ -257,7 +257,7 @@ def test_这些脚本必须走可回滚备份那条路(script):
       `make_verified_backup`（`db.backup` · 底层）·
       `_snapshot_backup`（`backfill_embeddings` 自己的那份）
     """
-    tree = ast.parse((ROOT / "scripts" / script).read_text(encoding="utf-8"))
+    tree = ast.parse((ROOT / "scripts" / "papers" / script).read_text(encoding="utf-8"))
     入口 = {"safe_backup", "make_verified_backup", "_snapshot_backup"}
     called = set()
     for n in ast.walk(tree):
@@ -292,7 +292,7 @@ def test_脚本不许再教那条错的回滚命令(script):
       + 另 2 处「出问题就整体回退」提示）⇒ ⇒ 本轮全部改成
       `python3 -m db.backup --restore <备份> <库>`（**那条是真能跑的**）。
     """
-    src = (ROOT / "scripts" / script).read_text(encoding="utf-8")
+    src = (ROOT / "scripts" / "papers" / script).read_text(encoding="utf-8")
     for bad in ("回退：cp", "回滚：cp"):
         assert bad not in src, (
             "%s 还在教那条**退不回去**的回滚命令（%r）⇒ "
@@ -303,7 +303,7 @@ def test_可回滚备份只有一份实现():
     """⚖ 「同一个策略不许散在两处」—— 脚本那两份必须**转发**给 `db.backup`。
 
     ⚖⚠ **为什么这条值得单独钉**：
-      2026-10-23 实测：`scripts/backfill_embeddings.py` 里有**自己的一份**
+      2026-10-23 实测：`scripts/papers/backfill_embeddings.py` 里有**自己的一份**
       （`_snapshot_backup` + `verify_backup_snapshot`）
       ⇒ ⇒ 与 `db/backup.py` 是**同一个策略的两份实现**
       ⇒ ⇒ 本仓记过不止一次「同一个事实散在两处」的真实事故
@@ -312,7 +312,7 @@ def test_可回滚备份只有一份实现():
     ⚖ 判法（看**函数体**而不是全文）：转发的那份**不许**再碰 `sqlite3`
     ⇒ ⇒ 注释里提一句 sqlite 不算 ⇒ ⇒ 必须**真的**转发。
     """
-    src = (ROOT / "scripts" / "backfill_embeddings.py").read_text(encoding="utf-8")
+    src = (ROOT / "scripts" / "papers" / "backfill_embeddings.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
     for name in ("_snapshot_backup", "verify_backup_snapshot"):
         fn = next((n for n in ast.walk(tree)

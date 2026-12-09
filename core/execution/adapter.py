@@ -22,6 +22,7 @@ from core import cli_agents, custom_cli
 from core.file_io import atomic_json_write
 from core.paths import data_root
 from core.runtime_relay_client import redact_relay_secrets
+from core.time_utils import utc_now_iso as _now
 
 
 class _Serializable:
@@ -277,10 +278,6 @@ class ExecutorAdapter(ABC):
 
     @abstractmethod
     def execute(self, request: ExecutionRequest) -> ExecutionResult: ...
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _prompt(request: ExecutionRequest) -> str:

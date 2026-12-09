@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""`scripts/probe_body_coverage.py` 的判据。
+"""`scripts/probes/probe_body_coverage.py` 的判据。
 
 ## 为什么这个工具要有判据
 
@@ -34,7 +34,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-SCRIPT = ROOT / "scripts" / "probe_body_coverage.py"
+SCRIPT = ROOT / "scripts" / "probes" / "probe_body_coverage.py"
 
 
 def _mod():

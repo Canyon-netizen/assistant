@@ -61,6 +61,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..', '..', '..');
 const FRONT = join(HERE, '..');
@@ -138,7 +139,7 @@ function loadProactive(routes) {
     fetch: makeFetch(routes, calls),
     alert: (m) => toasts.push({ msg: String(m), kind: 'alert' }),
   };
-  vm.createContext(ctx);
+  ensureUtilInContext(vm.createContext(ctx));
   vm.runInContext(PROACTIVE_JS, ctx, { filename: 'js/proactive-client.js' });
   return { api: ctx.window.ProactiveClient, toasts, els, calls };
 }

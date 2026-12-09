@@ -5,7 +5,7 @@
 
 ## 变异目标分两个文件了
 
-2026-10-02 小节标题的正则从 `skills/paper_summarizer.py` 收敛到了
+2026-10-02 小节标题的正则从 `skills/research/paper_summarizer.py` 收敛到了
 `core/sections.py`（三份拷贝合成一份）。于是**模式类变异**必须打在
 `core/sections.py` 上，打在 paper_summarizer 里已经锚点失效 ——
 `assert old in text` 会直接报「锚点失效」，不会假装通过。
@@ -25,7 +25,7 @@ import sys
 import pytest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-PS_SRC = os.path.join(ROOT, "skills", "paper_summarizer.py")
+PS_SRC = os.path.join(ROOT, "skills", "research", "paper_summarizer.py")
 SEC_SRC = os.path.join(ROOT, "core", "sections.py")
 TMP = os.path.join(ROOT, ".cache", "probe", "mutant_cjk")
 

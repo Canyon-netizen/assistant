@@ -17,7 +17,7 @@
     → 每篇都带着 query_rewritten_from='大语言模型 检索增强生成'
 
 即：**改写器工作正常、论文真取回来了**，
-但 `skills/web_search.py:_arxiv` 拿**原始中文**去跑自己的相关性闸门，
+但 `skills/network/web_search.py:_arxiv` 拿**原始中文**去跑自己的相关性闸门，
 `state='no_terms'` → `raise` → 好结果全被扔掉，顺延到下一个源。
 
 同一个列表换成改写后的 query 判：`state='ok'`。
@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from skills import web_search as ws  # noqa: E402
+from skills.network import web_search as ws  # noqa: E402
 
 ZH_QUERY = "大语言模型 检索增强生成"
 EN_QUERY = "large language model retrieval-augmented generation"
@@ -59,7 +59,7 @@ def stub_zh_rewrite(monkeypatch):
 
     桩出来的论文带真实的 query_used —— 因为闸门要判的就是它。
     """
-    import skills.arxiv_search as arxiv
+    import skills.research.arxiv_search as arxiv
 
     seen = {}
 
@@ -75,7 +75,7 @@ def stub_zh_rewrite(monkeypatch):
 @pytest.fixture
 def stub_english(monkeypatch):
     """英文查询：论文**不带** query_used（没发生改写）。"""
-    import skills.arxiv_search as arxiv
+    import skills.research.arxiv_search as arxiv
 
     def fake_run(query=None, max_results=None, **kw):
         return [{"title": "English Paper %d" % i,
@@ -126,7 +126,7 @@ class TestEnglishNoRegression:
 
     def test_纯中文无英文词元且改写也没成功时仍然报错(self, monkeypatch):
         """术语表吃不下、又没有可用的英文残留时，必须响亮失败而不是放行。"""
-        import skills.arxiv_search as arxiv
+        import skills.research.arxiv_search as arxiv
         monkeypatch.setattr(
             arxiv, "run",
             lambda query=None, max_results=None, **kw: [
@@ -155,7 +155,7 @@ class TestRunLevel:
         两者严重程度不同，混起来会把「匹配得弱」说成「压根不匹配」。
         """
         # 让论文只含 1 个词元 → 闸门判 weak → 应给出提示
-        import skills.arxiv_search as arxiv
+        import skills.research.arxiv_search as arxiv
         monkeypatch.setattr(arxiv, "run", lambda query=None, max_results=None, **kw: [
             {"title": "Only Mentions RAG", "arxiv_id": "2604.00001",
              "arxiv_url": "https://arxiv.org/abs/2604.00001",

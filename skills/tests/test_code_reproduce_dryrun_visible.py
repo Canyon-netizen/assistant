@@ -30,7 +30,7 @@
 而 `run_repro` 是 `on_error: skip` 那一族的一步，
 `on_error` 只管异常、干跑不抛异常 ⇒ **没有任何一层说这件事**。
 
-同款实现见 `skills/benchmark_runner.py::_as_bool` ——
+同款实现见 `skills/research/benchmark_runner.py::_as_bool` ——
 那边三个开关（`validate_only` / `execute` / `dry_run`）已踩过同样的形态。
 
 ## 为什么判 partial 而不是 failed
@@ -41,7 +41,7 @@
 """
 import pytest
 
-from skills.code_reproduce import _as_bool, run, run_steps, build_steps
+from skills.research.code_reproduce import _as_bool, run, run_steps, build_steps
 from workflows.engine import _classify_result, _result_error_signals
 
 ENV = {"kind": "pip", "file": "requirements.txt",

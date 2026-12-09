@@ -20,7 +20,7 @@ python3 -m app.app                 # 桌面应用
 | 签名 | **ad-hoc 自签名** | 没有 Apple 公证，首次打开会被 Gatekeeper 拦 |
 | 体积 | 约 170MB | 含完整 Python 运行时，不需要另装 Python |
 | Bundle ID | `dev.assistant.research` | |
-| 版本 | `1.3.0` | |
+| 版本 | `2.0.0` | |
 
 **确认自己是 Apple Silicon**：左上角  → 关于本机 → 芯片是「Apple M 系列」即是。
 Intel Mac 暂时没有可用的构建（需要另一套 x86_64 的 Python 运行时才能打出来）。
@@ -89,7 +89,7 @@ codesign -dv "dist/Nexus.app"
 版本号），并验单文件没有超过 GitHub 的 100MB 硬限制：
 
 ```bash
-python3 scripts/check_release_artifact.py
+python3 scripts/release/check_release_artifact.py
 ```
 
 > 这道闸门不是形式。修复之前，PyInstaller 收到的是 Info.plist 的**路径字符串**
@@ -137,7 +137,7 @@ python3 scripts/check_release_artifact.py
 
 ```bash
 ./packaging/macos/build_app.sh --clean    # 约 2-5 分钟
-python3 scripts/check_release_artifact.py  # 必须通过
+python3 scripts/release/check_release_artifact.py  # 必须通过
 ```
 
 要求 Python 3.11：
@@ -173,6 +173,6 @@ make dmg
 ~/Library/Application Support/ResearchAssistant/
 ```
 
-所以如果你之前在项目根用 `python3 scripts/ingest_dpr.py` 导过论文，
+所以如果你之前在项目根用 `python3 scripts/papers/ingest_dpr.py` 导过论文，
 **那个库和 .app 读的不是同一个文件**。论文库为空时，界面会直接告诉你
 该往哪个确切路径导入（`/api/papers/stats` 的 `db_path` 字段就是干这个的）。

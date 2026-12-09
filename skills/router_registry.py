@@ -19,6 +19,7 @@ Usage:
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import inspect
 import json
 import sys
@@ -74,6 +75,18 @@ CATEGORY_MAP: Dict[str, str] = {
 
 # 默认分类
 DEFAULT_CATEGORY = "research"
+
+# 规范领域子包（与 CATEGORY_MAP 对齐）
+SKILL_DOMAINS: Tuple[str, ...] = (
+    "code",
+    "data",
+    "finance",
+    "math",
+    "media",
+    "network",
+    "office",
+    "research",
+)
 
 
 class SkillRouterRegistry:
@@ -232,7 +245,7 @@ class SkillRouterRegistry:
             from telemetry.skill_monitor import get_skill_monitor
             monitor = get_skill_monitor()
         except Exception as _exc:
-            logger.debug("Ignored error in skills/router_registry.py:230: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
 
         start_time = time.time()
         error_msg = None
@@ -376,19 +389,25 @@ class SkillRouterRegistry:
 
     # 不是 skill 的框架/基础设施模块
     _SKIP_MODULES = frozenset({
-        "router", "registry", "router_registry",
+        "router", "registry", "router_registry", "router_extensions",
         "c4_phase", "executor", "cli",
     })
 
-    def _yaml_metadata(self, module_name: str) -> Dict[str, Any]:
-        """读同目录的 `<module>.yaml`，取 name / description / input_schema 等。
+    def _yaml_metadata(self, module_name: str, domain: Optional[str] = None) -> Dict[str, Any]:
+        """读同目录（或领域子包）的 `<module>.yaml`，取 name / description / input_schema 等。
 
         之前每个 skill 的 metadata 都是各写各的、还常常是空的，前端斜杠命令
         面板只能硬编码 8 张卡。这里统一兜底：注册表里就有描述和入参 schema。
 
         读不到就返回空 dict —— 纯可选增强，缺 PyYAML 也不该让整个扫描失败。
         """
-        path = self.skills_dir / f"{module_name}.yaml"
+        candidates = []
+        if domain:
+            candidates.append(self.skills_dir / domain / f"{module_name}.yaml")
+        candidates.append(self.skills_dir / f"{module_name}.yaml")
+        if not domain:
+            candidates.extend(self.skills_dir / d / f"{module_name}.yaml" for d in SKILL_DOMAINS)
+        path = next((p for p in candidates if p.is_file()), candidates[0])
         try:
             import yaml
             with open(path, encoding="utf-8") as f:
@@ -397,7 +416,7 @@ class SkillRouterRegistry:
             return {}
         return data if isinstance(data, dict) else {}
 
-    def _register_module(self, module_name: str, mod: Any) -> List[str]:
+    def _register_module(self, module_name: str, mod: Any, domain: Optional[str] = None) -> List[str]:
         """注册一个模块，按三种约定依次尝试。
 
         1. ``register(router)`` —— 正统约定，可注册 0..N 个（如 loan.annuity）
@@ -412,7 +431,7 @@ class SkillRouterRegistry:
             实际注册进去的 skill 名列表
         """
         before = set(self._skills)
-        yaml_meta = self._yaml_metadata(module_name)
+        yaml_meta = self._yaml_metadata(module_name, domain=domain)
 
         def _commit(skill_name: str, run_fn: Callable,
                     extra: Optional[Dict[str, Any]] = None) -> None:
@@ -545,6 +564,8 @@ class SkillRouterRegistry:
         count = 0
         skills_path = self.skills_dir
 
+        is_default_dir = skills_path.resolve() == Path(__file__).resolve().parent
+
         for py_file in sorted(skills_path.glob("*.py")):
             if py_file.name.startswith("_"):
                 continue
@@ -553,7 +574,16 @@ class SkillRouterRegistry:
 
             module_name = py_file.stem
             try:
-                mod = importlib.import_module(f"skills.{module_name}")
+                if is_default_dir:
+                    mod = importlib.import_module(f"skills.{module_name}")
+                else:
+                    spec = importlib.util.spec_from_file_location(
+                        f"_skills_custom_{module_name}", py_file
+                    )
+                    if spec is None or spec.loader is None:
+                        raise ImportError(f"Cannot load spec for {py_file}")
+                    mod = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(mod)
                 names = self._register_module(module_name, mod)
             except Exception as e:
                 print(f"[router_registry] Failed to load {module_name}: "
@@ -567,6 +597,30 @@ class SkillRouterRegistry:
             else:
                 print(f"[router_registry] No runnable entry: {module_name}",
                       file=sys.stderr)
+
+        for domain in SKILL_DOMAINS:
+            dom_dir = skills_path / domain
+            if not dom_dir.is_dir():
+                continue
+            for py_file in sorted(dom_dir.glob("*.py")):
+                if py_file.name.startswith("_"):
+                    continue
+                module_name = py_file.stem
+                try:
+                    mod = importlib.import_module(f"skills.{domain}.{module_name}")
+                    names = self._register_module(module_name, mod, domain=domain)
+                except Exception as e:
+                    print(f"[router_registry] Failed to load {domain}.{module_name}: "
+                          f"{type(e).__name__}: {e}", file=sys.stderr)
+                    continue
+
+                if names:
+                    count += 1
+                    print(f"[router_registry] Registered: {domain}.{module_name} "
+                          f"→ {', '.join(names)}")
+                else:
+                    print(f"[router_registry] No runnable entry: {domain}.{module_name}",
+                          file=sys.stderr)
 
         if skills_path.resolve() == Path(__file__).resolve().parent:
             # 研究示例的界面说明与运行函数使用同一份定义。

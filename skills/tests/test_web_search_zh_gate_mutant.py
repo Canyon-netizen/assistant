@@ -20,7 +20,7 @@ import sys
 import pytest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-SRC = os.path.join(ROOT, "skills", "web_search.py")
+SRC = os.path.join(ROOT, "skills", "network", "web_search.py")
 TMP = os.path.join(ROOT, ".cache", "probe", "mutant_ws")
 
 ZH = "大语言模型 检索增强生成"
@@ -115,7 +115,7 @@ def source():
 
 
 def _run(mod, papers, query):
-    import skills.arxiv_search as arxiv
+    import skills.research.arxiv_search as arxiv
     orig = arxiv.run
     arxiv.run = lambda query=None, max_results=None, **kw: [dict(p) for p in papers]
     mod._ARXIV_CACHE.clear()

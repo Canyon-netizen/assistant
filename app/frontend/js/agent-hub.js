@@ -42,12 +42,6 @@
   const agentName = provider => label(AGENTS, provider);
   const softwareName = provider => label(SOFTWARE, provider);
 
-  function escapeHtml(value) {
-    return String(value ?? '').replace(/[&<>"']/g, char => ({
-      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-    }[char]));
-  }
-
   function formatRuntimeBadge(llmStatus, cliStatus, observationExpired = false) {
     const runtime = llmStatus?.runtime ?? llmStatus;
     const observed = clean(runtime?.provider) || clean(llmStatus?.configured_provider) ||
@@ -244,10 +238,7 @@
   let cliStatus, cliError = '', badge = formatRuntimeBadge(), runtimePopover, topbarSerial = 0, activating = false;
   const installedAgents = status => (Array.isArray(status?.agents) ? status.agents : [])
     .filter(agent => agent?.installed === true && Object.hasOwn(AGENTS, agent.provider));
-  const toast = (message, tone) => {
-    if (window.ResearchShell?.toast) window.ResearchShell.toast(message, tone);
-    else window.Chat?.toast?.(message, tone === 'error' ? 'warn' : tone);
-  };
+  const toast = (message, tone) => notifyToast(message, tone);
 
   function positionPopover() {
     const button = el('shell-runtime-pill');
@@ -1173,7 +1164,7 @@
   }
 
   window.AgentHub = {
-    escapeHtml, formatRuntimeBadge, formatTokenCount, buildHandoffPayload, renderAnalyticsHtml,
+    escapeHtml: value => escapeHtml(value), formatRuntimeBadge, formatTokenCount, buildHandoffPayload, renderAnalyticsHtml,
     mountTopbar, refreshTopbar, openStudio, openAnalytics,
   };
   bindRegistry();

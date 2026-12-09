@@ -151,7 +151,7 @@ def test_invalid_history_option_is_unreadable(setup):
 
 
 def report_result(setup):
-    from skills.report_generator import run
+    from skills.research.report_generator import run
     return run(action='generate',root=str(setup[4]))
 
 

@@ -7,8 +7,8 @@
 
 | | 做法 | 后果 |
 |---|---|---|
-| `scripts/doctor_papers.py::backup()` | `shutil.copy2(主文件)` → compact → `integrity_check` | **静悄悄丢数据** |
-| `scripts/align_fts_rowids.py` | `shutil.copy2(主文件)` + 拷 `-wal` + 拷 `-shm`（三个文件、非原子） | 同上，且**从不自检** |
+| `scripts/papers/doctor_papers.py::backup()` | `shutil.copy2(主文件)` → compact → `integrity_check` | **静悄悄丢数据** |
+| `scripts/papers/align_fts_rowids.py` | `shutil.copy2(主文件)` + 拷 `-wal` + 拷 `-shm`（三个文件、非原子） | 同上，且**从不自检** |
 
 ⚖⚖ **实测（最小复现）**：源库 5 行，其中 **2 行只在 `-wal` 里**（未 checkpoint）
 ⇒ 只拷主文件得到的备份 **只有 3 行**
@@ -471,7 +471,7 @@ def verify_backup_snapshot(db_path, bk_path,
     2. 备份能读到那张表（**这一条直接抓 copy2 的空壳**）
     3. 行数与源一致（内容没少）
 
-    ⚖⚠ **2026-10-23：这三条原先住在 `scripts/backfill_embeddings.py` 里**
+    ⚖⚠ **2026-10-23：这三条原先住在 `scripts/papers/backfill_embeddings.py` 里**
     ⇒ ⇒ 与 `db/backup.py` 是**同一个策略的两份实现** ⇒ ⇒ 将来必然漂
     ⇒ ⇒ **收成这一份**，脚本那边改成转发。
     """
@@ -502,7 +502,7 @@ def snapshot_backup(db_path, bk_path) -> None:
     """做一份**一致快照**（含 WAL 内容）；失败 ⇒ 抛异常。
 
     ⚖⚠ **这是 `db/backup.py` 的一份** —— 2026-10-23 之前
-    `scripts/backfill_embeddings.py` 有**自己的一份** ⇒ ⇒ 两份实现必然漂
+    `scripts/papers/backfill_embeddings.py` 有**自己的一份** ⇒ ⇒ 两份实现必然漂
     ⇒ ⇒ 收成这一份，脚本那边改成转发。
     """
     rec = make_verified_backup(Path(db_path), Path(bk_path), check="none")

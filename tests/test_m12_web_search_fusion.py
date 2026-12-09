@@ -8,8 +8,8 @@ from types import ModuleType
 
 import pytest
 
-from skills import academic_web_research as research
-from skills import web_search as ws
+from skills.research import academic_web_research as research
+from skills.network import web_search as ws
 
 
 def _row(title, url, source="", **metadata):

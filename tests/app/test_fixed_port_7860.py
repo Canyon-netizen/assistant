@@ -15,7 +15,7 @@ from app.backend import config as cfg_mod
 from app.backend.server import _resolve_port, _resolve_server_port_options
 from core import background_service as bg
 from core.background_service import PREFERRED_PORT
-import scripts.check_deps as check_deps
+import scripts.ops.check_deps as check_deps
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 

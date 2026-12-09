@@ -274,7 +274,7 @@ def _library_paper_count() -> Optional[int]:
 # ⚠⚠ **为什么是既有的那一个**（2026-10-21 查实）
 #
 #   `memory_store/arxiv_pull_state.json` **早就在**，写它的是**夜间任务**
-#   `scripts/arxiv_pull.py`（`install_arxiv_pull.py` 装 launchd 跑它），
+#   `scripts/papers/arxiv_pull.py`（`install_arxiv_pull.py` 装 launchd 跑它），
 #   既有契约是：
 #
 #       {"last_run": <epoch>, "last_ok": <epoch>, "last_ok_at": "YYYY-MM-DD HH:MM:SS",
@@ -282,9 +282,9 @@ def _library_paper_count() -> Optional[int]:
 #        "db": "<库路径>", "last_fulltext": {...}|None, "served_labels": [...]}
 #
 #   读它的既有消费方有**三个**（都不是我能改的）：
-#     · `scripts/arxiv_pull.py::_due_verdict`（**调度该不该跑**）
-#     · `scripts/install_arxiv_pull.py::cmd_status`（装 launchd 前的唯一入口）
-#     · `scripts/doctor_papers.py::_pull_state_health`（**日更有没有在跑**）
+#     · `scripts/papers/arxiv_pull.py::_due_verdict`（**调度该不该跑**）
+#     · `scripts/papers/install_arxiv_pull.py::cmd_status`（装 launchd 前的唯一入口）
+#     · `scripts/papers/doctor_papers.py::_pull_state_health`（**日更有没有在跑**）
 #
 #   ⇒ 我这一轮**第一版**想自己写一个同名文件 ⇒ **两个写入方写同一个文件**
 #     ⇒ 谁后写谁覆盖 ⇒ 真相分叉（而这三个消费方都只读那一个）。
@@ -300,8 +300,8 @@ def _library_paper_count() -> Optional[int]:
 #     整整 20 小时不拉任何东西（文件里 `last_result: ok`，看不出异常）。
 #     ⇒ 面板**只往默认库对应的那个状态文件**写；写到别的库上就**不写**。
 
-#: 状态文件名。⚠ 与 `scripts/arxiv_pull.py::_state_path`、
-#: `scripts/doctor_papers.py::_pull_state_health` **同一个**。
+#: 状态文件名。⚠ 与 `scripts/papers/arxiv_pull.py::_state_path`、
+#: `scripts/papers/doctor_papers.py::_pull_state_health` **同一个**。
 STATE_NAME = "arxiv_pull_state.json"
 
 #: ⚠ 面板这一轮写进状态文件的键见 `_persist_state()` 里的 `record` ——
@@ -318,7 +318,7 @@ STATE_NAME = "arxiv_pull_state.json"
 
 
 def state_path() -> Path:
-    """拉取状态文件。与 `scripts/arxiv_pull.py::_state_path` 同一处解析。"""
+    """拉取状态文件。与 `scripts/papers/arxiv_pull.py::_state_path` 同一处解析。"""
     return Path(data_root()) / STATE_NAME
 
 
@@ -396,7 +396,7 @@ def _last_run_view(st: Dict[str, Any], db_path: str = "",
       （夜间任务、面板、试跑都写它）⇒ 一次对着**别的库**的运行
       会把生产面板的「上次拉取」覆盖掉（实测：生产状态里记着一批
       写进临时库的 59 篇，而面板当时就显示那 59 篇）。
-      ⇒ 调度那一侧早就有这道闸（`scripts/arxiv_pull.py::_due_verdict`
+      ⇒ 调度那一侧早就有这道闸（`scripts/papers/arxiv_pull.py::_due_verdict`
       的 `other_db`）⇒ **这里用同一把尺子**（`core/pull_state.py`）。
       ⇒ ⛔ 不是「不显示」而是**照实说**：这份记录是另一个库的。
 
@@ -544,7 +544,7 @@ def _auto_tag_after_ingest(conn, ids):
     if not ids:
         return {"state": "skipped", "reason": "本轮没有论文入库"}
     try:
-        from scripts.tag_papers import apply_tags
+        from scripts.papers.tag_papers import apply_tags
     except Exception as exc:                 # noqa: BLE001 —— 打包版可能不带 scripts/
         return {"state": "unavailable",
                 "reason": "打标模块不可导入（可能未随应用打包）：%s"
@@ -748,7 +748,7 @@ def _seen_history_excluding(targets: Any) -> Optional[List[str]]:
     —— 那正是原 bug 的方向。失败不抛：调用方是扫描线程，抛出去会连累扫描。
     """
     try:
-        from skills import arxiv_daily as ad
+        from skills.research import arxiv_daily as ad
         data = ad._load(ad._config_path())
         hist = data.get("seen")
         if not isinstance(hist, dict):

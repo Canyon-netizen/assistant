@@ -1,6 +1,6 @@
 """Tests for compound_interest skill."""
 import pytest
-from skills import compound_interest
+from skills.finance import compound_interest
 
 
 class TestCompoundInterest:

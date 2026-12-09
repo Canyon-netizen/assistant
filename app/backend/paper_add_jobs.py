@@ -503,10 +503,14 @@ def dismiss(proposal_id: str):
 
 
 def register_paper_add_job_routes(app):
-    app.add_api_route('/api/paper-add/start', start, methods=['POST'])
+    from fastapi import Depends
+    from app.backend.security import require_local_origin
+
+    guard = [Depends(require_local_origin)]
+    app.add_api_route('/api/paper-add/start', start, methods=['POST'], dependencies=guard)
     app.add_api_route('/api/paper-add/jobs/{paper_id:path}', jobs, methods=['GET'])
-    app.add_api_route('/api/paper-add/retry', retry, methods=['POST'])
+    app.add_api_route('/api/paper-add/retry', retry, methods=['POST'], dependencies=guard)
     app.add_api_route('/api/paper-add/proposals', proposals, methods=['GET'])
     app.add_api_route('/api/paper-add/proposals/{proposal_id}', proposal, methods=['GET'])
-    app.add_api_route('/api/paper-add/proposals/{proposal_id}/confirm', confirm, methods=['POST'])
-    app.add_api_route('/api/paper-add/proposals/{proposal_id}/dismiss', dismiss, methods=['POST'])
+    app.add_api_route('/api/paper-add/proposals/{proposal_id}/confirm', confirm, methods=['POST'], dependencies=guard)
+    app.add_api_route('/api/paper-add/proposals/{proposal_id}/dismiss', dismiss, methods=['POST'], dependencies=guard)

@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from skills.code_reproduce import clone_repo, run
+from skills.research.code_reproduce import clone_repo, run
 from skills.tests.reproduction_repository_fixture import clone, git, source_repository
 
 

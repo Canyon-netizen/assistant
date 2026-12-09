@@ -148,7 +148,7 @@ def _serve_pid_on_lock_port(sock: socket.socket) -> None:
             if data.strip() == b"PID":
                 conn.sendall(f"PID {os.getpid()}\n".encode("utf-8"))
         except Exception as _exc:
-            logger.debug("Ignored error in app/app.py:151: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
         finally:
             try:
                 conn.close()
@@ -537,7 +537,7 @@ def _setup_runtime_logging() -> None:
               f"(pid={os.getpid()}) =====")
     except Exception as e:
         # 落不了盘就算了，不能因为日志失败把 app 搞挂
-        logger.debug("Ignored error in app/app.py:457: %s", e)
+        logger.debug("Ignored error in %s: %s", __name__, e)
 
 
 def _on_loaded(window, callback) -> None:
@@ -803,7 +803,7 @@ def _run_gui(port: int, webview, start_time: float) -> int:
                         }
                     """ % port)
                 except Exception as _exc:
-                    logger.debug("Ignored error in app/app.py:681: %s", _exc)
+                    logger.debug("Ignored error in %s: %s", __name__, _exc)
                 return
             elapsed = time.time() - start_time
             print(f"✓ 后端已启动: {main_url} (耗时: {elapsed:.1f}s)")
@@ -906,10 +906,25 @@ def main_background_service() -> int:
     return 0 if stop_event.is_set() else 1
 
 
-def main_dev() -> int:
+def main_dev(argv: list[str] | None = None) -> int:
     """开发模式：不弹窗，只起后端。访问 http://127.0.0.1:7860"""
+    args = list(sys.argv[1:] if argv is None else argv)
+    requested_port = PREFERRED_PORT
+    for i, token in enumerate(args):
+        if token.startswith("--port="):
+            requested_port = int(token.split("=", 1)[1])
+        elif token == "--port" and i + 1 < len(args):
+            requested_port = int(args[i + 1])
+
+    if is_frozen():
+        os.environ["APP_PORT"] = str(requested_port)
+        sys.argv = [sys.argv[0], "--port", str(requested_port)]
+        from app.backend.server import main as backend_main
+        backend_main()
+        return 0
+
     try:
-        port = _find_free_port(PREFERRED_PORT)
+        port = requested_port if ("--port" in args or any(a.startswith("--port=") for a in args)) else _find_free_port(PREFERRED_PORT)
     except (RuntimeError, ValueError) as exc:
         print(f"❌ {exc}", file=sys.stderr)
         return 1
@@ -937,7 +952,7 @@ def _show_simple_dialog(title: str, message: str) -> None:
                               width=500, height=300)
         return  # 让主循环弹；这里简单点直接用 alerting
     except Exception as _exc:
-        logger.debug("Ignored error in app/app.py:745: %s", _exc)
+        logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     # 2. 平台原生
     plat = sys.platform
@@ -964,8 +979,8 @@ if __name__ == "__main__":
     if "--verify-reading-bundle" in sys.argv:
         from app.bundle_verify import main as verify_bundle_main
         sys.exit(verify_bundle_main(sys.argv[1:]))
-    elif "--dev" in sys.argv:
-        sys.exit(main_dev())
+    elif "--dev" in sys.argv or "--backend-only" in sys.argv:
+        sys.exit(main_dev(sys.argv[1:]))
     elif "--background-service" in sys.argv:
         sys.exit(main_background_service())
     else:

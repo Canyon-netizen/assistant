@@ -25,10 +25,10 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parents[2]
 DB = _ROOT / "memory_store" / "papers.db"
 
-# ⚠ 「正文覆盖率」**只有一个定义**：`scripts/score_papers.py::_basis_of`。
+# ⚠ 「正文覆盖率」**只有一个定义**：`scripts/papers/score_papers.py::_basis_of`。
 #   本文件自己实现一份，就会像 2026-10-08 之前那样漂移成「有 chunk 率」，
 #   然后喊错。⇒ 宁可 import 私有名，也不要复制逻辑。
-from scripts.score_papers import _basis_of  # noqa: E402
+from scripts.papers.score_papers import _basis_of  # noqa: E402
 
 
 # ── 构造库：让「按 citation_count 排序」这件事真跑一遍 ──────────────

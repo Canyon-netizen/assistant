@@ -6,7 +6,7 @@
 #
 # ── 这个 bug 的形状（2026-10-07 实测，我自己的提交引进的）──
 #
-# `scripts/backfill_embeddings.py` 的 `--min-chars` 写着：
+# `scripts/papers/backfill_embeddings.py` 的 `--min-chars` 写着：
 #
 #     help="……重算是纯浪费（实测省 13%）。⚠ 短块的**已有向量原样留着**……"
 #
@@ -17,7 +17,7 @@
 #
 # 实测症状：
 #
-#     $ python -m scripts.backfill_embeddings --help
+#     $ python -m scripts.papers.backfill_embeddings --help
 #     ✗ 回填崩了（已落 receipt state=crashed）：ValueError: ...
 #
 # 触发面比看上去窄，这是**必须记下来的部分**：

@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 from unittest.mock import patch
 
-from skills.arxiv_search import (
+from skills.research.arxiv_search import (
     run,
     _parse_year,
     _filter_by_year,
@@ -170,7 +170,7 @@ class TestPapersToBibtex:
 
 
 class TestRunWithMock:
-    @patch("skills.arxiv_search._http_get")
+    @patch("skills.research.arxiv_search._http_get")
     def test_basic_search(self, mock_get):
         # Minimal arXiv API XML response
         mock_get.return_value = b"""<?xml version="1.0"?>
@@ -195,7 +195,7 @@ class TestRunWithMock:
         assert result[0]["title"] == "Test Paper Title"
         assert result[0]["arxiv_id"] == "2401.00001"
 
-    @patch("skills.arxiv_search._http_get")
+    @patch("skills.research.arxiv_search._http_get")
     def test_year_filter_applied(self, mock_get):
         mock_get.return_value = b"""<?xml version="1.0"?>
         <feed xmlns="http://www.w3.org/2005/Atom">
@@ -211,7 +211,7 @@ class TestRunWithMock:
         result = run(query="test", year_start=2023)
         assert len(result) == 0  # filtered out
 
-    @patch("skills.arxiv_search._http_get")
+    @patch("skills.research.arxiv_search._http_get")
     def test_max_results_clamped(self, mock_get):
         mock_get.return_value = b"""<?xml version="1.0"?>
         <feed xmlns="http://www.w3.org/2005/Atom"></feed>"""
@@ -219,7 +219,7 @@ class TestRunWithMock:
         # Should not raise; max clamped to 50
         assert isinstance(result, list)
 
-    @patch("skills.arxiv_search._http_get")
+    @patch("skills.research.arxiv_search._http_get")
     def test_export_bibtex(self, mock_get, tmp_path):
         mock_get.return_value = b"""<?xml version="1.0"?>
         <feed xmlns="http://www.w3.org/2005/Atom">
@@ -237,7 +237,7 @@ class TestRunWithMock:
         assert result.get("bibtex_path") == str(bib_path)
         assert bib_path.exists()
 
-    @patch("skills.arxiv_search._http_get")
+    @patch("skills.research.arxiv_search._http_get")
     def test_graceful_network_error(self, mock_get):
         mock_get.side_effect = Exception("network error")
         # run 函数在网络错误时会抛出异常

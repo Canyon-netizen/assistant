@@ -42,7 +42,7 @@ if str(ROOT) not in sys.path:
 
 from app.backend import chat as C          # noqa: E402
 from indexer import search as S            # noqa: E402
-from skills import arxiv_search as A       # noqa: E402
+from skills.research import arxiv_search as A  # noqa: E402
 
 
 # ── 合成库 ────────────────────────────────────────────────────────

@@ -42,7 +42,7 @@ MODULES_WITH_DEFAULT_DB = [
     ("indexer.search", "_DEFAULT_DB"),
     ("indexer.pipeline", "_DEFAULT_DB"),
     ("db.indexer.incremental", "DEFAULT_DB"),
-    ("scripts.ingest_dpr", "DEFAULT_DB"),
+    ("scripts.papers.ingest_dpr", "DEFAULT_DB"),
 ]
 
 
@@ -101,7 +101,7 @@ def test_设了环境变量时三者指向同一个库(tmp_path):
     code = (
         "import os; os.environ['ASSISTANT_DATA_DIR'] = %r\n"
         "import indexer.search as S, db.indexer.incremental as I\n"
-        "import scripts.ingest_dpr as D\n"
+        "import scripts.papers.ingest_dpr as D\n"
         "print(S._DEFAULT_DB); print(I.DEFAULT_DB); print(D.DEFAULT_DB)\n"
         % str(target)
     )

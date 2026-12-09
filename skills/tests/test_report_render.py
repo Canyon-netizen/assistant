@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from skills.report_generator import _table_markdown, load_outline, render_report
+from skills.research.report_generator import _table_markdown, load_outline, render_report
 
 
 # ─── Fixtures ──────────────────────────────────────────────────────────────────

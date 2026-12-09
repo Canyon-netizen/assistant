@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {Element, walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const projectsSource = readFileSync(new URL('../js/research-projects.js', import.meta.url), 'utf8');
 const minimaxSource = readFileSync(new URL('../js/project-minimax.js', import.meta.url), 'utf8');
 const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
@@ -31,7 +32,7 @@ test('课题工作台加载 project-minimax.js 并在 MiniMax 推进页展示进
   const project = {id: PID, title: '测试实验项目', objective: '研究目标', stage: 'experiment', status: 'active', revision: 1, tasks: []};
   const window = {setInterval: () => 1, clearInterval() {}, Chat: {toast() {}, setActivity() {}}, QuotaCommandCenter: {open() {}}};
 
-  const ctx = vm.createContext({
+  const ctx = ensureUtilInContext(vm.createContext({
     window, document: doc, console, AbortController, setTimeout, clearTimeout, Date, URLSearchParams,
     fetch: async (url, options = {}) => {
       calls.push({url, method: options.method || 'GET'});
@@ -69,7 +70,7 @@ test('课题工作台加载 project-minimax.js 并在 MiniMax 推进页展示进
       }
       return response({detail: 'unexpected ' + url}, 404);
     },
-  });
+  }));
 
   vm.runInContext(minimaxSource, ctx);
   vm.runInContext(projectsSource, ctx);

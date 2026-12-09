@@ -19,6 +19,7 @@
 import { readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { getUtilExports } from './helpers/load-util.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PAPERS_JS = join(HERE, '..', 'js', 'papers.js');
@@ -98,10 +99,11 @@ function fakeEl() {
 
 function loadPapers(fakeDocument = undefined) {
   const src = readFileSync(PAPERS_JS, 'utf8');
+  const { escapeHtml, notifyToast } = getUtilExports();
   const w = {};
-  const factory = new Function('window', 'document', 'fetch', 'console',
+  const factory = new Function('window', 'document', 'fetch', 'console', 'escapeHtml', 'notifyToast',
     `${src}\n;return window.Papers;`);
-  return factory(w, fakeDocument, undefined, console);
+  return factory(w, fakeDocument, undefined, console, escapeHtml, notifyToast);
 }
 
 function loadChat() {
@@ -118,9 +120,10 @@ function loadChat() {
   // chat.js 在顶层就调 window.addEventListener（全局快捷键），
   // 少这个方法整个文件都加载不起来。
   const w = { document: fakeDocument, addEventListener: () => {} };
-  const factory = new Function('window', 'document', 'fetch', 'console', 'localStorage',
+  const { escapeHtml, formatRelativeTime } = getUtilExports();
+  const factory = new Function('window', 'document', 'fetch', 'console', 'localStorage', 'escapeHtml', 'formatRelativeTime',
     `${src}\n;return window.Chat;`);
-  const Chat = factory(w, fakeDocument, undefined, console, undefined);
+  const Chat = factory(w, fakeDocument, undefined, console, undefined, escapeHtml, formatRelativeTime);
   if (!Chat) throw new Error('chat.js 没有挂出 window.Chat');
   return Chat;
 }

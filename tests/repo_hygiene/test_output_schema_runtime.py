@@ -81,7 +81,7 @@ class TestNumericIntegrate各模式:
 
     @staticmethod
     def _四种模式():
-        import skills.numeric_integrate as ni
+        import skills.math.numeric_integrate as ni
         return {
             "expression": ni.run(expression="x**2", lower="0", upper="1"),
             "samples": ni.run(mode="samples", x=[0, 1, 2, 3], y=[0, 1, 4, 9]),
@@ -131,13 +131,13 @@ class TestCitationNetwork各格式:
     准确的说法是「在那次运行里没返回」。用一次走不到目标代码的运行
     去证明「那行代码不产生该字段」，是不成立的。
 
-    `get_paper` 是从 `skills.semantic_scholar` 局部 import 的，
+    `get_paper` 是从 `skills.research.semantic_scholar` 局部 import 的，
     所以打桩要打在**那个模块**上，不是本模块。
     """
 
     @pytest.fixture
     def 打桩(self, monkeypatch):
-        import skills.semantic_scholar as s2
+        import skills.research.semantic_scholar as s2
 
         def _假get_paper(paper_id, *a, **k):
             return {"paperId": paper_id, "title": "Fake Paper %s" % paper_id,
@@ -154,7 +154,7 @@ class TestCitationNetwork各格式:
         monkeypatch.setattr(s2, "get_citations", _假cites)
 
     def _跑(self, fmt):
-        import skills.citation_network as cn
+        import skills.research.citation_network as cn
         return cn.run(seeds=["10.0000/seed"], depth=1, format=fmt)
 
     def test_打桩后真的取到了节点(self, 打桩):
@@ -170,7 +170,7 @@ class TestCitationNetwork各格式:
         # `error` 只在**失败路径**出现（成功时只有 errors，没有 error ——
         # 注释里写明了这个区分）。不跑一次失败路径，schema 里 error 就是
         # 「没兑现」，而它其实兑现得好好的。
-        import skills.semantic_scholar as s2
+        import skills.research.semantic_scholar as s2
 
         def _炸(*a, **k):
             raise RuntimeError("打桩：故意失败")

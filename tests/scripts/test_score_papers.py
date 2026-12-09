@@ -3,7 +3,7 @@
 
 ## 守的是什么
 
-`scripts/score_papers.py` 一旦上线，它产出的就是一个**会被当真的数字**。
+`scripts/papers/score_papers.py` 一旦上线，它产出的就是一个**会被当真的数字**。
 所以要钉住三条，否则会出现本项目反复治的那族：
 **界面完全正常、排序其实错位**。
 
@@ -25,7 +25,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from scripts.score_papers import (  # noqa: E402
+from scripts.papers.score_papers import (  # noqa: E402
     VENUE_WEIGHT, venue_evidence_level, score_paper, tag_match,
 )
 

@@ -16,16 +16,13 @@ from pathlib import Path
 from uuid import uuid4
 
 from core.paths import data_root
+from core.time_utils import utc_now_iso as _now
 from .models import (
     HARNESS_SCHEMA_VERSION, ExecutionHarnessConfig, HarnessSecurityError,
     HarnessValidationError, PermissionApprovalRequired, compute_harness_hash,
     compute_unified_diff, detect_permission_escalations, sanitize_execution_config,
     sanitize_workspace_config,
 )
-
-
-def _now():
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _dump(value):

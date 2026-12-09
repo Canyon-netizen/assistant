@@ -213,7 +213,7 @@ class RetryManager:
                         self.config.on_retry(attempt, e, delay)
                     except Exception as _exc:
                         # 回调失败不阻止重试
-                        logger.debug("Ignored error in agents/retry.py:212: %s", _exc)
+                        logger.debug("Ignored error in %s: %s", __name__, _exc)
 
                 if delay > 0:
                     await asyncio.sleep(delay)

@@ -317,7 +317,7 @@ class HealthChecker:
                 if out.returncode == 0:
                     version = out.stdout.strip().split("\n")[0]
             except Exception as _exc:
-                logger.debug("Ignored error in app/backend/health.py:317: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
             return {
                 "name": "Ollama 安装",
                 "status": "ok",

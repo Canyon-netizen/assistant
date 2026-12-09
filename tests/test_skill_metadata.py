@@ -25,7 +25,11 @@ if str(SKILLS_DIR) not in sys.path:
 # ⚠ 技能发现是**全仓唯一一份**（`tests/skill_discovery.py`）——
 #   这里曾经有第二份抄本（第三十三轮收拢：四份逐字相同的排除集 ⇒ 抄本之间必然漂）。
 #   ⛔ 别再往回抄；改那份唯一的地方。
-from tests.skill_discovery import REQUIRED_FIELDS, get_skill_modules  # noqa: E402
+from tests.skill_discovery import (  # noqa: E402
+    REQUIRED_FIELDS,
+    get_skill_file_path,
+    get_skill_modules,
+)
 
 
 def _reload_yaml_safe_load(stream):
@@ -44,8 +48,7 @@ def _reload_yaml_safe_load(stream):
 
 def get_yaml_path(skill_name: str) -> Path | None:
     """获取 skill 的 YAML 元数据文件路径。"""
-    yaml_path = SKILLS_DIR / f"{skill_name}.yaml"
-    return yaml_path if yaml_path.exists() else None
+    return get_skill_file_path(skill_name, ".yaml")
 
 
 # ─────────────────────────────────────────────────────────────────────────────

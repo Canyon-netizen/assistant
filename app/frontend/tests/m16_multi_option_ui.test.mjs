@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {Element} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const API = '/api/proposals';
 const XSS = '<img src=x onerror="alert(1)">';
 const SINGLE = 'single_model_diverse';
@@ -50,7 +51,7 @@ function harness(answer, draft = '如何设计消融实验？') {
   const calls = [], toasts = [], copied = [], inputEvents = [];
   input.addEventListener('input', event => inputEvents.push(event.bubbles));
   const window = {Chat: {currentSession: () => 'session-1'}, showToast: message => toasts.push(message)};
-  vm.runInNewContext(source, {
+  vm.runInContext(source, ensureUtilInContext({
     window, document, AbortController, Event, navigator: {clipboard: {writeText: async value => copied.push(value)}},
     fetch: async (url, init) => {
       const call = {url, method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : undefined, signal: init.signal};
@@ -58,7 +59,7 @@ function harness(answer, draft = '如何设计消融实验？') {
       const data = await answer(call);
       return {ok: true, status: 200, json: async () => structuredClone(data)};
     },
-  });
+  }));
   const el = id => document.getElementById('mo-' + id);
   const cards = () => el('options').querySelectorAll('.mo-card');
   const action = (node, name) => node.querySelectorAll('[data-mo-action]').find(item => item.dataset.moAction === name);

@@ -12,16 +12,13 @@ from threading import RLock
 
 from core.file_io import atomic_json_write
 from core.paths import data_root
+from core.time_utils import utc_now_iso as _now
 from .importers import read_safe
 from .schema import (AssetPackage, AssetConflictError, AssetSecurityError,
                      AssetValidationError, MAX_ASSET_BYTES, canonical_asset_hash, preflight_yaml_safe,
                      scan_asset_secrets, validate_asset_id)
 
 _LOCK = RLock()
-
-
-def _now():
-    return datetime.now(timezone.utc).isoformat()
 
 
 class AssetStore:
@@ -321,7 +318,7 @@ class AssetStore:
         asset.created_at = asset.created_at or asset.updated_at
         asset.content_sha256 = canonical_asset_hash(asdict(asset))
         data = asdict(asset)
-        if asset.files and len(json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8')) > MAX_ASSET_BYTES:
+        if len(json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8')) > MAX_ASSET_BYTES:
             raise AssetValidationError('技能包的存储内容超过 512 KiB')
         path = self._check_path(self._path(asset.kind, asset.asset_id))
         revision = self._check_path(self.root / '.revisions' / asset.asset_id / (asset.content_sha256 + '.json'))

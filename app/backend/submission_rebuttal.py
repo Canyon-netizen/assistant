@@ -24,7 +24,7 @@ from app.backend.research_projects import MAX_TASKS, ProjectConflict, ProjectSto
 from app.backend.tasks import TaskConflict, TaskStore
 from mcp_server.state import connect_state
 from reading.llm import clean_output
-from skills import citation_check
+from skills.research import citation_check
 
 DEFAULT_VENUE = "NeurIPS / ICLR / CVPR"
 MAX_FILE_BYTES = 500 * 1024

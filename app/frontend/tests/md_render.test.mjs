@@ -26,6 +26,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { UTIL_JS } from './helpers/load-util.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // MD_SRC 可以指到别处的 chat.js，用来验证用例本身有效：
@@ -262,7 +263,7 @@ function identifiersIn(code) {
 
 function loadMd() {
   const src = readFileSync(CHAT_JS, 'utf8');
-  const all = scanDefs(src);
+  const all = [...scanDefs(UTIL_JS), ...scanDefs(src)];
 
   // 逐个做语法体检：像 `function f(){ await x }`（原本是 async 的，抠出来丢了 async）
   // 这种抠坏了的片段直接丢掉，不要让一颗老鼠屎坏掉整个 eval 作用域。

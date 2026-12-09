@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import './helpers/mini-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const script = readFileSync(new URL('../js/files-index.js', import.meta.url), 'utf8');
 const statsResponse = {
   status: 'ok', papers: 137, with_fulltext: 42, chunks: 420, embedded: 395,
@@ -44,7 +45,7 @@ function harness({papers = [arxiv, blog, abstract], fetchList, fetchStats, fetch
 
   const calls = [];
   const actions = [];
-  const ctx = vm.createContext({
+  const ctx = ensureUtilInContext(vm.createContext({
     document, URLSearchParams, AbortController,
     fetch: async (url, {signal} = {}) => {
       const parsed = new URL(url, 'http://localhost');
@@ -68,7 +69,7 @@ function harness({papers = [arxiv, blog, abstract], fetchList, fetchStats, fetch
     Chat: {setActivity: view => actions.push(['view', view])},
     ReadingWorkbench: {openPaper: id => actions.push(['reading', id])},
     Papers: {openPaper: id => actions.push(['papers', id])},
-  });
+  }));
   ctx.window = ctx;
   vm.runInContext(script, ctx);
 

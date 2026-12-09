@@ -26,16 +26,9 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Receive, Scope, Send
 
-from core.file_io import atomic_json_write
+from core.io_utils import atomic_json_write, lock_file_handle as _file_lock
 from core.paths import data_root
-
-try:
-    import fcntl
-except ImportError:
-    import msvcrt
-    fcntl = None
-else:
-    msvcrt = None
+from core.time_utils import utc_now_iso as _now
 
 Section = Literal["abstract", "introduction", "related_work", "method", "experiments",
                   "limitations", "rebuttal"]
@@ -213,10 +206,6 @@ def _valid_id(value: str, *, empty: bool = False) -> str:
     return value
 
 
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
 def _read(path) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -231,25 +220,6 @@ def _read(path) -> dict:
 
 def _path():
     return data_root() / "paper_studio" / "manuscripts.json"
-
-
-@contextmanager
-def _file_lock(lock):
-    if fcntl is not None:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
-        return
-    # Windows 的字节范围锁需要一个固定字节，LK_LOCK 会重试忙锁。
-    if lock.seek(0, 2) == 0:
-        lock.write(b"\0")
-        lock.flush()
-    lock.seek(0)
-    msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
-    try:
-        yield
-    finally:
-        lock.seek(0)
-        msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 @contextmanager

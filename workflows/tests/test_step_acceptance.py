@@ -789,7 +789,7 @@ def test_bench一格没跑时判partial而不是ok(tmp_path):
       夹具只会证明「dict 里有 warnings 就会被判 partial」，
       证不了「run() 真会写出这句话」。后者才是会退化的那一半。
     """
-    import skills.benchmark_runner as br
+    import skills.research.benchmark_runner as br
 
     cfg = tmp_path / "b.yaml"
     cfg.write_text(
@@ -890,7 +890,7 @@ def test_死守卫理由1_citation_network零节点必判failed(monkeypatch):
     """实测依据：`total_failure = bool(failed_count or errors) and ok_count == 0`，
     且该分支**提前 return、不导出 mermaid**。⇒ ok_count==0 时步骤必 failed，
     验收不被求值 ⇒ `"mermaid"` 守卫是死的。"""
-    from skills import citation_network
+    from skills.research import citation_network
     # errors 的元素是 {type, message, …} 记录（_fmt_failures 会 rec.get），
     # 不是字符串 —— 早先写成 ["取不到"] 时它自己先崩了。
     monkeypatch.setattr(
@@ -905,7 +905,7 @@ def test_死守卫理由1_citation_network零节点必判failed(monkeypatch):
 def test_死守卫理由2_citation_check空文本必判failed():
     """实测：`citation_check.run(text="")` → `_not_checked()`，
     带 `error` 键 ⇒ failed ⇒ `"items_checked"` 守卫不被求值。"""
-    from skills import citation_check
+    from skills.research import citation_check
     res = citation_check.run(text="")
     assert "items_checked" not in res
     assert "error" in res
@@ -920,7 +920,7 @@ def test_死守卫理由3a_paper_review无LLM必判failed(monkeypatch):
 
     走真函数 + 强制失败的 LLM，不靠网络（真跑一次要等 urlopen 超时）。
     """
-    from skills import paper_review
+    from skills.research import paper_review
 
     def _boom(*a, **kw):
         raise RuntimeError("测试：没有可用的 LLM")
@@ -937,13 +937,13 @@ def test_死守卫理由3a_paper_review无LLM必判failed(monkeypatch):
 
 def test_死守卫理由3b_paper_review两次schema不过也必判failed(monkeypatch):
     """**另一条**降级路径：LLM 连得上，但两次生成的 JSON 都没过 schema 校验
-    （`skills/paper_review.py:330` 那个 return，`attempts: 2`）。
+    （`skills/research/paper_review.py:330` 那个 return，`attempts: 2`）。
 
     为什么必须单独一条：只覆盖 3a 时，3b 这条 return 完全没被看守 ——
     早先的变异 V7 就打在那儿，判据**全绿**，因为它压根没被执行到。
     「未判红」在这一例里的原因是**变异打在死代码上**，不是判据恒绿。
     """
-    from skills import paper_review
+    from skills.research import paper_review
 
     monkeypatch.setattr(paper_review, "_default_llm",
                         lambda: (lambda *a, **kw: "这不是 JSON"))
@@ -1067,7 +1067,7 @@ class TestRealTemplatesEndToEnd:
         ⇒ 给这一步加 `output_matches: '"valid": true'` 永远不会触发。
         这条判据存在的意义是：**哪天 `on_error: skip` 或引擎策略变了，
         这里会红**，提醒「现在那条守卫有牙齿了，可以加进模板」。"""
-        from skills import paper_review
+        from skills.research import paper_review
 
         def boom(*a, **k):
             raise RuntimeError("没有可用的 LLM")
@@ -1095,7 +1095,7 @@ class TestRealTemplatesEndToEnd:
         # ⇒ ⇒ 于是它一直"绿"。
         # ⚗ 这就是「恒绿不是绿」的另一面：一条**跑不到**的分支，
         # 无论它写得多错，都不会有人从运行结果里发现。
-        from skills import paper_review
+        from skills.research import paper_review
 
         r = _run_tpl("paper_deep_read",
                      {"paper_summarizer": {"title": "T", "authors": "A",
@@ -1124,7 +1124,7 @@ class TestRealTemplatesEndToEnd:
 
 class TestDeclaredIsNotEvaluated:
     def test_全部跳过时declared仍等于模板声明的条数(self, monkeypatch):
-        from skills import paper_review
+        from skills.research import paper_review
 
         def boom(*a, **k):
             raise RuntimeError("没有可用的 LLM")

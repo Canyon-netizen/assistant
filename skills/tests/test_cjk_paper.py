@@ -40,7 +40,7 @@ if str(ROOT) not in sys.path:
 
 fitz = pytest.importorskip("fitz", reason="本机没装 PyMuPDF，造不了真 PDF")
 
-from skills.paper_summarizer import (  # noqa: E402
+from skills.research.paper_summarizer import (  # noqa: E402
     _extract_abstract,
     _extract_authors_title,
     _is_date_line,
@@ -236,7 +236,7 @@ class TestCjkAbstract:
     def test_裁剪锚点是线索句而不是块首(self):
         """第一版从块首开始走、在第一个小节标题处停，结果线索句整个
         落在外面，321 字的整篇文档变成 source='none'。"""
-        from skills.paper_summarizer import _clip_around_cue
+        from skills.research.paper_summarizer import _clip_around_cue
         block = ("Title\nAuthor\n2026\nIntroduction\n"
                  "Dense retrieval replaced sparse matching in systems.\n"
                  "Related Work\nWe propose a novel approach worth reporting.")

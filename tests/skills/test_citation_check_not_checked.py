@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # tests/skills/test_citation_check_not_checked.py
 #
-# 被测对象：skills/citation_check.py 的输入守卫 + _not_checked
+# 被测对象：skills/research/citation_check.py 的输入守卫 + _not_checked
 #
 # 为什么钉：2026-10-01 真机跑 citation_audit 工作流，truth 步骤
 # （semantic_scholar）被限流跳过后，模板把 ${steps.truth.result.title}
@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from skills.citation_check import run  # noqa: E402
+from skills.research.citation_check import run  # noqa: E402
 
 
 # ────────── 没东西可查 ──────────

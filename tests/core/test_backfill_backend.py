@@ -1,4 +1,4 @@
-"""`scripts/backfill_embeddings.py` 的后端适配与失败粒度 —— 此前零覆盖。
+"""`scripts/papers/backfill_embeddings.py` 的后端适配与失败粒度 —— 此前零覆盖。
 
 ## 这次改的是什么
 
@@ -35,7 +35,7 @@ import pytest
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "scripts" / "backfill_embeddings.py"
+SCRIPT = ROOT / "scripts" / "papers" / "backfill_embeddings.py"
 
 
 @pytest.fixture()

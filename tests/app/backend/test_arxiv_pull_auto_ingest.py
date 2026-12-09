@@ -141,7 +141,7 @@ def test_扫描到的论文真的入库_且不被seen跳过(env, monkeypatch):
     _write_config(cfg, {"steering": [_HISTORICAL, _TARGET]})
 
     queries = []
-    monkeypatch.setattr("skills.arxiv_search.run",
+    monkeypatch.setattr("skills.research.arxiv_search.run",
                         _runner([_paper(_HISTORICAL), _paper(_TARGET)], queries),
                         raising=True)
 

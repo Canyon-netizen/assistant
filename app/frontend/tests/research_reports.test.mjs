@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source = readFileSync(new URL('../js/proactive-client.js', import.meta.url), 'utf8');
 const BASE = '/api/proactive';
 const REPORT = { status: 'ok', module_status: 'ok', date: '2026-10-09',
@@ -18,14 +19,14 @@ function harness(handler) {
     'proactive-items': { innerHTML: '' } };
   const listeners = new Map(), calls = [], toasts = [];
   const Chat = { toast: (msg, kind) => toasts.push({ msg, kind }) };
-  const context = vm.createContext({ console, window: { Chat, setInterval() {} }, Chat,
+  const context = ensureUtilInContext(vm.createContext({ console, window: { Chat, setInterval() {} }, Chat,
     alert() {}, document: { hidden: true,
       getElementById: id => els[id],
       addEventListener: (name, fn) => {
         if (!listeners.has(name)) listeners.set(name, []);
         listeners.get(name).push(fn);
       } },
-    fetch: async (url, opts = {}) => { calls.push({ url, opts }); return handler(url, opts); } });
+    fetch: async (url, opts = {}) => { calls.push({ url, opts }); return handler(url, opts); } }));
   vm.runInContext(source, context);
   for (const fn of listeners.get('DOMContentLoaded') || []) fn();
   const changeDate = (kind, value, history = false) => {

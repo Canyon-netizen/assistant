@@ -25,11 +25,11 @@
 ## ⚠⚠ 本文件钉的**第二个**东西：一个文件，一个真相
 
 `memory_store/arxiv_pull_state.json` **早就在**，写它的是**夜间任务**
-`scripts/arxiv_pull.py`，而读它的消费方有**三个**：
+`scripts/papers/arxiv_pull.py`，而读它的消费方有**三个**：
 
-    · scripts/arxiv_pull.py::_due_verdict      （**调度该不该跑**）
-    · scripts/install_arxiv_pull.py::cmd_status （装 launchd 前的唯一入口）
-    · scripts/doctor_papers.py::_pull_state_health（**日更有没有在跑**）
+    · scripts/papers/arxiv_pull.py::_due_verdict      （**调度该不该跑**）
+    · scripts/papers/install_arxiv_pull.py::cmd_status （装 launchd 前的唯一入口）
+    · scripts/papers/doctor_papers.py::_pull_state_health（**日更有没有在跑**）
 
 ⇒ 面板**也写这一个文件**（而不是另立一个同名文件 ⇒ 两个写入方 ⇒ 真相分叉），
   按**同一套键**、**读-改-写合并**写 ⇒ 那三个消费方一行都不用改。
@@ -117,7 +117,7 @@ def _default_db(api, tmp_path, monkeypatch):
 
 def test_落盘位置跟着data_root_不写死在仓库里(api):
     """⚠ 写死 `memory_store/…` 的话，打包版会写进 .app 里（升级即丢），
-    换机器也不跟着走 —— 与 `scripts/arxiv_pull.py::_state_path` 同一处解析。
+    换机器也不跟着走 —— 与 `scripts/papers/arxiv_pull.py::_state_path` 同一处解析。
 
     ⚠ **只扫代码**：注释里提到 `memory_store/` 是在解释「为什么不能写死」，
       那正是本文件 docstring 记过的那类坑（拿注释当代码 ⇒ 自己判红）。
@@ -131,7 +131,7 @@ def test_落盘位置跟着data_root_不写死在仓库里(api):
 def test_用的是既有那个状态文件的名字(api):
     """⚠⚠ **一个文件，一个真相**。
 
-    `memory_store/arxiv_pull_state.json` 是**夜间任务**（`scripts/arxiv_pull.py`）
+    `memory_store/arxiv_pull_state.json` 是**夜间任务**（`scripts/papers/arxiv_pull.py`）
     写的那一个，而它有**三个**读它的消费方
     （`_due_verdict` / `cmd_status` / `_pull_state_health`）⇒
     面板若另写一个同名但形状不同的文件 ⇒ 真相分叉。
@@ -149,7 +149,7 @@ def test_用的是既有那个状态文件的名字(api):
     assert paths_mod.data_path("arxiv_pull_state.json") == \
         paths_mod.data_root() / "arxiv_pull_state.json"
     # ④ 既有写入方用的也是这个名字
-    src = (ROOT / "scripts" / "arxiv_pull.py").read_text(encoding="utf-8")
+    src = (ROOT / "scripts" / "papers" / "arxiv_pull.py").read_text(encoding="utf-8")
     assert '"arxiv_pull_state.json"' in src, \
         "既有的写入方改名了？那面板这一侧必须跟着改"
 

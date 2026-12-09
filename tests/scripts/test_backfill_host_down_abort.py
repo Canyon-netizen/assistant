@@ -36,7 +36,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from scripts import backfill_proceedings as BP          # noqa: E402
+from scripts.papers import backfill_proceedings as BP          # noqa: E402
 
 N_PAPERS = 40
 

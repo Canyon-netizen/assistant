@@ -1,4 +1,4 @@
-"""D-031-1-safety-injection 测试用例。
+r"""D-031-1-safety-injection 测试用例。
 
 测试目标：`skills/router_extensions.py` 的 `InputValidator`（输入校验 / 可疑注入检测）
 

@@ -52,8 +52,8 @@ COMPONENTS = ("llm", "embedding", "network", "disk_ok", "memory_ok")
 #: **设计上不会被后台线程主动探测**的腿（2026-10-07）。
 #:
 #: `network` 为什么不主动探：
-#:   · 实测全仓有 **58 个文件**会出网（`skills/web_search.py`、
-#:     `db/arxiv_source.py`、`skills/arxiv_search.py` …），
+#:   · 实测全仓有 **58 个文件**会出网（`skills/network/web_search.py`、
+#:     `db/arxiv_source.py`、`skills/research/arxiv_search.py` …），
 #:     **没有单一入口**可以挂一个统一的「成功/失败」上报；
 #:   · 每 30 秒主动往外打一次，等于替用户消耗网络与对方的限流额度。
 #: ⇒ 所以它只能**被动**测：哪条出网操作真的成功了 / 失败了，
@@ -527,7 +527,7 @@ def background_probe(interval: float = 30.0) -> threading.Thread:
                 except Exception as _exc:
                     # ⚠ 探测线程**绝不能**因为一轮异常而死掉：
                     #   它死了就退回「什么都没测过」，而没人会发现。
-                    logger.debug("Ignored error in app/backend/degradation.py:525: %s", _exc)
+                    logger.debug("Ignored error in %s: %s", __name__, _exc)
                 # ⚠ 用 `stop.wait()` 而不是 `time.sleep()`：
                 #   sleep 让停止请求最多白等一个 interval（默认 30 秒）。
                 stop.wait(interval)

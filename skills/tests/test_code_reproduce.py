@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from skills.code_reproduce import detect_env, clone_repo, run
+from skills.research.code_reproduce import detect_env, clone_repo, run
 
 
 # ─── Env Detection ──────────────────────────────────────────────────────────────
@@ -60,7 +60,7 @@ class TestDetectEnv:
 
 class TestCloneRepo:
     def test_missing_git_returns_error(self):
-        with patch("skills.code_reproduce.shutil.which", return_value=False):
+        with patch("skills.research.code_reproduce.shutil.which", return_value=False):
             result = clone_repo("https://github.com/test/repo", "./dest")
             assert "error" in result
             assert "git" in result["error"].lower()
@@ -86,7 +86,7 @@ class TestCloneRepo:
             proc = subprocess.CompletedProcess(cmd, 0, stdout="hash123\n", stderr="")
             return proc
 
-        monkeypatch.setattr("skills.code_reproduce.subprocess.run", mock_run)
+        monkeypatch.setattr("skills.research.code_reproduce.subprocess.run", mock_run)
         result = clone_repo("https://github.com/test/repo", str(target))
         assert "clone" in called_args
         assert "https://github.com/test/repo" in called_args
@@ -95,7 +95,7 @@ class TestCloneRepo:
         def mock_run(*args, **kwargs):
             raise subprocess.TimeoutExpired("git", 300)
 
-        monkeypatch.setattr("skills.code_reproduce.subprocess.run", mock_run)
+        monkeypatch.setattr("skills.research.code_reproduce.subprocess.run", mock_run)
         result = clone_repo("https://github.com/test/repo", str(tmp_path / "dest"))
         assert "error" in result
         assert "超时" in result["error"]

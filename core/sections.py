@@ -7,7 +7,7 @@ r"""core.sections — 论文小节标题识别（**单一来源**）。
 | 位置 | 覆盖范围 | 后果 |
 |---|---|---|
 | `indexer/chunker.py` 的 `_SECTION_RE` | 只有 11 个英文词 | 中文论文 section 恒空；`?section=` 过滤对 PDF 全程失效 |
-| `skills/paper_summarizer.py` 的 `SECTION_PATTERNS` | 英文 + 中文 | （2026-10-02 才补上中文） |
+| `skills/research/paper_summarizer.py` 的 `SECTION_PATTERNS` | 英文 + 中文 | （2026-10-02 才补上中文） |
 | `app/backend/library.py` 的 `_SEC_HEAD_RE` | 只认 markdown `##` | 对 PDF 抽出的正文一节都命中不了 |
 
 三份都写着「章节标题判定」，于是修一份不会传导到另一份 ——
@@ -106,9 +106,9 @@ REFERENCE_SECTION_RE = re.compile(
 #: 「参考文献小节」的**粗筛**段名模式（SQL `LIKE` 用）。
 #:
 #: ⚠⚠ **这份表以前抄过三遍**（`indexer/search.py::_reference_chunk_ids`
-#:   · `scripts/backfill_embeddings.py::_COARSE_SECTION_LIKE` · 面板那一侧），
+#:   · `scripts/papers/backfill_embeddings.py::_COARSE_SECTION_LIKE` · 面板那一侧），
 #:   而「两处各写一套段名判据必然漂 —— 实测正是这么漂的」
-#:   （`scripts/backfill_embeddings.py` 的注释原话）。
+#:   （`scripts/papers/backfill_embeddings.py` 的注释原话）。
 #: ⇒ 现在**只有这一份** ⇒ 粗筛模式不许再抄。
 #:
 #: ⚖ **粗筛只是「少读」的那一层，不是判据** ⇒ 真判据是上面的
@@ -179,7 +179,7 @@ SECTION_PATTERNS = [
     #
     # 代价不是「占地方」，是**整块对检索不可见**，两处同时发生：
     #   - `indexer/search.py::_reference_chunk_ids` 把这些块从融合排名里删掉；
-    #   - `scripts/backfill_embeddings.py::NON_SEMANTIC_SECTIONS` 让它们没有向量。
+    #   - `scripts/papers/backfill_embeddings.py::NON_SEMANTIC_SECTIONS` 让它们没有向量。
     # 实测（真库，158 篇对照臂通过的样本）：References 块 4770 个里 **143 个
     # （3.0%）** 其实是正文，受影响论文 9/158（5.7%）。
     #
@@ -501,7 +501,7 @@ def iter_by_heading(text: str) -> List[Tuple[str, int, int]]:
     此前**从不调它** ⇒ 表格残留（`27.78%`）、坐标刻度（`∑` / `| {z }`）、
     耗时数字（`73.91 ms`）、抽取损坏（含 `\\x00-\\x1f`）全都直接变成了小节名。
 
-    实测代价（真库，`scripts/rebuild_sections.py` 的 dry-run 就能复现）：
+    实测代价（真库，`scripts/papers/rebuild_sections.py` 的 dry-run 就能复现）：
 
         正文块 51121 → 51121 · 小节名 11115 → 11115 · 闸判脏 1161 → 1161
 

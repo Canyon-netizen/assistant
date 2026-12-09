@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""`scripts/prune_merged_branches.py` 的行为守卫。
+"""`scripts/release/prune_merged_branches.py` 的行为守卫。
 
 ## 为什么这个脚本要配测试
 
@@ -39,7 +39,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts import prune_merged_branches as pmb  # noqa: E402
+from scripts.release import prune_merged_branches as pmb  # noqa: E402
 
 
 class FakeGit:
@@ -213,6 +213,6 @@ def test_删失败会被计为失败(wired):
 
 def test_脚本默认只读这件事写在docstring里():
     """⚖ 工具的契约要写在工具自己身上，而不是只写在调用者的记忆里。"""
-    doc = (ROOT / "scripts" / "prune_merged_branches.py").read_text(encoding="utf-8")
+    doc = (ROOT / "scripts" / "release" / "prune_merged_branches.py").read_text(encoding="utf-8")
     assert "默认只读" in doc, "docstring 必须写明「默认只读」"
     assert "--apply-unmerged" in doc and "--allow" in doc

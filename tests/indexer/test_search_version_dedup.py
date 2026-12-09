@@ -119,7 +119,7 @@ def test_去重后不足topk就照实给():
 #
 # 上面那 7 条全绿时，去重逻辑把「同篇不同版本」和「同篇不同 chunk」
 # 混成了一件事也看不出来 —— 因为它们的输入里**每篇恰好 1 块**。
-# 全文回填后 arXiv 论文平均 61 块/篇（`scripts/dryrun_fulltext_chunk.py` 实测），
+# 全文回填后 arXiv 论文平均 61 块/篇（`scripts/papers/dryrun_fulltext_chunk.py` 实测），
 # 一篇的 61 个块会被折成 1 条，top_k 里其余位子全被白扔。
 
 def test_同篇同版本的多个块_全部保留():

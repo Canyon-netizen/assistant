@@ -89,7 +89,7 @@ def test_actual_delivery_failures_preserve_available_content_and_never_fake_pack
         from workflows import engine
         monkeypatch.setattr(engine,'_save_step_output',lambda *a,**k:('','报告写盘失败'))
     if failure=='delivery_shape':
-        from skills import report_generator
+        from skills.research import report_generator
         original=report_generator.run
         def bad(**params):
             result=original(**params);result['report_delivery']=[];return result

@@ -28,8 +28,7 @@
   let filter = 'all', search = '';
   const metadata = new Map(), drafts = new Map(), writingShelf = new Set();
 
-  const esc = value => String(value ?? '').replace(/[&<>"']/g, c =>
-    ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+  const esc = value => escapeHtml(value);
   const list = value => Array.isArray(value) ? value : [];
   const has = (values, key) => Object.hasOwn(values, key);
   const paperPath = id => String(id).split('/').map(encodeURIComponent).join('/');

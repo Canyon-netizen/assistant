@@ -27,8 +27,8 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 TARGETS = [
-    _ROOT / "scripts" / "rechunk_fulltext.py",
-    _ROOT / "scripts" / "rechunk_sections.py",
+    _ROOT / "scripts" / "papers" / "rechunk_fulltext.py",
+    _ROOT / "scripts" / "papers" / "rechunk_sections.py",
 ]
 # 还要覆盖任何其它可能写出同样 SQL 的地方：全仓扫一遍。
 SCAN_ROOTS = [_ROOT / "scripts", _ROOT / "db", _ROOT / "indexer", _ROOT / "app"]

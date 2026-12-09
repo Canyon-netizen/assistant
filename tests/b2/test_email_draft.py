@@ -1,7 +1,7 @@
 """Tests for email_draft skill."""
 import pytest
 from unittest.mock import MagicMock
-from skills.email_draft import (
+from skills.office.email_draft import (
     EmailDraftInput,
     EmailDraftOutput,
     _draft_from_points,

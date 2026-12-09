@@ -9,7 +9,7 @@ from pathlib import Path
 def test_detect_distro():
     """测试 Linux 发行版检测。"""
     result = subprocess.run(
-        [sys.executable, "scripts/detect_distro.py", "--json"],
+        [sys.executable, "scripts/ops/detect_distro.py", "--json"],
         capture_output=True,
         text=True,
     )
@@ -24,7 +24,7 @@ def test_detect_distro():
 def test_version_check():
     """测试版本检查。"""
     result = subprocess.run(
-        [sys.executable, "scripts/version_check.py", "--current", "1.0.0", "--json"],
+        [sys.executable, "scripts/ops/version_check.py", "--current", "1.0.0", "--json"],
         capture_output=True,
         text=True,
     )
@@ -38,14 +38,14 @@ def test_version_check():
 def test_uninstall():
     """测试卸载脚本。"""
     # 检查脚本是否存在
-    script = Path("scripts/uninstall.py")
+    script = Path("scripts/ops/uninstall.py")
     assert script.exists(), "uninstall.py not found"
     print("[PASS] test_uninstall")
 
 
 def test_backup_restore():
     """测试备份恢复脚本。"""
-    script = Path("scripts/backup_restore.py")
+    script = Path("scripts/ops/backup_restore.py")
     assert script.exists(), "backup_restore.py not found"
     # 测试 --help
     result = subprocess.run(
@@ -59,7 +59,7 @@ def test_backup_restore():
 
 def test_check_deps():
     """测试依赖检查脚本。"""
-    script = Path("scripts/check_deps.py")
+    script = Path("scripts/ops/check_deps.py")
     assert script.exists(), "check_deps.py not found"
     # 测试 --help
     result = subprocess.run(
@@ -73,7 +73,7 @@ def test_check_deps():
 
 def test_migrate_config():
     """测试配置迁移脚本。"""
-    script = Path("scripts/migrate_config.py")
+    script = Path("scripts/ops/migrate_config.py")
     assert script.exists(), "migrate_config.py not found"
     # 测试 --help
     result = subprocess.run(
@@ -148,12 +148,12 @@ def test_i18n():
 def test_scripts_executable():
     """测试 Python 脚本可执行。"""
     py_scripts = [
-        "scripts/detect_distro.py",
-        "scripts/version_check.py",
-        "scripts/uninstall.py",
-        "scripts/backup_restore.py",
-        "scripts/check_deps.py",
-        "scripts/migrate_config.py",
+        "scripts/ops/detect_distro.py",
+        "scripts/ops/version_check.py",
+        "scripts/ops/uninstall.py",
+        "scripts/ops/backup_restore.py",
+        "scripts/ops/check_deps.py",
+        "scripts/ops/migrate_config.py",
     ]
     for s in py_scripts:
         path = Path(s)

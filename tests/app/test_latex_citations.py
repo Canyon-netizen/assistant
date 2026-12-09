@@ -33,11 +33,11 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.extract_latex_source import (  # noqa: E402
+from scripts.papers.extract_latex_source import (  # noqa: E402
     _format_bibliography,
     postprocess_md,
 )
-from scripts.latex_preprocess import _resolve_citations, preprocess  # noqa: E402
+from scripts.papers.latex_preprocess import _resolve_citations, preprocess  # noqa: E402
 
 BIB = (r"\begin{thebibliography}{00}" "\n"
        r"\bibitem{b1}" "\n" "Lighthill 1955." "\n"

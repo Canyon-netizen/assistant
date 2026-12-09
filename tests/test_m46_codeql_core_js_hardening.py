@@ -99,7 +99,7 @@ def test_variant_sha256_bucket():
     ('https://[bad', 'unknown'),
 ])
 def test_sources_matches_hostname_only(url, expected):
-    from scripts.probe_abstract_sources import _sources
+    from scripts.probes.probe_abstract_sources import _sources
     with sqlite3.connect(':memory:') as conn:
         conn.execute('CREATE TABLE papers (url TEXT, source TEXT)')
         conn.execute('INSERT INTO papers VALUES (?, ?)', (url, 'official_proceedings'))

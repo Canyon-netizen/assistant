@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {Element,walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const read=name=>readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8');
 const response=(data,status=200)=>({ok:status>=200&&status<300,status,json:async()=>structuredClone(data)});
 const deferred=()=>{let resolve;const promise=new Promise(r=>{resolve=r;});return {promise,resolve};};
@@ -41,7 +42,7 @@ function harness(override=()=>null) {
       return response({papers:[],total:0,notes:[],status:'ok'});
     }};
   window.window=window;window.self=window;window.globalThis=window;
-  const context=vm.createContext(window);
+  const context=ensureUtilInContext(vm.createContext(window));
   for(const name of ['paper-notes','paper-feedback','papers'])vm.runInContext(read(name),context,{filename:name+'.js'});
   const mount=window.PaperFeedback.mount;
   window.PaperFeedback.mount=(host,opts)=>{mounts.push({host,opts});return mount(host,opts);};

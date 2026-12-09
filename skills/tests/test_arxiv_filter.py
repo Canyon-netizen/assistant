@@ -1,6 +1,6 @@
 """pytest tests for arxiv_search year filter (B-001-1)."""
 import pytest
-from skills.arxiv_search import _filter_by_year, _parse_year
+from skills.research.arxiv_search import _filter_by_year, _parse_year
 
 
 class TestParseYear:
@@ -98,10 +98,10 @@ class TestRunReversedRange:
 
     def test_reversed_range_raises(self):
         from unittest.mock import patch
-        from skills.arxiv_search import run
+        from skills.research.arxiv_search import run
 
         # Mock the HTTP layer — we only care about the parameter validation
-        with patch("skills.arxiv_search._http_get", return_value=b"""<?xml version="1.0"?>
+        with patch("skills.research.arxiv_search._http_get", return_value=b"""<?xml version="1.0"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
 </feed>
 """):

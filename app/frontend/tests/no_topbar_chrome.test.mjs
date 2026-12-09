@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {Element} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const index = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const sidebar = index.match(/<aside id="activity"[^>]*>[\s\S]*?<\/aside>/)?.[0] || '';
 
@@ -79,7 +80,7 @@ function harness() {
 
   const handlers = new Element('window');
   const storage = new Map([['ra_chat_history_open_v1', 'false']]);
-  const context = vm.createContext({
+  const context = ensureUtilInContext(vm.createContext({
     document, console, AbortController, setTimeout, clearTimeout,
     setInterval: () => 1, clearInterval() {},
     navigator: {userAgent: 'Macintosh', platform: 'MacIntel'},
@@ -97,7 +98,7 @@ function harness() {
       setItem: (key, value) => storage.set(key, value),
     },
     fetch: async () => ({ok: true, json: async () => ({sessions: []})}),
-  });
+  }));
   context.window = context;
   const load = name => vm.runInContext(
     readFileSync(new URL(`../js/${name}.js`, import.meta.url), 'utf8'), context, {filename: name + '.js'});

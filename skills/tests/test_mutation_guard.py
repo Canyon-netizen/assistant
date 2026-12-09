@@ -24,9 +24,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 _SRC = {
-    "pdf_parser": ROOT / "skills" / "pdf_parser.py",
-    "paper_review": ROOT / "skills" / "paper_review.py",
-    "semantic_scholar": ROOT / "skills" / "semantic_scholar.py",
+    "pdf_parser": ROOT / "skills" / "research" / "pdf_parser.py",
+    "paper_review": ROOT / "skills" / "research" / "paper_review.py",
+    "semantic_scholar": ROOT / "skills" / "research" / "semantic_scholar.py",
 }
 _BAK = {k: v.with_suffix(".py.mutationbak") for k, v in _SRC.items()}
 

@@ -2,7 +2,7 @@
 
 ## 它守的是一个真实事故（2026-10-06）
 
-`scripts/reextract_pdfs.py` 的替换闸原来**只比字符数**。于是把一篇论文的
+`scripts/papers/reextract_pdfs.py` 的替换闸原来**只比字符数**。于是把一篇论文的
 LaTeX 源版本换成了 PDF 直抽版本：
 
 | 候选 | 字符 | 公式 | 标题 | 表格行 |

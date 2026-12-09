@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`STANDARD_WORDS` 收放宏的判据（2026-10-06 新增）。
+r"""`STANDARD_WORDS` 收放宏的判据（2026-10-06 新增）。
 
 ## 守的是哪个失败
 
@@ -25,7 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from scripts.latex_preprocess import STANDARD_WORDS, preprocess  # noqa: E402
+from scripts.papers.latex_preprocess import STANDARD_WORDS, preprocess  # noqa: E402
 
 TABLE = set(STANDARD_WORDS.split())
 

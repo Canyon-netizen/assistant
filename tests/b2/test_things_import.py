@@ -3,7 +3,7 @@ import pytest
 import json
 import tempfile
 from pathlib import Path
-from skills.things_import import (
+from skills.office.things_import import (
     ThingsImportInput,
     ThingsImportOutput,
     parse_markdown,

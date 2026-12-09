@@ -73,7 +73,7 @@ def test_canvas_saved_definition_executes_real_skills_and_dependency(tmp_path):
     DefinitionStore(tmp_path).save('lab_canvas', rendered)
     class Registry:
         def call(self, name, **kwargs):
-            from skills.unit_convert import run
+            from skills.math.unit_convert import run
             assert name == 'unit_convert'
             return run(**kwargs)
     result = run_workflow(DefinitionStore(tmp_path).execution_path('lab_canvas'), registry=Registry())

@@ -40,7 +40,7 @@ function escapeHtml(text) {
  * @param {{type?: 'info'|'success'|'error'|'warn', duration?: number}} [opts]
  */
 function showToast(message, opts) {
-  const options = opts || {};
+  const options = typeof opts === 'string' ? { type: opts } : (opts || {});
   const type = options.type || 'info';
   const duration = typeof options.duration === 'number' ? options.duration : 2400;
 
@@ -95,6 +95,8 @@ function showToast(message, opts) {
   }, duration);
 }
 
+var _builtinShowToast = showToast;
+
 /**
  * 读一个 CSS 变量的当前值（图表/画布类代码可能用到）
  */
@@ -139,7 +141,7 @@ function cssVar(name, fallback) {
  * @param {number} [ms]        超时毫秒；不传用 opts.timeout，再不传 30000
  * @returns {Promise<{ok:boolean,data:any,error:string|null,timedOut:boolean,httpStatus:number}>}
  */
-const DEFAULT_FETCH_TIMEOUT_MS = 30000;
+var DEFAULT_FETCH_TIMEOUT_MS = 30000;
 
 async function fetchWithTimeout(url, init, ms) {
   const o = init || {};
@@ -189,4 +191,158 @@ async function fetchWithTimeout(url, init, ms) {
             : raw),
     };
   }
+}
+
+/**
+ * 统一轻提示分发器：按页面宿主优先级路由（ResearchShell.toast -> Chat.toast -> window.showToast / 内置 toast）。
+ *
+ * @param {string} message
+ * @param {string|{
+ *   type?: string,
+ *   tone?: string,
+ *   prefer?: 'shell'|'chat',
+ *   chatTone?: string,
+ *   fallbackAlert?: boolean,
+ *   logPrefix?: string,
+ *   duration?: number,
+ * }} [toneOrOpts]
+ */
+function notifyToast(message, toneOrOpts) {
+  const root = typeof window !== 'undefined' ? window : globalThis;
+  const isObj = !!toneOrOpts && typeof toneOrOpts === 'object';
+  const opts = isObj ? toneOrOpts : {};
+  const explicitTone = typeof toneOrOpts === 'string'
+    ? toneOrOpts
+    : (opts.tone !== undefined ? opts.tone : opts.type);
+  const prefer = opts.prefer || 'shell';
+
+  const callShell = () => {
+    if (typeof root.ResearchShell?.toast !== 'function') return false;
+    if (explicitTone === undefined) root.ResearchShell.toast(message);
+    else root.ResearchShell.toast(message, explicitTone);
+    return true;
+  };
+
+  const callChat = () => {
+    if (typeof root.Chat?.toast !== 'function') return false;
+    const chatKind = opts.chatTone !== undefined
+      ? opts.chatTone
+      : (explicitTone === 'error' && prefer !== 'chat' ? 'warn' : explicitTone);
+    if (opts.logPrefix) {
+      try {
+        if (chatKind !== undefined) root.Chat.toast(message, chatKind);
+        else root.Chat.toast(message);
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+    if (chatKind !== undefined) root.Chat.toast(message, chatKind);
+    else root.Chat.toast(message);
+    return true;
+  };
+
+  if (prefer === 'chat') {
+    if (callChat()) return;
+    if (callShell()) return;
+  } else {
+    if (callShell()) return;
+    if (callChat()) return;
+  }
+
+  if (opts.fallbackAlert && typeof root.alert === 'function') {
+    root.alert(message);
+    return;
+  }
+  if (opts.logPrefix) {
+    if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+      console.warn(opts.logPrefix, message);
+    }
+    return;
+  }
+  const showArgs = isObj ? opts : (explicitTone ? { type: explicitTone } : undefined);
+  if (typeof root.showToast === 'function' && root.showToast !== _builtinShowToast) {
+    if (showArgs !== undefined) root.showToast(message, showArgs);
+    else root.showToast(message);
+    return;
+  }
+  if (typeof document !== 'undefined' && document.body && typeof document.createElement === 'function') {
+    showToast(message, showArgs);
+  }
+}
+
+/**
+ * 相对时间格式化（用于会话列表等）。
+ */
+function formatRelativeTime(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const diff = (new Date() - d) / 1000;
+  if (diff < 60) return '刚刚';
+  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+  if (diff < 86400 * 7) return `${Math.floor(diff / 86400)} 天前`;
+  return d.toLocaleDateString();
+}
+
+/**
+ * 统一时间戳格式化（支持秒级 epoch 与日期字符串）。
+ *
+ * @param {number|string|Date|null|undefined} value
+ * @param {{
+ *   fallback?: string,
+ *   locale?: string,
+ *   format?: 'locale'|'ymdhm',
+ *   hour12?: boolean,
+ *   passthroughString?: boolean,
+ *   requirePositive?: boolean,
+ * }} [opts]
+ */
+function formatTimestamp(value, opts) {
+  const options = opts || {};
+  const fallback = options.fallback !== undefined ? options.fallback : '';
+  if (options.passthroughString && typeof value === 'string') return value;
+
+  let date = null;
+  if (typeof value === 'number') {
+    if (Number.isFinite(value) && (!options.requirePositive || value > 0)) {
+      date = new Date(value * 1000);
+    }
+  } else if (value != null && !options.passthroughString) {
+    date = new Date(value);
+  }
+
+  if (!date || !Number.isFinite(date.getTime())) {
+    return options.passthroughString ? (value ?? fallback) : fallback;
+  }
+  if (options.format === 'ymdhm') {
+    const pad = n => String(n).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+  if (options.locale || options.hour12 !== undefined) {
+    return date.toLocaleString(
+      options.locale,
+      options.hour12 === undefined ? undefined : { hour12: options.hour12 },
+    );
+  }
+  return date.toLocaleString();
+}
+
+if (typeof window !== 'undefined') {
+  window.escapeHtml = escapeHtml;
+  window.showToast = showToast;
+  window.notifyToast = notifyToast;
+  window.cssVar = cssVar;
+  window.fetchWithTimeout = fetchWithTimeout;
+  window.formatRelativeTime = formatRelativeTime;
+  window.formatTimestamp = formatTimestamp;
+  window.RAUtil = {
+    escapeHtml,
+    showToast,
+    notifyToast,
+    cssVar,
+    fetchWithTimeout,
+    formatRelativeTime,
+    formatTimestamp,
+  };
 }

@@ -146,7 +146,7 @@ def test_调度_那个库不在了也不改时钟_那是面板与体检的事(tm
     ⚖ 「那个库不见了」**照实说**的地方是**面板 ③ 与体检**（见下面两条判据）。
     ⚖⚠ 把「该由谁说」钉住 ⇒ 免得下一个会话又把它塞回调度层。
     """
-    from scripts import arxiv_pull as ap
+    from scripts.papers import arxiv_pull as ap
 
     gone = tmp_path / "papers.db"           # ⚠ **故意不创建**
     st = {"db": str(gone), "last_ok": time.time(), "last_result": "ok"}
@@ -157,7 +157,7 @@ def test_调度_那个库不在了也不改时钟_那是面板与体检的事(tm
 
 def test_调度_另一个库时该跑(tmp_path: Path) -> None:
     """⚖ 2026-10-07 踩死过的那条必须还在。"""
-    from scripts import arxiv_pull as ap
+    from scripts.papers import arxiv_pull as ap
 
     st = {"db": "/other/papers.db", "last_ok": time.time(), "last_result": "ok"}
     due, _age, kind, _reason = ap._due_verdict(st, "/x/papers.db", 20.0)
@@ -175,7 +175,7 @@ def test_体检_另一个库时明说且照常判漏跑(tmp_path: Path, monkeypa
         test_T7_端到端_失败运行不能把漏跑检测变绿`（它的夹具里状态记的库
         也**不是**当前这个库）要求 `stale is True`。
     """
-    import scripts.doctor_papers as dp
+    import scripts.papers.doctor_papers as dp
 
     cur = tmp_path / "papers.db"
     cur.write_text("x", encoding="utf-8")
@@ -202,7 +202,7 @@ def test_体检_没记是哪个库时照常判漏跑(tmp_path: Path, monkeypatch
       test_state过期边界按20小时判` 要求：状态里没有 `db` 时
       照样给 `hours_since` / `stale`。
     """
-    import scripts.doctor_papers as dp
+    import scripts.papers.doctor_papers as dp
 
     cur = tmp_path / "papers.db"
     cur.write_text("x", encoding="utf-8")
@@ -232,7 +232,7 @@ def test_体检_记的库不在了必须说且照常判漏跑(tmp_path: Path, mo
       · 而「那个库不见了」这件事，由**内容核对**（篇数）说得更准
         ⇒ 存在性只是**附加子句**，不推翻别人的判断。
     """
-    import scripts.doctor_papers as dp
+    import scripts.papers.doctor_papers as dp
 
     gone = tmp_path / "papers.db"            # ⚠ **故意不创建**
     monkeypatch.setenv("PAPERS_DB", str(gone))
@@ -357,7 +357,7 @@ def test_内容核对_给不出结论的情形一律None() -> None:
 
 def test_体检_说入库59篇而库里0篇_必须报出来(tmp_path: Path, monkeypatch) -> None:
     """⚖⚠ 体检层：**不许**再印「✓ 日更正常」。"""
-    import scripts.doctor_papers as dp
+    import scripts.papers.doctor_papers as dp
 
     cur = tmp_path / "papers.db"
     cur.write_text("x", encoding="utf-8")

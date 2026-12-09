@@ -1,4 +1,4 @@
-"""守卫：入库产物里**不许有字节码**，打包脚本必须真的在剔。
+r"""守卫：入库产物里**不许有字节码**，打包脚本必须真的在剔。
 
 背景（2026-10-04 实测，三条都是数出来的不是猜的）
 ------------------------------------------------
@@ -242,7 +242,7 @@ def test_spec真的剔掉字节码而留下真源码(dirty_tree):
     #     `app/app.py` 是 PyInstaller 的**入口**，只进 PYZ，不进 datas。
     #     第一次写成 `app/app.py` 时它报「漏收了」，那是我的负控写错了，
     #     不是 spec 过滤过头。
-    for must in ("skills/pdf_parser.py", "skills/pdf_parser.yaml",
+    for must in ("skills/research/pdf_parser.py", "skills/research/pdf_parser.yaml",
                  "skills/tests/test_pdf_parser.py", "app/frontend/js/chat.js"):
         assert must in names, f"spec 把该收的 {must} 漏掉了 —— 过滤过头了：{sorted(names)[:20]}"
 

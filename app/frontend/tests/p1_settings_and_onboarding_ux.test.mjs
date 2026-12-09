@@ -328,12 +328,15 @@ test('设置页拆分独立「联网检索」Tab、重命名本地模型与向�
   ]) {
     assert.ok(adv.querySelector('#' + id), `高级参数缺少 #${id}`);
   }
+  assert.ok(llmPanel.querySelector('#settings-llm-quota-card'), '缺少 #settings-llm-quota-card');
+  assert.ok(llmPanel.querySelector('#settings-open-quota-center'), '缺少 #settings-open-quota-center');
 
   // 联网检索全部迁出 #tab-llm 至 #tab-web-search
   const wsPanel = doc.getElementById('tab-web-search');
   assert.ok(wsPanel);
   for (const id of [
     'web-search-title', 'settings-web-search-enabled', 'settings-web-search-provider',
+    'settings-web-search-include-blogs', 'settings-web-search-record-external', 'settings-web-search-record-files',
     'settings-web-search-bocha-key', 'settings-web-search-bing-key',
     'settings-web-search-cse-key', 'settings-web-search-cse-cx',
     'settings-web-search-searxng-url', 'settings-web-search-status',
@@ -483,6 +486,9 @@ test('在「联网检索」Tab 保存绝不因「LLM」必填项或非法上下�
   const posts = h.calls.filter(c => c.url === '/settings' && c.method === 'POST');
   assert.equal(posts.length, 1);
   assert.equal(posts[0].body.web_search_enabled, true);
+  assert.equal(posts[0].body.web_search_include_blogs, true);
+  assert.equal(posts[0].body.record_external_sources, true);
+  assert.equal(posts[0].body.record_file_context, true);
   assert.equal(posts[0].body.web_search_provider, 'bocha');
   assert.equal(posts[0].body.web_search_bocha_key, 'bocha-secret-key');
   assert.equal('provider' in posts[0].body, false, '联网检索保存不得夹带 LLM provider');

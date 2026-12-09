@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {Element} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const API = '/api/harness';
 const XSS = '<script>alert(1)</script><img src=x onerror="alert(2)">';
 const source = readFileSync(new URL('../js/workspace-harness.js', import.meta.url), 'utf8');
@@ -183,7 +184,7 @@ function harness(answer = () => { throw Error('后端离线'); }, {home = true} 
     PaperStudio: {open: () => effects.push(['papers-studio'])},
     showToast: (message, options) => effects.push(['toast', message, options.type]),
   };
-  vm.runInNewContext(source, {
+  vm.runInContext(source, ensureUtilInContext({
     window, document, Event, navigator: {clipboard: {writeText: async value => copied.push(value)}},
     MutationObserver: class {
       constructor(callback) { this.callback = callback; }
@@ -198,7 +199,7 @@ function harness(answer = () => { throw Error('后端离线'); }, {home = true} 
       return {ok: data.status !== 'error', status: data.status === 'error' ? 503 : 200,
         json: async () => structuredClone(data)};
     },
-  });
+  }));
   const api = window.WorkspaceHarness;
   const wh = id => el('wh-' + id);
   const click = id => wh(id).emit('click');

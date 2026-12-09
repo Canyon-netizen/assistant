@@ -43,7 +43,7 @@
 # ## 尺子住在产品之外？
 #
 # ⚖ 这里**故意调产品自己的判据** —— 因为问的是「产品**现在**认为哪些块可读」
-#   （与 `scripts/probe_readable_exposure.py` 同一个口径）。
+#   （与 `scripts/probes/probe_readable_exposure.py` 同一个口径）。
 #   ⇒ 结论要这么读：「按产品自己的判据，N 块不可引用」。
 from __future__ import annotations
 

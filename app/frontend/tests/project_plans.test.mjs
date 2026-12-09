@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {Element,walk} from './helpers/workflow-dom.mjs';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source=readFileSync(process.env.PROJECT_PLANS_CLIENT_SOURCE||new URL('../js/project-plans.js',import.meta.url),'utf8');
 const PID='a'.repeat(32),RID='b'.repeat(32),TID='c'.repeat(32),OTHER='d'.repeat(32);
 const project={id:PID,title:'推理基线',objective:'固定预算',revision:1,status:'active'};
@@ -15,7 +16,7 @@ async function harness(initial=[],override=()=>{}){
   const doc=new Element('document'),host=new Element();host.id='rp-plans';doc.appendChild(host);doc.getElementById=i=>[doc,...walk(doc)].find(n=>n.id===i)||null;
   let list=structuredClone(initial),requests=[],prepared=[],runs=[],timers=new Map(),counter=1,changes=0;
   const window={WorkflowClient:{prepareTask:async t=>prepared.push(t),openRun:async r=>runs.push(r),runSummaryText:()=>({summary:'部分完成 · 验收失败'})}};
-  const context=vm.createContext({window,document:doc,console,AbortController,structuredClone,Date,crypto:{randomUUID:()=>RID},
+  const context=ensureUtilInContext(vm.createContext({window,document:doc,console,AbortController,structuredClone,Date,crypto:{randomUUID:()=>RID},
     setTimeout:(fn,delay)=>{const n=counter++;timers.set(n,{fn,delay});return n;},clearTimeout:n=>timers.delete(n),
     fetch:async(url,options={})=>{
       const method=options.method||'GET',body=options.body?JSON.parse(options.body):null;requests.push({url,method,body});
@@ -31,7 +32,7 @@ async function harness(initial=[],override=()=>{}){
         return response({status:'ok',plan:p});
       }
       throw new Error('未处理路由');
-    }});
+    }}));
   vm.runInContext(source,context);await window.ProjectPlans.mount(host,project,async()=>{changes++;});
   const button=(action,key)=>host.querySelectorAll('[data-plan-action]').find(n=>n.dataset.planAction===action&&(!key||n.dataset.plan===key));
   const click=async(a,k)=>{const b=button(a,k);assert.ok(b,a);await b.emit('click');};
@@ -142,7 +143,7 @@ test('实际产物与验收失败从运行读取；删除任务不出现配置�
 test('执行面板和历史显示批准时目标、说明、产物和验收，并转义文本',()=>{
   const wf=readFileSync(new URL('../js/workflow-client.js',import.meta.url),'utf8');
   const start=wf.indexOf('  function _taskContextHtml('),end=wf.indexOf('\n  async function ',start);assert.ok(start>=0&&end>start);
-  const ctx=vm.createContext({escapeHtml:s=>String(s).replace(/</g,'&lt;'),_taskDraftNotice:''});vm.runInContext(wf.slice(start,end),ctx);
+  const ctx=ensureUtilInContext(vm.createContext({escapeHtml:s=>String(s).replace(/</g,'&lt;'),_taskDraftNotice:''}));vm.runInContext(wf.slice(start,end),ctx);
   const output=ctx._taskContextHtml({title:'任务',plan:{project_title:'课题',project_revision:4,step_number:1,objective:'<目标>',step:content().steps[0]}},true);
   assert.match(output,/目标版本 4/);assert.match(output,/&lt;目标>/);assert.match(output,/执行说明.*读取原始实验.*预期产物.*材料报告.*验收要求.*引用原始文件/s);
 });

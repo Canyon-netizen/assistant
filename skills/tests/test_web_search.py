@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from skills.web_search import (
+from skills.network.web_search import (
     WebSearchInput, WebSearchOutput, _clean, _real_url, _duckduckgo,
     resolve_order, PROVIDERS, run, to_dict, from_dict, DEFAULT_ORDER,
     _arxiv_terms, _arxiv_looks_relevant, _arxiv, _ARXIV_CACHE,
@@ -60,7 +60,7 @@ class TestResolveOrder:
 class TestDuckDuckGo:
     def test_raises_on_empty_results(self, monkeypatch):
         monkeypatch.setattr(
-            "skills.web_search.urllib.request.urlopen",
+            "skills.network.web_search.urllib.request.urlopen",
             lambda *a, **kw: __import__("io").BytesIO(b"<html></html>"),
         )
         with pytest.raises(RuntimeError, match="empty"):
@@ -148,7 +148,7 @@ class TestArxivProvider:
         return p
 
     def _patch_run(self, monkeypatch, value):
-        import skills.arxiv_search as ax
+        import skills.research.arxiv_search as ax
         monkeypatch.setattr(ax, "run", lambda **kw: value)
 
     def test_maps_paper_to_web_result_shape(self, monkeypatch):
@@ -190,7 +190,7 @@ class TestArxivProvider:
 
     def test_network_error_is_wrapped(self, monkeypatch):
         _ARXIV_CACHE.clear()
-        import skills.arxiv_search as ax
+        import skills.research.arxiv_search as ax
 
         def _boom(**kw):
             raise OSError("boom")
@@ -208,7 +208,7 @@ class TestArxivProvider:
             return [self._paper()]
 
         self._patch_run(monkeypatch, None)
-        import skills.arxiv_search as ax
+        import skills.research.arxiv_search as ax
         monkeypatch.setattr(ax, "run", _counting)
         a = _arxiv("attention is all you need", 5)
         b = _arxiv("attention is all you need", 5)
@@ -358,7 +358,7 @@ class TestSafesearch真被应用:
                 "items": [{"title": "T", "link": "https://a.example/x",
                            "snippet": "s", "displayLink": "a.example"}]}).encode()
 
-        import skills.web_search as ws
+        import skills.network.web_search as ws
         monkeypatch.setattr(ws, "_http_get", _假httpget)
         return 记
 
@@ -366,7 +366,7 @@ class TestSafesearch真被应用:
         ("off", "0"), ("moderate", "1"), ("on", "2"),
     ])
     def test_searxng三档都进了URL(self, 抓URL, monkeypatch, 档, 期望):
-        import skills.web_search as ws
+        import skills.network.web_search as ws
         monkeypatch.setenv("SEARXNG_URL", "http://sx.example")
         ws._searxng("q", 5, safesearch=档)
         assert any("safesearch=" + 期望 in u for u in 抓URL), \
@@ -376,7 +376,7 @@ class TestSafesearch真被应用:
         ("off", "Off"), ("moderate", "Moderate"), ("on", "Strict"),
     ])
     def test_bing三档都进了URL(self, 抓URL, monkeypatch, 档, 期望):
-        import skills.web_search as ws
+        import skills.network.web_search as ws
         monkeypatch.setenv("BING_SEARCH_KEY", "k")
         ws._bing("q", 5, safesearch=档)
         assert any("safeSearch=" + 期望.replace("Off", "Off") in u
@@ -386,7 +386,7 @@ class TestSafesearch真被应用:
         ("off", "off"), ("moderate", "active"), ("on", "active"),
     ])
     def test_google_cse三档都进了URL(self, 抓URL, monkeypatch, 档, 期望):
-        import skills.web_search as ws
+        import skills.network.web_search as ws
         monkeypatch.setenv("GOOGLE_CSE_KEY", "k")
         monkeypatch.setenv("GOOGLE_CSE_CX", "cx")
         ws._google_cse("q", 5, safesearch=档)
@@ -395,7 +395,7 @@ class TestSafesearch真被应用:
 
     def test_run真的把字段传下去了(self, 抓URL, monkeypatch):
         """钉住 `run()` 那一环：以前它只传两个参数，字段根本到不了 provider。"""
-        import skills.web_search as ws
+        import skills.network.web_search as ws
         monkeypatch.setenv("SEARXNG_URL", "http://sx.example")
         收到 = {}
         原 = ws._searxng
@@ -422,20 +422,20 @@ class Test不支持的源必须说实话:
 
     @pytest.mark.parametrize("源", ["arxiv", "bocha", "duckduckgo"])
     def test_无此概念的源会报未应用(self, 源):
-        from skills.web_search import _safesearch_值
+        from skills.network.web_search import _safesearch_值
         值, 说明 = _safesearch_值(源, "off")
         assert 值 is None
         assert "未被应用" in 说明 and 源 in 说明, f"说明没点名源和后果：{说明!r}"
 
     def test_非法档位回退且说明(self):
-        from skills.web_search import _safesearch_值
+        from skills.network.web_search import _safesearch_值
         值, 说明 = _safesearch_值("bing", "strict")
         assert 值 == "Moderate"
         assert "回退" in 说明
 
     def test_支持的源不报未应用(self):
         """负控的另一半：searxng / bing / google_cse 不该被说成「未应用」。"""
-        from skills.web_search import _safesearch_值
+        from skills.network.web_search import _safesearch_值
         for 源 in ("searxng", "bing", "google_cse"):
             值, 说明 = _safesearch_值(源, "moderate")
             assert 值 is not None, f"{源} 应支持 safesearch"
@@ -465,7 +465,7 @@ class TestRegion已移除:
         import yaml
         d = yaml.safe_load(
             (pathlib.Path(__file__).resolve().parents[2]
-             / "skills" / "web_search.yaml").read_text(encoding="utf-8"))
+             / "skills" / "network" / "web_search.yaml").read_text(encoding="utf-8"))
         属性 = set(d["input_schema"]["properties"])
         assert "region" not in 属性, "input_schema 里不该再有 region"
         # ⚠ 2026-10-02 这条断言从 4 个字段变成 5 个，是**过期**而不是缺陷。
@@ -504,7 +504,7 @@ def test_non_boolean_ccf_option_never_silently_searches(value,monkeypatch):
       「一个选项不许被静默忽略」—— 静默强转 `"true"` 当成 True
       = 把「调用方传错了」说成「按你说的做了」。
     """
-    import skills.web_search as ws
+    import skills.network.web_search as ws
     monkeypatch.setattr(ws,'PROVIDERS',{'arxiv':lambda **kw:pytest.fail('不能执行未筛选搜索')})
     out=ws.run(ws.WebSearchInput(query='test',provider='arxiv',ccf_only=value))
     assert not out.ok and out.error and out.ccf_note==out.error
@@ -522,7 +522,7 @@ def test_boolean_ccf_option_really_filters(monkeypatch):
       旧判据断言的是「搜索**不许**发生」—— 那在功能未实现时是对的，
       现在功能实现了，方向必须跟着翻，否则它守的是一个已经不存在的契约。
     """
-    import skills.web_search as ws
+    import skills.network.web_search as ws
 
     搜过 = []
 
@@ -546,7 +546,7 @@ def test_boolean_ccf_option_really_filters(monkeypatch):
 
 
 def test_ccf_default_and_old_payload_are_compatible():
-    import skills.web_search as ws
+    import skills.network.web_search as ws
     assert ws.WebSearchInput(query='test').ccf_only is False
     out=ws.from_dict({'results':[{'title':'test','url':'https://example.org'}]})
     assert out.ok and out.ccf_note=='' and out.ccf_filtered_out==0

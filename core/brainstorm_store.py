@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from core import paths
+from core.time_utils import utc_now_iso_seconds as _now_iso
 
 NODE_KINDS: Tuple[str, ...] = ("root", "idea", "evidence", "critique", "kill_test", "subtopic")
 NODE_STATUSES: Tuple[str, ...] = ("active", "pruned", "promoted")
@@ -27,10 +28,6 @@ NODE_STATUSES: Tuple[str, ...] = ("active", "pruned", "promoted")
 _LOCK = threading.Lock()
 _HEX32 = re.compile(r"^[0-9a-f]{32}$")
 _NODE_ID_RE = re.compile(r"^nd_[0-9a-f]{12}$")
-
-
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def brainstorm_db_path() -> Path:

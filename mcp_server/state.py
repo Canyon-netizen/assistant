@@ -72,7 +72,7 @@ def open_state(path) -> sqlite3.Connection:
 
 FEEDBACK_STATES = ('saved', 'read', 'hidden', 'rating', 'not_interested', 'meeting', 'project')
 FEEDBACK_REASONS = ('off_topic', 'too_theoretical', 'benchmark_only', 'seen_similar', 'other')
-FEEDBACK_MIGRATION = '反馈表还是旧结构，请先运行 python -m scripts.migrate_feedback --apply'
+FEEDBACK_MIGRATION = '反馈表还是旧结构，请先运行 python -m scripts.ops.migrate_feedback --apply'
 
 
 def feedback_schema_version(conn) -> int:

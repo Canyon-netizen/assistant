@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import pytest
-from skills.arxiv_search import (
+from skills.research.arxiv_search import (
     _bibtex_escape,
     _bibtex_key,
     paper_to_bibtex,

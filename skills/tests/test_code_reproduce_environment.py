@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from skills import code_reproduce as reproduce
+from skills.research import code_reproduce as reproduce
 from skills.tests.reproduction_fixture import make_project
 
 
@@ -126,7 +126,7 @@ def test_current_context_and_explicit_commands_remain_explicit(tmp_path):
 
 def test_cli_passes_selected_interpreter(tmp_path):
     root = make_project(tmp_path / "cli project")
-    proc = subprocess.run([sys.executable, "-m", "skills.code_reproduce", "--action", "run",
+    proc = subprocess.run([sys.executable, "-m", "skills.research.code_reproduce", "--action", "run",
         "--workdir", str(root), "--python-executable", sys.executable,
         "--run-command", "python experiment.py", "--no-dry-run"], capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0 and "已执行 3 步" in proc.stdout, proc.stdout + proc.stderr

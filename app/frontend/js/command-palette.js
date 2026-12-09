@@ -10,9 +10,6 @@
   const isMac = /Macintosh|Mac OS X/.test(userAgent) && !/iPhone|iPad|iPod/.test(userAgent);
   const shortcut = key => isMac ? '⌘' + key : 'Ctrl ' + key;
   const el = id => document.getElementById(id);
-  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[char]);
   const searchIcon = '<svg class="ra-cmdk-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
     'stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.2"/>' +
     '<path d="m15.4 15.4 4.2 4.2"/></svg>';
@@ -29,7 +26,7 @@
   }
 
   const GROUPS = {
-    navigation: '导航', actions: '快捷操作', projectSwitch: '项目快速切换', projects: '课题', papers: '论文库',
+    navigation: '导航', actions: '快捷操作', scenarios: '科研与办公场景', projectSwitch: '项目快速切换', projects: '课题', papers: '论文库',
   };
   const PROJECT_PHASES = [
     {id: 'overview', label: '概览与计划'}, {id: 'reading', label: '资料与精读'},
@@ -88,7 +85,7 @@
     ['actions', 'superagent', '打开 SuperAgent 总控与审批收件箱', 'superagent router worker watchdog approval inbox 总控 审批 收件箱 sa', () => window.SuperAgentConsole?.open?.()],
     ['actions', 'subagent-squads', '打开子智能体与小队', 'subagent squad transcript 子智能体 小队 合并 组队 互动',
       () => afterClosingSettings(() => window.SubagentSquadStudio?.open?.()), undefined, () => typeof window.SubagentSquadStudio?.open === 'function'],
-    ['actions', 'quota-command', '打开多模型配额调度与探索总控', 'quota drain flush pool minimax codex gemini antigravity 配额 调度 清仓 探索 算力 pq qc',
+    ['actions', 'quota-command', '打开额度管理中心（多模型配额调度总控）', 'quota drain flush pool minimax codex gemini antigravity 额度 额度管理中心 配额 调度 清仓 探索 算力 pq qc',
       () => afterClosingSettings(() => window.QuotaCommandCenter?.open?.()), undefined, () => typeof window.QuotaCommandCenter?.open === 'function'],
     ['actions', 'quota-schedules', '打开自定义定时任务管理', 'schedule cron timer recurring 定时 定时任务 周期 计划任务 ds',
       () => afterClosingSettings(() => window.QuotaCommandCenter?.open?.({initialTab: 'schedules'})), undefined, () => typeof window.QuotaCommandCenter?.open === 'function'],
@@ -100,10 +97,48 @@
     ['actions', 'rerun-onboarding', '重新运行首次配置向导（模型与导入论文）', 'onboarding setup wizard import pdf 配置 导入 首次 向导 pz dr',
       () => afterClosingSettings(() => window.openOnboarding?.()), undefined,
       () => typeof window.openOnboarding === 'function' && Boolean(el('onboarding-modal'))],
+    ['actions', 'toggle-workspace-overview', '打开 / 收起右侧预览栏', 'workspace overview right inspector sidebar preview 右侧 预览 工作区 面板 概览',
+      () => afterClosingSettings(() => window.WorkspaceOverview?.toggle?.()), '.',
+      () => typeof window.WorkspaceOverview?.toggle === 'function'],
+    ['actions', 'open-inspector-deliverables', '打开右侧产物与文档预览', 'deliverables preview markdown report audit 产物 预览 报告 审计 文档',
+      () => afterClosingSettings(() => {
+        window.WorkspaceOverview?.toggle?.(true);
+        window.DshInspector?.setTab?.('deliverables');
+      }), undefined,
+      () => typeof window.DshInspector?.setTab === 'function'],
+    ['actions', 'open-inspector-workbench', '打开右侧科研与办公工作台', 'workbench studios tools 工作台 快捷 科研 办公',
+      () => afterClosingSettings(() => {
+        window.WorkspaceOverview?.toggle?.(true);
+        window.DshInspector?.setTab?.('workbench');
+      }), undefined,
+      () => typeof window.DshInspector?.setTab === 'function'],
+    ['actions', 'export-session-docx', '导出当前对话为 Word 文档 (.docx)', 'export word docx office report 导出 文档 方案 报告',
+      () => afterClosingSettings(() => window.DshInspector?.exportSessionAs?.(window.Chat?.currentSessionId, 'docx')), undefined,
+      () => typeof window.DshInspector?.exportSessionAs === 'function' && Boolean(window.Chat?.currentSessionId)],
+    ['actions', 'export-session-latex', '导出当前对话为 LaTeX 论文稿 (.tex)', 'export latex tex paper academic 导出 论文 学术',
+      () => afterClosingSettings(() => window.DshInspector?.exportSessionAs?.(window.Chat?.currentSessionId, 'tex')), undefined,
+      () => typeof window.DshInspector?.exportSessionAs === 'function' && Boolean(window.Chat?.currentSessionId)],
+    ['actions', 'export-session-pptx', '导出当前对话为学术汇报 PPT (.pptx)', 'export ppt pptx slides deck presentation 导出 汇报 组会 答辩 演示',
+      () => afterClosingSettings(() => window.DshInspector?.exportSessionAs?.(window.Chat?.currentSessionId, 'pptx')), undefined,
+      () => typeof window.DshInspector?.exportSessionAs === 'function' && Boolean(window.Chat?.currentSessionId)],
   ].map(([group, id, title, keywords, run, key, available]) => ({group, id, title, keywords, run, key, available}));
 
   function availableCommands() {
     const merged = COMMANDS.filter(command => !command.available || command.available());
+    if (typeof window.DshScenarios?.getScenarios === 'function' &&
+        typeof window.DshScenarios?.applyScenario === 'function') {
+      for (const s of window.DshScenarios.getScenarios('all') || []) {
+        if (!s?.id || !s?.title) continue;
+        merged.push({
+          group: 'scenarios',
+          id: 'dsh-scenario-' + s.id,
+          title: '场景 · ' + s.title,
+          hint: s.category === 'research' ? '科研' : '办公',
+          keywords: [s.id, s.category, s.title, s.subtitle, s.category === 'research' ? 'research 科研 学术' : 'office 办公 文档 报告'].join(' '),
+          run: () => afterClosingSettings(() => window.DshScenarios.applyScenario(s.id)),
+        });
+      }
+    }
     const context = window.ProjectContext;
     if (typeof context?.getActiveProjects === 'function' && typeof context.openPhase === 'function') {
       const projects = context.getActiveProjects();

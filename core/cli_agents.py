@@ -33,6 +33,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from core.academic_prompts import RESEARCH_ASSISTANT_IDENTITY_PROMPT, build_research_assistant_identity_prompt
+from core.codex_trace import antigravity_tool_step, minimax_item_step, pi_tool_step
 
 def _write_private_text(path: Path, text: str):
     """完整保留系统提示词；临时副本仅供当前用户读写。"""
@@ -1165,8 +1166,9 @@ class _MinimaxExecEvents:
                     self.final_text = result["output"]
         elif event_type in ("item.started", "item.updated", "item.completed"):
             item = event.get("item")
-            if not isinstance(item, dict) or item.get("type") not in ("reasoning", "agent_message"):
+            if not isinstance(item, dict):
                 return None
+            if item.get("type") not in ("reasoning", "agent_message"): return minimax_item_step(item, event_type)
             key = "thinking" if item["type"] == "reasoning" else "text"
             item_id = item.get("id")
             parts = self.item_parts.setdefault((key, item_id if isinstance(item_id, str) else ""), [])
@@ -1313,6 +1315,7 @@ class _AntigravityStreamEvents:
                     return {"text": "", "thinking": delta, "done": False}
             elif step_type == "tool" and isinstance(step.get("tool_name"), str):
                 self.last_tool_event = step["tool_name"]
+                return antigravity_tool_step(step, delta)
         else:
             if event_type == "result":
                 result = event.get("result")
@@ -1510,6 +1513,8 @@ class _PiStreamEvents:
                     return self._delta(delta, "")
                 if update.get("type") == "thinking_delta":
                     return self._delta("", delta)
+        elif kind in ("tool_execution_start", "tool_execution_update", "tool_execution_end"):
+            return pi_tool_step(event, kind)
         elif kind in ("message_end", "agent_end") and message.get("role") in (None, "assistant"):
             text, thinking = _message_content(message.get("content"))
             return self._delta("" if self.has_text else text, "" if self.has_thinking else thinking)
@@ -2018,30 +2023,11 @@ class CLIAgentClient:
             **usage_args, **cancel_args, **effort_args,
         )
         if result.get("stop_reason") == "cancelled":
-            yield {
-                "text": "",
-                "thinking": "",
-                "done": True,
-                "truncated": False,
-                "stop_reason": "cancelled",
-                "usage": result.get("usage", {"available": False}),
-            }
+            yield {"text": "", "thinking": "", "done": True, "truncated": False, "stop_reason": "cancelled", "usage": result.get("usage", {"available": False})}
             return
         if result["thinking"] or result["text"]:
-            yield {
-                "text": result["text"],
-                "thinking": result["thinking"],
-                "done": False,
-            }
-        yield {
-            "text": "",
-            "thinking": "",
-            "done": True,
-            "truncated": False,
-            "stop_reason": "end_turn",
-            "reported_model": result.get("reported_model"),
-            "usage": result.get("usage", {"available": False}),
-        }
+            yield {"text": result["text"], "thinking": result["thinking"], "done": False}
+        yield {"text": "", "thinking": "", "done": True, "truncated": False, "stop_reason": "end_turn", "reported_model": result.get("reported_model"), "usage": result.get("usage", {"available": False})}
 
 
 def run_agent_task(

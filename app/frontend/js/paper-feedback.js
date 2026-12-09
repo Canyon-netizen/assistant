@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const mounts=new WeakMap();
-  const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const esc = value => escapeHtml(value);
   const REASONS={off_topic:'和我的方向无关',too_theoretical:'太偏理论',benchmark_only:'只是刷榜',seen_similar:'看过类似的',other:'其他'};
   const object=x=>x&&typeof x==='object'&&!Array.isArray(x);
   function mount(host,{paperId,projects=[],onChange}={}) {

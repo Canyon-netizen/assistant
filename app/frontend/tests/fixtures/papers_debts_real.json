@@ -50,7 +50,7 @@
         "of_papers": 18962,
         "what": "真正能还的缺口 = 0 块 ⇒ 回填已把能补的都补上了；另有 108652 块落在参考文献小节 ⇒ 按策略不补 ⇒ 不是欠账。概念级检索（聊天那条路）召不回这些块：一条向量都没有的整篇召不回，缺一部分的只召不回缺的那几块",
         "basis": "chunks LEFT JOIN embeddings ON chunk_id，没有对应向量行的块算缺；分档按每篇的块数与有向量的块数比（ok/partial/none/empty）；⚖⚠ 缺口两档的**精判**是 `core.sections.is_reference_section`（与回填脚本 `non_semantic_chunk_ids` **同一份**）⇒ 「按策略不补」= 落在参考文献小节 ⇒ **不是欠账**",
-        "remedy": "python3 -m scripts.backfill_embeddings（默认 dry-run，加 --apply 才写库；需本地 ollama 跑着）"
+        "remedy": "python3 -m scripts.papers.backfill_embeddings（默认 dry-run，加 --apply 才写库；需本地 ollama 跑着）"
       },
       "space": {
         "label": "空间占用",

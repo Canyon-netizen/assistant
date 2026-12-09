@@ -137,7 +137,7 @@ def _get_idle_detector() -> "IdleDetector":
 
             threshold = getattr(config.config.general, "idle_threshold_seconds", 300.0)
         except Exception as _exc:
-            logger.debug("Ignored error in app/backend/proactive_scheduler.py:89: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
         _idle_detector = IdleDetector(threshold_seconds=threshold)
     return _idle_detector
 
@@ -174,7 +174,7 @@ def _get_bridge_hub():
                 _bridge_hub = ctx.bridge_hub
                 return _bridge_hub
         except Exception as _exc:
-            logger.debug("Ignored error in app/backend/proactive_scheduler.py:126: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
 
         # 否则创建空 hub（不会真正发送）
         _bridge_hub = MultiBridgeHub(transports=[])

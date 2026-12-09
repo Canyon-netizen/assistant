@@ -17,15 +17,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from core.paths import data_root
+from core.time_utils import local_now_iso_seconds as _now
 
 APP_ROOT = Path(__file__).resolve().parents[2]
 FEEDBACK_FILE = data_root() / "feedback.json"
 
 VALID_RATINGS = ("up", "down")
-
-
-def _now() -> str:
-    return datetime.now().isoformat(timespec="seconds")
 
 
 class FeedbackManager:

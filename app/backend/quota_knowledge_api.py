@@ -49,11 +49,12 @@ def register_quota_knowledge_routes(app: FastAPI) -> None:
 
     @routes.get("/search")
     def search(q: _NonEmpty, track: str | None = None,
-               project_hint: str | None = None, limit: _Limit = 20) -> dict:
+               project_hint: str | None = None, source: str | None = None,
+               limit: _Limit = 20) -> dict:
         if not q.strip():
             raise HTTPException(422, "q 须包含查询文本。")
         return _query(quota_knowledge.search_knowledge, q, track=track,
-                      project_hint=project_hint, limit=limit)
+                      project_hint=project_hint, source=source, limit=limit)
 
     @routes.get("/doc")
     def document(path: _NonEmpty) -> dict:
@@ -71,12 +72,12 @@ def register_quota_knowledge_routes(app: FastAPI) -> None:
 
     @routes.get("/recent")
     def recent(track: str | None = None, project_id: str | None = None,
-               project_hint: str | None = None, limit: _Limit = 30,
-               offset: Annotated[int, Query(ge=0)] = 0) -> dict:
+               project_hint: str | None = None, source: str | None = None,
+               limit: _Limit = 30, offset: Annotated[int, Query(ge=0)] = 0) -> dict:
         return _query(
             quota_knowledge.list_knowledge_documents,
             track=track, project_id=project_id, project_hint=project_hint,
-            limit=limit, offset=offset,
+            source=source, limit=limit, offset=offset,
         )
 
     @routes.get("/project-progress")

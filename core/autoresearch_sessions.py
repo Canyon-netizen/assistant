@@ -8,6 +8,43 @@ from datetime import datetime
 from pathlib import Path
 
 
+def _safe_md_excerpt(text: str, limit: int = 800) -> str:
+    """按完整行/词边界截断 Markdown 摘要，并闭合或清理未配对的围栏与强调符。"""
+    raw = str(text or '').replace('\r\n', '\n').replace('\r', '\n').strip()
+    if not raw:
+        return ''
+    if len(raw) > limit:
+        cut = raw[:limit]
+        nl = cut.rfind('\n')
+        sp = cut.rfind(' ')
+        if nl >= int(limit * 0.55):
+            cut = cut[:nl]
+        elif sp >= int(limit * 0.7):
+            cut = cut[:sp]
+        raw = cut.rstrip() + '…'
+
+    # 1. 闭合未闭合的代码围栏
+    if raw.count('```') % 2 == 1:
+        raw = raw + '\n```'
+
+    # 2. 清理末行因截断产生的未闭合 ** 或行内 `（仅在非代码块末尾行处理）
+    lines = raw.split('\n')
+    in_fence = False
+    for idx in range(len(lines) - 1):
+        if lines[idx].strip().startswith('```'):
+            in_fence = not in_fence
+    if lines and not in_fence and not lines[-1].strip().startswith('```'):
+        last = lines[-1]
+        if last.count('**') % 2 == 1:
+            pos = last.rfind('**')
+            last = last[:pos] + last[pos + 2:]
+        if last.count('`') % 2 == 1:
+            pos = last.rfind('`')
+            last = last[:pos] + last[pos + 1:]
+        lines[-1] = last
+    return '\n'.join(lines)
+
+
 def build_structured_summary(*, profile, executed_units, deliverables, proposals_created,
                              plan_summary, pacing_reason, tokens_used, cache_hit_rate_pct,
                              stopped_reason):
@@ -24,7 +61,15 @@ def build_structured_summary(*, profile, executed_units, deliverables, proposals
            f"API 档案：{profile.get('profile_id', '')}；模型：{profile.get('model', '')}；"
            f"{papers_desc}；阶段/算子：" + '、'.join(u.get('operator_id', '') for u in executed_units) +
            f"；缓存命中率 {cache_hit_rate_pct}%；消耗 Token {tokens_used}。")
-    result = '\n\n'.join(f"{u.get('title', '')}：{u.get('output', '')[:800]}" for u in executed_units)
+    unit_blocks = []
+    for u in executed_units:
+        utitle = str(u.get('title') or '').strip()
+        excerpt = _safe_md_excerpt(u.get('output', ''), limit=800)
+        if utitle and excerpt:
+            unit_blocks.append(f"#### {utitle}\n\n{excerpt}")
+        elif utitle or excerpt:
+            unit_blocks.append(utitle or excerpt)
+    result = '\n\n'.join(unit_blocks)
     result += (f"\n\n交付物 {len(deliverables)} 个，新增提案 {proposals_created} 个；"
                f"停止原因：{stopped_reason or '本轮完成'}。下一步：审阅交付物，选择最小实验并继续追问。")
     markdown = (f"## 📌 AutoResearch 推进总结\n\n### 1. 推进的任务 / 问题是什么\n\n{what}"

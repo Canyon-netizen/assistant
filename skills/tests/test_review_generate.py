@@ -13,7 +13,7 @@ from typing import List
 
 import pytest
 
-from skills.paper_review import (
+from skills.research.paper_review import (
     REVIEW_SYSTEM_PROMPT,
     SCHEMA_HINT,
     PaperReview,
@@ -210,7 +210,7 @@ class TestGenerateReview:
 
     def test_default_llm_no_env_returns_friendly_error(self):
         """未配置 LLM 时，_default_llm 应给出可读错误而不是裸异常。"""
-        import skills.paper_review as mod
+        import skills.research.paper_review as mod
         # Monkey-patch _default_llm to simulate missing config
         def bad_default():
             raise RuntimeError("未配置 LLM_BASE_URL")
@@ -254,7 +254,7 @@ class TestRunAction:
         """run(action="generate") 应该能用注入的 LLM 跑通。"""
         from pathlib import Path
         # Patch _default_llm to return FakeLLM
-        import skills.paper_review as mod
+        import skills.research.paper_review as mod
         fake = FakeLLM([json.dumps(_valid_review_dict(), ensure_ascii=False)])
         mod._default_llm = lambda: fake  # type: ignore
 
@@ -310,7 +310,7 @@ class TestReadingScopeIsReported:
     @pytest.fixture(autouse=True)
     def _fake_llm(self, monkeypatch):
         """只桩模型，不桩被测的截断/统计逻辑。"""
-        from skills import paper_review as pr
+        from skills.research import paper_review as pr
         payload = json.dumps(_valid_review_dict(), ensure_ascii=False)
         monkeypatch.setattr(pr, "_default_llm",
                             lambda: (lambda system, user, temperature=0.0: payload))

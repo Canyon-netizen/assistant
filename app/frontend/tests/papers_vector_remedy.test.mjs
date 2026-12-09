@@ -14,7 +14,7 @@
  *
  * ⇒ 用户知道「现在搜不到概念」，却不知道**怎么才能搜到**。
  *   而同屏的 `index_legs` 在缺腿时是给了补救命令的
- *   （`python3 -m scripts.rebuild_meta_fts`）——
+ *   （`python3 -m scripts.papers.rebuild_meta_fts`）——
  *   同一块面板里一条腿给路径、另一条不给，
  *   用户会以为整个面板都坏了。
  *
@@ -120,7 +120,7 @@ test('★ 那条命令的 --apply 语义与界面文案一致', () => {
     '界面没讲清要加 --apply（用户会以为直接跑就写库了）');
   let out = '';
   try {
-    out = execFileSync('python3', ['-m', 'scripts.backfill_embeddings', '--help'], {
+    out = execFileSync('python3', ['-m', 'scripts.papers.backfill_embeddings', '--help'], {
       cwd: ROOT, encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch (e) {
@@ -142,7 +142,7 @@ test('★ 界面说的「默认 dry-run」与脚本真行为一致（不是只�
     const hash = () => createHash('sha256').update(readFileSync(db)).digest('hex');
     const before = hash();
     // 注入可用探针，走真实 CLI main 的 dry-run 分支，不依赖机器上恰好有模型。
-    const entry = 'import sys;import scripts.backfill_embeddings as m;m.probe_ollama=lambda *a:(True,"受控探针",3);m.probe_long_chunk_capacity=lambda *a:[];sys.argv=["backfill_embeddings"]+sys.argv[1:];sys.exit(m.main())';
+    const entry = 'import sys;import scripts.papers.backfill_embeddings as m;m.probe_ollama=lambda *a:(True,"受控探针",3);m.probe_long_chunk_capacity=lambda *a:[];sys.argv=["backfill_embeddings"]+sys.argv[1:];sys.exit(m.main())';
     const output = execFileSync(python, ['-c', entry, '--db', db,
       '--limit', '1', '--ollama', 'http://127.0.0.1:1', '--timeout', '1', '--receipt', receipt],
       {cwd:ROOT, encoding:'utf8', timeout:10000, stdio:['ignore','pipe','pipe'],

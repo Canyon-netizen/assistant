@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {Element} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source = readFileSync(new URL('../js/quota-command-center.js', import.meta.url), 'utf8');
 const CENTER = '/api/quota-center';
 const KNOWLEDGE = '/api/quota-knowledge';
@@ -126,7 +127,7 @@ function harness({embedded = false, reply, hostRejects = false} = {}) {
       return lifecycle.onResume();
     },
   };
-  vm.runInNewContext(source, {
+  vm.runInContext(source, ensureUtilInContext({
     window, document, AbortController, URLSearchParams,
     fetch(url, init) {
       assert.equal(init.credentials, 'same-origin');
@@ -139,7 +140,7 @@ function harness({embedded = false, reply, hostRejects = false} = {}) {
       if (url === RUBRIC && call.method === 'GET') return response(rubricResponse);
       return response(url === CENTER + '/overview' ? overview : success);
     },
-  });
+  }));
   const modal = () => document.getElementById('quota-command-modal');
   const find = id => document.getElementById('qcc-' + id);
   const byData = (key, value, root = modal()) => {
@@ -375,12 +376,18 @@ test('保存边界宪章，创建两级任务，导入审计并更新和删除�
   const enabled = h.field(scope, 'nightly_ingest_enabled');
   const window = h.field(scope, 'nightly_ingest_window');
   const maxPapers = h.field(scope, 'nightly_ingest_max_papers');
+  const offPeakOnly = h.field(scope, 'minimax_off_peak_only');
+  const activeHours = h.field(scope, 'minimax_active_hours');
   assert.equal(enabled.checked, true);
   assert.equal(window.value, '19-23');
   assert.equal(maxPapers.value, '24');
+  assert.equal(offPeakOnly.checked, true);
+  assert.equal(activeHours.value, '23-19');
   enabled.checked = false;
   window.value = '20-22';
   maxPapers.value = '36';
+  offPeakOnly.checked = false;
+  activeHours.value = '22-7';
   h.field(scope, 'allowed_project_ids').checked = true;
   h.field(scope, 'allow_codebase_audit').checked = false;
   h.field(scope, 'exploration_ratio_pct').value = '42';
@@ -390,7 +397,10 @@ test('保存边界宪章，创建两级任务，导入审计并更新和删除�
   h.assertRequest('PUT', CENTER + '/charter', {
     ...charter, allowed_project_ids: ['archived', 'p1'], allow_codebase_audit: false,
     allow_ultra_dossiers: false,
+    allow_iterative_research: true,
+    allow_trending_web_radar: true,
     nightly_ingest_enabled: false, nightly_ingest_window: '20-22', nightly_ingest_max_papers: 36,
+    minimax_off_peak_only: false, minimax_active_hours: '22-7',
     exploration_ratio_pct: 42, redlines: ['先验证', '第二条'], custom_focus: '做对照实验',
   });
   for (const tier of ['main', 'explore']) {
@@ -1118,4 +1128,74 @@ test('档案表单按连接、双层限额和会话策略动态显隐，并支�
   assert.equal(putCodex.body.effort, 'high');
   assert.equal(putCodex.body.pool_id, 'codex_weekly');
   await h.ui.close();
+});
+
+test('MiniMax 闲时待机状态与 2x 窗口说明正确渲染', async () => {
+  const h = harness();
+  Object.assign(h.overview.pools[0].live, {
+    phase: 'WAITING_OFF_PEAK',
+    minimax_off_peak_only: true,
+    minimax_active_hours: '23:00–20:00',
+    minimax_active_hours_raw: '23-19',
+    minimax_in_off_peak: false,
+    minimax_in_active_window: false,
+    next_active_at: '2026-12-07T23:00:00+08:00',
+  });
+  await h.ui.open();
+  const card = h.byData('pool', IDS[0]);
+  assert.ok(card.textContent.includes('🌙 闲时待机'));
+  assert.ok(card.textContent.includes('🌙 错峰窗口：23:00–20:00（当前蓄力避峰 · 零探测待机 · 下次恢复 2026-12-07 23:00）'));
+  await h.ui.close();
+
+  const daytime = harness();
+  Object.assign(daytime.overview.pools[0].live, {
+    phase: 'ACTIVE_DRAIN',
+    minimax_off_peak_only: true,
+    minimax_active_hours: '23:00–20:00',
+    minimax_active_hours_raw: '23-19',
+    minimax_in_off_peak: false,
+    minimax_in_active_window: true,
+  });
+  await daytime.ui.open();
+  assert.ok(daytime.byData('pool', IDS[0]).textContent.includes('当前白天 1× 运行 · 20:00–23:00 自动留给 23:00 2×'));
+  await daytime.ui.close();
+});
+
+test('设置 LLM 页内嵌额度卡片支持渲染、预设切换与白名单保存错峰策略', async () => {
+  const h = harness();
+  Object.assign(h.overview.charter, {
+    minimax_off_peak_only: true,
+    minimax_active_hours: '23-19',
+    nightly_ingest_window: '0-4',
+    updated_at: '2026-12-07T00:00:00+00:00',
+  });
+  Object.assign(h.overview.pools[0].live, {
+    phase: 'WAITING_FOR_RESET',
+    minimax_off_peak_only: true,
+    minimax_active_hours: '23:00–20:00',
+    minimax_active_hours_raw: '23-19',
+    nightly_ingest_window_raw: '0-4',
+    minimax_in_off_peak: false,
+    minimax_in_active_window: true,
+  });
+  const slot = new TestElement('div');
+  await h.ui.mountSettingsCard(slot);
+  assert.ok(slot.textContent.includes('MiniMax Code'));
+  assert.ok(slot.textContent.includes('Codex CLI'));
+  assert.ok(slot.textContent.includes('23:00–20:00'));
+
+  const presetBtn = slot.querySelectorAll('button').find(b => b.dataset?.qccPresetHours === '23-8');
+  await presetBtn.emit('click');
+  const findInput = name => slot.querySelectorAll('input').find(i => i.name === name);
+  assert.equal(findInput('minimax_active_hours').value, '23-8');
+  assert.equal(findInput('nightly_ingest_window').value, '23-8');
+
+  const saveBtn = slot.querySelectorAll('button').find(b => b.dataset?.qccSettingsAction === 'save-schedule');
+  await saveBtn.emit('click');
+  const putCall = h.requests.find(call => call.method === 'PUT' && call.url === CENTER + '/charter');
+  assert.ok(putCall);
+  assert.equal(Object.hasOwn(putCall.body, 'updated_at'), false);
+  assert.equal(putCall.body.minimax_off_peak_only, true);
+  assert.equal(putCall.body.minimax_active_hours, '23-8');
+  assert.equal(putCall.body.nightly_ingest_window, '23-8');
 });

@@ -1,4 +1,4 @@
-"""`scripts/rechunk_fulltext.py` 的守卫：默认不写、拒绝无备份、写后自检。
+"""`scripts/papers/rechunk_fulltext.py` 的守卫：默认不写、拒绝无备份、写后自检。
 
 这个工具会**替换用户论文库里的 chunk**，所以测试的重点不是「切得对不对」
 （那是 `chunk_by_section` 自己的事），而是**「不该写的时候有没有写」**。
@@ -18,7 +18,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 _spec = importlib.util.spec_from_file_location(
-    "rechunk_fulltext", ROOT / "scripts" / "rechunk_fulltext.py")
+    "rechunk_fulltext", ROOT / "scripts" / "papers" / "rechunk_fulltext.py")
 rt = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rt)
 

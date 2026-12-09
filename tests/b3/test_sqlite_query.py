@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from skills import sqlite_query
+from skills.data import sqlite_query
 
 
 @pytest.fixture

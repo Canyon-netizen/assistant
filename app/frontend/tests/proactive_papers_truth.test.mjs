@@ -37,6 +37,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { getUtilExports } from './helpers/load-util.mjs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert';
@@ -97,13 +98,18 @@ function loadProactive(routes) {
   };
   const toasts = [];
   const fetch = makeFetch(routes);
+  const { escapeHtml: utilEscapeHtml, notifyToast } = getUtilExports();
   const win = {
     console, document, fetch,
     Chat: { toast: (msg, kind) => toasts.push({ msg: String(msg), kind }) },
+    alert: (m) => toasts.push({ msg: String(m), kind: 'alert' }),
   };
-  new Function('window', readFileSync(join(FRONT, 'js/paper-card.js'), 'utf8'))(win);
-  new Function('window', 'document', 'fetch', 'alert', 'Chat', PROACTIVE_JS)
-    (win, document, fetch, (m) => toasts.push({ msg: String(m), kind: 'alert' }), win.Chat);
+  new Function('window', 'escapeHtml', readFileSync(join(FRONT, 'js/paper-card.js'), 'utf8'))(win, utilEscapeHtml);
+  new Function('window', 'document', 'fetch', 'alert', 'Chat', 'escapeHtml', 'notifyToast', PROACTIVE_JS)
+    (win, document, fetch, win.alert, win.Chat, utilEscapeHtml, (msg, opts) => {
+      if (opts?.prefer === 'chat' && win.Chat?.toast) return win.Chat.toast(msg, opts.type);
+      return notifyToast(msg, opts);
+    });
   return { api: win.ProactiveClient, toasts, els, fetch };
 }
 

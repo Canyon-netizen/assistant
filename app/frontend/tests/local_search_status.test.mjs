@@ -96,7 +96,7 @@ test('三种故障都要挂故障样式', () => {
 test('库故障必须带可执行的下一步', () => {
   const { html } = render({
     state: 'no_db', reason: '库不存在',
-    hint: 'python3 scripts/ingest_dpr.py --db "x.db"' });
+    hint: 'python3 scripts/papers/ingest_dpr.py --db "x.db"' });
   assert.ok(/ingest_dpr\.py/.test(html),
     '只说「库不存在」用户不知道怎么修，得给命令');
 });

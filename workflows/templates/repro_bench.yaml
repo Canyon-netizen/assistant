@@ -127,7 +127,7 @@ steps:
     #     是「需要人工介入去找仓库」——与用户主动干跑/停止判 partial 同理，
     #     但**不是** failed（那会把一个完整的检索结果说成报错）。
     #
-    # `full_name` 是 `_normalize_repo` 的必需键（skills/github_search.py:76），
+    # `full_name` 是 `_normalize_repo` 的必需键（skills/research/github_search.py:76），
     # 空列表的 dumps 里不可能出现它。
     accept:
       output_contains: '"full_name"'

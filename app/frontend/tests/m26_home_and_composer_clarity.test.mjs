@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {Element, walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const page = read('index.html');
 const shell = read('js/research-shell.js');
@@ -44,7 +45,7 @@ function createPage(markup) {
   document.body = document.querySelector('body');
   document.createElement = tag => new Element(tag);
   document.getElementById = id => document.querySelector('#' + id);
-  const context = vm.createContext({document, console, AbortController, Event, addEventListener() {}});
+  const context = ensureUtilInContext(vm.createContext({document, console, AbortController, Event, addEventListener() {}}));
   context.window = context;
   const load = name => vm.runInContext(read('js/' + name + '.js'), context, {filename: name + '.js'});
   return {document, context, el: document.getElementById, load};

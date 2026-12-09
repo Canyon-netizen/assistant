@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import {Element, walk} from './helpers/workflow-dom.mjs';
 import {harness as studioHarness, settle} from './helpers/studio-shell.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const modules = [
   'group-meeting', 'proactive-client', 'project-papers', 'latex-audit',
   'paper-studio', 'research-discovery', 'reading-workbench', 'ideation-workbench',
@@ -44,7 +45,7 @@ function page(markup, answer, existing) {
   const window = existing?.window ?? new Element('window');
   window.setInterval ??= () => {};
   const calls = [];
-  const context = vm.createContext({
+  const context = ensureUtilInContext(vm.createContext({
     window, document, URL, AbortController, console, setTimeout, clearTimeout,
     async fetch(url, {method = 'GET', body} = {}) {
       const call = {url, method, body: body === undefined ? undefined : JSON.parse(body)};
@@ -53,7 +54,7 @@ function page(markup, answer, existing) {
       if (data === undefined) throw Error('未提供测试响应 ' + method + ' ' + url);
       return {ok: true, status: 200, json: async () => structuredClone(data)};
     },
-  });
+  }));
   const load = (...names) => {
     for (const name of names) {
       vm.runInContext(readFileSync(script(name), 'utf8'), context, {filename: name + '.js'});

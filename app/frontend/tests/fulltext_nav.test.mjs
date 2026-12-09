@@ -37,6 +37,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert';
+import { getUtilExports } from './helpers/load-util.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PAPERS_JS = join(HERE, '..', 'js', 'papers.js');
@@ -50,8 +51,9 @@ const PAPERS_SRC = readFileSync(PAPERS_JS, 'utf8');
  * 用途：测**跨函数的接线**（opts 透传），那种判据没法靠切片段得到。
  */
 function loadPapers() {
-  const P = new Function('window', 'document', 'fetch', 'console',
-    `${PAPERS_SRC}\n;return window.Papers;`)({}, undefined, undefined, console);
+  const { escapeHtml, notifyToast } = getUtilExports();
+  const P = new Function('window', 'document', 'fetch', 'console', 'escapeHtml', 'notifyToast',
+    `${PAPERS_SRC}\n;return window.Papers;`)({}, undefined, undefined, console, escapeHtml, notifyToast);
   assert.ok(P, 'papers.js 没有挂出 window.Papers');
   return P;
 }

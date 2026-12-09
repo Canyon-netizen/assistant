@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source = fs.readFileSync(process.env.REPORT_DELIVERY_CLIENT_SOURCE || new URL('../js/workflow-client.js', import.meta.url), 'utf8');
 const outputPath = '/data/workflow_runs/probe/result.md';
 const result = { run_id: 'saved', name: 'probe', status: 'partial', elapsed_ms: 19,
@@ -71,14 +72,14 @@ function harness(handler) {
     : selector === '.wf-progress-text' ? text : null;
   card.querySelectorAll = () => [];
   const listeners = {}, calls = [];
-  const context = vm.createContext({ window: {}, Date, Math, console, CSS: { escape: x => x },
+  const context = ensureUtilInContext(vm.createContext({ window: {}, Date, Math, console, CSS: { escape: x => x },
     setTimeout: fn => { queueMicrotask(fn); return 1; }, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
     document: { getElementById: id => elements[id], createElement: tag => new Element(tag),
       querySelector: selector => selector.startsWith('.wf-card') ? card : null,
       querySelectorAll: selector => [...new Set(Object.values(elements).flatMap(walk))].filter(n => matches(n, selector)),
       addEventListener: (event, fn) => { (listeners[event] ||= []).push(fn); } },
     fetch: async (url, options = {}) => { calls.push({ url, options }); return handler(url, options, { bar, text, elements }); }
-  });
+  }));
   vm.runInContext(source, context);
   for (const fn of listeners.DOMContentLoaded || []) fn();
   return { api: context.window.WorkflowClient, elements, bar, text, calls, listeners };

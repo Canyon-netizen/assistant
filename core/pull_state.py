@@ -8,11 +8,11 @@
 
 | 消费方 | 位置 | 库对不上时怎么办 |
 |---|---|---|
-| **调度**（该不该跑） | `scripts/arxiv_pull.py::_due_verdict` | ✅ **当该跑**（`other_db`） |
+| **调度**（该不该跑） | `scripts/papers/arxiv_pull.py::_due_verdict` | ✅ **当该跑**（`other_db`） |
 | **面板 ③**（上次拉取） | `app/backend/arxiv_pull_api.py::_last_run_view` | ❌ **照报**（把别的库的运行说成这个库的） |
-| **体检**（日更跑没跑） | `scripts/doctor_papers.py::_pull_state` | ❌ **不查** |
+| **体检**（日更跑没跑） | `scripts/papers/doctor_papers.py::_pull_state` | ❌ **不查** |
 
-⇒ 2026-10-07 那次已经踩死过一回（`scripts/arxiv_pull.py` 的 `_due` docstring
+⇒ 2026-10-07 那次已经踩死过一回（`scripts/papers/arxiv_pull.py` 的 `_due` docstring
    记着）：拿一个一次性副本库跑试跑，状态落到了**默认的**状态文件里
 ⇒ **只修了调度那一侧**（`_due_verdict` 开始只认 `db` 相符的记录）
 ⇒ **展示层与体检层没跟上** ⇒ 同一个坑还在那儿。
@@ -93,7 +93,7 @@ def current_db_path() -> str:
     ⚖ 口径：`PAPERS_DB` 环境变量 > 数据根下的 `papers.db`
     （= `app/backend/library.py::db_path()` 原来的规则）。
     ⚠⚠ **这条规则全仓只有这一份**（2026-10-21 第十七轮）：
-    原本 `app/backend/library.py` 自己写了一份、`scripts/doctor_papers.py`
+    原本 `app/backend/library.py` 自己写了一份、`scripts/papers/doctor_papers.py`
     又按 `core.paths` 推了一份 ⇒ **面板看的库与体检看的库可能不是同一个**
     ⇒ ⇒ 现在两边都走这里。
     """

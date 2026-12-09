@@ -367,7 +367,7 @@ def get_default_client() -> Any:
                 return scoped_client(c)
         except Exception as _exc:
             # 注入方自己坏了不能让 skill 整体崩，退回旧路径
-            logger.debug("Ignored error in skills/router.py:364: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
     return scoped_client(LLMClient())
 
 
@@ -379,7 +379,7 @@ def _injected_params() -> Dict[str, str]:
     except Exception:
         return {}
     # 一律 strip()：设置里留空可能存成 "   "，那不等于配了。
-    # 与 skills/web_search.py 里的凭据处理是同一个坑 —— 当天修过一次。
+    # 与 skills/network/web_search.py 里的凭据处理是同一个坑 —— 当天修过一次。
     out = {}
     for k, v in d.items():
         sv = str(v or "").strip()
@@ -555,7 +555,7 @@ class LLMClient:
     # 为什么不复用 Anthropic 那套「在 chat.py 里改 client.timeout」：
     #   1. `chat.py:1774` 的 `effort_max_tokens()` 在档位或基值为空时返回
     #      **None**，那时 `if req_max_tokens` 直接短路，缩放压根不生效；
-    #   2. `skills/translate.py:82`、`skills/email_draft.py:108`、
+    #   2. `skills/media/translate.py:82`、`skills/office/email_draft.py:108`、
     #      `get_default_client()`（router.py:226）这些调用方**根本不经过 chat.py**。
     # ⇒ 缩放必须发生在**客户端自己身上、且用本次请求实际的 max_tokens**。
     #
@@ -794,7 +794,7 @@ class LLMClient:
             try:
                 body = e.read().decode("utf-8", "replace")[:400]
             except Exception as _exc:
-                logger.debug("Ignored error in skills/router.py:687: %s", _exc)
+                logger.debug("Ignored error in %s: %s", __name__, _exc)
             if _stream_options_rejected(e.code, body):
                 payload.pop("stream_options", None)
                 try:

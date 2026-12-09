@@ -14,8 +14,8 @@ from pathlib import Path
 import pytest
 
 from mcp_server.state import add_note, connect_state
-from scripts import minimax_quota_daemon as m13
-from skills import web_search
+from scripts.quota import minimax_quota_daemon as m13
+from skills.network import web_search
 
 A, B = "minimax/MiniMax-M3.1-Flash", "minimax/MiniMax-M3"
 
@@ -1195,3 +1195,157 @@ def test_await_reset_prunes_dead_proxy_and_logs_timeout_evidence(library, out, m
     assert "timeout" in kinds and "error" in kinds
     dashboard = (out / "DASHBOARD.md").read_text(encoding="utf-8")
     assert "timeout" in dashboard and "error" in dashboard
+
+
+def test_off_peak_window_helpers():
+    from datetime import datetime
+
+    def ts(hour: int, minute: int = 0, second: int = 0) -> float:
+        return datetime(2026, 12, 7, hour, minute, second).timestamp()
+
+    assert m13.is_full_day_window("00-23") is True
+    assert m13.is_full_day_window("off") is True
+    assert m13.is_full_day_window("23-8") is False
+
+    assert m13.in_active_hours(ts(23, 0), "23-8") is True
+    assert m13.in_active_hours(ts(4, 0), "23-8") is True
+    assert m13.in_active_hours(ts(8, 59), "23-8") is True
+    assert m13.in_active_hours(ts(9, 0), "23-8") is False
+    assert m13.in_active_hours(ts(12, 0), "23-8") is False
+    assert m13.in_active_hours(ts(22, 59), "23-8") is False
+
+    assert m13.can_open_new_window(ts(23, 0), "23-8") is True
+    assert m13.can_open_new_window(ts(8, 49), "23-8") is True
+    assert m13.can_open_new_window(ts(8, 50), "23-8") is False
+    assert m13.can_open_new_window(ts(12, 0), "23-8") is False
+
+    assert m13.seconds_until_active_hours(ts(12, 0), "23-8") == pytest.approx(11 * 3600)
+    assert m13.seconds_until_active_hours(ts(8, 55), "23-8", guard_s=600) == pytest.approx(14 * 3600 + 5 * 60)
+
+    # 23-19：仅避开 20:00–23:00，保留白天 10:00–20:00 与夜间 23:00–09:00
+    assert m13.in_active_hours(ts(15, 0), "23-19") is True
+    assert m13.can_open_new_window(ts(19, 49), "23-19") is True
+    assert m13.can_open_new_window(ts(19, 50), "23-19") is False
+    assert m13.in_active_hours(ts(20, 0), "23-19") is False
+    assert m13.in_active_hours(ts(22, 59), "23-19") is False
+    assert m13.in_active_hours(ts(23, 0), "23-19") is True
+    assert m13.seconds_until_active_hours(ts(20, 0), "23-19") == pytest.approx(3 * 3600)
+
+
+def test_daemon_zero_probes_during_peak_and_wakes_at_off_peak(library, out, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime
+
+    clock = [datetime(2026, 12, 7, 12, 0, 0).timestamp()]
+
+    class FakeTime:
+        @staticmethod
+        def time():
+            return clock[0]
+
+        @staticmethod
+        def monotonic():
+            return time_mod.monotonic()
+
+    import time as time_mod
+
+    monkeypatch.setattr(m13, "time", FakeTime)
+    daemon = daemon_for(library, out, "--active-hours", "23-8", "--probe-near-s", "0.001", "--probe-far-s", "0.001")
+    calls = []
+    monkeypatch.setattr(daemon.runner, "call", lambda *a, **kw: calls.append((a, kw)) or stats_call())
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        daemon._drain(pool)
+
+    assert calls == []
+    assert daemon.state.phase == m13.WAITING_OFF_PEAK
+    assert daemon.state.active_hours == "23-8"
+    assert daemon.state.next_active_at is not None
+
+    daemon.state.completion_reason = "quota_exhausted"
+    daemon.state.next_reset_estimate = m13.iso(clock[0] - 60)
+    waits = []
+
+    def fake_wait(seconds):
+        waits.append(seconds)
+        if len(waits) >= 2:
+            # 模拟时间推进到 23:00 闲时窗口开启
+            clock[0] = datetime(2026, 12, 7, 23, 0, 5).timestamp()
+        return False
+
+    monkeypatch.setattr(m13.STOP_EVENT, "wait", fake_wait)
+    daemon._await_reset()
+
+    assert len(calls) == 1
+    assert calls[0][1]["track"] == m13.PROBE
+    assert daemon.state.window_id == 2
+    assert daemon.state.phase == m13.ACTIVE
+
+
+def test_daemon_drain_stops_when_crossing_into_peak_without_losing_work(library, out, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime
+
+    clock = [datetime(2026, 12, 8, 8, 59, 0).timestamp()]
+    import time as time_mod
+
+    class FakeTime:
+        @staticmethod
+        def time():
+            return clock[0]
+
+        @staticmethod
+        def monotonic():
+            return time_mod.monotonic()
+
+    monkeypatch.setattr(m13, "time", FakeTime)
+    daemon = daemon_for(library, out, "--active-hours", "23-8", "--workers", "1", "--max-tasks-per-window", "5")
+    calls = []
+
+    def fake_call(model, prompt, effort, *, track, **kw):
+        calls.append(track)
+        clock[0] = datetime(2026, 12, 8, 9, 0, 5).timestamp()
+        return stats_call()
+
+    monkeypatch.setattr(daemon.runner, "call", fake_call)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        daemon._drain(pool)
+
+    assert len(calls) == 1
+    assert daemon.state.tasks_finished == 1
+    assert daemon.state.phase == m13.WAITING_OFF_PEAK
+    assert daemon.state.completion_reason is None
+
+
+def test_daemon_flush_override_allows_peak_run(library, out, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime
+
+    clock = [datetime(2026, 12, 7, 14, 0, 0).timestamp()]
+    import time as time_mod
+
+    class FakeTime:
+        @staticmethod
+        def time():
+            return clock[0]
+
+        @staticmethod
+        def monotonic():
+            return time_mod.monotonic()
+
+    monkeypatch.setattr(m13, "time", FakeTime)
+    (library / "quota_command_center.json").write_text(
+        json.dumps({
+            "pools": {"minimax_5h": {"mode": "flush"}},
+            "charter": {"minimax_off_peak_only": True, "minimax_active_hours": "23-8"},
+        }),
+        encoding="utf-8",
+    )
+    daemon = daemon_for(library, out, "--max-tasks-per-window", "1", "--workers", "1")
+    calls = []
+    monkeypatch.setattr(daemon.runner, "call", lambda *a, **kw: calls.append(a) or stats_call())
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        daemon._drain(pool)
+
+    assert len(calls) == 1
+    assert daemon.state.tasks_finished == 1

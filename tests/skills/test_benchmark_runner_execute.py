@@ -55,7 +55,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from skills.benchmark_runner import run  # noqa: E402
+from skills.research.benchmark_runner import run  # noqa: E402
 
 #: 一份**能过校验**的最小配置 —— 上一版探针就是死在这儿
 #: （`provider` 必填），导致根本没走到执行路径，结论是假的。

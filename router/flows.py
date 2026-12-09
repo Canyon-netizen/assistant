@@ -12,6 +12,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from router import inbox, state
+from core.time_utils import epoch_ms_to_utc_iso as _timestamp
 from router.records import Decision, OutboxMessage, check_policy, key, message_id_for
 from router.sources import read_log
 
@@ -21,11 +22,6 @@ PROMPTS = {"summarize": SUMMARIZE_PROMPT, "append": APPEND_PROMPT}
 SANDBOXES = {"summarize": "read-only", "append": "workspace-write"}
 INPUT_FILES = {"summarize": ("input/log.txt",), "append": ("STATUS.draft.md", "summary.md")}
 MAX_WORK_FILE_BYTES = 4 * 1024 * 1024
-
-
-def _timestamp(now_ms):
-    """副作用用 epoch 毫秒，记录用 UTC 毫秒字符串。"""
-    return datetime.fromtimestamp(now_ms / 1000, timezone.utc).isoformat(timespec="milliseconds")
 
 
 def _log_spec(conn, ticket, config):

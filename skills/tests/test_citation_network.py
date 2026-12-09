@@ -7,7 +7,7 @@ import sys
 import pytest
 from unittest.mock import patch, MagicMock
 
-from skills.citation_network import (
+from skills.research.citation_network import (
     to_mermaid,
     to_dot,
     summarize,
@@ -159,9 +159,9 @@ class TestSummarize:
 
 
 class TestBuildNetwork:
-    @patch("skills.semantic_scholar.get_paper")
-    @patch("skills.semantic_scholar.get_references")
-    @patch("skills.semantic_scholar.get_citations")
+    @patch("skills.research.semantic_scholar.get_paper")
+    @patch("skills.research.semantic_scholar.get_references")
+    @patch("skills.research.semantic_scholar.get_citations")
     def test_basic_build(self, mock_cit, mock_ref, mock_paper):
         mock_paper.return_value = {"paperId": "seed", "title": "Seed Paper", "year": 2024}
         mock_ref.return_value = {"data": [{"paperId": "ref1", "title": "Ref 1", "year": 2023}]}
@@ -172,7 +172,7 @@ class TestBuildNetwork:
         assert "edges" in result
         assert isinstance(result["nodes"], list)
 
-    @patch("skills.semantic_scholar.get_paper")
+    @patch("skills.research.semantic_scholar.get_paper")
     def test_graceful_paper_error(self, mock_paper):
         mock_paper.side_effect = Exception("API error")
         result = build_network(seeds=["seed"], depth=1)
@@ -180,8 +180,8 @@ class TestBuildNetwork:
         assert "nodes" in result
         assert "edges" in result
 
-    @patch("skills.semantic_scholar.get_paper")
-    @patch("skills.semantic_scholar.get_references")
+    @patch("skills.research.semantic_scholar.get_paper")
+    @patch("skills.research.semantic_scholar.get_references")
     def test_truncation(self, mock_ref, mock_paper):
         # 模拟返回多个论文以触发截断
         def mock_get_paper(pid):
@@ -202,7 +202,7 @@ class TestBuildNetwork:
 
 
 class TestRun:
-    @patch("skills.citation_network.build_network")
+    @patch("skills.research.citation_network.build_network")
     def test_run_json_format(self, mock_build):
         mock_build.return_value = {
             "nodes": [{"paperId": "p1", "title": "Test", "year": 2024}],
@@ -213,7 +213,7 @@ class TestRun:
         assert "graph" in result
         assert result["graph"]["truncated"] is False
 
-    @patch("skills.citation_network.build_network")
+    @patch("skills.research.citation_network.build_network")
     def test_run_mermaid_format(self, mock_build):
         mock_build.return_value = {
             "nodes": [{"paperId": "p1", "title": "Test", "year": 2024}],
@@ -224,7 +224,7 @@ class TestRun:
         assert "mermaid" in result
         assert "graph LR" in result["mermaid"]
 
-    @patch("skills.citation_network.build_network")
+    @patch("skills.research.citation_network.build_network")
     def test_run_dot_format(self, mock_build):
         mock_build.return_value = {
             "nodes": [{"paperId": "p1", "title": "Test", "year": 2024}],
@@ -235,7 +235,7 @@ class TestRun:
         assert "dot" in result
         assert "digraph" in result["dot"]
 
-    @patch("skills.citation_network.build_network")
+    @patch("skills.research.citation_network.build_network")
     def test_run_all_formats(self, mock_build):
         mock_build.return_value = {
             "nodes": [{"paperId": "p1", "title": "Test", "year": 2024}],
@@ -276,9 +276,9 @@ def _assert_valid_mermaid(text: str) -> None:
 class TestAllSeedsFail:
     """所有 seed 都取不到 paper → 必须报错，且报的是真实原因。"""
 
-    @patch("skills.semantic_scholar.get_citations")
-    @patch("skills.semantic_scholar.get_references")
-    @patch("skills.semantic_scholar.get_paper")
+    @patch("skills.research.semantic_scholar.get_citations")
+    @patch("skills.research.semantic_scholar.get_references")
+    @patch("skills.research.semantic_scholar.get_paper")
     def test_网络全挂时报error并判failed(self, mp, mr, mc):
         mp.side_effect = RuntimeError("S2 rate-limited (429)")
         mr.side_effect = TimeoutError("timed out")
@@ -297,8 +297,8 @@ class TestAllSeedsFail:
         assert _classify_result(r)[0] == "failed", \
             "零产出 + 有 error 键应判 failed，却判成了 %r" % (_classify_result(r),)
 
-    @patch("skills.semantic_scholar.get_references")
-    @patch("skills.semantic_scholar.get_paper")
+    @patch("skills.research.semantic_scholar.get_references")
+    @patch("skills.research.semantic_scholar.get_paper")
     def test_总失败时不导出mermaid和dot(self, mp, mr):
         """空图的 "graph LR" 是个非空字符串 → 会被 _has_substantive_output
         当成实质产出，把 failed 抬成 partial。全失败时干脆别导。"""
@@ -310,8 +310,8 @@ class TestAllSeedsFail:
         assert "mermaid" not in r and "dot" not in r
         assert _classify_result(r)[0] == "failed"
 
-    @patch("skills.semantic_scholar.get_references")
-    @patch("skills.semantic_scholar.get_paper")
+    @patch("skills.research.semantic_scholar.get_references")
+    @patch("skills.research.semantic_scholar.get_paper")
     def test_seed写错也报失败(self, mp, mr):
         """请求成功但没给 paperId（ID 写错/论文不存在）不能和"取到了但无引用"混同。"""
         mp.return_value = {"title": "something"}
@@ -321,8 +321,8 @@ class TestAllSeedsFail:
         assert r["errors"][0]["type"] == "NoPaperId"
         assert _classify_result(r)[0] == "failed"
 
-    @patch("skills.semantic_scholar.get_references")
-    @patch("skills.semantic_scholar.get_paper")
+    @patch("skills.research.semantic_scholar.get_references")
+    @patch("skills.research.semantic_scholar.get_paper")
     def test_失败明细有上限但总数不截断(self, mp, mr):
         mp.side_effect = RuntimeError("S2 rate-limited (429)")
         r = run(seeds=["s%d" % i for i in range(30)], format="json")
@@ -342,8 +342,8 @@ class TestAllSeedsFail:
 class TestPartialFailure:
     """部分失败：图照常给（降级优先），但缺口要说清楚。"""
 
-    @patch("skills.semantic_scholar.get_references")
-    @patch("skills.semantic_scholar.get_paper")
+    @patch("skills.research.semantic_scholar.get_references")
+    @patch("skills.research.semantic_scholar.get_paper")
     def test_混合成功失败判partial且计数正确(self, mp, mr):
         mp.side_effect = lambda pid: (
             {"paperId": pid, "title": "T", "year": 2024} if pid == "a"
@@ -364,9 +364,9 @@ class TestPartialFailure:
         assert [n["paperId"] for n in r["graph"]["nodes"]] == ["a"]
         assert {"source": "a", "target": "r1"} in r["graph"]["edges"]
 
-    @patch("skills.semantic_scholar.get_citations")
-    @patch("skills.semantic_scholar.get_references")
-    @patch("skills.semantic_scholar.get_paper")
+    @patch("skills.research.semantic_scholar.get_citations")
+    @patch("skills.research.semantic_scholar.get_references")
+    @patch("skills.research.semantic_scholar.get_paper")
     def test_异常文本不泄进mermaid和dot(self, mp, mr, mc):
         mp.return_value = {"paperId": "a", "title": 'Quote "In" Title', "year": 2024}
         mr.side_effect = RuntimeError("S2 rate-limited (429)\nTraceback (most recent call last):")
@@ -394,9 +394,9 @@ class TestPartialFailure:
         assert r["dot"].strip().startswith("digraph citation_network")
         assert r["dot"].strip().endswith("}")
 
-    @patch("skills.semantic_scholar.get_citations")
-    @patch("skills.semantic_scholar.get_references")
-    @patch("skills.semantic_scholar.get_paper")
+    @patch("skills.research.semantic_scholar.get_citations")
+    @patch("skills.research.semantic_scholar.get_references")
+    @patch("skills.research.semantic_scholar.get_paper")
     def test_references挂掉不再连带吞掉citations(self, mp, mr, mc):
         """修复前两个方向共用一个 try：references 抛异常时 citations 根本没被调用，
         一次失败被记成"这一跳整个没成功"，图的缺口说不清在哪一侧。"""
@@ -411,8 +411,8 @@ class TestPartialFailure:
         assert [e["stage"] for e in r["errors"]] == ["get_references"]
         assert r["ok_count"] == 1 and r["failed_count"] == 1
 
-    @patch("skills.semantic_scholar.get_references")
-    @patch("skills.semantic_scholar.get_paper")
+    @patch("skills.research.semantic_scholar.get_references")
+    @patch("skills.research.semantic_scholar.get_paper")
     def test_全成功时没有errors键(self, mp, mr):
         mp.return_value = {"paperId": "a", "title": "A", "year": 2024}
         mr.return_value = {"data": [{"paperId": "r1", "title": "R1", "year": 2020}]}
@@ -423,12 +423,12 @@ class TestPartialFailure:
         assert r["failed_count"] == 0 and r["ok_count"] == 1
         assert _classify_result(r)[0] == "ok"
 
-    @patch("skills.semantic_scholar.get_references")
-    @patch("skills.semantic_scholar.get_paper")
+    @patch("skills.research.semantic_scholar.get_references")
+    @patch("skills.research.semantic_scholar.get_paper")
     def test_字段缺失的老graph不被误判成全挂(self, mp, mr):
         """外部/旧代码可能直接调 run() 之外拿到没有 ok_count 的 graph dict，
         '字段缺失' 不该被当成 '全挂'。"""
-        from skills import citation_network as cn
+        from skills.research import citation_network as cn
         with patch.object(cn, "build_network",
                           return_value={"nodes": [{"paperId": "a", "title": "A"}],
                                         "edges": [], "truncated": False}):
@@ -441,7 +441,7 @@ class TestPartialFailure:
 class TestBuildNetworkFailureCounting:
     """build_network 层面的计数与明细。"""
 
-    @patch("skills.semantic_scholar.get_paper")
+    @patch("skills.research.semantic_scholar.get_paper")
     def test_失败明细结构(self, mp):
         mp.side_effect = RuntimeError("S2 rate-limited (429)")
         g = build_network(seeds=["a", "b", "c"], depth=1)
@@ -452,11 +452,11 @@ class TestBuildNetworkFailureCounting:
              "message": "S2 rate-limited (429)"} for p in ("a", "b", "c")
         ]
 
-    @patch("skills.semantic_scholar.get_paper")
+    @patch("skills.research.semantic_scholar.get_paper")
     def test_真的一条引用都没有时不算失败(self, mp):
         """区分两种空图：取到了节点但确实没有引用 = 正常；取不到节点 = 失败。"""
         mp.return_value = {"paperId": "a", "title": "A", "year": 2024}
-        with patch("skills.semantic_scholar.get_references",
+        with patch("skills.research.semantic_scholar.get_references",
                    return_value={"data": []}):
             g = build_network(seeds=["a"], depth=1)
         assert g["failed_count"] == 0 and g["errors"] == []
@@ -467,13 +467,13 @@ class TestCliFailure:
     """CLI：一个节点都没取到时退出码非 0，且不写盘。"""
 
     def test_cli_全失败退出码1且不写文件(self, tmp_path, monkeypatch, capsys):
-        from skills import citation_network as cn
+        from skills.research import citation_network as cn
         out = tmp_path / "net.mmd"
         monkeypatch.setattr(
             sys, "argv",
             ["citation_network", "--seeds", "a", "--format", "all", "--output", str(out)],
         )
-        with patch("skills.semantic_scholar.get_paper",
+        with patch("skills.research.semantic_scholar.get_paper",
                    side_effect=RuntimeError("S2 rate-limited (429)")):
             with pytest.raises(SystemExit) as e:
                 cn.main()

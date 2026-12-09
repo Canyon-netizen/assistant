@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Element,walk} from './helpers/workflow-dom.mjs';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source=readFileSync(process.env.PAPER_HISTORY_CLIENT_SOURCE || new URL('../js/proactive-client.js',import.meta.url),'utf8');
 const BASE='/api/proactive/paper-scans', READ='/api/paper-feedback', LEGACY_READ='/api/proactive/paper-reading', ALERTS='/api/proactive/paper-alerts';
 const FIRST='a'.repeat(32), SECOND='b'.repeat(32), THIRD='c'.repeat(32), PAPER='arxiv:1706.03762v1';
@@ -37,8 +38,8 @@ async function harness(handler=()=>{}){
     throw Error('未提供请求：'+url);
   };
   const win={setInterval:()=>1};
-  const context=vm.createContext({window:win,document:doc,fetch,AbortController,console,crypto:{randomUUID:()=>THIRD},
-    setTimeout:(fn,ms)=>{const id=++nextTimer;timers.set(id,{fn,ms});return id;},clearTimeout:id=>timers.delete(id)});
+  const context=ensureUtilInContext(vm.createContext({window:win,document:doc,fetch,AbortController,console,crypto:{randomUUID:()=>THIRD},
+    setTimeout:(fn,ms)=>{const id=++nextTimer;timers.set(id,{fn,ms});return id;},clearTimeout:id=>timers.delete(id)}));
   for(const name of ['paper-card','paper-feedback'])vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),context);
   const mount=win.PaperFeedback.mount,rawHTML=Object.getOwnPropertyDescriptor(Element.prototype,'innerHTML');
   // 反馈条保存后会恢复键盘焦点，给装置补上浏览器的 focus。

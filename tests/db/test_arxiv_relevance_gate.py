@@ -9,7 +9,7 @@
     Impact of Correlated Test-Mass Noise on Stochastic …
     The neutrino magnetic moment and supernovae …        ← 3/5 无关
 
-`scripts/arxiv_pull.py` 照实报「✅ 完成 · 新增 3」并把它们入库
+`scripts/papers/arxiv_pull.py` 照实报「✅ 完成 · 新增 3」并把它们入库
 —— **每晚一批无关论文，配一个绿灯**。
 
 `b05cafc` 修的是**检索式**（裸词必须补 `all:` 前缀）。
@@ -58,7 +58,7 @@ def patched(monkeypatch):
     """打桩三个 IO 点，记录入库了哪些论文。"""
     ingested: list = []
 
-    import skills.arxiv_daily as ad
+    import skills.research.arxiv_daily as ad
     import db.arxiv_source as src
 
     def fake_fetch(subscription, seen, arxiv_runner=None):
@@ -181,7 +181,7 @@ def test_R7_全被拒时不得去下全文(conn, monkeypatch):
     反过来的话，一个「全都不相关」的夜晚会白下几十个 PDF，
     而它们的正文永远不会被用（也不会入库）。
     """
-    import skills.arxiv_daily as ad
+    import skills.research.arxiv_daily as ad
     import db.arxiv_source as src
 
     called = []

@@ -162,23 +162,31 @@ def _render(snapshot, switch, limit):
 
 
 def compose_chat_history_context(messages, *, current_provider="", current_model="", stored_handoff=None,
-                                 max_messages=20, recent_raw_messages=8, summary_trigger_messages=10,
-                                 max_summary_chars=1200, known_secrets=()) -> dict:
+                                 compaction=None, max_messages=20, recent_raw_messages=8,
+                                 summary_trigger_messages=10, max_summary_chars=1200,
+                                 known_secrets=()) -> dict:
+    from core.harness.compaction import project_messages_with_compaction
+
+    proj = project_messages_with_compaction(messages, compaction, known_secrets=known_secrets)
+    effective_messages = proj["active_messages"] if proj["compacted"] else list(messages)
+
     last_provider, last_model = extract_last_model_identity(messages, stored_handoff)
     same_provider = last_provider.lower() == _clean(current_provider).lower()
     model_switched = bool(last_provider and current_provider and (
         not same_provider or (last_model and current_model and last_model != current_model)
     ))
-    long_history = len(messages) > summary_trigger_messages
-    summarize = long_history or (model_switched and any(_completed(m) for m in messages))
+    long_history = len(effective_messages) > summary_trigger_messages
+    summarize = long_history or (model_switched and any(_completed(m) for m in effective_messages))
     count = recent_raw_messages if summarize else max_messages
-    recent = list(messages[-count:]) if count > 0 else []
+    recent = list(effective_messages[-count:]) if count > 0 else []
     handoff_block = ""
 
     # 接力摘要覆盖历史，包括仍在原文窗口内的工具轨迹，同时用当前问题作为下一步。
-    history = messages[:-1] if messages and messages[-1].get("role") == "user" else messages
+    history = (effective_messages[:-1]
+               if effective_messages and effective_messages[-1].get("role") == "user"
+               else effective_messages)
     relay = build_session_handoff_snapshot(history, max_chars=max_summary_chars, known_secrets=known_secrets)
-    question = _clean(messages[-1].get("content"), known_secrets) if len(history) < len(messages) else ""
+    question = _clean(effective_messages[-1].get("content"), known_secrets) if len(history) < len(effective_messages) else ""
     relay_handoff = {
         "goal": relay["goal"] or _clip(question, 200),
         "completed_facts": relay["completed_facts"] + relay["tool_history"],
@@ -186,7 +194,7 @@ def compose_chat_history_context(messages, *, current_provider="", current_model
         "exact_next_action": _clip(question, 200) or "继续完成当前请求",
     }
     if summarize:
-        older = messages[:-count] if count > 0 else messages
+        older = effective_messages[:-count] if count > 0 else effective_messages
         snapshot = build_session_handoff_snapshot(older or history, max_chars=max_summary_chars,
                                                   known_secrets=known_secrets)
         switch = ""
@@ -196,5 +204,8 @@ def compose_chat_history_context(messages, *, current_provider="", current_model
             switch = (f"模型切换：上一轮由 {_clip(_clean(previous, known_secrets), 120)} 处理，"
                       f"本轮切换至 {_clip(_clean(current, known_secrets), 120)}，请无缝承接前序对话与工具状态。")
         handoff_block = _render(snapshot, switch, max_summary_chars)
+    if proj["compacted"] and proj["summary_block"]:
+        handoff_block = (proj["summary_block"] + ("\n\n" + handoff_block if handoff_block else ""))
     return {"recent_messages": recent, "handoff_block": handoff_block,
-            "relay_handoff": relay_handoff, "model_switched": model_switched}
+            "relay_handoff": relay_handoff, "model_switched": model_switched,
+            "compacted": proj["compacted"], "shadowed_count": proj["shadowed_count"]}

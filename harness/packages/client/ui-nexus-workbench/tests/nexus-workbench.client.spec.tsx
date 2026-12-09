@@ -1,0 +1,529 @@
+// @vitest-environment jsdom
+import { Context } from '@deepseek-ai/cordis'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { apply, inject, NEXUS_WORKBENCH_PANEL_ID } from '../src/client/index.ts'
+import { CliModelsFooter } from '../src/client/CliModelsFooter.tsx'
+import { NexusWorkbenchPage } from '../src/client/NexusWorkbenchPage.tsx'
+import { normalizeEscapedMarkdownParens } from '../src/client/WorkbenchMarkdown.tsx'
+import { en, zh } from '../src/client/locales.ts'
+import { apply as hostApply } from '../src/index.ts'
+
+afterEach(() => {
+  cleanup()
+})
+
+function t(key: string, params?: Record<string, string>): string {
+  const raw = (zh as Record<string, string>)[key] ?? (en as Record<string, string>)[key] ?? key
+  if (!params) return raw
+  return Object.entries(params).reduce((acc, [k, v]) => acc.replaceAll(`{${k}}`, v), raw)
+}
+
+function jsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })
+}
+
+describe('ui-nexus-workbench plugin', () => {
+  it('keeps the host Loader entry inert and declares required services', () => {
+    expect(hostApply).not.toThrow()
+    expect(inject).toEqual(['slots', 'locale', 'uiWorkspace'])
+  })
+
+  it('registers sidebar.panellist and main panel slots cleanly', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SlotRegistry).await()
+    const slots = ctx.get('slots') as SlotRegistry
+    slots.register({
+      name: 'root',
+      children: {
+        main: { kind: 'keyed', scope: 'root' },
+        'sidebar.panellist': { kind: 'list', scope: 'root' },
+        'settings.models.footer': { kind: 'list', scope: 'root' },
+      },
+    } as never, () => null)
+
+    const dictStore = new Map<string, Record<string, string>>()
+    ctx.provide('locale', {
+      register(ns: string, dicts: { zh: Record<string, string> }) {
+        dictStore.set(ns, dicts.zh)
+        return () => dictStore.delete(ns)
+      },
+      bind(ns: string) {
+        return (key: string) => dictStore.get(ns)?.[key] ?? key
+      },
+    })
+    ctx.provide('uiWorkspace', {
+      startSession: vi.fn(),
+    })
+
+    const plugin = ctx.plugin({ apply, inject })
+    await plugin.await()
+
+    const panelEntries = slots.entries('sidebar.panellist')
+    expect(panelEntries).toHaveLength(1)
+    expect(panelEntries[0]?.options.id).toBe(NEXUS_WORKBENCH_PANEL_ID)
+    expect(panelEntries[0]?.options.order).toBe(-10)
+
+    const mainEntries = slots.entries('main')
+    expect(mainEntries).toHaveLength(1)
+    expect(mainEntries[0]?.options.key).toBe(NEXUS_WORKBENCH_PANEL_ID)
+
+    const footerEntries = slots.entries('settings.models.footer')
+    expect(footerEntries).toHaveLength(1)
+    expect(footerEntries[0]?.options.id).toBe('nexus-cli-providers')
+
+    const footerView = render(
+      <CliModelsFooter
+        fetcher={vi.fn(async () => jsonResponse({
+          backend: { reachable: true, url: 'http://127.0.0.1:7860' },
+          mcp: { serverName: 'nexus_research', state: 'connected', toolsCount: 17, toolNames: [] },
+          cliProviders: [{ id: 'codex-cli', displayName: 'Codex CLI (本机订阅)', installed: true, ready: true, modelsCount: 8, defaultModel: 'gpt-6.2-sol' }],
+          checkedAt: '2026-12-08T00:00:00Z',
+        }))}
+        t={t as never}
+      />,
+    )
+    await waitFor(() => {
+      expect(footerView.getByText('Codex CLI (本机订阅)')).toBeTruthy()
+    })
+
+    await plugin.dispose()
+    expect(slots.entries('sidebar.panellist')).toHaveLength(0)
+    expect(slots.entries('main')).toHaveLength(0)
+    expect(slots.entries('settings.models.footer')).toHaveLength(0)
+  })
+
+  it('renders papers, supports chat handoff, and never auto-probes GPU on tab switch', async () => {
+    const calls: Array<{ url: string; method: string }> = []
+    const fetcher = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      calls.push({ url, method })
+      if (url === 'nexus/status') {
+        return jsonResponse({
+          backend: { reachable: true, url: 'http://127.0.0.1:7860', papersCount: 200, chunksCount: 14493 },
+          mcp: { serverName: 'nexus_research', state: 'connected', toolsCount: 17, toolNames: ['papers_search'] },
+          checkedAt: '2026-12-08T00:00:00Z',
+        })
+      }
+      if (url.startsWith('nexus/api/papers/stats')) {
+        return jsonResponse({ status: 'ok', papers: 200, chunks: 14493, with_fulltext: 0, body_grades: { body: 199 } })
+      }
+      if (url.startsWith('nexus/papers/zh-cache')) {
+        return jsonResponse({
+          translations: {
+            '2612.06726v1': {
+              id: '2612.06726v1',
+              titleZh: 'AWE-bench：评测智能体修改模型权重可靠性',
+              abstractZh: '中文摘要：本文提出面向权重编辑的评测基准。',
+              translatedAt: '2026-12-08T07:00:00Z',
+            },
+          },
+        })
+      }
+      if (url === 'nexus/api/papers/2612.06726v1/digest') {
+        return jsonResponse({
+          status: 'ok',
+          paper_id: '2612.06726v1',
+          record: {
+            digest: {
+              tldr: '一句话：验证权重编辑稳定性。',
+              problem: '现有评测缺少严格数值门禁。',
+              method: '在沙盒内核中进行无梯度权重编辑。',
+            },
+          },
+        })
+      }
+      if (url === 'nexus/api/papers/2612.06726v1') {
+        return jsonResponse({
+          id: '2612.06726v1',
+          title: 'AWE-bench',
+          year: 2026,
+          authors: ['Chi Liu'],
+          categories: ['cs.AI'],
+          abstract: 'Full detailed abstract.',
+        })
+      }
+      if (url === 'nexus/api/papers/compare-matrix') {
+        return jsonResponse({ items: [{ matrix_id: 'mat_1', title: '2026 竞品防撞车矩阵', paper_ids: ['p1', 'p2'], dimensions: ['算法'] }] })
+      }
+      if (url === 'nexus/api/papers/compare-matrix/mat_1') {
+        return jsonResponse({
+          matrix_id: 'mat_1',
+          title: '2026 竞品防撞车矩阵',
+          markdown: '# Paper 1 \\+ 对比矩阵\n\n| 论文 | 核心算法 |\n| --- | --- |\n| PartPO \\(2611.29213v1\\) | RL 闭环 |\n',
+        })
+      }
+      if (url.startsWith('nexus/api/papers')) {
+        return jsonResponse({
+          status: 'ok',
+          papers: [{ id: '2612.06726v1', title: 'AWE-bench', year: 2026, authors: ['Chi Liu'], abstract: 'Benchmark abstract.' }],
+        })
+      }
+      if (url === 'nexus/api/paper-studio/manuscripts') {
+        return jsonResponse({
+          status: 'ok',
+          manuscripts: [{ id: 'ms_1', title: 'Paper 3 · FLE → DSP', venue: 'NeurIPS', revision: 21, sections: { abstract: 'x', method: 'y' } }],
+        })
+      }
+      if (url === 'nexus/api/paper-studio/manuscripts/ms_1/audit') {
+        return jsonResponse({
+          status: 'ok',
+          audit: {
+            citations: { defined_keys: ['a'], used_keys: ['a'], missing_keys: ['b'], unused_keys: [], duplicate_keys: [] },
+            placeholders: ['TBD'],
+            numerical_consistency: [],
+            unsupported_claims: [],
+          },
+        })
+      }
+      if (url === 'nexus/api/group-meeting/packets') {
+        return jsonResponse({ items: [{ packet_id: 'pkt_1', title: 'Weekly' }] })
+      }
+      if (url === 'nexus/api/group-meeting/pptx') {
+        return jsonResponse({ items: [{ deck_id: 'deck_1', title: '组会 PPTX', presenter: 'Zhou Rui', revision: 1 }] })
+      }
+      if (url === 'nexus/api/paper-studio/manuscripts/ms_1') {
+        return jsonResponse({
+          status: 'ok',
+          manuscript: { id: 'ms_1', title: 'Paper 3 · FLE → DSP', venue: 'NeurIPS', revision: 21, sections: { abstract: 'Original abstract' }, bibtex: '@article{a}' },
+        })
+      }
+      if (url === 'nexus/api/latex/citation-audit') {
+        return jsonResponse({ items: [{ audit_id: 'aud_1', title: 'DSP-Bench Audit', summary: { citations: 37, bib_entries: 21 } }] })
+      }
+      if (url === 'nexus/api/brainstorm/maps') {
+        return jsonResponse({ status: 'ok', maps: [{ id: 'map_1', title: 'MiniMax 发散脑图', node_count: 2 }] })
+      }
+      if (url === 'nexus/api/brainstorm/maps/map_1') {
+        return jsonResponse({
+          status: 'ok',
+          map: {
+            id: 'map_1',
+            title: 'MiniMax 发散脑图',
+            nodes: [
+              { id: 'nd_root', kind: 'root', title: 'MiniMax 发散脑图' },
+              { id: 'nd_1', parent_id: 'nd_root', kind: 'idea', title: '3D 建筑代码闭环', summary: '候选方向' },
+            ],
+          },
+        })
+      }
+      if (url === 'nexus/api/brainstorm/maps/map_1/nodes/nd_1/promote') {
+        return jsonResponse({ status: 'ok' })
+      }
+      if (url === 'nexus/api/arxiv/pull/status') {
+        return jsonResponse({ status: 'idle', done: 0, ingested: 0 })
+      }
+      if (url === 'nexus/api/proactive/paper-subscriptions') {
+        return jsonResponse({ status: 'ok', subscriptions: [{ name: 'aerial-ground-3d-building', keywords: ['3D building'], enabled: true }] })
+      }
+      if (url === 'nexus/api/proactive/reports') {
+        return jsonResponse({ status: 'ok', reports: [{ id: 'daily:2026-12-08', date: '2026-12-08', summary: '已记录对话 2 个' }] })
+      }
+      if (url === 'nexus/api/im-bot/connectors/status') {
+        return jsonResponse({ status: 'ok', connectors: { feishu: { state: 'stopped', mode: 'websocket', active: false, messages_handled: 0 } } })
+      }
+      if (url === 'nexus/api/im-bot/config') {
+        return jsonResponse({
+          channels: {
+            feishu: { enabled: false, app_id: 'cli_test', app_secret: '***', push_gpu_alerts: true },
+            telegram: { enabled: false, bot_token: '***' },
+          },
+        })
+      }
+      if (url === 'nexus/api/im-bot/events') {
+        return jsonResponse({ events: [] })
+      }
+      if (url === 'nexus/api/im-bot/feishu/qr-setup/start') {
+        return jsonResponse({
+          status: 'pending',
+          session_id: 'sess_qr_1',
+          user_code: 'CODE-123',
+          qr_svg_data_uri: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+          verification_uri_complete: 'https://open.feishu.cn/verify',
+          interval: 60,
+          message: '请扫码',
+        })
+      }
+      if (url === 'nexus/api/im-bot/feishu/qr-setup/cancel') {
+        return jsonResponse({ status: 'cancelled' })
+      }
+      if (url === 'nexus/api/im-bot/connectors/feishu/start' || url === 'nexus/api/im-bot/push-test') {
+        return jsonResponse({ status: 'ok', message: 'ok' })
+      }
+      if (url === 'nexus/api/daily-todos') {
+        return jsonResponse({
+          status: 'ok',
+          today_todos: [{ id: 't1', title: '阅读 AWE-bench', due_time: '18:00' }],
+          pending_recommendations: [],
+        })
+      }
+      if (url === 'nexus/api/scheduled-tasks') {
+        return jsonResponse({
+          status: 'ok',
+          jobs: [{ id: 'job_1', name: '每日论文同步', action_id: 'nightly_paper_ingest', enabled: true, cron: '0 9 * * *' }],
+          action_catalog: [{ id: 'nightly_paper_ingest', label: '拉取新论文入库' }],
+        })
+      }
+      if (url === 'nexus/api/scheduled-tasks/job_1/run') {
+        return jsonResponse({ status: 'ok' })
+      }
+      if (url === 'nexus/api/research-projects') {
+        return jsonResponse({
+          status: 'ok',
+          projects: [{ id: 'proj_1', title: '3D 世界模型', stage: 'experiment', objective: '提升长时程一致性' }],
+          stages: ['literature', 'experiment', 'writing'],
+        })
+      }
+      if (url === 'nexus/api/gpu-cluster/nodes') {
+        return jsonResponse({ status: 'ok', nodes: [{ alias: 'zju-18', label: 'ZJU-18', banned: false, notes: 'fast', role_hint: 'fast' }] })
+      }
+      if (url === 'nexus/api/gpu-cluster/watchdog') {
+        return jsonResponse({ status: 'ok', config: { enabled: false }, runtime: { running: false } })
+      }
+      if (url === 'nexus/api/gpu-cluster/cluster-overview') {
+        return jsonResponse({ status: 'ok', generated_at: '2026-12-08T06:00:00Z', nodes: [{ alias: 'zju-18', free_gpus: 2 }] })
+      }
+      if (url === 'nexus/api/quota-center/overview') {
+        return jsonResponse({
+          status: 'ok',
+          pools: [
+            { pool_id: 'minimax_5h', name: 'MiniMax Code', priority_label: 'P0', mode: 'reserve', live: { phase: 'STOPPED', cache_hit_rate_pct: 94.5, window_total_tokens: 230184501, window_deliverables: 1418 } },
+            { id: 'codex_weekly', name: 'Codex CLI', priority_label: 'P1', mode: 'reserve', live: { used_pct: 19, remaining_pct: 81 } },
+          ],
+        })
+      }
+      return jsonResponse({}, 404)
+    })
+
+    const onStartChat = vi.fn()
+    const view = render(
+      <NexusWorkbenchPage
+        onStartChat={onStartChat}
+        fetcher={fetcher}
+        t={t as never}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(view.getByText('AWE-bench：评测智能体修改模型权重可靠性')).toBeTruthy()
+      expect(view.getByText(/199 篇正文已索引/)).toBeTruthy()
+      expect(view.getByText('中文摘要：本文提出面向权重编辑的评测基准。')).toBeTruthy()
+    })
+
+    // Expand paper detail drawer: shows Chinese digest and allows toggling to English original
+    fireEvent.click(view.getByText('展开详情与摘要'))
+    await waitFor(() => {
+      expect(view.getByText('一句话：验证权重编辑稳定性。')).toBeTruthy()
+      expect(view.getByText('查看英文原文')).toBeTruthy()
+    })
+    fireEvent.click(view.getByText('查看英文原文'))
+    await waitFor(() => {
+      expect(view.getByText('Full detailed abstract.')).toBeTruthy()
+    })
+
+    fireEvent.click(view.getByText('在对话中精读'))
+    expect(onStartChat).toHaveBeenCalledTimes(1)
+    expect(onStartChat.mock.calls[0]?.[0]).toContain('2612.06726v1')
+
+    // Switch to Subscriptions sub-view
+    fireEvent.click(view.getByText('订阅与拉取'))
+    await waitFor(() => {
+      expect(view.getByText('aerial-ground-3d-building')).toBeTruthy()
+    })
+
+    // Switch to Ideas & Matrix tab
+    fireEvent.click(view.getByText('灵感与矩阵'))
+    await waitFor(() => {
+      expect(view.getByText('MiniMax 发散脑图')).toBeTruthy()
+      expect(view.getByText('2026 竞品防撞车矩阵')).toBeTruthy()
+    })
+    fireEvent.click(view.getByText('查看节点树'))
+    await waitFor(() => {
+      expect(view.getAllByText('3D 建筑代码闭环').length).toBeGreaterThan(0)
+    })
+    fireEvent.click(view.getByText('展开对比表'))
+    await waitFor(() => {
+      expect(view.container.querySelector('table')).not.toBeNull()
+      expect(view.getByRole('heading', { name: 'Paper 1 + 对比矩阵' })).toBeTruthy()
+      expect(view.container.querySelector('td')?.textContent).toContain('PartPO (2611.29213v1)')
+      expect(view.container.querySelector('.katex')).toBeNull()
+    })
+    fireEvent.click(view.getByText('查看 Markdown 原文'))
+    await waitFor(() => {
+      expect(view.container.querySelector('pre')?.textContent).toContain('PartPO \\(2611.29213v1\\)')
+    })
+    fireEvent.click(view.getByText('查看排版视图'))
+    await waitFor(() => {
+      expect(view.container.querySelector('table')).not.toBeNull()
+    })
+
+    // Switch to Studio tab: manuscripts, editor, PPTX download, LaTeX audit, IM status
+    fireEvent.click(view.getByText('手稿与组会'))
+    await waitFor(() => {
+      expect(view.getByText('Paper 3 · FLE → DSP')).toBeTruthy()
+      expect(view.getByText('下载 .pptx')).toBeTruthy()
+      expect(view.getByText('DSP-Bench Audit')).toBeTruthy()
+      expect(view.getByText('FEISHU')).toBeTruthy()
+      expect(view.getByText('已记录对话 2 个')).toBeTruthy()
+      expect(view.queryByText('前往经典工作台配置 IM')).toBeNull()
+    })
+    fireEvent.click(view.getByText('打开编辑器'))
+    await waitFor(() => {
+      expect(view.getByText('保存修订')).toBeTruthy()
+    })
+    fireEvent.click(view.getByText('确定性体检'))
+    await waitFor(() => {
+      expect(view.getByText(/缺少引用 1 · 未使用文献 0 · 占位符 1/)).toBeTruthy()
+    })
+
+    // Switch to native Feishu & IM Bots tab: QR setup + save config + start connector + push test
+    fireEvent.click(view.getByText('飞书与 IM 机器人'))
+    await waitFor(() => {
+      expect(view.getByText('生成飞书二维码（国内版）')).toBeTruthy()
+    })
+    fireEvent.click(view.getByText('生成飞书二维码（国内版）'))
+    await waitFor(() => {
+      expect(view.getByAltText('Feishu QR')).toBeTruthy()
+      expect(view.getByText('确认码：CODE-123')).toBeTruthy()
+    })
+    fireEvent.click(view.getByText('取消扫码'))
+    fireEvent.click(view.getByText('保存 IM 配置'))
+    await waitFor(() => {
+      expect(calls.some(c => c.url === 'nexus/api/im-bot/config' && c.method === 'PUT')).toBe(true)
+    })
+
+    // Switch to Today & Todos tab
+    fireEvent.click(view.getByText('今日与待办'))
+    await waitFor(() => {
+      expect(view.getByText('阅读 AWE-bench')).toBeTruthy()
+      expect(view.getByText('每日论文同步')).toBeTruthy()
+    })
+
+    // Switch to Projects tab
+    fireEvent.click(view.getByText('课题与方向'))
+    await waitFor(() => {
+      expect(view.getByText('3D 世界模型')).toBeTruthy()
+    })
+
+    // Switch to GPU tab: MUST NOT trigger cluster-overview probe automatically
+    fireEvent.click(view.getByText('GPU 集群监控'))
+    await waitFor(() => {
+      expect(view.getByText('ZJU-18')).toBeTruthy()
+    })
+    expect(calls.some(c => c.url.includes('cluster-overview'))).toBe(false)
+
+    // Explicit manual button click triggers exactly one POST probe
+    fireEvent.click(view.getByText('手动单次刷新集群状态'))
+    await waitFor(() => {
+      expect(calls.some(c => c.url === 'nexus/api/gpu-cluster/cluster-overview' && c.method === 'POST')).toBe(true)
+    })
+
+    // Switch to Quota tab
+    fireEvent.click(view.getByText('配额指挥中心'))
+    await waitFor(() => {
+      expect(view.getByText('Codex CLI')).toBeTruthy()
+      expect(view.getByText(/缓存命中 94\.5%/)).toBeTruthy()
+    })
+  })
+
+  it('normalizes matrix.py escaped parentheses without breaking literal backslashes', () => {
+    expect(normalizeEscapedMarkdownParens('PartPO \\(2611.29213v1\\)')).toBe('PartPO (2611.29213v1)')
+    expect(normalizeEscapedMarkdownParens('keep \\\\(escaped\\\\) slash')).toBe('keep \\\\(escaped\\\\) slash')
+  })
+
+  it('keeps zh and en locale dictionaries in strict 1:1 key parity', () => {
+    expect(Object.keys(zh).sort()).toEqual(Object.keys(en).sort())
+  })
+
+  it('renders Phase 3 orchestration, knowledge assets, budget/efficiency, and studio extras', async () => {
+    const calls: Array<{ url: string; method: string; body?: string | undefined }> = []
+    const fetcher = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      calls.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined })
+
+      if (url === 'nexus/status') {
+        return jsonResponse({
+          backend: { reachable: true, url: 'http://127.0.0.1:7860', papersCount: 430 },
+          mcp: { serverName: 'nexus_research', state: 'connected', toolsCount: 17, toolNames: [] },
+          checkedAt: '2026-12-08T12:00:00Z',
+        })
+      }
+      if (url.startsWith('nexus/api/papers/stats')) return jsonResponse({ status: 'ok', papers: 430, chunks: 1000, with_fulltext: 50 })
+      if (url.startsWith('nexus/api/papers/duplicates')) return jsonResponse({ status: 'ok', groups: [], total_groups: 0, scanned_papers: 430 })
+      if (url.startsWith('nexus/api/papers?')) return jsonResponse({ status: 'ok', papers: [] })
+      if (url === 'nexus/api/superagent/overview') {
+        return jsonResponse({
+          status: 'ok',
+          tasks: [{ id: 't1', title: 'Audit World Model', status: 'running' }],
+          approvals: [{ id: 'ap1', tool: 'run_command', reason: 'Approve benchmark run' }],
+        })
+      }
+      if (url === 'nexus/api/academic/prompts') {
+        return jsonResponse({
+          status: 'ok',
+          profiles: [{ id: 'neurips_reviewer', title: 'NeurIPS Reviewer', prompt: 'Review this paper critically.' }],
+        })
+      }
+      if (url === 'nexus/api/personal-memory' && method === 'GET') {
+        return jsonResponse({ status: 'ok', enabled: true, auto_record: true, facts: { target_venue: 'NeurIPS 2026' } })
+      }
+      if (url === 'nexus/api/personal-memory/facts' && method === 'DELETE') {
+        return jsonResponse({ status: 'ok', enabled: true, auto_record: true, facts: {} })
+      }
+      if (url === 'nexus/api/runtime/budget/status') {
+        return jsonResponse({
+          provider_chain: [{ provider: 'codex-cli', model: 'gpt-6.2-sol' }],
+          circuit_states: {},
+          health: { 'codex-cli': { quota_state: 'available', circuit_open: false } },
+        })
+      }
+      if (url.startsWith('nexus/api/efficiency/summary')) {
+        return jsonResponse({ status: 'ok', efficiency_score: 92, total_tokens: 12000, recommendations: [] })
+      }
+      if (url === 'nexus/api/quota-center/overview') return jsonResponse({ status: 'ok', pools: [] })
+      return jsonResponse({ status: 'ok', items: [], templates: [], manuscripts: [], reports: [], connectors: {}, projects: [] })
+    })
+
+    const view = render(
+      <NexusWorkbenchPage
+        onStartChat={vi.fn()}
+        fetcher={fetcher}
+        t={t as never}
+      />,
+    )
+
+    // Orchestration tab
+    fireEvent.click(view.getByText('编排与审批'))
+    await waitFor(() => {
+      expect(view.getByText('Audit World Model')).toBeTruthy()
+      expect(view.getByText('Approve benchmark run')).toBeTruthy()
+    })
+
+    // Knowledge Assets tab + Personal Memory DELETE with JSON body
+    fireEvent.click(view.getByText('知识资产库'))
+    await waitFor(() => {
+      expect(view.getByText('NeurIPS Reviewer')).toBeTruthy()
+    })
+    fireEvent.click(view.getByText('个人长期记忆'))
+    await waitFor(() => {
+      expect(view.getByText('target_venue')).toBeTruthy()
+    })
+    fireEvent.click(view.getByText('删除'))
+    await waitFor(() => {
+      expect(calls.some(c => c.url === 'nexus/api/personal-memory/facts' && c.method === 'DELETE' && c.body === '{"key":"target_venue"}')).toBe(true)
+    })
+
+    // Quota tab renders BudgetEfficiencySection
+    fireEvent.click(view.getByText('配额指挥中心'))
+    await waitFor(() => {
+      expect(view.getByText('预算接力链与 Token 效率')).toBeTruthy()
+      expect(view.getByText(/Token 效率评分：92/)).toBeTruthy()
+    })
+  })
+})

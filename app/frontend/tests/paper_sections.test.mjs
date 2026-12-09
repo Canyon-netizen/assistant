@@ -23,6 +23,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { getUtilExports } from './helpers/load-util.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PAPERS_JS = join(HERE, '..', 'js', 'papers.js');
@@ -52,8 +53,9 @@ function probe() {
   ok(marker.test(src), '探针注入点没找到（papers.js 结构变了？）—— 请更新本测试的注入点');
   const patched = src.replace(marker,
     '\n  globalThis.__probe = { render: renderFulltextHtml, url: fulltextUrl };$&');
-  new Function('window', 'document', 'fetch', 'console', 'globalThis', patched)(
-    {}, undefined, undefined, console, globalThis);
+  const { escapeHtml, notifyToast } = getUtilExports();
+  new Function('window', 'document', 'fetch', 'console', 'globalThis', 'escapeHtml', 'notifyToast', patched)(
+    {}, undefined, undefined, console, globalThis, escapeHtml, notifyToast);
   cached = globalThis.__probe;
   ok(cached && typeof cached.render === 'function' && typeof cached.url === 'function',
     '探针没拿到 render/url —— papers.js 可能改了函数名');

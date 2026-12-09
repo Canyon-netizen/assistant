@@ -6,7 +6,7 @@ import json
 import os
 import re
 
-from skills import arxiv_daily as ad
+from skills.research import arxiv_daily as ad
 
 
 class SubscriptionConflict(ValueError):

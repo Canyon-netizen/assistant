@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {Element,walk} from './helpers/workflow-dom.mjs';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source=fs.readFileSync(process.env.WORKFLOW_APPROVAL_CLIENT_SOURCE || new URL('../js/workflow-client.js',import.meta.url),'utf8');
 const approval={request_id:'token-one',step_id:'review',state:'waiting',expires_at:1791649999,
  preview:{state:'partial',redacted:true,reasons:['长文本截断'],value:{measured:.25,prompt:'<img src=x onerror=alert(1)>',api_key:'[已打码]'}}};
@@ -13,9 +14,9 @@ const response=(data,status=200)=>({ok:status<400,status,json:async()=>data});
 function harness(handler){
  const doc=new Element('document'),list=new Element(); list.id='wf-list';doc.appendChild(list);
  doc.getElementById=id=>walk(doc).find(n=>n.id===id)||null; doc.createElement=t=>new Element(t);
- const calls=[],context=vm.createContext({window:{},document:doc,Date,Math,console,CSS:{escape:x=>x},
+ const calls=[],context=ensureUtilInContext(vm.createContext({window:{},document:doc,Date,Math,console,CSS:{escape:x=>x},
  setTimeout:fn=>{queueMicrotask(fn);return 1;},clearTimeout(){},setInterval:()=>1,clearInterval(){},
- fetch:async(url,options={})=>{calls.push({url,options});return handler(url,options);}});
+ fetch:async(url,options={})=>{calls.push({url,options});return handler(url,options);}}));
  vm.runInContext(source,context);for(const fn of doc.events.DOMContentLoaded||[])fn();
  return {api:context.window.WorkflowClient,doc,calls,host:()=>doc.querySelector('.wf-approval-host')};
 }

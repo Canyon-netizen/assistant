@@ -14,8 +14,8 @@ from __future__ import annotations
 
 import pytest
 
-from skills import latex_compile
-from skills.latex_compile import _compile_error, compile_project, run
+from skills.research import latex_compile
+from skills.research.latex_compile import _compile_error, compile_project, run
 from workflows.engine import _classify_result
 
 ENGINE = "pdflatex"
@@ -42,7 +42,7 @@ def _write(path, text):
 
 
 class TestSingleFileFailureSignals:
-    """单文件分支（skills/latex_compile.py 的 run()）。"""
+    """单文件分支（skills/research/latex_compile.py 的 run()）。"""
 
     def test_nonfatal_error_has_toplevel_error(self, tmp_path):
         tex = _write(tmp_path / "undef.tex", NONFATAL_TEX)

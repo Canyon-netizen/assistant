@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source = readFileSync(fileURLToPath(new URL('../js/proactive-client.js', import.meta.url)), 'utf8');
 const chatSource = readFileSync(fileURLToPath(new URL('../js/chat.js', import.meta.url)), 'utf8');
 const BASE = '/api/proactive/task-reminders';
@@ -79,10 +80,10 @@ function harness(handler, { realChat = false } = {}) {
     calls.push({ url, options });
     return handler(url, options);
   };
-  const context = vm.createContext({ window, document, fetch, console, Date,
+  const context = ensureUtilInContext(vm.createContext({ window, document, fetch, console, Date,
     setTimeout() {}, clearTimeout() {}, setInterval() {}, clearInterval() {},
     navigator: { userAgent: 'test', language: 'zh-CN' },
-    localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} }, alert() {} });
+    localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} }, alert() {} }));
   if (realChat) vm.runInContext(chatSource, context);
   else context.Chat = window.Chat;
   vm.runInContext(source, context);

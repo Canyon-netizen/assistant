@@ -6,7 +6,7 @@ from pathlib import Path
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from skills import git_log
+from skills.code import git_log
 
 
 class TestGitLog:

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import pytest
-from skills.pdf_parser import _table_to_markdown
+from skills.research.pdf_parser import _table_to_markdown
 
 
 class TestTableToMarkdown:
@@ -71,7 +71,7 @@ class TestExtractTablesInputs:
 
     def test_invalid_table_format_raises(self):
         from unittest.mock import MagicMock
-        from skills.pdf_parser import _extract_tables
+        from skills.research.pdf_parser import _extract_tables
         mock_doc = MagicMock()
         with pytest.raises(ValueError, match="unknown table_format"):
             _extract_tables(mock_doc, [0], "latex")
@@ -79,7 +79,7 @@ class TestExtractTablesInputs:
     def test_extract_tables_calls_page_find_tables(self):
         """Verify that _extract_tables calls page.find_tables().tables."""
         from unittest.mock import MagicMock, call
-        from skills.pdf_parser import _extract_tables
+        from skills.research.pdf_parser import _extract_tables
 
         mock_table = MagicMock()
         mock_table.extract.return_value = [["A", "B"], ["C", "D"]]
@@ -102,7 +102,7 @@ class TestExtractTablesInputs:
 
     def test_csv_format(self):
         from unittest.mock import MagicMock
-        from skills.pdf_parser import _extract_tables
+        from skills.research.pdf_parser import _extract_tables
 
         mock_table = MagicMock()
         mock_table.extract.return_value = [["A", "B"], ["C", "D"]]

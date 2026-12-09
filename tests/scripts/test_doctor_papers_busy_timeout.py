@@ -37,7 +37,7 @@ ACL 全量重跑跑着的时候，同一条判据的表现是：
    ⚠ 我前几次修 `score_papers.py` / `probe_vector_leg.py` /
      `rebuild_sections.py` 时把它说成「忘了加 busy_timeout」，
      那个说法**不准确**：pragma 早就有了，是**时长不够**。
-3. **锁被持有 18 秒**：`scripts/backfill_proceedings.py` 的 `COMMIT_EVERY = 20`，
+3. **锁被持有 18 秒**：`scripts/papers/backfill_proceedings.py` 的 `COMMIT_EVERY = 20`，
    实测 0.9 秒/篇 ⇒ 每个写事务持锁约 `20 × 0.9 = 18s`，**远超 5 秒默认值**。
 
 ⇒ 这条链的另一头是**我自己的设计决定**（`COMMIT_EVERY=20`）。
@@ -65,7 +65,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-DOCTOR = ROOT / "scripts" / "doctor_papers.py"
+DOCTOR = ROOT / "scripts" / "papers" / "doctor_papers.py"
 # ⚠ 必须**长于 Python 默认的 5 秒**，否则这条判据自己就是个恒绿。
 LOCK_HOLD_S = 7.0
 

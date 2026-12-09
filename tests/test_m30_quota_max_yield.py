@@ -12,8 +12,8 @@ import pytest
 from mcp_server.state import add_note, connect_state
 from reading.four_part import REQUIRED
 from reading.prompts import FOUR_PART_SYSTEM
-from scripts import minimax_quota_daemon as daemon
-from scripts import quota_tracks_max_yield as tracks
+from scripts.quota import minimax_quota_daemon as daemon
+from scripts.quota import quota_tracks_max_yield as tracks
 
 B, C, A = tracks.MAX_YIELD_TRACKS
 VALID = {key: f"{key} 的论文证据" for key in REQUIRED}

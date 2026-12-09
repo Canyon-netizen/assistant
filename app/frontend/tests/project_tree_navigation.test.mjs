@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
 import { createContext, runInContext } from 'node:vm';
 import { Element, walk } from './helpers/workflow-dom.mjs';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 
 const source = readFileSync(new URL('../js/project-context.js', import.meta.url), 'utf8');
 const FIRST = 'a'.repeat(32);
@@ -119,6 +120,7 @@ export function harness({ storage = new Map(), projects = activeProjects, early 
     Chat: { setActivity: view => calls.push(['chat', view]) },
   });
   context.window = context;
+  ensureUtilInContext(context);
   context.addEventListener(EVENT, event => changes.push(event.detail));
   runInContext(source, context, { filename: 'project-context.js' });
   const api = context.ProjectContext;

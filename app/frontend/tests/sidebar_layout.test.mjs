@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import './helpers/mini-dom.mjs';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const parsed=MiniDom.parseHtml(html);
 const button=id=>html.match(new RegExp('<button\\b[^>]*id="'+id+'"[^>]*>[\\s\\S]*?</button>'))?.[0];
@@ -23,7 +24,7 @@ function harness({narrow=false, legacyTitle=false}={}) {
     dispatchEvent:event=>{for(const fn of listeners[event.type]||[])fn(event);},
     CustomEvent:class {constructor(type,options){this.type=type;this.detail=options.detail;}},
     matchMedia:query=>({matches:narrow && query==='(max-width: 768px)',addEventListener(){}})};
-  win.window=win;const ctx=vm.createContext(win);
+  win.window=win;const ctx=ensureUtilInContext(vm.createContext(win));
   for(const name of ['chat','papers','proactive-client','designer-client','research-shell'])vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),ctx);
   const run=code=>vm.runInContext(code,ctx);
   return {win,document,byId,ready,run,

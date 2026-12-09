@@ -18,7 +18,7 @@ ACL 全量重跑跑了 4480 篇、切出 293717 块**真正文**（每篇 66 块
 
 ## 为什么这会错到打分上
 
-`scripts/score_papers.py::_basis_of` 是**四档回退**，顺序是：
+`scripts/papers/score_papers.py::_basis_of` 是**四档回退**，顺序是：
 
     ① chunk_basis == "fulltext"              → fulltext
     ② chunk_basis == "api"                   → abstract   ← ACL 全部命中这一档
@@ -33,7 +33,7 @@ ACL 全量重跑跑了 4480 篇、切出 293717 块**真正文**（每篇 66 块
 
 `db/arxiv_source.py` 里 `chunk_basis` 是在 `ingest_arxiv()` 中经
 `_meta_json_for(..., basis, ...)` 落盘的（`:508` 调、`:210` 写）。
-而 `scripts/backfill_proceedings.py` 是这样调的：
+而 `scripts/papers/backfill_proceedings.py` 是这样调的：
 
     from db.arxiv_source import _http_get, _replace_chunks, extract_pdf_text
     _replace_chunks(conn, pid, text, embed=args.embed)
@@ -59,7 +59,7 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "backfill_proceedings.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "papers" / "backfill_proceedings.py"
 
 
 def _conn(tmp_path):

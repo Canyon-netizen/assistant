@@ -79,6 +79,8 @@ class LongTermMemory:
             raise ValueError("个人记忆文件结构不正确")
         if "chat_enabled" in data and type(data["chat_enabled"]) is not bool:
             raise ValueError("个人记忆开关结构不正确")
+        if "auto_record_enabled" in data and type(data["auto_record_enabled"]) is not bool:
+            raise ValueError("个人记忆自动记录开关结构不正确")
         for key, item in data["facts"].items():
             if not isinstance(key, str) or not isinstance(item, dict) or "value" not in item:
                 raise ValueError("个人记忆事实结构不正确")
@@ -109,11 +111,27 @@ class LongTermMemory:
             return self._read_document()
 
     def set_chat_enabled(self, enabled: bool) -> Dict[str, Any]:
-        if type(enabled) is not bool:
+        return self.set_settings(chat_enabled=enabled)
+
+    def set_auto_record_enabled(self, enabled: bool) -> Dict[str, Any]:
+        return self.set_settings(auto_record_enabled=enabled)
+
+    def set_settings(
+        self,
+        *,
+        chat_enabled: Optional[bool] = None,
+        auto_record_enabled: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        if chat_enabled is not None and type(chat_enabled) is not bool:
             raise ValueError("enabled 必须是真正的布尔值")
+        if auto_record_enabled is not None and type(auto_record_enabled) is not bool:
+            raise ValueError("auto_record 必须是真正的布尔值")
         with self._lock:
             data = self._read_document()
-            data["chat_enabled"] = enabled
+            if chat_enabled is not None:
+                data["chat_enabled"] = chat_enabled
+            if auto_record_enabled is not None:
+                data["auto_record_enabled"] = auto_record_enabled
             self._write_document(data)
             return data
 

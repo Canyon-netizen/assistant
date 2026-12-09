@@ -84,6 +84,12 @@ class SkillRegistry:
                 print(f"[warn] {entry['file']} 不存在，跳过 {entry['name']}", file=sys.stderr)
                 continue
             defn = yaml.safe_load(yaml_file.read_text(encoding="utf-8"))
+            raw_module = defn.get("module", entry["name"])
+            rel_parent = yaml_file.parent.relative_to(skills_dir)
+            if rel_parent != Path(".") and "." not in raw_module:
+                qualified_module = f"{rel_parent.as_posix().replace('/', '.')}.{raw_module}"
+            else:
+                qualified_module = raw_module
             skill = SkillDef(
                 name=defn["name"],
                 version=defn.get("version", "0.0.0"),
@@ -94,7 +100,7 @@ class SkillRegistry:
                 failure_handling=defn.get("failure_handling", {}),
                 dependencies=defn.get("dependencies", []),
                 tags=entry.get("tags", defn.get("tags", [])),
-                module=defn.get("module", entry["name"]),
+                module=qualified_module,
                 enabled=entry.get("enabled", True),
                 source_path=str(yaml_file),
             )
@@ -103,7 +109,13 @@ class SkillRegistry:
                 registered_names.add(skill.name)
 
         # 自动扫描未在 registry.yaml 注册但有同名 .yaml 的 skill（兜底）
-        for yaml_file in skills_dir.glob("*.yaml"):
+        from skills.router_registry import SKILL_DOMAINS
+        yaml_candidates = list(skills_dir.glob("*.yaml"))
+        for dom in SKILL_DOMAINS:
+            dom_dir = skills_dir / dom
+            if dom_dir.is_dir():
+                yaml_candidates.extend(sorted(dom_dir.glob("*.yaml")))
+        for yaml_file in yaml_candidates:
             if yaml_file.name == "registry.yaml":
                 continue
             try:
@@ -117,6 +129,12 @@ class SkillRegistry:
             if name in registered_names:
                 continue
             try:
+                raw_module = defn.get("module", name)
+                rel_parent = yaml_file.parent.relative_to(skills_dir)
+                if rel_parent != Path(".") and "." not in raw_module:
+                    qualified_module = f"{rel_parent.as_posix().replace('/', '.')}.{raw_module}"
+                else:
+                    qualified_module = raw_module
                 skill = SkillDef(
                     name=name,
                     version=defn.get("version", "0.0.0"),
@@ -127,7 +145,7 @@ class SkillRegistry:
                     failure_handling=defn.get("failure_handling", {}),
                     dependencies=defn.get("dependencies", []),
                     tags=defn.get("tags", []),
-                    module=defn.get("module", name),
+                    module=qualified_module,
                     enabled=True,
                     source_path=str(yaml_file),
                 )

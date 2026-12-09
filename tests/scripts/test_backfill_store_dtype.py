@@ -18,7 +18,7 @@
       ⇒ 差 **3.3 GB**
 
 ⚠⚠⚠ 而「每页 1 行」这件事**根本不是 fp32 的固有属性**：
-`scripts/migrate_embeddings_fp16.py` 的 docstring 早就记了同一个坑——
+`scripts/papers/migrate_embeddings_fp16.py` 的 docstring 早就记了同一个坑——
 在 **4K 页**的库上 fp16 也只省 5%（两行 2070B 塞不进一页）；
 **换 8K 页**才见收益。本库已经是 8K 页 ⇒ 收益是可用的。
 
@@ -66,7 +66,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "scripts" / "backfill_embeddings.py"
+SCRIPT = ROOT / "scripts" / "papers" / "backfill_embeddings.py"
 
 
 @pytest.fixture(scope="module")
@@ -105,7 +105,7 @@ def _store_dtype_arg():
     判据完全看不见」。
     ⚠ 而且复刻品有个致命的假绿灯：**真脚本里压根没这个开关时，
       这条照样绿。**
-    ⇒ 这里直接读 `scripts/backfill_embeddings.py` 的语法树。
+    ⇒ 这里直接读 `scripts/papers/backfill_embeddings.py` 的语法树。
     """
     tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
     for node in ast.walk(tree):

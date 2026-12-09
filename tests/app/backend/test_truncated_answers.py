@@ -12,7 +12,7 @@ from app.backend import chat, llm_runtime, session
 from app.backend.generation_attempts import prompt_messages
 from app.backend.session import SessionStore, message_snapshot
 from benchmarks.paper_qa_review import build_review_report, build_review_template, generation_state
-from scripts.evaluate_local_paper_qa import collect_stream
+from scripts.probes.evaluate_local_paper_qa import collect_stream
 from skills.router import LLMClient
 from tests.app.test_chat_responsiveness import wired  # noqa: F401
 

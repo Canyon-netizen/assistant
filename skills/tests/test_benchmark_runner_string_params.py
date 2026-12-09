@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from skills.benchmark_runner import _as_bool, run
+from skills.research.benchmark_runner import _as_bool, run
 
 METRICS = "accuracy,f1"   # ⚠ 与 `",".join(cell["metrics"])` 一致：逗号后**无空格**
 

@@ -40,7 +40,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-INSTALLER = ROOT / "scripts" / "install_arxiv_pull.py"
+INSTALLER = ROOT / "scripts" / "papers" / "install_arxiv_pull.py"
 VENV_PY = ROOT / ".venv" / "bin" / "python"
 
 

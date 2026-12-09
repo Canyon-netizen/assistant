@@ -14,6 +14,15 @@ const Chat = (() => {
   let abortController = null;
   let currentAiMsg = null;
   let currentView = 'chat';
+  const SEND_MODE_KEY = 'ra_send_during_stream_v1';
+  let _sendDuringStreamMode = (() => {
+    try { return localStorage.getItem(SEND_MODE_KEY) === 'steer' ? 'steer' : 'queue'; }
+    catch (_) { return 'queue'; }
+  })();
+  let _pendingSendQueue = [];
+  let _streamRunSeq = 0;
+  let _manualStopFlag = false;
+  const _steeredRunTokens = new Set();
   const defaultEmptyState = document.getElementById?.('empty-state')?.outerHTML || '';
   let sessionScopeReady = true, sessionLoad = 0;
 
@@ -173,18 +182,6 @@ const Chat = (() => {
       + `（作用域条上可「✕ 取消小节」退回）`;
     box.appendChild(tail);
     return list.length;
-  }
-
-  // HTML escape(模块自含,不再依赖 inline <script> 的全局定义)
-  function escapeHtml(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
-      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-    }[c]));
-  }
-
-  // 暴露给 inline <script> 复用(避免重复定义)
-  if (typeof window !== 'undefined' && typeof window.escapeHtml !== 'function') {
-    window.escapeHtml = escapeHtml;
   }
 
   // ============ Markdown 渲染 ============
@@ -883,7 +880,15 @@ const Chat = (() => {
           stack.push({ indent, type });
         }
       }
-      out.push('<li>' + m[3]);
+      let itemBody = m[3];
+      const taskMatch = /^\[([ xX])\][ \t]+(.*)$/.exec(itemBody);
+      if (taskMatch) {
+        const checked = taskMatch[1].toLowerCase() === 'x';
+        itemBody = `<span class="md-task-box${checked ? ' is-checked' : ''}" aria-hidden="true">${checked ? '☑' : '☐'}</span>${taskMatch[2]}`;
+        out.push('<li class="md-task-item">' + itemBody);
+      } else {
+        out.push('<li>' + itemBody);
+      }
       prevIndent = indent;
     }
     closeAll();
@@ -915,6 +920,7 @@ const Chat = (() => {
   function md(text, opts) {
     const o = opts || {};
     if (!text) return '';
+    text = String(text).replace(/\r\n?/g, '\n');
 
     // ── 数学：先摘成占位符，最后用 KaTeX 渲染 ────────────────────────
     // ⚠⚠ 必须在 `escapeHtml` **之前**摘。原因有两条，缺一条就会坏：
@@ -961,7 +967,7 @@ const Chat = (() => {
     // 代码块(包一层 .code-block,加语言标签 + 复制按钮)
     // 先摘成占位符再处理块级语法,最后还原 —— 理由见上方 _renderTables 的注释。
     const _code = [];
-    h = h.replace(/```(\w*)\n([\s\S]*?)```/g, (m, lang, code) => {
+    h = h.replace(/```([a-zA-Z0-9_+#.-]*)[ \t]*\n([\s\S]*?)(?:```|$)/g, (m, lang, code) => {
       const safeLang = escapeHtml(lang) || 'text';
       _code.push(`<div class="code-block">
         <div class="code-block-header">
@@ -1024,22 +1030,32 @@ const Chat = (() => {
     //   这里负责**认这个标记**：先摘成占位符走完全流程，最后还原成字面星号。
     //   （摘占位符而不是就地改写：占位符不含 `*`，才不会被下面两条正则扫到。）
     const _esc = [];
-    h = h.replace(/\\([*_`\\])/g, (_m, c) => {
+    h = h.replace(/\\([*_`~\\])/g, (_m, c) => {
       _esc.push(c);
       return '\u0000ESC' + (_esc.length - 1) + '\u0000';
     });
-    h = h.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-    h = h.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+    // 按块级标签和换行切分后再匹配行内强调，防止未闭合的 `**` / `*` 跨行或跨 <li>/<h4> 倒置加粗
+    const _segRe = /(<\/?(?:ul|ol|li|p|div|table|thead|tbody|tr|th|td|h[1-6]|blockquote|hr|details|summary|pre)\b[^>]*>|\n)/gi;
+    h = h.split(_segRe).map((seg, idx) => {
+      if (idx % 2 === 1 || !seg) return seg;
+      let s = seg;
+      s = s.replace(/\*\*\*([^*\n]+?)\*\*\*/g, '<strong><em>$1</em></strong>');
+      s = s.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>');
+      s = s.replace(/\*([^*\n]+?)\*/g, '<em>$1</em>');
+      s = s.replace(/~~([^~\n]+?)~~/g, '<del>$1</del>');
+      return s;
+    }).join('');
     h = h.replace(/\u0000ESC(\d+)\u0000/g, (_m, i) => escapeHtml(_esc[Number(i)]));
-    // 标题
-    h = h.replace(/^### (.+)$/gm, '<h3>$1</h3>');
-    h = h.replace(/^## (.+)$/gm, '<h2>$1</h2>');
-    h = h.replace(/^# (.+)$/gm, '<h1>$1</h1>');
-    // 引用
-    h = h.replace(/^&gt; (.+)$/gm, '<blockquote>$1</blockquote>');
+    // 标题 h1–h6（要求闭合 # 前有空白，避免把 C# 等词尾 # 误吞）
+    h = h.replace(/^(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/gm, (_m, hashes, title) => `<h${hashes.length}>${title}</h${hashes.length}>`);
+    // 引用（合并连续 blockquote 行）
+    h = h.replace(/^&gt; (.+)$/gm, '<blockquote>$1</blockquote>')
+         .replace(/<\/blockquote>\n<blockquote>/g, '<br>');
     // 段落
     h = h.split(/\n\n+/).map(p =>
-      p.startsWith('<') ? p : `<p>${p.replace(/\n/g, '<br>')}</p>`
+      (/^<(?:h[1-6]|ul|ol|div|table|blockquote|hr|details|pre)\b/i.test(p) || /^\u0000CODE\d+\u0000$/.test(p.trim()))
+        ? p
+        : `<p>${p.replace(/\n/g, '<br>')}</p>`
     ).join('\n');
     // ⚠ 还原代码块**必须放在最后一步**（2026-10-01 修）。
     // 它原来排在 citations 之前，于是代码里的数组下标被当成引用角标：
@@ -1101,6 +1117,7 @@ const Chat = (() => {
   // 浮层内容直接读这份缓存(而不是每次重新拉接口),打开即显示;收到新数据再刷新
   let _ctxLast = {
     used: 0, max: 0, msgCount: null, source: '', note: '', state: 'unknown',
+    compaction: null, lastUsage: null, rawUsed: 0, activeMsgCount: null,
   };
 
   // 窗口大小「从哪来」是人话标签。诚实性要求:32768 可能只是配置里的默认值,
@@ -1147,10 +1164,43 @@ const Chat = (() => {
 
     // 说明文字优先用后端给的人话版本,没有就用自己兜底的诚实版本
     set('ctx-pop-note', String(d.note || '').trim() || CTX_SRC_FALLBACK_NOTE);
-    set('ctx-pop-msgs', d.msgCount == null ? '—' : d.msgCount + ' 条');
+    const cp = d.compaction && typeof d.compaction === 'object' ? d.compaction : null;
+    const isCompacted = Boolean(cp && cp.active && Number(cp.shadowed_count) > 0);
+    if (d.msgCount == null) {
+      set('ctx-pop-msgs', '—');
+    } else if (isCompacted && d.activeMsgCount != null) {
+      set('ctx-pop-msgs', `${d.activeMsgCount} 条活跃 / 共 ${d.msgCount} 条`);
+    } else {
+      set('ctx-pop-msgs', d.msgCount + ' 条');
+    }
+    const compRow = el('ctx-pop-compacted-row');
+    if (compRow) compRow.hidden = !isCompacted;
+    if (isCompacted) {
+      set('ctx-pop-compacted', `前 ${cp.shadowed_count} 条已折叠`);
+    }
+    const savedRow = el('ctx-pop-saved-row');
+    if (savedRow) savedRow.hidden = !(isCompacted && Number(cp.saved_tokens) > 0);
+    if (isCompacted && Number(cp.saved_tokens) > 0) {
+      set('ctx-pop-saved', fmtCtxTokens(cp.saved_tokens) + ' tokens');
+    }
+
     set('ctx-pop-used', d.max > 0 ? fmtCtxTokens(d.used) : '—');
     set('ctx-pop-left', d.max > 0 ? fmtCtxTokens(Math.max(0, d.max - d.used)) : '—');
     set('ctx-pop-src', _ctxSrcLabel(d.source));
+
+    const usageGroup = el('ctx-pop-usage-group');
+    const lu = d.lastUsage && typeof d.lastUsage === 'object' ? d.lastUsage : null;
+    if (usageGroup) usageGroup.hidden = !lu;
+    if (lu) {
+      set('ctx-pop-last-io', `${fmtCtxTokens(lu.input_tokens || 0)} / ${fmtCtxTokens(lu.output_tokens || 0)}`);
+      const cacheParts = [];
+      if (Number(lu.cache_read_tokens) > 0) cacheParts.push(`缓存 ${fmtCtxTokens(lu.cache_read_tokens)}`);
+      if (Number(lu.reasoning_tokens) > 0) cacheParts.push(`推理 ${fmtCtxTokens(lu.reasoning_tokens)}`);
+      set('ctx-pop-last-cache', cacheParts.length ? cacheParts.join(' · ') : '—');
+    }
+
+    const clearBtn = el('ctx-pop-clear-compact-btn');
+    if (clearBtn) clearBtn.hidden = !isCompacted;
   }
 
   // 已用 used / 窗口 maxTokens → 同时驱动两处的文案、进度条、tooltip、状态色
@@ -1177,16 +1227,21 @@ const Chat = (() => {
       tip = `上下文窗口 = ${wTxt} tokens,已用 ${uTxt},还剩 ${fmtCtxTokens(remain)}`
           + `(剩余 ${remainPct}%);满了会自动压缩历史消息。`;
 
-      if (use >= win) {
+      const cp = m.compaction && typeof m.compaction === 'object' ? m.compaction : null;
+      const compactedTag = (cp && cp.active && Number(cp.shadowed_count) > 0) ? ' · 已压缩' : '';
+      if (use >= win || m.pressureState === 'full') {
         state = 'full';
         text = '已满 · 将压缩';
-      } else if (use / win >= CTX_TIGHT_RATIO) {
+      } else if (m.pressureState === 'tight' || use / win >= CTX_TIGHT_RATIO) {
         state = 'tight';
         // 触发器只留百分比(明细在浮层里),状态色由 data-state 承担
-        text = `已用 ${usePct}%`;
+        text = `已用 ${usePct}%${compactedTag}`;
+      } else if (m.pressureState === 'warn' || use / win >= 0.7) {
+        state = 'warn';
+        text = `已用 ${usePct}%${compactedTag}`;
       } else {
         state = 'normal';
-        text = `已用 ${usePct}%`;
+        text = `已用 ${usePct}%${compactedTag}`;
       }
     }
 
@@ -1194,9 +1249,13 @@ const Chat = (() => {
       used: use,
       max: win,
       msgCount: m.messageCount == null ? null : Number(m.messageCount),
+      activeMsgCount: m.activeMessageCount == null ? null : Number(m.activeMessageCount),
+      rawUsed: Number(m.rawTokenCount) || use,
       source: m.maxTokensSource || '',
       note: m.maxTokensNote || '',
       state,
+      compaction: m.compaction || null,
+      lastUsage: m.lastUsage || null,
     };
 
     CTX_IDS.forEach((id) => {
@@ -1229,8 +1288,13 @@ const Chat = (() => {
       // 下面三个字段后端可能还没上线,取不到就是 undefined,交给 renderContextUsage 容错
       renderContextUsage(data.token_count, data.max_tokens, {
         messageCount: data.message_count,
+        activeMessageCount: data.active_message_count,
+        rawTokenCount: data.raw_token_count,
         maxTokensSource: data.max_tokens_source,
         maxTokensNote: data.max_tokens_note,
+        pressureState: data.pressure_state,
+        compaction: data.compaction || null,
+        lastUsage: data.last_usage || null,
       });
     } catch (e) {
       // 拉不到就退化成 unknown,不要停在上一轮的旧数字上骗人
@@ -1274,6 +1338,104 @@ const Chat = (() => {
     if (p.hasAttribute('hidden')) _openCtxPop(); else _hideCtxPop();
   }
 
+  function renderCompactionBanner(compaction) {
+    const container = el('messages');
+    if (!container) return;
+    const existing = container.querySelectorAll?.('.compaction-banner');
+    if (existing && existing.length) existing.forEach((n) => n.remove());
+    const cp = compaction && compaction.active ? compaction.active : (compaction && compaction.shadowed_count ? compaction : null);
+    if (!cp || !Number(cp.shadowed_count)) return;
+
+    const banner = document.createElement('div');
+    banner.className = 'compaction-banner';
+    const saved = Number(cp.saved_tokens) || 0;
+    const modeLabel = cp.mode === 'llm' ? '模型摘要' : '结构化摘要';
+    const summaryText = String(cp.summary || '').trim();
+    banner.innerHTML =
+      `<div class="compaction-banner-head">`
+      + `<span class="compaction-banner-title">已非破坏性压缩前 ${Number(cp.shadowed_count)} 条历史（${modeLabel}${saved > 0 ? ` · 节省约 ${fmtCtxTokens(saved)} tokens` : ''}）</span>`
+      + `<button type="button" class="compaction-banner-restore">恢复完整上下文</button>`
+      + `</div>`
+      + (summaryText ? `<details class="compaction-banner-details"><summary>查看压缩摘要检查点</summary><div class="compaction-banner-summary">${escapeHtml(summaryText)}</div></details>` : '');
+
+    const restoreBtn = banner.querySelector('.compaction-banner-restore');
+    if (restoreBtn) restoreBtn.addEventListener('click', () => clearCurrentCompaction());
+
+    const msgNodes = container.querySelectorAll('.message-container');
+    const idx = Number(cp.shadowed_count);
+    if (msgNodes && idx > 0 && idx < msgNodes.length) {
+      container.insertBefore(banner, msgNodes[idx]);
+    } else {
+      container.appendChild(banner);
+    }
+  }
+
+  async function compactCurrentSession(focusOverride) {
+    const sid = currentSessionId;
+    const statusEl = el('ctx-pop-compact-status');
+    const btn = el('ctx-pop-compact-btn');
+    if (!sid) {
+      if (statusEl) statusEl.textContent = '请先打开或创建会话';
+      return null;
+    }
+    const focusInput = el('ctx-pop-compact-focus');
+    const focus = typeof focusOverride === 'string' ? focusOverride : (focusInput ? focusInput.value.trim() : '');
+    if (btn) btn.disabled = true;
+    if (statusEl) statusEl.textContent = '正在压缩上下文…';
+    try {
+      const resp = await fetch(`/api/chat/sessions/${encodeURIComponent(sid)}/compact`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ focus }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || data.status === 'error') {
+        throw new Error(data.error || data.detail || '压缩失败');
+      }
+      if (data.compacted) {
+        if (focusInput) focusInput.value = '';
+        if (statusEl) statusEl.textContent = `已折叠前 ${data.checkpoint?.shadowed_count || 0} 条，节省 ${fmtCtxTokens(data.checkpoint?.saved_tokens || 0)} tokens`;
+        if (data.session?.compaction) renderCompactionBanner(data.session.compaction);
+      } else {
+        if (statusEl) statusEl.textContent = data.reason || '当前暂无需压缩';
+      }
+      await refreshContextUsage();
+      return data;
+    } catch (e) {
+      if (statusEl) statusEl.textContent = e.message || '压缩失败';
+      return null;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function clearCurrentCompaction() {
+    const sid = currentSessionId;
+    const statusEl = el('ctx-pop-compact-status');
+    const btn = el('ctx-pop-clear-compact-btn');
+    if (!sid) return null;
+    if (btn) btn.disabled = true;
+    if (statusEl) statusEl.textContent = '正在恢复完整上下文…';
+    try {
+      const resp = await fetch(`/api/chat/sessions/${encodeURIComponent(sid)}/compact`, {
+        method: 'DELETE',
+      });
+      const data = await resp.json();
+      if (!resp.ok || data.status !== 'ok') {
+        throw new Error(data.error || data.detail || '恢复失败');
+      }
+      renderCompactionBanner(null);
+      if (statusEl) statusEl.textContent = '已恢复完整上下文视图';
+      await refreshContextUsage();
+      return data;
+    } catch (e) {
+      if (statusEl) statusEl.textContent = e.message || '恢复失败';
+      return null;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   function _onCtxPopClick(e) {
     const t = e.target;
     if (!t || !t.closest) return;
@@ -1285,6 +1447,12 @@ const Chat = (() => {
       if (t.closest('#ctx-pop-close')) {
         e.stopPropagation();
         _hideCtxPop();
+      } else if (t.closest('#ctx-pop-compact-btn')) {
+        e.stopPropagation();
+        compactCurrentSession();
+      } else if (t.closest('#ctx-pop-clear-compact-btn')) {
+        e.stopPropagation();
+        clearCurrentCompaction();
       }
       return;   // 面板内其它点击一概不关
     }
@@ -1548,6 +1716,7 @@ const Chat = (() => {
     // 渲染完成后触发 hljs 高亮(<pre><code> 由 md() 注入)
     _highlightCodeBlocks(div);
     if (!placeholder) renderCitationAudit(div, citationAudit, sources, text);
+    if (!placeholder && text) injectAssistantActions(div, text);
     return div;
   }
 
@@ -1708,7 +1877,7 @@ const Chat = (() => {
     const hasMarker = host.querySelector('a.citation');
     if (!hasQuotes && !hasSources && !hasMarker && (!audit || (audit.status === 'not_checked' && audit.checked === 0))) return;
     const box = document.createElement('details');
-    box.className = 'citation-audit';
+    box.className = 'citation-audit' + (audit && audit.status === 'not_checked' && audit.checked === 0 && !audit.unresolved && !hasQuotes && !hasMarker ? ' citation-audit-passive' : '');
     box.style.cssText = 'margin:8px 0 0;font-size:12px;color:var(--fg-dim);';
     const heading = document.createElement('summary');
     const valid = audit && [1, 2].includes(audit.version) && Number.isInteger(audit.checked) && Number.isInteger(audit.resolved)
@@ -2255,14 +2424,7 @@ const Chat = (() => {
   }
 
   function formatTime(ts) {
-    if (!ts) return '';
-    const d = new Date(ts);
-    const diff = (new Date() - d) / 1000;
-    if (diff < 60) return '刚刚';
-    if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
-    if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
-    if (diff < 86400 * 7) return `${Math.floor(diff / 86400)} 天前`;
-    return d.toLocaleDateString();
+    return formatRelativeTime(ts);
   }
 
   // ── 联网搜索 ──
@@ -2314,7 +2476,7 @@ const Chat = (() => {
     const mine = box.dataset.touched === '1';
     box.classList.toggle('from-settings', !!box.checked && !mine);
     box.title = !box.checked
-      ? '已关闭：不联网（点一下开启，出厂默认关）'
+      ? '已关闭：不联网（点一下开启，默认开启）'
       : (mine
         ? '你本次开启了搜索：发送前先查一遍资料（只覆盖下面「搜索源」里选的那个源）'
         : '搜索已被【设置里的默认】打开，不是你这次点的。点一下可关掉，'
@@ -2324,6 +2486,17 @@ const Chat = (() => {
     box.ariaPressed = String(!!box.checked);
   }
 
+  function syncWebSearchFromSettings(enabled) {
+    _webSearchDefaultCache = !!enabled;
+    const box = document.getElementById('web-search-toggle');
+    if (box) {
+      delete box.dataset.touched;
+      box.checked = !!enabled;
+    }
+    syncWebSearchToggle();
+    syncCcfToggle();
+  }
+
   /**
    * 「这次没联网」的提示行。
    *
@@ -2331,19 +2504,7 @@ const Chat = (() => {
    * 这次没联网** —— 而那时答案已经生成，回不去了。所以在结果块旁边
    * 挂一行可点的提示，把发现问题的时机提前到还能挽回的时候。
    */
-  /**
-   * 把后端 perf 载荷格式化成一行字。**纯函数**：不碰 DOM、不读全局。
-   *
-   * 为什么要抽出来：不抽的话这段逻辑只能在真浏览器里验，而本项目的
-   * 点击层在真机上是坏的（见 CLAUDE.md 里 2026-10-04 那段复现）——
-   * 抽成纯函数后 node 能直接测它「输出了什么」，不必依赖那个坏掉的装置。
-   *
-   * 三条硬规矩：
-   *   1. **缺一个数就显示「—」，不拿别的顶上。** 未知 ≠ 0。
-   *   2. `char_s` 绝不能写成 `tok/s` —— 中文一个字能是一个 token 也能是
-   *      三个，两个量纲混名就是造假。
-   *   3. usage 缺失时要把**原因**说出来，不能只留一个空档。
-   */
+  /** 把后端 perf 载荷格式化成一行字（纯函数）。 */
   function formatPerf(p) {
     p = p || {};
     if (p.live) {
@@ -2362,8 +2523,6 @@ const Chat = (() => {
     const parts = [];
     const u = p.ttft_user_ms;
     const l = p.ttft_llm_ms;
-    // 首字：两个口径都报。用户等的那段与模型那段能差出「检索花了多久」
-    // （2026-10-03 实测 10.9s vs 0.89s），只报一个就分不出是谁慢。
     if (u != null && l != null && u - l >= 50) {
       parts.push('首字 ' + (u / 1000).toFixed(2) + 's'
                  + '（其中检索 ' + ((u - l) / 1000).toFixed(2) + 's）');
@@ -2376,6 +2535,9 @@ const Chat = (() => {
     let degraded = false;
     if (p.gen_tok_s != null) {
       parts.unshift(p.gen_tok_s.toFixed(1) + ' tok/s');
+      if (p.output_tokens != null) parts.push(p.output_tokens + ' tok');
+    } else if (p.burst_delivery && p.e2e_tok_s != null) {
+      parts.unshift(p.e2e_tok_s.toFixed(1) + ' tok/s（整包）');
       if (p.output_tokens != null) parts.push(p.output_tokens + ' tok');
     } else {
       // ⚠ 绝不用 char_s 冒充 tok/s。降级时明确说清「这是字符不是 token」。
@@ -2392,7 +2554,9 @@ const Chat = (() => {
       text: parts.join(' · ') + why,
       title: p.gen_tok_s != null
         ? 'tok/s = 输出 token ÷ 生成耗时（不含首字）。首字含检索，括号里是与模型无关的那部分。'
-        : '这一轮没有拿到真实 token 计数，所以不显示 tok/s。' + (p.why || ''),
+        : (p.burst_delivery && p.e2e_tok_s != null
+          ? '本次正文为整包/突发返回，无法单独测流式吐字速度，这里显示端到端速度（输出 token ÷ 总耗时）。'
+          : '这一轮没有拿到真实 token 计数，所以不显示 tok/s。' + (p.why || '')),
     };
   }
 
@@ -3150,8 +3314,8 @@ const Chat = (() => {
   }
 
   /** 在助手气泡上方插入联网搜索结果块 */
-  function renderWebSearchBlock(payload) {
-    const host = currentAiMsg;
+  function renderWebSearchBlock(payload, targetHost) {
+    const host = targetHost || currentAiMsg;
     if (!host) return;
     const list = payload.results || [];
     if (!list.length) return;
@@ -3188,7 +3352,7 @@ const Chat = (() => {
       `</div>` +
       `</details>`;
     host.insertBefore(box, host.firstChild);
-    scrollToBottom();
+    if (!targetHost) scrollToBottom();
   }
 
   /** 搜索失败：如实告诉用户，不静默 */
@@ -5187,7 +5351,7 @@ const Chat = (() => {
       if (typeof index === 'number') injectEditAction(node, index);
     } else if (m.role === 'tool_edit') node = renderEditTool(m);
     else if (m.role === 'tool_bash') node = renderBashTool(m);
-    else node = renderAssistantMessage(m.content, m.ts, false, m.sources, m.thinking, m.citation_audit);
+    else node = renderAssistantMessage(m.content, m.ts, false, m.sources, window.ChatTrace ? '' : m.thinking, m.citation_audit);
     container.appendChild(node);
     if (m.role === 'assistant') renderGenerationState(node, m.generation_status);
     if (m.role === 'assistant' && window.GenerationProvenance) window.GenerationProvenance.mount(node, m.generation_provenance);
@@ -5203,13 +5367,21 @@ const Chat = (() => {
     //   走的是同一条 SSE 路径的渲染函数，所以两种入口看到的措辞一致。
     //
     //   ⚠ 必须真的执行：只改后端就收工 = 又一次「载荷算对了但从没被投递」。
-    if (m.role === 'assistant' && m.local_search) {
-      try {
-        renderLocalSearchStatus(m.local_search, node);
-      } catch (e) { console.warn('渲染检索状态失败', e); }
+    if (m.role === 'assistant' && window.ChatTrace) {
+      window.ChatTrace.restore(node, m);
+    } else {
+      if (m.role === 'assistant' && m.web_search && Array.isArray(m.web_search.results) && m.web_search.results.length) {
+        renderWebSearchBlock(m.web_search, node);
+      }
+      if (m.role === 'assistant' && m.local_search) {
+        try { renderLocalSearchStatus(m.local_search, node); } catch (e) { console.warn('渲染检索状态失败', e); }
+      }
+      if (m.role === 'assistant' && Array.isArray(m.tool_trace) && m.tool_trace.length) {
+        renderToolTrace(m.tool_trace, node);
+      }
     }
-    if (m.role === 'assistant' && Array.isArray(m.tool_trace) && m.tool_trace.length) {
-      renderToolTrace(m.tool_trace, node);
+    if (m.role === 'assistant' && Array.isArray(m.agent_todos) && m.agent_todos.length) {
+      renderAgentTodos({ todos: m.agent_todos }, node);
     }
     if (m.role === 'assistant' && Array.isArray(m.agent_todos) && m.agent_todos.length) {
       renderAgentTodos({ todos: m.agent_todos }, node);
@@ -5275,6 +5447,46 @@ const Chat = (() => {
    *   「最多 8 秒」的同一个后果：承诺的时间比真实耗时短一个量级）。
    */
   const REGEN_TIMEOUT_MS = 180000;
+
+  function _deriveDocTitle(rawText) {
+    const text = String(rawText || '').trim();
+    if (!text) return '对话回复';
+    const heading = text.match(/^#{1,3}\s+(.+)$/m);
+    const raw = heading ? heading[1] : (text.split(/\r?\n/).find(l => l.trim()) || '对话回复');
+    const clean = raw.replace(/[`*_#>\[\]]/g, '').trim();
+    return (clean || '对话回复').slice(0, 48);
+  }
+
+  /** 给助手回复挂载紧凑的「预览 / Word / LaTeX / PPT」快捷操作。 */
+  function injectAssistantActions(node, rawText) {
+    if (!node || !String(rawText || '').trim()) return;
+    node.querySelectorAll?.('.dsh-assistant-actions')?.forEach?.(el => el.remove?.());
+    const text = String(rawText || '');
+    const title = _deriveDocTitle(text);
+    const bar = document.createElement('div');
+    bar.className = 'message-actions dsh-assistant-actions';
+    bar.setAttribute?.('role', 'group');
+    bar.setAttribute?.('aria-label', '回复快捷操作');
+    const buttons = [
+      ['预览', '在右侧栏并排预览', () => window.DshInspector?.openPreview?.({ title, trackLabel: '对话产物', body: text })],
+      ['Word', '导出为 Word (.docx)', () => window.DshInspector?.exportDocument?.(title, text, 'docx', '对话导出')],
+      ['LaTeX', '导出为 LaTeX (.tex)', () => window.DshInspector?.exportDocument?.(title, text, 'tex', '对话导出')],
+      ['PPT', '导出为汇报 PPT (.pptx)', () => window.DshInspector?.exportDocument?.(title, text, 'pptx', '对话导出')],
+    ];
+    for (const [label, tip, handler] of buttons) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'msg-action-btn';
+      btn.title = tip;
+      btn.textContent = label;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        handler();
+      });
+      bar.appendChild(btn);
+    }
+    node.appendChild(bar);
+  }
 
   /** 给用户消息注入 ✏️ 按钮。 */
   function injectEditAction(node, index) {
@@ -5523,6 +5735,7 @@ const Chat = (() => {
     }
     currentSessionId = id;
     _resetInputHistory(true);   // 换会话 → 输入历史跟着换（范围限定为本会话）
+    if (typeof clearSendQueue === 'function') clearSendQueue();
     // 新建会话可以保留停靠的工作区，历史入口仍切到聊天视图。
     const keepWorkspace = arguments[1] === true;
     if (!keepWorkspace) setActivity('chat');
@@ -5542,6 +5755,7 @@ const Chat = (() => {
         console.warn('[loadSession] 会话没有消息可渲染:', id, data);
       }
       renderMessages(msgs);
+      if (typeof renderCompactionBanner === 'function') renderCompactionBanner(sess.compaction);
       restoreScopeFromMessages(msgs);
       sessionScopeReady=true;
       if(window.ProjectChat)window.ProjectChat.showScope(sess);
@@ -5665,6 +5879,12 @@ const Chat = (() => {
       const sessionId = data.session?.id || data.id || null;
       const keepWorkspace = !!globalThis.window?.CopilotDrawer?.isOpen?.();
       currentSessionId = sessionId;
+      if (typeof clearSendQueue === 'function') clearSendQueue();
+      const inputEl = typeof el === 'function' ? el('input') : null;
+      if (inputEl && String(inputEl.value || '').trim() === '我想探索下面这个问题，请提出可验证的假设和备选方向：') {
+        inputEl.value = '';
+        if (inputEl.style) inputEl.style.height = 'auto';
+      }
       if (sessionId) {
         if (!await loadSession(sessionId, keepWorkspace)) return;   // loadSession 里会清空输入历史
       } else {
@@ -5886,7 +6106,190 @@ const Chat = (() => {
     finally { _suppressNavReset = false; }
   }
 
-  async function sendMessage(retryRequest = null) {
+  function getSendDuringStreamMode() {
+    return _sendDuringStreamMode === 'steer' ? 'steer' : 'queue';
+  }
+
+  function _syncStreamSubmitVisibility() {
+    const sub = el('btn-stream-submit');
+    if (!sub) return;
+    const hasText = Boolean((el('input')?.value || '').trim());
+    sub.hidden = !(isStreaming && hasText);
+    const steer = getSendDuringStreamMode() === 'steer';
+    sub.textContent = steer ? '引导 ↪' : '排队 ↑';
+    sub.title = steer ? '立即中断当前回复并按新指令继续' : '加入发送队列，等当前回复完成后自动发送';
+  }
+
+  function setSendDuringStreamMode(mode, { persist = true } = {}) {
+    const next = mode === 'steer' ? 'steer' : 'queue';
+    _sendDuringStreamMode = next;
+    try { localStorage.setItem(SEND_MODE_KEY, next); } catch (_) {}
+    const pill = el('composer-stream-mode-btn');
+    if (pill) {
+      pill.dataset.mode = next;
+      pill.textContent = next === 'steer' ? '引导' : '排队';
+      pill.title = next === 'steer'
+        ? '生成中发送：引导模式（点击切换为排队）'
+        : '生成中发送：排队模式（点击切换为引导）';
+      pill.setAttribute('aria-pressed', String(next === 'steer'));
+    }
+    _syncStreamSubmitVisibility();
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('ra:send-mode-changed', { detail: { mode: next } }));
+    }
+    if (persist && typeof fetch === 'function') {
+      try {
+        fetch('/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chat_send_during_stream: next }),
+        }).catch(() => {});
+      } catch (_) {}
+    }
+    return next;
+  }
+
+  function renderSendQueue() {
+    const wrap = el('composer')?.querySelector?.('.composer-wrap')
+      || document.querySelector?.('#composer .composer-wrap');
+    const input = el('input');
+    if (!wrap || !input || typeof document.createElement !== 'function') return;
+    let host = el('chat-send-queue');
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'chat-send-queue';
+      host.className = 'chat-send-queue';
+      host.setAttribute('aria-live', 'polite');
+      if (wrap.insertBefore) wrap.insertBefore(host, input);
+      else wrap.appendChild?.(host);
+      host.addEventListener('click', (e) => {
+        const steerBtn = e.target?.closest?.('[data-queue-steer]');
+        if (steerBtn) {
+          steerNow(steerBtn.dataset.queueSteer);
+          return;
+        }
+        const rmBtn = e.target?.closest?.('[data-queue-remove]');
+        if (rmBtn) {
+          const rmId = rmBtn.dataset.queueRemove;
+          _pendingSendQueue = _pendingSendQueue.filter(item => item.id !== rmId);
+          renderSendQueue();
+        }
+      });
+    }
+    if (!_pendingSendQueue.length) {
+      host.hidden = true;
+      host.innerHTML = '';
+      return;
+    }
+    host.hidden = false;
+    host.innerHTML = `
+      <div class="chat-send-queue-head">排队中 (${_pendingSendQueue.length})</div>
+      <div class="chat-send-queue-list">
+        ${_pendingSendQueue.map(item => `
+          <div class="chat-send-queue-item" data-queue-id="${escapeHtml(item.id)}">
+            <span class="chat-send-queue-text" title="${escapeHtml(item.raw)}">${escapeHtml(item.raw)}</span>
+            <button type="button" class="chat-send-queue-act" data-queue-steer="${escapeHtml(item.id)}" title="立即中断当前回复并发送此消息">立即引导</button>
+            <button type="button" class="chat-send-queue-rm" data-queue-remove="${escapeHtml(item.id)}" aria-label="移出队列" title="移出队列">×</button>
+          </div>
+        `).join('')}
+      </div>
+    `;
+  }
+
+  function clearSendQueue() {
+    if (!_pendingSendQueue.length && !el('chat-send-queue')) return;
+    _pendingSendQueue = [];
+    renderSendQueue();
+  }
+
+  function _abortForSteer() {
+    if (!isStreaming) return;
+    _steeredRunTokens.add(_streamRunSeq);
+    if (abortController) abortController.abort();
+    isStreaming = false;
+    if (currentAiMsg) {
+      currentAiMsg.classList.remove('thinking');
+      if (!currentAiMsg.querySelector?.('.message-steered')) {
+        const meta = document.createElement('div');
+        meta.className = 'message-meta message-steered';
+        meta.textContent = '↪ 已中途引导 · 转向新指令';
+        currentAiMsg.appendChild(meta);
+      }
+    }
+  }
+
+  function _handleInStreamSend(raw) {
+    const attachLine = attachmentContext();
+    const text = !attachLine ? raw : /^\/skill\s/.test(raw) ? `${raw}\n${attachLine}` : `${attachLine}\n${raw}`;
+    const mode = getSendDuringStreamMode();
+    if (mode === 'steer') {
+      _abortForSteer();
+      return { proceed: true, text };
+    }
+    const item = {
+      id: 'q_' + Date.now() + '_' + Math.random().toString(16).slice(2, 8),
+      raw,
+      text,
+      attachLine,
+      sessionId: currentSessionId || null,
+    };
+    _pendingSendQueue.push(item);
+    const input = el('input');
+    if (input) { input.value = ''; input.style.height = 'auto'; }
+    if (_attachments.length) { _attachments.length = 0; _renderAttachments(); }
+    renderSendQueue();
+    _syncStreamSubmitVisibility();
+    toast(`已加入发送队列（第 ${_pendingSendQueue.length} 条）`, 'info');
+    return { proceed: false };
+  }
+
+  function _drainPendingQueue() {
+    if (_manualStopFlag || !_pendingSendQueue.length) return;
+    const next = _pendingSendQueue[0];
+    if (next.sessionId && currentSessionId && next.sessionId !== currentSessionId) return;
+    _pendingSendQueue.shift();
+    renderSendQueue();
+    setTimeout(() => sendMessage(null, next), 0);
+  }
+
+  function steerNow(itemIdOrText) {
+    if (!itemIdOrText) return false;
+    let payload = null;
+    const idx = _pendingSendQueue.findIndex(item => item.id === itemIdOrText);
+    if (idx >= 0) {
+      payload = _pendingSendQueue.splice(idx, 1)[0];
+      renderSendQueue();
+    } else if (typeof itemIdOrText === 'string' && itemIdOrText.trim()) {
+      const raw = itemIdOrText.trim();
+      payload = { id: 'steer_now', raw, text: raw, attachLine: '', sessionId: currentSessionId || null };
+    }
+    if (!payload) return false;
+    if (isStreaming) _abortForSteer();
+    return sendMessage(null, payload);
+  }
+
+  function mountStreamModeControls() {
+    if (typeof document.createElement !== 'function') return;
+    const sendBtn = el('btn-send');
+    if (sendBtn?.parentNode && !el('btn-stream-submit')) {
+      const sub = document.createElement('button');
+      sub.type = 'button';
+      sub.id = 'btn-stream-submit';
+      sub.className = 'composer-stream-submit';
+      sub.hidden = true;
+      sub.addEventListener('click', () => sendMessage());
+      if (sendBtn.parentNode.insertBefore) sendBtn.parentNode.insertBefore(sub, sendBtn);
+      else sendBtn.parentNode.appendChild?.(sub);
+    }
+    const input = el('input');
+    if (input && !input._streamSubmitBound) {
+      input._streamSubmitBound = true;
+      input.addEventListener('input', _syncStreamSubmitVisibility);
+    }
+    setSendDuringStreamMode(getSendDuringStreamMode(), { persist: false });
+  }
+
+  async function sendMessage(retryRequest = null, queuedPayload = null) {
     const input = el('input');
     if (!input) { toast('输入框未就绪', 'error'); return; }
     if(!sessionScopeReady){toast('会话范围尚未确认，请重新打开会话。','error');return false;}
@@ -5894,12 +6297,45 @@ const Chat = (() => {
         || retryRequest.retry.index !== _viewMessages.length - 1)) {
       toast('会话已改变，请重新打开最新回复', 'error'); return false;
     }
-    const raw = retryRequest ? retryRequest.message : (input.value || '').trim();
-    if (!raw || isStreaming) return;
+    if (retryRequest && isStreaming) return false;
+    const raw = retryRequest
+      ? retryRequest.message
+      : queuedPayload
+        ? queuedPayload.raw
+        : (input.value || '').trim();
+    if (!raw) return;
     _pushInputHistory(raw);   // 存的是用户原文，不含附件提示行
+    const compactMatch = !retryRequest && !queuedPayload && !isStreaming
+      ? raw.match(/^\/compact(?:\s+([^\n]*))?$/i)
+      : null;
+    if (compactMatch) {
+      input.value = '';
+      input.style.height = 'auto';
+      if (!currentSessionId) {
+        toast('请先打开或创建会话后再压缩上下文', 'info');
+        return false;
+      }
+      const res = await compactCurrentSession((compactMatch[1] || '').trim());
+      if (res?.compacted) {
+        toast(`已折叠前 ${res.checkpoint?.shadowed_count || 0} 条历史（节省约 ${fmtCtxTokens(res.checkpoint?.saved_tokens || 0)} tokens）`, 'info');
+      } else if (res) {
+        toast(res.reason || res.error || '当前暂无需压缩', 'info');
+      }
+      return false;
+    }
+    if (!retryRequest && !queuedPayload && isStreaming) {
+      if (typeof _handleInStreamSend === 'function') {
+        const res = _handleInStreamSend(raw);
+        if (!res?.proceed) return false;
+      } else {
+        return;
+      }
+    }
     // 附件提示行拼在正文前面:消息气泡里能看到"这次到底带上了什么"
-    const attachLine = retryRequest ? '' : attachmentContext();
-    const text = !attachLine ? raw : /^\/skill\s/.test(raw) ? `${raw}\n${attachLine}` : `${attachLine}\n${raw}`;
+    const attachLine = retryRequest ? '' : (queuedPayload ? (queuedPayload.attachLine || '') : attachmentContext());
+    const text = queuedPayload
+      ? queuedPayload.text
+      : (!attachLine ? raw : /^\/skill\s/.test(raw) ? `${raw}\n${attachLine}` : `${attachLine}\n${raw}`);
 
     if (currentView !== 'chat' && !globalThis.window?.CopilotDrawer?.isOpen?.()) setActivity('chat');
 
@@ -5922,15 +6358,20 @@ const Chat = (() => {
 
     if (!retryRequest) {
       appendMessage({ role: 'user', content: text, ts: new Date() });
-      input.value = ''; input.style.height = 'auto';
-      if (_attachments.length) { _attachments.length = 0; _renderAttachments(); }
+      if (!queuedPayload) {
+        input.value = ''; input.style.height = 'auto';
+        if (_attachments.length) { _attachments.length = 0; _renderAttachments(); }
+      }
     }
 
+    const myRunToken = (typeof _streamRunSeq === 'number') ? (++_streamRunSeq) : 0;
+    if (typeof _manualStopFlag === 'boolean') _manualStopFlag = false;
     currentAiMsg = renderAssistantMessage('', new Date(), true);
     el('messages').appendChild(currentAiMsg);
     scrollToBottom();
     isStreaming = true;
     showStopButton();
+    if (typeof _syncStreamSubmitVisibility === 'function') _syncStreamSubmitVisibility();
 
     // 选路由:统一走 /api/chat/stream(SSE) — 流式逐段渲染,体验是 ChatGPT 那种打字机
     // 不再使用旧的 /api/chat/sessions/{id}/messages(那个端点现在只追加消息,不会生成回复)
@@ -6056,8 +6497,11 @@ const Chat = (() => {
             }
           } else if (msg.type === 'generation_provenance') {
             if (window.GenerationProvenance) window.GenerationProvenance.mount(currentAiMsg, msg.generation_provenance);
+          } else if (msg.type === 'execution_step') {
+            window.ChatTrace?.upsertStep(currentAiMsg, msg);
           } else if (msg.type === 'tool_event') {
-            renderToolEvent(msg);
+            if (window.ChatTrace) window.ChatTrace.upsertStep(currentAiMsg, { id: msg.call_id, kind: 'tool', label: msg.label || msg.tool, detail: msg.arguments_preview, summary: msg.summary, duration_ms: msg.duration_ms, status: msg.phase === 'start' ? 'running' : (msg.ok === true ? 'ok' : 'error') });
+            else renderToolEvent(msg);
           } else if (msg.type === 'permission_approval_required') {
             window.AgentPermissions?.mountApprovalCard?.(currentAiMsg, msg);
             scrollToBottom();
@@ -6070,7 +6514,8 @@ const Chat = (() => {
             streamWeb = msg;
             renderWebSearchBlock(msg);
           } else if (msg.type === 'web_search_warning') {
-            renderWebSearchWarning(msg);
+            if (window.ChatTrace) window.ChatTrace.upsertStep(currentAiMsg, { id: 'web_search', kind: 'web_search', label: '联网检索', status: 'error', summary: msg.error || '联网搜索未成功', hint: msg.hint || '' });
+            else renderWebSearchWarning(msg);
           } else if (msg.type === 'local_search_status') {
             renderLocalSearchStatus(msg);
           } else if (msg.type === 'personal_memory') {
@@ -6110,14 +6555,21 @@ const Chat = (() => {
             }
           } else if (msg.type === 'thinking_delta') {
             streamThinking += String(msg.text || '');
-            // 思考块和流式正文用独立节点，每次刷新正文时保留折叠状态。
-            if (contentEl && contentEl === messageContentEl && streamThinking.trim()) {
-              contentEl.innerHTML = '<span class="stream-reply">' + contentEl.innerHTML + '</span>';
-              contentEl = messageContentEl.querySelector('.stream-reply');
-            }
-            if (renderLiveThinking(currentAiMsg, streamThinking, { live: !liveTtftShown }) && !liveTtftShown && streamStage) {
-              if (contentEl) contentEl.innerHTML = '<span class="typing-cursor"></span>';
-              streamStage = '';
+            if (window.ChatTrace) {
+              if (window.ChatTrace.updateThinking(currentAiMsg, streamThinking, { live: !liveTtftShown }) && !liveTtftShown && streamStage) {
+                if (contentEl) contentEl.innerHTML = '<span class="typing-cursor"></span>';
+                streamStage = '';
+              }
+            } else {
+              // 思考块和流式正文用独立节点，每次刷新正文时保留折叠状态。
+              if (contentEl && contentEl === messageContentEl && streamThinking.trim()) {
+                contentEl.innerHTML = '<span class="stream-reply">' + contentEl.innerHTML + '</span>';
+                contentEl = messageContentEl.querySelector('.stream-reply');
+              }
+              if (renderLiveThinking(currentAiMsg, streamThinking, { live: !liveTtftShown }) && !liveTtftShown && streamStage) {
+                if (contentEl) contentEl.innerHTML = '<span class="typing-cursor"></span>';
+                streamStage = '';
+              }
             }
           } else if (msg.type === 'delta') {
             const piece = String(msg.text || '');
@@ -6128,7 +6580,8 @@ const Chat = (() => {
             if (!liveTtftShown) {
               const firstChunkAt = performance.now();
               liveTtftShown = true;
-              if (currentAiMsg?.querySelector('.thinking-live')) {
+              if (window.ChatTrace) window.ChatTrace.updateThinking(currentAiMsg, streamThinking, { live: false });
+              else if (currentAiMsg?.querySelector('.thinking-live')) {
                 renderLiveThinking(currentAiMsg, streamThinking, { live: false });
               }
               renderPerfLine({
@@ -6145,6 +6598,10 @@ const Chat = (() => {
                 + '<span class="typing-cursor"></span>';
             }
             scrollToBottom();
+          } else if (msg.type === 'compaction_done') {
+            if (msg.session && msg.session.compaction) renderCompactionBanner(msg.session.compaction);
+            else if (msg.checkpoint) renderCompactionBanner(msg.checkpoint);
+            scheduleContextUsage();
           } else if (msg.type === 'perf') {
             renderPerfLine(msg);
           } else if (msg.type === 'done') {
@@ -6185,8 +6642,12 @@ const Chat = (() => {
         currentAiMsg.appendChild(renderToolBlockNotice(parsed.tools));
       }
       if (currentAiMsg) _highlightCodeBlocks(currentAiMsg);
+      if (currentAiMsg && fullText && typeof injectAssistantActions === 'function') injectAssistantActions(currentAiMsg, fullText);
       // 深度思考块（插正文最前）。思考不在正文里，正则那条路看不到它。
-      if (streamThinking && currentAiMsg) renderThinking(currentAiMsg, streamThinking);
+      if (window.ChatTrace && currentAiMsg) {
+        if (streamThinking) window.ChatTrace.updateThinking(currentAiMsg, streamThinking, { live: false });
+        window.ChatTrace.settle(currentAiMsg, { durationMs: streamFinalMessage?.duration_ms ?? (performance.now() - streamStartAt) });
+      } else if (streamThinking && currentAiMsg) renderThinking(currentAiMsg, streamThinking);
       // G-016 来源卡。
       // ⚠ 2026-09-30 修：原来只认 `window.ChatRenderSources`，而那个符号
       // **全项目从未被定义过** —— 正文里的 [1][2] 底下从来没有任何出处卡，
@@ -6206,7 +6667,7 @@ const Chat = (() => {
       }
       renderCitationAudit(currentAiMsg, streamCitationAudit, streamSources, fullText);
       if (streamFinalMessage) {
-        if (streamFinalMessage.tool_trace?.length) renderToolTrace(streamFinalMessage.tool_trace, currentAiMsg);
+        if (!window.ChatTrace && streamFinalMessage.tool_trace?.length) renderToolTrace(streamFinalMessage.tool_trace, currentAiMsg);
         renderGenerationState(currentAiMsg, streamFinalMessage.generation_status);
         if (window.GenerationProvenance) window.GenerationProvenance.mount(currentAiMsg, streamFinalMessage.generation_provenance);
         if (window.GenerationFailure) window.GenerationFailure.mount(currentAiMsg,
@@ -6236,6 +6697,10 @@ const Chat = (() => {
       }
       return retryAccepted;
     } catch (e) {
+      if (typeof _steeredRunTokens !== 'undefined' && _steeredRunTokens.has(myRunToken)) {
+        _steeredRunTokens.delete(myRunToken);
+        return typeof retryAccepted !== 'undefined' && retryAccepted;
+      }
       if (isUserAbort(e)) {
         // ⚠ 用户**主动**停止，不是故障。三件事一件都不做：
         //   ① **不覆写 `.message-content`** —— 已经流出来的正文是用户
@@ -6263,15 +6728,19 @@ const Chat = (() => {
       }
       return typeof retryAccepted !== 'undefined' && retryAccepted;
     } finally {
-      if (currentAiMsg?.querySelector('.thinking-live')) {
-        renderLiveThinking(currentAiMsg, streamThinking, { live: false });
+      if (typeof _streamRunSeq !== 'number' || myRunToken === _streamRunSeq) {
+        if (currentAiMsg?.querySelector('.thinking-live')) {
+          renderLiveThinking(currentAiMsg, streamThinking, { live: false });
+        }
+        if (currentAiMsg?.querySelector('.harness-trace')) settleInterruptedToolTrace(currentAiMsg);
+        isStreaming = false;
+        currentAiMsg = null;
+        abortController = null;
+        showSendButton();
+        if (typeof _syncStreamSubmitVisibility === 'function') _syncStreamSubmitVisibility();
+        refreshHealth();  // 回复结束后立即读取生成观测，不等下一次轮询。
+        if (typeof _drainPendingQueue === 'function') _drainPendingQueue();
       }
-      if (currentAiMsg?.querySelector('.harness-trace')) settleInterruptedToolTrace(currentAiMsg);
-      isStreaming = false;
-      currentAiMsg = null;
-      abortController = null;
-      showSendButton();
-      refreshHealth();  // 回复结束后立即读取生成观测，不等下一次轮询。
     }
   }
 
@@ -6414,6 +6883,7 @@ const Chat = (() => {
   }
 
   function stopMessage() {
+    _manualStopFlag = true;
     if (abortController) abortController.abort();
     isStreaming = false;
     if (currentAiMsg) {
@@ -6426,6 +6896,7 @@ const Chat = (() => {
       currentAiMsg.appendChild(meta);
     }
     showSendButton();
+    _syncStreamSubmitVisibility();
   }
 
   // ============ 状态栏 ============
@@ -6497,6 +6968,9 @@ const Chat = (() => {
     // chat
     loadSessions, loadSession, loadMessages: renderMessages,
     sendMessage, stopMessage, refreshHealth, invalidateConfigState,
+    getSendDuringStreamMode, setSendDuringStreamMode,
+    getSendQueue: () => _pendingSendQueue.slice(),
+    clearSendQueue, steerNow, mountStreamModeControls,
     createNewSession, openExploration, toggleHistory,
     deleteSession, appendMessage, renderMessages,
     // A-036 消息编辑。导出而不是只留内部：papers.js 与 chat.js 是两个 IIFE，
@@ -6544,7 +7018,7 @@ const Chat = (() => {
     // 上下文用量
     renderContextUsage, refreshContextUsage,
     // 联网搜索
-    syncWebSearchToggle, toggleWebSearch, renderWebSearchSkipped,
+    syncWebSearchToggle, syncWebSearchFromSettings, toggleWebSearch, renderWebSearchSkipped,
     // ⚠ 2026-10-06 新增导出：formatPerf 是**纯函数**，node 能直接测它输出什么，
     //   不必依赖那个点不动的浏览器装置；renderPerfLine 供真 DOM 断言。
     formatPerf, renderPerfLine,
@@ -6589,6 +7063,7 @@ const Chat = (() => {
     // C8 任务提醒等模块复用非阻塞提示，不能回落到阻塞的 alert。
     toast,
     toggleContextPopover: _toggleCtxPop, closeContextPopover: _hideCtxPop,
+    refreshContextUsage, compactCurrentSession, clearCurrentCompaction, renderCompactionBanner,
     exportSession, enterProjectEmptyState, openHistoryManager, loadMoreHistory, toggleHistoryPin, toggleHistoryArchive,
     toggleHistorySelect, toggleHistorySelectAll, clearHistorySelection, cancelBatchDelete,
     batchAssignHistory, batchDeleteHistory, previewAutoClassifyInHistory,
@@ -6922,6 +7397,8 @@ document.addEventListener('DOMContentLoaded', () => {
   Chat.syncReasoningSeg();
   Chat.syncUltraBtn();
   Chat.syncConfigPill();
+  Chat.mountStreamModeControls?.();
+  document.addEventListener?.('ra:assembled', () => Chat.mountStreamModeControls?.());
 
   // 输入历史 ↑/↓
   // 同样必须带 Chat. 前缀（理由见上面那段注释）。

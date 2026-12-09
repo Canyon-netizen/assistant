@@ -147,10 +147,10 @@ class TestInstallDocIsActionable:
     """文档给的命令要真的能跑（至少语法上）"""
 
     def test_referenced_checker_script_exists(self):
-        """文档让用户跑 scripts/check_release_artifact.py，它必须存在"""
-        checker = PROJECT_ROOT / "scripts" / "check_release_artifact.py"
+        """文档让用户跑 scripts/release/check_release_artifact.py，它必须存在"""
+        checker = PROJECT_ROOT / "scripts" / "release" / "check_release_artifact.py"
         assert checker.exists(), f"文档引用了不存在的脚本: {checker}"
-        assert "scripts/check_release_artifact.py" in _read_install_md()
+        assert "scripts/release/check_release_artifact.py" in _read_install_md()
 
     def test_referenced_build_script_exists(self):
         assert (PACKAGING_DIR / "build_app.sh").exists()

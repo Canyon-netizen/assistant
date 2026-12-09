@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const read = rel => readFileSync(new URL(rel, import.meta.url), 'utf8');
 const INDEX_HTML = read('../index.html');
 const DESIGN_CSS = read('../css/design-polish.css');
@@ -284,7 +285,7 @@ function makeEnv(fetchImpl) {
     RegExp,
     encodeURIComponent,
   };
-  vm.runInNewContext(ICON_JS, ctx);
+  vm.runInContext(ICON_JS, ensureUtilInContext(ctx));
   return { ctx, window, document, body, studios, commands };
 }
 
@@ -421,7 +422,7 @@ test('HarnessEditor: DSH 纯状态预览取消不污染业务 DOM，UI 补丁物
   const home = document.createElement('div'); home.id = 'research-home';
   body.appendChild(header); body.appendChild(messages); body.appendChild(home);
 
-  vm.runInNewContext(HARNESS_JS, ctx);
+  vm.runInContext(HARNESS_JS, ensureUtilInContext(ctx));
   await settle();
 
   assert.equal(studios.some(s => s.id === 'harness-editor'), true);
@@ -535,7 +536,7 @@ test('AssetStudio: 展示全量技能诚实状态、三态授权确认与任务�
   viewWf.appendChild(wfToolbar);
   body.appendChild(viewSkills); body.appendChild(viewWf);
 
-  vm.runInNewContext(ASSET_JS, ctx);
+  vm.runInContext(ASSET_JS, ensureUtilInContext(ctx));
   await settle();
 
   const host = document.getElementById('ra-asset-studio-host');
@@ -597,8 +598,8 @@ test('能力中心：流程图导出、内置资料入口和本机模型筛选',
   });
   let destination;
   window.Chat = {setActivity: activity => { destination = activity; }};
-  vm.runInNewContext(VECTOR_JS, ctx);
-  vm.runInNewContext(ASSET_JS, ctx);
+  vm.runInContext(VECTOR_JS, ensureUtilInContext(ctx));
+  vm.runInContext(ASSET_JS, ensureUtilInContext(ctx));
   const panel = window.AssetStudio.open({tab:'tools'});
   const steps = panel.querySelector('textarea');
   steps.closest('details').open = true;
@@ -635,7 +636,7 @@ test('能力中心：流程图导出、内置资料入口和本机模型筛选',
 
 test('流程图导出：步骤列表、标签转义和错误输入', () => {
   const {ctx, window} = makeEnv(async () => okJson({}));
-  vm.runInNewContext(VECTOR_JS, ctx);
+  vm.runInContext(VECTOR_JS, ensureUtilInContext(ctx));
   const input = '步骤一\r\nA["标签"] < B\r\n步骤三';
   const horizontal = window.VectorDiagram.render(input, 'LR');
   const vertical = window.VectorDiagram.render(input, 'TD');
@@ -687,7 +688,7 @@ test('MigrationHub: 真实加载适配器、零 CLI 就绪状态与六大领域�
     return okJson({ status: 'ok' });
   });
 
-  vm.runInNewContext(MIGRATION_JS, ctx);
+  vm.runInContext(MIGRATION_JS, ensureUtilInContext(ctx));
   await settle();
   assert.equal(studios.some(s => s.id === 'migration-hub'), true);
 
@@ -740,7 +741,7 @@ test('RAModuleCatalog: 投影后端 6 大领域单一真源并严格按后端允
   activity.appendChild(okNav); activity.appendChild(badNav);
   body.appendChild(activity);
 
-  vm.runInNewContext(CATALOG_JS, ctx);
+  vm.runInContext(CATALOG_JS, ensureUtilInContext(ctx));
   await settle();
   assert.equal(window.RAModuleCatalog.getDomains().length, 2);
   assert.deepEqual([...window.RAModuleCatalog.getNavIds()], ['act-home']);

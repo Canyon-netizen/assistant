@@ -2,7 +2,7 @@
 import threading
 from concurrent.futures import ThreadPoolExecutor
 import pytest
-from skills import arxiv_daily as ad
+from skills.research import arxiv_daily as ad
 from app.backend.paper_subscriptions import SubscriptionStore
 
 

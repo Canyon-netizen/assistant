@@ -67,7 +67,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "scripts" / "score_papers.py"
+SCRIPT = ROOT / "scripts" / "papers" / "score_papers.py"
 
 sys.path.insert(0, str(ROOT))
 
@@ -261,7 +261,7 @@ def vocabulary_db(tmp_path):
 ])
 def test_chinese_interest_word_gets_suggestions(zh, expect_substr, vocabulary_db):
     """B1+B2 正控：中文兴趣词 ⇒ 至少一条建议，且每条都真是词表里的词。"""
-    from scripts.score_papers import library_vocabulary, suggest_terms
+    from scripts.papers.score_papers import library_vocabulary, suggest_terms
     vocab = library_vocabulary(vocabulary_db)
     hits = suggest_terms([zh], vocab)
     assert hits, f"「{zh}」一条建议都没给（词表是英文 snake_case，中文必然匹配不上）"
@@ -274,7 +274,7 @@ def test_chinese_interest_word_gets_suggestions(zh, expect_substr, vocabulary_db
 
 def test_unrelated_chinese_gets_no_fabrication(vocabulary_db):
     """B3 负控：完全无关的中文 ⇒ 必须空。绝不能「反正给点热门词吧」。"""
-    from scripts.score_papers import library_vocabulary, suggest_terms
+    from scripts.papers.score_papers import library_vocabulary, suggest_terms
     vocab = library_vocabulary(vocabulary_db)
     for probe in ("量子拓扑色动力学", "中微子振荡", "古生物化石"):
         assert suggest_terms([probe], vocab) == [], (
@@ -283,12 +283,12 @@ def test_unrelated_chinese_gets_no_fabrication(vocabulary_db):
 
 def test_english_substring_still_works(vocabulary_db):
     """B1 负控：英文子串匹配（原有能力）不许被中文层改坏。"""
-    from scripts.score_papers import library_vocabulary, suggest_terms
+    from scripts.papers.score_papers import library_vocabulary, suggest_terms
     vocab = library_vocabulary(vocabulary_db)
     assert suggest_terms(["alignment"], vocab), "英文子串匹配失效了"
 
 
 def test_known_alias_does_not_invent_a_tag_missing_from_fixture(tmp_path):
-    from scripts.score_papers import library_vocabulary, suggest_terms
+    from scripts.papers.score_papers import library_vocabulary, suggest_terms
     db = _mk_db(tmp_path, [('only-diffusion', 'Fixture', ['diffusion_models'], '', 0)])
     assert suggest_terms(['大模型对齐'], library_vocabulary(db)) == []

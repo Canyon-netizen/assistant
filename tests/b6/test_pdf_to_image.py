@@ -1,7 +1,7 @@
 """Tests for pdf_to_image skill."""
 import pytest
 
-from skills.pdf_to_image import (
+from skills.media.pdf_to_image import (
     PdfToImageInput,
     PdfToImageOutput,
     convert,
@@ -82,11 +82,11 @@ def test_缺依赖时如实失败不编造结果(monkeypatch):
     ⇒ 旧实现返回的是 `mock_xxx_page0001.png` 这种**根本不存在的路径**
     ⇒ ⇒ 调用方拿到「转出了 3 张图」，而**一张都不存在** ⇒ ⇒ **假成功**。
 
-    ⚖ 仓内**同一个先例**：`skills/pdf_metadata.py` 当初就是因此被改的
+    ⚖ 仓内**同一个先例**：`skills/media/pdf_metadata.py` 当初就是因此被改的
     （它自己的 docstring 记着「旧实现返回一个伪造的 mock 字典 ……」）
     ⇒ ⇒ 这里照它办：**如实返回 error**。
     """
-    import skills.pdf_to_image as mod
+    import skills.media.pdf_to_image as mod
     monkeypatch.setattr(mod, "_has_pypdf", lambda: False)
     monkeypatch.setattr(mod, "_has_pil", lambda: False)
 
@@ -116,7 +116,7 @@ def test_真路径必须标成降级不许装成功(sample_pdf, tmp_path):
 
 def test_三条路径的形状恒定都带_status(monkeypatch, sample_pdf, tmp_path):
     """失败 / 降级 / 真转换 —— 三条路径**都**带 `status` ⇒ 消费方不用分支两套形状。"""
-    import skills.pdf_to_image as mod
+    import skills.media.pdf_to_image as mod
 
     # ① 失败（文件不存在）
     bad = mod.convert(str(tmp_path / "nope.pdf"), output_dir=str(tmp_path))
@@ -142,9 +142,9 @@ def test_yaml_必须声明_status():
     from pathlib import Path
     import yaml
 
-    y = Path(__file__).resolve().parents[2] / "skills" / "pdf_to_image.yaml"
+    y = Path(__file__).resolve().parents[2] / "skills" / "media" / "pdf_to_image.yaml"
     doc = yaml.safe_load(y.read_text(encoding="utf8")) or {}
     props = (doc.get("output_schema") or {}).get("properties") or {}
     assert "status" in props, (
-        "skills/pdf_to_image.yaml 的 output_schema 没声明 status ⇒ "
+        "skills/media/pdf_to_image.yaml 的 output_schema 没声明 status ⇒ "
         "调用方按 schema 写代码就拿不到降级标记")

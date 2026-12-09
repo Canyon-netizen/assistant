@@ -26,12 +26,15 @@ if str(SKILLS_DIR) not in sys.path:
 # ⚠ 技能发现是**全仓唯一一份**（`tests/skill_discovery.py`）——
 #   这里曾经有第二份抄本（第三十三轮收拢：四份逐字相同的排除集 ⇒ 抄本之间必然漂）。
 #   ⛔ 别再往回抄；改那份唯一的地方。
-from tests.skill_discovery import get_skill_modules  # noqa: E402
+from tests.skill_discovery import (  # noqa: E402
+    get_skill_modules,
+    import_skill_module as _discover_import_skill,
+)
 
 
 def import_skill_module(skill_name: str) -> Any:
     """导入 skill 模块。"""
-    return importlib.import_module(f"skills.{skill_name}")
+    return _discover_import_skill(skill_name)
 
 
 def has_to_dict(module: Any) -> bool:

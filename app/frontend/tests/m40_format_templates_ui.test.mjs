@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {Element} from './helpers/workflow-dom.mjs';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const read = p => readFileSync(new URL(p,import.meta.url),'utf8');
 const xss = '<img src=x onerror="alert(1)">';
 function setup() {
@@ -16,14 +17,14 @@ function setup() {
   const templates=['daily_briefing','research_report','meeting_pack','paper_export','github_issue'].map(id=>({id,name:id+ xss,description:xss,preset_id:'standard',customized:false,title_template:xss,empty_placeholder:'暂无记录',style_instructions:'',footer_note:'',sections:[{key:'required',title:xss,hint:xss,enabled:true,required:true},{key:'progress',title:'进展',enabled:true,required:false}],presets:[{id:'standard',label:xss},{id:'compact',label:'精简'}]}));
   const requests=[]; let failure=0, deferred;
   const window={};
-  vm.runInNewContext(read('../js/format-templates.js'),{window,document,async fetch(url,options={}){
+  vm.runInContext(read('../js/format-templates.js'), ensureUtilInContext({window,document,async fetch(url,options={}){
     const body=options.body?JSON.parse(options.body):null; requests.push({url,method:options.method,body});
     if(deferred) await deferred;
     if(failure) return {ok:false,json:async()=>({detail:xss})};
     const id=url.split('/')[3], template=structuredClone(templates.find(t=>t.id===id)||templates[0]);
     if(body?.sections) Object.assign(template,body);
     return {ok:true,json:async()=>({status:'ok',templates,template,preview:xss,markdown:xss})};
-  }});
+  }}));
   const q=id=>document.querySelector('#ra-fmt-'+id);
   const buttons=()=>document.querySelectorAll('button');
   const click=(key,value)=>buttons().find(b=>b.dataset[key]===value).emit('click');

@@ -38,9 +38,9 @@ D44 处方①：「要按**打包脚本实际拷了什么**来定，不要拍脑
 ⚖⚠⚠⚠ **而 spec 里 `hidden_imports` 的过滤规则不是真相** ——
 实测这三个文件**都在 PYZ 里**：
 
-    skills/test_runner.py                （test_ 前缀）
+    skills/code/test_runner.py                （test_ 前缀）
     skills/skill_builder/test_runner.py
-    skills/regex_test.py                 （_test 后缀）
+    skills/code/regex_test.py                 （_test 后缀）
 
 ⇒ 原因：`hidden_imports` 只是**补充**，PyInstaller 的**静态 import 分析**
 照样会把它们收进来 ⇒ ⇒ 所以口径里**不抄**这两条过滤。
@@ -86,8 +86,8 @@ NEVER_PACKAGED_PREFIXES = (
     "tests/",
 )
 
-#: 另一份 SDK —— **不进产物**（spec 的包名是 `plugin_sdk` ⇒ 指向 `sdk/plugin_sdk/`）。
-NEVER_PACKAGED_EXACT = ("sdk/plugin/plugin_sdk/",)
+#: 已移除的零引用历史目录 —— 绝不应重新出现在指纹或产物中。
+NEVER_PACKAGED_EXACT = ("sdk/", "plugin_sdk/", "workflow_editor/")
 
 
 # ── 独立解析 spec（⛔ 不用产品的实现）─────────────────────────────────
@@ -272,16 +272,26 @@ def test_指纹不许超出spec的打包范围(scope_keys):
 
 # ── S4 ──────────────────────────────────────────────────────────────
 
-def test_软链必须解析成仓库里真实跟踪的那条路径(scope_keys):
-    """`plugin_sdk` 是软链 ⇒ 指纹的 key 必须是 `sdk/plugin_sdk/…`。"""
-    assert "sdk/plugin_sdk/__init__.py" in scope_keys, (
-        "软链 `plugin_sdk` 没有被解析 ⇒ 指纹里没有 `sdk/plugin_sdk/…`"
-        "⇒ 产物里装的那份 SDK 改了也不会触发重建"
+def test_软链必须解析成仓库里真实跟踪的那条路径(scope_keys, tmp_path):
+    """确认已移除的零引用目录不在指纹中，且 compute_manifest 能正确解析包目录软链。"""
+    assert not any(k.startswith(("sdk/", "plugin_sdk/", "workflow_editor/")) for k in scope_keys), (
+        "已删除的零引用目录仍出现在指纹中"
     )
-    assert "sdk/plugin/plugin_sdk/__init__.py" not in scope_keys, (
-        "`sdk/plugin/plugin_sdk/` 是**另一份** SDK，spec 装的是 `plugin_sdk`"
-        "（根软链 → `sdk/plugin_sdk`）⇒ 这一份不进产物 ⇒ 不该进指纹"
+    repo = tmp_path / "repo"
+    (repo / "packaging" / "macos").mkdir(parents=True)
+    (repo / "packaging" / "macos" / "pyinstaller.spec").write_text(
+        'PROJECT_PACKAGES = ["pkg_alias"]\nDATA_DIRS = []\nDATA_FILES = []\n'
+        '_DROP_DIRS = ()\n_DROP_SUFFIX = ()\n_DROP_FILES = ()\n',
+        encoding="utf-8",
     )
+    (repo / "vendor_pkgs" / "real_pkg").mkdir(parents=True)
+    (repo / "vendor_pkgs" / "real_pkg" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "pkg_alias").symlink_to("vendor_pkgs/real_pkg")
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    manifest = compute_manifest(repo)
+    assert "vendor_pkgs/real_pkg/__init__.py" in manifest
+    assert "pkg_alias/__init__.py" not in manifest
 
 
 # ── S5 ──────────────────────────────────────────────────────────────

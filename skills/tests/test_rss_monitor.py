@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from skills.rss_monitor import (
+from skills.network.rss_monitor import (
     _entry_id, _to_iso, _load_state, _save_state, filter_new,
     run, to_dict, from_dict,
 )

@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 from unittest.mock import patch
 
-from skills.semantic_scholar import (
+from skills.research.semantic_scholar import (
     run,
     search,
     get_paper,
@@ -59,7 +59,7 @@ class TestNormalizePaper:
 
 
 class TestSearch:
-    @patch("skills.semantic_scholar._http_get")
+    @patch("skills.research.semantic_scholar._http_get")
     def test_search_returns_results(self, mock_get):
         mock_get.return_value = {
             "total": 1,
@@ -83,14 +83,14 @@ class TestSearch:
         assert len(result["data"]) == 1
         assert result["data"][0]["title"] == "Test Paper"
 
-    @patch("skills.semantic_scholar._http_get")
+    @patch("skills.research.semantic_scholar._http_get")
     def test_search_limit_clamped(self, mock_get):
         mock_get.return_value = {"total": 0, "data": []}
         search("test", limit=200)  # over 100 max
         call_url = mock_get.call_args[0][0]
         assert "limit=100" in call_url
 
-    @patch("skills.semantic_scholar._http_get")
+    @patch("skills.research.semantic_scholar._http_get")
     def test_search_year_filter(self, mock_get):
         mock_get.return_value = {"total": 0, "data": []}
         result = search("test", year="2024")
@@ -102,7 +102,7 @@ class TestSearch:
 
 
 class TestGetPaper:
-    @patch("skills.semantic_scholar._http_get")
+    @patch("skills.research.semantic_scholar._http_get")
     def test_get_by_arxiv_id(self, mock_get):
         mock_get.return_value = {"paperId": "p1", "title": "Test", "authors": []}
         result = get_paper("arxiv:1706.03762")
@@ -110,14 +110,14 @@ class TestGetPaper:
         # URL 编码可能是 arXiv 或 arxiv，检查大小写不敏感
         assert "arxiv" in call_url.lower() and "1706" in call_url
 
-    @patch("skills.semantic_scholar._http_get")
+    @patch("skills.research.semantic_scholar._http_get")
     def test_get_by_doi(self, mock_get):
         mock_get.return_value = {"paperId": "p1", "title": "Test", "authors": []}
         result = get_paper("10.48550/arXiv.1706.03762")
         call_url = mock_get.call_args[0][0]
         assert "DOI%3A" in call_url
 
-    @patch("skills.semantic_scholar._http_get")
+    @patch("skills.research.semantic_scholar._http_get")
     def test_get_by_raw_id(self, mock_get):
         mock_get.return_value = {"paperId": "p1", "title": "Test", "authors": []}
         result = get_paper("p1")
@@ -129,7 +129,7 @@ class TestGetPaper:
 
 
 class TestGetCitations:
-    @patch("skills.semantic_scholar._http_get")
+    @patch("skills.research.semantic_scholar._http_get")
     def test_get_citations(self, mock_get):
         mock_get.return_value = {
             "data": [
@@ -156,7 +156,7 @@ class TestGetCitations:
         assert result["data"][0]["paper_id"] == "c1"
         assert result["count"] == 1
 
-    @patch("skills.semantic_scholar._http_get")
+    @patch("skills.research.semantic_scholar._http_get")
     def test_citations_limit(self, mock_get):
         mock_get.return_value = {"data": []}
         get_citations("p1", limit=1000)
@@ -168,7 +168,7 @@ class TestGetCitations:
 
 
 class TestGetReferences:
-    @patch("skills.semantic_scholar._http_get")
+    @patch("skills.research.semantic_scholar._http_get")
     def test_get_references(self, mock_get):
         mock_get.return_value = {
             "data": [
@@ -196,7 +196,7 @@ class TestGetReferences:
 
 
 class TestRun:
-    @patch("skills.semantic_scholar.search")
+    @patch("skills.research.semantic_scholar.search")
     def test_run_search_action(self, mock_search):
         mock_search.return_value = {"total": 0, "data": [], "query": "test"}
         result = run(query="test", action="search")
@@ -207,7 +207,7 @@ class TestRun:
         result = run(query=None, action="search")
         assert "error" in result
 
-    @patch("skills.semantic_scholar.get_paper")
+    @patch("skills.research.semantic_scholar.get_paper")
     def test_run_get_action(self, mock_get):
         mock_get.return_value = {"paper_id": "p1", "title": "Test"}
         result = run(paper_id="p1", action="get")
@@ -217,13 +217,13 @@ class TestRun:
         result = run(paper_id=None, action="get")
         assert "error" in result
 
-    @patch("skills.semantic_scholar.get_citations")
+    @patch("skills.research.semantic_scholar.get_citations")
     def test_run_citations_action(self, mock_cit):
         mock_cit.return_value = {"paper_id": "p1", "data": [], "count": 0}
         result = run(paper_id="p1", action="citations")
         mock_cit.assert_called_once()
 
-    @patch("skills.semantic_scholar.get_references")
+    @patch("skills.research.semantic_scholar.get_references")
     def test_run_references_action(self, mock_ref):
         mock_ref.return_value = {"paper_id": "p1", "data": [], "count": 0}
         result = run(paper_id="p1", action="references")
@@ -259,7 +259,7 @@ def _s2_page(n_items=50, nxt=50):
 
 class TestPaginationIsVisible:
     def test_还有下一页必须标truncated(self):
-        with patch("skills.semantic_scholar._http_get", return_value=_s2_page(50, 50)):
+        with patch("skills.research.semantic_scholar._http_get", return_value=_s2_page(50, 50)):
             r = get_citations("10.1/x", limit=50)
         assert r["truncated"] is True, \
             "S2 给了 next 游标却不报 —— 17 万次被引看起来和 50 次一样"
@@ -267,29 +267,29 @@ class TestPaginationIsVisible:
         assert r["limit"] == 50
 
     def test_最后一页不许标truncated(self):
-        with patch("skills.semantic_scholar._http_get", return_value=_s2_page(50, None)):
+        with patch("skills.research.semantic_scholar._http_get", return_value=_s2_page(50, None)):
             r = get_citations("10.1/x", limit=50)
         assert r["truncated"] is False
         assert r["next_offset"] is None
 
     def test_两种情况不再同形(self):
         """这是本组的核心判据：可区分比什么都重要。"""
-        with patch("skills.semantic_scholar._http_get", return_value=_s2_page(50, 50)):
+        with patch("skills.research.semantic_scholar._http_get", return_value=_s2_page(50, 50)):
             more = get_citations("10.1/x", limit=50)
-        with patch("skills.semantic_scholar._http_get", return_value=_s2_page(50, None)):
+        with patch("skills.research.semantic_scholar._http_get", return_value=_s2_page(50, None)):
             last = get_citations("10.1/x", limit=50)
         assert more["count"] == last["count"], "count 本来就该相同（都是 50）"
         assert more["truncated"] != last["truncated"], \
             "两者除了 count 之外完全一样 —— 这就是原缺陷"
 
     def test_returned是无歧义的别名(self):
-        with patch("skills.semantic_scholar._http_get", return_value=_s2_page(7, 7)):
+        with patch("skills.research.semantic_scholar._http_get", return_value=_s2_page(7, 7)):
             r = get_references("10.1/x", limit=50)
         assert r["returned"] == 7 and r["count"] == 7, "旧消费者仍能读 count"
         assert r["truncated"] is True
 
     def test_没有数据时也不谎报(self):
-        with patch("skills.semantic_scholar._http_get", return_value={"data": []}):
+        with patch("skills.research.semantic_scholar._http_get", return_value={"data": []}):
             r = get_citations("10.1/x", limit=50)
         assert r["returned"] == 0 and r["truncated"] is False
         assert r["data"] == []

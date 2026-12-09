@@ -8,7 +8,7 @@
 """
 import pytest
 
-from skills.pdf_metadata import (
+from skills.media.pdf_metadata import (
     PdfMetadataInput,
     PdfMetadataOutput,
     get_metadata,

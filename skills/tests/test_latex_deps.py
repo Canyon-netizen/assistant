@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from skills.latex_compile import (
+from skills.research.latex_compile import (
     _strip_comments,
     _scan_tex_deps,
     find_main_file,

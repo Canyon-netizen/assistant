@@ -7,16 +7,14 @@
     ['', '全部课题产出'],
     ['nightly_ingest', '夜间新论文简报'],
     ['project_mega_dossier', '课题 30 视角档案'],
+    ['deep_dive', '论文全文精读'],
     ['project_synthesis', '课题专题综合'],
     ['frontier_sweep', '前沿抢先核查'],
     ['project_advance', '课题自治推进'],
   ];
   const TRACK_LABELS = Object.fromEntries(TRACK_FILTERS.filter(([k]) => k));
 
-  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[c]);
-
+  const esc = value => escapeHtml(value);
   function fmtMtime(ns) {
     if (!Number.isFinite(ns) || ns <= 0) return '—';
     const d = new Date(ns / 1e6);
@@ -52,8 +50,8 @@
       <div class="rp-minimax-panel">
         <div class="rp-minimax-head">
           <div>
-            <h3>⚡ MiniMax Code 本课题推进</h3>
-            <p class="pro-desc">直接查看本课题的文献消化覆盖、每日夜间抢先预警与 30 视角深度档案，无需离开课题页。</p>
+            <h3>课题产物与后台推进</h3>
+            <p class="pro-desc">直接查看本课题的文献精读覆盖、每日夜间抢先预警与 30 视角深度档案，无需离开当前项目。</p>
           </div>
           <div class="pro-actions">
             <button type="button" data-pm-action="sync"${s.busy ? ' disabled' : ''}>🔄 同步最新索引</button>
@@ -110,7 +108,19 @@
             ${s.doc ? `
               <div class="pro-title">${esc(s.doc.title || s.docPath)}</div>
               <p class="pro-desc">${esc(s.doc.rel_path || s.docPath)}</p>
-              <pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:460px;overflow:auto;margin-top:8px;font-size:12.5px;line-height:1.55;">${esc(s.doc.body)}</pre>
+              ${(typeof window.DshInspector?.exportDocument === 'function' || typeof window.DshInspector?.openPreview === 'function') ? `
+                <div class="pro-actions" style="margin:6px 0;">
+                  ${typeof window.DshInspector?.openPreview === 'function' ? '<button type="button" class="pro-ack-btn" data-pm-action="side-preview">侧栏预览</button>' : ''}
+                  ${typeof window.DshInspector?.exportDocument === 'function' ? `
+                    <button type="button" class="pro-ack-btn" data-pm-export="docx">Word</button>
+                    <button type="button" class="pro-ack-btn" data-pm-export="tex">LaTeX</button>
+                    <button type="button" class="pro-ack-btn" data-pm-export="pptx">PPT</button>
+                  ` : ''}
+                </div>
+              ` : ''}
+              ${typeof window.Chat?.md === 'function'
+                ? `<div class="rp-minimax-md message-content">${window.Chat.md(s.doc.body)}</div>`
+                : `<pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:460px;overflow:auto;margin-top:8px;font-size:12.5px;line-height:1.55;">${esc(s.doc.body)}</pre>`}
             ` : `<p class="pro-desc">${s.docLoading ? '正在读取文档正文…' : '点击左侧任意简报或档案即可在此阅读全文。'}</p>`}
           </section>
         </div>
@@ -207,11 +217,36 @@
     if (!container.dataset.minimaxBound) {
       container.dataset.minimaxBound = '1';
       container.addEventListener('click', event => {
+        const expBtn = event.target.closest('[data-pm-export]');
+        if (expBtn) {
+          const st = getState();
+          if (st?.doc) {
+            window.DshInspector?.exportDocument?.(
+              st.doc.title || st.docPath || 'MiniMax产物',
+              st.doc.body || '',
+              expBtn.dataset.pmExport,
+              'MiniMax 课题推进',
+            );
+          }
+          return;
+        }
         const docBtn = event.target.closest('[data-pm-doc]');
         if (docBtn) return openDoc(docBtn.dataset.pmDoc);
         const btn = event.target.closest('[data-pm-action]');
         if (!btn) return;
         const act = btn.dataset.pmAction;
+        if (act === 'side-preview') {
+          const st = getState();
+          if (st?.doc) {
+            window.DshInspector?.openPreview?.({
+              title: st.doc.title || st.docPath || '课题产物',
+              relPath: st.doc.rel_path || st.docPath || '',
+              trackLabel: st.doc.track_label || '课题产物',
+              body: st.doc.body || '',
+            });
+          }
+          return;
+        }
         if (act === 'refresh') return loadProjectData(false);
         if (act === 'sync') return loadProjectData(true);
         if (act === 'open-qcc') return window.QuotaCommandCenter?.open?.({initialTab: 'knowledge'});

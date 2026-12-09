@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""守卫：`scripts/gen_index_lines.py`（INDEX.md 的生成器）**自己有没有用**。
+"""守卫：`scripts/release/gen_index_lines.py`（INDEX.md 的生成器）**自己有没有用**。
 
 ## 为什么要有这一条（2026-10-21 实测，第十六轮自审时补的）
 
@@ -34,7 +34,7 @@ from pathlib import Path
 import pytest
 
 _ROOT = Path(__file__).resolve().parents[2]
-_GEN = _ROOT / "scripts" / "gen_index_lines.py"
+_GEN = _ROOT / "scripts" / "release" / "gen_index_lines.py"
 _CLAUDE = _ROOT / "CLAUDE.md"
 _INDEX = _ROOT / "docs" / "knowledge" / "INDEX.md"
 

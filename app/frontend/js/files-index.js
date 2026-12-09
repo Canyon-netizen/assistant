@@ -11,8 +11,6 @@
     mismatch: '嵌入模型不匹配', partial: '部分覆盖', busy: '嵌入服务繁忙',
     unreachable: '嵌入服务不可达',
   };
-  const ENTITIES = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'};
-  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, ch => ENTITIES[ch]);
   const number = value => Number.isFinite(value) ? value.toLocaleString('zh-CN') : '—';
   const button = (action, label) =>
     `<button type="button" class="shell-button" data-fi-action="${action}">${label}</button>`;

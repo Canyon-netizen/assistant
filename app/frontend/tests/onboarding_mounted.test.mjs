@@ -16,7 +16,7 @@
  *     ⇒ `assembler.js:163` 把它过滤掉 ⇒ 那个输入框从不存在。
  *
  * ⇒ 装成 .app 的用户**没有任何界面能导入自己的 PDF**，只能手动把文件拷进
- *   库目录，或跑 `scripts/arxiv_pull.py` / `scripts/ingest_dpr.py`。
+ *   库目录，或跑 `scripts/papers/arxiv_pull.py` / `scripts/papers/ingest_dpr.py`。
  *
  * 本文件钉住「挂上」这件事。注意断言的读法：**断的是 index.html 里那行
  * RA_MOUNT_ONLY 的字面量**，不是「文件存在」也不是「js 被加载」。

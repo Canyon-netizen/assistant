@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Element,walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source=readFileSync(process.env.PAPER_SUBSCRIPTIONS_CLIENT_SOURCE || new URL('../js/proactive-client.js',import.meta.url),'utf8');
 const SUBSCRIPTIONS_URL='/api/proactive/paper-subscriptions';
 const empty=()=>({status:'ok',revision:'a'.repeat(64),subscriptions:[],active_count:0,notice:'保存不立即扫描；应用关闭期间不扫描。'});
@@ -25,7 +26,7 @@ async function harness(handler){
     throw Error('测试未提供请求：'+url);
   };
   const win={setInterval:()=>1};const context={window:win,document:doc,fetch,console,setTimeout,clearTimeout,AbortController};
-  vm.runInNewContext(source,context);
+  vm.runInContext(source, ensureUtilInContext(context));
   await doc.emit('DOMContentLoaded');await win.ProactiveClient.switchTab('papers');await settle();
   return {doc,api:win.ProactiveClient,requests,el:id=>doc.getElementById(id),
     button:action=>doc.querySelectorAll('[data-pro-sub-action]').find(b=>b.dataset.proSubAction===action)};

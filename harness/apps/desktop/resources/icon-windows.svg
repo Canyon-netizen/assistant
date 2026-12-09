@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="nx-bg" x1="56" y1="36" x2="464" y2="476" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A2744"/>
+      <stop offset="52%" stop-color="#111A30"/>
+      <stop offset="100%" stop-color="#0B1120"/>
+    </linearGradient>
+    <radialGradient id="nx-glow" cx="50%" cy="38%" r="54%">
+      <stop offset="0%" stop-color="#60A5FA" stop-opacity="0.34"/>
+      <stop offset="65%" stop-color="#3B82F6" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#0B1120" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="nx-star" x1="156" y1="112" x2="360" y2="404" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="55%" stop-color="#DBEAFE"/>
+      <stop offset="100%" stop-color="#93C5FD"/>
+    </linearGradient>
+    <linearGradient id="nx-ring" x1="104" y1="360" x2="408" y2="152" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.95"/>
+      <stop offset="50%" stop-color="#818CF8" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#F59E0B" stop-opacity="0.96"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Base squircle with crisp inner hairline -->
+  <rect x="8" y="8" width="496" height="496" rx="116" fill="url(#nx-bg)"/>
+  <rect x="8" y="8" width="496" height="496" rx="116" fill="url(#nx-glow)"/>
+  <rect x="12" y="12" width="488" height="488" rx="112" stroke="#93C5FD" stroke-opacity="0.22" stroke-width="4"/>
+
+  <!-- Precision architectural compass grid ring -->
+  <circle cx="256" cy="256" r="134" stroke="#93C5FD" stroke-opacity="0.24" stroke-width="5"/>
+  <path d="M256 104v20M256 388v20M104 256h20M388 256h20" stroke="#93C5FD" stroke-opacity="0.45" stroke-width="6" stroke-linecap="round"/>
+
+  <!-- Back half of tilted migration orbit -->
+  <g transform="translate(256 256) rotate(-34)">
+    <path d="M-164 0 A164 56 0 0 1 164 0" stroke="#60A5FA" stroke-opacity="0.34" stroke-width="8" stroke-linecap="round"/>
+  </g>
+
+  <!-- Central 4-point Nexus diamond star -->
+  <path d="M256 96 C272 214 298 240 416 256 C298 272 272 298 256 416 C240 298 214 272 96 256 C214 240 240 214 256 96 Z" fill="url(#nx-star)"/>
+  <path d="M256 96 C272 214 298 240 416 256 H256 Z M256 416 C240 298 214 272 96 256 H256 Z" fill="#FFFFFF" fill-opacity="0.28"/>
+
+  <!-- Front arc of orbital migration bridge -->
+  <g transform="translate(256 256) rotate(-34)">
+    <path d="M-164 0 A164 56 0 0 0 164 0" stroke="#0B1120" stroke-width="22" stroke-linecap="round"/>
+    <path d="M-164 0 A164 56 0 0 0 164 0" stroke="url(#nx-ring)" stroke-width="9" stroke-linecap="round"/>
+    <circle cx="152" cy="18" r="12" fill="#F59E0B" stroke="#0B1120" stroke-width="4"/>
+  </g>
+
+  <!-- Luminous focal core -->
+  <circle cx="256" cy="256" r="22" fill="#0F172A"/>
+  <circle cx="256" cy="256" r="11" fill="#F59E0B"/>
+</svg>

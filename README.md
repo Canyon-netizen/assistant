@@ -1,6 +1,6 @@
 # Nexus · Research Assistant — 科研人的本地第二大脑
 
-[![Release](https://img.shields.io/badge/release-v1.3.0-163A6B.svg)](https://github.com/Canyon-netizen/assistant/releases)
+[![Release](https://img.shields.io/badge/release-v2.0.0-163A6B.svg)](https://github.com/Canyon-netizen/assistant/releases)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
 [![Website](https://img.shields.io/badge/website-GitHub%20Pages-0EA5E9.svg)](https://canyon-netizen.github.io/assistant/)
@@ -42,12 +42,22 @@ cd assistant
 python3 -m venv .venv
 .venv/bin/pip install -r requirements-app.txt
 
-# 3. 启动本地 Web 服务（默认固定端口 7860：http://127.0.0.1:7860）
+# 3. 启动 Nexus 一体化工作台（自动托管 7860 科研后端 + 17 个 MCP 工具）
+bash scripts/dev/start_nexus.sh
+
+# 或仅启动经典 Python Web 服务（默认固定端口 7860：http://127.0.0.1:7860）
 .venv/bin/python -m app.backend.server
 
 # 或启动原生桌面窗口（PyWebView + 内置后端）
 .venv/bin/python -m app.app
 ```
+
+### 一体化架构、后端托管与模型三轨接入
+
+- **单仓一体化结构**：`harness/` 目录集成了基于 DeepSeek Harness (MIT) 演进的 Nexus 工作台前端与桥接层（`@nexus/dsh-host-nexus-bridge`、`@nexus/dsh-client-ui-nexus-workbench`、`@nexus/dsh-llm-cli`），与 Python 科研后端（`app/`、`core/`、`mcp_server/`、`reading/`）同仓协同。
+- **7860 后端自动托管（`NexusBackendSupervisor`）**：启动 Nexus 工作台时自动探测 `127.0.0.1:7860/api/health`（尊重 `APP_PORT` 与 `general.server_port`）；若后端已运行则直接复用，若离线则自动剥离代理环境变量并以生产数据目录拉起本仓 Python 后端，退出时仅回收自身拉起的子进程。
+- **三轨模型接入并存**：① 本机 CLI 订阅（`codex-cli` / `minimax-cli`，免 API Key） · ② API Key / OpenAI 兼容接口（设置 → 模型） · ③ DeepSeek 官网账号登录（设置 → 账号）。
+- **从 `v1.3.0` 平滑升级**：继续使用 `~/Library/Application Support/ResearchAssistant`（或 `ASSISTANT_DATA_DIR`）既有论文库、课题方向、飞书机器人配置与配额状态，无需迁移数据。
 
 ### 本地端口与后台模式
 
@@ -69,7 +79,7 @@ bash packaging/linux/build_appimage.sh
 
 ---
 
-## 3. 核心能力一览（v1.2.0）
+## 3. 核心能力一览（v2.0.0）
 
 ### 3.1 科研 7 阶段全链路工作台（`StudioHost`）
 围绕研究项目生命周期打通跨工作台上下文联动，10+ 专业工作台可一键切换：
@@ -139,7 +149,7 @@ assistant/
 .venv/bin/python scripts/ci_secret_scan.py
 
 # 校验全平台 6 处版本号一致性
-.venv/bin/python -m scripts.bump_version --check
+.venv/bin/python -m scripts.release.bump_version --check
 
 # 运行前端全部单测
 make test-frontend
@@ -153,7 +163,7 @@ make test-frontend
 
 ### 协作与自动化门禁
 - **分支策略**：日常开发与版本递增统一在 `dev` 分支进行，禁止直推受保护分支 `main`；通过 `dev -> main` PR 经 **PR Gate（4 项必检：`Lint & Hygiene`、`Frontend Tests`、`Backend Smoke & Route Guard`、`Secret & Security Guard`）** 与 **CodeQL** 扫描后合并。
-- **版本发版**：在 `dev` 执行 `.venv/bin/python -m scripts.bump_version <X.Y.Z>` 并更新 [CHANGELOG.md](./CHANGELOG.md)，合入 `main` 后通过 `Auto Release on Version Bump` 自动打 tag 并触发三端 `Release` 构建生成 Draft 候选版，验收完成后通过 `Publish Draft Release` 一键转正为 `Latest`。
+- **版本发版**：在 `dev` 执行 `.venv/bin/python -m scripts.release.bump_version <X.Y.Z>` 并更新 [CHANGELOG.md](./CHANGELOG.md)，合入 `main` 后通过 `Auto Release on Version Bump` 自动打 tag 并触发三端 `Release` 构建生成 Draft 候选版，验收完成后通过 `Publish Draft Release` 一键转正为 `Latest`。
 
 ---
 
@@ -177,4 +187,5 @@ make test-frontend
 ## 7. 许可证与致谢
 
 - 本项目采用 **MIT 许可证**，详见 [LICENSE](./LICENSE)。本地运行的开源模型权重各自遵循其对应许可证（如 Qwen 系列遵循 Apache 2.0）。
+- **DeepSeek Harness (MIT)**：本仓库 `harness/` 工作台与多智能体运行时基于 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（MIT License）演进与深度定制，特此致谢。
 - 感谢 [FastAPI](https://github.com/fastapi/fastapi)、[PyWebView](https://github.com/r0x0r/pywebview)、[Ollama](https://github.com/ollama/ollama)、[Qwen](https://github.com/QwenLM/Qwen) 与 [ModelScope](https://modelscope.cn/) 等开源项目及社区支持。

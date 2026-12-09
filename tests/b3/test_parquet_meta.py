@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from skills import parquet_meta
+from skills.data import parquet_meta
 
 
 @pytest.fixture

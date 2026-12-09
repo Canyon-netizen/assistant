@@ -129,7 +129,7 @@ precision 公式逐行抄 `evaluate` 第 197 行。
 
 收进来的三条静态精度分别只有 0.34 / 0.14 / 0.34 —— **没有一条能过静态闸**。
 
-⇒ 所以「先过精度闸、再最大化覆盖」那条规则（`skills/arxiv_search.py`
+⇒ 所以「先过精度闸、再最大化覆盖」那条规则（`skills/research/arxiv_search.py`
   里写了）**只管「挑哪个候选」，不管「收不收这个概念」**：
   静态精度用来在候选之间排序，端到端（两个 k）用来决定收不收。
   早期几批把两者串成一道闸，那个顺序会漏掉零召回缺口。
@@ -170,7 +170,7 @@ MEASURED = {
     "上下文窗口": "context window",
     "上下文长度": "context length",
     # —— 2026-10-06 补：评测表里「中文 P 很高、却只召回 1~2 篇」的那几个 ——
-    # 候选逐个量的精度上限见 `skills/arxiv_search.py` 里那段注释。
+    # 候选逐个量的精度上限见 `skills/research/arxiv_search.py` 里那段注释。
     "位置编码": "positional encoding",        # 覆盖 17/30 精度上限 1.00
     "灾难性遗忘": "catastrophic forgetting",   # 覆盖 37/37 精度上限 0.97
     "混合专家": "mixture of experts",          # 覆盖 44/60 精度上限 0.92
@@ -180,7 +180,7 @@ MEASURED = {
     # ⚠ 这 9 个**不在** `paper_retrieval_eval.CONCEPTS` 的 21 条里，
     #   所以权威仪器照不到它们 —— 下面的数是用它的零件
     #   （`build_gold` / `retrieve_ids` / 同一个 precision 公式）
-    #   自己组一把同口径的尺子量出来的，见 `skills/arxiv_search.py` 注释。
+    #   自己组一把同口径的尺子量出来的，见 `skills/research/arxiv_search.py` 注释。
     "数据泄漏": "leakage",                     # 端到端 k=4 P0.00→1.00/u0→4
     "少样本": "few-shot",                      # k=20 P0.60→0.80 · u5→20
     "权重衰减": "weight decay",                # k=4 P0.00→0.75/u0→4
@@ -245,7 +245,7 @@ DELIBERATELY_ABSENT = {
     #   ⇒ 当时的结论是「仍然不收」，依据是「k=20/21 档 u 从 20~21 掉到 17」，
     #     **不是**「它在 k=4 上有害」或「k=4 上中性」。
     # ⚠⚠ 2026-10-22：`奖励模型` **已从本表移走** ——
-    #   它已被收进术语表（`skills/arxiv_search.py`：`"奖励模型": "reward model"`，
+    #   它已被收进术语表（`skills/research/arxiv_search.py`：`"奖励模型": "reward model"`，
     #   上游 `ff2700b0` 收的，依据是「4000 篇真实标题里命中占比 **0.9%**」）。
     #   ⇒ 本表是「**刻意不收**」的清单 ⇒ **已经收了的词不该还留在这儿**
     #   ⇒ 留着就是「同一个词既说收了又说没收」
@@ -260,9 +260,9 @@ DELIBERATELY_ABSENT = {
     #   **仓里没有这两个文件** ⇒ ⇒ 「桥接零收益」这个结论**现在无法复算**
     #   ⇒ ⇒ 已登记为债 ⇒ ⚠ **别把它当成「已复核」的结论继续引用**。
     # ✅ **2026-10-23（第三十六轮 · 债 D54 已还）：配方进仓了** ——
-    #   `scripts/probe_bridge_term.py`（**真库只读**）⇒ ⇒ 「桥接有没有收益」
+    #   `scripts/probes/probe_bridge_term.py`（**真库只读**）⇒ ⇒ 「桥接有没有收益」
     #   **现在可复算** ⇒ ⇒ 下面引的那几个数从「传闻」变成「可复核的结论」。
-    #   重算：`.venv/bin/python scripts/probe_bridge_term.py --term 世界模型
+    #   重算：`.venv/bin/python scripts/probes/probe_bridge_term.py --term 世界模型
     #   --gold-regex 'world model' --candidates 'world model' 'world models' 'world modelling'`
     #   ⚖ 它**直接用**评测 harness 的金标与检索 ⇒ ⇒ **同一把尺子不许分家**
     #   ⇒ ⇒ 守卫生成它是「配方在仓里」（`tests/e1/test_bridge_probe_recipe.py`）。
@@ -294,7 +294,7 @@ DELIBERATELY_ABSENT = {
     #   ⚠⚠ **量它的配方不在仓里**（`probe_world_model.py` 仓里没有）
     #   ⇒ ⇒ 「零收益」这个结论**无法复算** ⇒ 已登记为债。
     #   ✅ **2026-10-23：债 D54 已还** —— 配方进了仓
-    #   （`scripts/probe_bridge_term.py`）⇒ ⇒ 「零收益」**可复算**了
+    #   （`scripts/probes/probe_bridge_term.py`）⇒ ⇒ 「零收益」**可复算**了
     #   ⇒ ⇒ 重算命令见上面那段。
     # ⚠⚠⚠ **2026-10-23 重测（配方第一次跑起来）：上面那组数「世界模型」那一段
     #   **已经不复现**了** ——
@@ -356,7 +356,7 @@ DELIBERATELY_ABSENT = {
 
 @pytest.mark.parametrize("zh,en", sorted(MEASURED.items()))
 def test_量出来的映射在表里(zh: str, en: str):
-    from skills.arxiv_search import _ZH_EN_TERMS
+    from skills.research.arxiv_search import _ZH_EN_TERMS
 
     assert zh in _ZH_EN_TERMS, f"「{zh}」中文提问实测 0 召回，表里却没有"
     assert _ZH_EN_TERMS[zh] == en, (
@@ -367,7 +367,7 @@ def test_量出来的映射在表里(zh: str, en: str):
 @pytest.mark.parametrize("zh,why", sorted(DELIBERATELY_ABSENT.items()))
 def test_高噪声词不许被补进表(zh: str, why: str):
     """守卫：覆盖金标多 ≠ 该收。产品给 4 条引用，错的比少更糟。"""
-    from skills.arxiv_search import _ZH_EN_TERMS
+    from skills.research.arxiv_search import _ZH_EN_TERMS
 
     assert zh not in _ZH_EN_TERMS, (
         f"「{zh}」不该在表里（{why}）。"
@@ -501,7 +501,7 @@ _LONG_WINS_SHORT = [
 @pytest.mark.parametrize("query,expected,short", _LONG_WINS_SHORT)
 def test_第三批的短词不会反过来吃掉既有长词(query, expected, short):
     from indexer.search import _scan_bridge
-    from skills.arxiv_search import _ZH_EN_TERMS
+    from skills.research.arxiv_search import _ZH_EN_TERMS
 
     assert short in _ZH_EN_TERMS, (
         f"「{short}」不在表里了 —— 若是有意移除，请把这一条一起调整；"

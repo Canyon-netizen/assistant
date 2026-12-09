@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from skills import duckdb_export
+from skills.data import duckdb_export
 
 
 @pytest.fixture

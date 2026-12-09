@@ -3,7 +3,7 @@
 与既有路径的分工（不要混用）：
 
 - app/backend/chat.py 的单篇作用域问答：一次一问，证据块随回答落进会话；
-- skills/paper_review.py：结构化审稿（评分/优点/缺点），面向评审；
+- skills/research/paper_review.py：结构化审稿（评分/优点/缺点），面向评审；
 - 本模块：面向读论文的人的结构化解读（问题/方法/发现/贡献/局限/可复用/开放
   问题），按 paper_id 走本地库，产出与论文资产关联并落库，可回显、可导出。
 
@@ -674,9 +674,11 @@ def register_digest_routes(app, store_path: Optional[str] = None) -> None:
     /api/papers/{paper_id:path}，晚注册的 /digest 会被它整条吞成 paper_id
     （本项目已吃过「端点写好了、请求到不了」的亏）。
     """
-    from fastapi import HTTPException
+    from fastapi import Depends, HTTPException
     from fastapi.responses import PlainTextResponse
     from starlette.concurrency import run_in_threadpool
+
+    from app.backend.security import require_local_origin
 
     def handle(action):
         try:
@@ -704,6 +706,6 @@ def register_digest_routes(app, store_path: Optional[str] = None) -> None:
     async def get_digest(paper_id: str):
         return await run_in_threadpool(handle, lambda: load_digest(paper_id, store_path))
 
-    @app.post("/api/papers/{paper_id:path}/digest")
+    @app.post("/api/papers/{paper_id:path}/digest", dependencies=[Depends(require_local_origin)])
     async def post_digest(paper_id: str):
         return await run_in_threadpool(handle, lambda: generate_digest(paper_id, store_path))

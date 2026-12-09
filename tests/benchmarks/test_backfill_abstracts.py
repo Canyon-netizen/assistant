@@ -1,6 +1,6 @@
 """tests/benchmarks/test_backfill_abstracts.py
 
-守卫：会议源补摘要脚本（`scripts/backfill_abstracts.py`）。
+守卫：会议源补摘要脚本（`scripts/papers/backfill_abstracts.py`）。
 
 ## 为什么钉它
 
@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import scripts.backfill_abstracts as B  # noqa: E402
+import scripts.papers.backfill_abstracts as B  # noqa: E402
 
 
 def _make_db(path: Path, rows, abstracts=None) -> None:
@@ -522,7 +522,7 @@ def test_min_abstract_threshold_is_reused_from_probe():
     """⚠ 抓取脚本与探测脚本的**下限必须一致** ——
     否则同一个页面在两边一个判「抓到」一个判「没抓到」，
     两份报告的篇数对不上，且谁都说不清差在哪。"""
-    from scripts.probe_abstract_sources import MIN_ABSTRACT_CHARS as P_MIN
+    from scripts.probes.probe_abstract_sources import MIN_ABSTRACT_CHARS as P_MIN
     assert B.MIN_ABSTRACT_CHARS == P_MIN, \
         f"两个脚本的下限不一致：backfill={B.MIN_ABSTRACT_CHARS} probe={P_MIN}"
 

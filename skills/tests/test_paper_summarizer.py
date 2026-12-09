@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 from unittest.mock import patch
 
-from skills.paper_summarizer import (
+from skills.research.paper_summarizer import (
     summarize_text,
     summarize_pdf,
     summarize_arxiv,
@@ -271,13 +271,13 @@ class TestRun:
         assert "stats" in result
 
     def test_run_with_arxiv_id(self):
-        with patch("skills.paper_summarizer.summarize_arxiv") as mock_arxiv:
+        with patch("skills.research.paper_summarizer.summarize_arxiv") as mock_arxiv:
             mock_arxiv.return_value = {"arxiv_id": "2401.00001", "title": "Test"}
             result = run(arxiv_id="2401.00001")
             mock_arxiv.assert_called_once_with("2401.00001")
 
     def test_run_with_missing_arxiv(self):
-        with patch("skills.paper_summarizer.summarize_arxiv") as mock_arxiv:
+        with patch("skills.research.paper_summarizer.summarize_arxiv") as mock_arxiv:
             mock_arxiv.return_value = {"error": "not found"}
             result = run(arxiv_id="invalid_id")
             assert "error" in result
@@ -287,7 +287,7 @@ class TestRun:
         assert "error" in result
 
     def test_run_with_pdf_path(self):
-        with patch("skills.paper_summarizer.summarize_pdf") as mock_pdf:
+        with patch("skills.research.paper_summarizer.summarize_pdf") as mock_pdf:
             mock_pdf.return_value = {"error": "file not found"}
             result = run(path="/nonexistent/file.pdf")
             assert "error" in result

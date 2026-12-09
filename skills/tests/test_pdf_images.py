@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 import pytest
 from unittest.mock import MagicMock
-from skills.pdf_parser import _extract_images, _default_image_dir
+from skills.research.pdf_parser import _extract_images, _default_image_dir
 
 
 class TestDefaultImageDir:

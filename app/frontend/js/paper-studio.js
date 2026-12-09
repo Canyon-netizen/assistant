@@ -14,9 +14,6 @@
   const TABS = ['audit', 'redteam', 'bib', 'citation-audit'];
   const WORDS = /[\u3400-\u9fff]|(?:(?![\u3400-\u9fff])[\p{L}\p{N}])+(?:[-'’](?:(?![\u3400-\u9fff])[\p{L}\p{N}])+)*/gu;
   const wordCount = value => (value.match(WORDS) || []).length;
-  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[char]);
   let session = null;
 
   function renderDiffHtml(diff) {

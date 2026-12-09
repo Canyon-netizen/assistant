@@ -2,10 +2,13 @@
 (() => {
   'use strict';
   const el = id => document.getElementById(id);
-  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const state = {open:false, activity:'chat', sessionId:null, title:'新对话', sessions:[]};
   let initialized = false, overviewRequest, conversationRequest;
   const key = 'ra_overview_open_v2';
+  const widthKey = 'ra_overview_width_v1';
+  const DEFAULT_OVERVIEW_WIDTH = 340;
+  const MIN_OVERVIEW_WIDTH = 280;
+  const MAX_OVERVIEW_WIDTH = 640;
   async function read(url, signal) {
     const response = await fetch(url, {signal});
     if (!response.ok) throw Error(`HTTP ${response.status}`);
@@ -89,7 +92,10 @@
       setEmptyClass(section, rows.length === 0);
       const renderRow = row => {
         const isPinned = Boolean(row.pinned);
-        return `<div role="listitem" class="shell-conversation${row.id === state.sessionId ? ' is-active' : ''}${isPinned ? ' is-pinned' : ''}"><button type="button" data-sid="${escapeHtml(row.id)}" ${row.id === state.sessionId ? 'aria-current="true"' : ''} title="${escapeHtml(row.title)}">${isPinned ? '<span class="shell-pin-mark" aria-hidden="true">📌</span>' : ''}${row.origin === 'autoresearch' || row.autoresearch ? '<span class="shell-autoresearch-badge">AutoResearch</span>' : ''}<span>${escapeHtml(row.title || '新对话')}</span><time>${relative(row.updated_at || row.created_at)}</time></button><div class="shell-conv-actions"><button type="button" class="shell-conversation-pin${isPinned ? ' is-pinned' : ''}" data-pin="true" data-pinned="${isPinned}" data-sid="${escapeHtml(row.id)}" title="${isPinned ? '取消置顶' : '置顶对话'}" aria-label="${isPinned ? '取消置顶' : '置顶对话'}">📌</button><button type="button" class="shell-conversation-archive" data-archive="true" data-archived="false" data-sid="${escapeHtml(row.id)}" title="归档对话" aria-label="归档对话">📦</button><button type="button" class="shell-conversation-assign" data-assign="true" data-sid="${escapeHtml(row.id)}" title="归类到项目" aria-label="归类到项目">↗</button><button type="button" class="shell-conversation-delete" data-sid="${escapeHtml(row.id)}" data-delete="true" aria-label="删除对话">×</button></div></div>`;
+        const isAr = row.origin === 'autoresearch' || row.autoresearch;
+        const rawTitle = String(row.title || '新对话');
+        const cleanTitle = (isAr ? rawTitle.replace(/^\[AutoResearch\]\s*/i, '') : rawTitle) || rawTitle;
+        return `<div role="listitem" class="shell-conversation${row.id === state.sessionId ? ' is-active' : ''}${isPinned ? ' is-pinned' : ''}"><button type="button" data-sid="${escapeHtml(row.id)}" ${row.id === state.sessionId ? 'aria-current="true"' : ''} title="${escapeHtml(rawTitle)}">${isPinned ? '<span class="shell-pin-mark" aria-hidden="true">📌</span>' : ''}${isAr ? '<span class="shell-autoresearch-badge" title="AutoResearch 自动研究">AR</span>' : ''}<span>${escapeHtml(cleanTitle)}</span><time>${relative(row.updated_at || row.created_at)}</time></button><div class="shell-conv-actions"><button type="button" class="shell-conversation-pin${isPinned ? ' is-pinned' : ''}" data-pin="true" data-pinned="${isPinned}" data-sid="${escapeHtml(row.id)}" title="${isPinned ? '取消置顶' : '置顶对话'}" aria-label="${isPinned ? '取消置顶' : '置顶对话'}">📌</button><button type="button" class="shell-conversation-archive" data-archive="true" data-archived="false" data-sid="${escapeHtml(row.id)}" title="归档对话" aria-label="归档对话">📦</button><button type="button" class="shell-conversation-assign" data-assign="true" data-sid="${escapeHtml(row.id)}" title="归类到项目" aria-label="归类到项目">↗</button><button type="button" class="shell-conversation-delete" data-sid="${escapeHtml(row.id)}" data-delete="true" aria-label="删除对话">×</button></div></div>`;
       };
       host.innerHTML = rows.slice(0, 6).map(renderRow).join('');
       updateBreadcrumb();
@@ -97,7 +103,7 @@
       if (error.name !== 'AbortError' && el('sidebar-conversations-list')) el('sidebar-conversations-list').textContent = '暂时无法读取对话';
     }
   }
-  const toast = message => window.ResearchShell?.toast?.(message);
+  const toast = message => notifyToast(message);
   async function write(url, method, body) {
     const response = await fetch(url, {method, headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
     const data = await response.json();
@@ -255,7 +261,10 @@
     if (el('workspace-overview')) el('workspace-overview').hidden = !state.open;
     el('workspace-overview-toggle')?.setAttribute('aria-expanded', String(state.open));
     try { localStorage.setItem(key, String(state.open)); } catch {}
-    if (state.open && !wasOpen) refresh();
+    if (state.open && !wasOpen) {
+      refresh();
+      window.DshInspector?.onDrawerOpen?.();
+    }
     if (!state.open) overviewRequest?.abort();
   }
   function toggle(open = !state.open) {
@@ -272,6 +281,7 @@
   }
   function openDiagnostics() {
     toggle(true);
+    window.DshInspector?.setTab?.('overview');
     const diagnostics = el('workspace-diagnostics');
     if (!diagnostics) return;
     diagnostics.open = true;
@@ -295,12 +305,69 @@
       (async () => { try { const d = await read('/api/scheduled-tasks',controller.signal); const jobs = (d.jobs || d.tasks || []).filter(t => t.enabled); if (controller.signal.aborted) return; if (el('overview-bg-count')) el('overview-bg-count').textContent = String(jobs.length); if (el('overview-bg-list')) el('overview-bg-list').innerHTML = jobs.slice(0,4).map(t => item(t.name || t.title || '定时任务','schedules', t.schedule_summary || t.cron || (t.interval_minutes ? `每 ${t.interval_minutes} 分钟` : t.schedule_kind || '定时执行'))).join('') || '<p>暂无已启用定时任务</p>'; } catch { if (!controller.signal.aborted && el('overview-bg-list')) el('overview-bg-list').textContent = '暂时无法读取后台任务'; } })()
     ]);
   }
+  function applyOverviewWidth(width, persist = false) {
+    const clamped = Math.max(MIN_OVERVIEW_WIDTH, Math.min(MAX_OVERVIEW_WIDTH, Math.round(Number(width) || DEFAULT_OVERVIEW_WIDTH)));
+    document.documentElement?.style?.setProperty?.('--overview-width', `${clamped}px`);
+    if (persist) {
+      try { localStorage.setItem(widthKey, String(clamped)); } catch {}
+    }
+    return clamped;
+  }
+  function setupResizeHandle() {
+    const overview = el('workspace-overview');
+    if (!overview || typeof document.createElement !== 'function' || typeof overview.querySelector !== 'function') return;
+    if (overview.querySelector('.wo-resize-handle')) return;
+    const handle = document.createElement('div');
+    handle.className = 'wo-resize-handle';
+    handle.setAttribute('role', 'separator');
+    handle.setAttribute('aria-orientation', 'vertical');
+    handle.setAttribute('aria-label', '调整预览栏宽度');
+    handle.setAttribute('title', '拖动调整宽度（双击还原）');
+    overview.insertBefore ? overview.insertBefore(handle, overview.firstChild || null) : overview.appendChild?.(handle);
+    handle.addEventListener?.('dblclick', () => applyOverviewWidth(DEFAULT_OVERVIEW_WIDTH, true));
+    handle.addEventListener?.('pointerdown', event => {
+      if ((window.innerWidth || 1200) <= 1024) return;
+      event.preventDefault?.();
+      handle.classList?.add?.('is-resizing');
+      const onMove = moveEvent => {
+        const nextWidth = (window.innerWidth || 1200) - moveEvent.clientX;
+        applyOverviewWidth(nextWidth, false);
+      };
+      const onUp = upEvent => {
+        handle.classList?.remove?.('is-resizing');
+        window.removeEventListener?.('pointermove', onMove);
+        window.removeEventListener?.('pointerup', onUp);
+        const finalWidth = (window.innerWidth || 1200) - upEvent.clientX;
+        applyOverviewWidth(finalWidth, true);
+      };
+      window.addEventListener?.('pointermove', onMove);
+      window.addEventListener?.('pointerup', onUp);
+    });
+  }
   function init() {
     if (initialized) return;
     initialized = true;
+    try {
+      const savedWidth = Number(localStorage.getItem(widthKey));
+      if (savedWidth >= MIN_OVERVIEW_WIDTH && savedWidth <= MAX_OVERVIEW_WIDTH) {
+        applyOverviewWidth(savedWidth, false);
+      }
+    } catch {}
+    setupResizeHandle();
     let stored; try { stored = localStorage.getItem(key); } catch {}
     setOpen(stored === 'true');
     state.activity = document.body.dataset.activeView || window.Chat?.currentView || 'chat';
+    document.addEventListener?.('keydown', event => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.key !== '.') return;
+      if (document.querySelector?.('#settings-modal.open, .settings-bg.open, .onboarding-bg.open, .profile-modal-bg.open')) return;
+      event.preventDefault?.();
+      toggle();
+    });
+    el('main')?.addEventListener?.('click', event => {
+      if (!state.open || (window.innerWidth || 1200) > 1024) return;
+      if (event.target?.closest?.('#workspace-overview-toggle')) return;
+      toggle(false);
+    });
     el('sidebar-conversations-list')?.addEventListener('click', event => {
       const button = event.target.closest('button');
       if (!button) return;

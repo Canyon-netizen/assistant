@@ -22,9 +22,11 @@ from urllib import request, error
 from urllib.parse import urlsplit
 
 from core import paths, cli_agents, quota_command_center as center
-from core.file_io import atomic_json_write
+from core.io_utils import atomic_json_write, atomic_text_write
 from core.model_relay import classify_relay_error, parse_reset_time
+from core.quota.schedule import FULL_DAY_WINDOW, is_in_hour_window, validate_nightly_window
 from core.runtime_relay_client import redact_relay_secrets
+from core.time_utils import parse_timestamp
 
 _LOCK = threading.RLock()
 _LAUNCH_LOCK = threading.Lock()
@@ -95,7 +97,7 @@ class HarvesterProfile:
     pacing_mode: str = 'rolling_harvest'
     work_mode: str = 'auto'
     window_seconds: int = 18000
-    active_hours: str = '00-23'
+    active_hours: str = FULL_DAY_WINDOW
     user_reserve_pct: float = 10
     pre_reset_flush_minutes: int = 45
     workers: int = 4
@@ -143,7 +145,7 @@ def _validate(p):
         raise ValueError('非法 api_key_env')
     if p['api_key_source'] != 'env':
         p['api_key_env'] = ''
-    center.validate_nightly_window(p['active_hours'])
+    validate_nightly_window(p['active_hours'])
     ranges = dict(weekly_window_seconds=(3600, 2592000), weekly_flush_buffer_minutes=(0, 1440), window_seconds=(300, 2592000), pre_reset_flush_minutes=(0, 1440), workers=(1, 12),
                   cache_ttl_seconds=(30, 3600), max_units_per_run=(1, 200), yield_cooldown_seconds=(10, 3600),
                   bundle_char_budget=(20000, 950000))
@@ -228,9 +230,7 @@ def is_user_active(cooldown_seconds=180.0, *, now=None):
 
 
 def _timestamp(value):
-    if isinstance(value, str):
-        return datetime.fromisoformat(value).timestamp() if value else 0
-    return float(value or 0)
+    return parse_timestamp(value, default=0.0)
 
 
 def _enriched_pool_state(pool_id: str, pool_state: dict | None = None) -> dict:
@@ -250,6 +250,10 @@ def _enriched_pool_state(pool_id: str, pool_state: dict | None = None) -> dict:
             if not enriched.get('manual_reset_at') and live.get('next_reset_at'):
                 enriched['live_next_reset_at'] = str(live['next_reset_at'])
     return enriched
+
+
+def _in_active_hours(active_hours: str, *, now=None) -> bool:
+    return is_in_hour_window(active_hours, now=time.time() if now is None else now)
 
 
 def evaluate_pacing(profile, runtime_state, *, now=None, user_active=False, pool_state=None):
@@ -277,9 +281,7 @@ def evaluate_pacing(profile, runtime_state, *, now=None, user_active=False, pool
                     weekly_drain_starts_in_seconds=starts, safe_from_5h_trip=True)
     if (s.get('exhausted') or s.get('phase') in ('quota_exhausted', 'WAITING_FOR_RESET')) and now < reset - 120:
         return answer(False, 'quota_exhausted')
-    start, end = map(int, p['active_hours'].split('-'))
-    hour = datetime.fromtimestamp(now).hour
-    active = start <= hour <= end if start <= end else hour >= start or hour <= end
+    active = _in_active_hours(p['active_hours'], now=now)
     if not active and pool.get('mode') != 'flush':
         return answer(False, 'outside_active_hours')
     if p['yield_on_user_activity'] and user_active:
@@ -742,13 +744,7 @@ def _save_state(root, pid, state):
 
 
 def _atomic_text(path, text):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name('.' + uuid.uuid4().hex + '.tmp')
-    try:
-        temporary.write_text(text, encoding='utf-8')
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    atomic_text_write(path, text, mode=None)
 
 
 def run_harvest_once(profile_id, *, data_dir=None, work_mode=None, max_units=None,
@@ -802,8 +798,11 @@ def _run(pid, root, mode, max_units, allow_explore, dry_run, runner, event, plan
     completed_set = set(s['completed_units'])
     plan_options = {}
     signature = inspect.signature(planner.build_harvest_plan)
-    if 'allow_web_paper_search' in signature.parameters or any(v.kind == inspect.Parameter.VAR_KEYWORD for v in signature.parameters.values()):
+    has_var_kw = any(v.kind == inspect.Parameter.VAR_KEYWORD for v in signature.parameters.values())
+    if 'allow_web_paper_search' in signature.parameters or has_var_kw:
         plan_options['allow_web_paper_search'] = p['allow_web_paper_search']
+    if 'max_packs' in signature.parameters or has_var_kw:
+        plan_options['max_packs'] = max(3, int(p['workers']))
     plan = planner.build_harvest_plan(root, **plan_options, mode=mode, completed_units=completed_set,
                                       charter=command['charter'], bundle_char_budget=p['bundle_char_budget'],
                                       allow_explore=allow_explore)
@@ -813,6 +812,10 @@ def _run(pid, root, mode, max_units, allow_explore, dry_run, runner, event, plan
     if dry_run:
         return dict(dry_run=True, plan=summary)
     pool_state = _enriched_pool_state(p['pool_id'], command['pools'].get(p['pool_id'], {}))
+    live_reset = _timestamp(pool_state.get('live_next_reset_at'))
+    if live_reset > now:
+        s['next_reset_at'] = live_reset
+        s['weekly_next_reset_at'] = live_reset
     gate = evaluate_pacing(p, s, pool_state=pool_state)
     if respect_pacing:
         gate = evaluate_pacing(p, s, user_active=is_user_active(p['yield_cooldown_seconds']),
@@ -820,6 +823,8 @@ def _run(pid, root, mode, max_units, allow_explore, dry_run, runner, event, plan
         if not gate['should_run']:
             if gate['reason'] == 'user_active_yield':
                 s['phase'] = 'PAUSED_USER_ACTIVE'
+            elif gate['reason'] == 'outside_active_hours':
+                s['phase'] = 'WAITING_OFF_PEAK'
             elif gate['reason'] in ('quota_exhausted', 'budget_cap', 'five_hour_safety_cap', 'weekly_budget_cap'):
                 s['phase'] = 'WAITING_FOR_RESET'
             else:
@@ -865,6 +870,9 @@ def _run(pid, root, mode, max_units, allow_explore, dry_run, runner, event, plan
             if _yielding(effective_profile, run_event):
                 stopped = 'stopped' if run_event.is_set() else 'user_active_yield'
                 return
+            if respect_pacing and pool_state.get('mode') != 'flush' and not _in_active_hours(p['active_hours']):
+                stopped = 'outside_active_hours'
+                return
             unit = _with_prior_stage_context(raw_unit, stage_outputs, deliverables_base)
             if effective_run_cap is not None:
                 if run_tokens_used >= effective_run_cap:
@@ -899,6 +907,9 @@ def _run(pid, root, mode, max_units, allow_explore, dry_run, runner, event, plan
             if _yielding(effective_profile, run_event):
                 stopped = 'stopped' if run_event.is_set() else 'user_active_yield'
                 break
+            if respect_pacing and pool_state.get('mode') != 'flush' and not _in_active_hours(p['active_hours']):
+                stopped = 'outside_active_hours'
+                break
             use_sequential = effective_run_cap is not None or any(getattr(u, 'track', '') == 'new_problem_plan' for u in units)
             for unit, result in ([pair] if parallel else sequential_results(pack, units) if use_sequential else runner.execute_pack(pack, units, run_event)):
                 for attempt in range(4):
@@ -914,6 +925,21 @@ def _run(pid, root, mode, max_units, allow_explore, dry_run, runner, event, plan
                         break
                     result = runner.call_unit(pack, unit, run_event)
                 if result.kind == 'rate_limited':
+                    codex_still_has_quota = False
+                    if p['pool_id'] == 'codex_weekly':
+                        try:
+                            live = center.probe_codex_live()
+                        except Exception:
+                            live = None
+                        if isinstance(live, dict) and live.get('available') and not live.get('reached') and (live.get('remaining_pct') or 0) > 1.0:
+                            codex_still_has_quota = True
+                    if codex_still_has_quota:
+                        account(result)
+                        s['backoff_until'] = time.time() + 180
+                        s['last_error'] = redact_relay_secrets(result.evidence)
+                        stopped = 'rate_limited'
+                        _save_state(root, pid, s)
+                        break
                     result.kind = 'quota_exhausted'
                 account(result)
                 if effective_run_cap is not None and run_tokens_used >= effective_run_cap:
@@ -921,7 +947,7 @@ def _run(pid, root, mode, max_units, allow_explore, dry_run, runner, event, plan
                 if not result.ok:
                     s['last_error'] = redact_relay_secrets(result.evidence)
                     if result.kind == 'quota_exhausted':
-                        s.update(exhausted=True, next_reset_at=result.reset_at or s['next_reset_at'])
+                        s.update(exhausted=True, next_reset_at=result.reset_at or (live_reset if live_reset > now else 0) or s['next_reset_at'])
                         stopped = 'quota_exhausted'
                     elif result.kind == 'cancelled' and not stopped:
                         stopped = 'stopped' if event.is_set() else 'user_active_yield'
@@ -1008,7 +1034,8 @@ def _run(pid, root, mode, max_units, allow_explore, dry_run, runner, event, plan
                 runner.close()
             except Exception:
                 pass
-        s['phase'] = ('WAITING_FOR_RESET' if s.get('exhausted') else 'PAUSED_USER_ACTIVE' if stopped == 'user_active_yield'
+        s['phase'] = ('WAITING_FOR_RESET' if s.get('exhausted') else 'WAITING_OFF_PEAK' if stopped == 'outside_active_hours'
+                      else 'PAUSED_USER_ACTIVE' if stopped == 'user_active_yield'
                       else 'STOPPED' if event.is_set() else 'IDLE')
         for bucket in (s['stats'], s['lifetime']):
             bucket['proposals_created'] = bucket.get('proposals_created', 0)+proposals_created
@@ -1016,7 +1043,7 @@ def _run(pid, root, mode, max_units, allow_explore, dry_run, runner, event, plan
         if deliverables and deliverables_base.is_dir():
             try:
                 from core.quota_knowledge import sync_knowledge_index
-                sync_knowledge_index(deliverables_base, root / 'quota_knowledge.db')
+                sync_knowledge_index(deliverables_base, root / 'quota_knowledge.db', source_id=f'harvester:{pid}')
             except Exception:
                 pass
     result = dict(profile_id=pid, started_at=datetime.fromtimestamp(now).astimezone().isoformat(),
@@ -1058,8 +1085,9 @@ class HarvesterManager:
             def work():
                 try:
                     while not event.is_set():
-                        run_harvest_once(profile_id, data_dir=root, stop_event=event, **kwargs)
-                        if not continuous or event.wait(60):
+                        res = run_harvest_once(profile_id, data_dir=root, stop_event=event, **kwargs)
+                        wait_s = 10 if (isinstance(res, dict) and res.get('deliverables') and not res.get('exhausted') and not res.get('stopped_reason')) else 60
+                        if not continuous or event.wait(wait_s):
                             break
                 except Exception as exc:
                     with _LOCK:
@@ -1187,7 +1215,7 @@ def probe_pool_telemetry(pool_id='minimax_5h', *, data_dir=None) -> dict | None:
     reset_ts = _timestamp(st.get('next_reset_at'))
     raw_phase = st.get('phase') if isinstance(st.get('phase'), str) else ''
     if is_running:
-        phase = raw_phase if raw_phase in ('ACTIVE_HARVEST', 'PAUSED_USER_ACTIVE', 'WAITING_FOR_RESET') else 'ACTIVE_HARVEST'
+        phase = raw_phase if raw_phase in ('ACTIVE_HARVEST', 'PAUSED_USER_ACTIVE', 'WAITING_FOR_RESET', 'WAITING_OFF_PEAK') else 'ACTIVE_HARVEST'
     else:
         phase = raw_phase or 'IDLE'
     reached = bool(st.get('exhausted')) or phase == 'WAITING_FOR_RESET'

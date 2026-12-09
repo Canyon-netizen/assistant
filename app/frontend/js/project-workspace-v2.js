@@ -21,11 +21,9 @@
 
   const ARXIV_RE = /(?:https?:\/\/(?:www\.)?arxiv\.org\/(?:abs|pdf|html)\/|arxiv:\s*)(\d{4}\.\d{4,5}(?:v\d+)?)/i;
 
-  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[c]);
-
+  const esc = value => escapeHtml(value);
   let currentTab = 'chat';
+  let allProjectsRequested = false;
   let minimaxSummaryByProject = {};
   let minimaxFetchedAt = 0;
   let pendingArxivId = '';
@@ -53,7 +51,13 @@
     const view = document.body?.dataset?.activeView || '';
     if (view === 'chat') return 'chat';
     if (view === 'reading') return 'papers';
-    if (view === 'projects') return currentTab === 'papers' || currentTab === 'minimax' ? currentTab : 'overview';
+    if (view === 'projects') {
+      const minimaxSec = document.getElementById('rp-section-minimax');
+      const papersSec = document.getElementById('rp-section-papers');
+      if (minimaxSec && !minimaxSec.className?.split(/\s+/).includes('hidden')) return 'minimax';
+      if (papersSec && !papersSec.className?.split(/\s+/).includes('hidden')) return 'papers';
+      return currentTab === 'papers' || currentTab === 'minimax' ? currentTab : 'overview';
+    }
     return currentTab;
   }
 
@@ -61,7 +65,9 @@
     if (tabKey === 'brainstorm') return window.BrainstormStudio?.open?.();
     const project = activeProject();
     if (!project) return;
+    allProjectsRequested = false;
     currentTab = tabKey;
+    document.getElementById('view-projects')?.classList?.remove?.('is-project-advanced');
     renderProjectBar();
     try {
       if (tabKey === 'chat') {
@@ -114,25 +120,33 @@
     return bar;
   }
 
+  function syncFocusedProjectView(view, project) {
+    const viewEl = document.getElementById('view-projects');
+    if (!viewEl?.classList) return;
+    const focused = view === 'projects' && Boolean(project) && !allProjectsRequested;
+    if (focused) viewEl.classList.add('is-project-focused');
+    else viewEl.classList.remove('is-project-focused');
+  }
+
   function renderProjectBar() {
     const bar = ensureProjectBar();
     if (!bar) return;
     const project = activeProject();
+    const view = document.body?.dataset?.activeView || '';
+    syncFocusedProjectView(view, project);
     if (!project) {
       bar.hidden = true;
       return;
     }
-    const view = document.body?.dataset?.activeView || '';
     const hideOnGlobal = ['home', 'papers', 'files', 'skills', 'history', 'proactive', 'discovery', 'brainstorm'].includes(view);
     bar.hidden = hideOnGlobal || (view === 'chat' && window.ProjectChat?.getProjectId?.() !== project.id);
     if (bar.hidden) return;
 
     const activeKey = detectActiveTabFromView();
-    const automationOn = isQuotaAutomationEnabled();
     const tabs = [
       { key: 'chat', label: '对话' },
       { key: 'papers', label: '文献架' },
-      ...(automationOn ? [{ key: 'minimax', label: '后台推进' }] : []),
+      { key: 'minimax', label: '产物与推进' },
       { key: 'overview', label: '目标与任务' },
     ];
     const stageText = STAGES[project.stage] || project.stage || '进行中';
@@ -236,7 +250,7 @@
     const project = activeProject();
     if (!project) {
       sec.innerHTML = `
-        <h2>当前项目上下文</h2>
+        <h2>当前会话上下文</h2>
         <div class="wo-inspector-card">
           <p class="wo-inspector-obj">尚未选中活跃课题。可在左侧项目树选择或新建课题，开启项目内直连对话与权限隔离。</p>
           <div class="wo-inspector-actions">
@@ -250,7 +264,12 @@
     const stageText = STAGES[project.stage] || project.stage || '进行中';
     const workdir = String(project.workspace_dir || '').trim();
     const mm = minimaxSummaryByProject[project.id];
-    const mmCount = Number(mm?.doc_count || 0);
+    const mmCount = Number(mm?.doc_count) || (
+      Number(mm?.mega_dossier_count || 0) +
+      Number(mm?.nightly_brief_count || 0) +
+      Number(mm?.deep_dive_count || 0) +
+      Number(mm?.four_part_count || 0)
+    );
     const mmLatest = mm?.latest_docs?.[0]?.title || mm?.latest_title || '';
     const permMode = window.AgentPermissions?.getMode?.() || 'smart';
     const permLabel = {
@@ -259,10 +278,10 @@
       smart: '🛡️ 自动处理安全的',
       auto: '⚡ 工作区内全自动',
     }[permMode] || '🛡️ 自动处理安全的';
-    const showAutomationCard = isQuotaAutomationEnabled() && mmCount > 0;
+    const showAutomationCard = mmCount > 0;
 
     sec.innerHTML = `
-      <h2>当前项目上下文</h2>
+      <h2>当前会话上下文</h2>
       <div class="wo-inspector-card">
         <div class="wo-inspector-head">
           <strong title="${esc(project.title)}">${esc(project.title)}</strong>
@@ -278,9 +297,9 @@
         </div>
         ${showAutomationCard ? `
           <div class="wo-inspector-minimax">
-            <strong>⚡ 后台自动推进：${mmCount} 份产出</strong>
+            <strong>⚡ 项目产物：${mmCount} 份</strong>
             ${mmLatest ? `<span>最新：${esc(mmLatest)}</span>` : ''}
-            <button type="button" class="v2-quick-btn" data-inspector-action="open-minimax">查看推进详情 →</button>
+            <button type="button" class="v2-quick-btn" data-inspector-action="open-minimax">打开项目产物 →</button>
           </div>
         ` : ''}
         <div class="wo-inspector-actions">
@@ -497,7 +516,16 @@
   function init() {
     refreshAll();
     refreshMinimaxProgress();
+    const allProjectsBtn = document.getElementById('act-projects');
+    if (allProjectsBtn && !allProjectsBtn._v2AllBound) {
+      allProjectsBtn._v2AllBound = true;
+      allProjectsBtn.addEventListener('click', () => {
+        allProjectsRequested = true;
+        document.getElementById('view-projects')?.classList?.remove?.('is-project-focused');
+      });
+    }
     window.addEventListener('ra:project-changed', () => {
+      allProjectsRequested = false;
       refreshAll();
       refreshMinimaxProgress();
     });

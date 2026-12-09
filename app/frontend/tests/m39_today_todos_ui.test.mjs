@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {Element,walk} from './helpers/workflow-dom.mjs';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const scripts=['paper-card','paper-feedback','project-artifacts','project-chat','research-shell'].map(name=>readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'));
 const PID='a'.repeat(32);
 const project={id:PID,title:'课题甲',objective:'研究目标',stage:'literature',status:'active'};
@@ -33,7 +34,7 @@ function harness(handler=()=>null) {
     if(url.includes('research-artifacts'))return response({status:'ok',items:[],next_cursor:null,project:null,scope:'registered_terminal_artifacts_current_files',notice:''});
     return response({detail:'本测试不提供能力观测'},503);
   };
-  const ctx=vm.createContext({window,document:doc,fetch,AbortController,URL,console,setTimeout:(fn,ms)=>{const id={};timers.set(id,{fn,ms});return id;},clearTimeout:id=>timers.delete(id)});
+  const ctx=ensureUtilInContext(vm.createContext({window,document:doc,fetch,AbortController,URL,console,setTimeout:(fn,ms)=>{const id={};timers.set(id,{fn,ms});return id;},clearTimeout:id=>timers.delete(id)}));
   scripts.forEach(src=>vm.runInContext(src,ctx));
   window.ProjectChat.start=(subject,material,prompt)=>actions.push(['copilot-chat',subject.id,material,prompt]);
   const mount=window.PaperFeedback.mount;

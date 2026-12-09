@@ -112,7 +112,7 @@ def _build_prompt(question: Dict[str, Any], mode: str) -> tuple:
                 return f"参考资料：\n{ctx}\n\n问题：{q}", "ok"
         except Exception as _exc:
             # 异常与「空结果」在这一层不可分，统一记 empty —— 但**不能**记 ok
-            logger.debug("Ignored error in benchmarks/baselines/runner.py:111: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
         return q, "empty"
     if mode == "tools":
         try:
@@ -127,7 +127,7 @@ def _build_prompt(question: Dict[str, Any], mode: str) -> tuple:
                 return ("工具 %s 的执行结果：\n%s\n\n请基于以上工具结果完成任务：%s"
                         % (plan["selected_skill"], result_text, q)), "ok"
         except Exception as _exc:
-            logger.debug("Ignored error in benchmarks/baselines/runner.py:127: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
         return q, "empty"
     raise ValueError(f"unknown mode: {mode}")
 

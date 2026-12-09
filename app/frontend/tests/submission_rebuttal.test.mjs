@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {Element} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const script = name => readFileSync(new URL('../js/' + name + '.js', import.meta.url), 'utf8');
 const PID = 'a'.repeat(32);
 const OTHER = 'b'.repeat(32);
@@ -47,7 +48,7 @@ function harness(handle = () => {}) {
   doc.getElementById = id => doc.querySelector('#' + id);
   const calls = [], copied = [];
   const window = {};
-  const context = vm.createContext({
+  const context = ensureUtilInContext(vm.createContext({
     window, document: doc, AbortController, setTimeout, clearTimeout,
     navigator: {clipboard: {writeText: async text => copied.push(text)}},
     fetch: async (url, {method = 'GET', body} = {}) => {
@@ -58,7 +59,7 @@ function harness(handle = () => {}) {
       if (url.endsWith('/submission-checks') || url.endsWith('/rebuttals')) return success({items: []});
       throw new Error('Unexpected request ' + method + ' ' + url);
     }
-  });
+  }));
   vm.runInContext(script('submission-rebuttal'), context);
   let host;
   function mount(id = PID, refresh) {

@@ -67,6 +67,14 @@ if (typeof window !== 'undefined') {
   window.setSettingsFeedback = setSettingsFeedback;
 }
 
+function mountLLMQuotaCard() {
+  if (getActiveSettingsTab() !== 'llm') return;
+  const slot = document.getElementById('settings-llm-quota-slot');
+  if (slot && typeof window !== 'undefined' && typeof window.QuotaCommandCenter?.mountSettingsCard === 'function') {
+    window.QuotaCommandCenter.mountSettingsCard(slot);
+  }
+}
+
 /**
  * 打开设置面板
  */
@@ -100,6 +108,7 @@ function openSettings(initialTab) {
   syncLLMSettingsSection();
   loadSettingsToUI();
   refreshLLMStatus();
+  mountLLMQuotaCard();
 }
 
 /**
@@ -141,6 +150,7 @@ function initSettingsTabs() {
     setSettingsFeedback('');
     syncSettingsFooter();
     syncLLMSettingsSection();
+    mountLLMQuotaCard();
   });
 }
 
@@ -188,6 +198,12 @@ async function loadSettingsToUI() {
     if (fontSizeEl) fontSizeEl.value = s.font_size || 'medium';
     const fontFamilyEl = document.getElementById('settings-font-family');
     if (fontFamilyEl) fontFamilyEl.value = s.font_family || 'system';
+    const sendMode = s.chat_send_during_stream === 'steer' ? 'steer' : 'queue';
+    document.querySelectorAll('input[name="settings-send-during-stream"]').forEach(r => {
+      r.checked = (r.value === sendMode);
+    });
+    try { localStorage.setItem('ra_send_during_stream_v1', sendMode); } catch (_) {}
+    window.Chat?.setSendDuringStreamMode?.(sendMode, { persist: false });
 
     // 本地服务端口
     const serverPortEl = document.getElementById('settings-server-port');
@@ -239,9 +255,15 @@ async function loadSettingsToUI() {
     const paperBudget = document.getElementById('settings-paper-budget');
     if (paperBudget) paperBudget.value = s.paper_reasoning_budget_tokens == null ? '' : String(s.paper_reasoning_budget_tokens);
 
-    // 联网搜索
+    // 联网搜索与外部内容/文件记录
     const _wsOn = document.getElementById('settings-web-search-enabled');
-    if (_wsOn) _wsOn.checked = !!s.web_search_enabled;
+    if (_wsOn) _wsOn.checked = s.web_search_enabled !== false;
+    const _wsBlogs = document.getElementById('settings-web-search-include-blogs');
+    if (_wsBlogs) _wsBlogs.checked = s.web_search_include_blogs !== false;
+    const _wsRecExt = document.getElementById('settings-web-search-record-external');
+    if (_wsRecExt) _wsRecExt.checked = s.record_external_sources !== false;
+    const _wsRecFiles = document.getElementById('settings-web-search-record-files');
+    if (_wsRecFiles) _wsRecFiles.checked = s.record_file_context !== false;
     const _wsProv = document.getElementById('settings-web-search-provider');
     if (_wsProv) _wsProv.value = s.web_search_provider || 'auto';
     const _wsSearx = document.getElementById('settings-web-search-searxng-url');
@@ -417,7 +439,10 @@ async function saveSettings() {
   // ── 联网检索 Tab 独立保存：不触发 LLM 必填项校验 ──
   if (activeTab === 'web-search') {
     const wsPayload = {
-      web_search_enabled: (document.getElementById('settings-web-search-enabled')?.checked) || false,
+      web_search_enabled: document.getElementById('settings-web-search-enabled')?.checked !== false,
+      web_search_include_blogs: document.getElementById('settings-web-search-include-blogs')?.checked !== false,
+      record_external_sources: document.getElementById('settings-web-search-record-external')?.checked !== false,
+      record_file_context: document.getElementById('settings-web-search-record-files')?.checked !== false,
       web_search_provider: (document.getElementById('settings-web-search-provider')?.value) || 'auto',
       web_search_searxng_url: (document.getElementById('settings-web-search-searxng-url')?.value || '').trim(),
       web_search_cse_cx: (document.getElementById('settings-web-search-cse-cx')?.value || '').trim(),
@@ -457,6 +482,9 @@ async function saveSettings() {
       }
       if (typeof _wsKeyLoaded !== 'undefined') _wsKeyLoaded = true;
       if (typeof renderWebSearchConfigNote === 'function') renderWebSearchConfigNote();
+      if (typeof window !== 'undefined' && window.Chat && typeof window.Chat.syncWebSearchFromSettings === 'function') {
+        window.Chat.syncWebSearchFromSettings(wsPayload.web_search_enabled);
+      }
 
       closeSettings();
       if (typeof showToast === 'function') {
@@ -473,6 +501,7 @@ async function saveSettings() {
   const accent = document.getElementById('settings-accent')?.value || 'blue';
   const fontSize = document.getElementById('settings-font-size')?.value || 'medium';
   const fontFamily = document.getElementById('settings-font-family')?.value || 'system';
+  const sendDuringStream = document.querySelector('input[name="settings-send-during-stream"]:checked')?.value === 'steer' ? 'steer' : 'queue';
   const ollamaModel = document.getElementById('settings-ollama-model')?.value || '';
   const llmUrl = document.getElementById('settings-llm-url')?.value || '';
   const llmKey = readTypedLLMKey();
@@ -521,6 +550,7 @@ async function saveSettings() {
     llm_model: llmModel,
     context_window: contextWindow,
     provider,
+    chat_send_during_stream: sendDuringStream,
     // ── 推理档位 ──
     reasoning_mode: getReasoningSegValue(),
     effort_base_max_tokens: (function () {
@@ -917,6 +947,12 @@ function initRealtimeSettings() {
           setServerPortStatus(next ? '已开启：端口被占用时启动将自动寻找空闲端口' : '已关闭：启动将固定使用上方设置的端口', 'ok');
         }
       });
+      return;
+    }
+    if (el.name === 'settings-send-during-stream' && el.checked) {
+      const next = el.value === 'steer' ? 'steer' : 'queue';
+      updateSetting('general', 'chat_send_during_stream', next);
+      window.Chat?.setSendDuringStreamMode?.(next, { persist: false });
       return;
     }
     // 主题单选
@@ -1853,14 +1889,12 @@ function showTestResult(state, text, suggestion, probedUrl, detail) {  const box
   if (!box) return;
   box.hidden = false;
   box.className = 'llm-status ' + state;
-  const esc = (s) => String(s == null ? '' : s)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  box.innerHTML = esc(text) +
-    (probedUrl ? `<div class="llm-status-hint">实际探测地址：${esc(probedUrl)}</div>` : '') +
+  box.innerHTML = escapeHtml(text) +
+    (probedUrl ? `<div class="llm-status-hint">实际探测地址：${escapeHtml(probedUrl)}</div>` : '') +
     // 服务端返回的原始正文往往直接点明原因（如 "Please carry the API secret
     // key in the 'X-Api-Key' field"），比我们的二次翻译更有用
-    (detail ? `<div class="llm-status-hint">服务端原文：${esc(detail)}</div>` : '') +
-    (suggestion ? `<div class="llm-status-hint">${esc(suggestion)}</div>` : '');
+    (detail ? `<div class="llm-status-hint">服务端原文：${escapeHtml(detail)}</div>` : '') +
+    (suggestion ? `<div class="llm-status-hint">${escapeHtml(suggestion)}</div>` : '');
 }
 
 /** 拉一次后端探测结果（后端不通就降级，不影响面板其它功能） */

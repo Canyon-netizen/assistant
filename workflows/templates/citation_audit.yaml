@@ -23,7 +23,7 @@
 #         【引用网络】  «未解析:steps.network.result»
 #     报告写「证据不足」还是写「确认无误」全看模型心情 —— 系统**没有**
 #     「必须如实说明」的保证。已把该保证去掉。
-#     （对照：`skills/citation_check.py:93` 显式检测 `«未解析:` 并拒绝跑，
+#     （对照：`skills/research/citation_check.py:93` 显式检测 `«未解析:` 并拒绝跑，
 #      那一侧是有守卫的；引擎的 prompt 步没有。）
 #   · 唯一保证的是**可见性**：引擎把「模板变量未解析」记成步骤 warning，
 #     run 因此报 partial；前端现在会把它渲染在步骤那一行（8f8b685）。
@@ -40,7 +40,7 @@
 # 这个模板是「验收不该被硬凑上去」的样板。三个候选守卫全部被真跑否掉：
 #
 #   network       草案写 `output_contains: '"mermaid"'`。
-#                 实测 `skills/citation_network.py:316`：
+#                 实测 `skills/research/citation_network.py:316`：
 #                   total_failure = bool(failed_count or errors) and ok_count == 0
 #                 也就是说「一个节点都没爬到」必然带 `error` 键 ⇒ 步骤 failed
 #                 ⇒ 引擎只在 status=="ok" 时才求值验收 ⇒ 那条守卫**永远不会被求值**。
@@ -59,7 +59,7 @@
 #                 （何况这一步自己就有 `«未解析:` 守卫，见上。）
 #
 #   truth         草案写 `output_matches: '"title": (?!null)'`。
-#                 实测 `skills/semantic_scholar.py:_http_get` 对任何 HTTP 错误
+#                 实测 `skills/research/semantic_scholar.py:_http_get` 对任何 HTTP 错误
 #                 （含 404）**直接抛 RuntimeError** ⇒ 查不到论文时步骤 failed。
 #                 `title` 为 null 只在 S2 返回 200 但元数据残缺时才发生，极罕见。
 #                 守卫不是死的，但保护的是一个几乎不存在的场景。

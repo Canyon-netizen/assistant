@@ -54,7 +54,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from skills import arxiv_search as A  # noqa: E402
+from skills.research import arxiv_search as A  # noqa: E402
 
 
 # ── 1. 达标的必须能问出口 ─────────────────────────────────────────

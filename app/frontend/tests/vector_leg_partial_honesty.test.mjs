@@ -76,7 +76,7 @@ const legsOf = v => ({ body: { state: 'ok', rows: 1 }, meta: { state: 'ok', rows
 test('partial 不许显示成「向量索引未建」', () => {
   const out = legHtml(
     legsOf({ state: 'partial', rows: 17056, covered: 17056, total: 47867,
-             covered_pct: 35.63, remedy: 'python3 -m scripts.backfill_embeddings' }),
+             covered_pct: 35.63, remedy: 'python3 -m scripts.papers.backfill_embeddings' }),
     SPEC, 0);
   assert.ok(out, 'partial 必须有输出（这条腿半开着而界面一言不发 = 静默降级）');
   assert.ok(!out.includes('未建'),
@@ -95,7 +95,7 @@ test('partial 不许显示成「向量索引未建」', () => {
 test('partial 必须报出覆盖数字与百分比', () => {
   const out = legHtml(
     legsOf({ state: 'partial', rows: 17056, covered: 17056, total: 47867,
-             covered_pct: 35.63, remedy: 'python3 -m scripts.backfill_embeddings' }),
+             covered_pct: 35.63, remedy: 'python3 -m scripts.papers.backfill_embeddings' }),
     SPEC, 0);
   assert.ok(/17056/.test(out), '没报「已覆盖多少块」：' + out);
   assert.ok(/47867/.test(out), '没报「一共多少块」：' + out);
@@ -105,7 +105,7 @@ test('partial 必须报出覆盖数字与百分比', () => {
 test('partial 必须给出可照抄的补救命令', () => {
   const out = legHtml(
     legsOf({ state: 'partial', rows: 17056, covered: 17056, total: 47867,
-             covered_pct: 35.63, remedy: 'python3 -m scripts.backfill_embeddings' }),
+             covered_pct: 35.63, remedy: 'python3 -m scripts.papers.backfill_embeddings' }),
     SPEC, 0);
   assert.ok(out.includes('backfill_embeddings'),
     'partial 没给补救命令，用户只知道坏了不知道怎么办：' + out);

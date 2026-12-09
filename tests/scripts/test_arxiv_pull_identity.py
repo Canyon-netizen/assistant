@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""`scripts/arxiv_pull.py` 的**运行身份**判据：状态文件必须绑定到具体那个库。
+"""`scripts/papers/arxiv_pull.py` 的**运行身份**判据：状态文件必须绑定到具体那个库。
 
 ## 为什么要有这个文件（2026-10-07 实测踩死）
 
@@ -42,7 +42,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-SCRIPT = ROOT / "scripts" / "arxiv_pull.py"
+SCRIPT = ROOT / "scripts" / "papers" / "arxiv_pull.py"
 
 
 def _mod():
@@ -164,7 +164,7 @@ def test_S9_embed_url必须贯通到环境变量(monkeypatch):
     from pathlib import Path as _P
     ROOT = _P(__file__).resolve().parents[2]
     spec = importlib.util.spec_from_file_location(
-        "_ap_" + str(abs(hash("propagate")))[:6], str(ROOT / "scripts" / "arxiv_pull.py"))
+        "_ap_" + str(abs(hash("propagate")))[:6], str(ROOT / "scripts" / "papers" / "arxiv_pull.py"))
     ap = importlib.util.module_from_spec(spec)
     _s.modules[spec.name] = ap
     spec.loader.exec_module(ap)
@@ -182,7 +182,7 @@ def test_S10_冲突时以CLI为准(monkeypatch):
     from pathlib import Path as _P
     ROOT = _P(__file__).resolve().parents[2]
     spec = importlib.util.spec_from_file_location(
-        "_ap_" + str(abs(hash("conflict")))[:6], str(ROOT / "scripts" / "arxiv_pull.py"))
+        "_ap_" + str(abs(hash("conflict")))[:6], str(ROOT / "scripts" / "papers" / "arxiv_pull.py"))
     ap = importlib.util.module_from_spec(spec)
     _s.modules[spec.name] = ap
     spec.loader.exec_module(ap)
@@ -199,7 +199,7 @@ def test_S11_没给端点时不得乱设(monkeypatch):
     from pathlib import Path as _P
     ROOT = _P(__file__).resolve().parents[2]
     spec = importlib.util.spec_from_file_location(
-        "_ap_" + str(abs(hash("noop")))[:6], str(ROOT / "scripts" / "arxiv_pull.py"))
+        "_ap_" + str(abs(hash("noop")))[:6], str(ROOT / "scripts" / "papers" / "arxiv_pull.py"))
     ap = importlib.util.module_from_spec(spec)
     _s.modules[spec.name] = ap
     spec.loader.exec_module(ap)

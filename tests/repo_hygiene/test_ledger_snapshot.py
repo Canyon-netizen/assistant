@@ -13,7 +13,7 @@
 ⇒ 现在的做法：
 
 1. `CLAUDE.md` 里有一行机器可读的 `<!-- debts-snapshot: {...} -->`（**权威**），
-   由 `scripts/update_debts_snapshot.py` 刷新、由
+   由 `scripts/release/update_debts_snapshot.py` 刷新、由
    `tests/app/backend/test_papers_debts_real_library.py` 拿真库实时数核对；
 2. 账本里写**逐字相同**的一行（`<!-- ledger-snapshot: {...} -->`）⇒ 账本**不另立真相**；
 3. **本文件**逐字比对这两行 ⇒ 账本一旦跟权威漂了，当场变红。
@@ -140,7 +140,7 @@ class TestLedgerSnapshot(unittest.TestCase):
             la.group(1), lb.group(1),
             "账本的快照与权威的快照不一致\n"
             "  账本     ：%s\n  权威     ：%s\n"
-            "⇒ 刷新：.venv/bin/python scripts/update_ledger_snapshot.py"
+            "⇒ 刷新：.venv/bin/python scripts/release/update_ledger_snapshot.py"
             % (la.group(1)[:200], lb.group(1)[:200]))
 
     # ---------------- D1b 「库的结构」那一组：账本镜像 vs 权威行 ----------------
@@ -162,7 +162,7 @@ class TestLedgerSnapshot(unittest.TestCase):
             la.group(1), lb.group(1),
             "「库的结构」那一组：账本与权威不一致\n"
             "  账本：%s\n  权威：%s\n"
-            "⇒ 刷新：.venv/bin/python scripts/update_structure_snapshot.py"
+            "⇒ 刷新：.venv/bin/python scripts/release/update_structure_snapshot.py"
             % (la.group(1)[:200], lb.group(1)[:200]))
 
     # ---------------- D2b 「库的结构」那四个数不许与机器行漂移 ----------------

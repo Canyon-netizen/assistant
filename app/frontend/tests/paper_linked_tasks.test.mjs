@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Element,walk} from './helpers/workflow-dom.mjs';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const components=['paper-card','paper-feedback'].map(name=>readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8')).join('\n');
 const source=readFileSync(process.env.PAPER_TASKS_CLIENT_SOURCE || new URL('../js/proactive-client.js',import.meta.url),'utf8');
 const TASKS='/api/proactive/task-reminders',SCANS='/api/proactive/paper-scans',ALERTS='/api/proactive/paper-alerts';
@@ -38,9 +39,9 @@ async function harness(handler=()=>{},initialTasks=[]){
     if(url===TASKS+'/'+TID+'/source')return response({status:'ok',task_id:TID,source:SRC,archive_status:'available',job:JOB,reason:''});
     throw Error('测试未提供请求：'+url);
   };
-  vm.runInNewContext(components+source,{window:win,Chat:win.Chat,document:doc,fetch,console,AbortController,
+  vm.runInContext(components+source, ensureUtilInContext({window:win,Chat:win.Chat,document:doc,fetch,console,AbortController,
     crypto:{randomUUID:()=> (++token).toString(16).padStart(32,'0')},
-    setTimeout:(fn,ms)=>{const id=++nextTimer;timers.set(id,{fn,ms});return id;},clearTimeout:id=>timers.delete(id)});
+    setTimeout:(fn,ms)=>{const id=++nextTimer;timers.set(id,{fn,ms});return id;},clearTimeout:id=>timers.delete(id)}));
   await doc.emit('DOMContentLoaded');await win.ProactiveClient.switchTab('papers');await settle();
   const el=id=>doc.getElementById(id);
   const click=async(selector)=>{const found=doc.querySelector(selector);assert.ok(found,selector);await found.emit('click');await settle();};

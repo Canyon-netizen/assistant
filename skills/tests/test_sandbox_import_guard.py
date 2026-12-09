@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import pytest
-from skills.python_sandbox import scan_imports
+from skills.code.python_sandbox import scan_imports
 
 
 class TestScanImportsSafe:
@@ -99,7 +99,7 @@ class TestScanImportsSyntaxError:
 
 class TestRunImportGuard:
     def test_dangerous_code_blocked(self):
-        from skills.python_sandbox import run
+        from skills.code.python_sandbox import run
         result = run(code="import os; print(os.getcwd())", block_unsafe=True)
         assert result["success"] is False
         assert result["returncode"] == -2
@@ -108,13 +108,13 @@ class TestRunImportGuard:
         assert len(result["violations"]) > 0
 
     def test_safe_code_runs(self):
-        from skills.python_sandbox import run
+        from skills.code.python_sandbox import run
         result = run(code="print('hello world')", block_unsafe=True)
         assert result["success"] is True
         assert result["stdout"] == "hello world\n"
 
     def test_block_unsafe_false_skips_check(self):
-        from skills.python_sandbox import run
+        from skills.code.python_sandbox import run
         result = run(code="import os; print(os.getcwd())", block_unsafe=False)
         # With block_unsafe=False, the AST check is skipped (no violations key, no -2)
         assert result.get("returncode", 0) != -2

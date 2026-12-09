@@ -23,7 +23,7 @@
 ### ① `seen` 必须真的流到 `run_pull`
 
 `run_pull(conn, subscription, seen=None, ...)` 的 `seen` 是**独立关键字参数**，
-而整段去重只认它（`skills/arxiv_daily.py:421` `known = set(seen or [])`
+而整段去重只认它（`skills/research/arxiv_daily.py:421` `known = set(seen or [])`
 + `:444` `if aid in known: continue`）。
 
 ⚠ 第一版把它写成 `start(dict(sub, seen=seen))` —— 塞进 subscription 里，
@@ -170,9 +170,9 @@ def test_seen_actually_suppresses_duplicates(tmp_path):
     """端到端语义：seen 里的 id 必须真的被 `fetch_new_detailed` 跳过。
 
     ⚠ 这条钉的是**去重本身**而不是「代码里传了 seen」——
-    `skills/arxiv_daily.py:421` 是 `known = set(seen or [])`。
+    `skills/research/arxiv_daily.py:421` 是 `known = set(seen or [])`。
     """
-    from skills import arxiv_daily as ad
+    from skills.research import arxiv_daily as ad
     paper = {"arxiv_id": "2601.00001", "title": "T", "arxiv_url": "u",
              "authors": [], "categories": [], "summary": "S"}
 

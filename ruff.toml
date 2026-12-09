@@ -90,6 +90,7 @@ extend-exclude = [
     "plans",         # 规划文档（不进 git）
     "node_modules",  # 前端依赖
     ".cache",
+    "harness",       # DeepSeek Harness TS/JS 子工作区及上游 SDK
 ]
 
 [lint]
@@ -102,4 +103,5 @@ select = [
     "F632",  # 用 `is` 比较字面量（字符串 / 数字 / None）—— 几乎必是错
     "F702",  # 裸 `except:` —— 把 KeyboardInterrupt / SystemExit 一起吞了
     "F706",  # `return` 落在 `finally` 里 —— 会吞掉异常或返回值
+    "W605",  # 无效转义序列 —— Python 3.12+ 触发 SyntaxWarning，未来版本将变为 SyntaxError
 ]

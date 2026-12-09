@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import fs from 'node:fs';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source = fs.readFileSync(new URL('../js/update.js', import.meta.url), 'utf8');
 function harness(auto = false) {
   const nodes = new Map();
@@ -21,7 +22,7 @@ function harness(auto = false) {
     calls.push({url,options});
     return {ok:true,json:async () => url === '/api/update/version' ? {version:'1.1.3',build:'113',auto_check_update:auto} : options?.method === 'PUT' ? {status:'ok'} : result};
   };
-  vm.createContext(context); vm.runInContext(source,context);
+  ensureUtilInContext(vm.createContext(context)); vm.runInContext(source,context);
   return {context,nodes,calls,timers,node,setResult(value) {result=value;}};
 }
 test('启动填充所有版本位置，关闭自动检查时不调度请求', async () => {

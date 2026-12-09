@@ -66,7 +66,7 @@ test('标题腿 missing ⇒ 必须显示警示与可照抄的重建命令', () =
     index_legs: { body: { state: 'ok', rows: 51958 }, meta: { state: 'missing', rows: 0 } },
   }));
   assert.ok(/标题\/摘要索引未建/.test(html), '没显示缺失警示：' + html);
-  assert.ok(html.includes('python3 -m scripts.rebuild_meta_fts'),
+  assert.ok(html.includes('python3 -m scripts.papers.rebuild_meta_fts'),
     '没给补救命令 —— 用户不知道该做什么：' + html);
   assert.ok(html.includes('papers-index-leg-fix'), '命令没有可照抄的样式类：' + html);
 });
@@ -123,7 +123,7 @@ test('★ 正文腿（body）坏掉时统计行必须说话', () => {
 
 test('正文腿不得指向一条不存在的重建命令', () => {
   // ⚠ 本项目**没有**重建 `chunks_fts` 的命令：
-  //   `scripts/rebuild_meta_fts.py` 只重建 `papers_fts`
+  //   `scripts/papers/rebuild_meta_fts.py` 只重建 `papers_fts`
   //   （`db/indexer/paper_schema.py` 里也只有 `rebuild_papers_fts`，
   //   没有 chunks_fts 的对应物）。
   // ⇒ 把 `rebuild_meta_fts` 挂在正文腿上，就是把用户指到一个
@@ -394,7 +394,7 @@ test('★ mismatch 与 missing 必须渲染成**不同的**东西', () => {
 //
 //     official_proceedings 15207 篇 · 有标题 15206 · **有摘要 0**
 //
-// ⇒ 界面那句「⚠ 标题/摘要索引未建，重建：python3 -m scripts.rebuild_meta_fts」
+// ⇒ 界面那句「⚠ 标题/摘要索引未建，重建：python3 -m scripts.papers.rebuild_meta_fts」
 //   对那 15207 篇是**假的**：重建完它们照样搜不到。
 //   用户跑完发现没用 ⇒ 「故障不能渲染成另一个原因」的镜像形态：
 //   **补救命令不能假装自己包治百病**。

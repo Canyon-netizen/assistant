@@ -133,7 +133,7 @@ def test_citation_network声明的是seeds不是seed_papers(reg):
 def test_citation_network声明能被读到(reg):
     """键名必须是 input_schema —— 写成 inputs 会被整份丢弃。"""
     import yaml
-    raw = yaml.safe_load((ROOT / "skills" / "citation_network.yaml")
+    raw = yaml.safe_load((ROOT / "skills" / "research" / "citation_network.yaml")
                          .read_text(encoding="utf-8"))
     assert "inputs" not in raw, (
         "又用回 `inputs:` 了 —— 两个加载器读的都是 `input_schema:`，"
@@ -149,13 +149,13 @@ def test_citation_network示例里的参数名真的能跑(reg):
     """
     import re
     import yaml
-    raw = yaml.safe_load((ROOT / "skills" / "citation_network.yaml")
+    raw = yaml.safe_load((ROOT / "skills" / "research" / "citation_network.yaml")
                          .read_text(encoding="utf-8"))
     example = raw.get("example", "")
     m = re.search(r"citation_network\((.*)\)", example, re.S)
     assert m, "example 里没解析出调用：%r" % example
     used = set(re.findall(r"(\w+)\s*=", m.group(1)))
-    from skills.citation_network import run
+    from skills.research.citation_network import run
     accepted = set(inspect.signature(run).parameters)
     bad = sorted(used - accepted)
     assert not bad, "示例里用了实现不存在的参数 %s，照抄必然失败" % bad
@@ -165,7 +165,7 @@ def test_citation_network示例里的参数名真的能跑(reg):
 
 def test_risk_var不把子动作参数声明成run的入参(reg):
     """exposures/scenarios/custom_shocks 属于 stress_test，answers 属于 risk_profile。"""
-    from skills.risk_var import run
+    from skills.finance.risk_var import run
     declared = _declared(reg.get("risk_var"))
     accepted = set(inspect.signature(run).parameters)
     bad = sorted(declared - accepted)
@@ -176,7 +176,7 @@ def test_risk_var不把子动作参数声明成run的入参(reg):
 
 # ────────── 变异自测 ──────────
 
-_YAML = ROOT / "skills" / "citation_network.yaml"
+_YAML = ROOT / "skills" / "research" / "citation_network.yaml"
 _ORIG = _YAML.read_text(encoding="utf-8")
 
 

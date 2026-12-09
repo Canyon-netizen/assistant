@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { Element } from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const readJs = name => readFileSync(new URL('../js/' + name + '.js', import.meta.url), 'utf8');
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
@@ -112,7 +113,7 @@ test('FeatureModules 默认隐藏传统工作台与顶栏高阶按钮，热开�
     },
   };
   win.window = win;
-  const ctx = vm.createContext(win);
+  const ctx = ensureUtilInContext(vm.createContext(win));
   vm.runInContext(readJs('feature-modules'), ctx);
   await flush();
 
@@ -174,7 +175,7 @@ test('AgentPermissions 渲染 3 档权限胶囊、切换模式并处理内联审
     },
   };
   win.window = win;
-  const ctx = vm.createContext(win);
+  const ctx = ensureUtilInContext(vm.createContext(win));
   vm.runInContext(readJs('agent-permissions'), ctx);
   await flush();
 
@@ -265,7 +266,7 @@ test('ProjectWorkspaceV2 渲染项目顶栏切换条、右侧检查器并检测 
     },
   };
   win.window = win;
-  const ctx = vm.createContext(win);
+  const ctx = ensureUtilInContext(vm.createContext(win));
   vm.runInContext(readJs('project-workspace-v2'), ctx);
   await flush();
 
@@ -275,7 +276,7 @@ test('ProjectWorkspaceV2 渲染项目顶栏切换条、右侧检查器并检测 
   win.dispatchEvent(new win.CustomEvent('ra:session-changed'));
   assert.ok(bar && !bar.hidden);
   assert.doesNotMatch(bar.innerHTML, /coding world model/, '项目名已在会话标题中显示');
-  assert.deepEqual(bar.querySelectorAll('[data-v2-tab]').map(tab => tab.textContent), ['对话', '文献架', '目标与任务']);
+  assert.deepEqual(bar.querySelectorAll('[data-v2-tab]').map(tab => tab.textContent), ['对话', '文献架', '产物与推进', '目标与任务']);
 
   const inspector = doc.getElementById('wo-project-inspector');
   assert.ok(inspector);
@@ -284,6 +285,8 @@ test('ProjectWorkspaceV2 渲染项目顶栏切换条、右侧检查器并检测 
 
   await win.ProjectWorkspaceV2.switchProjectTab('papers');
   assert.deepEqual(switched[0], ['papers', activeProj.id]);
+  await win.ProjectWorkspaceV2.switchProjectTab('minimax');
+  assert.deepEqual(switched[1], ['minimax', activeProj.id]);
 
   assert.equal(win.ProjectWorkspaceV2.detectArxivId('看下这篇 https://arxiv.org/abs/2501.12345v2'), '2501.12345v2');
   await win.ProjectWorkspaceV2.importArxivId('2501.12345');

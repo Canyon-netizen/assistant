@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {Element, walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const sources = ['workflow-graph', 'workflow-client'].map(name =>
   fs.readFileSync(new URL('../js/' + name + '.js', import.meta.url), 'utf8'));
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -28,7 +29,7 @@ async function harness(responder, window = {}) {
   document.createElement = tag => new Element(tag);
   document.createElementNS = (_, tag) => new Element(tag);
   const calls = [];
-  const context = vm.createContext({
+  const context = ensureUtilInContext(vm.createContext({
     window, document, console, Date, Math, CSS: {escape: x => x},
     setInterval: () => 1, clearInterval() {}, clearTimeout() {},
     setTimeout(fn) { queueMicrotask(fn); return 1; },
@@ -43,7 +44,7 @@ async function harness(responder, window = {}) {
       if (url === '/api/workflows') return response({templates: [spec]});
       throw new Error('意外请求 ' + url);
     },
-  });
+  }));
   for (const source of sources) vm.runInContext(source, context);
   await document.emit('DOMContentLoaded');
   const {WorkflowClient: api, WorkflowGraph: graph} = context.window;

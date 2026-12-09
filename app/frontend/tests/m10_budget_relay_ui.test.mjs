@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {Element, walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 process.env.TZ = 'Asia/Shanghai';
 
 const source = name => readFileSync(new URL('../' + name, import.meta.url), 'utf8');
@@ -82,7 +83,7 @@ function harness(answer = async () => response({provider_chain: [], provider_quo
   document.createElement = tag => new Element(tag);
   const calls = [], timeouts = new Map(), intervals = new Map();
   const window = {addEventListener() {}};
-  const context = vm.createContext({
+  const context = ensureUtilInContext(vm.createContext({
     window, document, AbortController,
     setTimeout: (fn, delay) => { const key = Symbol(); timeouts.set(key, {fn, delay}); return key; },
     clearTimeout: key => timeouts.delete(key),
@@ -95,7 +96,7 @@ function harness(answer = async () => response({provider_chain: [], provider_quo
       if (url === '/api/chat/status') return response({provider: 'minimax_code', model: 'minimax'});
       return answer(call);
     },
-  });
+  }));
   if (withHub) vm.runInContext(source('js/agent-hub.js'), context);
   vm.runInContext(source('js/budget-relay.js'), context);
   const ui = window.BudgetRelayUI;

@@ -121,12 +121,9 @@ function cmClearSearch() {
  * 把命中片段包上 <mark>（先转义再插标记，防注入）
  */
 function _cmHighlight(snippet, query) {
-  const esc = (s) => String(s)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  const s = esc(snippet);
+  const s = escapeHtml(snippet);
   if (!query) return s;
-  const q = esc(query);
+  const q = escapeHtml(query);
   // 不区分大小写替换（escape 后 query 里可能含转义实体，直接找原文更稳）
   const idx = s.toLowerCase().indexOf(q.toLowerCase());
   if (idx < 0) return s;

@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {Element, walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const graphSource = readFileSync(new URL('../js/workflow-graph.js', import.meta.url), 'utf8');
 const clientSource = readFileSync(new URL('../js/workflow-client.js', import.meta.url), 'utf8');
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -31,7 +32,7 @@ function harness(fetch = async url => { throw new Error('意外请求 ' + url); 
   document.createElement = tag => new Element(tag);
   document.createElementNS = (_, tag) => new Element(tag);
   const window = {};
-  const context = vm.createContext({document, window, console, setTimeout, clearTimeout, fetch});
+  const context = ensureUtilInContext(vm.createContext({document, window, console, setTimeout, clearTimeout, fetch}));
   vm.runInContext(graphSource, context);
   return {document, window, loadClient: () => vm.runInContext(clientSource, context)};
 }

@@ -34,9 +34,6 @@
     library_cluster: '文献聚类综述',
   };
   const trackLabel = (key, data) => data?.knowledge_summary?.track_labels?.[key] || TRACK_LABELS[key] || key;
-  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[char]);
   const list = value => Array.isArray(value) ? value : [];
   const metric = (value, suffix = '') => Number.isFinite(value)
     ? escapeHtml(value.toLocaleString('zh-CN', {maximumFractionDigits: 1})) + suffix : '—';
@@ -319,8 +316,10 @@
       .qcc-table :is(th,td) { padding: 9px 10px; border-bottom: 1px solid var(--border); text-align: start; }
       .qcc-table th { color: var(--fg-dim); font-weight: 600; font-size: 11.5px; }
       .qcc-results { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
-      .qcc-results button { width: 100%; text-align: start; overflow-wrap: anywhere; justify-content: flex-start; }
+      #quota-command-modal .qcc-results button { display: block; width: 100%; text-align: start; overflow-wrap: anywhere; }
       .qcc-reader pre, .qcc-dispatch pre { max-height: 360px; overflow: auto; }
+      .qcc-md { max-height: 440px; overflow: auto; font-size: 12.5px; line-height: 1.6; padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-input); }
+      .qcc-md table { width: max-content; min-width: 100%; border-collapse: collapse; }
       #quota-command-modal summary { cursor: pointer; color: var(--fg-strong); }
       #quota-command-modal details:not(.qcc-policy-fold)[open] summary { margin-bottom: 10px; }
       @container qcc (max-width: 760px) {
@@ -341,10 +340,21 @@
     const nightly = live.nightly_ingest || null;
     const reportPath = typeof nightly?.report_path === 'string' ? nightly.report_path.trim() : '';
     const isAntigravity = pool.id.startsWith('antigravity_');
-    const status = pool.mode === 'flush' ? 'FLUSH 清仓中' : live.phase
+    const rawStatus = pool.mode === 'flush' ? 'FLUSH 清仓中' : live.phase
       || (pool.mode === 'granted' ? '定量态' : '保护态');
-    const statusTone = (pool.mode === 'flush' || /WAIT|LIMIT|EXHAUST/i.test(String(status))) ? 'warn'
+    const status = rawStatus === 'WAITING_OFF_PEAK' ? '🌙 闲时待机' : rawStatus;
+    const statusTone = (pool.mode === 'flush' || /WAIT|LIMIT|EXHAUST/i.test(String(rawStatus))) ? (rawStatus === 'WAITING_OFF_PEAK' ? 'granted' : 'warn')
       : pool.mode === 'granted' ? 'granted' : 'safe';
+    const offPeakOnly = live.minimax_off_peak_only !== false;
+    const activeWindowLabel = live.minimax_active_hours || (offPeakOnly ? '23:00–20:00' : '全天不限（含 20:00–23:00 高峰 1×）');
+    const showOffPeakLine = isMiniMax && (live.minimax_active_hours !== undefined || live.minimax_off_peak_only !== undefined);
+    const offPeakNote = !offPeakOnly
+      ? '⚡ 运行时段：全天不限（含 20:00–23:00 高峰 1×）'
+      : live.phase === 'WAITING_OFF_PEAK'
+        ? `🌙 错峰窗口：${activeWindowLabel}（当前蓄力避峰 · 零探测待机${live.next_active_at ? ` · 下次恢复 ${formatResetAt(live.next_active_at)}` : ''}）`
+        : live.minimax_in_off_peak
+          ? `🌙 错峰窗口：${activeWindowLabel}（当前 23:00–09:00 闲时 2× 生效中）`
+          : `🌙 错峰窗口：${activeWindowLabel}（当前白天 1× 运行 · 20:00–23:00 自动留给 23:00 2×）`;
     const priorityTone = pool.priority_label === 'P0' ? 'priority' : '';
     const barTone = known ? (pool.effective_used_pct >= 85 ? 'high' : pool.effective_used_pct >= 65 ? 'warn' : '') : '';
     const reset = live.next_reset_at || pool.next_reset_at || pool.manual_reset_at;
@@ -366,6 +376,7 @@
         <div class="qcc-meter-foot">
           <p title="${escapeHtml(reset || '')}">重置 ${escapeHtml(formatResetAt(reset))} <span data-qcc-reset></span></p>
           ${isMiniMax ? `<p class="qcc-meter-live">本窗口 ${metric(live.window_total_tokens)} Token · 缓存命中 ${metric(live.cache_hit_rate_pct, '%')}</p>
+            ${showOffPeakLine ? `<p class="qcc-meter-live">${escapeHtml(offPeakNote)}</p>` : ''}
             <p class="qcc-meter-live">🌙 夜间新论文专窗：${escapeHtml(nightlyWindow)}${nightlyEnabled ? `（每晚最多 ${metric(nightlyMax)} 篇）` : ''}${live.nightly_ingest_running ? ' · 拉取中' : ''}${live.paper_scoring_enabled === true && Number.isFinite(live.paper_scoring_min_score)
               ? ` · AI 门槛 ≥ ${metric(live.paper_scoring_min_score)} 分${live.paper_scoring_judges_count > 1
                 ? `（${metric(live.paper_scoring_judges_count)} 模型评审团）` : ''}` : ''}</p>
@@ -543,9 +554,10 @@
 
   const CHARTER_FLAGS = [
     ['allow_codebase_audit', '代码库审计'], ['allow_four_part_backfill', '四件套回填'],
-    ['allow_frontier_exploration', '新课题发散推荐（主线完成后自动发散）'],
-    ['allow_ultra_dossiers', '全库兜底综述（#4 兜底池，默认关闭）'],
+    ['allow_frontier_exploration', '新课题发散推荐（主线完成后自动发散）'], ['allow_ultra_dossiers', '全库兜底综述（#4 兜底池，默认关闭）'],
+    ['allow_iterative_research', '方向多轮迭代深思（含跨域借鉴与热点迁移）'], ['allow_trending_web_radar', '定时联网抓取前沿热点概念'],
     ['nightly_ingest_enabled', '每日夜间 5h 专窗自动拉取并精读新论文'],
+    ['minimax_off_peak_only', 'MiniMax 启用错峰时段门控（默认 23-19 避开 20:00–23:00 留给 23:00 2×；仅跑闲时可填 23-8）'],
   ];
 
   function tasksView(data, state) {
@@ -558,8 +570,9 @@
           ${projects.map(project => checkbox(project.title, 'allowed_project_ids', allowed.includes(project.id), project.id)).join('')
             || empty('暂无活跃项目。')}
         </div></fieldset>
-        <div class="qcc-row">${CHARTER_FLAGS.map(([key, label]) => checkbox(label, key, charter[key] ?? (key === 'nightly_ingest_enabled'))).join('')}</div>
+        <div class="qcc-row">${CHARTER_FLAGS.map(([key, label]) => checkbox(label, key, charter[key] ?? (key === 'nightly_ingest_enabled' || key === 'minimax_off_peak_only' || key === 'allow_iterative_research' || key === 'allow_trending_web_radar'))).join('')}</div>
         <div class="qcc-fields">
+          ${field('MiniMax 运行小时（24h，23-19=避开20-23点，23-8=仅闲时）', 'minimax_active_hours', charter.minimax_active_hours ?? '23-19', 'pattern="([01]?[0-9]|2[0-3])-([01]?[0-9]|2[0-3])" placeholder="23-19" required')}
           ${field('夜间专窗时段（24h，如 19-23）', 'nightly_ingest_window', charter.nightly_ingest_window ?? '19-23', 'pattern="([01]?[0-9]|2[0-3])-([01]?[0-9]|2[0-3])" placeholder="19-23" required')}
           ${field('每晚最多拉取篇数', 'nightly_ingest_max_papers', charter.nightly_ingest_max_papers ?? 24, 'type="number" min="1" max="60" step="1" required')}
           ${percent('探索额度 %', 'exploration_ratio_pct', charter.exploration_ratio_pct, true)}
@@ -732,7 +745,9 @@
     reader.innerHTML = doc ? `<div class="qcc-stack">
       <strong>${escapeHtml(doc.title || state.docPath)}</strong>
       ${empty(doc.rel_path || state.docPath)}
-      <pre tabindex="0">${escapeHtml(doc.body)}</pre>
+      ${typeof window.Chat?.md === 'function'
+        ? `<div class="qcc-md message-content">${window.Chat.md(doc.body || '')}</div>`
+        : `<pre tabindex="0">${escapeHtml(doc.body)}</pre>`}
       </div>` : empty('选择检索结果打开文档。');
   }
 
@@ -814,6 +829,7 @@
     weekly_pacing_wait: '等待周清仓窗口',
     five_hour_safety_cap: '已达5h安全帽·暂缓',
     weekly_budget_cap: '周额度已用尽',
+    outside_active_hours: '非活跃时段·等待闲时 2× 窗口',
   };
   const harvestSessionButton = (run, label) => run.session_id
     ? button(label, 'harvester-open-session', dataAttr('session-id', run.session_id)) : '—';
@@ -922,7 +938,7 @@
         const running = list(data.running).some(item => (typeof item === 'string' ? item : item?.profile_id) === id);
         return `<article class="qcc-card" ${dataAttr('harvester-profile', id)}><h3>${escapeHtml(profile.name)}</h3>
           <div class="qcc-row">${badge(running ? '运行中' : current.phase || 'IDLE')}${badge(harvestLabel(HARVEST_TRANSPORTS, profile.transport))}
-          ${badge(harvestLabel(HARVEST_PACING, profile.pacing_mode))}${badge(harvestLabel(HARVEST_MODES, profile.work_mode))}${profile.model ? badge(profile.model) : ''}${profile.effort ? badge('effort: ' + profile.effort) : ''}</div>
+          ${badge(harvestLabel(HARVEST_PACING, profile.pacing_mode))}${badge(harvestLabel(HARVEST_MODES, profile.work_mode))}${profile.model ? badge(profile.model) : ''}${profile.effort ? badge('effort: ' + profile.effort) : ''}${profile.active_hours && profile.active_hours !== '00-23' ? badge('🌙 时段 ' + profile.active_hours) : ''}</div>
           <p>当前窗口 ${metric(current.stats?.cache_hit_rate_pct, '%')} · ${metric(current.stats?.total_tokens)} Tokens</p>
           ${harvestPacing(profile, data.pacing_preview?.[id])}
           ${current.last_error ? `<p>${escapeHtml(current.last_error)}</p>` : ''}
@@ -1003,7 +1019,7 @@
           <details class="qcc-policy-fold">
             <summary><span class="qcc-policy-summary"><strong>高级执行参数</strong><span class="qcc-policy-chip">活跃时段 · 并发 · 缓存 TTL · 单元上限</span></span><span class="qcc-policy-toggle">展开</span></summary>
             <div class="qcc-fields-wide" style="padding:12px 16px;">
-              ${field('活跃时段', 'active_hours', '00-23')}
+              ${field('活跃时段（含端点，23-19=避开20-23点，23-8=仅闲时 2×）', 'active_hours', '00-23')}
               ${[['并发数', 'workers', 4], ['缓存 TTL 秒', 'cache_ttl_seconds', 270], ['单轮单元上限', 'max_units_per_run', 24]].map(([label, name, initial]) => field(label, name, initial, 'type="number" min="1" required')).join('')}
             </div>
           </details>
@@ -1618,6 +1634,7 @@
       return mutate(state, CENTER + '/charter', 'PUT', {
         allowed_project_ids: [...retainedIds, ...allowed.map(node => node.value)],
         ...Object.fromEntries(CHARTER_FLAGS.map(([key]) => [key, input(form, key).checked])),
+        minimax_active_hours: value(form, 'minimax_active_hours').trim(),
         nightly_ingest_window: value(form, 'nightly_ingest_window').trim(),
         nightly_ingest_max_papers: digit(form, 'nightly_ingest_max_papers'),
         exploration_ratio_pct: digit(form, 'exploration_ratio_pct'),
@@ -1984,7 +2001,195 @@
       lastDispatch: session?.lastDispatch ?? null};
   }
 
-  window.QuotaCommandCenter = {open, close, refresh, getState};
+  function renderSettingsQuotaCard(container, overview, {feedback = '', feedbackState = ''} = {}) {
+    const pools = list(overview?.pools);
+    const miniPool = pools.find(p => p.id === 'minimax_5h') || {};
+    const codexPool = pools.find(p => p.id === 'codex_weekly') || {};
+    const miniLive = miniPool.live || {};
+    const codexLive = codexPool.live || {};
+    const charter = overview?.charter || {};
+    const offPeakOnly = miniLive.minimax_off_peak_only ?? charter.minimax_off_peak_only ?? true;
+    const activeRaw = miniLive.minimax_active_hours_raw || charter.minimax_active_hours || '23-19';
+    const activeLabel = miniLive.minimax_active_hours || (offPeakOnly ? '23:00–20:00' : '全天不限（含 20:00–23:00 高峰 1×）');
+    const nightlyRaw = miniLive.nightly_ingest_window_raw || charter.nightly_ingest_window || '0-4';
+    const miniStatus = miniPool.mode === 'flush' ? 'FLUSH 清仓中'
+      : miniLive.phase === 'WAITING_OFF_PEAK' ? '🌙 闲时待机'
+        : miniLive.phase || '未运行';
+    const miniTone = miniLive.phase === 'WAITING_OFF_PEAK' ? 'granted'
+      : /WAIT|LIMIT|EXHAUST/i.test(String(miniStatus)) ? 'warn'
+        : miniLive.running ? 'safe' : '';
+    const miniDesc = !offPeakOnly
+      ? '⚡ 全天不限（含 20:00–23:00 高峰 1×）'
+      : miniLive.phase === 'WAITING_OFF_PEAK'
+        ? `🌙 蓄力避峰 · 零探测待机${miniLive.next_active_at ? `（下次恢复 ${formatResetAt(miniLive.next_active_at)}）` : ''}`
+        : miniLive.minimax_in_off_peak
+          ? '🌙 当前 23:00–09:00 闲时 2× 生效中'
+          : '🌙 白天 1× 运行 · 20:00–23:00 自动留给 23:00 2×';
+    const codexRem = Number.isFinite(codexPool.effective_remaining_pct) ? `${metric(codexPool.effective_remaining_pct, '%')}` : '待校准';
+    const codexReset = formatResetAt(codexLive.next_reset_at || codexPool.next_reset_at);
+
+    container.innerHTML = `
+      <div class="settings-quota-pools">
+        <div class="settings-quota-tile" data-qcc-settings-pool="minimax_5h">
+          <div class="settings-quota-tile-head">
+            <strong>MiniMax Code</strong>
+            <span class="settings-quota-badge"${miniTone ? ` data-tone="${miniTone}"` : ''}>${escapeHtml(miniStatus)}</span>
+          </div>
+          <div class="settings-quota-meta">${escapeHtml(miniDesc)}</div>
+          <div class="settings-quota-meta">窗口 ${escapeHtml(activeLabel)} · 本窗 ${metric(miniLive.window_total_tokens)} Token · 重置 ${escapeHtml(formatResetAt(miniLive.next_reset_at || miniPool.next_reset_at))}</div>
+          <div class="llm-chip-row">
+            <button type="button" class="llm-chip" data-qcc-settings-action="minimax-toggle" data-qcc-daemon-action="${miniLive.running ? 'stop' : 'start'}">${miniLive.running ? '⏹ 停止守护进程' : '▶ 启动守护进程'}</button>
+            <button type="button" class="llm-chip" data-qcc-settings-action="refresh">刷新状态</button>
+          </div>
+        </div>
+        <div class="settings-quota-tile" data-qcc-settings-pool="codex_weekly">
+          <div class="settings-quota-tile-head">
+            <strong>Codex CLI</strong>
+            <span class="settings-quota-badge"${Number.isFinite(codexPool.effective_remaining_pct) ? ' data-tone="safe"' : ''}>剩余 ${escapeHtml(codexRem)}</span>
+          </div>
+          <div class="settings-quota-meta">7 天周窗口 · 优先用于白天主线编码与验证</div>
+          <div class="settings-quota-meta">下次重置 ${escapeHtml(codexReset)}</div>
+        </div>
+      </div>
+      <div class="settings-quota-inline-form" data-qcc-settings-form>
+        <label class="settings-quota-check">
+          <input type="checkbox" name="minimax_off_peak_only"${offPeakOnly ? ' checked' : ''}>
+          <span>启用 MiniMax 错峰门控（避免 20:00–23:00 提前消耗，留给 23:00 2×）</span>
+        </label>
+        <div class="llm-chip-row">
+          <button type="button" class="llm-chip" data-qcc-preset-hours="23-19">23-19（全天 8× 推荐）</button>
+          <button type="button" class="llm-chip" data-qcc-preset-hours="23-8">23-8（仅闲时 2×）</button>
+          <button type="button" class="llm-chip" data-qcc-preset-hours="00-23">全天不限</button>
+        </div>
+        <div class="settings-quota-inline-fields">
+          <label>MiniMax 运行小时（24h）
+            <input type="text" name="minimax_active_hours" value="${escapeHtml(activeRaw)}" placeholder="23-19">
+          </label>
+          <label>夜间新论文专窗（24h）
+            <input type="text" name="nightly_ingest_window" value="${escapeHtml(nightlyRaw)}" placeholder="0-4">
+          </label>
+          <div class="llm-chip-row">
+            <button type="button" class="llm-chip openai-auth-primary" data-qcc-settings-action="save-schedule">保存错峰策略</button>
+          </div>
+        </div>
+        <span class="settings-quota-feedback" role="status"${feedbackState ? ` data-state="${escapeHtml(feedbackState)}"` : ''}${feedback ? '' : ' hidden'}>${escapeHtml(feedback)}</span>
+      </div>
+    `;
+  }
+
+  async function mountSettingsCard(container) {
+    if (!container) return;
+    if (!container.dataset.qccSettingsBound) {
+      container.dataset.qccSettingsBound = '1';
+      container._qccOverview = null;
+      container.addEventListener('click', async event => {
+        const presetBtn = event.target?.closest?.('[data-qcc-preset-hours]');
+        if (presetBtn) {
+          const preset = presetBtn.dataset.qccPresetHours;
+          const toggle = input(container, 'minimax_off_peak_only');
+          const hoursInput = input(container, 'minimax_active_hours');
+          const nightlyInput = input(container, 'nightly_ingest_window');
+          if (preset === '00-23') {
+            if (toggle) toggle.checked = false;
+            if (hoursInput) hoursInput.value = '00-23';
+          } else {
+            if (toggle) toggle.checked = true;
+            if (hoursInput) hoursInput.value = preset;
+            if (nightlyInput) nightlyInput.value = preset === '23-19' ? '0-4' : '23-8';
+          }
+          return;
+        }
+        const actionBtn = event.target?.closest?.('[data-qcc-settings-action]');
+        if (!actionBtn) return;
+        const action = actionBtn.dataset.qccSettingsAction;
+        if (action === 'refresh') {
+          return mountSettingsCard(container);
+        }
+        if (action === 'minimax-toggle') {
+          const daemonAction = actionBtn.dataset.qccDaemonAction || 'start';
+          actionBtn.disabled = true;
+          try {
+            const resp = await fetch(CENTER + '/minimax/control', {
+              method: 'POST', credentials: 'same-origin', cache: 'no-store',
+              headers: {'Content-Type': 'application/json'},
+              body: JSON.stringify({action: daemonAction}),
+            });
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            await mountSettingsCard(container);
+          } catch (err) {
+            const fb = container.querySelector('.settings-quota-feedback');
+            if (fb) {
+              fb.textContent = '守护进程操作失败：' + (err.message || '服务不可用');
+              fb.dataset.state = 'error';
+              fb.hidden = false;
+            }
+          } finally {
+            actionBtn.disabled = false;
+          }
+          return;
+        }
+        if (action === 'save-schedule') {
+          const base = container._qccOverview?.charter || {};
+          const toggle = input(container, 'minimax_off_peak_only');
+          const hoursInput = input(container, 'minimax_active_hours');
+          const nightlyInput = input(container, 'nightly_ingest_window');
+          const payload = {
+            allowed_project_ids: list(base.allowed_project_ids),
+            allow_codebase_audit: base.allow_codebase_audit ?? true,
+            allow_four_part_backfill: base.allow_four_part_backfill ?? true,
+            allow_frontier_exploration: base.allow_frontier_exploration ?? true, allow_ultra_dossiers: base.allow_ultra_dossiers ?? false,
+            allow_iterative_research: base.allow_iterative_research ?? true, allow_trending_web_radar: base.allow_trending_web_radar ?? true,
+            exploration_ratio_pct: base.exploration_ratio_pct ?? 30,
+            redlines: list(base.redlines),
+            custom_focus: base.custom_focus ?? '',
+            nightly_ingest_enabled: base.nightly_ingest_enabled ?? true,
+            nightly_ingest_window: (nightlyInput?.value || base.nightly_ingest_window || '0-4').trim(),
+            nightly_ingest_max_papers: base.nightly_ingest_max_papers ?? 24,
+            minimax_off_peak_only: Boolean(toggle?.checked),
+            minimax_active_hours: (hoursInput?.value || base.minimax_active_hours || '23-19').trim(),
+          };
+          actionBtn.disabled = true;
+          try {
+            const resp = await fetch(CENTER + '/charter', {
+              method: 'PUT', credentials: 'same-origin', cache: 'no-store',
+              headers: {'Content-Type': 'application/json'},
+              body: JSON.stringify(payload),
+            });
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const refreshed = await fetch(CENTER + '/overview', {credentials: 'same-origin', cache: 'no-store'});
+            if (refreshed.ok) {
+              const data = await refreshed.json();
+              container._qccOverview = data;
+              renderSettingsQuotaCard(container, data, {
+                feedback: '✓ 错峰策略已保存，守护进程将在 60 秒内热生效',
+                feedbackState: 'ok',
+              });
+            }
+          } catch (err) {
+            const fb = container.querySelector('.settings-quota-feedback');
+            if (fb) {
+              fb.textContent = '保存失败：' + (err.message || '请检查小时格式（如 23-19）');
+              fb.dataset.state = 'error';
+              fb.hidden = false;
+            }
+          } finally {
+            actionBtn.disabled = false;
+          }
+        }
+      });
+    }
+    try {
+      const resp = await fetch(CENTER + '/overview', {credentials: 'same-origin', cache: 'no-store'});
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const data = await resp.json();
+      container._qccOverview = data;
+      renderSettingsQuotaCard(container, data);
+    } catch {
+      container.innerHTML = '<p class="field-hint">暂未读取到实时额度，可直接点击下方按钮打开完整额度管理中心。</p>';
+    }
+  }
+
+  window.QuotaCommandCenter = {open, close, refresh, getState, mountSettingsCard};
   window.RAShellRegistry?.registerStudio?.({
     id: STUDIO,
     title: '配额调度总控',

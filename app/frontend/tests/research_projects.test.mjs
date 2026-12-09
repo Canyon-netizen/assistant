@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {Element,walk} from './helpers/workflow-dom.mjs';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source=readFileSync(process.env.RESEARCH_PROJECT_CLIENT_SOURCE||new URL('../js/research-projects.js',import.meta.url),'utf8');
 const proactive=readFileSync(new URL('../js/proactive-client.js',import.meta.url),'utf8');
 const index=readFileSync(new URL('../index.html',import.meta.url),'utf8');
@@ -22,7 +23,7 @@ async function harness(initial=[],override=()=>{},full=false,sharedSummary=false
     WorkflowClient:{prepareTask:async t=>prepared.push(t),openRun:async id=>opened.push(id)},
     ProactiveClient:{switchTab:async key=>tabs.push(key),taskRunsAction:async id=>history.push(id)}};
   let ids=0;
-  const ctx=vm.createContext({window,document:doc,console,AbortController,setTimeout,clearTimeout,Date,
+  const ctx=ensureUtilInContext(vm.createContext({window,document:doc,console,AbortController,setTimeout,clearTimeout,Date,
     crypto:{randomUUID:()=>ids++?OTHER:PID},fetch:async(url,options={})=>{
       const body=options.body?JSON.parse(options.body):null;calls.push({url,method:options.method||'GET',body});
       const custom=await override(url,options.method||'GET',body,data);if(custom)return custom;
@@ -33,7 +34,7 @@ async function harness(initial=[],override=()=>{},full=false,sharedSummary=false
       if(!p)return response({detail:'不存在'},404);
       if(options.method==='PATCH'){Object.assign(p,body,{revision:p.revision+1});return response({status:'ok',project:p});}
       return response({status:'ok',project:p});
-    }});
+    }}));
   doc.getElementById=id=>[doc,...walk(doc)].find(n=>n.id===id)||null;
   if(sharedSummary){
     const workflow=readFileSync(new URL('../js/workflow-client.js',import.meta.url),'utf8');

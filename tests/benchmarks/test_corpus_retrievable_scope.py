@@ -396,7 +396,7 @@ def test_规模文案在局部降级时各栏独立(abstract_heavy_db):
 #   只匹配字符串会把自己骗过去（见 corpus.py 的模块守卫那条备注）。
 # ─────────────────────────────────────────────────────────────────────
 
-_SCRIPTS = ("scripts/measure_retrieval.py", "scripts/measure_lastseg.py")
+_SCRIPTS = ("scripts/probes/measure_retrieval.py", "scripts/probes/measure_lastseg.py")
 
 
 @pytest.mark.parametrize("rel", _SCRIPTS, ids=lambda s: s.split("/")[-1])

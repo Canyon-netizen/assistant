@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {Element} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source = readFileSync(new URL('../js/token-efficiency.js', import.meta.url), 'utf8');
 const API = '/api/efficiency/summary?days=';
 const XSS = '<img src=x onerror="alert(1)">&\'';
@@ -47,7 +48,7 @@ function harness(answer) {
   trigger.focus();
   const window = {};
   const requests = [];
-  vm.runInNewContext(source, {
+  vm.runInContext(source, ensureUtilInContext({
     window, document, AbortController,
     fetch(url, init) {
       assert.equal(init.method, 'GET');
@@ -56,7 +57,7 @@ function harness(answer) {
       requests.push({url, signal: init.signal});
       return answer(url);
     },
-  });
+  }));
   const modal = () => document.getElementById('token-efficiency-modal');
   const find = id => document.getElementById('te-' + id);
   const days = count => modal().querySelectorAll('[data-te-days]').find(el => Number(el.dataset.teDays) === count);

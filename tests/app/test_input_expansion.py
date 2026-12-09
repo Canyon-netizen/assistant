@@ -30,7 +30,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from scripts.extract_latex_source import (  # noqa: E402
+from scripts.papers.extract_latex_source import (  # noqa: E402
     extract_main_source, extract_main_tex, expand_inputs, _tex_index,
 )
 
@@ -141,7 +141,7 @@ def test_include也认():
 
 
 def test_无input的单文件论文不受影响():
-    """反向锚点：展开逻辑不能动**本来就正常**的那条路。
+    r"""反向锚点：展开逻辑不能动**本来就正常**的那条路。
 
     `2607.23792v2` 是单文件论文（0 个 `\input`），它必须一字不变。
     """
@@ -175,7 +175,7 @@ def test_索引对同名文件只在唯一时兜底():
     idx = _tex_index(make_blob({
         "x/b.tex": "X 章\n", "y/b.tex": "Y 章\n", "main.tex": "\\input{b}\n",
     }))
-    from scripts.extract_latex_source import _resolve_input
+    from scripts.papers.extract_latex_source import _resolve_input
     assert _resolve_input(idx, "b", "x") == "x/b.tex", "相对路径优先"
     assert _resolve_input(idx, "b", "") is None, (
         "裸名在多个同名文件面前必须放弃，不能猜")

@@ -42,6 +42,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { getUtilExports } from './helpers/load-util.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const SRC = readFileSync(path.join(ROOT, 'app/frontend/js/chat.js'), 'utf8');
@@ -99,7 +100,7 @@ function prevNonSpace(src, i) {
 }
 
 function loadMd() {
-  const esc = scanFn('function escapeHtml(');
+  const { escapeHtml } = getUtilExports();
   const md = scanFn('function md(text, opts)');
   // md() 依赖的辅助闭包。**逐个从真源码切**，不手写副本 ——
   // 少切一个就是 `X is not defined`（第一版漏了 `_isTableRow` / `_isSepRow`）。
@@ -114,9 +115,9 @@ function loadMd() {
   //   于是载荷里一出现 markdown 表格就 `ReferenceError` ——
   //   装置在真载荷上炸掉，而不是给出结论。
   const consts = (SRC.match(/^ {2}const _[A-Z_]+ = .*;$/gm) || []).join('\n');
-  const src = `${consts}\n${esc}\n${helpers}\n${md}\nreturn md;`;
+  const src = `${consts}\n${helpers}\n${md}\nreturn md;`;
   try {
-    return new Function(src)();
+    return new Function('escapeHtml', src)(escapeHtml);
   } catch (e) {
     throw new Error(`切出的 escapeHtml/md 跑不起来：${e.message}`);
   }

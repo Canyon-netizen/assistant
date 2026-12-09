@@ -5,7 +5,7 @@ r"""workflows/tests/test_evidence_scope_visible.py —— 「没拿到正文」�
 # 这个文件守的是什么
 
 `workflows/templates/paper_deep_read.yaml` 的 extract 步传的是 `arxiv_id`，
-`skills/paper_summarizer.py` 的 `summarize_arxiv` 那一路**从不下载 PDF**。
+`skills/research/paper_summarizer.py` 的 `summarize_arxiv` 那一路**从不下载 PDF**。
 实测（`.cache/probe/probe_arxiv_sections.py`，离线复现同一段拼文本逻辑，
 三份真实形态的 arXiv 元数据）：
 
@@ -20,7 +20,7 @@ r"""workflows/tests/test_evidence_scope_visible.py —— 「没拿到正文」�
 
 # 三处修复点（判据逐条对应）
 
-  ① `skills/paper_summarizer.py` 的返回值带 `body_available` + `evidence_scope`
+  ① `skills/research/paper_summarizer.py` 的返回值带 `body_available` + `evidence_scope`
      —— 以前这句话只写在 `METADATA["notes"]` 里，而模板喂给模型的**只有 result**。
   ② `paper_deep_read.yaml` 的 breakdown prompt 插值
      `${steps.extract.result.evidence_scope}`（真读那个字段，不是写死一句）
@@ -57,7 +57,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from skills import paper_summarizer as ps  # noqa: E402
+from skills.research import paper_summarizer as ps  # noqa: E402
 from workflows.engine import _classify_result, _resolve  # noqa: E402
 
 TEMPLATE = ROOT / "workflows" / "templates" / "paper_deep_read.yaml"

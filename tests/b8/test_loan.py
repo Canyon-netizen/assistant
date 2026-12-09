@@ -1,6 +1,6 @@
 """Tests for loan skill."""
 import pytest
-from skills import loan
+from skills.finance import loan
 
 
 class TestLoanAnnuity:

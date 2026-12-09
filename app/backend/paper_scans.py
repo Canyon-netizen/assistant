@@ -329,7 +329,7 @@ def interrupt_scans():
 def register_scan_routes(app):
     from fastapi import HTTPException
     from starlette.concurrency import run_in_threadpool
-    from skills.arxiv_daily import ConfigCorruptError
+    from skills.research.arxiv_daily import ConfigCorruptError
     from app.backend.paper_reading import ReadingStoreError
 
     def handle(action):

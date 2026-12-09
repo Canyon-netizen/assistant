@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from skills.experiment_viz import run
+from skills.research.experiment_viz import run
 
 
 @pytest.fixture(autouse=True)

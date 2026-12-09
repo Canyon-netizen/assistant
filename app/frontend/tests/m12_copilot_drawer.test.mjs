@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createContext, runInContext} from 'node:vm';
 import './helpers/mini-dom.mjs';
+import {ensureUtilInContext} from './helpers/load-util.mjs';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const html = read('index.html');
@@ -200,7 +201,7 @@ function harness({platform = 'MacIntel', savedWidth, storageDenied, loading, noT
     },
   });
   win.window = win;
-  const context = createContext(win);
+  const context = ensureUtilInContext(createContext(win));
   const run = code => runInContext(code, context);
   const get = document.getElementById;
   const hidden = id => get(id).classList.contains('hidden');

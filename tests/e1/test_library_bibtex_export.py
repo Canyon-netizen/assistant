@@ -2,7 +2,7 @@
 
 ## 为什么之前没有
 
-`skills/arxiv_search.py` 里的 `papers_to_bibtex()` 从不读 `papers` 表，
+`skills/research/arxiv_search.py` 里的 `papers_to_bibtex()` 从不读 `papers` 表，
 它吃的是 arXiv API 的在线检索结果。而论文库的 837 篇是
 `db/dpr_source.ingest_dpr` 灌进去的 `meta_json` —— 两条路**从没接上**。
 结果：用户攒了半年文献，唯一能引用的入口要重新联网搜一遍。
@@ -38,7 +38,7 @@ from app.backend.export import (  # noqa: E402
     bibtex_entry_type,
     BIBTEX_TRUNCATED_NOTICE,
 )
-from skills.arxiv_search import _bibtex_key  # noqa: E402
+from skills.research.arxiv_search import _bibtex_key  # noqa: E402
 
 
 # ── 测试夹具：一行论文 ───────────────────────────────────────────

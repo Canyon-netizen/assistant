@@ -33,6 +33,7 @@ from typing import Any, Dict, List, Optional
 from functools import wraps
 
 from core.paths import data_root
+from core.time_utils import local_now_iso_seconds as _now
 
 APP_ROOT = Path(__file__).resolve().parents[2]
 SESSIONS_DIR = data_root() / "sessions"
@@ -63,10 +64,6 @@ def _locked(method):
         with self._lock:
             return method(self, *args, **kwargs)
     return call
-
-
-def _now() -> str:
-    return datetime.now().isoformat(timespec="seconds")
 
 
 def _task_links(session: Dict[str, Any]) -> set[str]:
@@ -579,6 +576,8 @@ class SessionStore:
     @_locked
     def truncate_after(self, session_id: str, index: int) -> Optional[Dict[str, Any]]:
         """保留 messages[:index+1]，丢掉后面的（编辑消息后重新生成用）。"""
+        from core.harness.compaction import invalidate_compaction_on_edit
+
         session = self.load(session_id)
         if session is None:
             return None
@@ -587,11 +586,14 @@ class SessionStore:
             return session
         session["messages"] = msgs[: index + 1]
         session.pop("handoff_summary", None)
+        invalidate_compaction_on_edit(session, index)
         return session if self.save(session) else None
 
     @_locked
     def edit_user_message(self, session_id, index, content):
         """编辑与截断在一次事务中完成，不覆盖同时追加的核查报告。"""
+        from core.harness.compaction import invalidate_compaction_on_edit
+
         session = self.load(session_id)
         msgs = (session or {}).get("messages") or []
         if not session or not 0 <= index < len(msgs) or msgs[index].get("role") != "user":
@@ -601,6 +603,98 @@ class SessionStore:
         session.pop("handoff_summary", None)
         if index == 0:
             session["title"] = self.derive_title(content)
+        invalidate_compaction_on_edit(session, index)
+        return session if self.save(session) else None
+
+    @_locked
+    def acquire_compaction_lock(
+        self,
+        session_id: str,
+        *,
+        stale_seconds: float = 180.0,
+    ) -> tuple[bool, Optional[Dict[str, Any]], str]:
+        """获取会话压缩锁；已过期遗留锁会自动回收。"""
+        from datetime import timezone
+        from core.harness.compaction import is_lock_active, normalize_compaction_state
+
+        session = self.load(session_id)
+        if session is None:
+            return False, None, "会话不存在"
+        state = normalize_compaction_state(session.get("compaction"))
+        if is_lock_active(state, stale_seconds=stale_seconds):
+            return False, session, "当前会话正在压缩上下文，请稍候"
+        state["status"] = "running"
+        state["lock_started_at"] = datetime.now(timezone.utc).isoformat()
+        session["compaction"] = state
+        if not self.save(session):
+            return False, session, "无法写入压缩锁状态"
+        return True, session, ""
+
+    @_locked
+    def commit_compaction(
+        self,
+        session_id: str,
+        checkpoint: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        """提交压缩检查点并释放锁，同时保留原始消息不动。"""
+        from core.harness.compaction import MAX_HISTORY_ENTRIES, normalize_compaction_state
+
+        session = self.load(session_id)
+        if session is None:
+            return None
+        state = normalize_compaction_state(session.get("compaction"))
+        state["status"] = "idle"
+        state["lock_started_at"] = None
+        state["active"] = dict(checkpoint)
+        history = list(state.get("history") or [])
+        history.append({
+            "created_at": checkpoint.get("created_at"),
+            "shadowed_count": checkpoint.get("shadowed_count"),
+            "summary_tokens": checkpoint.get("summary_tokens"),
+            "saved_tokens": checkpoint.get("saved_tokens"),
+            "trigger": checkpoint.get("trigger"),
+            "mode": checkpoint.get("mode"),
+        })
+        state["history"] = history[-MAX_HISTORY_ENTRIES:]
+        session["compaction"] = state
+        session.pop("handoff_summary", None)
+        return session if self.save(session) else None
+
+    @_locked
+    def release_compaction_lock(
+        self,
+        session_id: str,
+        *,
+        error: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """释放压缩锁（异常或无需压缩时清理 running 状态）。"""
+        from core.harness.compaction import normalize_compaction_state
+
+        session = self.load(session_id)
+        if session is None:
+            return None
+        state = normalize_compaction_state(session.get("compaction"))
+        state["status"] = "idle"
+        state["lock_started_at"] = None
+        if error:
+            state["last_error"] = str(error)[:240]
+        session["compaction"] = state
+        return session if self.save(session) else None
+
+    @_locked
+    def clear_compaction(self, session_id: str) -> Optional[Dict[str, Any]]:
+        """恢复完整上下文视图（仅移除 active 检查点，保留历史压缩记录）。"""
+        from core.harness.compaction import normalize_compaction_state
+
+        session = self.load(session_id)
+        if session is None:
+            return None
+        state = normalize_compaction_state(session.get("compaction"))
+        state["status"] = "idle"
+        state["lock_started_at"] = None
+        state["active"] = None
+        session["compaction"] = state
+        session.pop("handoff_summary", None)
         return session if self.save(session) else None
 
     @_locked

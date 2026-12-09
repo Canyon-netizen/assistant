@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {Element} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source = readFileSync(new URL('../js/command-palette.js', import.meta.url), 'utf8');
 const PROJECTS = '/api/research-projects';
 const papersUrl = query => '/api/papers?q=' + encodeURIComponent(query) + '&limit=5';
@@ -110,7 +111,7 @@ function harness({html = topbar, userAgent = mac, readyState = 'loading', answer
     cycleTheme: record('theme'),
     ...apis,
   };
-  const context = vm.createContext({
+  const context = ensureUtilInContext(vm.createContext({
     window, document, AbortController, Date: {now: () => now},
     setTimeout(callback, delay) {
       const id = Symbol();
@@ -123,7 +124,7 @@ function harness({html = topbar, userAgent = mac, readyState = 'loading', answer
       if (answer) return answer(url, signal);
       return response(url === PROJECTS ? {projects: []} : {papers: []});
     },
-  });
+  }));
   vm.runInContext(source, context, {filename: 'command-palette.js'});
   const palette = window.CommandPalette;
   const el = document.getElementById;

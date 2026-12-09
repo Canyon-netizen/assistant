@@ -36,7 +36,7 @@ _SCHEMA = Path(__file__).parent / "schema.sql"
 # ## 为什么必须有
 #
 # 本函数是**全项目共用的中心连接入口**：
-#   夜间任务 `scripts/arxiv_pull.py` · `db/arxiv_source.py`（arXiv 入库）
+#   夜间任务 `scripts/papers/arxiv_pull.py` · `db/arxiv_source.py`（arXiv 入库）
 #   · `db/indexer/incremental.py`（增量入库）· 全部测试夹具 · 几乎所有别处。
 #
 # ⚠ 它原来**只有 Python 默认的 `timeout=5.0`（= busy_timeout 5000ms）**，
@@ -45,12 +45,12 @@ _SCHEMA = Path(__file__).parent / "schema.sql"
 #      「真库 `PRAGMA journal_mode` = **delete，不是 WAL**
 #        ⇒ 写者拿**排他锁**，真的挡读者（WAL 下读者不受影响，这是分水岭）」。
 #      **那句说错了。** 当天实测 `PRAGMA journal_mode` 返回 **`wal`**
-#      （2026-10-12 在 `scripts/backfill_proceedings.py` 与
-#      `scripts/backfill_embeddings.py` 已订正过同样一句，**本文件漏了**）。
+#      （2026-10-12 在 `scripts/papers/backfill_proceedings.py` 与
+#      `scripts/papers/backfill_embeddings.py` 已订正过同样一句，**本文件漏了**）。
 #      ⇒ **「读者被写者挡住」这个机制在 WAL 下不成立**；
 #      ⚖ 但 `busy_timeout` **仍然要留** —— WAL 只放开「读 vs 写」，
 #      ⚖ **写 vs 写照样互斥**（本项目与两个 backfill 脚本同库同写就是这一种）。
-#   ② `scripts/backfill_proceedings.py` 的 `COMMIT_EVERY = 20` + 0.9 秒/篇
+#   ② `scripts/papers/backfill_proceedings.py` 的 `COMMIT_EVERY = 20` + 0.9 秒/篇
 #      ⇒ 每个写事务持锁 **~18 秒**。
 #   ③ 默认 5 秒 < 18 秒 ⇒ **间歇性** `database is locked`
 #      （实测 `doctor.check()` 60 次失败 5 次 = 8.3% —— 不是每次都犯，

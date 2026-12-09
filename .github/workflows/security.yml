@@ -37,6 +37,7 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
+          cache-dependency-path: requirements-app.txt
       - run: |
           python -m pip install --upgrade pip
           pip install safety -r requirements-app.txt

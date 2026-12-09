@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from app.backend.proactive_api import register_proactive_routes
 from app.backend import tasks, daily_papers as daily
 from app.backend.paper_subscriptions import SubscriptionStore
-from skills import arxiv_search
+from skills.research import arxiv_search
 
 BASE = '/api/proactive/task-reminders'
 SCANS = '/api/proactive/paper-scans'

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""`scripts/probe_leg_quality.py` 的**量具契约**（第四十三轮加）。
+"""`scripts/probes/probe_leg_quality.py` 的**量具契约**（第四十三轮加）。
 
 ## 为什么要有这个文件
 
@@ -54,7 +54,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-PROBE = ROOT / "scripts" / "probe_leg_quality.py"
+PROBE = ROOT / "scripts" / "probes" / "probe_leg_quality.py"
 
 
 def _src() -> str:
@@ -105,8 +105,9 @@ def test_探针必须把两把尺子都汇总出来() -> None:
     ⇒ ⇒ 判据能**直接调它**（不许只搜字符串 ⇒ 注释满足不了）
     ⇒ ⇒ 且它的返回值里**必须**有「不可引」那一项。
     """
-    sys.path.insert(0, str(ROOT / "scripts"))
-    import probe_leg_quality as P  # noqa: PLC0415
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from scripts.probes import probe_leg_quality as P  # noqa: PLC0415
 
     assert hasattr(P, "summarize"), (
         "探针没有 `summarize()` 这个纯函数 ⇒ ⇒ 汇总没法被机器读 ⇒ "

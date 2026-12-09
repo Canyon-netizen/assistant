@@ -12,12 +12,7 @@
   const modeOptions = {auto: '自动识别', rss: 'RSS / Atom', html: 'HTML 列表页'};
   const vectorNotes = {partial: '向量化未完成', unavailable: '向量服务不可用', skipped: '未生成向量'};
 
-  function esc(value) {
-    return String(value ?? '').replace(/[&<>"']/g, c => ({
-      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-    }[c]));
-  }
-
+  const esc = value => escapeHtml(value);
   function httpUrl(value) {
     const text = String(value ?? '').trim();
     if (!/^https?:\/\//i.test(text)) return '';

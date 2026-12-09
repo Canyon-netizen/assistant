@@ -2,7 +2,7 @@
 import pytest
 import json
 from pathlib import Path
-from skills.benchmark_runner import (
+from skills.research.benchmark_runner import (
     load_config, validate_config, expand_matrix,
     collect_results, to_markdown, _fmt, _fmt_delta,
 )

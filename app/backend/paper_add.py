@@ -14,7 +14,7 @@ from app.backend.paper_import import _norm_title
 from core.paper_ids import parse_arxiv_id
 from core.pull_state import current_db_path
 from db.arxiv_source import _year_of, fetch_fulltext, ingest_arxiv
-from skills.arxiv_lookup import fetch_by_id, search_title, semantic_candidates
+from skills.research.arxiv_lookup import fetch_by_id, search_title, semantic_candidates
 
 
 @contextmanager
@@ -220,7 +220,11 @@ def commit(body: dict = Body(...)):
 
 
 def register_paper_add_routes(app):
+    from fastapi import Depends
     from app.backend.paper_add_jobs import register_paper_add_job_routes
-    app.add_api_route("/api/paper-add/resolve", resolve, methods=["POST"])
-    app.add_api_route("/api/paper-add/commit", commit, methods=["POST"])
+    from app.backend.security import require_local_origin
+
+    guard = [Depends(require_local_origin)]
+    app.add_api_route("/api/paper-add/resolve", resolve, methods=["POST"], dependencies=guard)
+    app.add_api_route("/api/paper-add/commit", commit, methods=["POST"], dependencies=guard)
     register_paper_add_job_routes(app)

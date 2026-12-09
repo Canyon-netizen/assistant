@@ -17,7 +17,7 @@
 """
 import pytest
 
-from skills.arxiv_search import _rewrite_zh_to_en
+from skills.research.arxiv_search import _rewrite_zh_to_en
 
 
 # —— 主线：LLM 激活向量控制 ——

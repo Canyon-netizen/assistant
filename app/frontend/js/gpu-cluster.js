@@ -12,9 +12,6 @@
   const emptyNode = () => ({
     alias: '', label: '', banned: false, ban_reason: '', notes: '', default_log_path: '', role_hint: '',
   });
-  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[char]);
   const formatMetric = value => Number.isFinite(value) ? String(Number(value.toPrecision(5))) : '—';
   const formatGiBValue = gib => Number.isFinite(gib) ? gib.toFixed(1) : '—';
   const formatGiB = mib => Number.isFinite(mib) ? formatGiBValue(mib / 1024) : '—';

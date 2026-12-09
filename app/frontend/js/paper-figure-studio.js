@@ -51,9 +51,6 @@ Ours,86.6`,
 1500\tOurs\t0.57`,
     },
   };
-  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[char]);
   let active = null;
 
   const chartOptions = [...CHARTS].map(([key, name]) =>

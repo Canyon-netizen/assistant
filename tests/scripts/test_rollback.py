@@ -13,7 +13,7 @@ import sys
 # ⚠ 2026-10-22（清 F811）：下面原本还有第二份 `from pathlib import Path`
 #   （与文件头的第 7 行**完全等价**的重复导入）⇒ 删掉，留头部那份。
 
-SCRIPTS_DIR = Path(__file__).parent.parent.parent / "scripts"
+SCRIPTS_DIR = Path(__file__).parent.parent.parent / "scripts" / "release"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 import rollback

@@ -5,7 +5,6 @@
   const tabs = { tasks: '任务与迁移', adapters: '执行适配器', portable: '便携恢复', architecture: '领域架构' };
   const state = { tab: 'tasks', tasks: [], adapters: [], custom_presets: [], zero_cli_capable: null, architecture: null, errors: {}, updatedAt: null };
   let root, timer, visible = false, revision = 0, refreshing = false, pendingRefresh = null, bundle = null, returnFocus;
-  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const json = value => JSON.stringify(value, null, 2);
   const icon = name => window.RAIcons?.svg?.(name, { size: 18 }) || '';
   const badge = (text, tone = '') => `<span class="mh-badge ${tone}">${escapeHtml(text)}</span>`;

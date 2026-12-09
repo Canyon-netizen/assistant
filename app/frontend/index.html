@@ -48,6 +48,7 @@
   <link rel="stylesheet" href="/static/css/paper-ui.css">
   <link rel="stylesheet" href="/static/css/chat-blocks.css">
   <link rel="stylesheet" href="/static/css/studio-host.css">
+  <link rel="stylesheet" href="/static/css/settings.css">
   <link rel="stylesheet" href="/static/css/research-shell.css">
   <link rel="stylesheet" href="/static/css/reading-workbench.css">
   <link rel="stylesheet" href="/static/css/ideation-workbench.css">
@@ -154,9 +155,9 @@
       <header id="workspace-header" class="workspace-header">
         <nav id="workspace-breadcrumb" class="workspace-breadcrumb" aria-label="当前位置">新对话</nav>
         <div class="workspace-header-actions">
-          <button type="button" class="shell-header-pill" id="workspace-overview-toggle" title="展开或收起工作区" aria-controls="workspace-overview" aria-expanded="false" onclick="window.WorkspaceOverview?.toggle?.()">
+          <button type="button" class="shell-header-pill" id="workspace-overview-toggle" title="展开或收起右侧预览栏 (⌘.)" aria-controls="workspace-overview" aria-expanded="false" onclick="window.WorkspaceOverview?.toggle?.()">
             <svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
-            <span>工作区</span>
+            <span>预览</span>
           </button>
           <details id="workspace-more" class="workspace-more">
             <summary id="workspace-more-toggle" class="shell-header-pill">更多</summary>
@@ -171,7 +172,9 @@
               </div>
               <div class="workspace-more-group" id="workspace-more-tools" role="group" aria-label="工作区工具">
                 <button type="button" id="act-model-config" onclick="openSettings('llm')">模型配置</button>
+                <button type="button" id="act-quota-center" onclick="window.QuotaCommandCenter?.open?.({initialTab:'pools'})">额度管理中心</button>
                 <button type="button" id="act-automations" onclick="window.QuotaCommandCenter?.open?.({initialTab:'schedules'})">定时任务</button>
+                <button type="button" id="act-deliverables-hub" onclick="window.QuotaCommandCenter?.open?.({initialTab:'knowledge'})">全部研究产物</button>
                 <button type="button" id="act-autoresearch" onclick="window.QuotaCommandCenter?.open?.({initialTab:'harvester'})">API 自治与 AutoResearch</button>
                 <button type="button" id="act-feature-modules" onclick="window.FeatureModules?.openSettingsPanel?.()">功能模块</button>
                 <button type="button" onclick="window.WorkspaceOverview?.openDiagnostics?.()">运行详情</button>
@@ -415,11 +418,11 @@
                事件也全在 papers.js 里绑（input / keydown / mouseover），HTML 不挂 onclick。 -->
           <div id="papers-cmd" role="listbox" aria-label="斜杠命令补全">
             <ul id="papers-cmd-list"></ul>
-            <div class="papers-cmd-foot">↑↓ 选择 · Enter/Tab 补全 · Esc 关闭</div>
+            <div class="papers-cmd-foot">↑↓ 选择 · Enter / 点击执行或补全 · Esc 关闭</div>
           </div>
           <textarea
             id="input"
-            placeholder="输入你的问题，或用 / 查找技能"
+            placeholder="输入你的问题，或输入 / 调出工具与技能"
             rows="1"></textarea>
           <div class="composer-footer">
             <div class="left"></div>
@@ -450,9 +453,32 @@
                   <div class="cu-pop-group">
                     <div class="cu-pop-gtitle">会话信息</div>
                     <div class="cu-pop-row"><span>本次会话消息数</span><b id="ctx-pop-msgs">—</b></div>
+                    <div class="cu-pop-row" id="ctx-pop-compacted-row" hidden><span>已折叠历史消息</span><b id="ctx-pop-compacted">—</b></div>
                     <div class="cu-pop-row"><span>已用 tokens</span><b id="ctx-pop-used">—</b></div>
+                    <div class="cu-pop-row" id="ctx-pop-saved-row" hidden><span>压缩节省</span><b id="ctx-pop-saved">—</b></div>
                     <div class="cu-pop-row"><span>剩余 tokens</span><b id="ctx-pop-left">—</b></div>
                     <div class="cu-pop-row"><span>上下文窗口来源</span><b id="ctx-pop-src">—</b></div>
+                  </div>
+
+                  <div class="cu-pop-group" id="ctx-pop-usage-group" hidden>
+                    <div class="cu-pop-gtitle">上轮模型用量</div>
+                    <div class="cu-pop-row"><span>输入 / 输出</span><b id="ctx-pop-last-io">—</b></div>
+                    <div class="cu-pop-row"><span>缓存命中 / 推理</span><b id="ctx-pop-last-cache">—</b></div>
+                  </div>
+
+                  <div class="cu-pop-actions">
+                    <input type="text" class="cu-pop-focus-input" id="ctx-pop-compact-focus"
+                           placeholder="可选：聚焦保留内容（如代码改动/结论）"
+                           aria-label="压缩聚焦说明">
+                    <div class="cu-pop-btn-row">
+                      <button type="button" class="cu-pop-btn cu-pop-btn--primary" id="ctx-pop-compact-btn">
+                        压缩上下文 (/compact)
+                      </button>
+                      <button type="button" class="cu-pop-btn" id="ctx-pop-clear-compact-btn" hidden>
+                        恢复完整上下文
+                      </button>
+                    </div>
+                    <div class="cu-pop-action-status" id="ctx-pop-compact-status" aria-live="polite"></div>
                   </div>
 
                   <div class="cu-pop-group">
@@ -500,11 +526,11 @@
         <button type="button" class="shell-header-pill" id="kb-focus-open-folder" hidden>打开文件夹</button>
       </dialog>
     </main>
-    <aside id="workspace-overview" class="workspace-overview" aria-label="工作区" tabindex="-1" hidden>
+    <aside id="workspace-overview" class="workspace-overview" aria-label="右侧预览栏" tabindex="-1" hidden>
       <div class="wo-header">
-        <span class="wo-title">工作区</span>
-        <button type="button" class="shell-icon-btn" title="刷新概览" aria-label="刷新概览" onclick="window.WorkspaceOverview?.refresh?.()"><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v5h-5"/><path d="M4 18v-5h5"/><path d="M19.2 11A7.5 7.5 0 0 0 6.5 6.8L4 9.2M4.8 13a7.5 7.5 0 0 0 12.7 4.2l2.5-2.4"/></svg></button>
-        <button type="button" class="shell-icon-btn" title="收起概览" aria-label="收起概览" onclick="window.WorkspaceOverview?.toggle?.(false)"><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+        <span class="wo-title">预览</span>
+        <button type="button" class="shell-icon-btn" title="刷新边栏" aria-label="刷新边栏" onclick="window.WorkspaceOverview?.refresh?.()"><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v5h-5"/><path d="M4 18v-5h5"/><path d="M19.2 11A7.5 7.5 0 0 0 6.5 6.8L4 9.2M4.8 13a7.5 7.5 0 0 0 12.7 4.2l2.5-2.4"/></svg></button>
+        <button type="button" class="shell-icon-btn" title="收起预览" aria-label="收起预览" onclick="window.WorkspaceOverview?.toggle?.(false)"><svg class="ra-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
       </div>
 
       <details class="wo-section wo-tools">
@@ -593,7 +619,7 @@
             <div><dt>已索引文档</dt><dd id="stat-docs">—</dd></div>
             <div><dt>可调用技能</dt><dd id="stat-skill">—</dd></div>
           </dl>
-          <button type="button" class="status-item status-version" id="status-version" title="软件版本与自动更新设置" onclick="openSettings('about')">v1.3.0</button>
+          <button type="button" class="status-item status-version" id="status-version" title="软件版本与自动更新设置" onclick="openSettings('about')">v2.0.0</button>
         </footer>
       </details>
     </aside>
@@ -638,8 +664,8 @@
          chat-sidebar  —— 带 id="history-list"，与本页 #history-list 冲突，
                           挂上来后 loadHistoryPanel() 会写进侧边栏那个节点，
                           历史面板永远是空的。
-         monitor-panel / chat-main / chat-search / settings-general / settings-llm
-                      —— 上一代界面（cm-*）或与已挂的 settings 族重复。
+         monitor-panel / chat-main / chat-search
+                      —— 上一代界面（cm-*），已由当前内联聊天区替代。
 
      已挂上（2026-10-02 补）：
          onboarding    —— **产品唯一的论文导入入口**。不挂它，用户就**没有任何
@@ -659,9 +685,9 @@
   <script>
     window.RA_MOUNT_ONLY = ['onboarding', 'settings', 'settings-shortcuts', 'model-manager', 'personal-memory', 'profile-select'];
   </script>
+  <script src="/static/js/util.js" defer></script>
   <script src="/static/js/assembler.js" defer></script>
 
-  <script src="/static/js/util.js" defer></script>
   <script src="/static/js/icon-system.js" defer></script>
   <script src="/static/js/shell-registry.js" defer></script>
   <script src="/static/js/module-catalog.js" defer></script>
@@ -680,6 +706,7 @@
   <script src="/static/js/generation-failure.js" defer></script>
   <script src="/static/js/generation-provenance.js" defer></script>
   <script src="/static/js/llm-runtime.js" defer></script>
+  <script src="/static/js/chat-trace.js" defer></script>
   <script src="/static/js/chat.js" defer></script>
   <script src="/static/js/designer-client.js" defer></script>
   <script src="/static/js/workflow-graph.js" defer></script>
@@ -749,6 +776,8 @@
   <script src="/static/js/feature-modules.js" defer></script>
   <script src="/static/js/agent-permissions.js" defer></script>
   <script src="/static/js/project-workspace-v2.js" defer></script>
+  <script src="/static/js/dsh-scenarios.js" defer></script>
+  <script src="/static/js/dsh-inspector.js" defer></script>
   <script src="/static/js/brainstorm-canvas.js" defer></script>
   <script src="/static/js/conversation-map.js" defer></script>
   <script src="/static/js/onboarding.js" defer></script>
@@ -756,13 +785,6 @@
   <script src="/static/js/quick-guide.js" defer></script>
   <script src="/static/js/app.js" defer></script>
   <script>
-    // 工具
-    function escapeHtml(s) {
-      return String(s || '').replace(/[&<>"']/g, c => ({
-        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-      }[c]));
-    }
-
     // 快捷切换在白天与黑夜间往返。
     function cycleTheme() {
       if (window.Appearance?.toggleDayNight) return window.Appearance.toggleDayNight();

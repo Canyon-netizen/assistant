@@ -28,7 +28,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from skills import arxiv_search as ax
+from skills.research import arxiv_search as ax
 
 # 真实实现的引用，供下面几例手动 patch / 还原用。
 # 必须在用到它之前定义 —— 靠 fixture 的话，这些用例就不该直接改模块全局。
@@ -170,7 +170,7 @@ def test_query_2(fake_arxiv):
 
 def test_case_010():
     """这是本功能最要紧的一条：改写了就得说出来。"""
-    import skills.arxiv_search as m
+    import skills.research.arxiv_search as m
     orig = m._fetch_with_retry
     calls = []
 
@@ -192,7 +192,7 @@ def test_case_010():
 
 
 def test_case_011():
-    import skills.arxiv_search as m
+    import skills.research.arxiv_search as m
     calls = []
 
     def _fake(url, timeout=None, retries=None):

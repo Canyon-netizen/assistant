@@ -809,10 +809,6 @@ def create_app():
         #
         #   幂等：`apply_embed_url_env` 用 `setdefault`，重复调用无副作用。
         #   失败不阻断启动 —— 与下面「降级探测失败不许阻断启动」同一态度。
-        #   ⚠ 用 print 而不是 logging：本文件**模块级没有 import logging**
-        #     （邻近几处都是在函数体里现 import 的），
-        #     在 except 里写 `logging.getLogger` 会抛 NameError
-        #     **把真正的异常盖掉**。
         try:
             from app.backend.config import apply_embed_url_env
             _embed_url_now = apply_embed_url_env()
@@ -833,21 +829,19 @@ def create_app():
             from app.backend.monitor import get_monitor
             get_monitor().log("INFO", "应用启动（后端就绪）")
         except Exception as _exc:
-            logger.debug("Ignored error in app/backend/server.py:557: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
 
         # 启动 C8 主动能力调度器
         try:
             from workflows.history import RunHistory
             await asyncio.to_thread(RunHistory().recover_interrupted)
         except Exception as exc:
-            import logging
-            logging.getLogger(__name__).warning("工作流中断恢复不可用：%s: %s", type(exc).__name__, exc)
+            logger.warning("工作流中断恢复不可用：%s: %s", type(exc).__name__, exc)
         try:
             from app.backend.proactive_scheduler import run_c8_scheduler
             scheduler_task = asyncio.create_task(run_c8_scheduler())
         except Exception as e:
-            import logging
-            logging.getLogger(__name__).warning("Failed to start C8 scheduler: %s", e)
+            logger.warning("Failed to start C8 scheduler: %s", e)
             scheduler_task = None
 
         # 本地报告独立运行，论文网络扫描不能延迟日/周归档。
@@ -917,9 +911,7 @@ def create_app():
             from app.backend.degradation import background_probe
             background_probe()
         except Exception as e:
-            import logging
-            logging.getLogger(__name__).warning(
-                "降级探测线程未启动（不影响主功能）: %s", e)
+            logger.warning("降级探测线程未启动（不影响主功能）: %s", e)
 
         # 记录启动完成
         record_startup("backend_ready", (time_module.time() - startup_start) * 1000)
@@ -999,7 +991,7 @@ def create_app():
             from app.backend.monitor import get_monitor
             get_monitor()._save()
         except Exception as _exc:
-            logger.debug("Ignored error in app/backend/server.py:693: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
         log_startup_stage("backend", "success", "后端服务停止")
 
     from fastapi import Depends
@@ -1443,7 +1435,7 @@ def create_app():
             "memories_state": memories_state,
             # 非空即有话要说：故障给原因，no_db 给可执行的下一步。
             "papers_error": papers_error or (
-                "本地论文库不存在（%s），先导入：python3 scripts/ingest_dpr.py "
+                "本地论文库不存在（%s），先导入：python3 scripts/papers/ingest_dpr.py "
                 "--db \"%s\"" % (_papers_db_hint(), _papers_db_hint())
                 if papers_state == "no_db" else ""),
             "memories_error": memories_error,

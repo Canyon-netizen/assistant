@@ -7,7 +7,7 @@
 中途得出两个**都错**的结论：
 
 1. 「代码硬编码 `http://`，arXiv 转 HTTPS 后静默 301」
-   ⇒ **假的**。生产代码（`skills/arxiv_search.py:18`）本来就是 https。
+   ⇒ **假的**。生产代码（`skills/research/arxiv_search.py:18`）本来就是 https。
       用 http 的是**我自己的 curl 探针**，而 curl **不跟随 301** ——
       于是我测出「连 `all:electron` 都是 0 条」这个假象，
       还差点据此去改一行根本没坏的代码。
@@ -45,7 +45,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from skills.arxiv_daily import fetch_new_detailed, queries_of  # noqa: E402
+from skills.research.arxiv_daily import fetch_new_detailed, queries_of  # noqa: E402
 
 SUB = {"keywords": 'abs:"activation steering"', "max_results": 50}
 

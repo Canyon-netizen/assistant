@@ -24,6 +24,7 @@ from time import monotonic
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urljoin, urlsplit
 
 import db
+from core.io_utils import atomic_write_bytes as _atomic_text
 from core.pull_state import current_db_path
 
 DEFAULT_BLOG_SOURCES = [
@@ -640,17 +641,6 @@ def _insert_article(conn, pid, url, venue, source_name, article, txt_path, piece
         if not is_reference_section(section):
             eligible.append((cid, piece))
     return eligible
-
-
-def _atomic_text(path: Path, content: bytes) -> None:
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-        staged = Path(stream.name)
-        try:
-            stream.write(content)
-            stream.close()
-            staged.replace(path)
-        finally:
-            staged.unlink(missing_ok=True)
 
 
 def _store_article(conn, pid, url, venue, source_name, article, txt_path, pieces):

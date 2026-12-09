@@ -3,7 +3,7 @@
 
 ## 抓到的现场
 
-`scripts/arxiv_pull.py` 在 22:53 与 22:57 两次报：
+`scripts/papers/arxiv_pull.py` 在 22:53 与 22:57 两次报：
 
     ⚠ 检索式 'retrieval augmented generation' 失败：RuntimeError:
       arXiv 请求失败：共尝试 3 次…最后一次错误 **TimeoutError**:
@@ -49,8 +49,8 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-import skills.arxiv_daily as AD                                    # noqa: E402
-import skills.arxiv_search as AS                                   # noqa: E402
+import skills.research.arxiv_daily as AD                                    # noqa: E402
+import skills.research.arxiv_search as AS                                   # noqa: E402
 
 
 def _sub(n=8):
@@ -625,7 +625,7 @@ def test_y11_纯超时仍然不许喊限流(monkeypatch):
 
     ⚠ 这一条不许被「统一都抛 `RateLimitedError`」那种改法带走：
     真断网时让人「等窗口」是**相反的处方**
-    （见 `skills/arxiv_search.py:100-102` 的反射守卫）。
+    （见 `skills/research/arxiv_search.py:100-102` 的反射守卫）。
     少了它，y10 可以靠「一律喊限流」骗绿。"""
     seq = [TimeoutError("t")] * 3
 

@@ -620,6 +620,23 @@ class MiniMaxACPPool:
                 text.append(event.get("text", ""))
                 thinking.append(event.get("thinking", ""))
 
+    def invalidate_session(self, session_key: str) -> bool:
+        """在上下文压缩或恢复时关闭对应粘性 ACP 会话，避免旧上下文残留。"""
+        key = str(session_key or "").strip()
+        if not key:
+            return False
+        closed_any = False
+        with self._condition:
+            for worker in list(self._workers):
+                if getattr(worker, "_sticky_key", "") == key and getattr(worker, "_sticky_sid", ""):
+                    if worker in self._idle:
+                        worker._close_sticky()
+                        closed_any = True
+                    else:
+                        worker.failed.set()
+                        closed_any = True
+        return closed_any
+
     def close(self):
         with self._condition:
             self._closed = True
@@ -637,6 +654,11 @@ atexit.register(_POOL.close)
 
 def get_minimax_acp_pool():
     return _POOL
+
+
+def invalidate_minimax_acp_session(session_key: str) -> bool:
+    """重置指定 session_key 的 MiniMax ACP 粘性会话。"""
+    return _POOL.invalidate_session(session_key)
 
 
 def prompt_stream(binary, prompt, *, session_key: str = "", **kwargs):

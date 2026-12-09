@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Element,walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const components=['paper-card','paper-feedback'].map(name=>readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8')).join('\n');
 const source=readFileSync(process.env.PAPER_SCANS_CLIENT_SOURCE || new URL('../js/proactive-client.js',import.meta.url),'utf8');
 const SCAN_URL='/api/proactive/paper-scans', SUB='/api/proactive/paper-subscriptions';
@@ -34,7 +35,7 @@ async function harness(handler){
   const win={setInterval:()=>1};
   const context={window:win,document:doc,fetch,console,AbortController,crypto:{randomUUID:()=> (++token).toString(16).padStart(32,'0')},
     setTimeout:(fn,ms)=>{const id=++nextTimer;timers.set(id,{fn,ms});return id;},clearTimeout:id=>timers.delete(id)};
-  vm.runInNewContext(components+source,context);await doc.emit('DOMContentLoaded');
+  vm.runInContext(components+source, ensureUtilInContext(context));await doc.emit('DOMContentLoaded');
   await win.ProactiveClient.switchTab('papers');await settle();
   return {doc,api:win.ProactiveClient,requests,timers,el:id=>doc.getElementById(id),
     button:action=>doc.querySelectorAll('[data-pro-scan-action]').find(b=>b.dataset.proScanAction===action),

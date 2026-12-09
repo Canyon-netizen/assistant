@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {Element,walk} from './helpers/workflow-dom.mjs';
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const source=readFileSync(process.env.TASK_WORKFLOW_CLIENT_SOURCE||new URL('../js/workflow-client.js',import.meta.url),'utf8');
 const TID='a'.repeat(32),SHA='b'.repeat(64),LIT='c'.repeat(64);
 const task={id:TID,title:'核对批准时材料',source:null,source_status:'none',plan_status:'available',plan_context:{
@@ -31,8 +32,8 @@ async function harness({legacy=false,plain=false}={}){
     }
     throw Error('未提供响应 '+url);
   };
-  const ctx=vm.createContext({window,document:doc,console,fetch,crypto:window.crypto,CSS:{escape:s=>s},AbortController,
-    setTimeout:fn=>{queueMicrotask(fn);return 1;},clearTimeout(){},setInterval:()=>1,clearInterval(){}});
+  const ctx=ensureUtilInContext(vm.createContext({window,document:doc,console,fetch,crypto:window.crypto,CSS:{escape:s=>s},AbortController,
+    setTimeout:fn=>{queueMicrotask(fn);return 1;},clearTimeout(){},setInterval:()=>1,clearInterval(){}}));
   vm.runInContext(source,ctx);await doc.emit('DOMContentLoaded');await window.WorkflowClient.refresh();
   return {doc,list,window,requests};
 }

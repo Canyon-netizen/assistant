@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import './helpers/mini-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const read = file => readFileSync(new URL(file, import.meta.url), 'utf8');
 const script = read('../js/im-bot-settings.js');
 const api = '/api/im-bot';
@@ -107,7 +108,7 @@ function harness(fetcher, { pushControls = false, watchVisibility = false } = {}
     },
   };
   window.window = window;
-  vm.runInNewContext(script, window);
+  vm.runInContext(script, ensureUtilInContext(window));
   const emit = (handlers, target, fields = {}) => handlers.forEach(handler => handler({ target, preventDefault() {}, ...fields }));
   return {
     ui: window.IMBotSettings, calls, host, form, byId,
@@ -158,11 +159,12 @@ const readResponse = (path, { state = initial, configuration = config, events = 
 
 test('设置标签、可搜索面板和延迟脚本按要求装配，交付文件使用 LF', () => {
   const settings = read('../components/settings.html');
+  const settingsCss = read('../css/settings.css');
   assert.match(settings, /data-tab="im-bot">IM 机器人<\/button>\s*<button class="tab" data-tab="shortcuts"/);
   assert.match(settings, /class="settings-pane tab-panel" id="tab-im-bot">\s*<div id="im-bot-settings-root">/);
-  assert.match(settings, /--focus-ring/);
+  assert.match(settingsCss, /--focus-ring/);
   assert.match(read('../index.html'), /code-workbench\.js" defer><\/script>\s*<script src="\/static\/js\/im-bot-settings\.js" defer><\/script>/);
-  for (const name of ['../components/settings.html', '../index.html', '../js/im-bot-settings.js', './m13_im_bot_settings.test.mjs']) {
+  for (const name of ['../components/settings.html', '../css/settings.css', '../index.html', '../js/im-bot-settings.js', './m13_im_bot_settings.test.mjs']) {
     assert.ok(!readFileSync(new URL(name, import.meta.url)).includes(0x0d), name);
   }
 });
@@ -231,7 +233,7 @@ test('用设置搜索重算实际挂载的卡片，组合查询保持飞书命�
   const { document } = MiniDom.makeDocument([content, panel]);
   const window = { document, console };
   window.window = window;
-  vm.runInNewContext(read('../js/settings-search.js'), window);
+  vm.runInContext(read('../js/settings-search.js'), ensureUtilInContext(window));
   window.applySettingsSearch('IM 机器人 App Secret');
   assert.ok(panel.classList.contains('active'));
   assert.notEqual(panel.getAttribute('data-search-hidden'), 'true');

@@ -35,7 +35,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from scripts.extract_latex_source import fetch_eprint  # noqa: E402
+from scripts.papers.extract_latex_source import fetch_eprint  # noqa: E402
 
 # 一个不至于让正文超过 socket 缓冲的体积
 PAYLOAD = b"x" * (400 * 1024)
@@ -74,7 +74,7 @@ def _serve(delay: float):
 
 def _fetch_local(port: int, timeout: int, total_budget: float):
     """把 `fetch_eprint` 的请求指到本地服务器（只换 URL，不换逻辑）。"""
-    import scripts.extract_latex_source as mod
+    import scripts.papers.extract_latex_source as mod
     orig = mod.urllib.request.urlopen
     real = orig
 
@@ -167,7 +167,7 @@ def test_单次socket超时单独存在时不能替代总时限():
 
 def test_体积上限会拦下超大包():
     """超过 `_MAX_BYTES` 的包必须被拦，且原因要说清是超限。"""
-    import scripts.extract_latex_source as mod
+    import scripts.papers.extract_latex_source as mod
     old_max = mod._MAX_BYTES
     mod._MAX_BYTES = 4096                  # 远小于 PAYLOAD
     srv, port = _serve(delay=0.0)
@@ -187,7 +187,7 @@ def test_总时限默认值有界且能量出全库上界():
     因为它们全都显式传 `total_budget`。
     ⇒ 这条专门钉住默认值，并给出「全库最坏要多久」这个可决策的数字。
     """
-    from scripts.extract_latex_source import build_parser
+    from scripts.papers.extract_latex_source import build_parser
     a = build_parser().parse_args([])
     assert 0 < a.total_budget <= 120.0, (
         "默认总时限 %.0fs 过宽：全库 834 篇串行跑的最坏情况是 %.1f 小时"
@@ -201,7 +201,7 @@ def test_总时限默认值大于单次socket超时是有意的():
     若 `total_budget <= timeout`，那么一次卡死的 socket 操作就能吃掉
     整篇的总预算 ⇒ 后者等于没生效。
     """
-    from scripts.extract_latex_source import build_parser
+    from scripts.papers.extract_latex_source import build_parser
     a = build_parser().parse_args([])
     assert a.total_budget > a.timeout, (
         "总时限 %.0fs 不大于单次 socket 超时 %.0fs ⇒ 后者形同虚设"

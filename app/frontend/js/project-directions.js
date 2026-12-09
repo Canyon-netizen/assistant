@@ -4,7 +4,7 @@
   const SOURCES={user:'手动',ai:'助手起草',migrated:'从旧订阅迁入'};
   const STATES={active:'生效',superseded:'被取代',draft:'草稿',generating:'起草中',failed:'失败',cancelled:'已取消'};
   const stores=new Map();let current=null;
-  const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const esc = value => escapeHtml(value);
   const size=s=>Array.from(s).length;
   const url=pid=>'/api/research-projects/'+pid+'/directions';
   const blank=()=>({tag:'',description:'',categories:'',lanes:[''],exclude:''});

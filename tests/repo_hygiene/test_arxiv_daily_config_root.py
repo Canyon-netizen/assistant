@@ -47,7 +47,7 @@ def ad(tmp_path, monkeypatch):
     """每次重新导入，确保模块级状态不跨用例泄漏。"""
     monkeypatch.delenv("ARXIV_DAILY_CONFIG", raising=False)
     monkeypatch.setenv("ASSISTANT_DATA_DIR", str(tmp_path / "data"))
-    import skills.arxiv_daily as m
+    import skills.research.arxiv_daily as m
     return importlib.reload(m)
 
 

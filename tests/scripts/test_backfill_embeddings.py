@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""`scripts/backfill_embeddings.py` 的判据。
+"""`scripts/papers/backfill_embeddings.py` 的判据。
 
 ## 为什么要有这个文件
 
@@ -39,7 +39,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-SCRIPT = ROOT / "scripts" / "backfill_embeddings.py"
+SCRIPT = ROOT / "scripts" / "papers" / "backfill_embeddings.py"
 DIM = 16
 
 
@@ -406,7 +406,7 @@ def _bf_module():
     # ⚠ 2026-10-22（清 F811）：模块级已有 `import importlib.util`（第 27 行），
     #   这里再 import 一次是**完全等价**的重复 ⇒ 删掉函数内这次。
     spec = importlib.util.spec_from_file_location(
-        "_bf_k", str(ROOT / "scripts" / "backfill_embeddings.py"))
+        "_bf_k", str(ROOT / "scripts" / "papers" / "backfill_embeddings.py"))
     m = importlib.util.module_from_spec(spec)
     sys.modules["_bf_k"] = m
     spec.loader.exec_module(m)

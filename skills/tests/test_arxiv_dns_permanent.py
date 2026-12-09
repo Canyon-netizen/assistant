@@ -3,7 +3,7 @@ r"""arxiv_search：域名解析不通不许被当成「网络抖动」重试。
 这个文件守的是什么
 ------------------
 
-`skills/arxiv_search.py` 的 `_is_retryable` 原来只判两件事：
+`skills/research/arxiv_search.py` 的 `_is_retryable` 原来只判两件事：
 `HTTPError` 看状态码、其余 `URLError` 一律可重试。于是**域名解析失败**
 也被算进「等一会就会好」那一类。
 
@@ -58,8 +58,8 @@ from unittest.mock import patch
 
 import pytest
 
-from skills import arxiv_search as mod
-from skills.arxiv_search import (
+from skills.research import arxiv_search as mod
+from skills.research.arxiv_search import (
     RETRYABLE_DNS_ERRNOS,
     _dispatch,
     _dns_errno,
@@ -337,15 +337,15 @@ class TestNoCollateral:
 
 class TestTheGuardItself:
     def test_被测函数是生产实现不是副本(self):
-        """这条文件守的是 `skills/arxiv_search.py` 里的那几个函数。
+        """这条文件守的是 `skills/research/arxiv_search.py` 里的那几个函数。
 
         如果哪天有人把判据改成 import 一个测试目录里的副本，
         测的就是「副本和自己一致」，生产代码坏了照样全绿。
         """
-        assert _is_retryable.__module__ == "skills.arxiv_search"
-        assert _is_permanent_dns_failure.__module__ == "skills.arxiv_search"
-        assert _dns_errno.__module__ == "skills.arxiv_search"
-        assert _fetch_with_retry.__module__ == "skills.arxiv_search"
+        assert _is_retryable.__module__ == "skills.research.arxiv_search"
+        assert _is_permanent_dns_failure.__module__ == "skills.research.arxiv_search"
+        assert _dns_errno.__module__ == "skills.research.arxiv_search"
+        assert _fetch_with_retry.__module__ == "skills.research.arxiv_search"
 
     def test_两个跳过分支各有各的判据(self):
         """`RETRYABLE_DNS_ERRNOS` 里的每一项都要真的让 `_is_retryable` 变 True。

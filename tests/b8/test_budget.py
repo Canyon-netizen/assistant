@@ -1,6 +1,6 @@
 """Tests for budget skill."""
 import pytest
-from skills import budget
+from skills.finance import budget
 
 
 class TestCreatePlan:

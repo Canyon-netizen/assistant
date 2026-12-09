@@ -25,6 +25,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
+from core.time_utils import utc_now_iso as _now
 
 from app.backend.cli_agents_api import RunAgentTaskRequest
 from app.backend.security import require_local_origin
@@ -95,10 +96,6 @@ class _AgentHubRoute(APIRoute):
                 raise HTTPException(422, details) from exc
 
         return handle
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _excerpt(value: str, max_bytes: int = _OUTPUT_LIMIT) -> str:

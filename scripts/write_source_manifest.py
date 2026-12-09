@@ -67,9 +67,9 @@ PYZ 归档是 zlib 压缩的，明文字符串不在裸二进制里。
 ⚖⚠⚠⚠ **而 spec 里 `hidden_imports` 的过滤规则**（`test_*` 前缀 / `*_test` 后缀）
 **不是真相** —— 实测这三个文件**都在 PYZ 里**：
 
-    skills/test_runner.py            （test_ 前缀）
+    skills/code/test_runner.py            （test_ 前缀）
     skills/skill_builder/test_runner.py
-    skills/regex_test.py             （_test 后缀）
+    skills/code/regex_test.py             （_test 后缀）
 
 ⇒ 原因：`hidden_imports` 只是**补充**，PyInstaller 的**静态 import 分析**
 照样会把它们收进来 ⇒ ⇒ 所以口径里**不抄**这两条过滤。
@@ -146,7 +146,7 @@ _SPEC_LITERAL_NAMES = (
 
 #: 包根下的目录名命中这两个 ⇒ 该目录**不进 PYZ**（实测 211 个文件，PYZ 里 0 个）。
 #: ⚠ 与之相对：`test_*` 前缀 / `*_test` 后缀**不在这里** ——
-#:   实测 `skills/test_runner.py` 与 `skills/regex_test.py` **都在 PYZ 里**
+#:   实测 `skills/code/test_runner.py` 与 `skills/code/regex_test.py` **都在 PYZ 里**
 #:   （静态 import 分析绕过了 spec 的 `hidden_imports` 过滤）。
 _MODULE_EXCLUDED_DIR_NAMES = frozenset({"tests", "test"})
 

@@ -51,7 +51,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from skills.paper_summarizer import (  # noqa: E402
+from skills.research.paper_summarizer import (  # noqa: E402
     _extract_authors_title,
     _looks_like_license_line,
     _looks_like_title_line,

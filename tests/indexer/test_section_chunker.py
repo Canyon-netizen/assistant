@@ -304,7 +304,7 @@ class TestCoreSections:
 # （`chunk_text` **兜底路**）里，而生产主路径
 # `chunk_by_section → iter_by_heading → heading_spans` **从不调它**。
 # ⇒ 真库里 628 种 / 2810 块脏小节名是**当前代码自己产出的**：
-#   `scripts/rebuild_sections.py` 的 dry-run 实测
+#   `scripts/papers/rebuild_sections.py` 的 dry-run 实测
 #   `正文块 51121 → 51121 · 小节名 11115 → 11115 · 闸判脏 1161 → 1161`，
 #   **逐个数字相同 ⇒ 重建是空操作**，只有把闸挂到主路径上才清得掉。
 
@@ -404,7 +404,7 @@ class TestControlCharSectionName:
 
 class TestConvergence:
     def test_paper_summarizer用同一份正则(self):
-        import skills.paper_summarizer as PS
+        import skills.research.paper_summarizer as PS
         assert PS.SECTION_RE is S.SECTION_RE, "paper_summarizer 拷贝了一份正则"
         assert PS.SECTION_PATTERNS is S.SECTION_PATTERNS
         assert PS._split_sections is S.split_sections

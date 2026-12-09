@@ -41,7 +41,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from skills import github_search as gs  # noqa: E402
+from skills.research import github_search as gs  # noqa: E402
 from workflows.engine import _classify_result, evaluate_acceptance  # noqa: E402
 
 TEMPLATE = ROOT / "workflows" / "templates" / "repro_bench.yaml"
@@ -62,7 +62,7 @@ def report_prompt(spec) -> str:
     return next(s for s in spec["steps"] if s["id"] == "report")["prompt"]
 
 
-# github_search.run 的三种**真实**返回形状（照抄 skills/github_search.py 的返回值，
+# github_search.run 的三种**真实**返回形状（照抄 skills/research/github_search.py 的返回值，
 # 不是另编一份 —— 另编一份就测不到「这个形状里恰好没有 error 键」这件事）
 FOUND = {
     "total": 2,

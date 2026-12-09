@@ -20,9 +20,6 @@
   const PROJECT_API = '/api/research-projects';
   const subscribers = new Set();
   const boundTrees = new WeakSet();
-  const escapeHtml = value => value.replace(/[&<>"']/g, char => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[char]);
   const validId = id => typeof id === 'string' && id.length === 32 && /^[0-9a-f]+$/i.test(id);
   const validProject = project => project && validId(project.id) &&
     typeof project.title === 'string' && typeof project.stage === 'string' &&

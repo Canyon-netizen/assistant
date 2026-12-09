@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {Element, walk} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 
 Element.prototype.contains = function (node) { return this === node || walk(this).includes(node); };
@@ -36,12 +37,12 @@ function harness({fetch, loadPaperStudio = false} = {}) {
   const calls = [];
   const window = new Element('window');
   window.navigator = {userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)'};
-  const context = vm.createContext({
+  const context = ensureUtilInContext(vm.createContext({
     window, document, AbortController, setTimeout, clearTimeout,
     fetch: fetch ?? (async url => {
       return {ok: true, json: async () => url === '/api/cli-agents/status' ? {agents: []} : {}};
     }),
-  });
+  }));
   const scripts = ['agent-hub', 'command-palette'];
   if (loadPaperStudio) scripts.push('paper-studio');
   for (const name of scripts) {

@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from skills import latex_compile
-from skills.latex_compile import (
+from skills.research import latex_compile
+from skills.research.latex_compile import (
     compile_project,
     scaffold_chapter,
     run,

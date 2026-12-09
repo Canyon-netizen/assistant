@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""`scripts/rebuild_sections.py` 的判据。
+"""`scripts/papers/rebuild_sections.py` 的判据。
 
 ## 为什么这个文件存在：一条**真的**事故（2026-10-05）
 
@@ -35,7 +35,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-SCRIPT = ROOT / "scripts" / "rebuild_sections.py"
+SCRIPT = ROOT / "scripts" / "papers" / "rebuild_sections.py"
 
 
 def _load():

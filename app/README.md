@@ -259,7 +259,7 @@ User ID:      my_user
 1. 在 `skills/` 目录下添加 `.py` + `.yaml` 文件
 2. 重启 app，新 skill 会自动出现在侧栏
 
-参考示例：`skills/arxiv_search.py` + `skills/arxiv_search.yaml`
+参考示例：`skills/research/arxiv_search.py` + `skills/research/arxiv_search.yaml`
 
 ---
 

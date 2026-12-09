@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from skills.web_scrape import (
+from skills.network.web_scrape import (
     WebScrapeInput, WebScrapeOutput,
     html_to_text, html_to_markdown, _fallback_text,
     _fetch_static, run, to_dict, from_dict,
@@ -64,14 +64,14 @@ class TestRun:
     def test_returns_web_scrape_output(self, monkeypatch):
         # Mock the network call so test doesn't depend on external connectivity
         monkeypatch.setattr(
-            "skills.web_scrape._fetch_static",
+            "skills.network.web_scrape._fetch_static",
             lambda url, timeout_ms: {
                 "status": 200, "final_url": url,
                 "html": "<html><body><p>Test content here for scraping</p></body></html>",
             },
         )
         monkeypatch.setattr(
-            "skills.web_scrape.html_to_text",
+            "skills.network.web_scrape.html_to_text",
             lambda html, extract_main=True: "Test content here for scraping",
         )
         inp = WebScrapeInput(url="https://example.com", return_format="text", timeout_ms=5000)

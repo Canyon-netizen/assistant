@@ -1,4 +1,4 @@
-"""补 `local_txt` 声明的回填脚本判据（2026-10-07）。
+r"""补 `local_txt` 声明的回填脚本判据（2026-10-07）。
 
 ## 要防的是什么
 
@@ -46,7 +46,7 @@ if str(ROOT) not in sys.path:
 def _load():
     """按文件路径加载脚本（它不在包里，`import scripts.x` 不可靠）。"""
     spec = importlib.util.spec_from_file_location(
-        "backfill_local_txt_decl", ROOT / "scripts" / "backfill_local_txt_decl.py")
+        "backfill_local_txt_decl", ROOT / "scripts" / "papers" / "backfill_local_txt_decl.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod

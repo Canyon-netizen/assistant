@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from skills.hn_monitor import (
+from skills.network.hn_monitor import (
     _normalize, _get_json,
     HNMonitorInput, HNMonitorOutput,
     run, to_dict, from_dict,

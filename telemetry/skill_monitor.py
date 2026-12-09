@@ -93,7 +93,7 @@ class SkillMonitor:
                     self._records = self._records[-self._max_records :]
         except Exception as _exc:
             # 监控失败不应影响业务
-            logger.debug("Ignored error in telemetry/skill_monitor.py:92: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
 
     def get_stats(self, name: str) -> Dict[str, Any]:
         """获取单个 skill 的统计信息。

@@ -3,7 +3,7 @@
 
 ## 这组判据在防什么（2026-10-12 实测事故）
 
-`scripts/backfill_embeddings.py::_truncation_report` 曾用
+`scripts/papers/backfill_embeddings.py::_truncation_report` 曾用
 `_rejected_rung(clipped_at)` 返回「被后端拒收的更长档」当分界线。
 实测本轮 `clipped_at=8000`（**不降级**）时它返回 `None`，
 于是报告打出：
@@ -40,7 +40,7 @@ import pytest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
-from scripts.backfill_embeddings import _truncation_report  # noqa: E402
+from scripts.papers.backfill_embeddings import _truncation_report  # noqa: E402
 
 
 # ─────────────────────────── fixture：独立小库，绝不碰真库 ───────────────

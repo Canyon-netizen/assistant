@@ -14,7 +14,7 @@ from app.backend.research_projects import ProjectStore
 from app.backend.project_directions import DirectionStore
 from core.directions import active_profiles, active_versions, to_subscription
 from recommend.profiles import load_profiles
-from skills import arxiv_daily as ad
+from skills.research import arxiv_daily as ad
 
 
 @pytest.fixture

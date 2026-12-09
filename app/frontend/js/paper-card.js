@@ -1,7 +1,7 @@
 /* 共用论文卡片：只呈现已有元数据，不把精排分数当作阅读依据。 */
 (function () {
   'use strict';
-  const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const esc = value => escapeHtml(value);
   const text=x=>typeof x==='string'?x:'';
   const DEPTH={abstract_only:'只读了摘要',body:'读了正文',verified:'核对了正文、表格和附录'};
   function html(paper,opts={}) {

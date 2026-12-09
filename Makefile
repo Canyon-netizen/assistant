@@ -18,37 +18,10 @@ help:
 	@echo "  make dev        - Run in development mode"
 
 # 运行测试
-# ⚠️ 必须**按目录分进程**跑，不能 `pytest tests/ skills/tests/ ...` 一把梭。
-#
-# 原因：`tests/test_skill_auto.py` 的 mock_all() 会 patch json.load / yaml.safe_load /
-# pathlib.Path.exists / importlib.import_module 等全局对象，而其中 json.load 与
-# yaml.safe_load 实测在 m.stop() 之后**仍然是 MagicMock**（Path.exists 能正常还原，
-# 所以不是所有目标都这样）。这些泄漏会让后面 skills/tests 的用例集体报错：
-#     assert <MagicMock name='loads()...'> == {}
-#     Object of type MagicMock is not JSON serializable
-# 同一批用例**单独跑是全绿的**（skills/tests 单独跑 869 passed）。
-# 一把梭的实测结果：151 failed / 869 errors —— 全是污染，不是真缺陷。
-#
-# 试过在 conftest 里加 autouse fixture 每个测试后还原原值，能挡住泄漏，
-# 但会暴露 41 个新失败 —— 那 41 个用例原本是**靠泄漏的 mock 才"通过"**的
-# （Path.exists 被 mock 成 True，skill 于是去开真实文件 → FileNotFoundError → skip；
-# 还原后走另一条分支 → AttributeError/ValueError → 不在 except 名单里 → fail）。
-# 也就是说 test_skill_auto.py 本身就是坏的，修它属于另一件事。
-# 在那之前，分进程跑是唯一能拿到可信数字的办法。
-# ⚠ 这里**不再手写目录清单**。
-#
-# 2026-10-03 实测：原来 `TEST_DIRS` 里的 `tests/` 是**整棵树一个进程**，
-# 正是 CLAUDE.md 明说「数字不可信」的那种一把梭；而 CLAUDE.md 里另一份
-# 「完整清单」只有 9 项，实测全仓有 62 个 pytest 目录。
-# 两份都不对 ⇒ 改为从 tests/TEST_DIRS.txt 读（由 scripts/gen_test_dirs.py 生成）。
-#
-# ⚠⚠ 2026-10-23：清单里现在装的不只是**目录**，还有 `tests/` **根目录**下的
-#   测试文件（13 个、约 1326 条判据）—— 它们此前**从来没被跑过**
-#   （实测见 scripts/gen_test_dirs.py 的说明）。
-#   ⇒ 所以下面的循环体是「一个**条目**一个进程」，条目可以是目录也可以是文件。
-#   ⇒ ⚖ **文件也必须单独一个进程**：`tests/test_skill_auto.py` 的 mock 会泄漏
-#     （`m.stop()` 之后 `json.load`/`yaml.safe_load` 仍是 MagicMock）
-#     ⇒ 和别的根目录文件放一个进程里跑会互相污染。
+# ⚠️ 按目录/根目录条目分进程跑（从 tests/TEST_DIRS.txt 读取，由 scripts/gen_test_dirs.py 生成）：
+#   1. 提供进程级隔离与按目录墙钟超时控制（RUNNER），避免全局状态或单用例阻塞相互污染；
+#   2. 覆盖全仓所有 pytest 目录及 tests/ 根目录下的独立测试文件（注：tests/test_skill_auto.py
+#      已收拢为仅 patch 外部边界并在 finally 显式还原，不再污染 stdlib）。
 #
 #   make test-all              按清单全跑，一个条目一个进程
 #   make test CORE="tests/app tests/b3"    只跑改动波及的那几个

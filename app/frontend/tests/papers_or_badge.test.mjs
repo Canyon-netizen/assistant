@@ -50,6 +50,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { getUtilExports } from './helpers/load-util.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PAPERS = join(HERE, '..', 'js', 'papers.js');
@@ -97,10 +98,10 @@ function extractLibLiteral(src) {
 
 const APPLY_SRC = fnBody(code, 'function applyListData(');
 const RENDER_SRC = fnBody(code, 'function renderCountHtml(');
-const ESC_SRC = fnBody(code, 'function esc(');
 const LIB_LITERAL = extractLibLiteral(code);
 
-const esc = new Function('return (' + ESC_SRC + ');')();
+const { escapeHtml } = getUtilExports();
+const esc = escapeHtml;
 
 function freshLib() {
   const num = (name) => {
@@ -291,9 +292,10 @@ test('后端确实产得出 "or" 这一档（不是前端凭空加的枚举）',
 
 test('判据自检：被测函数都抽到了非空源码', () => {
   for (const [name, src] of
-    [['applyListData', APPLY_SRC], ['renderCountHtml', RENDER_SRC], ['esc', ESC_SRC]]) {
+    [['applyListData', APPLY_SRC], ['renderCountHtml', RENDER_SRC]]) {
     assert.ok(src.length > 20 && src.includes('{'), `${name} 没抽到源码（判据会恒绿）`);
   }
+  assert.equal(typeof esc, 'function', 'esc 未从 util.js 拿到');
   assert.ok(LIB_LITERAL.includes('match'), '_lib 字面量没抽到');
   assert.ok(fnBody(code, 'function exportHeadText('), 'exportHeadText 没抽到');
 });

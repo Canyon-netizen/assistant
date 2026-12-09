@@ -50,6 +50,7 @@ function env(k) {
 }
 
 const FRONT_ROOT = env('RA_FRONT_ROOT') || '.';
+const P_UTIL = FRONT_ROOT + '/app/frontend/js/util.js';
 const P_CLIENT = FRONT_ROOT + '/app/frontend/js/proactive-client.js';
 const FIXDIR = FRONT_ROOT + '/app/frontend/tests/fixtures';
 
@@ -95,6 +96,7 @@ function loadClient() {
   globalThis.CustomEvent = class {
     constructor(type, init) { this.type = String(type); this.detail = (init && init.detail) || null; }
   };
+  (0, eval)(readText(P_UTIL));
   (0, eval)(readText(P_CLIENT));
   if (!win.ProactiveClient) throw new Error('proactive-client.js 没有挂出 window.ProactiveClient');
   return { win, src: readText(P_CLIENT) };

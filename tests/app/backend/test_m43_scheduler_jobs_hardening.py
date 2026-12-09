@@ -124,7 +124,7 @@ def test_broadcast_retry_in_real_loop(monkeypatch, clean_scheduler, always_fail,
 
 
 def test_scan_serializes_cache_and_seen(tmp_path, monkeypatch):
-    from skills import arxiv_daily as ad
+    from skills.research import arxiv_daily as ad
     config = str(tmp_path / 'config.json')
     monkeypatch.setattr(dp, 'store_path', lambda: tmp_path / 'daily_papers.json')
     sub = dict(name='fixture', keywords=['test'], categories=[], max_results=1)

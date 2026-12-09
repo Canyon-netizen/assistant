@@ -31,8 +31,8 @@ SUBDIR_TRACKS = {
     "deep_dives": "deep_dive",
     "project_syntheses": "project_synthesis",
     "library_clusters": "library_cluster",
-    "frontier_sweeps": "frontier_sweep",
-    "nightly_ingests": "nightly_ingest",
+    "frontier_sweeps": "frontier_sweep", "nightly_ingests": "nightly_ingest",
+    "iterative_directions": "iterative_research",
 }
 
 TRACK_LABELS = {
@@ -47,8 +47,8 @@ TRACK_LABELS = {
     "four_part_backfill": "论文四段速览",
     "codebase_mega_audit": "代码库深度审计",
     "code_audit": "代码审计（旧版）",
-    "ultra_dossier": "全库兜底综述（#4）",
-    "library_cluster": "文献聚类综述",
+    "ultra_dossier": "全库兜底综述（#4）", "library_cluster": "文献聚类综述",
+    "iterative_research": "方向多轮迭代深思", "trending_radar": "前沿热点雷达",
 }
 
 _AUDIT_TRACKS = {"codebase_mega_audit", "code_audit"}
@@ -115,13 +115,13 @@ COMMIT;
 """
 
 _INSERT_DOC = """
-INSERT INTO knowledge_docs(rel_path, track, title, project_hint, mtime_ns, size_bytes, body, indexed_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO knowledge_docs(rel_path, track, title, project_hint, mtime_ns, size_bytes, body, indexed_at, source_id)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
 _UPDATE_DOC = """
 UPDATE knowledge_docs
-SET track=?, title=?, project_hint=?, mtime_ns=?, size_bytes=?, body=?, indexed_at=?
+SET track=?, title=?, project_hint=?, mtime_ns=?, size_bytes=?, body=?, indexed_at=?, source_id=?
 WHERE id=?
 """
 
@@ -381,9 +381,61 @@ def _ensure_fts_cjk_index(conn: sqlite3.Connection) -> None:
     conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", ("fts_version", _FTS_VERSION))
 
 
+def _source_info_for_rel_path(rel_path: str) -> tuple[str, str]:
+    rel = str(rel_path or "")
+    if rel.startswith("harvester/"):
+        parts = rel.split("/", 2)
+        profile = parts[1] if len(parts) > 1 else "harvester"
+        if profile.startswith("codex"):
+            return "codex", "Codex"
+        if profile.startswith("minimax"):
+            return "minimax", "MiniMax"
+        return profile, profile
+    return "minimax", "MiniMax"
+
+
+def _source_filter_sql(source: str | None) -> tuple[str, tuple]:
+    if not source or source.strip().lower() in ("all", ""):
+        return "1=1", ()
+    s = source.strip().lower()
+    if s == "codex":
+        return "d.rel_path LIKE 'harvester/codex%'", ()
+    if s == "minimax":
+        return "(d.rel_path NOT LIKE 'harvester/%' OR d.rel_path LIKE 'harvester/minimax%')", ()
+    escaped = _escape_like(s)
+    return "d.rel_path LIKE ? ESCAPE '\\'", (f"harvester/{escaped}%",)
+
+
+def _ensure_source_column(conn: sqlite3.Connection) -> None:
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(knowledge_docs)").fetchall()}
+    if "source_id" not in cols:
+        conn.execute("ALTER TABLE knowledge_docs ADD COLUMN source_id TEXT NOT NULL DEFAULT 'primary'")
+        conn.execute(
+            "UPDATE knowledge_docs SET source_id = 'harvester:' || "
+            "substr(rel_path, 11, instr(substr(rel_path, 11), '/') - 1) "
+            "WHERE rel_path LIKE 'harvester/%/%'"
+        )
+
+
+def _harvester_deliverable_roots(data_dir: Path | None = None) -> list[tuple[str, Path, str]]:
+    base = (data_dir or paths.data_root()) / "harvester" / "deliverables"
+    try:
+        if base.is_symlink() or not base.is_dir():
+            return []
+        roots: list[tuple[str, Path, str]] = []
+        for child in sorted(base.iterdir(), key=lambda p: p.name):
+            if child.is_symlink() or not child.is_dir():
+                continue
+            roots.append((f"harvester:{child.name}", child.resolve(), f"harvester/{child.name}"))
+        return roots
+    except (OSError, ValueError, RuntimeError):
+        return []
+
+
 def _upsert_doc_with_fts(
     conn: sqlite3.Connection, rel_path: str, track: str, title: str,
     project_hint: str, mtime_ns: int, size_bytes: int, body: str, indexed_at: float,
+    source_id: str = "primary",
 ) -> None:
     old = conn.execute(
         "SELECT id, title, body, rel_path, track, project_hint FROM knowledge_docs WHERE rel_path=?",
@@ -394,13 +446,13 @@ def _upsert_doc_with_fts(
         _fts_delete_row(conn, doc_id, old[1], old[2], old[3], old[4], old[5])
         conn.execute(
             _UPDATE_DOC,
-            (track, title, project_hint, mtime_ns, size_bytes, body, indexed_at, doc_id),
+            (track, title, project_hint, mtime_ns, size_bytes, body, indexed_at, source_id, doc_id),
         )
         _fts_insert_row(conn, doc_id, title, body, rel_path, track, project_hint)
     else:
         cur = conn.execute(
             _INSERT_DOC,
-            (rel_path, track, title, project_hint, mtime_ns, size_bytes, body, indexed_at),
+            (rel_path, track, title, project_hint, mtime_ns, size_bytes, body, indexed_at, source_id),
         )
         _fts_insert_row(conn, int(cur.lastrowid), title, body, rel_path, track, project_hint)
 
@@ -420,16 +472,94 @@ def _delete_docs_with_fts(conn: sqlite3.Connection, rel_paths) -> int:
     return removed
 
 
-def sync_knowledge_index(quota_dir=None, db_path=None, *, max_files: int = 0) -> dict:
-    """刷新已变化的文档，并在完整扫描后删除失效路径。"""
+def _sync_single_source(
+    conn: sqlite3.Connection, root: Path, *, source_id: str, rel_prefix: str,
+    max_files: int, result: dict,
+) -> None:
+    meta_key = "work_dir" if source_id == "primary" else f"work_dir:{source_id}"
+    previous_root = conn.execute("SELECT value FROM meta WHERE key=?", (meta_key,)).fetchone()
+    if previous_root and previous_root[0] != str(root):
+        if max_files:
+            raise ValueError("更换配额产物目录时须执行完整同步。")
+        stale_paths = [
+            row[0] for row in conn.execute(
+                "SELECT rel_path FROM knowledge_docs WHERE source_id=?", (source_id,)
+            ).fetchall()
+        ]
+        result["removed"] += _delete_docs_with_fts(conn, stale_paths)
+        if source_id == "primary":
+            conn.execute("DELETE FROM meta WHERE key=?", ("last_sync_ts",))
+    conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (meta_key, str(root)))
+    existing = {path: (mtime, size) for path, mtime, size in conn.execute(
+        "SELECT rel_path, mtime_ns, size_bytes FROM knowledge_docs WHERE source_id=?", (source_id,)
+    )}
+    changed = 0
+    for path, rel_path, track in _deliverables(root):
+        stored_rel = f"{rel_prefix}/{rel_path}" if rel_prefix else rel_path
+        try:
+            info = path.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        if max_files and result["scanned"] >= max_files:
+            break
+        result["scanned"] += 1
+        prior = existing.pop(stored_rel, None)
+        if prior == _fingerprint(info):
+            result["skipped"] += 1
+            continue
+        document = _read_deliverable(root, rel_path)
+        if document is None:
+            result["skipped"] += 1
+            continue
+        body, info = document
+        title, project_hint = _document_fields(path, rel_path, track, body)
+        findings = extract_audit_findings(stored_rel, body) if track in _AUDIT_TRACKS else []
+        _upsert_doc_with_fts(
+            conn, stored_rel, track, title, project_hint,
+            *_fingerprint(info), body[:_BODY_CHARS], time.time(), source_id=source_id,
+        )
+        conn.execute("DELETE FROM audit_findings WHERE doc_rel_path=?", (stored_rel,))
+        conn.executemany(_INSERT_FINDING, findings)
+        result["updated" if prior is not None else "added"] += 1
+        result["findings_extracted"] += len(findings)
+        changed += 1
+        if fcntl and changed % _BATCH_SIZE == 0:
+            conn.commit()
+            conn.execute("BEGIN IMMEDIATE")
+    if max_files == 0 and existing:
+        result["removed"] += _delete_docs_with_fts(conn, existing)
+
+
+def sync_knowledge_index(quota_dir=None, db_path=None, *, max_files: int = 0,
+                         source_id: str | None = None) -> dict:
+    """刷新已变化的文档（支持多来源非破坏性共存），并在完整扫描后删除失效路径。"""
     if max_files < 0:
         raise ValueError("max_files 须为非负整数。")
     started = time.perf_counter()
-    root = resolve_quota_work_dir(quota_dir)
     db = index_db_path(db_path)
-    result = dict(status="ok", work_dir=str(root) if root else None, db_path=str(db),
-                  scanned=0, added=0, updated=0, skipped=0, removed=0, findings_extracted=0)
-    if root is None:
+
+    explicit_single = (quota_dir is not None) or (source_id is not None)
+    sources: list[tuple[str, Path, str]] = []
+    if explicit_single:
+        root = resolve_quota_work_dir(quota_dir)
+        if root is not None:
+            sid = source_id or "primary"
+            rel_prefix = "" if sid == "primary" else sid.replace(":", "/", 1)
+            sources.append((sid, root, rel_prefix))
+    else:
+        primary_root = resolve_quota_work_dir(None)
+        if primary_root is not None:
+            sources.append(("primary", primary_root, ""))
+        data_root = db.parent if db_path is not None else None
+        sources.extend(_harvester_deliverable_roots(data_root))
+
+    primary_dir_str = str(sources[0][1]) if sources else None
+    result = dict(status="ok", work_dir=primary_dir_str, db_path=str(db),
+                  scanned=0, added=0, updated=0, skipped=0, removed=0, findings_extracted=0,
+                  sources_synced=[])
+    if not sources:
         return {**result, "status": "unavailable", "indexed": db.is_file(),
                 "duration_ms": round((time.perf_counter() - started) * 1000, 2)}
 
@@ -443,54 +573,14 @@ def sync_knowledge_index(quota_dir=None, db_path=None, *, max_files: int = 0) ->
         conn.executescript(_SCHEMA)
         with conn:
             conn.execute("BEGIN IMMEDIATE")
+            _ensure_source_column(conn)
             _ensure_fts_cjk_index(conn)
-            previous_root = conn.execute("SELECT value FROM meta WHERE key=?", ("work_dir",)).fetchone()
-            if previous_root and previous_root[0] != str(root):
-                if max_files:
-                    raise ValueError("更换配额产物目录时须执行完整同步。")
-                conn.execute("INSERT INTO knowledge_fts(knowledge_fts) VALUES ('delete-all')")
-                result["removed"] = conn.execute("DELETE FROM knowledge_docs").rowcount
-                conn.execute("DELETE FROM meta WHERE key=?", ("last_sync_ts",))
-            conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", ("work_dir", str(root)))
-            existing = {path: (mtime, size) for path, mtime, size in conn.execute(
-                "SELECT rel_path, mtime_ns, size_bytes FROM knowledge_docs"
-            )}
-            changed = 0
-            for path, rel_path, track in _deliverables(root):
-                try:
-                    info = path.stat(follow_symlinks=False)
-                except FileNotFoundError:
-                    continue
-                if not stat.S_ISREG(info.st_mode):
-                    continue
-                if max_files and result["scanned"] >= max_files:
-                    break
-                result["scanned"] += 1
-                prior = existing.pop(rel_path, None)
-                if prior == _fingerprint(info):
-                    result["skipped"] += 1
-                    continue
-                document = _read_deliverable(root, rel_path)
-                if document is None:
-                    result["skipped"] += 1
-                    continue
-                body, info = document
-                title, project_hint = _document_fields(path, rel_path, track, body)
-                findings = extract_audit_findings(rel_path, body) if track in _AUDIT_TRACKS else []
-                _upsert_doc_with_fts(
-                    conn, rel_path, track, title, project_hint,
-                    *_fingerprint(info), body[:_BODY_CHARS], time.time(),
+            for sid, src_root, rel_prefix in sources:
+                _sync_single_source(
+                    conn, src_root, source_id=sid, rel_prefix=rel_prefix,
+                    max_files=max_files, result=result,
                 )
-                conn.execute("DELETE FROM audit_findings WHERE doc_rel_path=?", (rel_path,))
-                conn.executemany(_INSERT_FINDING, findings)
-                result["updated" if prior is not None else "added"] += 1
-                result["findings_extracted"] += len(findings)
-                changed += 1
-                if fcntl and changed % _BATCH_SIZE == 0:
-                    conn.commit()
-                    conn.execute("BEGIN IMMEDIATE")
-            if max_files == 0 and existing:
-                result["removed"] += _delete_docs_with_fts(conn, existing)
+                result["sources_synced"].append(sid)
             conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", ("last_sync_ts", str(time.time())))
     return {**result, "indexed": True, "duration_ms": round((time.perf_counter() - started) * 1000, 2)}
 
@@ -646,7 +736,7 @@ def _matches_cjk_phrase(row: dict, phrase: str) -> bool:
 
 def search_knowledge(
     query: str, *, track: str | None = None, project_hint: str | None = None,
-    limit: int = 20, db_path=None, quota_dir=None, auto_sync: bool = False,
+    source: str | None = None, limit: int = 20, db_path=None, quota_dir=None, auto_sync: bool = False,
 ) -> dict:
     if auto_sync:
         sync_knowledge_index(quota_dir, db_path)
@@ -659,7 +749,8 @@ def search_knowledge(
         if conn is None or not tokens:
             return result
         fields = "d.rel_path, d.track, d.title, d.project_hint"
-        filters = "AND (? IS NULL OR d.track=?) AND (? IS NULL OR d.project_hint=?)"
+        src_sql, src_params = _source_filter_sql(source)
+        filters = f"AND (? IS NULL OR d.track=?) AND (? IS NULL OR d.project_hint=?) AND ({src_sql})"
         phrase = query.strip(' \t\r\n*":-()')
         cjk_fts = _is_cjk_fts_ready(conn)
         has_cjk = bool(_CJK.search(phrase))
@@ -672,13 +763,17 @@ def search_knowledge(
                 FROM knowledge_fts JOIN knowledge_docs d ON d.id=knowledge_fts.rowid
                 WHERE knowledge_fts MATCH ? {filters}
                 ORDER BY score, d.rel_path LIMIT ?
-            """, (expression, track, track, project_hint, project_hint, fetch_limit)).fetchall()
+            """, (expression, track, track, project_hint, project_hint, *src_params, fetch_limit)).fetchall()
             items: list[dict] = []
             for row in rows:
                 item = dict(row)
                 if has_cjk and not _matches_cjk_phrase(item, phrase):
                     continue
                 body = item.pop("body")
+                src_key, src_label = _source_info_for_rel_path(item["rel_path"])
+                item["source"] = src_key
+                item["source_label"] = src_label
+                item["track_label"] = TRACK_LABELS.get(item["track"], item["track"])
                 item["snippet"] = _build_snippet(
                     item["title"], body, tokens, phrase=phrase if has_cjk else "",
                 )
@@ -690,7 +785,7 @@ def search_knowledge(
             return result
 
         # 旧版未迁移索引库：沿用既有 FTS5 + CJK LIKE 回退（调用 sync_knowledge_index 自动升级）
-        params = (track, track, project_hint, project_hint, limit)
+        params = (track, track, project_hint, project_hint, *src_params, limit)
         rows = conn.execute(f"""
             SELECT {fields}, bm25(knowledge_fts) AS score,
                    snippet(knowledge_fts, 1, '【', '】', '…', 28) AS snippet
@@ -698,7 +793,12 @@ def search_knowledge(
             WHERE knowledge_fts MATCH ? {filters}
             ORDER BY score, d.rel_path LIMIT ?
         """, (expression, *params)).fetchall()
-        result["results"] = [dict(row) for row in rows]
+        result["results"] = [
+            {**dict(row), "source": _source_info_for_rel_path(row["rel_path"])[0],
+             "source_label": _source_info_for_rel_path(row["rel_path"])[1],
+             "track_label": TRACK_LABELS.get(row["track"], row["track"])}
+            for row in rows
+        ]
         result["search_mode"] = "fts5"
         if not rows and has_cjk:
             pattern = f"%{_escape_like(phrase)}%"
@@ -710,6 +810,10 @@ def search_knowledge(
             """, (pattern, pattern, *params))
             for row in rows:
                 item = dict(row)
+                src_key, src_label = _source_info_for_rel_path(item["rel_path"])
+                item["source"] = src_key
+                item["source_label"] = src_label
+                item["track_label"] = TRACK_LABELS.get(item["track"], item["track"])
                 item["snippet"] = _fallback_snippet(item, phrase)
                 result["results"].append(item)
             result["search_mode"] = "like"
@@ -733,6 +837,10 @@ def get_knowledge_document(rel_path: str, *, quota_dir=None, db_path=None,
         document = dict(row) if row else None
         if document is not None:
             document["body"] = document["body"][:max_chars]
+            src_key, src_label = _source_info_for_rel_path(document["rel_path"])
+            document["source"] = src_key
+            document["source_label"] = src_label
+            document["track_label"] = TRACK_LABELS.get(document["track"], document["track"])
         return {"status": "ok" if row else "not_found", "indexed": True,
                 "document": document}
 
@@ -747,7 +855,7 @@ def knowledge_summary(*, db_path=None, quota_dir=None) -> dict:
     with _reader(db_path) as conn:
         status = "unavailable" if (conn is None and root is None) else "ok"
         result = dict(status=status, indexed=conn is not None, db_exists=db_exists,
-                      total_docs=0, by_track={}, track_labels=dict(TRACK_LABELS),
+                      total_docs=0, by_track={}, by_source={}, track_labels=dict(TRACK_LABELS),
                       total_audit_findings=0, deduplicated_audit_findings=0,
                       by_severity=dict.fromkeys(_SEVERITIES, 0),
                       last_sync_ts=None, work_dir=str(root) if root else None)
@@ -757,6 +865,16 @@ def knowledge_summary(*, db_path=None, quota_dir=None) -> dict:
         counts = dict(conn.execute("SELECT track, COUNT(*) FROM knowledge_docs GROUP BY track"))
         result["by_track"] = counts
         result["total_docs"] = sum(counts.values())
+        codex_cnt = conn.execute("SELECT COUNT(*) FROM knowledge_docs WHERE rel_path LIKE 'harvester/codex%'").fetchone()[0]
+        minimax_cnt = conn.execute(
+            "SELECT COUNT(*) FROM knowledge_docs WHERE rel_path NOT LIKE 'harvester/%' OR rel_path LIKE 'harvester/minimax%'"
+        ).fetchone()[0]
+        by_src = {}
+        if minimax_cnt:
+            by_src["minimax"] = minimax_cnt
+        if codex_cnt:
+            by_src["codex"] = codex_cnt
+        result["by_source"] = by_src
         result["total_audit_findings"] = conn.execute("SELECT COUNT(*) FROM audit_findings").fetchone()[0]
         for rank, count in conn.execute("""
             SELECT min_rank, COUNT(*) FROM (
@@ -836,9 +954,10 @@ def _body_excerpt(body: str, limit: int = 220) -> str:
 
 def list_knowledge_documents(
     *, track: str | None = None, project_hint: str | None = None,
-    project_id: str | None = None, limit: int = 30, offset: int = 0, db_path=None,
+    project_id: str | None = None, source: str | None = None,
+    limit: int = 30, offset: int = 0, db_path=None,
 ) -> dict:
-    """按最新修改时间免关键词浏览本地配额产物，支持按赛道或课题 ID 筛选。"""
+    """按最新修改时间免关键词浏览本地配额产物，支持按赛道、来源或课题 ID 筛选。"""
     if limit < 1:
         raise ValueError("limit 须为正整数。")
     if offset < 0:
@@ -855,12 +974,14 @@ def list_knowledge_documents(
         }
         if conn is None:
             return result
+        src_sql, src_params = _source_filter_sql(source)
         where = (
             "WHERE (? IS NULL OR d.track = ?) "
             "AND (? IS NULL OR d.project_hint = ?) "
-            "AND (? IS NULL OR d.rel_path LIKE ? ESCAPE '\\' OR d.project_hint LIKE ? ESCAPE '\\')"
+            "AND (? IS NULL OR d.rel_path LIKE ? ESCAPE '\\' OR d.project_hint LIKE ? ESCAPE '\\') "
+            f"AND ({src_sql})"
         )
-        params = (track, track, project_hint, project_hint, pid_like, pid_like, pid_like)
+        params = (track, track, project_hint, project_hint, pid_like, pid_like, pid_like, *src_params)
         result["total"] = conn.execute(f"SELECT COUNT(*) FROM knowledge_docs d {where}", params).fetchone()[0]
         rows = conn.execute(
             f"""
@@ -876,6 +997,9 @@ def list_knowledge_documents(
         for row in rows:
             item = dict(row)
             body = item.pop("body", "")
+            src_key, src_label = _source_info_for_rel_path(item["rel_path"])
+            item["source"] = src_key
+            item["source_label"] = src_label
             item["track_label"] = TRACK_LABELS.get(item["track"], item["track"])
             item["excerpt"] = _body_excerpt(body)
             items.append(item)

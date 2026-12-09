@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {Element} from './helpers/workflow-dom.mjs';
 
+import { ensureUtilInContext } from './helpers/load-util.mjs';
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const index = read('index.html');
 const inlineScript = index.match(/<script\b[^>]*>([\s\S]*?)<\/script>/i);
@@ -19,7 +20,7 @@ function loadAppearance() {
   };
   document.documentElement.removeAttribute = name => delete document.documentElement[name];
   document.documentElement.style.removeProperty = name => delete document.documentElement.style[name];
-  vm.runInNewContext(read('js/appearance.js'), {window, document}, {filename: 'appearance.js'});
+  vm.runInContext(read('js/appearance.js'), ensureUtilInContext({window, document}), {filename: 'appearance.js'});
   return window.Appearance;
 }
 
@@ -31,7 +32,7 @@ function runBootstrap(entries) {
     documentElement: {dataset, style: {setProperty: (name, value) => { tokens[name] = value; }}},
   };
   const localStorage = {getItem: key => Object.hasOwn(entries, key) ? entries[key] : null};
-  vm.runInNewContext(inlineScript[1], {document, localStorage}, {filename: 'index.html bootstrap'});
+  vm.runInContext(inlineScript[1], ensureUtilInContext({document, localStorage}), {filename: 'index.html bootstrap'});
   return {dataset, tokens};
 }
 
@@ -150,7 +151,7 @@ test('PaperFigureStudio injects dual-theme colors when opened', () => {
   Element.prototype.showModal = function () { this.open = true; };
   document.createElement = tag => new Element(tag);
   const window = {};
-  vm.runInNewContext(read('js/paper-figure-studio.js'), {window, document}, {filename: 'paper-figure-studio.js'});
+  vm.runInContext(read('js/paper-figure-studio.js'), ensureUtilInContext({window, document}), {filename: 'paper-figure-studio.js'});
   window.PaperFigureStudio.open();
   assert.equal(window.PaperFigureStudio.isOpen(), true);
 

@@ -58,7 +58,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 #: 配方脚本的位置（**必须在仓里** ⇒ 被 git 跟踪）。
-PROBE_REL = "scripts/probe_bridge_term.py"
+PROBE_REL = "scripts/probes/probe_bridge_term.py"
 
 #: 评测 harness 的位置 —— **同一把尺子不许分家**。
 HARNESS_REL = "benchmarks/baselines/paper_retrieval_eval.py"
@@ -205,7 +205,7 @@ def test_变异自证_自检参数拼错时必须判失败():
 def test_变异自证_没点名配方就应当判红():
     """一段**没有**点名配方的文字 ⇒ 必须被判成「没点名」。"""
     assert not _names_probe("这里只字未提那个脚本。", NUMBERS_REL)
-    assert _names_probe("配方见 scripts/probe_bridge_term.py。", NUMBERS_REL)
+    assert _names_probe("配方见 scripts/probes/probe_bridge_term.py。", NUMBERS_REL)
     assert not _names_probe("这里提到了另一个脚本 scripts/probe_other.py。",
                             NUMBERS_REL)
 

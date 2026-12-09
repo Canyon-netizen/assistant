@@ -79,7 +79,7 @@ def _save_startup_history() -> None:
                     if line:
                         history.append(json.loads(line))
         except (OSError, UnicodeError, json.JSONDecodeError) as _exc:
-            logger.debug("Ignored error in core/lifecycle.py:79: %s", _exc)
+            logger.debug("Ignored error in %s: %s", __name__, _exc)
     # 添加新记录
     history.append(entry)
     # 只保留最近 10 次
@@ -106,7 +106,7 @@ def get_startup_history() -> List[Dict[str, Any]]:
                 if line:
                     history.append(json.loads(line))
     except (OSError, UnicodeError, json.JSONDecodeError) as _exc:
-        logger.debug("Ignored error in core/lifecycle.py:106: %s", _exc)
+        logger.debug("Ignored error in %s: %s", __name__, _exc)
     return history
 
 

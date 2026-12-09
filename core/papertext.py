@@ -102,7 +102,7 @@ def strip_arxiv_stamp(raw: str) -> Tuple[str, int]:
     实测 810 处里 41 处是卡在词中间的（`communi-` + 戳 + `cation.`）。
     把页戳删掉之后 `communi-` 与 `cation` 之间仍然隔着一条图题 ——
     **原装的损伤已经熔进单行了，逐行修复原理上看不见**（全库 90% 是这种形态）。
-    真正的解法是从 PDF 重新抽取，见 `scripts/reextract_pdfs.py`。
+    真正的解法是从 PDF 重新抽取，见 `scripts/papers/reextract_pdfs.py`。
     ⇒ 这里只保证「不把页戳显示给用户」，不假装修好了它切断的词。
     """
     text = raw if isinstance(raw, str) else ""
@@ -825,7 +825,7 @@ def clean(raw: str) -> Dict[str, Any]:
 
 # ═════════════════════ 替换闸门：保真度感知 ═════════════════════
 #
-# 起因（2026-10-06 实测）：`scripts/reextract_pdfs.py` 的替换闸只比**字符数**，
+# 起因（2026-10-06 实测）：`scripts/papers/reextract_pdfs.py` 的替换闸只比**字符数**，
 # 于是把一篇论文的 LaTeX 源版本换成了 PDF 直抽版本：
 #
 #   候选 A（LaTeX 源转换）  25,784 字符 / 63 处公式 / 14 个标题 / 16 行表格

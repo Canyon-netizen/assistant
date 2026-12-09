@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""scripts/rechunk_sections.py 的测试。
+"""scripts/papers/rechunk_sections.py 的测试。
 
 这个工具**要动用户的真实论文库**，所以重点不是「切得对不对」，
 而是「它有没有在不该写的时候写」：
@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "scripts" / "rechunk_sections.py"
+SCRIPT = ROOT / "scripts" / "papers" / "rechunk_sections.py"
 
 CARD = ("Agentic-DPO: 智能体策略优化\nTLDR\n一句话总结。\n\n"
         "方法\n我们把专家轨迹转成状态条件偏好对。\n\n"

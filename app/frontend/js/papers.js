@@ -74,7 +74,7 @@
  *      POST /api/arxiv/pull/cancel
  *      ⚠ 走 `db.arxiv_pull.run_pull` → `db.arxiv_source.ingest_arxiv`，
  *        写 `source='arxiv'`。**这条链路早就实现**（784 篇实证），
- *        此前只有 CLI (`scripts/arxiv_pull.py`) 能调，本轮才补上面板入口。
+ *        此前只有 CLI (`scripts/papers/arxiv_pull.py`) 能调，本轮才补上面板入口。
  *      ⚠ B **刻意没有**改去调 `index_pdf`：那技术上也走得通，但会变成
  *        第二套写入路径（`source='manual'` + `chunk_by_section`），
  *        同一份库两套口径。能力已存在时正确答案是加触发口，不是重写。
@@ -160,6 +160,7 @@
   //   renderSkillCatsHtml 的 tooltip 现算，写死过一次（见那里）。
   var CATEGORY_ORDER = ['research', 'code', 'data', 'math', 'office', 'finance', 'media', 'network'];
   var CATEGORY_LABEL = {
+    tool: '快捷工具', local_skill: '本地技能',
     research: '科研', code: '代码', data: '数据', math: '数学',
     office: '办公', finance: '金融', media: '影音', network: '网络'
   };
@@ -183,12 +184,7 @@
   // ==================================================================
 
   /** HTML 转义。本地实现，**不碰 window.escapeHtml**（避免同名覆盖事故）。 */
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
-    });
-  }
-
+  const esc = value => escapeHtml(value);
   /**
    * 模糊打分。分档互不重叠，保证排序语义稳定：
    *   1000  完全相等
@@ -784,8 +780,144 @@
     query: '',
     ready: false,        // skills/list 是否已拿到
     error: '',           // skills/list 拉取失败时的真实原因（不静默转圈）
-    catalog: null        // 合并后的候选池（= 后端注册表，说明懒加载）
+    catalog: null,       // 合并后的候选池（= 后端注册表，说明懒加载）
+    localSkills: [],     // 已发布并授权的本地 /skill 资产
+    localLoaded: false
   };
+
+  var SLASH_ICON_PATHS = {
+    attach: '<path d="m16.5 7.5-7.6 7.6a2.3 2.3 0 0 0 3.3 3.3l8-8a4.2 4.2 0 0 0-6-6l-8.2 8.2a6 6 0 0 0 8.5 8.5l6.5-6.5"/>',
+    web: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a13 13 0 0 1 0 18M12 3a13 13 0 0 0 0 18"/>',
+    ccf: '<circle cx="12" cy="8.8" r="5.3"/><path d="M8.7 13.2 7.5 21l4.5-2.3 4.5 2.3-1.2-7.8"/>',
+    ultra: '<path d="M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7Z"/>',
+    academic: '<path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3M8 14h8"/>',
+    multi: '<circle cx="6.5" cy="6" r="2.2"/><circle cx="17.5" cy="8" r="2.2"/><circle cx="6.5" cy="18" r="2.2"/><path d="M6.5 8.2v7.6M17.5 10.2c0 3.2-2.2 5.3-8.8 5.6"/>',
+    skills: '<path d="M13.2 2.8 4.8 13.2h6.3L10 21.2l9.2-11h-6.4Z"/>',
+    research: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/>',
+    code: '<path d="m8 9-4 3 4 3M16 9l4 3-4 3M13 6l-2 12"/>',
+    data: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+    math: '<path d="M4 12h4l3 7 4-14h5"/>',
+    office: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
+    media: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-5-5L5 20"/>',
+    network: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/>',
+    finance: '<path d="M3 17l6-6 4 4 8-8M17 7h4v4"/>',
+    local_skill: '<path d="M13.2 2.8 4.8 13.2h6.3L10 21.2l9.2-11h-6.4Z"/>',
+    tool: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4l-5.6 5.6a1.5 1.5 0 1 0 2.1 2.1l5.6-5.6a4 4 0 0 0 5.4-5.4l-2.3 2.3-2.1-2.1z"/>'
+  };
+
+  function slashIconSvg(item) {
+    var key = (item && item.icon) || (item && item.kind === 'composer_tool' && item.name) || (item && item.category) || 'research';
+    var paths = SLASH_ICON_PATHS[key] || SLASH_ICON_PATHS.research;
+    return '<svg class="papers-cmd-svg" viewBox="0 0 24 24" aria-hidden="true">' + paths + '</svg>';
+  }
+
+  function buildBuiltinCommands() {
+    return [
+      {
+        kind: 'builtin_cmd',
+        name: 'compact',
+        category: 'tool',
+        desc: '非破坏性压缩前序上下文（可附聚焦说明）',
+        infoDesc: '非破坏性压缩前序上下文（可附聚焦说明，如 /compact 聚焦实验结论）',
+        infoState: 'ok',
+        icon: 'research',
+      },
+    ];
+  }
+
+  function buildComposerTools() {
+    if (typeof document === 'undefined' || !document || !document.getElementById) return buildBuiltinCommands();
+    var tools = buildBuiltinCommands();
+    var attachBtn = document.getElementById('btn-attach');
+    if (attachBtn) {
+      tools.push({
+        name: 'attach', category: 'tool', kind: 'composer_tool', icon: 'attach',
+        desc: '上传本地附件（PDF / 代码 / 文档）', infoState: 'ok', infoDesc: '上传本地附件（PDF / 代码 / 文档）',
+        run: function () { if (typeof window.attachFiles === 'function') window.attachFiles(); else attachBtn.click(); }
+      });
+    }
+    var webBtn = document.getElementById('web-search-toggle');
+    if (webBtn) {
+      var webOn = Boolean(webBtn.checked) || webBtn.getAttribute?.('aria-checked') === 'true' || webBtn.classList?.contains?.('mode-active');
+      var webDesc = '开关联网检索（当前：' + (webOn ? '已开启' : '未开启') + '）';
+      tools.push({
+        name: 'web', category: 'tool', kind: 'composer_tool', icon: 'web',
+        desc: webDesc, infoState: 'ok', infoDesc: webDesc,
+        run: function () { webBtn.click(); }
+      });
+    }
+    var ccfBtn = document.getElementById('ccf-only-toggle');
+    if (ccfBtn) {
+      var ccfOn = ccfBtn.dataset?.on === '1' || ccfBtn.getAttribute?.('aria-checked') === 'true';
+      var ccfDesc = '开关只看 CCF A 类顶会顶刊（当前：' + (ccfOn ? '已开启' : '未开启') + '）';
+      tools.push({
+        name: 'ccf', category: 'tool', kind: 'composer_tool', icon: 'ccf',
+        desc: ccfDesc, infoState: 'ok', infoDesc: ccfDesc,
+        run: function () { if (typeof window.toggleCcfOnly === 'function') window.toggleCcfOnly(); else ccfBtn.click(); }
+      });
+    }
+    var ultraBtn = document.getElementById('btn-ultra');
+    if (ultraBtn) {
+      var ultraOn = ultraBtn.dataset?.on === '1' || ultraBtn.getAttribute?.('aria-checked') === 'true';
+      var ultraDesc = '开关 Ultra 深度推理模式（当前：' + (ultraOn ? '已开启' : '未开启') + '）';
+      tools.push({
+        name: 'ultra', category: 'tool', kind: 'composer_tool', icon: 'ultra',
+        desc: ultraDesc, infoState: 'ok', infoDesc: ultraDesc,
+        run: function () { ultraBtn.click(); }
+      });
+    }
+    var acadEl = document.getElementById('chat-academic-plugins');
+    if (acadEl) {
+      tools.push({
+        name: 'academic', category: 'tool', kind: 'composer_tool', icon: 'academic',
+        desc: '打开学术插件指令集（审稿 / 引用 / 润色）', infoState: 'ok', infoDesc: '打开学术插件指令集（审稿 / 引用 / 润色）',
+        run: function () { acadEl.open = true; }
+      });
+    }
+    var multiBtn = document.getElementById('btn-multi-option');
+    if (multiBtn && typeof window.MultiOptionStudio?.open === 'function') {
+      tools.push({
+        name: 'multi', category: 'tool', kind: 'composer_tool', icon: 'multi',
+        desc: '打开多方案生成与对比选择工作台', infoState: 'ok', infoDesc: '打开多方案生成与对比选择工作台',
+        run: function () { window.MultiOptionStudio.open(); }
+      });
+    }
+    var skillsBtn = document.getElementById('act-skills');
+    if (skillsBtn && typeof window.setActivity === 'function') {
+      tools.push({
+        name: 'skills', category: 'tool', kind: 'composer_tool', icon: 'skills',
+        desc: '打开能力中心查看全部技能与资产', infoState: 'ok', infoDesc: '打开能力中心查看全部技能与资产',
+        run: function () { window.setActivity('skills'); }
+      });
+    }
+    return tools;
+  }
+
+  function loadLocalSkillAssets() {
+    if (typeof window === 'undefined') return;
+    try {
+      var assets = window.AssetStudio?.getState?.()?.assets;
+      if (!Array.isArray(assets)) return;
+      _state.localSkills = assets
+        .filter(function (a) {
+          return a && a.kind === 'skill' && a.lifecycle_state === 'published' && a.enabled === true && a.authorized === true;
+        })
+        .map(function (a) {
+          var desc = String(a.description || a.name || a.asset_id);
+          return {
+            name: 'skill ' + a.asset_id,
+            category: 'local_skill',
+            kind: 'local_skill',
+            icon: 'local_skill',
+            desc: desc,
+            infoDesc: desc,
+            infoState: 'ok',
+            inputs: null,
+            requiredParams: null
+          };
+        });
+    } catch (_) {}
+  }
 
   function dom() {
     if (_el.ready) return _el;
@@ -879,7 +1011,16 @@
       loadCatalogIntoState();
       return;
     }
-    var hits = filterSkills(catalog(), _state.query, MAX_SUGGESTIONS);
+    var tools = buildComposerTools();
+    var local = Array.isArray(_state.localSkills) ? _state.localSkills : [];
+    var hits;
+    if (!String(_state.query || '').trim()) {
+      var remain = Math.max(0, MAX_SUGGESTIONS - tools.length - local.length);
+      var skillHits = remain > 0 ? filterSkills(catalog(), '', remain) : [];
+      hits = tools.concat(local).map(function (it) { return { item: it, score: 900 }; }).concat(skillHits);
+    } else {
+      hits = filterSkills(tools.concat(local, catalog()), _state.query, MAX_SUGGESTIONS);
+    }
     _state.items = hits.map(function (h) { return h.item; });
     if (_state.index >= _state.items.length) _state.index = 0;
     paint();
@@ -891,6 +1032,7 @@
    * 统一走 loadSkills()，避免两处各拉一次、各自算一遍 catalog。
    */
   function loadCatalogIntoState() {
+    loadLocalSkillAssets();
     loadSkills(false);
   }
 
@@ -919,6 +1061,7 @@
         ? ' · 必填 ' + it.requiredParams.join(' / ') : '';
       html += '<li class="papers-cmd-item' + (i === _state.index ? ' sel' : '') + '"' +
         ' data-i="' + i + '" role="option" aria-selected="' + (i === _state.index ? 'true' : 'false') + '">' +
+        '<span class="papers-cmd-icon" aria-hidden="true">' + slashIconSvg(it) + '</span>' +
         '<span class="papers-cmd-name">/' + esc(it.name) + '</span>' +
         '<span class="papers-cmd-desc">' + esc(desc) + esc(rp) + '</span>' +
         '<span class="papers-cmd-cat">' + esc(categoryLabel(it.category)) + '</span>' +
@@ -983,7 +1126,7 @@
     }
   }
 
-  /** Enter / Tab：把 `/partial` 换成 `/name `，光标停在末尾。 */
+  /** Enter / Tab / 点击：执行快捷工具或把 `/partial` 换成 `/name `，光标停在末尾。 */
   function applySelection() {
     var d = dom();
     var it = _state.items[_state.index];
@@ -991,11 +1134,29 @@
     var v = d.input.value;
     var at = v.indexOf('/');
     if (at === -1) return false;
+    if (it.kind === 'composer_tool' && typeof it.run === 'function') {
+      d.input.value = v.slice(0, at).trimEnd();
+      d.input.dispatchEvent(new Event('input', { bubbles: true }));
+      closePalette();
+      try { it.run(); } catch (_) {}
+      d.input.focus();
+      return true;
+    }
     d.input.value = v.slice(0, at) + '/' + it.name + ' ';
     d.input.dispatchEvent(new Event('input', { bubbles: true }));
     d.input.focus();
     closePalette();
     return true;
+  }
+
+  function onListMousedown(e) {
+    var li = e.target && e.target.closest ? e.target.closest('.papers-cmd-item') : null;
+    if (!li) return;
+    var i = Number(li.getAttribute('data-i'));
+    if (!isFinite(i)) return;
+    e.preventDefault();
+    _state.index = i;
+    applySelection();
   }
 
   /**
@@ -1252,9 +1413,9 @@
   var SOURCE_LABEL = {           // 来源徽标：arxiv / biorxiv 必须能一眼分开
     arxiv: 'arXiv', biorxiv: 'bioRxiv', dpr: 'DPR', manual: '手动'
   };
-  var INGEST_CMD = 'python3 scripts/ingest_dpr.py';
-  var INGEST_DRY_CMD = 'python3 scripts/ingest_dpr.py --dry-run';
-  // 导入规模来自 `python3 scripts/ingest_dpr.py --dry-run` 的本机实测
+  var INGEST_CMD = 'python3 scripts/papers/ingest_dpr.py';
+  var INGEST_DRY_CMD = 'python3 scripts/papers/ingest_dpr.py --dry-run';
+  // 导入规模来自 `python3 scripts/papers/ingest_dpr.py --dry-run` 的本机实测
   // （1152 个 .md → 去重后 834 篇，1 篇 1 个 chunk）。**只是提示，不是承诺**，
   // 所以句子里同时给出 --dry-run 让用户自己核。
   var INGEST_SCALE = '本机实测：1152 个 .md 去重后约 834 篇（1 篇 1 个 chunk），确切数量以 --dry-run 为准';
@@ -1894,17 +2055,17 @@
     if (kind === 'no-db' || kind === 'empty-library') {
       // 命令必须带 --db 指向**后端实际在读的那个文件**。
       //
-      // 为什么不能只写 `python3 scripts/ingest_dpr.py`：那个命令在项目根跑，
+      // 为什么不能只写 `python3 scripts/papers/ingest_dpr.py`：那个命令在项目根跑，
       // 默认写 memory_store/papers.db；而打包成 .app 后 data_root() 变成
       // ~/Library/Application Support/ResearchAssistant/ —— **不是同一个文件**。
       // 不带 --db 的话，打包版用户导入完会看到"已入库 834 篇"，app 却依然
       // 显示空库，然后开始怀疑是不是自己操作错了。
       var target = String((o.data && o.data.db_path) || '').trim();
       var cmd = target
-        ? 'python3 scripts/ingest_dpr.py --db "' + target + '"'
+        ? 'python3 scripts/papers/ingest_dpr.py --db "' + target + '"'
         : INGEST_CMD;
       var dry = target
-        ? 'python3 scripts/ingest_dpr.py --dry-run --db "' + target + '"'
+        ? 'python3 scripts/papers/ingest_dpr.py --dry-run --db "' + target + '"'
         : INGEST_DRY_CMD;
       return {
         cls: 'papers-empty-warn',
@@ -2074,10 +2235,10 @@
       //   ⇒ 用户知道「现在搜不到概念」，却不知道**怎么才能搜到**。
       //
       //   与同屏的 `index_legs` 是同一个形状的洞，但**只有那条腿有补救命令**
-      //   （`python3 -m scripts.rebuild_meta_fts`）。同一块面板里
+      //   （`python3 -m scripts.papers.rebuild_meta_fts`）。同一块面板里
       //   一条腿给路径、另一条不给 ⇒ 用户会以为整个面板都坏了。
       //
-      //   补救脚本**确实存在**（`scripts/backfill_embeddings.py`，
+      //   补救脚本**确实存在**（`scripts/papers/backfill_embeddings.py`，
       //   默认 dry-run、装置自检不通过就拒写），实测会如实报：
       //       ✗ 装置不通过，**没有写入任何字节**
       //       块 46881 · 已有 bge-m3 向量 0 条 · 待补 46881 条
@@ -2087,7 +2248,7 @@
       modeTxt = '<span class="papers-stats-mode warn" title="库里没有任何向量索引，' +
         '检索走 BM25 全文关键词：同义改写、概念级检索都不行">🔍 关键词检索</span>'
         + '<span class="papers-stats-hint">同义改写搜不到 · 补向量：'
-        + '<code>python3 -m scripts.backfill_embeddings</code>'
+        + '<code>python3 -m scripts.papers.backfill_embeddings</code>'
         + '（需本地 ollama 跑着 bge-m3；默认 dry-run，加 --apply 才写库）</span>';
     } else {
       // 库存与本次检索不同；默认BM25，用户显式选择语义排序才请求向量打分。
@@ -2315,8 +2476,8 @@
    * 真执行生产纯函数实测（`node:vm`）：
    *
    *     ok       | （空 — 一个字都不显示）
-   *     missing  | ⚠ 标题/摘要索引未建 重建：python3 -m scripts.rebuild_meta_fts
-   *     stale    | ⚠ 标题/摘要索引未建 重建：python3 -m scripts.rebuild_meta_fts
+   *     missing  | ⚠ 标题/摘要索引未建 重建：python3 -m scripts.papers.rebuild_meta_fts
+   *     stale    | ⚠ 标题/摘要索引未建 重建：python3 -m scripts.papers.rebuild_meta_fts
    *
    * `stale` 的正确诊断**本来就算出来了**（下面 `why` 那个分支），
    * 却只塞进 hover 的 `title`，可见文案不区分 ——
@@ -2329,13 +2490,13 @@
     name: '标题/摘要索引',
     // 它决定「哪篇论文讲这个主题」——关着时 top1 就会是错的那篇
     impact: '这条腿决定「哪篇论文讲这个主题」，关着时检索会退化成只查正文。',
-    fixCmd: 'python3 -m scripts.rebuild_meta_fts',
+    fixCmd: 'python3 -m scripts.papers.rebuild_meta_fts',
   };
   var LEG_BODY = {
     key: 'body',
     name: '全文索引',
     impact: '这条腿是关键词检索**唯一**的入口，坏掉时每一次搜索都返回 0 条。',
-    // ⚠ **故意不给命令**。项目里只有 `scripts/rebuild_meta_fts.py`，
+    // ⚠ **故意不给命令**。项目里只有 `scripts/papers/rebuild_meta_fts.py`，
     //   而它只重建 `papers_fts`（`paper_schema.py` 里也只有
     //   `rebuild_papers_fts`，没有 chunks_fts 的对应物）。
     //   ⇒ 没有能修 `chunks_fts` 的命令，就不给命令。
@@ -2491,7 +2652,7 @@ if (m.state === 'busy') {
         esc(why + '。' + spec.impact) + '">' + esc(visible) + '</span>' +
         '<span class="papers-note papers-index-leg-fix">补齐：' +
         '<code>' + esc(m.remedy ||
-          'python3 -m scripts.backfill_embeddings') + '</code>' +
+          'python3 -m scripts.papers.backfill_embeddings') + '</code>' +
         '（可续跑，已算过的块会跳过）—— ' +
         '补齐前，「换个说法也能搜到」对没向量的块<b>不成立</b>，' +
         '重新导入论文治不了这个</span>';
@@ -2545,7 +2706,7 @@ if (m.state === 'busy') {
         '<code>' + esc(spec.fixCmd) + '</code></span>'
       : '<span class="papers-note">恢复方式：重新导入论文（右上角「导入 PDF」）；' +
         '本项目**没有**重建这条索引的命令，' +
-        '只有 <code>' + esc('scripts/rebuild_meta_fts.py') + '</code>，它只管标题/摘要那条腿</span>';
+        '只有 <code>' + esc('scripts/papers/rebuild_meta_fts.py') + '</code>，它只管标题/摘要那条腿</span>';
     return '<span class="papers-stats-mode warn" title="' +
       esc(why + '。' + spec.impact) + '">' + esc(visible) + '</span>' + fix;
   }
@@ -5880,7 +6041,7 @@ if (m.state === 'busy') {
       //   而 openOnboarding() 的唯一触发条件是「库里 0 篇」
       //   （js/assembler.js:229 `if (!total) openOnboarding()`）。
       //   库里一旦有论文，那个入口就永远不出现 ⇒ 用户只能开终端跑
-      //   scripts/ingest_dpr.py，而后端其实早就有
+      //   scripts/papers/ingest_dpr.py，而后端其实早就有
       //   POST /onboarding/index + GET /onboarding/index-progress。
       '<button class="papers-btn" id="papers-import-toggle" data-act="import-toggle" type="button"' +
       ' aria-expanded="false" aria-controls="papers-import">导入 PDF</button>' +
@@ -5949,7 +6110,7 @@ if (m.state === 'busy') {
       // 两条是**不同的写入路径**，塞进一个面板会让人以为是一回事。
       //
       // 这个入口必须存在：在此之前，「拉 arXiv 新论文进库」这件事
-      // 只能开终端跑 scripts/arxiv_pull.py，而后端能力（784 篇实证）早就在了。
+      // 只能开终端跑 scripts/papers/arxiv_pull.py，而后端能力（784 篇实证）早就在了。
       '<div id="papers-pull" class="papers-import" hidden>' +
       '<div class="papers-import-row">' +
       '<input id="papers-pull-sub" class="papers-import-input" type="text"' +
@@ -7647,12 +7808,7 @@ if (m.state === 'busy') {
     }, true);
   }
 
-  function toast(msg, kind) {
-    if (global.Chat && typeof global.Chat.toast === 'function') {
-      try { global.Chat.toast(msg, kind || 'info'); return; } catch (e) { /* 降级 */ }
-    }
-    if (typeof console !== 'undefined') console.warn('[Papers]', msg);
-  }
+  const toast = (msg, kind) => notifyToast(msg, { type: kind || 'info', prefer: 'chat', logPrefix: '[Papers]' });
 
   /**
    * 处理一个 skill_* SSE 事件（**公开 API**，可直接被别的模块调用）。
@@ -7830,7 +7986,10 @@ if (m.state === 'busy') {
     // 覆盖"本文件被挪到 head 且没有 defer"这种不合规的引用方式。
     bindComposer();
     var d = dom();
-    if (d.list) d.list.addEventListener('mouseover', onListMouseover);
+    if (d.list) {
+      d.list.addEventListener('mouseover', onListMouseover);
+      d.list.addEventListener('mousedown', onListMousedown);
+    }
     if (d.palette) {
       // 显隐一律走行内 style（首帧显式写死 none，不依赖任何 CSS 规则）
       d.palette.style.display = 'none';

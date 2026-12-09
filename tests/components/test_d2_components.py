@@ -21,7 +21,7 @@ from memory.conflict import ConflictDetector, ConflictStrategy
 from memory.monitor import MemoryMonitor, AlertLevel
 from memory.profile import FactExtractor
 
-from skills.semantic import SemanticRouter
+from skills.research.semantic import SemanticRouter
 
 from agents.cot import CoTReasoner, ThoughtStep, StepKind
 from agents.react import ReActLoop

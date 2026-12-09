@@ -163,7 +163,7 @@ class DataAlert:
                 try:
                     rule["callback"]()
                 except Exception as _exc:
-                    logger.debug("Ignored error in agents/proactive.py:163: %s", _exc)
+                    logger.debug("Ignored error in %s: %s", __name__, _exc)
                 triggered.append(f"{rule['metric']}{op}{threshold}")
         return triggered
 

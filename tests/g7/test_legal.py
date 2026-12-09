@@ -33,7 +33,7 @@ class TestLicenseCheck:
 
     def test_check_license_script_exists(self):
         """许可证扫描脚本存在。"""
-        path = Path(__file__).parent.parent.parent / "scripts" / "check_license.py"
+        path = Path(__file__).parent.parent.parent / "scripts" / "release" / "check_license.py"
         assert path.exists(), f"Missing: {path}"
 
     def test_check_license_imports(self):

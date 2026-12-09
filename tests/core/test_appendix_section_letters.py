@@ -12,7 +12,7 @@
 两处同时发生：
 
 - `indexer/search.py::_reference_chunk_ids` 把这些块从融合排名里**删掉**；
-- `scripts/backfill_embeddings.py::NON_SEMANTIC_SECTIONS` 让它们**没有向量**。
+- `scripts/papers/backfill_embeddings.py::NON_SEMANTIC_SECTIONS` 让它们**没有向量**。
 
 ## 真库实测（复现方式见文件末尾「怎么复现」）
 
@@ -26,7 +26,7 @@ seed=20261018，**对照臂通过 341**，用改动前的正则在重建文本�
 按 References 块占比（4878/66921 = 7.3%）外推到全库
 ⇒ 约 1600 块。
 
-**全量实扫**（`scripts/relabel_appendix_chunks.py --dry-run`，逐篇对照臂）：
+**全量实扫**（`scripts/papers/relabel_appendix_chunks.py --dry-run`，逐篇对照臂）：
 **86 篇 / 1126 块**。与随机抽样口径吻合（13.1 vs 14.4 块/受影响篇），
 以外推值为准。
 

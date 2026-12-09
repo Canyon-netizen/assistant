@@ -6,7 +6,7 @@ import {Element, walk} from './workflow-dom.mjs';
 
 const read = path => readFileSync(new URL('../../' + path, import.meta.url), 'utf8');
 const html = read('index.html');
-const sources = ['shell-registry', 'chat', 'proactive-client', 'research-shell', 'command-palette', 'copilot-drawer', 'studio-host',
+const sources = ['util', 'shell-registry', 'chat', 'proactive-client', 'research-shell', 'command-palette', 'copilot-drawer', 'studio-host',
   'code-workbench', 'gpu-cluster', 'paper-studio', 'paper-figure-studio', 'token-efficiency', 'multi-option',
   'workspace-harness', 'superagent-console'].map(name => [name, read('js/' + name + '.js')]);
 

@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from core import paths
+from core.io_utils import atomic_json_write
+from core.time_utils import utc_now_iso_seconds as _now_iso
 
 _LOCK = threading.Lock()
 _SCHEMA_VERSION = 1
@@ -111,10 +113,6 @@ FEATURE_MODULE_IDS: Tuple[str, ...] = tuple(spec["id"] for spec in FEATURE_MODUL
 _SPEC_BY_ID: Dict[str, Dict[str, Any]] = {spec["id"]: spec for spec in FEATURE_MODULE_SPECS}
 
 
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
 def feature_modules_path() -> Path:
     return paths.data_root() / "feature_modules.json"
 
@@ -144,19 +142,7 @@ def _read_raw_unlocked(path: Path) -> Tuple[Dict[str, bool], str]:
 
 
 def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".feature_modules_", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            json.dump(payload, fh, ensure_ascii=False, indent=2)
-            fh.write("\n")
-        os.replace(tmp_name, path)
-    except Exception:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
+    atomic_json_write(path, payload, trailing_newline=True)
 
 
 def _build_snapshot(states: Dict[str, bool], updated_at: str) -> Dict[str, Any]:

@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from skills import audio_extract
-from skills.audio_extract import (
+from skills.media import audio_extract
+from skills.media.audio_extract import (
     AudioExtractInput,
     AudioExtractOutput,
     _mock_extract,
@@ -74,7 +74,7 @@ class TestAudioExtract:
 
 
 class _假Subprocess:
-    """`skills.audio_extract.subprocess` 的替身。
+    """`skills.media.audio_extract.subprocess` 的替身。
 
     整个 swap 只作用在该模块自己的 `subprocess` 名字上（monkeypatch 会还原），
     不碰全局的 subprocess 模块。

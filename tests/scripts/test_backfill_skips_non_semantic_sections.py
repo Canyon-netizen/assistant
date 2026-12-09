@@ -54,7 +54,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:                      # tests/scripts 是允许的例外
     sys.path.insert(0, str(_ROOT))
 
-SCRIPT = _ROOT / "scripts" / "backfill_embeddings.py"
+SCRIPT = _ROOT / "scripts" / "papers" / "backfill_embeddings.py"
 
 
 @pytest.fixture(scope="module")

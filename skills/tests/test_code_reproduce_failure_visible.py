@@ -40,7 +40,7 @@ from pathlib import Path
 
 import pytest
 
-from skills.code_reproduce import _rev_parse, clone_repo, run, run_reproduce, run_steps
+from skills.research.code_reproduce import _rev_parse, clone_repo, run, run_reproduce, run_steps
 from workflows.engine import _classify_result
 
 git_required = pytest.mark.skipif(
@@ -210,7 +210,7 @@ class TestNoFalseAlarm:
     def test_命令行失败时仍打印日志位置(self, monkeypatch, capsys):
         """main() 见到顶层 error 会提前 return —— 日志路径不能被它一起吞掉。
         否则 CLI 修复前那套「步骤失败但什么都不说」会换个地方复活。"""
-        import skills.code_reproduce as cr
+        import skills.research.code_reproduce as cr
         monkeypatch.setattr(cr, "run", lambda **kw: {
             "error": "第 1 步失败：exit 3",
             "log_path": "/somewhere/repro.log",
