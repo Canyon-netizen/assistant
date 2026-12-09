@@ -10,6 +10,7 @@ import {
   type Fetcher,
 } from '../api.ts'
 import { TabLoadNotice } from '../TabLoadNotice.tsx'
+import { ProjectRuntimePanel } from './ProjectRuntimePanel.tsx'
 import { ProjectPaperShelfPanel } from './ProjectPaperShelfPanel.tsx'
 import css from '../NexusWorkbenchPage.module.css'
 
@@ -38,6 +39,7 @@ export function ProjectsTab({ fetcher, onStartChat, t }: ProjectsTabProps) {
   const [objective, setObjective] = useState('')
   const [loadStatus, setLoadStatus] = useState<'loading' | 'loaded' | 'failed'>('loading')
   const [openShelf, setOpenShelf] = useState<string | null>(null)
+  const [openRuntime, setOpenRuntime] = useState<string | null>(null)
 
   const loadAll = useCallback(async () => {
     setLoadStatus('loading')
@@ -132,6 +134,12 @@ export function ProjectsTab({ fetcher, onStartChat, t }: ProjectsTabProps) {
                 >
                   {t('shelf.title')}
                 </button>
+                <button type="button" className={css.btn}
+                  aria-expanded={openRuntime === proj.id}
+                  aria-controls={openRuntime === proj.id ? 'project-runtime-' + proj.id : undefined}
+                  onClick={() => setOpenRuntime(openRuntime === proj.id ? null : proj.id)}>
+                  {t('runtime.title')}
+                </button>
                 <button
                   type="button"
                   className={css.btn}
@@ -155,6 +163,9 @@ export function ProjectsTab({ fetcher, onStartChat, t }: ProjectsTabProps) {
                 </button>
               </div>
             </div>
+            {openRuntime === proj.id && (
+              <ProjectRuntimePanel key={proj.id} projectId={proj.id} fetcher={fetcher} t={t} />
+            )}
             {openShelf === proj.id && (
               <ProjectPaperShelfPanel
                 id={'project-paper-shelf-' + proj.id}

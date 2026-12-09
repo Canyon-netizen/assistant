@@ -240,7 +240,7 @@ def test_watchdog_relay_fences_late_results_and_escalates(build):
         return WorkerRunOutput("接力成功", "新轮结果")
 
     kernel = build(executor, timeout_s=100, stall_timeout_s=5, max_recoveries=1)
-    task_id, = kernel.dispatch("调研一篇论文", auto_split=False)["task_ids"]
+    task_id, = kernel.dispatch("调研一篇论文", project_id="watchdog-project", auto_split=False)["task_ids"]
     assert first_started.wait(3)
     try:
         before = kernel.get_task(task_id)
@@ -258,6 +258,10 @@ def test_watchdog_relay_fences_late_results_and_escalates(build):
     kernel.close()
     assert not calls[0][2].exists()
     assert all("过期" not in msg["content"] for msg in kernel.store.list_messages(task_id))
+    task_report, = kernel.store.project_runtime("watchdog-project")
+    assert [(run["status"], run["error_kind"]) for run in task_report["runs"]] == [
+        ("completed", ""), ("interrupted", "stall_detected"),
+    ]
 
     entered_first, entered_next = Event(), Event()
 
@@ -480,3 +484,77 @@ def test_restart_finishes_approved_artifact_copy_and_reclaim(build, repo, monkey
     assert approved["artifacts"] == task["artifacts"]
     assert Path(approved["artifacts"][0]).read_text(encoding="utf-8") == "# 新样本"
     assert not Path(initial["workspace_path"]).exists() and git(repo, "status", "--porcelain") == ""
+
+
+def test_project_runtime_keeps_failed_attempt_and_approval_after_model_relay(build, monkeypatch):
+    from app.backend.research_projects import ProjectStore
+
+    project_id = "a" * 32
+    other_id = "b" * 32
+    projects = ProjectStore()
+    projects.create({"request_id": project_id, "title": "Active"})
+    projects.create({"request_id": other_id, "title": "Unrelated"})
+    attempts = []
+
+    def executor(task, workspace, heartbeat, cancel):
+        attempts.append((task.project_id, task.brief, task.provider))
+        if task.provider == "minimax_code":
+            raise RuntimeError("HTTP 402 insufficient_quota")
+        return WorkerRunOutput("已保存交付", "# 已完成分析", model_name="reported-model",
+                               actual_provider="codex_cli", execution_source="cli")
+
+    kernel = build(executor, max_recoveries=1)
+    monkeypatch.setattr(kernel, "_initial_provider", lambda: "minimax_code")
+    monkeypatch.setattr(kernel, "_next_provider", lambda *args, **kwargs: "codex_cli")
+
+    with client_for(kernel) as client:
+        dispatch = kernel.dispatch("分析数据并准备提交实验", project_id=project_id, auto_split=False)
+        task_id, = dispatch["task_ids"]
+        await_task(kernel, task_id, "waiting_approval")
+        route = f"/api/superagent/project-runtime/{project_id}"
+        response = client.get(route)
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store"
+        task, = response.json()["tasks"]
+        assert task["status"] == "waiting_approval" and task["channel"] == "web_ui"
+        assert task["approval"]["status"] == "pending"
+        current, failed = task["runs"]
+        assert current["run_id"] != failed["run_id"]
+        assert current["source"] == "cli" and current["actual_model"] == "reported-model"
+        assert current["actual_provider"] == "codex_cli" and current["status"] == "completed"
+        assert failed["requested_provider"] == "minimax_code" and failed["source"] == "unknown"
+        assert failed["error_kind"] == "quota_exhausted" and failed["status"] == "failed"
+        assert all(run["started_ts"] <= run["finished_ts"] for run in task["runs"])
+        assert attempts[0][:2] == attempts[1][:2] and attempts[0][0] == project_id
+        assert client.get(route.replace(project_id, other_id)).json()["tasks"] == []
+        assert client.get(route.replace(project_id, "c" * 32)).status_code == 404
+        assert client.get(route, headers={"Origin": "https://example.com"}).status_code == 403
+
+        approval_id = task["approval"]["approval_id"]
+        assert client.post(f"/api/superagent/approvals/{approval_id}/decide",
+                           json={"decision": "approve"}).status_code == 200
+        updated, = client.get(route).json()["tasks"]
+        assert updated["status"] == "completed" and updated["approval"]["status"] == "approved"
+        assert updated["runs"] == task["runs"]
+        assert kernel.store.__class__(kernel.store.db_path).project_runtime(project_id)[0]["runs"] == task["runs"]
+
+
+@pytest.mark.parametrize(("provider", "endpoint", "source"), [
+    ("ollama", "http://127.0.0.1:11434/v1", "loopback"),
+    ("ollama", "http://[::1]:11434/v1", "loopback"),
+    ("openai", "https://provider.example.invalid/v1", "api"),
+    ("codex_cli", "cli://codex_cli", "cli"),
+])
+def test_execution_source_uses_the_constructed_transport(provider, endpoint, source, monkeypatch):
+    from app.backend.llm_runtime import LLMTarget
+
+    class Client:
+        def __init__(self, **kwargs):
+            self.model = kwargs["model"]
+
+    monkeypatch.setattr("skills.router.LLMClient", Client)
+    monkeypatch.setattr("core.cli_agents.CLIAgentClient", Client)
+    client, reason = LLMTarget(provider, "fixture-model", endpoint, "synthetic").build_client()
+    assert not reason
+    assert client._runtime_provider == provider
+    assert client._runtime_source == source

@@ -72,6 +72,17 @@ CREATE TABLE IF NOT EXISTS worker_tasks (
 );
 CREATE INDEX IF NOT EXISTS sa_tasks_status ON worker_tasks(status, created_at);
 CREATE INDEX IF NOT EXISTS sa_tasks_project ON worker_tasks(project_id, created_at);
+CREATE TABLE IF NOT EXISTS worker_run_receipts (
+    run_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES worker_tasks(task_id),
+    attempt INTEGER NOT NULL, requested_provider TEXT NOT NULL, requested_model TEXT NOT NULL,
+    actual_provider TEXT NOT NULL DEFAULT '', actual_model TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'unknown' CHECK(source IN ('unknown', 'api', 'loopback', 'cli')),
+    status TEXT NOT NULL DEFAULT 'running'
+        CHECK(status IN ('running', 'completed', 'failed', 'interrupted', 'cancelled')),
+    error_kind TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '',
+    started_ts REAL NOT NULL, finished_ts REAL
+);
+CREATE INDEX IF NOT EXISTS sa_run_receipts_task ON worker_run_receipts(task_id, started_ts DESC, run_id);
 CREATE TABLE IF NOT EXISTS thread_subscriptions (
     thread_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES worker_tasks(task_id), channel TEXT NOT NULL,
     sender_id TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)),
@@ -222,6 +233,38 @@ class SuperAgentStore:
             return db.execute(f"SELECT * FROM {table} WHERE {clause} ORDER BY created_at DESC, rowid DESC LIMIT ?",
                               (*filters.values(), limit)).fetchall()
 
+    def project_runtime(self, project_id: str, limit: int = 30) -> list[dict]:
+        if not project_id:
+            raise ValueError("请选择科研课题")
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("limit 须为 1 至 100")
+        with closing(self._connect()) as db:
+            db.execute("BEGIN")
+            tasks = db.execute("""
+                SELECT t.task_id, t.title, t.status, t.provider, t.current_step, t.progress_pct,
+                       t.updated_at, t.error_message, e.channel, e.planning_mode
+                FROM worker_tasks AS t JOIN router_events AS e ON e.event_id = t.parent_event_id
+                WHERE t.project_id = ? ORDER BY t.updated_at DESC, t.task_id LIMIT ?
+            """, (project_id, limit)).fetchall()
+            return [self._runtime_task(db, row) for row in tasks]
+
+    @staticmethod
+    def _runtime_task(db, row):
+        task = dict(row)
+        task_id = row["task_id"]
+        task["error_message"] = redact_relay_secrets(task["error_message"])
+        approval = db.execute("""
+            SELECT approval_id, status, created_at, decided_at
+            FROM approval_items WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1
+        """, (task_id,)).fetchone()
+        task["approval"] = dict(approval) if approval else None
+        task["runs"] = [dict(run) for run in db.execute("""
+            SELECT run_id, attempt, requested_provider, requested_model, actual_provider, actual_model,
+                   source, status, error_kind, reason, started_ts, finished_ts
+            FROM worker_run_receipts WHERE task_id = ? ORDER BY started_ts DESC, run_id LIMIT 10
+        """, (task_id,))]
+        return task
+
     def list_messages(self, task_id: str) -> list[dict]:
         with closing(self._connect()) as db:
             return [dict(row) for row in db.execute(
@@ -284,6 +327,8 @@ class WorkerRunOutput:
     artifacts: list[str] = field(default_factory=list)
     tokens_used: int = 0
     model_name: str = ""
+    actual_provider: str = ""
+    execution_source: str = "unknown"
 
 
 class _Cancellation(Event):
@@ -411,6 +456,7 @@ def _chat(system, user, cancel, *, provider="", model="", session_key="", max_to
         text = multi_option._text(receipt.get("text") if isinstance(response, dict) else response)
     cancel.stream.check()
     name = receipt.get("reported_model") or receipt.get("model") or getattr(client, "model", "") or model
+    receipt["execution_source"] = getattr(client, "_runtime_source", "unknown")
     return text, receipt, runtime, name
 
 
@@ -440,6 +486,8 @@ def _production_executor(task: WorkerTask, workspace: Path, heartbeat, cancel: _
     user = _json({"task": task.brief, "previous_result": task.result_markdown[-16000:], "followups": task.followups})
     started = time.monotonic()
     model = task.model_name
+    runtime = task.provider
+    source = "unknown"
     text = ""
     receipt = {}
     status = "error"
@@ -454,22 +502,26 @@ def _production_executor(task: WorkerTask, workspace: Path, heartbeat, cancel: _
                                  on_chunk=lambda stream, delta: heartbeat(50, f"CLI {stream}", delta),
                                  **_call_options(run_agent_task, session_key=task.session_key))
             text, receipt = run.get("output", ""), run
+            model = run.get("reported_model") or run.get("model") or model
+            source = "cli"
             cancel.stream.check()
             if not run.get("ok"):
                 raise RuntimeError(run.get("stderr") or text[:400] or "CLI 执行失败")
         else:
             if task.needs_write:
                 user += "\n当前模型只生成文本，提供可审查的补丁或步骤草案，明确工作区文件未改动。"
-            text, receipt, _, model = _chat(_WORKER_SYSTEM, user, cancel, provider=task.provider,
-                                            model=model, session_key=task.session_key,
-                                            max_tokens=4096, heartbeat=heartbeat)
+            text, receipt, runtime, model = _chat(_WORKER_SYSTEM, user, cancel, provider=task.provider,
+                                                  model=model, session_key=task.session_key,
+                                                  max_tokens=4096, heartbeat=heartbeat)
+            source = receipt.get("execution_source", "unknown")
         if not text.strip():
             raise RuntimeError("模型未返回交付内容")
         status = "ok"
     finally:
         tokens = _record_usage("superagent_worker", task.provider, model, task.project_id, task.kind, receipt,
                                _WORKER_SYSTEM, user, text, started, "cancelled" if cancel.is_set() else status)
-    return WorkerRunOutput(text.splitlines()[0][:300], text, tokens_used=tokens, model_name=model)
+    return WorkerRunOutput(text.splitlines()[0][:300], text, tokens_used=tokens, model_name=model,
+                           actual_provider=runtime, execution_source=source)
 
 
 @dataclass
@@ -884,12 +936,27 @@ class SuperAgentKernel:
                                    workspace_path=path, workspace_reclaimed=0, started_ts=now, last_heartbeat_ts=now,
                                    current_step="准备隔离工作区", updated_at=now)
                 row = self.store._task(db, task_id)
+                self.store._insert(db, "worker_run_receipts", run_id=run_id, task_id=task_id,
+                                   attempt=row["attempt"], requested_provider=row["provider"],
+                                   requested_model=redact_relay_secrets(row["model_name"]), started_ts=now)
                 messages = tuple(dict(message) for message in db.execute(
                     "SELECT * FROM task_messages WHERE task_id = ? AND role = 'user' AND msg_id > ? ORDER BY msg_id",
                     (task_id, row["input_cursor"])))
             execution = WorkerExecution(task_id, run_id, _Workspace.from_row(row))
             self._live[run_id] = execution
         return execution, row, messages
+
+    def _finish_run(self, db, task, now, status, *, error_kind="", reason="", output=None):
+        values = dict(status=status, finished_ts=now, error_kind=error_kind, reason=reason)
+        if output is not None:
+            source = output.execution_source
+            values.update(actual_provider=redact_relay_secrets(output.actual_provider),
+                          actual_model=redact_relay_secrets(output.model_name),
+                          source=source if source in {"api", "loopback", "cli"} else "unknown")
+        # A late completion from a cancelled or replaced worker cannot rewrite its receipt.
+        assignments = ", ".join(f"{key} = ?" for key in values)
+        db.execute(f"UPDATE worker_run_receipts SET {assignments} WHERE run_id = ? AND status = 'running'",
+                   (*values.values(), task["run_id"]))
 
     def _workspace_state(self, execution: WorkerExecution, *, notice: str = "") -> None:
         with self.store._write() as db:
@@ -1006,7 +1073,8 @@ class SuperAgentKernel:
             artifacts.append(str(path))
         return WorkerRunOutput(summary, markdown, redact_relay_secrets(diff)[:_MAX_DIFF],
                                list(dict.fromkeys(artifacts)), max(0, int(output.tokens_used)),
-                               multi_option._text(output.model_name)[:160])
+                               multi_option._text(output.model_name)[:160],
+                               multi_option._text(output.actual_provider)[:80], output.execution_source)
 
     def _archive(self, row, artifacts: list[str]) -> list[str]:
         if not artifacts:
@@ -1049,6 +1117,7 @@ class SuperAgentKernel:
                 if not execution.owns(task):
                     return None
                 now = time.time()
+                self._finish_run(db, task, now, "completed", output=output)
                 status = "waiting_approval" if approval else "completed"
                 artifacts = _json(output.artifacts)
                 values = dict(model_name=output.model_name or task["model_name"], result_summary=output.summary,
@@ -1181,6 +1250,12 @@ class SuperAgentKernel:
                 if not execution.owns(task):
                     return None
                 now = time.time()
+                error_kind = fault["error_kind"] if fault else "execution_failed"
+                if isinstance(exc, ConnectionError) and error_kind == "transient":
+                    error_kind = "connection_failed"
+                timed_out = calling_provider and isinstance(exc, TimeoutError)
+                if not timed_out:
+                    self._finish_run(db, task, now, "failed", error_kind=error_kind, reason=error)
                 if fault and fault.get("trip_circuit"):
                     _, router = self._relay_control_plane()
                     if router is not None:
@@ -1189,7 +1264,7 @@ class SuperAgentKernel:
                                 task["provider"],
                                 reason=fault.get("error_kind", "quota_exhausted"),
                             )
-                if calling_provider and isinstance(exc, TimeoutError):
+                if timed_out:
                     outcome = self._watchdog_fault(db, task, now, "timeout_detected", error)
                     status = "queued" if outcome["action"] == "auto_recovered" else "needs_attention"
                 elif fault and fault["failover"] and (provider := self._next_provider(task, skip_unavailable=True)):
@@ -1265,6 +1340,7 @@ class SuperAgentKernel:
                 now = time.time()
                 self.store._update(db, "worker_tasks", "task_id", task_id, status="cancelled", finished_ts=now,
                                    current_step="已取消", updated_at=now)
+                self._finish_run(db, task, now, "cancelled")
                 self.store._update(db, "thread_subscriptions", "thread_id", task["thread_id"], active=0, updated_at=now)
                 self._resolve_pending(db, task_id, "rejected", "任务已取消", now)
                 self._message(db, task, "router", "任务已取消。", now)
@@ -1345,6 +1421,7 @@ class SuperAgentKernel:
                 self._pool.submit(self._reclaim, task["task_id"], _Workspace.from_row(task))
 
     def _watchdog_fault(self, db, task, now, detection, detail) -> dict:
+        self._finish_run(db, task, now, "interrupted", error_kind=detection, reason=detail)
         self._watchdog_log(db, task, detection, now, detail)
         provider = self._next_provider(task)
         if provider:
@@ -1407,6 +1484,7 @@ class SuperAgentKernel:
                     continue
                 now = time.time()
                 detail = "后端重启，上一轮 Worker 结果未知。"
+                self._finish_run(db, task, now, "interrupted", error_kind="crash_recovered", reason=detail)
                 self._escalate(db, task, now, detail, discard_workspace=False)
                 self._watchdog_log(db, task, "crash_recovered", now, detail)
                 recovered += 1
