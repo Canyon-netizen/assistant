@@ -23,6 +23,7 @@ from uuid import uuid4
 
 from core import paper_scoring, paths
 from core.io_utils import atomic_json_write, file_lock, read_json_object as _read_object
+from core.quota.iterative_research import DEFAULT_TRENDING_CONCEPTS
 from core.quota.schedule import (
     DEFAULT_NIGHTLY_WINDOW,
     MINIMAX_OFF_PEAK_DISCOUNT_WINDOW,
@@ -90,10 +91,10 @@ def default_state():
     }
     charter = {
         "allowed_project_ids": [],
-        "allow_codebase_audit": True,
-        "allow_four_part_backfill": True,
-        "allow_frontier_exploration": True,
-        "allow_ultra_dossiers": False,
+        "allow_codebase_audit": True, "allow_four_part_backfill": True,
+        "allow_frontier_exploration": True, "allow_ultra_dossiers": False,
+        "allow_iterative_research": True, "allow_trending_web_radar": True,
+        "trending_concepts": list(DEFAULT_TRENDING_CONCEPTS),
         "exploration_ratio_pct": 30,
         "redlines": [
             "探索性代码改动仅限隔离 git worktree，不得直接修改 main 分支",
@@ -102,12 +103,9 @@ def default_state():
             "所有探索产出必须收束为高信噪比决策提案卡，等待人工采纳",
         ],
         "custom_focus": "",
-        "nightly_ingest_enabled": True,
-        "nightly_ingest_window": DEFAULT_NIGHTLY_WINDOW,
-        "nightly_ingest_max_papers": 24,
-        "minimax_off_peak_only": True,
-        "minimax_active_hours": MINIMAX_OFF_PEAK_WINDOW,
-        "updated_at": _now().isoformat(),
+        "nightly_ingest_enabled": True, "nightly_ingest_window": DEFAULT_NIGHTLY_WINDOW,
+        "nightly_ingest_max_papers": 24, "minimax_off_peak_only": True,
+        "minimax_active_hours": MINIMAX_OFF_PEAK_WINDOW, "updated_at": _now().isoformat(),
     }
     return dict(pools=pools, charter=charter, tasks=[], proposals=[])
 
@@ -1234,6 +1232,7 @@ def minimax_autostart_in_scope(state):
     ignored = {
         "updated_at", "nightly_ingest_enabled", "nightly_ingest_window",
         "nightly_ingest_max_papers", "allow_ultra_dossiers",
+        "allow_iterative_research", "allow_trending_web_radar", "trending_concepts",
         "minimax_off_peak_only", "minimax_active_hours",
     }
     return (all(charter[key] == value for key, value in baseline.items() if key not in ignored)

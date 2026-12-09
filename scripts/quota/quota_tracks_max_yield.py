@@ -7,6 +7,7 @@ from pathlib import Path
 
 from reading.four_part import FIELDS, PLACEHOLDERS, REQUIRED
 from reading.llm import clean_output
+from core.quota.iterative_research import ITERATIVE_RESEARCH_TRACK, TRENDING_RADAR_TRACK
 
 NIGHTLY_SYNTHESIS = "nightly_new_paper_synthesis"
 DIVERGENT_IDEATION = "divergent_ideation"
@@ -19,7 +20,68 @@ MAX_YIELD_ALL_TRACKS = {
     **MAX_YIELD_TRACKS,
     NIGHTLY_SYNTHESIS: "Nightly New-Paper Syntheses",
     DIVERGENT_IDEATION: "Divergent Topic Recommendations",
+    ITERATIVE_RESEARCH_TRACK: "Iterative Direction Deepening",
+    TRENDING_RADAR_TRACK: "Trending Concept Radar",
 }
+
+ULTRA_LENS_OUTPUT = (
+    "聚焦本透镜，直接给出 900–1400 字的高密度 Markdown，以表格或要点就近标注论文编号，避免复述其他透镜。"
+)
+ULTRA_CORPUS_LENSES: tuple[tuple[str, str, str, str], ...] = tuple(
+    (lens_id, title, profile, instructions + ULTRA_LENS_OUTPUT)
+    for lens_id, title, profile, instructions in (
+        ("problem_taxonomy", "核心问题定义与形式化目标对比", "literature_survey",
+         "按任务输入、输出、约束与成功条件归类，指出同名异义的任务以及定义之间的包含关系。"),
+        ("method_genealogy", "方法谱系演化与核心创新拆解", "literature_survey",
+         "画出方法继承与分支，逐条标记继承组件、实际新增机制及其针对的瓶颈，注明谱系推断依据。"),
+        ("math_formulation", "关键公式、目标函数与符号统一对照", "deep_paper_read",
+         "建立跨篇符号表，写出统一记号下的关键目标及约束，区分等价变换、近似和无法对齐的量。"),
+        ("architecture_matrix", "算法流程、模型结构与关键超参对比表", "literature_survey",
+         "按输入处理、核心模块、训练与推理路径列结构矩阵，标出关键超参及其影响的模块。"),
+        ("dataset_leakage_audit", "数据集、评测基准与潜在泄漏审计", "peer_review",
+         "追踪预训练、调参与测试的数据来源及划分，列出重叠、近重复和时间穿越风险及核验办法。"),
+        ("baseline_fairness", "基线选取充分性与对比公平性核查", "peer_review",
+         "列缺失的关键基线，核查信息访问、模型规模、数据与调参预算是否匹配，给出公平复测设置。"),
+        ("quantitative_synthesis", "定量主结果汇总与跨篇可比性分级", "literature_survey",
+         "按指标、单位、数据划分和协议整理主结果，标明可直接比较、可换算或不可比较的依据。"),
+        ("ablation_gaps", "消融覆盖度与缺失关键消融清单", "peer_review",
+         "将创新主张映射到组件消融，标记替代解释、未检验的交互项和最能补足归因的对照。"),
+        ("failure_modes", "失败案例、边界条件与退化场景图谱", "deep_paper_read",
+         "按触发条件、症状、退化幅度与影响归纳失败，区分论文实测与待检验的压力场景。"),
+        ("compute_efficiency", "训练/推理复杂度、显存与吞吐效率对比", "deep_paper_read",
+         "区分渐近复杂度与实测成本，注明硬件、精度、批大小和长度，再评估效率与性能取舍。"),
+        ("reproducibility_audit", "复现难度、代码/数据开放度与隐含细节", "peer_review",
+         "逐篇记录代码版本、数据访问、依赖、超参和评测脚本，按阻塞程度列复现缺口及验证顺序。"),
+        ("theoretical_assumptions", "理论假设前提、松弛边界与现实偏离", "deep_paper_read",
+         "追踪假设到定理的依赖，指出可松弛的条件、违反假设时失效的结论及可构造的反例。"),
+        ("statistical_rigor", "随机种子、方差与显著性稳健性审计", "peer_review",
+         "核查重复次数、方差、置信区间、检验与多重比较，指出点估计无法支持的结论与所需补证。"),
+        ("consensus_vs_conflict", "跨篇共识结论与矛盾实验证据对照", "literature_survey",
+         "逐条并列支持与反对同一主张的实验证据，判断分歧来自条件差别还是同条件下仍然矛盾。"),
+        ("reviewer2_redteam", "Reviewer #2 视角致命弱点与拒稿风险打击", "peer_review",
+         "排序最可能导致拒稿的缺陷，写出受影响的主张、直接反证和足以改变审稿判断的条件。"),
+        ("rebuttal_playbook", "核心审稿质疑强证回应与补实验策略", "rebuttal_draft",
+         "模拟最强审稿质疑，逐条给可提交回复、现成证据、应承认的局限及限时补实验方案。"),
+        ("validity_threats", "内部/外部/构念效度威胁逐项拆解", "peer_review",
+         "分别追踪混杂、外推边界与指标代理偏差，标出影响的结论、风险方向及缓解措施。"),
+        ("open_problems", "按影响面×可验证性排序的开放问题榜", "hypothesis_ideation",
+         "根据证据缺口列开放问题，分别评估影响面和可验证性，给出排序依据与最先收集的证据。"),
+        ("hypothesis_tree", "可证伪新研究假设树与最小 Kill Test", "hypothesis_ideation",
+         "从一个异常观察分叉出竞争机制，写出各自独有预测与最便宜的判别实验及推翻标准。"),
+        ("experiment_blueprint", "下一篇顶会投稿端到端实验与消融蓝图", "hypothesis_ideation",
+         "围绕一项贡献设计主实验、消融和稳健性检查，列主要终点、预算、执行顺序及通过门槛。"),
+        ("engineering_transfer", "可落地工程模块、接口与系统风险评估", "general_academic",
+         "拆出可移植模块及输入输出契约，列集成依赖、运行风险、观测信号和可验收的最小原型。"),
+        ("related_work_draft", "Related Work 学术段落草稿与差异化定位", "literature_survey",
+         "按研究脉络起草可读的英文 Related Work 段落，沿用论文编号给出可核验的差异化定位。"),
+        ("group_meeting_brief", "10 分钟组会汇报要点与核心图表索引", "literature_survey",
+         "给出逐分钟讲述顺序、必看图表位置与读图提示，并以两个可推动决策的讨论问题收尾。"),
+        ("glossary_claim_ledger", "领域术语精确定义与可溯源核心主张库", "general_academic",
+         "给出术语、同义词与论文间歧义，另列主张、证据定位、证据强度及其适用限定。"),
+        ("executive_roadmap", "跨篇终极综合研判与未来 6 个月路线图", "hypothesis_ideation",
+         "给出支持投入的证据及关键不确定性，按月列里程碑、依赖、成功条件和继续或止损的节点。"),
+    )
+)
 
 _DIVERGENT_CARD_SPEC = (
     "除中文分析外，文末必须附一个 ```json 围栏的候选新课题数组（2–3 条），"

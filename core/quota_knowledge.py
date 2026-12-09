@@ -31,8 +31,8 @@ SUBDIR_TRACKS = {
     "deep_dives": "deep_dive",
     "project_syntheses": "project_synthesis",
     "library_clusters": "library_cluster",
-    "frontier_sweeps": "frontier_sweep",
-    "nightly_ingests": "nightly_ingest",
+    "frontier_sweeps": "frontier_sweep", "nightly_ingests": "nightly_ingest",
+    "iterative_directions": "iterative_research",
 }
 
 TRACK_LABELS = {
@@ -47,8 +47,8 @@ TRACK_LABELS = {
     "four_part_backfill": "论文四段速览",
     "codebase_mega_audit": "代码库深度审计",
     "code_audit": "代码审计（旧版）",
-    "ultra_dossier": "全库兜底综述（#4）",
-    "library_cluster": "文献聚类综述",
+    "ultra_dossier": "全库兜底综述（#4）", "library_cluster": "文献聚类综述",
+    "iterative_research": "方向多轮迭代深思", "trending_radar": "前沿热点雷达",
 }
 
 _AUDIT_TRACKS = {"codebase_mega_audit", "code_audit"}

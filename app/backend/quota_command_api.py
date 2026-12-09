@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.backend.token_efficiency_api import _local
 from core import harvester_planner, quota_harvester, paper_scoring
 from core import quota_command_center as center
+from core.quota import iterative_research as iter_research
 from core.quota.schedule import (
     DEFAULT_NIGHTLY_WINDOW,
     MINIMAX_OFF_PEAK_WINDOW,
@@ -104,6 +105,9 @@ class _CharterUpdate(_Input):
     allow_four_part_backfill: bool = True
     allow_frontier_exploration: bool = True
     allow_ultra_dossiers: bool = False
+    allow_iterative_research: bool = True
+    allow_trending_web_radar: bool = True
+    trending_concepts: list[Annotated[str, Field(min_length=1, max_length=120)]] = Field(default_factory=list)
     exploration_ratio_pct: Percent = 30
     redlines: list[Annotated[str, Field(min_length=1, max_length=4000)]] = Field(default_factory=list)
     custom_focus: Details = ""
@@ -484,5 +488,47 @@ def register_quota_command_routes(app: FastAPI) -> None:
     @routes.post("/minimax/control")
     def control(body: _DaemonControl):
         return center.control_minimax_daemon(**body.model_dump())
+
+    @routes.get("/iterative-directions")
+    def get_iterative_directions():
+        out_dir, _ = center._minimax_state()
+        data_dir = center._data_dir(None)
+        policy = iter_research.read_charter_iterative_policy(data_dir, out_dir)
+        state = iter_research.load_directions_state(out_dir)
+        radar = iter_research.load_trending_radar(out_dir)
+        return dict(
+            status="ok",
+            out_dir=str(out_dir),
+            policy=policy,
+            directions=state.get("directions", []),
+            updated_at=state.get("updated_at"),
+            trending_radar=radar,
+        )
+
+    @routes.post("/iterative-directions")
+    def update_iterative_directions(body: dict):
+        out_dir, _ = center._minimax_state()
+        data_dir = center._data_dir(None)
+        action = str(body.get("action") or "upsert").strip()
+        if action == "concepts":
+            concepts = iter_research.set_trending_concepts(data_dir, list(body.get("trending_concepts") or []))
+            return dict(status="ok", trending_concepts=concepts)
+        if action == "status":
+            dir_id = str(body.get("id") or "").strip()
+            new_status = str(body.get("status") or "").strip()
+            note = str(body.get("note") or "")
+            try:
+                updated = iter_research.update_direction_status(out_dir, dir_id, new_status, note)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            if updated is None:
+                raise HTTPException(404, "未找到对应研究方向。")
+            return dict(status="ok", direction=updated)
+        if action == "upsert":
+            if not str(body.get("title") or "").strip() and not str(body.get("id") or "").strip():
+                raise HTTPException(422, "方向标题或 id 不能为空。")
+            entry = iter_research.upsert_direction(out_dir, body)
+            return dict(status="ok", direction=entry)
+        raise HTTPException(422, f"不支持的操作: {action}")
 
     app.include_router(routes)

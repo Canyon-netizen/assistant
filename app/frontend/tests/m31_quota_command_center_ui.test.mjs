@@ -397,6 +397,8 @@ test('保存边界宪章，创建两级任务，导入审计并更新和删除�
   h.assertRequest('PUT', CENTER + '/charter', {
     ...charter, allowed_project_ids: ['archived', 'p1'], allow_codebase_audit: false,
     allow_ultra_dossiers: false,
+    allow_iterative_research: true,
+    allow_trending_web_radar: true,
     nightly_ingest_enabled: false, nightly_ingest_window: '20-22', nightly_ingest_max_papers: 36,
     minimax_off_peak_only: false, minimax_active_hours: '22-7',
     exploration_ratio_pct: 42, redlines: ['先验证', '第二条'], custom_focus: '做对照实验',

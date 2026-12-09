@@ -62,6 +62,7 @@ from core.mcode_result import (
     redact,
     sync_directory,
 )
+from core.quota import iterative_research as iter_research
 from core.quota.schedule import (
     DEFAULT_NIGHTLY_WINDOW,
     FULL_DAY_WINDOW,
@@ -81,6 +82,7 @@ from mcp_server.state import _SCHEMA as STATE_DB_SCHEMA
 from reading import notes
 from reading.prompts import FOUR_PART_SYSTEM
 from scripts.quota import quota_tracks_max_yield as max_yield
+from scripts.quota.quota_tracks_max_yield import ULTRA_CORPUS_LENSES, ULTRA_LENS_OUTPUT
 
 LOG = logging.getLogger("minimax_quota_daemon")
 STOP_EVENT = Event()
@@ -91,64 +93,6 @@ PROBE_PROMPT = "Reply ONLY: OK"
 RATE_DELAYS = (15, 30, 60, 120)
 QUEUE_REFRESH_S = 30
 CLUSTER_GROUP_SIZE = 20
-ULTRA_LENS_OUTPUT = (
-    "聚焦本透镜，直接给出 900–1400 字的高密度 Markdown，以表格或要点就近标注论文编号，避免复述其他透镜。"
-)
-ULTRA_CORPUS_LENSES: tuple[tuple[str, str, str, str], ...] = tuple(
-    (lens_id, title, profile, instructions + ULTRA_LENS_OUTPUT)
-    for lens_id, title, profile, instructions in (
-        ("problem_taxonomy", "核心问题定义与形式化目标对比", "literature_survey",
-         "按任务输入、输出、约束与成功条件归类，指出同名异义的任务以及定义之间的包含关系。"),
-        ("method_genealogy", "方法谱系演化与核心创新拆解", "literature_survey",
-         "画出方法继承与分支，逐条标记继承组件、实际新增机制及其针对的瓶颈，注明谱系推断依据。"),
-        ("math_formulation", "关键公式、目标函数与符号统一对照", "deep_paper_read",
-         "建立跨篇符号表，写出统一记号下的关键目标及约束，区分等价变换、近似和无法对齐的量。"),
-        ("architecture_matrix", "算法流程、模型结构与关键超参对比表", "literature_survey",
-         "按输入处理、核心模块、训练与推理路径列结构矩阵，标出关键超参及其影响的模块。"),
-        ("dataset_leakage_audit", "数据集、评测基准与潜在泄漏审计", "peer_review",
-         "追踪预训练、调参与测试的数据来源及划分，列出重叠、近重复和时间穿越风险及核验办法。"),
-        ("baseline_fairness", "基线选取充分性与对比公平性核查", "peer_review",
-         "列缺失的关键基线，核查信息访问、模型规模、数据与调参预算是否匹配，给出公平复测设置。"),
-        ("quantitative_synthesis", "定量主结果汇总与跨篇可比性分级", "literature_survey",
-         "按指标、单位、数据划分和协议整理主结果，标明可直接比较、可换算或不可比较的依据。"),
-        ("ablation_gaps", "消融覆盖度与缺失关键消融清单", "peer_review",
-         "将创新主张映射到组件消融，标记替代解释、未检验的交互项和最能补足归因的对照。"),
-        ("failure_modes", "失败案例、边界条件与退化场景图谱", "deep_paper_read",
-         "按触发条件、症状、退化幅度与影响归纳失败，区分论文实测与待检验的压力场景。"),
-        ("compute_efficiency", "训练/推理复杂度、显存与吞吐效率对比", "deep_paper_read",
-         "区分渐近复杂度与实测成本，注明硬件、精度、批大小和长度，再评估效率与性能取舍。"),
-        ("reproducibility_audit", "复现难度、代码/数据开放度与隐含细节", "peer_review",
-         "逐篇记录代码版本、数据访问、依赖、超参和评测脚本，按阻塞程度列复现缺口及验证顺序。"),
-        ("theoretical_assumptions", "理论假设前提、松弛边界与现实偏离", "deep_paper_read",
-         "追踪假设到定理的依赖，指出可松弛的条件、违反假设时失效的结论及可构造的反例。"),
-        ("statistical_rigor", "随机种子、方差与显著性稳健性审计", "peer_review",
-         "核查重复次数、方差、置信区间、检验与多重比较，指出点估计无法支持的结论与所需补证。"),
-        ("consensus_vs_conflict", "跨篇共识结论与矛盾实验证据对照", "literature_survey",
-         "逐条并列支持与反对同一主张的实验证据，判断分歧来自条件差别还是同条件下仍然矛盾。"),
-        ("reviewer2_redteam", "Reviewer #2 视角致命弱点与拒稿风险打击", "peer_review",
-         "排序最可能导致拒稿的缺陷，写出受影响的主张、直接反证和足以改变审稿判断的条件。"),
-        ("rebuttal_playbook", "核心审稿质疑强证回应与补实验策略", "rebuttal_draft",
-         "模拟最强审稿质疑，逐条给可提交回复、现成证据、应承认的局限及限时补实验方案。"),
-        ("validity_threats", "内部/外部/构念效度威胁逐项拆解", "peer_review",
-         "分别追踪混杂、外推边界与指标代理偏差，标出影响的结论、风险方向及缓解措施。"),
-        ("open_problems", "按影响面×可验证性排序的开放问题榜", "hypothesis_ideation",
-         "根据证据缺口列开放问题，分别评估影响面和可验证性，给出排序依据与最先收集的证据。"),
-        ("hypothesis_tree", "可证伪新研究假设树与最小 Kill Test", "hypothesis_ideation",
-         "从一个异常观察分叉出竞争机制，写出各自独有预测与最便宜的判别实验及推翻标准。"),
-        ("experiment_blueprint", "下一篇顶会投稿端到端实验与消融蓝图", "hypothesis_ideation",
-         "围绕一项贡献设计主实验、消融和稳健性检查，列主要终点、预算、执行顺序及通过门槛。"),
-        ("engineering_transfer", "可落地工程模块、接口与系统风险评估", "general_academic",
-         "拆出可移植模块及输入输出契约，列集成依赖、运行风险、观测信号和可验收的最小原型。"),
-        ("related_work_draft", "Related Work 学术段落草稿与差异化定位", "literature_survey",
-         "按研究脉络起草可读的英文 Related Work 段落，沿用论文编号给出可核验的差异化定位。"),
-        ("group_meeting_brief", "10 分钟组会汇报要点与核心图表索引", "literature_survey",
-         "给出逐分钟讲述顺序、必看图表位置与读图提示，并以两个可推动决策的讨论问题收尾。"),
-        ("glossary_claim_ledger", "领域术语精确定义与可溯源核心主张库", "general_academic",
-         "给出术语、同义词与论文间歧义，另列主张、证据定位、证据强度及其适用限定。"),
-        ("executive_roadmap", "跨篇终极综合研判与未来 6 个月路线图", "hypothesis_ideation",
-         "给出支持投入的证据及关键不确定性，按月列里程碑、依赖、成功条件和继续或止损的节点。"),
-    )
-)
 SESSION_RETAIN_FAILURES = {"quota_exhausted", "rate_limited", "cancelled"}
 LAUNCH_LOCK = Lock()
 NOTE_WRITE_LOCK = Lock()
@@ -700,6 +644,12 @@ class ResearchTaskQueue:
                         background, noted, budget, count, fingerprint, file_key, task_type=ResearchTask,
                     ):
                         yield from group
+                if self.out_dir is not None:
+                    yield from iter_research.build_iterative_research_tasks(
+                        library, projects, attached, window_id, budget, count, fingerprint, file_key,
+                        task_type=ResearchTask, data_dir=self.data_dir, out_dir=self.out_dir,
+                        disable_web_sweep=self.disable_web_sweep,
+                    )
                 for group in max_yield.build_project_mega_groups(
                     library, projects, attached, self._project_paper_sizes(library, projects, attached),
                     budget, count, fingerprint, file_key, task_type=ResearchTask,
@@ -1005,6 +955,12 @@ class ResearchTaskQueue:
         if task.track == "frontier_web_sweep":
             web_text, appendix = self._frontier(task.project)
             sections.append(web_text)
+        elif task.track == iter_research.TRENDING_RADAR_TRACK:
+            policy = iter_research.read_charter_iterative_policy(self.data_dir, self.out_dir or self.data_dir)
+            web_text, appendix = iter_research.fetch_trending_web_snippets(
+                policy["custom_focus"], policy["trending_concepts"],
+            )
+            sections.append(web_text)
         material_text = "\n\n".join(sections)
         if mega_project:
             prefix = f"{redact(material_text)}\n\n" if material_text else ""
@@ -1270,7 +1226,7 @@ class RunStore:
                         run_id=f"m13:{fingerprint(str(self.out_dir.resolve()), task.task_id)}")
             if task.note_kind:
                 note["kind"] = task.note_kind
-        atomic_json(self.pending_path, dict(row=row, note=note, body=body, write_db=bool(write_db)))
+        atomic_json(self.pending_path, dict(row=row, note=note, body=body, write_db=bool(write_db), paper_ids=list(task.paper_ids)))
         self.recover_delivery(queue)
 
     def recover_delivery(self, queue: ResearchTaskQueue) -> None:
@@ -1304,9 +1260,15 @@ class RunStore:
         sync_directory(self.out_dir)
         if row["track"] == max_yield.DIVERGENT_IDEATION and pending.get("write_db", True):
             _persist_divergent_proposals(queue.data_dir, row["path"], row["title"], pending["body"])
+        elif row["track"] in (iter_research.ITERATIVE_RESEARCH_TRACK, iter_research.TRENDING_RADAR_TRACK):
+            iter_research.handle_iterative_delivery(
+                queue.data_dir, self.out_dir, task_id, row["track"], row["path"],
+                row["title"], pending["body"], paper_ids=pending.get("paper_ids") or (),
+            )
         should_sync = (
             (row["track"] == max_yield.NIGHTLY_SYNTHESIS and Path(row["path"]).name.startswith("06_"))
             or (row["track"] == max_yield.DIVERGENT_IDEATION and Path(row["path"]).name.startswith("08_"))
+            or row["track"] in (iter_research.ITERATIVE_RESEARCH_TRACK, iter_research.TRENDING_RADAR_TRACK)
             or (self.state.tasks_finished > 0 and self.state.tasks_finished % 40 == 0)
         )
         if should_sync:

@@ -554,8 +554,8 @@
 
   const CHARTER_FLAGS = [
     ['allow_codebase_audit', '代码库审计'], ['allow_four_part_backfill', '四件套回填'],
-    ['allow_frontier_exploration', '新课题发散推荐（主线完成后自动发散）'],
-    ['allow_ultra_dossiers', '全库兜底综述（#4 兜底池，默认关闭）'],
+    ['allow_frontier_exploration', '新课题发散推荐（主线完成后自动发散）'], ['allow_ultra_dossiers', '全库兜底综述（#4 兜底池，默认关闭）'],
+    ['allow_iterative_research', '方向多轮迭代深思（含跨域借鉴与热点迁移）'], ['allow_trending_web_radar', '定时联网抓取前沿热点概念'],
     ['nightly_ingest_enabled', '每日夜间 5h 专窗自动拉取并精读新论文'],
     ['minimax_off_peak_only', 'MiniMax 启用错峰时段门控（默认 23-19 避开 20:00–23:00 留给 23:00 2×；仅跑闲时可填 23-8）'],
   ];
@@ -570,7 +570,7 @@
           ${projects.map(project => checkbox(project.title, 'allowed_project_ids', allowed.includes(project.id), project.id)).join('')
             || empty('暂无活跃项目。')}
         </div></fieldset>
-        <div class="qcc-row">${CHARTER_FLAGS.map(([key, label]) => checkbox(label, key, charter[key] ?? (key === 'nightly_ingest_enabled' || key === 'minimax_off_peak_only'))).join('')}</div>
+        <div class="qcc-row">${CHARTER_FLAGS.map(([key, label]) => checkbox(label, key, charter[key] ?? (key === 'nightly_ingest_enabled' || key === 'minimax_off_peak_only' || key === 'allow_iterative_research' || key === 'allow_trending_web_radar'))).join('')}</div>
         <div class="qcc-fields">
           ${field('MiniMax 运行小时（24h，23-19=避开20-23点，23-8=仅闲时）', 'minimax_active_hours', charter.minimax_active_hours ?? '23-19', 'pattern="([01]?[0-9]|2[0-3])-([01]?[0-9]|2[0-3])" placeholder="23-19" required')}
           ${field('夜间专窗时段（24h，如 19-23）', 'nightly_ingest_window', charter.nightly_ingest_window ?? '19-23', 'pattern="([01]?[0-9]|2[0-3])-([01]?[0-9]|2[0-3])" placeholder="19-23" required')}
@@ -2137,8 +2137,8 @@
             allowed_project_ids: list(base.allowed_project_ids),
             allow_codebase_audit: base.allow_codebase_audit ?? true,
             allow_four_part_backfill: base.allow_four_part_backfill ?? true,
-            allow_frontier_exploration: base.allow_frontier_exploration ?? true,
-            allow_ultra_dossiers: base.allow_ultra_dossiers ?? false,
+            allow_frontier_exploration: base.allow_frontier_exploration ?? true, allow_ultra_dossiers: base.allow_ultra_dossiers ?? false,
+            allow_iterative_research: base.allow_iterative_research ?? true, allow_trending_web_radar: base.allow_trending_web_radar ?? true,
             exploration_ratio_pct: base.exploration_ratio_pct ?? 30,
             redlines: list(base.redlines),
             custom_focus: base.custom_focus ?? '',
