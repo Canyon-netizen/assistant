@@ -175,6 +175,8 @@ const SAFE_IM_CONNECTOR_CTRL_PATH = /^\/im-bot\/connectors\/(feishu|telegram|wec
 const SAFE_TODO_REC_ACTION_PATH = /^\/daily-todos\/recommendations\/([A-Za-z0-9_.:-]{1,128})\/(accept|dismiss)$/
 const SAFE_SCHEDULED_ID_PATH = /^\/scheduled-tasks\/([A-Za-z0-9_.:-]{1,128})$/
 const SAFE_SCHEDULED_RUN_PATH = /^\/scheduled-tasks\/([A-Za-z0-9_.:-]{1,128})\/run$/
+const SAFE_PROJECT_EXPERIMENTS_PATH = /^\/research-projects\/[a-f0-9]{32}\/experiments$/
+const SAFE_PROJECT_EXPERIMENT_ITEM_PATH = /^\/research-projects\/[a-f0-9]{32}\/experiments\/[a-f0-9]{32}$/
 const SAFE_PROJECT_ID_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})$/
 const SAFE_PROJECT_SUBMISSION_CHECKS_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})\/submission-checks$/
 const SAFE_PROJECT_REBUTTALS_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})\/rebuttals$/
@@ -275,6 +277,7 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_TOPIC_REPORT_PATH.test(normalized) ||
     SAFE_FEISHU_QR_POLL_PATH.test(normalized) ||
     SAFE_PROJECT_ID_PATH.test(normalized) ||
+    SAFE_PROJECT_EXPERIMENTS_PATH.test(normalized) ||
     SAFE_PROJECT_SUBMISSION_CHECKS_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTALS_PATH.test(normalized) ||
     SAFE_FIGURE_DOWNLOAD_PATH.test(normalized) ||
@@ -297,6 +300,7 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_IM_CONNECTOR_CTRL_PATH.test(normalized) ||
     SAFE_TODO_REC_ACTION_PATH.test(normalized) ||
     SAFE_SCHEDULED_RUN_PATH.test(normalized) ||
+    SAFE_PROJECT_EXPERIMENTS_PATH.test(normalized) ||
     SAFE_PROJECT_SUBMISSION_CHECKS_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTALS_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTAL_CREATE_TASK_PATH.test(normalized) ||
@@ -319,6 +323,7 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
   const isKnownPatch =
     /^\/quota-center\/proposals\/qp_[a-f0-9]{12}$/.test(normalized) ||
     SAFE_PROJECT_ID_PATH.test(normalized) ||
+    SAFE_PROJECT_EXPERIMENT_ITEM_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTAL_ITEM_PATH.test(normalized) ||
     SAFE_SCHEDULED_ID_PATH.test(normalized) ||
     SAFE_BRAINSTORM_NODE_PATH.test(normalized)

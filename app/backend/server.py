@@ -282,6 +282,8 @@ MODULE_SPECS: Tuple[ModuleSpec, ...] = (
                domain="tasks", capabilities=("tasks.research_artifacts",)),
     ModuleSpec("project_papers", "app.backend.project_papers", "register_project_paper_routes", priority=100,
                domain="tasks", capabilities=("tasks.project_papers",)),
+    ModuleSpec("project_experiments", "app.backend.project_experiments", "register_project_experiment_routes",
+               priority=100, domain="tasks", capabilities=("tasks.project_experiments",)),
     ModuleSpec("research_plans", "app.backend.research_plans", "register_research_plan_routes", priority=100,
                domain="tasks", capabilities=("tasks.research_plans",)),
     ModuleSpec("task_reviews", "app.backend.task_reviews", "register_task_review_routes", priority=100,

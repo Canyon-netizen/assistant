@@ -10,6 +10,7 @@ import {
   type Fetcher,
 } from '../api.ts'
 import { TabLoadNotice } from '../TabLoadNotice.tsx'
+import { ProjectExperimentPanel } from './ProjectExperimentPanel.tsx'
 import css from '../NexusWorkbenchPage.module.css'
 
 export interface ProjectsTabProps {
@@ -35,6 +36,7 @@ export function ProjectsTab({ fetcher, onStartChat, t }: ProjectsTabProps) {
   const [title, setTitle] = useState('')
   const [stage, setStage] = useState('literature')
   const [objective, setObjective] = useState('')
+  const [openExperiments, setOpenExperiments] = useState<string | null>(null)
   const [loadStatus, setLoadStatus] = useState<'loading' | 'loaded' | 'failed'>('loading')
 
   const loadAll = useCallback(async () => {
@@ -121,6 +123,10 @@ export function ProjectsTab({ fetcher, onStartChat, t }: ProjectsTabProps) {
                 {proj.objective && <p className={css.excerpt}>{proj.objective}</p>}
               </div>
               <div className={css.cardActions}>
+                <button type="button" className={css.btn} aria-expanded={openExperiments === proj.id}
+                  onClick={() => setOpenExperiments(previous => previous === proj.id ? null : proj.id)}>
+                  {t('experiment.title')}
+                </button>
                 <button
                   type="button"
                   className={css.btn}
@@ -144,6 +150,7 @@ export function ProjectsTab({ fetcher, onStartChat, t }: ProjectsTabProps) {
                 </button>
               </div>
             </div>
+            {openExperiments === proj.id && <ProjectExperimentPanel projectId={proj.id} fetcher={fetcher} t={t} />}
           </article>
         ))}
     </section>

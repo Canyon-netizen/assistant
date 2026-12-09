@@ -6,6 +6,7 @@ import {
   cancelTopicJob, loadActiveTopicExploration, loadTopicHistory, loadTopicJob, loadTopicReport,
   startTopicExploration, type TopicJob, type TopicReport, type TopicSummary,
 } from '../topic-api.ts'
+import { TopicPilotHandoff } from './TopicPilotHandoff.tsx'
 import css from '../NexusWorkbenchPage.module.css'
 
 interface Props extends PropsLocale<'nexus.workbench'> {
@@ -15,8 +16,9 @@ interface Props extends PropsLocale<'nexus.workbench'> {
 const pilotFields = ['data_and_split', 'baseline_and_controls', 'primary_metric', 'budget'] as const
 const decisionFields = ['advance', 'stop', 'inconclusive', 'follow_up'] as const
 
-function ExplorationReport({ report, busy, onRefine, t }: PropsLocale<'nexus.workbench'> & {
+function ExplorationReport({ report, busy, onRefine, fetcher, t }: PropsLocale<'nexus.workbench'> & {
   readonly report: TopicReport
+  readonly fetcher: Fetcher
   readonly busy: boolean
   readonly onRefine: (question: string) => void
 }) {
@@ -53,6 +55,7 @@ function ExplorationReport({ report, busy, onRefine, t }: PropsLocale<'nexus.wor
         <h6 className={css.cardTitle}>{t('topic.steps')}</h6>
         <ol>{pilot.steps.map((step, index) => <li key={index}>{step}</li>)}</ol>
         {decisionFields.map(key => <p key={key}><strong>{t(`topic.${key}`)}</strong> {pilot[key]}</p>)}
+        <TopicPilotHandoff fetcher={fetcher} explorationId={report.exploration_id} t={t} />
       </section>}
       <details open={report.status === 'survey'}>
         <summary>{t('topic.sources', { count: String(report.papers.length) })}</summary>
@@ -227,7 +230,7 @@ export function TopicExplorationPanel({ fetcher, t }: Props) {
           setRetryPoll(value => value + 1)
         }}>{t('topic.retryPoll')}</button>}
       </div>}
-      {report && <ExplorationReport key={report.exploration_id} report={report} busy={busy}
+      {report && <ExplorationReport key={report.exploration_id} report={report} busy={busy} fetcher={fetcher}
         onRefine={question => {
           setTopic(question)
           topicField.current?.focus()
