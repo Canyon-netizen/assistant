@@ -471,7 +471,10 @@ def test_drain_session_affinity_and_immediate_refresh(tmp_path: Path, monkeypatc
 
     queue = daemon.ResearchTaskQueue(data_dir, cache_mode="max_yield", ultra_bundle_papers=4, ultra_bundle_chars=120_000, out_dir=out_dir, disable_web_sweep=True)
     store = daemon.RunStore(out_dir, 18_000)
-    args = daemon.parse_args(["--cache-mode", "max_yield", "--workers", "2", "--max-tasks-per-window", "2"])
+    args = daemon.parse_args([
+        "--cache-mode", "max_yield", "--workers", "2", "--max-tasks-per-window", "2",
+        "--active-hours", "off", "--nightly-ingest-window", "off",
+    ])
 
     class _FakeRunner:
         def call(self, model, prompt, effort, **opts):
