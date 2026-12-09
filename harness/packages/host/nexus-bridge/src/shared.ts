@@ -324,6 +324,9 @@ export interface NexusImEventsResponse {
 
 export interface NexusDailyTodoItem {
   readonly id?: string
+  readonly task_status?: 'pending' | 'in_progress' | 'completed'
+  readonly due_display_local?: string
+  readonly projects?: readonly { readonly id: string; readonly title: string }[]
   readonly title: string
   readonly due_time?: string | null
   readonly status?: string
@@ -340,7 +343,8 @@ export interface NexusDailyTodoRecommendation {
 export interface NexusDailyTodosResponse {
   readonly status: string
   readonly date?: string
-  readonly latest_briefing?: string | null
+  readonly latest_briefing?: string | { readonly markdown: string } | null
+  readonly project_links_available?: boolean
   readonly recommendations?: readonly NexusDailyTodoRecommendation[]
   readonly pending_recommendations?: readonly NexusDailyTodoRecommendation[]
   readonly today_todos?: readonly NexusDailyTodoItem[]

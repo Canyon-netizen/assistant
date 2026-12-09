@@ -10,11 +10,14 @@ import {
   type Fetcher,
 } from '../api.ts'
 import { TabLoadNotice } from '../TabLoadNotice.tsx'
+import { ProjectTasksPanel } from './ProjectTasksPanel.tsx'
+import type { ProjectTaskFocus } from '../project-tasks-api.ts'
 import { ProjectPaperShelfPanel } from './ProjectPaperShelfPanel.tsx'
 import css from '../NexusWorkbenchPage.module.css'
 
 export interface ProjectsTabProps {
   readonly fetcher: Fetcher
+  readonly taskFocus?: ProjectTaskFocus | null
   readonly onStartChat: (prompt: string) => void
   readonly t: PropsLocale<'nexus.workbench'>['t']
 }
@@ -30,7 +33,7 @@ const DEFAULT_STAGES = [
   'framing',
 ] as const
 
-export function ProjectsTab({ fetcher, onStartChat, t }: ProjectsTabProps) {
+export function ProjectsTab({ fetcher, onStartChat, taskFocus, t }: ProjectsTabProps) {
   const [projects, setProjects] = useState<readonly NexusResearchProjectItem[]>([])
   const [stages, setStages] = useState<readonly string[]>(DEFAULT_STAGES)
   const [title, setTitle] = useState('')
@@ -38,6 +41,7 @@ export function ProjectsTab({ fetcher, onStartChat, t }: ProjectsTabProps) {
   const [objective, setObjective] = useState('')
   const [loadStatus, setLoadStatus] = useState<'loading' | 'loaded' | 'failed'>('loading')
   const [openShelf, setOpenShelf] = useState<string | null>(null)
+  const [openTasks, setOpenTasks] = useState<string | null>(taskFocus?.projectId ?? null)
 
   const loadAll = useCallback(async () => {
     setLoadStatus('loading')
@@ -132,6 +136,12 @@ export function ProjectsTab({ fetcher, onStartChat, t }: ProjectsTabProps) {
                 >
                   {t('shelf.title')}
                 </button>
+                <button type="button" className={css.btn}
+                  aria-expanded={openTasks === proj.id}
+                  aria-controls={openTasks === proj.id ? 'project-todos-' + proj.id : undefined}
+                  onClick={() => setOpenTasks(openTasks === proj.id ? null : proj.id)}>
+                  {t('projectTasks.title')}
+                </button>
                 <button
                   type="button"
                   className={css.btn}
@@ -155,6 +165,10 @@ export function ProjectsTab({ fetcher, onStartChat, t }: ProjectsTabProps) {
                 </button>
               </div>
             </div>
+            {openTasks === proj.id && (
+              <ProjectTasksPanel projectId={proj.id} fetcher={fetcher}
+                targetTaskId={taskFocus?.projectId === proj.id ? taskFocus.taskId : undefined} t={t} />
+            )}
             {openShelf === proj.id && (
               <ProjectPaperShelfPanel
                 id={'project-paper-shelf-' + proj.id}
