@@ -81,29 +81,39 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements-app.txt
 
-      - name: Build (macOS)
+      - name: Setup Node for Electron
+        if: matrix.platform != 'linux'
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24.22.3"
+
+      - name: Install desktop dependencies
+        if: matrix.platform != 'linux'
+        shell: bash
+        run: |
+          npm install -g pnpm@11.28.5
+          pnpm --dir harness install --frozen-lockfile
+
+      - name: Install recovery test dependencies
+        run: python -m pip install pytest pytest-timeout
+
+      - name: Build and verify the macOS Electron DMG
         if: matrix.platform == 'macos'
         shell: bash
         run: |
           set -euo pipefail
-          # build_app.sh 硬依赖 .venv/bin/python（它自己就是这么取解释器的）
-          python -m venv .venv
-          .venv/bin/pip install -q --upgrade pip
-          .venv/bin/pip install -q -r requirements-app.txt
-          bash packaging/macos/build_app.sh --clean
-          # APP_NAME 三个来源现在都读 Info.plist，这里只做一次自检：
-          # 名字漂移过一次，产物名对不上时静默产出不了东西。
-          APP_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' packaging/macos/Info.plist)"
-          test -d "dist/${APP_NAME}.app" \
-            || { echo "构建产物名与 Info.plist 不一致"; exit 1; }
-          VERSION="$(python -c "import plistlib; print(plistlib.load(open('packaging/macos/Info.plist', 'rb'))['CFBundleShortVersionString'])")"
-          bash packaging/macos/dmg_build.sh --skip-layout || {
-            echo "::warning::DMG 构建失败（通常是 hdiutil 在 runner 上不可用）"
-            echo "::warning::退回上传裸 .app"
-            tar -czf "dist/${APP_NAME}-${VERSION}-macos-app.tar.gz" -C dist "${APP_NAME}.app"
-          }
+          bash packaging/macos/build_electron_app.sh
+          version="$(python -c 'from scripts.release.bump_version import read_current_version; print(read_current_version()[0])')"
+          mount="$RUNNER_TEMP/nexus-candidate"
+          mkdir -p "$mount"
+          hdiutil attach "dist/Nexus-${version}-mac-arm64.dmg" -readonly -nobrowse -mountpoint "$mount"
+          trap 'hdiutil detach "$mount"' EXIT
+          app="$mount/Nexus.app/Contents"
+          test -x "$app/MacOS/Nexus"
+          export NEXUS_PACKAGED_RECOVERY_BINARY="$app/Resources/nexus-backend/Nexus"
+          python -m pytest -q tests/app/test_project_recovery_acceptance.py --junitxml=validation/project-recovery.xml
 
-      - name: Build (Windows)
+      - name: Build and verify the Windows Electron candidate
         if: matrix.platform == 'windows'
         shell: pwsh
         env:
@@ -111,86 +121,92 @@ jobs:
           PYTHONIOENCODING: "utf-8"
         run: |
           $ErrorActionPreference = "Stop"
-          python scripts/make_icon.py app/assets/icon.svg packaging/windows/icon.ico
-          if ($LASTEXITCODE -ne 0) {
-            throw "Icon generation failed with exit code $LASTEXITCODE"
+          & packaging\windows\build_electron_app.ps1
+          if ($LASTEXITCODE -ne 0) { throw "The Windows Electron build failed" }
+          $installers = @(Get-ChildItem -Path "dist/Nexus-*-windows-x64.exe" -File)
+          if ($installers.Count -ne 1) { throw "Expected one Windows Electron installer" }
+          $installed = Join-Path $env:RUNNER_TEMP "Nexus Candidate"
+          $setup = Start-Process -FilePath $installers[0].FullName -ArgumentList ("/S /D=" + $installed) -PassThru -WindowStyle Hidden
+          if (-not $setup.WaitForExit(120000)) {
+            $setup.Kill()
+            throw "The isolated Windows installation timed out"
           }
-          & packaging\windows\build_app.ps1 -Clean
-          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "dist\Assistant\Assistant.exe" -PathType Leaf)) {
-            throw "Windows build failed to produce dist\Assistant\Assistant.exe"
-          }
-          python scripts/write_source_manifest.py dist\Assistant
-          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "dist\Assistant\Contents\Resources\SOURCE_MANIFEST.json" -PathType Leaf)) {
-            throw "Source manifest generation failed with exit code $LASTEXITCODE"
-          }
-          $readingReport = Join-Path $env:RUNNER_TEMP "reading-verification-windows.json"
-          Remove-Item -LiteralPath $readingReport -Force -ErrorAction SilentlyContinue
-          python -m app.app --verify-reading-bundle --allow-source --report $readingReport
-          if ($LASTEXITCODE -ne 0) {
-            if (Test-Path -LiteralPath $readingReport) {
-              Get-Content -LiteralPath $readingReport -Raw | Write-Host
-            }
-            throw "Offline reading verification failed with exit code $LASTEXITCODE"
-          }
-          python -c "import importlib.util, json, pathlib, sys; r = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8')); assert r.get('state') == 'passed' and r.get('attempts') == {'network': 0, 'subprocess': 0}, r; root = pathlib.Path('dist/Assistant'); data_root = root / '_internal' if (root / '_internal').is_dir() else root; missing = [p for p in ('app/frontend/index.html', 'prompts/data/claim_review.yaml', 'db/schema.sql', 'skills') if not (data_root / p).exists()]; assert not missing, f'Missing bundled resources: {missing}'; deps = [m for m in ('webview', 'fastapi', 'uvicorn', 'yaml', 'pydantic', 'httpx', 'fitz', 'modelscope') if importlib.util.find_spec(m) is None]; assert not deps, f'Missing runtime deps: {deps}'" $readingReport
-          if ($LASTEXITCODE -ne 0) {
-            throw "Windows offline reading or dependency smoke check failed with exit code $LASTEXITCODE"
-          }
-          Compress-Archive -Path "dist\Assistant\*" -DestinationPath "dist\ResearchAssistant-windows-x64-portable.zip" -Force
+          if ($setup.ExitCode -ne 0) { throw "The Windows installer exited with $($setup.ExitCode)" }
+          if (-not (Test-Path (Join-Path $installed "Nexus.exe") -PathType Leaf)) { throw "Nexus.exe is missing" }
+          $env:NEXUS_PACKAGED_RECOVERY_BINARY = Join-Path $installed "resources/nexus-backend/Nexus.exe"
+          python -m pytest -q tests/app/test_project_recovery_acceptance.py --junitxml=validation/project-recovery.xml
 
-          $isccPaths = @(
-            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
-            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
-          )
-          $iscc = $isccPaths | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-          if (-not $iscc) {
-            choco install innosetup --yes --no-progress
-            if ($LASTEXITCODE -ne 0) {
-              throw "Inno Setup installation failed with exit code $LASTEXITCODE"
-            }
-            $iscc = $isccPaths | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-          }
-          if (-not $iscc) {
-            throw "Could not find Inno Setup 6 ISCC.exe"
-          }
-          & $iscc packaging\windows\app.iss
-          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "dist\AssistantSetup.exe" -PathType Leaf)) {
-            throw "ISCC failed to produce dist\AssistantSetup.exe (exit code $LASTEXITCODE)"
-          }
-
-          $msiVersion = python -c "import plistlib; print(plistlib.load(open('packaging/macos/Info.plist', 'rb'))['CFBundleShortVersionString'])"
-          if ($LASTEXITCODE -ne 0) { throw "Failed to read version from Info.plist" }
-          if ($msiVersion) {
-            & packaging\windows\build_msi.ps1 -Version $msiVersion
-          } else {
-            & packaging\windows\build_msi.ps1
-          }
-          if ($LASTEXITCODE -ne 0 -or -not (Get-ChildItem -Path "dist\ResearchAssistant-*-windows-x64.msi" -ErrorAction SilentlyContinue)) {
-            throw "WiX MSI build failed to produce dist\ResearchAssistant-*-windows-x64.msi (exit code $LASTEXITCODE)"
-          }
-
-      - name: Build (Linux)
+      - name: Build and verify the Linux headless candidate
         if: matrix.platform == 'linux'
         shell: bash
         run: |
-          set -uo pipefail
-          VERSION="$(python -c "import plistlib; print(plistlib.load(open('packaging/macos/Info.plist', 'rb'))['CFBundleShortVersionString'])")" bash packaging/linux/build_appimage.sh || {
-            echo "::warning::AppImage 构建失败，脚本应已产出 tar 兜底"
-            ls -la dist/ || true
-          }
+          set -euo pipefail
+          bash packaging/linux/build_appimage.sh
+          shopt -s nullglob
+          images=(dist/Nexus-*.AppImage)
+          archives=(dist/Nexus-*-linux-*.tar.gz)
+          test "$((${#images[@]} + ${#archives[@]}))" -eq 1
+          unpack="$RUNNER_TEMP/nexus-candidate"
+          mkdir -p "$unpack"
+          if [ "${#images[@]}" -eq 1 ]; then
+            image="$(realpath "${images[0]}")"
+            (cd "$unpack" && "$image" --appimage-extract)
+            export NEXUS_PACKAGED_RECOVERY_BINARY="$unpack/squashfs-root/AppRun"
+          else
+            tar -xzf "${archives[0]}" -C "$unpack"
+            export NEXUS_PACKAGED_RECOVERY_BINARY="$unpack/AppDir/AppRun"
+          fi
+          python -m pytest -q tests/app/test_project_recovery_acceptance.py --junitxml=validation/project-recovery.xml
 
-      - name: Collect artifacts
-        # 安装包编译失败时，仍上传已经生成的便携 ZIP。
+      - name: Record candidate commit and SHA-256
+        if: always() && !cancelled()
+        shell: bash
+        env:
+          TARGET_PLATFORM: ${{ matrix.platform }}
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          patterns = {
+              "macos": ("Nexus-*-mac-arm64.dmg",),
+              "windows": ("Nexus-*-windows-x64.exe",),
+              "linux": ("Nexus-*-linux-*.tar.gz", "Nexus-*-linux-*.AppImage"),
+          }
+          platform = os.environ["TARGET_PLATFORM"]
+          candidates = [file for pattern in patterns[platform] for file in Path("dist").glob(pattern)]
+          if len(candidates) != 1:
+              raise SystemExit(f"Expected one {platform} candidate, found {candidates}")
+          artifact = candidates[0]
+          with artifact.open("rb") as stream:
+              digest = hashlib.file_digest(stream, "sha256").hexdigest()
+          output = Path("validation")
+          output.mkdir(exist_ok=True)
+          commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          manifest = {
+              "commit": commit,
+              "platform": platform,
+              "artifact": artifact.name,
+              "size_bytes": artifact.stat().st_size,
+              "sha256": digest,
+          }
+          (output / "candidate.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          (output / "SHA256SUMS").write_text(f"{digest}  {artifact.name}\n", encoding="ascii")
+          PY
+
+      - name: Collect artifacts and validation results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: test-installers-${{ matrix.platform }}
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
           path: |
-            dist/*.dmg
-            dist/*.exe
-            dist/*.msi
-            dist/*.AppImage
-            dist/*.tar.gz
-            dist/*.zip
+            dist/Nexus-*-mac-arm64.dmg
+            dist/Nexus-*-windows-x64.exe
+            dist/Nexus-*-linux-*.AppImage
+            dist/Nexus-*-linux-*.tar.gz
+            validation/
