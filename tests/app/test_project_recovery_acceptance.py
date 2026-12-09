@@ -1,11 +1,16 @@
 """Exercise offline project migration and workflow recovery through the source app."""
 
 import hashlib
+import os
+import socket
 import sqlite3
 import subprocess
 import sys
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
+import httpx
 from fastapi.testclient import TestClient
 
 from app.backend import proactive_scheduler, research_projects
@@ -75,8 +80,50 @@ def _seed_offline_data(root):
         db.execute("INSERT INTO chunks VALUES (1, ?, 0, ?, 'Methods')", (PAPER_ID, PAPER_TEXT))
 
 
-def _app_client():
-    return TestClient(create_app(), base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
+def _wait_for_backend(process, client, log):
+    deadline = time.monotonic() + 60
+    while process.poll() is None and time.monotonic() < deadline:
+        try:
+            if client.get("/api/startup_metrics", timeout=1).status_code == 200:
+                return
+        except httpx.TransportError:
+            pass
+        time.sleep(0.2)
+    details = log.read_text(encoding="utf-8", errors="replace")[-4000:]
+    raise AssertionError(f"Packaged backend failed to start ({process.poll()}): {details}")
+
+
+@contextmanager
+def _app_client(root, launch):
+    packaged = os.environ.get("NEXUS_PACKAGED_RECOVERY_BINARY")
+    if not packaged:
+        with TestClient(create_app(), base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
+            yield client
+        return
+
+    executable = Path(packaged).resolve(strict=True)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    log = root / f"backend-{launch}.log"
+    with log.open("wb") as output, httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False) as client:
+        process = subprocess.Popen(
+            [str(executable), "--backend-only", "--port", str(port)],
+            cwd=executable.parent,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            _wait_for_backend(process, client, log)
+            yield client
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=10)
 
 
 def _json(response, field, status=200):
@@ -97,7 +144,7 @@ def test_offline_project_restores_excerpt_task_and_completed_step_after_process_
     monkeypatch.setattr(proactive_scheduler, "_SCHEDULER_ENABLED", False)
     _seed_offline_data(tmp_path)
 
-    with _app_client() as client:
+    with _app_client(tmp_path, "initial") as client:
         project = _json(client.get(PROJECT_API), "project")
         assert {field: project[field] for field in LEGACY_PROJECT} == LEGACY_PROJECT
         assert project["workspace_dir"] == ""
@@ -146,7 +193,7 @@ def test_offline_project_restores_excerpt_task_and_completed_step_after_process_
     saved_output = Path(saved_path).read_text(encoding="utf-8")
     assert saved_output.splitlines()[-1] == STEP_OUTPUT
 
-    with _app_client() as client:
+    with _app_client(tmp_path, "restart") as client:
         recovered = _json(client.get(PROJECT_API), "project")
         assert {field: recovered[field] for field in LEGACY_PROJECT} == LEGACY_PROJECT
         assert recovered["revision"] == linked["revision"]
