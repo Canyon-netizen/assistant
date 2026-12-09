@@ -221,13 +221,20 @@ def test_截断中途失败_原历史一条不少(logmod, monkeypatch):
     assert json.loads(after_lines[-1])["message"] == "触发一次截断"
 
 
-def test_写盘失败不抛异常(logmod, monkeypatch):
-    """连写入本身失败也必须静默 —— 启动路径不能被日志带崩。"""
+@pytest.mark.parametrize(
+    "directory",
+    ["missing", "\0bad"],
+    ids=["missing-parent", "invalid-path"],
+)
+def test_写盘失败不抛异常(logmod, monkeypatch, directory):
+    """写盘失败时仍保留内存日志。"""
     lg, target = logmod
-    monkeypatch.setattr(
-        lg, "STARTUP_LOG_FILE", target.parent / "\0bad" / "x.jsonl"
-    )
-    lg.startup_logger.log("backend", "success", "写不进去也不许炸")
+    monkeypatch.setattr(lg, "STARTUP_LOG_FILE", target.parent / directory / target.name)
+    message = "这条启动日志必须保留"
+    lg.startup_logger.log("backend", "success", message)
+
+    entry, = lg.startup_logger.get_logs()
+    assert entry["message"] == message
 
 
 # ────────────────────────── 4. 真实常量本身要合理 ──────────────────────────
