@@ -24,6 +24,7 @@ export interface ProjectRuntimeTask {
   readonly current_step: string
   readonly progress_pct: number
   readonly error_message: string
+  readonly pause_reason?: string
   readonly approval: {
     readonly status: 'pending' | 'approved' | 'rejected' | 'revision_requested'
     readonly created_at: number
