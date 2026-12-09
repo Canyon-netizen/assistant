@@ -267,6 +267,8 @@ def _check_evidence_downloads(client, rows):
         assert r'\cite{known}' in main_tex
         assert 'Prepared report' in main_tex and 'Edited report' not in main_tex
         assert all(row['run_id'] in main_tex for row in valid)
+        assert r"\allowbreak{}" in main_tex
+        assert valid[0]['conditions']['data_sha256'] in main_tex.replace(r"\allowbreak{}", "")
         assert export_id in main_tex
         assert b'@article{known' in archive.read('references.bib')
         manifest = json.loads(archive.read('evidence.json'))

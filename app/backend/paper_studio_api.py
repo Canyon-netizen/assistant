@@ -754,6 +754,16 @@ def _safe_bibtex(text: str) -> str:
     return "\n".join(entries) + ("\n" if entries and text.endswith("\n") else "")
 
 
+def _evidence_tex(line: str) -> str:
+    words = []
+    for word in line.split(" "):
+        if len(word) < 48:
+            words.append(_escape_tex(word))
+        else:
+            words.append(r"\allowbreak{}".join(_escape_tex(word[start:start + 24]) for start in range(0, len(word), 24)))
+    return " ".join(words)
+
+
 def _export(row: dict, mode: Literal["safe", "raw"], *, evidence: tuple[str, ...] = ()) -> dict:
     title = row["title"]
     sections = row["sections"]
@@ -778,7 +788,7 @@ def _export(row: dict, mode: Literal["safe", "raw"], *, evidence: tuple[str, ...
     if evidence:
         parts.append(r"\section{课题证据}")
         for line in evidence:
-            parts.extend([_escape_tex(line), ""])
+            parts.extend([_evidence_tex(line), ""])
     parts.extend([r"\bibliographystyle{plainnat}", r"\bibliography{references}"])
     if has_han:
         parts.append(r"\ifPDFTeX\end{CJK*}\fi")
