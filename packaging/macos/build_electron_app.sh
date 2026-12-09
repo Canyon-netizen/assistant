@@ -9,6 +9,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 cd "${REPO_ROOT}"
+unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NODE_EXTRA_CA_CERTS SSL_CERT_FILE REQUESTS_CA_BUNDLE
 
 INFO_PLIST="packaging/macos/Info.plist"
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${INFO_PLIST}")"
@@ -30,12 +31,14 @@ if [ ! -x "${BACKEND_DIR}/${APP_NAME}" ]; then
   echo "ERROR: headless backend binary missing at ${BACKEND_DIR}/${APP_NAME}" >&2
   exit 1
 fi
+"${PY}" scripts/write_source_manifest.py "${BACKEND_DIR}"
 
 echo "[2/4] Building Harness & Electron Nexus.app (embedding nexus-backend)..."
 export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 export NEXUS_BACKEND_BUNDLE_DIR="${BACKEND_DIR}"
+export NEXUS_RELEASE_VERSION="${VERSION}"
 DMG_NAME="${APP_NAME}-${VERSION}-mac-arm64.dmg"
-export NEXUS_RELEASE_ARTIFACT_NAME="${APP_NAME}-${VERSION}-\${os}-\${arch}.\${ext}"
+export NEXUS_RELEASE_ARTIFACT_NAME="${DMG_NAME}"
 if [ -z "${CI:-}" ]; then
   export ELECTRON_MIRROR="${ELECTRON_MIRROR:-https://npmmirror.com/mirrors/electron/}"
   export DSH_DESKTOP_NPM_REGISTRY="${DSH_DESKTOP_NPM_REGISTRY:-https://registry.npmmirror.com}"
@@ -45,11 +48,9 @@ fi
 PNPM_MJS="$(ls "${HOME}"/Library/pnpm/package-manager-store/v11/links/@pnpm/exe/*/*/node_modules/@pnpm/exe/dist/pnpm.mjs 2>/dev/null | head -1 || true)"
 cd "${REPO_ROOT}/harness"
 if [ -n "${PNPM_MJS}" ] && [ -f "${PNPM_MJS}" ]; then
-  env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy -u ALL_PROXY -u all_proxy -u NODE_EXTRA_CA_CERTS -u SSL_CERT_FILE -u REQUESTS_CA_BUNDLE \
-    node "${PNPM_MJS}" --filter @deepseek-ai/dsh-desktop run package:mac:arm64:unsigned
+  node "${PNPM_MJS}" --filter @deepseek-ai/dsh-desktop run package:mac:arm64:unsigned
 else
-  env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy -u ALL_PROXY -u all_proxy -u NODE_EXTRA_CA_CERTS -u SSL_CERT_FILE -u REQUESTS_CA_BUNDLE \
-    pnpm --filter @deepseek-ai/dsh-desktop run package:mac:arm64:unsigned
+  pnpm --filter @deepseek-ai/dsh-desktop run package:mac:arm64:unsigned
 fi
 
 echo "[3/4] Collecting dist/${APP_NAME}.app and dist/${DMG_NAME}..."
@@ -59,6 +60,11 @@ BUILT_DMG="${OUT_DIR}/${DMG_NAME}"
 if [ ! -d "${BUILT_APP}" ] || [ ! -f "${BUILT_DMG}" ]; then
   echo "ERROR: expected Electron outputs missing in ${OUT_DIR}" >&2
   ls -la "${OUT_DIR}" || true
+  exit 1
+fi
+BUILT_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${BUILT_APP}/Contents/Info.plist")"
+if [ "${BUILT_VERSION}" != "${VERSION}" ]; then
+  echo "ERROR: ${BUILT_APP} reports ${BUILT_VERSION}, expected ${VERSION}" >&2
   exit 1
 fi
 

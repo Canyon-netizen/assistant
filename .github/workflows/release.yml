@@ -119,8 +119,16 @@ jobs:
           test -f "dist/${APP_NAME}-${VERSION}-mac-arm64.dmg" -o -f "dist/${APP_NAME}-${VERSION}-macos-app.tar.gz" \
             || { echo "未产出 macOS 安装包产物"; exit 1; }
 
-      - name: Build (Windows)
+      - name: Setup Node (Windows)
         if: matrix.platform == 'windows'
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+
+      - name: Build (Windows Electron)
+        if: matrix.platform == 'windows'
+        id: windows-electron
+        continue-on-error: true
         shell: pwsh
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
@@ -129,6 +137,31 @@ jobs:
           PYTHONIOENCODING: "utf-8"
         run: |
           $ErrorActionPreference = "Stop"
+          foreach ($name in @("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE")) {
+            Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+          }
+          npm install -g pnpm@11.28.5
+          if ($LASTEXITCODE -ne 0) { throw "pnpm installation failed" }
+          pnpm --dir harness install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { throw "Harness dependency installation failed" }
+          $tagRef = $env:INPUT_TAG
+          if (-not $tagRef) { $tagRef = $env:REF_NAME }
+          if ($tagRef -notmatch '^v([0-9]+\.[0-9]+\.[0-9]+)$') { throw "Unexpected Nexus tag: $tagRef" }
+          & packaging\windows\build_electron_app.ps1 -Version $Matches[1]
+
+      - name: Build (Windows fallback)
+        if: matrix.platform == 'windows' && steps.windows-electron.outcome == 'failure'
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
+        run: |
+          $ErrorActionPreference = "Stop"
+          foreach ($name in @("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE")) {
+            Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+          }
           python scripts/make_icon.py app/assets/icon.svg packaging/windows/icon.ico
           if ($LASTEXITCODE -ne 0) {
             throw "Icon generation failed with exit code $LASTEXITCODE"
@@ -328,10 +361,12 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: ResearchAssistant ${{ steps.meta.outputs.version }}
+          name: Nexus ${{ steps.meta.outputs.version }}
           body_path: CHANGELOG.md
           generate_release_notes: true
-          files: artifacts/**/*
+          files: |
+            artifacts/researchassistant-*/**/*
+            artifacts/SHA256SUMS.txt
           fail_on_unmatched_files: false
           draft: ${{ steps.gate.outputs.draft == 'true' }}
           make_latest: ${{ steps.gate.outputs.make_latest }}

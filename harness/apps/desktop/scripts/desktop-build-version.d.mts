@@ -18,6 +18,14 @@ export function validateDesktopBuildVersion(buildVersion: string, productVersion
 export function resolveDesktopBuildVersion(env: NodeJS.ProcessEnv, productVersion: string): string
 
 /**
+ * Resolve the application version for an unsigned build with the embedded Nexus backend.
+ * @param env - Packaging environment.
+ * @param unsigned - Whether Electron Builder runs without release signing.
+ * @returns Nexus version, or no override for independent Harness builds.
+ */
+export function resolveNexusReleaseVersion(env: NodeJS.ProcessEnv, unsigned: boolean): string | undefined
+
+/**
  * Everything a build version carries before its date, including the trailing separator.
  * @param productVersion - Version the manifests declare.
  * @returns The prefix shared by every build version of that product version.

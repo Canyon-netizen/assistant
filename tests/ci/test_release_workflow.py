@@ -278,7 +278,19 @@ def test_linux_build_appimage_script_hardened():
 
 def test_windows_build_step_runs_manifest_and_offline_verification(doc):
     steps = doc["jobs"]["build"]["steps"]
-    win_step = next(s for s in steps if s.get("name") == "Build (Windows)")
+    native = next(s for s in steps if s.get("name") == "Build (Windows Electron)")
+    native_script = (ROOT / "packaging/windows/build_electron_app.ps1").read_text(encoding="utf-8")
+    assert "pnpm --dir harness install --frozen-lockfile" in native["run"]
+    assert r"& packaging\windows\build_electron_app.ps1 -Version" in native["run"]
+    assert native["continue-on-error"] is True
+    assert native_script.index("scripts/write_source_manifest.py") < native_script.index("package:win:x64:unsigned")
+    assert native_script.index("& $embedded --verify-reading-bundle") < native_script.index("Copy-Item -LiteralPath $installer")
+    assert r"win-unpacked\resources\nexus-backend\Nexus.exe" in native_script
+    assert "$reading.attempts.network -ne 0" in native_script
+    assert "$reading.attempts.subprocess -ne 0" in native_script
+
+    win_step = next(s for s in steps if s.get("name") == "Build (Windows fallback)")
+    assert f"steps.{native['id']}.outcome == 'failure'" in win_step["if"]
     run = win_step["run"]
 
     manifest_cmd = r"python scripts/write_source_manifest.py dist\Assistant"

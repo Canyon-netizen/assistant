@@ -5,18 +5,20 @@ import re
 
 try:
     from scripts.ci_pr_auto_approve_merge import GitHubApiClient, GitHubApiError
-    from scripts.ci_release_gate import DRAFT_CANDIDATE_NOTE
+    from scripts.ci_release_gate import DRAFT_CANDIDATE_NOTE, SHA256SUMS_NAME, native_artifact_names
 except ImportError:
     from ci_pr_auto_approve_merge import GitHubApiClient, GitHubApiError
-    from ci_release_gate import DRAFT_CANDIDATE_NOTE
+    from ci_release_gate import DRAFT_CANDIDATE_NOTE, SHA256SUMS_NAME, native_artifact_names
 
 TAG_RE = re.compile(r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
-def classify_release_assets(assets: list[dict]) -> dict:
+def classify_release_assets(assets: list[dict], *, tag: str = '') -> dict:
     """只将非空安装包计入三端完整性。"""
     platforms = {p: [] for p in ("macos", "windows", "linux")}
+    required_names = native_artifact_names(tag)
+    checksum_present = False
     for asset in assets:
         if not isinstance(asset, dict) or not isinstance(asset.get("name"), str):
             continue
@@ -27,6 +29,13 @@ def classify_release_assets(assets: list[dict]) -> dict:
             continue
         if not name or size <= 0:
             continue
+        if required_names:
+            if name == SHA256SUMS_NAME:
+                checksum_present = True
+            for platform, names in required_names.items():
+                if name in names:
+                    platforms[platform].append(name)
+            continue
         lower = name.lower()
         if lower.endswith(".dmg") or ("macos" in lower and lower.endswith(".tar.gz")):
             platforms["macos"].append(name)
@@ -34,7 +43,10 @@ def classify_release_assets(assets: list[dict]) -> dict:
             platforms["windows"].append(name)
         elif lower.endswith(".appimage") or (lower.endswith(".tar.gz") and "macos" not in lower):
             platforms["linux"].append(name)
-    return {"platforms": platforms, "missing_platforms": [p for p in platforms if not platforms[p]]}
+    result = {"platforms": platforms, "missing_platforms": [p for p in platforms if not platforms[p]]}
+    if required_names:
+        result['checksum_present'] = checksum_present
+    return result
 
 
 def strip_draft_candidate_banner(body: str) -> str:
@@ -61,9 +73,11 @@ def promote_draft_release(client, repo: str, tag: str) -> dict:
         raise GitHubApiError(f"找不到 Release：{tag}")
     if release.get("draft") is not True:
         raise GitHubApiError("Release 不是 Draft，拒绝重复发布")
-    assets = classify_release_assets(release.get("assets") or [])
+    assets = classify_release_assets(release.get("assets") or [], tag=tag)
     if assets["missing_platforms"]:
         raise GitHubApiError("缺少有效安装包的平台：" + ", ".join(assets["missing_platforms"]))
+    if assets.get('checksum_present') is False:
+        raise GitHubApiError(f'缺少非空校验清单：{SHA256SUMS_NAME}')
     release_id = release.get("id")
     if type(release_id) is not int or release_id <= 0:
         raise GitHubApiError("Release ID 无效")

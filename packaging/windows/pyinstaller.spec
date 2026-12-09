@@ -18,6 +18,8 @@ assert os.path.isfile(os.path.join(ROOT_DIR, "app", "app.py")), (
 
 APP_NAME = "Assistant"
 APP_VERSION = "2.1.0"
+NEXUS_BACKEND = os.environ.get("NEXUS_WINDOWS_BACKEND_BUILD") == "1"
+OUTPUT_NAME = "Nexus" if NEXUS_BACKEND else APP_NAME
 ICON_PATH = os.path.join(SPEC_DIR, "icon.ico")
 
 PROJECT_PACKAGES = [
@@ -146,12 +148,12 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name=APP_NAME,
+    name=OUTPUT_NAME,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    console=False,
+    console=NEXUS_BACKEND,
     disable_windowed_traceback=False,
     icon=ICON_PATH if os.path.isfile(ICON_PATH) else None,
 )
@@ -162,5 +164,5 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name=APP_NAME,
+    name=OUTPUT_NAME,
 )
