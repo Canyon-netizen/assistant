@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.backend.domain_evolution_api import _local_browser as _domain_local_browser
+from app.backend.research_projects import ProjectStore
 from core.superagent import SuperAgentConflict, SuperAgentKernel
 
 _LOG = logging.getLogger(__name__)
@@ -124,6 +125,12 @@ def register_superagent_routes(app: FastAPI, *, kernel: Optional[SuperAgentKerne
     @router.get("/tasks")
     def tasks(service: Service, status: str = "", project_id: str = "", limit: _Limit = 50):
         return {"status": "ok", "tasks": service.list_tasks(status, project_id, limit)}
+
+    @router.get("/project-runtime/{project_id}")
+    def project_runtime(project_id: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{32}$")],
+                        service: Service, limit: Annotated[int, Query(ge=1, le=100)] = 30):
+        project = ProjectStore().get(project_id)
+        return {"status": "ok", "project_id": project["id"], "tasks": service.store.project_runtime(project_id, limit)}
 
     @router.get("/tasks/{task_id}")
     def task(task_id: _Id, service: Service):

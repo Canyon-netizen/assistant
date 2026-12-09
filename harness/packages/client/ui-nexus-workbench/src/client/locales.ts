@@ -6,9 +6,12 @@ import { radarEn, radarZh } from './radar-locales.ts'
 import { readingEn, readingZh } from './reading-locales.ts'
 import { supportEn, supportZh } from './support-locales.ts'
 
+import { runtimeEn, runtimeZh } from './runtime-locales.ts'
+
 export const NS = 'nexus.workbench'
 
 export const zh = {
+  ...runtimeZh,
   ...modelZh,
   ...radarZh,
   ...readingZh,
@@ -365,6 +368,7 @@ export const zh = {
 export type NexusWorkbenchKey = keyof typeof zh
 
 export const en: Record<NexusWorkbenchKey, string> = {
+  ...runtimeEn,
   ...modelEn,
   ...radarEn,
   ...readingEn,

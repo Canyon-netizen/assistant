@@ -10,8 +10,9 @@ import {
   type Fetcher,
 } from '../api.ts'
 import { TabLoadNotice } from '../TabLoadNotice.tsx'
-import { ProjectTasksPanel } from './ProjectTasksPanel.tsx'
 import type { ProjectTaskFocus } from '../project-tasks-api.ts'
+import { ProjectRuntimePanel } from './ProjectRuntimePanel.tsx'
+import { ProjectTasksPanel } from './ProjectTasksPanel.tsx'
 import { ProjectPaperShelfPanel } from './ProjectPaperShelfPanel.tsx'
 import css from '../NexusWorkbenchPage.module.css'
 
@@ -42,6 +43,7 @@ export function ProjectsTab({ fetcher, onStartChat, taskFocus, t }: ProjectsTabP
   const [loadStatus, setLoadStatus] = useState<'loading' | 'loaded' | 'failed'>('loading')
   const [openShelf, setOpenShelf] = useState<string | null>(null)
   const [openTasks, setOpenTasks] = useState<string | null>(taskFocus?.projectId ?? null)
+  const [openRuntime, setOpenRuntime] = useState<string | null>(null)
 
   const loadAll = useCallback(async () => {
     setLoadStatus('loading')
@@ -142,6 +144,12 @@ export function ProjectsTab({ fetcher, onStartChat, taskFocus, t }: ProjectsTabP
                   onClick={() => setOpenTasks(openTasks === proj.id ? null : proj.id)}>
                   {t('projectTasks.title')}
                 </button>
+                <button type="button" className={css.btn}
+                  aria-expanded={openRuntime === proj.id}
+                  aria-controls={openRuntime === proj.id ? 'project-runtime-' + proj.id : undefined}
+                  onClick={() => setOpenRuntime(openRuntime === proj.id ? null : proj.id)}>
+                  {t('runtime.title')}
+                </button>
                 <button
                   type="button"
                   className={css.btn}
@@ -168,6 +176,9 @@ export function ProjectsTab({ fetcher, onStartChat, taskFocus, t }: ProjectsTabP
             {openTasks === proj.id && (
               <ProjectTasksPanel projectId={proj.id} fetcher={fetcher}
                 targetTaskId={taskFocus?.projectId === proj.id ? taskFocus.taskId : undefined} t={t} />
+            )}
+            {openRuntime === proj.id && (
+              <ProjectRuntimePanel key={proj.id} projectId={proj.id} fetcher={fetcher} t={t} />
             )}
             {openShelf === proj.id && (
               <ProjectPaperShelfPanel

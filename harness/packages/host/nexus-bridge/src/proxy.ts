@@ -177,6 +177,7 @@ const SAFE_PROJECT_REBUTTALS_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})
 const SAFE_PROJECT_REBUTTAL_ITEM_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})\/rebuttals\/([A-Za-z0-9_-]{1,64})\/items\/([A-Za-z0-9_-]{1,64})$/
 const SAFE_PROJECT_REBUTTAL_CREATE_TASK_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})\/rebuttals\/([A-Za-z0-9_-]{1,64})\/items\/([A-Za-z0-9_-]{1,64})\/create-task$/
 const SAFE_FIGURE_DOWNLOAD_PATH = /^\/paper-studio\/figures\/([A-Za-z0-9_-]{1,64})\.(svg|pdf|py)$/
+const SAFE_PROJECT_RUNTIME_PATH = /^\/superagent\/project-runtime\/[a-f0-9]{32}$/
 const SAFE_SUPERAGENT_TASK_PATH = /^\/superagent\/tasks\/([A-Za-z0-9_.:-]{1,128})$/
 const SAFE_SUPERAGENT_TASK_CANCEL_PATH = /^\/superagent\/tasks\/([A-Za-z0-9_.:-]{1,128})\/cancel$/
 const SAFE_SUPERAGENT_THREAD_MSG_PATH = /^\/superagent\/threads\/([A-Za-z0-9_.:-]{1,128})\/message$/
@@ -273,6 +274,7 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_PROJECT_SHELF_READ_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTALS_PATH.test(normalized) ||
     SAFE_FIGURE_DOWNLOAD_PATH.test(normalized) ||
+    SAFE_PROJECT_RUNTIME_PATH.test(normalized) ||
     SAFE_SUPERAGENT_TASK_PATH.test(normalized) ||
     SAFE_SUBAGENT_RUN_STATUS_PATH.test(normalized) ||
     SAFE_WORKFLOW_DEF_PATH.test(normalized) ||
