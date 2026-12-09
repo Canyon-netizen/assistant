@@ -45,7 +45,7 @@ def _resolve_app_version() -> tuple[str, str]:
                 return version, build
         except (OSError, ValueError, TypeError, AttributeError):
             continue
-    return "2.0.0", "200"
+    return "2.1.0", "210"
 
 
 CURRENT_VERSION_STR, CURRENT_BUILD_STR = _resolve_app_version()

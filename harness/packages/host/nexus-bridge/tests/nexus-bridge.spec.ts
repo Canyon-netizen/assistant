@@ -497,4 +497,44 @@ describe('nexus-bridge security and proxy routes', () => {
     stillAlive = false
     await existing.close()
   })
+
+  it('discovers bundled frozen Nexus binary from NEXUS_RESOURCES_PATH for backend and MCP', async () => {
+    const { chmodSync, mkdirSync, writeFileSync } = await import('node:fs')
+    const { resolveAssistantEnvironment, resolveBackendLaunchSpec } = await import('../src/index.ts')
+    const tmpRes = mkdtempSync(path.join(os.tmpdir(), 'nexus-bundle-'))
+    cleanups.push(async () => rmSync(tmpRes, { recursive: true, force: true }))
+
+    const binDir = path.join(tmpRes, 'nexus-backend')
+    const dataDir = path.join(tmpRes, 'data')
+    mkdirSync(binDir, { recursive: true })
+    mkdirSync(dataDir, { recursive: true })
+    const binName = process.platform === 'win32' ? 'Nexus.exe' : 'Nexus'
+    const binPath = path.join(binDir, binName)
+    writeFileSync(binPath, '#!/bin/sh\nexit 0\n')
+    chmodSync(binPath, 0o755)
+    writeFileSync(path.join(dataDir, 'papers.db'), '')
+
+    const prevRes = process.env.NEXUS_RESOURCES_PATH
+    const prevData = process.env.ASSISTANT_DATA_DIR
+    process.env.NEXUS_RESOURCES_PATH = tmpRes
+    process.env.ASSISTANT_DATA_DIR = dataDir
+    cleanups.push(async () => {
+      if (prevRes === undefined) delete process.env.NEXUS_RESOURCES_PATH
+      else process.env.NEXUS_RESOURCES_PATH = prevRes
+      if (prevData === undefined) delete process.env.ASSISTANT_DATA_DIR
+      else process.env.ASSISTANT_DATA_DIR = prevData
+    })
+
+    const launchSpec = resolveBackendLaunchSpec('/nonexistent', 7860)
+    expect(launchSpec?.command).toBe(binPath)
+    expect(launchSpec?.args).toEqual(['--backend-only', '--port', '7860'])
+
+    const mcpEnv = resolveAssistantEnvironment('/nonexistent')
+    expect(mcpEnv.ok).toBe(true)
+    if (mcpEnv.ok) {
+      expect(mcpEnv.pythonBin).toBe(binPath)
+      expect(mcpEnv.bundledBinary).toBe(true)
+      expect(mcpEnv.papersDb).toBe(path.join(dataDir, 'papers.db'))
+    }
+  })
 })

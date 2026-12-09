@@ -3,7 +3,7 @@
 ;   iscc app.iss
 
 #define MyAppName "Research Assistant"
-#define MyAppVersion "2.0.0"
+#define MyAppVersion "2.1.0"
 #define MyAppPublisher "Research Assistant"
 #define MyAppExeName "Assistant.exe"
 #define MyAppAssocName "Research Assistant"

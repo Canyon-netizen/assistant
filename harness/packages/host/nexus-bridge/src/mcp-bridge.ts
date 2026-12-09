@@ -13,12 +13,81 @@ import {
 
 export const NEXUS_MCP_SERVER_NAME = 'nexus_research'
 
+const STRIPPED_PROXY_ENV_KEYS = new Set([
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'ALL_PROXY',
+  'all_proxy',
+  'NODE_EXTRA_CA_CERTS',
+  'SSL_CERT_FILE',
+  'REQUESTS_CA_BUNDLE',
+])
+
+/**
+ * Build a clean host environment for spawned Python / Nexus backend & MCP processes,
+ * stripping sandbox proxy/cert variables and enforcing loopback NO_PROXY.
+ */
+export function buildCleanBackendEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  extra: Record<string, string | undefined> = {},
+): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (STRIPPED_PROXY_ENV_KEYS.has(key) || value === undefined) continue
+    clean[key] = value
+  }
+  for (const [key, value] of Object.entries(extra)) {
+    if (value === undefined) continue
+    clean[key] = value
+  }
+  clean.NO_PROXY = '127.0.0.1,localhost,::1'
+  clean.no_proxy = '127.0.0.1,localhost,::1'
+  return clean
+}
+
+/**
+ * Locate the bundled frozen Nexus backend executable (`Resources/nexus-backend/Nexus(.exe)`)
+ * when running inside a packaged Electron Desktop app.
+ */
+export function resolveBundledBackendBinary(
+  env: NodeJS.ProcessEnv = process.env,
+  execPath: string = process.execPath,
+): string | undefined {
+  const binName = process.platform === 'win32' ? 'Nexus.exe' : 'Nexus'
+  const candidates: string[] = []
+  const envResources = env.NEXUS_RESOURCES_PATH?.trim()
+  if (envResources) {
+    candidates.push(path.join(envResources, 'nexus-backend', binName))
+  }
+  const resourcesPath = (process as { resourcesPath?: string }).resourcesPath
+  if (resourcesPath) {
+    candidates.push(path.join(resourcesPath, 'nexus-backend', binName))
+  }
+  const execDir = path.dirname(execPath)
+  if (process.platform === 'darwin') {
+    candidates.push(path.resolve(execDir, '..', 'Resources', 'nexus-backend', binName))
+    candidates.push('/Applications/Nexus.app/Contents/Resources/nexus-backend/Nexus')
+  } else if (process.platform === 'win32') {
+    candidates.push(path.resolve(execDir, 'resources', 'nexus-backend', binName))
+  } else {
+    candidates.push(path.resolve(execDir, 'resources', 'nexus-backend', binName))
+  }
+
+  for (const candidate of candidates) {
+    if (isExecutable(candidate)) return candidate
+  }
+  return undefined
+}
+
 export type AssistantEnvironment =
   | {
     readonly ok: true
     readonly assistantDir: string
     readonly dataDir: string
     readonly pythonBin: string
+    readonly bundledBinary: boolean
     readonly papersDb: string
     readonly stateDb: string
   }
@@ -121,6 +190,24 @@ export function resolveAssistantRepo(configuredDir?: string): AssistantRepoLocat
  * and `memory_store/papers.db` without hardcoding user-specific paths.
  */
 export function resolveAssistantEnvironment(configuredDir?: string): AssistantEnvironment {
+  const bundled = resolveBundledBackendBinary()
+  if (bundled) {
+    const bundleDir = path.dirname(bundled)
+    const dataDir = resolveAssistantDataDir(bundleDir)
+    const papersDb = path.join(dataDir, 'papers.db')
+    if (existsSync(papersDb)) {
+      return {
+        ok: true,
+        assistantDir: bundleDir,
+        dataDir,
+        pythonBin: bundled,
+        bundledBinary: true,
+        papersDb,
+        stateDb: path.join(dataDir, 'assistant_state.db'),
+      }
+    }
+  }
+
   const candidates: string[] = []
   if (configuredDir && configuredDir.trim().length > 0) candidates.push(path.resolve(configuredDir.trim()))
   const envDir = process.env.NEXUS_ASSISTANT_DIR?.trim()
@@ -150,6 +237,7 @@ export function resolveAssistantEnvironment(configuredDir?: string): AssistantEn
       assistantDir: dir,
       dataDir,
       pythonBin: resolvePythonBin(dir),
+      bundledBinary: false,
       papersDb,
       stateDb: path.join(dataDir, 'assistant_state.db'),
     }
@@ -158,17 +246,6 @@ export function resolveAssistantEnvironment(configuredDir?: string): AssistantEn
     ok: false,
     reason: 'assistant/mcp_server/server.py or memory_store/papers.db not found (set NEXUS_ASSISTANT_DIR if located elsewhere)',
   }
-}
-
-function appendLoopbackNoProxy(existing: string | undefined): string {
-  const parts = (existing ?? '')
-    .split(',')
-    .map(item => item.trim())
-    .filter(Boolean)
-  for (const host of ['127.0.0.1', 'localhost', '::1']) {
-    if (!parts.includes(host)) parts.push(host)
-  }
-  return parts.join(',')
 }
 
 function allocateLoopbackPort(): Promise<number> {
@@ -272,25 +349,31 @@ export class NexusMcpBridge {
       const token = randomBytes(32).toString('hex')
       this.port = port
 
+      const spawnArgs = resolved.bundledBinary
+        ? [
+            '--mcp-server',
+            '--host', '127.0.0.1',
+            '--port', String(port),
+            '--papers-db', resolved.papersDb,
+            '--state-db', resolved.stateDb,
+          ]
+        : [
+            '-m', 'mcp_server.server',
+            '--host', '127.0.0.1',
+            '--port', String(port),
+            '--papers-db', resolved.papersDb,
+            '--state-db', resolved.stateDb,
+          ]
       const child = spawn(
         resolved.pythonBin,
-        [
-          '-m', 'mcp_server.server',
-          '--host', '127.0.0.1',
-          '--port', String(port),
-          '--papers-db', resolved.papersDb,
-          '--state-db', resolved.stateDb,
-        ],
+        spawnArgs,
         {
           cwd: resolved.assistantDir,
-          env: {
-            ...process.env,
+          env: buildCleanBackendEnv(process.env, {
             ASSISTANT_DATA_DIR: resolved.dataDir,
             RA_MCP_TOKEN: token,
-            PYTHONPATH: resolved.assistantDir,
-            NO_PROXY: appendLoopbackNoProxy(process.env.NO_PROXY),
-            no_proxy: appendLoopbackNoProxy(process.env.no_proxy),
-          },
+            ...(resolved.bundledBinary ? {} : { PYTHONPATH: resolved.assistantDir }),
+          }),
           stdio: ['ignore', 'pipe', 'pipe'],
         },
       )

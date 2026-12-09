@@ -906,6 +906,14 @@ def main_background_service() -> int:
     return 0 if stop_event.is_set() else 1
 
 
+def main_mcp_server(argv: list[str] | None = None) -> int:
+    """无头 MCP 服务模式（供 Electron 冻结态内置零 Python 依赖启动 17 工具 MCP）。"""
+    args = [token for token in (sys.argv[1:] if argv is None else argv) if token != "--mcp-server"]
+    from mcp_server.server import serve
+    serve(args)
+    return 0
+
+
 def main_dev(argv: list[str] | None = None) -> int:
     """开发模式：不弹窗，只起后端。访问 http://127.0.0.1:7860"""
     args = list(sys.argv[1:] if argv is None else argv)
@@ -979,6 +987,8 @@ if __name__ == "__main__":
     if "--verify-reading-bundle" in sys.argv:
         from app.bundle_verify import main as verify_bundle_main
         sys.exit(verify_bundle_main(sys.argv[1:]))
+    elif "--mcp-server" in sys.argv:
+        sys.exit(main_mcp_server(sys.argv[1:]))
     elif "--dev" in sys.argv or "--backend-only" in sys.argv:
         sys.exit(main_dev(sys.argv[1:]))
     elif "--background-service" in sys.argv:

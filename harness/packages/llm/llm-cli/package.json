@@ -2,7 +2,6 @@
   "name": "@nexus/dsh-llm-cli",
   "description": "Nexus local CLI LLM adapter supporting Codex CLI (app-server) and MiniMax Code CLI (mcode acp)",
   "version": "0.2.3-alpha.4",
-  "private": true,
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",
