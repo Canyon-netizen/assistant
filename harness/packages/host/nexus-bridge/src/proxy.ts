@@ -170,6 +170,8 @@ const SAFE_TODO_REC_ACTION_PATH = /^\/daily-todos\/recommendations\/([A-Za-z0-9_
 const SAFE_SCHEDULED_ID_PATH = /^\/scheduled-tasks\/([A-Za-z0-9_.:-]{1,128})$/
 const SAFE_SCHEDULED_RUN_PATH = /^\/scheduled-tasks\/([A-Za-z0-9_.:-]{1,128})\/run$/
 const SAFE_PROJECT_ID_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})$/
+const SAFE_PROJECT_SHELF_READ_PATH = /^\/research-projects\/[A-Za-z0-9_-]{1,64}\/papers(?:\/search)?$/
+const SAFE_PROJECT_SHELF_WRITE_PATH = /^\/research-projects\/[A-Za-z0-9_-]{1,64}\/papers\/changes$/
 const SAFE_PROJECT_SUBMISSION_CHECKS_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})\/submission-checks$/
 const SAFE_PROJECT_REBUTTALS_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})\/rebuttals$/
 const SAFE_PROJECT_REBUTTAL_ITEM_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})\/rebuttals\/([A-Za-z0-9_-]{1,64})\/items\/([A-Za-z0-9_-]{1,64})$/
@@ -268,6 +270,7 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_FEISHU_QR_POLL_PATH.test(normalized) ||
     SAFE_PROJECT_ID_PATH.test(normalized) ||
     SAFE_PROJECT_SUBMISSION_CHECKS_PATH.test(normalized) ||
+    SAFE_PROJECT_SHELF_READ_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTALS_PATH.test(normalized) ||
     SAFE_FIGURE_DOWNLOAD_PATH.test(normalized) ||
     SAFE_SUPERAGENT_TASK_PATH.test(normalized) ||
@@ -291,6 +294,7 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_PROJECT_SUBMISSION_CHECKS_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTALS_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTAL_CREATE_TASK_PATH.test(normalized) ||
+    SAFE_PROJECT_SHELF_WRITE_PATH.test(normalized) ||
     SAFE_SUPERAGENT_TASK_CANCEL_PATH.test(normalized) ||
     SAFE_SUPERAGENT_THREAD_MSG_PATH.test(normalized) ||
     SAFE_SUPERAGENT_APPROVAL_DECIDE_PATH.test(normalized) ||

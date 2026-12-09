@@ -224,6 +224,38 @@
   font-weight: 500;
 }
 
+.projectPaperShelf {
+  display: grid;
+  gap: 8px;
+  border-block-start: 1px solid var(--dsw-alias-border-primary);
+  padding-block-start: 12px;
+}
+
+.projectPaperShelf p {
+  margin: 0;
+}
+
+.projectPaperList {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.projectPaperResult {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
+.projectPaperResult > span:first-child {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
 .cardGrid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
