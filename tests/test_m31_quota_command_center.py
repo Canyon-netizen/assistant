@@ -248,9 +248,13 @@ def test_tasks_audit_and_proposal_promotion(client, monkeypatch):
 
     proposal = client.post(BASE + "/proposals", json={"title": "对照实验", "summary": "审查结果",
                                                     "source_pool": "antigravity_other"}).json()["proposal"]
+    assert client.get(BASE + "/proposals").json()["proposals"] == [proposal]
     proposal_path = BASE + "/proposals/" + proposal["id"]
     first = client.patch(proposal_path, json={"status": "accepted", "promote_to_task": False}).json()
     assert first["promoted_task"] is None
+    stale = client.patch(proposal_path, json={"status": "rejected", "expected_status": "pending"})
+    assert stale.status_code == 409
+    assert client.get(BASE + "/proposals").json()["proposals"][0]["status"] == "accepted"
     second = client.patch(proposal_path, json={"status": "accepted", "decision_note": "同意"}).json()
     promoted = second["promoted_task"]
     assert promoted["tier"] == "main" and promoted["source"] == "proposal"

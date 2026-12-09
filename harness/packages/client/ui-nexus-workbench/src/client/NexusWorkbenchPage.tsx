@@ -47,6 +47,7 @@ import { ImBotTab } from './tabs/ImBotTab.tsx'
 import { OrchestrationTab } from './tabs/OrchestrationTab.tsx'
 import { PaperReadingPanel } from './tabs/PaperReadingPanel.tsx'
 import { ProjectsTab } from './tabs/ProjectsTab.tsx'
+import { ResearchRadarTab } from './tabs/ResearchRadarTab.tsx'
 import { StudioTab } from './tabs/StudioTab.tsx'
 import css from './NexusWorkbenchPage.module.css'
 
@@ -58,7 +59,8 @@ export interface NexusWorkbenchInjected {
 export type NexusWorkbenchPageProps = InjectFace<NexusWorkbenchInjected>
   & PropsLocale<'nexus.workbench'>
 
-type WorkbenchTab = 'home' | 'projects' | 'papers' | 'ideas' | 'studio' | 'orchestration' | 'assets' | 'im' | 'gpu' | 'quota' | 'bridge'
+const WORKBENCH_TABS = ['home', 'projects', 'papers', 'radar', 'ideas', 'studio', 'orchestration', 'assets', 'im', 'gpu', 'quota', 'bridge'] as const
+type WorkbenchTab = typeof WORKBENCH_TABS[number]
 type PapersSubView = 'library' | 'alerts' | 'subscriptions'
 
 interface PaperDetailState {
@@ -439,7 +441,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
         )}
 
         <nav className={css.tabs} aria-label={t('title')}>
-          {(['home', 'projects', 'papers', 'ideas', 'studio', 'orchestration', 'assets', 'im', 'gpu', 'quota', 'bridge'] as const).map(id => (
+          {WORKBENCH_TABS.map(id => (
             <button
               key={id}
               type="button"
@@ -456,6 +458,8 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
         {tab === 'projects' && <ProjectsTab fetcher={fetcher} onStartChat={onStartChat} t={t} />}
 
         {tab === 'ideas' && <IdeasTab fetcher={fetcher} onStartChat={onStartChat} t={t} />}
+
+        {tab === 'radar' && <ResearchRadarTab fetcher={fetcher} t={t} />}
 
         {tab === 'studio' && (
           <StudioTab
