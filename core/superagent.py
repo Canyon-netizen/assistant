@@ -1,6 +1,7 @@
 """科研 SuperAgent 的分诊、隔离执行和人工终审。"""
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import logging
@@ -16,7 +17,7 @@ import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, suppress
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from threading import Event, Lock, RLock, Thread
 from uuid import uuid4
@@ -85,6 +86,12 @@ CREATE TABLE IF NOT EXISTS worker_run_receipts (
     started_ts REAL NOT NULL, finished_ts REAL
 );
 CREATE INDEX IF NOT EXISTS sa_run_receipts_task ON worker_run_receipts(task_id, started_ts DESC, run_id);
+CREATE TABLE IF NOT EXISTS worker_delivery_checkpoints (
+    run_id TEXT PRIMARY KEY REFERENCES worker_run_receipts(run_id),
+    input_cursor INTEGER NOT NULL,
+    output_json TEXT NOT NULL,
+    artifact_hashes_json TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS thread_subscriptions (
     thread_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES worker_tasks(task_id), channel TEXT NOT NULL,
     sender_id TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)),
@@ -1042,6 +1049,8 @@ class SuperAgentKernel:
             approval = task.requires_approval or bool(output.diff_text)
             if not approval:
                 output = replace(output, artifacts=self._archive(row, output.artifacts))
+                if not task.needs_write:
+                    self._checkpoint_delivery(execution, row, output, cursor)
             state = self._complete(execution, output, cursor, approval)
         except Exception as exc:
             if not cancel.is_set():
@@ -1111,6 +1120,35 @@ class SuperAgentKernel:
             archived.append(str(target))
         return archived
 
+    def _delivery_hashes(self, row, artifacts: list[str]) -> dict[str, str]:
+        destination = self._root / "artifacts" / row["task_id"] / row["run_id"]
+        checksums = {}
+        for item in artifacts:
+            file = _artifact(destination, item)
+            if file is None:
+                raise OSError("已归档产物缺失或超出任务目录")
+            digest = hashlib.sha256()
+            with file.open("rb") as stream:
+                for block in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(block)
+            checksums[item] = digest.hexdigest()
+        return checksums
+
+    def _checkpoint_delivery(self, execution, row, output, cursor):
+        hashes = self._delivery_hashes(row, output.artifacts)
+        with self._lock, self.store._write() as db:
+            if not execution.owns(self.store._task(db, execution.task_id)):
+                return
+            self.store._insert(db, "worker_delivery_checkpoints", run_id=execution.run_id, input_cursor=cursor,
+                               output_json=_json(asdict(output)), artifact_hashes_json=_json(hashes))
+
+    def _restore_delivery(self, task, checkpoint):
+        output = WorkerRunOutput(**json.loads(checkpoint["output_json"]))
+        if (task["needs_write"] or task["requires_approval"] or output.diff_text
+                or self._delivery_hashes(task, output.artifacts) != json.loads(checkpoint["artifact_hashes_json"])):
+            raise ValueError("归档内容或审批范围与保存的交付检查点不一致")
+        return output
+
     def _new_approval(self, db, row, now, *, risk, reason, summary, diff="", artifacts="[]", tokens=0):
         return self.store._insert(db, "approval_items", approval_id=_id(), task_id=row["task_id"],
                                   thread_id=row["thread_id"], title=row["title"], risk_level=risk, reason=reason,
@@ -1122,7 +1160,7 @@ class SuperAgentKernel:
         return db.execute("SELECT 1 FROM task_messages WHERE task_id = ? AND msg_id > ? AND role = 'user' LIMIT 1",
                           (task_id, cursor)).fetchone() is not None
 
-    def _complete(self, execution, output, cursor, approval):
+    def _complete(self, execution, output, cursor, approval, *, recovered_delivery=False):
         task_id = execution.task_id
         with self._lock:
             with self.store._write() as db:
@@ -1131,6 +1169,9 @@ class SuperAgentKernel:
                     return None
                 now = time.time()
                 self._finish_run(db, task, now, "completed", output=output)
+                db.execute("DELETE FROM worker_delivery_checkpoints WHERE run_id = ?", (execution.run_id,))
+                if recovered_delivery:
+                    self._message(db, task, "watchdog", "已核对上次保存的交付物并完成登记。", now)
                 status = "waiting_approval" if approval else "completed"
                 artifacts = _json(output.artifacts)
                 values = dict(model_name=output.model_name or task["model_name"], result_summary=output.summary,
@@ -1354,6 +1395,7 @@ class SuperAgentKernel:
                 self.store._update(db, "worker_tasks", "task_id", task_id, status="cancelled", finished_ts=now,
                                    current_step="已取消", pause_reason="", updated_at=now)
                 self._finish_run(db, task, now, "cancelled")
+                db.execute("DELETE FROM worker_delivery_checkpoints WHERE run_id = ?", (task["run_id"],))
                 self.store._update(db, "thread_subscriptions", "thread_id", task["thread_id"], active=0, updated_at=now)
                 self._resolve_pending(db, task_id, "rejected", "任务已取消", now)
                 self._message(db, task, "router", "任务已取消。", now)
@@ -1499,19 +1541,43 @@ class SuperAgentKernel:
             self._last_sweep_ts = now
         return {"checked": len(running), "actions": actions, "last_sweep_ts": now}
 
+    def _recover_unknown_run(self, db, task, detail):
+        now = time.time()
+        self._finish_run(db, task, now, "interrupted", error_kind="crash_recovered", reason=detail)
+        self._escalate(db, task, now, detail, discard_workspace=False)
+        self._watchdog_log(db, task, "crash_recovered", now, detail)
+
     def recover_orphaned_tasks(self) -> int:
-        with self._lock, self.store._write() as db:
-            rows = self.store._rows(db, "worker_tasks", status="running")
+        with self._lock:
+            staged = []
             recovered = 0
-            for task in rows:
-                if task["run_id"] in self._live:
+            with self.store._write() as db:
+                for task in self.store._rows(db, "worker_tasks", status="running"):
+                    if task["run_id"] in self._live:
+                        continue
+                    checkpoint = db.execute(
+                        "SELECT * FROM worker_delivery_checkpoints WHERE run_id = ?", (task["run_id"],),
+                    ).fetchone()
+                    if checkpoint is None:
+                        self._recover_unknown_run(db, task, "后端重启，上一轮 Worker 结果未知。")
+                    else:
+                        staged.append((task, checkpoint))
+                    recovered += 1
+            for task, checkpoint in staged:
+                try:
+                    output = self._restore_delivery(task, checkpoint)
+                except (OSError, TypeError, ValueError):
+                    with self.store._write() as db:
+                        self._recover_unknown_run(db, task, "后端重启，保存的交付物无法核对，请人工检查。")
+                        db.execute("DELETE FROM worker_delivery_checkpoints WHERE run_id = ?", (task["run_id"],))
                     continue
-                now = time.time()
-                detail = "后端重启，上一轮 Worker 结果未知。"
-                self._finish_run(db, task, now, "interrupted", error_kind="crash_recovered", reason=detail)
-                self._escalate(db, task, now, detail, discard_workspace=False)
-                self._watchdog_log(db, task, "crash_recovered", now, detail)
-                recovered += 1
+                workspace = _Workspace.from_row(task)
+                execution = WorkerExecution(task["task_id"], task["run_id"], workspace)
+                state = self._complete(
+                    execution, output, checkpoint["input_cursor"], approval=False, recovered_delivery=True,
+                )
+                if state == "completed":
+                    self._reclaim(task["task_id"], workspace)
             return recovered
 
     def start_watchdog(self, interval_s: float = 15.0) -> None:
