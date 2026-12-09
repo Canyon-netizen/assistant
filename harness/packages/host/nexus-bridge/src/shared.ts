@@ -376,6 +376,7 @@ export interface NexusBrainstormNode {
   readonly title: string
   readonly summary?: string
   readonly status?: string
+  readonly collapsed?: boolean
   readonly paper_ids?: readonly string[]
 }
 
