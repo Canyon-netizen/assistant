@@ -906,10 +906,25 @@ def main_background_service() -> int:
     return 0 if stop_event.is_set() else 1
 
 
-def main_dev() -> int:
+def main_dev(argv: list[str] | None = None) -> int:
     """开发模式：不弹窗，只起后端。访问 http://127.0.0.1:7860"""
+    args = list(sys.argv[1:] if argv is None else argv)
+    requested_port = PREFERRED_PORT
+    for i, token in enumerate(args):
+        if token.startswith("--port="):
+            requested_port = int(token.split("=", 1)[1])
+        elif token == "--port" and i + 1 < len(args):
+            requested_port = int(args[i + 1])
+
+    if is_frozen():
+        os.environ["APP_PORT"] = str(requested_port)
+        sys.argv = [sys.argv[0], "--port", str(requested_port)]
+        from app.backend.server import main as backend_main
+        backend_main()
+        return 0
+
     try:
-        port = _find_free_port(PREFERRED_PORT)
+        port = requested_port if ("--port" in args or any(a.startswith("--port=") for a in args)) else _find_free_port(PREFERRED_PORT)
     except (RuntimeError, ValueError) as exc:
         print(f"❌ {exc}", file=sys.stderr)
         return 1
@@ -964,8 +979,8 @@ if __name__ == "__main__":
     if "--verify-reading-bundle" in sys.argv:
         from app.bundle_verify import main as verify_bundle_main
         sys.exit(verify_bundle_main(sys.argv[1:]))
-    elif "--dev" in sys.argv:
-        sys.exit(main_dev())
+    elif "--dev" in sys.argv or "--backend-only" in sys.argv:
+        sys.exit(main_dev(sys.argv[1:]))
     elif "--background-service" in sys.argv:
         sys.exit(main_background_service())
     else:

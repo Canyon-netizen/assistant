@@ -6,11 +6,14 @@ import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   apply,
+  buildCleanBackendEnv,
   Config,
+  NexusBackendSupervisor,
   readZhCacheEntries,
   resolveAllowedBackendPath,
   resolveAssistantDataDir,
   resolveAssistantRepo,
+  resolveEffectiveBackendUrl,
   translatePapersToZh,
   validateLoopbackBackendUrl,
   type HostLlmLike,
@@ -81,6 +84,7 @@ async function mountTestBridge(backendUrl: string, assistantDir: string) {
     backendUrl,
     assistantDir,
     mcpAutoStart: false,
+    backendAutoStart: false,
     requestTimeoutMs: 3000,
   }))
   await plugin.await()
@@ -432,5 +436,65 @@ describe('nexus-bridge security and proxy routes', () => {
     )
     expect(delRes.status).toBe(200)
     expect(JSON.parse(receivedDeleteBody)).toEqual({ key: 'target_venue' })
+  })
+
+  it('strips proxy/cert env vars, resolves port precedence, and reuses running backend without killing it', async () => {
+    const clean = buildCleanBackendEnv(
+      {
+        PATH: '/usr/bin',
+        HTTP_PROXY: 'http://127.0.0.1:7890',
+        HTTPS_PROXY: 'http://127.0.0.1:7890',
+        NODE_EXTRA_CA_CERTS: '/tmp/ca.pem',
+        SSL_CERT_FILE: '/tmp/cert.pem',
+      },
+      { APP_PORT: '7860' },
+    )
+    expect(clean.HTTP_PROXY).toBeUndefined()
+    expect(clean.HTTPS_PROXY).toBeUndefined()
+    expect(clean.NODE_EXTRA_CA_CERTS).toBeUndefined()
+    expect(clean.SSL_CERT_FILE).toBeUndefined()
+    expect(clean.NO_PROXY).toBe('127.0.0.1,localhost,::1')
+    expect(clean.APP_PORT).toBe('7860')
+
+    const tmpCfgDir = mkdtempSync(path.join(os.tmpdir(), 'nexus-port-cfg-'))
+    cleanups.push(async () => rmSync(tmpCfgDir, { recursive: true, force: true }))
+    const { writeFileSync } = await import('node:fs')
+    writeFileSync(path.join(tmpCfgDir, 'config.json'), JSON.stringify({ general: { server_port: 7865 } }))
+    const fromCfg = resolveEffectiveBackendUrl('http://127.0.0.1:7860', '', {
+      ASSISTANT_DATA_DIR: tmpCfgDir,
+    })
+    expect(fromCfg.port).toBe('7865')
+    const fromAppPort = resolveEffectiveBackendUrl('http://127.0.0.1:7860', '', {
+      ASSISTANT_DATA_DIR: tmpCfgDir,
+      APP_PORT: '7869',
+    })
+    expect(fromAppPort.port).toBe('7869')
+
+    // Reusing an existing backend must never terminate it on dispose()
+    const existing = await startMockBackend()
+    let stillAlive = true
+    cleanups.push(async () => {
+      if (stillAlive) await existing.close()
+    })
+    const supervisor = new NexusBackendSupervisor(
+      new URL(`http://127.0.0.1:${String(existing.port)}`),
+      '',
+      true,
+    )
+    const st = await supervisor.ensureStarted(3000)
+    expect(st.mode).toBe('reused')
+    expect(st.managedBySupervisor).toBe(false)
+    await supervisor.dispose()
+
+    // Existing backend must still answer 200 after supervisor.dispose()
+    const probeRes = await new Promise<number>((resolve) => {
+      http.get(`http://127.0.0.1:${String(existing.port)}/api/health`, (r) => {
+        r.resume()
+        resolve(r.statusCode ?? 0)
+      })
+    })
+    expect(probeRes).toBe(200)
+    stillAlive = false
+    await existing.close()
   })
 })

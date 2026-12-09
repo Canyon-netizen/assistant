@@ -52,6 +52,15 @@ export const NEXUS_MCP_KNOWN_TOOLS = [
   'papers_add',
 ] as const
 
+export type NexusBackendSupervisorMode = 'reused' | 'spawned' | 'offline' | 'disabled'
+
+export interface NexusBackendSupervisorStatus {
+  readonly mode: NexusBackendSupervisorMode
+  readonly managedBySupervisor: boolean
+  readonly pid?: number | undefined
+  readonly detail?: string | undefined
+}
+
 export interface NexusBackendHealth {
   readonly reachable: boolean
   readonly url: string
@@ -61,6 +70,7 @@ export interface NexusBackendHealth {
   readonly fulltextCount?: number | undefined
   readonly modelSummary?: string | undefined
   readonly error?: string | undefined
+  readonly supervisor?: NexusBackendSupervisorStatus | undefined
 }
 
 export type NexusMcpState =

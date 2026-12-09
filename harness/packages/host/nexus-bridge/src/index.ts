@@ -13,12 +13,16 @@ import type {} from '@deepseek-ai/dsh-host-webserver'
 import type McpServerManager from '@deepseek-ai/dsh-mcp-manager'
 import type {} from '@nexus/dsh-llm-cli'
 import z from '@deepseek-ai/schemastery'
+import {
+  DEFAULT_BACKEND_URL,
+  NexusBackendSupervisor,
+  resolveEffectiveBackendUrl,
+} from './backend-supervisor.ts'
 import { NexusMcpBridge } from './mcp-bridge.ts'
 import {
   forwardLoopbackRequest,
   NexusBackendOfflineError,
   resolveAllowedBackendPath,
-  validateLoopbackBackendUrl,
   type ProxyHttpMethod,
 } from './proxy.ts'
 import {
@@ -41,6 +45,14 @@ import {
 
 export * from './shared.ts'
 export { validateLoopbackBackendUrl, resolveAllowedBackendPath, forwardLoopbackRequest, NexusBackendOfflineError } from './proxy.ts'
+export {
+  buildCleanBackendEnv,
+  DEFAULT_BACKEND_URL,
+  NexusBackendSupervisor,
+  resolveBackendLaunchSpec,
+  resolveEffectiveBackendUrl,
+  type BackendLaunchSpec,
+} from './backend-supervisor.ts'
 export {
   NexusMcpBridge,
   resolveAssistantDataDir,
@@ -72,14 +84,17 @@ export interface Config {
   readonly assistantDir: string
   /** Whether to auto-spawn and register `assistant/mcp_server` into `ctx.mcpManager`. */
   readonly mcpAutoStart: boolean
+  /** Whether to auto-spawn the local Python backend when offline. */
+  readonly backendAutoStart: boolean
   /** Timeout in milliseconds for proxied loopback HTTP requests. */
   readonly requestTimeoutMs: number
 }
 
 export const Config: z<Config> = z.object({
-  backendUrl: z.string().default(process.env.NEXUS_BACKEND_URL || 'http://127.0.0.1:7860'),
+  backendUrl: z.string().default(process.env.NEXUS_BACKEND_URL || DEFAULT_BACKEND_URL),
   assistantDir: z.string().default(process.env.NEXUS_ASSISTANT_DIR || ''),
   mcpAutoStart: z.boolean().default(process.env.NEXUS_MCP_AUTOSTART !== '0'),
+  backendAutoStart: z.boolean().default(process.env.NEXUS_BACKEND_AUTOSTART !== '0'),
   requestTimeoutMs: z.number().step(1).min(500).max(60_000).default(10_000),
 })
 
@@ -180,7 +195,11 @@ function resolveTranslationRoute(ctx: Context): ZhTranslateRoute | undefined {
 
 /** Register owner-only loopback proxy routes and optional managed MCP bridge. */
 export function apply(ctx: Context, config: Config): void {
-  const backendUrl = validateLoopbackBackendUrl(config.backendUrl)
+  const backendUrl = resolveEffectiveBackendUrl(config.backendUrl, config.assistantDir)
+  const supervisor = new NexusBackendSupervisor(backendUrl, config.assistantDir, config.backendAutoStart)
+  void supervisor.ensureStarted()
+  ctx.effect(() => () => { void supervisor.dispose() }, 'nexus-bridge: backend supervisor lifecycle')
+
   let mcpBridge = new NexusMcpBridge(undefined, config.assistantDir, config.mcpAutoStart)
 
   ctx.inject(['mcpManager'], (innerCtx) => {
@@ -206,7 +225,10 @@ export function apply(ctx: Context, config: Config): void {
         res.end()
         return
       }
-      const backend = await probeBackendHealth(backendUrl)
+      const backend = {
+        ...(await probeBackendHealth(backendUrl)),
+        supervisor: supervisor.getStatus(),
+      }
       const cliProviders = ctx.get('nexusCliLlm')?.getSnapshot()
       const payload: NexusBridgeStatus = {
         backend,

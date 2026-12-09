@@ -7,6 +7,16 @@ and this project adheres to [Conventional Commits](https://www.conventionalcommi
 
 ---
 
+## [2.0.0] - 2026-12-08 (DeepSeek Harness + Nexus 单仓一体化融合、Phase 3/4 全量迁移与 7860 后端自动托管)
+
+### Features
+- **单仓一体化结构（#103）**：将 DeepSeek Harness 工作台内核完整并入 `harness/`（`@nexus/dsh-host-nexus-bridge`、`@nexus/dsh-client-ui-nexus-workbench`、`@nexus/dsh-llm-cli`、`@nexus/dsh-client-ui-brand-nexus`），直接定位同仓 Python 科研后端与 17 工具 `mcp_server/server.py`，消除跨目录依赖。
+- **Phase 3 执行编排、知识资产与写作增强（#104）**：补齐 SuperAgent 总控与审批、权限策略与审计、多智能体小队、科研工作流、学术提示词库、期刊格式模板、个人长期记忆 CRUD、预算接力与 Token 效率、投稿自检与 Rebuttal、科研配图顾问与渲染、跨源文献去重与 BibTeX/配置导出。
+- **7860 后端自动托管与统一启动入口（#105）**：新增 `NexusBackendSupervisor`（优先复用已在线 `127.0.0.1:7860` / `APP_PORT` / `general.server_port`，离线时剥离代理环境变量并以生产数据目录自动拉起，退出仅回收自身子进程）；新增 `app.app --backend-only --port` 无头后端模式与 `scripts/dev/start_nexus.sh` 统一启动脚本；支持本机 CLI 订阅（`codex-cli` / `minimax-cli`）、API Key 与 DeepSeek 官网账号三轨模型接入，并保持 `v1.3.0 -> v2.0.0` 数据平滑兼容。
+- **开源致谢**：`harness/` 工作台内核基于 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（MIT License）深度定制演进。
+
+---
+
 ## [1.3.0] - 2026-12-06 (Nexus v2 工作区与 7860 改版整合、能力中心生态、双层配额调度与安全清零)
 
 ### Features
