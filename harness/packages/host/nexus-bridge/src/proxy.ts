@@ -16,6 +16,8 @@ const ALLOWED_GET_EXACT = new Set([
   '/paper-reading/fulltext',
   '/paper-reading/pdf-page',
   '/paper-reading/notes',
+  '/proposals/presets',
+  '/proposals/history',
   '/proactive/paper-alerts',
   '/proactive/daily-report',
   '/proactive/reports',
@@ -71,6 +73,7 @@ const ALLOWED_POST_EXACT = new Set([
   '/im-bot/connectors/feishu/catchup',
   '/im-bot/push-test',
   '/daily-todos',
+  '/proposals/generate',
   '/daily-todos/briefing/generate',
   '/scheduled-tasks',
   '/research-projects',
@@ -139,6 +142,8 @@ const SAFE_LATEX_AUDIT_ID_PATH = /^\/latex\/citation-audit\/([A-Za-z0-9_-]{1,64}
 const SAFE_LATEX_AUDIT_EXPORT_PATH = /^\/latex\/citation-audit\/([A-Za-z0-9_-]{1,64})\/export$/
 const SAFE_FEISHU_QR_POLL_PATH = /^\/im-bot\/feishu\/qr-setup\/poll\/([A-Za-z0-9_-]{6,128})$/
 const SAFE_IM_CONNECTOR_CTRL_PATH = /^\/im-bot\/connectors\/(feishu|telegram|wecom)\/(start|stop)$/
+const SAFE_PROPOSAL_PATH = /^\/proposals\/[a-f0-9]{16}$/
+const SAFE_PROPOSAL_ACTION_PATH = /^\/proposals\/[a-f0-9]{16}\/(select|synthesize)$/
 const SAFE_TODO_REC_ACTION_PATH = /^\/daily-todos\/recommendations\/([A-Za-z0-9_.:-]{1,128})\/(accept|dismiss)$/
 const SAFE_SCHEDULED_ID_PATH = /^\/scheduled-tasks\/([A-Za-z0-9_.:-]{1,128})$/
 const SAFE_SCHEDULED_RUN_PATH = /^\/scheduled-tasks\/([A-Za-z0-9_.:-]{1,128})\/run$/
@@ -238,6 +243,7 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_LATEX_AUDIT_EXPORT_PATH.test(normalized) ||
     SAFE_FEISHU_QR_POLL_PATH.test(normalized) ||
     SAFE_PROJECT_ID_PATH.test(normalized) ||
+    SAFE_PROPOSAL_PATH.test(normalized) ||
     SAFE_PROJECT_SUBMISSION_CHECKS_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTALS_PATH.test(normalized) ||
     SAFE_FIGURE_DOWNLOAD_PATH.test(normalized) ||
@@ -259,6 +265,7 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_SCHEDULED_RUN_PATH.test(normalized) ||
     SAFE_PROJECT_SUBMISSION_CHECKS_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTALS_PATH.test(normalized) ||
+    SAFE_PROPOSAL_ACTION_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTAL_CREATE_TASK_PATH.test(normalized) ||
     SAFE_SUPERAGENT_TASK_CANCEL_PATH.test(normalized) ||
     SAFE_SUPERAGENT_THREAD_MSG_PATH.test(normalized) ||

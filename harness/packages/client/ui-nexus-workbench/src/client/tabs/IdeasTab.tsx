@@ -19,6 +19,9 @@ import {
   type Fetcher,
 } from '../api.ts'
 import { WorkbenchMarkdown } from '../WorkbenchMarkdown.tsx'
+import { developBrainstormNode, updateBrainstormCollapsed } from '../proposals-api.ts'
+import { BrainstormTree } from './BrainstormTree.tsx'
+import { IdeasProposalsPanel } from './IdeasProposalsPanel.tsx'
 import css from '../NexusWorkbenchPage.module.css'
 
 export interface IdeasTabProps {
@@ -34,10 +37,20 @@ export function IdeasTab({ fetcher, onStartChat, t }: IdeasTabProps) {
   const [newMapTopic, setNewMapTopic] = useState('')
   const [newNodeTitle, setNewNodeTitle] = useState('')
   const [parentNodeId, setParentNodeId] = useState('')
-  const [promoteNote, setPromoteNote] = useState('')
+  const [promoted, setPromoted] = useState(false)
+  const [mapBusy, setMapBusy] = useState(false)
+  const [mapError, setMapError] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState('')
+  const [useModel, setUseModel] = useState(false)
 
   const [matrices, setMatrices] = useState<readonly NexusCompareMatrixItem[]>([])
   const [previewMatrix, setPreviewMatrix] = useState<NexusCompareMatrixItem | null>(null)
+
+  function runMapAction(action: () => Promise<void>): void {
+    setMapBusy(true)
+    setMapError(false)
+    void action().catch(() => setMapError(true)).finally(() => setMapBusy(false))
+  }
 
   const loadAll = useCallback(async () => {
     const [mapsRes, matRes] = await Promise.allSettled([
@@ -57,7 +70,8 @@ export function IdeasTab({ fetcher, onStartChat, t }: IdeasTabProps) {
     setActiveMap(res.map)
     const rootNode = res.map.nodes[0]
     if (rootNode) setParentNodeId(rootNode.id)
-    setPromoteNote('')
+    setPromoted(false)
+    setConfirmDelete('')
   }
 
   const handleCreateMap = async (e: FormEvent): Promise<void> => {
@@ -89,7 +103,7 @@ export function IdeasTab({ fetcher, onStartChat, t }: IdeasTabProps) {
 
   const handlePromote = async (mapId: string, nodeId: string): Promise<void> => {
     await promoteBrainstormNode(mapId, nodeId, 'framing', fetcher)
-    setPromoteNote('已成功立项为正式课题，可前往「课题与方向」标签页查看。')
+    setPromoted(true)
   }
 
   const handlePreviewMatrix = async (matrixId: string): Promise<void> => {
@@ -101,9 +115,14 @@ export function IdeasTab({ fetcher, onStartChat, t }: IdeasTabProps) {
     setPreviewMatrix(detail)
   }
 
+  const selected = activeMap?.nodes.find(node => node.id === parentNodeId)
+
   return (
     <section className={css.cardList}>
-      <form className={css.card} onSubmit={(e) => { void handleCreateMap(e) }}>
+      <IdeasProposalsPanel fetcher={fetcher} onStartChat={onStartChat} t={t} />
+      {mapBusy && <p role="status">{t('proposals.loading')}</p>}
+      {mapError && <p role="alert">{t('proposals.failed')}</p>}
+      <form className={css.card} onSubmit={event => { event.preventDefault(); runMapAction(() => handleCreateMap(event)) }}>
         <h3 className={css.cardTitle}>{t('ideas.brainstormTitle')}</h3>
         <div className={css.searchBar}>
           <input
@@ -113,7 +132,7 @@ export function IdeasTab({ fetcher, onStartChat, t }: IdeasTabProps) {
             onChange={e => setNewMapTitle(e.target.value)}
             placeholder={t('ideas.newMapTitle')}
           />
-          <button type="submit" className={clsx(css.btn, css.btnPrimary)} disabled={!newMapTitle.trim()}>
+          <button type="submit" className={clsx(css.btn, css.btnPrimary)} disabled={mapBusy || !newMapTitle.trim()}>
             {t('ideas.createMapBtn')}
           </button>
         </div>
@@ -134,12 +153,13 @@ export function IdeasTab({ fetcher, onStartChat, t }: IdeasTabProps) {
               <div className={css.cardMain}>
                 <h3 className={css.cardTitle}>{item.title}</h3>
                 <span className={css.meta}>
-                  {item.node_count !== undefined ? `${String(item.node_count)} nodes` : ''}
+                  {item.node_count !== undefined ? t('ideas.nodesCount', { count: String(item.node_count) }) : ''}
                   {item.topic ? ` · ${item.topic}` : ''}
                 </span>
               </div>
               <div className={css.cardActions}>
-                <button type="button" className={clsx(css.btn, css.btnPrimary)} onClick={() => { void openMap(item.id) }}>
+                <button type="button" className={clsx(css.btn, css.btnPrimary)} disabled={mapBusy}
+                  onClick={() => runMapAction(() => openMap(item.id))}>
                   {t('ideas.openMapBtn')}
                 </button>
               </div>
@@ -150,13 +170,14 @@ export function IdeasTab({ fetcher, onStartChat, t }: IdeasTabProps) {
       {activeMap && (
         <article className={css.card}>
           <h3 className={css.cardTitle}>{activeMap.title} ({activeMap.nodes.length})</h3>
-          {promoteNote && <span className={css.meta}>{promoteNote}</span>}
-          <form className={css.searchBar} onSubmit={(e) => { void handleAddNode(e) }}>
+          {promoted && <span className={css.meta} role="status">{t('ideas.promoted')}</span>}
+          <form className={css.searchBar} onSubmit={event => { event.preventDefault(); runMapAction(() => handleAddNode(event)) }}>
             <select
               className={css.searchInput}
               style={{ flex: '0 0 180px' }}
               value={parentNodeId}
-              onChange={e => setParentNodeId(e.target.value)}
+              aria-label={t('ideas.brainstormTitle')}
+              onChange={event => { setParentNodeId(event.target.value); setConfirmDelete('') }}
             >
               {activeMap.nodes.map(n => <option key={n.id} value={n.id}>{n.title}</option>)}
             </select>
@@ -167,35 +188,52 @@ export function IdeasTab({ fetcher, onStartChat, t }: IdeasTabProps) {
               onChange={e => setNewNodeTitle(e.target.value)}
               placeholder={t('ideas.nodeTitlePlaceholder')}
             />
-            <button type="submit" className={clsx(css.btn, css.btnPrimary)} disabled={!newNodeTitle.trim()}>
+            <button type="submit" className={clsx(css.btn, css.btnPrimary)} disabled={mapBusy || !newNodeTitle.trim()}>
               {t('ideas.addNodeBtn')}
             </button>
           </form>
-          {activeMap.nodes.map(node => (
-            <div key={node.id} className={css.cardHeader}>
-              <div className={css.cardMain}>
-                <div className={css.badgeRow}>
-                  {node.kind && <span className={css.toolTag}>{node.kind}</span>}
-                  <strong>{node.title}</strong>
-                </div>
-                {node.summary && <span className={css.meta}>{node.summary}</span>}
-              </div>
-              {node.kind !== 'root' && (
-                <div className={css.cardActions}>
-                  <button type="button" className={css.btn} onClick={() => { void handlePromote(activeMap.id, node.id) }}>
-                    {t('ideas.promoteBtn')}
-                  </button>
-                  <button
-                    type="button"
-                    className={css.btn}
-                    onClick={() => { void deleteBrainstormNode(activeMap.id, node.id, fetcher).then(() => openMap(activeMap.id)) }}
-                  >
-                    {t('ideas.deleteNodeBtn')}
-                  </button>
-                </div>
-              )}
+          <BrainstormTree nodes={activeMap.nodes} selectedId={parentNodeId} busy={mapBusy} t={t}
+            onSelect={id => { setParentNodeId(id); setConfirmDelete('') }}
+            onCollapse={(id, collapsed) => runMapAction(async () => {
+              const result = await updateBrainstormCollapsed(fetcher, activeMap.id, id, collapsed)
+              setActiveMap(result.map)
+              if (collapsed) setParentNodeId(id)
+            })} />
+          {selected && <section className={css.card} aria-label={selected.title}>
+            <strong>{selected.title}</strong>
+            {selected.summary && <WorkbenchMarkdown t={t} text={selected.summary} />}
+            {selected.paper_ids?.map(id => <span key={id} className={css.meta}>{id}</span>)}
+            <label className={css.toggleRow}>
+              <input type="checkbox" checked={useModel} disabled={mapBusy} onChange={event => setUseModel(event.target.checked)} />
+              {t('ideas.useModel')}
+            </label>
+            <div className={css.cardActions}>
+              {(['expand', 'critique'] as const).map(operation => (
+                <button type="button" className={css.btn} key={operation} disabled={mapBusy}
+                  onClick={() => runMapAction(async () => {
+                    const result = await developBrainstormNode(fetcher, activeMap.id, selected.id, operation, useModel)
+                    setActiveMap(result.map)
+                    await loadAll()
+                  })}>{t(operation === 'expand' ? 'ideas.expandIdea' : 'ideas.critiqueIdea')}</button>
+              ))}
+              {selected.kind !== 'root' && <>
+                <button type="button" className={css.btn} disabled={mapBusy}
+                  onClick={() => runMapAction(() => handlePromote(activeMap.id, selected.id))}>{t('ideas.promoteBtn')}</button>
+                <button type="button" className={css.btn} disabled={mapBusy} onClick={() => {
+                  if (confirmDelete !== selected.id) {
+                    setConfirmDelete(selected.id)
+                    return
+                  }
+                  runMapAction(async () => {
+                    await deleteBrainstormNode(activeMap.id, selected.id, fetcher)
+                    await openMap(activeMap.id)
+                    await loadAll()
+                  })
+                }}>{t('ideas.deleteNodeBtn')}</button>
+              </>}
             </div>
-          ))}
+            {confirmDelete === selected.id && <p role="status">{t('ideas.deleteConfirm')}</p>}
+          </section>}
         </article>
       )}
 
@@ -220,7 +258,8 @@ export function IdeasTab({ fetcher, onStartChat, t }: IdeasTabProps) {
                 </span>
               </div>
               <div className={css.cardActions}>
-                <button type="button" className={css.btn} onClick={() => { void handlePreviewMatrix(mat.matrix_id) }}>
+                <button type="button" className={css.btn} disabled={mapBusy}
+                  onClick={() => runMapAction(() => handlePreviewMatrix(mat.matrix_id))}>
                   {t('ideas.matrixPreviewBtn')}
                 </button>
                 <a className={css.btn} href={compareMatrixExportUrl(mat.matrix_id)} download>

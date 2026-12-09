@@ -1,0 +1,31 @@
+.tree,
+.branch {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+
+.branch {
+  margin-inline-start: 8px;
+  padding-inline-start: clamp(6px, 2vw, 16px);
+  border-inline-start: 1px solid var(--dsw-alias-border-primary);
+}
+
+.node {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  margin-block: 4px;
+}
+
+.node button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  text-align: start;
+}
