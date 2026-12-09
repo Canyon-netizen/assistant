@@ -90,7 +90,7 @@ def _行数(db_path: Path) -> tuple:
 
 
 def md5(p: Path) -> str:
-    h = hashlib.md5()
+    h = hashlib.md5(usedforsecurity=False)
     with p.open("rb") as f:
         for b in iter(lambda: f.read(1 << 20), b""):
             h.update(b)
@@ -109,7 +109,7 @@ def txt_path(papers_dir: Path, pid: str) -> Optional[Path]:
     if direct.exists():
         return direct
     safe = pid.replace("/", "_")
-    digest = hashlib.sha1(pid.encode()).hexdigest()[:8]
+    digest = hashlib.sha1(pid.encode(), usedforsecurity=False).hexdigest()[:8]
     cand = papers_dir / ("%s.%s.txt" % (safe, digest))
     return cand if cand.exists() else None
 

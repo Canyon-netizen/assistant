@@ -89,7 +89,7 @@ class SearchResult:
 
     @property
     def url_hash(self) -> str:
-        return hashlib.md5(self.url.encode()).hexdigest()[:8]
+        return hashlib.md5(self.url.encode(), usedforsecurity=False).hexdigest()[:8]
 
 
 class SearchFusion:

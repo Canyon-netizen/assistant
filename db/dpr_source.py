@@ -82,7 +82,7 @@ def _safe_local_name(pid: str) -> str:
     cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", pid)
     if cleaned != pid:
         import hashlib
-        digest = hashlib.sha1(pid.encode("utf-8")).hexdigest()[:8]
+        digest = hashlib.sha1(pid.encode("utf-8"), usedforsecurity=False).hexdigest()[:8]
         cleaned = "%s.%s" % (cleaned[:80], digest)
     return cleaned
 

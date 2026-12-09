@@ -495,7 +495,9 @@ def run_steps(
 
         try:
             process_env = _step_environment(step)
-            proc = subprocess.run(
+            # Reproduction steps are complete shell commands. The caller opts
+            # in to execution with dry_run=False and supplies experiment commands.
+            proc = subprocess.run(  # nosec B602
                 cmd, shell=True, cwd=workdir,
                 capture_output=True, text=True,
                 timeout=step_timeout,

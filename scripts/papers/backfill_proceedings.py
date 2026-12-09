@@ -150,7 +150,7 @@ def _connect_db(db_path) -> sqlite3.Connection:
 
 
 def _md5(p: Path) -> str:
-    h = hashlib.md5()
+    h = hashlib.md5(usedforsecurity=False)
     with p.open("rb") as f:
         for b in iter(lambda: f.read(1 << 20), b""):
             h.update(b)

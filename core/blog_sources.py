@@ -724,7 +724,7 @@ def ingest_blog_article(url, *, source_name="", db_path=None, data_dir=None,
         pieces = _blog_chunks(article["body_text"])
         venue = source_name or host
         host_slug = re.sub(r"[^a-z0-9]+", "-", host).strip("-")
-        digest = sha1(canonical_url.encode("utf-8")).hexdigest()[:10]
+        digest = sha1(canonical_url.encode("utf-8"), usedforsecurity=False).hexdigest()[:10]
         with conn:
             # 网络请求结束后取得写锁并重查，避免并发导入重复写入。
             conn.execute("BEGIN IMMEDIATE")

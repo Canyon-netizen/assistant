@@ -74,7 +74,7 @@ POOL_MIN, POOL_MAX, POOL_N = 31, 95, 60
 
 
 def md5(path: str) -> str:
-    h = hashlib.md5()
+    h = hashlib.md5(usedforsecurity=False)
     with open(path, "rb") as f:
         for b in iter(lambda: f.read(1 << 20), b""):
             h.update(b)

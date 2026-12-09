@@ -32,6 +32,7 @@ confidence —— 参数直接消失了。
 from __future__ import annotations
 
 import re
+import secrets
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -396,11 +397,7 @@ def hold_plan(plan_obj: Plan, *, max_age: int = PLAN_TTL_SECONDS
         # 满了就丢最老的，而不是拒绝新计划：新的通常是用户正在看的那条
         oldest = min(_pending.items(), key=lambda kv: kv[1]["at"])
         _pending.pop(oldest[0], None)
-    import hashlib
-    import json as _json
-    pid = hashlib.sha1(
-        ("%s|%s|%.3f" % (plan_obj.template, plan_obj.confidence, _now()))
-        .encode("utf-8")).hexdigest()[:12]
+    pid = secrets.token_hex(16)
     _pending[pid] = {
         "at": _now(),
         "template": plan_obj.template,

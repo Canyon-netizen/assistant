@@ -130,7 +130,7 @@ def probe(url: str, timeout: int = 20) -> dict:
 
 
 def md5(p: Path) -> str:
-    h = hashlib.md5()
+    h = hashlib.md5(usedforsecurity=False)
     with p.open("rb") as f:
         for b in iter(lambda: f.read(1 << 20), b""):
             h.update(b)

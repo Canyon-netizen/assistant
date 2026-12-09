@@ -94,7 +94,7 @@ class CitationGraph:
     # ── 节点 ──
 
     def _make_id(self, content: str, prefix: str) -> str:
-        h = hashlib.md5(content.encode("utf-8")).hexdigest()[:12]
+        h = hashlib.md5(content.encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
         return f"{prefix}:{h}"
 
     def add_claim(self, claim: str, metadata: Optional[Dict[str, Any]] = None,
