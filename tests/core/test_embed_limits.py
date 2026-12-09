@@ -31,10 +31,102 @@
 import json
 import urllib.error
 import urllib.request
+from unittest.mock import MagicMock
 
 import pytest
 
 from core import embed_limits as E
+
+
+def _mock_http_response(status, body):
+    response = MagicMock(status=status, reason="backend response", headers={})
+    response.__enter__.return_value = response
+    response.read.return_value = body
+    return response
+
+
+def _reject_urllib(monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("loopback request reached urllib's proxy-aware opener")
+
+    monkeypatch.setattr(urllib.request, "urlopen", unexpected)
+
+
+def test_loopback_detection_bypasses_opener_and_preserves_404_fallback(monkeypatch):
+    _reject_urllib(monkeypatch)
+    constructor = MagicMock()
+    connection = constructor.return_value
+    connection.getresponse.side_effect = [
+        _mock_http_response(404, b'{"error":"no tags"}'),
+        _mock_http_response(200, b'{"status":"ok"}'),
+        _mock_http_response(200, b'{"models":[{"name":"test-embedding"}]}'),
+    ]
+    monkeypatch.setattr(E.http.client, "HTTPConnection", constructor)
+    backend = E.detect_backend("http://127.7.0.2:11450/services/embed", timeout=5)
+    assert (backend.kind, backend.endpoint, backend.models) == (
+        "llama-server", "/v1/embeddings", ["test-embedding"],
+    )
+    assert [call.args for call in constructor.call_args_list] == [("127.7.0.2", 11450)] * 3
+    assert [call.kwargs for call in constructor.call_args_list] == [{"timeout": 5}] * 3
+    assert [call.args for call in connection.request.call_args_list] == [
+        ("GET", "/services/embed/api/tags"),
+        ("GET", "/services/embed/health"),
+        ("GET", "/services/embed/v1/models"),
+    ]
+    assert connection.close.call_count == 3
+
+
+def test_loopback_https_embedding_preserves_query_timeout_and_error_body(monkeypatch):
+    _reject_urllib(monkeypatch)
+    constructor = MagicMock()
+    connection = constructor.return_value
+    connection.getresponse.side_effect = [
+        _mock_http_response(500, b'{"error":"input is too large"}'),
+        _mock_http_response(200, b'{"embedding":[0.25,0.75]}'),
+    ]
+    monkeypatch.setattr(E.http.client, "HTTPSConnection", constructor)
+    vector, clipped, error = E.embed_one(
+        "https://[::1]:4431/embed?request=local%2Bprobe", "test-embedding", "abcdefghij",
+        timeout=9, ladder=(10, 4),
+    )
+    assert (vector, clipped, error) == ([0.25, 0.75], 4, "")
+    constructor.assert_called_with("::1", 4431, timeout=9)
+    requests = connection.request.call_args_list
+    assert [request.args for request in requests] == [("POST", "/embed?request=local%2Bprobe")] * 2
+    assert [json.loads(request.kwargs["body"])["prompt"] for request in requests] == ["abcdefghij", "abcd"]
+    assert all(request.kwargs["headers"]["Content-type"] == "application/json" for request in requests)
+    assert connection.close.call_count == 2
+
+
+def test_remote_embedding_keeps_normal_url_opener(monkeypatch):
+    constructor = MagicMock(side_effect=AssertionError("remote endpoint used direct loopback transport"))
+    monkeypatch.setattr(E.http.client, "HTTPSConnection", constructor)
+    opener = MagicMock(return_value=_mock_http_response(200, b'{"embedding":[0.5]}'))
+    monkeypatch.setattr(urllib.request, "urlopen", opener)
+    url = "https://localhost.embedding.example.invalid/api/embeddings?tenant=example"
+    assert E.embed_one(url, "test-embedding", "hello", timeout=11) == ([0.5], E.TRUNCATION_LADDER[0], "")
+    req = opener.call_args.args[0]
+    assert req.full_url == url and req.get_method() == "POST"
+    assert opener.call_args.kwargs == {"timeout": 11}
+    constructor.assert_not_called()
+
+
+def test_search_discovers_local_backend_without_proxy(monkeypatch):
+    from indexer import search
+
+    _reject_urllib(monkeypatch)
+    constructor = MagicMock()
+    connection = constructor.return_value
+    connection.getresponse.side_effect = [
+        _mock_http_response(404, b"not a health endpoint"),
+        _mock_http_response(200, b'{"status":"ok"}'),
+    ]
+    monkeypatch.setattr(E.http.client, "HTTPConnection", constructor)
+    assert not search._embed_endpoint_alive("http://localhost:11450/prefix/", timeout=1.25)
+    assert search._embed_endpoint_alive("http://localhost:11450/prefix/", timeout=1.25)
+    constructor.assert_called_with("localhost", 11450, timeout=1.25)
+    assert [call.args for call in connection.request.call_args_list] == [("GET", "/prefix/health")] * 2
+    assert connection.close.call_count == 2
 
 
 def _http_error(status: int, body: str) -> urllib.error.HTTPError:
@@ -310,8 +402,7 @@ def test_backfill_reports_truncation_instead_of_silently_dropping():
 
 def test_probe_reports_unavailable_when_service_down(monkeypatch):
     from app.backend import installer as I
-    import urllib.request as u
-    monkeypatch.setattr(u, "urlopen", lambda *a, **k: (_ for _ in ()).throw(
+    monkeypatch.setattr(E, "open_embed_request", lambda *a, **k: (_ for _ in ()).throw(
         urllib.error.URLError(ConnectionRefusedError())))
     r = I.probe_embed_backend("http://127.0.0.1:11434", "bge-m3", timeout=5)
     assert r["state"] == "unavailable", r
@@ -320,7 +411,6 @@ def test_probe_reports_unavailable_when_service_down(monkeypatch):
 
 def test_probe_reports_unknown_model_when_not_installed(monkeypatch):
     from app.backend import installer as I
-    import urllib.request as u
     import io as _io
     resp = _io.BytesIO(json.dumps({"models": [{"name": "qwen3:8b"}]}).encode())
 
@@ -329,7 +419,7 @@ def test_probe_reports_unknown_model_when_not_installed(monkeypatch):
         def __enter__(self): return self
         def __exit__(self, *a): return False
 
-    monkeypatch.setattr(u, "urlopen", lambda *a, **k: R())
+    monkeypatch.setattr(E, "open_embed_request", lambda *a, **k: R())
     r = I.probe_embed_backend("http://127.0.0.1:11434", "bge-m3", timeout=5)
     assert r["state"] == "unknown_model", r
     assert "ollama pull" in r["fix"], r
@@ -343,9 +433,7 @@ def test_probe_flags_gpu_failure_and_denies_the_wrong_fix(monkeypatch):
     ⇒ 必须 `gpu_failure=True`，且 `fix` 里**明确否掉**换小模型这条路。
     """
     from app.backend import installer as I
-    import urllib.request as u
     import io as _io
-    import core.embed_limits as EL
 
     resp = _io.BytesIO(json.dumps({"models": [{"name": "bge-m3:latest"}]}).encode())
 
@@ -354,8 +442,8 @@ def test_probe_flags_gpu_failure_and_denies_the_wrong_fix(monkeypatch):
         def __enter__(self): return self
         def __exit__(self, *a): return False
 
-    monkeypatch.setattr(u, "urlopen", lambda *a, **k: R())
-    monkeypatch.setattr(EL, "embed_one", lambda *a, **k: (None, 0, REAL_GPU_OOM))
+    monkeypatch.setattr(E, "open_embed_request", lambda *a, **k: R())
+    monkeypatch.setattr(E, "embed_one", lambda *a, **k: (None, 0, REAL_GPU_OOM))
     r = I.probe_embed_backend("http://127.0.0.1:11434", "bge-m3", timeout=5)
     assert r["state"] == "load_failed", r
     assert r["gpu_failure"] is True, \
@@ -367,9 +455,7 @@ def test_probe_ok_says_backfill_still_pending(monkeypatch):
     """⚠ 探针 ok **不等于** 语义检索能用 —— 库里的向量还是空的。
     把这两件事说成一件，就是这一族里最常见的一种。"""
     from app.backend import installer as I
-    import urllib.request as u
     import io as _io
-    import core.embed_limits as EL
 
     resp = _io.BytesIO(json.dumps({"models": [{"name": "bge-m3:latest"}]}).encode())
 
@@ -378,8 +464,8 @@ def test_probe_ok_says_backfill_still_pending(monkeypatch):
         def __enter__(self): return self
         def __exit__(self, *a): return False
 
-    monkeypatch.setattr(u, "urlopen", lambda *a, **k: R())
-    monkeypatch.setattr(EL, "embed_one",
+    monkeypatch.setattr(E, "open_embed_request", lambda *a, **k: R())
+    monkeypatch.setattr(E, "embed_one",
                         lambda *a, **k: ([0.1] * 1024, 0, ""))
     r = I.probe_embed_backend("http://127.0.0.1:11434", "bge-m3", timeout=5)
     assert r["state"] == "ok" and r["dim"] == 1024

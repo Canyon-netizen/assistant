@@ -1745,16 +1745,14 @@ def _embed_url_is_loopback(url: str) -> bool:
 
 
 def _embed_endpoint_alive(url: str, timeout: float = 1.5) -> bool:
-    """这个端点上真有个嵌入后端在听吗？
-
-    ⚠ 口径与 `scripts/papers/doctor_papers.py::_embed_leg_probe` 一致：打
-    `/health`，`200 <= status < 500` 就算通（ollama 与 llama-server 都返 200）。
-    """
+    """嵌入后端的健康端点是否返回成功。"""
     import urllib.request
+    from core.embed_limits import open_embed_request
+
     try:
         req = urllib.request.Request(url.rstrip("/") + "/health", method="GET")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return 200 <= resp.status < 500
+        with open_embed_request(req, timeout=timeout) as resp:
+            return 200 <= resp.status < 300
     except Exception:                                    # noqa: BLE001
         return False
 
