@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { WorkbenchMarkdown } from '../WorkbenchMarkdown.tsx'
 import { NexusApiError, type Fetcher } from '../api.ts'
+import type { OpenProjectReadingSession } from '../project-reading-session.ts'
 import {
   checkReadingClaim, generateReadingNote, loadReadingFulltext, loadReadingNotes, loadReadingPdf,
   loadProjectReadingVersion, readingFields, saveProjectReadingNote, saveReadingNote, type ClaimResult,
@@ -17,6 +18,7 @@ interface Props extends PropsLocale<'nexus.workbench'> {
   readonly fetcher: Fetcher
   readonly paperId: string
   readonly projectId?: string
+  readonly onOpenReadingSession?: OpenProjectReadingSession | undefined
   readonly readOnly?: boolean
   readonly id?: string
 }
@@ -27,7 +29,7 @@ function pdfSource(view: PdfView | null): ReadingSource | undefined {
   }
 }
 
-export function PaperReadingPanel({ fetcher, paperId, projectId, readOnly, id, t }: Props) {
+export function PaperReadingPanel({ fetcher, paperId, projectId, onOpenReadingSession, readOnly, id, t }: Props) {
   const [mode, setMode] = useState<ReaderMode | null>(null)
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState<ReadingKey | null>(null)
@@ -174,6 +176,12 @@ export function PaperReadingPanel({ fetcher, paperId, projectId, readOnly, id, t
           <button key={value} type="button" className={css.btn} aria-pressed={mode === value} disabled={busy}
             onClick={() => open(value)}>{t(`reading.${value}`)}</button>
         ))}
+        {projectId !== undefined && !readOnly && onOpenReadingSession && (
+          <button type="button" className={css.btn} disabled={busy} onClick={() => run(() => onOpenReadingSession({
+            fetcher, projectId, paperId,
+            prompt: t('reading.agentPrompt', { project: JSON.stringify(projectId), paper: JSON.stringify(paperId) }),
+          }))}>{t('reading.agent')}</button>
+        )}
       </div>
       {busy && <p role="status">{t('reading.loading')}</p>}
       {error && <p role="alert">{t(error)}</p>}

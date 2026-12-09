@@ -13,7 +13,7 @@ from uuid import uuid4
 from fastapi import Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.backend import library, paper_pdf, project_paper_notes, reading_citations
+from app.backend import library, paper_pdf, project_paper_notes, project_paper_sessions, reading_citations
 from app.backend.project_papers import PaperShelfStore
 from app.backend.research_projects import ProjectConflict, ProjectStorageError
 from app.backend.security import require_local_origin
@@ -30,6 +30,10 @@ class PaperSelection(BaseModel):
 
 class ScopedPaperSelection(PaperSelection):
     project_id: str | None = Field(default=None, max_length=64)
+
+
+class ProjectReadingSelection(PaperSelection):
+    project_id: str = Field(min_length=1, max_length=64)
 
 
 class NoteContent(PaperSelection):
@@ -220,6 +224,11 @@ def save_note(body: NoteWrite) -> dict:
     return {'status': 'ok', 'paper_id': key, 'kind': body.kind, 'created_at': created_at}
 
 
+def reserve_project_session(body: ProjectReadingSelection) -> dict:
+    with _project_errors():
+        return project_paper_sessions.reserve(body.project_id, body.paper_id)
+
+
 def read_project_notes(project_id: str, paper_id: str) -> dict:
     with _project_errors():
         return project_paper_notes.get_notes(project_id, paper_id)
@@ -354,6 +363,6 @@ def register_workbench_reading_routes(app, get_notes):
     app.add_api_route('/api/paper-reading/project-notes', read_project_notes, methods=['GET'])
     app.add_api_route('/api/paper-reading/project-note-version', read_project_note_version, methods=['GET'])
     for suffix, action in (('notes', save_note), ('notes/generate', generate_note), ('claims/check', check_claim),
-                           ('project-notes', save_project_note)):
+                           ('project-notes', save_project_note), ('project-session', reserve_project_session)):
         app.add_api_route('/api/paper-reading/' + suffix, action, methods=['POST'],
                           dependencies=[Depends(require_local_origin)])

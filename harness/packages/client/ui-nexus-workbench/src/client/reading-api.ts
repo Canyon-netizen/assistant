@@ -56,11 +56,12 @@ async function get<T>(fetcher: Fetcher, path: string, params: Record<string, str
   return readJson<T>(await fetcher(`${endpoint}/${path}?${new URLSearchParams(params).toString()}`))
 }
 
-async function post<T>(fetcher: Fetcher, path: string, body: object): Promise<T> {
+async function post<T>(fetcher: Fetcher, path: string, body: object, signal?: AbortSignal): Promise<T> {
   return readJson<T>(await fetcher(`${endpoint}/${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
+    ...(signal === undefined ? {} : { signal }),
   }))
 }
 
@@ -81,6 +82,18 @@ export function loadReadingPdf(fetcher: Fetcher, paperId: string, page: number, 
 export function loadReadingNotes(fetcher: Fetcher, paperId: string, projectId?: string) {
   return get<ReadingNotesView>(fetcher, projectId === undefined ? 'notes' : 'project-notes',
     paperParams(paperId, projectId))
+}
+
+export async function reserveReadingSession(fetcher: Fetcher, projectId: string, paperId: string, signal: AbortSignal) {
+  const scope = { paper_id: paperId, project_id: projectId }
+  const result = await post<typeof scope & { readonly session_id: string; readonly workspace_dir: string }>(
+    fetcher, 'project-session', scope, signal,
+  )
+  if (result.project_id !== projectId || result.paper_id !== paperId || typeof result.workspace_dir !== 'string' ||
+      !/^session-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(result.session_id)) {
+    throw new Error('Unexpected project reading session identity')
+  }
+  return result
 }
 
 export function loadProjectReadingVersion(

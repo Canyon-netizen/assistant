@@ -74,7 +74,9 @@ class Service:
             with ExitStack() as stack:
                 state_conn = stack.enter_context(closing(state.open_state(self.state_db)))
                 arguments["state_conn"] = state_conn
-                if name not in ("memory_search", "memory_write", "meeting_pptx_revise"):
+                if name == "notes_get" and arguments.get("project_id") is not None:
+                    arguments["conn"] = None
+                elif name not in ("memory_search", "memory_write", "meeting_pptx_revise"):
                     arguments["conn"] = stack.enter_context(closing(connect(self.papers_db, ensure_schema=False)))
                 if name in ("papers_search", "papers_recommend"):
                     arguments.update(retriever=self.retriever, use_vector=self.use_vector)
@@ -205,9 +207,9 @@ class Service:
         return self._call("papers_mark", paper_id=paper_id, state=state, on=on,
                           rating=rating, search_id=search_id, reason=reason, project_id=project_id)
 
-    def notes_get(self, paper_id: str) -> dict[str, Any]:
-        """读取论文每种笔记的最新版本。"""
-        return self._call("notes_get", paper_id=paper_id)
+    def notes_get(self, paper_id: str, project_id: str | None = None) -> dict[str, Any]:
+        """读取论文各类笔记最新版本。传入 project_id 时只读取该课题的笔记。"""
+        return self._call("notes_get", paper_id=paper_id, project_id=project_id)
 
     def notes_write(self, paper_id: str, kind: str, content: str,
                     provenance: dict | None = None) -> dict[str, Any]:

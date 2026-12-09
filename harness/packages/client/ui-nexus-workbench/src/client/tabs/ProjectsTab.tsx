@@ -10,12 +10,14 @@ import {
   type Fetcher,
 } from '../api.ts'
 import { TabLoadNotice } from '../TabLoadNotice.tsx'
+import type { OpenProjectReadingSession } from '../project-reading-session.ts'
 import { ProjectPaperShelfPanel } from './ProjectPaperShelfPanel.tsx'
 import css from '../NexusWorkbenchPage.module.css'
 
 export interface ProjectsTabProps {
   readonly fetcher: Fetcher
   readonly onStartChat: (prompt: string) => void
+  readonly onOpenReadingSession?: OpenProjectReadingSession | undefined
   readonly t: PropsLocale<'nexus.workbench'>['t']
 }
 
@@ -30,7 +32,7 @@ const DEFAULT_STAGES = [
   'framing',
 ] as const
 
-export function ProjectsTab({ fetcher, onStartChat, t }: ProjectsTabProps) {
+export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, t }: ProjectsTabProps) {
   const [projects, setProjects] = useState<readonly NexusResearchProjectItem[]>([])
   const [stages, setStages] = useState<readonly string[]>(DEFAULT_STAGES)
   const [title, setTitle] = useState('')
@@ -159,6 +161,7 @@ export function ProjectsTab({ fetcher, onStartChat, t }: ProjectsTabProps) {
               <ProjectPaperShelfPanel
                 id={'project-paper-shelf-' + proj.id}
                 projectId={proj.id}
+                onOpenReadingSession={onOpenReadingSession}
                 fetcher={fetcher}
                 t={t}
               />

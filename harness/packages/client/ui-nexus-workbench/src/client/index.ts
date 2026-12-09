@@ -16,6 +16,7 @@ import { CliModelsFooter, type CliModelsFooterInjected } from './CliModelsFooter
 import { NexusWorkbenchIcon } from './NexusWorkbenchIcon.tsx'
 import { NexusWorkbenchPage, type NexusWorkbenchInjected } from './NexusWorkbenchPage.tsx'
 import { en, NS, zh, type NexusWorkbenchKey } from './locales.ts'
+import { projectReadingLauncher } from './project-reading-session.ts'
 
 export const NEXUS_WORKBENCH_PANEL_ID = 'nexus-workbench' as MainPanelId
 
@@ -38,6 +39,7 @@ export function apply(ctx: ClientContext): void {
     key: NEXUS_WORKBENCH_PANEL_ID,
     locale: NS,
     inject: (): NexusWorkbenchInjected => ({
+      onOpenReadingSession: projectReadingLauncher(ctx),
       onStartChat: (prompt: string) => {
         ctx.uiWorkspace.startSession(undefined, { prompt, whenDraftExists: 'append' })
       },

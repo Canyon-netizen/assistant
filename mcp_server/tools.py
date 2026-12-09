@@ -366,8 +366,18 @@ def papers_mark(conn, state_conn, paper_id: str, state: str, on: bool = True,
     return {"paper_id": paper_id, "user_state": state_store.user_state_of(state_conn, [paper_id])[paper_id]}
 
 
-def notes_get(conn, state_conn, paper_id: str) -> dict[str, Any]:
-    """返回每种笔记的最新版本。"""
+def notes_get(conn, state_conn, paper_id: str, project_id: str | None = None) -> dict[str, Any]:
+    """返回每种笔记的最新版本，支持课题范围。"""
+    if project_id is not None:
+        from app.backend.project_paper_notes import get_notes
+        from app.backend.research_projects import ProjectStorageError
+
+        try:
+            return dict(get_notes(project_id, paper_id), untrusted_text=True)
+        except KeyError as exc:
+            raise ToolError(str(exc.args[0])) from exc
+        except (sqlite3.Error, ProjectStorageError) as exc:
+            raise ToolError('课题精读笔记暂时无法读取') from exc
     _paper(conn, paper_id)
     return {"paper_id": paper_id, "notes": state_store.latest_notes(state_conn, paper_id), "untrusted_text": True}
 
