@@ -2,6 +2,7 @@
 from collections import OrderedDict
 from dataclasses import dataclass, field
 import hashlib
+from ipaddress import ip_address
 import json
 import threading
 import time
@@ -87,6 +88,21 @@ class LLMTarget:
         # 只持有哈希；模型名也参与，不借同一服务另一模型的成功作证。
         return hashlib.sha256(json.dumps([self.provider,self.base_url,self.api_key,self.model]).encode()).hexdigest()
 
+    @property
+    def execution_source(self):
+        parts = urlsplit(self.base_url)
+        if parts.scheme == "cli":
+            return "cli"
+        host = parts.hostname or ""
+        if host == "localhost":
+            return "loopback"
+        try:
+            if ip_address(host).is_loopback:
+                return "loopback"
+        except ValueError:
+            pass
+        return "api"
+
     def build_client(self, max_tokens=4096):
         if self.reason: return None, self.reason
         from core.cli_agents import CLI_AGENT_SPECS, CLIAgentClient, is_cli_agent_provider
@@ -96,6 +112,7 @@ class LLMTarget:
             client = CLIAgentClient(provider=self.provider, model=custom_model)
             client._runtime_status_key = self.identity
             client._runtime_provider = self.provider
+            client._runtime_source = self.execution_source
             return client, ''
         from skills.router import LLMClient, AnthropicClient
         if self.provider == 'anthropic':
@@ -106,6 +123,7 @@ class LLMTarget:
             client = LLMClient(base_url=self.base_url,api_key=self.api_key,model=self.model)
         client._runtime_status_key = self.identity
         client._runtime_provider = self.provider
+        client._runtime_source = self.execution_source
         return client, ''
 
 
