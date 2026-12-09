@@ -786,9 +786,10 @@ def _export(row: dict, mode: Literal["safe", "raw"], *, evidence: tuple[str, ...
             parts.extend([r"\section{" + section.replace("_", " ").title() + "}",
                           _section_tex(sections[section].strip(), mode)])
     if evidence:
-        parts.append(r"\section{课题证据}")
+        parts.extend([r"\section{课题证据}", r"\begin{flushleft}"])
         for line in evidence:
             parts.extend([_evidence_tex(line), ""])
+        parts.append(r"\end{flushleft}")
     parts.extend([r"\bibliographystyle{plainnat}", r"\bibliography{references}"])
     if has_han:
         parts.append(r"\ifPDFTeX\end{CJK*}\fi")

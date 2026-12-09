@@ -274,7 +274,7 @@ class EvidenceExportStore:
         manifest['comparison'] = [
             {arm: run['run_id'] for arm, run in pair.items()} for pair in _paired_measurements(manifest['runs'])
         ]
-        # Keep the manifest digest stable for selections saved before note support.
+        # Keep the original manifest shape for selections without notes.
         if selection.reading_notes:
             manifest['reading_notes'] = _snapshot_reading_notes(conn, project['id'], selection.reading_notes)
         manifest['issues'] = _issues(manifest)

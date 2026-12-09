@@ -404,6 +404,7 @@ def test_export_freezes_a_selected_reading_note_version_and_rechecks_the_source(
     with zipfile.ZipFile(io.BytesIO(writing.content)) as archive:
         main_tex = archive.read("main.tex").decode().replace(r"\allowbreak{}", "")
         assert "Matched evaluation" in main_tex and content in main_tex and digest in main_tex
+        assert main_tex.index(r"\begin{flushleft}") < main_tex.index(content) < main_tex.index(r"\end{flushleft}")
         assert json.loads(archive.read("evidence.json"))["manifest"] == evidence["manifest"]
 
     with closing(sqlite3.connect(papers)) as conn, conn:
