@@ -33,10 +33,13 @@ def get_paper_notes(paper_id: str):
                 except (ValueError, TypeError):
                     note['content_json'] = None
         return {'status': 'ok', 'paper_id': paper_id, 'notes': notes}
-    except Exception as exc:
+    except (sqlite3.Error, ValueError, TypeError):
         return {'status': 'unavailable', 'paper_id': paper_id,
-                'reason': f'{type(exc).__name__}: {exc}', 'notes': []}
+                'reason': 'Note storage is unavailable', 'notes': []}
 
 
 def register_paper_notes_routes(app):
+    from app.backend.paper_reading_workbench import register_workbench_reading_routes
+
     app.add_api_route('/api/paper-notes/{paper_id:path}', get_paper_notes, methods=['GET'])
+    register_workbench_reading_routes(app, get_paper_notes)

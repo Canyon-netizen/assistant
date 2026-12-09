@@ -13,6 +13,9 @@ const ALLOWED_GET_EXACT = new Set([
   '/papers/duplicates',
   '/papers/export.bib',
   '/papers/compare-matrix',
+  '/paper-reading/fulltext',
+  '/paper-reading/pdf-page',
+  '/paper-reading/notes',
   '/proactive/paper-alerts',
   '/proactive/daily-report',
   '/proactive/reports',
@@ -59,6 +62,9 @@ const ALLOWED_GET_EXACT = new Set([
 ])
 
 const ALLOWED_POST_EXACT = new Set([
+  '/paper-reading/notes',
+  '/paper-reading/notes/generate',
+  '/paper-reading/claims/check',
   '/gpu-cluster/cluster-overview',
   '/im-bot/feishu/qr-setup/start',
   '/im-bot/feishu/qr-setup/cancel',
@@ -113,8 +119,8 @@ const ALLOWED_DELETE_EXACT = new Set([
   '/personal-memory/facts',
 ])
 
-const SAFE_PAPER_ID_PATH = /^\/papers\/([A-Za-z0-9._:-]+)$/
-const SAFE_PAPER_DIGEST_PATH = /^\/papers\/([A-Za-z0-9._:-]+)\/digest$/
+const SAFE_PAPER_ID_PATH = /^\/papers\/(?:[A-Za-z0-9._:-]{1,300}|(?:arxiv:)?[A-Za-z][A-Za-z0-9.-]{0,31}\/[0-9]{7}(?:v[1-9][0-9]*)?)$/
+const SAFE_PAPER_DIGEST_PATH = /^\/papers\/(?:[A-Za-z0-9._:-]{1,300}|(?:arxiv:)?[A-Za-z][A-Za-z0-9.-]{0,31}\/[0-9]{7}(?:v[1-9][0-9]*)?)\/digest$/
 const SAFE_MANUSCRIPT_ID_PATH = /^\/paper-studio\/manuscripts\/([A-Za-z0-9_-]{1,64})$/
 const SAFE_MANUSCRIPT_EXPORT_PATH = /^\/paper-studio\/manuscripts\/([A-Za-z0-9_-]{1,64})\/export$/
 const SAFE_MANUSCRIPT_ACTION_PATH = /^\/paper-studio\/manuscripts\/([A-Za-z0-9_-]{1,64})\/(audit|redteam|apply-diff|undo)$/

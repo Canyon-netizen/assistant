@@ -1,8 +1,11 @@
 /** Dictionaries for the Nexus Research Workbench panel (`nexus.workbench`). */
 
+import { readingEn, readingZh } from './reading-locales.ts'
+
 export const NS = 'nexus.workbench'
 
 export const zh = {
+  ...readingZh,
   'panel': '科研工作台',
   'title': 'Nexus 科研工作台',
   'subtitle': '直连本机论文库、Paper Studio 手稿工坊、组会/IM 简报、GPU 防封号监控与配额中心',
@@ -195,15 +198,15 @@ export const zh = {
   'bridge.backendCard': 'Python 科研后端（127.0.0.1:7860）',
   'bridge.supervisorSpawned': '自动托管 (PID {pid})',
   'bridge.supervisorReused': '复用已有后端',
-  'bridge.mcpCard': '托管 MCP 服务（nexus_research）',
-  'bridge.reconnect': '重连 MCP 服务',
-  'bridge.reconnecting': '重连中…',
   'bridge.supervisorRecovering': '正在恢复科研后端',
   'bridge.supervisorOccupied': '端口 {port} 已被其他服务占用。请释放该端口，或修改科研后端端口。',
   'bridge.supervisorDisabled': '科研后端自动托管已关闭',
   'bridge.supervisorOffline': '科研后端未启动',
   'bridge.backendRestart': '重启科研后端',
   'bridge.backendRestartError': '重启请求失败。请检查后端状态后重试。',
+  'bridge.mcpCard': '托管 MCP 服务（nexus_research）',
+  'bridge.reconnect': '重连 MCP 服务',
+  'bridge.reconnecting': '重连中…',
   'bridge.toolsTitle': '已注册科研工具（供 Codex / DeepSeek / MiniMax 对话直接调用）',
   'bridge.quickPrompts': '一键发起科研对话',
   'bridge.tracksTitle': '模型三轨接入总览',
@@ -302,6 +305,7 @@ export const zh = {
 export type NexusWorkbenchKey = keyof typeof zh
 
 export const en: Record<NexusWorkbenchKey, string> = {
+  ...readingEn,
   'panel': 'Research',
   'title': 'Nexus Research Workbench',
   'subtitle': 'Direct bridge to Paper Library, Paper Studio, Meeting/IM Briefings, GPU Anti-Ban Monitor & Quota Center',
@@ -494,16 +498,16 @@ export const en: Record<NexusWorkbenchKey, string> = {
   'bridge.backendCard': 'Python Research Backend (127.0.0.1:7860)',
   'bridge.supervisorSpawned': 'Auto-managed (PID {pid})',
   'bridge.supervisorReused': 'Reused existing backend',
-  'bridge.mcpCard': 'Managed MCP Server (nexus_research)',
-  'bridge.reconnect': 'Reconnect MCP',
-  'bridge.reconnecting': 'Reconnecting…',
-  'bridge.toolsTitle': 'Registered Research Tools (callable directly in Chat)',
   'bridge.supervisorRecovering': 'Recovering the research backend',
   'bridge.supervisorOccupied': 'Another service uses port {port}. Free the port or change the research backend port.',
   'bridge.supervisorDisabled': 'Automatic backend management is disabled',
   'bridge.supervisorOffline': 'The research backend is offline',
   'bridge.backendRestart': 'Restart research backend',
   'bridge.backendRestartError': 'The restart request failed. Check the backend status and try again.',
+  'bridge.mcpCard': 'Managed MCP Server (nexus_research)',
+  'bridge.reconnect': 'Reconnect MCP',
+  'bridge.reconnecting': 'Reconnecting…',
+  'bridge.toolsTitle': 'Registered Research Tools (callable directly in Chat)',
   'bridge.quickPrompts': 'Quick Research Prompts',
   'bridge.tracksTitle': '3-Track Model Access Overview',
   'bridge.tracksDesc': '1. Local CLI subscriptions (codex-cli / minimax-cli, zero API key) · 2. API Key / OpenAI-compatible (Settings → Models) · 3. DeepSeek Official Login (Settings → Account).',

@@ -45,6 +45,7 @@ import { HomeTasksTab } from './tabs/HomeTasksTab.tsx'
 import { IdeasTab } from './tabs/IdeasTab.tsx'
 import { ImBotTab } from './tabs/ImBotTab.tsx'
 import { OrchestrationTab } from './tabs/OrchestrationTab.tsx'
+import { PaperReadingPanel } from './tabs/PaperReadingPanel.tsx'
 import { ProjectsTab } from './tabs/ProjectsTab.tsx'
 import { StudioTab } from './tabs/StudioTab.tsx'
 import css from './NexusWorkbenchPage.module.css'
@@ -639,6 +640,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
                               </a>
                             )}
                           </div>
+                          <PaperReadingPanel fetcher={fetcher} paperId={paper.id} t={t} />
                           {digestContent && (
                             <div className={css.digestBox}>
                               {digestContent.tldr && (

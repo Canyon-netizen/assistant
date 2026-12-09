@@ -73,7 +73,7 @@ export class NexusApiError extends Error {
   }
 }
 
-async function readJson<T>(response: Response): Promise<T> {
+export async function readJson<T>(response: Response): Promise<T> {
   const text = await response.text()
   let parsed: unknown
   try {

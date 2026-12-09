@@ -1,5 +1,6 @@
 """共享笔记接口只读临时状态库，历史版本和坏 JSON 都有明确结果。"""
 from contextlib import closing
+import sqlite3
 
 import pytest
 from fastapi import FastAPI
@@ -86,3 +87,55 @@ def test_absent_parent_is_not_created(setup, monkeypatch):
     monkeypatch.setenv('ASSISTANT_DATA_DIR', str(path))
     assert client.get('/api/paper-notes/p').json()['status'] == 'unavailable'
     assert not path.exists()
+
+
+def test_workbench_note_versions_and_claim_source(setup, monkeypatch):
+    from app.backend import paper_reading_workbench as workbench
+
+    client, root = setup
+    papers = root / 'papers.db'
+    monkeypatch.setenv('PAPERS_DB', str(papers))
+    paper_id = 'hep-th/9901001v2'
+    quote = 'The observed values depend on the ambient temperature.'
+    with closing(sqlite3.connect(papers)) as connection, connection:
+        connection.execute('CREATE TABLE papers (id TEXT PRIMARY KEY, title TEXT, meta_json TEXT)')
+        connection.execute('INSERT INTO papers VALUES (?, ?, ?)', (paper_id, 'Verified paper', '{}'))
+    monkeypatch.setattr(workbench.library, 'get_fulltext', lambda paper_id, section: {
+        'status': 'ok', 'paper_id': paper_id, 'text': quote, 'sections': ['Methods'],
+        'section': section, 'source_path': '/private/must-not-leak.txt',
+    })
+    params = {'paper_id': paper_id, 'section': 'Methods'}
+    fulltext = client.get('/api/paper-reading/fulltext', params=params)
+    assert fulltext.json()['section'] == 'Methods' and 'source_path' not in fulltext.json()
+
+    draft = {'paper_id': paper_id, 'kind': 'deep-dive', 'content': 'A first note', 'base_created_at': None}
+    assert client.post('/api/paper-reading/notes', json=draft, headers={'Origin': 'https://other.example'}).status_code == 403
+    initial = client.post('/api/paper-reading/notes', json=draft)
+    assert initial.status_code == 200
+    assert client.post('/api/paper-reading/notes', json=draft).status_code == 409
+    later = {**draft, 'content': 'A revised note', 'base_created_at': initial.json()['created_at']}
+    assert client.post('/api/paper-reading/notes', json=later).status_code == 200
+    note, = client.get('/api/paper-reading/notes', params={'paper_id': paper_id}).json()['notes']
+    assert note['content'] == 'A revised note' and note['older_versions'] == 1
+
+    payload = {**params, 'claim': 'Temperature changes the measured values.', 'quotation': quote}
+    report = client.post('/api/paper-reading/claims/check', json=payload)
+    assert report.json()['location'] == 'located' and report.json()['verdict'] == 'unknown'
+    payload['quotation'] = 'The temperature was sixty degrees.'
+    assert client.post('/api/paper-reading/claims/check', json=payload).json()['location'] == 'not_found'
+
+
+def test_workbench_pdf_is_local_only(setup, monkeypatch):
+    from app.backend import paper_reading_workbench as workbench
+
+    client, _ = setup
+    monkeypatch.setattr(workbench, '_paper', lambda paper_id: {'id': paper_id})
+
+    def unavailable(paper, *, allow_fetch):
+        assert paper['id'] == 'p' and allow_fetch is False
+        return None, {'reason': 'pdf_unavailable_offline'}
+
+    monkeypatch.setattr(workbench.paper_pdf, 'resolve_pdf', unavailable)
+    route = '/api/paper-reading/pdf-page?paper_id=p'
+    assert client.get(route).json() == {'status': 'unavailable', 'reason': 'pdf_unavailable_offline'}
+    assert client.get(route + '&page=81').status_code == 422
