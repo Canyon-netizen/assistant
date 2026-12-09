@@ -83,11 +83,16 @@ jobs:
             exit 1
           fi
 
-      # 前端（node）测试 —— 2026-10-01 补上。
-      # 这批文件是 app/frontend/tests/*.test.mjs，pytest 收不了，而在此之前
-      # **CI 里一次都没跑过它们**（Makefile 和 workflows 都没提过 frontend），
-      # 也就是说 17 个文件全是「写好了却从没人跑」。现在每个 PR 都会跑一次。
-      # 只在 3.11 这一档跑：纯 JS，与 Python 版本无关，四个版本各跑一遍是白烧 CI。
+      # Harness 的前端测试独立于 Python 版本，只在矩阵中运行一次。
+      - uses: actions/setup-node@v6
+        if: matrix.python-version == '3.11'
+        with:
+          node-version: "24"
+      - name: Install pnpm & harness deps
+        if: matrix.python-version == '3.11'
+        run: |
+          npm install -g pnpm@11.28.5
+          cd harness && pnpm install --frozen-lockfile && pnpm run build
       - name: Frontend tests (node)
         if: matrix.python-version == '3.11'
         run: make test-frontend
