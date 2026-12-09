@@ -34,7 +34,7 @@ def atomic_write_bytes(
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
-    open_mode = 0o666 if mode is None else mode
+    open_mode = 0o600 if mode is None else mode
     try:
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, open_mode)
         with os.fdopen(fd, "wb") as handle:
@@ -63,7 +63,7 @@ def atomic_text_write(
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
-    open_mode = 0o666 if mode is None else mode
+    open_mode = 0o600 if mode is None else mode
     try:
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, open_mode)
         with os.fdopen(fd, "w", encoding=encoding, newline=newline) as handle:
