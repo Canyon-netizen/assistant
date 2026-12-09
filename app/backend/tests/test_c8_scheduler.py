@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import List
-from unittest.mock import AsyncMock, MagicMock, patch
+from contextlib import suppress
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -23,13 +23,44 @@ def reset_singletons():
 
 
 @pytest.fixture
-def mock_bridge_hub():
-    """模拟 BridgeHub。"""
-    from agents.bridge.channels import BridgeMessage, MessageType
+def isolated_scheduler(monkeypatch):
+    """Run the scheduler loop with no external jobs or real notification transport."""
+    from agents.proactive import IdleDetector
+    from app.backend import proactive_scheduler
 
-    hub = MagicMock()
-    hub.broadcast = AsyncMock(return_value={"mock": True})
-    return hub
+    hub = MagicMock(broadcast=AsyncMock())
+    monkeypatch.setattr(proactive_scheduler, "_bridge_hub", hub)
+    monkeypatch.setattr(proactive_scheduler, "_idle_detector", IdleDetector(float("inf")))
+    monkeypatch.setattr(proactive_scheduler, "_SCHEDULER_ENABLED", True)
+    for name in ("_maybe_run_daily_papers", "_maybe_run_daily_blogs",
+                 "_maybe_run_scheduled_tasks", "_maybe_tick_quota_harvester"):
+        monkeypatch.setattr(proactive_scheduler, name, AsyncMock())
+    return proactive_scheduler, hub
+
+
+@pytest.fixture
+def idle_clock(monkeypatch):
+    from agents import proactive
+
+    clock = MagicMock()
+    clock.time.return_value = 100.0
+    monkeypatch.setattr(proactive, "time", clock)
+    return clock.time
+
+
+def _run_until_called(scheduler, callback):
+    async def run():
+        called = asyncio.Event()
+        callback.side_effect = lambda *args: called.set()
+        task = asyncio.create_task(scheduler.run_c8_scheduler())
+        try:
+            await asyncio.wait_for(called.wait(), timeout=5)
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+    asyncio.run(run())
 
 
 # ────────────────────────── IdleDetector 测试 ──────────────────────────
@@ -38,64 +69,42 @@ def mock_bridge_hub():
 class TestIdleDetectorTrigger:
     """测试 IdleDetector 超时触发。"""
 
-    def test_idle_detector_triggers_after_threshold(self):
+    def test_idle_detector_triggers_after_threshold(self, idle_clock):
         """验证 IdleDetector 在超时后返回 True。"""
         from agents.proactive import IdleDetector
 
-        detector = IdleDetector(threshold_seconds=0.1)
+        detector = IdleDetector(threshold_seconds=10)
         # 初始不闲置
         assert detector.is_idle() is False
 
         # 等待超过阈值
-        time.sleep(0.15)
+        idle_clock.return_value += 11
         assert detector.is_idle() is True
-        assert detector.idle_duration() >= 0.1
+        assert detector.idle_duration() == 11
 
-    def test_idle_detector_ping_resets(self):
+    def test_idle_detector_ping_resets(self, idle_clock):
         """验证 ping() 重置闲置状态。"""
         from agents.proactive import IdleDetector
 
-        detector = IdleDetector(threshold_seconds=0.1)
-        time.sleep(0.15)
+        detector = IdleDetector(threshold_seconds=10)
+        idle_clock.return_value += 11
         assert detector.is_idle() is True
 
         detector.ping()
         assert detector.is_idle() is False
 
-    def test_scheduler_detects_idle(self, mock_bridge_hub):
+    def test_scheduler_detects_idle(self, isolated_scheduler, idle_clock, monkeypatch):
         """验证调度器检测到闲置并广播消息。"""
         from agents.proactive import IdleDetector
 
-        # 创建短阈值的 detector
-        detector = IdleDetector(threshold_seconds=0.05)
+        scheduler, hub = isolated_scheduler
+        monkeypatch.setattr(scheduler, "_idle_detector", IdleDetector(threshold_seconds=10))
+        idle_clock.return_value += 11
 
-        # 模拟 hub
-        with patch("app.backend.proactive_scheduler._get_bridge_hub", return_value=mock_bridge_hub), \
-             patch("app.backend.proactive_scheduler._get_idle_detector", return_value=detector), \
-             patch("app.backend.proactive_scheduler._get_task_reminder", return_value=MagicMock()), \
-             patch("app.backend.proactive_scheduler._get_paper_alert", return_value=MagicMock()), \
-             patch("app.backend.proactive_scheduler._maybe_run_daily_papers", new_callable=AsyncMock), \
-             patch("app.backend.proactive_scheduler._CHECK_INTERVAL", 0.01):
+        _run_until_called(scheduler, hub.broadcast)
 
-            from app.backend.proactive_scheduler import run_c8_scheduler
-
-            # 等待触发
-            async def run_test():
-                # 先让 detector 进入闲置状态
-                await asyncio.sleep(0.1)
-                # 运行一次调度循环
-                task = asyncio.create_task(run_c8_scheduler())
-                await asyncio.sleep(0.1)
-                task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
-
-            asyncio.run(run_test())
-
-            # 验证 broadcast 被调用
-            assert mock_bridge_hub.broadcast.called
+        hub.broadcast.assert_awaited_once()
+        assert hub.broadcast.await_args.args[0].content["type"] == "idle_alert"
 
 
 # ────────────────────────── TaskReminder 测试 ──────────────────────────
@@ -143,7 +152,7 @@ class TestTaskReminderDue:
         due2 = reminder.get_due()
         assert len(due2) == 0  # 已提醒的不再返回
 
-    def test_scheduler_triggers_due_tasks(self, mock_bridge_hub):
+    def test_scheduler_triggers_due_tasks(self, isolated_scheduler, monkeypatch):
         """验证调度器检测到期任务并广播。"""
         from agents.proactive import Task, TaskReminder
 
@@ -152,35 +161,15 @@ class TestTaskReminderDue:
         task = Task(name="到期任务", due_at=now - 1, done=False, reminded=False)
         reminder.add(task)
 
-        # 空的 idle detector
-        idle_mock = MagicMock()
-        idle_mock.is_idle.return_value = False
+        scheduler, hub = isolated_scheduler
+        monkeypatch.setattr(scheduler, "_task_reminder", reminder)
 
-        # 空的 paper alert
-        paper_mock = MagicMock()
+        _run_until_called(scheduler, hub.broadcast)
 
-        with patch("app.backend.proactive_scheduler._get_bridge_hub", return_value=mock_bridge_hub), \
-             patch("app.backend.proactive_scheduler._get_idle_detector", return_value=idle_mock), \
-             patch("app.backend.proactive_scheduler._get_task_reminder", return_value=reminder), \
-             patch("app.backend.proactive_scheduler._get_paper_alert", return_value=paper_mock), \
-             patch("app.backend.proactive_scheduler._maybe_run_daily_papers", new_callable=AsyncMock), \
-             patch("app.backend.proactive_scheduler._CHECK_INTERVAL", 0.01):
-
-            from app.backend.proactive_scheduler import run_c8_scheduler
-
-            async def run_test():
-                task = asyncio.create_task(run_c8_scheduler())
-                await asyncio.sleep(0.1)
-                task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
-
-            asyncio.run(run_test())
-
-            # 验证 broadcast 被调用
-            assert mock_bridge_hub.broadcast.called
+        hub.broadcast.assert_awaited_once()
+        message = hub.broadcast.await_args.args[0].content
+        assert message["type"] == "task_reminder" and message["task_name"] == task.name
+        assert task.reminded
 
 
 # ────────────────────────── PaperAlert 测试 ──────────────────────────
@@ -234,7 +223,7 @@ class TestPaperAlertMatch:
         matches = alert.check_paper("carol", paper)
         assert len(matches) == 0
 
-    def test_scheduler_triggers_paper_alert(self, mock_bridge_hub):
+    def test_scheduler_triggers_paper_alert(self, isolated_scheduler, monkeypatch):
         """验证调度器检测论文匹配并广播。"""
         from agents.proactive import PaperAlert
 
@@ -243,40 +232,15 @@ class TestPaperAlertMatch:
 
         paper = {"title": "Transformer Tutorial", "authors": []}
 
-        # 空的 idle detector
-        idle_mock = MagicMock()
-        idle_mock.is_idle.return_value = False
+        scheduler, hub = isolated_scheduler
+        monkeypatch.setattr(scheduler, "_paper_alert", alert)
+        monkeypatch.setattr(scheduler, "_simulated_papers", [paper])
 
-        # 空的 task reminder
-        task_mock = MagicMock()
-        task_mock.get_due.return_value = []
+        _run_until_called(scheduler, hub.broadcast)
 
-        # 直接设置模块级变量
-        import app.backend.proactive_scheduler as c8_mod
-        c8_mod._simulated_papers = [paper]
-
-        with patch("app.backend.proactive_scheduler._get_bridge_hub", return_value=mock_bridge_hub), \
-             patch("app.backend.proactive_scheduler._get_idle_detector", return_value=idle_mock), \
-             patch("app.backend.proactive_scheduler._get_task_reminder", return_value=task_mock), \
-             patch("app.backend.proactive_scheduler._get_paper_alert", return_value=alert), \
-             patch("app.backend.proactive_scheduler._maybe_run_daily_papers", new_callable=AsyncMock), \
-             patch("app.backend.proactive_scheduler._CHECK_INTERVAL", 0.01):
-
-            from app.backend.proactive_scheduler import run_c8_scheduler
-
-            async def run_test():
-                task = asyncio.create_task(run_c8_scheduler())
-                await asyncio.sleep(0.1)
-                task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
-
-            asyncio.run(run_test())
-
-            # 验证 broadcast 被调用
-            assert mock_bridge_hub.broadcast.called
+        hub.broadcast.assert_awaited_once()
+        message = hub.broadcast.await_args.args[0].content
+        assert message["type"] == "paper_alert" and message["paper"] == paper
 
 
 # ────────────────────────── Scheduler 生命周期测试 ──────────────────────────
@@ -285,34 +249,13 @@ class TestPaperAlertMatch:
 class TestSchedulerLifecycle:
     """测试调度器生命周期。"""
 
-    def test_scheduler_starts_and_stops(self):
+    def test_scheduler_starts_and_stops(self, isolated_scheduler):
         """验证调度器启动和停止不崩溃。"""
-        import os
+        scheduler, hub = isolated_scheduler
+        _run_until_called(scheduler, scheduler._maybe_tick_quota_harvester)
 
-        # 临时禁用 scheduler
-        original = os.environ.get("C8_SCHEDULER_ENABLED")
-        os.environ["C8_SCHEDULER_ENABLED"] = "1"
-
-        try:
-            from app.backend.proactive_scheduler import run_c8_scheduler, _CHECK_INTERVAL
-
-            async def run_test():
-                task = asyncio.create_task(run_c8_scheduler())
-                await asyncio.sleep(0.05)
-                task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
-
-            # 不应抛出异常（隔离每日扫描，避免在单测中触碰真实 SQLite/后台线程）
-            with patch("app.backend.proactive_scheduler._maybe_run_daily_papers", new_callable=AsyncMock):
-                asyncio.run(run_test())
-        finally:
-            if original is not None:
-                os.environ["C8_SCHEDULER_ENABLED"] = original
-            else:
-                os.environ.pop("C8_SCHEDULER_ENABLED", None)
+        scheduler._maybe_tick_quota_harvester.assert_awaited_once()
+        hub.broadcast.assert_not_awaited()
 
     def test_scheduler_disabled_by_env(self):
         """验证 C8_SCHEDULER_ENABLED=0 禁用调度器。"""
