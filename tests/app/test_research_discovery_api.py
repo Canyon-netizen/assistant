@@ -1,7 +1,9 @@
 """同源接口使用真实快照和项目库，外部检索固定走离线替身。"""
+import json
 from contextlib import closing
 from threading import Event
 from time import monotonic, sleep
+from urllib.error import HTTPError
 
 import pytest
 from fastapi import FastAPI
@@ -12,11 +14,13 @@ from app.backend.project_papers import PaperShelfStore
 from app.backend.research_projects import ProjectStore
 from db import connect
 from reading import literature_expand
-from tests.reading.fakes import insert_discovery_paper
+from tests.reading.fakes import FakeCaller, discovery_arxiv, insert_discovery_paper
 
 IDEA_JOBS = "/api/discovery/idea-validate/jobs"
 IDEA_HISTORY = "/api/discovery/idea-validations"
 IDEA_BODY = {"idea": "Adaptive graph retrieval", "online_search": False, "use_llm": False}
+TOPIC_JOBS = "/api/discovery/topic-explore/jobs"
+TOPIC_HISTORY = "/api/discovery/topic-explorations"
 
 
 @pytest.fixture
@@ -205,7 +209,7 @@ def test_invalid_idea_job_is_rejected_before_creating_task(client, fields, statu
     assert client.get(IDEA_JOBS).json() == {"items": []}
 
 
-def test_idea_job_failure_exposes_error_without_saving_report(client, monkeypatch):
+def test_idea_job_failure_sanitizes_error_without_saving_report(client, monkeypatch):
     def unavailable(*args, **kwargs):
         raise OSError("模拟论文库故障")
 
@@ -213,9 +217,139 @@ def test_idea_job_failure_exposes_error_without_saving_report(client, monkeypatc
     created = client.post(IDEA_JOBS, json=IDEA_BODY)
     assert created.status_code == 202
     failed = _wait_job(client, f'{IDEA_JOBS}/{created.json()["job_id"]}', status="failed")
-    assert failed["error"] == "模拟论文库故障"
+    assert failed["error"] == "请求处理失败，请稍后重试"
     assert "report" not in failed
     assert client.get(IDEA_HISTORY).json() == {"items": []}
+
+
+@pytest.mark.parametrize(
+    ("scope", "quote", "evidence_ids", "expected", "analysis"),
+    [
+        ("direct", "We test adaptive graph retrieval.", ["P1"], "pilot", "complete"),
+        ("adjacent", "We test adaptive graph retrieval.", ["P1"], "survey", "complete"),
+        ("direct", "Testing showed that adaptive graph retrieval always wins.", ["P1"], "survey", "unverified"),
+        ("direct", "We test adaptive graph retrieval.", ["P1", "P99"], "survey", "complete"),
+    ],
+)
+def test_topic_experiment_requires_grounded_same_task_evidence(
+        client, monkeypatch, scope, quote, evidence_ids, expected, analysis):
+    queries = ["adaptive graph retrieval", "adaptive graph retrieval datasets", "adaptive graph retrieval failures"]
+    experiment = {
+        "data_and_split": "Check a public graph retrieval dataset and freeze a held-out graph split.",
+        "baseline_and_controls": "Use fixed retrieval and match index, data, and tuning budget.",
+        "primary_metric": "Use recall at a fixed candidate budget and estimate spread in baseline repeats.",
+        "steps": ["Replay the baseline on the held-out graphs.", "Change only the retrieval policy and repeat."],
+        "budget": "Finish the smallest split within the two-hour compute window.",
+        "advance": "Proceed if the gain exceeds baseline variation in repeated runs.",
+        "stop": "Stop if fixed retrieval matches the proposed approach across repeats.",
+        "inconclusive": "Increase repeats if the differences change sign.",
+        "follow_up": "Evaluate held-out graph families and remove the routing component for an ablation.",
+    }
+    direction = {
+        "question": "Does adaptive routing improve retrieval under a fixed candidate budget?",
+        "hypothesis": "Adaptation helps when graph neighborhoods differ substantially.",
+        "competing_explanation": "Extra candidates explain the apparent gain.",
+        "why_now": "The smallest shared graph split can distinguish routing effects from budget effects.",
+        "evidence_ids": evidence_ids,
+    }
+    synthesis = {
+        "findings": [{"evidence_id": "P1", "quote": quote, "scope": scope,
+                      "observation": "The authors tested adaptive graph retrieval."}],
+        "directions": [direction, dict(direction, question="When does sparse routing lose recall?", evidence_ids=[])],
+        "gaps": ["Check whether the data and exact train/test splits are published."],
+        "experiment": experiment,
+    }
+    caller = FakeCaller([json.dumps({"queries": queries}), json.dumps(synthesis)])
+    monkeypatch.setattr(api.topic_explorer.shared, "discovery_caller", lambda *args: (caller, ""))
+    payload = {"topic": "Adaptive graph retrieval", "constraints": "Two hours", "online_search": False}
+    created = client.post(TOPIC_JOBS, json=payload)
+    assert created.status_code == 202 and created.headers["cache-control"] == "no-store"
+    done = _wait_job(client, f'{TOPIC_JOBS}/{created.json()["job_id"]}', status="done")
+    report = done["report"]
+    assert report["queries"] == queries and report["constraints"] == "Two hours"
+    assert report["analysis"] == analysis and report["status"] == expected
+    assert report["experiment"] == (experiment if expected == "pilot" else None)
+    if analysis == "complete":
+        finding, = report["findings"]
+        assert finding["quote"] == "We test adaptive graph retrieval."
+        assert report["directions"][0]["evidence_ids"] == ["P1"]
+    else:
+        assert not report["findings"] and not report["directions"]
+    assert client.get(f'{TOPIC_HISTORY}/{done["exploration_id"]}').json() == report
+    summary, = client.get(TOPIC_HISTORY).json()["items"]
+    assert summary["title"] == payload["topic"] and summary["status"] == expected
+    assert client.get(IDEA_HISTORY).json() == {"items": []}
+
+
+@pytest.mark.parametrize(("use_llm", "expected"), [(False, "model_disabled"), (True, "model_unavailable")])
+def test_topic_keeps_sources_when_model_and_one_online_source_are_unavailable(client, monkeypatch, use_llm, expected):
+    def openalex_unavailable(url):
+        raise HTTPError(url, 503, "", {}, None)
+
+    queries = []
+
+    def arxiv(query, **kwargs):
+        queries.append(query)
+        return [discovery_arxiv("2501.00123", "Sparse Graph Retrieval on Large Graphs", "We use sparse graph retrieval.")]
+
+    monkeypatch.setattr(literature_expand, "_http_get", openalex_unavailable)
+    monkeypatch.setattr(literature_expand.arxiv_search, "run", arxiv)
+    if use_llm:
+        monkeypatch.setattr(api.topic_explorer.shared, "discovery_caller", lambda *args: (None, ""))
+    response = client.post(TOPIC_JOBS, json={"topic": "如何降低图检索的能耗（graph retrieval）", "use_llm": use_llm})
+    done = _wait_job(client, f'{TOPIC_JOBS}/{response.json()["job_id"]}', status="done")
+    report = done["report"]
+    assert report["analysis"] == expected and report["experiment"] is None
+    assert queries == report["queries"]
+    assert queries[0] == "graph retrieval"
+    assert report["source_warnings"] == ["openalex：HTTP 503"]
+    assert {"library", "arxiv"} <= {source for paper in report["papers"] for source in paper["sources"]}
+
+
+def test_topic_only_publishes_completed_reports_and_rejects_cross_origin(client, monkeypatch):
+    entered, release = Event(), Event()
+
+    def waiting(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return {"papers": [], "source_warnings": []}
+
+    monkeypatch.setattr(literature_expand, "expand_and_rank", waiting)
+    body = {"topic": "Building energy forecasting", "online_search": False, "use_llm": False}
+    assert client.post(TOPIC_JOBS, headers={"origin": "https://example.org"}, json=body).status_code == 403
+    assert client.post(TOPIC_JOBS, json=dict(body, topic=" ")).status_code == 422
+    try:
+        started = client.post(TOPIC_JOBS, json=body).json()
+        assert entered.wait(5)
+        job, = client.get(TOPIC_JOBS).json()["items"]
+        assert job["job_id"] == started["job_id"] and job["stage"] == "search"
+        assert client.post(f'{TOPIC_JOBS}/{job["job_id"]}/cancel').json()["status"] == "cancelled"
+    finally:
+        release.set()
+    assert client.get(TOPIC_JOBS).json() == {"items": []}
+    assert client.get(TOPIC_HISTORY).json() == {"items": []}
+
+
+def test_topic_with_no_usable_excerpts_saves_a_survey_with_no_pilot(client):
+    payload = {"topic": "陶釉色泽的季节变化", "online_search": False, "use_llm": False}
+    created = client.post(TOPIC_JOBS, json=payload).json()
+    done = _wait_job(client, f'{TOPIC_JOBS}/{created["job_id"]}', status="done")
+    report = done["report"]
+    assert report["status"] == "survey" and report["analysis"] == "no_excerpts"
+    assert report["experiment"] is None and not report["papers"] and not report["queries"]
+
+
+def test_topic_retains_valid_model_queries_when_other_queries_fail_validation(client, monkeypatch):
+    caller = FakeCaller([json.dumps({"queries": ["跨建筑能耗预测", "cross-building energy forecasting", "training: datasets"]})])
+    monkeypatch.setattr(api.topic_explorer.shared, "discovery_caller", lambda *args: (caller, ""))
+    payload = {"topic": "跨建筑能耗预测", "online_search": False}
+    created = client.post(TOPIC_JOBS, json=payload).json()
+    done = _wait_job(client, f'{TOPIC_JOBS}/{created["job_id"]}', status="done")
+    assert done["report"]["queries"] == [
+        "cross-building energy forecasting", "cross-building energy forecasting datasets",
+        "cross-building energy forecasting limitations",
+    ]
+    assert done["report"]["status"] == "survey"
 
 
 def test_idea_job_history_evicts_oldest_receipt_but_preserves_saved_report(client):
