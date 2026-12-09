@@ -72,6 +72,12 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements-app.txt
 
+      - name: Setup Node (macOS)
+        if: matrix.platform == 'macos'
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+
       - name: Build (macOS)
         if: matrix.platform == 'macos'
         shell: bash
@@ -80,23 +86,20 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          # build_app.sh 硬依赖 .venv/bin/python（它自己就是这么取解释器的）
+          npm install -g pnpm@11.28.5
+          (cd harness && pnpm install --frozen-lockfile)
           python -m venv .venv
           .venv/bin/pip install -q --upgrade pip
           .venv/bin/pip install -q -r requirements-app.txt
-          bash packaging/macos/build_app.sh --clean
-          # APP_NAME 三个来源现在都读 Info.plist，这里只做一次自检：
-          # 名字漂移过一次，产物名对不上时静默产出不了东西。
           APP_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' packaging/macos/Info.plist)"
-          test -d "dist/${APP_NAME}.app" \
-            || { echo "构建产物名与 Info.plist 不一致"; exit 1; }
           TAG="${INPUT_TAG:-$REF_NAME}"
           VERSION="${TAG#v}"
-          bash packaging/macos/dmg_build.sh --skip-layout || {
-            echo "::warning::DMG 构建失败（通常是 hdiutil 在 runner 上不可用）"
-            echo "::warning::退回上传裸 .app"
-            tar -czf "dist/${APP_NAME}-${VERSION}-macos-app.tar.gz" -C dist "${APP_NAME}.app"
+          bash packaging/macos/build_electron_app.sh || {
+            echo "::warning::Electron DMG 构建失败，回退打包无头 .app tar.gz"
+            test -d "dist/${APP_NAME}.app" && tar -czf "dist/${APP_NAME}-${VERSION}-macos-app.tar.gz" -C dist "${APP_NAME}.app" || true
           }
+          test -f "dist/${APP_NAME}-${VERSION}-mac-arm64.dmg" -o -f "dist/${APP_NAME}-${VERSION}-macos-app.tar.gz" \
+            || { echo "未产出 macOS 安装包产物"; exit 1; }
 
       - name: Build (Windows)
         if: matrix.platform == 'windows'
@@ -129,7 +132,7 @@ jobs:
             }
             throw "Offline reading verification failed with exit code $LASTEXITCODE"
           }
-          python -c "import importlib.util, json, pathlib, sys; r = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8')); assert r.get('state') == 'passed' and r.get('attempts') == {'network': 0, 'subprocess': 0}, r; root = pathlib.Path('dist/Assistant'); data_root = root / '_internal' if (root / '_internal').is_dir() else root; missing = [p for p in ('app/frontend/index.html', 'prompts/data/claim_review.yaml', 'db/schema.sql', 'skills') if not (data_root / p).exists()]; assert not missing, f'Missing bundled resources: {missing}'; deps = [m for m in ('webview', 'fastapi', 'uvicorn', 'yaml', 'pydantic', 'httpx', 'fitz', 'modelscope') if importlib.util.find_spec(m) is None]; assert not deps, f'Missing runtime deps: {deps}'" $readingReport
+          python -c "import importlib.util, json, pathlib, sys; r = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8')); assert r.get('state') == 'passed' and r.get('attempts') == {'network': 0, 'subprocess': 0}, r; root = pathlib.Path('dist/Assistant'); data_root = root / '_internal' if (root / '_internal').is_dir() else root; missing = [p for p in ('prompts/data/claim_review.yaml', 'db/schema.sql', 'skills') if not (data_root / p).exists()]; assert not missing, f'Missing bundled resources: {missing}'; deps = [m for m in ('webview', 'fastapi', 'uvicorn', 'yaml', 'pydantic', 'httpx', 'fitz', 'modelscope') if importlib.util.find_spec(m) is None]; assert not deps, f'Missing runtime deps: {deps}'" $readingReport
           if ($LASTEXITCODE -ne 0) {
             throw "Windows offline reading or dependency smoke check failed with exit code $LASTEXITCODE"
           }

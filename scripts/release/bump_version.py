@@ -43,9 +43,6 @@ def _patterns(version, build):
                                   (r'(^    return "[^"\n]*", ")([^"\n]*)("\s*$)', build)],
         'packaging/windows/pyinstaller.spec': [(r'(^APP_VERSION = ")([^"\n]*)(")', version)],
         'packaging/windows/app.iss': [(r'(^#define MyAppVersion ")([^"\n]*)(")', version)],
-        'app/frontend/index.html': [
-            (rf'(<button\b[^>]*\bid="{element}"[^>]*>v)([^<]*)(</button>)', version)
-            for element in ('status-version',)],
         'packaging/macos/INSTALL.md': [(r'(\| 版本 \| `)([^`]*)(` \|)', version)],
     }
 

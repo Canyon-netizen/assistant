@@ -1,8 +1,0 @@
-/* 原生级联分层：按固定优先顺序声明，消除选择器军备竞赛与高优先级覆盖。
- * - reset/base: cursor.css, theme.css (base)
- * - tokens: theme.css (tokens)
- * - components: papers.css, chat-blocks.css, claim-review.css, source-verification.css, studio-host.css, settings.css
- * - workbenches: paper-ui.css, reading-workbench.css, ideation-workbench.css, files-index.css, research-shell.css, v2-workspace.css 等
- * - overrides: design-polish.css, cursor-overhaul.css
- * 例外边界（有意不入层）：cursor-hljs.css 覆写第三方 github-dark.min.css；studio-host.css 尾部嵌入容器规则覆写动态注入模态框。 */
-@layer reset, tokens, base, components, workbenches, overrides;

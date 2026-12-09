@@ -2,7 +2,6 @@
   "name": "@nexus/dsh-client-ui-brand",
   "description": "Nexus brand mark, wordmark, and home hero mark for DSH-based Research Workspace",
   "version": "0.2.3-alpha.4",
-  "private": true,
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",

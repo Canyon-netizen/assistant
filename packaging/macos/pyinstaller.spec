@@ -202,7 +202,6 @@ hidden_imports += [
 # skills 必须整目录带（router_registry glob *.py + registry 读 yaml）
 # prompts/data、workflows/templates 同理
 DATA_DIRS = [
-    "app/frontend",
     "app/assets",
     "app/i18n",
     "app/backend/data",

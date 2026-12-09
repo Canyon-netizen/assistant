@@ -1,6 +1,6 @@
 # Nexus · Research Assistant — 科研人的本地第二大脑
 
-[![Release](https://img.shields.io/badge/release-v2.0.0-163A6B.svg)](https://github.com/Canyon-netizen/assistant/releases)
+[![Release](https://img.shields.io/badge/release-v2.1.0-163A6B.svg)](https://github.com/Canyon-netizen/assistant/releases)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
 [![Website](https://img.shields.io/badge/website-GitHub%20Pages-0EA5E9.svg)](https://canyon-netizen.github.io/assistant/)
@@ -21,7 +21,7 @@
 
 | 平台 | 发行产物 | 当前状态 |
 |------|----------|----------|
-| **macOS (Apple Silicon)** | `Nexus.app` / `ResearchAssistant-<ver>.dmg` | ✅ 已在 M4 Pro 实机打包、签名与冻静态端到端实测通过（详见 [macOS 安装说明](./packaging/macos/INSTALL.md)） |
+| **macOS (Apple Silicon)** | `Nexus.app` / `Nexus-<ver>-mac-arm64.dmg` | ✅ 原生 Electron 版 `Nexus.app`（内嵌 7860 纯 API 后端 + 17 工具 MCP），已在 M4 Pro 实机打包与冒烟通过 |
 | **Windows (x64)** | `ResearchAssistant-<ver>-windows-x64.msi`、`AssistantSetup.exe`、便携 `.zip` | 🔄 由 GitHub Actions Windows runner 自动构建并执行离线阅读冒烟检查 |
 | **Linux (x86_64)** | `.AppImage` / `assistant-<ver>-x86_64.tar.gz` | 🔄 由 GitHub Actions Ubuntu runner 自动构建（AppImage 不可用时自动产出 `.tar.gz`） |
 
@@ -45,11 +45,8 @@ python3 -m venv .venv
 # 3. 启动 Nexus 一体化工作台（自动托管 7860 科研后端 + 17 个 MCP 工具）
 bash scripts/dev/start_nexus.sh
 
-# 或仅启动经典 Python Web 服务（默认固定端口 7860：http://127.0.0.1:7860）
-.venv/bin/python -m app.backend.server
-
-# 或启动原生桌面窗口（PyWebView + 内置后端）
-.venv/bin/python -m app.app
+# 仅启动无头科研纯 API 后端（默认固定端口 7860：http://127.0.0.1:7860）
+.venv/bin/python -m app.app --backend-only --port 7860
 ```
 
 ### 一体化架构、后端托管与模型三轨接入
@@ -57,7 +54,7 @@ bash scripts/dev/start_nexus.sh
 - **单仓一体化结构**：`harness/` 目录集成了基于 DeepSeek Harness (MIT) 演进的 Nexus 工作台前端与桥接层（`@nexus/dsh-host-nexus-bridge`、`@nexus/dsh-client-ui-nexus-workbench`、`@nexus/dsh-llm-cli`），与 Python 科研后端（`app/`、`core/`、`mcp_server/`、`reading/`）同仓协同。
 - **7860 后端自动托管（`NexusBackendSupervisor`）**：启动 Nexus 工作台时自动探测 `127.0.0.1:7860/api/health`（尊重 `APP_PORT` 与 `general.server_port`）；若后端已运行则直接复用，若离线则自动剥离代理环境变量并以生产数据目录拉起本仓 Python 后端，退出时仅回收自身拉起的子进程。
 - **三轨模型接入并存**：① 本机 CLI 订阅（`codex-cli` / `minimax-cli`，免 API Key） · ② API Key / OpenAI 兼容接口（设置 → 模型） · ③ DeepSeek 官网账号登录（设置 → 账号）。
-- **从 `v1.3.0` 平滑升级**：继续使用 `~/Library/Application Support/ResearchAssistant`（或 `ASSISTANT_DATA_DIR`）既有论文库、课题方向、飞书机器人配置与配额状态，无需迁移数据。
+- **从 `v1.3.0` / `v2.0.0` 平滑升级**：`v2.1.0` 已完全移除旧版 7860 网页界面并将桌面端升级为原生 Electron `Nexus.app`（内嵌无头 7860 纯 API 后端与 17 工具 MCP Server）；继续使用 `~/Library/Application Support/ResearchAssistant`（或 `ASSISTANT_DATA_DIR`）既有论文库、课题方向、飞书机器人配置与配额状态，无需迁移数据。
 
 ### 本地端口与后台模式
 
@@ -67,8 +64,8 @@ bash scripts/dev/start_nexus.sh
 ### 本地打包桌面应用
 
 ```bash
-# macOS：构建 dist/Nexus.app（含离线阅读验证与 ad-hoc 签名）
-./packaging/macos/build_app.sh --clean
+# macOS：构建原生 Electron 版 dist/Nexus.app 与 dist/Nexus-<ver>-mac-arm64.dmg（内嵌无头科研后端与 MCP）
+./packaging/macos/build_electron_app.sh
 
 # Windows（PowerShell）
 .\packaging\windows\build_app.ps1 -Clean
@@ -79,7 +76,7 @@ bash packaging/linux/build_appimage.sh
 
 ---
 
-## 3. 核心能力一览（v2.0.0）
+## 3. 核心能力一览（v2.1.0）
 
 ### 3.1 科研 7 阶段全链路工作台（`StudioHost`）
 围绕研究项目生命周期打通跨工作台上下文联动，10+ 专业工作台可一键切换：

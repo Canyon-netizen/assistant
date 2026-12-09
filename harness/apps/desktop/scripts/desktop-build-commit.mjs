@@ -36,7 +36,7 @@ export function readDesktopBuildCommit(repositoryRoot) {
 export function resolveDesktopBuildCommit(env) {
   const commit = env[DESKTOP_BUILD_COMMIT_ENV]?.trim()
   if (commit === undefined || commit === '') return undefined
-  if (!/^[0-9a-f]{40}$/u.test(commit)) throw new Error(`desktop build commit: ${DESKTOP_BUILD_COMMIT_ENV} must be a commit hash`)
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(commit)) throw new Error(`desktop build commit: ${DESKTOP_BUILD_COMMIT_ENV} must be a commit hash`)
   const dirty = env[DESKTOP_BUILD_DIRTY_ENV]?.trim()
   if (dirty !== undefined && dirty !== '' && dirty !== '0' && dirty !== '1') {
     throw new Error(`desktop build commit: ${DESKTOP_BUILD_DIRTY_ENV} must be 0 or 1`)

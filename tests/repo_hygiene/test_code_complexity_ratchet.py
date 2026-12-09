@@ -11,59 +11,42 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 NEW_FILE_MAX_LINES = 1000
-_SKIP_PREFIXES = ("tests/", "docs/", "plans/", "website/", "app/frontend/vendor/", "benchmarks/", "harness/")
+_SKIP_PREFIXES = ("tests/", "docs/", "plans/", "website/", "benchmarks/", "harness/")
 _STALE_IGNORED_LOG_RE = re.compile(r'Ignored error in [^\n"]+:\d+:')
 
 # 历史超 1000 行的生产代码文件基线（只减不增；拆小后请同步下调对应上限或移出清单）
 LEGACY_LARGE_FILE_MAX_LINES: dict[str, int] = {
-    "app/frontend/js/papers.js": 8255,
-    "app/frontend/js/chat.js": 7250,
     "app/backend/chat.py": 6573,
     "app/backend/library.py": 5454,
     "indexer/search.py": 4984,
     "app/backend/im_bot_gateway.py": 3092,
-    "app/frontend/js/workflow-client.js": 2818,
     "core/research_harness.py": 2482,
     "skills/research/arxiv_search.py": 2362,
     "scripts/quota/minimax_quota_daemon.py": 2211,
     "core/cli_agents.py": 2298,
-    "app/frontend/js/settings.js": 2277,
     "workflows/engine.py": 2231,
-    "app/frontend/js/quota-command-center.js": 2209,
-    "app/frontend/js/gpu-cluster.js": 1876,
     "app/backend/server.py": 1831,
-    "app/frontend/js/proactive-client.js": 1728,
     "scripts/papers/backfill_embeddings.py": 1664,
     "skills/router.py": 1592,
     "app/backend/export.py": 1587,
     "core/domain_evolution.py": 1528,
     "core/figure_advisor.py": 1519,
     "scripts/papers/doctor_papers.py": 1517,
-    "app/frontend/js/onboarding.js": 1497,
-    "app/frontend/js/workspace-harness.js": 1458,
     "core/superagent.py": 1456,
     "skills/network/web_search.py": 1425,
     "app/backend/installer.py": 1384,
     "skills/research/paper_evidence_audit.py": 1369,
     "core/quota_command_center.py": 1241,
-    "app/frontend/js/paper-studio.js": 1289,
     "app/backend/agent_hub.py": 1251,
     "core/quota_harvester.py": 1238,
-    "app/frontend/js/workflow-graph.js": 1242,
     "core/quota_knowledge.py": 1216,
-    "app/frontend/js/code-workbench.js": 1213,
     "app/backend/gpu_cluster_api.py": 1201,
-    "app/frontend/js/agent-hub.js": 1191,
     "app/backend/intelligence/intelligence.py": 1182,
     "app/backend/workflows_api.py": 1161,
-    "app/frontend/js/ideation-workbench.js": 1130,
-    "app/frontend/js/budget-relay.js": 1123,
-    "app/frontend/js/model-manager.js": 1116,
     "core/execution/migration.py": 1110,
     "app/backend/arxiv_pull_api.py": 1101,
     "app/backend/config.py": 1073,
     "app/installer/ollama.py": 1072,
-    "app/frontend/js/superagent-console.js": 1056,
     "core/runtime_relay_client.py": 1045,
     "core/subagent_squads.py": 1044,
     "core/gpu_antiban.py": 1008,
@@ -142,56 +125,9 @@ def _tracked_files_under(prefix: str, suffixes: tuple[str, ...]) -> list[str]:
     ]
 
 
-def test_frontend_escape_html_is_single_source() -> None:
-    """除 util.js 外，禁止在前端 JS/HTML 中重复定义 escapeHtml 或手写 esc 转义。"""
-    dup_escape_html_re = re.compile(
-        r"^\s*(?:function\s+escapeHtml\s*\(|(?:const|let|var)\s+escapeHtml\s*=)",
-        re.M,
-    )
-    dup_esc_entity_re = re.compile(
-        r"^\s*(?:function\s+esc\s*\(|(?:const|let|var)\s+esc\s*=)[^\n]*(?:\n[^\n]*){0,4}&amp;",
-        re.M,
-    )
-    bad: list[str] = []
-    for rel in _tracked_files_under("app/frontend/", (".js", ".html")):
-        if rel == "app/frontend/js/util.js" or rel.startswith(("app/frontend/tests/", "app/frontend/vendor/")):
-            continue
-        txt = (ROOT / rel).read_text(encoding="utf-8", errors="replace")
-        if dup_escape_html_re.search(txt) or dup_esc_entity_re.search(txt):
-            bad.append(rel)
-    assert not bad, f"发现重复定义 escapeHtml/esc HTML 转义实现（请复用 util.js）: {bad}"
-
-
-def test_frontend_toast_dispatcher_is_single_source() -> None:
-    """除宿主组件外，禁止各前端模块重复手写 ResearchShell/Chat toast 分发器。"""
-    skip = {
-        "app/frontend/js/util.js",
-        "app/frontend/js/chat.js",
-        "app/frontend/js/research-shell.js",
-        "app/frontend/js/error.js",
-    }
-    dup_toast_re = re.compile(
-        r"^\s*(?:function\s+(?:toast|_showToast)\s*\(|(?:const|let|var)\s+(?:toast|_showToast)\s*=)[^\n]*(?:\n[^\n]*){0,4}(?:ResearchShell\?\.\s*toast|Chat\s*(?:\?\.)?\.\s*toast)",
-        re.M,
-    )
-    bad: list[str] = []
-    for rel in _tracked_files_under("app/frontend/js/", (".js",)):
-        if rel in skip:
-            continue
-        txt = (ROOT / rel).read_text(encoding="utf-8", errors="replace")
-        if dup_toast_re.search(txt):
-            bad.append(rel)
-    assert not bad, f"发现重复手写 toast 分发器（请复用 util.js::notifyToast）: {bad}"
-
-
-def test_util_js_is_first_script_in_index_html() -> None:
-    """index.html 的第一个 /static/js/ 外部脚本必须是 /static/js/util.js。"""
-    index_html = (ROOT / "app/frontend/index.html").read_text(encoding="utf-8")
-    srcs = [s for s in re.findall(r'<script[^>]+src="([^"]+)"', index_html) if s.startswith("/static/js/")]
-    assert srcs, "index.html 未找到 /static/js/ 外部脚本"
-    assert srcs[0] == "/static/js/util.js", (
-        f"index.html 首个 /static/js/ 脚本应为 /static/js/util.js，实际为 {srcs[0]!r}"
-    )
+def test_legacy_frontend_removed() -> None:
+    """旧版 7860 app/frontend/ 已由 harness Nexus 工作台替代，不得回流。"""
+    assert not (ROOT / "app/frontend").exists(), "旧版 app/frontend 目录不应再存在"
 
 
 def test_backend_atomic_io_is_single_source() -> None:
@@ -297,30 +233,6 @@ def _css_top_level_layer_blocks(rel: str) -> list[str]:
             start = m.end()
     assert not stack, f"{rel} 存在未闭合的 CSS 花括号"
     return top_heads
-
-
-def test_settings_html_has_no_inline_style_and_css_layers_hold() -> None:
-    """settings.html 不得回流内联 <style>，且核心历史样式表必须严格归位 layers.css 声明层。"""
-    settings_html = (ROOT / "app/frontend/components/settings.html").read_text(encoding="utf-8")
-    assert not re.search(r"<style\b", settings_html, re.I), "settings.html 不允许内联 <style>（请写入 css/settings.css）"
-
-    settings_css = ROOT / "app/frontend/css/settings.css"
-    assert settings_css.is_file(), "缺少抽离后的 app/frontend/css/settings.css"
-
-    index_html = (ROOT / "app/frontend/index.html").read_text(encoding="utf-8")
-    links = re.findall(r'<link[^>]+href="(/static/css/settings\.css)"', index_html)
-    assert links == ["/static/css/settings.css"], f"index.html 应恰好外链一次 /static/css/settings.css，实际: {links}"
-
-    expected_layers = {
-        "app/frontend/theme.css": ["@layer tokens", "@layer base"],
-        "app/frontend/css/settings.css": ["@layer components"],
-        "app/frontend/css/v2-workspace.css": ["@layer workbenches"],
-        "app/frontend/css/cursor-overhaul.css": ["@layer overrides"],
-        "app/frontend/css/design-polish.css": ["@layer overrides"],
-    }
-    for rel, expected in expected_layers.items():
-        got = _css_top_level_layer_blocks(rel)
-        assert got == expected, f"{rel} 顶层 @layer 结构应为 {expected}，实际为 {got}"
 
 
 def test_removed_zero_ref_subpackages_stay_absent() -> None:

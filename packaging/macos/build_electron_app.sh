@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Unified macOS Electron Nexus.app + DMG packager:
+# 1. Builds headless PyInstaller backend bundle (dist/Nexus)
+# 2. Packages Electron Nexus.app embedding dist/Nexus under Contents/Resources/nexus-backend
+# 3. Copies Nexus.app and Nexus-<version>-mac-arm64.dmg into dist/ and verifies DMG integrity.
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+cd "${REPO_ROOT}"
+
+INFO_PLIST="packaging/macos/Info.plist"
+VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${INFO_PLIST}")"
+APP_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "${INFO_PLIST}")"
+PY="${REPO_ROOT}/.venv/bin/python"
+if [ ! -x "${PY}" ]; then
+  PY="python3"
+fi
+
+echo "[1/4] Generating Nexus macOS icon & building headless backend (${APP_NAME} ${VERSION})..."
+if [ -f "app/assets/icon.png" ] && [ ! -f "packaging/macos/icon.icns" ]; then
+  "${PY}" scripts/make_icon.py app/assets/icon.png packaging/macos/icon.icns || true
+fi
+rm -rf "dist/${APP_NAME}" "dist/${APP_NAME}.app" "dist/${APP_NAME}-${VERSION}-mac-arm64.dmg"
+"${PY}" -m PyInstaller packaging/macos/pyinstaller.spec --noconfirm --clean
+
+BACKEND_DIR="${REPO_ROOT}/dist/${APP_NAME}"
+if [ ! -x "${BACKEND_DIR}/${APP_NAME}" ]; then
+  echo "ERROR: headless backend binary missing at ${BACKEND_DIR}/${APP_NAME}" >&2
+  exit 1
+fi
+
+echo "[2/4] Building Harness & Electron Nexus.app (embedding nexus-backend)..."
+export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+export NEXUS_BACKEND_BUNDLE_DIR="${BACKEND_DIR}"
+DMG_NAME="${APP_NAME}-${VERSION}-mac-arm64.dmg"
+export NEXUS_RELEASE_ARTIFACT_NAME="${APP_NAME}-${VERSION}-\${os}-\${arch}.\${ext}"
+if [ -z "${CI:-}" ]; then
+  export ELECTRON_MIRROR="${ELECTRON_MIRROR:-https://npmmirror.com/mirrors/electron/}"
+  export DSH_DESKTOP_NPM_REGISTRY="${DSH_DESKTOP_NPM_REGISTRY:-https://registry.npmmirror.com}"
+  export DSH_RESOURCE_DOWNLOAD_TIMEOUT_MS="${DSH_RESOURCE_DOWNLOAD_TIMEOUT_MS:-600000}"
+fi
+
+PNPM_MJS="$(ls "${HOME}"/Library/pnpm/package-manager-store/v11/links/@pnpm/exe/*/*/node_modules/@pnpm/exe/dist/pnpm.mjs 2>/dev/null | head -1 || true)"
+cd "${REPO_ROOT}/harness"
+if [ -n "${PNPM_MJS}" ] && [ -f "${PNPM_MJS}" ]; then
+  env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy -u ALL_PROXY -u all_proxy -u NODE_EXTRA_CA_CERTS -u SSL_CERT_FILE -u REQUESTS_CA_BUNDLE \
+    node "${PNPM_MJS}" --filter @deepseek-ai/dsh-desktop run package:mac:arm64:unsigned
+else
+  env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy -u ALL_PROXY -u all_proxy -u NODE_EXTRA_CA_CERTS -u SSL_CERT_FILE -u REQUESTS_CA_BUNDLE \
+    pnpm --filter @deepseek-ai/dsh-desktop run package:mac:arm64:unsigned
+fi
+
+echo "[3/4] Collecting dist/${APP_NAME}.app and dist/${DMG_NAME}..."
+OUT_DIR="${REPO_ROOT}/harness/apps/desktop/.desktop-build/targets/mac-arm64/unsigned-artifacts"
+BUILT_APP="${OUT_DIR}/mac-arm64/${APP_NAME}.app"
+BUILT_DMG="${OUT_DIR}/${DMG_NAME}"
+if [ ! -d "${BUILT_APP}" ] || [ ! -f "${BUILT_DMG}" ]; then
+  echo "ERROR: expected Electron outputs missing in ${OUT_DIR}" >&2
+  ls -la "${OUT_DIR}" || true
+  exit 1
+fi
+
+cd "${REPO_ROOT}"
+rm -rf "dist/${APP_NAME}.app" "dist/${DMG_NAME}"
+cp -R "${BUILT_APP}" "dist/${APP_NAME}.app"
+cp "${BUILT_DMG}" "dist/${DMG_NAME}"
+
+echo "[4/4] Verifying DMG..."
+hdiutil verify "dist/${DMG_NAME}"
+shasum -a 256 "dist/${DMG_NAME}"

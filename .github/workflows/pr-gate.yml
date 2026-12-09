@@ -50,7 +50,11 @@ jobs:
           python-version: "3.11"
       - uses: actions/setup-node@v6
         with:
-          node-version: "20"
+          node-version: "24"
+      - name: Install pnpm & harness deps
+        run: |
+          npm install -g pnpm@11.28.5
+          cd harness && pnpm install --frozen-lockfile && pnpm run build
       - name: Run frontend unit & layout tests
         run: make test-frontend
 

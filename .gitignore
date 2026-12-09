@@ -37,7 +37,7 @@ packaging/macos/icon.icns
 packaging/macos/build/
 
 # 本地配置（gray_release 等 dev-only 配置）
-config/
+/config/
 
 # 后端 dev 模式自动生成的日志（uvicorn 重定向）
 server.log

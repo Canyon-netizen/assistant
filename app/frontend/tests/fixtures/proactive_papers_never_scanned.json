@@ -1,8 +1,0 @@
-{
-  "status": "never_scanned",
-  "reason": "还没有跑过每日论文扫描。",
-  "how_to": "在上方新增论文订阅，也可在对话里调用 `/arxiv_daily add`。保存不立即扫描；调度状态见当前订阅配置。",
-  "alerts": [],
-  "subscriptions": [],
-  "source": null
-}

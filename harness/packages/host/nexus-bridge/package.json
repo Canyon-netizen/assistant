@@ -2,7 +2,6 @@
   "name": "@nexus/dsh-host-nexus-bridge",
   "description": "Host bridge connecting Nexus DSH to the local assistant Python research backend and managed nexus_research MCP server",
   "version": "0.2.3-alpha.4",
-  "private": true,
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",

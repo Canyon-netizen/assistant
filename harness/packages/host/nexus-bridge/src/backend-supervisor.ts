@@ -1,47 +1,18 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { accessSync, constants, existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
-import { resolveAssistantDataDir, resolveAssistantRepo } from './mcp-bridge.ts'
+import {
+  buildCleanBackendEnv,
+  resolveAssistantDataDir,
+  resolveAssistantRepo,
+  resolveBundledBackendBinary,
+} from './mcp-bridge.ts'
 import { validateLoopbackBackendUrl } from './proxy.ts'
 import type { NexusBackendSupervisorStatus } from './shared.ts'
 
 export const DEFAULT_BACKEND_URL = 'http://127.0.0.1:7860'
-
-const STRIPPED_ENV_KEYS = new Set([
-  'HTTP_PROXY',
-  'HTTPS_PROXY',
-  'http_proxy',
-  'https_proxy',
-  'ALL_PROXY',
-  'all_proxy',
-  'NODE_EXTRA_CA_CERTS',
-  'SSL_CERT_FILE',
-  'REQUESTS_CA_BUNDLE',
-])
-
-/**
- * Build a clean host environment for spawned Python / Nexus backend processes,
- * stripping sandbox proxy/cert variables and enforcing loopback NO_PROXY.
- */
-export function buildCleanBackendEnv(
-  baseEnv: NodeJS.ProcessEnv = process.env,
-  extra: Record<string, string | undefined> = {},
-): NodeJS.ProcessEnv {
-  const clean: NodeJS.ProcessEnv = {}
-  for (const [key, value] of Object.entries(baseEnv)) {
-    if (STRIPPED_ENV_KEYS.has(key) || value === undefined) continue
-    clean[key] = value
-  }
-  for (const [key, value] of Object.entries(extra)) {
-    if (value === undefined) continue
-    clean[key] = value
-  }
-  clean.NO_PROXY = '127.0.0.1,localhost,::1'
-  clean.no_proxy = '127.0.0.1,localhost,::1'
-  return clean
-}
+export { buildCleanBackendEnv }
 
 function readConfiguredServerPort(dataDir: string): number | undefined {
   const configPath = path.join(dataDir, 'config.json')
@@ -114,15 +85,6 @@ function probeHealthOnce(backendUrl: URL, timeoutMs = 2000): Promise<boolean> {
   })
 }
 
-function isExecutable(filePath: string): boolean {
-  try {
-    accessSync(filePath, constants.X_OK)
-    return true
-  } catch {
-    return false
-  }
-}
-
 export interface BackendLaunchSpec {
   readonly command: string
   readonly args: readonly string[]
@@ -135,21 +97,14 @@ export function resolveBackendLaunchSpec(
   configuredDir: string,
   port: number,
 ): BackendLaunchSpec | undefined {
-  const resourcesPath = (process as { resourcesPath?: string }).resourcesPath
-  if (resourcesPath) {
-    const bundled = path.join(
-      resourcesPath,
-      'nexus-backend',
-      process.platform === 'win32' ? 'Nexus.exe' : 'Nexus',
-    )
-    if (isExecutable(bundled)) {
-      const dataDir = resolveAssistantDataDir(resourcesPath)
-      return {
-        command: bundled,
-        args: ['--backend-only', '--port', String(port)],
-        cwd: path.dirname(bundled),
-        dataDir,
-      }
+  const bundled = resolveBundledBackendBinary()
+  if (bundled) {
+    const bundleDir = path.dirname(bundled)
+    return {
+      command: bundled,
+      args: ['--backend-only', '--port', String(port)],
+      cwd: bundleDir,
+      dataDir: resolveAssistantDataDir(bundleDir),
     }
   }
 
@@ -164,18 +119,6 @@ export function resolveBackendLaunchSpec(
     }
   }
 
-  if (process.platform === 'darwin') {
-    const appBin = '/Applications/Nexus.app/Contents/MacOS/Nexus'
-    if (isExecutable(appBin)) {
-      const dataDir = path.join(os.homedir(), 'Library', 'Application Support', 'ResearchAssistant')
-      return {
-        command: appBin,
-        args: ['--backend-only', '--port', String(port)],
-        cwd: path.dirname(appBin),
-        dataDir,
-      }
-    }
-  }
   return undefined
 }
 

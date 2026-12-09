@@ -30,7 +30,7 @@ def test_bump(tmp_path, dry_run):
         shutil.copyfile(source, target)
         originals[relative] = target.read_bytes()
     result = b.bump_version(target_version, root=tmp_path, dry_run=dry_run)
-    assert len(result['files']) == 6
+    assert len(result['files']) == 5
     assert b.check_version_consistency(tmp_path) == []
     if dry_run:
         assert all((tmp_path / p).read_bytes() == data for p, data in originals.items())

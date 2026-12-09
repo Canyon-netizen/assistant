@@ -31,3 +31,13 @@ def test_main_dev_backend_only_frozen_mode(monkeypatch):
     rc = app_entry.main_dev(["--backend-only", "--port=17866"])
     assert rc == 0
     assert called == [("17866", ["Nexus", "--port", "17866"])]
+
+
+def test_main_mcp_server_forwards_args(monkeypatch):
+    captured = []
+    import mcp_server.server as mcp_mod
+    monkeypatch.setattr(mcp_mod, "serve", lambda argv=None: captured.append(list(argv or [])))
+
+    rc = app_entry.main_mcp_server(["--mcp-server", "--host", "127.0.0.1", "--port", "18765"])
+    assert rc == 0
+    assert captured == [["--host", "127.0.0.1", "--port", "18765"]]

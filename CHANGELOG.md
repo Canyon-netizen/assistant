@@ -7,6 +7,15 @@ and this project adheres to [Conventional Commits](https://www.conventionalcommi
 
 ---
 
+## [2.1.0] - 2026-12-09 (彻底移除 7860 旧界面，原生 Electron 版 Nexus.app 统一工作台与 CI 切换)
+
+### Features
+- **彻底移除 7860 旧界面，统一至 Nexus 单一工作台（#111）**：删除 `app/frontend/` 历史静态页面与过时测试；`127.0.0.1:7860` 收敛为纯 API 科研后端（`GET /` 返回 JSON 状态而非旧版 HTML）。
+- **原生 Electron 版 `Nexus.app`（`harness/apps/desktop`）**：支持通过 `packaging/macos/build_electron_app.sh` 构建原生 Electron 桌面应用，内嵌无头科研后端（`--backend-only`）与 17 工具 MCP 服务（`--mcp-server`），双击即用完整 Nexus 工作台且零系统 Python 依赖。
+- **CI `Frontend Tests` 切换**：`Makefile` `test-frontend` 与 `.github/workflows/pr-gate.yml` 切换至 `harness/` 全套 Nexus Vitest 单测（`nexus-bridge`、`ui-nexus-workbench`、`llm-cli`、`ui-brand-nexus`）与 `typecheck`。
+
+---
+
 ## [2.0.0] - 2026-12-08 (DeepSeek Harness + Nexus 单仓一体化融合、Phase 3/4 全量迁移与 7860 后端自动托管)
 
 ### Features

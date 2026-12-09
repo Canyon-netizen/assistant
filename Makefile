@@ -131,21 +131,24 @@ test-report:
 #   跟「判据红」长得一样 ⇒ ⇒ 两种失败分不开。
 #   现在改成先问那份规则要 node 的路径 ⇒ 找不到就**明确说「根本没跑」**并 exit 1。
 test-frontend:
-	@NODE="$$( $(PY) tests/nodeenv.py 2>/dev/null | head -1 )"; \
-	if [ -z "$$NODE" ] || [ ! -x "$$NODE" ]; then \
-	  echo "❌ 找不到 node ⇒ 这一步**根本没跑** ⇒ 前端这一层**没有证据**"; \
-	  echo "⚖ 定位规则只有一份：tests/nodeenv.py"; exit 1; \
-	fi; \
-	rc=0; n=0; \
-	for f in app/frontend/tests/*.test.mjs tests/e1/*.mjs; do \
-	  test -f "$$f" || continue; \
-	  n=$$((n+1)); \
-	  printf '\n=== %s ===\n' "$$f"; \
-	  "$$NODE" "$$f" || rc=1; \
-	done; \
-	if [ $$rc -eq 0 ]; then echo "\n✅ 前端测试全部通过（$$n 个文件）"; \
-	else echo "\n❌ 前端测试有失败（见上）"; fi; \
-	exit $$rc
+	@PNPM_MJS="$$(ls "$(HOME)"/Library/pnpm/package-manager-store/v11/links/@pnpm/exe/*/*/node_modules/@pnpm/exe/dist/pnpm.mjs 2>/dev/null | head -1)"; \
+	export COREPACK_ENABLE_DOWNLOAD_PROMPT=0; \
+	cd harness && \
+	if [ -n "$$PNPM_MJS" ] && [ -f "$$PNPM_MJS" ]; then \
+	  node "$$PNPM_MJS" exec vitest run \
+	    packages/host/nexus-bridge/tests/nexus-bridge.spec.ts \
+	    packages/client/ui-nexus-workbench/tests/nexus-workbench.client.spec.tsx \
+	    packages/llm/llm-cli/tests/llm-cli.spec.ts \
+	    packages/client/ui-brand-nexus/tests/nexus-brand.client.spec.tsx && \
+	  node "$$PNPM_MJS" run typecheck; \
+	else \
+	  pnpm exec vitest run \
+	    packages/host/nexus-bridge/tests/nexus-bridge.spec.ts \
+	    packages/client/ui-nexus-workbench/tests/nexus-workbench.client.spec.tsx \
+	    packages/llm/llm-cli/tests/llm-cli.spec.ts \
+	    packages/client/ui-brand-nexus/tests/nexus-brand.client.spec.tsx && \
+	  pnpm run typecheck; \
+	fi
 
 # 单目录跑（调试用）
 test-one:
