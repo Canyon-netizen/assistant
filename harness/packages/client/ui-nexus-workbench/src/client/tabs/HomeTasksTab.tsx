@@ -20,6 +20,7 @@ import {
   type Fetcher,
 } from '../api.ts'
 import { WorkbenchMarkdown } from '../WorkbenchMarkdown.tsx'
+import { TabLoadNotice } from '../TabLoadNotice.tsx'
 import css from '../NexusWorkbenchPage.module.css'
 
 export interface HomeTasksTabProps {
@@ -40,8 +41,10 @@ export function HomeTasksTab({ fetcher, t }: HomeTasksTabProps) {
   const [jobName, setJobName] = useState('')
   const [jobAction, setJobAction] = useState('')
   const [jobCron, setJobCron] = useState('0 9 * * *')
+  const [sources, setSources] = useState({ loading: true, todos: false, jobs: false })
 
   const loadAll = useCallback(async () => {
+    setSources(previous => ({ ...previous, loading: true }))
     const [todosRes, schedRes] = await Promise.allSettled([
       fetchDailyTodos(fetcher),
       fetchScheduledTasks(fetcher),
@@ -55,11 +58,10 @@ export function HomeTasksTab({ fetcher, t }: HomeTasksTabProps) {
       setJobs(schedRes.value.jobs ?? [])
       const actions = schedRes.value.action_catalog ?? []
       setCatalog(actions)
-      if (actions.length > 0 && !jobAction) {
-        setJobAction(actions[0]?.id ?? '')
-      }
+      setJobAction(previous => previous || actions[0]?.id || '')
     }
-  }, [fetcher, jobAction])
+    setSources({ loading: false, todos: todosRes.status === 'fulfilled', jobs: schedRes.status === 'fulfilled' })
+  }, [fetcher])
 
   useEffect(() => {
     void loadAll()
@@ -103,6 +105,7 @@ export function HomeTasksTab({ fetcher, t }: HomeTasksTabProps) {
 
   return (
     <section className={css.cardList}>
+      <TabLoadNotice loading={sources.loading} failed={!sources.todos || !sources.jobs} onRetry={loadAll} t={t} />
       <article className={css.card}>
         <div className={css.cardHeader}>
           <h3 className={css.cardTitle}>{t('home.todosTitle')}</h3>
@@ -137,7 +140,7 @@ export function HomeTasksTab({ fetcher, t }: HomeTasksTabProps) {
         </form>
 
         {todos.length === 0
-          ? <span className={css.meta}>{t('home.todosEmpty')}</span>
+          ? !sources.loading && sources.todos && <span className={css.meta}>{t('home.todosEmpty')}</span>
           : todos.map((item, idx) => (
             <div key={item.id ?? `${item.title}-${idx}`} className={css.badgeRow}>
               <span className={css.toolTag}>{item.due_time || 'TODAY'}</span>
@@ -217,7 +220,7 @@ export function HomeTasksTab({ fetcher, t }: HomeTasksTabProps) {
         </form>
 
         {jobs.length === 0
-          ? <span className={css.meta}>{t('home.jobsEmpty')}</span>
+          ? !sources.loading && sources.jobs && <span className={css.meta}>{t('home.jobsEmpty')}</span>
           : jobs.map(job => (
             <div key={job.id} className={css.cardHeader}>
               <div className={css.cardMain}>

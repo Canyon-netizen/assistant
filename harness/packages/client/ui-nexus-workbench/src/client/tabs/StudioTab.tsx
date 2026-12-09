@@ -31,6 +31,7 @@ import {
   updateManuscript,
   type Fetcher,
 } from '../api.ts'
+import { TabLoadNotice } from '../TabLoadNotice.tsx'
 import { StudioWritingExtras } from './StudioWritingExtras.tsx'
 import css from '../NexusWorkbenchPage.module.css'
 
@@ -53,7 +54,8 @@ const MANUSCRIPT_SECTIONS = [
 ] as const
 
 export function StudioTab({ fetcher, onStartChat, onOpenImTab, t }: StudioTabProps) {
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [loaded, setLoaded] = useState({ manuscripts: false, meetings: false, reports: false, other: false })
   const [manuscripts, setManuscripts] = useState<readonly NexusManuscriptItem[]>([])
   const [newTitle, setNewTitle] = useState('')
   const [newVenue, setNewVenue] = useState('')
@@ -95,6 +97,12 @@ export function StudioTab({ fetcher, onStartChat, onOpenImTab, t }: StudioTabPro
       if (repRes.status === 'fulfilled') setReports(repRes.value.reports ?? [])
       if (imRes.status === 'fulfilled') setConnectors(imRes.value.connectors ?? {})
       if (auditRes.status === 'fulfilled') setLatexAudits(auditRes.value.items ?? [])
+      setLoaded({
+        manuscripts: msRes.status === 'fulfilled',
+        meetings: pktRes.status === 'fulfilled' && deckRes.status === 'fulfilled',
+        reports: repRes.status === 'fulfilled',
+        other: imRes.status === 'fulfilled' && auditRes.status === 'fulfilled',
+      })
     } finally {
       setLoading(false)
     }
@@ -191,6 +199,8 @@ export function StudioTab({ fetcher, onStartChat, onOpenImTab, t }: StudioTabPro
         </button>
       </div>
 
+      <TabLoadNotice loading={loading} failed={Object.values(loaded).some(value => !value)} t={t} />
+
       <form className={css.searchBar} onSubmit={(e) => { void handleCreateMs(e) }}>
         <input
           className={css.searchInput}
@@ -213,7 +223,7 @@ export function StudioTab({ fetcher, onStartChat, onOpenImTab, t }: StudioTabPro
       </form>
 
       {manuscripts.length === 0
-        ? <div className={css.card}><span className={css.meta}>{t('studio.manuscriptsEmpty')}</span></div>
+        ? !loading && loaded.manuscripts && <div className={css.card}><span className={css.meta}>{t('studio.manuscriptsEmpty')}</span></div>
         : manuscripts.map((ms) => {
           const audit = auditsById[ms.id]
           const isAuditing = Boolean(auditingIds[ms.id])
@@ -316,12 +326,9 @@ export function StudioTab({ fetcher, onStartChat, onOpenImTab, t }: StudioTabPro
       <h2 className={css.sectionHeading}>{t('studio.meetingTitle')}</h2>
       <article className={css.card}>
         <div className={css.cardHeader}>
-          <span className={css.meta}>
-            {t('studio.meetingStats', {
-              packets: String(packets.length),
-              decks: String(decks.length),
-            })}
-          </span>
+          {!loading && loaded.meetings && <span className={css.meta}>
+            {t('studio.meetingStats', { packets: String(packets.length), decks: String(decks.length) })}
+          </span>}
           <div className={css.cardActions}>
             <button type="button" className={clsx(css.btn, css.btnPrimary)} onClick={() => onStartChat(t('studio.genPacketPrompt'))}>
               {t('studio.genPacketBtn')}
@@ -364,7 +371,7 @@ export function StudioTab({ fetcher, onStartChat, onOpenImTab, t }: StudioTabPro
           </div>
         ))}
         {reports.length === 0
-          ? <span className={css.meta}>{t('studio.reportsEmpty')}</span>
+          ? !loading && loaded.reports && <span className={css.meta}>{t('studio.reportsEmpty')}</span>
           : reports.slice(0, 3).map(rep => (
             <div key={rep.id} className={css.badgeRow}>
               <span className={css.toolTag}>{rep.date || rep.id}</span>

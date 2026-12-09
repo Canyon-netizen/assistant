@@ -19,6 +19,7 @@ import {
   type Fetcher,
 } from '../api.ts'
 import { WorkbenchMarkdown } from '../WorkbenchMarkdown.tsx'
+import { TabLoadNotice } from '../TabLoadNotice.tsx'
 import { developBrainstormNode, updateBrainstormCollapsed } from '../proposals-api.ts'
 import { BrainstormTree } from './BrainstormTree.tsx'
 import { IdeasProposalsPanel } from './IdeasProposalsPanel.tsx'
@@ -45,6 +46,7 @@ export function IdeasTab({ fetcher, onStartChat, t }: IdeasTabProps) {
 
   const [matrices, setMatrices] = useState<readonly NexusCompareMatrixItem[]>([])
   const [previewMatrix, setPreviewMatrix] = useState<NexusCompareMatrixItem | null>(null)
+  const [sources, setSources] = useState({ loading: true, maps: false, matrices: false })
 
   function runMapAction(action: () => Promise<void>): void {
     setMapBusy(true)
@@ -53,12 +55,14 @@ export function IdeasTab({ fetcher, onStartChat, t }: IdeasTabProps) {
   }
 
   const loadAll = useCallback(async () => {
+    setSources(previous => ({ ...previous, loading: true }))
     const [mapsRes, matRes] = await Promise.allSettled([
       fetchBrainstormMaps(fetcher),
       fetchCompareMatrices(fetcher),
     ])
     if (mapsRes.status === 'fulfilled') setMaps(mapsRes.value.maps ?? [])
     if (matRes.status === 'fulfilled') setMatrices(matRes.value.items ?? [])
+    setSources({ loading: false, maps: mapsRes.status === 'fulfilled', matrices: matRes.status === 'fulfilled' })
   }, [fetcher])
 
   useEffect(() => {
@@ -119,6 +123,7 @@ export function IdeasTab({ fetcher, onStartChat, t }: IdeasTabProps) {
 
   return (
     <section className={css.cardList}>
+      <TabLoadNotice loading={sources.loading} failed={!sources.maps || !sources.matrices} onRetry={loadAll} t={t} />
       <IdeasProposalsPanel fetcher={fetcher} onStartChat={onStartChat} t={t} />
       {mapBusy && <p role="status">{t('proposals.loading')}</p>}
       {mapError && <p role="alert">{t('proposals.failed')}</p>}
@@ -146,7 +151,7 @@ export function IdeasTab({ fetcher, onStartChat, t }: IdeasTabProps) {
       </form>
 
       {maps.length === 0
-        ? <div className={css.card}><span className={css.meta}>{t('ideas.mapsEmpty')}</span></div>
+        ? !sources.loading && sources.maps && <div className={css.card}><span className={css.meta}>{t('ideas.mapsEmpty')}</span></div>
         : maps.map(item => (
           <article key={item.id} className={css.card}>
             <div className={css.cardHeader}>
@@ -245,7 +250,7 @@ export function IdeasTab({ fetcher, onStartChat, t }: IdeasTabProps) {
       </div>
 
       {matrices.length === 0
-        ? <div className={css.card}><span className={css.meta}>{t('ideas.matrixEmpty')}</span></div>
+        ? !sources.loading && sources.matrices && <div className={css.card}><span className={css.meta}>{t('ideas.matrixEmpty')}</span></div>
         : matrices.map(mat => (
           <article key={mat.matrix_id} className={css.card}>
             <div className={css.cardHeader}>

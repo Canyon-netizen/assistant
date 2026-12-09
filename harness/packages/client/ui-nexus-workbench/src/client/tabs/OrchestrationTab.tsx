@@ -127,11 +127,12 @@ export function OrchestrationTab({ fetcher, t }: OrchestrationTabProps) {
   return (
     <section className={css.cardList}>
       <div className={css.searchBar}>
-        <div className={css.subSwitch}>
+        <div className={clsx(css.subSwitch, css.searchBar)}>
           {(['superagent', 'permissions', 'squads', 'workflows'] as const).map(view => (
             <button
               key={view}
               type="button"
+              aria-pressed={sub === view}
               className={clsx(css.subSwitchBtn, sub === view && css.subSwitchBtnActive)}
               onClick={() => setSub(view)}
             >

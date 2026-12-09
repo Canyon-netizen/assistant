@@ -15,6 +15,7 @@ and this project adheres to [Conventional Commits](https://www.conventionalcommi
 - 在灵感工作台生成、比较和融合方案，在可展开的脑图里梳理父子节点。
 - 科研雷达汇总方向迭代、科研发现和博客记录，发散提案经人工审批后可转为任务。
 - 管理本机模型、下载队列、CLI 连通性和科研模块。后端异常退出后按退避策略恢复，界面提供端口冲突提示和手动重启。
+- 在应用内检查版本，并在发送问题反馈前预览将提交的脱敏内容。工作台区分加载、失败和空数据，窄屏下的操作可换行。
 - 修复方向迭代缓存复用和并发补位，限制轮次并使提案池只保留最终产物。安全门禁使用 Bandit 和 PyPA 依赖审计。
 
 ### Research and interaction
@@ -23,6 +24,7 @@ and this project adheres to [Conventional Commits](https://www.conventionalcommi
 - Generate, compare and synthesize options in Ideas, and navigate brainstorms in an expandable tree.
 - Review direction iterations, discoveries, and blog recommendations in Research radar. Approve a proposal to create a research task.
 - Manage local models, downloads, CLI availability, and optional research features. The desktop app recovers its managed backend with backoff and reports port conflicts.
+- Check for updates in the app and review redacted feedback before submitting it. Workbench tabs distinguish loading, errors, and empty results, with controls that wrap on narrow screens.
 - Reuse iteration context and replenish available research slots, cap rounds, and retain only final proposals. Python security and dependency checks use Bandit and the PyPA advisory service.
 
 ### 打包与发布
