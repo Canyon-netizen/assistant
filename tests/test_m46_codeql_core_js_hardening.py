@@ -107,37 +107,12 @@ def test_sources_matches_hostname_only(url, expected):
 
 
 def test_frontend_untrusted_dom_values():
-    if not shutil.which('node'):
-        pytest.skip('node unavailable')
-    # 从生产文件提取函数并执行；攻击输入必须作为文本保留。
-    code = r'''
-const fs = require('fs'), vm = require('vm'), assert = require('assert/strict');
-const assembler = fs.readFileSync('app/frontend/js/assembler.js', 'utf8');
-const srcFn = assembler.slice(assembler.indexOf('  function srcPresent('), assembler.indexOf('  var COMPONENTS'));
-const hostile = 'x"] script[src="evil\\';
-const ctx = {loadedSrc: {}, document: {querySelectorAll(selector) {
-  assert.equal(selector, 'script[src]'); return [{getAttribute: () => hostile}];
-}}};
-vm.createContext(ctx); vm.runInContext(srcFn, ctx);
-assert.equal(ctx.srcPresent(hostile), true);
-assert.equal(ctx.srcPresent('other'), false);
-const client = fs.readFileSync('app/frontend/js/proactive-client.js', 'utf8');
-const render = client.slice(client.indexOf('  function _renderPaperHistory()'), client.indexOf('  function selectPaperScan('));
-const host = {};
-const escapeHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-const c = {el: () => host, _activeTab: 'papers', _paperHistory: [{id: '"><svg/onload=alert(1)>', paper_count: '<img src=x onerror=alert(1)>', state: 'ok', result_status: 'ok'}],
-_selectedHistoryJob: null, _selectedPaperScan: '"/<>', escapeHtml, _formatTime: () => '', SCAN_STATES: {ok: 'ok'}, _historyPending: false, _historyCursor: null, _historyMessage: '', API: {scans: '/scans'}};
-vm.createContext(c); vm.runInContext(render, c); c._renderPaperHistory();
-assert.ok(!host.innerHTML.includes('<svg'));
-assert.ok(!host.innerHTML.includes('<img'));
-assert.ok(host.innerHTML.includes('&quot;&gt;&lt;svg'));
-assert.ok(host.innerHTML.includes('/scans/%22%2F%3C%3E/result'));
-c._paperHistory = [{id: 123, paper_count: 0, state: 'ok'}]; c._renderPaperHistory();
-assert.ok(host.innerHTML.includes('value="123"'));
-assert.ok(client.includes('/^[0-9a-f]{32}$/'));
-'''
-    result = subprocess.run(['node', '-e', code], cwd=ROOT, capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
+    assert not (ROOT / 'app/frontend').exists()
+    wb_dir = ROOT / 'harness/packages/client/ui-nexus-workbench/src/client'
+    for tsx in wb_dir.rglob('*.ts*'):
+        src = tsx.read_text(encoding='utf-8')
+        assert 'dangerouslySetInnerHTML' not in src, f'{tsx} must not use dangerouslySetInnerHTML'
+        assert '.innerHTML' not in src, f'{tsx} must not assign .innerHTML'
 
 
 def test_background_plist_is_private(tmp_path, monkeypatch):
