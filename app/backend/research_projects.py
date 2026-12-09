@@ -420,7 +420,7 @@ class ProjectStore:
                 self.check_version(current, expected_revision)
             if not allow_active and current['status'] != 'archived':
                 raise ProjectConflict('只能永久删除已归档的科研项目，请先归档')
-            for table in ('project_tasks', 'project_directions', 'project_papers',
+            for table in ('project_tasks', 'project_directions', 'project_papers', 'project_paper_notes',
                           'project_experiments', 'project_experiment_runs', 'project_evidence_exports',
                           'project_fork_receipts'):
                 if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():

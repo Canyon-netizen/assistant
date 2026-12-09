@@ -17,7 +17,9 @@ const ALLOWED_GET_EXACT = new Set([
   '/papers/compare-matrix',
   '/paper-reading/fulltext',
   '/paper-reading/pdf-page',
+  '/paper-reading/project-note-version',
   '/paper-reading/notes',
+  '/paper-reading/project-notes',
   '/proposals/presets',
   '/proposals/history',
   '/proactive/paper-alerts',
@@ -87,6 +89,7 @@ const ALLOWED_POST_EXACT = new Set([
   '/github-issues/preview',
   '/github-issues/confirm',
   '/paper-reading/notes',
+  '/paper-reading/project-notes',
   '/paper-reading/notes/generate',
   '/paper-reading/claims/check',
   '/proposals/generate',
@@ -183,6 +186,8 @@ const SAFE_PROJECT_EVIDENCE_MEETING_TEMPLATE_PATH = /^\/research-projects\/[a-f0
 const SAFE_PROJECT_EVIDENCE_DOWNLOAD_PATH = /^\/research-projects\/[a-f0-9]{32}\/evidence-exports\/[a-f0-9]{32}\/(meeting|writing|progress)$/
 const SAFE_PROJECT_EXPERIMENT_ITEM_PATH = /^\/research-projects\/[a-f0-9]{32}\/experiments\/[a-f0-9]{32}$/
 const SAFE_PROJECT_ID_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})$/
+const SAFE_PROJECT_SHELF_READ_PATH = /^\/research-projects\/[A-Za-z0-9_-]{1,64}\/papers(?:\/(?:search|excerpts))?$/
+const SAFE_PROJECT_SHELF_WRITE_PATH = /^\/research-projects\/[A-Za-z0-9_-]{1,64}\/papers\/changes$/
 const SAFE_PROJECT_SUBMISSION_CHECKS_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})\/submission-checks$/
 const SAFE_PROJECT_REBUTTALS_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})\/rebuttals$/
 const SAFE_PROJECT_REBUTTAL_ITEM_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})\/rebuttals\/([A-Za-z0-9_-]{1,64})\/items\/([A-Za-z0-9_-]{1,64})$/
@@ -287,6 +292,7 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_PROJECT_EVIDENCE_EXPORTS_PATH.test(normalized) ||
     SAFE_PROJECT_EVIDENCE_DOWNLOAD_PATH.test(normalized) ||
     SAFE_PROJECT_SUBMISSION_CHECKS_PATH.test(normalized) ||
+    SAFE_PROJECT_SHELF_READ_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTALS_PATH.test(normalized) ||
     SAFE_FIGURE_DOWNLOAD_PATH.test(normalized) ||
     SAFE_SUPERAGENT_TASK_PATH.test(normalized) ||
@@ -316,6 +322,7 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_PROJECT_SUBMISSION_CHECKS_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTALS_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTAL_CREATE_TASK_PATH.test(normalized) ||
+    SAFE_PROJECT_SHELF_WRITE_PATH.test(normalized) ||
     SAFE_SUPERAGENT_TASK_CANCEL_PATH.test(normalized) ||
     SAFE_SUPERAGENT_THREAD_MSG_PATH.test(normalized) ||
     SAFE_SUPERAGENT_APPROVAL_DECIDE_PATH.test(normalized) ||
