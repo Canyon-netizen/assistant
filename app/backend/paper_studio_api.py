@@ -754,10 +754,20 @@ def _safe_bibtex(text: str) -> str:
     return "\n".join(entries) + ("\n" if entries and text.endswith("\n") else "")
 
 
-def _export(row: dict, mode: Literal["safe", "raw"]) -> dict:
+def _evidence_tex(line: str) -> str:
+    words = []
+    for word in line.split(" "):
+        if len(word) < 48:
+            words.append(_escape_tex(word))
+        else:
+            words.append(r"\allowbreak{}".join(_escape_tex(word[start:start + 24]) for start in range(0, len(word), 24)))
+    return " ".join(words)
+
+
+def _export(row: dict, mode: Literal["safe", "raw"], *, evidence: tuple[str, ...] = ()) -> dict:
     title = row["title"]
     sections = row["sections"]
-    has_han = re.search(r"[\u3400-\u9fff]", title + "".join(sections.values()) + row["bibtex"])
+    has_han = re.search(r"[\u3400-\u9fff]", title + "".join(sections.values()) + row["bibtex"] + "".join(evidence))
     preamble = [r"\documentclass[11pt]{article}",
                 r"\usepackage{amsmath,amssymb,graphicx,booktabs,natbib}",
                 r"\usepackage{hyperref}", r"\providecommand{\placeholder}[1]{\textbf{[ #1 ]}}"]
@@ -775,6 +785,11 @@ def _export(row: dict, mode: Literal["safe", "raw"]) -> dict:
         if sections[section].strip():
             parts.extend([r"\section{" + section.replace("_", " ").title() + "}",
                           _section_tex(sections[section].strip(), mode)])
+    if evidence:
+        parts.extend([r"\section{课题证据}", r"\begin{flushleft}"])
+        for line in evidence:
+            parts.extend([_evidence_tex(line), ""])
+        parts.append(r"\end{flushleft}")
     parts.extend([r"\bibliographystyle{plainnat}", r"\bibliography{references}"])
     if has_han:
         parts.append(r"\ifPDFTeX\end{CJK*}\fi")
@@ -783,6 +798,14 @@ def _export(row: dict, mode: Literal["safe", "raw"]) -> dict:
     return {"status": "ok", "filename_stem": stem, "main_tex": "\n".join(parts) + "\n",
             "references_bib": _safe_bibtex(row["bibtex"]) if mode == "safe" else row["bibtex"],
             "mode": mode, "revision": row["revision"]}
+
+
+def project_manuscript(project_id: str, manuscript_id: str, revision: int) -> dict:
+    row = _get(_read(_path()), manuscript_id)
+    if row["project_id"] != project_id:
+        raise HTTPException(404, "手稿不属于该课题")
+    _check_revision(row, revision)
+    return row
 
 
 def register_paper_studio_routes(app: FastAPI, *, llm_factory=None) -> None:

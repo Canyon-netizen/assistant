@@ -7,6 +7,7 @@ import re
 import sqlite3
 from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 
 from core.directions import ARXIV_CATEGORY_WHITELIST, validate_body
@@ -14,6 +15,7 @@ from core.paths import data_path
 from core.pull_state import current_db_path, same_db
 from db import connect
 from mcp_server.state import connect_state
+from reading import literature_expand as literature
 from reading.evidence import _NUMBERS, extract_numbers, number_key, workflow_caller
 from reading.matrix import has_model_environment, open_papers_db
 from reading.literature_expand import Library, _same_paper, ingest_candidates, refresh_ingested
@@ -246,6 +248,33 @@ def discovery_caller(enabled, caller, state, client_factory, run_id, actor):
 
         client_factory = _desktop_model
     return workflow_caller(enabled, caller, state, client_factory, run_id, actor)
+
+
+class DiscoveryCancelledError(RuntimeError):
+    """科研发现任务已取消。"""
+
+
+def check_cancelled(cancel_event):
+    if cancel_event is not None and cancel_event.is_set():
+        raise DiscoveryCancelledError()
+
+
+def cancellable_search(cancel_event, http_get, arxiv_runner):
+    """在每个公开检索请求之前检查取消信号。"""
+    if cancel_event is None:
+        return http_get, arxiv_runner
+
+    def wrap(request):
+        def send(*args, **kwargs):
+            check_cancelled(cancel_event)
+            return request(*args, **kwargs)
+        return send
+
+    return (
+        wrap(http_get or literature._http_get),
+        wrap(arxiv_runner or partial(literature.arxiv_search.run, timeout=8, retries=0,
+                                     auto_zh=False, auto_zh_llm=False)),
+    )
 
 
 def add_db_flags(parser):

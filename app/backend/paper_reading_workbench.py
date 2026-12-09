@@ -3,16 +3,19 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-from app.backend import library, paper_pdf, reading_citations
+from app.backend import library, paper_pdf, project_paper_notes, project_paper_sessions, reading_citations
+from app.backend.project_papers import PaperShelfStore
+from app.backend.research_projects import ProjectConflict, ProjectStorageError
 from app.backend.security import require_local_origin
 from core.paper_ids import normalize_paper_id
 from core.paths import data_path
@@ -25,13 +28,54 @@ class PaperSelection(BaseModel):
     paper_id: str = Field(min_length=1, max_length=300)
 
 
-class NoteWrite(PaperSelection):
+class ScopedPaperSelection(PaperSelection):
+    project_id: str | None = Field(default=None, max_length=64)
+
+
+class ProjectReadingSelection(PaperSelection):
+    project_id: str = Field(min_length=1, max_length=64)
+
+
+class NoteContent(PaperSelection):
     kind: Literal['four-part', 'deep-dive']
     content: str = Field(min_length=1, max_length=12000)
+
+
+class NoteWrite(NoteContent):
     base_created_at: str | None = Field(max_length=100)
 
 
-class ClaimCheck(PaperSelection):
+class IndexedSource(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    kind: Literal['indexed']
+    section: str | None = Field(default=None, max_length=300)
+    sha256: str = Field(pattern=r'^[0-9a-f]{64}$')
+
+
+class AbstractSource(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    kind: Literal['abstract']
+    sha256: str = Field(pattern=r'^[0-9a-f]{64}$')
+
+
+class PdfSource(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    kind: Literal['pdf']
+    page: int = Field(strict=True, ge=1, le=paper_pdf.MAX_PAGES)
+    sha256: str = Field(pattern=r'^[0-9a-f]{64}$')
+
+
+ProjectNoteSource = Annotated[IndexedSource | AbstractSource | PdfSource, Field(discriminator='kind')]
+_NOTE_SOURCE = TypeAdapter(ProjectNoteSource)
+
+
+class ProjectNoteWrite(NoteContent):
+    project_id: str = Field(min_length=1, max_length=64)
+    base_version: int | None = Field(strict=True, ge=1, le=2**53-1)
+    source: ProjectNoteSource | None = None
+
+
+class ClaimCheck(ScopedPaperSelection):
     claim: str = Field(min_length=1, max_length=2000)
     quotation: str = Field(min_length=8, max_length=800)
     section: str | None = Field(default=None, max_length=300)
@@ -39,16 +83,40 @@ class ClaimCheck(PaperSelection):
     review_support: bool = False
 
 
-def _paper(paper_id: str) -> dict:
+@contextmanager
+def _project_errors():
     try:
-        key = normalize_paper_id(paper_id)
+        yield
+    except ProjectConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(404, str(exc.args[0])) from exc
+    except (sqlite3.Error, ProjectStorageError, OSError) as exc:
+        raise HTTPException(503, 'Project reading storage is unavailable') from exc
     except ValueError as exc:
-        raise HTTPException(422, 'Invalid paper ID') from exc
+        raise HTTPException(422, str(exc)) from exc
+
+
+def _require_project_paper(project_id, paper_id, *, write=False):
+    shelf = PaperShelfStore()
+    with _project_errors(), shelf.connection() as conn:
+        conn.execute('BEGIN')
+        shelf.reading_member(conn, project_id, paper_id, write=write)
+
+
+def _paper(paper_id: str, *, exact=False) -> dict:
+    candidates = (paper_id,)
+    if not exact:
+        try:
+            key = normalize_paper_id(paper_id)
+        except ValueError as exc:
+            raise HTTPException(422, 'Invalid paper ID') from exc
+        candidates = (paper_id, key, 'arxiv:' + key)
     database = Path(library.db_path()).resolve().as_uri() + '?mode=ro'
     try:
         with closing(sqlite3.connect(database, uri=True, timeout=2)) as connection:
             connection.row_factory = sqlite3.Row
-            for candidate in dict.fromkeys((paper_id, key, 'arxiv:' + key)):
+            for candidate in dict.fromkeys(candidates):
                 row = connection.execute('SELECT * FROM papers WHERE id=?', (candidate,)).fetchone()
                 if row is not None:
                     return dict(row)
@@ -57,19 +125,59 @@ def _paper(paper_id: str) -> dict:
     raise HTTPException(404, 'Paper not found')
 
 
-def get_fulltext(paper_id: str, section: str | None = Query(default=None, max_length=300)) -> dict:
+def _reading_paper(paper_id, project_id):
+    if project_id is None:
+        return _paper(paper_id)
+    _require_project_paper(project_id, paper_id)
+    return _paper(paper_id, exact=True)
+
+
+def _text_hash(text):
+    return sha256(text.encode('utf-8')).hexdigest()
+
+
+def get_fulltext(
+    paper_id: str,
+    section: Annotated[str | None, Query(max_length=300)] = None,
+    project_id: Annotated[str | None, Query(max_length=64)] = None,
+) -> dict:
     """Return browser-safe indexed text and its available sections."""
-    paper = _paper(paper_id)
-    full = library.get_fulltext(paper['id'], section)
-    if not isinstance(full, dict) or full.get('status') != 'ok':
-        return {'status': 'unavailable', 'paper_id': paper['id'], 'text': '', 'sections': []}
-    return {key: full[key] for key in ('status', 'paper_id', 'text', 'source', 'sections',
-                                      'section', 'section_missing', 'truncated') if key in full}
+    if project_id is None:
+        return _indexed_view(_paper(paper_id), section)
+    _require_project_paper(project_id, paper_id)
+    try:
+        paper = _paper(paper_id, exact=True)
+    except HTTPException as exc:
+        if exc.status_code not in (404, 503):
+            raise
+        reason = 'paper_missing' if exc.status_code == 404 else 'library_unavailable'
+        return dict(library.public_fulltext(None, paper_id), reason=reason)
+    return _indexed_view(paper, section, include_refs=True)
 
 
-def get_pdf_page(paper_id: str, page: int = Query(default=1, ge=1, le=paper_pdf.MAX_PAGES)) -> dict:
+def _indexed_view(paper, section, *, include_refs=False):
+    result = library.public_fulltext(library.get_fulltext(paper['id'], section), paper['id'])
+    if include_refs:
+        abstract = (paper.get('abstract') or '').strip()
+        result['abstract'] = abstract
+        if abstract:
+            result['abstract_ref'] = {'kind': 'abstract', 'sha256': _text_hash(abstract)}
+        if result['text'] and not result.get('section_missing'):
+            result['text_ref'] = {'kind': 'indexed', 'section': (section or '').strip() or None,
+                                  'sha256': _text_hash(result['text'])}
+    return result
+
+
+def get_pdf_page(
+    paper_id: str,
+    page: Annotated[int, Query(ge=1, le=paper_pdf.MAX_PAGES)] = 1,
+    project_id: Annotated[str | None, Query(max_length=64)] = None,
+) -> dict:
     """Return a bounded page excerpt from a verified local or cached PDF."""
-    paper = _paper(paper_id)
+    return _pdf_page(_reading_paper(paper_id, project_id), page)
+
+
+def _pdf_page(paper, page):
     data, identity = paper_pdf.resolve_pdf(paper, allow_fetch=False)
     if data is None:
         return {'status': 'unavailable', 'reason': identity['reason']}
@@ -88,10 +196,7 @@ def get_pdf_page(paper_id: str, page: int = Query(default=1, ge=1, le=paper_pdf.
         return {'status': 'unavailable', 'reason': 'pdf_load_unavailable'}
 
 
-def save_note(body: NoteWrite) -> dict:
-    """Append a note only if the version that the editor read is current."""
-    paper = _paper(body.paper_id)
-    key = normalize_paper_id(paper['id'])
+def _note_content(body):
     content = body.content.strip()
     if not content:
         raise HTTPException(422, 'Note text is required')
@@ -102,6 +207,14 @@ def save_note(body: NoteWrite) -> dict:
             raise HTTPException(422, 'Invalid structured note') from exc
         if not isinstance(fields, dict) or any(not isinstance(fields.get(field), str) for field in four_part.REQUIRED):
             raise HTTPException(422, 'Structured note fields must be text')
+    return content
+
+
+def save_note(body: NoteWrite) -> dict:
+    """Append a note only if the version that the editor read is current."""
+    paper = _paper(body.paper_id)
+    key = normalize_paper_id(paper['id'])
+    content = _note_content(body)
     created_at = datetime.now(timezone.utc).isoformat()
     try:
         with closing(connect_state()) as connection:
@@ -118,6 +231,62 @@ def save_note(body: NoteWrite) -> dict:
     return {'status': 'ok', 'paper_id': key, 'kind': body.kind, 'created_at': created_at}
 
 
+def reserve_project_session(body: ProjectReadingSelection) -> dict:
+    with _project_errors():
+        return project_paper_sessions.reserve(body.project_id, body.paper_id)
+
+
+def read_project_notes(project_id: str, paper_id: str) -> dict:
+    with _project_errors():
+        return project_paper_notes.get_notes(project_id, paper_id)
+
+
+def read_project_note_version(
+    project_id: str, paper_id: str, kind: Literal['four-part', 'deep-dive'],
+    version: Annotated[int, Query(ge=1, le=2**53-1)],
+) -> dict:
+    with _project_errors():
+        return project_paper_notes.get_version(project_id, paper_id, kind, version)
+
+
+def _confirmed_source(paper_id, source):
+    if source is None:
+        return None
+    try:
+        paper = _paper(paper_id, exact=True)
+        if source.kind == 'pdf':
+            page = _pdf_page(paper, source.page)
+            current = ({'kind': 'pdf', 'page': source.page, 'sha256': page['source_sha256']}
+                       if page.get('text', '').strip() else None)
+        elif source.kind == 'abstract':
+            abstract = (paper.get('abstract') or '').strip()
+            current = {'kind': 'abstract', 'sha256': _text_hash(abstract)} if abstract else None
+        else:
+            full = _indexed_view(paper, source.section, include_refs=True)
+            current = full.get('text_ref')
+    except HTTPException as exc:
+        if exc.status_code not in (404, 503):
+            raise
+        current = None
+    if current != source.model_dump():
+        raise HTTPException(412, 'Saved source cannot be verified. Reopen or remove the source.')
+    return current
+
+
+def confirm_saved_project_note_source(paper_id, source):
+    return _confirmed_source(paper_id, _NOTE_SOURCE.validate_python(source))
+
+
+def save_project_note(body: ProjectNoteWrite) -> dict:
+    _require_project_paper(body.project_id, body.paper_id, write=True)
+    content = _note_content(body)
+    source = _confirmed_source(body.paper_id, body.source)
+    with _project_errors():
+        return project_paper_notes.save_note(
+            body.project_id, body.paper_id, body.kind, content, body.base_version, source,
+        )
+
+
 def _configured_model():
     from app.backend.chat import build_llm_client
     from app.backend.config import config
@@ -132,12 +301,12 @@ def _configured_model():
     return client
 
 
-def generate_note(body: PaperSelection) -> dict:
+def generate_note(body: ScopedPaperSelection) -> dict:
     """Draft a structured note from the indexed paper or its abstract."""
     from reading.llm import Caller
 
-    paper = _paper(body.paper_id)
-    full = get_fulltext(paper['id'], None)
+    paper = _reading_paper(body.paper_id, body.project_id)
+    full = _indexed_view(paper, None, include_refs=body.project_id is not None)
     text = full['text'] or (paper.get('abstract') or '').strip()
     if not text:
         raise HTTPException(422, 'Paper has no full text or abstract')
@@ -147,7 +316,10 @@ def generate_note(body: PaperSelection) -> dict:
         fields = four_part.make(caller, paper, text)
     except Exception as exc:
         raise HTTPException(502, 'Unable to generate a complete reading note') from exc
-    return {'status': 'ok', 'content': fields, 'source': 'fulltext' if full['text'] else 'abstract'}
+    result = {'status': 'ok', 'content': fields, 'source': 'fulltext' if full['text'] else 'abstract'}
+    if body.project_id is not None:
+        result['source_ref'] = full.get('text_ref' if full['text'] else 'abstract_ref')
+    return result
 
 
 def check_claim(body: ClaimCheck) -> dict:
@@ -159,9 +331,9 @@ def check_claim(body: ClaimCheck) -> dict:
     if not body.claim.strip() or len(body.quotation.strip()) < 8:
         raise HTTPException(422, 'Enter a claim and at least eight characters of quoted evidence')
     if body.page is None:
-        source = get_fulltext(body.paper_id, body.section)
+        source = get_fulltext(body.paper_id, body.section, body.project_id)
     else:
-        source = get_pdf_page(body.paper_id, body.page)
+        source = get_pdf_page(body.paper_id, body.page, body.project_id)
     text = source.get('text', '')
     result = {'status': 'ok', 'location': 'not_found', 'verdict': 'unknown',
               'paper_id': body.paper_id, 'page': body.page, 'section': body.section,
@@ -198,6 +370,9 @@ def register_workbench_reading_routes(app, get_notes):
     app.add_api_route('/api/paper-reading/fulltext', get_fulltext, methods=['GET'])
     app.add_api_route('/api/paper-reading/pdf-page', get_pdf_page, methods=['GET'])
     app.add_api_route('/api/paper-reading/notes', get_notes, methods=['GET'])
-    for suffix, action in (('notes', save_note), ('notes/generate', generate_note), ('claims/check', check_claim)):
+    app.add_api_route('/api/paper-reading/project-notes', read_project_notes, methods=['GET'])
+    app.add_api_route('/api/paper-reading/project-note-version', read_project_note_version, methods=['GET'])
+    for suffix, action in (('notes', save_note), ('notes/generate', generate_note), ('claims/check', check_claim),
+                           ('project-notes', save_project_note), ('project-session', reserve_project_session)):
         app.add_api_route('/api/paper-reading/' + suffix, action, methods=['POST'],
                           dependencies=[Depends(require_local_origin)])

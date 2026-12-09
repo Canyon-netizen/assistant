@@ -139,3 +139,156 @@ def test_workbench_pdf_is_local_only(setup, monkeypatch):
     route = '/api/paper-reading/pdf-page?paper_id=p'
     assert client.get(route).json() == {'status': 'unavailable', 'reason': 'pdf_unavailable_offline'}
     assert client.get(route + '&page=81').status_code == 422
+
+
+PROJECT_NOTES = '/api/paper-reading/project-notes'
+PROJECT_VERSION = '/api/paper-reading/project-note-version'
+FULLTEXT = '/api/paper-reading/fulltext'
+PAPER = 'hep-th/9901001v2'
+PROJ_A, PROJ_B = 'a' * 32, 'b' * 32
+ABSTRACT = 'The study describes a fixed evaluation protocol.'
+METHODS = 'The measurements were repeated three times before aggregation.'
+
+
+@pytest.fixture
+def project_reading(setup, monkeypatch):
+    from app.backend.project_papers import PaperShelfStore
+    from app.backend.research_projects import ProjectStore
+    from db import connect
+
+    client, root = setup
+    database = root / 'active-library.db'
+    monkeypatch.setenv('PAPERS_DB', str(database))
+    with closing(connect(str(database))) as conn, conn:
+        conn.execute('INSERT INTO papers (id,title,abstract) VALUES (?,?,?)',
+                     (PAPER, 'A shared paper', ABSTRACT))
+        conn.execute('INSERT INTO chunks (paper_id,seq,section,text) VALUES (?,?,?,?)',
+                     (PAPER, 0, 'Methods', METHODS))
+    with closing(connect_state(root / 'assistant_state.db')) as conn:
+        add_note(conn, PAPER, 'deep-dive', 'Legacy note')
+    for pid, rid in ((PROJ_A, '1' * 32), (PROJ_B, '2' * 32)):
+        ProjectStore().create({'request_id': pid, 'title': 'Project ' + pid[0], 'objective': 'Compare methods'})
+        PaperShelfStore().change(pid, {'request_id': rid, 'revision': 1, 'action': 'add', 'paper_id': PAPER})
+    return client, database
+
+
+def test_project_reading_shares_exact_evidence_with_mcp_and_keeps_independent_versions(project_reading):
+    from mcp_server.server import Service
+
+    client, database = project_reading
+    scope = {'project_id': PROJ_A, 'paper_id': PAPER}
+    other = dict(scope, project_id=PROJ_B)
+    view = client.get(FULLTEXT, params={**scope, 'section': 'Methods'}).json()
+    agent = Service(database).papers_get(PAPER, part='fulltext', section='Methods')
+    assert {key: agent[key] for key in ('paper_id', 'text', 'section', 'source')} == {
+        key: view[key] for key in ('paper_id', 'text', 'section', 'source')
+    }
+    assert view['text'] == METHODS and agent['untrusted_text']
+    assert 'source_path' not in view and 'source_path' not in agent
+    assert client.get(FULLTEXT, params=dict(scope, paper_id='arxiv:' + PAPER)).status_code == 404
+    assert client.get(PROJECT_NOTES, params=scope).json()['notes'] == []
+
+    first = dict(scope, kind='deep-dive', content='My evidence', base_version=None, source=view['text_ref'])
+    assert client.post(PROJECT_NOTES, json=first, headers={'Origin': 'https://example.com'}).status_code == 403
+    assert client.post(PROJECT_NOTES, json=dict(first, source={'kind': 'abstract', 'sha256': '0'*64})).status_code == 412
+    saved = client.post(PROJECT_NOTES, json=first)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()['version'] == 1 and saved.json()['source'] == view['text_ref']
+    assert client.get(PROJECT_NOTES, params=other).json()['notes'] == []
+    assert client.get(PROJECT_VERSION, params=dict(other, kind='deep-dive', version=1)).status_code == 404
+    unrelated = client.post(PROJECT_NOTES, json=dict(first, **other, content='Other project'))
+    assert unrelated.status_code == 200 and unrelated.json()['version'] == 1
+    assert client.get('/api/paper-reading/notes', params={'paper_id': PAPER}).json()['notes'][0]['content'] == 'Legacy note'
+
+    opened = client.get(FULLTEXT, params=dict(scope, section=view['text_ref']['section'])).json()
+    assert opened['text_ref'] == saved.json()['source']
+    with closing(sqlite3.connect(database)) as conn, conn:
+        conn.execute("UPDATE chunks SET text='Replacement methods text for this paper.'")
+    assert client.post(PROJECT_NOTES, json=dict(first, base_version=1, content='Draft with old source')).status_code == 412
+    assert client.get(PROJECT_VERSION, params=dict(scope, kind='deep-dive', version=1)).json() == saved.json()
+
+
+def test_project_note_conflict_history_abstract_and_offline_reopen(project_reading):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.backend.research_projects import ProjectStore
+    from mcp_server.server import Service
+
+    client, database = project_reading
+    scope = {'project_id': PROJ_A, 'paper_id': PAPER}
+    with closing(sqlite3.connect(database)) as conn, conn:
+        conn.execute('DELETE FROM chunks WHERE paper_id=?', (PAPER,))
+    view = client.get(FULLTEXT, params=scope).json()
+    agent = Service().papers_get(PAPER, part='fulltext')
+    assert view['status'] == agent['status'] == 'unavailable'
+    assert view['abstract'] == agent['abstract'] == ABSTRACT
+    draft = dict(scope, kind='deep-dive', content='Abstract insight', source=view['abstract_ref'], base_version=None)
+    saved = client.post(PROJECT_NOTES, json=draft).json()
+    assert saved['version'] == 1
+
+    def write(content):
+        return client.post(PROJECT_NOTES, json=dict(draft, content=content, base_version=1))
+
+    with ThreadPoolExecutor(2) as pool:
+        attempts = list(pool.map(write, ('Edit from window A', 'Edit from window B')))
+    assert sorted(attempt.status_code for attempt in attempts) == [200, 409]
+    latest = next(attempt.json() for attempt in attempts if attempt.status_code == 200)
+    assert latest['version'] == 2
+    assert client.get(PROJECT_NOTES, params=scope).json()['notes'] == [latest]
+    database.rename(database.with_suffix('.offline'))
+    assert client.get(FULLTEXT, params=scope).json()['reason'] == 'library_unavailable'
+    assert client.get(PROJECT_VERSION, params=dict(scope, kind='deep-dive', version=1)).json() == saved
+    assert client.get(PROJECT_NOTES, params=scope).json()['notes'] == [latest]
+    assert client.post(PROJECT_NOTES, json=dict(draft, content='Offline hand-written note',
+                                               base_version=2, source=None)).json()['version'] == 3
+
+    projects = ProjectStore()
+    projects.update(PROJ_A, {'revision': 2, 'status': 'archived'})
+    assert client.get(PROJECT_NOTES, params=scope).json()['read_only']
+    assert client.post(PROJECT_NOTES, json=dict(draft, source=None, base_version=3)).status_code == 409
+    projects.delete(PROJ_A, expected_revision=3)
+    with closing(sqlite3.connect(projects.path)) as conn:
+        assert conn.execute('SELECT COUNT(*) FROM project_paper_notes').fetchone()[0] == 0
+
+
+def test_project_session_reservation_retry_and_agent_note_scope(project_reading):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.backend.research_projects import ProjectStore
+    from mcp_server.server import Service
+
+    session_route = '/api/paper-reading/project-session'
+    client, database = project_reading
+    alpha = {'project_id': PROJ_A, 'paper_id': PAPER}
+    beta = dict(alpha, project_id=PROJ_B)
+    assert client.post(session_route, json=alpha, headers={'Origin': 'https://example.com'}).status_code == 403
+    assert client.post(session_route, json=dict(alpha, paper_id='arxiv:' + PAPER)).status_code == 404
+
+    def reserve():
+        response = client.post(session_route, json=alpha)
+        assert response.status_code == 200
+        return response.json()
+
+    with ThreadPoolExecutor(2) as workers:
+        first, second = [future.result() for future in (workers.submit(reserve), workers.submit(reserve))]
+    assert first == second == reserve()
+    assert first['project_id'] == PROJ_A and first['paper_id'] == PAPER
+    assert first['session_id'].startswith('session-')
+    assert client.post(session_route, json=beta).json()['session_id'] != first['session_id']
+
+    draft = dict(alpha, kind='deep-dive', content='A note for the Alpha session', base_version=None)
+    saved = client.post(PROJECT_NOTES, json=draft).json()
+    service = Service()
+    assert service.notes_get(PAPER)['notes'][0]['content'] == 'Legacy note'
+    database.rename(database.with_suffix('.offline'))
+    alpha_notes = service.notes_get(PAPER, project_id=PROJ_A)
+    assert alpha_notes['notes'] == [saved] and alpha_notes['untrusted_text']
+    assert service.notes_get(PAPER, project_id=PROJ_B)['notes'] == []
+    assert not database.exists()
+    projects = ProjectStore()
+    projects.update(PROJ_A, {'revision': 2, 'status': 'archived'})
+    assert client.post(session_route, json=alpha).status_code == 409
+    projects.delete(PROJ_A, expected_revision=3)
+    with closing(sqlite3.connect(projects.path)) as conn:
+        rows = conn.execute('SELECT project_id FROM project_paper_sessions').fetchall()
+        assert rows == [(PROJ_B,)]

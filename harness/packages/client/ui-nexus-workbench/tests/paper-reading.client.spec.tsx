@@ -75,4 +75,78 @@ describe('paper reading panel', () => {
     expect(await view.findByDisplayValue('Saved summary')).toBeTruthy()
     expect(view.queryByRole('alert')).toBeNull()
   })
+
+  it('keeps a conflicting project draft while loading the current version and reopens its abstract reference', async () => {
+    const projectId = 'a'.repeat(32)
+    const abstract = 'The abstract describes the evaluation.'
+    const source = { kind: 'abstract', sha256: 'a'.repeat(64) }
+    const first = { kind: 'deep-dive', content: 'Previous version', created_at: 'first', version: 1, source }
+    const second = { ...first, content: 'Other window saved this', created_at: 'second', version: 2 }
+    let latest = first
+    const writes: object[] = []
+    const fetcher = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(input, 'http://localhost')
+      if (init?.method === 'POST') {
+        const payload = JSON.parse(String(init.body))
+        expect(payload).toMatchObject({ project_id: projectId, paper_id: 'hep-th/9901001v2', source })
+        writes.push(payload)
+        if (payload.base_version !== latest.version) return reply({ detail: 'Stale version' }, 409)
+        latest = { ...latest, content: payload.content, version: latest.version + 1 }
+        return reply(latest)
+      }
+      expect(url.searchParams.get('project_id')).toBe(projectId)
+      if (url.pathname.endsWith('/fulltext')) {
+        return reply({ status: 'unavailable', text: '', sections: [], abstract, abstract_ref: source })
+      }
+      if (url.pathname.endsWith('/project-note-version')) {
+        expect(url.searchParams.get('version')).toBe('1')
+        return reply(first)
+      }
+      expect(url.pathname.endsWith('/project-notes')).toBe(true)
+      return reply({ status: 'ok', notes: [latest] })
+    })
+    const view = render(<PaperReadingPanel fetcher={fetcher} paperId="hep-th/9901001v2" projectId={projectId} t={t} />)
+    fireEvent.click(view.getByRole('button', { name: en['reading.notes'] }))
+    fireEvent.change(await view.findByLabelText('Note type'), { target: { value: 'deep-dive' } })
+    expect(view.getByDisplayValue(first.content)).toBeTruthy()
+    fireEvent.change(view.getByLabelText('Reading notes'), { target: { value: 'My unsaved edit' } })
+    latest = second
+    fireEvent.click(view.getByRole('button', { name: en['reading.save'] }))
+    expect((await view.findByRole('alert')).textContent).toBe(en['reading.projectNoteConflict'])
+    fireEvent.click(view.getByRole('button', { name: en['reading.reloadKeepDraft'] }))
+    expect(await view.findByText(second.content)).toBeTruthy()
+    expect(view.getByDisplayValue('My unsaved edit')).toBeTruthy()
+
+    fireEvent.click(view.getByRole('button', { name: en['reading.olderVersion'] }))
+    expect(await view.findByText(first.content)).toBeTruthy()
+    const history = view.getByRole('region', { name: en['reading.savedVersions'] })
+    const sourceButton = [...history.querySelectorAll('button')].find(button =>
+      button.textContent === en['reading.openSource'])
+    expect(sourceButton).toBeTruthy()
+    fireEvent.click(sourceButton!)
+    expect(await view.findByText(abstract)).toBeTruthy()
+    expect(view.getByText(en['reading.abstractOnly'])).toBeTruthy()
+
+    fireEvent.click(view.getByRole('button', { name: en['reading.notes'] }))
+    expect(view.getByDisplayValue('My unsaved edit')).toBeTruthy()
+    fireEvent.click(view.getByRole('button', { name: en['reading.save'] }))
+    expect(await view.findByText(en['reading.saved'])).toBeTruthy()
+    expect(writes).toMatchObject([{ base_version: 1 }, { base_version: 2, content: 'My unsaved edit' }])
+  })
+
+  it('opens Agent reading only with an explicit project and exact paper identity', async () => {
+    const projectId = 'a'.repeat(32)
+    const paperId = 'hep-th/9901001v2'
+    const fetcher = vi.fn()
+    const open = vi.fn(async () => {})
+    const view = render(<PaperReadingPanel fetcher={fetcher} paperId={paperId} projectId={projectId}
+      onOpenReadingSession={open} t={t} />)
+    fireEvent.click(view.getByRole('button', { name: en['reading.agent'] }))
+    await waitFor(() => expect(open).toHaveBeenCalledWith({
+      fetcher, projectId, paperId, prompt: en['reading.agentPrompt'],
+    }))
+    expect(fetcher).not.toHaveBeenCalled()
+    view.rerender(<PaperReadingPanel fetcher={fetcher} paperId={paperId} onOpenReadingSession={open} t={t} />)
+    expect(view.queryByRole('button', { name: en['reading.agent'] })).toBeNull()
+  })
 })

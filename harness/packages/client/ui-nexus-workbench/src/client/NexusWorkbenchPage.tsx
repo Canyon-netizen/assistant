@@ -49,6 +49,7 @@ import { ImBotTab } from './tabs/ImBotTab.tsx'
 import { ModelSkillsTab } from './tabs/ModelSkillsTab.tsx'
 import { OrchestrationTab } from './tabs/OrchestrationTab.tsx'
 import { PaperReadingPanel } from './tabs/PaperReadingPanel.tsx'
+import type { OpenProjectReadingSession } from './project-reading-session.ts'
 import { ProjectsTab } from './tabs/ProjectsTab.tsx'
 import { ResearchRadarTab } from './tabs/ResearchRadarTab.tsx'
 import { StudioTab } from './tabs/StudioTab.tsx'
@@ -56,6 +57,7 @@ import css from './NexusWorkbenchPage.module.css'
 
 export interface NexusWorkbenchInjected {
   readonly onStartChat: (prompt: string) => void
+  readonly onOpenReadingSession?: OpenProjectReadingSession | undefined
   readonly fetcher?: Fetcher
 }
 
@@ -107,7 +109,7 @@ function formatResetTime(iso: string | null | undefined): string {
   return date.toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
 
-export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWorkbenchPageProps) {
+export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher = fetch, t }: NexusWorkbenchPageProps) {
   const [tab, setTab] = useState<WorkbenchTab>('papers')
   const [taskFocus, setTaskFocus] = useState<ProjectTaskFocus | null>(null)
   const [supportOpen, setSupportOpen] = useState(false)
@@ -493,7 +495,10 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
           setTab('projects')
         }} />}
 
-        {tab === 'projects' && <ProjectsTab fetcher={fetcher} onStartChat={onStartChat} taskFocus={taskFocus} t={t} />}
+        {tab === 'projects' && (
+          <ProjectsTab fetcher={fetcher} onStartChat={onStartChat} taskFocus={taskFocus}
+            onOpenReadingSession={onOpenReadingSession} t={t} />
+        )}
 
         {tab === 'ideas' && <IdeasTab fetcher={fetcher} onStartChat={onStartChat} t={t} />}
 

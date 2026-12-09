@@ -10,9 +10,11 @@ import {
   type Fetcher,
 } from '../api.ts'
 import { TabLoadNotice } from '../TabLoadNotice.tsx'
+import type { OpenProjectReadingSession } from '../project-reading-session.ts'
 import type { ProjectTaskFocus } from '../project-tasks-api.ts'
 import { ProjectRuntimePanel } from './ProjectRuntimePanel.tsx'
 import { ProjectTasksPanel } from './ProjectTasksPanel.tsx'
+import { ProjectExperimentPanel } from './ProjectExperimentPanel.tsx'
 import { ProjectPaperShelfPanel } from './ProjectPaperShelfPanel.tsx'
 import css from '../NexusWorkbenchPage.module.css'
 
@@ -20,6 +22,7 @@ export interface ProjectsTabProps {
   readonly fetcher: Fetcher
   readonly taskFocus?: ProjectTaskFocus | null
   readonly onStartChat: (prompt: string) => void
+  readonly onOpenReadingSession?: OpenProjectReadingSession | undefined
   readonly t: PropsLocale<'nexus.workbench'>['t']
 }
 
@@ -34,12 +37,13 @@ const DEFAULT_STAGES = [
   'framing',
 ] as const
 
-export function ProjectsTab({ fetcher, onStartChat, taskFocus, t }: ProjectsTabProps) {
+export function ProjectsTab({ fetcher, onStartChat, taskFocus, onOpenReadingSession, t }: ProjectsTabProps) {
   const [projects, setProjects] = useState<readonly NexusResearchProjectItem[]>([])
   const [stages, setStages] = useState<readonly string[]>(DEFAULT_STAGES)
   const [title, setTitle] = useState('')
   const [stage, setStage] = useState('literature')
   const [objective, setObjective] = useState('')
+  const [openExperiments, setOpenExperiments] = useState<string | null>(null)
   const [loadStatus, setLoadStatus] = useState<'loading' | 'loaded' | 'failed'>('loading')
   const [openShelf, setOpenShelf] = useState<string | null>(null)
   const [openTasks, setOpenTasks] = useState<string | null>(taskFocus?.projectId ?? null)
@@ -129,6 +133,10 @@ export function ProjectsTab({ fetcher, onStartChat, taskFocus, t }: ProjectsTabP
                 {proj.objective && <p className={css.excerpt}>{proj.objective}</p>}
               </div>
               <div className={css.cardActions}>
+                <button type="button" className={css.btn} aria-expanded={openExperiments === proj.id}
+                  onClick={() => setOpenExperiments(previous => previous === proj.id ? null : proj.id)}>
+                  {t('experiment.title')}
+                </button>
                 <button
                   type="button"
                   className={css.btn}
@@ -180,10 +188,12 @@ export function ProjectsTab({ fetcher, onStartChat, taskFocus, t }: ProjectsTabP
             {openRuntime === proj.id && (
               <ProjectRuntimePanel key={proj.id} projectId={proj.id} fetcher={fetcher} t={t} />
             )}
+            {openExperiments === proj.id && <ProjectExperimentPanel projectId={proj.id} fetcher={fetcher} t={t} />}
             {openShelf === proj.id && (
               <ProjectPaperShelfPanel
                 id={'project-paper-shelf-' + proj.id}
                 projectId={proj.id}
+                onOpenReadingSession={onOpenReadingSession}
                 fetcher={fetcher}
                 t={t}
               />
