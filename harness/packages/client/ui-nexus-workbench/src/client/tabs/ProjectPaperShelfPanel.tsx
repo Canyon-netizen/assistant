@@ -6,6 +6,7 @@ import {
   type CollectProjectPaperRequest, type ProjectPaperSearch, type ProjectPaperShelf,
 } from '../project-papers-api.ts'
 import { TabLoadNotice } from '../TabLoadNotice.tsx'
+import { PaperReadingPanel } from './PaperReadingPanel.tsx'
 import { ProjectPaperExcerptsPanel } from './ProjectPaperExcerptsPanel.tsx'
 import css from '../NexusWorkbenchPage.module.css'
 
@@ -28,6 +29,7 @@ export function ProjectPaperShelfPanel({ id, projectId, fetcher, t }: Props) {
   const [search, setSearch] = useState<SearchState>({ state: 'idle' })
   const [save, setSave] = useState<SaveState>('idle')
   const [openPaper, setOpenPaper] = useState<string | null>(null)
+  const [readingPaper, setReadingPaper] = useState<string | null>(null)
   const lifetime = useRef<AbortController | null>(null)
   const searchRequest = useRef<AbortController | null>(null)
   const saving = useRef(false)
@@ -133,6 +135,7 @@ export function ProjectPaperShelfPanel({ id, projectId, fetcher, t }: Props) {
             const canRead = shelf?.project_status === 'active' &&
               (item.paper_state === 'available' || item.paper_state === 'changed')
             const open = canRead && openPaper === item.paper_id
+            const reading = readingPaper === item.paper_id
             return (
               <li key={item.paper_id}>
                 <div className={css.projectPaperResult}>
@@ -143,15 +146,26 @@ export function ProjectPaperShelfPanel({ id, projectId, fetcher, t }: Props) {
                       {item.paper_state !== 'available' && <> · {t(`shelf.source.${item.paper_state}`)}</>}
                     </div>
                   </div>
-                  {canRead && (
-                    <button className={css.btn} type="button" aria-expanded={open}
-                      aria-controls={open ? id + '-excerpts' : undefined}
-                      onClick={() => setOpenPaper(open ? null : item.paper_id)}>
-                      {t('excerpts.open')}
+                  <div className={css.cardActions}>
+                    {canRead && (
+                      <button className={css.btn} type="button" aria-expanded={open}
+                        aria-controls={open ? id + '-excerpts' : undefined}
+                        onClick={() => setOpenPaper(open ? null : item.paper_id)}>
+                        {t('excerpts.open')}
+                      </button>
+                    )}
+                    <button className={css.btn} type="button" aria-expanded={reading}
+                      aria-controls={reading ? id + '-reading' : undefined}
+                      onClick={() => setReadingPaper(reading ? null : item.paper_id)}>
+                      {t('reading.openProject')}
                     </button>
-                  )}
+                  </div>
                 </div>
                 {item.note && <p className={css.excerpt}>{item.note}</p>}
+                {reading && (
+                  <PaperReadingPanel key={projectId} id={id + '-reading'} projectId={projectId}
+                    paperId={item.paper_id} readOnly={shelf?.project_status !== 'active'} fetcher={fetcher} t={t} />
+                )}
                 {open && (
                   <ProjectPaperExcerptsPanel id={id + '-excerpts'} projectId={projectId}
                     paperId={item.paper_id} fetcher={fetcher} t={t} />

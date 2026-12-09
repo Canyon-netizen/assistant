@@ -23,6 +23,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 
 from core.paths import data_path
+from core.pull_state import current_db_path
 from core.records import RunEvent
 from db import connect
 from indexer.search import PaperRetriever
@@ -41,7 +42,7 @@ class Service:
     """持有路径和一个检索器，不长期持有任何 SQLite 连接。"""
 
     def __init__(self, papers_db=None, state_db=None, use_vector: bool = False, router_config=None):
-        self.papers_db = str(Path(data_path("papers.db") if papers_db is None else papers_db).resolve())
+        self.papers_db = str(Path(current_db_path() if papers_db is None else papers_db).resolve())
         if not Path(self.papers_db).is_file():
             raise ValueError(f"论文库不存在：{self.papers_db}；请用 --papers-db 指向 A 的 papers.db")
         self.state_db = str(Path(data_path("assistant_state.db") if state_db is None else state_db).resolve())
@@ -120,9 +121,9 @@ class Service:
         return self._call("papers_search", query=query, k=k, cursor=cursor, detail=detail)
 
     def papers_get(self, paper_id: str, part: str = "meta", cursor: int = 0,
-                   k: int = 5) -> dict[str, Any]:
-        """读取论文元数据、摘要、正文块或笔记。"""
-        return self._call("papers_get", paper_id=paper_id, part=part, cursor=cursor, k=k)
+                   k: int = 5, section: str | None = None) -> dict[str, Any]:
+        """按实际论文 ID 读取元数据、摘要、正文块、索引全文或笔记。fulltext 可指定章节。"""
+        return self._call("papers_get", paper_id=paper_id, part=part, cursor=cursor, k=k, section=section)
 
     def papers_recommend(self, topics: list[str], k: int = 10,
                          since_days: int | None = 30) -> dict[str, Any]:
