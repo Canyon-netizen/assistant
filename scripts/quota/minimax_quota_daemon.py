@@ -96,6 +96,7 @@ CLUSTER_GROUP_SIZE = 20
 SESSION_RETAIN_FAILURES = {"quota_exhausted", "rate_limited", "cancelled"}
 LAUNCH_LOCK = Lock()
 NOTE_WRITE_LOCK = Lock()
+_KNOWLEDGE_SYNC_LOCK = Lock()
 LAST_LAUNCH = float("-inf")
 TRACKS = {
     "project_paper_deep_dive": "Project Deep-Dives",
@@ -1211,7 +1212,7 @@ class RunStore:
             ))
 
     def deliver(self, task: ResearchTask, prepared: PreparedTask, model: str, result: CallResult,
-                queue: ResearchTaskQueue, write_db: bool) -> None:
+                queue: ResearchTaskQueue, write_db: bool, *, async_sync: bool = False) -> None:
         if task.task_id in self.completed:
             return
         body = redact(result.output).replace("\r\n", "\n").replace("\r", "\n")
@@ -1235,9 +1236,9 @@ class RunStore:
             if task.note_kind:
                 note["kind"] = task.note_kind
         atomic_json(self.pending_path, dict(row=row, note=note, body=body, write_db=bool(write_db), paper_ids=list(task.paper_ids)))
-        self.recover_delivery(queue)
+        self.recover_delivery(queue, async_sync=async_sync)
 
-    def recover_delivery(self, queue: ResearchTaskQueue) -> None:
+    def recover_delivery(self, queue: ResearchTaskQueue, *, async_sync: bool = False) -> None:
         if not self.pending_path.exists():
             return
         pending = json.loads(self.pending_path.read_text(encoding="utf-8"))
@@ -1277,11 +1278,11 @@ class RunStore:
         should_sync = (
             (row["track"] == max_yield.NIGHTLY_SYNTHESIS and Path(row["path"]).name.startswith("06_"))
             or (row["track"] == max_yield.DIVERGENT_IDEATION and Path(row["path"]).name.startswith("08_"))
-            or row["track"] in (iter_research.ITERATIVE_RESEARCH_TRACK, iter_research.TRENDING_RADAR_TRACK)
+            or row["track"] == iter_research.TRENDING_RADAR_TRACK
             or (self.state.tasks_finished > 0 and self.state.tasks_finished % 40 == 0)
         )
         if should_sync:
-            _sync_quota_knowledge(queue.data_dir, self.out_dir)
+            (_sync_quota_knowledge_async if async_sync else _sync_quota_knowledge)(queue.data_dir, self.out_dir)
 
     def dashboard(self, models: tuple[str, ...]) -> None:
         state = self.state
@@ -1561,7 +1562,7 @@ class QuotaDaemon:
             return result.kind == "model_unavailable"
         if result.ok:
             assert work.prepared is not None
-            self.store.deliver(work.task, work.prepared, model, result, self.queue, not self.args.disable_db_write)
+            self.store.deliver(work.task, work.prepared, model, result, self.queue, not self.args.disable_db_write, async_sync=True)
             self.store.dashboard(self.models)
             return False
 
@@ -1942,6 +1943,19 @@ def _sync_quota_knowledge(data_dir: Path, out_dir: Path) -> None:
         quota_knowledge.sync_knowledge_index(out_dir, data_dir / "quota_knowledge.db")
     except Exception as exc:
         LOG.warning("配额知识索引同步跳过（%s）", type(exc).__name__)
+
+
+def _sync_quota_knowledge_async(data_dir: Path, out_dir: Path) -> None:
+    if not _KNOWLEDGE_SYNC_LOCK.acquire(blocking=False):
+        return
+
+    def _run() -> None:
+        try:
+            _sync_quota_knowledge(data_dir, out_dir)
+        finally:
+            _KNOWLEDGE_SYNC_LOCK.release()
+
+    Thread(target=_run, name="quota-knowledge-sync", daemon=True).start()
 
 
 def _persist_divergent_proposals(data_dir: Path, rel_path: str, title: str, body: str) -> int:
