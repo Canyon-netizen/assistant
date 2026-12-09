@@ -5,9 +5,10 @@ import { PaperReadingPanel } from '../src/client/tabs/PaperReadingPanel.tsx'
 import { en } from '../src/client/locales.ts'
 
 afterEach(cleanup)
+const t = ((key: keyof typeof en) => en[key]) as React.ComponentProps<typeof PaperReadingPanel>['t']
 
-function reply(value: object): Response {
-  return new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } })
+function reply(value: object, status = 200): Response {
+  return new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } })
 }
 
 describe('paper reading panel', () => {
@@ -27,7 +28,6 @@ describe('paper reading panel', () => {
       if (init?.method === 'POST') return reply({ created_at: 'next' })
       return reply({ status: 'ok', notes: [{ kind: 'deep-dive', content: 'Existing note', created_at: 'original' }] })
     })
-    const t = ((key: keyof typeof en) => en[key]) as React.ComponentProps<typeof PaperReadingPanel>['t']
     const view = render(<PaperReadingPanel fetcher={fetcher} paperId="hep-th/9901001v2" t={t} />)
     fireEvent.click(view.getByRole('button', { name: 'Indexed text' }))
     expect(await view.findByText(quotation)).toBeTruthy()
@@ -47,5 +47,32 @@ describe('paper reading panel', () => {
     fireEvent.click(view.getByRole('button', { name: 'Check evidence' }))
     expect(await view.findByText(/The quotation occurs once/)).toBeTruthy()
     expect(writes[1]).toMatchObject({ quotation, review_support: false, section: 'Methods' })
+  })
+
+  it.each([
+    [en['reading.generate'], en['reading.modelPaused']],
+    [en['reading.save'], en['reading.noteConflict']],
+  ])('shows the correct conflict message for %s', async (button, message) => {
+    const fetcher = vi.fn(async (_input: string | URL, init?: RequestInit) => (
+      init?.method === 'POST' ? reply({ detail: 'Conflict' }, 409) : reply({ status: 'ok', notes: [] })
+    ))
+    const view = render(<PaperReadingPanel fetcher={fetcher} paperId="hep-th/9901001v2" t={t} />)
+    fireEvent.click(view.getByRole('button', { name: en['reading.notes'] }))
+    fireEvent.click(await view.findByRole('button', { name: button }))
+    expect((await view.findByRole('alert')).textContent).toBe(message)
+  })
+
+  it('reports unavailable note history and reloads saved notes on retry', async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(reply({ status: 'unavailable', notes: [] }))
+      .mockResolvedValueOnce(reply({ status: 'ok', notes: [{
+        kind: 'four-part', content: '', created_at: 'original', content_json: { tldr: 'Saved summary' },
+      }] }))
+    const view = render(<PaperReadingPanel fetcher={fetcher} paperId="hep-th/9901001v2" t={t} />)
+    fireEvent.click(view.getByRole('button', { name: en['reading.notes'] }))
+    expect((await view.findByRole('alert')).textContent).toBe(en['reading.notesUnavailable'])
+    fireEvent.click(view.getByRole('button', { name: en['reading.reloadNotes'] }))
+    expect(await view.findByDisplayValue('Saved summary')).toBeTruthy()
+    expect(view.queryByRole('alert')).toBeNull()
   })
 })

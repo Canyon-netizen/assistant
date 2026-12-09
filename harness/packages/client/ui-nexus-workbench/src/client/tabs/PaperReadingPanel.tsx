@@ -27,6 +27,7 @@ export function PaperReadingPanel({ fetcher, paperId, t }: Props) {
   const [section, setSection] = useState('')
   const [pdf, setPdf] = useState<PdfView | null>(null)
   const [notes, setNotes] = useState<readonly ReadingNote[] | null>(null)
+  const [notesUnavailable, setNotesUnavailable] = useState(false)
   const [kind, setKind] = useState<NoteKind>('four-part')
   const [fields, setFields] = useState<Readonly<Record<string, unknown>>>({})
   const [deepDive, setDeepDive] = useState('')
@@ -36,19 +37,21 @@ export function PaperReadingPanel({ fetcher, paperId, t }: Props) {
   const [reviewSupport, setReviewSupport] = useState(false)
   const [result, setResult] = useState<ClaimResult | null>(null)
 
-  function run(operation: () => Promise<void>): void {
+  function run(operation: () => Promise<void>, conflict?: ReadingKey): void {
     setBusy(true)
     setError(null)
     setFeedback(null)
     void operation().catch((failure: unknown) => {
-      setError(failure instanceof NexusApiError && failure.status === 409 && mode === 'notes'
-        ? 'reading.noteConflict'
+      setError(conflict && failure instanceof NexusApiError && failure.status === 409
+        ? conflict
         : 'reading.failed')
     }).finally(() => setBusy(false))
   }
 
   async function readNotes(): Promise<void> {
     const response = await loadReadingNotes(fetcher, paperId)
+    setNotesUnavailable(response.status === 'unavailable')
+    if (response.status === 'unavailable') return
     setNotes(response.notes)
     setFields(response.notes.find(note => note.kind === 'four-part')?.content_json ?? {})
     setDeepDive(response.notes.find(note => note.kind === 'deep-dive')?.content ?? '')
@@ -60,7 +63,7 @@ export function PaperReadingPanel({ fetcher, paperId, t }: Props) {
     setFeedback(null)
     if (value === 'text' && !fulltext) run(async () => setFulltext(await loadReadingFulltext(fetcher, paperId, section)))
     if (value === 'pdf' && !pdf) run(async () => setPdf(await loadReadingPdf(fetcher, paperId, 1)))
-    if (value === 'notes' && !notes) run(readNotes)
+    if (value === 'notes' && (!notes || notesUnavailable)) run(readNotes)
   }
 
   function movePdf(page: number): void {
@@ -132,8 +135,9 @@ export function PaperReadingPanel({ fetcher, paperId, t }: Props) {
         </>
       )}
 
-      {mode === 'notes' && notes !== null && (
-        <form className={css.cardList} onSubmit={event => { event.preventDefault(); run(save) }}>
+      {mode === 'notes' && notesUnavailable && <p role="alert">{t('reading.notesUnavailable')}</p>}
+      {mode === 'notes' && (notes !== null || notesUnavailable) && (
+        <form className={css.cardList} onSubmit={event => { event.preventDefault(); run(save, 'reading.noteConflict') }}>
           <label>
             {t('reading.kind')}
             <select className={css.formInput} value={kind} disabled={busy} onChange={event => {
@@ -171,7 +175,7 @@ export function PaperReadingPanel({ fetcher, paperId, t }: Props) {
               const draft = await generateReadingNote(fetcher, paperId)
               setFields(draft.content)
               setFeedback(draft.source === 'abstract' ? 'reading.draftAbstract' : 'reading.draftFulltext')
-            })}>{t('reading.generate')}</button>}
+            }, 'reading.modelPaused')}>{t('reading.generate')}</button>}
           </div>
         </form>
       )}
@@ -183,7 +187,7 @@ export function PaperReadingPanel({ fetcher, paperId, t }: Props) {
           run(async () => setResult(await checkReadingClaim(fetcher, paperId, {
             claim, quotation, review_support: reviewSupport,
             ...(source === 'pdf' ? { page: pdf?.status === 'ok' ? pdf.page : 1 } : { section }),
-          })))
+          })), 'reading.modelPaused')
         }}>
           <label>{t('reading.claim')}
             <textarea required maxLength={2000} rows={2} className={css.textarea} value={claim} disabled={busy}
