@@ -21,7 +21,7 @@ from pathlib import Path
 from threading import Event, Lock, RLock, Thread
 from uuid import uuid4
 
-from core import multi_option, paths, usage_analytics
+from core import foreground_projects, multi_option, paths, usage_analytics
 from core.async_stream import StreamControl, StreamStopped
 from core.model_relay import classify_relay_error
 from core.runtime_relay_client import redact_relay_secrets
@@ -37,6 +37,7 @@ _DECISIONS = ("dispatched", "thread_routed", "direct_reply", "ignored_noise")
 _ACTIONS = ("stall_detected", "timeout_detected", "auto_recovered", "escalated", "crash_recovered")
 _REOPEN = {"completed", "waiting_approval", "needs_attention", "failed"}
 _FINAL = {"completed", "cancelled", "rejected"}
+_FOREGROUND_PAUSE = "foreground_chat"
 _MAX_DIFF = 256 * 1024
 _MAX_TEXT = 240_000
 
@@ -54,6 +55,7 @@ CREATE TABLE IF NOT EXISTS worker_tasks (
     parent_event_id TEXT NOT NULL REFERENCES router_events(event_id), project_id TEXT NOT NULL,
     title TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN {KINDS}), brief TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN {TASK_STATUSES}),
+    pause_reason TEXT NOT NULL DEFAULT '',
     needs_write INTEGER NOT NULL CHECK(needs_write IN (0, 1)),
     requires_approval INTEGER NOT NULL CHECK(requires_approval IN (0, 1)),
     provider TEXT NOT NULL CHECK(provider IN {PROVIDERS}), model_name TEXT NOT NULL DEFAULT '',
@@ -134,6 +136,10 @@ class SuperAgentStore:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(_SCHEMA)
             self._migrate_provider_check(db)
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                if not any(row["name"] == "pause_reason" for row in db.execute("PRAGMA table_info(worker_tasks)")):
+                    db.execute("ALTER TABLE worker_tasks ADD COLUMN pause_reason TEXT NOT NULL DEFAULT ''")
 
     @staticmethod
     def _migrate_provider_check(db: sqlite3.Connection) -> None:
@@ -242,7 +248,7 @@ class SuperAgentStore:
             db.execute("BEGIN")
             tasks = db.execute("""
                 SELECT t.task_id, t.title, t.status, t.provider, t.current_step, t.progress_pct,
-                       t.updated_at, t.error_message, e.channel, e.planning_mode
+                       t.updated_at, t.error_message, t.pause_reason, e.channel, e.planning_mode
                 FROM worker_tasks AS t JOIN router_events AS e ON e.event_id = t.parent_event_id
                 WHERE t.project_id = ? ORDER BY t.updated_at DESC, t.task_id LIMIT ?
             """, (project_id, limit)).fetchall()
@@ -727,7 +733,7 @@ class SuperAgentKernel:
     def _plan(self, text: str, project_id: str, auto_split: bool) -> tuple[list[dict], str]:
         if not auto_split:
             return _rule_plan(text), "rules"
-        if not self._planner_slot.acquire(blocking=False):
+        if foreground_projects.busy(project_id) or not self._planner_slot.acquire(blocking=False):
             return _rule_plan(text), "rules_fallback"
         cancel, done = _Cancellation(), Event()
         result = []
@@ -855,7 +861,7 @@ class SuperAgentKernel:
 
     def _queue(self, db, task, now, *, discard_workspace=False, **changes):
         fields = dict(status="queued", started_ts=None, last_heartbeat_ts=None, finished_ts=None,
-                      progress_pct=0, current_step="已排队", error_message="", updated_at=now)
+                      progress_pct=0, current_step="已排队", error_message="", pause_reason="", updated_at=now)
         if discard_workspace:
             fields.update(self._detach_workspace(task))
             fields["workspace_reclaimed"] = 0
@@ -926,6 +932,13 @@ class SuperAgentKernel:
                 previous = self.store._task(db, task_id)
                 if previous["status"] != "queued":
                     return None
+                if foreground_projects.busy(previous["project_id"]):
+                    if previous["pause_reason"] != _FOREGROUND_PAUSE:
+                        self.store._update(
+                            db, "worker_tasks", "task_id", task_id, pause_reason=_FOREGROUND_PAUSE,
+                            current_step="等待同课题前台会话", updated_at=time.time(),
+                        )
+                    return None
                 run_id = _id()
                 path = previous["workspace_path"]
                 if not path:
@@ -934,7 +947,7 @@ class SuperAgentKernel:
                 now = time.time()
                 self.store._update(db, "worker_tasks", "task_id", task_id, status="running", run_id=run_id,
                                    workspace_path=path, workspace_reclaimed=0, started_ts=now, last_heartbeat_ts=now,
-                                   current_step="准备隔离工作区", updated_at=now)
+                                   current_step="准备隔离工作区", pause_reason="", updated_at=now)
                 row = self.store._task(db, task_id)
                 self.store._insert(db, "worker_run_receipts", run_id=run_id, task_id=task_id,
                                    attempt=row["attempt"], requested_provider=row["provider"],
@@ -1339,7 +1352,7 @@ class SuperAgentKernel:
                     return self.store._task_view(task)
                 now = time.time()
                 self.store._update(db, "worker_tasks", "task_id", task_id, status="cancelled", finished_ts=now,
-                                   current_step="已取消", updated_at=now)
+                                   current_step="已取消", pause_reason="", updated_at=now)
                 self._finish_run(db, task, now, "cancelled")
                 self.store._update(db, "thread_subscriptions", "thread_id", task["thread_id"], active=0, updated_at=now)
                 self._resolve_pending(db, task_id, "rejected", "任务已取消", now)
@@ -1450,8 +1463,17 @@ class SuperAgentKernel:
             raise ValueError("巡检时间须为有限的 Unix 秒数")
         actions = []
         retired = []
+        ready = []
         with self._lock:
             with self.store._write() as db:
+                paused = self.store._rows(db, "worker_tasks", status="queued", pause_reason=_FOREGROUND_PAUSE)
+                for task in paused:
+                    if foreground_projects.busy(task["project_id"]):
+                        continue
+                    task_id = task["task_id"]
+                    self.store._update(db, "worker_tasks", "task_id", task_id, pause_reason="",
+                                       current_step="已排队", updated_at=now)
+                    ready.append(task_id)
                 running = self.store._rows(db, "worker_tasks", status="running")
                 for task in running:
                     started = task["started_ts"] if task["started_ts"] is not None else task["updated_at"]
@@ -1472,6 +1494,8 @@ class SuperAgentKernel:
                     self._retire_replaced(task)
                 if action["action"] == "auto_recovered":
                     self._submit(task["task_id"])
+            for task_id in ready:
+                self._submit(task_id)
             self._last_sweep_ts = now
         return {"checked": len(running), "actions": actions, "last_sweep_ts": now}
 

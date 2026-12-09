@@ -32,6 +32,12 @@ export function ProjectRuntimePanel({ projectId, fetcher, t }: Props) {
     return () => request.abort()
   }, [fetcher, projectId, revision])
 
+  useEffect(() => {
+    if (status !== 'loaded' || !tasks?.some(task => task.status === 'queued' && task.pause_reason === 'foreground_chat')) return
+    const timeout = window.setTimeout(() => setRevision(value => value + 1), 2500)
+    return () => window.clearTimeout(timeout)
+  }, [tasks, status])
+
   return (
     <section className={css.cardList} id={'project-runtime-' + projectId} aria-label={t('runtime.title')}>
       <div className={css.cardActions}>
@@ -47,13 +53,15 @@ export function ProjectRuntimePanel({ projectId, fetcher, t }: Props) {
 }
 
 function RuntimeTask({ task, t }: PropsLocale<'nexus.workbench'> & { readonly task: ProjectRuntimeTask }) {
+  const waitingForChat = task.status === 'queued' && task.pause_reason === 'foreground_chat'
   return (
     <article className={css.card}>
       <div className={css.cardHeader}>
         <strong>{task.title}</strong>
-        <span className={css.pill}>{t(`runtime.status.${task.status}`)}</span>
+        <span className={css.pill}>{waitingForChat ? t('runtime.paused') : t(`runtime.status.${task.status}`)}</span>
       </div>
       <p className={css.meta}>{t('runtime.channel', { channel: t(`runtime.channel.${task.channel}`) })}</p>
+      {waitingForChat && <p>{t('runtime.foregroundPause')}</p>}
       {task.status === 'running' && task.current_step && <p>{task.current_step} · {task.progress_pct}%</p>}
       {task.approval && <p>{t('runtime.approval', { status: t(`runtime.approval.${task.approval.status}`) })}</p>}
       {task.error_message && <p>{task.error_message}</p>}

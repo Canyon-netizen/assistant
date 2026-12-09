@@ -558,3 +558,87 @@ def test_execution_source_uses_the_constructed_transport(provider, endpoint, sou
     assert not reason
     assert client._runtime_provider == provider
     assert client._runtime_source == source
+
+
+def test_foreground_chat_defers_same_project_worker_until_the_turn_ends(build, monkeypatch, tmp_path):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.backend import chat
+    from app.backend.project_chat import create_project_session
+    from app.backend.research_projects import ProjectStore
+    from app.backend.session import SessionStore
+    from core import foreground_projects
+
+    project_id, other_id = "a" * 32, "b" * 32
+    entered, release = Event(), Event()
+    executions = []
+
+    def executor(task, workspace, heartbeat, cancel):
+        executions.append(task.project_id)
+        return WorkerRunOutput("Benchmark report saved", "# Verified artifact")
+
+    async def stream(session_id, message, *args, **kwargs):
+        assert foreground_projects.busy(project_id)
+        entered.set()
+        yield 'data: {"status":"streaming"}\n\n'
+        assert await asyncio.to_thread(release.wait, 5)
+        yield 'data: {"status":"done"}\n\n'
+
+    kernel = build(executor)
+    projects = ProjectStore()
+    projects.create({"request_id": project_id, "title": "Foreground project"})
+    projects.create({"request_id": other_id, "title": "Independent project"})
+    store = SessionStore(tmp_path / "sessions")
+    binding = create_project_session(store, {"project_id": project_id, "request_id": "c" * 32})
+    monkeypatch.setattr(chat, "get_store", lambda: store)
+    monkeypatch.setattr(chat, "stream_chat_response", stream)
+    app = FastAPI()
+    chat.register_chat_routes(app)
+    register_superagent_routes(app, kernel=kernel, start_watchdog=False)
+
+    with TestClient(app) as client, ThreadPoolExecutor(max_workers=1) as pool:
+        holder = pool.submit(
+            client.post, "/api/chat/stream", json={"session_id": binding["id"], "message": "Check the benchmark"}
+        )
+        try:
+            assert entered.wait(3)
+            held = kernel.dispatch("Summarize the benchmark", project_id=project_id, auto_split=False)
+            task_id, = held["task_ids"]
+            separate, = kernel.dispatch("Summarize notes", project_id=other_id, auto_split=False)["task_ids"]
+            await_task(kernel, separate, "completed")
+            report = client.get(f"{PREFIX}/project-runtime/{project_id}").json()["tasks"][0]
+            assert report["task_id"] == task_id
+            assert report["status"] == "queued" and report["pause_reason"] == "foreground_chat"
+            assert report["runs"] == [] and executions == [other_id]
+            kernel.watchdog_sweep()
+            assert kernel.get_task(task_id)["pause_reason"] == "foreground_chat"
+        finally:
+            release.set()
+        assert holder.result(timeout=5).status_code == 200
+        assert not foreground_projects.busy(project_id)
+
+        kernel.watchdog_sweep()
+        done = await_task(kernel, task_id, "completed")
+        assert done["project_id"] == project_id and done["pause_reason"] == ""
+        report = client.get(f"{PREFIX}/project-runtime/{project_id}").json()["tasks"][0]
+        assert len(report["runs"]) == 1 and report["runs"][0]["status"] == "completed"
+        assert executions == [other_id, project_id]
+
+
+def test_old_worker_store_migrates_pause_field_and_preserves_receipts(build):
+    from sqlite3 import connect
+
+    kernel = build(lambda *args: WorkerRunOutput("Report saved", "# Result"))
+    project_id = "a" * 32
+    task_id, = kernel.dispatch("Summarize notes", project_id=project_id, auto_split=False)["task_ids"]
+    await_task(kernel, task_id, "completed", reclaimed=True)
+    before, = kernel.store.project_runtime(project_id)
+    kernel.close()
+    with closing(connect(kernel.store.db_path)) as db, db:
+        db.execute("ALTER TABLE worker_tasks DROP COLUMN pause_reason")
+
+    migrated = SuperAgentStore(kernel.store.db_path)
+    after, = migrated.project_runtime(project_id)
+    assert after == before
+    assert migrated.get_task(task_id)["pause_reason"] == ""
