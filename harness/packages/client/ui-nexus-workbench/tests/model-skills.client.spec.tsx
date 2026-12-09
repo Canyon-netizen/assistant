@@ -107,7 +107,7 @@ describe('model and skill management', () => {
     })
     const view = render(<ModelSkillsTab fetcher={fetcher} t={t} />)
     fireEvent.click(view.getByRole('button', { name: 'Research modules and skills' }))
-    const toggle = await view.findByRole<HTMLInputElement>('checkbox', { name: 'Paper writing and submission' })
+    const toggle = await view.findByRole('checkbox', { name: 'Paper writing and submission' }) as HTMLInputElement
     expect(toggle.checked).toBe(false)
     fireEvent.click(toggle)
     await waitFor(() => expect(toggle.checked).toBe(true))
