@@ -1,6 +1,14 @@
 name: Verify Native Installer Candidate
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Desktop installer to verify
+        required: true
+        type: choice
+        options:
+          - windows
+          - macos
 
 permissions:
   actions: read
@@ -11,17 +19,9 @@ env:
 
 jobs:
   native-recovery:
-    name: Native Project Recovery on ${{ matrix.platform }}
-    runs-on: ${{ matrix.runner }}
+    name: Native Project Recovery on ${{ inputs.platform }}
+    runs-on: ${{ inputs.platform == 'windows' && 'windows-latest' || 'macos-latest' }}
     timeout-minutes: 16
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macos
-            runner: macos-latest
-          - platform: windows
-            runner: windows-latest
 
     steps:
       - uses: actions/checkout@v7
@@ -30,7 +30,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: test-installers-${{ matrix.platform }}
+          name: test-installers-${{ inputs.platform }}
           run-id: 48427734266
           github-token: ${{ github.token }}
           path: candidate
@@ -46,7 +46,7 @@ jobs:
       - name: Check installed candidate input
         shell: bash
         env:
-          PLATFORM: ${{ matrix.platform }}
+          PLATFORM: ${{ inputs.platform }}
         run: |
           python - <<'PY'
           import hashlib
@@ -70,7 +70,7 @@ jobs:
         run: npm --prefix native-tools install --no-save --ignore-scripts playwright@1.61.1
 
       - name: Exercise the packaged macOS window
-        if: matrix.platform == 'macos'
+        if: inputs.platform == 'macos'
         shell: bash
         run: |
           set -euo pipefail
@@ -83,7 +83,7 @@ jobs:
           node scripts/nexus_native_acceptance.mjs "$mount/Nexus.app/Contents/MacOS/Nexus" native-tools validation
 
       - name: Exercise the packaged Windows window
-        if: matrix.platform == 'windows'
+        if: inputs.platform == 'windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -103,7 +103,7 @@ jobs:
         if: always() && !cancelled()
         uses: actions/upload-artifact@v7
         with:
-          name: native-project-recovery-${{ matrix.platform }}
+          name: native-project-recovery-${{ inputs.platform }}
           path: validation/
           if-no-files-found: warn
           retention-days: 14
