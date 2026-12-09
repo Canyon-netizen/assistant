@@ -256,6 +256,21 @@
   min-width: 0;
 }
 
+.projectPaperEvidence {
+  display: grid;
+  gap: 8px;
+  margin-block-start: 8px;
+  padding: 8px 12px;
+  border-inline-start: 2px solid var(--dsw-alias-border-primary);
+}
+
+.projectPaperQuote {
+  margin: 4px 0 0;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .cardGrid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
