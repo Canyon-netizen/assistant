@@ -20,6 +20,7 @@ import {
   startFeishuQrSetup,
   type Fetcher,
 } from '../api.ts'
+import { TabLoadNotice } from '../TabLoadNotice.tsx'
 import css from '../NexusWorkbenchPage.module.css'
 
 export interface ImBotTabProps {
@@ -33,6 +34,7 @@ export function ImBotTab({ fetcher, t }: ImBotTabProps) {
   const [events, setEvents] = useState<readonly NexusImEventItem[]>([])
   const [statusMsg, setStatusMsg] = useState('')
   const [saving, setSaving] = useState(false)
+  const [sources, setSources] = useState({ loading: true, config: false, connectors: false, events: false })
 
   // Editable form state (Feishu + Telegram)
   const [feishuEnabled, setFeishuEnabled] = useState(false)
@@ -58,6 +60,7 @@ export function ImBotTab({ fetcher, t }: ImBotTabProps) {
   }, [])
 
   const loadAll = useCallback(async () => {
+    setSources(previous => ({ ...previous, loading: true }))
     const [cfgRes, connRes, evRes] = await Promise.allSettled([
       fetchImConfig(fetcher),
       fetchImConnectorsStatus(fetcher),
@@ -80,6 +83,12 @@ export function ImBotTab({ fetcher, t }: ImBotTabProps) {
     }
     if (connRes.status === 'fulfilled') setConnectors(connRes.value.connectors ?? {})
     if (evRes.status === 'fulfilled') setEvents(evRes.value.events ?? [])
+    setSources({
+      loading: false,
+      config: cfgRes.status === 'fulfilled',
+      connectors: connRes.status === 'fulfilled',
+      events: evRes.status === 'fulfilled',
+    })
   }, [fetcher])
 
   useEffect(() => {
@@ -135,7 +144,7 @@ export function ImBotTab({ fetcher, t }: ImBotTabProps) {
 
   const handleSaveConfig = async (e: FormEvent): Promise<void> => {
     e.preventDefault()
-    if (saving) return
+    if (saving || sources.loading || !sources.config) return
     setSaving(true)
     setStatusMsg('')
     try {
@@ -188,6 +197,12 @@ export function ImBotTab({ fetcher, t }: ImBotTabProps) {
 
   return (
     <section className={css.cardList}>
+      <TabLoadNotice
+        loading={sources.loading}
+        failed={!sources.config || !sources.connectors || !sources.events}
+        onRetry={loadAll}
+        t={t}
+      />
       <article className={css.card}>
         <div className={css.cardHeader}>
           <div className={css.cardMain}>
@@ -278,7 +293,7 @@ export function ImBotTab({ fetcher, t }: ImBotTabProps) {
       <form className={css.card} onSubmit={(e) => { void handleSaveConfig(e) }}>
         <div className={css.cardHeader}>
           <h3 className={css.cardTitle}>{t('im.configTitle')}</h3>
-          <button type="submit" className={clsx(css.btn, css.btnPrimary)} disabled={saving}>
+          <button type="submit" className={clsx(css.btn, css.btnPrimary)} disabled={saving || sources.loading || !sources.config}>
             {saving ? t('im.saving') : t('im.saveBtn')}
           </button>
         </div>
@@ -344,7 +359,7 @@ export function ImBotTab({ fetcher, t }: ImBotTabProps) {
       <article className={css.card}>
         <h3 className={css.cardTitle}>{t('im.eventsTitle')}</h3>
         {events.length === 0
-          ? <span className={css.meta}>{t('im.eventsEmpty')}</span>
+          ? !sources.loading && sources.events && <span className={css.meta}>{t('im.eventsEmpty')}</span>
           : events.slice(0, 10).map((ev, idx) => (
             <div key={ev.id ?? String(idx)} className={css.badgeRow}>
               {ev.channel && <span className={css.toolTag}>{ev.channel}</span>}

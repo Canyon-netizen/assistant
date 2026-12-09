@@ -348,7 +348,7 @@ def register(router):
 def _strip_empty_fields(text):
     """仅在线首尝试；失败的连续空白不会被后续空行再次扫描。"""
     field = re.compile(
-        r"(?im)^\s*+(标题|摘要|年份|作者|正文)\s*+[:：]\s*"
+        r"(?im)^\s*(标题|摘要|年份|作者|正文)[^\S\r\n]*[:：][^\S\r\n]*"
         r"""(?:(None|null|\{\}|\[\]|''|"")\s*)?$""")
     parts, cursor = [], 0
     while cursor < len(text):

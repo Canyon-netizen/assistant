@@ -1662,13 +1662,13 @@ _WANTS_OVERVIEW = re.compile(
     #   引擎在「介绍」之后先试指代组，撞上「一」不匹配；退回去让后缀吃掉
     #   「一下」，后面剩的「这篇」又没人接 ⇒ 整句不命中。
     #   所以后缀组要放在**指代组前后各一次**。
-    r"^\s*+(?:"
+    r"^\s*(?:"
     # 前缀：这篇 / 本文（可带「的」）。⚠ 收「文」而不只收「文章/论文/文献」，
     #   否则「本文摘要」「本文的核心思想」都漏（实测漏 2 句）。
-    r"(?:(?:这(?:篇|个)|本)\s*+(?:文章|论文|文献|文)?\s*+的?\s*+)?"
+    r"(?:(?:这(?:篇|个)|本)\s*(?:文章|论文|文献|文)?\s*的?\s*)?"
     # 主体
     r"(?:"
-    r"(?:大(?:概|致)|主要|核心)?\s*+"
+    r"(?:大(?:概|致)|主要|核心)?\s*"
     r"讲(?:了)?(?:些|点)?(?:什么|啥)|"
     r"说的是(?:什么|啥)|"
     r"讲的是(?:什么|啥)|"
@@ -1683,7 +1683,7 @@ _WANTS_OVERVIEW = re.compile(
     #   正常走开篇。真实入口实测：10 篇中位数论文 **10/10 篇降级**。
     #   ⚠ 只放宽「核心」这一个前缀：**「核心结论 / 核心方法」不许进来** ——
     #     上面那条红线（「绝不能收具体小节名，因为退回开篇是真降级」）仍然成立。
-    r"核心\s*+贡(?:献|献是(?:什么|啥))|"
+    r"核心\s*贡(?:献|献是(?:什么|啥))|"
     r"介绍|摘要|摘要是(?:什么|啥)|"
     r"概(?:括|要)|总结(?:一下|下)?|综(?:述|述一下)?|"
     # 英文支
@@ -1691,14 +1691,9 @@ _WANTS_OVERVIEW = re.compile(
     r"what (?:is|does) (?:this|the) paper (?:about|do)|contributions?"
     r")"
     r")"
-    # 主体之后：先吃掉语气/量词后缀
-    r"\s*+(?:呢|吗|吧|啊|了|一下|下|一些|点|是(?:什么|啥)|[。.!！?？])*+"
-    # 再接可选的指代后缀（「介绍一下**这篇**」「概括下**本文**」「summarise **this**」）
-    # ⚠ 它不能吞掉后面的实词：「介绍 related work」实测仍不命中，
-    #   因为 `related work` 既不是后缀也不是收尾 —— 收尾锚定在这里救了它。
-    r"(?:\s*+(?:这(?:篇|个)|本|this|paper|it)(?:\s*+(?:文章|论文|文献|文))?)*+"
-    # 收尾前再吃一次后缀（「这篇摘要**呢**」）
-    r"\s*+(?:呢|吗|吧|啊|了|一下|下|一些|点|是(?:什么|啥)|[。.!！?？])*+\s*+$",
+    # 主体之后：合并语气/量词后缀与可选指代后缀为单层非空循环，避免多段可选循环在长重复输入下回溯
+    r"(?:\s*(?:呢|吗|吧|啊|了|一下|下|一些|点|是(?:什么|啥)|[。.!！?？]"
+    r"|(?:这(?:篇|个)|本|this|paper|it)(?:\s*(?:文章|论文|文献|文))?))*\s*$",
     re.IGNORECASE)
 
 
@@ -1750,16 +1745,14 @@ def _embed_url_is_loopback(url: str) -> bool:
 
 
 def _embed_endpoint_alive(url: str, timeout: float = 1.5) -> bool:
-    """这个端点上真有个嵌入后端在听吗？
-
-    ⚠ 口径与 `scripts/papers/doctor_papers.py::_embed_leg_probe` 一致：打
-    `/health`，`200 <= status < 500` 就算通（ollama 与 llama-server 都返 200）。
-    """
+    """嵌入后端的健康端点是否返回成功。"""
     import urllib.request
+    from core.embed_limits import open_embed_request
+
     try:
         req = urllib.request.Request(url.rstrip("/") + "/health", method="GET")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return 200 <= resp.status < 500
+        with open_embed_request(req, timeout=timeout) as resp:
+            return 200 <= resp.status < 300
     except Exception:                                    # noqa: BLE001
         return False
 

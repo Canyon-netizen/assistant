@@ -1,15 +1,29 @@
 /** Dictionaries for the Nexus Research Workbench panel (`nexus.workbench`). */
 
+import { modelEn, modelZh } from './model-locales.ts'
+import { proposalsEn, proposalsZh } from './proposals-locales.ts'
+import { radarEn, radarZh } from './radar-locales.ts'
+import { readingEn, readingZh } from './reading-locales.ts'
+import { supportEn, supportZh } from './support-locales.ts'
+
 export const NS = 'nexus.workbench'
 
 export const zh = {
+  ...modelZh,
+  ...radarZh,
+  ...readingZh,
+  ...proposalsZh,
+  ...supportZh,
   'panel': '科研工作台',
   'title': 'Nexus 科研工作台',
   'subtitle': '直连本机论文库、Paper Studio 手稿工坊、组会/IM 简报、GPU 防封号监控与配额中心',
   'action.refresh': '刷新状态',
+  'tabLoad.loading': '正在加载本页数据…',
+  'tabLoad.failed': '部分或全部数据加载失败。请重试。',
   'action.openClassic': '打开经典工作台',
   'status.backendOnline': '科研后端在线',
   'status.backendOffline': '科研后端未启动',
+  'status.refreshFailed': '状态刷新失败。请检查科研后端并重试。',
   'status.mcpConnected': 'MCP 已就绪 ({count} 工具)',
   'status.mcpConnecting': 'MCP 连接中…',
   'status.mcpUnavailable': 'MCP 未连接',
@@ -59,6 +73,10 @@ export const zh = {
   'papers.digestMethod': '核心方法',
   'papers.digestFindings': '关键发现',
   'papers.empty': '未找到匹配的文献记录。',
+  'papers.loading': '正在检索论文',
+  'papers.loadFailed': '论文检索失败。请检查本机后端并重试。',
+  'papers.alertsLoading': '正在读取论文预警',
+  'papers.alertsFailed': '暂时无法读取论文预警。请刷新重试。',
   'papers.alertsEmpty': '暂无每日论文预警。',
   'papers.alertsRefresh': '刷新预警',
   'papers.promptTemplate': '请调用科研 MCP 工具（papers_get / notes_get）精读论文《{title}》（ID: {id}），梳理其核心方法、实验设置、关键结论与可复现性要点。',
@@ -195,6 +213,12 @@ export const zh = {
   'bridge.backendCard': 'Python 科研后端（127.0.0.1:7860）',
   'bridge.supervisorSpawned': '自动托管 (PID {pid})',
   'bridge.supervisorReused': '复用已有后端',
+  'bridge.supervisorRecovering': '正在恢复科研后端',
+  'bridge.supervisorOccupied': '端口 {port} 已被其他服务占用。请释放该端口，或修改科研后端端口。',
+  'bridge.supervisorDisabled': '科研后端自动托管已关闭',
+  'bridge.supervisorOffline': '科研后端未启动',
+  'bridge.backendRestart': '重启科研后端',
+  'bridge.backendRestartError': '重启请求失败。请检查后端状态后重试。',
   'bridge.mcpCard': '托管 MCP 服务（nexus_research）',
   'bridge.reconnect': '重连 MCP 服务',
   'bridge.reconnecting': '重连中…',
@@ -296,13 +320,21 @@ export const zh = {
 export type NexusWorkbenchKey = keyof typeof zh
 
 export const en: Record<NexusWorkbenchKey, string> = {
+  ...modelEn,
+  ...radarEn,
+  ...readingEn,
+  ...proposalsEn,
+  ...supportEn,
   'panel': 'Research',
   'title': 'Nexus Research Workbench',
   'subtitle': 'Direct bridge to Paper Library, Paper Studio, Meeting/IM Briefings, GPU Anti-Ban Monitor & Quota Center',
   'action.refresh': 'Refresh',
+  'tabLoad.loading': 'Loading this tab…',
+  'tabLoad.failed': 'Some or all data could not load. Try again.',
   'action.openClassic': 'Open Classic UI',
   'status.backendOnline': 'Backend Online',
   'status.backendOffline': 'Backend Offline',
+  'status.refreshFailed': 'Could not refresh the status. Check the research backend and try again.',
   'status.mcpConnected': 'MCP Ready ({count} tools)',
   'status.mcpConnecting': 'MCP Connecting…',
   'status.mcpUnavailable': 'MCP Unavailable',
@@ -352,6 +384,10 @@ export const en: Record<NexusWorkbenchKey, string> = {
   'papers.digestMethod': 'Method',
   'papers.digestFindings': 'Key Findings',
   'papers.empty': 'No matching papers found.',
+  'papers.loading': 'Searching papers',
+  'papers.loadFailed': 'Paper search failed. Check the local backend and try again.',
+  'papers.alertsLoading': 'Loading paper alerts',
+  'papers.alertsFailed': 'Could not load paper alerts. Refresh to try again.',
   'papers.alertsEmpty': 'No daily paper alerts yet.',
   'papers.alertsRefresh': 'Refresh Alerts',
   'papers.promptTemplate': 'Use research MCP tools (papers_get / notes_get) to deeply read "{title}" (ID: {id}) and summarize its method, experiments, findings, and reproducibility notes.',
@@ -488,6 +524,12 @@ export const en: Record<NexusWorkbenchKey, string> = {
   'bridge.backendCard': 'Python Research Backend (127.0.0.1:7860)',
   'bridge.supervisorSpawned': 'Auto-managed (PID {pid})',
   'bridge.supervisorReused': 'Reused existing backend',
+  'bridge.supervisorRecovering': 'Recovering the research backend',
+  'bridge.supervisorOccupied': 'Another service uses port {port}. Free the port or change the research backend port.',
+  'bridge.supervisorDisabled': 'Automatic backend management is disabled',
+  'bridge.supervisorOffline': 'The research backend is offline',
+  'bridge.backendRestart': 'Restart research backend',
+  'bridge.backendRestartError': 'The restart request failed. Check the backend status and try again.',
   'bridge.mcpCard': 'Managed MCP Server (nexus_research)',
   'bridge.reconnect': 'Reconnect MCP',
   'bridge.reconnecting': 'Reconnecting…',

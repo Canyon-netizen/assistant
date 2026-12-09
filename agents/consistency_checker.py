@@ -120,7 +120,7 @@ _EXTRACTION_PATTERNS: List[Tuple[str, str]] = [
 
 def _stable_id(text: str) -> str:
     """跨进程稳定的 claim_id（hash() 会因 PYTHONHASHSEED 变化）。"""
-    return hashlib.md5(text.encode("utf-8")).hexdigest()[:12]
+    return hashlib.md5(text.encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
 
 
 class ConsistencyChecker:

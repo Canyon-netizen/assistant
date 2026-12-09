@@ -241,15 +241,15 @@ def test_coverage_and_security_workflows_hardened():
     assert "coverage combine" in cov_runs
 
     sec = yaml.safe_load((ROOT / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8"))
-    sec_runs = "\n".join(
-        str(step.get("run", ""))
-        for job in (sec.get("jobs") or {}).values()
-        for step in (job.get("steps") or [])
-    )
+    bandit = next(step for step in sec["jobs"]["bandit"]["steps"] if step.get("run", "").startswith("bandit -r"))
+    audit = next(step for step in sec["jobs"]["safety"]["steps"] if "-m pip_audit" in step.get("run", ""))
     for target_dir in ("app/", "core/", "skills/", "agents/", "db/", "indexer/", "workflows/", "scripts/"):
-        assert target_dir in sec_runs, f"bandit 扫描范围漏掉 {target_dir}"
-    assert "requirements-app.txt" in sec_runs
-    assert "safety check" in sec_runs
+        assert target_dir in bandit["run"], f"bandit 扫描范围漏掉 {target_dir}"
+    assert "--severity-level high" in bandit["run"] and "--exit-zero" not in bandit["run"]
+    assert "--strict -r requirements-app.txt" in audit["run"]
+    for step in (bandit, audit):
+        assert not step.get("continue-on-error")
+        assert "|| true" not in step["run"]
 
 
 def test_gen_test_dirs_catches_untracked_and_respects_gitignore(tmp_path, monkeypatch):

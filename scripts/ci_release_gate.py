@@ -1,7 +1,9 @@
 """按平台检查发布产物；所有版本保留为 Draft，实机测试后手动转正。"""
 
+import hashlib
 import os
 from pathlib import Path
+import re
 
 DRAFT_CANDIDATE_NOTE = (
     "> [!NOTE]\n"
@@ -21,25 +23,64 @@ _SUFFIXES = {
     "windows": (".msi", ".exe"),
     "linux": (".AppImage", ".tar.gz"),
 }
+SHA256SUMS_NAME = 'SHA256SUMS.txt'
+
+
+def native_artifact_names(tag: str) -> dict[str, tuple[str, ...]]:
+    """Return the versioned desktop and backend artifact names required since Nexus 2.2."""
+    match = re.fullmatch(r'v(\d+)\.(\d+)\.(\d+)', tag)
+    if not match or tuple(map(int, match.groups())) < (2, 2, 0):
+        return {}
+    version = tag[1:]
+    return {
+        'macos': (f'Nexus-{version}-mac-arm64.dmg',),
+        'windows': (f'Nexus-{version}-windows-x64.exe',),
+        'linux': (f'Nexus-{version}-linux-x86_64.AppImage', f'Nexus-{version}-linux-x86_64.tar.gz'),
+    }
+
+
+def _artifact_files(root: Path):
+    for path in sorted(root.rglob('*')):
+        if path.is_file() and not any(part.startswith('.') for part in path.relative_to(root).parts):
+            yield path
+
+
+def write_artifact_checksums(artifacts_dir: Path) -> Path:
+    """Hash every uploaded payload using its basename, as GitHub Release assets do."""
+    checksums = {}
+    for directory in ARTIFACT_DIR_NAMES.values():
+        for path in _artifact_files(artifacts_dir / directory):
+            if path.name in checksums or path.name == SHA256SUMS_NAME or any(c in path.name for c in ('\r', '\n', '\\')):
+                raise ValueError(f'Invalid or duplicate release asset name: {path.name!r}')
+            digest = hashlib.sha256()
+            with path.open('rb') as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                    digest.update(chunk)
+            checksums[path.name] = digest.hexdigest()
+    manifest = artifacts_dir / SHA256SUMS_NAME
+    manifest.write_text(''.join(f'{digest}  {name}\n' for name, digest in sorted(checksums.items())), encoding='utf-8')
+    return manifest
 
 
 def evaluate_release_artifacts(
-    artifacts_dir: Path, *, build_result: str = "success"
+    artifacts_dir: Path, *, build_result: str = "success", tag: str = ""
 ) -> dict:
     """递归统计非隐藏、非空文件，以安装包后缀判定平台是否齐全。"""
+    required_names = native_artifact_names(tag)
     platforms = {}
     for platform in PLATFORMS:
         root = artifacts_dir / ARTIFACT_DIR_NAMES[platform]
         files = []
-        for path in sorted(root.rglob("*")):
-            relative = path.relative_to(root)
-            if any(part.startswith(".") for part in relative.parts):
-                continue
-            if path.is_file() and (size := path.stat().st_size) > 0:
-                files.append({"name": relative.as_posix(), "size": size})
+        for path in _artifact_files(root):
+            if (size := path.stat().st_size) > 0:
+                files.append({"name": path.relative_to(root).as_posix(), "size": size})
+        if required_names:
+            has_installer = any(Path(f['name']).name in required_names[platform] for f in files)
+        else:
+            has_installer = any(f['name'].endswith(_SUFFIXES[platform]) for f in files)
         platforms[platform] = {
             "files": files,
-            "ok": any(f["name"].endswith(_SUFFIXES[platform]) for f in files),
+            "ok": has_installer,
         }
     total_files = sum(len(p["files"]) for p in platforms.values())
     missing = [p for p in PLATFORMS if not platforms[p]["ok"]]
@@ -99,9 +140,12 @@ def append_to_changelog(changelog_path: Path, report: dict, tag: str = "") -> No
 
 
 def run_from_env(environ) -> int:
+    artifacts_dir = Path(environ.get("ARTIFACTS_DIR", "artifacts"))
+    tag = environ.get("RELEASE_TAG", "")
     report = evaluate_release_artifacts(
-        Path(environ.get("ARTIFACTS_DIR", "artifacts")),
+        artifacts_dir,
         build_result=environ.get("BUILD_RESULT", "success"),
+        tag=tag,
     )
     if output := environ.get("GITHUB_OUTPUT"):
         values = {
@@ -117,6 +161,12 @@ def run_from_env(environ) -> int:
     if report["total_files"] == 0:
         print("::error::三个平台都没产出任何文件 —— 不要发布空 Release")
         return 1
+    if native_artifact_names(tag):
+        try:
+            write_artifact_checksums(artifacts_dir)
+        except (OSError, ValueError) as exc:
+            print(f'::error::Failed to generate {SHA256SUMS_NAME}: {exc}')
+            return 1
     changelog = Path(environ.get("CHANGELOG_PATH", "CHANGELOG.md"))
     if changelog.exists():
         append_to_changelog(changelog, report, environ.get("RELEASE_TAG", ""))

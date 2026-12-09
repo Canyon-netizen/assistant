@@ -36,8 +36,7 @@ def test_production_app_lifespan_starts_and_stops_superagent_watchdog_cleanly(tm
 
         response = client.get("/")
         assert response.status_code == 200
-        assert '<script src="/static/js/superagent-console.js" defer></script>' in response.text
-        assert client.get("/static/js/superagent-console.js").status_code == 200
+        assert response.json()["mode"] == "api-only"
 
         response = client.post("/api/superagent/dispatch", json={"text": "调研论文", "auto_split": False})
         assert response.status_code == 200, response.text

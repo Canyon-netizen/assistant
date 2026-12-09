@@ -57,7 +57,7 @@ _STEP = re.compile(r"(^|[\s_.-])(steps?|time(?:stamp)?|epochs?|iterations?|iters
 _ERROR = re.compile(r"(^|[\s_.-])(err(?:or)?|sd|std|sem|stderr|se|ci(?:95)?)(?=$|[\s_.-])|误差|标准差", re.I)
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _XML = re.compile(r"[^\t\n\r\x20-\uD7FF\uE000-\uFFFD\U00010000-\U0010FFFF]")
-_QUOTED = r'"([^"]*+(?:""[^"]*+)*+)"'
+_QUOTED = r'"([^"]*(?:""[^"]*)*)"'
 _QUOTED_FIELD = re.compile(_QUOTED)
 _HEADER_TOKENS = re.compile(r'(?:^|(?<=[,\t]))' + _QUOTED + r'|[\r\n\t]')
 

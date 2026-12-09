@@ -132,10 +132,14 @@ def test_release_workflow_builds_and_collects_installers():
     steps_by_name = {step.get("name"): step for step in steps}
 
     macos = steps_by_name["Build (macOS)"]["run"]
-    assert "dmg_build.sh --skip-layout" in macos
-    assert 'tar -czf "dist/ResearchAssistant-${VERSION}-macos-app.tar.gz"' in macos
+    assert "bash packaging/macos/build_electron_app.sh" in macos
+    assert 'tar -czf "dist/${APP_NAME}-${VERSION}-macos-app.tar.gz"' in macos
 
-    windows = steps_by_name["Build (Windows)"]["run"]
+    windows_native = steps_by_name["Build (Windows Electron)"]
+    assert r"& packaging\windows\build_electron_app.ps1 -Version" in windows_native["run"]
+    windows_fallback = steps_by_name["Build (Windows fallback)"]
+    assert f"steps.{windows_native['id']}.outcome == 'failure'" in windows_fallback["if"]
+    windows = windows_fallback["run"]
     commands = [
         '$ErrorActionPreference = "Stop"',
         "python scripts/make_icon.py app/assets/icon.svg packaging/windows/icon.ico",

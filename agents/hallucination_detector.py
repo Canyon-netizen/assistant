@@ -117,7 +117,7 @@ CONTRADICTION_PAIRS: List[tuple] = [
 def _stable_id(*parts: Any) -> str:
     """alert_id 用稳定 hash。"""
     raw = "|".join(str(p) for p in parts)
-    return hashlib.md5(raw.encode("utf-8")).hexdigest()[:12]
+    return hashlib.md5(raw.encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
 
 
 class HallucinationDetector:

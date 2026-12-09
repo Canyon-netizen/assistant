@@ -136,15 +136,15 @@ test-frontend:
 	cd harness && \
 	if [ -n "$$PNPM_MJS" ] && [ -f "$$PNPM_MJS" ]; then \
 	  node "$$PNPM_MJS" exec vitest run \
-	    packages/host/nexus-bridge/tests/nexus-bridge.spec.ts \
-	    packages/client/ui-nexus-workbench/tests/nexus-workbench.client.spec.tsx \
+	    packages/host/nexus-bridge/tests \
+	    packages/client/ui-nexus-workbench/tests \
 	    packages/llm/llm-cli/tests/llm-cli.spec.ts \
 	    packages/client/ui-brand-nexus/tests/nexus-brand.client.spec.tsx && \
 	  node "$$PNPM_MJS" run typecheck; \
 	else \
 	  pnpm exec vitest run \
-	    packages/host/nexus-bridge/tests/nexus-bridge.spec.ts \
-	    packages/client/ui-nexus-workbench/tests/nexus-workbench.client.spec.tsx \
+	    packages/host/nexus-bridge/tests \
+	    packages/client/ui-nexus-workbench/tests \
 	    packages/llm/llm-cli/tests/llm-cli.spec.ts \
 	    packages/client/ui-brand-nexus/tests/nexus-brand.client.spec.tsx && \
 	  pnpm run typecheck; \

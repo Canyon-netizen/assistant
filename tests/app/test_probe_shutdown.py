@@ -6,6 +6,7 @@ import urllib.error
 import pytest
 
 from app.backend import degradation as D
+from core import embed_limits as E
 from indexer import search as S
 
 
@@ -40,6 +41,7 @@ def test_cycle_resolves_each_target_once(monkeypatch):
     monkeypatch.setattr(D, "llm_probe_target", lambda: target("llm"))
     monkeypatch.setattr(D, "embed_probe_target", lambda **kw: target("embedding"))
     monkeypatch.setattr(urllib.request, "urlopen", lambda url, **kw: (requests.append(url), Response())[1])
+    monkeypatch.setattr(E, "open_embed_request", lambda req, **kw: (requests.append(req.full_url), Response())[1])
     D.probe_once()
     assert targets == ["llm", "embedding"]
     assert len(requests) == 2
@@ -132,17 +134,17 @@ def test_cancel_during_discovery_stops_candidates_and_cache(monkeypatch):
 
 
 def test_llama_server_health_is_not_an_ollama_failure(monkeypatch):
-    import urllib.request
     seen = []
 
-    def request(url, **kw):
+    def request(req, **kw):
+        url = req.full_url
         seen.append(url)
         if url.endswith("/api/tags"):
             raise urllib.error.HTTPError(url, 404, "llama-server 没有此端点", None, None)
         return Response()
 
     monkeypatch.setattr(D, "embed_probe_target", lambda **kw: "http://127.0.0.1:1")
-    monkeypatch.setattr(urllib.request, "urlopen", request)
+    monkeypatch.setattr(E, "open_embed_request", request)
     assert D.probe_embedding()
     assert seen == ["http://127.0.0.1:1/api/tags", "http://127.0.0.1:1/health"]
     assert D.STATE_DEG.snapshot()["embedding"] is True
@@ -150,15 +152,15 @@ def test_llama_server_health_is_not_an_ollama_failure(monkeypatch):
 
 @pytest.mark.parametrize("status", [401, 503])
 def test_embedding_error_is_measured_not_masked(monkeypatch, status):
-    import urllib.request
     seen = []
 
-    def request(url, **kw):
+    def request(req, **kw):
+        url = req.full_url
         seen.append(url)
         raise urllib.error.HTTPError(url, status, "不可用", None, None)
 
     monkeypatch.setattr(D, "embed_probe_target", lambda **kw: "http://127.0.0.1:1")
-    monkeypatch.setattr(urllib.request, "urlopen", request)
+    monkeypatch.setattr(E, "open_embed_request", request)
     assert not D.probe_embedding()
     assert seen == ["http://127.0.0.1:1/api/tags"]
     assert D.STATE_DEG.snapshot()["embedding"] is False
@@ -173,16 +175,16 @@ def test_canceled_cycle_does_not_request_or_measure(monkeypatch):
 
 
 def test_cancel_between_backend_paths_does_not_probe_health(monkeypatch):
-    import urllib.request
     stop = threading.Event()
     seen = []
 
-    def request(url, **kw):
+    def request(req, **kw):
+        url = req.full_url
         seen.append(url)
         stop.set()
         raise urllib.error.HTTPError(url, 404, "取消时到达的 404", None, None)
 
-    monkeypatch.setattr(urllib.request, "urlopen", request)
+    monkeypatch.setattr(E, "open_embed_request", request)
     assert not D.probe_embedding(base_url="http://127.0.0.1:1", stop_event=stop)
     assert seen == ["http://127.0.0.1:1/api/tags"]
     assert D.STATE_DEG.snapshot() == D.DegradationState().snapshot()
@@ -192,6 +194,7 @@ def test_remote_embedding_is_not_actively_probed(monkeypatch):
     import urllib.request
     monkeypatch.setenv(S.EMBED_URL_ENV, "https://embed.example.invalid")
     monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **kw: pytest.fail("不得主动刷远端服务"))
+    monkeypatch.setattr(E, "open_embed_request", lambda *a, **kw: pytest.fail("不得主动刷远端服务"))
     assert D.embed_probe_target() is None
     assert not D.probe_embedding()
     assert not D.probe_embedding(base_url="https://embed.example.invalid")

@@ -20,10 +20,12 @@ jobs:
         with:
           python-version: "3.11"
       - name: Generate changelog
-        run: python scripts/changelog.py > CHANGELOG.md
+        run: |
+          version=$(python -c 'from scripts.release.bump_version import read_current_version; print(read_current_version()[0])')
+          python scripts/changelog.py --version "v$version" --output "$RUNNER_TEMP/CHANGELOG.md"
       - name: Upload changelog
         uses: actions/upload-artifact@v7
         with:
           name: changelog
-          path: CHANGELOG.md
+          path: ${{ runner.temp }}/CHANGELOG.md
           retention-days: 30

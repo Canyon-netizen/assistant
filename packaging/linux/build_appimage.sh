@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build script for Assistant AppImage
+# Build the Nexus research backend for Linux.
 # Usage: ./build_appimage.sh [x86_64|aarch64]
 
 set -euo pipefail
@@ -7,7 +7,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
-VERSION="${VERSION:-0.1.0}"
 RAW_ARCH="${1:-${ARCH:-$(uname -m)}}"
 case "${RAW_ARCH}" in
     x86_64|amd64)
@@ -35,6 +34,15 @@ else
     PY="python3"
 fi
 
+unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NODE_EXTRA_CA_CERTS SSL_CERT_FILE REQUESTS_CA_BUNDLE
+cd "${PROJECT_ROOT}"
+PRODUCT_VERSION="$("${PY}" -c 'from scripts.release.bump_version import read_current_version; print(read_current_version()[0])')"
+if [ -n "${VERSION:-}" ] && [ "${VERSION}" != "${PRODUCT_VERSION}" ]; then
+    echo "ERROR: Linux release ${VERSION} does not match Nexus ${PRODUCT_VERSION}" >&2
+    exit 1
+fi
+VERSION="${PRODUCT_VERSION}"
+
 echo "=== Building ${APP_NAME} AppImage v${VERSION} for ${ARCH} ==="
 
 [ -f "${SPEC_FILE}" ] || { echo "ERROR: Missing PyInstaller spec: ${SPEC_FILE}" >&2; exit 1; }
@@ -56,6 +64,7 @@ echo "=== Building with PyInstaller (${SPEC_FILE}) ==="
     echo "ERROR: PyInstaller output missing: ${DIST_DIR}/${APP_NAME}/${APP_NAME}" >&2
     exit 1
 }
+"${PY}" scripts/write_source_manifest.py "${DIST_DIR}/${APP_NAME}"
 
 echo "=== Copying application to AppDir ==="
 mkdir -p "${APP_DIR}/AppDir/usr/bin"
@@ -70,11 +79,11 @@ mkdir -p "${APP_DIR}/AppDir/usr/share/icons/hicolor/256x256/apps"
 
 cat > "${APP_DIR}/AppDir/usr/share/applications/${APP_NAME}.desktop" << 'EOF'
 [Desktop Entry]
-Name=Assistant
-Comment=Local AI assistant for researchers
+Name=Nexus research backend
+Comment=Local research API at 127.0.0.1:7860
 Exec=assistant
 Icon=org.assistant.Assistant
-Terminal=false
+Terminal=true
 Type=Application
 Categories=Utility;Science;Education;
 Keywords=AI;assistant;research;papers;
@@ -87,10 +96,10 @@ cat > "${APP_DIR}/AppDir/usr/share/metainfo/org.assistant.Assistant.appdata.xml"
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
   <id>org.assistant.Assistant</id>
-  <name>Assistant</name>
-  <summary>Local AI assistant for researchers</summary>
+  <name>Nexus research backend</name>
+  <summary>Local research API for Nexus</summary>
   <description>
-    <p>A privacy-first, local AI assistant desktop application for researchers. Features include paper search, citation management, PDF parsing, and integration with local LLM models.</p>
+    <p>A local research backend for paper search, citation management, PDF parsing, and model integration. Run the Nexus workbench separately to use the graphical interface.</p>
   </description>
   <categories>
     <category>Utility</category>
@@ -98,7 +107,7 @@ cat > "${APP_DIR}/AppDir/usr/share/metainfo/org.assistant.Assistant.appdata.xml"
     <category>Education</category>
   </categories>
   <launchable type="desktop-id">assistant.desktop</launchable>
-  <url type="homepage">https://github.com/assistant/assistant</url>
+  <url type="homepage">https://github.com/Canyon-netizen/assistant</url>
   <provides>
     <binary>assistant</binary>
   </provides>
@@ -121,13 +130,21 @@ set -e
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export PATH="${APP_DIR}/usr/bin:${APP_DIR}/usr/bin/assistant:${PATH}"
+unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NODE_EXTRA_CA_CERTS SSL_CERT_FILE REQUESTS_CA_BUNDLE
 
-exec "${APP_DIR}/usr/bin/assistant/assistant" "$@"
+case "${1:-}" in
+    --mcp-server|--verify-reading-bundle)
+        exec "${APP_DIR}/usr/bin/assistant/assistant" "$@"
+        ;;
+    *)
+        exec "${APP_DIR}/usr/bin/assistant/assistant" --backend-only "$@"
+        ;;
+esac
 EOF
 chmod +x "${APP_DIR}/AppDir/AppRun"
 
 create_tarball_fallback() {
-    local tarball="${DIST_DIR}/${APP_NAME}-${VERSION}-${ARCH}.tar.gz"
+    local tarball="${DIST_DIR}/Nexus-${VERSION}-linux-${ARCH}.tar.gz"
     tar -czf "${tarball}" -C "${APP_DIR}" AppDir
     echo "=== Created portable archive: ${tarball} ==="
     echo "To run: extract and execute AppDir/AppRun"
@@ -168,7 +185,7 @@ verify_appimagetool_sha256() {
     return 1
 }
 
-OUTPUT_APPIMAGE="${DIST_DIR}/${APP_NAME}-${VERSION}-${ARCH}.AppImage"
+OUTPUT_APPIMAGE="${DIST_DIR}/Nexus-${VERSION}-linux-${ARCH}.AppImage"
 
 if command -v appimagetool >/dev/null 2>&1; then
     echo "=== Using system appimagetool ==="

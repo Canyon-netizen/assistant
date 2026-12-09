@@ -43,7 +43,7 @@ _TEX_COMMAND = re.compile(
 _DOCUMENT = re.compile(r"\\(begin|end)\s*\{document\}")
 _TEX_BOUNDARY = re.compile(r"\n[ \t]*\n|[!?。！？]+|\.(?=\s|$)")
 _BIB_ENTRY = re.compile(r"@([a-zA-Z]+)\s*([({])")
-_BIB_FIELD = re.compile(r"\s*+([\w-]++)\s*+=\s*+")
+_BIB_FIELD = re.compile(r"\s*([\w-]+)\s*=\s*")
 _BIB_REFERENCE = re.compile(r"\\(?:bibliography|addbibresource)(?![a-zA-Z])")
 _ACCENTS = {
     "'": "\u0301", '"': "\u0308", "`": "\u0300", "^": "\u0302", "~": "\u0303",
@@ -531,7 +531,7 @@ def _terms(text: str) -> Counter:
 
 
 def _rank_chunks(citation: dict, chunks: list[dict]) -> list[dict]:
-    query = _terms(re.sub(r"\\[a-zA-Z]++(?:\[[^\]]*+\])*+\{[^{}]*+\}", "", citation["sentence"]))
+    query = _terms(re.sub(r"\\[a-zA-Z]+(?:\[[^\]]*\])*\{[^{}]*\}", "", citation["sentence"]))
     numbers = {number_key(number) for number in citation["extracted_numbers"]}
     features = []
     frequency = Counter()

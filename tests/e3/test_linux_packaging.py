@@ -157,8 +157,7 @@ class TestSystemd:
 
     def test_systemd_service_valid(self):
         """Test systemd service file has required sections."""
-        # Check installer service
-        service_path = PROJECT_ROOT / "installer" / "packaging" / "linux" / "systemd.service"
+        service_path = PACKAGING_DIR / "systemd" / "assistant.service"
         assert service_path.exists(), f"Service file not found: {service_path}"
 
         content = read_file(service_path)
@@ -174,8 +173,7 @@ class TestSystemd:
 
     def test_user_service_valid(self):
         """Test user service file format."""
-        # Check installer service (it's a user service)
-        service_path = PROJECT_ROOT / "installer" / "packaging" / "linux" / "systemd.service"
+        service_path = PACKAGING_DIR / "systemd" / "assistant.user.service"
         assert service_path.exists(), f"Service file not found: {service_path}"
 
         content = read_file(service_path)

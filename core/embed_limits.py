@@ -64,13 +64,18 @@ llama-server 会把自己的 `n_batch` 压到 `n_ubatch=512`：
 """
 from __future__ import annotations
 
+import http.client
+import io
 import json
 import os
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from ipaddress import ip_address
 from typing import List, Optional, Sequence, Tuple
 import logging
 logger = logging.getLogger(__name__)
@@ -294,11 +299,53 @@ def looks_like_gpu_failure(msg: str) -> bool:
     return oom and any(w in m for w in gpu_words)
 
 
+def _loopback_host(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return False
+    mapped = getattr(address, "ipv4_mapped", None)
+    return (mapped or address).is_loopback
+
+
+@contextmanager
+def open_embed_request(req: urllib.request.Request, *, timeout: float):
+    """Open embedding HTTP requests directly on loopback and use the configured opener elsewhere."""
+    url = req.full_url
+    parts = urllib.parse.urlsplit(url)
+    host = parts.hostname
+    if parts.scheme not in ("http", "https") or host is None or not _loopback_host(host):
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            yield response
+        return
+
+    target = parts.path or "/"
+    if parts.query:
+        target += "?" + parts.query
+    connection_type = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+    connection = connection_type(host, parts.port, timeout=timeout)
+    try:
+        connection.request(req.get_method(), target, body=req.data, headers=dict(req.header_items()))
+        with connection.getresponse() as response:
+            if not 200 <= response.status < 300:
+                body = io.BytesIO(response.read())
+                raise urllib.error.HTTPError(url, response.status, response.reason, response.headers, body)
+            yield response
+    except urllib.error.HTTPError:
+        raise
+    except (OSError, http.client.HTTPException) as error:
+        raise urllib.error.URLError(error) from error
+    finally:
+        connection.close()
+
+
 def _post(url: str, payload: dict, timeout: int):
     req = urllib.request.Request(
         url, data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with open_embed_request(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -341,7 +388,7 @@ def detect_backend(base: str, timeout: int = 8) -> Backend:
     """
     def _get(path: str):
         req = urllib.request.Request(base + path)
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with open_embed_request(req, timeout=timeout) as r:
             return json.loads(r.read().decode("utf-8"))
 
     # ① 先试 ollama

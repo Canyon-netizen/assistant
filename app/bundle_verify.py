@@ -55,10 +55,18 @@ def offline_guard():
             setattr(obj, name, value)
 
 
+def frozen_bundle_root(executable):
+    """Locate the backend bundle from a macOS app entry or a PyInstaller onedir entry."""
+    directory = Path(executable).resolve().parent
+    if directory.name == 'MacOS' and directory.parent.name == 'Contents':
+        return directory.parent.parent
+    return directory
+
+
 def run_checks(*, allow_source=False):
     from core.paths import data_root, is_frozen, resource_root
     frozen = is_frozen()
-    bundle = Path(sys.executable).resolve().parents[2] if frozen else None
+    bundle = frozen_bundle_root(sys.executable) if frozen else None
     checks, modules = [], {}
     report = dict(version=1, mode='frozen' if frozen else 'source',
                   bundle_verified=False, checks=checks)
@@ -184,16 +192,16 @@ def run_checks(*, allow_source=False):
                 report['manifest_checked'] = False
                 return 'not_applicable'
             manifest = json.loads((bundle / 'Contents/Resources/SOURCE_MANIFEST.json').read_text())
+            prompt_key = 'prompts/data/claim_review.yaml'
             keys = ('app/backend/method_qualifiers.py', 'app/backend/claim_review.py',
                     'app/backend/method_claim_review.py',
                     'core/citation_groups.py', 'indexer/question_coverage.py',
-                    'prompts/data/claim_review.yaml', 'app/frontend/js/claim-review.js')
+                    prompt_key)
             for key in keys:
                 digest = manifest.get(key)
                 _require(isinstance(digest, str) and len(digest) == 64, '源码指纹缺少 ' + key)
-            for key in keys[-2:]:
-                _require(hashlib.sha256((resource_root() / key).read_bytes()).hexdigest() == manifest[key],
-                         '包内实际资源与指纹不一致：' + key)
+            digest = hashlib.sha256((resource_root() / prompt_key).read_bytes()).hexdigest()
+            _require(digest == manifest[prompt_key], '包内实际资源与指纹不一致：' + prompt_key)
             report['manifest_checked'] = True
         check('reading_resource_manifest', resource_manifest)
 
@@ -222,7 +230,7 @@ def main(argv=None):
     parser.add_argument('--allow-source', action='store_true', help='源码回归专用；不声称已验证bundle')
     args = parser.parse_args(argv)
     dest = args.report.resolve()
-    if getattr(sys, 'frozen', False) and dest.is_relative_to(Path(sys.executable).resolve().parents[2]):
+    if getattr(sys, 'frozen', False) and dest.is_relative_to(frozen_bundle_root(sys.executable)):
         return 2  # 不在已签名包内写报告或临时数据。
     dest.parent.mkdir(parents=True, exist_ok=True)
     previous = os.environ.get('ASSISTANT_DATA_DIR')

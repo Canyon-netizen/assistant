@@ -1,0 +1,78 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { PaperReadingPanel } from '../src/client/tabs/PaperReadingPanel.tsx'
+import { en } from '../src/client/locales.ts'
+
+afterEach(cleanup)
+const t = ((key: keyof typeof en) => en[key]) as React.ComponentProps<typeof PaperReadingPanel>['t']
+
+function reply(value: object, status = 200): Response {
+  return new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } })
+}
+
+describe('paper reading panel', () => {
+  it('displays an indexed section, saves a new note version, and checks exact evidence', async () => {
+    const writes: object[] = []
+    const quotation = 'Baseline evaluation uses three data sets.'
+    const fetcher = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(input, 'http://localhost')
+      if (url.pathname.endsWith('/fulltext')) {
+        expect(url.searchParams.get('paper_id')).toBe('hep-th/9901001v2')
+        return reply({ status: 'ok', text: quotation, sections: ['Methods'] })
+      }
+      if (init?.method === 'POST') writes.push(JSON.parse(String(init.body)))
+      if (url.pathname.endsWith('/claims/check')) {
+        return reply({ status: 'ok', location: 'located', verdict: 'unknown', quotation })
+      }
+      if (init?.method === 'POST') return reply({ created_at: 'next' })
+      return reply({ status: 'ok', notes: [{ kind: 'deep-dive', content: 'Existing note', created_at: 'original' }] })
+    })
+    const view = render(<PaperReadingPanel fetcher={fetcher} paperId="hep-th/9901001v2" t={t} />)
+    fireEvent.click(view.getByRole('button', { name: 'Indexed text' }))
+    expect(await view.findByText(quotation)).toBeTruthy()
+    fireEvent.change(view.getByLabelText('Section'), { target: { value: 'Methods' } })
+    await waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).includes('section=Methods'))).toBe(true))
+
+    fireEvent.click(view.getByRole('button', { name: 'Notes' }))
+    fireEvent.change(await view.findByLabelText('Note type'), { target: { value: 'deep-dive' } })
+    fireEvent.change(view.getByLabelText('Reading notes'), { target: { value: 'Reviewed note' } })
+    fireEvent.click(view.getByRole('button', { name: 'Save note' }))
+    expect(await view.findByText('Saved a new version.')).toBeTruthy()
+    expect(writes[0]).toMatchObject({ content: 'Reviewed note', base_created_at: 'original' })
+
+    fireEvent.click(view.getByRole('button', { name: 'Evidence review' }))
+    fireEvent.change(view.getByLabelText('Claim to review'), { target: { value: 'Three data sets were used.' } })
+    fireEvent.change(view.getByLabelText('Exact quotation'), { target: { value: quotation } })
+    fireEvent.click(view.getByRole('button', { name: 'Check evidence' }))
+    expect(await view.findByText(/The quotation occurs once/)).toBeTruthy()
+    expect(writes[1]).toMatchObject({ quotation, review_support: false, section: 'Methods' })
+  })
+
+  it.each([
+    [en['reading.generate'], en['reading.modelPaused']],
+    [en['reading.save'], en['reading.noteConflict']],
+  ])('shows the correct conflict message for %s', async (button, message) => {
+    const fetcher = vi.fn(async (_input: string | URL, init?: RequestInit) => (
+      init?.method === 'POST' ? reply({ detail: 'Conflict' }, 409) : reply({ status: 'ok', notes: [] })
+    ))
+    const view = render(<PaperReadingPanel fetcher={fetcher} paperId="hep-th/9901001v2" t={t} />)
+    fireEvent.click(view.getByRole('button', { name: en['reading.notes'] }))
+    fireEvent.click(await view.findByRole('button', { name: button }))
+    expect((await view.findByRole('alert')).textContent).toBe(message)
+  })
+
+  it('reports unavailable note history and reloads saved notes on retry', async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(reply({ status: 'unavailable', notes: [] }))
+      .mockResolvedValueOnce(reply({ status: 'ok', notes: [{
+        kind: 'four-part', content: '', created_at: 'original', content_json: { tldr: 'Saved summary' },
+      }] }))
+    const view = render(<PaperReadingPanel fetcher={fetcher} paperId="hep-th/9901001v2" t={t} />)
+    fireEvent.click(view.getByRole('button', { name: en['reading.notes'] }))
+    expect((await view.findByRole('alert')).textContent).toBe(en['reading.notesUnavailable'])
+    fireEvent.click(view.getByRole('button', { name: en['reading.reloadNotes'] }))
+    expect(await view.findByDisplayValue('Saved summary')).toBeTruthy()
+    expect(view.queryByRole('alert')).toBeNull()
+  })
+})

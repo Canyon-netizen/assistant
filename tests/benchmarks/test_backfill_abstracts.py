@@ -107,7 +107,7 @@ def test_apply_backs_up_before_writing(db, tmp_path, monkeypatch, capsys):
     assert rc == 0, out
     baks = list(bdir.glob("papers.db.bak-*"))
     assert baks, "没有备份：\n" + out
-    assert "cp " in out and str(baks[0]) in out, \
+    assert ("python3 -m db.backup --restore" in out or "cp " in out) and str(baks[0]) in out, \
         "没给可照抄的回滚命令：\n" + out
     # ⚠ 备份必须**不含**刚写进去的内容（= 真的是写之前的快照）
     conn = sqlite3.connect("file:%s?mode=ro" % baks[0], uri=True)

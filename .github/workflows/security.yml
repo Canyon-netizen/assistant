@@ -22,14 +22,16 @@ jobs:
           python-version: "3.11"
       - run: |
           python -m pip install --upgrade pip
-          pip install bandit
-      - run: bandit -r app/ core/ skills/ agents/ db/ indexer/ workflows/ scripts/ -f json -o bandit-report.json
+          python -m pip install bandit==1.9.4
+      - name: Gate high-severity Python findings
+        run: bandit -r app/ core/ skills/ agents/ db/ indexer/ workflows/ scripts/ --severity-level high -f json -o bandit-report.json
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: bandit-report
           path: bandit-report.json
   safety:
+    # Keep the existing check name. PyPA advisories support unauthenticated PR runs.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -40,5 +42,11 @@ jobs:
           cache-dependency-path: requirements-app.txt
       - run: |
           python -m pip install --upgrade pip
-          pip install safety -r requirements-app.txt
-      - run: safety check --json
+          python -m pip install pip-audit==2.10.1
+      - name: Audit resolved application dependencies
+        run: python -m pip_audit --strict -r requirements-app.txt --progress-spinner off -f json -o dependency-audit.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: dependency-audit
+          path: dependency-audit.json

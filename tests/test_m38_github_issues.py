@@ -32,6 +32,7 @@ def test_redaction():
         '{"api_key": "abc", "app_secret": "abc123"}', "{'token': 'abc', 'bot_token': 'abc'}",
         '-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----',
         '-----BEGIN PRIVATE KEY-----abc-----END PRIVATE KEY-----',
+        '-----BEGIN OPENSSH PRIVATE KEY-----\nabc',
     ]
     for value in values:
         assert 'abc' not in gh.redact_sensitive_text(value), value
@@ -156,3 +157,62 @@ def test_error_headers_and_disk_failure(monkeypatch):
     result = client.post('/api/github-issues', json={'title':'标题', 'description':'问题描述'})
     assert result.status_code == 503 and 'secret disk path' not in result.text
     assert result.headers['cache-control'] == 'no-store'
+
+
+def test_reviewed_submission_is_redacted_and_idempotent(monkeypatch):
+    app = FastAPI()
+    register_github_issues_routes(app)
+    client = TestClient(app)
+    monkeypatch.setenv('GH_TOKEN', 'fixture-token')
+    sent = []
+
+    def deliver(repo, title, body, labels, token):
+        sent.append((repo, title, body, labels))
+        return 'https://github.com/example/repo/issues/11', 11
+
+    monkeypatch.setattr(gh, '_submit_via_api', deliver)
+    payload = {'title': 'Nexus panel issue', 'description': 'token=private-value /Users/private/work'}
+    preview = client.post('/api/github-issues/preview', json=payload)
+    assert preview.status_code == 200
+    assert preview.headers['cache-control'] == 'no-store'
+    review = preview.json()
+    assert 'private-value' not in review['body'] and '/Users/private' not in review['body']
+    assert 'diagnostics' not in review['body'] and '环境诊断信息' not in review['body']
+    assert sent == [] and gh.list_issue_history() == []
+
+    confirmation = {'review_id': review['review_id']}
+    assert client.post('/api/github-issues/confirm', json={**confirmation, 'body': 'changed'}).status_code == 422
+    assert client.post('/api/github-issues/confirm', json=confirmation, headers={'Origin': 'https://evil.example'}).status_code == 403
+    result = client.post('/api/github-issues/confirm', json=confirmation)
+    assert result.status_code == 200 and result.json()['status'] == 'created'
+    assert client.post('/api/github-issues/confirm', json=confirmation).json() == result.json()
+    assert sent == [(review['repo'], review['title'], review['body'], ['bug'])]
+    assert len(gh.list_issue_history()) == 1
+
+
+def test_review_expires_without_delivery(monkeypatch):
+    from app.backend import github_issues_api
+
+    app = FastAPI()
+    register_github_issues_routes(app)
+    client = TestClient(app)
+    clock = [1000]
+    monkeypatch.setattr(github_issues_api, 'monotonic', lambda: clock[0])
+    preview = client.post('/api/github-issues/preview', json={'title': 'Bug', 'description': 'Test expires'})
+    clock[0] += 601
+    result = client.post('/api/github-issues/confirm', json={'review_id': preview.json()['review_id']})
+    assert result.status_code == 409
+    assert gh.list_issue_history() == []
+
+
+def test_uncertain_github_response_stops_automatic_delivery(monkeypatch):
+    monkeypatch.setenv('GH_TOKEN', 'fixture-token')
+    deliver = Mock(side_effect=urllib.error.HTTPError('https://api.github.com/', 502, 'Unavailable', {}, None))
+    monkeypatch.setattr(gh.urllib.request, 'urlopen', deliver)
+    monkeypatch.setattr(gh.shutil, 'which', lambda _: '/bin/gh')
+    gh_cli = Mock()
+    monkeypatch.setattr(gh, '_submit_via_gh_cli', gh_cli)
+    result = submit()
+    assert result['status'] == 'fallback' and result['submission_uncertain'] is True
+    deliver.assert_called_once()
+    gh_cli.assert_not_called()

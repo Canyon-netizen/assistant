@@ -51,7 +51,7 @@ from .data import (
 from .code import git_log, git_diff, regex_test, diff_apply, test_runner, code_metrics
 from .research import lint_runner
 from core.report_compose import compose_report
-from .research.arxiv_lookup import fetch_by_id, search_title, semantic_candidates
+from core.arxiv_lookup import fetch_by_id, search_title, semantic_candidates
 
 __all__ = [
     "SkillRouterRegistry", "get_router_registry", "init_router_registry",

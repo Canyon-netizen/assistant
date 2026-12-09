@@ -375,6 +375,7 @@ export class NexusMcpBridge {
             ...(resolved.bundledBinary ? {} : { PYTHONPATH: resolved.assistantDir }),
           }),
           stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
         },
       )
       this.child = child

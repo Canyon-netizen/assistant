@@ -65,22 +65,42 @@ export function resolveEffectiveBackendUrl(
   return validateLoopbackBackendUrl(DEFAULT_BACKEND_URL)
 }
 
-function probeHealthOnce(backendUrl: URL, timeoutMs = 2000): Promise<boolean> {
+type BackendProbe = 'nexus' | 'occupied' | 'vacant' | 'unavailable'
+
+/** Identify the backend using its side-effect-free loopback root route. */
+export function probeNexusBackend(backendUrl: URL, timeoutMs = 2000): Promise<BackendProbe> {
   return new Promise((resolve) => {
     const port = backendUrl.port ? Number(backendUrl.port) : 80
     const hostname = backendUrl.hostname.replace(/^\[|\]$/g, '')
     const req = http.request(
-      { hostname, port, path: '/api/health', method: 'GET', timeout: timeoutMs },
+      { hostname, port, path: '/', method: 'GET', signal: AbortSignal.timeout(timeoutMs) },
       (res) => {
-        res.resume()
-        resolve((res.statusCode ?? 500) >= 200 && (res.statusCode ?? 500) < 300)
+        if (res.statusCode !== 200) {
+          res.resume()
+          resolve('occupied')
+          return
+        }
+        let body = ''
+        res.setEncoding('utf8')
+        res.on('data', (chunk: string) => {
+          body += chunk
+          if (body.length > 16_384) {
+            resolve('occupied')
+            req.destroy()
+          }
+        })
+        res.on('error', () => resolve('unavailable'))
+        res.on('end', () => {
+          try {
+            const data = JSON.parse(body) as { service?: string; mode?: string } | null
+            resolve(data?.service === 'Nexus Research API' && data.mode === 'api-only' ? 'nexus' : 'occupied')
+          } catch {
+            resolve('occupied')
+          }
+        })
       },
     )
-    req.on('timeout', () => {
-      req.destroy()
-      resolve(false)
-    })
-    req.on('error', () => resolve(false))
+    req.on('error', (error: NodeJS.ErrnoException) => resolve(error.code === 'ECONNREFUSED' ? 'vacant' : 'unavailable'))
     req.end()
   })
 }
@@ -132,6 +152,9 @@ export class NexusBackendSupervisor {
   private child: ChildProcess | undefined
   private status: NexusBackendSupervisorStatus
   private disposed = false
+  private operation: Promise<NexusBackendSupervisorStatus> | undefined
+  private retryTimer: ReturnType<typeof setTimeout> | undefined
+  private recoveryAttempt = 0
 
   constructor(
     readonly backendUrl: URL,
@@ -149,15 +172,51 @@ export class NexusBackendSupervisor {
     return this.status
   }
 
-  async ensureStarted(timeoutMs = 25_000): Promise<NexusBackendSupervisorStatus> {
+  /** Reuse a healthy backend or start one if the configured port is free. */
+  ensureStarted(timeoutMs = 25_000): Promise<NexusBackendSupervisorStatus> {
+    return this.runOperation(() => this.startOnce(timeoutMs))
+  }
+
+  /** Restart the owned process, or reuse any healthy externally managed process. */
+  restart(): Promise<NexusBackendSupervisorStatus> {
+    return this.runOperation(async () => {
+      this.clearRetry()
+      this.recoveryAttempt = 0
+      const child = this.child
+      this.child = undefined
+      if (child !== undefined) await this.killChild(child)
+      return this.startOnce(25_000)
+    })
+  }
+
+  private runOperation(action: () => Promise<NexusBackendSupervisorStatus>): Promise<NexusBackendSupervisorStatus> {
+    if (this.operation !== undefined) return this.operation
+    const operation = action().catch((error: Error) => {
+      if (!this.disposed) {
+        this.status = { mode: 'offline', managedBySupervisor: false, detail: error.name }
+      }
+      return this.status
+    }).finally(() => { this.operation = undefined })
+    this.operation = operation
+    return operation
+  }
+
+  private async startOnce(timeoutMs: number): Promise<NexusBackendSupervisorStatus> {
     if (this.disposed) return this.status
 
-    if (await probeHealthOnce(this.backendUrl, 2000)) {
+    const probe = await probeNexusBackend(this.backendUrl)
+    if (this.disposed) return this.status
+    if (probe === 'nexus') {
       if (this.child && this.child.exitCode === null && this.child.signalCode === null) {
         this.status = { mode: 'spawned', managedBySupervisor: true, pid: this.child.pid }
       } else {
         this.status = { mode: 'reused', managedBySupervisor: false }
       }
+      return this.status
+    }
+
+    if (probe === 'occupied' || probe === 'unavailable') {
+      this.status = { mode: 'occupied', managedBySupervisor: false }
       return this.status
     }
 
@@ -190,11 +249,14 @@ export class NexusBackendSupervisor {
     const child = spawn(spec.command, [...spec.args], {
       cwd: spec.cwd,
       env: cleanEnv,
+      windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     this.child = child
+    this.status = { mode: 'recovering', managedBySupervisor: true, pid: child.pid }
 
     let exited = false
+    let readySince: number | undefined
     const stderrTail: string[] = []
     child.stderr?.on('data', (chunk: Buffer) => {
       for (const line of chunk.toString('utf8').split(/\r?\n/)) {
@@ -215,6 +277,10 @@ export class NexusBackendSupervisor {
           managedBySupervisor: false,
           detail: `backend exited (${String(code ?? sig ?? 'unknown')})${stderrTail.length ? `: ${stderrTail.slice(-2).join(' | ')}` : ''}`,
         }
+        if (readySince !== undefined) {
+          if (Date.now() - readySince >= 60_000) this.recoveryAttempt = 0
+          this.scheduleRecovery()
+        }
       }
     })
     child.on('error', (err) => {
@@ -231,8 +297,17 @@ export class NexusBackendSupervisor {
 
     const deadline = Date.now() + timeoutMs
     while (!this.disposed && !exited && Date.now() < deadline) {
-      if (await probeHealthOnce(this.backendUrl, 1500)) {
+      const startupProbe = await probeNexusBackend(this.backendUrl, 1500)
+      if (this.disposed || this.child !== child || exited) return this.status
+      if (startupProbe === 'nexus') {
+        readySince = Date.now()
         this.status = { mode: 'spawned', managedBySupervisor: true, pid: child.pid }
+        return this.status
+      }
+      if (startupProbe === 'occupied') {
+        this.child = undefined
+        await this.killChild(child)
+        this.status = { mode: 'occupied', managedBySupervisor: false }
         return this.status
       }
       await new Promise<void>(resolve => setTimeout(resolve, 250))
@@ -250,8 +325,28 @@ export class NexusBackendSupervisor {
     return this.status
   }
 
+  private clearRetry(): void {
+    clearTimeout(this.retryTimer)
+    this.retryTimer = undefined
+  }
+
+  private scheduleRecovery(): void {
+    if (this.disposed || !this.autoStart || this.retryTimer !== undefined || this.recoveryAttempt >= 3) return
+    const delay = 1000 * 2 ** this.recoveryAttempt
+    this.recoveryAttempt += 1
+    this.status = { mode: 'recovering', managedBySupervisor: false }
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined
+      void this.ensureStarted().then(status => {
+        if (status.mode === 'offline') this.scheduleRecovery()
+      })
+    }, delay)
+    this.retryTimer.unref()
+  }
+
   async dispose(): Promise<void> {
     this.disposed = true
+    this.clearRetry()
     const child = this.child
     this.child = undefined
     if (child !== undefined) {
@@ -263,15 +358,18 @@ export class NexusBackendSupervisor {
     if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
     return new Promise((resolve) => {
       let settled = false
+      let forceTimer: ReturnType<typeof setTimeout> | undefined
       const finish = (): void => {
         if (settled) return
         settled = true
         clearTimeout(forceTimer)
+        child.removeListener('exit', finish)
         resolve()
       }
       child.once('exit', finish)
       try { child.kill('SIGTERM') } catch { finish(); return }
-      const forceTimer = setTimeout(() => {
+      if (settled) return
+      forceTimer = setTimeout(() => {
         if (child.exitCode === null && child.signalCode === null) {
           try { child.kill('SIGKILL') } catch { /* ignore */ }
         }

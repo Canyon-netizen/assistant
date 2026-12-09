@@ -9,6 +9,7 @@ import {
   updateResearchProject,
   type Fetcher,
 } from '../api.ts'
+import { TabLoadNotice } from '../TabLoadNotice.tsx'
 import css from '../NexusWorkbenchPage.module.css'
 
 export interface ProjectsTabProps {
@@ -34,14 +35,17 @@ export function ProjectsTab({ fetcher, onStartChat, t }: ProjectsTabProps) {
   const [title, setTitle] = useState('')
   const [stage, setStage] = useState('literature')
   const [objective, setObjective] = useState('')
+  const [loadStatus, setLoadStatus] = useState<'loading' | 'loaded' | 'failed'>('loading')
 
   const loadAll = useCallback(async () => {
+    setLoadStatus('loading')
     try {
       const res = await fetchResearchProjects(fetcher)
       setProjects(res.projects ?? [])
       if (res.stages && res.stages.length > 0) setStages(res.stages)
+      setLoadStatus('loaded')
     } catch {
-      setProjects([])
+      setLoadStatus('failed')
     }
   }, [fetcher])
 
@@ -65,6 +69,7 @@ export function ProjectsTab({ fetcher, onStartChat, t }: ProjectsTabProps) {
 
   return (
     <section className={css.cardList}>
+      <TabLoadNotice loading={loadStatus === 'loading'} failed={loadStatus === 'failed'} onRetry={loadAll} t={t} />
       <form className={css.card} onSubmit={(e) => { void handleCreate(e) }}>
         <h3 className={css.cardTitle}>{t('projects.title')}</h3>
         <div className={css.searchBar}>
@@ -97,7 +102,7 @@ export function ProjectsTab({ fetcher, onStartChat, t }: ProjectsTabProps) {
       </form>
 
       {projects.length === 0
-        ? <div className={css.card}><span className={css.meta}>{t('projects.empty')}</span></div>
+        ? loadStatus === 'loaded' && <div className={css.card}><span className={css.meta}>{t('projects.empty')}</span></div>
         : projects.map(proj => (
           <article key={proj.id} className={css.card}>
             <div className={css.cardHeader}>

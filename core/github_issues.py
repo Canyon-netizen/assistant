@@ -13,6 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -73,6 +74,8 @@ def redact_sensitive_text(text: str) -> str:
         while end is not None and end.start() < begin.end():
             end = next(end_markers, None)
         if end is None:
+            parts.extend((text[offset:begin.start()], "[REDACTED]"))
+            offset = len(text)
             break
         parts.extend((text[offset:begin.start()], "[REDACTED]"))
         offset = end.end()
@@ -218,11 +221,23 @@ def _submit_via_gh_cli(repo, title, body, labels):
             if match:
                 return match[0], int(match[1])
             raise ValueError('GitHub 未返回 Issue 链接')
-        if not labels or attempt:
+        failure = result.stderr or ''
+        if not labels or attempt or re.search(r'\b502\b|connection closed', failure, flags=re.I):
             raise ValueError('gh 提交失败')
 
 
-def submit_github_issue(title: str, description: str, category: str = 'bug', source: str = 'desktop', steps_to_reproduce: str = '', expected_behavior: str = '', extra_context: str = '', include_diagnostics: bool = True, labels: list[str] | None = None, data_dir=None, dry_run: bool = False) -> dict:
+@dataclass(frozen=True)
+class PreparedIssue:
+    repo: str
+    title: str
+    body: str
+    labels: tuple[str, ...]
+    category: str
+    source: str
+
+
+def prepare_github_issue(title: str, description: str, category: str = 'bug', source: str = 'desktop', steps_to_reproduce: str = '', expected_behavior: str = '', extra_context: str = '', include_diagnostics: bool = True, labels: list[str] | None = None, data_dir=None) -> PreparedIssue:
+    """Build the redacted draft and fix its destination without network or writes."""
     if not isinstance(title, str) or not 2 <= len(title.strip()) <= 160:
         raise ValueError('标题须为 2..160 字')
     if not isinstance(description, str) or not 4 <= len(description.strip()) <= 8000:
@@ -231,21 +246,27 @@ def submit_github_issue(title: str, description: str, category: str = 'bug', sou
         raise ValueError('问题类型无效')
     title = title.strip()
     title = redact_sensitive_text(title if title.startswith('[') else _CATEGORY_META[category]['prefix'] + ' ' + title)
-    labels = [redact_sensitive_text(str(v)) for v in labels] if labels is not None else [_CATEGORY_META[category]['label']]
+    labels = tuple(redact_sensitive_text(str(value)) for value in labels) if labels is not None else (_CATEGORY_META[category]['label'],)
     repo = resolve_target_repo(data_dir)
     body = format_issue_body(description.strip(), steps_to_reproduce=steps_to_reproduce, expected_behavior=expected_behavior, source=source, extra_context=extra_context, include_diagnostics=include_diagnostics, data_dir=data_dir)
+    return PreparedIssue(repo, title, body, labels, category, redact_sensitive_text(source))
+
+
+def submit_prepared_issue(issue: PreparedIssue, *, data_dir=None) -> dict:
+    """Deliver the reviewed content and save the result without switching transports on failure."""
+    repo, title, body, labels = issue.repo, issue.title, issue.body, list(issue.labels)
     fallback_url = build_web_issue_url(repo, title, body, labels=labels)
-    if dry_run:
-        return dict(status='dry_run', repo=repo, title=title, body=body, labels=labels, fallback_url=fallback_url)
     url, number, mode = None, None, 'web_fallback'
     token = _token(data_dir)
+    attempted_direct = bool(token)
     if token:
         try:
             url, number = _submit_via_api(repo, title, body, labels, token)
             mode = 'token'
         except Exception:
             pass  # 不回显可能含凭证的异常或服务响应。
-    if not url and shutil.which('gh') and _gh_authenticated():
+    elif shutil.which('gh') and _gh_authenticated():
+        attempted_direct = True
         try:
             url, number = _submit_via_gh_cli(repo, title, body, labels)
             mode = 'gh_cli'
@@ -253,7 +274,17 @@ def submit_github_issue(title: str, description: str, category: str = 'bug', sou
             pass
     status = 'created' if url else 'fallback'
     detail = 'Issue 已创建。' if url else '直连认证不可用或提交失败，请在浏览器确认并提交；草稿已保存在本机。'
-    record = dict(id=uuid.uuid4().hex, created_at=datetime.now().astimezone().isoformat(), repo=repo, category=category, source=redact_sensitive_text(source), title=title, status=status, mode=mode, issue_url=url, issue_number=number, fallback_url=fallback_url, detail=detail, body=body)
+    record = dict(id=uuid.uuid4().hex, created_at=datetime.now().astimezone().isoformat(), repo=repo, category=issue.category, source=issue.source, title=title, status=status, mode=mode, issue_url=url, issue_number=number, fallback_url=fallback_url, detail=detail, body=body)
     with _LOCK:
         atomic_json_write(_data_dir(data_dir) / 'github_issues_history.json', [record, *list_issue_history(data_dir, limit=50)][:50])
-    return dict(status=status, mode=mode, repo=repo, title=title, issue_url=url, issue_number=number, fallback_url=fallback_url, detail=detail, record=record)
+    return dict(status=status, mode=mode, repo=repo, title=title, issue_url=url, issue_number=number,
+                fallback_url=fallback_url, submission_uncertain=attempted_direct and not url, detail=detail, record=record)
+
+
+def submit_github_issue(title: str, description: str, category: str = 'bug', source: str = 'desktop', steps_to_reproduce: str = '', expected_behavior: str = '', extra_context: str = '', include_diagnostics: bool = True, labels: list[str] | None = None, data_dir=None, dry_run: bool = False) -> dict:
+    issue = prepare_github_issue(title, description, category, source, steps_to_reproduce, expected_behavior,
+                                 extra_context, include_diagnostics, labels, data_dir)
+    if dry_run:
+        return dict(status='dry_run', repo=issue.repo, title=issue.title, body=issue.body, labels=list(issue.labels),
+                    fallback_url=build_web_issue_url(issue.repo, issue.title, issue.body, labels=list(issue.labels)))
+    return submit_prepared_issue(issue, data_dir=data_dir)

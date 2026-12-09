@@ -1,13 +1,13 @@
 # Nexus · Research Assistant — 科研人的本地第二大脑
 
-[![Release](https://img.shields.io/badge/release-v2.1.0-163A6B.svg)](https://github.com/Canyon-netizen/assistant/releases)
+[![Release](https://img.shields.io/badge/release-v2.2.0-163A6B.svg)](https://github.com/Canyon-netizen/assistant/releases)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
 [![Website](https://img.shields.io/badge/website-GitHub%20Pages-0EA5E9.svg)](https://canyon-netizen.github.io/assistant/)
 
 > **本地优先（Local-First）跨学科科研 AI 项目工作台**
 >
-> 集文献库与夜间 AI 评审团入库、科研 7 阶段全链路工作台、本地大模型 + 本机 CLI Agent 编排、多池配额调度与高缓存自治推进引擎、飞书/IM 手机分身、实验室 GPU 集群防封号监控于一体——全部数据留在本地，支持 macOS / Windows / Linux 桌面安装包与本地浏览器运行。
+> 集文献库与夜间 AI 评审团入库、科研 7 阶段全链路工作台、本地大模型与 CLI Agent 编排、多池配额调度、飞书/IM 和实验室 GPU 监控于一体。提供 macOS 和 Windows 桌面客户端、Linux 无头科研后端及本地浏览器工作台。
 
 - 🌐 项目官网：[https://canyon-netizen.github.io/assistant/](https://canyon-netizen.github.io/assistant/)
 - 📦 安装包发布页：[GitHub Releases](https://github.com/Canyon-netizen/assistant/releases)
@@ -21,11 +21,13 @@
 
 | 平台 | 发行产物 | 当前状态 |
 |------|----------|----------|
-| **macOS (Apple Silicon)** | `Nexus.app` / `Nexus-<ver>-mac-arm64.dmg` | ✅ 原生 Electron 版 `Nexus.app`（内嵌 7860 纯 API 后端 + 17 工具 MCP），已在 M4 Pro 实机打包与冒烟通过 |
-| **Windows (x64)** | `ResearchAssistant-<ver>-windows-x64.msi`、`AssistantSetup.exe`、便携 `.zip` | 🔄 由 GitHub Actions Windows runner 自动构建并执行离线阅读冒烟检查 |
-| **Linux (x86_64)** | `.AppImage` / `assistant-<ver>-x86_64.tar.gz` | 🔄 由 GitHub Actions Ubuntu runner 自动构建（AppImage 不可用时自动产出 `.tar.gz`） |
+| **macOS (Apple Silicon)** | `Nexus-<ver>-mac-arm64.dmg` | 将 `Nexus.app` 拖入「应用程序」后打开。内置 7860 API 后端和科研 MCP。 |
+| **Windows (x64)** | `Nexus-<ver>-windows-x64.exe` | 运行 Electron 安装程序。构建流程验证内嵌 `Nexus.exe` 的离线阅读，失败时保留旧版安装格式作为候选草稿回退。 |
+| **Linux (x86_64)** | `Nexus-<ver>-linux-x86_64.AppImage` 或同名 `.tar.gz` | 启动本机科研 API。在浏览器中使用从源码启动的 Nexus 工作台。 |
 
-> **两阶段发布机制**：版本号递增合入 `main` 后，CI 自动打 tag 并三端并行构建，先生成 **Draft 候选版**（避免提前推送残缺版本），实机抽检确认三端齐全后再转正为正式 `Latest`。安装包二进制体积较大（约 170–600 MB），统一通过 GitHub Release 分发，不纳入 Git 仓库。
+版本号递增合入 `main` 后，CI 自动打 tag 并并行构建三端产物。发布草稿附有 `SHA256SUMS.txt`，三端产物与实机验证确认后再转正为 `Latest`。
+
+Linux 上，给 AppImage 增加执行权限后从终端运行，或解压 tar 归档并运行 `AppDir/AppRun`。后端默认监听 `http://127.0.0.1:7860`。打开 `/api/health` 查看状态。运行下节的源码工作台可使用浏览器界面。通过 `ASSISTANT_DATA_DIR` 可让后端和工作台使用同一数据目录。
 
 ---
 
@@ -42,7 +44,8 @@ cd assistant
 python3 -m venv .venv
 .venv/bin/pip install -r requirements-app.txt
 
-# 3. 启动 Nexus 一体化工作台（自动托管 7860 科研后端 + 17 个 MCP 工具）
+# 3. 使用对应的 Node.js 和 pnpm 版本构建并启动工作台
+(cd harness && pnpm install --frozen-lockfile && pnpm run build:artifacts)
 bash scripts/dev/start_nexus.sh
 
 # 仅启动无头科研纯 API 后端（默认固定端口 7860：http://127.0.0.1:7860）
@@ -52,7 +55,7 @@ bash scripts/dev/start_nexus.sh
 ### 一体化架构、后端托管与模型三轨接入
 
 - **单仓一体化结构**：`harness/` 目录集成了基于 DeepSeek Harness (MIT) 演进的 Nexus 工作台前端与桥接层（`@nexus/dsh-host-nexus-bridge`、`@nexus/dsh-client-ui-nexus-workbench`、`@nexus/dsh-llm-cli`），与 Python 科研后端（`app/`、`core/`、`mcp_server/`、`reading/`）同仓协同。
-- **7860 后端自动托管（`NexusBackendSupervisor`）**：启动 Nexus 工作台时自动探测 `127.0.0.1:7860/api/health`（尊重 `APP_PORT` 与 `general.server_port`）；若后端已运行则直接复用，若离线则自动剥离代理环境变量并以生产数据目录拉起本仓 Python 后端，退出时仅回收自身拉起的子进程。
+- **7860 后端自动托管（`NexusBackendSupervisor`）**：使用本机 API 根端点识别后端，尊重 `APP_PORT` 和 `general.server_port`。已运行的后端可直接复用。托管进程意外退出后按退避策略恢复，工作台的「桥接与 MCP 工具」提供状态和手动重启。
 - **三轨模型接入并存**：① 本机 CLI 订阅（`codex-cli` / `minimax-cli`，免 API Key） · ② API Key / OpenAI 兼容接口（设置 → 模型） · ③ DeepSeek 官网账号登录（设置 → 账号）。
 - **从 `v1.3.0` / `v2.0.0` 平滑升级**：`v2.1.0` 已完全移除旧版 7860 网页界面并将桌面端升级为原生 Electron `Nexus.app`（内嵌无头 7860 纯 API 后端与 17 工具 MCP Server）；继续使用 `~/Library/Application Support/ResearchAssistant`（或 `ASSISTANT_DATA_DIR`）既有论文库、课题方向、飞书机器人配置与配额状态，无需迁移数据。
 
@@ -67,16 +70,17 @@ bash scripts/dev/start_nexus.sh
 # macOS：构建原生 Electron 版 dist/Nexus.app 与 dist/Nexus-<ver>-mac-arm64.dmg（内嵌无头科研后端与 MCP）
 ./packaging/macos/build_electron_app.sh
 
-# Windows（PowerShell）
-.\packaging\windows\build_app.ps1 -Clean
+# Windows（PowerShell 7）
+pnpm --dir harness install --frozen-lockfile
+.\packaging\windows\build_electron_app.ps1
 
-# Linux
+# Linux 无头科研后端
 bash packaging/linux/build_appimage.sh
 ```
 
 ---
 
-## 3. 核心能力一览（v2.1.0）
+## 3. 核心能力一览（v2.2.0）
 
 ### 3.1 科研 7 阶段全链路工作台（`StudioHost`）
 围绕研究项目生命周期打通跨工作台上下文联动，10+ 专业工作台可一键切换：
@@ -111,14 +115,14 @@ bash packaging/linux/build_appimage.sh
 
 ## 4. 项目结构
 
-当前仓库包含 `89` 个 `core/` 核心模块、`121` 个 `app/backend/` 后端模块、`97` 份 YAML 技能定义（`103` 个技能模块）、`906` 份 Python 测试文件与 `257` 份前端单测文件：
+当前仓库包含 `89` 个 `core/` 核心模块、`121` 个 `app/backend/` 后端模块、`97` 份 YAML 技能定义（`103` 个技能模块）和 `906` 份 Python 测试文件。前端单测位于 `harness/` 的各工作台包中。
 
 ```text
 assistant/
-├── app/                   桌面入口（PyWebView）+ FastAPI 后端 + 原生 JS/CSS 前端
+├── app/                   FastAPI 科研后端与无头入口
 │   ├── app.py             单实例锁、端口守卫、内嵌/子进程后端生命周期
-│   ├── backend/           121 个业务路由与服务模块（含安全边界与路由完整性校验）
-│   └── frontend/          三栏工作区、StudioHost、10+ 工作台与 257 份前端单测
+│   └── backend/           121 个业务路由与服务模块（含安全边界与路由完整性校验）
+├── harness/               Nexus Electron 桌面壳、工作台插件与前端单测
 ├── core/                  89 个核心引擎（CLI Agent、配额自治推进、夜间入库、AI 评审团、简报、记忆、接力）
 ├── skills/                科研/数据/编程/数学/办公/联网等技能实现与 YAML 注册表
 ├── agents/                多阶段 Agent 编排（C2–C10）、桥接与设计器子模块

@@ -93,6 +93,25 @@ export function resolveDesktopBuildVersion(env, productVersion) {
 }
 
 /**
+ * Resolve the application version for an unsigned build with the embedded Nexus backend.
+ * @param {NodeJS.ProcessEnv} env - Packaging environment.
+ * @param {boolean} unsigned - Whether Electron Builder runs without release signing.
+ * @returns {string | undefined} Nexus version, or no override for independent Harness builds.
+ */
+export function resolveNexusReleaseVersion(env, unsigned) {
+  const version = env.NEXUS_RELEASE_VERSION
+  if (version === undefined) return undefined
+  if (!unsigned || !env.NEXUS_BACKEND_BUNDLE_DIR?.trim()) {
+    throw new Error('NEXUS_RELEASE_VERSION requires an unsigned build with NEXUS_BACKEND_BUNDLE_DIR')
+  }
+  const parsed = parseVersion(version, 'Nexus release')
+  if (parsed.version !== version || parsed.prerelease.length > 0) {
+    throw new Error('NEXUS_RELEASE_VERSION must be a stable X.Y.Z version')
+  }
+  return version
+}
+
+/**
  * Everything a build version carries before its date, including the trailing separator.
  * @param {string} productVersion - Version the manifests declare.
  * @returns {string} The prefix shared by every build version of that product version.

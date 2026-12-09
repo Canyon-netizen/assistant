@@ -84,6 +84,7 @@ jobs:
             tests/test_m38_github_issues.py \
             tests/app/backend/test_m38_im_schedule_and_issue.py \
             tests/app/backend/test_m35_im_write_actions.py \
+            tests/app/test_paper_add.py \
             tests/core/test_research_harness.py \
             tests/app/test_m26_security_and_harness_hardening.py
 

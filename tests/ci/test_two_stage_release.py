@@ -55,6 +55,26 @@ def test_fallback_assets():
     assert result["platforms"]["linux"] == ["Assistant.AppImage"]
 
 
+def test_nexus_promotion_waits_for_native_windows_and_sha256():
+    tag = 'v2.2.0'
+    client = Client()
+    client.release['tag_name'] = tag
+    packages = [
+        'Nexus-2.2.0-mac-arm64.dmg',
+        'Nexus-2.2.0-linux-x86_64.AppImage',
+        'AssistantSetup.exe',
+    ]
+    client.release['assets'] = [{'name': name, 'size': 10} for name in packages]
+    with pytest.raises(publish.GitHubApiError, match='windows'):
+        publish.promote_draft_release(client, 'owner/repo', tag)
+    client.release['assets'].append({'name': 'Nexus-2.2.0-windows-x64.exe', 'size': 10})
+    with pytest.raises(publish.GitHubApiError, match='SHA256SUMS'):
+        publish.promote_draft_release(client, 'owner/repo', tag)
+    client.release['assets'].append({'name': 'SHA256SUMS.txt', 'size': 10})
+    assert publish.promote_draft_release(client, 'owner/repo', tag)['tag'] == tag
+    assert [call[0] for call in client.calls].count('PATCH') == 1
+
+
 @pytest.mark.parametrize("tag", ["", "1.2.0", "v01.2.0", "v1.2.0-rc1", "v1.2.0\n", "v1.2.0/evil"])
 def test_invalid_tag(tag):
     client = Client()

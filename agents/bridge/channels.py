@@ -91,7 +91,7 @@ class DPRIncrementalSync:
 
     def ingest(self, msg: BridgeMessage) -> bool:
         """返回 True 表示新消息(已触发回调),False 表示重复。"""
-        h = hashlib.md5((msg.id + msg.content).encode("utf-8")).hexdigest()
+        h = hashlib.sha256((msg.id + msg.content).encode("utf-8")).hexdigest()
         if h in self._seen_ids:
             return False
         self._seen_ids.add(h)
@@ -117,7 +117,7 @@ class DPRRealtimeNotifier:
         self._subscribers: Dict[str, Callable[[BridgeMessage], Any]] = {}
 
     def subscribe(self, topic: str, handler: Callable[[BridgeMessage], Any]) -> str:
-        sub_id = hashlib.md5(f"{topic}-{time.time()}".encode()).hexdigest()[:8]
+        sub_id = hashlib.md5(f"{topic}-{time.time()}".encode(), usedforsecurity=False).hexdigest()[:8]
         self._subscribers[sub_id] = handler
         return sub_id
 
@@ -328,7 +328,7 @@ class WebhookReceiver:
         except (UnicodeDecodeError, json.JSONDecodeError):
             data = {"raw": payload.decode("utf-8", errors="replace")}
         msg = BridgeMessage(
-            id=hashlib.md5(payload).hexdigest()[:16],
+            id=hashlib.md5(payload, usedforsecurity=False).hexdigest()[:16],
             source="webhook",
             target="webhook",
             type=MessageType.WEBHOOK,

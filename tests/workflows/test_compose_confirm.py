@@ -60,6 +60,16 @@ def test_hold_then_confirm_returns_template_and_params():
     assert got["params"] == {"topic": "RAG", "max_results": 6}
 
 
+def test_plans_with_same_template_and_timestamp_keep_separate_approvals(monkeypatch):
+    monkeypatch.setattr("workflows.compose._now", lambda: 1000.0)
+    first = hold_plan(_plan(topic="RAG"))
+    second = hold_plan(_plan(topic="CUDA"))
+
+    assert first != second
+    assert confirm_plan(first)["params"] == {"topic": "RAG"}
+    assert confirm_plan(second)["params"] == {"topic": "CUDA"}
+
+
 def test_confirm_consumes_the_plan():
     """**不能确认两次**。点两下按钮是常见误操作，而重复跑一次
     检索 + 一次长总结是真的花钱。"""

@@ -79,7 +79,7 @@ BASELINE_BUSY_TIMEOUT_MS = 60_000          # ⚠ 必须与 `PaperRetriever.embed
 
 
 def md5(p: Path) -> str:
-    h = hashlib.md5()
+    h = hashlib.md5(usedforsecurity=False)
     with p.open("rb") as f:
         for b in iter(lambda: f.read(1 << 20), b""):
             h.update(b)

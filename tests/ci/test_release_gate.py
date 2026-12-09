@@ -1,5 +1,6 @@
 """发布门禁的离线行为与工作流契约。"""
 
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -48,6 +49,25 @@ def test_portable_zip_is_not_windows_installer(tmp_path):
     assert report["missing_platforms"] == ["windows"]
     assert report["draft"] is True
     assert report["total_files"] == 3
+
+
+def test_nexus_release_requires_native_packages_and_hashes_every_payload(tmp_path):
+    tag = 'v2.2.0'
+    packages(tmp_path)
+    assert gate.evaluate_release_artifacts(tmp_path, tag=tag)['missing_platforms'] == list(gate.PLATFORMS)
+    files = [put(tmp_path, platform, names[-1], f'{platform} asset'.encode())
+             for platform, names in gate.native_artifact_names(tag).items()]
+    reports = gate.evaluate_release_artifacts(tmp_path, tag=tag)
+    assert reports['is_complete']
+    manifest = gate.write_artifact_checksums(tmp_path)
+    assert manifest.name == gate.SHA256SUMS_NAME
+    lines = manifest.read_text().splitlines()
+    assert len(lines) == 6
+    for path in files:
+        assert f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}' in lines
+    put(tmp_path, 'linux', files[0].name)
+    with pytest.raises(ValueError, match='duplicate release asset name'):
+        gate.write_artifact_checksums(tmp_path)
 
 
 @pytest.mark.parametrize(

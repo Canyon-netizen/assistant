@@ -36,15 +36,21 @@ export function parseReleaseAssets(releasePayload, fallback = REPO_CONFIG.fallba
     return { ...fallback, isLive: false };
   }
   const assets = releasePayload.assets;
-  const pick = (predicate, fb) => {
+  const releaseUrl = releasePayload.html_url || fallback.releaseUrl;
+  const empty = { name: "", sizeBytes: 0, url: releaseUrl };
+  const pick = (predicate) => {
     const found = assets.find((a) => a && typeof a.name === "string" && predicate(a.name.toLowerCase()));
-    if (!found) return fb;
+    if (!found) return empty;
     return {
       name: found.name,
-      sizeBytes: Number(found.size) || fb.sizeBytes,
-      url: found.browser_download_url || fb.url,
+      sizeBytes: Number(found.size) || 0,
+      url: found.browser_download_url || releaseUrl,
     };
   };
+  const windowsNative = pick((n) => /^nexus-\d+\.\d+\.\d+-windows-x64\.exe$/.test(n));
+  const windowsMsi = pick((n) => n.endsWith(".msi"));
+  const windowsExe = pick((n) => n.endsWith(".exe"));
+  const linuxImage = pick((n) => n.endsWith(".appimage"));
 
   const tag = typeof releasePayload.tag_name === "string" && releasePayload.tag_name.trim()
     ? releasePayload.tag_name.trim()
@@ -57,14 +63,15 @@ export function parseReleaseAssets(releasePayload, fallback = REPO_CONFIG.fallba
     tag,
     version: tag.replace(/^v/i, ""),
     publishedAt,
-    releaseUrl: releasePayload.html_url || fallback.releaseUrl,
+    releaseUrl,
     isLive: true,
     assets: {
-      macos: pick((n) => n.endsWith(".dmg"), fallback.assets.macos),
-      windowsMsi: pick((n) => n.endsWith(".msi"), fallback.assets.windowsMsi),
-      windowsExe: pick((n) => n.endsWith(".exe"), fallback.assets.windowsExe),
-      windowsPortable: pick((n) => n.includes("windows") && n.endsWith(".zip"), fallback.assets.windowsPortable),
-      linux: pick((n) => n.endsWith(".tar.gz") || n.endsWith(".appimage"), fallback.assets.linux),
+      macos: pick((n) => n.endsWith(".dmg")),
+      windowsPrimary: [windowsNative, windowsMsi].find((asset) => asset.name) ?? windowsExe,
+      windowsMsi,
+      windowsExe,
+      windowsPortable: pick((n) => n.includes("windows") && n.endsWith(".zip")),
+      linux: linuxImage.name ? linuxImage : pick((n) => n.endsWith(".tar.gz") && !n.includes("macos")),
     },
   };
 }
@@ -121,7 +128,7 @@ function initWebsite() {
     sizeLinux: document.getElementById("size-linux"),
     dlMac: document.getElementById("dl-macos"),
     dlWin: document.getElementById("dl-windows"),
-    dlWinExe: document.getElementById("dl-windows-exe"),
+    dlWinMsi: document.getElementById("dl-windows-msi"),
     dlWinZip: document.getElementById("dl-windows-zip"),
     dlLinux: document.getElementById("dl-linux"),
     codeTabs: document.getElementById("code-tabs"),
@@ -454,13 +461,14 @@ function initWebsite() {
     const rel = state.release;
 
     if (els.headerVersion) els.headerVersion.textContent = rel.tag;
-    if (els.heroReleaseMeta) {
-      els.heroReleaseMeta.textContent = `${t.hero.releaseMetaPrefix} ${rel.tag} · ${rel.publishedAt}`;
-    }
+    if (els.heroReleaseMeta) els.heroReleaseMeta.textContent = rel.publishedAt
+      ? `${t.hero.releaseMetaPrefix} ${rel.tag} · ${rel.publishedAt}`
+      : t.download.releaseFallbackPrefix;
 
     if (els.releaseSyncStatus) {
-      const prefix = rel.isLive ? t.download.releaseLivePrefix : t.download.releaseFallbackPrefix;
-      els.releaseSyncStatus.textContent = `${prefix} ${rel.tag} (${rel.publishedAt})`;
+      els.releaseSyncStatus.textContent = rel.isLive
+        ? `${t.download.releaseLivePrefix} ${rel.tag} (${rel.publishedAt})`
+        : t.download.releaseFallbackPrefix;
     }
     if (els.allReleasesLink) {
       els.allReleasesLink.href = rel.releaseUrl || REPO_CONFIG.releasesUrl;
@@ -472,13 +480,20 @@ function initWebsite() {
     });
 
     if (els.dlMac) els.dlMac.href = rel.assets.macos.url;
-    if (els.dlWin) els.dlWin.href = rel.assets.windowsMsi.url;
-    if (els.dlWinExe) els.dlWinExe.href = rel.assets.windowsExe.url;
-    if (els.dlWinZip) els.dlWinZip.href = rel.assets.windowsPortable.url;
+    const windows = rel.assets.windowsPrimary;
+    if (els.dlWin) els.dlWin.href = windows.url;
+    if (els.dlWinMsi) {
+      els.dlWinMsi.hidden = !rel.assets.windowsMsi.name || rel.assets.windowsMsi.url === windows.url;
+      els.dlWinMsi.href = rel.assets.windowsMsi.url;
+    }
+    if (els.dlWinZip) {
+      els.dlWinZip.hidden = !rel.assets.windowsPortable.name;
+      els.dlWinZip.href = rel.assets.windowsPortable.url;
+    }
     if (els.dlLinux) els.dlLinux.href = rel.assets.linux.url;
 
     if (els.sizeMac) els.sizeMac.textContent = formatBytes(rel.assets.macos.sizeBytes);
-    if (els.sizeWin) els.sizeWin.textContent = formatBytes(rel.assets.windowsMsi.sizeBytes);
+    if (els.sizeWin) els.sizeWin.textContent = formatBytes(windows.sizeBytes);
     if (els.sizeLinux) els.sizeLinux.textContent = formatBytes(rel.assets.linux.sizeBytes);
 
     if (els.heroPrimaryLink && els.heroPrimaryLabel) {
@@ -489,7 +504,7 @@ function initWebsite() {
         els.heroPrimaryLink.rel = "noopener noreferrer";
       } else if (state.os === "windows") {
         els.heroPrimaryLabel.textContent = t.hero.primaryCtaWin;
-        els.heroPrimaryLink.href = rel.assets.windowsMsi.url;
+        els.heroPrimaryLink.href = windows.url;
         els.heroPrimaryLink.target = "_blank";
         els.heroPrimaryLink.rel = "noopener noreferrer";
       } else if (state.os === "linux") {

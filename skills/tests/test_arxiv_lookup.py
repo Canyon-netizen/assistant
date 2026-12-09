@@ -3,7 +3,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from skills.research import arxiv_lookup
+from core import arxiv_lookup
+from skills.research import arxiv_search
 from tests.paper_add_fakes import atom, paper
 
 
@@ -36,7 +37,7 @@ def test_network_error():
 
 def test_default_fetcher_is_reused(monkeypatch):
     getter = Mock(return_value=atom([paper()]))
-    monkeypatch.setattr(arxiv_lookup.arxiv_search, "_fetch_with_retry", getter)
+    monkeypatch.setattr(arxiv_search, "_fetch_with_retry", getter)
     assert arxiv_lookup.fetch_by_id("2610.26994")["arxiv_id"] == "2610.26994v2"
     getter.assert_called_once()
 

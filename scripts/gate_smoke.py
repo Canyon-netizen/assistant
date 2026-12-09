@@ -78,13 +78,14 @@ def main() -> int:
         # ── 场景 2：judge 健康但相对基线退步 ──
         print("\n[2] judge 健康 + 胜率 40% vs 基线 85% -> 期望 FAIL / 退出码 1")
         p2 = td / "regressed.jsonl"
+        corpus_fp = {"status": "ok", "ids_sha256": "smoke-corpus-v1", "papers": 20}
         rows = []
         for i in range(20):
             s = 1.0 if i < 8 else 0.0
-            rows.append({"qid": "q%03d" % i, "score": s, "fallback_score": s})
+            rows.append({"qid": "q%03d" % i, "score": s, "fallback_score": s, "corpus": corpus_fp})
         _write_jsonl(p2, rows)
         base = td / "base.json"
-        base.write_text(json.dumps({"win_rate": 0.85, "mean_score": 0.85}),
+        base.write_text(json.dumps({"win_rate": 0.85, "mean_score": 0.85, "meta": {"corpus": corpus_fp}}),
                         encoding="utf-8")
         rc, out, _ = _run_gate(p2, base)
         check(out.get("verdict") == "fail",

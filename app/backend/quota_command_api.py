@@ -161,6 +161,7 @@ class _ProposalCreate(_Input):
 
 class _ProposalUpdate(_Input):
     status: Literal["pending", "accepted", "deferred", "rejected"] = "pending"
+    expected_status: Literal["pending", "accepted", "deferred", "rejected"] | None = None
     decision_note: Details = ""
     promote_to_task: bool = True
 
@@ -431,6 +432,10 @@ def register_quota_command_routes(app: FastAPI) -> None:
             imported, skipped = center.import_audit_findings(state, findings, body.limit)
         return dict(status="ok", imported=imported, skipped=skipped)
 
+    @routes.get("/proposals")
+    def list_proposals():
+        return dict(status="ok", proposals=center.load_state()["proposals"])
+
     @routes.post("/proposals")
     def create_proposal(body: _ProposalCreate):
         with center.edit_state() as state:
@@ -441,8 +446,10 @@ def register_quota_command_routes(app: FastAPI) -> None:
     def update_proposal(proposal_id: str, body: _ProposalUpdate):
         with center.edit_state() as state:
             proposal = _record(state["proposals"], proposal_id)
+            if body.expected_status is not None and proposal["status"] != body.expected_status:
+                raise HTTPException(409, "提案状态已变化，请刷新后再审批。")
             task = center.decide_proposal(state, proposal, promote_to_task=body.promote_to_task,
-                                          **body.model_dump(exclude_unset=True, exclude={"promote_to_task"}))
+                                          **body.model_dump(exclude_unset=True, exclude={"promote_to_task", "expected_status"}))
         if proposal["status"] in ("accepted", "rejected", "deferred"):
             try:
                 harvester_planner.record_graveyard_entry(

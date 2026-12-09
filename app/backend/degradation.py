@@ -270,7 +270,12 @@ def _probe_http(url: str, timeout: float, stop_event: Optional[threading.Event],
         if _cancelled(stop_event):
             return False
         try:
-            with urllib.request.urlopen(url.rstrip("/") + path, timeout=timeout):
+            endpoint = url.rstrip("/") + path
+            if allow_health:
+                from core.embed_limits import open_embed_request
+                with open_embed_request(urllib.request.Request(endpoint), timeout=timeout):
+                    return True
+            with urllib.request.urlopen(endpoint, timeout=timeout):
                 return True
         except urllib.error.HTTPError as error:
             error.close()

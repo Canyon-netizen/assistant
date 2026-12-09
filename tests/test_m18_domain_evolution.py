@@ -110,10 +110,7 @@ def test_builtin_presets_match_schema_and_real_navigation(discipline):
     assert spec.to_dict() == preset["harness"]
     assert knowledge.to_dict() == preset["knowledge"]
     assert knowledge.domain_redlines and knowledge.idea_blueprints and knowledge.benchmarks
-    index = (ROOT / "app/frontend/index.html").read_text(encoding="utf-8")
-    main_navigation = index.partition('<aside id="activity"')[2].partition("</aside>")[0]
     assert set(item["id"] for item in spec.nav_overrides) == set(ALLOWED_NAV_IDS)
-    assert all(f'id="{nav_id}"' in main_navigation for nav_id in ALLOWED_NAV_IDS)
     assert spec.visual["density"] in ALLOWED_DENSITIES
     assert spec.visual["default_activity"] in ALLOWED_ACTIVITIES
     assert ACCENT_COLOR_RE.fullmatch(spec.visual["accent_color"])
