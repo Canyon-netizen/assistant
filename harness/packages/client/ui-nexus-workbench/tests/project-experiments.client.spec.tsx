@@ -3,13 +3,22 @@ import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ProjectExperimentPanel } from '../src/client/tabs/ProjectExperimentPanel.tsx'
 import { TopicPilotHandoff } from '../src/client/tabs/TopicPilotHandoff.tsx'
-import { confirmationFields, experimentFields, type ExperimentCard } from '../src/client/experiment-api.ts'
+import { confirmationFields, type ExperimentCard } from '../src/client/experiment-api.ts'
 import { en } from '../src/client/locales.ts'
 
 afterEach(cleanup)
 const t = ((key: keyof typeof en) => en[key]) as React.ComponentProps<typeof ProjectExperimentPanel>['t']
 const pid = 'a'.repeat(32)
 const source = 'b'.repeat(32)
+const draftProtocol: ExperimentCard['protocol'] = {
+  question: 'Defined question', hypothesis: 'Defined hypothesis',
+  data_and_split: 'Use the same fixed split.', baseline_and_controls: 'Compare both split strategies.',
+  primary_metric: 'Absolute frequency gap', budget: 'Within one CPU minute.',
+  advance: 'Advance if the gap falls.', stop: 'Stop if the baseline gap is zero.',
+  inconclusive: 'Repeat if the results are inconsistent.', follow_up: 'Repeat on a second dataset.',
+  data_version: '', code_version: '', baseline_command: '', variant_command: '', metric_name: '', metric_unit: '',
+  steps: ['Baseline', 'Variant'], repetitions: null,
+}
 
 function response(data: object, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } })
@@ -40,14 +49,9 @@ it('retries saving the same assessed topic to the same active project with its o
 })
 
 it('keeps drafts scoped and confirms only with the run details filled in', async () => {
-  const protocol = {
-    ...Object.fromEntries(experimentFields.map(field => [field, 'Defined ' + field])),
-    ...Object.fromEntries(confirmationFields.map(field => [field, ''])),
-    steps: ['Baseline', 'Variant'], repetitions: null,
-  } as ExperimentCard['protocol']
   const card: ExperimentCard = {
     id: 'd'.repeat(32), project_id: pid, exploration_id: source, state: 'draft', revision: 1,
-    protocol, evidence: [{ evidence_id: 'P1', quote: 'Both arms use the same input.', section: 'Method',
+    protocol: draftProtocol, evidence: [{ evidence_id: 'P1', quote: 'Both arms use the same input.', section: 'Method',
       scope: 'direct', paper: { title: 'Evaluation paper' } }],
   }
   const fetcher = vi.fn(async (input: URL | string, init?: RequestInit) => {
