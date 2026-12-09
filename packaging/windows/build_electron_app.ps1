@@ -47,7 +47,10 @@ try {
         if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing Windows Electron output $file" }
     }
     $installedVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($application).ProductVersion
-    if ($installedVersion -ne $productVersion) { throw "Nexus.exe reports $installedVersion, expected $productVersion" }
+    # Electron Builder writes a fourth numeric component to the Windows version resource.
+    if ($installedVersion -notin @($productVersion, "${productVersion}.0")) {
+        throw "Nexus.exe reports $installedVersion, expected $productVersion"
+    }
 
     $report = New-TemporaryFile
     try {
