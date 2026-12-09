@@ -7,6 +7,7 @@ describe('project paper shelf proxy', () => {
   it.each([
     ['GET', ''],
     ['GET', '/search'],
+    ['GET', '/excerpts'],
     ['POST', '/changes'],
   ])('forwards %s on the shelf%s', (method, suffix) => {
     const path = shelfPath + suffix
@@ -19,7 +20,7 @@ describe('project paper shelf proxy', () => {
     ['GET', '/changes', 405],
     ['DELETE', '', 405],
     ['POST', '/batch', 403],
-    ['GET', '/excerpts', 403],
+    ['POST', '/excerpts', 405],
   ])('rejects %s on the shelf%s', (method, suffix, status) => {
     expect(resolveAllowedBackendPath(method, shelfPath + suffix)).toMatchObject({ ok: false, status })
   })

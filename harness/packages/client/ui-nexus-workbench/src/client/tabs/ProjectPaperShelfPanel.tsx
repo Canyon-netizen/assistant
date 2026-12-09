@@ -6,6 +6,7 @@ import {
   type CollectProjectPaperRequest, type ProjectPaperSearch, type ProjectPaperShelf,
 } from '../project-papers-api.ts'
 import { TabLoadNotice } from '../TabLoadNotice.tsx'
+import { ProjectPaperExcerptsPanel } from './ProjectPaperExcerptsPanel.tsx'
 import css from '../NexusWorkbenchPage.module.css'
 
 interface Props extends PropsLocale<'nexus.workbench'> {
@@ -26,6 +27,7 @@ export function ProjectPaperShelfPanel({ id, projectId, fetcher, t }: Props) {
   const [query, setQuery] = useState('')
   const [search, setSearch] = useState<SearchState>({ state: 'idle' })
   const [save, setSave] = useState<SaveState>('idle')
+  const [openPaper, setOpenPaper] = useState<string | null>(null)
   const lifetime = useRef<AbortController | null>(null)
   const searchRequest = useRef<AbortController | null>(null)
   const saving = useRef(false)
@@ -127,16 +129,36 @@ export function ProjectPaperShelfPanel({ id, projectId, fetcher, t }: Props) {
       {shelfStatus === 'ready' && saved.length === 0 && <p className={css.meta}>{t('shelf.empty')}</p>}
       {saved.length > 0 && (
         <ul className={css.projectPaperList}>
-          {saved.map(item => (
-            <li key={item.paper_id}>
-              <div className={css.cardTitle}>{item.title || item.title_at_add}</div>
-              <div className={css.meta}>
-                {t(`shelf.reading.${item.reading_status}`)}
-                {item.paper_state !== 'available' && <> · {t(`shelf.source.${item.paper_state}`)}</>}
-              </div>
-              {item.note && <p className={css.excerpt}>{item.note}</p>}
-            </li>
-          ))}
+          {saved.map(item => {
+            const canRead = shelf?.project_status === 'active' &&
+              (item.paper_state === 'available' || item.paper_state === 'changed')
+            const open = canRead && openPaper === item.paper_id
+            return (
+              <li key={item.paper_id}>
+                <div className={css.projectPaperResult}>
+                  <div className={css.cardMain}>
+                    <div className={css.cardTitle}>{item.title || item.title_at_add}</div>
+                    <div className={css.meta}>
+                      {t(`shelf.reading.${item.reading_status}`)}
+                      {item.paper_state !== 'available' && <> · {t(`shelf.source.${item.paper_state}`)}</>}
+                    </div>
+                  </div>
+                  {canRead && (
+                    <button className={css.btn} type="button" aria-expanded={open}
+                      aria-controls={open ? id + '-excerpts' : undefined}
+                      onClick={() => setOpenPaper(open ? null : item.paper_id)}>
+                      {t('excerpts.open')}
+                    </button>
+                  )}
+                </div>
+                {item.note && <p className={css.excerpt}>{item.note}</p>}
+                {open && (
+                  <ProjectPaperExcerptsPanel id={id + '-excerpts'} projectId={projectId}
+                    paperId={item.paper_id} fetcher={fetcher} t={t} />
+                )}
+              </li>
+            )
+          })}
         </ul>
       )}
 

@@ -91,3 +91,39 @@ export async function collectProjectPaper(
     throw new Error('Invalid project paper receipt')
   }
 }
+
+export interface ProjectPaperExcerpt {
+  readonly selection: {
+    readonly chunk_id: number
+    readonly start: number
+    readonly end: number
+  }
+  readonly section: string
+  readonly text: string
+  readonly windowed: boolean
+}
+
+export interface ProjectPaperExcerpts {
+  readonly project_id: string
+  readonly paper_id: string
+  readonly query: string
+  readonly offset: number
+  readonly limit: number
+  readonly total: number
+  readonly state: 'available' | 'no_chunks' | 'no_match'
+  readonly items: readonly ProjectPaperExcerpt[]
+}
+
+export async function fetchProjectPaperExcerpts(
+  projectId: string, paperId: string, query: string, offset: number, fetcher: Fetcher, signal: AbortSignal,
+): Promise<ProjectPaperExcerpts> {
+  const params = new URLSearchParams({ paper_id: paperId, q: query, offset: String(offset) })
+  const response = await fetcher(`${shelfPath(projectId)}/excerpts?${params}`, {
+    signal, headers: { accept: 'application/json' },
+  })
+  const { excerpts } = await readJson<{ excerpts: ProjectPaperExcerpts }>(response)
+  if (excerpts?.project_id !== projectId || excerpts.paper_id !== paperId || !Array.isArray(excerpts.items)) {
+    throw new Error('Invalid project paper excerpts')
+  }
+  return excerpts
+}
