@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from concurrent.futures import Future
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
 from core.paths import data_path
@@ -247,6 +247,33 @@ class ProjectStore:
                     raise ProjectStorageError('项目的任务关联损坏') from exc
                 links.append(link)
             return dict(project, tasks=links)
+
+    def active_task_projects(self, task_ids):
+        wanted = set(task_ids)
+        if not wanted or not self.path.exists():
+            return {}
+        if self.path.is_symlink() or not self.path.is_file():
+            raise ProjectStorageError('项目库须为普通文件')
+
+        projects = {}
+        uri = self.path.resolve().as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(uri, uri=True, timeout=.1)) as conn:
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if 'project_tasks' not in tables:
+                return projects
+            rows = conn.execute("""
+                SELECT link.task_id, project.id, project.title
+                FROM project_tasks AS link JOIN research_projects AS project ON project.id=link.project_id
+                WHERE project.status='active'
+                ORDER BY project.pinned DESC, project.title, project.id
+            """)
+            for task_id, pid, title in rows:
+                if task_id in wanted:
+                    identifier(pid)
+                    if not isinstance(title, str) or not title.strip():
+                        raise ProjectStorageError('课题名称无法判读')
+                    projects.setdefault(task_id, []).append({'id': pid, 'title': title})
+        return projects
 
     def create(self, body, *, connection=None):
         values = fields(body, creating=True)

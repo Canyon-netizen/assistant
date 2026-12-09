@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import threading
 from contextlib import closing, contextmanager
 from copy import deepcopy
@@ -438,7 +439,6 @@ def _collect_briefing_context(data_dir) -> dict:
         if (root / "research_projects.db").exists():
             from app.backend.research_projects import ProjectStore
             # ProjectStore 默认连接会迁移结构；采集只读连接复用其列表过滤。
-            import sqlite3
             store = ProjectStore(root / "research_projects.db")
             @contextmanager
             def read_connection():
@@ -639,6 +639,7 @@ def _generate_briefing_with_llm(ctx: dict, *, max_tasks: int, focus_prompt: str,
 def _execute_daily_work_briefing(job, params, data_dir) -> dict:
     root = _data_dir(data_dir)
     today_str = _now().astimezone().date().isoformat()
+    from app.backend.paper_tasks import TaskSourceError
     from core import daily_todos
     from core.briefing_format import build_feishu_briefing_action_elements
     settings = daily_todos.get_settings(data_dir)
@@ -662,6 +663,12 @@ def _execute_daily_work_briefing(job, params, data_dir) -> dict:
         fallback_reason = _briefing_error_reason(exc)
         logging.getLogger(__name__).warning("简报生成降级：%s", fallback_reason)
         content, mode = _format_local_briefing_fallback(ctx, **options, fallback_reason=fallback_reason), "fallback"
+    try:
+        project_section = daily_todos.project_task_briefing(data_dir)
+    except (OSError, ValueError, sqlite3.Error, TaskSourceError):
+        project_section = "## 课题待办\n\n课题任务暂不可用。"
+    if project_section:
+        content = "\n\n".join((content.rstrip(), project_section)) + "\n"
     path = root / "briefings" / f"{today_str}_{uuid4().hex[:8]}.md"
     temporary = path.with_suffix(".tmp")
     try:

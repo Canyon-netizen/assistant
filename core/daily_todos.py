@@ -1,11 +1,13 @@
 """今日待办偏好与推荐状态；真实任务统一写入 TaskStore。"""
 import json
 import re
+import sqlite3
 from datetime import datetime, time, timedelta
 from uuid import uuid4
 from core.quota_command_center import _data_dir, _file_lock, _now
 from core.file_io import atomic_json_write
 from core.briefing_format import extract_recommended_tasks
+from app.backend.research_projects import ProjectStore
 from app.backend.tasks import TaskStore
 
 DEFAULT_SETTINGS = dict(default_due_time='18:00', default_remind_before_minutes=60, ask_feishu_calendar=True,
@@ -131,13 +133,40 @@ def list_today_todos(data_dir=None, *, include_completed=True, now=None):
     return sorted(result, key=lambda t: (t['task_status'] == 'completed', t['due_at']))
 
 
+def project_task_references(tasks, data_dir=None):
+    store = ProjectStore(_data_dir(data_dir) / 'research_projects.db')
+    try:
+        return store.active_task_projects(task['id'] for task in tasks)
+    except (OSError, sqlite3.Error, ValueError):
+        return None
+
+
+def project_task_briefing(data_dir=None):
+    tasks = list_today_todos(data_dir, include_completed=True)
+    references = project_task_references(tasks, data_dir)
+    if references is None:
+        return '## 课题待办\n\n课题关联暂不可用。'
+    labels = {'pending': '待办', 'in_progress': '进行中', 'completed': '已完成'}
+    rows = []
+    for task in tasks:
+        if projects := references.get(task['id']):
+            titles = ' / '.join(' '.join(project['title'].split()) for project in projects)
+            title = ' '.join(task['title'].split())
+            label = labels[task['task_status']]
+            rows.append(f"- {titles} · {title} · {label} · {task['due_display_local']}")
+    return '## 课题待办\n\n' + '\n'.join(rows[:12]) if rows else ''
+
+
 def get_today_todo_state(data_dir=None, *, include_completed=True, now=None):
     state = _read(_path(data_dir))
     recs = _active(state)
     today_todos = list_today_todos(data_dir, include_completed=include_completed, now=now)
+    references = project_task_references(today_todos, data_dir)
+    for task in today_todos:
+        task['projects'] = references.get(task['id'], []) if references is not None else []
     norm = lambda title: ''.join(title.casefold().split())
     open_todo_keys = {norm(t['title']) for t in today_todos if t['task_status'] != 'completed'}
-    return dict(date=(now or _now()).astimezone().date().isoformat(), settings=state['settings'], latest_briefing=state.get('latest_briefing'), recommendations=recs, pending_recommendations=[r for r in recs if r['status'] == 'pending' and norm(r['title']) not in open_todo_keys], today_todos=today_todos)
+    return dict(date=(now or _now()).astimezone().date().isoformat(), settings=state['settings'], latest_briefing=state.get('latest_briefing'), recommendations=recs, pending_recommendations=[r for r in recs if r['status'] == 'pending' and norm(r['title']) not in open_todo_keys], today_todos=today_todos, project_links_available=references is not None)
 
 
 def add_today_todo(title, *, due_time=None, due_at=None, remind_before_minutes=None, data_dir=None, now=None):
