@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { createServer } from 'node:net'
+import { createConnection, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -95,8 +95,18 @@ async function api(url, options) {
   return response.json()
 }
 
+function backendPortOpen() {
+  return new Promise(resolve => {
+    const socket = createConnection({ host: '127.0.0.1', port, timeout: 1000 })
+    socket.once('connect', () => { socket.destroy(); resolve(true) })
+    socket.once('error', () => { socket.destroy(); resolve(false) })
+    socket.once('timeout', () => { socket.destroy(); resolve(true) })
+  })
+}
+
 async function usingDesktop(action) {
   let browser
+  let primaryFailure
   let diagnostics = ''
   const debugPort = await loopbackPort()
   const debugUrl = 'http://127.0.0.1:' + debugPort
@@ -115,15 +125,21 @@ async function usingDesktop(action) {
       assert.equal(child.exitCode, null, 'Packaged application stopped during startup')
       const response = await fetch(debugUrl + '/json/version', { signal: AbortSignal.timeout(1000) }).catch(() => null)
       return response?.ok
-    }, 'the packaged Electron window')
+    }, 'the packaged Electron window', 75_000)
     browser = await chromium.connectOverCDP(debugUrl, { timeout: 10_000 })
+    report('connected to the packaged renderer')
     const page = await waitFor(async () => {
       for (const candidate of browser.contexts().flatMap(context => context.pages())) {
-        if (await candidate.getByRole('button', { name: researchButton }).isVisible().catch(() => false)) {
-          return candidate
+        const research = candidate.getByRole('button', { name: researchButton }).first()
+        if (await research.isVisible().catch(() => false)) return candidate
+        const opener = candidate.locator('[data-sidebar-opener]').first()
+        if (await opener.isVisible().catch(() => false)) {
+          await opener.click({ timeout: 2500 }).catch(() => undefined)
+          if (await research.isVisible().catch(() => false)) return candidate
         }
       }
-    }, 'the Research workbench button')
+    }, 'the Research workbench button', 75_000)
+    report('the Research entry is available')
     page.setDefaultTimeout(14_000)
     for (const label of [
       /^(Continue|继续)$/u, /^(Add API Key|添加 API Key)$/u, /^(Configure later|稍后配置)$/u,
@@ -134,29 +150,41 @@ async function usingDesktop(action) {
     await waitFor(() => api(projectApi).catch(() => null), 'the bundled backend')
     await action(page)
   } catch (error) {
+    primaryFailure = error
+    console.error(String(error.stack ?? error).replace(/([?&](?:token|key)=)[^&\s]+/giu, '$1[redacted]'))
     console.error(diagnostics.replace(/([?&](?:token|key)=)[^&\s]+/giu, '$1[redacted]').slice(-4500))
+    const view = browser?.contexts().flatMap(context => context.pages()).at(-1)
+    if (view) await view.screenshot({ path: join(output, 'native-recovery-failure.png'), timeout: 2500 }).catch(() => undefined)
     throw error
   } finally {
-    await browser?.close().catch(() => undefined)
-    if (child.pid && child.exitCode === null && child.signalCode === null) {
-      if (process.platform === 'win32') {
-        try { execFileSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }) } catch (error) {
-          if (child.exitCode === null && child.signalCode === null) throw error
-        }
-      } else {
-        try { process.kill(-child.pid, 'SIGTERM') } catch (error) {
-          if (error.code !== 'ESRCH') throw error
+    try {
+      if (browser && process.platform === 'darwin') {
+        const gracefulExit = browser.newBrowserCDPSession().then(session => session.send('Browser.close'))
+        await Promise.race([gracefulExit.catch(() => undefined), delay(3000)])
+        await delay(1500)
+      }
+      await Promise.race([browser?.close().catch(() => undefined), delay(3000)])
+      if (child.pid && child.exitCode === null && child.signalCode === null) {
+        if (process.platform === 'win32') {
+          try { execFileSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }) } catch (error) {
+            if (child.exitCode === null && child.signalCode === null) throw error
+          }
+        } else {
+          try { process.kill(-child.pid, 'SIGTERM') } catch (error) {
+            if (error.code !== 'ESRCH') throw error
+          }
         }
       }
+      await waitFor(async () =>
+        (child.exitCode !== null || child.signalCode !== null || !child.pid) && !await backendPortOpen(),
+      'the desktop process and its bundled backend to stop', 24_000)
+      report('desktop exited and the old bundled backend released its port')
+    } catch (cleanupFailure) {
+      const backendOpen = await backendPortOpen()
+      console.error('Cleanup state:', { exitCode: child.exitCode, signalCode: child.signalCode, backendOpen })
+      if (!primaryFailure) throw cleanupFailure
+      console.error(String(cleanupFailure))
     }
-    await waitFor(async () => {
-      try {
-        await fetch(apiRoot + '/startup_metrics', { signal: AbortSignal.timeout(1000) })
-        return false
-      } catch {
-        return child.exitCode !== null || child.signalCode !== null || !child.pid
-      }
-    }, 'the desktop process and its bundled backend to stop', 20_000)
   }
 }
 

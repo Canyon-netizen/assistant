@@ -77,10 +77,14 @@ jobs:
           dmgs=(candidate/dist/Nexus-*-mac-arm64.dmg)
           test "${#dmgs[@]}" -eq 1
           mount="$RUNNER_TEMP/nexus-native-dmg"
-          mkdir -p "$mount"
+          installed="$RUNNER_TEMP/nexus-desktop-installed"
+          mkdir -p "$mount" "$installed"
           hdiutil attach "${dmgs[0]}" -readonly -nobrowse -mountpoint "$mount"
-          trap 'hdiutil detach "$mount"' EXIT
-          node scripts/nexus_native_acceptance.mjs "$mount/Nexus.app/Contents/MacOS/Nexus" native-tools validation
+          trap 'hdiutil detach "$mount" >/dev/null 2>&1 || true' EXIT
+          ditto "$mount/Nexus.app" "$installed/Nexus.app"
+          hdiutil detach "$mount"
+          trap - EXIT
+          node scripts/nexus_native_acceptance.mjs "$installed/Nexus.app/Contents/MacOS/Nexus" native-tools validation
 
       - name: Exercise the packaged Windows window
         if: inputs.platform == 'windows'
