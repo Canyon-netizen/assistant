@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from app.backend import library, paper_pdf, project_paper_notes, reading_citations
 from app.backend.project_papers import PaperShelfStore
@@ -61,10 +61,14 @@ class PdfSource(BaseModel):
     sha256: str = Field(pattern=r'^[0-9a-f]{64}$')
 
 
+ProjectNoteSource = Annotated[IndexedSource | AbstractSource | PdfSource, Field(discriminator='kind')]
+_NOTE_SOURCE = TypeAdapter(ProjectNoteSource)
+
+
 class ProjectNoteWrite(NoteContent):
     project_id: str = Field(min_length=1, max_length=64)
     base_version: int | None = Field(strict=True, ge=1, le=2**53-1)
-    source: Annotated[IndexedSource | AbstractSource | PdfSource, Field(discriminator='kind')] | None = None
+    source: ProjectNoteSource | None = None
 
 
 class ClaimCheck(ScopedPaperSelection):
@@ -166,7 +170,10 @@ def get_pdf_page(
     project_id: Annotated[str | None, Query(max_length=64)] = None,
 ) -> dict:
     """Return a bounded page excerpt from a verified local or cached PDF."""
-    paper = _reading_paper(paper_id, project_id)
+    return _pdf_page(_reading_paper(paper_id, project_id), page)
+
+
+def _pdf_page(paper, page):
     data, identity = paper_pdf.resolve_pdf(paper, allow_fetch=False)
     if data is None:
         return {'status': 'unavailable', 'reason': identity['reason']}
@@ -233,21 +240,20 @@ def read_project_note_version(
         return project_paper_notes.get_version(project_id, paper_id, kind, version)
 
 
-def _confirmed_source(body):
-    source = body.source
+def _confirmed_source(paper_id, source):
     if source is None:
         return None
     try:
+        paper = _paper(paper_id, exact=True)
         if source.kind == 'pdf':
-            page = get_pdf_page(body.paper_id, source.page, body.project_id)
+            page = _pdf_page(paper, source.page)
             current = ({'kind': 'pdf', 'page': source.page, 'sha256': page['source_sha256']}
                        if page.get('text', '').strip() else None)
         elif source.kind == 'abstract':
-            paper = _paper(body.paper_id, exact=True)
             abstract = (paper.get('abstract') or '').strip()
             current = {'kind': 'abstract', 'sha256': _text_hash(abstract)} if abstract else None
         else:
-            full = get_fulltext(body.paper_id, source.section, body.project_id)
+            full = _indexed_view(paper, source.section, include_refs=True)
             current = full.get('text_ref')
     except HTTPException as exc:
         if exc.status_code not in (404, 503):
@@ -258,10 +264,14 @@ def _confirmed_source(body):
     return current
 
 
+def confirm_saved_project_note_source(paper_id, source):
+    return _confirmed_source(paper_id, _NOTE_SOURCE.validate_python(source))
+
+
 def save_project_note(body: ProjectNoteWrite) -> dict:
     _require_project_paper(body.project_id, body.paper_id, write=True)
     content = _note_content(body)
-    source = _confirmed_source(body)
+    source = _confirmed_source(body.paper_id, body.source)
     with _project_errors():
         return project_paper_notes.save_note(
             body.project_id, body.paper_id, body.kind, content, body.base_version, source,

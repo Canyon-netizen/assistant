@@ -315,3 +315,105 @@ def _check_evidence_downloads(client, rows, tmp_path):
     assert failed['run_id'] in custom_text and 'missing' in custom_text
     chart, = [shape.chart for slide in custom.slides for shape in slide.shapes if shape.has_chart]
     assert [series.values for series in chart.series] == [(100.0,), (0.0,)]
+
+
+def test_export_freezes_a_selected_reading_note_version_and_rechecks_the_source(client, tmp_path, monkeypatch):
+    import hashlib
+    import sqlite3
+
+    from pptx import Presentation
+
+    from app.backend.paper_reading_workbench import ProjectNoteWrite, save_project_note
+    from app.backend.project_papers import PaperShelfStore
+    from reading.four_part import REQUIRED
+
+    paper_id = "fixture:research-evidence"
+    abstract = "Both arms share the same evaluation dataset and protocol."
+    papers = tmp_path / "papers.db"
+    monkeypatch.setenv("PAPERS_DB", str(papers))
+    with closing(sqlite3.connect(papers)) as conn, conn:
+        conn.execute("CREATE TABLE papers (id TEXT PRIMARY KEY, title TEXT, abstract TEXT, meta_json TEXT)")
+        conn.execute("INSERT INTO papers VALUES (?, 'Fixture paper', ?, '{}')", (paper_id, abstract))
+    for project_id in (ALPHA, BETA):
+        PaperShelfStore().change(project_id, {
+            "request_id": ("d" if project_id == ALPHA else "e") * 32,
+            "revision": ProjectStore().get(project_id)["revision"],
+            "action": "add",
+            "paper_id": paper_id,
+        })
+
+    content = "Original pinned reading notes on the matched protocol."
+    digest = hashlib.sha256(abstract.encode()).hexdigest()
+    note = {"project_id": ALPHA, "paper_id": paper_id, "kind": "deep-dive",
+            "content": content, "base_version": None, "source": {"kind": "abstract", "sha256": digest}}
+    assert save_project_note(ProjectNoteWrite(**note))["version"] == 1
+    assert save_project_note(ProjectNoteWrite(**dict(note, content="Later note version.", base_version=1)))["version"] == 2
+    assert save_project_note(ProjectNoteWrite(**dict(note, project_id=BETA, content="Another workspace's note.")))["version"] == 1
+
+    card = client.post(path(), json={"exploration_id": PILOT, "request_id": CARD}).json()
+    confirmed = client.patch(path() + "/" + CARD, json={
+        "revision": 1, "state": "confirmed", "protocol": dict(
+            card["protocol"], data_version="fixture-v1", code_version="a" * 40, baseline_command="python baseline.py",
+            variant_command="python variant.py", metric_name="label_gap", metric_unit="pp", repetitions=2,
+        ),
+    })
+    assert confirmed.status_code == 200, confirmed.text
+    endpoint = "/api/research-projects/" + ALPHA + "/evidence-exports"
+    selected = {"paper_id": paper_id, "kind": "deep-dive", "version": 1}
+    unlinked = dict(selected, kind="four-part")
+    assert save_project_note(ProjectNoteWrite(**dict(
+        note, kind="four-part", content=json.dumps(dict.fromkeys(REQUIRED, "Offline annotation.")), source=None,
+    )))["version"] == 1
+    manuscript = client.post("/api/paper-studio/manuscripts", json={
+        "project_id": ALPHA, "title": "Matched evaluation", "sections": {"abstract": "Report abstract."},
+    }).json()["manuscript"]
+    baseline_selection = {
+        "card_id": CARD, "card_revision": 2, "run_ids": [],
+        "manuscript": {"id": manuscript["id"], "revision": manuscript["revision"]},
+    }
+    old_preview = client.post(endpoint + "/preview", json=baseline_selection).json()
+    explicit_empty = client.post(endpoint + "/preview", json=dict(baseline_selection, reading_notes=[])).json()
+    assert old_preview == explicit_empty and "reading_notes" not in old_preview["manifest"]
+    selection = dict(baseline_selection, reading_notes=[selected, unlinked, selected])
+    preview = client.post(endpoint + "/preview", json=selection)
+    assert preview.status_code == 200, preview.text
+    evidence = preview.json()
+    saved_note, unlinked_note = evidence["manifest"]["reading_notes"]
+    assert saved_note["content"] == content and saved_note["version"] == 1
+    assert saved_note["state"] == "verified" and saved_note["source"]["sha256"] == digest
+    assert unlinked_note["state"] == "unlinked" and unlinked_note["source"] is None
+    assert {"kind": "note_unlinked", "source": f"{paper_id} · four-part · v1"} in evidence["manifest"]["issues"]
+
+    saved_id = "7" * 32
+    body = {"id": saved_id, "selection": selection, "expected_digest": evidence["digest"]}
+    saved = client.post(endpoint, json=body)
+    assert saved.status_code == 201, saved.text
+    report = client.get(f"{endpoint}/{saved_id}/progress")
+    assert report.status_code == 200 and content in report.text and digest in report.text
+    assert "Later note version." not in report.text
+    assert client.get(f"{endpoint.replace(ALPHA, BETA)}/{saved_id}/progress").status_code == 404
+
+    meeting = client.get(f"{endpoint}/{saved_id}/meeting")
+    assert meeting.status_code == 200
+    deck = Presentation(io.BytesIO(meeting.content))
+    slide_text = "\n".join(shape.text for slide in deck.slides for shape in slide.shapes if shape.has_text_frame)
+    assert content in slide_text and digest in slide_text
+
+    writing = client.get(f"{endpoint}/{saved_id}/writing")
+    assert writing.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(writing.content)) as archive:
+        main_tex = archive.read("main.tex").decode().replace(r"\allowbreak{}", "")
+        assert "Matched evaluation" in main_tex and content in main_tex and digest in main_tex
+        assert json.loads(archive.read("evidence.json"))["manifest"] == evidence["manifest"]
+
+    with closing(sqlite3.connect(papers)) as conn, conn:
+        conn.execute("UPDATE papers SET abstract = 'Changed source corpus' WHERE id = ?", (paper_id,))
+    stale = client.post(endpoint + "/preview", json=selection).json()
+    assert {"kind": "note_stale", "source": f"{paper_id} · deep-dive · v1"} in stale["manifest"]["issues"]
+    assert client.post(endpoint, json=dict(body, id="8" * 32)).status_code == 409
+    assert client.get(f"{endpoint}/{saved_id}/progress").content == report.content
+
+    missing = client.post(endpoint + "/preview", json=dict(selection, reading_notes=[dict(selected, version=4)]))
+    assert missing.status_code == 200
+    assert missing.json()["manifest"]["reading_notes"] == [dict(selected, version=4, state="missing")]
+    assert "Another workspace" not in missing.text

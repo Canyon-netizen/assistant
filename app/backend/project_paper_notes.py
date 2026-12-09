@@ -58,12 +58,20 @@ def get_notes(project_id, paper_id):
         }
 
 
-def get_version(project_id, paper_id, kind, version):
-    with _notes_transaction(project_id, paper_id) as (conn, _, exists):
-        note = _note(conn, project_id, paper_id, kind, version) if exists else None
-        if note is None:
-            raise KeyError('课题精读笔记版本不存在')
-        return note
+def get_version(project_id, paper_id, kind, version, *, connection=None):
+    if connection is None:
+        with _notes_transaction(project_id, paper_id) as (conn, _, exists):
+            note = _note(conn, project_id, paper_id, kind, version) if exists else None
+    else:
+        exists = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_paper_notes'",
+        ).fetchone() is not None
+        if exists:
+            PaperShelfStore().reading_member(connection, project_id, paper_id)
+        note = _note(connection, project_id, paper_id, kind, version) if exists else None
+    if note is None:
+        raise KeyError('课题精读笔记版本不存在')
+    return note
 
 
 def save_note(project_id, paper_id, kind, content, base_version, source):

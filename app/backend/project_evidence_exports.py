@@ -8,10 +8,10 @@ import re
 import zipfile
 from typing import Annotated, Literal
 
-from fastapi import Depends, Response
+from fastapi import Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from app.backend import paper_studio_api
+from app.backend import paper_reading_workbench, paper_studio_api, project_paper_notes
 from app.backend.export import export_markdown_artifact
 from app.backend.project_experiment_runs import ExperimentRunStore
 from app.backend.project_experiments import Id, _now, _route_errors
@@ -44,6 +44,11 @@ class ManuscriptVersion(BaseModel):
     revision: _REVISION
 
 
+class ReadingNoteVersion(paper_reading_workbench.PaperSelection):
+    kind: Literal['four-part', 'deep-dive']
+    version: _REVISION
+
+
 class EvidenceSelection(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
@@ -51,6 +56,7 @@ class EvidenceSelection(BaseModel):
     card_revision: _REVISION
     run_ids: list[str] = Field(max_length=24)
     manuscript: ManuscriptVersion | None = None
+    reading_notes: list[ReadingNoteVersion] = Field(default_factory=list, max_length=24)
 
 
 class SaveEvidence(BaseModel):
@@ -143,6 +149,10 @@ def _issues(manifest):
         for kind in ('unsupported_claims', 'placeholders', 'numerical_conflicts'):
             if audit[kind]:
                 issues.append({'kind': kind, 'count': audit[kind]})
+    for note in manifest.get('reading_notes', ()):
+        if note['state'] != 'verified':
+            issues.append({'kind': 'note_' + note['state'],
+                           'source': f"{note['paper_id']} · {note['kind']} · v{note['version']}"})
     return issues
 
 
@@ -152,6 +162,8 @@ _ISSUE_LABELS = {
     'artifact': '运行附件在保存时不可用', 'missing_keys': '手稿引用未定义', 'duplicate_keys': '手稿引用键重复',
     'unsupported_claims': '手稿论断缺少出处', 'placeholders': '手稿仍有占位符',
     'numerical_conflicts': '手稿数值有冲突',
+    'note_missing': '精读笔记版本已无法读取', 'note_unlinked': '精读笔记尚未关联原文',
+    'note_stale': '精读笔记原文待重新核验',
 }
 
 
@@ -167,6 +179,19 @@ def _report(manifest):
     if manuscript:
         sources.append(f"手稿 {_line(manuscript['title'])} · {manuscript['id']} · v{manuscript['revision']}")
         sources.append(f"手稿版本日期 · {manuscript['updated_at']}")
+    for note in manifest.get('reading_notes', ()):
+        if note['state'] == 'missing':
+            continue
+        kind = '四段精读' if note['kind'] == 'four-part' else '深入精读'
+        sources.append(f"{kind}笔记 · {_line(note['paper_id'])} · v{note['version']} · {note['created_at']}")
+        sources.append(f"笔记节选 · {_line(note['excerpt'])}")
+        if note['state'] == 'verified':
+            ref = note['source']
+            basis = {'pdf': 'PDF 原文', 'indexed': '索引原文', 'abstract': '原始摘要'}[ref['kind']]
+            position = ref.get('page') or ref.get('section')
+            if position:
+                basis += f" · {_line(position)}"
+            sources.append(f"{basis} SHA-256 · {ref['sha256']}")
     for run in manifest['runs']:
         arm = '基线' if run['arm'] == 'baseline' else '变体'
         sources.append(f"{arm}第 {run['repetition']} 轮 · {run['run_id']} · {_RUN_STATES[run['state']]}")
@@ -187,6 +212,33 @@ def _report(manifest):
         detail = issue.get('source', issue.get('count'))
         issues.append(f"{label} · {_line(detail)}" if detail is not None else label)
     return sources, issues
+
+
+def _snapshot_reading_notes(conn, project_id, selections):
+    result = []
+    for paper_id, kind, version in sorted({(note.paper_id, note.kind, note.version) for note in selections}):
+        reference = {'paper_id': paper_id, 'kind': kind, 'version': version}
+        try:
+            note = project_paper_notes.get_version(project_id, paper_id, kind, version, connection=conn)
+        except KeyError:
+            result.append({**reference, 'state': 'missing'})
+            continue
+        source = note['source']
+        state = 'unlinked'
+        if source is not None:
+            try:
+                paper_reading_workbench.confirm_saved_project_note_source(paper_id, source)
+            except HTTPException as exc:
+                if exc.status_code != 412:
+                    raise
+                state = 'stale'
+            else:
+                state = 'verified'
+        fields = note.get('content_json', {})
+        excerpt = next((value for value in fields.values() if isinstance(value, str) and value.strip()), note['content'])
+        result.append({**reference, 'state': state, 'source': source,
+                       'created_at': note['created_at'], 'content': note['content'], 'excerpt': _line(excerpt)[:240]})
+    return result
 
 
 class EvidenceExportStore:
@@ -222,6 +274,9 @@ class EvidenceExportStore:
         manifest['comparison'] = [
             {arm: run['run_id'] for arm, run in pair.items()} for pair in _paired_measurements(manifest['runs'])
         ]
+        # Keep the manifest digest stable for selections saved before note support.
+        if selection.reading_notes:
+            manifest['reading_notes'] = _snapshot_reading_notes(conn, project['id'], selection.reading_notes)
         manifest['issues'] = _issues(manifest)
         writing = {}
         if row is not None:
