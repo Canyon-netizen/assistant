@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for 2026-12-10-project-todos-and-briefing-links.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-12-10-project-todos-and-briefing-links.md
+/agent-note-project-todos-and-briefing-links:
+  en: 14adf563653a5195
+  zh: 254cf3c87a37e5d7
+/agent-note-project-todos-and-briefing-links/problem:
+  en: 38d1ffd4a47f0a04
+  zh: 80dbb0bcc48625c9
+/agent-note-project-todos-and-briefing-links/decision:
+  en: 84bb5877e3cabf85
+  zh: c42401fe315dc0cc
+/agent-note-project-todos-and-briefing-links/alternatives-considered:
+  en: df30f1df593a7643
+  zh: 9ac5455db74acdef
+/agent-note-project-todos-and-briefing-links/consequences:
+  en: b62857416768d6e5
+  zh: cc609a35e84790c5

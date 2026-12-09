@@ -4732,13 +4732,11 @@ def send_message(
             "compaction": (result.get("session") or {}).get("compaction"),
             "elapsed_ms": int((time.time() - t0) * 1000),
         }
-    from app.backend.skill_chat import AssetError, chat_skill
+    from app.backend.skill_chat import AssetError, chat_skill, public_skill_error
     try:
         selected_skill = chat_skill(message)
-    except AssetError as exc:
-        return {"session": None, "reply": "", "error": str(exc), "sources": [], "elapsed_ms": 0}
-    except OSError:
-        return {"session": None, "reply": "", "error": "无法读取技能文件，请在能力中心检查", "sources": [], "elapsed_ms": 0}
+    except (AssetError, OSError) as exc:
+        return {"session": None, "reply": "", "error": public_skill_error(exc), "sources": [], "elapsed_ms": 0}
     question = selected_skill.question if selected_skill else message
 
     session = store.append_message(session_id, role="user", content=message)
@@ -4848,13 +4846,13 @@ def edit_and_regenerate(
     new_text = str(new_content or "").strip()
     if not new_text:
         return {"session": None, "reply": "", "error": "内容不能为空", "elapsed_ms": 0}
-    from app.backend.skill_chat import AssetError, chat_skill
+    from app.backend.skill_chat import AssetError, chat_skill, public_skill_error
     try:
         selected_skill = chat_skill(new_text)
     except AssetError as exc:
-        return {"session": None, "reply": "", "error": str(exc), "elapsed_ms": 0}
-    except OSError:
-        return {"session": None, "reply": "", "error": "无法读取技能文件，请在能力中心检查", "sources": [], "elapsed_ms": 0}
+        return {"session": None, "reply": "", "error": public_skill_error(exc), "elapsed_ms": 0}
+    except OSError as exc:
+        return {"session": None, "reply": "", "error": public_skill_error(exc), "sources": [], "elapsed_ms": 0}
     question = selected_skill.question if selected_skill else new_text
 
     # 改内容 + 丢掉这条之后的全部消息（编辑即分叉，旧回复不再成立）
@@ -5421,14 +5419,11 @@ async def stream_chat_response(
         yield _sse({"type": "error", "error": "会话写入失败"})
         return
 
-    from app.backend.skill_chat import AssetError, chat_skill
+    from app.backend.skill_chat import AssetError, chat_skill, public_skill_error
     try:
         selected_skill = await asyncio.to_thread(chat_skill, message) if message.lstrip().startswith("/skill") else None
-    except AssetError as exc:
-        yield _sse({"type": "error", "error": str(exc)})
-        return
-    except OSError:
-        yield _sse({"type": "error", "error": "无法读取技能文件，请在能力中心检查"})
+    except (AssetError, OSError) as exc:
+        yield _sse({"type": "error", "error": public_skill_error(exc)})
         return
     question = selected_skill.question if selected_skill else message
     yield _sse({"type": "start", "session_id": session_id})

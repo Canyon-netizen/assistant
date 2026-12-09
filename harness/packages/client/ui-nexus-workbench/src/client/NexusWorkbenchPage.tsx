@@ -42,6 +42,7 @@ import { BackendSupervisorCard } from './BackendSupervisorCard.tsx'
 import { SupportPanel } from './SupportPanel.tsx'
 import { AssetsTab } from './tabs/AssetsTab.tsx'
 import { BudgetEfficiencySection } from './tabs/BudgetEfficiencySection.tsx'
+import type { ProjectTaskFocus } from './project-tasks-api.ts'
 import { HomeTasksTab } from './tabs/HomeTasksTab.tsx'
 import { IdeasTab } from './tabs/IdeasTab.tsx'
 import { ImBotTab } from './tabs/ImBotTab.tsx'
@@ -108,6 +109,7 @@ function formatResetTime(iso: string | null | undefined): string {
 
 export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWorkbenchPageProps) {
   const [tab, setTab] = useState<WorkbenchTab>('papers')
+  const [taskFocus, setTaskFocus] = useState<ProjectTaskFocus | null>(null)
   const [supportOpen, setSupportOpen] = useState(false)
   const [bridgeStatus, setBridgeStatus] = useState<NexusBridgeStatus | null>(null)
   const [statusLoading, setStatusLoading] = useState(false)
@@ -479,16 +481,19 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
               type="button"
               className={clsx(css.tab, tab === id && css.tabActive)}
               aria-pressed={tab === id}
-              onClick={() => setTab(id)}
+              onClick={() => { setTaskFocus(null); setTab(id) }}
             >
               {t(`tab.${id}`)}
             </button>
           ))}
         </nav>
 
-        {tab === 'home' && <HomeTasksTab fetcher={fetcher} t={t} />}
+        {tab === 'home' && <HomeTasksTab fetcher={fetcher} t={t} onOpenProject={(projectId, taskId) => {
+          setTaskFocus({ projectId, taskId })
+          setTab('projects')
+        }} />}
 
-        {tab === 'projects' && <ProjectsTab fetcher={fetcher} onStartChat={onStartChat} t={t} />}
+        {tab === 'projects' && <ProjectsTab fetcher={fetcher} onStartChat={onStartChat} taskFocus={taskFocus} t={t} />}
 
         {tab === 'ideas' && <IdeasTab fetcher={fetcher} onStartChat={onStartChat} t={t} />}
 
