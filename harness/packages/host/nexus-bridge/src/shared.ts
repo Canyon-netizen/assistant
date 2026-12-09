@@ -200,7 +200,7 @@ export interface NexusGpuWatchdogResponse {
   }
   readonly runtime?: {
     readonly running?: boolean
-    readonly last_check_at?: string | null
+    readonly last_check_at?: number | string | null
     readonly last_error?: string | null
     readonly tracked_idle_count?: number
     readonly telemetry_degraded?: boolean

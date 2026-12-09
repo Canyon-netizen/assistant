@@ -2,16 +2,18 @@ import { useEffect, useRef, useState } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { Fetcher } from '../api.ts'
 import { listProjectTaskLinks, type ProjectTaskLink } from '../project-tasks-api.ts'
+import { ProjectTaskResources } from './ProjectTaskResources.tsx'
 import { TabLoadNotice } from '../TabLoadNotice.tsx'
 import css from '../NexusWorkbenchPage.module.css'
 
 interface Props extends PropsLocale<'nexus.workbench'> {
   readonly projectId: string
   readonly targetTaskId?: string | undefined
+  readonly showGpu?: boolean | undefined
   readonly fetcher: Fetcher
 }
 
-export function ProjectTasksPanel({ projectId, targetTaskId, fetcher, t }: Props) {
+export function ProjectTasksPanel({ projectId, targetTaskId, fetcher, showGpu, t }: Props) {
   const [links, setLinks] = useState<readonly ProjectTaskLink[]>()
   const [error, setError] = useState(false)
   const [reload, setReload] = useState(0)
@@ -60,6 +62,7 @@ export function ProjectTasksPanel({ projectId, targetTaskId, fetcher, t }: Props
           )
         })}
       </ul>}
+      {links?.some(link => link.task !== null) && <ProjectTaskResources fetcher={fetcher} showGpu={showGpu} t={t} />}
     </section>
   )
 }

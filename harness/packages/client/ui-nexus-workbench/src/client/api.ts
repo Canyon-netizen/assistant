@@ -192,9 +192,10 @@ export async function fetchProactiveReports(fetcher: Fetcher = fetch): Promise<N
   return readJson<NexusProactiveReportsResponse>(res)
 }
 
-export async function fetchImConnectorsStatus(fetcher: Fetcher = fetch): Promise<NexusImConnectorsStatusResponse> {
+export async function fetchImConnectorsStatus(fetcher: Fetcher = fetch, signal?: AbortSignal): Promise<NexusImConnectorsStatusResponse> {
   const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/im-bot/connectors/status`, {
     headers: { accept: 'application/json' },
+    ...(signal ? { signal } : {}),
   })
   return readJson<NexusImConnectorsStatusResponse>(res)
 }
@@ -206,9 +207,10 @@ export async function fetchGpuNodes(fetcher: Fetcher = fetch): Promise<NexusGpuN
   return readJson<NexusGpuNodesResponse>(res)
 }
 
-export async function fetchGpuWatchdog(fetcher: Fetcher = fetch): Promise<NexusGpuWatchdogResponse> {
+export async function fetchGpuWatchdog(fetcher: Fetcher = fetch, signal?: AbortSignal): Promise<NexusGpuWatchdogResponse> {
   const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/gpu-cluster/watchdog`, {
     headers: { accept: 'application/json' },
+    ...(signal ? { signal } : {}),
   })
   return readJson<NexusGpuWatchdogResponse>(res)
 }

@@ -174,7 +174,7 @@ export function ProjectsTab({ fetcher, onStartChat, taskFocus, t }: ProjectsTabP
               </div>
             </div>
             {openTasks === proj.id && (
-              <ProjectTasksPanel projectId={proj.id} fetcher={fetcher}
+              <ProjectTasksPanel projectId={proj.id} fetcher={fetcher} showGpu={proj.stage === 'experiment'}
                 targetTaskId={taskFocus?.projectId === proj.id ? taskFocus.taskId : undefined} t={t} />
             )}
             {openRuntime === proj.id && (
