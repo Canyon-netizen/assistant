@@ -128,6 +128,19 @@ assert.equal(parsed.assets.macos.url, 'https://example.test/app.dmg');
 assert.equal(parsed.assets.windowsMsi.url, 'https://example.test/app.msi');
 assert.equal(parsed.assets.linux.url, 'https://example.test/app.tar.gz');
 
+const native = parseReleaseAssets({
+  tag_name: 'v2.2.0',
+  html_url: 'https://example.test/release',
+  assets: [
+    { name: 'AssistantSetup.exe', size: 1, browser_download_url: 'https://example.test/legacy.exe' },
+    { name: 'Nexus-2.2.0-windows-x64.exe', size: 1, browser_download_url: 'https://example.test/native.exe' },
+    { name: 'Nexus-2.2.0-macos-app.tar.gz', size: 1, browser_download_url: 'https://example.test/macos.tar.gz' },
+  ],
+});
+assert.equal(native.assets.windowsPrimary.url, 'https://example.test/native.exe');
+assert.equal(native.assets.windowsPortable.name, '');
+assert.equal(native.assets.linux.url, 'https://example.test/release');
+
 console.log(JSON.stringify({ ok: true, keyCount: zhKeys.length }));
 """
     proc = subprocess.run(

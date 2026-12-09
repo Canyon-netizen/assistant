@@ -46,7 +46,7 @@
         <span class="brand-text">
           <span class="brand-name">
             Nexus
-            <span class="version-pill mono" id="header-version-pill">v1.1.3</span>
+            <span class="version-pill mono" id="header-version-pill">Nexus</span>
           </span>
           <span class="brand-sub" data-i18n="nav.brandSub">RESEARCH ASSISTANT</span>
         </span>
@@ -141,7 +141,7 @@
           </div>
 
           <div class="hero-meta">
-            <span id="hero-release-meta" class="mono">最新版本 v1.1.3 · 2026-12-03</span>
+            <span id="hero-release-meta" class="mono">在 GitHub 查看最新正式版</span>
             <a href="#download" data-i18n="hero.allPlatformsLink">查看全部平台与源码运行 →</a>
           </div>
         </div>
@@ -216,7 +216,7 @@
           <div class="eyebrow" data-i18n="architecture.eyebrow">SYSTEM ARCHITECTURE & COMPARISON</div>
           <h2 class="section-title" data-i18n="architecture.title">清晰分层的本地科研操作系统</h2>
           <p class="section-subtitle" data-i18n="architecture.subtitle">
-            PyWebView 桌面壳 + FastAPI 控制面 + Orchestrator 智能体编排 + SQLite/DPR 持久化存储，无黑盒云端绑定。
+            Electron 桌面客户端连接 FastAPI 科研后端，使用 SQLite 保存在本地积累的论文和研究数据。
           </p>
         </div>
 
@@ -247,7 +247,7 @@
         <div class="release-banner">
           <div class="release-banner-left">
             <span class="status-dot" aria-hidden="true"></span>
-            <span id="release-sync-status" class="mono">v1.1.3 · 2026-12-03</span>
+            <span id="release-sync-status" class="mono">在 GitHub 查看最新正式版</span>
           </div>
           <a id="all-releases-link" href="https://github.com/Canyon-netizen/assistant/releases" target="_blank" rel="noopener noreferrer" data-i18n="download.allReleasesBtn">
             查看全部历史版本与校验信息
@@ -259,13 +259,13 @@
             <span class="rec-badge" data-i18n="download.recommendedBadge">推荐用于当前系统</span>
             <div class="download-card-head">
               <h3 data-i18n="download.macTitle">macOS</h3>
-              <span class="size-pill mono" id="size-macos">180 MB</span>
+              <span class="size-pill mono" id="size-macos"></span>
             </div>
             <div class="download-spec" data-i18n="download.macSpec">Apple Silicon (M1–M4) · macOS 12.0+</div>
             <p class="download-desc" data-i18n="download.macDesc">
               内置完整 Python 运行时与离线阅读支持，无需额外配置环境。推荐 M4 Pro / Apple Silicon 搭配 Ollama 本地模型运行。
             </p>
-            <a class="btn btn-primary" id="dl-macos" href="https://github.com/Canyon-netizen/assistant/releases/download/v1.1.3/ResearchAssistant-1.1.3.dmg" target="_blank" rel="noopener noreferrer" data-i18n="download.macBtn">
+            <a class="btn btn-primary" id="dl-macos" href="https://github.com/Canyon-netizen/assistant/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="download.macBtn">
               下载 .dmg 安装包
             </a>
             <div class="download-alt-links">
@@ -277,18 +277,18 @@
             <span class="rec-badge" data-i18n="download.recommendedBadge">推荐用于当前系统</span>
             <div class="download-card-head">
               <h3 data-i18n="download.winTitle">Windows</h3>
-              <span class="size-pill mono" id="size-windows">162 MB</span>
+              <span class="size-pill mono" id="size-windows"></span>
             </div>
             <div class="download-spec" data-i18n="download.winSpec">Windows 10 / 11 (x64)</div>
             <p class="download-desc" data-i18n="download.winDesc">
-              提供标准 WiX MSI 企业级安装程序、EXE 安装向导与免安装便携压缩包三种形态。
+              通过安装程序启动 Nexus，应用内置科研 API 与 MCP 后端。
             </p>
-            <a class="btn btn-primary" id="dl-windows" href="https://github.com/Canyon-netizen/assistant/releases/download/v1.1.3/ResearchAssistant-1.1.3-windows-x64.msi" target="_blank" rel="noopener noreferrer" data-i18n="download.winBtn">
-              下载 .msi 安装包
+            <a class="btn btn-primary" id="dl-windows" href="https://github.com/Canyon-netizen/assistant/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="download.winBtn">
+              下载 Windows 安装包
             </a>
             <div class="download-alt-links">
-              <a id="dl-windows-exe" href="https://github.com/Canyon-netizen/assistant/releases/download/v1.1.3/AssistantSetup.exe" target="_blank" rel="noopener noreferrer" data-i18n="download.winAltExe">EXE 安装版</a>
-              <a id="dl-windows-zip" href="https://github.com/Canyon-netizen/assistant/releases/download/v1.1.3/ResearchAssistant-windows-x64-portable.zip" target="_blank" rel="noopener noreferrer" data-i18n="download.winAltZip">便携版 (.zip)</a>
+              <a id="dl-windows-msi" hidden href="https://github.com/Canyon-netizen/assistant/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="download.winAltMsi">MSI 安装包</a>
+              <a id="dl-windows-zip" hidden href="https://github.com/Canyon-netizen/assistant/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="download.winAltZip">便携版 (.zip)</a>
             </div>
           </article>
 
@@ -296,14 +296,14 @@
             <span class="rec-badge" data-i18n="download.recommendedBadge">推荐用于当前系统</span>
             <div class="download-card-head">
               <h3 data-i18n="download.linuxTitle">Linux</h3>
-              <span class="size-pill mono" id="size-linux">583 MB</span>
+              <span class="size-pill mono" id="size-linux"></span>
             </div>
             <div class="download-spec" data-i18n="download.linuxSpec">x86_64 发行版</div>
             <p class="download-desc" data-i18n="download.linuxDesc">
-              提供完整离线运行归档包，适合工作站与实验室 Linux 桌面及无头后端服务部署。
+              运行 AppImage 或解压后运行 AppDir/AppRun，启动 7860 科研 API。图形工作台可从源码启动并在浏览器打开。
             </p>
-            <a class="btn btn-primary" id="dl-linux" href="https://github.com/Canyon-netizen/assistant/releases/download/v1.1.3/assistant-1.1.3-x86_64.tar.gz" target="_blank" rel="noopener noreferrer" data-i18n="download.linuxBtn">
-              下载 .tar.gz 归档
+            <a class="btn btn-primary" id="dl-linux" href="https://github.com/Canyon-netizen/assistant/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="download.linuxBtn">
+              下载 Linux 后端
             </a>
             <div class="download-alt-links">
               <a href="#quickstart" data-i18n="download.linuxAltGuide">源码运行指南</a>
@@ -407,7 +407,7 @@
           <ul>
             <li><a href="https://github.com/QwenLM/Qwen" target="_blank" rel="noopener noreferrer">Qwen</a></li>
             <li><a href="https://github.com/ollama/ollama" target="_blank" rel="noopener noreferrer">Ollama</a></li>
-            <li><a href="https://github.com/r0x0r/pywebview" target="_blank" rel="noopener noreferrer">PyWebView</a></li>
+            <li><a href="https://www.electronjs.org/" target="_blank" rel="noopener noreferrer">Electron</a></li>
             <li><a href="https://github.com/tiangolo/fastapi" target="_blank" rel="noopener noreferrer">FastAPI</a></li>
           </ul>
         </div>

@@ -7,36 +7,16 @@ export const REPO_CONFIG = {
   releasesUrl: "https://github.com/Canyon-netizen/assistant/releases",
   issuesUrl: "https://github.com/Canyon-netizen/assistant/issues",
   fallbackRelease: {
-    tag: "v1.1.3",
-    version: "1.1.3",
-    publishedAt: "2026-12-03",
-    releaseUrl: "https://github.com/Canyon-netizen/assistant/releases/tag/v1.1.3",
+    tag: "Nexus",
+    version: "",
+    publishedAt: "",
+    releaseUrl: "https://github.com/Canyon-netizen/assistant/releases/latest",
     assets: {
-      macos: {
-        name: "ResearchAssistant-1.1.3.dmg",
-        sizeBytes: 189062412,
-        url: "https://github.com/Canyon-netizen/assistant/releases/download/v1.1.3/ResearchAssistant-1.1.3.dmg",
-      },
-      windowsMsi: {
-        name: "ResearchAssistant-1.1.3-windows-x64.msi",
-        sizeBytes: 170242600,
-        url: "https://github.com/Canyon-netizen/assistant/releases/download/v1.1.3/ResearchAssistant-1.1.3-windows-x64.msi",
-      },
-      windowsExe: {
-        name: "AssistantSetup.exe",
-        sizeBytes: 155562338,
-        url: "https://github.com/Canyon-netizen/assistant/releases/download/v1.1.3/AssistantSetup.exe",
-      },
-      windowsPortable: {
-        name: "ResearchAssistant-windows-x64-portable.zip",
-        sizeBytes: 206127698,
-        url: "https://github.com/Canyon-netizen/assistant/releases/download/v1.1.3/ResearchAssistant-windows-x64-portable.zip",
-      },
-      linux: {
-        name: "assistant-1.1.3-x86_64.tar.gz",
-        sizeBytes: 611557661,
-        url: "https://github.com/Canyon-netizen/assistant/releases/download/v1.1.3/assistant-1.1.3-x86_64.tar.gz",
-      },
+      macos: { name: "", sizeBytes: 0, url: "https://github.com/Canyon-netizen/assistant/releases/latest" },
+      windowsPrimary: { name: "", sizeBytes: 0, url: "https://github.com/Canyon-netizen/assistant/releases/latest" },
+      windowsMsi: { name: "", sizeBytes: 0, url: "https://github.com/Canyon-netizen/assistant/releases/latest" },
+      windowsPortable: { name: "", sizeBytes: 0, url: "https://github.com/Canyon-netizen/assistant/releases/latest" },
+      linux: { name: "", sizeBytes: 0, url: "https://github.com/Canyon-netizen/assistant/releases/latest" },
     },
   },
 };
@@ -72,8 +52,8 @@ export const I18N = {
         "专为跨学科研究者打造的开源桌面 AI 工作台。将文献发现、深度精读、代码与 GPU 算力协同、论文配图、引用事实核查与投稿 Rebuttal 收敛为私密、零边际成本的本地闭环。",
       primaryCtaFallback: "下载桌面端",
       primaryCtaMac: "下载 macOS 版 (.dmg)",
-      primaryCtaWin: "下载 Windows 版 (.msi)",
-      primaryCtaLinux: "下载 Linux 版 (.tar.gz)",
+      primaryCtaWin: "下载 Windows 安装包",
+      primaryCtaLinux: "下载 Linux 后端",
       secondaryCta: "查看源码与文档",
       releaseMetaPrefix: "最新版本",
       allPlatformsLink: "查看全部平台与源码运行 →",
@@ -81,7 +61,7 @@ export const I18N = {
         { value: "191+", label: "内置专业技能", sub: "覆盖 17 个学科与工程领域" },
         { value: "7 阶段", label: "科研全链路闭环", sub: "发现 → 精读 → 实验 → 写作 → 投稿" },
         { value: "100%", label: "本地优先与隐私", sub: "支持 Ollama 本地模型 · 遥测默认关闭" },
-        { value: "3 平台", label: "开箱即用桌面端", sub: "macOS · Windows · Linux 原生打包" },
+        { value: "3 平台", label: "安装与运行", sub: "macOS、Windows 桌面端和 Linux 后端" },
       ],
       previewWindowTitle: "Nexus — AI Project Workspace",
       previewStatus: "本地运行 · 127.0.0.1:7860",
@@ -423,10 +403,10 @@ export const I18N = {
     architecture: {
       eyebrow: "SYSTEM ARCHITECTURE & COMPARISON",
       title: "清晰分层的本地科研操作系统",
-      subtitle: "PyWebView 桌面壳 + FastAPI 控制面 + Orchestrator 智能体编排 + SQLite/DPR 持久化存储，无黑盒云端绑定。",
+      subtitle: "Electron 桌面客户端连接 FastAPI 科研后端，使用 SQLite 保存在本地积累的论文和研究数据。",
       diagramLabels: {
         layer1Title: "交互与触达层",
-        layer1Sub: "PyWebView 桌面应用 (CSS @layer 昼夜双主题) · CLI · 飞书 WebSocket 分身",
+        layer1Sub: "Nexus 桌面应用 · 浏览器工作台 · 飞书助手",
         layer2Title: "后端装配与智能体编排层",
         layer2Sub: "FastAPI (86+ 路由 · 本机同源防线) · Orchestrator (C2–C10 ~70 模块) · Quota Command Center",
         layer3Title: "能力与执行层",
@@ -474,7 +454,7 @@ export const I18N = {
       recommendedBadge: "推荐用于当前系统",
       releaseLoading: "正在同步 GitHub Releases 最新版本…",
       releaseLivePrefix: "已同步 GitHub 最新正式版",
-      releaseFallbackPrefix: "当前展示内置发行版元数据",
+      releaseFallbackPrefix: "在 GitHub 查看最新正式版",
       allReleasesBtn: "查看全部历史版本与校验信息",
       macTitle: "macOS",
       macSpec: "Apple Silicon (M1–M4) · macOS 12.0+",
@@ -484,14 +464,14 @@ export const I18N = {
       macNoteBody: "将 Nexus.app 拖入「应用程序」文件夹后，若 Gatekeeper 提示无法验证开发者，执行以下命令后再次双击即可：",
       winTitle: "Windows",
       winSpec: "Windows 10 / 11 (x64)",
-      winDesc: "提供标准 WiX MSI 企业级安装程序、EXE 安装向导与免安装便携压缩包三种形态。",
-      winBtn: "下载 .msi 安装包",
-      winAltExe: "EXE 安装版",
+      winDesc: "通过安装程序启动 Nexus，应用内置科研 API 与 MCP 后端。",
+      winBtn: "下载 Windows 安装包",
+      winAltMsi: "MSI 安装包",
       winAltZip: "便携版 (.zip)",
       linuxTitle: "Linux",
       linuxSpec: "x86_64 发行版",
-      linuxDesc: "提供完整离线运行归档包，适合工作站与实验室 Linux 桌面及无头后端服务部署。",
-      linuxBtn: "下载 .tar.gz 归档",
+      linuxDesc: "运行 AppImage 或解压后运行 AppDir/AppRun，启动 7860 科研 API。图形工作台可从源码启动并在浏览器打开。",
+      linuxBtn: "下载 Linux 后端",
       linuxAltGuide: "源码运行指南",
       quickstartTitle: "从源码快速启动",
       quickstartSubtitle: "需要 Python 3.10+（开发/测试推荐使用 3.11 虚拟环境）。",
@@ -508,11 +488,9 @@ cd assistant
 # 2. 安装运行依赖
 pip install -r requirements-app.txt
 
-# 3. 启动本地 FastAPI 后端（端口 7860）
-python3 -m app.backend.server
-
-# 4. 启动 PyWebView 桌面应用
-python3 -m app.app`,
+# 3. 构建并启动浏览器工作台
+(cd harness && pnpm install --frozen-lockfile && pnpm run build:artifacts)
+bash scripts/dev/start_nexus.sh`,
         },
         {
           id: "cli",
@@ -642,8 +620,8 @@ make test-frontend`,
         "An open-source AI desktop workspace built for interdisciplinary researchers. Unify literature discovery, deep reading, code & GPU orchestration, publication figures, citation auditing, and rebuttal workflows—privately on your own machine.",
       primaryCtaFallback: "Download Desktop App",
       primaryCtaMac: "Download for macOS (.dmg)",
-      primaryCtaWin: "Download for Windows (.msi)",
-      primaryCtaLinux: "Download for Linux (.tar.gz)",
+      primaryCtaWin: "Download Windows installer",
+      primaryCtaLinux: "Download Linux backend",
       secondaryCta: "Source & Documentation",
       releaseMetaPrefix: "Latest release",
       allPlatformsLink: "All platforms & run from source →",
@@ -651,7 +629,7 @@ make test-frontend`,
         { value: "191+", label: "Built-in Skills", sub: "Across 17 scientific & engineering domains" },
         { value: "7 Stages", label: "End-to-End Pipeline", sub: "Discover → Read → Code/GPU → Write → Submit" },
         { value: "100%", label: "Local-First Privacy", sub: "Ollama local LLMs · Telemetry off by default" },
-        { value: "3 OS", label: "Desktop Installers", sub: "Native builds for macOS, Windows & Linux" },
+        { value: "3 OS", label: "Install and run", sub: "macOS and Windows desktop, Linux backend" },
       ],
       previewWindowTitle: "Nexus — AI Project Workspace",
       previewStatus: "Localhost · 127.0.0.1:7860",
@@ -996,10 +974,10 @@ make test-frontend`,
       eyebrow: "SYSTEM ARCHITECTURE & COMPARISON",
       title: "A Cleanly Layered Local Research OS",
       subtitle:
-        "PyWebView desktop shell + FastAPI control plane + C2–C10 agent orchestrator + SQLite/DPR local storage with zero mandatory cloud lock-in.",
+        "The Electron desktop app connects to a FastAPI research backend that stores papers and project data in local SQLite databases.",
       diagramLabels: {
         layer1Title: "Interface & Bridge Layer",
-        layer1Sub: "PyWebView Desktop App (CSS @layer Light/Dark) · CLI · Feishu WebSocket Twin",
+        layer1Sub: "Nexus desktop app, browser workbench and Feishu assistant",
         layer2Title: "Control Plane & Orchestrator",
         layer2Sub: "FastAPI (86+ Routes · Local Origin Guard) · C2–C10 Agents (~70 Modules) · Quota Command Center",
         layer3Title: "Skills & Execution Layer",
@@ -1048,7 +1026,7 @@ make test-frontend`,
       recommendedBadge: "Recommended for your OS",
       releaseLoading: "Syncing latest release from GitHub…",
       releaseLivePrefix: "Synced live with GitHub Release",
-      releaseFallbackPrefix: "Showing bundled release metadata",
+      releaseFallbackPrefix: "View the latest release on GitHub",
       allReleasesBtn: "View all releases & SHA-256 digests",
       macTitle: "macOS",
       macSpec: "Apple Silicon (M1–M4) · macOS 12.0+",
@@ -1061,15 +1039,15 @@ make test-frontend`,
       winTitle: "Windows",
       winSpec: "Windows 10 / 11 (x64)",
       winDesc:
-        "Available as a standard WiX MSI installer, setup wizard EXE, or zero-install portable archive.",
-      winBtn: "Download .msi Installer",
-      winAltExe: "EXE Setup",
+        "Install the Nexus desktop app with its embedded research API and MCP backend.",
+      winBtn: "Download Windows installer",
+      winAltMsi: "MSI installer",
       winAltZip: "Portable (.zip)",
       linuxTitle: "Linux",
       linuxSpec: "x86_64 Distributions",
       linuxDesc:
-        "Self-contained archive suited for Linux research workstations and headless lab servers.",
-      linuxBtn: "Download .tar.gz Archive",
+        "Run the AppImage or extract the archive and run AppDir/AppRun to start the research API on port 7860. Start the workbench from source to open it in your browser.",
+      linuxBtn: "Download Linux backend",
       linuxAltGuide: "Run from source",
       quickstartTitle: "Quick Start from Source",
       quickstartSubtitle: "Requires Python 3.10+ (Python 3.11 virtual environment recommended).",
@@ -1086,11 +1064,9 @@ cd assistant
 # 2. Install runtime dependencies
 pip install -r requirements-app.txt
 
-# 3. Start the local FastAPI backend (port 7860)
-python3 -m app.backend.server
-
-# 4. Launch the PyWebView desktop application
-python3 -m app.app`,
+# 3. Build and start the browser workbench
+(cd harness && pnpm install --frozen-lockfile && pnpm run build:artifacts)
+bash scripts/dev/start_nexus.sh`,
         },
         {
           id: "cli",

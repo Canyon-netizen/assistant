@@ -7,6 +7,22 @@ and this project adheres to [Conventional Commits](https://www.conventionalcommi
 
 ---
 
+## [Unreleased]
+
+### 打包与发布
+
+- Windows x64 发布原生 Nexus Electron 安装程序，并在上传前离线验证内嵌科研后端。Windows 旧版安装格式作为候选草稿回退。
+- Linux AppImage 和 tar 归档启动本机科研 API。可从源码启动浏览器工作台并连接同一数据目录。
+- macOS 和 Windows 桌面安装包展示 Nexus 产品版本。三端发布草稿附带 `SHA256SUMS.txt`。
+
+### Packaging and release
+
+- Windows x64 builds a native Nexus Electron installer and checks the embedded research backend offline before upload. The draft can carry legacy Windows fallback packages.
+- Linux AppImage and tar assets start the local research API. Run the browser workbench from source against the same data directory.
+- macOS and Windows desktop apps report the Nexus product version. The release draft includes `SHA256SUMS.txt` for all uploaded assets.
+
+---
+
 ## [2.1.0] - 2026-12-09 (彻底移除 7860 旧界面，原生 Electron 版 Nexus.app 统一工作台与 CI 切换)
 
 ### Features
