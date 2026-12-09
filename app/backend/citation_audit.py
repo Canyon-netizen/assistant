@@ -41,11 +41,11 @@ def _prose(text, keep_inline_quotes=False, keep_numeric_groups=False):
                     adjacent = numeric_markers(found[0])
                     if len(adjacent) == 2 and all(not m['reason'] for m in adjacent):
                         continue
-            if keep_inline_quotes and pattern.startswith(r"(`+)") and re.fullmatch(r'`++["“「].*["”」]`++', found[0]):
+            if keep_inline_quotes and pattern.startswith(r"(`+)") and re.fullmatch(r'^`+["“「][^`]*["”」]`+$', found[0]):
                 continue
             erase(*found.span())
     # 奇数个反斜线表示转义；偶数个反斜线后仍可出现引用。
-    for found in re.finditer(r"(?<!\\)\\++\[", ''.join(masked)):
+    for found in re.finditer(r"(?<!\\)\\+\[", ''.join(masked)):
         if len(found[0]) % 2 == 0:
             masked[found.end() - 1] = ' '
     return ''.join(masked)

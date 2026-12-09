@@ -11,7 +11,7 @@ from reading import discovery as shared
 from reading import literature_expand as literature
 from reading.evidence import model_object
 from reading.matrix import MatrixModelError
-from skills.research.arxiv_lookup import search_title
+from core.arxiv_lookup import search_title
 
 HISTORY = shared.Snapshots("seed_expansions", "expansion_id", ("title", "mode", "related_count"))
 

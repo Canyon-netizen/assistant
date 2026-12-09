@@ -356,14 +356,14 @@ def _create_submission(project_id, body):
 
 
 _REVIEWER_LINE = re.compile(
-    r"^(?:\*{1,2})?(?:reviewer\s*+#?\s*+|r\s*+#?\s*+)(\d++)\b"
-    r"(?:\s*+[\(（][^()（）]{0,120}[\)）])?"
-    r"\s*+\**+\s*+(?:[:：.、\-–—]\s*+)?\**+\s*+(.*)$", re.I,
+    r"^(?:\*{1,2})?(?:reviewer\s*#?\s*|r\s*#?\s*)(\d+)\b"
+    r"(?:\s*[\(（][^()（）]{0,120}[\)）])?"
+    r"\s*(?:\*+\s*)?(?:[:：.、\-–—]\s*)?(?:\*+\s*)?(.*)$", re.I,
 )
 _POINT_LINE = re.compile(
     r"^(?:[-+*]\s+)?(?:\*{1,2})?"
-    r"(?:(?P<kind>[WQ])\s*+\d++\b\s*+(?:[.)：:、\-–—]\s*+)?|\(?\d++[.)、]\s*+|[-+*•]\s+)"
-    r"\**+\s*+(?P<text>.*)$", re.I,
+    r"(?:(?P<kind>[WQ])\s*\d+\b\s*(?:[.)：:、\-–—]\s*)?|\(?\d+[.)、]\s*|[-+*•]\s+)"
+    r"\**\s*(?P<text>.*)$", re.I,
 )
 _EXPERIMENT = re.compile(
     r"\b(?:experiment\w*|ablation\w*|baseline\w*|eval\w*|dataset\w*|reproduc\w*)\b"
@@ -431,15 +431,15 @@ def _fallback_items(body):
 
 
 # 数值只接受作者材料中的字面量，并允许引用审稿意见/会刊中的非百分比设置参数与定位编号。
-_RANGE_HYPHEN = re.compile(r"(?<=\d)\s*+[-–—~]\s*+(?=\d)")
-_NUMBERS = re.compile(r"(?<![\w.])[+-]?\d++(?:[.,]\d++)*(?:\s*+[%％])?")
+_RANGE_HYPHEN = re.compile(r"(?<=\d)\s*[-–—~]\s*(?=\d)")
+_NUMBERS = re.compile(r"(?<![\w.])[+-]?\d+(?:[.,]\d+)*(?:\s*[%％])?")
 _LOCATORS = re.compile(
-    r"\b(?:reviewer|sec(?:tion)?\.?|fig(?:ure)?\.?|table|appendix|eq(?:uation)?\.?|step|stage)\s*+#?\d++(?:\.\d++)*"
-    r"|第\s*+\d++(?:\.\d++)*\s*+[章节条点步轮版页段]"
-    r"|(?:表|图|附录|公式|意见|问题|审稿人|阶段|步骤)\s*+#?\d++(?:\.\d++)*"
-    r"|(?:^|(?<=\s))[\(（]?\d++[\)）\.、](?=\s|$)"
+    r"\b(?:reviewer|sec(?:tion)?\.?|fig(?:ure)?\.?|table|appendix|eq(?:uation)?\.?|step|stage)\s*#?\d+(?:\.\d+)*"
+    r"|第\s*\d+(?:\.\d+)*\s*[章节条点步轮版页段]"
+    r"|(?:表|图|附录|公式|意见|问题|审稿人|阶段|步骤)\s*#?\d+(?:\.\d+)*"
+    r"|(?:^|(?<=\s))[\(（]?\d+[\)）\.、](?=\s|$)"
     r"|\b(?:19|20)\d{2}\b"
-    r"|\b\d++(?:[dD]|px|p|fps|Hz|GB|MB|KB|ms)\b",
+    r"|\b\d+(?:[dD]|px|p|fps|Hz|GB|MB|KB|ms)\b",
     re.I | re.M,
 )
 

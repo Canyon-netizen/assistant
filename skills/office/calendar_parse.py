@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 SKILL_NAME = "calendar_parse"
 SKILL_VERSION = "1.0.0"
 
-PROP_RE = re.compile(r"^(?P<name>[A-Z0-9\-]+)(?P<params>(?:;[^:]*+)?):(?P<value>.*)$")
+PROP_RE = re.compile(r"^(?P<name>[A-Z0-9\-]+)(?P<params>(?:;[^:]*)?):(?P<value>.*)$")
 DATE_FORMATS = ("%Y%m%dT%H%M%SZ", "%Y%m%dT%H%M%S", "%Y%m%d")
 KNOWN_VEVENT_PROPS = {
     "UID",
