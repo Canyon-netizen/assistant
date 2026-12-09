@@ -1,0 +1,11 @@
+.preview {
+  margin: 0;
+  padding: 8px 12px;
+  max-block-size: 18rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--dsw-alias-border-primary);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-base);
+}

@@ -39,6 +39,7 @@ import {
   type Fetcher,
 } from './api.ts'
 import { BackendSupervisorCard } from './BackendSupervisorCard.tsx'
+import { SupportPanel } from './SupportPanel.tsx'
 import { AssetsTab } from './tabs/AssetsTab.tsx'
 import { BudgetEfficiencySection } from './tabs/BudgetEfficiencySection.tsx'
 import { HomeTasksTab } from './tabs/HomeTasksTab.tsx'
@@ -107,6 +108,7 @@ function formatResetTime(iso: string | null | undefined): string {
 
 export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWorkbenchPageProps) {
   const [tab, setTab] = useState<WorkbenchTab>('papers')
+  const [supportOpen, setSupportOpen] = useState(false)
   const [bridgeStatus, setBridgeStatus] = useState<NexusBridgeStatus | null>(null)
   const [statusLoading, setStatusLoading] = useState(false)
   const [statusFailed, setStatusFailed] = useState(false)
@@ -406,6 +408,15 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
             <button
               type="button"
               className={css.btn}
+              aria-expanded={supportOpen}
+              aria-controls="nexus-support-panel"
+              onClick={() => setSupportOpen(open => !open)}
+            >
+              {t('support.title')}
+            </button>
+            <button
+              type="button"
+              className={css.btn}
               onClick={() => { void refreshStatus() }}
               disabled={statusLoading}
             >
@@ -421,6 +432,10 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
             </a>
           </div>
         </header>
+
+        <div id="nexus-support-panel" hidden={!supportOpen}>
+          <SupportPanel fetcher={fetcher} t={t} open={supportOpen} />
+        </div>
 
         <div className={css.statusStrip}>
           <span className={clsx(css.pill, backendReachable ? css.pillOk : css.pillOff)}>

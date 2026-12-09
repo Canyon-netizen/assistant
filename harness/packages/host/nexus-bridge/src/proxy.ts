@@ -5,6 +5,8 @@ const MAX_RESPONSE_BYTES = 25 * 1024 * 1024
 
 const ALLOWED_GET_EXACT = new Set([
   '/health',
+  '/update/version',
+  '/update/check',
   '/home/today',
   '/daily-todos',
   '/scheduled-tasks',
@@ -79,6 +81,8 @@ const ALLOWED_GET_EXACT = new Set([
 ])
 
 const ALLOWED_POST_EXACT = new Set([
+  '/github-issues/preview',
+  '/github-issues/confirm',
   '/paper-reading/notes',
   '/paper-reading/notes/generate',
   '/paper-reading/claims/check',
