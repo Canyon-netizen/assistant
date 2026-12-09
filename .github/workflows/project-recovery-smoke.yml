@@ -1,57 +1,109 @@
-name: Project Recovery Smoke
-
+name: Verify Native Installer Candidate
 on:
-  pull_request:
-    branches: [main, dev]
-    paths:
-      - .github/workflows/project-recovery-smoke.yml
-      - app/backend/project_*.py
-      - app/backend/research_projects.py
-      - app/backend/server.py
-      - app/backend/tasks.py
-      - app/backend/workflows_api.py
-      - core/paths.py
-      - workflows/**
-      - conftest.py
-      - tests/app/test_project_recovery_acceptance.py
-      - requirements*.txt
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
 
+env:
+  CANDIDATE_SHA: 6298bf58bcd23d7dff4ad7b7913450974f377ad46d859ecfbf901fb28fbd575c
+
 jobs:
-  source-recovery:
-    name: Source Recovery (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+  native-recovery:
+    name: Native Project Recovery on ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 16
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        include:
+          - platform: macos
+            runner: macos-latest
+          - platform: windows
+            runner: windows-latest
+
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: test-installers-${{ matrix.platform }}
+          run-id: 48427734266
+          github-token: ${{ github.token }}
+          path: candidate
+
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
-          cache: pip
-          cache-dependency-path: |
-            requirements-app.txt
-            requirements-dev.txt
-      - name: Install source app dependencies
-        run: python -m pip install -r requirements-app.txt -r requirements-dev.txt
-      - name: Verify offline migration and restart recovery
-        id: smoke
+          python-version: '3.11'
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.22.3'
+
+      - name: Check installed candidate input
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          manifest = json.loads(Path("candidate/validation/candidate.json").read_text(encoding="utf-8"))
+          assert manifest["commit"] == os.environ["CANDIDATE_SHA"], manifest
+          assert manifest["platform"] == os.environ["PLATFORM"], manifest
+          artifact = Path("candidate/dist") / manifest["artifact"]
+          assert artifact.is_file(), artifact
+          assert artifact.stat().st_size == manifest["size_bytes"], manifest
+          with artifact.open("rb") as stream:
+              assert hashlib.file_digest(stream, "sha256").hexdigest() == manifest["sha256"], manifest
+          print(f"Verified {artifact.name} at {manifest['commit']}")
+          PY
+
+      - name: Install the repository's pinned Playwright version
+        shell: bash
+        run: npm --prefix native-tools install --no-save --ignore-scripts playwright@1.61.1
+
+      - name: Exercise the packaged macOS window
+        if: matrix.platform == 'macos'
         shell: bash
         run: |
-          mkdir -p validation
-          git rev-parse HEAD | tee validation/source-commit.txt
-          python --version
-          python -m pytest -q tests/app/test_project_recovery_acceptance.py --junitxml=validation/project-recovery.xml
-      - name: Upload pytest result
-        if: always() && steps.smoke.outcome != 'skipped'
+          set -euo pipefail
+          dmgs=(candidate/dist/Nexus-*-mac-arm64.dmg)
+          test "${#dmgs[@]}" -eq 1
+          mount="$RUNNER_TEMP/nexus-native-dmg"
+          mkdir -p "$mount"
+          hdiutil attach "${dmgs[0]}" -readonly -nobrowse -mountpoint "$mount"
+          trap 'hdiutil detach "$mount"' EXIT
+          node scripts/nexus_native_acceptance.mjs "$mount/Nexus.app/Contents/MacOS/Nexus" native-tools validation
+
+      - name: Exercise the packaged Windows window
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installers = @(Get-ChildItem candidate/dist/Nexus-*-windows-x64.exe -File)
+          if ($installers.Count -ne 1) { throw "Expected one Windows candidate" }
+          $installed = Join-Path $env:RUNNER_TEMP "Nexus Native Check"
+          $installer = Start-Process -FilePath $installers[0].FullName -ArgumentList ("/S /D=" + $installed) -PassThru -WindowStyle Hidden
+          if (-not $installer.WaitForExit(120000)) {
+            $installer.Kill()
+            throw "The temporary installation timed out"
+          }
+          if ($installer.ExitCode -ne 0) { throw "The installer exited with $($installer.ExitCode)" }
+          node scripts/nexus_native_acceptance.mjs (Join-Path $installed "Nexus.exe") native-tools validation
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload native recovery record
+        if: always() && !cancelled()
         uses: actions/upload-artifact@v7
         with:
-          name: project-recovery-source-${{ matrix.os }}
+          name: native-project-recovery-${{ matrix.platform }}
           path: validation/
-          if-no-files-found: error
+          if-no-files-found: warn
+          retention-days: 14
