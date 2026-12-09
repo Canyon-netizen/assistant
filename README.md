@@ -115,14 +115,14 @@ bash packaging/linux/build_appimage.sh
 
 ## 4. 项目结构
 
-当前仓库包含 `89` 个 `core/` 核心模块、`121` 个 `app/backend/` 后端模块、`97` 份 YAML 技能定义（`103` 个技能模块）、`906` 份 Python 测试文件与 `257` 份前端单测文件：
+当前仓库包含 `89` 个 `core/` 核心模块、`121` 个 `app/backend/` 后端模块、`97` 份 YAML 技能定义（`103` 个技能模块）和 `906` 份 Python 测试文件。前端单测位于 `harness/` 的各工作台包中。
 
 ```text
 assistant/
 ├── app/                   FastAPI 科研后端与无头入口
 │   ├── app.py             单实例锁、端口守卫、内嵌/子进程后端生命周期
-│   ├── backend/           121 个业务路由与服务模块（含安全边界与路由完整性校验）
-│   └── frontend/          三栏工作区、StudioHost、10+ 工作台与 257 份前端单测
+│   └── backend/           121 个业务路由与服务模块（含安全边界与路由完整性校验）
+├── harness/               Nexus Electron 桌面壳、工作台插件与前端单测
 ├── core/                  89 个核心引擎（CLI Agent、配额自治推进、夜间入库、AI 评审团、简报、记忆、接力）
 ├── skills/                科研/数据/编程/数学/办公/联网等技能实现与 YAML 注册表
 ├── agents/                多阶段 Agent 编排（C2–C10）、桥接与设计器子模块
