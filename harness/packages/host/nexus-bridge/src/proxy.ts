@@ -182,6 +182,8 @@ const SAFE_PROJECT_SHELF_WRITE_PATH = /^\/research-projects\/[A-Za-z0-9_-]{1,64}
 const SAFE_PLAN_LIST_PATH = /^\/research-projects\/[a-f0-9]{32}\/plans$/
 const SAFE_PLAN_PATH = /^\/research-projects\/[a-f0-9]{32}\/plans\/[a-f0-9]{32}$/
 const SAFE_PLAN_ACTION_PATH = /^\/research-projects\/[a-f0-9]{32}\/plans\/[a-f0-9]{32}\/(approve|stop)$/
+const SAFE_PLAN_EXPERIMENT_PATH = /^\/research-projects\/[a-f0-9]{32}\/plans\/[a-f0-9]{32}\/experiment$/
+const SAFE_PLAN_EXPERIMENT_RUNS_PATH = /^\/research-projects\/[a-f0-9]{32}\/plans\/[a-f0-9]{32}\/experiment\/runs$/
 const SAFE_PLAN_OUTCOME_PATH = /^\/research-projects\/[a-f0-9]{32}\/plans\/[a-f0-9]{32}\/outcome$/
 const SAFE_PLAN_TASK_PATH = /^\/research-projects\/[a-f0-9]{32}\/plans\/[a-f0-9]{32}\/tasks\/[a-f0-9]{32}$/
 const SAFE_PROJECT_SUBMISSION_CHECKS_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})\/submission-checks$/
@@ -286,6 +288,8 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_PROJECT_ID_PATH.test(normalized) ||
     SAFE_PLAN_LIST_PATH.test(normalized) ||
     SAFE_PLAN_PATH.test(normalized) ||
+    SAFE_PLAN_EXPERIMENT_PATH.test(normalized) ||
+    SAFE_PLAN_EXPERIMENT_RUNS_PATH.test(normalized) ||
     SAFE_PROJECT_SUBMISSION_CHECKS_PATH.test(normalized) ||
     SAFE_PROJECT_SHELF_READ_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTALS_PATH.test(normalized) ||
@@ -303,6 +307,8 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_TOPIC_HANDOFF_PATH.test(normalized) ||
     SAFE_PLAN_LIST_PATH.test(normalized) ||
     SAFE_PLAN_ACTION_PATH.test(normalized) ||
+    SAFE_PLAN_EXPERIMENT_PATH.test(normalized) ||
+    SAFE_PLAN_EXPERIMENT_RUNS_PATH.test(normalized) ||
     SAFE_MODEL_DOWNLOAD_CANCEL_PATH.test(normalized) ||
     SAFE_MANUSCRIPT_ACTION_PATH.test(normalized) ||
     SAFE_PAPER_DIGEST_PATH.test(normalized) ||
@@ -339,6 +345,7 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_PROJECT_ID_PATH.test(normalized) ||
     SAFE_PLAN_PATH.test(normalized) ||
     SAFE_PLAN_TASK_PATH.test(normalized) ||
+    SAFE_PLAN_EXPERIMENT_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTAL_ITEM_PATH.test(normalized) ||
     SAFE_SCHEDULED_ID_PATH.test(normalized) ||
     SAFE_BRAINSTORM_NODE_PATH.test(normalized)
