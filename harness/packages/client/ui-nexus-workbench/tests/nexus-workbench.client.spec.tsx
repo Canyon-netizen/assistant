@@ -109,7 +109,7 @@ describe('ui-nexus-workbench plugin', () => {
     })
 
     const view = render(<NexusWorkbenchPage fetcher={fetcher} t={t as never} onStartChat={vi.fn()} />)
-    openTab(view, '文献库')
+    openTab(view, t('tab.papers'))
     const grades = await view.findByRole('combobox', { name: '正文档' })
     const dates = view.getByRole('combobox', { name: '入库日期' })
     expect(within(grades).getAllByRole('option').map(option => option.textContent))
