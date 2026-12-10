@@ -1,7 +1,7 @@
 """python_sandbox 子进程运行时守卫 —— 审计钩子 + 内建函数净化 + 资源限额。
 
 由 python_sandbox.run() 以
-    python -c "import skills._sandbox_runtime as rt; rt.main()"
+    python skills/_sandbox_runtime.py <script.py> [strict=0|1]
 的方式加载，本模块只在子进程内运行，不与服务进程共享状态
 （sys.addaudithook 注册后无法移除，绝不能装到 server 进程上）。
 
@@ -269,7 +269,7 @@ def main():
     """子进程入口：先读并编译用户脚本（此时内建仍完好），再装守卫并执行。"""
     if len(sys.argv) < 2:
         print(
-            "usage: python -c 'import skills._sandbox_runtime as rt; rt.main()' <script.py> [strict=0|1]",
+            "usage: python skills/_sandbox_runtime.py <script.py> [strict=0|1]",
             file=sys.stderr,
         )
         raise SystemExit(2)

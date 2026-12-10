@@ -292,20 +292,16 @@ def run(
                 "degraded": "sandbox_unavailable_frozen",
             }
         if runtime_guard:
-            # 子进程用守卫引导：先安装审计钩子 + 净化内建 + 应用 rlimit，再执行用户脚本
-            # PYTHONPATH 确保守卫模块可被 import
-            skills_dir = str(Path(__file__).resolve().parents[2])
+            # 直接启动守卫，避免在设置限额前导入整套科研技能。
+            repo_dir = Path(__file__).resolve().parents[2]
+            runtime = repo_dir / "skills" / "_sandbox_runtime.py"
             env = {
                 **os.environ,
-                "PYTHONPATH": skills_dir,
+                "PYTHONPATH": str(repo_dir),
                 "SANDBOX_LIMITS": limits_json,
             }
             strict_flag = "1" if strict_builtins else "0"
-            cmd = [
-                sys.executable, "-c",
-                f"import sys; sys.argv={repr(['', tmp_path, strict_flag])};"
-                f"import skills._sandbox_runtime as rt; rt.main()",
-            ]
+            cmd = [sys.executable, str(runtime), tmp_path, strict_flag]
         else:
             env = None
             cmd = [sys.executable, tmp_path]
