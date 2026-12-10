@@ -10,6 +10,8 @@ import json
 import re
 from typing import Callable
 
+from packaging.version import Version
+
 
 MAX_CSV_BYTES = 256 * 1024
 _EDGE_CSV = "source,target\n甲,乙\n乙,丙\n甲,丙\n丙,丁\n丁,戊\n戊,己\n丁,己\n"
@@ -160,18 +162,48 @@ def coauthor_metrics(csv_text: str, source: str = "source", target: str = "targe
     }
 
 
+def _networkx_has_native_leiden(nx):
+    return Version(nx.__version__) >= Version("3.7") and callable(
+        getattr(nx.community, "leiden_communities", None)
+    )
+
+
+def _community_comparison_requirements():
+    louvain = "networkx.algorithms.community.louvain_communities"
+    try:
+        import networkx as nx
+    except (ImportError, OSError):
+        return (louvain,)
+    if _networkx_has_native_leiden(nx):
+        return (louvain, "networkx.algorithms.community.leiden_communities")
+    return (louvain, "graspologic_native.leiden")
+
+
 def compare_communities(seed: int = 42):
     import networkx as nx
 
     seed = _integer(seed, label="随机种子", lower=0, upper=2**32 - 1)
     graph = nx.karate_club_graph()
     louvain = nx.community.louvain_communities(graph, seed=seed, weight="weight")
-    leiden = nx.community.leiden_communities(graph, seed=seed, weight="weight", metric="modularity")
+    if _networkx_has_native_leiden(nx):
+        leiden = nx.community.leiden_communities(graph, seed=seed, weight="weight", metric="modularity")
+        leiden_backend = "NetworkX"
+    else:
+        from graspologic_native import leiden as native_leiden
+
+        edges = [(str(a), str(b), float(data["weight"])) for a, b, data in graph.edges(data=True)]
+        _, memberships = native_leiden(edges, seed=seed, use_modularity=True)
+        groups = {}
+        for node in graph:
+            groups.setdefault(memberships[str(node)], set()).add(node)
+        leiden = list(groups.values())
+        leiden_backend = "graspologic-native"
     scores = [[name, len(groups), round(nx.community.modularity(graph, groups, weight="weight"), 8),
                " / ".join(str(count) for count in sorted(map(len, groups), reverse=True))]
               for name, groups in (("Louvain", louvain), ("Leiden", leiden))]
     return {
-        "summary": f"用相同的 34 节点加权网络和随机种子 {seed} 比较两个算法的模块度。",
+        "summary": (f"用相同的 34 节点加权网络和随机种子 {seed} 比较两个算法的模块度。"
+                    f"Leiden 由 {leiden_backend} 计算。"),
         "tables": [_table("空手道俱乐部网络", ["算法", "社区数", "模块度", "社区规模"], scores)],
     }
 
@@ -311,7 +343,7 @@ class LocalWorkflow:
     run: Callable
     fields: tuple[dict, ...]
     sample: dict
-    requirements: tuple[str, ...] = ()
+    requirements: tuple[str, ...] | Callable[[], tuple[str, ...]] = ()
 
 
 _EDGES = (
@@ -333,8 +365,7 @@ WORKFLOWS = (
     LocalWorkflow("clawsgo_compare_communities", "Louvain 与 Leiden 对比", "NetworkX · 空手道俱乐部示例",
                   "在同一张加权示例网络上比较社区数、社区规模和模块度。", compare_communities,
                   ({"key": "seed", "label": "随机种子", "type": "number"},),
-                  {"seed": 42}, ("networkx.algorithms.community.louvain_communities",
-                                 "networkx.algorithms.community.leiden_communities")),
+                  {"seed": 42}, _community_comparison_requirements),
     LocalWorkflow("clawsgo_network_html", "社区交互网络图", "NetworkX · 交互式 HTML 示例",
                   "从边表划分社区，生成可定位节点、按社区着色的 HTML 图。", network_html,
                   _EDGES, _EDGES_SAMPLE, ("networkx", "networkx.algorithms.community.louvain_communities")),
@@ -346,7 +377,8 @@ WORKFLOWS = (
 
 def missing_dependencies(workflow):
     missing = []
-    for name in workflow.requirements:
+    requirements = workflow.requirements() if callable(workflow.requirements) else workflow.requirements
+    for name in requirements:
         path, dot, member = name.rpartition(".")
         try:
             module = import_module(path if dot else name)
