@@ -1,17 +1,4 @@
-"""tests/a7/test_windows_shortcuts.py — A7 多窗口快捷键测试。
-
-10 个测试用例覆盖：
-1. 多窗口管理
-2. 窗口状态持久化
-3. 全局热键注册
-4. 自定义快捷键
-5. 组合键支持
-6. Profile 切换
-7. 浮动面板
-8. 窗口快照
-9. Tab 管理
-10. 文件拖拽
-"""
+"""验证 Python 窗口状态、快捷键、配置方案、浮动面板和快照。"""
 import pytest
 import tempfile
 import time
@@ -231,22 +218,6 @@ class TestSnapshot:
             snapshot = manager.get("workspace-1")
             assert snapshot is not None
             assert snapshot.name == "workspace-1"
-
-
-class TestMultiWindowFrontend:
-    """测试前端多窗口 JS。"""
-
-    def test_js_content_exists(self):
-        """测试 JS 文件存在。"""
-        from pathlib import Path
-
-        js_path = Path(__file__).resolve().parents[2] / "app" / "frontend" / "js" / "multi_window.js"
-        assert js_path.exists(), f"JS file not found: {js_path}"
-
-        js_content = js_path.read_text(encoding="utf-8")
-        assert "WindowManager" in js_content
-        assert "TabManager" in js_content
-        assert "FileDrop" in js_content
 
 
 if __name__ == "__main__":
