@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import clsx from 'clsx'
 import type {
   NexusGroupMeetingPacketItem,
@@ -34,6 +34,13 @@ import {
 } from '../api.ts'
 import { TabLoadNotice } from '../TabLoadNotice.tsx'
 import { StudioWritingExtras } from './StudioWritingExtras.tsx'
+import {
+  isManuscriptDraftDirty,
+  MANUSCRIPT_SECTIONS,
+  openManuscriptDraft,
+  rebaseManuscriptDraft,
+  type ManuscriptDraft,
+} from './manuscript-draft.ts'
 import css from '../NexusWorkbenchPage.module.css'
 
 export interface StudioTabProps {
@@ -41,34 +48,31 @@ export interface StudioTabProps {
   readonly onStartChat: (prompt: string) => void
   readonly onOpenImTab: () => void
   readonly onOpenPlans?: (() => void) | undefined
+  readonly manuscriptDrafts?: Map<string, ManuscriptDraft> | undefined
   readonly t: PropsLocale<'nexus.workbench'>['t']
 }
 
-const MANUSCRIPT_SECTIONS = [
-  'abstract',
-  'introduction',
-  'related_work',
-  'method',
-  'experiments',
-  'limitations',
-  'rebuttal',
-  'bibtex',
-] as const
-
-export function StudioTab({ fetcher, onStartChat, onOpenImTab, onOpenPlans, t }: StudioTabProps) {
+export function StudioTab({ fetcher, onStartChat, onOpenImTab, onOpenPlans, manuscriptDrafts, t }: StudioTabProps) {
+  const ownDrafts = useRef(new Map<string, ManuscriptDraft>())
+  const drafts = manuscriptDrafts ?? ownDrafts.current
   const [loading, setLoading] = useState(true)
   const [loaded, setLoaded] = useState({ manuscripts: false, meetings: false, reports: false, other: false })
   const [manuscripts, setManuscripts] = useState<readonly NexusManuscriptItem[]>([])
   const [newTitle, setNewTitle] = useState('')
   const [newVenue, setNewVenue] = useState('')
 
-  const [editingMs, setEditingMs] = useState<NexusManuscriptItem | null>(null)
-  const [activeSection, setActiveSection] = useState<string>('abstract')
-  const [draftSections, setDraftSections] = useState<Record<string, string>>({})
-  const [draftBibtex, setDraftBibtex] = useState('')
+  const [draft, setDraft] = useState<ManuscriptDraft>()
+  const [latest, setLatest] = useState<NexusManuscriptItem>()
+  const [opening, setOpening] = useState(false)
+  const [openingError, setOpeningError] = useState<string>()
   const [savingMs, setSavingMs] = useState(false)
+  const [editorIssue, setEditorIssue] = useState<'conflict' | 'save' | 'undo'>()
+  const editingMs = draft?.base
+  const activeSection = draft?.activeSection ?? 'abstract'
+  const dirty = draft !== undefined && isManuscriptDraftDirty(draft)
   const [redteamResult, setRedteamResult] = useState<{ id: string; section: string; count: number }>()
   const [deletion, setDeletion] = useState<{ id: string; state: 'pending' | 'conflict' | 'failed' }>()
+  const editorBusy = opening || savingMs || deletion?.state === 'pending'
 
   const [auditingIds, setAuditingIds] = useState<Readonly<Record<string, boolean>>>({})
   const [auditsById, setAuditsById] = useState<Readonly<Record<string, NexusManuscriptAuditResult>>>({})
@@ -115,18 +119,61 @@ export function StudioTab({ fetcher, onStartChat, onOpenImTab, onOpenPlans, t }:
     void loadAll()
   }, [loadAll])
 
+  function rememberDraft(next: ManuscriptDraft): void {
+    if (isManuscriptDraftDirty(next)) drafts.set(next.base.id, next)
+    else drafts.delete(next.base.id)
+    setDraft(next)
+  }
+
   const openEditor = async (msId: string): Promise<void> => {
+    setOpeningError(undefined)
     if (editingMs?.id === msId) {
-      setEditingMs(null)
+      setDraft(undefined)
       return
     }
-    const res = await fetchManuscriptDetail(msId, fetcher)
-    const full = res.manuscript
-    setEditingMs(full)
-    setDraftSections({ ...(full.sections ?? {}) })
-    setDraftBibtex(full.bibtex ?? '')
-    setActiveSection('abstract')
-    setRedteamResult(undefined)
+    setOpening(true)
+    try {
+      const { manuscript } = await fetchManuscriptDetail(msId, fetcher)
+      const savedDraft = drafts.get(msId)
+      const retained = savedDraft && isManuscriptDraftDirty({ ...savedDraft, base: manuscript }) ? savedDraft : undefined
+      if (!retained) drafts.delete(msId)
+      const conflict = retained !== undefined && retained.base.revision !== manuscript.revision
+      setDraft(retained ?? openManuscriptDraft(manuscript))
+      setLatest(conflict ? manuscript : undefined)
+      setEditorIssue(conflict ? 'conflict' : undefined)
+      setRedteamResult(undefined)
+    } catch {
+      const retained = drafts.get(msId)
+      if (retained) {
+        setDraft(retained)
+        setLatest(undefined)
+        setEditorIssue('save')
+        setRedteamResult(undefined)
+      } else {
+        setOpeningError(msId)
+      }
+    } finally {
+      setOpening(false)
+    }
+  }
+
+  async function readLatest(msId: string): Promise<void> {
+    setOpening(true)
+    try {
+      const { manuscript } = await fetchManuscriptDetail(msId, fetcher)
+      setLatest(manuscript)
+    } catch {
+      setLatest(undefined)
+    } finally {
+      setOpening(false)
+    }
+  }
+
+  function applyLatestRevision(keepDraft: boolean): void {
+    if (!draft || !latest) return
+    rememberDraft(keepDraft ? rebaseManuscriptDraft(draft, latest) : openManuscriptDraft(latest, activeSection))
+    setLatest(undefined)
+    setEditorIssue(undefined)
   }
 
   const handleCreateMs = async (e: FormEvent): Promise<void> => {
@@ -140,16 +187,27 @@ export function StudioTab({ fetcher, onStartChat, onOpenImTab, onOpenPlans, t }:
   }
 
   const handleSaveMs = async (): Promise<void> => {
-    if (!editingMs || savingMs) return
+    if (!draft || !dirty || savingMs || editorIssue === 'conflict') return
+    const { id, revision } = draft.base
     setSavingMs(true)
+    setEditorIssue(undefined)
     try {
-      const res = await updateManuscript(editingMs.id, {
-        expected_revision: editingMs.revision ?? 1,
-        sections: draftSections,
-        bibtex: draftBibtex,
+      const { manuscript } = await updateManuscript(id, {
+        expected_revision: revision ?? 1,
+        sections: draft.sections,
+        bibtex: draft.bibtex,
       }, fetcher)
-      setEditingMs(res.manuscript)
+      // The editor could have been closed and reopened during an in-flight save.
+      if (drafts.get(id) === draft) drafts.delete(id)
+      setDraft(openManuscriptDraft(manuscript, activeSection))
       await loadAll()
+    } catch (error) {
+      if (error instanceof NexusApiError && error.status === 409) {
+        setEditorIssue('conflict')
+        await readLatest(id)
+      } else {
+        setEditorIssue('save')
+      }
     } finally {
       setSavingMs(false)
     }
@@ -162,12 +220,12 @@ export function StudioTab({ fetcher, onStartChat, onOpenImTab, onOpenPlans, t }:
   }
 
   const handleDeleteMs = async (ms: NexusManuscriptItem): Promise<void> => {
-    if (ms.revision === undefined || deletion?.state === 'pending') return
+    if (ms.revision === undefined || deletion?.state === 'pending' || drafts.has(ms.id)) return
     setDeletion({ id: ms.id, state: 'pending' })
     try {
       await deleteManuscript(ms.id, ms.revision, fetcher)
       setManuscripts(items => items.filter(item => item.id !== ms.id))
-      setEditingMs(current => current?.id === ms.id ? null : current)
+      setDraft(current => current?.base.id === ms.id ? undefined : current)
       setDeletion(undefined)
     } catch (error) {
       const state = error instanceof NexusApiError && error.status === 409 ? 'conflict' : 'failed'
@@ -177,12 +235,18 @@ export function StudioTab({ fetcher, onStartChat, onOpenImTab, onOpenPlans, t }:
   }
 
   const handleUndoMs = async (): Promise<void> => {
-    if (!editingMs) return
-    const res = await undoManuscript(editingMs.id, editingMs.revision ?? 1, fetcher)
-    setEditingMs(res.manuscript)
-    setDraftSections({ ...(res.manuscript.sections ?? {}) })
-    setDraftBibtex(res.manuscript.bibtex ?? '')
-    await loadAll()
+    if (!editingMs || dirty || savingMs) return
+    setSavingMs(true)
+    try {
+      const { manuscript } = await undoManuscript(editingMs.id, editingMs.revision ?? 1, fetcher)
+      setDraft(openManuscriptDraft(manuscript, activeSection))
+      setEditorIssue(undefined)
+      await loadAll()
+    } catch {
+      setEditorIssue('undo')
+    } finally {
+      setSavingMs(false)
+    }
   }
 
   const handleAuditManuscript = async (msId: string): Promise<void> => {
@@ -273,8 +337,8 @@ export function StudioTab({ fetcher, onStartChat, onOpenImTab, onOpenPlans, t }:
                   </span>
                 </div>
                 <div className={css.cardActions}>
-                  <button type="button" className={css.btn} onClick={() => { void openEditor(ms.id) }}>
-                    {isEditing ? t('studio.closeEditorBtn') : t('studio.editBtn')}
+                  <button type="button" className={css.btn} disabled={editorBusy} onClick={() => { void openEditor(ms.id) }}>
+                    {isEditing ? t('studio.closeEditorBtn') : t(drafts.has(ms.id) ? 'studio.resumeDraft' : 'studio.editBtn')}
                   </button>
                   <button type="button" className={css.btn} disabled={isAuditing} onClick={() => { void handleAuditManuscript(ms.id) }}>
                     {isAuditing ? t('studio.auditing') : t('studio.auditBtn')}
@@ -297,7 +361,7 @@ export function StudioTab({ fetcher, onStartChat, onOpenImTab, onOpenPlans, t }:
                   <button
                     type="button"
                     className={css.btn}
-                    disabled={loading || ms.revision === undefined || deletion?.state === 'pending'}
+                    disabled={loading || savingMs || drafts.has(ms.id) || ms.revision === undefined || deletion?.state === 'pending'}
                     onClick={() => { void handleDeleteMs(ms) }}
                   >
                     {t('studio.deleteMsBtn')}
@@ -309,8 +373,9 @@ export function StudioTab({ fetcher, onStartChat, onOpenImTab, onOpenPlans, t }:
                   {t(deleteState === 'conflict' ? 'studio.deleteConflict' : 'studio.deleteFailed')}
                 </p>
               )}
+              {openingError === ms.id && <p className={css.meta} role="alert">{t('studio.openFailed')}</p>}
               {audit && <span className={css.meta}>{auditSummary}</span>}
-              {isEditing && editingMs && (
+              {isEditing && draft && (
                 <div className={css.detailDrawer}>
                   <div className={css.badgeRow}>
                     {MANUSCRIPT_SECTIONS.map(sec => (
@@ -318,7 +383,9 @@ export function StudioTab({ fetcher, onStartChat, onOpenImTab, onOpenPlans, t }:
                         key={sec}
                         type="button"
                         className={clsx(css.subSwitchBtn, activeSection === sec && css.subSwitchBtnActive)}
-                        onClick={() => setActiveSection(sec)}
+                        aria-pressed={activeSection === sec}
+                        onClick={() => rememberDraft({ ...draft, activeSection: sec })}
+                        disabled={editorBusy}
                       >
                         {sec}
                       </button>
@@ -327,15 +394,36 @@ export function StudioTab({ fetcher, onStartChat, onOpenImTab, onOpenPlans, t }:
                   <textarea
                     className={css.textarea}
                     rows={8}
-                    value={activeSection === 'bibtex' ? draftBibtex : (draftSections[activeSection] ?? '')}
+                    aria-label={t('studio.sectionEditor', { section: activeSection })}
+                    value={activeSection === 'bibtex' ? draft.bibtex : (draft.sections[activeSection] ?? '')}
+                    disabled={editorBusy}
                     onChange={(e) => {
-                      const val = e.target.value
-                      if (activeSection === 'bibtex') setDraftBibtex(val)
-                      else setDraftSections(prev => ({ ...prev, [activeSection]: val }))
+                      const value = e.target.value
+                      rememberDraft(activeSection === 'bibtex'
+                        ? { ...draft, bibtex: value }
+                        : { ...draft, sections: { ...draft.sections, [activeSection]: value } })
                     }}
                   />
+                  {dirty && <p className={css.meta} role="status">{t('studio.unsavedDraft')}</p>}
+                  {editorIssue === 'save' && <p className={css.meta} role="alert">{t('studio.saveFailed')}</p>}
+                  {editorIssue === 'undo' && <p className={css.meta} role="alert">{t('studio.undoFailed')}</p>}
+                  {editorIssue === 'conflict' && <div>
+                    <p className={css.meta} role="alert">{t('studio.saveConflict')}</p>
+                    {latest ? <>
+                      <details>
+                        <summary>{t('studio.compareDraft', { section: activeSection, revision: String(latest.revision ?? '') })}</summary>
+                        <pre className={clsx(css.markdownBox, css.markdownRaw)}>{(activeSection === 'bibtex' ? latest.bibtex : latest.sections?.[activeSection]) || t('studio.emptySection')}</pre>
+                      </details>
+                      <div className={css.headerActions}>
+                        <button type="button" className={css.btn} onClick={() => applyLatestRevision(true)}>{t('studio.continueDraft')}</button>
+                        <button type="button" className={css.btn} onClick={() => applyLatestRevision(false)}>{t('studio.discardDraft')}</button>
+                      </div>
+                    </> : <button type="button" className={css.btn} disabled={editorBusy} onClick={() => { void readLatest(draft.base.id) }}>
+                      {t('studio.readLatest')}
+                    </button>}
+                  </div>}
                   <div className={css.headerActions}>
-                    <button type="button" className={clsx(css.btn, css.btnPrimary)} disabled={savingMs} onClick={() => { void handleSaveMs() }}>
+                    <button type="button" className={clsx(css.btn, css.btnPrimary)} disabled={editorBusy || !dirty || editorIssue === 'conflict'} onClick={() => { void handleSaveMs() }}>
                       {savingMs ? t('studio.savingMs') : t('studio.saveMsBtn')}
                     </button>
                     {activeSection !== 'bibtex' && (
@@ -343,9 +431,13 @@ export function StudioTab({ fetcher, onStartChat, onOpenImTab, onOpenPlans, t }:
                         {t('studio.offlineRedteamBtn')}
                       </button>
                     )}
-                    <button type="button" className={css.btn} onClick={() => { void handleUndoMs() }}>
+                    <button type="button" className={css.btn} disabled={dirty || editorBusy} onClick={() => { void handleUndoMs() }}>
                       {t('studio.undoBtn')}
                     </button>
+                    {dirty && editorIssue !== 'conflict' && <button type="button" className={css.btn} disabled={editorBusy} onClick={() => {
+                      rememberDraft(openManuscriptDraft(draft.base, activeSection))
+                      setEditorIssue(undefined)
+                    }}>{t('studio.discardDraft')}</button>}
                     {redteamResult?.id === ms.id && <span className={css.meta}>{t('studio.redteamResults', {
                       section: redteamResult.section,
                       count: String(redteamResult.count),

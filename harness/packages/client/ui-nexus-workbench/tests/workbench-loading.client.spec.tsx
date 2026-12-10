@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { NexusWorkbenchPage } from '../src/client/NexusWorkbenchPage.tsx'
 import { en, type NexusWorkbenchKey } from '../src/client/locales.ts'
@@ -21,6 +21,7 @@ it('keeps search results independent of slow library statistics', async () => {
     return Response.json({ translations: {} })
   })
   render(<NexusWorkbenchPage fetcher={fetcher} onStartChat={vi.fn()} t={t as never} />)
+  fireEvent.click(screen.getByRole('button', { name: en['tab.papers'] }))
   expect(await screen.findByText('Search result')).toBeTruthy()
   expect(screen.queryByText(en['papers.loading'])).toBeNull()
   expect(screen.getByRole('button', { name: en['tab.papers'] }).getAttribute('aria-pressed')).toBe('true')
@@ -29,6 +30,7 @@ it('keeps search results independent of slow library statistics', async () => {
 it('reports a failed search without presenting it as an empty library', async () => {
   const fetcher = vi.fn(async () => Response.json({}, { status: 503 }))
   render(<NexusWorkbenchPage fetcher={fetcher} onStartChat={vi.fn()} t={t as never} />)
-  expect((await screen.findByRole('alert')).textContent).toContain(en['papers.loadFailed'])
+  fireEvent.click(screen.getByRole('button', { name: en['tab.papers'] }))
+  await screen.findByText(en['papers.loadFailed'])
   expect(screen.queryByText(en['papers.empty'])).toBeNull()
 })

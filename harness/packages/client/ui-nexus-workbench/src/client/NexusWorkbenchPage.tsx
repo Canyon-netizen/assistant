@@ -39,6 +39,7 @@ import {
   type Fetcher,
 } from './api.ts'
 import { BackendSupervisorCard } from './BackendSupervisorCard.tsx'
+import { PaperProjectCollector } from './PaperProjectCollector.tsx'
 import { SupportPanel } from './SupportPanel.tsx'
 import type { PlanTarget } from './project-plan-api.ts'
 import type { TopicEntry } from './topic-api.ts'
@@ -54,18 +55,25 @@ import { PaperReadingPanel } from './tabs/PaperReadingPanel.tsx'
 import { ProjectsTab } from './tabs/ProjectsTab.tsx'
 import { ResearchRadarTab } from './tabs/ResearchRadarTab.tsx'
 import { StudioTab } from './tabs/StudioTab.tsx'
+import type { ManuscriptDraft } from './tabs/manuscript-draft.ts'
 import css from './NexusWorkbenchPage.module.css'
 
 export interface NexusWorkbenchInjected {
   readonly onStartChat: (prompt: string) => void
   readonly fetcher?: Fetcher
+  readonly manuscriptDrafts?: Map<string, ManuscriptDraft>
 }
 
 export type NexusWorkbenchPageProps = InjectFace<NexusWorkbenchInjected>
   & PropsLocale<'nexus.workbench'>
 
-const WORKBENCH_TABS = ['home', 'projects', 'papers', 'radar', 'ideas', 'studio', 'orchestration', 'assets', 'models', 'im', 'gpu', 'quota', 'bridge'] as const
-type WorkbenchTab = typeof WORKBENCH_TABS[number]
+const PRIMARY_TABS = ['home', 'projects', 'papers'] as const
+const TAB_GROUPS = [
+  { id: 'research', tabs: ['radar', 'ideas', 'studio', 'assets'] },
+  { id: 'tools', tabs: ['orchestration', 'models', 'im', 'gpu', 'quota', 'bridge'] },
+] as const
+type WorkbenchTabGroup = typeof TAB_GROUPS[number]
+type WorkbenchTab = typeof PRIMARY_TABS[number] | WorkbenchTabGroup['tabs'][number]
 type PapersSubView = 'library' | 'alerts' | 'subscriptions'
 
 type ProjectNavigation = { readonly version: number } & (
@@ -114,13 +122,16 @@ function formatResetTime(iso: string | null | undefined): string {
   return date.toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
 
-export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWorkbenchPageProps) {
-  const [tab, setTab] = useState<WorkbenchTab>('papers')
+export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, manuscriptDrafts, t }: NexusWorkbenchPageProps) {
+  const [tab, setTab] = useState<WorkbenchTab>('home')
+  const [openTabGroup, setOpenTabGroup] = useState<WorkbenchTabGroup['id']>()
+  const localManuscriptDrafts = useRef(new Map<string, ManuscriptDraft>())
   const page = useRef<HTMLDivElement>(null)
   const [radarMounted, setRadarMounted] = useState(false)
   const [projectsMounted, setProjectsMounted] = useState(false)
   const [exploration, setExploration] = useState<{ readonly entry: TopicEntry; readonly version: number }>()
   const [projectNavigation, setProjectNavigation] = useState<ProjectNavigation>()
+  const [shelfChanges, setShelfChanges] = useState<Readonly<Record<string, number>>>({})
   const [supportOpen, setSupportOpen] = useState(false)
   const [bridgeStatus, setBridgeStatus] = useState<NexusBridgeStatus | null>(null)
   const [statusLoading, setStatusLoading] = useState(false)
@@ -135,6 +146,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
   const [alerts, setAlerts] = useState<readonly NexusPaperAlertItem[]>([])
   const [papersLoading, setPapersLoading] = useState(false)
   const [papersFailed, setPapersFailed] = useState(false)
+  const [papersDegraded, setPapersDegraded] = useState(false)
   const [alertsLoading, setAlertsLoading] = useState(false)
   const [alertsFailed, setAlertsFailed] = useState(false)
   const paperRequestId = useRef(0)
@@ -143,7 +155,8 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
   const [zhById, setZhById] = useState<Readonly<Record<string, NexusPaperZhTranslation>>>({})
   const [showOriginalById, setShowOriginalById] = useState<Readonly<Record<string, boolean>>>({})
   const [translatingBatch, setTranslatingBatch] = useState(false)
-  const attemptedTranslateRef = useRef<Set<string>>(new Set())
+  const [translationFailed, setTranslationFailed] = useState(false)
+  const loadedLibrary = useRef<Fetcher>(undefined)
 
   // Subscriptions & arXiv pull state
   const [pullStatus, setPullStatus] = useState<NexusArxivPullStatusResponse | null>(null)
@@ -182,7 +195,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
       .filter(p => Boolean(p.abstract || p.title) && !hasCjkText(p.abstract))
       .slice(0, 6)
     if (candidates.length === 0) return
-    for (const item of candidates) attemptedTranslateRef.current.add(item.id)
+    setTranslationFailed(false)
     setTranslatingBatch(true)
     try {
       const res = await translatePapersToZh(
@@ -191,9 +204,9 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
       )
       if (Object.keys(res.translations).length > 0) {
         setZhById(prev => ({ ...prev, ...res.translations }))
-      }
+      } else setTranslationFailed(true)
     } catch {
-      // Keep original English abstract if translation fails or backend route unavailable
+      setTranslationFailed(true)
     } finally {
       setTranslatingBatch(false)
     }
@@ -203,6 +216,8 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
     const requestId = ++paperRequestId.current
     setPapersLoading(true)
     setPapersFailed(false)
+    setPapersDegraded(false)
+    setTranslationFailed(false)
     void fetchPaperStats(fetcher).then(stats => {
       if (requestId === paperRequestId.current) setPaperStats(stats)
     }).catch(() => undefined)
@@ -211,6 +226,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
       if (requestId !== paperRequestId.current) return
       const loadedPapers = listRes.papers ?? []
       setPapers(loadedPapers)
+      setPapersDegraded(Boolean(listRes.degraded))
       setPapersLoading(false)
 
       if (loadedPapers.length > 0) {
@@ -221,12 +237,6 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
         if (Object.keys(cached.translations).length > 0) {
           setZhById(prev => ({ ...prev, ...cached.translations }))
         }
-        const uncached = loadedPapers.filter(
-          p => !cached.translations[p.id] && !hasCjkText(p.abstract) && !attemptedTranslateRef.current.has(p.id),
-        )
-        if (uncached.length > 0) {
-          void translateBatch(uncached)
-        }
       }
     } catch {
       if (requestId === paperRequestId.current) {
@@ -236,7 +246,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
     } finally {
       if (requestId === paperRequestId.current) setPapersLoading(false)
     }
-  }, [fetcher, translateBatch])
+  }, [fetcher])
 
   const loadAlerts = useCallback(async () => {
     setAlertsLoading(true)
@@ -276,8 +286,13 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
 
   useEffect(() => {
     void refreshStatus()
+  }, [refreshStatus])
+
+  useEffect(() => {
+    if (tab !== 'papers' || papersSub !== 'library' || loadedLibrary.current === fetcher) return
+    loadedLibrary.current = fetcher
     void loadPapers('')
-  }, [refreshStatus, loadPapers])
+  }, [tab, papersSub, fetcher, loadPapers])
 
   useEffect(() => {
     if (tab === 'papers' && papersSub === 'alerts' && alerts.length === 0) {
@@ -394,14 +409,20 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
     }
   }
 
-  const handleOpenImTab = useCallback(() => {
-    setTab('im')
-  }, [])
+  function groupOf(next: WorkbenchTab): WorkbenchTabGroup['id'] | undefined {
+    return TAB_GROUPS.find(group => group.tabs.some(id => id === next))?.id
+  }
 
   function selectTab(next: WorkbenchTab): void {
     if (next === 'radar') setRadarMounted(true)
     if (next === 'projects') setProjectsMounted(true)
+    setOpenTabGroup(groupOf(next))
     setTab(next)
+  }
+
+  function renderTab(id: WorkbenchTab) {
+    return <button key={id} type="button" className={clsx(css.tab, tab === id && css.tabActive)}
+      aria-pressed={tab === id} onClick={() => selectTab(id)}>{t(`tab.${id}`)}</button>
   }
 
   function openExploration(entry: TopicEntry): void {
@@ -425,6 +446,8 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
       : t('status.mcpUnavailable')
   const bjWindow = getBeijingWindowInfo()
   const indexedFulltext = paperStats?.body_grades?.body ?? paperStats?.with_fulltext ?? 0
+  const activeGroup = groupOf(tab)
+  const unlocalizedPapers = papers.filter(paper => !zhById[paper.id]?.abstractZh && !hasCjkText(paper.abstract))
 
   return (
     <div className={css.page} ref={page}>
@@ -494,17 +517,21 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
         )}
         {statusFailed && <p className={css.banner} role="status">{t('status.refreshFailed')}</p>}
 
-        <nav className={css.tabs} aria-label={t('title')}>
-          {WORKBENCH_TABS.map(id => (
-            <button
-              key={id}
-              type="button"
-              className={clsx(css.tab, tab === id && css.tabActive)}
-              aria-pressed={tab === id}
-              onClick={() => selectTab(id)}
-            >
-              {t(`tab.${id}`)}
-            </button>
+        <nav aria-label={t('title')}>
+          <div className={css.tabs}>
+            {PRIMARY_TABS.map(renderTab)}
+            {TAB_GROUPS.map(group => (
+              <button key={group.id} type="button" className={clsx(css.tab, activeGroup === group.id && css.tabActive)}
+                aria-expanded={openTabGroup === group.id} aria-controls={`nexus-tabs-${group.id}`}
+                onClick={() => setOpenTabGroup(current => current === group.id ? undefined : group.id)}>
+                {t(`navigation.${group.id}`)} <span aria-hidden="true">{openTabGroup === group.id ? '▴' : '▾'}</span>
+              </button>
+            ))}
+          </div>
+          {TAB_GROUPS.map(group => (
+            <div key={group.id} id={`nexus-tabs-${group.id}`} hidden={openTabGroup !== group.id}>
+              <div className={css.tabs}>{group.tabs.map(renderTab)}</div>
+            </div>
           ))}
         </nav>
 
@@ -519,7 +546,8 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
           <ProjectsTab key={projectNavigation?.version}
             fetcher={fetcher} onStartChat={onStartChat} onExplore={openExploration}
             target={projectNavigation?.kind === 'plan' ? projectNavigation.target : undefined}
-            taskFocus={projectNavigation?.kind === 'task' ? projectNavigation.focus : null} t={t} />
+            taskFocus={projectNavigation?.kind === 'task' ? projectNavigation.focus : null}
+            shelfChanges={shelfChanges} t={t} />
         </div>}
 
         {tab === 'ideas' && <IdeasTab fetcher={fetcher} onStartChat={onStartChat} onExplore={openExploration} t={t} />}
@@ -533,7 +561,8 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
           <StudioTab
             fetcher={fetcher}
             onStartChat={onStartChat}
-            onOpenImTab={handleOpenImTab}
+            onOpenImTab={() => selectTab('im')}
+            manuscriptDrafts={manuscriptDrafts ?? localManuscriptDrafts.current}
             onOpenPlans={openProjectPlans}
             t={t}
           />
@@ -605,6 +634,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
 
             {papersSub === 'library' && papersLoading && <p role="status">{t('papers.loading')}</p>}
             {papersSub === 'library' && papersFailed && <p role="alert">{t('papers.loadFailed')}</p>}
+            {papersSub === 'library' && papersDegraded && <p role="status">{t('papers.partialResults')}</p>}
             {papersSub === 'alerts' && alertsLoading && <p role="status">{t('papers.alertsLoading')}</p>}
             {papersSub === 'alerts' && alertsFailed && <p role="alert">{t('papers.alertsFailed')}</p>}
 
@@ -623,16 +653,17 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
                 <button
                   type="button"
                   className={css.btn}
-                  disabled={translatingBatch || papers.length === 0}
-                  onClick={() => {
-                    const next = papers.filter(p => !zhById[p.id] && !hasCjkText(p.abstract))
-                    void translateBatch(next)
-                  }}
+                  disabled={translatingBatch || unlocalizedPapers.length === 0}
+                  aria-describedby="nexus-translation-scope"
+                  onClick={() => { void translateBatch(unlocalizedPapers) }}
                 >
                   {translatingBatch ? t('papers.translating') : t('papers.translatePage')}
                 </button>
               </form>
             )}
+
+            {papersSub === 'library' && <p className={css.meta} id="nexus-translation-scope">{t('papers.translateScope')}</p>}
+            {papersSub === 'library' && translationFailed && <p role="alert">{t('papers.translateFailed')}</p>}
 
             {papersSub === 'library' && !papersLoading && !papersFailed && (
               papers.length === 0
@@ -701,7 +732,8 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
                               <button
                                 type="button"
                                 className={css.btn}
-                                disabled={translatingBatch}
+                                disabled={translatingBatch || hasCjkText(detailPaper.abstract)}
+                                aria-describedby="nexus-translation-scope"
                                 onClick={() => { void translateBatch([detailPaper]) }}
                               >
                                 {translatingBatch ? t('papers.translating') : t('papers.translateOne')}
@@ -727,6 +759,8 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
                               </a>
                             )}
                           </div>
+                          <PaperProjectCollector paperId={paper.id} fetcher={fetcher} t={t}
+                            onCollected={projectId => setShelfChanges(changes => ({ ...changes, [projectId]: (changes[projectId] ?? 0) + 1 }))} />
                           <PaperReadingPanel fetcher={fetcher} paperId={paper.id} t={t} />
                           {digestContent && (
                             <div className={css.digestBox}>

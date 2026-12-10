@@ -173,6 +173,7 @@ const SAFE_TOPIC_REPORT_PATH = /^\/discovery\/topic-explorations\/[a-f0-9]{32}(?
 const SAFE_TOPIC_HANDOFF_PATH = /^\/discovery\/topic-explorations\/[a-f0-9]{32}\/project-plan$/
 const SAFE_FEISHU_QR_POLL_PATH = /^\/im-bot\/feishu\/qr-setup\/poll\/([A-Za-z0-9_-]{6,128})$/
 const SAFE_IM_CONNECTOR_CTRL_PATH = /^\/im-bot\/connectors\/(feishu|telegram|wecom)\/(start|stop)$/
+const SAFE_RESEARCH_TASK_PATH = /^\/proactive\/task-reminders\/[a-f0-9]{32}$/
 const SAFE_TODO_REC_ACTION_PATH = /^\/daily-todos\/recommendations\/([A-Za-z0-9_.:-]{1,128})\/(accept|dismiss)$/
 const SAFE_SCHEDULED_ID_PATH = /^\/scheduled-tasks\/([A-Za-z0-9_.:-]{1,128})$/
 const SAFE_SCHEDULED_RUN_PATH = /^\/scheduled-tasks\/([A-Za-z0-9_.:-]{1,128})\/run$/
@@ -340,6 +341,7 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_PLAN_PATH.test(normalized) ||
     SAFE_PLAN_TASK_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTAL_ITEM_PATH.test(normalized) ||
+    SAFE_RESEARCH_TASK_PATH.test(normalized) ||
     SAFE_SCHEDULED_ID_PATH.test(normalized) ||
     SAFE_BRAINSTORM_NODE_PATH.test(normalized)
   const isKnownDelete =

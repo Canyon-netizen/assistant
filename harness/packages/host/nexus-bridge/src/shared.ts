@@ -325,6 +325,7 @@ export interface NexusImEventsResponse {
 
 export interface NexusDailyTodoItem {
   readonly id?: string
+  readonly due_at?: number
   readonly task_status?: 'pending' | 'in_progress' | 'completed'
   readonly due_display_local?: string
   readonly projects?: readonly { readonly id: string; readonly title: string }[]
@@ -340,6 +341,8 @@ export interface NexusDailyTodoItem {
   readonly status?: string
   readonly source?: string
 }
+
+export type NexusDailyTodoUpdate = { readonly status: 'completed' } | { readonly due_at: string }
 
 export interface NexusDailyTodoRecommendation {
   readonly id: string
@@ -361,8 +364,12 @@ export interface NexusDailyTodosResponse {
 export interface NexusScheduledJobItem {
   readonly id: string
   readonly name: string
-  readonly action_id: string
   readonly enabled: boolean
+  readonly action_kind?: string
+  readonly action_label?: string
+  readonly schedule_summary?: string
+  readonly next_run_at?: string | null
+  readonly action_id?: string
   readonly cron?: string
   readonly schedule_text?: string
   readonly last_run_at?: string | null

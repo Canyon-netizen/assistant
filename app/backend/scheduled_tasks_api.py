@@ -17,7 +17,7 @@ ScheduleKind = Literal["daily", "weekly", "interval", "minimax_window"]
 ActionKind = Literal[
     "nightly_paper_ingest", "sync_knowledge_and_audit", "generate_report",
     "enqueue_quota_task", "scan_blogs", "broadcast_reminder", "daily_work_briefing",
-    "harvest_provider_quota",
+    "harvest_provider_quota", "project_task_reminders",
 ]
 
 

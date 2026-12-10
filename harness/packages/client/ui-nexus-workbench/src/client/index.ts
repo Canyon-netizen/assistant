@@ -16,6 +16,7 @@ import { CliModelsFooter, type CliModelsFooterInjected } from './CliModelsFooter
 import { NexusWorkbenchIcon } from './NexusWorkbenchIcon.tsx'
 import { NexusWorkbenchPage, type NexusWorkbenchInjected } from './NexusWorkbenchPage.tsx'
 import { en, NS, zh, type NexusWorkbenchKey } from './locales.ts'
+import type { ManuscriptDraft } from './tabs/manuscript-draft.ts'
 
 export const NEXUS_WORKBENCH_PANEL_ID = 'nexus-workbench' as MainPanelId
 
@@ -32,12 +33,14 @@ export const inject = ['slots', 'locale', 'uiWorkspace']
 export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ui-nexus-workbench: dictionaries')
   const t = ctx.locale.bind(NS)
+  const manuscriptDrafts = new Map<string, ManuscriptDraft>()
 
   ctx.slots.inject('main', () => ctx.slots.register({
     name: 'main',
     key: NEXUS_WORKBENCH_PANEL_ID,
     locale: NS,
     inject: (): NexusWorkbenchInjected => ({
+      manuscriptDrafts,
       onStartChat: (prompt: string) => {
         ctx.uiWorkspace.startSession(undefined, { prompt, whenDraftExists: 'append' })
       },

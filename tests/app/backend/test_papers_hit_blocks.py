@@ -362,3 +362,40 @@ def test_老库缺列时没有命中块且说清为什么(db_old_schema):
     assert hs is not None, res.get("hit_summary")
     assert hs["body_filter"] != "on", hs
     assert "section" in hs["body_filter"], hs
+
+
+def test_workbench_metadata_scope_finds_papers_without_body_chunks(db):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from db.indexer.paper_schema import rebuild_papers_fts
+
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            'CREATE VIRTUAL TABLE papers_fts USING fts5(title, abstract, paper_id UNINDEXED)')
+        conn.execute(
+            'INSERT INTO papers(id, title, abstract, year) VALUES (?, ?, ?, ?)',
+            ('metadata-only', 'Evidence Fidelity for Retrieval',
+             '只用摘要也能检索稀疏索引', 2026),
+        )
+        rebuild_papers_fts(conn)
+
+    app = FastAPI()
+    library.register_library_routes(app)
+    with TestClient(app) as client:
+        title = client.get('/api/papers', params={'q': 'Evidence Fidelity', 'scope': 'metadata'})
+        abstract = client.get('/api/papers', params={'q': '稀疏索引', 'scope': 'metadata'})
+        body = client.get('/api/papers', params={'q': 'Evidence Fidelity'})
+        assert title.status_code == abstract.status_code == body.status_code == 200
+        assert _ids(title.json()) == _ids(abstract.json()) == ['metadata-only']
+        assert title.json()['facets']['year'] == {'2026': 1}
+        assert 'hit' not in title.json()['papers'][0]
+        assert _ids(body.json()) == []
+
+
+def test_workbench_metadata_scope_reports_legacy_index_and_accepts_exact_id(db_no_fts):
+    response = library.list_papers(q='P1', scope='metadata')
+
+    assert response['degraded'] is True
+    assert response['degraded_reason']
+    assert _ids(response) == ['p1']
