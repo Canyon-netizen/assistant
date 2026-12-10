@@ -19,7 +19,7 @@ export interface JsonRpcMessage {
   readonly error?: { readonly code?: number; readonly message?: string }
 }
 
-function redactStderrLine(line: string): string {
+function redactProviderLine(line: string): string {
   return line
     .replace(/Bearer\s+[a-z0-9._-]+/gi, 'Bearer [REDACTED]')
     .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, 'sk-[REDACTED]')
@@ -88,7 +88,7 @@ export class JsonRpcLineProcess {
   }
 
   private pushStderrLine(rawLine: string): void {
-    const trimmed = redactStderrLine(rawLine.trim())
+    const trimmed = redactProviderLine(rawLine.trim())
     if (trimmed.length === 0) return
     const bounded = trimmed.length > 256 ? `${trimmed.slice(0, 253)}...` : trimmed
     this.stderrLines.push(bounded)
@@ -613,6 +613,7 @@ export class CodexLiveSessionManager {
     let emittedText = false
     let latestUsage: CodexUsageSample | undefined
     let suspended = false
+    let reconnecting = false
 
     const closeOpenBlock = (): StreamChunk | null => {
       if (openKind === null) return null
@@ -645,9 +646,10 @@ export class CodexLiveSessionManager {
           if (closed) yield closed
           const tail = turn.proc.getStderrTail()
           const suffix = tail.length > 0 ? ` (${tail})` : ''
+          const failure = Date.now() >= turn.deadlineMs ? 'timed out' : 'disconnected'
           yield {
             type: 'finish',
-            reason: { kind: 'error', failure: { code: 'PROVIDER_ERROR', message: `Codex App Server disconnected${suffix}` } },
+            reason: { kind: 'error', failure: { code: 'PROVIDER_ERROR', message: `Codex App Server ${failure}${suffix}` } },
           }
           return
         }
@@ -688,9 +690,32 @@ export class CodexLiveSessionManager {
           continue
         }
 
+        if (method === 'error') {
+          if (params.threadId !== turn.threadId || params.turnId !== turn.turnId) continue
+          if (params.willRetry === true) {
+            if (!reconnecting) {
+              reconnecting = true
+              options.onProviderReconnecting?.()
+            }
+          } else if (params.willRetry === false) {
+            const closed = closeOpenBlock()
+            if (closed) yield closed
+            const error = params.error as { message?: unknown } | undefined
+            const message = typeof error?.message === 'string'
+              ? redactProviderLine(error.message).slice(0, 512).trim() : ''
+            yield {
+              type: 'finish',
+              reason: { kind: 'error', failure: { code: 'PROVIDER_ERROR', message: message || 'Codex turn failed' } },
+            }
+            return
+          }
+          continue
+        }
+
         if (method === 'item/reasoning/summaryTextDelta' || method === 'item/reasoning/textDelta') {
           const delta = typeof params.delta === 'string' ? params.delta : ''
           if (delta.length === 0) continue
+          reconnecting = false
           if (openKind !== 'reasoning') {
             const closed = closeOpenBlock()
             if (closed) yield closed
@@ -707,6 +732,7 @@ export class CodexLiveSessionManager {
         if (method === 'item/agentMessage/delta') {
           const delta = typeof params.delta === 'string' ? params.delta : ''
           if (delta.length === 0) continue
+          reconnecting = false
           if (openKind !== 'text') {
             const closed = closeOpenBlock()
             if (closed) yield closed

@@ -8,7 +8,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Scoped } from '@deepseek-ai/dsh-scope'
 import type {
-  LlmAttemptId, LlmCallConfig, LlmFailure, MessageId, ReasoningEffortId, ResolvedRetryPolicy, StreamChunk,
+  AssistantLiveChunk, LlmAttemptId, LlmCallConfig, LlmFailure, MessageId, ReasoningEffortId, ResolvedRetryPolicy,
 } from '@deepseek-ai/dsh-llm'
 import type { AgentCancelCause, Session, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
 export type { AgentCancelCause } from '@deepseek-ai/dsh-session'
@@ -167,9 +167,9 @@ export type AssistantStreamFrame =
     readonly revision: number
     /** Dense zero-based position within the attempt. */
     readonly index: number
-    /** Safe-integer timestamp reused by the durable embedded stream. */
+    /** Safe-integer timestamp, reused when the chunk is saved in the embedded stream. */
     readonly time: number
-    readonly chunk: StreamChunk
+    readonly chunk: AssistantLiveChunk
   }
   | {
     readonly type: 'end'

@@ -97,6 +97,23 @@ export class ClientAssistantStream {
         })
         if (index + 1 >= opening.nextIndex) break
       }
+      if (opening.reconnectingSince !== undefined) {
+        this.transientInGap += 1
+        visible.push({
+          type: 'transient',
+          event: {
+            type: 'assistant/live-chunk',
+            seq: this.durableCursor + 1 - 1 / (this.transientInGap + 1),
+            time: opening.reconnectingSince,
+            data: {
+              attemptId: opening.attemptId,
+              turn: opening.turn,
+              step: opening.step,
+              chunk: { type: 'provider-reconnecting' },
+            },
+          },
+        })
+      }
     }
     return visible
   }

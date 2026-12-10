@@ -128,6 +128,33 @@ describe('agent loop', () => {
     }
   })
 
+  it('publishes a reconnect in the live attempt without saving it in the assistant stream', async () => {
+    const reply = textResponse('back online')
+    const ctx = await harness(new MockAdapter([options => {
+      options.onProviderReconnecting?.()
+      return reply
+    }]))
+    const agent = await ctx.agentLoop.create(brandString<SessionId>('provider-reconnect'), {
+      provider: 'mock', model: 'mock',
+    })
+    const frames: AssistantStreamFrame[] = []
+    ctx.on('agent/assistant-stream', ({ agent: subject, frame }) => {
+      if (subject === agent) frames.push(frame)
+    })
+
+    send(agent, 'stream after reconnect')
+    await waitForIdle(ctx, agent)
+
+    expect(frames[0]?.type).toBe('start')
+    expect(frames[1]).toMatchObject({ type: 'chunk', index: 0, chunk: { type: 'provider-reconnecting' } })
+    expect(frames[2]).toMatchObject({ type: 'chunk', index: 1, chunk: reply[0] })
+    expect(frames.at(-1)).toMatchObject({ type: 'end', index: reply.length + 1 })
+    const message = agent.session.snapshotEvents().findLast(event => event.type === 'assistant/message')
+    expect(message?.type === 'assistant/message'
+      ? expandAssistantStream(message.data.stream).map(member => member.chunk)
+      : undefined).toEqual(reply)
+  })
+
   it('abandons the live row when durable Assistant settlement is rejected', async () => {
     const ctx = await harness(new MockAdapter([textResponse('cannot commit')]))
     const agent = await ctx.agentLoop.create(brandString<SessionId>('abandoned-assistant-attempt'), {

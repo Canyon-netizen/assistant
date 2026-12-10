@@ -15,7 +15,7 @@ import { inspectSystemPrompt } from '../../ui-conversation/src/client/contract/s
 import { AssistantStreamAccumulator } from '@deepseek-ai/dsh-llm/assistant-stream'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { LlmAttemptId, ToolCallId } from '@deepseek-ai/dsh-llm/types'
-import type { StreamChunk } from '@deepseek-ai/dsh-llm'
+import type { AssistantLiveChunk, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { hasAssistantReplyContent } from '../src/client/contract/assistant-content.ts'
 import { assistantDefinition } from '../src/client/conversation-nodes/assistant.ts'
 import { chatViewDefinition } from '../src/client/conversation-nodes/chat-snapshot-builder.ts'
@@ -172,7 +172,7 @@ function node(value: ChatSnapshot, kind: string): ChatConversationViewNode | und
   return value.nodes.values().find(candidate => candidate.kind === kind)
 }
 
-function appendAssistantChunk(value: ConversationNodeAssembler, seq: number, chunk: StreamChunk): void {
+function appendAssistantChunk(value: ConversationNodeAssembler, seq: number, chunk: AssistantLiveChunk): void {
   value.append({
     type: 'transient',
     event: {
@@ -329,6 +329,25 @@ describe('built-in conversation node Definitions', () => {
     expect(current.order).toHaveLength(1)
     expect(current.nodes.get(current.order[0] ?? '')?.kind).toBe('command')
     expect(chatViewDefinition.isActive?.(current)).toBe(false)
+  })
+
+  it('publishes a provider reconnect separately from the visible response and clears it', () => {
+    const value = assembler([
+      at(1, 'turn/start', { turn: 1 }),
+      at(2, 'user/message', textMessage('user-1', 'go'), { surfaceOp: 'append' }),
+      at(3, 'step/start', { turn: 1, step: 1 }),
+    ])
+    const current = snapshot(value)
+    const anchor = current.navigation.items()[0]
+    if (anchor === undefined) throw new Error('expected opening prompt')
+    const process = current.nodes.processSource(anchor.anchorKey)
+    appendAssistantChunk(value, 4, { type: 'provider-reconnecting' })
+    expect(process.getSnapshot()?.spec.reconnecting).toBe(true)
+    expect(snapshot(value).navigation.items()[0]?.response).toBe('')
+
+    appendAssistantChunk(value, 5, { type: 'text-delta', index: 0, text: 'resumed' })
+    expect(process.getSnapshot()?.spec.reconnecting).toBeUndefined()
+    expect(snapshot(value).navigation.items()[0]?.response).toBe('resumed')
   })
 
   it('keeps the Turn rail projection current when a chunk updates one node in place', () => {

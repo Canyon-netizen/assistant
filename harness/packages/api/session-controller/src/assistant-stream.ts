@@ -1,7 +1,7 @@
 /** Process-local assistant state retained for reconnecting Web followers. */
 
 import type { AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
-import { AssistantStreamAccumulator } from '@deepseek-ai/dsh-llm'
+import { AssistantStreamAccumulator, isTokenDelta } from '@deepseek-ai/dsh-llm'
 import type { SessionSeqCursor } from '@deepseek-ai/dsh-session'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type {
@@ -16,6 +16,7 @@ interface MutableAttempt {
   readonly step: number
   readonly stream: AssistantStreamAccumulator
   nextIndex: number
+  reconnectingSince?: number | undefined
 }
 
 const EMPTY_BASELINE: SessionAssistantStreamBaseline = { revision: 0 }
@@ -66,7 +67,12 @@ export class SessionAssistantStreamAccumulator {
           this.activeAttempt = undefined
           break
         }
-        attempt.stream.push({ time: frame.time, chunk: frame.chunk })
+        if (frame.chunk.type === 'provider-reconnecting') {
+          attempt.reconnectingSince = frame.time
+        } else {
+          if (isTokenDelta(frame.chunk)) attempt.reconnectingSince = undefined
+          attempt.stream.push({ time: frame.time, chunk: frame.chunk })
+        }
         attempt.nextIndex += 1
         break
       }
@@ -92,6 +98,9 @@ export class SessionAssistantStreamAccumulator {
           turn: this.activeAttempt.turn,
           step: this.activeAttempt.step,
           nextIndex: this.activeAttempt.nextIndex,
+          ...this.activeAttempt.reconnectingSince === undefined ? {} : {
+            reconnectingSince: this.activeAttempt.reconnectingSince,
+          },
           stream: this.activeAttempt.stream.snapshot() as unknown as readonly JsonValue[],
         },
       },

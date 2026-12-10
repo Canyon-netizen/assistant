@@ -4,7 +4,7 @@ import type {
   ConversationMatch, ConversationNodeContext, ConversationNodeDefinition,
   RequestView,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type { StreamChunk } from '@deepseek-ai/dsh-llm'
+import type { AssistantLiveChunk } from '@deepseek-ai/dsh-llm'
 import { assistantStreamFirstTokenTime } from '@deepseek-ai/dsh-llm/assistant-stream'
 import type { SessionEvent } from '@deepseek-ai/dsh-session/types'
 import { trajectoryNode } from './trajectory-definition-common.ts'
@@ -115,10 +115,11 @@ function addUsage(current: UsageValue | undefined, next: UsageValue): UsageValue
 
 function updateChunk(
   state: AssistantState,
-  chunk: StreamChunk,
+  chunk: AssistantLiveChunk,
   seq: number,
   time: number,
 ): AssistantState {
+  if (chunk.type === 'provider-reconnecting') return state
   if (chunk.type === 'usage') {
     return { ...state, usage: addUsage(state.usage, chunk.usage) }
   }

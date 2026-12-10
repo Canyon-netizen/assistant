@@ -83,7 +83,90 @@ describe('llm-cli transcript helpers', () => {
   })
 })
 
+async function runCodexNotificationFixture(
+  afterStart: string,
+  onProviderReconnecting: () => void,
+  timeoutMs = 5000,
+): Promise<StreamChunk[]> {
+  const binary = makeFakeExecutable(`
+    import readline from 'node:readline'
+    const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
+    const send = (payload) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...payload }) + '\\n')
+    const notify = (willRetry, scope = {}) => send({
+      method: 'error',
+      params: {
+        threadId: 'thread', turnId: 'turn', willRetry,
+        error: { message: 'Connection failed with Bearer fixture-token' },
+        ...scope,
+      },
+    })
+    rl.on('line', (line) => {
+      const msg = JSON.parse(line)
+      if (msg.method === 'initialize') send({ id: msg.id, result: {} })
+      if (msg.method === 'thread/start') send({ id: msg.id, result: { thread: { id: 'thread' } } })
+      if (msg.method === 'turn/start') {
+        notify(false, { threadId: 'unrelated' })
+        send({ id: msg.id, result: { turn: { id: 'turn' } } })
+        ${afterStart}
+      }
+    })
+  `)
+  const sessions = new CodexLiveSessionManager()
+  const user = createUserMessage({ content: [{ type: 'text', text: 'check' }], source: { kind: 'user' } })
+  const chunks: StreamChunk[] = []
+  try {
+    for await (const chunk of sessions.streamTurn(binary, {
+      provider: 'codex-cli', model: 'gpt-6.2-sol', messages: [user], onProviderReconnecting,
+    }, timeoutMs)) {
+      chunks.push(chunk)
+    }
+    return chunks
+  } finally {
+    sessions.disposeAll()
+  }
+}
+
 describe('codex app-server adapter', () => {
+  it('reports one reconnect per outage and resumes the same Codex turn', async () => {
+    let reconnects = 0
+    const chunks = await runCodexNotificationFixture(`
+      notify(true, { turnId: 'unrelated' })
+      notify(true)
+      notify(true)
+      send({ method: 'item/agentMessage/delta', params: { delta: 'Back' } })
+      notify(true)
+      send({ method: 'item/agentMessage/delta', params: { delta: ' online' } })
+      send({ method: 'turn/completed', params: { turn: { status: 'completed' } } })
+    `, () => { reconnects++ })
+    expect(reconnects).toBe(2)
+    expect(chunks.at(-2)).toMatchObject({ type: 'block-end', block: { text: 'Back online' } })
+    expect(chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'stop' } })
+  })
+
+  it('reports a terminal Codex error without waiting for turn/completed', async () => {
+    const chunks = await runCodexNotificationFixture('notify(false)', () => {
+      throw new Error('a terminal provider error cannot reconnect')
+    })
+    expect(chunks).toEqual([{
+      type: 'finish',
+      reason: {
+        kind: 'error',
+        failure: { code: 'PROVIDER_ERROR', message: 'Connection failed with Bearer [REDACTED]' },
+      },
+    }])
+  })
+
+  it.each([
+    ['process.exit(0)', 'disconnected'],
+    ['notify(true)', 'timed out'],
+  ])('distinguishes the Codex turn ending with %s', async (script, message) => {
+    const chunks = await runCodexNotificationFixture(script, () => {}, 1600)
+    expect(chunks.at(-1)).toMatchObject({
+      type: 'finish',
+      reason: { kind: 'error', failure: { code: 'PROVIDER_ERROR', message: `Codex App Server ${message}` } },
+    })
+  })
+
   it('syncs reasoning efforts/config, passes effort verbatim, and reverse-maps mcp__ tool calls', async () => {
     const fakeCodex = makeFakeExecutable(`
       import readline from 'node:readline'

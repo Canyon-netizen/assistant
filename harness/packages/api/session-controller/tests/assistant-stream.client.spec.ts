@@ -123,6 +123,22 @@ describe('ClientAssistantStream', () => {
     expect(stream.replace([])).toEqual([])
   })
 
+  it('restores the reconnect notice and accepts the next indexed frame', () => {
+    const stream = new ClientAssistantStream()
+    const opening = baseline(3)
+    const attempt = opening.activeAttempt
+    if (attempt === undefined) throw new Error('expected active attempt')
+    const visible = stream.replace([ordinary(4)], {
+      ...opening, activeAttempt: { ...attempt, reconnectingSince: 22 },
+    })
+    expect(visible.at(-1)).toMatchObject({
+      type: 'transient', event: { time: 22, data: { chunk: { type: 'provider-reconnecting' } } },
+    })
+    expect(stream.acceptFrame(chunkFrame(3))).toMatchObject({
+      type: 'transient', entry: { event: { data: { chunk: { type: 'text-delta', text: 'chunk-3' } } } },
+    })
+  })
+
   it('passes through durable events not owned by the active attempt', () => {
     const stream = new ClientAssistantStream()
     stream.acceptFrame(start(ATTEMPT, 1))

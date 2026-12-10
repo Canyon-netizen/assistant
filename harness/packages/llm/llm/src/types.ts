@@ -605,6 +605,8 @@ export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {
    */
   stop?: string[]
   signal?: AbortSignal
+  /** Called when the provider enters its own reconnect cycle during this request. */
+  onProviderReconnecting?: () => void
   /**
    * Session identity stamped by the loop for request routing. Replay uses it
    * to separate cursors; adapters may map it to model-hidden transport metadata.
@@ -617,5 +619,8 @@ export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {
    */
   purpose?: Purpose
 }
+
+/** Live assistant content or a transient provider notice within the same attempt. */
+export type AssistantLiveChunk = StreamChunk | { readonly type: 'provider-reconnecting' }
 
 export type { MessageId, ToolCallId, ProviderRequestId, LlmAttemptId, ReasoningEffortId } from './brand.ts'
