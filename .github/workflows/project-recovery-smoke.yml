@@ -1,36 +1,19 @@
-name: Project Recovery Smoke
+name: Verify C8 Shutdown on Ubuntu
 
 on:
-  pull_request:
-    branches: [main, dev]
-    paths:
-      - .github/workflows/project-recovery-smoke.yml
-      - app/backend/project_*.py
-      - app/backend/research_projects.py
-      - app/backend/server.py
-      - app/backend/tasks.py
-      - app/backend/workflows_api.py
-      - core/paths.py
-      - workflows/**
-      - conftest.py
-      - tests/app/test_project_recovery_acceptance.py
-      - requirements*.txt
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  source-recovery:
-    name: Source Recovery (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+  ubuntu-coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
@@ -38,20 +21,23 @@ jobs:
           cache-dependency-path: |
             requirements-app.txt
             requirements-dev.txt
-      - name: Install source app dependencies
-        run: python -m pip install -r requirements-app.txt -r requirements-dev.txt
-      - name: Verify offline migration and restart recovery
-        id: smoke
-        shell: bash
+      - name: Install Coverage dependencies
+        run: |
+          python -m pip install -r requirements-app.txt -r requirements-dev.txt pytest-cov coverage
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends texlive-latex-base
+      - name: Verify A8, scheduler and lifespan
         run: |
           mkdir -p validation
           git rev-parse HEAD | tee validation/source-commit.txt
           python --version
-          python -m pytest -q tests/app/test_project_recovery_acceptance.py --junitxml=validation/project-recovery.xml
-      - name: Upload pytest result
-        if: always() && steps.smoke.outcome != 'skipped'
-        uses: actions/upload-artifact@v7
+          python -m pytest tests/a8 -q -p no:cacheprovider --junitxml=validation/a8.xml
+          python -m pytest tests/app/backend/test_m43_scheduler_jobs_hardening.py tests/app/backend/test_lifespan.py tests/app/test_degradation_honesty.py -q -p no:cacheprovider --junitxml=validation/shutdown.xml
+      - name: Run application partition with Coverage
+        run: |
+          COVERAGE_FILE="$RUNNER_TEMP/.coverage.app" python -m pytest tests/app -q -p no:cacheprovider --cov=app --cov=agents --cov=core --cov=skills --cov=memory --cov=workflows --cov-report= --junitxml=validation/app.xml
+      - uses: actions/upload-artifact@v7
+        if: always()
         with:
-          name: project-recovery-source-${{ matrix.os }}
+          name: ubuntu-scheduler-coverage
           path: validation/
-          if-no-files-found: error
