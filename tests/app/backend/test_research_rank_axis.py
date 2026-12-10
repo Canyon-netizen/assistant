@@ -618,72 +618,7 @@ def test_D15_提及判据只认那串检索式():
 #   ⚖ ⇒ 扫源码必然误伤 ⇒ ⇒ **扫行为**：喂两个不同的轴名，
 #   ⚖ **渲染结果必须跟着变** ⇒ ⇒ 前端只要硬写一个字，**当场就露**。
 
-def _渲染口径行(轴名: str, tmp_path) -> str:
-    """用 node 真跑前端，把 `basis_axis_label=轴名` 时渲染出的口径行拿回来。
-
-    ⚖ 走的是**产品的**那个函数（`Papers.renderResearchInfoHtml`），
-    ⚖ 装置用前端判据**共用**的那份（`app/frontend/tests/_load_papers.mjs`）。
-    """
-    import json as _json
-    import subprocess as _sp
-    import sys as _sys
-
-    _ROOT = Path(__file__).resolve().parents[3]
-    if str(_ROOT) not in _sys.path:
-        _sys.path.insert(0, str(_ROOT))
-    from tests.nodeenv import find_node
-
-    node = find_node()
-    assert node, (
-        "找不到 node ⇒ 这一条**没跑** ⇒ 这一层**没有证据**（不许静默跳过）。\n"
-        "⚖ 定位规则只有一份：tests/nodeenv.py::find_node")
-
-    脚本 = tmp_path / "口径行.mjs"
-    脚本.write_text(
-        "import { loadPapersExports } from %s;\n"
-        "const P = loadPapersExports();\n"
-        "const lib = { listData: { research_rank: {\n"
-        "  candidates: 18962, ranked: 15312, unranked: 3650,\n"
-        "  distinct_scores: 32, largest_tie: 6137,\n"
-        "  basis_axis: %s, basis_axis_label: %s,\n"
-        "}, research_focus: ['rl_agents'] }, sort: 'research', sortTouched: true, q: '' };\n"
-        "process.stdout.write(P.renderResearchInfoHtml(lib));\n"
-        % (_json.dumps(str(_ROOT / "app/frontend/tests/_load_papers.mjs")),
-           _json.dumps("body"), _json.dumps(轴名)),
-        encoding="utf-8")
-    proc = _sp.run([node, str(脚本)], capture_output=True, text=True,
-                   timeout=120, cwd=str(_ROOT))
-    assert proc.returncode == 0, (
-        "前端口径行渲染跑挂了：\n%s\n%s" % (proc.stdout[-800:], proc.stderr[-800:]))
-    return proc.stdout
-
-
-def test_D16_前端的口径行必须跟随后端给的轴名(tmp_path):
-    """⚖⚖ **前端不许硬写轴的名字** ⇒ 喂什么它说什么。
-
-    ⚖ **期望值来自后端那一份**（`BASIS_AXIS_LABEL`）⇒ 与前端**不同来源**
-    ⇒ ⇒ 两端不可能一起错。
-
-    ⚖ **这条为什么必须运行期**：前端里「正文档」「证据档」另有正当用途
-    （facet 维名 · 逐篇档位）⇒ 扫源码必然误伤 ⇒ ⇒ 只能验**行为**。
-
-    ⚖⚠ **牙口**：前端只要把轴名**硬写**成一句（哪怕是对的），
-    ⇒ 喂另一个轴名时它**不会跟着变** ⇒ ⇒ **当场红**。
-    """
-    from core.research_rank import BASIS_AXIS, BASIS_AXIS_LABEL
-
-    for 轴 in ("正文档", "证据档"):
-        文本 = _渲染口径行(轴, tmp_path)
-        assert "0.15×" + 轴 in 文本, (
-            "喂给它「%s」，渲染出的口径行里却没有「0.15×%s」⇒ ⇒ "
-            "**前端把轴名硬写了**（换轴时它不会跟着变 ⇒ 界面就会说错）\n"
-            "渲染结果：%s" % (轴, 轴, 文本[:300]))
-
-    # ⚖ 负控：后端当前生效的那一轴，渲染出来**必须**是后端给的那个名字
-    生效 = BASIS_AXIS_LABEL[BASIS_AXIS]
-    文本 = _渲染口径行(生效, tmp_path)
-    assert "0.15×" + 生效 in 文本, 文本[:300]
-
+# 工作台的动态轴名由 workbench-ux.client.spec.tsx 和浏览器回归验证。
 
 def test_D17_后端下发的轴名必须等于那一个常量():
     """⚖ 后端摘要里的 `basis_axis_label` **不许**与常量分家。

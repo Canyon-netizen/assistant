@@ -115,6 +115,7 @@ export async function restartResearchBackend(fetcher: Fetcher = fetch): Promise<
 export interface PaperListFilters {
   readonly bodyGrade?: NexusPaperBodyGrade | undefined
   readonly added?: string | undefined
+  readonly sort?: 'research' | undefined
 }
 
 /**
@@ -132,10 +133,11 @@ export async function fetchPapers(
   filters: PaperListFilters = {},
 ): Promise<NexusPapersResponse> {
   const text = query.trim()
-  async function fetchScope(scope?: 'metadata'): Promise<NexusPapersResponse> {
+  async function fetchScope(scope?: 'metadata' | 'combined'): Promise<NexusPapersResponse> {
     const params = new URLSearchParams({ limit: String(limit) })
     if (text) params.set('q', text)
     if (scope) params.set('scope', scope)
+    if (filters.sort) params.set('sort', filters.sort)
     if (filters.bodyGrade) params.set('body_grade', filters.bodyGrade)
     if (filters.added) params.set('added', filters.added)
     const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/papers?${params.toString()}`, {
@@ -144,6 +146,13 @@ export async function fetchPapers(
     return readJson<NexusPapersResponse>(res)
   }
 
+  if (filters.sort === 'research') {
+    const ranked = await fetchScope('combined')
+    if (!ranked.research_rank || (ranked.degraded && ranked.papers.length === 0)) {
+      throw new NexusApiError(503, 'research-ranking-unavailable', 'The library did not return a research ranking')
+    }
+    return ranked
+  }
   if (!text) return fetchScope()
 
   const results = await Promise.allSettled([fetchScope('metadata'), fetchScope()])

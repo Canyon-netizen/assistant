@@ -43,6 +43,7 @@ import {
 import { BackendSupervisorCard } from './BackendSupervisorCard.tsx'
 import { PaperLibraryBadges, PaperLibraryFilters } from './PaperLibraryFilters.tsx'
 import { PaperProjectCollector } from './PaperProjectCollector.tsx'
+import { PaperResearchRank, PaperResearchRankSummary } from './PaperResearchRanking.tsx'
 import { PaperSearchEvidence } from './PaperSearchEvidence.tsx'
 import { SupportPanel } from './SupportPanel.tsx'
 import type { PlanTarget } from './project-plan-api.ts'
@@ -169,6 +170,7 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
   const [paperFilters, setPaperFilters] = useState<PaperListFilters>({})
   const [paperFacets, setPaperFacets] = useState<NexusPapersResponse['facets']>()
   const [paperHitSummary, setPaperHitSummary] = useState<NexusPapersResponse['hit_summary']>()
+  const [paperRanking, setPaperRanking] = useState<Pick<NexusPapersResponse, 'research_rank' | 'research_focus'>>()
   const [arxivImport, setArxivImport] = useState('')
   const [papers, setPapers] = useState<readonly NexusPaperItem[]>([])
   const [paperStats, setPaperStats] = useState<NexusPaperStatsResponse | null>()
@@ -266,6 +268,7 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
     setPapersFailed(false)
     setPapersDegraded(false)
     setPaperHitSummary(undefined)
+    setPaperRanking(undefined)
     setTranslationFailed(false)
     void fetchPaperStats(fetcher).catch(() => null).then(stats => {
       if (requestId === paperRequestId.current) setPaperStats(stats)
@@ -277,6 +280,7 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
       setPapers(loadedPapers)
       setPaperFacets(listRes.facets)
       setPaperHitSummary(listRes.hit_summary)
+      if (listRes.research_rank) setPaperRanking(listRes)
       setPapersDegraded(Boolean(listRes.degraded))
       setPapersLoading(false)
 
@@ -734,7 +738,12 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
               <PaperLibraryFilters filters={paperFilters} facets={paperFacets} onChange={applyPaperFilters} t={t} />
             )}
             {papersSub === 'library' && papersLoading && <p role="status">{t('papers.loading')}</p>}
-            {papersSub === 'library' && papersFailed && <p role="alert">{t('papers.loadFailed')}</p>}
+            {papersSub === 'library' && papersFailed && (
+              <p role="alert">{t(paperFilters.sort === 'research' ? 'papers.rank.unavailable' : 'papers.loadFailed')}</p>
+            )}
+            {papersSub === 'library' && paperRanking?.research_rank && (
+              <PaperResearchRankSummary summary={paperRanking.research_rank} focus={paperRanking.research_focus} t={t} />
+            )}
             {papersSub === 'library' && papersDegraded && <p role="status">{t('papers.partialResults')}</p>}
             {papersSub === 'library' && paperHitSummary && (
               paperHitSummary.body_filter === 'on'
@@ -809,6 +818,7 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
                             {paper.authors?.length ? ` · ${paper.authors.slice(0, 3).join(', ')}` : ''}
                           </div>
                           <PaperLibraryBadges body={paper.body_grade} vector={paper.vector} t={t} />
+                          {paperRanking && paper.research && <PaperResearchRank rank={paper.research} t={t} />}
                         </div>
                         <div className={css.cardActions}>
                           <button
