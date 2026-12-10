@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.routing import Match
 
 from app.backend import config as cfg_mod
 from app.backend import gpu_cluster_api, server
@@ -42,6 +43,34 @@ def test_create_app_passes_route_integrity_and_library_is_last():
     assert priorities["library"] == max(priorities.values())
     for paper_mod in ("paper_digest", "paper_synthesis", "paper_import", "paper_add", "paper_duplicates"):
         assert priorities[paper_mod] < priorities["library"]
+
+
+def test_paper_routes_dispatch_before_library_catchall():
+    app = server.create_app()
+    assert app is not None
+    cases = (
+        ("GET", "/api/papers/sample/version/digest", "paper_digest"),
+        ("GET", "/api/papers/synthesis/sample", "paper_synthesis"),
+        ("POST", "/api/papers/import", "paper_import"),
+        ("GET", "/api/papers/duplicates", "paper_duplicates"),
+        ("GET", "/api/papers/sample/version", "library"),
+    )
+    positions = []
+    for method, path, module in cases:
+        scope = {"type": "http", "method": method, "path": path}
+        match = next(
+            ((index, route) for index, route in enumerate(app.routes)
+             if route.matches(scope)[0] is Match.FULL),
+            None,
+        )
+        assert match is not None, (method, path)
+        index, route = match
+        assert route.endpoint.__module__ == f"app.backend.{module}", (method, path)
+        positions.append(index)
+
+    digest, synthesis, import_route, duplicates, library = positions
+    assert digest < synthesis < import_route < library
+    assert duplicates < library
 
 
 def test_route_integrity_detects_duplicates_and_shadowing():

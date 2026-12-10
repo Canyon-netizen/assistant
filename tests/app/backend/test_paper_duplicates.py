@@ -128,8 +128,6 @@ def test_http_endpoint_and_route_order(db):
     assert r.status_code == 200
     assert r.json()["groups"][0]["kind"] == "same_arxiv_base"
     assert r.json()["total_groups"] == 1
-    source = (_ROOT / "app/backend/server.py").read_text(encoding="utf-8")
-    assert source.index('_try("paper_duplicates"') < source.index('_try("library"')
 
 
 def test_endpoint_never_deletes_on_error(db, monkeypatch):
