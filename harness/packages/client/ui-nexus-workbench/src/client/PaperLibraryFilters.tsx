@@ -8,7 +8,7 @@ const bodyGrades = ['body', 'abstract_only', 'none'] as const
 const gradeStyles = {
   body: css.pillOk,
   abstract_only: css.pillWarn,
-  none: css.pillOff,
+  none: undefined,
 }
 
 function bodyGrade(value: string | undefined): NexusPaperBodyGrade | undefined {
@@ -70,5 +70,9 @@ export function PaperBodyGradeBadge({ value, t }: PropsLocale<'nexus.workbench'>
 }) {
   const grade = bodyGrade(value)
   if (!grade) return null
-  return <span className={clsx(css.pill, gradeStyles[grade])}>{t(`papers.grade.${grade}`)}</span>
+  return (
+    <div className={css.badgeRow}>
+      <span className={clsx(css.pill, gradeStyles[grade])}>{t(`papers.grade.${grade}`)}</span>
+    </div>
+  )
 }
