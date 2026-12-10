@@ -712,6 +712,8 @@ interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {
    */
   stop?: string[]
   signal?: AbortSignal
+  /** Called when the provider enters its own reconnect cycle during this request. */
+  onProviderReconnecting?: () => void
   /**
    * Session identity stamped by the loop for request routing. Replay uses it
    * to separate cursors; adapters may map it to model-hidden transport metadata.

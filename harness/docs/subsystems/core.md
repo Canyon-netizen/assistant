@@ -172,9 +172,9 @@ type AssistantStreamFrame =
     readonly revision: number
     /** Dense zero-based position within the attempt. */
     readonly index: number
-    /** Safe-integer timestamp reused by the durable embedded stream. */
+    /** Safe-integer timestamp, reused when the chunk is saved in the embedded stream. */
     readonly time: number
-    readonly chunk: StreamChunk
+    readonly chunk: AssistantLiveChunk
   }
   | {
     readonly type: 'end'
