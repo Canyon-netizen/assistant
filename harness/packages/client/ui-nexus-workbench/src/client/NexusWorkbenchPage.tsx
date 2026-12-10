@@ -154,7 +154,7 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
   const [paperFacets, setPaperFacets] = useState<NexusPapersResponse['facets']>()
   const [arxivImport, setArxivImport] = useState('')
   const [papers, setPapers] = useState<readonly NexusPaperItem[]>([])
-  const [paperStats, setPaperStats] = useState<NexusPaperStatsResponse | null>(null)
+  const [paperStats, setPaperStats] = useState<NexusPaperStatsResponse | null>()
   const [alerts, setAlerts] = useState<readonly NexusPaperAlertItem[]>([])
   const [papersLoading, setPapersLoading] = useState(false)
   const [papersFailed, setPapersFailed] = useState(false)
@@ -250,9 +250,9 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
     setPapersFailed(false)
     setPapersDegraded(false)
     setTranslationFailed(false)
-    void fetchPaperStats(fetcher).then(stats => {
+    void fetchPaperStats(fetcher).catch(() => null).then(stats => {
       if (requestId === paperRequestId.current) setPaperStats(stats)
-    }).catch(() => undefined)
+    })
     try {
       const listRes = await fetchPapers(fetcher, queryText, 24, filters)
       if (requestId !== paperRequestId.current) return
@@ -506,6 +506,7 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
       : t('status.mcpUnavailable')
   const bjWindow = getBeijingWindowInfo()
   const indexedFulltext = paperStats?.body_grades?.body ?? paperStats?.with_fulltext ?? 0
+  const statsUnavailable = paperStats === null || paperStats?.degraded === true
   const activeGroup = groupOf(tab)
   const unlocalizedPapers = papers.filter(paper => !zhById[paper.id]?.abstractZh && !hasCjkText(paper.abstract))
 
@@ -530,7 +531,12 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
             <button
               type="button"
               className={css.btn}
-              onClick={() => { void refreshStatus() }}
+              onClick={() => {
+                void refreshStatus()
+                if (tab === 'papers' && papersSub === 'library') {
+                  void loadPapers(lastPaperQuery.current, lastPaperFilters.current)
+                }
+              }}
               disabled={statusLoading}
             >
               {t('action.refresh')}
@@ -560,7 +566,11 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
               {mcpLabel}
             </span>
           )}
-          {paperStats && (
+          {statsUnavailable ? (
+            <span className={css.meta} role="status">
+              {t(paperStats?.degraded_kind === 'no_db' ? 'papers.libraryMissing' : 'papers.statsUnavailable')}
+            </span>
+          ) : paperStats && (
             <span className={css.meta}>
               {t('papers.stats', {
                 papers: String(paperStats.papers),

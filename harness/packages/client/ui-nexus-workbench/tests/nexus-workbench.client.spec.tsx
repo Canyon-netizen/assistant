@@ -17,10 +17,10 @@ afterEach(() => {
   cleanup()
 })
 
-function t(key: string, params?: Record<string, string>): string {
+function t(key: string, params?: Record<string, unknown>): string {
   const raw = (zh as Record<string, string>)[key] ?? (en as Record<string, string>)[key] ?? key
   if (!params) return raw
-  return Object.entries(params).reduce((acc, [k, v]) => acc.replaceAll(`{${k}}`, v), raw)
+  return Object.entries(params).reduce((acc, [k, v]) => acc.replaceAll(`{${k}}`, String(v)), raw)
 }
 
 function jsonResponse(payload: unknown, status = 200): Response {
@@ -40,6 +40,47 @@ function openTab(view: RenderResult, label: string, group?: 'research' | 'tools'
 }
 
 describe('ui-nexus-workbench plugin', () => {
+  it.each([
+    { degradedKind: 'unreadable', status: 200, label: '论文库统计暂不可用' },
+    { degradedKind: 'no_db', status: 200, label: '未找到论文库' },
+    { degradedKind: undefined, status: 504, label: '论文库统计暂不可用' },
+  ])('shows the library stats state and lets the user retry ($degradedKind, $status)', async ({ degradedKind, status, label }) => {
+    let statsAvailable = false
+    const fetcher = vi.fn(async (input: string | URL) => {
+      const url = String(input)
+      if (url === 'nexus/status') {
+        return jsonResponse({
+          backend: { reachable: true, url: 'http://127.0.0.1:7860' },
+          mcp: { serverName: 'nexus_research', state: 'disabled' },
+        })
+      }
+      if (url === 'nexus/api/papers/stats') {
+        if (statsAvailable) return jsonResponse({ status: 'ok', papers: 0, chunks: 0, with_fulltext: 0 })
+        if (status === 504) return jsonResponse({ code: 'backend-timeout' }, status)
+        return jsonResponse({
+          status: 'ok', degraded: true, degraded_kind: degradedKind, papers: 0, chunks: 0, body_grades: null,
+        })
+      }
+      if (url.startsWith('nexus/api/papers?')) {
+        const papers = statsAvailable ? [] : [{ id: 'fixture-paper', title: 'Paper list remains available' }]
+        return jsonResponse({ status: 'ok', papers })
+      }
+      if (url.startsWith('nexus/papers/zh-cache')) return jsonResponse({ translations: {} })
+      return jsonResponse({ status: 'ok' })
+    })
+    const view = render(<NexusWorkbenchPage fetcher={fetcher} onStartChat={vi.fn()} t={t} />)
+    openTab(view, t('tab.papers'))
+
+    await view.findByText(label, { exact: true })
+    await view.findByText('Paper list remains available')
+    expect(view.queryByText('共 0 篇文献 · 0 个切片 · 0 篇正文已索引')).toBeNull()
+
+    statsAvailable = true
+    fireEvent.click(view.getByRole('button', { name: '刷新状态' }))
+    await view.findByText('共 0 篇文献 · 0 个切片 · 0 篇正文已索引')
+    expect(view.queryByText(label, { exact: true })).toBeNull()
+  })
+
   it('offers recovery and manuscript creation inside the workbench', async () => {
     let reachable = false
     const fetcher = vi.fn(async (input: string | URL) => {
