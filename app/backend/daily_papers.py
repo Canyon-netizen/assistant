@@ -530,6 +530,7 @@ def alerts_payload(result=None) -> Dict[str, Any]:
         how = ""
     return {
         "status": top,
+        "scan_status": status,
         "reason": reason,
         "how_to": how,
         "alerts": r.get("papers") or [],
