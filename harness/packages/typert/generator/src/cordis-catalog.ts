@@ -522,12 +522,44 @@ interface ParsedJsDoc {
   readonly deprecated: boolean
 }
 
+function stripJsDocLinePrefix(line: string): string {
+  const text = line.trimStart()
+  return text.startsWith('*') ? text.slice(1).replace(/^\s/, '') : text
+}
+
+function tagDescription(text: string): string {
+  return text.trimStart().replace(/^[-—–]/, '').trimStart()
+}
+
+function stripJsDocLinkMarkup(doc: string): string {
+  const prefix = '{@link'
+  const pieces: string[] = []
+  let copiedThrough = 0
+  let searchFrom = 0
+  while (searchFrom < doc.length) {
+    const start = doc.indexOf(prefix, searchFrom)
+    if (start < 0) break
+    searchFrom = start + prefix.length
+    if (!/\s/.test(doc.charAt(searchFrom))) continue
+    const end = doc.indexOf('}', searchFrom + 1)
+    if (end < 0) break
+    const content = doc.slice(searchFrom, end)
+    if (content.length <= 1) continue
+    const label = content.trimStart() || content.slice(-1)
+    pieces.push(doc.slice(copiedThrough, start), label)
+    copiedThrough = end + 1
+    searchFrom = copiedThrough
+  }
+  pieces.push(doc.slice(copiedThrough))
+  return pieces.join('')
+}
+
 function parseJsDoc(raw: string): ParsedJsDoc {
   const lines = raw
     .replace(/^\/\*\*/, '')
     .replace(/\*\/$/, '')
     .split('\n')
-    .map(line => line.replace(/^\s*\*?\s?/, '').replace(/\s+$/, ''))
+    .map(line => stripJsDocLinePrefix(line).trimEnd())
   const blocks: string[] = []
   let paragraph: string[] = []
   let list: string[] = []
@@ -585,10 +617,10 @@ function parseJsDoc(raw: string): ParsedJsDoc {
       sink = undefined
       continue
     }
-    const param = /^@param\s+(\[?[\w$]+\]?)\s*(?:[-—–]\s*)?(.*)$/.exec(line)
+    const param = /^@param\s+(\[?[\w$]+\]?)(.*)$/.exec(line)
     if (param !== null) {
       const name = (param[1] ?? '').replace(/^\[|\]$/g, '')
-      let value = param[2] ?? ''
+      let value = tagDescription(param[2] ?? '')
       params.set(name, value)
       sink = (text) => {
         value = value === '' ? text : `${value} ${text}`
@@ -596,9 +628,9 @@ function parseJsDoc(raw: string): ParsedJsDoc {
       }
       continue
     }
-    const returnsTag = /^@returns?(?:\s+[-—–]?\s*(.*))?$/.exec(line)
+    const returnsTag = /^@returns?(\s.*)?$/.exec(line)
     if (returnsTag !== null) {
-      let value = returnsTag[1] ?? ''
+      let value = tagDescription(returnsTag[1] ?? '')
       returns = value
       sink = (text) => {
         value = value === '' ? text : `${value} ${text}`
@@ -606,9 +638,9 @@ function parseJsDoc(raw: string): ParsedJsDoc {
       }
       continue
     }
-    const throwsTag = /^@throws?(?:\s+[-—–]?\s*(.*))?$/.exec(line)
+    const throwsTag = /^@throws?(\s.*)?$/.exec(line)
     if (throwsTag !== null) {
-      let value = throwsTag[1] ?? ''
+      let value = tagDescription(throwsTag[1] ?? '')
       throws.push(value)
       const index = throws.length - 1
       sink = (text) => {
@@ -621,7 +653,7 @@ function parseJsDoc(raw: string): ParsedJsDoc {
     else sink?.(line.trim())
   }
   return {
-    doc: blocks.join('\n\n').replace(/\{@link\s+([^}]+)\}/g, '$1').trim(),
+    doc: stripJsDocLinkMarkup(blocks.join('\n\n')).trim(),
     params,
     returns,
     throws,

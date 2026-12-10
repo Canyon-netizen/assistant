@@ -329,7 +329,7 @@ function pad(text: string, width: number, align: string | undefined) {
 }
 
 function cellText(cell: Element) {
-  return toText(cell.children).replace(/\s*\n\s*/g, ' ').trim()
+  return toText(cell.children).replace(/\s+/g, run => run.includes('\n') ? ' ' : run).trim()
 }
 
 function tableFallback(table: Element<'table'>): Element[] {

@@ -53,7 +53,13 @@ export function installViewerCarrier(options: ViewerCarrierOptions): void {
     : `${options.basePath}/__share/rpc?shareId=${encodeURIComponent(options.shareId)}`
   // Each page numbers its streams in its own far-apart window, so two pages reading one share never
   // replace each other's streams.
-  let nextStreamId = (crypto.getRandomValues(new Uint32Array(1))[0] ?? 0) % 0x7fff_ff00 + 1
+  const streamIdSeed = new Uint32Array(1)
+  let sampledStreamId: number
+  do {
+    crypto.getRandomValues(streamIdSeed)
+    sampledStreamId = (streamIdSeed[0] ?? 0) & 0x7fff_ffff
+  } while (sampledStreamId >= 0x7fff_ff00)
+  let nextStreamId = sampledStreamId + 1
 
   type Answer = { readonly status: number; readonly body: unknown }
   type Marked = Error & { dshRemoteStreamFailure?: object }

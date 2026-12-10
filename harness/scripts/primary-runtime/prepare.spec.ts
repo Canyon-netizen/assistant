@@ -80,8 +80,9 @@ it('extracts a hash-verified cached library without a Python installer or networ
     expect(reused.mtimeMs).toBe(original.mtimeMs)
     await unpackPrimaryRuntimeWheel(archive, join(root, 'site-packages'))
     expect(await readFile(join(root, 'site-packages/sample.py'), 'utf8')).toBe('sample = 42\n')
-    await writeFile(archive, 'corrupt archive')
-    await expect(downloadPrimaryRuntimeAsset('https://unused.invalid/library.whl', hash, root)).rejects.toThrow('checksum mismatch')
+    const corruptCache = await mkdtemp(join(root, 'corrupt-'))
+    await writeFile(join(corruptCache, hash), 'corrupt archive', { flag: 'wx' })
+    await expect(downloadPrimaryRuntimeAsset('https://unused.invalid/library.whl', hash, corruptCache)).rejects.toThrow('checksum mismatch')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

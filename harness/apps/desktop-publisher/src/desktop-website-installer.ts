@@ -1,5 +1,6 @@
 /** Validate one production installer and hold its file handle through COS publication. */
 import { createHash } from 'node:crypto'
+import { constants } from 'node:fs'
 import { open, lstat, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { DesktopRetainedManifest } from './desktop-release-store.ts'
@@ -45,10 +46,13 @@ export async function prepareWebsiteInstaller(directory: string, manifest: Deskt
   const file = manifest.files.find(item => item.name === filename)
   if (!file) throw new Error('website installer: selected installer is absent from build manifest')
   const path = join(directory, file.name)
-  const info = await lstat(path)
-  if (!info.isFile() || info.isSymbolicLink()) throw new Error('website installer: expected a regular installer file')
-  const handle = await open(path, 'r')
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
+    const info = await handle.stat({ bigint: true })
+    const entry = await lstat(path, { bigint: true })
+    if (!info.isFile() || !entry.isFile() || info.dev !== entry.dev || info.ino !== entry.ino) {
+      throw new Error('website installer: expected a regular installer file')
+    }
     const sha512 = createHash('sha512')
     const md5 = createHash('md5')
     let size = 0

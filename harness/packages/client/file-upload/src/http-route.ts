@@ -57,7 +57,7 @@ export async function handleFileUploadHttp(service: FileUploads, request: Reques
         ? { code: failure.code, message: failure.message, details: failure.details }
         : {
           code: 'gateway/internal',
-          message: error instanceof Error ? error.message : String(error),
+          message: 'file upload failed',
           details: {},
         },
     }

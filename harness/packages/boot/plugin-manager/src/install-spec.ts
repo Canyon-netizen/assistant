@@ -28,7 +28,11 @@ const GIT_SHORTHAND_HOSTS: Readonly<Record<string, string>> = {
   github: 'github.com', gitlab: 'gitlab.com', bitbucket: 'bitbucket.org', gist: 'gist.github.com',
 }
 /** A tarball, on disk or over HTTP. */
-const TARBALL_SPEC = /\.(?:tgz|tar\.gz)(?:#.*)?$/i
+function isTarballSpec(spec: string): boolean {
+  const lastLineBreak = Math.max(spec.lastIndexOf('\n'), spec.lastIndexOf('\r'),
+    spec.lastIndexOf('\u2028'), spec.lastIndexOf('\u2029'))
+  return /\.(?:tgz|tar\.gz)(?=#|$)/i.test(spec.slice(lastLineBreak + 1))
+}
 /** An npm package name: lowercase URL-safe segments, an optional scope, no leading dot or underscore. */
 const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/
 const PACKAGE_NAME_MAX_LENGTH = 214
@@ -73,13 +77,13 @@ export function parseInstallSpec(raw: string): ParsedInstallSpec {
   const path = spec.replace(/^(?:file|link):/, '')
   if (path !== spec || isAbsolute(path)) {
     if (!isAbsolute(path)) throw invalid(spec, 'a local path must be absolute')
-    return TARBALL_SPEC.test(path) ? { kind: 'tarball', spec, path } : { kind: 'path', spec, path }
+    return isTarballSpec(path) ? { kind: 'tarball', spec, path } : { kind: 'path', spec, path }
   }
   if (/^\.{1,2}(?:[\\/]|$)/.test(spec)) throw invalid(spec, 'a local path must be absolute')
   const git = GIT_SHORTHAND.test(spec) || GIT_URL.test(spec) || HOSTED_REPOSITORY_URL.test(spec)
-  if (git && !TARBALL_SPEC.test(spec)) return { kind: 'git', spec, host: gitHost(spec) }
+  if (git && !isTarballSpec(spec)) return { kind: 'git', spec, host: gitHost(spec) }
   if (/^https?:\/\//i.test(spec)) {
-    if (TARBALL_SPEC.test(spec)) return { kind: 'tarball', spec, host: new URL(spec).host }
+    if (isTarballSpec(spec)) return { kind: 'tarball', spec, host: new URL(spec).host }
     throw invalid(spec, 'a URL must point at a git repository or a tarball')
   }
   const at = spec.indexOf('@', 1)

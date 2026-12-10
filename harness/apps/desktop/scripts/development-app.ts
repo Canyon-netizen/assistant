@@ -49,7 +49,7 @@ export function prepareDevelopmentApp(options: DevelopmentAppOptions): string {
       execFileSync('/usr/bin/plutil', ['-replace', key, '-json', JSON.stringify(value), plist])
     }
     writeFileSync(executable, launcher, { mode: 0o755 })
-    writeFileSync(stamp, identity, { mode: 0o600 })
+    writeFileSync(stamp, identity, { mode: 0o600, flag: 'wx' })
     execFileSync('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', bundle], { stdio: 'pipe' })
   }
   execFileSync('/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister', ['-f', bundle])

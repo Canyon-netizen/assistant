@@ -119,7 +119,8 @@ class DisposableSet<T> {
 }
 
 export class Satori extends Service {
-  public uid = Math.random().toString(36).slice(2)
+  public uid = Array.from(crypto.getRandomValues(new Uint8Array(12)),
+    (byte) => byte.toString(16).padStart(2, '0')).join('')
   public proxyUrls: DisposableSet<string> = new DisposableSet(this.ctx)
 
   /**

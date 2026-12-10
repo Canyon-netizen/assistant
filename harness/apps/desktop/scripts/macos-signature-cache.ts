@@ -1,11 +1,27 @@
 /** Reuse verified standalone signatures by file content and complete signing policy. */
 import { createHash } from 'node:crypto'
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, constants, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 function digest(bytes: Buffer | string): string { return createHash('sha256').update(bytes).digest('hex') }
 function regular(path: string): void {
   if (!lstatSync(path).isFile()) throw new Error(`macOS signature cache: expected regular file ${path}`)
+}
+function readRegular(path: string): { bytes: Buffer; mode: number } {
+  let descriptor: number
+  try {
+    descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ELOOP') throw error
+    throw new Error(`macOS signature cache: expected regular file ${path}`, { cause: error })
+  }
+  try {
+    const info = fstatSync(descriptor)
+    if (!info.isFile()) throw new Error(`macOS signature cache: expected regular file ${path}`)
+    return { bytes: readFileSync(descriptor), mode: info.mode & 0o777 }
+  } finally {
+    closeSync(descriptor)
+  }
 }
 function directory(path: string): void {
   if (!lstatSync(path).isDirectory()) throw new Error(`macOS signature cache: expected directory ${path}`)
@@ -23,10 +39,9 @@ function readEntry(entry: string, key: string): { payload: string; sha256: strin
   directory(entry)
   const record = join(entry, 'record.json')
   const payload = join(entry, 'code')
-  regular(record); regular(payload)
-  const metadata = JSON.parse(readFileSync(record, 'utf8')) as { key?: unknown; sha256?: unknown }
+  const metadata = JSON.parse(readRegular(record).bytes.toString('utf8')) as { key?: unknown; sha256?: unknown }
   if (metadata.key !== key || typeof metadata.sha256 !== 'string') throw new Error(`macOS signature cache: invalid record ${entry}`)
-  if (digest(readFileSync(payload)) !== metadata.sha256) throw new Error(`macOS signature cache: damaged payload ${entry}`)
+  if (digest(readRegular(payload).bytes) !== metadata.sha256) throw new Error(`macOS signature cache: damaged payload ${entry}`)
   return { payload, sha256: metadata.sha256 }
 }
 
@@ -47,17 +62,16 @@ export interface MacOSCachedSigner {
  * @returns Whether a previously verified signature was reused.
  */
 export async function cachedMacOSSignature(path: string, cacheRoot: string, signer: MacOSCachedSigner): Promise<boolean> {
-  regular(path)
-  const mode = lstatSync(path).mode & 0o777
-  const input = digest(readFileSync(path))
+  const { bytes, mode } = readRegular(path)
+  const input = digest(bytes)
   const key = digest(JSON.stringify({ schema: 1, input, mode, policy: signer.policy }))
   ensureDirectory(cacheRoot)
   const entry = join(cacheRoot, key)
   const work = mkdtempSync(join(dirname(path), '.dsh-sign-'))
   const candidate = join(work, 'code')
   const unchanged = (): void => {
-    regular(path)
-    if (digest(readFileSync(path)) !== input || (lstatSync(path).mode & 0o777) !== mode) {
+    const current = readRegular(path)
+    if (digest(current.bytes) !== input || current.mode !== mode) {
       throw new Error('macOS signature cache: input changed during signing')
     }
   }
@@ -68,8 +82,7 @@ export async function cachedMacOSSignature(path: string, cacheRoot: string, sign
       copyFileSync(payload, candidate)
       if (digest(readFileSync(candidate)) !== sha256) throw new Error(`macOS signature cache: damaged payload ${entry}`)
     } else {
-      copyFileSync(path, candidate)
-      if (digest(readFileSync(candidate)) !== input) throw new Error('macOS signature cache: input changed while copying')
+      writeFileSync(candidate, bytes, { flag: 'wx', mode })
       await signer.sign(candidate)
     }
     chmodSync(candidate, mode)

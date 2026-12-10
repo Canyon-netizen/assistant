@@ -7,6 +7,7 @@ import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { AttachmentId, ImageVariantId as ImageVariantIdType } from '@deepseek-ai/dsh-attachment/types'
+import { normalizedEndpoint } from './messages-api.ts'
 import type { DeepSeekFileId as DeepSeekFileIdType, DeepSeekFileScope as DeepSeekFileScopeType } from './file-id.ts'
 
 /** One durable remote upload mapping. Unix times are milliseconds. */
@@ -43,7 +44,7 @@ export interface UploadIndexCommit {
  */
 export function deepSeekFileScope(baseURL: string, credentials: string): DeepSeekFileScopeType {
   const digest = createHash('sha256')
-    .update(baseURL.replace(/\/+$/u, ''))
+    .update(normalizedEndpoint(baseURL))
     .update('\0')
     .update(credentials)
     .digest('hex')

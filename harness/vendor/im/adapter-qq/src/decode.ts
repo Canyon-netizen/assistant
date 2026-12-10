@@ -338,7 +338,7 @@ interface DecodedInline {
 }
 
 /** `<@openid>`, `<@!openid>`, `<qqbot-at-user id="…"/>` and `<qqbot-at-everyone/>` of a message body . */
-const MENTION_PATTERN = /<@!?([^>\s]+)>|<qqbot-at-user\b([^>]*)>|<qqbot-at-everyone\b[^>]*>/g
+const MENTION_PREFIX = /<@|<qqbot-at-user\b|<qqbot-at-everyone\b/g
 
 /** `id="…"` of a `<qqbot-at-user>` tag. */
 const AT_USER_ID = /\bid\s*=\s*"([^"]*)"/i
@@ -361,31 +361,53 @@ function decodeInline(source: string, selfIds: readonly string[]): DecodedInline
     nodes.push(h.text(value))
   }
   let last = 0
-  for (const match of source.matchAll(MENTION_PATTERN)) {
+  let shortEnd = 0
+  let tagEnd = 0
+  for (const match of source.matchAll(MENTION_PREFIX)) {
     const index = match.index ?? 0
+    if (index < last) continue
+    const prefix = match[0]
+    const contentStart = index + prefix.length
+    let end: number
+    let userId: string | undefined
+    if (prefix === '<@') {
+      if (shortEnd < contentStart) {
+        shortEnd = contentStart
+        while (shortEnd < source.length && !/[>\s]/u.test(source.charAt(shortEnd))) shortEnd++
+      }
+      if (shortEnd === contentStart || source.charAt(shortEnd) !== '>') continue
+      const id = source.slice(contentStart, shortEnd)
+      userId = id.startsWith('!') && id.length > 1 ? id.slice(1) : id
+      end = shortEnd
+    } else {
+      if (tagEnd < contentStart) {
+        const closing = source.indexOf('>', contentStart)
+        tagEnd = closing < 0 ? source.length : closing
+      }
+      if (tagEnd === source.length) continue
+      end = tagEnd
+    }
     pushText(source.slice(last, index))
-    const raw = match[0]
-    const userId = match[1]
     if (userId) {
       nodes.push(h('at', { type: 'user', id: userId }))
       text = true
       if (selfIds.includes(userId)) self = true
-    } else if (raw.startsWith('<qqbot-at-everyone')) {
+    } else if (prefix === '<qqbot-at-everyone') {
       nodes.push(h('at', { type: 'all' }))
       all = true
       text = true
     } else {
-      const id = nonEmpty(AT_USER_ID.exec(match[2] ?? '')?.[1])
+      const id = nonEmpty(AT_USER_ID.exec(source.slice(contentStart, end))?.[1])
       if (id) {
         nodes.push(h('at', { type: 'user', id }))
         text = true
         if (selfIds.includes(id)) self = true
       } else {
  // A malformed tag is literal text, not a lost mention.
-        pushText(raw)
+        pushText(source.slice(index, end + 1))
       }
     }
-    last = index + raw.length
+    last = end + 1
   }
   pushText(source.slice(last))
   return { nodes, all, self, text }
@@ -697,7 +719,10 @@ export function decodeTimestamp(value: unknown, fallback = Date.now()): number {
   const monotonic = text.indexOf('m=')
   if (monotonic > 0) text = text.slice(0, monotonic).trim()
  // `… +0800 CST` → `… +08:00`: the zone name is redundant with the numeric offset in front of it.
-  text = text.replace(/\s+CST$/i, '').replace(/([+-]\d{2})(\d{2})$/, '$1:$2')
+  if (text.slice(-3).toUpperCase() === 'CST' && /\s/.test(text.charAt(text.length - 4))) {
+    text = text.slice(0, -3).trimEnd()
+  }
+  text = text.replace(/([+-]\d{2})(\d{2})$/, '$1:$2')
   if (text.length > 10 && text[10] === ' ') text = `${text.slice(0, 10)}T${text.slice(11)}`
   const time = Date.parse(text)
   return Number.isFinite(time) ? time : fallback

@@ -1,8 +1,9 @@
 /** Verify and append-seal the frozen Agent Note archive. */
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { replaceRepositoryText } from './repo-files.ts'
 import { AGENT_NOTE_CLASSES, agentNoteRoot } from './agent-note-tree.ts'
 import {
   extendArchiveManifest,
@@ -107,7 +108,7 @@ if (errors.length > 0) {
 if (writeMode) {
   const rendered = renderArchiveManifest(extended.files)
   if (!existsSync(manifestPath) || readFileSync(manifestPath, 'utf8') !== rendered) {
-    writeFileSync(manifestPath, rendered)
+    replaceRepositoryText(manifestPath, rendered)
   }
   console.log(`verify-archived-agent-notes: sealed ${extended.added.length} new artifact(s); existing seals unchanged.`)
 } else {

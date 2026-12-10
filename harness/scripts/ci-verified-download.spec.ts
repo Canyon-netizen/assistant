@@ -11,7 +11,7 @@ const library = resolve(import.meta.dirname, 'ci-verified-download.sh')
 const url = 'https://downloads.invalid/payload.deb'
 const payload = Buffer.from('verified payload\n')
 const payloadSha256 = createHash('sha256').update(payload).digest('hex')
-const bash = ['/bin/bash', '/usr/bin/bash'].find(candidate => existsSync(candidate)) ?? 'bash'
+const bash = existsSync('/bin/bash') ? '/bin/bash' : '/usr/bin/bash'
 
 // Records each invocation, then copies FAKE_CURL_SOURCE to the --output path
 // or fails as curl does for an HTTP error when no source is configured.
@@ -106,7 +106,7 @@ function hasDigestTool(): boolean {
 
 // The library targets Linux CI runners; the suite needs bash and a SHA-256 tool
 // (sha256sum or shasum -a 256) and skips elsewhere.
-describe.skipIf(process.platform === 'win32' || !hasDigestTool())('acquire_verified_archive', () => {
+describe.skipIf(process.platform === 'win32' || !existsSync(bash) || !hasDigestTool())('acquire_verified_archive', () => {
   it('uses a verified cached archive without contacting the download host', () => {
     const fixture = createFixture()
     seedCache(fixture, payload)

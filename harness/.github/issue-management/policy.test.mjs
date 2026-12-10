@@ -170,7 +170,9 @@ test('keeps only Bug, Feature, and Task Issue templates with used frontmatter', 
       .sort()
     assert.deepEqual(keys, ['about', 'name', 'type'], file)
     assert.match(source, /^## /m, file)
-    assert.match(source, /<!-- [^\n]+ -->/, file)
+    const commentStart = source.indexOf('<!-- ')
+    const commentEnd = source.indexOf(' -->', commentStart + '<!-- '.length)
+    assert(commentStart >= 0 && commentEnd > commentStart + '<!-- '.length, file)
     assert.doesNotMatch(source, /<details\b/i, file)
   }
   assert.equal(
@@ -1091,7 +1093,7 @@ test('keeps REST headers, null responses, and transport errors unchanged', async
   assert.deepEqual(await api('/example'), { ok: true })
   assert.deepEqual(requests[0], {
     url: 'https://github.example/api/v3/example',
-    options: { headers: {
+    options: { redirect: 'error', headers: {
       Accept: 'application/vnd.github+json',
       Authorization: 'Bearer preferred-token',
       'X-GitHub-Api-Version': '2026-03-10',

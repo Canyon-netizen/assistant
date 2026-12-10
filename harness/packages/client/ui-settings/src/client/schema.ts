@@ -59,7 +59,7 @@ export class SettingsSchemaService extends Service {
    */
   validate(schema: SchemaNode, draft: unknown): string | undefined {
     try {
-      ;(schema as (value: unknown) => unknown)(draft)
+      schema(draft, { allowOpaqueTransforms: true })
       return undefined
     } catch (error) {
       return error instanceof Error ? error.message : String(error)
