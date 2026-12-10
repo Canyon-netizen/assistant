@@ -172,7 +172,10 @@ def test_装置自证_跑的是真库(real_library_db: Path) -> None:
     """⚠ 装置不对 = 后面全白测：打到了沙箱/空库，上面那些断言会**空过**。"""
     import sqlite3
 
-    con = sqlite3.connect("file:%s?mode=ro" % real_library_db, uri=True)
+    if not real_library_db.is_file():
+        pytest.skip("需要 memory_store/papers.db")
+
+    con = sqlite3.connect(real_library_db.resolve().as_uri() + "?mode=ro", uri=True)
     try:
         n_chunks = con.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
         n_papers = con.execute("SELECT COUNT(*) FROM papers").fetchone()[0]

@@ -15,8 +15,7 @@
 #   3. 重索引不删 chunks_fts          → 虚表没有外键级联，旧块变幽灵行
 #   4. 切块前就写 index_hash          → 扫描件（0 chunk）永久占位、永不重试
 #
-# 环境里没有 ollama —— 这正好就是要验的场景：embedding 必然失败。
-# 被测逻辑一律不桩，PDF 是用 fitz 现造的真 PDF。
+# 测试模拟嵌入请求失败并运行实际的增量索引，PDF 用 fitz 生成。
 """增量索引路径的诚实性：拿不到就说拿不到，别拿假数据顶上。"""
 
 import json
@@ -32,9 +31,27 @@ if str(ROOT) not in sys.path:
 
 fitz = pytest.importorskip("fitz", reason="本机没装 PyMuPDF，造不了真 PDF")
 
+from core import embed_limits  # noqa: E402
+from indexer import search as paper_search  # noqa: E402
+
 from db.indexer.incremental import (  # noqa: E402
     get_embedding, index_single_pdf, needs_reindex, get_schema_sql,
 )
+
+
+@pytest.fixture(autouse=True)
+def failing_embedding_backend(monkeypatch):
+    """模拟服务可识别、向量请求失败的场景。"""
+    backend = embed_limits.Backend(kind="ollama", endpoint="/api/embeddings")
+    monkeypatch.setattr(
+        paper_search, "resolve_embed_url",
+        lambda *args, **kwargs: "http://embedding.fixture.invalid",
+    )
+    monkeypatch.setattr(embed_limits, "detect_backend", lambda *args, **kwargs: backend)
+    monkeypatch.setattr(
+        embed_limits, "embed_one",
+        lambda *args, **kwargs: (None, False, "fixture embedding request failed"),
+    )
 
 
 @pytest.fixture
@@ -89,7 +106,7 @@ def _fresh_db(path, shape="external"):
 # ── 1. embedding 拿不到就返回 None ──
 
 def test_embedding不可用时返回None而不是随机向量():
-    """本机没有 ollama，走的一定是失败分支。
+    """嵌入请求失败时应返回 None。
 
     旧实现返回 `[random.random() for _ in range(EMBED_DIM)]`，
     注释写着「仅用于测试」，但它就在生产路径上。

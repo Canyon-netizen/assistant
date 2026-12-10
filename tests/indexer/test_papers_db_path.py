@@ -24,6 +24,7 @@
 import os
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -38,7 +39,6 @@ fitz = pytest.importorskip("fitz", reason="本机没装 PyMuPDF，造不了真 P
 # ────────── ① 路径统一 ──────────
 
 MODULES_WITH_DEFAULT_DB = [
-    ("db", "_DEFAULT_DB"),
     ("indexer.search", "_DEFAULT_DB"),
     ("indexer.pipeline", "_DEFAULT_DB"),
     ("db.indexer.incremental", "DEFAULT_DB"),
@@ -55,9 +55,7 @@ def test_默认库路径走core_paths(modname, attr):
     而 papers.db 正是它列举的可写数据之一。
     谁绕过 data_path()，谁就会在多实例/便携模式下静默分家。
 
-    ⚠ 2026-10-01 第一版只列了三个模块，漏了 `db` 和 `indexer.pipeline`：
-      探针只查到了它**亲手走过的**那条路，靠读代码列的清单不完整。
-      现在改成枚举清单，漏一个就是一条红。
+    这里核对在导入时确定路径的入口。
     """
     from core.paths import data_path
     mod = __import__(modname, fromlist=[attr])
@@ -66,6 +64,23 @@ def test_默认库路径走core_paths(modname, attr):
     assert str(got) == str(data_path("papers.db")), (
         "%s.%s 解析到 %s，而 data_path 给的是 %s —— 两边会读不同的库"
         % (modname, attr, got, data_path("papers.db")))
+
+
+def test_db_connect_每次连接都解析当前环境(monkeypatch, tmp_path):
+    import db
+
+    default_dir = tmp_path / "runtime"
+    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(default_dir))
+    monkeypatch.delenv("PAPERS_DB", raising=False)
+    with closing(db.connect()) as conn:
+        assert Path(conn.execute("PRAGMA database_list").fetchone()[2]) == (
+            default_dir / "papers.db"
+        ).resolve()
+
+    override = tmp_path / "explicit.db"
+    monkeypatch.setenv("PAPERS_DB", str(override))
+    with closing(db.connect()) as conn:
+        assert Path(conn.execute("PRAGMA database_list").fetchone()[2]) == override.resolve()
 
 
 def test_模块级入口的默认值也都走同一条路():

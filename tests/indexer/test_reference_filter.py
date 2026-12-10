@@ -22,6 +22,7 @@
 
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -111,7 +112,7 @@ def test_页码尾巴不能放宽成任意后缀():
 
 # ────────── 2. 过滤的位置：必须在 top_k*2 截断之前 ──────────
 
-def test_过滤在截断之前_深位候选能补上来():
+def test_过滤在截断之前_深位候选能补上来(tmp_path):
     """RRF 排名里前 10 名有 6 个是参考文献 → 仍要拿满 top_k=5。
 
     ⚠⚠ **这一条不验证 `retrieve()` 的接线，只说明这段逻辑本身该是什么行为。**
@@ -122,12 +123,18 @@ def test_过滤在截断之前_深位候选能补上来():
       **别把它当成位置守卫** —— 位置由
       `test_真实检索_候选池前排全是参考文献时仍拿满top_k` 守。
     """
-    r = PaperRetriever.__new__(PaperRetriever)
-    r._fts_error = ""
-    r._ref_ids = {1, 2, 3, 4, 5, 6}      # 融合后前 6 名全是参考文献
-    fused = {i: 1.0 / (i + 1) for i in range(1, 21)}   # 共 20 个候选
+    db_path = tmp_path / "references.db"
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute("CREATE TABLE chunks (id INTEGER PRIMARY KEY, section TEXT)")
+        conn.executemany(
+            "INSERT INTO chunks VALUES (?, ?)",
+            [(i, "References" if i <= 6 else "Methods") for i in range(1, 21)],
+        )
 
+    r = PaperRetriever(db_path=str(db_path))
+    fused = {i: 1.0 / (i + 1) for i in range(1, 21)}
     ref_ids = r._reference_chunk_ids()
+    assert ref_ids == set(range(1, 7))
     kept = {cid: sc for cid, sc in fused.items() if cid not in ref_ids}
     ranked = sorted(kept, key=lambda cid: -kept[cid])[:5 * 2]
 
