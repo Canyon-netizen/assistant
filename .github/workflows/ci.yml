@@ -50,6 +50,11 @@ jobs:
         # ⚠ ruff 装在 requirements-dev.txt 里 —— 此前**任何清单都没声明它**
         #   ⇒ CI 里根本没装 ⇒ 这一步必红 ⇒ ⇒ 上面那句 pip install 已经装上。
         run: ruff check .
+      - name: Install LaTeX compiler for integration tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends texlive-latex-base
+          pdflatex --version
       - name: Test
         # ⚠️ 必须走 `make test`（按目录分进程），不能 `pytest tests/ skills/tests/ ...`
         # 一把梭。原因见 Makefile 顶部注释：`tests/test_skill_auto.py` 的 mock_all()

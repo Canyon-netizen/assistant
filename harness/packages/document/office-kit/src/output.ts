@@ -1,6 +1,6 @@
 /** Read only bounded, regular output files created inside a private task directory. */
 import { constants } from 'node:fs'
-import { lstat, open } from 'node:fs/promises'
+import { open } from 'node:fs/promises'
 import { OfficeKitError } from './errors.ts'
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
@@ -15,9 +15,10 @@ const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
  */
 export async function readOutput(path: string, limit: number, signal: AbortSignal): Promise<Buffer> {
   signal.throwIfAborted()
-  const entry = await lstat(path)
-  if (!entry.isFile()) throw new OfficeKitError('invalid-output', 'The converter output is not a regular file.')
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code !== 'ELOOP') throw error
+    throw new OfficeKitError('invalid-output', 'The converter output is not a regular file.')
+  })
   try {
     const info = await file.stat()
     if (!info.isFile()) throw new OfficeKitError('invalid-output', 'The converter output is not a regular file.')

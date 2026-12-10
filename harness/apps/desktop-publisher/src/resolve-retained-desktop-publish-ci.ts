@@ -51,8 +51,18 @@ export async function resolveRetainedDesktopPublication(env: NodeJS.ProcessEnv, 
  */
 export function retainedDesktopPublishApi(env: NodeJS.ProcessEnv): (path: string) => Promise<unknown> {
   if (!env.GH_TOKEN) throw new Error('desktop publish: API token required')
+  const base = new URL(env.GITHUB_API_URL || 'https://api.github.com')
+  if (base.protocol !== 'https:' || base.username || base.password || base.search || base.hash) {
+    throw new Error('desktop publish: GitHub API requires an HTTPS endpoint without embedded credentials')
+  }
+  if (!base.pathname.endsWith('/')) base.pathname += '/'
   return async (path) => {
-    const response = await fetch(`${env.GITHUB_API_URL || 'https://api.github.com'}/${path}`, {
+    const url = new URL(path, base)
+    if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname)) {
+      throw new Error('desktop publish: request is outside the GitHub API endpoint')
+    }
+    const response = await fetch(url.href, {
+      redirect: 'error',
       headers: { Authorization: `Bearer ${env.GH_TOKEN}`, Accept: 'application/vnd.github+json' },
       signal: AbortSignal.timeout(60_000),
     })

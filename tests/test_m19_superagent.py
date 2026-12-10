@@ -240,7 +240,7 @@ def test_watchdog_relay_fences_late_results_and_escalates(build):
         return WorkerRunOutput("接力成功", "新轮结果")
 
     kernel = build(executor, timeout_s=100, stall_timeout_s=5, max_recoveries=1)
-    task_id, = kernel.dispatch("调研一篇论文", auto_split=False)["task_ids"]
+    task_id, = kernel.dispatch("调研一篇论文", project_id="watchdog-project", auto_split=False)["task_ids"]
     assert first_started.wait(3)
     try:
         before = kernel.get_task(task_id)
@@ -258,6 +258,10 @@ def test_watchdog_relay_fences_late_results_and_escalates(build):
     kernel.close()
     assert not calls[0][2].exists()
     assert all("过期" not in msg["content"] for msg in kernel.store.list_messages(task_id))
+    task_report, = kernel.store.project_runtime("watchdog-project")
+    assert [(run["status"], run["error_kind"]) for run in task_report["runs"]] == [
+        ("completed", ""), ("interrupted", "stall_detected"),
+    ]
 
     entered_first, entered_next = Event(), Event()
 
@@ -480,3 +484,234 @@ def test_restart_finishes_approved_artifact_copy_and_reclaim(build, repo, monkey
     assert approved["artifacts"] == task["artifacts"]
     assert Path(approved["artifacts"][0]).read_text(encoding="utf-8") == "# 新样本"
     assert not Path(initial["workspace_path"]).exists() and git(repo, "status", "--porcelain") == ""
+
+
+def test_project_runtime_keeps_failed_attempt_and_approval_after_model_relay(build, monkeypatch):
+    from app.backend.research_projects import ProjectStore
+
+    project_id = "a" * 32
+    other_id = "b" * 32
+    projects = ProjectStore()
+    projects.create({"request_id": project_id, "title": "Active"})
+    projects.create({"request_id": other_id, "title": "Unrelated"})
+    attempts = []
+
+    def executor(task, workspace, heartbeat, cancel):
+        attempts.append((task.project_id, task.brief, task.provider))
+        if task.provider == "minimax_code":
+            raise RuntimeError("HTTP 402 insufficient_quota")
+        return WorkerRunOutput("已保存交付", "# 已完成分析", model_name="reported-model",
+                               actual_provider="codex_cli", execution_source="cli")
+
+    kernel = build(executor, max_recoveries=1)
+    monkeypatch.setattr(kernel, "_initial_provider", lambda: "minimax_code")
+    monkeypatch.setattr(kernel, "_next_provider", lambda *args, **kwargs: "codex_cli")
+
+    with client_for(kernel) as client:
+        dispatch = kernel.dispatch("分析数据并准备提交实验", project_id=project_id, auto_split=False)
+        task_id, = dispatch["task_ids"]
+        await_task(kernel, task_id, "waiting_approval")
+        route = f"/api/superagent/project-runtime/{project_id}"
+        response = client.get(route)
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store"
+        task, = response.json()["tasks"]
+        assert task["status"] == "waiting_approval" and task["channel"] == "web_ui"
+        assert task["approval"]["status"] == "pending"
+        current, failed = task["runs"]
+        assert current["run_id"] != failed["run_id"]
+        assert current["source"] == "cli" and current["actual_model"] == "reported-model"
+        assert current["actual_provider"] == "codex_cli" and current["status"] == "completed"
+        assert failed["requested_provider"] == "minimax_code" and failed["source"] == "unknown"
+        assert failed["error_kind"] == "quota_exhausted" and failed["status"] == "failed"
+        assert all(run["started_ts"] <= run["finished_ts"] for run in task["runs"])
+        assert attempts[0][:2] == attempts[1][:2] and attempts[0][0] == project_id
+        assert client.get(route.replace(project_id, other_id)).json()["tasks"] == []
+        assert client.get(route.replace(project_id, "c" * 32)).status_code == 404
+        assert client.get(route, headers={"Origin": "https://example.com"}).status_code == 403
+
+        approval_id = task["approval"]["approval_id"]
+        assert client.post(f"/api/superagent/approvals/{approval_id}/decide",
+                           json={"decision": "approve"}).status_code == 200
+        updated, = client.get(route).json()["tasks"]
+        assert updated["status"] == "completed" and updated["approval"]["status"] == "approved"
+        assert updated["runs"] == task["runs"]
+        assert kernel.store.__class__(kernel.store.db_path).project_runtime(project_id)[0]["runs"] == task["runs"]
+
+
+@pytest.mark.parametrize(("provider", "endpoint", "source"), [
+    ("ollama", "http://127.0.0.1:11434/v1", "loopback"),
+    ("ollama", "http://[::1]:11434/v1", "loopback"),
+    ("openai", "https://provider.example.invalid/v1", "api"),
+    ("codex_cli", "cli://codex_cli", "cli"),
+])
+def test_execution_source_uses_the_constructed_transport(provider, endpoint, source, monkeypatch):
+    from app.backend.llm_runtime import LLMTarget
+
+    class Client:
+        def __init__(self, **kwargs):
+            self.model = kwargs["model"]
+
+    monkeypatch.setattr("skills.router.LLMClient", Client)
+    monkeypatch.setattr("core.cli_agents.CLIAgentClient", Client)
+    client, reason = LLMTarget(provider, "fixture-model", endpoint, "synthetic").build_client()
+    assert not reason
+    assert client._runtime_provider == provider
+    assert client._runtime_source == source
+
+
+def test_foreground_chat_defers_same_project_worker_until_the_turn_ends(build, monkeypatch, tmp_path):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.backend import chat
+    from app.backend.project_chat import create_project_session
+    from app.backend.research_projects import ProjectStore
+    from app.backend.session import SessionStore
+    from core import foreground_projects
+
+    project_id, other_id = "a" * 32, "b" * 32
+    entered, release = Event(), Event()
+    executions = []
+
+    def executor(task, workspace, heartbeat, cancel):
+        executions.append(task.project_id)
+        return WorkerRunOutput("Benchmark report saved", "# Verified artifact")
+
+    async def stream(session_id, message, *args, **kwargs):
+        assert foreground_projects.busy(project_id)
+        entered.set()
+        yield 'data: {"status":"streaming"}\n\n'
+        assert await asyncio.to_thread(release.wait, 5)
+        yield 'data: {"status":"done"}\n\n'
+
+    kernel = build(executor)
+    projects = ProjectStore()
+    projects.create({"request_id": project_id, "title": "Foreground project"})
+    projects.create({"request_id": other_id, "title": "Independent project"})
+    store = SessionStore(tmp_path / "sessions")
+    binding = create_project_session(store, {"project_id": project_id, "request_id": "c" * 32})
+    monkeypatch.setattr(chat, "get_store", lambda: store)
+    monkeypatch.setattr(chat, "stream_chat_response", stream)
+    app = FastAPI()
+    chat.register_chat_routes(app)
+    register_superagent_routes(app, kernel=kernel, start_watchdog=False)
+
+    with TestClient(app) as client, ThreadPoolExecutor(max_workers=1) as pool:
+        holder = pool.submit(
+            client.post, "/api/chat/stream", json={"session_id": binding["id"], "message": "Check the benchmark"}
+        )
+        try:
+            assert entered.wait(3)
+            held = kernel.dispatch("Summarize the benchmark", project_id=project_id, auto_split=False)
+            task_id, = held["task_ids"]
+            separate, = kernel.dispatch("Summarize notes", project_id=other_id, auto_split=False)["task_ids"]
+            await_task(kernel, separate, "completed")
+            report = client.get(f"{PREFIX}/project-runtime/{project_id}").json()["tasks"][0]
+            assert report["task_id"] == task_id
+            assert report["status"] == "queued" and report["pause_reason"] == "foreground_chat"
+            assert report["runs"] == [] and executions == [other_id]
+            kernel.watchdog_sweep()
+            assert kernel.get_task(task_id)["pause_reason"] == "foreground_chat"
+        finally:
+            release.set()
+        assert holder.result(timeout=5).status_code == 200
+        assert not foreground_projects.busy(project_id)
+
+        kernel.watchdog_sweep()
+        done = await_task(kernel, task_id, "completed")
+        assert done["project_id"] == project_id and done["pause_reason"] == ""
+        report = client.get(f"{PREFIX}/project-runtime/{project_id}").json()["tasks"][0]
+        assert len(report["runs"]) == 1 and report["runs"][0]["status"] == "completed"
+        assert executions == [other_id, project_id]
+
+
+def test_old_worker_store_migrates_pause_field_and_preserves_receipts(build):
+    from sqlite3 import connect
+
+    kernel = build(lambda *args: WorkerRunOutput("Report saved", "# Result"))
+    project_id = "a" * 32
+    task_id, = kernel.dispatch("Summarize notes", project_id=project_id, auto_split=False)["task_ids"]
+    await_task(kernel, task_id, "completed", reclaimed=True)
+    before, = kernel.store.project_runtime(project_id)
+    kernel.close()
+    with closing(connect(kernel.store.db_path)) as db, db:
+        db.execute("ALTER TABLE worker_tasks DROP COLUMN pause_reason")
+
+    migrated = SuperAgentStore(kernel.store.db_path)
+    after, = migrated.project_runtime(project_id)
+    assert after == before
+    assert migrated.get_task(task_id)["pause_reason"] == ""
+
+
+@pytest.mark.parametrize("damage", [None, "modified", "missing"])
+def test_archived_delivery_recovers_after_worker_process_exits(build, tmp_path, damage):
+    import json
+    import sys
+
+    project_id = "a" * 32
+    marker = tmp_path / "provider-called"
+    child = r"""
+import os
+import sys
+from pathlib import Path
+from threading import Event
+
+from core.superagent import SuperAgentKernel, WorkerRunOutput
+
+project_id, marker = sys.argv[1:]
+
+def worker(*args):
+    with Path(marker).open("a", encoding="utf-8") as stream:
+        stream.write("model called\n")
+    return WorkerRunOutput(
+        "Report saved", "# Verified output from the original model",
+        model_name="observed-model", actual_provider="minimax_code", execution_source="api",
+    )
+
+kernel = SuperAgentKernel(worker_executor=worker)
+kernel._complete = lambda *args, **kwargs: os._exit(23)
+kernel.dispatch("Summarize benchmark measurements", project_id=project_id, auto_split=False)
+Event().wait(15)
+raise RuntimeError("Worker did not reach the saved delivery")
+"""
+    process = run([sys.executable, "-c", child, project_id, str(marker)], capture_output=True, timeout=25)
+    assert process.returncode == 23, process.stderr.decode(errors="replace")
+    store = SuperAgentStore()
+    task, = store.list_tasks(project_id=project_id)
+    original_run_id = store.project_runtime(project_id)[0]["runs"][0]["run_id"]
+    assert task["status"] == "running"
+    with closing(store._connect()) as db:
+        saved = db.execute(
+            "SELECT output_json FROM worker_delivery_checkpoints WHERE run_id = ?", (original_run_id,),
+        ).fetchone()
+    path = Path(json.loads(saved[0])["artifacts"][0])
+    assert path.read_text(encoding="utf-8") == "# Verified output from the original model"
+    if damage == "modified":
+        path.write_text("Changed archived bytes", encoding="utf-8")
+    if damage == "missing":
+        path.unlink()
+
+    calls = []
+    kernel = build(lambda *args: calls.append(args))
+    result = kernel.get_task(task["task_id"])
+    runtime, = kernel.store.project_runtime(project_id)
+    receipt, = runtime["runs"]
+    assert calls == []
+    assert marker.read_text(encoding="utf-8").splitlines() == ["model called"]
+    assert receipt["run_id"] == original_run_id
+    with closing(kernel.store._connect()) as db:
+        assert db.execute("SELECT count(*) FROM worker_delivery_checkpoints").fetchone()[0] == 0
+
+    if damage is None:
+        assert result["status"] == "completed"
+        assert result["artifacts"] == [str(path)] and result["workspace_reclaimed"]
+        assert receipt["status"] == "completed" and receipt["actual_model"] == "observed-model"
+        assert receipt["source"] == "api" and kernel.list_approvals() == []
+        assert any("核对上次保存的交付物" in row["content"]
+                   for row in kernel.store.list_messages(task["task_id"]))
+    else:
+        assert result["status"] == "needs_attention" and receipt["status"] == "interrupted"
+        assert "无法核对" in receipt["reason"]
+        approval, = kernel.list_approvals()
+        assert approval["task_id"] == task["task_id"]

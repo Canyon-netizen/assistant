@@ -130,3 +130,23 @@ def test_extract_uses_saved_session(setup, monkeypatch):
     response = client.post("/api/assets/extract/session", json={"session_id":sid,"name":"lab-summary"})
     assert response.status_code == 200, response.text
     assert "两次实验" in response.json()["preview"]["asset"]["body"]
+
+
+def test_chat_skill_failure_returns_only_known_client_messages(setup, monkeypatch):
+    from app.backend import skill_chat
+
+    client, _, sessions = setup
+    payload = {"session_id": sessions.create()["id"], "message": "/skill"}
+    response = client.post("/api/chat/stream", json=payload)
+    assert "请用 /skill 技能名称" in response.text
+
+    def unreadable(*args):
+        raise skill_chat.AssetError("INTERNAL_FIXTURE_DIAGNOSTIC")
+
+    monkeypatch.setattr(skill_chat, "chat_skill", unreadable)
+    payload["message"] = "/skill lab-notes Check the fixture"
+    for path in ("/api/chat/stream", "/chat"):
+        response = client.post(path, json=payload)
+        body = response.text if path.endswith("stream") else response.json()["error"]
+        assert "无法读取技能文件" in body
+        assert "INTERNAL_FIXTURE_DIAGNOSTIC" not in body

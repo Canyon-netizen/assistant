@@ -58,6 +58,15 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Check Nexus version against the release tag
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          python scripts/release/bump_version.py --check "${TAG#v}"
+
       # Linux 的 Qt 后端需要额外的系统库。
       - name: Install Linux system deps
         if: matrix.platform == 'linux'

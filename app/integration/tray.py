@@ -3,6 +3,7 @@
 支持 macOS/Windows/Linux 三平台，无对应平台 API 时优雅降级。
 """
 from __future__ import annotations
+import logging
 import os
 import sys
 import threading
@@ -15,8 +16,10 @@ try:
     import pystray
     from PIL import Image
     HAS_TRAY = True
-except ImportError:
+except Exception:
+    # pystray 在导入时打开显示连接。托盘失败时仍应能导入其他系统集成。
     HAS_TRAY = False
+    logging.getLogger(__name__).debug("系统托盘不可用", exc_info=True)
 
 # 图标路径
 ICON_PATH = Path(__file__).resolve().parents[2] / "app" / "assets" / "icon.png"

@@ -210,7 +210,7 @@ export async function readDisplayMetadata(
   const description = localized('description', locales, text(manifest.description))
   // npm's person string is `Name <email> (url)`; only the name is published, so no address spreads into the index.
   const person = typeof manifest.author === 'object' && manifest.author !== null ? (manifest.author as { name?: unknown }).name : manifest.author
-  const author = text(typeof person === 'string' ? person.replace(/<[^>]*>|\([^)]*\)/gu, '').trim() : person)
+  const author = text(typeof person === 'string' ? person.split(/[<(]/u, 1)[0]?.trim() : person)
   const homepage = text(manifest.homepage)
   const linkable = homepage !== undefined && URL.canParse(homepage) && ['https:', 'http:'].includes(new URL(homepage).protocol)
   if (homepage !== undefined && !linkable) options.warn(`package.json homepage ${JSON.stringify(homepage)} is not an http(s) URL; it is omitted`)

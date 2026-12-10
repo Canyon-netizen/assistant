@@ -193,7 +193,16 @@ def test_build_contract():
     assert upload["with"]["retention-days"] == 14
     assert upload["with"]["if-no-files-found"] == "warn"
     assert set(upload["with"]["path"].splitlines()) == {
-        "dist/*.dmg", "dist/*.exe", "dist/*.msi", "dist/*.AppImage", "dist/*.tar.gz", "dist/*.zip"}
+        "dist/Nexus-*-mac-arm64.dmg",
+        "dist/Nexus-*-windows-x64.exe",
+        "dist/Nexus-*-linux-*.AppImage",
+        "dist/Nexus-*-linux-*.tar.gz",
+        "validation/",
+    }
+    manifest = next(step for step in job["steps"] if step.get("name") == "Record candidate commit and SHA-256")
+    assert manifest["if"] == "always() && !cancelled()"
+    assert "if len(candidates) != 1:" in manifest["run"]
+    assert "candidate.json" in manifest["run"] and "SHA256SUMS" in manifest["run"]
 
 
 def test_no_process_or_urlopen():

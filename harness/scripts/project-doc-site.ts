@@ -12,6 +12,7 @@ import {
   copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import { basename, dirname, extname, posix, relative, resolve, sep } from 'node:path'
+import { readRepositoryText } from './repo-files.ts'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { gfmFromMarkdown } from 'mdast-util-gfm'
 import { gfm } from 'micromark-extension-gfm'
@@ -377,7 +378,8 @@ function projectPagesInto(
     if (routes.has(page.route)) throw new Error(`project-doc-site: duplicate route ${JSON.stringify(page.route)}.`)
     routes.add(page.route)
     const sourceAbs = resolve(context.repoRoot, page.source)
-    if (!existsSync(sourceAbs) || !lstatSync(sourceAbs).isFile()) {
+    const markdown = readRepositoryText(sourceAbs, 'skip')
+    if (markdown === undefined) {
       throw new Error(`project-doc-site: source ${JSON.stringify(page.source)} does not exist or is not a file.`)
     }
     const output = resolve(targetRoot, page.route)
@@ -385,7 +387,6 @@ function projectPagesInto(
     // path would otherwise overwrite each other in whichever order they ran.
     claim(output, sourceAbs)
     mkdirSync(dirname(output), { recursive: true })
-    const markdown = readFileSync(sourceAbs, 'utf8')
     const projected = rewriteMarkdown(markdown, {
       sourcePath: page.source,
       locale: page.locale,

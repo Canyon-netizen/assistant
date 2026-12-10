@@ -1,9 +1,9 @@
 /** Reject tracked files that reference an unavailable legacy repository. */
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, lstatSync, readFileSync, readlinkSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { readRepositoryText } from './repo-files.ts'
 
 const root = resolve(import.meta.dirname, '..')
 const unavailableOwner = ['deepseek', 'ai'].join('-')
@@ -74,12 +74,8 @@ function trackedFiles(repoRoot: string): string[] {
 function scanRepository(repoRoot: string): UnavailableRepositoryReference[] {
   const references: UnavailableRepositoryReference[] = []
   for (const file of trackedFiles(repoRoot)) {
-    const path = resolve(repoRoot, file)
-    if (!existsSync(path)) continue
-    const stat = lstatSync(path)
-    if (!stat.isFile() && !stat.isSymbolicLink()) continue
-    const source = stat.isSymbolicLink() ? readlinkSync(path) : readFileSync(path, 'utf8')
-    if (source.includes('\0')) continue
+    const source = readRepositoryText(resolve(repoRoot, file), 'target')
+    if (source === undefined || source.includes('\0')) continue
     references.push(...findUnavailableRepositoryReferences(file, source))
   }
   return references

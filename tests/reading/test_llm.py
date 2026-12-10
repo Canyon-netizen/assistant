@@ -171,6 +171,21 @@ def test_connection_errors_retry(tmp_path, failure):
     assert [event["status"] for event in read_events(path)] == ["infra_error", "ok"]
 
 
+def test_exploration_can_bound_codex_effort_and_skip_a_timed_out_request(tmp_path):
+    path = tmp_path / "state.db"
+    client = StreamClient([TimeoutError("超时")])
+    client.provider = "codex_cli"
+    sleeps = []
+    caller = Caller(client, path, "exploration", budget_tokens=100, sleep=sleeps.append)
+    with pytest.raises(TimeoutError) as raised:
+        caller.call("topic_experiment_draft", "s", "u", max_tokens=1200,
+                    codex_effort="low", retry_transient=False)
+    assert raised.value.infra_error
+    assert len(client.requests) == 1 and client.requests[0][2]["reasoning_effort"] == "low"
+    assert not sleeps
+    assert [event["status"] for event in read_events(path)] == ["infra_error"]
+
+
 def test_budget_blocks_next_request_and_event(tmp_path):
     path = tmp_path / "state.db"
     client = StreamClient([{"usage": USAGE}])

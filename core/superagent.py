@@ -1,6 +1,7 @@
 """科研 SuperAgent 的分诊、隔离执行和人工终审。"""
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import logging
@@ -16,19 +17,24 @@ import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, suppress
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from threading import Event, Lock, RLock, Thread
 from uuid import uuid4
 
-from core import multi_option, paths, usage_analytics
+from core import foreground_projects, multi_option, paths, usage_analytics
 from core.async_stream import StreamControl, StreamStopped
 from core.model_relay import classify_relay_error
 from core.runtime_relay_client import redact_relay_secrets
 
 _LOG = logging.getLogger(__name__)
-PROVIDERS = ("minimax_code", "claude_code", "codex_cli", "antigravity_cli", "pi_cli", "hermes_cli", "ollama")
-_LEGACY_PROVIDER_CHECK = "CHECK(provider IN ('minimax_code', 'claude_code', 'codex_cli', 'ollama'))"
+_DEFAULT_PROVIDER_ORDER = ("minimax_code", "claude_code", "codex_cli", "antigravity_cli", "pi_cli", "hermes_cli", "ollama")
+_API_PROVIDERS = ("openai", "anthropic", "llama_cpp")
+PROVIDERS = (*_DEFAULT_PROVIDER_ORDER, *_API_PROVIDERS)
+_LEGACY_PROVIDER_CHECKS = (
+    "CHECK(provider IN ('minimax_code', 'claude_code', 'codex_cli', 'ollama'))",
+    f"CHECK(provider IN {_DEFAULT_PROVIDER_ORDER})",
+)
 CHANNELS = ("web_ui", "feishu", "wecom", "telegram", "github", "api")
 KINDS = ("literature_research", "code_experiment", "paper_writing", "data_analysis", "gpu_ops", "general")
 TASK_STATUSES = ("queued", "running", "waiting_approval", "completed", "rejected", "failed", "cancelled", "needs_attention")
@@ -37,6 +43,7 @@ _DECISIONS = ("dispatched", "thread_routed", "direct_reply", "ignored_noise")
 _ACTIONS = ("stall_detected", "timeout_detected", "auto_recovered", "escalated", "crash_recovered")
 _REOPEN = {"completed", "waiting_approval", "needs_attention", "failed"}
 _FINAL = {"completed", "cancelled", "rejected"}
+_FOREGROUND_PAUSE = "foreground_chat"
 _MAX_DIFF = 256 * 1024
 _MAX_TEXT = 240_000
 
@@ -54,6 +61,7 @@ CREATE TABLE IF NOT EXISTS worker_tasks (
     parent_event_id TEXT NOT NULL REFERENCES router_events(event_id), project_id TEXT NOT NULL,
     title TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN {KINDS}), brief TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN {TASK_STATUSES}),
+    pause_reason TEXT NOT NULL DEFAULT '',
     needs_write INTEGER NOT NULL CHECK(needs_write IN (0, 1)),
     requires_approval INTEGER NOT NULL CHECK(requires_approval IN (0, 1)),
     provider TEXT NOT NULL CHECK(provider IN {PROVIDERS}), model_name TEXT NOT NULL DEFAULT '',
@@ -72,6 +80,23 @@ CREATE TABLE IF NOT EXISTS worker_tasks (
 );
 CREATE INDEX IF NOT EXISTS sa_tasks_status ON worker_tasks(status, created_at);
 CREATE INDEX IF NOT EXISTS sa_tasks_project ON worker_tasks(project_id, created_at);
+CREATE TABLE IF NOT EXISTS worker_run_receipts (
+    run_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES worker_tasks(task_id),
+    attempt INTEGER NOT NULL, requested_provider TEXT NOT NULL, requested_model TEXT NOT NULL,
+    actual_provider TEXT NOT NULL DEFAULT '', actual_model TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'unknown' CHECK(source IN ('unknown', 'api', 'loopback', 'cli')),
+    status TEXT NOT NULL DEFAULT 'running'
+        CHECK(status IN ('running', 'completed', 'failed', 'interrupted', 'cancelled')),
+    error_kind TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '',
+    started_ts REAL NOT NULL, finished_ts REAL
+);
+CREATE INDEX IF NOT EXISTS sa_run_receipts_task ON worker_run_receipts(task_id, started_ts DESC, run_id);
+CREATE TABLE IF NOT EXISTS worker_delivery_checkpoints (
+    run_id TEXT PRIMARY KEY REFERENCES worker_run_receipts(run_id),
+    input_cursor INTEGER NOT NULL,
+    output_json TEXT NOT NULL,
+    artifact_hashes_json TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS thread_subscriptions (
     thread_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES worker_tasks(task_id), channel TEXT NOT NULL,
     sender_id TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)),
@@ -123,6 +148,10 @@ class SuperAgentStore:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(_SCHEMA)
             self._migrate_provider_check(db)
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                if not any(row["name"] == "pause_reason" for row in db.execute("PRAGMA table_info(worker_tasks)")):
+                    db.execute("ALTER TABLE worker_tasks ADD COLUMN pause_reason TEXT NOT NULL DEFAULT ''")
 
     @staticmethod
     def _migrate_provider_check(db: sqlite3.Connection) -> None:
@@ -134,14 +163,15 @@ class SuperAgentStore:
                 schema, = db.execute(
                     "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'worker_tasks'"
                 ).fetchone()
-                if _LEGACY_PROVIDER_CHECK not in schema:
+                previous_check = next((check for check in _LEGACY_PROVIDER_CHECKS if check in schema), None)
+                if previous_check is None:
                     return
                 dependent_sql = db.execute(
                     "SELECT sql FROM sqlite_schema WHERE tbl_name = 'worker_tasks' "
                     "AND type IN ('index', 'trigger') AND sql IS NOT NULL"
                 ).fetchall()
                 new_schema = schema.replace("CREATE TABLE worker_tasks", "CREATE TABLE worker_tasks_new", 1)
-                db.execute(new_schema.replace(_LEGACY_PROVIDER_CHECK, f"CHECK(provider IN {PROVIDERS})", 1))
+                db.execute(new_schema.replace(previous_check, f"CHECK(provider IN {PROVIDERS})", 1))
                 db.execute("INSERT INTO worker_tasks_new SELECT * FROM worker_tasks")
                 db.execute("DROP TABLE worker_tasks")
                 db.execute("ALTER TABLE worker_tasks_new RENAME TO worker_tasks")
@@ -222,6 +252,38 @@ class SuperAgentStore:
             return db.execute(f"SELECT * FROM {table} WHERE {clause} ORDER BY created_at DESC, rowid DESC LIMIT ?",
                               (*filters.values(), limit)).fetchall()
 
+    def project_runtime(self, project_id: str, limit: int = 30) -> list[dict]:
+        if not project_id:
+            raise ValueError("请选择科研课题")
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("limit 须为 1 至 100")
+        with closing(self._connect()) as db:
+            db.execute("BEGIN")
+            tasks = db.execute("""
+                SELECT t.task_id, t.title, t.status, t.provider, t.current_step, t.progress_pct,
+                       t.updated_at, t.error_message, t.pause_reason, e.channel, e.planning_mode
+                FROM worker_tasks AS t JOIN router_events AS e ON e.event_id = t.parent_event_id
+                WHERE t.project_id = ? ORDER BY t.updated_at DESC, t.task_id LIMIT ?
+            """, (project_id, limit)).fetchall()
+            return [self._runtime_task(db, row) for row in tasks]
+
+    @staticmethod
+    def _runtime_task(db, row):
+        task = dict(row)
+        task_id = row["task_id"]
+        task["error_message"] = redact_relay_secrets(task["error_message"])
+        approval = db.execute("""
+            SELECT approval_id, status, created_at, decided_at
+            FROM approval_items WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1
+        """, (task_id,)).fetchone()
+        task["approval"] = dict(approval) if approval else None
+        task["runs"] = [dict(run) for run in db.execute("""
+            SELECT run_id, attempt, requested_provider, requested_model, actual_provider, actual_model,
+                   source, status, error_kind, reason, started_ts, finished_ts
+            FROM worker_run_receipts WHERE task_id = ? ORDER BY started_ts DESC, run_id LIMIT 10
+        """, (task_id,))]
+        return task
+
     def list_messages(self, task_id: str) -> list[dict]:
         with closing(self._connect()) as db:
             return [dict(row) for row in db.execute(
@@ -284,6 +346,8 @@ class WorkerRunOutput:
     artifacts: list[str] = field(default_factory=list)
     tokens_used: int = 0
     model_name: str = ""
+    actual_provider: str = ""
+    execution_source: str = "unknown"
 
 
 class _Cancellation(Event):
@@ -411,6 +475,7 @@ def _chat(system, user, cancel, *, provider="", model="", session_key="", max_to
         text = multi_option._text(receipt.get("text") if isinstance(response, dict) else response)
     cancel.stream.check()
     name = receipt.get("reported_model") or receipt.get("model") or getattr(client, "model", "") or model
+    receipt["execution_source"] = getattr(client, "_runtime_source", "unknown")
     return text, receipt, runtime, name
 
 
@@ -440,6 +505,8 @@ def _production_executor(task: WorkerTask, workspace: Path, heartbeat, cancel: _
     user = _json({"task": task.brief, "previous_result": task.result_markdown[-16000:], "followups": task.followups})
     started = time.monotonic()
     model = task.model_name
+    runtime = task.provider
+    source = "unknown"
     text = ""
     receipt = {}
     status = "error"
@@ -454,22 +521,26 @@ def _production_executor(task: WorkerTask, workspace: Path, heartbeat, cancel: _
                                  on_chunk=lambda stream, delta: heartbeat(50, f"CLI {stream}", delta),
                                  **_call_options(run_agent_task, session_key=task.session_key))
             text, receipt = run.get("output", ""), run
+            model = run.get("reported_model") or run.get("model") or model
+            source = "cli"
             cancel.stream.check()
             if not run.get("ok"):
                 raise RuntimeError(run.get("stderr") or text[:400] or "CLI 执行失败")
         else:
             if task.needs_write:
                 user += "\n当前模型只生成文本，提供可审查的补丁或步骤草案，明确工作区文件未改动。"
-            text, receipt, _, model = _chat(_WORKER_SYSTEM, user, cancel, provider=task.provider,
-                                            model=model, session_key=task.session_key,
-                                            max_tokens=4096, heartbeat=heartbeat)
+            text, receipt, runtime, model = _chat(_WORKER_SYSTEM, user, cancel, provider=task.provider,
+                                                  model=model, session_key=task.session_key,
+                                                  max_tokens=4096, heartbeat=heartbeat)
+            source = receipt.get("execution_source", "unknown")
         if not text.strip():
             raise RuntimeError("模型未返回交付内容")
         status = "ok"
     finally:
         tokens = _record_usage("superagent_worker", task.provider, model, task.project_id, task.kind, receipt,
                                _WORKER_SYSTEM, user, text, started, "cancelled" if cancel.is_set() else status)
-    return WorkerRunOutput(text.splitlines()[0][:300], text, tokens_used=tokens, model_name=model)
+    return WorkerRunOutput(text.splitlines()[0][:300], text, tokens_used=tokens, model_name=model,
+                           actual_provider=runtime, execution_source=source)
 
 
 @dataclass
@@ -675,7 +746,7 @@ class SuperAgentKernel:
     def _plan(self, text: str, project_id: str, auto_split: bool) -> tuple[list[dict], str]:
         if not auto_split:
             return _rule_plan(text), "rules"
-        if not self._planner_slot.acquire(blocking=False):
+        if foreground_projects.busy(project_id) or not self._planner_slot.acquire(blocking=False):
             return _rule_plan(text), "rules_fallback"
         cancel, done = _Cancellation(), Event()
         result = []
@@ -803,7 +874,7 @@ class SuperAgentKernel:
 
     def _queue(self, db, task, now, *, discard_workspace=False, **changes):
         fields = dict(status="queued", started_ts=None, last_heartbeat_ts=None, finished_ts=None,
-                      progress_pct=0, current_step="已排队", error_message="", updated_at=now)
+                      progress_pct=0, current_step="已排队", error_message="", pause_reason="", updated_at=now)
         if discard_workspace:
             fields.update(self._detach_workspace(task))
             fields["workspace_reclaimed"] = 0
@@ -874,6 +945,13 @@ class SuperAgentKernel:
                 previous = self.store._task(db, task_id)
                 if previous["status"] != "queued":
                     return None
+                if foreground_projects.busy(previous["project_id"]):
+                    if previous["pause_reason"] != _FOREGROUND_PAUSE:
+                        self.store._update(
+                            db, "worker_tasks", "task_id", task_id, pause_reason=_FOREGROUND_PAUSE,
+                            current_step="等待同课题前台会话", updated_at=time.time(),
+                        )
+                    return None
                 run_id = _id()
                 path = previous["workspace_path"]
                 if not path:
@@ -882,14 +960,29 @@ class SuperAgentKernel:
                 now = time.time()
                 self.store._update(db, "worker_tasks", "task_id", task_id, status="running", run_id=run_id,
                                    workspace_path=path, workspace_reclaimed=0, started_ts=now, last_heartbeat_ts=now,
-                                   current_step="准备隔离工作区", updated_at=now)
+                                   current_step="准备隔离工作区", pause_reason="", updated_at=now)
                 row = self.store._task(db, task_id)
+                self.store._insert(db, "worker_run_receipts", run_id=run_id, task_id=task_id,
+                                   attempt=row["attempt"], requested_provider=row["provider"],
+                                   requested_model=redact_relay_secrets(row["model_name"]), started_ts=now)
                 messages = tuple(dict(message) for message in db.execute(
                     "SELECT * FROM task_messages WHERE task_id = ? AND role = 'user' AND msg_id > ? ORDER BY msg_id",
                     (task_id, row["input_cursor"])))
             execution = WorkerExecution(task_id, run_id, _Workspace.from_row(row))
             self._live[run_id] = execution
         return execution, row, messages
+
+    def _finish_run(self, db, task, now, status, *, error_kind="", reason="", output=None):
+        values = dict(status=status, finished_ts=now, error_kind=error_kind, reason=reason)
+        if output is not None:
+            source = output.execution_source
+            values.update(actual_provider=redact_relay_secrets(output.actual_provider),
+                          actual_model=redact_relay_secrets(output.model_name),
+                          source=source if source in {"api", "loopback", "cli"} else "unknown")
+        # A late completion from a cancelled or replaced worker cannot rewrite its receipt.
+        assignments = ", ".join(f"{key} = ?" for key in values)
+        db.execute(f"UPDATE worker_run_receipts SET {assignments} WHERE run_id = ? AND status = 'running'",
+                   (*values.values(), task["run_id"]))
 
     def _workspace_state(self, execution: WorkerExecution, *, notice: str = "") -> None:
         with self.store._write() as db:
@@ -962,6 +1055,8 @@ class SuperAgentKernel:
             approval = task.requires_approval or bool(output.diff_text)
             if not approval:
                 output = replace(output, artifacts=self._archive(row, output.artifacts))
+                if not task.needs_write:
+                    self._checkpoint_delivery(execution, row, output, cursor)
             state = self._complete(execution, output, cursor, approval)
         except Exception as exc:
             if not cancel.is_set():
@@ -1006,7 +1101,8 @@ class SuperAgentKernel:
             artifacts.append(str(path))
         return WorkerRunOutput(summary, markdown, redact_relay_secrets(diff)[:_MAX_DIFF],
                                list(dict.fromkeys(artifacts)), max(0, int(output.tokens_used)),
-                               multi_option._text(output.model_name)[:160])
+                               multi_option._text(output.model_name)[:160],
+                               multi_option._text(output.actual_provider)[:80], output.execution_source)
 
     def _archive(self, row, artifacts: list[str]) -> list[str]:
         if not artifacts:
@@ -1030,6 +1126,35 @@ class SuperAgentKernel:
             archived.append(str(target))
         return archived
 
+    def _delivery_hashes(self, row, artifacts: list[str]) -> dict[str, str]:
+        destination = self._root / "artifacts" / row["task_id"] / row["run_id"]
+        checksums = {}
+        for item in artifacts:
+            file = _artifact(destination, item)
+            if file is None:
+                raise OSError("已归档产物缺失或超出任务目录")
+            digest = hashlib.sha256()
+            with file.open("rb") as stream:
+                for block in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(block)
+            checksums[item] = digest.hexdigest()
+        return checksums
+
+    def _checkpoint_delivery(self, execution, row, output, cursor):
+        hashes = self._delivery_hashes(row, output.artifacts)
+        with self._lock, self.store._write() as db:
+            if not execution.owns(self.store._task(db, execution.task_id)):
+                return
+            self.store._insert(db, "worker_delivery_checkpoints", run_id=execution.run_id, input_cursor=cursor,
+                               output_json=_json(asdict(output)), artifact_hashes_json=_json(hashes))
+
+    def _restore_delivery(self, task, checkpoint):
+        output = WorkerRunOutput(**json.loads(checkpoint["output_json"]))
+        if (task["needs_write"] or task["requires_approval"] or output.diff_text
+                or self._delivery_hashes(task, output.artifacts) != json.loads(checkpoint["artifact_hashes_json"])):
+            raise ValueError("归档内容或审批范围与保存的交付检查点不一致")
+        return output
+
     def _new_approval(self, db, row, now, *, risk, reason, summary, diff="", artifacts="[]", tokens=0):
         return self.store._insert(db, "approval_items", approval_id=_id(), task_id=row["task_id"],
                                   thread_id=row["thread_id"], title=row["title"], risk_level=risk, reason=reason,
@@ -1041,7 +1166,7 @@ class SuperAgentKernel:
         return db.execute("SELECT 1 FROM task_messages WHERE task_id = ? AND msg_id > ? AND role = 'user' LIMIT 1",
                           (task_id, cursor)).fetchone() is not None
 
-    def _complete(self, execution, output, cursor, approval):
+    def _complete(self, execution, output, cursor, approval, *, recovered_delivery=False):
         task_id = execution.task_id
         with self._lock:
             with self.store._write() as db:
@@ -1049,6 +1174,10 @@ class SuperAgentKernel:
                 if not execution.owns(task):
                     return None
                 now = time.time()
+                self._finish_run(db, task, now, "completed", output=output)
+                db.execute("DELETE FROM worker_delivery_checkpoints WHERE run_id = ?", (execution.run_id,))
+                if recovered_delivery:
+                    self._message(db, task, "watchdog", "已核对上次保存的交付物并完成登记。", now)
                 status = "waiting_approval" if approval else "completed"
                 artifacts = _json(output.artifacts)
                 values = dict(model_name=output.model_name or task["model_name"], result_summary=output.summary,
@@ -1102,8 +1231,20 @@ class SuperAgentKernel:
                 router = None
         return governor, router
 
-    def _load_relay_state(self) -> tuple[list[str], set[str]]:
-        """读取已配置接力链（限定在 SuperAgent 支持的 PROVIDERS 内）以及熔断/耗尽集合。"""
+    @staticmethod
+    def _default_provider_order() -> tuple[str, ...]:
+        from app.backend.config import config
+        from app.backend.llm_runtime import LLMTarget
+
+        settings = config.llm
+        if settings.provider.strip().lower() in _API_PROVIDERS:
+            target = LLMTarget.from_settings(settings)
+            if not target.reason:
+                return (target.provider, *_DEFAULT_PROVIDER_ORDER)
+        return _DEFAULT_PROVIDER_ORDER
+
+    def _load_relay_state(self, providers: tuple[str, ...]) -> tuple[list[str], set[str]]:
+        """读取当前可配置的接力顺序与已耗尽或熔断的提供方。"""
         governor, router = self._relay_control_plane()
         configured_chain: list[str] = []
         blocked: set[str] = set()
@@ -1111,7 +1252,7 @@ class SuperAgentKernel:
         try:
             chain, quotas = governor.load_relay_settings()
             configured_chain = [
-                entry["provider"] for entry in chain if entry.get("provider") in PROVIDERS
+                entry["provider"] for entry in chain if entry.get("provider") in providers
             ]
             for quota in quotas:
                 if quota.provider in PROVIDERS and not quota.reset_due(now) and quota.remaining_tokens == 0:
@@ -1129,8 +1270,9 @@ class SuperAgentKernel:
 
     def _initial_provider(self) -> str:
         """为新派发任务挑选首个未熔断的提供方（优先接力链，未配置时回落默认顺序）。"""
-        configured_chain, blocked = self._load_relay_state()
-        order = configured_chain if configured_chain else list(PROVIDERS)
+        default_order = self._default_provider_order()
+        configured_chain, blocked = self._load_relay_state(default_order)
+        order = configured_chain or default_order
         for candidate in order:
             if candidate not in blocked:
                 return candidate
@@ -1141,7 +1283,8 @@ class SuperAgentKernel:
         if task["attempt"] >= task["max_recoveries"]:
             return None
         current = task["provider"]
-        configured_chain, blocked = self._load_relay_state()
+        default_order = self._default_provider_order()
+        configured_chain, blocked = self._load_relay_state(default_order)
         if configured_chain:
             if current in configured_chain:
                 if task["attempt"] == 0 and current != configured_chain[0]:
@@ -1152,8 +1295,7 @@ class SuperAgentKernel:
                 candidates = [p for p in configured_chain if p != current]
         else:
             candidates = (
-                list(PROVIDERS[PROVIDERS.index(current) + 1:])
-                if current in PROVIDERS else list(PROVIDERS)
+                default_order[default_order.index(current) + 1:] if current in default_order else default_order
             )
 
         candidates = [p for p in candidates if p not in blocked and p != current]
@@ -1162,7 +1304,7 @@ class SuperAgentKernel:
 
             candidates = [
                 candidate for candidate in candidates
-                if candidate == "ollama" or find_agent_binary(candidate)
+                if candidate == "ollama" or candidate in _API_PROVIDERS or find_agent_binary(candidate)
             ]
         return next(iter(candidates), None)
 
@@ -1181,6 +1323,12 @@ class SuperAgentKernel:
                 if not execution.owns(task):
                     return None
                 now = time.time()
+                error_kind = fault["error_kind"] if fault else "execution_failed"
+                if isinstance(exc, ConnectionError) and error_kind == "transient":
+                    error_kind = "connection_failed"
+                timed_out = calling_provider and isinstance(exc, TimeoutError)
+                if not timed_out:
+                    self._finish_run(db, task, now, "failed", error_kind=error_kind, reason=error)
                 if fault and fault.get("trip_circuit"):
                     _, router = self._relay_control_plane()
                     if router is not None:
@@ -1189,7 +1337,7 @@ class SuperAgentKernel:
                                 task["provider"],
                                 reason=fault.get("error_kind", "quota_exhausted"),
                             )
-                if calling_provider and isinstance(exc, TimeoutError):
+                if timed_out:
                     outcome = self._watchdog_fault(db, task, now, "timeout_detected", error)
                     status = "queued" if outcome["action"] == "auto_recovered" else "needs_attention"
                 elif fault and fault["failover"] and (provider := self._next_provider(task, skip_unavailable=True)):
@@ -1264,7 +1412,9 @@ class SuperAgentKernel:
                     return self.store._task_view(task)
                 now = time.time()
                 self.store._update(db, "worker_tasks", "task_id", task_id, status="cancelled", finished_ts=now,
-                                   current_step="已取消", updated_at=now)
+                                   current_step="已取消", pause_reason="", updated_at=now)
+                self._finish_run(db, task, now, "cancelled")
+                db.execute("DELETE FROM worker_delivery_checkpoints WHERE run_id = ?", (task["run_id"],))
                 self.store._update(db, "thread_subscriptions", "thread_id", task["thread_id"], active=0, updated_at=now)
                 self._resolve_pending(db, task_id, "rejected", "任务已取消", now)
                 self._message(db, task, "router", "任务已取消。", now)
@@ -1345,6 +1495,7 @@ class SuperAgentKernel:
                 self._pool.submit(self._reclaim, task["task_id"], _Workspace.from_row(task))
 
     def _watchdog_fault(self, db, task, now, detection, detail) -> dict:
+        self._finish_run(db, task, now, "interrupted", error_kind=detection, reason=detail)
         self._watchdog_log(db, task, detection, now, detail)
         provider = self._next_provider(task)
         if provider:
@@ -1373,8 +1524,17 @@ class SuperAgentKernel:
             raise ValueError("巡检时间须为有限的 Unix 秒数")
         actions = []
         retired = []
+        ready = []
         with self._lock:
             with self.store._write() as db:
+                paused = self.store._rows(db, "worker_tasks", status="queued", pause_reason=_FOREGROUND_PAUSE)
+                for task in paused:
+                    if foreground_projects.busy(task["project_id"]):
+                        continue
+                    task_id = task["task_id"]
+                    self.store._update(db, "worker_tasks", "task_id", task_id, pause_reason="",
+                                       current_step="已排队", updated_at=now)
+                    ready.append(task_id)
                 running = self.store._rows(db, "worker_tasks", status="running")
                 for task in running:
                     started = task["started_ts"] if task["started_ts"] is not None else task["updated_at"]
@@ -1395,21 +1555,48 @@ class SuperAgentKernel:
                     self._retire_replaced(task)
                 if action["action"] == "auto_recovered":
                     self._submit(task["task_id"])
+            for task_id in ready:
+                self._submit(task_id)
             self._last_sweep_ts = now
         return {"checked": len(running), "actions": actions, "last_sweep_ts": now}
 
+    def _recover_unknown_run(self, db, task, detail):
+        now = time.time()
+        self._finish_run(db, task, now, "interrupted", error_kind="crash_recovered", reason=detail)
+        self._escalate(db, task, now, detail, discard_workspace=False)
+        self._watchdog_log(db, task, "crash_recovered", now, detail)
+
     def recover_orphaned_tasks(self) -> int:
-        with self._lock, self.store._write() as db:
-            rows = self.store._rows(db, "worker_tasks", status="running")
+        with self._lock:
+            staged = []
             recovered = 0
-            for task in rows:
-                if task["run_id"] in self._live:
+            with self.store._write() as db:
+                for task in self.store._rows(db, "worker_tasks", status="running"):
+                    if task["run_id"] in self._live:
+                        continue
+                    checkpoint = db.execute(
+                        "SELECT * FROM worker_delivery_checkpoints WHERE run_id = ?", (task["run_id"],),
+                    ).fetchone()
+                    if checkpoint is None:
+                        self._recover_unknown_run(db, task, "后端重启，上一轮 Worker 结果未知。")
+                    else:
+                        staged.append((task, checkpoint))
+                    recovered += 1
+            for task, checkpoint in staged:
+                try:
+                    output = self._restore_delivery(task, checkpoint)
+                except (OSError, TypeError, ValueError):
+                    with self.store._write() as db:
+                        self._recover_unknown_run(db, task, "后端重启，保存的交付物无法核对，请人工检查。")
+                        db.execute("DELETE FROM worker_delivery_checkpoints WHERE run_id = ?", (task["run_id"],))
                     continue
-                now = time.time()
-                detail = "后端重启，上一轮 Worker 结果未知。"
-                self._escalate(db, task, now, detail, discard_workspace=False)
-                self._watchdog_log(db, task, "crash_recovered", now, detail)
-                recovered += 1
+                workspace = _Workspace.from_row(task)
+                execution = WorkerExecution(task["task_id"], task["run_id"], workspace)
+                state = self._complete(
+                    execution, output, checkpoint["input_cursor"], approval=False, recovered_delivery=True,
+                )
+                if state == "completed":
+                    self._reclaim(task["task_id"], workspace)
             return recovered
 
     def start_watchdog(self, interval_s: float = 15.0) -> None:

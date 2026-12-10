@@ -419,9 +419,12 @@ export async function bootstrapDaemon(
     if (!ripgrep.writable) {
       return { failure: `ripgrep cannot be installed on ${config.host}, because ${posix.dirname(ripgrep.path)} admits no new file` }
     }
+    let registryEnd = config.npmRegistry.length
+    while (registryEnd > 0 && config.npmRegistry.charAt(registryEnd - 1) === '/') registryEnd--
+    const registry = config.npmRegistry.slice(0, registryEnd)
     const download: RipgrepDownload = {
       ...build,
-      url: `${config.npmRegistry.replace(/\/+$/, '')}/@vscode/ripgrep-${target}/-/ripgrep-${target}-${pinned.version}.tgz`,
+      url: `${registry}/@vscode/ripgrep-${target}/-/ripgrep-${target}-${pinned.version}.tgz`,
       maxBytes: RIPGREP_TARBALL_MAX_BYTES, timeoutMs: config.downloadTimeoutMs, stallTimeoutMs: config.downloadStallTimeoutMs,
     }
     // Every step stops when the budget runs out, which ends the installation without failing the connection.

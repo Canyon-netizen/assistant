@@ -82,7 +82,7 @@ export function ContextMeter({ useProjection, t, Portal }: ContextMeterProps) {
     .split(READING_SLOT)
     .map(part => part.trim())
 
-  // The bar's overall length stays the provider-exact percent; the heuristic
+  // The bar's overall length follows the displayed occupancy; the heuristic
   // breakdown only proportions its colored parts. A zero-width part is dropped
   // instead of rendered: `.segment`'s min-width keeps a hairline part visible,
   // which at 0% occupancy would draw a filled bar over an empty context.
@@ -150,17 +150,20 @@ export function ContextMeter({ useProjection, t, Portal }: ContextMeterProps) {
             ))}
           </div>
           {breakdown !== undefined && (
-            <dl className={css.rows}>
-              {ROWS.map(row => (
-                <div key={row.key} className={css.row}>
-                  <dt>
-                    <span className={`${css.swatch} ${row.color}`} aria-hidden />
-                    {t(row.label)}
-                  </dt>
-                  <dd>{`~${formatTokens(breakdown[row.key], t)}`}</dd>
-                </div>
-              ))}
-            </dl>
+            <>
+              <div className={css.headline}>{t('context.breakdownEstimate')}</div>
+              <dl className={css.rows} aria-label={t('context.breakdownEstimate')}>
+                {ROWS.map(row => (
+                  <div key={row.key} className={css.row}>
+                    <dt>
+                      <span className={`${css.swatch} ${row.color}`} aria-hidden />
+                      {t(row.label)}
+                    </dt>
+                    <dd>{`~${formatTokens(breakdown[row.key], t)}`}</dd>
+                  </div>
+                ))}
+              </dl>
+            </>
           )}
         </div>
       </Portal>}

@@ -1,6 +1,6 @@
 /** Read plugin display text and icons through exported resources without evaluating plugin code. */
 
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { dirname, extname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ModuleLoader } from '@deepseek-ai/cordis-plugin-loader'
@@ -46,12 +46,24 @@ function iconOf(
   const mediaType = ICON_MEDIA_TYPES.get(extname(target).toLowerCase())
   if (mediaType === undefined) throw new Error(`${label}: icon must be SVG, PNG, JPEG, or WebP`)
   const file = realModuleFile(target)
-  const stat = statSync(file)
-  if (!stat.isFile()) throw new Error(`${label}: icon must be a regular file`)
-  if (stat.size > MAX_ICON_BYTES) throw new Error(`${label}: icon exceeds 256 KiB`)
-  const bytes = readFileSync(file)
-  if (bytes.length > MAX_ICON_BYTES) throw new Error(`${label}: icon exceeds 256 KiB`)
-  return `data:${mediaType};base64,${bytes.toString('base64')}`
+  const descriptor = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const info = fstatSync(descriptor)
+    if (!info.isFile()) throw new Error(`${label}: icon must be a regular file`)
+    if (info.size > MAX_ICON_BYTES) throw new Error(`${label}: icon exceeds 256 KiB`)
+    const bytes = Buffer.alloc(info.size + 1)
+    let length = 0
+    while (length < bytes.length) {
+      const read = readSync(descriptor, bytes, length, bytes.length - length, null)
+      if (read === 0) break
+      length += read
+    }
+    if (length > MAX_ICON_BYTES) throw new Error(`${label}: icon exceeds 256 KiB`)
+    if (length !== info.size) throw new Error(`${label}: icon changed while it was read`)
+    return `data:${mediaType};base64,${bytes.subarray(0, length).toString('base64')}`
+  } finally {
+    closeSync(descriptor)
+  }
 }
 
 /** Require an ancestor of the real file whose package.json names the owning package. */

@@ -117,6 +117,7 @@ export function createElectronBuilderConfig(
     appId,
     protocols: [{ name: 'Nexus', schemes: ['nexus', 'dsh'] }],
     extraMetadata: {
+      author: { name: 'Nexus' },
       dshDesktopAppId: appId,
       dshDesktopUpdateChannel: update?.channel ?? resolveDesktopUpdateChannel(env),
       ...(policy === undefined ? {} : { dshMandatoryUpdatePolicy: policy }),

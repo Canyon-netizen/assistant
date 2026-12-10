@@ -34,6 +34,7 @@ from __future__ import annotations
 
 from core.academic_prompts import build_research_assistant_identity_prompt
 from core.cli_agents import CLIAgentClient
+from core import foreground_projects
 from core.generation_provenance import GenerationTrace
 from core.research_harness import research_harness_enabled, run_research_harness_stream
 
@@ -4731,13 +4732,11 @@ def send_message(
             "compaction": (result.get("session") or {}).get("compaction"),
             "elapsed_ms": int((time.time() - t0) * 1000),
         }
-    from app.backend.skill_chat import AssetError, chat_skill
+    from app.backend.skill_chat import AssetError, chat_skill, public_skill_error
     try:
         selected_skill = chat_skill(message)
-    except AssetError as exc:
-        return {"session": None, "reply": "", "error": str(exc), "sources": [], "elapsed_ms": 0}
-    except OSError:
-        return {"session": None, "reply": "", "error": "无法读取技能文件，请在能力中心检查", "sources": [], "elapsed_ms": 0}
+    except (AssetError, OSError) as exc:
+        return {"session": None, "reply": "", "error": public_skill_error(exc), "sources": [], "elapsed_ms": 0}
     question = selected_skill.question if selected_skill else message
 
     session = store.append_message(session_id, role="user", content=message)
@@ -4847,13 +4846,13 @@ def edit_and_regenerate(
     new_text = str(new_content or "").strip()
     if not new_text:
         return {"session": None, "reply": "", "error": "内容不能为空", "elapsed_ms": 0}
-    from app.backend.skill_chat import AssetError, chat_skill
+    from app.backend.skill_chat import AssetError, chat_skill, public_skill_error
     try:
         selected_skill = chat_skill(new_text)
     except AssetError as exc:
-        return {"session": None, "reply": "", "error": str(exc), "elapsed_ms": 0}
-    except OSError:
-        return {"session": None, "reply": "", "error": "无法读取技能文件，请在能力中心检查", "sources": [], "elapsed_ms": 0}
+        return {"session": None, "reply": "", "error": public_skill_error(exc), "elapsed_ms": 0}
+    except OSError as exc:
+        return {"session": None, "reply": "", "error": public_skill_error(exc), "sources": [], "elapsed_ms": 0}
     question = selected_skill.question if selected_skill else new_text
 
     # 改内容 + 丢掉这条之后的全部消息（编辑即分叉，旧回复不再成立）
@@ -5420,14 +5419,11 @@ async def stream_chat_response(
         yield _sse({"type": "error", "error": "会话写入失败"})
         return
 
-    from app.backend.skill_chat import AssetError, chat_skill
+    from app.backend.skill_chat import AssetError, chat_skill, public_skill_error
     try:
         selected_skill = await asyncio.to_thread(chat_skill, message) if message.lstrip().startswith("/skill") else None
-    except AssetError as exc:
-        yield _sse({"type": "error", "error": str(exc)})
-        return
-    except OSError:
-        yield _sse({"type": "error", "error": "无法读取技能文件，请在能力中心检查"})
+    except (AssetError, OSError) as exc:
+        yield _sse({"type": "error", "error": public_skill_error(exc)})
         return
     question = selected_skill.question if selected_skill else message
     yield _sse({"type": "start", "session_id": session_id})
@@ -6550,6 +6546,31 @@ def resolve_context_limit(probed: Optional[int], configured: int,
 # ────────────────────────── FastAPI 路由 ──────────────────────────
 
 
+def _foreground_project(session_id: str) -> str:
+    try:
+        session = get_store().load(session_id) or {}
+    except (OSError, ValueError, TypeError):
+        return ""
+    binding = session.get("research_project")
+    project_id = binding.get("id") if isinstance(binding, dict) else None
+    return project_id if isinstance(project_id, str) and re.fullmatch(r"[a-f0-9]{32}", project_id) else ""
+
+
+def _foreground_reply(reply, session_id, *args, **kwargs):
+    with foreground_projects.turn(_foreground_project(session_id)):
+        return reply(session_id, *args, **kwargs)
+
+
+async def _foreground_stream(session_id, stream):
+    from contextlib import aclosing
+
+    project_id = await asyncio.to_thread(_foreground_project, session_id)
+    with foreground_projects.turn(project_id):
+        async with aclosing(stream):
+            async for event in stream:
+                yield event
+
+
 def register_chat_routes(app) -> None:
     """注册对话端点。
 
@@ -6585,8 +6606,8 @@ def register_chat_routes(app) -> None:
         #   变成思考档（resolve_reasoning 收到 True 会走旧布尔兼容分支）。
         #   档位名交给 resolve_reasoning 归一，它同时吃字符串/布尔/None。
         thinking = body.get("thinking")
-        result = await asyncio.to_thread(send_message, session_id, message, temperature=temperature,
-                              thinking=thinking)
+        result = await asyncio.to_thread(_foreground_reply, send_message, session_id, message,
+                                         temperature=temperature, thinking=thinking)
 
         if result["session"] is None:
             return {"status": "error", "error": result["error"]}
@@ -6686,10 +6707,10 @@ def register_chat_routes(app) -> None:
 
         permission_mode = body.get("permission_mode")
         return StreamingResponse(
-            stream_chat_response(session_id, message, temperature, web_search,
-                                 thinking, paper_id, section,
-                                 bool(body.get("ccf_only")), retry=retry,
-                                 permission_mode=permission_mode),
+            _foreground_stream(session_id, stream_chat_response(
+                session_id, message, temperature, web_search, thinking, paper_id, section,
+                bool(body.get("ccf_only")), retry=retry, permission_mode=permission_mode,
+            )),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",
@@ -6849,7 +6870,7 @@ def register_chat_routes(app) -> None:
         # A-039-2：外部 HTTP 并发闸门实测确认阻塞。旧心跳在同步调用
         # 之后才首次运行，其计时起点不包含阻塞，不能用来否认此问题。
         # 同步会话事务保持原样，锁等待与模型生成均在工作线程中执行。
-        result = await asyncio.to_thread(edit_and_regenerate,
+        result = await asyncio.to_thread(_foreground_reply, edit_and_regenerate,
             session_id,
             index,
             str(body.get("content") or ""),

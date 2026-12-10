@@ -368,6 +368,35 @@ describe('contextPressure session projection', () => {
     expect(ctx.tokenMeter.contextPressure(session)).toEqual({})
   })
 
+  it('replays Codex usage with the reported window, and leaves historical counters out of totals', async () => {
+    const { ctx, session } = await harness()
+    const provider = 'codex-cli'
+    const model = 'gpt-6.2-sol'
+    startStep(session, 1, 1)
+    session.append('request/context', { provider, model, contextWindow: 272_000 })
+    usageChunk(session, { inputTokens: 48_074, cacheReadTokens: 187_776, outputTokens: 2_011 }, 1, 1)
+    expect(pressure(ctx, session)).toEqual({})
+    expect(projected(ctx, session)).toEqual({ ...ZERO, incomplete: true })
+    session.append('step/end', { turn: 1, step: 1 })
+
+    startStep(session, 2, 1)
+    session.append('request/context', { provider, model })
+    usageChunk(session, {
+      inputTokens: 20_000, cacheReadTokens: 45_000, outputTokens: 1_200,
+      context: { inputTokens: 34_500, totalTokens: 35_500, contextWindow: 475_000 },
+    }, 2, 1)
+    expect(pressure(ctx, session)).toEqual({
+      pressureTokens: 34_500, projectedTokens: 34_500, contextWindow: 475_000,
+    })
+    expect(projected(ctx, session)).toEqual({
+      ...ZERO, uncachedInputTokens: 20_000, cacheReadTokens: 45_000, outputTokens: 1_200, incomplete: true,
+    })
+    session.append('request/context', { provider, model: 'gpt-6.2-astra' })
+    expect(pressure(ctx, session)).toEqual({})
+    usageChunk(session, { inputTokens: 40_000, outputTokens: 100, context: null }, 2, 1)
+    expect(pressure(ctx, session)).toEqual({})
+  })
+
   it('does not synthesize zero pressure before a provider usage sample', async () => {
     const { ctx, session } = await harness()
     startStep(session, 1, 1)
@@ -451,7 +480,7 @@ describe('contextPressure session projection', () => {
     const checkpoint = JSON.parse(JSON.stringify(
       ctx.sessionProjections.checkpoint(session),
     )) as ReturnType<typeof ctx.sessionProjections.checkpoint>
-    expect(checkpoint.contextPressure?.ver).toBe(6)
+    expect(checkpoint.contextPressure?.ver).toBe(7)
 
     await meterFiber.dispose()
     expect(ctx.sessionProjections.snapshot(session).values).not.toHaveProperty('contextPressure')

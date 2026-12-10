@@ -380,24 +380,87 @@ interface SuspendedCodexTurn {
   readonly deferred: JsonRpcMessage[]
   blockIndex: number
   lastActivityAt: number
+  reportedTotal?: CodexTokenCounts
 }
 
-function parseTokenUsage(payload: unknown): TokenUsage | undefined {
+interface CodexTokenCounts {
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+  reasoning: number
+}
+
+interface CodexUsageSample {
+  total?: CodexTokenCounts
+  last?: CodexTokenCounts
+  contextWindow?: number
+}
+
+function tokenCount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
+
+function parseCounts(value: unknown): CodexTokenCounts | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const counts = value as Record<string, unknown>
+  const prompt = tokenCount(counts.inputTokens)
+  const output = tokenCount(counts.outputTokens)
+  if (prompt === undefined || output === undefined || !Number.isSafeInteger(prompt + output)) return undefined
+  const cacheRead = tokenCount(counts.cachedInputTokens) ?? 0
+  const cacheWrite = tokenCount(counts.cacheWriteInputTokens) ?? 0
+  const reasoning = tokenCount(counts.reasoningOutputTokens) ?? 0
+  if (cacheRead + cacheWrite > prompt || reasoning > output) return undefined
+  return { input: prompt - cacheRead - cacheWrite, output, cacheRead, cacheWrite, reasoning }
+}
+
+function parseTokenUsage(payload: unknown): CodexUsageSample | undefined {
   if (!payload || typeof payload !== 'object') return undefined
-  const stats = payload as { total?: Record<string, unknown>; last?: Record<string, unknown> }
-  const counts = stats.total ?? stats.last
-  if (!counts || typeof counts !== 'object') return undefined
-  const rawInput = typeof counts.inputTokens === 'number' ? counts.inputTokens : 0
-  const cached = typeof counts.cachedInputTokens === 'number' ? counts.cachedInputTokens : 0
-  const outputTokens = typeof counts.outputTokens === 'number' ? counts.outputTokens : 0
-  const reasoningTokens = typeof counts.reasoningOutputTokens === 'number' ? counts.reasoningOutputTokens : 0
-  const totalTokens = typeof counts.totalTokens === 'number' ? counts.totalTokens : rawInput + outputTokens
+  const stats = payload as Record<string, unknown>
+  const total = parseCounts(stats.total)
+  const last = parseCounts(stats.last)
+  if (total === undefined && last === undefined) return undefined
+  const contextWindow = tokenCount(stats.modelContextWindow)
   return {
-    inputTokens: Math.max(0, rawInput - cached),
-    outputTokens,
-    totalTokens,
-    ...(cached > 0 ? { cacheReadTokens: cached } : {}),
-    ...(reasoningTokens > 0 ? { reasoningTokens } : {}),
+    ...total === undefined ? {} : { total },
+    ...last === undefined ? {} : { last },
+    ...contextWindow ? { contextWindow } : {},
+  }
+}
+
+function promptTokens(counts: CodexTokenCounts): number {
+  return counts.input + counts.cacheRead + counts.cacheWrite
+}
+
+/** Account for the unseen suffix of this thread when its stream yields to Nexus. */
+function usageSinceLastStep(turn: SuspendedCodexTurn, sample: CodexUsageSample | undefined): TokenUsage | undefined {
+  if (sample === undefined) return undefined
+  const counts = sample.total ?? sample.last
+  if (counts === undefined) return undefined
+  const previous = sample.total === undefined ? undefined : turn.reportedTotal
+  const delta = {
+    input: counts.input - (previous?.input ?? 0),
+    output: counts.output - (previous?.output ?? 0),
+    cacheRead: counts.cacheRead - (previous?.cacheRead ?? 0),
+    cacheWrite: counts.cacheWrite - (previous?.cacheWrite ?? 0),
+    reasoning: counts.reasoning - (previous?.reasoning ?? 0),
+  }
+  if (Object.values(delta).some(count => count < 0) || delta.reasoning > delta.output) return undefined
+  if (previous !== undefined && promptTokens(delta) + delta.output === 0) return undefined
+  if (sample.total !== undefined) turn.reportedTotal = sample.total
+  const context = sample.last === undefined ? null : {
+    inputTokens: promptTokens(sample.last),
+    totalTokens: promptTokens(sample.last) + sample.last.output,
+    ...sample.contextWindow === undefined ? {} : { contextWindow: sample.contextWindow },
+  }
+  return {
+    inputTokens: delta.input,
+    outputTokens: delta.output,
+    totalTokens: promptTokens(delta) + delta.output,
+    cacheReadTokens: delta.cacheRead,
+    cacheWriteTokens: delta.cacheWrite,
+    reasoningTokens: delta.reasoning,
+    context,
   }
 }
 
@@ -548,7 +611,7 @@ export class CodexLiveSessionManager {
     let openIndex = -1
     let openText = ''
     let emittedText = false
-    let latestUsage: TokenUsage | undefined
+    let latestUsage: CodexUsageSample | undefined
     let suspended = false
 
     const closeOpenBlock = (): StreamChunk | null => {
@@ -616,7 +679,8 @@ export class CodexLiveSessionManager {
             this.pendingByCallId.set(callId, turn)
             turn.lastActivityAt = Date.now()
             suspended = true
-            if (latestUsage) yield { type: 'usage', usage: latestUsage }
+            const usage = usageSinceLastStep(turn, latestUsage)
+            if (usage !== undefined) yield { type: 'usage', usage }
             yield { type: 'finish', reason: { kind: 'tool-calls' } }
             return
           }
@@ -658,7 +722,10 @@ export class CodexLiveSessionManager {
         }
 
         if (method === 'thread/tokenUsage/updated') {
-          latestUsage = parseTokenUsage(params.tokenUsage) ?? latestUsage
+          if ((params.threadId === undefined || params.threadId === turn.threadId)
+            && (params.turnId === undefined || params.turnId === turn.turnId)) {
+            latestUsage = parseTokenUsage(params.tokenUsage) ?? latestUsage
+          }
           continue
         }
 
@@ -699,7 +766,8 @@ export class CodexLiveSessionManager {
           }
           const closed = closeOpenBlock()
           if (closed) yield closed
-          if (latestUsage) yield { type: 'usage', usage: latestUsage }
+          const usage = usageSinceLastStep(turn, latestUsage)
+          if (usage !== undefined) yield { type: 'usage', usage }
           yield { type: 'finish', reason: { kind: 'stop' } }
           return
         }

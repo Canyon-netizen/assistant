@@ -134,14 +134,14 @@ def ordered_model_results(
 
 
 def model_object(caller: Caller, name: str, system: str, payload: dict, max_tokens: int,
-                 *, retry_invalid_json: bool = True) -> dict:
+                 *, retry_invalid_json: bool = True, **call_options) -> dict:
     """调用共享模型并只接受完整的 JSON 对象。"""
     prompt = json.dumps(payload, ensure_ascii=False)
     attempts = 2 if retry_invalid_json else 1
     for attempt in range(attempts):
         try:
             result = caller.call(name, system, prompt, max_tokens=max_tokens,
-                                 temperature=0.2 if attempt else 0)
+                                 temperature=0.2 if attempt else 0, **call_options)
         except BudgetExceeded as exc:
             raise ModelUnavailable("模型调用已超过本次预算") from exc
         except Exception as exc:

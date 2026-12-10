@@ -503,7 +503,7 @@ def test_daily_blog_check_handles_timeout(monkeypatch, caplog):
         await asyncio.wait_for(work, timeout=0)
 
     monkeypatch.setattr(proactive_scheduler, "_last_daily_blog_scan_ts", None)
-    monkeypatch.setattr(proactive_scheduler, "asyncio", SimpleNamespace(wait_for=expire, to_thread=asyncio.to_thread))
+    monkeypatch.setattr(proactive_scheduler, "_wait_for_worker", expire)
     asyncio.run(proactive_scheduler._maybe_run_daily_blogs())
     assert deadlines == [45.0]
     assert "定时博客扫描失败: TimeoutError" in caplog.text

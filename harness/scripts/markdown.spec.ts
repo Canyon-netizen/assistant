@@ -1,7 +1,7 @@
 /** Regression coverage for reusing one parse across the Markdown gate helpers. */
 
 import { describe, expect, it } from 'vitest'
-import { markdownHeadingLines, markdownProseLines, parseMarkdown } from './markdown.ts'
+import { markdownHeadingLines, markdownProseLines, markdownTableCell, parseMarkdown } from './markdown.ts'
 
 const SOURCE = [
   '# Title',
@@ -35,4 +35,11 @@ describe('Markdown parse reuse', () => {
     ])
     expect(tree).toEqual(unchanged)
   })
+})
+
+it('escapes cell separators without changing literal backslashes elsewhere', () => {
+  expect(markdownTableCell('C:\\Drafts|Records')).toBe('C:\\Drafts\\|Records')
+  expect(markdownTableCell('left\\|right')).toBe('left\\|right')
+  expect(markdownTableCell('left\\\\|right')).toBe('left\\\\\\|right')
+  expect(markdownTableCell('first\nsecond')).toBe('first<br>second')
 })

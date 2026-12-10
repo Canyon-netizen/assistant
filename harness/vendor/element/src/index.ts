@@ -218,8 +218,6 @@ export function interpolate(expr: string, context: any) {
   return value ?? ''
 }
 
-const tagRegExp1 = /(?<comment><!--[\s\S]*?-->)|(?<tag><(\/?)([^!\s>/]*)([^>]*?)\s*(\/?)>)/
-const tagRegExp2 = /(?<comment><!--[\s\S]*?-->)|(?<tag><(\/?)([^!\s>/]*)([^>]*?)\s*(\/?)>)|(?<curly>\{(?<derivative>[@:/#][^\s}]*)?[\s\S]*?\})/
 const attrRegExp1 = /([^\s=]+)(?:="(?<value1>[^"]*)"|='(?<value2>[^']*)')?/g
 const attrRegExp2 = /([^\s=]+)(?:="(?<value1>[^"]*)"|='(?<value2>[^']*)'|=\{(?<curly>[^}]+)\})?/g
 
@@ -239,57 +237,100 @@ interface Token {
   children?: Dict<(string | Token)[]>
 }
 
+const CURLY_POSITIONS: Partial<Record<string, Position>> = {
+  '@': Position.EMPTY,
+  '#': Position.OPEN,
+  '/': Position.CLOSE,
+  ':': Position.CONTINUE,
+}
+
+function angleToken(source: string, start: number, end: number): Token {
+  const closing = source[start + 1] === '/'
+  const nameStart = start + (closing ? 2 : 1)
+  const empty = end > nameStart && source[end - 1] === '/'
+  const bodyEnd = empty ? end - 1 : end
+  const body = source.slice(nameStart, bodyEnd)
+  const name = /^[^!\s>/]*/u.exec(body)?.[0] ?? Fragment
+  let position = Position.OPEN
+  if (closing) position = Position.CLOSE
+  else if (empty) position = Position.EMPTY
+  return {
+    type: 'angle', source: source.slice(start, end + 1), name, position,
+    extra: body.slice(name.length).trimEnd(),
+  }
+}
+
+function curlyToken(source: string, start: number, end: number): Token {
+  const body = source.slice(start + 1, end)
+  const position = CURLY_POSITIONS[body[0] ?? '']
+  const derivative = position === undefined ? '' : /^\S*/u.exec(body)?.[0] ?? ''
+  return {
+    type: 'curly',
+    source: source.slice(start, end + 1),
+    name: derivative.slice(1),
+    position: position ?? Position.EMPTY,
+    extra: body.slice(derivative.length),
+  }
+}
+
 export function parse(source: string, context?: any) {
   const tokens: (string | Token)[] = []
-  function pushText(content: string) {
-    if (content) tokens.push(content)
-  }
-
-  const tagRegExp = context ? tagRegExp2 : tagRegExp1
-  let tagCap: RegExpExecArray | null
+  const commentEnd = /--!?>/g
+  let textStart = 0
   let trimStart = true
-  while ((tagCap = tagRegExp.exec(source))) {
-    const trimEnd = !tagCap.groups!.curly
-    parseContent(source.slice(0, tagCap.index), trimStart, trimEnd)
-    trimStart = trimEnd
-    source = source.slice(tagCap.index + tagCap[0].length)
-    const [_, , , close, type, extra, empty] = tagCap
-    if (tagCap.groups!.comment) continue
-    if (tagCap.groups!.curly) {
-      let name = '', position = Position.EMPTY
-      if (tagCap.groups!.derivative) {
-        name = tagCap.groups!.derivative.slice(1)
-        position = {
-          '@': Position.EMPTY,
-          '#': Position.OPEN,
-          '/': Position.CLOSE,
-          ':': Position.CONTINUE,
-        }[tagCap.groups!.derivative[0]]!
+  let hasAngleEnd = true
+  let hasCurlyEnd = true
+  for (let cursor = 0; cursor < source.length; cursor++) {
+    let end = cursor
+    let token: Token | undefined
+    if (source.startsWith('<!--', cursor)) {
+      const content = cursor + '<!--'.length
+      if (source.startsWith('>', content)) {
+        end = content
+      } else if (source.startsWith('->', content)) {
+        end = content + 1
+      } else {
+        commentEnd.lastIndex = content
+        end = commentEnd.exec(source) === null ? source.length - 1 : commentEnd.lastIndex - 1
       }
-      tokens.push({
-        type: 'curly',
-        name,
-        position,
-        source: tagCap.groups!.curly,
-        extra: tagCap.groups!.curly.slice(1 + (tagCap.groups!.derivative ?? '').length, -1),
-      })
+    } else if (source[cursor] === '<' && source[cursor + 1] !== '!' && hasAngleEnd) {
+      end = source.indexOf('>', cursor + 1)
+      if (end === -1) {
+        hasAngleEnd = false
+        continue
+      }
+      token = angleToken(source, cursor, end)
+    } else if (source[cursor] === '{' && context && hasCurlyEnd) {
+      end = source.indexOf('}', cursor + 1)
+      if (end === -1) {
+        hasCurlyEnd = false
+        continue
+      }
+      token = curlyToken(source, cursor, end)
+    } else {
       continue
     }
-    tokens.push({
-      type: 'angle',
-      source: _,
-      name: type || Fragment,
-      position: close ? Position.CLOSE : empty ? Position.EMPTY : Position.OPEN,
-      extra,
-    })
+    const trimEnd = token?.type !== 'curly'
+    parseContent(source.slice(textStart, cursor), trimStart, trimEnd)
+    if (token !== undefined) tokens.push(token)
+    trimStart = trimEnd
+    cursor = end
+    textStart = end + 1
   }
 
-  parseContent(source, trimStart, true)
+  parseContent(source.slice(textStart), trimStart, true)
   function parseContent(source: string, trimStart: boolean, trimEnd: boolean) {
     source = unescape(source)
-    if (trimStart) source = source.replace(/^\s*\n\s*/, '')
-    if (trimEnd) source = source.replace(/\s*\n\s*$/, '')
-    pushText(source)
+    if (trimStart) {
+      const trimmed = source.trimStart()
+      const firstLine = source.indexOf('\n')
+      if (firstLine !== -1 && firstLine < source.length - trimmed.length) source = trimmed
+    }
+    if (trimEnd) {
+      const trimmed = source.trimEnd()
+      if (source.indexOf('\n', trimmed.length) !== -1) source = trimmed
+    }
+    if (source) tokens.push(source)
   }
 
   return parseTokens(foldTokens(tokens), context)

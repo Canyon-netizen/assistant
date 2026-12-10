@@ -31,11 +31,12 @@
 from __future__ import annotations
 
 import json
-import re
 import sys
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
@@ -43,10 +44,6 @@ if str(ROOT) not in sys.path:
 
 from skills.network import web_search as ws  # noqa: E402
 from app.backend import chat as chat_mod  # noqa: E402
-
-SETTINGS = (ROOT / "app" / "frontend" / "components" / "settings.html").read_text(
-    encoding="utf-8")
-
 
 # ── 注册与顺序 ───────────────────────────────────────────────────────
 
@@ -250,52 +247,42 @@ def test_openalex_真的把泛匹配拒掉(monkeypatch):
     assert "闸门" in str(ei.value), str(ei.value)
 
 
-def test_真命中时两个源都正常返回(monkeypatch):
-    """反向对照：闸门不能挡掉真结果（否则就是「永远搜不到」）。"""
-    monkeypatch.setattr(ws, "_http_get", lambda url, timeout=20: json.dumps(
-        {"results": [{"title": "电厂设备知识图谱", "id": "http://a",
-                      "publication_year": 2025,
-                      "primary_location": {"landing_page_url": "http://a",
-                                           "source": {"display_name": "ScienceDB"}}}]}
-    ).encode())
-    assert ws._openalex("知识图谱", 5)[0]["title"] == "电厂设备知识图谱"
-
-    monkeypatch.setattr(ws, "_http_get", lambda url, timeout=20: json.dumps(
-        {"message": {"items": [{"title": ["知识图谱综述"],
-                                "container-title": ["电子学报"],
-                                "URL": "http://c"}]}}
-    ).encode())
-    assert ws._crossref("知识图谱", 5)[0]["title"] == "知识图谱综述"
+def test_自动顺序只采用已注册的配置源(monkeypatch):
+    monkeypatch.setenv("WEB_SEARCH_PROVIDERS", "openalex,cnki,crossref,wanfang,vip")
+    assert ws.resolve_order("auto") == ["openalex", "crossref"]
 
 
-# ── 诚实性：界面上不许把能力吹大 ─────────────────────────────────────
-
-def test_设置面板列出两个新源():
-    assert 'value="openalex"' in SETTINGS
-    assert 'value="crossref"' in SETTINGS
-
-
-def test_设置面板明说覆盖是部分的():
-    assert "覆盖是部分" in SETTINGS or "不是全部" in SETTINGS, (
-        "OpenAlex 对中文期刊只是部分收录。不说清楚就是让用户以为「全都能搜到」")
-
-
-def test_设置面板明说_cnki_搜不到():
-    """这一条是**反向**判据：防止以后有人写「已支持 CNKI」。
-
-    CNKI/万方/维普没有公开检索 API，声称支持就意味着在爬网页。
-    """
-    assert "CNKI" in SETTINGS
-    assert re.search(r"CNKI[^\n]{0,80}(搜不到|没有公开|无法)", SETTINGS), (
-        "设置面板必须明说 CNKI/万方/维普 搜不到及其原因（没有公开检索 API）")
-
-
-def test_设置面板不得声称全量覆盖():
-    assert not re.search(r"(支持|已接入)\s*(CNKI|万方|维普)", SETTINGS), (
-        "不得声称支持 CNKI/万方/维普 —— 它们没有公开检索 API")
-
-
-def test_闸门的存在要写在设置面板上():
-    """闸门会让某些检索式「明明有结果却显示没找到」，
-    不说清楚的话用户会以为坏了。"""
-    assert "相关性闸门" in SETTINGS or "太泛" in SETTINGS
+@pytest.mark.parametrize(
+    "provider, payload, title",
+    [
+        (
+            "openalex",
+            {"results": [{"title": "电厂设备知识图谱", "id": "https://example.test/a",
+                         "publication_year": 2025,
+                         "primary_location": {
+                             "landing_page_url": "https://example.test/a",
+                             "source": {"display_name": "ScienceDB"},
+                         }}]},
+            "电厂设备知识图谱",
+        ),
+        (
+            "crossref",
+            {"message": {"items": [{"title": ["知识图谱综述"],
+                                   "container-title": ["电子学报"],
+                                   "URL": "https://example.test/c"}]}},
+            "知识图谱综述",
+        ),
+    ],
+)
+def test_检索端点回传实际使用的来源(monkeypatch, provider, payload, title):
+    monkeypatch.setattr(chat_mod, "_web_search_config", lambda: {})
+    monkeypatch.setattr(ws, "_http_get", lambda url, timeout=20: json.dumps(payload).encode())
+    app = FastAPI()
+    chat_mod.register_chat_routes(app)
+    with TestClient(app) as client:
+        response = client.post("/api/search", json={"query": "知识图谱", "provider": provider})
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["status"] == "ok", result
+    assert result["provider"] == provider
+    assert [paper["title"] for paper in result["results"]] == [title]

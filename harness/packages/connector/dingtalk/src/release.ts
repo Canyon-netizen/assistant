@@ -6,6 +6,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { accessSync, constants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
@@ -207,18 +209,16 @@ export class DwsRelease {
       const archive = this.archive
       if (archive === undefined) throw notExecutable(this.directory)
       const data = await this.download(archive, signal)
-      await this.publish(this.directory, () => this.executable(), signal, async (staging, into) => {
+      await this.publish(this.directory, () => this.executable(), signal, async (into) => {
         if (archive.name.endsWith('.zip')) return unpackExecutable(data, into)
-        const file = join(staging, archive.name)
-        await writeFile(file, data, { mode: 0o600 })
-        await extract({ file, cwd: into })
+        await pipeline(Readable.from([data]), extract({ cwd: into }), { signal })
       })
       if (!this.executable()) throw new Error(`dingtalk: ${archive.name} holds no executable ${FILE}`)
     }
     if (!existsSync(this.guides)) {
       if (this.options.skillsDir !== undefined) throw notSkillsDir(this.options.skillsDir)
       const data = await this.download(this.release.skills, signal)
-      await this.publish(this.guides, () => existsSync(this.guides), signal, (_staging, into) => unpackSkills(data, into))
+      await this.publish(this.guides, () => existsSync(this.guides), signal, into => unpackSkills(data, into))
     }
     this.assemble()
   }
@@ -234,13 +234,13 @@ export class DwsRelease {
 
   /** Fill a sibling staging directory, then rename its output to `directory` unless another process published one first. */
   private async publish(
-    directory: string, present: () => boolean, signal: AbortSignal, fill: (staging: string, into: string) => Promise<void>,
+    directory: string, present: () => boolean, signal: AbortSignal, fill: (into: string) => Promise<void>,
   ): Promise<void> {
     const staging = join(dirname(directory), `.${basename(directory)}-${randomUUID()}`)
     const into = join(staging, 'out')
     await mkdir(into, { recursive: true })
     try {
-      await fill(staging, into)
+      await fill(into)
       signal.throwIfAborted()
       if (!present()) {
         await rm(directory, { recursive: true, force: true })

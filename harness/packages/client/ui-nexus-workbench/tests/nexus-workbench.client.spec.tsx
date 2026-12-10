@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
 import { Context } from '@deepseek-ai/cordis'
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apply, inject, NEXUS_WORKBENCH_PANEL_ID } from '../src/client/index.ts'
 import { CliModelsFooter } from '../src/client/CliModelsFooter.tsx'
 import { NexusWorkbenchPage } from '../src/client/NexusWorkbenchPage.tsx'
+import css from '../src/client/NexusWorkbenchPage.module.css'
 import { normalizeEscapedMarkdownParens } from '../src/client/WorkbenchMarkdown.tsx'
 import { en, zh } from '../src/client/locales.ts'
+import type { ProjectPlan } from '../src/client/project-plan-api.ts'
+import type { TopicReport } from '../src/client/topic-api.ts'
 import { apply as hostApply } from '../src/index.ts'
 
 afterEach(() => {
@@ -28,6 +31,121 @@ function jsonResponse(payload: unknown, status = 200): Response {
 }
 
 describe('ui-nexus-workbench plugin', () => {
+  it('offers recovery and manuscript creation inside the workbench', async () => {
+    let reachable = false
+    const fetcher = vi.fn(async (input: string | URL) => {
+      const url = String(input)
+      if (url === 'nexus/status') return jsonResponse({
+        backend: { reachable, url: 'http://127.0.0.1:17900' },
+        mcp: { serverName: 'nexus_research', state: 'unavailable', toolsCount: 0, toolNames: [] },
+        checkedAt: '2026-12-08T00:00:00Z',
+      })
+      if (url === 'nexus/api/papers/stats') return jsonResponse({ papers: 0, chunks: 0, with_fulltext: 0 })
+      if (url.startsWith('nexus/api/papers?')) return jsonResponse({ papers: [] })
+      if (url === 'nexus/api/paper-studio/manuscripts') return jsonResponse({ manuscripts: [] })
+      return jsonResponse({ items: [] })
+    })
+    const view = render(<NexusWorkbenchPage fetcher={fetcher} t={t as never} onStartChat={vi.fn()} />)
+
+    expect(view.queryByRole('link', { name: '打开经典工作台' })).toBeNull()
+    await view.findByText('检查本机科研后端是否已启动，再点击「刷新状态」重试。')
+    reachable = true
+    fireEvent.click(view.getByRole('button', { name: '刷新状态' }))
+    await view.findByText('科研后端在线')
+
+    fireEvent.click(view.getByRole('button', { name: '手稿与组会' }))
+    await view.findByText('暂无手稿记录。填写上方表单即可新建手稿。')
+    expect(view.getByRole('button', { name: '新建手稿' })).toBeTruthy()
+  })
+
+  it('uses the same coverage labels for badges and filters and combines them with local intake days', async () => {
+    const papers = [
+      { id: 'p-body', title: 'Evaluation with indexed text', body_grade: 'body', added: '2026-12-09' },
+      { id: 'p-abstract', title: 'Evaluation abstract', body_grade: 'abstract_only', added: '2026-12-08' },
+      { id: 'p-none', title: 'Evaluation without text', body_grade: 'none', added: '2026-12-09' },
+      { id: 'p-other', title: 'Another topic', body_grade: 'body', added: '2026-12-08' },
+    ]
+    const searches: URLSearchParams[] = []
+    let libraryUnavailable = false
+    const fetcher = vi.fn(async (input: string | URL) => {
+      const url = new URL(String(input), 'http://127.0.0.1')
+      if (url.pathname === '/nexus/status') return jsonResponse({
+        backend: { reachable: true, url: 'http://127.0.0.1:7860' },
+        mcp: { serverName: 'nexus_research', state: 'unavailable', toolsCount: 0, toolNames: [] },
+      })
+      if (url.pathname === '/nexus/papers/zh-cache') return jsonResponse({ translations: {} })
+      if (url.pathname !== '/nexus/api/papers') return jsonResponse({})
+      const params = url.searchParams
+      searches.push(params)
+      if (libraryUnavailable) return jsonResponse({ detail: 'Library unavailable' }, 503)
+      const query = params.get('q') ?? ''
+      const grade = params.get('body_grade')
+      const day = params.get('added')
+      const matching = papers.filter(paper => paper.title.includes(query))
+      const byGrade = matching.filter(paper => !grade || paper.body_grade === grade)
+      const byDay = matching.filter(paper => !day || paper.added === day)
+      const added: Record<string, number> = {}
+      for (const paper of byGrade) added[paper.added] = (added[paper.added] ?? 0) + 1
+      return jsonResponse({
+        papers: byGrade.filter(paper => !day || paper.added === day).map(paper => ({
+          ...paper, abstract: '同一份固定数据用于验证当前论文筛选的准确性。',
+        })),
+        facets: {
+          body_grade: Object.fromEntries(['body', 'abstract_only', 'none'].map(value => [
+            value, byDay.filter(paper => paper.body_grade === value).length,
+          ])),
+          added,
+        },
+      })
+    })
+
+    const view = render(<NexusWorkbenchPage fetcher={fetcher} t={t as never} onStartChat={vi.fn()} />)
+    const grades = await view.findByRole('combobox', { name: '正文档' })
+    const dates = view.getByRole('combobox', { name: '入库日期' })
+    expect(within(grades).getAllByRole('option').map(option => option.textContent))
+      .toEqual(['全部正文档', '已索引正文 (2)', '只有摘要 (1)', '无正文 (1)'])
+    expect(within(dates).getAllByRole('option').map(option => option.textContent))
+      .toEqual(['全部日期', '2026-12-09 (2)', '2026-12-08 (2)'])
+    expect(view.getAllByText('已索引正文', { exact: true })).toHaveLength(2)
+    expect(view.getByText('无正文', { exact: true })).toBeTruthy()
+    const abstractCard = view.getByRole('heading', { name: 'Evaluation abstract' }).closest('article')
+    if (!abstractCard) throw new Error('Expected a paper card')
+    expect(within(abstractCard).getByText('只有摘要', { exact: true }).className.split(' ')).toContain(css.pillWarn)
+
+    fireEvent.change(view.getByRole('searchbox'), { target: { value: 'Evaluation' } })
+    fireEvent.click(view.getByRole('button', { name: t('papers.searchButton') }))
+    await waitFor(() => expect(view.queryByRole('heading', { name: 'Another topic' })).toBeNull())
+
+    fireEvent.change(dates, { target: { value: '2026-12-09' } })
+    await view.findByRole('heading', { name: 'Evaluation without text' })
+    expect(view.queryByRole('heading', { name: 'Evaluation abstract' })).toBeNull()
+    expect(searches.at(-1)?.get('added')).toBe('2026-12-09')
+
+    fireEvent.change(grades, { target: { value: 'abstract_only' } })
+    await view.findByText(t('papers.empty'))
+    expect((dates as HTMLSelectElement).value).toBe('2026-12-09')
+    fireEvent.change(dates, { target: { value: '2026-12-08' } })
+    await view.findByRole('heading', { name: 'Evaluation abstract' })
+    expect(view.queryByRole('heading', { name: 'Evaluation with indexed text' })).toBeNull()
+    const combined = searches.at(-1)
+    expect(combined?.get('body_grade')).toBe('abstract_only')
+    expect(combined?.get('added')).toBe('2026-12-08')
+    expect(combined?.get('q')).toBe('Evaluation')
+
+    fireEvent.click(view.getByRole('button', { name: '清除筛选' }))
+    await view.findByRole('heading', { name: 'Evaluation without text' })
+    expect(searches.at(-1)?.get('q')).toBe('Evaluation')
+    expect(searches.at(-1)?.has('body_grade')).toBe(false)
+    expect(searches.at(-1)?.has('added')).toBe(false)
+
+    libraryUnavailable = true
+    fireEvent.change(grades, { target: { value: 'body' } })
+    await view.findByText(t('papers.loadFailed'))
+    expect(within(grades).getByRole('option', { name: '已索引正文' })).toBeTruthy()
+    expect(view.queryByRole('combobox', { name: '入库日期' })).toBeNull()
+    expect(view.getByRole('button', { name: '清除筛选' })).toBeTruthy()
+  })
+
   it('keeps the host Loader entry inert and declares required services', () => {
     expect(hostApply).not.toThrow()
     expect(inject).toEqual(['slots', 'locale', 'uiWorkspace'])
@@ -429,6 +547,110 @@ describe('ui-nexus-workbench plugin', () => {
       expect(view.getByText('Codex CLI')).toBeTruthy()
       expect(view.getByText(/缓存命中 94\.5%/)).toBeTruthy()
     })
+  })
+
+  it('carries a reviewed pilot from Ideas through Projects and back to a linked exploration', async () => {
+    const id = 'a'.repeat(32)
+    const question = 'Does routing improve recall at fixed cost?'
+    const quote = 'We evaluate routing at a fixed retrieval budget.'
+    const observations = 'Matched-cost recall stayed within baseline variation.'
+    const report: TopicReport = {
+      exploration_id: id, title: 'Adaptive graph retrieval', topic: 'Adaptive graph retrieval', constraints: 'Two hours',
+      status: 'pilot', online_search: true, queries: ['graph retrieval benchmark'], source_warnings: [], analysis: 'complete',
+      papers: [{ evidence_id: 'P1', title: 'Retrieval Benchmarks', url: 'https://example.org/paper', year: 2025, sources: ['library'], abstract: quote }],
+      findings: [{ evidence_id: 'P1', observation: 'Equal budgets', quote, section: '', scope: 'direct', excerpt_type: 'abstract' }],
+      directions: [{ question, hypothesis: 'Adaptive routing improves recall', competing_explanation: 'Tuning effort', why_now: 'Matched budget', evidence_ids: ['P1'] }],
+      gaps: ['Check dataset access'], experiment: {
+        data_and_split: 'Freeze the holdout.', baseline_and_controls: 'Match tuning and retrieval budgets.',
+        primary_metric: 'Recall', steps: ['Run the fixed baseline', 'Repeat with adaptive routing'], budget: 'Two hours',
+        advance: 'Exceeds baseline variation', stop: 'Matches baseline', inconclusive: 'High variance', follow_up: 'Test other graph families',
+      },
+    }
+    const project = { id: 'b'.repeat(32), title: 'Retrieval project', objective: 'Compare routing policies', status: 'active', stage: 'experiment', revision: 2 }
+    let plan: ProjectPlan = {
+      id: 'c'.repeat(32), project_id: project.id, project_revision: 2, project_status: 'active', project, state: 'draft', revision: 1, stale: false,
+      origin: { exploration: { id, title: question, direction_index: 0, phase: 'pilot' } },
+      body: { rationale: 'A matched-budget comparison', steps: [{
+        title: 'Evaluate recall', instructions: 'Replay both approaches on the holdout.', output: 'Raw logs', acceptance: 'Matched budget', workflow: 'manual',
+      }] },
+      tasks: [],
+    }
+    const task = { task_id: 'd'.repeat(32), state: 'available', run_state: 'ok', latest_run: null,
+      task: { title: 'Evaluate recall', due_at: 2000000000, task_status: 'pending' } } as const
+    const jobs = 'nexus/api/discovery/topic-explore/jobs'
+    const history = 'nexus/api/discovery/topic-explorations'
+    const plans = `nexus/api/research-projects/${project.id}/plans`
+    const calls: Array<{ url: string; method: string; body: unknown }> = []
+    let reportReadFails = true
+    const fetcher = async (input: string | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
+      calls.push({ url, method, body })
+      if (url === 'nexus/status') return jsonResponse({
+        backend: { reachable: true, url: 'http://127.0.0.1:7860' }, mcp: { state: 'unavailable' },
+      })
+      if (url === jobs && method === 'POST') return jsonResponse({ job_id: 'e'.repeat(32), status: 'done', report }, 202)
+      if (url === `${history}/${id}`) {
+        if (reportReadFails) { reportReadFails = false; return jsonResponse({}, 503) }
+        return jsonResponse(report)
+      }
+      if (url === `${history}/${id}/project-plan`) return jsonResponse({ project, plan })
+      if (url.startsWith('nexus/api/research-projects?') || url === 'nexus/api/research-projects') return jsonResponse({ projects: [project] })
+      if (url === plans) return jsonResponse({ plans: [plan] })
+      if (url === `${plans}/${plan.id}` && method === 'PATCH') plan = { ...plan, body: body.content, revision: 2 }
+      if (url.endsWith('/approve')) plan = { ...plan, state: 'approved', tasks: [task], revision: 3 }
+      if (url.endsWith(`/tasks/${task.task_id}`)) plan = { ...plan, tasks: [{ ...task, task: { ...task.task, task_status: body.status } }] }
+      if (url.endsWith('/outcome')) plan = { ...plan, outcome: { ...body, updated_at: 10 }, revision: 4 }
+      if (url.startsWith(`${plans}/`)) return jsonResponse({ plan })
+      return jsonResponse({ items: [], papers: [], maps: [], projects: [], directions: [], versions: [], proposals: [] })
+    }
+    const view = render(<NexusWorkbenchPage fetcher={fetcher} onStartChat={vi.fn()} t={t as never} />)
+    const nav = within(view.getByRole('navigation', { name: t('title') }))
+    const click = (key: string) => fireEvent.click(view.getByRole('button', { name: t(key) }))
+    fireEvent.click(nav.getByRole('button', { name: t('tab.ideas') }))
+    click('topic.entry')
+    await waitFor(() => expect(view.getByLabelText(t('topic.input'))).toHaveProperty('disabled', false))
+    fireEvent.change(view.getByLabelText(t('topic.input')), { target: { value: report.topic } })
+    fireEvent.click(view.getByText(t('topic.searchOptions')))
+    fireEvent.change(view.getByLabelText(t('topic.queryInput')), { target: { value: report.queries[0] } })
+    click('topic.start')
+    expect(await view.findByRole('link', { name: t('topic.export') })).toHaveProperty('href', expect.stringContaining(`/topic-explorations/${id}/export`))
+    fireEvent.click(view.getByRole('button', { name: t('topic.openEvidence', { id: 'P1' }) }))
+    expect(view.getByText(quote)).toBeTruthy()
+    click('topic.handoff')
+    await view.findByRole('option', { name: project.title })
+    fireEvent.change(view.getByLabelText(t('topic.destination')), { target: { value: project.id } })
+    click('topic.savePilot')
+    await view.findByRole('article', { name: t('plan.details') })
+    click('plan.edit')
+    fireEvent.change(view.getByLabelText(t('plan.rationale')), { target: { value: 'Keep the same holdout.' } })
+    click('plan.save')
+    await view.findByText(t('plan.saved'))
+    expect(view.getByRole('button', { name: t('plan.approve') })).toHaveProperty('disabled', true)
+    fireEvent.change(view.getByLabelText(t('plan.due')), { target: { value: '2035-05-01T10:00' } })
+    click('plan.approve')
+    await view.findByText(t('plan.approved'))
+    fireEvent.change(view.getByLabelText(t('plan.taskStatus')), { target: { value: 'completed' } })
+    await waitFor(() => expect(view.getByLabelText(t('plan.taskStatus'))).toHaveProperty('value', 'completed'))
+    fireEvent.change(view.getByLabelText(t('plan.decision')), { target: { value: 'stop' } })
+    fireEvent.change(view.getByLabelText(t('plan.observations')), { target: { value: observations } })
+    click('plan.saveOutcome')
+    await view.findByText(t('plan.outcomeSaved'))
+    click('plan.followOutcome')
+    await view.findByText(t('topic.error.open'))
+    click('topic.retryReport')
+    await waitFor(() => expect(view.getByLabelText(t('topic.input'))).toHaveProperty('value', question))
+    expect(view.getByLabelText(t('topic.observations'))).toHaveProperty('value', observations)
+    fireEvent.click(nav.getByRole('button', { name: t('tab.projects') }))
+    fireEvent.click(nav.getByRole('button', { name: t('tab.radar') }))
+    click('topic.start')
+    expect(calls.find(call => call.url.endsWith('/project-plan'))?.body).toEqual({ direction_index: 0, project_id: project.id, project_revision: 2 })
+    expect(calls.filter(call => call.url === jobs && call.method === 'POST').map(call => call.body)).toEqual([
+      { topic: report.topic, constraints: '', online_search: true, search_queries: report.queries },
+      { topic: question, constraints: report.constraints, online_search: true, search_queries: report.queries, project_id: project.id,
+        parent_exploration_id: id, direction_index: 0, observations, prior_decision: 'stop' },
+    ])
   })
 
   it('normalizes matrix.py escaped parentheses without breaking literal backslashes', () => {

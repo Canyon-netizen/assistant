@@ -1,7 +1,7 @@
 /** Retain immutable Desktop build files outside disposable runner checkouts. */
 import { createHash } from 'node:crypto'
 import { createReadStream, constants } from 'node:fs'
-import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, mkdtemp, open, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, isAbsolute, join } from 'node:path'
 import { z } from 'zod'
 
@@ -133,8 +133,13 @@ export async function readRetainedDesktopManifest(root: string, runId: string, a
   await directory(join(root, runId))
   await directory(path)
   const manifestPath = join(path, 'manifest.json')
-  if (!(await lstat(manifestPath)).isFile() || (await lstat(manifestPath)).isSymbolicLink()) throw new Error('desktop release store: invalid manifest file')
-  const manifest = manifestSchema.parse(JSON.parse(await readFile(manifestPath, 'utf8')))
+  await using handle = await open(manifestPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  const info = await handle.stat({ bigint: true })
+  const entry = await lstat(manifestPath, { bigint: true })
+  if (!info.isFile() || !entry.isFile() || info.dev !== entry.dev || info.ino !== entry.ino) {
+    throw new Error('desktop release store: invalid manifest file')
+  }
+  const manifest = manifestSchema.parse(JSON.parse(await handle.readFile('utf8')))
   if (manifest.source.runId !== runId || manifest.source.attempt !== attempt) throw new Error('desktop release store: attempt identity mismatch')
   if (new Set(manifest.files.map(file => file.name)).size !== manifest.files.length) throw new Error('desktop release store: duplicate file inventory')
   return manifest

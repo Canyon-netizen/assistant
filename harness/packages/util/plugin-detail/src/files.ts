@@ -2,7 +2,8 @@
  * Read-only file sources for plugin detail documents: a local package directory and published npm package versions on
  * public file CDNs, with bounded HTTP reads. Sources keep no state between calls.
  */
-import { lstat, readdir, readFile, realpath } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { open, readdir, realpath } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 import type { DetailFailureReason, NpmFileSource } from './types.ts'
 
@@ -115,25 +116,34 @@ function tooLarge(label: string, maxBytes: number): DetailFailure {
 export function localFiles(root: string, revision: string): DetailFiles {
   const files: DetailFiles = {
     key: `local:${root}@${revision}`,
-    async read(path, maxBytes) {
-      let file: string
+    async read(path, maxBytes, signal) {
+      signal.throwIfAborted()
+      let file
       try {
         const base = await realpath(root)
-        file = await realpath(join(base, ...path.split('/')))
-        const inside = relative(base, file)
+        const target = await realpath(join(base, ...path.split('/')))
+        const inside = relative(base, target)
         if (inside === '' || inside === '..' || inside.startsWith(`..${sep}`)) return undefined
-        const info = await lstat(file)
-        if (!info.isFile()) return undefined
-        if (info.size > maxBytes) throw tooLarge(path, maxBytes)
+        file = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
       } catch (error) {
-        if (error instanceof DetailFailure) throw error
-        // A missing file or directory, or one the process may not read, is a file the package does not provide.
+        // The local package does not provide an absent or unreadable file.
+        void error
         return undefined
       }
-      const bytes = await readFile(file)
-      /* v8 ignore next -- the file grew between its size check and its read; no test controls that timing */
-      if (bytes.byteLength > maxBytes) throw tooLarge(path, maxBytes)
-      return bytes
+      await using handle = file
+      const info = await handle.stat()
+      if (!info.isFile()) return undefined
+      if (info.size > maxBytes) throw tooLarge(path, maxBytes)
+      const bytes = Buffer.alloc(maxBytes + 1)
+      let length = 0
+      while (length < bytes.length) {
+        signal.throwIfAborted()
+        const read = await handle.read(bytes, length, bytes.length - length, null)
+        if (read.bytesRead === 0) break
+        length += read.bytesRead
+      }
+      if (length > maxBytes) throw tooLarge(path, maxBytes)
+      return bytes.subarray(0, length)
     },
     async readme(dir, maxBytes, signal) {
       let names: string[]

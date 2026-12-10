@@ -1,37 +1,38 @@
 """本机同源的科研发现、快照历史与一键建课题接口。"""
 from __future__ import annotations
 
-from app.backend.config import _safe_client_error
-
 import logging
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from threading import Event, Lock, Thread
+from threading import Lock, Thread
 from time import monotonic
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Response
 from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import PlainTextResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator
 
+from app.backend.config import _safe_client_error, _safe_route_errors
 from app.backend.latex_audit_api import _local_browser
 from app.backend.paper_matrix_api import _errors as _domain_errors
 from app.backend.research_projects import ProjectConflict, ProjectStore, identifier
+from core.async_stream import StreamControl
 from core.paths import data_path
 from core.pull_state import current_db_path
 from mcp_server.state import connect_state
-from reading import idea_validator, seed_to_project
-from reading.discovery import clean_text, databases
-
-from app.backend.config import _safe_route_errors
+from reading import idea_validator, seed_to_project, topic_explorer
+from reading.discovery import DiscoveryCancelledError, check_cancelled, clean_text, databases
 
 _errors = _safe_route_errors(_domain_errors)
 
 _API = "/api/discovery"
 _IDEA_JOBS = _API + "/idea-validate/jobs"
+_TOPIC_JOBS = _API + "/topic-explore/jobs"
+_TOPIC_REPORTS = _API + "/topic-explorations"
 _PRIVATE = {"Cache-Control": "no-store"}
 _LOG = logging.getLogger(__name__)
 
@@ -66,6 +67,30 @@ class IdeaRequest(DiscoveryRequest):
         return identifier(value) if value is not None else None
 
 
+class TopicRequest(DiscoveryRequest):
+    topic: StrictStr = Field(min_length=1, max_length=1000)
+    constraints: StrictStr = Field("", max_length=2000)
+    online_search: StrictBool = True
+    use_llm: StrictBool = True
+    search_queries: list[StrictStr] | None = Field(None, min_length=1, max_length=3)
+    project_id: StrictStr | None = None
+    parent_exploration_id: StrictStr | None = None
+    direction_index: StrictInt | None = Field(None, ge=0, le=2)
+    observations: StrictStr = Field("", max_length=2000)
+    prior_decision: topic_explorer.PilotDecision | None = None
+
+    @field_validator("project_id", "parent_exploration_id")
+    @classmethod
+    def validate_reference(cls, value):
+        return identifier(value) if value is not None else None
+
+
+class TopicHandoff(DiscoveryRequest):
+    direction_index: StrictInt | None = Field(None, ge=0, le=2)
+    project_id: StrictStr | None = None
+    project_revision: StrictInt | None = None
+
+
 class BuildRequest(DiscoveryRequest):
     project_title: StrictStr = ""
     objective: StrictStr = ""
@@ -96,11 +121,11 @@ def _state_path():
 
 
 @dataclass
-class _IdeaJob:
+class _DiscoveryJob:
     data: dict
     started: float = field(default_factory=monotonic)
     finished: float | None = None
-    cancel_event: Event = field(default_factory=Event)
+    stream: StreamControl = field(default_factory=StreamControl)
     worker_stopped: bool = False
 
     def snapshot(self, *, include_report=True) -> dict:
@@ -115,24 +140,27 @@ class _IdeaJob:
         self.data.update(fields, status=status)
 
 
-class _IdeaJobManager:
+class _DiscoveryJobManager:
     """任务和取消信号按应用隔离，后台线程各自打开数据库。"""
 
     MAX_ACTIVE_JOBS = 2
     MAX_HISTORY = 50
 
-    def __init__(self):
-        self._jobs: dict[str, _IdeaJob] = {}
+    def __init__(self, *, label, run, history):
+        self._label = label
+        self._discover = run
+        self._history = history
+        self._jobs: dict[str, _DiscoveryJob] = {}
         self._lock = Lock()
 
-    def start(self, body: IdeaRequest, papers_path, state_path) -> dict:
+    def start(self, body: DiscoveryRequest, papers_path, state_path, **fields) -> dict:
         key = uuid4().hex
-        job = _IdeaJob(dict(job_id=key, status="running", project_id=body.project_id, stage="queued",
-                            stage_label="已排队，准备启动红队审计…", progress=5,
-                            created_at=datetime.now(timezone.utc).isoformat()))
+        job = _DiscoveryJob(dict(job_id=key, status="running", stage="queued", progress=5,
+                                 stage_label=f"已排队，准备启动{self._label}…",
+                                 created_at=datetime.now(timezone.utc).isoformat(), **fields))
         with self._lock:
             if sum(not item.worker_stopped for item in self._jobs.values()) >= self.MAX_ACTIVE_JOBS:
-                raise HTTPException(429, "后台红队审计已满，请等待现有任务结束后重试")
+                raise HTTPException(429, f"后台{self._label}已满，请等待现有任务结束后重试")
             oldest = None
             if len(self._jobs) >= self.MAX_HISTORY:
                 oldest = next(key for key, item in self._jobs.items() if item.worker_stopped)
@@ -141,15 +169,15 @@ class _IdeaJobManager:
                 Thread(target=self._run, args=(job, body, papers_path, state_path), daemon=True).start()
             except RuntimeError as exc:
                 del self._jobs[key]
-                raise OSError("无法启动红队审计任务") from exc
+                raise OSError(f"无法启动{self._label}任务") from exc
             if oldest is not None:
                 del self._jobs[oldest]
             return dict(job.data, elapsed_s=0.0)
 
-    def _get(self, key: str) -> _IdeaJob:
+    def _get(self, key: str) -> _DiscoveryJob:
         job = self._jobs.get(key)
         if job is None:
-            raise LookupError(f"红队审计任务不存在：{key}")
+            raise LookupError(f"{self._label}任务不存在：{key}")
         return job
 
     def get(self, key: str) -> dict:
@@ -159,16 +187,20 @@ class _IdeaJobManager:
     def list(self, project_id: str | None, active_only: bool) -> list[dict]:
         with self._lock:
             return [job.snapshot(include_report=False) for job in reversed(self._jobs.values())
-                    if (project_id is None or job.data["project_id"] == project_id)
+                    if (project_id is None or job.data.get("project_id") == project_id)
                     and (not active_only or job.data["status"] == "running")]
 
     def cancel(self, key: str) -> dict:
         with self._lock:
             job = self._get(key)
-            if job.data["status"] == "running":
-                job.cancel_event.set()
+            running = job.data["status"] == "running"
+            if running:
+                job.stream.stopped.set()
                 job.finish("cancelled")
-            return job.snapshot()
+            receipt = job.snapshot()
+        if running:
+            job.stream.stop()
+        return receipt
 
     def _run(self, job, body, papers_path, state_path):
         def progress(update):
@@ -181,24 +213,23 @@ class _IdeaJobManager:
             with state:
                 state.execute("BEGIN IMMEDIATE")
                 with self._lock:
-                    if job.cancel_event.is_set():
-                        raise idea_validator.IdeaCancelledError()
-                    result = idea_validator.HISTORY.save(state, report)
-                    job.finish("done", progress=100, validation_id=result["validation_id"], report=result)
+                    check_cancelled(job.stream.stopped)
+                    result = self._history.save(state, report)
+                    key = self._history.key
+                    job.finish("done", progress=100, report=result, **{key: result[key]})
                     return result
 
         try:
-            if job.cancel_event.is_set():
+            if job.stream.stopped.is_set():
                 return
             with _discovery_errors(), databases(papers_path, state_path) as (conn, state):
-                idea_validator.validate_idea(conn, state, **body.model_dump(), on_progress=progress,
-                                             cancel_event=job.cancel_event, _save_report=save)
-        except idea_validator.IdeaCancelledError:
+                self._discover(conn, state, job.stream, **body.model_dump(), on_progress=progress, _save_report=save)
+        except DiscoveryCancelledError:
             with self._lock:
                 if job.data["status"] == "running":
                     job.finish("cancelled")
         except Exception as exc:
-            error = "红队审计执行失败"
+            error = f"{self._label}执行失败"
             if isinstance(exc, HTTPException):
                 error = _safe_client_error(exc)
             else:
@@ -211,7 +242,7 @@ class _IdeaJobManager:
                 job.worker_stopped = True
 
 
-class _PrivateIdeaRoute(APIRoute):
+class _PrivateDiscoveryRoute(APIRoute):
     def get_route_handler(self):
         handler = super().get_route_handler()
 
@@ -228,9 +259,25 @@ class _PrivateIdeaRoute(APIRoute):
         return private
 
 
+def _register_job_actions(router, path, jobs):
+    @router.get(path + "/{job_id}")
+    def get_job(job_id: str) -> dict:
+        with _discovery_errors():
+            return jobs.get(job_id)
+
+    @router.post(path + "/{job_id}/cancel")
+    def cancel_job(job_id: str) -> dict:
+        with _discovery_errors():
+            return jobs.cancel(job_id)
+
+
 def _register_idea_jobs(app, local):
-    jobs = _IdeaJobManager()
-    router = APIRouter(route_class=_PrivateIdeaRoute, dependencies=local)
+    def run(conn, state, control, **kwargs):
+        return idea_validator.validate_idea(conn, state, cancel_event=control.stopped, **kwargs)
+
+    jobs = _DiscoveryJobManager(label="红队审计", history=idea_validator.HISTORY,
+                                run=run)
+    router = APIRouter(route_class=_PrivateDiscoveryRoute, dependencies=local)
 
     @router.post(_IDEA_JOBS, status_code=202)
     def create_idea_job(body: IdeaRequest) -> dict:
@@ -239,7 +286,7 @@ def _register_idea_jobs(app, local):
             if body.project_id is not None:
                 with ProjectStore().connection() as projects:
                     ProjectStore.read(projects, body.project_id)
-            return jobs.start(body, current_db_path(), _state_path())
+            return jobs.start(body, current_db_path(), _state_path(), project_id=body.project_id)
 
     @router.get(_IDEA_JOBS)
     def list_idea_jobs(project_id: str | None = None, active_only: bool = False) -> dict:
@@ -247,15 +294,56 @@ def _register_idea_jobs(app, local):
             pid = identifier(project_id) if project_id is not None else None
             return {"items": jobs.list(pid, active_only)}
 
-    @router.get(_IDEA_JOBS + "/{job_id}")
-    def get_idea_job(job_id: str) -> dict:
-        with _discovery_errors():
-            return jobs.get(job_id)
+    _register_job_actions(router, _IDEA_JOBS, jobs)
+    app.include_router(router)
 
-    @router.post(_IDEA_JOBS + "/{job_id}/cancel")
-    def cancel_idea_job(job_id: str) -> dict:
+
+def _register_topic_jobs(app, local):
+    def run(conn, state, control, **kwargs):
+        return topic_explorer.explore_topic(conn, state, cancel_event=control.stopped, stream_control=control, **kwargs)
+
+    jobs = _DiscoveryJobManager(label="领域探索", history=topic_explorer.HISTORY,
+                                run=run)
+    router = APIRouter(route_class=_PrivateDiscoveryRoute, dependencies=local)
+
+    @router.post(_TOPIC_JOBS, status_code=202)
+    def create_topic_job(body: TopicRequest) -> dict:
         with _discovery_errors():
-            return jobs.cancel(job_id)
+            topic = clean_text(body.topic, 1000, required=True)
+            topic_explorer.explicit_queries(body.search_queries)
+            if body.prior_decision is not None and body.parent_exploration_id is None:
+                raise ValueError("提供预实验判定时须指定来源报告")
+            if body.project_id is not None:
+                project = ProjectStore().get(body.project_id)
+                if project["status"] != "active":
+                    raise ProjectConflict("归档课题请先恢复，再从课题继续探索")
+            if body.parent_exploration_id is not None or body.direction_index is not None:
+                with closing(connect_state(_state_path())) as state:
+                    topic_explorer.previous_round(state, body.parent_exploration_id, body.direction_index)
+            return jobs.start(body, current_db_path(), _state_path(), title=" ".join(topic.split())[:120],
+                              project_id=body.project_id)
+
+    @router.get(_TOPIC_JOBS)
+    def list_topic_jobs() -> dict:
+        with _discovery_errors():
+            return {"items": jobs.list(None, active_only=True)}
+
+    _register_job_actions(router, _TOPIC_JOBS, jobs)
+
+    @router.get(_TOPIC_REPORTS + "/{snapshot_id}/export")
+    def export_topic(snapshot_id: str) -> Response:
+        with _discovery_errors(), closing(connect_state(_state_path())) as state:
+            report = topic_explorer.HISTORY.get(state, snapshot_id)
+            return PlainTextResponse(topic_explorer.render_markdown(report), media_type="text/markdown",
+                                     headers={"Content-Disposition": f'attachment; filename="exploration-{snapshot_id}.md"'})
+
+    @router.post(_TOPIC_REPORTS + "/{snapshot_id}/project-plan")
+    def save_topic_plan(snapshot_id: str, body: TopicHandoff) -> dict:
+        from app.backend.topic_handoff import adopt_report
+
+        with _discovery_errors(), closing(connect_state(_state_path())) as state:
+            report = topic_explorer.HISTORY.get(state, snapshot_id)
+            return adopt_report(report, **body.model_dump())
 
     app.include_router(router)
 
@@ -277,8 +365,10 @@ def _register_history(app, path, history):
 def register_research_discovery_routes(app: FastAPI) -> None:
     local = [Depends(_local_browser)]
     _register_idea_jobs(app, local)
+    _register_topic_jobs(app, local)
     _register_history(app, _API + "/seed-expansions", seed_to_project.HISTORY)
     _register_history(app, _API + "/idea-validations", idea_validator.HISTORY)
+    _register_history(app, _TOPIC_REPORTS, topic_explorer.HISTORY)
 
     @app.post(_API + "/seed-expand", dependencies=local)
     def seed_expand(body: SeedRequest, response: Response) -> dict:

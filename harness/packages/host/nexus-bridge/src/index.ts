@@ -134,21 +134,26 @@ async function probeBackendHealth(backendUrl: URL): Promise<NexusBackendHealth> 
       forwardLoopbackRequest(backendUrl, '/api/health', 'GET', undefined, timeout),
       forwardLoopbackRequest(backendUrl, '/api/papers/stats', 'GET', undefined, timeout),
     ])
-    if (healthRes.status !== 'fulfilled' || healthRes.value.status !== 200) {
-      const reason = healthRes.status === 'fulfilled' ? `HTTP ${healthRes.value.status}` : 'health request failed'
-      return { reachable: false, url: backendUrl.origin, error: reason }
-    }
     let summary: string | undefined
     let modelSummary: string | undefined
-    try {
-      const parsed = JSON.parse(healthRes.value.body.toString('utf8')) as {
-        summary?: string
-        checks?: Array<{ name?: string; message?: string }>
+    let error: string | undefined
+    if (healthRes.status === 'rejected') {
+      error = 'health request failed'
+    } else if (healthRes.value.status !== 200) {
+      error = `HTTP ${healthRes.value.status}`
+    } else {
+      try {
+        const parsed = JSON.parse(healthRes.value.body.toString('utf8')) as {
+          summary?: string
+          checks?: Array<{ name?: string; message?: string }>
+        }
+        summary = typeof parsed.summary === 'string' ? parsed.summary : undefined
+        const llmCheck = parsed.checks?.find(c => c.name === 'LLM 服务')
+        if (typeof llmCheck?.message === 'string') modelSummary = llmCheck.message
+      } catch {
+        error = 'invalid health response'
       }
-      summary = typeof parsed.summary === 'string' ? parsed.summary : undefined
-      const llmCheck = parsed.checks?.find(c => c.name === 'LLM 服务')
-      if (llmCheck?.message) modelSummary = llmCheck.message
-    } catch { /* ignore partial JSON */ }
+    }
 
     let papersCount: number | undefined
     let chunksCount: number | undefined
@@ -173,6 +178,7 @@ async function probeBackendHealth(backendUrl: URL): Promise<NexusBackendHealth> 
       papersCount,
       chunksCount,
       fulltextCount,
+      error,
     }
   } catch (error) {
     return {

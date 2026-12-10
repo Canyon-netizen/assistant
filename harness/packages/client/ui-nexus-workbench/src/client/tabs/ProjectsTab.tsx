@@ -1,23 +1,31 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import clsx from 'clsx'
 import type { NexusResearchProjectItem } from '@nexus/dsh-host-nexus-bridge/shared'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import {
   createResearchProject,
-  deleteResearchProject,
-  fetchResearchProjects,
+  NexusApiError,
   updateResearchProject,
   type Fetcher,
 } from '../api.ts'
 import { TabLoadNotice } from '../TabLoadNotice.tsx'
 import type { OpenProjectReadingSession } from '../project-reading-session.ts'
+import type { ProjectTaskFocus } from '../project-tasks-api.ts'
+import { ProjectRuntimePanel } from './ProjectRuntimePanel.tsx'
+import { ProjectTasksPanel } from './ProjectTasksPanel.tsx'
 import { ProjectPaperShelfPanel } from './ProjectPaperShelfPanel.tsx'
+import { loadResearchProjects, type PlanTarget } from '../project-plan-api.ts'
+import type { TopicEntry } from '../topic-api.ts'
+import { ProjectPlansPanel } from './ProjectPlansPanel.tsx'
 import css from '../NexusWorkbenchPage.module.css'
 
 export interface ProjectsTabProps {
   readonly fetcher: Fetcher
+  readonly taskFocus?: ProjectTaskFocus | null
   readonly onStartChat: (prompt: string) => void
   readonly onOpenReadingSession?: OpenProjectReadingSession | undefined
+  readonly onExplore: (entry: TopicEntry) => void
+  readonly target?: PlanTarget | undefined
   readonly t: PropsLocale<'nexus.workbench'>['t']
 }
 
@@ -32,55 +40,111 @@ const DEFAULT_STAGES = [
   'framing',
 ] as const
 
-export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, t }: ProjectsTabProps) {
+export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, onExplore, target, taskFocus, t }: ProjectsTabProps) {
   const [projects, setProjects] = useState<readonly NexusResearchProjectItem[]>([])
   const [stages, setStages] = useState<readonly string[]>(DEFAULT_STAGES)
   const [title, setTitle] = useState('')
   const [stage, setStage] = useState('literature')
   const [objective, setObjective] = useState('')
   const [loadStatus, setLoadStatus] = useState<'loading' | 'loaded' | 'failed'>('loading')
+  const [showArchived, setShowArchived] = useState(Boolean(target))
+  const [selected, setSelected] = useState(target?.projectId)
+  const [changing, setChanging] = useState(false)
+  const [failure, setFailure] = useState<'error' | 'conflict'>()
+  const creation = useRef<{ readonly id: string; readonly signature: string }>(undefined)
+  const loadSequence = useRef(0)
   const [openShelf, setOpenShelf] = useState<string | null>(null)
+  const [openTasks, setOpenTasks] = useState<string | null>(taskFocus?.projectId ?? null)
+  const [openRuntime, setOpenRuntime] = useState<string | null>(null)
 
   const loadAll = useCallback(async () => {
+    const sequence = ++loadSequence.current
     setLoadStatus('loading')
     try {
-      const res = await fetchResearchProjects(fetcher)
+      const res = await loadResearchProjects(fetcher, showArchived)
+      if (loadSequence.current !== sequence) return
       setProjects(res.projects ?? [])
       if (res.stages && res.stages.length > 0) setStages(res.stages)
       setLoadStatus('loaded')
     } catch {
-      setLoadStatus('failed')
+      if (loadSequence.current === sequence) setLoadStatus('failed')
     }
-  }, [fetcher])
+  }, [fetcher, showArchived])
 
   useEffect(() => {
     void loadAll()
+    return () => { loadSequence.current++ }
   }, [loadAll])
+
+  async function change(operation: () => Promise<void>): Promise<void> {
+    setChanging(true)
+    setFailure(undefined)
+    try {
+      await operation()
+      await loadAll()
+    } catch (error) {
+      if (error instanceof NexusApiError && error.status === 409) {
+        setFailure('conflict')
+        await loadAll()
+      } else setFailure('error')
+    } finally {
+      setChanging(false)
+    }
+  }
 
   const handleCreate = async (e: FormEvent): Promise<void> => {
     e.preventDefault()
     const cleanTitle = title.trim()
-    if (!cleanTitle) return
-    await createResearchProject({
+    if (!cleanTitle || changing) return
+    const payload = {
       title: cleanTitle,
       stage,
       ...(objective.trim() ? { objective: objective.trim() } : {}),
-    }, fetcher)
-    setTitle('')
-    setObjective('')
-    await loadAll()
+    }
+    const signature = JSON.stringify(payload)
+    if (creation.current?.signature !== signature) {
+      creation.current = { signature, id: crypto.randomUUID().replaceAll('-', '') }
+    }
+    const request = { ...payload, request_id: creation.current.id }
+    await change(async () => {
+      const saved = await createResearchProject(request, fetcher)
+      setTitle('')
+      setObjective('')
+      setSelected(saved.project.id)
+      creation.current = undefined
+    })
+  }
+
+  function update(project: NexusResearchProjectItem, patch: { stage?: string; status?: string }): void {
+    const revision = project.revision
+    if (revision === undefined || changing) return
+    const request = { ...patch, revision }
+    void change(async () => { await updateResearchProject(project.id, request, fetcher) })
+  }
+
+  function stageName(value: string): string {
+    const known = DEFAULT_STAGES.find(item => item === value)
+    return known ? t(`projects.stage.${known}`) : value
   }
 
   return (
     <section className={css.cardList}>
       <TabLoadNotice loading={loadStatus === 'loading'} failed={loadStatus === 'failed'} onRetry={loadAll} t={t} />
+      {failure && <p role="alert">{t(failure === 'conflict' ? 'projects.conflict' : 'projects.mutationError')}</p>}
       <form className={css.card} onSubmit={(e) => { void handleCreate(e) }}>
-        <h3 className={css.cardTitle}>{t('projects.title')}</h3>
+        <div className={css.cardHeader}>
+          <h3 className={css.cardTitle}>{t('projects.title')}</h3>
+          <button type="button" className={css.btn} onClick={() => onExplore({ kind: 'start' })}>
+            {t('topic.entry')}
+          </button>
+        </div>
         <div className={css.searchBar}>
           <input
             className={css.searchInput}
             type="text"
             value={title}
+            required maxLength={120} disabled={changing}
+            aria-label={t('projects.newTitlePlaceholder')}
             onChange={e => setTitle(e.target.value)}
             placeholder={t('projects.newTitlePlaceholder')}
           />
@@ -88,11 +152,12 @@ export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, t }: P
             className={css.searchInput}
             style={{ flex: '0 0 150px' }}
             value={stage}
+            aria-label={t('projects.stageLabel')} disabled={changing}
             onChange={e => setStage(e.target.value)}
           >
-            {stages.map(s => <option key={s} value={s}>{s}</option>)}
+            {stages.map(s => <option key={s} value={s}>{stageName(s)}</option>)}
           </select>
-          <button type="submit" className={clsx(css.btn, css.btnPrimary)} disabled={!title.trim()}>
+          <button type="submit" className={clsx(css.btn, css.btnPrimary)} disabled={changing || !title.trim()}>
             {t('projects.createBtn')}
           </button>
         </div>
@@ -100,31 +165,50 @@ export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, t }: P
           className={css.formInput}
           type="text"
           value={objective}
+          maxLength={3000} disabled={changing}
+          aria-label={t('projects.newObjectivePlaceholder')}
           onChange={e => setObjective(e.target.value)}
           placeholder={t('projects.newObjectivePlaceholder')}
         />
       </form>
+      <label className={css.toggleRow}>
+        <input type="checkbox" checked={showArchived} disabled={changing}
+          onChange={event => setShowArchived(event.target.checked)} />
+        {t('projects.archivedToggle')}
+      </label>
+      {target && loadStatus === 'loaded' && !projects.some(project => project.id === target.projectId) &&
+        <p role="alert">{t('projects.targetMissing')}</p>}
 
       {projects.length === 0
         ? loadStatus === 'loaded' && <div className={css.card}><span className={css.meta}>{t('projects.empty')}</span></div>
         : projects.map(proj => (
           <article key={proj.id} className={css.card}>
-            <div className={css.cardHeader}>
+            <div className={clsx(css.cardHeader, css.projectCardHeader)}>
               <div className={css.cardMain}>
                 <h3 className={css.cardTitle}>{proj.title}</h3>
                 <div className={css.badgeRow}>
                   <select
                     className={css.toolTag}
+                    aria-label={t('projects.stageLabel')}
                     value={proj.stage || 'literature'}
-                    onChange={(e) => { void updateResearchProject(proj.id, { stage: e.target.value }, fetcher).then(() => loadAll()) }}
+                    disabled={changing || proj.revision === undefined || proj.status === 'archived'}
+                    onChange={event => update(proj, { stage: event.target.value })}
                   >
-                    {stages.map(s => <option key={s} value={s}>{s}</option>)}
+                    {stages.map(s => <option key={s} value={s}>{stageName(s)}</option>)}
                   </select>
-                  {proj.status && <span className={css.meta}>{proj.status}</span>}
+                  {proj.status && <span className={css.meta}>{t(proj.status === 'archived' ? 'projects.status.archived' : 'projects.status.active')}</span>}
                 </div>
                 {proj.objective && <p className={css.excerpt}>{proj.objective}</p>}
               </div>
               <div className={css.cardActions}>
+                <button type="button" className={clsx(css.btn, css.btnPrimary)} aria-expanded={selected === proj.id}
+                  onClick={() => setSelected(previous => previous === proj.id ? undefined : proj.id)}>
+                  {t('projects.planEntry')}
+                </button>
+                {proj.status !== 'archived' && <button type="button" className={css.btn} onClick={() =>
+                  onExplore({ kind: 'start', topic: proj.title, constraints: proj.objective ?? '', projectId: proj.id })}>
+                  {t('topic.entry')}
+                </button>}
                 <button
                   type="button"
                   className={css.btn}
@@ -133,6 +217,18 @@ export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, t }: P
                   onClick={() => setOpenShelf(openShelf === proj.id ? null : proj.id)}
                 >
                   {t('shelf.title')}
+                </button>
+                <button type="button" className={css.btn}
+                  aria-expanded={openTasks === proj.id}
+                  aria-controls={openTasks === proj.id ? 'project-todos-' + proj.id : undefined}
+                  onClick={() => setOpenTasks(openTasks === proj.id ? null : proj.id)}>
+                  {t('projectTasks.title')}
+                </button>
+                <button type="button" className={css.btn}
+                  aria-expanded={openRuntime === proj.id}
+                  aria-controls={openRuntime === proj.id ? 'project-runtime-' + proj.id : undefined}
+                  onClick={() => setOpenRuntime(openRuntime === proj.id ? null : proj.id)}>
+                  {t('runtime.title')}
                 </button>
                 <button
                   type="button"
@@ -143,7 +239,7 @@ export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, t }: P
                 </button>
                 <button
                   type="button"
-                  className={clsx(css.btn, css.btnPrimary)}
+                  className={css.btn}
                   onClick={() => onStartChat(t('projects.searchPapersPrompt', { title: proj.title }))}
                 >
                   {t('projects.searchPapersBtn')}
@@ -151,12 +247,20 @@ export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, t }: P
                 <button
                   type="button"
                   className={css.btn}
-                  onClick={() => { void deleteResearchProject(proj.id, fetcher).then(() => loadAll()) }}
+                  disabled={changing || proj.revision === undefined}
+                  onClick={() => update(proj, { status: proj.status === 'archived' ? 'active' : 'archived' })}
                 >
-                  {t('projects.deleteBtn')}
+                  {t(proj.status === 'archived' ? 'projects.restore' : 'projects.archive')}
                 </button>
               </div>
             </div>
+            {openTasks === proj.id && (
+              <ProjectTasksPanel projectId={proj.id} fetcher={fetcher} showGpu={proj.stage === 'experiment'}
+                targetTaskId={taskFocus?.projectId === proj.id ? taskFocus.taskId : undefined} t={t} />
+            )}
+            {openRuntime === proj.id && (
+              <ProjectRuntimePanel key={proj.id} projectId={proj.id} fetcher={fetcher} t={t} />
+            )}
             {openShelf === proj.id && (
               <ProjectPaperShelfPanel
                 id={'project-paper-shelf-' + proj.id}
@@ -166,6 +270,11 @@ export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, t }: P
                 t={t}
               />
             )}
+            {selected === proj.id && <ProjectPlansPanel projectId={proj.id}
+              initialPlanId={target?.projectId === proj.id ? target.planId : undefined}
+              fetcher={fetcher} onExplore={onExplore} onProjectRevision={revision => {
+                setProjects(current => current.map(project => project.id === proj.id ? { ...project, revision } : project))
+              }} t={t} />}
           </article>
         ))}
     </section>

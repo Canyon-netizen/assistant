@@ -55,7 +55,7 @@ interface TokenSurfaceNode {
 
 ## `ContextPressureProjection`
 
-`ctx.tokenMeter.contextPressure(session)` 同步读取最新记录的 `pressureTokens` 和 `contextWindow`；客户端投影还根据表层变化派生 `projectedTokens`。这些显示值不为新请求计价；请求计价使用 `measure()`。
+`ctx.tokenMeter.contextPressure(session)` 读取最新记录的提示词规模和有效窗口。客户端还会根据表层变化派生 `projectedTokens`。Codex CLI 随用量样本提供容量，旧版 Codex 记录的容量显示为未知。新请求的计价使用 `measure()`。
 
 来源: [`packages/llm/token-meter/src/projection.ts`](../../packages/llm/token-meter/src/projection.ts)
 
@@ -63,12 +63,9 @@ interface TokenSurfaceNode {
 /**
  * Approximate context occupancy for a status display.
  *
- * The fields, when present, are deliberately NOT one atomic request
- * observation: each is a last-wins record of a different moment. Switching
- * models can therefore pair a fresh capacity with the previous route's
- * pressure until the next request reports usage. This is an intentional trade
- * — the value is a user-facing reference, not a billing or gating input. See
- * the token-meter README for the full rationale.
+ * Adapters can report context and effective capacity together. For adapters
+ * with static capacity, the latest route and usage records supply the fields
+ * independently. This value is a user-facing reference.
  */
 interface ContextPressureProjection {
   /**
@@ -86,7 +83,7 @@ interface ContextPressureProjection {
    * of its own. Absent until a provider reports usage.
    */
   projectedTokens?: number
-  /** Newest recorded route capacity; absent when no adapter advertised one. */
+  /** Effective provider capacity when reported, or the advertised route capacity. */
   contextWindow?: number
 }
 ```

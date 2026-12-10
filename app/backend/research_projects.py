@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from concurrent.futures import Future
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
 from core.paths import data_path
@@ -248,6 +248,33 @@ class ProjectStore:
                 links.append(link)
             return dict(project, tasks=links)
 
+    def active_task_projects(self, task_ids):
+        wanted = set(task_ids)
+        if not wanted or not self.path.exists():
+            return {}
+        if self.path.is_symlink() or not self.path.is_file():
+            raise ProjectStorageError('项目库须为普通文件')
+
+        projects = {}
+        uri = self.path.resolve().as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(uri, uri=True, timeout=.1)) as conn:
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if 'project_tasks' not in tables:
+                return projects
+            rows = conn.execute("""
+                SELECT link.task_id, project.id, project.title
+                FROM project_tasks AS link JOIN research_projects AS project ON project.id=link.project_id
+                WHERE project.status='active'
+                ORDER BY project.pinned DESC, project.title, project.id
+            """)
+            for task_id, pid, title in rows:
+                if task_id in wanted:
+                    identifier(pid)
+                    if not isinstance(title, str) or not title.strip():
+                        raise ProjectStorageError('课题名称无法判读')
+                    projects.setdefault(task_id, []).append({'id': pid, 'title': title})
+        return projects
+
     def create(self, body, *, connection=None):
         values = fields(body, creating=True)
         pid = values.pop('request_id')
@@ -420,8 +447,11 @@ class ProjectStore:
                 self.check_version(current, expected_revision)
             if not allow_active and current['status'] != 'archived':
                 raise ProjectConflict('只能永久删除已归档的科研项目，请先归档')
-            for table in ('project_tasks', 'project_directions', 'project_papers', 'project_paper_notes',
-                          'project_paper_sessions', 'project_fork_receipts'):
+            for table in (
+                'project_tasks', 'project_directions', 'project_papers', 'project_paper_notes',
+                'project_paper_sessions', 'project_fork_receipts',
+                'project_evidence_exports', 'project_experiment_runs', 'project_experiments',
+            ):
                 if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
                     conn.execute(f'DELETE FROM {table} WHERE project_id=?', (pid,))
             conn.execute('DELETE FROM research_projects WHERE id=?', (pid,))

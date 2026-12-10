@@ -14,6 +14,21 @@ describe('SettingsSchemaService validation', () => {
     expect(service.validate(root, { name: 42 })).toContain('name')
   })
 
+  it('rehydrates built-in date and regular expression transforms from data', () => {
+    const root = service.rehydrate(wire(Schema.object({ date: Schema.date(), pattern: Schema.regExp('i') })))
+    const value = root({ date: '2026-12-10T00:00:00.000Z', pattern: 'note' })
+    expect(value).toEqual({ date: new Date('2026-12-10T00:00:00.000Z'), pattern: /note/i })
+  })
+
+  it('validates the declared input of a custom transform while leaving its conversion local', () => {
+    const local = Schema.transform(Schema.string().required(), value => value.length)
+    const serialized = service.rehydrate(wire(local))
+    expect(service.validate(serialized, 'notes')).toBeUndefined()
+    expect(service.validate(serialized, 42)).toContain('expected string')
+    expect(() => serialized('notes')).toThrow('transform callback is available only in its defining process')
+    expect(local('notes')).toBe(5)
+  })
+
   it('stringifies non-Error validation throws', () => {
     const hostile = (() => {
       throw 'plain-string failure'
