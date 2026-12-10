@@ -135,6 +135,15 @@ _ALLOW_EXTERNAL = os.environ.get(ALLOW_NETWORK_ENV) == "1"
 
 if not _ALLOW_EXTERNAL:
     os.environ[GATE_MARKER_ENV] = "1"
+    # A proxy can delay forwarding a disconnect even for loopback HTTP fixtures.
+    _loopback_exclusions = sorted(
+        (_LOCAL_HOSTS - {""}) | {"127.0.0.1", "[::1]", "[::]"})
+    for _proxy_key in ("no_proxy", "NO_PROXY"):
+        _configured = os.environ.get(_proxy_key, os.environ.get(_proxy_key.swapcase(), "")).strip()
+        if _configured == "*":
+            continue
+        _exclusions = [host.strip() for host in _configured.split(",") if host.strip()]
+        os.environ[_proxy_key] = ",".join(dict.fromkeys(_exclusions + _loopback_exclusions))
 else:
     # ⚠ 必须**清掉**而不是「不再设置」：这个标记是通过 os.environ 导出的，
     # 会被本进程 spawn 的每一个子进程继承。第一版只写 `if not _ALLOW_EXTERNAL`
