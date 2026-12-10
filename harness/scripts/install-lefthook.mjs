@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import {
   closeSync,
+  constants,
   existsSync,
   fstatSync,
   lstatSync,
@@ -11,6 +12,7 @@ import {
   readFileSync,
   unlinkSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
@@ -394,13 +396,18 @@ async function acquireInstallLock(commonDirectory) {
   let observeBarrier = process.env.DSH_TEST_LEFTHOOK_LOCK_OBSERVE_BARRIER
   while (true) {
     try {
-      const lockHandle = await accessInstallLock(() => openSync(lockPath, 'wx', 0o600), deadline)
+      const lockHandle = await accessInstallLock(() => openSync(lockPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600), deadline)
       let ownedStat
       try {
         ownedStat = fstatSync(lockHandle)
         const publicationBarrier = process.env.DSH_TEST_LEFTHOOK_LOCK_PUBLISH_BARRIER
         if (publicationBarrier !== undefined) await waitForLockTestBarrier(publicationBarrier)
-        writeFileSync(lockHandle, ownedRecord)
+        const bytes = Buffer.from(ownedRecord)
+        for (let offset = 0; offset < bytes.length;) {
+          const count = writeSync(lockHandle, bytes, offset, bytes.length - offset)
+          if (count === 0) throw new Error('Lefthook installer could not publish its lock')
+          offset += count
+        }
       } finally {
         closeSync(lockHandle)
       }
@@ -496,6 +503,26 @@ function parseOwnershipMarker(content) {
   return { hooksPath: parsed.hooksPath }
 }
 
+function readHooksOwnershipMarker(markerPath, hooksPath) {
+  let descriptor
+  try {
+    descriptor = openSync(markerPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') throw new Error(`refusing to overwrite unowned hooks directory ${hooksPath}`)
+    if (errorCode(error) === 'ELOOP') return undefined
+    throw error
+  }
+  try {
+    const marker = fstatSync(descriptor, { bigint: true })
+    const entry = lstatSync(markerPath, { bigint: true, throwIfNoEntry: false })
+    if (!marker.isFile() || marker.nlink !== 1n || entry?.isFile() !== true
+      || marker.dev !== entry.dev || marker.ino !== entry.ino) return undefined
+    return parseOwnershipMarker(readFileSync(descriptor, 'utf8'))
+  } finally {
+    closeSync(descriptor)
+  }
+}
+
 function inspectOwnedHooksDirectory(hooksPath) {
   const markerPath = join(hooksPath, OWNERSHIP_MARKER)
   if (!existsSync(hooksPath)) return undefined
@@ -503,13 +530,7 @@ function inspectOwnedHooksDirectory(hooksPath) {
   if (!hooksStat.isDirectory() || hooksStat.isSymbolicLink()) {
     throw new Error(`refusing to use non-directory or symlinked hooks path ${hooksPath}`)
   }
-  if (!existsSync(markerPath)) {
-    throw new Error(`refusing to overwrite unowned hooks directory ${hooksPath}`)
-  }
-  const markerStat = lstatSync(markerPath)
-  const marker = markerStat.isFile() && !markerStat.isSymbolicLink() && markerStat.nlink === 1
-    ? parseOwnershipMarker(readFileSync(markerPath, 'utf8'))
-    : undefined
+  const marker = readHooksOwnershipMarker(markerPath, hooksPath)
   if (marker === undefined) {
     throw new Error(`refusing to overwrite hooks directory with an invalid ownership marker: ${hooksPath}`)
   }

@@ -384,6 +384,6 @@ class Interpreter {
  * copy is what programs read); anything else stays a shell variable.
  */
 function assign(state: ShellState, name: string, value: string): void {
-  if (name in state.environment) state.environment[name] = value
-  else state.variables[name] = value
+  const target = Object.hasOwn(state.environment, name) ? state.environment : state.variables
+  Object.defineProperty(target, name, { value, writable: true, enumerable: true, configurable: true })
 }

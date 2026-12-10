@@ -180,7 +180,7 @@ class Transformer {
     const value = node.value
     if (typeof value !== 'string') this.fail('a module specifier must be a string literal', node.start)
     this.moduleRequests.add(value)
-    return JSON.stringify(value)
+    return sourceString(value)
   }
 
   /** @returns Static module requests the body makes, in first-appearance order. */
@@ -226,7 +226,7 @@ class Transformer {
   private importAccess(binding: ImportedBinding): string {
     return binding.kind === 'default'
       ? `(${this.helper('default')}(${binding.held}))`
-      : `${binding.held}[${JSON.stringify(binding.imported)}]`
+      : `${binding.held}[${sourceString(binding.imported)}]`
   }
 
   /** @returns How a local export reads its binding: imports through their module object. */
@@ -302,7 +302,7 @@ class Transformer {
       for (const specifier of specifiers) {
         const local = nameOf(specifier.local as Node)
         const exported = nameOf(specifier.exported as Node)
-        lines.push(`${define}(exports,${JSON.stringify(exported)},()=>${held}[${JSON.stringify(local)}]);`)
+        lines.push(`${define}(exports,${sourceString(exported)},()=>${held}[${sourceString(local)}]);`)
       }
       this.replace(node.start, node.end, lines.join(''))
       return
@@ -333,7 +333,7 @@ class Transformer {
     this.replace(
       node.start,
       node.end,
-      `const ${held}=${this.helper('ns')}(${request});${define}(exports,${JSON.stringify(nameOf(exported))},()=>${held});`,
+      `const ${held}=${this.helper('ns')}(${request});${define}(exports,${sourceString(nameOf(exported))},()=>${held});`,
     )
   }
 
@@ -679,7 +679,7 @@ class Transformer {
     // Reading an exported import can register the default helper, so the
     // getters are built before the helper sources are emitted.
     const getters = this.bindings.map(({ exported, local }) =>
-      `__dsh$def(exports,${JSON.stringify(exported)},()=>${this.bindingAccess(local)});`)
+      `__dsh$def(exports,${sourceString(exported)},()=>${this.bindingAccess(local)});`)
     if (this.bindings.length > 0) this.helper('def')
     for (const [name, source] of Object.entries(HELPER_SOURCE)) {
       if (this.helpers.has(name)) prologue.push(source)
@@ -707,6 +707,11 @@ class Transformer {
     }
     return code
   }
+}
+
+function sourceString(value: string): string {
+  return JSON.stringify(value).replace(/[<>\u2028\u2029]/gu,
+    character => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`)
 }
 
 /** @returns The name a specifier or identifier node carries. */

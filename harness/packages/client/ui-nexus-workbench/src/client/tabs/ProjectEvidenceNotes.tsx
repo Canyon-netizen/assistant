@@ -6,6 +6,7 @@ import { fetchProjectPaperShelf, type ProjectShelfItem } from '../project-papers
 import { loadReadingNotes } from '../reading-api.ts'
 import css from '../NexusWorkbenchPage.module.css'
 
+/** A selected note version and its paper title on the shelf. */
 export interface PinnedReadingNote extends ReadingNoteVersion {
   readonly title: string
 }
@@ -19,13 +20,27 @@ interface Props extends PropsLocale<'nexus.workbench'> {
 
 const NOTE_LIMIT = 24
 
-export function readingNoteKey(note: ReadingNoteVersion) {
+/**
+ * Identify one note version within the current project.
+ * @param note The paper, note kind and revision to identify.
+ * @returns A key shared by the picker and evidence preview.
+ */
+export function readingNoteKey(note: ReadingNoteVersion): string {
   return JSON.stringify([note.paper_id, note.kind, note.version])
 }
 
-export function readingNoteLabel(note: ReadingNoteVersion, t: Props['t']) {
-  const kind = t(note.kind === 'four-part' ? 'reading.fourPart' : 'reading.deepDive')
-  return kind + ' · ' + t('evidence.version', { version: String(note.version) })
+function noteKindLabel(kind: ReadingNoteVersion['kind'], t: Props['t']): string {
+  return t(kind === 'four-part' ? 'reading.fourPart' : 'reading.deepDive')
+}
+
+/**
+ * Label a note by its kind and revision.
+ * @param note The note identity.
+ * @param t The workbench translation function.
+ * @returns The label shown when choosing or reviewing a note.
+ */
+export function readingNoteLabel(note: ReadingNoteVersion, t: Props['t']): string {
+  return noteKindLabel(note.kind, t) + ' · ' + t('evidence.version', { version: String(note.version) })
 }
 
 export function ProjectEvidenceNotes(props: Props) {
@@ -82,6 +97,10 @@ function NoteChoices({ fetcher, projectId, selected, onChange, t }: Props) {
     onChange(selected.filter(item => readingNoteKey(item) !== readingNoteKey(note)))
   }
 
+  function include(note: ReadingNoteVersion) {
+    onChange([...selected, { ...note, title }])
+  }
+
   return (
     <div className={css.cardList}>
       {shelf === undefined && <p role="status">{t('evidence.notes.loading')}</p>}
@@ -121,11 +140,14 @@ function NoteChoices({ fetcher, projectId, selected, onChange, t }: Props) {
         const key = readingNoteKey(note)
         const included = selected.some(item => readingNoteKey(item) === key)
         return (
-          <label key={key}>
-            <input type="checkbox" checked={included} disabled={selected.length >= NOTE_LIMIT && !included}
-              onChange={event => event.target.checked ? onChange([...selected, { ...note, title }]) : remove(note)} />
-            {readingNoteLabel(note, t)}
-          </label>
+          <div key={key} className={css.cardList}>
+            <label>
+              <input type="checkbox" checked={included} disabled={selected.length >= NOTE_LIMIT && !included}
+                onChange={event => event.target.checked ? include(note) : remove(note)} />
+              {readingNoteLabel(note, t)}
+            </label>
+            {note.version > 1 && <EarlierNoteChoice latest={note} selected={selected} onInclude={include} t={t} />}
+          </div>
         )
       }) : <p>{t('evidence.notes.emptyPaper')}</p>)}
       {selected.length >= NOTE_LIMIT && <p>{t('evidence.notes.limit')}</p>}
@@ -138,6 +160,43 @@ function NoteChoices({ fetcher, projectId, selected, onChange, t }: Props) {
           ))}
         </div>
       )}
+    </div>
+  )
+}
+
+function EarlierNoteChoice({ latest, selected, onInclude, t }: PropsLocale<'nexus.workbench'> & {
+  readonly latest: ReadingNoteVersion
+  readonly selected: readonly PinnedReadingNote[]
+  readonly onInclude: (note: ReadingNoteVersion) => void
+}) {
+  const [input, setInput] = useState('')
+  const limit = latest.version - 1
+  const version = Number(input)
+  const choice = { ...latest, version }
+  const invalid = !/^\d+$/.test(input) || !Number.isSafeInteger(version) || version < 1 || version > limit
+  const disabled = invalid || selected.length >= NOTE_LIMIT
+    || selected.some(note => readingNoteKey(note) === readingNoteKey(choice))
+
+  function include() {
+    if (disabled) return
+    onInclude(choice)
+    setInput('')
+  }
+
+  return (
+    <div className={css.cardActions}>
+      <label>{t('evidence.notes.earlier', { kind: noteKindLabel(latest.kind, t), max: String(limit) })}
+        <input className={css.formInput} inputMode="numeric" aria-invalid={input !== '' && invalid} value={input}
+          onChange={event => setInput(event.target.value)}
+          onKeyDown={event => {
+            if (event.key !== 'Enter') return
+            event.preventDefault()
+            include()
+          }} />
+      </label>
+      <button type="button" className={css.btn} disabled={disabled} onClick={include}>
+        {t('evidence.notes.includeVersion')}
+      </button>
     </div>
   )
 }

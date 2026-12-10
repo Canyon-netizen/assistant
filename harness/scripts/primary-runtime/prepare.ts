@@ -1,7 +1,7 @@
 /** Prepare pinned, relocatable script interpreters without installing into the build host. */
 
 import { execFileSync } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { cp } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -24,6 +24,8 @@ import { prunePrimaryRuntimePythonTests } from './prune-python-tests.ts'
  * @returns Verified local archive path.
  */
 export async function downloadPrimaryRuntimeAsset(url: string, sha256: string, cache: string, algorithm: 'sha256' | 'sha512' = 'sha256'): Promise<string> {
+  const checksumPattern = algorithm === 'sha256' ? /^[0-9a-f]{64}$/u : /^[0-9a-f]{128}$/u
+  if (!checksumPattern.test(sha256)) throw new Error(`primary runtime download: invalid ${algorithm} digest`)
   mkdirSync(cache, { recursive: true })
   const destination = join(cache, sha256)
   let bytes: Buffer
@@ -38,16 +40,17 @@ export async function downloadPrimaryRuntimeAsset(url: string, sha256: string, c
     bytes = Buffer.from(await response.arrayBuffer())
   }
   if (createHash(algorithm).update(bytes).digest('hex') !== sha256) {
-    rmSync(destination, { force: true })
+    if (cached) rmSync(destination, { force: true })
     throw new Error(`primary runtime download: checksum mismatch for ${url}`)
   }
   if (cached) return destination
-  const temporary = join(cache, `.${randomUUID()}`)
+  const staging = mkdtempSync(join(cache, '.download-'))
   try {
-    writeFileSync(temporary, bytes)
+    const temporary = join(staging, 'archive')
+    writeFileSync(temporary, bytes, { flag: 'wx', mode: 0o600 })
     renameSync(temporary, destination)
   } finally {
-    rmSync(temporary, { force: true })
+    rmSync(staging, { force: true, recursive: true })
   }
   return destination
 }

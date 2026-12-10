@@ -86,7 +86,6 @@
     "@deepseek-ai/dsh-client-ui-agent-team": "workspace:*",
     "@deepseek-ai/dsh-client-ui-approval": "workspace:*",
     "@deepseek-ai/dsh-client-ui-attachment": "workspace:*",
-    "@deepseek-ai/dsh-client-ui-brand-official": "workspace:*",
     "@nexus/dsh-client-ui-brand": "workspace:*",
     "@nexus/dsh-client-ui-nexus-workbench": "workspace:*",
     "@nexus/dsh-host-nexus-bridge": "workspace:*",

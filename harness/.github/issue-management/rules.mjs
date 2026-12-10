@@ -138,7 +138,22 @@ export function projectDate(timestamp, timeZone = config.projectTimeZone) {
 }
 
 function stripIgnoredMarkdown(body) {
-  const lines = body.replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/)
+  const visible = []
+  const endComment = /--!?>/g
+  let offset = 0
+  for (;;) {
+    const start = body.indexOf('<!--', offset)
+    if (start < 0) {
+      visible.push(body.slice(offset))
+      break
+    }
+    visible.push(body.slice(offset, start))
+    endComment.lastIndex = start + '<!--'.length
+    const end = endComment.exec(body)
+    if (end === null) break
+    offset = endComment.lastIndex
+  }
+  const lines = visible.join('').split(/\r?\n/)
   const kept = []
   let fence = null
   for (const line of lines) {

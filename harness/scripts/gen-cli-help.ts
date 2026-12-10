@@ -1,7 +1,7 @@
 /** Generate paired CLI references by invoking the shipped launcher and profile help. */
 
 import { execFile } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -13,6 +13,7 @@ import {
 } from './translation-pairing-record.ts'
 import { parseTranslationPairingManifest, translationPairSourcePredicate } from './translation-pairing.ts'
 import { defaultParallelism } from './parallelism.ts'
+import { replaceRepositoryText } from './repo-files.ts'
 
 const root = resolve(import.meta.dirname, '..')
 const paths = translationPairPaths('docs/cli-help.md')
@@ -302,7 +303,7 @@ export async function main(): Promise<void> {
     const destination = resolve(root, path)
     if (existsSync(destination) && readFileSync(destination, 'utf8') === content) continue
     changed.push(path)
-    if (!check) writeFileSync(destination, content)
+    if (!check) replaceRepositoryText(destination, content)
   }
   if (check && changed.length > 0) {
     console.error(`gen-cli-help: stale — ${changed.join(', ')}. Run pnpm run gen-cli-help.`)

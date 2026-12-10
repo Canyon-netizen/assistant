@@ -39,7 +39,6 @@ interface FileUploadRemoteContext extends Context {
 }
 
 interface UploadWorkerStart {
-  readonly url: string
   readonly body: FileUploadBody
   readonly headers: Readonly<Record<string, string>>
 }
@@ -58,7 +57,6 @@ interface UploadXhr {
   readonly upload: { onprogress: ((event: ProgressEvent) => void) | null }
   status: number
   responseText: string
-  withCredentials: boolean
   onload: ((event: ProgressEvent) => void) | null
   onerror: ((event: ProgressEvent) => void) | null
   open(method: string, url: string): void
@@ -73,21 +71,23 @@ type UploadWorkerFetch = (
 
 /**
  * Self-contained Worker body; its string form becomes the Blob Worker source.
+ * @param uploadUrl - Same-origin endpoint, fixed when this worker is created.
  * @param scope - Worker global used for requests and progress messages.
  * @param createXhr - XMLHttpRequest factory used for Blob progress.
  * @param doFetch - Fetch carrier used for one-shot ReadableStream bodies.
  */
 export function fileUploadWorker(
+  uploadUrl: string,
   scope: UploadWorkerScope = self,
   createXhr: () => UploadXhr = () => new XMLHttpRequest(),
   doFetch: UploadWorkerFetch = (input, init) => fetch(input, init),
 ): void {
   scope.onmessage = (event: MessageEvent<UploadWorkerStart>) => {
+    if (event.origin !== '') return
     const request = event.data
     if (request.body instanceof Blob) {
       const xhr = createXhr()
-      xhr.open('POST', request.url)
-      xhr.withCredentials = true
+      xhr.open('POST', uploadUrl)
       for (const [name, value] of Object.entries(request.headers)) xhr.setRequestHeader(name, value)
       xhr.upload.onprogress = (progress) => {
         scope.postMessage({
@@ -131,10 +131,11 @@ export function fileUploadWorker(
           await reader.cancel(reason)
         },
       })
-      const response = await doFetch(request.url, {
+      const response = await doFetch(uploadUrl, {
         method: 'POST',
         headers: request.headers,
-        credentials: 'include',
+        credentials: 'same-origin',
+        mode: 'same-origin',
         body,
         duplex: 'half',
       })
@@ -273,12 +274,16 @@ function customTransport(customFetch: FileUploadFetch): FileUploadTransport {
 
 function workerTransport(): FileUploadTransport {
   return {
-    post(request) {
+    async post(request) {
       if (typeof Worker !== 'function') {
         return Promise.reject(new Error('background upload requires Web Worker support'))
       }
+      const uploadUrl = new URL(request.path, document.baseURI)
+      if (uploadUrl.origin !== document.location.origin) {
+        return Promise.reject(new Error('background upload requires a same-origin endpoint'))
+      }
       const workerUrl = URL.createObjectURL(new Blob([
-        `(${fileUploadWorker.toString()})()`,
+        `(${fileUploadWorker.toString()})(${JSON.stringify(uploadUrl.href)})`,
       ], { type: 'text/javascript' }))
       const worker = new Worker(workerUrl, { name: 'dsh-file-upload' })
       URL.revokeObjectURL(workerUrl)
@@ -319,8 +324,6 @@ function workerTransport(): FileUploadTransport {
         }
         request.signal?.addEventListener('abort', abort, { once: true })
         const message: UploadWorkerStart = {
-          // The Worker's own base is `blob:`, so its request URL must be absolute.
-          url: new URL(request.path, document.baseURI).href,
           body: request.body,
           headers: request.headers ?? {},
         }

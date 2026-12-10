@@ -140,7 +140,14 @@ def test_api_crud(client, monkeypatch):
     assert blank.status_code == 200
     assert blank.headers["cache-control"] == "no-store"
     assert blank.json()["jobs"] == []
-    assert len(blank.json()["action_catalog"]) == 8
+    actions = blank.json()["action_catalog"]
+    catalog = {action["id"]: action for action in actions}
+    assert len(actions) == len(catalog)
+    assert set(catalog) == {
+        "nightly_paper_ingest", "sync_knowledge_and_audit", "generate_report", "enqueue_quota_task",
+        "scan_blogs", "broadcast_reminder", "daily_work_briefing", "harvest_provider_quota", "project_task_reminders",
+    }
+    assert catalog["project_task_reminders"]["default_params"] == {"max_reminders": 20}
     for preset in blank.json()["presets"]:
         fields = {key: val for key, val in preset.items() if key not in {"id", "label"}}
         assert client.post(BASE, json=fields).status_code == 200

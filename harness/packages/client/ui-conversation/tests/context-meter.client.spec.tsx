@@ -64,6 +64,7 @@ describe('ContextMeter', () => {
     expect(panel.textContent).toContain('~32K / 128K')
     expect(panel.textContent).toContain('25%')
     expect(panel.textContent).toContain('上下文已用')
+    expect(panel.textContent).toContain('本地构成估算')
     expect(panel.textContent).toContain('系统提示词~120')
     expect(panel.textContent).toContain('工具定义~21.5K')
     expect(panel.textContent).toContain('对话消息~477K')

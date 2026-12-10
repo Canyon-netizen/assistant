@@ -1,44 +1,86 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { NexusApiError, type Fetcher } from '../api.ts'
-import { confirmationFields, experimentFields, listExperiments, updateExperiment, type ExperimentCard } from '../experiment-api.ts'
+import {
+  confirmationFields, createExperiment, experimentFields, loadExperiment, updateExperiment,
+  type ExperimentCard, type PlanExperiment,
+} from '../experiment-api.ts'
 import { ExperimentRunPanel } from './ExperimentRunPanel.tsx'
 import css from '../NexusWorkbenchPage.module.css'
 
 interface Props extends PropsLocale<'nexus.workbench'> {
   readonly fetcher: Fetcher
   readonly projectId: string
+  readonly planId: string
+  readonly readOnly: boolean
 }
 
-export function ProjectExperimentPanel({ fetcher, projectId, t }: Props) {
-  const [result, setResult] = useState<Awaited<ReturnType<typeof listExperiments>>>()
-  const [failed, setFailed] = useState(false)
+type LoadState =
+  | { readonly kind: 'loading' | 'failed' }
+  | { readonly kind: 'ready'; readonly result: PlanExperiment }
+
+const confirmationLimits: Record<typeof confirmationFields[number], number> = {
+  data_version: 300, code_version: 300, baseline_command: 1200, variant_command: 1200, metric_name: 120, metric_unit: 80,
+}
+
+/** Open the execution card beside the selected plan's tasks and outcome. */
+export function ProjectExperimentPanel({ fetcher, projectId, planId, readOnly, t }: Props) {
+  const [didOpen, setDidOpen] = useState(false)
+  const [view, setView] = useState<LoadState>({ kind: 'loading' })
   const [attempt, setAttempt] = useState(0)
+  const [creating, setCreating] = useState(false)
+  const [createFailed, setCreateFailed] = useState(false)
+  const result = view.kind === 'ready' ? view.result : undefined
+  const card = result?.card
+  const locked = readOnly || result?.read_only === true
+
   useEffect(() => {
+    if (!didOpen) return
     const request = new AbortController()
-    void listExperiments(fetcher, projectId, request.signal).then(value => {
-      if (!request.signal.aborted) setResult(value)
+    void loadExperiment(fetcher, projectId, planId, request.signal).then(result => {
+      if (!request.signal.aborted) setView({ kind: 'ready', result })
     }).catch(() => {
-      if (!request.signal.aborted) setFailed(true)
+      if (!request.signal.aborted) setView({ kind: 'failed' })
     })
     return () => request.abort()
-  }, [fetcher, projectId, attempt])
+  }, [fetcher, projectId, planId, didOpen, attempt])
+
+  async function create() {
+    setCreating(true)
+    setCreateFailed(false)
+    try {
+      const created = await createExperiment(fetcher, projectId, planId)
+      setView({ kind: 'ready', result: { card: created, read_only: false } })
+    } catch {
+      setCreateFailed(true)
+    } finally {
+      setCreating(false)
+    }
+  }
 
   return (
-    <section className={css.cardList} aria-label={t('experiment.title')}>
-      {!result && !failed && <p role="status">{t('experiment.loading')}</p>}
-      {failed && <div className={css.cardActions}>
-        <p role="alert">{t('experiment.loadFailed')}</p>
-        <button type="button" className={css.btn} onClick={() => {
-          setFailed(false)
-          setAttempt(value => value + 1)
-        }}>{t('action.refresh')}</button>
+    <details className={css.card} onToggle={event => {
+      if (event.currentTarget.open) setDidOpen(true)
+    }}>
+      <summary>{t('experiment.title')}</summary>
+      {didOpen && <div className={css.cardList}>
+        {view.kind === 'loading' && <p role="status">{t('experiment.loading')}</p>}
+        {view.kind === 'failed' && <div className={css.cardActions}>
+          <p role="alert">{t('experiment.loadFailed')}</p>
+          <button type="button" className={css.btn} onClick={() => {
+            setView({ kind: 'loading' })
+            setAttempt(value => value + 1)
+          }}>{t('action.refresh')}</button>
+        </div>}
+        {card && <ExperimentEditor key={card.id} initial={card} readOnly={locked} fetcher={fetcher} t={t} />}
+        {result && !card && locked && <p>{t('experiment.empty')}</p>}
+        {result && !card && !locked && <div className={css.cardActions}>
+          <button type="button" className={css.btn} disabled={creating}
+            onClick={() => { void create() }}>{t('experiment.create')}</button>
+          {createFailed && <p role="alert">{t('experiment.createFailed')}</p>}
+        </div>}
       </div>}
-      {result?.cards.length === 0 && <p>{t('experiment.empty')}</p>}
-      {result?.cards.map(card => (
-        <ExperimentEditor key={card.id} initial={card} readOnly={result.read_only} fetcher={fetcher} t={t} />
-      ))}
-    </section>
+    </details>
   )
 }
 
@@ -70,16 +112,17 @@ function ExperimentEditor({ fetcher, initial, readOnly, t }: EditorProps) {
       setDraft(saved.protocol)
       setMessage('saved')
     } catch (error) {
-      setMessage(error instanceof NexusApiError && error.status === 409 ? 'conflict'
-        : error instanceof NexusApiError && error.status === 422 ? 'incomplete' : 'saveFailed')
+      if (error instanceof NexusApiError && error.status === 409) setMessage('conflict')
+      else if (error instanceof NexusApiError && error.status === 422) setMessage('incomplete')
+      else setMessage('saveFailed')
     } finally {
       setBusy(false)
     }
   }
 
   return (
-    <details className={css.card}>
-      <summary>{card.protocol.question} · {t(`experiment.${card.state}`)}</summary>
+    <section className={css.cardList}>
+      <p><strong>{card.protocol.question}</strong> · {t(`experiment.${card.state}`)}</p>
       <form className={css.cardList} onSubmit={event => { void save(event) }}>
         <fieldset className={css.cardList} disabled={busy}>
           {experimentFields.map(field => (
@@ -100,12 +143,12 @@ function ExperimentEditor({ fetcher, initial, readOnly, t }: EditorProps) {
           {confirmationFields.map(field => (
             <label key={field}>{t(`experiment.${field}`)}
               <input className={css.formInput} value={draft[field]}
-                readOnly={!editable} maxLength={field.endsWith('_command') ? 1200 : field === 'metric_name' ? 100 : field === 'metric_unit' ? 80 : 300}
+                readOnly={!editable} maxLength={confirmationLimits[field]}
                 onChange={event => setDraft(previous => ({ ...previous, [field]: event.target.value }))} />
             </label>
           ))}
           <label>{t('experiment.repetitions')}
-            <input type="number" className={css.formInput} min={1} step={1} readOnly={!editable} value={draft.repetitions ?? ''}
+            <input type="number" className={css.formInput} min={1} max={2147483647} step={1} readOnly={!editable} value={draft.repetitions ?? ''}
               onChange={event => {
                 const value = event.target.valueAsNumber
                 setDraft(previous => ({ ...previous, repetitions: Number.isNaN(value) ? null : value }))
@@ -140,6 +183,6 @@ function ExperimentEditor({ fetcher, initial, readOnly, t }: EditorProps) {
         {message && <p role={message === 'saved' ? 'status' : 'alert'}>{t(`experiment.${message}`)}</p>}
       </form>
       {card.state === 'confirmed' && <ExperimentRunPanel fetcher={fetcher} card={card} readOnly={readOnly} t={t} />}
-    </details>
+    </section>
   )
 }

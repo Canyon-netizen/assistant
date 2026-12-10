@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for 2026-12-10-project-mobile-reminders.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-12-10-project-mobile-reminders.md
+/agent-note-project-mobile-reminders:
+  en: 5d008f0d12cbad63
+  zh: d2d5fa22ec2512b9
+/agent-note-project-mobile-reminders/problem:
+  en: 6118228141859173
+  zh: 2ff11077451f27ad
+/agent-note-project-mobile-reminders/decision:
+  en: c1724f4496a8b0a5
+  zh: 418b4ac6e07a6254
+/agent-note-project-mobile-reminders/alternatives-considered:
+  en: be452b641d278753
+  zh: 7b7a9a4c93cadce7
+/agent-note-project-mobile-reminders/consequences:
+  en: 7da2e9a62992371d
+  zh: bb537bcb36830875

@@ -7,12 +7,13 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Literal
 
-from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.backend.project_experiments import Id, ProjectExperimentStore, _now, _route_errors, _view
+from app.backend.project_experiments import (
+    EXPERIMENT_DEPENDENCIES, EXPERIMENT_PATH, Id, ProjectExperimentStore, _now, _route_errors,
+)
+from app.backend.research_plans import PlanStore
 from app.backend.research_projects import ProjectConflict
-from app.backend.security import require_local_origin
 from core.reproduction_metrics import validate_document
 from workflows.history import RunHistory, validate_run_id
 
@@ -53,9 +54,11 @@ def _receipt(binding, card, workflow):
         return dict(result, state=status)
     if status == 'interrupted' or workflow.get('stop_requested'):
         return dict(result, state='interrupted')
+    if status == 'failed':
+        return dict(result, state='failed')
     step = next((item for item in workflow['steps'] if item.get('id') == 'run_repro'), None)
     if step is None:
-        return dict(result, state='failed' if status == 'failed' else 'missing')
+        return dict(result, state='missing')
 
     output = _recorded_value(step, 'output')
     capture = output.get('metrics_capture')
@@ -109,13 +112,9 @@ class ExperimentRunStore:
         self.cards = ProjectExperimentStore()
         self.history = RunHistory(read_only=True)
 
-    def _card(self, conn, project_id, card_id):
-        table = conn.execute("SELECT 1 FROM sqlite_master WHERE name='project_experiments'").fetchone()
-        row = self.cards._record(conn, card_id) if table is not None else None
-        if row is None or row['project_id'] != project_id:
-            raise KeyError('课题实验卡不存在')
-        card = _view(row)
-        if card['state'] != 'confirmed':
+    def _confirmed_card(self, conn, project_id, plan_id, exploration_id):
+        card = self.cards._card(conn, project_id, plan_id, exploration_id)
+        if card is None or card['state'] != 'confirmed':
             raise ProjectConflict('请确认实验卡再关联运行回执')
         return card
 
@@ -146,14 +145,15 @@ class ExperimentRunStore:
             runs.append(_receipt(row, card, workflow))
         return runs
 
-    def list(self, project_id, card_id):
-        with self.cards._cards(project_id) as (conn, project):
-            card = self._card(conn, project_id, card_id)
+    def list(self, project_id, plan_id):
+        with self.cards._cards(project_id, plan_id) as (conn, project, exploration_id):
+            card = self._confirmed_card(conn, project_id, plan_id, exploration_id)
             rows = self._bindings(conn, card)
         return {'runs': self._receipts(card, rows), 'read_only': project['status'] != 'active'}
 
-    def capture(self, conn, project_id, card_id, revision, run_ids):
-        card = self._card(conn, project_id, card_id)
+    def capture(self, conn, project_id, plan_id, revision, run_ids):
+        exploration_id = PlanStore.approved_pilot_exploration(conn, project_id, plan_id)
+        card = self._confirmed_card(conn, project_id, plan_id, exploration_id)
         if revision != card['revision']:
             raise ProjectConflict('实验卡版本已改变，请重新选择证据')
         rows = self._bindings(conn, card, run_ids)
@@ -161,17 +161,17 @@ class ExperimentRunStore:
             raise KeyError('所选运行回执不属于该课题实验卡')
         return card, self._receipts(card, rows)
 
-    def link(self, project_id, card_id, body: LinkExperimentRun):
+    def link(self, project_id, plan_id, body: LinkExperimentRun):
         run_id = validate_run_id(body.run_id)
-        with self.cards._cards(project_id, write=True) as (conn, _):
-            card = self._card(conn, project_id, card_id)
+        with self.cards._cards(project_id, plan_id, write=True) as (conn, _, exploration_id):
+            card = self._confirmed_card(conn, project_id, plan_id, exploration_id)
             if card['revision'] != body.revision:
                 raise ProjectConflict('运行回执须对应当前已确认的实验卡版本')
             if body.repetition > card['protocol']['repetitions']:
                 raise ValueError('重复轮次须在已确认的重复次数内')
             conn.execute(_SCHEMA)
             row = conn.execute('SELECT * FROM project_experiment_runs WHERE run_id=?', (run_id,)).fetchone()
-            scope = dict(project_id=project_id, card_id=card_id, revision=body.revision,
+            scope = dict(project_id=project_id, card_id=plan_id, revision=body.revision,
                          arm=body.arm, repetition=body.repetition)
             if row is not None:
                 if any(row[key] != value for key, value in scope.items()):
@@ -194,15 +194,14 @@ class ExperimentRunStore:
 
 
 def register_experiment_run_routes(app):
-    prefix = '/api/research-projects/{project_id}/experiments/{card_id}/runs'
-    local = [Depends(require_local_origin)]
+    path = EXPERIMENT_PATH + '/runs'
 
-    @app.get(prefix, dependencies=local)
-    def list_experiment_runs(project_id: Id, card_id: Id):
+    @app.get(path, dependencies=EXPERIMENT_DEPENDENCIES)
+    def list_experiment_runs(project_id: Id, plan_id: Id):
         with _route_errors():
-            return ExperimentRunStore().list(project_id, card_id)
+            return ExperimentRunStore().list(project_id, plan_id)
 
-    @app.post(prefix, dependencies=local, status_code=201)
-    def link_experiment_run(project_id: Id, card_id: Id, body: LinkExperimentRun):
+    @app.post(path, dependencies=EXPERIMENT_DEPENDENCIES, status_code=201)
+    def link_experiment_run(project_id: Id, plan_id: Id, body: LinkExperimentRun):
         with _route_errors():
-            return ExperimentRunStore().link(project_id, card_id, body)
+            return ExperimentRunStore().link(project_id, plan_id, body)

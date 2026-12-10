@@ -6,7 +6,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { installCryptoGlobals } from '../../src/node/globals/crypto.ts'
-import { randomUUID } from '../../src/node/builtin_modules/implemented/crypto.ts'
+import { randomInt, randomUUID } from '../../src/node/builtin_modules/implemented/crypto.ts'
 
 const V4_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
@@ -14,6 +14,23 @@ describe('the shim randomUUID', () => {
   it('emits RFC 9562 v4 ids without touching the platform method', () => {
     for (let round = 0; round < 32; round += 1) expect(randomUUID()).toMatch(V4_SHAPE)
     expect(new Set(Array.from({ length: 32 }, () => randomUUID())).size).toBe(32)
+  })
+})
+
+describe('the shim randomInt', () => {
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it('redraws an out-of-range bit pattern', () => {
+    const draws = [3n, 2n]
+    const getRandomValues = vi.fn((target: BigUint64Array) => {
+      target[0] = draws.shift() ?? 0n
+      return target
+    })
+    vi.stubGlobal('crypto', { getRandomValues })
+    expect(randomInt(3)).toBe(2)
+    expect(getRandomValues).toHaveBeenCalledTimes(2)
+    expect(randomInt(1)).toBe(0)
+    expect(() => randomInt(0)).toThrow(RangeError)
   })
 })
 

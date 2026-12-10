@@ -92,7 +92,7 @@ it('starts a topic exploration and shows the saved pilot with the evidence behin
   fireEvent.click(explorer.getByRole('button', { name: 'Start exploration' }))
   await explorer.findByRole('button', { name: 'Cancel exploration' })
   expect(fetcher).toHaveBeenCalledWith(jobs, expect.objectContaining({
-    method: 'POST', body: JSON.stringify({ topic, constraints: '', online_search: false, use_llm: true }),
+    method: 'POST', body: JSON.stringify({ topic, constraints: '', online_search: false }),
   }))
   fireEvent.click(await explorer.findByRole('button', { name: 'Resume checking progress' }, { timeout: 3000 }))
   const result = within(await explorer.findByRole('article', { name: 'Exploration report' }, { timeout: 3000 }))
@@ -106,7 +106,7 @@ it('starts a topic exploration and shows the saved pilot with the evidence behin
   expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
   fireEvent.click(explorer.getByText('Exploration history'))
   fireEvent.click(explorer.getByRole('button', { name: topic }))
-  await waitFor(() => expect(fetcher).toHaveBeenCalledWith(`${history}/${reportId}`, undefined))
+  await waitFor(() => expect(fetcher).toHaveBeenCalledWith(`${history}/${reportId}`, expect.objectContaining({ signal: expect.any(AbortSignal) })))
 })
 
 it('recovers an active exploration and lets the user cancel it after reopening the radar', async () => {
@@ -126,35 +126,4 @@ it('recovers an active exploration and lets the user cancel it after reopening t
   fireEvent.click(await screen.findByRole('button', { name: 'Cancel exploration' }))
   expect(await screen.findByText('Exploration cancelled')).toBeTruthy()
   expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith('/cancel'))).toHaveLength(1)
-})
-
-it('can limit exploration to the local library and explain that model analysis was disabled', async () => {
-  const topic = 'Local energy forecast'
-  const route = 'nexus/api/discovery/topic-explore/jobs'
-  const explorationId = 'a'.repeat(32)
-  const fetcher = vi.fn(async (input: string | URL, init?: RequestInit) => {
-    const url = String(input)
-    if (url === route && init?.method === 'POST') {
-      const report = {
-        exploration_id: explorationId, title: topic, topic, constraints: '', status: 'survey',
-        queries: [topic], papers: [], source_warnings: [], findings: [], directions: [], gaps: [],
-        experiment: null, analysis: 'model_disabled', online_search: false,
-      }
-      return Response.json({ job_id: 'b'.repeat(32), exploration_id: explorationId, title: topic, stage: 'saving', status: 'done', report })
-    }
-    if (url.endsWith('/iterative-directions')) return Response.json({ directions: [] })
-    if (url.endsWith('/versions')) return Response.json({ versions: [] })
-    if (url.endsWith('/proposals')) return Response.json({ proposals: [] })
-    return Response.json({ items: [] })
-  })
-  render(<ResearchRadarTab fetcher={fetcher} t={t as never} />)
-  const explorer = within(screen.getByRole('region', { name: 'Explore a new field' }))
-  fireEvent.change(explorer.getByRole('textbox', { name: 'Field or research question' }), { target: { value: topic } })
-  fireEvent.click(explorer.getByRole('checkbox', { name: 'Also search OpenAlex and arXiv' }))
-  fireEvent.click(explorer.getByRole('checkbox', { name: 'Use the configured model' }))
-  fireEvent.click(await explorer.findByRole('button', { name: 'Start exploration' }))
-  expect(await explorer.findByText('This run only searched the literature. Review the sources and search terms below.')).toBeTruthy()
-  expect(fetcher).toHaveBeenCalledWith(route, expect.objectContaining({
-    method: 'POST', body: JSON.stringify({ topic, constraints: '', online_search: false, use_llm: false }),
-  }))
 })

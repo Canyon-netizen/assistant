@@ -14,7 +14,7 @@ import asyncio
 import os
 import time
 import uuid
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Coroutine, Dict, List, Optional
 
 # ⚠⚠ 2026-10-22 补：这几个名字是**懒加载**的（`_get_idle_detector()` 里才 import）
 #   ⇒ 注解里写 `Optional["IdleDetector"]` 时，**模块作用域里没有那个名字**
@@ -65,6 +65,20 @@ _paper_retry_counts: Dict[str, int] = {}
 _last_daily_blog_scan_ts: Optional[float] = None
 
 
+async def _wait_for_worker(work: Coroutine[Any, Any, Any], *, timeout: float) -> None:
+    """等待调度工作线程的回执，并传播关服取消。"""
+    worker = asyncio.create_task(work)
+    try:
+        # Python 3.10/3.11 的 wait_for 可能吞掉与子任务完成同时到达的取消。
+        done, _ = await asyncio.wait((worker,), timeout=timeout)
+        if not done:
+            raise asyncio.TimeoutError
+        worker.result()
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+
 async def _maybe_run_daily_papers() -> None:
     """每天只受理一次后台任务；循环不等待扫描的网络或模型。"""
     global _last_daily_scan_date, _daily_scan_in_flight
@@ -75,8 +89,13 @@ async def _maybe_run_daily_papers() -> None:
     try:
         from app.backend.paper_scans import ScanService
         # 预算只约束本地受理。网络/模型在任务线程里，协作式预算由服务负责。
-        await asyncio.wait_for(asyncio.to_thread(ScanService().start,
-            request_id=uuid.uuid4().hex, force=False, analyze=True, source="automatic"), timeout=10.0)
+        await _wait_for_worker(
+            asyncio.to_thread(
+                ScanService().start, request_id=uuid.uuid4().hex, force=False,
+                analyze=True, source="automatic",
+            ),
+            timeout=10.0,
+        )
         _last_daily_scan_date = today
     except Exception as e:
         logger.warning("每日论文扫描受理失败: %s: %s", type(e).__name__, e)
@@ -96,7 +115,7 @@ async def _maybe_run_daily_blogs() -> None:
     try:
         from app.backend.blog_api import scan_blogs_if_stale
 
-        await asyncio.wait_for(asyncio.to_thread(scan_blogs_if_stale, min_interval_hours=12.0), timeout=45.0)
+        await _wait_for_worker(asyncio.to_thread(scan_blogs_if_stale, min_interval_hours=12.0), timeout=45.0)
     except Exception as exc:
         logger.warning("定时博客扫描失败: %s: %s", type(exc).__name__, exc)
 
@@ -108,7 +127,7 @@ async def _maybe_run_scheduled_tasks() -> None:
     try:
         from core import scheduled_tasks
 
-        await asyncio.wait_for(asyncio.to_thread(scheduled_tasks.run_due_jobs), timeout=180.0)
+        await _wait_for_worker(asyncio.to_thread(scheduled_tasks.run_due_jobs), timeout=180.0)
     except Exception as exc:
         logger.warning("自定义定时任务执行失败: %s", type(exc).__name__)
 
@@ -120,7 +139,7 @@ async def _maybe_tick_quota_harvester() -> None:
     try:
         from core import quota_harvester
 
-        await asyncio.wait_for(asyncio.to_thread(quota_harvester.get_manager().tick_scheduled), timeout=15.0)
+        await _wait_for_worker(asyncio.to_thread(quota_harvester.get_manager().tick_scheduled), timeout=15.0)
     except Exception as exc:
         logger.warning("配额自治推进调度失败: %s", exc)
 

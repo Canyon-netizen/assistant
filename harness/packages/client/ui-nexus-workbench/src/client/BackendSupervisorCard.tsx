@@ -56,6 +56,7 @@ export function BackendSupervisorCard({ backend, fetcher, onRefresh, t }: Props)
       </div>
       {status && <span className={css.meta} role="status">{status}</span>}
       <span className={css.meta}>{backend?.summary || url}</span>
+      {backend?.reachable && backend.error && <span className={css.meta}>{t('bridge.backendDiagnosticsUnavailable')}</span>}
       {backend?.modelSummary && <span className={css.meta}>{backend.modelSummary}</span>}
       {restartFailed && <p role="alert" className={css.meta}>{t('bridge.backendRestartError')}</p>}
     </article>

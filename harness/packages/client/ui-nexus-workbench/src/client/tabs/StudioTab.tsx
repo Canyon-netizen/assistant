@@ -11,6 +11,7 @@ import type {
 } from '@nexus/dsh-host-nexus-bridge/shared'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import {
+  NexusApiError,
   auditManuscript,
   createManuscript,
   deckDownloadUrl,
@@ -39,6 +40,7 @@ export interface StudioTabProps {
   readonly fetcher: Fetcher
   readonly onStartChat: (prompt: string) => void
   readonly onOpenImTab: () => void
+  readonly onOpenPlans?: (() => void) | undefined
   readonly t: PropsLocale<'nexus.workbench'>['t']
 }
 
@@ -53,7 +55,7 @@ const MANUSCRIPT_SECTIONS = [
   'bibtex',
 ] as const
 
-export function StudioTab({ fetcher, onStartChat, onOpenImTab, t }: StudioTabProps) {
+export function StudioTab({ fetcher, onStartChat, onOpenImTab, onOpenPlans, t }: StudioTabProps) {
   const [loading, setLoading] = useState(true)
   const [loaded, setLoaded] = useState({ manuscripts: false, meetings: false, reports: false, other: false })
   const [manuscripts, setManuscripts] = useState<readonly NexusManuscriptItem[]>([])
@@ -65,7 +67,8 @@ export function StudioTab({ fetcher, onStartChat, onOpenImTab, t }: StudioTabPro
   const [draftSections, setDraftSections] = useState<Record<string, string>>({})
   const [draftBibtex, setDraftBibtex] = useState('')
   const [savingMs, setSavingMs] = useState(false)
-  const [redteamNote, setRedteamNote] = useState('')
+  const [redteamResult, setRedteamResult] = useState<{ id: string; section: string; count: number }>()
+  const [deletion, setDeletion] = useState<{ id: string; state: 'pending' | 'conflict' | 'failed' }>()
 
   const [auditingIds, setAuditingIds] = useState<Readonly<Record<string, boolean>>>({})
   const [auditsById, setAuditsById] = useState<Readonly<Record<string, NexusManuscriptAuditResult>>>({})
@@ -123,7 +126,7 @@ export function StudioTab({ fetcher, onStartChat, onOpenImTab, t }: StudioTabPro
     setDraftSections({ ...(full.sections ?? {}) })
     setDraftBibtex(full.bibtex ?? '')
     setActiveSection('abstract')
-    setRedteamNote('')
+    setRedteamResult(undefined)
   }
 
   const handleCreateMs = async (e: FormEvent): Promise<void> => {
@@ -155,8 +158,22 @@ export function StudioTab({ fetcher, onStartChat, onOpenImTab, t }: StudioTabPro
   const handleOfflineRedteam = async (): Promise<void> => {
     if (!editingMs || activeSection === 'bibtex') return
     const res = await redteamManuscript(editingMs.id, activeSection, 'benchmark_auditor', fetcher)
-    const findings = Array.isArray(res.findings) ? res.findings : []
-    setRedteamNote(`离线红队（${activeSection}）：命中 ${String(findings.length)} 条建议`)
+    setRedteamResult({ id: editingMs.id, section: activeSection, count: res.critiques.length })
+  }
+
+  const handleDeleteMs = async (ms: NexusManuscriptItem): Promise<void> => {
+    if (ms.revision === undefined || deletion?.state === 'pending') return
+    setDeletion({ id: ms.id, state: 'pending' })
+    try {
+      await deleteManuscript(ms.id, ms.revision, fetcher)
+      setManuscripts(items => items.filter(item => item.id !== ms.id))
+      setEditingMs(current => current?.id === ms.id ? null : current)
+      setDeletion(undefined)
+    } catch (error) {
+      const state = error instanceof NexusApiError && error.status === 409 ? 'conflict' : 'failed'
+      setDeletion({ id: ms.id, state })
+      if (state === 'conflict') await loadAll()
+    }
   }
 
   const handleUndoMs = async (): Promise<void> => {
@@ -192,6 +209,9 @@ export function StudioTab({ fetcher, onStartChat, onOpenImTab, t }: StudioTabPro
 
   return (
     <section className={css.cardList}>
+      {onOpenPlans && <div className={css.cardActions}>
+        <button type="button" className={css.btn} onClick={onOpenPlans}>{t('plan.title')}</button>
+      </div>}
       <div className={css.headerActions}>
         <h2 className={css.sectionHeading} style={{ flex: 1 }}>{t('studio.manuscriptsTitle')}</h2>
         <button type="button" className={css.btn} disabled={loading} onClick={() => { void loadAll() }}>
@@ -228,6 +248,7 @@ export function StudioTab({ fetcher, onStartChat, onOpenImTab, t }: StudioTabPro
           const audit = auditsById[ms.id]
           const isAuditing = Boolean(auditingIds[ms.id])
           const isEditing = editingMs?.id === ms.id
+          const deleteState = deletion?.id === ms.id ? deletion.state : undefined
           const sectionCount = ms.sections ? Object.keys(ms.sections).length : 0
           const auditSummary = audit
             ? t('studio.auditSummary', {
@@ -273,11 +294,21 @@ export function StudioTab({ fetcher, onStartChat, onOpenImTab, t }: StudioTabPro
                   >
                     {t('studio.redteamBtn')}
                   </button>
-                  <button type="button" className={css.btn} onClick={() => { void deleteManuscript(ms.id, fetcher).then(() => loadAll()) }}>
+                  <button
+                    type="button"
+                    className={css.btn}
+                    disabled={loading || ms.revision === undefined || deletion?.state === 'pending'}
+                    onClick={() => { void handleDeleteMs(ms) }}
+                  >
                     {t('studio.deleteMsBtn')}
                   </button>
                 </div>
               </div>
+              {(deleteState === 'conflict' || deleteState === 'failed') && (
+                <p className={css.meta} role="alert">
+                  {t(deleteState === 'conflict' ? 'studio.deleteConflict' : 'studio.deleteFailed')}
+                </p>
+              )}
               {audit && <span className={css.meta}>{auditSummary}</span>}
               {isEditing && editingMs && (
                 <div className={css.detailDrawer}>
@@ -315,7 +346,10 @@ export function StudioTab({ fetcher, onStartChat, onOpenImTab, t }: StudioTabPro
                     <button type="button" className={css.btn} onClick={() => { void handleUndoMs() }}>
                       {t('studio.undoBtn')}
                     </button>
-                    {redteamNote && <span className={css.meta}>{redteamNote}</span>}
+                    {redteamResult?.id === ms.id && <span className={css.meta}>{t('studio.redteamResults', {
+                      section: redteamResult.section,
+                      count: String(redteamResult.count),
+                    })}</span>}
                   </div>
                 </div>
               )}

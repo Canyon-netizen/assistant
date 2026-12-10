@@ -136,6 +136,13 @@ class TaskStore:
                 kind TEXT NOT NULL, ts REAL NOT NULL
             )""")
             conn.execute("CREATE INDEX IF NOT EXISTS task_events_ts ON task_events(ts)")
+            conn.execute("""CREATE TABLE IF NOT EXISTS task_mobile_reminders (
+                task_id TEXT NOT NULL, revision INTEGER NOT NULL, stage TEXT NOT NULL,
+                started_at REAL NOT NULL, finished_at REAL,
+                state TEXT NOT NULL CHECK(state IN ('sending', 'delivered', 'unconfirmed')),
+                sent INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(task_id, revision, stage)
+            )""")
             conn.execute("CREATE TABLE IF NOT EXISTS task_history_meta (key TEXT PRIMARY KEY, value REAL)")
             # 与真实任务和变更同库事务；删除任务后仍保留回执，不能重试复活。
             conn.execute('CREATE TABLE IF NOT EXISTS task_create_requests (request_id TEXT PRIMARY KEY, request_hash TEXT NOT NULL, task_id TEXT NOT NULL, source_expected INTEGER NOT NULL)')
@@ -169,6 +176,50 @@ class TaskStore:
     def due(self, *, now: Optional[float] = None):
         return [task for task in self.list(now=now)
                 if task["notification_stage"] and not task["reminded"]]
+
+    def claim_mobile_reminder(self, task_id, revision, stage, *, now=None):
+        now = time.time() if now is None else now
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM research_tasks WHERE id=?", (task_id,)).fetchone()
+            if row is None or row["revision"] != revision:
+                return None
+            current = _display(row, now)
+            if stage not in ("upcoming", "overdue") or current["notification_stage"] != stage:
+                return None
+            claimed = conn.execute("""
+                INSERT INTO task_mobile_reminders(task_id, revision, stage, started_at, state)
+                VALUES (?, ?, ?, ?, 'sending') ON CONFLICT(task_id, revision, stage) DO NOTHING
+            """, (task_id, revision, stage, now)).rowcount
+            return current if claimed else None
+
+    def finish_mobile_reminder(self, task_id, revision, stage, sent):
+        with self._connection() as conn:
+            outcome = "delivered" if sent > 0 else "unconfirmed"
+            conn.execute("""
+                UPDATE task_mobile_reminders SET state=?, sent=?, finished_at=?
+                WHERE task_id=? AND revision=? AND stage=? AND state='sending'
+            """, (outcome, sent, time.time(), task_id, revision, stage))
+
+    def latest_mobile_reminders(self, task_ids):
+        wanted = set(task_ids)
+        if not wanted:
+            return {}
+        latest = {}
+        with self._connection() as conn:
+            table = conn.execute("SELECT 1 FROM sqlite_master WHERE name='task_mobile_reminders'").fetchone()
+            if table is None:
+                return latest
+            for row in conn.execute("""
+                SELECT m.task_id, m.state, m.stage, m.started_at, m.finished_at, m.sent
+                FROM task_mobile_reminders AS m JOIN research_tasks AS t
+                    ON t.id=m.task_id AND t.revision=m.revision
+                ORDER BY m.started_at DESC, m.task_id, m.stage
+            """):
+                if row["task_id"] in wanted:
+                    latest.setdefault(row["task_id"], {name: row[name] for name in
+                                      ("state", "stage", "started_at", "finished_at", "sent")})
+        return latest
 
     def get(self, tid):
         with self._connection() as conn:

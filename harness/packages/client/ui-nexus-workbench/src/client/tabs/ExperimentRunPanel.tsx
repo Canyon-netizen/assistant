@@ -12,6 +12,7 @@ interface Props extends PropsLocale<'nexus.workbench'> {
   readonly readOnly: boolean
 }
 
+/** Read and attach saved runs for an immutable experiment version. */
 export function ExperimentRunPanel({ fetcher, card, readOnly, t }: Props) {
   const [open, setOpen] = useState(false)
   const [result, setResult] = useState<Awaited<ReturnType<typeof listExperimentRuns>>>()
@@ -72,6 +73,9 @@ export function ExperimentRunPanel({ fetcher, card, readOnly, t }: Props) {
             {run.metric && <p>
               {run.metric.name} · {run.metric.value} {run.metric.unit}
               {run.conditions && <> · {run.conditions.dataset} / {run.conditions.split}</>}
+            </p>}
+            {run.conditions?.data_sha256 && <p className={css.meta}>
+              {t('experiment.dataDigest', { digest: run.conditions.data_sha256 })}
             </p>}
             {(run.execution_environment || run.code_commit) && (
               <p className={css.meta}>{[run.execution_environment, run.code_commit].filter(Boolean).join(' · ')}</p>

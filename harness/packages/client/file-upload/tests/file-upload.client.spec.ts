@@ -21,7 +21,6 @@ describe('file upload worker body', () => {
     const posted: unknown[] = []
     const scope: {
       onmessage: ((event: MessageEvent<{
-        url: string
         body: FileUploadBody
         headers: Readonly<Record<string, string>>
       }>) => void) | null
@@ -38,13 +37,14 @@ describe('file upload worker body', () => {
       setRequestHeader: vi.fn(),
       send: vi.fn(),
     }
-    fileUploadWorker(scope, () => xhr)
+    fileUploadWorker('https://harness.test/upload', scope, () => xhr)
     const body = new Blob(['large'])
     scope.onmessage?.({
-      data: { url: 'https://harness.test/upload', body, headers: { 'content-type': 'application/octet-stream' } },
+      origin: '',
+      data: { body, headers: { 'content-type': 'application/octet-stream' } },
     } as never)
     expect(xhr.open).toHaveBeenCalledWith('POST', 'https://harness.test/upload')
-    expect(xhr.withCredentials).toBe(true)
+    expect(xhr.withCredentials).toBe(false)
     expect(xhr.setRequestHeader).toHaveBeenCalledWith('content-type', 'application/octet-stream')
     expect(xhr.send).toHaveBeenCalledWith(body)
 
@@ -73,7 +73,8 @@ describe('file upload worker body', () => {
       expect(init).toMatchObject({
         method: 'POST',
         headers: { 'x-test': 'yes' },
-        credentials: 'include',
+        credentials: 'same-origin',
+        mode: 'same-origin',
         duplex: 'half',
       })
       return new Response('stored', { status: 202 })
@@ -85,8 +86,8 @@ describe('file upload worker body', () => {
         controller.close()
       },
     })
-    fileUploadWorker(scope, () => { throw new Error('XHR must not handle streams') }, fetch)
-    scope.onmessage?.({ data: { url: 'https://harness.test/upload', body, headers: { 'x-test': 'yes' } } } as never)
+    fileUploadWorker('https://harness.test/upload', scope, () => { throw new Error('XHR must not handle streams') }, fetch)
+    scope.onmessage?.({ origin: '', data: { body, headers: { 'x-test': 'yes' } } } as never)
     await vi.waitFor(() => {
       expect(posted).toEqual([
         { kind: 'progress', loaded: 2 },
@@ -105,14 +106,14 @@ describe('file upload worker body', () => {
     const cancel = vi.fn()
     const source = new ReadableStream<Uint8Array>({ cancel })
     fileUploadWorker(
-      scope,
+      'https://harness.test/upload', scope,
       () => { throw new Error('unused') },
       async (_url, init) => {
         await (init.body as ReadableStream<Uint8Array>).cancel('fetch stopped')
         return new Response('cancelled')
       },
     )
-    scope.onmessage?.({ data: { url: '/upload', body: source, headers: {} } } as never)
+    scope.onmessage?.({ origin: '', data: { body: source, headers: {} } } as never)
     await vi.waitFor(() => {
       expect(cancel).toHaveBeenCalledWith('fetch stopped')
       expect(posted.at(-1)).toEqual({ kind: 'complete', status: 200, body: 'cancelled' })
@@ -125,20 +126,20 @@ describe('file upload worker body', () => {
       onmessage: null as ((event: MessageEvent) => void) | null,
       postMessage: (message: unknown) => { posted.push(message) },
     }
-    fileUploadWorker(scope, () => { throw new Error('unused') })
-    scope.onmessage?.({ data: { url: '/upload', body: 'bad', headers: {} } } as never)
+    fileUploadWorker('https://harness.test/upload', scope, () => { throw new Error('unused') })
+    scope.onmessage?.({ origin: '', data: { body: 'bad', headers: {} } } as never)
     expect(posted).toEqual([{ kind: 'error', message: 'background upload worker received an invalid body' }])
 
     const badChunk = new ReadableStream({ start(controller) { controller.enqueue('bad'); controller.close() } })
     fileUploadWorker(
-      scope,
+      'https://harness.test/upload', scope,
       () => { throw new Error('unused') },
       async (_url, init) => {
         await new Response(init.body).arrayBuffer()
         return new Response()
       },
     )
-    scope.onmessage?.({ data: { url: '/upload', body: badChunk, headers: {} } } as never)
+    scope.onmessage?.({ origin: '', data: { body: badChunk, headers: {} } } as never)
     await vi.waitFor(() => {
       expect(posted.at(-1)).toEqual({
         kind: 'error', message: 'background upload stream produced a non-Uint8Array chunk',
@@ -147,11 +148,11 @@ describe('file upload worker body', () => {
 
     const body = new ReadableStream<Uint8Array>({ start(controller) { controller.close() } })
     fileUploadWorker(
-      scope,
+      'https://harness.test/upload', scope,
       () => { throw new Error('unused') },
       () => Promise.reject(new Error('offline')),
     )
-    scope.onmessage?.({ data: { url: '/upload', body, headers: {} } } as never)
+    scope.onmessage?.({ origin: '', data: { body, headers: {} } } as never)
     await vi.waitFor(() => {
       expect(posted.at(-1)).toEqual({ kind: 'error', message: 'offline' })
     })
@@ -160,14 +161,14 @@ describe('file upload worker body', () => {
       start(controller) { controller.error('source failed') },
     })
     fileUploadWorker(
-      scope,
+      'https://harness.test/upload', scope,
       () => { throw new Error('unused') },
       async (_url, init) => {
         await (init.body as ReadableStream<Uint8Array>).getReader().read()
         return new Response()
       },
     )
-    scope.onmessage?.({ data: { url: '/upload', body: failedSource, headers: {} } } as never)
+    scope.onmessage?.({ origin: '', data: { body: failedSource, headers: {} } } as never)
     await vi.waitFor(() => {
       expect(posted.at(-1)).toEqual({ kind: 'error', message: 'source failed' })
     })
@@ -192,8 +193,8 @@ describe('file upload worker body', () => {
     }
     vi.stubGlobal('self', scope)
     vi.stubGlobal('XMLHttpRequest', vi.fn(function () { return xhr }))
-    fileUploadWorker()
-    scope.onmessage?.({ data: { url: '/upload', body: new Blob(), headers: {} } } as MessageEvent)
+    fileUploadWorker('https://harness.test/upload')
+    scope.onmessage?.({ origin: '', data: { body: new Blob(), headers: {} } } as MessageEvent)
     expect(xhr.send).toHaveBeenCalledOnce()
 
     const fetch = vi.fn(async (_url: string, init: RequestInit) => {
@@ -201,9 +202,9 @@ describe('file upload worker body', () => {
       return new Response(null, { status: 204 })
     })
     vi.stubGlobal('fetch', fetch)
-    fileUploadWorker()
+    fileUploadWorker('https://harness.test/upload')
     const stream = new ReadableStream<Uint8Array>({ start(controller) { controller.close() } })
-    scope.onmessage?.({ data: { url: '/stream', body: stream, headers: {} } } as MessageEvent)
+    scope.onmessage?.({ origin: '', data: { body: stream, headers: {} } } as MessageEvent)
     await vi.waitFor(() => {
       expect(fetch).toHaveBeenCalledOnce()
       expect(posted.at(-1)).toEqual({ kind: 'complete', status: 204, body: '' })
@@ -272,7 +273,7 @@ describe('file upload service', () => {
       constructor(readonly url: string, readonly options: WorkerOptions) { FakeWorker.last = this }
     }
     vi.stubGlobal('Worker', FakeWorker)
-    vi.stubGlobal('document', { baseURI: 'https://harness.test/mount/' })
+    vi.stubGlobal('document', { baseURI: 'https://harness.test/mount/', location: { origin: 'https://harness.test' } })
     const ctx = new Context()
     const fiber = ctx.plugin(FileUploadRuntime)
     await fiber
@@ -282,9 +283,12 @@ describe('file upload service', () => {
     const worker = FakeWorker.last
     if (worker === undefined) throw new Error('worker missing')
     expect(created).toHaveBeenCalledOnce()
+    const workerScript = created.mock.calls[0]?.[0]
+    if (!(workerScript instanceof Blob)) throw new Error('worker script missing')
+    expect(await workerScript.text()).toContain('https://harness.test/mount/api/upload')
     expect(revoked).toHaveBeenCalledWith('blob:worker')
     expect(worker.postMessage).toHaveBeenCalledWith({
-      url: 'https://harness.test/mount/api/upload', body: blob, headers: {},
+      body: blob, headers: {},
     })
     worker.onmessage?.({ data: { kind: 'progress', loaded: 4, total: 5 } } as MessageEvent)
     worker.onmessage?.({ data: { kind: 'progress', loaded: 6 } } as MessageEvent)
@@ -311,7 +315,7 @@ describe('file upload service', () => {
       constructor() { FakeWorker.last = this }
     }
     vi.stubGlobal('Worker', FakeWorker)
-    vi.stubGlobal('document', { baseURI: 'https://harness.test/mount/' })
+    vi.stubGlobal('document', { baseURI: 'https://harness.test/mount/', location: { origin: 'https://harness.test' } })
     const ctx = new Context()
     const fiber = ctx.plugin(FileUploadRuntime)
     await fiber
@@ -337,7 +341,7 @@ describe('file upload service', () => {
       constructor() { FakeWorker.all.push(this) }
     }
     vi.stubGlobal('Worker', FakeWorker)
-    vi.stubGlobal('document', { baseURI: 'https://harness.test/mount/' })
+    vi.stubGlobal('document', { baseURI: 'https://harness.test/mount/', location: { origin: 'https://harness.test' } })
     const ctx = new Context()
     const fiber = ctx.plugin(FileUploadRuntime)
     await fiber

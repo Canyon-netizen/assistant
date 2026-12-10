@@ -11,7 +11,8 @@
  * @module @deepseek-ai/dsh-cordis-host-runner/sandbox
  */
 
-import { createContext, runInContext, Script } from 'node:vm'
+import { createContext, runInContext } from 'node:vm'
+import { parse, type Position } from 'acorn'
 import { sandboxDefineTool, sandboxRegisterTool } from './guard.ts'
 
 /**
@@ -166,50 +167,26 @@ export function parseErrorMessage(half: 'code.host' | 'code.client', context: st
 }
 
 /**
- * Parse one half's source without running it: the define-time precheck that
- * keeps unparseable code out of the registry, so a model fixes it and defines
- * again instead of discovering the failure at run time. `new Function` is the
- * gate — hosts without a real `node:vm` (the browser worker) still refuse
- * unparseable code — and `vm.Script` is only the best-effort prettifier: on a
- * Node host its failure carries the source-line-and-caret prelude the
- * teaching text builds on, and where the vm is a stub the message stays bare.
- * The two parsers' syntax faces differ at the margin (`new.target` parses in
- * a function body but not at the vm wrapper's top level), an accepted cost of
- * a vm-free gate; and under a page CSP without `'unsafe-eval'`, `new Function`
- * throws `EvalError`, which propagates unwrapped.
+ * Parse one half's source without running it before a definition is registered.
+ * Parsing is shared by Node and browser hosts and works without dynamic compilation.
  * @param code - the model-written function body.
  * @param half - which define argument carried it, for the error text.
  * @throws when the body does not parse, with the offending line and a teaching hint.
  */
 export function precheckCode(code: string, half: 'code.host' | 'code.client'): void {
-  const wrapped = `(async () => {\n${code}\n})()`
+  const wrapped = `async function packageBody() {\n${code}\n}`
   try {
-    // Compile-only: constructing the function parses the source and runs nothing.
-    // oxlint-disable-next-line typescript/no-implied-eval -- parse gate over model-written code; nothing is invoked
-    new Function(wrapped)
+    const program = parse(wrapped, { ecmaVersion: 'latest' })
+    if (program.body.length !== 1) throw new SyntaxError('Expected a single async function body')
   } catch (error) {
     if (!isSyntaxError(error)) throw error
-    throw new Error(parseErrorMessage(half, prettyParseContext(wrapped, half, error)))
+    const location = (error as SyntaxError & { loc?: Position }).loc
+    if (location === undefined) throw new Error(parseErrorMessage(half, String(error)))
+    const line = wrapped.split(/\r\n?|[\n\u2028\u2029]/u)[location.line - 1] ?? ''
+    const caret = ' '.repeat(location.column) + '^'
+    const context = [`cordis-dyn-${half}.js:${location.line}`, line, caret, String(error)].join('\n')
+    throw new Error(parseErrorMessage(half, context))
   }
-}
-
-/**
- * Best-effort vm recompile of a body `new Function` already refused, for the
- * source-line-and-caret prelude only.
- * @param wrapped - the wrapped source that failed to parse.
- * @param half - which define argument carried it, for the vm filename.
- * @param refusal - the gate's own `SyntaxError`, the fallback context source.
- * @returns the vm prelude when a real vm produced one, else the bare refusal.
- */
-function prettyParseContext(wrapped: string, half: 'code.host' | 'code.client', refusal: Error): string {
-  try {
-    new Script(wrapped, { filename: `cordis-dyn-${half}.js` })
-  } catch (vmError) {
-    if (isSyntaxError(vmError)) return syntaxErrorContext(vmError)
-    // A stubbed vm (the browser worker) refuses Script itself; the gate's
-    // error is the only context there is.
-  }
-  return String(refusal)
 }
 
 /**

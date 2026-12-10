@@ -3,8 +3,8 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-12-10-versioned-project-evidence-exports.md
 /agent-note-versioned-project-evidence-exports:
-  en: 951635fe2b340e9e
-  zh: 05c69d9712708c27
+  en: df5a75137b94e094
+  zh: c0c9fd636424f0ae
 /agent-note-versioned-project-evidence-exports/problem:
   en: b859a7b7adb72e23
   zh: 83722ad08b9ba275

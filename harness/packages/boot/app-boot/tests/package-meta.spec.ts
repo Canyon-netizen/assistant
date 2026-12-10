@@ -338,26 +338,26 @@ describe('plugin locale display metadata', () => {
     manifest({ './package.json': './package.json', './icon': './icon.png' })
     const icon = join(dir, 'icon.png')
     file(icon, 'small')
-    const original = fs.statSync
-    const stat = vi.spyOn(fs, 'statSync')
+    const original = fs.openSync
+    const open = vi.spyOn(fs, 'openSync')
     try {
-      stat.mockImplementation(new Proxy(original, {
+      open.mockImplementation(new Proxy(original, {
         apply(target, receiver: unknown, args: unknown[]): unknown {
           const ownIcon = String(args[0]).endsWith(join('localized', 'icon.png'))
+            && args[1] === (fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
           if (ownIcon && change === 'directory') {
             unlinkSync(icon)
             mkdirSync(icon)
           }
-          const result: unknown = Reflect.apply(target, receiver, args)
           if (ownIcon && change === 'growth') writeFileSync(icon, Buffer.alloc(256 * 1024 + 1))
-          return result
+          return Reflect.apply(target, receiver, args) as number
         },
       }))
       syncBuiltinESMExports()
       expect(readPluginMeta('localized', parentURL)?.error)
         .toContain(change === 'growth' ? 'icon exceeds 256 KiB' : 'icon must be a regular file')
     } finally {
-      stat.mockRestore()
+      open.mockRestore()
       syncBuiltinESMExports()
     }
   })

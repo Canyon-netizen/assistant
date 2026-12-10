@@ -2,6 +2,8 @@
 
 Status: implemented
 
+English | [中文](2026-12-10-versioned-project-evidence-exports.zh.md)
+
 ## Problem
 
 Researchers revisit the same experiment evidence in group meetings, manuscript revisions and progress reports. A workflow can finish or a citation can change between preview and download. Reports from different times can refer to different evidence while carrying the same title.

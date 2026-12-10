@@ -35,6 +35,7 @@ let shellRole = false
 const pending: unknown[] = []
 
 self.addEventListener('message', (event: MessageEvent) => {
+  if (event.origin !== '') return
   const data = event.data as Record<string, unknown> | null
   // Role, decided by the first frame: a worker started by the host's shell
   // runs one command and closes. It mounts no image and boots no tree, so the

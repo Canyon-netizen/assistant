@@ -157,7 +157,12 @@ describe('viewer carrier stream ids', () => {
   })
 
   it('keeps every id inside the positive window', async () => {
-    expect(await pageStreamIds(seeded(0xffff_ffff), 1)).toEqual([0xffff_ffff % 0x7fff_ff00 + 1])
+    const draws = [0x7fff_ff00, 0x7fff_feff]
+    expect(await pageStreamIds((array) => {
+      array[0] = draws.shift() ?? 0
+      return array
+    }, 1)).toEqual([0x7fff_ff00])
+    expect(draws).toEqual([])
     expect(await pageStreamIds(() => [], 1)).toEqual([1])
   })
 

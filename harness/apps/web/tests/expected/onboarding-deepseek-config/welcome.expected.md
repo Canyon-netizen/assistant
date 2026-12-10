@@ -1,5 +1,5 @@
-- dialog "预览版说明":
-  - heading "预览版说明" [level=2]
-  - paragraph: DeepSeek Harness 目前的 0.2 版本仍处于预览阶段，还有许多地方需要持续改进和打磨，希望听取广大开发者和用户的反馈建议。现在，新的桌面端面向广泛用户，开发者相关的进阶功能可在配置中开启使用。预计 DeepSeek Harness 的产品功能以及插件 API 都会继续快速迭代、持续演化，并逐渐趋于稳定。
-  - paragraph: 我们期待与全球用户和开发者一起，在开源、可复用、可组合的基础设施之上，共同探索智能上限。欢迎大家用 DeepSeek Harness 将想法变成现实，与社区一起丰富插件生态。
+- dialog "欢迎使用 Nexus 科研工作台":
+  - heading "欢迎使用 Nexus 科研工作台" [level=2]
+  - paragraph: Nexus 科研工作台原生支持三种模型接入方式：本机 CLI 订阅（Codex CLI / MiniMax Code CLI）、任意 API Key / 兼容接口，以及 DeepSeek 官网账号登录。
+  - paragraph: 若本机已登录 Codex CLI 或 MiniMax CLI，无需填写 API Key 即可直接对话并调用 17 项科研 MCP 工具；你也可以随时在「设置 → 模型」添加或切换任意 API 提供商。
   - button "继续"

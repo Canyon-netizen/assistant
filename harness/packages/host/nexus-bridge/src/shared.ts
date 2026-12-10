@@ -65,6 +65,7 @@ export interface NexusBackendSupervisorStatus {
 }
 
 export interface NexusBackendHealth {
+  /** Whether the local service answered the Nexus identity probe. */
   readonly reachable: boolean
   readonly url: string
   readonly summary?: string | undefined
@@ -72,6 +73,7 @@ export interface NexusBackendHealth {
   readonly chunksCount?: number | undefined
   readonly fulltextCount?: number | undefined
   readonly modelSummary?: string | undefined
+  /** Failure of the identity probe or the detailed health diagnostics. */
   readonly error?: string | undefined
   readonly supervisor?: NexusBackendSupervisorStatus | undefined
 }
@@ -130,6 +132,15 @@ export interface NexusPaperItem {
   readonly added_at?: string
 }
 
+/** Coverage classifications returned by the paper library. */
+export type NexusPaperBodyGrade = 'body' | 'abstract_only' | 'none'
+
+/** Counts calculated by the backend for the current library search. */
+export interface NexusPaperFacets {
+  readonly body_grade?: Readonly<Partial<Record<NexusPaperBodyGrade, number>>>
+  readonly added?: Readonly<Record<string, number>>
+}
+
 export interface NexusPapersResponse {
   readonly status: string
   readonly degraded?: boolean
@@ -137,6 +148,7 @@ export interface NexusPapersResponse {
   readonly papers: readonly NexusPaperItem[]
   readonly count?: number
   readonly total?: number
+  readonly facets?: NexusPaperFacets
 }
 
 export interface NexusPaperStatsResponse {
@@ -200,7 +212,7 @@ export interface NexusGpuWatchdogResponse {
   }
   readonly runtime?: {
     readonly running?: boolean
-    readonly last_check_at?: string | null
+    readonly last_check_at?: number | string | null
     readonly last_error?: string | null
     readonly tracked_idle_count?: number
     readonly telemetry_degraded?: boolean
@@ -254,6 +266,7 @@ export interface NexusResearchProjectItem {
   readonly stage?: string
   readonly objective?: string
   readonly status?: string
+  readonly revision?: number
   readonly created_at?: string
   readonly updated_at?: string
 }
@@ -324,6 +337,16 @@ export interface NexusImEventsResponse {
 
 export interface NexusDailyTodoItem {
   readonly id?: string
+  readonly task_status?: 'pending' | 'in_progress' | 'completed'
+  readonly due_display_local?: string
+  readonly projects?: readonly { readonly id: string; readonly title: string }[]
+  readonly mobile_reminder?: {
+    readonly state: 'sending' | 'delivered' | 'unconfirmed'
+    readonly stage: 'upcoming' | 'overdue'
+    readonly started_at: number
+    readonly finished_at: number | null
+    readonly sent: number
+  } | null
   readonly title: string
   readonly due_time?: string | null
   readonly status?: string
@@ -340,7 +363,8 @@ export interface NexusDailyTodoRecommendation {
 export interface NexusDailyTodosResponse {
   readonly status: string
   readonly date?: string
-  readonly latest_briefing?: string | null
+  readonly latest_briefing?: string | { readonly markdown: string } | null
+  readonly project_links_available?: boolean
   readonly recommendations?: readonly NexusDailyTodoRecommendation[]
   readonly pending_recommendations?: readonly NexusDailyTodoRecommendation[]
   readonly today_todos?: readonly NexusDailyTodoItem[]

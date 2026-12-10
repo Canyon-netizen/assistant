@@ -1,3 +1,4 @@
+/** Chinese workbench strings for versioned evidence exports. */
 export const evidenceZh = {
   'evidence.title': '课题证据导出',
   'evidence.history': '已保存的证据',
@@ -7,6 +8,8 @@ export const evidenceZh = {
   'evidence.noManuscript': '跳过手稿',
   'evidence.notes.title': '纳入精读笔记',
   'evidence.notes.paper': '选择架上论文',
+  'evidence.notes.earlier': '较早的{kind}版本（1–{max}）',
+  'evidence.notes.includeVersion': '纳入版本',
   'evidence.notes.selected': '已选 {count} 个版本',
   'evidence.notes.loading': '正在读取…',
   'evidence.notes.shelfFailed': '暂时无法读取本课题的文献架。',
@@ -51,6 +54,7 @@ export const evidenceZh = {
   'evidence.download.progress': '进度 Markdown',
 } as const
 
+/** English workbench strings for versioned evidence exports. */
 export const evidenceEn: Record<keyof typeof evidenceZh, string> = {
   'evidence.title': 'Export project evidence',
   'evidence.history': 'Saved evidence',
@@ -60,6 +64,8 @@ export const evidenceEn: Record<keyof typeof evidenceZh, string> = {
   'evidence.noManuscript': 'Skip manuscript',
   'evidence.notes.title': 'Include reading notes',
   'evidence.notes.paper': 'Choose a paper from the shelf',
+  'evidence.notes.earlier': 'Earlier {kind} version (1–{max})',
+  'evidence.notes.includeVersion': 'Include version',
   'evidence.notes.selected': 'Selected versions ({count})',
   'evidence.notes.loading': 'Loading…',
   'evidence.notes.shelfFailed': 'The project paper shelf could not be loaded.',

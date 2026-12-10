@@ -343,6 +343,8 @@ interface AppIdentity {
 
 Per-call token accounting. Counts are **disjoint**: `inputTokens` is uncached input only; cached input is reported separately, and billed input is the sum of the three. Adapters whose providers fold cache hits into a single prompt total (DeepSeek's `prompt_tokens`) subtract them back out. Optional `totalTokens` is an exact aggregate prompt-plus-output count preserved from the provider or reconstructed from authoritative aggregate counters; adapters omit it when unavailable or inconsistent. `reasoningTokens`, when present, is informational detail already included in `outputTokens`; totals must not add it again.
 
+When an adapter aggregates several underlying requests, `context` carries the latest request separately. A `null` value marks a missing observation.
+
 ```ts type-equiv
 /**
  * Token accounting for one model call (cache fields are optional).
@@ -366,6 +368,19 @@ interface TokenUsage {
   cacheReadTokens?: number
   cacheWriteTokens?: number
   reasoningTokens?: number
+  /**
+   * Context observed in the latest underlying model request. Adapters that
+   * account for multiple requests in one usage sample supply this independently
+   * of their accounting counters, or null when that observation is unavailable.
+   */
+  context?: {
+    /** Prompt tokens including cache reads and writes. */
+    inputTokens: number
+    /** Prompt and response tokens of the same request. */
+    totalTokens: number
+    /** Effective context capacity reported by the provider. */
+    contextWindow?: number
+  } | null
 }
 ```
 

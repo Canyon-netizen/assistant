@@ -5,6 +5,12 @@ import type { StandardSchemaV1 } from '@standard-schema/spec'
 const kSchema = Symbol.for('schemastery')
 const kValidationError = Symbol.for('ValidationError')
 
+type TransformRecipe =
+  | { kind: 'date' }
+  | { kind: 'regexp'; flag: string }
+  | { kind: 'binary-source' }
+  | { kind: 'binary-text'; encoding: 'hex' | 'base64' }
+
 declare global {
   namespace Schemastery {
     /** Convert primitive constructors, constants, and existing schemas into a schema type. */
@@ -103,6 +109,8 @@ declare global {
     interface Options {
       /** Remove invalid object properties instead of throwing when possible. */
       autofix?: boolean
+      /** Validate the input of a transported transform whose callback stays in its defining process. */
+      allowOpaqueTransforms?: boolean
       /** Skip validation for selected values and schema nodes. */
       ignore?(data: any, schema: Schema): boolean
       /** Path used to format nested validation errors. */
@@ -146,6 +154,7 @@ declare global {
     dict?: Dict<Schema>
     bits?: Dict<number>
     callback?: Function
+    transformRecipe?: TransformRecipe
     constructor?: string | Function
     builder?: Function
     value?: T
@@ -270,11 +279,10 @@ const Schema = function (options: Schema) {
   }
 
   Object.assign(schema, options)
-  if (typeof schema.callback === 'string') {
-    try {
-      // eslint-disable-next-line no-new-func
-      schema.callback = new Function('return ' + schema.callback)()
-    } catch {}
+  if (typeof schema.callback !== 'function') {
+    const callback = schema.type === 'transform' ? recipeCallback(schema.transformRecipe) : undefined
+    if (callback === undefined) delete schema.callback
+    else schema.callback = callback
   }
   Object.defineProperty(schema, 'uid', { value: globalThis.__schemastery_index__++ })
   Object.setPrototypeOf(schema, Schema.prototype)
@@ -309,13 +317,15 @@ Object.defineProperty(Schema.prototype, '~standard', {
 Schema.ValidationError = ValidationError
 
 Schema.prototype.toJSON = function toJSON() {
+  const data = { ...this }
+  delete data.callback
   if (globalThis.__schemastery_refs__) {
-    globalThis.__schemastery_refs__[this.uid] ??= JSON.parse(JSON.stringify({ ...this }))
+    globalThis.__schemastery_refs__[this.uid] ??= JSON.parse(JSON.stringify(data))
     return this.uid as any
   }
 
-  globalThis.__schemastery_refs__ = { [this.uid]: { ...this } as Schema }
-  globalThis.__schemastery_refs__[this.uid] = JSON.parse(JSON.stringify({ ...this }))
+  globalThis.__schemastery_refs__ = { [this.uid]: data as Schema }
+  globalThis.__schemastery_refs__[this.uid] = JSON.parse(JSON.stringify(data))
   const result = { uid: this.uid, refs: globalThis.__schemastery_refs__ }
   globalThis.__schemastery_refs__ = undefined
   return result
@@ -593,48 +603,76 @@ Schema.percent = function percent() {
   return Schema.number().step(0.01).min(0).max(1).role('slider')
 }
 
+function dateTransform(value: string, options: Schemastery.Options): Date {
+  const date = new Date(value)
+  if (isNaN(+date)) throw new ValidationError('invalid date ' + JSON.stringify(value), options)
+  return date
+}
+
+function regexpTransform(flag: string) {
+  return (value: string, options: Schemastery.Options): RegExp => {
+    try {
+      return new RegExp(value, flag)
+    } catch (error: any) {
+      throw new ValidationError(error.message, options)
+    }
+  }
+}
+
+function binarySourceTransform(value: ArrayBufferView, options: Schemastery.Options) {
+  if (Binary.isSource(value)) return Binary.fromSource(value)
+  throw new ValidationError('expected ArrayBufferSource but got ' + String(value), options)
+}
+
+function binaryTextTransform(encoding: 'hex' | 'base64') {
+  return (value: string, options: Schemastery.Options) => {
+    try {
+      return encoding === 'base64' ? Binary.fromBase64(value) : Binary.fromHex(value)
+    } catch (error: any) {
+      throw new ValidationError(error.message, options)
+    }
+  }
+}
+
+function recipeCallback(recipe: TransformRecipe | undefined): Function | undefined {
+  switch (recipe?.kind) {
+    case 'date': return dateTransform
+    case 'regexp': return typeof recipe.flag === 'string' ? regexpTransform(recipe.flag) : undefined
+    case 'binary-source': return binarySourceTransform
+    case 'binary-text': return recipe.encoding === 'hex' || recipe.encoding === 'base64' ? binaryTextTransform(recipe.encoding) : undefined
+    default: return undefined
+  }
+}
+
+function withRecipe<S, T>(schema: Schema<S, T>, recipe: TransformRecipe): Schema<S, T> {
+  schema.transformRecipe = recipe
+  return schema
+}
+
 Schema.date = function date() {
   return Schema.union([
     Schema.is(Date),
-    Schema.transform(Schema.string().role('datetime'), (value, options) => {
-      const date = new Date(value)
-      if (isNaN(+date)) throw new ValidationError(`invalid date "${value}"`, options)
-      return date
-    }, true),
+    withRecipe(Schema.transform(Schema.string().role('datetime'), dateTransform, true), { kind: 'date' }),
   ])
 }
 
 Schema.regExp = function regExp(flag = '') {
   return Schema.union([
     Schema.is(RegExp),
-    Schema.transform(Schema.string().role('regexp', { flag }), (value, options) => {
-      try {
-        return new RegExp(value, flag)
-      } catch (e: any) {
-        throw new ValidationError(e.message, options)
-      }
-    }, true),
+    withRecipe(Schema.transform(Schema.string().role('regexp', { flag }), regexpTransform(flag), true), { kind: 'regexp', flag }),
   ])
 }
 
 Schema.arrayBuffer = function arrayBuffer(encoding?: 'hex' | 'base64'): any {
-  return Schema.union([
-    Schema.is(ArrayBuffer),
-    Schema.is(SharedArrayBuffer),
-    Schema.transform(Schema.any<ArrayBufferView>(), (value, options) => {
-      if (Binary.isSource(value)) return Binary.fromSource(value)
-      throw new ValidationError(`expected ArrayBufferSource but got ${value}`, options)
-    }, true),
-    ...encoding ? [Schema.transform(Schema.string(), (value, options) => {
-      try {
-        return encoding === 'base64'
-          ? Binary.fromBase64(value)
-          : Binary.fromHex(value)
-      } catch (e: any) {
-        throw new ValidationError(e.message, options)
-      }
-    }, true)] as const : [],
-  ])
+  const source = withRecipe(
+    Schema.transform(Schema.any<ArrayBufferView>(), binarySourceTransform, true),
+    { kind: 'binary-source' },
+  )
+  const text = encoding === undefined ? [] : [withRecipe(
+    Schema.transform(Schema.string(), binaryTextTransform(encoding), true),
+    { kind: 'binary-text', encoding },
+  )]
+  return Schema.union([Schema.is(ArrayBuffer), Schema.is(SharedArrayBuffer), source, ...text])
 }
 
 Schema.extend('lazy', (data, schema, options, strict) => {
@@ -856,20 +894,11 @@ Schema.extend('intersect', (data, { list, toString }, options, strict) => {
 
 Schema.extend('transform', (data, { inner, callback, preserve }, options) => {
   const [result, adapted = data] = Schema.resolve(data, inner!, options, true)
-  if (preserve) {
-    return [callback!(result)]
-  // } else if (isPlainObject(data)) {
-  //   const temp: any = {}
-  //   for (const key in result) {
-  //     if (!(key in data)) continue
-  //     temp[key] = data[key]
-  //     delete data[key]
-  //   }
-  //   Object.assign(data, callback!(temp))
-  //   return [callback!(result)]
-  } else {
-    return [callback!(result), callback!(adapted)]
+  if (typeof callback !== 'function') {
+    if (options.allowOpaqueTransforms) return [result, adapted]
+    throw new ValidationError('transform callback is available only in its defining process', options)
   }
+  return preserve ? [callback(result)] : [callback(result), callback(adapted)]
 })
 
 type Formatter = (schema: Schema, inline?: boolean) => string
@@ -892,11 +921,6 @@ function defineMethod(name: string, keys: (keyof Schema)[], format: Formatter) {
               if (typeof args[index][key] !== 'number') continue
               schema.bits[key] = args[index][key]
             }
-            break
-          }
-          case 'callback': {
-            const callback = schema.callback = args[index]
-            ;callback['toJSON'] ||= () => callback.toString()
             break
           }
           case 'constructor': {

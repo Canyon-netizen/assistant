@@ -1,7 +1,9 @@
 """Tests for app.app --backend-only / --port headless backend mode."""
 from __future__ import annotations
 
+import io
 import os
+from types import SimpleNamespace
 from unittest import mock
 
 import app.app as app_entry
@@ -41,3 +43,34 @@ def test_main_mcp_server_forwards_args(monkeypatch):
     rc = app_entry.main_mcp_server(["--mcp-server", "--host", "127.0.0.1", "--port", "18765"])
     assert rc == 0
     assert captured == [["--host", "127.0.0.1", "--port", "18765"]]
+
+
+def test_windows_backend_configures_log_encoding_before_startup(monkeypatch):
+    import uvicorn
+
+    from app.backend import server
+
+    app = object()
+    with (
+        io.TextIOWrapper(io.BytesIO(), encoding="cp1252") as stdout,
+        io.TextIOWrapper(io.BytesIO(), encoding="cp1252") as stderr,
+    ):
+        monkeypatch.setattr(server, "sys", SimpleNamespace(platform="win32", stdout=stdout, stderr=stderr))
+
+        def create_app():
+            print("科研技能 → 已注册", file=stdout)
+            print("后端已启动", file=stderr)
+            return app
+
+        run = mock.Mock()
+        monkeypatch.setattr(server, "_get_or_create_app", create_app)
+        monkeypatch.setattr(server, "_resolve_server_port_options", lambda: (17865, False))
+        monkeypatch.setattr(uvicorn, "run", run)
+
+        server.main()
+
+        stdout.flush()
+        stderr.flush()
+        assert stdout.buffer.getvalue().decode("utf-8") == "科研技能 → 已注册\n"
+        assert stderr.buffer.getvalue().decode("utf-8") == "后端已启动\n"
+        run.assert_called_once_with(app, host="127.0.0.1", port=17865, log_level="info")

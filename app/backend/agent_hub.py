@@ -965,7 +965,7 @@ class _AgentJobManager:
                     continue
                 try:
                     await asyncio.wait_for(queue.get(), timeout=_HEARTBEAT_S)
-                except TimeoutError:
+                except asyncio.TimeoutError:
                     yield ": ping\n\n"
                 else:
                     with live_log.lock:

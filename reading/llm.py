@@ -50,12 +50,14 @@ class Caller:
             return self._calls
 
     def call(self, name, system, user, *, max_tokens, temperature=0.2, codex_effort=None,
-             retry_transient=True) -> dict:
+             retry_transient=True, stream_control=None) -> dict:
         max_attempts = 3 if retry_transient else 1
         options = dict(temperature=temperature, thinking=False, max_tokens=max_tokens)
         if codex_effort is not None and getattr(self.client, "provider", "") == "codex_cli":
             options["reasoning_effort"] = codex_effort
         for attempt in range(1, max_attempts + 1):
+            if stream_control is not None:
+                stream_control.check()
             with self._lock:
                 if self._used_tokens >= self.budget_tokens:
                     raise BudgetExceeded(f"模型调用预算已用完：{self._used_tokens}/{self.budget_tokens} token")
@@ -66,7 +68,10 @@ class Caller:
             error = None
             try:
                 if hasattr(self.client, "iter_chat_full"):
-                    for event in self.client.iter_chat_full(system, user, **options):
+                    stream_options = dict(options)
+                    if stream_control is not None and getattr(self.client, "supports_stream_control", False):
+                        stream_options["stream_control"] = stream_control
+                    for event in self.client.iter_chat_full(system, user, **stream_options):
                         if event.get("text"):
                             pieces.append(event["text"])
                         if event.get("done"):
@@ -115,6 +120,8 @@ class Caller:
                     write_event(conn, event)
                 self._used_tokens += used
                 self._calls += int(error is None)
+            if stream_control is not None:
+                stream_control.check()
             if error is None:
                 return {"text": text, "truncated": truncated,
                         "tokens_in": tokens_in, "tokens_out": tokens_out}

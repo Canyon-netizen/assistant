@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { zipSync } from 'fflate'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { downloadPrimaryRuntimeAsset, primaryRuntimePayloadDigest, prunePnpmForeignNativePackages, smokePrimaryRuntime, unpackPrimaryRuntimeWheel } from './prepare.ts'
 import lock from './lock.json' with { type: 'json' }
 
@@ -80,9 +80,28 @@ it('extracts a hash-verified cached library without a Python installer or networ
     expect(reused.mtimeMs).toBe(original.mtimeMs)
     await unpackPrimaryRuntimeWheel(archive, join(root, 'site-packages'))
     expect(await readFile(join(root, 'site-packages/sample.py'), 'utf8')).toBe('sample = 42\n')
-    await writeFile(archive, 'corrupt archive')
-    await expect(downloadPrimaryRuntimeAsset('https://unused.invalid/library.whl', hash, root)).rejects.toThrow('checksum mismatch')
+    const corruptCache = await mkdtemp(join(root, 'corrupt-'))
+    await writeFile(join(corruptCache, hash), 'corrupt archive', { flag: 'wx' })
+    await expect(downloadPrimaryRuntimeAsset('https://unused.invalid/library.whl', hash, corruptCache)).rejects.toThrow('checksum mismatch')
   } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('publishes a fresh download only when its digest matches the release lock', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'primary-runtime-download-'))
+  const fixture = 'pinned archive fixture'
+  const matching = createHash('sha256').update(fixture).digest('hex')
+  const different = createHash('sha256').update('different archive fixture').digest('hex')
+  const url = 'https://downloads.invalid/archive'
+  vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(fixture))))
+  try {
+    await expect(downloadPrimaryRuntimeAsset(url, matching, root)).resolves.toBe(join(root, matching))
+    expect(await readFile(join(root, matching), 'utf8')).toBe(fixture)
+    await expect(downloadPrimaryRuntimeAsset(url, different, root)).rejects.toThrow('checksum mismatch')
+    expect(await readdir(root)).toEqual([matching])
+  } finally {
+    vi.unstubAllGlobals()
     await rm(root, { recursive: true, force: true })
   }
 })

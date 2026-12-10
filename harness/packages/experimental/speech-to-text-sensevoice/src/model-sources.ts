@@ -14,7 +14,11 @@ export async function orderModelSources(assetUrl: string, origins: readonly stri
   signal: AbortSignal): Promise<string[]> {
   signal.throwIfAborted()
   const path = new URL(assetUrl).pathname
-  const urls = [...new Set(origins.map(origin => new URL(path, origin).href))]
+  const urls = [...new Set(origins.map((origin) => {
+    const url = new URL(origin)
+    url.pathname = path
+    return url.href
+  }))]
   if (urls.length === 1) return urls
   const finished = new AbortController()
   using timeout = deadline(signal, timeoutMs, 'SPEECH_SOURCE_PROBE_TIMEOUT')

@@ -30,36 +30,37 @@ export interface ExperimentCard {
   }[]
 }
 
-function projectPath(projectId: string): string {
-  return NEXUS_API_PREFIX_ROUTE + '/research-projects/' + encodeURIComponent(projectId) + '/experiments'
+function experimentPath(projectId: string, planId: string): string {
+  return NEXUS_API_PREFIX_ROUTE + '/research-projects/' + encodeURIComponent(projectId)
+    + '/plans/' + encodeURIComponent(planId) + '/experiment'
 }
 
-export async function createExperiment(
-  fetcher: Fetcher, projectId: string, explorationId: string, requestId: string,
-): Promise<ExperimentCard> {
-  const response = await fetcher(projectPath(projectId), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ exploration_id: explorationId, request_id: requestId }),
-  })
-  return readJson(response)
+export interface PlanExperiment {
+  readonly card: ExperimentCard | null
+  readonly read_only: boolean
 }
 
-export async function listExperiments(fetcher: Fetcher, projectId: string, signal: AbortSignal) {
-  return readJson<{ readonly cards: readonly ExperimentCard[]; readonly read_only: boolean }>(
-    await fetcher(projectPath(projectId), { signal }),
-  )
+/** Read the execution card attached to one approved pilot plan. */
+export async function loadExperiment(
+  fetcher: Fetcher, projectId: string, planId: string, signal: AbortSignal,
+): Promise<PlanExperiment> {
+  return readJson(await fetcher(experimentPath(projectId, planId), { signal }))
 }
 
+/** Create the card or recover it on a retried request for the same plan. */
+export async function createExperiment(fetcher: Fetcher, projectId: string, planId: string): Promise<ExperimentCard> {
+  return readJson(await fetcher(experimentPath(projectId, planId), { method: 'POST' }))
+}
+
+/** Save against the experiment revision the user opened. */
 export async function updateExperiment(
   fetcher: Fetcher, current: ExperimentCard, protocol: ExperimentProtocol, state: ExperimentCard['state'],
 ): Promise<ExperimentCard> {
-  const response = await fetcher(projectPath(current.project_id) + '/' + encodeURIComponent(current.id), {
+  return readJson(await fetcher(experimentPath(current.project_id, current.id), {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ revision: current.revision, protocol, state }),
-  })
-  return readJson(response)
+  }))
 }
 
 export interface ExperimentRunReceipt {
@@ -70,22 +71,24 @@ export interface ExperimentRunReceipt {
     | 'unverified' | 'unavailable' | 'dry_run'
   readonly workflow_status: string | null
   readonly metric?: { readonly name: string; readonly unit: string; readonly value: number }
-  readonly conditions?: { readonly dataset: string; readonly split: string }
+  readonly conditions?: { readonly dataset: string; readonly split: string; readonly data_sha256?: string }
   readonly artifact_path?: string | null
   readonly execution_environment?: string | null
   readonly code_commit?: string | null
 }
 
 function runsPath(card: ExperimentCard): string {
-  return projectPath(card.project_id) + '/' + encodeURIComponent(card.id) + '/runs'
+  return experimentPath(card.project_id, card.id) + '/runs'
 }
 
+/** Read saved runs for the confirmed card. */
 export async function listExperimentRuns(fetcher: Fetcher, card: ExperimentCard, signal: AbortSignal) {
   return readJson<{ readonly runs: readonly ExperimentRunReceipt[]; readonly read_only: boolean }>(
     await fetcher(runsPath(card), { signal }),
   )
 }
 
+/** Link a saved reproduction run to the chosen arm and repetition. */
 export async function linkExperimentRun(
   fetcher: Fetcher, card: ExperimentCard, runId: string, arm: ExperimentRunReceipt['arm'], repetition: number,
 ): Promise<void> {

@@ -6,7 +6,7 @@ describe('repository link policy', () => {
     const unavailableOwner = ['deepseek', 'ai'].join('-')
     const unavailableName = ['deepseek', 'harness', 'sdk'].join('-')
     const unavailableRepository = `${unavailableOwner}/${unavailableName}`
-    const encodedRepository = unavailableRepository.replaceAll('-', '%2D').replace('/', '%2F')
+    const encodedRepository = [unavailableOwner, unavailableName].map(part => part.replaceAll('-', '%2D')).join('%2F')
     const htmlEncodedRepository = unavailableRepository.replace('/', '&#x2f;')
     const jsonEscapedRepository = unavailableRepository.replace('/', '\\/')
     const unicodeEscapedRepository = unavailableRepository.replace('/', String.raw`\u002f`)

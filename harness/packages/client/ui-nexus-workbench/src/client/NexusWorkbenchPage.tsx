@@ -11,6 +11,7 @@ import type {
   NexusPaperAlertItem,
   NexusPaperDigestResponse,
   NexusPaperItem,
+  NexusPapersResponse,
   NexusPaperStatsResponse,
   NexusPaperSubscriptionItem,
   NexusPaperZhCacheResponse,
@@ -37,11 +38,16 @@ import {
   startArxivPull,
   translatePapersToZh,
   type Fetcher,
+  type PaperListFilters,
 } from './api.ts'
 import { BackendSupervisorCard } from './BackendSupervisorCard.tsx'
+import { PaperBodyGradeBadge, PaperLibraryFilters } from './PaperLibraryFilters.tsx'
 import { SupportPanel } from './SupportPanel.tsx'
+import type { PlanTarget } from './project-plan-api.ts'
+import type { TopicEntry } from './topic-api.ts'
 import { AssetsTab } from './tabs/AssetsTab.tsx'
 import { BudgetEfficiencySection } from './tabs/BudgetEfficiencySection.tsx'
+import type { ProjectTaskFocus } from './project-tasks-api.ts'
 import { HomeTasksTab } from './tabs/HomeTasksTab.tsx'
 import { IdeasTab } from './tabs/IdeasTab.tsx'
 import { ImBotTab } from './tabs/ImBotTab.tsx'
@@ -64,6 +70,13 @@ export type NexusWorkbenchPageProps = InjectFace<NexusWorkbenchInjected>
 const WORKBENCH_TABS = ['home', 'projects', 'papers', 'radar', 'ideas', 'studio', 'orchestration', 'assets', 'models', 'im', 'gpu', 'quota', 'bridge'] as const
 type WorkbenchTab = typeof WORKBENCH_TABS[number]
 type PapersSubView = 'library' | 'alerts' | 'subscriptions'
+
+const BACKEND_STATUS_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 16_000] as const
+
+type ProjectNavigation = { readonly version: number } & (
+  | { readonly kind: 'plan'; readonly target: PlanTarget }
+  | { readonly kind: 'task'; readonly focus: ProjectTaskFocus }
+)
 
 interface PaperDetailState {
   readonly loading: boolean
@@ -108,14 +121,24 @@ function formatResetTime(iso: string | null | undefined): string {
 
 export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWorkbenchPageProps) {
   const [tab, setTab] = useState<WorkbenchTab>('papers')
+  const page = useRef<HTMLDivElement>(null)
+  const [radarMounted, setRadarMounted] = useState(false)
+  const [projectsMounted, setProjectsMounted] = useState(false)
+  const [exploration, setExploration] = useState<{ readonly entry: TopicEntry; readonly version: number }>()
+  const [projectNavigation, setProjectNavigation] = useState<ProjectNavigation>()
   const [supportOpen, setSupportOpen] = useState(false)
   const [bridgeStatus, setBridgeStatus] = useState<NexusBridgeStatus | null>(null)
-  const [statusLoading, setStatusLoading] = useState(false)
+  const [statusLoading, setStatusLoading] = useState(true)
   const [statusFailed, setStatusFailed] = useState(false)
+  const statusRequest = useRef<AbortController | undefined>(undefined)
+  const statusRetryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const backendReachable = bridgeStatus?.backend.reachable
 
   // Papers state
   const [papersSub, setPapersSub] = useState<PapersSubView>('library')
   const [paperQuery, setPaperQuery] = useState('')
+  const [paperFilters, setPaperFilters] = useState<PaperListFilters>({})
+  const [paperFacets, setPaperFacets] = useState<NexusPapersResponse['facets']>()
   const [arxivImport, setArxivImport] = useState('')
   const [papers, setPapers] = useState<readonly NexusPaperItem[]>([])
   const [paperStats, setPaperStats] = useState<NexusPaperStatsResponse | null>(null)
@@ -125,6 +148,8 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
   const [alertsLoading, setAlertsLoading] = useState(false)
   const [alertsFailed, setAlertsFailed] = useState(false)
   const paperRequestId = useRef(0)
+  const lastPaperQuery = useRef('')
+  const retryPapersAfterRecovery = useRef(false)
   const [expandedPaperId, setExpandedPaperId] = useState<string | null>(null)
   const [paperDetailsById, setPaperDetailsById] = useState<Readonly<Record<string, PaperDetailState>>>({})
   const [zhById, setZhById] = useState<Readonly<Record<string, NexusPaperZhTranslation>>>({})
@@ -151,16 +176,31 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
   // MCP reconnect state
   const [reconnecting, setReconnecting] = useState(false)
 
-  const refreshStatus = useCallback(async () => {
+  const refreshStatus = useCallback(async function refresh(attempt = 0): Promise<void> {
+    clearTimeout(statusRetryTimer.current)
+    statusRequest.current?.abort()
+    const request = new AbortController()
+    statusRequest.current = request
     setStatusLoading(true)
-    setStatusFailed(false)
+
+    let retry = true
     try {
-      const next = await fetchBridgeStatus(fetcher)
+      const next = await fetchBridgeStatus(fetcher, request.signal)
+      if (request.signal.aborted) return
       setBridgeStatus(next)
+      setStatusFailed(false)
+      retry = !next.backend.reachable
     } catch {
-      setStatusFailed(true)
+      if (!request.signal.aborted) setStatusFailed(true)
     } finally {
-      setStatusLoading(false)
+      if (!request.signal.aborted) {
+        statusRequest.current = undefined
+        setStatusLoading(false)
+        const delay = BACKEND_STATUS_RETRY_DELAYS_MS[attempt]
+        if (retry && delay !== undefined) {
+          statusRetryTimer.current = setTimeout(() => { void refresh(attempt + 1) }, delay)
+        }
+      }
     }
   }, [fetcher])
 
@@ -186,18 +226,21 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
     }
   }, [fetcher])
 
-  const loadPapers = useCallback(async (queryText: string) => {
+  const loadPapers = useCallback(async (queryText: string, filters: PaperListFilters = {}) => {
     const requestId = ++paperRequestId.current
+    lastPaperQuery.current = queryText
     setPapersLoading(true)
     setPapersFailed(false)
     void fetchPaperStats(fetcher).then(stats => {
       if (requestId === paperRequestId.current) setPaperStats(stats)
     }).catch(() => undefined)
     try {
-      const listRes = await fetchPapers(fetcher, queryText, 24)
+      const listRes = await fetchPapers(fetcher, queryText, 24, filters)
       if (requestId !== paperRequestId.current) return
       const loadedPapers = listRes.papers ?? []
       setPapers(loadedPapers)
+      setPaperFacets(listRes.facets)
+      setPapersFailed(listRes.degraded === true)
       setPapersLoading(false)
 
       if (loadedPapers.length > 0) {
@@ -218,6 +261,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
     } catch {
       if (requestId === paperRequestId.current) {
         setPapers([])
+        setPaperFacets(undefined)
         setPapersFailed(true)
       }
     } finally {
@@ -264,7 +308,21 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
   useEffect(() => {
     void refreshStatus()
     void loadPapers('')
+    return () => {
+      clearTimeout(statusRetryTimer.current)
+      statusRequest.current?.abort()
+    }
   }, [refreshStatus, loadPapers])
+
+  useEffect(() => {
+    if (statusFailed) return
+    if (backendReachable === false) {
+      retryPapersAfterRecovery.current = true
+    } else if (backendReachable === true && retryPapersAfterRecovery.current && !papersLoading) {
+      retryPapersAfterRecovery.current = false
+      if (papersFailed) void loadPapers(lastPaperQuery.current)
+    }
+  }, [backendReachable, loadPapers, papersFailed, papersLoading, statusFailed])
 
   useEffect(() => {
     if (tab === 'papers' && papersSub === 'alerts' && alerts.length === 0) {
@@ -296,7 +354,12 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
 
   const handlePaperSearch = (e: FormEvent): void => {
     e.preventDefault()
-    void loadPapers(paperQuery)
+    void loadPapers(paperQuery, paperFilters)
+  }
+
+  const applyPaperFilters = (filters: PaperListFilters): void => {
+    setPaperFilters(filters)
+    void loadPapers(paperQuery, filters)
   }
 
   const handleArxivImport = (e: FormEvent): void => {
@@ -385,7 +448,32 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
     setTab('im')
   }, [])
 
-  const backendReachable = bridgeStatus?.backend.reachable ?? false
+  function selectTab(next: WorkbenchTab): void {
+    if (next === 'radar') setRadarMounted(true)
+    if (next === 'projects') setProjectsMounted(true)
+    setTab(next)
+  }
+
+  function openExploration(entry: TopicEntry): void {
+    setExploration(previous => ({ entry, version: (previous?.version ?? 0) + 1 }))
+    selectTab('radar')
+    if (page.current) page.current.scrollTop = 0
+  }
+
+  function openProjectPlans(target?: PlanTarget): void {
+    if (target) setProjectNavigation(previous => ({ kind: 'plan', target, version: (previous?.version ?? 0) + 1 }))
+    selectTab('projects')
+    if (page.current) page.current.scrollTop = 0
+  }
+
+  const backendStatusLabel = statusFailed
+    ? 'status.backendUnknown'
+    : backendReachable === undefined
+      ? 'status.backendChecking'
+      : backendReachable ? 'status.backendOnline' : 'status.backendOffline'
+  const backendPill = backendStatusLabel === 'status.backendOnline'
+    ? css.pillOk
+    : backendStatusLabel === 'status.backendOffline' ? css.pillOff : css.pillWarn
   const mcpState = bridgeStatus?.mcp.state ?? 'unavailable'
   const mcpLabel = mcpState === 'connected'
     ? t('status.mcpConnected', { count: String(bridgeStatus?.mcp.toolsCount ?? 0) })
@@ -393,11 +481,10 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
       ? t('status.mcpConnecting')
       : t('status.mcpUnavailable')
   const bjWindow = getBeijingWindowInfo()
-  const backendUrl = bridgeStatus?.backend.url ?? 'http://127.0.0.1:7860'
   const indexedFulltext = paperStats?.body_grades?.body ?? paperStats?.with_fulltext ?? 0
 
   return (
-    <div className={css.page}>
+    <div className={css.page} ref={page}>
       <div className={css.content}>
         <header className={css.header}>
           <div className={css.titleGroup}>
@@ -422,14 +509,6 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
             >
               {t('action.refresh')}
             </button>
-            <a
-              className={css.btn}
-              href={backendUrl}
-              target="_blank"
-              rel="noreferrer"
-            >
-              {t('action.openClassic')}
-            </a>
           </div>
         </header>
 
@@ -438,21 +517,23 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
         </div>
 
         <div className={css.statusStrip}>
-          <span className={clsx(css.pill, backendReachable ? css.pillOk : css.pillOff)}>
-            {backendReachable ? t('status.backendOnline') : t('status.backendOffline')}
+          <span className={clsx(css.pill, backendPill)} role="status">
+            {t(backendStatusLabel)}
           </span>
-          <span
-            className={clsx(
-              css.pill,
-              mcpState === 'connected'
-                ? css.pillOk
-                : (mcpState === 'connecting' || mcpState === 'reconnecting')
-                  ? css.pillWarn
-                  : css.pillOff,
-            )}
-          >
-            {mcpLabel}
-          </span>
+          {bridgeStatus && !statusFailed && (
+            <span
+              className={clsx(
+                css.pill,
+                mcpState === 'connected'
+                  ? css.pillOk
+                  : (mcpState === 'connecting' || mcpState === 'reconnecting')
+                    ? css.pillWarn
+                    : css.pillOff,
+              )}
+            >
+              {mcpLabel}
+            </span>
+          )}
           {paperStats && (
             <span className={css.meta}>
               {t('papers.stats', {
@@ -464,8 +545,8 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
           )}
         </div>
 
-        {bridgeStatus !== null && !backendReachable && (
-          <div className={css.banner} role="status">
+        {backendStatusLabel === 'status.backendOffline' && (
+          <div className={css.banner}>
             <span className={css.bannerTitle}>{t('offline.title')}</span>
             <span className={css.bannerBody}>{t('offline.desc')}</span>
           </div>
@@ -479,26 +560,40 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
               type="button"
               className={clsx(css.tab, tab === id && css.tabActive)}
               aria-pressed={tab === id}
-              onClick={() => setTab(id)}
+              onClick={() => selectTab(id)}
             >
               {t(`tab.${id}`)}
             </button>
           ))}
         </nav>
 
-        {tab === 'home' && <HomeTasksTab fetcher={fetcher} t={t} />}
+        {tab === 'home' && <HomeTasksTab fetcher={fetcher} t={t} onOpenProject={(projectId, taskId) => {
+          setProjectNavigation(previous => ({
+            kind: 'task', focus: { projectId, taskId }, version: (previous?.version ?? 0) + 1,
+          }))
+          selectTab('projects')
+        }} />}
 
-        {tab === 'projects' && <ProjectsTab fetcher={fetcher} onStartChat={onStartChat} t={t} />}
+        {projectsMounted && <div hidden={tab !== 'projects'}>
+          <ProjectsTab key={projectNavigation?.version}
+            fetcher={fetcher} onStartChat={onStartChat} onExplore={openExploration}
+            target={projectNavigation?.kind === 'plan' ? projectNavigation.target : undefined}
+            taskFocus={projectNavigation?.kind === 'task' ? projectNavigation.focus : null} t={t} />
+        </div>}
 
-        {tab === 'ideas' && <IdeasTab fetcher={fetcher} onStartChat={onStartChat} t={t} />}
+        {tab === 'ideas' && <IdeasTab fetcher={fetcher} onStartChat={onStartChat} onExplore={openExploration} t={t} />}
 
-        {tab === 'radar' && <ResearchRadarTab fetcher={fetcher} t={t} />}
+        {radarMounted && <div hidden={tab !== 'radar'}>
+          <ResearchRadarTab fetcher={fetcher} entry={exploration?.entry} entryKey={exploration?.version}
+            onOpenPlan={openProjectPlans} onExplore={openExploration} t={t} />
+        </div>}
 
         {tab === 'studio' && (
           <StudioTab
             fetcher={fetcher}
             onStartChat={onStartChat}
             onOpenImTab={handleOpenImTab}
+            onOpenPlans={openProjectPlans}
             t={t}
           />
         )}
@@ -567,6 +662,9 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
               )}
             </div>
 
+            {papersSub === 'library' && (
+              <PaperLibraryFilters filters={paperFilters} facets={paperFacets} onChange={applyPaperFilters} t={t} />
+            )}
             {papersSub === 'library' && papersLoading && <p role="status">{t('papers.loading')}</p>}
             {papersSub === 'library' && papersFailed && <p role="alert">{t('papers.loadFailed')}</p>}
             {papersSub === 'alerts' && alertsLoading && <p role="status">{t('papers.alertsLoading')}</p>}
@@ -625,6 +723,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
                             {paper.year ? ` · ${String(paper.year)}` : ''}
                             {paper.authors?.length ? ` · ${paper.authors.slice(0, 3).join(', ')}` : ''}
                           </div>
+                          <PaperBodyGradeBadge value={paper.body_grade} t={t} />
                         </div>
                         <div className={css.cardActions}>
                           <button
@@ -679,6 +778,9 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
                             >
                               {detailState?.generatingDigest ? t('papers.genDigestLoading') : t('papers.genDigestBtn')}
                             </button>
+                            <button type="button" className={css.btn} onClick={() => openExploration({
+                              kind: 'start', topic: paper.title,
+                            })}>{t('topic.exploreFromItem')}</button>
                             {detailPaper.categories?.slice(0, 5).map(cat => (
                               <span key={cat} className={css.toolTag}>{cat}</span>
                             ))}

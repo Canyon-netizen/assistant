@@ -7,9 +7,10 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from app.backend.research_plans import PlanStore
 from app.backend.research_projects import ProjectConflict, ProjectStorageError, ProjectStore, identifier
 from app.backend.security import require_local_origin
 from mcp_server.state import connect_state
@@ -42,7 +43,7 @@ class ExperimentProtocol(BaseModel):
     code_version: str = Field(default='', max_length=300)
     baseline_command: str = Field(default='', max_length=1200)
     variant_command: str = Field(default='', max_length=1200)
-    metric_name: str = Field(default='', max_length=100)
+    metric_name: str = Field(default='', max_length=120)
     metric_unit: str = Field(default='', max_length=80)
     repetitions: int | None = Field(default=None, strict=True, ge=1, le=2**31 - 1)
 
@@ -56,13 +57,6 @@ class ExperimentProtocol(BaseModel):
         decisions = {part.casefold() for part in (self.advance, self.stop, self.inconclusive)}
         if len(decisions) != 3:
             raise ValueError('继续、停止和证据不足的判据必须能够区分')
-
-
-class CreateExperiment(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
-    request_id: Id
-    exploration_id: Id
 
 
 class SaveExperiment(BaseModel):
@@ -121,57 +115,58 @@ class ProjectExperimentStore:
         self.projects = ProjectStore()
 
     @contextmanager
-    def _cards(self, project_id, *, write=False):
+    def _cards(self, project_id, plan_id, *, write=False):
         identifier(project_id)
+        identifier(plan_id)
         with self.projects.connection() as conn:
             conn.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
             project = self.projects.read(conn, project_id)
             if write and project['status'] != 'active':
                 raise ProjectConflict('请先恢复归档课题，再编辑实验卡')
+            exploration_id = PlanStore.approved_pilot_exploration(conn, project_id, plan_id)
             if write:
                 conn.execute(_SCHEMA)
-            yield conn, project
+            yield conn, project, exploration_id
 
     @staticmethod
-    def _record(conn, card_id):
-        return conn.execute('SELECT * FROM project_experiments WHERE id=?', (card_id,)).fetchone()
+    def _card(conn, project_id, plan_id, exploration_id):
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name='project_experiments' AND type='table'").fetchone() is None:
+            return None
+        row = conn.execute('SELECT * FROM project_experiments WHERE id=?', (plan_id,)).fetchone()
+        if row is None:
+            return None
+        if row['project_id'] != project_id or row['exploration_id'] != exploration_id:
+            raise ProjectStorageError('实验卡与已确认的预实验计划不符')
+        return _view(row)
 
-    def list(self, project_id):
-        with self._cards(project_id) as (conn, project):
-            read_only = project['status'] != 'active'
-            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='project_experiments'").fetchone() is None:
-                return {'cards': [], 'read_only': read_only}
-            cards = conn.execute(
-                'SELECT * FROM project_experiments WHERE project_id=? ORDER BY created_at DESC, id',
-                (project_id,),
-            ).fetchall()
-            return {'cards': [_view(row) for row in cards], 'read_only': read_only}
+    def get(self, project_id, plan_id):
+        with self._cards(project_id, plan_id) as (conn, project, exploration_id):
+            return {
+                'card': self._card(conn, project_id, plan_id, exploration_id),
+                'read_only': project['status'] != 'active',
+            }
 
-    def create(self, project_id, body: CreateExperiment):
-        with self._cards(project_id, write=True) as (conn, _):
-            previous = self._record(conn, body.request_id)
+    def create(self, project_id, plan_id):
+        with self._cards(project_id, plan_id, write=True) as (conn, _, exploration_id):
+            previous = self._card(conn, project_id, plan_id, exploration_id)
             if previous is not None:
-                if previous['project_id'] != project_id or previous['exploration_id'] != body.exploration_id:
-                    raise ProjectConflict('该请求号已绑定另一张实验卡')
-                return _view(previous)
-            protocol, evidence = _read_pilot(body.exploration_id)
+                return previous
+            protocol, evidence = _read_pilot(exploration_id)
             stamp = _now()
             conn.execute(
                 'INSERT INTO project_experiments VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                (body.request_id, project_id, body.exploration_id, 'draft', 1, protocol.model_dump_json(),
+                (plan_id, project_id, exploration_id, 'draft', 1, protocol.model_dump_json(),
                  json.dumps(evidence, ensure_ascii=False, allow_nan=False), stamp, stamp),
             )
-            return _view(self._record(conn, body.request_id))
+            return self._card(conn, project_id, plan_id, exploration_id)
 
-    def update(self, project_id, card_id, body: SaveExperiment):
-        identifier(card_id)
+    def update(self, project_id, plan_id, body: SaveExperiment):
         if body.state == 'confirmed':
             body.protocol.check_confirmation()
-        with self._cards(project_id, write=True) as (conn, _):
-            record = self._record(conn, card_id)
-            if record is None or record['project_id'] != project_id:
+        with self._cards(project_id, plan_id, write=True) as (conn, _, exploration_id):
+            card = self._card(conn, project_id, plan_id, exploration_id)
+            if card is None:
                 raise KeyError('课题实验卡不存在')
-            card = _view(record)
             if card['state'] == body.state and card['protocol'] == body.protocol.model_dump():
                 if body.revision in (card['revision'], card['revision'] - 1):
                     return card
@@ -179,9 +174,20 @@ class ProjectExperimentStore:
                 raise ProjectConflict('实验卡已有新版本或已确认，请查看当前记录')
             conn.execute(
                 'UPDATE project_experiments SET protocol=?, state=?, revision=revision+1, updated_at=? WHERE id=?',
-                (body.protocol.model_dump_json(), body.state, _now(), card_id),
+                (body.protocol.model_dump_json(), body.state, _now(), plan_id),
             )
-            return _view(self._record(conn, card_id))
+            return self._card(conn, project_id, plan_id, exploration_id)
+
+
+EXPERIMENT_PATH = '/api/research-projects/{project_id}/plans/{plan_id}/experiment'
+_PRIVATE = {'Cache-Control': 'no-store'}
+
+
+def _no_store(response: Response):
+    response.headers.update(_PRIVATE)
+
+
+EXPERIMENT_DEPENDENCIES = [Depends(require_local_origin), Depends(_no_store)]
 
 
 @contextmanager
@@ -189,33 +195,31 @@ def _route_errors():
     try:
         yield
     except ProjectConflict as exc:
-        raise HTTPException(409, str(exc)) from exc
+        raise HTTPException(409, str(exc), headers=_PRIVATE) from exc
     except KeyError as exc:
-        raise HTTPException(404, str(exc.args[0])) from exc
-    except (ProjectStorageError, OSError, sqlite3.Error) as exc:
-        raise HTTPException(503, '课题实验卡存储暂不可用') from exc
+        raise HTTPException(404, str(exc.args[0]), headers=_PRIVATE) from exc
+    except (OSError, sqlite3.Error) as exc:
+        raise HTTPException(503, '课题实验卡存储暂不可用', headers=_PRIVATE) from exc
     except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
+        raise HTTPException(422, str(exc), headers=_PRIVATE) from exc
 
 
 def register_project_experiment_routes(app):
     from app.backend.project_experiment_runs import register_experiment_run_routes
 
+    @app.get(EXPERIMENT_PATH, dependencies=EXPERIMENT_DEPENDENCIES)
+    def get_experiment(project_id: Id, plan_id: Id):
+        with _route_errors():
+            return ProjectExperimentStore().get(project_id, plan_id)
+
+    @app.post(EXPERIMENT_PATH, dependencies=EXPERIMENT_DEPENDENCIES, status_code=201)
+    def create_experiment(project_id: Id, plan_id: Id):
+        with _route_errors():
+            return ProjectExperimentStore().create(project_id, plan_id)
+
+    @app.patch(EXPERIMENT_PATH, dependencies=EXPERIMENT_DEPENDENCIES)
+    def update_experiment(project_id: Id, plan_id: Id, body: SaveExperiment):
+        with _route_errors():
+            return ProjectExperimentStore().update(project_id, plan_id, body)
+
     register_experiment_run_routes(app)
-    prefix = '/api/research-projects/{project_id}/experiments'
-    local = [Depends(require_local_origin)]
-
-    @app.get(prefix, dependencies=local)
-    def list_experiments(project_id: Id):
-        with _route_errors():
-            return ProjectExperimentStore().list(project_id)
-
-    @app.post(prefix, dependencies=local, status_code=201)
-    def create_experiment(project_id: Id, body: CreateExperiment):
-        with _route_errors():
-            return ProjectExperimentStore().create(project_id, body)
-
-    @app.patch(prefix + '/{card_id}', dependencies=local)
-    def update_experiment(project_id: Id, card_id: Id, body: SaveExperiment):
-        with _route_errors():
-            return ProjectExperimentStore().update(project_id, card_id, body)

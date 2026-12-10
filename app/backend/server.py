@@ -282,13 +282,13 @@ MODULE_SPECS: Tuple[ModuleSpec, ...] = (
                domain="tasks", capabilities=("tasks.research_artifacts",)),
     ModuleSpec("project_papers", "app.backend.project_papers", "register_project_paper_routes", priority=100,
                domain="tasks", capabilities=("tasks.project_papers",)),
+    ModuleSpec("research_plans", "app.backend.research_plans", "register_research_plan_routes", priority=100,
+               domain="tasks", capabilities=("tasks.research_plans",)),
     ModuleSpec("project_experiments", "app.backend.project_experiments", "register_project_experiment_routes",
                priority=100, domain="tasks", capabilities=("tasks.project_experiments",)),
     ModuleSpec("project_evidence_exports", "app.backend.project_evidence_exports",
                "register_project_evidence_export_routes", priority=100, domain="tasks",
                capabilities=("tasks.project_evidence_exports",)),
-    ModuleSpec("research_plans", "app.backend.research_plans", "register_research_plan_routes", priority=100,
-               domain="tasks", capabilities=("tasks.research_plans",)),
     ModuleSpec("task_reviews", "app.backend.task_reviews", "register_task_review_routes", priority=100,
                domain="tasks", capabilities=("tasks.reviews",)),
     ModuleSpec("scheduled_tasks", "app.backend.scheduled_tasks_api", "register_scheduled_tasks_routes", priority=100,
@@ -1800,7 +1800,13 @@ def _resolve_port(argv: Optional[List[str]] = None) -> int:
 
 
 def main() -> None:
-    """开发模式启动。"""
+    """启动本机后端。"""
+    if sys.platform == "win32":
+        # Electron 捕获后端输出的管道。统一使用 UTF-8，避免中文日志中断请求。
+        for stream in (sys.stdout, sys.stderr):
+            configure = getattr(stream, "reconfigure", None)
+            if configure is not None:
+                configure(encoding="utf-8", errors="backslashreplace")
     asgi_app = _get_or_create_app()
     if asgi_app is None:
         print("⚠️ fastapi 未装。pip install fastapi uvicorn", file=sys.stderr)

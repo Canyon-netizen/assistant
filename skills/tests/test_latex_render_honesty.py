@@ -18,6 +18,7 @@
 # 「编译没报错」和「渲染出了正确内容」是两件事，这里钉的是后者。
 """latex_render：空白图不许报成功，降级必须留痕。"""
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -116,31 +117,33 @@ def test_空白输入不许返回可用path(tmp_path):
             % (r.get("ink_ratio"), r))
 
 
+@pytest.fixture
+def blank_formula(monkeypatch):
+    formula = "blank-fixture"
+    actual_render = LR._render_mathtext
+    rendered_paths = []
+
+    def render(formula_text, fontsize, color, dpi, display, out):
+        if formula_text != formula:
+            return actual_render(formula_text, fontsize, color, dpi, display, out)
+        rendered_paths.append(out)
+        _write_png(out, (4, 4), [(255, 255, 255, 255)] * 16)
+
+    monkeypatch.setattr(LR, "_render_mathtext", render)
+    return formula, rendered_paths
+
+
 @needs_mpl
-def test_缓存命中时也必须重新校验(tmp_path):
-    """「第一次诚实、第二次开始说谎」——本轮修空白校验时自己踩的坑。
-
-    第一次调用正确报出「渲染出了空白图」，但那张空白 PNG **已经落盘**；
-    于是第二次调用命中缓存，走的是另一段没做校验的旧分支，
-    又把 path 交了出去。实测：第 1 次 error、第 2/3 次 cached=True + path 非空。
-
-    这比一直说谎更难查 —— 只测一次根本发现不了。
-    """
-    outs = []
-    for i in range(3):
-        r = LR.run(latex="§§§", display=False, out_dir=str(tmp_path))
-        outs.append((bool(r.get("path")), r.get("cached"), bool(r.get("error"))))
-        if r.get("error") and "latex 渲染失败" in str(r.get("error")):
-            pytest.skip("本机 latex 引擎直接报错，属另一种失败路径")
-    for i, (has_path, cached, has_err) in enumerate(outs, 1):
-        if not has_path:
-            continue
-        assert not has_err or has_path is False, (
-            "第 %d 次调用既返回了 path 又带 error" % i)
-    # 关键：三次的行为必须一致，不能出现「第一次拦、第二次放行」
-    verdicts = {o[0] for o in outs}
-    assert len(verdicts) == 1, "三次调用的判定不一致：%s" % outs
-    assert verdicts == {False}, "空白图在某次调用里被放行了：%s" % outs
+@needs_pil
+def test_缓存命中时也必须重新校验(tmp_path, blank_formula):
+    formula, rendered_paths = blank_formula
+    for _ in range(3):
+        result = LR.run(latex=formula, engine="mathtext", out_dir=str(tmp_path))
+        assert result["path"] is None
+        assert result["blank"] is True
+        assert result["error"]
+    assert len(rendered_paths) == 1
+    assert rendered_paths[0].is_file()
 
 
 @needs_mpl
@@ -164,27 +167,47 @@ def test_合法公式照常渲染(tmp_path):
 
 
 @needs_mpl
-def test_降级必须留痕(tmp_path):
-    """latex→mathtext 静默降级：CJK 变方块，调用方必须看得见。"""
-    r = LR.run(latex="中文测试", display=False, out_dir=str(tmp_path))
-    if not r.get("path"):
-        pytest.skip("本机没走到降级路径（两条引擎都失败）：%r" % r)
-    if r.get("engine") == "mathtext":
-        assert r.get("warning"), "降级到 mathtext 却没有任何提示：%r" % r
-        assert r.get("downgraded_from") == "latex"
-    else:
-        # latex 引擎直接渲染成功（装了 CJK 字体），不该有降级痕迹
-        assert not r.get("downgraded_from")
+@needs_pil
+@pytest.mark.parametrize("tex_available", [False, True])
+def test_降级必须留痕(tmp_path, monkeypatch, tex_available):
+    monkeypatch.setattr(LR, "_has_latex", lambda: tex_available)
+
+    def failed_tex(*_):
+        raise subprocess.CalledProcessError(1, ["latex"])
+
+    monkeypatch.setattr(LR, "_render_via_latex", failed_tex)
+    options = {"latex": r"\frac{a}{b}", "out_dir": str(tmp_path), "display": False}
+    first = LR.run(**options)
+    reopened = LR.run(**options)
+    reason = "系统 LaTeX 渲染失败" if tex_available else "未找到系统命令"
+
+    assert first["cached"] is False
+    assert reopened["cached"] is True
+    assert reopened["path"] == first["path"]
+    for result in (first, reopened):
+        assert result["path"]
+        assert result["engine"] == "mathtext"
+        assert result["downgraded_from"] == "latex"
+        assert reason in result["warning"]
+
+    explicit = LR.run(engine="mathtext", **options)
+    assert explicit["path"] == reopened["path"]
+    assert "warning" not in explicit
+    assert "downgraded_from" not in explicit
 
 
 @needs_mpl
-def test_batch把空白算进failed(tmp_path):
-    """render_batch 用 `i.get("path")` 计数 —— 空白图必须落进 failed。"""
-    r = LR.render_batch([r"\frac{a}{b}", "§§§"], out_dir=str(tmp_path))
-    assert r["rendered"] + r["failed"] == 2
-    blank_items = [i for i in r["items"] if "§§§" in str(i.get("latex", ""))]
-    if blank_items and not blank_items[0].get("error", "").startswith("latex"):
-        assert not blank_items[0].get("path"), "空白图被计进 rendered：%r" % blank_items[0]
+@needs_pil
+def test_batch把空白算进failed(tmp_path, blank_formula):
+    formula, _ = blank_formula
+    result = LR.render_batch([r"\frac{a}{b}", formula], engine="mathtext", out_dir=str(tmp_path))
+    assert result["rendered"] == 1
+    assert result["failed"] == 1
+    assert result["items"][0]["path"]
+    assert result["items"][0]["error"] is None
+    assert result["items"][1]["path"] is None
+    assert result["items"][1]["blank"] is True
+    assert result["items"][1]["error"]
 
 
 # ────────── 变异自测：把空白检查拿掉，缺陷必须复活 ──────────
@@ -192,71 +215,60 @@ def test_batch把空白算进failed(tmp_path):
 _SRC = ROOT / "skills" / "research" / "latex_render.py"
 
 
-def _load_mutant(tag):
+def _load_mutant(path, tag):
     import importlib.util
-    spec = importlib.util.spec_from_file_location("mutant_latex_" + tag, str(_SRC))
+    spec = importlib.util.spec_from_file_location("mutant_latex_" + tag, str(path))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
-def _mutate(old, new, tag, check):
-    import shutil
+def _mutate(tmp_path, old, new, tag, check):
     src = _SRC.read_text(encoding="utf-8")
-    bak = _SRC.with_suffix(".py.bak")
-    if bak.exists():
-        raise AssertionError(
-            "发现残留 %s：上一次变异自测被强杀，latex_render.py 可能停在变异态。\n"
-            "  先人工 diff 两者确认，再把 .bak 拷回源码并删掉 .bak。" % bak.name)
     assert old in src, "变异锚点失效：latex_render.py 里找不到 %r" % old[:60]
     mutated = src.replace(old, new, 1)
     assert mutated != src, "变异没有生效：%r" % old[:60]
-    bak.write_text(src, encoding="utf-8")
-    try:
-        _SRC.write_text(mutated, encoding="utf-8")
-        check(_load_mutant(tag))
-    finally:
-        _SRC.write_text(bak.read_text(encoding="utf-8"), encoding="utf-8")
-        bak.unlink()
-    assert _SRC.read_text(encoding="utf-8") == src, "还原失败：latex_render.py"
+    copy = tmp_path / ("latex_render_" + tag + ".py")
+    copy.write_text(mutated, encoding="utf-8")
+    check(_load_mutant(copy, tag))
 
 
 @needs_pil
 def test_变异_拿掉空白检查_blank图又会报成功(tmp_path):
     """2026-10-01 的原始缺陷：_describe 只读尺寸就返回 path。"""
     def check(m):
-        px = [(255, 255, 255, 255)] * 16
-        from PIL import Image
-        blank = tmp_path / "b.png"
-        Image.new("RGBA", (4, 4), (255, 255, 255, 255)).save(str(blank))
+        blank = _write_png(tmp_path / "b.png", (4, 4), [(255, 255, 255, 255)] * 16)
         out = m._describe(blank, "latex")
         assert out.get("path"), "变异未生效：空白图没被当成成功"
     _mutate(
+        tmp_path,
         '    ink = _ink_ratio(out)\n',
         '    ink = None\n',
         "blank", check)
 
 
 @needs_mpl
+@needs_pil
 def test_变异_缓存分支又绕过校验(tmp_path):
-    """把缓存分支改回那段「不校验直接给 path」的旧写法。
-
-    症状不是崩溃，而是**第二次调用开始说谎**：
-    第一次报空白图，第二次命中缓存就交出 path。
-    只测一次调用的话，这个洞完全看不见。
-    """
+    """缓存分支若跳过校验，第二次会返回第一次拒绝的空白文件。"""
     def check(m):
-        blank = tmp_path / "b.png"
-        from PIL import Image
-        Image.new("RGBA", (4, 4), (255, 255, 255, 255)).save(str(blank))
-        # 旧写法：直接读尺寸返回，不查着墨率
-        out = {"path": str(blank), "engine": "latex", "width_px": 4,
-               "height_px": 4, "bytes": blank.stat().st_size, "cached": True}
-        assert out.get("path"), "变异未生效：旧写法仍不放行"
+        def render_blank(latex, fontsize, dpi, out):
+            _write_png(out, (4, 4), [(255, 255, 255, 255)] * 16)
+
+        m._render_via_latex = render_blank
+        options = {"latex": "x", "engine": "latex", "out_dir": str(tmp_path)}
+        first = m.run(**options)
+        cached = m.run(**options)
+        assert first["path"] is None and first["blank"]
+        assert cached["cached"] is True and cached["path"]
+
     _mutate(
-        "        return _describe(out, chosen, cached=True)",
-        "        return {\"path\": str(out), \"engine\": chosen, \"cached\": True}",
-        "cache", check)
+        tmp_path,
+        "            return _describe(out, chosen, cached=True)\n",
+        '            return {"path": str(out), "engine": chosen, "cached": True}\n',
+        "cache",
+        check,
+    )
 
 
 @needs_pil
@@ -273,4 +285,4 @@ def test_变异_阈值被归零_空白检查形同虚设(tmp_path):
         Image.new("RGBA", (4, 4), (255, 255, 255, 255)).save(str(blank))
         out = m._describe(blank, "latex")
         assert out.get("path"), "变异未生效：阈值归零后空白图仍被拦住"
-    _mutate("_BLANK_INK_RATIO = 0.002", "_BLANK_INK_RATIO = 0.0", "thr", check)
+    _mutate(tmp_path, "_BLANK_INK_RATIO = 0.002", "_BLANK_INK_RATIO = 0.0", "thr", check)

@@ -135,7 +135,7 @@ describe('background file upload Fetch route', () => {
     expect(await (await handleFileUploadHttp(internal, request({
       sessionId: 's1', contentType: 'application/octet-stream',
     }))).json()).toEqual({
-      ok: false, error: { code: 'gateway/internal', message: 'disk offline', details: {} },
+      ok: false, error: { code: 'gateway/internal', message: 'file upload failed', details: {} },
     })
 
     const foreignError = runInNewContext('new Error("disk exception")') as unknown as Error
@@ -143,7 +143,7 @@ describe('background file upload Fetch route', () => {
     expect(await (await handleFileUploadHttp(exception, request({
       sessionId: 's1', contentType: 'application/octet-stream',
     }))).json()).toEqual({
-      ok: false, error: { code: 'gateway/internal', message: 'Error: disk exception', details: {} },
+      ok: false, error: { code: 'gateway/internal', message: 'file upload failed', details: {} },
     })
   })
 })

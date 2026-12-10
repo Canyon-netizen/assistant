@@ -2,15 +2,15 @@
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { copyFile, cp, lstat, mkdtemp, readFile, rename, rm } from 'node:fs/promises'
+import { copyFile, cp, mkdtemp, rename, rm } from 'node:fs/promises'
 import { dirname, extname, join, toNamespacedPath } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout } from 'node:timers/promises'
+import { readWindowsRegularFile } from './windows-regular-file.mjs'
 
 async function digest(path) {
-  const stat = await lstat(path)
-  if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('Windows timestamp: expected a regular file')
-  return createHash('sha256').update(await readFile(path)).digest('hex')
+  const bytes = await readWindowsRegularFile(path, 'Windows timestamp: expected a regular file')
+  return createHash('sha256').update(bytes).digest('hex')
 }
 
 /**

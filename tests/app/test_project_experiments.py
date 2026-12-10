@@ -1,7 +1,9 @@
 import io
 import json
+import time
 import zipfile
 from contextlib import closing
+from dataclasses import dataclass
 
 import pytest
 from fastapi import FastAPI
@@ -10,13 +12,14 @@ from fastapi.testclient import TestClient
 from app.backend.paper_studio_api import register_paper_studio_routes
 from app.backend.project_evidence_exports import register_project_evidence_export_routes
 from app.backend.project_experiments import register_project_experiment_routes
+from app.backend.research_plans import PlanStore
 from app.backend.research_projects import ProjectStore
+from app.backend.topic_handoff import adopt_report
 from mcp_server.state import connect_state
 from reading.topic_explorer import HISTORY
 
 ALPHA, BETA = 'a' * 32, 'b' * 32
-PILOT, SURVEY = '1' * 32, '2' * 32
-CARD = '3' * 32
+PILOT, SURVEY, DRAFT = '1' * 32, '2' * 32, '3' * 32
 QUESTION = 'Does stratification reduce evaluation variance for this dataset?'
 PROTOCOL = {
     'data_and_split': 'Use the same fixed split for both arms.',
@@ -31,57 +34,91 @@ PROTOCOL = {
 }
 
 
-def path(pid=ALPHA):
-    return '/api/research-projects/' + pid + '/experiments'
+def path(plan_id, project_id=ALPHA):
+    return f'/api/research-projects/{project_id}/plans/{plan_id}/experiment'
+
+
+@dataclass(frozen=True)
+class ProjectPlansFixture:
+    client: TestClient
+    plan_id: str
+    other_plan_id: str
+    draft_id: str
+    survey_id: str
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
+def scenario(tmp_path, monkeypatch):
     monkeypatch.setenv('ASSISTANT_DATA_DIR', str(tmp_path))
     projects = ProjectStore()
     projects.create({'request_id': ALPHA, 'title': 'Alpha'})
     projects.create({'request_id': BETA, 'title': 'Beta'})
     report = {
-        'exploration_id': PILOT, 'title': 'Stratification', 'status': 'pilot', 'analysis': 'complete',
-        'directions': [{'question': QUESTION, 'hypothesis': 'Stratification reduces the gap.', 'evidence_ids': ['P1']}],
+        'exploration_id': PILOT, 'topic': QUESTION, 'title': 'Stratification', 'status': 'pilot',
+        'analysis': 'complete', 'queries': ['stratification evaluation'], 'gaps': [],
+        'directions': [{'question': QUESTION, 'hypothesis': 'Stratification reduces the gap.',
+                        'competing_explanation': 'Split selection explains the gap.', 'why_now': 'Check the same dataset.',
+                        'evidence_ids': ['P1']}],
         'findings': [{'evidence_id': 'P1', 'quote': 'Both arms used the same dataset.',
                       'section': 'Methods', 'excerpt_type': 'body', 'scope': 'direct'}],
         'papers': [{'evidence_id': 'P1', 'title': 'Reproducible evaluation', 'url': 'https://example.com/paper'}],
         'experiment': PROTOCOL,
     }
+    survey = dict(report, exploration_id=SURVEY, status='survey', experiment=None)
+    draft = dict(report, exploration_id=DRAFT)
     with closing(connect_state()) as state:
-        HISTORY.save(state, report)
-        HISTORY.save(state, dict(report, exploration_id=SURVEY, status='survey', experiment=None))
+        for entry in (report, survey, draft):
+            HISTORY.save(state, entry)
+
+    def adopt(entry, project_id, *, confirm=True):
+        project = projects.get(project_id)
+        plan = adopt_report(entry, project_id=project_id, project_revision=project['revision'])['plan']
+        if confirm:
+            plan = PlanStore().approve(project_id, plan['id'], {
+                'revision': plan['revision'], 'project_revision': project['revision'], 'due_at': time.time() + 3600,
+            })
+        return plan['id']
+
+    plan_id = adopt(report, ALPHA)
+    other_plan_id = adopt(report, BETA)
+    draft_id = adopt(draft, ALPHA, confirm=False)
+    survey_id = adopt(survey, ALPHA)
     app = FastAPI()
     register_project_experiment_routes(app)
     register_project_evidence_export_routes(app)
     register_paper_studio_routes(app)
-    with TestClient(app) as api:
-        yield api
+    with TestClient(app, base_url='http://127.0.0.1:7860', client=('127.0.0.1', 20000)) as api:
+        yield ProjectPlansFixture(api, plan_id, other_plan_id, draft_id, survey_id)
 
 
-def test_import_only_evidence_qualified_pilot_and_keep_project_identity(client):
-    params = {'exploration_id': PILOT, 'request_id': CARD}
-    assert client.get(path()).json() == {'cards': [], 'read_only': False}
-    assert client.post(path(), json=params, headers={'Origin': 'https://example.com'}).status_code == 403
-    assert client.post(path(), json=dict(params, exploration_id=SURVEY)).status_code == 409
-    assert client.post(path(), json=dict(params, exploration_id='9' * 32)).status_code == 404
-    created = client.post(path(), json=params)
+def test_only_confirmed_evidence_qualified_plan_creates_its_own_card(scenario):
+    client = scenario.client
+    url = path(scenario.plan_id)
+    empty = client.get(url)
+    assert empty.json() == {'card': None, 'read_only': False}
+    assert empty.headers['cache-control'] == 'no-store'
+    assert client.post(url, headers={'Origin': 'https://example.com'}).status_code == 403
+    assert client.post(path(scenario.survey_id)).status_code == 409
+    assert client.post(path(scenario.draft_id)).status_code == 409
+    assert client.post(path('9' * 32)).status_code == 404
+
+    created = client.post(url)
     assert created.status_code == 201, created.text
     card = created.json()
-    assert card['protocol']['question'] == QUESTION
-    assert card['state'] == 'draft' and card['revision'] == 1
-    assert card['protocol']['repetitions'] is None and card['protocol']['code_version'] == ''
+    assert card['id'] == scenario.plan_id and card['project_id'] == ALPHA
+    assert card['protocol']['question'] == QUESTION and card['state'] == 'draft' and card['revision'] == 1
+    assert card['protocol']['repetitions'] is None
     assert card['evidence'][0]['quote'] == 'Both arms used the same dataset.'
-    assert client.post(path(), json=params).json() == card
-    assert client.post(path(BETA), json=params).status_code == 409
-    assert client.get(path(BETA)).json()['cards'] == []
-    assert client.get(path()).json()['cards'] == [card]
+    assert client.post(url).json() == card
+    assert client.post(path(scenario.plan_id, BETA)).status_code == 404
+    assert client.get(path(scenario.other_plan_id, BETA)).json()['card'] is None
+    assert client.get(url).json()['card'] == card
 
 
-def test_draft_confirmation_retries_immutable_version_and_archive(client):
-    card = client.post(path(), json={'exploration_id': PILOT, 'request_id': CARD}).json()
-    url = path() + '/' + CARD
+def test_confirmed_version_is_immutable_and_archived_card_remains_readable(scenario):
+    client = scenario.client
+    url = path(scenario.plan_id)
+    card = client.post(url).json()
     draft = {'revision': 1, 'state': 'draft', 'protocol': dict(card['protocol'], budget='Thirty CPU seconds.')}
     incomplete = client.patch(url, json=dict(draft, state='confirmed'))
     assert incomplete.status_code == 422 and 'data_version' in incomplete.json()['detail']
@@ -101,17 +138,20 @@ def test_draft_confirmation_retries_immutable_version_and_archive(client):
     assert done.json()['state'] == 'confirmed' and done.json()['revision'] == 3
     assert client.patch(url, json=confirmed).json() == done.json()
     assert client.patch(url, json=dict(draft, revision=3)).status_code == 409
-    assert client.patch(path(BETA) + '/' + CARD, json=confirmed).status_code == 404
+    assert client.patch(path(scenario.plan_id, BETA), json=confirmed).status_code == 404
 
     projects = ProjectStore()
-    projects.update(ALPHA, {'revision': 1, 'status': 'archived'})
-    assert client.get(path()).json() == {'cards': [done.json()], 'read_only': True}
+    revision = projects.get(ALPHA)['revision']
+    archived = projects.update(ALPHA, {'revision': revision, 'status': 'archived'})
+    assert client.get(url).json() == {'card': done.json(), 'read_only': True}
     assert client.patch(url, json=confirmed).status_code == 409
-    projects.delete(ALPHA, expected_revision=2)
-    assert client.get(path()).status_code == 404 and client.get(path(BETA)).json()['cards'] == []
+    projects.delete(ALPHA, expected_revision=archived['revision'])
+    assert client.get(url).status_code == 404
+    assert client.get(path(scenario.other_plan_id, BETA)).json()['card'] is None
 
 
-def test_real_workflow_receipts_follow_confirmed_card_version(client, tmp_path):
+def test_real_workflow_receipts_follow_confirmed_card_version(scenario, tmp_path):
+    client = scenario.client
     import shlex
     import sqlite3
     import subprocess
@@ -152,8 +192,8 @@ print('RESEARCH_METRICS: ' + json.dumps({
         subprocess.run(['git', *args], cwd=source, check=True, capture_output=True, timeout=10)
     commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=source, text=True).strip()
     command = shlex.quote(sys.executable) + ' compare.py '
-    card = client.post(path(), json={'exploration_id': PILOT, 'request_id': CARD}).json()
-    url = path() + '/' + CARD
+    url = path(scenario.plan_id)
+    card = client.post(url).json()
     assert client.get(url + '/runs').status_code == 409
     frozen = client.patch(url, json={'revision': 1, 'state': 'confirmed', 'protocol': dict(
         card['protocol'], data_version='fixed-v1', code_version=commit, baseline_command=command + 'baseline',
@@ -165,6 +205,7 @@ print('RESEARCH_METRICS: ' + json.dumps({
         ('baseline', 'baseline', 1, 'measured'),
         ('baseline', 'baseline', 2, 'measured'),
         ('variant', 'variant', 1, 'measured'),
+        ('variant', 'variant', 2, 'measured'),
         ('variant', 'baseline', 1, 'unverified'),
         ('fail', 'variant', 2, 'failed'),
     )):
@@ -196,34 +237,37 @@ print('RESEARCH_METRICS: ' + json.dumps({
     assert history.recover_interrupted() == 1
     rows = client.get(url + '/runs').json()['runs']
     assert next(row for row in rows if row['run_id'] == pending.id)['state'] == 'interrupted'
-    assert len({row['run_id'] for row in rows}) == 6
-    assert client.get(path(BETA) + '/' + CARD + '/runs').status_code == 404
-    _check_evidence_downloads(client, rows, tmp_path)
+    assert len({row['run_id'] for row in rows}) == 7
+    assert client.get(path(scenario.plan_id, BETA) + '/runs').status_code == 404
+    _check_evidence_downloads(client, scenario.plan_id, rows, tmp_path)
 
 
-def _check_evidence_downloads(client, rows, tmp_path):
+def _check_evidence_downloads(client, plan_id, rows, tmp_path):
     from pptx import Presentation
     from pptx.util import Inches
 
     path = '/api/research-projects/' + ALPHA + '/evidence-exports'
     studio = '/api/paper-studio/manuscripts'
     export_id = '6' * 32
-    ms = client.post(studio, json={
+    response = client.post(studio, json={
         'title': 'Prepared report', 'project_id': ALPHA,
         'sections': {'abstract': r'Deliberately incomplete \cite{missing}. A separate result \cite{known}.'},
         'bibtex': '@article{known, title={Evaluation}}',
-    }).json()['manuscript']
+    })
+    assert response.status_code == 200, response.text
+    ms = response.json()['manuscript']
     other = client.post(studio, json={'title': 'Other project', 'project_id': BETA}).json()['manuscript']
     valid = [row for row in rows if row['repetition'] == 1 and row['state'] == 'measured']
     failed = next(row for row in rows if row['state'] == 'failed')
     other_repetition = next(row for row in rows if row['repetition'] == 2 and row['state'] == 'measured')
     selection = {
-        'card_id': CARD, 'card_revision': 2, 'manuscript': {'id': ms['id'], 'revision': ms['revision']},
+        'card_id': plan_id, 'card_revision': 2, 'manuscript': {'id': ms['id'], 'revision': ms['revision']},
         'run_ids': [row['run_id'] for row in [*valid, failed, other_repetition]],
     }
 
     assert client.post(path + '/preview', json=selection, headers={'Origin': 'https://example.com'}).status_code == 403
     assert client.post(path + '/preview', json=dict(selection, card_revision=1)).status_code == 409
+    assert client.post(path.replace(ALPHA, BETA) + '/preview', json=selection).status_code == 404
     assert client.post(path + '/preview', json=dict(selection, run_ids=['not-linked'])).status_code == 404
     assert client.post(path + '/preview', json=dict(selection, manuscript={
         'id': other['id'], 'revision': other['revision'],
@@ -316,8 +360,24 @@ def _check_evidence_downloads(client, rows, tmp_path):
     chart, = [shape.chart for slide in custom.slides for shape in slide.shapes if shape.has_chart]
     assert [series.values for series in chart.series] == [(100.0,), (0.0,)]
 
+    projects = ProjectStore()
+    archived = projects.update(ALPHA, {'revision': projects.get(ALPHA)['revision'], 'status': 'archived'})
+    assert client.get(path).json() == {'exports': [saved.json()], 'read_only': True}
+    assert client.post(path, json=dict(request, id='8' * 32)).status_code == 409
+    reopened = client.get(path + '/' + export_id + '/writing')
+    assert reopened.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(reopened.content)) as archive:
+        assert json.loads(archive.read('evidence.json')) == manifest
+        assert archive.read('main.tex').decode() == main_tex
+    projects.delete(ALPHA, expected_revision=archived['revision'])
+    assert client.get(path + '/' + export_id + '/progress').status_code == 404
+    with projects.connection() as conn:
+        assert conn.execute('SELECT count(*) FROM project_evidence_exports WHERE project_id=?',
+                            (ALPHA,)).fetchone()[0] == 0
 
-def test_export_freezes_a_selected_reading_note_version_and_rechecks_the_source(client, tmp_path, monkeypatch):
+
+def test_export_freezes_a_selected_reading_note_version_and_rechecks_the_source(scenario, tmp_path, monkeypatch):
+    client = scenario.client
     import hashlib
     import sqlite3
 
@@ -350,8 +410,11 @@ def test_export_freezes_a_selected_reading_note_version_and_rechecks_the_source(
     assert save_project_note(ProjectNoteWrite(**dict(note, content="Later note version.", base_version=1)))["version"] == 2
     assert save_project_note(ProjectNoteWrite(**dict(note, project_id=BETA, content="Another workspace's note.")))["version"] == 1
 
-    card = client.post(path(), json={"exploration_id": PILOT, "request_id": CARD}).json()
-    confirmed = client.patch(path() + "/" + CARD, json={
+    experiment_url = path(scenario.plan_id)
+    created = client.post(experiment_url)
+    assert created.status_code == 201, created.text
+    card = created.json()
+    confirmed = client.patch(experiment_url, json={
         "revision": 1, "state": "confirmed", "protocol": dict(
             card["protocol"], data_version="fixture-v1", code_version="a" * 40, baseline_command="python baseline.py",
             variant_command="python variant.py", metric_name="label_gap", metric_unit="pp", repetitions=2,
@@ -368,7 +431,7 @@ def test_export_freezes_a_selected_reading_note_version_and_rechecks_the_source(
         "project_id": ALPHA, "title": "Matched evaluation", "sections": {"abstract": "Report abstract."},
     }).json()["manuscript"]
     baseline_selection = {
-        "card_id": CARD, "card_revision": 2, "run_ids": [],
+        "card_id": scenario.plan_id, "card_revision": 2, "run_ids": [],
         "manuscript": {"id": manuscript["id"], "revision": manuscript["revision"]},
     }
     old_preview = client.post(endpoint + "/preview", json=baseline_selection).json()

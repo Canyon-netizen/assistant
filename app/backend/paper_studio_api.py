@@ -597,9 +597,11 @@ _SPACE = re.compile(r"\s*")
 
 # 内联公式和带星号的引用是 Markdown 强调中的完整片段。
 _EMPHASIS_ATOM = r"(?:" + _TEX_MATH + r"|" + _TEX_CITE_TOKEN + r"|[^*\n])"
+# 先行断言固定每个片段，再用反向引用消耗同样的文本，兼容 Python 3.10。
 _TEX_INLINE = re.compile(
-    r"(?P<code>\x60[^\x60\n]+\x60)|(?P<bold>\*\*(?>" + _EMPHASIS_ATOM + r")+?\*\*)"
-    r"|(?P<italic>\*(?>" + _EMPHASIS_ATOM + r")+?\*)"
+    r"(?P<code>\x60[^\x60\n]+\x60)"
+    r"|(?P<bold>\*\*(?:(?=(?P<bold_atom>" + _EMPHASIS_ATOM + r"))(?P=bold_atom))+?\*\*)"
+    r"|(?P<italic>\*(?:(?=(?P<italic_atom>" + _EMPHASIS_ATOM + r"))(?P=italic_atom))+?\*)"
     r"|\\begin\{(?P<env>[^{}\n]+)\}[\s\S]*?\\end\{(?P=env)\}"
     r"|(?P<math>" + _TEX_MATH + r")"
     r"|\\(?:[A-Za-z]+[*]?(?:[ \t]*(?:\[[^]\n]*\]|\{" + _TEX_ARGUMENT + r"\}))*|[^A-Za-z\n])"

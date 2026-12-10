@@ -331,11 +331,15 @@ def test_analytics_and_routes_accept_provider(agy, monkeypatch):
         assert run.status_code == 200 and run.json()["output"] == "完成"
 
 
-def test_superagent_accepts_provider_in_existing_database(tmp_path):
+@pytest.mark.parametrize("legacy_providers", [
+    ("minimax_code", "claude_code", "codex_cli", "ollama"),
+    ("minimax_code", "claude_code", "codex_cli", "antigravity_cli", "pi_cli", "hermes_cli", "ollama"),
+])
+def test_superagent_accepts_provider_in_existing_database(tmp_path, legacy_providers):
     path = tmp_path / "superagent.db"
     legacy_schema = superagent._SCHEMA.replace(
         f"CHECK(provider IN {superagent.PROVIDERS})",
-        "CHECK(provider IN ('minimax_code', 'claude_code', 'codex_cli', 'ollama'))",
+        f"CHECK(provider IN {legacy_providers})",
     )
     with closing(sqlite3.connect(path)) as db, db:
         db.executescript(legacy_schema)
@@ -351,13 +355,28 @@ def test_superagent_accepts_provider_in_existing_database(tmp_path):
         db.execute(
             "INSERT INTO task_messages (task_id, thread_id, role, content, ts) VALUES ('task', 'thread', 'user', '继续', 2)"
         )
+        db.execute(
+            "INSERT INTO worker_run_receipts"
+            " (run_id, task_id, attempt, requested_provider, requested_model, started_ts)"
+            " VALUES ('run', 'task', 0, 'codex_cli', 'fixture-model', 1)"
+        )
+        db.execute(
+            "INSERT INTO approval_items"
+            " (approval_id, task_id, thread_id, title, risk_level, reason, summary, diff_preview,"
+            " artifacts_json, tokens_used, created_at)"
+            " VALUES ('approval', 'task', 'thread', '待核对', 'low', '', '', '', '[]', 0, 2)"
+        )
         with pytest.raises(sqlite3.IntegrityError):
-            db.execute("UPDATE worker_tasks SET provider = ?", (PROVIDER,))
+            db.execute("UPDATE worker_tasks SET provider = 'openai'")
 
     store = superagent.SuperAgentStore(path)
     assert store.get_task("task")["provider"] == "codex_cli"
     assert store.list_messages("task")[0]["content"] == "继续"
+    assert store.list_approvals()[0]["approval_id"] == "approval"
     with store._write() as db:
         db.execute("UPDATE worker_tasks SET provider = ? WHERE task_id = 'task'", (PROVIDER,))
+        db.execute("UPDATE worker_tasks SET provider = 'openai' WHERE task_id = 'task'")
+        row = db.execute("SELECT run_id, task_id, requested_provider FROM worker_run_receipts").fetchone()
+        assert tuple(row) == ("run", "task", "codex_cli")
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
-    assert superagent.SuperAgentStore(path).get_task("task")["provider"] == PROVIDER
+    assert superagent.SuperAgentStore(path).get_task("task")["provider"] == "openai"

@@ -16,9 +16,15 @@ import {
 const FILE_ID_PATTERN = /^sha256:([a-f0-9]{64})$/
 const WINDOWS_DEVICE_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/iu
 
+function trimWindowsSuffix(name: string): string {
+  let end = name.length
+  while (end > 0 && '. '.includes(name.charAt(end - 1))) end--
+  return name.slice(0, end)
+}
+
 function isWindowsDeviceName(name: string): boolean {
   const dot = name.indexOf('.')
-  const stem = (dot < 0 ? name : name.slice(0, dot)).replace(/[. ]+$/u, '')
+  const stem = trimWindowsSuffix(dot < 0 ? name : name.slice(0, dot))
   return WINDOWS_DEVICE_NAME.test(stem)
 }
 
@@ -47,13 +53,13 @@ function utf8Prefix(value: string, maxBytes: number): string {
 export function fileLeafName(value: string | undefined): string {
   if (value === undefined) return 'file'
   const leaf = value.slice(Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\')) + 1)
-  let clean = leaf
+  const sanitized = leaf
     .replace(/[\u0000-\u001f\u007f]/g, '')
     .replace(/[<>:"|?*]/g, '_')
     .trim()
-    .replace(/[. ]+$/u, '')
+  let clean = trimWindowsSuffix(sanitized)
   if (isWindowsDeviceName(clean)) clean = `_${clean}`
-  clean = utf8Prefix(clean, 255).replace(/[. ]+$/u, '')
+  clean = trimWindowsSuffix(utf8Prefix(clean, 255))
   return clean === '' || clean === '.' || clean === '..' ? 'file' : clean
 }
 

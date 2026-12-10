@@ -2,6 +2,8 @@
 
 Status: implemented
 
+[English](2026-12-10-versioned-project-evidence-exports.md) | 中文
+
 ## Problem
 
 研究人员会在组会、手稿修订和进度汇报中引用同一份实验材料。预览到下载期间，运行可能完成，引文也可能更新。使用同一标题导出的材料有时对应不同证据。

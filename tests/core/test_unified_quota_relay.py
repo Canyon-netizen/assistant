@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.backend import budget_relay_api
+from app.backend.config import LLMSettings, config
 from core import quota_command_center as qcc
 from core.budget_governor import BudgetGovernor, ProviderQuota
 from core.model_relay import ModelRelayRouter
@@ -210,6 +211,7 @@ def test_resolve_codex_runner_configurable_detectable_and_safe(tmp_path, monkeyp
 def test_superagent_next_provider_unifies_relay_chain_quotas_and_circuits(tmp_path, monkeypatch):
     monkeypatch.setenv("ASSISTANT_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("RA_DISABLE_USAGE_ANALYTICS", "1")
+    monkeypatch.setattr(config, "llm", LLMSettings(provider="ollama"))
 
     governor, router = budget_relay_api.get_runtime_relay_router()
     kernel = SuperAgentKernel(worker_executor=lambda *a: WorkerRunOutput("ok"))
@@ -227,7 +229,7 @@ def test_superagent_next_provider_unifies_relay_chain_quotas_and_circuits(tmp_pa
         # 2. 配置接力链后优先走 BudgetGovernor 接力链顺序
         governor.save_relay_settings(
             [
-                {"provider": "openai", "model": "gpt-4o"},  # 非 SuperAgent 枚举提供方，应自动过滤
+                {"provider": "openai", "model": "gpt-4o"},  # 当前未配置此 HTTP 提供方
                 {"provider": "codex_cli", "model": "gpt-6"},
                 {"provider": "antigravity_cli", "model": "gemini-pro"},
                 {"provider": "ollama", "model": "qwen3:8b"},
@@ -259,9 +261,35 @@ def test_superagent_next_provider_unifies_relay_chain_quotas_and_circuits(tmp_pa
         )
         assert kernel._next_provider(task) == "ollama"
 
-        # 5. 接力链仅含非 SuperAgent 提供方时安全回落默认 PROVIDERS（满足 SQLite CHECK 约束）
+        # 5. 接力链仅含未配置的 HTTP 提供方时回落默认顺序
         governor.save_relay_settings([{"provider": "openai", "model": "gpt-4o"}], [])
         assert kernel._next_provider(task) == "claude_code"
+    finally:
+        kernel.close()
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "llama_cpp"])
+def test_superagent_admits_active_http_provider_and_preserves_relay_order(tmp_path, monkeypatch, provider):
+    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(tmp_path / "direct"))
+    monkeypatch.setattr(config, "llm", LLMSettings(
+        provider=provider, llm_base_url="http://127.0.0.1:11487",
+        llm_api_key="loopback-fixture", llm_model="fixture-model",
+    ))
+    governor, _ = budget_relay_api.get_runtime_relay_router()
+    kernel = SuperAgentKernel()
+    try:
+        assert kernel._initial_provider() == provider
+        governor.save_relay_settings([
+            {"provider": "codex_cli", "model": "cli-model"},
+            {"provider": provider, "model": "fixture-model"},
+            {"provider": "ollama", "model": "local-model"},
+        ], [])
+        task = {"provider": "codex_cli", "attempt": 0, "max_recoveries": 2}
+        assert kernel._initial_provider() == "codex_cli"
+        assert kernel._next_provider(task, skip_unavailable=True) == provider
+
+        monkeypatch.setattr(config, "llm", LLMSettings(provider="ollama"))
+        assert kernel._next_provider(task, skip_unavailable=True) == "ollama"
     finally:
         kernel.close()
 
