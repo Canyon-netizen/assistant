@@ -35,7 +35,7 @@ interface RegisteredRoute {
   ) => Promise<void> | void
 }
 
-function startMockBackend(healthStatus = 200): Promise<{
+function startMockBackend(healthStatus = 200, statsDelayMs = 0): Promise<{
   port: number
   close: () => Promise<void>
 }> {
@@ -52,7 +52,10 @@ function startMockBackend(healthStatus = 200): Promise<{
         return
       }
       if (req.url === '/api/papers/stats') {
-        res.end(JSON.stringify({ status: 'ok', papers: 200, chunks: 14493, with_fulltext: 12 }))
+        const timer = setTimeout(() => {
+          res.end(JSON.stringify({ status: 'ok', papers: 200, chunks: 14493, with_fulltext: 12 }))
+        }, statsDelayMs)
+        res.once('close', () => clearTimeout(timer))
         return
       }
       if (req.url?.startsWith('/api/papers')) {
@@ -73,7 +76,11 @@ function startMockBackend(healthStatus = 200): Promise<{
   })
 }
 
-async function mountTestBridge(backendUrl: string, assistantDir: string) {
+async function mountTestBridge(
+  backendUrl: string,
+  assistantDir: string,
+  timeouts: Partial<Pick<Config, 'requestTimeoutMs' | 'paperStatsTimeoutMs'>> = {},
+) {
   const routes: RegisteredRoute[] = []
   const ctx = new Context()
   ctx.provide('webServer', {
@@ -91,6 +98,7 @@ async function mountTestBridge(backendUrl: string, assistantDir: string) {
     mcpAutoStart: false,
     backendAutoStart: false,
     requestTimeoutMs: 3000,
+    ...timeouts,
   }))
   await plugin.await()
   return { ctx, routes, plugin }
@@ -319,6 +327,46 @@ describe('nexus-bridge security and proxy routes', () => {
     const offlineProxy = await invokeRoute(proxyRoute, `${NEXUS_API_PREFIX_PATH}/papers`, 'GET', 'owner')
     expect(offlineProxy.status).toBe(503)
     expect(JSON.parse(offlineProxy.body)).toMatchObject({ code: 'backend-offline' })
+  })
+
+  it('allows the default paper stats request to outlast the backend embedding probe', () => {
+    const config = Config({})
+    // The backend can spend 5s detecting the embedder and 15s on the actual request.
+    expect(config.paperStatsTimeoutMs).toBeGreaterThan(20_000)
+    expect(config.paperStatsTimeoutMs).toBeLessThanOrEqual(60_000)
+    expect(config.requestTimeoutMs).toBe(10_000)
+  })
+
+  it('returns paper stats after the general proxy timeout has elapsed', async () => {
+    const backend = await startMockBackend(200, 900)
+    cleanups.push(backend.close)
+    const { plugin, routes } = await mountTestBridge(`http://127.0.0.1:${String(backend.port)}`, '', {
+      requestTimeoutMs: 500,
+      paperStatsTimeoutMs: 2000,
+    })
+    cleanups.push(async () => { await plugin.dispose() })
+
+    const proxyRoute = routes.find(route => route.path === NEXUS_API_PREFIX_PATH)!
+    const stats = await invokeRoute(proxyRoute, `${NEXUS_API_PREFIX_PATH}/papers/stats`, 'GET', 'owner')
+    expect(stats.status).toBe(200)
+    expect(JSON.parse(stats.body)).toMatchObject({ papers: 200, chunks: 14493 })
+  })
+
+  it('reports a paper stats timeout while the same backend still serves other requests', async () => {
+    const backend = await startMockBackend(200, 2000)
+    cleanups.push(backend.close)
+    const { plugin, routes } = await mountTestBridge(`http://127.0.0.1:${String(backend.port)}`, '', {
+      requestTimeoutMs: 500,
+      paperStatsTimeoutMs: 900,
+    })
+    cleanups.push(async () => { await plugin.dispose() })
+
+    const proxyRoute = routes.find(route => route.path === NEXUS_API_PREFIX_PATH)!
+    const stats = await invokeRoute(proxyRoute, `${NEXUS_API_PREFIX_PATH}/papers/stats`, 'GET', 'owner')
+    expect(stats.status).toBe(504)
+    expect(JSON.parse(stats.body)).toMatchObject({ code: 'backend-timeout' })
+    const papers = await invokeRoute(proxyRoute, `${NEXUS_API_PREFIX_PATH}/papers`, 'GET', 'owner')
+    expect(papers.status).toBe(200)
   })
 
   it('preserves backend reachability and paper counts when diagnostics return an error', async () => {

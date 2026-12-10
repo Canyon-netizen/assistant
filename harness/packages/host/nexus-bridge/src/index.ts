@@ -23,6 +23,7 @@ import { NexusMcpBridge } from './mcp-bridge.ts'
 import {
   forwardLoopbackRequest,
   NexusBackendOfflineError,
+  NexusBackendTimeoutError,
   resolveAllowedBackendPath,
   type ProxyHttpMethod,
 } from './proxy.ts'
@@ -90,14 +91,18 @@ export interface Config {
   readonly backendAutoStart: boolean
   /** Timeout in milliseconds for proxied loopback HTTP requests. */
   readonly requestTimeoutMs: number
+  /** Minimum timeout in milliseconds for explicit paper statistics requests. */
+  readonly paperStatsTimeoutMs: number
 }
 
-export const Config: z<Config> = z.object({
+export const Config: z<Partial<Config>, Config> = z.object({
   backendUrl: z.string().default(process.env.NEXUS_BACKEND_URL || DEFAULT_BACKEND_URL),
   assistantDir: z.string().default(process.env.NEXUS_ASSISTANT_DIR || ''),
   mcpAutoStart: z.boolean().default(process.env.NEXUS_MCP_AUTOSTART !== '0'),
   backendAutoStart: z.boolean().default(process.env.NEXUS_BACKEND_AUTOSTART !== '0'),
   requestTimeoutMs: z.number().step(1).min(500).max(60_000).default(10_000),
+  // Cold statistics include the SQLite aggregation and an embedding probe.
+  paperStatsTimeoutMs: z.number().step(1).min(500).max(60_000).default(30_000),
 })
 
 const MAX_POST_BODY_BYTES = 512 * 1024
@@ -399,13 +404,16 @@ export function apply(ctx: Context, config: Config): void {
         }
         bodyText = read
       }
+      const timeout = resolved.targetPath === '/api/papers/stats'
+        ? Math.max(config.requestTimeoutMs, config.paperStatsTimeoutMs)
+        : config.requestTimeoutMs
       try {
         const proxied = await forwardLoopbackRequest(
           backendUrl,
           `${resolved.targetPath}${parsedUrl.search}`,
           method as ProxyHttpMethod,
           bodyText,
-          config.requestTimeoutMs,
+          timeout,
         )
         res.statusCode = proxied.status
         res.setHeader('content-type', proxied.contentType)
@@ -415,6 +423,10 @@ export function apply(ctx: Context, config: Config): void {
         res.setHeader('cache-control', 'no-store')
         res.end(proxied.body)
       } catch (error) {
+        if (error instanceof NexusBackendTimeoutError) {
+          sendJson(res, 504, { code: 'backend-timeout', message: error.message })
+          return
+        }
         if (error instanceof NexusBackendOfflineError) {
           sendJson(res, 503, { code: 'backend-offline', message: error.message })
           return

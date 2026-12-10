@@ -220,6 +220,13 @@ const SAFE_FORMAT_TEMPLATE_ID_PATH = /^\/format-templates\/([A-Za-z0-9_.:-]{1,64
 const SAFE_FORMAT_TEMPLATE_ACTION_PATH = /^\/format-templates\/([A-Za-z0-9_.:-]{1,64})\/(preset|reset|preview)$/
 const SAFE_MODEL_DOWNLOAD_CANCEL_PATH = /^\/(llm\/pulls|modelscope\/tasks)\/[a-f0-9]{12}\/cancel$/
 
+export class NexusBackendTimeoutError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'NexusBackendTimeoutError'
+  }
+}
+
 /** Typed error thrown when the local Python backend cannot be reached. */
 export class NexusBackendOfflineError extends Error {
   constructor(message: string) {
@@ -480,7 +487,7 @@ export function forwardLoopbackRequest(
       })
     })
     req.on('timeout', () => {
-      req.destroy(new NexusBackendOfflineError(`backend request timed out after ${String(timeoutMs)}ms`))
+      req.destroy(new NexusBackendTimeoutError(`backend request timed out after ${String(timeoutMs)}ms`))
     })
     req.on('error', (error: NodeJS.ErrnoException) => {
       if (error instanceof NexusBackendOfflineError) {
