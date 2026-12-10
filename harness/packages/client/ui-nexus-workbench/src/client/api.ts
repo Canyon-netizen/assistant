@@ -599,13 +599,14 @@ export async function updateManuscript(
 
 export async function deleteManuscript(
   msId: string,
+  expectedRevision: number,
   fetcher: Fetcher = fetch,
-): Promise<Record<string, unknown>> {
-  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/paper-studio/manuscripts/${encodeURIComponent(msId)}`, {
+): Promise<{ deleted: string }> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/paper-studio/manuscripts/${encodeURIComponent(msId)}?expected_revision=${String(expectedRevision)}`, {
     method: 'DELETE',
     headers: { accept: 'application/json' },
   })
-  return readJson<Record<string, unknown>>(res)
+  return readJson<{ deleted: string }>(res)
 }
 
 export async function redteamManuscript(
@@ -613,7 +614,7 @@ export async function redteamManuscript(
   section: string,
   persona: 'strict_geometry' | 'benchmark_auditor' | 'method_novelty',
   fetcher: Fetcher = fetch,
-): Promise<Record<string, unknown>> {
+): Promise<{ critiques: readonly unknown[] }> {
   const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/paper-studio/manuscripts/${encodeURIComponent(msId)}/redteam`, {
     method: 'POST',
     headers: {
@@ -622,7 +623,7 @@ export async function redteamManuscript(
     },
     body: JSON.stringify({ section, reviewer_persona: persona, use_llm: false }),
   })
-  return readJson<Record<string, unknown>>(res)
+  return readJson<{ critiques: readonly unknown[] }>(res)
 }
 
 export async function undoManuscript(
@@ -642,7 +643,7 @@ export async function undoManuscript(
 }
 
 export function manuscriptExportUrl(msId: string): string {
-  return `${NEXUS_API_PREFIX_ROUTE}/paper-studio/manuscripts/${encodeURIComponent(msId)}/export`
+  return `${NEXUS_API_PREFIX_ROUTE}/paper-studio/manuscripts/${encodeURIComponent(msId)}/export?format=zip`
 }
 
 export function packetExportUrl(packetId: string, format: 'md' | 'slides' = 'md'): string {
