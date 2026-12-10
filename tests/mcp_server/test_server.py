@@ -122,6 +122,94 @@ def test_scoped_paper_search_reports_matches_opening_excerpts_and_missing_ids(se
     assert invalid.is_error
 
 
+async def _search_local_papers(service, **arguments):
+    async with Client(build_server(service)) as client:
+        return await client.call_tool("papers_search", {"query": "bodyonlysentinel", **arguments})
+
+
+@pytest.mark.parametrize(("table", "kind", "message"), [
+    ("chunks_fts", "no_index", "正文索引"),
+    ("papers_fts", "metadata_unavailable", "题名和摘要索引"),
+])
+def test_search_reports_missing_index_without_claiming_no_matches(service, table, kind, message):
+    healthy = anyio.run(_search_local_papers, service)
+    assert not healthy.is_error
+    assert healthy.structured_content["items"] == []
+    assert "search_status" not in healthy.structured_content
+
+    with closing(connect(service.papers_db, ensure_schema=False)) as conn, conn:
+        conn.execute(f"DROP TABLE {table}")
+
+    response = anyio.run(_search_local_papers, service)
+    assert not response.is_error
+    assert response.structured_content["items"] == []
+    status = response.structured_content["search_status"]
+    assert status["state"] == kind
+    assert message in status["message"]
+    assert json.loads(response.content[0].text)["search_status"] == status
+
+
+def test_scoped_search_reports_missing_index_with_opening_excerpt(service, library):
+    paper_id = library["ids"][0]
+    with closing(connect(service.papers_db, ensure_schema=False)) as conn, conn:
+        conn.execute("DROP TABLE chunks_fts")
+
+    async def search():
+        return await _search_local_papers(service, paper_ids=[paper_id])
+
+    response = anyio.run(search)
+    result = response.structured_content
+    assert not response.is_error
+    assert result["search_status"]["state"] == "no_index"
+    assert result["scope"]["papers"] == [{"paper_id": paper_id, "status": "opening_excerpt"}]
+    assert result["items"][0]["evidence_kind"] == "opening_excerpt"
+
+
+@pytest.mark.parametrize("has_papers", [False, True])
+def test_paper_search_reports_an_empty_library_or_unindexed_body(tmp_path, has_papers):
+    papers_db = tmp_path / "empty #1.db"
+    with closing(connect(str(papers_db))) as conn, conn:
+        if has_papers:
+            conn.execute("INSERT INTO papers (id,title) VALUES (?,?)", ("metadata-only", "Title"))
+    service = Service(papers_db, tmp_path / "state.db")
+
+    response = anyio.run(_search_local_papers, service)
+    assert not response.is_error
+    assert response.structured_content["items"] == []
+    status = response.structured_content["search_status"]
+    if has_papers:
+        assert status["state"] == "no_index"
+        assert "正文索引" in status["message"]
+    else:
+        assert status["state"] == "empty_library"
+        assert "导入论文" in status["message"]
+
+
+def test_malformed_fts_reports_unavailable(service):
+    with closing(connect(service.papers_db, ensure_schema=False)) as conn, conn:
+        conn.execute("DROP TABLE chunks_fts")
+        conn.execute("CREATE TABLE chunks_fts (text TEXT, chunk_id INTEGER, paper_id TEXT)")
+        conn.execute("INSERT INTO chunks_fts VALUES ('bodyonlysentinel', 1, 'test')")
+
+    response = anyio.run(_search_local_papers, service)
+    assert not response.is_error
+    assert response.structured_content["items"] == []
+    status = response.structured_content["search_status"]
+    assert status["state"] == "search_unavailable"
+    assert status["message"] == "本机论文检索暂不可用。请检查论文库和索引状态后重试。"
+
+
+def test_search_after_library_disappears_reports_it_without_creating_a_file(service, library):
+    papers_db = library["papers_db"]
+    papers_db.rename(papers_db.with_name("moved.db"))
+
+    response = anyio.run(_search_local_papers, service)
+    assert response.is_error
+    assert "论文库文件不存在" in response.content[0].text
+    assert not papers_db.exists()
+    assert _events(service)[0][:2] == ("papers_search", "task_error")
+
+
 def test_compare_matrix_preview_through_sdk(service, library):
     """工具可导出离线矩阵，并在同一个状态库留下可读取的快照。"""
     from reading.matrix import get_matrix

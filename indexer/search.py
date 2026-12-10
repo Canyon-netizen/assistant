@@ -1848,9 +1848,10 @@ class PaperRetriever:
     """论文库检索器（满足 core.contracts.RetrieverLike）。"""
 
     def __init__(self, db_path: str = _DEFAULT_DB, embed_model: str = "bge-m3",
-                 ollama_url: Optional[str] = None):
+                 ollama_url: Optional[str] = None, *, require_existing: bool = False):
         self.db_path = str(db_path) if Path(db_path).is_absolute() \
             else str(_ROOT / db_path)
+        self._require_existing = require_existing
         self.embed_model = embed_model
         # 本地 FTS/矩阵检索不需要嵌入服务；构造时不承担网络发现的等待。
         self.ollama_url = resolve_embed_url(ollama_url, probe_fallback=False)
@@ -1916,9 +1917,10 @@ class PaperRetriever:
 
         不用 `mode=ro` URI：WAL 库只拷 `.db`、缺少 `-shm` 旁文件时，
         `mode=ro` 会直接抛 `OperationalError`（曾导致 `_drop_unreadable_candidates`
-        静默跳过可读性闸门）。本类所有查询只读，不写库。
+        静默跳过可读性闸门）。要求已有数据库时用 mode=rw，避免检索创建空库。
         """
-        conn = sqlite3.connect(str(self.db_path), timeout=self._BUSY_TIMEOUT_MS / 1000.0)
+        target = Path(self.db_path).as_uri() + "?mode=rw" if self._require_existing else self.db_path
+        conn = sqlite3.connect(target, uri=self._require_existing, timeout=self._BUSY_TIMEOUT_MS / 1000.0)
         try:
             conn.execute("PRAGMA busy_timeout = %d" % self._BUSY_TIMEOUT_MS)
         except Exception:
