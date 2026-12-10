@@ -258,17 +258,13 @@ def test_zip_without_app_bundle_is_error(serve, sandbox):
     assert "Ollama.app" in r.error, f"要说清找的是什么：{r.error}"
 
 
-def test_corrupt_zip_says_download_not_zip_structure(monkeypatch, sandbox):
+def test_corrupt_zip_says_download_not_zip_structure(serve, sandbox):
     """下载到的不是 zip（多半被中间层拦了）⇒ 处方是重试，不是「包不完整」。
 
     ⚠ 这两条错误在界面上必须**长得不一样**：
     「结构变了，去报告」和「下载中断，重试」是完全相反的下一步。
     """
-    def _urlopen(req, timeout=None):
-        _payload = b"<html>403 Forbidden</html>"
-        return _FakeResp(_payload, total=len(_payload))
-
-    monkeypatch.setattr(O.urllib.request, "urlopen", _urlopen)
+    serve(data=b"<html>403 Forbidden</html>")
     apps, work = sandbox
     r = run_install(apps, work)
     assert r.status == "error"
