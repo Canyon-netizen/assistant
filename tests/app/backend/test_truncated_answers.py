@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.backend import chat, llm_runtime, session
+from app.backend.chat_prejudge import judge_web_search_need
 from app.backend.generation_attempts import prompt_messages
 from app.backend.session import SessionStore, message_snapshot
 from benchmarks.paper_qa_review import build_review_report, build_review_template, generation_state
@@ -105,11 +106,14 @@ def test_blocking_paths_preserve_partial_reply_and_mark_truncated(limited, monke
     if route == 'fallback':
         if provider == 'openai':monkeypatch.setattr(LLMClient, 'iter_chat_full', None)
         body = ask(client)[-1]
-    elif route == 'sync':
-        body = client.post('/chat', json={'session_id': 'cut', 'message': '原问题'}).json()
     else:
-        store.append_message('cut', 'user', '旧问题')
-        body = client.post('/api/chat/regenerate', json={'session_id': 'cut', 'index': 0, 'content': '编辑的问题'}).json()
+        # The responsiveness fixture skips unscoped retrieval, but these routes need a source.
+        monkeypatch.setattr(chat, 'judge_web_search_need', judge_web_search_need)
+        if route == 'sync':
+            body = client.post('/chat', json={'session_id': 'cut', 'message': '原问题'}).json()
+        else:
+            store.append_message('cut', 'user', '旧问题')
+            body = client.post('/api/chat/regenerate', json={'session_id': 'cut', 'index': 0, 'content': '编辑的问题'}).json()
     saved = assert_saved(store, body)
     assert len(state['calls']) == 1
     assert saved['generation_request']['message'] == ('编辑的问题' if route == 'edit' else '原问题' if route == 'sync' else '说明论文的方法')

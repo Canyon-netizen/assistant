@@ -14,6 +14,7 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 from app.backend import chat, llm_runtime, monitor
+from app.backend.chat_prejudge import judge_web_search_need
 from app.backend.session import SessionStore
 from app.backend import workflows_api as c7
 from workflows.engine import run_workflow
@@ -164,6 +165,8 @@ def test_all_blocking_chat_entries_leave_event_loop_available(wired,monkeypatch,
     elif entry=='edit':
         store.append_message('s','user','旧问题');path='/api/chat/regenerate';body={'session_id':'s','index':0,'content':'新问题'}
     elif entry=='retrieval':
+        monkeypatch.setattr(chat, 'judge_web_search_need', judge_web_search_need)
+        body['web_search'] = False
         def retrieve(*args,**kwargs):block();return [],{'state':chat.RETR_SKIPPED,'reason':'检索探针'}
         monkeypatch.setattr(chat,'retrieve_sources_detailed',retrieve)
         monkeypatch.setattr(chat,'generate_reply_full',lambda *a,**k:('正常回答','',''))
