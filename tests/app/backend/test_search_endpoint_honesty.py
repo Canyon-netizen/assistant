@@ -260,3 +260,25 @@ def test_响应里必须同时有生效值和被夹标志(monkeypatch):
     d = _get_with(_Retr(hits=ONE_HIT), monkeypatch)
     assert "top_k" in d, "响应里没有 top_k 键：%r" % sorted(d)
     assert "top_k_clamped" in d, "响应里没有 top_k_clamped 键：%r" % sorted(d)
+
+
+@pytest.mark.parametrize(
+    "query, bridge, unbridged",
+    [
+        ("注意力机制", "注意力机制", False),
+        ("attention mechanism", "", False),
+        ("怎么复现这个结果", "", True),
+    ],
+)
+def test_search_reports_query_translation(monkeypatch, query, bridge, unbridged):
+    response = _get_with(_Retr(hits=[]), monkeypatch, q=query)
+    assert response["papers_state"] == "empty"
+    assert response["zh_bridge"] == bridge
+    assert response["zh_unbridged"] is unbridged
+
+
+def test_search_reports_no_translation_without_retriever(monkeypatch):
+    response = _get_with(None, monkeypatch, q="注意力机制")
+    assert response["papers_state"] == "no_db"
+    assert response["zh_bridge"] == ""
+    assert response["zh_unbridged"] is False
