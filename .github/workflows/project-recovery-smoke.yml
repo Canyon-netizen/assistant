@@ -1,4 +1,4 @@
-name: Verify Combined Skill Fixes
+name: Verify Research Skill Repairs
 on:
   workflow_dispatch:
 
@@ -6,9 +6,10 @@ permissions:
   contents: read
 
 jobs:
-  verify:
+  linux-skills:
+    name: Full skills partition on Ubuntu
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
@@ -20,53 +21,130 @@ jobs:
           cache-dependency-path: |
             requirements-app.txt
             requirements-dev.txt
-      - name: Install test dependencies and the real LaTeX compiler
+      - name: Install app, test, and TeX dependencies
         run: |
           python -m pip install -r requirements-app.txt -r requirements-dev.txt
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends texlive-latex-base
           pdflatex --version
-      - name: Verify the two fixes together
+      - name: Verify ordinary scripts with resource limits
         run: |
           mkdir -p validation
           git rev-parse HEAD | tee validation/source-commit.txt
           python -m pytest -q -p no:cacheprovider \
-            skills/tests/test_latex_error_keys.py \
-            skills/tests/test_latex_render_honesty.py \
-            skills/tests/test_router_dispatchable.py \
-            --junitxml=validation/skills.xml
-          python -m pytest -q -p no:cacheprovider \
-            tests/app/backend/test_clawsgo_local_workflows.py \
-            -k 'louvain_and_leiden or exact_cube_sum or each_catalog_item_executes' \
-            --junitxml=validation/local-workflows.xml
-      - name: Reproduce ordinary Linux sandbox startup
+            skills/tests/test_sandbox_rlimit.py::TestRlimitIntegration::test_applied_limits_reported \
+            skills/tests/test_sandbox_rlimit.py::TestRlimitIntegration::test_small_script_survives_limit \
+            skills/tests/test_sandbox_rlimit.py::TestRlimitIntegration::test_single_big_allocation_caught_at_exit \
+            skills/tests/test_sandbox_audit_hook.py::TestRuntimeGuardIntegration::test_math_still_works_under_guard \
+            --junitxml=validation/sandbox-startup.xml
+      - name: Run the full skills partition
         if: ${{ !cancelled() }}
-        shell: bash
         run: |
           mkdir -p validation
-          export ASSISTANT_DATA_DIR="$RUNNER_TEMP/nexus-source-runtime"
-          export ASSISTANT_OFFLINE=1
-          mkdir -p "$ASSISTANT_DATA_DIR"
+          python -m pytest -q -p no:cacheprovider skills/tests --junitxml=validation/skills.xml
+      - name: Exercise the local research APIs
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p validation
+          python -m pytest -q -p no:cacheprovider tests/app/backend/test_clawsgo_local_workflows.py \
+            -k 'louvain_and_leiden or seed_bounds or requires_a_working_leiden or exact_cube_sum or each_catalog_item_executes' \
+            --junitxml=validation/workflows.xml
+      - uses: actions/upload-artifact@v7
+        if: always() && !cancelled()
+        with:
+          name: combined-skills-ubuntu
+          path: validation/
+          if-no-files-found: warn
+          retention-days: 14
+
+  frozen-leiden:
+    name: Freeze the Leiden module on ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            runner: ubuntu-latest
+            python: '3.10'
+          - platform: windows
+            runner: windows-latest
+            python: '3.11'
+          - platform: macos
+            runner: macos-latest
+            python: '3.11'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install the declared graph dependencies
+        shell: bash
+        run: |
+          python -m pip install packaging pyinstaller
+          python - <<'PY'
+          from pathlib import Path
+          import subprocess
+          import sys
+
+          dependencies = [line.split("#", 1)[0].strip()
+                          for line in Path("requirements-app.txt").read_text(encoding="utf-8").splitlines()
+                          if line.startswith(("networkx", "graspologic-native"))]
+          assert len(dependencies) == 3, dependencies
+          subprocess.run([sys.executable, "-m", "pip", "install", "--only-binary=:all:", *dependencies], check=True)
+          PY
+      - name: Run the frozen compatibility implementation
+        shell: bash
+        run: |
           python - <<'PY'
           import json
+          import os
           from pathlib import Path
-          from skills.code.python_sandbox import run
+          import shutil
+          import subprocess
+          import sys
 
-          attempts = {
-              'greeting': run(code="print('ok')", max_memory_mb=256, cpu_seconds=10),
-              'sum': run(code="print(sum(range(1000)))", max_memory_mb=64),
+          root = Path(os.environ["RUNNER_TEMP"], "nexus-frozen-leiden")
+          root.mkdir()
+          shutil.copyfile("core/assets/clawsgo_local.py", root / "clawsgo_local.py")
+          probe = root / "probe.py"
+          probe.write_text("\n".join([
+              "import json",
+              "from clawsgo_local import compare_communities",
+              "results = {}",
+              "for seed in (0, 42, 2**32 - 1):",
+              "    result = compare_communities(seed)",
+              "    assert result == compare_communities(seed)",
+              "    rows = result['tables'][0]['rows']",
+              "    assert [row[0] for row in rows] == ['Louvain', 'Leiden']",
+              "    assert all(sum(map(int, row[3].split(' / '))) == 34 and 0 < row[2] < 1 for row in rows)",
+              "    assert 'graspologic-native' in result['summary']",
+              "    results[seed] = rows",
+              "print(json.dumps(results))",
+          ]) + "\n", encoding="utf-8")
+          subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--name", "LeidenProbe",
+                          "--distpath", str(root / "dist"), "--workpath", str(root / "build"),
+                          "--specpath", str(root), str(probe)], cwd=root, check=True)
+          executable = root / "dist" / "LeidenProbe" / ("LeidenProbe.exe" if os.name == "nt" else "LeidenProbe")
+          result = subprocess.run([str(executable)], cwd=root, check=True, capture_output=True, text=True, timeout=30)
+          evidence = {
+              "platform": sys.platform, "python": sys.version.split()[0], "commit": os.environ["GITHUB_SHA"],
+              "comparisons": json.loads(result.stdout),
           }
-          fields = ('success', 'stdout', 'stderr', 'returncode', 'error', 'applied_limits', 'memory_exceeded')
-          report = {name: {key: result.get(key) for key in fields} for name, result in attempts.items()}
-          rendered = json.dumps(report, ensure_ascii=False, indent=2)
-          Path('validation/ordinary-sandbox.json').write_text(rendered + '\n', encoding='utf-8')
-          print(rendered)
+          validation = Path("validation")
+          validation.mkdir()
+          encoded = json.dumps(evidence, indent=2)
+          (validation / "frozen-leiden.json").write_text(encoded + "\n", encoding="utf-8")
+          print(encoded)
           PY
-      - name: Upload exact combined results
+      - uses: actions/upload-artifact@v7
         if: always() && !cancelled()
-        uses: actions/upload-artifact@v7
         with:
-          name: combined-skill-regressions
+          name: frozen-leiden-${{ matrix.platform }}
           path: validation/
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
+
