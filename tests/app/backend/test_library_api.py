@@ -24,6 +24,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from db.fts_shape import fts_insert_chunk
 from indexer.search import cjk_segment
 import app.backend.library as library
 
@@ -441,6 +442,71 @@ def test_param_validation(client, qs, frag):
 
 
 # ── 检索：必须走 FTS，中文要能召回 ──
+
+
+@pytest.mark.parametrize("query", ["2607.17560", "2607.17560v1", "arXiv:2607.17560v1"])
+def test_search_arxiv_id_respects_version_and_filters(client, query):
+    response = client.get("/api/papers", params={"q": query, "year": "2025"})
+    assert response.status_code == 200
+    assert [paper["id"] for paper in response.json()["papers"]] == ["2607.17560v1"]
+
+    wrong_version = client.get("/api/papers", params={"q": "2607.17560v3"})
+    assert wrong_version.json()["total"] == 0
+    excluded = client.get("/api/papers", params={"q": query, "year": "2024"})
+    assert excluded.json()["total"] == 0
+
+
+def test_search_metadata_when_fulltext_index_is_unavailable(client, papers_db):
+    conn = papers_db["conn"]
+    conn.execute("DROP TABLE chunks_fts")
+    conn.execute(
+        "INSERT INTO papers (id,title,meta_json) VALUES (?,?,?)",
+        ("arxiv:hep-th/9901001v2", "An older arXiv paper", '{"authors":["Vernán Yoketo"]}'),
+    )
+    conn.commit()
+
+    for query in ("hep-th/9901001", "arXiv:hep-th/9901001v2", "VERNÁN YOKETO"):
+        response = client.get("/api/papers", params={"q": query})
+        assert response.status_code == 200
+        result = response.json()
+        assert result["match"] == "exact"
+        assert [paper["id"] for paper in result["papers"]] == ["arxiv:hep-th/9901001v2"]
+
+
+def test_search_authors_preserves_body_matches_and_paginates(client, papers_db):
+    conn = papers_db["conn"]
+    related, metadata, text_match = (entry[0] for entry in SEED[:3])
+    author_id = conn.execute("INSERT INTO authors (name) VALUES (?)", ("Forwyn Aster",)).lastrowid
+    conn.execute("INSERT INTO paper_authors (paper_id,author_id,position) VALUES (?,?,?)",
+                 (related, author_id, 0))
+    payload = {"authors": ["Forwyn Aster"]}
+    conn.execute("UPDATE papers SET meta_json=? WHERE id=?", (json.dumps(payload), metadata))
+    text = "The reference method by Forwyn Aster motivates this section."
+    chunk_id = conn.execute(
+        "INSERT INTO chunks (paper_id,seq,text,section,tokens) VALUES (?,?,?,?,?)",
+        (text_match, 9, text, "正文", len(text.split())),
+    ).lastrowid
+    fts_insert_chunk(conn, chunk_id, text, text_match)
+    conn.commit()
+
+    ids = []
+    for offset in range(3):
+        response = client.get("/api/papers", params={
+            "q": "forwyn aster", "limit": 1, "offset": offset,
+        })
+        assert response.status_code == 200
+        result = response.json()
+        assert result["total"] == 3
+        ids.extend(paper["id"] for paper in result["papers"])
+    assert sorted(ids) == sorted([related, metadata, text_match])
+
+    filters = {"q": "forwyn aster", "year": "2025"}
+    filtered = client.get("/api/papers", params=filters).json()
+    assert sorted(paper["id"] for paper in filtered["papers"]) == sorted([related, metadata])
+    bibliography = client.get("/api/papers/export.bib", params=filters)
+    assert bibliography.status_code == 200
+    assert SEED[0][1] in bibliography.text
+    assert SEED[2][1] not in bibliography.text
 
 
 def test_search_chinese_recall(client):

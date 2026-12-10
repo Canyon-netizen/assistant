@@ -26,6 +26,7 @@ export interface ProjectsTabProps {
   readonly onOpenReadingSession?: OpenProjectReadingSession | undefined
   readonly onExplore: (entry: TopicEntry) => void
   readonly target?: PlanTarget | undefined
+  readonly shelfChanges?: Readonly<Record<string, number>>
   readonly t: PropsLocale<'nexus.workbench'>['t']
 }
 
@@ -40,7 +41,7 @@ const DEFAULT_STAGES = [
   'framing',
 ] as const
 
-export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, onExplore, target, taskFocus, t }: ProjectsTabProps) {
+export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, onExplore, target, taskFocus, shelfChanges, t }: ProjectsTabProps) {
   const [projects, setProjects] = useState<readonly NexusResearchProjectItem[]>([])
   const [stages, setStages] = useState<readonly string[]>(DEFAULT_STAGES)
   const [title, setTitle] = useState('')
@@ -74,7 +75,7 @@ export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, onExpl
   useEffect(() => {
     void loadAll()
     return () => { loadSequence.current++ }
-  }, [loadAll])
+  }, [loadAll, shelfChanges])
 
   async function change(operation: () => Promise<void>): Promise<void> {
     setChanging(true)
@@ -265,6 +266,7 @@ export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, onExpl
               <ProjectPaperShelfPanel
                 id={'project-paper-shelf-' + proj.id}
                 projectId={proj.id}
+                refreshVersion={shelfChanges?.[proj.id]}
                 onOpenReadingSession={onOpenReadingSession}
                 fetcher={fetcher}
                 t={t}

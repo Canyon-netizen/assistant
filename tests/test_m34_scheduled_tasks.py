@@ -148,6 +148,10 @@ def test_api_crud(client, monkeypatch):
         "scan_blogs", "broadcast_reminder", "daily_work_briefing", "harvest_provider_quota", "project_task_reminders",
     }
     assert catalog["project_task_reminders"]["default_params"] == {"max_reminders": 20}
+    reminder = client.post(BASE, json=dict(name="课题提醒", schedule_kind="daily", time_of_day="09:00",
+                                          action_kind="project_task_reminders"))
+    assert reminder.status_code == 200
+    assert reminder.json()["job"]["action_params"] == {"max_reminders": 20}
     for preset in blank.json()["presets"]:
         fields = {key: val for key, val in preset.items() if key not in {"id", "label"}}
         assert client.post(BASE, json=fields).status_code == 200

@@ -13,6 +13,7 @@ import {
   type NexusBridgeStatus,
   type NexusCompareMatrixItem,
   type NexusCompareMatrixListResponse,
+  type NexusDailyTodoUpdate,
   type NexusDailyTodosResponse,
   type NexusFeishuQrPollResponse,
   type NexusFeishuQrStartResponse,
@@ -130,14 +131,38 @@ export async function fetchPapers(
   limit = 20,
   filters: PaperListFilters = {},
 ): Promise<NexusPapersResponse> {
-  const params = new URLSearchParams({ limit: String(limit) })
-  if (query.trim().length > 0) params.set('q', query.trim())
-  if (filters.bodyGrade) params.set('body_grade', filters.bodyGrade)
-  if (filters.added) params.set('added', filters.added)
-  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/papers?${params.toString()}`, {
-    headers: { accept: 'application/json' },
-  })
-  return readJson<NexusPapersResponse>(res)
+  const text = query.trim()
+  async function fetchScope(scope?: 'metadata'): Promise<NexusPapersResponse> {
+    const params = new URLSearchParams({ limit: String(limit) })
+    if (text) params.set('q', text)
+    if (scope) params.set('scope', scope)
+    if (filters.bodyGrade) params.set('body_grade', filters.bodyGrade)
+    if (filters.added) params.set('added', filters.added)
+    const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/papers?${params.toString()}`, {
+      headers: { accept: 'application/json' },
+    })
+    return readJson<NexusPapersResponse>(res)
+  }
+
+  if (!text) return fetchScope()
+
+  const results = await Promise.allSettled([fetchScope('metadata'), fetchScope()])
+  const groups = results.map(result => result.status === 'fulfilled' ? result.value.papers ?? [] : [])
+  const matched = new Map<string, NexusPaperItem>()
+  // Leave room for both title/abstract matches and independently ranked full-text matches.
+  for (let index = 0; index < limit && matched.size < limit; index++) {
+    for (const group of groups) {
+      const paper = group[index]
+      if (paper && matched.size < limit && !matched.has(paper.id)) matched.set(paper.id, paper)
+    }
+  }
+
+  const degraded = results.some(result => result.status === 'rejected' || result.value.degraded)
+  if (degraded && matched.size === 0) {
+    throw new NexusApiError(503, 'paper-search-incomplete', 'Local paper search could not finish')
+  }
+  const facets = results[1].status === 'fulfilled' ? results[1].value.facets : undefined
+  return { status: 'ok', degraded, papers: [...matched.values()], count: matched.size, ...(facets ? { facets } : {}) }
 }
 
 export async function fetchPaperStats(fetcher: Fetcher = fetch): Promise<NexusPaperStatsResponse> {
@@ -435,6 +460,19 @@ export async function createDailyTodo(
   return readJson<Record<string, unknown>>(res)
 }
 
+export async function updateDailyTodo(
+  taskId: string,
+  patch: NexusDailyTodoUpdate,
+  fetcher: Fetcher = fetch,
+): Promise<void> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/proactive/task-reminders/${encodeURIComponent(taskId)}`, {
+    method: 'PATCH',
+    headers: { accept: 'application/json', 'content-type': 'application/json' },
+    body: JSON.stringify(patch),
+  })
+  await readJson<unknown>(res)
+}
+
 export async function actOnTodoRecommendation(
   recId: string,
   action: 'accept' | 'dismiss',
@@ -471,7 +509,13 @@ export async function fetchScheduledTasks(fetcher: Fetcher = fetch): Promise<Nex
 }
 
 export async function createScheduledTask(
-  payload: { name: string; action_id: string; cron?: string; enabled?: boolean },
+  payload: {
+    name: string
+    action_kind: string
+    schedule_kind: 'daily'
+    time_of_day: string
+    action_params?: { task_title?: string; message?: string }
+  },
   fetcher: Fetcher = fetch,
 ): Promise<Record<string, unknown>> {
   const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/scheduled-tasks`, {

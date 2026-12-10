@@ -17,7 +17,7 @@ const theme: ThemeSnapshot = {
   active: { id: 'light', colorScheme: 'light', tokens: {} }, themes: [], revision: 0,
 }
 
-it('claims onboarding while loading, offers API key fallback, and completes after login', () => {
+it('offers API key setup or local features while signed out and completes after login', () => {
   let account: AccountSnapshot = { view: undefined, details: undefined, avatar: undefined, failed: false }
   const unused = (): never => { throw new Error('AccountOnboarding does not consume global hooks') }
   const globals: GlobalStandardProps = {
@@ -46,8 +46,11 @@ it('claims onboarding while loading, offers API key fallback, and completes afte
   fireEvent.click(screen.getByRole('button', { name: en.addApiKey }))
   expect(props.showLogin).toHaveBeenLastCalledWith(false)
   expect(props.useApiKey).toHaveBeenCalledOnce()
-  fireEvent.click(screen.getByRole('button', { name: en.close }))
+  expect(screen.getByText(en.localStartDescription)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: en.continueLocally }))
   expect(props.complete).toHaveBeenCalledOnce()
+  expect(props.start).not.toHaveBeenCalled()
+  expect(props.useApiKey).toHaveBeenCalledOnce()
   account = { ...account, view: { ...account.view!, status: 'credential-stored' } }
   view.rerender(<AccountOnboarding {...props} />)
   expect(props.complete).toHaveBeenCalledTimes(2)

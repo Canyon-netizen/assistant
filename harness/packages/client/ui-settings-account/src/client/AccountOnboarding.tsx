@@ -16,5 +16,5 @@ export function AccountOnboarding({ complete, useApiKey, useAccount, useTheme, s
   const signInWithApiKey = useCallback((): void => { showLogin(false); useApiKey() }, [showLogin, useApiKey])
   if (!account.view || account.view.status === 'credential-stored') return null
   return <SignInDialog account={account} colorScheme={colorScheme} start={start} cancel={cancel} t={t}
-    close={closeDialog} useApiKey={signInWithApiKey} />
+    close={closeDialog} useApiKey={signInWithApiKey} allowLocalStart />
 }

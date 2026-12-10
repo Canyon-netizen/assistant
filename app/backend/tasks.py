@@ -537,7 +537,7 @@ def register_task_routes(app) -> None:
     def read_task(task_id: str):
         return run(lambda store: {'status':'ok','task':store.get(task_id)})
 
-    @app.patch("/api/proactive/task-reminders/{task_id}")
+    @app.patch("/api/proactive/task-reminders/{task_id}", dependencies=[Depends(require_local_origin)])
     def update_task(task_id: str, body: Dict[str, Any]):
         return run(lambda store: {"status": "ok", "task": store.update(task_id, body)})
 
