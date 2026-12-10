@@ -1187,14 +1187,17 @@ def probe_throughput(base: str = "http://127.0.0.1:11434",
     try:
         r = _post_json(chat_url, payload, timeout)
     except urllib.error.HTTPError as e:
-        body = _embed_body_of(e)
+        body = _embed_body_of(e).lower()
         # embedding 模型打 /api/chat 会走到这一支。
         # bge-m3 就是：它是嵌入模型，不是生成模型 —— 「服务通」不等于「能测生成」
         if "does not support chat" in body or "does not support generate" in body:
             return {"state": "not_chat_model", "model": model, "measured": measured,
-                    "unknown": _UNKNOWN_PAYLOAD, "error": body[:300],
-                    "fix": f"{model} 是嵌入模型，量不了 decode 吞吐。"
-                           "换一个生成模型（如 qwen3:4b / qwen3:8b）再测。"}
+                    "unknown": _UNKNOWN_PAYLOAD, "error": "该模型不支持对话生成",
+                    "fix": "请选择支持对话的生成模型。嵌入模型无法用于吞吐检测。"}
+        if "insufficient system memory" in body or "model requires more system memory" in body:
+            return {"state": "load_failed", "model": model, "measured": measured,
+                    "unknown": _UNKNOWN_PAYLOAD, "error": "Ollama 报告可用系统内存不足",
+                    "fix": "释放系统内存，或选择占用内存更少的生成模型后重试。"}
         return {"state": "load_failed", "model": model, "measured": measured,
                 "unknown": _UNKNOWN_PAYLOAD, "error": _safe_client_error(e)}
     except Exception as e:      # noqa: BLE001
