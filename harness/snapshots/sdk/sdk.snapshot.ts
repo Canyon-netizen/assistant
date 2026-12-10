@@ -10,7 +10,7 @@
  */
 
 import { existsSync } from 'node:fs'
-import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, delimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -1781,8 +1781,17 @@ describe('TypeScript SDK snapshots over the jsonrpc runtime', () => {
         const normalizedNotifications = normalizeNotifications(notifications, actualContext)
         const normalizedResult = normalizeResult(finalResult, actualContext)
         if (recording || refreshing) {
-          await writeFile(notificationsExpectedPath, normalizedNotifications)
-          await writeFile(resultExpectedPath, normalizedResult)
+          const staging = await mkdtemp(join(scenarioDir, '.wire-goldens-'))
+          try {
+            const stagedNotifications = join(staging, 'notifications.jsonl')
+            const stagedResult = join(staging, 'result.json')
+            await writeFile(stagedNotifications, normalizedNotifications, { flag: 'wx' })
+            await writeFile(stagedResult, normalizedResult, { flag: 'wx' })
+            await rename(stagedNotifications, notificationsExpectedPath)
+            await rename(stagedResult, resultExpectedPath)
+          } finally {
+            await rm(staging, { recursive: true, force: true })
+          }
         }
         const expectedNotifications = await readFile(notificationsExpectedPath, 'utf8')
         expect(

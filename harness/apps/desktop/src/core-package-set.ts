@@ -1,7 +1,7 @@
 /** Signed local npm package set that supplies the Desktop-owned dsh runtime and private Host. */
 
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
 /** Descriptor copied beside every Desktop profile's local core tarballs. */
@@ -147,10 +147,25 @@ export function verifyDesktopCorePackageSet(
   }
   for (const record of packageSet.packages) {
     const path = join(packageDir, record.file)
-    if (!existsSync(path) || !lstatSync(path).isFile()) {
-      throw new Error(`desktop package set: ${record.file} is not a regular file`)
+    let descriptor: number
+    try {
+      descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT' && code !== 'ELOOP') throw error
+      throw new Error(`desktop package set: ${record.file} is not a regular file`, { cause: error })
     }
-    const body = readFileSync(path)
+    let body: Buffer
+    try {
+      const info = fstatSync(descriptor, { bigint: true })
+      const entry = lstatSync(path, { bigint: true })
+      if (!info.isFile() || !entry.isFile() || info.dev !== entry.dev || info.ino !== entry.ino) {
+        throw new Error(`desktop package set: ${record.file} is not a regular file`)
+      }
+      body = readFileSync(descriptor)
+    } finally {
+      closeSync(descriptor)
+    }
     const integrity = `sha512-${createHash('sha512').update(body).digest('base64')}`
     if (body.byteLength !== record.bytes || integrity !== record.integrity) {
       throw new Error(`desktop package set: integrity check failed for ${record.file}`)

@@ -85,6 +85,13 @@ function splice(html: string, at: number, markup: string): string {
  */
 const READY_MARKUP = '<script>(globalThis.__DSH_BOOT_READY__ ??= Promise.withResolvers()).resolve()</script>'
 
+function openingTagEnd(html: string, prefix: RegExp): number | undefined {
+  const opening = prefix.exec(html)
+  if (opening === null) return undefined
+  const end = html.indexOf('>', opening.index + opening[0].length)
+  return end === -1 ? undefined : end + 1
+}
+
 /**
  * Render rows into an index.html body: head rows immediately after the
  * opening head tag, body rows immediately after the opening body tag, each
@@ -104,16 +111,16 @@ export function renderIndexInjections(html: string, rows: readonly IndexInjectio
   body += READY_MARKUP
   let out = html
   if (head !== '') {
-    const open = /<head(?:\s[^>]*)?>/i.exec(out)
+    const open = openingTagEnd(out, /<head(?=[\s>])/i)
     // Headless fixture pages may lack <head>; prepending keeps the rows ahead
     // of every document script.
-    out = open === null ? `${head}${out}` : splice(out, open.index + open[0].length, head)
+    out = open === undefined ? `${head}${out}` : splice(out, open, head)
   }
   if (body !== '') {
-    const open = /<body(?:\s[^>]*)?>/i.exec(out)
+    const open = openingTagEnd(out, /<body(?=[\s>])/i)
     // Body-less fragments receive the rows at the end, where the HTML parser
     // has already synthesized a body.
-    out = open === null ? `${out}${body}` : splice(out, open.index + open[0].length, body)
+    out = open === undefined ? `${out}${body}` : splice(out, open, body)
   }
   return out
 }

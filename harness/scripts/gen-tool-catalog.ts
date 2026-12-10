@@ -99,6 +99,7 @@ import type { WorkflowRun, WorkflowStartRequest } from '@deepseek-ai/dsh-workflo
 import * as ToolRalph from '@deepseek-ai/dsh-tool-ralph'
 import * as ToolWorkflow from '@deepseek-ai/dsh-tool-workflow'
 import * as ToolWorkspaceDependencies from '@deepseek-ai/dsh-tool-workspace-dependencies'
+import { markdownTableCell } from './markdown.ts'
 import { githubSlug } from './verify-md-links.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 
@@ -972,7 +973,7 @@ function codeList(values: string[] | undefined): string {
 }
 
 function tableCell(value: string | undefined): string {
-  return value ? value.replace(/\|/g, '\\|').replace(/\n/g, '<br>') : '-'
+  return value ? markdownTableCell(value) : '-'
 }
 
 /** Render the full catalog (pure, deterministic given the manifest-ordered input). */

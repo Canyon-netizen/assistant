@@ -75,8 +75,8 @@ export function browserSourceAliases(root: string): { find: RegExp; replacement:
   return Object.entries(parsed.options.paths ?? {}).map(([name, targets]) => {
     const target = targets[0]
     if (target === undefined) throw new Error(`browser notices: ${name} has no source target in ${path}`)
-    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace('\\*', '(.*)')
-    return { find: new RegExp(`^${escaped}$`), replacement: resolve(root, target).replace('*', '$1') }
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replaceAll('\\*', '(.*)')
+    return { find: new RegExp(`^${escaped}$`), replacement: resolve(root, target).replaceAll('*', '$1') }
   })
 }
 

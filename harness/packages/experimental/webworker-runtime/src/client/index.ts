@@ -51,7 +51,8 @@ export interface WorkerHostConnectOptions {
   /**
    * VFS image URL, the one deployment-shaped input. Defaults to
    * {@link IMAGE_FILE_NAME} beside the page; a deployment that packs the
-   * image elsewhere passes its own URL. Data overlays are independent.
+   * image elsewhere passes its own URL. Images and overlays use HTTPS or
+   * same-origin HTTP on a local preview.
    */
   readonly image?: string | URL
   /** Ordered data overlay URLs, resolved against the page like the base image. */

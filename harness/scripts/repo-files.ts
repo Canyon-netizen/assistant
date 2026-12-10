@@ -1,7 +1,72 @@
 /** Shared repository file discovery and line-oriented reference scanning. */
 
-import { readdirSync, readFileSync, realpathSync, statSync, type Dirent } from 'node:fs'
-import { join, relative, resolve, sep } from 'node:path'
+import {
+  closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync,
+  readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, type Dirent,
+} from 'node:fs'
+import { dirname, join, relative, resolve, sep } from 'node:path'
+
+/**
+ * Read one regular source file through a verified descriptor.
+ * @param path - absolute tracked or generated source path.
+ * @param links - return a link's stored target or treat the link as absent.
+ * @returns UTF-8 contents, or undefined when the source is absent or not a regular file.
+ */
+export function readRepositoryText(path: string, links: 'target' | 'skip'): string | undefined {
+  let descriptor: number
+  try {
+    descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'EISDIR') return undefined
+    if (code !== 'ELOOP' && code !== 'ENOENT') throw error
+    return links === 'target' ? repositoryLinkTarget(path) : undefined
+  }
+  try {
+    const info = fstatSync(descriptor, { bigint: true })
+    if (!info.isFile()) return undefined
+    const entry = lstatSync(path, { bigint: true, throwIfNoEntry: false })
+    if (entry?.isSymbolicLink() === true) return links === 'target' ? repositoryLinkTarget(path) : undefined
+    if (entry?.isFile() !== true || info.dev !== entry.dev || info.ino !== entry.ino) return undefined
+    return readFileSync(descriptor, 'utf8')
+  } finally {
+    closeSync(descriptor)
+  }
+}
+
+function repositoryLinkTarget(path: string): string | undefined {
+  try {
+    return readlinkSync(path)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'EINVAL') return undefined
+    throw error
+  }
+}
+
+/**
+ * Publish a complete generated text file by replacing the directory entry.
+ * @param path - destination in an existing directory.
+ * @param text - complete replacement text.
+ * @returns Nothing.
+ */
+export function replaceRepositoryText(path: string, text: string): void {
+  const scratch = mkdtempSync(join(dirname(path), '.dsh-generated-'))
+  try {
+    const staged = join(scratch, 'file')
+    const original = lstatSync(path, { throwIfNoEntry: false })
+    const descriptor = openSync(staged, 'wx')
+    try {
+      writeFileSync(descriptor, text)
+      if (original?.isFile() === true) fchmodSync(descriptor, original.mode & 0o777)
+    } finally {
+      closeSync(descriptor)
+    }
+    renameSync(staged, path)
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+}
 
 /** One authored path plus its canonical target for symlink deduplication. */
 export interface RepoFile {

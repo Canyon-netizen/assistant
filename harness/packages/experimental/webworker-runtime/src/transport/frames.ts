@@ -192,10 +192,11 @@ export function parseInboundFrame(data: unknown): TunnelInboundFrame {
   if (typeof frame.headers !== 'object' || frame.headers === null) {
     throw new Error(`webworker tunnel: request ${String(id)} needs a headers object`)
   }
-  const headers: Record<string, string> = {}
+  const headerEntries: [string, string][] = []
   for (const [key, value] of Object.entries(frame.headers)) {
-    if (typeof value === 'string') headers[key.toLowerCase()] = value
+    if (typeof value === 'string') headerEntries.push([key.toLowerCase(), value])
   }
+  const headers = Object.fromEntries(headerEntries)
   const body = frame.body
   if (body !== undefined
     && !(body instanceof ArrayBuffer)

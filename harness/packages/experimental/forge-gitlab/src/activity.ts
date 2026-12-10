@@ -6,6 +6,7 @@
 import type {
   ChangeRequestActivity, ChangeRequestActivityItem, ChangeRequestRef, ForgeCommentAuthor, ForgeCommit, ForgeFailure, ReviewVerdict,
 } from '@deepseek-ai/dsh-experimental-forge'
+import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5'
 import { z } from 'zod'
 import type { GitLabApi } from './api.ts'
 import { PROJECT_ID, withUploadAddresses } from './description.ts'
@@ -110,9 +111,7 @@ const AUTO_MERGE_ENABLED = /^enabled an automatic merge\b/
 const AUTO_MERGE_DISABLED = /^(?:canceled|aborted) the automatic merge\b/
 
 /** Elements whose ends separate words. */
-const BLOCK_TAG = /<\/?(?:p|ul|ol|li|br|div)\b[^>]*>/gi
-
-const TAG = /<[^>]+>/g
+const BLOCK_TAGS = new Set(['p', 'ul', 'ol', 'li', 'br', 'div'])
 const MARKDOWN_LINK = /\[([^\]]*)\]\([^)]*\)/g
 const MARKDOWN_BOLD = /\*\*(.+?)\*\*/g
 const MARKDOWN_CODE = /`([^`]*)`/g
@@ -292,7 +291,7 @@ function titleEntry(origin: Origin, body: string): ChangeRequestActivityItem {
   const html = TITLES_AS_HTML.exec(body)
   if (html !== null) {
     const [, from = '', to = ''] = html
-    return { ...origin, kind: 'renamed', from: unescaped(from.replace(TAG, '')), to: unescaped(to.replace(TAG, '')) }
+    return { ...origin, kind: 'renamed', from: htmlText(from), to: htmlText(to) }
   }
   const markdown = TITLES_AS_MARKDOWN.exec(body)
   if (markdown === null) return other(origin, body)
@@ -322,9 +321,26 @@ function autoMergeEntry(origin: Origin, body: string): ChangeRequestActivityItem
  * bold and code as their content, and elements as theirs, on one line.
  */
 function plainText(markup: string): string {
-  const text = markup.replace(BLOCK_TAG, ' ').replace(TAG, '')
+  const text = htmlText(markup, true)
     .replace(MARKDOWN_LINK, '$1').replace(MARKDOWN_BOLD, '$1').replace(MARKDOWN_CODE, '$1')
-  return unescaped(text).replace(/\s+/g, ' ').trim()
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+function htmlText(markup: string, separateBlocks = false): string {
+  const parts: string[] = []
+  const append = (node: DefaultTreeAdapterTypes.ChildNode): void => {
+    if ('value' in node) {
+      parts.push(node.value)
+      return
+    }
+    if (!('tagName' in node) || ['script', 'style', 'template'].includes(node.tagName)) return
+    const separate = separateBlocks && BLOCK_TAGS.has(node.tagName)
+    if (separate) parts.push(' ')
+    node.childNodes.forEach(append)
+    if (separate) parts.push(' ')
+  }
+  parseFragment(markup).childNodes.forEach(append)
+  return parts.join('')
 }
 
 /** Text with the five characters that GitLab escapes in the HTML of a system note. */

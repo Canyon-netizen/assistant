@@ -9,6 +9,7 @@ import { createWindowsTokenSigner, scrubWindowsSigningEnvironment } from './wind
 import { inspectWindowsRuntimeSignature, type WindowsRuntimeSignature } from './windows-runtime-signature.mjs'
 import { failPackagingRun, recordPackagingEvent } from './packaging-run.mjs'
 import { inspectWindowsTokenIdentity, windowsTokenIdentityFailure } from './windows-token-identity.ts'
+import { readWindowsRegularFile } from './windows-regular-file.mjs'
 
 const PROBE_SOURCE = 'internal static class SigningProbe { private static int Main() { return 0; } }\n'
 
@@ -57,7 +58,7 @@ export async function preflightWindowsSigning(options: SigningPreflightOptions):
     }
     throw new Error(`Windows signing preflight refused: inspect retained failure or interlock at ${path}; no automatic recovery`)
   }
-  if (!(await lstat(compiler)).isFile()) throw new Error('Windows signing preflight requires the local .NET Framework C# compiler')
+  const compilerBytes = await readWindowsRegularFile(compiler, 'Windows signing preflight requires the local .NET Framework C# compiler')
   const certificate = await readFile(environment.DSH_DESKTOP_WINDOWS_CER_FILE!)
   const leaf = new X509Certificate(certificate)
   if (Date.now() < Date.parse(leaf.validFrom) || Date.now() > Date.parse(leaf.validTo)) {
@@ -70,7 +71,7 @@ export async function preflightWindowsSigning(options: SigningPreflightOptions):
   const output = join(directory, 'probe.exe')
   await writeFile(source, PROBE_SOURCE, { flag: 'wx', flush: true })
   record({ type: 'signing-preflight-static', compiler,
-    compilerSha256: createHash('sha256').update(await readFile(compiler)).digest('hex'),
+    compilerSha256: createHash('sha256').update(compilerBytes).digest('hex'),
     signToolSha256: createHash('sha256').update(await readFile(environment.DSH_DESKTOP_WINDOWS_SIGNTOOL!)).digest('hex'),
     certificateSha256: createHash('sha256').update(certificate).digest('hex') })
   const identity = await (options.inspectIdentity ?? inspectWindowsTokenIdentity)({

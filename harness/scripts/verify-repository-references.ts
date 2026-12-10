@@ -1,10 +1,10 @@
 /** Reject maintained references to repository commits and the disallowed organization URL. */
 
 import { execFileSync } from 'node:child_process'
-import { lstatSync, readFileSync, readlinkSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { canonicalReferenceText } from './verify-public-repository-links.ts'
+import { readRepositoryText } from './repo-files.ts'
 
 const root = resolve(import.meta.dirname, '..')
 const organization = ['deepseek', 'harness'].join('-')
@@ -66,10 +66,8 @@ function readMaintainedFiles(repoRoot: string): Map<string, string> {
   }).split('\0').filter(file => file !== '' && isMaintained(file))
   const sources = new Map<string, string>()
   for (const file of files) {
-    const path = resolve(repoRoot, file)
-    const stat = lstatSync(path, { throwIfNoEntry: false })
-    if (stat?.isSymbolicLink() === true) sources.set(file, readlinkSync(path))
-    else if (stat?.isFile() === true) sources.set(file, readFileSync(path, 'utf8'))
+    const source = readRepositoryText(resolve(repoRoot, file), 'target')
+    if (source !== undefined) sources.set(file, source)
   }
   return sources
 }

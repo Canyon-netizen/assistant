@@ -98,8 +98,19 @@ export function getRandomValues<T extends ArrayBufferView<ArrayBuffer>>(target: 
  * @returns the integer.
  */
 export function randomInt(max: number): number {
-  const sample = globalThis.crypto.getRandomValues(new Uint32Array(1))[0] ?? 0
-  return Math.floor((sample / 2 ** 32) * max)
+  if (!Number.isSafeInteger(max) || max < 1 || max >= 2 ** 48) {
+    throw new RangeError('randomInt max must be a positive integer below 2^48')
+  }
+  if (max === 1) return 0
+  const bound = BigInt(max)
+  const bits = BigInt((bound - 1n).toString(2).length)
+  const mask = (1n << bits) - 1n
+  const bytes = new BigUint64Array(1)
+  while (true) {
+    globalThis.crypto.getRandomValues(bytes)
+    const candidate = (bytes[0] ?? 0n) & mask
+    if (candidate < bound) return Number(candidate)
+  }
 }
 
 /** WebCrypto instance, as Node exposes it. */

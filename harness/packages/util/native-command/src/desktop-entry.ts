@@ -1,5 +1,6 @@
 /** Shared XDG desktop-entry fields and icon lookup for directory and file application catalogs. */
-import { readFile, stat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { open } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 
 /** Decoded application icon bytes suitable for an image response or data URL. */
@@ -42,8 +43,9 @@ async function readIcon(path: string): Promise<DesktopIcon | null> {
   const contentType = path.endsWith('.png') ? 'image/png' : path.endsWith('.svg') ? 'image/svg+xml' : null
   if (contentType === null) return null
   try {
-    if (!(await stat(path)).isFile()) return null
-    return { bytes: await readFile(path), contentType }
+    await using file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
+    if (!(await file.stat()).isFile()) return null
+    return { bytes: await file.readFile(), contentType }
   } catch (_error) {
     // Missing or unreadable artwork does not remove an otherwise usable application.
     return null

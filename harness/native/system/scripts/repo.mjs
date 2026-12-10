@@ -77,13 +77,25 @@ export function verifyPlatformBinaries(packageDir) {
     }
 
     const file = path.join(packageDir, binary.path);
-    if (!fs.existsSync(file)) throw new Error(`${manifest.name}: missing ${binary.path} — build this platform before packing`);
-    if (!fs.lstatSync(file).isFile()) throw new Error(`${manifest.name}: ${binary.path} is not a regular file`);
-    if (executable) {
-      try { fs.accessSync(file, fs.constants.X_OK); }
-      catch { throw new Error(`${manifest.name}: ${binary.path} is not executable`); }
+    let descriptor;
+    try {
+      descriptor = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    } catch (error) {
+      if (error.code === 'ENOENT') throw new Error(`${manifest.name}: missing ${binary.path} — build this platform before packing`);
+      if (error.code === 'ELOOP') throw new Error(`${manifest.name}: ${binary.path} is not a regular file`);
+      throw error;
     }
-    const data = fs.readFileSync(file);
+    let data;
+    try {
+      const info = fs.fstatSync(descriptor);
+      if (!info.isFile()) throw new Error(`${manifest.name}: ${binary.path} is not a regular file`);
+      if (executable && (info.mode & 0o111) === 0) {
+        throw new Error(`${manifest.name}: ${binary.path} is not executable`);
+      }
+      data = fs.readFileSync(descriptor);
+    } finally {
+      fs.closeSync(descriptor);
+    }
     if (os === 'linux') {
       if (data.length < 64 || data.readUInt32LE(0) !== 0x464c457f || data[4] !== 2 || data[5] !== 1) {
         throw new Error(`${manifest.name}: ${binary.path} is not a little-endian ELF64 binary`);

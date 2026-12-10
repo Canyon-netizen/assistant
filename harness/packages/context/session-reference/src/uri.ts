@@ -68,22 +68,52 @@ export interface ParsedSessionReferenceText {
  */
 export function parseSessionReferenceText(text: string): ParsedSessionReferenceText {
   const references: SessionReferenceInput[] = []
-  const pattern = /@\[((?:\\.|[^\\\]])*)\]\((dsh-session:[^\s)]*)\)|(dsh-session:[A-Za-z0-9_-]+)/gu
-  const rendered = text.replace(pattern, (
-    _match,
-    rawLabel: string | undefined,
-    markdownUri: string | undefined,
-    bareUri: string | undefined,
-  ) => {
-    const uri = markdownUri ?? bareUri
-    /* v8 ignore next -- the two-alternative regex always captures exactly one URI group. */
-    if (uri === undefined) throw new SessionReferenceError('session reference URI is missing', 'SESSION_REFERENCE_INVALID_REFERENCE')
+  const chunks: string[] = []
+  const markdownUriPrefix = '](' + SESSION_REFERENCE_SCHEME
+  let copiedThrough = 0
+  let labelEnd = 0
+  let uriEnd = 0
+  for (const match of text.matchAll(/@\[|dsh-session:[A-Za-z0-9_-]+/gu)) {
+    const start = match.index ?? 0
+    if (start < copiedThrough) continue
+    let uri = match[0]
+    let end = start + uri.length
+    let rawLabel: string | undefined
+    if (uri === '@[') {
+      if (labelEnd < end) labelEnd = findLabelBoundary(text, end)
+      if (!text.startsWith(markdownUriPrefix, labelEnd)) continue
+      const uriStart = labelEnd + 2
+      if (uriEnd < uriStart) {
+        uriEnd = uriStart + SESSION_REFERENCE_SCHEME.length
+        while (uriEnd < text.length && !/[\s)]/u.test(text.charAt(uriEnd))) uriEnd++
+      }
+      if (text.charAt(uriEnd) !== ')') continue
+      uri = text.slice(uriStart, uriEnd)
+      rawLabel = text.slice(end, labelEnd)
+      end = uriEnd + 1
+    }
     const sessionId = decodeSessionReferenceUri(uri)
     const label = rawLabel === undefined ? sessionId : unescapeLabel(rawLabel)
     references.push({ sessionId, label })
-    return `@${label}`
-  })
-  return { text: rendered, references }
+    chunks.push(text.slice(copiedThrough, start), '@' + label)
+    copiedThrough = end
+  }
+  chunks.push(text.slice(copiedThrough))
+  return { text: chunks.join(''), references }
+}
+
+function findLabelBoundary(text: string, start: number): number {
+  let end = start
+  while (end < text.length) {
+    const character = text.charAt(end)
+    if (character === ']') break
+    if (character === '\\') {
+      const escaped = text.charAt(end + 1)
+      if (escaped === '' || /[\n\r\u2028\u2029]/u.test(escaped)) break
+      end += 2
+    } else end++
+  }
+  return end
 }
 
 function escapeLabel(label: string): string {

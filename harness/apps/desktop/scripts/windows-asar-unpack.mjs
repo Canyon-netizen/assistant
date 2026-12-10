@@ -1,8 +1,9 @@
 /** Keep prepared Windows PE files outside ASAR without changing their sealed bytes. */
-import { cp, lstat, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { readAsar } from 'app-builder-lib/out/asar/asar.js'
 import { windowsRuntimeCode } from './windows-runtime-signature.mjs'
+import { readWindowsRegularFile } from './windows-regular-file.mjs'
 
 function inside(root, file) {
   const suffix = relative(root, file)
@@ -62,9 +63,10 @@ export async function verifyWindowsAsarUnpack(sourceRoot, resourcesDir, files) {
       throw new Error(`Windows ASAR: PE must be unpacked: ${file}`)
     }
     const copied = join(resourcesDir, 'app.asar.unpacked', 'dsh', file)
-    const stat = await lstat(copied)
-    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`Windows ASAR: expected a real PE file: ${file}`)
-    const [prepared, packaged] = await Promise.all([readFile(join(sourceRoot, file)), readFile(copied)])
+    const [prepared, packaged] = await Promise.all([
+      readFile(join(sourceRoot, file)),
+      readWindowsRegularFile(copied, `Windows ASAR: expected a real PE file: ${file}`),
+    ])
     if (!prepared.equals(packaged)) throw new Error(`Windows ASAR: PE bytes changed: ${file}`)
   }
 }

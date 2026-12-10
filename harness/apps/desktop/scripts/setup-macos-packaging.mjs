@@ -23,11 +23,13 @@ for (const relative of ['', 'packaging', 'packaging/presets', 'packaging/secrets
 if (mode !== '--check') {
   for (const [name, directory] of [['test', 'presets'], ['production', 'presets'], ['macos-signing', 'secrets']]) {
     const destination = join(root, 'packaging', directory, `${name}.env.example`)
-    if (!existsSync(destination)) {
-      const template = readFileSync(resolve(import.meta.dirname, '../config/macos-packaging', `${name}.env.example`), 'utf8')
-      const cache = join(root, 'cache/macos-signatures')
+    const template = readFileSync(resolve(import.meta.dirname, '../config/macos-packaging', `${name}.env.example`), 'utf8')
+    const cache = join(root, 'cache/macos-signatures')
+    try {
       writeFileSync(destination, template.replace('# DSH_DESKTOP_MACOS_SIGNATURE_CACHE_DIR=',
         `DSH_DESKTOP_MACOS_SIGNATURE_CACHE_DIR='${cache}'`), { flag: 'wx', mode: 0o600 })
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error
     }
   }
 }
