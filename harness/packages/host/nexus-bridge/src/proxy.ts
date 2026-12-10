@@ -103,6 +103,7 @@ const ALLOWED_POST_EXACT = new Set([
   '/daily-todos/briefing/generate',
   '/scheduled-tasks',
   '/research-projects',
+  '/research-projects/objective-draft',
   '/paper-studio/manuscripts',
   '/paper-studio/figures/advise',
   '/paper-studio/figures/render',
@@ -185,7 +186,7 @@ const SAFE_PROJECT_EVIDENCE_EXPORTS_PATH = /^\/research-projects\/[a-f0-9]{32}\/
 const SAFE_PROJECT_EVIDENCE_PREVIEW_PATH = /^\/research-projects\/[a-f0-9]{32}\/evidence-exports\/preview$/
 const SAFE_PROJECT_EVIDENCE_MEETING_TEMPLATE_PATH = /^\/research-projects\/[a-f0-9]{32}\/evidence-exports\/[a-f0-9]{32}\/meeting-template$/
 const SAFE_PROJECT_EVIDENCE_DOWNLOAD_PATH = /^\/research-projects\/[a-f0-9]{32}\/evidence-exports\/[a-f0-9]{32}\/(meeting|writing|progress)$/
-const SAFE_PROJECT_ID_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})$/
+const SAFE_PROJECT_ID_PATH = /^\/research-projects\/(?!objective-draft$)([A-Za-z0-9_-]{1,64})$/
 const SAFE_PROJECT_SHELF_READ_PATH = /^\/research-projects\/[A-Za-z0-9_-]{1,64}\/papers(?:\/(?:search|excerpts))?$/
 const SAFE_PROJECT_SHELF_WRITE_PATH = /^\/research-projects\/[A-Za-z0-9_-]{1,64}\/papers\/changes$/
 const SAFE_PLAN_LIST_PATH = /^\/research-projects\/[a-f0-9]{32}\/plans$/

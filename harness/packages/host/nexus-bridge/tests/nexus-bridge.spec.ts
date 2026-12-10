@@ -35,7 +35,7 @@ interface RegisteredRoute {
   ) => Promise<void> | void
 }
 
-function startMockBackend(healthStatus = 200, statsDelayMs = 0): Promise<{
+function startMockBackend(healthStatus = 200, slowRouteDelayMs = 0): Promise<{
   port: number
   close: () => Promise<void>
 }> {
@@ -54,7 +54,14 @@ function startMockBackend(healthStatus = 200, statsDelayMs = 0): Promise<{
       if (req.url === '/api/papers/stats') {
         const timer = setTimeout(() => {
           res.end(JSON.stringify({ status: 'ok', papers: 200, chunks: 14493, with_fulltext: 12 }))
-        }, statsDelayMs)
+        }, slowRouteDelayMs)
+        res.once('close', () => clearTimeout(timer))
+        return
+      }
+      if (req.url === '/api/research-projects/objective-draft' && req.method === 'POST') {
+        const timer = setTimeout(() => {
+          res.end(JSON.stringify({ status: 'ok', objective: 'Outline the evaluation.' }))
+        }, slowRouteDelayMs)
         res.once('close', () => clearTimeout(timer))
         return
       }
@@ -350,6 +357,28 @@ describe('nexus-bridge security and proxy routes', () => {
     const stats = await invokeRoute(proxyRoute, `${NEXUS_API_PREFIX_PATH}/papers/stats`, 'GET', 'owner')
     expect(stats.status).toBe(200)
     expect(JSON.parse(stats.body)).toMatchObject({ papers: 200, chunks: 14493 })
+  })
+
+  it('lets only the owner post an objective draft and allows generation to outlast the general timeout', async () => {
+    const route = '/research-projects/objective-draft'
+    for (const method of ['GET', 'PATCH', 'DELETE']) {
+      expect(resolveAllowedBackendPath(method, route)).toMatchObject({ ok: false, status: 405 })
+    }
+    const backend = await startMockBackend(200, 900)
+    cleanups.push(backend.close)
+    const { plugin, routes } = await mountTestBridge(`http://127.0.0.1:${String(backend.port)}`, '', {
+      requestTimeoutMs: 500,
+    })
+    cleanups.push(async () => { await plugin.dispose() })
+
+    const proxyRoute = routes.find(item => item.path === NEXUS_API_PREFIX_PATH)!
+    const url = NEXUS_API_PREFIX_PATH + route
+    const payload = JSON.stringify({ draft_text: 'Evaluate the method.' })
+    const guest = await invokeRoute(proxyRoute, url, 'POST', 'guest', payload)
+    expect(guest.status).toBe(403)
+    const owner = await invokeRoute(proxyRoute, url, 'POST', 'owner', payload)
+    expect(owner.status).toBe(200)
+    expect(JSON.parse(owner.body)).toMatchObject({ objective: 'Outline the evaluation.' })
   })
 
   it('reports a paper stats timeout while the same backend still serves other requests', async () => {

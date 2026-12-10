@@ -612,9 +612,38 @@ export async function createResearchProject(
   return readJson<{ project: NexusResearchProjectItem }>(res)
 }
 
+export interface ProjectObjectiveDraft {
+  readonly status: 'ok'
+  readonly objective: string
+  readonly highlights: readonly string[]
+  readonly provider: string
+  readonly model: string
+}
+
+export async function generateProjectObjective(
+  payload: { draft_text: string; title: string; stage: string; project_id?: string },
+  fetcher: Fetcher,
+  signal: AbortSignal,
+): Promise<ProjectObjectiveDraft> {
+  const response = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/research-projects/objective-draft`, {
+    method: 'POST',
+    headers: { accept: 'application/json', 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  })
+  const draft = await readJson<ProjectObjectiveDraft>(response)
+  if (draft?.status !== 'ok' || typeof draft.objective !== 'string' || !draft.objective.trim()
+    || draft.objective.length > 3000 || !Array.isArray(draft.highlights)
+    || draft.highlights.some(item => typeof item !== 'string')
+    || typeof draft.provider !== 'string' || typeof draft.model !== 'string') {
+    throw new NexusApiError(502, 'invalid-objective-draft', 'Invalid objective draft')
+  }
+  return draft
+}
+
 export async function updateResearchProject(
   projectId: string,
-  patch: { stage?: string; status?: string },
+  patch: { stage?: string; status?: string; objective?: string; revision?: number },
   fetcher: Fetcher = fetch,
 ): Promise<Record<string, unknown>> {
   const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/research-projects/${encodeURIComponent(projectId)}`, {

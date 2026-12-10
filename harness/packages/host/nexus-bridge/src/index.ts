@@ -106,6 +106,8 @@ export const Config: z<Partial<Config>, Config> = z.object({
 })
 
 const MAX_POST_BODY_BYTES = 512 * 1024
+// Allow the CLI model's 240-second generation deadline to return a public error.
+const OBJECTIVE_DRAFT_TIMEOUT_MS = 245_000
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status
@@ -406,9 +408,12 @@ export function apply(ctx: Context, config: Config): void {
         }
         bodyText = read
       }
-      const timeout = resolved.targetPath === '/api/papers/stats'
-        ? Math.max(config.requestTimeoutMs, config.paperStatsTimeoutMs)
-        : config.requestTimeoutMs
+      let timeout = config.requestTimeoutMs
+      if (resolved.targetPath === '/api/papers/stats') {
+        timeout = Math.max(timeout, config.paperStatsTimeoutMs)
+      } else if (resolved.targetPath === '/api/research-projects/objective-draft') {
+        timeout = OBJECTIVE_DRAFT_TIMEOUT_MS
+      }
       try {
         const proxied = await forwardLoopbackRequest(
           backendUrl,
