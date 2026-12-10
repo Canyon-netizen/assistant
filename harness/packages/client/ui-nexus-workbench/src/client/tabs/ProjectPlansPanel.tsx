@@ -7,6 +7,7 @@ import {
   setPlanTaskStatus, stopProjectPlan, type PilotDecision, type PlanContent, type PlanStep, type ProjectPlan, type TaskStatus,
 } from '../project-plan-api.ts'
 import { loadTopicReport, type TopicEntry, type TopicReport } from '../topic-api.ts'
+import { ProjectExperimentPanel } from './ProjectExperimentPanel.tsx'
 import { PilotProtocol } from './PilotProtocol.tsx'
 import css from '../NexusWorkbenchPage.module.css'
 
@@ -315,6 +316,8 @@ function PlanDetails({ plan, fetcher, busy, onBusy, onExplore, onRefresh, onChan
     </form>}
     {plan.state === 'approved' && <>
       <PlanTasks plan={plan} fetcher={fetcher} busy={busy} change={change} t={t} />
+      {source?.phase === 'pilot' && <ProjectExperimentPanel key={plan.id} projectId={plan.project_id} planId={plan.id}
+        readOnly={plan.project_status !== 'active'} fetcher={fetcher} t={t} />}
       <PilotOutcome plan={plan} fetcher={fetcher} busy={busy} change={change} onExplore={onExplore} t={t} />
     </>}
   </article>
