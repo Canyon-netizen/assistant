@@ -95,31 +95,33 @@ conn.commit();conn.close()
 before=(hashlib.sha256(db.read_bytes()).hexdigest(),file.read_bytes())
 from app.backend.server import app
 from fastapi.testclient import TestClient
-client=TestClient(app)
-settings=client.get('/settings').json()['settings']
-assert settings['llm_base_url']=='http://127.0.0.1:9' and settings['ollama_model']=='local-unavailable'
-health=client.get('/health').json()
-assert 'library' in health['modules'], health['modules']
-assert any(r.path=='/api/papers' for r in app.routes)
-listing=client.get('/api/papers')
-assert listing.status_code==200 and 'Delivery Fixture' in listing.text
-for pid,expected in (('file','dpr_txt'),('chunks','chunks')):
-    response=client.get('/api/papers/'+pid+'/fulltext')
-    assert response.status_code==200,response.text
-    result=response.json()
-    assert result['source']==expected,result
-    assert formula in result['text'] and code in result['text'] and table in result['text']
-    assert fragment in result['text']
-    assert result['formula_evidence']['state']=='needs_review'
-    assert 'fragmented_marker' in result['formula_evidence']['issues']
-    assert result['formula_evidence']['offset_unit']=='utf16'
-    assert 'existing method' in result['text']
-    assert result['chars']==len(result['text']) and not result['truncated']
-section=client.get('/api/papers/file/fulltext',params={'section':'1 Methods'}).json()
-assert not section['section_missing'] and formula in section['text'] and code in section['text']
-assert 'sufficiently long' not in section['text']
-after=(hashlib.sha256(db.read_bytes()).hexdigest(),file.read_bytes())
-assert before==after, '读取改写了源文件或论文库'
+with TestClient(app) as client:
+    settings=client.get('/settings').json()['settings']
+    assert settings['llm_base_url']=='http://127.0.0.1:9' and settings['ollama_model']=='local-unavailable'
+    health=client.get('/health').json()
+    assert 'library' in health['modules'], health['modules']
+    listing=client.get('/api/papers')
+    assert listing.status_code==200, listing.text
+    assert {paper['id'] for paper in listing.json()['papers']}=={'file','chunks'}
+    for pid,expected in (('file','dpr_txt'),('chunks','chunks')):
+        response=client.get('/api/papers/'+pid+'/fulltext')
+        assert response.status_code==200,response.text
+        result=response.json()
+        assert result['source']==expected,result
+        assert formula in result['text'] and code in result['text'] and table in result['text']
+        assert fragment in result['text']
+        assert result['formula_evidence']['state']=='needs_review'
+        assert 'fragmented_marker' in result['formula_evidence']['issues']
+        assert result['formula_evidence']['offset_unit']=='utf16'
+        assert 'existing method' in result['text']
+        assert result['chars']==len(result['text']) and not result['truncated']
+    response=client.get('/api/papers/file/fulltext',params={'section':'1 Methods'})
+    assert response.status_code==200, response.text
+    section=response.json()
+    assert not section['section_missing'] and formula in section['text'] and code in section['text']
+    assert 'sufficiently long' not in section['text']
+    after=(hashlib.sha256(db.read_bytes()).hexdigest(),file.read_bytes())
+    assert before==after, '读取改写了源文件或论文库'
 print('library registered; file/chunks/section delivered; sources unchanged')
 '''
     proc = subprocess.run([sys.executable, '-c', code], cwd=tmp_path,
