@@ -679,7 +679,10 @@ def add_proposal(state, **fields):
 
 def decide_proposal(state, proposal, *, promote_to_task=True, **fields):
     proposal.update(fields, updated_at=_now().isoformat())
-    if fields.get("status") != "accepted" or not promote_to_task or proposal["promoted_task_id"]:
+    exploration_lead = proposal.get("operator_id") in {
+        "problem_discovery", "method_hypothesis", "experiment_plan", "plan_redteam_finalize",
+    }
+    if fields.get("status") != "accepted" or not promote_to_task or proposal["promoted_task_id"] or exploration_lead:
         return None
     task = add_task(state, title=proposal["title"], description=proposal["summary"],
                     project_id=proposal["project_id"], source="proposal")

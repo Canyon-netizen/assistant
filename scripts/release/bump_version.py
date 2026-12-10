@@ -97,6 +97,11 @@ def main() -> int:
     try:
         if args.check:
             errors = check_version_consistency()
+            if not errors and args.version is not None:
+                _parts(args.version)
+                version, _ = read_current_version()
+                if version != args.version:
+                    errors.append(f'Nexus 版本 {version} 与 Release 版本 {args.version} 不一致')
             print('\n'.join(errors) if errors else '版本一致')
             return int(bool(errors))
         if not args.version:

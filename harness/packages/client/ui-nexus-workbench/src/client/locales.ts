@@ -2,6 +2,7 @@
 
 import { modelEn, modelZh } from './model-locales.ts'
 import { proposalsEn, proposalsZh } from './proposals-locales.ts'
+import { planEn, planZh } from './project-plan-locales.ts'
 import { radarEn, radarZh } from './radar-locales.ts'
 import { readingEn, readingZh } from './reading-locales.ts'
 import { supportEn, supportZh } from './support-locales.ts'
@@ -14,6 +15,7 @@ export const zh = {
   ...runtimeZh,
   ...modelZh,
   ...radarZh,
+  ...planZh,
   ...readingZh,
   ...proposalsZh,
   ...supportZh,
@@ -395,6 +397,7 @@ export const en: Record<NexusWorkbenchKey, string> = {
   ...runtimeEn,
   ...modelEn,
   ...radarEn,
+  ...planEn,
   ...readingEn,
   ...proposalsEn,
   ...supportEn,

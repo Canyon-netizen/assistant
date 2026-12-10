@@ -12,15 +12,19 @@ from contextlib import closing
 from itertools import islice
 from pathlib import Path
 
+from fastapi import Depends, HTTPException, Response
+
 from app.backend.research_projects import (ProjectStore, ProjectConflict, ProjectStorageError,
                                            _project, identifier, revision, MAX_TASKS)
-from app.backend.research_plan_contract import content, snapshot, WORKFLOWS
+from app.backend.research_plan_contract import content, snapshot, text, WORKFLOWS
 from app.backend.tasks import TaskStore, _deadline
 from core.paths import data_path
 
 STATES = {'generating', 'draft', 'approved', 'failed', 'cancelled', 'interrupted'}
 _guard = threading.RLock()
 _workers = {}
+_PLANS_WITH_OUTCOME = """SELECT p.*, o.outcome FROM research_plans p
+                         LEFT JOIN research_plan_outcomes o ON o.plan_id=p.id"""
 
 
 def _pairs(items):
@@ -190,10 +194,12 @@ def _row(row):
         if value['body'] is not None:
             value['body'] = content(value['body'])
         origin = value['origin']
-        if (not isinstance(origin, dict) or set(origin) - {'intelligence_sources'} != {'mode','provider','model','edited'}
+        if (not isinstance(origin, dict) or set(origin) - {'intelligence_sources', 'exploration'} != {'mode','provider','model','edited'}
                 or origin['mode'] not in {'model','manual'} or type(origin['edited']) is not bool
                 or any(not isinstance(origin[k], str) or len(origin[k]) > 300 for k in ('provider','model'))):
             raise ValueError('计划来源损坏')
+        if 'exploration' in origin:
+            _exploration_source(origin['exploration'])
         sources = origin.get('intelligence_sources', [])
         if (not isinstance(sources, list) or len(sources) > 2
                 or any(not isinstance(source, dict) or set(source) != {'kind', 'id', 'title', 'points'}
@@ -221,10 +227,39 @@ def _row(row):
             raise ValueError('计划时间损坏')
         if not isinstance(value['reason'], str) or len(value['reason']) > 1000:
             raise ValueError('计划诊断损坏')
+        raw_outcome = value.get('outcome')
+        value['outcome'] = None
+        if raw_outcome is not None:
+            outcome = decode(raw_outcome)
+            if (value['state'] != 'approved' or origin.get('exploration', {}).get('phase') != 'pilot'
+                    or not isinstance(outcome, dict) or set(outcome) != {'decision', 'observations', 'updated_at'}
+                    or type(outcome['updated_at']) not in (int, float)
+                    or not math.isfinite(outcome['updated_at']) or outcome['updated_at'] <= 0):
+                raise ValueError('预实验结果记录损坏')
+            value['outcome'] = dict(_outcome(outcome['decision'], outcome['observations']), updated_at=outcome['updated_at'])
     except (ValueError, TypeError, KeyError) as exc:
         raise ProjectStorageError('行动计划记录无法判读；保留原记录，请检查存储') from exc
     value.pop('request_hash'); value.pop('approval_hash')
     return value
+
+
+def _exploration_source(source):
+    if not isinstance(source, dict) or set(source) != {'id', 'direction_index', 'phase', 'title'}:
+        raise ValueError('探索来源记录无效')
+    identifier(source['id'])
+    text(source['title'], 120, '探索标题')
+    index = source['direction_index']
+    if index is not None and (type(index) is not int or not 0 <= index <= 2):
+        raise ValueError('探索方向序号无效')
+    if source['phase'] not in ('survey', 'pilot') or (source['phase'] == 'pilot' and index != 0):
+        raise ValueError('探索计划阶段无效')
+    return source
+
+
+def _outcome(decision, observations):
+    if decision not in ('advance', 'stop', 'inconclusive'):
+        raise ValueError('请选择继续、止损或补测')
+    return dict(decision=decision, observations=text(observations, 2000, '预实验观察'))
 
 
 class PlanStore:
@@ -239,15 +274,27 @@ class PlanStore:
             origin TEXT NOT NULL, request_hash TEXT NOT NULL, approval_hash TEXT,
             task_ids TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL,
             reason TEXT NOT NULL)''')
+        conn.execute('''CREATE TABLE IF NOT EXISTS research_plan_outcomes (
+            plan_id TEXT PRIMARY KEY, outcome TEXT NOT NULL)''')
         conn.commit()
 
     def _key(self, pid):
         return (str(self.projects.path.resolve()), pid)
 
     @staticmethod
-    def _read(conn, pid, rid, prefix=''):
-        row = conn.execute(f'SELECT * FROM {prefix}research_plans WHERE id=? AND project_id=?', (rid,pid)).fetchone()
+    def _read(conn, pid, rid):
+        row = conn.execute(_PLANS_WITH_OUTCOME+' WHERE p.id=? AND p.project_id=?', (rid,pid)).fetchone()
         return _row(row)
+
+    @staticmethod
+    def _insert(conn, rid, saved_goal, draft, origin, request_digest):
+        pid = saved_goal['id']
+        if conn.execute('SELECT count(*) FROM research_plans WHERE project_id=?', (pid,)).fetchone()[0] >= 50:
+            raise ValueError('每个课题最多保存 50 份行动计划')
+        now = time.time()
+        conn.execute('INSERT INTO research_plans VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                     (rid,pid,'draft' if draft else 'generating',1,encode(saved_goal),
+                      encode(draft) if draft else None,encode(origin),request_digest,None,'[]',now,now,''))
 
     def _recover(self, conn, pid):
         worker = _workers.get(self._key(pid))
@@ -259,7 +306,8 @@ class PlanStore:
         identifier(pid)
         with _guard, self.projects.connection() as conn:
             self._prepare(conn); project = self.projects.read(conn,pid); self._recover(conn,pid)
-            plans = [_row(r) for r in conn.execute('SELECT * FROM research_plans WHERE project_id=? ORDER BY created_at DESC,id', (pid,))]
+            plans = [_row(r) for r in conn.execute(_PLANS_WITH_OUTCOME +
+                                                  ' WHERE p.project_id=? ORDER BY p.created_at DESC,p.id', (pid,))]
         return [self._view(p,project) for p in plans]
 
     def get(self, pid, rid):
@@ -271,7 +319,8 @@ class PlanStore:
 
     def _view(self, plan, project):
         value = dict(plan, stale=plan['project']['revision'] != project['revision'],
-                     project_revision=project['revision'], project_status=project['status'], tasks=[])
+                     project_revision=project['revision'], project_status=project['status'],
+                     current_project=goal(project), tasks=[])
         for tid in plan['task_ids']:
             item = {'task_id':tid, 'state':'available', 'task':None, 'latest_run':None, 'run_state':'not_checked'}
             try:
@@ -321,8 +370,6 @@ class PlanStore:
             project = self.projects.read(conn,pid); self.projects.check_version(project,expected)
             if project['status'] != 'active':
                 raise ProjectConflict('归档课题请先恢复，再创建行动计划')
-            if conn.execute('SELECT count(*) FROM research_plans WHERE project_id=?',(pid,)).fetchone()[0] >= 50:
-                raise ValueError('每个课题最多保存 50 份行动计划')
             previous = _workers.get(self._key(pid))
             if draft is None and previous and previous[1].is_alive():
                 raise ProjectConflict('该课题上一模型请求仍在收尾，请稍候再新建计划')
@@ -337,14 +384,11 @@ class PlanStore:
                 evidence, sources = _workspace_intelligence(pid, self.projects.path.with_name('assistant_state.db'))
                 if sources:
                     origin['intelligence_sources'] = sources
-            now = time.time()
             saved_goal = goal(project)
             if 'literature' in body:
                 from app.backend.project_materials import confirm
                 saved_goal['literature'] = confirm(pid,body['literature'],conn=conn,project=project)
-            conn.execute('INSERT INTO research_plans VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                         (rid,pid,'draft' if draft else 'generating',1,encode(saved_goal),
-                          encode(draft) if draft else None,encode(origin),request_digest,None,'[]',now,now,''))
+            self._insert(conn, rid, saved_goal, draft, origin, request_digest)
             conn.commit()  # 先落盘，真实线程才可以接续；不存在内存草稿冒充已保存。
             if draft is None:
                 thread = threading.Thread(target=self._generate,args=(pid,rid,target,saved_goal,evidence),daemon=True,
@@ -357,6 +401,41 @@ class PlanStore:
                                  ('模型生成线程无法启动，可手工编写。',time.time(),rid))
             result = self._read(conn,pid,rid)
         return self._view(result,project)
+
+    def adopt_exploration(self, source, draft, *, objective, project_id=None, project_revision=None):
+        """在同一课题事务保存探索来源与草稿，以来源和方向识别重试。"""
+        source = _exploration_source(source)
+        draft = content(draft)
+        if (project_id is None) != (project_revision is None):
+            raise ValueError('加入已有课题需同时提供课题和当前版本')
+        target = identifier(project_id) if project_id is not None else digest({'new_exploration_project': source})[:32]
+        if project_revision is not None:
+            revision(project_revision)
+        rid = digest({'exploration': source['id'], 'direction': source['direction_index'], 'project': target})[:32]
+        receipt = digest({'exploration': source, 'project': target})
+        with _guard, self.projects.connection() as conn:
+            self._prepare(conn)
+            conn.execute('BEGIN IMMEDIATE')
+            previous = conn.execute('SELECT request_hash FROM research_plans WHERE id=?', (rid,)).fetchone()
+            if previous is not None:
+                if previous['request_hash'] != receipt:
+                    raise ProjectConflict('探索交接请求已被占用')
+                project = self.projects.read(conn, target)
+            else:
+                if project_id is None:
+                    project = self.projects.create({
+                        'request_id': target, 'title': source['title'], 'objective': objective,
+                        'stage': 'experiment' if source['phase'] == 'pilot' else 'literature',
+                    }, connection=conn)
+                else:
+                    project = self.projects.read(conn, target)
+                    self.projects.check_version(project, project_revision)
+                if project['status'] != 'active':
+                    raise ProjectConflict('归档课题请先恢复，再保存探索计划')
+                origin = dict(mode='manual', provider='', model='', edited=False, exploration=source)
+                self._insert(conn, rid, goal(project), draft, origin, receipt)
+            plan = self._read(conn, target, rid)
+        return dict(project=project, plan=self._view(plan, project))
 
     def _generate(self, pid, rid, target, project, evidence=None):
         from app.backend.llm_runtime import record_client_result
@@ -504,45 +583,101 @@ class PlanStore:
                              (encode(tids),receipt_hash,time.time(),rid))
         return self.get(pid,rid)
 
+    def record_outcome(self, pid, rid, body):
+        identifier(pid); identifier(rid)
+        if set(body) != {'revision', 'decision', 'observations'}:
+            raise ValueError('记录结果须提供计划版本、判定和观察')
+        expected = revision(body['revision'])
+        outcome = _outcome(body['decision'], body['observations'])
+        with _guard, self.projects.connection() as conn:
+            self._prepare(conn)
+            conn.execute('BEGIN IMMEDIATE')
+            project = self.projects.read(conn, pid)
+            plan = self._read(conn, pid, rid)
+            if (project['status'] != 'active' or plan['state'] != 'approved'
+                    or plan['origin'].get('exploration', {}).get('phase') != 'pilot'):
+                raise ProjectConflict('需使用当前已确认的预实验计划，请刷新后核对')
+            existing = plan['outcome']
+            if existing and {key: existing[key] for key in outcome} == outcome:
+                return self._view(plan, project)
+            if plan['revision'] != expected:
+                raise ProjectConflict('计划或观察已变化，请刷新后核对')
+            stamp = time.time()
+            conn.execute('''INSERT INTO research_plan_outcomes VALUES (?,?)
+                            ON CONFLICT(plan_id) DO UPDATE SET outcome=excluded.outcome''',
+                         (rid, encode(dict(outcome, updated_at=stamp))))
+            conn.execute('UPDATE research_plans SET revision=revision+1,updated_at=? WHERE id=?', (stamp,rid))
+            plan = self._read(conn, pid, rid)
+        return self._view(plan, project)
+
+    def update_task_status(self, pid, rid, task_id, body):
+        identifier(task_id)
+        if set(body) != {'status'}:
+            raise ValueError('仅支持更新对应行动任务的状态')
+        plan = self.get(pid, rid)
+        if plan['state'] != 'approved' or plan['project_status'] != 'active':
+            raise ProjectConflict('请使用当前活跃课题的已确认计划')
+        item = next((item for item in plan['tasks'] if item['task_id'] == task_id), None)
+        if item is None or item['state'] == 'missing':
+            raise KeyError('计划任务不存在')
+        if item['state'] != 'available':
+            raise ProjectStorageError('计划任务来源不可用')
+        self.tasks.update(task_id, body)
+        return self.get(pid, rid)
+
 
 def register_research_plan_routes(app):
-    from fastapi import HTTPException
     from app.backend.paper_tasks import TaskSourceError
+    from app.backend.security import require_local_origin
+
+    private = {'Cache-Control': 'no-store'}
+
+    def no_store(response: Response):
+        response.headers.update(private)
 
     def call(operation):
         try:
             return {'status':'ok', **operation()}
         except ProjectConflict as exc:
-            raise HTTPException(409,str(exc)) from exc
+            raise HTTPException(409,str(exc),headers=private) from exc
         except (OSError,sqlite3.Error,TaskSourceError) as exc:
-            raise HTTPException(503,'行动计划暂不可用：'+str(exc)) from exc
+            raise HTTPException(503,'行动计划暂不可用',headers=private) from exc
         except (ValueError,TypeError) as exc:
-            raise HTTPException(422,str(exc)) from exc
+            raise HTTPException(422,str(exc),headers=private) from exc
         except KeyError as exc:
-            raise HTTPException(404,str(exc.args[0])) from exc
+            raise HTTPException(404,str(exc.args[0]),headers=private) from exc
 
     prefix = '/api/research-projects/{project_id}/plans'
+    local = [Depends(require_local_origin), Depends(no_store)]
 
-    @app.get(prefix)
+    @app.get(prefix, dependencies=local)
     def list_plans(project_id: str):
         return call(lambda:{'plans':PlanStore().list(project_id)})
 
-    @app.post(prefix, status_code=201)
+    @app.post(prefix, status_code=201, dependencies=local)
     def create_plan(project_id: str, body: dict):
         return call(lambda:{'plan':PlanStore().create(project_id,body)})
 
-    @app.get(prefix+'/{plan_id}')
+    @app.get(prefix+'/{plan_id}', dependencies=local)
     def read_plan(project_id: str, plan_id: str):
         return call(lambda:{'plan':PlanStore().get(project_id,plan_id)})
 
-    @app.patch(prefix+'/{plan_id}')
+    @app.patch(prefix+'/{plan_id}', dependencies=local)
     def edit_plan(project_id: str, plan_id: str, body: dict):
         return call(lambda:{'plan':PlanStore().edit(project_id,plan_id,body)})
 
-    @app.post(prefix+'/{plan_id}/stop')
+    @app.post(prefix+'/{plan_id}/stop', dependencies=local)
     def stop_plan(project_id: str, plan_id: str, body: dict):
         return call(lambda:{'plan':PlanStore().edit(project_id,plan_id,body,stop=True)})
 
-    @app.post(prefix+'/{plan_id}/approve')
+    @app.post(prefix+'/{plan_id}/approve', dependencies=local)
     def approve_plan(project_id: str, plan_id: str, body: dict):
         return call(lambda:{'plan':PlanStore().approve(project_id,plan_id,body)})
+
+    @app.put(prefix+'/{plan_id}/outcome', dependencies=local)
+    def record_pilot_outcome(project_id: str, plan_id: str, body: dict):
+        return call(lambda:{'plan':PlanStore().record_outcome(project_id,plan_id,body)})
+
+    @app.patch(prefix+'/{plan_id}/tasks/{task_id}', dependencies=local)
+    def update_plan_task(project_id: str, plan_id: str, task_id: str, body: dict):
+        return call(lambda:{'plan':PlanStore().update_task_status(project_id,plan_id,task_id,body)})
