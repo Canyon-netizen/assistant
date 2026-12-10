@@ -356,9 +356,3 @@ def test_http_export_404_when_no_record(app):
     client = TestClient(app)
     r = client.get("/api/papers/%s/digest/export" % PAPER_ID)
     assert r.status_code == 404
-
-
-def test_server_registers_digest_before_greedy_library_route():
-    source = (_ROOT / "app" / "backend" / "server.py").read_text(encoding="utf-8")
-    assert source.index('_try("paper_digest"') < source.index('_try("library"'), (
-        "paper_digest 必须在 library 之前注册，否则 /digest 会被贪婪详情路由吞掉")

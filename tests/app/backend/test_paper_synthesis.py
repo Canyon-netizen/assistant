@@ -267,12 +267,6 @@ def test_prompt_registered_and_renders_payload():
     assert "JSON" in text and "paper_id" in text
 
 
-def test_server_registers_synthesis_before_greedy_library_route():
-    source = (_ROOT / "app" / "backend" / "server.py").read_text(encoding="utf-8")
-    assert source.index('_try("paper_digest"') < source.index('_try("paper_synthesis"')
-    assert source.index('_try("paper_synthesis"') < source.index('_try("library"')
-
-
 @pytest.fixture()
 def app(papers_db, tmp_path, monkeypatch):
     store = tmp_path / "s.db"

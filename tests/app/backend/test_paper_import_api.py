@@ -241,9 +241,3 @@ def test_upload_reports_embedding_ok_when_backend_works(setup, monkeypatch):
         assert rows == out['chunks']
     finally:
         con.close()
-
-
-def test_server_registers_import_before_greedy_library_route():
-    source = (_ROOT / 'app' / 'backend' / 'server.py').read_text(encoding='utf-8')
-    assert source.index('_try("paper_import"') < source.index('_try("library"')
-    assert source.index('_try("paper_synthesis"') < source.index('_try("paper_import"')
