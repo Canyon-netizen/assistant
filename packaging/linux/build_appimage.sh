@@ -67,10 +67,10 @@ echo "=== Building with PyInstaller (${SPEC_FILE}) ==="
 "${PY}" scripts/write_source_manifest.py "${DIST_DIR}/${APP_NAME}"
 
 echo "=== Copying application to AppDir ==="
-mkdir -p "${APP_DIR}/AppDir/usr/bin"
-mkdir -p "${APP_DIR}/AppDir/usr/share/${APP_NAME}"
+mkdir -p "${APP_DIR}/AppDir/usr/bin" "${APP_DIR}/AppDir/usr/share"
 cp -r "${DIST_DIR}/${APP_NAME}" "${APP_DIR}/AppDir/usr/bin/"
-cp -r "${DIST_DIR}/${APP_NAME}/." "${APP_DIR}/AppDir/usr/share/${APP_NAME}/"
+# Keep the shared-data path valid when users extract the package to any directory.
+ln -s "../bin/${APP_NAME}" "${APP_DIR}/AppDir/usr/share/${APP_NAME}"
 
 echo "=== Installing desktop files ==="
 mkdir -p "${APP_DIR}/AppDir/usr/share/applications"

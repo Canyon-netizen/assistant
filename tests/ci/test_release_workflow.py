@@ -408,3 +408,8 @@ exec /usr/bin/tar "$@"
         with tarfile.open(dist / filename, "r:gz") as archive:
             for path in ("AppDir/AppRun", "AppDir/usr/bin/assistant/assistant"):
                 assert archive.getmember(path).mode & 0o111, path
+            shared_runtime = archive.getmember("AppDir/usr/share/assistant")
+            assert shared_runtime.issym()
+            assert shared_runtime.linkname == "../bin/assistant"
+            assert not any(member.name.startswith("AppDir/usr/share/assistant/")
+                           for member in archive.getmembers())
