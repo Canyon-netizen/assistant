@@ -220,10 +220,11 @@ def test_health_check_version_uses_found_path_not_literal_name(tmp_path,
 
 # ── 3. 指引不许把人指到修不好的命令上 ───────────────────────
 
-def test_install_hint_offers_a_way_without_homebrew():
+def test_install_hint_offers_a_way_without_homebrew(monkeypatch):
     """⚠ 这台机器**没有 brew**（实测），官方 install.sh 也会被 `mktemp` 权限拒掉
     ⇒ 只给 `brew install` 等于把用户指到一条修不好的命令上。
     本项目有专门判据治这一族（「不许把人指到不存在的控件/命令上」）。"""
+    monkeypatch.setattr(inst, "_platform", lambda: "macos")
     hint = inst._install_hint()
     assert "brew" in hint.lower(), \
         "完全不提 brew 也不对（它确实是三种装法之一）：%r" % hint
@@ -235,13 +236,15 @@ def test_install_hint_offers_a_way_without_homebrew():
         "没说清二进制落在哪（用户在 .app 里翻不到它）：%r" % hint
 
 
-def test_health_suggestion_not_brew_only():
-    """健康栏那条也不能只给 brew。"""
+def test_health_suggestion_opens_the_cross_platform_download(monkeypatch):
+    monkeypatch.setattr(inst, "_platform", lambda: "linux")
+    monkeypatch.setattr(inst, "find_ollama_exe", lambda: None)
+    monkeypatch.setattr(health_mod.HealthChecker, "_ollama_is_active", lambda self: True)
+
     res = health_mod.HealthChecker().check_ollama_binary()
-    if res["status"] == "warning":
-        s = str(res.get("suggestion") or "")
-        assert ".pkg" in s or "zip" in s, \
-            "健康栏只给 brew 这条修不好的路：%r" % s
+    assert res["status"] == "warning"
+    assert "https://ollama.com/download " in res["suggestion"]
+    assert "选择当前系统" in res["suggestion"]
 
 
 def test_execute_sites_use_shared_finder():

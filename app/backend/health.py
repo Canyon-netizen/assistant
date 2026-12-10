@@ -329,12 +329,7 @@ class HealthChecker:
             "name": "Ollama 安装",
             "status": "warning",
             "message": "未检测到 ollama 命令",
-            # ⚠ 不再只给 brew：本会话实测这台机器**没有 brew**，
-            #   官方 install.sh 在受限环境里也会被 `mktemp` 权限拒掉。
-            #   只给一条修不好的命令 = 把用户指到不存在的出路。
-            "suggestion": ("装法见 https://ollama.com/download/mac"
-                           "（.pkg 双击，或 zip 解压后把 Ollama.app 拖进"
-                           "「应用程序」）；没有 Homebrew 也能装。"),
+            "suggestion": "请打开 https://ollama.com/download 并选择当前系统的安装方式。",
         }
 
     # ── 组合检查 ──
