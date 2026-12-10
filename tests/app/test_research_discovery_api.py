@@ -227,6 +227,32 @@ def test_idea_job_failure_sanitizes_error_without_saving_report(client, monkeypa
 
 
 
+@pytest.mark.parametrize(("threshold", "claim", "constraints", "sources", "verified"), [
+    ("0.1°C²", "Minimum meaningful MSE change is 0.1°C.", "",
+     ["The data are split into training, validation and test."], False),
+    (0.5, "The minimum meaningful MSE reduction is 0.5 °C² on the original scale.",
+     "The minimum meaningful MSE reduction is 0.5 °C² on the original scale.", [], True),
+    ("0.5", "The minimum meaningful MSE reduction is 0.5 °C² on the original scale.", "",
+     ["The minimum meaningful MSE reduction is 0.5 °C² on the original scale."], True),
+    ("0.5", "The validation MSE is 0.5 on the normalized scale.", "",
+     ["The validation MSE is 0.5 on the normalized scale."], False),
+])
+def test_pilot_metric_requires_explicit_threshold_in_an_independent_source(
+        threshold, claim, constraints, sources, verified):
+    metric = "Mean squared error (MSE). Minimum meaningful change 0.1°C."
+    caller = FakeCaller([json.dumps({
+        "metric": "Mean squared error (MSE)", "scale": "°C²", "threshold": threshold, "support": claim,
+    })])
+    result = api.topic_explorer._pilot_metric(caller, metric, constraints, sources)
+    assert "Mean squared error (MSE)" in result
+    assert "0.1" not in result
+    if verified:
+        assert claim in result and "Calibrate the threshold" not in result
+    else:
+        assert "Calibrate the threshold" in result and "repeat baseline runs" in result
+        assert "°C²" not in result
+
+
 def test_pilot_draft_cannot_supply_the_comparison_missing_from_the_question():
     comparison = {"factor": "forecast horizons", "options": []}
     caller = FakeCaller([json.dumps(comparison)])
