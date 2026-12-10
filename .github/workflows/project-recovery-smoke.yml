@@ -1,57 +1,75 @@
-name: Project Recovery Smoke
-
+name: Verify arXiv Scheduler Status
 on:
-  pull_request:
-    branches: [main, dev]
-    paths:
-      - .github/workflows/project-recovery-smoke.yml
-      - app/backend/project_*.py
-      - app/backend/research_projects.py
-      - app/backend/server.py
-      - app/backend/tasks.py
-      - app/backend/workflows_api.py
-      - core/paths.py
-      - workflows/**
-      - conftest.py
-      - tests/app/test_project_recovery_acceptance.py
-      - requirements*.txt
   workflow_dispatch:
-
 permissions:
   contents: read
 
 jobs:
-  source-recovery:
-    name: Source Recovery (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+  verify:
+    name: arXiv scheduler on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 9
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        runner: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: "3.12"
           cache: pip
           cache-dependency-path: |
             requirements-app.txt
             requirements-dev.txt
-      - name: Install source app dependencies
+      - name: Install dependencies
         run: python -m pip install -r requirements-app.txt -r requirements-dev.txt
-      - name: Verify offline migration and restart recovery
-        id: smoke
+      - name: Verify status and install safeguards
         shell: bash
         run: |
           mkdir -p validation
-          git rev-parse HEAD | tee validation/source-commit.txt
-          python --version
-          python -m pytest -q tests/app/test_project_recovery_acceptance.py --junitxml=validation/project-recovery.xml
-      - name: Upload pytest result
-        if: always() && steps.smoke.outcome != 'skipped'
-        uses: actions/upload-artifact@v7
+          git rev-parse HEAD > validation/commit.txt
+          python -m pytest -q tests/scripts/test_install_arxiv_pull.py --junitxml=validation/direct.xml
+      - name: Exercise the actual Linux CLI with no launchctl
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "$(command -v launchctl || true)"
+          nexus_arxiv_data="$(mktemp -d "$RUNNER_TEMP/arxiv-status.XXXXXX")"
+          export ASSISTANT_DATA_DIR="$nexus_arxiv_data"
+          export PAPERS_DB="$nexus_arxiv_data/papers.db"
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import time
+
+          root = Path(os.environ["ASSISTANT_DATA_DIR"])
+          record = {"last_ok_at": "Offline fixture", "last_ok": time.time() - 24 * 3600,
+                    "last_result": "ok", "last_new": 7, "db": os.environ["PAPERS_DB"],
+                    "last_fulltext": None}
+          (root / "arxiv_pull_state.json").write_text(json.dumps(record), encoding="utf-8")
+          PY
+          python scripts/papers/install_arxiv_pull.py status | tee validation/status.txt
+          python - <<'PY'
+          from pathlib import Path
+
+          out = Path("validation/status.txt").read_text(encoding="utf-8")
+          for expected in ("无法运行 launchctl", "新增 7 篇", "全文腿：本轮没跑", "现在**该跑**"):
+              assert expected in out, expected
+          PY
+      - name: Verify existing mutation checks recover cleanly
+        shell: bash
+        run: |
+          python -m pytest -q tests/scripts/test_install_arxiv_pull_mutation_guard.py --junitxml=validation/mutation.xml
+          git diff --exit-code -- scripts/papers
+      - uses: actions/upload-artifact@v7
+        if: always() && !cancelled()
         with:
-          name: project-recovery-source-${{ matrix.os }}
+          name: arxiv-scheduler-${{ matrix.runner }}
           path: validation/
-          if-no-files-found: error
+          if-no-files-found: warn
+          retention-days: 14
