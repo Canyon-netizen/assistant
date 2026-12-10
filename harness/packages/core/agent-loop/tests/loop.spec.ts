@@ -130,7 +130,7 @@ describe('agent loop', () => {
 
   it('publishes a reconnect in the live attempt without saving it in the assistant stream', async () => {
     const reply = textResponse('back online')
-    const ctx = await harness(new MockAdapter([options => {
+    const ctx = await harness(new MockAdapter([(options) => {
       options.onProviderReconnecting?.()
       return reply
     }]))
