@@ -68,13 +68,16 @@ def test_probe_models_and_cache(agy, monkeypatch):
     monkeypatch.setenv("GOOGLE_API_KEY", "fixture")
     monkeypatch.setenv("OPENAI_API_KEY", "other-provider")
 
-    def check_output(cmd, *, stderr, timeout, env):
-        expected_timeout = 12.0 if cmd[1] == "models" else 5
-        assert stderr == subprocess.STDOUT and timeout == expected_timeout
+    def run(cmd, *, timeout, env, **kwargs):
+        assert cmd == [BINARY, "--version"] and timeout == 5
         assert env["GOOGLE_API_KEY"] == "fixture"
         assert "OPENAI_API_KEY" not in env
-        if cmd[1] == "--version":
-            return b"1.5.22\n"
+        return subprocess.CompletedProcess(cmd, 0, "1.5.22\n", "")
+
+    def check_output(cmd, *, stderr, timeout, env):
+        assert stderr == subprocess.STDOUT and timeout == 12.0
+        assert env["GOOGLE_API_KEY"] == "fixture"
+        assert "OPENAI_API_KEY" not in env
         calls.append(cmd)
         return (
             "Fetching available models...\n"
@@ -84,6 +87,7 @@ def test_probe_models_and_cache(agy, monkeypatch):
             f"{MODEL}    duplicate\n"
         ).encode()
 
+    monkeypatch.setattr(cli.subprocess, "run", run)
     monkeypatch.setattr(cli.subprocess, "check_output", check_output)
     probe = cli.probe_agent(PROVIDER)
     names = [MODEL, "claude-sonnet-5-5-high"]
@@ -107,8 +111,6 @@ def test_model_list_failure_recovers(agy, monkeypatch, failure):
     responses = iter([failure, f"{MODEL}  Gemini 4 Hydrogen (Low)".encode()])
 
     def check_output(cmd, **_kwargs):
-        if cmd[1] == "--version":
-            return b"1.5.22"
         result = next(responses)
         if isinstance(result, Exception):
             raise result

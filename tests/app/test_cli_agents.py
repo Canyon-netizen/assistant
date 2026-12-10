@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,6 +19,7 @@ from core.cli_agents import (
     CLIAgentClient,
     build_agent_env,
     is_cli_agent_provider,
+    probe_agent,
     run_agent_task,
 )
 from core.usage_analytics import estimate_tokens
@@ -31,6 +33,29 @@ def test_is_cli_agent_provider():
     assert CLI_AGENT_PROVIDERS == (
         "claude_code", "minimax_code", "codex_cli", "antigravity_cli", "pi_cli", "hermes_cli",
     )
+
+
+@pytest.mark.parametrize(("stdout", "stderr", "returncode", "version"), [
+    ("codex-cli 0.175.0\n", "WARNING: cannot create PATH aliases\n", 0, "codex-cli 0.175.0"),
+    ("\n", "codex-cli 0.175.0\n", 0, "codex-cli 0.175.0"),
+    ("codex-cli 0.175.0\n", "error\n", 1, ""),
+])
+def test_probe_version_prefers_stdout(monkeypatch, stdout, stderr, returncode, version):
+    binary = "/fixtures/codex"
+    monkeypatch.setattr("core.cli_agents.find_agent_binary", lambda _: binary)
+
+    def run(args, *, capture_output, check, **kwargs):
+        assert args == [binary, "--version"]
+        assert capture_output and check
+        result = subprocess.CompletedProcess(args, returncode, stdout, stderr)
+        result.check_returncode()
+        return result
+
+    monkeypatch.setattr("core.cli_agents.subprocess.run", run)
+    result = probe_agent("codex_cli")
+    assert result["status"] == "ok" and result["installed"]
+    assert result["version"] == version
+    assert result["message"] == (f"Codex CLI 已就绪（{version}）" if version else "Codex CLI 已就绪")
 
 
 def test_llm_target_builds_cli_client_without_api_key():

@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from subprocess import TimeoutExpired
+from subprocess import CompletedProcess, TimeoutExpired
 from unittest.mock import Mock
 
 import pytest
@@ -52,7 +52,8 @@ def test_pi_probe_caches_models_and_falls_back(monkeypatch):
         "anthropic claude-sonnet-4 200k\nanthropic claude-sonnet-4 200k\n"
         "openrouter google/gemini-pro extra\nstandalone-model\n"
     )
-    check = Mock(side_effect=[b"1.0", listing.encode(), b"1.0", b"1.0", TimeoutExpired("pi", 8)])
+    check = Mock(side_effect=[listing.encode(), TimeoutExpired("pi", 8)])
+    monkeypatch.setattr(agents.subprocess, "run", Mock(return_value=CompletedProcess([], 0, "1.0", "")))
     monkeypatch.setattr(agents.subprocess, "check_output", check)
     expected = ["anthropic/claude-sonnet-4", "google/gemini-pro", "standalone-model"]
     assert agents.probe_agent("pi_cli")["model_names"] == expected
@@ -77,14 +78,14 @@ def test_pi_probe_caches_models_and_falls_back(monkeypatch):
 def test_hermes_probe_reads_config_only(monkeypatch, tmp_path, contents, models):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(agents, "find_agent_binary", lambda _: "/fixture/hermes")
-    check = Mock(return_value=b"1.2.3\n")
-    monkeypatch.setattr(agents.subprocess, "check_output", check)
+    run = Mock(return_value=CompletedProcess([], 0, "1.2.3\n", ""))
+    monkeypatch.setattr(agents.subprocess, "run", run)
     if contents is not None:
         (tmp_path / "config.yaml").write_text(contents)
     result = agents.probe_agent("hermes_cli")
     assert result["model_names"] == models
     assert result["version"] == "1.2.3"
-    assert check.call_args.args == (["/fixture/hermes", "--version"],)
+    assert run.call_args.args == (["/fixture/hermes", "--version"],)
 
 
 @pytest.mark.parametrize(("thinking", "effort", "expected"), [
