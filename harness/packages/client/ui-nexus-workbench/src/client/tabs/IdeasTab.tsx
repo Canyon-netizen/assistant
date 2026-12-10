@@ -20,6 +20,7 @@ import {
 } from '../api.ts'
 import { WorkbenchMarkdown } from '../WorkbenchMarkdown.tsx'
 import { TabLoadNotice } from '../TabLoadNotice.tsx'
+import type { TopicEntry } from '../topic-api.ts'
 import { developBrainstormNode, updateBrainstormCollapsed } from '../proposals-api.ts'
 import { BrainstormTree } from './BrainstormTree.tsx'
 import { IdeasProposalsPanel } from './IdeasProposalsPanel.tsx'
@@ -28,10 +29,11 @@ import css from '../NexusWorkbenchPage.module.css'
 export interface IdeasTabProps {
   readonly fetcher: Fetcher
   readonly onStartChat: (prompt: string) => void
+  readonly onExplore?: ((entry: TopicEntry) => void) | undefined
   readonly t: PropsLocale<'nexus.workbench'>['t']
 }
 
-export function IdeasTab({ fetcher, onStartChat, t }: IdeasTabProps) {
+export function IdeasTab({ fetcher, onStartChat, onExplore, t }: IdeasTabProps) {
   const [maps, setMaps] = useState<readonly NexusBrainstormMapSummary[]>([])
   const [activeMap, setActiveMap] = useState<NexusBrainstormMapDetail | null>(null)
   const [newMapTitle, setNewMapTitle] = useState('')
@@ -124,7 +126,10 @@ export function IdeasTab({ fetcher, onStartChat, t }: IdeasTabProps) {
   return (
     <section className={css.cardList}>
       <TabLoadNotice loading={sources.loading} failed={!sources.maps || !sources.matrices} onRetry={loadAll} t={t} />
-      <IdeasProposalsPanel fetcher={fetcher} onStartChat={onStartChat} t={t} />
+      {onExplore && <div className={css.cardActions}>
+        <button type="button" className={css.btn} onClick={() => onExplore({ kind: 'start' })}>{t('topic.entry')}</button>
+      </div>}
+      <IdeasProposalsPanel fetcher={fetcher} onStartChat={onStartChat} onExplore={onExplore} t={t} />
       {mapBusy && <p role="status">{t('proposals.loading')}</p>}
       {mapError && <p role="alert">{t('proposals.failed')}</p>}
       <form className={css.card} onSubmit={event => { event.preventDefault(); runMapAction(() => handleCreateMap(event)) }}>
@@ -224,6 +229,10 @@ export function IdeasTab({ fetcher, onStartChat, t }: IdeasTabProps) {
               {selected.kind !== 'root' && <>
                 <button type="button" className={css.btn} disabled={mapBusy}
                   onClick={() => runMapAction(() => handlePromote(activeMap.id, selected.id))}>{t('ideas.promoteBtn')}</button>
+                {onExplore && <button type="button" className={css.btn} disabled={mapBusy}
+                  onClick={() => onExplore({ kind: 'start', topic: selected.title, constraints: selected.summary ?? '' })}>
+                  {t('topic.exploreFromItem')}
+                </button>}
                 <button type="button" className={css.btn} disabled={mapBusy} onClick={() => {
                   if (confirmDelete !== selected.id) {
                     setConfirmDelete(selected.id)

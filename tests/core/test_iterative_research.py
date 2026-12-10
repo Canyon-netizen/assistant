@@ -490,3 +490,51 @@ def test_drain_session_affinity_and_immediate_refresh(tmp_path: Path, monkeypatc
         any(s.session_id == "sess_hot_1" for s in mgr.sessions.values())
         for mgr in d.worker_sessions
     )
+
+
+def test_iterative_delivery_does_not_block_sync_knowledge(tmp_path: Path, monkeypatch) -> None:
+    import threading
+    from scripts.quota import minimax_quota_daemon as daemon
+
+    data_dir = tmp_path / "data"
+    out_dir = tmp_path / "out"
+    data_dir.mkdir()
+    out_dir.mkdir()
+    with sqlite3.connect(data_dir / "papers.db") as conn:
+        conn.execute("CREATE TABLE papers (id TEXT PRIMARY KEY, title TEXT, abstract TEXT, year INT, venue TEXT, url TEXT)")
+        conn.execute("CREATE TABLE chunks (id INTEGER PRIMARY KEY, paper_id TEXT, seq INT, text TEXT)")
+    with sqlite3.connect(data_dir / "research_projects.db") as conn:
+        conn.execute("CREATE TABLE research_projects (id TEXT PRIMARY KEY, title TEXT, objective TEXT, status TEXT)")
+        conn.execute("CREATE TABLE project_papers (project_id TEXT, paper_id TEXT, state TEXT)")
+
+    calls: list[str] = []
+    done = threading.Event()
+    monkeypatch.setattr(daemon, "_sync_quota_knowledge", lambda *a: (calls.append(threading.current_thread().name), done.set()))
+
+    queue = daemon.ResearchTaskQueue(data_dir, cache_mode="max_yield", out_dir=out_dir)
+    store = daemon.RunStore(out_dir, 18_000)
+
+    iter_task = daemon.ResearchTask("iter:dir_x:R1:keypoint_synthesis", ir.ITERATIVE_RESEARCH_TRACK, "t", "iterative_directions/dir_x/R01_keypoint_synthesis.md", "deep_paper_read", "inst")
+    store.deliver(iter_task, daemon.PreparedTask("p"), daemon.MODELS[0], daemon.CallResult("ok", "body"), queue, False, async_sync=True)
+    assert calls == []
+
+    top_task = daemon.ResearchTask("div:top", "divergent_ideation", "t", "divergent/W59_abc/08_redteam_tournament.md", "peer_review", "inst")
+    store.deliver(div_top := top_task, daemon.PreparedTask("p"), daemon.MODELS[0], daemon.CallResult("ok", "body"), queue, False, async_sync=True)
+    assert done.wait(2.0)
+    assert calls == ["quota-knowledge-sync"]
+
+
+def test_workers_24_and_high_throughput_divergent_scaling() -> None:
+    from scripts.quota import minimax_quota_daemon as daemon
+    from scripts.quota import quota_tracks_max_yield as max_yield
+
+    args = daemon.parse_args(["--cache-mode", "max_yield", "--workers", "24", "--effort", "high"])
+    assert args.workers == 24
+    assert args.effort == "high"
+
+    lib = [{"id": f"p_{i:03d}", "title": f"Urban Building World Model {i}", "year": 2026, "chunk_count": 10 + (i % 5)} for i in range(60)]
+    groups = max_yield.build_divergent_ideation_groups(
+        lib, {}, {}, 59, 980_000, 20, _fp, task_type=daemon.ResearchTask, max_seeds=48,
+    )
+    assert len(groups) >= 20
+    assert groups[0][0].bundle_char_budget == 750_000

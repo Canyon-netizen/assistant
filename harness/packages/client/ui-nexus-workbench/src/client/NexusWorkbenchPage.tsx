@@ -40,6 +40,8 @@ import {
 } from './api.ts'
 import { BackendSupervisorCard } from './BackendSupervisorCard.tsx'
 import { SupportPanel } from './SupportPanel.tsx'
+import type { PlanTarget } from './project-plan-api.ts'
+import type { TopicEntry } from './topic-api.ts'
 import { AssetsTab } from './tabs/AssetsTab.tsx'
 import { BudgetEfficiencySection } from './tabs/BudgetEfficiencySection.tsx'
 import type { ProjectTaskFocus } from './project-tasks-api.ts'
@@ -65,6 +67,11 @@ export type NexusWorkbenchPageProps = InjectFace<NexusWorkbenchInjected>
 const WORKBENCH_TABS = ['home', 'projects', 'papers', 'radar', 'ideas', 'studio', 'orchestration', 'assets', 'models', 'im', 'gpu', 'quota', 'bridge'] as const
 type WorkbenchTab = typeof WORKBENCH_TABS[number]
 type PapersSubView = 'library' | 'alerts' | 'subscriptions'
+
+type ProjectNavigation = { readonly version: number } & (
+  | { readonly kind: 'plan'; readonly target: PlanTarget }
+  | { readonly kind: 'task'; readonly focus: ProjectTaskFocus }
+)
 
 interface PaperDetailState {
   readonly loading: boolean
@@ -109,7 +116,11 @@ function formatResetTime(iso: string | null | undefined): string {
 
 export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWorkbenchPageProps) {
   const [tab, setTab] = useState<WorkbenchTab>('papers')
-  const [taskFocus, setTaskFocus] = useState<ProjectTaskFocus | null>(null)
+  const page = useRef<HTMLDivElement>(null)
+  const [radarMounted, setRadarMounted] = useState(false)
+  const [projectsMounted, setProjectsMounted] = useState(false)
+  const [exploration, setExploration] = useState<{ readonly entry: TopicEntry; readonly version: number }>()
+  const [projectNavigation, setProjectNavigation] = useState<ProjectNavigation>()
   const [supportOpen, setSupportOpen] = useState(false)
   const [bridgeStatus, setBridgeStatus] = useState<NexusBridgeStatus | null>(null)
   const [statusLoading, setStatusLoading] = useState(false)
@@ -387,6 +398,24 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
     setTab('im')
   }, [])
 
+  function selectTab(next: WorkbenchTab): void {
+    if (next === 'radar') setRadarMounted(true)
+    if (next === 'projects') setProjectsMounted(true)
+    setTab(next)
+  }
+
+  function openExploration(entry: TopicEntry): void {
+    setExploration(previous => ({ entry, version: (previous?.version ?? 0) + 1 }))
+    selectTab('radar')
+    if (page.current) page.current.scrollTop = 0
+  }
+
+  function openProjectPlans(target?: PlanTarget): void {
+    if (target) setProjectNavigation(previous => ({ kind: 'plan', target, version: (previous?.version ?? 0) + 1 }))
+    selectTab('projects')
+    if (page.current) page.current.scrollTop = 0
+  }
+
   const backendReachable = bridgeStatus?.backend.reachable ?? false
   const mcpState = bridgeStatus?.mcp.state ?? 'unavailable'
   const mcpLabel = mcpState === 'connected'
@@ -399,7 +428,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
   const indexedFulltext = paperStats?.body_grades?.body ?? paperStats?.with_fulltext ?? 0
 
   return (
-    <div className={css.page}>
+    <div className={css.page} ref={page}>
       <div className={css.content}>
         <header className={css.header}>
           <div className={css.titleGroup}>
@@ -481,7 +510,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
               type="button"
               className={clsx(css.tab, tab === id && css.tabActive)}
               aria-pressed={tab === id}
-              onClick={() => { setTaskFocus(null); setTab(id) }}
+              onClick={() => selectTab(id)}
             >
               {t(`tab.${id}`)}
             </button>
@@ -489,21 +518,32 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
         </nav>
 
         {tab === 'home' && <HomeTasksTab fetcher={fetcher} t={t} onOpenProject={(projectId, taskId) => {
-          setTaskFocus({ projectId, taskId })
-          setTab('projects')
+          setProjectNavigation(previous => ({
+            kind: 'task', focus: { projectId, taskId }, version: (previous?.version ?? 0) + 1,
+          }))
+          selectTab('projects')
         }} />}
 
-        {tab === 'projects' && <ProjectsTab fetcher={fetcher} onStartChat={onStartChat} taskFocus={taskFocus} t={t} />}
+        {projectsMounted && <div hidden={tab !== 'projects'}>
+          <ProjectsTab key={projectNavigation?.version}
+            fetcher={fetcher} onStartChat={onStartChat} onExplore={openExploration}
+            target={projectNavigation?.kind === 'plan' ? projectNavigation.target : undefined}
+            taskFocus={projectNavigation?.kind === 'task' ? projectNavigation.focus : null} t={t} />
+        </div>}
 
-        {tab === 'ideas' && <IdeasTab fetcher={fetcher} onStartChat={onStartChat} t={t} />}
+        {tab === 'ideas' && <IdeasTab fetcher={fetcher} onStartChat={onStartChat} onExplore={openExploration} t={t} />}
 
-        {tab === 'radar' && <ResearchRadarTab fetcher={fetcher} t={t} />}
+        {radarMounted && <div hidden={tab !== 'radar'}>
+          <ResearchRadarTab fetcher={fetcher} entry={exploration?.entry} entryKey={exploration?.version}
+            onOpenPlan={openProjectPlans} onExplore={openExploration} t={t} />
+        </div>}
 
         {tab === 'studio' && (
           <StudioTab
             fetcher={fetcher}
             onStartChat={onStartChat}
             onOpenImTab={handleOpenImTab}
+            onOpenPlans={openProjectPlans}
             t={t}
           />
         )}
@@ -684,6 +724,9 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
                             >
                               {detailState?.generatingDigest ? t('papers.genDigestLoading') : t('papers.genDigestBtn')}
                             </button>
+                            <button type="button" className={css.btn} onClick={() => openExploration({
+                              kind: 'start', topic: paper.title,
+                            })}>{t('topic.exploreFromItem')}</button>
                             {detailPaper.categories?.slice(0, 5).map(cat => (
                               <span key={cat} className={css.toolTag}>{cat}</span>
                             ))}

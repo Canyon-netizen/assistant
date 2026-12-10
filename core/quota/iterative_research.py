@@ -20,8 +20,8 @@ DASHBOARD_FILE = "DIRECTIONS_DASHBOARD.md"
 ACTIVE_STATUSES = {"exploring", "deepening", "redteamed"}
 VALID_STATUSES = {"exploring", "deepening", "redteamed", "ready_for_experiment", "paused", "dropped"}
 RADAR_REFRESH_SECONDS = 24 * 3600
-MAX_ACTIVE_DIRECTIONS = 12
-MIN_ACTIVE_DIRECTIONS = 8
+MAX_ACTIVE_DIRECTIONS = 20
+MIN_ACTIVE_DIRECTIONS = 14
 MAX_ROUNDS_PER_DIRECTION = 10
 
 DEFAULT_TRENDING_CONCEPTS: tuple[str, ...] = (
@@ -383,7 +383,7 @@ def _select_papers_for_stage(
         anchors = set(direction.get("key_evidence_ids") or [])
         anchor_rows = [r for r in ordered_main if r["id"] in anchors][:3]
         anchor_ids = {r["id"] for r in anchor_rows}
-        main_cap = min(8, target_n, len(ordered_main))
+        main_cap = min(12, max(4, target_n), len(ordered_main))
         rest_rows = [r for r in ordered_main if r["id"] not in anchor_ids][: max(0, main_cap - len(anchor_rows))]
         return tuple(r["id"] for r in (*anchor_rows, *rest_rows))
 
@@ -393,7 +393,7 @@ def _select_papers_for_stage(
         ordered = sorted(cross_pool, key=lambda r: relevance_key(r, prefer_unseen=True))
         shift = ((cycle - 1) * 3) % len(ordered)
         rotated = ordered[shift:] + ordered[:shift]
-        cross_cap = min(6, max(3, bundle_papers), len(rotated))
+        cross_cap = min(8, max(3, bundle_papers), len(rotated))
         return tuple(r["id"] for r in rotated[:cross_cap])
 
     if stage == "trending_concept_transfer":
@@ -518,11 +518,16 @@ def _build_stage_instructions(
         '"rejected_hype": ["经评估为硬蹭/不适用的热点"]'
     )
     if stage == "redteam_and_evolve":
-        cap_hint = (
-            f"\n⚠️ 注意：本方向已达第 {round_num} 轮上限，本轮必须做最终裁决（ready_for_experiment 或 dropped），"
-            "不得继续输出 deepening。"
-            if round_num >= MAX_ROUNDS_PER_DIRECTION else ""
-        )
+        if round_num >= MAX_ROUNDS_PER_DIRECTION:
+            cap_hint = (
+                f"\n⚠️ 注意：本方向已达第 {round_num} 轮上限，本轮必须做最终裁决（ready_for_experiment 或 dropped），"
+                "不得继续输出 deepening。"
+            )
+        else:
+            cap_hint = (
+                "\n提示：当前处于第 1 周期中期红队，除非方案、消融与反例均已充分无短板，否则优先判定 deepening "
+                "进入第 2 周期（R6–R10）继续深度打磨，避免过早浅尝辄止。"
+            )
         extra_json += (
             ', "verdict": "deepening|ready_for_experiment|dropped", '
             '"proposal": {"title": "...", "summary": "...", "min_verification_cost": "...", "expected_gain": "..."}'
@@ -532,12 +537,13 @@ def _build_stage_instructions(
         extra_json += "}"
 
     return (
-        f"你正在对研究方向【{direction.get('title')} (`{direction.get('id')}`)】执行第 {round_num} 轮迭代思考（阶段：{stage_title}）。\n"
+        f"你正在对研究方向【{direction.get('title')} (`{direction.get('id')}`)】执行第 {round_num} 轮深度迭代思考（阶段：{stage_title}）。\n"
         f"用户聚焦重点：{policy['custom_focus'] or '城市建模与 Coding World Model'}\n"
         f"阶段指令：{stage_desc}\n\n"
         f"[前序迭代思考沉淀]\n{prev_ctx or '（本方向首轮深思，尚无历史稿，请建立扎实基线）'}\n\n"
         f"[前沿热点概念清单]\n{concepts_str}{radar_block}"
-        f"\n\n请输出 600–1100 中文字的高密度 Markdown，明确标注 [paper_id] 证据与未验证假设。{extra_json}"
+        f"\n\n请输出 1800–3000 中文字的高密度深度推演 Markdown（含形式化定义、逐篇论文反例对账与完整实验设计矩阵），"
+        f"明确标注 [paper_id] 证据与未验证假设。{extra_json}"
     )
 
 
@@ -595,7 +601,7 @@ def build_iterative_research_tasks(
         n_dirs = len(state["directions"])
         seed_key = fingerprint_fn("seed", str(window_id), str(n_dirs), *seed_pack)
         seed_inst = (
-            f"请综合全部待分析论文，围绕「{policy['custom_focus'] or '城市建模与 Coding World Model'}」找出 3–5 个"
+            f"请综合全部待分析论文，围绕「{policy['custom_focus'] or '城市建模与 Coding World Model'}」找出 5–8 个"
             "高价值、互不重复的新研究方向种子（严禁与以下已有方向重复或同义改写：" + "；".join(existing_titles[:25]) + "）。\n"
             '文末附 ```json 围栏：{"directions": [{"id": "dir_xxx", "title": "...", "thesis": "...", "key_evidence_ids": ["..."], "open_questions": ["..."]}]}。'
         )
@@ -628,7 +634,7 @@ def build_iterative_research_tasks(
         dir_slug = file_key_fn(d["id"])
         rel_path = f"{ITERATIVE_SUBDIR}/{dir_slug}/R{round_num:02d}_{stage}.md"
         task_id = f"iter:{d['id']}:R{round_num}:{stage}"
-        stage_budget = 260_000 if stage == "keypoint_synthesis" else 200_000 if stage == "cross_domain_transfer" else 360_000
+        stage_budget = 400_000 if stage == "keypoint_synthesis" else 280_000 if stage == "cross_domain_transfer" else 480_000
         tasks.append(task_type(
             task_id,
             ITERATIVE_RESEARCH_TRACK,

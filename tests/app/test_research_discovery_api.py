@@ -1,22 +1,28 @@
 """同源接口使用真实快照和项目库，外部检索固定走离线替身。"""
+import json
 from contextlib import closing
 from threading import Event
 from time import monotonic, sleep
+from urllib.error import HTTPError
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.backend import research_discovery_api as api
+from app.backend import research_discovery_api as api, research_plans, research_projects
 from app.backend.project_papers import PaperShelfStore
 from app.backend.research_projects import ProjectStore
+from app.backend.tasks import TaskStore
 from db import connect
 from reading import literature_expand
-from tests.reading.fakes import insert_discovery_paper
+from reading.llm import Caller
+from tests.reading.fakes import FakeCaller, discovery_arxiv, insert_discovery_paper
 
 IDEA_JOBS = "/api/discovery/idea-validate/jobs"
 IDEA_HISTORY = "/api/discovery/idea-validations"
 IDEA_BODY = {"idea": "Adaptive graph retrieval", "online_search": False, "use_llm": False}
+TOPIC_JOBS = "/api/discovery/topic-explore/jobs"
+TOPIC_HISTORY = "/api/discovery/topic-explorations"
 
 
 @pytest.fixture
@@ -31,6 +37,8 @@ def client(tmp_path, monkeypatch):
         insert_discovery_paper(conn, "2501.00002", "Graph Retrieval Routing", "Sparse routing in graph retrieval.")
     app = FastAPI()
     api.register_research_discovery_routes(app)
+    research_projects.register_research_project_routes(app)
+    research_plans.register_research_plan_routes(app)
     with TestClient(app, base_url="http://127.0.0.1:7860") as fixture:
         yield fixture
 
@@ -205,7 +213,7 @@ def test_invalid_idea_job_is_rejected_before_creating_task(client, fields, statu
     assert client.get(IDEA_JOBS).json() == {"items": []}
 
 
-def test_idea_job_failure_exposes_error_without_saving_report(client, monkeypatch):
+def test_idea_job_failure_sanitizes_error_without_saving_report(client, monkeypatch):
     def unavailable(*args, **kwargs):
         raise OSError("模拟论文库故障")
 
@@ -213,9 +221,256 @@ def test_idea_job_failure_exposes_error_without_saving_report(client, monkeypatc
     created = client.post(IDEA_JOBS, json=IDEA_BODY)
     assert created.status_code == 202
     failed = _wait_job(client, f'{IDEA_JOBS}/{created.json()["job_id"]}', status="failed")
-    assert failed["error"] == "模拟论文库故障"
+    assert failed["error"] == "请求处理失败，请稍后重试"
     assert "report" not in failed
     assert client.get(IDEA_HISTORY).json() == {"items": []}
+
+
+@pytest.mark.parametrize(
+    ("scope", "quote", "evidence_ids", "expected", "analysis"),
+    [
+        ("direct", "We test adaptive graph retrieval.", ["P1"], "pilot", "complete"),
+        ("adjacent", "We test adaptive graph retrieval.", ["P1"], "survey", "complete"),
+        ("direct", "Testing showed that adaptive graph retrieval always wins.", ["P1"], "survey", "unverified"),
+        ("direct", "We test adaptive graph retrieval.", ["P1", "P99"], "survey", "complete"),
+    ],
+)
+def test_topic_experiment_requires_grounded_same_task_evidence(
+        client, monkeypatch, scope, quote, evidence_ids, expected, analysis):
+    queries = ["adaptive graph retrieval", "adaptive graph retrieval datasets", "adaptive graph retrieval failures"]
+    experiment = {
+        "data_and_split": "Check a public graph retrieval dataset and freeze a held-out graph split.",
+        "baseline_and_controls": "Use fixed retrieval and match index, data, and tuning budget.",
+        "primary_metric": "Use recall at a fixed candidate budget and estimate spread in baseline repeats.",
+        "steps": ["Replay the baseline on the held-out graphs.", "Change only the retrieval policy and repeat."],
+        "budget": "Finish the smallest split within the two-hour compute window.",
+        "advance": "Proceed if the gain exceeds baseline variation in repeated runs.",
+        "stop": "Stop if fixed retrieval matches the proposed approach across repeats.",
+        "inconclusive": "Increase repeats if the differences change sign.",
+        "follow_up": "Evaluate held-out graph families and remove the routing component for an ablation.",
+    }
+    direction = {
+        "question": "Does adaptive routing improve retrieval under a fixed candidate budget?",
+        "hypothesis": "Adaptation helps when graph neighborhoods differ substantially.",
+        "competing_explanation": "Extra candidates explain the apparent gain.",
+        "why_now": "The smallest shared graph split can distinguish routing effects from budget effects.",
+        "evidence_ids": evidence_ids,
+    }
+    synthesis = {
+        "findings": [{"evidence_id": "P1", "quote": quote, "scope": scope,
+                      "observation": "The authors tested adaptive graph retrieval."}],
+        "directions": [direction, dict(direction, question="When does sparse routing lose recall?", evidence_ids=[])],
+        "gaps": ["Check whether the data and exact train/test splits are published."],
+        "experiment": experiment,
+    }
+    caller = FakeCaller([json.dumps({"queries": queries}), json.dumps(synthesis)])
+    monkeypatch.setattr(api.topic_explorer.shared, "discovery_caller", lambda *args: (caller, ""))
+    payload = {"topic": "Adaptive graph retrieval", "constraints": "Two hours", "online_search": False}
+    created = client.post(TOPIC_JOBS, json=payload)
+    assert created.status_code == 202 and created.headers["cache-control"] == "no-store"
+    done = _wait_job(client, f'{TOPIC_JOBS}/{created.json()["job_id"]}', status="done")
+    report = done["report"]
+    assert report["queries"] == queries and report["constraints"] == "Two hours"
+    assert report["analysis"] == analysis and report["status"] == expected
+    assert report["experiment"] == (experiment if expected == "pilot" else None)
+    if analysis == "complete":
+        finding, = report["findings"]
+        assert finding["quote"] == "We test adaptive graph retrieval."
+        assert report["directions"][0]["evidence_ids"] == ["P1"]
+    else:
+        assert not report["findings"] and not report["directions"]
+    assert client.get(f'{TOPIC_HISTORY}/{done["exploration_id"]}').json() == report
+    summary, = client.get(TOPIC_HISTORY).json()["items"]
+    assert summary["title"] == payload["topic"] and summary["status"] == expected
+    assert client.get(IDEA_HISTORY).json() == {"items": []}
+    if expected != "pilot":
+        return
+
+    handoff = f'{TOPIC_HISTORY}/{report["exploration_id"]}/project-plan'
+    saved = client.post(handoff, json={"direction_index": 0}).json()
+    project, plan = saved["project"], saved["plan"]
+    assert project["stage"] == "experiment" and plan["state"] == "draft"
+    assert plan["origin"]["exploration"]["id"] == report["exploration_id"]
+    assert plan["tasks"] == [] and TaskStore().list() == []
+    assert client.post(handoff, json={"direction_index": 0}).json()["plan"]["id"] == plan["id"]
+    other = client.post(handoff, json={"direction_index": 1}).json()
+    assert other["project"]["id"] != project["id"]
+    assert other["plan"]["origin"]["exploration"]["phase"] == "survey"
+
+    endpoint = f'/api/research-projects/{project["id"]}/plans/{plan["id"]}'
+    saved = client.patch(endpoint, json={
+        "revision": plan["revision"], "project_revision": project["revision"],
+        "content": dict(plan["body"], rationale="Reviewed the proposed holdout before use."),
+    })
+    assert saved.status_code == 200
+    plan = saved.json()["plan"]
+    outcome = {"revision": plan["revision"], "decision": "stop", "observations": "Both arms had equal recall."}
+    assert client.put(endpoint + "/outcome", json=outcome).status_code == 409
+    approval = {"revision": plan["revision"], "project_revision": project["revision"], "due_at": 2000000000}
+    approved = client.post(endpoint + "/approve", json=approval).json()["plan"]
+    assert approved["state"] == "approved" and len(approved["task_ids"]) == len(plan["body"]["steps"])
+    first_task = approved["task_ids"][0]
+    result = client.patch(endpoint + f"/tasks/{first_task}", json={"status": "completed"})
+    assert result.status_code == 200 and result.json()["plan"]["tasks"][0]["task"]["task_status"] == "completed"
+    assert client.patch(endpoint + f'/tasks/{"b" * 32}', json={"status": "completed"}).status_code == 404
+    outcome["revision"] = approved["revision"]
+    recorded = client.put(endpoint + "/outcome", json=outcome)
+    assert recorded.status_code == 200 and recorded.json()["plan"]["outcome"]["decision"] == "stop"
+    assert client.put(endpoint + "/outcome", json=outcome).json() == recorded.json()
+    assert client.put(endpoint + "/outcome", json=dict(outcome, decision="advance")).status_code == 409
+    assert client.post(endpoint + "/approve", json=approval).json()["plan"]["task_ids"] == approved["task_ids"]
+
+    caller.results.append(json.dumps(synthesis))
+    next_body = dict(payload, topic=synthesis["directions"][1]["question"], search_queries=[queries[0]],
+                     project_id=project["id"], parent_exploration_id=report["exploration_id"], direction_index=1,
+                     observations=outcome["observations"], prior_decision="stop")
+    next_job = client.post(TOPIC_JOBS, json=next_body).json()
+    next_report = _wait_job(client, f'{TOPIC_JOBS}/{next_job["job_id"]}', status="done")["report"]
+    synthesis_input = json.loads(caller.requests[-1][2])
+    assert synthesis_input["focus_question"] == next_body["topic"]
+    assert synthesis_input["prior_decision"] == next_report["prior_decision"] == "stop"
+    assert synthesis_input["observations"] == outcome["observations"]
+    assert next_report["parent"]["direction_index"] == 1
+    assert next_report["status"] == "survey" and next_report["analysis"] == "unverified"
+    assert next_report["experiment"] is None and next_report["papers"]
+
+
+def test_topic_keeps_sources_when_model_and_one_online_source_are_unavailable(client, monkeypatch):
+    def openalex_unavailable(url):
+        raise HTTPError(url, 503, "", {}, None)
+
+    queries = []
+
+    def arxiv(query, **kwargs):
+        queries.append(query)
+        return [discovery_arxiv("2501.00123", "Sparse Graph Retrieval on Large Graphs", "We use sparse graph retrieval.")]
+
+    monkeypatch.setattr(literature_expand, "_http_get", openalex_unavailable)
+    monkeypatch.setattr(literature_expand.arxiv_search, "run", arxiv)
+    response = client.post(TOPIC_JOBS, json={"topic": "如何降低图检索的能耗（graph retrieval）", "use_llm": False})
+    done = _wait_job(client, f'{TOPIC_JOBS}/{response.json()["job_id"]}', status="done")
+    report = done["report"]
+    assert report["analysis"] == "model_unavailable" and report["experiment"] is None
+    assert queries == report["queries"]
+    assert queries[0] == "graph retrieval"
+    assert report["source_warnings"] == ["openalex：HTTP 503"]
+    assert {"library", "arxiv"} <= {source for paper in report["papers"] for source in paper["sources"]}
+
+
+def test_topic_only_publishes_completed_reports_and_rejects_cross_origin(client, monkeypatch):
+    entered, release = Event(), Event()
+
+    def waiting(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return {"papers": [], "source_warnings": []}
+
+    monkeypatch.setattr(literature_expand, "expand_and_rank", waiting)
+    body = {"topic": "Building energy forecasting", "online_search": False, "use_llm": False}
+    assert client.post(TOPIC_JOBS, headers={"origin": "https://example.org"}, json=body).status_code == 403
+    assert client.post(TOPIC_JOBS, json=dict(body, topic=" ")).status_code == 422
+    try:
+        started = client.post(TOPIC_JOBS, json=body).json()
+        assert entered.wait(5)
+        job, = client.get(TOPIC_JOBS).json()["items"]
+        assert job["job_id"] == started["job_id"] and job["stage"] == "search"
+        assert client.post(f'{TOPIC_JOBS}/{job["job_id"]}/cancel').json()["status"] == "cancelled"
+    finally:
+        release.set()
+    assert client.get(TOPIC_JOBS).json() == {"items": []}
+    assert client.get(TOPIC_HISTORY).json() == {"items": []}
+
+
+def test_topic_with_no_usable_excerpts_saves_a_survey_with_no_pilot(client):
+    payload = {"topic": "陶釉色泽的季节变化", "online_search": False, "use_llm": False}
+    created = client.post(TOPIC_JOBS, json=payload).json()
+    done = _wait_job(client, f'{TOPIC_JOBS}/{created["job_id"]}', status="done")
+    report = done["report"]
+    assert report["status"] == "survey" and report["analysis"] == "no_excerpts"
+    assert report["experiment"] is None and not report["papers"] and not report["queries"]
+
+
+def test_topic_cancel_stops_a_supported_model_stream(client, monkeypatch):
+    entered, stopped, closed = Event(), Event(), Event()
+
+    class HeldModel:
+        model = "test-stream"
+        supports_stream_control = True
+
+        def iter_chat_full(self, system, user, *, stream_control, **kwargs):
+            stream_control._add_stop_callback(stopped.set)
+            entered.set()
+            try:
+                assert stopped.wait(5)
+                stream_control.check()
+                yield {"text": "{}", "done": True}
+            finally:
+                closed.set()
+
+    caller = Caller(HeldModel(), api._state_path(), "topic-stop", budget_tokens=4000)
+    monkeypatch.setattr(api.topic_explorer.shared, "discovery_caller", lambda *args: (caller, ""))
+    started = client.post(TOPIC_JOBS, json={"topic": "Adaptive graph retrieval", "online_search": False,
+                                           "search_queries": ["adaptive graph retrieval"]}).json()
+    assert entered.wait(5)
+    path = f'{TOPIC_JOBS}/{started["job_id"]}'
+    assert client.get(path).json()["stage"] == "synthesis"
+    assert client.post(path + "/cancel").json()["status"] == "cancelled"
+    assert closed.wait(5)
+    assert client.get(TOPIC_HISTORY).json() == {"items": []}
+
+
+def test_topic_retains_valid_model_queries_when_other_queries_fail_validation(client, monkeypatch):
+    caller = FakeCaller([json.dumps({"queries": ["跨建筑能耗预测", "cross-building energy forecasting", "training: datasets"]})])
+    monkeypatch.setattr(api.topic_explorer.shared, "discovery_caller", lambda *args: (caller, ""))
+    payload = {"topic": "跨建筑能耗预测", "online_search": False}
+    created = client.post(TOPIC_JOBS, json=payload).json()
+    done = _wait_job(client, f'{TOPIC_JOBS}/{created["job_id"]}', status="done")
+    assert done["report"]["queries"] == [
+        "cross-building energy forecasting", "cross-building energy forecasting datasets",
+        "cross-building energy forecasting limitations",
+    ]
+    assert done["report"]["status"] == "survey"
+
+
+def test_topic_survey_can_be_saved_into_a_project_with_a_traceable_next_round(client):
+    body = {"topic": "Adaptive graph retrieval", "search_queries": ["graph retrieval benchmark"],
+            "online_search": False, "use_llm": False}
+    started = client.post(TOPIC_JOBS, json=body).json()
+    report = _wait_job(client, f'{TOPIC_JOBS}/{started["job_id"]}', status="done")["report"]
+    assert report["queries"] == body["search_queries"] and report["query_source"] == "user"
+    url = f'{TOPIC_HISTORY}/{report["exploration_id"]}'
+    export = client.get(url + "/export")
+    assert export.status_code == 200 and "Adaptive graph retrieval" in export.text
+    assert export.headers["cache-control"] == "no-store" and "attachment" in export.headers["content-disposition"]
+    assert client.post(url + "/project-plan", json={}, headers={"Origin": "https://example.org"}).status_code == 403
+
+    pid = "c" * 32
+    store = ProjectStore()
+    store.create({"request_id": pid, "title": "Research"})
+    store.update(pid, {"revision": 1, "stage": "idea"})
+    save_body = {"project_id": pid, "project_revision": 1}
+    assert client.post(url + "/project-plan", json=save_body).status_code == 409
+    saved = client.post(url + "/project-plan", json=dict(save_body, project_revision=2)).json()
+    assert saved["project"]["id"] == pid and saved["project"]["stage"] == "idea"
+    assert saved["plan"]["origin"]["exploration"]["phase"] == "survey"
+    followup = dict(body, project_id=pid, parent_exploration_id=report["exploration_id"], observations="Need a public baseline.")
+    assert client.post(TOPIC_JOBS, json=dict(followup, direction_index=1)).status_code == 422
+    job = client.post(TOPIC_JOBS, json=followup).json()
+    result = _wait_job(client, f'{TOPIC_JOBS}/{job["job_id"]}', status="done")["report"]
+    assert result["parent"]["exploration_id"] == report["exploration_id"]
+    assert result["project_id"] == pid and result["observations"] == followup["observations"]
+
+
+def test_topic_project_and_plan_creation_roll_back_together(client, monkeypatch):
+    started = client.post(TOPIC_JOBS, json={"topic": "Graph retrieval", "use_llm": False, "online_search": False}).json()
+    report = _wait_job(client, f'{TOPIC_JOBS}/{started["job_id"]}', status="done")["report"]
+
+    def fail(*args):
+        raise OSError("test: failed draft storage")
+
+    monkeypatch.setattr(research_plans.PlanStore, "_insert", staticmethod(fail))
+    assert client.post(f'{TOPIC_HISTORY}/{report["exploration_id"]}/project-plan', json={}).status_code == 503
+    assert ProjectStore().list() == []
 
 
 def test_idea_job_history_evicts_oldest_receipt_but_preserves_saved_report(client):

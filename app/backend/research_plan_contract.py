@@ -43,7 +43,9 @@ def snapshot(value):
     revision(value['plan_revision']);revision(value['project_revision'])
     if type(value['step_number']) is not int or not 1<=value['step_number']<=7 or value['stage'] not in STAGES:
         raise ValueError('计划步骤与阶段无法判读')
-    text(value['project_title'],120,'课题名称');text(value['objective'],3000,'批准时目标')
+    text(value['project_title'],120,'课题名称')
+    if not isinstance(value['objective'], str) or len(value['objective'].strip()) > 3000:
+        raise ValueError('批准时目标须为至多 3000 字符的文本')
     content({'rationale':'来源校验','steps':[value['step']]})
     if value['schema']==2:
         from app.backend.project_materials import validate
