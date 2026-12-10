@@ -1,6 +1,6 @@
 import clsx from 'clsx'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
-import type { NexusPaperBodyGrade, NexusPaperFacets } from '@nexus/dsh-host-nexus-bridge/shared'
+import type { NexusPaperBodyGrade, NexusPaperFacets, NexusPaperVectorCoverage } from '@nexus/dsh-host-nexus-bridge/shared'
 import type { PaperListFilters } from './api.ts'
 import css from './NexusWorkbenchPage.module.css'
 
@@ -65,14 +65,31 @@ export function PaperLibraryFilters({ filters, facets, onChange, t }: FiltersPro
   )
 }
 
-export function PaperBodyGradeBadge({ value, t }: PropsLocale<'nexus.workbench'> & {
-  readonly value?: string | undefined
+const vectorStyles = {
+  ok: css.pillOk,
+  partial: css.pillWarn,
+  none: css.pillWarn,
+  empty: undefined,
+  missing: undefined,
+}
+
+export function PaperLibraryBadges({ body, vector, t }: PropsLocale<'nexus.workbench'> & {
+  readonly body?: string | undefined
+  readonly vector?: NexusPaperVectorCoverage | undefined
 }) {
-  const grade = bodyGrade(value)
-  if (!grade) return null
+  const grade = bodyGrade(body)
+  const state = vector?.state
+  const vectorState = state === 'partial' && vector?.semantic_ok === true ? 'ok' : state
+  const showVector = vectorState !== undefined && Object.hasOwn(vectorStyles, vectorState)
+  if (!grade && !showVector) return null
   return (
     <div className={css.badgeRow}>
-      <span className={clsx(css.pill, gradeStyles[grade])}>{t(`papers.grade.${grade}`)}</span>
+      {grade && <span className={clsx(css.pill, gradeStyles[grade])}>{t(`papers.grade.${grade}`)}</span>}
+      {showVector && (
+        <span className={clsx(css.pill, vectorStyles[vectorState])} title={vector?.what}>
+          {t(`papers.vector.${vectorState}`)}
+        </span>
+      )}
     </div>
   )
 }

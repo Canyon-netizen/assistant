@@ -36,7 +36,19 @@ describe('web e2e: Nexus paper statistics', () => {
           break
         }
         case '/api/papers':
-          res.end(JSON.stringify({ status: 'ok', papers: [{ id: 'slow-stats-paper', title: 'Paper list remains available' }] }))
+          res.end(JSON.stringify({
+            status: 'ok',
+            papers: [
+              {
+                id: 'slow-stats-paper', title: 'Paper list remains available',
+                vector: { state: 'partial', semantic_ok: true, what: 'Body vectors are complete; references were skipped' },
+              },
+              {
+                id: 'missing-vectors-paper', title: 'Paper with incomplete body vectors',
+                vector: { state: 'partial', semantic_ok: false, what: 'One body chunk has no vectors' },
+              },
+            ],
+          }))
           break
         default:
           res.end(JSON.stringify({ status: 'ok' }))
@@ -71,13 +83,15 @@ describe('web e2e: Nexus paper statistics', () => {
     if (directory !== undefined) await rm(directory, { recursive: true, force: true })
   })
 
-  it('renders library stats even when the backend needs longer than the general timeout', async () => {
+  it('renders delayed library stats and paper vector coverage', async () => {
     const page = await newEnglishPage(browser)
     await page.goto(scaffold.authenticatedUrl)
     await page.getByRole('button', { name: 'Research', exact: true }).click()
     await page.getByRole('button', { name: 'Papers & Alerts', exact: true }).click()
 
     await page.getByText('Paper list remains available', { exact: true }).waitFor()
+    await page.getByText('Vectors indexed', { exact: true }).waitFor()
+    await page.getByText('Some vectors missing', { exact: true }).waitFor()
     await page.getByText('200 papers · 14493 chunks · 12 full-body indexed', { exact: true }).waitFor({ timeout: 10_000 })
     await page.getByText('Backend Online', { exact: true }).waitFor({ timeout: 10_000 })
     await page.close()

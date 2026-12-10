@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { NexusWorkbenchPage } from '../src/client/NexusWorkbenchPage.tsx'
+import css from '../src/client/NexusWorkbenchPage.module.css'
 import { en, type NexusWorkbenchKey } from '../src/client/locales.ts'
 
 afterEach(cleanup)
@@ -44,6 +45,55 @@ it('opens on Today and keeps local paper search independent of model translation
   await view.findByText('Test translation')
   expect(requests()).toHaveLength(1)
   expect(JSON.parse(String(requests()[0]?.[1]?.body))).toEqual({ items: [paper] })
+})
+
+it('shows each paper vector state without warning for references skipped by policy', async () => {
+  const cases = [
+    {
+      title: 'References skipped', vector: { state: 'partial', semantic_ok: true, what: 'Body vectors are complete' },
+      label: 'Vectors indexed', warning: false,
+    },
+    {
+      title: 'Incomplete body', vector: { state: 'partial', semantic_ok: false, what: 'One body chunk has no vectors' },
+      label: 'Some vectors missing', warning: true,
+    },
+    {
+      title: 'Legacy partial state', vector: { state: 'partial' },
+      label: 'Some vectors missing', warning: true,
+    },
+    { title: 'All chunks indexed', vector: { state: 'ok' }, label: 'Vectors indexed', warning: false },
+    { title: 'No embeddings', vector: { state: 'none' }, label: 'No vectors indexed', warning: true },
+    { title: 'Paper without chunks', vector: { state: 'empty' }, label: 'No text chunks', warning: false },
+    { title: 'Unreadable index', vector: { state: 'missing' }, label: 'Vector coverage unknown', warning: false },
+    { title: 'Legacy paper without coverage', vector: undefined, label: undefined, warning: false },
+  ]
+  const papers = cases.map(({ title, vector }, index) => ({
+    id: String(index), title, body_grade: 'body', vector,
+  }))
+  const fetcher = async (input: string | URL) => {
+    const url = String(input)
+    if (url === 'nexus/status') return statusResponse()
+    if (url.startsWith('nexus/api/papers?')) return Response.json({ status: 'ok', papers })
+    if (url === 'nexus/api/papers/stats') return Response.json({ status: 'ok', papers: papers.length, chunks: 20 })
+    return Response.json({ translations: {}, today_todos: [], jobs: [] })
+  }
+  const view = render(<NexusWorkbenchPage fetcher={fetcher} onStartChat={vi.fn()} t={t as never} />)
+  const nav = within(view.getByRole('navigation', { name: t('title') }))
+  fireEvent.click(nav.getByRole('button', { name: t('tab.papers') }))
+  await view.findByRole('heading', { name: cases[0]!.title })
+
+  for (const { title, vector, label, warning } of cases) {
+    const heading = view.getByRole('heading', { name: title })
+    const card = within(heading.closest('article')!)
+    expect(card.getByText('Indexed full text')).toBeTruthy()
+    if (!label) {
+      expect(card.queryByText(/vectors|vector coverage|no text chunks/i)).toBeNull()
+      continue
+    }
+    const badge = card.getByText(label)
+    expect(badge.classList.contains(css.pillWarn!)).toBe(warning)
+    expect(badge.getAttribute('title')).toBe(vector?.what ?? null)
+  }
 })
 
 it('collects the open paper into a chosen project and refreshes a previously opened shelf', async () => {

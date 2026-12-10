@@ -41,7 +41,7 @@ import {
   type PaperListFilters,
 } from './api.ts'
 import { BackendSupervisorCard } from './BackendSupervisorCard.tsx'
-import { PaperBodyGradeBadge, PaperLibraryFilters } from './PaperLibraryFilters.tsx'
+import { PaperLibraryBadges, PaperLibraryFilters } from './PaperLibraryFilters.tsx'
 import { PaperProjectCollector } from './PaperProjectCollector.tsx'
 import { SupportPanel } from './SupportPanel.tsx'
 import type { PlanTarget } from './project-plan-api.ts'
@@ -768,7 +768,7 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
                             {paper.year ? ` · ${String(paper.year)}` : ''}
                             {paper.authors?.length ? ` · ${paper.authors.slice(0, 3).join(', ')}` : ''}
                           </div>
-                          <PaperBodyGradeBadge value={paper.body_grade} t={t} />
+                          <PaperLibraryBadges body={paper.body_grade} vector={paper.vector} t={t} />
                         </div>
                         <div className={css.cardActions}>
                           <button
