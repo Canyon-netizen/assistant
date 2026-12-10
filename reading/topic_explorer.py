@@ -5,7 +5,7 @@ from html import escape
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from reading import discovery as shared
 from reading import literature_expand as literature
@@ -79,6 +79,11 @@ class _Synthesis(BaseModel):
     findings: list[_Finding] = Field(min_length=1, max_length=5)
     gaps: list[_Text] = Field(min_length=1, max_length=4)
     directions: list[_Direction] = Field(min_length=1, max_length=3)
+
+    @field_validator("findings", mode="before")
+    @classmethod
+    def wrap_single_finding(cls, value):
+        return [value] if isinstance(value, dict) else value
 
 
 def _complete_queries(queries):
