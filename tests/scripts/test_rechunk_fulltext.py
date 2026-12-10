@@ -74,10 +74,13 @@ def _跑(argv, monkeypatch):
 
 
 class Test默认什么都不做:
-    def test_dryrun不写库(self, tmp_path, monkeypatch):
+    def test_dryrun不写库(self, tmp_path, monkeypatch, capsys):
         库 = _造库(tmp_path)
         前 = 库.read_bytes()
-        assert _跑([], monkeypatch) == 0
+        assert _跑(["--db", str(库)], monkeypatch) == 0
+        out = capsys.readouterr().out
+        assert "DRY RUN" in out
+        assert any("会追加的论文" in line and "3 篇" in line for line in out.splitlines())
         assert 库.read_bytes() == 前, "dry-run 竟然写了库"
         assert _块数(库) == 3
 
