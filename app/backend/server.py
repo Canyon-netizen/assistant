@@ -1795,7 +1795,13 @@ def _resolve_port(argv: Optional[List[str]] = None) -> int:
 
 
 def main() -> None:
-    """开发模式启动。"""
+    """启动本机后端。"""
+    if sys.platform == "win32":
+        # Electron 捕获后端输出的管道。统一使用 UTF-8，避免中文日志中断请求。
+        for stream in (sys.stdout, sys.stderr):
+            configure = getattr(stream, "reconfigure", None)
+            if configure is not None:
+                configure(encoding="utf-8", errors="backslashreplace")
     asgi_app = _get_or_create_app()
     if asgi_app is None:
         print("⚠️ fastapi 未装。pip install fastapi uvicorn", file=sys.stderr)
