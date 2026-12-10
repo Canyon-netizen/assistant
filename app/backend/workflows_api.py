@@ -312,6 +312,19 @@ def _is_degradable(obj: Any) -> bool:
     return isinstance(obj, _DegradableLLM)
 
 
+def _workflow_run_flags(body: Dict[str, Any]) -> tuple[bool, bool, bool]:
+    background = bool(body.get("async"))
+    interactive_human = body.get("interactive_human", False)
+    auto_approve = body.get("auto_approve", False)
+    if not isinstance(interactive_human, bool):
+        raise ValueError("interactive_human 须为布尔值")
+    if not isinstance(auto_approve, bool):
+        raise ValueError("auto_approve 须为布尔值")
+    if interactive_human and (not background or auto_approve):
+        raise ValueError("人工确认须用异步运行，且不能同时自动同意")
+    return background, interactive_human, auto_approve
+
+
 def _on_human_step(step_id: str, payload: Dict[str, Any]) -> bool:
     """human 步骤的确认回调。
 
@@ -557,11 +570,10 @@ def register_workflow_routes(app) -> None:
         capture_values = body.get("capture_values", False)
         if not isinstance(capture_values, bool):
             raise HTTPException(422, "capture_values 须为布尔值")
-        interactive_human = body.get("interactive_human", False)
-        if not isinstance(interactive_human, bool):
-            raise HTTPException(422, "interactive_human 须为布尔值")
-        if interactive_human and (not bool(body.get("async")) or bool(body.get("auto_approve"))):
-            raise HTTPException(422, "人工确认须用异步运行，且不能同时自动同意")
+        try:
+            background, interactive_human, auto_approve = _workflow_run_flags(body)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
         value_options = {"capture_values": True} if capture_values else {}
         try:
             run_id = validate_run_id(body.get("run_id") or uuid.uuid4().hex)
@@ -592,8 +604,6 @@ def register_workflow_routes(app) -> None:
                     raise HTTPException(409, _safe_client_error(exc)) from exc
         if run_id in _RUN_PROGRESS:
             raise HTTPException(409, "运行 ID 已存在，请使用新的运行 ID")
-        # 显式要求自动通过 human 步骤时才放行；默认拒绝（理由见 _on_human_step）。
-        auto_approve = bool(body.get("auto_approve"))
         # 找到模板 YAML 路径
         try:
             custom_path = _definition_store().execution_path(name)
@@ -721,7 +731,7 @@ def register_workflow_routes(app) -> None:
             # ⚠ **默认仍是同步**：改默认会破坏现有调用方
             #   （chat.py 的 workflow 分支、workflow-client.js 的旧路径、
             #   大量测试）。这是**新增能力**不是替换。
-            if bool(body.get("async")):
+            if background:
                 # ⚠ 绝不能用裸的同步函数：那样又回到「阻塞事件循环」。
                 async def _后台():
                     try:
@@ -1045,6 +1055,7 @@ def register_workflow_routes(app) -> None:
         """确认一份挂起的工作流计划并执行。
 
         body = {"plan_id": "...", "overrides": {"max_results": 3}}
+        如需人工步骤交互确认，可同时传 async=True、interactive_human=True。
 
         为什么需要这个端点：自动路由在低置信度时会把计划**挂起**
         （`workflows/compose.py::hold_plan`），发 workflow_hold 事件，
@@ -1057,19 +1068,31 @@ def register_workflow_routes(app) -> None:
         """
         body = body or {}
         plan_id = str(body.get("plan_id") or "").strip()
-        overrides = body.get("overrides") or {}
+        overrides = body.get("overrides")
+        if overrides is None:
+            overrides = {}
         if not plan_id:
             return {"status": "error", "error": "plan_id 不能为空"}
         if not isinstance(overrides, dict):
             return {"status": "error", "error": "overrides 必须是对象"}
 
         try:
-            from workflows.compose import confirm_plan
-        except Exception as e:
-            return {"status": "error",
-                    "error": _safe_client_error(e)}
+            from workflows.compose import PlanRunConflict, confirm_plan
+            from workflows.history import validate_run_id
+        except Exception as exc:
+            return {"status": "error", "error": _safe_client_error(exc)}
 
-        plan = confirm_plan(plan_id, overrides)
+        requested_run_id = body.get("run_id")
+        try:
+            background, interactive_human, auto_approve = _workflow_run_flags(body)
+            if requested_run_id is not None:
+                validate_run_id(requested_run_id)
+        except ValueError as exc:
+            return {"status": "error", "error": str(exc)}
+        try:
+            plan = confirm_plan(plan_id, overrides, run_id=requested_run_id)
+        except PlanRunConflict as exc:
+            return {"status": "error", "error": str(exc)}
         if plan is None:
             return {"status": "error",
                     "error": "计划不存在或已过期（10 分钟内需确认）",
@@ -1078,15 +1101,16 @@ def register_workflow_routes(app) -> None:
         if not name:
             return {"status": "error", "error": "计划里没有模板名"}
 
-        run_id = str(body.get("run_id") or f"run-{int(time.time() * 1000)}")
+        run_id = plan.get("run_id") or requested_run_id or uuid.uuid4().hex
         # 复用 run 端点而不是自己再实现一遍引擎调用 ——
         # 模板路径解析、human 步骤策略、逐步状态汇总都在那边，
         # 复制一份迟早会和原端点漂移。
         result = await run_workflow_endpoint(name, {
             "params": plan.get("params") or {},
             "run_id": run_id,
-            "auto_approve": bool(body.get("auto_approve")),
-            "async": bool(body.get("async")),
+            "auto_approve": auto_approve,
+            "async": background,
+            "interactive_human": interactive_human,
         })
         if isinstance(result, dict):
             result.setdefault("confirmed_from", plan_id)

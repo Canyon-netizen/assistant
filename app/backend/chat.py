@@ -5613,11 +5613,13 @@ async def stream_chat_response(
             if payload.get("needs_confirmation") and _plan is not None \
                     and _plan.usable:
                 try:
-                    from workflows.compose import hold_plan
-                    pid = hold_plan(_plan)
                     import uuid
+                    from workflows.compose import hold_plan
+
+                    run_id = uuid.uuid4().hex
+                    pid = hold_plan(_plan, run_id=run_id)
                     payload["plan_id"] = pid
-                    payload["run_id"] = uuid.uuid4().hex
+                    payload["run_id"] = run_id
                     payload["name"] = _plan.template
                     payload["awaiting_confirm"] = True
                     workflow_refs.append({"run_id": payload["run_id"],
@@ -5635,7 +5637,9 @@ async def stream_chat_response(
                     yield _sse({
                         "type": "workflow_hold",
                         "plan_id": pid,
+                        "run_id": run_id,
                         "name": _plan.template,
+                        "items": payload["items"],
                         "reason": "参数需要你确认，确认后才会执行",
                     })
                     # ⚠ 必须告诉下游 LLM 发生了什么。
@@ -5667,7 +5671,8 @@ async def stream_chat_response(
                 except Exception as e:
                     # 需要确认却没能挂起时仍禁止执行，不能越过用户确认。
                     payload["awaiting_confirm"] = True
-                    payload["hold_error"] = "%s: %s" % (type(e).__name__, e)
+                    logger.warning("保存待确认工作流计划失败：%s", type(e).__name__)
+                    payload["hold_error"] = "无法保存待确认计划"
                     yield _sse({"type": "workflow_routing", **payload})
                     context_text += "\n工作流尚未执行：确认机制暂时不可用，请如实说明。"
                     message_for_llm = "说明工作流没有执行、确认机制不可用，不要编造结果。"

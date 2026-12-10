@@ -33,7 +33,9 @@ from __future__ import annotations
 
 import re
 import secrets
+from copy import deepcopy
 from dataclasses import dataclass, field
+from threading import Lock
 from typing import Any, Dict, List, Optional, Tuple
 
 from workflows.auto_route import (
@@ -382,6 +384,11 @@ PLAN_TTL_SECONDS = 600
 PLAN_MAX = 32
 
 _pending: "Dict[str, Dict[str, Any]]" = {}
+_pending_lock = Lock()
+
+
+class PlanRunConflict(ValueError):
+    """提供的运行 ID 与挂起时绑定的 ID 不一致。"""
 
 
 def _now() -> float:
@@ -389,22 +396,26 @@ def _now() -> float:
     return time.time()
 
 
-def hold_plan(plan_obj: Plan, *, max_age: int = PLAN_TTL_SECONDS
-              ) -> str:
-    """挂起一份计划，返回 plan_id（用户稍后凭它确认执行）。"""
-    _evict_expired(max_age=max_age)
-    if len(_pending) >= PLAN_MAX:
-        # 满了就丢最老的，而不是拒绝新计划：新的通常是用户正在看的那条
-        oldest = min(_pending.items(), key=lambda kv: kv[1]["at"])
-        _pending.pop(oldest[0], None)
-    pid = secrets.token_hex(16)
-    _pending[pid] = {
+def hold_plan(plan_obj: Plan, *, run_id: Optional[str] = None,
+              max_age: int = PLAN_TTL_SECONDS) -> str:
+    """保存待确认参数，并保留会话已经公布的运行 ID。"""
+    entry = {
         "at": _now(),
         "template": plan_obj.template,
-        "params": plan_obj.params(),
-        "items": [i.to_dict() for i in plan_obj.items],
+        "params": deepcopy(plan_obj.params()),
+        "items": deepcopy([i.to_dict() for i in plan_obj.items]),
         "template_exists": plan_obj.template_exists,
     }
+    if run_id is not None:
+        from workflows.history import validate_run_id
+        entry["run_id"] = validate_run_id(run_id)
+    pid = secrets.token_hex(16)
+    with _pending_lock:
+        _evict_expired(max_age=max_age)
+        if len(_pending) >= PLAN_MAX:
+            oldest = min(_pending, key=lambda key: _pending[key]["at"])
+            del _pending[oldest]
+        _pending[pid] = entry
     return pid
 
 
@@ -416,20 +427,24 @@ def _evict_expired(max_age: int = PLAN_TTL_SECONDS) -> int:
     return len(dead)
 
 
+def _live_plan(plan_id: str, max_age: int) -> Optional[Dict[str, Any]]:
+    """在持有 _pending_lock 时读取计划并清除已过期的记录。"""
+    plan = _pending.get(plan_id)
+    if plan is not None and _now() - plan["at"] > max_age:
+        del _pending[plan_id]
+        return None
+    return plan
+
+
 def peek_plan(plan_id: str, max_age: int = PLAN_TTL_SECONDS
               ) -> Optional[Dict[str, Any]]:
-    """看一眼挂起的计划（不过期、不弹出）。"""
-    v = _pending.get(plan_id)
-    if not v:
-        return None
-    if _now() - v["at"] > max_age:
-        _pending.pop(plan_id, None)
-        return None
-    return dict(v)
+    """返回仍有效的计划快照。"""
+    with _pending_lock:
+        return deepcopy(_live_plan(plan_id, max_age))
 
 
 def confirm_plan(plan_id: str, overrides: Optional[Dict[str, Any]] = None,
-                 max_age: int = PLAN_TTL_SECONDS
+                 max_age: int = PLAN_TTL_SECONDS, *, run_id: Optional[str] = None
                  ) -> Optional[Dict[str, Any]]:
     """确认执行：取出计划、合并用户改动、消费掉这条计划。
 
@@ -438,10 +453,14 @@ def confirm_plan(plan_id: str, overrides: Optional[Dict[str, Any]] = None,
     **消费即删除**：同一条消息不该能被确认两次 —— 重复执行一次检索 +
     一次长总结是真的花钱，而「点两下按钮」是极常见的误操作。
     """
-    v = peek_plan(plan_id, max_age=max_age)
-    if v is None:
-        return None
-    _pending.pop(plan_id, None)
+    with _pending_lock:
+        v = _live_plan(plan_id, max_age)
+        if v is None:
+            return None
+        bound_run_id = v.get("run_id")
+        if bound_run_id is not None and run_id is not None and run_id != bound_run_id:
+            raise PlanRunConflict("run_id 与待确认计划不一致")
+        del _pending[plan_id]
     params = dict(v["params"])
     if overrides:
         known = {i["key"] for i in v["items"]}
@@ -449,13 +468,19 @@ def confirm_plan(plan_id: str, overrides: Optional[Dict[str, Any]] = None,
             # 陌生键直接丢：模型/前端塞进来的多余键会一路传到 skill 才炸
             if k in known and val is not None and val != "":
                 params[k] = val
-    return {"template": v["template"], "params": params}
+    confirmed = {"template": v["template"], "params": params}
+    if bound_run_id is not None:
+        confirmed["run_id"] = bound_run_id
+    return confirmed
 
 
 def pending_count() -> int:
-    return len(_pending)
+    with _pending_lock:
+        _evict_expired()
+        return len(_pending)
 
 
 def clear_pending() -> None:
     """测试与手动清空用。"""
-    _pending.clear()
+    with _pending_lock:
+        _pending.clear()
