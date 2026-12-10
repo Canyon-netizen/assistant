@@ -1098,6 +1098,17 @@ class AnthropicClient:
         """实际请求的 URL（探测与报错都用它）。"""
         return f"{self.base_url}/v1/messages"
 
+    def _thinking_fields(self, thinking: Optional[bool]) -> Dict[str, Any]:
+        if thinking is None:
+            return {}
+        endpoint = urlsplit(self.base_url)
+        # MiniMax 的 Flash 和 M4 按服务端策略固定启用思考。
+        if (thinking is False and endpoint.path == "/anthropic"
+                and endpoint.hostname in {"api.minimaxi.com", "api.minimax.cn", "api.minimax.io"}
+                and self.model.casefold() in {"minimax-m3.1-flash", "minimax-m4"}):
+            return {}
+        return {"thinking": {"type": "adaptive" if thinking else "disabled"}}
+
     def chat(self, system: str, user: str, temperature: float = 0.0) -> str:
         """调 {base}/v1/messages，返回第一个文本块的内容（保持旧契约）。"""
         return self.chat_full(system, user, temperature)["text"]
@@ -1138,8 +1149,7 @@ class AnthropicClient:
             payload["system"] = system  # 顶层参数，空串就别发
         if temperature is not None:
             payload["temperature"] = temperature
-        if thinking is not None:
-            payload["thinking"] = {"type": "adaptive" if thinking else "disabled"}
+        payload.update(self._thinking_fields(thinking))
         if reasoning_effort:
             # 与 OpenAI 兼容端点同名字段，原样下发 MiniMax 的 6 档强度。
             payload["reasoning_effort"] = reasoning_effort
@@ -1189,8 +1199,7 @@ class AnthropicClient:
         if system:
             payload["system"] = [{"type": "text", "text": system,
                                   "cache_control": {"type": "ephemeral"}}]
-        if thinking is not None:
-            payload["thinking"] = {"type": "adaptive" if thinking else "disabled"}
+        payload.update(self._thinking_fields(thinking))
         if thinking is True and reasoning_budget_tokens is not None:
             from core.reasoning_budget import validate_budget
             budget = validate_budget(reasoning_budget_tokens, mt, require_total=True)
