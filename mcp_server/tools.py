@@ -139,9 +139,51 @@ def _hit(conn, state_conn, hit, detail="concise") -> dict:
             "score": hit["score"], "user_state": state_store.user_state_of(state_conn, [paper_id])[paper_id]}
 
 
+def _scoped_search(conn, retriever, query, paper_ids, use_vector):
+    if not isinstance(paper_ids, list) or not 1 <= len(paper_ids) <= 50:
+        raise ToolError("paper_ids 必须包含 1–50 个论文 ID")
+    requested = list(dict.fromkeys(_text(paper_id, "paper_ids") for paper_id in paper_ids))
+    if any(len(paper_id) > 300 for paper_id in requested):
+        raise ToolError("paper_ids 中的论文 ID 最多 300 字符")
+    marks = ", ".join("?" for _ in requested)
+    available = {row[0] for row in conn.execute(
+        f"SELECT id FROM papers WHERE id IN ({marks})", requested)}
+    eligible = [paper_id for paper_id in requested if paper_id in available]
+
+    matches = {}
+    if eligible:
+        hits = retriever.retrieve(query, top_k=len(eligible), use_vector=use_vector,
+                                  max_per_paper=1, paper_scope=eligible)
+        for hit in hits:
+            if hit["paper_id"] in available:
+                matches.setdefault(hit["paper_id"], hit)
+    opening = {}
+    for paper_id in eligible:
+        if paper_id not in matches:
+            fallback = retriever.paper_overview(paper_id, top_k=1)
+            if fallback and fallback[0]["paper_id"] == paper_id:
+                opening[paper_id] = fallback[0]
+
+    papers = []
+    for paper_id in requested:
+        if paper_id not in available:
+            status = "missing"
+        elif paper_id in matches:
+            status = "matched"
+        elif paper_id in opening:
+            status = "opening_excerpt"
+        else:
+            status = "no_excerpt"
+        papers.append({"paper_id": paper_id, "status": status})
+
+    ranked = [dict(hit, evidence_kind="query_match") for hit in matches.values()]
+    ranked.extend(dict(hit, evidence_kind="opening_excerpt") for hit in opening.values())
+    return ranked, {"papers": papers}
+
+
 def papers_search(conn, state_conn, retriever, query: str, k: int = 10,
                   cursor: int = 0, detail: str = "concise", *, run_id: str,
-                  use_vector: bool = False) -> dict[str, Any]:
+                  use_vector: bool = False, paper_ids: list[str] | None = None) -> dict[str, Any]:
     """找论文，同时记下本页检索交互日志。"""
     query = _text(query, "query")
     _page(k, cursor)
@@ -149,15 +191,27 @@ def papers_search(conn, state_conn, retriever, query: str, k: int = 10,
         raise ToolError(f"最多只能翻到第 {TOP_K_MAX} 条：请缩小 cursor 或 k")
     if detail not in ("concise", "full"):
         raise ToolError("detail 必须是 concise 或 full：请选择摘要片段或完整命中块")
-    hits = retriever.retrieve(query, top_k=cursor + k, use_vector=use_vector, max_per_paper=1)
-    items = [_hit(conn, state_conn, hit, detail) for hit in hits[cursor:cursor + k]]
+    scope = None
+    if paper_ids is None:
+        hits = retriever.retrieve(query, top_k=cursor + k, use_vector=use_vector, max_per_paper=1)
+    else:
+        hits, scope = _scoped_search(conn, retriever, query, paper_ids, use_vector)
+    items = []
+    for hit in hits[cursor:cursor + k]:
+        item = _hit(conn, state_conn, hit, detail)
+        if scope is not None:
+            item["evidence_kind"] = hit["evidence_kind"]
+        items.append(item)
     with conn:
         row = conn.execute(
             "INSERT INTO retrieval_log (query,result_ids,session_id) VALUES (?,?,?)",
             (query, json.dumps([item["paper_id"] for item in items]), run_id))
-    # 设计限定只取 cursor+k 条；满页表示可以继续探查，末页可能再得到一个空页。
+    # Unscoped search only fetches through this page. Scoped search knows the complete result set.
+    has_more = len(items) == k if scope is None else cursor + k < len(hits)
     result = {"items": items, "search_id": row.lastrowid,
-              "next_cursor": cursor + k if len(items) == k else None, "untrusted_text": True}
+              "next_cursor": cursor + k if has_more else None, "untrusted_text": True}
+    if scope is not None:
+        result["scope"] = scope
     # The retriever attaches the same query-level counts to every hit.
     first_hit = hits[0] if hits else {}
     dropped_refs = first_hit.get("dropped_refs", 0)

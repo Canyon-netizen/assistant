@@ -4,7 +4,7 @@ import { apply as applyMenus, inject as injectMenus } from '@deepseek-ai/dsh-cli
 
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { cleanup, fireEvent, render, within } from '@testing-library/react'
 import type { ISession } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
@@ -170,6 +170,38 @@ describe('keyed toolview hole through the real machinery', () => {
     // mystery: no registration under that key → render-site fallback.
     expect(view.getByText('Tool call')).toBeTruthy()
     await b.runtime.dispose()
+  })
+
+  it('shows scoped Nexus search as an ordinary result with explicit missing and opening-excerpt details', async () => {
+    const output = JSON.stringify({ scope: { papers: [
+      { paper_id: '2610.00101v1', status: 'matched' },
+      { paper_id: '2610.00102v1', status: 'opening_excerpt' },
+      { paper_id: '2610.00103v9', status: 'missing' },
+      { paper_id: '2610.00104v1', status: 'no_excerpt' },
+    ] } })
+    const tool = 'mcp__nexus_research__papers_search'
+    const b = await bench([
+      toolResult(3, 'scoped-search', tool, '{}', { content: [{ type: 'text', text: output }] }),
+      toolResult(4, 'unscoped-search', tool, '{}', { content: [{ type: 'text', text: '{"items":[]}' }] }),
+      toolResult(5, 'other-provider', 'mcp__another__papers_search', '{}', { content: [{ type: 'text', text: output }] }),
+    ])
+    try {
+      const view = b.runtime.renderRoot()
+      expect(view.getByText('Paper search')).toBeTruthy()
+      expect(view.getByText('Selected 4 papers · Matched 1 · Missing 1')).toBeTruthy()
+      expect(view.getAllByText('Tool call')).toHaveLength(2)
+      const row = view.container.querySelector('[data-tool="' + tool + '"]')
+      expect(row).not.toBeNull()
+      if (row) {
+        expect(row.getAttribute('data-state')).toBe('ok')
+        fireEvent.click(within(row as HTMLElement).getByRole('button', { expanded: false }))
+      }
+      expect(view.getByText(/Opening excerpts for 2610.00102v1/)).toBeTruthy()
+      expect(view.getByText(/Missing from the library 2610.00103v9/)).toBeTruthy()
+      expect(view.getByText(/No matching passage or opening excerpt for 2610.00104v1/)).toBeTruthy()
+    } finally {
+      await b.runtime.dispose()
+    }
   })
 
   it.each([

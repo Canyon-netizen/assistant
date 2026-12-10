@@ -45,6 +45,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import sqlite3
 import sys
 from pathlib import Path
@@ -522,25 +523,27 @@ def test_投递门里必须真的有这两个字段():
         assert f in fields, "投递门里没有 %s" % f
 
 
-# ── ⑥ 前端：横幅必须真的渲染，且不能染成告警色 ──────────────────
+def test_真实流式响应区分范围命中缺失和补用开篇(e2e_db, monkeypatch):
+    from fastapi.testclient import TestClient
 
-def test_前端有这两个状态的横幅():
-    js = (ROOT / "app" / "frontend" / "js" / "chat.js").read_text("utf-8")
-    assert "payload.scope_papers" in js, "没有多篇横幅 —— 用户不知道范围被改了"
-    assert "payload.scope_papers_unknown" in js, "没有「库里没有这个 id」的横幅"
+    from app.backend import chat
+    from app.backend.server import app
 
+    monkeypatch.setattr(chat, "_papers_db_path", lambda: e2e_db)
+    unknown = "9999.99999"
+    with TestClient(app) as client:
+        response = client.post("/api/chat/stream", json={
+            "message": f"对比 {A}、{T_ID} 和 {unknown} 的实验设置",
+            "web_search": False,
+        })
 
-def test_多篇横幅不进告警色():
-    js = (ROOT / "app" / "frontend" / "js" / "chat.js").read_text("utf-8")
-    line = next(l for l in js.splitlines()
-                if "const broken = (st === 'no_db'" in l)
-    assert "scope_papers" not in line, (
-        "多篇作用域被算进 broken（告警色）—— "
-        "库里一切正常，范围是按用户点的 id 收窄的")
-
-
-def test_没命中的那篇必须说清给的是开篇():
-    js = (ROOT / "app" / "frontend" / "js" / "chat.js").read_text("utf-8")
-    assert "scope_papers_padded" in js, (
-        "只说「这一篇没找到」而不说给的是它的开篇 ⇒ "
-        "用户会以为看到的就是那一篇的内容")
+    assert response.status_code == 200
+    events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: {")]
+    (notice,) = [event for event in events if event.get("type") == "local_search_status"]
+    assert notice["state"] == "ok"
+    assert notice["scope_papers"] == [A, T_ID]
+    assert notice["scope_papers_hit"] == [A]
+    assert notice["scope_papers_missed"] == [T_ID]
+    assert notice["scope_papers_padded"] == [T_ID]
+    assert notice["scope_papers_unknown"] == [unknown]
+    assert f"补用了 {T_ID} 的开篇" in notice["reason"]

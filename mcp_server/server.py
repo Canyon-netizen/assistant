@@ -118,12 +118,15 @@ class Service:
                 print(f"运行台账写入失败（{name}）：{detail}；工具结果仍按原结果返回", file=sys.stderr)
 
     def papers_search(self, query: str, k: int = 10, cursor: int = 0,
-                      detail: str = "concise") -> dict[str, Any]:
+                      detail: str = "concise", paper_ids: list[str] | None = None) -> dict[str, Any]:
         """按主题找论文，返回命中原因、用户状态和 search_id。
 
+        用户指定论文时，把原样的论文 ID 放入 paper_ids（1–50 篇），query 只填检索主题。
+        scope.papers 给出每篇论文的状态。opening_excerpt 是论文开篇，不是问题命中；
+        missing 是库里没有该 ID，no_excerpt 是存在但没有命中或可用开篇。
         有候选被剔除时，filtered_chunks 给出参考文献段与纯引文块的数量。
         """
-        return self._call("papers_search", query=query, k=k, cursor=cursor, detail=detail)
+        return self._call("papers_search", query=query, k=k, cursor=cursor, detail=detail, paper_ids=paper_ids)
 
     def papers_get(self, paper_id: str, part: str = "meta", cursor: int = 0,
                    k: int = 5, section: str | None = None, exact_section: bool = False) -> dict[str, Any]:

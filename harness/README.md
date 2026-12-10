@@ -6,6 +6,8 @@ In **Papers & Alerts → Paper Library**, choose **Research rank** to order the 
 
 In the project paper shelf, select a section in indexed text and use **Read section in Agent** to open a session for that chapter. Whole-paper reading and chapter reading keep separate conversation histories.
 
+For a search limited to specific papers, pass their exact library IDs to the Agent’s `papers_search` tool as `paper_ids`. The search result distinguishes matched passages, opening excerpts and unavailable papers.
+
 ---
 
 # DeepSeek Harness
