@@ -55,7 +55,7 @@ Surface order is authoritative; replacement nodes can have higher durable seqs t
 
 ## `ContextPressureProjection`
 
-`ctx.tokenMeter.contextPressure(session)` synchronously reads the latest logged `pressureTokens` and `contextWindow`; the client projection also derives `projectedTokens` from surface changes. These display values do not price a new request; use `measure()` for request pricing.
+`ctx.tokenMeter.contextPressure(session)` reads the latest recorded prompt size and effective window. The client also derives `projectedTokens` from surface changes. Codex CLI supplies capacity with its usage sample, and older Codex records leave it unknown. Use `measure()` to price a new request.
 
 Source: [`packages/llm/token-meter/src/projection.ts`](../../packages/llm/token-meter/src/projection.ts)
 
@@ -63,12 +63,9 @@ Source: [`packages/llm/token-meter/src/projection.ts`](../../packages/llm/token-
 /**
  * Approximate context occupancy for a status display.
  *
- * The fields, when present, are deliberately NOT one atomic request
- * observation: each is a last-wins record of a different moment. Switching
- * models can therefore pair a fresh capacity with the previous route's
- * pressure until the next request reports usage. This is an intentional trade
- * — the value is a user-facing reference, not a billing or gating input. See
- * the token-meter README for the full rationale.
+ * Adapters can report context and effective capacity together. For adapters
+ * with static capacity, the latest route and usage records supply the fields
+ * independently. This value is a user-facing reference.
  */
 interface ContextPressureProjection {
   /**
@@ -86,7 +83,7 @@ interface ContextPressureProjection {
    * of its own. Absent until a provider reports usage.
    */
   projectedTokens?: number
-  /** Newest recorded route capacity; absent when no adapter advertised one. */
+  /** Effective provider capacity when reported, or the advertised route capacity. */
   contextWindow?: number
 }
 ```
