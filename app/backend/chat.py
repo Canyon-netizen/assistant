@@ -999,18 +999,13 @@ def _degraded_action() -> str:
     """
     try:
         from app.backend.config import config
-        from app.backend.llm_runtime import LLMTarget
+        from app.backend.llm_runtime import LLMTarget, model_service_recovery_hint
         target = LLMTarget.from_settings(config.llm)
-        label = f"当前配置：{target.provider} · {target.model or '未选择模型'}。"
-        if target.provider == 'ollama':
-            action = (f"检查本地模型服务 {target.public_base_url} 是否在运行、"
-                      "所选模型是否已经下载；自定义地址须与服务的实际端口一致。")
-        else:
-            action = "检查设置 → LLM 中此服务的地址、凭证和模型名；服务端错误可稍后重试。"
+        action = model_service_recovery_hint(target.provider, target.public_base_url)
+        hint = f"当前配置：{target.provider} · {target.model or '未选择模型'}。\n{action}"
     except Exception:
-        label, action = '', '暂时读不到模型配置，请打开设置 → LLM 查看。'
-    return (f"{label}\n{action}\n"
-            "可在设置 → LLM 点击「测试当前填写」验证；本地资料与不依赖模型的操作仍可使用。")
+        hint = "暂时读不到模型配置，请核对当前使用的模型服务。"
+    return f"{hint}\n本地资料与不依赖模型的操作仍可使用。"
 
 
 def _degraded_hint() -> str:

@@ -98,18 +98,8 @@ def _ollama_check(st) -> Dict[str, Any]:
     }
 
 
-# 建议文案集中放在这里，便于判据按**性质**（而不是措辞）检查。
-#
-# ⚠ 2026-10-04 改过一次措辞：第一版写的是「点『重新探测』」——
-#   **全仓根本没有这个控件**（`grep -rn 重新探测 app/frontend/` 只命中一句
-#   代码注释），而且 monitor 面板**打开时每 2 秒自动重试**
-#   （`monitor-panel.js:51` 的 `_mpTimer`）。所以那句话既把人指到不存在的
-#   按钮，又暗示了一个**根本不需要**的动作 ——
-#   「把人指到不存在的命令/控件」正是本项目反复治的那族缺陷，
-#   这次是我自己新造的。
-#   判据：`test_探测面板的补救文案不许指向不存在的控件`。
-_SUGGEST_CLEANUP = " 清出空间后重新打开本面板即可复查（打开时会自动重测）。"
-_SUGGEST_PATH = " 改完权限后重新打开本面板即可复查（打开时会自动重测）。"
+_SUGGEST_CLEANUP = " 清出空间后重新检查。"
+_SUGGEST_PATH = " 调整权限后重新检查。"
 
 
 def _friendly_check_error(check: str, e: BaseException) -> str:
@@ -164,12 +154,9 @@ def _friendly_check_error(check: str, e: BaseException) -> str:
                     "或把它挪到当前账户可读的位置。" + _SUGGEST_PATH)
         return "读不到磁盘剩余空间（%s）—— 路径不可访问或不是挂载点。" % name
     if check == "ollama":
-        return "查不到 Ollama 状态（%s）。可先在设置里确认服务地址。" % name
+        return "查不到 Ollama 状态（%s）。确认服务已启动，并核对 Ollama 服务地址。" % name
     if check == "llm":
-        # ⚠ 这一支的补救文案会同时出现在 **monitor 面板**与**设置面板**
-        #   （`llm.py` 的云端探测也走这里），所以只能写两边都成立的动作。
-        #   设置面板里真实存在的按钮是「测试当前填写」（`settings.js:940`）。
-        return "读不到模型服务状态（%s）。可在设置里点「测试当前填写」再试一次。" % name
+        return "读不到模型服务状态（%s）。核对服务地址、访问凭证和网络连接后重试。" % name
     return "检查 %s 时出错（%s）" % (check, name)
 
 

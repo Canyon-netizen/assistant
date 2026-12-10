@@ -223,6 +223,7 @@ class HealthChecker:
         """
         try:
             from app.backend.chat import llm_status
+            from app.backend.llm_runtime import model_service_recovery_hint
             st = llm_status()
         except Exception as e:      # noqa: BLE001
             return {
@@ -241,7 +242,7 @@ class HealthChecker:
             return {
                 "name": "LLM 服务", "status": "error",
                 "message": "未配置可用模型（%s）" % (st.get("reason") or "原因未给出"),
-                "suggestion": "设置 → LLM 里补齐 Base URL / API Key / 模型名",
+                "suggestion": model_service_recovery_hint(provider),
             }
         reachable = st.get("reachable")
         if reachable is True:
@@ -256,8 +257,7 @@ class HealthChecker:
                 "message": "配置是 %s · %s，最近生成未通过：%s" % (
                     provider, model, st.get("reason") or "原因未给出"),
                 "provider": provider, "model": model,
-                "suggestion": "检查 Base URL / API Key / 网络；"
-                              "或换一个可达的端点",
+                "suggestion": model_service_recovery_hint(provider),
             }
         # reachable is None：探测缓存还没有新鲜结果
         return {
