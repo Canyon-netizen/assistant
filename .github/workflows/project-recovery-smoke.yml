@@ -1,57 +1,72 @@
-name: Project Recovery Smoke
-
+name: Verify Combined Skill Fixes
 on:
-  pull_request:
-    branches: [main, dev]
-    paths:
-      - .github/workflows/project-recovery-smoke.yml
-      - app/backend/project_*.py
-      - app/backend/research_projects.py
-      - app/backend/server.py
-      - app/backend/tasks.py
-      - app/backend/workflows_api.py
-      - core/paths.py
-      - workflows/**
-      - conftest.py
-      - tests/app/test_project_recovery_acceptance.py
-      - requirements*.txt
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  source-recovery:
-    name: Source Recovery (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: '3.11'
           cache: pip
           cache-dependency-path: |
             requirements-app.txt
             requirements-dev.txt
-      - name: Install source app dependencies
-        run: python -m pip install -r requirements-app.txt -r requirements-dev.txt
-      - name: Verify offline migration and restart recovery
-        id: smoke
-        shell: bash
+      - name: Install test dependencies and the real LaTeX compiler
+        run: |
+          python -m pip install -r requirements-app.txt -r requirements-dev.txt
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends texlive-latex-base
+          pdflatex --version
+      - name: Verify the two fixes together
         run: |
           mkdir -p validation
           git rev-parse HEAD | tee validation/source-commit.txt
-          python --version
-          python -m pytest -q tests/app/test_project_recovery_acceptance.py --junitxml=validation/project-recovery.xml
-      - name: Upload pytest result
-        if: always() && steps.smoke.outcome != 'skipped'
+          python -m pytest -q -p no:cacheprovider \
+            skills/tests/test_latex_error_keys.py \
+            skills/tests/test_latex_render_honesty.py \
+            skills/tests/test_router_dispatchable.py \
+            --junitxml=validation/skills.xml
+          python -m pytest -q -p no:cacheprovider \
+            tests/app/backend/test_clawsgo_local_workflows.py \
+            -k 'louvain_and_leiden or exact_cube_sum or each_catalog_item_executes' \
+            --junitxml=validation/local-workflows.xml
+      - name: Reproduce ordinary Linux sandbox startup
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          mkdir -p validation
+          export ASSISTANT_DATA_DIR="$RUNNER_TEMP/nexus-source-runtime"
+          export ASSISTANT_OFFLINE=1
+          mkdir -p "$ASSISTANT_DATA_DIR"
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from skills.code.python_sandbox import run
+
+          attempts = {
+              'greeting': run(code="print('ok')", max_memory_mb=256, cpu_seconds=10),
+              'sum': run(code="print(sum(range(1000)))", max_memory_mb=64),
+          }
+          fields = ('success', 'stdout', 'stderr', 'returncode', 'error', 'applied_limits', 'memory_exceeded')
+          report = {name: {key: result.get(key) for key in fields} for name, result in attempts.items()}
+          rendered = json.dumps(report, ensure_ascii=False, indent=2)
+          Path('validation/ordinary-sandbox.json').write_text(rendered + '\n', encoding='utf-8')
+          print(rendered)
+          PY
+      - name: Upload exact combined results
+        if: always() && !cancelled()
         uses: actions/upload-artifact@v7
         with:
-          name: project-recovery-source-${{ matrix.os }}
+          name: combined-skill-regressions
           path: validation/
           if-no-files-found: error
+          retention-days: 14

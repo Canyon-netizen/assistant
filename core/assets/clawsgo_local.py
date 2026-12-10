@@ -390,11 +390,19 @@ def register_workflows(registry):
         if missing_dependencies(item):
             continue
         parameters = signature(item.run).parameters
+        inputs = {
+            field["key"]: {
+                "type": "integer" if field["type"] == "number" else "string",
+                "required": parameters[field["key"]].default is Parameter.empty,
+                "description": field["label"],
+            }
+            for field in item.fields
+        }
         registry.register(item.name, item.run, {
             "description": item.description, "title": item.title, "reference": item.reference,
-            "inputs": {field["key"]: {"type": "integer" if field["type"] == "number" else "string",
-                                      "required": parameters[field["key"]].default is Parameter.empty,
-                                      "description": field["label"]} for field in item.fields},
+            "inputs": inputs,
+            "required_params": sorted(name for name, spec in inputs.items() if spec["required"]),
+            "required_params_source": "signature",
         })
         count += 1
     return count
