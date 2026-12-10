@@ -96,6 +96,42 @@ it('shows each paper vector state without warning for references skipped by poli
   }
 })
 
+it.each([
+  [{ status: 'never_scanned', alerts: [] }, 'Daily paper scanning has not run yet.'],
+  [{ status: 'error', alerts: [] }, 'Could not load paper alerts. Refresh to try again.'],
+  [{ status: 'degraded', scan_status: 'paused', alerts: [] }, 'All paper subscriptions are paused.'],
+  [{ status: 'degraded', scan_status: 'no_subscription', alerts: [] }, 'No paper subscriptions are configured.'],
+  [{ status: 'degraded', scan_status: 'stopped', alerts: [{ id: 'retained', title: 'A retained result' }] },
+    'The last paper scan was stopped.'],
+  [{ status: 'degraded', alerts: [] }, 'The last paper scan did not complete.'],
+  [{ status: 'ok', partial: true, alerts: [{ id: 'partial-hit', title: 'A real partial result' }] },
+    'Some search or analysis steps did not complete.'],
+  [{ status: 'unrecognized', alerts: [] }, 'The paper alert status is unrecognized. Refresh to try again.'],
+])('keeps a non-success alert state visible and refreshable (%j)', async (firstResponse, notice) => {
+  let recovered = false
+  const fetcher = async (input: string | URL) => {
+    const url = String(input)
+    if (url === 'nexus/status') return statusResponse()
+    if (url === 'nexus/api/proactive/paper-alerts') {
+      return Response.json(recovered ? { status: 'ok', alerts: [] } : firstResponse)
+    }
+    if (url === 'nexus/api/papers/stats') return Response.json({ status: 'ok', papers: 0, chunks: 0 })
+    return Response.json({ papers: [], today_todos: [], jobs: [] })
+  }
+  const view = render(<NexusWorkbenchPage fetcher={fetcher} onStartChat={vi.fn()} t={t as never} />)
+  const nav = within(view.getByRole('navigation', { name: t('title') }))
+  fireEvent.click(nav.getByRole('button', { name: t('tab.papers') }))
+  fireEvent.click(view.getByRole('button', { name: t('papers.sub.alerts') }))
+  await view.findByText(notice)
+  for (const alert of firstResponse.alerts) await view.findByText(alert.title)
+  expect(view.queryByText('No new papers in the last scan.')).toBeNull()
+
+  recovered = true
+  fireEvent.click(view.getByRole('button', { name: t('papers.alertsRefresh') }))
+  await view.findByText('No new papers in the last scan.')
+  expect(view.queryByText(notice)).toBeNull()
+})
+
 it('collects the open paper into a chosen project and refreshes a previously opened shelf', async () => {
   const project = { id: 'a'.repeat(32), title: 'Evidence review', status: 'active', revision: 3 }
   const paper = { id: 'research-1', title: 'Indexed evidence', abstract: 'Evidence excerpt.' }

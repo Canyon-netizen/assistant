@@ -187,6 +187,8 @@ export interface NexusPaperAlertItem {
 
 export interface NexusPaperAlertsResponse {
   readonly status: string
+  readonly scan_status?: string
+  readonly partial?: boolean
   readonly reason?: string
   readonly alerts: readonly NexusPaperAlertItem[]
 }
