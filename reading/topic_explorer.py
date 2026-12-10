@@ -365,6 +365,6 @@ def render_markdown(report):
                 label = "同任务线索" if item["scope"] == "direct" else "相邻领域线索"
                 if index in pilot_evidence:
                     label += " · 预实验依据"
-                lines.extend(("", label,
-                              plain(item["observation"]), "", "> " + plain(item["quote"]).replace("\n", "\n> ")))
+                lines.extend(("", label, "", "> " + plain(item["quote"]).replace("\n", "\n> "), "",
+                              "**模型解读（待核对）** " + plain(item["observation"])))
     return "\n".join(lines).rstrip() + "\n"

@@ -320,6 +320,8 @@ def test_topic_experiment_requires_grounded_same_task_evidence(
         assert report["experiment"] == dict(experiment, supporting_findings=[1])
         export = client.get(f'{TOPIC_HISTORY}/{report["exploration_id"]}/export')
         assert export.status_code == 200 and "预实验依据" in export.text
+        assert "> We test adaptive graph retrieval." in export.text
+        assert "**模型解读（待核对）** The authors tested adaptive graph retrieval." in export.text
     else:
         assert report["experiment"] is None
     if analysis == "complete":

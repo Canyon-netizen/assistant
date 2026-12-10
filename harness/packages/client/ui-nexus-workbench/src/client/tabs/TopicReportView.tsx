@@ -189,10 +189,11 @@ export function TopicReportView({ report, initialDirectionIndex, locked, fetcher
           <span className={css.meta}>{[paper.year, ...paper.sources].filter(Boolean).join(' · ')}</span>
           {report.findings.filter(item => item.evidence_id === paper.evidence_id).map(item => (
             <div key={item.quote}>
-              <p><strong>{t(`topic.${item.scope}`)}</strong> {item.observation}</p>
+              <p><strong>{t(`topic.${item.scope}`)}</strong></p>
               <blockquote>{item.quote}</blockquote>
               <span className={css.meta}>{t(`topic.${item.excerpt_type}`)} {item.section}</span>
               {pilotEvidence.has(item) && <span className={css.meta}>{t('topic.pilotEvidence')}</span>}
+              <p><strong>{t('topic.modelInterpretation')}</strong> {item.observation}</p>
             </div>
           ))}
           {report.findings.every(item => item.evidence_id !== paper.evidence_id) && paper.abstract && <p>{paper.abstract}</p>}
