@@ -227,16 +227,19 @@ def test_idea_job_failure_sanitizes_error_without_saving_report(client, monkeypa
 
 
 @pytest.mark.parametrize(
-    ("scope", "quote", "evidence_ids", "expected", "analysis"),
+    ("scope", "quote", "evidence_ids", "direction_count", "expected", "analysis"),
     [
-        ("direct", "We test adaptive graph retrieval.", ["P1"], "pilot", "complete"),
-        ("adjacent", "We test adaptive graph retrieval.", ["P1"], "survey", "complete"),
-        ("direct", "Testing showed that adaptive graph retrieval always wins.", ["P1"], "survey", "unverified"),
-        ("direct", "We test adaptive graph retrieval.", ["P1", "P99"], "survey", "complete"),
+        ("direct", "We test adaptive graph retrieval.", ["P1"], 2, "pilot", "complete"),
+        ("adjacent", "We test adaptive graph retrieval.", ["P1"], 2, "survey", "complete"),
+        ("direct", "Testing showed that adaptive graph retrieval always wins.", ["P1"], 2, "survey", "unverified"),
+        ("direct", "We test adaptive graph retrieval.", ["P1", "P99"], 2, "survey", "complete"),
+        ("adjacent", "We test adaptive graph retrieval.", ["P1"], 1, "survey", "complete"),
+        ("direct", "We test adaptive graph retrieval.", ["P1"], 1, "survey", "complete"),
+        ("direct", "We test adaptive graph retrieval.", ["P1"], 0, "survey", "unverified"),
     ],
 )
 def test_topic_experiment_requires_grounded_same_task_evidence(
-        client, monkeypatch, scope, quote, evidence_ids, expected, analysis):
+        client, monkeypatch, scope, quote, evidence_ids, direction_count, expected, analysis):
     queries = ["adaptive graph retrieval", "adaptive graph retrieval datasets", "adaptive graph retrieval failures"]
     experiment = {
         "data_and_split": "Check a public graph retrieval dataset and freeze a held-out graph split.",
@@ -259,7 +262,7 @@ def test_topic_experiment_requires_grounded_same_task_evidence(
     synthesis = {
         "findings": [{"evidence_id": "P1", "quote": quote, "scope": scope,
                       "observation": "The authors tested adaptive graph retrieval."}],
-        "directions": [direction, dict(direction, question="When does sparse routing lose recall?", evidence_ids=[])],
+        "directions": [direction, dict(direction, question="When does sparse routing lose recall?", evidence_ids=[])][:direction_count],
         "gaps": ["Check whether the data and exact train/test splits are published."],
         "experiment": experiment,
     }
@@ -276,6 +279,7 @@ def test_topic_experiment_requires_grounded_same_task_evidence(
     if analysis == "complete":
         finding, = report["findings"]
         assert finding["quote"] == "We test adaptive graph retrieval."
+        assert len(report["directions"]) == direction_count
         assert report["directions"][0]["evidence_ids"] == ["P1"]
     else:
         assert not report["findings"] and not report["directions"]

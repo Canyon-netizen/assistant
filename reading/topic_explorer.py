@@ -78,7 +78,7 @@ class _Experiment(BaseModel):
 class _Synthesis(BaseModel):
     findings: list[_Finding] = Field(min_length=1, max_length=5)
     gaps: list[_Text] = Field(min_length=1, max_length=4)
-    directions: list[_Direction] = Field(min_length=2, max_length=3)
+    directions: list[_Direction] = Field(min_length=1, max_length=3)
 
 
 def _complete_queries(queries):
@@ -153,7 +153,8 @@ def _synthesize(caller, topic, constraints, queries, evidence, *, context=None, 
     if not verified:
         raise ValueError("未能在摘要或正文摘录中核对引文")
     directions = [item.model_dump() for item in synthesis.directions]
-    if len({" ".join(item.question.casefold().split()) for item in synthesis.directions}) < 2:
+    questions = {" ".join(item.question.casefold().split()) for item in synthesis.directions}
+    if len(directions) > 1 and len(questions) < 2:
         raise ValueError("至少需要两个不同的研究问题")
     focus = (context or {}).get("focus_question")
     if focus and " ".join(directions[0]["question"].split()) != " ".join(focus.split()):
@@ -162,7 +163,8 @@ def _synthesize(caller, topic, constraints, queries, evidence, *, context=None, 
     for direction in directions:
         direction["evidence_ids"] = list(dict.fromkeys(key for key in direction["evidence_ids"] if key in verified))
     experiment = None
-    if first_direction_ids <= verified and first_direction_ids & direct and raw.get("experiment") is not None:
+    if (len(questions) > 1 and first_direction_ids <= verified and first_direction_ids & direct
+            and raw.get("experiment") is not None):
         try:
             draft = _Experiment.model_validate(raw["experiment"])
             decisions = {draft.advance.casefold(), draft.stop.casefold(), draft.inconclusive.casefold()}
