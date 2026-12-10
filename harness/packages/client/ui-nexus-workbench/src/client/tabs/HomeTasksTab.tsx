@@ -25,13 +25,15 @@ import css from '../NexusWorkbenchPage.module.css'
 
 export interface HomeTasksTabProps {
   readonly fetcher: Fetcher
+  readonly onOpenProject?: (projectId: string, taskId: string) => void
   readonly t: PropsLocale<'nexus.workbench'>['t']
 }
 
-export function HomeTasksTab({ fetcher, t }: HomeTasksTabProps) {
+export function HomeTasksTab({ fetcher, onOpenProject, t }: HomeTasksTabProps) {
   const [todos, setTodos] = useState<readonly NexusDailyTodoItem[]>([])
   const [recs, setRecs] = useState<readonly NexusDailyTodoRecommendation[]>([])
   const [briefing, setBriefing] = useState<string | null>(null)
+  const [projectLinksAvailable, setProjectLinksAvailable] = useState(true)
   const [todoTitle, setTodoTitle] = useState('')
   const [todoDue, setTodoDue] = useState('18:00')
   const [briefingBusy, setBriefingBusy] = useState(false)
@@ -52,7 +54,9 @@ export function HomeTasksTab({ fetcher, t }: HomeTasksTabProps) {
     if (todosRes.status === 'fulfilled') {
       setTodos(todosRes.value.today_todos ?? [])
       setRecs(todosRes.value.pending_recommendations ?? todosRes.value.recommendations ?? [])
-      setBriefing(todosRes.value.latest_briefing ?? null)
+      const latest = todosRes.value.latest_briefing
+      setBriefing(typeof latest === 'string' ? latest : latest?.markdown ?? null)
+      setProjectLinksAvailable(todosRes.value.project_links_available !== false)
     }
     if (schedRes.status === 'fulfilled') {
       setJobs(schedRes.value.jobs ?? [])
@@ -143,11 +147,25 @@ export function HomeTasksTab({ fetcher, t }: HomeTasksTabProps) {
           ? !sources.loading && sources.todos && <span className={css.meta}>{t('home.todosEmpty')}</span>
           : todos.map((item, idx) => (
             <div key={item.id ?? `${item.title}-${idx}`} className={css.badgeRow}>
-              <span className={css.toolTag}>{item.due_time || 'TODAY'}</span>
+              <span className={css.toolTag}>{item.due_display_local || item.due_time || t('home.today')}</span>
               <span>{item.title}</span>
-              {item.status && <span className={css.meta}>({item.status})</span>}
+              {item.task_status && <span className={css.meta}>{t(`projectTasks.state.${item.task_status}`)}</span>}
+              {!item.task_status && item.status && <span className={css.meta}>{item.status}</span>}
+              {item.status === 'overdue' && item.task_status && <span className={css.meta}>{t('home.overdue')}</span>}
+              {item.mobile_reminder && <span className={css.meta}>
+                {t(`home.mobileReminder.${item.mobile_reminder.state}`)} · {t(`home.mobileReminder.${item.mobile_reminder.stage}`)}
+                {' · '}{new Date((item.mobile_reminder.finished_at ?? item.mobile_reminder.started_at) * 1000).toLocaleString()}
+              </span>}
+              {item.projects?.map(project => (
+                <button key={project.id} type="button" className={css.btn} disabled={!item.id || !onOpenProject}
+                  onClick={() => { if (item.id) onOpenProject?.(project.id, item.id) }}>
+                  {project.title}
+                </button>
+              ))}
             </div>
           ))}
+
+        {!projectLinksAvailable && <p role="status">{t('home.projectLinksUnavailable')}</p>}
 
         {recs.length > 0 && (
           <>

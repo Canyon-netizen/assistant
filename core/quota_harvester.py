@@ -43,8 +43,8 @@ _PIPELINE_STAGE_ORDER = (
 _PIPELINE_STAGE_TITLES = {
     'problem_discovery': '阶段 1：新问题调研与前沿空白定位',
     'method_hypothesis': '阶段 2：核心假设与方法机制设计',
-    'experiment_plan': '阶段 3：完整可执行实验方案',
-    'plan_redteam_finalize': '阶段 4：红队审稿与完整实验方案定稿',
+    'experiment_plan': '阶段 3：预实验设计草案',
+    'plan_redteam_finalize': '阶段 4：红队复核与下一步验证',
 }
 
 
@@ -977,7 +977,10 @@ def _run(pid, root, mode, max_units, allow_explore, dry_run, runner, event, plan
                 for bucket in (s['stats'], s['lifetime']):
                     bucket['deliverables_written'] = bucket.get('deliverables_written', 0)+1
                 unit_track = getattr(unit, 'track', '')
-                if unit_track in ('divergent_ideation', 'redteam_funnel', 'new_problem_plan', 'problem_discovery', 'plan_redteam_finalize') or unit.operator_id in ('divergent_ideation', 'redteam_funnel', 'new_problem_plan', 'problem_discovery', 'plan_redteam_finalize'):
+                has_evidence = (getattr(unit, 'metadata', None) or {}).get('evidence_available', True)
+                proposal_tracks = ('divergent_ideation', 'redteam_funnel', 'new_problem_plan',
+                                   'problem_discovery', 'plan_redteam_finalize')
+                if has_evidence and (unit_track in proposal_tracks or unit.operator_id in proposal_tracks):
                     proposal_outputs.append(dict(
                         text=result.output,
                         title=getattr(unit, 'title', unit.operator_id),

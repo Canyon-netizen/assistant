@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for 2026-12-10-project-task-run-receipts.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-12-10-project-task-run-receipts.md
+/agent-note-project-task-run-receipts:
+  en: 228b01bab0c5d737
+  zh: f617c6b467c4a570
+/agent-note-project-task-run-receipts/problem:
+  en: bb974519e7e87e67
+  zh: a86c6dd026475ce2
+/agent-note-project-task-run-receipts/decision:
+  en: a1e3a2f23826ffad
+  zh: 9d091a0dd2ba3f03
+/agent-note-project-task-run-receipts/alternatives-considered:
+  en: 65c58f93424c3d46
+  zh: 06dbc1c7c1562e45
+/agent-note-project-task-run-receipts/consequences:
+  en: 7fb3072b943ef35e
+  zh: d518296efdf52a62

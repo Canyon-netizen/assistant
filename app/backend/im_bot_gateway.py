@@ -99,6 +99,7 @@ _HELP = (
     "/issue [list | 标题 | 描述] GitHub 问题反馈\n"
     "/stop（停止）立即中断当前正在生成的回答\n"
     "/status 状态和待审批节点\n"
+    "/project-task <课题 ID> <任务 ID> 查看同一任务的实时状态\n"
     "/approve <run_id> 同意 · /reject <run_id> [原因] 拒绝\n"
     "/metrics <指标草案> 指标审计 · /scoop <研究构想> 碰撞审计\n"
     "/sa <目标> SuperAgent 派单\n"
@@ -689,6 +690,32 @@ def _status(project_id):
     else:
         lines.append("暂无待审批节点。")
     return "\n".join(lines)
+
+
+def _project_task_status(argument, scoped_project_id):
+    from app.backend.paper_tasks import TaskSourceError
+    from app.backend.research_projects import ProjectStore, identifier
+    from app.backend.tasks import TaskStore
+
+    try:
+        project_id, task_id = map(identifier, argument.split())
+    except ValueError:
+        return "invalid", "用法 /project-task <课题 ID> <任务 ID>"
+    if scoped_project_id and project_id != scoped_project_id:
+        return "not_found", "当前会话绑定的课题与提醒课题不同。"
+    try:
+        project = ProjectStore().get(project_id)
+        if project['status'] != 'active' or all(link['task_id'] != task_id for link in project['tasks']):
+            raise KeyError(task_id)
+        task = TaskStore(read_only=True).get(task_id)
+    except KeyError:
+        return "not_found", "课题或其关联任务已不可用。"
+    except (OSError, sqlite3.Error, TaskSourceError):
+        return "unavailable", "本机课题任务暂不可读。"
+
+    labels = {"pending": "待办", "in_progress": "进行中", "completed": "已完成"}
+    due = datetime.fromtimestamp(task["due_at"]).astimezone().strftime("%Y-%m-%d %H:%M")
+    return "ok", f"{project['title']} · {task['title']}\n{labels[task['task_status']]} · 截止 {due}"
 
 
 def _decision(command, argument, request_id, *, is_card_action, simulate):
@@ -1566,6 +1593,9 @@ class IMBotGateway:
             title, body = "科研 Bot 命令", _HELP
         elif command == "/status":
             title, body = "科研状态", _status(project_id)
+        elif command == "/project-task":
+            title = "课题任务"
+            status, body = _project_task_status(argument, project_id)
         elif command == "/ask":
             title = "科研助手"
             body = (f"离线模拟 · 当前项目 {project_id or '未绑定'}。将把问题交给本机科研助手。"

@@ -16,7 +16,7 @@ const noop = () => undefined
 describe('workbench loading and empty states', () => {
   it.each([
     { name: 'home', empty: en['home.todosEmpty'], panel: (fetcher: Fetcher) => <HomeTasksTab fetcher={fetcher} t={t} /> },
-    { name: 'projects', empty: en['projects.empty'], panel: (fetcher: Fetcher) => <ProjectsTab fetcher={fetcher} t={t} onStartChat={noop} /> },
+    { name: 'projects', empty: en['projects.empty'], panel: (fetcher: Fetcher) => <ProjectsTab fetcher={fetcher} onExplore={() => undefined} t={t} onStartChat={noop} /> },
     { name: 'ideas', empty: en['ideas.mapsEmpty'], panel: (fetcher: Fetcher) => <IdeasTab fetcher={fetcher} t={t} onStartChat={noop} /> },
     { name: 'studio', empty: en['studio.manuscriptsEmpty'], panel: (fetcher: Fetcher) => <StudioTab fetcher={fetcher} t={t} onStartChat={noop} onOpenImTab={noop} /> },
     { name: 'IM', empty: en['im.eventsEmpty'], panel: (fetcher: Fetcher) => <ImBotTab fetcher={fetcher} t={t} /> },

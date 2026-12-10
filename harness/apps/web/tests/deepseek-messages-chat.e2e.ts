@@ -65,8 +65,14 @@ describe.skipIf(MODE === 'record')('web e2e: DeepSeek Messages conversation', ()
     const session = scaffold.ctx.sessions.get(sessionId)!
     expect(session.requestHeader()?.config.provider).toBe('deepseek-messages')
     await page.getByText('MESSAGES_WEB_READY', { exact: true }).waitFor()
-    await compareOrRefreshGolden(join(SNAPSHOT_DIR, 'ui.expected.md'),
-      await captureStableAria(page, '[class*="centerCol"]', scaffold.workspaceCwd), MODE)
+    const conversation = await captureStableAria(page, '[class*="centerCol"]', scaffold.workspaceCwd)
+    await page.getByRole('button', { name: '上下文已用 1%' }).click()
+    const panel = page.getByRole('dialog', { name: '上下文已用' })
+    await panel.getByText('本地构成估算', { exact: true }).waitFor()
+    // The local message estimate includes text whose length varies with the workspace path.
+    const breakdown = (await captureStableAria(page, '[role="dialog"][aria-label="上下文已用"]', scaffold.workspaceCwd))
+      .replace(/(^  - term: 对话消息\n  - definition: )~[1-9]\d*(?:\.\d+)?[KMB]?$/mu, '$1~{{conversationTokens}}')
+    await compareOrRefreshGolden(join(SNAPSHOT_DIR, 'ui.expected.md'), `${conversation.trimEnd()}\n${breakdown}`, MODE)
     expect(tripwire.pageErrors).toEqual([])
   })
 

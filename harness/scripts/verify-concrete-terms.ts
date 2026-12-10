@@ -1,10 +1,10 @@
 /** Reject one ambiguous origin label from maintained tracked files. */
 
 import { execFileSync } from 'node:child_process'
-import { lstatSync, readFileSync, readlinkSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { historicalSchemaRegion } from './historical-schema-region.ts'
+import { readRepositoryText } from './repo-files.ts'
 
 const root = resolve(import.meta.dirname, '..')
 const blockedTerm = 'prove' + 'nance'
@@ -70,11 +70,7 @@ function trackedFiles(repoRoot: string): string[] {
  * @returns File text, the symlink target, or undefined when the path is absent or not a file.
  */
 export function readTrackedSource(repoRoot: string, file: string): string | undefined {
-  const path = resolve(repoRoot, file)
-  const stat = lstatSync(path, { throwIfNoEntry: false })
-  if (stat === undefined) return undefined
-  if (stat.isSymbolicLink()) return readlinkSync(path)
-  return stat.isFile() ? readFileSync(path, 'utf8') : undefined
+  return readRepositoryText(resolve(repoRoot, file), 'target')
 }
 
 function scanRepository(repoRoot: string): ConcreteTermViolation[] {

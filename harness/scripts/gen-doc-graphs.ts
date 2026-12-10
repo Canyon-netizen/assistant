@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, relative, resolve } from 'node:path'
 import ts from 'typescript'
 import { projectCordisCatalog } from '@deepseek-ai/dsh-typert-generator'
+import { markdownTableCell } from './markdown.ts'
 import { CORDIS_CATALOG_POLICY } from './gen-cordis-catalog.ts'
 import type { EventEntry, ServiceEntry } from '@deepseek-ai/dsh-typert-generator'
 import {
@@ -1246,7 +1247,7 @@ function pkgList(names: string[] | undefined, pkgsByShort: Map<string, Pkg>): st
 }
 
 function tableCell(value: string): string {
-  return value.replace(/\|/g, '\\|').replace(/\n/g, '<br>')
+  return markdownTableCell(value)
 }
 
 function assertServiceRolesComplete(services: readonly ServiceEntry[]): void {

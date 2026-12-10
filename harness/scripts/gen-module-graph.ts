@@ -1,7 +1,8 @@
 /** Generate the paired shared-instance package graph from workspace peer dependencies. */
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { replaceRepositoryText } from './repo-files.ts'
 import {
   collectPackageGraph,
   escapeMermaidLabel as escLabel,
@@ -156,13 +157,13 @@ export function writeModuleGraph(scanRoot: string = root): string[] {
   for (const [path, content] of outputs) {
     const destination = resolve(scanRoot, path)
     if (existsSync(destination) && readFileSync(destination, 'utf8') === content) continue
-    writeFileSync(destination, content)
+    replaceRepositoryText(destination, content)
     changed.push(path)
   }
   const record = moduleGraphRecord(scanRoot, outputs)
   const recordPath = resolve(scanRoot, PATHS.meta)
   if (!existsSync(recordPath) || readFileSync(recordPath, 'utf8') !== record) {
-    writeFileSync(recordPath, record)
+    replaceRepositoryText(recordPath, record)
     changed.push(PATHS.meta)
   }
   return changed.sort()

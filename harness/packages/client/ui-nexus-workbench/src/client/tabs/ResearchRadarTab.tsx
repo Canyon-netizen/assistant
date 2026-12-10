@@ -1,12 +1,19 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { Fetcher } from '../api.ts'
+import type { PlanTarget } from '../project-plan-api.ts'
+import type { TopicEntry } from '../topic-api.ts'
 import { decideRadarProposal, loadResearchRadar, type RadarDecision, type RadarProposal, type RadarSnapshot } from '../radar-api.ts'
 import { WorkbenchMarkdown } from '../WorkbenchMarkdown.tsx'
+import { TopicExplorationPanel } from './TopicExplorationPanel.tsx'
 import css from '../NexusWorkbenchPage.module.css'
 
 interface Props extends PropsLocale<'nexus.workbench'> {
   readonly fetcher: Fetcher
+  readonly entry?: TopicEntry | undefined
+  readonly entryKey?: number | undefined
+  readonly onOpenPlan?: ((target: PlanTarget) => void) | undefined
+  readonly onExplore?: ((entry: TopicEntry) => void) | undefined
 }
 
 function RadarList({ title, entries, empty }: { title: string; entries: ReactNode[]; empty: string }) {
@@ -24,13 +31,16 @@ const decisions = [
   { status: 'rejected', label: 'radar.reject' },
 ] as const
 
-function ProposalCard({ proposal, fetcher, onDecision, t }: Props & {
-  readonly proposal: RadarProposal
+const explorationOperators = new Set(['problem_discovery', 'method_hypothesis', 'experiment_plan', 'plan_redteam_finalize'])
+
+function ProposalCard({ proposal, fetcher, onDecision, onExplore, t }: Props & {
+  readonly proposal: RadarProposal & { readonly operator_id?: string }
   readonly onDecision: (updated: RadarProposal) => void
 }) {
   const [note, setNote] = useState('')
   const [pending, setPending] = useState(false)
   const [failed, setFailed] = useState(false)
+  const isExplorationLead = explorationOperators.has(proposal.operator_id ?? '')
 
   async function decide(status: RadarDecision): Promise<void> {
     setPending(true)
@@ -51,6 +61,12 @@ function ProposalCard({ proposal, fetcher, onDecision, t }: Props & {
         <span className={css.pill}>{t(`radar.${proposal.status}`)}</span>
       </div>
       <WorkbenchMarkdown text={proposal.summary} t={t} />
+      {onExplore && <div className={css.cardActions}>
+        <button type="button" className={css.btn}
+          onClick={() => onExplore({ kind: 'start', topic: proposal.title, constraints: proposal.summary })}>
+          {t('topic.exploreFromItem')}
+        </button>
+      </div>}
       {proposal.status === 'pending' ? (
         <>
           <label>
@@ -60,7 +76,7 @@ function ProposalCard({ proposal, fetcher, onDecision, t }: Props & {
           <div className={css.cardActions}>
             {decisions.map(({ status, label }) => (
               <button key={status} type="button" className={css.btn} disabled={pending} onClick={() => { void decide(status) }}>
-                {t(label)}
+                {t(status === 'accepted' && isExplorationLead ? 'radar.approveLead' : label)}
               </button>
             ))}
           </div>
@@ -72,7 +88,7 @@ function ProposalCard({ proposal, fetcher, onDecision, t }: Props & {
 }
 
 /** Present saved activity and explicit approval controls for the local research radar. */
-export function ResearchRadarTab({ fetcher, t }: Props) {
+export function ResearchRadarTab({ fetcher, entry, entryKey, onOpenPlan, onExplore, t }: Props) {
   const [snapshot, setSnapshot] = useState<RadarSnapshot>()
   const [revision, setRevision] = useState(0)
   const [loading, setLoading] = useState(true)
@@ -100,6 +116,7 @@ export function ResearchRadarTab({ fetcher, t }: Props) {
         <h2 className={css.cardTitle}>{t('tab.radar')}</h2>
         <button type="button" className={css.btn} onClick={refresh} disabled={loading}>{t('radar.refresh')}</button>
       </div>
+      <TopicExplorationPanel key={entryKey} fetcher={fetcher} entry={entry} onOpenPlan={onOpenPlan} t={t} />
       {loading && <p role="status">{t('radar.loading')}</p>}
       {failed && <p role="alert">{t('radar.error')}</p>}
       {snapshot && (
@@ -121,7 +138,7 @@ export function ResearchRadarTab({ fetcher, t }: Props) {
             </details>
           ))} />
           <RadarList title={t('radar.proposals')} empty={empty} entries={snapshot.proposals.map(proposal => (
-            <ProposalCard key={proposal.id} proposal={proposal} fetcher={fetcher} t={t} onDecision={updated => {
+            <ProposalCard key={proposal.id} proposal={proposal} fetcher={fetcher} onExplore={onExplore} t={t} onDecision={updated => {
               setSnapshot(current => current && { ...current, proposals: current.proposals.map(item => item.id === updated.id ? updated : item) })
             }} />
           ))} />

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, lstatSync, readFileSync } from 'node:fs'
+import { appendFileSync, closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { isEntry } from '../release/process.ts'
 import { readDesktopPackageSettings } from '../../apps/desktop/scripts/desktop-file-settings.mjs'
@@ -43,9 +43,20 @@ function manifestConfiguration(bytes: Buffer, root: boolean): Buffer {
 
 function sourceFile(root: string, file: string): { bytes: Buffer; executable: boolean } {
   const path = join(root, file)
-  const stat = lstatSync(path)
-  if (!stat.isFile()) throw new Error(`CUA source: build input must be a regular file: ${file}`)
-  return { bytes: readFileSync(path), executable: (stat.mode & 0o111) !== 0 }
+  let descriptor: number
+  try {
+    descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ELOOP') throw error
+    throw new Error(`CUA source: build input must be a regular file: ${file}`, { cause: error })
+  }
+  try {
+    const info = fstatSync(descriptor)
+    if (!info.isFile()) throw new Error(`CUA source: build input must be a regular file: ${file}`)
+    return { bytes: readFileSync(descriptor), executable: (info.mode & 0o111) !== 0 }
+  } finally {
+    closeSync(descriptor)
+  }
 }
 
 function gitBlobHash(bytes: Buffer): string {

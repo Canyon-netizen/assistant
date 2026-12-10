@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import threading
 from contextlib import closing, contextmanager
 from copy import deepcopy
@@ -28,7 +29,7 @@ SCHEDULE_KINDS = ("daily", "weekly", "interval", "minimax_window")
 ACTION_KINDS = (
     "nightly_paper_ingest", "sync_knowledge_and_audit", "generate_report",
     "enqueue_quota_task", "scan_blogs", "broadcast_reminder", "daily_work_briefing",
-    "harvest_provider_quota",
+    "harvest_provider_quota", "project_task_reminders",
 )
 WEEKDAY_NAMES = ("一", "二", "三", "四", "五", "六", "日")
 ACTION_CATALOG = [
@@ -55,6 +56,9 @@ ACTION_CATALOG = [
     dict(id="broadcast_reminder", label="发送定时研究提醒",
          description="记录并通过本机通知通道推送一条定时研究提醒",
          default_params=dict(title="", message="")),
+    dict(id="project_task_reminders", label="发送课题到期提醒",
+         description="通过已配置的 IM 通道发送活跃课题的到期任务，同一提醒阶段只提交一次",
+         default_params=dict(max_reminders=20)),
     dict(id="harvest_provider_quota", label="高缓存配额自治推进",
          description="按项目优先推进、无项目自动发散探索的策略高缓存消耗指定 API 提供商额度",
          default_params=dict(profile_id="minimax_code", work_mode="auto", max_units=16, allow_explore=True)),
@@ -178,6 +182,8 @@ def validate_action_params(action_kind: str, params: dict | None) -> dict:
         for channel in channels:
             _choice(channel, "channels", ("feishu", "telegram"))
         values["channels"] = list(dict.fromkeys(channels))
+    elif action_kind == "project_task_reminders":
+        _integer(values["max_reminders"], "max_reminders", 1, 50)
     elif action_kind == "harvest_provider_quota":
         _string(values["profile_id"], "profile_id", 48, required=True)
         if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", values["profile_id"]):
@@ -391,10 +397,13 @@ def get_im_push_handler():
         return _IM_PUSH_HANDLER
 
 
-def im_push_readiness() -> dict:
+def im_push_readiness(data_dir=None) -> dict:
     try:
         from app.backend.im_bot_gateway import IMBotGateway, IMConnectorManager
-        channels = IMConnectorManager(IMBotGateway()).ready_push_channels(require_gpu_flag=False)
+        gateway = IMBotGateway()
+        if data_dir is not None:
+            gateway.config_path = _data_dir(data_dir) / "im_bot_config.json"
+        channels = IMConnectorManager(gateway).ready_push_channels(require_gpu_flag=False)
         return dict(ready=bool(channels), channels=channels,
                     detail="IM 推送已就绪" if channels else "尚无已启用且配置接收人的 IM 频道")
     except Exception:
@@ -438,7 +447,6 @@ def _collect_briefing_context(data_dir) -> dict:
         if (root / "research_projects.db").exists():
             from app.backend.research_projects import ProjectStore
             # ProjectStore 默认连接会迁移结构；采集只读连接复用其列表过滤。
-            import sqlite3
             store = ProjectStore(root / "research_projects.db")
             @contextmanager
             def read_connection():
@@ -639,6 +647,7 @@ def _generate_briefing_with_llm(ctx: dict, *, max_tasks: int, focus_prompt: str,
 def _execute_daily_work_briefing(job, params, data_dir) -> dict:
     root = _data_dir(data_dir)
     today_str = _now().astimezone().date().isoformat()
+    from app.backend.paper_tasks import TaskSourceError
     from core import daily_todos
     from core.briefing_format import build_feishu_briefing_action_elements
     settings = daily_todos.get_settings(data_dir)
@@ -662,6 +671,12 @@ def _execute_daily_work_briefing(job, params, data_dir) -> dict:
         fallback_reason = _briefing_error_reason(exc)
         logging.getLogger(__name__).warning("简报生成降级：%s", fallback_reason)
         content, mode = _format_local_briefing_fallback(ctx, **options, fallback_reason=fallback_reason), "fallback"
+    try:
+        project_section = daily_todos.project_task_briefing(data_dir)
+    except (OSError, ValueError, sqlite3.Error, TaskSourceError):
+        project_section = "## 课题待办\n\n课题任务暂不可用。"
+    if project_section:
+        content = "\n\n".join((content.rstrip(), project_section)) + "\n"
     path = root / "briefings" / f"{today_str}_{uuid4().hex[:8]}.md"
     temporary = path.with_suffix(".tmp")
     try:
@@ -765,6 +780,58 @@ def _broadcast_reminder(title, message, data_dir=None):
     return "ok", f"提醒已触发：{message[:120]}"
 
 
+def _send_project_task_reminders(*, max_reminders, data_dir=None):
+    from app.backend.tasks import TaskStore
+    from core import daily_todos
+
+    db = _data_dir(data_dir) / "tasks.db"
+    if not db.exists():
+        return "skipped", "本机暂无课题待办"
+    candidates = [task for task in TaskStore(db, read_only=True).list() if task["notification_stage"]]
+    refs = daily_todos.project_task_references(candidates, data_dir)
+    if refs is None:
+        return "skipped", "课题关联暂不可用，待办仍可在桌面查看"
+    if not refs:
+        return "skipped", "暂无到达提醒窗口的课题任务"
+
+    readiness = im_push_readiness(data_dir)
+    if not readiness["ready"]:
+        return "skipped", readiness["detail"]
+
+    store = TaskStore(db)
+    sent, unconfirmed = 0, 0
+    for task in candidates:
+        if sent + unconfirmed >= max_reminders:
+            break
+        projects = refs.get(task["id"])
+        if not projects:
+            continue
+        stage = task["notification_stage"]
+        found = store.claim_mobile_reminder(task["id"], task["revision"], stage)
+        if found is None:
+            continue
+        due = datetime.fromtimestamp(found["due_at"]).astimezone().strftime("%Y-%m-%d %H:%M")
+        project_names = " / ".join(" ".join(project["title"].split()) for project in projects)
+        title = " ".join(found["title"].split())
+        label = "已逾期" if stage == "overdue" else "即将到期"
+        command = f"/project-task {projects[0]['id']} {found['id']}"
+        buttons = [dict(tag="button", text=dict(tag="plain_text", content=f"查看任务 · {entry['title'][:24]}"),
+                        behaviors=[dict(type="callback", value=dict(
+                            command=f"/project-task {entry['id']} {found['id']}"))]) for entry in projects[:3]]
+        result = _push_to_im(f"课题待办 · {label}", f"{project_names} · {title}\n截止 {due}\n{command}",
+                             channels=readiness["channels"], feishu_extra_elements=buttons, data_dir=data_dir)
+        count = result.get("sent", 0)
+        count = count if type(count) is int and count > 0 else 0
+        store.finish_mobile_reminder(found["id"], found["revision"], stage, count)
+        if count:
+            sent += 1
+        else:
+            unconfirmed += 1
+    if not sent and not unconfirmed:
+        return "skipped", "当前课题提醒已处理"
+    return "ok" if sent else "error", f"已确认发送 {sent} 条，发送结果未确认 {unconfirmed} 条"
+
+
 def _run_action(job, data_dir):
     kind, params = job["action_kind"], job["action_params"]
     if kind == "harvest_provider_quota":
@@ -804,6 +871,8 @@ def _run_action(job, data_dir):
         return "ok", "博客扫描已完成"
     if kind == "daily_work_briefing":
         return _run_daily_work_briefing(job, params, data_dir)
+    if kind == "project_task_reminders":
+        return _send_project_task_reminders(max_reminders=params["max_reminders"], data_dir=data_dir)
     if kind == "broadcast_reminder":
         return _broadcast_reminder(params["title"] or job["name"], params["message"], data_dir=data_dir)
     raise ValueError("未知定时任务动作")

@@ -143,6 +143,7 @@ File detection reads current content, including tool-role result content, on eve
 - **Image projection follows the captured route** — durable `ImageBlock` references become route-specific request versions only for image-capable models; text-only models receive stable placeholders.
 - **File projection is unconditional** — no provider receives file bytes; every route gets one deterministic handle line per `FileBlock`, and the model reads the saved copy with its file tools on demand.
 - **Protocol ordering** — `usage` precedes `finish`, tool arguments stay raw JSON strings, and nothing follows the terminal `finish`.
+- **Usage across multiple model requests** — An adapter that settles several provider requests in one step reports their incremental totals in the ordinary usage counters. It reports the latest request and effective window in `usage.context`, or supplies `null` if it only has accounting totals.
 - **Registry mutations are atomic** — route and directory registration validates the whole candidate set before anything moves, so a refused change leaves the previous state serving.
 
 </details>

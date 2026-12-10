@@ -31,6 +31,7 @@ import type {
 } from './types.ts'
 import { contextBreakdownProjectionDefinition } from './breakdown-projection.ts'
 import { contextPressureProjectionDefinition, tokenUsageProjectionDefinition } from './usage-projection.ts'
+import { isLegacyCodexUsage } from './usage-context.ts'
 import type { ContextPressureState } from './usage-projection.ts'
 import { estimateMessage, estimateToolsTokens } from './estimate.ts'
 import { advanceMeasurement, measurementProjectionDefinition } from './measurement-projection.ts'
@@ -53,7 +54,9 @@ interface ReplayState {
 }
 
 /** Sum disjoint provider usage buckets without double-counting reasoning output. */
-function usageTokens(usage: TokenUsage): number {
+function usageTokens(usage: TokenUsage, provider: string | undefined): number | undefined {
+  if (isLegacyCodexUsage(usage, provider) || usage.context === null) return undefined
+  if (usage.context !== undefined) return usage.context.totalTokens
   return usage.inputTokens
     + (usage.cacheReadTokens ?? 0)
     + (usage.cacheWriteTokens ?? 0)
@@ -167,10 +170,11 @@ export class TokenMeter extends Service {
         + anchor.assistantTokens
       const estimatedAnchorTokens = estimateToolsTokens(header) + anchorSurfaceTokens
       const usage = anchor.usage
+      const reportedTokens = usage === null ? undefined : usageTokens(usage, header?.config.provider)
       // Signed heuristic deltas remain conservative only from an anchor
       // that is at least as large as the matching full heuristic price.
-      baseline = usage !== null && usageTokens(usage) >= estimatedAnchorTokens
-        ? { kind: 'usage', tokens: usageTokens(usage), usage }
+      baseline = usage !== null && reportedTokens !== undefined && reportedTokens >= estimatedAnchorTokens
+        ? { kind: 'usage', tokens: reportedTokens, usage }
         : { kind: 'estimated', tokens: estimatedAnchorTokens }
       surfaceDeltaTokens = surface.surfaceTokens - anchorSurfaceTokens
     } else if (header === undefined && surface.surfaceTokens === 0) {

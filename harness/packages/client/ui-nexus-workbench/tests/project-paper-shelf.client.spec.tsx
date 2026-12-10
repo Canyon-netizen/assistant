@@ -62,7 +62,7 @@ describe('project paper shelf', () => {
         ? shelf(id, 5, [{ ...removed, state: 'active', reading_status: 'unread', note: '' }])
         : shelf(id, 4)
     })
-    const view = render(<ProjectsTab fetcher={fetcher} onStartChat={() => undefined} t={t} />)
+    const view = render(<ProjectsTab fetcher={fetcher} onExplore={() => undefined} onStartChat={() => undefined} t={t} />)
     const projectA = within((await view.findByText('Project A')).closest('article')!)
     const projectB = within(view.getByText('Project B').closest('article')!)
     fireEvent.click(projectA.getByRole('button', { name: en['shelf.title'] }))

@@ -53,6 +53,7 @@ from __future__ import annotations
 import argparse
 import os
 import plistlib
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -282,7 +283,17 @@ def cmd_print(args) -> int:
     return 0
 
 
+def _find_launchctl() -> str | None:
+    launchctl = shutil.which("launchctl")
+    if launchctl is None:
+        print("✗ 找不到 launchctl。安装和卸载需要 macOS 的 launchd。", file=sys.stderr)
+    return launchctl
+
+
 def cmd_install(args) -> int:
+    launchctl = _find_launchctl()
+    if launchctl is None:
+        return 1
     embed_url = _resolve_embed_url(args.embed_url)
     report = _check_python(sys.executable) + _probe_embed(embed_url)
     print("\n".join(report))
@@ -305,9 +316,9 @@ def cmd_install(args) -> int:
         return 1
 
     # 先卸载旧的：改了 plist 不 reload 是不会生效的
-    subprocess.run(["launchctl", "unload", str(PLIST_PATH)],
+    subprocess.run([launchctl, "unload", str(PLIST_PATH)],
                    capture_output=True, check=False)
-    r = subprocess.run(["launchctl", "load", str(PLIST_PATH)],
+    r = subprocess.run([launchctl, "load", str(PLIST_PATH)],
                        capture_output=True, text=True, check=False)
     if r.returncode != 0:
         print("✗ launchctl load 失败（退出码 %d）：%s"
@@ -323,7 +334,10 @@ def cmd_install(args) -> int:
 
 
 def cmd_uninstall(args) -> int:
-    subprocess.run(["launchctl", "unload", str(PLIST_PATH)],
+    launchctl = _find_launchctl()
+    if launchctl is None:
+        return 1
+    subprocess.run([launchctl, "unload", str(PLIST_PATH)],
                    capture_output=True, check=False)
     if PLIST_PATH.is_file():
         try:
@@ -421,14 +435,19 @@ def cmd_status(args) -> int:
                       "请重新 install" % wd)
         except (OSError, ValueError) as e:
             print("  ✗ plist 读不出来：%s" % e)
-    r = subprocess.run(["launchctl", "list", LABEL],
-                       capture_output=True, text=True, check=False)
-    loaded = r.returncode == 0
-    if loaded:
-        print("  launchd：已加载")
-        print("  %s" % r.stdout.strip())
+    try:
+        result = subprocess.run(["launchctl", "list", LABEL],
+                                capture_output=True, text=True, check=False)
+    except OSError as exc:
+        loaded = None
+        print("  launchd：无法运行 launchctl（%s）" % exc)
     else:
-        print("  launchd：未加载")
+        loaded = result.returncode == 0
+        if loaded:
+            print("  launchd：已加载")
+            print("  %s" % result.stdout.strip())
+        else:
+            print("  launchd：未加载")
     # ⚠⚠ 2026-10-16：**有没有东西会来跑它**必须与「该不该跑」分开判。
     #   实测本机两者都是「否」，而旧输出只答了后者 ⇒ 假倒计时。
     scheduled = PLIST_PATH.is_file() and loaded
@@ -558,7 +577,7 @@ def _arxiv_pull():
     return m
 
 
-def _print_due_verdict(st, min_hours, scheduled=True):
+def _print_due_verdict(st, min_hours, scheduled: bool | None = True):
     """status 必须**回答「现在该不该跑」**。
 
     ⚠⚠ 2026-10-10 实测：原来这里只打「上次 ok，新增 51 篇」，
@@ -593,12 +612,15 @@ def _print_due_verdict(st, min_hours, scheduled=True):
         print("  **还早 %.1f 小时**：%s" % (min_hours - age_h, reason))
     # ⚠⚠ 这句必须在**所有**判定之后无条件打，不能只挂在 not-due 那一支 ——
     #   「该不该跑」与「有没有东西会跑它」是**两个**问题。
+    if scheduled is None:
+        print("  自动任务状态无法确认。以上只说明现在是否适合手动运行。")
+        return
     if not scheduled:
         print("  ⚠⚠⚠ 但**没有任何自动任务会来跑它**"
               "（plist 不存在 / launchd 未加载）")
         print("     ⇒ 上面那句只回答「**手动**跑该不该跑」，"
               "不代表夜里它会自己来")
-        print("     ⇒ 要自动跑：install_arxiv_pull.py install")
+        print("     ⇒ 可在有 launchctl 的 macOS 上运行 install_arxiv_pull.py install 安装自动任务")
 
 
 def main() -> int:

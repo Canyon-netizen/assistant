@@ -89,6 +89,57 @@ def test_daily_acceptance_retries_and_blocks_reentry(monkeypatch, clean_schedule
     assert start.call_count == 2
 
 
+def test_worker_timeout_cleans_up_waiting_task():
+    async def run():
+        worker_stopped = asyncio.Event()
+
+        async def worker():
+            try:
+                await asyncio.Event().wait()
+            finally:
+                worker_stopped.set()
+
+        with pytest.raises(asyncio.TimeoutError):
+            await scheduler._wait_for_worker(worker(), timeout=0.01)
+
+        assert worker_stopped.is_set()
+
+    asyncio.run(run())
+
+
+def test_shutdown_stops_scheduler_when_worker_finishes(monkeypatch, clean_scheduler):
+    from core import scheduled_tasks
+
+    async def noop():
+        pass
+
+    async def unexpected_quota_tick():
+        pytest.fail("关闭请求后启动了下一项配额调度")
+
+    monkeypatch.setenv("CUSTOM_SCHEDULES_ENABLED", "1")
+    monkeypatch.setattr(scheduler, "_SCHEDULER_ENABLED", True)
+    monkeypatch.setattr(scheduler, "_get_bridge_hub", lambda: None)
+    monkeypatch.setattr(scheduler, "_maybe_run_daily_papers", noop)
+    monkeypatch.setattr(scheduler, "_maybe_run_daily_blogs", noop)
+    monkeypatch.setattr(scheduler, "_maybe_tick_quota_harvester", unexpected_quota_tick)
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        worker_completed = asyncio.Event()
+
+        async def finish_worker(callback):
+            assert callback is scheduled_tasks.run_due_jobs
+            loop.call_soon(task.cancel)
+            worker_completed.set()
+
+        monkeypatch.setattr(scheduler.asyncio, "to_thread", finish_worker)
+        task = asyncio.create_task(scheduler.run_c8_scheduler())
+        await asyncio.wait_for(task, timeout=2)
+        assert worker_completed.is_set()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize('always_fail,attempts', [(False, 2), (True, 4)])
 def test_broadcast_retry_in_real_loop(monkeypatch, clean_scheduler, always_fail, attempts):
     scheduler._feed_paper_alert({'papers': [{'id': 'paper', 'title': 'T'}]})

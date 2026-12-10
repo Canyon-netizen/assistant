@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from core import harvester_planner as hp
+from core import harvester_planner as hp, quota_command_center as center
 from core import quota_knowledge as qk
 from tests.test_m42_harvester_planner import assert_grouped, seed, state
 
@@ -34,6 +34,9 @@ def test_priority_completion_and_graveyard(tmp_path):
     assert done.units[0].track == 'project_advance' and done.skipped_completed == 4
     disabled = hp.build_harvest_plan(tmp_path, mode='new_problem_first', allow_explore=False)
     assert all(p.kind != 'new_problem_plan' for p in disabled.packs)
+    without_text = hp.build_harvest_plan(tmp_path, bundle_char_budget=0, **args)
+    assert [u.operator_id for u in without_text.units if u.track == 'new_problem_plan'] == ['problem_discovery']
+    assert without_text.units[0].metadata['evidence_available'] is False
 
 
 @pytest.mark.parametrize('mode', ['new_problem_first', 'explore_only'])
@@ -67,7 +70,8 @@ def test_search_failure_local_fallback(tmp_path, failure):
         return {'error': 'unavailable'}
 
     plan = hp.build_harvest_plan(tmp_path, mode='new_problem_first', allow_web_paper_search=True, paper_search_fn=search)
-    assert len(plan.units) == 4 and plan.web_papers == []
+    assert [unit.operator_id for unit in plan.units] == ['problem_discovery']
+    assert not plan.units[0].metadata['evidence_available'] and plan.web_papers == []
     assert plan.web_search_meta['status'] == 'error'
     assert 'secret=hidden' not in plan.web_search_meta['error']
 
@@ -91,6 +95,10 @@ def test_proposal_cards(tmp_path, op):
     text = '```json\n' + json.dumps([dict(title='Causal calibration under distribution shift', core_insight='Mechanism', kill_test='Verify')]) + '\n```'
     cards = hp.extract_proposal_cards([dict(operator_id=op, text=text)], data_dir=tmp_path)
     assert len(cards) == 1 and cards[0]['operator_id'] == op
+    quota_state = {'proposals': [], 'tasks': []}
+    lead = center.add_proposal(quota_state, **cards[0])
+    assert center.decide_proposal(quota_state, lead, status='accepted', promote_to_task=True) is None
+    assert lead['status'] == 'accepted' and not quota_state['tasks']
 
 
 def test_knowledge_track(tmp_path):
@@ -103,7 +111,7 @@ def test_knowledge_track(tmp_path):
     assert result['added'] == 1
     with sqlite3.connect(db) as conn:
         assert conn.execute('SELECT track FROM knowledge_docs').fetchone()[0] == 'new_problem_plan'
-    assert qk.TRACK_LABELS['new_problem_plan'] == '新问题完整实验方案'
+    assert qk.TRACK_LABELS['new_problem_plan'] == '新问题探索与实验草案'
 
 
 def test_legacy_modes_ignore_web(tmp_path):

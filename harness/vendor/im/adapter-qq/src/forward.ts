@@ -79,7 +79,8 @@ const ATTACHMENT_LINE = /^\[附件\d+\]\s*(.*)$/
 
 /** Field extractors inside one `[附件N]` line. */
 const ATT_TYPE = /类型:(\S+)/
-const ATT_NAME = /文件名:(.+?)(?=\s+(?:尺寸:|大小:|URL:)|$)/
+const ATT_NAME = '文件名:'
+const ATT_NAME_END = /\s(?:尺寸:|大小:|URL:)/u
 const ATT_DIMS = /尺寸:(\d+)x(\d+)/
 const ATT_SIZE = /大小:([\d.]+)\s*(GB|MB|KB|B)\b/i
 const ATT_URL = /URL:(https?:\/\/\S+)/i
@@ -272,7 +273,8 @@ export function parseForwardAttachment(fields: string): ForwardAttachment | unde
           ? 'image'
           : 'file'
   const attachment: ForwardAttachment = { kind }
-  const name = ATT_NAME.exec(fields)?.[1]?.trim()
+  const nameAt = fields.indexOf(ATT_NAME)
+  const name = nameAt < 0 ? undefined : fields.slice(nameAt + ATT_NAME.length).split(ATT_NAME_END, 1)[0]?.trim()
   if (name) attachment.name = name
   const dims = ATT_DIMS.exec(fields)
   if (dims) {

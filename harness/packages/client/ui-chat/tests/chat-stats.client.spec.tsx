@@ -323,6 +323,16 @@ describe('composer stats pills', () => {
     expect(view.queryByRole('dialog')).toBeNull()
   })
 
+  it('shows the recorded subtotal as a lower bound when older usage is unavailable', () => {
+    const { source } = makeSource()
+    const view = render(<UsagePill {...props(source, { tokenUsage: { ...USAGE, incomplete: true } })} />)
+    fireEvent.click(view.getByRole('button', { name: '≥105 tok' }))
+    const dialog = view.getByRole('dialog', { name: 'Token usage' })
+    expect(dialog.textContent).toContain('Uncached input≥10 tok')
+    expect(dialog.textContent).toContain('Cached input≥90 tok')
+    expect(dialog.textContent).not.toContain('Cache hit')
+  })
+
   it('keeps at most one dialog open: a sibling pill click swaps, never stacks', () => {
     const { source } = makeSource({ nodes: [timedStep()] })
     const view = render(<StatsPills {...props(source)} />)

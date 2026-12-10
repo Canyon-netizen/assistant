@@ -9,6 +9,12 @@ function isWindowsStylePath(value: string): boolean {
   return /^[A-Za-z]:[/\\]/.test(value) || value.startsWith('\\\\')
 }
 
+function withoutTrailingSeparators(path: string, separators: string): string {
+  let end = path.length
+  while (end > 0 && separators.includes(path.charAt(end - 1))) end--
+  return path.slice(0, end)
+}
+
 /**
  * Whether a path is absolute in either spelling the Host accepts: POSIX (`/a/b`) or Windows drive or UNC.
  * @param path - the path to classify.
@@ -28,7 +34,7 @@ export function resolveWorkspacePath(cwd: string | undefined, path: string): str
   if (isAbsoluteWorkspacePath(path)) return path
   if (cwd === undefined || cwd === '') return path
   const separator = isWindowsStylePath(cwd) && cwd.includes('\\') ? '\\' : '/'
-  const base = cwd.replace(/[/\\]+$/, '')
+  const base = withoutTrailingSeparators(cwd, '/\\')
   const relative = path.replace(/^(?:\.?[/\\])+/, '')
   return `${base}${separator}${relative}`
 }
@@ -52,7 +58,7 @@ function caselessRoot(root: string): boolean {
  * @returns the rest of the path, or `undefined` when it is not under the root.
  */
 export function relativePathUnder(root: string, path: string): string | undefined {
-  const prefix = `${root.replace(/\\/g, '/').replace(/\/+$/, '')}/`
+  const prefix = `${withoutTrailingSeparators(root.replace(/\\/g, '/'), '/')}/`
   const head = path.slice(0, prefix.length)
   const under = caselessRoot(prefix) ? head.toLowerCase() === prefix.toLowerCase() : head === prefix
   return under ? path.slice(prefix.length) : undefined
@@ -75,9 +81,10 @@ export function relativeDirectoryUnder(root: string, path: string | undefined): 
   const normalized = path.replace(/\\/g, '/')
   if (!isAbsoluteWorkspacePath(normalized)) return undefined
   const relative = relativePathUnder(root, normalized.split('/').filter(part => part !== '.').join('/'))
-    ?.replace(/\/+$/, '')
-  if (relative === undefined || relative === '') return undefined
-  return relative.split('/').some(part => part === '' || part === '..') ? undefined : relative
+  if (relative === undefined) return undefined
+  const trimmed = withoutTrailingSeparators(relative, '/')
+  if (trimmed === '') return undefined
+  return trimmed.split('/').some(part => part === '' || part === '..') ? undefined : trimmed
 }
 
 /**
@@ -89,9 +96,9 @@ export function relativeDirectoryUnder(root: string, path: string | undefined): 
 export function abbreviateHomePath(path: string, home?: string): string {
   if (home === undefined || home === '') return path
   if (isWindowsStylePath(path) || isWindowsStylePath(home)) return path
-  const root = home.replace(/\/+$/, '')
+  const root = withoutTrailingSeparators(home, '/')
   if (root === '' || root === '/') return path
-  if (path.replace(/\/+$/, '') === root) return '~'
+  if (withoutTrailingSeparators(path, '/') === root) return '~'
   if (path.startsWith(`${root}/`)) return `~${path.slice(root.length)}`
   return path
 }
@@ -103,7 +110,7 @@ export function abbreviateHomePath(path: string, home?: string): string {
  * @returns the final segment, or an empty string for a separator-only path.
  */
 export function workspaceTitleOf(path: string): string {
-  const trimmed = path.replace(/[/\\]+$/, '')
+  const trimmed = withoutTrailingSeparators(path, '/\\')
   const separator = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
   return trimmed.slice(separator + 1)
 }
@@ -118,7 +125,7 @@ export function workspaceTitleOf(path: string): string {
  * @returns the directory prefix (possibly empty) and the final segment.
  */
 export function pathPartsOf(path: string): { readonly directory: string; readonly name: string } {
-  const trimmed = path.replace(/[/\\]+$/, '')
+  const trimmed = withoutTrailingSeparators(path, '/\\')
   if (trimmed === '') return { directory: '', name: path }
   const cut = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\')) + 1
   return { directory: trimmed.slice(0, cut), name: trimmed.slice(cut) }
@@ -149,7 +156,7 @@ export function fileAddressFor(sessionId: string, cwd: string | undefined, path:
  */
 export function relativizeToCwd(text: string, cwd: string | undefined): string {
   if (cwd === undefined || cwd === '') return text
-  const root = cwd.replace(/[/\\]+$/, '')
+  const root = withoutTrailingSeparators(cwd, '/\\')
   if (text.startsWith(`${root}/`) || text.startsWith(`${root}\\`)) return text.slice(root.length + 1)
   return text
 }

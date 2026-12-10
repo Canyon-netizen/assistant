@@ -18,8 +18,9 @@
  * a missing regeneration.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
+import { replaceRepositoryText } from './repo-files.ts'
 import {
   projectCordisCatalog,
   renderInheritedPage,
@@ -1727,7 +1728,7 @@ export function main(): void {
     const destination = resolve(root, out)
     if (existsSync(destination) && readFileSync(destination, 'utf8') === content) continue
     mkdirSync(dirname(destination), { recursive: true })
-    writeFileSync(destination, content)
+    replaceRepositoryText(destination, content)
     changedPages++
   }
   console.log(`gen-cordis-catalog: ${outputs.length} artifact(s) computed, ${changedPages} written.`)

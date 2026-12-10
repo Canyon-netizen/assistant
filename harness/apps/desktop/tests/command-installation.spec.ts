@@ -16,10 +16,16 @@ const barrier = vi.hoisted(() => ({
 }))
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
-  return { ...actual, readFile: async (...args: Parameters<typeof actual.readFile>) => {
-    const result = await actual.readFile(...args)
-    await barrier.afterRead?.(args[0])
-    return result
+  return { ...actual, open: async (...args: Parameters<typeof actual.open>) => {
+    const handle = await actual.open(...args)
+    handle.read = new Proxy(handle.read, {
+      async apply(target, receiver: unknown, argumentsList: unknown[]): Promise<unknown> {
+        const result: unknown = await Reflect.apply(target, receiver, argumentsList)
+        await barrier.afterRead?.(args[0])
+        return result
+      },
+    })
+    return handle
   }, lstat: async (...args: Parameters<typeof actual.lstat>) => {
     const result = await actual.lstat(...args)
     await barrier.afterStat?.(args[0], result.isFile())

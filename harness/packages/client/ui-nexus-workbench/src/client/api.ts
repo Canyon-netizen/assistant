@@ -31,6 +31,7 @@ import {
   type NexusMcpStatus,
   type NexusMeetingDecksResponse,
   type NexusPaperAlertsResponse,
+  type NexusPaperBodyGrade,
   type NexusPaperDigestResponse,
   type NexusPaperItem,
   type NexusPapersResponse,
@@ -105,13 +106,30 @@ export async function restartResearchBackend(fetcher: Fetcher = fetch): Promise<
   return readJson<NexusBackendSupervisorStatus>(res)
 }
 
+/** Article selection sent to the library list API. */
+export interface PaperListFilters {
+  readonly bodyGrade?: NexusPaperBodyGrade | undefined
+  readonly added?: string | undefined
+}
+
+/**
+ * Search the local paper library and obtain counts for the available filters.
+ * @param fetcher The workbench request client.
+ * @param query The user's keyword query.
+ * @param limit The maximum number of papers to return.
+ * @param filters Exact body grade and backend-local intake day.
+ * @returns The matching papers and available filter counts.
+ */
 export async function fetchPapers(
   fetcher: Fetcher = fetch,
   query = '',
   limit = 20,
+  filters: PaperListFilters = {},
 ): Promise<NexusPapersResponse> {
   const params = new URLSearchParams({ limit: String(limit) })
   if (query.trim().length > 0) params.set('q', query.trim())
+  if (filters.bodyGrade) params.set('body_grade', filters.bodyGrade)
+  if (filters.added) params.set('added', filters.added)
   const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/papers?${params.toString()}`, {
     headers: { accept: 'application/json' },
   })
@@ -192,9 +210,10 @@ export async function fetchProactiveReports(fetcher: Fetcher = fetch): Promise<N
   return readJson<NexusProactiveReportsResponse>(res)
 }
 
-export async function fetchImConnectorsStatus(fetcher: Fetcher = fetch): Promise<NexusImConnectorsStatusResponse> {
+export async function fetchImConnectorsStatus(fetcher: Fetcher = fetch, signal?: AbortSignal): Promise<NexusImConnectorsStatusResponse> {
   const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/im-bot/connectors/status`, {
     headers: { accept: 'application/json' },
+    ...(signal ? { signal } : {}),
   })
   return readJson<NexusImConnectorsStatusResponse>(res)
 }
@@ -206,9 +225,10 @@ export async function fetchGpuNodes(fetcher: Fetcher = fetch): Promise<NexusGpuN
   return readJson<NexusGpuNodesResponse>(res)
 }
 
-export async function fetchGpuWatchdog(fetcher: Fetcher = fetch): Promise<NexusGpuWatchdogResponse> {
+export async function fetchGpuWatchdog(fetcher: Fetcher = fetch, signal?: AbortSignal): Promise<NexusGpuWatchdogResponse> {
   const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/gpu-cluster/watchdog`, {
     headers: { accept: 'application/json' },
+    ...(signal ? { signal } : {}),
   })
   return readJson<NexusGpuWatchdogResponse>(res)
 }
@@ -597,13 +617,14 @@ export async function updateManuscript(
 
 export async function deleteManuscript(
   msId: string,
+  expectedRevision: number,
   fetcher: Fetcher = fetch,
-): Promise<Record<string, unknown>> {
-  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/paper-studio/manuscripts/${encodeURIComponent(msId)}`, {
+): Promise<{ deleted: string }> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/paper-studio/manuscripts/${encodeURIComponent(msId)}?expected_revision=${String(expectedRevision)}`, {
     method: 'DELETE',
     headers: { accept: 'application/json' },
   })
-  return readJson<Record<string, unknown>>(res)
+  return readJson<{ deleted: string }>(res)
 }
 
 export async function redteamManuscript(
@@ -611,7 +632,7 @@ export async function redteamManuscript(
   section: string,
   persona: 'strict_geometry' | 'benchmark_auditor' | 'method_novelty',
   fetcher: Fetcher = fetch,
-): Promise<Record<string, unknown>> {
+): Promise<{ critiques: readonly unknown[] }> {
   const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/paper-studio/manuscripts/${encodeURIComponent(msId)}/redteam`, {
     method: 'POST',
     headers: {
@@ -620,7 +641,7 @@ export async function redteamManuscript(
     },
     body: JSON.stringify({ section, reviewer_persona: persona, use_llm: false }),
   })
-  return readJson<Record<string, unknown>>(res)
+  return readJson<{ critiques: readonly unknown[] }>(res)
 }
 
 export async function undoManuscript(
@@ -640,7 +661,7 @@ export async function undoManuscript(
 }
 
 export function manuscriptExportUrl(msId: string): string {
-  return `${NEXUS_API_PREFIX_ROUTE}/paper-studio/manuscripts/${encodeURIComponent(msId)}/export`
+  return `${NEXUS_API_PREFIX_ROUTE}/paper-studio/manuscripts/${encodeURIComponent(msId)}/export?format=zip`
 }
 
 export function packetExportUrl(packetId: string, format: 'md' | 'slides' = 'md'): string {

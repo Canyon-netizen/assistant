@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { readNexusProductVersion } from '../src/release.ts'
 import {
   DESKTOP_BUILD_VERSION_ENV,
   desktopBuildVersionPrefix,
@@ -10,6 +14,23 @@ const PRERELEASE = '0.1.6-alpha.2'
 const STABLE = '0.1.6'
 
 describe('desktop build version', () => {
+  it('reads the Nexus release version for a source-tree desktop launch', () => {
+    const root = mkdtempSync(join(tmpdir(), 'nexus-version-'))
+    try {
+      const appRoot = join(root, 'harness/apps/desktop')
+      const packaging = join(root, 'packaging/macos')
+      mkdirSync(packaging, { recursive: true })
+      const plist = join(packaging, 'Info.plist')
+      expect(readNexusProductVersion(appRoot)).toBeUndefined()
+      writeFileSync(plist, '<key>CFBundleShortVersionString</key>\n<string>2.2.0</string>')
+      expect(readNexusProductVersion(appRoot)).toBe('2.2.0')
+      writeFileSync(plist, '<key>CFBundleShortVersionString</key>\n<string>0.2.3-alpha.4</string>')
+      expect(() => readNexusProductVersion(appRoot)).toThrow('Invalid Nexus version')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('publishes the product version when no build version is present', () => {
     expect(resolveDesktopBuildVersion({}, PRERELEASE)).toBe(PRERELEASE)
     expect(resolveDesktopBuildVersion({ [DESKTOP_BUILD_VERSION_ENV]: '   ' }, PRERELEASE)).toBe(PRERELEASE)

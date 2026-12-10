@@ -193,6 +193,19 @@ export interface TokenUsage {
   cacheReadTokens?: number
   cacheWriteTokens?: number
   reasoningTokens?: number
+  /**
+   * Context observed in the latest underlying model request. Adapters that
+   * account for multiple requests in one usage sample supply this independently
+   * of their accounting counters, or null when that observation is unavailable.
+   */
+  context?: {
+    /** Prompt tokens including cache reads and writes. */
+    inputTokens: number
+    /** Prompt and response tokens of the same request. */
+    totalTokens: number
+    /** Effective context capacity reported by the provider. */
+    contextWindow?: number
+  } | null
 }
 
 /**

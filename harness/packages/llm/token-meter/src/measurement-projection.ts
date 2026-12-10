@@ -17,6 +17,11 @@ const usageFields = z.looseObject({
   cacheReadTokens: countSchema.optional(),
   cacheWriteTokens: countSchema.optional(),
   reasoningTokens: countSchema.optional(),
+  context: z.object({
+    inputTokens: z.number().int().nonnegative(),
+    totalTokens: z.number().int().nonnegative(),
+    contextWindow: z.number().int().positive().optional(),
+  }).nullable().optional(),
 })
 // Keep provider fields and optional-property presence exactly as recorded.
 const usageSchema = z.custom<TokenUsage>(value => usageFields.safeParse(value).success)

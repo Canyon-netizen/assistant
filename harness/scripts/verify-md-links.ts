@@ -10,7 +10,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, relative, resolve } from 'node:path'
 import type { Nodes } from 'mdast'
-import { markdownHeadingLines, parseMarkdown, visitMarkdown } from './markdown.ts'
+import { htmlOutsideComments, markdownHeadingLines, parseMarkdown, visitMarkdown } from './markdown.ts'
 import { isArchivedAgentNotePath, uniqueRepoFiles } from './repo-files.ts'
 
 const root = resolve(import.meta.dirname, '..')
@@ -141,8 +141,9 @@ export function documentAnchors(source: string, tree: Nodes = parseMarkdown(sour
   }
   visitMarkdown(tree, (node: Nodes): void => {
     if (node.type !== 'html') return
-    const html = node.value.replace(/<!--[\s\S]*?-->/g, '')
-    for (const match of html.matchAll(/<a id="([^"]+)"/g)) anchors.add(match[1] ?? '')
+    for (const html of htmlOutsideComments(node.value)) {
+      for (const match of html.matchAll(/<a id="([^"]+)"/g)) anchors.add(match[1] ?? '')
+    }
   })
   return anchors
 }
