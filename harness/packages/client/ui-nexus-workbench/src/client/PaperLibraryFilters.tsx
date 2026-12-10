@@ -32,10 +32,16 @@ export function PaperLibraryFilters({ filters, facets, onChange, t }: FiltersPro
   const dates = Object.keys(dateCounts ?? {})
   if (filters.added && !dates.includes(filters.added)) dates.push(filters.added)
   dates.sort().reverse()
-  if (!showGrades && dates.length === 0) return null
 
   return (
     <div className={css.paperFilters}>
+      <label>{t('papers.rank.order')}
+        <select className={css.formInput} value={filters.sort ?? ''}
+          onChange={event => onChange({ ...filters, sort: event.target.value === 'research' ? 'research' : undefined })}>
+          <option value="">{t('papers.rank.default')}</option>
+          <option value="research">{t('papers.rank.research')}</option>
+        </select>
+      </label>
       {showGrades && (
         <label>{t('papers.filter.bodyGrade')}
           <select className={css.formInput} value={filters.bodyGrade ?? ''}
@@ -59,7 +65,7 @@ export function PaperLibraryFilters({ filters, facets, onChange, t }: FiltersPro
         </label>
       )}
       {(filters.bodyGrade || filters.added) && (
-        <button type="button" className={css.btn} onClick={() => onChange({})}>{t('papers.filter.clear')}</button>
+        <button type="button" className={css.btn} onClick={() => onChange({ sort: filters.sort })}>{t('papers.filter.clear')}</button>
       )}
     </div>
   )

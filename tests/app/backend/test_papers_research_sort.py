@@ -171,6 +171,73 @@ def test_有查询词时也能排且只排命中的(db):
     assert res["total"] == 7, res["total"]
 
 
+def test_combined_research_ranks_one_set_of_metadata_and_body_matches(db):
+    from contextlib import closing
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from core.research_rank import W_BASIS, W_TAG, W_VENUE
+
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("CREATE VIRTUAL TABLE papers_fts USING fts5(title, abstract, paper_id UNINDEXED)")
+        conn.execute("UPDATE papers SET title = 'crossscope study' WHERE id IN ('p1', 'p2')")
+        conn.execute("INSERT INTO papers_fts SELECT title, abstract, id FROM papers")
+        conn.execute("ALTER TABLE chunks ADD COLUMN section TEXT")
+        conn.execute("UPDATE chunks SET section = 'Methods'")
+        conn.execute(
+            "UPDATE chunks SET text = 'The crossscope study examines several independent cohorts.' "
+            "WHERE paper_id IN ('p2', 'p3') AND seq = 0")
+        conn.execute("DROP TABLE chunks_fts")
+        conn.execute("CREATE VIRTUAL TABLE chunks_fts USING fts5(text, chunk_id UNINDEXED, paper_id UNINDEXED)")
+        conn.execute("INSERT INTO chunks_fts SELECT text, id, paper_id FROM chunks WHERE seq = 0")
+
+    app = FastAPI()
+    library.register_library_routes(app)
+    query = {'q': 'crossscope study', 'scope': 'combined', 'sort': 'research'}
+    with TestClient(app) as client:
+        response = client.get('/api/papers', params={**query, 'limit': 2})
+        next_page = client.get('/api/papers', params={**query, 'limit': 2, 'offset': 2})
+        excluded = client.get('/api/papers', params={**query, 'body_grade': 'abstract_only'})
+
+    assert response.status_code == next_page.status_code == 200
+    first = response.json()
+    second = next_page.json()
+    papers = first['papers'] + second['papers']
+    assert first['degraded'] is False
+    assert first['total'] == first['research_rank']['candidates'] == 3
+    assert first['research_rank']['weights'] == {'tag': W_TAG, 'venue': W_VENUE, 'basis': W_BASIS}
+    assert first['facets']['year'] == {'2026': 3}
+    assert first['hit_summary']['papers'] == 2
+    assert len(papers) == 3
+    assert papers[0]['id'] == 'p1' and 'hit' not in papers[0]
+    assert {paper['id'] for paper in papers[1:]} == {'p2', 'p3'}
+    assert [(paper['research']['rank'], paper['research']['tied']) for paper in papers] == [(1, 1), (2, 2), (2, 2)]
+    assert all(paper['hit']['section'] == 'Methods' for paper in papers[1:])
+    assert excluded.json()['papers'] == []
+    assert excluded.json()['facets']['body_grade'] == {'body': 3, 'abstract_only': 0, 'none': 0}
+
+
+def test_combined_research_reports_partial_results_without_a_body_index(db):
+    from contextlib import closing
+
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("CREATE VIRTUAL TABLE papers_fts USING fts5(title, abstract, paper_id UNINDEXED)")
+        conn.execute("UPDATE papers SET title = 'crossscope study' WHERE id = 'p1'")
+        conn.execute("INSERT INTO papers_fts SELECT title, abstract, id FROM papers")
+        conn.execute("DROP TABLE chunks_fts")
+
+    result = library.list_papers(q='crossscope study', scope='combined', sort='research')
+
+    assert result['degraded'] is True
+    assert 'chunks_fts' in result['degraded_reason']
+    assert result['hit_summary'] is None
+    assert result['research_rank']['candidates'] == 1
+    assert result['facets']['year'] == {'2026': 1}
+    assert _ids(result) == ['p1']
+    assert result['papers'][0]['research']['rank'] == 1
+
+
 # ─────────────────── ② 真的按名次排 ───────────────────
 
 def test_按名次分降序排(db):

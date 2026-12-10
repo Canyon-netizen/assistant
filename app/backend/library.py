@@ -130,6 +130,9 @@ from core.research_rank import (  # noqa: E402
     BASIS_AXIS_LABEL,
     BODY_FULLTEXT_MIN_CHUNKS,
     MENTION_DISCOUNT,
+    W_BASIS,
+    W_TAG,
+    W_VENUE,
     basis_from_body_grade,
     body_grade_of,
     mention_directions,
@@ -1173,6 +1176,15 @@ def _venue_filter_sql(filters: Dict[str, Any]) -> Tuple[str, List[Any]]:
     return ("(%s)" % likes, ['%"%s"' % r for r in raws])
 
 
+def _metadata_match(query: str, expr: str) -> Tuple[str, List[Any]]:
+    terms = ["p.id = ? COLLATE NOCASE", "p.title = ? COLLATE NOCASE"]
+    args = [query, query]
+    if expr:
+        terms.append("p.id IN (SELECT paper_id FROM papers_fts WHERE papers_fts MATCH ?)")
+        args.append(expr)
+    return "(" + " OR ".join(terms) + ")", args
+
+
 def _filters(filters: Dict[str, Any], cols: Set[str],
              skip: Optional[str] = None) -> Tuple[str, List[Any]]:
     """把 year / category / source 翻译成 WHERE 片段。
@@ -1183,14 +1195,14 @@ def _filters(filters: Dict[str, Any], cols: Set[str],
     sql: List[str] = []
     params: List[Any] = []
 
-    metadata_query = filters.get("metadata_query")
-    if metadata_query:
-        terms = ["p.id = ? COLLATE NOCASE", "p.title = ? COLLATE NOCASE"]
-        params.extend((metadata_query, metadata_query))
-        if filters.get("metadata_expr"):
-            terms.append("p.id IN (SELECT paper_id FROM papers_fts WHERE papers_fts MATCH ?)")
-            params.append(filters["metadata_expr"])
-        sql.append("(" + " OR ".join(terms) + ")")
+    if filters.get("metadata_query"):
+        condition, args = _metadata_match(filters["metadata_query"], filters.get("metadata_expr") or "")
+        sql.append(condition)
+        params.extend(args)
+    if filters.get("candidate_lookup"):
+        statement, args = filters["candidate_lookup"]
+        sql.append("p.id IN (" + statement + ")")
+        params.extend(args)
 
     if skip != "year" and filters.get("year") is not None and "year" in cols:
         sql.append("p.year = ?")
@@ -2879,6 +2891,77 @@ def _degraded_envelope(reason: str, kind: str = "unknown",
     return base
 
 
+def _metadata_search_filters(filters: Dict[str, Any], tables: Set[str]
+                             ) -> Tuple[Dict[str, Any], Optional[str]]:
+    query = filters["q"]
+    result = {**filters, "q": None, "metadata_query": query}
+    if "papers_fts" in tables:
+        result["metadata_expr"] = _fts_query_phrase(query) or _fts_query(query)
+        return result, None
+    return result, "缺少题名和摘要索引，当前只能按完整题名或论文 ID 匹配"
+
+
+def _combined_research_search(
+    conn: sqlite3.Connection, filters: Dict[str, Any], cols: Set[str], tables: Set[str],
+    has_chunks: bool, limit: int, offset: int,
+) -> Tuple[Dict[str, Any], Dict[str, Any], Optional[str]]:
+    """Rank the union once and reuse the effective searches for facet counts."""
+    query = filters["q"]
+    metadata_filters, reason = _metadata_search_filters(filters, tables)
+    try:
+        body = _query_papers(conn, filters, "date", -1, 0, cols,
+                            has_fts="chunks_fts" in tables, has_chunks=has_chunks)
+    except _Degraded as exc:
+        body = None
+        reason = exc.reason
+
+    try:
+        metadata = _query_papers(conn, metadata_filters, "date", -1, 0, cols,
+                                has_fts=False, has_chunks=has_chunks)
+    except _Degraded as exc:
+        if body is None:
+            raise
+        metadata = None
+        reason = exc.reason
+
+    # A paper in both sets keeps its body-hit columns and takes only one rank.
+    rows = {str(row["id"]): row for row in (body or {}).get("rows", [])}
+    for row in (metadata or {}).get("rows", []):
+        rows.setdefault(str(row["id"]), row)
+    candidates = list(rows.values())
+    research = _research_bundle(conn, candidates)
+
+    # Facets may omit their own filters, so reuse the queries, not the filtered IDs.
+    lookups: List[Tuple[str, List[Any]]] = []
+    if metadata is not None:
+        condition, args = _metadata_match(query, metadata_filters.get("metadata_expr") or "")
+        lookups.append(("SELECT p.id FROM papers p WHERE " + condition, args))
+    if body is not None:
+        arxiv = _arxiv_library_filter(query)
+        if arxiv:
+            condition, args = arxiv
+            lookups.append(("SELECT p.id FROM papers p WHERE " + condition, args))
+        else:
+            if body["expr"]:
+                join, guard = _fts_body_parts(has_chunks)
+                lookups.append(("SELECT f.paper_id FROM chunks_fts f" + join
+                                + " WHERE chunks_fts MATCH ?" + guard, [body["expr"]]))
+            author = _library_author_lookup(conn, query, "1=1", [], cols)
+            if author:
+                lookups.append(author)
+    lookup_sql = " UNION ALL ".join(statement for statement, _ in lookups)
+    lookup_args = [arg for _, args in lookups for arg in args]
+    facet_filters = {**filters, "q": None,
+                     "candidate_lookup": (lookup_sql or "SELECT NULL WHERE 0", lookup_args)}
+    return {
+        **(body or {"expr": "", "mode": None, "zh_bridge": None}),
+        "body_total": (body or {}).get("total", 0),
+        "total": len(candidates),
+        "research": research,
+        "rows": _research_slice(candidates, research["ranks"], limit, offset),
+    }, facet_filters, reason
+
+
 def list_papers(q: Optional[str] = None, year: Optional[str] = None,
                 category: Optional[str] = None, source: Optional[str] = None,
                 sort: str = "date", limit: Optional[str] = None,
@@ -2887,11 +2970,12 @@ def list_papers(q: Optional[str] = None, year: Optional[str] = None,
                 method: Optional[str] = None,
                 body_grade: Optional[str] = None,
                 added: Optional[str] = None,
-                scope: Literal["fulltext", "metadata"] = "fulltext") -> Any:
+                scope: Literal["fulltext", "metadata", "combined"] = "fulltext") -> Any:
     """GET /api/papers —— 列表 / 检索 + facets。
 
     scope=metadata 使用独立的题名和摘要索引，并接受精确论文 ID。默认正文
-    检索的命中片段与统计口径保持独立。
+    检索的命中片段与统计口径保持独立。scope=combined 与研究排序配合，
+    对题名、摘要和正文搜索的去重结果统一排名。
 
     ⚖ `body_grade` = 「**正文档**」这一维（`body` / `abstract_only` / `none`）：
     用户原话「可按主题、venue、证据档浏览」⇒ 这一维要**能筛**，
@@ -2907,6 +2991,10 @@ def list_papers(q: Optional[str] = None, year: Optional[str] = None,
         return JSONResponse(status_code=400, content={
             "status": "error",
             "error": "sort 只能是 %s 之一，收到 %r" % ("/".join(VALID_SORTS), sort)})
+
+    if scope == "combined" and sort != "research":
+        return JSONResponse(status_code=400, content={
+            "status": "error", "error": "scope=combined 需要 sort=research"})
 
     # ⚖⚠ 「正文档」这一维的取值校验（2026-10-20）：
     #   ⛔ **静默忽略非法值 = 骗人**：用户点了「只有摘要」却拿到**全库**，
@@ -2989,13 +3077,7 @@ def list_papers(q: Optional[str] = None, year: Optional[str] = None,
             raise _Degraded("papers 表缺少必需列：%s" % "、".join(sorted(missing)))
         metadata_reason = None
         if scope == "metadata" and filters["q"]:
-            query = filters["q"]
-            filters["q"] = None
-            filters["metadata_query"] = query
-            if "papers_fts" in tables:
-                filters["metadata_expr"] = _fts_query_phrase(query) or _fts_query(query)
-            else:
-                metadata_reason = "缺少题名和摘要索引，当前只能按完整题名或论文 ID 匹配"
+            filters, metadata_reason = _metadata_search_filters(filters, tables)
 
         # ⚖⚠ venue 这一维的**反查表**（桶名 → 原始取值）。
         #   ⚖ 只有真的按 venue 筛时才查（**常态零额外查询**）；
@@ -3026,13 +3108,22 @@ def list_papers(q: Optional[str] = None, year: Optional[str] = None,
         #   （老库缺 `chunks.section` 或 `chunks_fts.chunk_id`）。
         #   ⚖ 缺了就**退回去**（面板照常用），并把原因如实报给界面。
         _body_ok, _body_why = _body_filter_ready(conn, tables)
-        _q = _query_papers(
-            conn, filters, sort, lim, off, cols,
-            has_fts="chunks_fts" in tables, db_path=path,
-            has_chunks=_body_ok)
+        facet_filters = filters
+        if scope == "combined" and filters["q"]:
+            _q, facet_filters, metadata_reason = _combined_research_search(
+                conn, filters, cols, tables, _body_ok, lim, off)
+        else:
+            _q = _query_papers(
+                conn, filters, sort, lim, off, cols,
+                has_fts="chunks_fts" in tables, db_path=path,
+                has_chunks=_body_ok)
         rows, total, match_mode, zh_bridge = (
             _q["rows"], _q["total"], _q["mode"], _q["zh_bridge"])
         _research = _q.get("research")
+        research_summary = (_research or {}).get("summary")
+        if scope == "combined" and research_summary is not None:
+            research_summary = {**research_summary,
+                                "weights": {"tag": W_TAG, "venue": W_VENUE, "basis": W_BASIS}}
         # ⚖⚖ 2026-10-19：命中块（**块级**命中 + 原文出处 + 分数 + 为什么）。
         #   ⚖ 表达式必须用 `_query_papers` **最终用的那一条**（`_q["expr"]`）——
         #   面板这条腿会在精确短语 / 词级 OR / 放宽之间切换，
@@ -3091,7 +3182,7 @@ def list_papers(q: Optional[str] = None, year: Optional[str] = None,
             # ⚖ 界面那一行「名次是怎么算的」要用它：
             # ⚖ 多少篇有信号、多少篇沉底、最大同分组多大 ⇒ 名次号有多粗。
             # ⚖⚠ **不许在别的一档也伪造它** —— 没算就是没算（None）。
-            "research_rank": (_research or {}).get("summary"),
+            "research_rank": research_summary,
             "research_focus": (_research or {}).get("focus"),
             # ⚖⚖ 2026-10-19：本次检索的**命中总览**（有查询词时才有）。
             #   `refs_only` = 只在参考文献里命中、**已被排除**的篇数。
@@ -3101,8 +3192,9 @@ def list_papers(q: Optional[str] = None, year: Optional[str] = None,
             "hit_summary": ({
                 "q": str(filters.get("q") or ""),
                 "mode": match_mode,
-                "papers": total,
-                "refs_only": max(0, int(_q.get("total_all") or 0) - int(total or 0)),
+                "papers": _q.get("body_total", total),
+                "refs_only": max(0, int(_q.get("total_all") or 0)
+                                 - int(_q.get("body_total", total) or 0)),
                 "zh_bridge": zh_bridge,
                 # ⚖⚖ **为什么这次没过滤**（老库缺列时）—— 不说的话，
                 # ⚖ 用户看到「参考文献也进了结果」却不知道为什么。
@@ -3122,7 +3214,7 @@ def list_papers(q: Optional[str] = None, year: Optional[str] = None,
             #   前端只在 `total == 0` 时用它改空态措辞 —— 单凭这个键判不出
             #   「没搜到」，理由与实测反例见 indexer/search.py 的同名函数。
             "zh_unbridged": zh_unbridged,
-            "facets": _facets(conn, filters, cols, tables, _q.get("expr") or "",
+            "facets": _facets(conn, facet_filters, cols, tables, _q.get("expr") or "",
                               _body_ok),
         }
     except _Degraded as d:
@@ -5589,7 +5681,7 @@ def register_library_routes(app, db_path_override: Optional[str] = None) -> None
               method: Optional[str] = None,
               body_grade: Optional[str] = None,
               added: Optional[str] = None,
-              scope: Literal["fulltext", "metadata"] = "fulltext"):
+              scope: Literal["fulltext", "metadata", "combined"] = "fulltext"):
         return list_papers(q=q, year=year, category=category, source=source,
                            sort=sort, limit=limit, offset=offset,
                            venue=venue, ptype=ptype, task=task, method=method,

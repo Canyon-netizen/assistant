@@ -58,6 +58,63 @@ it('shows the matched section and keeps nearby context distinct from the actual 
   await view.findByText(paper.abstract)
 })
 
+it('keeps the backend research ranking, ties and basis when searching the library', async () => {
+  const ranked = {
+    id: 'ranked', title: 'Ranked paper',
+    research: { rank: 2, tied: 7, reasons: ['Official venue evidence'] },
+  }
+  const unranked = {
+    id: 'unranked', title: 'Unranked paper',
+    research: { rank: null, tied: 0, reasons: ['No matching research signal'] },
+  }
+  const fetcher = vi.fn<Fetcher>(async input => {
+    const url = new URL(input, 'http://localhost/')
+    if (url.pathname === '/nexus/status') return statusResponse()
+    if (url.pathname === '/nexus/api/papers/stats') return Response.json({ status: 'ok', papers: 2, chunks: 2 })
+    if (url.pathname === '/nexus/api/papers') {
+      if (url.searchParams.get('sort') !== 'research') {
+        return Response.json({ status: 'ok', papers: [unranked, ranked].map(({ id, title }) => ({ id, title })) })
+      }
+      const query = url.searchParams.get('q')
+      return Response.json({
+        status: 'ok', papers: [ranked, unranked], research_focus: ['rl_agents'],
+        research_rank: {
+          candidates: 10, ranked: 9, unranked: 1, distinct_scores: 3, largest_tie: 7,
+          basis_axis_label: query ? 'Alternate evidence basis' : 'Indexed body basis',
+          weights: { tag: 0.6, venue: 0.25, basis: query ? 0.2 : 0.15 },
+        },
+      })
+    }
+    return Response.json({ translations: {}, today_todos: [], jobs: [] })
+  })
+  const view = render(<NexusWorkbenchPage fetcher={fetcher} onStartChat={vi.fn()} t={t as never} />)
+  const nav = within(view.getByRole('navigation', { name: t('title') }))
+  fireEvent.click(nav.getByRole('button', { name: t('tab.papers') }))
+  await view.findByText(unranked.title)
+
+  const sort = view.getByRole('combobox', { name: 'Order' })
+  fireEvent.change(sort, { target: { value: 'research' } })
+  expect(await view.findByText('Rank 2, tied among 7 papers')).toBeTruthy()
+  expect(view.getByText('Unranked')).toBeTruthy()
+  expect(view.getByText('Official venue evidence')).toBeTruthy()
+  expect(view.getByText('No matching research signal')).toBeTruthy()
+  expect(view.getByText(/0.15 × Indexed body basis/)).toBeTruthy()
+  expect(view.getByText(/Ranked 9 of 10/)).toBeTruthy()
+  expect(view.getByText(/rl_agents/)).toBeTruthy()
+  expect(view.getAllByText(/^(Ranked|Unranked) paper$/).map(node => node.textContent))
+    .toEqual([ranked.title, unranked.title])
+
+  fireEvent.change(view.getByRole('searchbox'), { target: { value: 'scope example' } })
+  fireEvent.click(view.getByRole('button', { name: t('papers.searchButton') }))
+  expect(await view.findByText(/0.2 × Alternate evidence basis/)).toBeTruthy()
+  const urls = fetcher.mock.calls.map(([input]) => new URL(input, 'http://localhost/'))
+  expect(urls.filter(url => url.pathname === '/nexus/api/papers' && url.searchParams.get('sort') === 'research')
+    .map(url => url.searchParams.get('scope'))).toEqual(['combined', 'combined'])
+
+  fireEvent.change(sort, { target: { value: '' } })
+  await waitFor(() => expect(view.queryByText(/Alternate evidence basis/)).toBeNull())
+})
+
 it('explains which matches the full-text index excluded even when metadata finds the paper', async () => {
   const paper = { id: 'metadata-paper', title: 'Paper matched by its title' }
   const fetcher = vi.fn<Fetcher>(async input => {
