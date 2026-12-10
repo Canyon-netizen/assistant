@@ -1726,6 +1726,7 @@ RETR_SCOPE_NO_TEXT = "scope_no_text"   # 论文在，但一个正文块都没有
 #   或者会话恢复的是旧的小节名。
 # ⇒ 同上，**不是**库故障，前端也不进 `broken`。
 RETR_SECTION_MISSING = "section_missing"
+_READING_SCOPE_HINT = "可在论文阅读器里重新选择章节，或选择阅读整篇后再问。"
 
 
 def _reading_request_query(query, current_request):
@@ -2119,9 +2120,7 @@ def retrieve_sources_detailed(query: str, top_k: Optional[int] = None,
                     return [], {
                         "state": RETR_SECTION_MISSING,
                         "reason": "这一篇里没有「%s」这一节" % sec_scope,
-                        "hint": ("这一节可能因为重新导入论文而变了名字。"
-                                 "可以在下面的小节列表里选一个，"
-                                 "或点输入框上方的「✕ 取消小节」只问整篇。"),
+                        "hint": "这一节可能因为重新导入论文而变了名字。" + _READING_SCOPE_HINT,
                         "scoped": True, "scoped_paper": scoped_paper,
                         "scoped_section": sec_scope,
                     }
@@ -2607,9 +2606,7 @@ def retrieve_sources_detailed(query: str, top_k: Optional[int] = None,
                 "在你正在读的「%s」这一节里没找到与问题对应的段落，"
                 "下面给的是**这一节**的开头。想定位到具体段落，"
                 "可以用问题里出现的英文术语或论文里的原词。" % sec_scope)
-            status["hint"] = (
-                "如果想看整篇而不只是这一节，点输入框上方的「✕ 取消小节」，"
-                "或点「✕ 取消」连整篇一起取消。")
+            status["hint"] = _READING_SCOPE_HINT
         elif scoped_fallback:
             # ⚠⚠ 这一行曾被我漏掉：改成 `if/elif` 分支时把赋值那行一起删了，
             #   于是 `reason` 写的是降级文案、键却不在 ——
@@ -2626,9 +2623,7 @@ def retrieve_sources_detailed(query: str, top_k: Optional[int] = None,
                 #   —— 用户会以为整篇都搜过了，包括他正在读的那一节。
                 status["reason"] = (
                     "%s，下面给的是整篇的开篇（标题/摘要/引言）。" % sec_why)
-                status["hint"] = (
-                    "想确认这一节的内容，可以点输入框上方的「✕ 取消小节」"
-                    "只问整篇，或在全文面板里重新选一个小节再问。")
+                status["hint"] = _READING_SCOPE_HINT
             else:
                 status["reason"] = (
                     "在这一篇里没找到与问题对应的段落，下面给的是该论文的开篇"
@@ -2680,9 +2675,7 @@ def retrieve_sources_detailed(query: str, top_k: Optional[int] = None,
                 "（按小节名定位，不是检索命中）。"
                 % (scoped_named_label, _paper_title_of(r, scoped_paper),
                    scoped_named_section))
-            status["hint"] = (
-                "想看别的小节，可以在全文面板里点那一节再问，"
-                "或点输入框上方的「✕ 取消小节」只问整篇。")
+            status["hint"] = _READING_SCOPE_HINT
         elif scoped_overview:
             # ★ 同样的内容，但**不是**故障（实测见 793 行）。
             #   措辞不能说「没找到」—— 那样用户在正常使用时被反复告知系统坏了。

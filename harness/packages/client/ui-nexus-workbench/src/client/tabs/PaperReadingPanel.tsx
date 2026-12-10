@@ -58,6 +58,10 @@ export function PaperReadingPanel({ fetcher, paperId, projectId, onOpenReadingSe
   const latest = notes?.find(note => note.kind === kind)
   const draftSource = draftSources[kind]
   const sectionMissing = fulltext?.section_missing === true
+  const sectionView = mode === 'text' && section !== '' && !showAbstract
+  const indexedSource = fulltext?.text_ref
+  const sectionSource = sectionView && !sectionMissing && indexedSource?.kind === 'indexed' &&
+    indexedSource.section === section ? indexedSource : undefined
   const abstractVisible = showAbstract || (!fulltext?.text && !sectionMissing && Boolean(fulltext?.abstract))
 
   function run(operation: () => Promise<void>, conflict?: ReadingKey): void {
@@ -154,9 +158,31 @@ export function PaperReadingPanel({ fetcher, paperId, projectId, onOpenReadingSe
 
   function readSection(value: string): void {
     run(async () => {
-      setFulltext(await loadReadingFulltext(fetcher, paperId, value, projectId))
+      setFulltext(await loadReadingFulltext(fetcher, paperId, value, projectId, true))
       setShowAbstract(false)
       setSection(value)
+    })
+  }
+
+  function openAgent(): void {
+    if (projectId === undefined || !onOpenReadingSession || (sectionView && !sectionSource)) return
+    const identity = { project: JSON.stringify(projectId), paper: JSON.stringify(paperId) }
+    const prompt = sectionSource
+      ? t('reading.agentSectionPrompt', { ...identity, section: JSON.stringify(sectionSource.section) })
+      : t('reading.agentPrompt', identity)
+    run(async () => {
+      try {
+        await onOpenReadingSession({
+          fetcher, projectId, paperId, prompt, ...(sectionSource ? { source: sectionSource } : {}),
+        })
+      } catch (failure) {
+        if (!sectionSource || !(failure instanceof NexusApiError) || failure.code !== 'reading-section-changed') {
+          throw failure
+        }
+        const refreshed = await loadReadingFulltext(fetcher, paperId, section, projectId, true)
+        setFulltext(refreshed)
+        if (!refreshed.section_missing) setFeedback('reading.sectionChanged')
+      }
     })
   }
 
@@ -186,10 +212,8 @@ export function PaperReadingPanel({ fetcher, paperId, projectId, onOpenReadingSe
             onClick={() => open(value)}>{t(`reading.${value}`)}</button>
         ))}
         {projectId !== undefined && !readOnly && onOpenReadingSession && (
-          <button type="button" className={css.btn} disabled={busy} onClick={() => run(() => onOpenReadingSession({
-            fetcher, projectId, paperId,
-            prompt: t('reading.agentPrompt', { project: JSON.stringify(projectId), paper: JSON.stringify(paperId) }),
-          }))}>{t('reading.agent')}</button>
+          <button type="button" className={css.btn} disabled={busy || (sectionView && !sectionSource)}
+            onClick={openAgent}>{t(sectionView ? 'reading.agentSection' : 'reading.agent')}</button>
         )}
       </div>
       {busy && <p role="status">{t('reading.loading')}</p>}
@@ -201,7 +225,7 @@ export function PaperReadingPanel({ fetcher, paperId, projectId, onOpenReadingSe
           {fulltext.sections.length > 0 && (
             <label>
               {t('reading.section')}
-              <select className={css.formInput} value={section} disabled={busy}
+              <select className={css.formInput} value={section} disabled={busy} aria-label={t('reading.section')}
                 onChange={event => readSection(event.target.value)}>
                 <option value="">{t('reading.entire')}</option>
                 {sectionMissing && section && !fulltext.sections.includes(section) &&

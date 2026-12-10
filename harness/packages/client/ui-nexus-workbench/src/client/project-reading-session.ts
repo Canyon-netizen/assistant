@@ -6,13 +6,14 @@ import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { Fetcher } from './api.ts'
-import { reserveReadingSession } from './reading-api.ts'
+import { reserveReadingSession, type IndexedReadingSource } from './reading-api.ts'
 
 interface ReadingSessionRequest {
   readonly fetcher: Fetcher
   readonly projectId: string
   readonly paperId: string
   readonly prompt: string
+  readonly source?: IndexedReadingSource
 }
 
 export type OpenProjectReadingSession = (request: ReadingSessionRequest) => Promise<void>
@@ -31,9 +32,9 @@ export function projectReadingLauncher(ctx: Context): OpenProjectReadingSession 
   const workspaces = ctx.get('workspaces')
   if (!layout || !sessions || !conversation || !workspaces) return undefined
 
-  return async ({ fetcher, projectId, paperId, prompt }) => {
+  return async ({ fetcher, projectId, paperId, prompt, source }) => {
     const navigation = layout.beginNavigation()
-    const reserved = await reserveReadingSession(fetcher, projectId, paperId, navigation)
+    const reserved = await reserveReadingSession(fetcher, projectId, paperId, navigation, source)
     const id = SessionId(reserved.session_id)
     await sessions.refresh()
     navigation.throwIfAborted()

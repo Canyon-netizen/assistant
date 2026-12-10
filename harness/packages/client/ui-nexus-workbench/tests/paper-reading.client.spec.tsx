@@ -171,6 +171,48 @@ describe('paper reading panel', () => {
     expect(writes).toMatchObject([{ base_version: 1 }, { base_version: 2, content: 'My unsaved edit' }])
   })
 
+  it('opens a verified section in Agent and prevents widening a missing selection', async () => {
+    const projectId = 'a'.repeat(32)
+    const paperId = 'hep-th/9901001v2'
+    const source = { kind: 'indexed', section: 'Methods', sha256: 'c'.repeat(64) }
+    const fetcher = vi.fn(async (input: string | URL) => {
+      const url = new URL(input, 'http://localhost')
+      if (url.searchParams.get('section') === 'Methods') {
+        expect(url.searchParams.get('exact_section')).toBe('true')
+        return reply({ status: 'ok', text: 'Verified methods passage.', sections: ['Methods', 'Results'], text_ref: source })
+      }
+      if (url.searchParams.get('section') === 'Results') {
+        return reply({ status: 'ok', text: '', sections: [], section_missing: true })
+      }
+      return reply({ status: 'ok', text: 'Whole paper passage.', sections: ['Methods', 'Results'] })
+    })
+    const open = vi.fn(async () => {})
+    const translate = (key: keyof typeof en, params?: Record<string, string>) =>
+      Object.entries(params ?? {}).reduce((value, [name, replacement]) =>
+        value.replaceAll('{' + name + '}', replacement), en[key])
+    const view = render(<PaperReadingPanel fetcher={fetcher} paperId={paperId} projectId={projectId}
+      onOpenReadingSession={open} t={translate as typeof t} />)
+    fireEvent.click(view.getByRole('button', { name: 'Indexed text' }))
+    await view.findByText('Whole paper passage.')
+    fireEvent.change(view.getByLabelText('Section'), { target: { value: 'Methods' } })
+    await view.findByText('Verified methods passage.')
+    fireEvent.click(view.getByRole('button', { name: 'Read section in Agent' }))
+    await waitFor(() => expect(open).toHaveBeenCalledWith({
+      fetcher, projectId, paperId, source,
+      prompt: expect.stringMatching(/section "Methods".*exact_section set to true/),
+    }))
+
+    fireEvent.change(view.getByLabelText('Section'), { target: { value: 'Results' } })
+    expect((await view.findByText('The selected section is no longer available.')).getAttribute('role')).toBe('status')
+    expect(view.queryByRole('alert')).toBeNull()
+    const unavailable = view.getByRole('button', { name: 'Read section in Agent' }) as HTMLButtonElement
+    expect(unavailable.disabled).toBe(true)
+    expect(open).toHaveBeenCalledTimes(1)
+    fireEvent.click(view.getByRole('button', { name: 'Read entire paper' }))
+    await view.findByText('Whole paper passage.')
+    expect(view.getByRole('button', { name: en['reading.agent'] })).toBeTruthy()
+  })
+
   it('opens Agent reading only with an explicit project and exact paper identity', async () => {
     const projectId = 'a'.repeat(32)
     const paperId = 'hep-th/9901001v2'

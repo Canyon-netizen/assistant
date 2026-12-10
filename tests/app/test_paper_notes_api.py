@@ -208,6 +208,58 @@ def test_project_reading_shares_exact_evidence_with_mcp_and_keeps_independent_ve
     assert client.get(PROJECT_VERSION, params=dict(scope, kind='deep-dive', version=1)).json() == saved.json()
 
 
+def test_section_session_uses_verified_evidence_and_reserves_a_distinct_scope(project_reading):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.backend.research_projects import ProjectStore
+    from mcp_server.server import Service
+
+    client, database = project_reading
+    scope = {'project_id': PROJ_A, 'paper_id': PAPER}
+    route = '/api/paper-reading/project-session'
+    chapter = {'section': 'Methods', 'exact_section': True}
+    source = client.get(FULLTEXT, params={**scope, **chapter}).json()['text_ref']
+    whole = client.post(route, json=scope).json()
+    selected = dict(scope, source=source)
+
+    def reserve():
+        response = client.post(route, json=selected)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        first, second = workers.submit(reserve), workers.submit(reserve)
+        methods = first.result()
+        assert methods == second.result()
+    assert methods['section'] == 'Methods'
+    assert methods['session_id'] != whole['session_id']
+    assert client.post(route, json=scope).json() == whole
+
+    with closing(sqlite3.connect(database)) as conn, conn:
+        conn.execute('UPDATE chunks SET text=? WHERE paper_id=?', ('The observations were recorded on four days.', PAPER))
+    stale = client.post(route, json=selected)
+    assert stale.status_code == 409 and stale.json()['code'] == 'reading-section-changed'
+    updated = client.get(FULLTEXT, params={**scope, **chapter}).json()['text_ref']
+    assert updated['sha256'] != source['sha256']
+    assert client.post(route, json=dict(scope, source=updated)).json() == methods
+
+    with closing(sqlite3.connect(database)) as conn, conn:
+        conn.execute('UPDATE chunks SET section=?, text=? WHERE paper_id=?', ('Appendix Methods', METHODS, PAPER))
+    indexed = client.get(FULLTEXT, params={**scope, **chapter}).json()
+    assert indexed['section_missing'] and not indexed['text'] and 'text_ref' not in indexed
+    assert client.post(route, json=selected).status_code == 409
+    service = Service(database)
+    exact = service.papers_get(PAPER, part='fulltext', section='Methods', exact_section=True)
+    assert exact['section_missing'] and not exact['text']
+    assert service.papers_get(PAPER, part='fulltext', section='Methods')['text'] == METHODS
+
+    projects = ProjectStore()
+    projects.update(PROJ_A, {'revision': 2, 'status': 'archived'})
+    projects.delete(PROJ_A, expected_revision=3)
+    with closing(sqlite3.connect(projects.path)) as conn:
+        assert conn.execute('SELECT COUNT(*) FROM project_paper_section_sessions').fetchone()[0] == 0
+
+
 def test_project_note_conflict_history_abstract_and_offline_reopen(project_reading):
     from concurrent.futures import ThreadPoolExecutor
 

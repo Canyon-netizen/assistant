@@ -4,6 +4,8 @@
 
 In **Papers & Alerts → Paper Library**, choose **Research rank** to order the library or current search results by research direction. The ranking summary shows the scoring basis and tie counts, and each ranked paper shows its sources.
 
+In the project paper shelf, select a section in indexed text and use **Read section in Agent** to open a session for that chapter. Whole-paper reading and chapter reading keep separate conversation histories.
+
 ---
 
 # DeepSeek Harness

@@ -11,6 +11,8 @@ export type ReadingSource =
   | { readonly kind: 'abstract'; readonly sha256: string }
   | { readonly kind: 'pdf'; readonly page: number; readonly sha256: string }
 
+export type IndexedReadingSource = Extract<ReadingSource, { readonly kind: 'indexed' }>
+
 export interface ReadingNote {
   readonly kind: NoteKind
   readonly created_at: string
@@ -71,9 +73,14 @@ function paperParams(paperId: string, projectId?: string): Record<string, string
   return projectId === undefined ? { paper_id: paperId } : { paper_id: paperId, project_id: projectId }
 }
 
-export function loadReadingFulltext(fetcher: Fetcher, paperId: string, section: string, projectId?: string) {
+export function loadReadingFulltext(
+  fetcher: Fetcher, paperId: string, section: string, projectId?: string, exactSection = false,
+) {
   const params = paperParams(paperId, projectId)
-  if (section) params.section = section
+  if (section) {
+    params.section = section
+    if (exactSection) params.exact_section = 'true'
+  }
   return get<FulltextView>(fetcher, 'fulltext', params)
 }
 
@@ -86,12 +93,15 @@ export function loadReadingNotes(fetcher: Fetcher, paperId: string, projectId?: 
     paperParams(paperId, projectId), signal)
 }
 
-export async function reserveReadingSession(fetcher: Fetcher, projectId: string, paperId: string, signal: AbortSignal) {
+export async function reserveReadingSession(
+  fetcher: Fetcher, projectId: string, paperId: string, signal: AbortSignal, source?: IndexedReadingSource,
+) {
   const scope = { paper_id: paperId, project_id: projectId }
-  const result = await post<typeof scope & { readonly session_id: string; readonly workspace_dir: string }>(
-    fetcher, 'project-session', scope, signal,
-  )
-  if (result.project_id !== projectId || result.paper_id !== paperId || typeof result.workspace_dir !== 'string' ||
+  const result = await post<typeof scope & {
+    readonly session_id: string; readonly workspace_dir: string; readonly section?: string
+  }>(fetcher, 'project-session', source ? { ...scope, source } : scope, signal)
+  if (result.project_id !== projectId || result.paper_id !== paperId ||
+      result.section !== source?.section || typeof result.workspace_dir !== 'string' ||
       !/^session-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(result.session_id)) {
     throw new Error('Unexpected project reading session identity')
   }
