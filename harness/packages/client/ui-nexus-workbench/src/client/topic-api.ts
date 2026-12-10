@@ -19,6 +19,7 @@ export interface TopicSummary {
 }
 
 export interface PilotDraft {
+  readonly supporting_findings?: readonly number[]
   readonly data_and_split: string
   readonly baseline_and_controls: string
   readonly primary_metric: string

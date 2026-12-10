@@ -226,32 +226,50 @@ def test_idea_job_failure_sanitizes_error_without_saving_report(client, monkeypa
     assert client.get(IDEA_HISTORY).json() == {"items": []}
 
 
+
+def test_pilot_draft_cannot_supply_the_comparison_missing_from_the_question():
+    comparison = {"factor": "forecast horizons", "options": []}
+    caller = FakeCaller([json.dumps(comparison)])
+    direction = {"question": "How does the error vary across forecast horizons?",
+                 "hypothesis": "Informer outperforms ARIMA.", "evidence_ids": ["P1"]}
+    draft = {"baseline_and_controls": "Use ARIMA as the baseline.",
+             "steps": ["Compare Informer with ARIMA.", "Record the mean squared error."]}
+    findings = [{"scope": "direct", "evidence_id": "P1", "quote": "We test different forecast horizons."}]
+    assert api.topic_explorer._pilot_support(caller, direction, draft, findings) == []
+    call, = caller.requests
+    assert call[0] == "topic_pilot_question"
+    assert json.loads(call[2]) == {"question": direction["question"]}
+
 @pytest.mark.parametrize(
-    ("scope", "quote", "evidence_ids", "direction_count", "expected", "analysis", "single_object"),
+    ("scope", "quote", "evidence_ids", "direction_count", "expected", "analysis", "single_object", "audit_override"),
     [
-        ("direct", "We test adaptive graph retrieval.", ["P1"], 2, "pilot", "complete", False),
-        ("adjacent", "We test adaptive graph retrieval.", ["P1"], 2, "survey", "complete", False),
-        ("direct", "Testing showed that adaptive graph retrieval always wins.", ["P1"], 2, "survey", "unverified", False),
-        ("direct", "We test adaptive graph retrieval.", ["P1", "P99"], 2, "survey", "complete", False),
-        ("adjacent", "We test adaptive graph retrieval.", ["P1"], 1, "survey", "complete", False),
-        ("direct", "We test adaptive graph retrieval.", ["P1"], 1, "survey", "complete", False),
-        ("direct", "We test adaptive graph retrieval.", ["P1"], 0, "survey", "unverified", False),
-        pytest.param("direct", "We test adaptive graph retrieval.", ["P1"], 2, "pilot", "complete", True,
+        ("direct", "We test adaptive graph retrieval.", ["P1"], 2, "pilot", "complete", False, {}),
+        ("adjacent", "We test adaptive graph retrieval.", ["P1"], 2, "survey", "complete", False, {}),
+        ("direct", "Testing showed that adaptive graph retrieval always wins.", ["P1"], 2, "survey", "unverified", False, {}),
+        ("direct", "We test adaptive graph retrieval.", ["P1", "P99"], 2, "survey", "complete", False, {}),
+        ("adjacent", "We test adaptive graph retrieval.", ["P1"], 1, "survey", "complete", False, {}),
+        ("direct", "We test adaptive graph retrieval.", ["P1"], 1, "survey", "complete", False, {}),
+        ("direct", "We test adaptive graph retrieval.", ["P1"], 0, "survey", "unverified", False, {}),
+        pytest.param("direct", "We test adaptive graph retrieval.", ["P1"], 2, "pilot", "complete", True, {},
                      id="single-finding-object"),
         pytest.param("direct", "Testing showed that adaptive graph retrieval always wins.", ["P1"], 2, "survey",
-                     "unverified", True, id="single-finding-object-with-fabricated-quote"),
-        pytest.param(None, "We test adaptive graph retrieval.", ["P1"], 2, "survey", "unverified", True,
+                     "unverified", True, {}, id="single-finding-object-with-fabricated-quote"),
+        pytest.param(None, "We test adaptive graph retrieval.", ["P1"], 2, "survey", "unverified", True, {},
                      id="single-finding-object-without-scope"),
+        pytest.param("direct", "We test adaptive graph retrieval.", ["P1"], 2, "survey", "complete", False,
+                     {"pilot_options": ["small budget", "large budget"]}, id="pilot-changes-unrelated-variable"),
+        pytest.param("direct", "We test adaptive graph retrieval.", ["P1"], 2, "survey", "complete", False,
+                     {"supporting_findings": [2]}, id="pilot-cites-unavailable-finding"),
     ],
 )
 def test_topic_experiment_requires_grounded_same_task_evidence(
-        client, monkeypatch, scope, quote, evidence_ids, direction_count, expected, analysis, single_object):
+        client, monkeypatch, scope, quote, evidence_ids, direction_count, expected, analysis, single_object, audit_override):
     queries = ["adaptive graph retrieval", "adaptive graph retrieval datasets", "adaptive graph retrieval failures"]
     experiment = {
         "data_and_split": "Check a public graph retrieval dataset and freeze a held-out graph split.",
         "baseline_and_controls": "Use fixed retrieval and match index, data, and tuning budget.",
         "primary_metric": "Use recall at a fixed candidate budget and estimate spread in baseline repeats.",
-        "steps": ["Replay the baseline on the held-out graphs.", "Change only the retrieval policy and repeat."],
+        "steps": ["Replay the baseline on the held-out graphs.", "Change only the policy to adaptive routing and repeat."],
         "budget": "Finish the smallest split within the two-hour compute window.",
         "advance": "Proceed if the gain exceeds baseline variation in repeated runs.",
         "stop": "Stop if fixed retrieval matches the proposed approach across repeats.",
@@ -259,7 +277,7 @@ def test_topic_experiment_requires_grounded_same_task_evidence(
         "follow_up": "Evaluate held-out graph families and remove the routing component for an ablation.",
     }
     direction = {
-        "question": "Does adaptive routing improve retrieval under a fixed candidate budget?",
+        "question": "Does adaptive routing improve recall over fixed retrieval under a fixed candidate budget?",
         "hypothesis": "Adaptation helps when graph neighborhoods differ substantially.",
         "competing_explanation": "Extra candidates explain the apparent gain.",
         "why_now": "The smallest shared graph split can distinguish routing effects from budget effects.",
@@ -274,7 +292,15 @@ def test_topic_experiment_requires_grounded_same_task_evidence(
         "gaps": ["Check whether the data and exact train/test splits are published."],
         "experiment": experiment,
     }
-    caller = FakeCaller([json.dumps({"queries": queries}), json.dumps(synthesis)])
+    comparison = dict(factor="", options=["adaptive routing", "fixed retrieval"])
+    audit = dict(
+        pilot_options=["adaptive routing", "fixed retrieval"],
+        variable_match=True,
+        supporting_findings=[1],
+    )
+    audit.update(audit_override)
+    caller = FakeCaller([json.dumps({"queries": queries}), json.dumps(synthesis),
+                         json.dumps(comparison), json.dumps(audit)])
     monkeypatch.setattr(api.topic_explorer.shared, "discovery_caller", lambda *args: (caller, ""))
     payload = {"topic": "Adaptive graph retrieval", "constraints": "Two hours", "online_search": False}
     created = client.post(TOPIC_JOBS, json=payload)
@@ -283,7 +309,19 @@ def test_topic_experiment_requires_grounded_same_task_evidence(
     report = done["report"]
     assert report["queries"] == queries and report["constraints"] == "Two hours"
     assert report["analysis"] == analysis and report["status"] == expected
-    assert report["experiment"] == (experiment if expected == "pilot" else None)
+    if expected == "pilot" or audit_override:
+        extract_call, = [request for request in caller.requests if request[0] == "topic_pilot_question"]
+        assert json.loads(extract_call[2]) == {"question": direction["question"]}
+        audit_call, = [request for request in caller.requests if request[0] == "topic_pilot_audit"]
+        audit_input = json.loads(audit_call[2])
+        assert audit_input["comparison"] == comparison
+        assert set(audit_input) == {"comparison", "pilot", "candidate_findings"}
+    if expected == "pilot":
+        assert report["experiment"] == dict(experiment, supporting_findings=[1])
+        export = client.get(f'{TOPIC_HISTORY}/{report["exploration_id"]}/export')
+        assert export.status_code == 200 and "预实验依据" in export.text
+    else:
+        assert report["experiment"] is None
     if analysis == "complete":
         finding, = report["findings"]
         assert finding["quote"] == "We test adaptive graph retrieval."

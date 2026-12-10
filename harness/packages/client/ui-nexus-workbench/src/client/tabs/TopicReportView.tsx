@@ -103,6 +103,7 @@ export function TopicReportView({ report, initialDirectionIndex, locked, fetcher
   const sources = useRef<HTMLElement>(null)
   const [evidenceId, setEvidenceId] = useState<string>()
   const [sourcesOpen, setSourcesOpen] = useState(report.status === 'survey')
+  const pilotEvidence = new Set(report.experiment?.supporting_findings?.map(index => report.findings[index - 1]))
   const [handoffOpen, setHandoffOpen] = useState(false)
   const direction = report.directions[selected]
   const pilot = selected === 0 ? report.experiment : null
@@ -191,6 +192,7 @@ export function TopicReportView({ report, initialDirectionIndex, locked, fetcher
               <p><strong>{t(`topic.${item.scope}`)}</strong> {item.observation}</p>
               <blockquote>{item.quote}</blockquote>
               <span className={css.meta}>{t(`topic.${item.excerpt_type}`)} {item.section}</span>
+              {pilotEvidence.has(item) && <span className={css.meta}>{t('topic.pilotEvidence')}</span>}
             </div>
           ))}
           {report.findings.every(item => item.evidence_id !== paper.evidence_id) && paper.abstract && <p>{paper.abstract}</p>}

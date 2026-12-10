@@ -54,8 +54,12 @@ it('starts a topic exploration and shows the saved pilot with the evidence behin
     online_search: false, queries: ['building energy forecasting'], source_warnings: [],
     papers: [{ evidence_id: 'P1', title: 'Cross-building forecasting', url: 'https://example.org/paper',
       sources: ['library'], year: 2025, abstract: 'We held out entire buildings.' }],
-    findings: [{ evidence_id: 'P1', quote: 'We held out entire buildings.', observation: 'The study tested cross-building transfer.',
-      section: '', excerpt_type: 'abstract', scope: 'direct' }],
+    findings: [
+      { evidence_id: 'P1', quote: 'Seasonality affected baseline forecasts.', observation: 'Adjacent seasonal result.',
+        section: '', excerpt_type: 'abstract', scope: 'adjacent' },
+      { evidence_id: 'P1', quote: 'We held out entire buildings.', observation: 'The study tested cross-building transfer.',
+        section: '', excerpt_type: 'abstract', scope: 'direct' },
+    ],
     directions: [{ question: 'Does normalization improve transfer?', hypothesis: 'Normalization helps.',
       competing_explanation: 'Building size explains the difference.', why_now: 'The same public split can test both.',
       evidence_ids: ['P1'] }],
@@ -65,6 +69,7 @@ it('starts a topic exploration and shows the saved pilot with the evidence behin
       primary_metric: 'Use mean absolute error.', steps: ['Run the baseline.', 'Change only normalization.'],
       budget: 'Two hours.', advance: 'Repeatable gain.', stop: 'The baseline matches the new method.',
       inconclusive: 'Repeat if signs disagree.', follow_up: 'Test another season.',
+      supporting_findings: [2],
     },
   }
   let polls = 0
@@ -100,7 +105,9 @@ it('starts a topic exploration and shows the saved pilot with the evidence behin
   expect(result.getByText('The baseline matches the new method.')).toBeTruthy()
   fireEvent.click(result.getByText('Search and sources (1)'))
   expect(result.getByRole('link', { name: 'Cross-building forecasting' })).toBeTruthy()
-  expect(result.getByText('We held out entire buildings.')).toBeTruthy()
+  const supportingQuote = result.getByText('We held out entire buildings.')
+  expect(supportingQuote.parentElement?.textContent).toContain('Evidence for this pilot')
+  expect(result.getAllByText('Evidence for this pilot')).toHaveLength(1)
   fireEvent.click(result.getByRole('button', { name: 'Use as next topic · Does normalization improve transfer?' }))
   expect((field as HTMLTextAreaElement).value).toBe('Does normalization improve transfer?')
   expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
