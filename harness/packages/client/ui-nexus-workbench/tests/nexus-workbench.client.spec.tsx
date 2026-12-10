@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { Context } from '@deepseek-ai/cordis'
-import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, waitFor, within, type RenderResult } from '@testing-library/react'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apply, inject, NEXUS_WORKBENCH_PANEL_ID } from '../src/client/index.ts'
@@ -30,6 +30,15 @@ function jsonResponse(payload: unknown, status = 200): Response {
   })
 }
 
+function openTab(view: RenderResult, label: string, group?: 'research' | 'tools'): void {
+  const nav = within(view.getByRole('navigation', { name: t('title') }))
+  if (group) {
+    const opener = nav.getByRole('button', { name: t(`navigation.${group}`) })
+    if (opener.getAttribute('aria-expanded') !== 'true') fireEvent.click(opener)
+  }
+  fireEvent.click(nav.getByRole('button', { name: label }))
+}
+
 describe('ui-nexus-workbench plugin', () => {
   it('offers recovery and manuscript creation inside the workbench', async () => {
     let reachable = false
@@ -53,7 +62,7 @@ describe('ui-nexus-workbench plugin', () => {
     fireEvent.click(view.getByRole('button', { name: '刷新状态' }))
     await view.findByText('科研后端在线')
 
-    fireEvent.click(view.getByRole('button', { name: '手稿与组会' }))
+    openTab(view, '手稿与组会', 'research')
     await view.findByText('暂无手稿记录。填写上方表单即可新建手稿。')
     expect(view.getByRole('button', { name: '新建手稿' })).toBeTruthy()
   })
@@ -100,6 +109,7 @@ describe('ui-nexus-workbench plugin', () => {
     })
 
     const view = render(<NexusWorkbenchPage fetcher={fetcher} t={t as never} onStartChat={vi.fn()} />)
+    openTab(view, t('tab.papers'))
     const grades = await view.findByRole('combobox', { name: '正文档' })
     const dates = view.getByRole('combobox', { name: '入库日期' })
     expect(within(grades).getAllByRole('option').map(option => option.textContent))
@@ -427,6 +437,8 @@ describe('ui-nexus-workbench plugin', () => {
       />,
     )
 
+    expect(view.getByRole('button', { name: t('tab.home') }).getAttribute('aria-pressed')).toBe('true')
+    openTab(view, t('tab.papers'))
     await waitFor(() => {
       expect(view.getByText('AWE-bench：评测智能体修改模型权重可靠性')).toBeTruthy()
       expect(view.getByText(/199 篇正文已索引/)).toBeTruthy()
@@ -455,7 +467,7 @@ describe('ui-nexus-workbench plugin', () => {
     })
 
     // Switch to Ideas & Matrix tab
-    fireEvent.click(view.getByText('灵感与矩阵'))
+    openTab(view, '灵感与矩阵', 'research')
     await waitFor(() => {
       expect(view.getByText('MiniMax 发散脑图')).toBeTruthy()
       expect(view.getByText('2026 竞品防撞车矩阵')).toBeTruthy()
@@ -481,7 +493,7 @@ describe('ui-nexus-workbench plugin', () => {
     })
 
     // Switch to Studio tab: manuscripts, editor, PPTX download, LaTeX audit, IM status
-    fireEvent.click(view.getByText('手稿与组会'))
+    openTab(view, '手稿与组会', 'research')
     await waitFor(() => {
       expect(view.getByText('Paper 3 · FLE → DSP')).toBeTruthy()
       expect(view.getByText('下载 .pptx')).toBeTruthy()
@@ -500,7 +512,7 @@ describe('ui-nexus-workbench plugin', () => {
     })
 
     // Switch to native Feishu & IM Bots tab: QR setup + save config + start connector + push test
-    fireEvent.click(view.getByText('飞书与 IM 机器人'))
+    openTab(view, '飞书与 IM 机器人', 'tools')
     await waitFor(() => {
       expect(view.getByText('生成飞书二维码（国内版）')).toBeTruthy()
     })
@@ -529,7 +541,7 @@ describe('ui-nexus-workbench plugin', () => {
     })
 
     // Switch to GPU tab: MUST NOT trigger cluster-overview probe automatically
-    fireEvent.click(view.getByText('GPU 集群监控'))
+    openTab(view, 'GPU 集群监控', 'tools')
     await waitFor(() => {
       expect(view.getByText('ZJU-18')).toBeTruthy()
     })
@@ -542,7 +554,7 @@ describe('ui-nexus-workbench plugin', () => {
     })
 
     // Switch to Quota tab
-    fireEvent.click(view.getByText('配额指挥中心'))
+    openTab(view, '配额指挥中心', 'tools')
     await waitFor(() => {
       expect(view.getByText('Codex CLI')).toBeTruthy()
       expect(view.getByText(/缓存命中 94\.5%/)).toBeTruthy()
@@ -608,7 +620,7 @@ describe('ui-nexus-workbench plugin', () => {
     const view = render(<NexusWorkbenchPage fetcher={fetcher} onStartChat={vi.fn()} t={t as never} />)
     const nav = within(view.getByRole('navigation', { name: t('title') }))
     const click = (key: string) => fireEvent.click(view.getByRole('button', { name: t(key) }))
-    fireEvent.click(nav.getByRole('button', { name: t('tab.ideas') }))
+    openTab(view, t('tab.ideas'), 'research')
     click('topic.entry')
     await waitFor(() => expect(view.getByLabelText(t('topic.input'))).toHaveProperty('disabled', false))
     fireEvent.change(view.getByLabelText(t('topic.input')), { target: { value: report.topic } })
@@ -643,7 +655,7 @@ describe('ui-nexus-workbench plugin', () => {
     await waitFor(() => expect(view.getByLabelText(t('topic.input'))).toHaveProperty('value', question))
     expect(view.getByLabelText(t('topic.observations'))).toHaveProperty('value', observations)
     fireEvent.click(nav.getByRole('button', { name: t('tab.projects') }))
-    fireEvent.click(nav.getByRole('button', { name: t('tab.radar') }))
+    openTab(view, t('tab.radar'), 'research')
     click('topic.start')
     expect(calls.find(call => call.url.endsWith('/project-plan'))?.body).toEqual({ direction_index: 0, project_id: project.id, project_revision: 2 })
     expect(calls.filter(call => call.url === jobs && call.method === 'POST').map(call => call.body)).toEqual([
@@ -721,14 +733,14 @@ describe('ui-nexus-workbench plugin', () => {
     )
 
     // Orchestration tab
-    fireEvent.click(view.getByText('编排与审批'))
+    openTab(view, '编排与审批', 'tools')
     await waitFor(() => {
       expect(view.getByText('Audit World Model')).toBeTruthy()
       expect(view.getByText('Approve benchmark run')).toBeTruthy()
     })
 
     // Knowledge Assets tab + Personal Memory DELETE with JSON body
-    fireEvent.click(view.getByText('知识资产库'))
+    openTab(view, '知识资产库', 'research')
     await waitFor(() => {
       expect(view.getByText('NeurIPS Reviewer')).toBeTruthy()
     })
@@ -742,7 +754,7 @@ describe('ui-nexus-workbench plugin', () => {
     })
 
     // Quota tab renders BudgetEfficiencySection
-    fireEvent.click(view.getByText('配额指挥中心'))
+    openTab(view, '配额指挥中心', 'tools')
     await waitFor(() => {
       expect(view.getByText('预算接力链与 Token 效率')).toBeTruthy()
       expect(view.getByText(/Token 效率评分：92/)).toBeTruthy()

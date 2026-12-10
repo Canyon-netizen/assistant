@@ -13,6 +13,7 @@ import css from '../NexusWorkbenchPage.module.css'
 interface Props extends PropsLocale<'nexus.workbench'> {
   readonly id: string
   readonly projectId: string
+  readonly refreshVersion?: number | undefined
   readonly fetcher: Fetcher
 }
 
@@ -22,7 +23,7 @@ type SearchState =
   | { readonly state: 'ready'; readonly result: ProjectPaperSearch }
 type SaveState = 'idle' | 'saving' | 'saved' | 'conflict' | 'missing' | 'failed'
 
-export function ProjectPaperShelfPanel({ id, projectId, fetcher, t }: Props) {
+export function ProjectPaperShelfPanel({ id, projectId, refreshVersion, fetcher, t }: Props) {
   const [shelf, setShelf] = useState<ProjectPaperShelf | null>(null)
   const [shelfStatus, setShelfStatus] = useState<LoadStatus>('loading')
   const [query, setQuery] = useState('')
@@ -56,7 +57,7 @@ export function ProjectPaperShelfPanel({ id, projectId, fetcher, t }: Props) {
       searchRequest.current?.abort()
       lifetime.current = null
     }
-  }, [loadShelf])
+  }, [loadShelf, refreshVersion])
 
   async function reloadShelf(): Promise<void> {
     if (lifetime.current) await loadShelf(lifetime.current.signal)

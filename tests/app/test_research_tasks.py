@@ -123,6 +123,16 @@ def test_done_tasks_never_remind(client):
     assert client.post(f"{BASE}/{task['id']}/ack").status_code == 409
 
 
+def test_task_updates_require_the_local_origin(client):
+    task = create(client)
+    url = f"{BASE}/{task['id']}"
+    body = {"status": "completed"}
+    assert client.patch(url, json=body, headers={"Origin": "https://example.invalid"}).status_code == 403
+    assert client.get(url).json()["task"]["status"] == "pending"
+    assert client.patch(url, json=body, headers={"Origin": "http://testserver"}).status_code == 200
+    assert client.get(url).json()["task"]["status"] == "completed"
+
+
 def test_deadline_change_resets_notifications_and_rejects_old_ack(client):
     task = create(client)
     tid = task["id"]
@@ -130,6 +140,8 @@ def test_deadline_change_resets_notifications_and_rejects_old_ack(client):
     updated = client.patch(f"{BASE}/{tid}", json={"due_at": NOW + 60}).json()["task"]
     assert updated["revision"] == 2
     assert updated["reminded"] is False
+    repeated = client.patch(f"{BASE}/{tid}", json={"due_at": NOW + 60}).json()["task"]
+    assert repeated["revision"] == updated["revision"]
     old = client.post(f"{BASE}/{tid}/ack", json={"stage": "upcoming", "due_at": task["due_at"]})
     assert old.status_code == 409
     assert len(client.get(BASE + "/due").json()["tasks"]) == 1

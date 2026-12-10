@@ -3,6 +3,7 @@ import clsx from 'clsx'
 import type {
   NexusDailyTodoItem,
   NexusDailyTodoRecommendation,
+  NexusDailyTodoUpdate,
   NexusScheduledActionSpec,
   NexusScheduledJobItem,
 } from '@nexus/dsh-host-nexus-bridge/shared'
@@ -16,6 +17,7 @@ import {
   fetchScheduledTasks,
   generateDailyBriefing,
   runScheduledTaskNow,
+  updateDailyTodo,
   updateScheduledTask,
   type Fetcher,
 } from '../api.ts'
@@ -29,6 +31,11 @@ export interface HomeTasksTabProps {
   readonly t: PropsLocale<'nexus.workbench'>['t']
 }
 
+function deadlineInputValue(date: Date): string {
+  const localTime = date.getTime() - date.getTimezoneOffset() * 60_000
+  return Number.isFinite(localTime) ? new Date(localTime).toISOString().slice(0, 16) : ''
+}
+
 export function HomeTasksTab({ fetcher, onOpenProject, t }: HomeTasksTabProps) {
   const [todos, setTodos] = useState<readonly NexusDailyTodoItem[]>([])
   const [recs, setRecs] = useState<readonly NexusDailyTodoRecommendation[]>([])
@@ -36,14 +43,23 @@ export function HomeTasksTab({ fetcher, onOpenProject, t }: HomeTasksTabProps) {
   const [projectLinksAvailable, setProjectLinksAvailable] = useState(true)
   const [todoTitle, setTodoTitle] = useState('')
   const [todoDue, setTodoDue] = useState('18:00')
+  const [editingDeadline, setEditingDeadline] = useState<{ id: string; value: string }>()
+  const [todoUpdating, setTodoUpdating] = useState(false)
+  const [todoNotice, setTodoNotice] = useState<'completed' | 'rescheduled' | 'updateFailed' | 'invalidDeadline'>()
   const [briefingBusy, setBriefingBusy] = useState(false)
 
   const [jobs, setJobs] = useState<readonly NexusScheduledJobItem[]>([])
   const [catalog, setCatalog] = useState<readonly NexusScheduledActionSpec[]>([])
   const [jobName, setJobName] = useState('')
   const [jobAction, setJobAction] = useState('')
-  const [jobCron, setJobCron] = useState('0 9 * * *')
+  const [jobTime, setJobTime] = useState('09:00')
+  const [jobDetail, setJobDetail] = useState('')
+  const [jobBusy, setJobBusy] = useState(false)
+  const [jobNotice, setJobNotice] = useState<'created' | 'createFailed' | 'actionFailed'>()
   const [sources, setSources] = useState({ loading: true, todos: false, jobs: false })
+  const actionId = (catalog.find(action => action.id === jobAction) ?? catalog[0])?.id
+  const detailField = actionId === 'enqueue_quota_task' ? 'task_title' : actionId === 'broadcast_reminder' ? 'message' : undefined
+  const canCreateJob = !!(jobName.trim() && actionId && jobTime && (!detailField || jobDetail.trim()))
 
   const loadAll = useCallback(async () => {
     setSources(previous => ({ ...previous, loading: true }))
@@ -60,9 +76,7 @@ export function HomeTasksTab({ fetcher, onOpenProject, t }: HomeTasksTabProps) {
     }
     if (schedRes.status === 'fulfilled') {
       setJobs(schedRes.value.jobs ?? [])
-      const actions = schedRes.value.action_catalog ?? []
-      setCatalog(actions)
-      setJobAction(previous => previous || actions[0]?.id || '')
+      setCatalog(schedRes.value.action_catalog ?? [])
     }
     setSources({ loading: false, todos: todosRes.status === 'fulfilled', jobs: schedRes.status === 'fulfilled' })
   }, [fetcher])
@@ -80,6 +94,33 @@ export function HomeTasksTab({ fetcher, onOpenProject, t }: HomeTasksTabProps) {
     await loadAll()
   }
 
+  const changeTodo = async (id: string, patch: NexusDailyTodoUpdate): Promise<void> => {
+    if (todoUpdating) return
+    setTodoUpdating(true)
+    setTodoNotice(undefined)
+    try {
+      await updateDailyTodo(id, patch, fetcher)
+      setEditingDeadline(previous => previous?.id === id ? undefined : previous)
+      setTodoNotice('status' in patch ? 'completed' : 'rescheduled')
+    } catch {
+      setTodoNotice('updateFailed')
+    } finally {
+      await loadAll()
+      setTodoUpdating(false)
+    }
+  }
+
+  const saveDeadline = (event: FormEvent): void => {
+    event.preventDefault()
+    if (!editingDeadline) return
+    const due = new Date(editingDeadline.value)
+    if (!editingDeadline.value || deadlineInputValue(due) !== editingDeadline.value) {
+      setTodoNotice('invalidDeadline')
+      return
+    }
+    void changeTodo(editingDeadline.id, { due_at: due.toISOString() })
+  }
+
   const handleGenerateBriefing = async (): Promise<void> => {
     if (briefingBusy) return
     setBriefingBusy(true)
@@ -92,19 +133,35 @@ export function HomeTasksTab({ fetcher, onOpenProject, t }: HomeTasksTabProps) {
     }
   }
 
-  const handleCreateJob = async (e: FormEvent): Promise<void> => {
+  const changeJob = async (operation: () => Promise<unknown>, creating = false): Promise<void> => {
+    if (jobBusy) return
+    setJobBusy(true)
+    setJobNotice(undefined)
+    try {
+      await operation()
+      if (creating) {
+        setJobName('')
+        setJobDetail('')
+        setJobNotice('created')
+      }
+    } catch {
+      setJobNotice(creating ? 'createFailed' : 'actionFailed')
+    } finally {
+      await loadAll()
+      setJobBusy(false)
+    }
+  }
+
+  const handleCreateJob = (e: FormEvent): void => {
     e.preventDefault()
-    const name = jobName.trim()
-    const actionId = jobAction || catalog[0]?.id || ''
-    if (!name || !actionId) return
-    await createScheduledTask({
-      name,
-      action_id: actionId,
-      cron: jobCron.trim() || '0 9 * * *',
-      enabled: true,
-    }, fetcher)
-    setJobName('')
-    await loadAll()
+    if (!canCreateJob || !actionId) return
+    void changeJob(() => createScheduledTask({
+      name: jobName.trim(),
+      action_kind: actionId,
+      schedule_kind: 'daily',
+      time_of_day: jobTime,
+      ...(detailField ? { action_params: { [detailField]: jobDetail.trim() } } : {}),
+    }, fetcher), true)
   }
 
   return (
@@ -145,8 +202,10 @@ export function HomeTasksTab({ fetcher, onOpenProject, t }: HomeTasksTabProps) {
 
         {todos.length === 0
           ? !sources.loading && sources.todos && <span className={css.meta}>{t('home.todosEmpty')}</span>
-          : todos.map((item, idx) => (
-            <div key={item.id ?? `${item.title}-${idx}`} className={css.badgeRow}>
+          : todos.map((item, idx) => {
+            const taskId = item.id && /^[a-f0-9]{32}$/.test(item.id) ? item.id : undefined
+            const editable = taskId && (item.task_status ?? item.status) !== 'completed'
+            return <div key={item.id ?? `${item.title}-${idx}`} className={css.badgeRow}>
               <span className={css.toolTag}>{item.due_display_local || item.due_time || t('home.today')}</span>
               <span>{item.title}</span>
               {item.task_status && <span className={css.meta}>{t(`projectTasks.state.${item.task_status}`)}</span>}
@@ -162,8 +221,46 @@ export function HomeTasksTab({ fetcher, onOpenProject, t }: HomeTasksTabProps) {
                   {project.title}
                 </button>
               ))}
+              {editable && editingDeadline?.id !== taskId && <>
+                <button type="button" className={css.btn} disabled={todoUpdating}
+                  aria-label={`${t('home.todoComplete')} ${item.title}`}
+                  onClick={() => { void changeTodo(taskId, { status: 'completed' }) }}>
+                  {t('home.todoComplete')}
+                </button>
+                <button type="button" className={css.btn} disabled={todoUpdating || editingDeadline !== undefined}
+                  aria-label={`${t('home.todoReschedule')} ${item.title}`}
+                  onClick={() => {
+                    setTodoNotice(undefined)
+                    setEditingDeadline({
+                      id: taskId,
+                      value: typeof item.due_at === 'number' ? deadlineInputValue(new Date(item.due_at * 1000)) : '',
+                    })
+                  }}>
+                  {t('home.todoReschedule')}
+                </button>
+              </>}
+              {editable && editingDeadline?.id === taskId && <form className={css.badgeRow} onSubmit={saveDeadline}>
+                <label className={clsx(css.meta, css.badgeRow)}>
+                  {t('home.todoDeadline')}
+                  <input className={css.searchInput} type="datetime-local" autoFocus required disabled={todoUpdating}
+                    value={editingDeadline.value}
+                    onChange={event => setEditingDeadline({ id: taskId, value: event.target.value })} />
+                </label>
+                <button type="submit" className={css.btn} disabled={todoUpdating || !editingDeadline.value}>
+                  {t('home.todoSaveDeadline')}
+                </button>
+                <button type="button" className={css.btn} disabled={todoUpdating}
+                  onClick={() => { setEditingDeadline(undefined); setTodoNotice(undefined) }}>
+                  {t('home.todoCancelDeadline')}
+                </button>
+              </form>}
             </div>
-          ))}
+          })}
+        {todoUpdating && <p role="status">{t('home.todoUpdating')}</p>}
+        {todoNotice === 'completed' && <p role="status">{t('home.todoCompleted')}</p>}
+        {todoNotice === 'rescheduled' && <p role="status">{t('home.todoRescheduled')}</p>}
+        {todoNotice === 'updateFailed' && <p role="alert">{t('home.todoUpdateFailed')}</p>}
+        {todoNotice === 'invalidDeadline' && <p role="alert">{t('home.todoInvalidDeadline')}</p>}
 
         {!projectLinksAvailable && <p role="status">{t('home.projectLinksUnavailable')}</p>}
 
@@ -204,11 +301,12 @@ export function HomeTasksTab({ fetcher, onOpenProject, t }: HomeTasksTabProps) {
 
       <article className={css.card}>
         <h3 className={css.cardTitle}>{t('home.scheduledTitle')}</h3>
-        <form className={css.searchBar} onSubmit={(e) => { void handleCreateJob(e) }}>
+        <form className={css.searchBar} onSubmit={handleCreateJob}>
           <input
             className={css.searchInput}
             type="text"
             value={jobName}
+            disabled={jobBusy}
             onChange={e => setJobName(e.target.value)}
             placeholder={t('home.jobNamePlaceholder')}
           />
@@ -216,26 +314,47 @@ export function HomeTasksTab({ fetcher, onOpenProject, t }: HomeTasksTabProps) {
             <select
               className={css.searchInput}
               style={{ flex: '0 0 180px' }}
-              value={jobAction}
-              onChange={e => setJobAction(e.target.value)}
+              aria-label={t('home.jobAction')}
+              value={actionId}
+              disabled={jobBusy}
+              onChange={e => {
+                setJobAction(e.target.value)
+                setJobDetail('')
+              }}
             >
               {catalog.map(spec => (
                 <option key={spec.id} value={spec.id}>{spec.label}</option>
               ))}
             </select>
           )}
-          <input
+          {detailField && <input
             className={css.searchInput}
-            style={{ flex: '0 0 130px' }}
             type="text"
-            value={jobCron}
-            onChange={e => setJobCron(e.target.value)}
-            placeholder={t('home.jobCronPlaceholder')}
-          />
-          <button type="submit" className={clsx(css.btn, css.btnPrimary)} disabled={!jobName.trim()}>
+            placeholder={t(detailField === 'task_title' ? 'home.jobTaskTitle' : 'home.jobMessage')}
+            value={jobDetail}
+            maxLength={detailField === 'task_title' ? 200 : 1000}
+            disabled={jobBusy}
+            onChange={e => setJobDetail(e.target.value)}
+          />}
+          <label className={clsx(css.meta, css.badgeRow)}>
+            {t('home.jobDailyAt')}
+            <input
+              className={css.searchInput}
+              type="time"
+              value={jobTime}
+              disabled={jobBusy}
+              required
+              onChange={e => setJobTime(e.target.value)}
+            />
+          </label>
+          <button type="submit" className={clsx(css.btn, css.btnPrimary)} disabled={jobBusy || !sources.jobs || !canCreateJob}>
             {t('home.jobCreate')}
           </button>
         </form>
+        {jobBusy && <p role="status">{t('home.jobWorking')}</p>}
+        {jobNotice === 'created' && <p role="status">{t('home.jobCreated')}</p>}
+        {jobNotice === 'createFailed' && <p role="alert">{t('home.jobCreateFailed')}</p>}
+        {jobNotice === 'actionFailed' && <p role="alert">{t('home.jobActionFailed')}</p>}
 
         {jobs.length === 0
           ? !sources.loading && sources.jobs && <span className={css.meta}>{t('home.jobsEmpty')}</span>
@@ -244,22 +363,26 @@ export function HomeTasksTab({ fetcher, onOpenProject, t }: HomeTasksTabProps) {
               <div className={css.cardMain}>
                 <strong>{job.name}</strong>
                 <span className={css.meta}>
-                  {job.action_id} · {job.schedule_text || job.cron || ''}
+                  {job.action_label ?? job.action_kind ?? job.action_id} · {job.schedule_summary ?? job.schedule_text ?? job.cron}
                   {job.last_status ? ` · ${job.last_status}` : ''}
+                  {job.next_run_at && <>{' · '}{t('home.jobNextRun', { time: new Date(job.next_run_at).toLocaleString() })}</>}
                 </span>
               </div>
               <div className={css.cardActions}>
-                <button type="button" className={css.btn} onClick={() => { void runScheduledTaskNow(job.id, fetcher).then(() => loadAll()) }}>
+                <button type="button" className={css.btn} disabled={jobBusy}
+                  onClick={() => { void changeJob(() => runScheduledTaskNow(job.id, fetcher)) }}>
                   {t('home.jobRunNow')}
                 </button>
                 <button
                   type="button"
                   className={css.btn}
-                  onClick={() => { void updateScheduledTask(job.id, { enabled: !job.enabled }, fetcher).then(() => loadAll()) }}
+                  disabled={jobBusy}
+                  onClick={() => { void changeJob(() => updateScheduledTask(job.id, { enabled: !job.enabled }, fetcher)) }}
                 >
                   {job.enabled ? t('home.jobPause') : t('home.jobResume')}
                 </button>
-                <button type="button" className={css.btn} onClick={() => { void deleteScheduledTask(job.id, fetcher).then(() => loadAll()) }}>
+                <button type="button" className={css.btn} disabled={jobBusy}
+                  onClick={() => { void changeJob(() => deleteScheduledTask(job.id, fetcher)) }}>
                   {t('home.jobDelete')}
                 </button>
               </div>

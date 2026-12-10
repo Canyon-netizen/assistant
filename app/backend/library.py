@@ -57,7 +57,7 @@ import time
 import urllib.parse
 from datetime import datetime
 from pathlib import Path
-from typing import (Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple,
+from typing import (Any, Dict, Iterable, List, Literal, Optional, Sequence, Set, Tuple,
                     Union)
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -1182,6 +1182,15 @@ def _filters(filters: Dict[str, Any], cols: Set[str],
     """
     sql: List[str] = []
     params: List[Any] = []
+
+    metadata_query = filters.get("metadata_query")
+    if metadata_query:
+        terms = ["p.id = ? COLLATE NOCASE", "p.title = ? COLLATE NOCASE"]
+        params.extend((metadata_query, metadata_query))
+        if filters.get("metadata_expr"):
+            terms.append("p.id IN (SELECT paper_id FROM papers_fts WHERE papers_fts MATCH ?)")
+            params.append(filters["metadata_expr"])
+        sql.append("(" + " OR ".join(terms) + ")")
 
     if skip != "year" and filters.get("year") is not None and "year" in cols:
         sql.append("p.year = ?")
@@ -2774,8 +2783,12 @@ def list_papers(q: Optional[str] = None, year: Optional[str] = None,
                 ptype: Optional[str] = None, task: Optional[str] = None,
                 method: Optional[str] = None,
                 body_grade: Optional[str] = None,
-                added: Optional[str] = None) -> Any:
+                added: Optional[str] = None,
+                scope: Literal["fulltext", "metadata"] = "fulltext") -> Any:
     """GET /api/papers —— 列表 / 检索 + facets。
+
+    scope=metadata 使用独立的题名和摘要索引，并接受精确论文 ID。默认正文
+    检索的命中片段与统计口径保持独立。
 
     ⚖ `body_grade` = 「**正文档**」这一维（`body` / `abstract_only` / `none`）：
     用户原话「可按主题、venue、证据档浏览」⇒ 这一维要**能筛**，
@@ -2871,6 +2884,16 @@ def list_papers(q: Optional[str] = None, year: Optional[str] = None,
         missing = {"id", "title"} - cols
         if missing:
             raise _Degraded("papers 表缺少必需列：%s" % "、".join(sorted(missing)))
+        metadata_reason = None
+        if scope == "metadata" and filters["q"]:
+            query = filters["q"]
+            filters["q"] = None
+            filters["metadata_query"] = query
+            if "papers_fts" in tables:
+                filters["metadata_expr"] = _fts_query_phrase(query) or _fts_query(query)
+            else:
+                metadata_reason = "缺少题名和摘要索引，当前只能按完整题名或论文 ID 匹配"
+
         # ⚖⚠ venue 这一维的**反查表**（桶名 → 原始取值）。
         #   ⚖ 只有真的按 venue 筛时才查（**常态零额外查询**）；
         #   ⚖ 列表与导出**都要调** ⇒ 否则「界面上筛了、导出的却是全库」。
@@ -2948,9 +2971,9 @@ def list_papers(q: Optional[str] = None, year: Optional[str] = None,
             out.append(s)
 
         return {
-            "status": "ok",
-            "degraded": False,
-            "degraded_reason": None,
+            "status": "degraded" if metadata_reason else "ok",
+            "degraded": metadata_reason is not None,
+            "degraded_reason": metadata_reason,
             "db_exists": True,
             # 同上：列表响应也要带 db_path，空态由它驱动
             "db_path": str(path),
@@ -5462,8 +5485,9 @@ def register_library_routes(app, db_path_override: Optional[str] = None) -> None
               ptype: Optional[str] = None, task: Optional[str] = None,
               method: Optional[str] = None,
               body_grade: Optional[str] = None,
-              added: Optional[str] = None):
+              added: Optional[str] = None,
+              scope: Literal["fulltext", "metadata"] = "fulltext"):
         return list_papers(q=q, year=year, category=category, source=source,
                            sort=sort, limit=limit, offset=offset,
                            venue=venue, ptype=ptype, task=task, method=method,
-                           body_grade=body_grade, added=added)
+                           body_grade=body_grade, added=added, scope=scope)

@@ -23,6 +23,7 @@ function mount(attempt: AccountView['attempt'], copy: typeof en | typeof zh = en
 }
 it.each([en, zh])('offers sign in or the existing API key editor', async (copy) => {
   const props = mount(null, copy)
+  expect(screen.queryByRole('button', { name: copy.continueLocally })).toBeNull()
   await expect(`${screen.getByRole('dialog').textContent}\n`).toMatchFileSnapshot(`./expected/login-${copy === en ? 'en' : 'zh'}.txt`)
   fireEvent.click(screen.getByRole('button', { name: copy.addApiKey }))
   expect(props.useApiKey).toHaveBeenCalledOnce()
