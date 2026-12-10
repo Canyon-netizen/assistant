@@ -5318,7 +5318,7 @@ def _sections_of(conn, paper_id: str) -> List[str]:
             if is_plausible_section_name(r[0])]
 
 
-def get_fulltext(paper_id: str, section: Optional[str] = None) -> Any:
+def get_fulltext(paper_id: str, section: Optional[str] = None, *, exact_section: bool = False) -> Any:
     """GET /api/papers/{paper_id}/fulltext —— 全文（`?section=` 可只取某个小节）。
 
     全文可达 600KB，超过 `MAX_FULLTEXT_CHARS` 时截断并置 `truncated=true`，
@@ -5334,7 +5334,7 @@ def get_fulltext(paper_id: str, section: Optional[str] = None) -> Any:
             "status": "error", "error": d.reason})
 
     try:
-        return read_fulltext(conn, paper_id, section)
+        return read_fulltext(conn, paper_id, section, exact_section=exact_section)
     finally:
         conn.close()
 
@@ -5347,7 +5347,7 @@ def public_fulltext(full, paper_id: str) -> dict:
                                       'section', 'section_missing', 'truncated') if key in full}
 
 
-def read_fulltext(conn, paper_id: str, section: Optional[str] = None) -> Any:
+def read_fulltext(conn, paper_id: str, section: Optional[str] = None, *, exact_section: bool = False) -> Any:
     """Read full text with the caller's chosen library connection."""
     try:
         tables = _tables(conn)
@@ -5394,7 +5394,7 @@ def read_fulltext(conn, paper_id: str, section: Optional[str] = None) -> Any:
             #   全文其实就在库里（chunks.text），只是这个函数没去看。
             #
             #   先按 seq 顺序从 chunks 重建，并如实标出是重建的。
-            rebuilt = _fulltext_from_chunks(conn, paper_id, section)
+            rebuilt = _fulltext_from_chunks(conn, paper_id, section, exact_section=exact_section)
             if rebuilt is not None:
                 return rebuilt
             # 两者都没有：说清**到底差什么**，不要笼统说「没有全文」
@@ -5425,7 +5425,7 @@ def read_fulltext(conn, paper_id: str, section: Optional[str] = None) -> Any:
         except sqlite3.Error:
             rows = None
         text, section_missing, matched = _pick_section(
-            text, (section or "").strip(), rows)
+            text, (section or "").strip(), rows, exact=exact_section)
 
         # ⚠ 2026-10-06 清洗：这一条路原来是 `Path(path).read_text()` **逐字返回**，
         #   于是界面上「整篇」视图第一屏就是转换器那五行水印

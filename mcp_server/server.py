@@ -126,9 +126,13 @@ class Service:
         return self._call("papers_search", query=query, k=k, cursor=cursor, detail=detail)
 
     def papers_get(self, paper_id: str, part: str = "meta", cursor: int = 0,
-                   k: int = 5, section: str | None = None) -> dict[str, Any]:
-        """按实际论文 ID 读取元数据、摘要、正文块、索引全文或笔记。fulltext 可指定章节。"""
-        return self._call("papers_get", paper_id=paper_id, part=part, cursor=cursor, k=k, section=section)
+                   k: int = 5, section: str | None = None, exact_section: bool = False) -> dict[str, Any]:
+        """按实际论文 ID 读取元数据、摘要、正文块、索引全文或笔记。
+
+        fulltext 可指定章节。exact_section=true 要求匹配章节全名。
+        """
+        return self._call("papers_get", paper_id=paper_id, part=part, cursor=cursor, k=k,
+                          section=section, exact_section=exact_section)
 
     def papers_recommend(self, topics: list[str], k: int = 10,
                          since_days: int | None = 30) -> dict[str, Any]:

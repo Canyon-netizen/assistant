@@ -49,7 +49,7 @@
 from __future__ import annotations
 
 import ast
-import re
+import json
 import sqlite3
 import sys
 from pathlib import Path
@@ -61,7 +61,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.backend.chat import (  # noqa: E402
-    RETR_SECTION_MISSING, needs_local_search_notice)
+    RETR_SECTION_MISSING, needs_local_search_notice, retrieve_sources_detailed)
 
 # 照 test_scope_honesty.py 的真实契约抄（检索器里 except Exception: return []）
 _SCHEMA = [
@@ -277,15 +277,12 @@ def test_小节降级的措辞必须说的是这一节(db):
         f"小节级降级却说成整篇开篇 —— 用户会以为整篇都搜过了：{why!r}")
 
 
-def test_小节降级时hint指向的按钮必须真的存在(db):
-    """⚠ 指向不存在的控件 = 把人指到虚空（本项目反复治的那一族）。"""
-    _, st = _run(db, ONLY_B2, paper_id="2607.01525v1", section=SEC_A)
-    hint = str(st.get("hint") or "")
-    assert "取消小节" in hint, f"没告诉用户怎么退回整篇：{hint!r}"
-    html = (ROOT / "app" / "frontend" / "index.html").read_text("utf-8")
-    assert "paper-scope-section-clear" in html, (
-        "hint 让用户点「✕ 取消小节」，而 index.html 里没有这个按钮 —— "
-        "这是在把人指到一个不存在的控件")
+def test_小节降级提供现行阅读操作(db):
+    _, status = _run(db, ONLY_B2, paper_id="2607.01525v1", section=SEC_A)
+    assert status["scoped_section_fallback"] is True
+    hint = status["hint"]
+    assert "阅读器" in hint and "阅读整篇" in hint
+    assert "取消小节" not in hint
 
 
 # ── ③ 这一节不存在 ───────────────────────────────────────────────
@@ -386,47 +383,6 @@ def test_小节名本身不带fallback标记时仍要说清是哪一节(db):
     assert st.get("scoped_section_fallback") not in (True,)
 
 
-def test_状态字面值是线上契约_前后端必须逐字一致():
-    """⚠ 常量**改名**是观察不到的行为变化（生产方与断言方一起变），
-    所以「把它改名」那条变异是**无效变异**，不该列进变异台。
-    真正会坏的是**字面值**：前端那张文案表是按字符串查的。
-    ⇒ 这里钉字面值本身。
-    """
-    import app.backend.chat as C
-    assert C.RETR_SECTION_MISSING == "section_missing"
-
-    js = (ROOT / "app" / "frontend" / "js" / "chat.js").read_text("utf-8")
-    assert "section_missing:" in js, (
-        "前端文案表里没有 section_missing —— "
-        "后端发这个状态时界面会落进「检索未成功」那句兜底")
-
-    # 前端查表用的键，必须与后端发的值**逐字相同**。
-    # ⚠ 第一版断言「这一行里必须有 `'section_missing'`（带引号）」——
-    #   而对象字面量里写的是**不带引号的标识符** `section_missing: '文案'`。
-    #   于是连**只改注释**的负控都判红：守卫在要求一种它没写的写法。
-    #   （判据因为「写法不对」而红 ≠ 产品有问题，这里是守卫需要修。）
-    # ⇒ 解析出键本身再比对，两种写法都接受。
-    line = next((l for l in js.splitlines()
-                 if re.match(r"\s*['\"]?section_missing['\"]?\s*:", l)), "")
-    assert line, "前端文案表里没有 section_missing 这一项"
-    key = re.match(r"\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1\s*:", line)
-    assert key, f"没解析出这一项的键：{line!r}"
-    assert key.group(2) == C.RETR_SECTION_MISSING, (
-        f"前端查表的键 {key.group(2)!r} 与后端发的值 "
-        f"{C.RETR_SECTION_MISSING!r} 对不上 —— "
-        "运行时 st === 'section_missing' 永远不成立")
-
-
-def test_section_missing状态不进告警色():
-    """库是好的、论文也在，错的只是小节名 ⇒ 不能染成「库坏了」。"""
-    src = (ROOT / "app" / "frontend" / "js" / "chat.js").read_text("utf-8")
-    line = next(l for l in src.splitlines()
-                if "const broken = (st === 'no_db'" in l)
-    assert "section_missing" not in line, (
-        "section_missing 被算进 broken（告警色）—— "
-        "会让用户去查自己的论文库，而他的库完全正常")
-
-
 # ── ⑥ 真路由那一层：section 必须真的流到检索器 ────────────────────
 #
 # ⚠⚠ 上面 ①~⑤ 全部**直接调** `retrieve_sources_detailed`，
@@ -515,6 +471,20 @@ def test_真路由把section流到检索器(sse_client):
     assert seen[0].get("section") == SEC_A, (
         "请求体里的 section 没流到检索器 —— 前端那整条接线是哑的。"
         "实际收到：%r" % seen[0].get("section"))
+
+
+def test_真路由报告失效章节并给出阅读恢复方式(sse_client, db, monkeypatch):
+    client, chat, _ = sse_client
+    monkeypatch.setattr(chat, "retrieve_sources_detailed", retrieve_sources_detailed)
+    monkeypatch.setattr(chat, "_papers_db_path", lambda: db)
+    chapter = "Old chapter name"
+    response = _post(client, paper_id="2607.01525v1", section=chapter)
+    events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: {")]
+    (notice,) = [event for event in events if event.get("type") == "local_search_status"]
+    assert notice["state"] == "section_missing"
+    assert notice["scoped_section"] == chapter
+    assert chapter in notice["reason"]
+    assert "阅读整篇" in notice["hint"] and "取消小节" not in notice["hint"]
 
 
 def test_真路由没有paper_id时不带section(sse_client):

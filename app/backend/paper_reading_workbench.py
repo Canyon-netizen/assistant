@@ -11,6 +11,7 @@ from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from app.backend import library, paper_pdf, project_paper_notes, project_paper_sessions, reading_citations
@@ -32,10 +33,6 @@ class ScopedPaperSelection(PaperSelection):
     project_id: str | None = Field(default=None, max_length=64)
 
 
-class ProjectReadingSelection(PaperSelection):
-    project_id: str = Field(min_length=1, max_length=64)
-
-
 class NoteContent(PaperSelection):
     kind: Literal['four-part', 'deep-dive']
     content: str = Field(min_length=1, max_length=12000)
@@ -50,6 +47,11 @@ class IndexedSource(BaseModel):
     kind: Literal['indexed']
     section: str | None = Field(default=None, max_length=300)
     sha256: str = Field(pattern=r'^[0-9a-f]{64}$')
+
+
+class ProjectReadingSelection(PaperSelection):
+    project_id: str = Field(min_length=1, max_length=64)
+    source: IndexedSource | None = None
 
 
 class AbstractSource(BaseModel):
@@ -140,10 +142,11 @@ def get_fulltext(
     paper_id: str,
     section: Annotated[str | None, Query(max_length=300)] = None,
     project_id: Annotated[str | None, Query(max_length=64)] = None,
+    exact_section: bool = False,
 ) -> dict:
     """Return browser-safe indexed text and its available sections."""
     if project_id is None:
-        return _indexed_view(_paper(paper_id), section)
+        return _indexed_view(_paper(paper_id), section, exact_section=exact_section)
     _require_project_paper(project_id, paper_id)
     try:
         paper = _paper(paper_id, exact=True)
@@ -152,11 +155,12 @@ def get_fulltext(
             raise
         reason = 'paper_missing' if exc.status_code == 404 else 'library_unavailable'
         return dict(library.public_fulltext(None, paper_id), reason=reason)
-    return _indexed_view(paper, section, include_refs=True)
+    return _indexed_view(paper, section, include_refs=True, exact_section=exact_section)
 
 
-def _indexed_view(paper, section, *, include_refs=False):
-    result = library.public_fulltext(library.get_fulltext(paper['id'], section), paper['id'])
+def _indexed_view(paper, section, *, include_refs=False, exact_section=False):
+    options = {"exact_section": True} if exact_section else {}
+    result = library.public_fulltext(library.get_fulltext(paper['id'], section, **options), paper['id'])
     if include_refs:
         abstract = (paper.get('abstract') or '').strip()
         result['abstract'] = abstract
@@ -231,9 +235,21 @@ def save_note(body: NoteWrite) -> dict:
     return {'status': 'ok', 'paper_id': key, 'kind': body.kind, 'created_at': created_at}
 
 
-def reserve_project_session(body: ProjectReadingSelection) -> dict:
+def reserve_project_session(body: ProjectReadingSelection):
+    section = None
+    if body.source is not None:
+        section = (body.source.section or "").strip()
+        if not section:
+            raise HTTPException(422, "Choose an indexed section")
+        paper = _reading_paper(body.paper_id, body.project_id)
+        current = _indexed_view(paper, section, include_refs=True, exact_section=True)
+        if current.get("text_ref") != body.source.model_dump():
+            return JSONResponse(status_code=409, content={
+                "code": "reading-section-changed",
+                "message": "The selected section changed. Reopen it before starting a session.",
+            })
     with _project_errors():
-        return project_paper_sessions.reserve(body.project_id, body.paper_id)
+        return project_paper_sessions.reserve(body.project_id, body.paper_id, section=section)
 
 
 def read_project_notes(project_id: str, paper_id: str) -> dict:
