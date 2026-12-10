@@ -2,6 +2,8 @@
 
 Status: implemented
 
+English | [中文](2026-12-10-project-todos-and-briefing-links.zh.md)
+
 ## Problem
 
 The Today view and project detail read the same research tasks. Without the project link in Today, users have to find the task again when they switch to its project. Briefing readers also need to know which project owns a task and whether it is complete.

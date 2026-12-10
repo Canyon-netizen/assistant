@@ -28,8 +28,7 @@
 Usage: dsh [--profile] <name> [options] [app-args...]
        dsh plugin --profile <name> <pnpm-args...>
 
-dsh: boot a DeepSeek Harness profile — an ordered stack of plugin-bundle patch
-layers under your own overrides.
+dsh: boot a Nexus profile with its plugin bundles and local settings.
 
 Arguments:
   args                           arguments for the booted profile's app (see:
@@ -180,7 +179,7 @@ Example:
 ```text
 Usage: dsh --profile web [options]
 
-Serve the DeepSeek Harness browser UI.
+Serve the Nexus browser UI.
 
 Options:
   --host <host>                  bind address: one concrete IPv4 or IPv6 literal

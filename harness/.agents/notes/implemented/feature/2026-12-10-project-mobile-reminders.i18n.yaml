@@ -3,8 +3,8 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-12-10-project-mobile-reminders.md
 /agent-note-project-mobile-reminders:
-  en: 5d008f0d12cbad63
-  zh: d2d5fa22ec2512b9
+  en: ec52f3d0c32d4a88
+  zh: ef44f279b9f3bd4d
 /agent-note-project-mobile-reminders/problem:
   en: 6118228141859173
   zh: 2ff11077451f27ad

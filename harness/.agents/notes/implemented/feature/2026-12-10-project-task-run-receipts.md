@@ -2,6 +2,8 @@
 
 Status: implemented
 
+English | [中文](2026-12-10-project-task-run-receipts.zh.md)
+
 ## Problem
 
 A provider can exhaust quota and trigger a model change before a SuperAgent task finishes. The task row then describes the current worker and approval state. Reviewing the earlier attempt requires knowing its separate outcome and the provider that was scheduled for it.

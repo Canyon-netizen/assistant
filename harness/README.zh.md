@@ -1,12 +1,18 @@
 # Nexus 科研工作台（Nexus Research Workspace）
 
+[English](README.md) | 中文
+
 > 本项目基于开源框架 [DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness)（MIT 协议）二次开发，集成了本机 CLI 模型接入（`codex-cli` / `minimax-cli`）、Nexus MCP 科研工具链、文献库、实验室 GPU 防封号监控与配额指挥中心。
+
+在 **文献库与每日发现 → 本机文献库** 中选择 **研究相关名次**，按研究方向为文献库或当前搜索结果排序。排序摘要显示评分依据和并列数，每篇论文也会显示其依据来源。
+
+在课题论文架上，从已索引的正文中选定章节，再点击 **与 Agent 精读本章节**，即可开启该章节的对话。整篇阅读与章节精读各自保留对话记录。
+
+若要把搜索限定在指定论文，将它们在文献库中的准确 ID 作为 `paper_ids` 传给 Agent 的 `papers_search` 工具。结果会区分匹配段落、开头摘录和不可用的论文。
 
 ---
 
 # DeepSeek Harness
-
-[English](README.md) | 中文
 
 DeepSeek Harness（`dsh`）是由 [DeepSeek AI](https://deepseek.com) 开发的开源 agent harness（智能体框架）。
 

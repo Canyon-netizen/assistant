@@ -2,6 +2,8 @@
 
 Status: implemented
 
+[English](2026-12-10-project-todos-and-briefing-links.md) | 中文
+
 ## Problem
 
 今日页和课题详情读取同一套科研任务。今日页缺少课题入口时，切换后需要重新查找待办。简报读者也需要知道任务属于哪个课题以及是否已经完成。

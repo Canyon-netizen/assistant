@@ -3,8 +3,8 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-12-10-project-todos-and-briefing-links.md
 /agent-note-project-todos-and-briefing-links:
-  en: 14adf563653a5195
-  zh: 254cf3c87a37e5d7
+  en: e0d8a136d422aacf
+  zh: 4b45c022d7e826b2
 /agent-note-project-todos-and-briefing-links/problem:
   en: 38d1ffd4a47f0a04
   zh: 80dbb0bcc48625c9

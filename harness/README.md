@@ -1,5 +1,7 @@
 # Nexus Research Workspace
 
+English | [中文](README.zh.md)
+
 > Built on top of [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) (MIT License) with native local CLI model adapters (`codex-cli` / `minimax-cli`), Nexus Research MCP tools, Paper Library, GPU Anti-Ban Monitor, and Quota Center.
 
 In **Papers & Alerts → Paper Library**, choose **Research rank** to order the library or current search results by research direction. The ranking summary shows the scoring basis and tie counts, and each ranked paper shows its sources.
@@ -11,8 +13,6 @@ For a search limited to specific papers, pass their exact library IDs to the Age
 ---
 
 # DeepSeek Harness
-
-English | [中文](README.zh.md)
 
 DeepSeek Harness (`dsh`) is an open-source agent harness developed by [DeepSeek AI](https://deepseek.com).
 

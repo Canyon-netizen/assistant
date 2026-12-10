@@ -28,7 +28,7 @@ function excerpts(state: 'available' | 'no_chunks' | 'no_match'): Response {
 }
 
 describe('project paper excerpts', () => {
-  it('opens the indexed excerpt from the specific saved paper and renders raw text with provenance', async () => {
+  it('opens the indexed excerpt from the specific saved paper and shows the raw text, section name, and index offsets', async () => {
     const fetcher = vi.fn(async (input: string | URL) => {
       const url = new URL(input, 'http://localhost')
       if (url.pathname.endsWith('/excerpts')) {

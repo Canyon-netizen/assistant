@@ -3,8 +3,8 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-12-10-project-task-run-receipts.md
 /agent-note-project-task-run-receipts:
-  en: 228b01bab0c5d737
-  zh: f617c6b467c4a570
+  en: 68092a50e3f4c7c3
+  zh: 4b9cd3edb99b36ff
 /agent-note-project-task-run-receipts/problem:
   en: bb974519e7e87e67
   zh: a86c6dd026475ce2
