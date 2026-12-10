@@ -153,11 +153,13 @@ export interface NexusPapersResponse {
 
 export interface NexusPaperStatsResponse {
   readonly status: string
+  readonly degraded?: boolean
+  readonly degraded_kind?: string
   readonly papers: number
   readonly chunks: number
   readonly embedded?: number
   readonly with_fulltext?: number
-  readonly body_grades?: Readonly<Record<string, number>>
+  readonly body_grades?: Readonly<Record<string, number>> | null
 }
 
 export interface NexusPaperAlertItem {

@@ -4,7 +4,7 @@ import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium, type Browser } from 'playwright'
-import { afterAll, beforeAll, describe, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { launchWebScaffold, type WebScaffold } from './scaffold.ts'
 import { newEnglishPage } from './support.ts'
 
@@ -13,6 +13,7 @@ describe('web e2e: Nexus paper statistics', () => {
   let directory: string
   let scaffold: WebScaffold
   let browser: Browser
+  let unreadable = false
 
   beforeAll(async () => {
     backend = createServer((req, res) => {
@@ -26,7 +27,10 @@ describe('web e2e: Nexus paper statistics', () => {
           break
         case '/api/papers/stats': {
           const timer = setTimeout(() => {
-            res.end(JSON.stringify({ status: 'ok', papers: 200, chunks: 14493, with_fulltext: 12 }))
+            const stats = unreadable
+              ? { status: 'ok', degraded: true, degraded_kind: 'unreadable', papers: 0, chunks: 0, body_grades: null }
+              : { status: 'ok', papers: 200, chunks: 14493, with_fulltext: 12 }
+            res.end(JSON.stringify(stats))
           }, 1000)
           res.once('close', () => clearTimeout(timer))
           break
@@ -76,5 +80,28 @@ describe('web e2e: Nexus paper statistics', () => {
     await page.getByText('Paper list remains available', { exact: true }).waitFor()
     await page.getByText('200 papers · 14493 chunks · 12 full-body indexed', { exact: true }).waitFor({ timeout: 10_000 })
     await page.getByText('Backend Online', { exact: true }).waitFor({ timeout: 10_000 })
+    await page.close()
+  })
+
+  it('shows an unreadable stats response as unavailable and replaces it when refreshed', async () => {
+    unreadable = true
+    const page = await newEnglishPage(browser)
+    await page.goto(scaffold.authenticatedUrl)
+    const status = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/nexus/status'))
+    await page.getByRole('button', { name: 'Research', exact: true }).click()
+    await page.getByRole('button', { name: 'Papers & Alerts', exact: true }).click()
+
+    await page.getByText('Library statistics are unavailable', { exact: true }).waitFor({ timeout: 10_000 })
+    await page.getByText('Paper list remains available', { exact: true }).waitFor()
+    expect(await page.getByText('0 papers · 0 chunks · 0 full-body indexed', { exact: true }).count()).toBe(0)
+    const statusPayload = await (await status).json()
+    expect(statusPayload.backend).toMatchObject({ reachable: true })
+    expect(statusPayload.backend).not.toHaveProperty('papersCount')
+    expect(statusPayload.backend).not.toHaveProperty('chunksCount')
+
+    unreadable = false
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+    await page.getByText('200 papers · 14493 chunks · 12 full-body indexed', { exact: true }).waitFor({ timeout: 10_000 })
+    await page.close()
   })
 })
