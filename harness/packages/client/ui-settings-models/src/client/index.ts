@@ -132,6 +132,7 @@ export function apply(ctx: ClientContext, config: SyncedConfig<ModelsConfig>): v
       ctx.remote.$on('credentials/record-updated', refreshModels),
       ctx.remote.$on('credentials/reference-updated', refreshModels),
       ctx.remote.$on('llm/adapters-updated', refreshModels),
+      ctx.remote.$on('llm/models-updated', () => { refreshModels() }),
       ctx.on('connection/reset', refreshModels),
     ]
     return () => {

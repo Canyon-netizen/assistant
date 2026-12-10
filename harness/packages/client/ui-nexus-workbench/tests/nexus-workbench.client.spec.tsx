@@ -287,7 +287,10 @@ describe('ui-nexus-workbench plugin', () => {
         fetcher={vi.fn(async () => jsonResponse({
           backend: { reachable: true, url: 'http://127.0.0.1:7860' },
           mcp: { serverName: 'nexus_research', state: 'connected', toolsCount: 17, toolNames: [] },
-          cliProviders: [{ id: 'codex-cli', displayName: 'Codex CLI (本机订阅)', installed: true, ready: true, modelsCount: 8, defaultModel: 'gpt-6.2-sol' }],
+          cliProviders: [{
+            id: 'codex-cli', displayName: 'Codex CLI (本机订阅)', installed: true, ready: false,
+            status: 'sign-in-required', modelsCount: 0, defaultModel: 'gpt-6.2-sol',
+          }],
           checkedAt: '2026-12-08T00:00:00Z',
         }))}
         t={t as never}
@@ -295,6 +298,7 @@ describe('ui-nexus-workbench plugin', () => {
     )
     await waitFor(() => {
       expect(footerView.getByText('Codex CLI (本机订阅)')).toBeTruthy()
+      expect(footerView.getByText('需要登录 Codex')).toBeTruthy()
     })
 
     await plugin.dispose()

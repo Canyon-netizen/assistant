@@ -5,6 +5,7 @@ import type { NexusCliProviderInfo } from '@nexus/dsh-host-nexus-bridge/shared'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { fetchBridgeStatus, type Fetcher } from './api.ts'
 import css from './NexusWorkbenchPage.module.css'
+import { cliStatusLabel } from './cli-status.ts'
 
 export interface CliModelsFooterInjected {
   readonly fetcher?: Fetcher
@@ -41,9 +42,7 @@ export function CliModelsFooter({ fetcher = fetch, t }: CliModelsFooterProps) {
               <div className={css.cardHeader}>
                 <strong className={css.cardTitle}>{item.displayName}</strong>
                 <span className={clsx(css.pill, item.ready ? css.pillOk : css.pillOff)}>
-                  {item.ready
-                    ? t('cli.ready', { count: String(item.modelsCount) })
-                    : t('cli.notInstalled')}
+                  {t(cliStatusLabel(item), { count: String(item.modelsCount) })}
                 </span>
               </div>
               {item.accountSummary && <span className={css.meta}>{item.accountSummary}</span>}

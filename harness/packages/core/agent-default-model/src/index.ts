@@ -27,6 +27,8 @@ export interface Config {
   provider: Volatile<string>
   /** Provider-owned model id. */
   model: Volatile<string>
+  /** A provider whose ready default takes precedence over the configured fallback. */
+  preferredProvider: Volatile<string | undefined>
   /** Adapter-owned reasoning effort; omission follows the provider default. */
   reasoningEffort: Volatile<string | undefined>
 }
@@ -53,6 +55,7 @@ export class AgentDefaultModelConfig extends Service {
     provider: z.string().required().volatile(),
     model: z.string().required().volatile(),
     reasoningEffort: z.string().volatile(),
+    preferredProvider: z.string().volatile(),
   })
 
   constructor(private readonly ownerContext: Context, private config: Config) {
@@ -66,6 +69,11 @@ export class AgentDefaultModelConfig extends Service {
    * @returns a detached provider, model, and optional reasoning selection.
    */
   currentSelection(): ModelSelection {
+    const preferredProvider = this.config.preferredProvider.get()
+    if (preferredProvider) {
+      const model = this.ownerContext.get('llm')?.preferredModel(preferredProvider)
+      if (model !== undefined) return { provider: preferredProvider, model }
+    }
     const reasoningEffort = this.config.reasoningEffort.get()
     return selection({
       provider: this.config.provider.get(), model: this.config.model.get(),
@@ -87,6 +95,7 @@ export class AgentDefaultModelConfig extends Service {
     if (editor === undefined) return
     const config = {
       provider: next.provider, model: next.model,
+      ...this.config.preferredProvider.get() === undefined ? {} : { preferredProvider: '' },
       ...next.reasoningEffort === undefined ? {} : { reasoningEffort: String(next.reasoningEffort) },
     }
     const saved = this.saves.then(() => editor.edit(entry, () => config))

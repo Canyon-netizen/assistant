@@ -198,6 +198,15 @@ export abstract class LlmAdapter {
   }
 
   /**
+   * Return a provider default that is ready for automatic model selection.
+   * @param _provider - a registered route owned by this instance.
+   * @returns the model id, or undefined when the adapter offers no automatic default.
+   */
+  preferredModel(_provider: string): string | undefined {
+    return undefined
+  }
+
+  /**
    * Return the provider-owned retry policy captured with this route.
    * @param _provider - a route passed to `registerAdapter()` for this instance.
    * @returns a resolved policy, or `undefined` to use the normal defaults.
@@ -464,6 +473,15 @@ export class LlmRuntime extends TypertRemoteService {
   @Remote
   listProviders(): LlmProviderInfo[] {
     return [...this.adapters.values()].map(({ provider }) => ({ ...provider }))
+  }
+
+  /**
+   * Read a registered provider's current automatic default without starting I/O.
+   * @param provider - provider route to inspect.
+   * @returns the adapter's preferred model, or undefined when none is available.
+   */
+  preferredModel(provider: string): string | undefined {
+    return this.adapters.get(provider)?.adapter.preferredModel(provider)
   }
 
   /**

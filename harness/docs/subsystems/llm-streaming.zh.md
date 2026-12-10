@@ -946,6 +946,12 @@ declare abstract class LlmAdapter {
    */
   providerInfo(provider: string): LlmProviderInfo;
   /**
+   * Return a provider default that is ready for automatic model selection.
+   * @param _provider - a registered route owned by this instance.
+   * @returns the model id, or undefined when the adapter offers no automatic default.
+   */
+  preferredModel(_provider: string): string | undefined;
+  /**
    * Return the provider-owned retry policy captured with this route.
    * @param _provider - a route passed to `registerAdapter()` for this instance.
    * @returns a resolved policy, or `undefined` to use the normal defaults.

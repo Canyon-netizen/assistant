@@ -8,6 +8,7 @@ export interface CliProviderSnapshot {
   readonly installed: boolean
   readonly binary?: string | undefined
   readonly ready: boolean
+  readonly status?: 'ready' | 'checking' | 'sign-in-required' | 'unverified' | undefined
   readonly accountSummary?: string | undefined
   readonly modelsCount: number
   readonly defaultModel: string

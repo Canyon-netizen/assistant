@@ -2,7 +2,7 @@
 import { Context } from '@deepseek-ai/cordis'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { LlmAdapter, type ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import DefaultModel from '../src/index.ts'
 import { liveConfig } from '../../../settings/settings/tests/live-config.ts'
 
@@ -67,4 +67,25 @@ it('serializes overlapping saves and continues after a rejected write', async ()
   await last
   expect(calls).toEqual(['rejected', 'saved'])
   expect(ctx.agentDefaultModel.currentSelection()).toEqual({ provider: 'test', model: 'final' })
+})
+
+
+it('uses a ready preferred model and keeps an explicitly saved fallback', async () => {
+  const { configurationFixture } = await import('../../../settings/settings/tests/configuration-fixture.ts')
+  const { ctx } = await configurationFixture({ hmr: false })
+  await ctx.plugin(LlmRuntime)
+  const readyModel = vi.fn<() => string | undefined>(() => undefined)
+  ctx.llm.registerAdapter(['cli'], new class extends LlmAdapter {
+    override preferredModel(): string | undefined { return readyModel() }
+    override async *stream() {}
+  }())
+  const defaultModel = ctx.agentDefaultModel
+  const entry = ctx.configEditor.entries().find(candidate => candidate.options.id === 'default-model')!
+  await ctx.configEditor.edit(entry, () => ({ provider: 'api', model: 'stable', preferredProvider: 'cli' }))
+  expect(defaultModel.currentSelection()).toEqual({ provider: 'api', model: 'stable' })
+  readyModel.mockReturnValue('configured')
+  expect(defaultModel.currentSelection()).toEqual({ provider: 'cli', model: 'configured' })
+  await defaultModel.saveSelection({ provider: 'api', model: 'stable' })
+  expect(defaultModel.currentSelection()).toEqual({ provider: 'api', model: 'stable' })
+  expect(entry.options.config).toMatchObject({ preferredProvider: '' })
 })

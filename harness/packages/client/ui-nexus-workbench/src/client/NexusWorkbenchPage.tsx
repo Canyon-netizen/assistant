@@ -64,6 +64,7 @@ import { StudioTab } from './tabs/StudioTab.tsx'
 import type { ManuscriptDraft } from './tabs/manuscript-draft.ts'
 import { TaskReviewPanel } from './TaskReviewPanel.tsx'
 import { clearReviewPreparation, emptyReviewDraft, isReviewTaskId, type ReviewDraft } from './task-review-api.ts'
+import { cliStatusLabel } from './cli-status.ts'
 import css from './NexusWorkbenchPage.module.css'
 
 export interface NexusWorkbenchInjected {
@@ -1225,9 +1226,7 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
                     <div className={css.cardHeader}>
                       <strong className={css.cardTitle}>{item.displayName}</strong>
                       <span className={clsx(css.pill, item.ready ? css.pillOk : css.pillOff)}>
-                        {item.ready
-                          ? t('cli.ready', { count: String(item.modelsCount) })
-                          : t('cli.notInstalled')}
+                        {t(cliStatusLabel(item), { count: String(item.modelsCount) })}
                       </span>
                     </div>
                     {item.accountSummary && <span className={css.meta}>{item.accountSummary}</span>}

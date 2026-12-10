@@ -18,7 +18,6 @@ import type {
  * @returns successful non-empty provider groups and isolated provider failures.
  */
 async function buildModelCatalog(ctx: Context): Promise<ModelCatalog> {
-  const defaultSelection = ctx.agentDefaultModel.currentSelection()
   const providers = ctx.llm.listProviders()
   const catalog = await Promise.all(providers.map(async (provider) => {
     try {
@@ -64,7 +63,7 @@ async function buildModelCatalog(ctx: Context): Promise<ModelCatalog> {
   const groups = catalog.flatMap(item => item.kind === 'group' ? [item.group] : [])
     .filter(group => group.models.length > 0)
   return {
-    default: { ...defaultSelection },
+    default: ctx.agentDefaultModel.currentSelection(),
     routableProviders: groups.map(group => group.id),
     groups,
     failures: catalog.flatMap(item => item.kind === 'failure' ? [item.failure] : []),

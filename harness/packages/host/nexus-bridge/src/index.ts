@@ -250,7 +250,9 @@ export function apply(ctx: Context, config: Config): void {
         ...(await probeBackendHealth(backendUrl)),
         supervisor: supervisor.getStatus(),
       }
-      const cliProviders = ctx.get('nexusCliLlm')?.getSnapshot()
+      const cli = ctx.get('nexusCliLlm')
+      await cli?.refreshCodex()
+      const cliProviders = cli?.getSnapshot()
       const payload: NexusBridgeStatus = {
         backend,
         mcp: mcpBridge.getStatus(),

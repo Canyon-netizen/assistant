@@ -24,6 +24,7 @@ import {
   CodexLiveSessionManager,
   formatEffortLabel,
   readCodexAccountAndModels,
+  type CodexAuthState,
   type CodexModelMetadata,
   type CodexReasoningEffortSpec,
 } from './codex-client.ts'
@@ -129,6 +130,7 @@ export const Config: z<Config> = z.object({
 interface CliAdapterState {
   codexBin?: string | undefined
   minimaxBin?: string | undefined
+  codexAuth: CodexAuthState | 'checking'
   codexCatalog: readonly CodexModelMetadata[]
   codexPlan?: string | undefined
   codexConfiguredModel?: string | undefined
@@ -168,15 +170,18 @@ class CliLlmAdapter extends LlmAdapter {
     return { id: provider, name: provider }
   }
 
-  private async ensureCodexCatalogFresh(): Promise<void> {
-    if (this.state.codexBin && Date.now() - this.state.codexLastProbeAt > 5 * 60_000) {
-      await this.refreshCodexFn()
-    }
+  override preferredModel(provider: string): string | undefined {
+    if (provider !== CODEX_CLI_PROVIDER || this.state.codexAuth !== 'ready') return undefined
+    const { codexCatalog, codexConfiguredModel } = this.state
+    return (codexCatalog.find(entry => entry.id === codexConfiguredModel)
+      ?? codexCatalog.find(entry => entry.isDefault)
+      ?? codexCatalog[0])?.id
   }
 
   override async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
     if (provider === CODEX_CLI_PROVIDER) {
-      await this.ensureCodexCatalogFresh()
+      await this.refreshCodexFn()
+      if (this.state.codexAuth !== 'ready') return []
       const ordered = orderCodexCatalog(this.state.codexCatalog, this.state.codexConfiguredModel)
       return ordered.map((entry, idx) => ({
         provider: CODEX_CLI_PROVIDER,
@@ -201,7 +206,7 @@ class CliLlmAdapter extends LlmAdapter {
 
   override async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
     if (provider === CODEX_CLI_PROVIDER) {
-      await this.ensureCodexCatalogFresh()
+      await this.refreshCodexFn()
       const meta = this.state.codexCatalog.find(entry => entry.id === model)
       const effortSpecs = meta && meta.supportedReasoningEfforts.length > 0
         ? meta.supportedReasoningEfforts
@@ -252,6 +257,14 @@ class CliLlmAdapter extends LlmAdapter {
         }
         return
       }
+      await this.refreshCodexFn()
+      if (this.state.codexAuth === 'sign-in-required') {
+        yield {
+          type: 'finish',
+          reason: { kind: 'error', failure: { code: 'MISSING_CREDENTIAL', message: 'Sign in to Codex to use this model' } },
+        }
+        return
+      }
       yield* this.codexSessions.streamTurn(this.state.codexBin, options, this.timeoutMs)
       return
     }
@@ -280,31 +293,35 @@ export function apply(ctx: Context, config: Config): void {
   const state: CliAdapterState = {
     codexBin,
     minimaxBin,
+    codexAuth: codexBin ? 'checking' : 'unverified',
     codexCatalog: CODEX_FALLBACK_CATALOG,
     codexLastProbeAt: 0,
   }
 
   let refreshing: Promise<void> | undefined
+  let disposed = false
 
   const refreshCodex = async (): Promise<void> => {
     const bin = state.codexBin
-    if (!bin) return
+    if (!bin || disposed) return
     if (refreshing !== undefined) return refreshing
+    const ttl = state.codexAuth === 'ready' ? 5 * 60_000 : 15_000
+    if (state.codexLastProbeAt !== 0 && Date.now() - state.codexLastProbeAt <= ttl) return
     const task = (async () => {
       try {
         const res = await readCodexAccountAndModels(bin)
-        if (res.modelDetails.length > 0) state.codexCatalog = res.modelDetails
-        if (res.planType || res.accountType) {
-          state.codexPlan = [res.accountType, res.planType].filter(Boolean).join(' · ')
-        }
-        if (res.configuredModel) state.codexConfiguredModel = res.configuredModel
-        if (res.configuredReasoningEffort) state.codexConfiguredEffort = res.configuredReasoningEffort
-        state.codexLastProbeAt = Date.now()
-        ctx.emit('llm/models-updated', CODEX_CLI_PROVIDER)
+        state.codexAuth = res.authState
+        state.codexCatalog = res.modelDetails.length > 0 ? res.modelDetails : CODEX_FALLBACK_CATALOG
+        state.codexPlan = [res.accountType, res.planType].filter(Boolean).join(' · ') || undefined
+        state.codexConfiguredModel = res.configuredModel
+        state.codexConfiguredEffort = res.configuredReasoningEffort
       } catch {
-        state.codexLastProbeAt = Date.now()
+        state.codexAuth = 'unverified'
+        state.codexPlan = undefined
       } finally {
+        state.codexLastProbeAt = Date.now()
         refreshing = undefined
+        if (!disposed) ctx.emit('llm/models-updated', CODEX_CLI_PROVIDER)
       }
     })()
     refreshing = task
@@ -342,9 +359,10 @@ export function apply(ctx: Context, config: Config): void {
           displayName: 'Codex CLI (本机订阅)',
           installed: codexBin !== undefined,
           binary: codexBin,
-          ready: codexBin !== undefined,
+          ready: state.codexAuth === 'ready',
+          status: state.codexAuth,
           accountSummary: state.codexPlan,
-          modelsCount: codexBin ? state.codexCatalog.length : 0,
+          modelsCount: state.codexAuth === 'ready' ? state.codexCatalog.length : 0,
           defaultModel: codexDefault,
           note: codexBin ? `官方 codex app-server 直连${effortSuffix}` : '未检测到 codex 命令',
         },
@@ -363,5 +381,8 @@ export function apply(ctx: Context, config: Config): void {
   }
 
   const disposeProvider = ctx.provide('nexusCliLlm', service)
-  ctx.effect(() => () => { void disposeProvider() }, 'llm-cli: service')
+  ctx.effect(() => () => {
+    disposed = true
+    void disposeProvider()
+  }, 'llm-cli: service')
 }
