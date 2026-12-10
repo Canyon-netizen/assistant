@@ -8,7 +8,8 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # TeX Live comes from the runner's Ubuntu package repositories.
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         # ⚠⚠ **"3.9" 已删**（2026-10-22）—— 它**不可能通过**，留着就是白烧 CI。

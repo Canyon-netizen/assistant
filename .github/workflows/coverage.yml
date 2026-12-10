@@ -8,7 +8,8 @@ on:
 
 jobs:
   coverage:
-    runs-on: ubuntu-latest
+    # Use the same TeX Live package environment as CI.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
