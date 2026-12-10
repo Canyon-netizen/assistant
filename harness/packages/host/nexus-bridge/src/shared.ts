@@ -132,6 +132,24 @@ export interface NexusPaperHit extends NexusPaperExcerpt {
   readonly context?: NexusPaperExcerpt | null
 }
 
+/** Rank and its explanation within the current library selection. */
+export interface NexusPaperResearchRank {
+  readonly rank: number | null
+  readonly tied: number
+  readonly reasons: readonly string[]
+}
+
+/** Research ranking coverage and the backend's current scoring basis. */
+export interface NexusResearchRanking {
+  readonly candidates: number
+  readonly ranked: number
+  readonly unranked: number
+  readonly distinct_scores: number
+  readonly largest_tie: number
+  readonly basis_axis_label: string
+  readonly weights?: { readonly tag: number; readonly venue: number; readonly basis: number }
+}
+
 export interface NexusPaperItem {
   readonly id: string
   readonly title: string
@@ -147,6 +165,7 @@ export interface NexusPaperItem {
   readonly body_grade?: string
   readonly vector?: NexusPaperVectorCoverage
   readonly hit?: NexusPaperHit
+  readonly research?: NexusPaperResearchRank | null
   readonly chunk_count?: number
   readonly added_at?: string
 }
@@ -168,6 +187,8 @@ export interface NexusPapersResponse {
   readonly count?: number
   readonly total?: number
   readonly facets?: NexusPaperFacets
+  readonly research_rank?: NexusResearchRanking | null
+  readonly research_focus?: readonly string[] | null
   /** Full-text filtering measured before merging title and abstract results. */
   readonly hit_summary?: {
     readonly refs_only: number
