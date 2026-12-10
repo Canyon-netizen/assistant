@@ -30,15 +30,21 @@
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
 import subprocess
 import sys
-from datetime import datetime
 from pathlib import Path
+from stat import S_IMODE
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from core.io_utils import atomic_text_write, file_lock  # noqa: E402
+
 CLAUDE = ROOT / "CLAUDE.md"
 START = "<!-- debts-snapshot:start -->"
 END = "<!-- debts-snapshot:end -->"
@@ -54,7 +60,7 @@ def measure() -> dict:
     env = dict(os.environ)
     env.setdefault("PAPERS_DB", "memory_store/papers.db")
     out = subprocess.run(
-        [str(ROOT / ".venv/bin/python"), "-c",
+        [sys.executable, "-c",
          "import json,os,sys;"
          "sys.path.insert(0, %r);"
          "os.environ['PAPERS_DB']=os.environ.get('PAPERS_DB');"
@@ -66,9 +72,15 @@ def measure() -> dict:
     )
     if out.returncode != 0:
         raise SystemExit("量不到真库：%s" % (out.stderr or out.stdout)[-800:])
-    payload = json.loads(out.stdout.strip().splitlines()[-1])
-    d = payload["debts"]
-    lib = payload["library"]
+    try:
+        payload = json.loads(out.stdout.strip().splitlines()[-1])
+    except (IndexError, ValueError) as exc:
+        raise SystemExit("无法读取有效的论文库欠账盘点结果") from exc
+    if not isinstance(payload, dict):
+        raise SystemExit("无法读取有效的论文库欠账盘点结果")
+    d, lib = payload.get("debts"), payload.get("library")
+    if payload.get("degraded") or not isinstance(d, dict) or not isinstance(lib, dict):
+        raise SystemExit("量不到论文库欠账：%s" % (payload.get("degraded_reason") or "盘点结果不可用"))
     return {
         "measured_at": payload.get("measured_at") or "",
         "papers": int(lib.get("papers") or 0),
@@ -133,7 +145,6 @@ def render(m: dict) -> str:
 
 def _existing_snapshot(text: str) -> dict:
     """读出账本里已有的那一行快照（读不到 ⇒ 空 dict）。"""
-    import re
     m = re.search(r"^<!--\s*debts-snapshot:\s*(\{.*\})\s*-->\s*$", text, flags=re.M)
     if not m:
         return {}
@@ -144,32 +155,54 @@ def _existing_snapshot(text: str) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def main() -> int:
-    m = measure()
-    block = render(m)
-    if "--print" in sys.argv:
-        print(block)
+def replace_snapshot_block(text: str, start: str, end: str, block: str) -> str:
+    starts = list(re.finditer(r"^" + re.escape(start) + r"[ \t]*$", text, re.M))
+    ends = list(re.finditer(r"^" + re.escape(end) + r"[ \t]*$", text, re.M))
+    if len(starts) != 1 or len(ends) != 1 or starts[0].end() >= ends[0].start():
+        raise SystemExit(f"欠账快照需要一对顺序正确的标记 {start} / {end}")
+    return text[:starts[0].start()] + block + text[ends[0].end():]
+
+
+def updated_authority(text: str, measurement: dict) -> str:
+    updated = replace_snapshot_block(text, START, END, render(measurement))
+    current = {key: measurement[key] for key in FIELDS}
+    return text if _existing_snapshot(text) == current else updated
+
+
+def write_snapshot_documents(documents: dict[Path, tuple[str, str]]) -> list[Path]:
+    pending = [
+        (path, before, after, S_IMODE(path.stat().st_mode))
+        for path, (before, after) in documents.items() if before != after
+    ]
+    written = []
+    try:
+        for path, before, after, mode in pending:
+            atomic_text_write(path, after, mode=mode)
+            written.append((path, before, mode))
+    except OSError:
+        for path, before, mode in reversed(written):
+            atomic_text_write(path, before, mode=mode)
+        raise
+    return [path for path, _, _ in written]
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="刷新 CLAUDE.md 的论文库欠账快照")
+    parser.add_argument("--print", action="store_true", help="只打印权威快照")
+    args = parser.parse_args(argv)
+    if args.print:
+        print(render(measure()))
         return 0
-    text = CLAUDE.read_text(encoding="utf-8")
-    if START not in text or END not in text:
-        print("⛔ CLAUDE.md 里找不到 debts-snapshot 标记 ⇒ 先把标记段落放好")
-        return 1
-    # ⚖ **数没变就不动文件** ⇒ 反复跑不会产生无谓 diff（时间戳只在真变了时才更新）
-    old = _existing_snapshot(text)
-    new = {k: m[k] for k in FIELDS}
-    if old == new:
-        print("✅ 账本里的 ④ 现状快照**已是最新**（%d 个字段都没变）⇒ 文件未动"
-              % len(FIELDS))
+
+    with file_lock(CLAUDE.parent / ".runtime" / "library-snapshot.lock"):
+        m = measure()
+        text = CLAUDE.read_text(encoding="utf-8")
+        changed = write_snapshot_documents({CLAUDE: (text, updated_authority(text, m))})
+
+    if not changed:
+        print("CLAUDE.md 的欠账快照已是最新")
         return 0
-    new_text, n = re.subn(
-        re.escape(START) + r".*?" + re.escape(END),
-        lambda _m: block,
-        text, count=1, flags=re.S)
-    if n != 1:
-        print("⛔ 替换了 %d 段（要求恰好 1 段）" % n)
-        return 1
-    CLAUDE.write_text(new_text, encoding="utf-8")
-    print("✅ 已刷新 CLAUDE.md 的 ④ 欠账现状快照（测于 %s）" % m["measured_at"])
+    print("已刷新 CLAUDE.md 的欠账快照（测于 %s）" % m["measured_at"])
     for k in FIELDS:
         print("   %-22s %s" % (k, "{:,}".format(m[k]) if isinstance(m[k], int) else m[k]))
     return 0

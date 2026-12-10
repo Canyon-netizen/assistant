@@ -36,22 +36,22 @@
 """
 from __future__ import annotations
 
+import argparse
 import json
-import os
-import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from scripts.release.update_debts_snapshot import FIELDS, measure  # noqa: E402
+from core.io_utils import file_lock  # noqa: E402
+from scripts.release.update_debts_snapshot import (  # noqa: E402
+    FIELDS, measure, replace_snapshot_block, updated_authority, write_snapshot_documents,
+)
 
 CLAUDE = ROOT / "CLAUDE.md"
 LEDGER = ROOT / "docs" / "knowledge" / "ledger.md"
 
-CLAUDE_START = "<!-- debts-snapshot:start -->"
-CLAUDE_END = "<!-- debts-snapshot:end -->"
 LEDGER_START = "<!-- ledger-snapshot:start -->"
 LEDGER_END = "<!-- ledger-snapshot:end -->"
 
@@ -91,74 +91,31 @@ def render_ledger(m: dict) -> str:
     return "\n".join(lines)
 
 
-def _existing(text: str, tag: str) -> dict:
-    """读出已有的那行机器可读快照（读不到 ⇒ 空 dict）。"""
-    m = re.search(r"^<!--\s*%s:\s*(\{.*\})\s*-->\s*$" % tag, text, flags=re.M)
-    if not m:
-        return {}
-    try:
-        data = json.loads(m.group(1))
-    except ValueError:
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def _replace_block(text: str, start: str, end: str, block: str) -> str:
-    if start not in text or end not in text:
-        raise SystemExit("找不到标记 %s / %s" % (start, end))
-    new_text, n = re.subn(
-        re.escape(start) + r".*?" + re.escape(end),
-        lambda _m: block, text, count=1, flags=re.S)
-    if n != 1:
-        raise SystemExit("替换了 %d 段（要求恰好 1 段）" % n)
-    return new_text
-
-
-def _current_block(text: str, start: str, end: str) -> str:
-    """取出文件里那**整块**（标记之间的全部内容）。
-
-    ⚠⚠ **为什么账本要比整块、而不是只比那行 JSON**：
-    块里还有那张**由 JSON 推出的表** ⇒ 若只比 JSON，
-    **表漂了就永远修不回来**（脚本会说「已是最新」⇒ 漂移被固化）
-    ⇒ ⇒ **整块比**才是幂等性的正确判据。
-    """
-    m = re.search(re.escape(start) + r".*?" + re.escape(end), text, flags=re.S)
-    return m.group(0) if m else ""
-
-
-def main() -> int:
-    m = measure()
-    block = render_ledger(m)
-    if "--print" in sys.argv:
-        print(block)
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="刷新论文库欠账快照和账本镜像")
+    parser.add_argument("--print", action="store_true", help="只打印账本镜像")
+    parser.add_argument("--claude-only", action="store_true", help="只更新 CLAUDE.md")
+    args = parser.parse_args(argv)
+    if args.print:
+        print(render_ledger(measure()))
         return 0
 
-    changed = []
-
-    # ── ① 账本（比**整块** ⇒ 表格漂了也能被修回来）──
-    lt = LEDGER.read_text(encoding="utf-8")
-    if _current_block(lt, LEDGER_START, LEDGER_END) == block:
-        print("✅ 账本的现状块**已是最新**（JSON 与表都逐字一致）⇒ 未动")
-    else:
-        LEDGER.write_text(
-            _replace_block(lt, LEDGER_START, LEDGER_END, block), encoding="utf-8")
-        changed.append("docs/knowledge/ledger.md")
-
-    # ── ② CLAUDE.md（权威那一行）──
-    if "--claude-only" not in sys.argv:
-        ct = CLAUDE.read_text(encoding="utf-8")
-        if _existing(ct, "debts-snapshot") != {k: m[k] for k in FIELDS}:
-            # ⚠ 复用既有脚本的渲染（那边还带「怎么复核」那段话）
-            from scripts.release.update_debts_snapshot import render as render_claude
-            CLAUDE.write_text(
-                _replace_block(ct, CLAUDE_START, CLAUDE_END, render_claude(m)),
-                encoding="utf-8")
-            changed.append("CLAUDE.md")
+    with file_lock(CLAUDE.parent / ".runtime" / "library-snapshot.lock"):
+        m = measure()
+        authority = CLAUDE.read_text(encoding="utf-8")
+        documents = {CLAUDE: (authority, updated_authority(authority, m))}
+        if not args.claude_only:
+            ledger = LEDGER.read_text(encoding="utf-8")
+            documents[LEDGER] = (
+                ledger, replace_snapshot_block(ledger, LEDGER_START, LEDGER_END, render_ledger(m)),
+            )
+        changed = write_snapshot_documents(documents)
 
     if not changed:
-        print("✅ 两处都已是最新 ⇒ 一个字节都没动")
+        target = "CLAUDE.md" if args.claude_only else "CLAUDE.md 和账本"
+        print(f"{target} 的欠账快照已是最新")
     else:
-        print("✅ 已刷新：%s" % "、".join(changed))
+        print("已刷新：" + "、".join(str(path.relative_to(ROOT)) for path in changed))
     for k in FIELDS:
         print("   %-22s %s" % (k, _n(m[k]) if isinstance(m[k], int) else m[k]))
     return 0
