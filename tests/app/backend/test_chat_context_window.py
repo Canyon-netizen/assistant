@@ -320,14 +320,14 @@ def _async_returning(value):
 
 @pytest.fixture
 def temp_config_path(tmp_path, monkeypatch):
-    """把 config.CONFIG_PATH 指向临时文件；用完自动还原真实配置文件。"""
+    """使用临时配置文件，并还原调用方共享的配置对象和字段标记。"""
     from app.backend import config as cfg_mod
 
     path = tmp_path / "config.json"
     monkeypatch.setattr(cfg_mod, "CONFIG_PATH", path)
-    yield path
-    monkeypatch.undo()
-    cfg_mod.config = cfg_mod.load_config()   # 换回真实配置，不污染同进程后续用例
+    monkeypatch.setattr(cfg_mod, "config", cfg_mod.default_config())
+    monkeypatch.setattr(cfg_mod, "_loaded_llm_keys", frozenset())
+    return path
 
 
 def _reload(path, **llm):
