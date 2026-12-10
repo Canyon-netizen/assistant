@@ -396,3 +396,19 @@ def evidence_payload(papers, *, body_limit=2):
     return [{**citation(paper), "abstract": (paper.get("abstract") or "")[:1800], "year": paper.get("year"),
              "relation": paper.get("relation"), "body_excerpts": paper.get("body_excerpts", [])[:body_limit]}
             for paper in papers]
+
+
+def project_papers(conn, project_id, warnings):
+    """读取课题在架论文，并保留本机库身份及读取范围。"""
+    from app.backend.project_papers import PaperShelfStore
+
+    shelf = PaperShelfStore().list(project_id)
+    keys = [item["paper_id"] for item in shelf["items"] if item["state"] == "active"]
+    try:
+        by_id = {paper["paper_id"]: paper for paper in Library(conn).get_many(keys)}
+    except sqlite3.Error:
+        warnings.append("课题文献架：无法读取本机论文。")
+        return []
+    if len(by_id) < len(keys):
+        warnings.append(f"课题文献架：{len(keys) - len(by_id)} 篇在架论文未能从本机库读取。")
+    return [dict(by_id[key], sources=["project_shelf", *by_id[key]["sources"]]) for key in keys if key in by_id]

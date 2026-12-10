@@ -290,6 +290,10 @@
   line-height: 1.4;
 }
 
+.planText {
+  white-space: pre-line;
+}
+
 .meta {
   font-size: 12px;
   color: var(--dsw-alias-label-secondary);

@@ -254,6 +254,7 @@ export interface NexusResearchProjectItem {
   readonly stage?: string
   readonly objective?: string
   readonly status?: string
+  readonly revision?: number
   readonly created_at?: string
   readonly updated_at?: string
 }
