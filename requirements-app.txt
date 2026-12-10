@@ -49,6 +49,9 @@ modelscope>=1.30
 requests>=2.34.2
 
 # Skills 实际用
+networkx>=3.4.2; python_version < "3.12"
+networkx>=3.7; python_version >= "3.12"
+graspologic-native==1.3.1; python_version < "3.12"  # Python 3.10/3.11 的 Leiden 实现
 pymupdf>=1.23.0      # pdf_parser skill、组会 PPT 图片
 python-pptx>=1.0.2   # 组会 PPT 模板和修订（依赖 Pillow 与 lxml）
 defusedxml>=0.7.1    # 在解析用户 PPTX 前校验 OOXML

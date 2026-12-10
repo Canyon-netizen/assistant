@@ -108,6 +108,35 @@ def test_exact_cube_sum_and_normal_slash_command(client):
     assert slash["ok"] and "3025" in slash["markdown"] and "归纳" not in slash["summary"]
 
 
+@pytest.mark.parametrize("seed", [0, 2**32 - 1])
+def test_community_comparison_seed_bounds_are_reproducible(client, seed):
+    workflow = next(item for item in clawsgo_local.WORKFLOWS if item.name == "clawsgo_compare_communities")
+    if clawsgo_local.missing_dependencies(workflow):
+        pytest.skip("本机缺少社区算法的计算后端")
+    first = run(client, workflow.name, seed=seed)
+    assert "result" in first, first
+    assert run(client, workflow.name, seed=seed)["result"] == first["result"]
+    assert all(sum(map(int, row[3].split(" / "))) == 34 for row in first["result"]["tables"][0]["rows"])
+
+
+def test_old_networkx_requires_a_working_leiden_backend(client, monkeypatch):
+    nx = pytest.importorskip("networkx")
+    monkeypatch.setattr(nx, "__version__", "3.6.1")
+    actual_import = clawsgo_local.import_module
+
+    def import_without_backend(name):
+        if name == "graspologic_native":
+            raise ImportError("no Leiden backend in this fixture")
+        return actual_import(name)
+
+    monkeypatch.setattr(clawsgo_local, "import_module", import_without_backend)
+    response = client.get("/api/assets/clawsgo-skills")
+    assert response.status_code == 200, response.text
+    details = next(row for row in response.json()["skills"] if row["name"] == "clawsgo_compare_communities")
+    assert details["available"] is False
+    assert details["missing_dependencies"] == ["graspologic_native.leiden"]
+
+
 def test_missing_originals_do_not_claim_an_offline_catalog(client):
     data = client.get("/api/assets/clawsgo-skills").json()
     assert {row[0] for row in data["missing_packages"]} == {
