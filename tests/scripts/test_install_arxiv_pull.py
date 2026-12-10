@@ -30,11 +30,13 @@ import ast
 import os
 import plistlib
 import re
+import subprocess
 import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -139,6 +141,14 @@ def test_I9_安装时的自证报告里必须含embedding那一行(tmp_path, mon
     """
     m = _mod()
     monkeypatch.setattr(m, "PLIST_PATH", tmp_path / "x.plist")
+    monkeypatch.setattr(m, "_find_launchctl", lambda: "launchctl")
+    calls = []
+
+    def run(command, **_kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(m, "subprocess", SimpleNamespace(run=run))
 
     class _A:
         hour, minute = 2, 30
@@ -146,11 +156,76 @@ def test_I9_安装时的自证报告里必须含embedding那一行(tmp_path, mon
         embed_url = "http://127.0.0.1:1"
         allow_missing = True
 
-    m.cmd_install(_A())
+    assert m.cmd_install(_A()) == 0
+    assert calls == [
+        ["launchctl", "unload", str(m.PLIST_PATH)],
+        ["launchctl", "load", str(m.PLIST_PATH)],
+    ]
     out = capsys.readouterr().out
     assert "embedding" in out, out
     # 探不通也要说清后果，不能只说个「不可达」就完事
     assert "不写向量" in out, out
+
+
+@pytest.mark.parametrize("action", ["install", "uninstall"])
+def test_没有_launchctl_时管理命令保留本地配置(action, tmp_path, monkeypatch, capsys):
+    m = _mod()
+    plist = tmp_path / "LaunchAgents" / "x.plist"
+    if action == "uninstall":
+        plist.parent.mkdir()
+        plist.write_bytes(plistlib.dumps({"Label": "test.arxiv-pull"}))
+    original = plist.read_bytes() if plist.exists() else None
+    monkeypatch.setattr(m, "PLIST_PATH", plist)
+    monkeypatch.setattr(m, "shutil", SimpleNamespace(which=lambda _command: None))
+    monkeypatch.setattr(sys, "argv", ["install_arxiv_pull.py", action])
+
+    assert m.main() == 1
+    if original is None:
+        assert not plist.parent.exists()
+    else:
+        assert plist.read_bytes() == original
+    assert "找不到 launchctl" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("has_plist", [False, True])
+def test_没有_launchctl_时仍可查看拉取历史和手动判定(has_plist, tmp_path, monkeypatch, capsys):
+    m = _mod()
+    plist = tmp_path / "x.plist"
+    if has_plist:
+        plist.write_bytes(plistlib.dumps({
+            "EnvironmentVariables": {"PAPER_EMBED_URL": "http://127.0.0.1:9"},
+        }))
+    monkeypatch.setattr(m, "PLIST_PATH", plist)
+    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("PAPERS_DB", str(tmp_path / "papers.db"))
+    state = {
+        "last_ok_at": "离线样例",
+        "last_ok": time.time() - 24 * 3600,
+        "last_result": "ok",
+        "last_new": 7,
+        "db": str(tmp_path / "papers.db"),
+        "last_fulltext": None,
+    }
+    (tmp_path / "arxiv_pull_state.json").write_text(json.dumps(state), encoding="utf-8")
+
+    def run(command, **_kwargs):
+        assert command == ["launchctl", "list", m.LABEL]
+        raise FileNotFoundError("launchctl")
+
+    monkeypatch.setattr(m, "subprocess", SimpleNamespace(run=run))
+    monkeypatch.setattr(sys, "argv", ["install_arxiv_pull.py", "status"])
+    assert m.main() == 0
+
+    out = capsys.readouterr().out
+    assert "无法运行 launchctl" in out
+    assert "新增 7 篇" in out
+    assert "全文腿：本轮没跑" in out
+    assert "现在**该跑**" in out
+    if has_plist:
+        assert "自动任务状态无法确认" in out
+        assert "没有任何自动任务" not in out
+    else:
+        assert "没有任何自动任务" in out
 
 
 # ─────────── status 必须回答「现在该不该跑」（D 组）───────────
