@@ -30,6 +30,10 @@ function isActive(status?: string): boolean {
   return status === 'pending' || status === 'running'
 }
 
+function canRetryDetails(status?: string): boolean {
+  return status === 'unknown' || status === 'unavailable'
+}
+
 function RunBadge({ state, t }: { readonly state: Badge; readonly t: Translate }) {
   return (
     <span className={clsx(css.pill,
@@ -63,9 +67,11 @@ export function WorkflowRunCard({ run, fetcher, t }: WorkflowRunCardProps) {
   const [stopRequested, setStopRequested] = useState(false)
   const [stopError, setStopError] = useState<string>()
 
-  const current = isActive(run.status) ? snapshot ?? run : run
+  const useSnapshot = isActive(run.status) || (retry > 0 && canRetryDetails(run.status))
+  const current = useSnapshot ? snapshot ?? run : run
   const active = isActive(current.status)
-  const poll = active || (retry > 0 && (current.status === 'unknown' || current.status === 'unavailable'))
+  const retryable = canRetryDetails(current.status)
+  const poll = active || (retry > 0 && retryable)
   const runId = run.run_id
   useEffect(() => {
     if (!poll) return
@@ -130,7 +136,7 @@ export function WorkflowRunCard({ run, fetcher, t }: WorkflowRunCardProps) {
       {current.history_status?.state === 'unavailable' && (
         <p role="status" className={css.meta}>{current.history_status.reason || t('orch.wfHistoryUnavailable')}</p>
       )}
-      {active && pollError && <p role="alert" className={css.meta}>{t('orch.wfProgressUnavailable')}</p>}
+      {poll && pollError && <p role="alert" className={css.meta}>{t('orch.wfProgressUnavailable')}</p>}
       {steps.length > 0 && (
         <details open={active || warnings > 0 || failures > 0 || steps.some(step => step.status === 'failed')}>
           <summary className={css.workflowStepSummary}>{t('orch.wfSteps')}</summary>
@@ -159,7 +165,7 @@ export function WorkflowRunCard({ run, fetcher, t }: WorkflowRunCardProps) {
           </button>
         </div>
       )}
-      {(current.status === 'unknown' || current.status === 'unavailable') && (
+      {retryable && (
         <div className={css.cardActions}>
           <button type="button" className={css.btn} onClick={() => setRetry(value => value + 1)}>
             {t('orch.wfRetryDetails')}

@@ -4,7 +4,7 @@
 """
 from __future__ import annotations
 
-from app.backend.config import _safe_client_error
+from app.backend.config import _SAFE_CLIENT_ERROR_MESSAGES, _safe_client_error
 
 import asyncio
 import hashlib
@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from core.runtime_relay_client import RelayBudgetLLMClient
+from workflows.history import WORKFLOW_RESTART_INTERRUPTED
 
 logger = logging.getLogger(__name__)
 _WORKFLOW_LLM: ContextVar[RelayBudgetLLMClient | None] = ContextVar("workflow_llm", default=None)
@@ -396,6 +397,12 @@ _RUN_TASK_T0: Dict[str, float] = {}
 
 _WORKFLOW_EXECUTION_FAILED = "请求处理失败，请稍后重试"
 _WORKFLOW_INVALID_YAML = "工作流模板无法读取。请检查 YAML 格式。"
+_PUBLIC_WORKFLOW_ERRORS = (
+    _WORKFLOW_EXECUTION_FAILED,
+    _WORKFLOW_INVALID_YAML,
+    WORKFLOW_RESTART_INTERRUPTED,
+    *_SAFE_CLIENT_ERROR_MESSAGES,
+)
 
 
 def _workflow_execution_error(exc: Exception) -> str:
@@ -407,7 +414,7 @@ def _workflow_execution_error(exc: Exception) -> str:
 
 def _public_workflow_run(run: dict) -> dict:
     error = run.get("error")
-    if error and error not in (_WORKFLOW_EXECUTION_FAILED, _WORKFLOW_INVALID_YAML):
+    if error and error not in _PUBLIC_WORKFLOW_ERRORS:
         return {**run, "error": _WORKFLOW_EXECUTION_FAILED}
     return run
 

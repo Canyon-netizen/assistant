@@ -120,6 +120,52 @@ it('follows an accepted run even when it has no saved history row', async () => 
   expect(detailRequests).toBe(2)
 })
 
+it.each(['unknown', 'unavailable'])('recovers a %s run through the detail retry', async (status) => {
+  let reads = 0
+  const fetcher = vi.fn<Fetcher>(async input => {
+    switch (String(input)) {
+      case 'nexus/api/workflows/runs':
+        return Response.json({ runs: [{ run_id: 'retry-run', name: '待恢复的运行', status }] })
+      case 'nexus/api/workflows/runs/retry-run':
+        reads += 1
+        return Response.json({
+          run_id: 'retry-run',
+          status: reads === 1 ? 'running' : 'ok',
+          steps: [{ id: 'recovered-step', status: reads === 1 ? 'running' : 'ok' }],
+        })
+      default:
+        return Response.json({ workflows: [template] })
+    }
+  })
+  const view = openWorkflows(fetcher)
+  const card = within((await view.findByText('待恢复的运行')).closest('article')!)
+  expect(reads).toBe(0)
+  fireEvent.click(card.getByRole('button', { name: '重试读取明细' }))
+
+  expect(await card.findByText('recovered-step')).toBeTruthy()
+  expect(card.getByRole('button', { name: '停止运行' })).toBeTruthy()
+  expect(card.queryByRole('button', { name: '重试读取明细' })).toBeNull()
+  await card.findAllByText('已完成', { exact: true }, { timeout: 4000 })
+  expect(card.queryByRole('button', { name: '停止运行' })).toBeNull()
+  expect(reads).toBe(2)
+})
+
+it('shows a read error when retrying details of an unavailable run', async () => {
+  const fetcher: Fetcher = async input => {
+    switch (String(input)) {
+      case 'nexus/api/workflows/runs':
+        return Response.json({ runs: [{ run_id: 'offline-run', status: 'unavailable' }] })
+      case 'nexus/api/workflows/runs/offline-run':
+        return Response.json({ detail: '模拟读失败' }, { status: 503 })
+      default:
+        return Response.json({ workflows: [template] })
+    }
+  }
+  const view = openWorkflows(fetcher)
+  fireEvent.click(await view.findByRole('button', { name: '重试读取明细' }))
+  expect((await view.findByRole('alert')).textContent).toBe('暂时无法读取工作流进度，正在重试。')
+})
+
 it('shows an application-level refusal even when the start response is HTTP 200', async () => {
   const fetcher: Fetcher = async input => {
     if (String(input) === 'nexus/api/workflows/citation_audit/run') {

@@ -21,6 +21,7 @@ from core.paths import data_root
 
 OWNER = uuid.uuid4().hex
 TERMINAL = {"ok", "partial", "failed", "interrupted"}
+WORKFLOW_RESTART_INTERRUPTED = "上次应用退出时运行未结束；本次没有自动重跑，已保存的步骤产物仍可查看"
 
 
 class RunConflict(ValueError):
@@ -240,7 +241,7 @@ class RunHistory:
                 data = _payload(row["payload"])
                 data.update(status="interrupted", ended_ts=now, interrupted_detected_ts=now,
                     elapsed_ms=None,
-                    error="上次应用退出时运行未结束；本次没有自动重跑，已保存的步骤产物仍可查看")
+                    error=WORKFLOW_RESTART_INTERRUPTED)
                 for step in data["steps"]:
                     if step["status"] in ("pending", "running"):
                         step.update(status="skipped", error="应用退出，步骤没有完成")

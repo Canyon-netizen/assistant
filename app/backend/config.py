@@ -1029,28 +1029,31 @@ def register_config_routes(app):
         }
 
 
+_SAFE_CLIENT_ERROR_MESSAGES = (
+    "科研项目不存在",
+    "课题已归档，请先恢复再生成方案",
+    "课题已归档，请先恢复再确认归类",
+    "只接受 .pdf 文件",
+    "model 名称不合法",
+    "上传内容为空或不是 PDF",
+    "内容不是 PDF（缺少 %PDF- 文件头）",
+    "服务地址或来源已改变，请填写新服务的 API Key 或先清除原密钥",
+    "server_port 必须为 1 到 65535 的整数",
+    "auto_find_free_port 必须为布尔值",
+    "progress 与 progress_path 须二选一",
+    "文献材料快照无效",
+    "模型输出被截断，本次方案或反馈不完整；未当作成功",
+    "path 不能为空",
+    "path 必须是绝对路径",
+    "不是普通文件",
+)
+
+
 def _safe_client_error(exc: Exception) -> str:
     """异常只记类型；客户端仅接收固定文案，保留已知领域校验提示。"""
     logger.warning("请求处理失败：%s", type(exc).__name__)
     if isinstance(exc, (ValueError, KeyError)):
-        for message in (
-            "科研项目不存在",
-            "课题已归档，请先恢复再生成方案",
-            "课题已归档，请先恢复再确认归类",
-            "只接受 .pdf 文件",
-            "model 名称不合法",
-            "上传内容为空或不是 PDF",
-            "内容不是 PDF（缺少 %PDF- 文件头）",
-            "服务地址或来源已改变，请填写新服务的 API Key 或先清除原密钥",
-            "server_port 必须为 1 到 65535 的整数",
-            "auto_find_free_port 必须为布尔值",
-            "progress 与 progress_path 须二选一",
-            "文献材料快照无效",
-            "模型输出被截断，本次方案或反馈不完整；未当作成功",
-            "path 不能为空",
-            "path 必须是绝对路径",
-            "不是普通文件",
-        ):
+        for message in _SAFE_CLIENT_ERROR_MESSAGES:
             if exc.args == (message,):
                 return message
     return "请求处理失败，请稍后重试"

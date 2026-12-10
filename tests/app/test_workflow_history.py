@@ -182,18 +182,22 @@ def test_async_status_does_not_publish_internal_execution_error(setup, monkeypat
     assert client.get(result["poll"]).json()["error"] == live["error"]
 
 
-def test_older_run_error_is_sanitized_when_displayed(setup):
+@pytest.mark.parametrize(("stored_error", "public_error"), [
+    ("legacy-private-model-path/credential", "请求处理失败，请稍后重试"),
+    ("模型输出被截断，本次方案或反馈不完整；未当作成功",
+     "模型输出被截断，本次方案或反馈不完整；未当作成功"),
+])
+def test_older_run_error_only_exposes_known_messages(setup, stored_error, public_error):
     client, path, _ = setup
-    private_error = "legacy-private-model-path/credential"
     store = history.RunHistory()
     record = store.start("probe", str(path), "legacy-error")
-    record.update(error=private_error)
-    assert store.get("legacy-error")["error"] == private_error
+    record.update(error=stored_error)
+    assert store.get("legacy-error")["error"] == stored_error
 
     display = client.get("/api/workflows/runs/legacy-error").json()
     listing = client.get("/api/workflows/runs").json()["runs"][0]
     assert display["status"] == listing["status"] == "failed"
-    assert display["error"] == listing["error"] == "请求处理失败，请稍后重试"
+    assert display["error"] == listing["error"] == public_error
 
 
 def test_storage_failure_keeps_actual_execution_and_visible_warning(setup, monkeypatch):
@@ -223,7 +227,7 @@ def test_update_failure_is_visible_even_when_start_succeeded(setup, monkeypatch)
 
 
 def test_restart_marks_only_old_unfinished_without_reexecution(setup, monkeypatch):
-    _, path, _ = setup
+    client, path, _ = setup
     completed = run_workflow(str(path), llm=Echo())
     store = history.RunHistory()
     old = store.start("probe", str(path), "old")
@@ -239,6 +243,14 @@ def test_restart_marks_only_old_unfinished_without_reexecution(setup, monkeypatc
     assert recovered["steps"][0]["status"] == "ok" and recovered["steps"][1]["status"] == "skipped"
     assert Path(recovered["steps"][0]["output_path"]).is_file()
     assert store.get(completed.run_id)["status"] == "ok" and store.get(current.id)["status"] == "pending"
+
+    detail = client.get("/api/workflows/runs/old").json()
+    listing = client.get("/api/workflows/runs", params={"status": "interrupted"}).json()["runs"]
+    assert len(listing) == 1 and listing[0]["run_id"] == "old"
+    assert detail["error"] == listing[0]["error"] == (
+        "上次应用退出时运行未结束；本次没有自动重跑，已保存的步骤产物仍可查看"
+    )
+    assert detail["steps"] == listing[0]["steps"] == recovered["steps"]
     assert store.recover_interrupted() == 0
 
 
