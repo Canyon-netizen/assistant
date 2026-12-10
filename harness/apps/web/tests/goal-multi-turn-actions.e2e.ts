@@ -14,7 +14,7 @@ import {
   assertFixtureInventory, captureExpandedTurnProcessAria, captureStableAria, compareOrRefreshGolden,
   launchWebScaffold, recordFixture, settleConversationTail, watchConsole, webSnapshotMode, type WebScaffold,
 } from './scaffold.ts'
-import { connectFreshWorkspace, newEnglishPage, saveFailureShot } from './support.ts'
+import { ISOLATED_PROVIDER_REPLAY_OVERLAY, connectFreshWorkspace, newEnglishPage, saveFailureShot, waitForContentFontSize } from './support.ts'
 
 const SNAPSHOT_DIR = fileURLToPath(new URL('../../../snapshots/web/goal-multi-turn-actions', import.meta.url))
 const FIXTURE = join(SNAPSHOT_DIR, 'session.v3.jsonl')
@@ -110,9 +110,10 @@ describe('web e2e: Goal keeps one assistant action row per completed turn', () =
   /** Boot the real Web composition and connect a fresh package fixture workspace. */
   async function launch(): Promise<void> {
     sessionEvents = []
-    scaffold = await launchWebScaffold(
-      MODE === 'record' ? {} : { replayFixture: FIXTURE, replayOverride: OVERRIDE },
-    )
+    scaffold = await launchWebScaffold({
+      extraOverlayPath: ISOLATED_PROVIDER_REPLAY_OVERLAY,
+      ...MODE === 'record' ? {} : { replayFixture: FIXTURE, replayOverride: OVERRIDE },
+    })
     await seedPackageInventory(scaffold.workspaceCwd)
     scaffold.ctx.on('session/event', (_session, event: SessionEvent) => { sessionEvents.push(event) })
     browser = await chromium.launch()
@@ -162,8 +163,7 @@ describe('web e2e: Goal keeps one assistant action row per completed turn', () =
     try {
       for (const fontSize of [10, 14, 22]) {
         await scaffold!.ctx.settings.update('ui-theme', { fontSize })
-        await expect.poll(() => page.evaluate(() => document.body.style.getPropertyValue('--dsh-content-font-size')))
-          .toBe(`${String(fontSize)}px`)
+        await waitForContentFontSize(page, `${String(fontSize)}px`)
         const group = page.locator('[data-process-activity]:visible').first()
         const groupFontSize = await group.evaluate(element => getComputedStyle(element).fontSize)
         expect(groupFontSize).toBe(`${String(fontSize)}px`)
@@ -177,8 +177,7 @@ describe('web e2e: Goal keeps one assistant action row per completed turn', () =
       }
     } finally {
       await scaffold!.ctx.settings.update('ui-theme', { fontSize: Number.parseFloat(originalFontSize) })
-      await expect.poll(() => page.evaluate(() => document.body.style.getPropertyValue('--dsh-content-font-size')))
-        .toBe(originalFontSize)
+      await waitForContentFontSize(page, originalFontSize)
       await process.click()
     }
     expect(await page.getByRole('button', { name: 'System prompt' }).count()).toBe(0)

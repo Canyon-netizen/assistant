@@ -1,0 +1,7 @@
+# Replay the selected provider catalog without local CLI accounts or research services.
+- id: llm-cli
+  disabled: true
+- id: nexus-bridge
+  config:
+    backendAutoStart: false
+    mcpAutoStart: false

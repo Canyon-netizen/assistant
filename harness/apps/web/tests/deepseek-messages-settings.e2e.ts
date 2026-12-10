@@ -10,10 +10,10 @@ import { BlockAssembler, createUserMessage, type StreamChunk } from '@deepseek-a
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { createLaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environment'
 import {
-  captureStableAria, compareOrRefreshGolden, launchWebScaffold,
+  captureStableAria, compareOrRefreshGolden, launchWebScaffold, MODEL_CREDENTIAL_TITLE_ZH,
   watchConsole, webSnapshotMode, type WebScaffold,
 } from './scaffold.ts'
-import { openSettings, connectFreshWorkspaceZh, saveFailureShot, ZH_BROWSER_LOCALE } from './support.ts'
+import { KEYLESS_DEEPSEEK_ONBOARDING_OVERLAYS, openSettings, connectFreshWorkspaceZh, saveFailureShot, ZH_BROWSER_LOCALE } from './support.ts'
 
 const EXPECTED = fileURLToPath(new URL('./expected/deepseek-messages-settings/', import.meta.url))
 
@@ -53,6 +53,7 @@ it.skipIf(webSnapshotMode() === 'record').each(['deepseek-official', 'google', '
       const baseURL = `http://127.0.0.1:${String(address.port)}/configured`
       scaffold = await launchWebScaffold({
         deepSeekMissingCredential: true,
+        extraOverlayPath: KEYLESS_DEEPSEEK_ONBOARDING_OVERLAYS,
         openInAppEnvironment: createLaunchEnvironmentSnapshot([{ source: 'process', values: { [envRef]: 'fixture-environment-key' } }]),
       })
       const profile = { apiKeyEnv: ref, baseURL, models: [{ id: 'clear-model' }],
@@ -130,7 +131,7 @@ it.skipIf(webSnapshotMode() === 'record').each(['deepseek-official', 'google', '
 
 it.skipIf(webSnapshotMode() === 'record').each([{ name: 'Chromium', engine: chromium }, { name: 'WebKit', engine: webkit }])(
   'shows a saved Anthropic key read-only and replaces it from the replace action in $name', async ({ engine }) => {
-    const scaffold = await launchWebScaffold({ deepSeekMissingCredential: true })
+    const scaffold = await launchWebScaffold({ deepSeekMissingCredential: true, extraOverlayPath: KEYLESS_DEEPSEEK_ONBOARDING_OVERLAYS })
     const ref = credentialRef('ANTHROPIC_API_KEY')
     let browser: Browser | undefined
     try {
@@ -218,7 +219,7 @@ it.skipIf(webSnapshotMode() === 'record').each([{ name: 'Chromium', engine: chro
 
 it.each([{ name: 'Chromium', engine: chromium }, { name: 'WebKit', engine: webkit }])(
   'keeps a foreign model drag from editing another provider input in $name', async ({ engine }) => {
-    const scaffold = await launchWebScaffold({ deepSeekMissingCredential: true })
+    const scaffold = await launchWebScaffold({ deepSeekMissingCredential: true, extraOverlayPath: KEYLESS_DEEPSEEK_ONBOARDING_OVERLAYS })
     let browser: Browser | undefined
     try {
       browser = await engine.launch()
@@ -226,7 +227,7 @@ it.each([{ name: 'Chromium', engine: chromium }, { name: 'WebKit', engine: webki
       const tripwire = watchConsole(page)
       await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
       await page.getByRole('dialog', { name: '开始使用', exact: true }).getByRole('button', { name: '添加 API Key', exact: true }).click()
-      await page.getByRole('dialog', { name: '添加一个 API Key 开始使用' }).getByRole('button', { name: '稍后配置' }).click()
+      await page.getByRole('dialog', { name: MODEL_CREDENTIAL_TITLE_ZH }).getByRole('button', { name: '稍后配置' }).click()
       await openSettings(page, 'zh')
       const dialog = page.getByRole('dialog', { name: '设置', exact: true })
       await dialog.getByRole('button', { name: '模型', exact: true }).click()
@@ -264,7 +265,7 @@ describe.skipIf(webSnapshotMode() === 'record')('web e2e: DeepSeek Messages sett
   let tripwire: ReturnType<typeof watchConsole>
 
   beforeAll(async () => {
-    scaffold = await launchWebScaffold({ deepSeekMissingCredential: true })
+    scaffold = await launchWebScaffold({ deepSeekMissingCredential: true, extraOverlayPath: KEYLESS_DEEPSEEK_ONBOARDING_OVERLAYS })
     browser = await chromium.launch()
     page = await browser.newPage({ viewport: { width: 1680, height: 1000 }, locale: ZH_BROWSER_LOCALE })
     tripwire = watchConsole(page)
@@ -285,7 +286,7 @@ describe.skipIf(webSnapshotMode() === 'record')('web e2e: DeepSeek Messages sett
     expect(scaffold.ctx.llm.listProviders().filter(provider => provider.id === 'deepseek-official')).toHaveLength(1)
     expect(scaffold.ctx.agentDefaultModel.currentSelection()).toEqual({ provider: 'deepseek-official', model: 'deepseek-flash' })
     await page.getByRole('dialog', { name: '开始使用', exact: true }).getByRole('button', { name: '添加 API Key', exact: true }).click()
-    const onboarding = page.getByRole('dialog', { name: '添加一个 API Key 开始使用' })
+    const onboarding = page.getByRole('dialog', { name: MODEL_CREDENTIAL_TITLE_ZH })
     await onboarding.getByLabel('API 密钥', { exact: true }).fill('sk-messages-onboarding')
     await onboarding.getByRole('button', { name: '保存并继续' }).click()
     await onboarding.waitFor({ state: 'detached' })

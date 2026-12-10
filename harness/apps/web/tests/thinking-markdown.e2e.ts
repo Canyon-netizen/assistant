@@ -17,7 +17,7 @@ import {
   webSnapshotMode,
   type WebScaffold,
 } from './scaffold.ts'
-import { expandTurnProcesses, newEnglishPage, saveFailureShot, scrollIntoView } from './support.ts'
+import { expandTurnProcesses, newEnglishPage, saveFailureShot, scrollIntoView, waitForContentFontSize } from './support.ts'
 
 const EXPECTED_DIR = fileURLToPath(new URL('./expected/thinking-markdown', import.meta.url))
 const UI_EXPECTED = fileURLToPath(new URL('./expected/thinking-markdown/ui.expected.md', import.meta.url))
@@ -274,8 +274,7 @@ describe('web e2e: secondary Thinking Markdown', () => {
     try {
       for (const fontSize of [16, 17]) {
         await scaffold.ctx.settings.update('ui-theme', { fontSize })
-        await expect.poll(() => page.evaluate(() => document.body.style.getPropertyValue('--dsh-content-font-size')))
-          .toBe(`${String(fontSize)}px`)
+        await waitForContentFontSize(page, `${String(fontSize)}px`)
         const typography = await details.evaluate((panel) => {
           const heading = panel.querySelector('[data-markdown-variant="compact"] h1')
           const paragraph = panel.querySelector('[data-markdown-variant="compact"] p')
@@ -296,8 +295,7 @@ describe('web e2e: secondary Thinking Markdown', () => {
       }
     } finally {
       await scaffold.ctx.settings.update('ui-theme', { fontSize: Number.parseFloat(originalFontSize) })
-      await expect.poll(() => page.evaluate(() => document.body.style.getPropertyValue('--dsh-content-font-size')))
-        .toBe(originalFontSize)
+      await waitForContentFontSize(page, originalFontSize)
     }
     expect(tripwire.pageErrors).toEqual([])
     expect(tripwire.warnings).toEqual([])
