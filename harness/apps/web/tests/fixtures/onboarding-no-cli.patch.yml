@@ -1,0 +1,7 @@
+# Exercise credential onboarding on a machine without a usable local CLI.
+- id: llm-cli
+  disabled: true
+- id: agent-default-model
+  config:
+    provider: deepseek-official
+    model: deepseek-flash

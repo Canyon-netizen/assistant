@@ -103,10 +103,9 @@ function appBoot(): AppBoot {
   return builtAppBoot
 }
 
-// Host-side web e2e cannot import a browser package: doing so would pull that
-// package's complete TS project into this graph. Mirrored from
-// packages/client/ui-settings-models/src/onboarding-copy.ts; drift makes the
-// default pre-acknowledgement stop suppressing the notice and fails loudly.
+// Keep the Host-side fixtures independent of the browser TypeScript graph.
+// The acknowledgement comes from ui-settings-models/src/onboarding-copy.ts.
+// The notice's expected Chinese copy comes from ui-settings-models/src/client/locales.ts.
 // import {
 //   WELCOME_NOTICE_ACK_FIELD, WELCOME_NOTICE_SETTINGS_NAMESPACE,
 //   WELCOME_NOTICE_VERSION, WELCOME_NOTICE_COPY,
@@ -116,10 +115,11 @@ export const WELCOME_NOTICE_SETTINGS_NAMESPACE = 'ui-settings-general'
 export const SCAFFOLD_DEFAULTS_BUNDLE = 'dsh-web-scaffold-defaults'
 export const WELCOME_NOTICE_ACK_FIELD = 'welcomeNoticeVersion'
 export const WELCOME_NOTICE_VERSION = '2026-09-28.1'
+export const MODEL_CREDENTIAL_TITLE_ZH = '选择模型接入方式'
 export const WELCOME_NOTICE_COPY = {
   zh: {
-    title: '预览版说明',
-    body: 'DeepSeek Harness 目前的 0.2 版本仍处于预览阶段，还有许多地方需要持续改进和打磨，希望听取广大开发者和用户的反馈建议。现在，新的桌面端面向广泛用户，开发者相关的进阶功能可在配置中开启使用。预计 DeepSeek Harness 的产品功能以及插件 API 都会继续快速迭代、持续演化，并逐渐趋于稳定。\n\n我们期待与全球用户和开发者一起，在开源、可复用、可组合的基础设施之上，共同探索智能上限。欢迎大家用 DeepSeek Harness 将想法变成现实，与社区一起丰富插件生态。',
+    title: '欢迎使用 Nexus 科研工作台',
+    body: 'Nexus 科研工作台原生支持三种模型接入方式：本机 CLI 订阅（Codex CLI / MiniMax Code CLI）、任意 API Key / 兼容接口，以及 DeepSeek 官网账号登录。\n\n若本机已登录 Codex CLI 或 MiniMax CLI，无需填写 API Key 即可直接对话并调用 17 项科研 MCP 工具；你也可以随时在「设置 → 模型」添加或切换任意 API 提供商。',
     continueLabel: '继续',
   },
 } as const
