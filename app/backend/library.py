@@ -496,8 +496,8 @@ def _has_fulltext(meta: Dict[str, Any]) -> bool:
     return bool(p) and os.path.isfile(p) and not _txt_is_stub(p)
 
 
-def _chunk_counts(conn, paper_ids: Sequence[str]) -> Dict[str, int]:
-    """一批论文各自有几个 chunk（一次 GROUP BY，不是每篇一次查询）。"""
+def _chunk_counts(conn, paper_ids: Sequence[str]) -> Optional[Dict[str, int]]:
+    """批量统计每篇的块数。查询不可用时返回 None。"""
     ids = [p for p in dict.fromkeys(p for p in paper_ids if p)]
     if not ids:
         return {}
@@ -506,7 +506,7 @@ def _chunk_counts(conn, paper_ids: Sequence[str]) -> Dict[str, int]:
             "SELECT paper_id, COUNT(*) FROM chunks WHERE paper_id IN (%s) "
             "GROUP BY paper_id" % ",".join("?" * len(ids)), ids).fetchall()
     except sqlite3.DatabaseError:
-        return {}
+        return None
     return {str(r[0]): int(r[1] or 0) for r in rows}
 
 
@@ -2480,7 +2480,7 @@ def export_papers_bibtex(q: Optional[str] = None, year: Optional[str] = None,
         rows, total, match_mode, zh_bridge = (
             _q["rows"], _q["total"], _q["mode"], _q["zh_bridge"])
         authors = _author_map(conn, [r["id"] for r in rows], tables)
-        nchunks = _chunk_counts(conn, [r["id"] for r in rows])
+        nchunks = _chunk_counts(conn, [r["id"] for r in rows]) or {}
         # ⚠ `venue` 不在 `_query_papers` 的投影里（它固定只选 8 列，
         #   `list_papers` 也在用，改它会动到列表端点的行为）。
         #   不补这一次查询的话 venue 恒为 None ⇒ 所有 Nature / ACL 的论文
@@ -2650,7 +2650,7 @@ def _parse_added_date(value: Optional[str]) -> Tuple[Optional[str], Optional[str
 
 
 def _summary(row: sqlite3.Row, cols: Set[str], meta: Dict[str, Any],
-             authors: Sequence[str], chunk_count: int = 0) -> Dict[str, Any]:
+             authors: Sequence[str], chunk_count: Optional[int] = 0) -> Dict[str, Any]:
     """Row + 已解析的 meta → PaperSummary。**不含全文**（全文是独立端点）。
 
     `chunk_count` 让「这篇能不能读到全文」成为**后端的一个事实**，
@@ -2697,7 +2697,7 @@ def _summary(row: sqlite3.Row, cols: Set[str], meta: Dict[str, Any],
     # ⚖⚖ 档位判定**只有一份**（`core.research_rank.body_grade_of`）：
     #   卡片徽章与名次那一轴共用 ⇒ 同一张卡片上不可能出现
     #   「徽章说只有摘要、名次说读过正文」（2026-10-21 换轴前真库有 7 篇打架）。
-    body_grade = body_grade_of(n_chunks)
+    body_grade = body_grade_of(n_chunks) if chunk_count is not None else None
     return {
         "id": row["id"] if "id" in cols else "",
         "title": (row["title"] if "title" in cols and row["title"] else ""),
@@ -3152,7 +3152,8 @@ def list_papers(q: Optional[str] = None, year: Optional[str] = None,
                 str(a).strip() for a in (meta.get("authors") or [])
                 if isinstance(meta.get("authors"), list) and str(a).strip()
             ]
-            s = _summary(r, cols, meta, names, nchunks.get(r["id"], 0))
+            count = nchunks.get(r["id"], 0) if nchunks is not None else None
+            s = _summary(r, cols, meta, names, count)
             # ⚖ 每篇的向量状态（后端给状态与口径，前端只原样显示）
             s["vector"] = _vector_payload(vecs, r["id"])
             if _research:
@@ -4779,7 +4780,7 @@ def get_paper(paper_id: str) -> Any:
         names = _author_map(conn, [paper_id], tables).get(paper_id) or [
             str(a).strip() for a in (meta.get("authors") or [])
             if isinstance(meta.get("authors"), list) and str(a).strip()]
-        chunk_count = 0
+        chunk_count = None
         card_text = ""
         if "chunks" in tables:
             n = int(conn.execute(
@@ -4803,7 +4804,6 @@ def get_paper(paper_id: str) -> Any:
             "conclusion": card["conclusion"],
             "tldr": card["tldr"],
             "figures": _figures_of(meta),
-            "chunk_count": chunk_count,
             # 有哪些小节可看。之前**没有任何端点**返回它，
             # 于是前端的「按小节浏览」既没有数据源也没有参数 ——
             # 后端 `?section=` 过滤早就能用，但没人调用。

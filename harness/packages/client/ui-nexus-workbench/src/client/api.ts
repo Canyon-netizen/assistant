@@ -153,7 +153,13 @@ export async function fetchPapers(
     }
     return ranked
   }
-  if (!text) return fetchScope()
+  if (!text) {
+    const list = await fetchScope()
+    if (list.degraded && !list.papers?.length) {
+      throw new NexusApiError(503, 'paper-library-unavailable', 'The local paper library could not be read')
+    }
+    return list
+  }
 
   const results = await Promise.allSettled([fetchScope('metadata'), fetchScope()])
   const groups = results.map(result => result.status === 'fulfilled' ? result.value.papers ?? [] : [])

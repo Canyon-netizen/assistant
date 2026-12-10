@@ -162,7 +162,7 @@ export interface NexusPaperItem {
   readonly score?: number | null
   readonly categories?: readonly string[]
   readonly has_fulltext?: boolean
-  readonly body_grade?: string
+  readonly body_grade?: string | null
   readonly vector?: NexusPaperVectorCoverage
   readonly hit?: NexusPaperHit
   readonly research?: NexusPaperResearchRank | null
