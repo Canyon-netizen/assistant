@@ -657,14 +657,18 @@ def probe_agent(provider: str, *, timeout: float = 5.0) -> Dict[str, Any]:
         }
     version = ""
     try:
-        out = subprocess.check_output(
+        result = subprocess.run(
             [binary, "--version"],
-            stderr=subprocess.STDOUT,
+            capture_output=True,
+            check=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             env=build_agent_env(key),
         )
-        lines = [ln.strip() for ln in out.decode("utf-8", errors="replace").splitlines() if ln.strip()]
-        version = lines[0][:80] if lines else ""
+        output = result.stdout.strip() or result.stderr.strip()
+        if output:
+            version = output.splitlines()[0].strip()[:80]
     except Exception:
         version = ""
     listed, auth_hint = [], ""

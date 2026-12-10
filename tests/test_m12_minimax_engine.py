@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import subprocess
 import threading
 from contextlib import closing
 from pathlib import Path
@@ -520,7 +521,9 @@ def test_exec_unknown_failure_keeps_original_safe_message(monkeypatch):
 
 def test_probe_reads_only_model_lists(monkeypatch, tmp_path):
     monkeypatch.setattr(cli.Path, "home", lambda: tmp_path)
-    monkeypatch.setattr(cli.subprocess, "check_output", lambda *_args, **_kwargs: b"0.8.0\n")
+    monkeypatch.setattr(
+        cli.subprocess, "run", lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0, "0.8.0\n", ""),
+    )
     config = tmp_path / ".minimax" / "config.yaml"
     config.parent.mkdir()
     config.write_text(
