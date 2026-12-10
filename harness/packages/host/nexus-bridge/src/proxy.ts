@@ -169,13 +169,19 @@ const SAFE_LATEX_AUDIT_ID_PATH = /^\/latex\/citation-audit\/([A-Za-z0-9_-]{1,64}
 const SAFE_LATEX_AUDIT_EXPORT_PATH = /^\/latex\/citation-audit\/([A-Za-z0-9_-]{1,64})\/export$/
 const SAFE_TOPIC_JOB_PATH = /^\/discovery\/topic-explore\/jobs\/[a-f0-9]{32}$/
 const SAFE_TOPIC_CANCEL_PATH = /^\/discovery\/topic-explore\/jobs\/[a-f0-9]{32}\/cancel$/
-const SAFE_TOPIC_REPORT_PATH = /^\/discovery\/topic-explorations\/[a-f0-9]{32}$/
+const SAFE_TOPIC_REPORT_PATH = /^\/discovery\/topic-explorations\/[a-f0-9]{32}(?:\/export)?$/
+const SAFE_TOPIC_HANDOFF_PATH = /^\/discovery\/topic-explorations\/[a-f0-9]{32}\/project-plan$/
 const SAFE_FEISHU_QR_POLL_PATH = /^\/im-bot\/feishu\/qr-setup\/poll\/([A-Za-z0-9_-]{6,128})$/
 const SAFE_IM_CONNECTOR_CTRL_PATH = /^\/im-bot\/connectors\/(feishu|telegram|wecom)\/(start|stop)$/
 const SAFE_TODO_REC_ACTION_PATH = /^\/daily-todos\/recommendations\/([A-Za-z0-9_.:-]{1,128})\/(accept|dismiss)$/
 const SAFE_SCHEDULED_ID_PATH = /^\/scheduled-tasks\/([A-Za-z0-9_.:-]{1,128})$/
 const SAFE_SCHEDULED_RUN_PATH = /^\/scheduled-tasks\/([A-Za-z0-9_.:-]{1,128})\/run$/
 const SAFE_PROJECT_ID_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})$/
+const SAFE_PLAN_LIST_PATH = /^\/research-projects\/[a-f0-9]{32}\/plans$/
+const SAFE_PLAN_PATH = /^\/research-projects\/[a-f0-9]{32}\/plans\/[a-f0-9]{32}$/
+const SAFE_PLAN_ACTION_PATH = /^\/research-projects\/[a-f0-9]{32}\/plans\/[a-f0-9]{32}\/(approve|stop)$/
+const SAFE_PLAN_OUTCOME_PATH = /^\/research-projects\/[a-f0-9]{32}\/plans\/[a-f0-9]{32}\/outcome$/
+const SAFE_PLAN_TASK_PATH = /^\/research-projects\/[a-f0-9]{32}\/plans\/[a-f0-9]{32}\/tasks\/[a-f0-9]{32}$/
 const SAFE_PROJECT_SUBMISSION_CHECKS_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})\/submission-checks$/
 const SAFE_PROJECT_REBUTTALS_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})\/rebuttals$/
 const SAFE_PROJECT_REBUTTAL_ITEM_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})\/rebuttals\/([A-Za-z0-9_-]{1,64})\/items\/([A-Za-z0-9_-]{1,64})$/
@@ -275,6 +281,8 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_TOPIC_REPORT_PATH.test(normalized) ||
     SAFE_FEISHU_QR_POLL_PATH.test(normalized) ||
     SAFE_PROJECT_ID_PATH.test(normalized) ||
+    SAFE_PLAN_LIST_PATH.test(normalized) ||
+    SAFE_PLAN_PATH.test(normalized) ||
     SAFE_PROJECT_SUBMISSION_CHECKS_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTALS_PATH.test(normalized) ||
     SAFE_FIGURE_DOWNLOAD_PATH.test(normalized) ||
@@ -287,6 +295,9 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
   const isKnownPost =
     ALLOWED_POST_EXACT.has(normalized) ||
     SAFE_TOPIC_CANCEL_PATH.test(normalized) ||
+    SAFE_TOPIC_HANDOFF_PATH.test(normalized) ||
+    SAFE_PLAN_LIST_PATH.test(normalized) ||
+    SAFE_PLAN_ACTION_PATH.test(normalized) ||
     SAFE_MODEL_DOWNLOAD_CANCEL_PATH.test(normalized) ||
     SAFE_MANUSCRIPT_ACTION_PATH.test(normalized) ||
     SAFE_PAPER_DIGEST_PATH.test(normalized) ||
@@ -311,6 +322,7 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_FORMAT_TEMPLATE_ACTION_PATH.test(normalized)
   const isKnownPut =
     ALLOWED_PUT_EXACT.has(normalized) ||
+    SAFE_PLAN_OUTCOME_PATH.test(normalized) ||
     SAFE_MANUSCRIPT_ID_PATH.test(normalized) ||
     SAFE_SUBAGENT_ID_PATH.test(normalized) ||
     SAFE_SQUAD_ID_PATH.test(normalized) ||
@@ -319,6 +331,8 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
   const isKnownPatch =
     /^\/quota-center\/proposals\/qp_[a-f0-9]{12}$/.test(normalized) ||
     SAFE_PROJECT_ID_PATH.test(normalized) ||
+    SAFE_PLAN_PATH.test(normalized) ||
+    SAFE_PLAN_TASK_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTAL_ITEM_PATH.test(normalized) ||
     SAFE_SCHEDULED_ID_PATH.test(normalized) ||
     SAFE_BRAINSTORM_NODE_PATH.test(normalized)

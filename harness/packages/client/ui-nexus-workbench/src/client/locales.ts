@@ -3,6 +3,7 @@
 import { modelEn, modelZh } from './model-locales.ts'
 import { proposalsEn, proposalsZh } from './proposals-locales.ts'
 import { radarEn, radarZh } from './radar-locales.ts'
+import { planEn, planZh } from './project-plan-locales.ts'
 import { readingEn, readingZh } from './reading-locales.ts'
 import { supportEn, supportZh } from './support-locales.ts'
 
@@ -11,6 +12,7 @@ export const NS = 'nexus.workbench'
 export const zh = {
   ...modelZh,
   ...radarZh,
+  ...planZh,
   ...readingZh,
   ...proposalsZh,
   ...supportZh,
@@ -163,7 +165,6 @@ export const zh = {
   'projects.draftDirectionPrompt': '请结合课题《{title}》（ID: {id}）帮我梳理并配置检索研究方向（directions）。',
   'projects.searchPapersBtn': '检索相关论文',
   'projects.searchPapersPrompt': '请调用 papers_search 帮我检索与课题《{title}》相关的本地和最新论文。',
-  'projects.deleteBtn': '删除',
   'im.qrTitle': '飞书一键扫码建机器人（无需手动建应用）',
   'im.qrDesc': '点击生成二维码后，用飞书 / Lark 手机端扫码确认，即可自动创建机器人、写入 App ID/Secret 并启动长连接。',
   'im.qrStartFeishu': '生成飞书二维码（国内版）',
@@ -322,6 +323,7 @@ export type NexusWorkbenchKey = keyof typeof zh
 export const en: Record<NexusWorkbenchKey, string> = {
   ...modelEn,
   ...radarEn,
+  ...planEn,
   ...readingEn,
   ...proposalsEn,
   ...supportEn,
@@ -474,7 +476,6 @@ export const en: Record<NexusWorkbenchKey, string> = {
   'projects.draftDirectionPrompt': 'Help me define and activate search directions for project "{title}" (ID: {id}).',
   'projects.searchPapersBtn': 'Search Papers',
   'projects.searchPapersPrompt': 'Use papers_search to find relevant local and recent papers for project "{title}".',
-  'projects.deleteBtn': 'Delete',
   'im.qrTitle': 'One-Click Feishu QR Bot Setup',
   'im.qrDesc': 'Generate a QR code and scan with Feishu / Lark mobile to create a bot, save App ID/Secret, and start WebSocket connection automatically.',
   'im.qrStartFeishu': 'Generate Feishu QR (CN)',

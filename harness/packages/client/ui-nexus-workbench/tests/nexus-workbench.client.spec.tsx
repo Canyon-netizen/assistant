@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { Context } from '@deepseek-ai/cordis'
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apply, inject, NEXUS_WORKBENCH_PANEL_ID } from '../src/client/index.ts'
@@ -8,6 +8,8 @@ import { CliModelsFooter } from '../src/client/CliModelsFooter.tsx'
 import { NexusWorkbenchPage } from '../src/client/NexusWorkbenchPage.tsx'
 import { normalizeEscapedMarkdownParens } from '../src/client/WorkbenchMarkdown.tsx'
 import { en, zh } from '../src/client/locales.ts'
+import type { ProjectPlan } from '../src/client/project-plan-api.ts'
+import type { TopicReport } from '../src/client/topic-api.ts'
 import { apply as hostApply } from '../src/index.ts'
 
 afterEach(() => {
@@ -429,6 +431,110 @@ describe('ui-nexus-workbench plugin', () => {
       expect(view.getByText('Codex CLI')).toBeTruthy()
       expect(view.getByText(/缓存命中 94\.5%/)).toBeTruthy()
     })
+  })
+
+  it('carries a reviewed pilot from Ideas through Projects and back to a linked exploration', async () => {
+    const id = 'a'.repeat(32)
+    const question = 'Does routing improve recall at fixed cost?'
+    const quote = 'We evaluate routing at a fixed retrieval budget.'
+    const observations = 'Matched-cost recall stayed within baseline variation.'
+    const report: TopicReport = {
+      exploration_id: id, title: 'Adaptive graph retrieval', topic: 'Adaptive graph retrieval', constraints: 'Two hours',
+      status: 'pilot', online_search: true, queries: ['graph retrieval benchmark'], source_warnings: [], analysis: 'complete',
+      papers: [{ evidence_id: 'P1', title: 'Retrieval Benchmarks', url: 'https://example.org/paper', year: 2025, sources: ['library'], abstract: quote }],
+      findings: [{ evidence_id: 'P1', observation: 'Equal budgets', quote, section: '', scope: 'direct', excerpt_type: 'abstract' }],
+      directions: [{ question, hypothesis: 'Adaptive routing improves recall', competing_explanation: 'Tuning effort', why_now: 'Matched budget', evidence_ids: ['P1'] }],
+      gaps: ['Check dataset access'], experiment: {
+        data_and_split: 'Freeze the holdout.', baseline_and_controls: 'Match tuning and retrieval budgets.',
+        primary_metric: 'Recall', steps: ['Run the fixed baseline', 'Repeat with adaptive routing'], budget: 'Two hours',
+        advance: 'Exceeds baseline variation', stop: 'Matches baseline', inconclusive: 'High variance', follow_up: 'Test other graph families',
+      },
+    }
+    const project = { id: 'b'.repeat(32), title: 'Retrieval project', objective: 'Compare routing policies', status: 'active', stage: 'experiment', revision: 2 }
+    let plan: ProjectPlan = {
+      id: 'c'.repeat(32), project_id: project.id, project_revision: 2, project_status: 'active', project, state: 'draft', revision: 1, stale: false,
+      origin: { exploration: { id, title: question, direction_index: 0, phase: 'pilot' } },
+      body: { rationale: 'A matched-budget comparison', steps: [{
+        title: 'Evaluate recall', instructions: 'Replay both approaches on the holdout.', output: 'Raw logs', acceptance: 'Matched budget', workflow: 'manual',
+      }] },
+      tasks: [],
+    }
+    const task = { task_id: 'd'.repeat(32), state: 'available', run_state: 'ok', latest_run: null,
+      task: { title: 'Evaluate recall', due_at: 2000000000, task_status: 'pending' } } as const
+    const jobs = 'nexus/api/discovery/topic-explore/jobs'
+    const history = 'nexus/api/discovery/topic-explorations'
+    const plans = `nexus/api/research-projects/${project.id}/plans`
+    const calls: Array<{ url: string; method: string; body: unknown }> = []
+    let reportReadFails = true
+    const fetcher = async (input: string | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
+      calls.push({ url, method, body })
+      if (url === 'nexus/status') return jsonResponse({
+        backend: { reachable: true, url: 'http://127.0.0.1:7860' }, mcp: { state: 'unavailable' },
+      })
+      if (url === jobs && method === 'POST') return jsonResponse({ job_id: 'e'.repeat(32), status: 'done', report }, 202)
+      if (url === `${history}/${id}`) {
+        if (reportReadFails) { reportReadFails = false; return jsonResponse({}, 503) }
+        return jsonResponse(report)
+      }
+      if (url === `${history}/${id}/project-plan`) return jsonResponse({ project, plan })
+      if (url.startsWith('nexus/api/research-projects?') || url === 'nexus/api/research-projects') return jsonResponse({ projects: [project] })
+      if (url === plans) return jsonResponse({ plans: [plan] })
+      if (url === `${plans}/${plan.id}` && method === 'PATCH') plan = { ...plan, body: body.content, revision: 2 }
+      if (url.endsWith('/approve')) plan = { ...plan, state: 'approved', tasks: [task], revision: 3 }
+      if (url.endsWith(`/tasks/${task.task_id}`)) plan = { ...plan, tasks: [{ ...task, task: { ...task.task, task_status: body.status } }] }
+      if (url.endsWith('/outcome')) plan = { ...plan, outcome: { ...body, updated_at: 10 }, revision: 4 }
+      if (url.startsWith(`${plans}/`)) return jsonResponse({ plan })
+      return jsonResponse({ items: [], papers: [], maps: [], projects: [], directions: [], versions: [], proposals: [] })
+    }
+    const view = render(<NexusWorkbenchPage fetcher={fetcher} onStartChat={vi.fn()} t={t as never} />)
+    const nav = within(view.getByRole('navigation', { name: t('title') }))
+    const click = (key: string) => fireEvent.click(view.getByRole('button', { name: t(key) }))
+    fireEvent.click(nav.getByRole('button', { name: t('tab.ideas') }))
+    click('topic.entry')
+    await waitFor(() => expect(view.getByLabelText(t('topic.input'))).toHaveProperty('disabled', false))
+    fireEvent.change(view.getByLabelText(t('topic.input')), { target: { value: report.topic } })
+    fireEvent.click(view.getByText(t('topic.searchOptions')))
+    fireEvent.change(view.getByLabelText(t('topic.queryInput')), { target: { value: report.queries[0] } })
+    click('topic.start')
+    expect(await view.findByRole('link', { name: t('topic.export') })).toHaveProperty('href', expect.stringContaining(`/topic-explorations/${id}/export`))
+    fireEvent.click(view.getByRole('button', { name: t('topic.openEvidence', { id: 'P1' }) }))
+    expect(view.getByText(quote)).toBeTruthy()
+    click('topic.handoff')
+    await view.findByRole('option', { name: project.title })
+    fireEvent.change(view.getByLabelText(t('topic.destination')), { target: { value: project.id } })
+    click('topic.savePilot')
+    await view.findByRole('article', { name: t('plan.details') })
+    click('plan.edit')
+    fireEvent.change(view.getByLabelText(t('plan.rationale')), { target: { value: 'Keep the same holdout.' } })
+    click('plan.save')
+    await view.findByText(t('plan.saved'))
+    expect(view.getByRole('button', { name: t('plan.approve') })).toHaveProperty('disabled', true)
+    fireEvent.change(view.getByLabelText(t('plan.due')), { target: { value: '2035-05-01T10:00' } })
+    click('plan.approve')
+    await view.findByText(t('plan.approved'))
+    fireEvent.change(view.getByLabelText(t('plan.taskStatus')), { target: { value: 'completed' } })
+    await waitFor(() => expect(view.getByLabelText(t('plan.taskStatus'))).toHaveProperty('value', 'completed'))
+    fireEvent.change(view.getByLabelText(t('plan.decision')), { target: { value: 'stop' } })
+    fireEvent.change(view.getByLabelText(t('plan.observations')), { target: { value: observations } })
+    click('plan.saveOutcome')
+    await view.findByText(t('plan.outcomeSaved'))
+    click('plan.followOutcome')
+    await view.findByText(t('topic.error.open'))
+    click('topic.retryReport')
+    await waitFor(() => expect(view.getByLabelText(t('topic.input'))).toHaveProperty('value', question))
+    expect(view.getByLabelText(t('topic.observations'))).toHaveProperty('value', observations)
+    fireEvent.click(nav.getByRole('button', { name: t('tab.projects') }))
+    fireEvent.click(nav.getByRole('button', { name: t('tab.radar') }))
+    click('topic.start')
+    expect(calls.find(call => call.url.endsWith('/project-plan'))?.body).toEqual({ direction_index: 0, project_id: project.id, project_revision: 2 })
+    expect(calls.filter(call => call.url === jobs && call.method === 'POST').map(call => call.body)).toEqual([
+      { topic: report.topic, constraints: '', online_search: true, search_queries: report.queries },
+      { topic: question, constraints: report.constraints, online_search: true, search_queries: report.queries, project_id: project.id,
+        parent_exploration_id: id, direction_index: 0, observations, prior_decision: 'stop' },
+    ])
   })
 
   it('normalizes matrix.py escaped parentheses without breaking literal backslashes', () => {

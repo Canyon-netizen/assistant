@@ -9,7 +9,7 @@ import { WorkbenchMarkdown } from '../WorkbenchMarkdown.tsx'
 import type { IdeasTabProps } from './IdeasTab.tsx'
 import css from '../NexusWorkbenchPage.module.css'
 
-export function IdeasProposalsPanel({ fetcher, onStartChat, t }: IdeasTabProps) {
+export function IdeasProposalsPanel({ fetcher, onStartChat, onExplore, t }: IdeasTabProps) {
   const [visible, setVisible] = useState(false)
   const [presets, setPresets] = useState<readonly typeof proposalPresets[number][]>(proposalPresets)
   const [projects, setProjects] = useState<readonly NexusResearchProjectItem[]>([])
@@ -123,6 +123,10 @@ export function IdeasProposalsPanel({ fetcher, onStartChat, t }: IdeasTabProps) 
               <span className={css.meta}>{option.angle} · {t(`proposals.${option.effort_level}`)}</span>
               {option.error ? <p role="alert">{option.error}</p> : <>
                 <p>{option.summary}</p>
+                {onExplore && <button type="button" className={css.btn}
+                  onClick={() => onExplore({ kind: 'start', topic: option.title, constraints: option.summary })}>
+                  {t('topic.exploreFromItem')}
+                </button>}
                 <p><strong>{t('proposals.bestFor')}</strong> {option.best_for}</p>
                 {(['steps', 'pros', 'cons'] as const).map(list => <div key={list}>
                   <strong>{t(`proposals.${list}`)}</strong>

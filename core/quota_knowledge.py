@@ -36,7 +36,7 @@ SUBDIR_TRACKS = {
 }
 
 TRACK_LABELS = {
-    "new_problem_plan": "新问题完整实验方案",
+    "new_problem_plan": "新问题探索与实验草案",
     "project_mega_dossier": "课题 30 视角档案",
     "nightly_ingest": "夜间新论文简报",
     "divergent_ideation": "新课题发散推荐",

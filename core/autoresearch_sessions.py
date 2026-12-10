@@ -56,7 +56,7 @@ def build_structured_summary(*, profile, executed_units, deliverables, proposals
     tracks = list(dict.fromkeys(u.get('track', '') for u in executed_units if u.get('track')))
     what = '；'.join(u.get('title', u.get('unit_id', '研究问题')) for u in executed_units)
     papers_desc = (f"联网新论文 {len(papers)} 篇：" + '、'.join(str(p['title']) for p in papers)
-                   if papers else '联网新论文 0 篇（基于本地论文库）')
+                   if papers else '联网新论文 0 篇')
     how = (f"触发：{profile.get('pacing_mode', 'auto')} / {pacing_reason}；"
            f"API 档案：{profile.get('profile_id', '')}；模型：{profile.get('model', '')}；"
            f"{papers_desc}；阶段/算子：" + '、'.join(u.get('operator_id', '') for u in executed_units) +
@@ -70,8 +70,10 @@ def build_structured_summary(*, profile, executed_units, deliverables, proposals
         elif utitle or excerpt:
             unit_blocks.append(utitle or excerpt)
     result = '\n\n'.join(unit_blocks)
+    next_step = ('在科研雷达把候选作为探索线索，核对同任务证据后审阅预实验。'
+                 if 'new_problem_plan' in tracks else '审阅交付物，选择最小实验并继续追问。')
     result += (f"\n\n交付物 {len(deliverables)} 个，新增提案 {proposals_created} 个；"
-               f"停止原因：{stopped_reason or '本轮完成'}。下一步：审阅交付物，选择最小实验并继续追问。")
+               f"停止原因：{stopped_reason or '本轮完成'}。下一步：{next_step}")
     markdown = (f"## 📌 AutoResearch 推进总结\n\n### 1. 推进的任务 / 问题是什么\n\n{what}"
                 f"\n\n### 2. 如何推进的\n\n{how}\n\n### 3. 推进结果是什么\n\n{result}")
     return dict(what=what, how=how, result=result, web_papers=papers, tracks=tracks, markdown=markdown)
@@ -138,7 +140,7 @@ def publish_run_to_session(data_dir, *, profile, executed_units, deliverables, p
                         **{k: summary[k] for k in ('what', 'how', 'result', 'web_papers')})
         if created:
             topic = binding['title_at_bind'] if binding else summary['what'][:60]
-            title = '[AutoResearch] ' + ('新问题实验方案' if kind == 'new_problem_plan' else '课题推进') + ' · ' + topic
+            title = '[AutoResearch] ' + ('新问题探索' if kind == 'new_problem_plan' else '课题推进') + ' · ' + topic
             session = store.create(title=title, research_project=binding, autoresearch=metadata)
             if session is None:
                 raise OSError('创建推进会话失败')

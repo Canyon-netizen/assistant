@@ -39,6 +39,7 @@ export interface StudioTabProps {
   readonly fetcher: Fetcher
   readonly onStartChat: (prompt: string) => void
   readonly onOpenImTab: () => void
+  readonly onOpenPlans?: (() => void) | undefined
   readonly t: PropsLocale<'nexus.workbench'>['t']
 }
 
@@ -53,7 +54,7 @@ const MANUSCRIPT_SECTIONS = [
   'bibtex',
 ] as const
 
-export function StudioTab({ fetcher, onStartChat, onOpenImTab, t }: StudioTabProps) {
+export function StudioTab({ fetcher, onStartChat, onOpenImTab, onOpenPlans, t }: StudioTabProps) {
   const [loading, setLoading] = useState(true)
   const [loaded, setLoaded] = useState({ manuscripts: false, meetings: false, reports: false, other: false })
   const [manuscripts, setManuscripts] = useState<readonly NexusManuscriptItem[]>([])
@@ -192,6 +193,9 @@ export function StudioTab({ fetcher, onStartChat, onOpenImTab, t }: StudioTabPro
 
   return (
     <section className={css.cardList}>
+      {onOpenPlans && <div className={css.cardActions}>
+        <button type="button" className={css.btn} onClick={onOpenPlans}>{t('plan.title')}</button>
+      </div>}
       <div className={css.headerActions}>
         <h2 className={css.sectionHeading} style={{ flex: 1 }}>{t('studio.manuscriptsTitle')}</h2>
         <button type="button" className={css.btn} disabled={loading} onClick={() => { void loadAll() }}>

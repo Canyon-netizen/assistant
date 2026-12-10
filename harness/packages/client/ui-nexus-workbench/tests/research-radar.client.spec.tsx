@@ -106,7 +106,7 @@ it('starts a topic exploration and shows the saved pilot with the evidence behin
   expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
   fireEvent.click(explorer.getByText('Exploration history'))
   fireEvent.click(explorer.getByRole('button', { name: topic }))
-  await waitFor(() => expect(fetcher).toHaveBeenCalledWith(`${history}/${reportId}`, undefined))
+  await waitFor(() => expect(fetcher).toHaveBeenCalledWith(`${history}/${reportId}`, expect.objectContaining({ signal: expect.any(AbortSignal) })))
 })
 
 it('recovers an active exploration and lets the user cancel it after reopening the radar', async () => {

@@ -408,20 +408,7 @@ def _audit_assessment(raw, idea, structure, closest, compute, target, constraint
 
 
 def _project_priors(conn, project_id, warnings):
-    from app.backend.project_papers import PaperShelfStore
-
-    shelf = PaperShelfStore().list(project_id)
-    keys = [item["paper_id"] for item in shelf["items"] if item["state"] == "active"]
-    try:
-        by_id = {paper["paper_id"]: paper for paper in literature.Library(conn).get_many(keys)}
-    except sqlite3.Error as exc:
-        warnings.append(f"课题文献架：无法读取本机论文（{exc}）")
-        return []
-    if len(by_id) < len(keys):
-        warnings.append(f"课题文献架：{len(keys) - len(by_id)} 篇在架论文未能从本机库读取。")
-    return literature.merge_papers([
-        dict(by_id[key], sources=["project_shelf", *by_id[key]["sources"]]) for key in keys if key in by_id
-    ])
+    return literature.merge_papers(shared.project_papers(conn, project_id, warnings))
 
 
 def validate_idea(conn, state, *, idea, target_venue="", compute_budget="", constraints="", max_prior_art=12,

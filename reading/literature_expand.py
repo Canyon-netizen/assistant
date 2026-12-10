@@ -522,14 +522,14 @@ def _keyword_candidates(source, search, queries):
 
 def expand_and_rank(conn, *, seed=None, work=None, queries=(), local_queries=(), max_related=12,
                     online_search=True, http_get=None, arxiv_runner=None, source_warnings=None,
-                    enrich_local=None) -> dict:
+                    enrich_local=None, additional_papers=()) -> dict:
     """共享检索入口。各源失败单独记账，返回有限数量、可解释的排序。"""
     if type(max_related) is not int or not 1 <= max_related <= 50:
         raise ValueError("论文数量须为 1 至 50 的整数")
     warnings = [] if source_warnings is None else source_warnings
     queries = list(dict.fromkeys(query.strip() for query in queries if _text(query)))
     local_queries = list(dict.fromkeys([*queries, *(query.strip() for query in local_queries if _text(query))]))
-    raw = []
+    raw = list(additional_papers)
     limit = max(8, min(20, max_related))
     if online_search and (work or queries):
         with ThreadPoolExecutor(max_workers=4) as pool:
