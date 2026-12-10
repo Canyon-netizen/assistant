@@ -23,7 +23,7 @@ from pathlib import Path
 # 让脚本从项目根跑
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-# 尝试导入 app 模块（pywebview / fastapi 可选）
+# 开发演示的应用启动入口
 try:
     from app.app import main as _app_main, main_dev as _app_dev
     _HAS_APP = True
@@ -263,21 +263,18 @@ def main():
     ap.add_argument("--orchestrator", action="store_true", help="跑 orchestrator 完整 demo")
     ap.add_argument("--stats", action="store_true", help="打印组件统计")
     ap.add_argument("--with-llm", action="store_true", help="启用真实 LLM（需要配置 .env）")
-    ap.add_argument("--app", action="store_true", help="启动桌面 GUI app")
+    ap.add_argument("--app", action="store_true", help="在浏览器启动 Nexus 工作台")
     ap.add_argument("--app-dev", action="store_true", help="启动 app 但只跑后端（不开窗）")
     args = ap.parse_args()
 
     # --app 或 --app-dev 模式
     if args.app or args.app_dev:
         if not _HAS_APP:
-            print("⚠️ 缺 pywebview / fastapi：pip install 'pywebview[qt]' fastapi uvicorn")
-            print(f"  错误详情: {_APP_ERR}")
-            return
+            print(f"Nexus 启动依赖不可用。{_APP_ERR}", file=sys.stderr)
+            return 1
         if args.app:
-            _app_main()
-        else:
-            _app_dev()
-        return
+            return _app_main([])
+        return _app_dev([])
 
     # 默认行为：什么 flag 都没给 → 跑 stats + orchestrator demo
     # 注意：--app / --app-dev 已在上面单独处理，这里只处理其他 flag
@@ -302,4 +299,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -1,55 +1,33 @@
-# Assistant 快速开始
+# Nexus 快速开始
 
-用 3–5 分钟熟悉 Research Assistant。启动应用、接通模型、导入几篇论文，再问一个带出处的科研问题。首次安装依赖、下载模型或索引大量论文需要额外时间。
-
-## 系统要求
-
-macOS、Windows 和 Linux 均可从源码运行。准备 Git 和 Python 3.10+，推荐 Python 3.11 或 3.12。macOS 的 Apple Silicon 用户也可以用打包好的 `ResearchAssistant.app` 或 DMG。
+启动 Nexus，选择可用的模型，导入几篇论文，再问一个带出处的科研问题。
 
 ## 第 1 步 获取与启动
 
-### 方式 A 从源码运行（推荐开发者与实验室用户）
-
-在 macOS 或 Linux 终端运行以下命令。Windows 用户可直接使用文末链接中的 PowerShell 步骤。
+- macOS Apple Silicon 或 Windows x64 用户可下载并打开对应的 [Nexus 桌面安装包](https://github.com/Canyon-netizen/assistant/releases)。
+- 在 macOS、Windows 或 Linux 从源码运行时，先完成 [依赖安装与构建](./installation.md#从源码启动工作台)，再运行对应的命令。
 
 ```bash
-git clone https://github.com/Canyon-netizen/assistant.git
-cd assistant
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements-app.txt
+# macOS 或 Linux
+bash scripts/dev/start_nexus.sh
 ```
 
-安装后可以在浏览器或桌面窗口使用应用。
+```powershell
+# Windows PowerShell
+.\.venv\Scripts\python.exe -m app.app
+```
 
-- **Web 模式**运行 `python3 -m app.backend.server`，保持终端开启，然后在浏览器访问 `http://127.0.0.1:7860`。
-- **桌面模式**运行 `python3 -m app.app`，由应用启动后端并打开桌面窗口。
+保持启动终端开启。若浏览器没有自动打开，访问终端显示的工作台地址。
 
-Windows 命令和平台依赖见 [详细安装指南](./installation.md)。
+## 第 2 步 选择模型并准备文献
 
-### 方式 B 安装 macOS 桌面包
-
-前往发布页面查看对应版本的 Assets。有 DMG 时先打开磁盘映像，有应用归档时先解压，再把其中的 `ResearchAssistant.app` 拖入「应用程序」（Applications）。也可以使用仓库内的打包脚本生成应用。 [GitHub Releases](https://github.com/Canyon-netizen/assistant/releases)
-
-首次打开时，确认包来自项目发布页或你自己的构建。在 Finder 中右键点击应用，选择「打开」，再确认一次。若 Gatekeeper 仍拦截，在尝试打开后进入「系统设置 → 隐私与安全性」，点击「仍要打开」。 [Apple 的打开说明](https://support.apple.com/en-us/102445)
-
-## 第 2 步 完成首次启动引导
-
-桌面端首次打开会进入 `/welcome`。点击「下一步」，在「选择你的身份」中选择普通用户、ML 研究员、工业界 ML 工程师或学生，再点击「开始使用」进入主界面。
-
-首次进入主界面会自动弹出四步「开始设置」向导。以后可以从「设置 → 通用 → 重新运行开始设置」再次打开。
-
-1. **选择模型来源。** 按以下顺序考虑已有的模型服务。
-   - **本地 CLI Agent（免 API Key，推荐）。** 在向导步骤 1 直接选择此项。进入步骤 2 后，向导会自动检测本机已安装的 MiniMax Code（`mcode`）、Claude Code（`claude`）和 Codex CLI（`codex`）。选择已登录的 Agent，留空「模型覆写（可选）」即可使用 CLI 默认模型，也可填写指定模型。点击「测试当前填写」验证连通性。以后可在「设置 → 模型」切换。
-   - **本地 Ollama。** 默认地址是 `http://localhost:11434`。模型下载后可离线推理，向导的「刷新模型」会重新读取本机模型列表。
-   - **OpenAI 兼容 API。** 填写服务商提供的 Base URL、API Key 和模型名。「设置 → 模型」也支持 Anthropic 和服务器 `llama.cpp`。服务器未启用鉴权时，`llama.cpp` 的 Key 可留空。
-2. **测试连接并保存。** 本地 CLI Agent、Ollama 和 OpenAI 兼容 API 均可在向导步骤 2 点击「测试当前填写」验证连接。确认收到测试回复后，点「下一步」保存。保存后会自动检查配置是否一致，例如云端模型误填到 Ollama 的 `localhost:11434` 时会提示核对。
-3. **导入论文 PDF 文件夹。** 填入路径，例如 `~/Documents/papers`，点击「下一步」。向导会显示后台索引进度及扫描件等未能导入的文件明细。成功索引至少两篇论文后，向导会提供 3 个示例首问。可以先用几篇带文字层的 PDF 体验，再导入整个论文目录。
-4. **进入工作台。** 点击「完成」，或直接点击向导里的示例问题，将它带入对话输入框。如果暂时没有论文，可以跳过导入，稍后再添加。
+1. 从对话输入区选择已登录的本机 CLI，例如 Codex CLI。也可以在设置中连接受支持的模型供应商。 [模型准备指南](./installation.md#准备模型后端)
+2. 打开左侧「科研工作台」，进入论文库或已有课题的文献架，添加要阅读的论文。可以先加入一篇有文字层的 PDF，确认能查看正文。
+3. 打开新对话，确认输入区选中了要使用的模型。
 
 ## 第 3 步 发出第一个带引用的科研问题
 
-你可以发送向导填入的问题，也可以在对话框试试下面的提问。把「论文标题」换成刚导入的真实标题，再点击发送。
+可以在对话框试试下面的提问。把「论文标题」换成刚导入的真实标题，再点击发送。
 
 > 请根据我导入的《论文标题》，说明作者用哪个实验支撑主要结论。列出实验设置和关键结果，并为每个结论标出可核对的出处。证据不足时请指出缺少什么。
 
@@ -76,7 +54,7 @@ Windows 命令和平台依赖见 [详细安装指南](./installation.md)。
 
 | 现象 | 解决办法 |
 | --- | --- |
-| 浏览器打不开 `127.0.0.1:7860` | 检查启动终端是否仍在运行、是否有依赖报错或端口占用。若更改过端口，按启动日志中的地址访问。 |
+| 浏览器打不开终端显示的工作台地址 | 检查启动终端是否仍在运行、是否有依赖报错或端口占用。若更改过端口，按启动日志中的地址访问。 |
 | Ollama 模型列表为空 | 启动 Ollama，运行 `ollama list` 检查已下载模型，再回向导点「刷新模型」。在远程服务器上部署时，`localhost` 指运行后端的机器。 |
 | CLI Agent 显示不可用 | 在运行应用的同一个用户账号下确认 `mcode`、`claude` 或 `codex` 可执行且已登录。若终端能找到命令而桌面包找不到，先从已配置好 PATH 的终端启动源码版。 |
 | 云端模型测试失败 | 逐项核对提供方、Base URL、模型名、Key 和额度，修改后再测试一次。 |
