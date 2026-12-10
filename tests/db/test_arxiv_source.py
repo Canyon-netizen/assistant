@@ -127,7 +127,8 @@ class TestIngestArxiv:
         # 断言保持严格：新键必须显式为 0，不是「来什么收什么」。
         assert stats == {"papers": 1, "chunks": stats["chunks"],
                          "skipped": 0, "updated": 0, "kept_fulltext": 0,
-                         "ids": ["2305.16291v2"]}
+                         "ids": ["2305.16291v2"], "added_ids": ["2305.16291v2"],
+                         "indexed_content": {"2305.16291v2": "abstract_only"}}
         assert conn.execute("SELECT COUNT(*) FROM papers").fetchone()[0] == 1
         assert conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] >= 1
         assert (conn.execute("SELECT COUNT(*) FROM chunks_fts").fetchone()[0]
@@ -504,3 +505,20 @@ class TestCategoriesMerge:
         assert meta["categories"] == self._TAGGED, \
             "重拉把标签抹了：%s" % meta["categories"]
         assert meta["arxiv_version_seen"] == 2, meta
+
+
+def test_stale_lookup_does_not_count_or_overwrite_a_concurrent_insert(tmp_path, monkeypatch):
+    from db import arxiv_source, connect
+
+    conn = connect(str(tmp_path / "papers.db"))
+    paper = _paper()
+    ingest_arxiv(conn, [paper], fulltexts={paper["arxiv_id"]: "Published full text."})
+    monkeypatch.setattr(arxiv_source, "known_arxiv_ids", lambda _: {})
+    result = ingest_arxiv(conn, [{**paper, "title": "Replacement title"}])
+    assert result["papers"] == result["updated"] == 0
+    assert result["skipped"] == 1
+    assert result["added_ids"] == []
+    assert result["indexed_content"] == {}
+    assert conn.execute("SELECT title FROM papers").fetchone()[0] == paper["title"]
+    assert any("Published full text." in row[0] for row in conn.execute("SELECT text FROM chunks"))
+    conn.close()

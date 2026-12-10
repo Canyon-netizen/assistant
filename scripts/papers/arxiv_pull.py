@@ -284,6 +284,10 @@ def _state_update(state: dict, report: dict, db_path: str,
     #   ⇒ 只有**一个键都没有的空 dict** 才算「没跑」。
     ft = report.get("fulltext")
     st["last_fulltext"] = dict(ft) if isinstance(ft, dict) and ft else None
+    content = {}
+    pull_state.record_ingest_content(content, report["ingest"])
+    st["last_body_split"] = pull_state.summarize_ingest_content(content, st["last_new"])
+    st["last_source"] = "cli"
     if served is not None and ok:
         prev = [str(x) for x in (st.get("served_labels") or []) if str(x or "")]
         # 最新的在前。历史上限 64 足够 8 槽位转 8 轮不被截断。

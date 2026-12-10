@@ -61,8 +61,8 @@
 
 ⚠⚠ **第 3 条为什么要有两种来源**（这是 2026-10-21 第十五轮留下的一个洞）：
 
-    面板自己那轮（GUI）   写 `last_body_split`   ⇒ **最准**（它知道每篇的档）
-    夜间任务（脚本）      写 `last_fulltext`     ⇒ attempted/downloaded/cached/failed
+    两个拉取入口都按入库回执写 `last_body_split`。
+    旧夜间状态可能只有 `last_fulltext`，记录下载而非成功索引。
 
 ⇒ 面板回落读夜间任务写的那份状态时，**只有 `last_fulltext`** ⇒
    原来**直接不给拆分** ⇒ 界面只能说「入库 59 篇」，**说不出其中几篇有正文**
@@ -292,28 +292,49 @@ def fulltext_leg(st: Optional[Dict[str, Any]]) -> Optional[Dict[str, int]]:
     return {k: int(ft.get(k) or 0) for k in FULLTEXT_KEYS}
 
 
-def body_split(st: Optional[Dict[str, Any]]) -> Optional[Tuple[int, int]]:
-    """`(有全文的篇数, 只有摘要的篇数)`。
+def record_ingest_content(content: Dict[str, str], ingest: Dict[str, Any]) -> None:
+    """按写入回执记录新增论文，后续订阅可更新这些论文的正文档。"""
+    indexed = ingest.get("indexed_content") or {}
+    added = set(ingest.get("added_ids") or [])
+    for paper_id, kind in indexed.items():
+        if paper_id in added or paper_id in content:
+            content[paper_id] = kind
 
-    ⚖ 口径优先级：
-      ① `last_body_split`（面板自己那轮写的 ⇒ **最准**）
-      ② `last_fulltext` 兜底（夜间任务写的）
-    ⚠ 两者都没有 ⇒ 返回 `None` ⇒ **界面不许编一个数出来**
-    （前端 `pullSummaryText` 已经按「后端没给就不显示」处理）。
-    """
+
+def summarize_ingest_content(content: Dict[str, str], total: int) -> Optional[Dict[str, int]]:
+    """统计新增论文的已索引内容。缺少回执时不推测。"""
+    if len(content) != total:
+        return None
+    split = {"with_fulltext": 0, "abstract_only": 0, "metadata_only": 0}
+    for kind in content.values():
+        key = "with_fulltext" if kind == "fulltext" else kind
+        if key not in split:
+            return None
+        split[key] += 1
+    if not split["metadata_only"]:
+        del split["metadata_only"]
+    return split
+
+
+def body_split(st: Optional[Dict[str, Any]]) -> Optional[Tuple[int, int]]:
+    """读取已记录的正文与摘要篇数，并兼容早期的下载统计。"""
     st = st or {}
-    split = st.get("last_body_split")
-    if isinstance(split, dict) and ("with_fulltext" in split or "abstract_only" in split):
-        return (int(split.get("with_fulltext") or 0),
-                int(split.get("abstract_only") or 0))
+    total = st.get("last_new")
+    if "last_body_split" in st:
+        split = st["last_body_split"]
+        if not isinstance(split, dict):
+            return None
+        full, abstract = split.get("with_fulltext"), split.get("abstract_only")
+        metadata = split.get("metadata_only", 0)
+        counts = (full, abstract, metadata)
+        if any(type(count) is not int or count < 0 for count in counts):
+            return None
+        if total is not None and (type(total) is not int or sum(counts) != total):
+            return None
+        return full, abstract
+
     ft = fulltext_leg(st)
-    if ft is None:
+    if ft is None or type(total) is not int or total < 0:
         return None
-    # ⚖⚠ **分母（入库篇数）未知 ⇒ 不给拆分**。
-    #   「只有摘要」这一腿需要 `last_new` ⇒ 没有它就只能报「有全文几篇」，
-    #   而报「只有摘要 0 篇」是**编数** ⇒ ⇒ 整体不给（前端会说「后端未报告」）。
-    if st.get("last_new") is None:
-        return None
-    with_ft = ft["downloaded"] + ft["cached"]
-    total = int(st.get("last_new") or 0)
-    return (with_ft, max(0, total - with_ft))
+    full = ft["downloaded"] + ft["cached"]
+    return (full, total - full) if 0 <= full <= total else None

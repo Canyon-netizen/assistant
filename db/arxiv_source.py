@@ -481,10 +481,14 @@ def ingest_arxiv(conn, papers: List[Dict[str, Any]], *,
     Returns:
         {"papers": 新增行数, "chunks": 写入块数, "skipped": 无 id 被跳过,
          "updated": 命中原有论文并刷新了的行数,
-         "ids": 本轮实际写入/更新的论文 id 列表（供入库后打标使用）}
+         "ids": 本轮写入或更新的论文 id（供打标使用）,
+         "added_ids": 本轮实际新增的论文 id,
+         "indexed_content": 每篇已索引内容的类型}
     """
     added = chunks_n = skipped = updated = kept_fulltext = 0
     ingested_ids: List[str] = []
+    added_ids: List[str] = []
+    indexed_content: Dict[str, str] = {}
     known = known_arxiv_ids(conn)
     fulltexts = fulltexts or {}
 
@@ -508,7 +512,6 @@ def ingest_arxiv(conn, papers: List[Dict[str, Any]], *,
             pid = existing          # 保留原主键：改了会打断所有外键引用
         else:
             pid = arxiv_id
-            known[base] = pid
         reusing = existing is not None and pid == existing
 
         text, basis = chunk_basis_text(paper, fulltexts.get(base)
@@ -568,20 +571,28 @@ def ingest_arxiv(conn, papers: List[Dict[str, Any]], *,
         meta_json = _meta_json_for(paper, pid, basis, existing_meta)
 
         if reusing:
-            conn.execute(
+            changed = conn.execute(
                 "UPDATE papers SET title=?, abstract=?, year=?, url=?, "
                 "source='arxiv', meta_json=? WHERE id=?",
                 (title, abstract, _year_of(paper.get("published")), url,
                  meta_json, pid))
+            if changed.rowcount == 0:
+                skipped += 1
+                continue
             updated += 1
         else:
-            conn.execute(
-                "INSERT OR IGNORE INTO papers "
+            inserted = conn.execute(
+                "INSERT INTO papers "
                 "(id, title, abstract, year, venue, url, source, meta_json) "
-                "VALUES (?,?,?,?,?,?,?,?)",
+                "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
                 (pid, title, abstract, _year_of(paper.get("published")), None,
                  url, "arxiv", meta_json))
+            if inserted.rowcount == 0:
+                skipped += 1
+                continue
+            known[base] = pid
             added += 1
+            added_ids.append(pid)
 
         # 标题/摘要进检索的第三条腿（`papers_fts`）。原来这张表**只有全量
         # 重建一个写入口** ⇒ 每天拉回来的新论文，标题和摘要一个字都进不了
@@ -595,8 +606,21 @@ def ingest_arxiv(conn, papers: List[Dict[str, Any]], *,
         # 后者一 UPDATE 就变，等于每次拉取都把「什么时候入的库」冲掉。
         _write_authors(conn, pid, paper.get("authors") or [])
         ingested_ids.append(pid)
-        if text:      # text is None = 这一轮保住了已有的全文块（见上）
-            chunks_n += _replace_chunks(conn, pid, text, embed)
+        if text:
+            written = _replace_chunks(conn, pid, text, embed)
+            chunks_n += written
+            has_chunks = written > 0
+        else:
+            # 更新元数据时保留的旧全文也要确实还有索引块。
+            has_chunks = conn.execute(
+                "SELECT 1 FROM chunks WHERE paper_id=? LIMIT 1", (pid,)
+            ).fetchone() is not None
+        if has_chunks and basis == CHUNK_BASIS_FULLTEXT:
+            indexed_content[pid] = "fulltext"
+        elif has_chunks and abstract:
+            indexed_content[pid] = "abstract_only"
+        else:
+            indexed_content[pid] = "metadata_only"
 
         if progress is not None:
             progress(added, chunks_n, skipped, updated)
@@ -607,7 +631,8 @@ def ingest_arxiv(conn, papers: List[Dict[str, Any]], *,
     return {"papers": added, "chunks": chunks_n,
             "skipped": skipped, "updated": updated,
             "kept_fulltext": kept_fulltext,
-            "ids": ingested_ids}
+            "ids": ingested_ids, "added_ids": added_ids,
+            "indexed_content": indexed_content}
 
 
 # ── 全文落地 ──────────────────────────────────────────────────────────────

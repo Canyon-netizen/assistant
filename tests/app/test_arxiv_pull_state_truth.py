@@ -94,20 +94,14 @@ def _status(api):
 
 
 def _default_db(api, tmp_path, monkeypatch):
-    """把「默认库」指到 tmp 下 ⇒ 面板这一轮算跑在默认库上。
-
-    ⚠ 必须打桩 `core.paths.data_path`（不是 `core.paths.data_root`）——
-      `_papers_db()` 是 `from core.paths import data_path` **在函数里** import 的
-      ⇒ 打桩模块属性才生效。
-    """
+    """使用与工作台相同的配置指定隔离数据库。"""
     db_file = tmp_path / "papers.db"
     con = sqlite3.connect(str(db_file))
     con.execute("CREATE TABLE papers (id TEXT PRIMARY KEY, added_at TEXT)")
     con.execute("CREATE TABLE chunks (paper_id TEXT, seq INT, text TEXT)")
     con.commit()
     con.close()
-    from core import paths as paths_mod
-    monkeypatch.setattr(paths_mod, "data_path", lambda *a, **k: db_file)
+    monkeypatch.setenv("PAPERS_DB", str(db_file))
     return db_file
 
 
@@ -417,3 +411,20 @@ def test_写盘失败后拉取结果照样报得出来(api, tmp_path, monkeypatc
     assert d["status"] == "idle"
     # 写不进去 ⇒ 没有记录可读 ⇒ 如实说「没有」
     assert d.get("last_run_state") in ("missing", "unreadable"), d
+
+
+def test_current_empty_import_replaces_previous_body_counts(api):
+    api.save_state({
+        "last_result": "ok", "last_new": 1, "last_run": 1000.0,
+        "last_body_split": {"with_fulltext": 1, "abstract_only": 0},
+        "last_fulltext": {"attempted": 1, "downloaded": 1, "cached": 0, "failed": 0},
+    })
+    api.JOB.reset("empty subscription")
+    api.JOB.status = "done"
+    assert api._persist_state()
+    api.JOB.__init__()
+    last_run = _status(api)["last_run"]
+    assert last_run["status"] == "done"
+    assert last_run["ingested"] == 0
+    assert "with_fulltext" not in last_run
+    assert "abstract_only" not in last_run

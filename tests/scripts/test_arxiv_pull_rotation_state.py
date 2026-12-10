@@ -436,3 +436,25 @@ def test_T12_端到端走main真的把全文汇总写进状态文件(tmp_path, m
         "main() 跑完了，状态文件里却没有全文腿的成败 ⇒ "
         "「落盘」只落在 `_state_update` 里、没接到 main 的那条路上：%r"
         % (got.get("last_fulltext"),))
+
+
+def test_scheduled_run_saves_its_own_import_split(tmp_path):
+    from core import pull_state
+
+    m = _mod4("indexed-receipt")
+    previous = {"last_new": 2, "last_source": "gui",
+                "last_body_split": {"with_fulltext": 2, "abstract_only": 0}}
+    report = {
+        "ok": True, "errors": [],
+        "ingest": {"papers": 2, "added_ids": ["new-abstract", "new-brief"],
+                   "indexed_content": {"new-abstract": "abstract_only",
+                                       "new-brief": "metadata_only", "old-update": "fulltext"}},
+        "fulltext": {"attempted": 1, "downloaded": 1, "cached": 0, "failed": 0},
+    }
+    path = tmp_path / "arxiv_pull_state.json"
+    m._write_state(path, m._state_update(previous, report, "papers.db"))
+    current = m._read_state(path)
+    assert current["last_source"] == "cli"
+    assert current["last_body_split"] == {"with_fulltext": 0, "abstract_only": 1, "metadata_only": 1}
+    assert pull_state.body_split(current) == (0, 1)
+    assert current["last_fulltext"] == report["fulltext"]
