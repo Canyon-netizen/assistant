@@ -2,8 +2,7 @@
  * The viewer page's brand row: the sidebar's own mark and name seats carry the share.
  *
  * The page renders the normal client UI, so its identity belongs where every DSH page keeps one —
- * the expanded sidebar's brand row — instead of a floating banner. The mark stays the shipped
- * Harness logo; the name seat becomes the way home and states, compactly, who shared this Session
+ * the expanded sidebar's brand row — instead of a floating banner. The mark is a decorative glyph; the name seat becomes the way home and states, compactly, who shared this Session
  * and which DSH built it. The Relay's own release stays a detail on that link rather than a second
  * identifier in the page's chrome.
  *
@@ -12,7 +11,7 @@
 
 import { useSyncExternalStore, type ReactNode } from 'react'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
-import { FishLogo } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { IconSparkleRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SidebarBrandMarkOwnerProps } from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { NS } from './locales.ts'
@@ -26,8 +25,7 @@ export const name = 'liveshare-viewer-brand'
  * Registration rank for the viewer's brand seats.
  *
  * `sidebar.brand.mark` and `sidebar.brand.name` are single slots, and a served viewer page mounts the
- * owner's own plugins, so the shipped brand (including `ui-brand-official`, which registers both at
- * the default rank on official builds) is already registered at rank 0. A second registration at that
+ * owner's own plugins, so the shipped brand (including the Nexus brand at the default rank) is already registered at rank 0. A second registration at that
  * rank fails, so the viewer entry registers below it and shadows the shipped one.
  */
 export const VIEWER_BRAND_PRIORITY = -10
@@ -53,12 +51,12 @@ function useViewerContextFacts(): ReturnType<typeof viewerContextFacts.getSnapsh
 }
 
 /**
- * Render the mark slot: the shipped Harness logo at the shell's requested size.
+ * Render the viewer glyph at the requested size.
  * @param props - Host-supplied mark presentation.
- * @returns the Harness mark.
+ * @returns the viewer glyph.
  */
 export function ViewerBrandMark({ size }: SidebarBrandMarkOwnerProps): ReactNode {
-  return <FishLogo size={size} />
+  return <IconSparkleRegular size={size} />
 }
 
 /**

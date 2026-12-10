@@ -1,16 +1,35 @@
-/** Immutable version identity shared by one Electron shell and its bundled dsh runtime. */
+/** Version metadata for the Nexus app and its bundled runtime. */
 
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { valid } from 'semver'
 import { DESKTOP_HOST_PROTOCOL_VERSION } from './host-protocol.ts'
 
 /** Release facts embedded in the bundled runtime descriptor. */
 export interface DesktopRelease {
   readonly schemaVersion: 1
-  /** Exact version used by both Electron and `@deepseek-ai/dsh`. */
+  /** Version of the bundled runtime. */
   readonly version: string
   readonly hostProtocolVersion: typeof DESKTOP_HOST_PROTOCOL_VERSION
   readonly nodeVersion: string
   readonly pnpmVersion: string
+}
+
+/** Read the Nexus release version for a desktop launch from the source tree. */
+export function readNexusProductVersion(appRoot: string): string | undefined {
+  const path = resolve(appRoot, '../../../packaging/macos/Info.plist')
+  let plist: string
+  try {
+    plist = readFileSync(path, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  }
+  const version = plist.match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/u)?.[1]
+  if (version === undefined || !/^\d+\.\d+\.\d+$/u.test(version) || valid(version) !== version) {
+    throw new Error(`Invalid Nexus version in ${path}`)
+  }
+  return version
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

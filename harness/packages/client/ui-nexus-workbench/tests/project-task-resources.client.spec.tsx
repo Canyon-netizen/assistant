@@ -54,7 +54,7 @@ describe('Project todo resources', () => {
       watchdog: () => checkedAt(stamp),
       im: () => json({ status: 'ok', connectors: { feishu: { state: 'stopped', active: false } } }),
     })
-    const view = render(<ProjectsTab fetcher={fetcher} onStartChat={() => undefined} t={t}
+    const view = render(<ProjectsTab fetcher={fetcher} onExplore={() => undefined} onStartChat={() => undefined} t={t}
       taskFocus={{ projectId, taskId }} />)
 
     const panel = within(await view.findByRole('region', { name: en['projectTasks.title'] }))
@@ -74,7 +74,7 @@ describe('Project todo resources', () => {
       watchdog: () => unavailable ? json({ detail: 'offline' }, 503) : checkedAt(initialTime),
       im: () => json({ status: 'ok', connectors: { telegram: { state: 'running', active: true } } }),
     })
-    const view = render(<ProjectsTab fetcher={fetcher} onStartChat={() => undefined} t={t}
+    const view = render(<ProjectsTab fetcher={fetcher} onExplore={() => undefined} onStartChat={() => undefined} t={t}
       taskFocus={{ projectId, taskId }} />)
 
     expect(await view.findByText(/Status unavailable/u)).toBeTruthy()
@@ -96,7 +96,7 @@ describe('Project todo resources', () => {
       watchdog: () => { throw new Error('No GPU request expected') },
       im: () => json({ status: 'ok', connectors: {} }),
     })
-    const view = render(<ProjectsTab fetcher={fetcher} onStartChat={() => undefined} t={t}
+    const view = render(<ProjectsTab fetcher={fetcher} onExplore={() => undefined} onStartChat={() => undefined} t={t}
       taskFocus={{ projectId, taskId }} />)
 
     expect(await view.findByText(/Feishu and Telegram are disconnected/u)).toBeTruthy()

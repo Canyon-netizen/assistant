@@ -1,4 +1,4 @@
-"""Exercise offline project migration and workflow recovery through the source app."""
+"""Exercise offline project recovery and research skills through the app."""
 
 import hashlib
 import os
@@ -106,7 +106,9 @@ def _app_client(root, launch):
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
     log = root / f"backend-{launch}.log"
-    with log.open("wb") as output, httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False) as client:
+    with log.open("wb") as output, httpx.Client(
+        base_url=f"http://127.0.0.1:{port}", timeout=30, trust_env=False,
+    ) as client:
         process = subprocess.Popen(
             [str(executable), "--backend-only", "--port", str(port)],
             cwd=executable.parent,
@@ -128,7 +130,9 @@ def _app_client(root, launch):
 
 def _json(response, field, status=200):
     assert response.status_code == status, response.text
-    return response.json()[field]
+    payload = response.json()
+    assert field in payload, payload
+    return payload[field]
 
 
 def _read_excerpt(client):
@@ -214,3 +218,34 @@ def test_offline_project_restores_excerpt_task_and_completed_step_after_process_
         assert output == saved_output
 
     assert RunHistory().get(RUN_ID)["status"] == "interrupted"
+
+def test_built_in_community_comparison_runs_offline(tmp_path, monkeypatch):
+    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("PAPERS_DB", str(tmp_path / "papers.db"))
+    monkeypatch.setenv("C8_SCHEDULER_ENABLED", "0")
+    monkeypatch.setattr(proactive_scheduler, "_SCHEDULER_ENABLED", False)
+    workflow = "clawsgo_compare_communities"
+    endpoint = f"/api/skills/run/{workflow}"
+    with _app_client(tmp_path, "community-comparison") as client:
+        skills = _json(client.get("/api/assets/clawsgo-skills"), "skills")
+        entry = next((skill for skill in skills if skill["name"] == workflow), None)
+        assert entry is not None, skills
+        assert entry["available"] is True, entry
+
+        info = client.get(f"/api/skills/info/{workflow}")
+        assert info.status_code == 200, info.text
+        assert info.json()["required_params"] == []
+
+        request = {"seed": 42}
+        result = _json(client.post(endpoint, json=request), "result")
+        assert _json(client.post(endpoint, json=request), "result") == result
+
+    rows = result["tables"][0]["rows"]
+    assert [row[0] for row in rows] == ["Louvain", "Leiden"]
+    for _algorithm, count, modularity, sizes in rows:
+        communities = [int(size) for size in sizes.split(" / ")]
+        assert len(communities) == count
+        assert sum(communities) == 34
+        assert 0 < modularity < 1
+    assert any(f"Leiden 由 {backend} 计算" in result["summary"]
+               for backend in ("NetworkX", "graspologic-native"))

@@ -7,6 +7,7 @@ import re
 import sqlite3
 from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 
 from core.directions import ARXIV_CATEGORY_WHITELIST, validate_body
@@ -14,6 +15,7 @@ from core.paths import data_path
 from core.pull_state import current_db_path, same_db
 from db import connect
 from mcp_server.state import connect_state
+from reading import literature_expand as literature
 from reading.evidence import _NUMBERS, extract_numbers, number_key, workflow_caller
 from reading.matrix import has_model_environment, open_papers_db
 from reading.literature_expand import Library, _same_paper, ingest_candidates, refresh_ingested
@@ -248,6 +250,33 @@ def discovery_caller(enabled, caller, state, client_factory, run_id, actor):
     return workflow_caller(enabled, caller, state, client_factory, run_id, actor)
 
 
+class DiscoveryCancelledError(RuntimeError):
+    """科研发现任务已取消。"""
+
+
+def check_cancelled(cancel_event):
+    if cancel_event is not None and cancel_event.is_set():
+        raise DiscoveryCancelledError()
+
+
+def cancellable_search(cancel_event, http_get, arxiv_runner):
+    """在每个公开检索请求之前检查取消信号。"""
+    if cancel_event is None:
+        return http_get, arxiv_runner
+
+    def wrap(request):
+        def send(*args, **kwargs):
+            check_cancelled(cancel_event)
+            return request(*args, **kwargs)
+        return send
+
+    return (
+        wrap(http_get or literature._http_get),
+        wrap(arxiv_runner or partial(literature.arxiv_search.run, timeout=8, retries=0,
+                                     auto_zh=False, auto_zh_llm=False)),
+    )
+
+
 def add_db_flags(parser):
     parser.add_argument("--papers-db", type=Path, default=Path(current_db_path()))
     parser.add_argument("--state-db", type=Path, default=data_path("assistant_state.db"))
@@ -367,3 +396,19 @@ def evidence_payload(papers, *, body_limit=2):
     return [{**citation(paper), "abstract": (paper.get("abstract") or "")[:1800], "year": paper.get("year"),
              "relation": paper.get("relation"), "body_excerpts": paper.get("body_excerpts", [])[:body_limit]}
             for paper in papers]
+
+
+def project_papers(conn, project_id, warnings):
+    """读取课题在架论文，并保留本机库身份及读取范围。"""
+    from app.backend.project_papers import PaperShelfStore
+
+    shelf = PaperShelfStore().list(project_id)
+    keys = [item["paper_id"] for item in shelf["items"] if item["state"] == "active"]
+    try:
+        by_id = {paper["paper_id"]: paper for paper in Library(conn).get_many(keys)}
+    except sqlite3.Error:
+        warnings.append("课题文献架：无法读取本机论文。")
+        return []
+    if len(by_id) < len(keys):
+        warnings.append(f"课题文献架：{len(keys) - len(by_id)} 篇在架论文未能从本机库读取。")
+    return [dict(by_id[key], sources=["project_shelf", *by_id[key]["sources"]]) for key in keys if key in by_id]
