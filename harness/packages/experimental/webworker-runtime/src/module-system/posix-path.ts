@@ -66,13 +66,19 @@ export function resolve(...segments: string[]): string {
   return normalize(path.startsWith(SEP) ? path : `${SEP}${path}`)
 }
 
+function withoutTrailingSeparators(path: string): string {
+  let end = path.length
+  while (end > 0 && path.charAt(end - 1) === SEP) end--
+  return path.slice(0, end)
+}
+
 /**
  * Directory part of a path, after normalization (see the module note).
  * @param path - Path to inspect.
  * @returns Parent path; `/` for root children and `.` for bare names.
  */
 export function dirname(path: string): string {
-  const normalized = normalize(path).replace(/\/+$/, '')
+  const normalized = withoutTrailingSeparators(normalize(path))
   const index = normalized.lastIndexOf(SEP)
   if (index < 0) return '.'
   if (index === 0) return SEP
@@ -86,7 +92,7 @@ export function dirname(path: string): string {
  * @returns Final segment.
  */
 export function basename(path: string, suffix?: string): string {
-  const normalized = normalize(path).replace(/\/+$/, '')
+  const normalized = withoutTrailingSeparators(normalize(path))
   const name = normalized.slice(normalized.lastIndexOf(SEP) + 1)
   if (suffix !== undefined && suffix !== name && name.endsWith(suffix)) return name.slice(0, -suffix.length)
   return name
@@ -166,5 +172,7 @@ export function pathToFileUrl(path: string): string {
 export function fileUrlToPath(url: string | URL): string {
   const text = typeof url === 'string' ? url : url.href
   if (!text.startsWith('file://')) throw new Error(`webworker vfs: not a file URL: ${text}`)
-  return decodeURIComponent(text.slice('file://'.length).replace(/[?#].*$/, '')) || SEP
+  const path = text.slice('file://'.length)
+  const suffix = path.search(/[?#]/u)
+  return decodeURIComponent(suffix < 0 ? path : path.slice(0, suffix)) || SEP
 }

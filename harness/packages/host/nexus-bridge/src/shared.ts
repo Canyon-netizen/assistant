@@ -65,6 +65,7 @@ export interface NexusBackendSupervisorStatus {
 }
 
 export interface NexusBackendHealth {
+  /** Whether the local service answered the Nexus identity probe. */
   readonly reachable: boolean
   readonly url: string
   readonly summary?: string | undefined
@@ -72,6 +73,7 @@ export interface NexusBackendHealth {
   readonly chunksCount?: number | undefined
   readonly fulltextCount?: number | undefined
   readonly modelSummary?: string | undefined
+  /** Failure of the identity probe or the detailed health diagnostics. */
   readonly error?: string | undefined
   readonly supervisor?: NexusBackendSupervisorStatus | undefined
 }
@@ -130,6 +132,15 @@ export interface NexusPaperItem {
   readonly added_at?: string
 }
 
+/** Coverage classifications returned by the paper library. */
+export type NexusPaperBodyGrade = 'body' | 'abstract_only' | 'none'
+
+/** Counts calculated by the backend for the current library search. */
+export interface NexusPaperFacets {
+  readonly body_grade?: Readonly<Partial<Record<NexusPaperBodyGrade, number>>>
+  readonly added?: Readonly<Record<string, number>>
+}
+
 export interface NexusPapersResponse {
   readonly status: string
   readonly degraded?: boolean
@@ -137,6 +148,7 @@ export interface NexusPapersResponse {
   readonly papers: readonly NexusPaperItem[]
   readonly count?: number
   readonly total?: number
+  readonly facets?: NexusPaperFacets
 }
 
 export interface NexusPaperStatsResponse {

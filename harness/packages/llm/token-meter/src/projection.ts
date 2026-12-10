@@ -17,17 +17,16 @@ export interface TokenUsageProjection {
   outputTokens: number
   cacheReadTokens: number
   cacheWriteTokens: number
+  /** Older cumulative-only samples were omitted from these totals. */
+  incomplete?: true
 }
 
 /**
  * Approximate context occupancy for a status display.
  *
- * The fields, when present, are deliberately NOT one atomic request
- * observation: each is a last-wins record of a different moment. Switching
- * models can therefore pair a fresh capacity with the previous route's
- * pressure until the next request reports usage. This is an intentional trade
- * — the value is a user-facing reference, not a billing or gating input. See
- * the token-meter README for the full rationale.
+ * Adapters can report context and effective capacity together. For adapters
+ * with static capacity, the latest route and usage records supply the fields
+ * independently. This value is a user-facing reference.
  */
 export interface ContextPressureProjection {
   /**
@@ -45,7 +44,7 @@ export interface ContextPressureProjection {
    * of its own. Absent until a provider reports usage.
    */
   projectedTokens?: number
-  /** Newest recorded route capacity; absent when no adapter advertised one. */
+  /** Effective provider capacity when reported, or the advertised route capacity. */
   contextWindow?: number
 }
 

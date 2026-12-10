@@ -224,7 +224,6 @@ class CliLlmAdapter extends LlmAdapter {
         name: meta?.displayName ?? model,
         ...(meta?.description === undefined ? {} : { description: meta.description }),
         ...(meta?.inputModalities === undefined ? {} : { inputModalities: meta.inputModalities }),
-        context: { contextWindow: 272_000 },
         reasoning: {
           efforts,
           ...(defaultId === undefined ? {} : { defaultEffort: brandString<ReasoningEffortId>(defaultId) }),

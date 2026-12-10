@@ -109,12 +109,15 @@ function mount(
 describe('WelcomeNotice', () => {
   it('uses the exact owner copy in both GUI locales', () => {
     expect(WELCOME_NOTICE_COPY.en).toEqual({
-      title: 'Preview Notice',
-      body: 'DeepSeek Harness 0.2 is still in preview, and many areas need continued improvement and refinement. We welcome feedback and suggestions from all developers and users. The new desktop app now targets a broad range of users, while developer-related advanced features can be enabled in the settings. DeepSeek Harness’s product features and plugin APIs are expected to continue rapid iteration and evolution, and will gradually stabilize over time.\n\nWe look forward to exploring the limits of intelligence together with users and developers around the world, building on open-source, reusable, and composable infrastructure. We welcome everyone to bring their ideas to life with DeepSeek Harness and participate in the community to enrich the plugin ecosystem.',
+      title: 'Welcome to Nexus Research Workspace',
+      body: 'Nexus Research Workspace natively connects your local CLI subscriptions (Codex CLI / MiniMax Code CLI), custom API Key / OpenAI-compatible endpoints, and DeepSeek official account sign-in.\n\nIf Codex CLI or MiniMax CLI is already signed in on this machine, you can start chatting and calling the 17 Nexus MCP research tools immediately without entering an API key; or configure any API provider in Settings → Models.',
       continueLabel: 'Continue',
     })
-    expect(en.welcomeBody).toBe(WELCOME_NOTICE_COPY.en.body)
-    expect(zh.welcomeBody).toBe(WELCOME_NOTICE_COPY.zh.body)
+    expect(WELCOME_NOTICE_COPY.zh).toEqual({
+      title: '欢迎使用 Nexus 科研工作台',
+      body: 'Nexus 科研工作台原生支持三种模型接入方式：本机 CLI 订阅（Codex CLI / MiniMax Code CLI）、任意 API Key / 兼容接口，以及 DeepSeek 官网账号登录。\n\n若本机已登录 Codex CLI 或 MiniMax CLI，无需填写 API Key 即可直接对话并调用 17 项科研 MCP 工具；你也可以随时在「设置 → 模型」添加或切换任意 API 提供商。',
+      continueLabel: '继续',
+    })
   })
 
   it('renders one blocking modal action and focuses the title', async () => {

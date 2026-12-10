@@ -89,6 +89,12 @@ describe('codex app-server adapter', () => {
       import readline from 'node:readline'
       const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
       const send = (obj) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...obj }) + '\\n')
+      const usage = (inputTokens, cachedInputTokens, cacheWriteInputTokens, outputTokens, reasoningOutputTokens) =>
+        ({ inputTokens, cachedInputTokens, cacheWriteInputTokens, outputTokens, reasoningOutputTokens, totalTokens: inputTokens + outputTokens })
+      const reportUsage = (total, last, threadId = 'thr-1') => send({
+        method: 'thread/tokenUsage/updated',
+        params: { threadId, turnId: 'turn-1', tokenUsage: { total, last, modelContextWindow: 475000 } },
+      })
       let seenEffort = null
       rl.on('line', (line) => {
         if (!line.trim()) return
@@ -132,11 +138,19 @@ describe('codex app-server adapter', () => {
           seenEffort = msg.params?.effort ?? null
           send({ id: msg.id, result: { turn: { id: 'turn-1' } } })
           send({ method: 'item/reasoning/summaryTextDelta', params: { delta: 'Thinking...' } })
+          const first = usage(120, 20, 10, 15, 5)
+          reportUsage(first, first)
           send({ id: 77, method: 'item/tool/call', params: { callId: 'call-dir', tool: 'dsh_mcp__nexus_research__directions_get', arguments: {} } })
         } else if (msg.id === 77 && msg.result) {
+          const first = usage(120, 20, 10, 15, 5)
+          reportUsage(first, first)
+          send({ id: 78, method: 'item/tool/call', params: { callId: 'call-follow-up', tool: 'dsh_mcp__nexus_research__directions_get', arguments: {} } })
+        } else if (msg.id === 78 && msg.result) {
           const textItem = msg.result.contentItems?.[0]?.text ?? ''
           send({ method: 'item/agentMessage/delta', params: { delta: 'Effort=' + seenEffort + ' Tool=' + textItem } })
-          send({ method: 'thread/tokenUsage/updated', params: { tokenUsage: { total: { inputTokens: 120, cachedInputTokens: 20, outputTokens: 15, reasoningOutputTokens: 5, totalTokens: 135 } } } })
+          reportUsage(usage(250, 75, 30, 28, 11), usage(130, 55, 20, 13, 6))
+          reportUsage(usage(420, 165, 35, 45, 20), usage(170, 90, 5, 17, 9))
+          reportUsage(usage(800, 0, 0, 70, 0), usage(800, 0, 0, 70, 0), 'different-thread')
           send({ method: 'turn/completed', params: { turn: { id: 'turn-1', status: 'completed' } } })
         }
       })
@@ -172,6 +186,14 @@ describe('codex app-server adapter', () => {
       block: { type: 'tool-call', name: 'mcp__nexus_research__directions_get' },
     })
     expect(step1Chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'tool-calls' } })
+    expect(step1Chunks.find(c => c.type === 'usage')).toEqual({
+      type: 'usage',
+      usage: {
+        inputTokens: 90, outputTokens: 15, totalTokens: 135,
+        cacheReadTokens: 20, cacheWriteTokens: 10, reasoningTokens: 5,
+        context: { inputTokens: 120, totalTokens: 135, contextWindow: 475_000 },
+      },
+    })
 
     const toolResult = createToolResultMessage({
       callId: brandString<ToolCallId>('call-dir'),
@@ -188,9 +210,33 @@ describe('codex app-server adapter', () => {
       step2Chunks.push(chunk)
     }
 
-    const textChunk = step2Chunks.find(c => c.type === 'text-delta')
+    expect(step2Chunks.some(c => c.type === 'usage')).toBe(false)
+    expect(step2Chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'tool-calls' } })
+    const followUpResult = createToolResultMessage({
+      callId: brandString<ToolCallId>('call-follow-up'),
+      content: [{ type: 'text', text: 'dirs-ok' }],
+      isError: false,
+    })
+    const step3Chunks: StreamChunk[] = []
+    for await (const chunk of sessions.streamTurn(fakeCodex, {
+      provider: 'codex-cli',
+      model: 'gpt-6.2-sol',
+      messages: [userMsg, followUpResult],
+    }, 5000)) {
+      step3Chunks.push(chunk)
+    }
+
+    const textChunk = step3Chunks.find(c => c.type === 'text-delta')
     expect(textChunk).toMatchObject({ type: 'text-delta', text: 'Effort=max Tool=dirs-ok' })
-    expect(step2Chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'stop' } })
+    expect(step3Chunks.find(c => c.type === 'usage')).toEqual({
+      type: 'usage',
+      usage: {
+        inputTokens: 130, outputTokens: 30, totalTokens: 330,
+        cacheReadTokens: 145, cacheWriteTokens: 25, reasoningTokens: 15,
+        context: { inputTokens: 170, totalTokens: 187, contextWindow: 475_000 },
+      },
+    })
+    expect(step3Chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'stop' } })
     sessions.disposeAll()
   })
 })

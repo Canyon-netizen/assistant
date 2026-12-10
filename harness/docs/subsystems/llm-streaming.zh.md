@@ -343,6 +343,8 @@ interface AppIdentity {
 
 逐调用 token 记账。各计数**互不重叠**：`inputTokens` 只包含未缓存输入；缓存输入单独报告，计费输入是三者之和。若提供方把缓存命中折入单一提示词总数（如 DeepSeek 的 `prompt_tokens`），适配器会再将其扣除。可选的 `totalTokens` 是精确的提示词与输出聚合计数，由适配器保留提供方原值或从权威聚合计数重建；不可用或不一致时省略。`reasoningTokens` 存在时只是信息性细节，已经包含在 `outputTokens` 中；汇总时不得重复相加。
 
+当适配器汇总多个底层请求时，`context` 单独记录最近一次请求。值为 `null` 表示缺少该次观测。
+
 ```ts type-equiv
 /**
  * Token accounting for one model call (cache fields are optional).
@@ -366,6 +368,19 @@ interface TokenUsage {
   cacheReadTokens?: number
   cacheWriteTokens?: number
   reasoningTokens?: number
+  /**
+   * Context observed in the latest underlying model request. Adapters that
+   * account for multiple requests in one usage sample supply this independently
+   * of their accounting counters, or null when that observation is unavailable.
+   */
+  context?: {
+    /** Prompt tokens including cache reads and writes. */
+    inputTokens: number
+    /** Prompt and response tokens of the same request. */
+    totalTokens: number
+    /** Effective context capacity reported by the provider. */
+    contextWindow?: number
+  } | null
 }
 ```
 

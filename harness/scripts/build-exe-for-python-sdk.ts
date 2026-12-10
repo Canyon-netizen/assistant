@@ -11,7 +11,7 @@ import { build as bundle } from 'tsdown'
 import { spawn } from 'node:child_process'
 import { pnpmInvocation, verifyStagedDependencies } from './executable-packaging.ts'
 import { existsSync, statSync } from 'node:fs'
-import { chmod, copyFile, cp, glob, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, cp, glob, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 import { pathToFileURL } from 'node:url'
@@ -390,9 +390,10 @@ class SingleExeBuild {
       console.log(`build-exe-for-python-sdk: [dry-run] patch ${manifestPath} with ${JSON.stringify(patch)}`)
       return
     }
-    if (!existsSync(manifestPath)) {
-      throw new Error(`build-exe-for-python-sdk: ${manifestPath} missing — pnpm deploy did not produce a staged package.`)
-    }
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8').catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      throw new Error(`build-exe-for-python-sdk: ${manifestPath} missing — pnpm deploy did not produce a staged package.`, { cause: error })
+    })) as Record<string, unknown>
     if (!existsSync(join(this.staging, ENTRY_BIN))) {
       throw new Error(`build-exe-for-python-sdk: staged bootstrap ${join(this.staging, ENTRY_BIN)} is missing.`)
     }
@@ -414,8 +415,14 @@ class SingleExeBuild {
     } finally {
       for (const entry of Object.values(entries)) await rm(entry, { force: true })
     }
-    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as Record<string, unknown>
-    await writeFile(manifestPath, `${JSON.stringify({ ...manifest, ...patch }, null, 2)}\n`)
+    const manifestStaging = await mkdtemp(join(this.staging, '.pkg-manifest-'))
+    try {
+      const temporary = join(manifestStaging, 'package.json')
+      await writeFile(temporary, `${JSON.stringify({ ...manifest, ...patch }, null, 2)}\n`, { flag: 'wx' })
+      await rename(temporary, manifestPath)
+    } finally {
+      await rm(manifestStaging, { recursive: true, force: true })
+    }
     await this.run('resource helper imports', process.execPath, ['--input-type=module', '--eval',
       ['primary-runtime.mjs', 'office-sidecar.mjs'].map(file => `await import(${JSON.stringify(pathToFileURL(join(this.staging, file)).href)})`).join('\n')])
     console.log(`build-exe-for-python-sdk: injected pkg config into ${manifestPath}`)

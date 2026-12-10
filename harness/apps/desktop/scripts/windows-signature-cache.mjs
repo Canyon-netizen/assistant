@@ -1,7 +1,8 @@
 /** Cache complete signed files; corrupt entries stop the caller before hardware access. */
 import { createHash, randomUUID } from 'node:crypto'
-import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, mkdtemp, readdir, realpath, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve, toNamespacedPath } from 'node:path'
+import { readWindowsRegularFile } from './windows-regular-file.mjs'
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
 
@@ -15,9 +16,7 @@ export async function signatureCacheIdentity(files) {
 }
 
 async function regularFile(path) {
-  const stat = await lstat(path)
-  if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`signature cache: expected regular file: ${path}`)
-  return readFile(path)
+  return readWindowsRegularFile(path, `signature cache: expected regular file: ${path}`)
 }
 
 async function directory(path) {

@@ -251,7 +251,7 @@ function fileLabel(ref: FileAttachmentRef): string {
 }
 
 function labelName(name: string | undefined): string {
-  const normalized = name?.replace(/\s+/gu, ' ').replace(/\]/gu, '\\]').trim() ?? ''
+  const normalized = name?.replace(/\s+/gu, ' ').replaceAll('\\', '\\\\').replaceAll(']', '\\]').trim() ?? ''
   return normalized === '' ? 'attachment' : normalized
 }
 
@@ -266,7 +266,11 @@ function jsonArguments(argumentsText: string): string {
 }
 
 function fenced(text: string, language = '', trimTrailing = true): string {
-  const content = trimTrailing ? text.replace(/\n+$/u, '') : text
+  let end = text.length
+  if (trimTrailing) {
+    while (end > 0 && text[end - 1] === '\n') end--
+  }
+  const content = text.slice(0, end)
   let longest = 0
   for (const match of content.matchAll(/`+/gu)) longest = Math.max(longest, match[0].length)
   const fence = '`'.repeat(Math.max(3, longest + 1))

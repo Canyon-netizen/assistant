@@ -1,8 +1,10 @@
 /** Desktop profile initialization and native recovery. */
 
 import {
-  existsSync,
+  constants,
+  fstatSync,
   fsyncSync,
+  ftruncateSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -14,6 +16,7 @@ import {
   writeSync,
 } from 'node:fs'
 import { join } from 'node:path'
+import { withFileLock } from '@deepseek-ai/dsh-atomic-write'
 import {
   DESKTOP_HOST_PACKAGE,
   desktopCorePackageOverrides,
@@ -50,10 +53,84 @@ function workspaceFile(overrides: Readonly<Record<string, string>> = {}): string
 
 function migrateProfileSettings(projectDir: string): void {
   const path = join(projectDir, 'pnpm-workspace.yaml')
-  if (!existsSync(path)) return
   const legacy = `packages:\n  - .\n\n${WORKSPACE_SETTINGS}strictDepBuilds: true\nallowBuilds:\n  node-pty: true\n  koffi: true\n  fs-ext: true\n  "${CORE_BUILD_PACKAGE}": true\n  '@google/genai': false\n  protobufjs: false\n  node-addon-require-builtin: false\n`
-  if (readFileSync(path, 'utf8').replaceAll('\r\n', '\n') === legacy) {
-    writeFileSync(path, workspaceFile())
+  let descriptor: number
+  try {
+    descriptor = openSync(path, constants.O_RDWR | profileOpenFlags)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ELOOP') return
+    // User-owned settings may be read-only. Only generated legacy settings require a write.
+    if ((code === 'EACCES' || code === 'EPERM') && !profileSettingsMatch(path, legacy)) return
+    throw error
+  }
+  try {
+    if (!matchesProfileSettings(path, descriptor, legacy)) return
+    const bytes = Buffer.from(workspaceFile())
+    for (let offset = 0; offset < bytes.length;) {
+      const count = writeSync(descriptor, bytes, offset, bytes.length - offset, offset)
+      if (count === 0) throw new Error('desktop project: could not replace workspace settings')
+      offset += count
+    }
+    ftruncateSync(descriptor, bytes.length)
+  } finally {
+    closeSync(descriptor)
+  }
+}
+
+const profileOpenFlags = constants.O_NOFOLLOW | constants.O_NONBLOCK
+
+function profileSettingsMatch(path: string, expected: string): boolean {
+  const descriptor = openSync(path, constants.O_RDONLY | profileOpenFlags)
+  try {
+    return matchesProfileSettings(path, descriptor, expected)
+  } finally {
+    closeSync(descriptor)
+  }
+}
+
+function matchesProfileSettings(path: string, descriptor: number, expected: string): boolean {
+  return matchesRegularEntry(path, descriptor) && readFileSync(descriptor, 'utf8').replaceAll('\r\n', '\n') === expected
+}
+
+function matchesRegularEntry(path: string, descriptor: number): boolean {
+  const info = fstatSync(descriptor, { bigint: true })
+  const entry = lstatSync(path, { bigint: true, throwIfNoEntry: false })
+  return info.isFile() && entry?.isFile() === true && info.dev === entry.dev && info.ino === entry.ino
+}
+
+function acquireProfileLock(path: string): number {
+  return openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600)
+}
+
+function replaceExitedProfileLock(path: string): number {
+  let existing: number
+  try {
+    existing = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return acquireProfileLock(path)
+    if (code === 'ELOOP' || code === 'EISDIR') throw new Error('desktop project: profile lock is not a regular file', { cause: error })
+    throw error
+  }
+  try {
+    if (!matchesRegularEntry(path, existing)) throw new Error('desktop project: profile lock is not a regular file')
+    const owner = Number.parseInt(readFileSync(existing, 'utf8').trim(), 10)
+    let active = !Number.isSafeInteger(owner) || owner <= 0
+    if (!active) {
+      try {
+        process.kill(owner, 0)
+        active = true
+      } catch (error) {
+        active = (error as NodeJS.ErrnoException).code !== 'ESRCH'
+      }
+    }
+    if (active) throw new Error('desktop project: another profile operation is active')
+    if (!matchesRegularEntry(path, existing)) throw new Error('desktop project: profile lock changed during recovery')
+    unlinkSync(path)
+    return acquireProfileLock(path)
+  } finally {
+    closeSync(existing)
   }
 }
 
@@ -95,37 +172,23 @@ export class DesktopProjectManager {
     const lockPath = join(realpathSync(this.paths.profile), 'lock')
     let descriptor: number
     try {
-      descriptor = openSync(lockPath, 'wx', 0o600)
+      descriptor = acquireProfileLock(lockPath)
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-        const lock = lstatSync(lockPath)
-        if (lock.isSymbolicLink() || !lock.isFile()) {
-          throw new Error('desktop project: profile lock is not a regular file')
-        }
-        const owner = Number.parseInt(readFileSync(lockPath, 'utf8').trim(), 10)
-        let active = !Number.isSafeInteger(owner) || owner <= 0
-        if (!active) {
-          try {
-            process.kill(owner, 0)
-            active = true
-          } catch (signalError) {
-            active = (signalError as NodeJS.ErrnoException).code !== 'ESRCH'
-          }
-        }
-        if (active) throw new Error('desktop project: another profile operation is active')
-        unlinkSync(lockPath)
-        descriptor = openSync(lockPath, 'wx', 0o600)
-      } else {
-        throw error
-      }
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      // Serialize stale-lock recovery while retaining the existing lock path for all profile writers.
+      descriptor = await withFileLock(`${lockPath}.recovery`, () => Promise.resolve(replaceExitedProfileLock(lockPath)))
     }
     try {
       writeSync(descriptor, `${String(process.pid)}\n`)
       fsyncSync(descriptor)
       return await operation()
     } finally {
-      closeSync(descriptor)
-      unlinkSync(lockPath)
+      try {
+        if (!matchesRegularEntry(lockPath, descriptor)) throw new Error('desktop project: profile lock changed before release')
+        unlinkSync(lockPath)
+      } finally {
+        closeSync(descriptor)
+      }
     }
   }
 }

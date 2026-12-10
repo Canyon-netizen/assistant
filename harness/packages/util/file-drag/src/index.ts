@@ -48,7 +48,10 @@ export interface DesktopFileDrag {
  */
 export function resolveDragFileName(request: DragFileName): string {
   const { name = 'file', mediaType, outputExtension } = request
-  let clean = name.replace(/[<>:"/\\|?*\x00-\x1f]/gu, '_').replace(/^[. ]+|[. ]+$/gu, '') || 'file'
+  const sanitized = name.replace(/[<>:"/\\|?*\x00-\x1f]/gu, '_').replace(/^[. ]+/u, '')
+  let nameEnd = sanitized.length
+  while (nameEnd > 0 && '. '.includes(sanitized.charAt(nameEnd - 1))) nameEnd--
+  let clean = sanitized.slice(0, nameEnd) || 'file'
   const dot = clean.lastIndexOf('.')
   const suffix = dot < 0 ? '' : clean.slice(dot + 1)
   const declared = mediaType.replace(/;.*$/su, '').trim().toLowerCase()

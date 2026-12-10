@@ -1,6 +1,23 @@
 /** Single-shell, bounded persistence for already-projected operation diagnostics. */
-import { mkdir, open, rename, stat, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { lstat, mkdir, open, rename, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
+
+const openSegmentFlags = constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK
+
+async function writeFirstSegmentLine(path: string, line: string, signal: AbortSignal): Promise<void> {
+  await using segment = await open(path, 'ax', 0o600)
+  await segment.writeFile(line, { signal })
+}
+
+async function verifySegment(path: string, handle: FileHandle): Promise<number> {
+  const info = await handle.stat({ bigint: true })
+  const entry = await lstat(path, { bigint: true })
+  if (!info.isFile() || !entry.isFile() || info.dev !== entry.dev || info.ino !== entry.ino) {
+    throw new Error('Operation journal segment is not a regular file')
+  }
+  return Number(info.size)
+}
 
 /** Budgets include serialized JSON and its line delimiter. */
 export interface OperationJournalLimits {
@@ -131,23 +148,7 @@ export class OperationJournal {
       for (let line = this.queue[0]; line !== undefined; line = this.queue[0]) {
         this.abort.signal.throwIfAborted()
         const bytes = Buffer.byteLength(line)
-        let size = 0
-        try {
-          size = (await stat(current)).size
-        }
-        catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-        }
-        this.abort.signal.throwIfAborted()
-        if (size > this.limits.segmentBytes) {
-          // An oversized pre-existing segment is not copied into the bounded retained history.
-          await writeFile(current, '', { mode: 0o600 })
-          this.repairedSegments++
-        } else if (size + bytes > this.limits.segmentBytes) {
-          await rename(current, previous)
-        }
-        this.abort.signal.throwIfAborted()
-        await writeFile(current, line, { flag: 'a', mode: 0o600, signal: this.abort.signal })
+        await this.appendLine(current, previous, line, bytes)
         this.queue.shift()
         this.queuedBytes -= bytes
       }
@@ -160,12 +161,34 @@ export class OperationJournal {
     }
   }
 
+  private async appendLine(current: string, previous: string, line: string, bytes: number): Promise<void> {
+    const signal = this.abort.signal
+    const appendFlags = openSegmentFlags | constants.O_APPEND | constants.O_CREAT
+    {
+      await using handle = await open(current, appendFlags, 0o600)
+      const size = await verifySegment(current, handle)
+      signal.throwIfAborted()
+      if (size > this.limits.segmentBytes) {
+        await handle.truncate(0)
+        this.repairedSegments++
+      } else if (size + bytes > this.limits.segmentBytes) {
+        await rename(current, previous)
+        signal.throwIfAborted()
+        await writeFirstSegmentLine(current, line, signal)
+        return
+      }
+      signal.throwIfAborted()
+      await handle.writeFile(line, { signal })
+    }
+  }
+
   private async prepareSegments(current: string, previous: string): Promise<void> {
     try {
-      const size = (await stat(previous)).size
+      await using handle = await open(previous, openSegmentFlags)
+      const size = await verifySegment(previous, handle)
       this.abort.signal.throwIfAborted()
       if (size > this.limits.segmentBytes) {
-        await writeFile(previous, '', { mode: 0o600 })
+        await handle.truncate(0)
         this.repairedSegments++
       }
     } catch (error) {
@@ -173,13 +196,9 @@ export class OperationJournal {
     }
     this.abort.signal.throwIfAborted()
     {
-      await using handle = await open(current, 'r+').catch((error: unknown) => {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-        this.abort.signal.throwIfAborted()
-        return open(current, 'wx+', 0o600)
-      })
+      await using handle = await open(current, openSegmentFlags | constants.O_CREAT, 0o600)
       this.abort.signal.throwIfAborted()
-      const size = (await handle.stat()).size
+      const size = await verifySegment(current, handle)
       this.abort.signal.throwIfAborted()
       if (size > this.limits.segmentBytes) {
         await handle.truncate(0)

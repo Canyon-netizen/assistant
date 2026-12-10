@@ -32,6 +32,7 @@ import {
   type NexusMcpStatus,
   type NexusMeetingDecksResponse,
   type NexusPaperAlertsResponse,
+  type NexusPaperBodyGrade,
   type NexusPaperDigestResponse,
   type NexusPaperItem,
   type NexusPapersResponse,
@@ -95,9 +96,13 @@ export async function readJson<T>(response: Response): Promise<T> {
   return parsed as T
 }
 
-export async function fetchBridgeStatus(fetcher: Fetcher = fetch): Promise<NexusBridgeStatus> {
-  const res = await fetcher(NEXUS_STATUS_ROUTE, { headers: { accept: 'application/json' } })
-  return readJson<NexusBridgeStatus>(res)
+export async function fetchBridgeStatus(fetcher: Fetcher = fetch, signal?: AbortSignal): Promise<NexusBridgeStatus> {
+  const res = await fetcher(NEXUS_STATUS_ROUTE, { headers: { accept: 'application/json' }, signal: signal ?? null })
+  const status = await readJson<NexusBridgeStatus>(res)
+  if (typeof status?.backend?.reachable !== 'boolean' || typeof status.mcp?.state !== 'string') {
+    throw new NexusApiError(res.status, 'invalid-bridge-status', 'Invalid research bridge status')
+  }
+  return status
 }
 
 /** Restart the owned backend, or report the state of the configured port. */
@@ -106,16 +111,33 @@ export async function restartResearchBackend(fetcher: Fetcher = fetch): Promise<
   return readJson<NexusBackendSupervisorStatus>(res)
 }
 
+/** Article selection sent to the library list API. */
+export interface PaperListFilters {
+  readonly bodyGrade?: NexusPaperBodyGrade | undefined
+  readonly added?: string | undefined
+}
+
+/**
+ * Search the local paper library and obtain counts for the available filters.
+ * @param fetcher The workbench request client.
+ * @param query The user's keyword query.
+ * @param limit The maximum number of papers to return.
+ * @param filters Exact body grade and backend-local intake day.
+ * @returns The matching papers and available filter counts.
+ */
 export async function fetchPapers(
   fetcher: Fetcher = fetch,
   query = '',
   limit = 20,
+  filters: PaperListFilters = {},
 ): Promise<NexusPapersResponse> {
   const text = query.trim()
   async function fetchScope(scope?: 'metadata'): Promise<NexusPapersResponse> {
     const params = new URLSearchParams({ limit: String(limit) })
     if (text) params.set('q', text)
     if (scope) params.set('scope', scope)
+    if (filters.bodyGrade) params.set('body_grade', filters.bodyGrade)
+    if (filters.added) params.set('added', filters.added)
     const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/papers?${params.toString()}`, {
       headers: { accept: 'application/json' },
     })
@@ -139,7 +161,8 @@ export async function fetchPapers(
   if (degraded && matched.size === 0) {
     throw new NexusApiError(503, 'paper-search-incomplete', 'Local paper search could not finish')
   }
-  return { status: 'ok', degraded, papers: [...matched.values()], count: matched.size }
+  const facets = results[1].status === 'fulfilled' ? results[1].value.facets : undefined
+  return { status: 'ok', degraded, papers: [...matched.values()], count: matched.size, ...(facets ? { facets } : {}) }
 }
 
 export async function fetchPaperStats(fetcher: Fetcher = fetch): Promise<NexusPaperStatsResponse> {

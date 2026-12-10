@@ -155,7 +155,13 @@ function requireGlobalPort(channel: TunnelPort | undefined): TunnelPort {
 
 async function readImage(image: Uint8Array | string): Promise<Uint8Array> {
   if (typeof image !== 'string') return await inflateImage(image, 'the image bytes given to createWorkerHost')
-  const response = await fetch(image)
+  const origin = globalThis.location?.origin
+  const url = new URL(image, globalThis.location?.href)
+  const sameOriginHttp = url.protocol === 'http:' && url.origin === origin
+  if ((url.protocol !== 'https:' && !sameOriginHttp) || url.username || url.password) {
+    throw new Error('webworker host: expected HTTPS or a same-origin HTTP image URL')
+  }
+  const response = await fetch(url, { credentials: 'same-origin', referrerPolicy: 'no-referrer' })
   if (!response.ok) throw new Error(`webworker host: image fetch failed with ${String(response.status)} for ${image}`)
   if (response.body === null) throw new Error(`webworker host: image response for ${image} carried no body`)
   // Inflated off the response stream: the archive is built while the rest of the
@@ -481,7 +487,10 @@ export async function startWorkerHost(options: WorkerHostOptions): Promise<void>
     if (typeof scope.addEventListener !== 'function') {
       throw new Error('webworker host: no message source; pass options.channel outside a dedicated worker')
     }
-    scope.addEventListener('message', (event: MessageEvent) => { host.handleMessage(event.data) })
+    scope.addEventListener('message', (event: MessageEvent) => {
+      if (event.origin !== '') return
+      host.handleMessage(event.data)
+    })
   }
   await host.start()
 }

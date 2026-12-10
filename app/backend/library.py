@@ -5049,8 +5049,7 @@ def _fulltext_from_chunks(conn, paper_id: str, section: Optional[str] = None,
     try:
         trow = conn.execute("SELECT title FROM papers WHERE id = ? LIMIT 1",
                             (paper_id,)).fetchone()
-        doc_title = (trow["title"] if (trow is not None and "title" in trow.keys())
-                     else "") or ""
+        doc_title = (trow[0] if trow is not None else "") or ""
     except sqlite3.Error:
         doc_title = ""
 
@@ -5140,6 +5139,22 @@ def get_fulltext(paper_id: str, section: Optional[str] = None) -> Any:
             "status": "error", "error": d.reason})
 
     try:
+        return read_fulltext(conn, paper_id, section)
+    finally:
+        conn.close()
+
+
+def public_fulltext(full, paper_id: str) -> dict:
+    """Expose the same reading text and source label without local file paths."""
+    if not isinstance(full, dict) or full.get('status') != 'ok':
+        return {'status': 'unavailable', 'paper_id': paper_id, 'text': '', 'sections': []}
+    return {key: full[key] for key in ('status', 'paper_id', 'text', 'source', 'sections',
+                                      'section', 'section_missing', 'truncated') if key in full}
+
+
+def read_fulltext(conn, paper_id: str, section: Optional[str] = None) -> Any:
+    """Read full text with the caller's chosen library connection."""
+    try:
         tables = _tables(conn)
         if "papers" not in tables:
             return JSONResponse(status_code=404, content={
@@ -5148,8 +5163,10 @@ def get_fulltext(paper_id: str, section: Optional[str] = None) -> Any:
         if "meta_json" not in cols:
             return JSONResponse(status_code=404, content={
                 "status": "error", "error": "这篇论文没有全文"})
-        row = conn.execute("SELECT p.id, p.title, p.meta_json FROM papers p "
-                           "WHERE p.id = ? LIMIT 1", (paper_id,)).fetchone()
+        cursor = conn.cursor()
+        cursor.row_factory = sqlite3.Row
+        row = cursor.execute("SELECT p.id, p.title, p.meta_json FROM papers p "
+                             "WHERE p.id = ? LIMIT 1", (paper_id,)).fetchone()
         if row is None:
             return JSONResponse(status_code=404, content={
                 "status": "error", "error": "论文不存在"})
@@ -5255,8 +5272,6 @@ def get_fulltext(paper_id: str, section: Optional[str] = None) -> Any:
     except Exception as e:
         return JSONResponse(status_code=404, content={
             "status": "error", "error": "读取全文失败：%s" % type(e).__name__})
-    finally:
-        conn.close()
 
 
 def delete_paper(paper_id: str) -> Any:

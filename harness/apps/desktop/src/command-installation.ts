@@ -3,7 +3,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
-import { access, link, lstat, mkdir, readFile, readlink, rename, stat, symlink, unlink } from 'node:fs/promises'
+import { access, link, lstat, mkdir, open, readlink, rename, stat, symlink, unlink } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
@@ -73,14 +73,28 @@ async function readEntry(path: string): Promise<Entry> {
 
 async function readReceipt(options: FileCommandInstallation): Promise<Receipt | undefined> {
   const path = receiptPath(options)
-  let info
-  try { info = await lstat(path) } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+  let file
+  try {
+    file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return undefined
+    if (code === 'ELOOP') throw new CommandInstallationError('EOWNERSHIP', 'Invalid command ownership record.')
     throw error
   }
+  await using handle = file
+  const info = await handle.stat()
   if (!info.isFile() || info.size > 8192) throw new CommandInstallationError('EOWNERSHIP', 'Invalid command ownership record.')
+  const bytes = Buffer.alloc(info.size + 1)
+  let size = 0
+  while (size < bytes.length) {
+    const read = await handle.read(bytes, size, bytes.length - size, null)
+    if (read.bytesRead === 0) break
+    size += read.bytesRead
+  }
+  if (size !== info.size) throw new CommandInstallationError('EOWNERSHIP', 'Invalid command ownership record.')
   let value: unknown
-  try { value = JSON.parse(await readFile(path, 'utf8')) } catch (error) {
+  try { value = JSON.parse(bytes.subarray(0, size).toString('utf8')) } catch (error) {
     if (!(error instanceof SyntaxError)) throw error
     throw new CommandInstallationError('EOWNERSHIP', 'Invalid command ownership record.')
   }

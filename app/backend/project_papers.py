@@ -193,6 +193,20 @@ class PaperShelfStore:
             conn.commit()
             yield conn
 
+    def reading_member(self, conn, pid, key, *, write=False):
+        """Require an exact local paper ID on this shelf."""
+        identifier(pid)
+        paper_id(key)
+        project = self.projects.read(conn, pid)
+        row = conn.execute(
+            'SELECT * FROM project_papers WHERE project_id=? AND paper_id=?', (pid, key),
+        ).fetchone()
+        if row is None or _row(row)['state'] != 'active':
+            raise KeyError('该论文不在当前课题文献架上')
+        if write and project['status'] != 'active':
+            raise ProjectConflict('请先恢复归档课题，再保存精读笔记')
+        return project
+
     @staticmethod
     def _receipt(conn, rid, pid, digest=None):
         row = conn.execute('SELECT * FROM project_paper_receipts WHERE request_id=?', (rid,)).fetchone()

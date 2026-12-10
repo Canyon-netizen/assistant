@@ -17,7 +17,9 @@ const ALLOWED_GET_EXACT = new Set([
   '/papers/compare-matrix',
   '/paper-reading/fulltext',
   '/paper-reading/pdf-page',
+  '/paper-reading/project-note-version',
   '/paper-reading/notes',
+  '/paper-reading/project-notes',
   '/proposals/presets',
   '/proposals/history',
   '/proactive/paper-alerts',
@@ -87,6 +89,7 @@ const ALLOWED_POST_EXACT = new Set([
   '/github-issues/preview',
   '/github-issues/confirm',
   '/paper-reading/notes',
+  '/paper-reading/project-notes',
   '/paper-reading/notes/generate',
   '/paper-reading/claims/check',
   '/proposals/generate',
@@ -177,12 +180,18 @@ const SAFE_RESEARCH_TASK_PATH = /^\/proactive\/task-reminders\/[a-f0-9]{32}$/
 const SAFE_TODO_REC_ACTION_PATH = /^\/daily-todos\/recommendations\/([A-Za-z0-9_.:-]{1,128})\/(accept|dismiss)$/
 const SAFE_SCHEDULED_ID_PATH = /^\/scheduled-tasks\/([A-Za-z0-9_.:-]{1,128})$/
 const SAFE_SCHEDULED_RUN_PATH = /^\/scheduled-tasks\/([A-Za-z0-9_.:-]{1,128})\/run$/
+const SAFE_PROJECT_EVIDENCE_EXPORTS_PATH = /^\/research-projects\/[a-f0-9]{32}\/evidence-exports$/
+const SAFE_PROJECT_EVIDENCE_PREVIEW_PATH = /^\/research-projects\/[a-f0-9]{32}\/evidence-exports\/preview$/
+const SAFE_PROJECT_EVIDENCE_MEETING_TEMPLATE_PATH = /^\/research-projects\/[a-f0-9]{32}\/evidence-exports\/[a-f0-9]{32}\/meeting-template$/
+const SAFE_PROJECT_EVIDENCE_DOWNLOAD_PATH = /^\/research-projects\/[a-f0-9]{32}\/evidence-exports\/[a-f0-9]{32}\/(meeting|writing|progress)$/
 const SAFE_PROJECT_ID_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})$/
 const SAFE_PROJECT_SHELF_READ_PATH = /^\/research-projects\/[A-Za-z0-9_-]{1,64}\/papers(?:\/(?:search|excerpts))?$/
 const SAFE_PROJECT_SHELF_WRITE_PATH = /^\/research-projects\/[A-Za-z0-9_-]{1,64}\/papers\/changes$/
 const SAFE_PLAN_LIST_PATH = /^\/research-projects\/[a-f0-9]{32}\/plans$/
 const SAFE_PLAN_PATH = /^\/research-projects\/[a-f0-9]{32}\/plans\/[a-f0-9]{32}$/
 const SAFE_PLAN_ACTION_PATH = /^\/research-projects\/[a-f0-9]{32}\/plans\/[a-f0-9]{32}\/(approve|stop)$/
+const SAFE_PLAN_EXPERIMENT_PATH = /^\/research-projects\/[a-f0-9]{32}\/plans\/[a-f0-9]{32}\/experiment$/
+const SAFE_PLAN_EXPERIMENT_RUNS_PATH = /^\/research-projects\/[a-f0-9]{32}\/plans\/[a-f0-9]{32}\/experiment\/runs$/
 const SAFE_PLAN_OUTCOME_PATH = /^\/research-projects\/[a-f0-9]{32}\/plans\/[a-f0-9]{32}\/outcome$/
 const SAFE_PLAN_TASK_PATH = /^\/research-projects\/[a-f0-9]{32}\/plans\/[a-f0-9]{32}\/tasks\/[a-f0-9]{32}$/
 const SAFE_PROJECT_SUBMISSION_CHECKS_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})\/submission-checks$/
@@ -287,6 +296,10 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_PROJECT_ID_PATH.test(normalized) ||
     SAFE_PLAN_LIST_PATH.test(normalized) ||
     SAFE_PLAN_PATH.test(normalized) ||
+    SAFE_PLAN_EXPERIMENT_PATH.test(normalized) ||
+    SAFE_PLAN_EXPERIMENT_RUNS_PATH.test(normalized) ||
+    SAFE_PROJECT_EVIDENCE_EXPORTS_PATH.test(normalized) ||
+    SAFE_PROJECT_EVIDENCE_DOWNLOAD_PATH.test(normalized) ||
     SAFE_PROJECT_SUBMISSION_CHECKS_PATH.test(normalized) ||
     SAFE_PROJECT_SHELF_READ_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTALS_PATH.test(normalized) ||
@@ -304,6 +317,8 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_TOPIC_HANDOFF_PATH.test(normalized) ||
     SAFE_PLAN_LIST_PATH.test(normalized) ||
     SAFE_PLAN_ACTION_PATH.test(normalized) ||
+    SAFE_PLAN_EXPERIMENT_PATH.test(normalized) ||
+    SAFE_PLAN_EXPERIMENT_RUNS_PATH.test(normalized) ||
     SAFE_MODEL_DOWNLOAD_CANCEL_PATH.test(normalized) ||
     SAFE_MANUSCRIPT_ACTION_PATH.test(normalized) ||
     SAFE_PAPER_DIGEST_PATH.test(normalized) ||
@@ -314,6 +329,9 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_IM_CONNECTOR_CTRL_PATH.test(normalized) ||
     SAFE_TODO_REC_ACTION_PATH.test(normalized) ||
     SAFE_SCHEDULED_RUN_PATH.test(normalized) ||
+    SAFE_PROJECT_EVIDENCE_EXPORTS_PATH.test(normalized) ||
+    SAFE_PROJECT_EVIDENCE_PREVIEW_PATH.test(normalized) ||
+    SAFE_PROJECT_EVIDENCE_MEETING_TEMPLATE_PATH.test(normalized) ||
     SAFE_PROJECT_SUBMISSION_CHECKS_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTALS_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTAL_CREATE_TASK_PATH.test(normalized) ||
@@ -340,6 +358,7 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_PROJECT_ID_PATH.test(normalized) ||
     SAFE_PLAN_PATH.test(normalized) ||
     SAFE_PLAN_TASK_PATH.test(normalized) ||
+    SAFE_PLAN_EXPERIMENT_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTAL_ITEM_PATH.test(normalized) ||
     SAFE_RESEARCH_TASK_PATH.test(normalized) ||
     SAFE_SCHEDULED_ID_PATH.test(normalized) ||

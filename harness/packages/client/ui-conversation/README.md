@@ -84,7 +84,7 @@ The composer uses a minimum 16px draft font on coarse-pointer devices to avoid f
 
 The composer measures its expanded control groups after size, content, visibility, or font-loading changes. If they cannot share a line, the row sets `--dsh-composer-model-text-display: none` and `--dsh-composer-model-icon-display: block` for the model seat; their defaults are `block` and `none`. The model seat is measured at its content width, capped at 360px, rather than at a share of the row, so a long name stays visible in the measurement. Wrapping remains available if even the icon cannot fit.
 
-The context meter follows the [statistics-control radius](../../../docs/ui-radius.md#radius-scale).
+The context meter follows the [statistics-control radius](../../../docs/ui-radius.md#radius-scale). Its popover labels the system, tool, and message rows as local estimates. The headline uses the available provider context and window.
 
 An empty, idle ordinary Session composer offers a play action after `RATE_LIMIT`, `SERVER`, `TIMEOUT`, `TRANSPORT`, `EMPTY_RESPONSE`, `STREAM_CLOSED`, or `INVALID_TOOL_ARGUMENTS` ends its latest turn. The failed turn must include admitted ordinary user input and a settled failed model attempt. Clicking submits `content: []` through the existing Session prompt API; drafts and attachments keep the Send action. A new balanced turn uses committed history and records an empty `user/message` with `source.kind: 'retry'`. Refusal or transport failure leaves the draft empty and reports the error through the ordinary submission lifecycle.
 

@@ -27,3 +27,11 @@
 - button "1 轮 1 步 · {{throughput}} tok/s": 1 轮 1 步{{throughput}} tok/s
 - button "8.2K tok · 缓存命中 16%": 8.2K tok缓存命中 16%
 - button "上下文已用 1%": 1%
+- dialog "上下文已用":
+  - text: 上下文已用 1% ~8.2K / 1M 本地构成估算
+  - term: 系统提示词
+  - definition: ~1.7K
+  - term: 工具定义
+  - definition: ~10.7K
+  - term: 对话消息
+  - definition: ~{{conversationTokens}}

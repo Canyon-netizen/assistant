@@ -24,8 +24,18 @@ function projectToken() {
  */
 export async function api(path, options = {}) {
   const { allow404 = false, ...requestOptions } = options
-  const response = await fetch(`${process.env.GITHUB_API_URL ?? 'https://api.github.com'}${path}`, {
+  const base = new URL(process.env.GITHUB_API_URL ?? 'https://api.github.com')
+  if (base.protocol !== 'https:' || base.username || base.password || base.search || base.hash) {
+    throw new Error('GitHub API requires an HTTPS endpoint without embedded credentials')
+  }
+  if (!base.pathname.endsWith('/')) base.pathname += '/'
+  const url = new URL(path.startsWith('/') ? path.slice(1) : path, base)
+  if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname)) {
+    throw new Error('GitHub API request is outside the configured endpoint')
+  }
+  const response = await fetch(url.href, {
     ...requestOptions,
+    redirect: 'error',
     headers: {
       Accept: 'application/vnd.github+json',
       Authorization: `Bearer ${token()}`,

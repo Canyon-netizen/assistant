@@ -6,11 +6,24 @@ const endpoint = `${NEXUS_API_PREFIX_ROUTE}/paper-reading`
 export const readingFields = ['tldr', 'motivation', 'method', 'result', 'conclusion'] as const
 export type NoteKind = 'four-part' | 'deep-dive'
 
+export type ReadingSource =
+  | { readonly kind: 'indexed'; readonly section: string | null; readonly sha256: string }
+  | { readonly kind: 'abstract'; readonly sha256: string }
+  | { readonly kind: 'pdf'; readonly page: number; readonly sha256: string }
+
 export interface ReadingNote {
   readonly kind: NoteKind
   readonly created_at: string
   readonly content: string
   readonly content_json?: Readonly<Record<string, unknown>> | null
+  readonly version?: number
+  readonly source?: ReadingSource | null
+}
+
+export interface ReadingNotesView {
+  readonly notes: readonly ReadingNote[]
+  readonly status: 'ok' | 'unavailable'
+  readonly read_only?: boolean
 }
 
 export interface FulltextView {
@@ -18,6 +31,9 @@ export interface FulltextView {
   readonly text: string
   readonly sections: readonly string[]
   readonly source?: 'dpr_txt' | 'chunks'
+  readonly abstract?: string
+  readonly abstract_ref?: ReadingSource
+  readonly text_ref?: ReadingSource
   readonly section_missing?: boolean
   readonly truncated?: boolean
 }
@@ -25,7 +41,7 @@ export interface FulltextView {
 export type PdfView =
   | { readonly status: 'unavailable'; readonly reason: string }
   | { readonly status: 'ok'; readonly page: number; readonly pages: number; readonly total_pages: number
-    readonly text: string; readonly truncated: boolean }
+    readonly text: string; readonly truncated: boolean; readonly source_sha256?: string }
 
 export interface ClaimResult {
   readonly location: 'located' | 'ambiguous' | 'unavailable' | 'not_found'
@@ -48,18 +64,39 @@ async function post<T>(fetcher: Fetcher, path: string, body: object): Promise<T>
   }))
 }
 
-export function loadReadingFulltext(fetcher: Fetcher, paperId: string, section: string) {
-  return get<FulltextView>(fetcher, 'fulltext', section ? { paper_id: paperId, section } : { paper_id: paperId })
+function paperParams(paperId: string, projectId?: string): Record<string, string> {
+  return projectId === undefined ? { paper_id: paperId } : { paper_id: paperId, project_id: projectId }
 }
 
-export function loadReadingPdf(fetcher: Fetcher, paperId: string, page: number) {
-  return get<PdfView>(fetcher, 'pdf-page', { paper_id: paperId, page: String(page) })
+export function loadReadingFulltext(fetcher: Fetcher, paperId: string, section: string, projectId?: string) {
+  const params = paperParams(paperId, projectId)
+  if (section) params.section = section
+  return get<FulltextView>(fetcher, 'fulltext', params)
 }
 
-export function loadReadingNotes(fetcher: Fetcher, paperId: string) {
-  return get<{ readonly notes: readonly ReadingNote[]; readonly status: 'ok' | 'unavailable' }>(
-    fetcher, 'notes', { paper_id: paperId },
-  )
+export function loadReadingPdf(fetcher: Fetcher, paperId: string, page: number, projectId?: string) {
+  return get<PdfView>(fetcher, 'pdf-page', { ...paperParams(paperId, projectId), page: String(page) })
+}
+
+export function loadReadingNotes(fetcher: Fetcher, paperId: string, projectId?: string) {
+  return get<ReadingNotesView>(fetcher, projectId === undefined ? 'notes' : 'project-notes',
+    paperParams(paperId, projectId))
+}
+
+export function loadProjectReadingVersion(
+  fetcher: Fetcher, paperId: string, projectId: string, kind: NoteKind, version: number,
+) {
+  return get<ReadingNote>(fetcher, 'project-note-version', {
+    ...paperParams(paperId, projectId), kind, version: String(version),
+  })
+}
+
+export function saveProjectReadingNote(
+  fetcher: Fetcher, paperId: string, projectId: string,
+  note: { readonly kind: NoteKind; readonly content: string; readonly base_version: number | null
+    readonly source: ReadingSource | null },
+) {
+  return post<ReadingNote>(fetcher, 'project-notes', { ...paperParams(paperId, projectId), ...note })
 }
 
 export function saveReadingNote(fetcher: Fetcher, paperId: string, kind: NoteKind, content: string, version: string | null) {
@@ -68,15 +105,14 @@ export function saveReadingNote(fetcher: Fetcher, paperId: string, kind: NoteKin
   })
 }
 
-export function generateReadingNote(fetcher: Fetcher, paperId: string) {
-  return post<{ readonly content: Readonly<Record<string, unknown>>; readonly source: 'abstract' | 'fulltext' }>(
-    fetcher, 'notes/generate', { paper_id: paperId },
-  )
+export function generateReadingNote(fetcher: Fetcher, paperId: string, projectId?: string) {
+  return post<{ readonly content: Readonly<Record<string, unknown>>; readonly source: 'abstract' | 'fulltext'
+    readonly source_ref?: ReadingSource | null }>(fetcher, 'notes/generate', paperParams(paperId, projectId))
 }
 
 export function checkReadingClaim(fetcher: Fetcher, paperId: string, request: {
   readonly claim: string; readonly quotation: string; readonly review_support: boolean
   readonly page?: number; readonly section?: string
-}) {
-  return post<ClaimResult>(fetcher, 'claims/check', { paper_id: paperId, ...request })
+}, projectId?: string) {
+  return post<ClaimResult>(fetcher, 'claims/check', { ...paperParams(paperId, projectId), ...request })
 }

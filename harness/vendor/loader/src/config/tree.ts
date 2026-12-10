@@ -131,8 +131,10 @@ export abstract class EntryTree {
    */
   ensureId(options: Partial<EntryOptions>) {
     if (!options.id) {
+      const random = new Uint32Array(1)
       do {
-        options.id = Math.random().toString(16).slice(2, 10)
+        globalThis.crypto.getRandomValues(random)
+        options.id = (random[0] ?? 0).toString(16).padStart(8, '0')
       } while (this.store[options.id])
     }
     return options.id!

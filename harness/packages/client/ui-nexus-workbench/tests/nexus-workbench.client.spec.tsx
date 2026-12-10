@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apply, inject, NEXUS_WORKBENCH_PANEL_ID } from '../src/client/index.ts'
 import { CliModelsFooter } from '../src/client/CliModelsFooter.tsx'
 import { NexusWorkbenchPage } from '../src/client/NexusWorkbenchPage.tsx'
+import css from '../src/client/NexusWorkbenchPage.module.css'
 import { normalizeEscapedMarkdownParens } from '../src/client/WorkbenchMarkdown.tsx'
 import { en, zh } from '../src/client/locales.ts'
 import type { ProjectPlan } from '../src/client/project-plan-api.ts'
@@ -64,6 +65,95 @@ describe('ui-nexus-workbench plugin', () => {
     openTab(view, '手稿与组会', 'research')
     await view.findByText('暂无手稿记录。填写上方表单即可新建手稿。')
     expect(view.getByRole('button', { name: '新建手稿' })).toBeTruthy()
+  })
+
+  it('uses the same coverage labels for badges and filters and combines them with local intake days', async () => {
+    const papers = [
+      { id: 'p-body', title: 'Evaluation with indexed text', body_grade: 'body', added: '2026-12-09' },
+      { id: 'p-abstract', title: 'Evaluation abstract', body_grade: 'abstract_only', added: '2026-12-08' },
+      { id: 'p-none', title: 'Evaluation without text', body_grade: 'none', added: '2026-12-09' },
+      { id: 'p-other', title: 'Another topic', body_grade: 'body', added: '2026-12-08' },
+    ]
+    const searches: URLSearchParams[] = []
+    let libraryUnavailable = false
+    const fetcher = vi.fn(async (input: string | URL) => {
+      const url = new URL(String(input), 'http://127.0.0.1')
+      if (url.pathname === '/nexus/status') return jsonResponse({
+        backend: { reachable: true, url: 'http://127.0.0.1:7860' },
+        mcp: { serverName: 'nexus_research', state: 'unavailable', toolsCount: 0, toolNames: [] },
+      })
+      if (url.pathname === '/nexus/papers/zh-cache') return jsonResponse({ translations: {} })
+      if (url.pathname !== '/nexus/api/papers') return jsonResponse({})
+      const params = url.searchParams
+      searches.push(params)
+      if (libraryUnavailable) return jsonResponse({ detail: 'Library unavailable' }, 503)
+      const query = params.get('q') ?? ''
+      const grade = params.get('body_grade')
+      const day = params.get('added')
+      const matching = papers.filter(paper => paper.title.includes(query))
+      const byGrade = matching.filter(paper => !grade || paper.body_grade === grade)
+      const byDay = matching.filter(paper => !day || paper.added === day)
+      const added: Record<string, number> = {}
+      for (const paper of byGrade) added[paper.added] = (added[paper.added] ?? 0) + 1
+      return jsonResponse({
+        papers: byGrade.filter(paper => !day || paper.added === day).map(paper => ({
+          ...paper, abstract: '同一份固定数据用于验证当前论文筛选的准确性。',
+        })),
+        facets: {
+          body_grade: Object.fromEntries(['body', 'abstract_only', 'none'].map(value => [
+            value, byDay.filter(paper => paper.body_grade === value).length,
+          ])),
+          added,
+        },
+      })
+    })
+
+    const view = render(<NexusWorkbenchPage fetcher={fetcher} t={t as never} onStartChat={vi.fn()} />)
+    openTab(view, '文献库')
+    const grades = await view.findByRole('combobox', { name: '正文档' })
+    const dates = view.getByRole('combobox', { name: '入库日期' })
+    expect(within(grades).getAllByRole('option').map(option => option.textContent))
+      .toEqual(['全部正文档', '已索引正文 (2)', '只有摘要 (1)', '无正文 (1)'])
+    expect(within(dates).getAllByRole('option').map(option => option.textContent))
+      .toEqual(['全部日期', '2026-12-09 (2)', '2026-12-08 (2)'])
+    expect(view.getAllByText('已索引正文', { exact: true })).toHaveLength(2)
+    expect(view.getByText('无正文', { exact: true })).toBeTruthy()
+    const abstractCard = view.getByRole('heading', { name: 'Evaluation abstract' }).closest('article')
+    if (!abstractCard) throw new Error('Expected a paper card')
+    expect(within(abstractCard).getByText('只有摘要', { exact: true }).className.split(' ')).toContain(css.pillWarn)
+
+    fireEvent.change(view.getByRole('searchbox'), { target: { value: 'Evaluation' } })
+    fireEvent.click(view.getByRole('button', { name: t('papers.searchButton') }))
+    await waitFor(() => expect(view.queryByRole('heading', { name: 'Another topic' })).toBeNull())
+
+    fireEvent.change(dates, { target: { value: '2026-12-09' } })
+    await view.findByRole('heading', { name: 'Evaluation without text' })
+    expect(view.queryByRole('heading', { name: 'Evaluation abstract' })).toBeNull()
+    expect(searches.at(-1)?.get('added')).toBe('2026-12-09')
+
+    fireEvent.change(grades, { target: { value: 'abstract_only' } })
+    await view.findByText(t('papers.empty'))
+    expect((dates as HTMLSelectElement).value).toBe('2026-12-09')
+    fireEvent.change(dates, { target: { value: '2026-12-08' } })
+    await view.findByRole('heading', { name: 'Evaluation abstract' })
+    expect(view.queryByRole('heading', { name: 'Evaluation with indexed text' })).toBeNull()
+    const combined = searches.at(-1)
+    expect(combined?.get('body_grade')).toBe('abstract_only')
+    expect(combined?.get('added')).toBe('2026-12-08')
+    expect(combined?.get('q')).toBe('Evaluation')
+
+    fireEvent.click(view.getByRole('button', { name: '清除筛选' }))
+    await view.findByRole('heading', { name: 'Evaluation without text' })
+    expect(searches.at(-1)?.get('q')).toBe('Evaluation')
+    expect(searches.at(-1)?.has('body_grade')).toBe(false)
+    expect(searches.at(-1)?.has('added')).toBe(false)
+
+    libraryUnavailable = true
+    fireEvent.change(grades, { target: { value: 'body' } })
+    await view.findByText(t('papers.loadFailed'))
+    expect(within(grades).getByRole('option', { name: '已索引正文' })).toBeTruthy()
+    expect(view.queryByRole('combobox', { name: '入库日期' })).toBeNull()
+    expect(view.getByRole('button', { name: '清除筛选' })).toBeTruthy()
   })
 
   it('keeps the host Loader entry inert and declares required services', () => {

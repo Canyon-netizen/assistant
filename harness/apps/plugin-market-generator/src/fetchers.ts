@@ -50,7 +50,8 @@ export function cacheKey(value: string): string {
  * @returns the parsed document.
  */
 export async function npmPackument(registry: string, name: string, limits: FetchLimits): Promise<Packument> {
-  const response = await fetch(new URL(name.replace('/', '%2f'), registry), { signal: AbortSignal.timeout(limits.timeoutMs) })
+  const encodedName = encodeURIComponent(name).replace(/^%40/u, '@').replaceAll('%2F', '%2f')
+  const response = await fetch(new URL(encodedName, registry), { signal: AbortSignal.timeout(limits.timeoutMs) })
   if (!response.ok) throw new Error(`${name}: registry answered HTTP ${response.status}`)
   return await response.json() as Packument
 }

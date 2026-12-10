@@ -17,15 +17,16 @@ export function totalsFromProjections(
   if (stats === undefined || usage === undefined) return null
   const context = usage.uncachedInputTokens + usage.cacheReadTokens + usage.cacheWriteTokens
   const active = stats.steps === 0 ? null : stats.llmMs + stats.toolMs
+  const completeUsage = stats.steps > 0 && usage.incomplete !== true
   return {
     turnCount: stats.turns,
     stepCount: stats.steps,
-    context: stats.steps === 0 ? null : context,
-    output: stats.steps === 0 ? null : usage.outputTokens,
-    cacheHit: context > 0 ? Math.min(1, usage.cacheReadTokens / context) : null,
-    cacheRead: stats.steps === 0 ? null : usage.cacheReadTokens,
-    cacheWrite: stats.steps === 0 ? null : usage.cacheWriteTokens,
-    cacheContext: stats.steps === 0 ? null : context,
+    context: completeUsage ? context : null,
+    output: completeUsage ? usage.outputTokens : null,
+    cacheHit: completeUsage && context > 0 ? Math.min(1, usage.cacheReadTokens / context) : null,
+    cacheRead: completeUsage ? usage.cacheReadTokens : null,
+    cacheWrite: completeUsage ? usage.cacheWriteTokens : null,
+    cacheContext: completeUsage ? context : null,
     ttft: stats.ttftSteps === 0 ? null : stats.ttftMs,
     ttftPending: 0,
     model: stats.steps === 0 ? null : stats.llmMs,

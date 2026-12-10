@@ -11,6 +11,7 @@ import type {
   NexusPaperAlertItem,
   NexusPaperDigestResponse,
   NexusPaperItem,
+  NexusPapersResponse,
   NexusPaperStatsResponse,
   NexusPaperSubscriptionItem,
   NexusPaperZhCacheResponse,
@@ -37,8 +38,10 @@ import {
   startArxivPull,
   translatePapersToZh,
   type Fetcher,
+  type PaperListFilters,
 } from './api.ts'
 import { BackendSupervisorCard } from './BackendSupervisorCard.tsx'
+import { PaperBodyGradeBadge, PaperLibraryFilters } from './PaperLibraryFilters.tsx'
 import { PaperProjectCollector } from './PaperProjectCollector.tsx'
 import { SupportPanel } from './SupportPanel.tsx'
 import type { PlanTarget } from './project-plan-api.ts'
@@ -75,6 +78,8 @@ const TAB_GROUPS = [
 type WorkbenchTabGroup = typeof TAB_GROUPS[number]
 type WorkbenchTab = typeof PRIMARY_TABS[number] | WorkbenchTabGroup['tabs'][number]
 type PapersSubView = 'library' | 'alerts' | 'subscriptions'
+
+const BACKEND_STATUS_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 16_000] as const
 
 type ProjectNavigation = { readonly version: number } & (
   | { readonly kind: 'plan'; readonly target: PlanTarget }
@@ -134,12 +139,17 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, manuscriptDra
   const [shelfChanges, setShelfChanges] = useState<Readonly<Record<string, number>>>({})
   const [supportOpen, setSupportOpen] = useState(false)
   const [bridgeStatus, setBridgeStatus] = useState<NexusBridgeStatus | null>(null)
-  const [statusLoading, setStatusLoading] = useState(false)
+  const [statusLoading, setStatusLoading] = useState(true)
   const [statusFailed, setStatusFailed] = useState(false)
+  const statusRequest = useRef<AbortController | undefined>(undefined)
+  const statusRetryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const backendReachable = bridgeStatus?.backend.reachable
 
   // Papers state
   const [papersSub, setPapersSub] = useState<PapersSubView>('library')
   const [paperQuery, setPaperQuery] = useState('')
+  const [paperFilters, setPaperFilters] = useState<PaperListFilters>({})
+  const [paperFacets, setPaperFacets] = useState<NexusPapersResponse['facets']>()
   const [arxivImport, setArxivImport] = useState('')
   const [papers, setPapers] = useState<readonly NexusPaperItem[]>([])
   const [paperStats, setPaperStats] = useState<NexusPaperStatsResponse | null>(null)
@@ -150,6 +160,9 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, manuscriptDra
   const [alertsLoading, setAlertsLoading] = useState(false)
   const [alertsFailed, setAlertsFailed] = useState(false)
   const paperRequestId = useRef(0)
+  const lastPaperQuery = useRef('')
+  const lastPaperFilters = useRef<PaperListFilters>({})
+  const retryPapersAfterRecovery = useRef(false)
   const [expandedPaperId, setExpandedPaperId] = useState<string | null>(null)
   const [paperDetailsById, setPaperDetailsById] = useState<Readonly<Record<string, PaperDetailState>>>({})
   const [zhById, setZhById] = useState<Readonly<Record<string, NexusPaperZhTranslation>>>({})
@@ -177,16 +190,31 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, manuscriptDra
   // MCP reconnect state
   const [reconnecting, setReconnecting] = useState(false)
 
-  const refreshStatus = useCallback(async () => {
+  const refreshStatus = useCallback(async function refresh(attempt = 0): Promise<void> {
+    clearTimeout(statusRetryTimer.current)
+    statusRequest.current?.abort()
+    const request = new AbortController()
+    statusRequest.current = request
     setStatusLoading(true)
-    setStatusFailed(false)
+
+    let retry = true
     try {
-      const next = await fetchBridgeStatus(fetcher)
+      const next = await fetchBridgeStatus(fetcher, request.signal)
+      if (request.signal.aborted) return
       setBridgeStatus(next)
+      setStatusFailed(false)
+      retry = !next.backend.reachable
     } catch {
-      setStatusFailed(true)
+      if (!request.signal.aborted) setStatusFailed(true)
     } finally {
-      setStatusLoading(false)
+      if (!request.signal.aborted) {
+        statusRequest.current = undefined
+        setStatusLoading(false)
+        const delay = BACKEND_STATUS_RETRY_DELAYS_MS[attempt]
+        if (retry && delay !== undefined) {
+          statusRetryTimer.current = setTimeout(() => { void refresh(attempt + 1) }, delay)
+        }
+      }
     }
   }, [fetcher])
 
@@ -212,8 +240,10 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, manuscriptDra
     }
   }, [fetcher])
 
-  const loadPapers = useCallback(async (queryText: string) => {
+  const loadPapers = useCallback(async (queryText: string, filters: PaperListFilters = {}) => {
     const requestId = ++paperRequestId.current
+    lastPaperQuery.current = queryText
+    lastPaperFilters.current = filters
     setPapersLoading(true)
     setPapersFailed(false)
     setPapersDegraded(false)
@@ -222,10 +252,11 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, manuscriptDra
       if (requestId === paperRequestId.current) setPaperStats(stats)
     }).catch(() => undefined)
     try {
-      const listRes = await fetchPapers(fetcher, queryText, 24)
+      const listRes = await fetchPapers(fetcher, queryText, 24, filters)
       if (requestId !== paperRequestId.current) return
       const loadedPapers = listRes.papers ?? []
       setPapers(loadedPapers)
+      setPaperFacets(listRes.facets)
       setPapersDegraded(Boolean(listRes.degraded))
       setPapersLoading(false)
 
@@ -241,6 +272,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, manuscriptDra
     } catch {
       if (requestId === paperRequestId.current) {
         setPapers([])
+        setPaperFacets(undefined)
         setPapersFailed(true)
       }
     } finally {
@@ -286,6 +318,10 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, manuscriptDra
 
   useEffect(() => {
     void refreshStatus()
+    return () => {
+      clearTimeout(statusRetryTimer.current)
+      statusRequest.current?.abort()
+    }
   }, [refreshStatus])
 
   useEffect(() => {
@@ -293,6 +329,16 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, manuscriptDra
     loadedLibrary.current = fetcher
     void loadPapers('')
   }, [tab, papersSub, fetcher, loadPapers])
+
+  useEffect(() => {
+    if (statusFailed) return
+    if (backendReachable === false) {
+      retryPapersAfterRecovery.current = true
+    } else if (backendReachable === true && retryPapersAfterRecovery.current && !papersLoading) {
+      retryPapersAfterRecovery.current = false
+      if (papersFailed) void loadPapers(lastPaperQuery.current, lastPaperFilters.current)
+    }
+  }, [backendReachable, loadPapers, papersFailed, papersLoading, statusFailed])
 
   useEffect(() => {
     if (tab === 'papers' && papersSub === 'alerts' && alerts.length === 0) {
@@ -324,7 +370,12 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, manuscriptDra
 
   const handlePaperSearch = (e: FormEvent): void => {
     e.preventDefault()
-    void loadPapers(paperQuery)
+    void loadPapers(paperQuery, paperFilters)
+  }
+
+  const applyPaperFilters = (filters: PaperListFilters): void => {
+    setPaperFilters(filters)
+    void loadPapers(paperQuery, filters)
   }
 
   const handleArxivImport = (e: FormEvent): void => {
@@ -437,7 +488,14 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, manuscriptDra
     if (page.current) page.current.scrollTop = 0
   }
 
-  const backendReachable = bridgeStatus?.backend.reachable ?? false
+  const backendStatusLabel = statusFailed
+    ? 'status.backendUnknown'
+    : backendReachable === undefined
+      ? 'status.backendChecking'
+      : backendReachable ? 'status.backendOnline' : 'status.backendOffline'
+  const backendPill = backendStatusLabel === 'status.backendOnline'
+    ? css.pillOk
+    : backendStatusLabel === 'status.backendOffline' ? css.pillOff : css.pillWarn
   const mcpState = bridgeStatus?.mcp.state ?? 'unavailable'
   const mcpLabel = mcpState === 'connected'
     ? t('status.mcpConnected', { count: String(bridgeStatus?.mcp.toolsCount ?? 0) })
@@ -483,21 +541,23 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, manuscriptDra
         </div>
 
         <div className={css.statusStrip}>
-          <span className={clsx(css.pill, backendReachable ? css.pillOk : css.pillOff)}>
-            {backendReachable ? t('status.backendOnline') : t('status.backendOffline')}
+          <span className={clsx(css.pill, backendPill)} role="status">
+            {t(backendStatusLabel)}
           </span>
-          <span
-            className={clsx(
-              css.pill,
-              mcpState === 'connected'
-                ? css.pillOk
-                : (mcpState === 'connecting' || mcpState === 'reconnecting')
-                  ? css.pillWarn
-                  : css.pillOff,
-            )}
-          >
-            {mcpLabel}
-          </span>
+          {bridgeStatus && !statusFailed && (
+            <span
+              className={clsx(
+                css.pill,
+                mcpState === 'connected'
+                  ? css.pillOk
+                  : (mcpState === 'connecting' || mcpState === 'reconnecting')
+                    ? css.pillWarn
+                    : css.pillOff,
+              )}
+            >
+              {mcpLabel}
+            </span>
+          )}
           {paperStats && (
             <span className={css.meta}>
               {t('papers.stats', {
@@ -509,8 +569,8 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, manuscriptDra
           )}
         </div>
 
-        {bridgeStatus !== null && !backendReachable && (
-          <div className={css.banner} role="status">
+        {backendStatusLabel === 'status.backendOffline' && (
+          <div className={css.banner}>
             <span className={css.bannerTitle}>{t('offline.title')}</span>
             <span className={css.bannerBody}>{t('offline.desc')}</span>
           </div>
@@ -632,6 +692,9 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, manuscriptDra
               )}
             </div>
 
+            {papersSub === 'library' && (
+              <PaperLibraryFilters filters={paperFilters} facets={paperFacets} onChange={applyPaperFilters} t={t} />
+            )}
             {papersSub === 'library' && papersLoading && <p role="status">{t('papers.loading')}</p>}
             {papersSub === 'library' && papersFailed && <p role="alert">{t('papers.loadFailed')}</p>}
             {papersSub === 'library' && papersDegraded && <p role="status">{t('papers.partialResults')}</p>}
@@ -692,6 +755,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, manuscriptDra
                             {paper.year ? ` · ${String(paper.year)}` : ''}
                             {paper.authors?.length ? ` · ${paper.authors.slice(0, 3).join(', ')}` : ''}
                           </div>
+                          <PaperBodyGradeBadge value={paper.body_grade} t={t} />
                         </div>
                         <div className={css.cardActions}>
                           <button

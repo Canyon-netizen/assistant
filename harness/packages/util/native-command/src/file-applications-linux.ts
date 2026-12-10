@@ -45,7 +45,7 @@ export async function linuxFileApplications(
   const ids = [...new Set([...(preferred === undefined ? [] : [preferred]), ...result.stdout.split(/\r?\n/)
     .filter(line => /^\s+.*\.desktop\s*$/.test(line)).map(line => line.trim())])]
   const directories = desktopDataDirectories(env.HOME ?? homedir(), env)
-  const locale = (env.LC_ALL ?? env.LC_MESSAGES ?? env.LANG ?? '').replace(/\..*$/, '')
+  const locale = (env.LC_ALL ?? env.LC_MESSAGES ?? env.LANG ?? '').split('.', 1)[0] ?? ''
   const applications: NativeFileApplication[] = []
   for (const id of ids) {
     signal.throwIfAborted()

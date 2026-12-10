@@ -395,6 +395,11 @@ function staticLinkedConfig(
   }
 }
 
+function sourceLiteral(value: string | readonly string[] | Readonly<Record<string, string>>): string {
+  return JSON.stringify(value).replace(/[<>\u2028\u2029]/gu,
+    character => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`)
+}
+
 /**
  * An ordinary ESM library with one more export, the {@link STATIC_MODULE_MANIFEST_EXPORT} manifest. Every import stays
  * for the shell build, including third-party stylesheets; one that names a module-table entry also leaves a `require`
@@ -417,7 +422,7 @@ function staticManifestConfig(id: string, packageDir: string, entry: string): Us
         emitted.add(name)
         context.emitFile({ type: 'asset', fileName: name, source: readFileSync(real), originalFileName: real })
       }
-      return `new URL(${JSON.stringify(`./${name}`)}, import.meta.url).href`
+      return `new URL(${sourceLiteral(`./${name}`)}, import.meta.url).href`
     }
     let directory = dirname(real)
     while (dirname(directory) !== directory) {
@@ -461,10 +466,13 @@ function staticManifestConfig(id: string, packageDir: string, entry: string): Us
       const nonce = randomBytes(8).toString('hex')
       const rewrite = (url: Url): Url | undefined => {
         if (url.url === '' || url.url.startsWith('#') || url.url.startsWith('/') || URL_SCHEME.test(url.url)) return undefined
-        const parts = /^([^?#]+)(.*)$/.exec(url.url)!
-        const expression = resource(this, resolvePath(dirname(file), decodeURIComponent(parts[1]!)))
+        const delimiter = url.url.search(/[?#]/u)
+        const asset = delimiter < 0 ? url.url : url.url.slice(0, delimiter)
+        if (asset === '') return undefined
+        const suffix = delimiter < 0 ? '' : url.url.slice(delimiter)
+        const expression = resource(this, resolvePath(dirname(file), decodeURIComponent(asset)))
         const marker = `__dshStaticCss_${nonce}_${references.size}__`
-        references.set(marker, parts[2] === '' ? expression : `(${expression} + ${JSON.stringify(parts[2])})`)
+        references.set(marker, suffix === '' ? expression : `(${expression} + ${sourceLiteral(suffix)})`)
         return { ...url, url: marker }
       }
       const result = transform({ filename: file, code: await readFile(file), minify: true,
@@ -484,15 +492,15 @@ function staticManifestConfig(id: string, packageDir: string, entry: string): Us
       const pieces: string[] = []
       let last = 0
       if (references.size > 0) for (const match of text.matchAll(new RegExp([...references.keys()].join('|'), 'gu'))) {
-        pieces.push(JSON.stringify(text.slice(last, match.index)), references.get(match[0])!)
+        pieces.push(sourceLiteral(text.slice(last, match.index)), references.get(match[0])!)
         last = match.index + match[0].length
       }
-      pieces.push(JSON.stringify(text.slice(last)))
+      pieces.push(sourceLiteral(text.slice(last)))
       const expression = pieces.join(' + ')
       if (inline) return `export default ${expression};`
       const classMap = Object.fromEntries(Object.entries(result.exports ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => [key, value.name]))
       styles.set(virtualId, compiledClientStyle(id, packageDir, file, expression))
-      return { code: `export default ${JSON.stringify(classMap)};`, moduleSideEffects: 'no-treeshake' }
+      return { code: `export default ${sourceLiteral(classMap)};`, moduleSideEffects: 'no-treeshake' }
     },
   }
   const envelope: TsdownPlugin = {
@@ -513,7 +521,7 @@ function staticManifestConfig(id: string, packageDir: string, entry: string): Us
       const key = (name: { type: string; name?: string; value?: unknown }): string => name.type === 'Identifier' ? name.name! : String(name.value)
       const getter = (exported: string, value: string): void => {
         if (exported === STATIC_MODULE_MANIFEST_EXPORT) throw new Error(`tsdown: ${id}: ${exported} is reserved for the module manifest`)
-        getters.push(`${JSON.stringify(exported)}: { enumerable: true, get: () => ${value} }`)
+        getters.push(`[${sourceLiteral(exported)}]: { enumerable: true, get: () => ${value} }`)
       }
       // The ordinary exports stay as written; the manifest factory returns live views of the same bindings.
       for (const statement of this.parse(code).body) {
@@ -525,31 +533,31 @@ function staticManifestConfig(id: string, packageDir: string, entry: string): Us
           if (statement.source !== null) {
             table(String(statement.source.value))
             source = `__dshReexport${imported.length}`
-            imported.push(`import * as ${source} from ${JSON.stringify(String(statement.source.value))};`)
+            imported.push(`import * as ${source} from ${sourceLiteral(String(statement.source.value))};`)
           }
           for (const specifier of statement.specifiers) {
-            getter(key(specifier.exported), source === undefined ? key(specifier.local) : `${source}[${JSON.stringify(key(specifier.local))}]`)
+            getter(key(specifier.exported), source === undefined ? key(specifier.local) : `${source}[${sourceLiteral(key(specifier.local))}]`)
           }
         } else if (statement.type === 'ExportAllDeclaration') {
           table(String(statement.source.value))
           const binding = `__dshReexport${imported.length}`
-          imported.push(`import * as ${binding} from ${JSON.stringify(String(statement.source.value))};`)
+          imported.push(`import * as ${binding} from ${sourceLiteral(String(statement.source.value))};`)
           if (statement.exported !== null) getter(key(statement.exported), binding)
           else stars.push(binding)
         } else if (statement.type === 'ExportDefaultDeclaration') {
           throw new Error(`tsdown: ${id}: unsupported generated default declaration`)
         }
       }
-      for (const [source, binding] of imports) imported.push(`import ${binding} from ${JSON.stringify(source)};`)
+      for (const [source, binding] of imports) imported.push(`import ${binding} from ${sourceLiteral(source)};`)
       const resources = Object.keys(chunk.modules).flatMap(module => {
         const style = styles.get(module)
-        return style === undefined ? [] : [`${JSON.stringify(style.path)}: { text: (context) => ${style.expression} }`]
+        return style === undefined ? [] : [`[${sourceLiteral(style.path)}]: { text: (context) => ${style.expression} }`]
       })
       if (imported.length > 0) output.prepend(`${imported.join('\n')}\n`)
       const starExports = stars.map(binding => `for (const key of Object.keys(${binding})) if (key !== 'default' && !Object.hasOwn(${exportObject}, key)) Object.defineProperty(${exportObject}, key, { enumerable: true, get: () => ${binding}[key] });`).join('\n')
       const metadata = resources.length === 0 ? '' : `, meta: () => ({ stylesheets: {${resources.join(',')}} })`
-      const requires = [...required].map(specifier => `require(${JSON.stringify(specifier)});\n`).join('')
-      output.append(`\nexport const ${STATIC_MODULE_MANIFEST_EXPORT} = { id: ${JSON.stringify(id)}, factory: (require) => {\n${requires}`
+      const requires = [...required].map(specifier => `require(${sourceLiteral(specifier)});\n`).join('')
+      output.append(`\nexport const ${STATIC_MODULE_MANIFEST_EXPORT} = { id: ${sourceLiteral(id)}, factory: (require) => {\n${requires}`
         + `const ${exportObject} = Object.defineProperties({}, {${getters.join(',')}});\n${starExports}\nreturn ${exportObject};\n}${metadata} };\n`)
       return output
     },
@@ -878,8 +886,8 @@ function asyncChunkRequirePlugin(entryFileName: string, provided: readonly Provi
         }
         const preload = localClosure(meta.chunks, fileName).filter(file => !colocated.has(file)).map(file => `./${file}`)
         const call = preload.length === 0
-          ? `require.async(${JSON.stringify(specifier)})`
-          : `require.async(${JSON.stringify(specifier)}, { deps: ${JSON.stringify(preload)} })`
+          ? `require.async(${sourceLiteral(specifier)})`
+          : `require.async(${sourceLiteral(specifier)}, { deps: ${sourceLiteral(preload)} })`
         for (const match of matches) {
           transformed.overwrite(match.index, match.index + match[0].length, call)
         }
@@ -954,7 +962,7 @@ const PACKAGE_ASSET_CALL = '__dshPackageAsset_5f8e2c1a9b7d'
 
 /** Compile one asset reference into the resolver call. */
 function packageAssetCall(reference: string): string {
-  return `${PACKAGE_ASSET_CALL}(${JSON.stringify(reference)})`
+  return `${PACKAGE_ASSET_CALL}(${sourceLiteral(reference)})`
 }
 
 /**
@@ -970,15 +978,15 @@ function packageAssetCall(reference: string): string {
  * @returns a string literal, or a concatenation of literals and resolver calls.
  */
 function stylesheetSource(css: string, references: ReadonlyMap<string, string>, resolver = PACKAGE_ASSET_CALL): string {
-  if (references.size === 0) return JSON.stringify(css)
+  if (references.size === 0) return sourceLiteral(css)
   const parts: string[] = []
   let last = 0
   for (const match of css.matchAll(new RegExp([...references.keys()].join('|'), 'gu'))) {
-    const reference = JSON.stringify(references.get(match[0]) as string)
-    parts.push(JSON.stringify(css.slice(last, match.index)), `${resolver}(${reference})`)
+    const reference = sourceLiteral(references.get(match[0]) as string)
+    parts.push(sourceLiteral(css.slice(last, match.index)), `${resolver}(${reference})`)
     last = match.index + match[0].length
   }
-  parts.push(JSON.stringify(css.slice(last)))
+  parts.push(sourceLiteral(css.slice(last)))
   return parts.join(' + ')
 }
 
@@ -1298,7 +1306,7 @@ function clientConfig(
   let providesField = ''
   if (provided !== undefined) {
     providesField = `, provides: {${provided.map(({ id: provide, chunk }) =>
-      `${JSON.stringify(provide)}: (require) => require(${JSON.stringify(`./${chunk}`)})`).join(',')}}`
+      `[${sourceLiteral(provide)}]: (require) => require(${sourceLiteral(`./${chunk}`)})`).join(',')}}`
   }
   let requested: ReadonlySet<string> | undefined
   // A provided id is bundled into the chunk of the file that re-exports it; every other request keeps its rule.
@@ -1393,9 +1401,9 @@ function clientConfig(
     // the truthiness probe would otherwise survive as an empty import.meta.
     define: {
       ...clientBuildEnvironmentDefines(process.env),
-      'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV ?? 'production'),
-      'import.meta.env.MODE': JSON.stringify(process.env.NODE_ENV ?? 'production'),
-      'import.meta.env': JSON.stringify({ MODE: process.env.NODE_ENV ?? 'production' }),
+      'process.env.NODE_ENV': sourceLiteral(process.env.NODE_ENV ?? 'production'),
+      'import.meta.env.MODE': sourceLiteral(process.env.NODE_ENV ?? 'production'),
+      'import.meta.env': sourceLiteral({ MODE: process.env.NODE_ENV ?? 'production' }),
     },
     plugins: [{
       // Bundle purity gate (build-time mirror of the module-edge rules): the
@@ -1429,7 +1437,7 @@ function clientConfig(
           if (style !== undefined) resources.set(style.path, style)
         }
         const expression = [...resources.values()].map(style =>
-          `${JSON.stringify(style.path)}: { text: (context) => ${style.expression} }`).join(',')
+          `[${sourceLiteral(style.path)}]: { text: (context) => ${style.expression} }`).join(',')
         const output = new Rolldown.RolldownMagicString(code)
         output.overwrite(marker, marker + styleMarker.length,
           (resources.size === 0 ? '' : `, meta: () => ({ stylesheets: {${expression}} })`)
@@ -1453,7 +1461,7 @@ function clientConfig(
         for (const [local, exp] of exportEntries) classMap[local] = exp.name
         styles.set(virtualId, compiledClientStyle(id, packageDir, fileId,
           stylesheetSource(compiled.code, compiled.references, 'context.asset')))
-        return { code: `export default ${JSON.stringify(classMap)};`, moduleSideEffects: 'no-treeshake' }
+        return { code: `export default ${sourceLiteral(classMap)};`, moduleSideEffects: 'no-treeshake' }
       },
     }, {
       name: 'dsh-css-text-inline',
@@ -1522,8 +1530,8 @@ function clientConfig(
           }
         }
         const deps = [...required].map(file => `./${file}`)
-        return `window.__ModuleLoader__.load({ id: ${JSON.stringify(id)}, ${isPackageEntry ? '' : `chunk: ${JSON.stringify(chunk.fileName)}, `}`
-          + `${deps.length === 0 ? '' : `deps: ${JSON.stringify(deps)}, `}factory: (require) => {`
+        return `window.__ModuleLoader__.load({ id: ${sourceLiteral(id)}, ${isPackageEntry ? '' : `chunk: ${sourceLiteral(chunk.fileName)}, `}`
+          + `${deps.length === 0 ? '' : `deps: ${sourceLiteral(deps)}, `}factory: (require) => {`
       },
       postBanner: (chunk) => {
         const prefix = clientBanner?.(chunk.fileName)

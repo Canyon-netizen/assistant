@@ -6,7 +6,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { availableParallelism } from 'node:os'
-import * as vm from 'node:vm'
+import { parse } from 'acorn'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-ptc-runtime'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
@@ -54,13 +54,15 @@ const META_STATEMENT = /^\s*export\s+const\s+meta\b/
  * Reject invalid JavaScript synchronously before publishing a workflow run.
  * The guest compiles the same async wrapper in its own process.
  */
-function assertBodyParses(body: string, name: string): void {
+function assertBodyParses(body: string): void {
   if (META_STATEMENT.test(body)) {
     throw new WorkflowError('workflow meta rides the `meta` request field, not the script: remove the `export const meta = {...}` statement from the body', 'SCRIPT_PARSE')
   }
   try {
-    // Parse only — the script object is discarded, nothing executes.
-    void new vm.Script(`(async () => {\n${body}\n})()`, { filename: `workflow:${name}`, lineOffset: -1 })
+    const program = parse(`(async () => {\n${body}\n})`, { ecmaVersion: 'latest' })
+    const [statement] = program.body
+    if (program.body.length !== 1 || statement?.type !== 'ExpressionStatement'
+      || statement.expression.type !== 'ArrowFunctionExpression') throw new SyntaxError('Expected a single async function body')
   } catch (error: unknown) {
     throw new WorkflowError(`workflow script does not parse: ${String(error)}`, 'SCRIPT_PARSE', { cause: error })
   }
@@ -135,7 +137,7 @@ class PtcWorkflowEngine extends WorkflowEngine {
    */
   start(request: WorkflowStartRequest): WorkflowRun {
     const meta = validateMeta(request.meta)
-    assertBodyParses(request.script, meta.name)
+    assertBodyParses(request.script)
     const subagentProvider = resolveSubagentProvider(this.ctx, this.config.provider, request.subagentProvider)
     const maxTotalAgents = resolveMaxTotalAgents(request.maxTotalAgents, this.config.maxTotalAgents)
     const id = brandString<WorkflowRunId>(randomUUID())

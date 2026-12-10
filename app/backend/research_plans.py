@@ -287,6 +287,17 @@ class PlanStore:
         return _row(row)
 
     @staticmethod
+    def approved_pilot_exploration(conn, pid, rid):
+        """查阅已确认计划的探索来源，沿用调用方的课题事务。"""
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name='research_plans' AND type='table'").fetchone() is None:
+            raise KeyError('行动计划不存在')
+        plan = PlanStore._read(conn, pid, rid)
+        source = plan['origin'].get('exploration')
+        if plan['state'] != 'approved' or not source or source['phase'] != 'pilot':
+            raise ProjectConflict('请先确认含同任务证据的预实验计划')
+        return source['id']
+
+    @staticmethod
     def _insert(conn, rid, saved_goal, draft, origin, request_digest):
         pid = saved_goal['id']
         if conn.execute('SELECT count(*) FROM research_plans WHERE project_id=?', (pid,)).fetchone()[0] >= 50:

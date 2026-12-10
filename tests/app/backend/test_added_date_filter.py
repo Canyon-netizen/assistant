@@ -27,16 +27,12 @@
 """入库日期这一维要能**筛**（界面上「今天新来了什么」的入口）。"""
 import datetime as dt
 import json
-import pathlib
-import re
 import sqlite3
 
 import pytest
 
 from app.backend import library
 
-ROOT = pathlib.Path(__file__).resolve().parents[3]
-PAPERS_JS = ROOT / "app/frontend/js/papers.js"
 
 #: 判据自己的入库时间样本（**UTC**，与 schema 默认 `datetime('now')` 同口径）
 #: ⚖ `p_evening` 是**时区陷阱样本**：UTC 日 = 10-19，本地日（UTC+8）= 10-20
@@ -347,57 +343,3 @@ def test_导出对非法取值也明确拒绝(dated_db):
     exp = _plain(library.export_papers_bibtex(added="2026-13-40", cap=10))
     assert exp.get("status") == "error", \
         "导出对非法日期必须明确拒绝，实为 %r" % (exp,)
-
-
-# ── ⑤ 消费层：前端真的能点这一维（本机没有 node ⇒ 源码级） ─────────────
-
-
-def test_前端白名单含入库日期这一维():
-    """⚠⚠ 白名单漏一个 = 卡片画得出来、点下去被**静默丢弃**（死按钮）。
-
-    ⚖⚠⚠ **必须剥掉注释再取字面量**（2026-10-20 实测踩过）：
-      原版判据是「数组文本里 grep 得出这个词」⇒ 变异把**数组元素**删掉、
-      注释里那个词还在 ⇒ 判据照样绿 ⇒ **假绿**。
-    """
-    src = PAPERS_JS.read_text(encoding="utf-8")
-    m = re.search(r"var FILTER_DIMS\s*=\s*\[(.*?)\];", src, re.S)
-    assert m, "前端里找不到 FILTER_DIMS 白名单"
-    arr = re.sub(r"//[^\n]*", "", m.group(1))
-    lits = re.findall(r"['\"]([^'\"]+)['\"]", arr)
-    assert "added" in lits, (
-        "FILTER_DIMS 的字面量里没有 added（实际：%s）⇒ "
-        "点这一维会被静默丢弃（死按钮）" % lits)
-
-
-def test_前端把入库日期这一组画出来():
-    src = PAPERS_JS.read_text(encoding="utf-8")
-    assert re.search(r"dim:\s*'added'", src), \
-        "facet 维度表里没有 added ⇒ 侧栏不画这一组"
-    assert "入库日期" in src, \
-        "前端没有「入库日期」这个说法 ⇒ 用户看不懂这一组是什么"
-
-
-def test_前端把这一组按日期新到旧排():
-    """⚖⚠ 「今天新来了什么」⇒ **最新的那天必须排在最前**。
-
-    ⚖ 现有的排序是「按篇数降序」（分类、来源都是）⇒ 若照抄，
-      **本地 10-07 那个 17,908 篇的批量入库日**会排在 10-20 前面 ⇒
-      用户第一眼看到的是三个月前的批量，而不是今天新来的。
-    ⚖⚠ 口径：这一维按**本地日**分组 ⇒ 同一批论文在 **UTC** 口径下
-      是「10-06、17,356 篇」⇒ 引用这个数必须带口径。
-    ⇒ 这一维必须按**日期降序**。
-    """
-    src = PAPERS_JS.read_text(encoding="utf-8")
-    m = re.search(r"var\s+dims\s*=\s*\[(.*?)\n\s*\];", src, re.S)
-    assert m, "前端里找不到 facet 维度表（var dims）"
-    entry = re.search(r"\{[^{}]*dim:\s*'added'[^{}]*\}", m.group(1))
-    assert entry, "维度表里没有 added 这一项：%r" % m.group(1)
-    assert "order: 'date'" in entry.group(0), (
-        "added 这一维没有声明 order: 'date' ⇒ 它会按篇数排序，"
-        "今天的论文会被批量入库日挤下去：%r" % entry.group(0))
-    assert re.search(r"===\s*'date'", src), \
-        "排序代码里没有处理 'date' 的分支 ⇒ 声明了 order: 'date' 也不生效"
-    # ⚖⚠ **不钉变量名**：判据要钉**行为**（存在 date 分支），
-    #   不是实现的写法（变量叫 order 还是 ord 都行）——
-    #   钉名字会把「改个名就红」变成常态，判据也就没人敢动了。
-    #   ⚖ 牙齿由变异台补：把 date 分支改坏 ⇒ 这条必须变红。

@@ -1,7 +1,7 @@
 /** Owner credential kept beside the owner state file, bound to one Relay address. */
 
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import type { OwnerIdentityState } from '../owner-identity.ts'
 import { fromBase64Url } from './base64-url.ts'
 
@@ -57,10 +57,16 @@ export function loadOwnerCredential(file: string): StoredOwnerCredential | undef
  * @param value Credential and the Relay address it belongs to.
  */
 export function saveOwnerCredential(file: string, value: StoredOwnerCredential): void {
-  mkdirSync(dirname(file), { recursive: true })
-  const temporary = `${file}.tmp`
-  writeFileSync(temporary, JSON.stringify(value, null, 2), { mode: 0o600 })
-  renameSync(temporary, file)
+  const directory = dirname(file)
+  mkdirSync(directory, { recursive: true })
+  const staging = mkdtempSync(join(directory, '.owner-credential-'))
+  try {
+    const temporary = join(staging, 'credential.json')
+    writeFileSync(temporary, JSON.stringify(value, null, 2), { flag: 'wx', mode: 0o600 })
+    renameSync(temporary, file)
+  } finally {
+    rmSync(staging, { recursive: true, force: true })
+  }
 }
 
 /**

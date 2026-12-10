@@ -39,6 +39,27 @@ export interface MarkdownFence {
   closed: boolean
 }
 
+/**
+ * Encode an authored Markdown fragment as one table cell.
+ * @param value - the cell's Markdown.
+ * @returns one line with unescaped pipes protected from becoming cell separators.
+ */
+export function markdownTableCell(value: string): string {
+  let text = ''
+  let escaped = false
+  for (const character of value) {
+    if (character === '\\') {
+      text += character
+      escaped = !escaped
+      continue
+    }
+    if (character === '|' && !escaped) text += '\\'
+    text += character === '\n' ? '<br>' : character
+    escaped = false
+  }
+  return text
+}
+
 /** Parse GitHub-flavored Markdown with the repository's standard extensions. */
 export function parseMarkdown(source: string): Nodes {
   return fromMarkdown(source, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] })
@@ -204,19 +225,40 @@ export function markdownHeadingLines(source: string, tree: Nodes = parseMarkdown
 type ColumnRange = readonly [start: number, end: number]
 type OffsetRange = readonly [start: number, end: number]
 
+function* htmlComments(source: string): Iterable<OffsetRange> {
+  const endComment = /--!?>/g
+  let offset = 0
+  for (;;) {
+    const start = source.indexOf('<!--', offset)
+    if (start < 0) return
+    endComment.lastIndex = start + '<!--'.length
+    const close = endComment.exec(source)
+    offset = close === null ? source.length : endComment.lastIndex
+    yield [start, offset]
+  }
+}
+
+/**
+ * Yield the stretches of an HTML node that are outside comments.
+ * @param source - raw HTML from a Markdown HTML node.
+ * @returns plain stretches in source order.
+ */
+export function* htmlOutsideComments(source: string): Iterable<string> {
+  let cursor = 0
+  for (const [start, end] of htmlComments(source)) {
+    yield source.slice(cursor, start)
+    cursor = end
+  }
+  yield source.slice(cursor)
+}
+
 /** Source-column ranges occupied by parsed HTML comments, keyed by source line. */
 function htmlCommentRanges(tree: Nodes, rawLines: readonly string[]): Map<number, ColumnRange[]> {
   const comments: OffsetRange[] = []
   visitMarkdown(tree, (node) => {
     if (node.type !== 'html' || node.position?.start.offset === undefined) return
-    let cursor = 0
-    while (true) {
-      const start = node.value.indexOf('<!--', cursor)
-      if (start < 0) break
-      const close = node.value.indexOf('-->', start + '<!--'.length)
-      const end = close < 0 ? node.value.length : close + '-->'.length
+    for (const [start, end] of htmlComments(node.value)) {
       comments.push([node.position.start.offset + start, node.position.start.offset + end])
-      cursor = end
     }
   })
 
