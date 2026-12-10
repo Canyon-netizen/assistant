@@ -115,6 +115,12 @@ export interface NexusBridgeStatus {
   readonly checkedAt: string
 }
 
+export interface NexusPaperVectorCoverage {
+  readonly state: 'ok' | 'partial' | 'none' | 'empty' | 'missing'
+  readonly semantic_ok?: boolean
+  readonly what?: string
+}
+
 export interface NexusPaperItem {
   readonly id: string
   readonly title: string
@@ -128,6 +134,7 @@ export interface NexusPaperItem {
   readonly categories?: readonly string[]
   readonly has_fulltext?: boolean
   readonly body_grade?: string
+  readonly vector?: NexusPaperVectorCoverage
   readonly chunk_count?: number
   readonly added_at?: string
 }

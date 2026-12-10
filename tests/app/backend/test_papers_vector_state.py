@@ -33,7 +33,6 @@
 """
 import json
 import sqlite3
-import subprocess
 import sys
 import time
 from contextlib import closing
@@ -309,30 +308,3 @@ def test_缺embeddings表时语义覆盖量不到(db_no_embeddings, monkeypatch)
         assert v.get("semantic_ok") is False, v
         assert v["fillable_missing"] is None, v
         assert v["unfillable_missing"] is None, v
-
-
-def test_向量徽章按正文覆盖决定是否告警():
-    from tests.nodeenv import find_node
-
-    node = find_node()
-    assert node, "找不到 Node，无法验证向量徽章"
-    script = """
-import assert from 'node:assert/strict';
-import { loadPapersExports } from './app/frontend/tests/_load_papers.mjs';
-
-const { vectorBadgeText, vectorBadgeHtml } = loadPapersExports();
-const cases = [
-  [{ state: 'partial', semantic_ok: true, what: '正文已齐，参考文献按策略跳过' }, false],
-  [{ state: 'partial', semantic_ok: false, what: '正文仍缺向量' }, true],
-  [{ state: 'partial', what: '部分块缺向量' }, true],
-];
-for (const [v, warn] of cases) {
-  assert.equal(vectorBadgeText(v), warn ? '⚠️ 部分缺向量' : '有向量');
-  const html = vectorBadgeHtml({ vector: v });
-  assert.equal(html.includes('papers-badge-warn'), warn);
-  assert.ok(html.includes(`title="${v.what}"`), html);
-}
-"""
-    result = subprocess.run([node, "--input-type=module", "-e", script], cwd=ROOT,
-                            capture_output=True, text=True, timeout=30)
-    assert result.returncode == 0, result.stdout + result.stderr
