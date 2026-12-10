@@ -371,6 +371,7 @@ export function registerTurnProcess(ctx: Context): void {
       'turn/start': match,
       'assistant/live-chunk': match,
       'assistant/message': match,
+      'assistant/attempt': match,
       'tool/call': match,
       'tool/result': match,
       'llm/retry': match,

@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import { describe, expect, it, onTestFinished } from 'vitest'
 import type {
   ChatConversationViewNode, ChatSnapshot,
 } from '@deepseek-ai/dsh-client-ui-chat/client'
@@ -6,6 +7,7 @@ import type {
   SessionEventLikeEntry, SessionLiveEventEntry,
 } from '@deepseek-ai/dsh-api-session-controller/client'
 import {
+  ConversationEventRegistry,
   ConversationNodeAssembler,
   type ConversationNodeDefinition,
   type ConversationViewDefinition,
@@ -32,7 +34,7 @@ import { toolDefinition } from '../src/client/conversation-nodes/tool.ts'
 import { turnErrorDefinition } from '../src/client/conversation-nodes/turn-error.ts'
 import { turnMaxTokensDefinition } from '../src/client/conversation-nodes/turn-max-tokens.ts'
 import { turnTailDefinition } from '../src/client/conversation-nodes/turn-tail.ts'
-import { processEvidenceDefinition, turnProcessDefinition } from '../src/client/conversation-nodes/turn-process.ts'
+import { processEvidenceDefinition, registerTurnProcess, turnProcessDefinition } from '../src/client/conversation-nodes/turn-process.ts'
 import type {
   AssistantChatData, ChatNode, ManualCompactionChatData, RetryChatData, ToolChatData, TurnTailChatData,
 } from '../src/client/contract/chat-nodes.ts'
@@ -348,6 +350,32 @@ describe('built-in conversation node Definitions', () => {
     appendAssistantChunk(value, 5, { type: 'text-delta', index: 0, text: 'resumed' })
     expect(process.getSnapshot()?.spec.reconnecting).toBeUndefined()
     expect(snapshot(value).navigation.items()[0]?.response).toBe('resumed')
+  })
+
+  it('clears the reconnect status when the registered event route settles an attempt', () => {
+    const ctx = new Context()
+    onTestFinished(async () => { await ctx.fiber.dispose() })
+    const events = new ConversationEventRegistry(ctx)
+    ctx.provide('uiConversation', { events })
+    events.register(messageDefinition)
+    registerTurnProcess(ctx)
+    const value = new ConversationNodeAssembler(events, new TestViewDefinitions())
+    value.replaceWindow([
+      at(1, 'turn/start', { turn: 1 }),
+      at(2, 'user/message', textMessage('user-1', 'go'), { surfaceOp: 'append' }),
+      at(3, 'step/start', { turn: 1, step: 1 }),
+    ], false)
+    value.activateTarget('chat')
+    const current = snapshot(value)
+    const anchor = current.navigation.items()[0]
+    if (anchor === undefined) throw new Error('expected opening prompt')
+    const process = current.nodes.processSource(anchor.anchorKey)
+    appendAssistantChunk(value, 4, { type: 'provider-reconnecting' })
+    expect(process.getSnapshot()?.spec.reconnecting).toBe(true)
+
+    value.append(at(5, 'assistant/attempt', { turn: 1, step: 1, stream: [] }))
+    value.flush()
+    expect(process.getSnapshot()?.spec.reconnecting).toBeUndefined()
   })
 
   it('keeps the Turn rail projection current when a chunk updates one node in place', () => {
