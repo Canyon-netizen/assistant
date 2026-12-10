@@ -76,6 +76,52 @@ def test_search_exposes_reference_and_citation_filter_counts(dbs, library, servi
                for item in result['items'])
 
 
+def test_scoped_paper_search_reports_matches_opening_excerpts_and_missing_ids(service, library):
+    matching, opening, no_excerpt, unrelated = library['ids']
+    missing = '2610.99999v3'
+    query = 'scopedretrievalmarker'
+    with closing(connect(service.papers_db, ensure_schema=False)) as conn, conn:
+        for paper_id in (matching, unrelated):
+            text = (query + ' supports the reported benchmark results. ') * 8
+            row = conn.execute(
+                'INSERT INTO chunks(paper_id,seq,text,section,tokens) VALUES (?,?,?,?,?)',
+                (paper_id, 3, text, 'Evaluation', len(text) // 4),
+            )
+            fts_insert_chunk(conn, row.lastrowid, text, paper_id)
+        conn.execute('DELETE FROM chunks WHERE paper_id=?', (no_excerpt,))
+
+    async def search():
+        async with Client(build_server(service)) as client:
+            args = {'query': query, 'paper_ids': [matching, opening, missing, no_excerpt, matching], 'k': 1}
+            return [
+                await client.call_tool('papers_search', args),
+                await client.call_tool('papers_search', {**args, 'cursor': 1}),
+                await client.call_tool('papers_search', {**args, 'paper_ids': [missing]}),
+                await client.call_tool('papers_search', {**args, 'paper_ids': []}),
+            ]
+
+    first, second, unavailable, invalid = anyio.run(search)
+    assert not first.is_error and not second.is_error
+    expected = {'papers': [
+        {'paper_id': matching, 'status': 'matched'},
+        {'paper_id': opening, 'status': 'opening_excerpt'},
+        {'paper_id': missing, 'status': 'missing'},
+        {'paper_id': no_excerpt, 'status': 'no_excerpt'},
+    ]}
+    assert first.structured_content['scope'] == second.structured_content['scope'] == expected
+    assert json.loads(first.content[0].text)['scope'] == expected
+    assert first.structured_content['next_cursor'] == 1
+    assert second.structured_content['next_cursor'] is None
+    (entry,) = first.structured_content['items']
+    assert entry['paper_id'] == matching and entry['evidence_kind'] == 'query_match'
+    (fallback,) = second.structured_content['items']
+    assert fallback['paper_id'] == opening and fallback['evidence_kind'] == 'opening_excerpt'
+    assert query not in fallback['why']
+    assert not unavailable.is_error and unavailable.structured_content['items'] == []
+    assert unavailable.structured_content['scope']['papers'] == [{'paper_id': missing, 'status': 'missing'}]
+    assert invalid.is_error
+
+
 def test_compare_matrix_preview_through_sdk(service, library):
     """工具可导出离线矩阵，并在同一个状态库留下可读取的快照。"""
     from reading.matrix import get_matrix

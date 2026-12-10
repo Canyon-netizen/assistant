@@ -264,6 +264,7 @@
     "tests/nexus-paper-stats.e2e.ts",
     "tests/nexus-paper-search.e2e.ts",
     "tests/nexus-project-chapter.e2e.ts",
+    "tests/nexus-paper-scope.e2e.ts",
     "tests/changed-files-turn.e2e.ts",
     "tests/produced-file-mentions.e2e.ts",
     "tests/goal-bar.e2e.ts",

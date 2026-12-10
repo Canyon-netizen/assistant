@@ -2564,15 +2564,17 @@ def retrieve_sources_detailed(query: str, top_k: Optional[int] = None,
         if missed:
             # ⚠ 点了几篇、这一轮只有几篇有依据，必须说清是哪几篇没有 ——
             #   不说的话用户会以为「两篇都查了，没差别」。
-            padded_note = ""
-            if scope_padded:
-                padded_note = "（这些是各自的开篇，不是按你的问题定位的段落）"
+            delivered = {source.get("paper_id") for source in out}
+            padded = [pid for pid in scope_padded if pid in delivered]
             status["scope_papers_missed"] = missed
-            status["scope_papers_padded"] = list(scope_padded)
-            status["reason"] = (
-                "你在问题里点了 %d 篇论文，检索限定在这几篇里；"
-                "其中 %s 这一轮没有找到对应段落%s，下面只给了另外几篇的。"
-                % (len(scope_papers), "、".join(missed), padded_note))
+            status["scope_papers_padded"] = padded
+            reason = (
+                "检索限定在你指定的 %d 篇论文中。"
+                "这一轮未定位到 %s 中与问题对应的段落。"
+                % (len(scope_papers), "、".join(missed)))
+            if padded:
+                reason += "材料中补用了 %s 的开篇。" % "、".join(padded)
+            status["reason"] = reason
     if q_missing:
         # ⚠ 问题里点了、**库里根本没有**的那些 id。
         #   静默丢掉 = 用户以为系统看过了。
