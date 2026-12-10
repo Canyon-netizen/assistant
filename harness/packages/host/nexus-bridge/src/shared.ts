@@ -783,12 +783,29 @@ export interface NexusWorkflowRunStep {
   readonly accept_detail?: string | null
 }
 
+export interface NexusWorkflowApproval {
+  readonly request_id: string
+  readonly step_id: string
+  readonly state: string
+  readonly expires_at?: number
+  readonly preview?: {
+    readonly state: string
+    readonly value?: unknown
+    readonly redacted?: boolean
+    readonly blocked_reason?: string
+  }
+}
+
 export interface NexusWorkflowRunItem {
   readonly run_id: string
   readonly name?: string
   readonly workflow?: string
   readonly status?: string
   readonly steps?: readonly NexusWorkflowRunStep[]
+  readonly approval?: NexusWorkflowApproval | null
+  readonly stop_requested?: boolean
+  readonly reason?: string
+  readonly history_status?: { readonly state: string; readonly reason?: string }
   readonly created_at?: string
   readonly awaiting_approval?: boolean
 }

@@ -58,6 +58,7 @@ import {
   type NexusSubagentsOverviewResponse,
   type NexusSubmissionCheckItem,
   type NexusSuperAgentOverviewResponse,
+  type NexusWorkflowApproval,
   type NexusWorkflowRunItem,
   type NexusWorkflowSummaryItem,
 } from '@nexus/dsh-host-nexus-bridge/shared'
@@ -1052,22 +1053,56 @@ export async function fetchWorkflows(
   return readJson<{ templates?: readonly NexusWorkflowSummaryItem[]; workflows?: readonly NexusWorkflowSummaryItem[] }>(res)
 }
 
-export async function fetchWorkflowRuns(fetcher: Fetcher = fetch): Promise<{ runs: readonly NexusWorkflowRunItem[] }> {
-  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/workflows/runs`, { headers: { accept: 'application/json' } })
+export async function fetchWorkflowRuns(
+  fetcher: Fetcher = fetch, status?: 'pending' | 'running',
+): Promise<{ runs: readonly NexusWorkflowRunItem[] }> {
+  const query = status === undefined ? '' : `?status=${status}&limit=100`
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/workflows/runs${query}`, { headers: { accept: 'application/json' } })
   return readJson<{ runs: readonly NexusWorkflowRunItem[] }>(res)
+}
+
+export async function fetchWorkflowRun(
+  runId: string, fetcher: Fetcher, signal: AbortSignal,
+): Promise<NexusWorkflowRunItem> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/workflows/runs/${encodeURIComponent(runId)}`, {
+    headers: { accept: 'application/json' }, signal,
+  })
+  const run = await readJson<NexusWorkflowRunItem>(res)
+  if (run?.run_id !== runId || typeof run.status !== 'string') {
+    throw new NexusApiError(res.status, 'invalid-workflow-run', 'Invalid workflow run status response.')
+  }
+  return run
+}
+
+export async function decideWorkflowApproval(
+  runId: string, approval: NexusWorkflowApproval, approved: boolean, fetcher: Fetcher,
+): Promise<void> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/workflows/runs/${encodeURIComponent(runId)}/approval`, {
+    method: 'POST',
+    headers: { accept: 'application/json', 'content-type': 'application/json' },
+    body: JSON.stringify({ step_id: approval.step_id, request_id: approval.request_id, approved }),
+  })
+  const receipt = await readJson<{ status: string; run_id: string }>(res)
+  if (receipt?.status !== 'decision_received' || receipt.run_id !== runId) {
+    throw new NexusApiError(res.status, 'invalid-workflow-decision', 'Invalid workflow approval receipt.')
+  }
 }
 
 export async function runWorkflowByName(
   name: string,
   params: Record<string, unknown>,
   fetcher: Fetcher = fetch,
-): Promise<Record<string, unknown>> {
+): Promise<NexusWorkflowRunItem> {
   const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/workflows/${encodeURIComponent(name)}/run`, {
     method: 'POST',
     headers: { accept: 'application/json', 'content-type': 'application/json' },
-    body: JSON.stringify({ params, async: true }),
+    body: JSON.stringify({ params, async: true, interactive_human: true }),
   })
-  return readJson<Record<string, unknown>>(res)
+  const receipt = await readJson<NexusWorkflowRunItem & { error?: string }>(res)
+  if (receipt?.status !== 'accepted' || typeof receipt.run_id !== 'string' || !receipt.run_id) {
+    throw new NexusApiError(res.status, 'workflow-run-not-accepted', receipt?.error ?? 'The workflow was not accepted.')
+  }
+  return { ...receipt, status: 'pending' }
 }
 
 export async function stopWorkflowRun(runId: string, fetcher: Fetcher = fetch): Promise<Record<string, unknown>> {

@@ -463,6 +463,8 @@ describe('nexus-bridge security and proxy routes', () => {
       ['POST', '/subagents/agents/ag-1/run', '/api/subagents/agents/ag-1/run'],
       ['DELETE', '/subagents/agents/ag-1', '/api/subagents/agents/ag-1'],
       ['GET', '/workflows', '/api/workflows'],
+      ['GET', '/workflows/runs/run-1', '/api/workflows/runs/run-1'],
+      ['POST', '/workflows/runs/run-1/approval', '/api/workflows/runs/run-1/approval'],
       ['POST', '/workflows/literature_review/run', '/api/workflows/literature_review/run'],
       ['GET', '/academic/prompts', '/api/academic/prompts'],
       ['GET', '/format-templates', '/api/format-templates'],

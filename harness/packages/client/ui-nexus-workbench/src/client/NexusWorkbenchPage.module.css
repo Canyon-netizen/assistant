@@ -470,6 +470,18 @@
   gap: 8px;
 }
 
+.workflowApprovalPreview {
+  max-block-size: 16rem;
+  overflow: auto;
+  margin: 0;
+  padding: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-md);
+}
+
 .workflowSteps {
   margin-block: 8px 0;
   padding-inline-start: 20px;
