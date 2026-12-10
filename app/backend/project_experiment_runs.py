@@ -1,7 +1,10 @@
 """Link a confirmed experiment version to real workflow runs and measured values."""
 from __future__ import annotations
 
+import hashlib
+import json
 import sqlite3
+from datetime import datetime, timezone
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -9,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.backend.project_experiments import (
     EXPERIMENT_DEPENDENCIES, EXPERIMENT_PATH, Id, ProjectExperimentStore, _now, _route_errors,
 )
+from app.backend.research_plans import PlanStore
 from app.backend.research_projects import ProjectConflict
 from core.reproduction_metrics import validate_document
 from workflows.history import RunHistory, validate_run_id
@@ -39,11 +43,13 @@ def _recorded_value(step, role):
 
 
 def _receipt(binding, card, workflow):
-    result = dict(binding, state='unavailable', workflow_status=None)
+    result = dict(binding, state='unavailable', workflow_status=None, started_at=None, completed_at=None)
     if workflow is None:
         return result
     status = workflow['status']
-    result['workflow_status'] = status
+    result.update(workflow_status=status, started_at=workflow.get('started_at'))
+    if workflow.get('ended_ts') is not None:
+        result['completed_at'] = datetime.fromtimestamp(workflow['ended_ts'], timezone.utc).isoformat()
     if status in ('pending', 'running'):
         return dict(result, state=status)
     if status == 'interrupted' or workflow.get('stop_requested'):
@@ -72,6 +78,9 @@ def _receipt(binding, card, workflow):
     if metric is None:
         return dict(result, state='missing')
     conditions = document['conditions']
+    conditions_digest = hashlib.sha256(
+        json.dumps(conditions, sort_keys=True, ensure_ascii=False, allow_nan=False).encode(),
+    ).hexdigest()
     command = protocol[binding['arm'] + '_command']
     request = _recorded_value(step, 'inputs').get('params')
     producer = capture.get('producer')
@@ -90,6 +99,7 @@ def _receipt(binding, card, workflow):
         state='measured' if verified else 'unverified',
         metric={field: metric[field] for field in ('name', 'unit', 'value')},
         conditions={field: conditions[field] for field in ('dataset', 'split', 'data_sha256') if field in conditions},
+        conditions_digest=conditions_digest,
         execution_environment=environment.get('mode') if isinstance(environment, dict) else None,
         code_commit=repository.get('commit') if isinstance(repository, dict) else None,
         artifact_path=check.get('output_path'),
@@ -108,14 +118,22 @@ class ExperimentRunStore:
             raise ProjectConflict('请确认实验卡再关联运行回执')
         return card
 
-    def list(self, project_id, plan_id):
-        with self.cards._cards(project_id, plan_id) as (conn, project, exploration_id):
-            card = self._confirmed_card(conn, project_id, plan_id, exploration_id)
-            table = conn.execute("SELECT 1 FROM sqlite_master WHERE name='project_experiment_runs'").fetchone()
-            rows = conn.execute(
-                'SELECT * FROM project_experiment_runs WHERE project_id=? AND card_id=? '
-                'ORDER BY created_at DESC, run_id', (project_id, plan_id),
-            ).fetchall() if table is not None else []
+    @staticmethod
+    def _bindings(conn, card, run_ids=None):
+        table = conn.execute("SELECT 1 FROM sqlite_master WHERE name='project_experiment_runs'").fetchone()
+        if table is None or run_ids == ():
+            return []
+        scope = (card['project_id'], card['id'])
+        condition = 'project_id=? AND card_id=?'
+        if run_ids is not None:
+            placeholders = ','.join('?' for _ in run_ids)
+            condition += f' AND run_id IN ({placeholders})'
+            scope += run_ids
+        return conn.execute(
+            f'SELECT * FROM project_experiment_runs WHERE {condition} ORDER BY created_at DESC, run_id', scope,
+        ).fetchall()
+
+    def _receipts(self, card, rows):
         runs = []
         for row in rows:
             if row['revision'] != card['revision']:
@@ -125,7 +143,23 @@ class ExperimentRunStore:
             except (KeyError, sqlite3.Error, OSError):
                 workflow = None
             runs.append(_receipt(row, card, workflow))
-        return {'runs': runs, 'read_only': project['status'] != 'active'}
+        return runs
+
+    def list(self, project_id, plan_id):
+        with self.cards._cards(project_id, plan_id) as (conn, project, exploration_id):
+            card = self._confirmed_card(conn, project_id, plan_id, exploration_id)
+            rows = self._bindings(conn, card)
+        return {'runs': self._receipts(card, rows), 'read_only': project['status'] != 'active'}
+
+    def capture(self, conn, project_id, plan_id, revision, run_ids):
+        exploration_id = PlanStore.approved_pilot_exploration(conn, project_id, plan_id)
+        card = self._confirmed_card(conn, project_id, plan_id, exploration_id)
+        if revision != card['revision']:
+            raise ProjectConflict('实验卡版本已改变，请重新选择证据')
+        rows = self._bindings(conn, card, run_ids)
+        if len(rows) != len(run_ids):
+            raise KeyError('所选运行回执不属于该课题实验卡')
+        return card, self._receipts(card, rows)
 
     def link(self, project_id, plan_id, body: LinkExperimentRun):
         run_id = validate_run_id(body.run_id)

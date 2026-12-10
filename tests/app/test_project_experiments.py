@@ -1,11 +1,16 @@
+import io
+import json
+import time
+import zipfile
 from contextlib import closing
 from dataclasses import dataclass
-import time
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.backend.paper_studio_api import register_paper_studio_routes
+from app.backend.project_evidence_exports import register_project_evidence_export_routes
 from app.backend.project_experiments import register_project_experiment_routes
 from app.backend.research_plans import PlanStore
 from app.backend.research_projects import ProjectStore
@@ -80,7 +85,9 @@ def scenario(tmp_path, monkeypatch):
     survey_id = adopt(survey, ALPHA)
     app = FastAPI()
     register_project_experiment_routes(app)
-    with TestClient(app, base_url='http://127.0.0.1:7860') as api:
+    register_project_evidence_export_routes(app)
+    register_paper_studio_routes(app)
+    with TestClient(app, base_url='http://127.0.0.1:7860', client=('127.0.0.1', 20000)) as api:
         yield ProjectPlansFixture(api, plan_id, other_plan_id, draft_id, survey_id)
 
 
@@ -145,7 +152,6 @@ def test_confirmed_version_is_immutable_and_archived_card_remains_readable(scena
 
 def test_real_workflow_receipts_follow_confirmed_card_version(scenario, tmp_path):
     client = scenario.client
-    import json
     import shlex
     import sqlite3
     import subprocess
@@ -161,7 +167,8 @@ def test_real_workflow_receipts_follow_confirmed_card_version(scenario, tmp_path
     source = tmp_path / 'pilot-source'
     source.mkdir()
     (source / 'fixed.json').write_text('[0,0,0,0,1,1,1,1]')
-    (source / 'compare.py').write_text('''import json
+    (source / 'compare.py').write_text('''import hashlib
+import json
 import sys
 from pathlib import Path
 
@@ -175,7 +182,8 @@ else:
 gap = abs(sum(left) / len(left) - sum(right) / len(right)) * 100
 print('RESEARCH_METRICS: ' + json.dumps({
     'schema_version': 1,
-    'conditions': {'dataset': 'fixed-v1', 'split': 'two-groups'},
+    'conditions': {'dataset': 'fixed-v1', 'split': 'two-groups',
+                   'data_sha256': hashlib.sha256(Path('fixed.json').read_bytes()).hexdigest()},
     'metrics': [{'name': 'label_gap', 'unit': 'pp', 'value': gap}],
 }))
 ''')
@@ -231,3 +239,138 @@ print('RESEARCH_METRICS: ' + json.dumps({
     assert next(row for row in rows if row['run_id'] == pending.id)['state'] == 'interrupted'
     assert len({row['run_id'] for row in rows}) == 7
     assert client.get(path(scenario.plan_id, BETA) + '/runs').status_code == 404
+    _check_evidence_downloads(client, scenario.plan_id, rows, tmp_path)
+
+
+def _check_evidence_downloads(client, plan_id, rows, tmp_path):
+    from pptx import Presentation
+    from pptx.util import Inches
+
+    path = '/api/research-projects/' + ALPHA + '/evidence-exports'
+    studio = '/api/paper-studio/manuscripts'
+    export_id = '6' * 32
+    response = client.post(studio, json={
+        'title': 'Prepared report', 'project_id': ALPHA,
+        'sections': {'abstract': r'Deliberately incomplete \cite{missing}. A separate result \cite{known}.'},
+        'bibtex': '@article{known, title={Evaluation}}',
+    })
+    assert response.status_code == 200, response.text
+    ms = response.json()['manuscript']
+    other = client.post(studio, json={'title': 'Other project', 'project_id': BETA}).json()['manuscript']
+    valid = [row for row in rows if row['repetition'] == 1 and row['state'] == 'measured']
+    failed = next(row for row in rows if row['state'] == 'failed')
+    other_repetition = next(row for row in rows if row['repetition'] == 2 and row['state'] == 'measured')
+    selection = {
+        'card_id': plan_id, 'card_revision': 2, 'manuscript': {'id': ms['id'], 'revision': ms['revision']},
+        'run_ids': [row['run_id'] for row in [*valid, failed, other_repetition]],
+    }
+
+    assert client.post(path + '/preview', json=selection, headers={'Origin': 'https://example.com'}).status_code == 403
+    assert client.post(path + '/preview', json=dict(selection, card_revision=1)).status_code == 409
+    assert client.post(path.replace(ALPHA, BETA) + '/preview', json=selection).status_code == 404
+    assert client.post(path + '/preview', json=dict(selection, run_ids=['not-linked'])).status_code == 404
+    assert client.post(path + '/preview', json=dict(selection, manuscript={
+        'id': other['id'], 'revision': other['revision'],
+    })).status_code == 404
+    empty = client.post(path + '/preview', json=dict(selection, run_ids=[], manuscript=None)).json()
+    assert empty['manifest']['issues'] == [{'kind': 'no_measurements'}]
+
+    response = client.post(path + '/preview', json=selection)
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    assert {'kind': 'missing_keys', 'source': 'missing'} in preview['manifest']['issues']
+    assert {'kind': 'run', 'source': failed['run_id'], 'state': 'failed'} in preview['manifest']['issues']
+    assert {'kind': 'unpaired_measurements', 'count': 1} in preview['manifest']['issues']
+    assert len(preview['manifest']['comparison']) == 1
+    assert all(row['completed_at'] for row in preview['manifest']['runs'] if row['state'] == 'measured')
+    assert 'artifact_path' not in response.text
+    assert 'Deliberately incomplete' not in response.text
+    request = {'id': export_id, 'selection': selection, 'expected_digest': preview['digest']}
+    assert client.post(path, json=dict(request, expected_digest='0' * 64)).status_code == 409
+    saved = client.post(path, json=request)
+    assert saved.status_code == 201, saved.text
+    assert client.get(path).json()['exports'] == [saved.json()]
+
+    updated = client.put(studio + '/' + ms['id'], json={
+        'expected_revision': ms['revision'], 'title': 'Edited report', 'sections': {'abstract': 'Edited.'},
+    })
+    assert updated.status_code == 200, updated.text
+    assert client.post(path, json=dict(request, id='7' * 32)).status_code == 409
+    assert client.post(path, json=request).json() == saved.json()
+    assert client.get(path.replace(ALPHA, BETA) + '/' + export_id + '/progress').status_code == 404
+
+    progress = client.get(path + '/' + export_id + '/progress')
+    assert progress.status_code == 200, progress.text
+    assert progress.headers['cache-control'] == 'no-store'
+    assert export_id in progress.text and preview['digest'] in progress.text
+    assert failed['run_id'] in progress.text and 'missing' in progress.text
+    assert 'Edited report' not in progress.text
+    writing = client.get(path + '/' + export_id + '/writing')
+    assert writing.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(writing.content)) as archive:
+        main_tex = archive.read('main.tex').decode()
+        assert r'\cite{known}' in main_tex
+        assert 'Prepared report' in main_tex and 'Edited report' not in main_tex
+        assert all(row['run_id'] in main_tex for row in valid)
+        assert r"\allowbreak{}" in main_tex
+        assert valid[0]['conditions']['data_sha256'] in main_tex.replace(r"\allowbreak{}", "")
+        assert export_id in main_tex
+        assert b'@article{known' in archive.read('references.bib')
+        manifest = json.loads(archive.read('evidence.json'))
+        assert manifest['manifest'] == preview['manifest']
+        assert manifest['digest'] == preview['digest']
+
+    meeting = client.get(path + '/' + export_id + '/meeting')
+    assert meeting.status_code == 200
+    deck = Presentation(io.BytesIO(meeting.content))
+    charts = [shape.chart for slide in deck.slides for shape in slide.shapes if shape.has_chart]
+    assert len(charts) == 1
+    assert [series.name for series in charts[0].series] == ['Baseline', 'Variant']
+    assert [series.values for series in charts[0].series] == [(100.0,), (0.0,)]
+    assert charts[0].plots[0].has_data_labels
+    slide_text = '\n'.join(shape.text for slide in deck.slides for shape in slide.shapes if shape.has_text_frame)
+    assert all(row['run_id'] in slide_text for row in valid)
+    assert failed['run_id'] in slide_text and 'missing' in slide_text
+
+    template_path = tmp_path / 'lab-meeting-template.pptx'
+    template = Presentation()
+    template.slide_width = Inches(10)
+    template.slide_height = Inches(7.5)
+    cover = template.slides.add_slide(template.slide_layouts[0])
+    cover.shapes.title.text = 'Original cover'
+    cover.shapes.add_textbox(Inches(1), Inches(7), Inches(4), Inches(.3)).text = 'Lab brand'
+    template.slides.add_slide(template.slide_layouts[1]).shapes.title.text = 'Old template example'
+    template.save(template_path)
+    original = template_path.read_bytes()
+    themed_path = path + '/' + export_id + '/meeting-template'
+    payload = {'template_path': str(template_path)}
+    assert client.post(themed_path.replace(ALPHA, BETA), json=payload).status_code == 404
+    assert client.post(themed_path, json=payload, headers={'Origin': 'https://example.com'}).status_code == 403
+    assert client.post(themed_path, json={'template_path': str(tmp_path / 'missing.pptx')}).status_code == 404
+    themed = client.post(themed_path, json=payload)
+    assert themed.status_code == 200, themed.text[:500]
+    assert themed.headers['content-disposition'].endswith('-meeting.pptx"')
+    assert template_path.read_bytes() == original
+    custom = Presentation(io.BytesIO(themed.content))
+    assert (custom.slide_width, custom.slide_height) == (template.slide_width, template.slide_height)
+    assert custom.slides[0].shapes.title.text == 'Alpha · 课题证据'
+    custom_text = '\n'.join(sh.text for slide in custom.slides for sh in slide.shapes if sh.has_text_frame)
+    assert 'Lab brand' in custom_text and 'Old template example' not in custom_text
+    assert failed['run_id'] in custom_text and 'missing' in custom_text
+    chart, = [shape.chart for slide in custom.slides for shape in slide.shapes if shape.has_chart]
+    assert [series.values for series in chart.series] == [(100.0,), (0.0,)]
+
+    projects = ProjectStore()
+    archived = projects.update(ALPHA, {'revision': projects.get(ALPHA)['revision'], 'status': 'archived'})
+    assert client.get(path).json() == {'exports': [saved.json()], 'read_only': True}
+    assert client.post(path, json=dict(request, id='8' * 32)).status_code == 409
+    reopened = client.get(path + '/' + export_id + '/writing')
+    assert reopened.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(reopened.content)) as archive:
+        assert json.loads(archive.read('evidence.json')) == manifest
+        assert archive.read('main.tex').decode() == main_tex
+    projects.delete(ALPHA, expected_revision=archived['revision'])
+    assert client.get(path + '/' + export_id + '/progress').status_code == 404
+    with projects.connection() as conn:
+        assert conn.execute('SELECT count(*) FROM project_evidence_exports WHERE project_id=?',
+                            (ALPHA,)).fetchone()[0] == 0
