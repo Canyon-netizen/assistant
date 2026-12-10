@@ -164,6 +164,31 @@ class TestAnthropicClientNativeProtocol:
         assert payload["max_tokens"] > 0                # 必填，缺了服务端会 400
         assert payload["temperature"] == 0.5
 
+    @pytest.mark.parametrize(("host", "model", "thinking", "expected"), [
+        ("api.minimaxi.com", "MiniMax-M3.1-Flash", False, None),
+        ("api.minimax.cn", "MiniMax-M4", False, None),
+        ("api.minimax.io", "MiniMax-M3.1-Flash", False, None),
+        ("api.minimaxi.com", "MiniMax-M3.1-Flash", True, "adaptive"),
+        ("api.minimaxi.com", "MiniMax-M3", False, "disabled"),
+        ("api.anthropic.com", "claude-sonnet-4-5", False, "disabled"),
+        ("example.org", "MiniMax-M3.1-Flash", False, "disabled"),
+    ])
+    def test_thinking_flag_respects_minimax_provider_requirements(self, host, model, thinking, expected):
+        client = AnthropicClient(base_url=f"https://{host}/anthropic", api_key="fixture", model=model)
+        with patch("urllib.request.urlopen") as mock:
+            mock.return_value = _FakeResponse({"content": [{"type": "text", "text": "ok"}]})
+            assert client.chat_full("", "u", thinking=thinking)["text"] == "ok"
+            regular = json.loads(_request_of(mock).data)
+        events = (event for event in ({"type": "message_stop"},))
+        with patch("skills.router._tool_stream_frames", return_value=events) as frames:
+            list(client.iter_turn_with_tools("", [{"role": "user", "content": "u"}], [], thinking=thinking))
+            streaming = frames.call_args.args[1]
+        for payload in (regular, streaming):
+            if expected is None:
+                assert "thinking" not in payload
+            else:
+                assert payload["thinking"] == {"type": expected}
+
     def test_empty_system_is_not_sent(self):
         with patch("urllib.request.urlopen") as mock:
             mock.return_value = _FakeResponse({"content": [{"type": "text", "text": "ok"}]})
