@@ -544,10 +544,14 @@ describe('nexus-bridge security and proxy routes', () => {
     writeFileSync(path.join(dataDir, 'papers.db'), '')
 
     const prevRes = process.env.NEXUS_RESOURCES_PATH
+    const prevPapers = process.env.PAPERS_DB
+    delete process.env.PAPERS_DB
     const prevData = process.env.ASSISTANT_DATA_DIR
     process.env.NEXUS_RESOURCES_PATH = tmpRes
     process.env.ASSISTANT_DATA_DIR = dataDir
     cleanups.push(async () => {
+      if (prevPapers === undefined) delete process.env.PAPERS_DB
+      else process.env.PAPERS_DB = prevPapers
       if (prevRes === undefined) delete process.env.NEXUS_RESOURCES_PATH
       else process.env.NEXUS_RESOURCES_PATH = prevRes
       if (prevData === undefined) delete process.env.ASSISTANT_DATA_DIR
@@ -565,5 +569,11 @@ describe('nexus-bridge security and proxy routes', () => {
       expect(mcpEnv.bundledBinary).toBe(true)
       expect(mcpEnv.papersDb).toBe(path.join(dataDir, 'papers.db'))
     }
+    process.env.PAPERS_DB = 'configured.db'
+    expect(resolveAssistantEnvironment('/nonexistent')).toMatchObject({ ok: false })
+    const activeDb = path.join(binDir, 'configured.db')
+    writeFileSync(activeDb, '')
+    expect(resolveAssistantEnvironment('/nonexistent')).toMatchObject({ ok: true, papersDb: activeDb, dataDir })
+
   })
 })

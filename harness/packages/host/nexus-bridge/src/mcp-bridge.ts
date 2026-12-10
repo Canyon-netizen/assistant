@@ -185,16 +185,20 @@ export function resolveAssistantRepo(configuredDir?: string): AssistantRepoLocat
   return undefined
 }
 
-/**
- * Locate the `assistant` repository directory, its Python virtualenv,
- * and `memory_store/papers.db` without hardcoding user-specific paths.
- */
+function resolvePapersDb(assistantDir: string, dataDir: string): string {
+  const override = process.env.PAPERS_DB
+  if (!override) return path.join(dataDir, 'papers.db')
+  const expanded = override.startsWith('~/') ? path.join(os.homedir(), override.slice(2)) : override
+  return path.resolve(assistantDir, expanded)
+}
+
+/** Locate the Nexus backend and the active paper and state databases. */
 export function resolveAssistantEnvironment(configuredDir?: string): AssistantEnvironment {
   const bundled = resolveBundledBackendBinary()
   if (bundled) {
     const bundleDir = path.dirname(bundled)
     const dataDir = resolveAssistantDataDir(bundleDir)
-    const papersDb = path.join(dataDir, 'papers.db')
+    const papersDb = resolvePapersDb(bundleDir, dataDir)
     if (existsSync(papersDb)) {
       return {
         ok: true,
@@ -206,6 +210,7 @@ export function resolveAssistantEnvironment(configuredDir?: string): AssistantEn
         stateDb: path.join(dataDir, 'assistant_state.db'),
       }
     }
+    return { ok: false, reason: 'Active Nexus paper database not found' }
   }
 
   const candidates: string[] = []
@@ -227,11 +232,9 @@ export function resolveAssistantEnvironment(configuredDir?: string): AssistantEn
     seen.add(dir)
     const serverPy = path.join(dir, 'mcp_server', 'server.py')
     if (!existsSync(serverPy)) continue
-    const candidateDataDir = resolveAssistantDataDir(dir)
-    const devDataDir = path.join(dir, 'memory_store')
-    const dataDir = existsSync(path.join(candidateDataDir, 'papers.db')) ? candidateDataDir : devDataDir
-    const papersDb = path.join(dataDir, 'papers.db')
-    if (!existsSync(papersDb)) continue
+    const dataDir = resolveAssistantDataDir(dir)
+    const papersDb = resolvePapersDb(dir, dataDir)
+    if (!existsSync(papersDb)) return { ok: false, reason: 'Active Nexus paper database not found' }
     return {
       ok: true,
       assistantDir: dir,
