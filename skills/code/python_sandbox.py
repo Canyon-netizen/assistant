@@ -292,7 +292,8 @@ def run(
                 "degraded": "sandbox_unavailable_frozen",
             }
         if runtime_guard:
-            # 直接启动守卫，避免在设置限额前导入整套科研技能。
+            # 按文件加载守卫，避免在设置限额前导入整套科研技能。
+            # 保留解释器的模块搜索路径，避免 skills/math 等遮蔽标准库。
             repo_dir = Path(__file__).resolve().parents[2]
             runtime = repo_dir / "skills" / "_sandbox_runtime.py"
             env = {
@@ -301,7 +302,14 @@ def run(
                 "SANDBOX_LIMITS": limits_json,
             }
             strict_flag = "1" if strict_builtins else "0"
-            cmd = [sys.executable, str(runtime), tmp_path, strict_flag]
+            cmd = [
+                sys.executable,
+                "-c",
+                "import runpy, sys; runpy.run_path(sys.argv.pop(1), run_name='__main__')",
+                str(runtime),
+                tmp_path,
+                strict_flag,
+            ]
         else:
             env = None
             cmd = [sys.executable, tmp_path]
