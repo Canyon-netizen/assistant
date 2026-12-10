@@ -37,7 +37,10 @@ _ROOT = Path(__file__).resolve().parents[3]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from scripts.release.structure_snapshot import measure, shape_from_ddl  # noqa: E402
+from scripts.release import update_structure_snapshot as refresh  # noqa: E402
+from scripts.release.structure_snapshot import (  # noqa: E402
+    measure, read_snapshot, shape_from_ddl, snapshot_key,
+)
 
 #: 合成库的最小内容（⚠ **照抄真库的 `chunks` 形状** ——
 #:  `chunk_id INTEGER GENERATED ALWAYS AS (id) VIRTUAL` 是 2026-10-20 迁移加的
@@ -297,6 +300,74 @@ def test_变异_把尺子的索引侧换成chunks_fts就量不到孤儿(
     assert mm["_orphan_rows"] == 0 and mm["rowid_align_pct"] == 100.0, (
         "变异后尺子仍量到孤儿（%r / %r%%）⇒ 上面的判据区分不出对错 ⇒ **没有牙齿**"
         % (mm["_orphan_rows"], mm["rowid_align_pct"]))
+
+
+@pytest.fixture
+def snapshot_documents(tmp_path, monkeypatch):
+    authority = tmp_path / "CLAUDE.md"
+    ledger = tmp_path / "ledger.md"
+    for source, target in ((refresh.CLAUDE, authority), (refresh.LEDGER, ledger)):
+        target.write_bytes(source.read_bytes())
+    monkeypatch.setattr(refresh, "ROOT", tmp_path)
+    monkeypatch.setattr(refresh, "CLAUDE", authority)
+    monkeypatch.setattr(refresh, "LEDGER", ledger)
+    return authority, ledger
+
+
+def test_refresh_preserves_other_libraries_and_updates_table(tmp_path, snapshot_documents, capsys):
+    authority, ledger = snapshot_documents
+    before = read_snapshot(authority.read_text(encoding="utf-8"))["libraries"]
+    assert len(before) >= 2
+    db = _build(tmp_path, external=True).rename(tmp_path / "Chapter #1 audit.db")
+    key = snapshot_key(db)
+    original_db = db.read_bytes()
+    documents = authority.read_bytes(), ledger.read_bytes()
+    assert refresh.main(["--db", str(db), "--print"]) == 0
+    assert (authority.read_bytes(), ledger.read_bytes()) == documents
+    assert not (tmp_path / ".runtime").exists()
+    assert refresh.main(["--db", str(db)]) == 0
+    recorded = read_snapshot(authority.read_text(encoding="utf-8"))["libraries"]
+    ledger_text = ledger.read_text(encoding="utf-8")
+    assert read_snapshot(ledger_text)["libraries"] == recorded
+    assert recorded.keys() == before.keys() | {key}
+    assert all(recorded[other] == value for other, value in before.items())
+    assert recorded[key]["fts_shape"] == "external"
+    assert recorded[key]["rowid_align_pct"] == 100.0
+    row = next(line for line in ledger_text.splitlines() if "Chapter #1 audit.db</code>" in line)
+    assert "`external`" in row and "**100.0%**" in row
+    assert db.read_bytes() == original_db
+
+    refreshed = authority.read_bytes(), ledger.read_bytes()
+    capsys.readouterr()
+    assert refresh.main(["--db", str(db)]) == 0
+    assert "已是最新" in capsys.readouterr().out
+    assert (authority.read_bytes(), ledger.read_bytes()) == refreshed
+
+
+@pytest.mark.parametrize("problem", ["missing_table", "write_error"])
+def test_refresh_leaves_both_documents_unchanged_on_error(
+    tmp_path, monkeypatch, snapshot_documents, problem,
+):
+    authority, ledger = snapshot_documents
+    if problem == "missing_table":
+        text = ledger.read_text(encoding="utf-8").replace(refresh.TABLE_END, "")
+        ledger.write_text(text, encoding="utf-8")
+        error = SystemExit
+    else:
+        write = refresh.atomic_text_write
+
+        def fail_ledger_write(path, text, **kwargs):
+            if path == ledger:
+                raise OSError("fixture ledger write failed")
+            write(path, text, **kwargs)
+
+        monkeypatch.setattr(refresh, "atomic_text_write", fail_ledger_write)
+        error = OSError
+    before = authority.read_bytes(), ledger.read_bytes()
+    db = _build(tmp_path, external=True)
+    with pytest.raises(error):
+        refresh.main(["--db", str(db)])
+    assert (authority.read_bytes(), ledger.read_bytes()) == before
 
 
 if __name__ == "__main__":

@@ -274,7 +274,7 @@ def measure(db_path) -> dict:
     其余以 `_` 开头的键是**旁证**（给断言用，不进快照 ⇒ 不随库长大而漂）。
     """
     db = Path(db_path)
-    con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+    con = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
     try:
         ddl = fts_ddl(con)
         shape = shape_from_ddl(ddl)

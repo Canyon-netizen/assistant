@@ -15,7 +15,7 @@
 
 ⚖ ① `CLAUDE.md` 里那一行是**权威**（`<!-- structure-snapshot: {...} -->`），
    账本 `docs/knowledge/ledger.md` 里那一行是**镜像**（逐字相同）。
-⚖ ② 本脚本**幂等**：数没变就不动文件。
+⚖ ② 同时刷新账本的结构表。数没变、两份记录与结构表一致时不改文件。
 ⚖ ③ `tests/app/backend/test_papers_library_structure_real_library.py`
    拿**它脚下那一份库**的实时值逐项核对 ⇒ 库被迁过 / 被重建过 ⇒ 守卫变红
    ⇒ **刷新用本脚本**。
@@ -36,19 +36,21 @@
 """
 from __future__ import annotations
 
-import os
+import argparse
 import sys
 from datetime import datetime
+from html import escape
 from pathlib import Path
+from stat import S_IMODE
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from core.io_utils import atomic_text_write, file_lock  # noqa: E402
 from scripts.release.structure_snapshot import (  # noqa: E402
     FIELDS,
     SNAP_TAG,
-    libraries,
     measure,
     read_snapshot,
     render_line,
@@ -58,6 +60,8 @@ from scripts.release.structure_snapshot import (  # noqa: E402
 
 CLAUDE = ROOT / "CLAUDE.md"
 LEDGER = ROOT / "docs" / "knowledge" / "ledger.md"
+TABLE_START = "<!-- structure-table:start -->"
+TABLE_END = "<!-- structure-table:end -->"
 
 
 def _default_db() -> Path:
@@ -70,62 +74,88 @@ def _default_db() -> Path:
     return resource_root() / "memory_store" / "papers.db"
 
 
-def _replace_line(text: str, line: str) -> str:
-    new_text, n = snap_re().subn(lambda _m: line, text, count=1)
-    if n != 1:
-        raise SystemExit("⛔ 替换了 %d 行（要求恰好 1 行）⇒ 先把标记放好" % n)
-    return new_text
+def _replace_line(path: Path, text: str, line: str) -> str:
+    matches = list(snap_re().finditer(text))
+    if len(matches) != 1:
+        raise SystemExit(f"{path} 必须有且仅有一条 {SNAP_TAG} 记录")
+    match = matches[0]
+    end = text.find("\n", match.end(1))
+    return text[:match.start()] + line + (text[end:] if end != -1 else "")
 
 
-def main() -> int:
-    db = Path(sys.argv[sys.argv.index("--db") + 1]) if "--db" in sys.argv else _default_db()
-    if not db.exists():
-        print("⛔ 量不到真库（%s 不存在）" % db)
+def _replace_table(text: str, records: dict) -> str:
+    start = text.find(TABLE_START)
+    end = text.find(TABLE_END)
+    if text.count(TABLE_START) != 1 or text.count(TABLE_END) != 1 or start >= end:
+        raise SystemExit(f"{LEDGER} 的结构表必须有一对顺序正确的标记")
+    rows = [
+        TABLE_START,
+        "| 库 | fts 形状 | page_size | user_version | rowid 对齐率 |",
+        "|---|---|---:|---:|---:|",
+    ]
+    for key, record in sorted(records.items()):
+        db_label = escape(key).replace("|", "&#124;").replace("\r", "&#13;").replace("\n", "&#10;")
+        rows.append(
+            f"| <code>{db_label}</code> | `{record['fts_shape']}` | `{record['page_size']}` | "
+            f"`{record['user_version']}` | **{record['rowid_align_pct']:.1f}%** |"
+        )
+    rows.append(TABLE_END)
+    return text[:start] + "\n".join(rows) + text[end + len(TABLE_END):]
+
+
+def _refresh_documents(key: str, entry: dict) -> list[Path]:
+    original = {path: path.read_text(encoding="utf-8") for path in (CLAUDE, LEDGER)}
+    records = read_snapshot(original[CLAUDE]).get("libraries")
+    if not isinstance(records, dict):
+        raise SystemExit(f"{CLAUDE} 的 {SNAP_TAG} 记录缺少有效的 libraries 对象")
+    records[key] = entry
+    line = render_line(records)
+    updated = {path: _replace_line(path, text, line) for path, text in original.items()}
+    updated[LEDGER] = _replace_table(updated[LEDGER], records)
+    modes = {path: S_IMODE(path.stat().st_mode) for path in updated}
+    changed = []
+    try:
+        for path, text in updated.items():
+            if text != original[path]:
+                atomic_text_write(path, text, mode=modes[path])
+                changed.append(path)
+    except OSError:
+        for path in reversed(changed):
+            atomic_text_write(path, original[path], mode=modes[path])
+        raise
+    return changed
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="刷新论文库结构快照及账本镜像")
+    parser.add_argument("--db", type=Path, help="论文库路径")
+    parser.add_argument("--print", action="store_true", help="只打印当前数据库的测量结果")
+    args = parser.parse_args(argv)
+    db = args.db if args.db is not None else _default_db()
+    if not db.is_file():
+        print(f"量不到论文库（{db} 不存在）")
         return 1
-    m = measure(db)
     key = snapshot_key(db)
-    entry = {f: m[f] for f in FIELDS}
-
-    if "--print" in sys.argv:
-        print(render_line({key: entry}))
+    if args.print:
+        m = measure(db)
+        print(render_line({key: {field: m[field] for field in FIELDS}}))
         print()
-        for f in FIELDS:
-            print("   %-16s %s" % (f, m[f]))
+        for field in FIELDS:
+            print("   %-16s %s" % (field, m[field]))
         print("   %-16s %s" % ("_key", key))
         return 0
 
-    text = CLAUDE.read_text(encoding="utf-8")
-    libs = libraries(read_snapshot(text))
-    old = libs.get(key)
-    if old == entry:
-        # ⚖⚠⚠ **只比「这一个库的条目」不够**（2026-10-22 修的真 bug）：
-        #   这一行是 **CLAUDE.md 与账本共用**的 ⇒ 两个文件**整行**可能不一样
-        #   （实测：账本里只有服务器副本那一条，CLAUDE.md 里两条都有）
-        #   ⇒ 而原实现只看「本库这条在不在」⇒ **发现不了** ⇒ 两个文件一直分叉
-        #   ⇒ ⇒ 守卫 `test_D1b_账本镜像与权威逐字相同` 变红，而刷新器说「已是最新」。
-        # ⇒ 所以这里**额外**要求：两个文件的那一行**逐字相同**。
-        行 = {}
-        for path in (CLAUDE, LEDGER):
-            body = path.read_text(encoding="utf-8")
-            hit = snap_re().search(body)
-            行[path] = hit.group(1) if hit else None
-        if len(set(行.values())) == 1 and 行[CLAUDE] is not None:
-            print("✅ 这一份库的现状记录**已是最新**，且两个文件那一行**逐字相同** ⇒ 未动")
-            return 0
-        print("⚠ 这一份库的条目没变，但**两个文件那一行不一样** ⇒ 仍然重写（对齐）")
-
-    libs[key] = entry
-    line = render_line(libs)
-    for path in (CLAUDE, LEDGER):
-        body = path.read_text(encoding="utf-8")
-        if not snap_re().search(body):
-            raise SystemExit("⛔ %s 里找不到 `<!-- %s: {...} -->` 那一行"
-                             % (path, SNAP_TAG))
-        path.write_text(_replace_line(body, line), encoding="utf-8")
-        print("✅ 已刷新 %s" % path.relative_to(ROOT))
-    print("⚖ 记的是这一份库：%s" % key)
-    for f in FIELDS:
-        print("   %-16s %s" % (f, m[f]))
+    with file_lock(ROOT / ".runtime" / "library-snapshot.lock"):
+        m = measure(db)
+        changed = _refresh_documents(key, {field: m[field] for field in FIELDS})
+    if not changed:
+        print("该库的快照与账本结构表已是最新")
+        return 0
+    for path in changed:
+        print(f"已刷新 {path.relative_to(ROOT)}")
+    print(f"数据库 {key}")
+    for field in FIELDS:
+        print(f"   {field:16} {m[field]}")
     print("   %-16s %s" % ("测于", datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S%z")))
     return 0
 

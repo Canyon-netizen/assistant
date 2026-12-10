@@ -84,11 +84,11 @@
 镜像：账本 §1.2 里的   <!-- ledger-snapshot: {...} -->      ← 逐字复制，不另立真相
 ```
 
-- **权威那一行**：刷新 = [`scripts/update_debts_snapshot.py`](../../scripts/update_debts_snapshot.py)
+- **权威那一行**：刷新 = [`scripts/release/update_debts_snapshot.py`](../../scripts/release/update_debts_snapshot.py)
   （幂等；数没变就不动文件）· 守卫 =
   [`tests/app/backend/test_papers_debts_real_library.py`](../../tests/app/backend/test_papers_debts_real_library.py)
   ⇒ 拿真库**实时**的数逐项核对，**库一长大就变红**
-- **镜像那一行**：刷新 = [`scripts/update_ledger_snapshot.py`](../../scripts/update_ledger_snapshot.py)
+- **镜像那一行**：刷新 = [`scripts/release/update_ledger_snapshot.py`](../../scripts/release/update_ledger_snapshot.py)
   （同一次测量、两个落点 ⇒ 不会分叉）· 守卫 =
   [`tests/repo_hygiene/test_ledger_snapshot.py`](../../tests/repo_hygiene/test_ledger_snapshot.py)
   ⇒ **逐字**比对镜像与权威 ⇒ 账本一旦跟权威漂了，当场变红
@@ -183,17 +183,25 @@ curl -s localhost:7860/api/papers/debts | .venv/bin/python -m json.tool | head -
 # ③ FTS 形状 / 页大小 / 迁移标记 / rowid 对齐率
 #    ✅ **这一组现在有守卫了**（第十六轮）：tests/app/backend/test_papers_library_structure_real_library.py
 #    ⇒ 库被迁过 / 被重建过 ⇒ **当场变红** ⇒ 账本不用靠记性
-#    ⛔ 别自己重写判据 ⇒ 尺子只有一份（scripts/structure_snapshot.py，住在产品之外）
-.venv/bin/python scripts/structure_snapshot.py memory_store/papers.db
+#    ⛔ 别自己重写判据 ⇒ 尺子只有一份（scripts/release/structure_snapshot.py，住在产品之外）
+.venv/bin/python scripts/release/structure_snapshot.py memory_store/papers.db
 ```
 
 ⚖ **这一组按「哪一份库」分桶记**（⚠⚠ 因为**真库**与**服务器副本**是两份不同的库）：
 
 <!-- structure-snapshot: {"libraries": {"/Users/zhourui/code/assistant/memory_store/papers.db": {"fts_shape": "external", "page_size": 16384, "rowid_align_pct": 100.0, "user_version": 2}, "/data/zju-130/zhourui/fts_r8/papers.db": {"fts_shape": "external", "page_size": 8192, "rowid_align_pct": 100.0, "user_version": 2}}} -->
-| 库 | fts 形状 | page_size | user_version | rowid 对齐率 | 状态 |
-|---|---|---:|---:|---:|---|
-| ⚖⚖ **真库 = 本机这份**<br>`/Users/zhourui/code/assistant/memory_store/papers.db` | `external` | **`16384`** | `2` | **100.0%** | ✅ **已迁**（2026-10-22 实测）⇒ `chunks_fts_content` 影子表**已消失**<br>库 6,547,791,872 → **4,607,508,480 B（4.29 GiB / −31.4%）** · 页大小 8192 → **16384**<br>⚖ **「总量 926 GiB 那台」就是本机**（2026-10-22 `df -h /` 实测）⇒ ⛔ **不是「远端那台」** |
-| **服务器副本**<br>`/data/zju-130/zhourui/fts_r8/papers.db`（**在 zju-53 上**） | `external` | `8192` | `2` | **100.0%** | ✅ **已迁**（2026-10-21 由并发会话实测）⇒ 影子表**已消失**（省 **1,474 MiB**）· 库 6,547,791,872 → **4,962,500,608 B**<br>⚠⚠ **本机不可达**（2026-10-22 实测）⇒ ⚠ **它没被回填**（⇒ **D29**）· 它的 `page_size` 是 **8192**（比真库小 ⇒ 同样的数据它多占 **0.26 GiB**） |
+
+<!-- structure-table:start -->
+| 库 | fts 形状 | page_size | user_version | rowid 对齐率 |
+|---|---|---:|---:|---:|
+| <code>/Users/zhourui/code/assistant/memory_store/papers.db</code> | `external` | `16384` | `2` | **100.0%** |
+| <code>/data/zju-130/zhourui/fts_r8/papers.db</code> | `external` | `8192` | `2` | **100.0%** |
+<!-- structure-table:end -->
+
+历史迁移记录
+
+- **本机真库** ✅ **已迁**（2026-10-22 实测）⇒ `chunks_fts_content` 影子表**已消失**<br>库 6,547,791,872 → **4,607,508,480 B（4.29 GiB / −31.4%）** · 页大小 8192 → **16384**<br>⚖ **「总量 926 GiB 那台」就是本机**（2026-10-22 `df -h /` 实测）⇒ ⛔ **不是「远端那台」**
+- **服务器副本** ✅ **已迁**（2026-10-21 由并发会话实测）⇒ 影子表**已消失**（省 **1,474 MiB**）· 库 6,547,791,872 → **4,962,500,608 B**<br>⚠⚠ **本机不可达**（2026-10-22 实测）⇒ ⚠ **它没被回填**（⇒ **D29**）· 它的 `page_size` 是 **8192**（比真库小 ⇒ 同样的数据它多占 **0.26 GiB**）
 
 ⚖⚠⚠ **为什么必须分桶**：若把其中一份的数钉成「全局真相」
 ⇒ 另一台机器上的守卫**永远红** ⇒ 那不是守卫，是噪音。
@@ -331,7 +339,7 @@ curl -s localhost:7860/api/papers/debts | .venv/bin/python -m json.tool | head -
 |---|:-:|---|---|
 | `chunks_fts_content` 是 `chunks.text` 的**逐字副本**（1,473.7 MiB）⇒ 改成 external content 可省 **≈24%** | **A** | [`db/fts_shape.py`](../../db/fts_shape.py) | `pytest tests/indexer/test_fts_external_content.py` |
 | 服务器真尺寸副本端到端：迁移 **615.6 s** · 对齐率 100% · 库 **6,547,791,872 → 4,962,500,608 B（−24.2%）** · 9 条查询命中集合**逐条一致** · 延迟**无回退** | **B**（真库未迁） | `CLAUDE.md` ㉓ 节 | ⚠ 在真库上重跑 `scripts/align_fts_rowids.py` 后复测 |
-| ⚠⚠ **第十六轮实测（2026-10-21，服务器副本）**：那份副本**迁完之后的样子**现在能量了 —— `chunks_fts` = **`external`** · `user_version=2` · `page_size=8192` · rowid 对齐率 **100.0%**（两侧指纹逐项相同，孤儿行 0）· `chunks_fts_content` 影子表**已消失** ⇒ **那 1,474 MiB 的副本确实没了** | **A**（副本上实测） | 本轮实测（`scripts/structure_snapshot.py`） | ⚠ **这条只描述副本**；真库那一组见 §1.2.1 ③（⛔ 未量） |
+| ⚠⚠ **第十六轮实测（2026-10-21，服务器副本）**：那份副本**迁完之后的样子**现在能量了 —— `chunks_fts` = **`external`** · `user_version=2` · `page_size=8192` · rowid 对齐率 **100.0%**（两侧指纹逐项相同，孤儿行 0）· `chunks_fts_content` 影子表**已消失** ⇒ **那 1,474 MiB 的副本确实没了** | **A**（副本上实测） | 本轮实测（`scripts/release/structure_snapshot.py`） | ⚠ **这条只描述副本**；真库那一组见 §1.2.1 ③（⛔ 未量） |
 | ⚠⚠ **「真库」与「服务器副本」是两份不同的库，形状不一样**（真库 `regular`/未迁 · 副本 `external`/已迁）⇒ ⇒ **「库的结构」那一组必须按库分桶记** ⇒ 否则一台机器上的守卫会让另一台永远红 | **A**（两库各自实测） | 本轮实测 · `CLAUDE.md` ㉓-更正节 | `pytest tests/app/backend/test_papers_library_structure_real_library.py` |
 | `page_size` 在 **WAL 模式下改不动**（必须先切 `journal_mode=DELETE`）⇒ 「改页大小」那条路的真收据是 `page_experiment.delete_mode` | **A** | `CLAUDE.md` ㉓ 节 | `pytest tests/indexer/test_fts_rowid_alignment.py` 里的 D10c |
 | **空间不是当前瓶颈**：每篇 338.5 KiB，540 GiB 可用 ⇒ 能再装约 **160 万篇** | **B**（磁盘占用会变） | `CLAUDE.md`「空间实测账」 | `df -h` + `scripts/doctor_papers.py` |
@@ -462,7 +470,7 @@ curl -s localhost:7860/api/papers/debts | .venv/bin/python -m json.tool | head -
 |---|---|---|---:|---|---|---|
 | **D1** | ~~**向量缺口**~~ | ✅ 已还 | ✅ **已还（2026-10-22 · 第十八轮）**：回填完成后**真缺口 0**、`none` 档 **329 → 0 篇**（收据 **§6.9**）⇒ 目标那句「每篇入库论文都有可检索的向量」**在真库上成立**<br>⚖ **毛缺口 108,652 块仍在** ⇒ 但**全是 references 段**（按策略不补）⇒ ⇒ **面板那一行的口径要改** ⇒ **D31**<br>⚖ 历史量级（已作废）：129,356 块 / 10,596 篇<br>⚖ **第十八轮已分档**（真库实测）：`none` **329 篇**（一条向量都没有 ⇒ **整篇召不回**）· `partial` **10,267 篇**（只召不回一部分）· `ok` 8,366 · `empty` 0<br>⚖ 那 329 篇的**中位块数 60**（323 篇 > 15 块）⇒ 是**有正文的论文**，不是「只有参考文献/摘要的残骸」⇒ 「整篇召不回」站得住 | ⚖ **这是「嵌入后端不可达」那段时间攒下的** —— ⚠ **后端现已接上**（第二十一轮）⇒ 新入库不再降级；⚠ **现在的缺口是「存量没回填」**（⇒ **D26**）<br>⚖ 当时的机制：：`_embed_decision`（`app/backend/arxiv_pull_api.py:232`）**探针说后端不可用就不请求向量** ⇒ 于是照常入库、照常报 `ok`，**只减不增** | `.venv/bin/python -m scripts.backfill_embeddings --apply`（默认 dry-run）<br>⚠ **需要嵌入后端跑着**；⚠ 跑完看脚本报的**真缺口**（毛缺口里大头是 references，设计上不补）  | —— |
 | **D2** | ~~**真库 FTS 形状仍是旧的**（user_version=0 · 普通 FTS · page_size 8192）~~ | ✅ 已还 | ✅ **已还（2026-10-22 · 第十八轮）**：真库已迁 ⇒ `external` · `user_version=2` · `page_size` **16384** · rowid 对齐率 **100.0%** ⇒ 库 6,547,791,872 → **4,607,508,480 B（−31.4%）**（收据 **§6.7.5**）<br>⚖ 历史量级（已作废）：省 1,474 MiB（24%）+ 检索快 1.4~1.5× | 代码已改（external content + 对齐 + 16384），**只差在真库上跑一遍** | `.venv/bin/python scripts/align_fts_rowids.py --db memory_store/papers.db --external-content --vacuum`<br>⚠⚠ **第十六轮更正**：**服务器那份全尺寸副本已经迁完了**（实测 `external` / `user_version=2` / 对齐率 100.0% / 副本影子表已消失 / 6,547,791,872 → **4,962,500,608 B**）⇒ ⇒ **这条路已在真尺寸上跑通** ⇒ 真库上那趟只是**再跑一遍**<br>⚠ **别把副本的数当真库的现状引用**（见 **D19**）  | —— |
-| **D19** | ~~**「真库在哪」这件事，本仓从来没写清楚**~~ ⇒ 而**同一个项目里有两份不同的库**（真库 `regular`/未迁 · 服务器副本 `external`/已迁）⇒ ⚠ **量错对象就会把结论记反** | ✅ 已还 | ⚖ 真库：在一台**总量 926 GiB / 可用 540 GiB** 的机器上（**2026-10-21 从 zju 各机都够不着**）<br>⚖ 副本：`/data/zju-130/zhourui/fts_r8/papers.db`（共享 NFS · 4,962,500,608 B）<br>⚖⚠ **两者的论文数都是 18,962** ⇒ ⚠ **光看篇数分辨不出来** | ① 真库在**本机**（926 GiB 那台）⇒ **它的路径/机器从没被记进任何文件**<br>② 副本在共享 NFS 上 ⇒ 谁都可能把它当成真库<br>③ §1.2.1 ③ 留给下一个人抄的那条复核命令**量不到「索引缺了多少」**（分母是 JOIN 出来的行数 ⇒ 覆盖缺口不进分母）⇒ 抄的人会以为「100% 就等于没问题」 | ✅ **已还（2026-10-22 · 第十八轮 · 实测钉死）**：**真库 = 本机这份** `/Users/zhourui/code/assistant/memory_store/papers.db` ⇒ ⚖ **「总量 926 GiB 那台」就是本机**（2026-10-22 实测 `df -h /` → 总量 **926 GiB** / 可用 **528 GiB**）⇒ 且迁移前备份 **6,547,791,872 B** 与账本原记的「库文件」**逐字节相等** ⇒ ⇒ 路径 / 机器 / 结构数**全写进账本**（§1.2 顶 + §1.2.1 ③）<br>⚖⚖ **并因此更正了一处记反的账**：并发会话第二十一轮的 **D26 写「真库在 zju-53」** ⇒ ⛔ **记反了** —— 按 §1.2 自己的说法，zju-53 那份是「真尺寸副本那趟迁移的**产物**」⇒ ⇒ **回填做在了真库上**（本轮）⇒ ⇒ 那份副本**仍缺向量** ⇒ ⇒ **D29**<br>① **把真库的位置写进账本**（路径 + 机器 + 怎么连）⇒ 换台机器的人不必再找一遍<br>② **在那台机器上量一次「库的结构」**（一条命令）⇒ `.venv/bin/python scripts/update_structure_snapshot.py --db memory_store/papers.db` ⇒ 真库那一桶就有了值 ⇒ 守卫在真库机器上也能判红<br>③ ⚠ **量之前不要动真库**（迁移要拿写锁）<br>⚖ **第十六轮已做的**：守卫改成**按库分桶** ⇒ 两台机器**互不打架**；账本 §1.2.1 ③ 已把两份库**分开记**  | —— |
+| **D19** | ~~**「真库在哪」这件事，本仓从来没写清楚**~~ ⇒ 而**同一个项目里有两份不同的库**（真库 `regular`/未迁 · 服务器副本 `external`/已迁）⇒ ⚠ **量错对象就会把结论记反** | ✅ 已还 | ⚖ 真库：在一台**总量 926 GiB / 可用 540 GiB** 的机器上（**2026-10-21 从 zju 各机都够不着**）<br>⚖ 副本：`/data/zju-130/zhourui/fts_r8/papers.db`（共享 NFS · 4,962,500,608 B）<br>⚖⚠ **两者的论文数都是 18,962** ⇒ ⚠ **光看篇数分辨不出来** | ① 真库在**本机**（926 GiB 那台）⇒ **它的路径/机器从没被记进任何文件**<br>② 副本在共享 NFS 上 ⇒ 谁都可能把它当成真库<br>③ §1.2.1 ③ 留给下一个人抄的那条复核命令**量不到「索引缺了多少」**（分母是 JOIN 出来的行数 ⇒ 覆盖缺口不进分母）⇒ 抄的人会以为「100% 就等于没问题」 | ✅ **已还（2026-10-22 · 第十八轮 · 实测钉死）**：**真库 = 本机这份** `/Users/zhourui/code/assistant/memory_store/papers.db` ⇒ ⚖ **「总量 926 GiB 那台」就是本机**（2026-10-22 实测 `df -h /` → 总量 **926 GiB** / 可用 **528 GiB**）⇒ 且迁移前备份 **6,547,791,872 B** 与账本原记的「库文件」**逐字节相等** ⇒ ⇒ 路径 / 机器 / 结构数**全写进账本**（§1.2 顶 + §1.2.1 ③）<br>⚖⚖ **并因此更正了一处记反的账**：并发会话第二十一轮的 **D26 写「真库在 zju-53」** ⇒ ⛔ **记反了** —— 按 §1.2 自己的说法，zju-53 那份是「真尺寸副本那趟迁移的**产物**」⇒ ⇒ **回填做在了真库上**（本轮）⇒ ⇒ 那份副本**仍缺向量** ⇒ ⇒ **D29**<br>① **把真库的位置写进账本**（路径 + 机器 + 怎么连）⇒ 换台机器的人不必再找一遍<br>② **在那台机器上量一次「库的结构」**（一条命令）⇒ `.venv/bin/python scripts/release/update_structure_snapshot.py --db memory_store/papers.db` ⇒ 真库那一桶就有了值 ⇒ 守卫在真库机器上也能判红<br>③ ⚠ **量之前不要动真库**（迁移要拿写锁）<br>⚖ **第十六轮已做的**：守卫改成**按库分桶** ⇒ 两台机器**互不打架**；账本 §1.2.1 ③ 已把两份库**分开记**  | —— |
 | **D20** | **前端那 170 条判据，从来没在 `make test` 里跑过** ⇒ ⇒ **界面那一层的结论一直是「没有证据」的** ⇒ 而且**已经害过真东西** | 🟡 已还一半 | ⚖ **170** 个 `app/frontend/tests/*.test.mjs`（实测 2026-10-21）<br>⚖⚠ `pytest.ini` 的 `python_files = test_*.py D-*.py` ⇒ pytest **不收 .mjs**；只有 CI 的 `make test-frontend` 跑 ⇒ ⇒ **本机最常走的那条路看不见它们**<br>⚖⚠ 第一次把它们全跑一遍 ⇒ **8 条红** ⇒ 分类：**2 条产品有缺陷** + **4 条判据过期** + **2 条口径矛盾**<br>⚖⚖ **第十九轮末的现状**（实测 · 2026-10-22）：**8 条红 → 2 条红**（171 个 `.mjs` 全跑）<br>⚖ **已还 6 条**：**2 条判据过期**（`papers_bib_export` 的维数 / 剥注释 · `paper_synthesis_ui` 的签名）· **D20-①**（并发会话第十九轮复原 `hitQuotable` ⇒ 实测 **7/7 绿**）· **D20-②**（我：轴名收成**一个常量** + 后端下发 ⇒ 实测 **20/20 绿**）· **D20-③ 的 2/3**（我：共用 DOM 装置读不到嵌套 id 的 markup ⇒ 修装置 ⇒ **7/7** 与 **16/16** 绿）<br>⚖⚖ **第二十轮末（实测 · 2026-10-22）**：**还红 1 条** —— `library_search_sort.test.mjs`（**D20-④** · ⛔ 口径矛盾 · **待人拍板**）⇒ ⇒ **171 条里 170 条是绿的**<br>⚖ **第十八轮已做**：接进 pytest（`tests/app/test_frontend_criteria.py`，一个 `.mjs` 一个用例）⇒ **171 passed / 112 s** | ① **判决逻辑被弄丢**：`559e06a9` 加的 `hitQuotable` / `hitQuotableNote` 被 `dee51bec`（第十五轮接拉取进度）**覆盖掉** ⇒ ⇒ 界面「不能直接引用」又回到**按分类说** ⇒ ⇒ `559e06a9` 修的那个假话（8/101 张卡片）**回来了**（D20-①）<br>⚖✅ **已结清（2026-10-21，第十九轮 · 并发会话提交 `e631b614`）**：`hitQuotable` / `hitQuotableNote` 已**复原回** `app/frontend/js/papers.js` ⇒ ⇒ 判据 `papers_hit_quotable.test.mjs` **实测 7/7 绿** ⇒ ⇒ 那 8/101 张卡片的假话**已还清** ⇒ ⇒ `KNOWN_RED` 表里那一行**已删**（债还了就删行）<br>⚖⚠ **但它是被「接进 pytest 的那条壳」抓到的** —— 在那之前，这层**没有守卫**<br>② **名次口径行没跟着换轴**：`bdeb439c` 把名次那一轴换成「正文档」，但**界面那一行**还写「0.15 × **证据档**」⇒ 界面说的名字与算的轴**不是一回事**（D20-②）<br>⚖✅ **已结清（2026-10-22，第十九轮 · 我）**：**不是**把那句话改对就完事（那样下次换轴还会漂）⇒ ⇒ **治本**：① 事实**收成一个常量**（`core/research_rank.BASIS_AXIS`）· ② 后端**下发**轴名（`_research_summary` ⇒ `basis_axis_label`）· ③ 前端**渲染后端给的名字**（⛔ 不许硬写）· ④ **守卫**（`test_research_rank_axis.py` D16/D17）<br>⚖⚠ 同批还修的**另一半**：名次来源行把「**文本提及**」说成「标签 1/13」⇒ 弱信号冒充强信号 ⇒ ⇒ 现在写清「**文本提及**」「这篇**无人工标签**」与**折算系数 83%**（折算系数**由后端下发**，前端不许自己编）<br>⚖⚠⚖ **根因是「同一个事实散在三处」**：后端两处 `basis_axis="body"` 字面量 · 前端口径行字面量「0.15×证据档」· `BASIS_AXIS_LABEL` 标签表 ⇒ ⇒ 换轴时**改了后端、忘了前端** ⇒ ⇒ 这正是本项目反复治的那族（「一个量一个测量点」）<br>⚖⚠⚖ **第十八轮实测更正**：原处方写「`core/research_rank.py:16` 的口径行」⇒ **位置不对** —— 判据看的是**渲染出来的文案**，那两句住在 **`app/frontend/js/papers.js:3503`（口径行）**与 **`papers.js:3487`（名次来源行）**；`core/research_rank.py:16` 那行 docstring **确实也过期**，但**只改它判据不会绿** ⇒ ⇒ **照原处方改会改错文件**（改完还是红）<br>③ **判据/harness 与产品不同步**：3 个文件的 DOM harness 渲染不出面板（403 ms 超时）⇒ 那一层**现在没有守卫**（D20-③）<br>⚖✅ **已还 2/3（2026-10-22，第十九轮 · 我）**：**病根不在「harness 不同步」，在装置的一个具体缺陷** —— 共用装置 `_load_papers_dom.mjs` 只登记「有这个 id」，**不登记「这个 id 长什么样」** ⇒ ⇒ 产品的面板外壳是**一整块 innerHTML** ⇒ `#papers-sort` 这些**嵌套 id** 读回来**永远是空串** ⇒ ⇒ 「渲染出来的下拉框有没有 disabled」这种问题**装置答不上来** ⇒ ⇒ 修法：装置**顺手截出每个 id 的那一片 markup**（深度计数配平）⇒ `papers_relevance_sort_truth` **7/7 绿** · `papers_research_rank` **16/16 绿**<br>⚖⚠ 顺带修的**一条判据自己写错**：`papers_relevance_sort_truth` 的负控调 `listQuery(st({q}))` 想「让面板有 q」⇒ ⛔ **`listQuery` 是纯函数**，只拼 URL、**不改内部状态** ⇒ ⇒ 渲染时 q 仍是空 ⇒ ⇒ **红的是判据不是产品** ⇒ 改用**真的能改状态**的 `setQuery()` （产品导出面上的那个）<br>⚖✅ **已还 3/3（2026-10-22，第二十轮 · 我）**：`papers_ui.test.mjs` 的 **6 条红**也还了 ⇒ 实测 **152/152 绿**<br>⚖⚠⚠ **它的病根又是同一个家族**：判据的**路由是前缀匹配** ⇒ 产品**后来加**的 `/api/papers/debts`（④ 欠账盘点，2026-10-20 那轮）**落进了 `/api/papers`（列表端点）那个桶** ⇒ ⇒ **它把列表端点的响应抢走了** ⇒ ⇒ 于是：「mount 应发一次列表请求」数成 **2** · `pending[0]` 变成 **debts** 而不是列表 ⇒ ⇒ resolve 它也不会让列表出现 ⇒ ⇒ **五条一起红**（在途 loading 复位 / 刷新不清空 / 过期错误丢弃 / 详情打断在途 / 空态导入指引）<br>⚖ **治本两处**：① **面板级端点由共享装置自己应答**（欠账盘点不该落进某个用例的私有路由表）· ② **列表端点精确匹配**（`/api/papers` 只接 `/api/papers` 与 `/api/papers?...`）⇒ ⇒ 以后再加 `/api/papers/xxx`，路由会**当场报「测试没配这个端点的假响应」**，而**不会静悄悄**把列表的响应抢走<br>⚖ 顺带印证：改完立刻有 **2 条**用例当场报「没配 `/api/papers/stats`」⇒ ⇒ **这正是精确匹配该有的表现**（以前它们是被前缀**顺带**接住的）<br>④ **两条判据互相矛盾**：`library_search_sort` 要「选过相关性后无查询也照选」，`papers_relevance_sort_truth` 要「无查询时相关性必须 disabled」；而后端（`app/backend/library.py:1498`）现在是**报错并说清楚**（不再静默回落）⇒ ⛔ **要人拍板**（D20-④） | ✅ **D20-① 已还**（并发会话第十九轮 `e631b614`）⇒ 判据 `papers_hit_quotable.test.mjs` **7/7 绿**<br>✅ **D20-② 已还**（第十九轮）：**轴名收成一个常量**（`core/research_rank.BASIS_AXIS`）+ **后端下发**（`_research_summary` ⇒ `basis_axis_label`）+ **前端不许硬写** + **守卫**（`tests/app/backend/test_research_rank_axis.py` **D16/D17**）⇒ 判据 `papers_rank_honesty.test.mjs` **20/20 绿**<br>⚖ **变异自证已做**：把前端改成硬写「正文档」⇒ **D16 当场红**；还原 ⇒ 绿<br>⚖⚠ **第一版处方是错的**（原写「改 `core/research_rank.py:16`」）⇒ **位置不对** ⇒ 照它改会**改错文件**（改完还是红）⇒ ⇒ 已更正（第十八轮）<br>✅ **D20-③ 已还 2/3**（第十九轮 · 修**共用装置**的 id→markup 截取）⇒ `papers_relevance_sort_truth` **7/7** · `papers_research_rank` **16/16**<br>✅ **D20-③ 已还 3/3**（第二十轮 · 面板级端点自己应答 + 列表端点精确匹配）⇒ `papers_ui.test.mjs` **152/152 绿** ⇒ ⇒ **171 条只剩 1 条红**（D20-④ · 待拍板）<br>④ **D20-④ 等拍板**：无查询词时「相关性」这一档是 disabled，还是选中但后端报错？<br>⚖ **第十八轮已做的**：找 node 的规则收成**一份**（`tests/nodeenv.py`）⇒ 账本 §4.1 那句「本机没装 node」是**错的**（node 在 `~/.local/node/bin/node` v24.22.0，只是**不在默认 PATH** 上）⇒ ⇒ 170 条已接进 pytest；⚠ 已知红的 6 个文件在 `KNOWN_RED` 表里**逐条写了理由** ⇒ ⚠⚠ 表里那条**一旦变绿，壳当场判红**（不许「债还了却没人更新表」）<br>⚖⚠ **D20-③ 的「浏览器级」那一格，2026-10-22 有进展**（并发会话第二十轮 `435c37df`）：**数据层补上了** —— 真后端 + 真语料副本 + 真渲染函数 ⇒ 把四块面板画一遍、**逐字**取界面上的字（§4 第 12 步）⇒ 4 条断言 + 3 个**数据**变异 **3/3** 全被抓 ⇒ ⇒ ⛔ **但视觉层（排版 / 错位 / 真浏览器里长什么样）仍然验不到** ⇒ ⇒ **D20-③ 仍然成立** ⇒ ⇒ 那一层**只能由人在真浏览器点一次**（或换一个浏览器实现）<br>⚖⚠ **并且「为什么验不到」这句话改口了**：原写「标签页停止了执行 JS」⇒ **过度断言，已收回** ⇒ **能写的只有「这一层的观察通道断了」**（⛔ 断的是「看」，不是「产品坏了」）<br>⚖✅ **2026-10-23（第四十八轮 · 我）**：**「D20-③ 的浏览器级那一格」已闭** —— **换了一条观察通道**（真 Chromium + CDP + 标准库 ⇒ **零新依赖**）⇒ ⇒ `scripts/probe_ui_visual.py`（配方在仓里）+ `scripts/browser_env.py`（「浏览器在哪」全仓唯一一份规则）⇒ ⇒ 实测：**四件事都「用户看得见」**（真排版量的矩形，不是「在 DOM 里」）⇒ ⇒ 判据 `tests/e1/test_ui_visual_real.py`（5 条 · 含**视觉变异自证**：把④藏起来必须报「不可见」）⇒ ⇒ ⇒ **D20-③ 三格全齐**（⛔ 那一格**不再是**「只能由人在真浏览器点一次」）⇒ ⇒ 详见 §6.35| —— |
 | **D21** | **「node 在哪」这件事，本仓散在各处** ⇒ ⇒ 同一个病**三种表现**：硬报错 / 静默 skip / 整步全红 ⇒ ⇒ 且**判据不跑**这件事在报告里长得像「跑过了」 | ✅ 已还 | ⚖ **三处漏网**（第十八轮实测）：① `tests/app/test_workflow_warning_visible.py:147,158` **硬写** `["node", "-e", …]` ⇒ ⛔ **8 条硬报错**（`FileNotFoundError: 'node'`）<br>② `tests/e1/test_health_badge_mounted.py:52` **自己**一份 `shutil.which("node")` + `pytest.skip` ⇒ ⚠ **静默 skip** ⇒ 那条结构断言**从没在本机跑过**<br>③ `Makefile` 的 `test-frontend` 硬写 `node "$$f"` ⇒ ⚠ 整步全红，报的却是「node 不存在」（跟「判据红」分不开）<br>⚖ **A/B 实测**：node 不在 PATH ⇒ **8 failed** / 7 passed；node 在 PATH ⇒ **15 passed**（全绿）⇒ ⇒ 这 8 条红**不是产品缺陷**，是规则散落的漏网<br>⚖⚠ **账本 §4.1 那句「本机没装 node」是错的**：node 装着，在 `~/.local/node/bin/node`（v24.22.0），只是**不在默认 PATH** 上 | ① **规则收成一份**：`tests/nodeenv.py::find_node()`（PATH → `~/.local/node/bin` → nvm → Homebrew/MacPorts）⇒ 三处全部改用它<br>② **找不到 node ⇒ 判红**（⛔ 不许静默 skip）<br>③ **守卫**：`tests/repo_hygiene/test_node_lookup_single_source.py`（**AST 扫描**全仓：谁再自己找 node 就红；⚠ 注释与文档字符串不算 ⇒ 守卫自己不会误伤）⇒ ⚖ **变异自证已做**：塞一份 `shutil.which("node")` 进去 ⇒ **当场红**；撤掉 ⇒ 绿<br>⚖ **CI 也归到同一份规则**（`make test-frontend` 去问那份规则 ⇒ 找不到 node 就**明确说「根本没跑」**并 exit 1） | ✅ **已还（2026-10-21，第十八轮）**：三处已改 + 守卫已加（4 条判据全绿 + 变异自证过）  | —— |
 | **D22** | **`tests/app/` 这一层**（除 backend 外）**从来没被整目录跑过** ⇒ ⇒ **7 条红一直红着，没人知道** | 🟡 已还一半 | ⚖ **7 条**红（第十八轮**第一次**量到）<br>⚖⚠ **为什么以前没量到**：本机回归的**范围一直只到 `tests/app/backend/`** ⇒ ⇒ `tests/app/` 这一层**从来没被整目录跑过** ⇒ ⇒ 这 7 条红**一直红着**，没人知道<br>⚖ **是历史旧账，不是本轮引入**：在**基线 `a28a6cf9`** 上**同样这 7 条红**（实测）⇒ ⇒ 与第十八轮无关<br>⚖⚠ **分类**：**2 条产品缺陷** + **3 条真库前置** + **2 条未声明依赖**（**不是**「判据过期」） | ① **2 条产品缺陷**（`core/papertext.py::clean`）：**缩进代码块没去缩进**（`clean("    return reward\n    if x < 0:\n        return 0\n")` **原样返回**，而判据要**去缩进**的形态 ⇒ 代码块在正文里看着像散文）· **抓取残骸没被认出来**（208 字节的 Jina 残骸 ⇒ `body` 应该是 `""` + `preamble_stripped=True`，实际**把残骸原样当正文返回** ⇒ ⇒ 残骸会进库）<br>② **3 条真库前置**：判据要真库那份抽取件 `memory_store/papers/2608.06161v1.txt` ⇒ **本机没有** ⇒ ⇒ 这 3 条属**真库守卫**那一类，不该混在普通回归里<br>③ **2 条未声明依赖**（`tests/app/test_latex_citations.py::TestEndToEnd`）：**硬 `import pypandoc`、一句 `importorskip` 都没有** ⇒ ⇒ 而 `pypandoc` 在本仓**任何依赖清单里都没有**（只有 `requirements-app.txt`，里面没有它）⇒ ⇒ **任何没装它的机器上这两条必红** ⇒ ⇒ ⚠ 这正是 §2.6 那一族「**绿是局部的**」：在谁手上有 pypandoc 谁就绿 ⇒ ⇒ 而**没人说得清 CI 装没装**（CI 那步是 `pip install -e ".[dev]"`，**仓里却没有 `pyproject.toml` / `setup.py`** ⇒ 那一层本身就存疑） | ① **2 条产品缺陷**：改 `core/papertext.py::clean`（去缩进 + 认残骸）⇒ 判据**当场绿**；⚠ **改之前先定口径**（残骸是「空正文」还是「照原样但打标」？判据现在要的是前者）<br>② ✅ **已结清（2026-10-22 · 第二十轮末）**：那 3 条加了 `real_library` 标记 + 装置改成**跳过并说明白** ⇒ ⇒ 没有真库的环境明确说「这一层没量」，而不是让它**假装跑了**<br>③ ✅ **已结清（2026-10-22 · 第二十三轮）**：`pypandoc` **声明进 `requirements-dev.txt`** ⇒ ⇒ ⚠ **必须写 `pypandoc_binary`**（自带静态二进制）—— ⚠ **本机没有系统 `pandoc`** ⇒ 只写 `pypandoc` 那两条**照样红** ⇒ ⇒ 装上后**这 2 条一次全绿**（`tests/app/test_latex_citations.py`）<br>⚖⚠ **本机无 `pandoc` 二进制这件事本身也是债**（不在 `requirements-app.txt` 能解决的范围内 ⇒ 归 **D25**）<br>⚖ **第十八轮只做记账**（不修）：本轮的范围是**判据接线**，不是正文清洗 | ⚖⚠ **未做**（留给下一轮）：改 `core/papertext.py` 属**产品改动**，须先有「缩进代码块算不算正文」这个口径的拍板 |
@@ -616,7 +624,7 @@ curl -s localhost:7860/api/papers/debts | .venv/bin/python -m json.tool | head -
 
 ⚖⚠ **① 同一个项目里有两份不同的库** ⇒ ⇒ **不能把一份的数钉成全局真相**
 （真库 `regular`/未迁 · 服务器副本 `external`/已迁；⚠ **论文数都是 18,962** ⇒ 光看篇数分辨不出）
-⇒ ⇒ 守卫与记录**按库分桶**（`scripts/structure_snapshot.py` 的 `libraries` 表）。
+⇒ ⇒ 守卫与记录**按库分桶**（`scripts/release/structure_snapshot.py` 的 `libraries` 表）。
 
 ⚖⚠ **② 账本里那条复核命令的口径要重定**（见 §1.2.1 ③）
 ⇒ ⇒ 改成**两侧 rowid 指纹**比对（`COUNT(*)` / `MIN(id)` / `MAX(id)`），
@@ -626,8 +634,8 @@ external ⇒ `chunks_fts_docsize.id`；regular ⇒ **`chunks_fts.chunk_id`**
 （老库的 FTS rowid ≠ `chunks.id` ⇒ 拿 rowid 去比会**造出假孤儿**）
 ⇒ ⇒ **真库（regular）那一份才量得对**。
 
-⚖ **交付物**：`scripts/structure_snapshot.py`（尺子 · 住在产品之外）·
-`scripts/update_structure_snapshot.py`（刷新 · 幂等）·
+⚖ **交付物**：`scripts/release/structure_snapshot.py`（尺子 · 住在产品之外）·
+`scripts/release/update_structure_snapshot.py`（刷新 · 幂等）·
 `tests/app/backend/test_papers_library_structure_real_library.py`（守卫）·
 `tests/repo_hygiene/test_ledger_snapshot.py` 的 **D1b / D2b**（账本镜像逐字比对）
 
@@ -1273,7 +1281,7 @@ ssh zju-53 'cd /home/zhourui/fts_r8 && export PYTHONPATH=/home/zhourui/fts_r8/sr
 | 步骤 | 卡的**是什么** | **谁能解** | 绕过它的办法 |
 |---|---|---|---|
 | 第 1 步 真库 FTS 迁移 | ✅ **外部前提本轮已解除**（`-wal`/`-shm` 边车消失 ⇒ 没人占着真库）⇒ 剩下的只有「能跑 python」这一条<br>⚠⚠ **第十六轮加**：**真库在哪台机器上，本轮够不着**（zju 各机本地盘无此卷）⇒ ⇒ 真正挡住的是**位置未知**（**D19**）⇒ 而**全尺寸副本上这步已经跑通并量到了**（external / 100.0% / −1,512 MiB） | 任何能跑命令的环境 **+ 知道真库在哪台机器上的人**（**D19**） | 脚本的 `--dry-run` 预检会**真去拿写锁**并当场确认（⚠ 只挡**写**占用 ⇒ 并发读不挡 ⇒ 真会撞的是「换表」那一步） |
-| 第 0 步 「库的结构」守卫 | ✅ **已还（2026-10-21，第十六轮）** —— 守卫 + 尺子 + 刷新脚本 + 账本镜像守卫（D1b/D2b）都已入库<br>⚠ **剩一格**：**真库那一桶还没量**（那台机器够不着）⇒ ⇒ 真库机器上跑一条 `scripts/update_structure_snapshot.py` 即可 | 任何能跑命令的环境（**在那台有真库的机器上**） | 无 |
+| 第 0 步 「库的结构」守卫 | ✅ **已还（2026-10-21，第十六轮）** —— 守卫 + 尺子 + 刷新脚本 + 账本镜像守卫（D1b/D2b）都已入库<br>⚠ **剩一格**：**真库那一桶还没量**（那台机器够不着）⇒ ⇒ 真库机器上跑一条 `scripts/release/update_structure_snapshot.py` 即可 | 任何能跑命令的环境（**在那台有真库的机器上**） | 无 |
 | 第 2 步 向量回填 | ⚖⚠ **更正（2026-10-22）**：这里原写「**嵌入后端不可达**（本机无 ollama；远端是共享 GPU）」⇒ **已被实测推翻**（并发会话 `dce514f2` + `docs/dev/vector-leg-live.md`）：服务**在那台机上、模型也在、卡也空**，只是**默认没在跑** ⇒ ⇒ 本机经 **SSH 隧道** `-L 11434:127.0.0.1:11434` **够得着** ⇒ ⇒ 现状是「**可达但没常驻**」，不是「不可达」<br>⚠ **口径变了，但债没还**：向量缺口**还在**（129,356 块）⇒ ⇒ 真正的卡点从「够不着」变成「**没有常驻执行者**」（与 D3「拉取进度只活在内存」同族根因） | 本人 / 远端那台机 | 起服务 + **开隧道**（隧道不常在 ⇒ 这条路**没法自动化**）⇒ ⇒ 治本要一个**常驻**的嵌入服务 |
 | 第 3 步 ③ 说真话 | ✅ **已做（第十五轮 + 第十七轮）**（面板 ③ 的拉取状态与「当前这个库」的绑定，第十七轮补） | —— | ⚠⚠ **更正（第十八轮实测）**：这里原写「本机**没装 node** ⇒ 前端判据跑不了」⇒ **是错的**：node 装着，在 `~/.local/node/bin/node`（v24.22.0），只是**不在默认 PATH** 上<br>⇒ ⇒ **已把「找 node」的规则收成一份**（`tests/nodeenv.py`）并把 **170 条前端判据接进 pytest**（`tests/app/test_frontend_criteria.py`）⇒ ⇒ 第一次全跑：**8 条红**（2 条产品缺陷 / 4 条判据过期 / 2 条口径矛盾）⇒ 见 **D20**<br>⚖⚠ **第十八轮末再补一层**：全量回归还冒出来 **8 条 `FileNotFoundError: 'node'`** ⇒ ⇒ 根子不在那 8 条上，在**「找 node 的规则散在各处」**（**三处**）⇒ ⇒ 已收成**一份**（`tests/nodeenv.py`）+ 加一条**守卫** ⇒ ⇒ 详见 **D21**<br>⚖⚠ **并发会话**：**D20-① 已还**（第十九轮 `e631b614` 复原 `hitQuotable` ⇒ 实测 **7/7 绿**）⇒ ⇒ `KNOWN_RED` 表里那一行**已删**<br>⚖⚖ **第二十轮末**：171 条前端判据 ⇒ **8 条红 → 1 条红**（D20-② **20/20** · D20-③ **3/3** 全还 ⇒ `papers_relevance_sort_truth` **7/7** · `papers_research_rank` **16/16** · `papers_ui` **152/152**）⇒ ⇒ 只剩 `library_search_sort`（**D20-④** · ⛔ **待人拍板**）|
 | 第 4 步 venue 维 | ✅ **已做（第十四轮）**：那一轮 `app/backend/library.py` **没人碰** ⇒ 改完 + 18 条判据 + 12/12 变异 + 服务器 A/B 都跑了 | —— | —— |
@@ -1362,7 +1370,7 @@ ERROR: file:///Users/zr/assistant does not appear to be a Python project:
 | **欠账与下一步**（§3 / §4） | 本文件 | ⚠ 没有守卫 ⇒ 每轮人工更新 |
 
 ⚖ **刷新只走一条命令**（一次测量、两个落点 ⇒ 不会分叉）：
-`.venv/bin/python scripts/update_ledger_snapshot.py`
+`.venv/bin/python scripts/release/update_ledger_snapshot.py`
 
 ### 5.2 什么时候必须动这份账
 
@@ -1390,7 +1398,7 @@ ERROR: file:///Users/zr/assistant does not appear to be a Python project:
 | 东西 | 结果 |
 |---|---|
 | **新守卫** `tests/repo_hygiene/test_ledger_snapshot.py` | **7 passed**（0.23 s）⇒ 账本与权威那行逐字相同、四个格子在、所有带目录的路径都存在 |
-| **刷新器** `scripts/update_ledger_snapshot.py --print` | 与账本里那一块 **diff 逐字相同** ⇒ **幂等** |
+| **刷新器** `scripts/release/update_ledger_snapshot.py --print` | 与账本里那一块 **diff 逐字相同** ⇒ **幂等** |
 | **新探针** `scripts/probe_readable_exposure.py` | 跑通 ⇒ **D13 第一次有数**：展示面 **6/162 = 3.70%** 不可读、块级 **11/249 = 4.42%**（⚠ **FTS-only 臂** ⇒ 后端 502） |
 | `tests/repo_hygiene` 回归 | **282 passed**（33 s） |
 | `tests/app/backend` 回归 | **1603 passed / 2 failed**（6 min）⇒ 那两条**单跑全绿** ⇒ **跨用例污染**；⚠ 且**我的文件不在那个目录里** ⇒ 逻辑上不可能是我污染的 |
@@ -1446,7 +1454,7 @@ D6/D11 标记为已解决、§2.5 那张表的措辞更正、刷新器的整块�
 
 ```bash
 # ① 先把没跑过的三个东西跑一遍（顺序：先只打印/少跑，再写库）
-.venv/bin/python scripts/update_ledger_snapshot.py --print     # 只打印账本那块
+.venv/bin/python scripts/release/update_ledger_snapshot.py --print     # 只打印账本那块
 .venv/bin/python -m pytest tests/repo_hygiene/test_ledger_snapshot.py -q
 .venv/bin/python scripts/probe_readable_exposure.py --queries 1   # 量 D13（慢：单条 5~30 s）
 
@@ -1461,7 +1469,7 @@ D6/D11 标记为已解决、§2.5 那张表的措辞更正、刷新器的整块�
 #    工作区里还有**同事的未提交改动**与 31 个未跟踪文件）
 git add docs/knowledge/ledger.md \
         docs/agents/skills \
-        scripts/update_ledger_snapshot.py \
+        scripts/release/update_ledger_snapshot.py \
         scripts/probe_readable_exposure.py \
         scripts/land_this_round.sh \
         tests/repo_hygiene/test_ledger_snapshot.py \
@@ -1659,11 +1667,11 @@ git commit -m "docs(账本): 把「现在是什么状况 / 哪些结论有实测
    ⇒ ⇒ **本文件里不再保留旧守卫**（它在新的树上 6 条全红 ⇒ 留着就是假信号）。
 4. **「库的结构现状」那一组也有了守卫**（§1.2 那块 · §4 第 0 步）：
    ⚖⚖ **现役是并发会话那套「按库分桶」的版本**：
-   `scripts/structure_snapshot.py`（**量**的一路 · 尺子住在产品之外）
-   + `scripts/update_structure_snapshot.py`（**写**的一路 · 刷 CLAUDE.md 权威行 + 账本镜像）
+   `scripts/release/structure_snapshot.py`（**量**的一路 · 尺子住在产品之外）
+   + `scripts/release/update_structure_snapshot.py`（**写**的一路 · 刷 CLAUDE.md 权威行 + 账本镜像）
    + `tests/app/backend/test_papers_library_structure_real_library.py`（**判**的一路 · 自己解析 DDL）
    ⇒ 两路实现**故意不同** ⇒ 一边漂了，另一边当场红。
-   ⚖ **本节当年写的那两个文件**（`scripts/structure_snapshot.py` /
+   ⚖ **本节当年写的那两个文件**（`scripts/release/structure_snapshot.py` /
    `tests/app/backend/test_papers_library_structure_real_library.py`）**没有进仓** ⇒
    ⛔ 原因见 §6.6.3（它们当时从未进过 git，**原文不可恢复**）⇒
    ⇒ **同名同功能、不同分工的第二套** ⇒ 留两套就是「同一个决定的两张脸」⇒ 只留现役那套。
@@ -1691,8 +1699,8 @@ git commit -m "docs(账本): 把「现在是什么状况 / 哪些结论有实测
 ⚖ **两份都没跑过** ⇒ 账本 §4 第 0 步那行「写好了，但一次都没跑过」**仍然成立**。
 
 ⚖⚖ **2026-10-22 合并时补一条**：那两份**最终没有进仓** ⇒ 现在**现役**的是
-并发会话后来那套**按库分桶**的版本（`scripts/structure_snapshot.py` +
-`scripts/update_structure_snapshot.py` + `tests/app/backend/test_papers_library_structure_real_library.py`）
+并发会话后来那套**按库分桶**的版本（`scripts/release/structure_snapshot.py` +
+`scripts/release/update_structure_snapshot.py` + `tests/app/backend/test_papers_library_structure_real_library.py`）
 ⇒ ⇒ **不是「旧的那套更好」，是它已经被取代**（旧的是**单库**快照 ⇒ 会把两份库记成一个）。
 
 ### 6.6.4 落地命令（分类器恢复后按这个顺序跑）
@@ -1706,7 +1714,7 @@ git commit -m "docs(账本): 把「现在是什么状况 / 哪些结论有实测
     tests/app/backend/test_papers_library_structure_real_library.py -q
 
 # ② 刷账本里那行结构快照（幂等；数没变就不动文件）
-.venv/bin/python scripts/update_structure_snapshot.py
+.venv/bin/python scripts/release/update_structure_snapshot.py
 
 # ③ 前端那 20 条（⛔ 本机没有 node ⇒ 交给 CI；JXA 版在 .runtime/jxa_*.js）
 #    ✅✅ 第十八轮已跑（2026-10-22）：⚖⚠ **「本机没有 node」这条已过期**
@@ -1716,8 +1724,8 @@ git commit -m "docs(账本): 把「现在是什么状况 / 哪些结论有实测
 #    ⇒ `git add <文件>` 会把**他的段落一起**暂存 ⇒ 先逐段看过：
 git diff -- docs/knowledge/ledger.md          # 确认没有别人的段落
 git add app/frontend/js/papers.js \
-        scripts/structure_snapshot.py \
-        scripts/update_structure_snapshot.py \
+        scripts/release/structure_snapshot.py \
+        scripts/release/update_structure_snapshot.py \
         tests/app/backend/test_papers_library_structure_real_library.py \
         tests/app/backend/test_research_rank_axis.py
 #    ⚠ 账本那一行**建议等并发会话先提交**，再单独提交自己的段落
@@ -2001,7 +2009,7 @@ git commit -m "fix(论文库): 修回被并发覆盖的名次那一轴前端，�
 ⇒ 真库守卫 `tests/app/backend/test_papers_debts_real_library.py` **当场判红**：
 
     AssertionError: 账本里的「miss_blocks」是 129356，真库现在是 108652 ⇒ **账本过期了**
-        ⇒ 刷新：.venv/bin/python scripts/update_debts_snapshot.py
+        ⇒ 刷新：.venv/bin/python scripts/release/update_debts_snapshot.py
 
 ⚖ **这就是那道守卫存在的理由**（§1.1）：没人记得刷新 ⇒ 守卫替人记得。
 ⚖ 刷新后：`vectors` 962,199 → **982,903** · `miss_blocks` 129,356 → **108,652** ·
@@ -2021,7 +2029,7 @@ git commit -m "fix(论文库): 修回被并发覆盖的名次那一轴前端，�
 | ① 磁盘 | `df -h /` → 总量 **926 GiB** / 可用 **528 GiB** | 与 §1.2 记的「总量 926 GiB」**同一台** |
 | ② 迁移前备份 | `papers.db.pre-align-20261022-104550` = **6,547,791,872 B** | 与 §1.2 记的「库文件 6,547,791,872 B」**逐字节相等** |
 | ③ 库文件 mtime | §1.2 原记「2026-10-20 09:05（**本地**）」 | 当时记这条的会话**就在这台机器上** |
-| ④ 守卫的库路径 | `scripts/update_debts_snapshot.py` 默认 `PAPERS_DB=memory_store/papers.db` | 账本那个「机器盯着的数」量的**就是它** |
+| ④ 守卫的库路径 | `scripts/release/update_debts_snapshot.py` 默认 `PAPERS_DB=memory_store/papers.db` | 账本那个「机器盯着的数」量的**就是它** |
 
 ⇒ ⚖⚖ **结论：真库 = 本机这份** `/Users/zhourui/code/assistant/memory_store/papers.db`
 ⇒ ⇒ 它**已经迁了**（external / 16384 / `user_version=2` / 对齐率 100.0%）
