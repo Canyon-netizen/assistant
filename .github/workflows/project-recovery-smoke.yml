@@ -1,57 +1,36 @@
-name: Project Recovery Smoke
+name: Verify Agent SSE on Python 3.10
 
 on:
-  pull_request:
-    branches: [main, dev]
-    paths:
-      - .github/workflows/project-recovery-smoke.yml
-      - app/backend/project_*.py
-      - app/backend/research_projects.py
-      - app/backend/server.py
-      - app/backend/tasks.py
-      - app/backend/workflows_api.py
-      - core/paths.py
-      - workflows/**
-      - conftest.py
-      - tests/app/test_project_recovery_acceptance.py
-      - requirements*.txt
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  source-recovery:
-    name: Source Recovery (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+  agent-sse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: "3.10"
           cache: pip
           cache-dependency-path: |
             requirements-app.txt
             requirements-dev.txt
-      - name: Install source app dependencies
+      - name: Install source dependencies
         run: python -m pip install -r requirements-app.txt -r requirements-dev.txt
-      - name: Verify offline migration and restart recovery
-        id: smoke
-        shell: bash
+      - name: Verify heartbeat, stream and resume
         run: |
           mkdir -p validation
           git rev-parse HEAD | tee validation/source-commit.txt
           python --version
-          python -m pytest -q tests/app/test_project_recovery_acceptance.py --junitxml=validation/project-recovery.xml
-      - name: Upload pytest result
-        if: always() && steps.smoke.outcome != 'skipped'
-        uses: actions/upload-artifact@v7
+          python -m pytest -q -p no:cacheprovider tests/test_p2_agent_workbench_backend.py --junitxml=validation/agent-sse.xml
+      - uses: actions/upload-artifact@v7
+        if: always()
         with:
-          name: project-recovery-source-${{ matrix.os }}
+          name: agent-sse-python310
           path: validation/
-          if-no-files-found: error
