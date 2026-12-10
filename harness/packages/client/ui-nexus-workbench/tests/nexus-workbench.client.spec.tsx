@@ -30,6 +30,33 @@ function jsonResponse(payload: unknown, status = 200): Response {
 }
 
 describe('ui-nexus-workbench plugin', () => {
+  it('offers recovery and manuscript creation inside the workbench', async () => {
+    let reachable = false
+    const fetcher = vi.fn(async (input: string | URL) => {
+      const url = String(input)
+      if (url === 'nexus/status') return jsonResponse({
+        backend: { reachable, url: 'http://127.0.0.1:17900' },
+        mcp: { serverName: 'nexus_research', state: 'unavailable', toolsCount: 0, toolNames: [] },
+        checkedAt: '2026-12-08T00:00:00Z',
+      })
+      if (url === 'nexus/api/papers/stats') return jsonResponse({ papers: 0, chunks: 0, with_fulltext: 0 })
+      if (url.startsWith('nexus/api/papers?')) return jsonResponse({ papers: [] })
+      if (url === 'nexus/api/paper-studio/manuscripts') return jsonResponse({ manuscripts: [] })
+      return jsonResponse({ items: [] })
+    })
+    const view = render(<NexusWorkbenchPage fetcher={fetcher} t={t as never} onStartChat={vi.fn()} />)
+
+    expect(view.queryByRole('link', { name: '打开经典工作台' })).toBeNull()
+    await view.findByText('检查本机科研后端是否已启动，再点击「刷新状态」重试。')
+    reachable = true
+    fireEvent.click(view.getByRole('button', { name: '刷新状态' }))
+    await view.findByText('科研后端在线')
+
+    fireEvent.click(view.getByRole('button', { name: '手稿与组会' }))
+    await view.findByText('暂无手稿记录。填写上方表单即可新建手稿。')
+    expect(view.getByRole('button', { name: '新建手稿' })).toBeTruthy()
+  })
+
   it('keeps the host Loader entry inert and declares required services', () => {
     expect(hostApply).not.toThrow()
     expect(inject).toEqual(['slots', 'locale', 'uiWorkspace'])
