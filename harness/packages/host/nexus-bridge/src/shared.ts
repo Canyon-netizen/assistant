@@ -774,10 +774,21 @@ export interface NexusWorkflowSummaryItem {
   readonly steps?: number
 }
 
+export interface NexusWorkflowRunStep {
+  readonly id: string
+  readonly status: string
+  readonly error?: string | null
+  readonly warning?: string | null
+  readonly accept?: string | null
+  readonly accept_detail?: string | null
+}
+
 export interface NexusWorkflowRunItem {
   readonly run_id: string
+  readonly name?: string
   readonly workflow?: string
   readonly status?: string
+  readonly steps?: readonly NexusWorkflowRunStep[]
   readonly created_at?: string
   readonly awaiting_approval?: boolean
 }

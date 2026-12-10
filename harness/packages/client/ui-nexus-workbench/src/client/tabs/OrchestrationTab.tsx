@@ -37,6 +37,26 @@ export interface OrchestrationTabProps {
 
 type OrchSubView = 'superagent' | 'permissions' | 'squads' | 'workflows'
 
+function workflowStatusLabel(
+  status: string | undefined, t: OrchestrationTabProps['t'],
+  { failedAcceptance, hasWarning }: { failedAcceptance: boolean; hasWarning: boolean },
+): string {
+  if (status === 'ok' && failedAcceptance) return t('orch.wfStatus.acceptanceFailed')
+  if (status === 'ok' && hasWarning) return t('orch.wfStatus.warning')
+  switch (status) {
+    case 'pending':
+    case 'running':
+    case 'ok':
+    case 'partial':
+    case 'skipped':
+    case 'failed':
+    case 'interrupted':
+      return t(`orch.wfStatus.${status}`)
+    default:
+      return t('orch.wfStatus.unknown')
+  }
+}
+
 export function OrchestrationTab({ fetcher, t }: OrchestrationTabProps) {
   const [sub, setSub] = useState<OrchSubView>('superagent')
   const [loading, setLoading] = useState(false)
@@ -414,25 +434,58 @@ export function OrchestrationTab({ fetcher, t }: OrchestrationTabProps) {
           {workflowRuns.length > 0 && (
             <>
               <div className={css.sectionHeading}>{t('orch.runsTitle')}</div>
-              {workflowRuns.slice(0, 6).map(run => (
-                <article key={run.run_id} className={css.card}>
-                  <div className={css.cardHeaderRow}>
-                    <span className={css.cardTitle}>{run.workflow || run.run_id}</span>
-                    <span className={css.tag}>{run.status ?? 'running'}</span>
-                  </div>
-                  {run.status === 'running' && (
-                    <div className={css.cardActions}>
-                      <button
-                        type="button"
-                        className={css.btn}
-                        onClick={() => { void stopWorkflowRun(run.run_id, fetcher).then(() => loadCurrent()) }}
-                      >
-                        {t('orch.wfStopBtn')}
-                      </button>
+              {workflowRuns.slice(0, 6).map(run => {
+                const title = run.name || run.workflow || run.run_id
+                const steps = run.steps ?? []
+                const warnings = steps.filter(step => step.warning?.trim()).length
+                const failedAcceptance = steps.some(step => step.accept === 'failed')
+
+                return (
+                  <article key={run.run_id} className={css.card} aria-label={title}>
+                    <div className={css.cardHeader}>
+                      <span className={css.cardTitle}>{title}</span>
+                      <span className={css.meta}>
+                        {workflowStatusLabel(run.status, t, { failedAcceptance, hasWarning: warnings > 0 })}
+                      </span>
                     </div>
-                  )}
-                </article>
-              ))}
+                    {steps.length > 0 && (
+                      <details open={warnings > 0 || failedAcceptance}>
+                        <summary>{warnings > 0
+                          ? t('orch.wfStepWarnings', { count: String(warnings) })
+                          : t('orch.wfStepDetails')}</summary>
+                        <ol className={css.workflowSteps}>
+                          {steps.map(step => {
+                            const warning = step.warning?.trim()
+                            const rejected = step.accept === 'failed'
+                            const status = workflowStatusLabel(step.status, t, {
+                              failedAcceptance: rejected, hasWarning: Boolean(warning),
+                            })
+                            return (
+                              <li key={step.id}>
+                                <strong>{step.id}</strong> <span>{status}</span>
+                                {step.error && <div className={css.meta}>{step.error}</div>}
+                                {warning && <div className={css.meta}>{warning}</div>}
+                                {rejected && step.accept_detail && <div className={css.meta}>{step.accept_detail}</div>}
+                              </li>
+                            )
+                          })}
+                        </ol>
+                      </details>
+                    )}
+                    {run.status === 'running' && (
+                      <div className={css.cardActions}>
+                        <button
+                          type="button"
+                          className={css.btn}
+                          onClick={() => { void stopWorkflowRun(run.run_id, fetcher).then(() => loadCurrent()) }}
+                        >
+                          {t('orch.wfStopBtn')}
+                        </button>
+                      </div>
+                    )}
+                  </article>
+                )
+              })}
             </>
           )}
         </div>

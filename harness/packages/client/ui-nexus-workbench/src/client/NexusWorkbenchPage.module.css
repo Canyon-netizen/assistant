@@ -470,6 +470,14 @@
   gap: 8px;
 }
 
+.workflowSteps {
+  margin-block: 8px 0;
+  padding-inline-start: 20px;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+
 .fullAbstract {
   margin: 0;
   font-size: 12.5px;
