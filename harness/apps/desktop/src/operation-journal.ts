@@ -5,6 +5,11 @@ import { join } from 'node:path'
 
 const openSegmentFlags = constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK
 
+async function writeFirstSegmentLine(path: string, line: string, signal: AbortSignal): Promise<void> {
+  await using segment = await open(path, 'ax', 0o600)
+  await segment.writeFile(line, { signal })
+}
+
 async function verifySegment(path: string, handle: FileHandle): Promise<number> {
   const info = await handle.stat({ bigint: true })
   const entry = await lstat(path, { bigint: true })
@@ -169,8 +174,7 @@ export class OperationJournal {
       } else if (size + bytes > this.limits.segmentBytes) {
         await rename(current, previous)
         signal.throwIfAborted()
-        await using next = await open(current, appendFlags | constants.O_EXCL, 0o600)
-        await next.writeFile(line, { signal })
+        await writeFirstSegmentLine(current, line, signal)
         return
       }
       signal.throwIfAborted()

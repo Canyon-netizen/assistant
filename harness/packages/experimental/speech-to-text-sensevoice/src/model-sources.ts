@@ -14,7 +14,7 @@ export async function orderModelSources(assetUrl: string, origins: readonly stri
   signal: AbortSignal): Promise<string[]> {
   signal.throwIfAborted()
   const path = new URL(assetUrl).pathname
-  const urls = [...new Set(origins.map(origin => {
+  const urls = [...new Set(origins.map((origin) => {
     const url = new URL(origin)
     url.pathname = path
     return url.href

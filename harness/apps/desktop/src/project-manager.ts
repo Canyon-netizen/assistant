@@ -54,23 +54,18 @@ function workspaceFile(overrides: Readonly<Record<string, string>> = {}): string
 function migrateProfileSettings(projectDir: string): void {
   const path = join(projectDir, 'pnpm-workspace.yaml')
   const legacy = `packages:\n  - .\n\n${WORKSPACE_SETTINGS}strictDepBuilds: true\nallowBuilds:\n  node-pty: true\n  koffi: true\n  fs-ext: true\n  "${CORE_BUILD_PACKAGE}": true\n  '@google/genai': false\n  protobufjs: false\n  node-addon-require-builtin: false\n`
-  const flags = constants.O_NOFOLLOW | constants.O_NONBLOCK
-  let source: number
+  let descriptor: number
   try {
-    source = openSync(path, constants.O_RDONLY | flags)
+    descriptor = openSync(path, constants.O_RDWR | profileOpenFlags)
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ENOENT' || code === 'ELOOP') return
+    // User-owned settings may be read-only. Only generated legacy settings require a write.
+    if ((code === 'EACCES' || code === 'EPERM') && !profileSettingsMatch(path, legacy)) return
     throw error
   }
   try {
-    if (!matchesRegularEntry(path, source) || readFileSync(source, 'utf8').replaceAll('\r\n', '\n') !== legacy) return
-  } finally {
-    closeSync(source)
-  }
-  const descriptor = openSync(path, constants.O_RDWR | flags)
-  try {
-    if (!matchesRegularEntry(path, descriptor) || readFileSync(descriptor, 'utf8').replaceAll('\r\n', '\n') !== legacy) return
+    if (!matchesProfileSettings(path, descriptor, legacy)) return
     const bytes = Buffer.from(workspaceFile())
     for (let offset = 0; offset < bytes.length;) {
       const count = writeSync(descriptor, bytes, offset, bytes.length - offset, offset)
@@ -81,6 +76,21 @@ function migrateProfileSettings(projectDir: string): void {
   } finally {
     closeSync(descriptor)
   }
+}
+
+const profileOpenFlags = constants.O_NOFOLLOW | constants.O_NONBLOCK
+
+function profileSettingsMatch(path: string, expected: string): boolean {
+  const descriptor = openSync(path, constants.O_RDONLY | profileOpenFlags)
+  try {
+    return matchesProfileSettings(path, descriptor, expected)
+  } finally {
+    closeSync(descriptor)
+  }
+}
+
+function matchesProfileSettings(path: string, descriptor: number, expected: string): boolean {
+  return matchesRegularEntry(path, descriptor) && readFileSync(descriptor, 'utf8').replaceAll('\r\n', '\n') === expected
 }
 
 function matchesRegularEntry(path: string, descriptor: number): boolean {
@@ -166,7 +176,7 @@ export class DesktopProjectManager {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
       // Serialize stale-lock recovery while retaining the existing lock path for all profile writers.
-      descriptor = await withFileLock(`${lockPath}.recovery`, async () => replaceExitedProfileLock(lockPath))
+      descriptor = await withFileLock(`${lockPath}.recovery`, () => Promise.resolve(replaceExitedProfileLock(lockPath)))
     }
     try {
       writeSync(descriptor, `${String(process.pid)}\n`)

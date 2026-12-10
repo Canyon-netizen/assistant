@@ -1,7 +1,7 @@
 /** macOS development bundle that loads the current workspace through Electron. */
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { readNexusProductVersion } from '../src/release.ts'
 
@@ -19,6 +19,17 @@ export interface DevelopmentAppOptions {
 }
 
 function quote(value: string): string { return `'${value.replaceAll("'", "'\\''")}'` }
+
+function publishDevelopmentStamp(stamp: string, identity: string): void {
+  const scratch = mkdtempSync(join(dirname(stamp), '.dsh-stamp-'))
+  try {
+    const staged = join(scratch, 'identity')
+    writeFileSync(staged, identity, { mode: 0o600, flag: 'wx' })
+    linkSync(staged, stamp)
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+}
 
 /**
  * Prepare and register a disposable .app without changing the installed Electron package.
@@ -49,7 +60,7 @@ export function prepareDevelopmentApp(options: DevelopmentAppOptions): string {
       execFileSync('/usr/bin/plutil', ['-replace', key, '-json', JSON.stringify(value), plist])
     }
     writeFileSync(executable, launcher, { mode: 0o755 })
-    writeFileSync(stamp, identity, { mode: 0o600, flag: 'wx' })
+    publishDevelopmentStamp(stamp, identity)
     execFileSync('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', bundle], { stdio: 'pipe' })
   }
   execFileSync('/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister', ['-f', bundle])

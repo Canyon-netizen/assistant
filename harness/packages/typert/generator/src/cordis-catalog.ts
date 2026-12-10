@@ -617,10 +617,15 @@ function parseJsDoc(raw: string): ParsedJsDoc {
       sink = undefined
       continue
     }
-    const param = /^@param\s+(\[?[\w$]+\]?)(.*)$/.exec(line)
+    const param = /^@param\s+(\[?[\w$]+\]?)/.exec(line)
     if (param !== null) {
+      const description = line.slice(param[0].length)
+      if (/[\n\r\u2028\u2029]/u.test(description)) {
+        sink = undefined
+        continue
+      }
       const name = (param[1] ?? '').replace(/^\[|\]$/g, '')
-      let value = tagDescription(param[2] ?? '')
+      let value = tagDescription(description)
       params.set(name, value)
       sink = (text) => {
         value = value === '' ? text : `${value} ${text}`

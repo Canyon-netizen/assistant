@@ -218,7 +218,7 @@ export class DwsRelease {
     if (!existsSync(this.guides)) {
       if (this.options.skillsDir !== undefined) throw notSkillsDir(this.options.skillsDir)
       const data = await this.download(this.release.skills, signal)
-      await this.publish(this.guides, () => existsSync(this.guides), signal, (into) => unpackSkills(data, into))
+      await this.publish(this.guides, () => existsSync(this.guides), signal, into => unpackSkills(data, into))
     }
     this.assemble()
   }
