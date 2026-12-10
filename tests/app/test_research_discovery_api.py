@@ -227,25 +227,29 @@ def test_idea_job_failure_sanitizes_error_without_saving_report(client, monkeypa
 
 
 @pytest.mark.parametrize(
-    ("scope", "quote", "evidence_ids", "direction_count", "expected", "analysis", "single_object"),
+    ("scope", "quote", "evidence_ids", "direction_count", "expected", "analysis", "single_object", "audit_override"),
     [
-        ("direct", "We test adaptive graph retrieval.", ["P1"], 2, "pilot", "complete", False),
-        ("adjacent", "We test adaptive graph retrieval.", ["P1"], 2, "survey", "complete", False),
-        ("direct", "Testing showed that adaptive graph retrieval always wins.", ["P1"], 2, "survey", "unverified", False),
-        ("direct", "We test adaptive graph retrieval.", ["P1", "P99"], 2, "survey", "complete", False),
-        ("adjacent", "We test adaptive graph retrieval.", ["P1"], 1, "survey", "complete", False),
-        ("direct", "We test adaptive graph retrieval.", ["P1"], 1, "survey", "complete", False),
-        ("direct", "We test adaptive graph retrieval.", ["P1"], 0, "survey", "unverified", False),
-        pytest.param("direct", "We test adaptive graph retrieval.", ["P1"], 2, "pilot", "complete", True,
+        ("direct", "We test adaptive graph retrieval.", ["P1"], 2, "pilot", "complete", False, {}),
+        ("adjacent", "We test adaptive graph retrieval.", ["P1"], 2, "survey", "complete", False, {}),
+        ("direct", "Testing showed that adaptive graph retrieval always wins.", ["P1"], 2, "survey", "unverified", False, {}),
+        ("direct", "We test adaptive graph retrieval.", ["P1", "P99"], 2, "survey", "complete", False, {}),
+        ("adjacent", "We test adaptive graph retrieval.", ["P1"], 1, "survey", "complete", False, {}),
+        ("direct", "We test adaptive graph retrieval.", ["P1"], 1, "survey", "complete", False, {}),
+        ("direct", "We test adaptive graph retrieval.", ["P1"], 0, "survey", "unverified", False, {}),
+        pytest.param("direct", "We test adaptive graph retrieval.", ["P1"], 2, "pilot", "complete", True, {},
                      id="single-finding-object"),
         pytest.param("direct", "Testing showed that adaptive graph retrieval always wins.", ["P1"], 2, "survey",
-                     "unverified", True, id="single-finding-object-with-fabricated-quote"),
-        pytest.param(None, "We test adaptive graph retrieval.", ["P1"], 2, "survey", "unverified", True,
+                     "unverified", True, {}, id="single-finding-object-with-fabricated-quote"),
+        pytest.param(None, "We test adaptive graph retrieval.", ["P1"], 2, "survey", "unverified", True, {},
                      id="single-finding-object-without-scope"),
+        pytest.param("direct", "We test adaptive graph retrieval.", ["P1"], 2, "survey", "complete", False,
+                     {"pilot_options": ["small budget", "large budget"]}, id="pilot-changes-unrelated-variable"),
+        pytest.param("direct", "We test adaptive graph retrieval.", ["P1"], 2, "survey", "complete", False,
+                     {"supporting_findings": [2]}, id="pilot-cites-unavailable-finding"),
     ],
 )
 def test_topic_experiment_requires_grounded_same_task_evidence(
-        client, monkeypatch, scope, quote, evidence_ids, direction_count, expected, analysis, single_object):
+        client, monkeypatch, scope, quote, evidence_ids, direction_count, expected, analysis, single_object, audit_override):
     queries = ["adaptive graph retrieval", "adaptive graph retrieval datasets", "adaptive graph retrieval failures"]
     experiment = {
         "data_and_split": "Check a public graph retrieval dataset and freeze a held-out graph split.",
@@ -274,7 +278,14 @@ def test_topic_experiment_requires_grounded_same_task_evidence(
         "gaps": ["Check whether the data and exact train/test splits are published."],
         "experiment": experiment,
     }
-    caller = FakeCaller([json.dumps({"queries": queries}), json.dumps(synthesis)])
+    audit = dict(
+        question_options=["adaptive routing", "fixed retrieval"],
+        pilot_options=["adaptive routing", "fixed retrieval"],
+        variable_match=True,
+        supporting_findings=[1],
+    )
+    audit.update(audit_override)
+    caller = FakeCaller([json.dumps({"queries": queries}), json.dumps(synthesis), json.dumps(audit)])
     monkeypatch.setattr(api.topic_explorer.shared, "discovery_caller", lambda *args: (caller, ""))
     payload = {"topic": "Adaptive graph retrieval", "constraints": "Two hours", "online_search": False}
     created = client.post(TOPIC_JOBS, json=payload)
@@ -283,7 +294,12 @@ def test_topic_experiment_requires_grounded_same_task_evidence(
     report = done["report"]
     assert report["queries"] == queries and report["constraints"] == "Two hours"
     assert report["analysis"] == analysis and report["status"] == expected
-    assert report["experiment"] == (experiment if expected == "pilot" else None)
+    if expected == "pilot":
+        assert report["experiment"] == dict(experiment, supporting_findings=[1])
+        export = client.get(f'{TOPIC_HISTORY}/{report["exploration_id"]}/export')
+        assert export.status_code == 200 and "预实验依据" in export.text
+    else:
+        assert report["experiment"] is None
     if analysis == "complete":
         finding, = report["findings"]
         assert finding["quote"] == "We test adaptive graph retrieval."
