@@ -95,9 +95,13 @@ export async function readJson<T>(response: Response): Promise<T> {
   return parsed as T
 }
 
-export async function fetchBridgeStatus(fetcher: Fetcher = fetch): Promise<NexusBridgeStatus> {
-  const res = await fetcher(NEXUS_STATUS_ROUTE, { headers: { accept: 'application/json' } })
-  return readJson<NexusBridgeStatus>(res)
+export async function fetchBridgeStatus(fetcher: Fetcher = fetch, signal?: AbortSignal): Promise<NexusBridgeStatus> {
+  const res = await fetcher(NEXUS_STATUS_ROUTE, { headers: { accept: 'application/json' }, signal: signal ?? null })
+  const status = await readJson<NexusBridgeStatus>(res)
+  if (typeof status?.backend?.reachable !== 'boolean' || typeof status.mcp?.state !== 'string') {
+    throw new NexusApiError(res.status, 'invalid-bridge-status', 'Invalid research bridge status')
+  }
+  return status
 }
 
 /** Restart the owned backend, or report the state of the configured port. */

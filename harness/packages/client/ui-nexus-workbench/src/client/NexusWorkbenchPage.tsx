@@ -71,6 +71,8 @@ const WORKBENCH_TABS = ['home', 'projects', 'papers', 'radar', 'ideas', 'studio'
 type WorkbenchTab = typeof WORKBENCH_TABS[number]
 type PapersSubView = 'library' | 'alerts' | 'subscriptions'
 
+const BACKEND_STATUS_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 16_000] as const
+
 type ProjectNavigation = { readonly version: number } & (
   | { readonly kind: 'plan'; readonly target: PlanTarget }
   | { readonly kind: 'task'; readonly focus: ProjectTaskFocus }
@@ -126,8 +128,11 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
   const [projectNavigation, setProjectNavigation] = useState<ProjectNavigation>()
   const [supportOpen, setSupportOpen] = useState(false)
   const [bridgeStatus, setBridgeStatus] = useState<NexusBridgeStatus | null>(null)
-  const [statusLoading, setStatusLoading] = useState(false)
+  const [statusLoading, setStatusLoading] = useState(true)
   const [statusFailed, setStatusFailed] = useState(false)
+  const statusRequest = useRef<AbortController | undefined>(undefined)
+  const statusRetryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const backendReachable = bridgeStatus?.backend.reachable
 
   // Papers state
   const [papersSub, setPapersSub] = useState<PapersSubView>('library')
@@ -143,6 +148,8 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
   const [alertsLoading, setAlertsLoading] = useState(false)
   const [alertsFailed, setAlertsFailed] = useState(false)
   const paperRequestId = useRef(0)
+  const lastPaperQuery = useRef('')
+  const retryPapersAfterRecovery = useRef(false)
   const [expandedPaperId, setExpandedPaperId] = useState<string | null>(null)
   const [paperDetailsById, setPaperDetailsById] = useState<Readonly<Record<string, PaperDetailState>>>({})
   const [zhById, setZhById] = useState<Readonly<Record<string, NexusPaperZhTranslation>>>({})
@@ -169,16 +176,31 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
   // MCP reconnect state
   const [reconnecting, setReconnecting] = useState(false)
 
-  const refreshStatus = useCallback(async () => {
+  const refreshStatus = useCallback(async function refresh(attempt = 0): Promise<void> {
+    clearTimeout(statusRetryTimer.current)
+    statusRequest.current?.abort()
+    const request = new AbortController()
+    statusRequest.current = request
     setStatusLoading(true)
-    setStatusFailed(false)
+
+    let retry = true
     try {
-      const next = await fetchBridgeStatus(fetcher)
+      const next = await fetchBridgeStatus(fetcher, request.signal)
+      if (request.signal.aborted) return
       setBridgeStatus(next)
+      setStatusFailed(false)
+      retry = !next.backend.reachable
     } catch {
-      setStatusFailed(true)
+      if (!request.signal.aborted) setStatusFailed(true)
     } finally {
-      setStatusLoading(false)
+      if (!request.signal.aborted) {
+        statusRequest.current = undefined
+        setStatusLoading(false)
+        const delay = BACKEND_STATUS_RETRY_DELAYS_MS[attempt]
+        if (retry && delay !== undefined) {
+          statusRetryTimer.current = setTimeout(() => { void refresh(attempt + 1) }, delay)
+        }
+      }
     }
   }, [fetcher])
 
@@ -206,6 +228,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
 
   const loadPapers = useCallback(async (queryText: string, filters: PaperListFilters = {}) => {
     const requestId = ++paperRequestId.current
+    lastPaperQuery.current = queryText
     setPapersLoading(true)
     setPapersFailed(false)
     void fetchPaperStats(fetcher).then(stats => {
@@ -285,7 +308,21 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
   useEffect(() => {
     void refreshStatus()
     void loadPapers('')
+    return () => {
+      clearTimeout(statusRetryTimer.current)
+      statusRequest.current?.abort()
+    }
   }, [refreshStatus, loadPapers])
+
+  useEffect(() => {
+    if (statusFailed) return
+    if (backendReachable === false) {
+      retryPapersAfterRecovery.current = true
+    } else if (backendReachable === true && retryPapersAfterRecovery.current && !papersLoading) {
+      retryPapersAfterRecovery.current = false
+      if (papersFailed) void loadPapers(lastPaperQuery.current)
+    }
+  }, [backendReachable, loadPapers, papersFailed, papersLoading, statusFailed])
 
   useEffect(() => {
     if (tab === 'papers' && papersSub === 'alerts' && alerts.length === 0) {
@@ -429,7 +466,14 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
     if (page.current) page.current.scrollTop = 0
   }
 
-  const backendReachable = bridgeStatus?.backend.reachable ?? false
+  const backendStatusLabel = statusFailed
+    ? 'status.backendUnknown'
+    : backendReachable === undefined
+      ? 'status.backendChecking'
+      : backendReachable ? 'status.backendOnline' : 'status.backendOffline'
+  const backendPill = backendStatusLabel === 'status.backendOnline'
+    ? css.pillOk
+    : backendStatusLabel === 'status.backendOffline' ? css.pillOff : css.pillWarn
   const mcpState = bridgeStatus?.mcp.state ?? 'unavailable'
   const mcpLabel = mcpState === 'connected'
     ? t('status.mcpConnected', { count: String(bridgeStatus?.mcp.toolsCount ?? 0) })
@@ -473,21 +517,23 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
         </div>
 
         <div className={css.statusStrip}>
-          <span className={clsx(css.pill, backendReachable ? css.pillOk : css.pillOff)}>
-            {backendReachable ? t('status.backendOnline') : t('status.backendOffline')}
+          <span className={clsx(css.pill, backendPill)} role="status">
+            {t(backendStatusLabel)}
           </span>
-          <span
-            className={clsx(
-              css.pill,
-              mcpState === 'connected'
-                ? css.pillOk
-                : (mcpState === 'connecting' || mcpState === 'reconnecting')
-                  ? css.pillWarn
-                  : css.pillOff,
-            )}
-          >
-            {mcpLabel}
-          </span>
+          {bridgeStatus && !statusFailed && (
+            <span
+              className={clsx(
+                css.pill,
+                mcpState === 'connected'
+                  ? css.pillOk
+                  : (mcpState === 'connecting' || mcpState === 'reconnecting')
+                    ? css.pillWarn
+                    : css.pillOff,
+              )}
+            >
+              {mcpLabel}
+            </span>
+          )}
           {paperStats && (
             <span className={css.meta}>
               {t('papers.stats', {
@@ -499,8 +545,8 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
           )}
         </div>
 
-        {bridgeStatus !== null && !backendReachable && (
-          <div className={css.banner} role="status">
+        {backendStatusLabel === 'status.backendOffline' && (
+          <div className={css.banner}>
             <span className={css.bannerTitle}>{t('offline.title')}</span>
             <span className={css.bannerBody}>{t('offline.desc')}</span>
           </div>

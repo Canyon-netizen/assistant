@@ -65,6 +65,7 @@ export interface NexusBackendSupervisorStatus {
 }
 
 export interface NexusBackendHealth {
+  /** Whether the local service answered the Nexus identity probe. */
   readonly reachable: boolean
   readonly url: string
   readonly summary?: string | undefined
@@ -72,6 +73,7 @@ export interface NexusBackendHealth {
   readonly chunksCount?: number | undefined
   readonly fulltextCount?: number | undefined
   readonly modelSummary?: string | undefined
+  /** Failure of the identity probe or the detailed health diagnostics. */
   readonly error?: string | undefined
   readonly supervisor?: NexusBackendSupervisorStatus | undefined
 }

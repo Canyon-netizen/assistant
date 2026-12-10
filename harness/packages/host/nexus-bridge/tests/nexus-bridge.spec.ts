@@ -35,7 +35,7 @@ interface RegisteredRoute {
   ) => Promise<void> | void
 }
 
-function startMockBackend(): Promise<{
+function startMockBackend(healthStatus = 200): Promise<{
   port: number
   close: () => Promise<void>
 }> {
@@ -47,6 +47,7 @@ function startMockBackend(): Promise<{
         return
       }
       if (req.url === '/api/health') {
+        res.statusCode = healthStatus
         res.end(JSON.stringify({ summary: 'all ok', checks: [{ name: 'LLM 服务', message: 'codex_cli · gpt-6.2-sol' }] }))
         return
       }
@@ -310,9 +311,33 @@ describe('nexus-bridge security and proxy routes', () => {
     expect(blockedRes.status).toBe(403)
 
     await backend.close()
+    const offlineStatus = await invokeRoute(statusRoute, NEXUS_STATUS_PATH, 'GET', 'owner')
+    expect(JSON.parse(offlineStatus.body)).toMatchObject({
+      backend: { reachable: false, error: 'backend-unavailable' },
+    })
+
     const offlineProxy = await invokeRoute(proxyRoute, `${NEXUS_API_PREFIX_PATH}/papers`, 'GET', 'owner')
     expect(offlineProxy.status).toBe(503)
     expect(JSON.parse(offlineProxy.body)).toMatchObject({ code: 'backend-offline' })
+  })
+
+  it('preserves backend reachability and paper counts when diagnostics return an error', async () => {
+    const backend = await startMockBackend(503)
+    cleanups.push(backend.close)
+    const { plugin, routes } = await mountTestBridge(`http://127.0.0.1:${String(backend.port)}`, '/nonexistent-nexus-dir')
+    cleanups.push(async () => { await plugin.dispose() })
+
+    const status = await invokeRoute(routes.find(r => r.path === NEXUS_STATUS_PATH)!, NEXUS_STATUS_PATH, 'GET', 'owner')
+    expect(status.status).toBe(200)
+    expect(JSON.parse(status.body)).toMatchObject({
+      backend: {
+        reachable: true,
+        error: 'HTTP 503',
+        papersCount: 200,
+        chunksCount: 14493,
+        fulltextCount: 12,
+      },
+    })
   })
 
   it('translates English abstracts once, persists to disk cache, and skips already-Chinese entries', async () => {
