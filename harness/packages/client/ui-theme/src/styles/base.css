@@ -31,6 +31,8 @@ body {
   --ds-font-family-code: var(--dsh-font-family-code, var(--dsh-font-family-code-default)), var(--dsh-font-family-code-default);
   --dsw-alias-settings-card-fill: var(--dsw-alias-bg-layer-2);
   --dsw-alias-settings-card-stroke: var(--dsw-alias-border-l4);
+  /* Keep the quiet zone around QR codes light in both palettes. */
+  --dsw-alias-qr-background: var(--dsw-static-neutral-00);
 }
 
 [data-dsh-automatic-focus]:focus,
