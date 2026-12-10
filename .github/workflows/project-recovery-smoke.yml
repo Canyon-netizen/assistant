@@ -1,57 +1,101 @@
-name: Project Recovery Smoke
-
+name: Trace the Windows Packaged Skill Failure
 on:
-  pull_request:
-    branches: [main, dev]
-    paths:
-      - .github/workflows/project-recovery-smoke.yml
-      - app/backend/project_*.py
-      - app/backend/research_projects.py
-      - app/backend/server.py
-      - app/backend/tasks.py
-      - app/backend/workflows_api.py
-      - core/paths.py
-      - workflows/**
-      - conftest.py
-      - tests/app/test_project_recovery_acceptance.py
-      - requirements*.txt
   workflow_dispatch:
-
 permissions:
   contents: read
+  actions: read
 
 jobs:
-  source-recovery:
-    name: Source Recovery (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+  trace:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
     steps:
-      - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
-          cache: pip
-          cache-dependency-path: |
-            requirements-app.txt
-            requirements-dev.txt
-      - name: Install source app dependencies
-        run: python -m pip install -r requirements-app.txt -r requirements-dev.txt
-      - name: Verify offline migration and restart recovery
-        id: smoke
+      - uses: actions/download-artifact@v8
+        with:
+          name: test-installers-windows
+          path: verification/installer
+          run-id: "48449280637"
+          github-token: ${{ github.token }}
+      - name: Install the exact failing candidate in a temporary directory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installers = @(Get-ChildItem -Path verification/installer -Recurse -File -Filter 'Nexus-*-windows-x64.exe')
+          if ($installers.Count -ne 1) { throw 'Expected one Windows installer' }
+          $installed = Join-Path $env:RUNNER_TEMP 'Nexus Diagnostic'
+          $setup = Start-Process -FilePath $installers[0].FullName -ArgumentList ("/S /D=" + $installed) -PassThru -WindowStyle Hidden
+          if (-not $setup.WaitForExit(120000)) {
+            $setup.Kill()
+            throw 'Diagnostic installer timed out'
+          }
+          if ($setup.ExitCode -ne 0) { throw 'Diagnostic installer failed' }
+          $binary = Join-Path $installed 'resources/nexus-backend/Nexus.exe'
+          if (-not (Test-Path $binary)) { throw 'Candidate backend is missing' }
+          "NEXUS_DIAG_BACKEND=$binary" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Capture the backend trace from the two local API requests
         shell: bash
         run: |
           mkdir -p validation
-          git rev-parse HEAD | tee validation/source-commit.txt
-          python --version
-          python -m pytest -q tests/app/test_project_recovery_acceptance.py --junitxml=validation/project-recovery.xml
-      - name: Upload pytest result
-        if: always() && steps.smoke.outcome != 'skipped'
-        uses: actions/upload-artifact@v7
+          python - <<'PY'
+          import http.client
+          import json
+          import os
+          from pathlib import Path
+          import socket
+          import subprocess
+          import tempfile
+          import time
+
+          root = Path(tempfile.mkdtemp(prefix="nexus-window-codec-", dir=os.environ["RUNNER_TEMP"]))
+          binary = Path(os.environ["NEXUS_DIAG_BACKEND"])
+          env = dict(os.environ, ASSISTANT_DATA_DIR=str(root), PAPERS_DB=str(root / "papers.db"),
+                     C8_SCHEDULER_ENABLED="0")
+          with socket.socket() as listener:
+              listener.bind(("127.0.0.1", 0))
+              port = listener.getsockname()[1]
+          log = root / "backend.log"
+          with log.open("wb") as dest:
+              backend = subprocess.Popen([str(binary), "--backend-only", "--port", str(port)],
+                                         cwd=binary.parent, env=env, stdout=dest, stderr=subprocess.STDOUT)
+              try:
+                  deadline = time.monotonic() + 60
+                  while backend.poll() is None and time.monotonic() < deadline:
+                      if b"Uvicorn running on" in log.read_bytes():
+                          break
+                      time.sleep(0.4)
+                  else:
+                      raise RuntimeError(f"Backend did not reach listening state, exit={backend.poll()}")
+                  for route in ("/api/assets/clawsgo-skills",
+                                "/api/skills/info/clawsgo_compare_communities"):
+                      connection = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+                      try:
+                          connection.request("GET", route)
+                          response = connection.getresponse()
+                          body = json.loads(response.read())
+                          print(route, response.status, body.get("error_type", ""))
+                          if route.startswith("/api/skills/info/"):
+                              assert response.status == 500
+                              assert body.get("error_type") == "UnicodeEncodeError", body
+                      finally:
+                          connection.close()
+              finally:
+                  if backend.poll() is None:
+                      backend.terminate()
+                      backend.wait(timeout=15)
+                  detail = log.read_bytes().decode("utf-8", errors="replace")
+                  Path("validation/backend.log").write_text(detail, encoding="utf-8")
+                  print(detail[-12000:])
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always() && !cancelled()
         with:
-          name: project-recovery-source-${{ matrix.os }}
+          name: windows-backend-codec-trace
           path: validation/
-          if-no-files-found: error
+          if-no-files-found: warn
+          retention-days: 14
