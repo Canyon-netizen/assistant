@@ -6,6 +6,7 @@ import {
   type CollectProjectPaperRequest, type ProjectPaperSearch, type ProjectPaperShelf,
 } from '../project-papers-api.ts'
 import { TabLoadNotice } from '../TabLoadNotice.tsx'
+import type { OpenProjectReadingSession } from '../project-reading-session.ts'
 import { PaperReadingPanel } from './PaperReadingPanel.tsx'
 import { ProjectPaperExcerptsPanel } from './ProjectPaperExcerptsPanel.tsx'
 import css from '../NexusWorkbenchPage.module.css'
@@ -14,6 +15,7 @@ interface Props extends PropsLocale<'nexus.workbench'> {
   readonly id: string
   readonly projectId: string
   readonly refreshVersion?: number | undefined
+  readonly onOpenReadingSession?: OpenProjectReadingSession | undefined
   readonly fetcher: Fetcher
 }
 
@@ -23,7 +25,7 @@ type SearchState =
   | { readonly state: 'ready'; readonly result: ProjectPaperSearch }
 type SaveState = 'idle' | 'saving' | 'saved' | 'conflict' | 'missing' | 'failed'
 
-export function ProjectPaperShelfPanel({ id, projectId, refreshVersion, fetcher, t }: Props) {
+export function ProjectPaperShelfPanel({ id, projectId, refreshVersion, fetcher, onOpenReadingSession, t }: Props) {
   const [shelf, setShelf] = useState<ProjectPaperShelf | null>(null)
   const [shelfStatus, setShelfStatus] = useState<LoadStatus>('loading')
   const [query, setQuery] = useState('')
@@ -165,7 +167,8 @@ export function ProjectPaperShelfPanel({ id, projectId, refreshVersion, fetcher,
                 {item.note && <p className={css.excerpt}>{item.note}</p>}
                 {reading && (
                   <PaperReadingPanel key={projectId} id={id + '-reading'} projectId={projectId}
-                    paperId={item.paper_id} readOnly={shelf?.project_status !== 'active'} fetcher={fetcher} t={t} />
+                    paperId={item.paper_id} readOnly={shelf?.project_status !== 'active'}
+                    onOpenReadingSession={onOpenReadingSession} fetcher={fetcher} t={t} />
                 )}
                 {open && (
                   <ProjectPaperExcerptsPanel id={id + '-excerpts'} projectId={projectId}

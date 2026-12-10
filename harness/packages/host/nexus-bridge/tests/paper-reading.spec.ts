@@ -20,5 +20,8 @@ describe('paper reading proxy', () => {
     expect(resolveAllowedBackendPath('GET', '/paper-reading/project-note-version'))
       .toEqual({ ok: true, targetPath: '/api/paper-reading/project-note-version' })
     expect(resolveAllowedBackendPath('POST', '/paper-reading/project-note-version')).toMatchObject({ ok: false, status: 405 })
+    expect(resolveAllowedBackendPath('POST', '/paper-reading/project-session'))
+      .toEqual({ ok: true, targetPath: '/api/paper-reading/project-session' })
+    expect(resolveAllowedBackendPath('GET', '/paper-reading/project-session')).toMatchObject({ ok: false, status: 405 })
   })
 })

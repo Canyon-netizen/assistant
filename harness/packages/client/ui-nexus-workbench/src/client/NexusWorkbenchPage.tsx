@@ -55,6 +55,7 @@ import { ImBotTab } from './tabs/ImBotTab.tsx'
 import { ModelSkillsTab } from './tabs/ModelSkillsTab.tsx'
 import { OrchestrationTab } from './tabs/OrchestrationTab.tsx'
 import { PaperReadingPanel } from './tabs/PaperReadingPanel.tsx'
+import type { OpenProjectReadingSession } from './project-reading-session.ts'
 import { ProjectsTab } from './tabs/ProjectsTab.tsx'
 import { ResearchRadarTab } from './tabs/ResearchRadarTab.tsx'
 import { StudioTab } from './tabs/StudioTab.tsx'
@@ -63,6 +64,7 @@ import css from './NexusWorkbenchPage.module.css'
 
 export interface NexusWorkbenchInjected {
   readonly onStartChat: (prompt: string) => void
+  readonly onOpenReadingSession?: OpenProjectReadingSession | undefined
   readonly fetcher?: Fetcher
   readonly manuscriptDrafts?: Map<string, ManuscriptDraft>
 }
@@ -127,7 +129,7 @@ function formatResetTime(iso: string | null | undefined): string {
   return date.toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
 
-export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, manuscriptDrafts, t }: NexusWorkbenchPageProps) {
+export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher = fetch, manuscriptDrafts, t }: NexusWorkbenchPageProps) {
   const [tab, setTab] = useState<WorkbenchTab>('home')
   const [openTabGroup, setOpenTabGroup] = useState<WorkbenchTabGroup['id']>()
   const localManuscriptDrafts = useRef(new Map<string, ManuscriptDraft>())
@@ -604,7 +606,8 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, manuscriptDra
 
         {projectsMounted && <div hidden={tab !== 'projects'}>
           <ProjectsTab key={projectNavigation?.version}
-            fetcher={fetcher} onStartChat={onStartChat} onExplore={openExploration}
+            fetcher={fetcher} onStartChat={onStartChat} onOpenReadingSession={onOpenReadingSession}
+            onExplore={openExploration}
             target={projectNavigation?.kind === 'plan' ? projectNavigation.target : undefined}
             taskFocus={projectNavigation?.kind === 'task' ? projectNavigation.focus : null}
             shelfChanges={shelfChanges} t={t} />

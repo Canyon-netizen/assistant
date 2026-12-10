@@ -17,6 +17,7 @@ import { NexusWorkbenchIcon } from './NexusWorkbenchIcon.tsx'
 import { NexusWorkbenchPage, type NexusWorkbenchInjected } from './NexusWorkbenchPage.tsx'
 import { en, NS, zh, type NexusWorkbenchKey } from './locales.ts'
 import type { ManuscriptDraft } from './tabs/manuscript-draft.ts'
+import { projectReadingLauncher } from './project-reading-session.ts'
 
 export const NEXUS_WORKBENCH_PANEL_ID = 'nexus-workbench' as MainPanelId
 
@@ -41,6 +42,7 @@ export function apply(ctx: ClientContext): void {
     locale: NS,
     inject: (): NexusWorkbenchInjected => ({
       manuscriptDrafts,
+      onOpenReadingSession: projectReadingLauncher(ctx),
       onStartChat: (prompt: string) => {
         ctx.uiWorkspace.startSession(undefined, { prompt, whenDraftExists: 'append' })
       },

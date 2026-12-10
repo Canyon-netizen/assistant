@@ -1,6 +1,8 @@
 export const readingZh = {
   'reading.title': '论文精读',
   'reading.openProject': '打开课题精读',
+  'reading.agent': '与 Agent 精读',
+  'reading.agentPrompt': '请继续精读本机论文。课题 ID 为 {project}，论文 ID 为 {paper}。用 papers_get 的 fulltext 读取该论文，用 notes_get 和课题 ID 查看已保存的精读笔记。核对正文后按章节引用。如果只有摘要，请说明能核实的证据范围。',
   'reading.projectNoteConflict': '另一个窗口已保存新版。草稿已保留，可读取最新版后再继续编辑。',
   'reading.reloadKeepDraft': '读取最新版并保留草稿',
   'reading.savedVersions': '已保存版本',
@@ -68,6 +70,8 @@ export const readingZh = {
 export const readingEn: Record<keyof typeof readingZh, string> = {
   'reading.title': 'Paper reading',
   'reading.openProject': 'Open project reading',
+  'reading.agent': 'Read with Agent',
+  'reading.agentPrompt': 'Continue reading the local paper. Project ID {project}. Paper ID {paper}. Use papers_get with part fulltext for this paper and notes_get with the project ID for its saved reading notes. Cite sections after checking the text. If only the abstract is available, explain what evidence can be verified.',
   'reading.projectNoteConflict': 'Another window saved a new version. Load it to compare while keeping your draft.',
   'reading.reloadKeepDraft': 'Load latest and keep draft',
   'reading.savedVersions': 'Saved versions',

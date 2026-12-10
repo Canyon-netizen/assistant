@@ -133,4 +133,20 @@ describe('paper reading panel', () => {
     expect(await view.findByText(en['reading.saved'])).toBeTruthy()
     expect(writes).toMatchObject([{ base_version: 1 }, { base_version: 2, content: 'My unsaved edit' }])
   })
+
+  it('opens Agent reading only with an explicit project and exact paper identity', async () => {
+    const projectId = 'a'.repeat(32)
+    const paperId = 'hep-th/9901001v2'
+    const fetcher = vi.fn()
+    const open = vi.fn(async () => {})
+    const view = render(<PaperReadingPanel fetcher={fetcher} paperId={paperId} projectId={projectId}
+      onOpenReadingSession={open} t={t} />)
+    fireEvent.click(view.getByRole('button', { name: en['reading.agent'] }))
+    await waitFor(() => expect(open).toHaveBeenCalledWith({
+      fetcher, projectId, paperId, prompt: en['reading.agentPrompt'],
+    }))
+    expect(fetcher).not.toHaveBeenCalled()
+    view.rerender(<PaperReadingPanel fetcher={fetcher} paperId={paperId} onOpenReadingSession={open} t={t} />)
+    expect(view.queryByRole('button', { name: en['reading.agent'] })).toBeNull()
+  })
 })

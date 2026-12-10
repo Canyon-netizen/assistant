@@ -249,3 +249,46 @@ def test_project_note_conflict_history_abstract_and_offline_reopen(project_readi
     projects.delete(PROJ_A, expected_revision=3)
     with closing(sqlite3.connect(projects.path)) as conn:
         assert conn.execute('SELECT COUNT(*) FROM project_paper_notes').fetchone()[0] == 0
+
+
+def test_project_session_reservation_retry_and_agent_note_scope(project_reading):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.backend.research_projects import ProjectStore
+    from mcp_server.server import Service
+
+    session_route = '/api/paper-reading/project-session'
+    client, database = project_reading
+    alpha = {'project_id': PROJ_A, 'paper_id': PAPER}
+    beta = dict(alpha, project_id=PROJ_B)
+    assert client.post(session_route, json=alpha, headers={'Origin': 'https://example.com'}).status_code == 403
+    assert client.post(session_route, json=dict(alpha, paper_id='arxiv:' + PAPER)).status_code == 404
+
+    def reserve():
+        response = client.post(session_route, json=alpha)
+        assert response.status_code == 200
+        return response.json()
+
+    with ThreadPoolExecutor(2) as workers:
+        first, second = [future.result() for future in (workers.submit(reserve), workers.submit(reserve))]
+    assert first == second == reserve()
+    assert first['project_id'] == PROJ_A and first['paper_id'] == PAPER
+    assert first['session_id'].startswith('session-')
+    assert client.post(session_route, json=beta).json()['session_id'] != first['session_id']
+
+    draft = dict(alpha, kind='deep-dive', content='A note for the Alpha session', base_version=None)
+    saved = client.post(PROJECT_NOTES, json=draft).json()
+    service = Service()
+    assert service.notes_get(PAPER)['notes'][0]['content'] == 'Legacy note'
+    database.rename(database.with_suffix('.offline'))
+    alpha_notes = service.notes_get(PAPER, project_id=PROJ_A)
+    assert alpha_notes['notes'] == [saved] and alpha_notes['untrusted_text']
+    assert service.notes_get(PAPER, project_id=PROJ_B)['notes'] == []
+    assert not database.exists()
+    projects = ProjectStore()
+    projects.update(PROJ_A, {'revision': 2, 'status': 'archived'})
+    assert client.post(session_route, json=alpha).status_code == 409
+    projects.delete(PROJ_A, expected_revision=3)
+    with closing(sqlite3.connect(projects.path)) as conn:
+        rows = conn.execute('SELECT project_id FROM project_paper_sessions').fetchall()
+        assert rows == [(PROJ_B,)]

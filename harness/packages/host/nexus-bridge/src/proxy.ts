@@ -90,6 +90,7 @@ const ALLOWED_POST_EXACT = new Set([
   '/github-issues/confirm',
   '/paper-reading/notes',
   '/paper-reading/project-notes',
+  '/paper-reading/project-session',
   '/paper-reading/notes/generate',
   '/paper-reading/claims/check',
   '/proposals/generate',
