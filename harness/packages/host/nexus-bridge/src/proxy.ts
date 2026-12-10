@@ -74,6 +74,7 @@ const ALLOWED_GET_EXACT = new Set([
   '/workflows/runs',
   '/workflows/output',
   '/workflows/output/download',
+  '/research-artifacts',
   '/academic/prompts',
   '/format-templates',
   '/personal-memory',
@@ -214,7 +215,7 @@ const SAFE_SUBAGENT_RUN_CANCEL_PATH = /^\/subagents\/runs\/([A-Za-z0-9_.:-]{1,12
 const SAFE_WORKFLOW_NAME_PATH = /^\/workflows\/(?!runs$|output$|definitions$|confirm$|ai-distill$|ai-generate$)([A-Za-z0-9_.-]{1,128})$/
 const SAFE_WORKFLOW_RUN_TRIGGER_PATH = /^\/workflows\/([A-Za-z0-9_.-]{1,128})\/run$/
 const SAFE_WORKFLOW_DEF_PATH = /^\/workflows\/definitions\/([A-Za-z0-9_.-]{1,128})$/
-const SAFE_WORKFLOW_RUN_ID_PATH = /^\/workflows\/runs\/([A-Za-z0-9_.:-]{1,128})$/
+const SAFE_WORKFLOW_RUN_ID_PATH = /^\/workflows\/runs\/([A-Za-z0-9_.:-]{1,160})$/
 const SAFE_WORKFLOW_RUN_ACTION_PATH = /^\/workflows\/runs\/([A-Za-z0-9_.:-]{1,128})\/(approval|stop)$/
 const SAFE_FORMAT_TEMPLATE_ID_PATH = /^\/format-templates\/([A-Za-z0-9_.:-]{1,64})$/
 const SAFE_FORMAT_TEMPLATE_ACTION_PATH = /^\/format-templates\/([A-Za-z0-9_.:-]{1,64})\/(preset|reset|preview)$/

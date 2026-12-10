@@ -146,5 +146,17 @@ def test_actual_human_review_remains_historical_when_file_changes(setup):
     assert '核对当前证据' in after['review']['summary']['label']
 
 def test_server_registers_production_catalog(setup):
+    from fastapi.testclient import TestClient
+
     from app.backend.server import create_app
-    assert CAT in {x.path for x in create_app().routes}
+
+    _, root, task = setup
+    run = saved(root, task)
+    with TestClient(create_app()) as client:
+        response = page(client)
+        assert response.status_code == 200
+        item, = response.json()['items']
+        assert item['run_id'] == run['run_id'] and item['file']['state'] == 'available'
+        downloaded = client.get('/api/workflows/output/download', params={'path': item['path']})
+        assert downloaded.status_code == 200
+        assert downloaded.content == Path(item['path']).read_bytes()

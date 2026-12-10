@@ -366,6 +366,10 @@
   line-height: 1.4;
 }
 
+.researchArtifactCard {
+  overflow-wrap: anywhere;
+}
+
 .planText {
   white-space: pre-line;
 }

@@ -11,6 +11,7 @@ import {
 import { TabLoadNotice } from '../TabLoadNotice.tsx'
 import type { OpenProjectReadingSession } from '../project-reading-session.ts'
 import type { ProjectTaskFocus } from '../project-tasks-api.ts'
+import { ResearchArtifactsPanel } from './ResearchArtifactsPanel.tsx'
 import { ProjectRuntimePanel } from './ProjectRuntimePanel.tsx'
 import { ProjectTasksPanel } from './ProjectTasksPanel.tsx'
 import { ProjectPaperShelfPanel } from './ProjectPaperShelfPanel.tsx'
@@ -57,6 +58,7 @@ export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, onExpl
   const [openShelf, setOpenShelf] = useState<string | null>(null)
   const [openTasks, setOpenTasks] = useState<string | null>(taskFocus?.projectId ?? null)
   const [openRuntime, setOpenRuntime] = useState<string | null>(null)
+  const [openArtifacts, setOpenArtifacts] = useState<string | null>(null)
 
   const loadAll = useCallback(async () => {
     const sequence = ++loadSequence.current
@@ -231,6 +233,10 @@ export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, onExpl
                   onClick={() => setOpenRuntime(openRuntime === proj.id ? null : proj.id)}>
                   {t('runtime.title')}
                 </button>
+                <button type="button" className={css.btn} aria-expanded={openArtifacts === proj.id}
+                  onClick={() => setOpenArtifacts(current => current === proj.id ? null : proj.id)}>
+                  {t('artifacts.project')}
+                </button>
                 <button
                   type="button"
                   className={css.btn}
@@ -271,6 +277,9 @@ export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, onExpl
                 fetcher={fetcher}
                 t={t}
               />
+            )}
+            {openArtifacts === proj.id && (
+              <ResearchArtifactsPanel project={{ id: proj.id, revision: proj.revision }} fetcher={fetcher} t={t} />
             )}
             {selected === proj.id && <ProjectPlansPanel projectId={proj.id}
               initialPlanId={target?.projectId === proj.id ? target.planId : undefined}

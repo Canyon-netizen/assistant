@@ -157,6 +157,15 @@ describe('nexus-bridge security and proxy routes', () => {
   })
 
   it('enforces strict method and path allowlists', () => {
+    expect(resolveAllowedBackendPath('GET', '/research-artifacts')).toEqual({
+      ok: true, targetPath: '/api/research-artifacts',
+    })
+    expect(resolveAllowedBackendPath('POST', '/research-artifacts').ok).toBe(false)
+    const longestRun = '/workflows/runs/' + 'r'.repeat(160)
+    expect(resolveAllowedBackendPath('GET', longestRun)).toEqual({
+      ok: true, targetPath: '/api' + longestRun,
+    })
+    expect(resolveAllowedBackendPath('GET', longestRun + 'r').ok).toBe(false)
     expect(resolveAllowedBackendPath('GET', '/papers')).toEqual({ ok: true, targetPath: '/api/papers' })
     expect(resolveAllowedBackendPath('GET', '/papers/2612.06726v1')).toEqual({
       ok: true,
