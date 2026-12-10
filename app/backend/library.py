@@ -22,7 +22,7 @@
    schema 缺列，一个都不能变成 500。整个面板必须还能渲染出"还没导入"或
    "库坏了"，而不是变成一个报错页。所有降级都在响应里显式说明原因
    （`degraded` / `degraded_reason`），不静默假装是空库。
-2. **检索必须走 FTS5，不能 `LIKE '%q%'`**。`chunks_fts` 用 unicode61 分词，
+2. **正文检索必须走 FTS5，不能 `LIKE '%q%'`**。`chunks_fts` 用 unicode61 分词，
    中文按字索引；查询侧必须构造出与索引侧**完全一致**的分段，否则中文查询静默
    命中 0 条（实测：库侧 `注 意 力`，查询侧写 `注意力` → 0 命中；写成
    `"注 意 力"` → 命中）。构造方式见下面「为什么不复用 PaperRetriever」。
@@ -1636,6 +1636,65 @@ def _unsupported_sort(sort: str, cols: Set[str]) -> Optional[str]:
     return None
 
 
+_ARXIV_LIBRARY_ID = re.compile(
+    r"(?:arxiv\s*:\s*)?(\d{4}\.\d{4,5}|[a-z][a-z0-9.-]*/\d{7})(v\d+)?",
+    re.IGNORECASE,
+)
+
+
+def _arxiv_library_filter(query: str) -> Optional[Tuple[str, List[str]]]:
+    match = _ARXIV_LIBRARY_ID.fullmatch(query)
+    if match is None:
+        return None
+    identifier, version = match.group(1).lower(), match.group(2)
+    if version:
+        versioned = identifier + version.lower()
+        return "LOWER(p.id) IN (?, ?)", [versioned, "arxiv:" + versioned]
+    return (
+        "(LOWER(p.id) IN (?, ?) OR LOWER(p.id) GLOB ? OR LOWER(p.id) GLOB ?)",
+        [identifier, "arxiv:" + identifier,
+         identifier + "v[0-9]*", "arxiv:" + identifier + "v[0-9]*"],
+    )
+
+
+def _author_search_key(name: Optional[str]) -> str:
+    return " ".join(name.casefold().split()) if isinstance(name, str) else ""
+
+
+def _library_author_lookup(conn: sqlite3.Connection, query: str, where: str,
+                           params: List[Any], cols: Set[str]) -> Optional[Tuple[str, List[Any]]]:
+    """Select author matches with the same source precedence as the paper cards."""
+    relation = None
+    predicates = []
+    if ({"id", "name"} <= _columns(conn, "authors")
+            and {"paper_id", "author_id", "position"} <= _columns(conn, "paper_authors")):
+        relation = (
+            "FROM paper_authors pa JOIN authors a ON a.id=pa.author_id "
+            "WHERE pa.paper_id=p.id"
+        )
+        predicates.append(
+            "EXISTS (SELECT 1 %s AND instr(library_author_key(a.name), ?) > 0)" % relation
+        )
+    if "meta_json" in cols and _has_json1():
+        safe_meta = "CASE WHEN json_valid(p.meta_json) THEN p.meta_json ELSE '{}' END"
+        fallback = (
+            "json_type(%s, '$.authors') = 'array' AND EXISTS ("
+            "SELECT 1 FROM json_each(%s, '$.authors') author WHERE author.type='text' "
+            "AND instr(library_author_key(author.value), ?) > 0)" % (safe_meta, safe_meta)
+        )
+        if relation:
+            fallback = "NOT EXISTS (SELECT 1 %s AND a.name <> '') AND %s" % (relation, fallback)
+        predicates.append("(" + fallback + ")")
+    if not predicates:
+        return None
+
+    conn.create_function("library_author_key", 1, _author_search_key, deterministic=True)
+    statement = "SELECT p.id FROM papers p WHERE %s AND (%s)" % (where, " OR ".join(predicates))
+    key = _author_search_key(query)
+    args = params + [key] * len(predicates)
+    return (statement, args) if conn.execute(statement + " LIMIT 1", args).fetchone() else None
+
+
 def _query_papers(conn: sqlite3.Connection, filters: Dict[str, Any], sort: str,
                    limit: int, offset: int, cols: Set[str],
                    has_fts: bool, db_path: str = "",
@@ -1703,7 +1762,8 @@ def _query_papers(conn: sqlite3.Connection, filters: Dict[str, Any], sort: str,
     （`GROUP BY p.id`），不存在「5 条里只有 3.7 篇不同」的问题；
     top5 里「只在参考文献小节命中」的也是 0/70（我原本以为有，被数据否掉了）。
     """
-    has_q = bool(filters.get("q"))
+    search_text = str(filters.get("q") or "").strip()
+    has_q = bool(search_text)
     where, params = _filters(filters, cols)
 
     # ── `sort=relevance`：BM25 相关性 —— 同样**必须**带 `q` ────────────
@@ -1776,12 +1836,29 @@ def _query_papers(conn: sqlite3.Connection, filters: Dict[str, Any], sort: str,
     else:
         _sql_limit, _sql_offset = limit, offset
 
+    arxiv_filter = _arxiv_library_filter(search_text) if has_q else None
+    author_lookup = (
+        _library_author_lookup(conn, search_text, where, params, cols)
+        if has_q and arxiv_filter is None else None
+    )
+    fq, zh_note = None, None
+    if has_q and has_fts and arxiv_filter is None:
+        fq, zh_note = _fts_query_bridged(search_text)
+    if arxiv_filter is not None:
+        id_condition, id_args = arxiv_filter
+        where += " AND " + id_condition
+        params += id_args
+    elif author_lookup and not fq:
+        author_sql, author_args = author_lookup
+        where += " AND p.id IN (" + author_sql + ")"
+        params += author_args
+
     proj = ", ".join(
         ("p.%s" % c) if c in cols else "NULL AS %s" % c
         for c in ("id", "title", "abstract", "year", "url", "source", "meta_json", "added_at")
     )
 
-    if has_q:
+    if has_q and arxiv_filter is None and (fq or not author_lookup):
         if not has_fts:
             # ⚠ kind/remedy 与上面那句**刻意不同**：库文件本身是好的，
             #   缺的只是一张索引表。2026-10-03 实测过：前端原来对这里说
@@ -1800,7 +1877,6 @@ def _query_papers(conn: sqlite3.Connection, filters: Dict[str, Any], sort: str,
         #   中文提问在英文正文里几乎打不中（实测注意力机制 5 篇 vs
         #   英文 689 篇，差 138 倍）。桥接是「原查询 OR 英文改写」，
         #   只增不减；英文查询和查不到术语的中文查询逐位不变。
-        fq, zh_note = _fts_query_bridged(str(filters["q"]))
         if not fq:
             return {"rows": [], "total": 0, "total_all": 0, "mode": "exact",
                     "zh_bridge": zh_note, "research": _research, "expr": ""}
@@ -1820,11 +1896,12 @@ def _query_papers(conn: sqlite3.Connection, filters: Dict[str, Any], sort: str,
                         "f.chunk_id AS hit_chunk_id, f.rowid AS hit_rowid")
         else:
             hit_cols = "MIN(f.rank) AS best_rank"
-        sql = ("SELECT %s, %s FROM %s "
-               "WHERE %s%s AND %s GROUP BY p.id "
-               "ORDER BY %s LIMIT ? OFFSET ?"
-               % (proj, hit_cols, base_from, match, cguard, where,
-                  _order_by(sort, cols, True)))
+        order = _order_by(sort, cols, True)
+        if author_lookup and "p.rowid" in order:
+            proj += ", p.rowid AS rowid"
+        fts_rows = ("SELECT %s, %s FROM %s WHERE %s%s AND %s GROUP BY p.id"
+                    % (proj, hit_cols, base_from, match, cguard, where))
+        sql = fts_rows + " ORDER BY %s LIMIT ? OFFSET ?" % order
         # ⚖ 一次扫描出两个数：`n_all`（含参考文献命中）与 `n_body`（只算正文命中）。
         #   差值 = **只在参考文献里命中的篇数**。
         #   ⚠ 用条件聚合而不是跑两条查询：真库 'reinforcement learning'
@@ -1841,7 +1918,32 @@ def _query_papers(conn: sqlite3.Connection, filters: Dict[str, Any], sort: str,
             total_sql = ("SELECT COUNT(DISTINCT p.id) AS n_all, "
                          "COUNT(DISTINCT p.id) AS n_body "
                          "FROM %s WHERE %s AND %s" % (base_from, match, where))
-        args = [fq] + params
+        author_args = []
+        if author_lookup:
+            author_sql, author_args = author_lookup
+            author_cte = "WITH author_hits(id) AS (%s)" % author_sql
+            author_hit_cols = "0.0 AS best_rank"
+            if has_chunks:
+                author_hit_cols += (
+                    ", 0 AS n_hits, NULL AS hit_section, NULL AS hit_seq, "
+                    "NULL AS hit_chunk_id, NULL AS hit_rowid"
+                )
+            # Keep body-hit details when the same paper also matches an author.
+            sql = (
+                "%s, body_hits AS (%s) SELECT * FROM ("
+                "SELECT * FROM body_hits UNION ALL "
+                "SELECT %s, %s FROM author_hits a JOIN papers p ON p.id=a.id "
+                "WHERE NOT EXISTS (SELECT 1 FROM body_hits b WHERE b.id=p.id)"
+                ") p ORDER BY %s LIMIT ? OFFSET ?"
+                % (author_cte, fts_rows, proj, author_hit_cols, order)
+            )
+            body_condition = _FTS_BODY_CONDITION if has_chunks else "1"
+            total_sql = (
+                "%s SELECT COUNT(DISTINCT id), COUNT(DISTINCT CASE WHEN is_body THEN id END) "
+                "FROM (SELECT p.id, (%s) AS is_body FROM %s WHERE %s AND %s "
+                "UNION ALL SELECT id, 1 FROM author_hits)"
+                % (author_cte, body_condition, base_from, match, where)
+            )
     else:
         sql = ("SELECT %s FROM papers p WHERE %s ORDER BY %s LIMIT ? OFFSET ?"
                % (proj, where, _order_by(sort, cols, False)))
@@ -1862,11 +1964,12 @@ def _query_papers(conn: sqlite3.Connection, filters: Dict[str, Any], sort: str,
             _research = _research_bundle(conn, rows)
             rows = _research_slice(rows, _research["ranks"], limit, offset)
         return {"rows": rows, "total": total, "total_all": total_all,
-                "mode": None, "zh_bridge": None, "research": _research, "expr": ""}
+                "mode": "exact" if has_q else None, "zh_bridge": None,
+                "research": _research, "expr": ""}
 
     # ── 检索：先精确，空手才放宽 ─────────────────────────────────────
     def _run(expr: str):
-        a = [expr] + params
+        a = author_args + [expr] + params
         try:
             r = conn.execute(sql, a + [_sql_limit, _sql_offset]).fetchall()
             row = conn.execute(total_sql, a).fetchone()
