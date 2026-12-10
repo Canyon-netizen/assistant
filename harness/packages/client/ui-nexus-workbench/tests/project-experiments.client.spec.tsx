@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { confirmationFields, type ExperimentCard, type ExperimentRunReceipt } from '../src/client/experiment-api.ts'
 import { en } from '../src/client/locales.ts'
 import type { ProjectPlan } from '../src/client/project-plan-api.ts'
+import { ProjectEvidencePanel } from '../src/client/tabs/ProjectEvidencePanel.tsx'
 import { ProjectPlansPanel } from '../src/client/tabs/ProjectPlansPanel.tsx'
 
 afterEach(cleanup)
@@ -121,4 +122,61 @@ it('keeps an archived approved plan readable and hides mutations', async () => {
   expect((await view.findByLabelText(t('experiment.question'))).hasAttribute('readonly')).toBe(true)
   expect(view.queryByRole('button', { name: t('experiment.save') })).toBeNull()
   expect(view.queryByRole('button', { name: t('experiment.confirm') })).toBeNull()
+})
+
+it('pins an earlier project note version and clears its preview when it is removed', async () => {
+  const paper = 'fixture:paper/1'
+  const base = '/research-projects/' + projectId
+  const confirmedCard: ExperimentCard = {
+    ...card, state: 'confirmed', revision: 2, protocol: { ...card.protocol, repetitions: 2 },
+  }
+  const pin = { paper_id: paper, kind: 'deep-dive', version: 3 }
+  const posted: object[] = []
+  const fetcher = vi.fn(async (input: URL | string, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname.endsWith('/evidence-exports/preview')) {
+      posted.push(JSON.parse(String(init?.body)))
+      return response({ digest: 'saved-selection', manifest: {
+        experiment: { id: confirmedCard.id, revision: confirmedCard.revision }, manuscript: null, runs: [],
+        reading_notes: [{ ...pin, state: 'stale', excerpt: 'The author annotation.' }],
+        issues: [{ kind: 'note_stale', source: paper }],
+      } })
+    }
+    if (url.pathname.endsWith('/paper-reading/project-notes')) {
+      expect(url.searchParams.get('project_id')).toBe(projectId)
+      expect(url.searchParams.get('paper_id')).toBe(paper)
+      return response({ status: 'ok', notes: [{ ...pin, version: 4, content: 'A later annotation.' }] })
+    }
+    if (url.pathname.endsWith(base + '/papers')) {
+      return response({ shelf: { project_id: projectId, items: [
+        { paper_id: paper, title: 'Tracked paper', state: 'active' },
+        { paper_id: 'withdrawn', title: 'Removed paper', state: 'removed' },
+      ] } })
+    }
+    if (url.pathname.endsWith(base + '/evidence-exports')) return response({ exports: [] })
+    if (url.pathname.endsWith('/paper-studio/manuscripts')) return response({ manuscripts: [] })
+    throw new Error('Unexpected request ' + url.pathname)
+  })
+  const view = render(<ProjectEvidencePanel fetcher={fetcher} card={confirmedCard} runs={[]} readOnly={false} t={t} />)
+  open(view.getByText(en['evidence.title']))
+  open(await view.findByText(en['evidence.notes.title']))
+  const picker = await view.findByRole('combobox', { name: en['evidence.notes.paper'] })
+  expect(view.queryByRole('option', { name: 'Removed paper' })).toBeNull()
+  fireEvent.change(picker, { target: { value: paper } })
+  const earlierVersion = await view.findByRole('textbox', { name: /Earlier/ })
+  const includeVersion = view.getByRole('button', { name: en['evidence.notes.includeVersion'] })
+  fireEvent.change(earlierVersion, { target: { value: '4' } })
+  expect(includeVersion.hasAttribute('disabled')).toBe(true)
+  fireEvent.change(earlierVersion, { target: { value: String(pin.version) } })
+  expect(includeVersion.hasAttribute('disabled')).toBe(false)
+  fireEvent.click(includeVersion)
+  fireEvent.click(view.getByRole('button', { name: en['evidence.preview'] }))
+  expect(await view.findByText('The author annotation.')).toBeTruthy()
+  expect(view.getByText(en['evidence.issue.note_stale'], { exact: false })).toBeTruthy()
+  expect(posted).toEqual([{ card_id: confirmedCard.id, card_revision: 2, run_ids: [], manuscript: null, reading_notes: [pin] }])
+
+  fireEvent.change(picker, { target: { value: '' } })
+  fireEvent.click(await view.findByRole('button', { name: /Remove/ }))
+  expect(view.queryByRole('button', { name: en['evidence.save'] })).toBeNull()
+  expect(view.queryByText('The author annotation.')).toBeNull()
 })

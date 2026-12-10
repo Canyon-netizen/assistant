@@ -7,6 +7,7 @@ import {
 } from '../evidence-api.ts'
 import type { ExperimentCard, ExperimentRunReceipt } from '../experiment-api.ts'
 import css from '../NexusWorkbenchPage.module.css'
+import { ProjectEvidenceNotes, readingNoteLabel, readingNoteKey, type PinnedReadingNote } from './ProjectEvidenceNotes.tsx'
 
 interface Props extends PropsLocale<'nexus.workbench'> {
   readonly fetcher: Fetcher
@@ -40,6 +41,7 @@ function EvidencePanel({ fetcher, card, runs, readOnly, t }: Props) {
   const [manuscriptsFailed, setManuscriptsFailed] = useState(false)
   const [reload, setReload] = useState(0)
   const [selected, setSelected] = useState<readonly string[]>([])
+  const [notes, setNotes] = useState<readonly PinnedReadingNote[]>([])
   const [manuscriptId, setManuscriptId] = useState('')
   const [reviewed, setReviewed] = useState<ReviewedSelection>()
   const [busy, setBusy] = useState<'previewing' | 'saving'>()
@@ -87,6 +89,7 @@ function EvidencePanel({ fetcher, card, runs, readOnly, t }: Props) {
       card_revision: card.revision,
       run_ids: selected,
       manuscript: manuscript ? { id: manuscript.id, revision: manuscript.revision } : null,
+      ...(notes.length > 0 && { reading_notes: notes.map(({ paper_id, kind, version }) => ({ paper_id, kind, version })) }),
     }
     changed()
     setBusy('previewing')
@@ -158,6 +161,8 @@ function EvidencePanel({ fetcher, card, runs, readOnly, t }: Props) {
                 {' · '}{t(`experiment.runState.${run.state}`)} · {run.run_id}
               </label>
             ))}
+            <ProjectEvidenceNotes fetcher={fetcher} projectId={projectId} selected={notes} t={t}
+              onChange={next => { setNotes(next); changed() }} />
             <label>{t('evidence.manuscript')}
               <select className={css.formInput} value={manuscriptId} onChange={event => {
                 setManuscriptId(event.target.value)
@@ -213,11 +218,20 @@ function EvidencePanel({ fetcher, card, runs, readOnly, t }: Props) {
 function Preview({ preview, t }: PropsLocale<'nexus.workbench'> & {
   readonly preview: EvidencePreview
 }) {
-  const { experiment, manuscript, runs, issues } = preview.manifest
+  const { experiment, manuscript, runs, issues, reading_notes: notes = [] } = preview.manifest
   return (
     <section className={css.card} aria-label={t('evidence.preview')}>
       <p>{t('evidence.selectedCard', { version: String(experiment.revision) })} · {experiment.id}</p>
       {manuscript && <p>{manuscript.title} · {t('evidence.version', { version: String(manuscript.revision) })}</p>}
+      {notes.length > 0 && <ul>
+        {notes.map(note => (
+          <li key={readingNoteKey(note)}>
+            {note.paper_id} · {readingNoteLabel(note, t)}
+            {note.state === 'verified' && <> · {t('evidence.notes.verified')}</>}
+            {note.state !== 'missing' && <blockquote>{note.excerpt}</blockquote>}
+          </li>
+        ))}
+      </ul>}
       {runs.length > 0 && <ul>
         {runs.map(run => (
           <li key={run.run_id}>

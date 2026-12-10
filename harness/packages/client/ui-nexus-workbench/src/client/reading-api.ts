@@ -52,8 +52,10 @@ export interface ClaimResult {
   readonly evidence?: ReadonlyArray<{ readonly quote: string; readonly quote_span: readonly number[] }>
 }
 
-async function get<T>(fetcher: Fetcher, path: string, params: Record<string, string>): Promise<T> {
-  return readJson<T>(await fetcher(`${endpoint}/${path}?${new URLSearchParams(params).toString()}`))
+async function get<T>(
+  fetcher: Fetcher, path: string, params: Record<string, string>, signal?: AbortSignal,
+): Promise<T> {
+  return readJson<T>(await fetcher(`${endpoint}/${path}?${new URLSearchParams(params).toString()}`, signal && { signal }))
 }
 
 async function post<T>(fetcher: Fetcher, path: string, body: object, signal?: AbortSignal): Promise<T> {
@@ -79,9 +81,9 @@ export function loadReadingPdf(fetcher: Fetcher, paperId: string, page: number, 
   return get<PdfView>(fetcher, 'pdf-page', { ...paperParams(paperId, projectId), page: String(page) })
 }
 
-export function loadReadingNotes(fetcher: Fetcher, paperId: string, projectId?: string) {
+export function loadReadingNotes(fetcher: Fetcher, paperId: string, projectId?: string, signal?: AbortSignal) {
   return get<ReadingNotesView>(fetcher, projectId === undefined ? 'notes' : 'project-notes',
-    paperParams(paperId, projectId))
+    paperParams(paperId, projectId), signal)
 }
 
 export async function reserveReadingSession(fetcher: Fetcher, projectId: string, paperId: string, signal: AbortSignal) {

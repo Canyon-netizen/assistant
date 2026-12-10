@@ -1,6 +1,7 @@
 import { NEXUS_API_PREFIX_ROUTE } from '@nexus/dsh-host-nexus-bridge/shared'
 import { readJson, type Fetcher } from './api.ts'
 import type { ExperimentRunReceipt } from './experiment-api.ts'
+import type { NoteKind, ReadingSource } from './reading-api.ts'
 
 interface Version {
   readonly id: string
@@ -12,18 +13,26 @@ export interface EvidenceManuscript extends Version {
   readonly title: string
 }
 
+/** An exact version of a note attached to a paper on the project shelf. */
+export interface ReadingNoteVersion {
+  readonly paper_id: string
+  readonly kind: NoteKind
+  readonly version: number
+}
+
 /** The confirmed experiment and source revisions selected for review. */
 export interface EvidenceSelection {
   readonly card_id: string
   readonly card_revision: number
   readonly run_ids: readonly string[]
   readonly manuscript: Version | null
+  readonly reading_notes?: readonly ReadingNoteVersion[]
 }
 
 type EvidenceIssue =
   | { readonly kind: 'run'; readonly source: string; readonly state: ExperimentRunReceipt['state'] }
   | { readonly kind: 'no_measurements' | 'no_comparable_pair' }
-  | { readonly kind: 'artifact' | 'missing_keys' | 'duplicate_keys'; readonly source: string }
+  | { readonly kind: 'artifact' | 'missing_keys' | 'duplicate_keys' | 'note_missing' | 'note_unlinked' | 'note_stale'; readonly source: string }
   | { readonly kind: 'unsupported_claims' | 'placeholders' | 'numerical_conflicts'
       | 'unpaired_measurements'; readonly count: number }
 
@@ -33,6 +42,16 @@ interface EvidenceRun extends Omit<ExperimentRunReceipt, 'workflow_status' | 'ar
   readonly created_at: string
 }
 
+type EvidenceReadingNote = ReadingNoteVersion & (
+  | { readonly state: 'missing' }
+  | {
+    readonly state: 'verified' | 'unlinked' | 'stale'
+    readonly created_at: string
+    readonly excerpt: string
+    readonly source: ReadingSource | null
+  }
+)
+
 /** The evidence and outstanding issues shown before saving a snapshot. */
 export interface EvidencePreview {
   readonly digest: string
@@ -40,6 +59,7 @@ export interface EvidencePreview {
     readonly experiment: Version
     readonly manuscript: (Version & { readonly title: string }) | null
     readonly runs: readonly EvidenceRun[]
+    readonly reading_notes?: readonly EvidenceReadingNote[]
     readonly issues: readonly EvidenceIssue[]
   }
 }
