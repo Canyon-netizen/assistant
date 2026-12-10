@@ -354,7 +354,7 @@ describe('codex app-server adapter', () => {
     }
   })
 
-  it('accepts a verified account response within the overall probe deadline', { timeout: 10_000 }, async () => {
+  it('waits for Codex workspace routing beyond the previous eight-second deadline', { timeout: 35_000 }, async () => {
     const fakeCodex = makeFakeExecutable(`
       import readline from 'node:readline'
       const send = (id, result) => process.stdout.write(JSON.stringify({ id, result }) + '\\n')
@@ -363,17 +363,35 @@ describe('codex app-server adapter', () => {
         const { id, method } = JSON.parse(line)
         if (method === 'initialize') send(id, {})
         if (method === 'account/read') {
-          setTimeout(() => send(id, { account: { type: 'chatgpt' }, requiresOpenaiAuth: true }), 2700)
+          setTimeout(() => send(id, { account: { type: 'chatgpt' }, requiresOpenaiAuth: true }), 9000)
         }
         if (method === 'config/read') send(id, { config: { model: 'example-model' } })
         if (method === 'model/list') send(id, { data: [{ id: 'example-model' }] })
       })
     `)
 
-    const probe = await readCodexAccountAndModels(fakeCodex, 8000)
+    const probe = await readCodexAccountAndModels(fakeCodex)
     expect(probe.authState).toBe('ready')
     expect(probe.configuredModel).toBe('example-model')
     expect(probe.models).toEqual(['example-model'])
+  })
+
+  it('skips model discovery when the account read fails', async () => {
+    const fakeCodex = makeFakeExecutable(`
+      import readline from 'node:readline'
+      const lines = readline.createInterface({ input: process.stdin })
+      for await (const line of lines) {
+        const { id, method } = JSON.parse(line)
+        if (id === undefined) continue
+        const response = method === 'account/read'
+          ? { error: { code: -32603, message: 'workspace routing discovery timed out' } }
+          : { result: { data: [{ id: 'unauthorized-model' }] } }
+        process.stdout.write(JSON.stringify({ id, ...response }) + '\\n')
+      }
+    `)
+
+    const probe = await readCodexAccountAndModels(fakeCodex)
+    expect(probe).toEqual({ authState: 'unverified', models: [], modelDetails: [] })
   })
 
   it('syncs reasoning efforts/config, passes effort verbatim, and reverse-maps mcp__ tool calls', async () => {

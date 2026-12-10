@@ -307,7 +307,9 @@ function parseModalities(raw: unknown): readonly ('text' | 'image')[] | undefine
  */
 export async function readCodexAccountAndModels(
   binary: string,
-  timeoutMs = 8000,
+  // Codex gives workspace routing 15 seconds during account/read. Allow for
+  // that work, the initialize handshake, and the model discovery requests.
+  timeoutMs = 20_000,
 ): Promise<CodexProbeResult> {
   const cleanEnv = await sanitizeCliSubprocessEnv()
   const proc = new JsonRpcLineProcess(binary, ['app-server', '--listen', 'stdio://'], cleanEnv)
@@ -330,7 +332,7 @@ export async function readCodexAccountAndModels(
       if (accountType !== undefined || result.requiresOpenaiAuth === false) authState = 'ready'
       else if (account === null && result.requiresOpenaiAuth === true) authState = 'sign-in-required'
     } catch { /* An unavailable account probe leaves readiness unverified. */ }
-    if (authState === 'sign-in-required') return { authState, models: [], modelDetails: [] }
+    if (authState !== 'ready') return { authState, models: [], modelDetails: [] }
 
     let configuredModel: string | undefined
     let configuredReasoningEffort: string | undefined
