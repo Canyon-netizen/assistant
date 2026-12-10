@@ -113,7 +113,7 @@ export function ProjectsTab({ fetcher, onStartChat, taskFocus, t }: ProjectsTabP
         ? loadStatus === 'loaded' && <div className={css.card}><span className={css.meta}>{t('projects.empty')}</span></div>
         : projects.map(proj => (
           <article key={proj.id} className={css.card}>
-            <div className={css.cardHeader}>
+            <div className={clsx(css.cardHeader, css.projectCardHeader)}>
               <div className={css.cardMain}>
                 <h3 className={css.cardTitle}>{proj.title}</h3>
                 <div className={css.badgeRow}>
