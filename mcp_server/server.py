@@ -119,7 +119,10 @@ class Service:
 
     def papers_search(self, query: str, k: int = 10, cursor: int = 0,
                       detail: str = "concise") -> dict[str, Any]:
-        """按主题找论文，返回命中原因、用户状态和 search_id。"""
+        """按主题找论文，返回命中原因、用户状态和 search_id。
+
+        有候选被剔除时，filtered_chunks 给出参考文献段与纯引文块的数量。
+        """
         return self._call("papers_search", query=query, k=k, cursor=cursor, detail=detail)
 
     def papers_get(self, paper_id: str, part: str = "meta", cursor: int = 0,

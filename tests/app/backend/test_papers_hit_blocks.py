@@ -220,6 +220,39 @@ def test_被排除的篇数要如实报出来(db):
     assert hs["papers"] == res["total"], (hs, res["total"])
 
 
+def test_fulltext_counts_a_citation_only_paper_once_when_no_body_matches(db):
+    from contextlib import closing
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    references = [
+        ('References', 'bicurricular zygomethod bibliography without a body match.'),
+        ('Methods', ('bicurricular zygomethod was studied by Smith, J. and Doe, A. in Proceedings of '
+                     'NeurIPS, 2020. Another one by Brown, K. appeared in ICML, 2021. '
+                     'More refs: Lee, D. ACL 2022.')),
+    ]
+    with closing(sqlite3.connect(db)) as conn, conn:
+        for seq, (section, text) in enumerate(references, 20):
+            chunk = conn.execute(
+                'INSERT INTO chunks(paper_id,seq,text,section,tokens) VALUES (?,?,?,?,?)',
+                ('p2', seq, text, section, len(text) // 4),
+            )
+            conn.execute('INSERT INTO chunks_fts(text,chunk_id,paper_id) VALUES (?,?,?)',
+                         (text, chunk.lastrowid, 'p2'))
+
+    app = FastAPI()
+    library.register_library_routes(app)
+    with TestClient(app) as client:
+        response = client.get('/api/papers', params={'q': 'bicurricular zygomethod'})
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result['papers'] == []
+    assert result['hit_summary']['body_filter'] == 'on'
+    assert result['hit_summary']['refs_only'] == 1
+
+
 # ─────────────────── ② 命中块挂在每张卡片上 ───────────────────
 
 def test_每张卡片都挂着命中块(db):
