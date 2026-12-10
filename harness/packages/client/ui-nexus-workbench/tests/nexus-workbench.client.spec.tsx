@@ -421,7 +421,13 @@ describe('ui-nexus-workbench plugin', () => {
       if (url === 'nexus/api/im-bot/feishu/qr-setup/cancel') {
         return jsonResponse({ status: 'cancelled' })
       }
-      if (url === 'nexus/api/im-bot/connectors/feishu/start' || url === 'nexus/api/im-bot/push-test') {
+      if (url === 'nexus/api/im-bot/push-test') {
+        const body = JSON.parse(String(init?.body))
+        return body.channel === 'feishu'
+          ? jsonResponse({ status: 'failed', channel: 'feishu', sent: 0, failed: 1, detail: '请先启用飞书频道。' })
+          : jsonResponse({ status: 'ok', channel: 'telegram', sent: 1, failed: 0, detail: '消息平台已接受发送请求。请在接收端确认收件。' })
+      }
+      if (url === 'nexus/api/im-bot/connectors/feishu/start') {
         return jsonResponse({ status: 'ok', message: 'ok' })
       }
       if (url === 'nexus/api/daily-todos') {
@@ -566,6 +572,14 @@ describe('ui-nexus-workbench plugin', () => {
     fireEvent.click(view.getByText('保存 IM 配置'))
     await waitFor(() => {
       expect(calls.some(c => c.url === 'nexus/api/im-bot/config' && c.method === 'PUT')).toBe(true)
+    })
+    fireEvent.click(view.getByText('飞书测试推送'))
+    await waitFor(() => {
+      expect(view.getByText('请先启用飞书频道。')).toBeTruthy()
+    })
+    fireEvent.click(view.getByText('Telegram 测试推送'))
+    await waitFor(() => {
+      expect(view.getByText('消息平台已接受发送请求。请在接收端确认收件。')).toBeTruthy()
     })
 
     // Switch to Today & Todos tab
