@@ -213,17 +213,14 @@ def run(
     if not body:
         raise ValueError("latex must not be empty")
     chosen = engine
+    fallback_reason = None
     if engine == "auto":
         chosen = "latex" if _has_latex() else "mathtext"
-    # 引擎降级留痕；None = 本次没有发生降级
-    _downgraded_from = None
+        if chosen == "mathtext":
+            fallback_reason = "未找到系统命令 latex 或 dvipng"
 
-    key = hashlib.sha256(
-        f"{body}|{fontsize}|{color}|{dpi}|{chosen}|{display}".encode("utf-8")
-    ).hexdigest()[:16]
     target_dir = Path(out_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
-    out = target_dir / f"{key}.png"
 
     def _cache_path(engine_name: str) -> Path:
         digest = hashlib.sha256(
@@ -231,54 +228,40 @@ def run(
         ).hexdigest()[:16]
         return target_dir / f"{digest}.png"
 
-    if out.exists():
-        # 缓存命中**也必须过 _describe**。
-        # 2026-10-01 修空白校验时漏了这一条：第一次调用正确报出「空白图」，
-        # 但那张空白 PNG 已经落盘，于是第二次调用命中缓存，
-        # 走的是这段没校验的旧分支，又把 path 交了出去 ——
-        # 实测第 1 次 error、第 2/3 次 cached=True + path 非空。
-        # 「第一次诚实、第二次开始说谎」比一直说谎更难查。
-        return _describe(out, chosen, cached=True)
-
+    out = _cache_path(chosen)
     if chosen == "latex":
+        if out.exists():
+            return _describe(out, chosen, cached=True)
         try:
             _render_via_latex(body, fontsize, dpi, out)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
-            # auto 模式下 latex 失败不该整条链路断掉：退回 mathtext 还能出图。
-            # 显式指定 engine=latex 则如实报错，由调用方决定要不要换引擎。
             if engine != "auto":
                 return {"error": f"latex 引擎渲染失败: {_engine_error(exc)}", "path": None,
                         "engine": chosen, "hint": "可改用 engine='mathtext'（只需 matplotlib）"}
             chosen = "mathtext"
+            fallback_reason = "系统 LaTeX 渲染失败"
             out = _cache_path(chosen)
-            # 降级本身要留痕：latex 认不出的宏（\displaystyle、\tfrac、
-            # CJK 汉字等）走 mathtext 往往能出图，但**图和 LaTeX 排版不一样**，
-            # 汉字还会被替换成方块。不说一声，调用方无从知道拿到的是降级品。
-            _downgraded_from = "latex"
         else:
-            # latex 已经出图成功，**到此为止**。
-            # 早先这里是无条件再跑一遍 _render_mathtext，导致两个后果：
-            #   1. mathtext 认不出的宏（如 \displaystyle）会让整条链路报错，
-            #      把明明已经生成的 PNG 报成 path=None；
-            #   2. 能认的公式则被 mathtext 悄悄覆盖 —— 返回 engine="latex"，
-            #      图却根本不是 latex 画的，来源标注是假的。
             return _describe(out, chosen)
 
-    try:
-        _render_mathtext(body, fontsize, color, dpi, display, out)
-    except (ValueError, RuntimeError, OSError) as exc:
-        if chosen == "mathtext":
-            return {"error": f"mathtext 渲染失败: {_exc_one_line(exc)}", "path": None,
-                    "engine": chosen,
-                    "hint": "mathtext 只支持常见 LaTeX 子集；可改用 engine='latex'"}
-        return {"error": f"渲染失败: {_exc_one_line(exc)}", "path": None, "engine": chosen}
+    cached = out.exists()
+    if not cached:
+        try:
+            _render_mathtext(body, fontsize, color, dpi, display, out)
+        except (ValueError, RuntimeError, OSError) as exc:
+            if chosen == "mathtext":
+                return {"error": f"mathtext 渲染失败: {_exc_one_line(exc)}", "path": None,
+                        "engine": chosen,
+                        "hint": "mathtext 只支持常见 LaTeX 子集；可改用 engine='latex'"}
+            return {"error": f"渲染失败: {_exc_one_line(exc)}", "path": None, "engine": chosen}
 
-    described = _describe(out, chosen)
-    if _downgraded_from and "error" not in described:
+    # 缓存命中也重新校验着墨率，并报告本次选择引擎的原因。
+    described = _describe(out, chosen, cached=cached)
+    if fallback_reason and "error" not in described:
         described["warning"] = (
-            "%s 引擎渲染失败，已降级到 %s。LaTeX 宏包/排版规则不再生效，"
-            "CJK 汉字会被替换成方块。" % (_downgraded_from, chosen))
-        described["downgraded_from"] = _downgraded_from
+            f"{fallback_reason}，已改用 mathtext。部分 LaTeX 命令、排版或字符可能无法保留。"
+        )
+        described["downgraded_from"] = "latex"
     return described
 
 

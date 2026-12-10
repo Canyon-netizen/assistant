@@ -12,6 +12,10 @@
 """
 from __future__ import annotations
 
+import errno
+import os
+import shutil
+
 import pytest
 
 from skills.research import latex_compile
@@ -19,6 +23,7 @@ from skills.research.latex_compile import _compile_error, compile_project, run
 from workflows.engine import _classify_result
 
 ENGINE = "pdflatex"
+requires_pdflatex = pytest.mark.skipif(shutil.which(ENGINE) is None, reason="需要真实的 pdflatex 编译器")
 
 # nonstopmode 下只是报错、**仍然产出 PDF**（returncode=1 但 pdf_exists=True）
 NONFATAL_TEX = r"""\documentclass{article}
@@ -41,6 +46,7 @@ def _write(path, text):
     return path
 
 
+@requires_pdflatex
 class TestSingleFileFailureSignals:
     """单文件分支（skills/research/latex_compile.py 的 run()）。"""
 
@@ -87,6 +93,7 @@ class TestProjectFailureSignals:
         _write(tmp_path / "chapters" / "intro.tex", "\\section{Intro}\n")
         return tmp_path
 
+    @requires_pdflatex
     def test_project_error_has_toplevel_error(self, tmp_path):
         root = self._project(tmp_path)
         result = compile_project(root, engine=ENGINE, timeout=60)
@@ -95,12 +102,14 @@ class TestProjectFailureSignals:
         assert "error" in result, f"项目失败分支缺顶层 error 键: {sorted(result)}"
         assert "! Undefined control sequence." in result["error"]
 
+    @requires_pdflatex
     def test_project_verdict_is_not_ok(self, tmp_path):
         root = self._project(tmp_path)
         result = compile_project(root, engine=ENGINE, timeout=60)
         assert result["success"] is False
         assert _classify_result(result)[0] != "ok"
 
+    @requires_pdflatex
     def test_project_success_has_no_error_key(self, tmp_path):
         (tmp_path / "chapters").mkdir()
         _write(tmp_path / "main.tex",
@@ -127,6 +136,30 @@ class TestProjectFailureSignals:
         assert result["success"] is False
         assert result["error"] == "returncode=0", "无 PDF 且 returncode=0：只剩这一条可写的错误线索"
         assert _classify_result(result)[0] != "ok"
+
+
+@pytest.mark.parametrize("project_mode", [False, True])
+@pytest.mark.parametrize(("engine", "clean"), [("auto", False), ("pdflatex", False), ("latexmk", True)])
+def test_missing_compiler_reports_actionable_failure(tmp_path, monkeypatch, project_mode, engine, clean):
+    tex = _write(tmp_path / "main.tex", NONFATAL_TEX)
+    monkeypatch.setattr(latex_compile.shutil, "which", lambda _: None)
+
+    def missing_executable(command, **kwargs):
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), command[0])
+
+    monkeypatch.setattr(latex_compile.subprocess, "run", missing_executable)
+    location = {"project_dir": str(tmp_path)} if project_mode else {
+        "source": str(tex), "output_dir": str(tmp_path / "out"),
+    }
+    result = run(engine=engine, clean=clean, **location)
+
+    assert result["engine"] == engine
+    assert result["success"] is False
+    assert result["pdf_exists"] is False
+    assert result["pdf_path"] is None
+    assert "PATH" in result["error"]
+    assert (engine if engine != "auto" else "编译器") in result["error"]
+    assert _classify_result(result)[0] != "ok"
 
 
 class TestCompileErrorHelper:

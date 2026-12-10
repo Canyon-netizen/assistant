@@ -49,9 +49,17 @@ def _which_latex() -> str:
     for cmd in ("latexmk", "xelatex", "pdflatex"):
         if shutil.which(cmd):
             return cmd
-    raise RuntimeError(
-        "未找到任何 LaTeX 编译器。请安装 MacTeX (macOS) 或 texlive (Linux)。"
+    raise FileNotFoundError(
+        "未找到 LaTeX 编译器（latexmk、xelatex 或 pdflatex）。请安装 TeX 发行版并将编译器加入 PATH。"
     )
+
+
+def _compile_launch_error(engine: str, error: FileNotFoundError | subprocess.TimeoutExpired) -> str:
+    if isinstance(error, subprocess.TimeoutExpired):
+        return f"Timeout after {error.timeout}s"
+    if engine == "auto":
+        return str(error)
+    return f"无法启动 LaTeX 编译器 {engine}。请检查编译器是否已安装、PATH 和工作目录。"
 
 
 def _strip_comments(text: str) -> str:
@@ -160,29 +168,28 @@ def compile_project(
     root = Path(project_dir).resolve()
     info = find_main_file(root)
     main = Path(info["main_file"])
-    if engine == "auto":
-        engine = _which_latex()
     out = root / "build"
     out.mkdir(exist_ok=True)
-
-    if engine == "latexmk":
-        cmd = ["latexmk", "-pdf", "-cd", "-interaction=nonstopmode", f"-outdir={out}", str(main)]
-        cwd = main.parent
-    elif engine in ("xelatex", "pdflatex"):
-        # 纯 TeX 引擎没有 -cd，用 cwd 达到同样效果：它在主文件目录下解析相对路径
-        cmd = [engine, "-interaction=nonstopmode", "-output-directory", str(out), str(main)]
-        cwd = main.parent
-    else:
-        raise ValueError(f"unknown engine: {engine}")
-
-    if clean and engine == "latexmk":
-        subprocess.run(["latexmk", "-c", str(main)], cwd=cwd, capture_output=True, timeout=timeout)
+    cwd = main.parent
 
     try:
+        if engine == "auto":
+            engine = _which_latex()
+        if engine == "latexmk":
+            cmd = ["latexmk", "-pdf", "-cd", "-interaction=nonstopmode", f"-outdir={out}", str(main)]
+        elif engine in ("xelatex", "pdflatex"):
+            # 纯 TeX 引擎在主文件目录下解析相对路径。
+            cmd = [engine, "-interaction=nonstopmode", "-output-directory", str(out), str(main)]
+        else:
+            raise ValueError(f"unknown engine: {engine}")
+
+        if clean and engine == "latexmk":
+            subprocess.run(["latexmk", "-c", str(main)], cwd=cwd, capture_output=True, timeout=timeout)
         proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
+    except (FileNotFoundError, subprocess.TimeoutExpired) as error:
         return {"success": False, "engine": engine, "project_dir": str(root),
-                "main_file": str(main), "pdf_exists": False, "error": f"Timeout after {timeout}s"}
+                "main_file": str(main), "pdf_exists": False, "pdf_path": None,
+                "error": _compile_launch_error(engine, error)}
 
     pdf_path = out / (main.stem + ".pdf")
     pdf_exists = pdf_path.exists()
@@ -379,25 +386,23 @@ def run(
     out = Path(output_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
 
-    if engine == "auto":
-        engine = _which_latex()
-
-    if clean and engine == "latexmk":
-        subprocess.run(
-            ["latexmk", "-c", str(source_path)],
-            cwd=out,
-            capture_output=True,
-            timeout=timeout,
-        )
-
-    if engine == "latexmk":
-        cmd = ["latexmk", "-pdf", "-interaction=nonstopmode", str(source_path)]
-    elif engine in ("xelatex", "pdflatex"):
-        cmd = [engine, "-interaction=nonstopmode", "-output-directory", str(out), str(source_path)]
-    else:
-        raise ValueError(f"unknown engine: {engine}")
-
     try:
+        if engine == "auto":
+            engine = _which_latex()
+        if engine == "latexmk":
+            cmd = ["latexmk", "-pdf", "-interaction=nonstopmode", str(source_path)]
+        elif engine in ("xelatex", "pdflatex"):
+            cmd = [engine, "-interaction=nonstopmode", "-output-directory", str(out), str(source_path)]
+        else:
+            raise ValueError(f"unknown engine: {engine}")
+
+        if clean and engine == "latexmk":
+            subprocess.run(
+                ["latexmk", "-c", str(source_path)],
+                cwd=out,
+                capture_output=True,
+                timeout=timeout,
+            )
         proc = subprocess.run(
             cmd, cwd=out, capture_output=True, text=True, timeout=timeout
         )
@@ -422,14 +427,15 @@ def run(
             # 长文档的 "!" 行会掉出最后 2000 字符，那是唯一有价值的诊断。
             result["error"] = _compile_error(proc.stdout or "", stderr_tail, proc.returncode)
         return result
-    except subprocess.TimeoutExpired:
+    except (FileNotFoundError, subprocess.TimeoutExpired) as error:
         return {
             "engine": engine,
             "source": str(source_path),
             "output_dir": str(out),
             "pdf_exists": False,
+            "pdf_path": None,
             "success": False,
-            "error": f"Timeout after {timeout}s",
+            "error": _compile_launch_error(engine, error),
         }
 
 
