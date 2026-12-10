@@ -176,6 +176,10 @@ const SAFE_IM_CONNECTOR_CTRL_PATH = /^\/im-bot\/connectors\/(feishu|telegram|wec
 const SAFE_TODO_REC_ACTION_PATH = /^\/daily-todos\/recommendations\/([A-Za-z0-9_.:-]{1,128})\/(accept|dismiss)$/
 const SAFE_SCHEDULED_ID_PATH = /^\/scheduled-tasks\/([A-Za-z0-9_.:-]{1,128})$/
 const SAFE_SCHEDULED_RUN_PATH = /^\/scheduled-tasks\/([A-Za-z0-9_.:-]{1,128})\/run$/
+const SAFE_PROJECT_EVIDENCE_EXPORTS_PATH = /^\/research-projects\/[a-f0-9]{32}\/evidence-exports$/
+const SAFE_PROJECT_EVIDENCE_PREVIEW_PATH = /^\/research-projects\/[a-f0-9]{32}\/evidence-exports\/preview$/
+const SAFE_PROJECT_EVIDENCE_MEETING_TEMPLATE_PATH = /^\/research-projects\/[a-f0-9]{32}\/evidence-exports\/[a-f0-9]{32}\/meeting-template$/
+const SAFE_PROJECT_EVIDENCE_DOWNLOAD_PATH = /^\/research-projects\/[a-f0-9]{32}\/evidence-exports\/[a-f0-9]{32}\/(meeting|writing|progress)$/
 const SAFE_PROJECT_ID_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})$/
 const SAFE_PROJECT_SHELF_READ_PATH = /^\/research-projects\/[A-Za-z0-9_-]{1,64}\/papers(?:\/(?:search|excerpts))?$/
 const SAFE_PROJECT_SHELF_WRITE_PATH = /^\/research-projects\/[A-Za-z0-9_-]{1,64}\/papers\/changes$/
@@ -290,6 +294,8 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_PLAN_PATH.test(normalized) ||
     SAFE_PLAN_EXPERIMENT_PATH.test(normalized) ||
     SAFE_PLAN_EXPERIMENT_RUNS_PATH.test(normalized) ||
+    SAFE_PROJECT_EVIDENCE_EXPORTS_PATH.test(normalized) ||
+    SAFE_PROJECT_EVIDENCE_DOWNLOAD_PATH.test(normalized) ||
     SAFE_PROJECT_SUBMISSION_CHECKS_PATH.test(normalized) ||
     SAFE_PROJECT_SHELF_READ_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTALS_PATH.test(normalized) ||
@@ -319,6 +325,9 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_IM_CONNECTOR_CTRL_PATH.test(normalized) ||
     SAFE_TODO_REC_ACTION_PATH.test(normalized) ||
     SAFE_SCHEDULED_RUN_PATH.test(normalized) ||
+    SAFE_PROJECT_EVIDENCE_EXPORTS_PATH.test(normalized) ||
+    SAFE_PROJECT_EVIDENCE_PREVIEW_PATH.test(normalized) ||
+    SAFE_PROJECT_EVIDENCE_MEETING_TEMPLATE_PATH.test(normalized) ||
     SAFE_PROJECT_SUBMISSION_CHECKS_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTALS_PATH.test(normalized) ||
     SAFE_PROJECT_REBUTTAL_CREATE_TASK_PATH.test(normalized) ||

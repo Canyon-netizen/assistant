@@ -1,5 +1,6 @@
 /** Dictionaries for the Nexus Research Workbench panel (`nexus.workbench`). */
 
+import { evidenceEn, evidenceZh } from './evidence-locales.ts'
 import { experimentEn, experimentZh } from './experiment-locales.ts'
 import { modelEn, modelZh } from './model-locales.ts'
 import { proposalsEn, proposalsZh } from './proposals-locales.ts'
@@ -18,6 +19,7 @@ export const zh = {
   ...radarZh,
   ...planZh,
   ...experimentZh,
+  ...evidenceZh,
   ...readingZh,
   ...proposalsZh,
   ...supportZh,
@@ -403,6 +405,7 @@ export const en: Record<NexusWorkbenchKey, string> = {
   ...radarEn,
   ...planEn,
   ...experimentEn,
+  ...evidenceEn,
   ...readingEn,
   ...proposalsEn,
   ...supportEn,

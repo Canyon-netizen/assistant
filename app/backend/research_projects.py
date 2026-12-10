@@ -449,7 +449,7 @@ class ProjectStore:
                 raise ProjectConflict('只能永久删除已归档的科研项目，请先归档')
             for table in (
                 'project_tasks', 'project_directions', 'project_papers', 'project_fork_receipts',
-                'project_experiment_runs', 'project_experiments',
+                'project_evidence_exports', 'project_experiment_runs', 'project_experiments',
             ):
                 if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
                     conn.execute(f'DELETE FROM {table} WHERE project_id=?', (pid,))
