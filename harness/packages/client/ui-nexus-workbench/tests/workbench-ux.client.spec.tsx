@@ -18,6 +18,45 @@ function statusResponse(): Response {
   })
 }
 
+it('shows the matched section and keeps nearby context distinct from the actual hit', async () => {
+  const paper = { id: 'evidence', title: 'Evidence from the original text', abstract: 'The paper abstract.' }
+  const passage = '<b>Literal manuscript markup</b>'
+  const hit = {
+    section: 'Results', text: passage, truncated: true, quotable: false,
+    context: { section: 'Discussion', text: 'Readable nearby context.' },
+  }
+  const fetcher = async (input: string | URL) => {
+    const url = new URL(String(input), 'http://localhost/')
+    if (url.pathname === '/nexus/status') return statusResponse()
+    if (url.pathname === '/nexus/api/papers/stats') return Response.json({ status: 'ok', papers: 1, chunks: 2 })
+    if (url.pathname === '/nexus/api/papers' && url.searchParams.has('q')) {
+      return Response.json({ status: 'ok', papers: url.searchParams.get('scope') === 'metadata'
+        ? [paper] : [{ ...paper, hit }],
+      })
+    }
+    if (url.pathname === '/nexus/api/papers') return Response.json({ status: 'ok', papers: [paper] })
+    if (url.pathname === '/nexus/api/papers/evidence') return Response.json(paper)
+    return Response.json({ translations: {}, today_todos: [], jobs: [] })
+  }
+  const view = render(<NexusWorkbenchPage fetcher={fetcher} onStartChat={vi.fn()} t={t as never} />)
+  const nav = within(view.getByRole('navigation', { name: t('title') }))
+  fireEvent.click(nav.getByRole('button', { name: t('tab.papers') }))
+  await view.findByText(paper.abstract)
+  expect(view.queryByText('Search match · Results')).toBeNull()
+
+  fireEvent.change(view.getByRole('searchbox'), { target: { value: 'markup' } })
+  fireEvent.click(view.getByRole('button', { name: t('papers.searchButton') }))
+  await view.findByText('Search match · Results')
+  expect(view.getByText(passage + '…').querySelector('b')).toBeNull()
+  expect(view.getByText('Check the original before quoting this excerpt.')).toBeTruthy()
+  expect(view.queryByText('Readable nearby context.')).toBeNull()
+
+  fireEvent.click(view.getByRole('button', { name: t('papers.detailShow') }))
+  await view.findByText('Nearby text · Discussion')
+  expect(view.getByText('Readable nearby context.')).toBeTruthy()
+  await view.findByText(paper.abstract)
+})
+
 it('opens on Today and keeps local paper search independent of model translation', async () => {
   const paper = { id: 'paper-1', title: 'English test paper', abstract: 'English test abstract.' }
   const fetcher = vi.fn(async (input: string | URL, _init?: RequestInit) => {
@@ -94,6 +133,42 @@ it('shows each paper vector state without warning for references skipped by poli
     expect(badge.classList.contains(css.pillWarn!)).toBe(warning)
     expect(badge.getAttribute('title')).toBe(vector?.what ?? null)
   }
+})
+
+it.each([
+  [{ status: 'never_scanned', alerts: [] }, 'Daily paper scanning has not run yet.'],
+  [{ status: 'error', alerts: [] }, 'Could not load paper alerts. Refresh to try again.'],
+  [{ status: 'degraded', scan_status: 'paused', alerts: [] }, 'All paper subscriptions are paused.'],
+  [{ status: 'degraded', scan_status: 'no_subscription', alerts: [] }, 'No paper subscriptions are configured.'],
+  [{ status: 'degraded', scan_status: 'stopped', alerts: [{ id: 'retained', title: 'A retained result' }] },
+    'The last paper scan was stopped.'],
+  [{ status: 'degraded', alerts: [] }, 'The last paper scan did not complete.'],
+  [{ status: 'ok', partial: true, alerts: [{ id: 'partial-hit', title: 'A real partial result' }] },
+    'Some search or analysis steps did not complete.'],
+  [{ status: 'unrecognized', alerts: [] }, 'The paper alert status is unrecognized. Refresh to try again.'],
+])('keeps a non-success alert state visible and refreshable (%j)', async (firstResponse, notice) => {
+  let recovered = false
+  const fetcher = async (input: string | URL) => {
+    const url = String(input)
+    if (url === 'nexus/status') return statusResponse()
+    if (url === 'nexus/api/proactive/paper-alerts') {
+      return Response.json(recovered ? { status: 'ok', alerts: [] } : firstResponse)
+    }
+    if (url === 'nexus/api/papers/stats') return Response.json({ status: 'ok', papers: 0, chunks: 0 })
+    return Response.json({ papers: [], today_todos: [], jobs: [] })
+  }
+  const view = render(<NexusWorkbenchPage fetcher={fetcher} onStartChat={vi.fn()} t={t as never} />)
+  const nav = within(view.getByRole('navigation', { name: t('title') }))
+  fireEvent.click(nav.getByRole('button', { name: t('tab.papers') }))
+  fireEvent.click(view.getByRole('button', { name: t('papers.sub.alerts') }))
+  await view.findByText(notice)
+  for (const alert of firstResponse.alerts) await view.findByText(alert.title)
+  expect(view.queryByText('No new papers in the last scan.')).toBeNull()
+
+  recovered = true
+  fireEvent.click(view.getByRole('button', { name: t('papers.alertsRefresh') }))
+  await view.findByText('No new papers in the last scan.')
+  expect(view.queryByText(notice)).toBeNull()
 })
 
 it('collects the open paper into a chosen project and refreshes a previously opened shelf', async () => {

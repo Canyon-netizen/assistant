@@ -14,6 +14,7 @@ describe('web e2e: Nexus paper statistics', () => {
   let scaffold: WebScaffold
   let browser: Browser
   let unreadable = false
+  let alertStatus = 'never_scanned'
 
   beforeAll(async () => {
     backend = createServer((req, res) => {
@@ -49,6 +50,9 @@ describe('web e2e: Nexus paper statistics', () => {
               },
             ],
           }))
+          break
+        case '/api/proactive/paper-alerts':
+          res.end(JSON.stringify({ status: alertStatus, alerts: [] }))
           break
         default:
           res.end(JSON.stringify({ status: 'ok' }))
@@ -116,6 +120,24 @@ describe('web e2e: Nexus paper statistics', () => {
     unreadable = false
     await page.getByRole('button', { name: 'Refresh', exact: true }).click()
     await page.getByText('200 papers · 14493 chunks · 12 full-body indexed', { exact: true }).waitFor({ timeout: 10_000 })
+    await page.close()
+  })
+
+  it('distinguishes unstarted, failed, and successfully empty paper scans', async () => {
+    const page = await newEnglishPage(browser)
+    await page.goto(scaffold.authenticatedUrl)
+    await page.getByRole('button', { name: 'Research', exact: true }).click()
+    await page.getByRole('button', { name: 'Papers & Alerts', exact: true }).click()
+    await page.getByRole('button', { name: 'Daily Alerts', exact: true }).click()
+
+    await page.getByText('Daily paper scanning has not run yet.', { exact: true }).waitFor()
+    alertStatus = 'error'
+    const refresh = page.getByRole('button', { name: 'Refresh Alerts', exact: true })
+    await refresh.click()
+    await page.getByText('Could not load paper alerts. Refresh to try again.', { exact: true }).waitFor()
+    alertStatus = 'ok'
+    await refresh.click()
+    await page.getByText('No new papers in the last scan.', { exact: true }).waitFor()
     await page.close()
   })
 })

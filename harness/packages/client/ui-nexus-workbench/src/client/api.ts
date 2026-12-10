@@ -149,11 +149,16 @@ export async function fetchPapers(
   const results = await Promise.allSettled([fetchScope('metadata'), fetchScope()])
   const groups = results.map(result => result.status === 'fulfilled' ? result.value.papers ?? [] : [])
   const matched = new Map<string, NexusPaperItem>()
+  // Read the body evidence before interleaving results, which may stop at the display limit.
+  const fullTextHits = new Map((groups[1] ?? []).flatMap(paper => paper.hit ? [[paper.id, paper.hit] as const] : []))
   // Leave room for both title/abstract matches and independently ranked full-text matches.
   for (let index = 0; index < limit && matched.size < limit; index++) {
     for (const group of groups) {
       const paper = group[index]
-      if (paper && matched.size < limit && !matched.has(paper.id)) matched.set(paper.id, paper)
+      if (paper && matched.size < limit && !matched.has(paper.id)) {
+        const hit = fullTextHits.get(paper.id)
+        matched.set(paper.id, hit && !paper.hit ? { ...paper, hit } : paper)
+      }
     }
   }
 

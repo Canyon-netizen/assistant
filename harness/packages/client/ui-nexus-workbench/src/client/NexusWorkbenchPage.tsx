@@ -8,7 +8,7 @@ import type {
   NexusGpuClusterOverviewResponse,
   NexusGpuNodeItem,
   NexusGpuWatchdogResponse,
-  NexusPaperAlertItem,
+  NexusPaperAlertsResponse,
   NexusPaperDigestResponse,
   NexusPaperItem,
   NexusPapersResponse,
@@ -43,6 +43,7 @@ import {
 import { BackendSupervisorCard } from './BackendSupervisorCard.tsx'
 import { PaperLibraryBadges, PaperLibraryFilters } from './PaperLibraryFilters.tsx'
 import { PaperProjectCollector } from './PaperProjectCollector.tsx'
+import { PaperSearchEvidence } from './PaperSearchEvidence.tsx'
 import { SupportPanel } from './SupportPanel.tsx'
 import type { PlanTarget } from './project-plan-api.ts'
 import type { TopicEntry } from './topic-api.ts'
@@ -129,6 +130,21 @@ function formatResetTime(iso: string | null | undefined): string {
   return date.toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
 
+type PaperAlertLoad =
+  | { readonly kind: 'loading' | 'failed' | 'unknown' }
+  | { readonly kind: 'loaded'; readonly response: NexusPaperAlertsResponse }
+
+const paperAlertStatuses = new Set(['ok', 'never_scanned', 'degraded', 'error'])
+
+function degradedAlertNotice(scanStatus?: string) {
+  switch (scanStatus) {
+    case 'paused': return 'papers.alertsPaused'
+    case 'no_subscription': return 'papers.alertsNoSubscriptions'
+    case 'stopped': return 'papers.alertsStopped'
+    default: return 'papers.alertsIncomplete'
+  }
+}
+
 export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher = fetch, manuscriptDrafts, t }: NexusWorkbenchPageProps) {
   const [tab, setTab] = useState<WorkbenchTab>('home')
   const [openTabGroup, setOpenTabGroup] = useState<WorkbenchTabGroup['id']>()
@@ -155,12 +171,11 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
   const [arxivImport, setArxivImport] = useState('')
   const [papers, setPapers] = useState<readonly NexusPaperItem[]>([])
   const [paperStats, setPaperStats] = useState<NexusPaperStatsResponse | null>()
-  const [alerts, setAlerts] = useState<readonly NexusPaperAlertItem[]>([])
+  const [alertLoad, setAlertLoad] = useState<PaperAlertLoad>()
+  const alertRequestId = useRef(0)
   const [papersLoading, setPapersLoading] = useState(false)
   const [papersFailed, setPapersFailed] = useState(false)
   const [papersDegraded, setPapersDegraded] = useState(false)
-  const [alertsLoading, setAlertsLoading] = useState(false)
-  const [alertsFailed, setAlertsFailed] = useState(false)
   const paperRequestId = useRef(0)
   const lastPaperQuery = useRef('')
   const lastPaperFilters = useRef<PaperListFilters>({})
@@ -283,16 +298,18 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
   }, [fetcher])
 
   const loadAlerts = useCallback(async () => {
-    setAlertsLoading(true)
-    setAlertsFailed(false)
+    const requestId = ++alertRequestId.current
+    setAlertLoad({ kind: 'loading' })
     try {
-      const res = await fetchPaperAlerts(fetcher)
-      setAlerts(res.alerts ?? [])
+      const response = await fetchPaperAlerts(fetcher)
+      if (requestId !== alertRequestId.current) return
+      if (!response || !Array.isArray(response.alerts) || !paperAlertStatuses.has(response.status)) {
+        setAlertLoad({ kind: 'unknown' })
+      } else {
+        setAlertLoad({ kind: 'loaded', response })
+      }
     } catch {
-      setAlerts([])
-      setAlertsFailed(true)
-    } finally {
-      setAlertsLoading(false)
+      if (requestId === alertRequestId.current) setAlertLoad({ kind: 'failed' })
     }
   }, [fetcher])
 
@@ -343,7 +360,7 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
   }, [backendReachable, loadPapers, papersFailed, papersLoading, statusFailed])
 
   useEffect(() => {
-    if (tab === 'papers' && papersSub === 'alerts' && alerts.length === 0) {
+    if (tab === 'papers' && papersSub === 'alerts' && alertLoad === undefined) {
       void loadAlerts()
     } else if (tab === 'papers' && papersSub === 'subscriptions' && pullStatus === null) {
       void loadSubscriptions()
@@ -360,7 +377,7 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
   }, [
     tab,
     papersSub,
-    alerts.length,
+    alertLoad,
     pullStatus,
     gpuNodes.length,
     quotaPools.length,
@@ -507,6 +524,11 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
   const bjWindow = getBeijingWindowInfo()
   const indexedFulltext = paperStats?.body_grades?.body ?? paperStats?.with_fulltext ?? 0
   const statsUnavailable = paperStats === null || paperStats?.degraded === true
+  const alertResponse = alertLoad?.kind === 'loaded' ? alertLoad.response : undefined
+  const alertsLoading = alertLoad?.kind === 'loading'
+  const alertsFailed = alertLoad?.kind === 'failed' || alertResponse?.status === 'error'
+  const alertsPartial = alertResponse?.status === 'ok' && alertResponse.partial === true
+  const visibleAlerts = alertResponse?.status === 'ok' || alertResponse?.status === 'degraded' ? alertResponse.alerts : []
   const activeGroup = groupOf(tab)
   const unlocalizedPapers = papers.filter(paper => !zhById[paper.id]?.abstractZh && !hasCjkText(paper.abstract))
 
@@ -713,6 +735,12 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
             {papersSub === 'library' && papersDegraded && <p role="status">{t('papers.partialResults')}</p>}
             {papersSub === 'alerts' && alertsLoading && <p role="status">{t('papers.alertsLoading')}</p>}
             {papersSub === 'alerts' && alertsFailed && <p role="alert">{t('papers.alertsFailed')}</p>}
+            {papersSub === 'alerts' && alertLoad?.kind === 'unknown' && <p role="alert">{t('papers.alertsUnknown')}</p>}
+            {papersSub === 'alerts' && alertResponse?.status === 'never_scanned' && <p role="status">{t('papers.alertsNeverScanned')}</p>}
+            {papersSub === 'alerts' && alertResponse?.status === 'degraded' && (
+              <p role="status">{t(degradedAlertNotice(alertResponse.scan_status))}</p>
+            )}
+            {papersSub === 'alerts' && alertsPartial && <p role="status">{t('papers.alertsPartial')}</p>}
 
             {papersSub === 'library' && (
               <form className={css.searchBar} onSubmit={handleArxivImport}>
@@ -754,6 +782,8 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
                   const displayAbstract = (!showOriginal && zhEntry?.abstractZh) || detailPaper.abstract || paper.abstract
                   const hasZh = Boolean(zhEntry?.abstractZh)
                   const digestContent = detailState?.digest?.record?.digest
+                  const hit = paper.hit
+                  const hasHit = typeof hit?.text === 'string' && hit.text.trim().length > 0
 
                   return (
                     <article key={paper.id} className={css.card}>
@@ -787,7 +817,8 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
                           </button>
                         </div>
                       </div>
-                      {displayAbstract && !isOpen && <p className={css.excerpt}>{displayAbstract}</p>}
+                      {hasHit && <PaperSearchEvidence hit={hit} expanded={isOpen} t={t} />}
+                      {!hasHit && displayAbstract && !isOpen && <p className={css.excerpt}>{displayAbstract}</p>}
                       {isOpen && (
                         <div className={css.detailDrawer}>
                           {detailState?.loading && <span className={css.meta}>{t('papers.detailLoading')}</span>}
@@ -865,34 +896,33 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
                 })
             )}
 
-            {papersSub === 'alerts' && !alertsLoading && !alertsFailed && (
-              alerts.length === 0
-                ? <div className={css.card}><span className={css.meta}>{t('papers.alertsEmpty')}</span></div>
-                : alerts.map(alert => (
-                  <article key={alert.id} className={css.card}>
-                    <div className={css.cardHeader}>
-                      <div className={css.cardMain}>
-                        <h3 className={css.cardTitle}>{alert.title}</h3>
-                        <div className={css.meta}>
-                          {alert.id}
-                          {alert.published ? ` · ${alert.published}` : ''}
-                          {alert.analysis?.relevance ? ` · ${alert.analysis.relevance}` : ''}
-                        </div>
-                      </div>
-                      <div className={css.cardActions}>
-                        <button
-                          type="button"
-                          className={clsx(css.btn, css.btnPrimary)}
-                          onClick={() => onStartChat(t('papers.promptTemplate', { title: alert.title, id: alert.id }))}
-                        >
-                          {t('papers.askInChat')}
-                        </button>
-                      </div>
-                    </div>
-                    {alert.analysis?.note && <p className={css.excerpt}>{alert.analysis.note}</p>}
-                  </article>
-                ))
+            {papersSub === 'alerts' && alertResponse?.status === 'ok' && !alertsPartial && visibleAlerts.length === 0 && (
+              <div className={css.card}><span className={css.meta}>{t('papers.alertsEmpty')}</span></div>
             )}
+            {papersSub === 'alerts' && visibleAlerts.map(alert => (
+              <article key={alert.id} className={css.card}>
+                <div className={css.cardHeader}>
+                  <div className={css.cardMain}>
+                    <h3 className={css.cardTitle}>{alert.title}</h3>
+                    <div className={css.meta}>
+                      {alert.id}
+                      {alert.published ? ` · ${alert.published}` : ''}
+                      {alert.analysis?.relevance ? ` · ${alert.analysis.relevance}` : ''}
+                    </div>
+                  </div>
+                  <div className={css.cardActions}>
+                    <button
+                      type="button"
+                      className={clsx(css.btn, css.btnPrimary)}
+                      onClick={() => onStartChat(t('papers.promptTemplate', { title: alert.title, id: alert.id }))}
+                    >
+                      {t('papers.askInChat')}
+                    </button>
+                  </div>
+                </div>
+                {alert.analysis?.note && <p className={css.excerpt}>{alert.analysis.note}</p>}
+              </article>
+            ))}
 
             {papersSub === 'subscriptions' && (
               <div className={css.cardList}>

@@ -121,6 +121,17 @@ export interface NexusPaperVectorCoverage {
   readonly what?: string
 }
 
+export interface NexusPaperExcerpt {
+  readonly text: string
+  readonly section?: string
+}
+
+export interface NexusPaperHit extends NexusPaperExcerpt {
+  readonly quotable?: boolean
+  readonly truncated?: boolean
+  readonly context?: NexusPaperExcerpt | null
+}
+
 export interface NexusPaperItem {
   readonly id: string
   readonly title: string
@@ -135,6 +146,7 @@ export interface NexusPaperItem {
   readonly has_fulltext?: boolean
   readonly body_grade?: string
   readonly vector?: NexusPaperVectorCoverage
+  readonly hit?: NexusPaperHit
   readonly chunk_count?: number
   readonly added_at?: string
 }
@@ -187,6 +199,8 @@ export interface NexusPaperAlertItem {
 
 export interface NexusPaperAlertsResponse {
   readonly status: string
+  readonly scan_status?: string
+  readonly partial?: boolean
   readonly reason?: string
   readonly alerts: readonly NexusPaperAlertItem[]
 }
