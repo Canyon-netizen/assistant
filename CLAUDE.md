@@ -5148,3 +5148,29 @@ CONTEXT.md 管「东西叫什么、数据长什么样」（`meta_json` 的键、
 ### 历史会话证据链归档
 
 2026-10 期间追加的长篇会话复盘与实测日志（原第 5147–17204 行，共 12058 行）已归档至 [docs/archive/claude-session-logs-2026-10.md](docs/archive/claude-session-logs-2026-10.md)。
+
+### 论文库快照
+
+<!-- structure-snapshot: {"libraries": {"/Users/zhourui/code/assistant/memory_store/papers.db": {"fts_shape": "external", "page_size": 16384, "rowid_align_pct": 100.0, "user_version": 2}, "/data/zju-130/zhourui/fts_r8/papers.db": {"fts_shape": "external", "page_size": 8192, "rowid_align_pct": 100.0, "user_version": 2}}} -->
+
+<!-- debts-snapshot:start -->
+
+⚖ **④ 欠账现状（真库实测，测于 2026-10-23T16:39:38+08:00）** —— 这几行是**机器盯着**的：
+⚖ `tests/app/backend/test_papers_debts_real_library.py` 拿真库**实时**的数
+⚖ 逐项核对下面这行快照 ⇒ **库长了就会红** ⇒ 刷新用
+⚖ `.venv/bin/python scripts/release/update_debts_snapshot.py`。
+
+<!-- debts-snapshot: {"blocks": 1188047, "citations_unverified": 3755, "empty_blocks": 0, "miss_blocks": 206736, "miss_papers": 12196, "no_section_blocks": 7410, "papers": 18962, "short_blocks": 58861, "vectors": 981311} -->
+
+| 欠账 | 现在 | 后果 |
+|---|---:|---|
+| 引用未核实 | **3,755 篇** / 共 18,962 | 既无 DOI 也无官方链接 ⇒ 自动核验不了出处 |
+| 正文残缺 | 碎块 **58,861** · 空块 **0** · 无小节名 **7,410**（共 1,188,047 块） | 召回时可能把碎片当命中端给用户 |
+| 向量缺口 | **206,736 块 / 12,196 篇** | 概念级检索召不回这些块（聊天那条路） |
+| 空间占用 | **4.47 GB**：向量 2268.6 MB · 全文索引 670.0 MB · 正文块 1590.6 MB · 元数据 47.1 MB · 其它 0.0 MB | 同样磁盘装不下更多论文 |
+
+⚖ **怎么复核**：`GET /api/papers/debts`（同源同口径）⇒ 它的每个数都被
+⚖ 真库守卫用**产品之外的实现**独立重算过一遍（Python 侧重算 / 另一条 SQL 形状 /
+⚖ `os.path.getsize`）⇒ 任何人拿一条独立脚本都能算出同样的数。
+
+<!-- debts-snapshot:end -->
