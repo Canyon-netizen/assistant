@@ -161,12 +161,21 @@ def papers_search(conn, state_conn, retriever, query: str, k: int = 10,
 
 
 def papers_get(conn, state_conn, paper_id: str, part: str = "meta",
-               cursor: int = 0, k: int = 5) -> dict[str, Any]:
-    """读取论文元数据、摘要、正文块或最新笔记。"""
-    if part not in ("meta", "abstract", "chunks", "notes"):
-        raise ToolError("part 不合法：请使用 meta、abstract、chunks 或 notes")
+               cursor: int = 0, k: int = 5, section: str | None = None) -> dict[str, Any]:
+    """读取论文元数据、摘要、正文块、索引全文或最新笔记。"""
+    if part not in ("meta", "abstract", "chunks", "fulltext", "notes"):
+        raise ToolError("part 不合法：请使用 meta、abstract、chunks、fulltext 或 notes")
+    if section is not None and (part != "fulltext" or len(section) > 300):
+        raise ToolError("section 仅用于 fulltext，最多 300 字符")
     _page(k, cursor)
     paper = _paper(conn, paper_id)
+    if part == "fulltext":
+        from app.backend.library import public_fulltext, read_fulltext
+
+        full = public_fulltext(read_fulltext(conn, paper_id, section), paper_id)
+        if not full["text"]:
+            full["abstract"] = paper.abstract or ""
+        return dict(full, untrusted_text=True)
     if part == "notes":
         return notes_get(conn, state_conn, paper_id)
     if part == "chunks":
