@@ -12,6 +12,9 @@
 9. Windows 任务栏集成
 10. 跨平台兼容性
 """
+import os
+import subprocess
+
 import pytest
 import tempfile
 import time
@@ -28,11 +31,30 @@ class TestTrayIcon:
 
         # 检查依赖是否可用
         if not HAS_TRAY:
-            pytest.skip("pystray not installed")
+            pytest.skip("系统托盘不可用")
 
         tray = TrayIcon(window=None, port=7860)
         assert tray is not None
         assert tray.port == 7860
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="仅验证 Linux 无显示环境")
+def test_headless_tray_keeps_url_scheme_available(tmp_path):
+    env = dict(os.environ, ASSISTANT_DATA_DIR=str(tmp_path))
+    for name in ("DISPLAY", "WAYLAND_DISPLAY", "PYSTRAY_BACKEND"):
+        env.pop(name, None)
+    code = """
+from app.integration import build_search_url, create_tray
+from app.integration.tray import HAS_TRAY
+
+assert HAS_TRAY is False
+assert create_tray() is None
+assert "offline" in build_search_url("offline")
+"""
+    process = subprocess.run(
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert process.returncode == 0, process.stderr
 
 
 class TestNotifications:
