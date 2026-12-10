@@ -55,6 +55,32 @@ CREATE TABLE IF NOT EXISTS chunks (
 );
 CREATE INDEX IF NOT EXISTS idx_chunks_paper ON chunks(paper_id);
 
+-- Content grade is tied to the current indexed blocks. Writers record it after
+-- the blocks are stored. Any later change to their text or membership clears it.
+CREATE TABLE IF NOT EXISTS paper_index_content (
+    paper_id TEXT PRIMARY KEY REFERENCES papers(id) ON DELETE CASCADE,
+    grade    TEXT NOT NULL CHECK (grade IN ('body', 'abstract_only', 'none'))
+);
+
+CREATE TRIGGER IF NOT EXISTS paper_index_content_chunks_insert
+AFTER INSERT ON chunks
+BEGIN
+    DELETE FROM paper_index_content WHERE paper_id = NEW.paper_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS paper_index_content_chunks_delete
+AFTER DELETE ON chunks
+BEGIN
+    DELETE FROM paper_index_content WHERE paper_id = OLD.paper_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS paper_index_content_chunks_update
+AFTER UPDATE OF id, paper_id, text ON chunks
+BEGIN
+    DELETE FROM paper_index_content WHERE paper_id IN (OLD.paper_id, NEW.paper_id);
+END;
+
+
 -- 向量（维度由 embedding 选型决定，示例 1024=bge-m3）
 CREATE TABLE IF NOT EXISTS embeddings (
     chunk_id   INTEGER PRIMARY KEY REFERENCES chunks(id) ON DELETE CASCADE,

@@ -228,7 +228,8 @@ def _meta_json_for(paper: Dict[str, Any], pid: str, basis: str,
     return json.dumps(meta, ensure_ascii=False)
 
 
-def _replace_chunks(conn, pid: str, text: str, embed: bool) -> int:
+def _replace_chunks(conn, pid: str, text: str, embed: bool, *,
+                    body_grade: Optional[str] = None) -> int:
     """先删后插，保证同一篇重跑两次结果一致。返回写入的 chunk 数。
 
     ## ⚠⚠ 丢向量必须**落进 papers.meta_json**，不只是打一行日志（2026-10-09 补）
@@ -354,6 +355,14 @@ def _replace_chunks(conn, pid: str, text: str, embed: bool) -> int:
         #   ⚠ 中文按字分段后才能被 FTS 命中 —— 分段在助手内部做（口径只有一处）。
         fts_insert_chunk(conn, cid, ctext, pid)
         n += 1
+
+    if n and body_grade is not None and conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='paper_index_content'"
+    ).fetchone():
+        conn.execute(
+            "INSERT INTO paper_index_content(paper_id, grade) VALUES (?, ?)",
+            (pid, body_grade),
+        )
 
     # ⚠ 调用点也兜一层：`_mark_vector_loss` 内部自己 catch 了，
     #   但「记痕迹失败不许连累入库」这条性质不该**依赖**内部那层 try ——
@@ -607,7 +616,8 @@ def ingest_arxiv(conn, papers: List[Dict[str, Any]], *,
         _write_authors(conn, pid, paper.get("authors") or [])
         ingested_ids.append(pid)
         if text:
-            written = _replace_chunks(conn, pid, text, embed)
+            grade = "body" if basis == CHUNK_BASIS_FULLTEXT else "abstract_only" if abstract else "none"
+            written = _replace_chunks(conn, pid, text, embed, body_grade=grade)
             chunks_n += written
             has_chunks = written > 0
         else:

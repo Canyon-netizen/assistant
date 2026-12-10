@@ -510,87 +510,64 @@ def _chunk_counts(conn, paper_ids: Sequence[str]) -> Dict[str, int]:
     return {str(r[0]): int(r[1] or 0) for r in rows}
 
 
-def _body_grades(conn, paper_ids: Sequence[str]
-                 ) -> Optional[Dict[str, str]]:
-    """一批论文各自的「**正文档**」档位（`body` / `abstract_only` / `none`）。
+def _body_grade_sql(count: str, tables: Set[str], paper_id: str = "p.id") -> str:
+    """Use the recorded content of current chunks, or estimate coverage for legacy rows."""
+    fallback = (
+        f"CASE WHEN COALESCE({count}, 0) = 0 THEN 'none' "
+        f"WHEN {count} < {BODY_FULLTEXT_MIN_CHUNKS} THEN 'abstract_only' ELSE 'body' END"
+    )
+    if "paper_index_content" not in tables:
+        return fallback
+    return (
+        f"COALESCE((SELECT grade FROM paper_index_content WHERE paper_id={paper_id}), "
+        f"{fallback})"
+    )
 
-    ## ⚖⚠ 返回值的三种含义（⛔ 别混）
 
-    · `None` ⇒ **量不到**（`chunks` 表读不了）⇒ 名次那一轴给 `unknown`
-      （权重 0，理由里如实说「量不到块数」）。
-      ⛔ **不是**「这批论文都没有正文」—— 那是把「量不到」说成 0。
-    · `{}`   ⇒ 量到了，这批论文**一个块都没有**（⇒ 全是 `none`）。
-    · dict   ⇒ 每篇一条。
-
-    ⚖ 档位判定在 `core.research_rank.body_grade_of`（**只有一份**）：
-    名次那一轴与卡片徽章必须**同源**，否则同一张卡片上会出现
-    「徽章说只有摘要、名次说读过正文」。
-
-    ⚖⚠ **分批 IN(900)**：一次 IN(18,962) 会撞 SQLite 的变量上限
-    （`SQLITE_MAX_VARIABLE_NUMBER`）⇒ 报错还是「静默少算一批」取决于版本。
-    """
-    ids = [p for p in dict.fromkeys(p for p in paper_ids if p)]
+def _body_grades(conn, paper_ids: Sequence[str]) -> Optional[Dict[str, str]]:
+    """Read grades in batches. A missing chunk table leaves coverage unknown."""
+    ids = [p for p in dict.fromkeys(paper_ids) if p]
     if not ids:
         return {}
     out: Dict[str, str] = {}
     try:
+        grade = _body_grade_sql("COUNT(*)", _tables(conn), "c.paper_id")
         for i in range(0, len(ids), 900):
             batch = ids[i:i + 900]
+            markers = ",".join("?" * len(batch))
             rows = conn.execute(
-                "SELECT paper_id, COUNT(*) FROM chunks WHERE paper_id IN (%s) "
-                "GROUP BY paper_id" % ",".join("?" * len(batch)), batch
-            ).fetchall()
-            for r in rows:
-                out[str(r[0])] = body_grade_of(int(r[1] or 0))
+                f"SELECT c.paper_id, {grade} FROM chunks c WHERE c.paper_id IN ({markers}) "
+                "GROUP BY c.paper_id", batch,
+            )
+            for paper_id, value in rows:
+                out[str(paper_id)] = value
     except sqlite3.DatabaseError:
         return None
     return out
 
 
 def _body_grade_counts(conn, n_papers: int) -> Optional[Dict[str, int]]:
-    """全库「正文档」三档各有多少**篇**（`body` / `abstract_only` / `none`）。
-
-    ## 为什么统计行需要这个数（2026-10-21 第十九轮实测）
-
-    统计行原来只有 `with_fulltext`（数的是**本机磁盘上的 .txt 抽取件**），
-    而卡片徽章说的是「读了正文 / 只有摘要」（数的是**库里有多少块**）
-    ⇒ 两句话在**同一块屏幕上**互相打架：
-
-    | 口径 | 数的是 | 副本实测（18,962 篇） |
-    |---|---|---|
-    | `with_fulltext` | 本机可读的 .txt 文件 | **0**（这台机器没有抽取件） |
-    | `body_grade` | 库里的块数（≥4 块算读过正文） | 读了正文 **15,963** / 只有摘要 **2,999** |
-
-    ⇒ 「0 篇有全文」与 15,963 张「读了正文」的卡片**放在一起就是自相矛盾**
-    （两句话各自都真，但读者只会记住打架的那一对）。
-
-    ⚖⚠ **上面那几个数是 2026-10-21 第十九轮的**当时**实测，已经过期**
-    （正文回填一直在跑）⇒ ⇒ **当前值**用 `scripts/probes/probe_body_coverage.py` 量
-    ⇒ ⇒ ⛔ **别抄这里的数**，⛔ 引用前重跑那个探针。
-
-    ⚖ 档位判定走 `core.research_rank.body_grade_of`（**只有一份**）
-      ⇒ 这一行与徽章说的是**同一件事**，不可能再分家。
-    ⚖⚠ **「量不到」不许折成 0**（`None` ⇒ 前端显示「—」）：
-      没有 chunks 表 ⇒ 量不到块数 ⇒ 不是「一篇都没有正文」。
-
-    ⚖ 实测代价（副本 · 1,091,555 块）：**0.04 s**
-      ⇒ 比 `stats()` 里那趟逐篇 stat .txt（1.4 s）便宜一个数量级。
-    """
+    """Count papers using the same content grades as the list and filters."""
+    out = dict.fromkeys(BODY_GRADES, 0)
     if n_papers <= 0:
-        return {"body": 0, "abstract_only": 0, "none": 0}
+        return out
     try:
+        grade = _body_grade_sql("_bc.n", _tables(conn))
         rows = conn.execute(
-            "SELECT paper_id, COUNT(*) FROM chunks GROUP BY paper_id").fetchall()
+            f"SELECT {grade} AS k, COUNT(*) FROM papers p"
+            + _BODY_COUNT_JOIN + " GROUP BY k"
+        )
+        for value, count in rows:
+            out[value] = count
     except sqlite3.DatabaseError:
-        return None                     # 量不到 ⇒ None（⛔ 不是 0）
-    out: Dict[str, int] = {"body": 0, "abstract_only": 0, "none": 0}
-    have = 0
-    for r in rows:
-        have += 1
-        out[body_grade_of(int(r[1] or 0))] += 1
-    # 一个块都没有的篇 ⇒ `none`（库里没有正文，不是「量不到」）
-    out["none"] += max(0, n_papers - have)
+        return None
     return out
+
+
+_BODY_COUNT_JOIN = (
+    " LEFT JOIN (SELECT paper_id, COUNT(*) n FROM chunks GROUP BY paper_id) _bc"
+    " ON _bc.paper_id = p.id"
+)
 
 
 def _vector_counts(conn, paper_ids: Sequence[str]) -> Optional[Dict[str, Dict[str, int]]]:
@@ -1185,7 +1162,7 @@ def _metadata_match(query: str, expr: str) -> Tuple[str, List[Any]]:
     return "(" + " OR ".join(terms) + ")", args
 
 
-def _filters(filters: Dict[str, Any], cols: Set[str],
+def _filters(filters: Dict[str, Any], cols: Set[str], tables: Set[str],
              skip: Optional[str] = None) -> Tuple[str, List[Any]]:
     """把 year / category / source 翻译成 WHERE 片段。
 
@@ -1256,23 +1233,11 @@ def _filters(filters: Dict[str, Any], cols: Set[str],
             sql.append("p.meta_json LIKE ?")
             params.append('%"%s"%' % val)
 
-    # 「**正文档**」这一维（界面四件事第 ① 件的浏览维度）。
-    # ⚖ 按**库里现在有多少块**分档 —— 不是按 `meta_json.chunk_basis`
-    #   （那是入库那一刻记的来源，会与库里现状脱节：真库 9 篇对不上）。
-    # ⚖ 算某一维的 facet 时**跳过它自己**（`skip`）⇒ 选中「只有摘要」后，
-    #   侧栏里「读了正文 N 篇」仍是全量口径（标准 faceted search 行为）。
     body_grade = filters.get("body_grade")
     if skip != "body_grade" and body_grade in BODY_GRADES:
-        if body_grade == "none":
-            sql.append("p.id NOT IN (SELECT paper_id FROM chunks)")
-        elif body_grade == "body":
-            sql.append("p.id IN (SELECT paper_id FROM chunks "
-                       "GROUP BY paper_id HAVING COUNT(*) >= ?)")
-            params.append(BODY_FULLTEXT_MIN_CHUNKS)
-        else:  # abstract_only
-            sql.append("p.id IN (SELECT paper_id FROM chunks "
-                       "GROUP BY paper_id HAVING COUNT(*) > 0 AND COUNT(*) < ?)")
-            params.append(BODY_FULLTEXT_MIN_CHUNKS)
+        grade_expr = _body_grade_sql("COUNT(*)", tables)
+        sql.append(f"(SELECT {grade_expr} FROM chunks WHERE paper_id = p.id) = ?")
+        params.append(body_grade)
 
     # 「**入库日期**」这一维（界面四件事第 ③ 件「今天新来了什么」的入口）。
     # ⚖⚠ **必须按本地日**：`papers.added_at` 存的是 **UTC**
@@ -1444,10 +1409,7 @@ def _research_ranks(conn: sqlite3.Connection, rows: List[sqlite3.Row],
     ⚖ 「第 3,388 名（同分 6,137 篇）」。
     """
     ids = [str(r["id"]) for r in rows]
-    # ⚖⚠ **量块数**（不是「有没有块」）：正文档这一维是**按块数现算**的
-    #   ⇒ 「有 2 块」与「有 60 块」是两件事（前者只有摘要级内容）。
-    # ⚖⚠ `None` = **量不到**（表读不了）⇒ 那一轴给 `unknown`（权重 0，
-    #   理由里如实说「量不到块数」）⇒ ⛔ 不许当成「都没有正文」。
+    # 排名和列表使用相同的正文档。读不到块表时，该项权重为零。
     档位 = _body_grades(conn, ids)
     if profiles is None:
         profiles = directions.active_profiles() if rank_source() == "projects" else []
@@ -1463,9 +1425,7 @@ def _research_ranks(conn: sqlite3.Connection, rows: List[sqlite3.Row],
     for r in rows:
         pid = str(r["id"])
         mj = r["meta_json"] if "meta_json" in keys else None
-        # ⚖⚖ 换轴（2026-10-21 用户拍板）：那一档现在由**正文档**决定
-        #   （按块数现算 ⇒ 与卡片徽章**同源** ⇒ 不再出现
-        #   「徽章说只有摘要、名次却说读过正文」的自相矛盾）。
+        # 排名沿用当前索引的正文档。
         if 档位 is None:
             grade, basis = "unknown", "unknown"     # ⚠ 量不到 ⇒ 不猜
         else:
@@ -1785,7 +1745,7 @@ def _query_papers(conn: sqlite3.Connection, filters: Dict[str, Any], sort: str,
     """
     search_text = str(filters.get("q") or "").strip()
     has_q = bool(search_text)
-    where, params = _filters(filters, cols)
+    where, params = _filters(filters, cols, _tables(conn))
 
     # ── `sort=relevance`：BM25 相关性 —— 同样**必须**带 `q` ────────────
     #
@@ -2464,6 +2424,7 @@ def export_papers_bibtex(q: Optional[str] = None, year: Optional[str] = None,
                                           # ⚖ 「入库日期」这一维同理（没查 ⇒ 空 dict）
                                           "added": {}})
     try:
+        conn.execute("BEGIN")
         tables = _tables(conn)
         cols = _columns(conn, "papers")
         if "papers" not in tables or not {"id", "title"} <= cols:
@@ -2601,15 +2562,7 @@ def _venue_map(conn: sqlite3.Connection, paper_ids: Sequence[str],
 #:   `body_grade=`、facet 维度名 `body_grade`、前端映射 `bodyGradeLabel`
 #:   ⇒ 全部用这三个值。
 #:
-#: ⚖⚠ **为什么叫「正文档」而不是「证据档」**（2026-10-20 查实）：
-#:   仓库里「证据档」**早就有**明确含义 —— `core/research_rank.py` 的
-#:   `chunk_basis`（fulltext / abstract / metadata / unknown），
-#:   是研究相关名次三轴之一（权重 0.15）。
-#:   ⇒ 两个词各指一件事，别混：
-#:     · **正文档**（本维 / `body_grade`）= **库里现在有没有正文**（按块数现算）
-#:     · **证据档**（`chunk_basis`）    = **入库那一刻**的抽取来源（记在 meta_json）
-#:   真库实测两者 **99.96% 一致**（18,962 篇里 9 篇错位，错位处正文档全对），
-#:   但机制不同 ⇒ 筛选按「库里现在有什么」说。
+#: 由索引写入的内容记录决定正文档。旧记录沿用分块数估算。
 BODY_GRADES = ("body", "abstract_only", "none")
 
 #: 「**入库日期**」这一维的取值格式（`YYYY-MM-DD`，**本地日**）。
@@ -2650,7 +2603,8 @@ def _parse_added_date(value: Optional[str]) -> Tuple[Optional[str], Optional[str
 
 
 def _summary(row: sqlite3.Row, cols: Set[str], meta: Dict[str, Any],
-             authors: Sequence[str], chunk_count: int = 0) -> Dict[str, Any]:
+             authors: Sequence[str], chunk_count: int = 0,
+             body_grade: Optional[str] = None) -> Dict[str, Any]:
     """Row + 已解析的 meta → PaperSummary。**不含全文**（全文是独立端点）。
 
     `chunk_count` 让「这篇能不能读到全文」成为**后端的一个事实**，
@@ -2674,30 +2628,6 @@ def _summary(row: sqlite3.Row, cols: Set[str], meta: Dict[str, Any],
         kind = "chunks"
     else:
         kind = "none"
-    # ⚠⚠ 2026-10-20 补：**正文档**（界面四件事第 ① 件的第一档）。
-    #   用户原话：「每张标明这篇是**读了正文**、**只有摘要**，还是还缺向量」。
-    #   ⇒ 前两档在这里，第三档（向量）是 `vector` 字段。
-    #
-    # 🔴🔴 **病根：原来的 `kind` 只看「块数 > 0」** ⇒
-    #   真库实测：全库 18,962 篇里 **2,999 篇（15.8%）** 的块数只有 1~3 块，
-    #   块内容**就是标题 + 摘要**（抽样逐条看过：`arxiv:2605.07821` 1 块 1,614 字；
-    #   `cvf:Han_TV2TV_…` 3 块 = 标题 72 字 + 摘要两段 1,800/416 字）。
-    #   而其余 15,939 篇（84.1%）块数 ≥ 20、正文完整。
-    #   ⇒ 那 2,999 篇被 `kind = "chunks"` 算成「**有正文**」
-    #   ⇒ 论文库卡片上的「有全文 / 仅片段 / 仅卡片」徽章对它们**不亮警示档**
-    #   ⇒ 界面上**看不出**这 15.8% 的论文其实只有摘要可引。
-    #
-    # ⚖ **阈值是量出来的**（块数分布是双峰，谷底极清晰）：
-    #   1 块 2,278 · 2 块 367 · 3 块 354 · **4~19 块只有 24 篇** · ≥20 块 15,939
-    #   ⇒ 阈值取 4（块数 < 4 ⇒ 摘要级）。换「块总字符 < 5,000 / 10,000 / 20,000」
-    #     三档口径算出来是 3,001 / 3,001 / 3,009 篇 ⇒ 最多差 8 篇（0.27%）⇒ 结论稳。
-    #   ⚖ **按块数判、不按磁盘 .txt 判**：那 2,999 篇里有 23 篇另有磁盘全文
-    #     （全文可读但**库里只索引了摘要**）⇒ 检索侧能引的仍然只有摘要
-    #     ⇒ 正文档要按**库里有什么**说，不是按磁盘上有什么。
-    # ⚖⚖ 档位判定**只有一份**（`core.research_rank.body_grade_of`）：
-    #   卡片徽章与名次那一轴共用 ⇒ 同一张卡片上不可能出现
-    #   「徽章说只有摘要、名次说读过正文」（2026-10-21 换轴前真库有 7 篇打架）。
-    body_grade = body_grade_of(n_chunks)
     return {
         "id": row["id"] if "id" in cols else "",
         "title": (row["title"] if "title" in cols and row["title"] else ""),
@@ -2722,12 +2652,7 @@ def _summary(row: sqlite3.Row, cols: Set[str], meta: Dict[str, Any],
         "readable": kind != "none",
         # 全文从哪来：txt 文件 / 由 chunks 重建 / 什么都没有
         "fulltext_kind": kind,
-        # ⚠⚠ 2026-10-20 补：**正文档**（body / abstract_only / none）。
-        #   ⛔ 与 `fulltext_kind` 是**两件事**，不许合并：
-        #     fulltext_kind = 全文能从哪来（txt / chunks / 什么都没有）
-        #     body_grade    = 库里**有没有正文**（读了正文 / 只有摘要 / 什么都没有）
-        #   「有块」≠「有正文」—— 那 2,999 篇只有 1~3 块，块内容就是摘要。
-        "body_grade": body_grade,
+        "body_grade": body_grade or body_grade_of(n_chunks),
         "chunk_count": n_chunks,
         "added_at": (row["added_at"] if "added_at" in cols and row["added_at"] else ""),
     }
@@ -3068,6 +2993,8 @@ def list_papers(q: Optional[str] = None, year: Optional[str] = None,
                                           "added": {}})
 
     try:
+        # 筛选、徽章和分档计数使用同一个索引快照。
+        conn.execute("BEGIN")
         tables = _tables(conn)
         if "papers" not in tables:
             raise _Degraded("库里没有 papers 表（可能是空文件或非本应用的库）")
@@ -3141,6 +3068,7 @@ def list_papers(q: Optional[str] = None, year: Optional[str] = None,
         authors = _author_map(conn, [r["id"] for r in rows], tables)
         nchunks = _chunk_counts(conn, [r["id"] for r in rows])
         # 每篇的向量状态和正文覆盖只聚合当页论文。
+        grades = _body_grades(conn, [r["id"] for r in rows]) or {}
         vecs = _vector_counts(conn, [r["id"] for r in rows])
         out = []
         # ⚠ 名次明细挂在**每张卡片**上（`research` 键）：
@@ -3152,7 +3080,8 @@ def list_papers(q: Optional[str] = None, year: Optional[str] = None,
                 str(a).strip() for a in (meta.get("authors") or [])
                 if isinstance(meta.get("authors"), list) and str(a).strip()
             ]
-            s = _summary(r, cols, meta, names, nchunks.get(r["id"], 0))
+            s = _summary(r, cols, meta, names, nchunks.get(r["id"], 0),
+                         grades.get(r["id"]))
             # ⚖ 每篇的向量状态（后端给状态与口径，前端只原样显示）
             s["vector"] = _vector_payload(vecs, r["id"])
             if _research:
@@ -3284,7 +3213,7 @@ def _facets(conn: sqlite3.Connection, filters: Dict[str, Any], cols: Set[str],
         return out
 
     def _grouped(dim: str, select: str, group_by: str) -> Dict[str, int]:
-        where, params = _filters(filters, cols, skip=dim)
+        where, params = _filters(filters, cols, tables, skip=dim)
         try:
             if has_q:
                 # ⚖⚖ 与列表**同一个口径**（含「只留正文」过滤）——
@@ -3374,7 +3303,7 @@ def _venue_facet(conn: sqlite3.Connection, filters: Dict[str, Any],
         return {}
     if has_q and (not fq or "chunks_fts" not in tables):
         return {}
-    where, params = _filters(filters, cols, skip="venue")
+    where, params = _filters(filters, cols, tables, skip="venue")
     cjoin, cguard = _fts_body_parts(can_body)
     raw_counts: Dict[str, int] = {}
 
@@ -3463,7 +3392,7 @@ def _cats_facet(conn: sqlite3.Connection, filters: Dict[str, Any],
                                         can_body)
                 continue
             key = CAT_PARAM_TO_KEY[dim]
-            where, params = _filters(filters, cols, skip=dim)
+            where, params = _filters(filters, cols, tables, skip=dim)
             if has_q:
                 sql = (("SELECT _cv.value AS k, COUNT(DISTINCT p.id) AS n "
                         "FROM papers p "
@@ -3493,7 +3422,7 @@ def _cats_facet(conn: sqlite3.Connection, filters: Dict[str, Any],
             out[dim] = _venue_facet(conn, filters, cols, tables, fq, has_q,
                                     can_body)
             continue
-        where, params = _filters(filters, cols, skip=dim)
+        where, params = _filters(filters, cols, tables, skip=dim)
         if has_q:
             sql = (("SELECT p.meta_json AS m FROM chunks_fts f JOIN papers p "
                     "ON p.id = f.paper_id" + cjoin +
@@ -3528,42 +3457,26 @@ def _body_grade_facet(conn: sqlite3.Connection, filters: Dict[str, Any],
                       cols: Set[str], tables: Set[str], fq: str,
                       has_q: bool,
                       can_body: bool = False) -> Dict[str, int]:
-    """「**正文档**」这一维的聚合计数（`body` / `abstract_only` / `none`）。
-
-    ⚖⚠ **为什么不能套用 `_grouped`**：其它维度的分组键是**列**（`p.year`、
-    `p.source`）或 `meta_json` 里的**值**；而正文档这一维的键是**算出来的**
-    （按每篇有多少块分档）⇒ 必须自己 JOIN 一张块数子表。
-
-    ⚖ **代价实测**（真库 1,091,555 块 / 18,962 篇）：
-    `SELECT paper_id, COUNT(*) FROM chunks GROUP BY paper_id` = **0.037 s**
-    （走 `idx_chunks_paper` 索引）⇒ 加进面板这条每次都打的路放得下。
-
-    ⚖ **三档都返回**（含 0 篇的那档）：真库「无正文」是 0 篇，
-    界面上写「无正文 0 篇」是**如实**（库里没有一篇是死的），
-    比「这一档不存在」更能让用户放心。
-    """
+    """Count current content grades under the other active filters."""
     out: Dict[str, int] = {g: 0 for g in BODY_GRADES}
     if "papers" not in tables or "chunks" not in tables:
         return {}
     if has_q and (not fq or "chunks_fts" not in tables):
         return {}
-    where, params = _filters(filters, cols, skip="body_grade")
+    where, params = _filters(filters, cols, tables, skip="body_grade")
     cjoin, cguard = _fts_body_parts(can_body)
-    grade_expr = ("CASE WHEN COALESCE(_bc.n, 0) = 0 THEN 'none' "
-                  "WHEN _bc.n < ? THEN 'abstract_only' ELSE 'body' END")
-    bc_join = (" LEFT JOIN (SELECT paper_id, COUNT(*) n FROM chunks "
-               "GROUP BY paper_id) _bc ON _bc.paper_id = p.id")
+    grade_expr = _body_grade_sql("_bc.n", tables)
     if has_q:
-        sql = ("SELECT %s AS k, COUNT(DISTINCT p.id) AS n "
+        sql = (f"SELECT {grade_expr} AS k, COUNT(DISTINCT p.id) AS n "
                "FROM chunks_fts f JOIN papers p ON p.id = f.paper_id" + cjoin +
-               bc_join + " WHERE chunks_fts MATCH ?" + cguard +
-               " AND " + where + " GROUP BY k") % grade_expr
-        args: List[Any] = [BODY_FULLTEXT_MIN_CHUNKS, fq] + params
+               _BODY_COUNT_JOIN + " WHERE chunks_fts MATCH ?" + cguard +
+               " AND " + where + " GROUP BY k")
+        args: List[Any] = [fq] + params
     else:
-        sql = ("SELECT %s AS k, COUNT(DISTINCT p.id) AS n "
-               "FROM papers p" + bc_join + " WHERE " + where +
-               " GROUP BY k") % grade_expr
-        args = [BODY_FULLTEXT_MIN_CHUNKS] + params
+        sql = (f"SELECT {grade_expr} AS k, COUNT(DISTINCT p.id) AS n "
+               "FROM papers p" + _BODY_COUNT_JOIN + " WHERE " + where +
+               " GROUP BY k")
+        args = params
     try:
         for k, n in conn.execute(sql, args):
             out[str(k)] = int(n)
@@ -3597,7 +3510,7 @@ def _added_date_facet(conn: sqlite3.Connection, filters: Dict[str, Any],
         return {}
     if has_q and (not fq or "chunks_fts" not in tables):
         return {}
-    where, params = _filters(filters, cols, skip="added")
+    where, params = _filters(filters, cols, tables, skip="added")
     expr = "date(p.added_at,'localtime')"
     if has_q:
         cjoin, cguard = _fts_body_parts(can_body)
@@ -3635,7 +3548,7 @@ def _category_facet(conn: sqlite3.Connection, filters: Dict[str, Any],
         join = ("papers p JOIN json_each(CASE WHEN json_valid(p.meta_json) "
                 "THEN p.meta_json ELSE '{}' END, '$.categories') _ck "
                 "JOIN json_each(_ck.value) _cv")
-        where, params = _filters(filters, cols, skip="category")
+        where, params = _filters(filters, cols, tables, skip="category")
         cjoin, cguard = _fts_body_parts(can_body)
         if has_q:
             sql = (("SELECT _cv.value AS k, COUNT(DISTINCT p.id) AS n FROM %s "
@@ -3653,7 +3566,7 @@ def _category_facet(conn: sqlite3.Connection, filters: Dict[str, Any],
             return {}
 
     # 无 JSON1：单次查询把命中集的 meta_json 拉回来 Python 计数
-    where, params = _filters(filters, cols, skip="category")
+    where, params = _filters(filters, cols, tables, skip="category")
     cjoin, cguard = _fts_body_parts(can_body)
     sql = "SELECT p.meta_json AS m FROM papers p WHERE %s" % where
     args: List[Any] = [fq] + params if has_q else list(params)
@@ -4157,6 +4070,7 @@ def stats() -> Any:
             payload = _degraded_envelope(d.reason, d.kind, d.remedy, **empty)
         else:
             try:
+                conn.execute("BEGIN")
                 tables = _tables(conn)
                 if "papers" not in tables:
                     raise _Degraded("库里没有 papers 表（可能是空文件或非本应用的库）")
@@ -4764,6 +4678,7 @@ def get_paper(paper_id: str) -> Any:
             conclusion="", figures=[], chunk_count=0, sections=[]))
 
     try:
+        conn.execute("BEGIN")
         tables = _tables(conn)
         if "papers" not in tables:
             raise _Degraded("库里没有 papers 表（可能是空文件或非本应用的库）")
@@ -4794,7 +4709,8 @@ def get_paper(paper_id: str) -> Any:
         card = _card_fields(meta, card_text)
         sections = _sections_of(conn, paper_id)
 
-        detail = _summary(row, cols, meta, names, chunk_count)
+        grade = (_body_grades(conn, [paper_id]) or {}).get(paper_id)
+        detail = _summary(row, cols, meta, names, chunk_count, grade)
         detail.update({
             "meta": meta,
             "motivation": card["motivation"],

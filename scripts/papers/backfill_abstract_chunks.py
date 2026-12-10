@@ -99,7 +99,7 @@ def main() -> int:
             try:
                 text, _ = chunk_basis_text(
                     {"title": r["title"], "abstract": r["abstract"]}, None)
-                if _replace_chunks(conn, r["id"], text, embed=True) > 0:
+                if _replace_chunks(conn, r["id"], text, embed=True, body_grade="abstract_only") > 0:
                     # ⚠⚠⚠ **必须验向量真的产出了**，不能只看「块插进去了」。
                     #   `_replace_chunks` 在 embedding 不可用时会**降级为纯 FTS
                     #   继续插块**（打一行 warn，不抛异常）—— 实测过。

@@ -781,7 +781,7 @@ def main() -> int:
                 if len(text) < 800:
                     raise ValueError("抽出正文只有 %d 字符（扫描件？）" % len(text))
                 n_new = _replace_chunks(conn, pid, text,
-                                          embed=args.embed)
+                                          embed=args.embed, body_grade="body")
                 # ⚠ 与写块**同一个分支**：记 basis 若挪到失败分支，
                 #   就会变成「只有失败时才记 fulltext」，方向正好相反。
                 _mark_chunk_basis(conn, pid, "fulltext")
@@ -821,7 +821,7 @@ def main() -> int:
                                 raise ValueError(
                                     "抽出正文只有 %d 字符（扫描件？）" % len(text))
                             n_new = _replace_chunks(
-                                conn, pid, text, embed=args.embed)
+                                conn, pid, text, embed=args.embed, body_grade="body")
                             _mark_chunk_basis(conn, pid, "fulltext")
                             _account(pid, n=n_new)
                         except BaseException as e:        # noqa: BLE001
