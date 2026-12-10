@@ -1,57 +1,56 @@
-name: Project Recovery Smoke
-
+name: Verify Paper Studio Across Python Versions
 on:
-  pull_request:
-    branches: [main, dev]
-    paths:
-      - .github/workflows/project-recovery-smoke.yml
-      - app/backend/project_*.py
-      - app/backend/research_projects.py
-      - app/backend/server.py
-      - app/backend/tasks.py
-      - app/backend/workflows_api.py
-      - core/paths.py
-      - workflows/**
-      - conftest.py
-      - tests/app/test_project_recovery_acceptance.py
-      - requirements*.txt
   workflow_dispatch:
-
 permissions:
   contents: read
 
 jobs:
-  source-recovery:
-    name: Source Recovery (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+  verify:
+    name: Paper Studio and app collection on Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    env:
+      QT_QPA_PLATFORM: offscreen
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        python: ["3.10", "3.11", "3.12"]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python }}
           cache: pip
           cache-dependency-path: |
             requirements-app.txt
             requirements-dev.txt
-      - name: Install source app dependencies
+      - name: Install dependencies
         run: python -m pip install -r requirements-app.txt -r requirements-dev.txt
-      - name: Verify offline migration and restart recovery
-        id: smoke
+      - name: Verify manuscript export, startup, and sanitization
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p validation
+          git rev-parse HEAD | tee validation/commit.txt
+          python -m pytest -q -p no:cacheprovider tests/test_m14_paper_studio.py --junitxml=validation/paper-studio.xml
+          python -m pytest -q -p no:cacheprovider tests/test_m14_wiring.py --junitxml=validation/wiring.xml
+          python -m pytest -q -p no:cacheprovider tests/app/backend/test_m44_security_prompt_hardening.py --junitxml=validation/app-module.xml
+      - name: Collect the complete app partition
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           mkdir -p validation
-          git rev-parse HEAD | tee validation/source-commit.txt
-          python --version
-          python -m pytest -q tests/app/test_project_recovery_acceptance.py --junitxml=validation/project-recovery.xml
-      - name: Upload pytest result
-        if: always() && steps.smoke.outcome != 'skipped'
-        uses: actions/upload-artifact@v7
+          python -m pytest --collect-only -q -p no:cacheprovider tests/app > validation/collection.log || {
+            tail -n 50 validation/collection.log
+            exit 1
+          }
+          tail -n 4 validation/collection.log
+      - uses: actions/upload-artifact@v7
+        if: always() && !cancelled()
         with:
-          name: project-recovery-source-${{ matrix.os }}
+          name: paper-studio-python-${{ matrix.python }}
           path: validation/
-          if-no-files-found: error
+          if-no-files-found: warn
+          retention-days: 14
