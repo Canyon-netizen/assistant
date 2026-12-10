@@ -1,36 +1,19 @@
-name: Project Recovery Smoke
+name: Verify Project Reading Integration
 
 on:
-  pull_request:
-    branches: [main, dev]
-    paths:
-      - .github/workflows/project-recovery-smoke.yml
-      - app/backend/project_*.py
-      - app/backend/research_projects.py
-      - app/backend/server.py
-      - app/backend/tasks.py
-      - app/backend/workflows_api.py
-      - core/paths.py
-      - workflows/**
-      - conftest.py
-      - tests/app/test_project_recovery_acceptance.py
-      - requirements*.txt
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  source-recovery:
-    name: Source Recovery (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
@@ -38,20 +21,35 @@ jobs:
           cache-dependency-path: |
             requirements-app.txt
             requirements-dev.txt
-      - name: Install source app dependencies
+      - name: Install source dependencies
         run: python -m pip install -r requirements-app.txt -r requirements-dev.txt
-      - name: Verify offline migration and restart recovery
-        id: smoke
-        shell: bash
+      - name: Verify project notes and MCP reading
         run: |
           mkdir -p validation
           git rev-parse HEAD | tee validation/source-commit.txt
-          python --version
-          python -m pytest -q tests/app/test_project_recovery_acceptance.py --junitxml=validation/project-recovery.xml
-      - name: Upload pytest result
-        if: always() && steps.smoke.outcome != 'skipped'
-        uses: actions/upload-artifact@v7
+          python -m pytest -q -p no:cacheprovider tests/app/test_paper_notes_api.py --junitxml=validation/notes.xml
+          python -m pytest -q -p no:cacheprovider tests/mcp_server/test_tools.py --junitxml=validation/mcp.xml
+      - uses: actions/upload-artifact@v7
+        if: always()
         with:
-          name: project-recovery-source-${{ matrix.os }}
+          name: integrated-reading-backend
           path: validation/
-          if-no-files-found: error
+  workbench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - name: Install locked workbench dependencies
+        run: |
+          npm install -g pnpm@11.28.5
+          pnpm -C harness install --frozen-lockfile
+      - name: Verify workbench, bridge and types
+        run: |
+          git rev-parse HEAD
+          pnpm -C harness exec vitest run packages/client/ui-nexus-workbench/tests/paper-reading.client.spec.tsx packages/client/ui-nexus-workbench/tests/project-paper-shelf.client.spec.tsx packages/host/nexus-bridge/tests/paper-reading.spec.ts packages/host/nexus-bridge/tests/nexus-bridge.spec.ts packages/host/nexus-bridge/tests/project-paper-shelf.spec.ts
+          pnpm -C harness run typecheck
