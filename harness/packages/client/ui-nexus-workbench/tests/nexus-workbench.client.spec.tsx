@@ -491,7 +491,7 @@ describe('ui-nexus-workbench plugin', () => {
     }
     const view = render(<NexusWorkbenchPage fetcher={fetcher} onStartChat={vi.fn()} t={t as never} />)
     const nav = within(view.getByRole('navigation', { name: t('title') }))
-    const click = (key: string) => fireEvent.click(view.getByRole('button', { name: t(key), exact: true }))
+    const click = (key: string) => fireEvent.click(view.getByRole('button', { name: t(key) }))
     fireEvent.click(nav.getByRole('button', { name: t('tab.ideas') }))
     click('topic.entry')
     await waitFor(() => expect(view.getByLabelText(t('topic.input'))).toHaveProperty('disabled', false))
