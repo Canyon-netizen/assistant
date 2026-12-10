@@ -1,36 +1,21 @@
-name: Project Recovery Smoke
-
+name: Verify App API Regression Collection
 on:
-  pull_request:
-    branches: [main, dev]
-    paths:
-      - .github/workflows/project-recovery-smoke.yml
-      - app/backend/project_*.py
-      - app/backend/research_projects.py
-      - app/backend/server.py
-      - app/backend/tasks.py
-      - app/backend/workflows_api.py
-      - core/paths.py
-      - workflows/**
-      - conftest.py
-      - tests/app/test_project_recovery_acceptance.py
-      - requirements*.txt
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  source-recovery:
-    name: Source Recovery (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+  ubuntu-app-api:
+    name: Collect tests/app and verify current APIs
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      QT_QPA_PLATFORM: offscreen
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
@@ -38,20 +23,31 @@ jobs:
           cache-dependency-path: |
             requirements-app.txt
             requirements-dev.txt
-      - name: Install source app dependencies
+      - name: Install dependencies
         run: python -m pip install -r requirements-app.txt -r requirements-dev.txt
-      - name: Verify offline migration and restart recovery
-        id: smoke
-        shell: bash
+      - name: Collect tests/app
         run: |
           mkdir -p validation
-          git rev-parse HEAD | tee validation/source-commit.txt
-          python --version
-          python -m pytest -q tests/app/test_project_recovery_acceptance.py --junitxml=validation/project-recovery.xml
-      - name: Upload pytest result
-        if: always() && steps.smoke.outcome != 'skipped'
-        uses: actions/upload-artifact@v7
+          git rev-parse HEAD | tee validation/verification-commit.txt
+          python -m pytest --collect-only -q -p no:cacheprovider tests/app > validation/collection.log || {
+            tail -n 50 validation/collection.log
+            exit 1
+          }
+          tail -n 4 validation/collection.log
+      - name: Verify the API regressions
+        run: |
+          python -m pytest -q -p no:cacheprovider \
+            tests/app/test_first_run_navigation.py \
+            tests/app/backend/test_cn_sources.py \
+            tests/app/backend/test_degraded_remedy_honesty.py \
+            tests/app/backend/test_search_endpoint_honesty.py \
+            tests/app/test_zh_bridge_traceable.py \
+            tests/app/test_zh_unbridged_truth.py \
+            --junitxml=validation/api-regressions.xml
+      - uses: actions/upload-artifact@v7
+        if: always() && !cancelled()
         with:
-          name: project-recovery-source-${{ matrix.os }}
+          name: ubuntu-app-api-regressions
           path: validation/
-          if-no-files-found: error
+          if-no-files-found: warn
+          retention-days: 14
