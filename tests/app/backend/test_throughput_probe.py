@@ -72,6 +72,10 @@ class _FakeOllama(http.server.BaseHTTPRequestHandler):
             self._send(200, {"message": {"content": ""}, "done": True,
                              "done_reason": "load"})
             return
+        if mode == "upstream_error":
+            status, error = self.server.upstream_error
+            self._send(status, {"error": error})
+            return
         if mode == "not_chat":
             self._send(400, {"error": "does not support chat"})
             return
@@ -211,7 +215,8 @@ def test_state_load_failed(ollama):
     srv, base = ollama
     r = _run(srv, base=base, mode="load_failed")
     assert r["state"] == "load_failed"
-    assert "insufficient system memory" in r["error"]
+    assert r["error"] == "Ollama 报告可用系统内存不足"
+    assert "释放系统内存" in r["fix"]
     assert r["measured"]["decode_tps"] is None
     assert r["measured"]["warm"] is True
 
@@ -318,6 +323,33 @@ def test_model_context_length_reads_suffix_key():
 
 
 # ── N6 路由真的挂上了 ──────────────────────────────────────────────
+
+@pytest.mark.parametrize(("status", "upstream", "state", "error"), [
+    (500, "inference: insufficient system memory", "load_failed", "Ollama 报告可用系统内存不足"),
+    (500, "model requires more system memory (9 GiB) than is available (8 GiB)",
+     "load_failed", "Ollama 报告可用系统内存不足"),
+    (400, "model does not support generate", "not_chat_model", "该模型不支持对话生成"),
+    (500, "unexpected inference failure", "load_failed", "请求处理失败，请稍后重试"),
+])
+def test_route_diagnostics_do_not_expose_upstream_error(ollama, status, upstream, state, error):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    register_throughput_routes(app)
+    srv, base = ollama
+    srv.mode = "upstream_error"
+    private_detail = "/private/ollama/model"
+    srv.upstream_error = status, f"{upstream}: {private_detail}"
+    response = TestClient(app).get("/api/llm/throughput",
+                                   params={"base": base, "model": "qwen3:8b"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["state"] == state
+    assert body["error"] == error
+    assert body["measured"]["decode_tps"] is None
+    assert private_detail not in response.text
+
 
 def test_route_registered(ollama):
     from fastapi import FastAPI
