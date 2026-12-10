@@ -94,7 +94,8 @@ def test_async_immediate_handle_and_final_artifact(setup, monkeypatch):
         assert accepted["status"] == "accepted" and accepted["history_status"]["state"] == "ok"
         assert entered.wait(2)
         live = client.get(accepted["poll"]).json()
-        assert live["status"] in ("pending", "running")  # 第一慢步骤前也不能报 unknown。
+        assert live["status"] == "running"
+        assert live["current_step"] == "draft"
         assert history.RunHistory().get("slow")["status"] == "running"
         duplicate = client.post("/api/workflows/probe/run", json={"async": True, "run_id": "slow"})
         assert duplicate.status_code == 409 and llm.calls == 1
@@ -157,9 +158,42 @@ def test_invalid_template_records_failure(setup):
     path.write_text("steps: [", encoding="utf-8")
     response = client.post("/api/workflows/probe/run", json={"async": True, "run_id": "bad-yaml"}).json()
     assert response["status"] == "accepted"
-    assert finish(client, "bad-yaml")["status"] == "failed"
+    live = finish(client, "bad-yaml")
+    assert live["status"] == "failed"
+    assert live["error"] == "工作流模板无法读取。请检查 YAML 格式。"
     c7._RUN_PROGRESS.clear()
-    assert "ParserError" in client.get(response["poll"]).json()["error"]
+    assert client.get(response["poll"]).json()["error"] == live["error"]
+
+
+def test_async_status_does_not_publish_internal_execution_error(setup, monkeypatch):
+    client, _, _ = setup
+    private = "synthetic-private-model-path/credential"
+
+    def broken_execution(*args, **kwargs):
+        raise RuntimeError(private)
+
+    monkeypatch.setattr(c7, "_run_with_workflow_llm", broken_execution)
+    result = client.post("/api/workflows/probe/run", json={"async": True, "run_id": "unsafe"}).json()
+    assert result["status"] == "accepted"
+    live = finish(client, "unsafe")
+    assert live["status"] == "failed"
+    assert private not in live["error"]
+    c7._RUN_PROGRESS.clear()
+    assert client.get(result["poll"]).json()["error"] == live["error"]
+
+
+def test_older_run_error_is_sanitized_when_displayed(setup):
+    client, path, _ = setup
+    private_error = "legacy-private-model-path/credential"
+    store = history.RunHistory()
+    record = store.start("probe", str(path), "legacy-error")
+    record.update(error=private_error)
+    assert store.get("legacy-error")["error"] == private_error
+
+    display = client.get("/api/workflows/runs/legacy-error").json()
+    listing = client.get("/api/workflows/runs").json()["runs"][0]
+    assert display["status"] == listing["status"] == "failed"
+    assert display["error"] == listing["error"] == "请求处理失败，请稍后重试"
 
 
 def test_storage_failure_keeps_actual_execution_and_visible_warning(setup, monkeypatch):

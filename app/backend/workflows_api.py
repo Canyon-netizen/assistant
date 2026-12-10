@@ -394,7 +394,25 @@ _RUN_T0: Dict[str, float] = {}
 _RUN_TASK_T0: Dict[str, float] = {}
 
 
-def _publish_error(run_id: str, err: BaseException, history_status=None) -> None:
+_WORKFLOW_EXECUTION_FAILED = "请求处理失败，请稍后重试"
+_WORKFLOW_INVALID_YAML = "工作流模板无法读取。请检查 YAML 格式。"
+
+
+def _workflow_execution_error(exc: Exception) -> str:
+    from yaml import YAMLError
+
+    _safe_client_error(exc)
+    return _WORKFLOW_INVALID_YAML if isinstance(exc, YAMLError) else _WORKFLOW_EXECUTION_FAILED
+
+
+def _public_workflow_run(run: dict) -> dict:
+    error = run.get("error")
+    if error and error not in (_WORKFLOW_EXECUTION_FAILED, _WORKFLOW_INVALID_YAML):
+        return {**run, "error": _WORKFLOW_EXECUTION_FAILED}
+    return run
+
+
+def _publish_error(run_id: str, error: str, history_status=None) -> None:
     """后台 run 崩了，把原因写进状态表 —— 不然前端会永远轮询到 `running`。
 
     ⚠ 绝对不能静默：那个 `asyncio.create_task` 的异常不会传到任何人，
@@ -411,7 +429,7 @@ def _publish_error(run_id: str, err: BaseException, history_status=None) -> None
             "elapsed_ms": int((time.time() - _RUN_TASK_T0.get(
                 run_id, _RUN_T0.get(run_id, time.time()))) * 1000),
             "steps": previous.get("steps", []),
-            "error": "%s: %s" % (type(err).__name__, err),
+            "error": error,
             "history_status": history_status or previous.get("history_status", {}),
         }
     except Exception as e:  # noqa: BLE001
@@ -737,8 +755,9 @@ def register_workflow_routes(app) -> None:
                         recorder.update(run)
                         _publish_progress(run_id, run)
                     except Exception as _bg_err:  # noqa: BLE001
-                        recorder.update(error=f"{type(_bg_err).__name__}: {_bg_err}")
-                        _publish_error(run_id, _bg_err, recorder.status)
+                        error = _workflow_execution_error(_bg_err)
+                        recorder.update(error=error)
+                        _publish_error(run_id, error, recorder.status)
                     finally:
                         release_run(run_control)
                         _RUN_TASK_T0.pop(run_id, None)
@@ -812,12 +831,11 @@ def register_workflow_routes(app) -> None:
         except Exception as e:
             if "run_control" in locals():
                 release_run(run_control)
+            error = _workflow_execution_error(e)
             if "recorder" in locals():
-                recorder.update(error=_safe_client_error(e))
-            _publish_error(run_id, e)
-            return {"status": "error",
-                    "run_id": run_id,
-                    "error": _safe_client_error(e)}
+                recorder.update(error=error)
+            _publish_error(run_id, error)
+            return {"status": "error", "run_id": run_id, "error": error}
 
     @app.get("/api/workflows/output")
     async def read_workflow_output(path: str = ""):
@@ -914,6 +932,7 @@ def register_workflow_routes(app) -> None:
         try:
             store = RunHistory()
             data = store.list(name=name, status=status, limit=limit, offset=offset)
+            data["runs"] = [_public_workflow_run(run) for run in data["runs"]]
             try:
                 legacy, truncated = store.legacy_artifacts()
                 legacy_status = {"state": "ok", "reason": ""}
@@ -955,10 +974,12 @@ def register_workflow_routes(app) -> None:
         #   而引擎线程还在往同一个对象上写。
         from workflows.control import control_snapshot
         live = control_snapshot(run_id)
-        result = json.loads(json.dumps(snap))
+        result = _public_workflow_run(json.loads(json.dumps(snap)))
         if live and not live["finished"]:
             result.update(stop_requested=live["stop_requested"], current_step=live["current_step"])
             result["approval"] = live["approval"]
+            if live["current_step"] and result["status"] == "pending":
+                result["status"] = "running"
             for step in result.get("steps", []):
                 if step["id"] == live["current_step"] and step["status"] == "pending":
                     step["status"] = "running"

@@ -1057,17 +1057,32 @@ export async function fetchWorkflowRuns(fetcher: Fetcher = fetch): Promise<{ run
   return readJson<{ runs: readonly NexusWorkflowRunItem[] }>(res)
 }
 
+export async function fetchWorkflowRun(
+  runId: string,
+  fetcher: Fetcher = fetch,
+  signal?: AbortSignal,
+): Promise<NexusWorkflowRunItem> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/workflows/runs/${encodeURIComponent(runId)}`, {
+    headers: { accept: 'application/json' }, signal: signal ?? null,
+  })
+  const run = await readJson<NexusWorkflowRunItem>(res)
+  if (run.run_id !== runId || typeof run.status !== 'string') {
+    throw new NexusApiError(502, 'invalid-workflow-run', 'Invalid workflow run status')
+  }
+  return run
+}
+
 export async function runWorkflowByName(
   name: string,
   params: Record<string, unknown>,
   fetcher: Fetcher = fetch,
-): Promise<Record<string, unknown>> {
+): Promise<NexusWorkflowRunItem> {
   const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/workflows/${encodeURIComponent(name)}/run`, {
     method: 'POST',
     headers: { accept: 'application/json', 'content-type': 'application/json' },
     body: JSON.stringify({ params, async: true }),
   })
-  return readJson<Record<string, unknown>>(res)
+  return readJson<NexusWorkflowRunItem>(res)
 }
 
 export async function stopWorkflowRun(runId: string, fetcher: Fetcher = fetch): Promise<Record<string, unknown>> {
