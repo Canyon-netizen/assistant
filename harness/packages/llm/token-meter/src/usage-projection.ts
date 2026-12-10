@@ -10,6 +10,7 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import type { ContextPressureProjection, TokenUsageProjection } from './projection.ts'
 import { foldSurfaceProjection } from './surface-projection.ts'
+import { CODEX_CLI_PROVIDER, isLegacyCodexUsage } from './usage-context.ts'
 
 const zeroBuckets = (): TokenUsageProjection => ({
   uncachedInputTokens: 0,
@@ -55,6 +56,8 @@ const projectionSchema = z.object({
  */
 const tokenUsageStateSchema = z.object({
   totals: projectionSchema,
+  provider: z.string().optional(),
+  incomplete: z.boolean(),
   last: z.object({
     turn: z.number().int().nonnegative(),
     step: z.number().int().nonnegative(),
@@ -63,6 +66,10 @@ const tokenUsageStateSchema = z.object({
 }).strict()
 
 type TokenUsageState = z.infer<typeof tokenUsageStateSchema>
+
+const usageViewSchema = projectionSchema.extend({ incomplete: z.literal(true).optional() })
+  .transform(({ incomplete, ...buckets }): TokenUsageProjection =>
+    incomplete === true ? { ...buckets, incomplete } : buckets)
 
 const pressureSchema: z.ZodType<ContextPressureProjection> = z.object({
   pressureTokens: z.number().int().nonnegative().optional(),
@@ -87,6 +94,7 @@ function usageOf(event: SessionEvent): TokenUsage | undefined {
 
 /** The context-pressure state schema and source of its inferred type. */
 const contextPressureStateSchema = z.object({
+  codexModel: z.string().optional(),
   contextWindow: z.number().int().positive().optional(),
   pressureTokens: z.number().int().nonnegative().optional(),
   surfaceTokens: z.number().int().nonnegative(),
@@ -101,6 +109,18 @@ const contextPressureStateSchema = z.object({
 /** Host fold state for provider pressure and surface adjustments. */
 export type ContextPressureState = z.infer<typeof contextPressureStateSchema>
 
+function withContextWindow(state: ContextPressureState, contextWindow: number | undefined): ContextPressureState {
+  if (contextWindow === state.contextWindow) return state
+  if (contextWindow !== undefined) return { ...state, contextWindow }
+  const { contextWindow: _previousWindow, ...rest } = state
+  return rest
+}
+
+function clearContextSample(state: ContextPressureState): ContextPressureState {
+  const { pressureTokens: _pressure, sampledSurfaceTokens: _atSample, ...rest } = state
+  return rest
+}
+
 /**
  * Token-meter's session projection unit.
  *
@@ -110,10 +130,13 @@ export type ContextPressureState = z.infer<typeof contextPressureStateSchema>
  */
 export const tokenUsageProjectionDefinition = {
   key: 'tokenUsage',
-  stateVersion: 2,
+  stateVersion: 3,
   stateSchema: tokenUsageStateSchema,
-  init: () => ({ totals: zeroBuckets(), last: null }),
+  init: () => ({ totals: zeroBuckets(), last: null, incomplete: false }),
   apply: (state, event) => {
+    if (event.type === 'request/context') {
+      return event.data.provider === state.provider ? state : { ...state, provider: event.data.provider }
+    }
     if (event.type === 'llm/retry-started') {
       return state.last?.turn === event.data.turn && state.last.step === event.data.step
         ? { ...state, last: null }
@@ -122,10 +145,13 @@ export const tokenUsageProjectionDefinition = {
     if (event.type !== 'assistant/message' && event.type !== 'assistant/attempt') {
       return state
     }
-    const sample = usageOf(event)
-    if (sample === undefined) return state
+    const usage = usageOf(event)
+    if (usage === undefined) return state
+    const provider = event.type === 'assistant/message' ? event.data.message.source.provider : state.provider
+    if (isLegacyCodexUsage(usage, provider)) {
+      return state.incomplete ? state : { ...state, incomplete: true }
+    }
     const { turn, step } = event.data
-    const usage: TokenUsage = sample
 
     const buckets = bucketsFrom(usage)
     const previous = state.last !== null
@@ -136,21 +162,23 @@ export const tokenUsageProjectionDefinition = {
     if (previous !== undefined && bucketsEqual(previous, buckets)) return state
 
     return {
+      ...state,
       totals: addReplacing(state.totals, previous, buckets),
       last: { turn, step, buckets },
     }
   },
-  wire: { viewSchema: projectionSchema, view: state => state.totals },
+  wire: {
+    viewSchema: usageViewSchema,
+    view: state => state.incomplete ? { ...state.totals, incomplete: true } : state.totals,
+  },
 } satisfies ProjectionDefinition<'tokenUsage', TokenUsageState>
 
 /**
  * Token-meter's context-occupancy projection unit.
  *
- * Independent last-wins slots: the newest usage sample supplies the provider
- * numerator, the newest `request/context` record the denominator. Both are
- * whole values, so replay order alone decides the result and no cross-field
- * consistency is claimed — the pair is explicitly not one atomic request
- * observation (see {@link ContextPressureProjection}).
+ * A provider context sample supplies the latest prompt and effective window.
+ * Other routes supply their capacity from `request/context` and their prompt
+ * size from step usage. Historical Codex windows were static placeholders.
  *
  * `pressureTokens` is prompt-side only, so it holds still while a turn streams
  * and steps forward once the next request reports its usage. Because nothing
@@ -166,28 +194,34 @@ export const tokenUsageProjectionDefinition = {
  */
 export const contextPressureProjectionDefinition = {
   key: 'contextPressure',
-  stateVersion: 6,
+  stateVersion: 7,
   stateSchema: contextPressureStateSchema,
   init: () => ({ surfaceTokens: 0 }),
   apply: (state, event) => {
     const fold = foldSurfaceProjection(state.claim, event)
     let next = state
     if (event.type === 'request/context') {
-      const contextWindow = event.data.contextWindow
-      if (contextWindow !== state.contextWindow) {
-        if (contextWindow !== undefined) {
-          next = { ...next, contextWindow }
-        } else {
-          const { contextWindow: _removed, ...withoutContextWindow } = next
-          next = withoutContextWindow
-        }
+      const codexModel = event.data.provider === CODEX_CLI_PROVIDER ? event.data.model : undefined
+      if (codexModel !== state.codexModel) {
+        const { codexModel: _previousModel, ...rest } = clearContextSample(next)
+        next = withContextWindow(rest, undefined)
+        if (codexModel !== undefined) next = { ...next, codexModel }
       }
+      if (codexModel === undefined) next = withContextWindow(next, event.data.contextWindow)
     }
     const usage = usageOf(event)
-    if (usage !== undefined) {
-      const pressureTokens = pressureFrom(usage)
-      if (pressureTokens !== next.pressureTokens || next.sampledSurfaceTokens !== next.surfaceTokens) {
-        next = { ...next, pressureTokens, sampledSurfaceTokens: next.surfaceTokens }
+    if (usage !== undefined && !isLegacyCodexUsage(usage, next.codexModel === undefined ? undefined : CODEX_CLI_PROVIDER)) {
+      if (usage.context === null) {
+        if (next.pressureTokens !== undefined) next = clearContextSample(next)
+        if (next.codexModel !== undefined) next = withContextWindow(next, undefined)
+      } else {
+        const pressureTokens = usage.context?.inputTokens ?? pressureFrom(usage)
+        if (usage.context?.contextWindow !== undefined || next.codexModel !== undefined) {
+          next = withContextWindow(next, usage.context?.contextWindow)
+        }
+        if (pressureTokens !== next.pressureTokens || next.sampledSurfaceTokens !== next.surfaceTokens) {
+          next = { ...next, pressureTokens, sampledSurfaceTokens: next.surfaceTokens }
+        }
       }
     }
     if (fold.deltaTokens !== 0) {
