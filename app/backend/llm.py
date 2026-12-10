@@ -759,7 +759,7 @@ def register_llm_routes(app, state_getter=None):
                 return {
                     "provider": provider, "status": "error",
                     "message": "本机还没有保存过 API Key",
-                    "suggestion": "把 Key 填进输入框后再点「测试当前填写」",
+                    "suggestion": "填写该服务的 API Key 后重试连接。",
                     "probed_url": "",
                 }
 
