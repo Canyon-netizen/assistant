@@ -240,12 +240,9 @@ jobs:
           INPUT_TAG: ${{ github.event.inputs.tag }}
           REF_NAME: ${{ github.ref_name }}
         run: |
-          set -uo pipefail
+          set -euo pipefail
           TAG="${INPUT_TAG:-$REF_NAME}"
-          VERSION="${TAG#v}" bash packaging/linux/build_appimage.sh || {
-            echo "::warning::AppImage 构建失败，脚本应已产出 tar 兜底"
-            ls -la dist/ || true
-          }
+          VERSION="${TAG#v}" bash packaging/linux/build_appimage.sh
 
       - name: Collect artifacts
         # 安装包编译失败时，仍上传已经生成的便携 ZIP。

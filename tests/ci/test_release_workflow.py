@@ -310,3 +310,101 @@ def test_windows_build_step_runs_manifest_and_offline_verification(doc):
     assert run.index(verify_cmd) < run.index(archive_cmd), (
         "离线阅读与依赖校验必须在打便携 ZIP 之前通过"
     )
+
+
+@pytest.mark.parametrize(("scenario", "artifact_suffix"), [
+    ("image", ".AppImage"),
+    ("image_tool_failed", ".tar.gz"),
+    ("image_missing", ".tar.gz"),
+    ("freeze_failed", None),
+    ("archive_failed", None),
+])
+def test_linux_workflow_reports_packaged_result(doc, tmp_path, scenario, artifact_suffix):
+    import os
+    import plistlib
+    import subprocess
+    import tarfile
+
+    with (ROOT / "packaging" / "macos" / "Info.plist").open("rb") as file:
+        version = plistlib.load(file)["CFBundleShortVersionString"]
+    linux_step = next(step for step in doc["jobs"]["build"]["steps"]
+                      if step.get("name") == "Build (Linux)")
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    dist = tmp_path / "dist"
+    mock_tools = {
+        "build-python": """#!/bin/bash
+set -e
+case "$1" in
+    -c) printf '%s\n' "$TEST_PACKAGE_VERSION" ;;
+    -m)
+        if [ "$TEST_PACKAGE_SCENARIO" = freeze_failed ]; then
+            echo "fixture: PyInstaller failed" >&2
+            exit 42
+        fi
+        mkdir -p "${ASSISTANT_BUILD_DIST_DIR}/assistant"
+        cat > "${ASSISTANT_BUILD_DIST_DIR}/assistant/assistant" <<'BACKEND'
+#!/bin/bash
+printf '%s\n' "$@"
+BACKEND
+        chmod +x "${ASSISTANT_BUILD_DIST_DIR}/assistant/assistant"
+        ;;
+    scripts/write_source_manifest.py) ;;
+    *) exit 91 ;;
+esac
+""",
+        "appimagetool": """#!/bin/bash
+case "$TEST_PACKAGE_SCENARIO" in
+    image) printf '%s\n' 'fixture AppImage' > "$2" ;;
+    image_missing) exit 0 ;;
+    *) printf '%s\n' 'partial AppImage' > "$2"; exit 43 ;;
+esac
+""",
+        "tar": """#!/bin/bash
+if [ "$TEST_PACKAGE_SCENARIO" = archive_failed ]; then
+    printf '%s\n' 'partial archive' > "$2"
+    echo "fixture: archive failed" >&2
+    exit 44
+fi
+exec /usr/bin/tar "$@"
+""",
+    }
+    for name, script in mock_tools.items():
+        stub = tools / name
+        stub.write_text(script, encoding="utf-8")
+        stub.chmod(0o755)
+
+    env = {
+        **os.environ,
+        "PATH": f"{tools}{os.pathsep}{os.defpath}",
+        "ARCH": "x86_64",
+        "ASSISTANT_BUILD_DIST_DIR": str(dist),
+        "ASSISTANT_BUILD_WORK_DIR": str(tmp_path / "build"),
+        "ASSISTANT_BUILD_PYTHON": str(tools / "build-python"),
+        "TEST_PACKAGE_SCENARIO": scenario,
+        "TEST_PACKAGE_VERSION": version,
+        "INPUT_TAG": "",
+        "REF_NAME": f"v{version}",
+    }
+    env.pop("VERSION", None)
+    proc = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", linux_step["run"]],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=20,
+    )
+    diagnostic = proc.stdout + proc.stderr
+    artifacts = sorted(path.name for path in dist.glob("Nexus-*"))
+    if artifact_suffix is None:
+        assert proc.returncode == (42 if scenario == "freeze_failed" else 44), diagnostic
+        assert not artifacts, diagnostic
+        assert "fixture: " in diagnostic
+        return
+
+    assert proc.returncode == 0, diagnostic
+    filename = f"Nexus-{version}-linux-x86_64{artifact_suffix}"
+    assert artifacts == [filename], diagnostic
+    if artifact_suffix == ".AppImage":
+        assert (dist / filename).read_text(encoding="utf-8") == "fixture AppImage\n"
+    else:
+        with tarfile.open(dist / filename, "r:gz") as archive:
+            for path in ("AppDir/AppRun", "AppDir/usr/bin/assistant/assistant"):
+                assert archive.getmember(path).mode & 0o111, path

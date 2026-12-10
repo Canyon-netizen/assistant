@@ -143,11 +143,33 @@ esac
 EOF
 chmod +x "${APP_DIR}/AppDir/AppRun"
 
+ARTIFACT_STAGE="$(mktemp -d "${DIST_DIR}/.linux-package.XXXXXX")"
+trap 'rm -rf -- "${ARTIFACT_STAGE}"' EXIT
+ARTIFACT_BASENAME="Nexus-${VERSION}-linux-${ARCH}"
+
 create_tarball_fallback() {
-    local tarball="${DIST_DIR}/Nexus-${VERSION}-linux-${ARCH}.tar.gz"
-    tar -czf "${tarball}" -C "${APP_DIR}" AppDir
-    echo "=== Created portable archive: ${tarball} ==="
+    local filename="${ARTIFACT_BASENAME}.tar.gz"
+    tar -czf "${ARTIFACT_STAGE}/${filename}" -C "${APP_DIR}" AppDir
+    [ -s "${ARTIFACT_STAGE}/${filename}" ] || {
+        echo "ERROR: Portable archive is missing or empty" >&2
+        return 1
+    }
+    mv -f "${ARTIFACT_STAGE}/${filename}" "${DIST_DIR}/${filename}"
+    echo "=== Created portable archive: ${DIST_DIR}/${filename} ==="
     echo "To run: extract and execute AppDir/AppRun"
+}
+
+build_appimage_or_fallback() {
+    local tool="$1"
+    local filename="${ARTIFACT_BASENAME}.AppImage"
+    local staged_image="${ARTIFACT_STAGE}/${filename}"
+    if ARCH="${ARCH}" "${tool}" "${APP_DIR}/AppDir" "${staged_image}" && [ -s "${staged_image}" ]; then
+        mv -f "${staged_image}" "${DIST_DIR}/${filename}"
+        echo "=== AppImage created: ${DIST_DIR}/${filename} ==="
+    else
+        echo "WARNING: AppImage build did not produce an image; creating portable archive fallback" >&2
+        create_tarball_fallback
+    fi
 }
 
 sha256_of_file() {
@@ -185,12 +207,9 @@ verify_appimagetool_sha256() {
     return 1
 }
 
-OUTPUT_APPIMAGE="${DIST_DIR}/Nexus-${VERSION}-linux-${ARCH}.AppImage"
-
 if command -v appimagetool >/dev/null 2>&1; then
     echo "=== Using system appimagetool ==="
-    ARCH="${ARCH}" appimagetool "${APP_DIR}/AppDir" "${OUTPUT_APPIMAGE}"
-    echo "=== AppImage created: ${OUTPUT_APPIMAGE} ==="
+    build_appimage_or_fallback appimagetool
     exit 0
 fi
 
@@ -223,15 +242,13 @@ fi
 
 chmod +x "${APPIMAGETOOL}"
 if ARCH="${ARCH}" "${APPIMAGETOOL}" --version >/dev/null 2>&1; then
-    ARCH="${ARCH}" "${APPIMAGETOOL}" "${APP_DIR}/AppDir" "${OUTPUT_APPIMAGE}"
+    build_appimage_or_fallback "${APPIMAGETOOL}"
 else
     rm -rf "${APP_DIR}/squashfs-root"
-    (
-        cd "${APP_DIR}"
-        "${APPIMAGETOOL}" --appimage-extract >/dev/null
-    )
-    ARCH="${ARCH}" "${APP_DIR}/squashfs-root/AppRun" "${APP_DIR}/AppDir" "${OUTPUT_APPIMAGE}"
+    if (cd "${APP_DIR}" && "${APPIMAGETOOL}" --appimage-extract >/dev/null); then
+        build_appimage_or_fallback "${APP_DIR}/squashfs-root/AppRun"
+    else
+        echo "WARNING: Could not extract appimagetool; creating portable archive fallback" >&2
+        create_tarball_fallback
+    fi
 fi
-
-echo "=== AppImage created: ${OUTPUT_APPIMAGE} ==="
-echo "=== Build complete ==="
