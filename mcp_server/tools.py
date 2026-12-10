@@ -156,8 +156,15 @@ def papers_search(conn, state_conn, retriever, query: str, k: int = 10,
             "INSERT INTO retrieval_log (query,result_ids,session_id) VALUES (?,?,?)",
             (query, json.dumps([item["paper_id"] for item in items]), run_id))
     # 设计限定只取 cursor+k 条；满页表示可以继续探查，末页可能再得到一个空页。
-    return {"items": items, "search_id": row.lastrowid,
-            "next_cursor": cursor + k if len(items) == k else None, "untrusted_text": True}
+    result = {"items": items, "search_id": row.lastrowid,
+              "next_cursor": cursor + k if len(items) == k else None, "untrusted_text": True}
+    # The retriever attaches the same query-level counts to every hit.
+    first_hit = hits[0] if hits else {}
+    dropped_refs = first_hit.get("dropped_refs", 0)
+    dropped_cites = first_hit.get("dropped_cites", 0)
+    if dropped_refs or dropped_cites:
+        result["filtered_chunks"] = {"dropped_refs": dropped_refs, "dropped_cites": dropped_cites}
+    return result
 
 
 def papers_get(conn, state_conn, paper_id: str, part: str = "meta",

@@ -32,7 +32,11 @@ describe('web e2e: paper search evidence', () => {
         res.end(JSON.stringify({ status: 'ok', papers: 1, chunks: 2 }))
       } else if (url.pathname === '/api/papers') {
         const matchesBody = url.searchParams.has('q') && url.searchParams.get('scope') !== 'metadata'
-        res.end(JSON.stringify({ status: 'ok', papers: [matchesBody ? { ...paper, hit } : paper] }))
+        res.end(JSON.stringify({
+          status: 'ok',
+          papers: [matchesBody ? { ...paper, hit } : paper],
+          ...(matchesBody ? { hit_summary: { refs_only: 2, body_filter: 'on' } } : {}),
+        }))
       } else if (url.pathname === '/api/papers/evidence') {
         res.end(JSON.stringify(paper))
       } else {
@@ -78,6 +82,10 @@ describe('web e2e: paper search evidence', () => {
     await page.getByRole('button', { name: 'Search', exact: true }).click()
     await page.getByText('Search match · Evaluation', { exact: true }).waitFor()
     await page.getByText(hit.text, { exact: true }).waitFor()
+    await page.getByText(
+      'The full-text search excluded papers that matched only in references or citation entries (2).',
+      { exact: true },
+    ).waitFor()
 
     await page.getByRole('button', { name: 'Details & Digest', exact: true }).click()
     await page.getByText('Nearby text · Discussion', { exact: true }).waitFor()

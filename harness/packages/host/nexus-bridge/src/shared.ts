@@ -168,6 +168,11 @@ export interface NexusPapersResponse {
   readonly count?: number
   readonly total?: number
   readonly facets?: NexusPaperFacets
+  /** Full-text filtering measured before merging title and abstract results. */
+  readonly hit_summary?: {
+    readonly refs_only: number
+    readonly body_filter: string
+  } | null
 }
 
 export interface NexusPaperStatsResponse {

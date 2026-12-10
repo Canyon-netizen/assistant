@@ -1,30 +1,4 @@
-# tests/app/backend/test_dropped_cites_wiring.py
-# 用途：`dropped_cites`（纯引文块被剔掉的数量）必须**真的走到界面上**。
-#
-# ⚠⚠ 为什么这条要单独写一份（而不是并进 `test_dropped_refs_wiring.py`）：
-#   那一份守卫**只查源码里有没有这个字段名**（grep 级）⇒
-#   「字段在后端造出来了、但没接到聊天这条路上」它照样绿。
-#   ⛔ 2026-10-20 实测：本轮把 `dropped_cites` 加进 `indexer/search.py` 后，
-#   `chat.py` 里**一处都没有**（只有 `dropped_refs`）⇒ 过滤对用户仍是静默的，
-#   而 `test_dropped_refs_wiring.py` 全绿 —— **绿灯盖住了断链**。
-#
-# ⚖ 判据分三层，强度递减但都必要：
-#   ① **行为层**（强）：造一个临时真库，走**真实** `PaperRetriever` ⇒
-#      断言 `retrieve_sources_detailed` 返回的每条 source 都带 `dropped_cites`
-#      键（**0 时也带**），且 `status["dropped_cites"]` 报出剔掉的数量。
-#   ② **接线层**（中）：断言 product 真的剔掉了那个纯引文块
-#      （否则 ① 可能因为「一个都没剔」而恒绿）。
-#   ③ **消费层**（弱，源码级）：断言前端 `js/chat.js` 读了 `dropped_cites`
-#      并把它渲染出来 —— 本机没有 node，前端判据只能到源码级
-#      （与项目既有范式 `test_dropped_refs_wiring.py` 一致）。
-#
-# ⚖ **尺子住在判据自己这里**：判据只断言**可观察的输出**，
-#   不复用产品的判断函数（`looks_like_pure_citation` 等）⇒
-#   产品改了口径时，本判据不会跟着一起漂。
-"""纯引文块过滤的计数必须从检索层一路走到界面。"""
-import pathlib
-import re
-
+"""后端聊天兼容接口的纯引文块过滤。新版工作台由浏览器测试覆盖。"""
 import pytest
 
 from app.backend import chat, config
@@ -138,29 +112,3 @@ def test_纯引文块真的不在展示面里(wired_db):
     got = {s.get("chunk_id") for s in sources}
     assert ids[1] not in got, "纯引文块还在展示面里 ⇒ 内容侧过滤没生效"
     assert ids[0] in got, "正文块被误伤了"
-
-
-# ── ③ 消费层：前端真的读了它（源码级 —— 本机没有 node） ─────────────────
-
-
-def test_前端真的读了dropped_cites():
-    src = pathlib.Path(__file__).resolve().parents[3] / "app/frontend/js/chat.js"
-    text = src.read_text(encoding="utf-8")
-    assert "dropped_cites" in text, \
-        "dropped_cites 在前端一处都没被读 —— 后端产出、前端不消费，" \
-        "过滤对用户仍然是静默的"
-    # 必须渲染出来，不能只是读进来不用。
-    行 = [ln for ln in text.splitlines() if "dropped_cites" in ln]
-    渲染 = [ln for ln in 行 if re.search(r"meta\.push|push\(", ln)]
-    assert 渲染, \
-        "dropped_cites 在 chat.js 里只被读取、没有进 meta.push ⇒ 界面上看不到"
-
-
-def test_前端显示的字样说清是引文条目():
-    """⚖ 不能与 `dropped_refs` 的文案混为一谈 ——
-    两者是**不同的两档**（小节名判的 vs 内容判的）。"""
-    src = pathlib.Path(__file__).resolve().parents[3] / "app/frontend/js/chat.js"
-    text = src.read_text(encoding="utf-8")
-    assert re.search(r"dropped_cites[\s\S]{0,400}引文", text), \
-        "dropped_cites 的文案里没有「引文」二字 ⇒ 用户分不清剔掉的是" \
-        "参考文献小节还是纯引文条目"

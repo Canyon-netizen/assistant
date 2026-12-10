@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/re
 import { afterEach, expect, it, vi } from 'vitest'
 import { NexusWorkbenchPage } from '../src/client/NexusWorkbenchPage.tsx'
 import css from '../src/client/NexusWorkbenchPage.module.css'
+import { type Fetcher } from '../src/client/api.ts'
 import { en, type NexusWorkbenchKey } from '../src/client/locales.ts'
 
 afterEach(cleanup)
@@ -55,6 +56,50 @@ it('shows the matched section and keeps nearby context distinct from the actual 
   await view.findByText('Nearby text · Discussion')
   expect(view.getByText('Readable nearby context.')).toBeTruthy()
   await view.findByText(paper.abstract)
+})
+
+it('explains which matches the full-text index excluded even when metadata finds the paper', async () => {
+  const paper = { id: 'metadata-paper', title: 'Paper matched by its title' }
+  const fetcher = vi.fn<Fetcher>(async input => {
+    const url = new URL(input, 'http://localhost/')
+    if (url.pathname === '/nexus/status') return statusResponse()
+    if (url.pathname === '/nexus/api/papers/stats') return Response.json({ status: 'ok', papers: 1, chunks: 2 })
+    if (url.pathname === '/nexus/api/papers') {
+      const query = url.searchParams.get('q')
+      if (!query) return Response.json({ papers: [paper] })
+      if (url.searchParams.get('scope') === 'metadata') {
+        return Response.json({ papers: query === 'title' ? [paper] : [] })
+      }
+      const hit_summary = query === 'legacy'
+        ? { refs_only: 0, body_filter: 'missing test index columns' }
+        : { refs_only: 1, body_filter: 'on' }
+      return Response.json({ status: 'ok', papers: [], hit_summary })
+    }
+    return Response.json({ translations: {}, today_todos: [], jobs: [] })
+  })
+  const view = render(<NexusWorkbenchPage fetcher={fetcher} onStartChat={vi.fn()} t={t as never} />)
+  const nav = within(view.getByRole('navigation', { name: t('title') }))
+  fireEvent.click(nav.getByRole('button', { name: t('tab.papers') }))
+  await view.findByText(paper.title)
+
+  const search = (query: string) => {
+    fireEvent.change(view.getByRole('searchbox'), { target: { value: query } })
+    fireEvent.click(view.getByRole('button', { name: t('papers.searchButton') }))
+  }
+  const excluded = 'The full-text search excluded papers that matched only in references or citation entries (1).'
+  const unavailable = 'This index cannot filter references and citation entries from full-text results.'
+  search('title')
+  expect(await view.findByText(excluded)).toBeTruthy()
+  expect(view.getByText(paper.title)).toBeTruthy()
+  search('citation-only')
+  expect(await view.findByText(t('papers.empty'))).toBeTruthy()
+  expect(view.getByText(excluded)).toBeTruthy()
+  search('legacy')
+  expect(await view.findByText(unavailable)).toBeTruthy()
+  expect(view.queryByText(excluded)).toBeNull()
+  search('')
+  expect(await view.findByText(paper.title)).toBeTruthy()
+  expect(view.queryByText(unavailable)).toBeNull()
 })
 
 it('opens on Today and keeps local paper search independent of model translation', async () => {
