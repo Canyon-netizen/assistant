@@ -200,9 +200,12 @@ def test_feishu_telegram_push_formats_targets_colors_and_audit(app_environment, 
         assert headers == {"Authorization": f"Bearer {TENANT_TOKEN}"}
         assert payload["msg_type"] == "interactive"
         card = json.loads(payload["content"])
-        assert card["header"]["template"] == "red"
-        assert card["elements"][0]["text"]["content"] == r"检查 &lt;日志&gt; \[内容\]"
-        assert card["elements"][1]["elements"][0]["content"] == im.runtime_footer()
+        assert card["schema"] == "2.0" and "header" not in card
+        heading, body, divider, footer = card["body"]["elements"]
+        assert heading == {"tag": "markdown", "content": "**🔴 GPU 空转**", "text_size": "heading-4"}
+        assert body == {"tag": "markdown", "content": r"检查 &lt;日志&gt; \[内容\]"}
+        assert divider["tag"] == "hr"
+        assert footer["content"] == "<font color='grey'>测试模型</font>"
 
     gateway.update_config({"feishu": {"alert_chat_id": "oc_override"}})
     calls.clear()
@@ -214,7 +217,10 @@ def test_feishu_telegram_push_formats_targets_colors_and_audit(app_environment, 
     assert len(gateway.events()) == 3
     feishu = next(payload for _, payload, _ in calls if "receive_id" in payload)
     assert feishu["receive_id"] == "oc_override"
-    assert json.loads(feishu["content"])["header"]["template"] == "green"
+    recovery = json.loads(feishu["content"])
+    assert recovery["schema"] == "2.0"
+    assert recovery["body"]["elements"][0]["content"] == "**🟢 解除**"
+    assert recovery["body"]["elements"][1]["content"] == "恢复"
     telegram = next(payload for _, payload, _ in calls if "chat_id" in payload)
     assert telegram == {"chat_id": "-100200", "text": "解除\n恢复\n\n" + im.runtime_footer()}
     assert all(secret not in str((result, gateway.events(), caplog.text)) for secret in (SECRET, TENANT_TOKEN, BOT_TOKEN))
@@ -284,9 +290,13 @@ def test_push_test_endpoint_validates_and_uses_saved_configuration(app_environme
         result = response.json()
         assert set(result) == {"status", "channel", "sent", "failed", "detail"}
         assert result["status"] == "ok" and result["channel"] == "feishu" and result["sent"] == 1
-        card = json.loads(calls[-1][1]["content"])
-        assert card["header"]["title"]["content"] == "自定义标题"
-        assert card["elements"][0]["text"]["content"] == "给手机的测试正文"
+        sent = calls[-1][1]
+        assert sent["receive_id"] == "ou_override" and sent["msg_type"] == "interactive"
+        card = json.loads(sent["content"])
+        assert card["schema"] == "2.0"
+        heading, body, *_ = card["body"]["elements"]
+        assert heading["content"] == "**自定义标题**"
+        assert body["content"] == "给手机的测试正文"
         assert not app.state.im_bot_ready_push_channels()
         assert app.state.im_bot_ready_push_channels(False) == ["feishu"]
         assert "alert_chat_id" not in client.get("/api/im-bots/config").json()["channels"]["feishu"]
@@ -479,7 +489,8 @@ def test_watchdog_shutdown_cancels_in_flight_im_push(app_environment):
 
 @pytest.mark.parametrize("callback", [False, True], ids=["text", "card"])
 def test_feishu_websocket_acknowledges_gpu_command_before_ssh_finishes(app_environment, monkeypatch, callback):
-    entered, acknowledged, release, received, disconnected = (Event() for _ in range(5))
+    entered, acknowledged, release, disconnected = (Event() for _ in range(4))
+    received = Queue()
     loop_errors = []
 
     def gpu_overview(*, alias):
@@ -529,11 +540,7 @@ def test_feishu_websocket_acknowledges_gpu_command_before_ssh_finishes(app_envir
             return {"code": 0, "data": {"URL": "wss://example.invalid/ws"}}
         if url.endswith("/tenant_access_token/internal"):
             return {"code": 0, "tenant_access_token": TENANT_TOKEN}
-        assert payload["receive_id"] == "oc_chat"
-        card = json.loads(payload["content"])
-        assert card["header"]["title"]["content"] == "实验室 GPU 状态"
-        assert "GPU #0" in card["elements"][0]["text"]["content"]
-        received.set()
+        received.put(payload)
         return {"code": 0}
 
     gateway = im.IMBotGateway(gpu_overview_getter=gpu_overview)
@@ -543,12 +550,19 @@ def test_feishu_websocket_acknowledges_gpu_command_before_ssh_finishes(app_envir
     try:
         manager.start("feishu")
         assert entered.wait(timeout=2)
-        assert acknowledged.is_set() and not received.is_set()
+        assert acknowledged.wait(timeout=2)
+        assert received.empty()
         for _ in range(5):
             gc.collect()
         assert not disconnected.is_set() and not loop_errors
         release.set()
-        assert received.wait(timeout=2)
+        payload = received.get(timeout=2)
+        assert payload["receive_id"] == "oc_chat" and payload["msg_type"] == "interactive"
+        card = json.loads(payload["content"])
+        assert card["schema"] == "2.0"
+        heading, body, *_ = card["body"]["elements"]
+        assert heading["content"] == "**实验室 GPU 状态**"
+        assert "GPU #0" in body["content"]
     finally:
         release.set()
         manager.shutdown()
