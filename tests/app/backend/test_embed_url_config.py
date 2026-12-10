@@ -34,6 +34,8 @@ from __future__ import annotations
 import ast
 import os
 import pathlib
+import subprocess
+import sys
 
 import pytest
 
@@ -378,17 +380,37 @@ def test_两条入口路径都必须有():
         "(binds=%s calls=%d) ⇒ 桌面 app 那条路不生效" % (binds, calls))
 
 
-def test_落成失败不许阻断启动():
-    """⚠ 端点没配好不该让整个后端起不来。
+def test_落成失败不许阻断启动(tmp_path):
+    """配置向量端点失败时，真实启动流程仍应提供论文库。"""
+    root = pathlib.Path(cfg_mod.__file__).resolve().parents[2]
+    env = {
+        **os.environ,
+        "ASSISTANT_DATA_DIR": str(tmp_path),
+        "PAPERS_DB": str(tmp_path / "papers.db"),
+        "C8_SCHEDULER_ENABLED": "0",
+        "PAPER_EMBED_URL": "http://127.0.0.1:9",
+        "PYTHONPATH": str(root),
+    }
+    code = '''
+from unittest.mock import patch
 
-    症状取向：起不来 = 用户的论文库整个打不开，而那与向量腿无关。
-    ⇒ 必须是「记一条 + 继续」。这条钉的是**不许抛**。
-    """
-    src = _lifespan_source()
-    tree = ast.parse(src)
-    # 找那一段 try/except：except 分支存在且不 re-raise
-    has_except = any(isinstance(n, ast.ExceptHandler) and not n.name
-                     for n in ast.walk(tree))
-    assert has_except, "lifespan 里那段没有 except ⇒ 配置读不出来会阻断启动"
-    body = src[src.index("apply_embed_url_env"):]
-    assert "raise" not in body, "except 分支里又 raise 了 ⇒ 仍然阻断启动"
+from fastapi.testclient import TestClient
+from app.backend.server import create_app
+
+with patch("app.backend.config.apply_embed_url_env",
+           side_effect=RuntimeError("fixture embed configuration failed")) as apply:
+    with TestClient(create_app()) as client:
+        health = client.get("/health")
+        assert health.status_code == 200, health.text
+        assert "library" in health.json()["modules"]
+        listing = client.get("/api/papers")
+        assert listing.status_code == 200, listing.text
+        assert listing.json()["status"] == "ok"
+    apply.assert_called_once_with()
+'''
+    result = subprocess.run(
+        [sys.executable, "-c", code], cwd=tmp_path, env=env,
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "fixture embed configuration failed" in result.stdout
