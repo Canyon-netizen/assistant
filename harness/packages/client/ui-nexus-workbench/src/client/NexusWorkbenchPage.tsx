@@ -11,6 +11,7 @@ import type {
   NexusPaperAlertItem,
   NexusPaperDigestResponse,
   NexusPaperItem,
+  NexusPapersResponse,
   NexusPaperStatsResponse,
   NexusPaperSubscriptionItem,
   NexusPaperZhCacheResponse,
@@ -37,8 +38,10 @@ import {
   startArxivPull,
   translatePapersToZh,
   type Fetcher,
+  type PaperListFilters,
 } from './api.ts'
 import { BackendSupervisorCard } from './BackendSupervisorCard.tsx'
+import { PaperBodyGradeBadge, PaperLibraryFilters } from './PaperLibraryFilters.tsx'
 import { SupportPanel } from './SupportPanel.tsx'
 import type { PlanTarget } from './project-plan-api.ts'
 import type { TopicEntry } from './topic-api.ts'
@@ -129,6 +132,8 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
   // Papers state
   const [papersSub, setPapersSub] = useState<PapersSubView>('library')
   const [paperQuery, setPaperQuery] = useState('')
+  const [paperFilters, setPaperFilters] = useState<PaperListFilters>({})
+  const [paperFacets, setPaperFacets] = useState<NexusPapersResponse['facets']>()
   const [arxivImport, setArxivImport] = useState('')
   const [papers, setPapers] = useState<readonly NexusPaperItem[]>([])
   const [paperStats, setPaperStats] = useState<NexusPaperStatsResponse | null>(null)
@@ -199,7 +204,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
     }
   }, [fetcher])
 
-  const loadPapers = useCallback(async (queryText: string) => {
+  const loadPapers = useCallback(async (queryText: string, filters: PaperListFilters = {}) => {
     const requestId = ++paperRequestId.current
     setPapersLoading(true)
     setPapersFailed(false)
@@ -207,10 +212,12 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
       if (requestId === paperRequestId.current) setPaperStats(stats)
     }).catch(() => undefined)
     try {
-      const listRes = await fetchPapers(fetcher, queryText, 24)
+      const listRes = await fetchPapers(fetcher, queryText, 24, filters)
       if (requestId !== paperRequestId.current) return
       const loadedPapers = listRes.papers ?? []
       setPapers(loadedPapers)
+      setPaperFacets(listRes.facets)
+      setPapersFailed(listRes.degraded === true)
       setPapersLoading(false)
 
       if (loadedPapers.length > 0) {
@@ -231,6 +238,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
     } catch {
       if (requestId === paperRequestId.current) {
         setPapers([])
+        setPaperFacets(undefined)
         setPapersFailed(true)
       }
     } finally {
@@ -309,7 +317,12 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
 
   const handlePaperSearch = (e: FormEvent): void => {
     e.preventDefault()
-    void loadPapers(paperQuery)
+    void loadPapers(paperQuery, paperFilters)
+  }
+
+  const applyPaperFilters = (filters: PaperListFilters): void => {
+    setPaperFilters(filters)
+    void loadPapers(paperQuery, filters)
   }
 
   const handleArxivImport = (e: FormEvent): void => {
@@ -603,6 +616,9 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
               )}
             </div>
 
+            {papersSub === 'library' && (
+              <PaperLibraryFilters filters={paperFilters} facets={paperFacets} onChange={applyPaperFilters} t={t} />
+            )}
             {papersSub === 'library' && papersLoading && <p role="status">{t('papers.loading')}</p>}
             {papersSub === 'library' && papersFailed && <p role="alert">{t('papers.loadFailed')}</p>}
             {papersSub === 'alerts' && alertsLoading && <p role="status">{t('papers.alertsLoading')}</p>}
@@ -661,6 +677,7 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
                             {paper.year ? ` · ${String(paper.year)}` : ''}
                             {paper.authors?.length ? ` · ${paper.authors.slice(0, 3).join(', ')}` : ''}
                           </div>
+                          <PaperBodyGradeBadge value={paper.body_grade} t={t} />
                         </div>
                         <div className={css.cardActions}>
                           <button

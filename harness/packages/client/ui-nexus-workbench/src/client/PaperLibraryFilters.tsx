@@ -1,0 +1,74 @@
+import clsx from 'clsx'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type { NexusPaperBodyGrade, NexusPaperFacets } from '@nexus/dsh-host-nexus-bridge/shared'
+import type { PaperListFilters } from './api.ts'
+import css from './NexusWorkbenchPage.module.css'
+
+const bodyGrades = ['body', 'abstract_only', 'none'] as const
+const gradeStyles = {
+  body: css.pillOk,
+  abstract_only: css.pillWarn,
+  none: css.pillOff,
+}
+
+function bodyGrade(value: string | undefined): NexusPaperBodyGrade | undefined {
+  return bodyGrades.find(grade => grade === value)
+}
+
+function optionLabel(label: string, count: number | undefined): string {
+  return count === undefined ? label : label + ' (' + String(count) + ')'
+}
+
+interface FiltersProps extends PropsLocale<'nexus.workbench'> {
+  readonly filters: PaperListFilters
+  readonly facets: NexusPaperFacets | undefined
+  readonly onChange: (filters: PaperListFilters) => void
+}
+
+export function PaperLibraryFilters({ filters, facets, onChange, t }: FiltersProps) {
+  const gradeCounts = facets?.body_grade
+  const showGrades = Boolean(filters.bodyGrade) || bodyGrades.some(grade => gradeCounts?.[grade] !== undefined)
+  const dateCounts = facets?.added
+  const dates = Object.keys(dateCounts ?? {})
+  if (filters.added && !dates.includes(filters.added)) dates.push(filters.added)
+  dates.sort().reverse()
+  if (!showGrades && dates.length === 0) return null
+
+  return (
+    <div className={css.paperFilters}>
+      {showGrades && (
+        <label>{t('papers.filter.bodyGrade')}
+          <select className={css.formInput} value={filters.bodyGrade ?? ''}
+            onChange={event => onChange({ ...filters, bodyGrade: bodyGrade(event.target.value) })}>
+            <option value="">{t('papers.filter.allGrades')}</option>
+            {bodyGrades.map(grade => (
+              <option key={grade} value={grade}>
+                {optionLabel(t(`papers.grade.${grade}`), gradeCounts?.[grade])}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {dates.length > 0 && (
+        <label>{t('papers.filter.added')}
+          <select className={css.formInput} value={filters.added ?? ''}
+            onChange={event => onChange({ ...filters, added: event.target.value || undefined })}>
+            <option value="">{t('papers.filter.allDates')}</option>
+            {dates.map(date => <option key={date} value={date}>{optionLabel(date, dateCounts?.[date])}</option>)}
+          </select>
+        </label>
+      )}
+      {(filters.bodyGrade || filters.added) && (
+        <button type="button" className={css.btn} onClick={() => onChange({})}>{t('papers.filter.clear')}</button>
+      )}
+    </div>
+  )
+}
+
+export function PaperBodyGradeBadge({ value, t }: PropsLocale<'nexus.workbench'> & {
+  readonly value?: string | undefined
+}) {
+  const grade = bodyGrade(value)
+  if (!grade) return null
+  return <span className={clsx(css.pill, gradeStyles[grade])}>{t(`papers.grade.${grade}`)}</span>
+}
