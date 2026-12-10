@@ -5,6 +5,7 @@ import io
 import json
 import os
 import sqlite3
+from contextlib import closing
 from subprocess import TimeoutExpired, run
 from threading import Event, Thread
 from time import monotonic, sleep, time
@@ -180,6 +181,49 @@ def test_usage_ledger_clamps_oversized_counts_and_latency():
         assert row["input_tokens"] == row["thinking_tokens"] == 1_000_000_000
         assert row["output_tokens"] == 0
         assert row["latency_ms"] == latency
+
+
+def test_usage_ledger_recovers_a_transient_lock_during_initial_write(local_data, monkeypatch):
+    local_data.mkdir()
+    path = local_data / "usage_analytics.db"
+    contended, released = Event(), Event()
+    connect = sqlite3.connect
+
+    class ObservedConnection(sqlite3.Connection):
+        def executescript(self, sql):
+            try:
+                return super().executescript(sql)
+            except sqlite3.OperationalError as exc:
+                assert "locked" in str(exc)
+                contended.set()
+                assert released.wait(3)
+                raise
+
+    with closing(connect(path)) as blocker:
+        blocker.execute("PRAGMA journal_mode=WAL")
+        blocker.execute("BEGIN IMMEDIATE")
+        monkeypatch.setattr(sqlite3, "connect", lambda *args, **kwargs: connect(
+            *args, **kwargs, factory=ObservedConnection,
+        ))
+        writer = Thread(
+            target=usage_analytics.record_usage,
+            args=("agent_hub:codex_cli", "codex_cli", "fixture"),
+            kwargs={"input_tokens": 12, "output_tokens": 7, "status": "cancelled"},
+        )
+        writer.start()
+        try:
+            assert contended.wait(3), "首次初始化没有遇到 SQLite 写锁"
+        finally:
+            blocker.rollback()
+            released.set()
+            writer.join(3)
+        assert not writer.is_alive()
+
+    summary = usage_analytics.query_usage_summary()
+    assert summary["status"] == "ok"
+    assert summary["totals"]["calls"] == 1
+    row, = summary["recent"]
+    assert row["status"] == "cancelled" and row["total_tokens"] == 19
 
 
 def test_usage_ledger_locked_database_returns_promptly(local_data, caplog):

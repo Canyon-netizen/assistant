@@ -7,12 +7,15 @@ import os
 import sqlite3
 import time
 from contextlib import closing
+from pathlib import Path
 from typing import Any
 
 from core import paths
 
 _LOG = logging.getLogger(__name__)
 _BUSY_TIMEOUT = 0.3
+_WRITE_ATTEMPTS = 3
+_WRITE_RETRY_DELAY = 0.05
 _MAX_TOKENS = 1_000_000_000
 _MAX_LATENCY_MS = 86_400_000
 
@@ -86,6 +89,28 @@ def estimate_tokens(text: str) -> int:
     return max(1, math.ceil(cjk_chars * 1.3 + (len(text) - cjk_chars) / 4.0))
 
 
+def _is_write_contention(exc: sqlite3.OperationalError) -> bool:
+    code = getattr(exc, "sqlite_errorcode", None)
+    if code is not None:
+        return (code & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    # Python 3.10 does not expose SQLite error codes.
+    return str(exc).startswith(("database is locked", "database table is locked", "database schema is locked"))
+
+
+def _write_usage(path: Path, values: tuple) -> None:
+    with closing(sqlite3.connect(path, timeout=_BUSY_TIMEOUT)) as db, db:
+        db.execute("PRAGMA journal_mode=WAL")
+        # Schema and row commit together. A failed attempt rolls back before retry.
+        db.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA)
+        db.execute(
+            """INSERT INTO usage_events (
+                ts, caller_agent, software_runtime, model_name, project_id, task_type,
+                input_tokens, output_tokens, thinking_tokens, usage_source, latency_ms, status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            values,
+        )
+
+
 def record_usage(
     caller_agent: str,
     software_runtime: str,
@@ -111,18 +136,18 @@ def record_usage(
             latency = min(_MAX_LATENCY_MS, max(0.0, float(latency_ms)))
         except OverflowError:
             latency = _MAX_LATENCY_MS if latency_ms > 0 else 0.0
-        with closing(sqlite3.connect(path, timeout=_BUSY_TIMEOUT)) as db, db:
-            db.execute("PRAGMA journal_mode=WAL")
-            db.executescript(_SCHEMA)
-            db.execute(
-                """INSERT INTO usage_events (
-                    ts, caller_agent, software_runtime, model_name, project_id, task_type,
-                    input_tokens, output_tokens, thinking_tokens, usage_source, latency_ms, status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (time.time() if ts is None else float(ts), caller_agent, software_runtime,
-                 model_name, project_id, task_type, *tokens, usage_source,
-                 latency, status),
-            )
+        values = (
+            time.time() if ts is None else float(ts), caller_agent, software_runtime,
+            model_name, project_id, task_type, *tokens, usage_source, latency, status,
+        )
+        for attempt in range(_WRITE_ATTEMPTS):
+            try:
+                _write_usage(path, values)
+                return
+            except sqlite3.OperationalError as exc:
+                if attempt == _WRITE_ATTEMPTS - 1 or not _is_write_contention(exc):
+                    raise
+                time.sleep(_WRITE_RETRY_DELAY)
     except Exception:
         _LOG.exception("本机用量记录写入失败")
 
