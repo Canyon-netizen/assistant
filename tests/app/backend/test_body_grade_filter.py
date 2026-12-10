@@ -26,8 +26,6 @@
 #     · ≥20 块 15,939 篇 ⇒ 谷底极清晰
 """正文档这一维要能**筛**（不只是卡片上的一枚徽章）。"""
 import json
-import pathlib
-import re
 import sqlite3
 
 import pytest
@@ -37,8 +35,6 @@ from app.backend import library
 #: 判据自己的口径（⛔ 不 import 产品的常量）
 MAX_ABSTRACT_ONLY_CHUNKS = 3
 MIN_BODY_CHUNKS = 4
-ROOT = pathlib.Path(__file__).resolve().parents[3]
-PAPERS_JS = ROOT / "app/frontend/js/papers.js"
 
 #: 三档的取值（**与产品同一套词**，不引入第二套词表）
 GRADES = ("body", "abstract_only", "none")
@@ -241,65 +237,3 @@ def test_真库里按只有摘要筛出来的篇数与判据口径一致(real_gr
     res = _plain(library.list_papers(body_grade="abstract_only", limit=1))
     assert res.get("total") == want, (
         "按「只有摘要」筛应当是 %d 篇，实为 %r" % (want, res.get("total")))
-
-
-# ── ④ 消费层：前端真的能点这一维（本机没有 node ⇒ 源码级） ─────────────
-
-
-def test_前端白名单含正文档这一维():
-    """⚠⚠ 白名单漏一个 = 卡片画得出来、点下去被**静默丢弃**。
-
-    ⚖ 本仓已踩过同款坑（注释里写着「后加的维度如果只改渲染不改这里，
-    卡片会画出来但点击被 toggleFacet 静默丢弃 —— 正是『死按钮』那一类」）。
-    """
-    src = PAPERS_JS.read_text(encoding="utf-8")
-    m = re.search(r"var FILTER_DIMS\s*=\s*\[(.*?)\];", src, re.S)
-    assert m, "前端里找不到 FILTER_DIMS 白名单"
-    # ⚠⚠⚠ **必须剥掉注释再取字面量**（2026-10-20 实测踩过）：
-    #   原版判据是「数组文本里 grep 得出 body_grade」⇒ 变异把**数组元素**删掉、
-    #   注释里那个词还在 ⇒ 判据照样绿 ⇒ **假绿**。
-    #   ⇒ 只认**去掉注释后**的字符串字面量。
-    arr = re.sub(r"//[^\n]*", "", m.group(1))
-    lits = re.findall(r"['\"]([^'\"]+)['\"]", arr)
-    assert "body_grade" in lits, (
-        "FILTER_DIMS 的字面量里没有 body_grade（实际：%s）⇒ "
-        "点这一维会被静默丢弃（死按钮）" % lits)
-
-
-def test_前端把正文档这一组画出来():
-    src = PAPERS_JS.read_text(encoding="utf-8")
-    assert re.search(r"dim:\s*'body_grade'", src), \
-        "facet 维度表里没有 body_grade ⇒ 侧栏不画这一组"
-    assert "正文档" in src, \
-        "前端没有「正文档」这个说法 ⇒ 用户看不懂这一组是什么"
-
-
-def test_徽章与筛选用同一套说法():
-    """⚖⚠ 同一个概念在**两个界面上**不许两套词。
-
-    ⚖ 上一轮的徽章写「仅摘要」、用户原话是「**只有摘要**」⇒ 两处漂了。
-    ⇒ 判据钉住：徽章函数体里必须出现「只有摘要」这三个字。
-
-    ⚖ 这条**不是**「文件里出现过这个词」那种弱断言 ——
-    上一轮面板的拉取文案里本来就有一处「仅摘要 N 篇」⇒ 全文件 grep 恒绿。
-    """
-    src = PAPERS_JS.read_text(encoding="utf-8")
-    m = re.search(r"function\s+bodyGradeBadge\s*\([^)]*\)\s*\{(.*?)\n\s*\}",
-                  src, re.S)
-    assert m, "前端里找不到 bodyGradeBadge（徽章函数）"
-    assert "只有摘要" in m.group(1), (
-        "徽章的说法与筛选的说法不一致 ⇒ 同一个概念两套词。"
-        "（用户原话是「只有摘要」）")
-
-
-def test_前端把后端的档位枚举映射成中文():
-    """⚖⚠ 断言**映射关系**，不是「文件里出现过这三个词」——
-    三个词可能出现在别处（上一轮的「仅摘要」就出现在面板的拉取文案里）。"""
-    src = PAPERS_JS.read_text(encoding="utf-8")
-    m = re.search(r"function\s+bodyGradeLabel\s*\([^)]*\)\s*\{(.*?)\n\s*\}", src, re.S)
-    assert m, "前端里找不到 bodyGradeLabel（档位枚举 → 中文的映射）"
-    body = m.group(1)
-    for pair in (("body", "读了正文"), ("abstract_only", "只有摘要"),
-                 ("none", "无正文")):
-        assert pair[0] in body, "映射里没有 %r" % pair[0]
-        assert pair[1] in body, "映射里 %r 没有对应说法「%s」" % pair

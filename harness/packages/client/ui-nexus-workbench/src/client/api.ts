@@ -31,6 +31,7 @@ import {
   type NexusMcpStatus,
   type NexusMeetingDecksResponse,
   type NexusPaperAlertsResponse,
+  type NexusPaperBodyGrade,
   type NexusPaperDigestResponse,
   type NexusPaperItem,
   type NexusPapersResponse,
@@ -105,13 +106,30 @@ export async function restartResearchBackend(fetcher: Fetcher = fetch): Promise<
   return readJson<NexusBackendSupervisorStatus>(res)
 }
 
+/** Article selection sent to the library list API. */
+export interface PaperListFilters {
+  readonly bodyGrade?: NexusPaperBodyGrade | undefined
+  readonly added?: string | undefined
+}
+
+/**
+ * Search the local paper library and obtain counts for the available filters.
+ * @param fetcher The workbench request client.
+ * @param query The user's keyword query.
+ * @param limit The maximum number of papers to return.
+ * @param filters Exact body grade and backend-local intake day.
+ * @returns The matching papers and available filter counts.
+ */
 export async function fetchPapers(
   fetcher: Fetcher = fetch,
   query = '',
   limit = 20,
+  filters: PaperListFilters = {},
 ): Promise<NexusPapersResponse> {
   const params = new URLSearchParams({ limit: String(limit) })
   if (query.trim().length > 0) params.set('q', query.trim())
+  if (filters.bodyGrade) params.set('body_grade', filters.bodyGrade)
+  if (filters.added) params.set('added', filters.added)
   const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/papers?${params.toString()}`, {
     headers: { accept: 'application/json' },
   })

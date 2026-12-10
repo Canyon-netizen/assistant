@@ -26,15 +26,10 @@
 #
 # ⚠⚠ 本文件的判据**不许用弱断言**（2026-10-20 两条实测教训）：
 #   ① 「键存在」在默认值兜底下恒绿 ⇒ 断言**值**（夹具里该值非默认）。
-#   ② 「文件里出现过这个词」不等于「用上了」⇒ 前端判据必须**限定到函数体**：
-#     `仅摘要` 这三个字在**面板的拉取状态文案**里本来就有一处
-#     （`仅摘要 N 篇`）⇒ 全文件 grep 它 ⇒ 徽章删了也照样绿。
-#     ⇒ 本文件所有前端判据都**先切出 bodyGradeBadge 的函数体**再断言。
+#   ② Nexus 文献库的徽章和筛选由工作台交互测试核验。
 """正文档：库里「只有摘要」的论文要能被标出来。"""
 import json
-import pathlib
 import random
-import re
 import sqlite3
 
 import pytest
@@ -43,9 +38,6 @@ from app.backend import library
 
 #: 判据自己的口径（⛔ 不 import 产品的常量）
 MAX_ABSTRACT_ONLY_CHUNKS = 3
-ROOT = pathlib.Path(__file__).resolve().parents[3]
-PAPERS_JS = ROOT / "app/frontend/js/papers.js"
-PAPERS_CSS = ROOT / "app/frontend/css/papers.css"
 
 
 def _make_paper(conn, pid, n_chunks, chars=200):
@@ -92,21 +84,6 @@ def _payload(paper_id):
         return json.loads(bytes(body).decode("utf-8"))
     except Exception:                              # noqa: BLE001
         return {}
-
-
-def _badge_body():
-    """切出 `bodyGradeBadge` 的**函数体**。
-
-    ⚠⚠ 为什么必须切函数体（不是全文件 grep）：
-       `仅摘要` / `abstract_only` 这些字眼在**别处**也出现过
-       （面板拉取状态文案里就有「仅摘要 N 篇」）⇒ 全文件断言恒绿。
-    """
-    src = PAPERS_JS.read_text(encoding="utf-8")
-    m = re.search(r"function\s+bodyGradeBadge\s*\([^)]*\)\s*\{(.*?)\n\s*\}",
-                  src, re.S)
-    assert m, ("前端里找不到 bodyGradeBadge 的函数体 —— " +
-               "证据档那一档要么没实现，要么改了名字")
-    return m.group(1)
 
 
 # ── ① 分档：块数决定档位 ────────────────────────────────────────────
@@ -239,53 +216,3 @@ def test_真库里只有摘要的论文确实只占少数(real_grading):
     assert 0.05 <= ratio <= 0.40, \
         "「只有摘要」的比例变成 %.1f%%（%d/%d）⇒ 分档口径或库的性质变了" % (
             ratio * 100, n_abs, total)
-
-
-# ── ③ 消费层：前端真的读了它（源码级 —— 本机没有 node） ───────────────
-
-
-def test_前端在徽章函数里读了body_grade():
-    body = _badge_body()
-    assert "body_grade" in body, \
-        "徽章函数里没有读 body_grade ⇒ 后端给了档位，前端却不用"
-
-
-def test_卡片渲染里真的调用了bodyGradeBadge():
-    """⚠⚠ 「函数定义了」≠「卡片上调用了」。
-
-    只断言函数存在 ⇒ 删掉卡片里的调用点，判据照样绿，
-    而界面上那 2,999 篇论文看起来跟正文论文**一模一样**。
-    """
-    src = PAPERS_JS.read_text(encoding="utf-8")
-    calls = re.findall(r"(?<!function )\bbodyGradeBadge\s*\(", src)
-    assert calls, \
-        "bodyGradeBadge 只定义没调用 ⇒ 卡片渲染里没有证据档徽章"
-
-
-def test_前端把只有摘要这一档渲染出来了():
-    body = _badge_body()
-    assert "abstract_only" in body, \
-        "徽章函数里没有 abstract_only 这个分支 ⇒ 「只有摘要」这一档渲不出来"
-    # ⚖ 2026-10-20 改：说法从「仅摘要」改成「**只有摘要**」——
-    #   ① 用户原话就是「只有摘要」；
-    #   ② 同一轮把「正文档」做成可筛维度 ⇒ 徽章与筛选必须**同一套词**，
-    #      同一个概念两处漂 ⇒ 用户按界面上的词找不到对应的筛选项。
-    #   ⛔ 面板**拉取批次**文案里的「仅摘要 N 篇」是同事的活儿（它的 node
-    #      测试钉着那个词）⇒ 不在本次改动范围内，账本里写清这个差异。
-    assert "只有摘要" in body, \
-        "徽章函数里没有「只有摘要」这个说法 ⇒ 用户看不懂这一档是什么"
-    assert re.search(r"!==\s*'abstract_only'", body), \
-        "「只有摘要」没有独占判断 ⇒ 其它档位也会被误标成仅摘要"
-
-
-def test_只有摘要的徽章用的是警示样式():
-    """⚖ 证据档是**警示**：用户要点进去才发现只有摘要，就晚了。
-    ⇒ 徽章必须走警示色，且那个 CSS 类必须**真的存在**
-    （类名写错 = 徽章渲染出来没有样式，白标一个「仅摘要」）。
-    """
-    body = _badge_body()
-    assert "papers-badge-warn" in body, \
-        "「仅摘要」徽章没用警示样式 ⇒ 用户会当成普通标签划过去"
-    css = PAPERS_CSS.read_text(encoding="utf-8")
-    assert ".papers-badge-warn" in css, \
-        "CSS 里没有 .papers-badge-warn ⇒ 徽章渲染出来没有样式"
